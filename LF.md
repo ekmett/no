@@ -206,6 +206,27 @@ at the given type and cross-checks them by substitution. Head reduction
 for elaboration and exposing products still uses syntax. See the
 [comparison with substitution](PERFORMANCE.md#lf-conversion).
 
+Unfolding can leave a term that needs an expected type where the
+surrounding operation needs to infer one. For example, run
+
+```
+p : type = nat & nat.
+choose : p + p -o p = d => cases d (x => x) (y => y).
+%norm (d => snd (choose d)) : (p + p) -o nat.
+```
+
+The result is `(_ => snd (cases #0 (_ => #0) (_ => #0) : (nat & nat)))`.
+The displayed type comes from checking the original operand. Readback
+evaluates that type in the same environment as the operand, so an index
+keeps its binding under substitution. The checker verifies the type
+and checks the operand at that type with the current linear resources.
+Evaluation and substitution compare the terms without annotations.
+
+These annotations belong to the diagnostic. Source and proof syntax
+are unchanged. Writing `snd (cases d ...)` directly still lacks an
+expected result type for `cases`. Readback can fail if no unambiguous
+type survives for a shared or generated occurrence.
+
 ## Data declarations and case analysis
 
 [Examples](examples/data.no) define a bit, a directly recursive tree and
@@ -1035,11 +1056,10 @@ matching counters and injections and immediately distribute the cut
 into both arms. Each arm binds a fresh argument and gets the same
 outer linear resources. This rule works in either cut direction.
 
-Readback needs the first operand of `cut` to synthesize a type.
-For a rigid value wrapped in injections it can print the matching
-projections on the right. Unfolding a definition to a bare
-`snd (cases ...)` can still prevent readback because `cases` needs
-an expected result type.
+[Readback](#conversion-and-readback) needs the first operand of `cut`
+to synthesize a type. An injection introduced by cut reduction has no
+source occurrence to annotate. When its payload has no cut step,
+readback can print the matching projections on the right.
 
 ## Replaying compiled LF evidence
 
@@ -1134,6 +1154,12 @@ claim before printing any. This mode requests one ground answer per query.
 A rejected term ends the run with exit status 2. Use the same trusted
 signature when replaying the printed claims. The verifier supplies both
 source trees independently and leaves the code and result open.
+
+The solver checks that the whole search call is ground, including any
+arguments before the goal and evidence. Only the last two arguments are
+printed. Each has its own depth limit of 128, counting the term root at
+zero. If either exceeds that limit the command reports
+`certificate too deep` and prints no claims.
 
 [The proof producer](examples/certify.no) uses ordinary relational
 clauses. Applications such as `num 20` retain their LF syntax.
@@ -1275,8 +1301,7 @@ For compilation through behavioral quotients see
 
 ## Remaining work
 
-- Extend readback to projections of case splits outside cuts. Complete
-  the proof and refutation interpretation of the multiplicative connectives.
+- Complete the proof and refutation interpretation of the multiplicative connectives.
 - Extend the reflection example to open code, effects and divergence.
   Specify the observations preserved by each target.
 - Relate a native backend to the checked stack evaluator. There is no

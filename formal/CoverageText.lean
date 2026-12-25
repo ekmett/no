@@ -5,7 +5,7 @@ import CoverageMatrix
    inputs. The verifier computes its own cases and refinements. -/
 namespace No.Coverage
 
-private def readTerms (words : List String) : Option Row := do
+def readTerms (words : List String) : Option Row := do
   guard (words.length ≤ 512)
   let mut stack := []
   for w in words.reverse do

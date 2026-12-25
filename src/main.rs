@@ -34,6 +34,7 @@ fn help() {
         "no [--proof] (--bits PREFIX | --draw | --draw-answers | --bit-depth N | --luby UNIT) FILE"
     );
     println!("no (--coverage|--output-coverage) FAMILY FILE    Export coverage matrices for Lean");
+    println!("no --schedule FAMILY FILE    Export the indexed rule schedule for Lean");
     println!("no --core NAME FILE    Export an explicit LF definition for Lean");
     println!("no --lsp   Run the language server over stdio");
     println!("no [--anf | --proof | --witness | --certify SIG.no] [--steps N] FILE");
@@ -119,6 +120,7 @@ fn run() -> Result<(), String> {
                 LfExport::Core => k.core_text(&name)?,
                 LfExport::Coverage => elab::coverage::export(&mut k, &name)?,
                 LfExport::OutputCoverage => elab::coverage::outputs(&mut k, &name)?,
+                LfExport::Schedule => elab::coverage::schedule(&mut k, &name)?,
             }
         }
         Action::Arithmetic(bits, mode) => {

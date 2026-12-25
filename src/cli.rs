@@ -21,6 +21,7 @@ pub enum LfExport {
     Core,
     Coverage,
     OutputCoverage,
+    Schedule,
 }
 
 pub enum Output {
@@ -125,6 +126,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             "--synth-air" => Action::Short(Export::Search),
             "--synth-trace" => Action::Short(Export::Trace),
             "--core" => Action::Lf(LfExport::Core, value()?.into()),
+            "--schedule" => Action::Lf(LfExport::Schedule, value()?.into()),
             "--coverage" => Action::Lf(LfExport::Coverage, value()?.into()),
             "--output-coverage" => Action::Lf(LfExport::OutputCoverage, value()?.into()),
             "--air" | "--air-witness" | "--separator" => {

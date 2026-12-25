@@ -485,6 +485,24 @@ assert run(law + swapped)[-1] == "ok %check"
 claims = certify(producer.split("%query compile")[0] + "\n".join(queries))
 assert len(claims) == len(trees)
 assert run(law + "\n".join(claims))[-len(trees):] == ["ok %check"] * len(trees)
+
+# 64 literals and 63 additions put halt at depth 128 in the claim.
+# The surrounding search call contributes no nodes to that LF term.
+balanced = "(num 1)"
+for _ in range(6):
+    balanced = f"(bin {balanced} {balanced})"
+deep = f"%query compile (compiled {balanced} _ _) _."
+claim, = certify(producer.split("%query compile")[0] + deep)
+assert run(law + claim)[-1] == "ok %check"
+certify(producer + f"%query compile (compiled (bin {balanced} (num 1)) _ _) _.",
+        "certificate too deep")
+
+# An open argument anywhere in the call still requires backtracking.
+for args in ("X nat 1", "[1 | X] nat 1", "0 X 1", "0 nat X"):
+    incomplete = f"%rule open : propose {args}. "
+    query = "%query propose _ _ _."
+    certify(incomplete + query, "no ground certificate")
+    assert certify(incomplete + "%rule done : propose 0 nat 2. " + query) == ["%check 2 : nat."]
 print(f"Compiler: {len(trees)} emitted blocks, caller stacks, underflow and quotient observations checked")
 print("Relational proof terms: checked on emission, replayed and mutation-tested")
 assert run("answer = add 40 2. %check answer : nat.") == ["ok answer", "ok %check"]
@@ -908,10 +926,13 @@ for lhs, rhs in [
     ("cut (pick (chooseTables d)) n", "cut (chooseTables d) (rejectPick (chooseTables d) n)"),
     ("cut n (pick (chooseTables d))", "cut (rejectPick (chooseTables d) n) (chooseTables d)"),
 ]:
-    run(contra + choice + f"""
+    forms = run(contra + choice + f"""
         law : pi (0 d : tables + tables) (0 n : not (at (snd (chooseTables d))))
           (0 p : void -> type). p ({lhs}) -o p ({rhs}) = d n p h => h.
+        %norm (d n => {lhs}) : pi (1 d : tables + tables). not (at (snd (chooseTables d))) -o void.
+        %norm (d n => {rhs}) : pi (1 d : tables + tables). not (at (snd (chooseTables d))) -o void.
     """)
+    assert forms[-1] == forms[-2], forms
 # A parameter moves beneath the fresh branch binder and must remain free.
 run("both : pi (w leftEvidence : nat). (nat -o nat) -o nat & nat = "
     "leftEvidence f => <f leftEvidence, f leftEvidence>. %contra dual = both.")
@@ -988,6 +1009,17 @@ for depth in (1,2,3,4,7,8,15,16,31,32):
                     for i in reversed(range(depth))]
 assert run("%norm (x x => x) : nat -> nat -> nat.")[-1].endswith("#0))")
 run("%norm (x => add x x) : nat -o nat.", "unavailable at this occurrence")
+# A neutral eliminator that unfolds beneath another eliminator needs its
+# result type on readback. The same unannotated source remains invalid.
+run("f : type = nat -o nat. choose : f + f -o f = d => cases d (x => x) (x => x). "
+    "%norm (d x => choose d x) : (f + f) -o nat -o nat.")
+run("pkg : type = not (pi (0 i : nat). not (nat & nat)). "
+    "out : pkg -o nat & nat = q => unpack q (i n => n). %norm (q => snd (out q)) : pkg -o nat.")
+# Reducing the data eliminator projects the originally checked handlers.
+run("%data b : type where off : b. on : b. %end. p : type = nat & nat. "
+    "%norm (d => b_case {nat} on (cases d (x => x) (y => y))) : (p + p) -o nat.")
+run("p : type = nat & nat. %norm (d => snd (cases d (x => x) (x => x))) : (p+p) -o nat.",
+    "requires an expected type")
 assert run(reflect+"%norm executeProgram checkedExample : nat.")[-1]=="ok %norm = 42"
 assert run(contra+"%norm (x n => cut (swap x) n) : alpha & beta -o not (beta & alpha) -o void.")[-1].count("cut #2")==2
 assert run(contra+"%norm (x n => cut x (counterexample n)) : (alpha -o beta) -o not beta -o void.")[-1].endswith("cut (#1 fixed) #0))")

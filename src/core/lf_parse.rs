@@ -1536,11 +1536,11 @@ impl Parser {
             let a = self.elaborate(k, a, None)?;
             let sort = k.classify(a)?;
             let v = self.elaborate(k, v, Some(a))?;
-            k.check_closed(v, a, sort != KIND)?;
             if normalize {
                 let nf = k.normal(v, a, sort != KIND)?;
-                return Ok(format!("%norm = {}", k.render(nf, 128)));
+                return Ok(format!("%norm = {}", k.render_normal(&nf, 128)));
             }
+            k.check_closed(v, a, sort != KIND)?;
             return Ok("%check".to_string());
         }
         let name = self.constant_name()?;

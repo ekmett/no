@@ -3,7 +3,7 @@ import Spine
 import LinkedText
 import ArithmeticText
 import BoardText
-import CoverageText
+import ScheduleText
 import RuleReplay
 import CoreText
 import CompareText
@@ -159,6 +159,13 @@ def main (args : List String) : IO UInt32 := do
       return 0
     IO.eprintln "rejected rule tree"
     return 1
+  if let ["--schedule", file] := args then
+    if let some p := No.Coverage.Schedule.checkText (← IO.FS.readFile file) then
+      let calls := (p.clauses.map fun r => r.calls.length).sum
+      IO.println s!"accept schedule {p.family} {(No.Coverage.branches p.axes).length} cases {calls} calls"
+      return 0
+    IO.eprintln "rejected indexed schedule"
+    return 1
   if let ["--output-coverage", file] := args then
     if let some ms := No.Coverage.decodeOutputs (← IO.FS.readFile file) then
       if ms.all No.Coverage.validate then
@@ -202,6 +209,6 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "spine: no-lean --spine-plan SOURCE | no-lean --spine-values DAG SOURCE | no-lean --link-spine SOURCE PLAN RECORD"
     IO.eprintln "events: no-lean --event-plan DAG SOURCE | no-lean --event-values ROWS DAG SOURCE | no-lean --link-events DAG SOURCE PLAN RECORD"
     IO.eprintln "signed: no-lean --answer-support SOURCE | no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD"
-    IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT]"
+    IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT] | no-lean --schedule PLAN"
     return 2
   run args

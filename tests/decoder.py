@@ -89,6 +89,18 @@ with tempfile.TemporaryDirectory() as directory:
     first="%rule bad : 1=2 -> pick 0. %rule good : pick 1. %query pick _."
     assert run(first,"--bits","0")==["0 [0/2, 1/2) no_answer"]
     assert run(first,"--bit-depth","1")==["1 [0b0.1, 0b1) pick 1"]
+    # A ground answer beyond the output limit must never be counted as
+    # a failed or unresolved branch, including during a finite census.
+    nested = "(f " * 128 + "1" + ")" * 128
+    deep = f"f : nat -> nat = n => n. p : nat -> type. ok : p {nested}. %query p _."
+    for flags in [(), ("--bits", "-"), ("--draw",)]:
+        assert "too deep" in run(deep, *flags, error=True)
+        assert "certificate too deep" in run(deep, *flags, "--proof", error=True)
+    assert "certificate too deep" in run(deep, "--draw-answers", error=True)
+    assert "answer too deep" in run(f"%rule ok : p {nested}. %query p _.", error=True)
+    partial = f"%rule open : p {nested} X. %rule done : p 1 2. %query p _ _."
+    assert run(partial) == ["p 1 2"]
+    assert run(partial, "--bits", "0") == ["0 [0/2, 1/2) unresolved"]
     duplicated="%rule a : p 1. %rule b : p 1. %rule c : p 2. %query all p _."
     assert Counter(bounded(s)[-1] for s in run(duplicated,"--bit-depth","8"))==Counter(["p 1","p 1","p 2"])
     # Proofs through an alias and through a hidden choice all establish

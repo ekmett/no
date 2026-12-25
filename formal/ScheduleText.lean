@@ -1,0 +1,123 @@
+import Schedule
+
+/- The schedule is a projection, supplied by the verifier. The same
+   symbol table names the input axes, output choices and all clauses.
+   Constructor fields are local to each result choice. -/
+namespace No.Coverage.Schedule
+
+private def number (w : String) : Option Nat := do
+  guard (w.length ≤ 4)
+  let n ← w.toNat?
+  guard (n < 4096 ∧ toString n = w)
+  return n
+
+private def name (w : String) : Bool :=
+  let parts := w.splitOn "::"
+  parts.length ≤ 2 && parts.all fun x => !x.isEmpty &&
+    (x.front.isAlpha || x.front == '_') && x.toList.all fun c =>
+      c.isAlphanum || c == '_' || c == '\''
+
+private def readClause (lines : List String) : Option Clause := do
+  let first :: rest := lines | failure
+  let ["clause",id] := first.splitOn " " | failure
+  let "end" :: result :: args :: params := rest.reverse | failure
+  let "head" :: inputs := args.splitOn " " | failure
+  let "return" :: answer := result.splitOn " " | failure
+  let [y] ← readTerms answer | failure
+  let mut slots : Array Slot := #[]
+  let mut pending : Option Row := none
+  for line in params.reverse do
+    match pending,line.splitOn " " with
+    | none,[kind,i] =>
+      guard ((kind = "implicit" ∨ kind = "named") ∧ (← number i) = slots.size)
+      slots := slots.push (.param (kind == "implicit"))
+    | none,"call"::i::xs =>
+      guard ((← number i) = slots.size)
+      pending := some (← readTerms xs)
+    | some xs,"match"::ws =>
+      let [pattern] ← readTerms ws | failure
+      slots := slots.push (.premise xs pattern)
+      pending := none
+    | _,_ => failure
+  guard pending.isNone
+  return ⟨id,slots.toList,← readTerms inputs,y⟩
+
+-- Variable-headed applications can occur in a request such as db v dv.
+-- Only rigid applications may be decomposed to learn new parameters.
+private def term (count : Nat) (rigid : Bool) : P → Bool
+  | .symbol i => i % 2 == 1 || i / 2 < count
+  | .var _ => true
+  | .app f x =>
+    let invertible := match f with | .var _ => false | _ => true
+    (!rigid || invertible) && term count rigid f && term count rigid x
+
+private def head : P → Option Nat
+  | .symbol i => if i % 2 = 0 then some i else none
+  | .var _ => none
+  | .app f _ => head f
+
+private def constructors (count : Nat) (ty : P) (qs : List (P × P)) :=
+  (head ty).isSome && term count true ty &&
+  decide (qs.map fun q => head q.1).Nodup &&
+  qs.all fun q =>
+    let args := vars q.1
+    (head q.1).isSome && head q.2 == head ty &&
+    term count true q.1 && term count true q.2 && decide args.Nodup &&
+    (vars q.2).all args.contains
+
+private def wellFormed (p : Plan) : Bool :=
+  let labels := p.family :: p.names ++ p.clauses.map Clause.name
+  let count := p.names.length
+  let fields := p.axes.flatMap fun axis => axis.choices.flatMap fun q => vars q.1
+  let calls := (p.clauses.map fun r => r.calls.length).sum
+  calls ≤ 512 && calls * p.choices.length ≤ 4096 && fields.length ≤ 4096 &&
+    labels.all name && decide labels.Nodup &&
+    decide (p.inputs = (List.range p.inputs.length).map P.var) &&
+    (p.axes.map Axis.input).contains (.var p.order) &&
+    decide (p.axes.map Axis.input).Nodup &&
+    decide ((List.range p.inputs.length ++ fields).Nodup) &&
+    (p.axes.all fun a => (vars a.domain).all (· < p.inputs.length) &&
+      constructors count a.domain a.choices) &&
+    !p.choices.isEmpty && constructors count p.output p.choices &&
+    p.clauses.all fun r =>
+      r.inputs.all (term count true) && term count true r.result &&
+      r.calls.all fun c => c.inputs.all (term count false) && term count true c.result &&
+        term count true (target p c.inputs)
+
+def parse (text : String) : Option Plan := do
+  guard (text.utf8ByteSize ≤ 1048576)
+  let hdr :: symbols :: rows := text.trim.splitOn "\n" | failure
+  let ["NO-SCHEDULE-1",family,pos] := hdr.splitOn " " | failure
+  let "symbols" :: names := symbols.splitOn " " | failure
+  let (axes,tail) := rows.span (fun l => !l.startsWith "output ")
+  let input ← decode (String.intercalate "\n" axes)
+  guard input.rules.isEmpty
+  let out :: tail := tail | failure
+  let "output" :: schema := out.splitOn " " | failure
+  let [y] ← readTerms schema | failure
+  let (choices,rest) := tail.span (·.startsWith "choice ")
+  let mut options := []
+  for line in choices do
+    let "choice" :: ws := line.splitOn " " | failure
+    let [x,ty] ← readTerms ws | failure
+    options := (x,ty) :: options
+  let blocks := rest.splitBy (fun l _ => l != "end")
+  guard (names.length + blocks.length + choices.length ≤ 4096)
+  let plan := Plan.mk family names (← number pos) input.inputs input.axes y
+    options.reverse (← blocks.mapM readClause)
+  guard (wellFormed plan)
+  return plan
+
+def checkText (text : String) : Option Plan := do
+  let p ← parse text
+  guard (accepts p)
+  return p
+
+theorem checked {text p eqs s} (ok : checkText text = some p) (chosen : Selection p.axes eqs)
+    (sat : Satisfies s eqs) (given : ∀ x ∈ request s p.inputs, Closed x) :
+    Covered p (request s p.inputs) := by
+  simp [checkText,Option.bind_eq_some_iff,guard] at ok
+  exact covered ok.2 chosen sat given
+
+#print axioms checked
+end No.Coverage.Schedule

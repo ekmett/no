@@ -312,6 +312,10 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
   residual constraints or an incomplete answer. `budget_exhausted` means
   the search stopped early. Each of these is a search outcome. Only checked
   evidence establishes a refutation.
+- Displaying a ground answer beyond depth 128 reports `answer too deep`.
+  Producing a [certificate](LF.md#producing-certificates) checks the
+  depth of the emitted terms separately. These output errors also stop
+  sampling before the affected path can count toward an answer or failure.
 
 ### From a scalar query to an assignment
 

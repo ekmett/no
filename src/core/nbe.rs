@@ -2,8 +2,9 @@
 //! https://gist.github.com/ekmett/2082a22e16a4f9b16e301784fb4de0d5
 //! Syntax refers to indices. A rigid value remembers its level even as
 //! closures extend the environment. Only quotation needs the reverse map.
-use super::{Binder, Frame, Id, Kernel, Node, Qty};
+use super::{Annotations, Binder, Frame, Id, Kernel, Node, Qty, Readback};
 use crate::number::Word;
+use std::collections::{HashMap, HashSet};
 
 type V = usize;
 type Env = usize;
@@ -33,6 +34,16 @@ enum Value {
     Arm(V, Option<V>, bool),
 }
 
+impl Value {
+    fn requires_expected_type(self) -> bool {
+        use Value::*;
+        matches!(
+            self,
+            Cases(..) | Unpack(..) | Lam(..) | Counter(..) | Inj(..) | Decide
+        )
+    }
+}
+
 // Skew binary random-access list. Each cons allocates one node even
 // when it combines the two leading trees. Index zero is the root.
 // The empty forest stands for the identity substitution on open locals.
@@ -47,11 +58,40 @@ struct Tree {
 
 type Step<T> = Result<T, String>;
 
+// Only the diagnostic readback records types. Closing the type over the
+// same environment as its operand preserves dependencies through beta.
+#[derive(Default)]
+struct Reify {
+    input: HashMap<Id, Option<Id>>,
+    definitions: HashSet<Id>,
+    pending: Vec<(Id, Id)>,
+    origins: HashMap<V, (Id, Env)>,
+    output: HashMap<Id, Id>,
+}
+
+impl Reify {
+    fn annotation(&mut self, k: &mut Kernel, v: V) -> Step<Option<(Id, Env)>> {
+        let Some(&(t, e)) = self.origins.get(&v) else {
+            return Ok(None);
+        };
+        // Only visit unfolded definitions once we need an ascription.
+        // Their syntax was checked closed. Caller locals are in e alone.
+        if !k.context.is_empty() {
+            return Err("readback expected a closed declaration".into());
+        }
+        for (body, ty) in self.pending.drain(..) {
+            k.judgment(body, ty, false, &mut Annotations::Record(&mut self.input))?;
+        }
+        Ok(self.input.get(&t).copied().flatten().map(|ty| (ty, e)))
+    }
+}
+
 struct Eval<'a> {
     k: &'a mut Kernel,
     base: usize,
     trees: Vec<Tree>,
     vals: Vec<Value>,
+    reify: Option<Box<Reify>>,
 }
 
 impl<'a> Eval<'a> {
@@ -67,6 +107,7 @@ impl<'a> Eval<'a> {
                 tail: 0,
             }],
             vals: Vec::new(),
+            reify: None,
         }
     }
     fn cons(&mut self, root: V, left: Env) -> Env {
@@ -129,7 +170,15 @@ impl<'a> Eval<'a> {
     }
     fn force(&mut self, v: V) -> Step<Value> {
         match self.vals[v] {
-            Value::Lazy(t, e) => self.vals[v] = self.eval(t, e)?,
+            Value::Lazy(t, e) => {
+                let value = self.eval(t, e)?;
+                if let Some(r) = &mut self.reify {
+                    if value.requires_expected_type() {
+                        r.origins.insert(v, (t, e));
+                    }
+                }
+                self.vals[v] = value;
+            }
             Value::LazyApp(f, x) => {
                 self.k.tick()?;
                 self.vals[v] = self.apply(f, x)?;
@@ -147,7 +196,14 @@ impl<'a> Eval<'a> {
                 self.force(v)?
             }
             Node::Const => match self.k.decls[&t].1 {
-                Some(body) => self.eval(body, 0)?,
+                Some(body) => {
+                    if let Some(r) = &mut self.reify {
+                        if r.definitions.insert(t) {
+                            r.pending.push((body, self.k.constant_type(t)));
+                        }
+                    }
+                    self.eval(body, 0)?
+                }
                 None => Atom(t),
             },
             Node::Kind | Node::Type | Node::Symbol(_) => Atom(t),
@@ -499,10 +555,23 @@ impl<'a> Eval<'a> {
         let body = self.delay(b, env);
         self.quote(body, d + 1)
     }
-    // The first operand of cut must synthesize its type, which an
-    // injection cannot do. When the payload is rigid, quote the matching
-    // projections on the right. Evaluation moves each one back before
-    // any other rule can fire, recovering precisely this neutral cut.
+    // Reify at a synthesis boundary. Check-only values can emerge here
+    // by unfolding a definition or instantiating a variable.
+    fn quote_infer(&mut self, v: V, d: usize) -> Step<Id> {
+        let t = self.quote(v, d)?;
+        let Some(r) = &mut self.reify else {
+            return Ok(t);
+        };
+        if let Some((ty, e)) = r.annotation(self.k, v)? {
+            let a = self.delay(ty, e);
+            let normal = self.quote(a, d)?;
+            self.reify.as_mut().unwrap().output.insert(t, normal);
+        }
+        Ok(t)
+    }
+    // Cut-generated injections have no source occurrence to annotate.
+    // If the payload has no cut step, quote projections on the right.
+    // Evaluation then moves each one back before any other rule can fire.
     fn quote_cut(&mut self, a: V, b: V, d: usize) -> Step<Node> {
         use Value::*;
         let (mut x, mut y) = (a, b);
@@ -511,15 +580,10 @@ impl<'a> Eval<'a> {
             y = self.alloc(Proj(l, y));
         }
         // cut_cases already excluded a case-headed application.
-        if x != a
-            && matches!(
-                self.vals[x],
-                Atom(_) | Rigid(_) | Nat(_) | Integer(_) | App(..) | Cut(..)
-            )
-        {
-            return Ok(Node::Cut(self.quote(x, d)?, self.quote(y, d)?));
+        if x != a && !matches!(self.vals[x], Proj(..) | Pair(..) | Cases(..) | Counter(..)) {
+            return Ok(Node::Cut(self.quote_infer(x, d)?, self.quote(y, d)?));
         }
-        Ok(Node::Cut(self.quote(a, d)?, self.quote(b, d)?))
+        Ok(Node::Cut(self.quote_infer(a, d)?, self.quote(b, d)?))
     }
     fn quote(&mut self, v: V, d: usize) -> Step<Id> {
         use Value::*;
@@ -544,14 +608,18 @@ impl<'a> Eval<'a> {
             }
             Lam(n, b, e) => Node::Lam(n, self.under(b, e, d)?),
             Pi(q, t, b, e, vis) => Node::Pi(q, self.quote(t, d)?, self.under(b, e, d)?, vis),
-            App(f, x) => Node::App(self.quote(f, d)?, self.quote(x, d)?),
+            App(f, x) => Node::App(self.quote_infer(f, d)?, self.quote(x, d)?),
             Pair(x, y) => Node::Pair(self.quote(x, d)?, self.quote(y, d)?),
             With(x, y) => Node::With(self.quote(x, d)?, self.quote(y, d)?),
-            Unpack(x, y) => Node::Unpack(self.quote(x, d)?, self.quote(y, d)?),
+            Unpack(x, y) => Node::Unpack(self.quote_infer(x, d)?, self.quote(y, d)?),
             Counter(x, y) => Node::Counter(self.quote(x, d)?, self.quote(y, d)?),
-            Cases(x, y, z) => Node::Cases(self.quote(x, d)?, self.quote(y, d)?, self.quote(z, d)?),
+            Cases(x, y, z) => Node::Cases(
+                self.quote_infer(x, d)?,
+                self.quote(y, d)?,
+                self.quote(z, d)?,
+            ),
             Inj(p, x) => Node::Inj(p, self.quote(x, d)?),
-            Proj(p, x) => Node::Proj(p, self.quote(x, d)?),
+            Proj(p, x) => Node::Proj(p, self.quote_infer(x, d)?),
             Not(x) => Node::Not(self.quote(x, d)?),
         };
         Ok(self.k.push(term))
@@ -570,6 +638,20 @@ pub(super) fn normal(k: &mut Kernel, t: Id, depth: usize) -> Step<Id> {
     ev.quote(v, depth)
 }
 
+pub(super) fn readback(k: &mut Kernel, t: Id, input: HashMap<Id, Option<Id>>) -> Step<Readback> {
+    let mut ev = Eval::new(k, 0);
+    ev.reify = Some(Box::new(Reify {
+        input,
+        ..Default::default()
+    }));
+    let v = ev.delay(t, 0);
+    let term = ev.quote(v, 0)?;
+    Ok(Readback {
+        term,
+        ascriptions: ev.reify.unwrap().output,
+    })
+}
+
 #[test]
 fn projected_cut_readback() {
     let mut k = Kernel::new(10_000);
@@ -584,5 +666,48 @@ fn projected_cut_readback() {
     // normal rechecks usage and the substitution baseline. Re-evaluate
     // the quoted syntax as well, including the two right projections.
     let quoted = k.normal(f, k.constant_type(f), true).unwrap();
-    assert!(k.equal(f, quoted).unwrap());
+    assert!(k.equal(f, quoted.term).unwrap());
+}
+
+#[test]
+fn scoped_ascriptions() {
+    let mut k = Kernel::new(20_000);
+    // Both branches instantiate the same projection body, at different
+    // types and depths. The second lambda also shadows the first b.
+    crate::lf_parse::Parser::new(
+        "p : type -> type = a => a & a.
+         q : type -> type = a => p a + p a.
+         project : pi (0 a : type). p a -o a = a x => snd x.
+         choose : pi (0 a : type). q a -o a =
+           a d => project a (cases d (x => x) (y => y)).
+         reuse : pi (0 a b : type). (q b -o b) & (nat -> q a -o a) =
+           a b => <choose b, b => choose a>.",
+    )
+    .unwrap()
+    .run(&mut k, false)
+    .unwrap();
+    let f = k.lookup("reuse").unwrap();
+    let ty = k.constant_type(f);
+    let first = k.normal(f, ty, true).unwrap();
+    let hints = first
+        .ascriptions
+        .iter()
+        .map(|(&x, &a)| (x, Some(a)))
+        .collect();
+    let second = readback(&mut k, first.term, hints).unwrap();
+    assert_eq!(k.render_normal(&first, 128), k.render_normal(&second, 128));
+    k.judgment(
+        second.term,
+        ty,
+        true,
+        &mut Annotations::Recheck(&second.ascriptions),
+    )
+    .unwrap();
+    // Dropping a required type or proposing an unrelated one must fail.
+    assert!(k.check_closed(first.term, ty, true).is_err());
+    let mut bad = first.ascriptions;
+    *bad.values_mut().next().unwrap() = super::NAT;
+    assert!(k
+        .judgment(first.term, ty, true, &mut Annotations::Recheck(&bad))
+        .is_err());
 }

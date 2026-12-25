@@ -91,6 +91,38 @@ enum Frame<T> {
     Projection(bool),
 }
 
+// Ascriptions belong to one quotation, never to the source language,
+// definitions or evidence graphs. Each fresh output occurrence is checked.
+pub struct Readback {
+    term: Id,
+    ascriptions: HashMap<Id, Id>,
+}
+
+enum Annotations<'a> {
+    None,
+    Record(&'a mut HashMap<Id, Option<Id>>),
+    Recheck(&'a HashMap<Id, Id>),
+}
+
+impl Annotations<'_> {
+    fn record(&mut self, t: Id, a: Id) {
+        if let Self::Record(types) = self {
+            // A shared node can occur in unrelated telescopes. Never
+            // guess if the same syntax gets two different derivations.
+            let entry = types.entry(t).or_insert(Some(a));
+            if *entry != Some(a) {
+                *entry = None;
+            }
+        }
+    }
+    fn lookup(&self, t: Id) -> Option<Id> {
+        match self {
+            Self::Recheck(types) => types.get(&t).copied(),
+            _ => None,
+        }
+    }
+}
+
 // The lexical telescope is stable, including under substitution. The
 // residual tracks only the still available linear hypotheses. Lookup
 // physically removes a key. Erased checking only uses the telescope.
@@ -960,11 +992,21 @@ impl Kernel {
         }
         nbe::convert(self, a, b, depth)
     }
-    pub fn normal(&mut self, t: Id, ty: Id, live: bool) -> Result<Id, String> {
-        let out = nbe::normal(self, t, 0)?;
-        self.check_closed(out, ty, live)?;
-        if !self.syntax_equal(t, out)? {
+    pub fn normal(&mut self, t: Id, ty: Id, live: bool) -> Result<Readback, String> {
+        let mut types = HashMap::new();
+        self.judgment(t, ty, live, &mut Annotations::Record(&mut types))?;
+        let out = nbe::readback(self, t, types)?;
+        self.judgment(
+            out.term,
+            ty,
+            live,
+            &mut Annotations::Recheck(&out.ascriptions),
+        )?;
+        if !self.syntax_equal(t, out.term)? {
             return Err("normal form disagrees with substitution".to_string());
+        }
+        if !out.ascriptions.is_empty() && !self.equal(t, out.term)? {
+            return Err("annotated readback disagrees with evaluation".into());
         }
         Ok(out)
     }
@@ -1165,9 +1207,9 @@ impl Kernel {
             }
         }
         if let Some(a) = expected {
-            Ok((a, self.check(term, a, env)?))
+            Ok((a, self.check(term, a, env, &mut Annotations::None)?))
         } else {
-            self.infer(term, env)
+            self.infer(term, env, &mut Annotations::None)
         }
     }
 
@@ -1193,15 +1235,25 @@ impl Kernel {
     // Only a linear argument inherits its caller's linear resources.
     // An unrestricted argument can still introduce its own local linear
     // binders. An erased argument cannot consume any computational input.
-    fn argument(&mut self, t: Id, ty: Id, q: Qty, env: Residual) -> Result<Residual, String> {
+    fn argument(
+        &mut self,
+        t: Id,
+        ty: Id,
+        q: Qty,
+        env: Residual,
+        ann: &mut Annotations,
+    ) -> Result<Residual, String> {
         if q == Qty::One {
-            return self.check(t, ty, env);
+            return self.check(t, ty, env, ann);
         }
-        self.check(t, ty, Residual::new(env.live && q == Qty::Many))?;
+        self.check(t, ty, Residual::new(env.live && q == Qty::Many), ann)?;
         Ok(env)
     }
     pub fn check_closed(&mut self, t: Id, a: Id, live: bool) -> Result<(), String> {
-        let rest = self.check(t, a, Residual::new(live))?;
+        self.judgment(t, a, live, &mut Annotations::None)
+    }
+    fn judgment(&mut self, t: Id, a: Id, live: bool, ann: &mut Annotations) -> Result<(), String> {
+        let rest = self.check(t, a, Residual::new(live), ann)?;
         if !rest.empty() {
             return Err("remaining linear assumptions".to_string());
         }
@@ -1212,8 +1264,8 @@ impl Kernel {
     // cannot synthesize its domain. Read back this *derived* type if
     // needed. Source terms and annotations always go through the normal
     // bidirectional rules before any such reduction.
-    fn inferred_sort(&mut self, ty: Id) -> Result<Id, String> {
-        match self.classify(ty) {
+    fn inferred_sort(&mut self, ty: Id, ann: &mut Annotations) -> Result<Id, String> {
+        match self.classify_with(ty, ann) {
             Ok(sort) => Ok(sort),
             Err(original) => {
                 let normal = nbe::normal(self, ty, self.context.len())?;
@@ -1221,8 +1273,8 @@ impl Kernel {
             }
         }
     }
-    fn object_type(&mut self, ty: Id) -> Result<(), String> {
-        if self.inferred_sort(ty)? == TYPE {
+    fn object_type(&mut self, ty: Id, ann: &mut Annotations) -> Result<(), String> {
+        if self.inferred_sort(ty, ann)? == TYPE {
             Ok(())
         } else {
             Err("type mismatch: expected an object type".to_string())
@@ -1231,18 +1283,21 @@ impl Kernel {
     pub fn infer_definition(&mut self, t: Id) -> Result<(Id, Id), String> {
         // Infer in the erased phase to discover the sort, then enforce all
         // local usage obligations when defining a computational object.
-        let (ty, _) = self.infer(t, Residual::new(false))?;
+        let (ty, _) = self.infer(t, Residual::new(false), &mut Annotations::None)?;
         if ty == KIND {
             return Err("a kind cannot be a definition body".to_string());
         }
-        let sort = self.inferred_sort(ty)?;
+        let sort = self.inferred_sort(ty, &mut Annotations::None)?;
         if sort == TYPE {
             self.check_closed(t, ty, true)?;
         }
         Ok((ty, sort))
     }
     pub fn classify(&mut self, t: Id) -> Result<Id, String> {
-        let (a, _) = self.infer(t, Residual::new(false))?;
+        self.classify_with(t, &mut Annotations::None)
+    }
+    fn classify_with(&mut self, t: Id, ann: &mut Annotations) -> Result<Id, String> {
+        let (a, _) = self.infer(t, Residual::new(false), ann)?;
         let sort = self.whnf(a)?;
         if sort == TYPE || sort == KIND {
             Ok(sort)
@@ -1250,22 +1305,28 @@ impl Kernel {
             Err("expected LF type or kind".to_string())
         }
     }
-    fn check(&mut self, t: Id, a: Id, mut env: Residual) -> Result<Residual, String> {
+    fn check(
+        &mut self,
+        t: Id,
+        a: Id,
+        mut env: Residual,
+        ann: &mut Annotations,
+    ) -> Result<Residual, String> {
         self.tick()?;
         let expected = self.whnf(a)?;
-        match (self.nodes[t], self.nodes[expected]) {
+        let rest = match (self.nodes[t], self.nodes[expected]) {
             (Inj(left, x), _) => {
                 let (a, b) = self.sum_parts(expected)?;
-                self.check(x, if left { a } else { b }, env)
+                self.check(x, if left { a } else { b }, env, ann)
             }
             (Cases(x, l, r), _) => {
-                self.object_type(expected)?;
-                let (ty, rest) = self.infer(x, env)?;
+                self.object_type(expected, ann)?;
+                let (ty, rest) = self.infer(x, env, ann)?;
                 let (a, b) = self.sum_parts(ty)?;
                 let lt = self.arrow(a, expected)?;
                 let rt = self.arrow(b, expected)?;
-                let left = self.check(l, lt, rest.clone())?;
-                let right = self.check(r, rt, rest)?;
+                let left = self.check(l, lt, rest.clone(), ann)?;
+                let right = self.check(r, rt, rest, ann)?;
                 self.agree(left, right)
             }
             (Decide, _) => {
@@ -1276,17 +1337,17 @@ impl Kernel {
                 }
             }
             (Unpack(s, h), _) => {
-                let (ty, rest) = self.infer(s, env)?;
-                self.object_type(expected)?;
+                let (ty, rest) = self.infer(s, env, ann)?;
+                self.object_type(expected, ann)?;
                 let handler = self.unpack_handler(ty, expected)?;
-                self.check(h, handler, rest)
+                self.check(h, handler, rest, ann)
             }
             (Counter(x, n), _) => {
                 let (q, dom, cod) = self.negative_product(expected)?;
-                let rest = self.argument(x, dom, q, env)?;
+                let rest = self.argument(x, dom, q, env, ann)?;
                 let instance = self.subst(cod, x)?;
                 let negative = self.push(Not(instance));
-                self.check(n, negative, rest)
+                self.check(n, negative, rest, ann)
             }
             (Lam(name, b), Pi(q, dom, cod, _)) => {
                 let level = self.context.len();
@@ -1298,7 +1359,7 @@ impl Kernel {
                 if env.live && q == Qty::One {
                     env.linear.insert(level);
                 }
-                let body = self.check(b, cod, env);
+                let body = self.check(b, cod, env, ann);
                 self.context.pop();
                 let rest = body?;
                 if rest.available(level) {
@@ -1310,12 +1371,14 @@ impl Kernel {
                 Ok(rest)
             }
             (Pair(x, y), With(left, right)) => {
-                let rest = self.check(x, left, env.clone())?;
-                let other = self.check(y, right, env)?;
+                let rest = self.check(x, left, env.clone(), ann)?;
+                let other = self.check(y, right, env, ann)?;
                 self.agree(rest, other)
             }
             _ => {
-                let (actual, rest) = self.infer(t, env)?;
+                // Checking an ascribed term may not use that same
+                // ascription as the reason it has the requested type.
+                let (actual, rest) = self.synthesize(t, env, ann)?;
                 if !self.equal(actual, expected)? {
                     return Err(format!(
                         "type mismatch: expected {}, inferred {}",
@@ -1325,9 +1388,32 @@ impl Kernel {
                 }
                 Ok(rest)
             }
-        }
+        }?;
+        // A checked argument can become the subject of an elimination
+        // after substitution, including in generated case handlers.
+        ann.record(t, a);
+        Ok(rest)
     }
-    fn infer(&mut self, t: Id, mut env: Residual) -> Result<(Id, Residual), String> {
+    fn infer(
+        &mut self,
+        t: Id,
+        env: Residual,
+        ann: &mut Annotations,
+    ) -> Result<(Id, Residual), String> {
+        if let Some(ty) = ann.lookup(t) {
+            self.judgment(ty, TYPE, false, ann)?;
+            return Ok((ty, self.check(t, ty, env, ann)?));
+        }
+        let (ty, rest) = self.synthesize(t, env, ann)?;
+        ann.record(t, ty);
+        Ok((ty, rest))
+    }
+    fn synthesize(
+        &mut self,
+        t: Id,
+        mut env: Residual,
+        ann: &mut Annotations,
+    ) -> Result<(Id, Residual), String> {
         self.tick()?;
         match self.nodes[t] {
             Inj(_, _) | Cases(_, _, _) => Err("sum term requires an expected type".to_string()),
@@ -1370,24 +1456,24 @@ impl Kernel {
                         return Err("type parameters must have quantity 0".to_string());
                     }
                 } else if q == Qty::Zero {
-                    self.classify(dom)?;
+                    self.classify_with(dom, ann)?;
                 } else {
-                    self.check_closed(dom, TYPE, false)?;
+                    self.judgment(dom, TYPE, false, ann)?;
                 }
                 self.context.push(Local {
                     ty: dom,
                     grade: Qty::Zero,
                     name: None,
                 });
-                let sort = self.classify(cod);
+                let sort = self.classify_with(cod, ann);
                 self.context.pop();
                 Ok((sort?, env))
             }
             App(f, x) => {
-                let (fty, rest) = self.infer(f, env)?;
+                let (fty, rest) = self.infer(f, env, ann)?;
                 let ty = self.whnf(fty)?;
                 if let Pi(q, dom, cod, _) = self.nodes[ty] {
-                    let remaining = self.argument(x, dom, q, rest)?;
+                    let remaining = self.argument(x, dom, q, rest, ann)?;
                     let result = self.subst(cod, x)?;
                     Ok((result, remaining))
                 } else {
@@ -1399,20 +1485,20 @@ impl Kernel {
             }
             Lam(_, _) => Err("lambda requires an expected pi type".to_string()),
             With(a, b) => {
-                self.check_closed(a, TYPE, false)?;
-                self.check_closed(b, TYPE, false)?;
+                self.judgment(a, TYPE, false, ann)?;
+                self.judgment(b, TYPE, false, ann)?;
                 Ok((TYPE, env))
             }
             Pair(a, b) => {
-                let (x, left) = self.infer(a, env.clone())?;
-                let (y, right) = self.infer(b, env)?;
-                self.object_type(x)?;
-                self.object_type(y)?;
+                let (x, left) = self.infer(a, env.clone(), ann)?;
+                let (y, right) = self.infer(b, env, ann)?;
+                self.object_type(x, ann)?;
+                self.object_type(y, ann)?;
                 let rest = self.agree(left, right)?;
                 Ok((self.push(With(x, y)), rest))
             }
             Proj(l, a) => {
-                let (ty, rest) = self.infer(a, env)?;
+                let (ty, rest) = self.infer(a, env, ann)?;
                 let p = self.whnf(ty)?;
                 if let With(x, y) = self.nodes[p] {
                     Ok((if l { x } else { y }, rest))
@@ -1421,14 +1507,14 @@ impl Kernel {
                 }
             }
             Not(a) => {
-                self.check_closed(a, TYPE, false)?;
+                self.judgment(a, TYPE, false, ann)?;
                 Ok((TYPE, env))
             }
             Cut(a, b) => {
-                let (ty, rest) = self.infer(a, env)?;
-                self.object_type(ty)?;
+                let (ty, rest) = self.infer(a, env, ann)?;
+                self.object_type(ty, ann)?;
                 let dual = self.push(Not(ty));
-                Ok((self.void, self.check(b, dual, rest)?))
+                Ok((self.void, self.check(b, dual, rest, ann)?))
             }
         }
     }
@@ -1478,11 +1564,17 @@ impl Kernel {
         }
     }
     pub fn render(&self, t: Id, d: usize) -> String {
+        self.render_at(t, d, None)
+    }
+    pub fn render_normal(&self, nf: &Readback, d: usize) -> String {
+        self.render_at(nf.term, d, Some(&nf.ascriptions))
+    }
+    fn render_at(&self, t: Id, d: usize, types: Option<&HashMap<Id, Id>>) -> String {
         if d == 0 {
             return "...".to_string();
         }
-        let sub = |i| self.render(i, d - 1);
-        match self.nodes[t] {
+        let sub = |i| self.render_at(i, d - 1, types);
+        let text = match self.nodes[t] {
             Decide => "decide".to_string(),
             Unpack(s, h) => format!("unpack ({}) ({})", sub(s), sub(h)),
             Counter(x, n) => format!("counter {} {}", sub(x), sub(n)),
@@ -1508,6 +1600,10 @@ impl Kernel {
             Cases(s, l, r) => format!("cases {} {} {}", sub(s), sub(l), sub(r)),
             Proj(l, a) => format!("{} {}", if l { "fst" } else { "snd" }, sub(a)),
             Cut(x, y) => format!("cut {} {}", sub(x), sub(y)),
+        };
+        match types.and_then(|types| types.get(&t)) {
+            Some(&ty) => format!("({text} : {})", sub(ty)),
+            None => text,
         }
     }
 }

@@ -18,7 +18,7 @@ pub use checkpoint::Cache;
 use checkpoint::Choice;
 pub(crate) use integer_domain::Domain;
 use integer_domain::Window;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[cfg(all(test, feature = "bench"))]
 pub(crate) mod snapshots {
@@ -79,6 +79,31 @@ enum List {
     Ready(Vec<Id>),
     Open,
     Invalid,
+}
+
+// One layer of a solved value, common to groundness and display.
+enum Value<'a> {
+    Number(Word),
+    List(Vec<Id>),
+    Call(&'a str, &'a [Id]),
+}
+
+enum DisplayError {
+    Open,
+    TooDeep,
+}
+
+// On the ordinary path rendering already visits every argument. Only
+// a cutoff needs a separate check for open arguments beyond that point.
+fn displayed(
+    result: Result<String, DisplayError>,
+    ground: impl FnOnce() -> bool,
+) -> Result<Option<String>, String> {
+    match result {
+        Ok(text) => Ok(Some(text)),
+        Err(DisplayError::TooDeep) if ground() => Err("answer too deep".into()),
+        Err(_) => Ok(None),
+    }
 }
 
 // Both the DFS stack and the decoder select by the same ordered index.
@@ -831,7 +856,52 @@ impl State {
         let proof = self.lf_term(args[args.len() - 1], p, 0)?;
         Ok(format!("%check {} : {}.\n", proof, goal))
     }
-    fn answer(&self, query: &Query, p: &mut Pool) -> Option<String> {
+    fn value(&self, id: Id, p: &mut Pool) -> Option<Value<'_>> {
+        if let Some(n) = self.num(id, p) {
+            return Some(Value::Number(n));
+        }
+        match &self.heap[self.get(id)] {
+            Term::Nil | Term::Cons(_, _) => match self.list(id) {
+                List::Ready(xs) => Some(Value::List(xs)),
+                _ => None,
+            },
+            Term::Call(f, args) if arithmetic(f, args.len()).is_none() => {
+                Some(Value::Call(f, args))
+            }
+            _ => None,
+        }
+    }
+
+    // Check the whole answer, including arguments outside an LF claim.
+    // Sharing and display depth have no bearing on whether a value is closed.
+    fn ground(&self, query: &Query, p: &mut Pool) -> bool {
+        let Term::Call(op, args) = &self.heap[self.get(query.root)] else {
+            return false;
+        };
+        let mut work = args.clone();
+        if op == "=" && args.len() == 2 {
+            work.extend(query.bindings.iter().map(|&(_, i)| i));
+        }
+        self.ground_terms(work, p)
+    }
+    fn ground_terms(&self, mut work: Vec<Id>, p: &mut Pool) -> bool {
+        let mut seen = HashSet::new();
+        while let Some(i) = work.pop() {
+            let id = self.get(i);
+            if matches!(self.heap[id], Term::Num(_)) || !seen.insert(id) {
+                continue;
+            }
+            match self.value(id, p) {
+                Some(Value::Number(_)) => (),
+                Some(Value::Call(_, args)) => work.extend(args),
+                Some(Value::List(xs)) => work.extend(xs),
+                None => return false,
+            }
+        }
+        true
+    }
+
+    fn answer(&self, query: &Query, p: &mut Pool) -> Result<String, DisplayError> {
         // Nested equality reifies to the squared difference. At the
         // query root it is a constraint, so report the solution.
         if let Term::Call(op, args) = &query.nodes[query.root] {
@@ -839,29 +909,24 @@ impl State {
                 let left = self.render(args[0], p, 0)?;
                 let right = self.render(args[1], p, 0)?;
                 if query.bindings.is_empty() {
-                    return Some(format!("{} = {}", left, right));
+                    return Ok(format!("{} = {}", left, right));
                 }
                 let mut parts = Vec::new();
                 for (name, id) in &query.bindings {
                     parts.push(format!("{} = {}", name, self.render(*id, p, 0)?));
                 }
-                return Some(parts.join(", "));
+                return Ok(parts.join(", "));
             }
         }
         self.render(query.root, p, 0)
     }
-    fn render(&self, id: Id, p: &mut Pool, depth: usize) -> Option<String> {
+    fn render(&self, id: Id, p: &mut Pool, depth: usize) -> Result<String, DisplayError> {
         if depth > 128 {
-            return None;
+            return Err(DisplayError::TooDeep);
         }
-        if let Some(w) = self.num(id, p) {
-            return Some(p.show(w));
-        }
-        match &self.heap[self.get(id)] {
-            Term::Nil | Term::Cons(_, _) => {
-                let List::Ready(xs) = self.list(id) else {
-                    return None;
-                };
+        match self.value(id, p).ok_or(DisplayError::Open)? {
+            Value::Number(w) => Ok(p.show(w)),
+            Value::List(xs) => {
                 let mut out = String::from("[");
                 for (i, v) in xs.into_iter().enumerate() {
                     if i != 0 {
@@ -870,9 +935,9 @@ impl State {
                     out.push_str(&self.render(v, p, depth + 1)?);
                 }
                 out.push(']');
-                Some(out)
+                Ok(out)
             }
-            Term::Call(f, args) if arithmetic(f, args.len()).is_none() => {
+            Value::Call(f, args) => {
                 let mut s = builtin::spelling(f).to_owned();
                 for &j in args {
                     let a = self.render(j, p, depth + 1)?;
@@ -887,9 +952,8 @@ impl State {
                         s.push_str(&a);
                     }
                 }
-                Some(s)
+                Ok(s)
             }
-            _ => None,
         }
     }
 }
@@ -1083,7 +1147,7 @@ impl State {
     // A discarded numeric result (for instance 0 * (u + 1)) must not
     // turn a closed answer into "unresolved". A list of total definitions
     // can always be satisfied if each output is fresh even after aliasing.
-    // Render still requires the query itself to be ground.
+    // Display and proof output both require the query itself to be ground.
     fn only_unused_definitions(&self) -> bool {
         let mut seen = vec![false; self.heap.len()];
         for job in &self.delayed {
@@ -1387,53 +1451,59 @@ fn drive(
                         }
                         break;
                     }
-                    if let Some(answer) = s.answer(query, p) {
-                        if reconstruct {
-                            let proof = s.evidence(query.root, p, 0, prog)?;
-                            let mut cert =
-                                format!("%check {} : {}.\n", proof, s.lf_term(query.root, p, 0)?);
-                            let ids = query.inputs();
-                            if !ids.is_empty() {
-                                cert.push_str("%inputs");
-                                let Some(values) = ids
-                                    .iter()
-                                    .map(|&id| s.num(id, p))
-                                    .collect::<Option<Vec<_>>>()
-                                else {
-                                    unresolved = true;
-                                    break;
-                                };
-                                for n in values {
-                                    cert.push(' ');
-                                    cert.push_str(&p.show(n));
-                                }
-                                cert.push_str(".\n");
-                            }
-                            if let Output::Checked(k) = &mut output {
-                                crate::lf_parse::check_answer(k, query, &cert)?;
-                            } else {
-                                return Ok(cert);
-                            }
-                        } else if certify {
-                            return s.certificate(query.root, p);
-                        }
-                        out.push_str(&answer);
-                        out.push('\n');
-                        if witness {
-                            for &(line, id) in &s.calls {
-                                if line == 0 {
-                                    continue;
-                                }
-                                if let Some(fact) = s.render(id, p, 0) {
-                                    out.push_str(&format!("  line {}  {}\n", line, fact));
-                                }
-                            }
-                        }
-                        if !query.all {
-                            return Ok(out);
-                        }
-                    } else {
+                    if (reconstruct || certify) && !s.ground(query, p) {
                         unresolved = true;
+                        break;
+                    }
+                    if reconstruct {
+                        let proof = s.evidence(query.root, p, 0, prog)?;
+                        let mut cert =
+                            format!("%check {} : {}.\n", proof, s.lf_term(query.root, p, 0)?);
+                        let ids = query.inputs();
+                        if !ids.is_empty() {
+                            cert.push_str("%inputs");
+                            let Some(values) = ids
+                                .iter()
+                                .map(|&id| s.num(id, p))
+                                .collect::<Option<Vec<_>>>()
+                            else {
+                                unresolved = true;
+                                break;
+                            };
+                            for n in values {
+                                cert.push(' ');
+                                cert.push_str(&p.show(n));
+                            }
+                            cert.push_str(".\n");
+                        }
+                        if let Output::Checked(k) = &mut output {
+                            crate::lf_parse::check_answer(k, query, &cert)?;
+                        } else {
+                            return Ok(cert);
+                        }
+                    } else if certify {
+                        return s.certificate(query.root, p);
+                    }
+                    let Some(answer) = displayed(s.answer(query, p), || s.ground(query, p))? else {
+                        unresolved = true;
+                        break;
+                    };
+                    out.push_str(&answer);
+                    out.push('\n');
+                    if witness {
+                        for &(line, id) in &s.calls {
+                            if line == 0 {
+                                continue;
+                            }
+                            if let Some(fact) =
+                                displayed(s.render(id, p, 0), || s.ground_terms(vec![id], p))?
+                            {
+                                out.push_str(&format!("  line {}  {}\n", line, fact));
+                            }
+                        }
+                    }
+                    if !query.all {
+                        return Ok(out);
                     }
                     break;
                 }

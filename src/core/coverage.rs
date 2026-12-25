@@ -4,14 +4,23 @@
 //! failed refinement or stuck computation cannot discharge an obligation.
 #[path = "rule_tree.rs"]
 mod rule_tree;
+#[path = "schedule.rs"]
+mod schedule;
 use super::*;
 use crate::lf::modes::Direction;
 pub use rule_tree::export as export_rule_tree;
+pub use schedule::export as schedule;
 
 // Constructor arguments are represented by distinct first-order symbols.
 // Their types can be higher-order, but the indices compared here must be
 // first-order patterns. The test is intentionally conservative.
 fn pattern(k: &mut Kernel, t: Id) -> Result<(), String> {
+    expression(k, t, true)
+}
+
+// A premise argument may *apply* an already known higher-order parameter.
+// Such applications cannot be inverted when learning new parameters.
+fn expression(k: &mut Kernel, t: Id, invert: bool) -> Result<(), String> {
     k.tick()?;
     match k.node(t) {
         Symbol(_) | Num(_) => Ok(()),
@@ -21,9 +30,9 @@ fn pattern(k: &mut Kernel, t: Id) -> Result<(), String> {
         Lam(_, body) if matches!(k.node(body),App(f,x) if matches!(k.node(f), Symbol(_)) && matches!(k.node(x),Var(0))) => {
             Ok(())
         }
-        App(f, x) if k.rigid_head(t).is_some() => {
-            pattern(k, f)?;
-            pattern(k, x)
+        App(f, x) if !invert || k.rigid_head(t).is_some() => {
+            expression(k, f, invert)?;
+            expression(k, x, invert)
         }
         _ => Err(format!("unsupported coverage pattern {}", k.render(t, 4))),
     }
@@ -31,9 +40,15 @@ fn pattern(k: &mut Kernel, t: Id) -> Result<(), String> {
 
 // Instantiate the binders with fresh variables, collecting both the
 // domains and the resulting constructor application.
+struct Slot {
+    domain: Id,
+    variable: Id,
+    grade: Qty,
+    binder: Binder,
+}
+
 struct Instance {
-    slots: Vec<(Id, Id)>,
-    premises: Vec<Id>,
+    slots: Vec<Slot>,
     value: Id,
     result: Id,
 }
@@ -43,22 +58,22 @@ impl Elab<'_> {
         let mut result = self.k.constant_type(head);
         let mut value = head;
         let mut slots = Vec::new();
-        let mut premises = Vec::new();
         loop {
             result = self.k.whnf(result)?;
-            let Pi(_, dom, body, vis) = self.k.node(result) else {
+            let Pi(grade, domain, body, binder) = self.k.node(result) else {
                 break;
             };
             let hole = self.fresh(head, slots.len() + 1);
-            if vis == Binder::Arrow {
-                premises.push(dom)
-            }
-            slots.push((dom, hole));
+            slots.push(Slot {
+                domain,
+                variable: hole,
+                grade,
+                binder,
+            });
             value = self.k.push(App(value, hole));
             result = self.k.subst(body, hole)?;
         }
         Ok(Instance {
-            premises,
             slots,
             value,
             result,
@@ -76,7 +91,11 @@ impl Elab<'_> {
         let mut equations = Vec::new();
         for (&i, &head) in split.iter().zip(heads) {
             let constructor = self.instance(head)?;
-            let (domain, input) = goal.slots[i];
+            let Slot {
+                domain,
+                variable: input,
+                ..
+            } = goal.slots[i];
             equations.push((domain, constructor.result));
             equations.push((input, constructor.value));
         }
@@ -97,7 +116,7 @@ impl Elab<'_> {
         }
         let fields = inputs
             .iter()
-            .map(|&i| self.copy(goal.slots[i].1, 0, 0, None, false))
+            .map(|&i| self.copy(goal.slots[i].variable, 0, 0, None, false))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(fields))
     }
@@ -234,11 +253,17 @@ pub fn covers(k: &mut Kernel, name: &str, dirs: &[Direction]) -> Result<String, 
 
 // Export the unsplit problem. Each axis contains the entire input
 // constructor signature. The independent checker regenerates all tuples.
+enum Names {
+    Arena,
+    Indexed(HashMap<Id, usize>),
+}
+
 fn encode(
     k: &mut Kernel,
     t: Id,
     vars: &mut HashMap<Id, usize>,
     out: &mut String,
+    names: &mut Names,
 ) -> Result<(), String> {
     k.tick()?;
     match k.node(t) {
@@ -247,23 +272,50 @@ fn encode(
             let id = vars.entry(t).or_insert(next);
             out.push_str(&format!(" v{}", id));
         }
-        Const => out.push_str(&format!(" c{}", t)),
+        Const => {
+            let id = match names {
+                Names::Arena => t,
+                Names::Indexed(ids) => {
+                    let next = ids.len();
+                    *ids.entry(t).or_insert(next)
+                }
+            };
+            out.push_str(&format!(" c{id}"));
+        }
         Num(n) => out.push_str(&format!(" n{}", k.pool.show(n))),
         App(f, x) => {
             out.push_str(" @");
-            encode(k, f, vars, out)?;
-            encode(k, x, vars, out)?;
+            encode(k, f, vars, out, names)?;
+            encode(k, x, vars, out, names)?;
         }
         Lam(_, body) => {
             // 'pattern' has established that this is exactly λx. F x.
             if let App(f, _) = k.node(body) {
-                encode(k, f, vars, out)?;
+                encode(k, f, vars, out, names)?;
             } else {
                 return Err("unsupported coverage abstraction".into());
             }
         }
         _ => return Err("unsupported coverage expression".into()),
     }
+    Ok(())
+}
+
+fn row(
+    k: &mut Kernel,
+    tag: &str,
+    terms: &[Id],
+    vars: &mut HashMap<Id, usize>,
+    out: &mut String,
+    names: &mut Names,
+    invert: bool,
+) -> Result<(), String> {
+    out.push_str(tag);
+    for &t in terms {
+        expression(k, t, invert)?;
+        encode(k, t, vars, out, names)?;
+    }
+    out.push('\n');
     Ok(())
 }
 
@@ -274,50 +326,54 @@ fn line(
     vars: &mut HashMap<Id, usize>,
     out: &mut String,
 ) -> Result<(), String> {
-    out.push_str(tag);
-    for &t in terms {
-        pattern(k, t)?;
-        encode(k, t, vars, out)?;
-    }
-    out.push('\n');
-    Ok(())
+    row(k, tag, terms, vars, out, &mut Names::Arena, true)
 }
 
-pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
-    let Matrix {
-        family,
-        inputs,
-        split,
-        axes,
-        rules,
-    } = matrix(k, name, None)?;
-    let written = HashSet::new();
-    let mut e = Elab::new(k, &written, &[], None);
-    let mut out = format!("NO-COVER-1 {} {}\n", axes.len(), rules.len());
+fn input_axes(
+    e: &mut Elab<'_>,
+    m: &Matrix,
+    goal: &Instance,
+    out: &mut String,
+    names: &mut Names,
+) -> Result<(), String> {
     let mut vars = HashMap::new();
-    let goal = e.instance(family)?;
-    let args: Vec<_> = inputs.iter().map(|&i| goal.slots[i].1).collect();
-    line(e.k, "inputs", &args, &mut vars, &mut out)?;
-    for (i, heads) in split.into_iter().zip(axes) {
-        let (ty, x) = goal.slots[i];
-        line(
+    let args: Vec<_> = m.inputs.iter().map(|&i| goal.slots[i].variable).collect();
+    row(e.k, "inputs", &args, &mut vars, out, names, true)?;
+    for (&i, heads) in m.split.iter().zip(&m.axes) {
+        let slot = &goal.slots[i];
+        row(
             e.k,
             &format!("axis {}", heads.len()),
-            &[x, ty],
+            &[slot.variable, slot.domain],
             &mut vars,
-            &mut out,
+            out,
+            names,
+            true,
         )?;
-        for head in heads {
+        for &head in heads {
             let head = e.instance(head)?;
-            line(
+            row(
                 e.k,
                 "choice",
                 &[head.value, head.result],
                 &mut vars,
-                &mut out,
+                out,
+                names,
+                true,
             )?;
         }
     }
+    Ok(())
+}
+
+pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
+    let m = matrix(k, name, None)?;
+    let written = HashSet::new();
+    let mut e = Elab::new(k, &written, &[], None);
+    let mut out = format!("NO-COVER-1 {} {}\n", m.axes.len(), m.rules.len());
+    let goal = e.instance(m.family)?;
+    input_axes(&mut e, &m, &goal, &mut out, &mut Names::Arena)?;
+    let Matrix { rules, inputs, .. } = m;
     for rule in rules {
         let mut t = e.instance(rule)?.result;
         let mut fields = Vec::new();
@@ -379,7 +435,8 @@ pub fn outputs(k: &mut Kernel, name: &str) -> Result<String, String> {
             pattern(e.k, head[i])?;
             collect(e.k, head[i], &mut known);
         }
-        for call in instance.premises {
+        for slot in instance.slots.iter().filter(|s| s.binder == Binder::Arrow) {
+            let call = slot.domain;
             let (callee, args) = spine(e.k, call);
             if callee != family || args.len() != last + 1 {
                 return Err("output coverage requires direct calls to the same family".into());

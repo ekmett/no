@@ -344,6 +344,59 @@ The theorem does not prove that the projection found every call, or that
 the matched fields themselves have well-typed inhabitants. Passing these
 checks does not install an LF theorem.
 
+## Indexed clause schedules
+
+A clause also needs a value for **every parameter**. Add
+`{0 impossible : of (lit 0) (arr base base)} ->` to the start of
+`presApp`. Both matrix projections above stay byte-for-byte identical.
+But the only typing constructor for a literal gives it type `base`.
+The extra parameter cannot be filled in a canonical application of
+the clause. The [schedule tests](tests/schedule.py) also place this
+parameter between recursive calls.
+
+Regenerate the schedule from the intended source and its imports.
+
+```sh
+d=$(mktemp -d)
+for name in stlc linear-stlc; do
+  target/release/no --schedule pres "examples/$name.no" > "$d/plan"
+  formal/.lake/build/bin/no-lean --schedule "$d/plan"
+done
+```
+
+The [projection](src/core/schedule.rs) uses the checked mode, declared
+empty world, structural order and frozen constructor families. It
+records all erased parameters, all direct unrestricted recursive calls
+in telescope order, their full argument lists and the conclusion. Each
+parameter keeps its original level even across a premise proof. The
+reader derives each call's result type by substituting its inputs into
+the **same** output schema.
+
+For `presApp`, the first result has type `of (lam f) (arr a b)`.
+Only `ofLam` can match. The match supplies `db`, the second result
+supplies `dv`, and the third request uses both in `db v dv`.
+An additional typing for a lambda at `base` is impossible at the first
+call's indices. An additional typing at `arr a b` can invalidate
+the inversion even when input coverage still passes.
+
+[The schedule theorem](formal/Schedule.lean) and its
+[text entry point](formal/ScheduleText.lean) give a local rule tree
+satisfying `Ready` and `Builds` for every closed input instance whose
+constructor choices satisfy the projected index equations. The tree
+follows a matching clause. Each request is closed and decreases on
+the selected argument. Every compatible constructor returned at a
+call must extend the current substitution without changing any earlier
+bindings. At a leaf, one substitution fills all parameter slots and
+instantiates the conclusion and each premise.
+
+The Rust projection supplies the statement. A saved plan alone cannot
+identify the intended source. This check treats constructor fields as
+opaque and abstracts from their usage grades, so ordinary and linear
+typing can have the same schedule. It does not establish that every
+recursive request has canonical LF inputs. In particular, `db v dv`
+still needs the substitution and resource theorem for the typing
+hypothesis. That obligation separates this local check from `%total`.
+
 ## Totality of a typed rule tree
 
 [Totality.lean](formal/Totality.lean) separates a missing branch, a
