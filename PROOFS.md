@@ -770,10 +770,15 @@ ordered five-column evaluations with zero active data. The theorem uses
 the full product of uniform field choices. It preserves repeated reads
 and leaves the public selectors unchanged.
 
+[AdaptiveMask.lean](formal/AdaptiveMask.lean) also allows a bounded
+sequence of points chosen from the earlier evaluations. A new point
+requires a remaining reserved row. A repeated point costs none. The
+observer sees no other function of the coins.
+
 The command remains a full-data algebra test. The simulator excludes the
 integer record, digest, public cut values, commitments, authentication
-paths, further FRI layers and adaptive queries. It proves no privacy
-property of the public proof. The diagnostic row count is a test input.
+paths and further FRI layers. It proves no privacy property of the public
+proof. The diagnostic row count is a test input.
 
 ### Standalone FRI openings
 

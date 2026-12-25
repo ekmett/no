@@ -1540,6 +1540,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.agrees_on_trace](Mask.lean) | A vanishing-polynomial mask preserves every point where the vanishing factor is zero. | Alternative masking design |
 | [No.PaddingMask.Schedule.observe_lift and constraints](PaddingMask.lean) | Interpolating a correction that vanishes on active and alignment rows gives a right inverse at fixed outside points. Reserved rows keep both selectors zero. | [Padding diagnostic](../proof/src/field/padding.rs) |
 | [No.PaddingMask.Schedule.simulator, uniform and growth](PaddingMask.lean) | With enough reserved rows, translating independent mask choices preserves the ordered five-column observations. A full domain must grow for a nonempty observation list. | [Observation model](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
+| [No.PaddingMask.Schedule.coupled, inverse and adaptive_uniform](AdaptiveMask.lean) | An observer may choose later points from earlier replies. Equal transcript counts hold when the distinct points on each branch fit in the reserve. | [Adaptive observations](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
@@ -1644,10 +1645,29 @@ The public view contains the whole schedule, including lengths, roots,
 selectors and fixed challenges, followed by ordered five-column samples.
 The simulator receives only that schedule and coins. Uniformity means
 permutation of outputs across a complete enumeration of the independent
-choices for every reserved data cell. The result excludes adaptive
-selection, reused or correlated coins, integer disclosures, commitments,
-authentication paths and further FRI observations. It makes no claim
-about the randomness source or the privacy of an actual proof.
+choices for every reserved data cell.
+
+[AdaptiveMask.lean](AdaptiveMask.lean) lets a public observer ask for
+more points after seeing that initial view. It receives the ordered point
+list and every five-column reply so far. It can stop or ask again up to
+a public limit. A trace root or a request exceeding the distinct-point
+budget stops the run without releasing an answer. Repeated reads return
+the same value. A full domain admits no samples.
+
+For each completed branch, `toSim` translates the coins using only that
+branch's points to compute the correction for the given data. Agreement
+on the final list implies agreement on every prefix, so the simulator
+chooses exactly that branch. Conversely, `fromSim` runs the observer
+on the simulated view to recover the same points and subtracts the
+same shift. This gives one permutation of all coin assignments even
+when the union of the possible branches exceeds the reserve.
+The simulator simply runs the observer with zero active data and fresh
+independent coins. Only the proof of equivalence uses the private data.
+
+Both results exclude reused or correlated coins, integer disclosures,
+commitments, authentication paths and further FRI observations. They
+make no claim about the randomness source or the privacy of an actual
+proof.
 
 These statements concern abstract values, gate lists and fields. A concrete
 refinement proof would also have to account for parsing, finite word widths,

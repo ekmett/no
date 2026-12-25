@@ -413,10 +413,18 @@ coins for the three data cells of each reserved row. Lean proves equal
 counts for the resulting five-column views under complete finite
 enumeration. Repeated points yield the same value each time.
 
-An exactly full domain has no reserved rows. The theorem then covers an
-empty observation list. Reserving for a nonempty list at that boundary
-at least doubles the padded size. A joint simulator for commitments,
-public links and adaptively selected observations remains open.
+The [adaptive extension](formal/AdaptiveMask.lean) allows a public
+observer to choose each new point from the earlier points and replies.
+Only the distinct points on one run must fit the reserve. For example,
+two reserved rows allow a first query at one point and a second at
+either of two others depending on the first reply. The simulator uses
+the same observer and fresh coins. It matches the joint counts of
+the point sequence, the replies and the stopping length.
+
+An exactly full domain has no reserved rows, so the observer receives
+no samples. Reserving for any sample at that boundary at least doubles
+the padded size. A joint simulator including commitments, public links
+and the rest of the transcript remains open.
 
 **Exit test.** Specify the public observation and simulator, including
 lengths and transcript challenges. Include the exactly-full trace case.

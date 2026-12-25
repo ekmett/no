@@ -19,6 +19,20 @@ theorem agrees_on_trace (observe : (J → F) → I → F) (data vanish : I → F
   unfold masked
   grind
 
+-- A specified translation suffices when it realizes the difference
+-- in the two deterministic parts. Its inverse subtracts the same shift.
+theorem mask_shift
+    {observe : (J → F) → I → F}
+    (additive : ∀ u v i, observe (fun j => u j + v j) i = observe u i + observe v i)
+    {a b vanish : I → F} {delta : J → F}
+    (realizes : ∀ i, a i - b i = vanish i * observe delta i) (r : J → F) :
+    masked observe a vanish r = masked observe b vanish (fun j => r j + delta j) := by
+  funext i
+  unfold masked
+  rw [additive]
+  specialize realizes i
+  grind
+
 -- For example, observe can evaluate the masking polynomial at the
 -- requested points. Coupling consists of translating its coefficients.
 theorem mask_translation
@@ -34,10 +48,9 @@ theorem mask_translation
   refine ⟨fun r j => r j + delta j, fun r j => r j - delta j, ?_, ?_, ?_⟩
   · intro r; funext j; grind
   · intro r; funext j; grind
-  · intro r
-    funext i
-    unfold masked
-    rw [additive, h]
+  · apply mask_shift additive
+    intro i
+    rw [h]
     have nz := outside i
     grind
 
@@ -50,6 +63,7 @@ theorem fold_pair (e o x beta : F) (nx : x ≠ 0) (odd : (2 : F) ≠ 0) :
   grind
 
 #print axioms agrees_on_trace
+#print axioms mask_shift
 #print axioms mask_translation
 #print axioms fold_pair
 end No

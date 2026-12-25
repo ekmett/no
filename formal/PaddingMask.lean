@@ -284,27 +284,51 @@ theorem empty (h : s.points = []) (data : Data F) (coins : s.Coins) :
     s.view data coins = s.simulate coins := by
   simp [view,simulate,h]
 
-theorem simulator (valid : s.Valid) (data : Data F) :
-    ∃ forward backward : s.Coins → s.Coins,
-      (∀ r, backward (forward r) = r) ∧ (∀ r, forward (backward r) = r) ∧
-      ∀ r, s.view data r = s.simulate (forward r) := by
-  obtain ⟨f,g,left,right,same⟩ := mask_translation s.observe s.observe_add (s.onto valid)
-    (s.primary data) (s.primary (fun _ _ => 0)) (fun _ => 1) (by intro; grind)
-  refine ⟨f,g,left,right,?_⟩
-  intro coins
+-- This translation depends on the requested points. Expose it so a
+-- transcript can choose its own shift and reconstruct it in reverse.
+def offset (data : Data F) : s.Coins :=
+  s.lift (fun p => s.primary data p - s.primary (fun _ _ => 0) p)
+
+theorem shifted (valid : s.Valid) (data : Data F) (coins : s.Coins) :
+    s.view data coins = s.simulate (fun i => coins i + s.offset data i) := by
+  have same := mask_shift s.observe_add (a := s.primary data)
+    (b := s.primary (fun _ _ => 0)) (vanish := fun _ => 1) (delta := s.offset data)
+    (by intro; rw [offset,s.observe_lift valid]; grind) coins
   apply congrArg (Prod.mk s)
   apply List.map_congr_left
   intro x hx
   apply Extraction.ext
   intro col
   have hit (j : Column) := (s.at_point data coins j hx).trans
-    ((congrFun (same coins) (j,⟨x,hx⟩)).trans
-      (s.at_point (fun _ _ => 0) (f coins) j hx).symm)
+    ((congrFun same (j,⟨x,hx⟩)).trans
+      (s.at_point (fun _ _ => 0) (fun i => coins i + s.offset data i) j hx).symm)
   cases col with
   | x => exact hit .x
   | y => exact hit .y
   | z => exact hit .z
   | add | mul => rfl
+
+theorem simulator (valid : s.Valid) (data : Data F) :
+    ∃ forward backward : s.Coins → s.Coins,
+      (∀ r, backward (forward r) = r) ∧ (∀ r, forward (backward r) = r) ∧
+      ∀ r, s.view data r = s.simulate (forward r) := by
+  refine ⟨fun r i => r i + s.offset data i,fun r i => r i - s.offset data i,
+    ?_,?_,s.shifted valid data⟩ <;> intro r <;> funext i <;> grind
+
+-- Relabeling the complete space of independent choices by a bijection
+-- preserves multiplicities. The bijection can depend on the full input.
+theorem permute_coins {C : Type} (allCoins : List C) (once : allCoins.Nodup)
+    (full : ∀ r, r ∈ allCoins) {f g : C → C}
+    (left : ∀ r, g (f r) = r) (right : ∀ r, f (g r) = r) :
+    (allCoins.map f).Perm allCoins := by
+  classical
+  have distinct : (allCoins.map f).Nodup :=
+    List.pairwise_map.mpr (List.Pairwise.imp
+      (fun {x y} ne eq => ne ((left x).symm.trans ((congrArg g eq).trans (left y)))) once)
+  apply List.perm_iff_count.mpr
+  intro r
+  have hit : r ∈ allCoins.map f := List.mem_map.mpr ⟨g r,full _,right _⟩
+  rw [distinct.count,once.count,if_pos hit,if_pos (full r)]
 
 -- In a finite uniform experiment enumerate the complete independent
 -- product once. The two lists of observations agree up to permutation.
@@ -314,16 +338,8 @@ theorem uniform {B : Type} (valid : s.Valid) (data : Data F)
     (process : Schedule F × List (Air.Row F) → B) :
     (allCoins.map (fun r => process (s.view data r))).Perm
       (allCoins.map (fun r => process (s.simulate r))) := by
-  classical
   obtain ⟨f,g,left,right,same⟩ := s.simulator valid data
-  have distinct : (allCoins.map f).Nodup :=
-    List.pairwise_map.mpr (List.Pairwise.imp
-      (fun {x y} ne eq => ne ((left x).symm.trans ((congrArg g eq).trans (left y)))) once)
-  have perm : (allCoins.map f).Perm allCoins := by
-    apply List.perm_iff_count.mpr
-    intro r
-    have hit : r ∈ allCoins.map f := List.mem_map.mpr ⟨g r,full _,right _⟩
-    rw [distinct.count,once.count,if_pos hit,if_pos (full r)]
+  have perm := permute_coins allCoins once full left right
   have obs := perm.map (fun r => process (s.simulate r))
   simpa only [List.map_map,Function.comp_def,same] using obs
 
@@ -408,6 +424,7 @@ private def readout (rows : List (Air.Row Rat)) :=
 #print axioms full
 #print axioms growth
 #print axioms empty
+#print axioms shifted
 #print axioms simulator
 #print axioms uniform
 #print axioms interpolates
