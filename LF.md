@@ -2339,14 +2339,56 @@ horizons. This accounts for silent instructions before the first pause.
   At unchanged limits `unchanged` preserves the entire deferred path
   and emits no callbacks.
 
+### Recovering a session from a borrowed pause
+
+[CursorFrames](examples/CursorFrames.no) starts at the borrowed slice
+after an emitted instruction. [`Instructions::visit_parents`](runtime/src/expr.rs)
+reports the outstanding additions from outermost to innermost. For a
+left child, the right operand still runs before its addition. For a right
+child only the addition remains. Folding in that order puts the innermost
+work first. The visitor borrows each pending operand without expanding it.
+Before the first expression instruction it returns `None`.
+
+`frameOK` identifies the expanded path with the remaining program.
+`stepFrames` descends into a pending right operand, pops an addition
+or takes an instruction from the slice. `stepOK` proves that putting
+the next instruction back in front of the resulting code recovers the
+whole remainder. `stepSize` accounts for exactly one instruction on
+success and zero at exhaustion. A load already held by the session is
+outside that count.
+
+[SessionBoundary](examples/SessionBoundary.no) takes a reason, stack,
+history and the fields carried by that reason. `advanceBoundary` needs
+neither a logical cursor nor a proposed offset. A blocked load keeps its
+address separate from the parent chain and starts at the old read limit.
+A waiting caller has a positive command balance and starts at the old
+reply limit. A caller out of commands starts at pulse zero even after a
+grant. `fundOK` checks the restored receipt with any added allowance.
+A segment blocked on a load has already spent its command.
+
+`recoverOK` connects the cursor to the checkpoint read back from the
+iterator. Given the previous fresh-run invariant and nondecreasing
+limits, `nextObserved` needs just the local log and the two boundaries.
+The local check compares the entire deferred receipt. The boundary
+itself supplies the stopping and reopening laws. `advanceObserved`
+applies the absolute update law to arbitrary requests. A fresh-run
+invariant alone identifies only the expanded checkpoint, so it cannot
+distinguish two parent chains with identical code.
+
 [Text and graph replay](tests/resumption/attempts.rs) compare actual
-Rust advances with this driver through rejections and recovery.
+iterator steps and borrowed pauses with these laws. The tests reject
+swapped parents, an equivalent flat slice, a lost load and the first
+history at a second visit to the same address. Another run spends its
+last command, blocks after a push and finishes without another command.
+The visitor and replay add no work to ordinary session advances.
+
 The [independent Rust model](tests/resumption/fresh.rs) recursively
 evaluates small expressions from the beginning at each legal update.
 It reconstructs the pending operands on a blocked read and checks the
-borrowed pointers, stack, history, remaining length, command budget and
-offset. It compares the full call sequence with both the provider's own
-record and the session observer. The optional sweep checks every ordered
+borrowed operand and tail pointers in both traversal orders, stack,
+history, remaining length, command budget and offset. It compares the
+full call sequence with both the provider's own record and the session
+observer. The optional sweep checks every ordered
 pair of requests with all three horizons in `0..=3` across 24 fixtures.
 
 ```sh
@@ -2354,7 +2396,9 @@ cargo test --release --locked --test resumption fresh::all_horizon_pairs -- --ig
 ```
 
 These concrete comparisons exercise the Rust implementation. The
-general proof covers the checked No transition.
+general proof covers the checked No transition with fixed providers.
+It assumes a faithful observation of the native pause and natural
+values for all words.
 
 ### Checking native probe logs
 
@@ -2466,11 +2510,13 @@ proof checks include their imports.
 ```
 no --steps 1500000 examples/SharedCount.no
 no --steps 1800000 examples/CursorCount.no
+no --steps 1800000 examples/CursorFrames.no
 no --steps 1500000 examples/CursorWindow.no
 no --steps 1700000 examples/CursorLift.no
 no --steps 5000000 examples/CursorSchedule.no
 no --steps 1500000 examples/SessionStep.no
 no --steps 5500000 examples/SessionLaw.no
+no --steps 6500000 examples/SessionBoundary.no
 no --steps 1600000 examples/ProbeWindow.no
 no --steps 1600000 examples/ProbeHistory.no
 no --steps 2400000 examples/ProbeTotal.no

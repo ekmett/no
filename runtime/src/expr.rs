@@ -323,6 +323,25 @@ impl<'a> Instructions<'a> {
         visit(Block::Slice(self.tail));
     }
 
+    /// Visit outstanding additions from the outermost parent inward.
+    /// Each parent reports its right operand if that subtree still needs
+    /// to run. The returned slice follows all these additions.
+    ///
+    /// Before the first instruction of a prepared expression, return
+    /// `None` without visiting. At a held load the address is already
+    /// outside this continuation, even if the next operand repeats it.
+    pub fn visit_parents(&self, mut visit: impl FnMut(Option<&'a Expr<'a>>)) -> Option<&'a [Op]> {
+        if let Some(walk) = &self.prefix {
+            if walk.current.is_some() {
+                return None;
+            }
+            for (_, right) in &walk.parents {
+                visit(*right);
+            }
+        }
+        Some(self.tail)
+    }
+
     /// Return the original borrowed remainder when all expression
     /// instructions have been emitted, including in a caller segment.
     pub fn as_slice(&self) -> Option<&'a [Op]> {

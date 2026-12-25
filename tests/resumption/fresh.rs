@@ -183,6 +183,22 @@ impl<'a, C: Client> Fresh<'a, C> {
                     ([Block::Slice(_)], None) | (_, Some(_)) => panic!("wrong slice boundary"),
                     (_, None) => (),
                 }
+                // Unwinding the source produced inner frames first. Compare
+                // borrowed identities in parent order before visiting blocks.
+                let Some((Block::Slice(tail), frames)) = self.path.split_last() else {
+                    panic!("missing continuation");
+                };
+                let mut parents = frames.iter().rev().peekable();
+                let actual = suffix.visit_parents(|right| {
+                    assert!(matches!(parents.next(), Some(Block::Add)));
+                    if let Some(Block::Expression(y)) = parents.peek() {
+                        assert!(std::ptr::eq(*y, right.unwrap()));
+                        parents.next();
+                    } else {
+                        assert!(right.is_none());
+                    }
+                });
+                assert!(parents.next().is_none() && std::ptr::eq(*tail, actual.unwrap()));
                 let mut wanted = self.path.iter();
                 suffix.visit_blocks(|actual| match (wanted.next(), actual) {
                     (Some(Block::Expression(x)), Block::Expression(y)) => {
