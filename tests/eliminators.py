@@ -341,6 +341,29 @@ def quotients():
     inline = "f h n => lift nat rel nat (i => f i) (x y e => h x y e) (classOf nat rel n)"
     for expected, equal in [(rhs, True), (wrong, False)]:
         compare("quot beta", signature, inline, expected, equal, "hold sound")
+    # Under the inline binder, bias is two slots outside item.
+    # The erased proof mentions bias too. Only mix's last argument
+    # can discharge that capture when item is replaced by wrap value.
+    scope = """%use foundation.
+        alias : type = nat. rel : alias -> alias -> type.
+        wrap : alias -o alias.
+        mix : pi (0 ghost : alias) (1 left : alias) (1 right : nat). alias.
+        transport : pi (0 bias x y : alias). rel x y -o
+            eq alias (mix x x bias) (mix y y bias).
+        test : type = pi (1 bias value : alias). alias."""
+    lifted = """bias value => lift alias rel alias (item => mix item item bias)
+        (x y p => transport bias x y p) (classOf alias rel (wrap value))"""
+    output = "b v => mix (wrap v) (wrap v) b"
+    swapped = "b v => mix b b (wrap v)"
+    compare("quot beta", scope, lifted, swapped, False, "hold sound")
+    graph = compare("quot beta", scope, lifted, output, True, "hold sound")
+    find, node, change = mutations(graph, "quot beta")
+    last = node(node(node(find("mix")[2])[3])[3])
+    change(last, 1, "0")
+    lost = scope.replace("(1 right", "(0 right")
+    src.write_text(lost + f" lhs : test = {lifted}.")
+    run(tools[0], src, error="inferred 0")
+
     # The map itself can be a partially applied linear function.
     mapped = """%use foundation.
         rel : nat -> nat -> type.
@@ -573,7 +596,7 @@ with tempfile.TemporaryDirectory() as tmp:
     open_indices()
     quotient_start = len(graphs)
     quotients()
-    subprocess.run(["lake", "--wfail", "build", "EliminatorGraph", "CaseConversion"],
+    subprocess.run(["lake", "--wfail", "build", "LiftBeta"],
                    cwd=formal, check=True, stdout=subprocess.DEVNULL)
     cases = "".join(f"{name}\n{text}\n" for name, text, _ in graphs)
     results = subprocess.check_output(

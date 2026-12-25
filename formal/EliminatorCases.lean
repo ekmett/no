@@ -1,4 +1,4 @@
-import EliminatorGraph
+import LiftBeta
 
 /- Test adapter for installed eliminators in a NO-LF-1 dependency graph. Rust
    checks the canonical graph and its proof against the original source.
@@ -6,31 +6,6 @@ import EliminatorGraph
    Identify atoms by graph position and check primitive declarations
    before interpreting their application trees as arithmetic. -/
 open No.Explicit No.Eliminators
-
--- A bare lambda in function position needs the map ascription recovered
--- by the proof. Rust can present the result of contracting it separately.
-private def beta : Raw → Option Raw
-  | .app (.lam b) x => some (instantiate [x] 0 b)
-  | _ => none
-
-example {d s σ goal lhs mid rhs}
-    (ok : No.Quotient.checkedLift d s σ goal lhs = some mid)
-    (after : No.EventText.underLams beta mid = some rhs) :
-    Forward σ.env lhs mid ∧ Forward σ.env mid rhs ∧
-    (∃ product v, Signature.under (Signature.ascribed product) σ goal mid = some (mid,v) ∧
-      No.Usage.run v [] = some []) ∧
-    ∃ n t, mid = No.EventText.closeLams n t ∧ ∀ env : Signature, env.infer t = none := by
-  obtain ⟨step,typed⟩ := No.Quotient.checkedLift_sound ok
-  obtain ⟨n,t,u,rfl,rfl,hit⟩ := No.EventText.underLams_some after
-  cases t <;> try contradiction
-  rename_i f x
-  cases f <;> try contradiction
-  cases hit
-  refine ⟨step,?_,typed,n,_,rfl,fun env => env.lambda_app ..⟩
-  clear step typed ok after
-  induction n with
-  | zero => exact .beta
-  | succ _ ih => exact .lam ih
 
 private def check (title : String) (lines : List String) : Option Bool := do
   let family :: modes := title.splitOn " " | failure
@@ -47,7 +22,7 @@ private def check (title : String) (lines : List String) : Option Bool := do
     guard (lhs.ty = rhs.ty ∧ g.goal = .both lhs.ty (.both rhs.ty .nat))
     let (ids,raw) ← No.Quotient.liftAt g i
     guard (ty = No.Quotient.soundType ids ∧ No.Quotient.annotation g sound ids)
-    let result ← if title == "quot beta" then No.EventText.underLams beta raw else some raw
+    let result ← if title == "quot beta" then No.EventText.Subject.Replay.inlineStep (g.signature i) raw else some raw
     return decide (result = (← rhs.body))
   let ctors := g.ctors
   let body := fun name => do

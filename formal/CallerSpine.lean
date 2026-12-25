@@ -8,7 +8,7 @@ open Eliminators Usage
 open Explicit (Raw)
 open Kernel (Grade)
 
-private theorem instantiate_prepend (xs : List Raw) (x t : Raw) :
+theorem instantiate_prepend (xs : List Raw) (x t : Raw) :
     instantiate [x] 0 (instantiate xs 1 t) = instantiate (x::xs) 0 t := by
   have aux : ∀ ys : List Raw, instantiate [x] 0 (instantiate ys.reverse 1 t) =
       instantiate (x::ys.reverse) 0 t := by

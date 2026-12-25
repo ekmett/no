@@ -554,10 +554,9 @@ to check the immediate reduct at the same goal. `under_preserves` lifts
 that proof and equality of residuals through the surrounding binders.
 `Operands.inline_once` proves that a live inline map uses its parameter
 exactly once on each path. The bare lambda in function position cannot
-synthesize a type. The [comparison](EliminatorCases.lean) checks the
-immediate application with its recovered product and proves the next
-beta step separately. Inline respect proofs and representatives also
-check against their domains.
+synthesize a type. The [comparison](EliminatorCases.lean) keeps the
+map's recovered product for the next beta step. Inline respect proofs
+and representatives also check against their domains.
 
 [EliminatorGraph.lean](EliminatorGraph.lean) reads the same dependency
 rows as the [generated eliminator tests](../tests/eliminators.py).
@@ -585,6 +584,24 @@ the graph, including its markers and references. An ordinary copy of
 the library has identical products. Adding markers to that copy fails
 canonical replay. General conversion and the Rust evaluation algorithms
 remain outside the proof.
+
+For an inline map, [`open_beta`](MethodSubstitution.lean) substitutes
+one checked argument in an ambient telescope. It shares the
+applicative induction with simultaneous method substitution. The raw
+spine reader accumulates arguments and the method reader instantiates
+each field immediately. Both yield the same substitution rule.
+Transparent aliases require closed definition bodies when unfolding
+is enabled. The map body must be applicative and its globals must
+have closed types. The representative can itself be an open term.
+
+[`Quotient.beta_sound`](LiftBeta.lean) uses that rule under the
+original caller binders. It derives LF typing at the exposed target
+and equality of the entire resource run without checking the reduct.
+The executable comparison checks the [expansion bound](RawBounds.lean)
+before substituting. In the [capture test](../tests/eliminators.py)
+the map passes the representative once erased and once live. A
+captured argument also occurs in the erased respect proof. Removing
+its live charge still invalidates the caller.
 
 The separate interpretation uses Lean's `Quot` for the relation that
 an edge has a witness. A Leibniz transport gives equality by choosing
@@ -6284,6 +6301,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Eliminators.checked_step](EliminatorUsage.lean) | A saturated constructor step preserves the instantiated result and the exact residual of the projected application flows. | [Open reductions](../tests/eliminators.py) |
 | [No.Quotient.checked, principal and factors](Quotient.lean) | A lift on a represented class consumes the map and representative once. The respect obligation characterizes maps on classes. | [Quotient controls](../tests/eliminators.py) |
 | [No.Quotient.binding_sound, liftAt_sound and opened](EliminatorGraph.lean) | An installed lift uses the earlier declaration slots and preserves the target and residual budget through the original binders. | [Private imports, shadow declarations and copied products](../tests/eliminators.py) |
+| [No.Quotient.beta_sound and No.EventText.Subject.Replay.under_beta](LiftBeta.lean) | Substitution into an inline map retains the LF target and the original linear budget through the caller's binders. | [Captured operand and erased proof](../tests/eliminators.py) |
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
 | [No.IndexPositive.monotone, prior_step and realizes](FamilyModel.lean) | The constructor operator is monotone at a fresh indexed family. Taking its least fixed point preserves the meaning of every earlier block. | [Direct occurrence check](IndexPositive.lean) |

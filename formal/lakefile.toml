@@ -114,6 +114,7 @@ roots = [
   "RawSpine",
   "Quotient",
   "EliminatorGraph",
+  "LiftBeta",
   "Positivity",
   "GradeSets",
   "Units",

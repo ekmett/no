@@ -306,9 +306,12 @@ a definition in a [source-authenticated graph](formal/EliminatorGraph.lean).
 The earlier declaration slots supply the installed identities and
 products. The [application fragment](formal/RawSpine.lean) derives
 operand checks and the linear residual through leading lambdas,
-including inline maps, respect proofs and representatives. Extend the
-result to general conversion and derive the authenticated signature
-from source checking before extending the consistency argument.
+including inline maps, respect proofs and representatives.
+[Open beta reduction](formal/LiftBeta.lean) now preserves the LF target
+and usage when the inline map body is applicative. Extend substitution
+through nested introductions and general conversion. Derive the
+authenticated signature from source checking before extending the
+consistency argument.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
 of `void` are impossible and show that successful checking implies the
