@@ -514,6 +514,7 @@ roots = [
   "IntegerRoot",
   "WordWindow",
   "WordRoots",
+  "WordResidue",
   "IntegerCompare",
   "ProductRows",
   "IntegerProduct",

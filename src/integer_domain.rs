@@ -70,9 +70,9 @@ impl Domain {
         let Some((_, delta)) = p.divide(shift, divisor) else {
             return Ok(None);
         };
-        let mut first = lo;
-        p.add(&mut first, delta);
-        if p.less(hi, first) {
+        let mut at = lo;
+        p.add(&mut at, delta);
+        if p.less(hi, at) {
             return Err(());
         }
         let period = if p.negative(divisor) {
@@ -82,33 +82,37 @@ impl Domain {
         } else {
             divisor
         };
-        let mut second = first;
-        p.add(&mut second, period);
-        if p.less(hi, second) {
-            return if self.excluded.contains(&first) {
-                Err(())
-            } else {
-                Ok(Some(first))
-            };
-        }
-        if !self.excluded.contains(&first) && !self.excluded.contains(&second) {
-            return Ok(None);
-        }
-        // Each further visit either crosses a distinct hole or finds
-        // one of the first two survivors. The span can be arbitrarily wide.
-        let holes = self
-            .excluded
-            .iter()
-            .collect::<std::collections::HashSet<_>>();
-        let mut at = first;
+        // Two surviving points settle the question. Keep those
+        // first probes cheap and index holes only on a third visit.
+        let mut linear = 2;
+        let mut index = None;
+        let mut excluded = |x: Word| {
+            if linear > 0 {
+                linear -= 1;
+                return self.excluded.contains(&x);
+            }
+            index
+                .get_or_insert_with(|| {
+                    let mut holes = std::collections::HashSet::with_capacity(self.excluded.len());
+                    for run in self.excluded.chunk_by(|a, b| a == b) {
+                        holes.insert(&run[0]);
+                    }
+                    holes
+                })
+                .contains(&x)
+        };
+
+        // Every visit now consumes a distinct hole or a survivor.
         let mut found = None;
-        while !p.less(hi, at) {
-            if !holes.contains(&at) && found.replace(at).is_some() {
+        loop {
+            if !excluded(at) && found.replace(at).is_some() {
                 return Ok(None);
             }
             p.add(&mut at, period);
+            if p.less(hi, at) {
+                return found.map(Some).ok_or(());
+            }
         }
-        found.map(Some).ok_or(())
     }
 
     pub(super) fn extent(&self) -> (Option<Word>, Option<Word>, usize) {

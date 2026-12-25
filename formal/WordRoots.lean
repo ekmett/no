@@ -26,7 +26,7 @@ structure Represents (s : Store) (r : Region) (d : Domain) : Prop where
 
 variable {h : Hash} {s t : Store} {r : Region} {d : Domain} {w : Word} {x : Int}
 
-private theorem Reads.kept {a b} (ok : Reads s a b) (old : Preserves s.values t.values) :
+theorem Reads.kept {a b} (ok : Reads s a b) (old : Preserves s.values t.values) :
     Reads t a b := by
   cases a <;> cases b <;> try contradiction
   · trivial
@@ -86,7 +86,7 @@ def origin (h : Hash) (s : Store) (reflected : Bool) (offset : Word) :=
     let (n,t) ← operation h s .sub (single 0) offset
     operation h t .add n (single 0)
 
-private theorem origin_ok (live : History h s) (room : s.values.size + 2 ≤ radix)
+theorem origin_ok (live : History h s) (room : s.values.size + 2 ≤ radix)
     {f : View} (offset : Live s w f.offset) :
     ∃ u t, origin h s f.reflected w = some (u,t) ∧
       Live t u (f.inverse.eval 0) ∧ Growth h s t 2 := by

@@ -36,7 +36,7 @@ theorem applied (ok : History h s) (room : s.values.size < radix)
   exact ⟨_,_,eq,stored⟩
 
 theorem divided (ok : History h s) (room : s.values.size + 3 ≤ radix)
-    (left : Live s a x) (right : Live s b y) (pos : 0 < y) :
+    (left : Live s a x) (right : Live s b y) (nz : y ≠ 0) :
     ∃ w r t, Arithmetic.divide Binary.wide h s a b = some (w,r,t) ∧
       Live t w (x/y) ∧ Live t r (x%y) ∧ Growth h s t 3 := by
   obtain ⟨la,z,ra,va⟩ := left
@@ -92,7 +92,7 @@ theorem compute_ok (ok : History h s) (room : s.values.size + 10 ≤ radix)
     have g3 := g1.compose g2
     have r2 := g3.limit
     obtain ⟨upper,_,p,second,up,_,g4⟩ := divided g2.live (by omega) high
-      (divisor.kept g3.same) pos
+      (divisor.kept g3.same) (by omega)
     have stage := g3.compose g4
     have r3 := stage.limit
     obtain ⟨lo,q,third,low,g5⟩ := applied g4.live (by omega) .sub
@@ -100,7 +100,7 @@ theorem compute_ok (ok : History h s) (room : s.values.size + 10 ≤ radix)
     have next := stage.compose g5
     have r4 := next.limit
     obtain ⟨lower,_,r,fourth,down,_,g6⟩ := divided g5.live (by omega) low
-      (divisor.kept next.same) pos
+      (divisor.kept next.same) (by omega)
     have r5 := (next.compose g6).limit
     obtain ⟨neg,last,fifth,lowerBound,g7⟩ := applied g6.live (by omega) .sub (literal r 0) down
     have sign : 0 ≤ c.value := by rw [Root.solve_eq ok seen] at root;split at root <;> simp_all
