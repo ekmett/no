@@ -882,7 +882,7 @@ uses constraints to reject candidates. The factor query below has
 16,777,216 possible pairs and only 108 answers.
 
 Median elapsed milliseconds per process on Linux, i9-12900K CPU 11,
-Rust 1.91.0. Build release binaries at `2197633` and the current revision
+Rust 1.91.0. Build release binaries at `2197633` and `0b46fb0`
 with `cargo build --release --locked --bin no` in separate checkouts.
 Run both with `--draw-answers --seed N` on the same `%query all` source.
 After one warmup per binary, alternate which runs first for seeds 0
@@ -891,7 +891,7 @@ startup, parsing, checking and output. For a same-binary comparison of
 answers, add `--trace-draws` to invoke the interval decoder. Keep logging
 out of the timings.
 
-| Natural family and query | Keys | Interval decoder | Current |
+| Natural family and query | Keys | Interval decoder | `0b46fb0` |
 | --- | ---: | ---: | ---: |
 | `x < 4096` | 4,096 | 62.395 | 9.275 |
 | `x,y < 4096`, `x*y = 720720` | 108 | 57.368 | 3.599 |
@@ -904,8 +904,37 @@ Use an underscore per argument. For example, the factor source is
 `p : nat -> nat -> type = x y => lt x 4096 & lt y 4096 & not (ne (mul x y) 720720). %query all p _ _.`
 The singleton and empty examples give little room to save search work.
 The last row uses [the hidden witness example](src/solver/ambient.rs)
-with `%query all`. Its constructor leaves both binaries on the interval
-decoder.
+with `%query all`. Both revisions used the interval decoder for constructors.
+
+The [extended check](src/solver/census.rs) admits bounded private
+witnesses and computed arguments. The next comparison uses Rust 1.87.0
+on the same CPU, with seeds 0 through 8 and otherwise the same protocol.
+The direct argument control uses depth-first collection in both builds.
+Repeating that control for 33 seeds gave 5.536 and 5.559 ms.
+
+| Family and query | Keys | `46cc932` (ms) | Extended (ms) |
+| --- | ---: | ---: | ---: |
+| `nat`, `z < 2048`, `p _` | 2,048 | 6.583 | 7.397 |
+| `nat`, `z < 48`, `p (X+Y)` | 48 | 133.866 | 4.923 |
+| `nat`, `z < 1200`, `p (mul X 4)` | 300 | 120.566 | 1.907 |
+| `int`, `0 ≤ z < 512`, `p (int_mul X X)` | 23 | 5.255 | 1.729 |
+| Signed product with a shifted exclusion | 162 | 26.698 | 2.578 |
+| Constructor with 32 witnesses per key | 64 | 22.517 | 7.320 |
+
+The sum has 1,176 checked completions. Its 48 classes have sizes 1
+through 48. The last two rows use the following separate sources.
+
+```
+p : int -> int -> type = a z =>
+  lt -7 a & lt a 9 & ne a 1 & lt -16 z & lt z 16.
+%query all p (int_add X 1) (int_mul X Y).
+```
+
+```
+p : nat -> type.
+c : pi (0 x : nat) (0 h : nat). lt x 64 -> lt h 32 -> p x.
+%query all p _.
+```
 
 ## Signed affine observers
 

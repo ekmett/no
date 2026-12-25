@@ -129,6 +129,9 @@ impl Domain {
     pub fn bounded_below(&self) -> bool {
         self.low.is_some()
     }
+    pub fn bounded_above(&self) -> bool {
+        self.high.is_some()
+    }
     pub fn lower(&mut self, p: &Pool, v: Word) {
         if self.low.is_none_or(|old| p.less(old, v)) {
             self.low = Some(v);

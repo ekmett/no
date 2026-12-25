@@ -304,7 +304,7 @@ impl<'a> Plan<'a> {
                 ..State::default()
             };
             let off = s.heap.len();
-            let Some((bounds, projection)) =
+            let Some((Constraints { bounds, .. }, projection)) =
                 s.project_clause(program, c, query.root, args, &mut pool, linked)?
             else {
                 continue;
@@ -943,14 +943,53 @@ fn checked_walk_requires_bounded_scalar_coordinates() {
         ("p : nat -> int -> type = x y => lt x 4 & not (ne (add x y) 3). %query p _ _.", true),
         ("p : int -> int -> type = x y => lt -2 x & lt -2 y & not (ne (add x y) 0). %query p _ _.", true),
         ("p : int -> type = x => lt x 4. %query p _.", false),
-        ("p : nat -> type = x => lt x 4. %query p (X+1).", false),
+        ("p : nat -> type = x => lt x 4. %query p (X+1).", true),
+        ("p : nat -> type = x => lt x 4. %query p (X+Y).", true),
+        ("p : int -> type = x => lt -1 x & lt x 8. %query p (int_mul X X).", true),
+        ("p : int -> type = x => lt -4 x & lt x 4. %query p (int_add X Y).", false),
+        ("p : int -> type = x => lt -1 x & lt x 4. %query p (int_mul X Y).", false),
+        ("p : nat -> type = x => lt x 4. %query p (X*0).", false),
+        ("p : int -> type = x => not (ne x 4). %query p (int_mul X 2).", true),
+        ("p : nat -> type. a : p 1. %query p (X+Y).", true),
+        ("p : nat -> type. a : pi (0 h : nat). p 1. %query p _.", false),
         ("n : nat. p : nat -> type = x => lt x 4 & ne x n. %query p _.", false),
-        (DIAGONAL, false),
-        (MANY, false),
+        ("p : int -> type = x => not (ne x 0). %query p (sub X X).", false),
+        ("p : int -> int -> type = a z => lt -3 a & lt a 3 & ne a 0 &
+          lt -4 z & lt z 4. %query p X (int_mul X Y).", true),
+        ("p : int -> int -> type = a z => lt -3 a & lt a 3 &
+          lt -4 z & lt z 4. %query p X (int_mul X Y).", false),
+        ("p : int -> int -> type = a z => lt -1 a & lt a 4 & ne a 1 &
+          lt -4 z & lt z 4. %query p (int_add X 1) (int_mul X Y).", true),
+        ("p : int -> int -> type = a z => lt -1 a & lt a 4 & ne a 0 &
+          lt -4 z & lt z 4. %query p (sub 1 X) (int_mul X Y).", false),
+        ("one : nat = 1. p : nat -> type. a : pi (0 h : nat).
+          lt h 3 -> p one. %query p _.", true),
+        (DIAGONAL, true),
+        (MANY, true),
         (WALK, false),
     ] {
         let (k, program) = parse(text);
         let mut pool = k.pool().clone();
-        assert_eq!(bounded_decision(&program, &program.queries[0], &mut pool), expected, "{text}");
+        let q = &program.queries[0];
+        assert_eq!(bounded_census(&program, q, &mut pool, false), expected, "{text}");
+    }
+}
+
+#[test]
+fn hidden_bounds_follow_incidence_in_any_order() {
+    // A bounds B, which bounds C, and so on, even when the exposed
+    // sums alternate between the left and right ends of the chain.
+    let family = "p : int -> int -> int -> int -> int -> type = a b c d e =>
+        lt -1 a & lt a 4 & lt -1 b & lt b 4 & lt -1 c & lt c 4 &
+        lt -1 d & lt d 4 & lt -1 e & lt e 4.";
+    let mut sums = ["(A+B)", "(C+D)", "(B+C)", "(D+E)"];
+    for _ in 0..sums.len() {
+        let text = format!("{family} %query p A {}.", sums.join(" "));
+        let (k, program) = parse(&text);
+        let mut pool = k.pool().clone();
+        let q = &program.queries[0];
+        assert!(bounded_census(&program, q, &mut pool, false), "{text}");
+        assert!(!bounded_census(&program, q, &mut pool, true), "{text}");
+        sums.rotate_left(1);
     }
 }

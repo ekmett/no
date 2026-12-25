@@ -299,7 +299,7 @@ pub fn walk(
         let table = answers::Table::new(proof, mode.log);
         if !mode.log && !mode.adaptive && !mode.mutate && mode.weights.is_empty() {
             let mark = p.mark();
-            let bounded = solver::bounded_decision(program, q, p);
+            let bounded = solver::bounded_census(program, q, p, proof);
             p.rewind(mark);
             if bounded {
                 return table.exhaust(kernel, q, program, p, budget, mode.seed);

@@ -961,9 +961,9 @@ One fixes `z`, leaving the original equations to check the assignment.
 Several leave every alternative available. The [Lean law](formal/AffineView.lean)
 covers reflected views, either sign of the multiplier and arbitrary holes.
 
-Ordinary DFS and bounded assignment search use this inference after
-the residue checks below. Decoder paths, including `--draw` and the
-enumeration used by `--draw-answers`, skip it to preserve addresses.
+Ordinary DFS, depth-first answer collection and bounded assignment
+search use this inference after the residue checks below. Range decoding
+skips it to preserve addresses.
 
 ### Rejecting impossible arithmetic branches
 
@@ -1071,17 +1071,26 @@ the following totals, with masses written in binary.
 | `p 2` | 1 | 1/8 |
 | Failure | 1 | 1/8 |
 
-For a single transparent arithmetic definition with direct scalar
-arguments, the solver first checks for finite bounds on each original
-coordinate, including bounds carried by affine equalities. When this
-succeeds, plain `--draw-answers` uses a depth-first walk. Every successful
-derivation must pass LF replay. The stack must be empty before the table
+For one scalar clause with arithmetic guards, the solver first
+[checks for finite bounds](src/solver/census.rs) on the displayed
+arguments, the original inputs to computed arguments and any private
+constructor parameters. Affine views carry endpoints and holes. The
+solver then propagates which endpoints are finite through sums,
+differences and products. For example, bounding `X+1` and `X*Y` still
+leaves `Y` open at `X = 0`. Excluding 1 from `X+1` suffices to bound `Y`,
+because then `|Y| ≤ |X*Y|`.
+
+When the check succeeds, plain `--draw-answers` uses a depth-first walk.
+The bounds only select the traversal. Every successful derivation must
+pass LF replay, and the solver must exhaust the stack before the table
 can answer even a single draw.
 
 With `--trace-draws`, weights, adaptive scheduling or mutation, the
 decoder exhausts its range intervals on a fixed exploration seed.
-This path also handles queries outside the bounded fragment. Each
-completed path contributes its exact dyadic width after range rounding.
+This path also handles queries outside the bounded fragment and preserves
+the choice of witness for `--proof` with private inputs or constructor
+arguments. Each completed path contributes its exact dyadic width after
+range rounding.
 The widths of failures and all classes must sum to one.
 
 Both walks use the same sorted typed keys and the same seeded draw.
@@ -1110,9 +1119,10 @@ later unresolved branch can invalidate the draw.
 The distribution claim covers the finite observed support.
 Exhausting a search strategy alone cannot show
 that every LF inhabitant was reachable or certify uniqueness.
-For transparent scalar families with direct bounds, the
+For supported transparent scalar families, the
 [Lean oracle](formal/README.md#enumerating-bounded-scalar-answers)
-independently enumerates every tuple satisfying the decoded query.
+independently enumerates the bounded completions and projects their
+displayed arguments.
 
 ### Reusing deterministic work
 

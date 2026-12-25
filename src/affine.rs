@@ -41,7 +41,7 @@ impl View {
         }
         n
     }
-    fn inverse(self, p: &mut Pool) -> Self {
+    pub(super) fn inverse(self, p: &mut Pool) -> Self {
         if self.reflected {
             self
         } else {

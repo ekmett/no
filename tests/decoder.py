@@ -329,6 +329,37 @@ with tempfile.TemporaryDirectory() as directory:
     roots="p : int -> type. a : p 4. %query all p (int_mul X X)."
     assert classes(roots)==(["p 4"],{"p 4":(2,1)},(0,0))
     assert len(run(roots,"--draw"))==2
+    # Excluding 1 from X+1 rules out X=0, so a bounded product
+    # constrains Y even across zero. Keep all signed preimages.
+    factors=("p : int -> int -> type = a z => lt -2 a & lt a 4 & ne a 1 & "
+             "lt -4 z & lt z 4. %query all p (int_add X 1) (int_mul X Y).")
+    def arg(x):
+        return f"({x})" if x<0 else str(x)
+    expected=Counter(f"p {arg(x+1)} {arg(x*y)}"
+                     for x in (-2,-1,1,2) for y in range(-3,4) if abs(x*y)<4)
+    # Rewind wide named values even when the same constructor has
+    # multiple private witnesses for each result.
+    alias=(f"one : int = int_add -1 {2**270+1}. p : int -> type. "
+           "c : pi (0 h : nat). lt h 3 -> p one. %query all p _.")
+    for src,paths in ((sums,{"p 3":4}), (roots,{"p 4":2}),
+                      (factors,expected), (alias,{f"p {2**270}":3})):
+        selected,counts,_=classes(src,"--seed","13")
+        assert {k:n for k,(n,_) in counts.items()}==paths
+        draw=["--draw-answers","--seed","13"]
+        assert run(src,*draw)==selected
+        single=src.replace("query all","query")
+        assert run(single,*draw)==selected[:1]
+        evidence=run(single,*draw,"--proof")
+        assert evidence==run(single,*draw,"--proof","--trace-draws")
+        certificate=Path(directory)/"hidden.proof"
+        certificate.write_text("\n".join(evidence)+"\n")
+        assert run(single,"--verify-proof",certificate)==["verified 1 LF obligation"]
+    # A successful prefix cannot authorize a draw after an overrun or
+    # when a zero leaves an unbounded private input on a later branch.
+    limited="p : nat -> type = n => lt n 32. %query all p (X+Y)."
+    assert "budget_exhausted" in run(limited,"--draw-answers","--steps","128",error=True)
+    open_product=factors.replace("ne a 1 & ","")
+    assert "unresolved" in run(open_product,"--draw-answers",error=True)
     missing="p : nat -> type. a : p 0. %query p (X*0)."
     assert "unresolved" in run(missing,"--draw-answers",error=True)
     loop="%rule loop : spin X -> spin X. %rule l : spin X -> p X. %rule r : p 7. %query p _."
