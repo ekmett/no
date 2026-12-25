@@ -11,16 +11,13 @@ structure Column where
   low : Option Int
   high : Option Int
 
-def combine (f : Int → Int → Int) : Option Int → Option Int → Option Int
-  | some a, some b => some (f a b)
-  | none, x | x, none => x
 
 private theorem min_iff (a b : Option Int) (s : Int) :
-    permits (combine min a b) s ↔ permits a s ∧ permits b s := by
-  cases a <;> cases b <;> simp [permits,combine] <;> omega
+    permits (Option.merge min a b) s ↔ permits a s ∧ permits b s := by
+  cases a <;> cases b <;> simp [permits,Option.merge] <;> omega
 
 def Column.merge (a b : Column) : Column :=
-  ⟨a.x,combine max a.low b.low,combine min a.high b.high⟩
+  ⟨a.x,Option.merge max a.low b.low,Option.merge min a.high b.high⟩
 
 def Column.flip (a : Column) : Column := { a with x := -a.x }
 
@@ -97,12 +94,12 @@ theorem pairs_iff :
 private theorem merge_left (eq : a.x = b.x) : pair s (a.merge b) c ↔ pair s a c ∧ pair s b c := by
   unfold pair across
   simp only [Column.merge,eq]
-  cases a.low <;> cases b.low <;> cases c.high <;> simp [combine] <;> grind
+  cases a.low <;> cases b.low <;> cases c.high <;> simp [Option.merge] <;> grind
 
 private theorem merge_right (eq : a.x = b.x) : pair s c (a.merge b) ↔ pair s c a ∧ pair s c b := by
   unfold pair across
   simp only [Column.merge,eq,line]
-  cases a.high <;> cases b.high <;> cases c.low <;> simp [combine] <;> grind
+  cases a.high <;> cases b.high <;> cases c.low <;> simp [Option.merge] <;> grind
 
 private theorem preserve (f : Column → Column)
     (same : ∀ a b : Column, a.x = b.x → (f a).x = (f b).x)
@@ -130,7 +127,7 @@ private def extend (a : Hull) (c : Column) :=
 -- denominator strictly positive, even for a two-sided observation.
 def sweep (a : Hull) (best : Option Int) : List Column → Option Int
   | [] => best
-  | c::cs => sweep (extend a c) (combine min best (bound a c)) cs
+  | c::cs => sweep (extend a c) (Option.merge min best (bound a c)) cs
 
 private def prior (h : Hull) (s : Int) (c : Column) :=
   ∀ y ∈ c.high, Below h s ⟨c.x,y⟩

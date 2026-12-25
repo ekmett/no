@@ -7,13 +7,9 @@ namespace No.ScalarBounds
 open AffineView SignedText
 
 private def top : Domain := ⟨none,none,[]⟩
-private def combine (f : Int → Int → Int) : Option Int → Option Int → Option Int
-  | some x, some y => some (f x y)
-  | some x, none => some x
-  | none, y => y
 
 def meet (l r : Domain) : Domain :=
-  ⟨combine max l.low r.low,combine min l.high r.high,
+  ⟨Option.merge max l.low r.low,Option.merge min l.high r.high,
     if 0 ∈ l.excluded ∨ 0 ∈ r.excluded then [0] else []⟩
 
 theorem meet_ok {l r : Domain} {x} (a : l.allows x) (b : r.allows x) :
@@ -21,8 +17,8 @@ theorem meet_ok {l r : Domain} {x} (a : l.allows x) (b : r.allows x) :
   obtain ⟨_,_,nl⟩ := a
   obtain ⟨_,_,nr⟩ := b
   refine ⟨?_,?_,?_⟩
-  · cases hl : l.low <;> cases hr : r.low <;> simp [meet,combine,hl,hr] at * <;> omega
-  · cases hl : l.high <;> cases hr : r.high <;> simp [meet,combine,hl,hr] at * <;> omega
+  · cases hl : l.low <;> cases hr : r.low <;> simp [meet,Option.merge,hl,hr] at * <;> omega
+  · cases hl : l.high <;> cases hr : r.high <;> simp [meet,Option.merge,hl,hr] at * <;> omega
 
   · simp only [meet]
     split <;> simp <;> grind
@@ -265,13 +261,13 @@ private def gaps (d : Domain) :=
 private theorem settled_meet {l : Domain} (set : settled l = true) (r : Domain) :
     settled (meet l r) = true := by
   cases ll : l.low <;> cases lh : l.high <;> simp [settled,ll,lh] at set
-  cases rl : r.low <;> cases rh : r.high <;> simp [meet,combine,ll,lh,rl,rh,settled] <;> omega
+  cases rl : r.low <;> cases rh : r.high <;> simp [meet,Option.merge,ll,lh,rl,rh,settled] <;> omega
 
 private theorem meet_gaps (l r : Domain) : gaps (meet l r) ≤ gaps l := by
   have lo : missing (meet l r).low ≤ missing l.low := by
-    cases h : l.low <;> cases k : r.low <;> simp [meet,combine,h,k,missing] <;> grind
+    cases h : l.low <;> cases k : r.low <;> simp [meet,Option.merge,h,k,missing] <;> grind
   have hi : missing ((meet l r).high.map (-·)) ≤ missing (l.high.map (-·)) := by
-    cases h : l.high <;> cases k : r.high <;> simp [meet,combine,h,k,missing] <;> grind
+    cases h : l.high <;> cases k : r.high <;> simp [meet,Option.merge,h,k,missing] <;> grind
   have fixed : (if settled (meet l r) then 0 else 1 : Nat) ≤ (if settled l then 0 else 1) := by
     by_cases set : settled l
     · simp [set,settled_meet set r]

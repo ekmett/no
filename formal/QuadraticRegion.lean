@@ -12,6 +12,7 @@ structure Entry where
   root : Nat
   square : Int
   linear : Int
+  deriving DecidableEq, Hashable
 
 def Entry.eval (w : Assignment) (t : Entry) :=
   term t.square t.linear (w t.root)
@@ -188,11 +189,11 @@ private theorem multiply_ok {q a axes x y l r s} (stmt : Statement q a)
   split at hit
   · next empty =>
     cases hit
-    rw [Form.eval_scale,rhs,← lhs,constant _ (List.isEmpty_iff.mp empty)]
+    rw [Form.eval_scale,rhs,← lhs,constant _ empty]
   split at hit
   · next empty =>
     cases hit
-    rw [Form.eval_scale,lhs,← rhs,constant _ (List.isEmpty_iff.mp empty),Int.mul_comm]
+    rw [Form.eval_scale,lhs,← rhs,constant _ empty,Int.mul_comm]
   simp [guard,Option.bind_eq_some_iff] at hit
   obtain ⟨_,_,left,_,_,right,rfl,rfl⟩ := hit
   rw [Form.eval_product]
@@ -271,7 +272,6 @@ def Observation.valid (w : Assignment) (row : Observation) := row.out.allows (ro
 -- Keep original comparisons live. In particular, no inferred window
 -- replaces the final equality or range check.
 def observe {q} (axes : ScalarBounds.Axes q) (fixed : Nat → Option Int) (t : Atom) : Option Observation := do
-  guard (t.less || t.negated)
   let lhs ← expression axes fixed t.left
   let rhs ← expression axes fixed t.right
   return ⟨Window.cutoff t.less t.negated true 0,lhs.add (rhs.scale (-1))⟩
@@ -280,7 +280,7 @@ theorem observe_ok {q a axes t row fixed} (stmt : Statement q a)
     (known : ∀ i z, fixed i = some z → z = assignment a i) (holds : Atom.holds a t)
     (hit : observe (q:=q) axes fixed t = some row) : row.valid (assignment a) := by
   simp [observe,Option.bind_eq_some_iff] at hit
-  obtain ⟨_,_,left,_,right,rfl⟩ := hit
+  obtain ⟨_,left,_,right,rfl⟩ := hit
   simp only [Observation.valid,Form.eval_add,Form.eval_scale,
     expression_ok stmt known left,expression_ok stmt known right]
   apply Window.cutoff_ok

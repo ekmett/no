@@ -1,6 +1,7 @@
 import SignedQuery
 import ShiftedSecants
 import QuadraticSweep
+import RowConflict
 import BoundaryChoice
 
 /- Enumerate the decoded scalar statement directly, without consulting
@@ -445,16 +446,17 @@ private def prior (s : ScalarBounds.Table) (cuts : Cuts) (i : Nat) :=
 -- The secants and sums constrain the original representatives. Use
 -- those bounds for both factors of each distinct product. Even two
 -- finite domains can be too wide before this inverse step.
-private def restrictions (q : Query) (f : Forest) (axes : ScalarBounds.Axes q)
+private def restrictions (q : Query) (f : Forest) (rows : List QuadraticBounds.Observation)
     (bound : ScalarBounds.Table) :=
   let (ps,slopes) := ProductBounds.summarize (products q f bound)
-  let sums := QuadraticBounds.hints axes (ScalarBounds.atSlot bound)
+  let sums := QuadraticBounds.hints (ScalarBounds.atSlot bound) rows
   let cuts := (slopes.map interval ++ sums).foldl insert ∅
   (ProductBounds.derive (prior bound cuts) ps).foldl insert cuts
 
-private theorem restrictions_ok {q a f axes} (stmt : Statement q a)
-    (lift : Forest.lift f (read a) = read a) :
-    Permits (restrictions q f axes (ScalarBounds.infer (.free q) (domain (facts q)))) a := by
+private theorem restrictions_ok {q a f rows} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a)
+    (live : ∀ row ∈ rows, QuadraticBounds.Observation.valid (read a) row) :
+    Permits (restrictions q f rows (ScalarBounds.infer (.free q) (domain (facts q)))) a := by
   have run (xs : List (Nat × Window)) (cuts : Cuts) (init : Permits cuts a)
       (good : ∀ p ∈ xs, p.2.allows (read a p.1)) : Permits (xs.foldl insert cuts) a := by
     induction xs generalizing cuts with
@@ -478,7 +480,7 @@ private theorem restrictions_ok {q a f axes} (stmt : Statement q a)
   · obtain ⟨⟨j,d⟩,hit,rfl⟩ := List.mem_map.mp slope
     have h := slopes (j,d) hit
     exact ⟨⟨h.1,h.2.1,by simp [interval,Window.hull]⟩,Gap.none_allows _⟩
-  · exact QuadraticBounds.hints_ok axes stmt known sum
+  · exact QuadraticBounds.hints_ok (w:=read a) known live sum
 
 -- Return the new root interval to the original coordinate before
 -- propagating to other fields in the relation.
@@ -656,29 +658,41 @@ private def dependent (q : Query) (f : Forest)
 
 -- Keep the public rank order of every existing finite box. When the
 -- box is incomplete or excessive, use the affine product restrictions.
-private def layout (q : Query) :=
+private def analyze (q : Query) : List Column × List QuadraticBounds.Observation :=
   let es := facts q
   let s := ScalarBounds.infer (.free q) (domain es)
   let f := es.foldl (join q.args.size) start
   let plain := arrange q s f ∅
-  if ((roots plain).mapM (box plain)).any (fits q) then plain
+  if ((roots plain).mapM (box plain)).any (fits q) then (plain,[])
   else
     let axes := dependent q f represents
-    let cuts := restrictions q f axes s
+    let rows := QuadraticBounds.rows axes (ScalarBounds.atSlot s)
+    let cuts := restrictions q f rows s
     let stronger := ScalarBounds.infer axes (refineDomain s f cuts) ScalarBounds.settled
-    arrange q stronger f cuts
+    (arrange q stronger f cuts,rows)
+
+private def layout (q : Query) := (analyze q).1
+
+private theorem compatible {q a} (ok : Statement q a) :
+    QuadraticBounds.RowConflict.conflict (analyze q).2 = false := by
+  apply QuadraticBounds.RowConflict.conflict_ok (w:=read a)
+  simp only [analyze]
+  split
+  · simp
+  · exact QuadraticBounds.rows_ok _ ok (ScalarBounds.infer_slot (.free q) ok (allows ok))
 
 private theorem layout_length (q : Query) : (layout q).length = q.args.size := by
-  simp only [layout]
+  simp only [layout,analyze]
   split <;> simp [arrange]
 
 private theorem layout_ok {q a} (ok : Statement q a) : Complete (layout q) a := by
   have lift := represents ok
   have inside := @ScalarBounds.infer_ok _ _ _ ScalarBounds.bounded (.free q) ok (allows ok)
-  simp only [layout]
+  simp only [layout,analyze]
   split
   · exact arrange_ok ok lift (noCuts a) inside
-  have permitted := restrictions_ok (axes:=dependent q _ represents) ok lift
+  have permitted := restrictions_ok ok lift (QuadraticBounds.rows_ok
+    (dependent q _ represents) ok (ScalarBounds.infer_slot (.free q) ok (allows ok)))
   refine arrange_ok ok lift permitted (ScalarBounds.infer_ok _ ok ?_)
   intro arg x mem
   apply bounds_ok
@@ -825,7 +839,7 @@ private theorem same_gaps {q : Query} {x y : Column} (a : x ∈ layout q)
     obtain ⟨_,_,rfl⟩ := List.mem_map.mp v
     simp only [column] at e ⊢
     rw [e]
-  simp only [layout] at a b
+  simp only [layout,analyze] at a b
   split at a <;> split at b <;> first | contradiction | exact uniform _ _ a b eq
 
 private theorem retained (mask : List Bool) (xs : List α) : select mask xs ⊆ xs := by
@@ -1263,10 +1277,13 @@ private def rectangle (cs : List Column) (mask : List Bool) (width budget : Nat)
   return (cost,(product boxes).map (restore cs ∘ values))
 
 def grid (q : Query) (mask : List Bool) (budget : Nat) : Grid :=
-  let cs := layout q
-  match rectangle cs mask q.args.size budget with
-  | some (cost,seeds) => .ready cost seeds
-  | none => .wide (cs.zipIdx.filterMap (boundary cs mask))
+  let (cs,rows) := analyze q
+  -- A proof of contradiction needs no candidate cells. The split
+  -- caller has already paid for analyzing this branch.
+  if QuadraticBounds.RowConflict.conflict rows then .ready 0 []
+  else match rectangle cs mask q.args.size budget with
+    | some (cost,seeds) => .ready cost seeds
+    | none => .wide (cs.zipIdx.filterMap (boundary cs mask))
 
 def Boundary.choices (b : Boundary) := (List.range b.width).map b.value
 
@@ -1274,6 +1291,7 @@ theorem grid_wide {q mask budget bs b} (hit : grid q mask budget = .wide bs) (me
     mask[b.slot]? = some true ∧ b.choices.Nodup ∧
     ∀ a, Statement q a → a[b.slot]?.getD 0 ∈ b.choices := by
   simp only [grid] at hit
+  split at hit <;> try contradiction
   split at hit <;> try contradiction
   cases hit
   obtain ⟨⟨c,i⟩,pinned,got⟩ := List.mem_filterMap.mp mem
@@ -1305,9 +1323,17 @@ theorem grid_ready {q mask budget cost rows}
     ∀ row : List Int, Statement q row.toArray →
       ∃ seed ∈ rows, seed.length = row.length ∧ select mask seed = select mask row := by
   simp only [grid] at hit
+  split at hit
+  · next bad =>
+    cases hit
+    refine ⟨by simp,by simp,by simp,?_⟩
+    intro row stmt
+    rw [compatible stmt] at bad
+    contradiction
   split at hit <;> try contradiction
   next n seeds got =>
     cases hit
+    change rectangle (layout q) mask q.args.size budget = _ at got
     simp [rectangle,Option.bind_eq_some_iff,guard] at got
     obtain ⟨boxes,found,⟨fits,safe⟩,rfl,rfl⟩ := got
     have restore_mask : restore (select mask (layout q)) ∘ values =

@@ -1781,8 +1781,22 @@ the selected argument position unchanged. Each branch constrains that
 same position in the full source row. Different values cannot duplicate
 a private row, though their visible keys can coincide.
 
-Each independent class, including every hidden input, needs finite
-endpoints after transport in each branch.
+During fallback the checker can [prove a branch empty](RowConflict.lean)
+before constructing its grid. It groups observations with the same
+coefficients on the same original representatives, moving a shared
+expression's sign and constant into each allowed interval. For example,
+at `y = 5` the equations above require `5x−t` to be both zero and
+6000030. A contradiction closes this branch even when the remaining
+inputs have no finite bounds.
+
+Excluding every integer in the intersection has the same effect.
+`exhausted_iff` proves that a surviving integer exists exactly when
+`exhausted` returns false. The scan advances through sorted exclusions.
+A duplicate or an exclusion outside the intersection cannot cover a
+missing point. `conflict_ok` connects this test to the collected rows.
+
+Without a contradiction certificate, each independent class, including
+every hidden input, still needs finite endpoints after transport.
 To limit growth under repeated squaring, the analysis forgets derived
 expression endpoints of magnitude at least `10^320`, the product scale
 of two maximum-length literals.
@@ -1805,10 +1819,11 @@ class.
 A split shares that single budget. Setup charges the argument cells,
 one per comparison, each operand node and one extra visit per argument
 reference. It also charges one cell per query. Each branch adds its
-pin during setup and pays for its entire box before any rows are
-discarded. `split_ok` bounds setup and the retained input rows together.
-If a branch lacks a bound or the combined charge exceeds the budget,
-the checker declines the entire census. Successful unsplit boxes keep
+pin during setup. Proving a contradiction pays for that setup alone.
+Every enumerated box pays for all candidate cells before filtering.
+`split_ok` bounds setup and the retained input rows together.
+An unresolved branch or an excessive combined charge causes the
+checker to decline the entire census. Successful unsplit boxes keep
 their original ranks and charges.
 
 For example, if `X+Y` and `Y+Z` are natural and both below 20, the

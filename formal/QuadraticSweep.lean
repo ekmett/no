@@ -175,7 +175,7 @@ private theorem aggregate_ok {rows w} (ok : ∀ p ∈ rows, Observation.valid w 
   exact acc _ _ (by simp [Observation.valid,Domain.allows,zero,Form.eval,total,Form.literal]) ok
 
 private def regions {q} (axes : ScalarBounds.Axes q) :=
-  let tests := q.atoms.toList.filter (fun t => (Definitions.target t).isNone)
+  let tests := q.atoms.toList.filter (fun t => (t.less || t.negated) && (Definitions.target t).isNone)
   let tape := emit (tests.filterMap (observe axes (fun _ => none))) (schedule axes)
   let groups := tape.groupByKey Prod.fst
   groups.toList.map (fun p => aggregate p.2)
@@ -185,7 +185,7 @@ private theorem regions_ok {q a axes row} (stmt : Statement q a)
   obtain ⟨⟨i,items⟩,mem,rfl⟩ := List.mem_map.mp hit
   apply aggregate_ok
   have found := Std.HashMap.mem_toList_iff_getElem?_eq_some.mp mem
-  let tests := q.atoms.toList.filter (fun t => (Definitions.target t).isNone)
+  let tests := q.atoms.toList.filter (fun t => (t.less || t.negated) && (Definitions.target t).isNone)
   let tape := emit (tests.filterMap (observe axes (fun _ => none))) (schedule axes)
   have same := Grouped.lookup Prod.fst tape i
   rw [found,Option.getD_some] at same
@@ -204,11 +204,11 @@ private def prepare (row : Observation) : Option Observation := do
     row.body.entries.all fun e => bounded e.square && bounded e.linear)
   return ⟨row.out,⟨row.body.bias,collect row.body.entries⟩⟩
 
-private def rows {q} (axes : ScalarBounds.Axes q) (seed : Nat → Domain) :=
+def rows {q} (axes : ScalarBounds.Axes q) (seed : Nat → Domain) :=
   (q.atoms.toList.filterMap (observe axes (ScalarBounds.singleton ∘ seed)) ++
     regions axes).filterMap prepare
 
-private theorem rows_ok {q a seed} (axes : ScalarBounds.Axes q) (stmt : Statement q a)
+theorem rows_ok {q a seed} (axes : ScalarBounds.Axes q) (stmt : Statement q a)
     (known : ∀ i, Domain.allows (seed i) (a[i]?.getD 0)) :
     ∀ row ∈ rows axes seed, row.valid (assignment a) := by
   intro row hit
@@ -224,21 +224,28 @@ private theorem rows_ok {q a seed} (axes : ScalarBounds.Axes q) (stmt : Statemen
   obtain ⟨_,rfl⟩ := built
   simpa only [Observation.valid,Form.eval,collect_ok] using valid
 
-def hints {q} (axes : ScalarBounds.Axes q) (seed : Nat → Domain) :=
-  let rs := rows axes seed
+-- Disequalities participate in the later conflict check. Only
+-- interval endpoints are useful for numerical projection here.
+private def boundedRows (rs : List Observation) :=
+  rs.filter fun r => r.out.low.isSome || r.out.high.isSome
+
+def hints (seed : Nat → Domain) (rows : List Observation) :=
+  let rs := boundedRows rows
   let single := rs.flatMap (fun row => project seed row.out row.body)
   (single ++ Grounded.derive rs).filter fun hint =>
     hint.2.low.all bounded && hint.2.high.all bounded
 
-theorem hints_ok {q a seed} (axes : ScalarBounds.Axes q) (stmt : Statement q a)
-    (known : ∀ i, Domain.allows (seed i) (a[i]?.getD 0))
-    {p} (hit : p ∈ hints axes seed) : p.2.allows (a[p.1]?.getD 0) := by
-  have valid := rows_ok axes stmt known
+theorem hints_ok {seed w rs} (known : ∀ i, Domain.allows (seed i) (w i))
+    (valid : ∀ row ∈ rs, Observation.valid w row)
+    {p} (hit : p ∈ hints seed rs) : p.2.allows (w p.1) := by
+  have live : ∀ row ∈ boundedRows rs, row.valid w :=
+    fun row h => valid row (List.mem_filter.mp h).1
   rcases List.mem_append.mp (List.mem_filter.mp hit).1 with single | grouped
   · obtain ⟨row,mem,yes⟩ := List.mem_flatMap.mp single
-    exact project_ok (w:=assignment a) known (valid row mem) yes
-  · exact Grounded.derive_ok (w:=assignment a) valid grouped
+    exact project_ok known (live row mem) yes
+  · exact Grounded.derive_ok live grouped
 
+#print axioms rows_ok
 #print axioms fanout_ok
 #print axioms work
 #print axioms hints_ok

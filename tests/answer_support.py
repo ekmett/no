@@ -462,6 +462,27 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(split.replace("lt d 2", "lt d 5000"))
     run(lean, "--answer-support", src, reject=True)
 
+    # When y = 5 the two products have the same coefficients. A
+    # nonzero difference contradicts their intervals. With equal
+    # intervals the explicit exclusion still rules out that branch.
+    released = ("p : int -> int -> int -> type = t x y => lt 1 y & lt y 6 & "
+                "not (ne (int_mul x y) t) & not (ne (int_mul 5 x) (int_add t 5))")
+    src.write_text(released + ". %query p _ _ _.")
+    assert compare(src) == ["p 20 5 4"]
+    src.write_text(released.replace("int_add t 5", "int_add t 0") + " & ne y 5. %query p _ _ _.")
+    assert compare(src) == ["p 0 0 2", "p 0 0 3", "p 0 0 4"]
+
+    # The normalized difference ranges over 5, 6, 7. Repeating an
+    # exclusion cannot remove 7, which still has infinitely many inputs.
+    span = ("p : int -> int -> type = x y => lt 4 (sub x y) & lt (sub x y) 8 & "
+            "ne (sub y x) (-5) & ne (int_add x 1) (int_add y 7) & ne (sub x y) ")
+    src.write_text(span + "7. %query p _ _.")
+    assert run(lean, "--answer-support", src) == ["no_answer"]
+    src.write_text(span + "6. %query p _ _.")
+    run(lean, "--answer-support", src, reject=True)
+    proof.write_text("%check decide : (p 10 3).")
+    run(check, "--verify-proof", proof, src)
+
     # The two compressed roots have one key but different private
     # rows. The first witness fits in eight bits and the second does not.
     for b, m, k in [(3, 5, 96), (2**120, 2**120+1, 2**121+1)]:
@@ -525,9 +546,16 @@ with tempfile.TemporaryDirectory() as tmp:
                    "not (ne (sub z 4) y). %query p X X 3.")
     assert compare(src) == ["p (-1) (-1) 3"]
 
-    # A missing bound or excessive product is never evidence of emptiness.
-    # That includes unbounded components and an empty independent axis.
-    for guards in ("not (ne (add x y) 1)", "lt 0 x & lt x 1 & lt 0 y & lt y 100000000000"):
+    # No integer x satisfies those two comparisons. The proof can
+    # close this query without visiting any value of the other axis.
+    src.write_text("p : int -> int -> type = x y => lt 0 x & lt x 1 & "
+                   "lt 0 y & lt y 100000000000. %query p _ _.")
+    assert run(lean, "--answer-support", src) == ["no_answer"]
+
+    # An unbounded component or an excessive box still declines.
+    # A nonsquare can empty one axis without a same-expression conflict.
+    for guards in ("not (ne (add x y) 1)", "lt 0 x & lt x 2 & lt 0 y & lt y 100000000000",
+                   "not (ne (int_mul x x) 2) & lt 0 y & lt y 100000000000"):
         src.write_text(f"p : int -> int -> type = x y => {guards}. %query p _ _.")
         run(lean, "--answer-support", src, reject=True)
     for guards in ("lt x 3", "lt 0 x & lt x 100000000000"):
