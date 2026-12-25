@@ -58,7 +58,7 @@ theorem fixed {base} {xs ys : List α} (size : xs.length = ys.length)
 
 def Trimmed (xs : List Nat) : Prop := xs.reverse.head? ≠ some 0
 
-private theorem lower {base i} {xs : List Nat} (pos : 0 < base) (trim : Trimmed xs)
+theorem lower {base i} {xs : List Nat} (pos : 0 < base) (trim : Trimmed xs)
     (lt : i < xs.length) : base^i ≤ value base xs := by
   generalize h : xs.reverse = ys
   obtain rfl : xs = ys.reverse := by simp [← h]
@@ -93,6 +93,7 @@ theorem order_eq {xs ys : List Nat} : order xs ys = .eq ↔ xs = ys := by
   exact congrArg List.length
 
 #print axioms fixed
+#print axioms lower
 #print axioms canonical
 #print axioms order_eq
 end No.LimbOrder

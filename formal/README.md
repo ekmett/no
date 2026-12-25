@@ -2319,7 +2319,7 @@ no valid assignment inside it. Different formulas or checker shapes
 need separate coverage.
 
 ```sh
-(cd formal && lake --wfail build SlotBits AnswerKey)
+(cd formal && lake --wfail build SlotBits WordPool)
 cargo test --locked --release --features bench -p no --lib lf::answer_trace
 cargo test --locked --release --features bench -p no --bin no decoder::answers::bit_tape -- --exact --ignored
 ```
@@ -2382,6 +2382,23 @@ complete census of the declared sorts, `sorted_table` identifies
 the resulting deck with the affine source order. The
 [decoder test](../tests/decoder.py) compares mixed signed, natural
 and implicit arguments with Python integer tuples.
+
+[WordPool.lean](WordPool.lean) pairs the 32-bit digits of a
+canonical magnitude into four 64-bit words. The first positive
+integer requiring a pool address is `2^256 − 2^64`, where all bits of
+the upper three words are set. Negative nonzero values use the pool.
+Both signs of zero give the same inline word. A host index of
+width `w ≤ 64` exists exactly for values in `[0,2^w)`.
+
+The source pool must still own an imported address. `import_ok`
+shows that resolving it there and interning in the destination
+preserves the typed answer key and the destination's live values.
+The proof allows arbitrary candidate chains and checks the full
+sign and magnitude at each candidate. It assumes space for an
+address, canonical input digits and a legal source sort. It leaves
+the hash table's chains and the caller's pool lifetimes external.
+The [Rust test](../numbers/src/lib.rs) gives the same address in
+two pools opposite signs at the reserved threshold.
 
 [BitTape.lean](BitTape.lean) reads a finite supply of 64-bit words,
 most significant bit first. It accounts for cached bits and the
@@ -2952,6 +2969,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
+| [No.WordPool.inline_some, signed_ok and import_ok](WordPool.lean) | Packing, index extraction and cross-pool import preserve the integer and its typed key under the live-pool contract. | [Number pool](../numbers/src/lib.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |

@@ -345,6 +345,7 @@ roots = [
   "BitTape",
   "SlotBits",
   "AnswerKey",
+  "WordPool",
   "CandidateMask",
   "Limbs",
   "LimbOrder",

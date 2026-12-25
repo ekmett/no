@@ -91,6 +91,25 @@ fn roots_at_square_boundaries() {
 }
 
 #[test]
+fn import_resolves_the_source_before_interning() {
+    // First reserved inline pattern, in the same slot in two pools.
+    // The opposite signs also place both values in one hash bucket.
+    let mut digits = vec![0, 0];
+    digits.extend([u32::MAX; 6]);
+    let value = decimal_limbs(digits);
+    let opposite = format!("-{value}");
+    let mut source = Pool::new();
+    let mut target = Pool::new();
+    let positive = source.integer(&value);
+    let negative = target.integer(&opposite);
+    assert!(positive.same(negative));
+    let moved = target.import(&source, positive);
+    assert_eq!(target.show(negative), opposite);
+    assert_eq!(target.show(moved), value);
+    assert!(target.import(&source, positive).same(moved));
+}
+
+#[test]
 fn prefix_keeps_the_original_words_and_bucket_heads() {
     let mut p = Pool::new();
     let digits = "7".repeat(120);
