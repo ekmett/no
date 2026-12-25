@@ -243,6 +243,7 @@ roots = [
   "Gap",
   "AffineProduct",
   "ProductBounds",
+  "ProductSecants",
   "ScalarPropagation",
   "AnswerSupport",
   "Grouped",

@@ -6,6 +6,8 @@ use super::*;
 
 #[path = "forms.rs"]
 mod forms;
+#[path = "secants.rs"]
+mod secants;
 
 // Each key is an affine representative. The final rank uses an original slot.
 type RootCuts = BTreeMap<Id, (Id, Vec<(Word, Word)>)>;
@@ -258,6 +260,13 @@ impl Projection {
                         continue;
                     };
                     if d.sources.len() > 1 {
+                        // Seed the initial endpoints once before replacing
+                        // these sources with their shared queue listener.
+                        for &(id, view) in &d.sources {
+                            if let Some(source) = self.roots.get(&id) {
+                                d.fixed.intersect_bounds(p, view, source);
+                            }
+                        }
                         let root = s.heap.len() + intersections.len();
                         intersections.push(Intersection {
                             root,
@@ -296,7 +305,13 @@ impl Projection {
 
     // f(r) = ±(r−f⁻¹(0)). Sorting the two (root,zero) pairs leaves
     // only the product sign to transport between equivalent occurrences.
-    fn share_products(&self, s: &State, p: &mut Pool, products: &mut [Product]) {
+    fn share_products(
+        &mut self,
+        s: &State,
+        p: &mut Pool,
+        products: &mut [Product],
+    ) -> Result<(), ()> {
+        let mut slopes = secants::Secants::default();
         let mut first = std::collections::HashMap::new();
         for i in 0..products.len() {
             let Some((x, y, d)) = products[i].read(self, s, p) else {
@@ -310,6 +325,9 @@ impl Projection {
                 [a, b]
             };
             let sign = x.view.reflected != y.view.reflected;
+            if s.free(x.id) && s.free(y.id) {
+                slopes.observe(p, key, sign, &d);
+            }
             let (j, orientation) = *first.entry(key).or_insert((i, sign));
             if i != j {
                 let change = View {
@@ -334,6 +352,7 @@ impl Projection {
                 }
             }
         }
+        slopes.apply(p, &mut self.roots)
     }
 
     // Only a suspended frontier may acquire a new choice here. A wide
@@ -373,7 +392,7 @@ impl Projection {
             self.comparison_products(s, p, &mut products, &guards, &sums, &mut intersections);
         }
         if products.len() > 1 {
-            self.share_products(s, p, &mut products);
+            self.share_products(s, p, &mut products)?;
         }
         if let Some(choice) = self.propagate(s, p, &products, &sums, &guards, &intersections)? {
             return Ok(Some(choice));

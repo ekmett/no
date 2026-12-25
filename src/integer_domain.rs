@@ -248,7 +248,7 @@ impl Domain {
 
     // Intersect self with the image of source under an exact change of
     // coordinates. Only explicit facts move, never an enumeration default.
-    pub(super) fn intersect_image(&mut self, p: &mut Pool, view: View, source: &Self) {
+    pub(super) fn intersect_bounds(&mut self, p: &mut Pool, view: View, source: &Self) {
         let high = if view.reflected {
             source.low
         } else {
@@ -261,6 +261,10 @@ impl Domain {
             let y = view.eval(p, x);
             self.upper(p, y);
         }
+    }
+
+    pub(super) fn intersect_image(&mut self, p: &mut Pool, view: View, source: &Self) {
+        self.intersect_bounds(p, view, source);
         for &x in &source.excluded {
             self.excluded.push(view.eval(p, x));
         }
@@ -311,6 +315,9 @@ impl Domain {
             }
             self.lower(p, n);
         }
+    }
+    pub(super) fn limits(&self) -> (Option<Word>, Option<Word>) {
+        (self.low, self.high)
     }
     // Explicit endpoints only. A missing lower bound carries no fact.
     pub fn endpoints(&self) -> Option<(Word, Word)> {

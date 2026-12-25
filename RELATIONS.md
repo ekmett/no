@@ -1113,6 +1113,36 @@ of their intervals. Each term reads the same starting domains. The
 [measurements](PERFORMANCE.md#collecting-shared-coefficients) include
 a case where the remaining search stays open.
 
+### Bounding products with a common factor
+
+```
+p : int -> int -> type = x y =>
+  not (ne (int_mul x y) 3000003) &
+  not (ne (int_mul x (int_add y 2)) 3000009).
+%query all p _ _.
+```
+
+Each product alone admits an interval too wide to enumerate. Their
+difference is `2*x = 6`, giving `p 3 1000001`. Bounds suffice even
+when neither product has an exact value. Write `q(v) = (r-u)*(s-v)`
+in signed root coordinates. If `v < w`, then
+
+```
+q(v) − q(w) = (w−v)*(r−u)
+L(v) ≤ q(v), q(w) ≤ H(w)  ⇒  r ≥ u − floor((H(w)−L(v))/(w−v)).
+```
+
+The [observer](src/affine/secants.rs) uses the initial endpoints from
+the existing product scan. It requires the same anchored root and zero
+and the same second root. Reversing the offsets gives the upper bound.
+The live queue can then use either endpoint. The original products
+remain active for every witness. If both products are zero, fixing
+`x = 0` still leaves `y` open.
+
+The [signed secant laws](formal/ProductSecants.lean) justify transport
+from the normalized observations, both directions of the bound, and
+the orientation tests used in the [hull search](PERFORMANCE.md#many-products-with-a-common-factor).
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can

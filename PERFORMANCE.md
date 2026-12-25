@@ -1028,6 +1028,40 @@ revision suspended on all three shapes. Times include parsing, checking
 and output, with one warmup and nine alternating process runs per build
 (medians, Rust 1.87.0, Linux i9-12900K CPU 11).
 
+### Many products with a common factor
+
+The [secant observer](RELATIONS.md#bounding-products-with-a-common-factor)
+needs only the strongest slope from previous lower endpoints to each
+upper endpoint. With increasing offsets, discarded points lie below a
+segment joining two surviving points. A binary search on the upper
+convex hull finds the tangent by integer cross multiplication. Repeating
+the scan in reverse gives at most `2*(n−1)` divisions for `n` distinct
+offsets. Sorting and tangent searches cost `O(n log n)` comparisons,
+with `O(n)` storage. Costs of individual integer operations still depend
+on the operand sizes.
+
+For a stress case set `a = 2^200+1`, `b = 2^270+3`, `d = 2^128+1`.
+For `i = 0,…,n−1` constrain `x*(y−i*d)` to the closed interval
+centered at `a*(b−i*d)` with radius `2^120+i²`. The first two intervals
+force `x = a` and then `y = b`. All lower endpoints survive on the
+hull. A local instrumented build counted orientation tests, including
+both insertions and tangent searches, and integer divisions.
+
+| Offsets | Orientation tests | Hull divisions | Pairwise divisions |
+| ---: | ---: | ---: | ---: |
+| 8 | 40 | 14 | 56 |
+| 32 | 308 | 62 | 992 |
+| 128 | 1,776 | 254 | 16,256 |
+| 512 | 9,196 | 1,022 | 261,632 |
+
+The [unit test](src/affine/secants.rs) compares both endpoints against
+all pairs on 4,096 small systems with missing and repeated observations.
+The independent-peer control uses 256 products `x*(yᵢ−i)`, each greater
+than 1 and each with its own free `yᵢ`. Both builds suspend. Median
+solver time rose from 1,031 to 1,045 µs with observation enabled
+(15 alternating release batches on Linux i9-12900K CPU 11,
+Rust 1.87.0, parsing excluded).
+
 ## Signed affine observers
 
 The [experiment](src/affine/observers.rs) feeds the solver's signed

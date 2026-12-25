@@ -314,6 +314,50 @@ with tempfile.TemporaryDirectory() as tmp:
               if 2*(x*x+y*y)+x-y<5]
     check(hidden, answers("p", ((n,) for n in totals)))
     check(hidden, answers("p", ((n,) for n in set(totals))), "--draw-answers")
+    # Neither product gives a small search window. Adding their signed
+    # observations cancels y and pins 2*(x-h), including a parity check.
+    h = 2**270 + 17
+    for delta in (-6, 0, 1, 6):
+        src = f"""p : int -> int -> type = x y =>
+                   not (ne (int_mul (sub x {h}) y) {3*h}) &
+                   not (ne (int_mul (sub 2 y) (sub x {h})) {number(delta-3*h)}).
+                   %query all p _ _."""
+        expected = [] if delta in (0,1) else [(h+delta//2, 6*h//delta)]
+        check(src, answers("p", expected))
+        check(src, answers("p", expected), "--draw-answers")
+    # A common zero is compatible with every y.
+    open_pair = """p : int -> int -> type. a : p 0 0.
+                   %query all p (int_mul X Y) (int_mul (sub 2 Y) X)."""
+    check(open_pair, ["unresolved"])
+    # Equal roots alone do not establish equal factors. Both systems
+    # admit x=1 with arbitrarily large y, and z=0 in the first one.
+    for inputs, middle, query in (("x y z", "int_mul x (sub z 1)", "_ _ _"),
+                                  ("x y", "int_mul (sub x 2) (sub y 1)", "_ _")):
+        src = f"""p : {"int -> "*len(inputs.split())}type = {inputs} =>
+                   lt 1 (int_mul x y) & lt ({middle}) 0 & lt 1 (int_mul x (sub y 2)).
+                   %query all p {query}."""
+        check(src, ["unresolved"])
+    # Subtract the two observed products to recover X. Their sum
+    # fixes Y=h. Replaying each draw must restore the hidden tuple.
+    c = 2**270+3
+    h = 2**130+7
+    k = c*h
+    src = f"""p : int -> int -> type = z w => lt {k-h-1} z & lt z {k+h+1} &
+               lt {-k-h-1} w & lt w {-k+h+1}.
+               %query all p (int_mul X Y) (int_mul X (sub Y {2*h}))."""
+    expected = answers("p", ((n*h, -n*h) for n in range(c-1,c+2)))
+    check(src, expected, "--draw-answers")
+    weights = ("--weight", f"{c+1}=2")
+    draw = run(src, "--draw", *weights)
+    assert draw == run(src, "--draw", "--cold", *weights)
+    assert sorted(row.split(") ", 1)[1] for row in draw) == expected
+    single = src.replace("query all", "query")
+    for row in draw:
+        bits, answer = row.split(") ", 1)
+        text, inputs = run(single, "--range", "--bits", bits.split()[0], "--proof", *weights)
+        assert inputs == f"%inputs {int(answer.split()[1])//h} {h}."
+        proof.write_text(text+"\n"+inputs+"\n")
+        assert run(single, "--verify-proof", proof) == ["verified 1 LF obligation"]
     # The large intermediate product exceeds a search window. Its
     # endpoints still constrain the preceding scale.
     k = 2**270+3
