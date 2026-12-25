@@ -135,7 +135,10 @@ def measure(args, selected, results, cpus):
     with TemporaryDirectory() as tmp:
         single = Path(tmp) / "single.no"
         repeated = Path(tmp) / "repeated.no"
+        control = Path(tmp) / "control.no"
         for key, case in selected.items():
+            if case.control:
+                control.write_text(case.control.program + case.control.query)
             if not case.path:
                 single.write_text(case.program + case.query)
             repeated.write_text(case.program + case.query * ((args.warmups + 1) * case.batch))
@@ -146,8 +149,12 @@ def measure(args, selected, results, cpus):
                     if "limit" in cases.get(key, {}):
                         continue
                     binary = binaries[name]
-                    phase = "cold"
+                    phase = "control"
                     try:
+                        # A bounded engine can miss both a true and a false goal.
+                        if i == 0 and case.control:
+                            observe(binary, control, case.control, 0, args.timeout, cpus)
+                        phase = "cold"
                         row = observe(binary, case.path or single, case, 0, args.timeout, cpus)
                         if i < args.warmups:
                             continue
@@ -158,7 +165,7 @@ def measure(args, selected, results, cpus):
                         cases[key] = {"limit": f"{phase} round {i+1}: {exc}"}
                         continue
                     except (ValueError, OSError, RuntimeError) as exc:
-                        raise RuntimeError(f"{key} on {name}, round {i+1}: {exc}") from exc
+                        raise RuntimeError(f"{key} on {name}, {phase} round {i+1}: {exc}") from exc
                     data = cases.setdefault(key, {})
                     for metric, value in row.items():
                         data.setdefault(metric, []).append(value)

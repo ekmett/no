@@ -137,6 +137,34 @@ independent checks of the assignment and feasibility.
 [Round-robin calendars](ROUND_ROBIN.md) use the checked permutation library
 to schedule a league with fixed games and test cross-division conflicts.
 
+## Higher-order evaluation
+
+The [No program](hoas.no) and [Twelf signature](hoas.elf) implement the same
+call-by-value evaluator. A lambda body is an LF function. The application
+rule evaluates the function and argument, substitutes the argument by LF
+application, then evaluates the body.
+
+```sh
+TWELF_SERVER=/path/to/twelf-server python3 benchmarks/solve.py \
+  --compare twelf --case hoas1 --case hoas2 --case hoas4 --case hoasfail4 \
+  --case hoas8 --case hoasfail8 --case hoas16 --case hoasid8 --case hoasid16 \
+  --json evaluation.json
+```
+
+In `hoasN`, `rotate` maps a selector `f` to one that calls `f b c a` on
+arguments `a b c`. Repeated applications of `twice` perform N rotations
+of the first selector. The three arguments are unary literals 0, 1 and 2,
+so the expected result is the literal N modulo 3. The `hoasidN` controls
+apply identity N times to 1. Both solvers must produce the exact result.
+
+The `hoasfailN` cases require the wrong result, 0. Before timing each
+miss, the driver checks the corresponding open query on that backend.
+A limit on this control leaves the miss unscored. An incorrect
+`no_answer` on the open query is a hard error. Only a successful control
+followed by a verified rejection of 0 counts as a timed miss. To replay the
+positive derivations independently and reject them against the changed
+goals, build `no-check` and run `python3 benchmarks/test_hoas.py`.
+
 ## Optional references
 
 With [Twelf](twelf.elf) installed, use
@@ -146,9 +174,15 @@ TWELF_SERVER=/path/to/twelf-server python3 benchmarks/solve.py \
   --compare twelf --case append --case reverse --case backtrack --json twelf.json
 ```
 
-Twelf measures startup, signature loading and a first server reply. Warm
-requests include parsing the query and printing the substitution. See
-[the zkFOL adapter](zkfol/README.md) for its prebuilt environment and
+Twelf measures startup, signature loading and the first verified reply
+on each fresh server. A separate server per case handles the entire warm
+series. After warmups, every request counts, including those that trigger
+garbage collection. Times include query parsing, solving, printing the
+substitution and the pipe round trip. Earlier reports took the same
+numbered reply from each new server. Those samples could repeatedly
+include one startup collection, so remeasure before comparing warm times.
+
+See [the zkFOL adapter](zkfol/README.md) for its prebuilt environment and
 `--compare zkfol`. Its first time covers opening a query and obtaining an
 answer inside an existing VM. Its warm time covers the first answer on an
 already opened query. Both adapters run separately from the No pairs.

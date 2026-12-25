@@ -1,0 +1,18 @@
+unary : type.
+z : unary.
+s : unary -> unary.
+
+tm : type.
+lit : unary -> tm.
+lam : (tm -> tm) -> tm.
+apply : tm -> tm -> tm.
+
+eval : tm -> tm -> type.
+evLit : eval (lit N) (lit N).
+evLam : eval (lam F) (lam F).
+evApp : eval M (lam F) -> eval N V -> eval (F V) W -> eval (apply M N) W.
+
+id : tm = lam (x => x).
+twice : tm = lam (f => lam (x => apply f (apply f x))).
+first : tm = lam (a => lam (b => lam (c => a))).
+rotate : tm = lam (f => lam (a => lam (b => lam (c => apply (apply (apply f b) c) a)))).

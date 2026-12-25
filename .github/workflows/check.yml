@@ -263,6 +263,7 @@ jobs:
           python3 benchmarks/test_solve.py
           python3 benchmarks/test_scheduling.py
           python3 benchmarks/test_round_robin.py
+          python3 benchmarks/test_hoas.py
       - name: Replay with transcript-selected primes
         run: |
           cargo clippy --locked --release --manifest-path proof/Cargo.toml --all-targets -- -D warnings

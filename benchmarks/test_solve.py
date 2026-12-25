@@ -72,12 +72,16 @@ text = Path(sys.argv[1]).read_text()
 if '%query square _ 144.' in text:
     print('no: LF answer budget exhausted', file=sys.stderr)
     sys.exit(2)
+if '%query eval ' in text and text.endswith(' _.\\n'):
+    print('budget_exhausted')
+    sys.exit(0)
 print('no_answer\\n' * text.count('%query'), end='')
 """)
             binary.chmod(0o700)
             no = os.environ.get("NO", cases.ROOT / "target/release/no")
             cmd = [sys.executable, solve.__file__, "--no", no, "--baseline", binary,
-                   "--case", "square", "--case", "nonsquare", "--samples", "1",
+                   "--case", "square", "--case", "nonsquare", "--case", "hoasfail4",
+                   "--samples", "1",
                    "--warmups", "1", "--json", report]
             proc = subprocess.run(cmd, text=True, capture_output=True)
             self.assertEqual(proc.returncode, 1)
@@ -89,6 +93,8 @@ print('no_answer\\n' * text.count('%query'), end='')
             self.assertIn("limit", prior["square"])
             self.assertNotIn("first_ms", prior["square"])
             self.assertIn("first_ms", prior["nonsquare"])
+            self.assertIn("control", prior["hoasfail4"]["limit"])
+            self.assertIn("first_ms", data["backends"]["no"]["cases"]["hoasfail4"])
             self.assertIn("first_ms", data["backends"]["no"]["cases"]["square"])
 
     def test_reverse48(self):

@@ -17,6 +17,8 @@ class Case:
     batch: int = 1
     path: Path | None = None
     validate: Callable[[str], bool] | None = None
+    twelf: Path | None = None
+    control: "Case | None" = None
 
 
 def sudoku(form, count):
@@ -41,6 +43,38 @@ def sequence(numbers):
     return tail
 
 
+def hoas_cases():
+    program = Path(__file__).with_name("hoas.no").read_text()
+    reference = Path(__file__).with_name("hoas.elf")
+    literals = ("(lit z)", "(lit (s z))", "(lit (s (s z)))")
+    cases = {}
+    rotate, identity = "rotate", "id"
+    for n in (1, 2, 4, 8, 16):
+        # Applying rotate to f maps (a,b,c) to f(b,c,a). The Church
+        # selector first therefore picks argument n modulo three.
+        term = f"(apply {rotate} first)"
+        for literal in literals:
+            term = f"(apply {term} {literal})"
+        cases[f"hoas{n}"] = Case(
+            program, f"%query eval {term} _.\n", (f"eval {term} {literals[n % 3]}",),
+            batch=4 if n <= 2 else 1, twelf=reference,
+        )
+        if n in (4, 8):
+            cases[f"hoasfail{n}"] = Case(
+                program, f"%query eval {term} {literals[0]}.\n", ("no_answer",),
+                twelf=reference, control=cases[f"hoas{n}"],
+            )
+        if n in (8, 16):
+            term = f"(apply {identity} {literals[1]})"
+            cases[f"hoasid{n}"] = Case(
+                program, f"%query eval {term} _.\n", (f"eval {term} {literals[1]}",),
+                twelf=reference,
+            )
+        rotate = f"(apply twice {rotate})"
+        identity = f"(apply twice {identity})"
+    return cases
+
+
 def corpus(extended=False):
     cases = {form + str(n): sudoku(form, n)
              for form in ("scalar", "list") for n in (17, 80, 81)}
@@ -53,30 +87,36 @@ def corpus(extended=False):
         cases[name] = Case(program, "%query fib 12 _.\n", ("fib 12 144",), batch)
 
     lists = Path(__file__).with_name("lists.no").read_text()
+    reference = Path(__file__).with_name("twelf.elf")
     for n in ([8, 32] if extended else [8]):
         xs = [0, 1, 2, 3] * (n // 4)
         ys = xs[::-1]
         suffix = "" if n == 8 else str(n)
         app = f"app {sequence(xs)} {sequence(ys)}"
         rev = f"rev {sequence(xs)}"
-        cases["append" + suffix] = Case(lists, f"%query {app} _.\n", (f"{app} {sequence(xs+ys)}",))
-        cases["reverse" + suffix] = Case(lists, f"%query {rev} _.\n", (f"{rev} {sequence(ys)}",))
+        cases["append" + suffix] = Case(lists, f"%query {app} _.\n", (f"{app} {sequence(xs+ys)}",),
+                                        twelf=reference)
+        cases["reverse" + suffix] = Case(lists, f"%query {rev} _.\n", (f"{rev} {sequence(ys)}",),
+                                         twelf=reference)
         if n == 8:
             prefix = f"prefix {sequence(xs)} {sequence(xs[:7][::-1])}"
             cases["backtrack"] = Case(lists, f"%query {prefix} _.\n",
-                                      (f"{prefix} {sequence(xs[7:])}",))
+                                      (f"{prefix} {sequence(xs[7:])}",), twelf=reference)
         else:
-            cases["revfail32"] = Case(lists, f"%query {rev} {sequence(xs)}.\n", ("no_answer",))
+            cases["revfail32"] = Case(lists, f"%query {rev} {sequence(xs)}.\n", ("no_answer",),
+                                      twelf=reference)
 
     if extended:
         from round_robin import cases as round_robin_cases
         from scheduling import cases as schedule_cases
 
+        cases.update(hoas_cases())
         cases.update(schedule_cases())
         cases.update(round_robin_cases())
         rev = f"rev {sequence([0, 1, 2, 3] * 16)}"
         answer = sequence([3, 2, 1, 0] * 16)
-        cases["reverse64"] = Case(lists, f"%query {rev} _.\n", (f"{rev} {answer}",))
+        cases["reverse64"] = Case(lists, f"%query {rev} _.\n", (f"{rev} {answer}",),
+                                  twelf=reference)
 
     numerics = (EXAMPLES / "Numerics.no").read_text()
     nums = list(range(1, 33))
