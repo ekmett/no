@@ -6221,6 +6221,17 @@ certificate, matching public inputs, successful sampling and the
 requested output lengths. The strategy exists by polynomial division
 and choice. Rust prover equivalence remains separate.
 
+[LinkedComplete.lean](LinkedComplete.lean) starts from a bounded record
+that satisfies the integer plan. The full opening and the compact
+payload reconstructed by `Boundary.roundtrip` both pin the same bytes.
+In either layout the padded rows interpolate to a valid trace whose
+five outside values agree with the resident verifier. A residual table
+may have no active rows. `unsupported` covers the separate guard on
+an empty expanded layout. `complete` commits the table before the outside
+and mixing queries and fills in the scalar root afterward. With matching
+text encodings, the stated capacity and digest lengths, successful field
+selection, shift and sampling, `NativeProjection.verify` accepts the proof.
+
 The default [residual trace](../PROOFS.md#standalone-fri-openings)
 applies this argument on the rows left after removing the first-use
 affine definitions. The exact omitted equations and the original bounds
@@ -7231,6 +7242,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.BatchBytes.honest, parsed_lookup and observed](BatchBytes.lean) | Decoding an honest batch preserves the suffix. Local binding authenticates the parsed maps used by the arithmetic checks. | [Proof reader](../proof/src/field/fri.rs) and [batch format](../proof/src/field/merkle.rs) |
 | [No.NativeFri.sources, domain and observed](NativeFri.lean) | Derive the FRI transcript and query indices from the statement, integer root and proof, then authenticate the opened maps. | [FRI verifier](../proof/src/field/fri.rs) |
 | [No.CausalFri.prepare, replay and complete](CausalFri.lean) | One honest strategy commits each layer before drawing its challenge. Successful native sampling yields accepted proof bytes. | [Transcript order](../proof/src/field/fri.rs) |
+| [No.LinkedComplete.trace and complete](LinkedComplete.lean) | A satisfying integer record supplies a valid polynomial trace and all five matching claims. The linked verifier accepts its honest proof under the sampling and format premises. | [Linked verification](NativeProjection.lean) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |
 | [No.NativeRetry.extracted and sound](NativeRetry.lean) | Bound the probability that any attempted file passes the linked Lean verifier for a rejected full record, in either layout. | [Executable acceptance event](../SOUNDNESS.md#false-acceptance-by-the-native-lean-verifier) |

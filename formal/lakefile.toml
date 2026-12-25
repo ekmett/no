@@ -465,6 +465,7 @@ roots = [
   "BatchBytes",
   "NativeFri",
   "CausalFri",
+  "LinkedComplete",
   "ResidualRun",
   "Retry",
   "NativeRetry",
