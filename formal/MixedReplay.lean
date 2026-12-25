@@ -1,4 +1,5 @@
-import FoldReplay
+import MixedRun
+import FoldLimits
 import MixedUsage
 
 /- Each operand is one complete object in the original family order.
@@ -14,22 +15,24 @@ private def readObject (d : Checked) (text : String) : Option P :=
     let decl ← d.sig.lookup k
     return (decl.params.length,fun args => some (args.foldl P.app (.symbol k)))
 
-private def program (d : Checked) : Fold.Program := ⟨d.group,d.names,emit d⟩
-
 def inputs (d : Checked) := (d.family d.group.root).params
 
 def spine (d : Checked) (args : List Term) : Spine :=
   ((inputs d).map Parameter.hidden).zip args
 
-def issue (d : Checked) (words : List String) : Option String := do
+def prepare (d : Checked) (words : List String) : Option (Row × List Term) := do
   guard (words.length ≤ 16)
   let xs ← words.mapM (readObject d)
   guard (arguments d.sig (inputs d) xs)
   let args ← xs.mapM (emit d)
   guard (args.map render = words)
-  let w ← Fold.produce (program d) xs
-  let answer ← emit d w.value
-  return Fold.proofText d.group.root (spine d args) answer w.proof
+  return (xs,args)
+
+private def start (d : Checked) (words : List String) : Fold.Attempt String := do
+  let (xs,args) ← Fold.require (prepare d words)
+  Fold.printRun (program d) xs (spine d args)
+
+def issue (d : Checked) (words : List String) := (start d words).toOption
 
 private theorem quote_args {d : Checked} {xs : Row} {args : List Term}
     (seen : xs.mapM (emit d) = some args) :
@@ -63,6 +66,7 @@ def Printed (d : Checked) (words : List String) (text : String) : Prop :=
     (spine d args).map Prod.snd = args ∧
     Typed d.sig y (act (assignment xs) (d.family d.group.root).result) ∧
     emit d y = some answer ∧ Ground.quoteTerm d.names answer = y ∧
+    Fold.Execution d.group d.parameter ordered d.group.root xs y proof ∧
     Grounded d d.group.root xs y proof ∧ Group.Derives d.group d.group.root xs y ∧
     Accounted d proof ∧ Accounted d answer ∧
     Accounted d (.app d.group.root (spine d args ++ [(false,answer)])) ∧
@@ -70,10 +74,13 @@ def Printed (d : Checked) (words : List String) (text : String) : Prop :=
 
 theorem issued {d : Checked} {words text} (valid : Valid d) (ok : issue d words = some text) :
     Printed d words text := by
-  simp [issue,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,xs,_,given,args,seen,canonical,w,result,answer,out,rfl⟩ := ok
-  have trace : Trace d d.group.root xs w.value w.proof := Fold.produced result
-  obtain ⟨typed,ground⟩ := Trace.typed valid trace given
+  simp only [issue,Fold.option_ok,start,Fold.bind_ok,Fold.require_ok] at ok
+  obtain ⟨⟨row,terms⟩,ready,printed⟩ := ok
+  obtain ⟨w,result,answer,out,rfl⟩ := Fold.print_ok.mp printed
+  simp [prepare,guard,Option.bind_eq_some_iff] at ready
+  obtain ⟨_,xs,_,given,args,seen,canonical,rfl,rfl⟩ := ready
+  obtain ⟨typed,orderedProof⟩ := ordered_ground (program:=program d) valid rfl rfl given result
+  have ground : Grounded d d.group.root xs w.value w.proof := orderedProof.forget
   obtain ⟨values,fields⟩ := quote_args seen
   have len : ((inputs d).map Parameter.hidden).length = args.length := by
     rw [List.length_map,←(arguments_iff.mp given).1,←values,List.length_map]
@@ -83,20 +90,59 @@ theorem issued {d : Checked} {words text} (valid : Valid d) (ok : issue d words 
   have answerUse := emit_usage out
   have goalUse := query_usage (d:=d) flags (by rwa [actual]) answerUse
   exact ⟨xs,args,w.value,answer,w.proof,given,seen,canonical,values,flags,actual,typed,out,
-    emit_quote out,ground,ground.scheduled,accounted ground.usage,accounted answerUse,
+    emit_quote out,orderedProof,ground,ground.scheduled,accounted ground.usage,accounted answerUse,
     accounted goalUse,rfl⟩
 
-def certificate (src : String) (words : List String) : Option String := do
-  let d ← check src
-  issue d words
+def attempt (src : String) (words : List String) : Fold.Attempt String := do
+  let d ← Fold.require (check src)
+  start d words
+
+def certificate (src : String) (words : List String) := (attempt src words).toOption
 
 theorem certified {src words text} (ok : certificate src words = some text) :
     ∃ d, check src = some d ∧ Valid d ∧ Printed d words text := by
-  simp [certificate,Option.bind_eq_some_iff] at ok
+  simp only [certificate,Fold.option_ok,attempt,Fold.bind_ok,Fold.require_ok] at ok
   obtain ⟨d,parsed,run⟩ := ok
   have valid := checked parsed
-  exact ⟨d,parsed,valid,issued valid run⟩
+  exact ⟨d,parsed,valid,issued valid (Fold.option_ok.mpr run)⟩
+
+-- Exhaustion is the only way a checked plan and canonical input row
+-- can fail. In particular no unmatched clause or unbound variable can
+-- be reported as a budget shortfall.
+theorem outcome {d src words xs args} (parsed : check src = some d)
+    (ready : prepare d words = some (xs,args)) :
+    (∃ text, attempt src words = .ok text ∧ Printed d words text) ∨
+      ∃ short, attempt src words = .error (.exhausted short) := by
+  have valid := checked parsed
+  have given : arguments d.sig (inputs d) xs := by
+    simp [prepare,guard,Option.bind_eq_some_iff] at ready
+    obtain ⟨_,_,_,typed,_,_,_,rfl,rfl⟩ := ready
+    exact typed
+  have accepted := run_allowed valid given
+  have launch : attempt src words = Fold.printRun (program d) xs (spine d args) := by
+    rw [attempt,parsed]
+    change start d words = _
+    rw [start,ready]
+    rfl
+  rw [launch]
+  cases hit : Fold.run (program d) xs with
+  | error e =>
+    cases e with
+    | invalid => rw [hit] at accepted; cases accepted
+    | exhausted s => exact .inr ⟨s,by rw [Fold.printRun,hit]; rfl⟩
+  | ok w =>
+    rw [hit] at accepted
+    cases accepted with
+    | ok typed =>
+      obtain ⟨answer,printed,_⟩ := emit_of_typed (d:=d) typed
+      have done := (Fold.print_ok (d:=program d) (xs:=xs) (args:=spine d args)
+        (text:=Fold.proofText d.group.root (spine d args) answer w.proof)).mpr
+        ⟨w,Fold.option_ok.mpr hit,answer,printed,rfl⟩
+      refine .inl ⟨_,done,issued valid ?_⟩
+      rw [issue,Fold.option_ok,start,ready]
+      exact done
 
 #print axioms issued
 #print axioms certified
+#print axioms outcome
 end No.Coverage.Schedule.Data

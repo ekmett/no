@@ -17,15 +17,18 @@ def slotRole : Slot → Role
   | .param hidden => (.zero,hidden)
   | .premise .. => (.many,false)
 
-abbrev Parameters := List (Nat × Parameter)
+-- A declaration slot keeps the level certified by the schedule reader.
+-- Gaps for proof arguments never change the levels of parameters.
+abbrev Parameters := List (Fin 4096 × Parameter)
 
 abbrev Corresponds (r : Clause) (ps : Parameters) :=
-  ps.map (fun (i,p) => (i,p.role)) = r.slots.zipIdx.filterMap fun (b,i) =>
+  ps.map (fun (i,p) => (i.val,p.role)) = r.slots.zipIdx.filterMap fun (b,i) =>
     match b with
     | .param _ => some (i,slotRole b)
     | .premise .. => none
 
-private def environment (ps : Parameters) : Env := fun i => (ps.lookup i).map Parameter.domain
+private def environment (ps : Parameters) : Env := fun i =>
+  (ps.find? fun b => b.1.val == i).map fun b => b.2.domain
 
 structure Checked where
   group : Group
@@ -61,15 +64,22 @@ private structure Table where
   relations : List (String × Telescope) := []
   rules : List (String × Parameters) := []
 
-private def binding (line : String) : Option (Nat × Parameter) := do
+private def level (w : String) : Option (Fin 4096) :=
+  match h : number w with
+  | none => none
+  | some n => some ⟨n,by
+      simp [number,guard,Option.bind_eq_some_iff] at h
+      exact h.2.2.1⟩
+
+private def binding (line : String) : Option (Fin 4096 × Parameter) := do
   let "bind"::index::q::role::words := line.splitOn " " | failure
   let hidden ← match role with
     | "implicit" => some true
     | "visible" => some false
     | _ => none
-  let i ← number index
+  let i ← level index
   let [a] ← readTerms words | failure
-  guard (inScope i a)
+  guard (inScope i.val a)
   return (i,⟨← grade q,hidden,a⟩)
 
 -- A clause's erased arguments keep their original levels across the
@@ -84,7 +94,7 @@ private def readTable (lines : List String) : Option Table := do
     if let ["rule",name] := tags then
       db := {db with rules := (name,fields)::db.rules}
     else
-      guard (fields.zipIdx.all fun (b,i) => b.1 == i)
+      guard (fields.zipIdx.all fun (b,i) => b.1.val == i)
       let ps := fields.map Prod.snd
       match tags with
       | ["sort",id] =>

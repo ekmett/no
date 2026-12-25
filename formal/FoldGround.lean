@@ -37,15 +37,29 @@ variable {d : Checked}
 -- The shared argument spine keeps the same witness in either fragment.
 abbrev Parameter := OrderedPlan → Clause → Sub → Nat → Term → Prop
 
-inductive Derivation (g : Group) (argument : Parameter) : String → Row → P → Term → Prop where
+-- Logical adequacy may use any matching clause. The executable proof
+-- uses this same derivation with declaration order imposed at every node.
+abbrev Policy := OrderedPlan → Clause → Row → Prop
+def anyClause : Policy := fun _ _ _ => True
+
+inductive Execution (g : Group) (argument : Parameter) (policy : Policy) :
+    String → Row → P → Term → Prop where
   | apply {q : OrderedPlan} {r : Clause} {s : Sub} {a : Spine} :
-      q ∈ g.members → r ∈ q.clauses → a.length = r.slots.length →
+      q ∈ g.members → r ∈ q.clauses → policy q r (request s r.inputs) → a.length = r.slots.length →
       (∀ i h, r.slots[i]? = some (.param h) →
         ∃ t, argument q r s i t ∧ a[i]? = some (h,t)) →
       (∀ c ∈ r.calls, ∃ t, a[c.position]? = some (false,t)) →
       (∀ c ∈ r.calls, ∀ t, a[c.position]? = some (false,t) →
-        Derivation g argument c.family (request s c.inputs) (act s c.result) t) →
-      Derivation g argument q.family (request s r.inputs) (act s r.result) (.app r.name a)
+        Execution g argument policy c.family (request s c.inputs) (act s c.result) t) →
+      Execution g argument policy q.family (request s r.inputs) (act s r.result) (.app r.name a)
+
+abbrev Derivation (g : Group) (argument : Parameter) := Execution g argument anyClause
+
+theorem Execution.forget {g arg policy f xs y t} (run : Execution g arg policy f xs y t) :
+    Derivation g arg f xs y t := by
+  induction run with
+  | apply member owner _ len params placed _ ih =>
+    exact .apply member owner trivial len params placed ih
 
 abbrev Trace (d : Checked) :=
   Derivation d.group (fun _ _ s i t => emit d.names (s i) = some t)
@@ -57,25 +71,25 @@ def Checked.parameter (d : Checked) : Parameter := fun _ _ s i t =>
 
 abbrev Grounded (d : Checked) := Derivation d.group d.parameter
 
-def Placed (g : Group) (argument : Parameter) (q : OrderedPlan) (r : Clause) (s : Sub) (i : Nat) :
+def Placed (g : Group) (argument : Parameter) (policy : Policy) (q : OrderedPlan) (r : Clause) (s : Sub) (i : Nat) :
     Slot → Bool × Term → Prop
   | .param h,(b,t) => b = h ∧ argument q r s i t
-  | .premise f xs y,(b,t) => b = false ∧ Derivation g argument f (request s xs) (act s y) t
+  | .premise f xs y,(b,t) => b = false ∧ Execution g argument policy f (request s xs) (act s y) t
 
-theorem Derivation.fromSlots {g : Group} {argument} {q : OrderedPlan} {r : Clause} {s : Sub} {a : Spine}
-    (member : q ∈ g.members) (owner : r ∈ q.clauses)
+theorem Execution.fromSlots {g : Group} {argument policy} {q : OrderedPlan} {r : Clause} {s : Sub} {a : Spine}
+    (member : q ∈ g.members) (owner : r ∈ q.clauses) (chosen : policy q r (request s r.inputs))
     (len : a.length = r.slots.length)
     (fill : ∀ i b, r.slots[i]? = some b →
-      ∃ arg, a[i]? = some arg ∧ Placed g argument q r s i b arg) :
-    Derivation g argument q.family (request s r.inputs) (act s r.result) (.app r.name a) := by
+      ∃ arg, a[i]? = some arg ∧ Placed g argument policy q r s i b arg) :
+    Execution g argument policy q.family (request s r.inputs) (act s r.result) (.app r.name a) := by
   have step (c : Call) (hc : c ∈ r.calls) :
       ∃ t, a[c.position]? = some (false,t) ∧
-        Derivation g argument c.family (request s c.inputs) (act s c.result) t := by
+        Execution g argument policy c.family (request s c.inputs) (act s c.result) t := by
     obtain ⟨⟨b,i⟩,mem,hit⟩ := List.mem_filterMap.mp hc
     cases b <;> cases hit
     obtain ⟨⟨_,t⟩,atIx,rfl,proof⟩ := fill i _ (List.mk_mem_zipIdx_iff_getElem?.mp mem)
     exact ⟨t,atIx,proof⟩
-  refine .apply member owner len ?_ ?_ ?_
+  refine .apply member owner chosen len ?_ ?_ ?_
   · intro i h hit
     obtain ⟨⟨_,t⟩,atIx,rfl,term⟩ := fill i _ hit
     exact ⟨t,term,atIx⟩
@@ -235,13 +249,13 @@ theorem parameter {r : Clause} {h i}
 theorem Trace.typed {f xs y t} (h : Trace d f xs y t) (input : Inputs d xs) :
     Value d y ∧ Grounded d f xs y t := by
   induction h with
-  | @apply q r s a member owner len params placed _ ih =>
+  | @apply q r s a member owner order len params placed _ ih =>
     obtain ⟨known,value,proofs⟩ := infer (Q:=fun c => ∀ u, a[c.position]? = some (false,u) →
       Grounded d c.family (request s c.inputs) (act s c.result) u) member owner input (by
         intro c hc child
         obtain ⟨u,hit⟩ := placed c hc
         exact ⟨(ih c hc u hit child).1,fun v eq => (ih c hc v eq child).2⟩)
-    refine ⟨value,.apply member owner len ?_ placed proofs⟩
+    refine ⟨value,.apply member owner order len ?_ placed proofs⟩
     intro i h hit
     obtain ⟨u,out,atIx⟩ := params i h hit
     obtain ⟨tree,eq,print⟩ := object (known i (parameter hit))
@@ -250,7 +264,7 @@ theorem Trace.typed {f xs y t} (h : Trace d f xs y t) (input : Inputs d xs) :
 theorem Grounded.scheduled {f xs y t} (h : Grounded d f xs y t) :
     Group.Derives d.group f xs y := by
   induction h with
-  | @apply q r s a member owner len params placed _ ih =>
+  | @apply q r s a member owner order len params placed _ ih =>
     refine .apply member owner ?_ ?_
     · intro i hi
       obtain ⟨⟨b,k⟩,hk,e⟩ := List.mem_filterMap.mp hi
@@ -270,7 +284,7 @@ private theorem ground {f xs y} (proof : Group.Derives d.group f xs y) (input : 
     obtain ⟨known,value,proofs⟩ := infer (Q:=fun c =>
       ∃ t, Grounded d c.family (request s c.inputs) (act s c.result) t) member owner input ih
     have each (i b) (hit : r.slots[i]? = some b) :
-        ∃ arg, Placed d.group d.parameter q r s i b arg := by
+        ∃ arg, Placed d.group d.parameter anyClause q r s i b arg := by
       cases b with
       | param h =>
         obtain ⟨x,eq,_⟩ := object (known i (parameter hit))
@@ -281,7 +295,7 @@ private theorem ground {f xs y} (proof : Group.Derives d.group f xs y) (input : 
         obtain ⟨term,proof⟩ := proofs _ mem
         exact ⟨(false,term),rfl,proof⟩
     obtain ⟨a,len,placed⟩ := RuleTree.tabulate each
-    exact ⟨value,_,Derivation.fromSlots member owner len placed⟩
+    exact ⟨value,_,Execution.fromSlots member owner trivial len placed⟩
 
 def row (d : Checked) (ts : List (Tree d.sig)) :=
   (ts.map encode).map (Ground.quoteTerm d.names)

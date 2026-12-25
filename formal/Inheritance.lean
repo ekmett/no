@@ -367,8 +367,26 @@ abbrev Answer (p : Plan) (good : P → Prop) := AnswerFor p (uniform good) (Deri
 -- Agreement on an observed value alone need not fix its dependent type.
 -- Re-establish each binding for every extension preserving the observed
 -- row. The original input and all earlier calls stay fixed together.
-private def Established (spec : Contract) (r : Clause) (s : Sub) (ks : List Nat) :=
+def Established (spec : Contract) (r : Clause) (s : Sub) (ks : List Nat) :=
   ∀ t, Agree s t ks → ∀ i ∈ ks, spec.binding r t i
+
+-- The logical and executable continuations use the same update.
+theorem Established.advance {d : Callees} {spec ks m t y}
+    (known : Established spec r s ks) (law : Reentry p spec d)
+    (member : r ∈ p.clauses) (mem : c ∈ r.calls) (resolved : d.resolve c = some m)
+    (visible : ∀ i ∈ learn c.inputs, i ∈ ks) (fixed : Agree s t ks)
+    (returned : act t c.result = y) (safe : spec.output (d.plan m) (request s c.inputs) y) :
+    Established spec r t (observed ks c.result) := by
+  intro u keep i hi
+  have earlier : Agree s u ks :=
+    fun j hj => (keep j (List.mem_append_left _ hj)).trans (fixed j hj)
+  rcases List.mem_append.mp hi with old | new
+  · exact known u earlier i old
+  have inputs : Agree s u (learn c.inputs) := fun j hj => earlier j (visible j hj)
+  have answer : Agree t u (vars c.result) := fun j hj => keep j (List.mem_append_right _ hj)
+  refine law.observe member mem m resolved ?_ i new
+  rw [request_eq inputs,agree answer,returned]
+  exact safe
 
 private theorem follow_total {d : Callees} {spec ks cs prove}
     (law : Reentry p spec d) (member : r ∈ p.clauses)
@@ -398,17 +416,7 @@ private theorem follow_total {d : Callees} {spec ks cs prove}
     obtain ⟨actual,proof,safe⟩ := smaller c mem s m resolved root child
     obtain ⟨t,fixed,returned,rest⟩ := resume actual
     have prior : Agree s t (learn r.inputs) := fun i hi => fixed i (seen i hi)
-    have extended : Established spec r t (observed ks c.result) := by
-      intro u keep i hi
-      have earlier : Agree s u ks :=
-        fun j hj => (keep j (List.mem_append_left _ hj)).trans (fixed j hj)
-      rcases List.mem_append.mp hi with old | new
-      · exact known u earlier i old
-      have inputs : Agree s u (learn c.inputs) := fun j hj => earlier j (visible j hj)
-      have answer : Agree t u (vars c.result) := fun j hj => keep j (List.mem_append_right _ hj)
-      refine law.observe member mem m resolved ?_ i new
-      rw [request_eq inputs,agree answer,returned]
-      exact safe
+    have extended := known.advance law member mem resolved visible fixed returned safe
     exact ih ((request_eq prior).trans root)
       (fun i h => List.mem_append_left _ (seen i h)) extended
       (fun d hd => tail d (List.mem_cons_of_mem _ hd)) rest

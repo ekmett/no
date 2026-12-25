@@ -739,8 +739,13 @@ at grade `many`. Both replay paths use empty worlds.
 The command accepts up to 16 inputs with the same canonical spelling
 and per-tree limits as [rule-tree replay](#replaying-a-computed-fold).
 Pending calls have depth at most 256 and at most 2,048 telescope slots
-along one path. A shared budget of 262,144 units charges for expanded
-requests, answers and proof arguments. Exhaustion gives no certificate.
+along one path. Each charged object has syntax height at most 256.
+A shared budget of 262,144 units pays for expanded requests, answers
+and proof arguments. On exhaustion the command reports which limit
+was reached, the amount needed for the next operation and the amount
+left. It prints no certificate. Increasing the call, slot and expansion
+allowances of a [successful run](formal/FoldLimits.lean) preserves
+the proof and answer and leaves the extra expansion units unused.
 
 ### Ground replay with dependent inputs
 
@@ -825,9 +830,20 @@ callee's telescope with the new request. Changing the hidden depth alone
 can therefore preserve termination while invalidating replay.
 
 This route still requires empty worlds, coverage of every input and
-return case, and structural descent at every call. It proves existence
-for typed inputs. Several answers may satisfy a relation. The executable
-producer uses declaration order and the same fold budget as above.
+return case, and structural descent at every call. Several answers may
+satisfy a relation. The [matcher](formal/ScheduleFit.lean) chooses the
+first clause whose input row admits a substitution. It checks repeated
+variables for agreement and leaves future levels unassigned. Matching
+an answer extends just the observed levels.
+
+After the typed schedule and canonical input row pass their checks,
+[`Data.outcome`](formal/MixedReplay.lean) gives two possibilities for the
+actual producer. It returns an LF certificate following declaration
+order at every premise, or a checked resource shortfall. Exhausting an
+earlier matching clause never triggers a cheaper later one. The
+[operational proof](formal/MixedRun.lean) follows the interpreter's
+left-to-right calls and justifies the parameter values printed on
+return. The general coverage theorem still permits other derivations.
 
 ### Re-entering the schedule after substitution
 

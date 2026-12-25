@@ -258,9 +258,12 @@ can feed an indexed answer into a later premise even when the callee
 permutes distinct first-order sorts. It checks each child at its own
 indices and retains erased constructor arguments in the printed proof.
 [Application charges](formal/MixedUsage.lean) follow the checked
-telescopes of the printed proof, answer and query. To justify totality
-directly from a signature, tie each matrix to its source clause and
-extend this closed resource law to live assumptions in open worlds.
+telescopes of the printed proof, answer and query. On checked canonical
+requests [the interpreter](formal/MixedReplay.lean) gives the first
+matching proof in declaration order or an explicit budget shortfall.
+To justify totality directly from a signature, tie each matrix to its
+source clause and extend this closed resource law to live assumptions
+in open worlds.
 
 ### 2. Stabilize explicit evidence
 

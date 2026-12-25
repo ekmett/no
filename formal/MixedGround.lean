@@ -1,7 +1,7 @@
-import MixedSchema
+import MixedChoice
 import MixedClause
 import MixedEmit
-import FoldGround
+import FoldReplay
 
 /- Mixed schedules keep the original clause spine. Every parameter of
    a grounded proof has its instantiated clause type and prints with
@@ -20,27 +20,53 @@ variable {d : Checked}
 
 -- Keep the particular printed term at each position. In particular, any
 -- result used as an index later in this clause comes from that premise.
-theorem Trace.typed {f xs y t} (ok : Valid d) (h : Trace d f xs y t)
+private theorem typedWith {f xs y t policy} (ok : Valid d)
+    (h : Fold.Execution d.group (fun _ _ s i t => emit d (s i) = some t) policy f xs y t)
     (inputs : arguments d.sig (d.family f).params xs) :
-    Typed d.sig y (act (assignment xs) (d.family f).result) ∧ Grounded d f xs y t := by
+    Typed d.sig y (act (assignment xs) (d.family f).result) ∧
+      Fold.Execution d.group d.parameter policy f xs y t := by
   induction h with
-  | @apply q r s a member owner len params placed _ ih =>
+  | @apply q r s a member owner order len params placed _ ih =>
     obtain ⟨known,value,proofs⟩ := inferClause
         (Q:=fun c => ∀ u, a[c.position]? = some (false,u) →
-          Grounded d c.family (request s c.inputs) (act s c.result) u)
+          Fold.Execution d.group d.parameter policy c.family (request s c.inputs) (act s c.result) u)
         ok.patterns (ok.coverage member) member owner inputs (by
       intro c hc child
       obtain ⟨u,hit⟩ := placed c hc
       exact ⟨(ih c hc u hit child).1,fun v eq => (ih c hc v eq child).2⟩)
-    refine ⟨value,.apply member owner len ?_ placed proofs⟩
+    refine ⟨value,.apply member owner order len ?_ placed proofs⟩
     intro i h hit
     obtain ⟨u,out,atIx⟩ := params i h hit
     exact ⟨u,⟨known i (Fold.parameter hit),out⟩,atIx⟩
 
+theorem Trace.typed {f xs y t} (ok : Valid d) (h : Trace d f xs y t)
+    (inputs : arguments d.sig (d.family f).params xs) :
+    Typed d.sig y (act (assignment xs) (d.family f).result) ∧ Grounded d f xs y t :=
+  typedWith ok h inputs
+
+-- Operational replay selects the first fitting clause at the root and
+-- recursively at each premise, even when two clauses return the same value.
+def ordered : Fold.Policy := fun q r xs => Fold.First xs q.clauses r
+
+theorem ordered_ground {program : Fold.Program} {xs w}
+    (valid : Valid d) (same : program.group = d.group) (emit : program.emit = Data.emit d)
+    (input : arguments d.sig (d.family d.group.root).params xs)
+    (result : Fold.produce program xs = some w) :
+    Typed d.sig w.value (act (assignment xs) (d.family d.group.root).result) ∧
+      Fold.Execution d.group d.parameter ordered d.group.root xs w.value w.proof := by
+  have respects : Fold.Respects program ordered := by
+    intro q member row r args hit
+    rw [same] at member
+    exact (Fold.selected_first (valid.head_bound member) hit).1
+  have trace := Fold.producedWith respects result
+  unfold Fold.Program.parameter at trace
+  rw [same,emit] at trace
+  exact typedWith valid trace input
+
 theorem Grounded.scheduled {f xs y t} (h : Grounded d f xs y t) :
     Group.Derives d.group f xs y := by
   induction h with
-  | @apply q r s a member owner len params placed _ ih =>
+  | @apply q r s a member owner order len params placed _ ih =>
     refine .apply member owner ?_ ?_
     · intro i hi
       obtain ⟨⟨b,k⟩,hk,e⟩ := List.mem_filterMap.mp hi
@@ -60,7 +86,7 @@ private theorem ground {f xs y} (ok : Valid d) (proof : Group.Derives d.group f 
       (Q:=fun c => ∃ t, Grounded d c.family (request s c.inputs) (act s c.result) t)
       ok.patterns (ok.coverage member) member owner inputs ih
     have each (i b) (hit : r.slots[i]? = some b) :
-        ∃ arg, Fold.Placed d.group d.parameter q r s i b arg := by
+        ∃ arg, Fold.Placed d.group d.parameter Fold.anyClause q r s i b arg := by
       cases b with
       | param h =>
         obtain ⟨a,decl,typed⟩ := known i (Fold.parameter hit)
@@ -72,7 +98,7 @@ private theorem ground {f xs y} (ok : Valid d) (proof : Group.Derives d.group f 
         obtain ⟨term,proof⟩ := proofs _ mem
         exact ⟨(false,term),rfl,proof⟩
     obtain ⟨a,len,placed⟩ := RuleTree.tabulate each
-    exact ⟨value,_,Fold.Derivation.fromSlots member owner len placed⟩
+    exact ⟨value,_,Fold.Execution.fromSlots member owner trivial len placed⟩
 
 theorem adequate {f xs y} (ok : Valid d) (inputs : arguments d.sig (d.family f).params xs) :
     Group.Derives d.group f xs y ↔ ∃ t, Grounded d f xs y t :=
@@ -102,6 +128,7 @@ theorem checked_ground {text q xs} (ok : check text = some d)
   rw [(bound q member).2.1]
   exact ⟨y,t,typed,proof,proof.scheduled⟩
 
+#print axioms ordered_ground
 #print axioms Trace.typed
 #print axioms Grounded.scheduled
 #print axioms adequate

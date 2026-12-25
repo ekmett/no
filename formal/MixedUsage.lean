@@ -149,7 +149,7 @@ theorem emit_usage {x t} (printed : emit d x = some t) : ∃ f, Charged d t f :=
 theorem Grounded.usage {family xs y t} (proof : Grounded d family xs y t) :
     ∃ f, Charged d t f := by
   induction proof with
-  | @apply q r s args member clause len params placed _ ih =>
+  | @apply q r s args member clause _ len params placed _ ih =>
     have each (i : Nat) (b : Slot) (hit : r.slots[i]? = some b) :
         ∃ a, args[i]? = some a ∧ a.1 = (slotRole b).2 ∧ ∃ f, Charged d a.2 f := by
       cases b with

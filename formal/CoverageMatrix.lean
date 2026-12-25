@@ -42,7 +42,7 @@ theorem branches_iff {axes es} : es ∈ branches axes ↔ Selection axes es := b
     | pick choice _ ih =>
       exact List.mem_flatMap.mpr ⟨_,choice,List.mem_map.mpr ⟨_,ih,rfl⟩⟩
 
-private def bindings : P → P → List (Nat × P)
+def bindings : P → P → List (Nat × P)
   | .var i,t => [(i,t)]
   | .app f x,.app g y => bindings f g ++ bindings x y
   | _,_ => []

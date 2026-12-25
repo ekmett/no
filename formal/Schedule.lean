@@ -99,7 +99,7 @@ theorem agree {s t : Sub} {x : P} (h : Agree s t (vars x)) :
     simp only [Agree,vars,List.forall_mem_append] at h
     rw [act,act,l h.1,r h.2]
 
-private theorem closed {s : Sub} {x : P} :
+theorem closed {s : Sub} {x : P} :
     Closed (act s x) ↔ Filled s (vars x) := by
   induction x <;> simp_all [Closed,Filled,vars,act] <;> grind
 
@@ -109,7 +109,7 @@ theorem request_eq {s t xs} (h : Agree s t (learn xs)) :
   intro x mem
   exact agree (fun i hi => h i (by simp [learn]; exact ⟨x,mem,hi⟩))
 
-private theorem filled {s xs} (h : ∀ x ∈ request s xs, Closed x) :
+theorem filled {s xs} (h : ∀ x ∈ request s xs, Closed x) :
     Filled s (learn xs) := by
   intro i hi
   simp [learn] at hi
@@ -591,7 +591,7 @@ theorem Follows.ready {root s b} (trace : Follows p r root (learn r.inputs) r.ca
 
 -- A caller that already has a matching clause can keep its exact
 -- constructor substitution, including the identities of all children.
-private theorem selectedResume {t} (ok : CoverageAt d p) (hr : r ∈ p.clauses)
+theorem selectedResume {t} (ok : CoverageAt d p) (hr : r ∈ p.clauses)
     (given : ∀ x ∈ request t r.inputs, Closed x) :
     Resumes d p r (request t r.inputs) (learn r.inputs) r.calls t := by
   have pass := ok.pass

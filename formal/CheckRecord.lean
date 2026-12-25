@@ -44,10 +44,18 @@ private def schedule (rest : List String) : IO UInt32 := do
     if (file :: input :: args).any isFlag then return 2
     let text ← read file
     let run := if No.Coverage.Schedule.Data.hasTable text then
-        No.Coverage.Schedule.Data.certificate
-      else No.Coverage.Schedule.Fold.certificate
-    return ← output (run text (input :: args))
-      "expected a recursive schedule and canonical constructor inputs within the fold budget"
+        No.Coverage.Schedule.Data.attempt
+      else No.Coverage.Schedule.Fold.attempt
+    match run text (input :: args) with
+    | .ok proof => IO.println proof; return 0
+    | .error .invalid => return ← reject "expected a recursive schedule and canonical constructor inputs"
+    | .error (.exhausted e) =>
+      let resource := match e.resource with
+        | .calls => "call depth"
+        | .slots => "pending slots"
+        | .height => "term height"
+        | .expansion => "expansion budget"
+      return ← reject s!"recursive schedule exhausted {resource} (need {e.cost}, have {e.left})"
   if let file :: "--rule-tree" :: tree :: args := rest then
     if args.length > 1 || (file :: tree :: args).any isFlag then return 2
     match No.Coverage.Schedule.Ground.check (← read file) (← read tree) with

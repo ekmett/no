@@ -18,6 +18,7 @@ def run(tool, *args, reject=False):
     assert p.returncode == expected, (args, p.returncode, p.stdout[:160], p.stderr)
     if reject:
         assert not p.stdout and p.stderr, args
+        return p.stderr
     return p.stdout
 
 
@@ -905,6 +906,39 @@ def constructor_inputs():
     validate(partial, mode="--recursive", reject=True)
 
 
+def ordered_replay():
+    # Both clauses match a successor. One expands its child twice,
+    # the other succeeds immediately. Coverage permits either answer.
+    prefix = """
+        depth : type. z : depth. s : depth -> depth.
+        tree : type. leaf : tree. pair : tree -> tree -> tree.
+        expand : depth -> tree -> type. %mode expand +N -T.
+        zero : expand z leaf.
+    """
+    grow = """more : {0 n : depth} -> {0 t : tree} ->
+        expand n t -> expand (s n) (pair t t).\n"""
+    stop = "fallback : {0 n : depth} -> expand (s n) leaf.\n"
+    suffix = """
+        %worlds () (expand _ _). %terminates N (expand N _).
+        %freeze depth tree expand.
+    """
+    ordered = prefix + grow + stop + suffix
+    source.write_text(ordered + "%query all expand (s z) _.")
+    assert len(run(no, source).splitlines()) == 2
+    text = run(no, "--schedule", "expand", source)
+    source.write_text(ordered + "%query expand (s z) (pair leaf leaf).")
+    replay(text, source, "(s z)")
+    # Exhaustion at the first match must not select the cheaper clause.
+    deep = "(s " * 16 + "z" + ")" * 16
+    reason = run(lean, "--schedule", plan, "--recursive", deep, reject=True)
+    assert "expansion budget" in reason, reason
+    malformed = run(lean, "--schedule", plan, "--recursive", "leaf", reject=True)
+    assert "exhausted" not in malformed, malformed
+    # Reversing the declarations changes which witness is produced.
+    source.write_text(prefix + stop + grow + suffix + f"%query expand {deep} leaf.")
+    replay(run(no, "--schedule", "expand", source), source, deep)
+
+
 def interleaved():
     # The two proof slots have the same answer. The callee and the
     # parameter visibility change across the intervening premise.
@@ -976,6 +1010,7 @@ with tempfile.TemporaryDirectory() as tmp:
     group_schedules()
     check_termination()
     constructor_inputs()
+    ordered_replay()
     interleaved()
     constructor_visibility()
     source_binding()
