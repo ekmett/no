@@ -1,8 +1,6 @@
-import Candidates
 import CompareText
 import EventText
 import ReadMask
-import Residual
 import Scalar
 import TermLink
 import UseCount
@@ -234,40 +232,30 @@ private def peel : Ty → Ctx × Ty
     (a::as,r)
   | r => ([],r)
 
-structure Target (source : String) where
-  signature : EventText.Signature
+-- Use the compact arithmetic only when the arguments have no further
+-- eliminations. In particular, a product may supply either projection
+-- to a function even when a direct read would have the wrong type.
+structure Shape (s : EventText.Signature) where
   problem : Problem
-  parsed : EventText.signature source = some signature
   size : problem.args.length = problem.locals.length
-  goal : signature.target.ty = problem.goal
-  tape : Plan
-  text : String
-  layout : tape = plan source problem
-  rendered : text = Compare.render tape
-  decoded : TextRecord.decodePlan text = some tape
+  goal : s.target.ty = problem.goal
 
-def target (source : String) : Option (Target source) := do
-  match parsed : EventText.signature source with
-  | none => failure
-  | some s =>
-    let .arr f g .one := s.target.ty | failure
-    let (args,r) := peel f
-    let (locals,_) := peel g
-    let p := Problem.mk locals args r
-    guard (0 < args.length ∧ args.length ≤ 255)
-    if size : p.args.length = p.locals.length then
-      if goal : s.target.ty = p.goal then
-        let tape := plan source p
-        let text := Compare.render tape
-        if h : TextRecord.decodePlan text = some tape then
-          return ⟨s,p,parsed,size,goal,tape,text,rfl,rfl,h⟩
-        else failure
-      else failure
+private def atomic : Ty → Bool
+  | .atom _ => true
+  | _ => false
+
+def shape (s : EventText.Signature) : Option (Shape s) := do
+  let .arr f g .one := s.target.ty | failure
+  let (args,r) := peel f
+  let (locals,_) := peel g
+  let p := Problem.mk locals args r
+  guard (0 < args.length ∧ args.length ≤ 255)
+  guard (atomic r && args.all atomic && locals.all atomic)
+  if size : p.args.length = p.locals.length then
+    if goal : s.target.ty = p.goal then
+      return ⟨p,size,goal⟩
     else failure
-
-def planText (source : String) : Option String := do
-  let t ← target source
-  return t.text
+  else failure
 
 -- Only the producer visits a term. Strip the lambdas, then read the
 -- arguments from right to left. A binder identity is a de Bruijn index.
@@ -297,80 +285,11 @@ private def assignment (p : Problem) (order : List Nat) : List Nat := Id.run do
     inputs := inputs.push total
   return inputs.toList
 
-def valuesText (dag source : String) : Option String := do
-  let t ← target source
-  let g ← EventText.graph t.signature dag
-  let js ← indices g t.problem.locals.length
-  let inputs := assignment t.problem js
-  guard (Record.check t.tape inputs)
-  let record := Compare.words inputs ++ "\n"
-  guard (Boundary.record t.tape record = some inputs)
-  return record
-
-def linkText (source tape record : String) : Bool :=
-  let result : Option Bool := do
-    let t ← target source
-    guard (tape = t.text)
-    let inputs ← Boundary.record t.tape record
-    return Record.check t.tape inputs
-  result == some true
-
-theorem produced {dag source record} (ok : valuesText dag source = some record) :
-    ∃ tape, planText source = some tape ∧ linkText source tape record = true := by
-  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨t,ht,g,_,js,_,valid,read,rfl⟩ := ok
-  exact ⟨t.text, by simp [planText,ht], by simp [linkText,ht,read,valid,guard]⟩
-
-theorem text_evidence {source tape record} (ok : linkText source tape record = true) :
-    ∃ s p inputs xs, EventText.signature source = some s ∧
-      s.target.ty = p.goal ∧ tape = Compare.render (plan source p) ∧
-      TextRecord.decodePlan tape = some (plan source p) ∧
-      Boundary.record (plan source p) record = some inputs ∧
-      prepare (plan source p) inputs = some xs ∧
-      Quantitative.closed s.target.ty (term p (values xs)) = true ∧
-      Has [] (erase (term p (values xs))) s.target.ty := by
-  simp [linkText,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨t,_,rfl,inputs,data,checked⟩ := ok
-  have rendered := t.rendered
-  have decoded := t.decoded
-  rw [t.layout] at checked data decoded rendered
-  obtain ⟨xs,bind,ran,_⟩ := check_iff.mp checked
-  have ready := prepare_iff.mpr (And.intro bind ran)
-  have proof := transfer t.size ready checked
-  refine ⟨t.signature,t.problem,inputs,xs,t.parsed,t.goal,rendered,decoded,data,ready,?_⟩
-  rw [t.goal]
-  exact ⟨by rwa [← Levels.accepts_eq], Levels.derives proof⟩
-
--- Multiplication of two witness words has a 512-bit bound. Frequent
--- acceptance at three distinct, certified primes suffices under the
--- residual theorem's authentication and exact-definition hypotheses.
-theorem frequent_link {source tape record p inputs xs qs}
-    (built : planText source = some tape)
-    (decoded : TextRecord.decodePlan tape = some p)
-    (opening : Boundary.record p record = some inputs)
-    (ready : prepare p inputs = some xs)
-    (exactDefs : Accept ((Boundary.definitions p).map AffineTape.Def.gate) (values xs))
-    (unique : List.Nodup qs) (cert : ∀ q ∈ qs, Candidates.Certified q)
-    (passes : ∀ q ∈ qs, SampledTrace.FrequentAt (Boundary.residuals p) (values xs) q)
-    (many : 2 < qs.length) :
-    linkText source tape record = true := by
-  obtain ⟨sep,large⟩ := Candidates.bounds unique cert
-  simp [planText,Option.bind_eq_some_iff] at built
-  obtain ⟨t,ht,rfl⟩ := built
-  obtain rfl := Option.some.inj (t.decoded.symm.trans decoded)
-  have bound : Bridge.bits t.tape.width (Boundary.residuals t.tape) ≤ 512 := by
-    rw [t.layout]
-    apply Bridge.bits_least.mpr
-    intro g _
-    cases g <;> simp [Bridge.exponent,plan]
-  have checked := Residual.frequent ready exactDefs sep large passes (by omega)
-  simp [linkText,ht,opening,checked,guard]
+def inputs (p : Problem) (g : EventText.Graph) : Option (List Nat) := do
+  return assignment p (← indices g p.locals.length)
 
 #print axioms lookup
 #print axioms compiled
 #print axioms transfer
 #print axioms cost
-#print axioms produced
-#print axioms text_evidence
-#print axioms frequent_link
 end No.Spine

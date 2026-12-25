@@ -166,18 +166,19 @@ reveals the assignment and the integer linker performs full replay.
 
 ### Linear applications from the source alone
 
-For a linear application, the verifier can build the plan before the
-prover chooses a term. For example, both `f x y z` and `f z y x` inhabit
-the body of this goal. Use the tools and temporary directory above.
+The verifier can build a plan before the prover chooses the term.
+In this example one application takes two arguments. Another takes
+one argument computed by a second application. Both consume `f`, `p`
+and `x` exactly once. Use the tools and temporary directory above.
 
 ```sh
 p="$d/spine.no"
 cat > "$p" <<'EOF'
-a : type. b : type.
-%synth use : (a -o b -o a -o b) -o a -o b -o a -o b.
+a : type. b : type. c : type. r : type.
+%synth use : ((a -o b -o r) & (c -o r)) -o (a & (b -o c)) -o b -o r.
 EOF
 "$lean" --spine-plan "$p" > "$d/plan"
-echo 'use = f x y z => f z y x.' > "$d/term"
+echo 'use = f p x => (snd f) ((snd p) x).' > "$d/term"
 "$check" --compile-proof "$d/term" "$p" > "$d/graph"
 "$check" --verify-proof "$d/graph" "$p"
 "$lean" --spine-values "$d/graph" "$p" > "$d/values"
@@ -188,20 +189,24 @@ claim=$("$replay" --prove-fri "$root" "$d/plan" "$d/values" "$d/spine.nonce" "$d
 "$lean" --link-spine "$p" "$d/plan" "$d/open"
 ```
 
-[Spine.lean](formal/Spine.lean) takes a goal of the form
-`F -o T₁ -o … -o Tₙ -o R` with `F = A₁ -o … -o Aₙ -o R`. It peels
-all leading linear arrows on both sides of the outermost arrow.
-The lists must have equal positive length and the results must agree.
-The source uses the same nondependent signature fragment as the event
-checker. The term binds `f` and the `n` arguments, then applies `f` to
-local variables. Only `--spine-values` reads the graph.
+The other body, `(fst f) (fst p) x`, has a different opening under the
+same plan. The [tests](tests/spine.py) check both proofs and reject
+exchanging the openings. Only `--spine-values` reads the graph.
+`--link-spine` rebuilds the plan from the nondependent source signature
+and checks every integer equation. A compact opening reveals the choices.
 
-Each argument type selects a public mask. Bit `j` is set exactly when
-the binder at de Bruijn index `j` has that type. The nearest binder
-has index zero. In the example the masks are 5, 2, 5. The two possible
-orders give weights 4, 2, 1 and 1, 2, 4.
-[ReadMask.selection](formal/ReadMask.lean) proves that a positive
-weight `z` selects a set bit of `M` exactly when there are naturals
+#### Reading a binder
+
+Each read selects a binder of the required type and grade. A public mask
+has one set bit per matching position, numbered from the nearest binder
+within that grade. Each grade has room for 256 positions. Unrestricted
+globals follow unrestricted locals.
+[Routing.restore_hit](formal/Routing.lean) recovers the position in the
+combined context. A linear read at position `j` within its grade contributes
+weight `2^j` and count 1. An unrestricted read contributes two zeros.
+
+[ReadMask.selection](formal/ReadMask.lean) proves that `z` selects a
+set bit of `M` at an index up to 255 exactly when there are naturals
 satisfying
 
 ```
@@ -211,10 +216,20 @@ lo + 1 + slack = z
 ```
 
 The first equation forces a power of two. The others force an odd
-quotient and a remainder below `z`. Exactly `n` weights must sum to
+quotient and a remainder below `z`.
+
+#### Two shapes of plan
+
+[Spine.lean](formal/Spine.lean) handles a goal of the form
+`F -o T₁ -o … -o Tₙ -o R` with `F = A₁ -o … -o Aₙ -o R`. It peels
+all leading linear arrows on both sides of the outermost arrow.
+The lists must have equal positive length and the results must agree.
+The specialized plan requires atomic `Tᵢ`, `Aᵢ` and `R`, with no object
+globals. Its terms bind `f` and the `n` arguments, then apply `f` to
+local variables, as in
+[exchange](examples/exchange.no). Exactly `n` weights must sum to
 `2^n - 1`. A repeated index would cause a carry, leaving fewer than
-`n` set bits. Thus every local occurs once. The head `f` is used once
-by construction.
+`n` set bits. Thus every local occurs once.
 
 `Spine.cost` counts `8n + 1` gates and `11n + 4` slots plus one public
 slot per 31 bytes of UTF-8 source, rounding up. Even whitespace binds
@@ -226,11 +241,39 @@ at most 254 with atomic types. The graph reader also limits depth to
 256, so `n+1` lambdas above `n` applications and one variable fit up to
 `n = 127`.
 
-`Spine.text_evidence` derives a closed quantitative inhabitant of the
-decoded source goal from the linked opening. The verifier need not
-know which graph produced it. The opening reveals the order and the
-linker checks every integer equation. Products of two 256-bit words
-raise the bound to 512 bits. `Spine.frequent_link` requires frequent
+For the other goals, [Applications.lean](formal/Applications.lean) builds
+a bounded tree of typed alternatives. A branch can introduce a lambda
+or additive pair, read a local or global, project a component or apply
+a function. For example, `(a -o r) -o (a & b) -o r` needs a projection
+inside the application `f (fst p)`.
+A binary choice splits its activation into two natural numbers whose
+sum equals the parent's activation. The root starts at 1. Exactly one
+child of a selected choice is active. Both children of an inactive
+choice are inactive. A disabled read uses the mask 1 and contributes
+zero weight and count. Thus `fst p` and `snd p` can have distinct
+openings even when `p` offers two identical types.
+
+An additive pair checks **both** arms with matching weight and count.
+Linear application adds the two footprints. An unrestricted argument
+must use no linear resource. A linear lambda with activation `s` and
+output `(w,n)` requires body `(2w+s,n+s)`. Both root totals must be
+zero. [Routing.compiled](formal/Routing.lean) proves that an active
+branch supplies typed evidence with its stated footprint and an
+inactive branch has zero footprint.
+
+The planner allows four nested descents into arguments. For example,
+`f x y` places both arguments at the same level, while `f (g x)` uses
+two levels. Planning limits depth to 256 and visits to 16,384 across
+goal and elimination searches. Each alternative costs slots even if
+the opening disables it. An unconditional read uses 10 slots and 7
+gates. A conditional read uses 14 slots and 11 gates. A binary choice
+adds four slots and three gates. The 4,096-slot cap applies to the
+whole plan. Failure to produce a plan or encode a term says nothing
+about uninhabitability.
+
+`Applications.text_evidence` gives a quantitative judgment under the
+decoded source assumptions for either shape. Products of two 256-bit
+words raise the bound to 512 bits. `Applications.frequent_link` requires frequent
 residual acceptance at **three** distinct certified primes for one
 fixed prepared opening with exact omitted definitions. The same
 authentication assumptions and single-run caveat above apply.

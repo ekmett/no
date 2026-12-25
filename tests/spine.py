@@ -1,4 +1,4 @@
-"""A source fixes a typing problem. Each opening chooses its own linear application."""
+"""The source fixes a typing problem. Each opening chooses a quantitative derivation."""
 from pathlib import Path
 import subprocess
 import sys
@@ -27,6 +27,22 @@ def compile_term(text):
     return graph
 
 
+def plan_for(goal):
+    source.write_text(goal)
+    plan.write_text(run(lean, "--spine-plan", source))
+
+
+def reject_graph(graph):
+    dag.write_text(graph)
+    run(check, "--verify-proof", dag, source, reject=True)
+    run(lean, "--spine-values", dag, source, reject=True)
+
+
+def swap_vars(graph, i, j):
+    swap = {f"var {i}": f"var {j}", f"var {j}": f"var {i}"}
+    return "\n".join(swap.get(row, row) for row in graph.split("\n"))
+
+
 def record(masks, weights, *, borrow=False):
     # An independent witness, including for candidates the DAG reader rejects.
     words, total = [], 0
@@ -40,7 +56,7 @@ def record(masks, weights, *, borrow=False):
     return "$values " + " ".join(map(str, words)) + "\n"
 
 
-def refute(candidate, failures):
+def refute(candidate, failures=None):
     # Check the *reason* for rejection by removing only false equations.
     full.write_text(candidate)
     run(lean, "--link-spine", source, plan, full, reject=True)
@@ -59,25 +75,48 @@ def refute(candidate, failures):
             bad.append(op)
             continue
         kept.append(line)
-    assert bad == failures, bad
+    assert bad and (failures is None or bad == failures), bad
     weakened.write_text("\n".join(kept) + "\n")
     run(replay, "--boundary", weakened, full)
     run(lean, "--link-spine", source, weakened, full, reject=True)
 
 
-def prove(name, body, weights):
-    graph = compile_term(f"f x y z => f {body}")
-    full.write_text(run(lean, "--spine-values", dag, source))
-    assert full.read_text() == record((5, 2, 5), weights)
+def encode(body):
+    graph = compile_term(body)
+    values = run(lean, "--spine-values", dag, source)
     dag.unlink()
+    full.write_text(values)
+    assert run(lean, "--link-spine", source, plan, full).strip() == "accept spine link"
+    return graph, values
+
+
+def boundary(body):
+    encode(body)
+    return run(replay, "--boundary", plan, full).split()
+
+
+def splice_reads(x, y):
+    # Two symmetric reads change the same number of fields. Keep the
+    # first read from x and the second from y, including their witnesses.
+    changed = [i for i, (a, b) in enumerate(zip(x, y, strict=True)) if a != b]
+    assert changed and len(changed) % 2 == 0
+    cut = changed[len(changed) // 2]
+    return x[:cut] + y[cut:]
+
+
+def prove(name, body, weights=None):
+    graph, values = encode(body)
+    if weights:
+        assert values == record((5, 2, 5), weights)
     nonce, proof, short = (root / (name + ext) for ext in (".nonce", ".proof", ".open"))
     short.write_text(run(replay, "--boundary", plan, full))
-    assert len(short.read_text().split()) - 1 <= 6 * len(weights)
+    if weights:
+        assert len(short.read_text().split()) - 1 <= 6 * len(weights)
     pin = run(replay, "--commit", plan, short, nonce).strip()
     claim = run(replay, "--prove-fri", pin, plan, full, nonce, proof).strip()
     for opening in (full, short):
         run(replay, "--verify-projection", pin, plan, opening, nonce, claim, proof)
-        assert run(lean, "--link-spine", source, plan, opening).strip() == "accept spine link"
+    assert run(lean, "--link-spine", source, plan, short).strip() == "accept spine link"
     return graph, short, (pin, nonce, claim, proof)
 
 
@@ -87,10 +126,9 @@ with tempfile.TemporaryDirectory() as tmp:
         root / path for path in ("goal.no", "term", "graph", "plan", "weakened", "values"))
     goal = ("a : type. b : type. %synth use : "
             "pi (1 f : a -o b -o a -o b) (1 x : a) (1 y : b) (1 z : a). b.")
-    source.write_text(goal)
-    plan.write_text(run(lean, "--spine-plan", source))
-    graph, first, (pin, nonce, claim, proof) = prove("first", "x y z", (4, 2, 1))
-    _, second, _ = prove("second", "z y x", (1, 2, 4))
+    plan_for(goal)
+    graph, first, (pin, nonce, claim, proof) = prove("first", "f x y z => f x y z", (4, 2, 1))
+    _, second, _ = prove("second", "f x y z => f z y x", (1, 2, 4))
     run(replay, "--verify-projection", pin, plan, second, nonce, claim, proof, reject=True)
     source.write_text(goal + "\n")
     run(lean, "--link-spine", source, plan, first, reject=True)
@@ -105,15 +143,13 @@ with tempfile.TemporaryDirectory() as tmp:
     # A valid eta-short proof lies outside the chosen spine shape.
     compile_term("f => f")
     run(lean, "--spine-values", dag, source, reject=True)
-    source.write_text(goal.replace("(1 ", "(w "))
-    run(lean, "--spine-plan", source, reject=True)
-    repeated = compile_term("f x y z => f x y x").replace("\npi w ", "\npi 1 ")
-    source.write_text(goal)
-    mistyped = graph.replace("var 2", "var X").replace("var 1", "var 2").replace("var X", "var 1")
-    for bad in [repeated, mistyped, graph.replace("var 3", "var 4"), graph.replace("bind use", "bind other")]:
-        dag.write_text(bad)
-        run(check, "--verify-proof", dag, source, reject=True)
-        run(lean, "--spine-values", dag, source, reject=True)
+    plan_for(goal.replace("(1 ", "(w "))
+    repeated, _ = encode("f x y z => f x y x")
+    run(lean, "--link-spine", source, plan, first, reject=True)
+    plan_for(goal)
+    reject_graph(repeated.replace("\npi w ", "\npi 1 "))
+    for bad in [swap_vars(graph, 2, 1), graph.replace("var 3", "var 4"), graph.replace("bind use", "bind other")]:
+        reject_graph(bad)
 
     # Wrong type with exact coverage. Duplicate and missing addresses with correct types.
     refute(record((5, 2, 5), (2, 4, 1)), ["add", "add"])
@@ -121,20 +157,91 @@ with tempfile.TemporaryDirectory() as tmp:
         refute(record((5, 2, 5), weights), ["eq"])
 
     # A missing middle bit cannot be borrowed from the remainder.
-    source.write_text(goal.replace("a -o b -o a", "a -o a -o a"))
-    plan.write_text(run(lean, "--spine-plan", source))
+    plan_for(goal.replace("a -o b -o a", "a -o a -o a"))
     refute(record((5, 5, 5), (4, 2, 1), borrow=True), ["add"])
 
     # 5 + 1 + 1 = 7 and each quotient is odd. Only divisibility excludes 5.
-    source.write_text("a : type. %synth use : (a -o a -o a -o a) -o a -o a -o a -o a.")
-    plan.write_text(run(lean, "--spine-plan", source))
+    plan_for("a : type. %synth use : (a -o a -o a -o a) -o a -o a -o a -o a.")
     refute(record((7, 7, 7), (5, 1, 1)), ["mul"])
 
     # The domains differ only in the grade of a nested arrow.
-    source.write_text("a : type. %synth use : ((a -> a) -o (a -o a) -o a) -o (a -o a) -o (a -> a) -o a.")
-    plan.write_text(run(lean, "--spine-plan", source))
-    compile_term("f x y => f y x")
-    assert run(lean, "--spine-values", dag, source) == record((1, 2), (1, 2))
-    refute(record((1, 2), (2, 1)), ["add", "add"])
+    plan_for("a : type. b : type. r : type. %synth use : "
+             "((a -> b) -o (a -o b) -o r) -o (a -o b) -o (a -> b) -o r.")
+    nested, _ = encode("f x y => f y x")
+    reject_graph(swap_vars(nested, 0, 1))
 
-print("Linear spines: two proofs of one source, typed addresses, power and exact coverage")
+    # Matching arity alone cannot justify restricting arguments to bare variables.
+    plan_for("a : type. b : type. r : type. %synth use : (a -o r) -o (a & b) -o r.")
+    projected, _ = encode("f p => f (fst p)")
+    reject_graph(projected.replace("\nfst ", "\nsnd "))
+
+    # Two different application trees use the same three binders under one plan.
+    plan_for("a : type. b : type. c : type. r : type. %synth use : "
+             "((a -o b -o r) & (c -o r)) -o (a & (b -o c)) -o b -o r.")
+    wide, _, (pin, nonce, claim, proof) = prove("wide", "f p x => (fst f) (fst p) x")
+    _, deep, _ = prove("deep", "f p x => (snd f) ((snd p) x)")
+    run(replay, "--verify-projection", pin, plan, deep, nonce, claim, proof, reject=True)
+    reject_graph(wide.replace("\nfst ", "\nsnd ", 1))
+
+    # Same binder, same type, different projections. Use an unrestricted
+    # binder so *only* the selector sum rules out both on and both off.
+    plan_for("a : type. %synth use : (a & a) -> a.")
+    left, right = [encode(f"x => {side} x")[1].split()[1:] for side in ("fst", "snd")]
+    for x, y in [(left, right), (right, left)]:
+        assert x[0] == y[1] != x[1]
+        merged = [x[0], y[1], *splice_reads(x[2:], y[2:])]
+        refute("$values " + " ".join(merged) + "\n", ["add"])
+
+    # An out-of-scope variable cannot alias the first global.
+    plan_for("a : type. c : a. %synth use : a -> a -> a.")
+    local, x = encode("x y => x")
+    assert len({x, encode("x y => y")[1], encode("x y => c")[1]}) == 3
+    reject_graph(local.replace("\nvar 1\n", "\nvar 2\n"))
+
+    # The second function may copy its argument. A linear input cannot flow there.
+    plan_for("a : type. b : type. %synth use : ((a -o b) & (a -> b)) -o a -o b.")
+    linear, _ = encode("f x => (fst f) x")
+    reject_graph(linear.replace("\nfst ", "\nsnd "))
+
+    # Additive arms can use the same inputs in different orders. Neither
+    # arm may drop or duplicate a linear input, even if the other is valid.
+    pair = "a : type. b : type. f : a -o a -o b. g : a -o b. %synth use : pi (1 x y : a). b & b."
+    source.write_text(pair.replace("(1 ", "(w "))
+    invalid = [compile_term(f"x y => <f x y, {arm}>") for arm in ("g x", "f x x")]
+    plan_for(pair)
+    xy = boundary("x y => <f x y, f x y>")
+    yx = boundary("x y => <f x y, f y x>")
+    for graph in invalid:
+        reject_graph(graph.replace("\npi w ", "\npi 1 "))
+    # Only two same-typed reads in the right arm differ. Replace one
+    # read, letting the compact checker reconstruct its downstream sums.
+    for bad in [splice_reads(xy, yx), splice_reads(yx, xy)]:
+        full.write_text(" ".join(bad) + "\n")
+        run(lean, "--link-spine", source, plan, full, reject=True)
+
+    # A cyclic head needs a base. The bounded plan accepts finite
+    # applications up to its nesting limit, even though LF goes deeper.
+    loop = "a : type. k : a -o a. %synth use : a."
+    source.write_text(loop)
+    run(lean, "--spine-plan", source, reject=True)
+    plan_for(loop.replace("%synth", "c : a. %synth"))
+    encode("k (k (k (k c)))")
+    compile_term("k (k (k (k (k c))))")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # The final global uses bit 255, even under another linear binder.
+    scope = ("a : type. b : type. " + "".join(f"c{i} : a. " for i in range(255))
+             + "f : a -o a -o b. %synth use : a -o b.")
+    plan_for(scope)
+    encode("x => f x c254")
+    source.write_text(scope.replace("f :", "c255 : a. f :"))
+    run(lean, "--spine-plan", source, reject=True)
+
+    # A shallow, well-formed type can still exceed the plan's slot budget.
+    tree = "a"
+    for _ in range(9):
+        tree = f"({tree} & {tree})"
+    source.write_text(f"a : type. %synth use : a -o {tree}.")
+    run(lean, "--spine-plan", source, reject=True)
+
+print("Application proofs: routing, projections, grades, additive usage and bounded plans")

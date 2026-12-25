@@ -1,5 +1,5 @@
 import EventProof
-import Spine
+import Applications
 import LinkedText
 import ArithmeticText
 import BoardText
@@ -28,19 +28,19 @@ private def run : List String → IO UInt32
 
 def main (args : List String) : IO UInt32 := do
   if let ["--spine-plan", source] := args then
-    if let some text := No.Spine.planText (← IO.FS.readFile source) then
+    if let some text := No.Applications.planText (← IO.FS.readFile source) then
       IO.print text
       return 0
     IO.eprintln "invalid linear application source or plan"
     return 1
   if let ["--spine-values", dag, source] := args then
-    if let some text := No.Spine.valuesText (← IO.FS.readFile dag) (← IO.FS.readFile source) then
+    if let some text := No.Applications.valuesText (← IO.FS.readFile dag) (← IO.FS.readFile source) then
       IO.print text
       return 0
     IO.eprintln "rejected linear application assignment"
     return 1
   if let ["--link-spine", source, tape, record] := args then
-    if No.Spine.linkText (← IO.FS.readFile source)
+    if No.Applications.linkText (← IO.FS.readFile source)
         (← IO.FS.readFile tape) (← IO.FS.readFile record) then
       IO.println "accept spine link"
       return 0

@@ -1,0 +1,297 @@
+import Candidates
+import Residual
+import Routing
+
+/- Build a finite family of typed introductions and neutral elimination
+   paths. The compiler is a search policy. Any well-typed family satisfies
+   Routing.transfer, independently of whether the policy found all terms. -/
+namespace No.Applications
+open Core Record Routing
+
+private abbrev Work := StateT Nat Option
+
+private def spend (n := 1) : Work Unit := do
+  let fuel ← get
+  guard (n ≤ fuel)
+  set (fuel-n)
+
+private def alternatives {Γ a} : Option (Rule Γ a) → Option (Rule Γ a) → Option (Rule Γ a)
+  | none,y => y
+  | x,none => x
+  | some l,some r => some (.choice l r)
+
+-- Avoid building premises when no further elimination reaches the goal.
+private def reaches (goal : Ty) (a : Ty) : Bool :=
+  if a = goal then true else
+  match a with
+  | .arr _ b _ => reaches goal b
+  | .both l r => reaches goal l || reaches goal r
+  | _ => false
+
+private def eliminate {Γ : Scope} (goal : Ty)
+    (premise : (a : Ty) → Work (Option (Rule Γ a))) (a : Ty) (head : Rule Γ a) :
+    Work (Option (Rule Γ goal)) := do
+  spend
+  if h : a = goal then return some (h ▸ head)
+  match a with
+  | .both l r =>
+    let x ← eliminate goal premise l (.fst head)
+    let y ← eliminate goal premise r (.snd head)
+    return alternatives x y
+  | .arr x y q =>
+    if !reaches goal y then return none
+    let some arg ← premise x | return none
+    match q with
+    | .one => eliminate goal premise y (.app true head arg)
+    | .many => eliminate goal premise y (.app false head arg)
+    | .zero => return none
+  | _ => return none
+
+private def introduce {Γ : Scope}
+    (sub : (Δ : Scope) → (a : Ty) → Work (Option (Rule Δ a))) :
+    (goal : Ty) → Work (Option (Rule Γ goal))
+  | .arr a b .one => do return (← sub ((a,true)::Γ) b).map (Rule.lam true)
+  | .arr a b .many => do return (← sub ((a,false)::Γ) b).map (Rule.lam false)
+  | .both l r => do
+    let x ← sub Γ l
+    let y ← sub Γ r
+    return Rule.pair <$> x <*> y
+  | _ => pure none
+
+-- A premise descends one application level. A curried head need not
+-- spend another level for each sibling argument. At the frontier we
+-- still allow introductions, variables and projections. Exhausting the
+-- separate work budget aborts the plan instead of fabricating a failure.
+private def search : Nat → Nat → (Γ : Scope) → (goal : Ty) → Work (Option (Rule Γ goal))
+  | 0, _, _, _ => failure
+  | depth+1, rounds, Γ, goal => do
+    spend
+    guard ((members true Γ).length ≤ 256 ∧ (members false Γ).length ≤ 256)
+    let mut ways ← introduce (Γ:=Γ) (search depth rounds) goal
+    let premise : (a : Ty) → Work (Option (Rule Γ a)) := fun a => match rounds with
+      | 0 => pure none
+      | n+1 => search depth n Γ a
+    let mut seen : Std.HashSet (Ty × Bool) := ∅
+    for (a,q) in Γ do
+      if seen.contains (a,q) then continue
+      seen := seen.insert (a,q)
+      let branch ← eliminate goal premise a (Rule.read q)
+      ways := alternatives ways branch
+    return ways
+
+-- A projection may repeat a previously assembled prefix in both arms.
+-- Charge unfolded blocks before allocating any plan slots.
+private def measure {Γ a} (r : Rule Γ a) (conditional : Bool) (depth : Nat) : Work Unit := do
+  guard (0 < depth)
+  match r with
+  | .read _ => spend (if conditional then 14 else 10)
+  | .lam q t =>
+    if q then spend 3
+    measure t conditional (depth-1)
+  | .app q f x =>
+    if q then spend 2
+    measure f conditional (depth-1)
+    measure x conditional (depth-1)
+  | .pair x y =>
+    measure x conditional (depth-1)
+    measure y conditional (depth-1)
+  | .fst t | .snd t => measure t conditional (depth-1)
+  | .choice x y =>
+    spend 4
+    measure x true (depth-1)
+    measure y true (depth-1)
+
+def derive (s : EventText.Signature) : Option (Rule (outer s.globals) s.target.ty) := do
+  let (some r,_) ← (search 256 4 (outer s.globals) s.target.ty).run 16384 | failure
+  let _ ← (measure r false 256).run 4093
+  return r
+
+-- The producer alone sees the graph. Zero is the absent event used
+-- while filling a disabled subtree. Real graph addresses start at one.
+private structure Output where
+  cells : List Nat
+  w : Nat
+  c : Nat
+
+private def visit (g : EventText.Graph) (i : Nat) (off : α)
+    (k : CheckEvents.Node → Option α) : Option α :=
+  if i = 0 then some off else (g.code i).bind k
+
+private def access (g : EventText.Graph) (Γ : Scope) (a : Ty) (lin : Bool)
+    (depth i : Nat) (conditional : Bool) : Option Output := do
+  let num ← visit g i 0 fun
+    | .var j => if j < depth then some j else none
+    | .global j => some (depth+j)
+    | _ => none
+  if i != 0 then guard (Γ[num]? = some (a,lin))
+  let j := if i = 0 then 0 else ((Γ.take num).filter fun b => b.2 == lin).length
+  let m := available Γ lin a
+  let selected := if i = 0 then 1 else m
+  let cells := ReadMask.witness 255 selected j
+  let z := if i = 0 then 0 else 2^j
+  let words := if conditional then
+      (if i = 0 then [1,0,1] else [0,m,m]) ++ cells ++ [z]
+    else cells
+  return ⟨words,if lin then z else 0,if lin && i != 0 then 1 else 0⟩
+
+private def produce (g : EventText.Graph) {Γ a} (r : Rule Γ a)
+    (depth i : Nat) (conditional : Bool) : Option Output := do
+  match r with
+  | .read q => access g Γ a q depth i conditional
+  | .lam q t =>
+    let child ← visit g i 0 fun | .lam b => some b | _ => none
+    let b ← produce g t (depth+1) child conditional
+    if !q then return b
+    let w := b.w / 2
+    let c := b.c - 1
+    return ⟨w::c::(w+w)::b.cells, w, c⟩
+  | .app q f x =>
+    let (j,k) ← visit g i (0,0) fun | .app j k => some (j,k) | _ => none
+    let l ← produce g f depth j conditional
+    let r ← produce g x depth k conditional
+    let cells := l.cells ++ r.cells
+    if !q then return ⟨cells,l.w,l.c⟩
+    let w := l.w + r.w
+    let c := l.c + r.c
+    return ⟨w::c::cells,w,c⟩
+  | .pair x y =>
+    let (j,k) ← visit g i (0,0) fun | .pair j k => some (j,k) | _ => none
+    let l ← produce g x depth j conditional
+    let r ← produce g y depth k conditional
+    return ⟨l.cells ++ r.cells,l.w,l.c⟩
+  | .fst p =>
+    let j ← visit g i 0 fun | .proj true j => some j | _ => none
+    produce g p depth j conditional
+  | .snd p =>
+    let j ← visit g i 0 fun | .proj false j => some j | _ => none
+    produce g p depth j conditional
+  | .choice x y =>
+    let first := produce g x depth i true
+    let l ← first <|> produce g x depth 0 true
+    let r ← produce g y depth (if first.isSome then 0 else i) true
+    let w := l.w + r.w
+    let c := l.c + r.c
+    let selectors := if i = 0 then [0,0] else if first.isSome then [1,0] else [0,1]
+    return ⟨selectors ++ w::c::(l.cells ++ r.cells),w,c⟩
+
+
+-- The compact and branching layouts implement the same contract. A
+-- signature admitting only atomic argument reads can take the cheaper
+-- path when there are no external object constants.
+structure Compiler (s : EventText.Signature) where
+  tape : Plan
+  inputs : EventText.Graph → Option (List Nat)
+  evidence : Values → Evidence
+  width : tape.width = 256
+  valid : ∀ {inputs xs}, prepare tape inputs = some xs → Record.check tape inputs = true →
+    Quantitative.verify s.globals (List.replicate s.globals.length .many)
+      s.target.ty (evidence (values xs)) [] = some []
+
+def compile (source : String) (s : EventText.Signature) : Option (Compiler s) := do
+  if empty : s.globals = [] then
+    if let some h := Spine.shape s then
+      return ⟨Spine.plan source h.problem, Spine.inputs h.problem, Spine.term h.problem, rfl, by
+        intro inputs xs ready ok
+        have proof := Spine.transfer h.size ready ok
+        rw [Levels.accepts_eq,Quantitative.closed,decide_eq_true_eq] at proof
+        rw [empty,h.goal]
+        exact proof⟩
+  let r ← derive s
+  return ⟨plan source r, fun g => (produce g r 0 g.root false).map Output.cells,
+    term r, rfl, fun ready ok => transfer r ready ok⟩
+
+structure Target (source : String) where
+  signature : EventText.Signature
+  program : Compiler signature
+  text : String
+  parsed : EventText.signature source = some signature
+  built : compile source signature = some program
+  rendered : text = Compare.render program.tape
+  decoded : TextRecord.decodePlan text = some program.tape
+
+def target (source : String) : Option (Target source) := do
+  match parsed : EventText.signature source with
+  | none => failure
+  | some s =>
+    match built : compile source s with
+    | none => failure
+    | some p =>
+      guard (p.tape.slots.length ≤ 4096 ∧ p.tape.gates.length ≤ 16384)
+      let text := Compare.render p.tape
+      if h : TextRecord.decodePlan text = some p.tape then
+        return ⟨s,p,text,parsed,built,rfl,h⟩
+      else failure
+
+def planText (source : String) : Option String := do
+  let t ← target source
+  return t.text
+
+def valuesText (dag source : String) : Option String := do
+  let t ← target source
+  let g ← EventText.graph t.signature dag
+  let inputs ← t.program.inputs g
+  guard (Record.check t.program.tape inputs)
+  let record := Compare.words inputs ++ "\n"
+  guard (Boundary.record t.program.tape record = some inputs)
+  return record
+
+def linkText (source tape record : String) : Bool :=
+  let result : Option Bool := do
+    let t ← target source
+    guard (tape = t.text)
+    let inputs ← Boundary.record t.program.tape record
+    return Record.check t.program.tape inputs
+  result == some true
+
+theorem produced {dag source record} (ok : valuesText dag source = some record) :
+    ∃ tape, planText source = some tape ∧ linkText source tape record = true := by
+  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨t,ht,g,_,js,_,valid,read,rfl⟩ := ok
+  exact ⟨t.text, by simp [planText,ht], by simp [linkText,ht,read,valid,guard]⟩
+
+theorem text_evidence {source tape record} (ok : linkText source tape record = true) :
+    ∃ s, ∃ p : Compiler s, ∃ inputs xs, EventText.signature source = some s ∧
+      compile source s = some p ∧ tape = Compare.render p.tape ∧
+      TextRecord.decodePlan tape = some p.tape ∧
+      Boundary.record p.tape record = some inputs ∧
+      prepare p.tape inputs = some xs ∧
+      Quantitative.verify s.globals (List.replicate s.globals.length .many) s.target.ty
+        (p.evidence (values xs)) [] = some [] ∧
+      Has s.globals (erase (p.evidence (values xs))) s.target.ty := by
+  simp [linkText,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨t,_,rfl,inputs,data,checked⟩ := ok
+  obtain ⟨xs,bind,ran,_⟩ := check_iff.mp checked
+  have ready := prepare_iff.mpr (And.intro bind ran)
+  have proof := t.program.valid ready checked
+  exact ⟨t.signature,t.program,inputs,xs,t.parsed,t.built,t.rendered,t.decoded,data,ready,
+    proof,(Quantitative.sound proof).1⟩
+
+-- Multiplication of two witness words has a 512-bit bound. Frequent
+-- acceptance at three distinct, certified primes suffices under the
+-- residual theorem's authentication and exact-definition hypotheses.
+theorem frequent_link {source tape record p inputs xs qs}
+    (built : planText source = some tape)
+    (decoded : TextRecord.decodePlan tape = some p)
+    (opening : Boundary.record p record = some inputs)
+    (ready : prepare p inputs = some xs)
+    (exactDefs : Accept ((Boundary.definitions p).map AffineTape.Def.gate) (values xs))
+    (unique : List.Nodup qs) (cert : ∀ q ∈ qs, Candidates.Certified q)
+    (passes : ∀ q ∈ qs, SampledTrace.FrequentAt (Boundary.residuals p) (values xs) q)
+    (many : 2 < qs.length) :
+    linkText source tape record = true := by
+  obtain ⟨sep,large⟩ := Candidates.bounds unique cert
+  simp [planText,Option.bind_eq_some_iff] at built
+  obtain ⟨t,ht,rfl⟩ := built
+  obtain rfl := Option.some.inj (t.decoded.symm.trans decoded)
+  have bound : Bridge.bits t.program.tape.width (Boundary.residuals t.program.tape) ≤ 512 := by
+    rw [t.program.width]
+    apply Bridge.bits_least.mpr
+    intro g _
+    cases g <;> simp [Bridge.exponent]
+  have checked := Residual.frequent ready exactDefs sep large passes (by omega)
+  simp [linkText,ht,opening,checked,guard]
+
+#print axioms produced
+#print axioms text_evidence
+#print axioms frequent_link
+end No.Applications

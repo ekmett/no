@@ -324,13 +324,22 @@ generating equations.
 ### Linear applications from the source alone
 
 The [spine commands](../BACKEND.md#linear-applications-from-the-source-alone)
-move the choice of argument order into the opening. [ReadMask.lean](ReadMask.lean)
-characterizes the equations for reading one set bit of a mask.
-[Spine.lean](Spine.lean) identifies the set bits with binders of the
-required type. Each read contributes its address weight. The source
-fixes the number of reads, so the sum alone suffices for `UseCount.Cert.tight`.
-The linker recovers a closed quantitative term from the opening.
-Only the producer needs the LF graph.
+move the choice of term into the opening. Only the producer needs the
+LF graph. [ReadMask.lean](ReadMask.lean) characterizes the equations
+for reading one set bit of a mask. [Spine.lean](Spine.lean) identifies
+the set bits with binders of the required type. The specialized plan
+uses a fixed linear head with atomic arguments and result, atomic local
+inputs and no object globals. Here the source determines the read count
+and the weight sum suffices for `UseCount.Cert.tight`.
+
+[Routing.lean](Routing.lean) tracks both weight and count for a tree
+of possible derivations. A selected alternative contributes evidence
+and the other contributes an empty footprint. An additive pair requires
+evidence in both arms with matching footprints. The read mask for each
+grade uses its own index space. Restoring the original index connects
+the selected address to the typing context. [Applications.lean](Applications.lean)
+links a full or reconstructed record to the decoded goal under the
+unrestricted global declarations. The bounded planner may omit valid terms.
 
 ### Natural quantification
 
@@ -800,7 +809,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for flows without erased or blocked nodes. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.text_evidence and frequent_link](EventProof.lean) | Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
-| [No.Spine.text_evidence and frequent_link](Spine.lean) | A source-linked opening yields closed quantitative evidence for the decoded goal. Frequent residual acceptance at three distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Distinct applications under one plan](../tests/spine.py) |
+| [No.Spine.transfer](Spine.lean) and [No.Routing.compiled](Routing.lean) | A specialized linear application supplies closed evidence. In the general plan active branches yield typed evidence with a checked footprint and inactive branches consume nothing. | [Application trees and projections](../tests/spine.py) |
+| [No.Applications.text_evidence and frequent_link](Applications.lean) | A source-linked opening yields quantitative evidence for the decoded goal under its global assumptions. Frequent residual acceptance at three distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Distinct applications under one plan](../tests/spine.py) |
 | [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |
 | [No.TermLink.sound](LinkedText.lean) | Linked acceptance ties the graph's decoded claim and syntax to the reconstructed instruction stream. | [Swap replay](../PROOFS.md) |
 | [No.Compact.recover and checked](Compact.lean) | Push counts recover disjoint resource sets and unrestricted application forbids argument captures. | [Arrow-only instructions](../proof/src/comparison/search/term.rs) |
