@@ -163,16 +163,38 @@ structure Branch where
   left : Nat
   right : Nat
 
+-- In the body, group the leaves at the binder's type first. One of
+-- these becomes local address zero. The other leaves refer to captures.
+structure Binding where
+  domain : Ty
+  extra : Nat
+  rest : List Ty
+  order : List Nat
+
+def Binding.captures (c : Binding) :=
+  List.replicate c.extra c.domain ++ c.rest
+
+def Binding.enter (c : Binding) (j : Nat) (js : List Nat) :=
+  Exchange.move c.order ((js.map Nat.succ).insertIdx j 0)
+
+def Binding.leave (c : Binding) (xs : List Nat) : Option (List Nat × Nat) := do
+  let ys := Exchange.undo c.order xs
+  let j ← ys.idxOf? 0
+  guard (j ≤ c.extra)
+  return ((ys.eraseIdx j).map Nat.pred,j)
+
 inductive Tree where
   | port (a : Ty)
   | heads (es : List Proof) (orders : Orders)
   | app (domain : Ty) (fn arg : Tree)
+  | lam (binding : Binding) (body : Tree)
   | choice (branch : Branch) (left right : Tree)
 
 def demand : Tree → List Ty
   | .port a => [a]
   | .heads _ _ => []
   | .app _ f x => demand f ++ demand x
+  | .lam c _ => c.captures
   | .choice _ l _ => demand l
 
 -- Each entry is the radix of one ordinal. Independent subtrees do
@@ -181,6 +203,7 @@ def bases : Tree → List Nat
   | .port _ => []
   | .heads es _ => [es.length]
   | .app _ f x => bases f ++ bases x
+  | .lam c t => (c.extra+1)::bases t
   | .choice b _ _ => [b.left + b.right]
 
 -- Erased parameters are initially unknown. A position in the result
@@ -411,6 +434,33 @@ private def choice (head : Heads) (l r : Tree) : Option Tree := do
   guard (n+m ≤ 2^256)
   return .choice ⟨Std.HashSet.ofList (head.terms.map owner),order,n,m⟩ l r
 
+def abstractInput (a : Ty) (xs : List Ty) : Option Binding := do
+  let k+1 := xs.count a | failure
+  let rest := xs.filter (· != a)
+  let order ← Exchange.align (List.replicate (k+1) a ++ rest) xs
+  return ⟨a,k,rest,order⟩
+
+private theorem collect (a : Ty) (xs : List Ty) :
+    (List.replicate (xs.count a) a ++ xs.filter (· != a)).Perm xs := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    by_cases eq : x = a
+    · subst x
+      simpa [List.count_cons,List.replicate_succ] using List.Perm.cons a ih
+    · simpa [List.count_cons,eq] using List.perm_middle.trans (List.Perm.cons x ih)
+
+theorem abstract_iff (a : Ty) (xs : List Ty) :
+    (abstractInput a xs).isSome ↔ a ∈ xs := by
+  rw [← List.count_pos_iff]
+  cases c : xs.count a with
+  | zero => simp [abstractInput,c]; rfl
+  | succ k =>
+    have ok := Exchange.align_iff.mpr (collect a xs)
+    rw [c] at ok
+    obtain ⟨order,found⟩ := Option.isSome_iff_exists.mp ok
+    simp [abstractInput,c,found]
+
 private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
     Nat → Work (Tree × Nat)
   | 0 => failure
@@ -421,6 +471,13 @@ private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
     if locals.contains goal then
       guard found.isEmpty
       return (.port goal,1)
+    if let .arr .one a b := goal then
+      guard (locals.length < 256)
+      let (body,h) ← build (a::locals) globals (goal::path) b depth
+      let leaves := demand body
+      guard (leaves.length ≤ locals.length+1 ∧ h < 256)
+      let some c := abstractInput a leaves | failure
+      return (.lam c body,h+1)
     let mut result := none
     for head in found.reverse do
       let mut tree := Tree.heads head.terms.reverse head.orders
@@ -451,6 +508,7 @@ def derive (locals globals : List Ty) (goal : Ty) : StateT Nat Option Tree := do
   let (tree,_) ← build locals globals [] goal 256
   return tree
 
+#print axioms abstract_iff
 #print axioms lowerIndex_iff
 #print axioms lowerType_iff
 end No.Pattern

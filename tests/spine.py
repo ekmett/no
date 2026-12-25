@@ -393,6 +393,52 @@ with tempfile.TemporaryDirectory() as tmp:
              "%synth use : pi (0 a : type). a -o tag a.")
     assert encode("a x => left a x")[1] != encode("a x => right a x")[1]
 
+    # Solving a function premise can introduce a fresh linear object.
+    # When the required function is available, use it directly.
+    closure = ("a : type. b : type. c : type. p : nat -> type. "
+               "pair : a -o c -o b. k : {0 n : nat} -> (a -o b) -o p n. ")
+    plan_for(closure + "%synth use : c -o p 3.")
+    prove("closure", "y => k (x => pair x y)")
+    plan_for(closure + "%synth use : (a -o b) -o p 3.")
+    encode("f => k f")
+
+    # Each child binds one of its own two a leaves. A fresh binder is
+    # local even if its type and de Bruijn index match its sibling's.
+    siblings = ("a : type. b : type. p : nat -> type. pair : a -o a -o b. "
+                "k : {0 n : nat} -> (pi (1 z : a). b) -o (pi (1 z : a). b) -o p n. "
+                "%synth use : a -o a -o p 3.")
+    plan_for(siblings)
+    closures = set()
+    for x, y in permutations("xy"):
+        for first, second in product(permutations("u"+x), permutations("v"+y)):
+            left = f"(u => pair {' '.join(first)})"
+            right = f"(v => pair {' '.join(second)})"
+            closures.add(tuple(boundary(f"x y => k {left} {right}")))
+    assert len(closures) == 8
+    encode("x y => k (u => pair u x) (v => pair y v)")
+    duplicate = full.read_text().split()
+    duplicate[-2:] = duplicate[-4:-2]
+    refute(" ".join(duplicate) + "\n", ["add"])
+
+    # Global counts can balance while one child drops its local and
+    # another copies its own. Retag an otherwise valid reusable graph.
+    source.write_text(siblings.replace("1 z", "w z"))
+    wrong = compile_term("x y => k (u => pair x y) (v => pair v v)")
+    good = compile_term("x y => k (u => pair u x) (v => pair y v)")
+    plan_for(siblings)
+    assert good.replace("pi w ", "pi 1 ") == compile_term(
+        "x y => k (u => pair u x) (v => pair y v)")
+    reject_graph(wrong.replace("pi w ", "pi 1 "))
+
+    # Nested introductions can also lie under a whole-tree choice.
+    # Their two ordinals and the direct head pack together in one word.
+    plan_for("a : type. b : type. p : nat -> type. triple : a -o a -o a -o b. "
+             "f : a -o p 3. k : {0 n : nat} -> (a -o a -o b) -o p n. "
+             "%synth use : a -o p 3.")
+    ways = ["x => f x", *(f"x => k (u v => triple {' '.join(order)})"
+                         for order in permutations("xuv"))]
+    assert len({tuple(boundary(body)) for body in ways}) == len(ways)
+
     # Two direct heads or two consumers of two constructors. The
     # constructor tree visits y before x; its ordinal moves those
     # addresses back to the same two typed ports as the direct tree.

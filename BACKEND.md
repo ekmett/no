@@ -507,8 +507,8 @@ precede the input permutation in each arm. Above, the pairs are
 The opening reveals both the chosen declarations and the input order.
 Even a goal with no linear inputs can have head choices. For example,
 `x : p 0` and `y : p 0` give two openings for the goal `p 0`.
-The mixed plan requires at least one head choice or linear read to
-produce an integer equation.
+The mixed plan needs at least one nontrivial choice or an outer
+linear read to produce an integer equation.
 
 #### Sharing inputs across different application trees
 
@@ -545,6 +545,39 @@ Planning fails if the combined range exceeds `2^256`. Choices outside
 such a group keep separate ordinals, so their product may be larger.
 This bound limits the encoding, and failure says nothing about
 whether the source goal is inhabited.
+
+#### Supplying a linear function
+
+An indexed premise can require a function. If a matching local is
+available, the planner uses that address. Otherwise it can introduce
+a linear object binder and solve the body in the extended scope.
+
+```no
+a : type.
+b : type.
+p : nat -> type.
+pair : a -o a -o b.
+k : {0 n : nat} -> (a -o b) -o p n.
+%synth use : a -o p 3.
+```
+
+The two terms `x => k (u => pair u x)` and `x => k (u => pair x u)`
+capture the same outer input. The opening selects which of the two
+reads uses the fresh `u`. Both terms need one ordinal equation and
+two equations for the outer read.
+
+In general, one body leaf at the binder's type must read the new
+local. The planner rejects an abstraction with no such leaf. A single
+leaf is forced. More than one uses the same bounded
+[ordinal](#choosing-a-declaration) as a declaration choice. The
+remaining leaves join the outer permutation. Under the lambda, each
+captured address increases by one and the local gets address zero.
+Thus a captured weight and count `(w,n)` become `(2w+1,n+1)`.
+
+Sibling lambdas discharge their own local independently, even if the
+types coincide. Leading additive arms can capture the same outer input.
+This rule introduces only linear object binders. Additive introductions
+and new natural binders inside a function premise remain outside it.
 
 #### Choosing among alternatives
 

@@ -775,6 +775,14 @@ independently.
 records reconstruct the same annotated proof exactly when the records
 are equal. The goal can have many such proofs.
 
+For a [linear function premise](../BACKEND.md#supplying-a-linear-function),
+`Pattern.abstract_iff` identifies the admissible local occurrence types.
+`Permutation.bind_iff` factors a body permutation into the local position
+and the remaining assignment in the outer scope. `PlanTree.entered`
+proves exact weight, count and readback for partial captures.
+`PlanTree.binding_iff` gives both directions between complete fillings
+of the abstraction and of its body.
+
 When a monomorphic goal allows different application trees,
 [Routing.lean](Routing.lean) tracks both weight and count across
 alternatives. A selected branch supplies evidence and an inactive

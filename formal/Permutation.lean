@@ -39,6 +39,96 @@ theorem Matches.append_iff {a b : List α} :
   · rintro ⟨x,y,rfl,l,r⟩
     exact l.append r
 
+theorem matches_iff {supply xs : List α} {js} :
+    Matches supply xs js ↔ js.map (fun j => supply[j]?) = xs.map some := by
+  induction xs generalizing js with
+  | nil =>
+    constructor
+    · intro h; cases h; rfl
+    · simp; rintro rfl; exact .nil
+  | cons x xs ih =>
+    constructor
+    · intro h
+      cases h with
+      | cons hit rest => simp only [List.map_cons,hit,ih.mp rest]
+    · cases js with
+      | nil => simp
+      | cons j js => simp; exact fun hit tail => .cons hit (ih.mpr tail)
+
+-- Beneath a binder every previous address shifts by one. Reading the
+-- new rank zero inserts the new label at precisely its demand position.
+private theorem shift_insert (a : α) (xs : List α) (js : List Nat) (j : Nat) :
+    ((js.map Nat.succ).insertIdx j 0).map (fun i => (a::xs)[i]?) =
+      (js.map (fun i => xs[i]?)).insertIdx j (some a) := by
+  induction j generalizing js with
+  | zero => simp [List.map_map,Function.comp_def]
+  | succ j ih =>
+    cases js <;> simp [List.insertIdx_succ_cons,ih]
+
+private theorem insert_label {a : α} {xs : List α} {j k : Nat} (h : j ≤ k) :
+    ((List.replicate k a ++ xs).map some).insertIdx j (some a) =
+      (a :: (List.replicate k a ++ xs)).map some := by
+  induction j generalizing k with
+  | zero => simp
+  | succ j ih =>
+    cases k with
+    | zero => omega
+    | succ k =>
+      rw [List.replicate_succ,List.cons_append,List.map_cons,List.insertIdx_succ_cons,
+        ih (Nat.le_of_succ_le_succ h)]
+      rfl
+
+theorem Matches.bind {a : α} {xs : List α} {k j : Nat} {js}
+    (h : Matches supply (List.replicate k a ++ xs) js) (lt : j ≤ k) :
+    Matches (a::supply) (a :: (List.replicate k a ++ xs)) ((js.map Nat.succ).insertIdx j 0) := by
+  rw [matches_iff,shift_insert,matches_iff.mp h,insert_label lt]
+
+private theorem split_zero {ys : List Nat} {n}
+    (p : ys.Perm (List.range (n+1))) :
+    ∃ (j : Nat) (js : List Nat), j ≤ js.length ∧ js.Perm (List.range n) ∧ ys = (js.map Nat.succ).insertIdx j 0 := by
+  rw [List.range_succ_eq_map] at p
+  obtain ⟨l,r,rfl⟩ := List.append_of_mem (p.mem_iff.mpr List.mem_cons_self)
+  have tail := (List.perm_middle.symm.trans p).cons_inv
+  refine ⟨l.length,(l++r).map Nat.pred,by simp,?_,?_⟩
+  · simpa [List.map_map,Function.comp_def] using tail.map Nat.pred
+  · have undo : ((l++r).map Nat.pred).map Nat.succ = l++r := by
+      rw [List.map_map]
+      refine (List.map_congr_left ?_).trans (List.map_id _)
+      intro j mem
+      obtain ⟨x,_,rfl⟩ := List.mem_map.mp (tail.mem_iff.mp mem)
+      rfl
+    rw [undo]
+    clear p tail undo
+    induction l <;> simp_all [List.insertIdx_succ_cons]
+
+-- After the demands of the new label have been grouped at the front,
+-- exactly one of these positions uses the new binder. Deleting it
+-- recovers an assignment in the original coordinates.
+theorem bind_iff {a : α} {xs : List α} {k : Nat} {ys : List Nat} (rest : a ∉ xs) :
+    Assigned (a::supply) (a :: (List.replicate k a ++ xs)) ys ↔
+      ∃ j js, j ≤ k ∧ Assigned supply (List.replicate k a ++ xs) js ∧
+        ys = (js.map Nat.succ).insertIdx j 0 := by
+  constructor
+  · rintro ⟨matched,perm⟩
+    obtain ⟨j,js,pos,prior,rfl⟩ := split_zero perm
+    rw [matches_iff,shift_insert] at matched
+    have hit := congrArg (fun l => l[j]?) matched
+    simp only [List.getElem?_insertIdx_self,List.length_map,if_pos pos,
+      List.getElem?_map] at hit
+    have le : j ≤ k := by
+      apply Nat.le_of_not_lt
+      intro gt
+      rw [← List.cons_append,List.getElem?_append_right (by simp; omega)] at hit
+      apply rest
+      exact List.mem_of_getElem? (by simpa using hit.symm)
+    refine ⟨j,js,le,⟨?_,prior⟩,rfl⟩
+    rw [← insert_label le] at matched
+    simpa [matches_iff] using congrArg (·.eraseIdx j) matched
+  · rintro ⟨j,js,le,⟨matched,perm⟩,rfl⟩
+    rw [Assigned,List.length_cons,List.range_succ_eq_map]
+    exact ⟨matched.bind le,(List.perm_insertIdx _ _ (by simp [matched.length_eq]; omega)).trans
+      ((perm.map Nat.succ).cons 0)⟩
+
 def powerSum (xs : List Nat) := (xs.map (fun i => 2^i)).sum
 
 private theorem sum_cons (x : Nat) (xs) : powerSum (x::xs) = 2^x + powerSum xs := by
@@ -51,16 +141,17 @@ theorem sum_perm {xs ys} (p : List.Perm xs ys) : powerSum xs = powerSum ys := by
   | swap => simp only [sum_cons]; omega
   | trans _ _ a b => exact a.trans b
 
+theorem powerSum_succ (xs : List Nat) : powerSum (xs.map Nat.succ) = 2 * powerSum xs := by
+  induction xs with
+  | nil => rfl
+  | cons _ _ ih =>
+    rw [List.map_cons,sum_cons,sum_cons,Nat.pow_succ',ih,Nat.mul_add]
+
 theorem sum_range (n : Nat) : powerSum (List.range n) = 2^n-1 := by
-  have shift (xs : List Nat) : powerSum (xs.map Nat.succ) = 2 * powerSum xs := by
-    induction xs with
-    | nil => rfl
-    | cons _ _ ih =>
-      rw [List.map_cons,sum_cons,sum_cons,Nat.pow_succ',ih,Nat.mul_add]
   induction n with
   | zero => rfl
   | succ n ih =>
-    rw [List.range_succ_eq_map,sum_cons,shift,ih,Nat.pow_succ']
+    rw [List.range_succ_eq_map,sum_cons,powerSum_succ,ih,Nat.pow_succ']
     have := Nat.two_pow_pos n
     omega
 
@@ -367,6 +458,10 @@ example : Footprint.Uses
 example : powerSum [0,0] + powerSum [3,3] = 2 * mask [0,3] ∧
     ¬ [0,0].Perm [0,3] ∧ ¬ [3,3].Perm [0,3] := by decide
 
+#print axioms matches_iff
+#print axioms Matches.bind
+#print axioms bind_iff
+#print axioms powerSum_succ
 #print axioms weight
 #print axioms lookup
 #print axioms no_carry
