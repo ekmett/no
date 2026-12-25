@@ -119,6 +119,15 @@ with tempfile.TemporaryDirectory() as directory:
     assert sorted(answers)==["p 1","p 2"]
     assert masses=={"p 1":(4,Fraction(3,4)),"p 2":(1,Fraction(1,8))}
     assert failed==(1,Fraction(1,8))
+    # A negative arithmetic premise contributes a real clause choice.
+    # False comparisons retain their failure mass, independently of replay.
+    guarded=scalar(["a : p 1.", "b : not (lt 1 0) -> p 2.",
+                    "c : not (ne 3 3) -> p 2.", "bad : not (lt 0 1) -> p 3."])
+    assert Counter(run(guarded))==Counter({"p 1":1,"p 2":2})
+    selected,counts,rejected=classes(guarded)
+    assert sorted(selected)==["p 1","p 2"]
+    assert counts=={"p 1":(1,Fraction(1,4)),"p 2":(2,Fraction(1,2))}
+    assert rejected==(1,Fraction(1,4))
     # The same seed permutes the same support, even when masses, path
     # discovery order and available checkpoints differ.
     single=source.replace("query all","query")
@@ -163,9 +172,17 @@ with tempfile.TemporaryDirectory() as directory:
     bad="t : type. q : t -> type. b : pi (0 x : t). q x. %query all q 7."
     assert "type mismatch" in run(bad,"--draw-answers",error=True)
     for invalid in (duplicated,"alpha : type. %synth id : alpha -o alpha.",
-                    "t : type. q : t -> type. a : t. b : q a. %query all q _.",
-                    "p : nat -> type. a : p 2. %query all p (1+1)."):
+                    "t : type. q : t -> type. a : t. b : q a. %query all q _."):
         assert "--draw-answers" in run(invalid,"--draw-answers",error=True)
+    computed="p : nat -> type. a : p 2. b : p 3. c : p 2. %query all p (X+1)."
+    assert sorted(run(computed,"--draw-answers"))==["p 2","p 3"]
+    # Opposite hidden inputs establish one observable square. The source
+    # keeps both obligations while the draw samples the resulting answer.
+    roots="p : int -> type. a : p 4. %query all p (int_mul X X)."
+    assert classes(roots)==(["p 4"],{"p 4":(2,1)},(0,0))
+    assert len(run(roots,"--draw"))==2
+    missing="p : nat -> type. a : p 0. %query p (X*0)."
+    assert "unresolved" in run(missing,"--draw-answers",error=True)
     loop="%rule loop : spin X -> spin X. %rule l : spin X -> p X. %rule r : p 7. %query p _."
     assert run(loop,"--steps","1024")==["budget_exhausted"]
     assert run(loop,"--bit-depth","1","--steps","1024")==["1 [0b0.1, 0b1) p 7"]

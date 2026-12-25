@@ -3,6 +3,7 @@
 use crate::lf::{Binder, Kernel, Node};
 use crate::number::Word;
 use std::collections::HashMap;
+mod computed;
 pub type Id = usize;
 #[derive(Clone)]
 pub enum Term {
@@ -42,10 +43,30 @@ pub struct Candidate {
     pub shape: Vec<Tree>,
 }
 
+// The proof spine follows the LF telescope. One arithmetic proof may
+// generate many search constraints, none of which is a proof argument.
+#[derive(Clone, Copy)]
+pub enum Argument {
+    Explicit(Id),
+    Implicit(Id),
+    Premise(Id),
+    Decide,
+}
+impl Argument {
+    pub fn map(self, f: impl FnOnce(Id) -> Id) -> Self {
+        match self {
+            Self::Explicit(x) => Self::Explicit(f(x)),
+            Self::Implicit(x) => Self::Implicit(f(x)),
+            Self::Premise(x) => Self::Premise(f(x)),
+            Self::Decide => Self::Decide,
+        }
+    }
+}
+
 pub struct Clause {
     pub label: String,
     pub constructor: Option<String>,
-    pub spine: Vec<(Id, Binder)>,
+    pub spine: Vec<Argument>,
     pub name: String,
     pub head: Vec<Id>,
     pub body: Vec<Id>,
@@ -58,6 +79,7 @@ pub struct Query {
     pub nodes: Vec<Term>,
     pub root: Id,
     pub all: bool,
+    computed: computed::Operands,
 }
 #[derive(Default)]
 pub struct Program {
@@ -67,6 +89,67 @@ pub struct Program {
     pub permutations: HashMap<String, usize>,
     pub clauses: Vec<Clause>,
     pub queries: Vec<Query>,
+}
+
+// The common arithmetic fragment of family bodies and constructor
+// premises. Never project an opaque value to an equality just because
+// two occurrences would unify. `decide` requires numeric operands.
+pub enum Operand<'a> {
+    Variable(usize),
+    Literal(Word, bool),
+    Widen(Id),
+    Binary(Id, &'a str, Id, Id),
+}
+impl<'a> Operand<'a> {
+    pub fn read(k: &'a Kernel, t: Id) -> Option<Self> {
+        Some(match k.node(t) {
+            Node::Var(i) => Self::Variable(i),
+            Node::Num(n) => Self::Literal(n, false),
+            Node::Integer(n) => Self::Literal(n, true),
+            Node::App(f, x) if f == k.of_nat => Self::Widen(x),
+            Node::App(f, y) => {
+                let Node::App(op, x) = k.node(f) else {
+                    return None;
+                };
+                let name = match k.spelling(op)? {
+                    "add" => "+",
+                    "mul" => "*",
+                    s if crate::anf::signed_arithmetic(s, 2).is_some() => s,
+                    _ => return None,
+                };
+                Self::Binary(op, name, x, y)
+            }
+            _ => return None,
+        })
+    }
+}
+
+pub enum Arithmetic<'a> {
+    Both(Id, Id),
+    Compare(&'a str, Id, Id),
+}
+impl<'a> Arithmetic<'a> {
+    pub fn read(k: &'a Kernel, t: Id) -> Option<Self> {
+        let (negative, atom) = match k.node(t) {
+            Node::With(a, b) => return Some(Self::Both(a, b)),
+            Node::Not(inner) => (true, inner),
+            _ => (false, t),
+        };
+        let Node::App(f, y) = k.node(atom) else {
+            return None;
+        };
+        let Node::App(op, x) = k.node(f) else {
+            return None;
+        };
+        // Complement only a known primitive. A failed search cannot
+        // establish a negation, even when the positive goal is closed.
+        match (negative, k.spelling(op)?) {
+            (false, name @ ("lt" | "ne" | "int_lt" | "int_ne")) => Some(Self::Compare(name, x, y)),
+            (true, "lt" | "int_lt") => Some(Self::Compare("<=", y, x)),
+            (true, "ne" | "int_ne") => Some(Self::Compare("=", x, y)),
+            _ => None,
+        }
+    }
 }
 
 // Both ordinary LF signatures and constraint rules use this projection.
@@ -180,6 +263,35 @@ impl Frame {
             None
         }
     }
+
+    fn operand(&mut self, k: &Kernel, t: Id) -> Option<Id> {
+        match Operand::read(k, t)? {
+            Operand::Variable(i) => self.binders[self.binders.len().checked_sub(i + 1)?],
+            Operand::Literal(n, _) => Some(self.put(Term::Num(n))),
+            // The LF telescope already supplies the original domain guard.
+            Operand::Widen(x) => self.operand(k, x),
+            Operand::Binary(_, name, x, y) => {
+                let left = self.operand(k, x)?;
+                let right = self.operand(k, y)?;
+                Some(self.put(Term::Call(name.to_owned(), vec![left, right])))
+            }
+        }
+    }
+
+    fn decision(&mut self, k: &Kernel, t: Id, goals: &mut Vec<Id>) -> Option<()> {
+        match Arithmetic::read(k, t)? {
+            Arithmetic::Both(a, b) => {
+                self.decision(k, a, goals)?;
+                self.decision(k, b, goals)
+            }
+            Arithmetic::Compare(name, x, y) => {
+                let left = self.operand(k, x)?;
+                let right = self.operand(k, y)?;
+                goals.push(self.put(Term::Call(name.to_owned(), vec![left, right])));
+                Some(())
+            }
+        }
+    }
 }
 impl Program {
     pub fn fused(&self, name: &str, n: usize) -> bool {
@@ -202,7 +314,11 @@ impl Program {
             if visibility != Binder::Arrow {
                 let v = f.put(Term::Free);
                 f.binders.push(Some(v));
-                spine.push((v, visibility));
+                spine.push(if visibility == Binder::Implicit {
+                    Argument::Implicit(v)
+                } else {
+                    Argument::Explicit(v)
+                });
                 // A transparent alias preserves the domain, including the
                 // nonnegativity of an input that is later widened to int.
                 let dom = if typed
@@ -218,12 +334,18 @@ impl Program {
                     Some("int") => guards.push(("$integer", v)),
                     _ => (),
                 }
+            } else if typed && matches!(k.node(dom), Node::With(..) | Node::Not(_)) {
+                if f.decision(k, dom, &mut body).is_none() {
+                    return Ok(false);
+                }
+                spine.push(Argument::Decide);
+                f.binders.push(None);
             } else {
                 let Some(g) = f.goal(k, dom) else {
                     return Ok(false);
                 };
                 body.push(g);
-                spine.push((g, Binder::Arrow));
+                spine.push(Argument::Premise(g));
                 f.binders.push(None);
             }
             t = cod;
@@ -239,8 +361,8 @@ impl Program {
             body.push(f.put(Term::Call(guard.to_string(), vec![v])));
         }
         let ids = crate::anf::normalize(&mut f.nodes, &mut head, &mut body);
-        for (id, _) in &mut spine {
-            *id = ids[*id];
+        for arg in &mut spine {
+            *arg = arg.map(|id| ids[id]);
         }
         lower_casts(&mut f.nodes, &mut body);
         self.clauses.push(Clause {
@@ -255,7 +377,7 @@ impl Program {
         });
         Ok(true)
     }
-    pub fn query(&mut self, k: &Kernel, t: Id, all: bool) -> Result<(), String> {
+    pub fn query(&mut self, k: &mut Kernel, t: Id, all: bool) -> Result<(), String> {
         let mut f = Frame::default();
         let call = f.goal(k, t).ok_or("expected a query goal".to_string())?;
         let mut setup = vec![call];
@@ -268,13 +390,12 @@ impl Program {
             bindings.extend(f.vars.into_iter().map(|(name, id)| (name, ids[id])));
             bindings.sort_by_key(|(_, id)| *id);
         }
-        self.queries.push(Query {
-            bindings,
-            setup,
-            nodes: f.nodes,
-            root,
-            all,
-        });
+        let mut q = Query::new(f.nodes, setup, root, all);
+        q.bindings = bindings;
+        if !q.setup.is_empty() && q.typed(k) {
+            q.resolve_operands(k)?;
+        }
+        self.queries.push(q);
         Ok(())
     }
 }
@@ -298,8 +419,20 @@ fn lower_casts(nodes: &mut Vec<Term>, goals: &mut Vec<Id>) {
 // Check that the certificate instantiates the original query. Ground
 // arguments, constructor names, and repeated variables are all significant.
 impl Query {
+    pub fn new(nodes: Vec<Term>, setup: Vec<Id>, root: Id, all: bool) -> Self {
+        Self {
+            nodes,
+            setup,
+            root,
+            all,
+            bindings: Vec::new(),
+            computed: computed::Operands::default(),
+        }
+    }
+
     pub fn instantiate(&self) -> (Vec<Term>, Vec<Id>) {
         let mut heap = self.nodes.clone();
+        self.computed.instantiate(&mut heap);
         let mut setup = self.setup.clone();
         lower_casts(&mut heap, &mut setup);
         (heap, setup)
@@ -308,7 +441,7 @@ impl Query {
     pub fn typed(&self, k: &Kernel) -> bool {
         matches!(&self.nodes[self.root],Term::Call(name,_) if k.declared(name))
     }
-    pub fn matches_claim(&self, k: &mut Kernel, goal: Id) -> Result<(), String> {
+    pub fn matches_claim(&self, k: &mut Kernel, goal: Id, inputs: &[Word]) -> Result<(), String> {
         let mut bound = HashMap::new();
         let mut stack = vec![(self.root, goal)];
         while let Some((pattern, value)) = stack.pop() {
@@ -358,6 +491,6 @@ impl Query {
                 return Err("certificate does not match the source query".to_string());
             }
         }
-        Ok(())
+        self.check_calculations(k, &bound, inputs)
     }
 }

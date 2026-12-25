@@ -1,7 +1,7 @@
 //! Runtime specialization of transparent arithmetic families. The generic
 //! clause and the LF definition survive compilation. Only search dispatch
 //! changes. The kernel knows lt, ne and &, but no permutation primitive.
-use crate::frontend::{Candidate, Clause, Id, Program, Term, Tree};
+use crate::frontend::{Arithmetic, Candidate, Clause, Id, Operand, Program, Term, Tree};
 use crate::lf::{Kernel, Node, INT, NAT, TYPE};
 use crate::number::Word;
 use std::collections::{BTreeSet, HashMap};
@@ -17,35 +17,26 @@ struct Scalars {
 
 impl Scalars {
     fn operand(&mut self, k: &Kernel, c: &mut Clause, t: Id) -> Option<Id> {
-        match k.node(t) {
-            Node::Var(i) => c.head.get(c.head.len().checked_sub(i + 1)?).copied(),
-            Node::Num(n) | Node::Integer(n) => {
+        match Operand::read(k, t)? {
+            Operand::Variable(i) => c.head.get(c.head.len().checked_sub(i + 1)?).copied(),
+            Operand::Literal(n, signed) => {
                 let id = *self.literals.entry(n).or_insert_with(|| {
                     c.nodes.push(Term::Num(n));
                     c.nodes.len() - 1
                 });
-                if matches!(k.node(t), Node::Integer(_)) {
+                if signed {
                     self.integers.insert(id);
                 }
                 Some(id)
             }
             // A checked widening preserves the wire's value. Keep its signed
             // use visible even for a complemented equality between naturals.
-            Node::App(f, x) if k.integer_head(f) && k.spelling(f) == Some("of_nat") => {
+            Operand::Widen(x) => {
                 let id = self.operand(k, c, x)?;
                 self.integers.insert(id);
                 Some(id)
             }
-            Node::App(f, y) => {
-                let Node::App(op, x) = k.node(f) else {
-                    return None;
-                };
-                let operation = match k.spelling(op)? {
-                    "add" => "+",
-                    "mul" => "*",
-                    s if crate::anf::signed_arithmetic(s, 2).is_some() => s,
-                    _ => return None,
-                };
+            Operand::Binary(op, operation, x, y) => {
                 let a = self.operand(k, c, x)?;
                 let b = self.operand(k, c, y)?;
                 let key = (op, a, b);
@@ -61,7 +52,6 @@ impl Scalars {
                 self.applications.insert(key, result);
                 Some(result)
             }
-            _ => None,
         }
     }
 
@@ -96,43 +86,27 @@ impl Scalars {
         t: Id,
         shape: &mut Vec<Tree>,
     ) -> Option<usize> {
-        let item = if let Node::With(l, r) = k.node(t) {
-            Tree::Both(self.flatten(k, c, l, shape)?, self.flatten(k, c, r, shape)?)
-        } else {
-            // Only an atomic comparison is complemented here. The kernel
-            // still checks decide against the original positive or negative type.
-            let (negative, atom) = match k.node(t) {
-                Node::Not(inner) => (true, inner),
-                _ => (false, t),
-            };
-            let Node::App(f, y) = k.node(atom) else {
-                return None;
-            };
-            let Node::App(op, x) = k.node(f) else {
-                return None;
-            };
-            let relation = k.spelling(op)?;
-            let (name, x, y) = match (negative, relation) {
-                (false, "lt" | "ne" | "int_lt" | "int_ne") => (relation, x, y),
-                (true, "lt" | "int_lt") => ("<=", y, x),
-                (true, "ne" | "int_ne") => ("=", x, y),
-                _ => return None,
-            };
-            // Materialize the target of an equation first. Its bounds may
-            // already be known while the other side still contains holes.
-            let (a, b) = if name == "=" {
-                let b = self.operand(k, c, y)?;
-                (self.operand(k, c, x)?, b)
-            } else {
-                (self.operand(k, c, x)?, self.operand(k, c, y)?)
-            };
-            if name == "<=" && Self::interval(c, a, b) {
-                Tree::Leaf(c.body.len() - 1)
-            } else {
-                let leaf = Tree::Leaf(c.body.len());
-                c.body.push(c.nodes.len());
-                c.nodes.push(Term::Call(name.to_string(), vec![a, b]));
-                leaf
+        let item = match Arithmetic::read(k, t)? {
+            Arithmetic::Both(l, r) => {
+                Tree::Both(self.flatten(k, c, l, shape)?, self.flatten(k, c, r, shape)?)
+            }
+            Arithmetic::Compare(name, x, y) => {
+                // Materialize the target of an equation first. Its bounds may
+                // already be known while the other side still contains holes.
+                let (a, b) = if name == "=" {
+                    let b = self.operand(k, c, y)?;
+                    (self.operand(k, c, x)?, b)
+                } else {
+                    (self.operand(k, c, x)?, self.operand(k, c, y)?)
+                };
+                if name == "<=" && Self::interval(c, a, b) {
+                    Tree::Leaf(c.body.len() - 1)
+                } else {
+                    let leaf = Tree::Leaf(c.body.len());
+                    c.body.push(c.nodes.len());
+                    c.nodes.push(Term::Call(name.to_string(), vec![a, b]));
+                    leaf
+                }
             }
         };
         shape.push(item);

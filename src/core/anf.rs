@@ -2,7 +2,7 @@
 // This pass works on one clause or query at a time. An expression key uses
 // operand IDs, so two syntactically identical anonymous variables stay fresh.
 use crate::frontend::{Id, Term};
-use crate::number::{Pool, Word};
+use crate::number::{one, Pool, Word};
 use std::collections::HashMap;
 
 // Keep the resolved LF operation in the graph (including its signed sort)
@@ -21,6 +21,42 @@ pub fn arithmetic(name: &str, arity: usize) -> Option<&str> {
         "+" | "-" | "*" | "/" | "%" | "**" | "reify" | "=" => Some(name),
         _ => signed_arithmetic(name, arity),
     }
+}
+
+// Exact integer semantics shared by discovery and source-driven replay.
+pub fn eval(p: &mut Pool, name: &str, mut a: Word, b: Word) -> Option<Word> {
+    match name {
+        "+" => p.add(&mut a, b),
+        "-" => p.sub(&mut a, b),
+        "*" => p.mul(&mut a, b),
+        "/" => a = p.divide(a, b)?.0,
+        "%" => a = p.divide(a, b)?.1,
+        "=" => {
+            p.sub(&mut a, b);
+            let t = a;
+            p.mul(&mut a, t);
+        }
+        "**" => {
+            let mut n = b.index_value()?;
+            if n > 1_000_000 {
+                return None;
+            }
+            let mut v = one();
+            while n > 0 {
+                if n & 1 == 1 {
+                    p.mul(&mut v, a);
+                }
+                n >>= 1;
+                if n > 0 {
+                    let t = a;
+                    p.mul(&mut a, t);
+                }
+            }
+            a = v;
+        }
+        _ => return None,
+    }
+    Some(a)
 }
 
 // The parser emits operands before their users, except a callback can be

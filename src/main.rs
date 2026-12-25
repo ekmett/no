@@ -138,11 +138,14 @@ fn run() -> Result<(), String> {
                     "--air" => air::Mode::Statement,
                     "--air-witness" => air::Mode::Witness,
                     _ => air::Mode::Separator {
-                        arg: args
-                            .next()
-                            .and_then(|arg| arg.parse::<usize>().ok())
-                            .and_then(|n| n.checked_sub(1))
-                            .ok_or("expected a one-based separator argument")?,
+                        arg: match args.next().as_deref() {
+                            Some("auto") => None,
+                            n => Some(
+                                n.and_then(|arg| arg.parse::<usize>().ok())
+                                    .and_then(|n| n.checked_sub(1))
+                                    .ok_or("expected auto or a one-based separator argument")?,
+                            ),
+                        },
                         cases: None,
                         cold: false,
                     },
@@ -163,7 +166,7 @@ fn run() -> Result<(), String> {
                 println!("no --term-air FILE | no --term-witness CERTIFICATE FILE");
                 println!("no --synth-air FILE | no --synth-trace FILE");
                 println!("no --air BITS FILE | no --air-witness BITS FILE");
-                println!("no --separator BITS ARG [--cases PATH [--cold]] FILE");
+                println!("no --separator BITS (ARG|auto) [--cases PATH [--cold]] FILE");
                 println!("no --bits PREFIX FILE | no --draw FILE | no --bit-depth N FILE");
                 println!("no (--coverage|--output-coverage) FAMILY FILE    Export coverage matrices for Lean");
                 println!("no --core NAME FILE    Export an explicit LF definition for Lean");

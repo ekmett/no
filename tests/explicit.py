@@ -165,6 +165,46 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, "%check c : pair 3 3.")
     verify(source, diagonal, reject=True)
 
+    # Bind the actual source calculation and the arithmetic input reference.
+    # Swapping addition operands preserves this value but changes the graph.
+    computed=pair_query+"(X+1) (X*X)."
+    source.write_text(computed)
+    proof=run(no,"--proof",source)
+    assignment=compile_proof(source,proof)
+    verify(source,replace(assignment,"int 2\n","int 3\n"),reject=True)
+    verify(source,replace(assignment,"int 2\n","num 2\n"),reject=True)
+    verify(source,assignment[:assignment.rindex("input ")],reject=True)
+    source.write_text(computed.replace("X+1","1+X"))
+    verify(source,proof)
+    verify(source,assignment,reject=True)
+    # Multiplication by zero hides the value from the result. The cast
+    # still requires a nonnegative operand in both witness formats.
+    source.write_text("p : int -> type. a : p 0. %query p (int_mul (of_nat X) 0).")
+    zero="%check a : p 0. %inputs 7."
+    unseen=compile_proof(source,zero)
+    for bad in ("-7","--7","7 0"):
+        verify(source,zero.replace("7",bad),reject=True)
+        verify(source,replace(unseen,"int 7\n",f"int {bad}\n"),reject=True)
+    source.write_text(source.read_text().replace("(of_nat X)","X"))
+    verify(source,zero.replace("7","-7"))
+    named="z : int = 0. p : int -> type. a : p 3. %query p (z+3)."
+    source.write_text(named)
+    direct=run(no,"--proof",source)
+    closed=compile_proof(source,direct)
+    source.write_text(named.replace("= 0","= sub 1 1"))
+    verify(source,direct)
+    verify(source,closed,reject=True)
+    # Source-visible definitions can reduce through a private import,
+    # while a source reference to that same private name must fail.
+    base.write_text("value : int = 0.")
+    lib.write_text("%import Base. exposed : int = Base::value.")
+    imported="%import Lib. p : int -> type. a : p 3. %query p (Lib::exposed+3)."
+    source.write_text(imported)
+    closed=compile_proof(source,run(no,"--proof",source))
+    source.write_text(imported.replace("Lib::exposed","Base::value"))
+    verify(source,direct,reject=True)
+    verify(source,closed,reject=True)
+
     # Both injections inhabit the dual type. Only the left injection
     # commutes with the cut against this particular forward map.
     source.write_text("alpha : type. f : alpha & alpha -o alpha = x => fst x. %contra dual = f.")

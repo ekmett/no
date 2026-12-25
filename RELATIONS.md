@@ -33,10 +33,46 @@ available for explicit checking.
 Search can unify a query with a constructor even when the input has the
 wrong type. For example a constructor of `q X` with `X : A` cannot
 justify `q 7` for an abstract type `A`. The checker rejects such a result.
-Computed query arguments are evaluated by the solver before the resulting
-ground judgment is checked. Standalone certificate replay currently
-requires a query with no such computations. A search-only predicate has
-no corresponding LF judgment and its answers carry no proof claim.
+Computed arguments have an additional [source obligation](#checking-computed-arguments).
+A search-only predicate has no corresponding LF judgment and its answers
+carry no proof claim.
+
+### Checking computed arguments
+
+```
+p : nat -> nat -> type.
+a : p 3 4.
+%query p (X+1) (X*X).
+```
+
+The ground LF judgment alone would lose the connection between the two
+arguments. For this query `--proof` supplies the following certificate.
+
+```
+%check a : (p 3 4).
+%inputs 2.
+```
+
+`%inputs` belongs to the preceding query certificate. It gives one
+integer for every source variable used by a calculation, in order of
+first occurrence in the query. Each `_` is fresh. A repeated variable
+gets one value, including when it also appears directly in the answer.
+A calculation with no variables needs only the `%check` line.
+
+The [checker](src/core/frontend/computed.rs) replays definitions from
+the source, evaluates all operands exactly and compares each public
+result with the checked LF claim. Here it checks both `2+1 = 3` and
+`2*2 = 4`. A visible constant may reduce to a scalar under the checked
+signature. An opaque constant cannot be assigned by the certificate.
+Explicit signed operations such as `sub` and `int_mul` require an integer
+result even at zero. A natural can be widened with `of_nat`.
+
+Distinct inputs can justify the same ground answer. For `X*0`, an
+explicit value of `X` suffices to check a zero result. If search leaves
+`X` unknown, the branch remains unresolved. Replay never searches for
+missing operands. [Compiled evidence](LF.md#replaying-compiled-lf-evidence)
+records the source definitions and references the supplied operands in
+the checked graph.
 
 ## Sudoku three ways
 
@@ -135,6 +171,22 @@ answers also gives `triple 15 20 25`. The same definition exports a
 uses unrestricted naturals and the exported claim bounds every wire.
 The [Lean equivalence](formal/Judgment.lean) shows the two agree for
 this particular hypotenuse at every supported width.
+
+Typed constructors can use the same arithmetic comparisons as premises.
+For example,
+
+```
+square : nat -> type.
+make : pi (0 x : nat) (0 y : nat).
+  (lt x 4 & not (ne (mul x x) y)) -> square y.
+%query all square _.
+```
+
+The answers are the squares of 0 through 3. Each proof supplies one
+`decide` for the entire conjunction. The checker evaluates both comparisons
+at the supplied arguments. Search can complement atomic `lt` and `ne`
+comparisons over numbers, parameters and arithmetic expressions. Failure
+to derive an arbitrary proposition supplies no evidence for its negation.
 
 ### Signed search
 
@@ -325,6 +377,57 @@ branch or exhausted budget fails without printing partial records.
 gives a unique split and join of satisfying assignments for a well-scoped
 partition. It also proves soundness laws for the projection operations.
 Completeness of the Rust search remains a separate obligation.
+
+### Choosing a separator
+
+`no --separator 16 auto FILE` enumerates the same bounded records while
+letting the solver choose between a split and ordinary depth-first search.
+The diagnostic reports `direct`, a one-based query `argument` or a hidden
+`wire` using the plan's zero-based numbering. The choice can change the
+order of records. It preserves their multiplicities. An explicit argument
+still requests that particular cut.
+
+The [planner](src/scalar/cuts.rs) first compares directly bounded spans.
+Among the narrowest coordinates it looks for an articulation point in
+the original wire and factor graph. Fixing it should leave independent
+choices in at least two groups, so the join can reuse each group's work
+across the other group's answers. For example, fixing `S` in `S = X+Y`
+and `S = U+V` leaves one choice per pair. The planner estimates this by
+counting variables in excess of equations. Redundant constraints and
+sparse products can mislead the estimate. All original obligations still
+apply. Without a suitable finite cut it uses direct search. With
+`--cases`, the solver chooses once and excludes every coordinate pinned
+anywhere in the batch.
+
+The [comparison](src/scalar/planning.rs) used 28 development graphs and
+38 held-out graphs, varying tile geometry, arithmetic, sharing, hidden
+coordinates and unsplittable shapes. Every schedule
+gave the same 2,859 held-out records. The first two columns below measure
+case times. The next two use each case's ratio to direct search.
+
+| Policy | Median µs | p95 µs | Median ratio | p95 ratio | Total ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct | 160 | 1,405 | 1.00 | 1.00 | 13.24 |
+| Whole-graph hull closure | 257 | 1,763 | 1.41 | 2.94 | 17.55 |
+| Minimize largest component | 156 | 1,605 | 1.49 | 2.83 | 13.42 |
+| Smallest projected support | 163 | 1,079 | 1.11 | 5.32 | 10.94 |
+| Projected support times within-group wire pairs | 228 | 1,112 | 1.10 | 5.19 | 12.87 |
+| Auto | 153 | 980 | 0.98 | 1.11 | 10.21 |
+
+Auto split 10 graphs. Larger products account for most of the savings.
+The median case changed little and some small controls ran slower. Auto
+copied 58,710 heap slots for suspended choices and resumed 2,239 siblings,
+compared with 110,656 slots and 3,593 resumes for direct search. Peak
+suspended slots fell from 206 to 131. These counts exclude other storage.
+
+These are local release measurements on an i9-12900K. Each case used the
+median of nine interleaved runs, including planning, reconstruction and
+record collection after lowering. The table reports each statistic's
+median over five trials. To repeat one trial, run
+
+```sh
+cargo test --release --features bench --bin no separator_cost -- --ignored --nocapture --test-threads=1
+```
 
 ### Reusing projections across cases
 
@@ -554,8 +657,9 @@ The decoder exhausts its range intervals on a fixed exploration seed.
 Each completed path contributes its exact dyadic width after range
 rounding. The widths of failures and all classes must sum to one.
 Unresolved work, exhausted resources or a rejected certificate abort the
-run before any answer draw. Computed query arguments that need separate
-setup equations are unsupported.
+run before any answer draw. For a computed argument, the key uses its
+checked value. For example, the two inputs to `int_mul X X` that yield
+4 share one answer class when `X` occurs nowhere else.
 
 After coverage, `--seed` permutes the keys in a reproducible way. Start
 with the distinct keys in a fixed order. With `k` keys left, draw a

@@ -325,5 +325,16 @@ theorem Tracked.subst {Γ gs t a b f x q g v}
     rw [← e] at bound ⊢
     exact m hw bound
 
+/-- Weaken under a fresh linear binder, retaining an unused head slot. -/
+theorem Tracked.weaken_linear {Γ gs t a f x} (h : Tracked Γ gs t a f) (u : Uses f x)
+    (b : Ty) : ∃ g, Tracked (b::Γ) (.one::gs) (shift t) a g ∧ Uses g (cons 0 x) := by
+  obtain ⟨_,d,p⟩ := weaken h b .one
+  refine ⟨_,d,p u ?_⟩
+  intro i
+  cases i with
+  | zero => exact Nat.zero_le _
+  | succ i => exact u.bit i
+
+#print axioms Tracked.weaken_linear
 #print axioms Tracked.subst
 end No.Quantitative

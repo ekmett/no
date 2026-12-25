@@ -85,6 +85,12 @@ pub enum Node {
 }
 use Node::*;
 
+// Elimination frames encountered from the outside of a stuck application.
+enum Frame<T> {
+    Argument(T),
+    Projection(bool),
+}
+
 // The lexical telescope is stable, including under substitution. The
 // residual tracks only the still available linear hypotheses. Lookup
 // physically removes a key. Erased checking only uses the telescope.
@@ -670,6 +676,38 @@ impl Kernel {
         Ok(self.lambda("branch".to_string(), body))
     }
 
+    // Substitution may expose a case split at the head of a neutral
+    // application. Put the elimination frames on the other endpoint
+    // *only* when we can immediately distribute the cut into the arms.
+    fn cut_cases(&mut self, mut term: Id, mut other: Id, rev: bool) -> Result<Option<Id>, String> {
+        let mut path = Vec::new();
+        loop {
+            self.tick()?;
+            match self.nodes[term] {
+                App(f, x) => {
+                    path.push(Frame::Argument(x));
+                    term = f;
+                }
+                Proj(l, p) => {
+                    path.push(Frame::Projection(l));
+                    term = self.whnf(p)?;
+                }
+                Cases(s, l, r) => {
+                    for frame in path {
+                        other = self.push(match frame {
+                            Frame::Argument(x) => Counter(x, other),
+                            Frame::Projection(l) => Inj(l, other),
+                        });
+                    }
+                    let left = self.cut_arm(l, other, true, rev)?;
+                    let right = self.cut_arm(r, other, true, rev)?;
+                    return Ok(Some(self.push(Cases(s, left, right))));
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
     fn cut_step(&mut self, a: Id, b: Id, rev: bool) -> Result<Option<Id>, String> {
         let cut = |x, y| if rev { Cut(y, x) } else { Cut(x, y) };
         let out = match self.nodes[a] {
@@ -686,19 +724,40 @@ impl Kernel {
                     self.push(Cases(b, left, right))
                 }
             }
-            Cases(s, l, r) => {
-                let left = self.cut_arm(l, b, true, rev)?;
-                let right = self.cut_arm(r, b, true, rev)?;
-                self.push(Cases(s, left, right))
-            }
+            App(..) | Cases(..) => return self.cut_cases(a, b, rev),
             Counter(x, n) => {
                 let y = self.push(App(b, x));
                 self.push(cut(n, y))
             }
+            Inj(..) if !matches!(self.nodes[b], Pair(..)) => return self.projected_cut(a, b, rev),
             _ => return Ok(None),
         };
         Ok(Some(out))
     }
+    // On a neutral offer, move a whole injection path across the cut.
+    // Commit only if we consume a counter or expose a case split in
+    // the same step. Otherwise Proj could undo the move.
+    fn projected_cut(
+        &mut self,
+        mut challenge: Id,
+        mut offer: Id,
+        rev: bool,
+    ) -> Result<Option<Id>, String> {
+        while let Inj(left, n) = self.nodes[challenge] {
+            offer = self.push(Proj(left, offer));
+            challenge = self.whnf(n)?;
+        }
+        let Counter(x, n) = self.nodes[challenge] else {
+            return self.cut_cases(challenge, offer, rev);
+        };
+        let value = self.push(App(offer, x));
+        Ok(Some(self.push(if rev {
+            Cut(value, n)
+        } else {
+            Cut(n, value)
+        })))
+    }
+
     pub fn whnf(&mut self, t: Id) -> Result<Id, String> {
         self.reduce_head(t, false)
     }

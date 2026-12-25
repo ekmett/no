@@ -51,6 +51,31 @@ theorem lookup_cut {I : Type} (F : I → Space R) (f : Map A (table F))
     (F (choose x)).cut (f.pos x (choose x)) n = A.cut x (f.neg ⟨choose x, n⟩) :=
   f.coherent x ⟨choose x, n⟩
 
+-- An additive projection selects a proof. Its dual injects a challenge.
+def offer (A B : Space R) : Space R where
+  Pos := A.Pos × B.Pos
+  Neg := A.Neg ⊕ B.Neg
+  cut x := Sum.elim (A.cut x.1) (B.cut x.2)
+
+inductive Projection : Space R → Space R → Type 1 where
+  | done {X : Space R} : Projection X X
+  | left {X Y Z : Space R} : Projection X Z → Projection (offer X Y) Z
+  | right {X Y Z : Space R} : Projection Y Z → Projection (offer X Y) Z
+
+def Projection.map {X Y : Space R} : Projection X Y → Map X Y
+  | .done => identity _
+  | .left p => ⟨fun x => p.map.pos x.1, fun n => .inl (p.map.neg n),
+      fun x n => p.map.coherent x.1 n⟩
+  | .right p => ⟨fun x => p.map.pos x.2, fun n => .inr (p.map.neg n),
+      fun x n => p.map.coherent x.2 n⟩
+
+-- The witness can depend on the whole offer, including unselected fields.
+theorem projected_cut {I : Type} (F : I → Space R) (p : Projection A (table F))
+    (choose : A.Pos → I) (x : A.Pos) (n : (F (choose x)).Neg) :
+    A.cut x (p.map.neg ⟨choose x, n⟩) =
+      (F (choose x)).cut (p.map.pos x (choose x)) n :=
+  (lookup_cut F p.map choose x n).symm
+
 -- A constant family still lets the table distinguish the index. For
 -- choose f = f false, neither fixed witness works for every open f.
 def bit (_ : Bool) : Space Bool := ⟨Bool, Unit, fun b _ => b⟩
@@ -113,6 +138,7 @@ theorem negative_needed :
 #print axioms swap_twice
 #print axioms par_cut
 #print axioms lookup_cut
+#print axioms projected_cut
 #print axioms no_fixed_witness
 #print axioms iso_iff
 #print axioms positive_suffices

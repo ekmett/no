@@ -10,7 +10,7 @@ pub enum Mode {
     Statement,
     Witness,
     Separator {
-        arg: usize,
+        arg: Option<usize>,
         cases: Option<String>,
         cold: bool,
     },
@@ -131,7 +131,7 @@ pub fn compile(
         Mode::Statement => Ok(graph.statement(pool, bits)),
         Mode::Witness => {
             let mut result = String::new();
-            solver::assignments(&graph.query(), pool, &mut budget, |p, choices| {
+            solver::assignments(&graph.query(), pool, &mut budget, |p, choices, _| {
                 if let Some(cells) = graph.reconstruct(p, choices.iter().copied(), bits) {
                     graph.record(p, &cells, &mut result);
                     return Ok(std::ops::ControlFlow::Break(()));
@@ -148,28 +148,35 @@ pub fn compile(
             // Publish the census atomically. Incomplete enumeration is an error.
             let mut result = String::new();
             let mut report = String::new();
-            let mut plan = graph.separator(pool, bits, arg, &mut budget)?;
             let cold = cold || cases.is_none();
-            let mut run = |bindings: &[(usize, &str)]| -> Result<(), String> {
+            let batch = match cases.as_deref() {
+                None => vec![Vec::new()],
+                Some("") => return Err("expected at least one case".into()),
+                Some(text) => text.lines().map(pins).collect::<Result<Vec<_>, _>>()?,
+            };
+            let mut plan = match arg {
+                Some(index) => graph.separator(pool, bits, index, &mut budget)?,
+                None => graph.automatic(
+                    pool,
+                    bits,
+                    batch.iter().flatten().map(|&(i, _)| i),
+                    &mut budget,
+                )?,
+            };
+            let method = if arg.is_none() {
+                plan.description()
+            } else {
+                String::new()
+            };
+            for bindings in &batch {
                 let start = result.len();
                 let stats = plan.enumerate(bindings, cold, &mut budget, |p, cells| {
                     graph.record(p, cells, &mut result)
                 })?;
-                writeln!(report, "{stats}").unwrap();
+                writeln!(report, "{method}{stats}").unwrap();
                 if result.len() == start {
                     result.push_str("no_answer\n");
                 }
-                Ok(())
-            };
-            if let Some(text) = cases {
-                if text.is_empty() {
-                    return Err("expected at least one case".into());
-                }
-                for line in text.lines() {
-                    run(&pins(line)?)?;
-                }
-            } else {
-                run(&[])?;
             }
             eprint!("{report}");
             Ok(result)

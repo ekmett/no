@@ -253,3 +253,51 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(rows) == count
         if count:
             assert rows == run(no, "--air-witness", "16", source).stdout.splitlines()
+
+    # Each shared sum has (s+1)^2 independently checked completions.
+    # Equivalent bounds expressed as inequalities work on LF arguments.
+    source.write_text("""
+        shared : nat -> nat -> nat -> nat -> nat -> type = s x y u v =>
+            not (lt 3 s) & not (lt 5 x) & not (lt 5 y) &
+            not (lt 5 u) & not (lt 5 v) &
+            not (ne (add x y) s) & not (ne (add u v) s).
+        %query shared _ _ _ _ _.
+    """)
+    rows, report = separate("auto")
+    assert report["argument"] == 1
+    expected = [(s,x,s-x,u,s-u) for s in range(4) for x,u in product(range(s+1), repeat=2)]
+    compare(rows, expected)
+    assert sorted(rows) == sorted(separate(1)[0])
+    # Planning happens once over the batch. A later pin on S precludes
+    # cutting at S even in the first and last cases.
+    auto = batch("2=1\n1=3\n2=1\n", cut="auto")
+    assert all(line.startswith("direct ") for line in auto.stderr.splitlines())
+    assert [stats(line)["witnesses"] for line in auto.stderr.splitlines()] == [9,16,9]
+    assert auto.stdout.splitlines()[:9] == auto.stdout.splitlines()[-9:]
+    batch("1=3\n1=1 1=2\n", cut="auto", reject=True)
+
+    # A hidden separator never changes the original record coordinates.
+    source.write_text("""
+        %rule shared : between 0 3 S -> between 0 5 X -> between 0 5 Y ->
+                       between 0 5 U -> between 0 5 V -> S=X+Y -> S=U+V -> shared X U.
+        %query shared _ _.
+    """)
+    hidden, info = separate("auto")
+    assert "wire" in info and len(hidden) == len(expected)
+    assert "budget" in separate("auto", options=("--steps","1"), reject=True)
+
+    # Some useful cuts have machine-unrepresentable spans. Leave these to
+    # ordinary DFS, which only needs the bounded inputs on either side.
+    source.write_text("""
+        %rule wide : between 0 2 X -> between 0 2 Y ->
+                     S=18446744073709551619*X -> S=18446744073709551621*Y -> wide S.
+        %query wide _.
+    """)
+    separate(1, bits=272, reject=True)
+    assert len(separate("auto", bits=272)[0]) == 1
+    # An unresolved suffix invalidates the entire batch.
+    source.write_text("""
+        %rule open : X*Y=0 -> possible X.
+        %query possible _.
+    """)
+    batch("1=1\n1=0\n", cut="auto", reject=True)

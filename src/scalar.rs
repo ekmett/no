@@ -1,6 +1,7 @@
 //! A scalar factor's ports always name original coordinates. Solver
 //! representatives and the order in which a witness becomes known are
 //! deliberately absent. Each call instantiates its own binding environment.
+mod cuts;
 mod projection;
 mod separator;
 
@@ -303,13 +304,7 @@ impl<'a> Graph<'a> {
         }
         let root = nodes.len();
         nodes.push(Term::Call("$values".into(), self.choices()));
-        Query {
-            bindings: Vec::new(),
-            nodes,
-            setup,
-            root,
-            all: false,
-        }
+        Query::new(nodes, setup, root, false)
     }
 
     // For an assignment to the free choices, at most one full record

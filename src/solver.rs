@@ -10,14 +10,37 @@ mod integer_domain;
 mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
-use crate::frontend::{Clause, Id, Program, Query, Term};
-use crate::lf::{Binder, Kernel};
+use crate::frontend::{Argument, Clause, Id, Program, Query, Term};
+use crate::lf::Kernel;
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, Sort};
 pub use checkpoint::Cache;
 use checkpoint::Choice;
-use integer_domain::{Domain, Window};
+pub(crate) use integer_domain::Domain;
+use integer_domain::Window;
 use std::collections::BTreeMap;
+
+#[cfg(all(test, feature = "bench"))]
+pub(crate) mod snapshots {
+    use std::cell::Cell;
+
+    #[derive(Default, Clone, Copy)]
+    pub struct Traffic {
+        pub copied: usize,
+        pub resumed: usize,
+        pub pending: usize,
+    }
+    thread_local! { pub static TOTAL: Cell<Traffic> = Cell::default(); }
+    pub(super) fn observe(copied: usize, resumed: bool, pending: usize) {
+        TOTAL.with(|cell| {
+            let mut q = cell.get();
+            q.copied += copied;
+            q.resumed += usize::from(resumed);
+            q.pending = q.pending.max(pending);
+            cell.set(q);
+        });
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Goal {
@@ -40,7 +63,7 @@ struct State {
 struct Instance {
     goal: Id,
     name: String,
-    args: Vec<(Id, Binder)>,
+    args: Vec<Argument>,
 }
 
 enum Step {
@@ -99,41 +122,6 @@ fn scalar_op(s: &str) -> &str {
     }
 }
 
-fn op(p: &mut Pool, name: &str, mut a: Word, b: Word) -> Option<Word> {
-    match name {
-        "+" => p.add(&mut a, b),
-        "-" => p.sub(&mut a, b),
-        "*" => p.mul(&mut a, b),
-        "/" => a = p.divide(a, b)?.0,
-        "%" => a = p.divide(a, b)?.1,
-        "=" => {
-            p.sub(&mut a, b);
-            let t = a;
-            p.mul(&mut a, t);
-        }
-        "**" => {
-            let mut n = b.index_value()?;
-            if n > 1_000_000 {
-                return None;
-            }
-            let mut v = one();
-            while n > 0 {
-                if n & 1 == 1 {
-                    p.mul(&mut v, a);
-                }
-                n >>= 1;
-                if n > 0 {
-                    let t = a;
-                    p.mul(&mut a, t);
-                }
-            }
-            a = v;
-        }
-        _ => return None,
-    }
-    Some(a)
-}
-
 impl State {
     fn push(&mut self, t: Term) -> Id {
         let i = self.heap.len();
@@ -185,7 +173,7 @@ impl State {
                 {
                     return Some(zero());
                 }
-                op(p, f, x?, y?)
+                crate::anf::eval(p, f, x?, y?)
             }
             _ => None,
         }
@@ -728,7 +716,7 @@ impl State {
                 self.proofs.push(Instance {
                     goal: id,
                     name: name.clone(),
-                    args: c.spine.iter().map(|&(x, proof)| (x + off, proof)).collect(),
+                    args: c.spine.iter().map(|arg| arg.map(|x| x + off)).collect(),
                 });
             }
         }
@@ -814,19 +802,17 @@ impl State {
             return Ok(instance.name.clone());
         }
         let mut s = format!("({}", instance.name);
-        for &(arg, binder) in &instance.args {
-            let a = if binder == Binder::Arrow {
-                self.evidence(arg, p, depth + 1, prog)?
-            } else {
-                self.lf_term(arg, p, depth + 1)?
-            };
+        for &arg in &instance.args {
             s.push(' ');
-            if binder == Binder::Implicit {
-                s.push('{');
-            }
-            s.push_str(&a);
-            if binder == Binder::Implicit {
-                s.push('}');
+            match arg {
+                Argument::Explicit(x) => s.push_str(&self.lf_term(x, p, depth + 1)?),
+                Argument::Implicit(x) => {
+                    s.push('{');
+                    s.push_str(&self.lf_term(x, p, depth + 1)?);
+                    s.push('}');
+                }
+                Argument::Premise(x) => s.push_str(&self.evidence(x, p, depth + 1, prog)?),
+                Argument::Decide => s.push_str("decide"),
             }
         }
         s.push(')');
@@ -1233,8 +1219,8 @@ impl State {
 
 // The projection sees only the values chosen for the original free
 // variables. A rejected candidate leaves the rest of DFS available.
-type Assignment<'a> =
-    dyn FnMut(&mut Pool, &[(Id, Word)]) -> Result<std::ops::ControlFlow<()>, String> + 'a;
+type Assignment<'a> = dyn FnMut(&mut Pool, &[(Id, Word)], &mut usize) -> Result<std::ops::ControlFlow<()>, String>
+    + 'a;
 
 // Continuing to the end certifies traversal only when every branch is
 // resolved. Stopping at a witness needs no claim about the other branches.
@@ -1242,7 +1228,11 @@ pub fn assignments(
     query: &Query,
     p: &mut Pool,
     budget: &mut usize,
-    mut visit: impl FnMut(&mut Pool, &[(Id, Word)]) -> Result<std::ops::ControlFlow<()>, String>,
+    mut visit: impl FnMut(
+        &mut Pool,
+        &[(Id, Word)],
+        &mut usize,
+    ) -> Result<std::ops::ControlFlow<()>, String>,
 ) -> Result<(), String> {
     solve(
         &Program::default(),
@@ -1327,9 +1317,20 @@ fn drive(
     )];
     let mut out = String::new();
     let mut unresolved = false;
+    #[cfg(all(test, feature = "bench"))]
+    let mut suspended = 0usize;
     while let Some((mut s, choice)) = stack.pop() {
         if let Some((id, values, i, lookup)) = choice {
             let next = (i + 1 < values.len()).then(|| s.clone());
+            #[cfg(all(test, feature = "bench"))]
+            {
+                if i != 0 {
+                    suspended -= s.heap.len();
+                }
+                let saved = next.as_ref().map_or(0, |x| x.heap.len());
+                suspended += saved;
+                snapshots::observe(saved, i != 0, suspended);
+            }
             s.assign_choice(id, values.value(i, p), lookup.as_ref());
             if let Some(next) = next {
                 stack.push((next, Some((id, values, i + 1, lookup))));
@@ -1379,7 +1380,7 @@ fn drive(
                             let n = s.num(id, p).ok_or("unresolved scalar choice")?;
                             choices.push((id, n));
                         }
-                        if accept(p, &choices)?.is_break() {
+                        if accept(p, &choices, budget)?.is_break() {
                             return Ok(String::new());
                         }
                         break;
@@ -1387,8 +1388,25 @@ fn drive(
                     if let Some(answer) = s.answer(query, p) {
                         if reconstruct {
                             let proof = s.evidence(query.root, p, 0, prog)?;
-                            let cert =
+                            let mut cert =
                                 format!("%check {} : {}.\n", proof, s.lf_term(query.root, p, 0)?);
+                            let ids = query.inputs();
+                            if !ids.is_empty() {
+                                cert.push_str("%inputs");
+                                let Some(values) = ids
+                                    .iter()
+                                    .map(|&id| s.num(id, p))
+                                    .collect::<Option<Vec<_>>>()
+                                else {
+                                    unresolved = true;
+                                    break;
+                                };
+                                for n in values {
+                                    cert.push(' ');
+                                    cert.push_str(&p.show(n));
+                                }
+                                cert.push_str(".\n");
+                            }
                             if let Output::Checked(k) = &mut output {
                                 crate::lf_parse::check_answer(k, query, &cert)?;
                             } else {

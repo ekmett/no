@@ -14,14 +14,14 @@ enum Origin {
 }
 
 #[derive(Default, Clone, PartialEq, Eq)]
-pub(super) struct Domain {
+pub(crate) struct Domain {
     low: Option<Word>,
     high: Option<Word>,
     excluded: Vec<Word>,
     origin: Origin,
 }
 
-pub(super) struct Window {
+pub(crate) struct Window {
     pub base: Word,
     pub high: usize,
     pub excluded: Vec<usize>,
@@ -32,14 +32,14 @@ impl Domain {
         self.origin == Origin::Input && self.low.is_none()
     }
 
-    pub fn image_low(&self, p: &mut Pool, view: View) -> Option<Word> {
+    pub(super) fn image_low(&self, p: &mut Pool, view: View) -> Option<Word> {
         let v = if view.reflected { self.high } else { self.low };
         v.map(|n| view.eval(p, n))
     }
 
     // Intersect self with the image of source under an exact change of
     // coordinates. Only explicit facts move, never an enumeration default.
-    pub fn intersect_image(&mut self, p: &mut Pool, view: View, source: &Self) {
+    pub(super) fn intersect_image(&mut self, p: &mut Pool, view: View, source: &Self) {
         let high = if view.reflected {
             source.low
         } else {

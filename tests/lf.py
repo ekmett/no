@@ -166,7 +166,10 @@ assert run(abstract+"%query q x.")==["q x"]
 wide=2**320+11
 typed="p : nat -> type. make : pi (0 x : nat). p x. "
 assert run(typed+f"%query p ({wide}+1). %query p {wide}.")==[f"p {wide+1}",f"p {wide}"]
-run(typed+"%query p (1+2).","computed arguments",flags=("--proof",))
+assert run(typed+"%query p (1+2).",flags=("--proof",))==["%check (make 3) : (p 3)."]
+# Subtraction in LF stays signed even when the resulting value is positive.
+for flags in [(),("--proof",),("--draw",),("--draw-answers",)]:
+    run(typed+"%query p (sub 4 2).","computed",flags=flags)
 
 # The inferred telescope has a specified order, even if the first
 # occurrence order disagrees. Lowercase binders can shadow a global.
@@ -220,6 +223,47 @@ assert sum(line.startswith("mul ") for line in public)==1
 assert sum(line.startswith("add ") for line in public)==1
 assert run("r : nat -> type = x => not (lt x 3) & not (lt 4 x). %query all r _.") == ["r 3","r 4"]
 assert run("r : nat -> type = x => not (lt x 4) & not (lt 3 x). %query r _.") == ["no_answer"]
+
+# Arithmetic premises use the same comparisons as a family body. Each
+# premise takes one proof, even when it supplies several search constraints.
+premises = """fact : nat -> type. here : fact 2.
+result : nat -> type.
+step : pi (0 i : nat) (0 j : nat).
+  (not (lt i 1) & not (lt 3 i)) -> fact i ->
+  (ne i 0 & not (ne j (mul i i))) -> result j.
+%query result _."""
+assert run(premises,flags=("--proof",)) == ["%check (step 2 4 decide here decide) : (result 4)."]
+
+def integer_term(n):
+    return f"({n})" if n<0 else str(n)
+
+signed_premises = """point : int -> nat -> type.
+sample : pi (0 x : int) (0 n : nat) (0 t : int).
+  (not (lt x -2) & not (lt 2 x)) -> not (ne t x) ->
+  not (ne (mul t t) n) -> point x n.
+%query all point _ _."""
+assert sorted(run(signed_premises)) == sorted(
+    f"point {integer_term(x)} {x*x}" for x in range(-2,3))
+assert run("p : nat -> type. bad : pi (0 n : nat). not (ne n -1) -> p n. %query p _.") == ["no_answer"]
+# Compare the typed clause and the transparent family independently
+# against the same finite truth table, including both boundary points.
+for atom,truth in [("lt x y",lambda x,y:x<y),("ne x y",lambda x,y:x!=y)]:
+    for negative in (False,True):
+        condition=f"not ({atom})" if negative else atom
+        body=("not (lt x -2) & not (lt 2 x) & not (lt y -2) & not (lt 2 y) & "+condition)
+        args=" %query all pair _ _."
+        family=f"pair : int -> int -> type = x y => {body}."
+        clause=f"pair : int -> int -> type. ok : pi (0 x : int) (0 y : int). ({body}) -> pair x y."
+        expected=sorted(f"pair {integer_term(x)} {integer_term(y)}" for x,y in itertools.product(range(-2,3),repeat=2)
+                        if truth(x,y)!=negative)
+        for form in (family,clause):
+            assert sorted(run(form+args))==expected,form
+# An opaque comparison cannot be decided just by unifying its operands.
+# Failing to find evidence for q also gives no evidence for not q.
+opaque = """q : type. unknown : nat. p : nat -> type. ok : p 1.
+missing : not q -> p 2. mixed : (lt 1 2 & q) -> p 3.
+stuck : not (ne unknown unknown) -> p 4. %query all p _."""
+assert run(opaque) == ["p 1"]
 
 # Grade zero suspends usage obligations throughout the argument, including
 # newly bound variables. No occurrence there consumes a live resource.
@@ -843,6 +887,17 @@ run(contra+"opaque : alpha -o beta. %contra nope = opaque.","closed transparent"
 run(contra+"many : alpha -> alpha = x => x. %contra nope = many.","linear input")
 run("family : pi (1 x : nat). type = x => nat. %contra bad = family.", "inferred kind")
 run(contra+"%contra wrong = lookup by p t n => counter 0 n.", "type mismatch")
+# Direct conversion must still hold after substituting a stuck case for
+# the offer. The index in the challenge refers to the entire original case.
+choice = "chooseTables : tables + tables -o tables = d => cases d (x => x) (y => y)."
+for lhs, rhs in [
+    ("cut (pick (chooseTables d)) n", "cut (chooseTables d) (rejectPick (chooseTables d) n)"),
+    ("cut n (pick (chooseTables d))", "cut (rejectPick (chooseTables d) n) (chooseTables d)"),
+]:
+    run(contra + choice + f"""
+        law : pi (0 d : tables + tables) (0 n : not (at (snd (chooseTables d))))
+          (0 p : void -> type). p ({lhs}) -o p ({rhs}) = d n p h => h.
+    """)
 # A parameter moves beneath the fresh branch binder and must remain free.
 run("both : pi (w leftEvidence : nat). (nat -o nat) -o nat & nat = "
     "leftEvidence f => <f leftEvidence, f leftEvidence>. %contra dual = both.")
@@ -922,6 +977,26 @@ run("%norm (x => add x x) : nat -o nat.", "unavailable at this occurrence")
 assert run(reflect+"%norm executeProgram checkedExample : nat.")[-1]=="ok %norm = 42"
 assert run(contra+"%norm (x n => cut (swap x) n) : alpha & beta -o not (beta & alpha) -o void.")[-1].count("cut #2")==2
 assert run(contra+"%norm (x n => cut x (counterexample n)) : (alpha -o beta) -o not beta -o void.")[-1].endswith("cut (#1 fixed) #0))")
+
+# Read both orientations back at the same type and compare to substitution.
+# The witness is linear here. A projected refutation also exercises quotation
+# when a cut would otherwise start with an injection.
+projected = """
+    offer : type = (nat -o nat) & nat.
+    concrete : offer = <y => add 1 y, 0>.
+    choose : offer + offer -o offer = d => cases d (x => x) (y => y).
+    challenge : nat -o not nat -o not offer = x n => inl (counter x n).
+"""
+for args, t, n, ty in [
+    ("t x m", "t", "(fst m)", "offer -o nat -o (not nat & not nat) -o void"),
+    ("d x n", "(choose d)", "n", "(offer + offer) -o nat -o not nat -o void"),
+    ("x n", "concrete", "n", "nat -o not nat -o void"),
+]:
+    f, g = f"(fst {t} x)", f"(challenge x {n})"
+    cuts = [(f,n), (t,g), (n,f), (g,t)]
+    forms = run(projected + "".join(
+        f"%norm ({args} => cut {a} {b}) : {ty}." for a,b in cuts))
+    assert forms[-4] == forms[-3] and forms[-2] == forms[-1], forms
 assert run(levels+f"%norm mul {2**281} {2**327} : nat.")[-1]==f"ok %norm = {2**608}"
 print("NbE: captured levels, skew environments, cuts, quotient execution and wide naturals passed")
 data=(examples/"data.no").read_text()

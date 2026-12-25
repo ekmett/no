@@ -92,6 +92,50 @@ with tempfile.TemporaryDirectory() as d:
     verify(both + "%query both X (of_nat X).", "%check same : both 1 1.")
     verify(both + "%query both X (of_nat X).", "%check other : both 1 2.", reject=True)
     verify(both + "%query both X X.", "%check same : both 1 1.", reject=True)
+    # A single source value must justify both arguments, even when the
+    # source variable has disappeared from the ground LF goal.
+    shared="p : nat -> nat -> type. a : p 3 4. b : p 3 9. %query p (X+1) (X*X)."
+    example="%check a : p 3 4. %inputs 2."
+    verify(shared,example)
+    verify(shared,run(shared,"--proof"))
+    verify(shared,run(shared,"--proof","--draw-answers"))
+    for bad in (example.split("%inputs")[0],example.replace("2.","3."),example+"%inputs 2.",
+                example.replace("2.","2 2."),"%check b : p 3 9. %inputs 2."):
+        verify(shared,bad,reject=True)
+    verify(shared.replace("X*X","X*3"),example,reject=True)
+    verify(shared.replace("(X+1) (X*X)","X (X*X)"),example,reject=True)
+    verify(shared.replace("(X+1) (X*X)","(_+1) (_+1)"),"%check a : p 3 4. %inputs 2 3.")
+    verify(shared.replace("(X+1) (X*X)","(sub 5 2) 4"),"%check a : p 3 4.",reject=True)
+    # The source supplies typed constants. A positive int stays signed,
+    # including under a nested operation and at zero.
+    named="z : int = 0. p : int -> type. a : p 3. %query p (z+3)."
+    verify(named,run(named,"--proof"))
+    verify(named.replace("= 0","= 1"),"%check a : p 3.",reject=True)
+    verify(named.replace("= 0",""),"%check a : p 3.",reject=True)
+    for arg in ("z+3","int_add 0 3","int_mul 1 3","3+(sub 4 4)","of_nat 3"):
+        verify(named.replace("int ->","nat ->").replace("z+3",arg),"%check a : p 3.",reject=True)
+    verify(named.replace("int ->","nat ->").replace("z+3","0+3"),"%check a : p 3.")
+    collision="pair : nat -> int -> type. zero : pair 0 0. %query pair (X+0) (int_add X 0)."
+    words=run(collision,"--proof")
+    verify(collision,words)
+    verify(collision.replace("(X+0) (int_add X 0)","(int_add X 0) (X+0)"),words,reject=True)
+    scope="p : nat -> type. a : p 0. %query p (X*0)."
+    verify(scope,"%check a : p 0.",reject=True)
+    verify(scope,"%check a : p 0. %inputs 19.")
+    assert run(scope).strip()=="unresolved"
+    # Non-injective arithmetic may have several valid assignments. Their
+    # substitutions are local to a query and cannot leak into its successor.
+    square="p : int -> type. a : p 4. %query p (int_mul X X)."
+    witnesses=[f"%check a : p 4. %inputs {n}." for n in (-2,2)]
+    two=square+" %query p (int_mul X X)."
+    verify(two," ".join(witnesses))
+    verify(two,witnesses[0]+" %check a : p 4.",reject=True)
+    verify(square,witnesses[0].replace("-2","-3"),reject=True)
+    for expr,n in [("(-7)/2",-4),("(-7)%2",1),("2**300",2**300),("reify (2=5)",9)]:
+        src=f"s : int -> type. a : s {n}. %query s ({expr})."
+        verify(src,run(src,"--proof"))
+    for expr in ("0/0","1%0","4**(-1)"):
+        verify(scope.replace("X*0",expr),"%check a : p 0.",reject=True)
     # Higher-order resolution must recover each literal's LF domain from
     # the instantiated telescope, even if ANF shares its numeric value.
     for signature, indices, args in [("nat -> int -> type", "1 1", "1 1"),
@@ -112,6 +156,15 @@ with tempfile.TemporaryDirectory() as d:
     verify(goal, "goal = 1.", reject=True)
     unit.write_text("%synth x : nat.")
     verify(goal, "goal = Lib::x.", reject=True)
+    # A conjunction of arithmetic constraints still occupies just one
+    # premise. Replay must check both original comparisons at the witness.
+    guarded = ("p : nat -> type. fact : p 2. result : nat -> type. "
+               "step : pi (0 x : nat). p x -> (not (lt x 2) & not (ne (mul x x) 4)) -> result x. "
+               "%query result _.")
+    proof_text = run(guarded, "--proof")
+    verify(guarded, proof_text)
+    verify(guarded.replace("lt x 2", "lt x 3"), proof_text, reject=True)
+    verify(guarded.replace("x x) 4", "x x) 5"), proof_text, reject=True)
     assert "cannot conclude LF name void" in verify(
         "%rule foo : void. %query void.", "%check foo : void.", reject=True)
     verify("%synth f : void -o nat.", "f = v => absurd v.")
@@ -184,6 +237,9 @@ with tempfile.TemporaryDirectory() as d:
             assert "outside search bound" in verify(
                 src, "bad = counter (add 19 2) decide.", reject=True)
         if name=="contra":
+            # The other table has the same dependent function type.
+            wrong = "%contra wrong = pick by t n => inl (inl (counter (snd t) n))."
+            assert "cut equation" in verify(src + wrong, out, reject=True)
             assert "cut equation" in verify(src.replace("alpha & beta -o alpha","alpha & alpha -o alpha",1)
                 .replace("reject : not alpha -o not alpha + not beta","reject : not alpha -o not alpha + not alpha",1),
                 out.replace("inl (negative)","inr (negative)",1),reject=True)

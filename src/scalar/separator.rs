@@ -9,13 +9,14 @@ use std::mem::{size_of, size_of_val};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+#[derive(Default)]
 pub struct Stats {
     components: usize,
-    interval: usize,
+    pub(super) interval: usize,
     residues: usize,
-    exclusions: usize,
-    work: projection::Work,
-    searches: usize,
+    pub(super) exclusions: usize,
+    pub(super) work: projection::Work,
+    pub(super) searches: usize,
     hits: usize,
     empty_hits: usize,
     evictions: usize,
@@ -25,6 +26,9 @@ pub struct Stats {
 
 impl fmt::Display for Stats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.components == 0 {
+            return write!(f, "witnesses={}", self.witnesses);
+        }
         write!(
             f,
             "components={} interval={} residues={} exclusions={} searches={} hits={} empty_hits={} evictions={} retained={} witnesses={} {}",
@@ -46,6 +50,12 @@ impl fmt::Display for Stats {
 pub struct Plan<'g, 'a> {
     // Escaped Words are interned. Neither cache may span a pool rewind.
     pool: &'g mut Pool,
+    graph: &'g Graph<'a>,
+    bits: usize,
+    join: Option<Join<'g, 'a>>,
+}
+
+struct Join<'g, 'a> {
     pieces: Vec<Piece>,
     cache: projection::Cache<'g, 'a>,
     answers: Answers,
@@ -126,6 +136,16 @@ impl<'a> Graph<'a> {
             .boundary
             .get(arg)
             .ok_or("separator argument out of range")?;
+        self.separator_at(pool, bits, cut, budget)
+    }
+
+    pub(super) fn separator_at<'g>(
+        &'g self,
+        pool: &'g mut Pool,
+        bits: usize,
+        cut: Id,
+        budget: &mut usize,
+    ) -> Result<Plan<'g, 'a>, String> {
         if matches!(self.wires[cut].source, Source::Constant(_)) {
             return Err("separator must be a variable".into());
         }
@@ -140,14 +160,82 @@ impl<'a> Graph<'a> {
         let answers = Answers::new(&pieces);
         Ok(Plan {
             pool,
-            pieces,
-            cache,
-            answers,
+            graph: self,
+            bits,
+            join: Some(Join {
+                pieces,
+                cache,
+                answers,
+            }),
         })
+    }
+
+    // Choose once across the batch. A coordinate supplied through any
+    // argument position in any case cannot serve as the separator.
+    pub fn automatic<'g>(
+        &'g self,
+        pool: &'g mut Pool,
+        bits: usize,
+        arguments: impl Iterator<Item = usize>,
+        budget: &mut usize,
+    ) -> Result<Plan<'g, 'a>, String> {
+        spend(budget, self.wires.len() + self.factors.len())?;
+        let mut pinned = vec![false; self.wires.len()];
+        for arg in arguments {
+            let &id = self.boundary.get(arg).ok_or("case argument out of range")?;
+            pinned[id] = true;
+        }
+        match cuts::reuse_cut(self, pool, *budget, &pinned) {
+            Some(cut) => self.separator_at(pool, bits, cut, budget),
+            None => Ok(Plan {
+                graph: self,
+                pool,
+                bits,
+                join: None,
+            }),
+        }
+    }
+
+    // Use ordinary exhaustive DFS when splitting offers no credible
+    // benefit. A callback sees checked records only. The traversal
+    // certifies exhaustion only when its final result is successful.
+    pub(super) fn complete(
+        &self,
+        p: &mut Pool,
+        bits: usize,
+        query: &Query,
+        budget: &mut usize,
+        mut visit: impl FnMut(&Pool, &[Word]),
+    ) -> Result<Stats, String> {
+        let mut stats = Stats::default();
+        solver::assignments(query, p, budget, |pool, choices, remaining| {
+            spend(remaining, self.wires.len() + self.factors.len())?;
+            if let Some(cells) = self.reconstruct(pool, choices.iter().copied(), bits) {
+                visit(pool, &cells);
+                stats.witnesses += 1;
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(stats)
     }
 }
 
 impl Plan<'_, '_> {
+    pub(super) fn wire(&self) -> Option<Id> {
+        self.join.as_ref().map(|j| j.cache.scope().2)
+    }
+
+    pub fn description(&self) -> String {
+        let Some(cut) = self.wire() else {
+            return "direct ".into();
+        };
+        if let Some(arg) = self.graph.boundary.iter().position(|&id| id == cut) {
+            format!("separator argument={} ", arg + 1)
+        } else {
+            format!("separator hidden wire={cut} ")
+        }
+    }
+
     pub fn enumerate(
         &mut self,
         bindings: &[(usize, &str)],
@@ -155,7 +243,8 @@ impl Plan<'_, '_> {
         budget: &mut usize,
         visit: impl FnMut(&Pool, &[Word]),
     ) -> Result<Stats, String> {
-        let (graph, bits, cut) = self.cache.scope();
+        let graph = self.graph;
+        let cut = self.wire();
         spend(
             budget,
             graph.wires.len() + graph.factors.len() + bindings.len(),
@@ -166,7 +255,7 @@ impl Plan<'_, '_> {
                 .boundary
                 .get(arg)
                 .ok_or("case argument out of range")?;
-            if v == cut || !matches!(graph.wires[v].source, Source::Choice) {
+            if Some(v) == cut || !matches!(graph.wires[v].source, Source::Choice) {
                 return Err(
                     "case argument must be a free coordinate distinct from the separator".into(),
                 );
@@ -175,40 +264,51 @@ impl Plan<'_, '_> {
                 return Err("expected decimal ARG=VALUE".into());
             }
             let digits = digits.trim_start_matches('0');
-            if digits.len() > bits {
+            if digits.len() > self.bits {
                 return Err("case value too wide".into());
             }
             let value = self
                 .pool
                 .integer(if digits.is_empty() { "0" } else { digits });
-            if !self.pool.fits_bits(value, bits) {
+            if !self.pool.fits_bits(value, self.bits) {
                 return Err("case value outside wire range".into());
             }
             if pins[v].replace(value).is_some() {
                 return Err("duplicate or aliased case argument".into());
             }
         }
+        let Some(join) = &mut self.join else {
+            let mut query = graph.query();
+            for (node, n) in query.nodes.iter_mut().zip(pins) {
+                if let Some(value) = n {
+                    *node = Term::Num(value);
+                }
+            }
+            return graph.complete(self.pool, self.bits, &query, budget, visit);
+        };
         if cold {
-            self.cache.clear();
-            self.answers.clear();
+            join.cache.clear();
+            join.answers.clear();
         }
-        let result = self.solve(&pins, cold, budget, visit);
+        let result = join.solve(self.pool, &pins, cold, budget, visit);
         if result.is_err() {
-            self.cache.clear();
-            self.answers.clear();
+            join.cache.clear();
+            join.answers.clear();
         }
         result
     }
+}
 
+impl Join<'_, '_> {
     fn solve(
         &mut self,
+        p: &mut Pool,
         pins: &[Option<Word>],
         cold: bool,
         budget: &mut usize,
         mut visit: impl FnMut(&Pool, &[Word]),
     ) -> Result<Stats, String> {
         let (graph, bits, cut) = self.cache.scope();
-        let p = &mut *self.pool;
         let projection = self.cache.project(p, pins, budget)?;
         let guards = self.cache.guards();
         let pieces = &mut self.pieces;
@@ -355,13 +455,7 @@ impl Piece {
         let root = nodes.len();
         nodes.push(Term::Call("$values".into(), all));
         Self {
-            query: Query {
-                nodes,
-                setup,
-                root,
-                bindings: Vec::new(),
-                all: true,
-            },
+            query: Query::new(nodes, setup, root, true),
             cut: local.get(&cut).copied(),
             choices: original,
             changed: 0,
@@ -395,7 +489,7 @@ impl Piece {
             self.query.nodes[i] = Term::Num(s);
         }
         let mut rows = Rows::default();
-        solver::assignments(&self.query, p, budget, |pool, values| {
+        solver::assignments(&self.query, p, budget, |pool, values, _| {
             if values
                 .iter()
                 .all(|&(_, v)| !pool.negative(v) && pool.fits_bits(v, bits))
@@ -548,9 +642,9 @@ mod tests {
             .is_err());
         assert!(prefix > 0);
 
-        let allowance = plan.answers.limit;
+        let allowance = plan.join.as_ref().unwrap().answers.limit;
         for limit in [allowance, allowance / 2, 0] {
-            plan.answers.limit = limit;
+            plan.join.as_mut().unwrap().answers.limit = limit;
             for repeated in [false, true] {
                 let mut actual = Vec::new();
                 let report = plan
@@ -566,7 +660,7 @@ mod tests {
                     assert!(report.empty_hits > 0);
                 }
             }
-            plan.answers.clear();
+            plan.join.as_mut().unwrap().answers.clear();
         }
     }
 

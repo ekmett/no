@@ -2,7 +2,7 @@
 //! https://gist.github.com/ekmett/2082a22e16a4f9b16e301784fb4de0d5
 //! Syntax refers to indices. A rigid value remembers its level even as
 //! closures extend the environment. Only quotation needs the reverse map.
-use super::{Binder, Id, Kernel, Node, Qty};
+use super::{Binder, Frame, Id, Kernel, Node, Qty};
 use crate::number::Word;
 
 type V = usize;
@@ -208,6 +208,40 @@ impl<'a> Eval<'a> {
         })
     }
 
+    // The heads of App and Proj have already been forced. Suspend the
+    // original arguments in their counters under both additive arms.
+    fn cut_cases(&mut self, mut side: Value, mut other: V, rev: bool) -> Step<Option<Value>> {
+        use Value::*;
+        let mut path = Vec::new();
+        loop {
+            self.k.tick()?;
+            match side {
+                App(f, x) => {
+                    path.push(Frame::Argument(x));
+                    side = self.vals[f];
+                }
+                Proj(l, p) => {
+                    path.push(Frame::Projection(l));
+                    side = self.vals[p];
+                }
+                Cases(s, l, r) => {
+                    for frame in path {
+                        other = self.alloc(match frame {
+                            Frame::Argument(x) => Counter(x, other),
+                            Frame::Projection(l) => Inj(l, other),
+                        });
+                    }
+                    return Ok(Some(Cases(
+                        s,
+                        self.alloc(Arm(l, Some(other), rev)),
+                        self.alloc(Arm(r, Some(other), rev)),
+                    )));
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
     fn cut(&mut self, x: V, y: V, reverse: bool) -> Step<Value> {
         use Value::*;
         self.k.tick()?;
@@ -230,17 +264,32 @@ impl<'a> Eval<'a> {
                         self.alloc(Arm(r, None, rev)),
                     ));
                 }
-                Cases(s, l, r) => {
-                    return Ok(Cases(
-                        s,
-                        self.alloc(Arm(l, Some(v), rev)),
-                        self.alloc(Arm(r, Some(v), rev)),
-                    ));
+                App(..) | Cases(..) => {
+                    if let Some(split) = self.cut_cases(side, v, rev)? {
+                        return Ok(split);
+                    }
                 }
                 Counter(w, n) => {
                     let value = self.apply(v, w)?;
                     let t = self.alloc(value);
                     return self.cut(n, t, rev);
+                }
+                Inj(..) if !matches!(other, Pair(..)) => {
+                    // Consume the counter before resuming the cut. The
+                    // projections stay under a neutral application.
+                    let (mut offer, mut challenge) = (v, side);
+                    while let Inj(l, n) = challenge {
+                        self.k.tick()?;
+                        offer = self.alloc(Proj(l, offer));
+                        challenge = self.force(n)?;
+                    }
+                    if let Counter(w, n) = challenge {
+                        let t = self.alloc(App(offer, w));
+                        return self.cut(n, t, rev);
+                    }
+                    if let Some(split) = self.cut_cases(challenge, offer, rev)? {
+                        return Ok(split);
+                    }
                 }
                 _ => (),
             }
@@ -450,6 +499,28 @@ impl<'a> Eval<'a> {
         let body = self.delay(b, env);
         self.quote(body, d + 1)
     }
+    // The first operand of cut must synthesize its type, which an
+    // injection cannot do. When the payload is rigid, quote the matching
+    // projections on the right. Evaluation moves each one back before
+    // any other rule can fire, recovering precisely this neutral cut.
+    fn quote_cut(&mut self, a: V, b: V, d: usize) -> Step<Node> {
+        use Value::*;
+        let (mut x, mut y) = (a, b);
+        while let Inj(l, payload) = self.force(x)? {
+            x = payload;
+            y = self.alloc(Proj(l, y));
+        }
+        // cut_cases already excluded a case-headed application.
+        if x != a
+            && matches!(
+                self.vals[x],
+                Atom(_) | Rigid(_) | Nat(_) | Integer(_) | App(..) | Cut(..)
+            )
+        {
+            return Ok(Node::Cut(self.quote(x, d)?, self.quote(y, d)?));
+        }
+        Ok(Node::Cut(self.quote(a, d)?, self.quote(b, d)?))
+    }
     fn quote(&mut self, v: V, d: usize) -> Step<Id> {
         use Value::*;
         self.k.tick()?;
@@ -463,7 +534,7 @@ impl<'a> Eval<'a> {
                 d.checked_sub(l + 1)
                     .ok_or_else(|| "escaped level in quotation".to_string())?,
             ),
-            Cut(a, b) => Node::Cut(self.quote(a, d)?, self.quote(b, d)?),
+            Cut(a, b) => self.quote_cut(a, b, d)?,
             Arm(..) => {
                 let fresh = self.alloc(Rigid(d));
                 let value = self.apply(v, fresh)?;
@@ -497,4 +568,21 @@ pub(super) fn normal(k: &mut Kernel, t: Id, depth: usize) -> Step<Id> {
     let mut ev = Eval::new(k, depth);
     let v = ev.delay(t, 0);
     ev.quote(v, depth)
+}
+
+#[test]
+fn projected_cut_readback() {
+    let mut k = Kernel::new(10_000);
+    crate::lf_parse::Parser::new(
+        "f : ((nat -o nat) & nat) -o nat -o (nat & (not nat & nat)) -o void =
+            t x n => cut t (inl (counter x (fst (snd n)))).",
+    )
+    .unwrap()
+    .run(&mut k, false)
+    .unwrap();
+    let f = k.lookup("f").unwrap();
+    // normal rechecks usage and the substitution baseline. Re-evaluate
+    // the quoted syntax as well, including the two right projections.
+    let quoted = k.normal(f, k.constant_type(f), true).unwrap();
+    assert!(k.equal(f, quoted).unwrap());
 }

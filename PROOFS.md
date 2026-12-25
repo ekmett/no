@@ -125,9 +125,12 @@ The [replay tests](tests/replay.py) use an LF budget that allows checking
 the transpose proof but runs out during synthesis.
 
 Each single-answer query needs one `%check` after the assignments.
-Replay currently supports constructor patterns, literals and variables.
-Query-side arithmetic that needs auxiliary equations, list search and
-`%query all` are outside this replay fragment.
+Replay supports constructor and list patterns, literals, variables and
+[computed arithmetic arguments](RELATIONS.md#checking-computed-arguments).
+For a calculation with variables, a scoped `%inputs` record supplies
+those operands immediately after its `%check`. Both text and explicit
+graph replay recompute every result from the original source. A single
+proof cannot establish `%query all`.
 
 ## Three choices for a synthesis goal
 

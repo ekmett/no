@@ -283,9 +283,6 @@ pub fn walk(
         return Err("bit proof expects a single-answer query".to_string());
     }
     let mut census = if matches!(mode.mode, Mode::Answers) {
-        if !q.setup.is_empty() {
-            return Err("--draw-answers requires a direct scalar query".into());
-        }
         let kernel = check
             .take()
             .ok_or("--draw-answers requires a typed scalar query")?;

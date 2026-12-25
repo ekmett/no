@@ -61,8 +61,8 @@ type abstraction, specialization and conversion. Beta, both projections,
 case analysis and both forms of unpacking preserve types under all
 term constructors. After any finite sequence, an accepted certificate
 has an accepted reduct at the same type. This is an existence theorem.
-Cut commuting conversions, termination and correspondence to the
-evaluator remain open.
+The reduction relation includes congruence under cut. Commuting a cut
+through a term is a separate law below.
 
 [Usage.lean](Usage.lean) projects the resource side of a derivation onto
 linear reads, sequencing, additive choice, binders and argument checks.
@@ -87,6 +87,16 @@ gives a certificate for the resulting term with the original type and
 exact residual. One certificate works for every starting budget,
 including partially spent budgets. This does not construct a reducer or
 prove that the Rust evaluator follows those steps.
+
+[GradedCut.lean](GradedCut.lean) moves an open cut through a sequence
+of projections and applications. The opposite side receives injections
+and counterexamples in reverse order. When the sequence starts from
+`cases s l r`, both handlers receive the same challenge, shifted under
+the branch binder. This works in either cut orientation. The three
+terms spend the same slots when the handlers agree and the combined
+uses are disjoint. In the example, missing a shift still type-checks
+but tries to spend an unavailable slot. The proof concerns typing and
+usage. Conversion in the Rust evaluator and termination remain open.
 
 [Levels.lean](Levels.lean) relates the slot budget to the LF checker's
 set of live lexical levels. It represents a set canonically by a descending
@@ -136,6 +146,8 @@ sufficient. For a subsingleton cut target, separation would force the
 negative carrier to be a subsingleton too. The model gives a counterexample
 with two distinct refutations. For [dependent lookup](../examples/contra.no),
 `lookup_cut` proves the open cut equation at the index chosen from the input.
+`projected_cut` follows an arbitrary path through additive offers and
+injects the counterexample along the same path.
 `no_fixed_witness` shows why a constant family can still require that index.
 These are semantic theorems. An interpretation of arbitrary checked LF
 terms as these maps remains open.
@@ -718,6 +730,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Quantitative.tracked_iff](Tracked.lean) | A tracked derivation exists exactly for the flow computed from some checked certificate erasing to the term. | [Quantitative checker](Quantitative.lean) |
 | [No.Quantitative.Tracked.subst](GradedSubstitution.lean) | Capture-avoiding substitution at every argument grade preserves the redex's linear footprint. | [Substitution](Core.lean) |
 | [No.Quantitative.same_verifier and recheck](GradedPreservation.lean) | A finite sequence of principal reductions preserves the entire budget-to-residual function of an accepted certificate. | [Quantitative checker](Quantitative.lean) |
+| [No.Quantitative.Elimination.cut_cases](GradedCut.lean) | Moving a cut through projections and graded applications into open additive handlers preserves the footprint in both orientations. | [Structural contraposition](../LF.md#structural-contraposition) |
 | [No.Core.preserve and recheck](Preservation.lean) | An ungraded certificate retains its type through finite sequences of principal reductions under all term constructors. | [Object checker](Checker.lean) |
 | [No.Multiplicity.specializes and compose_iff](Multiplicity.lean) | Successful universal checks specialize at every assignment. Composition scales its input grade by the two argument grades. | [Concrete instances](../tests/multiplicity.py) |
 | [No.Explicit.text_sound and reject_void](CoreText.lean) | Every accepted text has checked evidence of its decoded goal and a closed residual. No such text can have decoded goal `void`. | [Graph tests](../tests/core.py) |

@@ -1577,7 +1577,7 @@ fn query_evidence(
     proof: &mut Parser,
     k: &mut Kernel,
     q: &crate::frontend::Query,
-) -> Result<(Id, Id), String> {
+) -> Result<(Id, Id, Vec<Word>), String> {
     proof.expect("%check")?;
     let v = proof.expr(k)?;
     proof.expect(":")?;
@@ -1585,15 +1585,34 @@ fn query_evidence(
     proof.expect(".")?;
     let goal = proof.elaborate(k, claim, None)?;
     k.check_closed(goal, TYPE, false)?;
-    q.matches_claim(k, goal)?;
+    let mut inputs = Vec::new();
+    if !q.inputs().is_empty() {
+        proof.expect("%inputs")?;
+        for _ in q.inputs() {
+            let minus = proof.eat("-");
+            let digits = proof.peek();
+            if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return Err("expected integer query input".into());
+            }
+            for _ in digits.bytes() {
+                k.tick()?;
+            }
+            inputs.push(if minus {
+                k.pool.integer(&format!("-{digits}"))
+            } else {
+                k.pool.integer(digits)
+            });
+            proof.at += 1;
+        }
+        proof.expect(".")?;
+    }
+    q.matches_claim(k, goal, &inputs)?;
     let term = proof.elaborate(k, v, Some(goal))?;
     k.check_closed(term, goal, true)?;
-    Ok((goal, term))
+    Ok((goal, term, inputs))
 }
 
-// Normal typed answers are evidence too, including each enumerated
-// derivation. Computed query arguments have already been evaluated by
-// the solver. Certificate replay additionally requires a source pattern.
+// Normal typed answers discharge the same source obligations as certificates.
 pub fn check_answer(k: &mut Kernel, q: &crate::frontend::Query, text: &str) -> Result<(), String> {
     read_answer(k, q, text, |_, _| Ok(()))
 }
@@ -1611,7 +1630,7 @@ pub fn read_answer<T>(
     let result = k.trial(&mut left, |k| {
         let mut proof = Parser::new(text)?;
         proof.generated = true;
-        let (goal, _) = query_evidence(&mut proof, k, q)?;
+        let (goal, ..) = query_evidence(&mut proof, k, q)?;
         if !proof.peek().is_empty() {
             return Err("extra answer material".into());
         }
@@ -1669,21 +1688,41 @@ impl Certificate<'_> {
     }
 
     fn query(&mut self, k: &mut Kernel, q: &crate::frontend::Query) -> Result<(), String> {
-        let (goal, term) = match &mut self.input {
+        let (goal, term, inputs) = match &mut self.input {
             Input::Text(proof) => query_evidence(proof, k, q)?,
             Input::Explicit(reader) => {
                 let (goal, term) = reader.judgment(k)?;
                 k.check_closed(goal, TYPE, false)?;
-                q.matches_claim(k, goal)?;
+                let inputs = reader.inputs(k, q.inputs().len())?;
+                q.matches_claim(k, goal, &inputs)?;
                 k.check_closed(term, goal, true)?;
-                (goal, term)
+                (goal, term, inputs)
             }
         };
         if let Some(g) = &mut self.graph {
             let goal = g.root(k, goal)?;
             let evidence = g.root(k, term)?;
+            for decl in q.constants() {
+                g.root(k, decl)?;
+            }
+            let mut roots = Vec::new();
+            for n in inputs {
+                let input = k.push(Node::Integer(n));
+                roots.push(g.root(k, input)?);
+            }
+            for &def in &q.setup {
+                writeln!(
+                    g.text,
+                    "query {}",
+                    crate::anf::term(&q.nodes, def, k.pool())
+                )
+                .unwrap();
+            }
             let pattern = crate::anf::term(&q.nodes, q.root, k.pool());
             writeln!(g.text, "query {pattern}\ncheck {goal} {evidence}").unwrap();
+            for root in roots {
+                writeln!(g.text, "input {root}").unwrap();
+            }
         }
         self.total += 1;
         Ok(())
@@ -1717,9 +1756,6 @@ fn check_certificate(
     for q in &input.program.queries {
         if q.all {
             return Err("an answer cannot establish exhaustive enumeration".to_string());
-        }
-        if !q.setup.is_empty() {
-            return Err("LF replay requires a query without computed arguments".to_string());
         }
         proof.query(&mut k, q)?;
     }

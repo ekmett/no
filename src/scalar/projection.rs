@@ -6,6 +6,10 @@ use super::*;
 use crate::number::one;
 use std::collections::VecDeque;
 
+#[cfg(all(test, feature = "bench"))]
+#[path = "planning.rs"]
+mod planning;
+
 pub(super) struct Projection {
     pub interval: usize,
     pub residues: usize,
@@ -263,7 +267,7 @@ impl Derivation<'_> {
         &mut self,
         graph: &Graph<'_>,
         p: &mut Pool,
-        cut: Id,
+        cut: Option<Id>,
         part: &[usize],
         fuel: &mut usize,
     ) -> Result<Vec<(usize, Vec<Id>)>, String> {
@@ -289,7 +293,7 @@ impl Derivation<'_> {
             for &id in &changed {
                 // The cut and constants are the only shared wires. Each other
                 // wire's complete incidence list belongs to this component.
-                if id == cut || matches!(graph.wires[id].source, Source::Constant(_)) {
+                if Some(id) == cut || matches!(graph.wires[id].source, Source::Constant(_)) {
                     continue;
                 }
                 self.work.reads += graph.wires[id].incident.len();
@@ -506,7 +510,7 @@ impl<'g, 'a> Cache<'g, 'a> {
                         None => checked[v].clone(),
                     };
                 }
-                let trace = discovery.derive(graph, p, cut, part, fuel)?;
+                let trace = discovery.derive(graph, p, Some(cut), part, fuel)?;
                 spend(fuel, trace.len())?;
                 let (factors, requires) =
                     slice(graph, p, cut, trace, &discovery.state, &mut needed, pins);

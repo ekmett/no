@@ -1006,11 +1006,40 @@ Both cuts reduce to `cut (t (chooseAt t)) n`. Even if `at` always returns
 [Lean model](formal/Chu.lean) proves the lookup law for any cut result
 and gives a two-index example where neither fixed index works.
 
-Discovery requires transparent structural terms. Some well-typed
-candidates still need further commuting conversions. For example, given
-`t : table & nat`, the cuts `cut (fst t (snd t)) n` and
-`cut t (inl (counter (snd t) n))` get stuck in different forms.
-The checker rejects that candidate.
+### Cutting a projected function
+
+The [second lookup](examples/contra.no) chooses a table from a pair.
+For `t : (table & table) & nat` and `n : not (at (snd t))`, the open
+cut equation is
+
+```
+cut t (inl (inr (counter (snd t) n)))  ≡  cut (snd (fst t) (snd t)) n
+```
+
+Each injection selects the matching projection. The chosen table takes
+its index at grade zero, so `snd t` costs no second live use of `t`.
+Changing the inner injection still typechecks but chooses the other table.
+The [Lean model](formal/Chu.lean) proves this equation for any path of
+projections and any index chosen from the offer.
+
+Both [substitution](src/core/lf.rs) and [NbE](src/core/nbe.rs) leave
+ordinary injections on a neutral cut. When the path exposes a counter,
+the reducers consume it in the same step. This puts the projections
+under an application, where the projection rule cannot undo the step.
+The argument moves unchanged between `counter` and application, keeping
+its grade and the instantiated type of its refutation.
+
+Substitution can expose a stuck `cases` at the head of a series of
+applications and projections. Inside a cut, the reducers collect the
+matching counters and injections and immediately distribute the cut
+into both arms. Each arm binds a fresh argument and gets the same
+outer linear resources. This rule works in either cut direction.
+
+Readback needs the first operand of `cut` to synthesize a type.
+For a rigid value wrapped in injections it can print the matching
+projections on the right. Unfolding a definition to a bare
+`snd (cases ...)` can still prevent readback because `cases` needs
+an expected result type.
 
 ## Replaying compiled LF evidence
 
@@ -1219,8 +1248,8 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 ## Remaining work
 
-- Justify commuting cuts through applications of projected functions.
-  Complete the proof and refutation interpretation of the multiplicative connectives.
+- Extend readback to projections of case splits outside cuts. Complete
+  the proof and refutation interpretation of the multiplicative connectives.
 - Extend the reflection example to open code, effects and divergence.
   Specify the observations preserved by each target.
 - Connect the compiler to a target evaluator with a checked calling convention.

@@ -209,6 +209,29 @@ impl<'a> Reader<'a> {
         }
     }
 
+    // Arithmetic assignments follow their check. The source fixes the
+    // number and order of inputs, and owns all operations and sort checks.
+    pub fn inputs(&mut self, k: &mut Kernel, n: usize) -> Result<Vec<crate::number::Word>, String> {
+        let mut values = Vec::with_capacity(n);
+        for _ in 0..n {
+            k.tick()?;
+            let field = self
+                .lines
+                .next()
+                .and_then(|row| row.strip_prefix("input "))
+                .ok_or("missing LF graph input")?;
+            let &(id, _) = self
+                .nodes
+                .get(index(field)?)
+                .ok_or("invalid LF input index")?;
+            let Integer(value) = k.node(id) else {
+                return Err("expected integer LF input".into());
+            };
+            values.push(value);
+        }
+        Ok(values)
+    }
+
     // Read one judgment under the signature checked up to this point.
     // Names, metadata, grades and references must all round-trip exactly.
     pub fn judgment(&mut self, k: &mut Kernel) -> Result<(Id, Id), String> {
