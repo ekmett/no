@@ -1,17 +1,24 @@
 import CoreText
 import Quotient
+import CaseConversion
 
 /- Test adapter for installed eliminators in a NO-LF-1 dependency graph. Rust
    checks the canonical graph and its proof against the original source.
    Here the declaration rows supply the inputs to the shape comparison.
-   A constant's graph position, never its type, identifies its atom. -/
+   Identify atoms by graph position and check primitive declarations
+   before interpreting their application trees as arithmetic. -/
 open No.Explicit No.Eliminators
 
--- Opening the same number of top-level binders on both sides gives the
--- open arguments to the step. No reductions inside the arms are needed.
-private def matchesStep (reduce : Raw → Option Raw) : Raw → Raw → Bool
-  | .lam l, .lam r => matchesStep reduce l r
-  | l, r => decide (reduce l = some r)
+private def constant (tag name : String) (ty : Raw) (info : List String)
+    (slot : Nat) : Option Raw := do
+  match name with
+  | "nat" =>
+    guard (tag = "const" ∧ info = [] ∧ ty = .universe)
+    return .nat
+  | "add" | "mul" =>
+    guard (tag = "const" ∧ info = [] ∧ ty = .pi .one .nat (.pi .one .nat .nat))
+    return if name == "add" then .add else .mul
+  | _ => return .atom slot
 
 private def check (title : String) (lines : List String) : Option Bool := do
   let family :: modes := title.splitOn " " | failure
@@ -48,7 +55,7 @@ private def check (title : String) (lines : List String) : Option Bool := do
             | ["lift"] => guard (name == "lift")
             | [] => unrelated := a :: unrelated
             | _ => failure
-          pure ⟨.atom nodes.size,1,1⟩
+          pure ⟨← constant tag name a info nodes.size,1,1⟩
         else
           let row := if tag == "implicit" || tag == "arrow" then "pi" :: fields.tail else fields
           node nodes [] (fun _ _ => none) row
@@ -66,7 +73,7 @@ private def check (title : String) (lines : List String) : Option Bool := do
     let (_,sound,[]) ← names["sound"]? | failure
     let p : Prefix := ⟨id,fun i => defs[i]?,fun _ => none,some (l,c)⟩
     let reduce := No.Quotient.step ⟨e,q,c,l⟩ ⟨eq,← body "eq",kind,intro,sound,elim⟩ p defs.size
-    return matchesStep reduce (← body "lhs") (← body "rhs")
+    return decide (No.EventText.underLams reduce (← body "lhs") = some (← body "rhs"))
   let (f,kind,[]) ← names[family]? | failure
   let rows ← (List.range ctors.size).mapM fun i => do
     let (c,count) ← ctors[i]?
@@ -81,7 +88,7 @@ private def check (title : String) (lines : List String) : Option Bool := do
   let dep ← elim "_caseDep"
   let ind ← elim "_ind"
   let declarations := fun | Rule.simple => simple | .dependent => dep | .induction => ind
-  guard (validate s (fun m => (declarations m).2))
+  let types := fun m => (declarations m).2
   if let [mode] := modes then
     -- These graphs include declarations after the data block such as a
     -- dependent motive and an algebra. Rust verifies the source signature.
@@ -90,8 +97,8 @@ private def check (title : String) (lines : List String) : Option Bool := do
       | "caseDep" => some Rule.dependent
       | "ind" => some Rule.induction
       | _ => none
-    return matchesStep (step s m (declarations m).1) (← body "lhs") (← body "rhs")
-  return modes.isEmpty && unrelated.all (clean f 0)
+    return No.EventText.matchesCase s types m (declarations m).1 (← body "lhs") (← body "rhs")
+  return modes.isEmpty && validate s types && unrelated.all (clean f 0)
 
 def main : IO Unit := do
   let stdin ← IO.getStdin

@@ -32,8 +32,9 @@ through weakening across later fields and earlier hypotheses.
 products from a closed family kind and the constructor check. Run
 `python3 tests/eliminators.py target/release/no target/release/no-check`
 to compare against the declarations in canonical `NO-LF-1` graphs.
-The [test reader](EliminatorCases.lean) identifies globals by graph
-position and drops product visibility. Both Rust entry points check
+The [test reader](EliminatorCases.lean) checks the declarations of
+`nat`, `add` and `mul`, identifies other globals by graph position
+and drops product visibility. Both Rust entry points check
 the graph against the source. The Lean laws start at decoded signatures
 with distinct, rigid globals.
 
@@ -46,6 +47,15 @@ arguments with simultaneous instantiation from the preceding fields.
 It identifies each child call's scrutinee type and induction hypothesis
 at the child's indices. Applying the projected branch to the fields and
 child calls gives exactly the original instantiated conclusion.
+
+[CaseConversion.lean](CaseConversion.lean) permits a different spelling
+of the caller's open natural indices. For example, `add k (add 1 5)`
+and `add k (mul 2 3)` both reduce to `add k 6`. The method is instantiated
+under the caller's telescope, while each induction hypothesis still
+uses its own child's indices. `checked_conversion` gives common forward
+reducts for the subject types and for the instantiated motive results.
+`matchesCase_sound` applies this law under outer lambdas to the ordinary
+case, dependent case and induction comparisons in the graph test.
 
 [EliminatorUsage.lean](EliminatorUsage.lean) reorders the field flows and
 the selected handler using disjoint linear footprints. The induction
@@ -496,9 +506,13 @@ induction and evaluation of the generated constants remain outside it.
 
 [DataStep.lean](DataStep.lean) separately identifies an ordinary case
 at the root of a linked graph. `CaseRoot` requires a saturated constructor
-of the same family. Each supplied index must equal its constructor
-index syntactically or both must compute to the same closed numeral
-using addition and multiplication. For example, `2` and `add 1 1` match.
+of the same family. Natural indices agree when their syntax matches
+after folding all closed sums and products. Reordering or reassociating
+an open expression can still change the key. `indexKey_read` proves
+that this comparison agrees in both directions with the event checker's
+normalization after translating mixed positions to natural binders.
+Lifting and simultaneous substitution of natural indices preserve an
+accepted comparison, including when substitution exposes new redexes.
 `indexKey_type` proves that the key preserves every type argument,
 including any arithmetic nested inside it. Thus `p 2` and `p (add 1 1)`
 can pass typing while remaining distinct for this step. The public
@@ -559,18 +573,24 @@ using the original graph and the generated handler type. The controls
 include two well-typed alternatives that swap erased arguments or
 change only an arrow grade.
 
+[CaseOpen.lean](CaseOpen.lean) compares the same immediate step below
+a common prefix of lambdas. `observed_under` derives the registered
+case step and both type conversions from the input link and the output
+comparison. `linked_under` uses an independent link for the output
+graph to certify both terms at the same source goal with equal usage
+runs. The root theorem derives output evidence from the input alone.
+
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build CaseReduct)
+(cd formal && lake --wfail build CaseOpen)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
 
 The theorem assumes agreement with the expanded output on a particular
-input. General conversion under open indices, preservation under
-arbitrary evaluation contexts and refinement of both Rust evaluators
-remain open.
+input. Conversion inside type arguments, preservation under arbitrary
+evaluation contexts and refinement of both Rust evaluators remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -1579,10 +1599,11 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Quotient.checked, principal and factors](Quotient.lean) | A lift on a represented class consumes the map and representative once. The respect obligation characterizes maps on classes. | [Quotient controls](../tests/eliminators.py) |
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
-| [No.EventText.linked_step](DataStep.lean) | A saturated root with matching closed index values converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |
+| [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
+| [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
-| [No.EventText.observed_reduct](CaseReduct.lean) | A matching output graph expands to the certified immediate method application. | [Actual Rust method selection](../tests/bench/method.rs) |
+| [No.EventText.observed_reduct](CaseReduct.lean) and [linked_under](CaseOpen.lean) | A matching graph expands to the immediate method application. Under lambdas a separate output proof verifies its typing. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

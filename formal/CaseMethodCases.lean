@@ -1,36 +1,62 @@
-import CaseReduct
+import CaseOpen
 
 /- A batch contains the original source, both graphs produced by Rust,
    the original event rows and a second well-formed candidate graph.
-   Only the original term must have a linked typing derivation. -/
+   A root step derives typing from the original proof. Under lambdas
+   an extra set of rows independently certifies the output graph. -/
 open No
 
-private def compareMethod (source dag rows actual other : String) : Option Unit := do
+private def checkRows (source dag rows : String) : Option Unit := do
   let plan ← EventProof.planText dag source
   let record ← EventProof.valuesText rows dag source
   guard (EventProof.linkText dag source plan record)
-  guard (EventText.observes source dag actual)
+
+private def compareMethod (observes : String → String → String → Bool)
+    (source dag rows actual other : String) : Option Unit := do
+  checkRows source dag rows
+  guard (observes source dag actual)
   let _ ← EventText.readGraph (← EventText.header source) other
-  guard (!EventText.observes source dag other)
+  guard (!observes source dag other)
 
 -- The comparison also supplies the premises of the preservation theorem.
 example {source dag rows actual other}
-    (ok : compareMethod source dag rows actual other = some ()) :
+    (ok : compareMethod EventText.observes source dag rows actual other = some ()) :
     ∃ h g j r rhs, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
       EventProof.interpret h dag = some j ∧ EventText.readGraph h actual = some r ∧
       r.expand 256 r.root = some rhs ∧ EventText.TypedReduct g j rhs := by
-  simp [compareMethod,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,_,_,link,seen,_⟩ := ok
+  simp [compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
   obtain ⟨_,_,_,_,_,_,src,graph,built,_,_,output,exp,_,_,typed⟩ :=
     EventText.observed_reduct link seen
   exact ⟨_,_,_,_,_,src,graph,built,output,exp,typed⟩
 
+private def compareUnder (source dag rows actual other output : String) : Option Unit := do
+  compareMethod EventText.observesUnder source dag rows actual other
+  checkRows source actual output
+
+example {source dag rows actual other output}
+    (ok : compareUnder source dag rows actual other output = some ()) :
+    ∃ h g j r k d, EventText.header source = some h ∧
+      EventText.readGraph h dag = some g ∧ EventProof.interpret h dag = some j ∧ j.valid ∧
+      EventText.readGraph h actual = some r ∧ EventProof.interpret h actual = some k ∧ k.valid ∧
+      EventText.CaseUnder h g r d ∧ Usage.run k.flow = Usage.run j.flow := by
+  simp [compareUnder,compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨⟨_,_,_,_,link⟩,seen,_⟩,_,_,_,_,checked⟩ := ok
+  exact EventText.linked_under link seen checked
+
 def main : IO Unit := do
   let batches := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
-  unless batches.length % 5 = 0 do throw (IO.userError "incomplete case comparison")
-  for i in [:batches.length / 5] do
-    let src :: dag :: rows :: actual :: other :: _ := batches.drop (5*i)
+  unless batches.length % 6 = 0 do throw (IO.userError "incomplete case comparison")
+  for i in [:batches.length / 6] do
+    let src :: dag :: rows :: actual :: other :: output :: _ := batches.drop (6*i)
       | throw (IO.userError "missing case")
-    if (compareMethod src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")).isNone then
+    let dag := dag ++ "\n"
+    let rows := rows ++ "\n"
+    let actual := actual ++ "\n"
+    let other := other ++ "\n"
+    let comparison := if output = "root" then
+        compareMethod EventText.observes src dag rows actual other
+      else compareUnder src dag rows actual other (output ++ "\n")
+    if comparison.isNone then
       throw (IO.userError s!"case reduction disagreed in batch {i}")
-  IO.println s!"Checked {batches.length / 5} ordinary case outputs and alternatives"
+  IO.println s!"Checked {batches.length / 6} ordinary case outputs and alternatives"

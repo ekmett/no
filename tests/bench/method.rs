@@ -22,15 +22,32 @@ fn graph(k: &mut Kernel, ty: Id, t: Id) -> Result<String, String> {
     Ok(g.text)
 }
 
+// Keep all the original binders and hence all the original de Bruijn
+// indices. Only the saturated application beneath them takes a step.
+fn step(k: &mut Kernel, t: Id) -> Result<Id, String> {
+    match k.node(t) {
+        Lam(name, body) => {
+            let inside = step(k, body)?;
+            Ok(k.push(Lam(name, inside)))
+        }
+        App(f, h) => {
+            let prefix = k.whnf(f)?;
+            k.data_step(prefix, h)?.ok_or("missing method".into())
+        }
+        _ => Err("expected a saturated case".into()),
+    }
+}
+
 fn probe(
     input: &mut String,
     signature: &str,
+    target: &str,
     lhs: &str,
     expected: &str,
     alternatives: &[Alternative<'_>],
 ) -> Result<(), String> {
     let modules = Modules::default();
-    let source = format!("{signature} %synth use : nat.");
+    let source = format!("{signature} %synth use : {target}.");
     let mut claim = modules.statement(&source, BUDGET)?;
     let before = claim.compile_proof(&format!("use = {lhs}."))?;
     let rows = events::run(&modules, &source, &before, None, BUDGET)?;
@@ -44,12 +61,13 @@ fn probe(
     );
     let (ty, original) = reader.judgment(&mut k)?;
     k.check_closed(original, ty, true)?;
-    let App(f, h) = k.node(original) else {
-        return Err("expected a saturated case".into());
-    };
-    let prefix = k.whnf(f)?;
-    let raw = k.data_step(prefix, h)?.ok_or("missing method")?;
+    let raw = step(&mut k, original)?;
     let after = graph(&mut k, ty, raw)?;
+    let output_rows = if matches!(k.node(original), Lam(..)) {
+        events::run(&modules, &source, &after, None, BUDGET)?
+    } else {
+        "root\n".to_owned()
+    };
     let answer = parser.witness(&mut k, "use", ty, &format!("use = {expected}."))?;
     let normal = k.normal(original, ty, true)?.term;
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
@@ -78,7 +96,11 @@ fn probe(
             Alternative::Normal => graph(&mut k, ty, normal)?,
         };
         assert_ne!(after, other);
-        write!(input, "{source}\n\n{before}\n{rows}\n{after}\n{other}\n").unwrap();
+        write!(
+            input,
+            "{source}\n\n{before}\n{rows}\n{after}\n{other}\n{output_rows}\n"
+        )
+        .unwrap();
     }
     Ok(())
 }
@@ -94,6 +116,7 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         one,
+        "nat",
         "only_case {nat} (two 4 3) h",
         "h 4 3",
         &[Witness("h 3 4")],
@@ -109,6 +132,7 @@ fn case_steps() -> Result<(), String> {
         probe(
             &mut input,
             choices,
+            "nat",
             &format!("choice_case {{nat}} {ctor} h"),
             result,
             &[Witness(other)],
@@ -119,6 +143,7 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         pack,
+        "nat",
         "pack_case {nat} (box nat 7) openBox",
         "openBox nat 7",
         &[Witness("openBox nat 8")],
@@ -132,6 +157,7 @@ fn case_steps() -> Result<(), String> {
     probe(
         &mut input,
         parcel,
+        "nat",
         "parcel_case {nat} (seal (nat -o nat) (nat -> nat) (n => n) x y) h",
         "fst h (nat -o nat) (nat -> nat) (n => n) x y",
         &[
@@ -150,11 +176,31 @@ fn case_steps() -> Result<(), String> {
         probe(
             &mut input,
             packet,
+            "nat",
             &format!("packet_case {{nat}} {{{index}}} {subject} {handler}"),
             "4",
             &[Normal],
         )?;
     }
+    // Only the closed subexpression in the index computes. The two
+    // erased binders, linear fields and arms are pairwise interchangeable
+    // by type, so replay alone cannot detect these wrong steps.
+    let open = "%data parcel : nat -> type where
+        send : pi (0 i : nat). nat -o nat -o parcel (add i 2).
+        save : pi (0 i : nat). nat -o nat -o parcel (add i 2). %end.";
+    let handler = "pi (0 i : nat). nat -o nat -o nat";
+    probe(
+        &mut input,
+        open,
+        &format!("pi (0 n m : nat). nat -o nat -o (({handler}) & ({handler})) -o nat"),
+        "n m x y h => parcel_case {nat} {add n (add 1 1)} (send n x y) h",
+        "n m x y h => fst h n x y",
+        &[
+            Witness("n m x y h => fst h m x y"),
+            Witness("n m x y h => fst h n y x"),
+            Witness("n m x y h => snd h n x y"),
+        ],
+    )?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([

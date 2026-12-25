@@ -176,6 +176,54 @@ def steps():
     run(tools[0], src, error="type mismatch")
 
 
+def open_indices():
+    # Arithmetic can compute inside an open index. The enclosing
+    # variables and the recursive child's own index must stay intact.
+    data = """%data path : nat -> type where
+        here : path 0.
+        more : pi (w n : nat) (1 p : path n). path (add n (mul 2 3)).
+    %end.
+    mark : pi (0 i : nat) (0 v : path i). type."""
+    goal = "test : type = pi (w k : nat) (1 x : path k). "
+    index = "{add k (add 1 5)}"
+    subject = "(more k x)"
+    prefix = "k x => path_"
+    direct = "k x => snd ops k x"
+    for mode, result, arm, motive, extra in [
+        ("case", "nat", "nat & (pi (w n : nat) (1 p : path n). nat)", "{nat}", ""),
+        ("caseDep", "mark (add k 6) (more k x)",
+         "mark 0 here & (pi (w n : nat) (1 p : path n). mark (add n 6) (more n p))",
+         "mark", ""),
+        ("ind", "mark (add k 6) (more k x)",
+         "mark 0 here & (pi (w n : nat) (0 p : path n) (1 h : mark n p). mark (add n 6) (more n p))",
+         "mark", " (path_ind mark x ops)"),
+    ]:
+        src_text = f"{data} alg : type = {arm}. ops : alg. other : alg. {goal}{result}."
+        redex = f"{prefix}{mode} {motive} {index} {subject} ops"
+        title = f"path {mode}"
+        products_seen = products("path", ["0"])
+        graph = compare(title, src_text, redex, direct + extra, True, products_seen)
+        # Change just the written index. The selected branch and every
+        # operand still match, so the graph comparison must check the key.
+        find, node, change = mutations(graph, title)
+        call = node(find("lhs")[3])
+        while call[0] == "lam":
+            call = node(call[1])
+        indexed = node(node(call[1])[1])
+        constant = node(indexed[2])
+        while constant[0] == "app":
+            constant = node(constant[2])
+        assert constant[0] == "num"
+        change(constant, 1, str(int(constant[1]) + 1))
+        # A different algebra also gives a well-typed result.
+        compare(title, src_text, redex, (direct + extra).replace("ops", "other", 1),
+                False, products_seen)
+        # Ground computation is narrower than arithmetic identities.
+        for different in ["{add k 7}", "{add 6 k}", "{add (add k 1) 5}"]:
+            src.write_text(f"{src_text} bad : test = {redex.replace(index, different)}.")
+            run(tools[0], src, error="type mismatch")
+
+
 def quotients():
     # In the open case the map and representative are linear. Its
     # respect proof mentions the map in its type and is erased.
@@ -368,9 +416,10 @@ with tempfile.TemporaryDirectory() as tmp:
             run(tool, "--verify-proof", proof, src, error=reason)
     signature_count = len(graphs)
     steps()
+    open_indices()
     quotient_start = len(graphs)
     quotients()
-    subprocess.run(["lake", "--wfail", "build", "CoreText", "Quotient"],
+    subprocess.run(["lake", "--wfail", "build", "CoreText", "Quotient", "CaseConversion"],
                    cwd=formal, check=True, stdout=subprocess.DEVNULL)
     cases = "".join(f"{name}\n{text}\n" for name, text, _ in graphs)
     results = subprocess.check_output(

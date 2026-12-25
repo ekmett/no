@@ -151,7 +151,8 @@ theorem checked_step {s types m elim lhs rhs} (accepted : validate s types = tru
         run (reductFlow m s.id c flows algebra) r = some rest := by
   obtain ⟨i,c,p,h,xs,method,atSlot,n,l,chosen,rhsEq⟩ := step_shape reduced
   have spec := principal accepted (List.mem_of_getElem? atSlot) m elim p h xs n
-  exact ⟨i,c,p,h,xs,method,atSlot,n,l,chosen,rhsEq,spec.1,spec.2.1,spec.2.2,
+  exact ⟨i,c,p,h,xs,method,atSlot,n,l,chosen,rhsEq,spec.1,spec.2.1,
+    spec.2.2.2 _ spec.2.2.1,
     fun _ _ _ _ => preserve_usage _⟩
 
 -- A spent slot stays spent. The ghost argument can have a blocked

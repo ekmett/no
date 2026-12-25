@@ -285,8 +285,8 @@ private theorem trace_run (fs : List (Field h g)) :
     rcases a with ⟨x,q,r,b,_,_,_,op⟩
     cases op <;> simp [push,Field.charge,chain,run,Option.bind_assoc,arg]
 
-theorem head_ref {t : Raw} (hit : (spine t).1 = .atom (objectKey slot)) :
-    Ref.global (objectKey slot) ∈ refs 0 t := by
+theorem head_ref {t : Raw} (hit : (spine t).1 = .atom (objectKey slot)) (depth : Nat := 0) :
+    Ref.global (objectKey slot) ∈ refs depth t := by
   induction t with
   | app f x ih => exact List.mem_append_left _ (ih hit)
   | atom k =>
@@ -428,7 +428,7 @@ private theorem split_case {d : DataBlock} {subject handler : Raw} {params : Lis
   refine ⟨n,i,_,p.flow,a.flow,prefixes,lp,pr,⟨m,j,_,ra,ar⟩,args,empty,?_⟩
   simp [runs,trace,List.foldl_append,push,hp,ha,Field.charge,after.1,after.2,arg]
 
-private theorem root {proof} (graph : readGraph h dag = some g)
+theorem root {proof} (graph : readGraph h dag = some g)
     (fromGraph : EventProof.interpret h dag = some proof) (valid : proof.valid) :
     (∃ qs, Reading h g g.root qs proof.flow) ∧ run proof.flow [] = some [] := by
   simp [EventProof.interpret,graph,Option.bind_eq_some_iff] at fromGraph
@@ -549,6 +549,7 @@ theorem reduces {d rhs} (graph : readGraph h dag = some g)
 end No.EventText.CaseFlow
 
 namespace No.EventText
+open Explicit (Raw)
 
 -- A link alone supplies the typed field and handler flows. No row
 -- stream, extra operand annotations or resource hypotheses are needed.
@@ -588,18 +589,23 @@ theorem witnessed_case_flow {s dag stmt rows inputs}
   have step := Graph.case_at mem found
   exact ⟨rhs,found,step,CaseFlow.reduces graph mem (.mixed model read typed) used step⟩
 
+def Header.fireCase (s : Header) (call : Raw) : Option Raw := do
+  let op := (Eliminators.spine call).1
+  let d ← s.data.find? fun d => decide (op = .atom (objectKey d.caseSlot))
+  d.fire call
+
 -- Compare a separate graph of the evaluator's *immediate* output under
 -- the original header, with no normalization or second set of names.
-def observes (source dag after : String) : Bool :=
+def observesBy (fire : Header → Raw → Option Raw) (source dag after : String) : Bool :=
   (do
     let s ← header source
     let g ← readGraph s dag
     let r ← readGraph s after
     let t ← r.expand 256 r.root
     let call ← g.expand 256 g.root
-    let op := (Eliminators.spine call).1
-    let d ← s.data.find? fun d => decide (op = .atom (objectKey d.caseSlot))
-    return decide (d.fire call = some t)) == some true
+    return decide (fire s call = some t)) == some true
+
+def observes := observesBy Header.fireCase
 
 theorem observed_case {source dag after tape record}
     (link : EventProof.linkText dag source tape record = true)
@@ -609,7 +615,7 @@ theorem observed_case {source dag after tape record}
       readGraph s after = some r ∧ r.expand 256 r.root = some rhs ∧
       CaseAt s g d rhs ∧ CaseFlow.Reduces s g d j.flow rhs := by
   obtain ⟨s,g,j,src,graph,built,_,_,valid,_⟩ := linked_step link
-  simp [observes,src,graph,Option.bind_eq_some_iff] at seen
+  simp [observes,observesBy,Header.fireCase,src,graph,Option.bind_eq_some_iff] at seen
   obtain ⟨r,afterOK,rhs,actual,_,expanded,d,hit,reduced⟩ := seen
   have mem := List.mem_of_find?_eq_some hit
   have found : g.caseStep d = some rhs := by simp [Graph.caseStep,expanded,reduced]

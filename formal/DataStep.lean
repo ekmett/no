@@ -1,10 +1,10 @@
 import EventProof
-import EliminatorUsage
+import CaseConversion
 
 /- A principal simple case on the checked graph. Interpret each object
    constant by its slot in the same header that supplied its type.
-   A saturated subject may compute the same closed natural indices
-   as the ones supplied at the call site. -/
+   A saturated subject may have open indices with the same arithmetic
+   normal forms as the ones supplied at the call site. -/
 namespace No.EventText
 open Eliminators
 open Explicit (Raw)
@@ -28,6 +28,61 @@ def Graph.expand (g : Graph) : Nat → Nat → Option Raw
       match g.index i with
       | some x => some (indexRaw x)
       | none => (g.typeForm i).map Form.dataRaw
+
+-- Recover the mixed position of a natural from its ordinal among the
+-- natural binders alone. Values beyond the telescope are never read.
+private def mixedPosition : IndexEvents.Roles → Nat → Nat
+  | [],j => j
+  | .index::_,0 => 0
+  | .index::ks,j+1 => mixedPosition ks j + 1
+  | _::ks,j => mixedPosition ks j + 1
+
+private theorem mixedPosition_at {ks : IndexEvents.Roles} {i}
+    (slot : ks[i]? = some .index) : mixedPosition ks ((ks.take i).count .index) = i := by
+  induction ks generalizing i with
+  | nil => simp at slot
+  | cons k ks ih =>
+    cases i with
+    | zero =>
+      simp at slot
+      rw [slot]
+      rfl
+    | succ i =>
+      have eq := ih (i:=i) (by simpa using slot)
+      cases k <;> simp [mixedPosition,eq]
+
+private theorem read_ren {ks x a} (ok : IndexEvents.readIx ks x = some a) :
+    Index.replace (fun i => .var ((ks.take i).count .index)) x = a ∧
+    Index.replace (Index.Ix.var ∘ mixedPosition ks) a = x := by
+  induction x generalizing a with
+  | lit => cases ok; exact ⟨rfl,rfl⟩
+  | var =>
+    simp [IndexEvents.readIx,guard,Option.bind_eq_some_iff] at ok
+    obtain ⟨slot,rfl⟩ := ok
+    simp [Index.replace,mixedPosition_at slot]
+  | add _ _ ih ik | mul _ _ ih ik =>
+    simp [IndexEvents.readIx,Option.bind_eq_some_iff] at ok
+    obtain ⟨_,l,_,r,rfl⟩ := ok
+    exact ⟨by simp only [Index.replace,(ih l).1,(ik r).1],
+      by simp only [Index.replace,(ih l).2,(ik r).2]⟩
+
+-- The evaluator compares raw operands in the mixed telescope. The
+-- checker instead renames into natural slots before normalization.
+theorem indexKey_read {ks x y a b} (left : IndexEvents.readIx ks x = some a)
+    (right : IndexEvents.readIx ks y = some b) :
+    indexKey (indexRaw x) = indexKey (indexRaw y) ↔ a.normal = b.normal := by
+  rw [indexKey_raw_iff]
+  have ren {x y : Index.Ix} (same : x.normal = y.normal) (ν : Nat → Nat) :
+      (Index.replace (Index.Ix.var ∘ ν) x).normal =
+      (Index.replace (Index.Ix.var ∘ ν) y).normal := by
+    rw [Index.Ix.normal_ren,Index.Ix.normal_ren,same]
+  constructor
+  · intro same
+    rw [← (read_ren left).1,← (read_ren right).1]
+    exact ren same (fun i => (ks.take i).count .index)
+  · intro same
+    rw [← (read_ren left).2,← (read_ren right).2]
+    exact ren same (mixedPosition ks)
 
 -- Every object key in the expansion must originate at a real object
 -- node. A raw type atom and a raw family key cannot stand in for one.
@@ -102,74 +157,6 @@ private theorem actual_slot {d : DataBlock} {i c} (slot : d.family.ctors[i]? = s
 private theorem simple_args (id op c p h xs) : arguments .simple id op c p h xs = xs := by
   simp [arguments,simple_children]
 
--- Evaluate only closed natural expressions at entire index positions.
--- An open term or type argument must agree syntactically.
-def indexKey (x : Raw) := ((Explicit.numeral x).map Raw.num).getD x
-
-theorem indexKey_iff (x y : Raw) :
-    indexKey x = indexKey y ↔ x = y ∨
-      ∃ n, Explicit.numeral x = some n ∧ Explicit.numeral y = some n := by
-  cases a : Explicit.numeral x <;> cases b : Explicit.numeral y <;>
-    simp [indexKey,a,b]
-  all_goals grind [Explicit.numeral]
-
--- Neither family nor motive applications have arithmetic heads. An
--- expression nested inside a type argument never changes its key.
-theorem indexKey_type (t : Form) : indexKey t.dataRaw = t.dataRaw := by
-  let safe (x : Raw) := (spine x).1 ≠ .add ∧ (spine x).1 ≠ .mul ∧
-    ∀ n, (spine x).1 ≠ .num n
-  have noOp : safe t.dataRaw := by
-    induction t with
-    | atom i => cases i <;> simp [safe,Form.dataRaw,spine]
-    | natArg _ _ ih | tyArg _ _ ih _ => exact ih
-    | _ => simp [safe,Form.dataRaw,spine]
-  suffices ∀ x, safe x → indexKey x = x from this _ noOp
-  intro x ok
-  unfold indexKey
-  induction x using Explicit.numeral.induct with
-  | case4 x a b c => rw [Explicit.numeral.eq_4 x a b c]; rfl
-  | _ => simp [safe,spine] at ok
-
-private theorem numeral_forward {p x n} (value : Explicit.numeral x = some n) :
-    Forward p x (.num n) := by
-  induction x using Explicit.numeral.induct generalizing n with
-  | case1 => cases value; exact .refl
-  | case2 x y hx hy =>
-    simp [Explicit.numeral,Option.bind_eq_some_iff] at value
-    obtain ⟨_,a,_,b,rfl⟩ := value
-    exact .trans (.app (.app .refl (hx a)) (hy b)) .add
-  | case3 x y hx hy =>
-    simp [Explicit.numeral,Option.bind_eq_some_iff] at value
-    obtain ⟨_,a,_,b,rfl⟩ := value
-    exact .trans (.app (.app .refl (hx a)) (hy b)) .mul
-  | case4 x a b c =>
-    rw [Explicit.numeral.eq_4 x a b c] at value
-    contradiction
-
-theorem indexKey_forward (p : Prefix) (x : Raw) : Forward p x (indexKey x) := by
-  unfold indexKey
-  cases eq : Explicit.numeral x with
-  | some n => exact numeral_forward eq
-  | none => exact .refl
-
--- Computing *both* spines to the same intermediate term is legitimate
--- conversion. Turning either equality backwards into a Forward step
--- would invalidate the positivity invariant.
-def Join (p : Prefix) (a b : Raw) :=
-  ∃ common, Forward p a common ∧ Forward p b common
-
-private theorem forward_args {p a b} (fn : Forward p a b) (xs : List Raw) :
-    Forward p (apps a xs) (apps b (xs.map indexKey)) := by
-  induction xs generalizing a b with
-  | nil => exact fn
-  | cons x xs ih => exact ih (.app fn (indexKey_forward _ x))
-
-theorem join_args {xs ys : List Raw} (same : xs.map indexKey = ys.map indexKey)
-    (p : Prefix) (fn : Raw) : Join p (apps fn xs) (apps fn ys) := by
-  refine ⟨apps fn (xs.map indexKey), forward_args .refl xs,?_⟩
-  rw [same]
-  exact forward_args .refl ys
-
 def DataBlock.fire (d : DataBlock) (lhs : Raw) :=
   stepBy (List.map indexKey) d.family .simple (objectKey d.caseSlot) lhs
 
@@ -209,22 +196,6 @@ theorem CaseRoot.progress {g : Graph} {d : DataBlock} (ready : CaseRoot g d) :
   rw [position,slot,projected]
   simp [c,arity,same]
 
--- The unchanged registered operator fires on exactly the constructor's
--- spelling. The submitted redex and the exact one have a common reduct.
--- If the indices are identical, the submitted redex itself takes the step.
-def CaseReduction (env : Prefix) (written exact rhs : Raw) : Prop :=
-  Join env written exact ∧ Forward env exact rhs
-
-private theorem reduction {env op p is js subject h rhs}
-    (same : List.map indexKey is = List.map indexKey js)
-    (step : Forward env (apps op ([p] ++ js ++ [subject,h])) rhs) :
-    CaseReduction env (apps op ([p] ++ is ++ [subject,h]))
-      (apps op ([p] ++ js ++ [subject,h])) rhs := by
-  refine ⟨?_,step⟩
-  obtain ⟨mid,l,r⟩ := join_args same env (.app op p)
-  simp only [apps,List.foldl_append,List.foldl_cons,List.foldl_nil] at l r ⊢
-  exact ⟨_, .app (.app l .refl) .refl, .app (.app r .refl) .refl⟩
-
 -- Keep the actual handler, constructor and projected method. The input
 -- budget and operand flows remain parameters, as in checked_step.
 def CaseAt (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
@@ -262,36 +233,27 @@ def CaseAt (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
 theorem Graph.case_at {s : Header} {g : Graph} {d rhs} (mem : d ∈ s.data)
     (found : g.caseStep d = some rhs) : CaseAt s g d rhs := by
   obtain ⟨lhs,got,reduced⟩ := Option.bind_eq_some_iff.mp found
-  obtain ⟨i,c,p,h,xs,method,is,slot,arity,rfl,same,canonical,chosen,out⟩ :=
-    stepBy_shape reduced
-  obtain ⟨subject,len,_⟩ :=
-    principal d.valid_products (List.mem_of_getElem? slot) .simple (objectKey d.caseSlot) p h xs arity
+  obtain ⟨i,c,p,h,xs,method,is,slot,arity,rfl,m,same,canonical,chosen,out,subject,len,
+    result,converted,_,used⟩ := checked_conversion d.valid_products reduced
   obtain ⟨name,ty,row,rfl⟩ := actual_slot slot
-  let c := (objectKey (d.first+i),ty.dataRaw)
-  have ok := d.checkedCase.2.2.1 c (List.mem_of_getElem? slot)
-  obtain ⟨_,formed,sz,_⟩ := (direct_only ok).1
-  have n : (indicesAt c xs).length = d.family.indices.length := by
-    simp [indicesAt,formed,spine_apps,spine,sz]
-  have m : is.length = d.family.indices.length := by
-    have := congrArg List.length same
-    simp only [List.length_map] at this
-    exact this.trans n
   have reg := s.history.slots d mem
-  simp only [simple_args] at out len
+  simp only [simple_args] at out len result
   refine ⟨?_,reg.caseAt,i,name,ty,p,h,xs,is,method,got,m.trans d.indexCount,same,
-    reduction same (.data (case_present s.history.order mem) canonical),?_,?_,row,
-    reg.ctorAt row,arity,chosen,out,subject,?_,len,?_,fun _ _ _ _ => preserve_usage _⟩
+    CaseReduction.of_step same (.data (case_present s.history.order mem) canonical),?_,?_,row,
+    reg.ctorAt row,arity,chosen,out,subject,(converted _).1,len,?_,used⟩
   · apply Graph.origin (d:=0) got
     exact in_apps.mpr (.inl (by simp [refs]))
   · intro earlier next later split old
     have prefixOK : History s.objects (earlier ++ next::later) := split ▸ s.history
-    exact ⟨prefixOK.ordered,reduction same (.data (prefixOK.prior_case old) canonical)⟩
+    exact ⟨prefixOK.ordered,CaseReduction.of_step same (.data (prefixOK.prior_case old) canonical)⟩
   · apply Graph.origin (d:=0) got
     refine in_apps.mpr (.inr ⟨apps (.atom (objectKey (d.first+i))) xs,by simp,?_⟩)
     exact in_apps.mpr (.inl (by simp [refs]))
-  · rw [subject,subject_at _ _ m,subject_at _ _ n]
-    exact join_args same _ _
-  · exact simple_result_at d.exactCase ok arity m
+  · have n := congrArg List.length same
+    simp only [List.length_map,m] at n
+    rw [result,d.exactCase,result_at (s:=d.family) (m:=.simple) rfl _ _ _ _ n.symm,
+      result_at (s:=d.family) (m:=.simple) rfl _ _ _ _ m]
+    rfl
 
 -- A successful proof link supplies the very header used by expansion
 -- and certifies that the selected block was included in its payload.
@@ -346,7 +308,7 @@ private def pickHandlers := Raw.pair (.atom (objectKey 1)) (.atom (objectKey 2))
 #guard pick "w 1 constructor 0 3" == some (none,none)
 
 -- The same registered constructor and handler with three spellings of
--- the erased index. Only the graph reader uses the closed arithmetic key.
+-- the erased index. Only the graph reader uses the arithmetic key.
 private def indexCase (index : Raw) : Option (Option Raw × Option Raw) := do
   let s ← header "%data count : nat -> type where z : count (add 1 1). %end. %synth read : nat."
   let d ← s.data[0]?
@@ -359,10 +321,7 @@ private def indexCase (index : Raw) : Option (Option Raw × Option Raw) := do
 #guard indexCase (.num 3) == some (none,none)
 #guard indexCase (.app (.app .add (.var 0)) (.num 1)) == some (none,none)
 
-#print axioms indexKey_iff
-#print axioms indexKey_type
-#print axioms indexKey_forward
-#print axioms join_args
+#print axioms indexKey_read
 #print axioms Graph.origin
 #print axioms CaseRoot.progress
 #print axioms Graph.case_at

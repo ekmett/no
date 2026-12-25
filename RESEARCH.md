@@ -176,6 +176,9 @@ explicit signatures. [Closure](formal/EliminatorScope.lean) follows
 from the input scopes. [One constructor step](formal/EliminatorStep.lean)
 preserves the instantiated result and the [projected linear residual](formal/EliminatorUsage.lean)
 for a saturated application at the constructor's own indices.
+[Open index conversion](formal/CaseConversion.lean) also joins the
+subject and motive results for ordinary cases, dependent cases and
+induction when the natural indices agree after constant folding.
 [Forward reductions](formal/Positivity.lean) preserve the constructor
 check and recursive positions under an ordered signature. Symmetric
 conversion can introduce a syntactically forbidden occurrence.
@@ -183,14 +186,15 @@ conversion can introduce a syntactically forbidden occurrence.
 The [event reader](formal/DataOrder.lean) establishes declaration
 order for its opaque signatures. When the graph root applies an
 ordinary case to a fully applied constructor, [replay](formal/CaseFlow.lean)
-recovers the operand flows and preserves the linear residual. A closed
-natural index can match by [evaluation](formal/DataStep.lean).
+recovers the operand flows and preserves the linear residual.
 The [immediate reduct](formal/CaseReduct.lean) checks at the same goal,
 including when the handler is an inline tuple of lambdas. A
 [comparison](tests/bench/method.rs) connects this result to the actual
-output of one Rust case step on each matching graph. Prove that both
-evaluators implement the step in general. Extend preservation to open
-conversion, dependent cases, induction and semantic positivity.
+output of one Rust case step on each matching graph.
+[Under lambdas](formal/CaseOpen.lean), we currently check the output
+graph separately. Derive its typing from the input link alone. Extend
+the event reader to dependent cases and induction, prove evaluator
+refinement and establish semantic positivity.
 
 The [quotient representative law](formal/Quotient.lean) checks the
 installed signatures and usage under explicit operand assumptions.
