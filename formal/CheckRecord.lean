@@ -4,7 +4,7 @@ import LinkedText
 import ArithmeticText
 import BoardText
 import Normalized
-import ScheduleOrder
+import AnswerInduction
 import RuleReplay
 import CoreText
 import CompareText
@@ -181,8 +181,19 @@ def main (args : List String) : IO UInt32 := do
         return 0
       IO.eprintln "rejected structural descent"
       return 1
-    if let some p := No.Coverage.Schedule.checkText text then
+    let report (p : No.Coverage.Schedule.Plan) :=
       let calls := (p.clauses.map fun r => r.calls.length).sum
+      IO.println s!"accept {mode} schedule {p.family} {(No.Coverage.branches p.axes).length} cases {calls} calls"
+    if mode == "recursive" then
+      let some p := No.Coverage.Schedule.checkOrderedCoverage text
+        | IO.eprintln "rejected coverage or structural descent"; return 1
+      if !No.Coverage.Schedule.recursiveInputs p.toPlan then
+        IO.eprintln "recursive inputs not established"
+        for item in No.Coverage.Schedule.pending p.toPlan do IO.eprintln item
+        return 1
+      report p.toPlan
+      return 0
+    if let some p := No.Coverage.Schedule.checkText text then
       if mode == "normalized" then
         if let some (_,q) := No.Stlc.Hoas.Normalized.recognize p then
           let scope := if !p.world.isEmpty then "open" else "closed"
@@ -194,16 +205,12 @@ def main (args : List String) : IO UInt32 := do
       if !p.world.isEmpty then
         IO.eprintln "a nonempty schedule world requires --normalized"
         return 1
-      if mode == "recursive" && !No.Coverage.Schedule.closedRequests p then
-        IO.eprintln "recursive inputs not established"
-        for item in No.Coverage.Schedule.pending p do IO.eprintln item
-        return 1
-      IO.println s!"accept {mode} schedule {p.family} {(No.Coverage.branches p.axes).length} cases {calls} calls"
-      if mode == "local" then
-        let missing := No.Coverage.Schedule.pending p (No.Stlc.Hoas.ScopedPremise.explain p)
-        let total := calls * p.axes.length
-        IO.println s!"{total - missing.length} of {total} recursive inputs inherited"
-        for item in missing do IO.println item
+      report p
+      let calls := (p.clauses.map fun r => r.calls.length).sum
+      let missing := No.Coverage.Schedule.pending p (No.Stlc.Hoas.ScopedPremise.explain p)
+      let total := calls * p.axes.length
+      IO.println s!"{total - missing.length} of {total} recursive inputs inherited"
+      for item in missing do IO.println item
       return 0
     IO.eprintln "rejected indexed schedule"
     return 1

@@ -375,8 +375,10 @@ It proves the resulting relation well-founded under arbitrary clause
 substitutions. Each edge may use a different substitution.
 
 Removing the base clause leaves a terminating relation with a missing
-case. Check input and output coverage separately. The other schedule
-modes and the rule-tree interpreter require a single measure.
+case. [Recursive checking](#recursive-inputs-from-earlier-answers)
+also requires coverage and a justification for each recursive input.
+The local and normalized modes and the rule-tree interpreter require
+a single measure.
 Cross-family calls can use a lexicographic order in the source checker.
 The indexed schedule projection still expects direct recursion.
 
@@ -573,11 +575,47 @@ types and their grades. The checker matches the parent constructor,
 its indices, the child and the requested child indices together.
 [Inheritance.lean](formal/Inheritance.lean) proves that this match
 recovers canonical evidence for the child from the parent's evidence.
-When every recursive input passes, induction on the selected rank
+When every recursive input passes, induction on the checked call relation
 gives an output and a projected derivation for every canonical finite
 input. Canonical inputs carry matching constructor evidence down all
 direct recursive fields. Other fields remain opaque. This theorem does
 not check the resource use of arbitrary LF proof terms.
+
+### Recursive inputs from earlier answers
+
+In [Ackermann's function](examples/ackermann.no), the second premise of
+`asS` uses the result `k` of the first. There is no field for `k` in
+the parent. The [recursive checker](formal/AnswerInduction.lean)
+strengthens the induction hypothesis to require a complete constructor
+tree as the answer. This justifies using `k` in the next request.
+
+```sh
+d=$(mktemp -d)
+p=examples/ackermann.no
+target/release/no --schedule ack "$p" > "$d/plan"
+target/release/no-check --verify-schedule ack "$d/plan" "$p"
+formal/.lake/build/bin/no-lean --schedule "$d/plan" --recursive
+```
+
+This route through `--recursive` uses one free, unindexed sort for
+every input and the result, in an empty world. Each constructor may
+take any number of direct fields of that sort. For a well-shaped
+constructor pattern, [substitution](formal/ConstructorForm.lean)
+yields a complete tree exactly when every variable in it supplies a
+complete tree. Reading the pattern of an actual returned answer gives
+this property for each new variable. Building a later request uses the
+same law in the other direction. Earlier bindings stay fixed.
+
+Coverage and descent are independent. Dropping `az` breaks input
+coverage. Requiring the first answer to match `s k` misses the zero
+case of output inversion. Both changes preserve termination. The
+[schedule tests](tests/schedule.py) also construct a new binary tree
+from an earlier answer and a retained input, and reject a partially
+applied constructor in the same position.
+
+Both routes through `--recursive` prove existence of a projected
+derivation for every canonical input. This says nothing about uniqueness
+or the time needed by a particular search strategy.
 
 ### Re-entering the schedule after substitution
 
@@ -986,9 +1024,10 @@ budget produces no certificate and says nothing about totality.
 ## What a totality checker must verify
 
 The table links to Twelf's reference for each obligation. No currently
-checks the mode, regular block, simple descent, freezing and single-layer
-input coverage fragments above. The independent checker also handles
-the output projection.
+checks the mode, regular block, structural descent, freezing and
+single-layer input coverage fragments above. The independent checker
+also handles output inversion and totality for the recursive fragments
+described above.
 
 | Obligation | No requirement | Regression to reject |
 | --- | --- | --- |

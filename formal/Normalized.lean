@@ -229,7 +229,7 @@ private theorem atomic {rule : Row} {m v a} {e : EvalAt (dest targets) m v} {d :
   have left := List.append_inj_left' eq (by simp)
   have right := List.singleton_inj.mp (List.append_inj_right' eq (by simp))
   rw [←left,←right]
-  have valid := List.all_eq_true.mp (Bool.and_eq_true_iff.mp model.valid).2 r mem
+  have valid := Coverage.Schedule.clause_valid model.valid mem
   exact .apply mem (Coverage.Schedule.parameters valid
     (by rw [request,left]; exact ScopedPremise.closed _ _ _ _) (by simp [none])) (by simp [none])
 
@@ -297,7 +297,7 @@ private theorem apply_clause (model : Model p ty roles q)
       row roles table e₃ (db.apply dv) := by rw [last]; rfl
   rw [normalized] at step
   rw [←root,←out]
-  have valid := List.all_eq_true.mp (Bool.and_eq_true_iff.mp model.valid).2 r mem
+  have valid := Coverage.Schedule.clause_valid model.valid mem
   apply DerivesVia.apply mem
   · apply Coverage.Schedule.parameters valid (by rw [root]; exact ScopedPremise.closed _ _ _ _)
     simp only [calls,List.forall_mem_cons,fnOut,argOut,childOut]

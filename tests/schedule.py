@@ -472,14 +472,17 @@ def check_termination():
     run(no, "--verify-proof", proof, source)
     text = run(no, "--schedule", "ack", example)
     validate(text, mode="--termination")
-    for mode in (None, "--recursive", "--normalized"):
+    validate(text, mode="--recursive")
+    for mode in (None, "--normalized"):
         validate(text, mode=mode, reject=True)
     run(no, "--rule-tree", "ack", example, reject=True)
 
     # Both coordinates are essential, and their order matters. Growing
     # the first cannot be excused by the strict decrease in the second.
     for order in ["0", "1", "1 0", "0 0", "0 2"]:
-        validate(replace(text, "ack 0 1", f"ack {order}"), mode="--termination", reject=True)
+        changed = replace(text, "ack 0 1", f"ack {order}")
+        validate(changed, mode="--termination", reject=True)
+        validate(changed, mode="--recursive", reject=True)
     _, first, second = [line for line in text.splitlines() if line.startswith("call ")]
     _, _, app, succ, m, n = first.split()
     up = f"{app} {succ}"
@@ -491,21 +494,65 @@ def check_termination():
     _, result = text.split(second + "\n")[1].splitlines()[0].split()
     wrong = replace(text, second, replace(second, k, result))
     validate(wrong, mode="--termination", reject=True)
+    validate(wrong, mode="--recursive", reject=True)
+    # Inverting the earlier answer as a successor loses the zero case.
+    incomplete = replace(text, f"match {k}", f"match {up} {k}")
+    validate(incomplete, mode="--termination")
+    validate(incomplete, mode="--recursive", reject=True)
 
     # Removing a case keeps the call graph well-founded. Only a separate
     # input coverage check can detect this missing constructor.
     source.write_text("\n".join(line for line in original.splitlines()
                                 if not line.startswith(("az :", "%query"))))
-    validate(run(no, "--schedule", "ack", source), mode="--termination")
+    missing = run(no, "--schedule", "ack", source)
+    validate(missing, mode="--termination")
+    validate(missing, mode="--recursive", reject=True)
     for path in (example, source):
         plan.write_text(run(no, "--coverage", "ack", path))
         run(lean, "--coverage", plan, reject=path == source)
+
+
+def constructor_inputs():
+    # A branching signature. The second call assembles a fresh tree
+    # from a returned value and a parameter retained across both calls.
+    source.write_text("""
+        tree : type.
+        leaf : tree.
+        fork : tree -> tree -> tree.
+        fold : tree -> tree -> tree -> type.
+        %mode fold +X +Y -R.
+        base : {0 y : tree} -> fold leaf y (fork leaf y).
+        step : {0 x w y a r : tree} ->
+          fold x (fork w y) a -> fold x (fork a y) r -> fold (fork x w) y r.
+        %worlds () (fold _ _ _).
+        %terminates M (fold M _ _).
+        %freeze tree fold.
+        %query fold (fork leaf leaf) leaf _.
+    """)
+    text = project(source, family="fold")
+    validate(text, mode="--recursive")
+    proof = root / "fold.proof"
+    proof.write_text(run(no, "--proof", source))
+    run(checker, "--verify-proof", proof, source)
+    # Neither a partially applied constructor nor an omitted recursive
+    # field preserves the invariant for the next request.
+    call = [line for line in text.splitlines() if line.startswith("call ")][-1]
+    fields = call.split()
+    partial_call = " ".join(fields[:3] + fields[4:-1])
+    field = next(line for line in text.splitlines() if line.startswith("field "))
+    domain = text.split(field + "\n", 1)[1].splitlines()[0]
+    for wrong in [replace(text, call, partial_call),
+                  replace(text, field + "\n" + domain + "\n", "")]:
+        validate(wrong)
+        validate(wrong, mode="--termination")
+        validate(wrong, mode="--recursive", reject=True)
 
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
     check_termination()
+    constructor_inputs()
     source_binding()
     for name in ("stlc", "linear-stlc"):
         example = examples / (name + ".no")
@@ -618,6 +665,9 @@ with tempfile.TemporaryDirectory() as tmp:
     zip_source = examples / "tree-zip.no"
     zipped = project(zip_source, family="zip")
     validate(zipped, mode="--termination")
+    source.write_text(replace(zip_source.read_text(), "%terminates X (zip X _ _)",
+                              "%terminates {X Y} (zip X Y _)"))
+    validate(run(no, "--schedule", "zip", source), mode="--recursive")
     assert "accept recursive schedule zip" in validate(zipped, mode="--recursive")
     validate(zipped, mode="--normalized", reject=True)
     witness = root / "proof"

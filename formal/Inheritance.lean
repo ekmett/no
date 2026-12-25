@@ -1,4 +1,4 @@
-import ScheduleText
+import ScheduleOrder
 
 /- Which calls preserve the canonical input fragment? A direct recursive
    argument must be a field of the corresponding parent constructor at
@@ -147,8 +147,11 @@ private theorem joint {axes : List Axis} {ks : List Nat}
       (agree fun i hi => prior i (retained i (facts.1 i (List.mem_append_left _ hi)))).trans
         (value.trans (agree args).symm),sat⟩
 
-private theorem local_tree (valid : accepts p = true) (ok : shapes p = true)
-    (given : Input p xs) : Covered p xs := by
+theorem localFollows (valid : covers p = true) (ok : shapes p = true)
+    (given : Input p xs) :
+    ∃ r ∈ p.clauses, ∃ s b, request s r.inputs = xs ∧
+      Follows p r xs (learn r.inputs) r.calls s b ∧
+      Builds (O := Result p) (fun xs y => Derives p xs y.val) b := by
   obtain ⟨len,closed,tree⟩ := given
   have dims := ok
   simp only [shapes,Bool.and_eq_true,decide_eq_true_eq] at dims
@@ -162,7 +165,7 @@ private theorem local_tree (valid : accepts p = true) (ok : shapes p = true)
     have hit : i ∈ List.range p.inputs.length := List.mem_range.mpr (len ▸ hi)
     simp [act,keeps _ hit,assignment,hi]
   rw [← exactInput] at closed ⊢
-  exact covered valid chosen sat closed
+  exact coveredFollows valid chosen sat closed
 
 def part (xs : Row) (pattern : P) := act (assignment xs) pattern
 
@@ -220,50 +223,101 @@ def closedRequests (p : Plan) := p.world.isEmpty && shapes p && p.clauses.all (d
 
 def recursive (p : Plan) := accepts p && closedRequests p
 
-private theorem follow_total {ks cs b} (ok : shapes p = true) (directOk : directCalls p r = true)
+-- A continuation may learn new values from any earlier answer. The
+-- same property must hold at the entry to each clause, justify its
+-- recursive requests, survive result matching and hold at its exit.
+def Known (good : P → Prop) (s : Sub) (ks : List Nat) :=
+  ∀ i ∈ ks, good (s i)
+
+structure Reentry (p : Plan) (good : P → Prop) : Prop where
+  enter : ∀ {r : Clause} {s}, r ∈ p.clauses → Input p (request s r.inputs) →
+    Known good s (learn r.inputs)
+  call : ∀ {r : Clause} {c s}, r ∈ p.clauses → c ∈ r.calls →
+    Input p (request s r.inputs) → c.inputs.length = p.inputs.length →
+    (∀ x ∈ request s c.inputs, Closed x) → Known good s (learn c.inputs) →
+    Input p (request s c.inputs)
+  observe : ∀ {r : Clause} {c s}, r ∈ p.clauses → c ∈ r.calls →
+    good (act s c.result) → Known good s (vars c.result)
+  emit : ∀ {r : Clause} {s}, r ∈ p.clauses →
+    Known good s (vars r.result) → good (act s r.result)
+
+def Answer (p : Plan) (good : P → Prop) (xs : Row) :=
+  ∃ y : Result p xs, Derives p xs y.val ∧ good y.val
+
+-- Extending the substitution can affect the next request. Its original
+-- inputs must stay fixed, so every edge starts at exactly the same root.
+private theorem follow_total {good ks cs b check}
+    (law : Reentry p good) (member : r ∈ p.clauses)
     (given : Input p xs) (root : request s r.inputs = xs)
     (seen : ∀ i ∈ learn r.inputs, i ∈ ks)
+    (known : Known good s ks)
     (tail : ∀ c ∈ cs, c ∈ r.calls)
+    (scope : checkSpine p r (r.params ++ vars r.result) check ks cs = true)
     (trace : Follows p r xs ks cs s b)
-    (safe : Ready (rank p) b)
     (build : Builds (O := Result p) (fun x y => Derives p x y.val) b)
-    (smaller : ∀ x, rank p x < rank p xs → Input p x → ∃ y : Result p x, Derives p x y.val) :
-    ∃ y : Result p xs, Derives p xs y.val := by
+    (smaller : ∀ child, Calls p child xs → Input p child → Answer p good child) :
+    Answer p good xs := by
   induction trace with
-  | done _ _ =>
+  | @done _ s y _ eq =>
     cases build with
-    | done h => exact ⟨_,h⟩
-  | @call ks cs s c k _ closed next hit _ ih =>
-    cases safe with
-    | call descent ready =>
-      cases build with
-      | call valid =>
-        have call := List.all_eq_true.mp directOk c (tail c (by simp))
-        obtain ⟨len,inherit⟩ := Bool.and_eq_true_iff.mp call
-        have length := beq_iff_eq.mp len
-        have child : Input p (request s c.inputs) := by
-          refine ⟨by simpa [request] using length,closed,?_⟩
-          intro a ha
-          apply inherited_input ok ha (List.all_eq_true.mp inherit a ha) length
-          rwa [root]
-        obtain ⟨y,proof⟩ := smaller _ descent child
-        have fixed : Agree s (next y) (learn r.inputs) :=
-          fun i h => (hit y).1 i (seen i h)
-        exact ih y ((request_eq fixed).trans root)
-          (fun i h => List.mem_append_left _ (seen i h))
-          (fun d hd => tail d (List.mem_cons_of_mem _ hd)) (ready y) (valid y proof)
+    | done proof =>
+      refine ⟨y,proof,?_⟩
+      rw [←eq]
+      exact law.emit member fun i hi =>
+        known i (List.contains_iff.mp (List.all_eq_true.mp scope i (List.mem_append_right _ hi)))
+  | @call ks cs s c k visible closed next hit _ ih =>
+    cases build with
+    | call valid =>
+      have mem := tail c (by simp)
+      obtain ⟨here,rest⟩ := Bool.and_eq_true_iff.mp scope
+      have len : c.inputs.length = p.inputs.length := by
+        simp only [Bool.and_eq_true,beq_iff_eq] at here
+        exact here.1.1.1.1.1
+      have child := law.call member mem (root.symm ▸ given) len closed
+        (fun i hi => known i (visible i hi))
+      obtain ⟨y,proof,safe⟩ := smaller _ ⟨r,member,c,mem,s,rfl,root.symm⟩ child
+      obtain ⟨fixed,returned⟩ := hit y
+      have prior : Agree s (next y) (learn r.inputs) := fun i hi => fixed i (seen i hi)
+      have extended : Known good (next y) (observed ks c.result) := by
+        intro i hi
+        rcases List.mem_append.mp hi with old | new
+        · rw [fixed i old]
+          exact known i old
+        · exact law.observe member mem (returned.symm ▸ safe) i new
+      exact ih y ((request_eq prior).trans root)
+        (fun i hi => List.mem_append_left _ (seen i hi)) extended
+        (fun d hd => tail d (List.mem_cons_of_mem _ hd)) rest (valid y proof)
 
--- Local readiness becomes existence of a derivation when all of the
--- recursive requests stay within the canonical input fragment.
+theorem Reentry.complete {good} (law : Reentry p good)
+    (valid : covers p = true) (shape : shapes p = true)
+    (wf : WellFounded (Calls p)) (given : Input p xs) : Answer p good xs := by
+  induction xs using wf.induction with
+  | h xs ih =>
+    obtain ⟨r,mem,s,b,root,trace,build⟩ := localFollows valid shape given
+    exact follow_total law mem given root (fun _ h => h)
+      (law.enter mem (root.symm ▸ given)) (fun _ h => h) (coversWith.calls valid mem) trace build ih
+
+-- Inheritance needs no property of the answer. Each recursive input is
+-- already present in the parent at the requested indices.
+theorem inherited_complete (valid : covers p = true) (closed : closedRequests p = true)
+    (wf : WellFounded (Calls p)) (given : Input p xs) :
+    ∃ y : Result p xs, Derives p xs y.val := by
+  simp only [closedRequests,directCalls,Bool.and_eq_true,List.all_eq_true] at closed
+  obtain ⟨⟨_,shape⟩,direct⟩ := closed
+  have law : Reentry p (fun _ => True) := by
+    refine ⟨fun _ _ _ _ => trivial,?_,fun _ _ _ _ _ => trivial,fun _ _ => trivial⟩
+    intro r c s hr hc parent length ground _
+    refine ⟨by simpa [request] using length,ground,?_⟩
+    intro a ha
+    exact inherited_input shape ha ((direct r hr c hc).2 a ha) length parent
+  obtain ⟨y,proof,_⟩ := law.complete valid shape wf given
+  exact ⟨y,proof⟩
+
 theorem complete (ok : recursive p = true) (given : Input p xs) :
     ∃ y : Result p xs, Derives p xs y.val := by
-  simp only [recursive,closedRequests,Bool.and_eq_true,List.all_eq_true] at ok
-  obtain ⟨localOk,⟨_,syntaxOk⟩,directOk⟩ := ok
-  induction xs using (measure (rank p)).wf.induction with
-  | h xs ih =>
-    obtain ⟨r,mem,s,b,root,trace,safe,build⟩ := local_tree localOk syntaxOk given
-    exact follow_total syntaxOk (directOk r mem) given root (fun _ h => h)
-      (fun _ h => h) trace safe build ih
+  obtain ⟨valid,closed⟩ := Bool.and_eq_true_iff.mp ok
+  exact inherited_complete (coversWith_covers (accepts_coversWith valid)) closed
+    (terminating (ordered_singleton valid)) given
 
 theorem checked_recursive {text : String} (localOk : checkText text = some p)
     (closed : closedRequests p = true) (given : Input p xs) :
@@ -271,7 +325,10 @@ theorem checked_recursive {text : String} (localOk : checkText text = some p)
   simp [checkText,Option.bind_eq_some_iff,guard] at localOk
   exact complete (Bool.and_eq_true_iff.mpr ⟨localOk.2,closed⟩) given
 
+#print axioms localFollows
 #print axioms inherited_input
+#print axioms Reentry.complete
+#print axioms inherited_complete
 #print axioms complete
 #print axioms checked_recursive
 
