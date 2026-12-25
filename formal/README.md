@@ -568,7 +568,38 @@ literals and applications reduced to first-order trees by the alias
 comparison. Richer kernel conversion, heap mutation, partial projections
 and replay of the original proof obligations remain separate.
 
-For this fragment, `Quotient.preserve` recovers all operand checks from
+[SubjectSplit.lean](SubjectSplit.lean) justifies a finite choice at a
+[stalled case comparison](../src/solver/subjects.rs). An opaque value
+can inhabit the subject type without being any of its constructors.
+In particular, a case on that neutral value agrees with itself.
+`neutral` shows why the opposite side matters.
+
+`demanded` inverts the existing `Forward` reductions to a common term.
+A rigid opposing head survives reduction. A saturated case must
+therefore change its own head by a registered step. The subject reduces
+to the corresponding constructor applied to its fields. Replacing the
+subject at that call retains a path to the same common term.
+`enumerate` follows this requirement through nested case subjects.
+Only the innermost family needs an unindexed, entirely nullary table.
+
+`choices_iff` requires every registered position to have a visible
+active constructor and preserves declaration order. `dispatch` uses
+the checked data block to recover each position’s actual method.
+`direct` gives equivalence of existence when other obligations respect
+subject reduction. Distinct positions name constructors that cannot
+reduce to a common term, even when their methods give identical results.
+`allocated` applies the [range partition](RangeReplay.lean) with no
+label weights. All child widths, including failures, sum to the
+parent width. Integer rounding can give one child an extra unit.
+
+`through_view` uses the graph prefix and actual argument slots. The
+alias-normalized arguments must have non-lambda heads. The result
+assumes faithful extraction of LF identities, visibility and demands,
+and a common forward reduct for the exposed comparison. It does not
+assert confluence of arbitrary kernel conversions, uniqueness of a
+witness spelling, or completeness of the surrounding search.
+
+For the quotient fragment, `Quotient.preserve` recovers all operand checks from
 the exposed redex, including agreement of the class parameters and the
 erased transport obligation. It uses the map's checked function type
 to check the immediate reduct at the same goal. `under_preserves` lifts
@@ -6617,6 +6648,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Coverage.Schedule.Group.checkedRecursive](ScheduleGroup.lean), [Reentry.step](Inheritance.lean) and [coveredResume](Schedule.lean) | Each member has a derivation for every canonical input. The continuation matches the named callee's answer at its own indices. Inherited calls may cross result types. Chaining answers into new requests uses one constructor grammar across arities. | [Mutual coverage](../TWELF.md#mutually-recursive-schedules) |
 | [No.Coverage.output_coverage](CoverageMatrix.lean) | Given a returned constructor at the output type, a matching clause substitution agrees on the previously known columns. | [Projection and tests](../TWELF.md#output-coverage) |
 | [No.Coverage.branches_iff and all_cases](CoverageMatrix.lean) | The independent matrix checker covers every simultaneous constructor choice and every assignment satisfying its index constraints. | [Coverage projection](../TWELF.md#input-coverage) |
+| [No.Eliminators.SubjectSplit.demanded, enumerate, direct and allocated](SubjectSplit.lean) | A rigid opposing result forces a constructor. Complete nullary choices preserve solutions up to reduction and partition the decoder interval. | [Subject choices](../tests/decoder.py) |
 | [No.Coverage.DataView.equation, arguments and cycle](DataView.lean) | Scoped alias comparison and the projected data equation agree after substitution. Only surviving slots constrain a match. | [LF application spines](RawSpine.lean) |
 | [No.Coverage.sound and head_coverage](Coverage.lean) | A checked index refinement covers all satisfying instances of that symbolic row. Matching STLC derivations have compatible outer heads. | [Direct input coverage](../src/core/coverage.rs) |
 | [No.Modes.valid_clause and schedule](Modes.lean) | Known inputs and previously observed outputs determine the next call's inputs up to conversion. The pattern model assumes the stated constructor cancellation laws. | [Mode checker](../src/core/modes.rs) |

@@ -189,6 +189,7 @@ roots = [
   "OperandAction",
   "MethodSubstitution",
   "DataView",
+  "SubjectSplit",
   "DirectMethod",
   "MethodContinuation",
   "CaseTrack",

@@ -71,35 +71,41 @@ private theorem normalized (hit : operands g stop args = some vs) :
     rw [List.map_cons,List.map_cons,ih tail]
     exact congrArg (List.cons · _) (recovered (Option.filter_eq_some_iff.mp first).1)
 
-private theorem nonlambda (p : P) (x : Raw) : contract (raw p) x = .app (raw p) x := by
-  cases p <;> simp only [raw] <;> first | rfl | split <;> rfl
+-- A neutral argument may be a suspended data case with a handler
+-- tuple. Only a lambda in function position creates another redex.
+def Nonlambda (xs : List Raw) := ∀ x ∈ xs, ∀ b, x ≠ .lam b
 
--- Neutral application commutes with substitution here
--- because no slot is replaced by a lambda that creates another redex.
-private theorem contract_inst (vs : Row) (f x : Raw) :
-    instantiate (vs.map raw) 0 (contract f x) =
-    contract (instantiate (vs.map raw) 0 f) (instantiate (vs.map raw) 0 x) := by
+private theorem first_order (vs : Row) : Nonlambda (vs.map raw) := by
+  intro t hit
+  obtain ⟨p,_,rfl⟩ := List.mem_map.mp hit
+  cases p <;> simp [raw] <;> split <;> simp
+
+private theorem contract_inst {xs : List Raw} (safe : Nonlambda xs) (f x : Raw) :
+    instantiate xs 0 (contract f x) =
+    contract (instantiate xs 0 f) (instantiate xs 0 x) := by
   cases f with
-  | lam b => exact substitute_beta (vs.map raw) x b 0 0
+  | lam b => exact substitute_beta xs x b 0 0
   | var i =>
     rw [show contract (.var i) x = .app (.var i) x from rfl]
-    simp only [instantiate,Nat.not_lt_zero,↓reduceIte,Nat.sub_zero,lift_zero,
-      Eliminators.read,List.getElem?_map]
-    cases vs[i]? <;> simp [nonlambda] <;> rfl
+    simp only [instantiate,Nat.not_lt_zero,↓reduceIte,Nat.sub_zero,lift_zero,Eliminators.read]
+    cases atSlot : xs[i]? with
+    | none => rfl
+    | some t =>
+      have inert := safe t (List.mem_of_getElem? atSlot)
+      cases t <;> first | rfl | exact (inert _ rfl).elim
   | _ => rfl
 
-private theorem commute (scopeOK : g.scoped)
-    (inputs : args.map (aliases (g.signature stop).env (g.signature stop).fuel) = vs.map raw)
+theorem commute (scopeOK : g.scoped)
+    (safe : Nonlambda (args.map (aliases (g.signature stop).env (g.signature stop).fuel)))
     (ok : allowed g stop args.length false a) :
     let σ := g.signature stop
     aliases σ.env σ.fuel (instantiate args 0 (raw a)) =
-      instantiate (vs.map raw) 0 (aliases σ.env σ.fuel (raw a)) := by
+      instantiate (args.map (aliases σ.env σ.fuel)) 0 (aliases σ.env σ.fuel (raw a)) := by
   intro σ
   induction a with
   | var i =>
     have lt : i < args.length := by simpa [allowed] using ok
-    rw [← inputs]
-    simp [σ,raw,instantiate,aliases,Eliminators.read,List.getElem?_eq_getElem lt]
+    simp [raw,instantiate,aliases,Eliminators.read,List.getElem?_eq_getElem lt]
   | symbol i =>
     rw [raw]
     split
@@ -107,7 +113,7 @@ private theorem commute (scopeOK : g.scoped)
     · rfl
   | app f x l r =>
     simp only [allowed,Bool.and_eq_true] at ok
-    rw [raw,instantiate,aliases,aliases,l ok.1.2,r ok.2,contract_inst]
+    rw [raw,instantiate,aliases,aliases,l ok.1.2,r ok.2,contract_inst safe]
 
 private theorem substituted {rigid} (ok : allowed g stop vs.length rigid p) :
     instantiate (vs.map raw) 0 (raw p) = raw (act (assignment vs) p) := by
@@ -132,7 +138,10 @@ theorem specialized (scopeOK : g.scoped)
     obtain ⟨read,end_⟩ := Option.filter_eq_some_iff.mp ok
     have actual := normalized inputs
     have len : args.length = vs.length := by simpa using congrArg List.length actual
-    rw [commute scopeOK actual start,recovered read]
+    have safe : Nonlambda (args.map (aliases σ.env σ.fuel)) := by
+      rw [actual]
+      exact first_order _
+    rw [commute scopeOK safe start,recovered read,actual]
     exact substituted (g:=g) (stop:=stop) (rigid:=true) (len ▸ end_)
   · contradiction
 
@@ -206,6 +215,7 @@ theorem cycle {i : Nat} (scopeOK : g.scoped)
   rw [eq] at lt
   exact Nat.lt_irrefl _ lt
 
+#print axioms commute
 #print axioms specialized
 #print axioms equation
 #print axioms arguments
