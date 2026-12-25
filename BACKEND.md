@@ -725,10 +725,17 @@ independent of the index order.
 This rule recognizes a leading family binder, erased indices, an
 ordered list of markers and a family applied to the indices before
 a fixed result. Every index must occur in the markers. Each marker
-family must be rigid and unary, and its complete local inventory
-must match the references. Each distinct remaining input type
-offers one payload. The planner checks a representative for each.
-Other shapes keep the general matching rules and their usual limits.
+family must be rigid and unary. Its local inventory must match the
+references after reserving the markers required by direct siblings.
+Each distinct remaining input type offers one payload. The planner
+checks a representative for each. Other shapes keep the general
+matching rules and their usual limits.
+
+For example, a sibling requiring `tag n` reserves one occurrence
+when every way to fill it reads that type. If there are two copies,
+either address can still go to the sibling. If a closed proof of
+`tag n` is also available, the minimum is zero. These counts constrain
+linear use while all the original types remain visible for inference.
 
 Two payloads can consume exactly the same markers. For example, a
 closed proof of `p n` can fill the last operand while a sibling uses

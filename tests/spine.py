@@ -685,8 +685,33 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len({tuple(boundary(f"n m x y a => join (sink (i j => v) {args} {left}) {right}"))
                 for args in ("n m x y", "m n y x") for left, right in permutations("az")}) == 4
 
-    # Extra markers require ordinary matching. Duplicate formals
-    # alone do not determine a unique family abstraction.
+    # Two sibling positions require tag e and tag a. Reserving the
+    # counts leaves a complete orbit and both physical copies of a
+    # remain eligible for either role, in either erased order.
+    plan_for("tag : nat -> type. o : type. r : nat -> nat -> type. "
+             "k : pi (0 f : nat -> nat -> nat -> nat -> type) (0 i j u v : nat). "
+             "tag i -o tag j -o tag u -o tag v -o f i j u v -o o. "
+             "join : pi (0 i j : nat). tag i -o o -o tag j -o r i j. "
+             "%synth use : pi (0 a b c d e : nat) (0 p : nat -> nat -> nat -> nat -> type). "
+             "tag a -o tag b -o tag c -o tag d -o tag e -o tag a -o p a b c d -o r e a.")
+    records = set()
+    for x, t in permutations("xt"):
+        for call in [f"(i j u v => p i j u v) a b c d {x} y z w",
+                     f"(i j u v => p v u j i) d c b a w z y {x}"]:
+            records.add(tuple(boundary("a b c d e p x y z w s t q => "
+                                       f"join e a s (k {call} q) {t}")))
+    assert len(records) == 4
+
+    # A closed leaf makes the minimum zero. Either the sibling or
+    # the marker premise can supply the one actual read of x.
+    plan_for(symmetric_head + "fresh : pi (0 n : nat). tag n. "
+             "out : nat -> type. join : pi (0 n : nat). o -o tag n -o out n. "
+             "%synth use : pi (0 n m : nat). tag n -o tag m -o p n m -o out n.")
+    assert len({tuple(boundary(f"n m x y z => join n (sink (i j => p i j) n m {a} y z) {b}"))
+                for a, b in permutations(["x", "(fresh n)"])}) == 2
+
+    # A distinct extra marker can go to a sibling. Duplicate
+    # formals alone still cannot identify a unique abstraction.
     plan_for(symmetric_head + "out : nat -> type. useBoth : pi (0 j : nat). o -o tag j -o out j. "
              "%synth use : pi (0 n m c : nat). tag n -o tag m -o tag c -o p n m -o out c.")
     encode("n m c x y u z => useBoth c (sink (i j => p j i) m n y x z) u")

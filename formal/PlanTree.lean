@@ -130,7 +130,10 @@ private def Inventory.withhold (inv : Inventory) (taken : List Label) : Inventor
       variables := Rigid.reserve inv.variables levels
       reserved := taken ++ inv.reserved
       visible
-      sources := {inv.sources with supply, localTypes := supply.eraseDups}
+      sources := {inv.sources with
+        supply
+        localTypes := supply.eraseDups
+        capacity := Capacity.remove inv.sources.capacity taken}
       limit := counts inv.labels visible }
 
 private def Inventory.reserve (inv : Inventory) (slots : List Nat) : Inventory :=
@@ -142,7 +145,7 @@ private def Inventory.closed (inv : Inventory) (s : Scope) : Inventory :=
     variables := Rigid.eligible .many inv.variables
     reserved := s.liveLevels.map Label.index
     visible := []
-    sources := {inv.sources with supply := [], localTypes := []}, limit := inv.zero}
+    sources := {inv.sources with supply := [], localTypes := [], capacity := []}, limit := inv.zero}
 
 private def Inventory.localClass (inv : Inventory) (a : Ty) : Option Nat := do
   let first ← inv.types.idxOf? a
@@ -199,7 +202,7 @@ private def inventory (s : Scope) (reserved : List Label := []) (hidden := 0) : 
       if d.leaf then generic := d::generic
     | _ => continue
   let inv : Inventory :=
-    ⟨labels,vars,supply.take active,[],hidden,types,sources (s.locals.take active) globals,counts labels [],
+    ⟨labels,vars,supply.take active,[],hidden,types,sources (supply.take active) globals,counts labels [],
       counts labels (supply.take active),
       globals,fixed,generic⟩
   return inv.withhold reserved
@@ -262,15 +265,61 @@ theorem forced {xs : List (Alternatives s)} {actual}
     simp only [mandatory,List.flatMap_cons,List.count_append,labelsEq]
     exact Nat.add_le_add (minimum supply member l) ih
 
+-- The inventory can already carry tighter counts from an enclosing
+-- application. Successive reservations compose without renumbering
+-- the original addresses.
+theorem retained {xs : List (Alternatives s)} {actual prior supply : List Label}
+    (visible : List Label) (fill : Filled xs actual)
+    (fits : ∀ l, prior.count l ≤ (Capacity.remove supply actual).count l) :
+    ∀ l, prior.count l ≤ (Capacity.remainder supply (mandatory visible xs)).count l := by
+  intro l
+  have enough := fits l
+  have bound := forced fill visible l
+  rw [Capacity.remove_count] at enough
+  rw [Capacity.remainder_count]
+  omega
+
 theorem remaining {xs : List (Alternatives s)} {actual prior supply ks js}
     (fill : Filled xs actual) (chosen : Permutation.Matches supply actual ks)
     (other : Permutation.Matches supply prior js) (disjoint : (js ++ ks).Nodup) :
-    ∀ l, prior.count l ≤ (Capacity.remove supply (mandatory supply xs)).count l := by
-  intro l
-  have enough := Capacity.fits_placement other chosen disjoint l
-  have bound := forced fill supply l
-  rw [Capacity.remove_count] at enough ⊢
-  omega
+    ∀ l, prior.count l ≤ (Capacity.remainder supply (mandatory supply xs)).count l :=
+  retained supply fill (Capacity.fits_placement other chosen disjoint)
+
+private theorem typed (keys : List Nat) (r : Nat × Nat) (xs : List Label) :
+    (Markers.split keys (xs.map Label.ty)).1.count r =
+      if r.1 ∈ keys then xs.count (.plain (Markers.render r)) else 0 := by
+  induction xs with
+  | nil => simp [Markers.split]
+  | cons x xs ih =>
+    have found : Markers.get keys x.ty = some r ↔
+        r.1 ∈ keys ∧ x = .plain (Markers.render r) := by
+      rw [Markers.get_iff]
+      cases x <;> simp [Label.ty,Markers.render]
+    cases h : Markers.get keys x.ty with
+    | none =>
+      by_cases key : r.1 ∈ keys
+      · have diff : x ≠ .plain (Markers.render r) := fun eq =>
+          Option.noConfusion (h.symm.trans (found.mpr ⟨key,eq⟩))
+        simp [Markers.split,h,ih,key,diff]
+      · simp [Markers.split,h,ih,key]
+    | some v =>
+      rw [h,Option.some.injEq] at found
+      by_cases key : r.1 ∈ keys <;> simp [Markers.split,h,ih,List.count_cons,found,key]
+
+-- Erasing address roles cannot discard any legal marker choice.
+-- The bound applies to each family and lexical index separately.
+theorem markers {xs : List (Alternatives s)} {actual prior supply : List Label}
+    (visible : List Label) (fill : Filled xs actual)
+    (fits : ∀ l, actual.count l + prior.count l ≤ supply.count l)
+    (keys : List Nat) (r : Nat × Nat) :
+    let capacity := Capacity.remainder supply (mandatory visible xs)
+    (Markers.split keys (prior.map Label.ty)).1.count r ≤
+      (Markers.split keys (capacity.map Label.ty)).1.count r := by
+  dsimp only
+  rw [typed,typed]
+  split
+  · exact retained visible fill (Capacity.fits fits) _
+  · exact Nat.le_refl 0
 
 end Alternatives
 
@@ -423,6 +472,36 @@ private def operands {s : Scope} (inv : Inventory) (ports : List Port) (exhaust 
     else failure
   return solved
 
+-- Each repeated occurrence contributes its own mandatory reads,
+-- even though its search is shared.
+private def obligations {s : Scope} (inv : Inventory) (ports : List Port)
+    (solved : List (Child s)) : Work (Option (List Label)) := do
+  let some siblings := expand Child.domain solved ports | failure
+  let options := siblings.map Child.alternatives
+  for x in options do spend x.routes.length
+  let held := Alternatives.mandatory inv.visible options
+  unless within (counts inv.labels held) inv.limit do return none
+  return some held
+
+-- Direct siblings can constrain the multiplicities available to
+-- another head. They leave all original lexical observations intact
+-- and neither the search nor the bound fixes a physical address.
+private def ordinaryInputs {s : Scope} (inv : Inventory) (ports : List Port) (exhaust : Bool)
+    (solve : Inventory → Bool → ∀ a, Work (Offers s a × Nat)) :
+    Work (Option (List (Child s))) := do
+  let (direct,later) := if inv.sources.canReserve then
+      ports.partition fun p => p.grade == .one && (inv.localClass p.ty).isSome
+    else (ports,[])
+  if direct.isEmpty || !later.any (·.grade == .one) then
+    return some (← operands inv ports exhaust solve)
+  let solved ← operands inv direct exhaust solve
+  if solved.any (·.offers.isEmpty) then return none
+  let some held ← obligations inv direct solved | return none
+  let capacity := Capacity.remainder inv.sources.capacity held
+  let available := {inv with sources := {inv.sources with capacity}}
+  let more ← operands available later exhaust solve
+  return some (more ++ solved)
+
 private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List Heads)
     (solve : Inventory → Bool → ∀ a, Work (Offers s a × Nat)) (full : Bool) : Work (Offers s goal × Nat) := do
   -- Split the natural class only at levels that a selected head
@@ -451,14 +530,11 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
     let exhaust := full && (Port.demand head.inputs).length == 1
     let (methods,ordinary) := head.inputs.partition fun a =>
       a.grade == .one && polymorphic a.ty
-    let mut solved ← operands residual ordinary exhaust solve
+    let some initial ← ordinaryInputs residual ordinary exhaust solve | continue
+    let mut solved := initial
     if solved.any (·.offers.isEmpty) then continue
     if !methods.isEmpty then
-      let some siblings := expand Child.domain solved ordinary | failure
-      let options := siblings.map Child.alternatives
-      for x in options do spend x.routes.length
-      let held := Alternatives.mandatory residual.visible options
-      unless within (counts residual.labels held) residual.limit do continue
+      let some held ← obligations residual ordinary solved | continue
       let more ← operands (residual.withhold held) methods exhaust solve
       if more.any (·.offers.isEmpty) then continue
       solved := more ++ solved
@@ -947,7 +1023,9 @@ theorem unique {source left right xs ys} (p : Program h)
     rw [Option.some.inj (first.symm.trans second)]
 
 #print axioms Alternatives.forced
+#print axioms Alternatives.retained
 #print axioms Alternatives.remaining
+#print axioms Alternatives.markers
 #print axioms expanded
 #print axioms complete
 #print axioms Program.case_slot

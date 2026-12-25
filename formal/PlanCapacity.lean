@@ -146,6 +146,40 @@ theorem decreases (before after : List α) :
     have same := (meet_sublist before after).eq_of_length_le le
     exact Nat.not_le_of_lt deficit ((fixed before after).mp same a)
 
+-- Debit multiplicities while retaining the earliest representatives
+-- of each label. This preserves candidate order and assigns no address.
+def remainder (supply : List α) : List α → List α
+  | [] => supply
+  | a::used => meet supply (remove supply (a::used))
+
+theorem remainder_count (a : α) (supply used : List α) :
+    (remainder supply used).count a = supply.count a - used.count a := by
+  cases used with
+  | nil => simp [remainder]
+  | cons => rw [remainder,meet_count,remove_count,Nat.min_eq_right (Nat.sub_le ..)]
+
+theorem remainder_sublist (supply used : List α) :
+    (remainder supply used).Sublist supply := by
+  cases used with
+  | nil => exact .refl _
+  | cons => exact meet_sublist ..
+
+theorem remainder_iff {supply used : List α}
+    (fits : ∀ a, used.count a ≤ supply.count a) (xs : List α) :
+    (remainder supply used).Perm xs ↔ supply.Perm (used ++ xs) := by
+  rw [List.perm_iff_count,List.perm_iff_count]
+  apply forall_congr'
+  intro a
+  have := fits a
+  rw [remainder_count,List.count_append]
+  omega
+
+#guard remainder [7,2,7,3,2] [7,2] == [7,2,3]
+
+#print axioms remainder_count
+#print axioms remainder_sublist
+#print axioms remainder_iff
+
 #print axioms remove_sublist
 #print axioms remove_count
 #print axioms fits

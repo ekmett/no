@@ -1333,7 +1333,12 @@ permutation and its remaining inputs. [`Markers.profile_iff`](PlanProfile.lean)
 compares the multiset of attached families at each lexical index.
 [`Symbolic.rankable_iff`](PlanOrbit.lean) characterizes the eligible
 orders at full supply, including repeated occurrences and overlapping
-families. [`OrderCode.rank_iff`](PlanOrder.lean) recovers the independent
+families. [`Alternatives.markers`](PlanTree.lean) proves each disjoint
+assignment still fits after setting aside the minimum uses of direct
+siblings. [`Capacity.remainder`](PlanCapacity.lean) retains the earliest
+representatives of the remaining counts for candidate order. The
+permutation still has access to every original address.
+[`OrderCode.rank_iff`](PlanOrder.lean) recovers the independent
 digits even at sparse lexical positions.
 [`Tower.specialized`](PlanTower.lean) specializes the actual motive
 and erased naturals to the selected marker sequence and the original

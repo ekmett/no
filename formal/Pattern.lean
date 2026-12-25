@@ -542,14 +542,20 @@ private def heads (fixed : Std.HashSet Nat) (templates : List Template) :
   return keys
 
 structure Sources where
+  -- Erased observations use the lexical supply. A rigid collection
+  -- can consume only the multiplicities left by its siblings.
   supply : List Ty
+  capacity : List Label
   localTypes : List Ty
   producers : Std.HashSet Nat
   private consumers : List (Nat × Scheme)
   private motives : List Template
   private possible : Option (Std.HashSet Nat)
 
-def sources (supply : List Ty) (globals : List Declaration) : Sources := Id.run do
+def Sources.canReserve (src : Sources) := !src.motives.isEmpty && src.possible.isSome
+
+def sources (capacity : List Label) (globals : List Declaration) : Sources := Id.run do
+  let supply := capacity.map Label.ty
   let mut fixed := {}
   let mut consumers := []
   let mut motives := []
@@ -562,7 +568,7 @@ def sources (supply : List Ty) (globals : List Declaration) : Sources := Id.run 
       if slot < sc.types then consumers := (slot,sc)::consumers
     | _ => continue
   let possible := if consumers.isEmpty then heads fixed motives else none
-  return ⟨supply,supply.eraseDups,fixed,consumers,motives,possible⟩
+  return ⟨supply,capacity,supply.eraseDups,fixed,consumers,motives,possible⟩
 
 -- Learn only erased slots. Operational indices still pass through
 -- live-level selection and rigid-family support. In particular, a
@@ -1128,8 +1134,9 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option (Li
   let keys := refs.map Prod.fst
   guard (keys.all (rigidFamily src))
   guard (b = Tower.body refs k goal)
-  let (offered,others) := Markers.split keys src.supply
+  let (offered,_) := Markers.split keys (src.capacity.map Label.ty)
   let xs ← seed k refs offered
+  let (_,others) := Markers.split keys src.supply
   return others.eraseDups.map fun p => ⟨d.id,refs,xs,p⟩
 
 -- Check and charge one representative for each candidate payload.
