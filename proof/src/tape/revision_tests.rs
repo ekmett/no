@@ -1,6 +1,6 @@
 //! Observe the numeric overlay that supplies both sweeps. The slot
 //! indices below stay local to the Rust and Lean comparisons.
-use super::{Checked, Field, Layout, Plan, RevisionProver, Tape, Visit};
+use super::{Checked, Event, Field, Layout, Plan, RevisionProver, Tape, Visit};
 use crate::{field::Element, Producer};
 use std::{
     cell::RefCell,
@@ -138,24 +138,36 @@ fn attempt(
     let before = snapshot(session);
     let mut trace = None;
     let mut visits = Vec::new();
-    let observe_gate = |i, event| {
-        assert_eq!(visits.len(), i);
-        visits.push(event);
+    let mut writes = Vec::new();
+    let mut copied = vec![false; before.1.len()];
+    let width = plan.bits / 16;
+    let watch = |event| match event {
+        Event::Gate(i, result) => {
+            assert!(writes.is_empty());
+            assert_eq!(visits.len(), i);
+            visits.push(result);
+        }
+        Event::Adopt => {
+            assert!(before.0.is_empty() && writes.is_empty());
+            writes.push("adopt".to_owned());
+        }
+        Event::Copy { id, src, dst } => {
+            let slot = usize::from(before.0[id]);
+            assert_eq!(dst, slot * width..(slot + 1) * width);
+            assert_eq!(src.len(), width);
+            assert!(!copied[dst.clone()].contains(&true));
+            copied[dst.clone()].fill(true);
+            writes.push(format!("m{id}:{src:?}:{dst:?}"));
+        }
+        Event::Spelling(slot) => writes.push(format!("s{slot}")),
     };
-    let result = session.prove_using(
-        pin,
-        &nonce,
-        layout,
-        text,
-        observe_gate,
-        |view, f, table, point| {
-            trace = Some(observe(view, f, text)?);
-            if outcome == Fail {
-                return Err("injected after forward sweep".into());
-            }
-            f.extend(table, point)
-        },
-    );
+    let result = session.prove_using(pin, &nonce, layout, text, watch, |view, f, table, point| {
+        trace = Some(observe(view, f, text)?);
+        if outcome == Fail {
+            return Err("injected after forward sweep".into());
+        }
+        f.extend(table, point)
+    });
     let status = match outcome {
         Accept => {
             let proof = result?;
@@ -168,10 +180,20 @@ fn attempt(
             assert!(proof.proof == expected.proof);
             if !before.0.is_empty() {
                 assert_eq!(session.previous.slots, before.0);
+                // Independently mark whole destination words containing
+                // any unequal digit. No other limb should be touched.
+                let retained = &session.previous.digits;
+                assert_eq!(retained.len(), before.1.len());
+                for (k, mask) in copied.chunks_exact(width).enumerate() {
+                    let block = k * width..(k + 1) * width;
+                    let changed = retained[block.clone()] != before.1[block];
+                    assert!(mask.iter().all(|&b| b == changed));
+                }
             }
             "accept"
         }
         Fail | Reject => {
+            assert!(writes.is_empty());
             assert_eq!(snapshot(session), before);
             let msg = result.err().expect("unexpected success");
             if outcome == Fail {
@@ -228,10 +250,11 @@ fn attempt(
         assert_eq!(values.join(" "), words);
     }
     Ok(format!(
-        "{status}|{sources}|{words}|{}|{}|{}",
+        "{status}|{sources}|{words}|{}|{}|{}|{}",
         slots.join(" "),
         tokens.join(" "),
-        events.join(" ")
+        events.join(" "),
+        writes.join(" ")
     ))
 }
 
@@ -276,6 +299,12 @@ fn histories() -> Result<(String, String), String> {
         [(Reject, "$boundary 400 1 91"); 2],
         [(Reject, huge.as_str()), (Accept, huge.as_str())],
         [(Fail, "$boundary 4 4 91"); 2],
+        [(Accept, "$boundary 4 4 91"); 2],
+        // Equal operands occupy independent addresses. The last
+        // spelling-only change follows a changed sum and square.
+        [(Fail, "$values 9 5 82 81 04 091"); 2],
+        [(Accept, "$values 9 5 82 81 04 091"); 2],
+        [(Accept, "$values 9 5 82 81 04 091"); 2],
         [(Accept, "$boundary 4 4 91"); 2],
         // Keep record framing separate from whitespace between fields.
         [(Accept, "  $values\t008 4 65 64 4 91\r\n"); 2],

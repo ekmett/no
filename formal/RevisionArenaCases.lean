@@ -1,4 +1,4 @@
-import RevisionReuse
+import RevisionPublish
 
 /- Read a plan and a sequence of actual full or compact word records.
    Reconstruct omitted outputs from the plan in gate order. -/
@@ -18,6 +18,15 @@ private def eventLabel : No.TapeRevision.Event → String
   | .failed => "x"
   | .overflow => "o"
 
+private def writes (p : Plan) (h : Snapshot) (s : Overlay) : List String :=
+  let n := p.width/16
+  if (packed p h).slots.isEmpty then ["adopt"] else
+    (actualIds p h s).zipWith (fun i e =>
+      let src := s.index.slot i * n
+      let dst := e.slot * n
+      if e.digits.isSome then s!"m{i}:{src}..{src+n}:{dst}..{dst+n}"
+      else s!"s{e.slot}") (updates p n h s)
+
 private def observe (p : Plan) (h : Snapshot) (line : String) : Option (Snapshot × String) := do
   let status::bytes := line.splitOn " " | failure
   let raw ← bytes.mapM fun byte => do
@@ -32,7 +41,13 @@ private def observe (p : Plan) (h : Snapshot) (line : String) : Option (Snapshot
   let result := attempt p h text
   let proposalOk := result.output.isSome
   guard (proposalOk = (status != "reject"))
-  let next := finish p h result.output (fun _ _ => status == "accept")
+  let verify : Verify := fun _ _ => status == "accept"
+  let next := finish p h result.output verify
+  let (published,storage) := finishStorage p h result.output verify
+  let bank := packed p next
+  guard (published == bank.slots && storage.tokens == (store bank).tokens &&
+    storage.limbs == (store bank).limbs)
+  let mut moved := []
   if status == "accept" then
     let agree := sameReads p n h next
     guard (result.events.toList.map Event.reused == p.gates.map agree)
@@ -40,10 +55,10 @@ private def observe (p : Plan) (h : Snapshot) (line : String) : Option (Snapshot
   let mut locations := ""
   let mut declarations := ""
   if let some staged := result.output then
+    if status == "accept" then moved := writes p h staged
     let data := physical n before staged.index
     locations := String.intercalate " " (ids.map fun i => address (location p before staged.index i))
     declarations := String.intercalate " " ((TapeRevision.declarations p n data).map toString)
-  let bank := packed p next
   let slots := ids.map fun i => if bank.slot i = 65535 then "-" else toString (bank.slot i)
   let spelling := ids.map fun i =>
     let t := ((bank.read i).map Word.token).getD ""
@@ -51,7 +66,7 @@ private def observe (p : Plan) (h : Snapshot) (line : String) : Option (Snapshot
   let events := result.events.toList.mapIdx fun i e => eventLabel e ++ toString i
   return (next,String.intercalate "|"
     [status,locations,declarations,String.intercalate " " slots,String.intercalate " " spelling,
-      String.intercalate " " events])
+      String.intercalate " " events,String.intercalate " " moved])
 
 def main : IO Unit := do
   let spaces::rest := (← (← IO.getStdin).readToEnd).trim.splitOn "\n"

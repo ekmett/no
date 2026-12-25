@@ -73,7 +73,8 @@ private theorem layout {width : Nat} {xs : List (Nat × α)} (fits : width < 655
     (inside : ∀ i ∈ xs.map Prod.fst, i < width) (fresh : (xs.map Prod.fst).Nodup) :
     let p := build width xs
     (p.slots.isEmpty ∨ p.slots.size = width) ∧ p.entries.size = xs.length ∧
-    ∀ i, (p.slot i = 65535 ∨ p.slot i < xs.length) ∧ p.read i = xs.lookup i := by
+    (∀ i, (p.slot i = 65535 ∨ p.slot i < xs.length) ∧ p.read i = xs.lookup i) ∧
+    ∀ k < p.entries.size, ∃ i, p.slot i = k := by
   induction xs with
   | nil => simp [build,slot,read,absent]
   | cons pair xs ih =>
@@ -83,13 +84,32 @@ private theorem layout {width : Nat} {xs : List (Nat × α)} (fits : width < 655
       simp only [List.length_append,List.length_map,List.length_cons,List.length_range] at total
       omega
     rw [List.map_cons,List.forall_mem_cons] at inside
-    obtain ⟨_,tail⟩ := List.nodup_cons.mp fresh
-    obtain ⟨shape,len,prior⟩ := ih inside.2 tail
+    obtain ⟨unused,tail⟩ := List.nodup_cons.mp fresh
+    obtain ⟨shape,len,prior,dense⟩ := ih inside.2 tail
     let p := build width xs
     have hlen : p.entries.size = xs.length := len
     obtain ⟨size,atIx⟩ := set_slot (p:=p) x shape inside.1 (by omega)
     change (_ ∨ (p.put width i x).slots.size = _) ∧ (p.put width i x).entries.size = _ ∧ _
-    refine ⟨.inr size,by simp [put,hlen],?_⟩
+    have covers : ∀ k < (p.put width i x).entries.size, ∃ j, (p.put width i x).slot j = k := by
+      intro k live
+      change k < (p.entries.push x).size at live
+      rw [Array.size_push] at live
+      by_cases last : k = p.entries.size
+      · exact ⟨i,by rw [atIx,if_pos rfl,last]⟩
+      obtain ⟨j,addr⟩ := dense k (show k < p.entries.size by omega)
+      have missing : xs.lookup i = none := by
+        apply List.lookup_eq_none_iff.mpr
+        intro e mem
+        exact bne_iff_ne.mpr (fun eq => unused (List.mem_map.mpr ⟨e,mem,eq.symm⟩))
+      have off : p.entries[p.slot i]? = none := (prior i).2.trans missing
+      rw [Array.getElem?_eq_none_iff] at off
+      have away : j ≠ i := by
+        intro same
+        subst j
+        change p.slot i = k at addr
+        omega
+      exact ⟨j,by rw [atIx,if_neg away]; exact addr⟩
+    refine ⟨.inr size,by simp [put,hlen],?_,covers⟩
     intro j
     change ((p.put width i x).slot j = _ ∨ (p.put width i x).slot j < _) ∧
       (p.put width i x).read j = _
@@ -107,7 +127,7 @@ private theorem layout {width : Nat} {xs : List (Nat × α)} (fits : width < 655
 theorem read_build {width : Nat} {xs : List (Nat × α)} (fits : width < 65535)
     (inside : ∀ i ∈ xs.map Prod.fst, i < width) (fresh : (xs.map Prod.fst).Nodup)
     (i : Nat) : (build width xs).read i = xs.lookup i :=
-  ((layout fits inside fresh).2.2 i).2
+  ((layout fits inside fresh).2.2.1 i).2
 
 theorem absent_iff {width : Nat} {xs : List (Nat × α)} (fits : width < 65535)
     (inside : ∀ i ∈ xs.map Prod.fst, i < width) (fresh : (xs.map Prod.fst).Nodup)
@@ -115,10 +135,18 @@ theorem absent_iff {width : Nat} {xs : List (Nat × α)} (fits : width < 65535)
     (build width xs).slot i = 65535 ↔ (build width xs).read i = none := by
   have cap := (partition inside fresh).length_eq
   simp only [List.length_append,List.length_map,List.length_range] at cap
-  obtain ⟨_,len,h⟩ := layout fits inside fresh
+  obtain ⟨_,len,h,_⟩ := layout fits inside fresh
   have bound := (h i).1
   rw [read,Array.getElem?_eq_none_iff]
   omega
+
+-- Every physical entry of a well-formed index has a source address.
+theorem dense {width : Nat} {xs : List (Nat × α)} (fits : width < 65535)
+    (inside : ∀ i ∈ xs.map Prod.fst, i < width) (fresh : (xs.map Prod.fst).Nodup)
+    {k : Nat} (live : k < (build width xs).entries.size) :
+    ∃ i w, (build width xs).read i = some w ∧ (build width xs).slot i = k := by
+  obtain ⟨i,addr⟩ := (layout fits inside fresh).2.2.2 k live
+  exact ⟨i,_,by rw [read,addr]; exact Array.getElem?_eq_getElem live,addr⟩
 
 -- Replacing the contents of existing entries leaves all prior addresses
 -- unchanged. No relation between two independent slot orders is needed.

@@ -315,7 +315,7 @@ def copy (m : Array UInt64) (i : Nat) : Words → Array UInt64
   | [] => m
   | x::xs => copy (m.setIfInBounds i x) (i+1) xs
 
-private theorem copy_size (m i xs) : (copy m i xs).size = m.size := by
+theorem copy_size (m i xs) : (copy m i xs).size = m.size := by
   induction xs generalizing m i <;> simp_all [copy]
 
 private theorem get_copy {m : Array UInt64} {i : Nat} {xs : Words} (room : i+xs.length ≤ m.size)

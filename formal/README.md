@@ -4069,6 +4069,20 @@ identifies each reuse flag with equality of every word read at that
 gate, including a supplied destination. Reuse needs a previous private
 table. The total counts repeated gate occurrences separately.
 
+[RevisionWrites.lean](RevisionWrites.lean) separates changed words in
+declaration order from delayed spelling edits in supplied order.
+No destination occurs twice. [RevisionStorage.lean](RevisionStorage.lean)
+models spellings and flat limb storage separately. Every retained slot
+has exactly one original declaration, even when two words have equal
+digits. [RevisionPublish.lean](RevisionPublish.lean) proves that applying
+the successful overlay to these arrays yields the complete published
+state. A first success adopts the proposal. A warm update copies each
+changed word to its original slot, then owns the new spellings.
+`write_intervals` identifies the maximal ranges of limb writes with
+the runs of changed words in retained slot order. The Rust observer
+compares both endpoints of each actual copy and checks the write
+footprint independently against the before and after arrays.
+
 [RevisionText.lean](RevisionText.lean) starts from one record string.
 A full record accepts Unicode whitespace between fields. LF may occur
 only at the end, including as part of CRLF. A compact record uses one
@@ -4079,7 +4093,7 @@ transmits record bytes unchanged and checks the whitespace set against
 the running Rust toolchain over all Unicode scalars.
 
 ```sh
-(cd formal && lake --wfail build RevisionReuse)
+(cd formal && lake --wfail build RevisionPublish)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```

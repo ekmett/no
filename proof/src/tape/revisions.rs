@@ -48,11 +48,12 @@ impl<'a> Words<&'a str> {
         self.digits.extend_from_slice(value);
     }
 
-    fn publish(self, prior: &mut Words<Box<str>>, width: usize) {
+    fn publish(self, prior: &mut Words<Box<str>>, width: usize, observe: &mut impl FnMut(Event)) {
         if prior.slots.is_empty() {
             prior.slots = self.slots;
             prior.digits = self.digits;
             prior.tokens = self.tokens.into_iter().map(Box::from).collect();
+            observe(Event::Adopt);
             return;
         }
         for (id, slot) in self.slots.into_iter().enumerate() {
@@ -60,8 +61,10 @@ impl<'a> Words<&'a str> {
                 let old = prior.slot(id).expect("published private wire");
                 let new = usize::from(slot);
                 prior.tokens[old] = self.tokens[new].into();
-                prior.digits[old * width..(old + 1) * width]
-                    .copy_from_slice(&self.digits[new * width..(new + 1) * width]);
+                let src = new * width..(new + 1) * width;
+                let dst = old * width..(old + 1) * width;
+                prior.digits[dst.clone()].copy_from_slice(&self.digits[src.clone()]);
+                observe(Event::Copy { id, src, dst });
             }
         }
     }
@@ -103,8 +106,20 @@ impl Plan {
     }
 }
 
-// Observations are in original gate order. Only the test observer
-// collects them. The ordinary producer leaves each event unrecorded.
+// Only tests collect events. A copy names a declaration and the
+// actual source and destination ranges in the two limb arrays.
+#[derive(PartialEq)]
+enum Event {
+    Gate(usize, Visit),
+    Adopt,
+    Copy {
+        id: usize,
+        src: std::ops::Range<usize>,
+        dst: std::ops::Range<usize>,
+    },
+    Spelling(usize),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Visit {
     Reuse,
@@ -162,7 +177,7 @@ impl RevisionProver<'_> {
             nonce,
             layout,
             input,
-            |_, _| {},
+            |_| {},
             |_, f, table, point| f.extend(table, point),
         )
     }
@@ -173,7 +188,7 @@ impl RevisionProver<'_> {
         nonce: &[u8; 32],
         layout: Layout,
         input: &str,
-        mut observe: impl FnMut(usize, Visit),
+        mut observe: impl FnMut(Event),
         extend: impl FnOnce(
             Checked<'_>,
             &Field,
@@ -229,7 +244,7 @@ impl RevisionProver<'_> {
             if !self.previous.slots.is_empty()
                 && record::unchanged(gate, |id| edits.slot(id).is_none())
             {
-                observe(i, Visit::Reuse);
+                observe(Event::Gate(i, Visit::Reuse));
                 reused += 1;
                 continue;
             }
@@ -240,26 +255,26 @@ impl RevisionProver<'_> {
                 record::check_gate(gate, at).map(|()| None)
             };
             match effect {
-                Ok(None) => observe(i, Visit::Checked),
+                Ok(None) => observe(Event::Gate(i, Visit::Checked)),
                 Ok(Some((id, out))) => {
                     // Equal digits leave later checks eligible for reuse.
                     if self.previous.word(id, limbs) == Some(&out[..limbs]) {
-                        observe(i, Visit::Same);
+                        observe(Event::Gate(i, Visit::Same));
                     } else {
                         edits.put(graph.wires.len(), id, "", &out[..limbs]);
-                        observe(i, Visit::Generated);
+                        observe(Event::Gate(i, Visit::Generated));
                     }
                 }
                 Err(error) => {
                     let omitted = boundary && self.tape.definition(i);
-                    observe(
+                    observe(Event::Gate(
                         i,
                         if omitted {
                             Visit::Overflow
                         } else {
                             Visit::Failed
                         },
-                    );
+                    ));
                     return Err(error);
                 }
             }
@@ -284,9 +299,10 @@ impl RevisionProver<'_> {
             None,
             |f, table, point| extend(checked, f, table, point),
         )?;
-        edits.publish(&mut self.previous, limbs);
+        edits.publish(&mut self.previous, limbs, &mut observe);
         for (i, token) in spellings {
             self.previous.tokens[i] = token.into();
+            observe(Event::Spelling(i));
         }
         self.reused = reused;
         self.parsed = parsed;
@@ -316,7 +332,7 @@ fn unpublished_after_field_failure() -> Result<(), String> {
         &nonce,
         Layout::Residual,
         candidate,
-        |_, _| {},
+        |_| {},
         |_, _, _, _| Err("extension stopped".into()),
     );
     assert_eq!(failed.err().as_deref(), Some("extension stopped"));
