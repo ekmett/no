@@ -175,7 +175,7 @@ pub fn compile(
     pool: &mut Pool,
     bits: usize,
     witness: bool,
-    budget: usize,
+    mut budget: usize,
 ) -> Result<String, String> {
     if !(16..=512).contains(&bits) || bits % 16 != 0 {
         return Err("AIR width must be a multiple of 16 between 16 and 512".to_string());
@@ -222,7 +222,7 @@ pub fn compile(
         pool,
         false,
         solver::Output::Search,
-        budget,
+        &mut budget,
     )?;
     if !answer.starts_with("$values ") {
         return Err(format!("AIR witness: {}", answer.trim()));

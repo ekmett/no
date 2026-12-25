@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as d:
         bad="use : pi (0 p : void -o type). nat. %synth goal : nat."
         error=verify(bad,"goal = use (fn v => "+body+").",reject=True)
         assert "expected type, inferred kind" in error,error
-    for name in ["pythagoras", "list-sudoku", "transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
+    for name in ["stlc","linear-stlc","pythagoras", "list-sudoku", "transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
         src = (examples/(name+".no")).read_text()
         out = run(src,"--proof")
         assert verify(src,out).startswith("verified ")
@@ -51,6 +51,16 @@ with tempfile.TemporaryDirectory() as d:
         verify(src,out+out,reject=True)
         verify(src,"lie : nat.\n"+out,reject=True)
         verify(src,out+"%synth more : nat.",reject=True)
+        if name in ["stlc","linear-stlc"]:
+            assert "presApp presLam" in out and "evApp evLam" in out
+            verify(src,out.replace("presLam","presLit",1),reject=True)
+            verify(src,out.replace("evApp","evLit",1),reject=True)
+            verify(src,out.replace("(ofLit {","(ofLit {9",1),reject=True)
+            # Solve the two original queries without any supplied proof.
+            isolated=src.split("# Synthesize")[0]+"%query eval input _. %query of input _."
+            answer=run(isolated,"--proof")
+            assert "evApp evLam" in answer and "ofApp" in answer
+            assert verify(isolated,answer).startswith("verified 2"),answer
         if name=="transpose":
             # Enough fuel to recheck a term, too little for the enumerator.
             assert "budget" in run(src,"--steps","8000",reject=True)

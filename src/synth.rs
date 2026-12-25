@@ -90,6 +90,9 @@ pub fn search(k: &mut Kernel, objects: &[Id], ty: Id) -> Result<Suggestion, Stri
         grades: Vec::new(),
         names: Vec::new(),
     };
+    if let Some(answer) = crate::elab::relational::closed(s.k, objects, ty)? {
+        return Ok(answer);
+    }
     let Some(raw) = s.solve(ty, true, true, 4)? else {
         return Err("unresolved: no inhabitant found within the synthesis bound".to_string());
     };

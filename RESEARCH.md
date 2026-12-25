@@ -103,6 +103,12 @@ declarative judgment. The [bounded generator](tests/consistency.py) searches
 for counterexamples while these proofs are open. Adding contradictory
 postulates changes the signature and makes the claim false.
 
+[The Twelf target](TWELF.md) extends these obligations to open
+derivations. A mode states which arguments a relation must produce.
+A world describes admissible contexts. Each successful output must
+meet its own resource contract. Coverage and termination make the
+relation a metatheorem over that domain.
+
 ### 2. Stabilize explicit evidence
 
 The [LF kernel](src/lf.rs) checks explicit terms after elaboration.

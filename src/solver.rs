@@ -1113,9 +1113,9 @@ pub fn solve(
     p: &mut Pool,
     witness: bool,
     output: Output<'_>,
-    mut budget: usize,
+    budget: &mut usize,
 ) -> Result<String, String> {
-    drive(prog, query, p, witness, output, None, &mut budget)
+    drive(prog, query, p, witness, output, None, budget)
 }
 
 pub fn probe(

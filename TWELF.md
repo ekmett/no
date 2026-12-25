@@ -1,0 +1,135 @@
+# Language semantics in No
+
+The target is to express a language in LF, execute its judgments, and
+check metatheorems about all derivations in a specified context. The
+starting point is Pfenning's [natural semantics in Elf](https://www.cs.cmu.edu/~fp/papers/elp91.pdf).
+The further target is [Twelf's totality judgment](https://twelf.org/wiki/percent-total/)
+with quantitative hypotheses.
+
+## An executable preservation relation
+
+Run the [ordinary](examples/stlc.no) and [linear](examples/linear-stlc.no)
+call-by-value examples from the repository root.
+
+```sh
+d=$(mktemp -d)
+for name in stlc linear-stlc; do
+  target/release/no --proof "examples/$name.no" > "$d/$name.proof"
+  target/release/no --verify-proof "$d/$name.proof" "examples/$name.no"
+done
+```
+
+The metatheorem we want is
+
+```text
+For every E : eval M V and D : of M A in the specified world,
+produce D' : of V A and a derivation of pres E D D'.
+```
+
+Induct on E. The literal case uses the literal typing rule. The lambda
+case returns the original typing derivation. In the application case,
+invert the typing of the application and use the three smaller evaluation
+derivations.
+
+```no
+pres e1 d1 (ofLam db) ->
+pres e2 d2 dv ->
+pres e3 (db v dv) dw ->
+pres (evApp e1 e2 e3) (ofApp d1 d2) dw.
+```
+
+The first call exposes the hypothetical derivation `db`. The second
+obtains the argument typing `dv`. Application `db v dv` substitutes both
+the value and its typing derivation. The third call supplies `dw`.
+This is why the body should be an LF function. Neither a de Bruijn
+substitution lemma for the object language nor a special evaluator opcode
+appears in these clauses.
+
+The first example computes the result typing of `(λx. x) 42`. Its
+certificate includes `presApp presLam presLit presLit`. The second
+evaluates `(λf. f 0) (λx. x)` with linear typing hypotheses. Each
+of these checks an instance. Neither checks that the clauses cover
+every derivation. In particular, proving preservation conditional on E
+allows the object evaluator to be partial.
+
+## What runs today
+
+[LF resolution](src/relational.rs) carries one substitution across
+premises. Solving `eval M (lam F)` and `eval N V` supplies the unknowns
+in `eval (F V) W`. A hypothetical premise opens fresh locals. The
+elaborator defers constraints on unsolved younger holes and forbids
+escaping local variables. Alternatives restore the substitution and
+discard temporary syntax. Completed terms go through ordinary elaboration
+and quantitative checking. Query answers are printed and rechecked
+against the original query.
+
+This is an iterative deepening path for families with higher-order
+parameters or premises, with bounds of eight nested steps and 96
+selected heads, subject to fuel. It handles implicit indices, arrow
+premises and local hypotheses. It participates in ordinary `%synth`
+and direct single typed queries before first-order search.
+Use a named LF definition for a lambda in a query. An implicit prefix
+of the queried family is supplied positionally in the query and
+printed in braces in a certificate. This path does not enumerate
+`%query all`, implement general higher-order unification, or participate
+in decoded bit search. A failed search supplies no refutation.
+
+## What a totality checker must verify
+
+The following are design targets. The directives in this table are
+references to Twelf, not commands implemented by No.
+
+| Obligation | No requirement | Regression to reject |
+| --- | --- | --- |
+| [Modes](https://twelf.org/wiki/percent-mode/) | Track which indices and proofs are known at clause entry, what becomes known after each premise and what must be produced. Infer hidden indices from checked dependencies. | Use `db` before the first recursive call produces it. |
+| [Blocks](https://twelf.org/wiki/percent-block/) and [worlds](https://twelf.org/wiki/percent-worlds/) | Quantify over contexts generated from typed blocks, including the empty world. Record allowed dependencies, fresh names, substitution and resource transport. | Use an extra assumption of `of X A` that the world never introduces. |
+| [Signature stability](https://twelf.org/wiki/percent-freeze/) | Bind every coverage result to the participating families, their constructors, definitions and worlds. Invalidate the result if an import adds a relevant constructor. | Add a new evaluation rule after the proof of preservation. |
+| Input coverage | Split on canonical input derivations, including applicable local hypotheses. Check impossibility by justified constructor clashes or contradictory constraints. | Remove the lambda case while retaining a successful literal example. |
+| Output coverage | Justify refinements of each call's output using indices and inversion of the closed signature. | Demand a lambda typing when the result can also be a literal. |
+| Termination | Check a structural decrease on derivations, including mutually recursive and lexicographic calls. Bound search separately. | Repeat the application call on the original `evApp` proof. |
+| [Totality](https://twelf.org/wiki/percent-total/) | Check the complete case tree, calls, output derivations and context transformations independently of search. | Present a finite list of examples or a search timeout as coverage. |
+| [Uniqueness](https://twelf.org/wiki/percent-unique/) | State whether outputs, proof terms, or observations must agree. | Infer determinism from the first successful branch. |
+
+## What changes with quantities
+
+Modes and quantities are independent. A known input can be linear
+and an output can be erased. Keep the lexical telescope for dependencies
+and a separate budget of live assumptions. A metatheorem ranges over
+legal instantiations of both. State the required output usage as part
+of the theorem.
+
+For the linear example, a context extension contains an erased object
+variable `x : tm` and a linear typing assumption `h : of x A`.
+Application routes disjoint portions of the live budget into its
+subderivations. A pair of alternatives must agree on the residual.
+Substitution for the local hypothesis transfers the argument's usage,
+scaled by the hypothesis grade. In particular, a reusable binder cannot
+duplicate a derivation depending on a live linear input. A theorem about
+a closed instance alone never exercises this condition.
+
+A proof appearing solely as a quantity-zero index can be checked in
+the erased phase. For a theorem promising computational evidence, recover
+the output and check it again at its asserted grade in the requested
+context. Do not infer this property from the well-formed type of
+`pres E D D'`. [Resource correspondence](formal/Lexical.lean) is
+available for explicit core certificates. The open-world transport and
+coverage proofs remain to be developed.
+
+## Trust boundary
+
+Start with a closed canonical LF fragment and a checked certificate
+for each totality assertion. Use pattern unification for inference.
+Suspend non-pattern equations and distinguish lack of information from
+impossibility. [Conversion injectivity](formal/Injectivity.lean) is
+proved for the core constructor grammar. A general family, quotient
+or arbitrary evaluator needs its own justification for inversion.
+In particular, a free occurrence test on unreduced program syntax is
+insufficient.
+
+No also has impredicative quantification, arithmetic decisions, data
+elimination, first-class refutation and quotients. Extending coverage to
+those forms requires explicit canonical-form and inversion results.
+Keep a theorem's accepted fragment and dependencies visible. A STARK
+for a finite certificate can attest the checker run once its semantics
+are connected to the trace. Totality still comes from the correctness
+of the checked case tree.

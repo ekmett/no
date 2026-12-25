@@ -1,9 +1,13 @@
 //! Bidirectional elaboration for implicit LF arguments. Holes exist for one
 //! declaration only. Every result goes back through the explicit checker.
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
+#[path = "relational.rs"]
+pub mod relational;
 use crate::lf::{Binder, Id, Kernel, Node::*, KIND, NAT, TYPE};
 use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
+
+const YOUNGER_HOLE: &str = "implicit argument escapes its scope";
 
 #[derive(Clone, Copy)]
 struct Hole {
@@ -291,7 +295,7 @@ impl Elab<'_> {
                 ));
             }
             if h.depth > map.to {
-                return Err("implicit argument escapes its scope".to_string());
+                return Err(YOUNGER_HOLE.to_string());
             }
             return Ok(t);
         }
@@ -322,7 +326,19 @@ impl Elab<'_> {
                 self.copy_at(b, under + 1, map)?,
                 vis,
             ),
-            App(f, x) => App(self.copy_at(f, under, map)?, self.copy_at(x, under, map)?),
+            App(f, x) => {
+                let fun = self.copy_at(f, under, map)?;
+                let arg = self.copy_at(x, under, map)?;
+                // Solving a family hole can expose a beta redex in an
+                // inferred argument. A bare lambda cannot synthesize a
+                // domain. Contract only the newly filled head at readback.
+                if map.finish && self.flexible(f).is_some() {
+                    if let Lam(_, body) = self.k.node(fun) {
+                        return self.k.subst(body, arg);
+                    }
+                }
+                App(fun, arg)
+            }
             With(a, b) => With(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
             Pair(a, b) => Pair(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
             Cut(a, b) => Cut(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
@@ -447,6 +463,17 @@ impl Elab<'_> {
             })
     }
     fn unify(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
+        // An unsolved hole under a binder may later become a closed
+        // term. Defer the equation, never a capture of an actual local.
+        match self.try_unify(l, r, d) {
+            Err(e) if e == YOUNGER_HOLE => {
+                self.pending.push((l, r, d));
+                Ok(())
+            }
+            result => result,
+        }
+    }
+    fn try_unify(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
         if l == r || self.holes.is_empty() {
             return Ok(());
         }

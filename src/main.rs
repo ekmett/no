@@ -437,16 +437,33 @@ fn run() -> Result<(), String> {
         if certify && q.all {
             return Err("proof output expects a single answer per query".to_string());
         }
-        let output = if reconstruct {
-            solver::Output::Proof
-        } else if certify {
-            solver::Output::Certify
-        } else if q.typed(&kernel) {
-            solver::Output::Checked(&mut kernel)
+        let mut remaining = budget;
+        let resolved = if !witness && (!certify || reconstruct) && q.typed(&kernel) {
+            elab::relational::answer(&mut kernel, &parser.objects, q, reconstruct, &mut remaining)?
         } else {
-            solver::Output::Search
+            None
         };
-        let answer = solver::solve(&program, q, &mut search_pool, witness, output, budget)?;
+        let answer = if let Some(answer) = resolved {
+            answer
+        } else {
+            let output = if reconstruct {
+                solver::Output::Proof
+            } else if certify {
+                solver::Output::Certify
+            } else if q.typed(&kernel) {
+                solver::Output::Checked(&mut kernel)
+            } else {
+                solver::Output::Search
+            };
+            solver::solve(
+                &program,
+                q,
+                &mut search_pool,
+                witness,
+                output,
+                &mut remaining,
+            )?
+        };
         if certify {
             certificates.push_str(&answer);
         } else {

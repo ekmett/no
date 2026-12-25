@@ -520,6 +520,24 @@ test interprets the suggested term using standard right fold, replication
 and pointwise application on 64 shapes. The type records shape and usage.
 Element order additionally depends on the chosen operations and their laws.
 
+### Shared unknowns in higher-order judgments
+
+For a family with higher-order parameters or premises, ordinary
+`%synth` first tries [LF resolution](src/relational.rs). Direct single typed
+queries also try it before first-order relation search.
+The premises share the unknowns in a constructor instance. Only after
+a branch has filled the unknowns does the checker validate the whole
+term and its linear usage. A failed candidate restores the previous
+substitution and tries another alternative. The bounds are eight
+levels of premises and binders, 96 selected heads and the available
+step budget.
+
+In [the STLC example](examples/stlc.no) the first premise of `evApp`
+determines the lambda body `F`, and the second supplies the argument
+value `V`. The last evaluates `F V`. See [the semantics target](TWELF.md)
+for the scope of the preservation example and the extra checks required
+for a metatheorem over all contexts.
+
 ### Dependent premises
 
 A named parameter can be determined by the conclusion.

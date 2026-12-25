@@ -88,6 +88,7 @@ LF terms for replay.
 - [The structural compiler proof](examples/induction.no) uses the generated induction rule to lift compilation through equality of observations.
 - [Behavioral quotients](LF.md#refinement-and-behavioral-quotients) includes a checked compiler law for all linear continuations.
 - [Data and case analysis](LF.md#data-declarations-and-case-analysis) shows generated eliminators for recursive and indexed families.
+- [Language semantics](TWELF.md) gives executable typing, evaluation and preservation judgments for ordinary and linear lambda calculi.
 - [Quantitative LF](LF.md) covers implicit arguments, term synthesis, usage annotations and refutations.
 
 ## Editor integration

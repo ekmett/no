@@ -1,0 +1,45 @@
+# Call-by-value STLC with higher-order abstract syntax.
+tp : type.
+base : tp.
+arr : tp -> tp -> tp.
+
+tm : type.
+lit : nat -> tm.
+lam : (tm -> tm) -> tm.
+app : tm -> tm -> tm.
+
+of : tm -> tp -> type.
+ofLit : of (lit N) base.
+ofLam : (pi (0 x : tm). of x A -> of (F x) B) -> of (lam F) (arr A B).
+ofApp : of M (arr A B) -> of N A -> of (app M N) B.
+
+eval : tm -> tm -> type.
+evLit : eval (lit N) (lit N).
+evLam : eval (lam F) (lam F).
+evApp : eval M (lam F) -> eval N V -> eval (F V) W -> eval (app M N) W.
+
+id : tm = lam (fn x => x).
+input : tm = app id (lit 42).
+
+# The first two derivations are inputs. The last is the output.
+# In the application case db is the typing proof under a hypothesis.
+# Applying db to v and dv performs substitution in that derivation.
+pres : {0 m v : tm} -> {0 a : tp} -> eval m v -> of m a -> of v a -> type.
+presLit : {0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n}).
+presLam : {0 f : tm -> tm} -> {0 a b : tp} ->
+  {0 d : pi (0 x : tm). of x a -> of (f x) b} ->
+  pres (evLam {f}) (ofLam d) (ofLam d).
+presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
+  {0 e1 : eval m (lam f)} -> {0 e2 : eval n v} -> {0 e3 : eval (f v) w} ->
+  {0 d1 : of m (arr a b)} -> {0 d2 : of n a} ->
+  {0 db : pi (0 x : tm). of x a -> of (f x) b} ->
+  {0 dv : of v a} -> {0 dw : of w b} ->
+  pres e1 d1 (ofLam db) ->
+  pres e2 d2 dv ->
+  pres e3 (db v dv) dw ->
+  pres (evApp e1 e2 e3) (ofApp d1 d2) dw.
+
+# Synthesize both input derivations, then ask for the result typing.
+%synth typed : of input base.
+%synth result : eval input (lit 42).
+%query pres input (lit 42) base result typed _.

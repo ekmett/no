@@ -803,4 +803,27 @@ run(data+"%norm (fn a x => rebuildAll (cons x (nil {a}))) : pi (0 a : type). a -
 assert run(induction.replace("sum (num 19)",f"sum (num {2**290+19})").replace(")) 84.",f")) {2**291+84}."))[-1]=="ok %check"
 print("Induction: structural proof, indexed tail, erased subtrees, linear hypotheses and wrong compiler rejected")
 print("Data: recursive and indexed families, checked cases, scope, usage and positivity")
+
+# Hypothetical judgments with outputs that are inputs to later premises.
+for linear in [False,True]:
+    source=(examples/("linear-stlc.no" if linear else "stlc.no")).read_text()
+    base=source.split("input :")[0]
+    def solve(expr):
+        return run(base+"input : tm = "+expr+". %query eval input _. %query of input _.")
+    assert solve("app id (app id (lit 37))")==["eval input (lit 37)","of input base"]
+    assert solve("app (lam (fn f => app f (lit 0))) id")==["eval input (lit 0)","of input base"]
+    assert solve("app (lit 1) (lit 2)")==["no_answer","no_answer"]
+    assert solve("app (lam (fn x => lit 1)) (lit 42)")==[
+        "eval input (lit 1)", "no_answer" if linear else "of input base"]
+    assert solve("app (app (lam (fn x => lam (fn y => x))) (lit 7)) (lit 42)")==[
+        "eval input (lit 7)", "no_answer" if linear else "of input base"]
+    renamed=source.replace("eval","runCBV").replace("pres","safe").replace("of","hasType")
+    assert "safeApp" in run(renamed, flags=("--proof",))[-1]
+    # Evaluation can use non-linear syntax. An explicit typing proof
+    # still has to respect the local assumption's quantity.
+    dropped="term : of (lam (fn x => lit 1)) (arr base base) = ofLam (fn x h => ofLit)."
+    run(base+dropped,"unused at scope exit" if linear else None)
+    changed=source.replace("{0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n}).",
+                           "pres (evLit {99}) (ofLit {99}) (ofLit {99}).")
+    run(changed,"no ground certificate",flags=("--proof",))
 print(f"PASS: {runs} isolated runs")

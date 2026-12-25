@@ -155,7 +155,7 @@ pub struct Parser {
     pub reports: Vec<(usize, String)>,
     pub certificates: String,
     pub program: Program,
-    objects: Vec<Id>,
+    pub(crate) objects: Vec<Id>,
 }
 pub fn ident(s: &str) -> bool {
     let b = s.as_bytes();
