@@ -544,6 +544,10 @@ allocate : allDifferent [A,B,C,D,E,F,G,H,I] -o
 %query seat _.
 """
 assert run(crowded, "--steps", "1024") == ["no_answer"]
+# Exactly nine values and no forced placement. The same subset
+# remains impossible when the group requires a permutation.
+tight = crowded.replace("allDifferent", "permutation 9").replace("0 5", "1 6")
+assert run(tight, "--steps", "1024") == ["no_answer"]
 for lo in (0, 1000, 1 << 100):
     # Two wires share two nonconsecutive values. The third is forced
     # only when the union has exactly three members.

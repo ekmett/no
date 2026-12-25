@@ -1855,6 +1855,17 @@ impl State {
             return Step::Done;
         }
 
+        // No cheap support move or exact cover proposal. Check each
+        // remaining permutation as an injection without changing any
+        // decoder edges or the support cache's dependency prefixes.
+        if !decoded
+            && c.groups
+                .iter()
+                .any(|g| c.injection(&g.free) == Some(db::Support::Missing))
+        {
+            return Step::Fail;
+        }
+
         let mut best: Option<(Id, Window)> = None;
         let mut masks = residues::Support::default();
         for (&id, d) in &c.bounds {

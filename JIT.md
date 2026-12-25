@@ -61,6 +61,14 @@ group per propagation pass is therefore quadratic in `n`, with at
 most 64 cells. A 65th cell restricted to the same 64 values already
 proves a shortage. Each wakeup reads the current domains again.
 
+Ordinary depth-first search also checks the remaining wires of each
+permutation for a matching. It does this only when the cheaper support
+checks find no missing value or forced placement and exact cover has
+returned no proposal. The check uses the same finite domains whether
+the group came from the library, a specialized comparison family or
+a search primitive. Decoder walks keep their original permutation
+choices and cached support dependencies.
+
 Open lists still use the generating LF clauses. When
 propagation stalls without a finite choice, unfolding exposes scalar
 guards again.
