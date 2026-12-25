@@ -69,10 +69,14 @@ def keys (d : Application) (c : Deck) :=
 
 -- Rebuild the complete display after reading the pivot digits. A
 -- changed later field, literal or repeated occurrence must fail.
-def rank (d : Application) (c : Deck) (proposal : Key) : Option Nat := do
-  let digits := AffinePivots.digits (owners d).owner [] (spine d) proposal
-  guard (key d c (assignment d digits) = proposal)
-  Rectangle.rank (axes d c) digits
+private def locate (owner : Nat → Nat) (fields : List Arg) (runs : Box)
+    (emit : Key → Key) (proposal : Key) : Option Nat := do
+  let digits := AffinePivots.digits owner [] fields proposal
+  guard (emit digits = proposal)
+  Rectangle.rank runs digits
+
+def rank (d : Application) (c : Deck) (proposal : Key) : Option Nat :=
+  locate (owners d).owner (spine d) (axes d c) (key d c ∘ assignment d) proposal
 
 def recover (d : Application) (c : Deck) (proposal : Key) :=
   (rank d c proposal).bind (issue d c)
@@ -88,7 +92,7 @@ theorem select_eq (ok : Checked d c) (i : Nat) : select d c i = (keys d c)[i]? :
 
 theorem rank_iff (ok : Checked d c) (proposal : Key) (i : Nat) :
     rank d c proposal = some i ↔ select d c i = some proposal := by
-  simp [rank,guard,select,Option.bind_eq_some_iff,Option.map_eq_some_iff,
+  simp [rank,locate,guard,select,Option.bind_eq_some_iff,Option.map_eq_some_iff,
     Rectangle.rank_iff (sorted ok)]
   constructor
   · exact fun ⟨eq,hit⟩ => ⟨_,hit,eq⟩
@@ -110,7 +114,7 @@ theorem rank_key (ok : Checked d c) (r : Assignment) :
     apply List.le_antisymm <;> rw [←List.not_lt,lex ok,read] <;> exact List.lt_irrefl _
   have digits : AffinePivots.digits (owners d).owner [] (spine d) (key d c r) =
       (order d).map r := by rw [key,AffinePivots.digits_display]; exact measured ok r
-  simp [rank,digits,guard,display]
+  simp [rank,locate,digits,guard,display]
 
 theorem shown (d : Application) (c r) : (d.shown (row d c r)).toList = key d c r :=
   ComputedPivots.shown d _
@@ -171,14 +175,30 @@ theorem canonical (parsed : Application.parse src all = some d) (ok : Exact d c)
   rw [eq]
   exact ⟨by simp [keys,Rectangle.length],select_eq ok.toChecked⟩
 
+-- Share the dependency partition and axis order across all keys. No
+-- per-key table is needed, including on the witness recovery path.
 def projection (d : Application) (c : Deck) : AnswerSupport.Projection :=
-  ⟨Rectangle.width (axes d c),fun i => (select d c i).getD [],
-   fun k => (recover d c k).map Array.toList⟩
+  let owner := (owners d).owner
+  let labels := order d
+  let runs := axes d c
+  let fields := spine d
+  let read := fun ds i =>
+    let k := owner i
+    SpanCheck.eval (fieldAt c k i) (Rectangle.fill labels ds k)
+  let emit := fun ds => Rectangle.display fields (read ds)
+  let issueAt := fun i => (Rectangle.select runs i).map fun ds => ComputedPivots.row d (read ds)
+  let rankAt := locate owner fields runs emit
+  ⟨Rectangle.width runs,fun i => ((Rectangle.select runs i).map emit).getD [],
+   fun k => ((rankAt k).bind issueAt).map Array.toList⟩
+
+theorem projection_eq (d : Application) (c : Deck) : projection d c =
+    ⟨Rectangle.width (axes d c),fun i => (select d c i).getD [],
+     fun k => (recover d c k).map Array.toList⟩ := rfl
 
 theorem projection_keys (ok : Checked d c) : (projection d c).keys = keys d c := by
   apply List.ext_getElem?
   intro i
-  rw [← AnswerSupport.Projection.key_eq,AnswerSupport.Projection.key?,projection]
+  rw [← AnswerSupport.Projection.key_eq,AnswerSupport.Projection.key?,projection_eq]
   simp only [select_eq ok]
   have len : (keys d c).length = Rectangle.width (axes d c) := by simp [keys,Rectangle.length]
   split
@@ -201,7 +221,7 @@ theorem valid (parsed : Application.parse src all = some d) (ok : Checked d c)
       Statement d.query row.toArray ∧ allow row.toArray ∧
         AnswerSupport.select (AnswerSupport.display d) row = k := by
     rw [Application.realizes_iff parsed,←and_assoc,covers,AnswerSupport.display_eq]
-    simp only [projection,Option.map_eq_some_iff,recover_iff scope ok]
+    simp only [projection_eq,Option.map_eq_some_iff,recover_iff scope ok]
     constructor
     · rintro ⟨vs,⟨member,key⟩,rfl⟩
       simpa using And.intro member key

@@ -436,6 +436,7 @@ roots = [
   "ReplayAdmission",
   "QuadraticProduct",
   "QuadraticOrder",
+  "AnswerOutput",
   "QuadraticAdmission",
   "SwapRemove",
   "BitTape",

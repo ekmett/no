@@ -20,8 +20,11 @@ def pivots (d : Application) := Rectangle.pivots (owners d).owner [] (spine d)
 def order (d : Application) := (pivots d).map (owners d).owner
 def axes (d : Application) (c : Deck) := (order d).map fun k => (c k).2
 
+def fieldAt (c : Deck) (k i : Nat) : Poly :=
+  ((c k).1[i]?).getD (SpanRows.constant 0)
+
 def field (d : Application) (c : Deck) (i : Nat) : Poly :=
-  ((c ((owners d).owner i)).1[i]?).getD (SpanRows.constant 0)
+  fieldAt c ((owners d).owner i) i
 
 def heap (d : Application) (c : Deck) (r : Assignment) (i : Nat) :=
   eval (field d c i) (r ((owners d).owner i))
@@ -164,25 +167,31 @@ theorem single (scope : d.query.Scoped) (c r k) :
 
 -- Compile each owner on its own source atoms. Missing owners are
 -- never read by checked requests, including hidden occurrences.
-private def gather (d : Application) : List Nat → Option Deck
-  | [] => some (fun _ => (#[],[]))
-  | k::ks => do
-    let piece ← PolynomialSupport.compile (freeze d.query (owners d) k)
-    let tail ← gather d ks
+-- A listing may limit the remaining number of rows. Consume an axis
+-- before compiling the next one. Every checked axis has a first digit.
+private def gather (q : Query) (p : Partition) : List Nat → Option Nat → Option Deck
+  | [], _ => some (fun _ => (#[],[]))
+  | k::ks, limit => do
+    let piece ← PolynomialSupport.compile (freeze q p k)
+    let width := RankedRuns.size piece.2
+    guard (limit.all fun n => decide (0 < width ∧ width ≤ n))
+    let tail ← gather q p ks (limit.map (· / width))
     return fun i => if i = k then piece else tail i
 
-def generate (d : Application) : Option Deck := do
-  let c ← gather d (active d)
+def generate (d : Application) (maxRows : Option Nat := none) : Option Deck := do
+  let p := owners d
+  let c ← gather d.query p (AnswerSupport.Components.keys d.query p) maxRows
   guard (check d c)
   return c
 
-private theorem local_compile {ks : List Nat} (built : gather d ks = some c) :
+private theorem local_compile {ks : List Nat} {limit : Option Nat}
+    (built : gather d.query (owners d) ks limit = some c) :
     ∀ k ∈ ks, PolynomialSupport.compile (freeze d.query (owners d) k) = some (c k) := by
-  induction ks generalizing c with
+  induction ks generalizing c limit with
   | nil => simp
   | cons j ks ih =>
-    simp [gather,Option.bind_eq_some_iff] at built
-    obtain ⟨fields,runs,eq,tail,more,rfl⟩ := built
+    simp [gather,guard,Option.bind_eq_some_iff] at built
+    obtain ⟨fields,runs,eq,_,tail,more,rfl⟩ := built
     intro k mem
     by_cases h : k = j
     · simpa [h] using eq
@@ -205,15 +214,15 @@ theorem present {i} (scope : d.query.Scoped) (ok : Checked d c)
   have inside : a.origin < (c ((owners d).owner a.origin)).1.size := by
     rw [size]
     exact (Array.getElem?_eq_some_iff.mp origin).choose
-  simp [field,inside]
+  simp [field,fieldAt,inside]
 
 structure Exact (d : Application) (c : Deck) : Prop extends Checked d c where
   covers : ∀ vs, d.Realizes vs → Image d c vs
 
 -- Supply comes from the checked equations and recovered inverse
 -- windows of each part. No completeness of an opaque filter is needed.
-theorem generated (parsed : Application.parse src all = some d)
-    (hit : generate d = some c) : Exact d c := by
+theorem generated {limit : Option Nat} (parsed : Application.parse src all = some d)
+    (hit : generate d limit = some c) : Exact d c := by
   simp [generate,guard,Option.bind_eq_some_iff] at hit
   obtain ⟨built,ready⟩ := hit
   have ok := checked ready

@@ -2504,6 +2504,25 @@ Adding `y = x(5 − x)` and querying with `x = 1 − X` and `y = Y + 3`
 recovers both input values for every answer. Existing successful
 enumerations retain their original ordering.
 
+[AnswerOutput.lean](AnswerOutput.lean) keeps any successful projection,
+including its witness choices. If all previous plans decline, it tries
+[an independent polynomial product](#ranking-independent-polynomial-components).
+For example, the shared literal `k` below leaves two axes of seven
+values apiece. Each of the 49 keys determines the inputs `X = 1 − x`
+and `Y = y − 2`.
+
+```no
+p : int -> int -> int -> type = x y k =>
+  lt (int_mul (int_add x x) (int_add x k)) 30 &
+  lt (int_mul (int_add y y) (int_add y k)) 30.
+%query all p (sub 1 X) (int_add Y 2) 2.
+```
+
+The full row width includes the hidden inputs. The component field
+table and the complete answer product must each fit 65,536 cells.
+Each axis divides the remaining rank allowance by its size. A failed
+axis or an excessive product declines before the first key is printed.
+
 A wide query can also have disconnected coordinates. Remove the
 condition `x < u` from the two-scale example. Each independent triple
 has three solutions. Solving each triple once and joining the results

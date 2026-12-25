@@ -78,6 +78,50 @@ with tempfile.TemporaryDirectory() as tmp:
     record(8, (-4, -36, 5, -39))
     record(8, (-4, -36, 5, -38), reject=True)
 
+    # The literal k is shared, while x and y come from independent
+    # reflected and translated inputs. Preserve the private order X Y.
+    independent = ("lt (int_mul (int_add x x) (int_add x k)) 30 & "
+                   "lt (int_mul (int_add y y) (int_add y k)) 30")
+    family = f"p : int -> int -> int -> type = x y k => {independent}. "
+    src.write_text(family + "%query p (sub 1 X) (int_add Y 2) 2.")
+    witnesses = {f"p {argument(x)} {argument(y)} 2": [(1-x, y-2)]
+                 for x, y in product(roots, repeat=2)}
+    assert compare(src, witnesses) == list(witnesses)
+    record(8, (-4, 2, 2, 5, 0))
+    record(8, (-4, 2, 2, 0, 5), reject=True)
+
+    # X is also supplied directly. Both occurrences must still agree.
+    src.write_text(f"p : int -> int -> int -> int -> type = x y k v => {independent} & "
+                   "not (ne (int_add x v) 1). %query p (sub 1 X) (int_add Y 2) 2 X.")
+    copies = {f"p {argument(x)} {argument(y)} 2 {argument(1-x)}": [(1-x, y-2)]
+              for x, y in product(roots, repeat=2)}
+    assert compare(src, copies) == list(copies)
+    record(8, (-4, 2, 2, 5, 5, 0))
+    record(8, (-4, 2, 2, 5, 4, 0), reject=True)
+
+    # A direct widening restricts the first axis to naturals. Only Y
+    # remains in the hidden suffix.
+    src.write_text(family + "%query p (of_nat X) (int_add Y 2) 2.")
+    widened = {f"p {x} {argument(y)} 2": [(y-2,)]
+               for x, y in product(roots, repeat=2) if x >= 0}
+    assert compare(src, widened) == list(widened)
+    record(8, (0, -4, 2, -6))
+    record(8, (-1, -4, 2, -6), reject=True)
+
+    # Both displayed fields and both private inputs count toward the
+    # cell limit. A larger first axis still fits on the display alone.
+    def product_box(k):
+        return ("p : int -> int -> type = x y => "
+                f"lt (int_mul (int_add x x) (int_add x 1)) {2*k*(k+1)} & "
+                "lt (int_mul (int_add y y) (int_add y 1)) 8320. "
+                "%query all p (sub 1 X) (int_add Y 2).")
+
+    src.write_text(product_box(64))
+    assert run(lean, "--answer-support", src) == [
+        f"p {argument(x)} {argument(y)}" for x, y in product(range(-64, 64), repeat=2)]
+    src.write_text(product_box(65))
+    run(lean, "--answer-support", src, reject=True)
+
     # One insertion supplies both occurrences of U. The earlier
     # definition of y must now precede the competing square. Using
     # the square to define y would make the final z quartic.

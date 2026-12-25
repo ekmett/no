@@ -648,47 +648,38 @@ theorem support_relax {d p r f g} (small : support d f = some p)
 #print axioms Valid.perm
 #print axioms support_bound
 
-theorem support_exact {source all d allow p} (read : Application.parse source all = some d)
-    (ok : support d allow = some p) :
+theorem Valid.realized {source all} {d : Application} {allow p} (ok : Valid d.query (display d) allow p)
+    (read : Application.parse source all = some d) :
     (p.keys.filter p.accepts).Nodup ∧
       ∀ key, key ∈ p.keys.filter p.accepts ↔
         ∃ a : Array Int, d.Realizes a ∧ allow a = true ∧ (d.shown a).toList = key := by
-  obtain ⟨nd,mem,_⟩ := support_ok ok
+  obtain ⟨nd,mem,_⟩ := ok
   refine ⟨nd.filter _,fun key => ?_⟩
   rw [mem]
   simp only [display_eq,Application.realizes_iff read]
   exact ⟨fun ⟨row,h⟩ => ⟨row.toArray,h⟩,fun ⟨a,h⟩ => ⟨a.toList,by simpa using h⟩⟩
 
-theorem support_witness {source all d allow p key row} (read : Application.parse source all = some d)
-    (ok : support d allow = some p) (hit : p.witness key = some row) :
+theorem support_exact {source all d allow p} (read : Application.parse source all = some d)
+    (ok : support d allow = some p) :
+    (p.keys.filter p.accepts).Nodup ∧
+      ∀ key, key ∈ p.keys.filter p.accepts ↔
+        ∃ a : Array Int, d.Realizes a ∧ allow a = true ∧ (d.shown a).toList = key :=
+  (support_ok ok).realized read
+
+theorem Valid.decoded {source all} {d : Application} {allow p key row}
+    (ok : Valid d.query (display d) allow p) (read : Application.parse source all = some d)
+    (hit : p.witness key = some row) :
     d.Realizes row.toArray ∧ allow row.toArray = true ∧
       key ++ (d.hidden row.toArray).toList = row := by
-  obtain ⟨stmt,extra,shown⟩ := (support_ok ok).witness hit
+  obtain ⟨stmt,extra,shown⟩ := ok.witness hit
   refine ⟨(Application.realizes_iff read).mp stmt,extra,?_⟩
   rw [← shown,display_eq,← Array.toList_append,d.rejoin,List.toList_toArray]
 
-def lines (source : String) : Option (List String) := do
-  let d ← Application.parse source (allowAll := true)
-  let p ← support d
-  return (p.keys.filter p.accepts).map (render d.query)
-
-theorem output {source rows} (ok : lines source = some rows) :
-    ∃ d p, Application.parse source (allowAll := true) = some d ∧
-      support d = some p ∧ (p.keys.filter p.accepts).Nodup ∧
-      rows = (p.keys.filter p.accepts).map (render d.query) ∧
-      ∀ line, line ∈ rows ↔
-        ∃ a : Array Int, d.Realizes a ∧ render d.query (d.shown a).toList = line := by
-  simp [lines,Option.bind_eq_some_iff] at ok
-  obtain ⟨d,parsed,p,found,rfl⟩ := ok
-  obtain ⟨nd,mem⟩ := support_exact parsed found
-  refine ⟨d,p,parsed,found,nd,rfl,fun line => ?_⟩
-  rw [List.mem_map]
-  simp only [mem]
-  constructor
-  · rintro ⟨_,⟨a,h,_,rfl⟩,rendered⟩
-    exact ⟨a,h,rendered⟩
-  · rintro ⟨a,h,rendered⟩
-    exact ⟨_,⟨a,h,trivial,rfl⟩,rendered⟩
+theorem support_witness {source all d allow p key row} (read : Application.parse source all = some d)
+    (ok : support d allow = some p) (hit : p.witness key = some row) :
+    d.Realizes row.toArray ∧ allow row.toArray = true ∧
+      key ++ (d.hidden row.toArray).toList = row :=
+  (support_ok ok).decoded read hit
 
 -- Where the old complete box fits, both plans recover exactly the
 -- same rows. A second projection keeps only one rank for each sum.
@@ -721,5 +712,4 @@ theorem output {source rows} (ok : lines source = some rows) :
 #print axioms support_exact
 #print axioms support_witness
 
-#print axioms output
 end No.AnswerSupport
