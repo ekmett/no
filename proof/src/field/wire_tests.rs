@@ -271,6 +271,8 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
         |i, weight| request[i] = weight,
     )?;
     let claims = result.check(&f, &proof.proof)?;
+    // The same three replies, bridged from a fixed-field commitment.
+    super::bridge::check_case(&f, &bytes, &request, result.values)?;
     // Verify those same three replies through the complete verifier.
     // The retained blocks were copied from the exact hash input.
     let reverse = PreparedReplies::new(&plan, root, &nonce, &compact)?;

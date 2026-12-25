@@ -16,6 +16,9 @@ mod fold;
 mod fri;
 pub(crate) use fri::{Public, Trace};
 mod link;
+// The succinct link prototype in BRIDGE.md is not yet wired into a command.
+#[cfg_attr(not(test), allow(dead_code))]
+mod bridge;
 mod merkle;
 mod padding;
 pub(crate) use padding::{Extended, HORNER};
