@@ -7220,6 +7220,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.MaskedWire.bridge and uniform](MaskedWire.lean) | The three masked byte replies give the five masked residual columns. A bounded adaptive observer sees the same joint counts with the public simulator. | [Tape queries](WireOpening.lean) and [adaptive simulation](AdaptiveMask.lean) |
 | [No.MaskedMix.honest, extracted, constraints and exceptional](MaskedMix.lean) | Using a fixed mask as the base and weighting the quotient first preserves the degree bound and trace extraction. The ideal weight budget covers sixteen draws. | Prospective [batching](Batch.lean) and [sampled path checks](Combined.lean) |
 | [No.MaskedView.uniform and paired](MaskedView.lean) | Joint simulation of the full mixed vector, adaptive rows, masked tape replies and requested mask values at fixed public challenges. | Prospective [masked batch](MaskedMix.lean) |
+| [No.MaskSampler.exact_space, certified and uniform](MaskSampler.lean) | Sampling 2n independent field coefficients gives every allowed mask vector exactly once across all coefficient strings. The in-place FFT agrees with direct evaluation. | [Joint simulation](MaskedView.lean) |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
@@ -7450,6 +7451,16 @@ The initial and subsequent distinct points together must fit the reserve.
 `paired` specializes the distribution equality to both signs of every
 requested pair in draw order, preserving repeats. It permits deterministic
 processing of the joint view, including folds of `V` at public challenges.
+
+[MaskSampler.uniform](MaskSampler.lean) obtains the same joint counts
+from `2n` independent uniform field coefficients for either `M` or `V`.
+`exact_space` proves a bijection between the `q^(2n)` coefficient strings
+and the allowed evaluation vectors. For power-of-two n and a certified
+radix, `certified` identifies the shifted, zero-padded in-place FFT of
+length `4n` with constant-first Horner evaluation on the ordered coset.
+The complete list of strings specifies the distribution. A single
+sample evaluates only one string. The proof assumes uniform draws and
+makes no claim about a runtime sampler.
 
 A protocol still needs to bind the record and reserve to the same
 commitment and authenticate the combined replies. These simulations
