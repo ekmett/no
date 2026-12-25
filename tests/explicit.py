@@ -52,13 +52,25 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, cert = root / "problem.no", root / "evidence"
     for name in ("apply", "swap", "tensor", "transpose", "pythagoras", "imports", "contra", "integers",
-                 "vector-sudoku", "fold-package", "fold-algebra", "layout", "machine"):
+                 "vector-sudoku", "fold-package", "fold-algebra", "layout", "machine", "grids"):
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
 
+    (root / "GridLayout.no").write_bytes((examples / "GridLayout.no").read_bytes())
+    # Each row and box is a permutation, but the columns repeat.
+    # An extra proof of allDifferent can explicitly allow this pattern.
+    boards = (examples / "grids.no").read_text().partition("%query")[0]
+    repeated = "%query sudoku [[1,2,3,4],[3,4,1,2],[1,2,3,4],[3,4,1,2]] 2."
+    source.write_text(boards + "allow : allDifferent [A,B,A,B]. " + repeated)
+    graph = run(no, "--proof-graph", source)
+    verify(source, graph)
+    verify(source, run(no, "--no-jit", "--proof-graph", source))
+    source.write_text(boards + repeated)
+    assert run(no, source).strip() == "no_answer"
+    verify(source, graph, reject=True)
+
     # Replay a single answer to each structured query, including the
     # positions and permutations that the example normally enumerates.
-    (root / "GridLayout.no").write_bytes((examples / "GridLayout.no").read_bytes())
     structured = (examples / "structured.no").read_text()
     source.write_text(structured.replace("%query all ", "%query "))
     compile_proof(source, run(no, "--proof", source))

@@ -130,14 +130,6 @@ hash in `config.cases.square.sha256` and the warm block size in
 Use one driver and checkout with `--no` and `--baseline` to run both
 executables on the same source.
 
-Use `--case grid16` to recover the missing diagonal of a 16×16 grid.
-The driver combines the [typed layout](../examples/GridLayout.no) with
-48 permutation judgments. Each row has one gap, so the expected board
-is unique. Run `python3 benchmarks/test_solve.py Latency.test_grid16`
-to verify the explicit graph and reject it against an altered clue.
-The separate [search clauses](../examples/grids.no) retain the fast
-exhaustive 4×4 decoder control.
-
 Request `--case append32`, `--case reverse32`, `--case revfail32` or
 `--case reverse64` explicitly for larger lists. The failure control asks
 whether a non-palindrome reverses to itself.
@@ -146,6 +138,28 @@ See [scheduling](SCHEDULING.md) for two-worker deadlines, a lab
 demonstration with a separate reviewer and [crew dispatch](SCHEDULING.md#crew-dispatch).
 [Round-robin calendars](ROUND_ROBIN.md) use the checked permutation library
 to schedule a league with fixed games and test cross-division conflicts.
+
+### Checked grids
+
+Use `--case grid16` to recover the missing diagonal of a 16×16 grid.
+The driver combines the [typed layout](../examples/GridLayout.no) with
+48 permutation judgments. Each row has one gap, so the expected board
+is unique. Run `python3 benchmarks/test_solve.py Latency.test_grid16`
+to verify the explicit graph and reject it against an altered clue.
+
+The [runnable example](../examples/grids.no) checks permutations on
+rows and distinctness on columns and boxes. Replace its final query
+with `%query all sudoku _ 2.` to enumerate all 288 boards.
+`python3 benchmarks/test_solve.py Latency.test_grid4` compares that
+multiset with the [native decoder control](../tests/fixtures/native-grids.no).
+The full CI run includes this comparison.
+
+With the release binary at `6a5a655` on one pinned CPU, five alternating
+runs gave median times of 418 ms for the checked enumeration and 8.3 ms
+for the native search. The former reconstructs and checks an LF proof
+for each answer. For the 16×16 diagonal the example’s graph replayed
+at the default allowance while expanded text exceeded it. A 25×25
+diagonal exhausted the LF answer allowance even with graph output.
 
 ## Fibonacci controls
 

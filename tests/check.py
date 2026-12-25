@@ -297,10 +297,12 @@ assert "wrong polarity" in run(sig+"%check decide : perm9 0 1 2 3 4 5 6 7 8.",er
 assert run('%rule go : each [X] (permutation 3) -> r X. %query r [1,_,3].')==['r [1, 2, 3]']
 assert run('%query all permutation 3 [X,X,_].')==['no_answer']
 assert run('%query all between 1 3 _.')==[f'between 1 3 {i}' for i in range(1,4)]
-rules=source('grids')
+rules=(root / "tests/fixtures/native-grids.no").read_text()
 small=run(rules+'%query all sudoku _ 2.')
 assert len(small)==len(set(small))==288
 for line in small: check_grid(ast.literal_eval(line[7:-2]),2,'')
+board, = run(root / "examples/grids.no")
+assert board in small
 print("Sudoku: scalar LF proof, invalid rows, contradiction, 288 distinct 4x4 solutions: pass")
 
 # Every edge colour occurs exactly once at each endpoint. Check a first

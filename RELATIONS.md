@@ -563,6 +563,23 @@ constraints to the rows, columns and boxes of the same 17-clue puzzle.
 Use `--proof-graph` for that larger derivation. Repeated lists in the
 expanded text can exhaust the LF budget even when the graph replays.
 
+### A checked board for any box size
+
+Run `no examples/grids.no` for one 4×4 board or
+`no --proof-graph examples/grids.no` for replayable evidence.
+The [example](examples/grids.no) uses `sudoku Rows B`, where `B` is
+the side length of a box. The layout fixes every row, column and box
+to `B²` cells. A permutation proof for each row puts every cell in
+`1..B²`, so the columns and boxes need only `allDifferent`.
+These are ordinary LF premises. Adding a proof of `allDifferent`
+can change which boards the signature accepts.
+
+To enumerate all 288 boards, replace the example’s final query with
+`%query all sudoku _ 2.` Each answer gets its own check. For a
+larger puzzle, supply the clues in `Rows` and leave gaps as `_`.
+The [grid measurements](benchmarks/README.md#checked-grids) cover
+the cost of enumeration and the limits on larger proofs.
+
 ## Scalar Sudoku
 
 [The 17-clue example](examples/sudoku.no) defines `perm9` in No.
@@ -3584,10 +3601,13 @@ prefix and answer as counting each occurrence, including aliases. The
 proof assumes unbounded revisions. Translating Rust to Lean and deriving
 the initial bounds from solver state remain separate obligations.
 
-On `examples/grids.no` followed by `%query all sudoku _ 2.`, the default
-seed with `--draw --adaptive` enumerates 288 answers. The regression
-test compares the complete output including every address against cold
-replay. It also compares the solutions with ordinary depth-first search.
+The [decoder regression](tests/decoder.py) runs the
+[native grid fixture](tests/fixtures/native-grids.no) with
+`%query all sudoku _ 2.` and `--draw --adaptive`. It compares the
+complete output including every address against cold replay, then
+compares the 288 solutions with ordinary depth-first search.
+The [checked board](examples/grids.no) uses different clauses and can
+assign different addresses to the same solutions.
 
 ## Weighted choices and restarts
 

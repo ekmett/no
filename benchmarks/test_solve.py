@@ -117,6 +117,23 @@ print('no_answer\\n' * text.count('%query'), end='')
             self.assertIn("first_ms", data["backends"]["no"]["cases"]["hoasfail4"])
             self.assertIn("first_ms", data["backends"]["no"]["cases"]["square"])
 
+    def test_grid4(self):
+        no = os.environ.get("NO", cases.ROOT / "target/release/no")
+        native = (cases.ROOT / "tests/fixtures/native-grids.no").read_text()
+        checked = (cases.EXAMPLES / "grids.no").read_text().partition("%query")[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "board.no"
+            layout = cases.EXAMPLES / "GridLayout.no"
+            source.with_name(layout.name).write_bytes(layout.read_bytes())
+
+            def boards(program):
+                source.write_text(program + "%query all sudoku _ 2.")
+                return subprocess.check_output([no, source], text=True, timeout=30).splitlines()
+
+            reference = boards(native)
+            self.assertEqual(len(set(reference)), 288)
+            self.assertCountEqual(boards(checked), reference)
+
     def test_grid16(self):
         no = os.environ.get("NO", cases.ROOT / "target/release/no")
         checker = os.environ.get("NO_CHECK", cases.ROOT / "target/release/no-check")
