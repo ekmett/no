@@ -58,6 +58,20 @@ coalesced block records `null` and suppresses the affected warm median and
 ratio. JSON records the method, version, input and binary hashes, block
 sizes, timed answer counts and individual times in milliseconds.
 
+## Search and checking
+
+To isolate answer checking, run this optional diagnostic from the checkout.
+
+```sh
+cargo test --release --locked --features bench --bin no solver_phases::solve_cost -- --exact --ignored --nocapture
+```
+
+Each row reports median nanoseconds over eleven paired trials after two
+warmups. Both paths start with a fresh search on one prepared signature
+and must return the same expected answer. The checked path also records
+the derivation, reconstructs the claim and verifies it in the LF kernel.
+The difference includes all three costs.
+
 ## Workloads
 
 | Cases | Task |

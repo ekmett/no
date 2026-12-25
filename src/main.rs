@@ -313,3 +313,7 @@ fn main() {
         std::process::exit(2);
     }
 }
+
+#[cfg(all(test, feature = "bench"))]
+#[path = "../tests/bench/solver_phases.rs"]
+mod solver_phases;
