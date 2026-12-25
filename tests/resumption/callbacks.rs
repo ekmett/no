@@ -15,11 +15,26 @@ enum Behavior {
     ChangeValue,
 }
 
-struct Reference<C> {
-    provider: C,
+pub(super) struct Reference<C> {
+    pub(super) provider: C,
     behavior: Behavior,
     repeated: std::cell::Cell<bool>,
     events: std::cell::RefCell<Vec<Probe>>,
+}
+
+impl<C> Reference<C> {
+    pub(super) fn fixed(provider: C) -> Self {
+        Self {
+            provider,
+            behavior: Behavior::Fixed,
+            repeated: Default::default(),
+            events: Default::default(),
+        }
+    }
+
+    pub(super) fn take(&self) -> Vec<Probe> {
+        self.events.take()
+    }
 }
 
 impl<C: Client> Client for Reference<C> {
@@ -149,12 +164,7 @@ fn inconsistent_callbacks_remain_visible_to_replay() {
 fn decreasing_any_horizon_is_atomic() {
     let mut pool = Pool::new();
     let w = Word::small;
-    let client = Reference {
-        provider: Example::new(w(20)),
-        behavior: Behavior::Fixed,
-        repeated: Default::default(),
-        events: Default::default(),
-    };
+    let client = Reference::fixed(Example::new(w(20)));
     let mut session = Session::new(&mut pool, &client, &[], 2, vec![w(99)], vec![w(13)]);
     let previous = Limits {
         replies: 2,

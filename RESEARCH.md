@@ -591,9 +591,13 @@ constructs a finite accepted log for any checkpoint and bounds the
 pulse and callback counts of all accepted logs. The [history and
 partition laws](LF.md#sharing-read-histories-across-advances) recover
 the exact logical callbacks from shared prefixes and show that splitting
-a run preserves their order. Next relate the Rust iterator and mutable
-state to those laws for arbitrary clients satisfying the fixed-provider
-contract.
+a run preserves their order. The [absolute update law](LF.md#checking-absolute-session-updates)
+handles arbitrary requests to a fixed provider, including unchanged
+windows and atomic rejection of a decrease. [Fresh source evaluation](tests/resumption/fresh.rs)
+checks the Rust session on generated schedules. A general Rust
+refinement still needs to relate each iterator step and mutation of the
+stack, command budget, saved path and scan offset to the checked
+transition, preserving exactly the calls observed by the client.
 
 ## Reproduction
 

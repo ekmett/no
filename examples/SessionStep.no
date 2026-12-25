@@ -1,0 +1,100 @@
+# Check this driver and its imports with no --steps 1500000 examples/SessionStep.no.
+%import Caller.
+%import resumption.
+%import ProbeTrace.
+%import ProbeCost.
+%import CursorCode.
+%import CursorWindow.
+%open Caller.
+%open resumption.
+%open ProbeTrace.
+%open ProbeCost.
+%open CursorCode.
+%open CursorWindow.
+%use foundation.
+
+# Arguments are pairs of old and requested absolute horizons, in
+# reply, read, command order. Reject any decrease before running a pulse.
+%data change : type where
+  growing : change.
+  lower : change.
+%end.
+compareLimit : depth -o depth -> change =
+  n => depth_ind (d => depth -> change) n
+    <m => growing, d next m => case m of
+       | zero => lower
+       | tick t => next t
+     end>.
+both : change -o change -> change = x y => case x of
+  | growing => y
+  | lower => lower
+end.
+limits : depth -> depth -> depth -> depth -> depth -> depth -> change =
+  r s t v d e => both (compareLimit r s) (both (compareLimit t v) (compareLimit d e)).
+
+# The observation contains either the new limits and new receipt,
+# or the old limits and the untouched cursor with an empty log.
+%data outcome : type -> type where
+  accepted : depth -> depth -> depth -> receipt A -o outcome A.
+  rejected : depth -> depth -> depth -> receipt A -o outcome A.
+%end.
+
+# Once the cursor has no outstanding probes, later iterations are
+# stationary. The step needs no log or stopping time from the caller.
+drain : pi (0 a : type). generator a -> pulses -> env ->
+    depth -> depth -> depth -> depth -> depth -> cursor a -> receipt a =
+  a gen send rho r s t v extra prior =>
+    iterate (receipt a) (x => pulse a x gen send rho s v)
+      (windowCost a (materialize a prior) gen r s t v extra)
+      (reopen a prior r t extra).
+
+attempt : pi (0 a : type). generator a -> pulses -> env ->
+    depth -> depth -> depth -> depth -> depth -> depth -> depth -> cursor a ->
+    change -o outcome a =
+  a gen send rho r s t v d e i prior check =>
+    case check return (c => outcome a) of
+      | growing => accepted s v e (drain a gen send rho r s t v (distance d e) prior)
+      | lower => rejected r t d (logged i prior noVisits)
+    end.
+advanceSession : pi (0 a : type). generator a -> pulses -> env ->
+    depth -> depth -> depth -> depth -> depth -> depth -> depth -> cursor a -> outcome a =
+  a gen send rho r s t v d e i prior =>
+    attempt a gen send rho r s t v d e i prior (limits r s t v d e).
+
+# The computed guard either supplies all three growth proofs, or
+# identifies a strictly lowered component. Equality counts as growth.
+decrease : depth -> depth -> depth -> depth -> depth -> depth -> type =
+  r s t v d e => budget (tick s) r + (budget (tick v) t + budget (tick e) d).
+inspectLimit : pi (1 x : depth) (w y : depth) (0 p : change -> type).
+    (budget x y -> p growing) -> (budget (tick y) x -> p lower) ->
+    p (compareLimit x y) =
+  byDepth (u => pi (w v : depth) (0 p : change -> type).
+      (budget u v -> p growing) -> (budget (tick v) u -> p lower) ->
+      p (compareLimit u v))
+    (v p yes no => yes (fromZero v))
+    (n ih v => case v return (m => pi (0 p : change -> type).
+         (budget (tick n) m -> p growing) -> (budget (tick m) (tick n) -> p lower) ->
+         p (compareLimit (tick n) m)) of
+       | zero => p yes no => no (more zero n (fromZero n))
+       | tick m => p yes no => ih m p
+           (b => yes (more n m b))
+           (b => no (more (tick m) n b))
+     end).
+inspectLimits : pi (w r s t v d e : depth) (0 p : change -> type).
+    (budget r s -> budget t v -> budget d e -> p growing) ->
+    (decrease r s t v d e -> p lower) -> p (limits r s t v d e) =
+  r s t v d e p yes no =>
+    inspectLimit r s (x => p (both x (both (compareLimit t v) (compareLimit d e))))
+      (rs => inspectLimit t v (x => p (both x (compareLimit d e)))
+        (tv => inspectLimit d e p (yes rs tv) (ed => no (inr (inr ed))))
+        (vt => no (inr (inl vt))))
+      (sr => no (inl sr)).
+sameLimit : pi (1 n : depth). eq change (compareLimit n n) growing =
+  n => depth_ind (d => eq change (compareLimit d d) growing) n
+    <refl change growing, d ih => ih>.
+sameLimits : pi (w r t d : depth). eq change (limits r r t t d d) growing =
+  r t d => sym change (compareLimit r r) growing (sameLimit r)
+    (x => eq change (both x (both (compareLimit t t) (compareLimit d d))) growing)
+    (sym change (compareLimit t t) growing (sameLimit t)
+      (x => eq change (both x (compareLimit d d)) growing)
+      (sameLimit d)).

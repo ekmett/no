@@ -2286,6 +2286,47 @@ reject a limit one below the observed callback count and removal of
 the unchanged window. Removing that window preserves both the complete
 event stream and the final state.
 
+### Checking absolute session updates
+
+[`advanceSession`](examples/SessionStep.no) takes old and requested
+absolute limits, a saved cursor and the first unread pulse. A successful
+step grants just the difference between the two command limits. It
+returns the ordered callback log, the new offset and the cursor. The
+reference driver uses a finite bound computed with the pure provider
+functions. After reaching a fixed point, any extra iterations leave
+the receipt unchanged.
+
+The [session law](examples/SessionLaw.no) compares every update with
+fresh execution for an arbitrary fixed provider. `startCurrent` reaches
+the first request from a source expression and its suffix at zero
+horizons. This accounts for silent instructions before the first pause.
+`advanceCurrent` classifies each request and supplies one of two results.
+
+- Any decrease returns the old limits, cursor and offset, with an empty
+  log. `rejects` gives this identity independently of prior execution.
+- For a legal update, appending its callbacks to the earlier log gives
+  the exact fresh trace at the requested limits, including repeated
+  addresses. The result restores the invariant for the next request.
+  At unchanged limits `unchanged` preserves the entire deferred path
+  and emits no callbacks.
+
+[Text and graph replay](tests/resumption/attempts.rs) compare actual
+Rust advances with this driver through rejections and recovery.
+The [independent Rust model](tests/resumption/fresh.rs) recursively
+evaluates small expressions from the beginning at each legal update.
+It reconstructs the pending operands on a blocked read and checks the
+borrowed pointers, stack, history, remaining length, command budget and
+offset. It compares the full call sequence with both the provider's own
+record and the session observer. The optional sweep checks every ordered
+pair of requests with all three horizons in `0..=3` across 24 fixtures.
+
+```sh
+cargo test --release --locked --test resumption fresh::all_horizon_pairs -- --ignored
+```
+
+These concrete comparisons exercise the Rust implementation. The
+general proof covers the checked No transition.
+
 ### Checking native probe logs
 
 `advance_observed` runs the same transition and reports each provider
@@ -2399,6 +2440,8 @@ no --steps 1800000 examples/CursorCount.no
 no --steps 1500000 examples/CursorWindow.no
 no --steps 1700000 examples/CursorLift.no
 no --steps 5000000 examples/CursorSchedule.no
+no --steps 1500000 examples/SessionStep.no
+no --steps 5500000 examples/SessionLaw.no
 no --steps 1600000 examples/ProbeWindow.no
 no --steps 1600000 examples/ProbeHistory.no
 no --steps 2400000 examples/ProbeTotal.no

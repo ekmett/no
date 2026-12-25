@@ -190,6 +190,31 @@ struct Recording {
 #[path = "resumption/callbacks.rs"]
 mod callbacks;
 
+#[path = "resumption/fresh.rs"]
+mod fresh;
+
+#[path = "resumption/attempts.rs"]
+mod attempts;
+
+impl Probe {
+    fn literal(event: Event<'_>) -> Self {
+        match event {
+            Event::Test {
+                pulse,
+                history,
+                address,
+                supplied,
+            } => Self::Read(
+                pulse,
+                ObservedHistory::Literal(history.into()),
+                address,
+                supplied,
+            ),
+            other => other.into(),
+        }
+    }
+}
+
 impl From<Event<'_>> for Probe {
     fn from(event: Event<'_>) -> Self {
         match event {
