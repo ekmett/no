@@ -1,3 +1,4 @@
+import Relabel
 import FreeList
 import PlanText
 
@@ -273,4 +274,93 @@ theorem minimum {source p} (parsed : TextRecord.decodePlan source = some p) :
 #print axioms checked_scope
 #print axioms checked
 #print axioms minimum
+-- The inverse stored in a valid relabeling gives injectivity. Both
+-- maps are extended by the identity outside the wire table.
+theorem wire_map {p q r s} (ok : Relabel.valid p q r s = true) :
+    FreeList.Renaming p.slots.length (Relabel.index r) := by
+  obtain ⟨⟨_,_,_,_,_,size,back⟩,within⟩ := Relabel.valid_iff.mp ok
+  have unchanged (i : Nat) (out : ¬ i < p.slots.length) : Relabel.index r i = i := by
+    simp [Relabel.index,show r.size ≤ i by omega]
+  have inverse (i) : Relabel.index s (Relabel.index r i) = i := by
+    by_cases hi : i < p.slots.length
+    · exact (within _ hi).2.1
+    · rw [unchanged i hi]
+      simp [Relabel.index,show s.size ≤ i by omega]
+  constructor
+  · intro i
+    by_cases hi : i < p.slots.length
+    · exact iff_of_true (within _ hi).1 hi
+    · rw [unchanged i hi]
+  · intro i j
+    exact ⟨fun e => by simpa only [inverse] using congrArg (Relabel.index s) e,congrArg _⟩
+
+theorem mapped_reads (f g) : reads (Relabel.gate f g) = (reads g).map f := by
+  cases g <;> rfl
+
+def Row.relabel (f : Nat → Nat) (r : Row) : Row :=
+  ⟨r.births.map f, r.operands.map f, by
+    intro i hi
+    obtain ⟨j,atRow,rfl⟩ := List.mem_map.mp hi
+    exact List.mem_map_of_mem (r.contact _ atRow)⟩
+
+private theorem mapped_starts {n f} (ok : FreeList.Renaming n f)
+    {left right : Nat → Bool} (same : ∀ i, right (f i) = left i) (seen xs) :
+    SlotSweep.starts right (seen.map f) (xs.map f) = (SlotSweep.starts left seen xs).map f := by
+  induction xs generalizing seen with
+  | nil => rfl
+  | cons i xs ih =>
+    rw [List.map_cons,SlotSweep.starts,SlotSweep.starts,same,← List.map_cons,ih]
+    simp only [ok.mem]
+    split <;> rfl
+
+private theorem mapped_scan {n f} (ok : FreeList.Renaming n f) (gs)
+    {left right : Std.HashSet Nat} (same : ∀ i, f i ∈ right ↔ i ∈ left) :
+    scan (gs.map (Relabel.gate f)) right = (scan gs left).map (Row.relabel f) := by
+  induction gs generalizing left right with
+  | nil => rfl
+  | cons g gs ih =>
+    have fresh (i) : (!right.contains (f i)) = (!left.contains i) := by
+      apply Bool.eq_iff_iff.mpr
+      simp only [Bool.not_eq_true',← Bool.not_eq_true,Std.HashSet.contains_iff_mem,same]
+    have head : row right (Relabel.gate f g) = Row.relabel f (row left g) := by
+      simp only [row,Row.relabel,mapped_reads]
+      have births := mapped_starts ok (left:=fun i => !left.contains i)
+        (right:=fun i => !right.contains i) fresh [] (reads g)
+      simp only [List.map_nil] at births
+      congr 1
+    rw [List.map_cons,scan,scan,List.map_cons,head,mapped_reads]
+    congr 1
+    apply ih
+    intro i
+    simp only [Std.HashSet.mem_insertMany_list,List.contains_iff,same,ok.mem]
+
+theorem mapped_rows {p q r s} (ok : Relabel.valid p q r s = true) :
+    rows q = (rows p).map (Row.relabel (Relabel.index r)) := by
+  rw [rows,rows,(Relabel.valid_iff.mp ok).1.2.2.1]
+  exact mapped_scan (wire_map ok) _ (by simp)
+
+theorem transport {p q r s} (ok : Relabel.valid p q r s = true) :
+    (allocate q).peak = (allocate p).peak ∧
+    ∀ i, (allocate q).slot (Relabel.index r i) = (allocate p).slot i ∧
+      first q.gates (Relabel.index r i) = first p.gates i := by
+  have mapOk := wire_map ok
+  obtain ⟨⟨_,slots,gates,_⟩,_⟩ := Relabel.valid_iff.mp ok
+  have placed := FreeList.transport (starts:=Row.births) (uses:=Row.operands)
+    (rename:=Row.relabel (Relabel.index r)) mapOk (fun _ => rfl) (fun _ => rfl) (rows p)
+  rw [allocate,allocate,← slots,mapped_rows ok]
+  refine ⟨placed.1,fun i => ⟨placed.2 i,?_⟩⟩
+  rw [gates]
+  induction p.gates with
+  | nil => rfl
+  | cons g gs ih =>
+    have touch : (reads (Relabel.gate (Relabel.index r) g)).contains (Relabel.index r i) =
+        (reads g).contains i := by
+      apply Bool.eq_iff_iff.mpr
+      rw [mapped_reads,List.contains_iff,List.contains_iff,mapOk.mem]
+    simp only [first,List.map_cons,List.findIdx_cons,touch] at ih ⊢
+    rw [ih]
+
+#print axioms wire_map
+#print axioms mapped_rows
+#print axioms transport
 end No.FieldAllocation

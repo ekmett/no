@@ -467,4 +467,104 @@ theorem last_earlier (uses : E → List Nat) (pre post : List E) (i) :
 #print axioms last_earlier
 #print axioms allocated
 #print axioms lower
+
+-- A relabeling changes table keys only. The available slots, their
+-- order, and the peak reached so far agree after every event.
+structure Renaming (n : Nat) (f : Nat → Nat) : Prop where
+  inside : ∀ i, f i < n ↔ i < n
+  eq : ∀ i j, f i = f j ↔ i = j
+
+theorem Renaming.mem {n f} (valid : Renaming n f) {i xs} :
+    f i ∈ List.map f xs ↔ i ∈ xs := by simp [valid.eq]
+
+private structure Matches (n : Nat) (f : Nat → Nat) (s t : Pool) : Prop where
+  left : s.table.size = n
+  right : t.table.size = n
+  free : s.free = t.free
+  peak : s.peak = t.peak
+  address : ∀ i, s.get i = t.get (f i)
+
+private theorem mapped_write {n f s t} (valid : Renaming n f) (ok : Matches n f s t) (z) :
+    Matches n f (occupy s z) (occupy t (f z)) := by
+  have same : draw s = draw t := by simp [draw,ok.free,ok.peak]
+  rw [occupy,occupy,same]
+  refine ⟨by simp [ok.left],by simp [ok.right],rfl,rfl,?_⟩
+  intro i
+  simp only [Pool.get,Array.getElem?_setIfInBounds,ok.left,ok.right,valid.eq,valid.inside]
+  split
+  · rfl
+  · exact ok.address i
+
+private theorem mapped_enter {n f s t} (valid : Renaming n f) (ok : Matches n f s t) (ids) :
+    Matches n f (enter s ids) (enter t (ids.map f)) := by
+  induction ids generalizing s t with
+  | nil => exact ok
+  | cons i ids ih => exact ih (mapped_write valid ok i)
+
+private theorem mapped_retire {n f s t} (ok : Matches n f s t) (ids) :
+    Matches n f (retire s ids) (retire t (ids.map f)) := by
+  refine ⟨ok.left,ok.right,?_,ok.peak,ok.address⟩
+  have eq : s.get = t.get ∘ f := funext ok.address
+  simp [retire,List.filterMap_map,eq,ok.free]
+
+private theorem mapped_once {n f} (valid : Renaming n f) (xs : List Nat) :
+    (xs.map f).eraseDups = xs.eraseDups.map f := by
+  match xs with
+  | [] => rfl
+  | i::xs =>
+    have same : (fun j => !(f j == f i)) = (fun j => !(j == i)) := by
+      funext j
+      apply Bool.eq_iff_iff.mpr
+      simp [← Bool.not_eq_true,valid.eq]
+    rw [List.map_cons,List.eraseDups_cons,List.filter_map,List.eraseDups_cons,List.map_cons,
+      Function.comp_def,same,mapped_once valid]
+termination_by xs.length
+decreasing_by exact Nat.lt_succ_of_le (List.length_filter_le ..)
+
+private theorem mapped_closing {uses : E → List Nat} {n f} (valid : Renaming n f)
+    {rename : E → E} (access : ∀ e, uses (rename e) = (uses e).map f) (e es) :
+    closing uses (rename e) (es.map rename) = (closing uses e es).map f := by
+  have later : (es.map rename).flatMap uses = (es.flatMap uses).map f := by
+    induction es with
+    | nil => rfl
+    | cons a es ih => simp [access,ih]
+  rw [closing,closing,access,mapped_once valid,List.filter_map,later]
+  congr 1
+  apply List.filter_congr
+  intro i _
+  apply Bool.eq_iff_iff.mpr
+  simp only [Function.comp_apply,Bool.not_eq_true',← Bool.not_eq_true,List.contains_iff,valid.mem]
+
+private theorem mapped_steps {starts uses : E → List Nat} {n f} (valid : Renaming n f)
+    {rename : E → E} (birth : ∀ e, starts (rename e) = (starts e).map f)
+    (access : ∀ e, uses (rename e) = (uses e).map f)
+    (es : List E) {s t} (ok : Matches n f s t) :
+    Matches n f (execute starts uses es s) (execute starts uses (es.map rename) t) := by
+  induction es generalizing s t with
+  | nil => exact ok
+  | cons e es ih =>
+    rw [List.map_cons,execute_cons,execute_cons,birth,mapped_closing valid access]
+    exact ih (mapped_retire (mapped_enter valid ok _) _)
+
+theorem transport {starts uses : E → List Nat} {n f} (valid : Renaming n f)
+    {rename : E → E} (birth : ∀ e, starts (rename e) = (starts e).map f)
+    (access : ∀ e, uses (rename e) = (uses e).map f) (es : List E) :
+    let left := allocate starts uses n es
+    let right := allocate starts uses n (es.map rename)
+    right.peak = left.peak ∧ ∀ i, right.slot (f i) = left.slot i := by
+  let init : Pool := ⟨Array.replicate n none,[],0⟩
+  have initial : Matches n f init init := by
+    refine ⟨by simp [init],by simp [init],rfl,rfl,?_⟩
+    intro i
+    simp [Pool.get,init,Array.getElem?_replicate,valid.inside]
+  have eq := mapped_steps valid birth access es initial
+  have get (s : Pool) (i : Nat) : s.colors.slot i = (s.get i).getD s.peak := by
+    simp only [Pool.colors,Colors.slot,Pool.get,Array.getElem?_map]
+    cases s.table[i]? <;> rfl
+  refine ⟨eq.peak.symm,?_⟩
+  intro i
+  simp only [allocate,get]
+  rw [eq.address,eq.peak]
+
+#print axioms transport
 end No.FreeList

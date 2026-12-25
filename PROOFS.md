@@ -1404,6 +1404,15 @@ record and checks its signed tuple against the original source. It
 also tests that the existing linker rejects a changed plan as a
 substitute for that source's plan.
 
+The [field allocator](formal/FieldAllocation.lean) preserves each
+corresponding wire's first arithmetic read and physical slot.
+[SweepRelabel.lean](formal/SweepRelabel.lean) proves that the ordered
+list of cache misses changes only by the wire map. With separate valid
+pins and a common field, the two forward folds agree. On two accepted
+assignments the fused reverse passes also agree on all five weighted
+columns, cleared scratch and rejection of the wrong weight count.
+The Rust comparison sends both layouts' actual projection logs to Lean.
+
 For **fixed gate order**, assigning increasing destination IDs in
 definition order minimizes peak integer scratch over all permutations of
 those IDs and all checked slot assignments.
@@ -1424,8 +1433,10 @@ expanded byte order and commitment can change.
 ```sh
 cargo build --release --locked --bin no-check
 cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
-(cd formal && lake build DestinationOrder DestinationPeak no-lean)
+(cd formal && lake build DestinationOrder SweepRelabel no-lean)
 NO_JOBS=1 python3 proof/bench/destinations.py
+cargo test --release --locked --manifest-path proof/Cargo.toml --features bench --lib \
+  tape::slot_tests::destinations::moved_products -- --exact
 cargo test --release --locked --manifest-path proof/Cargo.toml --features bench --lib \
   tape::slot_tests::destinations::encoded_limit -- --exact --ignored
 ```

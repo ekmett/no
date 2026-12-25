@@ -1772,6 +1772,17 @@ checks this transformation and the recovered source answer. A
 serialized candidate must itself decode successfully, since widening
 decimal addresses can exceed the statement byte limit.
 
+The field schedule behaves differently under a checked renaming.
+[FreeList.transport](FreeList.lean) preserves the sequence of available
+addresses. [FieldAllocation.transport](FieldAllocation.lean) shows that
+each corresponding wire retains its first arithmetic use and physical
+field slot, including the unused sentinel. [SweepRelabel.lean](SweepRelabel.lean)
+then compares both expanded and residual observations in one field.
+After each statement passes its own pin check, the forward fold has the
+same result and the same ordered cache misses with wire IDs remapped.
+The fused reverse pass agrees on the final bias and cleared slots,
+including rejection when the number of weights is wrong.
+
 For a single compact verification, [ExactSweep.monitor_eq](ExactSweep.lean)
 allows a gate observer to read operands and the newly written result
 before scratch reuse. The gate fold agrees with reading the entire final
@@ -2033,6 +2044,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ExactSweep.visit_prefix and visit_all](ExactSweep.lean) | After successful replay, skipping checks preserves slot ownership and returns the same words through any requested declaration. | [Checked boundary visits](../proof/src/tape/boundary.rs) |
 | [No.Relabel.equivalent and transport](Relabel.lean) | A checked permutation of omitted destinations transports compact replay and preserves both row layouts at a common field projection. | [Renaming benchmark](../proof/bench/destinations.rs) |
 | [No.DestinationOrder.minimum, least_permutation and replay](DestinationOrder.lean) | Definition order minimizes integer scratch over all destination permutations at fixed gate order. Inverse readback restores the original wire vector. | [Signed reconstruction](RelabelCases.lean) |
+| [No.FreeList.transport](FreeList.lean) and [No.FieldAllocation.transport](FieldAllocation.lean) | Each renamed wire retains its first arithmetic use and physical field slot. The free list and peak agree. | [Renumbered plans](../proof/bench/destinations.rs) |
+| [No.Relabel.forward, reverse_result and reverse_allocated](SweepRelabel.lean) | Under a common field and separate successful pins, forward logs and row folds correspond. Fused sweeps on accepted endpoints agree on the full reverse result. | [Projection logs](RelabelCases.lean) and [changed products](../proof/bench/destinations.rs) |
 | [No.DestinationOrder.same_opening and source](DestinationOrder.lean) | A successfully decoded rewrite preserves acceptance of compact bytes and recovers the original signed answer after restoring the full record. | [Serialized plans](../proof/bench/destinations.rs) |
 | [No.DestinationPeak.timely, attained and least](DestinationPeak.lean) | A gate witness meeting the exact peak proves minimality across all checked renamings with fixed gate order. | [Reproduction](../proof/bench/destinations.py) |
 | [No.ExactSweep.resident](ExactSweep.lean) and [No.ExactPeak.minimum and replay](ExactPeak.lean) | Simultaneously needed reconstructed words bound exact scratch. A matching checked allocation is minimal and preserves both success and rejection. | [Integer allocator tests](../proof/src/tape/slot_tests.rs) |

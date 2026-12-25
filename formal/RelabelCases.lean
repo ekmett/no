@@ -1,5 +1,6 @@
 import DestinationOrder
 import DestinationPeak
+import SweepRelabel
 
 /- Cross-check the experimental Rust producer against the total order
    construction. The ordinary signed linker still sees its own plan. -/
@@ -19,10 +20,16 @@ private def verify (d : SignedText.Problem) (plan rewritten maps payload : Strin
   let p ← TextRecord.decodePlan plan
   let q ← TextRecord.decodePlan rewritten
   guard (p = d.ring)
-  let [f,g,slots,peak,next,bound] := maps.trim.splitOn "\n" | failure
+  let [f,g,slots,peak,next,bound,oldAll,newAll,oldRest,newRest] :=
+    maps.trim.splitOn "\n" | failure
   let t := DestinationOrder.order p
   guard (q = t.plan ∧ numbers f = some t.forward.toList ∧ numbers g = some t.inverse.toList)
   guard (Relabel.valid p q t.forward t.inverse && Relabel.valid q p t.inverse t.forward)
+  -- The model stores fresh addresses newest first. Rust appends them.
+  let log (m : ResidualSweep.Mode) (plan : Plan) :=
+    String.intercalate " " ("misses" :: (ForwardSweep.missOrder m plan).reverse.map toString)
+  guard (oldAll = log .expanded p ∧ newAll = log .expanded q ∧
+    oldRest = log .residual p ∧ newRest = log .residual q)
   let (before,saved) ← allocation slots peak
   let (after,w) ← allocation next bound
   let allocated (r : Plan) (c : SlotSweep.Colors) :=

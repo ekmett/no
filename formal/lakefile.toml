@@ -158,6 +158,7 @@ roots = [
   "SlotPeak",
   "FreeList",
   "FieldAllocation",
+  "SweepRelabel",
   "ExactSweep",
   "PlanSchedule",
   "RecordLimbs",

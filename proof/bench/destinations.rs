@@ -84,6 +84,72 @@ fn median<T: Ord + Copy>(mut values: [T; REPS]) -> T {
     values[REPS / 2]
 }
 
+// Log first projections in the verifier's actual order, comparing every
+// retained row with the separate prover traversal.
+fn observations(
+    tape: &Tape<'_>,
+    layout: Layout,
+    f: &Field,
+    boundary: &str,
+    input: &[u64],
+) -> Result<Vec<usize>, String> {
+    let reads = std::cell::RefCell::new(Default::default());
+    let mut pending = Tape::compile(tape.graph)?.pending(boundary)?;
+    pending.observe(&reads);
+    let mut rows = tape.rows(layout, f, input)?;
+    let count = pending.checked_rows(f, layout, |_, _| {}, &mut |row| {
+        assert_eq!(Some(row), rows.next());
+    })?;
+    assert_eq!(None, rows.next());
+    let log = reads.into_inner().projections;
+    assert_eq!(log.len(), count);
+    Ok(log)
+}
+
+// The square and its consumer trade declaration positions. Both
+// products change, and the comparison-only input has no field slot.
+#[test]
+fn moved_products() -> Result<(), String> {
+    let source = "NO-NAT-1 16\nv\nv\nv\nv\nv\nv\nk 7\n\
+                  lt 1 4\nadd 1 6 5\nmul 5 5 3\nmul 3 2 0\neq 3 3\nlt 3 0\n";
+    let p = Plan::parse(source)?;
+    let (encoded, forward, _) = reorder(&p, source);
+    let q = Plan::parse(&encoded)?;
+    let f = Field::select(&[19; 32])?;
+    for layout in [Layout::Expanded, Layout::Residual] {
+        let run = |plan: &Plan| -> Result<_, String> {
+            let decode = |data| {
+                Tape::compile(plan)?
+                    .decode_boundary(data)
+                    .map(|b| b.into_tape(None))
+            };
+            let (_, old) = decode("$boundary 2 3 42")?;
+            let (tape, new) = decode("$boundary 4 2 42")?;
+            let misses = observations(&tape, layout, &f, "$boundary 4 2 42", &new)?;
+            let count = tape.committed(layout).count();
+            let weights = |n| (1..=n).map(|i| f.project(&[i as u64]));
+            let fused = |n| -> Result<_, String> {
+                let mut changes = super::Changes::new(old.clone());
+                assert!(changes
+                    .rows(&tape, layout, &f, &new)?
+                    .eq(tape.rows(layout, &f, &new)?));
+                assert_eq!(changes.count(), 2);
+                changes.open(&tape, layout, &f, &new, weights(n))
+            };
+            assert!(fused(count - 1).is_err());
+            assert!(fused(count + 1).is_err());
+            let answer = fused(count)?;
+            assert_eq!(answer, tape.open(layout, &f, &new, weights(count))?);
+            Ok((misses, answer))
+        };
+        let (before, x) = run(&p)?;
+        let (after, y) = run(&q)?;
+        assert!(before.into_iter().map(|i| forward[i]).eq(after));
+        assert_eq!(x, y);
+    }
+    Ok(())
+}
+
 fn measure(dir: &Path, name: &str) -> Result<(), String> {
     let path = |ext: &str| dir.join(format!("{name}.{ext}"));
     let source = fs::read_to_string(path("air")).unwrap();
@@ -101,13 +167,29 @@ fn measure(dir: &Path, name: &str) -> Result<(), String> {
     }
     let (a, x) = left.into_tape(None);
     let (b, y) = right.into_tape(None);
+    assert_eq!(a.live_slots(), b.live_slots());
+    for (i, &j) in r.iter().enumerate() {
+        assert_eq!(a.wires[i].first, b.wires[j].first);
+        assert_eq!(a.wires[i].slot, b.wires[j].slot);
+    }
     let plans = [&p, &q];
     let roots = plans.map(|p| p.record(&boundary).unwrap().root(&NONCE));
     assert_eq!(roots[0] == roots[1], source == candidate);
     // Compare only at a common field. The real commitments select their
     // own fields, so each proof gets its own Horner control below.
     let f = Field::select(&roots[0])?;
+    let mut logs = String::new();
     for layout in [Layout::Expanded, Layout::Residual] {
+        let l = observations(&a, layout, &f, &boundary, &x)?;
+        let m = observations(&b, layout, &f, &boundary, &y)?;
+        assert!(l.iter().map(|&i| r[i]).eq(m.iter().copied()));
+        for log in [l, m] {
+            logs.push_str("misses");
+            for i in log {
+                write!(logs, " {i}").unwrap();
+            }
+            logs.push('\n');
+        }
         assert!(a.rows(layout, &f, &x)?.eq(b.rows(layout, &f, &y)?));
         let n = a.committed(layout).count();
         let seeds = || (1..=n).map(|i| f.project(&[i as u64]));
@@ -120,6 +202,7 @@ fn measure(dir: &Path, name: &str) -> Result<(), String> {
     let peaks = [schedule(&a, &mut map), schedule(&b, &mut map)];
     assert!(peaks[1] <= peaks[0]);
     fs::write(path("candidate"), candidate).unwrap();
+    map.push_str(&logs);
     fs::write(path("map"), map).unwrap();
 
     let mut setup = [0; REPS];

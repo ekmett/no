@@ -34,15 +34,26 @@ private structure Valid (c : Colors) (w : Nat → F) (needed : Nat → Prop) (a 
   issued : ∀ i v, a.cells[c.slot i]?.join = some (i,v) → i ∈ a.misses
   live : ∀ i ∈ a.misses, needed i → a.cells[c.slot i]?.join = some (i,w i)
 
+-- A cache miss prepends the wire. The final log therefore records
+-- distinct first observations in reverse encounter order.
+def remember (prior : List Nat) (i : Nat) := if i ∈ prior then prior else i::prior
+
+theorem remember_mem (ids prior : List Nat) (i) :
+    i ∈ ids.foldl remember prior ↔ i ∈ ids ∨ i ∈ prior := by
+  induction ids generalizing prior with
+  | nil => simp
+  | cons j ids ih =>
+    rw [List.foldl_cons,ih,remember]
+    split <;> simp only [List.mem_cons] <;> grind
+
 private theorem fetch_ok {c w needed} {a : Cache F} {i}
     (valid : Valid c w needed a) (here : needed i)
     (bound : c.slot i < c.peak)
     (unique : ∀ j, needed j → c.slot i = c.slot j → i = j) :
     (fetch c w a i).1 = w i ∧ Valid c w needed (fetch c w a i).2 ∧
-      ∀ j, j ∈ (fetch c w a i).2.misses ↔ j = i ∨ j ∈ a.misses := by
+      (fetch c w a i).2.misses = remember a.misses i := by
   by_cases prior : i ∈ a.misses
-  · simp [fetch,valid.live i prior here]
-    exact ⟨valid,prior⟩
+  · simp [fetch,valid.live i prior here,remember,prior,valid]
   have miss : fetch c w a i = fetch.load c w a i := by
     unfold fetch
     cases h : a.cells[c.slot i]?.join with
@@ -54,7 +65,7 @@ private theorem fetch_ok {c w needed} {a : Cache F} {i}
   rw [miss]
   have fit : c.slot i < a.cells.size := by rwa [valid.size]
   refine ⟨rfl,⟨by simp [fetch.load,valid.size],List.nodup_cons.mpr ⟨prior,valid.distinct⟩,?_,?_⟩,
-    fun _ => List.mem_cons⟩
+    by simp [fetch.load,remember,prior]⟩
   · intro j v tag
     by_cases hit : c.slot i = c.slot j
     · simp [fetch.load,← hit,fit] at tag
@@ -82,7 +93,7 @@ private theorem gather_ok {c w needed} {a : Cache F} {ids : List Nat}
     (safe : ∀ i ∈ ids, c.slot i < c.peak ∧
       ∀ j, needed j → c.slot i = c.slot j → i = j) :
     (gatherWords c w ids a).1 = ids.map w ∧ Valid c w needed (gatherWords c w ids a).2 ∧
-      ∀ j, j ∈ (gatherWords c w ids a).2.misses ↔ j ∈ ids ∨ j ∈ a.misses := by
+      (gatherWords c w ids a).2.misses = ids.foldl remember a.misses := by
   induction ids generalizing a with
   | nil => simp [gatherWords,valid]
   | cons i is ih =>
@@ -90,8 +101,7 @@ private theorem gather_ok {c w needed} {a : Cache F} {ids : List Nat}
     obtain ⟨⟨bound,uniq⟩,next⟩ := List.forall_mem_cons.mp safe
     obtain ⟨val,ok,m⟩ := fetch_ok valid hi bound uniq
     obtain ⟨vs,good,all⟩ := ih ok rest next
-    simp only [gatherWords,val,vs,good,true_and,List.map_cons,all,m,List.mem_cons]
-    grind
+    simp only [gatherWords,val,vs,good,true_and,List.map_cons,all,m,List.foldl_cons]
 
 private theorem gather_congr {c} {w v : Nat → F} {ids : List Nat}
     (agree : ∀ i ∈ ids, w i = v i) (a : Cache F) :
@@ -172,8 +182,8 @@ private theorem row_step {mode slots c emit g r live before after w} {s : State 
     (valid : Valid c w (Present c before) s.cache) (past : Past s.cache live s.seen) :
     let next := advance mode slots c emit s g w
     Valid c w (Present c after) next.cache ∧ Past next.cache (g.reads ++ live) next.seen ∧
-    (∀ i, i ∈ next.cache.misses ↔ i ∈ s.cache.misses ∨
-      selected mode slots s.seen g ∧ i ∈ g.reads) ∧
+    (next.cache.misses = if selected mode slots s.seen g then
+      g.reads.foldl remember s.cache.misses else s.cache.misses) ∧
     next.acc = if selected mode slots s.seen g then direct w emit s.acc g else s.acc := by
   obtain ⟨_,scope,retained⟩ := SlotSweep.forward reserveOk
   let keep := fun i => i ∈ g.reads ∨ Present c after i
@@ -199,15 +209,14 @@ private theorem row_step {mode slots c emit g r live before after w} {s : State 
     simp [advance,h]
     exact ⟨active.transport (fun _ _ h => Or.inr h),old⟩
   | true =>
-    obtain ⟨gathered,good,membership⟩ := gather_ok active (fun i hi => Or.inl hi) fit
-    simp only [advance,h,if_true,true_and,gathered]
-    refine ⟨good.transport (fun _ _ h => Or.inr h),?_,?_,rfl⟩
-    · intro i hi
-      rcases (membership i).mp hi with new | prior
-      · exact ⟨List.mem_append_left _ new,by simp [new]⟩
-      · exact old _ prior
-    · intro i
-      rw [membership,or_comm]
+    obtain ⟨gathered,good,log⟩ := gather_ok active (fun i hi => Or.inl hi) fit
+    simp only [advance,h,if_true,gathered]
+    refine ⟨good.transport (fun _ _ h => Or.inr h),?_,log,rfl⟩
+    intro i hi
+    rw [log,remember_mem] at hi
+    rcases hi with new | prior
+    · exact ⟨List.mem_append_left _ new,by simp [new]⟩
+    · exact old _ prior
 
 private theorem fold {mode slots c emit live before w} {s : State F A} (gs : List Gate)
     (safe : validate c ((timeline slots .x gs s.seen live).map access) = some before)
@@ -215,7 +224,7 @@ private theorem fold {mode slots c emit live before w} {s : State F A} (gs : Lis
     let out := gs.foldl (fun a g => advance mode slots c emit a g w) s
     let active := rows mode slots gs s.seen
     out.cache.misses.Nodup ∧
-    (∀ i, i ∈ out.cache.misses ↔ i ∈ s.cache.misses ∨ ∃ g ∈ active, i ∈ g.reads) ∧
+    out.cache.misses = (active.flatMap Gate.reads).foldl remember s.cache.misses ∧
     out.acc = active.foldl (direct w emit) s.acc := by
   induction gs generalizing live before s with
   | nil =>
@@ -248,9 +257,8 @@ private theorem fold {mode slots c emit live before w} {s : State F A} (gs : Lis
       obtain ⟨unique,found,answer⟩ := ih nextSafe ok prior
       simp only [List.foldl_cons,rows_cons]
       refine ⟨unique,?_,?_⟩
-      · intro i
-        rw [found,mem,seen]
-        split <;> simp_all only [List.mem_cons] <;> grind only
+      · rw [found,mem,seen]
+        split <;> simp [List.foldl_append]
       · rw [answer,acc,seen]
         split <;> rfl
 
@@ -272,12 +280,15 @@ private theorem gathered (gs : List Gate) (w : Nat → F) :
 private def start (c : Colors) (a : A) : State F A :=
   ⟨∅,⟨Array.replicate c.peak none,[]⟩,a⟩
 
-theorem projected {p field} (safe : SlotSweep.check p field = true) (mode : Mode)
+def missOrder (mode : Mode) (p : Record.Plan) : List Nat :=
+  (((chosen mode p).filter fun g => (layout g).isSome).flatMap Gate.reads).foldl remember []
+
+private theorem projected_order {p field} (safe : SlotSweep.check p field = true) (mode : Mode)
     (w : Nat → F) (emit : A → Air.Row F → A) (init : A) :
     let step := fun a g => advance mode p.slots.toArray field emit a g w
     let s := p.gates.foldl step (start field init)
     s.cache.misses.Nodup ∧
-    (∀ i, i ∈ s.cache.misses ↔ ExactSweep.used (chosen mode p) i) ∧
+    s.cache.misses = missOrder mode p ∧
     s.acc = ((active mode p).map (Wiring.gather w)).foldl emit init := by
   obtain ⟨o,ok,_⟩ := (Option.any_eq_true ..).mp (Bool.and_eq_true_iff.mp safe).2
   have empty : Valid field w (Present field o) (start field init).cache := by
@@ -288,12 +299,22 @@ theorem projected {p field} (safe : SlotSweep.check p field = true) (mode : Mode
       ((chosen mode p).filter fun g => (layout g).isSome) := by cases mode <;> rfl
   dsimp only [start] at h ⊢
   rw [eq] at h
-  refine ⟨h.1,?_,?_⟩
-  · intro i
-    rw [h.2.1]
-    simp [ExactSweep.used,and_assoc,List.any_eq_true]
-  · rw [active,← gathered,List.foldl_map]
-    exact h.2.2
+  refine ⟨h.1,h.2.1,?_⟩
+  rw [active,← gathered,List.foldl_map]
+  exact h.2.2
+
+theorem projected {p field} (safe : SlotSweep.check p field = true) (mode : Mode)
+    (w : Nat → F) (emit : A → Air.Row F → A) (init : A) :
+    let step := fun a g => advance mode p.slots.toArray field emit a g w
+    let s := p.gates.foldl step (start field init)
+    s.cache.misses.Nodup ∧
+    (∀ i, i ∈ s.cache.misses ↔ ExactSweep.used (chosen mode p) i) ∧
+    s.acc = ((active mode p).map (Wiring.gather w)).foldl emit init := by
+  obtain ⟨nd,ordered,acc⟩ := projected_order safe mode w emit init
+  refine ⟨nd,?_,acc⟩
+  intro i
+  rw [ordered,missOrder,remember_mem]
+  simp [ExactSweep.used,and_assoc,List.any_eq_true]
 
 -- The pin comparison is deliberately opaque. In particular this model
 -- assumes neither collision resistance nor any property of the digest.
@@ -319,6 +340,24 @@ def checkedFold (m : Mode) (p : Record.Plan) (exactSlots field : Colors) (data :
     d.initial (start field init)
   guard (d.matchesPin h)
   return (s.cache.misses,s.acc)
+
+-- The original pin gates the whole observation. This version exposes
+-- the ordered log as well as the accumulated rows.
+theorem checkedFold_eq {m p exactSlots field data} (cast : Nat → F) (emit : A → Air.Row F → A)
+    (init : A) (d : Digest H) (exactOk : ExactSweep.validate p exactSlots = true)
+    (fieldOk : SlotSweep.check p field = true) :
+    checkedFold m p exactSlots field data cast emit init d = (do
+      let xs ← ExactSweep.replayExact p exactSlots data
+      guard (d.matchesPin (xs.foldl d.absorb d.initial))
+      let rows := (active m p).map (Wiring.gather (cast ∘ Record.values xs))
+      return (missOrder m p,rows.foldl emit init)) := by
+  rw [checkedFold,ExactSweep.monitor_eq exactOk]
+  cases ExactSweep.replayExact p exactSlots data with
+  | none => rfl
+  | some xs =>
+    have h := projected_order fieldOk m (cast ∘ Record.values xs) emit init
+    simp only [Option.map_some,Option.bind_eq_bind,Option.bind_some,observer]
+    rw [h.2.1,h.2.2]
 
 theorem release {m p exactSlots field data} {cast : Nat → F} {emit : A → Air.Row F → A}
     {init d} (exactOk : ExactSweep.validate p exactSlots = true)
@@ -519,6 +558,7 @@ theorem streamed_opening {m p exactSlots field data q n z xs pad}
       exact ⟨hit,fun j => by rw [hit]; exact interp j⟩
 
 #print axioms projected
+#print axioms checkedFold_eq
 #print axioms release
 #print axioms barrier
 #print axioms opens_iff
