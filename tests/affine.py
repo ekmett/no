@@ -142,4 +142,45 @@ with tempfile.TemporaryDirectory() as tmp:
     for row in rows:
         assert run(branches, "--range", "--bits", row.split()[0]) == [row]
 
+    # An unbounded quotient and a lane too wide to enumerate still
+    # determine one product. Check both assignment producers.
+    scaled = "%rule q : between 0 300000 Y -> 1000000*X+Y = 7000007 -> split X Y. %query split _ _."
+    check(scaled, ["split 7 7"], "--steps", "128")
+    assert run(scaled, "--separator", "32", "auto") == run(scaled, "--air-witness", "32")
+
+    # A wide bound on the lane can still leave a single multiple.
+    # If several survive, keep every original solution. Explicitly
+    # bound X in those cases to make ordinary enumeration possible.
+    for width in (2**64-1, 2**64, 2**64+1, 2**260+1):
+        base, period = -(2**300+13), width//2
+        for sign, reflected in product((-1, 1), (False, True)):
+            k = sign*period
+            term = f"(int_mul {number(k)} X)"
+            eq = (f"int_add {term} Y = {number(base)}" if reflected
+                  else f"sub {term} Y = {number(-base)}")
+            for omit in ((), (0,), (0, 2), (0, 1, 2)):
+                holes = {base + j*period for j in omit}
+                pairs = [(x, y) for x in range(-3, 4)
+                         for y in [base + (-k if reflected else k)*x]
+                         if base <= y < base+width and y not in holes]
+                guards = [f"between {number(base)} {number(base+width-1)} Y", eq]
+                guards.extend(f"Y != {number(n)}" for n in sorted(holes))
+                if len(pairs) > 1:
+                    guards.append("between (-3) 3 X")
+                src = "%rule r : "+" -> ".join(guards)+" -> hit X Y. %query all hit _ _."
+                check(src, answers("hit", pairs))
+
+    # Decoding retains all six prior choices of Y. DFS can infer the
+    # unique product from its affine image and the known scale.
+    pin = """
+        pin : nat -> nat -> type = x y => not (lt x 0) & not (lt 11 x) &
+          not (lt y 0) & not (lt 5 y) & not (ne (add (mul 10 x) y) 31).
+        %query all pin _ _.
+    """
+    check(pin, ["pin 3 1"])
+    assert run(pin, "--bits", "-")[0].endswith("need_bit 6")
+    assert run(pin, "--draw-answers", "--seed", "7") == ["pin 3 1"]
+    for path in run(pin, "--draw", "--seed", "7"):
+        assert run(pin, "--range", "--bits", path.split()[0]) == [path]
+
 print("Affine search: translated bounds, exclusions, signed cycles and checkpoint replay")

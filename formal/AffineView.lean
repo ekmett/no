@@ -226,6 +226,86 @@ theorem reconstruct (steps : List (Equation × Bool)) (d : Nat → Domain)
   · rintro ⟨r,h,rfl,allowed,ok⟩
     exact ⟨⟨r,h,rfl⟩,fun i => (Domain.transport ..).mp (allowed i),ok⟩
 
+
+-- A product constraint z=k*x on the original wire z=f(r) becomes
+-- one congruence on r, even when f reflects or k is negative.
+theorem View.product_iff (f : View) (k r : Int) :
+    (∃ x, f.eval r = k * x) ↔ k ∣ r - f.inverse.eval 0 := by
+  have lift : f.eval r = r - f.inverse.eval 0 ∨ f.eval r = -(r - f.inverse.eval 0) := by
+    cases h : f.reflected <;> simp [View.eval, View.inverse, h] <;> omega
+  change k ∣ f.eval r ↔ _
+  rcases lift with h | h
+  · rw [h]
+  · rw [h,Int.dvd_neg]
+
+private theorem period_iff (k x : Int) : (k.natAbs : Int) ∣ x ↔ k ∣ x := by
+  rcases Int.natAbs_eq k with h|h
+  · exact h ▸ Iff.rfl
+  · exact (Int.neg_dvd (a := (k.natAbs : Int)) (b := x)).symm.trans (by rw [← h])
+
+def firstResidue (k origin lo : Int) := lo + (origin - lo) % k
+
+theorem residue_iff {k : Int} (nonzero : k ≠ 0) (origin lo r : Int) :
+    lo ≤ r ∧ k ∣ r - origin ↔
+    ∃ i : Nat, r = firstResidue k origin lo + (k.natAbs : Int) * i := by
+  let start := firstResidue k origin lo
+  have valid : (k.natAbs : Int) ∣ start - origin := by
+    apply (period_iff k _).mpr
+    refine ⟨-((origin-lo)/k),?_⟩
+    rw [Int.mul_neg]
+    have := Int.emod_add_mul_ediv (origin-lo) k
+    unfold start firstResidue
+    omega
+  have low : lo ≤ start := Int.le_add_of_nonneg_right (Int.emod_nonneg _ nonzero)
+  have small : start < lo + (k.natAbs : Int) := by
+    unfold start firstResidue
+    exact Int.add_lt_add_left (Int.emod_lt _ nonzero) _
+  rw [← period_iff]
+  constructor
+  · rintro ⟨h,divides⟩
+    have d : (k.natAbs : Int) ∣ r - start := by
+      have diff := Int.dvd_sub divides valid
+      rwa [show r - origin - (start - origin) = r - start by omega] at diff
+    obtain ⟨j,hj⟩ := d
+    have positive : 0 ≤ j := by
+      apply Classical.byContradiction
+      intro neg
+      have le := Int.mul_le_mul_of_nonneg_left (show j ≤ -1 by omega) (Int.natCast_nonneg k.natAbs)
+      rw [Int.mul_neg_one] at le
+      omega
+    refine ⟨j.toNat,?_⟩
+    rw [Int.toNat_of_nonneg positive]
+    change r = start + _
+    omega
+  · rintro ⟨i,rfl⟩
+    have h := Int.mul_nonneg (Int.natCast_nonneg k.natAbs) (Int.natCast_nonneg i)
+    change lo ≤ start + _ ∧ _ ∣ start + _ - _
+    refine ⟨by omega,?_⟩
+    rw [show start + (k.natAbs : Int) * i - origin =
+      start - origin + (k.natAbs : Int) * i by omega]
+    exact Int.dvd_add valid ⟨i,rfl⟩
+
+-- Use false for a refutation and equality to a fixed value to force
+-- that value. Both require accounting for all surviving representatives.
+theorem product_filter_iff (f : View) {k : Int} (nonzero : k ≠ 0) (lo hi : Int)
+    (holes : List Int) (q : Int → Prop) :
+    let point := fun i : Nat => firstResidue k (f.inverse.eval 0) lo + (k.natAbs : Int) * i
+    (∀ r, Domain.allows ⟨some lo,some hi,holes⟩ r → (∃ x, f.eval r = k*x) → q (f.eval r)) ↔
+    ∀ i, point i ≤ hi → point i ∉ holes → q (f.eval (point i)) := by
+  intro point
+  simp only [Domain.allows, Option.mem_def, Option.some.injEq, forall_eq', View.product_iff]
+  constructor
+  · intro h i upper ok
+    have d := (residue_iff nonzero (f.inverse.eval 0) lo (point i)).mpr ⟨i,rfl⟩
+    exact h _ ⟨d.1, upper, ok⟩ d.2
+  · rintro h r ⟨l,u,ok⟩ divides
+    obtain ⟨i,rfl⟩ := (residue_iff nonzero _ _ _).mp ⟨l,divides⟩
+    exact h i u ok
+
+#print axioms View.product_iff
+#print axioms residue_iff
+#print axioms product_filter_iff
+
 #print axioms observe
 #print axioms relocate_comp
 #print axioms Domain.transport

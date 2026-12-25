@@ -28,6 +28,64 @@ pub(crate) struct Window {
 }
 
 impl Domain {
+    // Intersect explicit bounds with a congruence class. Err proves
+    // emptiness. None leaves the choice open.
+    pub(super) fn unique_residue(
+        &self,
+        p: &mut Pool,
+        origin: Word,
+        divisor: Word,
+    ) -> Result<Option<Word>, ()> {
+        let (Some(lo), Some(hi)) = (self.low, self.high) else {
+            return Ok(None);
+        };
+        let mut shift = origin;
+        p.sub(&mut shift, lo);
+        // Euclidean remainders lie in [0, |divisor|) for either sign.
+        let Some((_, delta)) = p.divide(shift, divisor) else {
+            return Ok(None);
+        };
+        let mut first = lo;
+        p.add(&mut first, delta);
+        if p.less(hi, first) {
+            return Err(());
+        }
+        let period = if p.negative(divisor) {
+            let mut n = zero();
+            p.sub(&mut n, divisor);
+            n
+        } else {
+            divisor
+        };
+        let mut second = first;
+        p.add(&mut second, period);
+        if p.less(hi, second) {
+            return if self.excluded.contains(&first) {
+                Err(())
+            } else {
+                Ok(Some(first))
+            };
+        }
+        if !self.excluded.contains(&first) && !self.excluded.contains(&second) {
+            return Ok(None);
+        }
+        // Each further visit either crosses a distinct hole or finds
+        // one of the first two survivors. The span can be arbitrarily wide.
+        let holes = self
+            .excluded
+            .iter()
+            .collect::<std::collections::HashSet<_>>();
+        let mut at = first;
+        let mut found = None;
+        while !p.less(hi, at) {
+            if !holes.contains(&at) && found.replace(at).is_some() {
+                return Ok(None);
+            }
+            p.add(&mut at, period);
+        }
+        found.map(Some).ok_or(())
+    }
+
     pub fn defaults_to_zero(&self) -> bool {
         self.origin == Origin::Input && self.low.is_none()
     }
@@ -160,5 +218,63 @@ impl Window {
         }
         values.extend(next..=self.high);
         values
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progression_preserves_all_overlaps_and_holes() {
+        let p = &mut Pool::new();
+        for lo in [-6i32, 0, 5] {
+            for n in 1..=7 {
+                let span = (lo..lo + n)
+                    .map(|x| p.integer(&x.to_string()))
+                    .collect::<Vec<_>>();
+                for mask in 0..1 << n {
+                    let mut d = Domain::default();
+                    d.lower(p, span[0]);
+                    d.upper(p, *span.last().unwrap());
+                    for (i, &v) in span.iter().enumerate() {
+                        if mask & (1 << i) != 0 {
+                            d.exclude(&[v, v]);
+                        }
+                    }
+                    for k in [-4i32, -3, -2, 2, 3, 4] {
+                        let step = p.integer(&k.to_string());
+                        for a in [-2, 0, 1] {
+                            let origin = p.integer(&a.to_string());
+                            let truth = span
+                                .iter()
+                                .copied()
+                                .enumerate()
+                                .filter_map(|(i, v)| {
+                                    (mask & (1 << i) == 0 && (lo + i as i32 - a) % k == 0)
+                                        .then_some(v)
+                                })
+                                .collect::<Vec<_>>();
+                            let expected = match truth.as_slice() {
+                                [] => Err(()),
+                                [v] => Ok(Some(*v)),
+                                _ => Ok(None),
+                            };
+                            assert!(
+                                d.unique_residue(p, origin, step) == expected,
+                                "lo={lo} n={n} holes={mask} residue={a} step={k}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // A default enumeration starting point cannot prove uniqueness.
+        let mut open = Domain::default();
+        open.upper(p, one());
+        assert!(matches!(
+            open.unique_residue(p, zero(), Word::small(3)),
+            Ok(None)
+        ));
     }
 }

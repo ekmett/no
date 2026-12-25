@@ -695,6 +695,30 @@ bounds. The original equations still check each candidate.
 [Lean](formal/AffineView.lean) proves the reconstruction law for signed
 views. [Tests](tests/affine.py) compare with direct enumeration.
 
+### Recovering a unique multiple
+
+```
+%rule q : between 0 300000 Y -> 1000000*X + Y = 7000007 -> split X Y.
+%query split _ _.
+```
+
+The product lies between 6700007 and 7000007. The only multiple of
+1000000 in that interval is 7000000, so search returns `split 7 7`
+without enumerating the lane `Y`.
+
+For a pending equation `z = k*x` with known nonzero `k`, write
+`z = f(r)` using the signed affine view. The [domain](src/integer_domain.rs)
+of `r` must contain a value congruent to `f⁻¹(0)` modulo `|k|`. Starting
+at the first such value inside the explicit bounds, the solver skips
+holes and stops at the second survivor. Zero survivors refute the branch.
+One fixes `z`, leaving the original equations to check the assignment.
+Several leave every alternative available. The [Lean law](formal/AffineView.lean)
+covers reflected views, either sign of the multiplier and arbitrary holes.
+
+Ordinary DFS and bounded assignment search use this inference after
+the residue checks below. Decoder paths, including `--draw` and the
+enumeration used by `--draw-answers`, skip it to preserve addresses.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can

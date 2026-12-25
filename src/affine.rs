@@ -183,6 +183,42 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    // If z=k*x and z=f(r) for a signed unit-affine view, then
+    // r ≡ f⁻¹(0) modulo |k|. Query the representative in place.
+    pub(super) fn forced_product(
+        &self,
+        s: &State,
+        p: &mut Pool,
+        bounds: &Domains,
+        equations: &[Equation],
+    ) -> Result<Option<(Id, Word)>, ()> {
+        for &Equation {
+            op,
+            ports: [x, y, z],
+            ..
+        } in equations
+        {
+            if op != Op::Mul || !s.free(z) || s.free(x) == s.free(y) {
+                continue;
+            }
+            let Some(k) = s.num(if s.free(x) { y } else { x }, p) else {
+                continue;
+            };
+            if k == zero() || k == one() || (p.negative(k) && k == negate(p, one())) {
+                continue;
+            }
+            let (root, view) = self.forest.find(p, z);
+            let Some(domain) = self.roots.get(&root).or_else(|| bounds.get(&root)) else {
+                continue;
+            };
+            let origin = view.inverse(p).eval(p, zero());
+            if let Some(r) = domain.unique_residue(p, origin, k)? {
+                return Ok(Some((z, view.eval(p, r))));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn collect(
         s: &State,
         p: &mut Pool,

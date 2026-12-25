@@ -1317,7 +1317,20 @@ impl State {
         // Keep every existing decoder edge, even a dead one. When there is
         // no individual finite choice, a whole component may still be finite.
         if !c.equations.is_empty() && (!decoded || best.is_none()) {
-            let Ok(choice) = projection.and_then(|joined| joined.refine(p, best)) else {
+            let Ok(joined) = projection else {
+                return Step::Fail;
+            };
+            if !decoded {
+                match joined.forced_product(self, p, &c.bounds, &c.equations) {
+                    Err(()) => return Step::Fail,
+                    Ok(Some((id, value))) => {
+                        self.assign(id, value);
+                        return Step::Done;
+                    }
+                    Ok(None) => (),
+                }
+            }
+            let Ok(choice) = joined.refine(p, best) else {
                 return Step::Fail;
             };
             best = choice;
