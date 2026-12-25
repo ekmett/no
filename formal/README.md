@@ -2797,15 +2797,16 @@ The success decision agrees with the arithmetic walk above.
 
 [PooledCalc.lean](PooledCalc.lean) uses the same prepared rows and
 groups with four-word handles and a live [number pool](PoolChains.lean).
-Arithmetic produces a mathematical integer. Storing it can extend
-the pool before a later observation rejects the result. `replay_ok`
-proves that the live register values and first failure still agree
-with the streaming evaluator. `application` restores the caller’s pool
-on both outcomes, given space for at most one new address per initial
-register and definition. [IntegerPool.lean](IntegerPool.lean) derives
-these exact state updates for addition and subtraction from the
-integer operations below. Multiplication here still uses its
-mathematical value.
+The evaluator resolves both operands and their casts before taking
+any arithmetic shortcut. Each addition, subtraction or multiplication
+uses the integer operations below. Updating the pool can allocate an
+entry before a visible use rejects the result. `replay_ok` proves that
+the live register values and first failure agree with the streaming
+evaluator. `application` restores the caller’s pool on either outcome,
+given space for at most one new address per initial register and
+definition. An address beyond the live prefix fails even if its
+partner is zero. A recycled address still needs the original scope
+invariant.
 
 The [Rust trial](../tests/bench/answer_trace.rs) computes `(X+1)-1`
 twice with `X` just below the inline limit. The intermediate needs a
@@ -3038,14 +3039,25 @@ magnitudes. A sum can fit in 256 bits and still need a pool address.
 The inline path succeeds exactly below `2^256 − 2^64`. Subtracting
 the smaller inline operand from the larger always stays inline.
 
-[IntegerPool.lean](IntegerPool.lean) models the [signed operations](../numbers/src/lib.rs)
-including the zero shortcuts, cancellation and sign choice by
-magnitude. For two words in one live pool with room for one
-additional address, the returned word and the entire updated
-store agree with interning the exact mathematical result. Reusing
-an existing word leaves every bucket unchanged. The proofs cover
-the executable Lean operations. Rust correspondence is checked
-separately.
+[ProductRows.lean](ProductRows.lean) proves the full carry bound
+for a product plus a previous digit and a carry. Inline rows reject
+any contribution past the last limb, including a nonzero high term
+even if the current carry is zero. For variable-width magnitudes,
+each row starts with an unused high cell for its final carry.
+`unrestricted` proves that the sum of the two lengths suffices.
+`positions` derives index bounds on both 32-bit and 64-bit hosts
+from the byte bounds of the two source vectors. Allocation of
+the output vector remains an implementation condition.
+
+[IntegerPool.lean](IntegerPool.lean) and
+[IntegerProduct.lean](IntegerProduct.lean) model the
+[signed operations](../numbers/src/lib.rs) including the zero
+and unit shortcuts, cancellation and sign choice by magnitude.
+For two words in one live pool with room for one additional
+address, the returned word and the entire updated store agree
+with interning the exact mathematical result. Reusing an existing
+word leaves every bucket unchanged. The proofs cover executable
+Lean operations. Rust correspondence is checked separately.
 
 [BitTape.lean](BitTape.lean) reads a finite supply of 64-bit words,
 most significant bit first. It accounts for cached bits and the
@@ -3674,6 +3686,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.inline_some, signed_ok and import_ok](WordPool.lean) | Packing, index extraction and cross-pool import preserve the integer and its typed key under the live-pool contract. | [Number pool](../numbers/src/lib.rs) |
 | [No.WordPool.History.chain_exact, same, imported and copy_eq](PoolChains.lean) | Hash collisions preserve value equality inside a live pool. Prefix copy and rewind agree on every retained chain and address. | [Pool lifetime](../numbers/src/lib.rs) |
 | [No.WordPool.Arithmetic.add_eq and sub_eq](IntegerPool.lean) | Signed add and subtract give exactly the word and store of the mathematical result. | [Inline and pooled arithmetic](../numbers/src/lib.rs) |
+| [No.WordPool.Arithmetic.mul_eq](IntegerProduct.lean) | Multiplication gives the same word and store contract, including high-limb overflow and exact cancellation of signs. | [Schoolbook rows](../numbers/src/nat.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |

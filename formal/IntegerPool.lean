@@ -1,18 +1,47 @@
 import IntegerWords
-import PooledCalc
+import PoolChains
 
 /- Exact signed updates of numbers/src/lib.rs. Public operations
    resolve operands in one live store. The specification fixes both
    the returned word and the new store including bucket links. -/
 namespace No.WordPool.Arithmetic
-open AnswerKey SharedCalc.Pooled
+open AnswerKey
+
+-- Split an exact magnitude into minimal little-endian digits before
+-- assigning an inline word or interning the signed value.
+def digits (n : Nat) : Magnitude :=
+  if n = 0 then [] else n.toUInt32 :: digits (n/AnswerKey.base)
+termination_by n
+decreasing_by exact Nat.div_lt_self (by omega) (by decide)
+
+theorem digits_exact (n : Nat) :
+    (AnswerKey.Digits.pooled (digits n)).Valid ∧ number (digits n) = n := by
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+    rw [digits]
+    split
+    · next zero =>
+      subst n
+      exact ⟨by simp [AnswerKey.Digits.Valid,LimbOrder.Trimmed],rfl⟩
+    next nz =>
+      obtain ⟨trim,value⟩ := ih (n/AnswerKey.base) (Nat.div_lt_self (by omega) (by decide))
+      have low : n.toUInt32.toNat = n%AnswerKey.base := by rw [Nat.toUInt32,UInt32.toNat_ofNat']
+      constructor
+      · simp only [AnswerKey.Digits.Valid,LimbOrder.Trimmed,List.map_cons,List.reverse_cons] at trim ⊢
+        cases e : (digits (n/AnswerKey.base)).map UInt32.toNat |>.reverse with
+        | nil =>
+          have noTail : digits (n/AnswerKey.base) = [] := by simpa using e
+          rw [noTail] at value
+          change 0 = _ at value
+          simp [low]
+          unfold AnswerKey.base at *
+          omega
+        | cons x xs => simpa [e] using trim
+      · change n.toUInt32.toNat + AnswerKey.base * number (digits (n/AnswerKey.base)) = _
+        rw [low,value,Nat.mod_add_div]
 
 def issue (h : Hash) (s : Store) (n : Int) :=
   s.assign h (digits n.natAbs) (decide (n < 0))
-
-theorem materialize_eq (h s n k) :
-    materialize h s (n,k) = (⟨(issue h s n).1,k⟩,(issue h s n).2) := by
-  rfl
 
 variable {h : Hash} {s : Store} {a b : Word} {x y : Cell}
 
@@ -52,13 +81,19 @@ private theorem fresh_or_same (s : Store) (h ds sign) :
 theorem reuse (live : History h s) (room : s.values.size < radix)
     (size : a.length = 4) (old : read s.values a false = some x) :
     issue h s x.value = (a,s) := by
-  have issued := allocated live room (x.value,false)
-  rw [materialize_eq] at issued
-  obtain ⟨holds,growth⟩ := issued
-  obtain ⟨width,z,found,same⟩ := holds
-  have word := (growth.live.same width size found (retained growth.same old)).mpr
-    (congrArg Prod.fst same)
+  obtain ⟨trim,value⟩ := digits_exact x.value.natAbs
+  have issued := live.assign_ok room trim (decide (x.value < 0))
+  generalize step : s.assign h (digits x.value.natAbs) (decide (x.value < 0)) = made at issued
+  obtain ⟨w,t⟩ := made
+  obtain ⟨ok,_,kept,width,reads,_⟩ := issued
+  obtain ⟨z,found,_,_,same⟩ := reads false (by simp)
+  have word : w = a := (ok.same width size found (retained kept old)).mpr (by
+    rw [same,integer,value]
+    simp only [decide_eq_true_eq]
+    split <;> omega)
+  rw [issue,step]
   have origin := fresh_or_same s h (digits x.value.natAbs) (decide (x.value < 0))
+  rw [step] at origin
   refine Prod.ext word (origin.resolve_right ?_)
   intro conflict
   have address : a = index s.values.size := word.symm.trans conflict
@@ -210,6 +245,7 @@ theorem sub_eq (live : History h s) (room : s.values.size < radix)
       immediate live room width plain]
   · exact combine_eq live ra rb true
 
+#print axioms digits_exact
 #print axioms reuse
 #print axioms combine_eq
 #print axioms add_eq

@@ -1,45 +1,11 @@
-import PoolChains
+import IntegerProduct
 import StreamCalc
 
-/- Integer handle lifetimes during shared arithmetic. The arithmetic
-   oracle acts on mathematical values. Its result may allocate a pool
-   entry before a visible observation fails. Only successful rows store
-   the resulting handle in a register. -/
+/- Integer handle lifetimes during shared arithmetic. Each binary
+   operation updates the live number pool before its observations.
+   Only successful rows store the resulting handle in a register. -/
 namespace No.SharedCalc.Pooled
-open SignedText QueryRows Stream WordPool
-
--- Split an exact magnitude into minimal little-endian digits before
--- assigning an inline word or interning the signed value.
-def digits (n : Nat) : Magnitude :=
-  if n = 0 then [] else n.toUInt32 :: digits (n/AnswerKey.base)
-termination_by n
-decreasing_by exact Nat.div_lt_self (by omega) (by decide)
-
-theorem digits_exact (n : Nat) :
-    (AnswerKey.Digits.pooled (digits n)).Valid ∧ number (digits n) = n := by
-  induction n using Nat.strongRecOn with
-  | ind n ih =>
-    rw [digits]
-    split
-    · next zero =>
-      subst n
-      exact ⟨by simp [AnswerKey.Digits.Valid,LimbOrder.Trimmed],rfl⟩
-    next nz =>
-      obtain ⟨trim,value⟩ := ih (n/AnswerKey.base) (Nat.div_lt_self (by omega) (by decide))
-      have low : n.toUInt32.toNat = n%AnswerKey.base := by rw [Nat.toUInt32,UInt32.toNat_ofNat']
-      constructor
-      · simp only [AnswerKey.Digits.Valid,LimbOrder.Trimmed,List.map_cons,List.reverse_cons] at trim ⊢
-        cases e : (digits (n/AnswerKey.base)).map UInt32.toNat |>.reverse with
-        | nil =>
-          have noTail : digits (n/AnswerKey.base) = [] := by simpa using e
-          rw [noTail] at value
-          change 0 = _ at value
-          simp [low]
-          unfold AnswerKey.base at *
-          omega
-        | cons x xs => simpa [e] using trim
-      · change n.toUInt32.toNat + AnswerKey.base * number (digits (n/AnswerKey.base)) = _
-        rw [low,value,Nat.mod_add_div]
+open SignedText QueryRows Stream WordPool WordPool.Arithmetic
 
 structure Handle where
   word : Word
@@ -136,6 +102,10 @@ def materialize (h : Hash) (s : Store) (v : Scalar) : Handle × Store :=
   let (w,t) := s.assign h (digits v.1.natAbs) (decide (v.1 < 0))
   (⟨w,v.2⟩,t)
 
+theorem materialize_eq (h s n k) :
+    materialize h s (n,k) = (⟨(issue h s n).1,k⟩,(issue h s n).2) := by
+  rfl
+
 theorem allocated (live : History h s) (room : s.values.size < radix) (value : Scalar) :
     let (r,t) := materialize h s value
     Holds t r value ∧ Growth h s t 1 := by
@@ -166,6 +136,86 @@ theorem allocated (live : History h s) (room : s.values.size < radix) (value : S
         · exact Growth.refl live _
         · exact ⟨ok,kept,by simp [Store.push],by simp [Store.push],fun _ valid => Store.rewind_push s h _ valid⟩
 
+-- Both operands must resolve before any arithmetic shortcut. A stale
+-- address above the live prefix must fail even for zero times that
+-- operand. A recycled address requires the caller's scope invariant.
+private structure Input where
+  word : Word
+  natural : Bool
+  cell : AnswerKey.Cell
+
+private def Input.scalar (a : Input) : Scalar := (a.cell.value,a.natural)
+
+private def operand (s : Store) (m : File) (r : Ref) : Option Input := do
+  let a ← m[r.input]?
+  guard (a.word.length = 4)
+  let x ← WordPool.read s.values a.word false
+  if r.wrapped.isSome then
+    guard (a.natural && !negative x)
+    return ⟨a.word,false,x⟩
+  return ⟨a.word,a.natural,x⟩
+
+private def Resolved (s : Store) : Option Input → Prop
+  | none => True
+  | some a => a.word.length = 4 ∧ WordPool.read s.values a.word false = some a.cell
+
+private theorem usable {x : AnswerKey.Cell} (ok : x.Valid) :
+    negative x = false ↔ 0 ≤ x.value := by
+  by_cases sign : x.tag = .negative
+  · have pos := ok.2 sign
+    simp [negative,AnswerKey.Cell.value,sign];omega
+  · simp [negative,AnswerKey.Cell.value,sign]
+
+private theorem operand_ok (live : History h s) (ready : Represents s m v) (r : Ref) :
+    Resolved s (operand s m r) ∧
+      (operand s m r).map Input.scalar = SharedCalc.read (fun i => v[i]?) r := by
+  have entry := ready r.input
+  rw [SharedCalc.read,operand]
+  dsimp only
+  cases lookup : m[r.input]? <;> cases found : v[r.input]? <;>
+    rw [lookup,found] at entry <;> try contradiction
+  · exact ⟨trivial,rfl⟩
+  · obtain ⟨width,cell,read,rfl⟩ := entry
+    have sign := usable (live.canonical read)
+    simp only [width,read,guard,if_true,bind,Option.bind,pure]
+    by_cases cast : r.wrapped.isSome
+    · rename_i arg
+      by_cases allow : arg.natural = true ∧ 0 ≤ cell.value <;>
+        simp [cast,sign,coerce,guard,allow,bind,Option.bind,pure,Resolved,width,read,Input.scalar]
+    · simp [cast,coerce,Resolved,Input.scalar,width,read]
+
+private def execute (h : Hash) (s : Store) (name : String) (l r : Option Input) :
+    Option (Handle × Store) := do
+  let a ← l
+  let b ← r
+  let (op,force) ← opcode name
+  let (w,t) ← match op with
+    | .add => Arithmetic.add h s a.word b.word
+    | .sub => Arithmetic.sub h s a.word b.word
+    | .mul => Arithmetic.mul h s a.word b.word
+  return (⟨w,!force && a.natural && b.natural⟩,t)
+
+private theorem execute_eq (live : History h s) (room : s.values.size < radix)
+    (name : String) {l r} (left : Resolved s l) (right : Resolved s r) :
+    execute h s name l r =
+      (calculate name (l.map Input.scalar) (r.map Input.scalar)).map (materialize h s) := by
+  rw [execute,calculate]
+  cases code : opcode name with
+  | none => cases l <;> cases r <;> rfl
+  | some pair =>
+    obtain ⟨op,force⟩ := pair
+    cases l with
+    | none => rfl
+    | some a =>
+      cases r with
+      | none => rfl
+      | some b =>
+        obtain ⟨sa,ra⟩ := left
+        obtain ⟨sb,rb⟩ := right
+        cases op <;> simp only [bind,Option.bind,pure,Option.map_some,Input.scalar,Op.eval,
+          add_eq live room sa sb ra rb,sub_eq live room sa sb ra rb,mul_eq live room sa sb ra rb,
+          materialize_eq]
+
 structure Report where
   pool : Store
   registers : File
@@ -178,12 +228,13 @@ def run (h : Hash) (g : Groups) (check : Check) :
     List Binding → Store → File → Report
   | [],s,m => ⟨s,m,none⟩
   | b::bs,s,m =>
-    let x := SharedCalc.read (memory s m) b.left
-    let y := SharedCalc.read (memory s m) b.right
-    match calculate b.name x y with
+    let left := operand s m b.left
+    let right := operand s m b.right
+    let x := left.map Input.scalar
+    let y := right.map Input.scalar
+    match execute h s b.name left right with
     | none => ⟨s,m,some (b.out,missing b x y)⟩
-    | some result =>
-      let (r,t) := materialize h s result
+    | some (r,t) =>
       match observe g check b x y (fetch t r) with
       | .error why => ⟨t,m,some (b.out,why)⟩
       | .ok _ => run h g check bs t (m.insert b.out r)
@@ -203,15 +254,17 @@ theorem correct (g check rows) (live : History h s) (ready : Represents s m v)
   induction rows generalizing s m v with
   | nil => exact ⟨Growth.refl live _,ready,rfl⟩
   | cons b bs ih =>
-    rw [run,scan,inspect,ready.read]
+    rw [List.length_cons] at room
+    obtain ⟨left,first⟩ := operand_ok live ready b.left
+    obtain ⟨right,second⟩ := operand_ok live ready b.right
+    rw [run,scan,inspect,execute_eq live (by omega) b.name left right,first,second]
     let a := SharedCalc.read (fun i => v[i]?) b.left
     let c := SharedCalc.read (fun i => v[i]?) b.right
     dsimp only
     cases result : calculate b.name a c with
     | none => exact ⟨Growth.refl live _,ready,rfl⟩
     | some z =>
-      dsimp only
-      rw [List.length_cons] at room
+      rw [Option.map_some]
       have event := allocated live (by omega : s.values.size < radix) z
       cases made : materialize h s z with
       | mk r t =>
@@ -358,11 +411,15 @@ theorem application {text all d} (source : Application.parse text all = some d)
   let done := replay h s groups (fun _ _ => true) [b] seed
   let some r := done.registers[2]? | return false
   let clean := fail.pool.rewind h s.values.size
-  return fail.failure == some (2,.result 1) && fail.registers[2]?.isNone &&
+  let zero : Handle := ⟨single 0,true⟩
+  let stale := (∅ : File).insert 0 zero |>.insert 1 r
+  let product := Binding.mk 2 "*" (ref 0) (ref 1)
+  let invalid := run h ∅ stop [product] clean stale
+  return invalid.failure == some (2,.right 1) && fail.failure == some (2,.result 1) && fail.registers[2]?.isNone &&
     fail.pool.values.size == s.values.size+1 && done.failure.isNone &&
     fetch done.pool r == some (2^256-2^64,false) && (fetch clean r).isNone
 
-#print axioms digits_exact
+#print axioms execute_eq
 #print axioms same
 #print axioms allocated
 #print axioms correct

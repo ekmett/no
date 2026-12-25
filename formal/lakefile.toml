@@ -424,6 +424,8 @@ roots = [
   "IntegerColumns",
   "IntegerWords",
   "IntegerPool",
+  "ProductRows",
+  "IntegerProduct",
   "Merkle",
   "MerkleBatch",
   "PaddingMask",
