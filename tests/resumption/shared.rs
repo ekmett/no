@@ -11,6 +11,7 @@ use std::fmt::Write;
 struct Labels {
     nodes: HashMap<usize, usize>,
     words: HashSet<usize>,
+    height: usize,
     text: String,
 }
 
@@ -28,17 +29,25 @@ impl Labels {
         }
     }
 
+    fn depths(&mut self, h: usize) {
+        while self.height < h {
+            let prev = self.height;
+            self.height += 1;
+            writeln!(self.text, "d{} = tick d{prev}.", self.height).unwrap();
+        }
+    }
+
     fn label(&mut self, pool: &Pool, e: &Expr<'_>) -> usize {
         let key = std::ptr::from_ref(e).addr();
         if let Some(&i) = self.nodes.get(&key) {
             return i;
         }
-        // Ask production for each label. Only the kernel derives the
-        // addition and checks it against the source and the child labels.
-        let n = e
-            .prepare(pool, &[], usize::MAX)
-            .unwrap()
-            .instruction_count();
+        // Ask production for each label, then check both metrics against
+        // the source node and the independent laws in No.
+        let plan = e.prepare(pool, &[], usize::MAX).unwrap();
+        let n = plan.instruction_count();
+        let h = plan.expression_peak();
+        self.depths(h);
         self.bits(n);
         let (tree, proof) = match e {
             Num(x) => (
@@ -54,7 +63,7 @@ impl Labels {
                 let j = self.label(pool, y);
                 (
                     format!("bin e{i} e{j}"),
-                    format!("labelBin e{i} e{j} n{i} n{j} p{i} p{j}"),
+                    format!("labelBin e{i} e{j} n{i} n{j} h{i} h{j} p{i} p{j}"),
                 )
             }
         };
@@ -62,7 +71,7 @@ impl Labels {
         self.nodes.insert(key, i);
         writeln!(
             self.text,
-            "e{i} = {tree}. n{i} = b{n}. p{i} : labeled e{i} n{i} = {proof}."
+            "e{i} = {tree}. n{i} = b{n}. h{i} = d{h}. p{i} : labeled e{i} n{i} h{i} = {proof}."
         )
         .unwrap();
         i
@@ -70,7 +79,7 @@ impl Labels {
 }
 
 #[test]
-fn count_and_first_window_at_the_word_limit() {
+fn costs_and_first_window_at_the_word_limit() {
     let mut pool = Pool::new();
     let a = Var(Word::small(3));
     let b = Var(Word::small(1));
@@ -95,8 +104,18 @@ fn count_and_first_window_at_the_word_limit() {
     let plan = tree.prepare(&pool, &tail, usize::MAX).unwrap();
     let total = plan.instruction_count();
     assert_eq!(total, usize::MAX);
+    // Moving the larger operand left saves one stack slot. Its result
+    // occupies that slot while the smaller operand runs.
+    let swapped = Bin(&right, &a);
+    let other = swapped.prepare(&pool, &tail, usize::MAX).unwrap();
+    assert_eq!(other.instruction_count(), total);
+    let peak = plan.expression_peak();
+    let lower = other.expression_peak();
+    assert_eq!(lower + 1, peak);
     let mut labels = Labels::default();
     let root = labels.label(&pool, &tree);
+    let flip = labels.label(&pool, &swapped);
+    let right = labels.label(&pool, &right);
     let rest = labels.label(&pool, body);
     let first = labels.label(&pool, &a);
     let second = labels.label(&pool, &b);
@@ -126,7 +145,7 @@ fn count_and_first_window_at_the_word_limit() {
     });
     let offset = depth(pause.next_pulse());
     let pool = pause.pool;
-    let source = |count, subtree: &str, log: &[Probe]| {
+    let source = |count, height, subtree: &str, log: &[Probe]| {
         format!(
             "%import CountBits. %open CountBits.
          %import SharedCount. %open SharedCount.
@@ -134,6 +153,7 @@ fn count_and_first_window_at_the_word_limit() {
          %import CursorCode. %open CursorCode.
          %import CursorWindow. %open CursorWindow.
          {SESSION}
+         d0 = zero.
          {}
          {}
          rho : env = i => add i 20.
@@ -153,7 +173,10 @@ fn count_and_first_window_at_the_word_limit() {
            trans expr (copy (copy x)) (copy x) x
              (fst (prepareExprOK depth rho zero zero (copy x)))
              (fst (prepareExprOK depth rho zero zero x)).
-         target : type = counted {subtree} suffix b{count} & (pi (w x : expr). window x x).
+         target : type =
+           (programCosts {subtree} suffix b{count} d{height} &
+            programCosts (bin e{right} e{first}) suffix b{count} d{lower}) &
+           (pi (w x : expr). window x x).
          %query target.",
             labels.text,
             histories(pool, pause.history),
@@ -163,29 +186,42 @@ fn count_and_first_window_at_the_word_limit() {
     };
     // Check the callback log with an arbitrary deferred operand. The cursor
     // reconstructs it on entry and again after the first successful load.
+    let cost = |i| {
+        format!(
+            "compileCosts e{i} suffix n{i} b{} h{i} p{i} (refl depth {})",
+            tail.len(),
+            depth(tail.len())
+        )
+    };
     let claim = format!(
-        "%check <sizeCompiled e{root} suffix n{root} b{} p{root} (refl depth {}),
+        "%check <<{}, {}>,
            x => twice x (y => window x y)
              <refl (receipt depth) (seenAt (copy (copy x))),
              <refl (receipt depth) (seenAt (copy (copy x))),
               refl (receipt depth) (logged {{depth}} offset (endAt (copy (copy x))) (noVisits {{depth}}))>>> : target.",
-        tail.len(),
-        depth(tail.len())
+        cost(root),
+        cost(flip)
     );
     let original = format!("(tree e{rest})");
     let reassociated = format!("(bin (bin e{first} e{second}) e{rest})");
-    let good = source(total, &original, &probes);
+    let good = source(total, peak, &original, &probes);
     let imports = modules(&good).unwrap();
-    let checked = imports.checked(3_000_000).unwrap();
+    let checked = imports.checked(4_000_000).unwrap();
     let graph = checked.clone().compile_proof(&good, &claim).unwrap();
     // Drop the high bit while leaving the low digits untouched.
-    let changed_count = source(total / 2, &original, &probes);
-    let changed_shape = source(total, &reassociated, &probes);
+    let changed_count = source(total / 2, peak, &original, &probes);
+    let changed_peak = source(total, lower, &original, &probes);
+    let changed_shape = source(total, peak, &reassociated, &probes);
     probes.swap(0, 1);
-    let changed_events = source(total, &original, &probes);
+    let changed_events = source(total, peak, &original, &probes);
     for proof in [claim, graph] {
         assert_eq!(checked.clone().replay(&good, &proof).unwrap(), 1);
-        for bad in [&changed_count, &changed_shape, &changed_events] {
+        for bad in [
+            &changed_count,
+            &changed_peak,
+            &changed_shape,
+            &changed_events,
+        ] {
             let err = checked.clone().replay(bad, &proof).unwrap_err();
             assert!(err.contains("type mismatch"), "{err}");
         }

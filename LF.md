@@ -2124,16 +2124,20 @@ the input. [Binary labels](examples/SharedCount.no) let each parent
 cite checked child counts. [Addition with carry](examples/CountBits.no)
 agrees with `plusDepth`. A binary node supplies a carry of one for the
 addition instruction. Appending the caller's suffix supplies zero.
-`readLabel` recovers the occurrence equality and `programSize` recovers
-the compiled extent equality. The labels can be checked without
-evaluating either unary counter on the unfolded tree.
+The same label carries a stack peak bounded by the tree height.
+`readLabel` recovers both source metrics. `programBounds` gives the
+compiled extent including the caller's tail, the exact peak for the
+expression alone and the stack budget for a blocked load. The labels
+can be checked without unfolding the tree.
 
 The [word-limit test](tests/resumption/shared.rs) asks Rust for each
-node's count and checks the result including the caller's tail at
-`usize::MAX`. The first load succeeds and the second waits. The cursor
-proof compares the exact callback order, stack, history and remaining
-path for any deferred operand. Both proof formats reject a missing high
-bit, a reassociated expression and a fetch before its availability test.
+node's metrics and checks the count including the caller's tail at
+`usize::MAX`. Swapping the root operands saves one stack slot and leaves
+the count unchanged. For the original tree, the first load succeeds
+and the second waits. The cursor proof compares the callback order,
+stack, history and remaining path for any deferred operand. Both proof
+formats reject a missing high bit, the other tree's peak, a reassociated
+expression and a fetch before its availability test.
 
 [The stack meter](examples/CompilePeak.no) updates a running maximum
 after each push, load and addition using the original machine steps.
@@ -2359,7 +2363,7 @@ The log and cost calculations check at the default budget. The larger
 proof checks include their imports.
 
 ```
-no --steps 1300000 examples/SharedCount.no
+no --steps 1500000 examples/SharedCount.no
 no --steps 1500000 examples/CursorWindow.no
 no --steps 1700000 examples/CursorLift.no
 no --steps 5000000 examples/CursorSchedule.no
