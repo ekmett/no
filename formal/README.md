@@ -5029,13 +5029,23 @@ from the two operand covers. It sends each run through the opposite hull,
 reverses the subtrahend stream, and intersects both unions. A shift by a
 whole number of residue periods lets the checker represent signed
 intermediate differences until it intersects with the natural target.
-Addition and subtraction compute the residue image exactly. For
-multiplication, [MaskFold.lean](MaskFold.lean) halves the period until
-at most 64 distinct input pairs remain. The product mask repeats across
-the original period. Narrower inputs can only keep or refine the chosen
-period, so the transfer remains monotone. A singleton at one gives the
-exact identity in either order. Every transfer retains the current
-target and the original gate and pin assumptions.
+For distinct input wires, addition and subtraction compute the residue
+image exactly. For multiplication, [MaskFold.lean](MaskFold.lean)
+halves the period until at most 64 distinct input pairs remain.
+The product mask repeats across the original period. Narrower inputs
+can only keep or refine the chosen period, so the transfer remains
+monotone. A singleton at one gives the exact identity in either order.
+
+When a gate reads the same original wire twice, `diagonalMask_iff`
+gives the exact image of the residues common to both input masks.
+Each such residue contributes its double, zero or its square, according
+to the operation. Even a full mask needs only 64 pairs at period 64.
+`Conditional.diagonalTransfer` uses the same wire index in both
+positions of the directed gate, including for a reversed addition.
+It keeps the usual interval tests, meets the result with the current
+target and preserves the gate and pin assumptions. Different wires
+can take different values even with equal covers, so
+`Conditional.transfer` continues to apply there.
 
 [UnitEdge.lean](UnitEdge.lean) handles equality, addition or subtraction
 with a known port, and multiplication by one. For `left = g(right)`,
@@ -6046,6 +6056,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.ProjectionUnion.runs_eq_unite and retain_ok](ProjectionUnion.lean) | Tie order preserves merged runs. Filtering sorted candidates preserves order and multiplicity. | [Ordering and selection](../src/scalar/projection.rs) |
 | [No.MaskFold.bounded, spec and monotone](MaskFold.lean) | Folding to smaller powers of two bounds the number of active pairs and preserves all products. Narrowing the inputs can only remove output bits. | [Arithmetic rejection](../RELATIONS.md#rejecting-impossible-arithmetic-branches) |
 | [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. A dense product can admit additional congruent residues. | [Forward projection](../src/scalar/projection.rs) |
+| [No.Separator.ProjectionImage.diagonalTransfer_iff and Conditional.diagonalTransfer](ProjectionImage.lean) | Two reads of one wire use the exact diagonal residue image, preserving every legal result in the current target. | [Repeated inputs](../src/scalar.rs) |
 | [No.Separator.UnitEdge.link_iff, through_comp, pivot_iff and Conditional.link](UnitEdge.lean) | Unit edges transfer both covers exactly across the original ports. A shared port retains only supported fixed points. | [Projection steps](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionMeet.intersect_iff and Summary.restrictRuns_iff](ProjectionMeet.lean) | The two-cursor meet and subsequent reduction preserve exactly the common values. | [Projection runs](../src/scalar/projection.rs) |
 | [No.Separator.Slice.visited_all and published](PrivateSplit.lean) | Private intervals yield one checked conclusion only after validating coverage, replaying every branch and paying the scan cost. | [Projection replay](../src/scalar/projection.rs) |

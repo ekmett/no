@@ -47,7 +47,28 @@ impl Op {
         }
     }
 
-    pub fn residues(self, mut x: u64, mut y: u64) -> u64 {
+    // Only two reads of the same wire require the same residue. Even
+    // at full support the diagonal fits the 64-pair budget exactly.
+    pub(crate) fn wire_residues(self, x: u64, y: u64, same_wire: bool) -> u64 {
+        if !same_wire {
+            return self.residues(x, y);
+        }
+        let mut input = x & y;
+        let mut out = 0;
+        while input != 0 {
+            let r = input.trailing_zeros();
+            input &= input - 1;
+            let image = match self {
+                Self::Add => r + r,
+                Self::Sub => return 1,
+                Self::Mul => r * r,
+            };
+            out |= 1u64.rotate_left(image);
+        }
+        out
+    }
+
+    fn residues(self, mut x: u64, mut y: u64) -> u64 {
         if self == Op::Mul {
             // One residue can stand for many values. This identity
             // applies to the mask only, never to the wire equation.

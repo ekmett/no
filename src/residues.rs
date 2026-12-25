@@ -1,6 +1,6 @@
 //! One forward sweep before DFS branches. Every solution v must retain
 //! bit (v[i] mod 64) in mask i. Reduction commutes with +, - and *, so
-//! the Cartesian image is sound even for shared inputs. Definitions of
+//! repeated inputs can use the diagonal image directly. Definitions of
 //! the same output meet by intersection. Only emptiness refutes.
 use super::{Equation, Id, Pool, State, Term};
 use std::collections::HashMap;
@@ -49,7 +49,7 @@ impl State {
             let [left, right, id] = eq.ports;
             let x = masks.lookup(self, p, left);
             let y = masks.lookup(self, p, right);
-            let mask = eq.op.residues(x, y) & masks.lookup(self, p, id);
+            let mask = eq.op.wire_residues(x, y, left == right) & masks.lookup(self, p, id);
             if mask == 0 {
                 return false;
             }

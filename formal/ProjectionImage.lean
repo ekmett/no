@@ -479,6 +479,57 @@ theorem identity (pos : 0 < m) (room : m ≤ cap) (order : Ordered a.spans)
       (Iff.intro (swap m z b (a.reduce m)) (swap m z (a.reduce m) b)).trans eq]
   exact ⟨Iff.rfl,Iff.rfl⟩
 
+-- Two reads of one wire share a residue, even if their covers differ.
+-- Scanning their common bits takes at most one pair per residue.
+def diagonal (op : Op) (m r : Nat) : Nat :=
+  match op with
+  | .add => (r+r)%m
+  | .sub => 0
+  | .mul => (r*r)%m
+
+def diagonalMask (op : Op) (m : Nat) (a b : Summary)
+    [DecidablePred a.residues] [DecidablePred b.residues] (z : Nat) :=
+  (bits m a).any fun r => decide (b.residues r) && diagonal op m r == z
+
+theorem diagonalMask_iff (op : Op) (ha : Ready m a) (z : Nat) :
+    diagonalMask op m a b z = true ↔
+      ∃ r, a.residues r ∧ b.residues r ∧ diagonal op m r = z := by
+  simp [diagonalMask,bit ha]
+
+theorem diagonal_sound {v i z} {op : Op} (ok : (op.gate i i z).holds v) (m : Nat) :
+    diagonal op m (v i % m) = v z % m := by
+  cases op with
+  | add | mul => exact residue_sound ok m
+  | sub =>
+    change v z + v i = v i at ok
+    simp [diagonal,show v z = 0 by omega]
+
+def diagonalImage (op : Op) (m : Nat) (a b : Summary)
+    [DecidablePred a.residues] [DecidablePred b.residues] : Summary :=
+  ⟨span op (offset op m b) a.hull b.hull, (sweep op m a b).spans, fun r => diagonalMask op m a b r⟩
+
+instance (op : Op) (m : Nat) (a b : Summary)
+    [DecidablePred a.residues] [DecidablePred b.residues] :
+    DecidablePred (diagonalImage op m a b).residues :=
+  fun _ => inferInstanceAs (Decidable ((_ : Bool) = true))
+
+def diagonalTransfer (op : Op) (m : Nat) (a b target : Summary)
+    [DecidablePred a.residues] [DecidablePred b.residues] [DecidablePred target.residues] :=
+  let d := offset op m b
+  lower d ((raise d target).meet (diagonalImage op m a b) m)
+
+theorem diagonalTransfer_iff (op : Op) (pos : 0 < m)
+    (ha : Ready m a) (hb : Ready m b) (ht : Ordered target.spans) (z : Nat) :
+    (diagonalTransfer op m a b target).has m z ↔ target.has m z ∧ geometry op a b z ∧
+      ∃ r, a.residues r ∧ b.residues r ∧ diagonal op m r = z%m := by
+  have order : Ordered (diagonalImage op m a b).spans := image_order op m ha hb
+  unfold diagonalTransfer
+  dsimp only
+  rw [lowered,Summary.meet_iff pos (raise_order _ ht) order,raised]
+  simp only [diagonalImage,Summary.has,aligned,sweep_iff op pos ha hb,diagonalMask_iff op ha]
+  rw [span_iff op pos (by omega) (by omega)]
+  simp only [geometry,and_assoc]
+
 end ProjectionImage
 open ProjectionImage Record
 
@@ -503,6 +554,27 @@ theorem Conditional.transfer {p gs hs ts xs ys zs i j z m gate} {a b target : Su
   exact (prior.meet result).weaken fun x h =>
     (transfer_iff op cap pos ha hb ht x).mpr ⟨h.1,Or.inl h.2⟩
 
+-- The gate in the requested direction must read the same original i
+-- twice. Equal bounds on distinct wires cannot supply this premise.
+theorem Conditional.diagonalTransfer {p gs hs ts xs ys zs i z m gate} {a b target : Summary}
+    [DecidablePred a.residues] [DecidablePred b.residues] [DecidablePred target.residues]
+    (op : Op) (pos : 0 < m)
+    (ha : Ready m a) (hb : Ready m b) (ht : ProjectionMeet.Ordered target.spans)
+    (way : ∀ v, Gate.holds v gate → (op.gate i i z).holds v)
+    (lhs : Conditional p gs xs i (a.has m)) (rhs : Conditional p hs ys i (b.has m))
+    (prior : Conditional p ts zs z (target.has m)) :
+    Conditional p (ts ++ gate :: (gs ++ hs)) (zs ++ (xs ++ ys)) z
+      ((ProjectionImage.diagonalTransfer op m a b target).has m) := by
+  intro v fits accepted fixed
+  have base := Conditional.transfer op m pos ha hb ht way lhs rhs prior
+  obtain ⟨old,geo,_⟩ := (observe op m pos ha hb ht _).mp (base v fits accepted fixed)
+  have both := (lhs.meet rhs) v fits
+    (fun g h => accepted g (List.mem_append_right _ (List.mem_cons_of_mem _ h)))
+    (fun q h => fixed q (List.mem_append_right _ h))
+  have gateOk := way v (accepted gate (List.mem_append_right _ List.mem_cons_self))
+  exact (diagonalTransfer_iff op pos ha hb ht _).mpr
+    ⟨old,geo,_,both.1.2.2,both.2.2.2,diagonal_sound gateOk m⟩
+
 #print axioms ProjectionImage.sub_signed
 #print axioms ProjectionImage.sweep_cost
 #print axioms ProjectionImage.mask_iff
@@ -513,4 +585,8 @@ theorem Conditional.transfer {p gs hs ts xs ys zs i j z m gate} {a b target : Su
 #print axioms ProjectionImage.monotone
 #print axioms ProjectionImage.ready_transfer
 #print axioms Conditional.transfer
+#print axioms ProjectionImage.diagonalMask_iff
+#print axioms ProjectionImage.diagonal_sound
+#print axioms ProjectionImage.diagonalTransfer_iff
+#print axioms Conditional.diagonalTransfer
 end No.Separator

@@ -693,7 +693,7 @@ impl Cover {
         let hull = Span(first.0, runs.last().unwrap().1);
         Some(Self { hull, mask, runs })
     }
-    fn image(&self, p: &mut Pool, op: Op, y: &Self) -> Self {
+    fn image(&self, p: &mut Pool, op: Op, y: &Self, same_wire: bool) -> Self {
         // Project one operand's runs against the other operand's hull
         // in each direction. The true image lies in both unions. This
         // avoids forming the Cartesian product of exclusion lists.
@@ -712,7 +712,7 @@ impl Cover {
         }
         Self {
             hull: self.hull.image(p, op, y.hull),
-            mask: op.residues(self.mask, y.mask),
+            mask: op.wire_residues(self.mask, y.mask, same_wire),
             runs: intersect(p, &runs(p, left), &runs(p, right)),
         }
     }
@@ -850,18 +850,18 @@ fn step(
             ports: [x, y, z],
             ..
         }) => {
-            let forward = old[0].image(p, op, &old[1]);
+            let forward = old[0].image(p, op, &old[1], x == y);
             let hull = forward.hull;
             let mask = forward.mask;
             narrow(z, forward, p);
             match op {
                 Op::Add => {
-                    narrow(x, old[2].image(p, Op::Sub, &old[1]), p);
-                    narrow(y, old[2].image(p, Op::Sub, &old[0]), p);
+                    narrow(x, old[2].image(p, Op::Sub, &old[1], z == y), p);
+                    narrow(y, old[2].image(p, Op::Sub, &old[0], z == x), p);
                 }
                 Op::Sub => {
-                    narrow(x, old[2].image(p, Op::Add, &old[1]), p);
-                    narrow(y, old[0].image(p, Op::Sub, &old[2]), p);
+                    narrow(x, old[2].image(p, Op::Add, &old[1], z == y), p);
+                    narrow(y, old[0].image(p, Op::Sub, &old[2], x == z), p);
                 }
                 Op::Mul => {
                     // When the scale is zero the forward check is the
@@ -1670,6 +1670,30 @@ mod tests {
     fn contains(c: &Cover, p: &Pool, n: Word) -> bool {
         let inside = |s: &Span| !p.less(n, s.0) && !p.less(s.1, n);
         inside(&c.hull) && c.mask & (1 << p.residue64(n)) != 0 && c.runs.iter().any(inside)
+    }
+
+    #[test]
+    fn only_repeated_ports_use_diagonal_residues() {
+        let p = &mut Pool::new();
+        let input = Cover::full(p, 6);
+        let output = Cover::full(p, 12);
+        let squares = (0..64).fold(0u64, |mask, r| mask | 1 << (r * r % 64));
+        for (op, diagonal) in [
+            (Op::Add, 0x5555_5555_5555_5555),
+            (Op::Sub, 1),
+            (Op::Mul, squares),
+        ] {
+            for (right, expected) in [(0, diagonal), (1, u64::MAX)] {
+                let mut state = [input.clone(), input.clone(), output.clone()];
+                let relation = Relation::Define(Equation {
+                    op,
+                    sort: Sort::Nat,
+                    ports: [0, right, 2],
+                });
+                step(relation, p, &mut state, &mut 6).unwrap();
+                assert_eq!(state[2].mask, expected);
+            }
+        }
     }
 
     #[test]

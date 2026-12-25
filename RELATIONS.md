@@ -2334,7 +2334,14 @@ by the lower bound, even for negative or multiword endpoints. A wider interval
 starts with all residues. The fallback enumeration of untyped inputs from
 zero supplies no lower-bound evidence for rejection.
 
-If multiplication would inspect more than 64 residue pairs,
+When both inputs read the same wire, the solver pairs each shared
+residue only with itself. This [diagonal image](formal/ProjectionImage.lean)
+gives doubles for `X+X`, zero for `X-X` when the input is nonempty, and
+squares for `X*X`. Even a full mask takes at most 64 pairs. Equal bounds
+alone cannot justify this rule. If `X` and `Y` both range from 0 to 1,
+`X+Y` can be 1 while `X+X` is always even.
+
+If multiplication of distinct wires would inspect more than 64 residue pairs,
 [fold each mask](formal/MaskFold.lean) onto half the period and count
 again. Even two full masks fit at period eight. Multiply the remaining
 classes and repeat that result across the original period. For example,

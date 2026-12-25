@@ -1,5 +1,6 @@
 """Arithmetic rejection must preserve the answers of exact enumeration."""
 from itertools import product
+from operator import add, mul, sub
 from pathlib import Path
 import subprocess
 import sys
@@ -109,6 +110,34 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "need_bit" in solve(no, "--bits", "-")[0]
         assert solve(no, "--bit-depth", "0", "--cold") == ["depth_exhausted"]
 
+    # Both inputs span every residue. The diagonal excludes the target
+    # class, but replacing the second X with Y admits actual witnesses.
+    for op, evaluate, shift in [("+", add, 1), ("-", sub, 1), ("*", mul, 2)]:
+        case = f"""
+            %rule test : between 0 63 X -> between 0 63 Y ->
+                         S = X{op}X -> S = 4*Y+{shift} -> hit X Y.
+            %query all hit _ _.
+        """
+        source.write_text(case)
+        assert solve(no, "--steps", "128") == ["no_answer"]
+        assert solve(no, "--bits", "-") == ["- [0/1, 1/1) need_bit 64"]
+
+        independent = case.replace(f"X{op}X", f"X{op}Y")
+        source.write_text(independent)
+        expected = sorted(f"hit {x} {y}" for x, y in product(range(64), repeat=2)
+                          if evaluate(x, y) == 4*y+shift)
+        assert sorted(solve(no)) == expected
+
+        # Draw through both clauses. The dead first clause still occupies
+        # the lower half of the address space, even with checkpoints.
+        dead = case.split("%query")[0].replace("%rule test", "%rule miss")
+        source.write_text(dead + independent)
+        draw = ("--draw", "--seed", "42")
+        rows = solve(no, *draw)
+        assert rows == solve(no, *draw, "--cold")
+        assert all(r.startswith("1") for r in rows)
+        assert sorted(r.split(") ", 1)[1] for r in rows) == expected
+
     # Keep a smaller period when the full residue rectangle is dense.
     # The shifted odd factors agree on parity but disagree modulo four.
     for x, y, target in [("2*I", "2*J", "2*K+1"), ("4*I+1", "4*J+3", "4*K+1")]:
@@ -157,8 +186,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert sorted(solve(no)) == [f"scale {i} {j}" for i, j in product(range(4), repeat=2)
                                      if scale*i - (scale-1)*j == 1]
 
-    # Squares alias the two operands. Mask products may overapproximate them,
-    # but all true products must survive and spurious ones must fail exactly.
+    # Distinct squares can share a residue. Check the exact values too.
     for size in (7, 11):
         source.write_text(f"""
             %rule sq : between 0 {size} X -> between 0 {size} Y ->
