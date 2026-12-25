@@ -3915,6 +3915,13 @@ and `0 ≤ e ≤ 2r`. The final root therefore agrees with
 characterizes a perfect square. Both root operations reject negative
 inputs and the exact operation also rejects nonsquares.
 
+[WordViews.lean](WordViews.lean) evaluates and composes signed
+views on live words. Its [domain intersection](../src/integer_domain.rs)
+reads the lower image before the upper one and swaps their source
+endpoints under reflection. It appends transformed exclusions in
+encounter order, retaining duplicates. Only explicit facts travel.
+An input's default enumeration start remains local.
+
 [WordWindow.lean](WordWindow.lean) composes the live arithmetic
 operations in [Domain::centered](../src/integer_domain.rs). Given
 the center, discriminant and a positive step, it computes both
@@ -3947,6 +3954,23 @@ the cost of indexing the supplied holes and arithmetic on wide words.
 [Projection::forced_product](../src/affine.rs) translates the unique
 representative back to the original product coordinate, including
 reflected views. This decision is restricted to plain search.
+
+[WordProjection.lean](WordProjection.lean) uses the final
+[forest](../src/affine.rs) representatives, orientations and live
+offsets supplied by lookup. The selective scan recovers the keys
+and contents of [AffineProjection](AffineProjection.lean), including
+roots without bounds. Saved fixed points follow their original
+positions through later merges. The physical scan uses encounter order.
+Commuting singleton intersections justifies the model's reverse order.
+Crossed endpoints reject even before exclusions are examined.
+
+For a fixed product of two views of one representative,
+[the direct choice](../src/affine/products.rs) reads both operand
+domains in order. The resulting roots are exactly the permitted values
+in the first position for that local equation. A full solution must
+still satisfy every independent constraint on the same original
+assignment. The correspondence assumes live results of forest lookup
+and covers the projection and product operations on those results.
 
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
@@ -4738,6 +4762,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Centered.compute_ok, polynomial and affine](WordWindow.lean) | Integer endpoints and the omitted interior preserve exactly the points satisfying both bounds. | [Quadratic propagation](../src/integer_domain/arithmetic.rs) |
 | [No.WordPool.Product.roots](WordRoots.lean) | Exact product roots respect both endpoints and holes, with no repeats. | [Affine product choices](../src/affine.rs) |
 | [No.WordPool.Residue.bounded and forced_product](WordResidue.lean) | A signed product with explicit bounds visits at most two more representatives than there are distinct holes. | [Forced products](../src/affine.rs) |
+| [No.WordPool.Views.image_ok and pull_ok](WordViews.lean) | The live image and inverse image intersect explicit bounds and exclusions exactly. | [Domain intersections](../src/integer_domain.rs) |
+| [No.WordPool.Project.root_domains, candidates_ok and original](WordProjection.lean) | Fixed points reach the final representative. Product choices retain the original positions and all remaining obligations. | [Affine choice](../src/affine/products.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |

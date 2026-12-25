@@ -1,5 +1,5 @@
 import IntegerRoot
-import IntegerCompare
+import WordViews
 import QuadraticBounds
 
 /- Compute exact inverse intervals in a live integer pool. Neighboring
@@ -7,52 +7,7 @@ import QuadraticBounds
 namespace No.WordPool.Centered
 open SharedCalc.Pooled Arithmetic SignedText
 
-abbrev Live (s : Store) (w : Word) (z : Int) := Holds s ⟨w,false⟩ (z,false)
-
-variable {h : Hash} {s t : Store} {a b : Word} {x y : Int}
-
-theorem literal (s : Store) (n : UInt64) : Live s (single n) n.toNat :=
-  ⟨rfl,field false false (.inline (single n)),rfl,Prod.ext (congrArg Int.ofNat (single_exact n).1) rfl⟩
-
-def operation (h : Hash) (s : Store) (op : Op) :=
-  match op with
-  | .add => Arithmetic.add h s
-  | .sub => Arithmetic.sub h s
-  | .mul => Arithmetic.mul h s
-
-theorem applied (ok : History h s) (room : s.values.size < radix)
-    (op : Op) (left : Live s a x) (right : Live s b y) :
-    ∃ w t, operation h s op a b = some (w,t) ∧
-      Live t w (op.eval x y) ∧ Growth h s t 1 := by
-  obtain ⟨la,z,ra,va⟩ := left
-  obtain ⟨lb,v,rb,vb⟩ := right
-  have eq : operation h s op a b = some (issue h s (op.eval x y)) := by
-    have first : z.value = x := congrArg Prod.fst va
-    have last : v.value = y := congrArg Prod.fst vb
-    cases op <;> simp [operation,add_eq ok room la lb ra rb,sub_eq ok room la lb ra rb,
-      mul_eq ok room la lb ra rb,Op.eval,first,last]
-  have stored := allocated ok room (op.eval x y,false)
-  rw [materialize_eq] at stored
-  exact ⟨_,_,eq,stored⟩
-
-theorem divided (ok : History h s) (room : s.values.size + 3 ≤ radix)
-    (left : Live s a x) (right : Live s b y) (nz : y ≠ 0) :
-    ∃ w r t, Arithmetic.divide Binary.wide h s a b = some (w,r,t) ∧
-      Live t w (x/y) ∧ Live t r (x%y) ∧ Growth h s t 3 := by
-  obtain ⟨la,z,ra,va⟩ := left
-  obtain ⟨lb,v,rb,vb⟩ := right
-  have step := Binary.divide_eq ok room la lb ra rb
-  have first : z.value = x := congrArg Prod.fst va
-  have last : v.value = y := congrArg Prod.fst vb
-  rw [first,last] at step
-  cases result : Arithmetic.divide Binary.wide h s a b with
-  | none =>
-    rw [result,Division] at step
-    omega
-  | some out =>
-    obtain ⟨q,r,t⟩ := out
-    rw [result,Division] at step
-    exact ⟨q,r,t,rfl,step.2.2.1,step.2.2.2,step.2.1⟩
+variable {h : Hash} {s : Store}
 
 -- Domain::centered. The lower endpoint uses floor division of the
 -- reflected numerator followed by negation, giving the integer ceiling.
@@ -107,15 +62,6 @@ theorem compute_ok (ok : History h s) (room : s.values.size + 10 ≤ radix)
     simp only [bind,Option.bind,pure,first,second,third,fourth,fifth,Spec]
     refine ⟨sign,(next.compose g6).compose g7,?_,up.kept ((g5.compose g6).compose g7).same⟩
     simpa [Op.eval] using lowerBound
-
-theorem less (ok : History h s) (left : Live s a x) (right : Live s b y) :
-    lessSigned s a b = some (decide (x < y)) := by
-  obtain ⟨sa,p,ra,pv⟩ := left
-  obtain ⟨sb,q,rb,qv⟩ := right
-  have first : p.value = x := congrArg Prod.fst pv
-  have second : q.value = y := congrArg Prod.fst qv
-  rw [← first,← second]
-  exact lessSigned_eq ok sa sb ra rb
 
 theorem rounded {k d : Int} (pos : 0 < k) (nonnegative : 0 ≤ d) (u x : Int) :
     -((ScalarBounds.radius d-u)/k) ≤ x ∧ x ≤ (u+ScalarBounds.radius d)/k ↔

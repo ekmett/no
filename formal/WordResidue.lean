@@ -4,7 +4,7 @@ import WordRoots
    congruence class at its output. Scan that class until a second
    solution or the upper endpoint, retaining the original coordinates. -/
 namespace No.WordPool.Residue
-open SharedCalc.Pooled Centered Product AffineView
+open SharedCalc.Pooled Centered Views AffineView
 
 -- The first two visits can settle the question without an index.
 -- Building it on demand, keep one key per adjacent run. Repetitions
@@ -137,7 +137,7 @@ variable {s t : Store} {h : Hash} {u : Index} {holes : List Int} {ws : List Word
   {start stop stride : Int} {a b k : Word} {prior : Option Int} {old : Option Word}
 
 private theorem closed (passed : stop < start) (pos : 0 < stride)
-    (seen : Product.Reads s old prior) :
+    (seen : Views.Reads s old prior) :
     Classification s (survives start stop stride holes prior) (finish old) := by
   have same : survives start stop stride holes prior = (· ∈ prior) := by
     funext x
@@ -172,7 +172,7 @@ def scan (h : Hash) (stop stride : Word) :
 
 private theorem scan_ok (fuel : Nat) (live : History h s)
     (enough : pending holes start prior ≤ fuel) (room : s.values.size + pending holes start prior ≤ radix)
-    (index : u.Covers ws) (excluded : Aligned s ws holes) (seen : Product.Reads s old prior)
+    (index : u.Covers ws) (excluded : Aligned s ws holes) (seen : Views.Reads s old prior)
     (current : Live s a start) (endpoint : Live s b stop) (period : Live s k stride)
     (pos : 0 < stride) (within : start ≤ stop) (earlier : ∀ x ∈ prior, x < start) :
     ∃ answer t n, scan h b k fuel s u a old = some (answer,t,n) ∧
@@ -197,7 +197,7 @@ private theorem scan_ok (fuel : Nat) (live : History h s)
     let found := advance (decide (start ∈ holes)) start prior
     change pending holes (start+stride) found < _ at progress
     let next := advance (u.probe a).1 a old
-    have kept : Product.Reads s next found := by
+    have kept : Views.Reads s next found := by
       simp only [next,found,blocked,advance]
       split
       · exact seen
@@ -213,7 +213,7 @@ private theorem scan_ok (fuel : Nat) (live : History h s)
         closed over pos kept'⟩
     have cap := grow.limit
     obtain ⟨answer,t,n,call,more,bound,valid⟩ :=
-      ih grow.live (by omega) (by omega) rest (fun i => (excluded i).kept grow.same) kept'
+      ih grow.live (by omega) (by omega) rest (excluded.kept grow.same) kept'
         after upper (period.kept grow.same) (by omega) before
     refine ⟨answer,t,n+1,?_,by rw [Nat.add_comm];exact grow.compose more,by omega,valid⟩
     simp only [again,if_false,add,test,over,decide_false,Bool.false_eq_true,bind,Option.bind,pure]
@@ -256,15 +256,6 @@ def run (h : Hash) (s : Store) (r : Region) (origin divisor : Word) :
   let (step,v) ← period h q divisor
   scan h hi step (r.excluded.length+2) v (.plain r.excluded 2) first none
 
-private theorem aligned_length (ex : Aligned s ws holes) : ws.length = holes.length := by
-  have eq (i : Nat) : ws[i]? = none ↔ holes[i]? = none := by
-    have p := ex i
-    cases a : ws[i]? <;> cases b : holes[i]? <;> rw [a,b] at p <;> first | contradiction | simp
-  have one := eq ws.length
-  have two := eq holes.length
-  simp at one two
-  omega
-
 private theorem initial (holes : List Int) (start : Int) :
     pending holes start none ≤ (Std.HashSet.ofList holes).size + 2 := by
   unfold pending
@@ -305,20 +296,20 @@ theorem bounded (live : History h s)
   rw [← valid nz lo hi origin holes]
   by_cases before : hi < firstResidue factor origin lo
   · have pos : 0 < (factor.natAbs : Int) := by omega
-    have empty : Product.Reads q none none := trivial
+    have empty : Views.Reads q none none := trivial
     exact ⟨.empty,q,0,by simp [run,sub,div,add,test,before],
       ⟨pre.live,pre.same,pre.monotone,by omega,pre.rewind⟩,by omega,closed before pos empty⟩
   obtain ⟨step,v,call,periodic,four⟩ := period_ok three.live (by omega) (value.kept pre.same)
   have warm := pre.compose four
   have space := warm.limit
   have top := initial holes (firstResidue factor origin lo)
-  have length := aligned_length excluded
+  have length := excluded.length
   have enough : (Std.HashSet.ofList holes).size ≤ holes.length := Std.HashSet.size_ofList_le
   have index : (Index.plain ws 2).Covers ws := rfl
-  have empty : Product.Reads v none none := trivial
+  have empty : Views.Reads v none none := trivial
   obtain ⟨answer,last,n,scanCall,more,visits,proof⟩ :=
     scan_ok (ws.length+2) warm.live (by omega) (by omega) index
-      (fun i => (excluded i).kept warm.same) empty (start.kept four.same)
+      (excluded.kept warm.same) empty (start.kept four.same)
       (high.kept warm.same) periodic (by omega) (by omega) (by simp)
   exact ⟨answer,last,n,by simp [run,sub,div,add,test,before,call,scanCall],
     warm.compose more,Nat.le_trans visits top,proof⟩
@@ -341,7 +332,7 @@ theorem zero_divisor (live : History h s) (room : s.values.size < radix)
 def publish (h : Hash) (s : Store) (reflected : Bool) (offset : Word) :
     Outcome → Option (Outcome × Store)
   | .unique w => do
-    let (y,t) ← operation h s (if reflected then .sub else .add) offset w
+    let (y,t) ← Views.eval h s reflected offset w
     return (.unique y,t)
   | answer => some (answer,s)
 
@@ -354,10 +345,7 @@ private theorem publish_ok (live : History h s) (room : s.values.size < radix)
   · exact ⟨.empty,s,rfl,Growth.refl live _,fun _ => valid _⟩
   · next candidate =>
     obtain ⟨x,point,sole⟩ := valid
-    obtain ⟨y,t,called,held,more⟩ := applied live room
-      (if f.reflected then .sub else .add) offset point
-    have value : Live t y (f.eval x) := by
-      cases flag : f.reflected <;> simpa [flag,SignedText.Op.eval,View.eval,Int.add_comm] using held
+    obtain ⟨y,t,called,value,more⟩ := eval_ok live room offset point
     exact ⟨.unique y,t,by simp [publish,called],more,_,value,fun z =>
       (sole _).trans (f.inv_eq z x)⟩
   · obtain ⟨x,y,lt,a,b⟩ := valid
@@ -388,7 +376,7 @@ theorem forced_product (live : History h s)
   obtain ⟨u,p,init,held,first⟩ := Product.origin_ok live (by omega) offset
   have bound := first.limit
   obtain ⟨answer,q,n,called,second,length,ok⟩ := bounded first.live (by omega)
-    (low.kept first.same) (high.kept first.same) (fun i => (excluded i).kept first.same)
+    (low.kept first.same) (high.kept first.same) (excluded.kept first.same)
     held (value.kept first.same) nz
   have growth := first.compose second
   have size := growth.limit

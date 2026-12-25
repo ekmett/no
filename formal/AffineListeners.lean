@@ -22,11 +22,6 @@ private theorem comp_right (v : View) : v.comp identity = v := by
   cases v with
   | mk b n => cases b <;> simp [identity,View.comp,View.eval]
 
-def Domain.image (d : Domain) (v : View) := d.pull v.inverse
-
-theorem Domain.image_iff (d : Domain) (v : View) (x : Int) :
-    (d.image v).allows x ↔ d.allows (v.inverse.eval x) := Domain.transport ..
-
 namespace Projection
 
 structure Watch where

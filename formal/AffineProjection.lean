@@ -40,6 +40,11 @@ theorem Domain.intersect_iff (l r : Domain) (x : Int) :
   simp only [intersect,allows,low,high,List.mem_append,not_or]
   grind
 
+def Domain.image (d : Domain) (v : View) := d.pull v.inverse
+
+theorem Domain.image_iff (d : Domain) (v : View) (x : Int) :
+    (d.image v).allows x ↔ d.allows (v.inverse.eval x) := Domain.transport ..
+
 namespace Projection
 abbrev Table := Nat → Option Domain
 
@@ -259,9 +264,9 @@ theorem built (steps) : (build steps).forest = steps.foldl insert start := by
   | nil => exact fun _ => rfl
   | cons p steps ih => exact fun s => ih (advance s p)
 
-private def point (n : Int) : Domain := ⟨some n,some n,[]⟩
+def point (n : Int) : Domain := ⟨some n,some n,[]⟩
 
-private def fixAt (f : Forest) (t : Table) (p : Nat × Int) : Table :=
+def fixAt (f : Forest) (t : Table) (p : Nat × Int) : Table :=
   narrow t (f.root p.1) (point ((f.view p.1).inverse.eval p.2))
 
 private theorem fix_iff (f : Forest) (t : Table) (ps : List (Nat × Int)) (r : Assignment) :
@@ -277,7 +282,7 @@ private theorem fix_iff (f : Forest) (t : Table) (ps : List (Nat × Int)) (r : A
 -- A crossed pair of endpoints is an immediate contradiction. The
 -- reverse implication is intentionally absent: holes can also exhaust
 -- a window. Membership always checks the exclusions themselves.
-private def ordered (d : Domain) : Bool :=
+def ordered (d : Domain) : Bool :=
   match d.low, d.high with
   | some l, some h => decide (l ≤ h)
   | _, _ => true

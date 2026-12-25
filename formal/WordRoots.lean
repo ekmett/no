@@ -1,108 +1,30 @@
-import WordWindow
+import WordViews
+import IntegerRoot
 
 /- The exact product branch from affine.rs. Both candidates remain
    in the first input's coordinates. Bounds, holes and duplicate tests
    all use addresses in the same live store. -/
 namespace No.WordPool.Product
-open SharedCalc.Pooled Centered AffineView SignedText
+open SharedCalc.Pooled Centered Views AffineView SignedText
 
-def Reads (s : Store) : Option Word → Option Int → Prop
-  | none,none => True
-  | some w,some x => Live s w x
-  | _,_ => False
-
-def Aligned (s : Store) (ws : List Word) (xs : List Int) :=
-  ∀ i : Nat, Reads s ws[i]? xs[i]?
-
-structure Region where
-  low : Option Word
-  high : Option Word
-  excluded : List Word
-
-structure Represents (s : Store) (r : Region) (d : Domain) : Prop where
-  low : Reads s r.low d.low
-  high : Reads s r.high d.high
-  excluded : Aligned s r.excluded d.excluded
-
-variable {h : Hash} {s t : Store} {r : Region} {d : Domain} {w : Word} {x : Int}
-
-theorem Reads.kept {a b} (ok : Reads s a b) (old : Preserves s.values t.values) :
-    Reads t a b := by
-  cases a <;> cases b <;> try contradiction
-  · trivial
-  · exact Holds.kept ok old
-
-theorem Represents.kept (ok : Represents s r d) (old : Preserves s.values t.values) :
-    Represents t r d :=
-  ⟨ok.low.kept old,ok.high.kept old,fun i => (ok.excluded i).kept old⟩
-
-private theorem Reads.origin {a b} (ok : Reads s a b) (live : History h s) (value : Live s w x) :
-    a = some w ↔ b = some x := by
-  cases a <;> cases b <;> try contradiction
-  · simp
-  · rw [Option.some.injEq,Option.some.injEq]
-    exact SharedCalc.Pooled.same live ok value
-
-theorem Aligned.member {ws xs} (ok : Aligned s ws xs) (live : History h s)
-    (value : Live s w x) : w ∈ ws ↔ x ∈ xs := by
-  rw [List.mem_iff_getElem?,List.mem_iff_getElem?]
-  exact exists_congr fun i => (ok i).origin live value
-
-def bound (s : Store) (w : Word) (low : Bool) : Option Word → Option Bool
-  | none => some true
-  | some y => (if low then Arithmetic.lessSigned s w y else Arithmetic.lessSigned s y w).map (!·)
-
-private theorem bound_eq {a b} (ok : Reads s a b) (live : History h s)
-    (value : Live s w x) (low : Bool) :
-    bound s w low a = some (decide (∀ y ∈ b, if low then y ≤ x else x ≤ y)) := by
-  cases a <;> cases b <;> try contradiction
-  · simp [bound]
-  · cases low <;> simp [bound,Centered.less live value ok,Centered.less live ok value] <;>
-      apply Bool.eq_iff_iff.mpr <;> simp
-
-def allows (s : Store) (r : Region) (w : Word) : Option Bool := do
-  unless ← bound s w true r.low do return false
-  unless ← bound s w false r.high do return false
-  return !r.excluded.contains w
-
-private instance (d : Domain) (x : Int) : Decidable (d.allows x) := by
-  unfold Domain.allows;infer_instance
-
-theorem allows_eq (ok : Represents s r d) (live : History h s) (value : Live s w x) :
-    allows s r w = some (decide (d.allows x)) := by
-  rw [allows,bound_eq ok.low live value,bound_eq ok.high live value]
-  have excluded : r.excluded.contains w = decide (x ∈ d.excluded) :=
-    Bool.eq_iff_iff.mpr (by simp [ok.excluded.member live value])
-  simp only [bind,Option.bind,pure,Domain.allows,excluded,Bool.decide_and,decide_not,if_false,
-    if_true,Bool.false_eq_true]
-  cases decide (∀ l ∈ d.low, l ≤ x) <;> cases decide (∀ h ∈ d.high, x ≤ h) <;> rfl
+variable {h : Hash} {s : Store} {r : Region} {d : Domain} {w : Word} {x : Int}
 
 -- The two stored words are the center u and discriminant D.
 -- A translation uses the opposite offset for the center. A reflected
 -- view is its own inverse. Evaluating either at zero adds no shift.
-def origin (h : Hash) (s : Store) (reflected : Bool) (offset : Word) :=
-  if reflected then operation h s .sub offset (single 0)
-  else do
-    let (n,t) ← operation h s .sub (single 0) offset
-    operation h t .add n (single 0)
+def origin (h : Hash) (s : Store) (reflected : Bool) (offset : Word) := do
+  let (n,t) ← inverse h s reflected offset
+  Views.eval h t reflected n (single 0)
 
 theorem origin_ok (live : History h s) (room : s.values.size + 2 ≤ radix)
     {f : View} (offset : Live s w f.offset) :
     ∃ u t, origin h s f.reflected w = some (u,t) ∧
       Live t u (f.inverse.eval 0) ∧ Growth h s t 2 := by
-  have zero : Live s (single 0) 0 := literal _ _
-  rw [origin]
-  split
-  · next reflected =>
-    obtain ⟨u,t,step,got,more⟩ := applied live (by omega) .sub offset zero
-    exact ⟨u,t,step,by simpa [Op.eval,View.inverse,View.eval,reflected] using got,
-      ⟨more.live,more.same,more.monotone,Nat.le_trans more.limit (by omega),more.rewind⟩⟩
-  · next shifted =>
-    obtain ⟨n,t,step,got,more⟩ := applied live (by omega) .sub zero offset
-    have limit := more.limit
-    obtain ⟨u,q,second,result,extra⟩ := applied more.live (by omega) .add got (zero.kept more.same)
-    exact ⟨u,q,by simp [step,second],by
-      simpa [Op.eval,View.inverse,View.eval,shifted] using result,more.compose extra⟩
+  obtain ⟨n,t,first,seen,more⟩ := inverse_ok live (by omega) offset
+  have limit := more.limit
+  obtain ⟨u,q,second,result,extra⟩ := eval_ok more.live (by omega) seen (literal t 0)
+  change Views.eval h t f.reflected n (single 0) = some (u,q) at second
+  exact ⟨u,q,by simp [origin,first,second],result,more.compose extra⟩
 
 def discriminant (h : Hash) (s : Store) (reflected : Bool) (offset target : Word) := do
   let (u,t) ← origin h s reflected offset
@@ -164,10 +86,10 @@ def candidate (h : Hash) (s : Store) (r : Region) (center delta : Word) :
   else return (none,u)
 
 theorem candidate_ok (live : History h s) (room : s.values.size + 4 ≤ radix)
-    (region : Represents s r d) {u y : Word} {center delta}
+    (region : Views.Represents s r d) {u y : Word} {center delta}
     (origin : Live s u center) (shift : Live s y delta) :
     ∃ a t, candidate h s r u y = some (a,t) ∧
-      Reads t a (half d (delta+center)) ∧ Growth h s t 4 := by
+      Views.Reads t a (half d (delta+center)) ∧ Growth h s t 4 := by
   obtain ⟨n,t,first,sum,one⟩ := applied live (by omega) .add shift origin
   have q := one.limit
   have two : Live t (single 2) 2 := literal _ _
@@ -180,10 +102,10 @@ theorem candidate_ok (live : History h s) (room : s.values.size + 4 ≤ radix)
   by_cases even : (delta+center)%2 = 0
   · by_cases keep : d.allows ((delta+center)/2)
     · exact ⟨some a,b,by simp [candidate,first,second,exact.mpr even,allowed,keep],
-        by simpa [half,even,keep,Reads] using good,grow⟩
+        by simpa [half,even,keep,Views.Reads] using good,grow⟩
     · exact ⟨none,b,by simp [candidate,first,second,exact.mpr even,allowed,keep],
-        by simp [half,keep,Reads],grow⟩
-  · exact ⟨none,b,by simp [candidate,first,second,mt exact.mp even],by simp [half,even,Reads],grow⟩
+        by simp [half,keep,Views.Reads],grow⟩
+  · exact ⟨none,b,by simp [candidate,first,second,mt exact.mp even],by simp [half,even,Views.Reads],grow⟩
 
 private def combine {α} [DecidableEq α] (a b : Option α) : List α :=
   if a = b then a.toList else a.toList ++ b.toList
@@ -193,19 +115,19 @@ private theorem joined {α} [DecidableEq α] (a b : Option α) (x) :
   by_cases same : a = b <;> simp [combine,same]
 
 private theorem aligned {a b l u} (ok : History h s)
-    (first : Reads s a l) (second : Reads s b u) :
+    (first : Views.Reads s a l) (second : Views.Reads s b u) :
     Aligned s (combine a b) (combine l u) := by
   intro i
   cases a <;> cases l <;> cases b <;> cases u <;> try contradiction
-  · simp [combine,Reads]
-  · cases i <;> simp [combine,Reads] <;> exact second
-  · cases i <;> simp [combine,Reads] <;> exact first
+  · simp [combine,Views.Reads]
+  · cases i <;> simp [combine,Views.Reads] <;> exact second
+  · cases i <;> simp [combine,Views.Reads] <;> exact first
   · have eq := SharedCalc.Pooled.same ok first second
     dsimp only at eq
     match i with
     | 0 | 1 | _+2 =>
       simp only [combine,Option.some.injEq,eq]
-      split <;> simp [Reads] <;> first | exact first | exact second
+      split <;> simp [Views.Reads] <;> first | exact first | exact second
 
 private theorem ordered (d : Domain) (c rad : Int) (pos : 0 ≤ rad) :
     let xs := combine (half d (-rad+c)) (half d (rad+c))
@@ -243,7 +165,7 @@ def run (h : Hash) (s : Store) (reflected : Bool) (offset : Word) (r : Region) (
 -- two sign choices at a repeated root collapse to a single word.
 theorem roots (ok : History h s) (room : s.values.size + 15 ≤ radix)
     {f : View} (offset : Live s w f.offset) {output z} (target : Live s output z)
-    (region : Represents s r d) :
+    (region : Views.Represents s r d) :
     ∃ ws xs t, run h s f.reflected w r output = some (ws,t) ∧ Growth h s t 15 ∧
       Aligned t ws xs ∧ xs.length ≤ 2 ∧ xs.Pairwise (· < ·) ∧
       ∀ x, x ∈ xs ↔ d.allows x ∧ x*f.eval x = z := by
@@ -256,7 +178,7 @@ theorem roots (ok : History h s) (room : s.values.size + 15 ≤ radix)
   cases solved : Root.solve h t disc true with
   | none =>
     refine ⟨[],[],t,rfl,⟨stage.live,stage.same,stage.monotone,by omega,stage.rewind⟩,
-      by intro i;simp [Reads],by decide,List.Pairwise.nil,?_⟩
+      by intro i;simp [Views.Reads],by decide,List.Pairwise.nil,?_⟩
     intro x
     simp only [List.not_mem_nil,false_iff,not_and]
     intro _ product
@@ -299,9 +221,6 @@ theorem roots (ok : History h s) (room : s.values.size + 15 ≤ radix)
       · exact Or.inl ⟨left,by omega⟩
       · exact Or.inr ⟨left,by omega⟩
 
-#print axioms Represents.kept
-#print axioms Aligned.member
-#print axioms allows_eq
 #print axioms discriminant_ok
 #print axioms candidate_ok
 #print axioms roots
