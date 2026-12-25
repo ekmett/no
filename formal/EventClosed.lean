@@ -338,11 +338,13 @@ private theorem value_fits {g ks k t} (ok : value g ks k = some t) :
     cases ok
     exact ⟨rfl,arg_scoped hit⟩
 
--- Report the result and all annotations on the same mixed stack.
-private theorem annotate_fits {g fuel ks Γ i want out} (ok : annotate g fuel ks Γ i want = some out)
+-- Widths constrain how a motive can be applied. Each motive still
+-- occupies one slot in the mixed stack, whatever its arity.
+private theorem annotate_fits {g fuel ks widths Γ i want out}
+    (ok : annotate g fuel ks widths Γ i want = some out)
     (ctx : Γ.all (within ks)) (goal : want.all (within ks)) :
     within ks out.ty ∧ ScopedTerm ks out.term := by
-  induction fuel generalizing ks Γ i want out with
+  induction fuel generalizing ks widths Γ i want out with
   | zero => contradiction
   | succ fuel ih =>
     rw [annotate] at ok
@@ -399,6 +401,7 @@ private theorem annotate_fits {g fuel ks Γ i want out} (ok : annotate g fuel ks
         rw [h] at body
         split at next <;> try contradiction
         rename_i p read
+        obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp next
         obtain ⟨_,spec,ret⟩ := Option.bind_eq_some_iff.mp next
         cases ret
         have fits := motive_scoped read
@@ -409,6 +412,7 @@ private theorem annotate_fits {g fuel ks Γ i want out} (ok : annotate g fuel ks
         rw [h] at body
         split at next <;> try contradiction
         rename_i a read
+        obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp next
         obtain ⟨_,spec,ret⟩ := Option.bind_eq_some_iff.mp next
         cases ret
         obtain ⟨_,_,arg⟩ := Option.bind_eq_some_iff.mp read

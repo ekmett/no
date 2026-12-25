@@ -565,8 +565,9 @@ goal. It supports arrows
 erased natural, type and motive binders. Type and motive binders
 have grade `0`. Natural binders allow all three grades. Other object
 binders have grade `1` or `w`. Products bind more tightly than sums. The graph
-expands `A + B` to `not (not A & not B)`. Motives have kind
-`nat -> type`. Definitions, dependencies on arbitrary objects and other
+expands `A + B` to `not (not A & not B)`. A motive takes one or more
+natural arguments, as in `nat -> nat -> type`. Definitions, dependencies
+on arbitrary objects and other
 higher-order family parameters remain outside this fragment. The graph must
 match the goal name, binder forms, grades and types of referenced
 constants. The reader limits source and graph to 256 KiB each,
@@ -828,6 +829,15 @@ extends the family application by one argument. The [type equations](IndexTyping
 compare the family, the ordered argument sorts and each value, including
 the operators in open index expressions. Closed additions and
 multiplications are evaluated before comparison.
+
+An [ordinary motive](../BACKEND.md#erased-motives) occupies one lexical
+slot regardless of its arity. During annotation the expected product
+supplies that arity. During replay the corresponding checked bind row
+supplies it. `IndexEvents.matchesWidths_iff` characterizes the checks
+on outer motives captured by a type or motive argument. The check runs
+before specialization, even if the argument disappears. The [event
+tests](../tests/events.py) redirect a binary family to a unary one in
+both the graph and the rows while leaving the result type unchanged.
 
 In [transpose.no](../examples/transpose.no), the fold takes the
 [erased motive](../BACKEND.md#erased-motives) `i => vec m (vec i a)`.

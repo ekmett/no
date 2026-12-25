@@ -42,10 +42,10 @@ private def Recorded (s : Statement) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesL
 
 private def Term (s : Statement) (v : Schedule s.graph) (n : Nat) (cs : Scope)
     (k : Nat) (a : Ty) (xs : UsesList) (accept : Ty → Bool) :=
-  Recorded s cs k a xs fun e => Agrees v (v.infer n) (roles cs) (rawContext s cs) k a e accept
+  Recorded s cs k a xs fun e => Agrees v (v.infer n) (roles cs) (widths cs) (rawContext s cs) k a e accept
 
 private def Handler (s : Statement) (v : Schedule s.graph) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesList) :=
-  Recorded s cs k a xs (Checks v (roles cs) (rawContext s cs) k a)
+  Recorded s cs k a xs (Checks v (roles cs) (widths cs) (rawContext s cs) k a)
 
 -- Checking may demand the exact raw annotation. Synthesis may allow
 -- conversion. Both imply the same normalized type.
@@ -94,21 +94,25 @@ private theorem Good.env (good : Good s v db) (read : envAt db i = some cs) :
     slots (b::cs) = if b.grade = .one then b.id :: slots cs else slots cs := by
   by_cases h : b.grade = .one <;> simp [slots,h]
 
-@[simp] private theorem slots_extend (i q u t cs) :
-    slots (extend i q u t cs) = if q = .one then i :: slots cs else slots cs := by
+@[simp] private theorem slots_extend (i q u t cs w) :
+    slots (extend i q u t cs w) = if q = .one then i :: slots cs else slots cs := by
   cases u <;> by_cases h : q = .one <;> simp [extend,slots,h,List.filter_map,Function.comp_def]
 
-@[simp] private theorem grades_extend (s i q u t cs) :
-    grades s (extend i q u t cs) = (u,q) :: grades s cs := by
+@[simp] private theorem grades_extend (s i q u t cs w) :
+    grades s (extend i q u t cs w) = (u,q) :: grades s cs := by
   cases u <;> simp [grades,extend,Function.comp_def]
 
-@[simp] private theorem roles_extend (i q u t cs) :
-    roles (extend i q u t cs) = u :: roles cs := by
+@[simp] private theorem roles_extend (i q u t cs w) :
+    roles (extend i q u t cs w) = u :: roles cs := by
   cases u <;> simp [roles,extend,Function.comp_def]
 
-private theorem Fresh.extend (fresh : Fresh cs n) (q u t)
+@[simp] private theorem widths_extend (i q u t cs w) :
+    widths (extend i q u t cs w) = (match u with | .motive => w :: widths cs | _ => widths cs) := by
+  cases u <;> simp [widths,extend,List.filterMap_map,Function.comp_def]
+
+private theorem Fresh.extend (fresh : Fresh cs n) (q u t) {w : Nat}
     (obj : Option.isSome t = (u == Kind.proof)) :
-    Fresh (extend (n+1) q u t cs) (n+1) := by
+    Fresh (extend (n+1) q u t cs w) (n+1) := by
   obtain ⟨nd,bd,sorted⟩ := fresh
   refine ⟨?_,?_,?_⟩
   · simp only [slots_extend]; split <;> simp [nd] <;> grind
@@ -208,9 +212,9 @@ private theorem argument_use {f : Usage.Flow} {ks : List Nat}
     · exact child
     · exact .many child
 
-private theorem scoped_use {f : Usage.Flow} {u t}
-    (fresh : Fresh (extend i q u t cs) n)
-    (child : Uses f (budget (slots (extend i q u t cs)) ys))
+private theorem scoped_use {f : Usage.Flow} {u t w}
+    (fresh : Fresh (extend i q u t cs w) n)
+    (child : Uses f (budget (slots (extend i q u t cs w)) ys))
     (out : discharge q i ys = some xs) :
     Uses (Quantitative.scope q f) (budget (slots cs) xs) := by
   by_cases h : q = .one
@@ -335,8 +339,8 @@ private theorem abstract_valid (graph : Public s) (good : Good s v db)
     obtain ⟨⟨p,read,typed,used,ident⟩,eqTy⟩ := good.term hit
     rw [eqTy _ demand] at typed
     have done := scoped_use (good.env env) used drop
-    have agrees : Checks v _ _ _ _ _ := ident.checks demand
-    simp only [roles_extend,grades_extend] at read done agrees
+    have agrees : Checks v _ _ _ _ _ _ := ident.checks demand
+    simp only [roles_extend,grades_extend,widths_extend] at read done agrees
     rename_i rule
     rw [rule] at emit
     apply saved emit
@@ -538,15 +542,15 @@ private theorem step_valid (graph : Public s) (good : Good s v db)
     obtain ⟨_,node,more⟩ := Option.bind_eq_some_iff.mp out
     split at more <;> try contradiction
     simp [Option.bind_eq_some_iff] at more
-    obtain ⟨a,_,⟨rfl,arg⟩,_,instantiated,save⟩ := more
+    obtain ⟨a,_,⟨rfl,arg⟩,widthOk,_,instantiated,save⟩ := more
     first
     | refine saved save ⟨.atTy (normal b) a f,.atTy node sf arg,?_,uf,
-        Agrees.application node af (.atTy arg instantiated) flags⟩
+        Agrees.application node af (.atTy arg widthOk instantiated) flags⟩
       simp [specializeTy,guard,Option.bind_eq_some_iff] at instantiated
       obtain ⟨_,_,rfl⟩ := instantiated
       exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_rebind,normal_instTy],tf⟩
     | refine saved save ⟨.atMotive _ (normal b) a f,.atMotive node sf arg,?_,uf,
-        Agrees.application node af (.atMotive arg instantiated) flags⟩
+        Agrees.application node af (.atMotive arg widthOk instantiated) flags⟩
       simp [specializeMotive,guard,Option.bind_eq_some_iff] at instantiated
       obtain ⟨⟨arity,_⟩,_,rfl⟩ := instantiated
       refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨?_,?_⟩,tf⟩

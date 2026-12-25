@@ -61,7 +61,15 @@ private def quantity : String → Option Grade
 -- Resolve the nearest local before any global atom or family. A local
 -- of the wrong role blocks the global too. Anonymous arrows still count
 -- towards the raw index. FindText.identifier reserves the builtins.
-private abbrev Names := List (String × Index.Kind)
+-- A kind parameter occupies one lexical slot. Its arity comes from
+-- the declaration. Arity zero is a plain type variable.
+private inductive NameRole where
+  | index
+  | proof
+  | parameter (arity : Nat)
+  deriving DecidableEq
+
+private abbrev Names := List (String × NameRole)
 
 -- Keep the requested order and first-use order separately. Both lists
 -- run from the innermost binder out, as in the final lexical telescope.
@@ -74,7 +82,7 @@ private abbrev Parse := StateT (Option Discovery) Option
 private def inferred (x : String) : Parse Bool := do
   return (← get).any (fun d => x.front.isUpper || d.listed.contains x)
 
-private def discover (x : String) (k : Index.Kind) : Parse Unit := do
+private def discover (x : String) (k : NameRole) : Parse Unit := do
   let some d ← get | failure
   guard (FindText.identifier x)
   if let some found := d.found.lookup x then
@@ -99,20 +107,30 @@ private def chain (next : List String → Parse (Form × List String))
     more := after
   return (a,more)
 
-private inductive Binder where
-  | ty
-  | motive
-  | obj (q : Grade) (a : Form)
+-- Only first-order, saturated family applications are object types.
+-- A natural parameter has grade w in a kind and a type parameter grade 0.
+private def kind (stop : String) : Nat → List String → Option (List Parameter × List String)
+  | n+1, dom :: "->" :: rest => do
+    let p ← match dom with
+      | "nat" => some Parameter.nat
+      | "type" => some Parameter.ty
+      | _ => none
+    let (ps,tail) ← kind stop n rest
+    return (p::ps,tail)
+  | _+1, "type" :: sep :: tail => if sep == stop then some ([],tail) else none
+  | _,_ => none
 
--- Only an erased parameter may range over a kind. Check its complete
--- domain here, before accepting a single use of the new variable.
-private def erasedDomain (endToken : String) (xs : List String) :
-    Option (Index.Kind × Binder × List String) :=
-  match xs with
-  | "type" :: op :: rest => if op == endToken then some (.typeVar,.ty,rest) else none
-  | "nat" :: "->" :: "type" :: op :: rest =>
-    if op == endToken then some (.motive,.motive,rest) else none
-  | _ => none
+-- Ordinary local families take only natural arguments. A motive
+-- inferred from its uses would make a missing argument undetectable.
+private def erasedDomain (stop : String) (xs : List String) :
+    Option (Nat × List String) := do
+  let (params,tail) ← kind stop 256 xs
+  guard (params.all (· == .nat))
+  return (params.length,tail)
+
+private def bindKind (hidden : Bool) : Nat → Form → Form
+  | 0 => Form.all hidden
+  | n+1 => Form.allMotive hidden (n+1)
 
 private def indexAtom (names : Names) : Nat → List String → Parse (Index.Ix × List String)
   | 0,_ | _,[] => failure
@@ -144,13 +162,17 @@ private def leaf (atoms : List String) (families : Families) (names : Names) :
   | n+1, s :: rest => do
     let i := (names.map Prod.fst).idxOf s
     if let some (_,role) := names[i]? then
-      if role == .motive then
-        let (x,after) ← indexAtom names n rest
-        return (.motive i [x],after)
-      guard (role = .typeVar)
-      return (.bound i,rest)
+      let .parameter arity := role | failure
+      if arity == 0 then return (.bound i,rest)
+      let mut args := []
+      let mut tail := rest
+      for _ in [:arity] do
+        let (x,more) ← indexAtom names n tail
+        args := x :: args
+        tail := more
+      return (.motive i args.reverse,tail)
     if ← inferred s then
-      discover s .typeVar
+      discover s (.parameter 0)
       return (.bound names.length,rest)
     let key := (families.map Prod.fst).idxOf s
     if let some (_,params) := families[key]? then
@@ -166,7 +188,7 @@ private def leaf (atoms : List String) (families : Families) (names : Names) :
           -- An applied family in argument position needs parentheses.
           let hd :: _ := tail | failure
           let localHead := names.lookup hd
-          guard (localHead ≠ some .motive)
+          if let some (.parameter (_+1)) := localHead then failure
           if localHead.isNone && (families.map Prod.fst).contains hd then
             guard (← inferred hd)
           let (t,more) ← leaf atoms families names n tail
@@ -177,7 +199,7 @@ private def leaf (atoms : List String) (families : Families) (names : Names) :
     return (.atom (atoms.idxOf s), rest)
 
 private def products (atoms : List String) (families : Families) (scope : Names) :
-    Nat → List Binder → List String → Parse (Form × List String)
+    Nat → List (Form → Form) → List String → Parse (Form × List String)
   | 0, _, _ => failure
   | n+1, bs, "(" :: rest => do
     let xs := rest.takeWhile (· != ":")
@@ -190,28 +212,25 @@ private def products (atoms : List String) (families : Families) (scope : Names)
       | _,_ => (.many,xs)
     guard (bs.length + names.length ≤ 256)
     guard (names.all FindText.identifier)
-    if let some (role,bind,tail) := erasedDomain ")" fields then
+    if let some (arity,tail) := erasedDomain ")" fields then
       guard (q = .zero)
-      let locals := names.reverse.map (·,role)
-      products atoms families (locals ++ scope) n (List.replicate names.length bind ++ bs) tail
+      let locals := names.reverse.map (·,NameRole.parameter arity)
+      let args := List.replicate names.length (bindKind false arity)
+      products atoms families (locals ++ scope) n (args ++ bs) tail
     else
       let (a,")" :: tail) ← form atoms families scope n fields | failure
       guard (q ≠ .zero ∨ a = .atom 0)
-      let role := if a = .atom 0 then Index.Kind.index else .proof
+      let role := if a = .atom 0 then NameRole.index else .proof
       let locals := names.reverse.map (·,role)
       let left ← remaining 256 a 32768
       guard (names.length * (32768-left) ≤ 32768)
       let args := (List.range names.length).reverse.map fun k =>
-        Binder.obj q (if k = 0 then a else a.lift k 0)
+        Form.arr true q (if k = 0 then a else a.lift k 0)
       products atoms families (locals ++ scope) n (args ++ bs) tail
   | n+1, bs, "." :: rest => do
     guard (!bs.isEmpty)
     let (b,tail) ← form atoms families scope n rest
-    let result := bs.foldl (fun b p => match p with
-      | .ty => Form.all false b
-      | .motive => Form.allMotive false 1 b
-      | .obj q a => Form.arr true q a b) b
-    return (result,tail)
+    return (bs.foldl (fun a bind => bind a) b,tail)
   | _, _, _ => failure
 
 private def form (atoms : List String) (families : Families) (scope : Names) :
@@ -222,10 +241,10 @@ private def form (atoms : List String) (families : Families) (scope : Names) :
     let names := rest.takeWhile (· != ":")
     let ":" :: fields := rest.drop names.length | failure
     let (role,bind,tail) ← match fields with
-      | "nat" :: "}" :: "->" :: tail => some (Index.Kind.index, Form.implicitNat,tail)
+      | "nat" :: "}" :: "->" :: tail => some (NameRole.index, Form.implicitNat,tail)
       | _ => do
-        let (role,_, "->" :: tail) ← erasedDomain "}" fields | failure
-        pure (role, if role = .typeVar then Form.all true else Form.allMotive true 1,tail)
+        let (arity, "->" :: tail) ← erasedDomain "}" fields | failure
+        pure (NameRole.parameter arity,bindKind true arity,tail)
     guard (!names.isEmpty && names.length ≤ 256 && names.all FindText.identifier)
     let (b,after) ← form atoms families (names.reverse.map (·,role) ++ scope) n tail
     return (names.foldl (fun v _ => bind v) b,after)
@@ -240,19 +259,6 @@ private def form (atoms : List String) (families : Families) (scope : Names) :
       return (a,more)
     | [] => failure
 end
-
--- Only first-order, saturated family applications are object types.
--- A natural parameter has grade w in a kind and a type parameter grade 0.
-private def kind (stop : String) : Nat → List String → Option (List Parameter × List String)
-  | n+1, dom :: "->" :: rest => do
-    let p ← match dom with
-      | "nat" => some Parameter.nat
-      | "type" => some Parameter.ty
-      | _ => none
-    let (ps,tail) ← kind stop n rest
-    return (p::ps,tail)
-  | _+1, "type" :: sep :: tail => if sep == stop then some ([],tail) else none
-  | _,_ => none
 
 -- Only a declaration's leading pi {x y}. groups prescribe an order.
 -- A listed lowercase name shadows a global, even in argument position.
@@ -525,7 +531,7 @@ private def constructor (cells : Array Cell) : Nat → Nat → Option Explicit.R
     | _ => failure
 
 -- Reconstruct natural spines only inside a generated declaration.
--- The public type reader keeps ordinary local motives unary.
+-- A user motive has no erased subject. Its arity follows its kind.
 private def motiveSpine (cells : Array Cell) : Nat → Nat → List Index.Ix → Option Form
   | 0,_,_ => none
   | n+1,i,xs => do
@@ -557,7 +563,9 @@ private def dependentBinder (cells : Array Cell) (kind q : String) (a b : Cell) 
         let args := List.replicate n (Grade.zero,Explicit.Raw.nat)
         pure (Grade.zero,Eliminators.products (args ++ [(.zero,t.dataRaw)]) .universe,
           Form.allMotive false n p)
-      | "pi","0",.kind [.nat] => pure (.zero,motiveKind 1,.allMotive false 1 p)
+      | "pi","0",.kind ps => do
+        guard (ps.all (· == .nat))
+        pure (.zero,motiveKind ps.length,.allMotive false ps.length p)
       | "pi","0",.universe => pure (.zero,.universe,.all false p)
       | "implicit","0",.ty (.atom 0) => pure (.zero,.nat,.implicitNat p)
       | "pi","0",.ty t =>
@@ -577,8 +585,9 @@ private def dependentBinder (cells : Array Cell) (kind q : String) (a b : Cell) 
 
 private def ordinaryBinder (kind q : String) (a b : Cell) : Option Form := do
   match kind,q,a.decl with
-  | "pi","0",.kind [.nat] | "implicit","0",.kind [.nat] =>
-    return .allMotive (kind == "implicit") 1 (← b.form)
+  | "pi","0",.kind ps | "implicit","0",.kind ps =>
+    guard (ps.all (· == .nat))
+    return .allMotive (kind == "implicit") ps.length (← b.form)
   | "pi","0",.universe | "implicit","0",.universe =>
     return .all (kind == "implicit") (← b.form)
   | "implicit","0",.ty (.atom 0) => return .implicitNat (← b.form)
@@ -591,6 +600,13 @@ private def dependentPair (cells : Array Cell) (a b : Cell) : Option Piece := do
   let (l,x) ← part cells a
   let (r,y) ← part cells b
   return .product (.both l r) (.both x y)
+
+-- A local application may be a proof in one scope and a motive in
+-- another. Retain each natural prefix until its use resolves the head.
+private def motiveApp : Decl → Option Index.Ix → Option Form
+  | .code (.var i), some x => some (.motive i [x])
+  | .ambiguous _ (.motive i xs) _, some x => some (.motive i (xs ++ [x]))
+  | _, _ => none
 
 -- An application of a family is a type only after exhausting the
 -- declared telescope. No bare kind or unsaturated prefix is an object.
@@ -610,10 +626,8 @@ private def apply (a b : Cell) (i j : Nat) : Option Decl := do
     return .natural (if add then .add x y else .mul x y) (by split <;> simp)
   | .code _ | .ambiguous .. =>
     guard (b.term || b.form.isSome || b.index.isSome)
-    -- A variable applied to an index can be an object application in
-    -- one scope and an occurrence of a motive in another.
-    if let (.code (.var k),some x) := (a.decl,b.index) then
-      return .ambiguous (.app i j) (.motive k [x]) ⟨i,j,rfl⟩
+    if let some t := motiveApp a.decl b.index then
+      return .ambiguous (.app i j) t ⟨i,j,rfl⟩
     return .code (.app i j)
   | _ => failure
 

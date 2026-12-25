@@ -72,6 +72,20 @@ impl Row {
             ..Self::default()
         }
     }
+
+    // A zero width field denotes the original unary kind. This is
+    // derived from the declaration and compared with any supplied row.
+    fn all_motive(arity: usize, body: usize) -> Self {
+        Self::type_node("mall", body, if arity == 1 { 0 } else { arity + 1 })
+    }
+
+    fn arity(self) -> usize {
+        if self.right == 0 {
+            1
+        } else {
+            self.right - 1
+        }
+    }
 }
 
 // Scope is ordered from outermost to innermost. A raw LF index
@@ -82,10 +96,30 @@ enum Role {
     Object,
     Type,
     Natural,
-    Motive,
+    Motive(usize),
     // Only a generated eliminator can erase its subject in motive
     // applications and its own direct recursive fields in an algebra.
     CaseMotive { family: Id, arity: usize },
+}
+
+// All arities share one de Bruijn namespace. An object binder
+// changes raw LF indices but does not shift any of the three sorts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Type,
+    Natural,
+    Motive,
+}
+
+impl Role {
+    fn sort(self) -> Option<Sort> {
+        match self {
+            Self::Object => None,
+            Self::Natural => Some(Sort::Natural),
+            Self::Type => Some(Sort::Type),
+            Self::Motive(_) | Self::CaseMotive { .. } => Some(Sort::Motive),
+        }
+    }
 }
 
 // A simultaneous map between two telescopes. Keep crosses a binder
@@ -98,7 +132,7 @@ enum Change {
     Remove(Option<usize>),
 }
 
-type Changes = Vec<(Role, Change)>;
+type Changes = Vec<(Sort, Change)>;
 
 // Signature validation visits even unreachable declarations. Only a
 // derivation tied to the canonical graph can emit or consume event rows.
@@ -261,7 +295,7 @@ impl<'a> Machine<'a> {
         match self.rows[row].rule {
             "tbind" => Role::Type,
             "nbind" => Role::Natural,
-            "mbind" => Role::Motive,
+            "mbind" => Role::Motive(self.rows[self.rows[row].ty].arity()),
             _ => Role::Object,
         }
     }
@@ -332,8 +366,8 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    // Ordinary motives take one natural. A projected eliminator's
-    // checked telescope supplies the indices before its erased subject.
+    // An ordinary motive quantifies over all its declared indices.
+    // A projected eliminator additionally takes an erased subject.
     fn family(&mut self, mut id: Id, scope: &mut Vec<Role>) -> Result<usize, String> {
         let mut args = Vec::new();
         while let Node::App(f, x) = self.k.node(id) {
@@ -346,13 +380,13 @@ impl<'a> Machine<'a> {
             // The spine was collected right to left. Only applications
             // from the generated signature may drop the subject.
             let indices = match (role, args.as_slice()) {
-                (Role::Motive, single @ [_]) => single,
+                (Role::Motive(arity), indices) if indices.len() == *arity => indices,
                 (Role::CaseMotive { arity, .. }, [_, rest @ ..]) if rest.len() == *arity => rest,
                 _ => return Err("expected a saturated motive application".into()),
             };
             let rank = inner
                 .iter()
-                .filter(|r| matches!(r, Role::Motive | Role::CaseMotive { .. }))
+                .filter(|r| r.sort() == Some(Sort::Motive))
                 .count();
             if indices.is_empty() {
                 return self.share(Row::type_node("mref", rank, 0));
@@ -437,13 +471,19 @@ impl<'a> Machine<'a> {
                 let (role, domain) = match (a, q) {
                     (TYPE, Qty::Zero) => (Role::Type, 0),
                     (NAT, _) => (Role::Natural, 0),
-                    (_, Qty::Zero)
-                        if matches!(
-                            self.k.node(a),
-                            Node::Pi(Qty::Many, NAT, TYPE, Binder::Arrow)
-                        ) =>
-                    {
-                        (Role::Motive, 0)
+                    (_, Qty::Zero) if matches!(self.k.node(a), Node::Pi(..)) => {
+                        let mut kind = a;
+                        let mut arity = 0;
+                        while let Node::Pi(Qty::Many, NAT, rest, Binder::Arrow) = self.k.node(kind)
+                        {
+                            self.k.tick()?;
+                            arity += 1;
+                            kind = rest;
+                        }
+                        if kind != TYPE {
+                            return Err("motive parameters must all be natural indices".into());
+                        }
+                        (Role::Motive(arity), 0)
                     }
                     _ => {
                         if q == Qty::Zero
@@ -463,7 +503,7 @@ impl<'a> Machine<'a> {
                 scope.pop();
                 match role {
                     Role::Type => Row::type_node("all", body, 0),
-                    Role::Motive | Role::CaseMotive { .. } => Row::type_node("mall", body, 0),
+                    Role::Motive(n) | Role::CaseMotive { arity: n, .. } => Row::all_motive(n, body),
                     Role::Natural => Self::pi(grade(q), body),
                     Role::Object => Row {
                         ty: grade(q),
@@ -503,7 +543,7 @@ impl<'a> Machine<'a> {
     // Map a dense de Bruijn index through a mixed telescope change.
     // The replacement is lifted through all intervening binders, even
     // those whose role differs from the variable being replaced.
-    fn variable(&mut self, mut r: Row, role: Role, changes: &mut Changes) -> Result<usize, String> {
+    fn variable(&mut self, mut r: Row, role: Sort, changes: &mut Changes) -> Result<usize, String> {
         let mut crossed = 0;
         for (pos, &(sort, change)) in changes.iter().enumerate().rev() {
             if sort != role {
@@ -521,14 +561,14 @@ impl<'a> Machine<'a> {
                         .filter(|(_, change)| !matches!(change, Change::Remove(_)))
                         .map(|&(s, _)| (s, Change::Insert))
                         .collect();
-                    if role == Role::Motive {
+                    if role == Sort::Motive {
                         // The head of the chain is the innermost natural.
                         // Install all arguments simultaneously in binder
                         // order, lifting only the motive's free variables.
                         let start = lift.len();
                         let mut head = r;
                         while head.right != 0 {
-                            lift.push((Role::Natural, Change::Remove(Some(head.right))));
+                            lift.push((Sort::Natural, Change::Remove(Some(head.right))));
                             head = self.rows[head.ty];
                         }
                         lift[start..].reverse();
@@ -543,7 +583,7 @@ impl<'a> Machine<'a> {
             }
         }
         r.left += crossed;
-        if role == Role::Motive {
+        if role == Sort::Motive {
             r.ty = self.change(r.ty, changes)?;
             r.right = self.change(r.right, changes)?;
         }
@@ -554,7 +594,7 @@ impl<'a> Machine<'a> {
         &mut self,
         body: usize,
         changes: &mut Changes,
-        role: Role,
+        role: Sort,
         how: Change,
     ) -> Result<usize, String> {
         changes.push((role, how));
@@ -571,19 +611,19 @@ impl<'a> Machine<'a> {
         let mut r = self.rows[ty];
         match r.rule {
             "nlit" | "atom" => return Ok(ty),
-            "tvar" => return self.variable(r, Role::Type, changes),
-            "nvar" => return self.variable(r, Role::Natural, changes),
-            "mref" => return self.variable(r, Role::Motive, changes),
-            "all" => r.left = self.under(r.left, changes, Role::Type, Change::Keep)?,
-            "mall" => r.left = self.under(r.left, changes, Role::Motive, Change::Keep)?,
-            "npi" => r.left = self.under(r.left, changes, Role::Natural, Change::Keep)?,
+            "tvar" => return self.variable(r, Sort::Type, changes),
+            "nvar" => return self.variable(r, Sort::Natural, changes),
+            "mref" => return self.variable(r, Sort::Motive, changes),
+            "all" => r.left = self.under(r.left, changes, Sort::Type, Change::Keep)?,
+            "mall" => r.left = self.under(r.left, changes, Sort::Motive, Change::Keep)?,
+            "npi" => r.left = self.under(r.left, changes, Sort::Natural, Change::Keep)?,
             "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" => {
                 r.left = self.change(r.left, changes)?;
                 // When a type parameter specializes to nat, the former
                 // object binder becomes a natural one. Preserve every
                 // free index in the codomain across this new binder.
                 if r.rule == "arrow" && self.is_nat(r.left) {
-                    let b = self.under(r.right, changes, Role::Natural, Change::Insert)?;
+                    let b = self.under(r.right, changes, Sort::Natural, Change::Insert)?;
                     return self.share(Self::pi(r.ty, b));
                 }
                 r.right = self.change(r.right, changes)?;
@@ -639,7 +679,7 @@ impl<'a> Machine<'a> {
 
     fn handler(&mut self, id: Id, domain: usize, goal: usize) -> Result<usize, String> {
         let row = if self.is_nat(domain) {
-            let b = self.change(goal, &mut vec![(Role::Natural, Change::Insert)])?;
+            let b = self.change(goal, &mut vec![(Sort::Natural, Change::Insert)])?;
             Self::pi(LINEAR, b)
         } else {
             Row {
@@ -693,7 +733,7 @@ impl<'a> Machine<'a> {
     // fixes its original type. Project just the motive, keeping every
     // constructor field and the actual index at each method result
     // or induction hypothesis. The generated type supplies all grades.
-    fn index_case(&mut self, id: Id) -> Result<(usize, usize), String> {
+    fn index_case(&mut self, id: Id) -> Result<usize, String> {
         let Node::Pi(Qty::Zero, mut motive, body, _) = self.k.node(self.k.constant_type(id)) else {
             return Err("expected a generated case motive".into());
         };
@@ -711,10 +751,7 @@ impl<'a> Machine<'a> {
             .rigid_head(subject)
             .ok_or("expected a data subject")?;
         let ty = self.read_type(body, &mut vec![Role::CaseMotive { family, arity }])?;
-        // Zero means the ordinary unary telescope. Other arities are
-        // explicit, encoded as n+1 so the empty telescope has a code.
-        let count = if arity == 1 { 0 } else { arity + 1 };
-        Ok((self.share(Row::type_node("mall", ty, count))?, arity))
+        self.share(Row::all_motive(arity, ty))
     }
 
     fn is_index_case(&self, id: Id) -> bool {
@@ -723,9 +760,9 @@ impl<'a> Machine<'a> {
             .is_some_and(|t| t.index_cases.contains(&id))
     }
 
-    fn motive(&mut self, mut id: Id, case_arity: Option<usize>) -> Result<usize, String> {
+    fn motive(&mut self, mut id: Id, arity: usize, subject: bool) -> Result<usize, String> {
         let mut scope = self.scope();
-        for _ in 0..case_arity.unwrap_or(1) {
+        for _ in 0..arity {
             self.k.tick()?;
             let Node::Lam(_, body) = self.k.node(id) else {
                 return Err("expected a natural-indexed type abstraction".into());
@@ -733,7 +770,7 @@ impl<'a> Machine<'a> {
             scope.push(Role::Natural);
             id = body;
         }
-        if case_arity.is_some() {
+        if subject {
             self.k.tick()?;
             let Node::Lam(_, body) = self.k.node(id) else {
                 return Err("case motive requires a subject".into());
@@ -773,9 +810,8 @@ impl<'a> Machine<'a> {
                     Role::Object if b.right != 0 => {
                         let mut lift = inner
                             .iter()
-                            .map(|&i| self.role(i))
-                            .filter(|&r| r != Role::Object)
-                            .map(|r| (r, Change::Insert))
+                            .filter_map(|&i| self.role(i).sort())
+                            .map(|sort| (sort, Change::Insert))
                             .collect();
                         self.change(b.left, &mut lift)?
                     }
@@ -822,26 +858,30 @@ impl<'a> Machine<'a> {
             Node::App(f, x) => {
                 // The projected head is available only as the direct
                 // function of its motive application, never as a value.
-                let (left, case_arity) = if self.is_index_case(f) {
+                let subject = self.is_index_case(f);
+                let left = if subject {
                     self.k.tick()?;
-                    let (ty, arity) = self.index_case(f)?;
-                    let head = self.step(Row {
+                    let ty = self.index_case(f)?;
+                    self.step(Row {
                         rule: "const",
                         code: self.code(f)?,
                         env,
                         ty,
                         ..Row::default()
-                    })?;
-                    (head, Some(arity))
+                    })?
                 } else {
-                    (self.term(f, None)?, None)
+                    self.term(f, None)?
                 };
                 let arrow = self.rows[self.rows[left].ty];
                 if matches!(arrow.rule, "all" | "mall") {
                     let (rule, role, right) = if arrow.rule == "all" {
-                        ("inst", Role::Type, self.ty(x)?)
+                        ("inst", Sort::Type, self.ty(x)?)
                     } else {
-                        ("minst", Role::Motive, self.motive(x, case_arity)?)
+                        (
+                            "minst",
+                            Sort::Motive,
+                            self.motive(x, arrow.arity(), subject)?,
+                        )
                     };
                     let result =
                         self.change(arrow.left, &mut vec![(role, Change::Remove(Some(right)))])?;
@@ -853,7 +893,7 @@ impl<'a> Machine<'a> {
                     let arg = self.rows[right].left;
                     let result = self.change(
                         arrow.left,
-                        &mut vec![(Role::Natural, Change::Remove(Some(arg)))],
+                        &mut vec![(Sort::Natural, Change::Remove(Some(arg)))],
                     )?;
                     let uses = self.merge(self.rows[left].uses, self.rows[right].uses)?;
                     ("napp", result, left, right, uses)
@@ -868,7 +908,7 @@ impl<'a> Machine<'a> {
                             let arg = self.term(x, Some(nat))?;
                             let result = self.change(
                                 arrow.left,
-                                &mut vec![(Role::Natural, Change::Remove(None))],
+                                &mut vec![(Sort::Natural, Change::Remove(None))],
                             )?;
                             (arg, result)
                         }

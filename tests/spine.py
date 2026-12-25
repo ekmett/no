@@ -541,6 +541,46 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(bad)
         run(lean, "--spine-plan", source, reject=True)
 
+    # Each declared family occupies one lexical slot. Grouped and
+    # implicit binders keep their own arities across erased naturals.
+    mixed = ("mix : type -> type -> type -> type. "
+             "%synth use : pi (0 i : nat) (0 p q : nat -> nat -> type) "
+             "(0 g : nat -> type) (0 j : nat) "
+             "(1 x : mix (p i j) (q j i) (g j)). mix (p i j) (q j i) (g j).")
+    plan_for(mixed)
+    explicit = boundary("i p q g j x => x")
+    plan_for(mixed.replace("pi (0 i : nat) (0 p q : nat -> nat -> type)",
+                           "{0 p q : nat -> nat -> type} -> pi (0 i : nat)"))
+    assert boundary("p q i g j x => x") == explicit
+
+    # A repeated domain lifts every argument under the new object.
+    plan_for("box : type -> type. pack : pi (0 t : type). t -o t -o box t. "
+             "%synth use : pi (0 p : nat -> nat -> type) (1 x y : p 2 3). box (p 2 3).")
+    assert encode("p x y => pack (p 2 3) y x")[1] == record("xx", (1, 2))
+
+    # The two positions must determine the same erased argument of h.
+    hidden = ("out : type -> type. a : type. h : pi (0 n : nat). "
+              "a -o out (pi (0 p : nat -> nat -> type). p n n). ")
+    plan_for(hidden + "%synth use : a -o out (pi (0 p : nat -> nat -> type). p 2 2).")
+    prove("motive-index", "x => h 2 x")
+    source.write_text(hidden + "%synth use : a -o out (pi (0 p : nat -> nat -> type). p 2 3).")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # The nearest declaration fixes arity. A missing argument cannot
+    # turn a binary family back into a global unary one.
+    plan_for("p : nat -> type. %synth use : pi (0 p : nat -> nat -> type) "
+             "(1 x : p 2 3). p 2 3.")
+    encode("p x => x")
+    for malformed in [
+        "p : nat -> type. %synth use : pi (0 p : nat -> nat -> type) (1 x : p 2). p 2.",
+        "%synth use : pi (0 p : nat -> type) (1 x : p 2 3). p 2 3.",
+        "%synth use : pi (0 p : nat -> nat -> type) (0 a : type) (1 x : p a 3). p a 3.",
+        "out : type -> type. a : type. h : a -o out (pi (0 p : nat -> type). a). "
+        "%synth use : a -o out (pi (0 p : nat -> nat -> type). a).",
+    ]:
+        source.write_text(malformed)
+        run(lean, "--spine-plan", source, reject=True)
+
     # A single ordinal can select the last of 1+2^128 shapes without
     # enumerating proofs. The cap affects just such a packed choice.
     wide = "a : p 1. b : p 1. make : " + "p 1 -o " * 128 + "q 1. %synth use : q 1."

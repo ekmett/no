@@ -257,10 +257,22 @@ def pairGoals : Option Ty → Option Ty × Option Ty
   | some (.both a b) => (some a,some b)
   | _ => (none,none)
 
-def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Nat) → Option Ty →
+-- Closed products check their bound occurrences in bounded. A type
+-- argument can also mention an outer motive. Check its declared arity
+-- at the occurrence, before substitution can erase the argument.
+def matchesWidths (widths : List Nat) (a : Ty) :=
+  widths.zipIdx.all fun (arity,slot) => a.arityOk slot arity
+
+theorem matchesWidths_iff {widths a} : matchesWidths widths a = true ↔
+    ∀ i k, widths[i]? = some k → a.arityOk i k = true := by
+  rw [matchesWidths,List.all_eq_true]
+  exact ⟨fun all i k hit => all (k,i) (List.mk_mem_zipIdx_iff_getElem?.mpr hit),
+    fun all ⟨k,i⟩ hit => all i k (List.mk_mem_zipIdx_iff_getElem?.mp hit)⟩
+
+def annotate (g : Graph) : Nat → (ks : Roles) → List Nat → List Ty → (id : Nat) → Option Ty →
     Option (Fragment g ks id)
-  | 0,_,_,_,_ => none
-  | fuel+1,ks,Γ,id,expected => do
+  | 0,_,_,_,_,_ => none
+  | fuel+1,ks,widths,Γ,id,expected => do
     match h : g.code id with
     | some (.var i) =>
       if hit : ks[i]? = some .proof then
@@ -274,31 +286,35 @@ def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Nat) → O
     | some (.lam i) =>
       match expected with
       | some (.allMotive arity b) =>
-        let t ← annotate g fuel (.motive::ks) (Γ.map weakenMotive) i (some b)
+        let t ← annotate g fuel (.motive::ks) (arity::widths) (Γ.map weakenMotive) i (some b)
         return ⟨.allMotive arity b,.introMotive t.term,.introMotive h t.source⟩
       | some (.allTy b) =>
-        let t ← annotate g fuel (.typeVar::ks) (Γ.map weakenTy) i (some b)
+        let t ← annotate g fuel (.typeVar::ks) widths (Γ.map weakenTy) i (some b)
         return ⟨.allTy b,.introTy t.term,.introTy h t.source⟩
       | some (.arr q a b) =>
-        let t ← annotate g fuel (.proof::ks) (a::Γ) i (some b)
+        let t ← annotate g fuel (.proof::ks) widths (a::Γ) i (some b)
         return ⟨.arr q a b, .lam q t.term, .lam h t.source⟩
       | some (.pi q b) =>
-        let t ← annotate g fuel (.index::ks) (Γ.map weaken) i (some b)
+        let t ← annotate g fuel (.index::ks) widths (Γ.map weaken) i (some b)
         return ⟨.pi q b, .intro q t.term, .intro h t.source⟩
       | _ => failure
     | some (.app i j) =>
-      let f ← annotate g fuel ks Γ i none
+      let f ← annotate g fuel ks widths Γ i none
       match f.ty with
       | .arr q a b =>
-        let t ← annotate g fuel ks Γ j (some a)
+        let t ← annotate g fuel ks widths Γ j (some a)
         return ⟨b,.app q (normal a) f.term t.term,.app h f.source t.source⟩
       | .allMotive arity b =>
         match hp : motiveArg g ks i j arity with
-        | some p => return ⟨← specializeMotive arity b p,.atMotive arity (normal b) p f.term,.atMotive h f.source hp⟩
+        | some p => do
+          guard (matchesWidths widths p)
+          return ⟨← specializeMotive arity b p,.atMotive arity (normal b) p f.term,.atMotive h f.source hp⟩
         | none => failure
       | .allTy b =>
         match ha : typeArg g ks j with
-        | some a => return ⟨← specializeTy b a,.atTy (normal b) a f.term,.atTy h f.source ha⟩
+        | some a => do
+          guard (matchesWidths widths a)
+          return ⟨← specializeTy b a,.atTy (normal b) a f.term,.atTy h f.source ha⟩
         | none => failure
       | .pi q b =>
         match hx : argument g ks j with
@@ -310,33 +326,33 @@ def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Nat) → O
         | none =>
           guard (q ≠ .zero)
           let result ← strengthen? b
-          let x ← annotate g fuel ks Γ j (some (.base .nat))
+          let x ← annotate g fuel ks widths Γ j (some (.base .nat))
           return ⟨result,.app q (.base .nat) f.term x.term,.app h f.source x.source⟩
       | _ => failure
     | some (.pair i j) =>
       let (l,r) := pairGoals expected
-      let x ← annotate g fuel ks Γ i l
-      let y ← annotate g fuel ks Γ j r
+      let x ← annotate g fuel ks widths Γ i l
+      let y ← annotate g fuel ks widths Γ j r
       guard (inBounds (.both x.ty y.ty))
       return ⟨.both x.ty y.ty,.pair x.term y.term,.pair h x.source y.source⟩
     | some (.proj first i) =>
-      let p ← annotate g fuel ks Γ i none
+      let p ← annotate g fuel ks widths Γ i none
       let .both a b := p.ty | failure
       match first with
       | true => return ⟨a,.fst (normal b) p.term,.fst h p.source⟩
       | false => return ⟨b,.snd (normal a) p.term,.snd h p.source⟩
     | some (.inj first i) =>
       let some (.neg (.both (.neg a) (.neg b))) := expected | failure
-      let x ← annotate g fuel ks Γ i (some (if first then a else b))
+      let x ← annotate g fuel ks widths Γ i (some (if first then a else b))
       match first with
       | true => return ⟨either a b,.inl x.term,.inl h x.source⟩
       | false => return ⟨either a b,.inr x.term,.inr h x.source⟩
     | some (.cases i j k) =>
       let goal ← expected
-      let t ← annotate g fuel ks Γ i none
+      let t ← annotate g fuel ks widths Γ i none
       let .neg (.both (.neg a) (.neg b)) := t.ty | failure
-      let l ← annotate g fuel ks Γ j (some (arrow .one a goal))
-      let r ← annotate g fuel ks Γ k (some (arrow .one b goal))
+      let l ← annotate g fuel ks widths Γ j (some (arrow .one a goal))
+      let r ← annotate g fuel ks widths Γ k (some (arrow .one b goal))
       return ⟨goal,.cases (normal a) (normal b) t.term l.term r.term,.cases h t.source l.source r.source⟩
 
 structure Program (s : Statement) where
@@ -347,7 +363,7 @@ structure Program (s : Statement) where
 -- Bound every specialization before conversion, including arguments
 -- that will later reduce to a single numeral.
 def annotation (s : Statement) :=
-  annotate s.graph 256 [] s.declarations s.graph.root (some s.target)
+  annotate s.graph 256 [] [] s.declarations s.graph.root (some s.target)
 
 def program (s : Statement) : Option (Program s) := do
   let t ← annotation s
@@ -371,12 +387,17 @@ structure Binding where
   grade : Grade
   role : Kind
   ty : Option Ty
+  width : Nat
   deriving DecidableEq
 
 abbrev Scope := List Binding
 
-def extend (id : Nat) (q : Grade) (role : Kind) (domain : Option Ty) (cs : Scope) :=
-  ⟨id,q,role,domain⟩ :: (match role with
+-- The checked product determines each width. No extra row is supplied.
+def widths (cs : Scope) :=
+  cs.filterMap fun b => if b.role == .motive then some b.width else none
+
+def extend (id : Nat) (q : Grade) (role : Kind) (domain : Option Ty) (cs : Scope) (width := 0) :=
+  ⟨id,q,role,domain,width⟩ :: (match role with
     | .proof => cs
     | .index => cs.map fun b => { b with ty := b.ty.map weaken }
     | .typeVar => cs.map fun b => { b with ty := b.ty.map weakenTy }
@@ -506,7 +527,7 @@ def abstractRow (s : Statement) (db : Table) (r : Row) (cs : Scope) :
     | .intro,.allTy b => some (.zero,.typeVar,none,b)
     | .mintro,.allMotive _ b => some (.zero,.motive,none,b)
     | _,_ => none
-  let inner := extend r.left q role dom cs
+  let inner := extend r.left q role dom cs (match a with | .allMotive k _ => k | _ => 0)
   guard ((← envAt db r.left) = inner)
   let body ← termAt db inner r.right
   guard (s.graph.code r.code = some (.lam body.code) ∧ body.accepts b = true)
@@ -554,8 +575,8 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     guard (grade r.right = some q)
     return .bind (extend (db.size+1) q .index none cs)
   | .mbind =>
-    let .allMotive _ _ ← typeAt db r.ty | failure
-    return .bind (extend (db.size+1) .zero .motive none cs)
+    let .allMotive arity _ ← typeAt db r.ty | failure
+    return .bind (extend (db.size+1) .zero .motive none cs arity)
   | .tbind =>
     let .allTy _ ← typeAt db r.ty | failure
     return .bind (extend (db.size+1) .zero .typeVar none cs)
@@ -610,6 +631,7 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     let .app i j ← g.code r.code | failure
     let p ← typeAt db r.right
     guard (i = f.code ∧ motiveArg g (cs.map Binding.role) i j arity = some p)
+    guard (matchesWidths (widths cs) p)
     save db r cs (← specializeMotive arity b p) f.uses
   | .inst =>
     let f ← termAt db cs r.left
@@ -617,6 +639,7 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     let .app i j ← g.code r.code | failure
     let a ← typeAt db r.right
     guard (i = f.code ∧ typeArg g (cs.map Binding.role) j = some a)
+    guard (matchesWidths (widths cs) a)
     save db r cs (← specializeTy b a) f.uses
   | .pair =>
     let x ← termAt db cs r.left
@@ -751,6 +774,7 @@ theorem validate_witness (rows dag source : String) :
 
 #print axioms consume_map
 #print axioms validate_witness
+#print axioms matchesWidths_iff
 #print axioms motiveArg_iff
 #print axioms strengthen_iff
 #print axioms verified

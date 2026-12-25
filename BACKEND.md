@@ -318,11 +318,22 @@ the input `x` exactly once. The motive consumes nothing.
 | `mref` | Left counts intervening motive binders. Right points to the next natural argument. The type field points to the preceding nonempty `mref` for the same binder, or zero at the start. A nullary occurrence has zero in both the right and type fields. |
 | `minst` | Left identifies the function. Right describes the lambda body under the declared number of natural binders. Check it against the graph and substitute all arguments simultaneously at every occurrence of the bound family. |
 
-An ordinary motive in a user declaration still takes one natural,
-with an explicit graph lambda and a supported object type as its body.
-The generated operators above require their extra subject binder in
-the graph. A bare family name, a family of another kind or general LF
-conversion remains outside this fragment.
+An ordinary motive can take any positive number of natural arguments
+within the graph and event limits. For example, a binary motive can
+exchange the indices of an outer family.
+
+```no
+k : pi (0 p : nat -> nat -> type) (0 n m : nat). p m n.
+%synth use : pi (0 f : nat -> nat -> type) (0 a b : nat). f a b.
+```
+
+The assignment `use = f a b => k (i j => f j i) a b.` supplies one
+lambda per index. The [checkers](tests/events.py) check every occurrence
+against its own binder, even in an argument the callee discards. A
+`type` parameter remains a type variable. Only the generated operators
+above take an extra subject binder. A bare family name in place of
+the lambda, mixed kinds and general LF conversion remain outside this
+fragment.
 The proof establishes typing and linear usage relative to the opaque
 library declarations. Proving that every output cell equals the
 corresponding transposed input cell would require specifications of
@@ -365,6 +376,8 @@ the graph and a declaration manifest into public constants. The internal
 contents. The manifest lists the selected families in source order,
 their parameter kinds and their constructors in declaration order.
 It retains global names, binder forms, grades and result indices.
+A motive binder and each use record the number of natural arguments
+and keep them in declaration order. Unary forms omit the count.
 Local names become de Bruijn indices. Without a generated case, the
 planner packs the original graph alone.
 

@@ -106,6 +106,74 @@ def sum_tree(x, depth):
     return x
 
 
+def ordinary_motives(source):
+    # One binder for the entire family, one lambda per argument. Reverse
+    # the vector to expose both order and lifting errors at larger arities.
+    for n in (1, 2, 3, 4, 8, 16, 32, 64, 126, 127):
+        kind = "nat -> " * n + "type"
+        args = [str(i) for i in range(n)]
+        names = [f"i{i}" for i in range(n)]
+        source.write_text(f"k : pi (0 p : {kind}). p {' '.join(args)}. "
+                          f"%synth use : pi (0 f : {kind}). f {' '.join(reversed(args))}.")
+        term = f"use = f => k ({' '.join(names)} => f {' '.join(reversed(names))})."
+        if n == 127:
+            # The nested lambdas and applications exceed graph depth 256.
+            evidence.write_text(term)
+            run(checker, "--compile-proof", evidence, source, reject=True)
+        else:
+            trace(source, term)
+
+    # A binary instantiation crosses both an index binder and another
+    # motive. The two motives belong to a single de Bruijn namespace.
+    source.write_text("k : pi (0 p : nat -> nat -> type) (0 i j : nat) (0 m : nat -> type). "
+                      "m j -o p j i. %synth use : pi (0 h : nat -> nat -> type) "
+                      "(0 a b : nat) (0 q : nat -> type). q b -o h b a.")
+    trace(source, "use = h a b q => k (i j => h i j) a b (n => q n).")
+    source.write_text("k : {0 p : nat -> nat -> type} -> pi (0 i j : nat). p j i. "
+                      "%synth use : pi (0 f : nat -> nat -> type). f 2 1.")
+    trace(source, "use = f => k {i j => f i j} 1 2.")
+
+    # The induction operator projects its subject away. Its constructor
+    # passes a binary user motive on to the selected method.
+    source.write_text("%data grid : nat -> nat -> type where start : grid 0 1. "
+                      "turn : pi (0 f : nat -> nat -> type) (0 i j : nat). "
+                      "f i j -o grid i j -o grid j i. %end. "
+                      "%synth use : pi (0 i j : nat). grid i j -o grid i j.")
+    trace(source, "use = i j x => grid_ind (a b s => grid a b) {i} {j} x "
+                  "<start, f a b y child ih => turn (u v => f u v) a b y ih>.")
+
+    # Both binders are in scope and k discards its entire argument.
+    # Redirect f to g or g to f in BOTH the graph and the event prefix.
+    # The result stays nat, so only the captured arity rules out the edit.
+    goal = "%synth use : pi (0 f : nat -> nat -> type) (0 g : nat -> type). nat."
+    for kind, arg, slot, local, nested in [
+        ("type", "f 0 0", 1, 0, 0),
+        ("type", "g 0", 0, 0, 0),
+        ("nat -> type", "i => f i i", 1, 1, 0),
+        ("nat -> type", "i => g i", 0, 1, 0),
+        ("type", "pi (0 h : nat -> type). f 0 0", 1, 1, 1),
+    ]:
+        source.write_text(f"k : pi (0 t : {kind}). nat. " + goal)
+        rows = trace(source, f"use = f g => k ({arg}).")
+        other = 1 - slot
+        graph = dag.read_text().replace(f"\nvar {local + slot}\n", f"\nvar {local + other}\n")
+        parts = [line.split() for line in rows.splitlines()]
+        for row in parts:
+            if row[0] == "mref":
+                assert int(row[4]) == nested + slot
+                row[4] = str(nested + other)
+        forged = "".join(" ".join(row) + "\n" for row in parts)
+        assert forged != rows
+        reject_graph(forged, graph)
+
+    # Runtime conversion of both arguments to zero cannot justify
+    # exceeding the expanded size bound during simultaneous substitution.
+    source.write_text(f"p : nat -> type. k : pi (0 f : nat -> nat -> type). "
+                      f"f 0 {sum_tree('0', 7)}. %synth use : p 0.")
+    trace(source, f"use = k (i j => p (add i {sum_tree('j', 6)})).")
+    outside_fragment(f"use = k (i j => p (add i {sum_tree('j', 7)})).")
+
+
 def natural_telescopes(source):
     # A nullary motive still has an erased subject argument. A recursive
     # field of this family is a bare atom in the generated algebra.
@@ -389,6 +457,7 @@ with tempfile.TemporaryDirectory() as tmp:
     outside_fragment(term)
 
     natural_telescopes(source)
+    ordinary_motives(source)
 
     # A type parameter cannot stand for a natural index.
     for name, body in [

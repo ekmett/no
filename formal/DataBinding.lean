@@ -74,6 +74,11 @@ private def grade : Kernel.Grade → String
   | .one => "1"
   | .many => "w"
 
+-- The original unary encoding omits its argument count. Every
+-- other arity carries the count on the same line as its tag.
+private def motiveToken (tag : String) (arity : Nat) :=
+  if arity = 1 then tag else s!"{tag} {arity}"
+
 private def formBytes (atoms families : Array String) : Form → Write Unit
   | .atom i => do
     let some label := atoms[i]? | failure
@@ -82,14 +87,14 @@ private def formBytes (atoms families : Array String) : Form → Write Unit
     let some label := families[i]? | failure
     emit ("family " ++ label)
   | .bound i => emit s!"type {i}"
-  | .motive i [x] => do emit s!"motive {i}"; ix x
-  | .motive .. => failure
+  | .motive i xs => do
+    emit (motiveToken s!"motive {i}" xs.length)
+    for x in xs do ix x
   | .all hidden b => do
     emit (if hidden then "implicit-type" else "all-type")
     formBytes atoms families b
   | .allMotive hidden n b => do
-    guard (n = 1)
-    emit (if hidden then "implicit-motive" else "all-motive")
+    emit (motiveToken (if hidden then "implicit-motive" else "all-motive") n)
     formBytes atoms families b
   | .implicitNat b => do emit "implicit-nat"; formBytes atoms families b
   | .natArg h x => do emit "nat-arg"; formBytes atoms families h; ix x

@@ -210,6 +210,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert changed != vec
         replay_declarations(changed + choose, original, same_plan=same)
 
+    # A constructor's local family keeps every argument in the
+    # declaration manifest. The generated handler exposes a hidden
+    # constructor parameter explicitly, leaving the graph unchanged.
+    boxed = ("%data box : type where "
+             "seal : pi (0 p : nat -> nat -> type). p 2 3 -o box. %end. ")
+    handler = ("handler : pi (0 p : nat -> nat -> type). p 2 3 -o box. "
+               "%synth use : box -o box.")
+    source.write_text(boxed + handler)
+    original = prove(source, "use = x => box_case {box} x handler.", "family-argument")
+    renamed = boxed.replace("0 p", "0 r").replace("p 2 3", "r 2 3")
+    replay_declarations(renamed + handler, original, same_plan=True)
+    implicit = boxed.replace("pi (0 p : nat -> nat -> type).", "{0 p : nat -> nat -> type} ->")
+    replay_declarations(implicit + handler, original, same_plan=False)
+
     # The two hidden naturals have identical domains. Changing their order
     # preserves the case handler type but changes the constructor result.
     stamp = "%data stamp : nat -> nat -> type where seal : pi {Y X}. stamp X Y. %end. "
