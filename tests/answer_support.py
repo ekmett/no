@@ -235,12 +235,20 @@ with tempfile.TemporaryDirectory() as tmp:
         src.write_text("p : int -> int -> type = x y => "
                        f"{wrapped(xy, x*y, scale)} & {wrapped(dx, x*(y+shift), scale)}. %query p _ _.")
         assert compare(src) == [f"p {x} {y}"]
-    for scale in (2, -3):
+    for scale in (2, -3, None):
         left = wrapped(f"(sub {dx} t)", x*shift, scale)
         right = wrapped(f"(sub {dy} t)", y*shift, scale)
         src.write_text(f"p : int -> int -> int -> type = x y t => not (ne {xy} t) & "
                        f"{left} & {right}. %query p _ _ _.")
         assert compare(src) == [f"p {x} {y} {x*y}"]
+
+    # A difference with a factor shifts its peer. Its own interval
+    # remains absolute even when both copies share a sum node.
+    for op, sign in (("sub", -1), ("int_add", 1)):
+        left = wrapped(f"({op} {xy} x)", x*(y+sign), None)
+        right = wrapped(f"({op} {dx} x)", x*(y+shift+sign), None)
+        src.write_text(f"p : int -> int -> type = x y => {left} & {right}. %query p _ _.")
+        assert compare(src) == [f"p {x} {y}"]
 
     # Half a shift leaves no integer in the resulting interval. Two
     # intervals containing zero instead leave the whole X = 0 axis.
