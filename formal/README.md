@@ -850,8 +850,23 @@ The producer still compares the recovered tuple with the supplied
 answer. The verifier checks the exact source plan. Neither needs a
 second evaluation of the formula. `build_eq` and `link_eq` prove that
 adding this evaluation would leave the results unchanged, including
-rejections. The [cross-checks](../tests/signed.py) exercise Rust LF
-elaboration and replay. Equivalence of the two source readers remains open.
+rejections.
+
+`SignedText.roundtrip` starts with any accepted full record. Every
+computed wire reads earlier slots, and each free wire names a canonical
+argument. Running the producer on the recovered tuple therefore writes
+the same input words, followed by the same arithmetic and comparison
+witnesses. `link_build_iff` gives this result for either opening format,
+even when an external enumerator supplied the record. At a fixed source
+and width, `unique` proves that equal recovered tuples, equal full records
+and equal compact payloads are equivalent conditions. This concerns the
+complete tuple before any coordinates are hidden.
+
+The width restriction matters. At eight bits the formula
+`not (ne (sub (add x 1) 1) x)` holds over the integers at `x = 127`.
+Its intermediate 128 prevents a record at this width.
+The [cross-checks](../tests/signed.py) exercise Rust LF elaboration
+and replay. Equivalence of the two source readers remains open.
 
 ### Enumerating bounded scalar answers
 
@@ -1257,7 +1272,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/core/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
-| [No.SignedText.recovered, link_iff and text_evidence](SignedText.lean) | The linked ring record recovers arguments satisfying the decoded signed query. | [Signed examples](../tests/signed.py) |
+| [No.SignedText.recovered, roundtrip, compact_iff and unique](SignedText.lean) | Each checked record regenerates from its recovered tuple with a unique compact payload. | [Signed examples](../tests/signed.py) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
