@@ -12,14 +12,14 @@ structure Partition where
   owner : Nat → Nat
   tag : Atom → Nat
 
-private def reads : Expr → List Nat
+def reads : Expr → List Nat
   | .arg i => [i]
   | .lit _ => []
   | .bin _ l r => reads l ++ reads r
 
 private def free (a : Arg) := if a.value.isSome then none else some a.origin
 
-private def origin (q : Query) (i : Nat) := q.args[i]?.bind free
+def origin (q : Query) (i : Nat) := q.args[i]?.bind free
 
 -- Collect free positions directly from the typed operands, in the
 -- original order. A widening does not introduce a position of its own.
@@ -33,7 +33,7 @@ private def inputs (q : Query) : Operand → List Nat → List Nat
 
 def ports (q : Query) (t : Atom) := inputs q t.lhs (inputs q t.rhs [])
 
-private theorem ports_eq (q : Query) (t : Atom) :
+theorem ports_eq (q : Query) (t : Atom) :
     ports q t = (reads t.left ++ reads t.right).filterMap (origin q) := by
   have gather (x : Operand) (tail) :
       inputs q x tail = (reads x.erase).filterMap (origin q) ++ tail := by
@@ -149,16 +149,23 @@ theorem disconnected_eq (q : Query) :
 
 #print axioms disconnected_eq
 
+theorem fixed_owner (h : origin q i = none) :
+    (partition q).owner i = (partition q).owner 0 := by
+  rw [zero_owner]
+  simp [partition,labeling,arrayClasses_eq,h]
+
+theorem constant_tag (h : ports q t = []) :
+    (partition q).tag t = (partition q).owner 0 := by
+  rw [zero_owner]
+  simp [partition,labeling,arrayClasses_eq,h]
+
 theorem tag_mem (nonempty : keys q (partition q) ≠ []) (t : Atom) :
     (partition q).tag t ∈ keys q (partition q) := by
   cases hit : ports q t with
   | nil =>
     obtain ⟨k,mem⟩ := List.exists_mem_of_ne_nil _ nonempty
     obtain ⟨j,bound,_⟩ := mem_keys.mp mem
-    have eq : (partition q).tag t = (partition q).owner 0 := by
-      rw [zero_owner]
-      simp [partition,labeling,arrayClasses_eq,hit]
-    rw [eq]
+    rw [constant_tag hit]
     exact key_mem (by omega)
   | cons k ks =>
     have port : k ∈ ports q t := by simp [hit]
@@ -170,10 +177,45 @@ theorem tag_mem (nonempty : keys q (partition q) ≠ []) (t : Atom) :
     rw [eq]
     exact key_mem (Array.getElem?_eq_some_iff.mp seen).choose
 
-private theorem port_origin (scope : q.Scoped) (live : i ∈ ports q t) :
-    i < q.args.size ∧ origin q i = some i := by
-  rw [ports_eq] at live
-  obtain ⟨j,_,got⟩ := List.mem_filterMap.mp live
+-- Original literals are not vertices. Every free occurrence points to
+-- a live canonical address, including aliases in a computed argument.
+def Live (q : Query) (i : Nat) := origin q i = some i
+
+abbrev Path (q : Query) := Separator.Incidence.Reach (Live q) (ports q) q.atoms.toList
+
+theorem source_live {arg : Arg} (hit : q.args[i]? = some arg)
+    (idx : arg.origin = i) (openSlot : arg.value = none) : Live q i := by
+  simp [Live,origin,hit,free,idx,openSlot]
+
+private theorem ports_unchanged (q : Query) (atoms) :
+    ports {q with atoms} = ports q := by
+  funext t
+  simp only [ports_eq]
+  rfl
+
+-- Extra observations preserve the old paths exactly if every new
+-- factor can already be traversed through original occurrences.
+theorem append_paths (q : Query) (extra : Array Atom)
+    (cover : ∀ t ∈ extra, ∀ x ∈ ports q t, ∀ y ∈ ports q t, Path q x y) (x y : Nat) :
+    Path {q with atoms := q.atoms ++ extra} x y ↔ Path q x y := by
+  simp only [Path,ports_unchanged,Array.toList_append]
+  constructor
+  · intro link
+    induction link with
+    | stay hit => exact .stay hit
+    | hop hit a b =>
+      rcases List.mem_append.mp hit with old | new
+      · exact .hop old a b
+      · exact cover _ (Array.mem_toList_iff.mp new) _ a _ b
+    | trans _ _ l r => exact .trans l r
+  · intro link
+    exact link.extend (fun _ h => List.mem_append_left _ h)
+
+private theorem position {j} (hit : origin q i = some j) : i < q.args.size := by
+  obtain ⟨_,read,_⟩ := Option.bind_eq_some_iff.mp hit
+  exact (Array.getElem?_eq_some_iff.mp read).choose
+
+theorem live_origin (scope : q.Scoped) {j} (got : origin q i = some j) : Live q j := by
   obtain ⟨a,seen,eq⟩ := Option.bind_eq_some_iff.mp got
   obtain ⟨b,slot,id,same⟩ := scope.origin a (Array.mem_of_getElem? seen)
   unfold free at eq
@@ -181,18 +223,79 @@ private theorem port_origin (scope : q.Scoped) (live : i ∈ ports q t) :
   · contradiction
   rename_i fresh
   cases eq
-  exact ⟨(Array.getElem?_eq_some_iff.mp slot).choose,by simp [origin,slot,free,same,fresh,id]⟩
+  simp [Live,origin,slot,free,same,fresh,id]
+
+theorem port_origin (scope : q.Scoped) (live : i ∈ ports q t) : Live q i := by
+  rw [ports_eq] at live
+  obtain ⟨_,_,got⟩ := List.mem_filterMap.mp live
+  exact live_origin scope got
+
+theorem owner_iff (scope : q.Scoped) {j x y}
+    (left : origin q i = some x) (right : origin q j = some y) :
+    (partition q).owner i = (partition q).owner j ↔ Path q x y := by
+  simp only [partition,labeling,arrayClasses_eq,left,right,Option.getD_some]
+  exact Separator.Incidence.classes_iff (fun h => position h)
+    (fun _ h => port_origin scope h) (live_origin scope left) (live_origin scope right)
+
+private theorem first_live {j} (got : origin q i = some j) :
+    ∃ k, origin q k = some (first q) := by
+  obtain ⟨a,found,actual⟩ := Option.bind_eq_some_iff.mp got
+  have member : j ∈ q.args.toList.filterMap free := List.mem_filterMap.mpr
+    ⟨a,Array.mem_toList_iff.mpr (Array.mem_of_getElem? found),actual⟩
+  have start : first q ∈ q.args.toList.filterMap free := by
+    rw [first,←Array.findSome?_toList,← List.head?_filterMap]
+    cases h : q.args.toList.filterMap free with
+    | nil => simp [h] at member
+    | cons => simp
+  obtain ⟨b,h,u⟩ := List.mem_filterMap.mp start
+  obtain ⟨k,hk⟩ := Array.mem_iff_getElem?.mp (Array.mem_toList_iff.mp h)
+  exact ⟨k,by simp [origin,hk,u]⟩
+
+-- Only free origins need connecting. This is vacuous on a ground or
+-- nullary question, even if it contains many constant-only tests.
+theorem connected_iff (scope : q.Scoped) :
+    disconnected q = none ↔ ∀ i j, Live q i → Live q j → Path q i j := by
+  have equivalent : disconnected q = none ↔
+      ∀ i < q.args.size, (partition q).owner i = (partition q).owner 0 := by
+    rw [disconnected_eq,←single_owner]
+    split <;> simp <;> omega
+  rw [equivalent]
+  constructor
+  · intro equal i j x y
+    exact (owner_iff scope x y).mp ((equal i (position x)).trans (equal j (position y)).symm)
+  · intro all i _
+    cases seen : origin q i with
+    | none => exact fixed_owner seen
+    | some x =>
+      obtain ⟨j,hit⟩ := first_live seen
+      have eq := (owner_iff scope seen hit).mpr
+        (all _ _ (live_origin scope seen) (live_origin scope hit))
+      rw [eq,zero_owner]
+      simp [partition,labeling,hit,arrayClasses_eq]
 
 theorem port_owner (scope : q.Scoped) (hit : t ∈ q.atoms) (live : i ∈ ports q t) :
     (partition q).owner i = (partition q).tag t := by
-  obtain ⟨bound,orig⟩ := port_origin scope live
   have firstPort : (ports q t).headD (first q) ∈ ports q t := by
     cases h : ports q t with
     | nil => simp [h] at live
     | cons => simp
-  simp only [partition,labeling,arrayClasses_eq,orig,Option.getD_some]
-  exact Separator.Incidence.together (Array.mem_toList_iff.mpr hit) live firstPort bound
-    (port_origin scope firstPort).1
+  have eq := (owner_iff scope (port_origin scope live) (port_origin scope firstPort)).mpr
+    (.hop (Array.mem_toList_iff.mpr hit) live firstPort)
+  have source := port_origin scope firstPort
+  unfold Live at source
+  rw [eq]
+  simp only [partition,labeling,source,Option.getD_some]
+
+-- Specializing a free slot by a unary test leaves all labels intact.
+theorem append_unary (q : Query) (t : Atom) (small : (ports q t).length ≤ 1) :
+    partition {q with atoms := q.atoms.push t} = partition q := by
+  simp only [partition,labeling,arrayClasses_eq,Array.toList_push,ports_unchanged,
+    Separator.Incidence.classes_unary _ _ small]
+  rfl
+
+#print axioms owner_iff
+#print axioms connected_iff
+#print axioms append_unary
 
 theorem owner_origin {arg : Arg} (scope : q.Scoped) (hit : q.args[i]? = some arg) :
     (partition q).owner i = (partition q).owner arg.origin := by

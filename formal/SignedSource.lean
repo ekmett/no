@@ -272,7 +272,7 @@ private theorem atom_scoped {vars nat xs t tail}
 
 -- The loop invariant tracks remaining iterations. A break discharges
 -- its postcondition immediately, a yield spends one element.
-private theorem loop {α β : Type} {xs : List α} {init out : β}
+theorem forIn_ok {α β : Type} {xs : List α} {init out : β}
     {f : α → β → Option (ForInStep β)} (ok : forIn xs init f = some out)
     (P : Nat → β → Prop) (start : P xs.length init)
     (step : ∀ a s k t, P (k+1) s → f a s = some t →
@@ -312,7 +312,7 @@ theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll
   obtain rfl := Option.some.inj ok
   dsimp only
   rw [Std.Range.forIn_eq_forIn_range'] at run
-  apply loop run (fun _ state => ∀ t ∈ state.fst,
+  apply forIn_ok run (fun _ state => ∀ t ∈ state.fst,
     t.left.Scoped nat.size ∧ t.right.Scoped nat.size)
   · simp
   rintro _ ⟨seen,words⟩ _ out valid step

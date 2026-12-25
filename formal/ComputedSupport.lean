@@ -82,17 +82,26 @@ private theorem reads_eq {xs ys : Array Int} {ops : Fields} {i} (e : Expr)
     obtain ⟨u,v⟩ := Bool.and_eq_true_iff.mp ok
     rw [Expr.eval,Expr.eval,l u,r v]
 
-private theorem output_at {d : Application} {a : Array Int} {i : Nat} {e : Operand}
-    (stmt : Statement d.query a) (hit : (outputs d)[i]? = some (some e)) :
-    a[i]?.getD 0 = e.erase.eval a := by
+-- A single lookup recovers both the output address and its original
+-- defining equality for scope, value and component proofs.
+private theorem output_rule {d : Application} {i : Nat} {e : Operand}
+    (hit : (outputs d)[i]? = some (some e)) :
+    ∃ eqn ∈ d.equations, eqn.output = i ∧
+      (⟨.arg i eqn.natural,e,false,false,true⟩ : Atom) ∈ d.query.atoms := by
   simp [outputs,Array.getElem?_ofFn] at hit
   obtain ⟨_,eqn,found,rfl⟩ := hit
   have eq : eqn.output = i := by simpa only [beq_iff_eq] using List.find?_some found
   have mem := List.mem_of_find?_eq_some found
-  have valid (t) (ht : t ∈ Application.rules d.args eqn) : Atom.holds a t :=
-    stmt.2.2 t (Array.mem_append.mpr (.inr (by simp; exact ⟨eqn,mem,ht⟩)))
-  simpa [Atom.holds,Atom.left,Atom.right,Operand.erase,Expr.eval,eq] using
-    valid _ (List.mem_cons_self ..)
+  refine ⟨eqn,mem,eq,Array.mem_append.mpr (.inr ?_)⟩
+  subst i
+  simp only [List.mem_toArray,List.mem_flatMap]
+  exact ⟨eqn,mem,List.mem_cons_self⟩
+
+private theorem output_at {d : Application} {a : Array Int} {i : Nat} {e : Operand}
+    (stmt : Statement d.query a) (hit : (outputs d)[i]? = some (some e)) :
+    a[i]?.getD 0 = e.erase.eval a := by
+  obtain ⟨_,_,_,member⟩ := output_rule hit
+  simpa [Atom.holds,Atom.left,Atom.right,Operand.erase,Expr.eval] using stmt.2.2 _ member
 
 -- No producer is substituted into another. At the next write, every
 -- independent coordinate and every earlier output has its final value.
@@ -238,12 +247,8 @@ private theorem substituted_scope {d : Application} (scope : d.query.Scoped) (e 
       cases x with
       | none => exact ok
       | some term =>
-        simp [outputs,Array.getElem?_ofFn] at h
-        obtain ⟨_,eqn,found,rfl⟩ := h
-        have mem := List.mem_of_find?_eq_some found
-        have typed (t) (h : t ∈ Application.rules d.args eqn) :=
-          scope.terms t (Array.mem_append.mpr (.inr (by simp; exact ⟨eqn,mem,h⟩)))
-        exact (typed _ (List.mem_cons_self ..)).2
+        obtain ⟨_,_,_,member⟩ := output_rule h
+        exact (scope.terms _ member).2
   | lit => exact ok
   | widen _ ih => exact ih ok
   | bin _ _ _ _ l r => exact ⟨l ok.1,r ok.2⟩
@@ -259,6 +264,87 @@ theorem analysis_scope {d : Application} (scope : d.query.Scoped) : (analysis d)
   obtain ⟨u,h,rfl⟩ := Array.mem_map.mp added
   have saved := scope.terms u (Array.mem_append.mpr (.inl h))
   exact ⟨substituted_scope scope _ saved.1,substituted_scope scope _ saved.2⟩
+
+namespace Components
+
+private def uses (q : Query) (e : Operand) := (reads e.erase).filterMap (origin q)
+
+private theorem both_sides (q : Query) (t : Atom) :
+    ports q t = uses q t.lhs ++ uses q t.rhs := by
+  rw [ports_eq,List.filterMap_append]
+  rfl
+
+-- Any port introduced by field substitution reaches that field
+-- through its original defining equality, even across a widening.
+private theorem substituted_owner {source allowAll d k}
+    (parsed : Application.parse source allowAll = some d) (e : Operand)
+    (inside : ∀ i ∈ uses d.query e, (partition d.query).owner i = k) :
+    ∀ i ∈ uses d.query (substitute (outputs d) e), (partition d.query).owner i = k := by
+  induction e with
+  | lit => exact inside
+  | widen _ ih => exact ih inside
+  | bin op n l r left right =>
+    simp only [substitute,uses,Operand.erase,reads,List.filterMap_append,List.forall_mem_append] at inside ⊢
+    exact ⟨left inside.1,right inside.2⟩
+  | arg i n =>
+    rw [substitute]
+    cases found : (outputs d)[i]? with
+    | none => exact inside
+    | some entry =>
+      cases entry with
+      | none => exact inside
+      | some x =>
+        obtain ⟨eqn,member,address,present⟩ := output_rule found
+        subst i
+        obtain ⟨arg,slot,id,free⟩ := Application.parsed_output parsed member
+        have live := source_live (q:=d.query) slot id free
+        have scope := Application.wellScoped (Application.parsed parsed).2.1
+        let defn : Atom := ⟨.arg eqn.output eqn.natural,x,false,false,true⟩
+        have field (b) : eqn.output ∈ uses d.query (.arg eqn.output b) := by
+          exact List.mem_filterMap.mpr ⟨_,List.mem_cons_self,live⟩
+        have old : eqn.output ∈ ports d.query defn := by
+          rw [both_sides]
+          exact List.mem_append_left _ (field _)
+        intro j port
+        have new : j ∈ ports d.query defn := by
+          rw [both_sides]
+          exact List.mem_append_right _ port
+        rw [port_owner scope present new,←port_owner scope present old]
+        exact inside _ (field _)
+
+-- The extra bounds pass sees precisely the same connected classes
+-- as the query and its original arithmetic definitions.
+theorem analysis_path {source allowAll d} (parsed : Application.parse source allowAll = some d)
+    (i j : Nat) : Path (analysis d) i j ↔ Path d.query i j := by
+  rw [analysis,withFields]
+  split
+  · rfl
+  apply append_paths
+  intro t hit
+  obtain ⟨u,read,rfl⟩ := Array.mem_map.mp hit
+  have scope := Application.wellScoped (Application.parsed parsed).2.1
+  have same : ∀ x ∈ ports d.query u, (partition d.query).owner x = (partition d.query).tag u :=
+    fun _ m => port_owner scope (Array.mem_append.mpr (.inl read)) m
+  have extended : ∀ x ∈ ports d.query (instantiated (outputs d) u),
+      (partition d.query).owner x = (partition d.query).tag u := by
+    rw [both_sides,List.forall_mem_append] at same ⊢
+    exact ⟨substituted_owner parsed _ same.1,substituted_owner parsed _ same.2⟩
+  intro x a y b
+  exact (owner_iff scope (port_origin scope a) (port_origin scope b)).mp
+    ((extended _ a).trans (extended _ b).symm)
+
+theorem analysis_connected {source allowAll d}
+    (parsed : Application.parse source allowAll = some d) :
+    disconnected (analysis d) = none ↔ disconnected d.query = none := by
+  have scope := Application.wellScoped (Application.parsed parsed).2.1
+  rw [connected_iff (analysis_scope scope),connected_iff scope]
+  have live : Live (analysis d) = Live d.query := by
+    rw [analysis,withFields]; split <;> rfl
+  simp only [live,analysis_path parsed]
+
+#print axioms analysis_path
+#print axioms analysis_connected
+end Components
 
 -- Each component has its own assignment on the original address space.
 -- Reading only its owned coordinates gives precisely the source witness.

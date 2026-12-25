@@ -104,6 +104,71 @@ theorem together {width : Nat} {ports : α → List Nat} {gs : List α} {g : α}
     · exact .inl (ih tail)
 
 
+-- One path step crosses one original factor. The callers supply its
+-- active occurrences and the condition on an isolated vertex.
+inductive Reach (live : Nat → Prop) (ports : α → List Nat) (fs : List α) :
+    Nat → Nat → Prop where
+  | stay {i} : live i → Reach live ports fs i i
+  | hop {f i j} : f ∈ fs → i ∈ ports f → j ∈ ports f → Reach live ports fs i j
+  | trans {i k j} : Reach live ports fs i k → Reach live ports fs k j → Reach live ports fs i j
+
+section
+variable {live : Nat → Prop} {ports : α → List Nat} {fs gs : List α} {width : Nat}
+
+theorem Reach.extend (link : Reach live ports fs i j) (more : fs ⊆ gs) :
+    Reach live ports gs i j := by
+  induction link with
+  | stay h => exact .stay h
+  | hop h a b => exact .hop (more h) a b
+  | trans _ _ a b => exact .trans a b
+
+theorem Reach.equal (link : Reach live ports fs i j)
+    (inside : ∀ {i}, live i → i < width)
+    (allowed : ∀ {f i}, f ∈ fs → i ∈ ports f → live i) :
+    lookup (classes width ports fs) i = lookup (classes width ports fs) j := by
+  induction link with
+  | stay => rfl
+  | hop h a b => exact together h a b (inside (allowed h a)) (inside (allowed h b))
+  | trans _ _ l r => exact l.trans r
+
+theorem classes_iff (inside : ∀ {i}, live i → i < width)
+    (allowed : ∀ {f i}, f ∈ fs → i ∈ ports f → live i) (x : live i) (y : live j) :
+    lookup (classes width ports fs) i = lookup (classes width ports fs) j ↔
+      Reach live ports fs i j := by
+  refine ⟨?_,fun link => link.equal inside allowed⟩
+  induction fs generalizing i j with
+  | nil =>
+    simp [classes,lookup,inside x,inside y]
+    rintro rfl
+    exact .stay x
+  | cons f fs ih =>
+    rw [classes_cons f fs (inside x) (inside y)]
+    have more : fs ⊆ f::fs := fun _ h => List.mem_cons_of_mem _ h
+    have tail : ∀ {g i}, g ∈ fs → i ∈ ports g → live i := fun h a => allowed (more h) a
+    rintro (same | ⟨left,right⟩)
+    · exact (ih tail x y same).extend more
+    obtain ⟨a,la,eq⟩ := List.mem_map.mp left
+    obtain ⟨b,lb,eq'⟩ := List.mem_map.mp right
+    exact ((ih tail x (allowed List.mem_cons_self la) eq.symm).extend more).trans
+      ((Reach.hop List.mem_cons_self la lb).trans
+        ((ih tail (allowed List.mem_cons_self lb) y eq').extend more))
+
+-- Appending a test on at most one position cannot merge classes,
+-- even when that position already appears in many earlier factors.
+theorem classes_unary (fs : List α) (f : α) (small : (ports f).length ≤ 1) :
+    classes width ports (fs ++ [f]) = classes width ports fs := by
+  have single (a : Array Nat) : relabel a (ports f) = a := by
+    cases h : ports f with
+    | nil => rfl
+    | cons x xs =>
+      simp [h] at small
+      simp [relabel,small]
+  simp [classes,List.foldr_append,single]
+end
+
+#print axioms classes_iff
+#print axioms classes_unary
+
 def distinct : List Nat → List Nat
   | [] => []
   | x::xs =>

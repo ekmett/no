@@ -87,54 +87,20 @@ theorem mem_active : i ∈ active p w f ↔ i ∈ f.ports ∧ Local p w i := by
 private theorem inside (live : Local p w i) : i < p.slots.length :=
   (List.getElem?_eq_some_iff.mp live.1).choose
 
--- Every hop from wire to wire crosses one original factor.
-inductive Path (p : Plan) (w : Nat) (fs : Graph) : Nat → Nat → Prop where
-  | stay {i} : Local p w i → Path p w fs i i
-  | hop {f i j} : f ∈ fs → i ∈ active p w f → j ∈ active p w f → Path p w fs i j
-  | trans {i k j} : Path p w fs i k → Path p w fs k j → Path p w fs i j
-
-theorem Path.extend {gs : Graph} (link : Path p w fs i j) (more : fs ⊆ gs) :
-    Path p w gs i j := by
-  induction link with
-  | stay h => exact .stay h
-  | hop h a b => exact .hop (more h) a b
-  | trans _ _ a b => exact .trans a b
+-- The separator removes the cut wire and permanent literals before
+-- instantiating the shared original-factor path relation.
+abbrev Path (p : Plan) (w : Nat) (fs : Graph) := Reach (Local p w) (active p w) fs
 
 private abbrev labels (p : Plan) (w : Nat) := classes p.slots.length (active p w)
 
 def label (p : Plan) (w : Nat) (fs : Graph) := lookup (labels p w fs)
 
-private theorem same_factor {g : Factor} (hit : g ∈ fs)
-    (a : i ∈ active p w g) (b : j ∈ active p w g) :
-    label p w fs i = label p w fs j :=
-  together hit a b (inside (mem_active.mp a).2) (inside (mem_active.mp b).2)
-
-theorem Path.agree (link : Path p w fs i j) : label p w fs i = label p w fs j := by
-  induction link with
-  | stay => rfl
-  | hop h a b => exact same_factor h a b
-  | trans _ _ a b => exact a.trans b
+theorem Path.agree (link : Path p w fs i j) : label p w fs i = label p w fs j :=
+  link.equal (fun h => inside h) (fun _ live => (mem_active.mp live).2)
 
 theorem label_iff (x : Local p w i) (y : Local p w j) :
-    label p w fs i = label p w fs j ↔ Path p w fs i j := by
-  refine ⟨?_,Path.agree⟩
-  induction fs generalizing i j with
-  | nil =>
-    have a := inside x
-    have b := inside y
-    simp [label,labels,classes,lookup,a,b]
-    rintro rfl
-    exact .stay x
-  | cons f fs ih =>
-    unfold label labels
-    rw [classes_cons f fs (inside x) (inside y)]
-    have more : fs ⊆ f::fs := fun _ h => List.mem_cons_of_mem _ h
-    rintro (same | ⟨left,right⟩)
-    · exact (ih x y same).extend more
-    obtain ⟨a,la,eq⟩ := List.mem_map.mp left
-    obtain ⟨b,lb,match'⟩ := List.mem_map.mp right
-    exact ((ih x (mem_active.mp la).2 eq.symm).extend more).trans
-      ((Path.hop List.mem_cons_self la lb).trans ((ih (mem_active.mp lb).2 y match').extend more))
+    label p w fs i = label p w fs j ↔ Path p w fs i j :=
+  classes_iff (fun h => inside h) (fun _ live => (mem_active.mp live).2) x y
 
 -- Assign consecutive component IDs to the names actually used. The
 -- last position is reserved for factors with no local port.

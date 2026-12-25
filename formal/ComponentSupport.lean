@@ -8,6 +8,23 @@ import SourceComponents
 namespace No.AnswerSupport.Components
 open SignedText
 
+-- A temporary equality is an additional test on one original input.
+-- Unlike a source literal, it preserves the input vertex.
+theorem partition_pin (q : Query) (i : Nat) (z : Int) :
+    partition (pin q i z) = partition q := by
+  apply append_unary
+  rw [ports_eq]
+  simp [Atom.left,Atom.right,reads,Operand.erase]
+  exact List.length_filterMap_le _ _
+
+theorem disconnected_pin (q : Query) (i : Nat) (z : Int) :
+    disconnected (pin q i z) = disconnected q := by
+  rw [disconnected_eq,disconnected_eq,partition_pin]
+  rfl
+
+#print axioms partition_pin
+#print axioms disconnected_pin
+
 -- Local rejection may inspect only positions this table reconstructs.
 -- The final checker still tests all bindings and all original atoms.
 private def available (m : Array Bool) : Expr → Bool

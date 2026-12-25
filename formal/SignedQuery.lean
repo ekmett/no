@@ -236,6 +236,92 @@ theorem parsed {source allowAll d} (ok : parse source allowAll = some d) :
   cases eq
   exact ⟨read,by simpa [guard] using guarded,fields,count,initial,rfl,rfl⟩
 
+-- Only a computed field has a defining equation. Its address remains
+-- free and canonical when later fields and private inputs are appended.
+private def Output (args : Array Arg) (i : Nat) :=
+  ∃ arg, args[i]? = some arg ∧ arg.origin = i ∧ arg.value = none
+
+private def Pending (args : Array Arg) (cs : Array (Nat × Bool × Calc)) :=
+  ∀ p ∈ cs, Output args p.1
+
+private theorem Pending.push {args cs} (old : Pending args cs) (a : Arg) :
+    Pending (args.push a) cs := by
+  intro p member
+  obtain ⟨v,hit,good⟩ := old _ member
+  obtain ⟨lt,rfl⟩ := Array.getElem?_eq_some_iff.mp hit
+  exact ⟨_,Array.getElem?_push_lt lt,good⟩
+
+private theorem maps_output {args : Array Arg} {xs : List (Nat × Bool × Calc)}
+    {es : List Equation} {f : Nat × Bool × Calc → Option Equation}
+    (kept : ∀ p ∈ xs, Output args p.1)
+    (step : ∀ p e, f p = some e → e.output = p.1)
+    (mapped : xs.mapM f = some es) {e} (mem : e ∈ es) : Output args e.output := by
+  induction xs generalizing es with
+  | nil => simp at mapped; subst es; contradiction
+  | cons h t ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at mapped
+    obtain ⟨x,hx,more,rest,rfl⟩ := mapped
+    obtain ⟨old,tail⟩ := List.forall_mem_cons.mp kept
+    rcases List.mem_cons.mp mem with found | pos
+    · rw [found,step _ _ hx]; exact old
+    · exact ih tail rest pos
+
+theorem parsed_output {source allowAll d} (ok : parse source allowAll = some d)
+    {e} (member : e ∈ d.equations) :
+    ∃ arg, d.args[e.output]? = some arg ∧ arg.origin = e.output ∧ arg.value = none := by
+  simp [parse,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,_,_,_,built⟩ := ok
+  unfold layout at built
+  obtain ⟨⟨args,cs,direct,req,used⟩,start,rest⟩ := Option.bind_eq_some_iff.mp built
+  dsimp only at rest
+  obtain ⟨⟨all,slots⟩,final,rest⟩ := Option.bind_eq_some_iff.mp rest
+  dsimp only at rest
+  obtain ⟨eqs,map,rest⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp rest
+  cases eq
+  have first : Pending args cs := by
+    rw [← Array.forIn_toList] at start
+    apply forIn_ok start (fun _ state => Pending state.fst state.snd.fst)
+    · simp [Pending]
+    rintro ⟨t,n⟩ ⟨a,c,u,r,v⟩ _ out prior hit
+    obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp next
+    dsimp only at next prior
+    split at next
+    · simp at next; subst out
+      exact prior.push _
+    · simp [Option.bind_eq_some_iff] at next
+      obtain ⟨_,rfl⟩ := next
+      exact prior.push _
+    · obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp next
+      simp at done
+      subst out
+      intro p mem
+      rcases Array.mem_push.mp mem with old | rfl
+      · exact prior.push _ _ old
+      · exact ⟨⟨n,none,a.size⟩,by simp,rfl,rfl⟩
+    · contradiction
+  have saved : Pending all cs := by
+    rw [Std.Range.forIn_eq_forIn_range'] at final
+    apply forIn_ok final (fun _ state => Pending state.fst cs) first
+    rintro i ⟨a,s⟩ _ out prior hit
+    dsimp only at hit prior
+    split at hit
+    · simp at hit; subst out
+      exact prior.push _
+    · obtain ⟨⟨j,z⟩,_,done⟩ := Option.bind_eq_some_iff.mp hit
+      simp at done; subst out
+      exact prior
+  have kept : ∀ p ∈ cs.toList, Output all p.1 := by simpa [Pending] using saved
+  change e ∈ eqs at member
+  refine maps_output kept ?_ map member
+  rintro ⟨i,n,t⟩ e hit
+  simp [Option.bind_eq_some_iff] at hit
+  obtain ⟨_,_,rfl⟩ := hit
+  rfl
+
+#print axioms parsed_output
+
 theorem legal {source allowAll d} (ok : parse source allowAll = some d) :
     declaration source allowAll = some d.family ∧ d.ready = true :=
   ⟨(parsed ok).1,(parsed ok).2.1⟩
