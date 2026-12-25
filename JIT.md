@@ -91,14 +91,22 @@ propagator and generating native code remain open.
 ## What can change
 
 [This four-variable example](examples/choices.no) has four solutions.
-Only `d` can be 4. With specialization, discovering that fact early lets
-the solver remove 3 from the domain of `b`. It now branches on `b` first.
-With scalar comparisons it branches on `a` first.
+Only `d` can be 4. The guard `ne (add b 1) d` also rules out `b = 3`.
+The checked constructor takes the permutation proof and four arithmetic
+proofs, so each returned tuple can be checked against that declaration.
 
-| Search | First tuple | Number of solutions |
-| --- | --- | ---: |
-| Specialized | `2 1 3 4` | 4 |
-| Scalar | `1 2 3 4` | 4 |
+To see how propagation can change, replace that last guard with
+`ne b (sub d 1)`. The positive bounds make the two tests equivalent.
+Inspect both with `no --anf`. One computes a temporary for `b + 1`
+and compares it with `d`. The other computes `d − 1` first.
+The permutation propagator can fix `d` before branching, so the second
+form puts a direct exclusion on `b`. On this example it can make
+`b` the smallest domain.
+
+| Last guard | First tuple with specialization | First tuple with `--no-jit` |
+| --- | --- | --- |
+| `ne (add b 1) d` | `1 2 3 4` | `1 2 3 4` |
+| `ne b (sub d 1)` | `2 1 3 4` | `1 2 3 4` |
 
 The law concerns truth for each tuple. Order, search effort and first answer
 are separate observations. Replaying choices by branch number would require

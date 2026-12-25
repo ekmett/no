@@ -9,8 +9,12 @@ p2 : pick 2 20.
 p3 : pick 3 30.
 p4 : pick 4 40.
 
-%rule totalNil : total [] 0.
-%rule totalCons : total T Rest -> N = H + Rest -> total [H | T] N.
+%use lists.
+total : list int -> int -> type.
+totalNil : total [] 0.
+totalCons : pi (0 h : int) (0 t : list int) (0 rest : int).
+  total t rest -> total [h | t] (int_add h rest).
+
 %rule factZ : fact 0 1.
 %rule factS : N > 0 -> fact (N-1) Z -> V = N * Z -> fact N V.
 %rule pyth :

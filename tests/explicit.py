@@ -556,9 +556,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "Keys::other" in run(no, source)
     compile_proof(source, answer)
     verify(source, replace(answer, "Keys::other", "Keys::secret"), reject=True)
+    # The recursive signed sum also solves for a missing negative input.
+    total = (examples / "basics.no").read_text().partition("%query")[0].partition("%rule")[0]
+    source.write_text(total + "%query total [4,_] 1.")
+    assert run(no, source).strip() == "total [(of_nat 4), -3] 1"
+    claim = run(no, "--proof", source)
+    compile_proof(source, claim)
+    verify(source, replace(claim, "-3", "-2"), reject=True)
+    source.write_text(total + f"%query total {list(range(1, 33))} _.")
+    compile_proof(source, run(no, "--proof", source))
+
+    choices = (examples / "choices.no").read_text().split("%query", 1)[0]
+    source.write_text(choices + "%query r _ _ _ _.")
+    for flags in [(), ("--no-jit",)]:
+        compile_proof(source, run(no, *flags, "--proof", source))
+
     # The generated optimization law uses the same direct import even
     # when no query follows the declaration.
-    (root / "Perm.no").write_text((examples / "choices.no").read_text().split("%rule")[0])
+    (root / "Perm.no").write_text(choices)
     header = "%import Perm. %open Perm. "
     source.write_text(header)
     law = run(no, "--jit-proof", source)

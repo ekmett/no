@@ -29,7 +29,7 @@ assert run("NO-COLUMNS-1 2 1 1 0 0 7 9 x") == ["NO-COLUMNS-1 1 2"]
 assert run(source("basics")) == [
     "square 12 144", "no_answer", "plus 3 6 9",
     *[f"pick {i} {10*i}" for i in range(1,5)],
-    "total [3, 4, 5] 12", "map [1, 2, 3] (plus 10) [11, 12, 13]",
+    "total [(of_nat 3), (of_nat 4), (of_nat 5)] 12", "map [1, 2, 3] (plus 10) [11, 12, 13]",
     "append [] [1, 2, 3] [1, 2, 3]", "append [1] [2, 3] [1, 2, 3]",
     "append [1, 2] [3] [1, 2, 3]", "append [1, 2, 3] [] [1, 2, 3]",
     "fact 10 3628800", "triples 3 4 5", "triples 6 8 10"]

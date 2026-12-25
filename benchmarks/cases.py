@@ -76,13 +76,15 @@ def corpus(extended=False):
         answer = sequence([3, 2, 1, 0] * 16)
         cases["reverse64"] = Case(lists, f"%query {rev} _.\n", (f"{rev} {answer}",))
 
-    basics = (EXAMPLES / "basics.no").read_text().split("%query")[0]
+    basics = (EXAMPLES / "basics.no").read_text().partition("%query")[0].partition("%rule")[0]
     nums = list(range(1, 33))
-    cases["total32"] = Case(basics, f"%query total {nums} _.\n", (f"total {nums} 528",), 64)
+    # Signed bracket elements retain their LF widening in the displayed answer.
+    items = ", ".join(f"(of_nat {n})" for n in nums)
+    cases["total32"] = Case(basics, f"%query total {nums} _.\n", (f"total [{items}] {sum(nums)}",))
     inverse = (EXAMPLES / "inverse.no").read_text().split("%query")[0]
     cases["square"] = Case(inverse, "%query square _ 144.\n", ("square 12 144",), 256)
     cases["nonsquare"] = Case(inverse, "%query square _ 145.\n", ("no_answer",), 1024)
     choices = (EXAMPLES / "choices.no").read_text().split("%query")[0]
     cases["choices"] = Case(choices, "%query r _ _ _ _.\n",
-                             ("r 1 2 3 4", "r 2 1 3 4", "r 3 1 2 4", "r 3 2 1 4"), 256)
+                             ("r 1 2 3 4", "r 2 1 3 4", "r 3 1 2 4", "r 3 2 1 4"), 128)
     return cases

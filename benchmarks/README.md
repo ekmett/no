@@ -84,10 +84,19 @@ The difference includes all three costs.
 | `fib12`, `recursive12` | Compute 144 using the same recurrence. Reversing two disjoint base clauses currently skips the matrix-power optimization. |
 | `total32`, `choices` | Sum 1 through 32 recursively or return any valid first permutation under constraints. |
 
-The Sudoku, list and square queries use ordinary typed LF judgments. Successful
-answers include reconstruction and checking in the normal No executable.
-Fibonacci, total and permutation choices use legacy `%rule` queries.
-No case requests proof export, a cryptographic proof or proof verification.
+Only the two Fibonacci controls use legacy `%rule` queries. The other
+workloads use typed LF judgments. Successful answers include reconstruction
+and checking in the normal No executable. No timing includes proof export
+or independent replay. The [recursive total](../examples/basics.no)
+sums signed integers. Its displayed list widens nonnegative elements with
+`of_nat`. The [choices query](../examples/choices.no) accepts any of the
+four checked tuples regardless of discovery order.
+
+Check the input hash before comparing older measurements. The driver at
+`cea9108` used untyped rules for `total32` and `choices`, with SHA-256
+prefixes `0ba22464385b` and `7baacfaa0102` respectively. To reproduce
+those workloads, use the driver and examples at that revision with
+`--no` pointing to the release executable under test.
 
 Request `--case append32`, `--case reverse32`, `--case revfail32` or
 `--case reverse64` explicitly for larger lists. The failure control asks
