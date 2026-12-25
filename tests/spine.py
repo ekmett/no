@@ -278,6 +278,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len({x, encode("x y => y")[1], encode("x y => c")[1]}) == 3
     reject_graph(local.replace("\nvar 1\n", "\nvar 2\n"))
 
+    # Both occurrences of x shadow the global. The annotation uses
+    # the nearest binder, whereas a global read skips both lambdas.
+    plan_for("a : type. x : a. %synth use : a -> a -> a.")
+    assert encode("x x => x")[1] == encode("u v => v")[1] != encode("u v => x")[1]
+
+    # The same projections and handlers can require different
+    # annotations when a type is explicitly grouped on the right.
+    for domain, body in [
+        ("a & b & c -o a", "p => fst (fst p)"),
+        ("a & (b & c) -o b", "p => fst (snd p)"),
+        ("a + a + b -o a + b",
+         "s => cases s (p => cases p (x => inl x) (y => inl y)) (z => inr z)"),
+        ("a + (a + b) -o a + b",
+         "s => cases s (x => inl x) (p => cases p (y => inl y) (z => inr z))"),
+    ]:
+        plan_for(f"a : type. b : type. c : type. %synth use : {domain}.")
+        encode(body)
+
     # The second function may copy its argument. A linear input cannot flow there.
     plan_for("a : type. b : type. %synth use : ((a -o b) & (a -> b)) -o a -o b.")
     linear, _ = encode("f x => (fst f) x")

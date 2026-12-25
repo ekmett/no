@@ -1,7 +1,7 @@
 import CheckEvents
 import FindText
 import PlanText
-import DataSignature
+import DataOrder
 
 /- Decode public declarations and evidence before checking events. -/
 namespace No.EventText
@@ -16,7 +16,8 @@ structure Header where
   objects : List (String × Form)
   name : String
   target : Form
-  data : List DataBlock := []
+  data : List DataBlock
+  history : History objects data
 
 def Header.indexed (s : Header) :=
   s.target.indexed || s.objects.any (·.2.indexed)
@@ -278,7 +279,7 @@ private def dataBlock (name : String) (head : Form) (params : List Parameter)
     (ctors : List (String × Form)) : Option DataBlock :=
   match h : simpleCase head params (ctors.map Prod.snd) with
   | none => none
-  | some t => some ⟨name,head,params,ctors,t,h⟩
+  | some t => some {name,head,params,ctors,caseType := t,checked := h}
 
 def header (src : String) : Option Header := do
   guard (src.utf8ByteSize ≤ 262144)
@@ -286,9 +287,8 @@ def header (src : String) : Option Header := do
   let mut input := FindText.tokens ((text.replace "-o" " -o ").replace "+" " + ")
   let mut names : Std.HashSet String := ∅
   let mut atoms := ["int","nat"]
-  let mut objs := []
+  let mut registry := Registry.empty
   let mut families := []
-  let mut blocks := []
   let mut budget := 32768
   for _ in [:4096] do
     let s :: rest := input | failure
@@ -323,8 +323,7 @@ def header (src : String) : Option Header := do
         let "%end" :: "." :: after := input | failure
         let d ← dataBlock name head params ctors.reverse
         budget ← remaining 256 d.caseType budget
-        blocks := d :: blocks
-        objs := (name ++ "_case",d.caseType) :: (ctors ++ objs)
+        registry ← registry.install d
         input := after
     else
       guard (!block)
@@ -332,8 +331,9 @@ def header (src : String) : Option Header := do
       budget ← remaining 256 a budget
       if goal then
         guard tail.isEmpty
-        return ⟨atoms.reverse,families.reverse,objs.reverse,name,a,blocks.reverse⟩
-      objs := (name,a) :: objs
+        return ⟨atoms.reverse,families.reverse,registry.objects.reverse,name,a,
+          registry.blocks.reverse,registry.history⟩
+      registry := registry.declare name a
       input := tail
   failure
 

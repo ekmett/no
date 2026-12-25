@@ -9,7 +9,7 @@ open Eliminators
 open Explicit (Raw)
 open Kernel (Grade)
 
-private def indexRaw : Index.Ix → Raw
+def indexRaw : Index.Ix → Raw
   | .var i => .var i
   | .lit n => .num n
   | .add x y => .app (.app .add (indexRaw x)) (indexRaw y)
@@ -37,8 +37,13 @@ private def parameter : Parameter → Grade × Raw
   | .nat => (.many,.nat)
   | .ty => (.zero,.universe)
 
-def dataFamily (id : Nat) (ps : List Parameter) (cs : List Form) : Family :=
-  ⟨id,products (ps.map parameter) .universe,cs.zipIdx.map fun (c,i) => (3*i+2,c.dataRaw)⟩
+-- Object keys use the actual slot in Header.objects, including all
+-- earlier opaque declarations, constructors and simple cases.
+def objectKey (i : Nat) := 3*i+2
+
+def dataFamily (id : Nat) (ps : List Parameter) (cs : List Form) (first := 0) : Family :=
+  ⟨id,products (ps.map parameter) .universe,
+    cs.zipIdx.map fun (c,i) => (objectKey (first+i),c.dataRaw)⟩
 
 -- The signature reader reserves the first two atom keys for nat and
 -- int. Indexed families have their own keys and a nonempty telescope.
@@ -99,6 +104,9 @@ structure DataBlock where
   ctors : List (String × Form)
   caseType : Form
   checked : simpleCase head params (ctors.map Prod.snd) = some caseType
+  first : Nat := 0
+
+def DataBlock.caseSlot (d : DataBlock) := d.first + d.ctors.length
 
 private theorem params_kind (ps : List Parameter) :
     telescope (products (ps.map parameter) .universe) = (ps.map parameter,.universe) := by
@@ -170,8 +178,8 @@ private theorem plain_arm (f n i b) :
     rfl
   simp [arm,fields,leaf]
 
-private theorem branch_list (id n : Nat) (cs : List Form) :
-    ((cs.zipIdx.map (fun (c,i) => (3*i+2,c.dataRaw))).map (arm .simple id n)) =
+private theorem branch_list (id n first : Nat) (cs : List Form) :
+    ((cs.zipIdx.map (fun (c,i) => (objectKey (first+i),c.dataRaw))).map (arm .simple id n)) =
       (cs.map (branch (n+1))).map Form.dataRaw := by
   rw [List.map_map,List.map_map]
   conv => rhs; rw [← List.zipIdx_map_fst 0 cs,List.map_map]
@@ -179,16 +187,16 @@ private theorem branch_list (id n : Nat) (cs : List Form) :
   rintro ⟨c,i⟩ _
   exact (plain_arm id n _ _).trans (branch_raw (n+1) c).symm
 
-private theorem all_arms (id n : Nat) (c : Form) (cs : List Form) :
+private theorem all_arms (id n first : Nat) (c : Form) (cs : List Form) :
     (tupleForm (branch (n+1) c) (cs.map (branch (n+1)))).dataRaw =
-      tuple ((((c::cs).zipIdx.map (fun (t,i) => (3*i+2,t.dataRaw))).map
+      tuple ((((c::cs).zipIdx.map (fun (t,i) => (objectKey (first+i),t.dataRaw))).map
         (arm .simple id n))) := by
   simp only [tuple_raw,branch_list,List.map_cons]
 
 private theorem case_raw {h : Form} {id} (key : h.dataRaw = .atom id)
-    (ps : List Parameter) (c : Form) (cs : List Form) :
-    (caseForm h ps c cs).dataRaw = generated (dataFamily id ps (c::cs)) .simple := by
-  simp only [caseForm,Form.dataRaw,erased_raw,subject_raw,key,all_arms id ps.length,
+    (ps : List Parameter) (c : Form) (cs : List Form) (first : Nat) :
+    (caseForm h ps c cs).dataRaw = generated (dataFamily id ps (c::cs) first) .simple := by
+  simp only [caseForm,Form.dataRaw,erased_raw,subject_raw,key,all_arms id ps.length first,
     generated,motive,motiveArgs,handlerGrade,result,handlers,Family.erased,Family.subject,
     Family.indices,dataFamily,params_kind,List.length_map,if_true]
   simp [products]
@@ -201,19 +209,19 @@ private theorem owner_raw {h ps f} (e : owner h ps = some f) :
     cases e
     exact ⟨rfl,fun i => by omega⟩
 
-private theorem disjoint {f : Nat} (e : ∀ i, f ≠ 3*i+2) (ps cs) :
-    (f :: (dataFamily f ps cs).ctors.map Prod.fst).Nodup := by
+private theorem disjoint {f : Nat} (e : ∀ i, f ≠ 3*i+2) (ps cs first) :
+    (f :: (dataFamily f ps cs first).ctors.map Prod.fst).Nodup := by
   rw [List.nodup_cons]
   constructor
   · simp [dataFamily]
-    exact fun _ i _ => Ne.symm (e i)
+    exact fun _ i _ => Ne.symm (e (first+i))
   · apply List.pairwise_iff_getElem.mpr
     intro i j _ _ lt
-    simp [dataFamily]
+    simp [dataFamily,objectKey]
     omega
 
 def DataBlock.family (d : DataBlock) :=
-  dataFamily ((owner d.head d.params).getD 0) d.params (d.ctors.map Prod.snd)
+  dataFamily ((owner d.head d.params).getD 0) d.params (d.ctors.map Prod.snd) d.first
 
 theorem DataBlock.checkedCase (d : DataBlock) :
     d.head.dataRaw = .atom d.family.id ∧
@@ -229,19 +237,58 @@ theorem DataBlock.checkedCase (d : DataBlock) :
     simp [simpleCase,guard,Option.bind_eq_some_iff] at ok
     obtain ⟨f,given,_,_,_,valid,_,made⟩ := ok
     obtain ⟨key,separate⟩ := owner_raw given
-    let s := dataFamily f d.params (c::cs)
+    let s := dataFamily f d.params (c::cs) d.first
     have arity : s.indices.length = d.params.length := by
       simp [s,Family.indices,dataFamily,params_kind]
     have valid' : ∀ c ∈ s.ctors, ctorOK s.id s.indices.length c.2 = true := by
       rw [arity]
-      exact fun c mem => valid _ _ mem
+      intro z mem
+      simp only [s,dataFamily,List.mem_map] at mem
+      obtain ⟨⟨ty,i⟩,slot,rfl⟩ := mem
+      exact valid _ _ (List.mem_map_of_mem slot)
     have closed : Scoped 0 s.kind := by
       simp [Scoped,s,dataFamily,params_closed]
     have exactTy : d.caseType.dataRaw = generated s .simple :=
-      (congrArg Form.dataRaw made.symm).trans (case_raw key _ _ _)
+      (congrArg Form.dataRaw made.symm).trans (case_raw key _ _ _ _)
     rw [given,Option.getD_some]
-    exact ⟨key,disjoint separate _ _,valid',exactTy,
+    exact ⟨key,disjoint separate _ _ _,valid',exactTy,
       exactTy.symm ▸ generated_closed closed valid' .simple⟩
+
+theorem DataBlock.kind (d : DataBlock) :
+    clean d.family.id 0 d.family.kind = true ∧ (telescope d.family.kind).2 = .universe := by
+  simp [clean,DataBlock.family,dataFamily,params_closed,params_kind]
+
+theorem DataBlock.valid_products (d : DataBlock) :
+    validate d.family (generated d.family) = true := by
+  have nonempty : d.ctors ≠ [] := by
+    have ok := d.checked
+    rintro eq
+    simp [eq,simpleCase,Option.bind_eq_some_iff] at ok
+  have cs : ¬ d.family.ctors.isEmpty := by simp [family,dataFamily,nonempty]
+  obtain ⟨_,unique,good,_⟩ := d.checkedCase
+  simp only [validate,Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true]
+  exact ⟨⟨⟨⟨⟨by simpa using cs,unique⟩,d.kind.1⟩,d.kind.2⟩,good⟩,by simp⟩
+
+-- Constructor types can reference earlier type atoms and indexed
+-- families. Neither a proof object nor a case operator is a type index
+-- in the admitted grammar.
+theorem ix_not_object (x : Index.Ix) (i d : Nat) :
+    Ref.global (objectKey i) ∉ refs d (indexRaw x) := by
+  induction x <;> simp_all [indexRaw,refs]
+
+theorem Form.not_object (t : Form) (i d : Nat) :
+    Ref.global (objectKey i) ∉ refs d t.dataRaw := by
+  induction t generalizing d with
+  | atom n => cases n <;> simp [dataRaw,refs,objectKey]; omega
+  | head => simp [dataRaw,refs,objectKey]; omega
+  | bound => simp only [dataRaw,refs]; split <;> simp
+  | motive => simp only [dataRaw,refs,List.mem_append,not_or,ix_not_object]; split <;> simp
+  | _ => simp_all [dataRaw,refs,ix_not_object]
+
+theorem DataBlock.not_object (d : DataBlock) (i : Nat) : d.family.id ≠ objectKey i := by
+  have h := d.head.not_object i 0
+  rw [d.checkedCase.1,refs] at h
+  simpa [eq_comm] using h
 
 theorem DataBlock.exactCase (d : DataBlock) :
     d.caseType.dataRaw = generated d.family .simple :=
@@ -254,10 +301,10 @@ theorem DataBlock.caseClosed (d : DataBlock) : Scoped 0 d.caseType.dataRaw :=
 -- fields and all the mixed indices present before conversion.
 theorem DataBlock.constructorAt (d : DataBlock) {i name ty}
     (row : d.ctors[i]? = some (name,ty)) :
-    d.family.ctors[i]? = some (3*i+2,ty.dataRaw) ∧
+    d.family.ctors[i]? = some (objectKey (d.first+i),ty.dataRaw) ∧
     ctorOK d.family.id d.params.length ty.dataRaw = true := by
   obtain ⟨lt,hit⟩ := List.getElem?_eq_some_iff.mp row
-  have same : d.family.ctors[i]? = some (3*i+2,ty.dataRaw) := by
+  have same : d.family.ctors[i]? = some (objectKey (d.first+i),ty.dataRaw) := by
     apply List.getElem?_eq_some_iff.mpr
     refine ⟨by simpa [DataBlock.family,dataFamily],?_⟩
     simp [DataBlock.family,dataFamily,hit]
@@ -310,6 +357,8 @@ private def field := Form.arr false .one (wide 13) (.atom 2)
 #guard (simpleCase (.atom 2) [] [field]).isSome
 #guard (simpleCase (.atom 2) [] [field,field]).isNone
 
+#print axioms DataBlock.valid_products
+#print axioms Form.not_object
 #print axioms DataBlock.caseProducts
 #print axioms DataBlock.constructorAt
 #print axioms DataBlock.checkedCase

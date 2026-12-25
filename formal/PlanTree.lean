@@ -416,26 +416,9 @@ theorem unique {source left right xs ys} (p : Program h)
   · rintro rfl
     rw [Option.some.inj (first.symm.trans second)]
 
--- The supplied graph must be an actual filling. Merely finding some
--- other proof of the right shape or of the same goal does not suffice.
-def Program.inputs (p : Program h) (source : String) (g : EventText.Graph) : Option (List Nat) := do
-  let term ← IndexEvents.program ⟨g,p.declarations,p.target⟩
-  let words ← p.tree.inputs term.term
-  let xs ← prepare (p.plan source) words
-  guard (p.evidence (values xs) = term.term)
-  return words
-
-theorem readback {p : Program h} {source g words} (ok : p.inputs source g = some words) :
-    ∃ xs, prepare (p.plan source) words = some xs ∧
-      IndexEvents.Reads g [] g.root (p.evidence (values xs)) := by
-  simp [Program.inputs,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨term,_,_,_,xs,prepared,eq,rfl⟩ := ok
-  exact ⟨xs,prepared,eq.symm ▸ term.source⟩
-
 #print axioms filled
 #print axioms complete
 #print axioms replay
 #print axioms unique
 #print axioms transfer
-#print axioms readback
 end No.PlanTree

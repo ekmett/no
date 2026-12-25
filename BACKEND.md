@@ -386,9 +386,12 @@ claim=$("$replay" --prove-fri --stats "$root" "$d/plan" "$d/open" "$d/spine.nonc
 "$lean" --link-spine "$p" "$d/plan" "$d/open"
 ```
 
-Only `--spine-values` needs the proof graph. The producer checks that
-its heads and erased arguments match the plan. `--link-spine` rebuilds
-the plan from the source, checks every integer equation and establishes
+Only `--spine-values` needs the proof graph. It uses the event checker's
+annotations and checks that the record reconstructs that very term,
+including its heads, binder positions and erased arguments.
+[`Applications.readback`](formal/Applications.lean) proves this for both
+Core and indexed terms. `--link-spine` rebuilds the plan from the
+source, checks every integer equation and establishes
 inhabitation under the declared assumptions. The [tests](tests/spine.py)
 exercise all 36 orders under one plan. A claim about one specific graph
 uses the [event commands](#proving-typing-and-linear-usage).

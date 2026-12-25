@@ -1,7 +1,6 @@
 import CompareText
 import EventText
 import PermutationTape
-import Scalar
 import TermLink
 import UseCount
 
@@ -137,22 +136,32 @@ def shape (s : EventText.Signature) : Option (Shape s) := do
     else failure
   else failure
 
--- Only the producer visits a term. Strip the lambdas, then read the
--- arguments from right to left. A binder identity is a de Bruijn index.
-private def indices (g : EventText.Graph) (n : Nat) : Option (List Nat) := do
-  let mut i := g.root
-  for _ in [:n+1] do
-    let .lam b ← g.code i | failure
-    i := b
-  let mut order := []
-  for _ in [:n] do
-    let .app f x ← g.code i | failure
-    let .var j ← g.code x | failure
-    guard (j < n)
-    order := j :: order
-    i := f
-  guard (g.code i = some (.var n))
-  return order
+-- Remove the telescope and collect the argument positions from
+-- right to left. The head must be the first binder.
+private def strip : Nat → Evidence → Option Evidence
+  | 0,e => some e
+  | n+1,.lam e => strip n e
+  | _,_ => none
+
+private def indices (head : Nat) : Evidence → List Nat → Option (List Nat)
+  | .app .one _ f (.var j),rest => indices head f (j::rest)
+  | .var i,rest => if i = head then some rest else none
+  | _,_ => none
+
+private theorem strip_binders (qs : List Grade) (e : Evidence) (n : Nat) :
+    strip (n+qs.length) (TermLink.binders qs e) = strip n e := by
+  induction qs generalizing e n with
+  | nil => rfl
+  | cons q qs ih =>
+    rw [TermLink.binders,List.length_cons,Nat.add_succ,← Nat.succ_add,ih]
+    rfl
+
+private theorem indices_args {xs args js} (h : Permutation.Matches xs args js) (i e rest) :
+    indices i (applyArgs args js e) rest = indices i e (js ++ rest) := by
+  induction h generalizing e with
+  | nil => rfl
+  | @cons j a _ _ _ _ ih =>
+    exact ih (.app .one a e (.var j))
 
 -- The nearest argument has de Bruijn index zero. The function at
 -- index n is read exactly once and is absent from the permutation.
@@ -162,33 +171,33 @@ def compile (p : Problem) : Option PermutationTape.Block :=
 def plan (source : String) (b : PermutationTape.Block) : Plan :=
   ⟨256,b.slots ++ Compare.publicWords source,b.gates⟩
 
-def inputs (p : Problem) (b : PermutationTape.Block) (g : EventText.Graph) : Option (List Nat) :=
-  (indices g p.locals.length).bind b.inputs
+def inputs (p : Problem) (b : PermutationTape.Block) (e : Evidence) : Option (List Nat) := do
+  let t ← strip (grades p.context).length e
+  b.inputs (← indices p.locals.length t [])
 
 def term (p : Problem) (b : PermutationTape.Block) (v : Values) : Evidence :=
   TermLink.binders (grades p.context) (body p (b.order v))
 
 variable {p : Problem} {b : PermutationTape.Block} {source : String} {record xs : List Nat}
 
-theorem assigned (emitted : compile p = some b)
+theorem projected (emitted : compile p = some b)
     (ready : prepare (plan source b) record = some xs)
     (ok : Record.check (plan source b) record = true) :
-    Permutation.Assigned p.locals.reverse p.args (b.order (values xs)) := by
-  have bind := (prepare_iff.mp ready).1
-  obtain ⟨ys,also,_,pass⟩ := check_iff.mp ok
-  obtain rfl := also.unique bind
-  apply PermutationTape.sound emitted _ pass
-  intro j k hit
-  rw [Nat.zero_add]
-  apply Scalar.constant bind
-  change (b.slots ++ Compare.publicWords source)[j]? = some (some k)
-  rwa [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose]
+    Permutation.Assigned p.locals.reverse p.args (b.order (values xs)) ∧
+    inputs p b (term p b (values xs)) = some record := by
+  obtain ⟨assigned,encoded⟩ :=
+    PermutationTape.readback (pre:=[]) (post:=Compare.publicData source) emitted ready ok
+  refine ⟨assigned,?_⟩
+  have stripAll := strip_binders (grades p.context) (body p (b.order (values xs))) 0
+  rw [Nat.zero_add,strip] at stripAll
+  rw [inputs,term,stripAll]
+  simpa [body,indices_args assigned.1,indices] using encoded
 
 theorem transfer (emitted : compile p = some b)
     (ready : prepare (plan source b) record = some xs)
     (ok : Record.check (plan source b) record = true) :
     Levels.accepts p.goal (term p b (values xs)) = true :=
-  close (assigned emitted ready ok)
+  close (projected emitted ready ok).1
 
 theorem derives (emitted : compile p = some b)
     (ready : prepare (plan source b) record = some xs)
@@ -204,7 +213,7 @@ theorem cost (emitted : compile p = some b) (source : String) :
 
 #print axioms compiled
 #print axioms close
-#print axioms assigned
+#print axioms projected
 #print axioms transfer
 #print axioms derives
 #print axioms cost

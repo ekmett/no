@@ -64,13 +64,22 @@ and refinement of Rust evaluation remain open.
 
 [Positivity.lean](Positivity.lean) proves that forward computation of
 an accepted family kind and constructor preserves acceptance, grades
-and the positions of recursive fields. The declaration order is a
-premise. A transparent body is closed and mentions only earlier globals.
+and the positions of recursive fields. The general theorem assumes
+declaration order. A transparent body is closed and mentions only
+earlier globals.
 A previous eliminator has checked constructors whose signatures precede
 it. This matters because an induction step may introduce stored child
 indices absent from the call. Declaration rank is separate from graph
 position. The fresh family and earlier constructors in its block have
 no definition bodies.
+
+[DataOrder.lean](DataOrder.lean) discharges this premise for the event
+reader's opaque signatures. Each registration records the slots of its
+constructors and ordinary case operator, preserves earlier slots and
+tracks the global references in constructor types. A new family key
+must be fresh for those references. The resulting `Header.history`
+supplies `History.ordered` and `History.forward` at any split of the
+decoded declaration list.
 
 The proof allows finite sequences of beta reduction, unfolding,
 projections, case selection, unpacking, double negation, natural sums
@@ -439,6 +448,16 @@ indices, linear subject and linear tuple of handlers. The event judgment
 treats these declarations as global assumptions. Dependent elimination,
 induction and evaluation of the generated constants remain outside it.
 
+[DataStep.lean](DataStep.lean) separately identifies an ordinary case
+at the root of a linked graph. `CaseRoot` requires a saturated constructor
+of the same family and syntactically equal indices. `linked_step` derives
+the selected manifest entry, the two global references, and one forward
+step to the projected method applied to the original fields. It proves
+the instantiated result equation and preserves the exact residual for
+supplied operand flows. A case whose indices agree only by conversion
+falls outside this result. It does not derive operand flows from rows or
+prove that Rust evaluation follows this step.
+
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
 own lexical context. The same raw graph variable may stand for a
@@ -570,6 +589,14 @@ local function and two linear arguments. [Route](../examples/route.no)
 uses indexed library functions and two additive arms. A compact
 opening reveals the binder order in each arm.
 
+[`Applications.readback`](Applications.lean) starts with successful
+`--spine-values`. The producer annotates the supplied graph using
+`EventProof.program` for Core or `IndexEvents.program` for mixed binders.
+It projects that evidence into the chosen plan and checks that the
+opening reconstructs the same evidence. The theorem gives the graph
+reading, the quantitative judgment and a successful source-only link.
+The link itself proves inhabitation under the source assumptions.
+
 [Permutation.lean](Permutation.lean) characterizes the orders that
 use each input once at the required type. For a class of equal types,
 count the reads and add their power-of-two weights. The sum must be
@@ -594,7 +621,8 @@ An empty block has an empty internal record. The text reader still
 requires a plan with at least one private slot and one gate.
 
 [Spine.lean](Spine.lean) turns the selected order into a closed
-application of the fixed function.
+application of the fixed function. `Spine.projected` proves that
+reading the arguments back out recovers the accepted full record.
 
 For mixed binders, [Pattern.lean](Pattern.lean) matches each required
 result against the output of a declaration to determine its erased
@@ -611,10 +639,6 @@ legal combination of heads and input permutation within a validated
 application tree. Storing those cells at the block's declared offset
 satisfies its gates and recovers the chosen term. Each additive arm
 must exhaust the whole linear context independently.
-[`Applications.mixed_readback`](Applications.lean) uses
-`PlanTree.readback` to show that successful `--spine-values` on this path
-yields a verified term for the given graph. The verifier establishes
-typing and resource use from the source and opening alone.
 `PlanTree.unique` concerns one fixed mixed plan. Two accepted full
 records reconstruct the same annotated proof exactly when the records
 are equal. The goal can have many such proofs.
@@ -1121,6 +1145,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Eliminators.serial_parallel and calls_match](EliminatorStep.lean) | Open child indices agree under the two substitution strategies. Each recursive call has the expected instantiated hypothesis type. | [Substitution](../src/core/data.rs) and [NbE](../src/core/nbe.rs) |
 | [No.Eliminators.checked_step](EliminatorUsage.lean) | A saturated constructor step preserves the instantiated result and the exact residual of the projected application flows. | [Open reductions](../tests/eliminators.py) |
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
+| [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
+| [No.EventText.linked_step](DataStep.lean) | A saturated root at exact constructor indices takes the registered simple case step with the generated result equation and conditional resource preservation. | [Linked graph and manifest](EventProof.lean) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

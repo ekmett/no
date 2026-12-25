@@ -1,3 +1,4 @@
+import EventProof
 import Spine
 import Candidates
 import Residual
@@ -124,14 +125,14 @@ private def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) �
 -- Counting slots and projecting witness cells only need to know
 -- whether the activation address is the shared unit.
 private def layout (Γ : Scope) (a : Ty) (lin conditional : Bool) :=
-  selection Γ a lin (if conditional then 0 else 1) 0
+  read Γ a lin (if conditional then 0 else 1) 0
 
 -- A projection may repeat a previously assembled prefix in both arms.
 -- Charge unfolded blocks before allocating any plan slots.
 private def measure {Γ a} (r : Rule Γ a) (conditional : Bool) (depth : Nat) : Work Unit := do
   guard (0 < depth)
   match r with
-  | .read lin => spend (layout Γ a lin conditional).block.slots.length
+  | .read lin => spend (layout Γ a lin conditional).slots.length
   | .lam q t =>
     if q then spend 3
     measure t conditional (depth-1)
@@ -158,93 +159,12 @@ def derive (s : EventText.Signature) : Option (Rule (outer s.globals) s.target.t
   let _ ← (measure r false 256).run 4092
   return r
 
--- The producer alone sees the graph. Zero is the absent event used
--- while filling a disabled subtree. Real graph addresses start at one.
-private structure Output where
-  cells : List Nat
-  w : Nat
-  c : Nat
-
-private def Output.sequence (l r : Output) : Output :=
-  let w := l.w + r.w
-  let c := l.c + r.c
-  ⟨w::c::(l.cells ++ r.cells),w,c⟩
-
-private def Output.paired (l r : Output) : Output :=
-  ⟨l.cells ++ r.cells,l.w,l.c⟩
-
-private def visit (g : EventText.Graph) (i : Nat) (off : α)
-    (k : CheckEvents.Node → Option α) : Option α :=
-  if i = 0 then some off else (g.code i).bind k
-
-private def access (g : EventText.Graph) (Γ : Scope) (a : Ty) (lin : Bool)
-    (depth i : Nat) (conditional : Bool) : Option Output := do
-  let num ← visit g i 0 fun
-    | .var j => if j < depth then some j else none
-    | .global j => some (depth+j)
-    | _ => none
-  if i != 0 then guard (Γ[num]? = some (a,lin))
-  let j := if i = 0 then 0 else ((Γ.take num).filter fun b => b.2 == lin).length
-  let words ← (layout Γ a lin conditional).inputs (if i = 0 then none else some j)
-  let used := lin && i != 0
-  return ⟨words,if used then 2^j else 0,if used then 1 else 0⟩
-
-private def produce (g : EventText.Graph) {Γ a} (r : Rule Γ a)
-    (depth i : Nat) (conditional : Bool) : Option Output := do
-  match r with
-  | .read q => access g Γ a q depth i conditional
-  | .lam q t =>
-    let child ← visit g i 0 fun | .lam b => some b | _ => none
-    let b ← produce g t (depth+1) child conditional
-    if !q then return b
-    let w := b.w / 2
-    let c := b.c - 1
-    return ⟨w::c::(w+w)::b.cells, w, c⟩
-  | .app q f x =>
-    let (j,k) ← visit g i (0,0) fun | .app j k => some (j,k) | _ => none
-    let l ← produce g f depth j conditional
-    let r ← produce g x depth k conditional
-    if !q then return ⟨l.cells ++ r.cells,l.w,l.c⟩
-    return l.sequence r
-  | .pair x y =>
-    let (j,k) ← visit g i (0,0) fun | .pair j k => some (j,k) | _ => none
-    let l ← produce g x depth j conditional
-    let r ← produce g y depth k conditional
-    return l.paired r
-  | .fst p =>
-    let j ← visit g i 0 fun | .proj true j => some j | _ => none
-    produce g p depth j conditional
-  | .snd p =>
-    let j ← visit g i 0 fun | .proj false j => some j | _ => none
-    produce g p depth j conditional
-  | .inl p =>
-    let j ← visit g i 0 fun | .inj true j => some j | _ => none
-    produce g p depth j conditional
-  | .inr p =>
-    let j ← visit g i 0 fun | .inj false j => some j | _ => none
-    produce g p depth j conditional
-  | .cases subject left right =>
-    let (j,k,m) ← visit g i (0,0,0) fun | .cases j k m => some (j,k,m) | _ => none
-    let s ← produce g subject depth j conditional
-    let l ← produce g left depth k conditional
-    let r ← produce g right depth m conditional
-    return s.sequence (l.paired r)
-  | .choice x y =>
-    let first := produce g x depth i true
-    let l ← first <|> produce g x depth 0 true
-    let r ← produce g y depth (if first.isSome then 0 else i) true
-    let w := l.w + r.w
-    let c := l.c + r.c
-    let selectors := if i = 0 then [0,0] else if first.isSome then [1,0] else [0,1]
-    return ⟨selectors ++ w::c::(l.cells ++ r.cells),w,c⟩
-
-
 -- The compact and branching layouts implement the same contract. A
 -- signature admitting only atomic argument reads can take the cheaper
 -- path when there are no external object constants.
 structure Compiler (s : EventText.Signature) where
   tape : Plan
-  inputs : EventText.Graph → Option (List Nat)
+  inputs : Evidence → Option (List Nat)
   evidence : Values → Evidence
   width : tape.width = 256
   valid : ∀ {inputs xs}, prepare tape inputs = some xs → Record.check tape inputs = true →
@@ -272,10 +192,8 @@ private def compileCore (source : String) (s : EventText.Signature) : Option (Co
           rw [empty,h.goal]
           exact proof⟩
   let r ← derive s
-  return ⟨plan source r, fun g => do
-      let result ← produce g r 0 g.root false
-      return result.cells ++ [result.w + result.c],
-    term r, rfl, fun ready ok => transfer r ready ok⟩
+  let b := build r 1 3
+  return ⟨b.plan source,b.project,b.term,rfl,fun ready ok => transfer r ready ok⟩
 
 -- Both branches retain the source interpretation, including the
 -- declaration order under which each reconstructed term is checked.
@@ -290,9 +208,47 @@ def tape : Program source h → Plan
   | .core _ _ p => p.tape
   | .mixed p => p.plan source
 
-def inputs : Program source h → EventText.Graph → Option (List Nat)
-  | .core _ _ p => p.inputs
-  | .mixed p => p.inputs source
+def Reads (g : EventText.Graph) (v : Values) : Program source h → Prop
+  | .core s _ p => CheckEvents.Reads (g.statement s) [] g.root (p.evidence v)
+  | .mixed p => IndexEvents.Reads g [] g.root (p.evidence v)
+
+-- The graph is a producer input only. Use the same annotation as the
+-- corresponding exact event checker, then check the reconstructed
+-- proof against that annotation, including every elimination.
+structure Opening (tape : Plan) (reads : Values → Prop) where
+  words : List Nat
+  xs : List Nat
+  ready : prepare tape words = some xs
+  checked : Record.check tape words = true
+  origin : reads (values xs)
+
+private def project {α : Type} [DecidableEq α] (p : Plan)
+    (encode : α → Option (List Nat)) (decode : Values → α)
+    {reads : α → Prop} (term : α) (origin : reads term) :
+    Option (Opening p (fun v => reads (decode v))) := do
+  let words ← encode term
+  match ready : prepare p words with
+  | none => failure
+  | some xs =>
+    if ok : p.gates.all (test (values xs)) && decide (decode (values xs) = term) then
+      return ⟨words,xs,ready,by
+        rw [Record.check,ready]
+        exact (Bool.and_eq_true_iff.mp ok).1,by
+        rw [of_decide_eq_true (Bool.and_eq_true_iff.mp ok).2]
+        exact origin⟩
+    else failure
+
+def openGraph (p : Program source h) (g : EventText.Graph) :
+    Option (Opening p.tape (fun v => p.Reads g v)) :=
+  match p with
+  | .core s _ c => do
+    let e ← EventProof.program (g.statement s)
+    project c.tape c.inputs c.evidence (reads:=CheckEvents.Reads (g.statement s) [] g.root)
+      e.term e.source
+  | .mixed c => do
+    let e ← IndexEvents.program ⟨g,c.declarations,c.target⟩
+    project (c.plan source) c.tree.inputs c.evidence (reads:=IndexEvents.Reads g [] g.root)
+      e.term e.source
 
 theorem width (p : Program source h) : p.tape.width = 256 := by
   cases p with
@@ -360,10 +316,9 @@ def planText (source : String) : Option String := do
 def valuesText (dag source : String) : Option String := do
   let t ← target source
   let g ← EventText.readGraph t.header dag
-  let inputs ← t.program.inputs g
-  guard (Record.check t.program.tape inputs)
-  let record := Compare.words inputs ++ "\n"
-  guard (Boundary.record t.program.tape record = some inputs)
+  let result ← t.program.openGraph g
+  let record := Compare.words result.words ++ "\n"
+  guard (Boundary.record t.program.tape record = some result.words)
   return record
 
 def linkText (source tape record : String) : Bool :=
@@ -374,30 +329,24 @@ def linkText (source tape record : String) : Bool :=
     return Record.check t.program.tape inputs
   result == some true
 
+-- Projection recovers evidence for the supplied graph. Only the public
+-- source, rendered plan and opening are needed to verify inhabitation.
+theorem readback {source dag record} (ok : valuesText dag source = some record) :
+    ∃ t : Target source, ∃ g words xs, target source = some t ∧
+      EventText.readGraph t.header dag = some g ∧
+      Boundary.record t.program.tape record = some words ∧
+      prepare t.program.tape words = some xs ∧
+      t.program.Reads g (values xs) ∧ t.program.Valid (values xs) ∧
+      linkText source t.text record = true := by
+  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨t,ht,g,graph,result,_,read,rfl⟩ := ok
+  exact ⟨t,g,result.words,result.xs,ht,graph,read,result.ready,result.origin,
+    t.program.sound result.ready result.checked,by simp [linkText,ht,read,result.checked,guard]⟩
+
 theorem produced {dag source record} (ok : valuesText dag source = some record) :
     ∃ tape, planText source = some tape ∧ linkText source tape record = true := by
-  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨t,ht,g,_,js,_,valid,read,rfl⟩ := ok
-  exact ⟨t.text, by simp [planText,ht], by simp [linkText,ht,read,valid,guard]⟩
-
--- The mixed producer has a stronger obligation than inhabitation.
--- Its reconstructed term must read the very graph it was given.
-theorem mixed_readback {source dag record h} {p : PlanTree.Program h}
-    (ok : valuesText dag source = some record)
-    (parsed : EventText.header source = some h)
-    (built : compile source h = some (.mixed p)) :
-    ∃ g words xs, EventText.readGraph h dag = some g ∧
-      Boundary.record (p.plan source) record = some words ∧
-      prepare (p.plan source) words = some xs ∧
-      IndexEvents.Reads g [] g.root (p.evidence (values xs)) ∧
-      Index.verify (p.declarations.map Index.normal) (Index.normal p.target)
-        (p.evidence (values xs)) = true := by
-  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨s,program,_,hp,hb,_,_⟩,_,g,graph,words,inputs,valid,read,rfl⟩ := ok
-  obtain rfl := Option.some.inj (hp.symm.trans parsed)
-  obtain rfl := Option.some.inj (hb.symm.trans built)
-  obtain ⟨xs,ready,reads⟩ := PlanTree.readback (source:=source) (p:=p) (g:=g) inputs
-  exact ⟨g,words,xs,graph,read,ready,reads,PlanTree.transfer p ready valid⟩
+  obtain ⟨t,_,_,_,built,_,_,_,_,_,linked⟩ := readback ok
+  exact ⟨t.text,by simp [planText,built],linked⟩
 
 theorem text_evidence {source tape record} (ok : linkText source tape record = true) :
     ∃ s, ∃ p : Program source s, ∃ inputs xs, EventText.header source = some s ∧
@@ -439,7 +388,7 @@ theorem frequent_link {source tape record p inputs xs qs}
   simp [linkText,ht,opening,checked,guard]
 
 #print axioms produced
-#print axioms mixed_readback
+#print axioms readback
 #print axioms text_evidence
 #print axioms frequent_link
 end No.Applications

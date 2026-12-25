@@ -77,43 +77,83 @@ inductive Rule : Scope → Ty → Type where
   | cases : Rule Γ (either a b) → Rule Γ (.arr a c) → Rule Γ (.arr b c) → Rule Γ c
   | choice : Rule Γ a → Rule Γ a → Rule Γ a
 
+-- Each block decodes an assignment and projects an annotated term in
+-- the opposite direction. None denotes a disabled branch of a choice.
+structure Output where
+  cells : List Nat
+  w : Nat
+  c : Nat
+
+private def Output.sequence (l r : Output) : Output :=
+  let w := l.w + r.w
+  let c := l.c + r.c
+  ⟨w::c::(l.cells ++ r.cells),w,c⟩
+
+private def Output.paired (l r : Output) : Output :=
+  ⟨l.cells ++ r.cells,l.w,l.c⟩
+
 structure Block where
   slots : Slots
   gates : List Gate
   w : Nat
   c : Nat
   term : Values → Evidence
+  inputs : Option Evidence → Option Output
+
+private def access (Γ : Scope) (a : Ty) (lin : Bool)
+    (cells : Option Nat → Option (List Nat)) (e : Option Evidence) : Option Output := do
+  let rank ← e.mapM fun t => do
+    let .var j := t | failure
+    guard (Γ[j]? = some (a,lin))
+    return ((Γ.take j).filter fun b => b.2 == lin).length
+  let used := lin && rank.isSome
+  return ⟨← cells rank,if used then 2^rank.getD 0 else 0,if used then 1 else 0⟩
 
 -- Only linear reads need power-of-two weights. For an unrestricted
 -- read the dense ordinal ranges over the same eligible positions and
 -- the resource footprint is identically zero.
-structure Access where
-  block : Block
-  inputs : Option Nat → Option (List Nat)
-
-def selection (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) : Access :=
+def read (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) : Block :=
   let positions := available Γ lin a
   if lin then
     let q := ReadMask.lookup (Permutation.mask positions) on i
-    ⟨⟨q.slots,q.rows,q.weight,on,fun v => .var (restore true Γ (v q.weight).log2)⟩,
-      fun j => some (q.inputs j)⟩
+    ⟨q.slots,q.rows,q.weight,on,fun v => .var (restore true Γ (v q.weight).log2),
+      access Γ a true (some ∘ q.inputs)⟩
   else
     let q := ChoiceTape.lookup positions on i
-    ⟨⟨q.slots,q.gates,0,0,fun v => .var (restore false Γ (q.pick v))⟩,q.inputs⟩
+    ⟨q.slots,q.gates,0,0,fun v => .var (restore false Γ (q.pick v)),access Γ a false q.inputs⟩
 
-def read (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) :=
-  (selection Γ a lin on i).block
+private def wrap (b : Block) (make : Evidence → Evidence) (undo : Evidence → Option Evidence) : Block :=
+  { b with term := make ∘ b.term, inputs := fun e => do b.inputs (← e.mapM undo) }
+
+private def two (l r : Block) (join : Output → Output → Output)
+    (undo : Evidence → Option (Evidence × Evidence)) (e : Option Evidence) : Option Output := do
+  let parts ← e.mapM undo
+  return join (← l.inputs (parts.map Prod.fst)) (← r.inputs (parts.map Prod.snd))
 
 -- Application sequences two computations. Pair introduction checks
 -- both arms against the same footprint. Case elimination uses both
 -- operations, first the subject and then the two agreeing handlers.
-private def sequence (i : Nat) (l r : Block) (e : Values → Evidence) : Block :=
+private def sequence (i : Nat) (l r : Block) (e : Values → Evidence)
+    (undo : Evidence → Option (Evidence × Evidence)) : Block :=
   ⟨List.replicate 2 none ++ (l.slots ++ r.slots),
-    l.gates ++ r.gates ++ [.add l.w r.w i,.add l.c r.c (i+1)],i,i+1,e⟩
+    l.gates ++ r.gates ++ [.add l.w r.w i,.add l.c r.c (i+1)],i,i+1,e,two l r Output.sequence undo⟩
 
 private def paired (l r : Block) : Block :=
   ⟨l.slots ++ r.slots,l.gates ++ r.gates ++ [.eq l.w r.w,.eq l.c r.c],
-    l.w,l.c,fun v => .pair (l.term v) (r.term v)⟩
+    l.w,l.c,fun v => .pair (l.term v) (r.term v),
+    two l r Output.paired fun | .pair x y => some (x,y) | _ => none⟩
+
+private def unlam : Evidence → Option Evidence
+  | .lam t => some t
+  | _ => none
+
+private def select (l r : Block) (e : Option Evidence) : Option Output := do
+  let first := l.inputs e
+  let left ← first <|> l.inputs none
+  let right ← r.inputs (if first.isSome then none else e)
+  let chosen := if e.isNone then [0,0] else if first.isSome then [1,0] else [0,1]
+  let result := left.sequence right
+  return { result with cells := chosen ++ result.cells }
 
 def build {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
   match r with
@@ -122,46 +162,43 @@ def build {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
     let b := build t on (i+3)
     ⟨List.replicate 3 none ++ b.slots,
       b.gates ++ [.add i i (i+2),.add (i+2) on b.w,.add (i+1) on b.c],
-      i,i+1,fun v => .lam (b.term v)⟩
-  | .lam false t =>
-    let b := build t on i
-    { b with term := fun v => .lam (b.term v) }
+      i,i+1,fun v => .lam (b.term v),fun e => do
+        let x ← b.inputs (← e.mapM unlam)
+        let w := x.w/2
+        let c := x.c-1
+        return ⟨w::c::(w+w)::x.cells,w,c⟩⟩
+  | .lam false t => wrap (build t on i) .lam unlam
   | .app true (a := d) f x =>
     let l := build f on (i+2)
     let r := build x on (i+2+l.slots.length)
-    sequence i l r fun v => .app .one d (l.term v) (r.term v)
+    sequence i l r (fun v => .app .one d (l.term v) (r.term v))
+      fun | .app .one _ f x => some (f,x) | _ => none
   | .app false (a := d) f x =>
     let l := build f on i
     let r := build x on (i+l.slots.length)
     ⟨l.slots ++ r.slots,l.gates ++ r.gates ++ [.eq r.w 0,.eq r.c 0],
-      l.w,l.c,fun v => .app .many d (l.term v) (r.term v)⟩
+      l.w,l.c,fun v => .app .many d (l.term v) (r.term v),
+      two l r Output.paired fun | .app .many _ f x => some (f,x) | _ => none⟩
   | .pair x y =>
     let l := build x on i
     let r := build y on (i+l.slots.length)
     paired l r
-  | .fst (b := d) p =>
-    let b := build p on i
-    { b with term := fun v => .fst d (b.term v) }
-  | .snd (a := d) p =>
-    let b := build p on i
-    { b with term := fun v => .snd d (b.term v) }
-  | .inl x =>
-    let b := build x on i
-    { b with term := fun v => .inl (b.term v) }
-  | .inr y =>
-    let b := build y on i
-    { b with term := fun v => .inr (b.term v) }
+  | .fst (b := d) p => wrap (build p on i) (.fst d) fun | .fst _ x => some x | _ => none
+  | .snd (a := d) p => wrap (build p on i) (.snd d) fun | .snd _ x => some x | _ => none
+  | .inl x => wrap (build x on i) .inl fun | .inl t => some t | _ => none
+  | .inr y => wrap (build y on i) .inr fun | .inr t => some t | _ => none
   | .cases (a:=x) (b:=y) subject left right =>
     let s := build subject on (i+2)
     let l := build left on (i+2+s.slots.length)
     let r := build right on (i+2+s.slots.length+l.slots.length)
-    sequence i s (paired l r) fun v => .cases x y (s.term v) (l.term v) (r.term v)
+    sequence i s (paired l r) (fun v => .cases x y (s.term v) (l.term v) (r.term v))
+      fun | .cases _ _ t x y => some (t,.pair x y) | _ => none
   | .choice x y =>
     let l := build x i (i+4)
     let r := build y (i+1) (i+4+l.slots.length)
     ⟨List.replicate 4 none ++ (l.slots ++ r.slots),
       l.gates ++ r.gates ++ [.add i (i+1) on,.add l.w r.w (i+2),.add l.c r.c (i+3)],
-      i+2,i+3,fun v => if v i = 1 then l.term v else r.term v⟩
+      i+2,i+3,(fun v => if v i = 1 then l.term v else r.term v),select l r⟩
 
 def Fixed (v : Values) (i : Nat) (xs : Slots) : Prop :=
   ∀ j k, xs[j]? = some (some k) → v (i+j) = k
@@ -193,7 +230,7 @@ theorem read_ok {Γ a lin on i} {v : Values} (zero : v 0 = 0) (unit : v 1 = 1)
       (Permutation.positions_nodup _ _) zero unit fixed pass
     refine ⟨fun _ => ⟨zero,zero⟩,fun active => ?_⟩
     have hit : q.pick v ∈ available Γ false a := (exactRead.2 active).1
-    simpa [read,selection,q,zero] using read_hit hit
+    simpa [read,q,zero] using read_hit hit
   | true =>
     let q := ReadMask.lookup (Permutation.mask (available Γ true a)) on i
     obtain ⟨off,active⟩ := q.sound unit power fixed pass
@@ -201,7 +238,7 @@ theorem read_ok {Γ a lin on i} {v : Values} (zero : v 0 = 0) (unit : v 1 = 1)
     obtain ⟨j,hz,bit⟩ := active h
     have hit := (Permutation.lookup ..).mp bit
     unfold q at hz
-    simpa [read,selection,hz,Nat.log2_two_pow,h] using read_hit hit
+    simpa [read,hz,Nat.log2_two_pow,h] using read_hit hit
 
 theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
     (zero : v 0 = 0) (unit : v 1 = 1) (power : v 2 = 2^255)
@@ -211,7 +248,7 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
   induction r generalizing on i with
   | read => exact read_ok zero unit power fixed pass
   | lam q t ih =>
-    cases q <;> simp only [build,independent] at fixed pass ⊢
+    cases q <;> simp only [build,wrap,Function.comp_def,independent] at fixed pass ⊢
     · exact ih fixed pass
     · obtain ⟨body,eqs⟩ := pass
       have child := ih (i:=i+3) (split fixed).2 body
@@ -267,7 +304,7 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
     rw [← eqs.1,← eqs.2] at w
     exact ⟨Bool.and_eq_true_iff.mpr ⟨a,b⟩,.alt u w⟩
   | fst p ih | snd p ih | inl p ih | inr p ih =>
-    simp only [build] at fixed pass ⊢
+    simp only [build,wrap,Function.comp_def] at fixed pass ⊢
     exact ih fixed pass
   | cases s x y hs hx hy =>
     simp only [build,sequence,paired,independent] at fixed pass ⊢
@@ -313,21 +350,22 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
 
 def outer (globals : Ctx) : Scope := globals.map (·,false)
 
-def plan (source : String) {Γ a} (r : Rule Γ a) : Plan :=
-  let b := build r 1 3
+def Block.plan (b : Block) (source : String) : Plan :=
   -- Over naturals, zero total is equivalent to both components being
   -- zero. The sum is a defined output even on a wholly forced path.
   let total := 3+b.slots.length
   ⟨256,some 0 :: some 1 :: some (2^255) :: (b.slots ++ none :: Compare.publicWords source),
     b.gates ++ [.add b.w b.c total,.eq total 0]⟩
 
-def term {Γ a} (r : Rule Γ a) (v : Values) := (build r 1 3).term v
+def Block.project (b : Block) (e : Evidence) : Option (List Nat) := do
+  let out ← b.inputs (some e)
+  return out.cells ++ [out.w + out.c]
 
 theorem transfer {globals a source inputs xs} (r : Rule (outer globals) a)
-    (ready : prepare (plan source r) inputs = some xs)
-    (ok : Record.check (plan source r) inputs = true) :
+    (ready : prepare ((build r 1 3).plan source) inputs = some xs)
+    (ok : Record.check ((build r 1 3).plan source) inputs = true) :
     Quantitative.verify globals (List.replicate globals.length .many) a
-      (term r (values xs)) [] = some [] := by
+      ((build r 1 3).term (values xs)) [] = some [] := by
   have bind := (prepare_iff.mp ready).1
   obtain ⟨ys,also,_,pass⟩ := check_iff.mp ok
   obtain rfl := also.unique bind
@@ -338,7 +376,7 @@ theorem transfer {globals a source inputs xs} (r : Rule (outer globals) a)
     intro j k h
     rw [Nat.add_comm]
     exact Scalar.constant bind h
-  simp only [plan,independent] at pass
+  simp only [Block.plan,independent] at pass
   obtain ⟨checked,eqs⟩ := pass
   obtain ⟨typed,used⟩ := (compiled r zero unit power (split fixed).1 checked).2 unit
   simp [Accept,Gate.holds,zero] at eqs
@@ -352,7 +390,7 @@ theorem transfer {globals a source inputs xs} (r : Rule (outer globals) a)
   rw [qs] at used
   obtain ⟨rest,run,len⟩ := Footprint.runs (UseCount.sound used) (r:=[]) (fun _ => Nat.zero_le _)
   rw [List.length_eq_zero_iff.mp len] at run
-  simp [term,Quantitative.verify,typed,List.countP_replicate,Quantitative.linear]
+  simp [Quantitative.verify,typed,List.countP_replicate,Quantitative.linear]
   exact run
 
 #print axioms restore_hit
