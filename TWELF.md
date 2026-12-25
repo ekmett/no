@@ -894,6 +894,42 @@ two erased arguments of `leaf` before its live field. Replacing
 invalidates the prior plan. Higher-order rules continue to use their
 existing projection.
 
+### Covering local payloads
+
+[Linear mirror](examples/linear-mirror.no) splits a tree into its
+constructor cases. A local coin can fill a leaf without adding a new case
+for trees. A local tree is different. The variable itself is a typed input
+and none of the constructor patterns match it. Even a local assumption
+that only adds a new **result** can invalidate a return inversion.
+
+[AmbientSlots.lean](formal/AmbientSlots.lean) gives every local slot a
+distinct temporary constant of its own type. Its address is beyond every
+source symbol, including relations and proof names. `close_typed` and
+`recovered` transport typed objects in both directions. Reopening restores
+the original lexical addresses and argument visibility. These internal
+symbols never appear in the exported schedule or in a certificate.
+
+[AmbientCoverage.lean](formal/AmbientCoverage.lean) checks the unchanged
+clause patterns and constructor splits against this larger signature.
+The original scopes and symbols must remain valid, and every recursive
+request must satisfy typed re-entry. The well-founded schedule supplies a
+derivation, which `reopen_derivation` turns into an open execution.
+
+[AmbientWorld.lean](formal/AmbientWorld.lean) gives one sufficient check
+for all repetitions. Each field's sort must have a rigid head outside
+the input and output splits. Specializing the block parameters preserves
+that condition. For a source-linked, balanced unary schedule passing this
+check, `complete` gives a typed answer and an execution for every typed
+input in every admitted context. Whenever the input is live, the answer
+leaves exactly the same levels available. This applies to both mirror
+examples.
+
+Removing the leaf rule leaves the resource equations and termination
+intact but loses coverage. Adding an overlapping leaf rule can instead
+give two distinct answers. The theorem requires no chosen derivation
+and promises no unique answer. It does not run a search or change
+the empty-world restriction on `--recursive`.
+
 ### Linking a supplied open execution
 
 [Linked continuation](examples/linked-continuation.no) asks for a

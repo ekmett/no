@@ -274,6 +274,98 @@ theorem Typed.induct {sig x ty} {R : P → P → Prop} (h : Typed sig x ty)
 termination_by sizeOf x
 decreasing_by rw [shape]; exact (size_args (.symbol k) args).2 v (List.mem_of_getElem? found)
 
+-- Appending fresh entries cannot change the interpretation of a
+-- successful lookup. A completed term uses only registered symbols.
+def usesOnly (ok : Nat → Bool) : P → Bool
+  | .var _ => true
+  | .symbol k => ok k
+  | .app f x => usesOnly ok f && usesOnly ok x
+
+private theorem scan_append {sig env x u} (hit : scan sig env x = some u)
+    (extra : Signature) {ok : Nat → Bool} (known : ∀ k t, sig.lookup k = some t → ok k) :
+    scan (sig ++ extra) env x = some u ∧ usesOnly ok x := by
+  induction x generalizing u with
+  | var i => exact ⟨hit,rfl⟩
+  | symbol k =>
+    simp [scan,Option.bind_eq_some_iff] at hit
+    obtain ⟨t,found,rfl⟩ := hit
+    exact ⟨by simp [scan,List.lookup_append,found],known k t found⟩
+  | app f x ih jh =>
+    obtain ⟨t,xs,p,left,slot,within,right,rfl⟩ := scan_app.mp hit
+    obtain ⟨v,child,done⟩ := Option.bind_eq_some_iff.mp (has_iff.mp right)
+    obtain ⟨prefixRead,prior⟩ := ih left
+    obtain ⟨read,valid⟩ := jh child
+    refine ⟨scan_app.mpr ⟨_,_,_,prefixRead,slot,within,?_,rfl⟩,Bool.and_eq_true_iff.mpr ⟨prior,valid⟩⟩
+    exact has_iff.mpr (Option.bind_eq_some_iff.mpr ⟨_,read,done⟩)
+
+theorem has_append {sig env x a} (typed : has sig env x a)
+    (extra : Signature) {ok : Nat → Bool} (known : ∀ k t, sig.lookup k = some t → ok k) :
+    has (sig ++ extra) env x a ∧ usesOnly ok x := by
+  obtain ⟨u,hit,done⟩ := Option.bind_eq_some_iff.mp (has_iff.mp typed)
+  obtain ⟨read,valid⟩ := scan_append hit extra known
+  exact ⟨has_iff.mpr (Option.bind_eq_some_iff.mpr ⟨_,read,done⟩),valid⟩
+
+theorem has_var {sig env i a} : has sig env (.var i) a ↔ env i = some a := by
+  cases h : env i <;> simp [has_iff,infer,scan,finish,h]
+
+theorem has_local {sig env p ty} (typed : has sig env p ty) (i) (mem : i ∈ vars p) :
+    (env i).isSome := by
+  obtain ⟨z,read,done⟩ := Option.bind_eq_some_iff.mp (has_iff.mp typed)
+  clear typed done
+  induction p generalizing z with
+  | var j =>
+    simp [vars] at mem
+    cases mem
+    simp [scan,Option.bind_eq_some_iff] at read
+    exact Option.isSome_iff_exists.mpr ⟨_,read.choose_spec.1⟩
+  | symbol => contradiction
+  | app f x ih jh =>
+    obtain ⟨_,_,_,fn,_,_,arg,_⟩ := scan_app.mp read
+    rcases List.mem_append.mp mem with h|h
+    · exact ih h _ fn
+    · obtain ⟨_,seen,_⟩ := Option.bind_eq_some_iff.mp (has_iff.mp arg)
+      exact jh h _ seen
+
+-- The converse of constructor inversion works in an open environment.
+-- At each argument only earlier fields can affect its domain.
+theorem has_constructor {sig : Signature} {env : Env} {k t} {args : Row} (entry : sig.lookup k = some t)
+    (len : args.length = t.params.length)
+    (scope : inScope t.params.length t.result)
+    (given : ∀ (i : Nat) p, t.params[i]? = some p →
+      inScope i p.domain ∧ ∃ v, args[i]? = some v ∧ has sig env v (act (assignment args) p.domain)) :
+    has sig env (args.foldl P.app (.symbol k)) (act (assignment args) t.result) := by
+  suffices exactPrefix : ∀ fields : Row, fields.length ≤ t.params.length →
+      (∀ (i : Nat) v, fields[i]? = some v → ∃ p, t.params[i]? = some p ∧
+        inScope i p.domain ∧ has sig env v (act (assignment fields) p.domain)) →
+        scan sig env (fields.foldl P.app (.symbol k)) = some (.ctor t fields) by
+    refine has_iff.mpr (Option.bind_eq_some_iff.mpr
+      ⟨_,exactPrefix args (Nat.le_of_eq len) ?_,finish_ctor.mpr ⟨len,by rwa [len],rfl⟩⟩)
+    intro i v hit
+    have h : i < t.params.length := len ▸ (List.getElem?_eq_some_iff.mp hit).choose
+    have atIndex := List.getElem?_eq_getElem h
+    obtain ⟨early,_,read,value⟩ := given i _ atIndex
+    cases Option.some.inj (hit.symm.trans read)
+    exact ⟨_,atIndex,early,value⟩
+  intro fields
+  rw [← List.reverse_reverse fields]
+  generalize fields.reverse = rev
+  induction rev with
+  | nil => intros; simp [scan,entry]
+  | cons x tail ih =>
+    rw [List.reverse_cons]
+    let fields := tail.reverse
+    intro length provided
+    rw [List.foldl_append,List.foldl_cons,List.foldl_nil]
+    obtain ⟨p,pos,early,value⟩ := provided fields.length x (by simp [fields])
+    rw [suffix early (Nat.le_refl _)] at value
+    refine scan_app.mpr ⟨t,fields,p,ih (by simp at length ⊢; omega) ?_,pos,early,value,rfl⟩
+    intro i v hit
+    have small := (List.getElem?_eq_some_iff.mp hit).choose
+    obtain ⟨b,atB,scope,valid⟩ := provided i v (by rwa [List.getElem?_append_left small])
+    exact ⟨b,atB,scope,by rwa [suffix scope (Nat.le_of_lt small)] at valid⟩
+
+#print axioms has_append
+#print axioms has_constructor
 #print axioms assignment_act
 #print axioms has_act
 #print axioms Typed.closed

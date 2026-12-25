@@ -73,6 +73,30 @@ def matchesInputs (sig : Signature) (params : List Parameter) (p : Plan) :=
   (p.fields.all fun f => p.axes.any fun a => a.choices.any fun q => direct p q f) &&
   p.axes.all fun a => choices sig a.domain a.choices (children p)
 
+-- New payload symbols leave an existing case split untouched if their
+-- result heads are all distinct from the sort being split.
+private theorem choices_append {sig} {extra : Signature} {ty qs f}
+    (old : choices sig ty qs f)
+    (apart : ∀ e ∈ extra, head e.2.result ≠ head ty) :
+    choices (sig ++ extra) ty qs f := by
+  have keep : extra.filter (fun e => head e.2.result == head ty) = [] := by
+    apply List.filter_eq_nil_iff.mpr
+    exact fun e mem h => apart e mem (beq_iff_eq.mp h)
+  simpa only [choices,List.filter_append,keep,List.append_nil] using old
+
+theorem matchesInputs_append {sig} {extra : Signature} {params p} (old : matchesInputs sig params p)
+    (rigid : ∀ e ∈ extra, (head e.2.result).isSome)
+    (apart : ∀ e ∈ extra, ∀ a ∈ p.axes, head e.2.result ≠ head a.domain) :
+    matchesInputs (sig ++ extra) params p := by
+  simp only [matchesInputs,Bool.and_eq_true,List.all_eq_true,List.forall_mem_append] at old ⊢
+  exact ⟨⟨⟨old.1.1.1,old.1.1.2,rigid⟩,old.1.2⟩,fun a h =>
+    choices_append (old.2 _ h) (fun e mem => apart e mem a h)⟩
+
+theorem matchesOutput_append {sig} {extra : Signature} {p} (old : matchesOutput sig p)
+    (apart : ∀ e ∈ extra, head e.2.result ≠ head p.output) :
+    matchesOutput (sig ++ extra) p :=
+  choices_append old apart
+
 private theorem fixed_head {ty : P} (ok : (head ty).isSome = true) (s : Sub) :
     head (act s ty) = head ty := by
   induction ty with

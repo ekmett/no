@@ -148,6 +148,41 @@ fn resources(input: &mut String) -> Result<(), String> {
         let altered = observed(&rules.replace("(node d c)", output), "mirror")?;
         write!(input, "imbalance\n{}\n{}\n", altered.frozen, altered.plan).unwrap();
     }
+    // Balance, termination, and source linkage still hold without the
+    // leaf rule, or with a new local value at the input sort.
+    for (status, change) in [
+        (
+            "uncovered",
+            source.replace("mirLeaf : {0 x : coin} -> mirror (leaf x) (leaf x).", ""),
+        ),
+        (
+            "local-tree",
+            source.replace("owns : block {1 x : coin}", "owns : block {1 x : tree}"),
+        ),
+        (
+            "overlap",
+            source.replace(
+                "mirTag :",
+                "alternative : {0 x : coin} -> mirror (leaf x) (tag {x} x).\nmirTag :",
+            ),
+        ),
+    ] {
+        let alt = observed(&change, "mirror")?;
+        write!(input, "{status}\n{}\n{}\n", alt.frozen, alt.plan).unwrap();
+    }
+    // A block at the output sort can introduce a new answer choice
+    // independently of input coverage.
+    let (base, _) = include_str!("../../examples/linked-continuation.no")
+        .split_once("%synth")
+        .unwrap();
+    let extra = observed(
+        &base.replace(
+            "owns : block {1 x : token}",
+            "owns : block {1 x : valid (wrap coin)}",
+        ),
+        "tag",
+    )?;
+    write!(input, "local-output\n{}\n{}\n", extra.frozen, extra.plan).unwrap();
     let typed = include_str!("../../examples/typed-mirror.no");
     let applied = observed(typed, "mirror")?;
     write!(input, "bind\n{}\n{}\n", applied.frozen, applied.plan).unwrap();

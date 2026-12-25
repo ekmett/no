@@ -68,6 +68,8 @@ private theorem wellFounded (ok : g.Descent) : WellFounded g.Calls := by
   rw [measured_request,measured_request]
   exact lexStrict smaller s
 
+theorem terminates (ok : g.ordered) : WellFounded g.Calls := wellFounded (steps ok)
+
 def checkTermination (text : String) : Option Group := do
   let g ← parseGroup text
   guard g.ordered
@@ -259,6 +261,7 @@ theorem checkedRecursive {text} (ok : checkRecursive text = some g) :
   exact fun _ mem _ given => complete ok.2 mem given
 
 #print axioms solve
+#print axioms terminates
 #print axioms checkedTermination
 #print axioms termination_of_recursive
 #print axioms checkedRecursive

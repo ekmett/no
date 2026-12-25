@@ -1,5 +1,6 @@
 import ScheduleDescent
 import OpenContinuation
+import AmbientWorld
 
 /- The differential checks run first against the whole frozen source.
    Rust compiles the requested certificates against the actual queries.
@@ -41,6 +42,40 @@ private def words (d : Data.Checked) :=
   if d.group.root == "rel" then ["(s z)","(s z)"] else
   ["(s (s z))","(step {(s z)} (step {z} stop))","(cover {(s z)} (cover {z} red))"]
 
+open No.Coverage.Schedule.Data.Live (admits typed)
+open No.Coverage.Schedule.Data.Live.Ambient
+
+private def worldCases (tag : String) (d : Data.Checked) (p : OrderedPlan) : Bool := Id.run do
+  unless d.group.ordered && Data.Live.balancedGroup d do return false
+  let sym := Ground.symbol d.names
+  if tag == "uncovered" then
+    return !d.group.covered p && !covers d [] && !uniform d
+  if tag == "local-tree" then
+    let ctx : Data.Live.Context := [(.one,sym "tree")]
+    return d.group.covered p && admits d ctx p && typed d ctx p.family (.var 0) (.var 0) &&
+      covers d [] && !covers d ctx && !uniform d &&
+      (Fold.select [.var 0] p.clauses).isNone
+  if tag == "local-output" then
+    let item := P.app (sym "wrap") (sym "coin")
+    let ctx : Data.Live.Context := [(.one,P.app (sym "valid") item)]
+    let ext := extend d ctx
+    return admits d ctx p && typed d ctx p.family item (.var 0) &&
+      Data.matchesInputs ext (d.family p.family).params p.toPlan &&
+      !Data.matchesOutput ext p.toPlan && covers d [] && !covers d ctx && !uniform d
+  let coin := sym "coin"
+  let ctx : Data.Live.Context := [(.zero,coin),(.one,coin),(.many,coin),(.one,coin)]
+  let first := P.app (sym "leaf") (.var 1)
+  let other := P.app (.app (sym "tag") (.var 1)) (.var 1)
+  let value := P.app (.app (sym "node") first) (.app (sym "leaf") (.var 3))
+  let closed := act (close d) value
+  -- Two equal sorts, distinct slots, and two answers to the same input.
+  let outputs := p.clauses.filterMap fun r =>
+    (No.Coverage.fit [first] r.inputs).map fun xs => act (assignment xs) r.result
+  return uniform d && admits d ctx p && covers d ctx &&
+    decide (first ∈ outputs ∧ other ∈ outputs ∧ close d 1 ≠ close d 3 ∧ reopen d closed = value) &&
+    Data.has (extend d ctx) (fun _ => none) closed (sym "tree") &&
+    !Data.has d.sig (Data.Live.env ctx) closed (sym "tree")
+
 private def resourceCase (tag : String) (metadata headers : List String)
     (graph plan : String) : Bool := Id.run do
   let some d := Data.declarationsAt plan | return false
@@ -50,6 +85,9 @@ private def resourceCase (tag : String) (metadata headers : List String)
   if tag == "stale" then return checked.isNone
   if tag == "imbalance" then return checked.isNone && !Data.Live.balancedGroup d
   unless checked.isSome do return false
+  if ["uncovered","local-tree","local-output","overlap"].contains tag then
+    return worldCases tag d p
+  unless uniform d do return false
   let symbol := Ground.symbol d.names
   let coin := symbol "coin"
   let ctx : Data.Live.Context := [(.zero,coin),(.one,coin),(.many,coin),(.one,coin),(.one,coin)]
@@ -87,7 +125,7 @@ private def bindingCase (tag : String) (metadata headers : List String)
   if tag == "stale-block" then return checked.isNone
   if tag == "unknown" then
     return checked.isNone && !Data.Live.supported d bind
-  unless checked.isSome && (Data.check plan).isNone do return false
+  unless checked.isSome && uniform d && (Data.check plan).isNone do return false
   let symbol := Ground.symbol d.names
   let tp := symbol "tp"
   let tm := symbol "tm"
@@ -144,11 +182,14 @@ def main (args : List String) : IO Unit := do
         unless (Data.Live.proposal d body.reverse footer).isSome do
           throw (IO.userError "crossed graph failed before comparing the continuation")
       let hit := Data.Live.checkOpen metadata blocks graph plan name dag
+      if let some (a,_) := hit then
+        unless uniform d && covers d a.ctx do
+          throw (IO.userError "unexpected uncovered payload in open execution")
       unless hit.isSome == (expect == "open") do
         throw (IO.userError s!"open execution mismatch at {i} ({expect})")
       continue
     let typed := ["bind","bind-many","unknown","bind-reusable","stale-block"].contains expect
-    if typed || ["linear","reuse","erased","stale","imbalance"].contains expect then
+    if typed || ["uncovered","local-tree","local-output","overlap","linear","reuse","erased","stale","imbalance"].contains expect then
       let (metadata,tail) := header.span fun row => !row.startsWith "block "
       let (blocks,_) := tail.span (·.startsWith "block ")
       let test := if typed then bindingCase else resourceCase

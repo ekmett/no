@@ -24,6 +24,24 @@ def clauses (sig : Signature) (family : String → Telescope) (bindings : Clause
 
 -- A parameter may depend on preceding inputs. Reading the whole row
 -- at once is sound because its domain was checked at the prefix length.
+-- A successful check of the original patterns also works after
+-- appending declarations. All original constructor lookups win.
+theorem clauses_append {sig family bindings g}
+    (ok : clauses sig family bindings g) (extra : Signature) :
+    clauses (sig ++ extra) family bindings g := by
+  have lift {env x t} (old : has sig env x t) : has (sig ++ extra) env x t :=
+    (has_append old extra (ok:=fun _ => true) (by simp)).1
+  have step {env t xs y} (old : application sig env t xs y) :
+      application (sig ++ extra) env t xs y := by
+    simp only [application,Bool.and_eq_true,argumentsAt_iff] at old ⊢
+    refine ⟨⟨old.1.1,old.1.2.1,?_⟩,lift old.2⟩
+    intro i p pos
+    obtain ⟨v,hit,typed⟩ := old.1.2.2 i p pos
+    exact ⟨v,hit,lift typed⟩
+  simp only [clauses,Bool.and_eq_true,List.all_eq_true] at ok ⊢
+  exact fun p member r clause =>
+    ⟨step (ok p member r clause).1,fun c call => step ((ok p member r clause).2 c call)⟩
+
 private theorem domain_scope {t : Telescope} {xs : Row}
     (scope : t.params.zipIdx.all fun (p,i) => inScope i p.domain)
     (len : xs.length = t.params.length) {i : Nat} {p : Parameter}
