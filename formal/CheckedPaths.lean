@@ -240,7 +240,7 @@ variable {Ω α β γ : Type} {h : List Ω}
 
 -- Discard a bounded tag from a draw that the output and tag jointly
 -- determine. Tags need not be fresh conditional on the output.
-private theorem forget {read : Ω → α} {low : Ω → β} {high : Ω → γ}
+theorem forget {read : Ω → α} {low : Ω → β} {high : Ω → γ}
     {d : Nat} {tags : List γ}
     (law : Fresh h read (tags.length*d)) (covered : ∀ ω ∈ h, high ω ∈ tags)
     (inj : ∀ i j, low i = low j → high i = high j → read i = read j) :

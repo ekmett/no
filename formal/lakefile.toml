@@ -472,6 +472,7 @@ roots = [
   "NativeAddress",
   "NativeRetry",
   "NativePrior",
+  "NativeDraw",
   "Signed",
   "SignedPlan",
   "SignedTerms",

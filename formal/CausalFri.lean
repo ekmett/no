@@ -150,7 +150,7 @@ theorem replay {h : Hashes (Residue p)} {g s : Residue p} {msg final : Bytes}
           rw [ok]
           rfl
 
-private theorem decode_lt (b : Bytes) : decode b < 256^b.length := by
+theorem decode_lt (b : Bytes) : decode b < 256^b.length := by
   induction b with
   | nil => decide
   | cons x xs ih =>
@@ -160,7 +160,7 @@ private theorem decode_lt (b : Bytes) : decode b < 256^b.length := by
 
 -- Every 2048-byte response yields 512 words. Repetition places no
 -- restriction on the contents of that response.
-private theorem query_words {b : Bytes} {m : Nat} (len : b.length = m*4) :
+theorem query_words {b : Bytes} {m : Nat} (len : b.length = m*4) :
     ∃ xs, BatchBytes.many NativeFri.words m b = some (xs,[]) ∧ xs.length = m := by
   induction m generalizing b with
   | zero =>

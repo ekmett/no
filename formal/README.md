@@ -6288,6 +6288,14 @@ natural-number key for each retry group, combining the outside counters
 and grouping the fifteen weights separately. These equalities do not
 identify hidden rows, establish prior fixation or imply a sampling law.
 
+[NativeDraw.lean](NativeDraw.lean) derives the candidate and path laws
+for a fresh request from conditional uniformity of the raw XOF response.
+It uses 32 SHAKE256 bytes at a candidate address and 2,048 BLAKE3 bytes
+at a path address. `same_reply` shows that checked files using the same
+path key and field select the same ordered starts on that tape.
+`path_charge` retains all tapes in the denominator, including refusals.
+This leaves the raw conditional law and the other retry stages as premises.
+
 The integer and field passes use different input vectors. Compact replay
 reconstructs every fresh destination, including a product of private
 wires. The affine tape takes the supplied words followed by those
@@ -7288,6 +7296,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeAddress.injective, key_eq, candidates and framed](NativeAddress.lean) | Serialized requests distinguish all five retry stages and bind each ordered fold prefix. | [Native transcript](NativeFri.lean) |
 | [No.NativeRetry.extracted and sound](NativeRetry.lean) | Bound the probability that any attempted file passes the linked Lean verifier for a rejected full record, in either layout. | [Executable acceptance event](../SOUNDNESS.md#false-acceptance-by-the-native-lean-verifier) |
 | [No.NativePrior.scan, recorded and sound](NativePrior.lean) | Derive the candidate record from the earlier digest history and bound false acceptance of either opening format. | [Shared histories](../SOUNDNESS.md#recovering-the-integer-record-before-candidate-sampling) |
+| [No.NativeDraw.prior_law, native_law and path_charge](NativeDraw.lean) | Raw XOF response laws imply the candidate and path laws for the retry cache. | [Native addresses](NativeAddress.lean) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
 | [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |

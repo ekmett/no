@@ -33,7 +33,7 @@ def readCell (q : Nat) (cast : Nat → F) : Reader F := fun b => do
   let x := decode bytes
   if x < q then some (cast x,tail) else none
 
-private theorem canonical (b : Bytes) : little b.length (decode b) = b := by
+theorem canonical (b : Bytes) : little b.length (decode b) = b := by
   induction b with
   | nil => rfl
   | cons x xs ih =>
