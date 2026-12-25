@@ -46,35 +46,67 @@ private theorem numeral (z : Int) :
   simp [String.isNat] at checked
   exact ⟨checked.1,(DecimalText.decimal z.natAbs).1⟩
 
+private def words (xs : List Int) := xs.map fun z => (decide (z < 0),toString z.natAbs)
+
+private theorem valid (xs) : ∀ t ∈ words xs,
+    t.2.isEmpty = false ∧ ∀ c ∈ t.2.data, c.isDigit = true := by
+  intro t mem
+  obtain ⟨z,_,rfl⟩ := List.mem_map.mp mem
+  exact numeral z
+
+private theorem chars (xs) :
+    (words xs).flatMap (fun t => ' ' :: (if t.1 then '-'::t.2.data else t.2.data)) =
+      DecimalText.spaced (xs.map DecimalText.signed) := by
+  have rendered (z : Int) : (DecimalText.signed z).data =
+      if z < 0 then '-'::(toString z.natAbs).data else (toString z.natAbs).data := by
+    rw [DecimalText.signed]; split <;> rfl
+  simp [DecimalText.spaced,words,List.flatMap_map,rendered]
+
+private theorem suffix_info (d : Application) (vs : Array Int) :
+    LFSyntax.tokens (suffix d vs) =
+      (if (d.hidden vs).isEmpty then []
+       else "%inputs" :: fields (d.hidden vs).toList ++ ["."]) ∧
+      LFSyntax.AfterPeriod (suffix d vs) := by
+  let xs := (d.hidden vs).toList
+  have ok := LFSyntax.signed_directive "inputs" (by decide) _ (valid xs)
+  rw [suffix,SignedText.inputSuffix]
+  split
+  · exact ⟨LFSyntax.tokens_empty,LFSyntax.after_empty⟩
+  · next nonempty =>
+    have neq : xs ≠ [] := by simpa [xs,Array.isEmpty] using nonempty
+    have spell : ("\n%inputs " ++ String.intercalate " " (xs.map DecimalText.signed) ++ ".").data =
+        '\n' :: '%' :: ("inputs".data ++ DecimalText.spaced (xs.map DecimalText.signed) ++ ['.']) := by
+      cases hxs : xs with
+      | nil => exact (neq hxs).elim
+      | cons x xs => simp [DecimalText.separated,DecimalText.spaced]
+    rw [chars,← spell] at ok
+    simpa [fields,words,xs,List.flatMap_map] using ok
+
 theorem lexical (d : Application) (vs : Array Int) :
     LFSyntax.tokens (suffix d vs) =
       if (d.hidden vs).isEmpty then []
-      else "%inputs" :: fields (d.hidden vs).toList ++ ["."] := by
-  let xs := (d.hidden vs).toList
-  let data := xs.map fun z => (decide (z < 0),toString z.natAbs)
-  have ok := LFSyntax.signed_directive "inputs" (by decide) data (by
-    intro t mem
-    obtain ⟨z,_,rfl⟩ := List.mem_map.mp mem
-    exact numeral z)
-  rw [suffix,SignedText.inputSuffix]
-  split
-  · exact LFSyntax.tokens_empty
-  · next nonempty =>
-    have neq : xs ≠ [] := by simpa [xs,Array.isEmpty] using nonempty
-    have chars : ("\n%inputs " ++ String.intercalate " " (xs.map DecimalText.signed) ++ ".").data =
-        '\n' :: '%' :: ("inputs".data ++
-          data.flatMap (fun t => ' ' :: (if t.1 then '-'::t.2.data else t.2.data)) ++ ['.']) := by
-      have rendered (z : Int) : (DecimalText.signed z).data =
-          if z < 0 then '-'::(toString z.natAbs).data else (toString z.natAbs).data := by
-        rw [DecimalText.signed]; split <;> rfl
-      dsimp [data]
-      rw [List.flatMap_map]
-      cases hxs : xs with
-      | nil => exact (neq hxs).elim
-      | cons x xs =>
-        simp [DecimalText.separated,DecimalText.spaced,List.flatMap_map,rendered]
-    rw [← chars] at ok
-    simpa [fields,data,xs,List.flatMap_map] using ok
+      else "%inputs" :: fields (d.hidden vs).toList ++ ["."] := (suffix_info d vs).1
+
+def header (p : Problem) (vs : Array Int) :=
+  ["%check","decide",":","(",p.query.name] ++ fields (p.call.shown vs).toList ++ [")","."]
+
+theorem whole {width source p} (src : problem width source = some p) (vs) :
+    LFSyntax.tokens (certificate p vs) =
+      header p vs ++ LFSyntax.tokens (suffix p.call vs) := by
+  have name := (declaration_info (Application.legal (problem_ok src).1).1).1
+  have id : LFSyntax.identifier p.query.name := by
+    rw [p.source]
+    exact (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp name).1).1
+  have parsed := LFSyntax.check_fields _ id _ (valid (p.call.shown vs).toList)
+    (suffix_info p.call vs).2
+  rw [chars] at parsed
+  have spell : (certificate p vs).data =
+      "%check decide : (".data ++ p.query.name.data ++
+         DecimalText.spaced ((p.call.shown vs).toList.map DecimalText.signed) ++
+         ").".data ++ (suffix p.call vs).data := by
+    simp [certificate,shownText,suffix,DecimalText.separated]
+  rw [← spell] at parsed
+  simpa [header,fields,words,List.flatMap_map] using parsed
 
 -- The input loop consumes an optional minus and one nonempty digit
 -- token per source input. Only the bytes of that token cost ticks.
@@ -136,6 +168,14 @@ theorem scan_eq (d : Application) (vs : Array Int) :
       have run := collect_eq (z::xs)
       simp only [List.length_cons] at run
       simp [scan,Array.isEmpty,run]
+
+-- Scan the real certificate, stopping just past the checked claim.
+-- LF elaboration and any earlier tick costs remain with the caller.
+theorem complete {width source p} (src : problem width source = some p) (vs) :
+    scan (p.call.hidden vs).size
+      ((LFSyntax.tokens (certificate p vs)).drop (header p vs).length) =
+      some (p.call.hidden vs,visits p.call vs) := by
+  rw [whole src,List.drop_left,scan_eq]
 
 -- The input phase starts with the remainder of the answer allowance.
 -- A failed tick spends nothing and keeps its source position.
@@ -264,6 +304,8 @@ theorem suffix_bytes (d : Application) (vs : Array Int) :
       have endByte : ".".utf8ByteSize = 1 := rfl
       omega
 
+#print axioms whole
+#print axioms complete
 #print axioms charged
 #print axioms budget
 #print axioms exhausted

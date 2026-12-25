@@ -324,12 +324,12 @@ theorem forIn_ok {α β : Type} {xs : List α} {init out : β}
       exact finish ▸ next
     | yield b => exact ih finish next
 
-theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll = some d) :
-    ∀ t ∈ d.atoms, t.left.Scoped d.sorts.size ∧ t.right.Scoped d.sorts.size := by
+theorem declaration_info {source allowAll d} (ok : declaration source allowAll = some d) :
+    constantName d.name = true ∧ ∀ t ∈ d.atoms, t.left.Scoped d.sorts.size ∧ t.right.Scoped d.sorts.size := by
   unfold declaration at ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   split at ok <;> try contradiction
-  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,name,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨nat,rest⟩,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   dsimp only at ok
   split at ok <;> try contradiction
@@ -342,6 +342,7 @@ theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain rfl := Option.some.inj ok
   dsimp only
+  refine ⟨by simpa [guard] using name,?_⟩
   rw [Std.Range.forIn_eq_forIn_range'] at run
   apply forIn_ok run (fun _ state => ∀ t ∈ state.fst,
     t.left.Scoped nat.size ∧ t.right.Scoped nat.size)
@@ -353,6 +354,11 @@ theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll
   split at h <;> simp at h <;> subst out <;>
     exact fun u mem => (Array.mem_push.mp mem).elim (valid u) (fun eq => eq.symm ▸ terms)
 
+theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll = some d) :
+    ∀ t ∈ d.atoms, t.left.Scoped d.sorts.size ∧ t.right.Scoped d.sorts.size :=
+  (declaration_info ok).2
+
+#print axioms declaration_info
 #print axioms Operand.run_eq
 #print axioms declaration_scoped
 

@@ -1825,8 +1825,12 @@ exercise altered input rows and changed operand order.
 
 [InputCharge.lean](InputCharge.lean) separates the emitted
 `%inputs` suffix from the checked claim. The [LF lexer](LFSyntax.lean)
-recovers the original private values in input order. The byte
-length includes the directive, spaces, minus signs and period.
+recognizes a directive at the start of a file or after a period.
+`whole` locates that boundary in the complete generated certificate
+using the parsed family name. `complete` recovers the original
+private values in input order from the tokens after the claim.
+This establishes the lexical boundary independently of elaboration.
+The suffix byte length includes the directive, spaces, minus signs and period.
 The [answer reader](../src/core/lf_parse.rs) charges one tick per
 magnitude digit. With no inputs, the suffix and charge are empty.
 
@@ -3214,7 +3218,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
 | [No.SignedCertificate.opened, ranked and linked](SignedCertificate.lean) | At one source, displayed answers can have multiple completions. The complete certificate determines the checked tuple including its hidden input values. | [Checked links](../tests/signed.py) |
-| [No.InputCharge.scan_eq, suffix_bytes, budget and shortfall](InputCharge.lean) | The generated input suffix decodes to the hidden tuple. A digit budget fixes the paid prefix and the exact first unpaid position. | [Input and key traces](../tests/bench/answer_trace.rs) |
+| [No.InputCharge.whole, complete, budget and shortfall](InputCharge.lean) | The generated input suffix decodes to the hidden tuple. A digit budget fixes the paid prefix and the exact first unpaid position. | [Input and key traces](../tests/bench/answer_trace.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
