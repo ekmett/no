@@ -313,7 +313,8 @@ impl Join<'_, '_> {
         let guards = self.cache.guards();
         let pieces = &mut self.pieces;
         spend(budget, self.answers.entries.len())?;
-        let evictions = self.answers.advance(pieces, pins);
+        let inputs = observe(graph, cut, p, pins, budget)?;
+        let evictions = self.answers.advance(pieces, &inputs);
         let mut stats = Stats {
             components: pieces.len(),
             interval: projection.interval,
@@ -372,7 +373,9 @@ impl Join<'_, '_> {
                 for ((part, rows), &row) in pieces.iter().zip(&active).zip(&cursor) {
                     let start = row * part.choices.len();
                     for (j, &(_, _, original)) in part.choices.iter().enumerate() {
-                        values.push((original, rows.values[start + j]));
+                        // A cached row may contain a comparison representative.
+                        let live = pins[original].unwrap_or(rows.values[start + j]);
+                        values.push((original, live));
                     }
                 }
                 let cells = graph
@@ -409,6 +412,89 @@ impl Join<'_, '_> {
         stats.retained = self.answers.used;
         Ok(stats)
     }
+}
+
+// The exact solver sees a guard parameter only through its comparisons.
+// If all compared values lie in [lo,hi], replacing an outside parameter
+// by the nearest outside value preserves every comparison in both
+// directions. Keep the supplied value separately for reconstruction.
+fn observe<'a>(
+    graph: &Graph,
+    cut: Id,
+    p: &mut Pool,
+    pins: &'a [Option<Word>],
+    budget: &mut usize,
+) -> Result<std::borrow::Cow<'a, [Option<Word>]>, String> {
+    use std::borrow::Cow;
+    use std::collections::hash_map::Entry;
+
+    let mut observed = Cow::Borrowed(pins);
+    let mut ranges = HashMap::new();
+    'pin: for (id, &value) in pins.iter().enumerate() {
+        let Some(n) = value else { continue };
+        let mut hull = None;
+        for &i in &graph.wires[id].incident {
+            spend(budget, 1)?;
+            let peer = match graph.factors[i].relation {
+                Relation::Domain(..) => continue,
+                Relation::Less(_, [a, b])
+                | Relation::AtMost([a, b])
+                | Relation::Different(_, [a, b]) => {
+                    if a == id {
+                        b
+                    } else {
+                        a
+                    }
+                }
+                _ => continue 'pin,
+            };
+            // Local literal guards justify the range independently of
+            // every mutable pin. The cut can read guards from other pieces.
+            if peer == cut || pins[peer].is_some() {
+                continue 'pin;
+            }
+            let range = match ranges.entry(peer) {
+                Entry::Occupied(e) => *e.get(),
+                Entry::Vacant(e) => {
+                    if !matches!(graph.wires[peer].source, Source::Constant(_)) {
+                        spend(budget, graph.wires[peer].incident.len())?;
+                    }
+                    let d = cuts::domain(graph, p, peer, |v| match graph.wires[v].source {
+                        Source::Constant(k) => Some(k),
+                        _ => None,
+                    });
+                    *e.insert(d.endpoints().filter(|_| !d.empty(p)))
+                }
+            };
+            let Some((l, h)) = range else { continue 'pin };
+            hull = Some(match hull {
+                None => (l, h),
+                Some((lo, hi)) => (
+                    if p.less(l, lo) { l } else { lo },
+                    if p.less(hi, h) { h } else { hi },
+                ),
+            });
+        }
+        let Some((mut lo, mut hi)) = hull else {
+            continue;
+        };
+        let read = if p.less(n, lo) {
+            p.sub(&mut lo, crate::number::one());
+            lo
+        } else if p.less(hi, n) {
+            p.add(&mut hi, crate::number::one());
+            hi
+        } else {
+            continue;
+        };
+        if n != read {
+            if matches!(observed, Cow::Borrowed(_)) {
+                spend(budget, pins.len())?;
+            }
+            observed.to_mut()[id] = Some(read);
+        }
+    }
+    Ok(observed)
 }
 
 // Small local heaps name only the wires used by this component. Choice
@@ -462,8 +548,8 @@ impl Piece {
         }
     }
     fn condition(&mut self, pins: &[Option<Word>], revision: usize) {
-        // Unlike a proof of a necessary condition, an exact answer reads
-        // *every* local binding. Removing or introducing a pin counts too.
+        // Backdate only identical residual inputs. Removing or introducing
+        // a pin always changes the query, even if all current rows agree.
         for &(_, local, v) in &self.choices {
             let old = match self.query.nodes[local] {
                 Term::Free => None,
@@ -614,6 +700,77 @@ impl Answers {
 #[cfg(test)]
 mod tests {
     use crate::{discovery, lf::Kernel, scalar::Graph};
+
+    #[test]
+    fn guard_revisions_preserve_complete_records() {
+        let edits: &[&[(usize, &str)]] = &[
+            &[(1, "0")],
+            &[(3, "1")],
+            &[(1, "2")],
+            &[(1, "4")],
+            &[(3, "5")],
+            &[(1, "65535")],
+            &[(1, "1"), (2, "2")],
+            &[(3, "0")],
+        ];
+        for body in [
+            "between 2 4 X -> H<X -> S=X",
+            "between 0 3 X -> X<H -> X!=H -> S=X*(3-X)",
+            "between 0 3 X -> X<=H -> S=X+H",
+            "between 0 3 X -> H<=X -> H!=0 -> S=X",
+            "between 0 3 X -> H<S -> S=X",
+            "between 65532 65535 X -> H!=X -> S=65535-X",
+        ] {
+            // H is named through either original argument. A simultaneously
+            // fixed peer and all arithmetic uses must keep the actual pin.
+            let text = format!(
+                "%rule p : {body} -> between 0 4 Y -> S=Y -> join S H X H. %query join _ P _ P."
+            );
+            let mut k = Kernel::new(100_000);
+            let mut parser = discovery::parser(&text).unwrap();
+            parser.run(&mut k, false).unwrap();
+            let g = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+            let (a, b, c) = (
+                &mut k.pool().clone(),
+                &mut k.pool().clone(),
+                &mut k.pool().clone(),
+            );
+            let mut hot = g.separator(a, 16, 0, &mut 100_000).unwrap();
+            let mut cold = g.separator(b, 16, 0, &mut 100_000).unwrap();
+            let mut direct = super::Plan {
+                graph: &g,
+                pool: c,
+                bits: 16,
+                join: None,
+            };
+            // Interrupt the first solve. The next pin can have the same
+            // observed value, but a partial table proves no exclusion.
+            let mut left = 100_000;
+            cold.enumerate(edits[1], true, &mut left, |_, _| {})
+                .unwrap();
+            let mut short = 100_000 - left - 1;
+            assert!(matches!(
+                hot.enumerate(edits[1], false, &mut short, |_, _| {}),
+                Err(e) if e.contains("budget")
+            ));
+            for &bindings in edits {
+                let run = |plan: &mut super::Plan, fresh| {
+                    let mut rows = vec![];
+                    plan.enumerate(bindings, fresh, &mut 100_000, |p, row| {
+                        rows.push(row.iter().map(|&w| p.show(w)).collect::<Vec<_>>())
+                    })
+                    .unwrap();
+                    rows
+                };
+                let mut got = run(&mut hot, false);
+                assert_eq!(got, run(&mut cold, true), "{body} {bindings:?}");
+                let mut expected = run(&mut direct, true);
+                expected.sort_unstable();
+                got.sort_unstable();
+                assert_eq!(got, expected, "{body} {bindings:?}");
+            }
+        }
+    }
 
     #[test]
     fn fuel_bounds_one_traversal() {

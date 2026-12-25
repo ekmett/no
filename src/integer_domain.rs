@@ -158,6 +158,10 @@ impl Domain {
             self.lower(p, n);
         }
     }
+    // Explicit endpoints only. A missing lower bound carries no fact.
+    pub fn endpoints(&self) -> Option<(Word, Word)> {
+        Some((self.low?, self.high?))
+    }
     pub fn empty(&self, p: &Pool) -> bool {
         matches!((self.low, self.high), (Some(l), Some(h)) if p.less(h, l))
     }

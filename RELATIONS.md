@@ -620,12 +620,29 @@ kept all 64 candidates, taking 2.66 / 2.71 ms before and after.
 
 For one fixed graph, width and integer pool, a component's ordered
 assignment list depends only on its private bindings and the separator
-value. A disconnected component needs no separator value. Every local
-pin matters, including its absence. Adding, removing or changing one
-invalidates all saved answers for that component, even when the previous
-projection still applies. The solver stores a list only after exhausting
-the search. This includes an empty list. A cache hit still goes through
-the same product and reconstruction checks as a fresh answer.
+value. A disconnected component needs no separator value. Adding or
+removing a local pin always changes the query. Replacing one can preserve
+the search even when the value printed in every record changes.
+
+Suppose `H` occurs only in order and disequality tests. If literal guards
+place every compared operand in `[L,U]`, each comparison sees the same
+result after clamping `H` to `[L−1,U+1]`. For example, with `0 ≤ X ≤ 15`,
+`X < H` sees the same input for `H = 16` and `H = 23`. The [solver](src/scalar/separator.rs)
+keeps the old change revision when all local inputs agree after this
+step. It uses the actual supplied value for arithmetic and equality,
+for comparisons with the separator or another pin, and whenever it lacks
+independent finite bounds. The join restores every live pin by original
+wire ID and checks the complete record.
+
+Only exhaustion supplies a complete local table, including an empty one.
+[Lean](formal/Separator.lean) proves the guarded change of value preserves
+completions and transfers conditional exclusions within an observation
+class. A reused projection alone cannot justify reusing a table.
+
+On the product examples above with `H` from 16 through 23, clamping
+reduced component searches from 179 to 95 for `X*(X+1)`, from 72 to 16
+for `X*(15-X)`, and from 2,514 to 2,507 for `X*Z`. The comparator at
+`5a78e30`, warm runs and cold runs all emitted the same ordered records.
 
 `hits` counts reused lists, including `empty_hits` with no assignments.
 `evictions` counts entries retired as cases change. `retained` estimates

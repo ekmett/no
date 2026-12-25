@@ -219,6 +219,20 @@ with tempfile.TemporaryDirectory() as tmp:
     cached, _, _ = replay("2=20\n2=21\n2=1\n2=0\n2=0\n2=20\n", 1)
     assert [s["witnesses"] for s in cached] == [4, 4, 1, 0, 0, 4]
     assert cached[1]["reuses"] >= 2
+    assert cached[1]["searches"] == 0  # both bounds exceed every possible X
+
+    # H=0 and H=1 are indistinguishable below X. Removing H exposes
+    # all nine completions. Values above X give a scoped empty answer.
+    source.write_text("""
+        %rule g : between 2 4 X -> H<X -> S=X -> between 0 4 Y ->
+                  S=Y -> between 0 1 K -> guard S H K.
+        %query guard _ _ _.
+    """)
+    edits = "2=0 3=0\n2=1 3=0\n3=0\n2=0 3=0\n2=65535 3=0\n2=65534 3=0\n2=1 3=0\n"
+    cached, _, _ = replay(edits, 1)
+    assert [s["witnesses"] for s in cached] == [3, 3, 9, 3, 0, 0, 3]
+    assert cached[1]["searches"] == cached[5]["searches"] == 0
+    assert cached[5]["empty_hits"] or not cached[5]["exclusions"]
 
     # An unbound choice is an observation too. The left component sometimes
     # has two witnesses per address. H is independent of the address.

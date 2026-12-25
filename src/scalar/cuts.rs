@@ -108,27 +108,35 @@ pub(super) fn cuts(graph: &Graph<'_>) -> Vec<Split> {
     answer
 }
 
-// Read only direct interval guards. Natural AIR supplies the lower bound
-// of zero. Domain::window declines a range too wide for the local solver.
-fn span(graph: &Graph<'_>, p: &mut Pool, v: Id, literal: &[Option<Word>]) -> Option<usize> {
-    if literal[v].is_some() {
-        return Some(1);
-    }
+// Read direct interval guards with the given fixed inputs. The natural
+// wire range supplies the lower bound of zero.
+pub(super) fn domain(
+    graph: &Graph<'_>,
+    p: &mut Pool,
+    v: Id,
+    literal: impl Fn(Id) -> Option<Word>,
+) -> Domain {
     let mut d = Domain::default();
+    if let Some(k) = literal(v) {
+        d.lower(p, k);
+        d.upper(p, k);
+        return d;
+    }
+    d.lower(p, zero());
     for &i in &graph.wires[v].incident {
         let r = graph.factors[i].relation;
         match r {
             Relation::Between([lo, hi, x]) if v == x => {
-                if let Some(x) = literal[lo] {
+                if let Some(x) = literal(lo) {
                     d.lower(p, x)
                 }
-                if let Some(x) = literal[hi] {
+                if let Some(x) = literal(hi) {
                     d.upper(p, x)
                 }
             }
             Relation::Less(_, [x, y]) | Relation::AtMost([x, y]) => {
                 let other = if x == v { y } else { x };
-                if let Some(n) = literal[other] {
+                if let Some(n) = literal(other) {
                     d.compare(
                         p,
                         if matches!(r, Relation::Less(..)) {
@@ -144,7 +152,7 @@ fn span(graph: &Graph<'_>, p: &mut Pool, v: Id, literal: &[Option<Word>]) -> Opt
             _ => (),
         }
     }
-    Some(d.window(p)?.len())
+    d
 }
 
 // Prefer a narrow first choice that can avoid repeated Cartesian work.
@@ -181,7 +189,9 @@ pub(super) fn reuse_cut(graph: &Graph<'_>, p: &mut Pool, pinned: &[bool]) -> Opt
         if matches!(w.source, Source::Constant(_)) || pinned[v] {
             continue;
         }
-        let width = span(graph, p, v, &literal);
+        let width = domain(graph, p, v, |i| literal[i])
+            .window(p)
+            .map(|w| w.len());
         if matches!(w.source, Source::Choice) && width != Some(1) {
             choices += 1;
         }
