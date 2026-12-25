@@ -1634,6 +1634,28 @@ the original inputs and proves the selected row realizes that query.
 The Lean proof leaves correspondence with Rust's multi-clause planner,
 cursor implementation, LF checker and bit generator open.
 
+#### Ranking independent scalar fields
+
+[Rectangle.lean](Rectangle.lean) handles independent original fields,
+each restricted by comparisons with literals. `compile_ok` derives
+the exact set of satisfying tuples from these comparisons and the
+nonnegativity of natural fields. Signed intervals can have repeated
+exclusions and either endpoint can be negative.
+
+The last field supplies the low digit. `select_eq` proves that reading
+one rank by division and remainder agrees with indexing the full list
+in lexicographic integer order. The executable operation uses the run
+widths and never constructs that list. For example, hiding a final
+coordinate with 10²⁷ possible values leaves the ranks of a four-by-four
+public product unchanged.
+
+For a nonempty hidden suffix, `source_witness` completes any public
+rank with the first private tuple. `census_rank` compares each rank
+with the sorted existing visible census whenever both plans fit.
+`no_completion` covers an empty private product. These statements start
+at the decoded scalar query. They leave Rust dispatch, LF elaboration
+and the extraction of the source guards outside the proof.
+
 #### Ranking one correlated group
 
 [AffineSampler.lean](AffineSampler.lean) takes alternative scalar queries,
@@ -2144,6 +2166,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerShuffle.advance_add, permuted_keys and application_first](AnswerProbe.lean) | Private membership resumes at the same key. A checked hit fixes the first key for every valid continuation of the chosen slots. | [First-answer comparison](../PERFORMANCE.md#probing-the-first-answer) |
+| [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |

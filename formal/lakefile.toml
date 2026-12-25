@@ -251,6 +251,7 @@ roots = [
   "AffineCover",
   "AnswerShuffle",
   "AnswerProbe",
+  "Rectangle",
   "AffineSampler",
   "CandidateMask",
   "Limbs",
