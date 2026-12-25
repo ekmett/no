@@ -803,6 +803,80 @@ theorem Exact.recovered {ι : Type} {row : ι → Values} (table : Exact (Row d 
 #print axioms Column.selected
 #print axioms Exact.recovered
 
+-- An edited comparison bound cannot be an operand or destination of
+-- an arithmetic definition in this component. Any old pin on a gate's
+-- ports therefore survives, including transitive edits.
+private theorem Narrower.keeps_definition {before after : Pins} {step : Column.Step}
+    (edit : Narrower d j before after) (declared : step.gate ∈ d.part j)
+    {q : Nat × Nat} (reads : q.1 ∈ step.gate.reads) (old : q ∈ before) : q ∈ after := by
+  induction edit with
+  | extend add => exact add old
+  | trans _ _ a b => exact b (a old)
+  | bound _ _ _ _ _ bounds =>
+    rcases List.mem_cons.mp old with rfl|kept
+    · obtain ⟨_,_,facts⟩ := bounds _ declared reads
+      cases op : step.op <;> simp [Column.Step.gate,Op.gate,op] at facts
+    · exact List.mem_cons_of_mem _ kept
+
+-- For a candidate row, a computed guard can be read before knowing
+-- whether the row passes the new comparisons. The cut and unchanged
+-- ports come from this row, the edited pins from the current binding.
+def Column.forEntry (wire key : Nat) (pins : Pins) (now : Values) (stored : Read) : Read :=
+  fun i => if i = wire then some key
+    else if i ∈ pins.map Prod.fst then some (now i) else stored i
+
+theorem Narrower.recovered_guard {before after : Pins} {now v : Values} {key : Nat}
+    (edit : Narrower d j before after) (same : after.map Prod.fst ⊆ before.map Prod.fst)
+    (fixed : Pinned after now) (old : Row d j before v)
+    (entry : (d.wire,key) ∈ after)
+    (available : Nat → Bool) (stored : Column.Read) {ds : List Column.Step}
+    (declared : ∀ step ∈ ds, step.gate ∈ d.part j)
+    (supplied : ∀ g ∈ d.part j, (∃ i ∈ g.reads, revise after now v i ≠ v i) →
+      ∀ i ∈ g.reads, ∀ k ∈ (Column.select available i ds).1,
+        k ∉ after.map Prod.fst → stored k = some (v k)) :
+    let read := Column.forEntry d.wire key after now stored
+    passes (d.part j) after now v ↔
+      ∀ g ∈ d.part j, (∃ i ∈ g.reads, revise after now v i ≠ v i) →
+        ∃ cells : Values, (∀ i ∈ g.reads,
+          (Column.select available i ds).2.foldl Column.Step.write read i = some (cells i)) ∧
+          g.holds cells := by
+  intro read
+  have stable (step : Column.Step) (member : step ∈ ds) :
+      step.gate.holds (revise after now v) := by
+    have gate := declared step member
+    apply (congr_gate _ ?_).mpr (old.1.2.2.1 _ gate)
+    intro i port
+    unfold revise
+    split
+    · next hit =>
+      obtain ⟨q,hq,rfl⟩ := List.mem_map.mp (same hit)
+      exact (fixed q (edit.keeps_definition gate port hq)).trans (old.2 q hq).symm
+    · rfl
+  have recovered (g) (hg : g ∈ d.part j)
+      (changed : ∃ i ∈ g.reads, revise after now v i ≠ v i)
+      (i) (hi : i ∈ g.reads) :
+      (Column.select available i ds).2.foldl Column.Step.write read i =
+        some (revise after now v i) := by
+    apply Column.selected (fun step h => stable step
+      ((Column.selected_sublist available i ds).subset h))
+    intro k needed
+    have bound : d.wire ∈ after.map Prod.fst := List.mem_map_of_mem entry
+    by_cases boundary : k = d.wire
+    · subst k
+      have live : now d.wire = key := fixed _ entry
+      simp [read,Column.forEntry,revise,bound,live]
+    by_cases pinned : k ∈ after.map Prod.fst
+    · simp [read,Column.forEntry,revise,boundary,pinned]
+    · simpa [read,Column.forEntry,revise,boundary,pinned] using supplied g hg changed i hi k needed pinned
+  constructor
+  · exact fun ok g hg changed => ⟨_,recovered g hg changed,ok g hg changed⟩
+  · intro ok g hg changed
+    obtain ⟨cells,found,holds⟩ := ok g hg changed
+    exact (congr_gate _ (fun i hi =>
+      Option.some.inj ((found i hi).symm.trans (recovered g hg changed i hi)))).mp holds
+
+#print axioms Narrower.recovered_guard
+
 -- A replay need not commit to reuse everywhere. A tied block may be
 -- searched afresh if the next decision reads a missing computed field.
 -- A deterministic step carries all witnesses to its only live child.

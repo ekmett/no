@@ -964,6 +964,24 @@ At `S=X*Y=168` with both inputs at least 11, changing `X<23` to `X<14`
 keeps `(12,14)` and drops `(14,12)`. Changing back requires a fresh
 search because the dropped witness is possible again.
 
+For a changed guard such as `Y+Z<H`, the [filter](src/scalar/guard.rs)
+follows the original producer of each missing operand. It computes
+shared intermediates once per row for that guard. The separator read
+must come from the key attached to the table. A query can still hold
+the last separator it searched when the next revision starts checking
+earlier keys. For example, with S from 0 through 3, X in {0,2} and
+`S+X<H`, tightening H from 8 to 4 leaves six pairs. Reading S as 3
+for every table would keep only four.
+
+[`Narrower.recovered_guard`](formal/ComponentTraversal.lean) justifies
+reading the changed guard before knowing whether this row survives.
+An eligible edit leaves every arithmetic gate's ports unchanged, even
+across a sequence of edits. The table key, current pins, constants
+and required stored columns therefore suffice for the selected calls.
+The probe pays for source and column lookups, each guard and arithmetic
+operation per row, and every moved cell. An unavailable or over-budget
+probe discards the table, including any partially compacted prefix.
+
 Filtering can change the **order** relative to a fresh traversal.
 In [the order control](tests/separator.py), `S=X+Y+Z=20`, `X,Z` range
 over 0 through 20, `Y` over 0 through 2 and `X<H`. Reducing `H` from 5
@@ -974,10 +992,8 @@ then `(1,0)`. Fresh search starts with `(0,0)` then `(0,1)`.
 at most one row survives. With several rows, the solver can keep the
 complete set while deferring the order check until the key is requested.
 This matters when another component excludes the key for several cases.
-The filter locates each changed guard's operands once, then tests and
-compacts its rows. As before, each table's filter can spend at most the
-cost of instantiating the local query. An unavailable operand or
-unfinished filter discards the table.
+Each table's filter can spend at most the cost of instantiating the
+local query.
 
 On a later lookup, the [ordinary solver](src/solver.rs) follows the
 current pins up to its first choice with several candidates. Each
@@ -1014,10 +1030,42 @@ tuples in place once all children have finished.
 `table_peak` estimates peak cache and order-check storage during a case.
 It includes tables awaiting validation and the temporary rank and row
 indices, the candidate values and row ranges of pending ties, and
-temporary operand and definition storage for computed columns.
+temporary operand and definition storage for computed columns. During
+filtering it uses the initial resident size plus the largest scratch
+allocation for any one guard, independently of table visitation order.
 It includes this space even on a failed check. Like `retained`, it excludes
 ordinary solver and join workspace, hash table slack and allocator
 overhead. Only the rows and their last-use status remain cached.
+
+#### Cost of computed guards
+
+Use `--separator 16 1 --cases CASES` with one `2=H` per line. This
+model uses H from 110 down to 20. For the square, change the guard to
+`(Y+Z)*(Y+Z)<H` and use 760 down to 670. For the direct read use `Y<H`.
+
+```
+%rule p : between 11 120 Y -> between 11 120 Z -> Y+Z<H -> S=Y*Z ->
+          between 168 168 K -> S=K -> pair S H Y Z K.
+%query pair _ _ _ _ _.
+```
+
+The last row instead bounds both Y and Z from 0 through 24, with
+`Y*Z<H`, `S=Y+Z` and K fixed to 5. Repeat 90 down to 10 in steps of
+10 four times. All six rows survive, but screening them would exceed
+the local allowance.
+
+These pairs compare the filter before and after reading computed
+operands. CPU times include startup and output, using medians of 13
+rotating Rust 1.91.0 release runs on Linux i9-12900K CPU 8. Every batch
+matched `--cold` byte for byte. Steps are the minimum passing budgets.
+Retained bytes were unchanged.
+
+| Guard | Searches | Steps | CPU ms | Peak bytes |
+|---|---:|---:|---:|---:|
+| Direct | 2 / 2 | 17,144 / 17,144 | 1.44 / 1.44 | 416 / 416 |
+| Sum | 86 / 2 | 105,446 / 37,634 | 8.90 / 2.68 | 384 / 512 |
+| Square | 86 / 2 | 89,531 / 12,644 | 8.34 / 1.23 | 384 / 672 |
+| Six-row refusal | 37 / 37 | 10,700 / 10,796 | 1.16 / 1.17 | 768 / 896 |
 
 #### Refining tied blocks
 

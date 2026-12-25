@@ -267,6 +267,37 @@ with tempfile.TemporaryDirectory() as tmp:
         assert [s["witnesses"] for s in warm] == [4, 2, 0, 2, 4, 2]
         assert warm[1]["searches"] == warm[2]["searches"] == warm[5]["searches"] == 0
 
+    # A shared intermediate of a changed guard is absent from the
+    # stored choice columns. Both hidden factor orders must survive.
+    source.write_text("""
+        %rule product : between 11 120 Y -> between 11 120 Z ->
+                  (Y+Z)*(Y+Z)<H -> S=Y*Z -> between 168 168 K -> S=K -> cell S H.
+        %query cell _ _.
+    """)
+    bounds = [760, 720, 677, 676, 672, 720]
+    warm, cold, _ = replay("".join(f"2={h}\n" for h in bounds), 1)
+    assert [s["witnesses"] for s in warm] == [
+        sum(y*z == 168 and (y+z)**2 < h for y, z in product(range(11, 121), repeat=2))
+        for h in bounds
+    ]
+    assert warm[1]["order_hits"] and warm[1]["searches"] < cold[1]["searches"]
+
+    # Rebinding the query on the last key would exclude rows from
+    # earlier keys. Alternate alias positions for H and include cuts
+    # that are themselves computed from a hidden source variable.
+    for cut, keys in [("_", range(4)), ("(I+1)", range(1, 4)), ("(I+I)", (0, 2))]:
+        source.write_text(f"""
+            %rule shifted : between 0 3 S -> between 0 2 X -> X!=1 ->
+                      S+X<H -> between 0 3 K -> K=S -> cell S H X K J.
+            %query cell {cut} A _ _ A.
+        """)
+        edits = [(2, 8), (5, 4), (2, 3), (5, 2), (2, 8), (5, 3)]
+        warm, cold, _ = replay("".join(f"{i}={h}\n" for i, h in edits), 1)
+        assert [s["witnesses"] for s in warm] == [
+            sum(s+x < h for s in keys for x in (0, 2)) for _, h in edits
+        ]
+        assert warm[1]["order_hits"] and warm[1]["searches"] < cold[1]["searches"]
+
     # A fresh traversal may change which coordinate it visits first.
     # Filtering the original rows in their old order would be wrong.
     # Even the small table has more than one row per split value.

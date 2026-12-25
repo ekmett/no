@@ -10,6 +10,9 @@ use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+#[path = "guard.rs"]
+mod guard;
+
 #[derive(Default)]
 pub struct Stats {
     components: usize,
@@ -319,9 +322,7 @@ impl Join<'_, '_> {
         let pieces = &mut self.pieces;
         spend(budget, self.answers.entries.len())?;
         let inputs = observe(graph, cut, p, pins, budget)?;
-        // Include entries about to be filtered or discarded.
-        let table_peak = self.answers.used;
-        let evictions = self
+        let (evictions, table_peak) = self
             .answers
             .advance(pieces, &inputs, graph, cut, p, budget)?;
         let mut stats = Stats {
@@ -540,29 +541,6 @@ enum Change {
     Other,
 }
 
-fn narrows(
-    graph: &Graph,
-    p: &Pool,
-    v: Id,
-    old: Option<Word>,
-    new: Option<Word>,
-    budget: &mut usize,
-) -> Result<bool, String> {
-    let Some(a) = old else { return Ok(true) };
-    let Some(b) = new else { return Ok(false) };
-    // For either x < y or x ≤ y, tightening can only raise x or lower y.
-    let rises = p.less(a, b);
-    let tighter = |x, y| (x != v || rises) && (y != v || !rises);
-    let edges = &graph.wires[v].incident;
-    spend(budget, edges.len())?;
-    Ok(edges.iter().all(|&i| match graph.factors[i].relation {
-        Relation::Domain(..) => true,
-        Relation::Less(_, [x, y]) | Relation::AtMost([x, y]) => tighter(x, y),
-        Relation::Between([lo, hi, x]) => tighter(lo, x) && tighter(x, hi),
-        _ => false,
-    }))
-}
-
 // Small local heaps name only the wires used by this component. Choice
 // tuples, including hidden ones, are always returned in original wire IDs.
 struct Piece {
@@ -571,6 +549,13 @@ struct Piece {
     choices: Vec<(usize, Id, Id)>,
     width: usize,
     change: Change,
+}
+
+fn evaluate(p: &mut Pool, op: Op, x: Word, y: Word) -> Option<Word> {
+    if op == Op::Sub && p.less(x, y) {
+        return None;
+    }
+    Some(op.eval(p, x, y))
 }
 
 impl Piece {
@@ -633,7 +618,7 @@ impl Piece {
                 _ => unreachable!(),
             };
             if old != pins[v] {
-                if !reuse || !narrows(graph, p, v, old, pins[v], budget)? {
+                if !reuse || !guard::narrows(graph, p, v, old, pins[v], budget)? {
                     self.change = Change::Other;
                     break;
                 }
@@ -664,81 +649,6 @@ impl Piece {
                 }
             }
         }
-    }
-
-    // A successful pass leaves the exact rows in their old column
-    // layout. If even one changed read is unavailable, discard the
-    // table, including any partially compacted prefix.
-    fn filter(
-        &self,
-        pins: &[Option<Word>],
-        graph: &Graph,
-        boundary: (Id, Option<Word>),
-        p: &mut Pool,
-        rows: &mut Rows,
-        work: &mut usize,
-    ) -> Option<()> {
-        // Resolve each changed guard once. Its operand slots refer
-        // to the current live pins, constants, cut or stored columns.
-        let pinned = &self.choices[self.width..];
-        *work = work.checked_sub(pinned.len())?;
-        for &(_, local, v) in pinned {
-            if matches!(self.query.nodes[local], Term::Num(old) if pins[v] == Some(old)) {
-                continue;
-            }
-            for &i in &graph.wires[v].incident {
-                let r = graph.factors[i].relation;
-                let mut args = [zero(); 3];
-                let mut offsets = [None; 3];
-                *work = work.checked_sub(r.ports().len())?;
-                for (at, &id) in r.ports().iter().enumerate() {
-                    args[at] = if id == boundary.0 {
-                        boundary.1?
-                    } else if let Some(n) = pins[id] {
-                        n
-                    } else if let Source::Constant(n) = graph.wires[id].source {
-                        n
-                    } else {
-                        *work = work.checked_sub(self.width)?;
-                        offsets[at] = Some(
-                            self.choices[..self.width]
-                                .iter()
-                                .position(|&(_, _, w)| w == id)?,
-                        );
-                        zero()
-                    };
-                }
-                *work = work.checked_sub(rows.count)?;
-                let mut kept = 0;
-                for index in 0..rows.count {
-                    let base = index * self.width;
-                    for (&offset, x) in offsets.iter().zip(&mut args) {
-                        if let Some(j) = offset {
-                            *x = rows.values[base + j];
-                        }
-                    }
-                    if r.holds(p, args) {
-                        if index > kept {
-                            *work = work.checked_sub(self.width)?;
-                            rows.values
-                                .copy_within(base..base + self.width, kept * self.width);
-                        }
-                        kept += 1;
-                    }
-                }
-                rows.count = kept;
-                if kept == 0 {
-                    *rows = Rows::default();
-                    return Some(());
-                }
-            }
-        }
-        let size = rows.count * self.width;
-        if size < rows.values.len() {
-            rows.values.truncate(size);
-            rows.values.shrink_to_fit();
-        }
-        Some(())
     }
 
     // Sort the current block by the actual candidate order. Empty
@@ -1017,10 +927,7 @@ impl Slice {
             let eq = self.steps[i].0;
             let x = read(eq.ports[0])?;
             let y = read(eq.ports[1])?;
-            if eq.op == Op::Sub && p.less(x, y) {
-                return None;
-            }
-            self.steps[i].1 = eq.op.eval(p, x, y);
+            self.steps[i].1 = evaluate(p, eq.op, x, y)?;
         }
         Some(self.steps[0].1)
     }
@@ -1122,7 +1029,10 @@ impl Answers {
         cut: Id,
         p: &mut Pool,
         budget: &mut usize,
-    ) -> Result<usize, String> {
+    ) -> Result<(usize, usize), String> {
+        // Use a deterministic bound independent of hash iteration order.
+        let resident = self.used;
+        let mut scratch = 0;
         let last = self.revision;
         self.revision += 1;
         for piece in pieces.iter_mut() {
@@ -1141,18 +1051,16 @@ impl Answers {
                 && match piece.change {
                     Change::Same => true,
                     Change::Narrower if saved.rows.count != 0 => {
-                        // Cap the probe at the cost of instantiating a fresh
-                        // query. The caller's remaining fuel cannot pick a path.
-                        let setup = piece.query.nodes.len();
-                        let mut work = setup;
-                        let kept = Rc::get_mut(&mut saved.rows).and_then(|rows| {
-                            piece.filter(pins, graph, (cut, key), p, rows, &mut work)
+                        let kept = Rc::get_mut(&mut saved.rows).is_some_and(|rows| {
+                            let check = guard::filter(piece, graph, pins, (cut, key), p, rows);
+                            scratch = scratch.max(check.scratch);
+                            paid = spend(budget, check.spent);
+                            check.complete
                         });
-                        paid = spend(budget, setup - work);
                         if saved.rows.count > 1 {
                             saved.observed = None;
                         }
-                        kept.is_some()
+                        kept
                     }
                     Change::MorePins | Change::Narrower => saved.rows.count == 0,
                     Change::Other => false,
@@ -1168,7 +1076,7 @@ impl Answers {
             piece.condition(pins);
         }
         self.full = false;
-        Ok(before - self.entries.len())
+        Ok((before - self.entries.len(), resident + scratch))
     }
 
     fn get(&mut self, key: Key) -> Lookup {
