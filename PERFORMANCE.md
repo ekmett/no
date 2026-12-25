@@ -135,6 +135,51 @@ Fresh used almost every address only once and its first check took
 slightly longer. A residual product trace still requires interpolation
 and sampled proof checks across the larger domain.
 
+## Successive assignments
+
+The [revision benchmark](proof/examples/revision_cost.rs) fixes the
+target plan, assignment, nonce and residual proof while changing the
+previous assignment. Each product `y = 3x` has an exact order check
+`x < y`. The first product and a claimed complement must sum to a
+public constant. With a public scale only this final equation stays in
+the trace. Making the scale a witness retains all the products.
+
+```sh
+cargo build --release --locked --manifest-path proof/Cargo.toml --example revision_cost
+taskset -c 4 proof/target/release/examples/revision_cost
+```
+
+Each time includes reading the target opening, checking the supplied
+root, choosing the field and producing the complete proof. All results
+must match Horner byte for byte. Direct uses the ordinary tape prover.
+Cold includes creating and dropping a new [session](PROOFS.md#proving-successive-assignments).
+The other columns start from a session that already proved the indicated
+predecessor. Sparse changes the first input and dense changes every
+product input. Unused changes just an unobserved word. Seven-run medians
+in milliseconds on one i9-12900K thread, portable release, rustc 1.91.0.
+
+| Products | Scale | Opening | Direct | Cold | Same | Sparse | Dense | Unused | Retained bytes |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | Public | Full | 9.39 | 9.49 | 5.49 | 5.49 | 9.32 | 5.47 | 897,713 |
+| 1,024 | Public | Compact | 8.20 | 7.57 | 5.39 | 5.52 | 7.59 | 5.38 | 750,443 |
+| 128 | Witness | Full | 8.61 | 8.65 | 8.13 | 8.13 | 8.57 | 8.18 | 113,229 |
+| 128 | Witness | Compact | 8.57 | 8.57 | 8.08 | 8.10 | 8.62 | 8.12 | 113,229 |
+
+The public-scale sparse update reused 2,046 of 2,049 exact checks and
+parsed three full or two compact tokens afresh. Changing only the unused
+word reused all checks but still changed the commitment. All 585 prime
+candidates for this target were tested anew. The witness-scale target
+needed 199 candidates and 129 active rows.
+
+The session keeps the compiled recipe, exact limbs, validated token bytes
+and one optional entry per wire. Retained bytes exclude the borrowed plan,
+allocator metadata and scratch. Each call also builds a temporary array
+of edits and change flags, copies the compact input for the field pass and
+allocates new token and limb buffers for changes. A dense revision can
+temporarily keep almost two whole assignments and reuse no exact checks.
+It can be slower than the ordinary prover. Even the unchanged case reads
+every token and hashes every integer.
+
 ## Late 254-bit projection
 
 ```sh

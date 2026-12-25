@@ -401,6 +401,34 @@ also checks the same data by multilinear folding and a Horner fingerprint. Order
 command reads the whole record. It supplies a functional reference for
 the [late-field experiment](BACKEND.md#late-choice-of-characteristic).
 
+### Proving successive assignments
+
+`let mut prover = plan.prover()?` compiles the [shared tape](proof/src/tape.rs)
+once. Each call to `prover.prove(pin, nonce, layout, input)?` takes a
+complete full or compact opening for that plan. For every history of
+successes and failures the acceptance decision, statement and proof bytes
+must agree with a fresh call to
+`plan.record(input)?.prove_with_layout(pin, nonce, layout, Producer::Tape { stats: false })?`.
+
+The [session](proof/src/tape/revisions.rs) keeps one successful exact
+assignment. A byte-identical decimal token at the same wire can reuse its
+checked limbs. A changed token must parse and fit. The canonical limbs
+decide whether the value changed. Every exact gate check observes all
+its operands, including any claimed result. Only a compact opening can
+omit a fresh definition. If an operand changed, recompute the omitted
+result and check for overflow. If the result stayed equal, that read
+alone need not invalidate a later gate. [No.incremental](formal/Replay.lean)
+gives the reuse law assuming the recorded reads agree.
+
+Every call hashes the whole assignment in declaration order, including
+unused inputs, and checks the supplied root. The ordinary tape prover
+selects its field, builds the rows, propagates fresh weights and checks
+its proof from scratch. Only success replaces the previous assignment.
+A new plan requires a new session. The layout and nonce may change
+between calls. The [tests](proof/tests/revisions.rs) compare with Horner
+proofs and exercise rejected revisions. [Measurements](PERFORMANCE.md#successive-assignments)
+include the cost of rescanning the input and retaining the previous words.
+
 ### Checking changes across products
 
 For two revisions, let `Δx = x₁ − x₀`. A product changes by
@@ -456,8 +484,10 @@ wire addresses, including retirement at the first forward use. Omitted
 affine definitions propagate weights without consuming a row. A fresh
 nonlinear product receives its row weight before propagating the total
 to its operands. The proof assumes two accepted assignments, the current
-field encoding and a common root domain and outside point. Physical
-slot reuse, transcript generation and proof serialization remain separate.
+field encoding and a common root domain and outside point.
+[SlotSweep.lean](formal/SlotSweep.lean) carries this result over to
+physical arrays under a checked slot assignment. Transcript generation
+and proof serialization remain separate.
 
 ```sh
 cargo test --release --locked --manifest-path proof/Cargo.toml --test nonlinear
@@ -962,8 +992,28 @@ valid schedule for releasing weights. [BoundaryPlan.lean](formal/BoundaryPlan.le
 derives the ordered region and public scales from a plan with valid
 addresses. [Residual.lean](formal/Residual.lean) accounts for the exact
 definitions and the remaining rows in plan order. [ResidualSweep.lean](formal/ResidualSweep.lean)
-proves that the reverse pass still opens the shorter column. Rust's
-slot allocation remains unverified.
+proves that the reverse pass still opens the shorter column.
+
+[SlotSweep.lean](formal/SlotSweep.lean) checks the field slot assignment
+by tracking which wire owns each slot in reverse order. All operands
+and the result must fit together before any are released. A shared
+operand can appear twice, and an unused slot must contain zero. For
+any assignment passing this check, the physical sweep gives the same
+opening as the logical one and returns every slot to zero. This covers
+both ordinary and two-endpoint sweeps on the residual layout.
+
+The [allocator test](proof/src/tape/slot_tests.rs) sends Rust's actual
+slot indices, peak and first uses to [Lean](formal/SlotCases.lean).
+It also tries corrupt schedules, including an overlap between wires
+that never share a row. The theorem certifies each checked assignment.
+The Rust allocator itself and the separate lifetime of integer words
+awaiting declaration-order emission remain outside the proof.
+
+```sh
+(cd formal && lake build SlotSweep)
+cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
+  tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
+```
 
 Compare the sizes at three separate layers. Integer transmission depends
 on `$values` versus `$boundary`. The number of committed table elements

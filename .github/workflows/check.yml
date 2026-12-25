@@ -82,6 +82,11 @@ jobs:
         run: |
           cargo build --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof
           python3 tests/term_air.py target/release/no proof/target/debug/no-proof formal/.lake/build/bin/no-lean
+      - name: Check field slot allocation against Lean
+        if: env.FULL == 'true'
+        run: |
+          cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
+            tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
       - name: Compare decimal parsing and commitment encoding with Lean
         if: env.FULL == 'true'
         run: |

@@ -22,6 +22,7 @@ theorem operand {g : Gate} {r i} (j : Extraction.Slot)
 -- A zero in a retained column *does* consume a weight. An omitted
 -- operation has no source and consumes none.
 structure Event where
+  reads : List Nat
   seed : Option Source
   action : Action
   -- Fresh products remain committed. Two-endpoint replay may also
@@ -30,7 +31,7 @@ structure Event where
 
 def event (j : Extraction.Slot) (g : Gate) (r : Air.Row Source)
     (d fresh : Option Def) (live : List Nat) : Event :=
-  ⟨if d.isSome then none else some (column j r),
+  ⟨g.reads, if d.isSome then none else some (column j r),
     ⟨d, fun i => decide (i ∈ g.reads ∧ i ∉ live ∧ d.map Def.z ≠ some i)⟩,
     if d.isSome then none else fresh⟩
 

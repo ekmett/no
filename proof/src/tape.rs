@@ -29,7 +29,7 @@ impl Wire {
 }
 
 pub struct Tape<'a> {
-    graph: &'a Plan,
+    pub(crate) graph: &'a Plan,
     wires: Vec<Wire>,
     literals: Vec<u64>,
     slots: usize,
@@ -47,6 +47,8 @@ struct Step<'a> {
 
 mod boundary;
 pub(crate) use boundary::Boundary;
+mod revisions;
+pub use revisions::RevisionProver;
 mod changes;
 pub(crate) use changes::Changes;
 
@@ -297,23 +299,35 @@ impl<'a> Tape<'a> {
     }
 
     fn read_boundary(&self, text: &str) -> Result<Vec<u64>, String> {
+        let n = self.graph.bits / 16;
+        let mut compact = Vec::with_capacity(self.slots * n);
+        self.boundary_tokens(text, |_, token| {
+            compact.extend(record::digits(token, n)?);
+            Ok(())
+        })?;
+        Ok(compact)
+    }
+
+    fn boundary_tokens(
+        &self,
+        text: &str,
+        mut visit: impl FnMut(usize, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut fields = text.strip_suffix('\n').unwrap_or(text).split(' ');
         if fields.next() != Some("$boundary") {
             return Err("expected $boundary".into());
         }
-        let n = self.graph.bits / 16;
-        let mut compact = Vec::with_capacity(self.slots * n);
-        for _ in 0..self.slots {
+        for id in (0..self.wires.len()).filter(|&i| self.retained(i)) {
             let token = fields.next().ok_or("short boundary")?;
             if token.len() > 1 && token.starts_with('0') {
                 return Err("noncanonical boundary value".into());
             }
-            compact.extend(record::digits(token, n)?);
+            visit(id, token)?;
         }
         if fields.next().is_some() {
             return Err("extra boundary values".into());
         }
-        Ok(compact)
+        Ok(())
     }
 
     fn input<'b>(&'b self, id: usize, compact: &'b [u64]) -> &'b [u64] {
@@ -468,6 +482,9 @@ impl<'a> Tape<'a> {
             .map(|b| b.materialize())
     }
 }
+
+#[cfg(test)]
+mod slot_tests;
 
 #[cfg(test)]
 mod tests {

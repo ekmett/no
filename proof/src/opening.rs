@@ -9,12 +9,12 @@ use crate::{
     record,
     tape::{Boundary, Changes, Tape},
 };
-use std::fmt::Write as _;
+use std::{borrow::Borrow, fmt::Write as _};
 
 mod prepared;
 pub use prepared::PreparedProjection;
 
-fn integer_hasher(graph: &Plan, nonce: &[u8; 32]) -> blake3::Hasher {
+pub(crate) fn integer_hasher(graph: &Plan, nonce: &[u8; 32]) -> blake3::Hasher {
     let mut h = blake3::Hasher::new();
     h.update(b"No/integer-opening/v1");
     h.update(&graph.digest());
@@ -80,7 +80,7 @@ impl Plan {
     }
 }
 
-fn full_line(input: &str) -> Result<&str, String> {
+pub(crate) fn full_line(input: &str) -> Result<&str, String> {
     let mut lines = input.lines();
     let line = lines.next().ok_or("missing record")?;
     if lines.next().is_some() {
@@ -209,18 +209,18 @@ impl Record<'_> {
 // equal the Lagrange weights pulled through the row gather and the affine
 // definitions, then paired with the retained (including public) inputs.
 // Over the original domain, inactive rows have zero in all five columns.
-// Consume both buffers so that neither survives into composition or FRI.
-fn tape_opening(
+// Release the compact words and any owned recipe before composition and FRI.
+fn tape_opening<'a>(
     field: &Field,
     layout: Layout,
-    tape: Tape,
+    tape: impl Borrow<Tape<'a>>,
     compact: Vec<u64>,
     used: usize,
     n: usize,
     point: Element,
 ) -> Result<([Element; 5], usize), String> {
     let seeds = field.reverse_lagrange(n, used, point);
-    tape.open(layout, field, &compact, seeds)
+    tape.borrow().open(layout, field, &compact, seeds)
 }
 
 fn word_bytes(words: &Vec<Vec<u64>>) -> usize {
@@ -443,7 +443,7 @@ impl Record<'_> {
         nonce: &[u8; 32],
         layout: Layout,
         producer: Producer,
-        mut changes: Option<Changes>,
+        changes: Option<Changes>,
         extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
     ) -> Result<Proof, String> {
         let r = self;
@@ -452,99 +452,124 @@ impl Record<'_> {
         if pin != root {
             return Err("integer commitment mismatch".into());
         }
-        let expanded = ring_rows(graph)?;
-        let field = Field::select(&root)?;
-        let mut report = None;
-        let cert = if let Producer::Tape { stats } = producer {
+        if let Producer::Tape { stats } = producer {
             let storage = stats.then(|| match &r.payload {
                 Payload::Full(words) => (word_bytes(words), 0, 0),
                 Payload::Compact(b) => (0, b.peak_words(), b.index_bytes()),
             });
             let (tape, compact) = r.into_tape()?;
-            let residuals = if stats { tape.gates().count() } else { 0 };
-            let (table, used) = if let Some(change) = &mut changes {
-                field.trace_table(change.rows(&tape, layout, &field, &compact)?, 0)?
-            } else {
-                field.trace_table(tape.rows(layout, &field, &compact)?, 0)?
-            };
-            let extra = changes.as_ref().map(|c| (c.count(), c.bytes()));
-            let forward = tape.live_slots() * if extra.is_some() { 2 } else { 1 };
-            let n = table[0].len();
-            let width = graph.wires.len();
-            let flat_full_bytes = width * (graph.bits / 16) * size_of::<u64>();
-            let slots = tape.slots();
-            let compact_bytes = compact.capacity() * size_of::<u64>();
-            let tape_bytes = tape.bytes();
-            let mut adjoints = 0;
-            let open = |point| {
-                let (values, cells) = if let Some(change) = changes {
-                    change.open(&tape, layout, &field, &compact, || {
-                        field.reverse_lagrange(n, used, point)
-                    })?
-                } else {
-                    tape_opening(&field, layout, tape, compact, used, n, point)?
-                };
-                adjoints = cells;
-                Ok(values)
-            };
-            let cert = field.quotient_with(
-                table,
-                root,
-                Trace::new(layout, used),
-                false,
-                Some(open),
-                extend,
-            )?;
-            // Opening buffers only. Model a dense Lagrange transpose with the
-            // same active prefix products as the live tape for a fair comparison.
-            if let Some((full_bytes, exact_words, exact_index_bytes)) = storage {
-                let omitted = expanded - used;
-                let mut stats = format!(
-                "witness_slots={} tape_slots={slots} events={} tape_events={residuals} \
-                 expanded_rows={expanded} omitted_rows={omitted} ring_rows={used} domain={n} forward_elements={forward} coefficient_copies=0 \
-                 horner_elements={} lagrange_elements={} stream_elements={used} \
-                 tape_elements={} adjoint_elements={adjoints} full_bytes={full_bytes} \
-                 exact_words={exact_words} exact_index_bytes={exact_index_bytes} flat_full_bytes={flat_full_bytes} compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
-                graph.wires.iter().filter(|k| k.is_none()).count(),
-                graph.gates.len(),
-                5 * n,
-                used + 3 * width,
-                used + adjoints,
-            );
-                if let Some((count, bytes)) = extra {
-                    write!(stats, " delta_products={count} delta_bytes={bytes}").unwrap();
-                }
-                report = Some(stats);
+            return prove_tape(tape, compact, root, layout, storage, changes, extend);
+        }
+        ring_rows(graph)?;
+        let field = Field::select(&root)?;
+        r.check(|_| true)?;
+        let (tape, words) = match r.payload {
+            Payload::Full(words) => (Tape::compile(graph)?, words),
+            Payload::Compact(b) => {
+                let words = b.materialize();
+                (b.into_tape().0, words)
             }
-            cert
-        } else {
-            r.check(|_| true)?;
-            let (tape, words) = match r.payload {
-                Payload::Full(words) => (Tape::compile(graph)?, words),
-                Payload::Compact(b) => {
-                    let words = b.materialize();
-                    (b.into_tape().0, words)
-                }
-            };
-            let values: Vec<_> = words.iter().map(|w| field.project(w)).collect();
-            drop(words);
-            let rows = tape
-                .committed(layout)
-                .map(|row| field.gather(row, |i| values[i]));
-            let (table, used) = field.trace_table(rows, 0)?;
-            field.quotient(table, root, Trace::new(layout, used), false, HORNER)?
         };
+        let values: Vec<_> = words.iter().map(|w| field.project(w)).collect();
+        drop(words);
+        let rows = tape
+            .committed(layout)
+            .map(|row| field.gather(row, |i| values[i]));
+        let (table, used) = field.trace_table(rows, 0)?;
+        let cert = field.quotient(table, root, Trace::new(layout, used), false, HORNER)?;
         Ok(Proof {
             statement: cert.statement,
             proof: cert.proof,
-            stats: report,
+            stats: None,
         })
     }
 }
 
+// A one-shot producer consumes its tape at the opening. A revision
+// session lends the same compiled recipe and supplies fresh checked inputs.
+pub(crate) fn prove_tape<'a>(
+    recipe: impl Borrow<Tape<'a>>,
+    compact: Vec<u64>,
+    root: [u8; 32],
+    layout: Layout,
+    storage: Option<(usize, usize, usize)>,
+    mut changes: Option<Changes>,
+    extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
+) -> Result<Proof, String> {
+    let tape = recipe.borrow();
+    let graph = tape.graph;
+    let expanded = ring_rows(graph)?;
+    let field = Field::select(&root)?;
+    let mut report = None;
+    let residuals = if storage.is_some() {
+        tape.gates().count()
+    } else {
+        0
+    };
+    let (table, used) = if let Some(change) = &mut changes {
+        field.trace_table(change.rows(tape, layout, &field, &compact)?, 0)?
+    } else {
+        field.trace_table(tape.rows(layout, &field, &compact)?, 0)?
+    };
+    let extra = changes.as_ref().map(|c| (c.count(), c.bytes()));
+    let forward = tape.live_slots() * if extra.is_some() { 2 } else { 1 };
+    let n = table[0].len();
+    let width = graph.wires.len();
+    let flat_full_bytes = width * (graph.bits / 16) * size_of::<u64>();
+    let slots = tape.slots();
+    let compact_bytes = compact.capacity() * size_of::<u64>();
+    let tape_bytes = tape.bytes();
+    let mut adjoints = 0;
+    let open = |point| {
+        let (values, cells) = if let Some(change) = changes {
+            change.open(recipe.borrow(), layout, &field, &compact, || {
+                field.reverse_lagrange(n, used, point)
+            })?
+        } else {
+            tape_opening(&field, layout, recipe, compact, used, n, point)?
+        };
+        adjoints = cells;
+        Ok(values)
+    };
+    let cert = field.quotient_with(
+        table,
+        root,
+        Trace::new(layout, used),
+        false,
+        Some(open),
+        extend,
+    )?;
+    // Opening buffers only. Model a dense Lagrange transpose with the
+    // same active prefix products as the live tape for a fair comparison.
+    if let Some((full_bytes, exact_words, exact_index_bytes)) = storage {
+        let omitted = expanded - used;
+        let mut stats = format!(
+            "witness_slots={} tape_slots={slots} events={} tape_events={residuals} \
+             expanded_rows={expanded} omitted_rows={omitted} ring_rows={used} domain={n} forward_elements={forward} coefficient_copies=0 \
+             horner_elements={} lagrange_elements={} stream_elements={used} \
+             tape_elements={} adjoint_elements={adjoints} full_bytes={full_bytes} \
+             exact_words={exact_words} exact_index_bytes={exact_index_bytes} flat_full_bytes={flat_full_bytes} compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
+            graph.wires.iter().filter(|k| k.is_none()).count(),
+            graph.gates.len(),
+            5 * n,
+            used + 3 * width,
+            used + adjoints,
+        );
+        if let Some((count, bytes)) = extra {
+            write!(stats, " delta_products={count} delta_bytes={bytes}").unwrap();
+        }
+        report = Some(stats);
+    }
+    Ok(Proof {
+        statement: cert.statement,
+        proof: cert.proof,
+        stats: report,
+    })
+}
+
 // A reduction can eliminate the entire ring trace, but it cannot turn an
 // unrelated comparison-only statement into a ring proof.
-fn ring_rows(plan: &Plan) -> Result<usize, String> {
+pub(crate) fn ring_rows(plan: &Plan) -> Result<usize, String> {
     let count = plan.gates.iter().filter(|g| g.row().is_some()).count();
     if count == 0 {
         Err("expected at least one ring gate".into())

@@ -65,27 +65,38 @@ pub(crate) fn parallel<T: Sync, U: Send>(
 }
 
 impl Plan {
+    pub(crate) fn tokens(
+        &self,
+        line: &str,
+        mut visit: impl FnMut(usize, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some("$values") {
+            return Err("expected $values".into());
+        }
+        for (id, wire) in self.wires.iter().enumerate() {
+            let text = match wire {
+                Some(s) => s.as_str(),
+                None => fields.next().ok_or("short record")?,
+            };
+            visit(id, text)?;
+        }
+        if fields.next().is_some() {
+            return Err("extra recorded values".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn cells<T>(
         &self,
         line: &str,
         mut build: impl FnMut(&str, Vec<u64>) -> T,
     ) -> Result<Vec<T>, String> {
-        let mut fields = line.split_whitespace();
-        if fields.next() != Some("$values") {
-            return Err("expected $values".into());
-        }
         let mut v = Vec::with_capacity(self.wires.len());
-        for wire in &self.wires {
-            let text = match wire {
-                Some(s) => s.as_str(),
-                None => fields.next().ok_or("short record")?,
-            };
-            let word = digits(text, self.bits / 16)?;
-            v.push(build(text, word));
-        }
-        if fields.next().is_some() {
-            return Err("extra recorded values".into());
-        }
+        self.tokens(line, |_, text| {
+            v.push(build(text, digits(text, self.bits / 16)?));
+            Ok(())
+        })?;
         Ok(v)
     }
     pub(crate) fn words(&self, line: &str) -> Result<Vec<Vec<u64>>, String> {
@@ -143,6 +154,12 @@ pub(crate) fn arithmetic(mul: bool, a: &[u64], b: &[u64]) -> Option<[u64; 32]> {
         accum[i + 1] += accum[i] / RADIX;
     }
     accum[n..2 * n].iter().all(|&v| v == 0).then_some(out)
+}
+
+// A claimed output is an observation too, even when the tape could
+// produce it from the two operands. The caller supplies a checked base.
+pub(crate) fn unchanged(gate: &Gate, same: impl Fn(usize) -> bool) -> bool {
+    gate.reads().iter().copied().all(same)
 }
 
 pub(crate) fn exact(e: &Gate, words: &[Vec<u64>]) -> bool {
@@ -214,7 +231,7 @@ impl Plan {
             let reused = parallel(&self.gates, jobs, |e| {
                 let hit = previous
                     .as_ref()
-                    .is_some_and(|old| e.reads().iter().all(|&j| old[j] == words[j]));
+                    .is_some_and(|old| unchanged(e, |j| old[j] == words[j]));
                 if !hit && !exact(e, &words) {
                     return Err(e.error());
                 }

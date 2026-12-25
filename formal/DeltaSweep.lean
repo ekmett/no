@@ -10,7 +10,7 @@ variable {F : Type} [Lean.Grind.Field F]
 
 -- Fixed selectors are supplied by the old opening. A retained product
 -- still receives its row seed before moving the weight of its output.
-private def varying : Source → Source
+def varying : Source → Source
   | .wire i => .wire i
   | _ => .zero
 
@@ -218,7 +218,7 @@ private theorem advance {q width} (e : Air.Encoding F q) {l r : Values} {slots g
       cases eq : s <;> simp [varying,eq] at miss ⊢ <;> assumption
     exact seed_zero clear (rest hi).2.2 k
 
-private theorem order {es ws} {ts : List (Event × F)}
+theorem attached_order {es ws} {ts : List (Event × F)}
     (attached : attach es ws = some ts) : ts.map Prod.fst = es := by
   induction es generalizing ws ts with
   | nil =>
@@ -298,7 +298,7 @@ theorem transport {q plan left right xs ys j ws} (e : Air.Encoding F q)
       values ys i = values xs i := by
     simp only [List.getElem?_toArray] at hl
     exact (Scalar.constant by' hl).trans (Scalar.constant bx hl).symm
-  obtain ⟨eq,sel,done⟩ := balanced e lim fixed hx hy (order attached)
+  obtain ⟨eq,sel,done⟩ := balanced e lim fixed hx hy (attached_order attached)
   have h₀ := bias (e.cast ∘ values xs) plan.slots.length (fun i => (done i (by simp)).1)
   have h₁ := bias (e.cast ∘ values ys) plan.slots.length (fun i => (done i (by simp)).2.1)
   have h₂ := bias (change (e.cast ∘ values xs) (e.cast ∘ values ys)) plan.slots.length (fun i => (done i (by simp)).2.2)
