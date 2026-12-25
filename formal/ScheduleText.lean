@@ -17,7 +17,7 @@ private def name (w : String) : Bool :=
     (x.front.isAlpha || x.front == '_') && x.toList.all fun c =>
       c.isAlphanum || c == '_' || c == '\''
 
-private def readClause (lines : List String) : Option Clause := do
+private def readClause (caller : Option String) (lines : List String) : Option Clause := do
   let first :: rest := lines | failure
   let ["clause",id] := first.splitOn " " | failure
   let "end" :: result :: args :: params := rest.reverse | failure
@@ -25,7 +25,7 @@ private def readClause (lines : List String) : Option Clause := do
   let "return" :: answer := result.splitOn " " | failure
   let [y] ← readTerms answer | failure
   let mut slots : Array Slot := #[]
-  let mut pending : Option Row := none
+  let mut pending : Option (String × Row) := none
   for line in params.reverse do
     match pending,line.splitOn " " with
     | none,[kind,i] =>
@@ -33,10 +33,12 @@ private def readClause (lines : List String) : Option Clause := do
       slots := slots.push (.param (kind == "implicit"))
     | none,"call"::i::xs =>
       guard ((← number i) = slots.size)
-      pending := some (← readTerms xs)
-    | some xs,"match"::ws =>
+      -- Only a singleton schedule can omit the callee.
+      let family :: args := caller.toList ++ xs | failure
+      pending := some (family,← readTerms args)
+    | some (family,xs),"match"::ws =>
       let [pattern] ← readTerms ws | failure
-      slots := slots.push (.premise xs pattern)
+      slots := slots.push (.premise family xs pattern)
       pending := none
     | _,_ => failure
   guard pending.isNone
@@ -116,7 +118,9 @@ private def fieldOK (p : Plan) (f : Field) : Bool :=
     inScope f.domain (earlier ++ locals) &&
     f.args.zipIdx.all fun (arg,i) => inScope arg.domain (earlier ++ locals.take i)
 
-private def wellFormed (p : Plan) : Bool :=
+private def wellFormed (p : Plan) (grouped : Bool) : Bool :=
+  -- A group checks labels once across all members. Its result-domain
+  -- term checks must wait for the callee's own output schema.
   let labels := p.names ++ p.clauses.map Clause.name ++ p.world.map Schema.name
   -- A self-reference is legal only as an actual block hypothesis.
   let selfOK := match p.relation with
@@ -126,7 +130,8 @@ private def wellFormed (p : Plan) : Bool :=
   let fields := p.axes.flatMap fun axis => axis.choices.flatMap fun q => vars q.1
   let calls := (p.clauses.map fun r => r.calls.length).sum
   calls ≤ 512 && calls * p.choices.length ≤ 4096 && fields.length ≤ 4096 &&
-    name p.family && selfOK && labels.all name && decide labels.Nodup &&
+    (if grouped then p.world.isEmpty else
+      name p.family && selfOK && labels.all name && decide labels.Nodup) &&
     (p.world.all fun b => b.indices.all (term count true) &&
       b.telescope.all fun arg => term count true arg.domain) &&
     decide (p.inputs = (List.range p.inputs.length).map P.var) &&
@@ -139,20 +144,17 @@ private def wellFormed (p : Plan) : Bool :=
     p.clauses.all fun r =>
       r.inputs.all (term count true) && term count true r.result &&
       r.calls.all fun c => c.inputs.all (term count false) && term count true c.result &&
-        term count true (target p c.inputs)
+        (grouped || term count true (target p c.inputs))
 
--- The natural-number rank used by the coverage and transport proofs
--- applies to a single position. Preserve the complete order on input.
+-- Keep the primary coordinate used by the single-rank transport
+-- proofs and the rest of the lexicographic order in declaration order.
 structure OrderedPlan extends Plan where
   secondary : List Nat
 
 def OrderedPlan.positions (p : OrderedPlan) := p.order :: p.secondary
 
-def parseOrdered (text : String) : Option OrderedPlan := do
-  guard (text.utf8ByteSize ≤ 1048576)
-  let hdr :: symbols :: rows := text.trim.splitOn "\n" | failure
-  let "NO-SCHEDULE-2" :: family :: pos :: rest := hdr.splitOn " " | failure
-  let "symbols" :: names := symbols.splitOn " " | failure
+private def readBody (grouped : Bool) (names : List String) (family pos : String)
+    (rest rows : List String) : Option OrderedPlan := do
   let (axes,tail) := rows.span (fun l => !l.startsWith "output ")
   let input ← decode (String.intercalate "\n" axes)
   guard (input.rules.isEmpty && rest.length < input.axes.length)
@@ -173,13 +175,47 @@ def parseOrdered (text : String) : Option OrderedPlan := do
   guard (fields.length ≤ 4096)
   let blocks := rest.splitBy (fun l _ => l != "end")
   guard (names.length + blocks.length + choices.length + schemas.length ≤ 4096)
+  let caller := if grouped then none else some family
   let plan := Plan.mk family names (← number pos) input.inputs input.axes y
-    options.reverse (← blocks.mapM readClause) (← fields.mapM readField) (← schemas.mapM readSchema)
+    options.reverse (← blocks.mapM (readClause caller)) (← fields.mapM readField) (← schemas.mapM readSchema)
     (if names.contains family then some (2 * names.idxOf family) else none)
   let ordered := OrderedPlan.mk plan secondary
-  guard (wellFormed plan && decide ordered.positions.Nodup &&
+  guard (wellFormed plan grouped && decide ordered.positions.Nodup &&
     ordered.positions.all fun i => (plan.axes.map Axis.input).contains (.var i))
   return ordered
+
+def parseOrdered (text : String) : Option OrderedPlan := do
+  guard (text.utf8ByteSize ≤ 1048576)
+  let hdr :: symbols :: rows := text.trim.splitOn "\n" | failure
+  let "NO-SCHEDULE-2" :: family :: pos :: rest := hdr.splitOn " " | failure
+  let "symbols" :: names := symbols.splitOn " " | failure
+  readBody false names family pos rest rows
+
+-- Member clauses use their own lexical levels. All members share one
+-- symbol table, so passing an argument across families retains every
+-- constructor identity. Grouped schedules currently require empty worlds.
+structure Group where
+  root : String
+  members : List OrderedPlan
+  selected : ∃ p ∈ members, p.family = root
+
+def parseGroup (text : String) : Option Group := do
+  guard (text.utf8ByteSize ≤ 1048576)
+  let hdr :: symbols :: rows := text.trim.splitOn "\n" | failure
+  let ["NO-SCHEDULE-GROUP-1",root] := hdr.splitOn " " | failure
+  let "symbols" :: names := symbols.splitOn " " | failure
+  let sections := rows.splitBy (fun _ l => !l.startsWith "member ")
+  guard (sections.length ≥ 2 ∧ names.length + sections.length ≤ 4096)
+  let members ← sections.mapM fun part => do
+    let line :: body := part | failure
+    let "member" :: family :: pos :: rest := line.splitOn " " | failure
+    readBody true names family pos rest body
+  let families := members.map fun p => p.family
+  let labels := names ++ families ++ members.flatMap fun p => p.clauses.map Clause.name
+  guard (labels.length ≤ 4096 && labels.all name && decide labels.Nodup)
+  if inst : families.contains root then
+    return ⟨root,members,List.mem_map.mp (List.contains_iff_mem.mp inst)⟩
+  else failure
 
 def parse (text : String) : Option Plan := do
   let ⟨p,[]⟩ ← parseOrdered text | failure

@@ -4,7 +4,7 @@ import LinkedText
 import ArithmeticText
 import BoardText
 import Normalized
-import AnswerInduction
+import ScheduleGroup
 import RuleReplay
 import CoreText
 import CompareText
@@ -179,12 +179,18 @@ def main (args : List String) : IO UInt32 := do
       if let some p := No.Coverage.Schedule.checkTermination text then
         IO.println s!"accept termination {p.family} on {p.positions}, coverage unchecked"
         return 0
+      if let some g := No.Coverage.Schedule.Group.checkTermination text then
+        IO.println s!"accept termination group {g.root} {g.members.length} members, coverage unchecked"
+        return 0
       IO.eprintln "rejected structural descent"
       return 1
     let report (p : No.Coverage.Schedule.Plan) :=
       let calls := (p.clauses.map fun r => r.calls.length).sum
       IO.println s!"accept {mode} schedule {p.family} {(No.Coverage.branches p.axes).length} cases {calls} calls"
     if mode == "recursive" then
+      if let some g := No.Coverage.Schedule.Group.checkRecursive text then
+        IO.println s!"accept recursive group {g.root} {g.members.length} members"
+        return 0
       let some p := No.Coverage.Schedule.checkOrderedCoverage text
         | IO.eprintln "rejected coverage or structural descent"; return 1
       if !No.Coverage.Schedule.recursiveInputs p.toPlan then

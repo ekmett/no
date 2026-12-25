@@ -11,12 +11,13 @@ open No.Totality
 
 structure Call where
   position : Nat
+  family : String
   inputs : Row
   result : P
 
 inductive Slot where
   | param (hidden : Bool)
-  | premise (args : Row) (result : P)
+  | premise (family : String) (args : Row) (result : P)
 
 structure Clause where
   name : String
@@ -70,7 +71,7 @@ def Clause.params (r : Clause) :=
 
 def Clause.calls (r : Clause) :=
   r.slots.zipIdx.filterMap fun (b,i) => match b with
-    | .premise args y => some (Call.mk i args y)
+    | .premise family args y => some (Call.mk i family args y)
     | _ => none
 
 def vars : P → List Nat
@@ -232,43 +233,69 @@ private theorem produces_ok (ok : produces p r = true) (s : Sub)
 
 -- Mode and scope are shared by both the termination and coverage checks.
 -- Only a preceding answer may contribute new variables to an input.
-def checkSpine (p : Plan) (r : Clause) (needed : List Nat)
-    (check : List Nat → Call → Bool) : List Nat → List Call → Bool
+-- Resolve the callee before checking its arity and result schema.
+-- A single-family schedule already knows the target at every call.
+def checkSpineBy {M : Type} (resolve : Call → Option M) (plan : M → Plan)
+    (r : Clause) (needed : List Nat) (check : List Nat → Call → M → Bool) :
+    List Nat → List Call → Bool
   | ks,[] => needed.all ks.contains
-  | ks,c::cs =>
+  | ks,c::cs => (resolve c).any fun member =>
+    let p := plan member
     c.inputs.length == p.inputs.length &&
     ks.all (· < r.slots.length) &&
     (learn c.inputs).all (fun i => ks.contains i && i < c.position) &&
     (vars (target p c.inputs)).all ks.contains &&
     (vars c.result).all (fun i => r.params.contains i && i < c.position) &&
-    check ks c &&
-    checkSpine p r needed check (observed ks c.result) cs
+    check ks c member &&
+    checkSpineBy resolve plan r needed check (observed ks c.result) cs
 
--- The checker can discharge a weaker postcondition or forget one
--- component of a call test without revisiting any inversion matrix.
-theorem checkSpine.weaken {needed needed' test test' ks cs}
+def checkSpine (p : Plan) (r : Clause) (needed : List Nat) (check : List Nat → Call → Bool) :=
+  checkSpineBy (fun _ => some p) id r needed (fun ks c _ => check ks c)
+
+theorem checkSpineBy.each {M : Type} {resolve : Call → Option M} {plan needed test ks cs}
+    {Q : Call → Prop} (ok : checkSpineBy resolve plan r needed test ks cs = true)
+    (step : ∀ prior c m, resolve c = some m → test prior c m = true → Q c) :
+    ∀ c ∈ cs, Q c := by
+  induction cs generalizing ks with
+  | nil => simp
+  | cons c cs ih =>
+    rw [checkSpineBy,Option.any_eq_true] at ok
+    obtain ⟨m,found,ok⟩ := ok
+    obtain ⟨first,rest⟩ := Bool.and_eq_true_iff.mp ok
+    exact List.forall_mem_cons.mpr ⟨step ks c m found (Bool.and_eq_true_iff.mp first).2,ih rest⟩
+
+-- A weaker postcondition may use a freshly resolved callee provided
+-- it agrees on the arity and the output schema checked at that call.
+theorem checkSpine.weakenBy {M : Type} {resolve : Call → Option M} {plan : M → Plan}
+    {needed needed' test test' ks cs}
     (ok : checkSpine p r needed test ks cs = true)
     (keep : ∀ i ∈ needed', i ∈ needed)
-    (step : ∀ prior c, c ∈ cs → test prior c = true → test' prior c = true) :
-    checkSpine p r needed' test' ks cs = true := by
+    (step : ∀ prior c, c ∈ cs → test prior c = true → ∃ m, resolve c = some m ∧
+      (plan m).inputs.length = p.inputs.length ∧ (plan m).output = p.output ∧ test' prior c m = true) :
+    checkSpineBy resolve plan r needed' test' ks cs = true := by
   induction cs generalizing ks with
   | nil =>
     exact List.all_eq_true.mpr fun i hi => List.all_eq_true.mp ok i (keep i hi)
   | cons c cs ih =>
     obtain ⟨first,rest⟩ := Bool.and_eq_true_iff.mp ok
     obtain ⟨scope,checked⟩ := Bool.and_eq_true_iff.mp first
-    exact Bool.and_eq_true_iff.mpr
-      ⟨Bool.and_eq_true_iff.mpr ⟨scope,step ks c (by simp) checked⟩,
-        ih rest (fun prior d hd => step prior d (List.mem_cons_of_mem _ hd))⟩
+    obtain ⟨m,found,len,out,pass⟩ := step ks c (by simp) checked
+    rw [checkSpineBy,Option.any_eq_true]
+    refine ⟨m,found,Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨?_,pass⟩,
+      ih rest (fun prior d hd => step prior d (List.mem_cons_of_mem _ hd))⟩⟩
+    simpa only [target,len,out] using scope
+
+theorem checkSpine.weaken {needed needed' test test' ks cs}
+    (ok : checkSpine p r needed test ks cs = true)
+    (keep : ∀ i ∈ needed', i ∈ needed)
+    (step : ∀ prior c, c ∈ cs → test prior c = true → test' prior c = true) :
+    checkSpine p r needed' test' ks cs = true :=
+  checkSpine.weakenBy ok keep (fun ks c hc h => ⟨p,rfl,rfl,rfl,step ks c hc h⟩)
 
 theorem checkSpine.each {needed test ks cs} {Q : Call → Prop}
     (ok : checkSpine p r needed test ks cs = true)
-    (step : ∀ prior c, test prior c = true → Q c) : ∀ c ∈ cs, Q c := by
-  induction cs generalizing ks with
-  | nil => simp
-  | cons c cs ih =>
-    obtain ⟨first,rest⟩ := Bool.and_eq_true_iff.mp ok
-    exact List.forall_mem_cons.mpr ⟨step ks c (Bool.and_eq_true_iff.mp first).2,ih rest⟩
+    (step : ∀ prior c, test prior c = true → Q c) : ∀ c ∈ cs, Q c :=
+  checkSpineBy.each ok (fun ks c _ _ h => step ks c h)
 
 def callsWith (p : Plan) (order : Clause → Call → Bool) (r : Clause) :=
   checkSpine p r (r.params ++ vars r.result) fun ks c =>
@@ -386,10 +413,34 @@ inductive Follows (p : Plan) (r : Clause) (root : Row) :
       (∀ y, Follows p r root (observed ks c.result) cs (next y) (k y)) →
       Follows p r root ks (c::cs) s (.call (request s c.inputs) k)
 
+-- The continuation holds the obligation to finish the original
+-- clause. Each previous premise retains its callee and its exact output.
+def Finish (r : Clause) (ks : List Nat) (cs : List Call) (s : Sub)
+    (prove : String → Row → P → Prop) (result : P → Prop) :=
+  ∀ t, Agree s t ks → Filled t r.params →
+    (∀ c ∈ cs, prove c.family (request t c.inputs) (act t c.result)) →
+    result (act t r.result)
+
+theorem Finish.advance {ks cs s next prove result y}
+    (finish : Finish r ks (c::cs) s prove result)
+    (scope : ∀ i ∈ learn c.inputs, i ∈ ks)
+    (fixed : Agree s next ks) (returned : act next c.result = y)
+    (proof : prove c.family (request s c.inputs) y) :
+    Finish r (observed ks c.result) cs next prove result := by
+  intro t eq filled rest
+  have prior : Agree s t ks :=
+    fun i hi => (eq i (List.mem_append_left _ hi)).trans (fixed i hi)
+  refine finish t prior filled ?_
+  intro b hb
+  rcases List.mem_cons.mp hb with hit | more
+  · subst b
+    have saved : Agree s t (learn c.inputs) := fun i hi => prior i (scope i hi)
+    rw [request_eq saved,agree (x:=c.result) (fun i h => eq i (List.mem_append_right _ h)),returned]
+    exact proof
+  · exact rest b more
+
 private theorem builds {root ks cs s b} (trace : Follows p r root ks cs s b)
-    (finish : ∀ t, Agree s t ks → Filled t r.params →
-      (∀ c ∈ cs, Derives p (request t c.inputs) (act t c.result)) →
-      Derives p root (act t r.result)) :
+    (finish : Finish r ks cs s (fun _ => Derives p) (Derives p root)) :
     Builds (O := Result p) (fun xs y => Derives p xs y.val) b := by
   induction trace with
   | done complete output =>
@@ -397,21 +448,7 @@ private theorem builds {root ks cs s b} (trace : Follows p r root ks cs s b)
     rw [← output]
     exact finish _ (fun _ _ => rfl) complete (by simp)
   | @call ks cs s c k scope _ next hit _ ih =>
-    apply Builds.call
-    intro y proof
-    apply ih y
-    intro t eq filled rest
-    refine finish t (fun i hi =>
-      (eq i (List.mem_append_left _ hi)).trans ((hit y).1 i hi)) filled ?_
-    intro b hb
-    rcases List.mem_cons.mp hb with hitB | more
-    · subst b
-      have saved : Agree s t (learn c.inputs) := fun i hi =>
-        (eq i (List.mem_append_left _ (scope i hi))).trans ((hit y).1 i (scope i hi))
-      rw [request_eq saved,agree (x:=c.result) (fun i h => eq i (List.mem_append_right _ h)),
-        (hit y).2]
-      exact proof
-    · exact rest b more
+    exact .call (fun y h => ih y (finish.advance scope (hit y).1 (hit y).2 h))
 
 -- Invert the actual answer of each recursive premise and extend the
 -- current substitution. No rank is needed to construct this local tree.
@@ -424,15 +461,15 @@ private theorem assemble {ks cs s root}
     ∃ b, Follows p r root ks cs s b := by
   induction cs generalizing ks s with
   | nil =>
-    simp only [callsWith,checkSpine,List.all_eq_true,List.contains_iff] at ok
+    simp only [callsWith,checkSpine,checkSpineBy,List.all_eq_true,List.contains_iff] at ok
     have full : Filled s r.params := fun i hi => given i (ok i (List.mem_append_left _ hi))
     have closedResult : Closed (act s r.result) :=
       closed.mpr (fun i hi => given i (ok i (List.mem_append_right _ hi)))
     let y : Result p root := ⟨_,closedResult,emit s (fun _ _ => rfl) (by simp)⟩
     exact ⟨.done y,.done full rfl⟩
   | cons c cs ih =>
-    simp only [callsWith,checkSpine,Bool.and_eq_true,beq_iff_eq,List.all_eq_true,List.contains_iff,
-      decide_eq_true_eq] at ok
+    simp only [callsWith,checkSpine,checkSpineBy,Option.any,id,Bool.and_eq_true,
+      beq_iff_eq,List.all_eq_true,List.contains_iff,decide_eq_true_eq] at ok
     obtain ⟨⟨⟨⟨⟨⟨len,bound⟩,scope⟩,ty⟩,_⟩,_,cover⟩,rest⟩ := ok
     have localSchema : ∀ i ∈ vars p.output, i < c.inputs.length := by rw [len]; exact schema
     have step (y : Result p (request s c.inputs)) :

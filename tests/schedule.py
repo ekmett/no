@@ -462,6 +462,114 @@ def source_binding():
     run(checker, "--verify-schedule", "Folds::fold", plan, source, reject=True)
 
 
+def group_schedules():
+    def group(path, family, recursive=True):
+        text = run(no, "--schedule", family, path)
+        plan.write_text(text)
+        run(checker, "--verify-schedule", family, plan, path)
+        validate(text, mode="--termination")
+        validate(text, mode="--recursive", reject=not recursive)
+        return text
+
+    # Root selection must not reorder either the complete set of
+    # declarations or the common dictionary of constructor identities.
+    parity = examples / "parity.no"
+    even = group(parity, "even")
+    odd = group(parity, "odd")
+    assert even.partition("\n")[2] == odd.partition("\n")[2]
+    run(checker, "--verify-schedule", "even", plan, parity, reject=True)
+    for mode in (None, "--normalized"):
+        validate(even, mode=mode, reject=True)
+    # The same signature also permits a different, terminating relation
+    # that never switches to odd. Only the source fixes the actual call.
+    first = next(line for line in even.splitlines() if line.startswith("call ") and " odd " in line)
+    alternate = replace(even, first, replace(first, " odd ", " even "))
+    validate(alternate, mode="--recursive")
+    run(checker, "--verify-schedule", "even", plan, parity, reject=True)
+    validate(replace(even, "GROUP-1 even", "GROUP-1 absent"), mode="--termination", reject=True)
+
+    # An edit outside the requested member invalidates its projection.
+    # Removing oddZ leaves descent intact, but odd z is now uncovered.
+    original = parity.read_text().split("%query")[0]
+    library = root / "Parity.no"
+    library.write_text(original)
+    source.write_text("%import Parity. %open Parity.")
+    imported = group(source, "even")
+    run(checker, "--verify-schedule", "Parity::even", plan, source)
+    library.write_text(replace(original, "oddZ : odd z no.", ""))
+    run(checker, "--verify-schedule", "even", plan, source, reject=True)
+    assert group(source, "even", recursive=False) != imported
+    for before, after in [
+        ("bit even odd.", "bit even."),
+        ("%worlds () (even _ _) (odd _ _).", ""),
+        ("%worlds ()", "%block local : block {0 x : unary}. %worlds (local)"),
+    ]:
+        library.write_text(replace(original, before, after))
+        run(no, source)
+        run(no, "--schedule", "even", source, reject=True)
+
+    # Both directions select the same lexicographic order at different
+    # positions. A self call uses a previous cross-family answer.
+    source.write_text("""
+        unary : type.
+        z : unary.
+        s : unary -> unary.
+        ack : unary -> unary -> unary -> type.
+        flip : unary -> unary -> unary -> type.
+        %mode ack +M +N -R.
+        %mode flip +N +M -R.
+        az : {0 n : unary} -> ack z n (s n).
+        asZ : {0 m r : unary} -> flip (s z) m r -> ack (s m) z r.
+        asS : {0 m n k r : unary} ->
+          flip n (s m) k -> ack m k r -> ack (s m) (s n) r.
+        fz : {0 n : unary} -> flip n z (s n).
+        fsZ : {0 m r : unary} -> ack m (s z) r -> flip z (s m) r.
+        fsS : {0 m n k r : unary} ->
+          ack (s m) n k -> flip k m r -> flip (s n) (s m) r.
+        %worlds () (ack _ _ _) (flip _ _ _).
+        %terminates {M N} (ack M N _) (flip N M _).
+        %freeze unary ack flip.
+        %query ack (s (s z)) (s z) _.
+    """)
+    text = group(source, "ack")
+    group(source, "flip")
+    evidence = root / "lex.proof"
+    evidence.write_text(run(no, "--proof", source))
+    run(checker, "--verify-proof", evidence, source)
+    first = next(line for line in text.splitlines() if line.startswith("call "))
+    for before, after in [
+        ("member flip 1 0", "member flip 0 1"),
+        ("member flip 1 0", "member flip 1"),
+        ("member flip 1 0", "member ack 1 0"),
+        (first, replace(first, "flip", "unlisted")),
+        (first, replace(first, "flip", "ack")),
+        (first, first.rsplit(" ", 1)[0]),
+    ]:
+        altered = replace(text, before, after)
+        validate(altered, mode="--termination", reject=True)
+        run(checker, "--verify-schedule", "ack", plan, source, reject=True)
+
+    # Result positions come from the callee, even when arities differ.
+    # The shared-shape recursive checker deliberately rejects this case.
+    source.write_text("""
+        tree : type. z : tree. s : tree -> tree.
+        short : tree -> tree -> type.
+        long : tree -> tree -> tree -> type.
+        %mode short +N -R.
+        %mode long +T +N -R.
+        done : short z z.
+        halt : {0 t : tree} -> long t z z.
+        up : {0 n r : tree} -> long (s n) n r -> short (s n) r.
+        down : {0 n r t : tree} -> short n r -> long t (s n) r.
+        %worlds () (short _ _) (long _ _ _).
+        %terminates M (long _ M _) (short M _).
+        %freeze tree short long.
+        %query short (s (s z)) _.
+    """)
+    group(source, "short", recursive=False)
+    group(source, "long", recursive=False)
+
+
 def check_termination():
     example = examples / "ackermann.no"
     original = example.read_text()
@@ -551,6 +659,7 @@ def constructor_inputs():
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
+    group_schedules()
     check_termination()
     constructor_inputs()
     source_binding()

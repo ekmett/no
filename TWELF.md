@@ -378,9 +378,8 @@ Removing the base clause leaves a terminating relation with a missing
 case. [Recursive checking](#recursive-inputs-from-earlier-answers)
 also requires coverage and a justification for each recursive input.
 The local and normalized modes and the rule-tree interpreter require
-a single measure.
-Cross-family calls can use a lexicographic order in the source checker.
-The indexed schedule projection still expects direct recursion.
+a single measure. [Grouped schedules](#mutually-recursive-schedules)
+also allow lexicographic descent across families.
 
 ## Stable families
 
@@ -526,7 +525,7 @@ records all erased parameters, all direct unrestricted recursive calls
 in telescope order, their full argument lists and the conclusion. Each
 parameter keeps its original level even across a premise proof. The
 reader derives each call's result type by substituting its inputs into
-the **same** output schema.
+the callee's output schema.
 
 For `presApp`, the first result has type `of (lam f) (arr a b)`.
 Only `ofLam` can match. The match supplies `db`, the second result
@@ -550,8 +549,50 @@ that the supplied bytes agree with the projection regenerated from
 the named family, its source and the current imports. When declarations
 use synthesis, supply `--evidence` to replay all required bindings
 and query answers without discovery. A query alone creates no binding
-needed by the projection. The default Lean command reports **local**
-acceptance. It also shows which recursive inputs need a separate proof.
+needed by the projection. For one relation the default Lean command
+reports **local** acceptance and shows which recursive inputs need a
+separate proof.
+
+### Mutually recursive schedules
+
+Choose any member of the termination group as the entry point.
+For [parity](examples/parity.no), one schedule includes both `even`
+and `odd`. Check it against the source, then ask Lean to establish
+descent alone or recursive coverage as well.
+
+```sh
+d=$(mktemp -d)
+p=examples/parity.no
+target/release/no --schedule even "$p" > "$d/plan"
+target/release/no-check --verify-schedule even "$d/plan" "$p"
+formal/.lake/build/bin/no-lean --schedule "$d/plan" --termination
+formal/.lake/build/bin/no-lean --schedule "$d/plan" --recursive
+```
+
+The `NO-SCHEDULE-GROUP-1` header names the entry point. One symbol
+table covers the entire group. Each `member` section names a relation
+and lists its measured positions, followed by its own axes, result
+choices, fields and clauses. Each `call` names its callee after the
+premise level, including calls within a member. All members require
+declared empty worlds and frozen signatures. Changing an imported
+sibling or selecting another root can invalidate the saved projection.
+Single relations retain the `NO-SCHEDULE-2` format.
+
+The [group checker](formal/ScheduleGroup.lean) tracks the family and
+the full input row together. `--termination` checks every member. It
+compares the caller's selected coordinates to the callee's in their
+respective orders. They must have equal measure widths, though their
+input arities and measured positions can differ.
+
+`--recursive` requires a common input arity, identical input axes,
+recursive fields, output schema and constructor choices in the shared
+symbol table. Every member must pass coverage. All calls must support
+[inheritance](#inherited-recursive-inputs) throughout the group, or
+all members must support [constructor trees](#recursive-inputs-from-earlier-answers).
+For each member and each canonical input the theorem gives a result
+and a projected derivation in that member's relation. Removing `oddZ`
+preserves descent but loses coverage even when the entry point is
+`even`. The local and normalized modes accept single relations only.
 
 ## Inherited recursive inputs
 

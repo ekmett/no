@@ -154,49 +154,72 @@ struct Matrix {
     rules: Vec<Id>,
 }
 
-fn matrix(k: &mut Kernel, name: &str, dirs: Option<&[Direction]>) -> Result<Matrix, String> {
-    let family = k.lookup(name)?;
-    let (inputs, split) = k.coverage_inputs(family, dirs)?;
-    if !k.empty_world(family) {
-        return Err("coverage requires a declared empty world".into());
-    }
-    constructor_axes(k, family, inputs, split)
-}
-
-fn constructor_axes(
-    k: &mut Kernel,
+// Identify the participating families before enumerating constructors.
+// A schedule can resolve several of these selections from a single scan.
+struct Selection {
     family: Id,
     inputs: Vec<usize>,
     split: Vec<usize>,
-) -> Result<Matrix, String> {
-    let rules = k.frozen_heads(family)?;
-    let mut axes = Vec::new();
-    let mut ty = k.constant_type(family);
-    let mut j = 0;
-    while let Pi(_, domain, body, _) = k.node(ty) {
-        if split.contains(&j) {
-            let input = k
-                .rigid_head(domain)
-                .ok_or("coverage needs a direct input family")?;
-            if input == NAT {
-                return Err("cannot split the unbounded nat family".into());
+    axes: Vec<Id>,
+}
+
+impl Selection {
+    fn new(k: &Kernel, family: Id, dirs: Option<&[Direction]>) -> Result<Self, String> {
+        let (inputs, split) = k.coverage_inputs(family, dirs)?;
+        let mut axes = Vec::new();
+        let mut ty = k.constant_type(family);
+        let mut j = 0;
+        while let Pi(_, domain, body, _) = k.node(ty) {
+            if split.contains(&j) {
+                let input = k
+                    .rigid_head(domain)
+                    .ok_or("coverage needs a direct input family")?;
+                if input == NAT {
+                    return Err("cannot split the unbounded nat family".into());
+                }
+                axes.push(input);
             }
-            let choices = k.frozen_heads(input)?;
+            j += 1;
+            ty = body;
+        }
+        Ok(Self {
+            family,
+            inputs,
+            split,
+            axes,
+        })
+    }
+
+    fn resolve(
+        self,
+        mut heads: impl FnMut(Id) -> Result<Vec<Id>, String>,
+    ) -> Result<Matrix, String> {
+        let rules = heads(self.family)?;
+        let mut axes = Vec::new();
+        for id in self.axes {
+            let choices = heads(id)?;
             if choices.is_empty() {
                 return Err("coverage needs inhabited constructor signatures".into());
             }
             axes.push(choices);
         }
-        j += 1;
-        ty = body;
+        Ok(Matrix {
+            family: self.family,
+            inputs: self.inputs,
+            split: self.split,
+            axes,
+            rules,
+        })
     }
-    Ok(Matrix {
-        family,
-        inputs,
-        split,
-        axes,
-        rules,
-    })
+}
+
+fn matrix(k: &mut Kernel, name: &str, dirs: Option<&[Direction]>) -> Result<Matrix, String> {
+    let family = k.lookup(name)?;
+    let selection = Selection::new(k, family, dirs)?;
+    if !k.empty_world(family) {
+        return Err("coverage requires a declared empty world".into());
+    }
+    selection.resolve(|id| k.frozen_heads(id))
 }
 
 pub fn covers(k: &mut Kernel, name: &str, dirs: &[Direction]) -> Result<String, String> {

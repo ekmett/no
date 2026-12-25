@@ -31,13 +31,11 @@ def constructorClosed (p : Plan) :=
 
 -- The same substitution law reads a tree from the clause head or a
 -- returned pattern and writes it into a new request or the conclusion.
-theorem constructor_complete {p : Plan} {xs}
-    (valid : covers p = true) (closed : constructorClosed p = true)
-    (wf : WellFounded (Calls p)) (given : Input p xs) :
-    Answer p (fun x => Form (signature p) x 0) xs := by
+theorem constructor_reentry {p : Plan} (closed : constructorClosed p = true) :
+    shapes p = true ∧ Reentry p (fun x => Form (signature p) x 0) := by
   simp only [constructorClosed,constructorClause,Bool.and_eq_true,List.all_eq_true] at closed
   obtain ⟨⟨grammar,shape⟩,rules⟩ := closed
-  apply Reentry.complete _ valid shape wf given
+  refine ⟨shape,?_⟩
   constructor
   · intro r s hr initial
     exact (rowForm_iff (rules r hr).1.1 s).mp (input_form grammar initial)
@@ -48,6 +46,13 @@ theorem constructor_complete {p : Plan} {xs}
     exact (form_act ((rules r hr).2 c hc).2 s).mp
   · intro r s hr
     exact (form_act (rules r hr).1.2 s).mpr
+
+theorem constructor_complete {p : Plan} {xs}
+    (valid : covers p = true) (closed : constructorClosed p = true)
+    (wf : WellFounded (Calls p)) (given : Input p xs) :
+    Answer p (fun x => Form (signature p) x 0) xs := by
+  obtain ⟨shape,law⟩ := constructor_reentry closed
+  exact law.complete valid shape wf given
 
 -- The two ways to establish closure under recursive requests have
 -- the same conclusion. The coverage check needs a single traversal.

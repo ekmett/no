@@ -241,12 +241,14 @@ structure Reentry (p : Plan) (good : P → Prop) : Prop where
   emit : ∀ {r : Clause} {s}, r ∈ p.clauses →
     Known good s (vars r.result) → good (act s r.result)
 
-def Answer (p : Plan) (good : P → Prop) (xs : Row) :=
-  ∃ y : Result p xs, Derives p xs y.val ∧ good y.val
+def AnswerFor (p : Plan) (good : P → Prop) (prove : Row → P → Prop) (xs : Row) :=
+  ∃ y : Result p xs, prove xs y.val ∧ good y.val
+
+abbrev Answer (p : Plan) (good : P → Prop) := AnswerFor p good (Derives p)
 
 -- Extending the substitution can affect the next request. Its original
 -- inputs must stay fixed, so every edge starts at exactly the same root.
-private theorem follow_total {good ks cs b check}
+private theorem follow_total {good ks cs b check prove}
     (law : Reentry p good) (member : r ∈ p.clauses)
     (given : Input p xs) (root : request s r.inputs = xs)
     (seen : ∀ i ∈ learn r.inputs, i ∈ ks)
@@ -254,62 +256,83 @@ private theorem follow_total {good ks cs b check}
     (tail : ∀ c ∈ cs, c ∈ r.calls)
     (scope : checkSpine p r (r.params ++ vars r.result) check ks cs = true)
     (trace : Follows p r xs ks cs s b)
-    (build : Builds (O := Result p) (fun x y => Derives p x y.val) b)
-    (smaller : ∀ child, Calls p child xs → Input p child → Answer p good child) :
-    Answer p good xs := by
+    (finish : Finish r ks cs s prove (prove p.family xs))
+    (smaller : ∀ c ∈ r.calls, ∀ t, request t r.inputs = xs → Input p (request t c.inputs) →
+      AnswerFor p good (prove c.family) (request t c.inputs)) :
+    AnswerFor p good (prove p.family) xs := by
   induction trace with
-  | @done _ s y _ eq =>
-    cases build with
-    | done proof =>
-      refine ⟨y,proof,?_⟩
-      rw [←eq]
-      exact law.emit member fun i hi =>
-        known i (List.contains_iff.mp (List.all_eq_true.mp scope i (List.mem_append_right _ hi)))
+  | @done _ s y full eq =>
+    refine ⟨y,?_⟩
+    rw [←eq]
+    exact ⟨finish _ (fun _ _ => rfl) full (by simp),law.emit member fun i hi =>
+      known i (List.contains_iff.mp (List.all_eq_true.mp scope i (List.mem_append_right _ hi)))⟩
   | @call ks cs s c k visible closed next hit _ ih =>
-    cases build with
-    | call valid =>
-      have mem := tail c (by simp)
-      obtain ⟨here,rest⟩ := Bool.and_eq_true_iff.mp scope
-      have len : c.inputs.length = p.inputs.length := by
-        simp only [Bool.and_eq_true,beq_iff_eq] at here
-        exact here.1.1.1.1.1
-      have child := law.call member mem (root.symm ▸ given) len closed
-        (fun i hi => known i (visible i hi))
-      obtain ⟨y,proof,safe⟩ := smaller _ ⟨r,member,c,mem,s,rfl,root.symm⟩ child
-      obtain ⟨fixed,returned⟩ := hit y
-      have prior : Agree s (next y) (learn r.inputs) := fun i hi => fixed i (seen i hi)
-      have extended : Known good (next y) (observed ks c.result) := by
-        intro i hi
-        rcases List.mem_append.mp hi with old | new
-        · rw [fixed i old]
-          exact known i old
-        · exact law.observe member mem (returned.symm ▸ safe) i new
-      exact ih y ((request_eq prior).trans root)
-        (fun i hi => List.mem_append_left _ (seen i hi)) extended
-        (fun d hd => tail d (List.mem_cons_of_mem _ hd)) rest (valid y proof)
+    have mem := tail c (by simp)
+    obtain ⟨here,rest⟩ := Bool.and_eq_true_iff.mp scope
+    have len : c.inputs.length = p.inputs.length := by
+      simp only [Bool.and_eq_true,beq_iff_eq] at here
+      exact here.1.1.1.1.1
+    have child := law.call member mem (root.symm ▸ given) len closed
+      (fun i hi => known i (visible i hi))
+    obtain ⟨y,proof,safe⟩ := smaller c mem s root child
+    obtain ⟨fixed,returned⟩ := hit y
+    have prior : Agree s (next y) (learn r.inputs) := fun i hi => fixed i (seen i hi)
+    have extended : Known good (next y) (observed ks c.result) := by
+      intro i hi
+      rcases List.mem_append.mp hi with old | new
+      · rw [fixed i old]
+        exact known i old
+      · exact law.observe member mem (returned.symm ▸ safe) i new
+    exact ih y ((request_eq prior).trans root)
+      (fun i h => List.mem_append_left _ (seen i h)) extended
+      (fun d hd => tail d (List.mem_cons_of_mem _ hd)) rest
+      (finish.advance visible fixed returned proof)
+
+-- Discharge one actual clause using results of its named callees.
+-- The caller supplies the induction hypothesis for its call relation.
+theorem Reentry.step {good} {prove : String → Row → P → Prop}
+    (law : Reentry p good) (valid : covers p = true) (shape : shapes p = true)
+    (given : Input p xs)
+    (introRule : ∀ r ∈ p.clauses, ∀ t, Filled t r.params →
+      (∀ c ∈ r.calls, prove c.family (request t c.inputs) (act t c.result)) →
+      prove p.family (request t r.inputs) (act t r.result))
+    (smaller : ∀ r ∈ p.clauses, ∀ c ∈ r.calls, ∀ t,
+      request t r.inputs = xs → Input p (request t c.inputs) →
+      AnswerFor p good (prove c.family) (request t c.inputs)) :
+    AnswerFor p good (prove p.family) xs := by
+  obtain ⟨r,mem,s,b,root,trace,_⟩ := localFollows valid shape given
+  refine follow_total law mem given root (fun _ h => h)
+    (law.enter mem (root.symm ▸ given)) (fun _ h => h) (coversWith.calls valid mem)
+    trace ?_ (smaller r mem)
+  intro t eq full prior
+  rw [←root,←request_eq eq]
+  exact introRule r mem t full prior
 
 theorem Reentry.complete {good} (law : Reentry p good)
     (valid : covers p = true) (shape : shapes p = true)
     (wf : WellFounded (Calls p)) (given : Input p xs) : Answer p good xs := by
   induction xs using wf.induction with
   | h xs ih =>
-    obtain ⟨r,mem,s,b,root,trace,build⟩ := localFollows valid shape given
-    exact follow_total law mem given root (fun _ h => h)
-      (law.enter mem (root.symm ▸ given)) (fun _ h => h) (coversWith.calls valid mem) trace build ih
+    apply law.step (prove := fun _ => Derives p) valid shape given
+    · exact fun _ hr _ full => DerivesVia.apply hr full
+    · exact fun r hr c hc t root => ih _ ⟨r,hr,c,hc,t,rfl,root.symm⟩
 
 -- Inheritance needs no property of the answer. Each recursive input is
 -- already present in the parent at the requested indices.
+theorem inherited_reentry (closed : closedRequests p = true) :
+    shapes p = true ∧ Reentry p (fun _ => True) := by
+  simp only [closedRequests,directCalls,Bool.and_eq_true,List.all_eq_true] at closed
+  obtain ⟨⟨_,shape⟩,direct⟩ := closed
+  refine ⟨shape,fun _ _ _ _ => trivial,?_,fun _ _ _ _ _ => trivial,fun _ _ => trivial⟩
+  intro r c s hr hc parent length ground _
+  refine ⟨by simpa [request] using length,ground,?_⟩
+  intro a ha
+  exact inherited_input shape ha ((direct r hr c hc).2 a ha) length parent
+
 theorem inherited_complete (valid : covers p = true) (closed : closedRequests p = true)
     (wf : WellFounded (Calls p)) (given : Input p xs) :
     ∃ y : Result p xs, Derives p xs y.val := by
-  simp only [closedRequests,directCalls,Bool.and_eq_true,List.all_eq_true] at closed
-  obtain ⟨⟨_,shape⟩,direct⟩ := closed
-  have law : Reentry p (fun _ => True) := by
-    refine ⟨fun _ _ _ _ => trivial,?_,fun _ _ _ _ _ => trivial,fun _ _ => trivial⟩
-    intro r c s hr hc parent length ground _
-    refine ⟨by simpa [request] using length,ground,?_⟩
-    intro a ha
-    exact inherited_input shape ha ((direct r hr c hc).2 a ha) length parent
+  obtain ⟨shape,law⟩ := inherited_reentry closed
   obtain ⟨y,proof,_⟩ := law.complete valid shape wf given
   exact ⟨y,proof⟩
 
@@ -327,6 +350,7 @@ theorem checked_recursive {text : String} (localOk : checkText text = some p)
 
 #print axioms localFollows
 #print axioms inherited_input
+#print axioms Reentry.step
 #print axioms Reentry.complete
 #print axioms inherited_complete
 #print axioms complete

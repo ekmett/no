@@ -2,6 +2,7 @@
 //! arguments. Input axes and the result schema share a namespace. Each
 //! constructor and each clause gets its own local namespace.
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 fn levels(inst: &Instance) -> HashMap<Id, usize> {
@@ -58,51 +59,55 @@ fn context(
     Ok(())
 }
 
-pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
-    let relation = k.lookup(name)?;
-    let (inputs, split) = k.coverage_inputs(relation, None)?;
-    let m = constructor_axes(k, relation, inputs, split)?;
-    let order = k
-        .descent_inputs(m.family)
-        .ok_or("schedule needs a structural descent order")?
-        .iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let last = k.final_output(m.family)?;
-    let mut names = Names::Indexed(HashMap::new());
-    let written = HashSet::new();
-    let mut e = Elab::new(k, &written, &[], None);
-    let goal = e.instance(m.family)?;
-    let mut text = format!("NO-COVER-1 {} 0\n", m.axes.len());
-    let mut axis = input_axes(&mut e, &m, &goal, &mut text, &mut names)?;
+// Prepare all telescopes before looking up constructors. The frozen
+// declarations can then be scanned once even when every member has
+// different input sorts, arities and result families.
+struct Member {
+    selection: Selection,
+    goal: Instance,
+    result: Id,
+}
+
+fn member(
+    e: &mut Elab<'_>,
+    member: Member,
+    outputs: &BTreeMap<Id, usize>,
+    heads: &HashMap<Id, Vec<Id>>,
+    names: &mut Names,
+    text: &mut String,
+) -> Result<(), String> {
+    let Member {
+        selection,
+        goal,
+        result,
+    } = member;
+    let m = selection.resolve(|id| Ok(heads[&id].clone()))?;
+    let last = outputs[&m.family];
+    writeln!(text, "NO-COVER-1 {} 0", m.axes.len()).unwrap();
+    let mut axis = input_axes(e, &m, &goal, text, names)?;
     let target = goal.slots[last].domain;
-    let family =
-        e.k.rigid_head(target)
-            .filter(|&h| h != NAT && h != INT)
-            .ok_or("expected an indexed result family")?;
     row(
         e.k,
         "output",
         &[target],
         &mut levels(&goal),
-        &mut text,
-        &mut names,
+        text,
+        names,
         true,
     )?;
-    for id in e.k.frozen_heads(family)? {
+    for &id in &heads[&result] {
         let choice = e.instance(id)?;
         row(
             e.k,
             "choice",
             &[choice.value, choice.result],
             &mut levels(&choice),
-            &mut text,
-            &mut names,
+            text,
+            names,
             true,
         )?;
     }
-    context(&mut e, &m, &goal, family, &mut text, &mut names)?;
+    context(e, &m, &goal, result, text, names)?;
     // Project exactly the recursive fields of the frozen input constructors.
     // A hypothetical field keeps its graded telescope. Its local variables
     // are fresh above the shared variables of all constructor axes.
@@ -117,23 +122,15 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
                 &format!("arg {i} {}", q.name()),
                 &[dom],
                 &mut axis.levels,
-                &mut text,
-                &mut names,
+                text,
+                names,
                 false,
             )?;
             let x = e.fresh(m.family, i);
             axis.levels.insert(x, i);
             ty = e.k.subst(body, x)?;
         }
-        row(
-            e.k,
-            "domain",
-            &[ty],
-            &mut axis.levels,
-            &mut text,
-            &mut names,
-            false,
-        )?;
+        row(e.k, "domain", &[ty], &mut axis.levels, text, names, false)?;
     }
     for id in m.rules {
         writeln!(text, "clause {}", e.k.spelling(id).ok_or("unnamed rule")?).unwrap();
@@ -145,27 +142,18 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
                 (Binder::Named(_), Qty::Zero) => writeln!(text, "named {i}").unwrap(),
                 (Binder::Arrow, Qty::Many) => {
                     let (callee, args) = spine(e.k, s.domain);
-                    if callee != m.family || args.len() != last + 1 {
-                        return Err("schedule requires direct recursive calls".into());
+                    let output = *outputs
+                        .get(&callee)
+                        .ok_or("schedule requires direct calls in the termination group")?;
+                    if args.len() != output + 1 {
+                        return Err("wrong recursive premise arity".into());
                     }
-                    row(
-                        e.k,
-                        &format!("call {i}"),
-                        &args[..last],
-                        &mut vars,
-                        &mut text,
-                        &mut names,
-                        false,
-                    )?;
-                    row(
-                        e.k,
-                        "match",
-                        &args[last..],
-                        &mut vars,
-                        &mut text,
-                        &mut names,
-                        true,
-                    )?;
+                    let mut tag = format!("call {i}");
+                    if outputs.len() > 1 {
+                        write!(tag, " {}", e.k.spelling(callee).ok_or("unnamed callee")?).unwrap();
+                    }
+                    row(e.k, &tag, &args[..output], &mut vars, text, names, false)?;
+                    row(e.k, "match", &args[output..], &mut vars, text, names, true)?;
                 }
                 _ => return Err("schedule expects erased parameters and unrestricted calls".into()),
             }
@@ -174,35 +162,85 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
         if head != m.family || args.len() != last + 1 {
             return Err("schedule requires a direct clause head".into());
         }
-        row(
-            e.k,
-            "head",
-            &args[..last],
-            &mut vars,
-            &mut text,
-            &mut names,
-            true,
-        )?;
-        row(
-            e.k,
-            "return",
-            &args[last..],
-            &mut vars,
-            &mut text,
-            &mut names,
-            true,
-        )?;
+        row(e.k, "head", &args[..last], &mut vars, text, names, true)?;
+        row(e.k, "return", &args[last..], &mut vars, text, names, true)?;
         text.push_str("end\n");
+    }
+    Ok(())
+}
+
+// A single global symbol table identifies shared constructors. Member
+// bodies keep disjoint lexical levels, including their output schemas.
+pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
+    let relation = k.lookup(name)?;
+    let group = k
+        .descent_group(relation)
+        .ok_or("schedule needs a structural descent order")?;
+    let mut outputs = BTreeMap::new();
+    for &id in group.keys() {
+        if group.len() > 1 && !k.empty_world(id) {
+            return Err("group schedules require declared empty worlds".into());
+        }
+        outputs.insert(id, k.final_output(id)?);
+    }
+    let written = HashSet::new();
+    let mut e = Elab::new(k, &written, &[], None);
+    let mut families = BTreeSet::new();
+    let mut members = Vec::new();
+    for (&family, &last) in &outputs {
+        let selection = Selection::new(e.k, family, None)?;
+        let goal = e.instance(family)?;
+        let result =
+            e.k.rigid_head(goal.slots[last].domain)
+                .filter(|&h| h != NAT && h != INT)
+                .ok_or("expected an indexed result family")?;
+        families.extend([family, result]);
+        families.extend(selection.axes.iter().copied());
+        members.push(Member {
+            selection,
+            goal,
+            result,
+        });
+    }
+    let declarations = e.k.frozen_members(&families)?;
+    let mut heads: HashMap<_, Vec<_>> = families.into_iter().map(|f| (f, Vec::new())).collect();
+    for (id, owner) in declarations {
+        heads.get_mut(&owner).unwrap().push(id);
+    }
+    let mut names = Names::Indexed(HashMap::new());
+    let mut text = String::new();
+    let mut header = if outputs.len() > 1 {
+        format!("NO-SCHEDULE-GROUP-1 {name}")
+    } else {
+        format!("NO-SCHEDULE-2 {name}")
+    };
+    for m in members {
+        let family = m.selection.family;
+        let order =
+            e.k.descent_inputs(family)
+                .ok_or("missing schedule order")?
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+        if outputs.len() > 1 {
+            writeln!(
+                text,
+                "member {} {order}",
+                e.k.spelling(family).ok_or("unnamed schedule member")?
+            )
+            .unwrap();
+        } else {
+            write!(header, " {order}").unwrap();
+        }
+        member(&mut e, m, &outputs, &heads, &mut names, &mut text)?;
     }
     let Names::Indexed(ids) = names else {
         unreachable!()
     };
     let mut symbols = vec![""; ids.len()];
     for (t, i) in ids {
-        symbols[i] = e.k.spelling(t).ok_or("unnamed coverage constant")?;
+        symbols[i] = k.spelling(t).ok_or("unnamed coverage constant")?;
     }
-    Ok(format!(
-        "NO-SCHEDULE-2 {name} {order}\nsymbols {}\n{text}",
-        symbols.join(" ")
-    ))
+    Ok(format!("{header}\nsymbols {}\n{text}", symbols.join(" ")))
 }

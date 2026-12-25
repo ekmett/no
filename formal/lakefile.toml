@@ -18,6 +18,7 @@ roots = [
   "Inheritance",
   "ConstructorForm",
   "AnswerInduction",
+  "ScheduleGroup",
   "Transport",
   "Worlds",
   "Freeze",

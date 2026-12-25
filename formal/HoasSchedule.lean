@@ -177,11 +177,11 @@ theorem scheduled {Γ m n f v w a b}
 
 -- Neither premise positions nor parameter levels are fixed. Vary the
 -- two computed expressions independently, keeping all other fields.
-example (i j k f v db dv : Nat) (m n w a b e₁ e₂ e₃ d₁ d₂ out src arg : P) :
-    let first : Call := ⟨i,[m,.app (.symbol 4) (.var f),.app (.app (.symbol 0) a) b,e₁,d₁],
+example (family : String) (i j k f v db dv : Nat) (m n w a b e₁ e₂ e₃ d₁ d₂ out src arg : P) :
+    let first : Call := ⟨i,family,[m,.app (.symbol 4) (.var f),.app (.app (.symbol 0) a) b,e₁,d₁],
       .app (.app (.app (.app (.symbol 2) a) (.var f)) b) (.var db)⟩
-    let second : Call := ⟨j,[n,.var v,a,e₂,d₂],.var dv⟩
-    let third : Call := ⟨k,[src,w,b,e₃,arg],out⟩
+    let second : Call := ⟨j,family,[n,.var v,a,e₂,d₂],.var dv⟩
+    let third : Call := ⟨k,family,[src,w,b,e₃,arg],out⟩
     (link ["arr","ofLam","lam"] first second third).isSome = true ↔
       src = .app (.var f) (.var v) ∧ arg = .app (.app (.var db) (.var v)) (.var dv) := by
   simp [link,named,Fields.row]
