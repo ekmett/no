@@ -3254,6 +3254,14 @@ magnitude of 1. A gap can move that predecessor to a different run.
 support gives no minimum. A minimum of zero means a legal rank
 makes the multiplier vanish.
 
+The same scan records the original ranks where a probe found zero.
+`zeroPositions_length` bounds that list by two. For a nonconstant
+multiplier, `zeroPositions_exact` proves it contains every surviving
+root. A constant zero multiplier can vanish throughout a run while
+only the first and last positions are probed. A zero identifies a
+case for checking the original constraints. Removing that position
+requires a separate contradiction.
+
 #### Checking signed arithmetic through a producer schedule
 
 An arithmetic definition can outgrow a quadratic projection while

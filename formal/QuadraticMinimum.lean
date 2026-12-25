@@ -161,6 +161,149 @@ theorem zero_iff (normal : Normal runs) (f : Form) :
   rw [minimum_eq normal,List.min?_eq_some_iff]
   simp [List.mem_map]
 
+def zeroPositions (f : Form) (rs : List Span) :=
+  (positions f rs).filter fun i => (select rs i).any fun x => f.read x == 0
+
+theorem zeroPositions_iff {i} : i ∈ zeroPositions f runs ↔
+    i ∈ positions f runs ∧ ∃ x, select runs i = some x ∧ f.read x = 0 := by
+  rw [zeroPositions,List.mem_filter]
+  cases select runs i <;> simp
+
+theorem zeroPositions_order (f : Form) (rs : List Span) :
+    (zeroPositions f rs).Pairwise (· < ·) := (order f rs).filter _
+
+private theorem count {xs ys : List Nat} (unique : xs.Nodup) (sub : xs ⊆ ys) :
+    xs.length ≤ ys.length := by
+  induction xs generalizing ys with
+  | nil => exact Nat.zero_le _
+  | cons i xs ih =>
+    obtain ⟨fresh,rest⟩ := List.nodup_cons.mp unique
+    have present := sub List.mem_cons_self
+    have pos := List.length_pos_of_mem present
+    have h := ih (ys:=ys.erase i) rest (by
+      intro j mem
+      exact (List.mem_erase_of_ne (fun (eq : j = i) => fresh (eq ▸ mem))).mpr
+        (sub (List.mem_cons_of_mem _ mem)))
+    rw [List.length_erase_of_mem present] at h
+    rw [List.length_cons]
+    omega
+
+private theorem flat (normal : Normal runs) (p : SpanRows.Poly)
+    (a : p.y = 0) (b : p.x = 0) {j} (cut : j ∈ ranks runs p false) : j = 0 := by
+  obtain ⟨live,h|h|change⟩ := (ranks_iff normal _ _ _).mp cut
+  · exact h
+  · simpa [QuadraticProfiles.turn,a] using h
+  · have now : j < (values runs).length := by rwa [length]
+    have prev : j-1 < (values runs).length := by omega
+    simp [RunProfiles.atRank,select_eq,now,prev,observe,SpanCheck.eval,QuadraticBounds.term,a,b] at change
+
+-- Even a constant-zero form posts at most the first and last ranks.
+theorem zeroPositions_length (normal : Normal runs) (f : Form) :
+    (zeroPositions f runs).length ≤ 2 := by
+  have nd : (zeroPositions f runs).Nodup := (zeroPositions_order ..).imp Nat.ne_of_lt
+  by_cases active : f.raw.y ≠ 0 ∨ f.raw.x ≠ 0
+  · let xs := QuadraticBounds.roots f.raw.y f.raw.x f.raw.bias 0
+    have sub : zeroPositions f runs ⊆ xs.filterMap (rank runs) := by
+      intro i hit
+      obtain ⟨_,x,read,zero⟩ := zeroPositions_iff.mp hit
+      refine List.mem_filterMap.mpr ⟨x,?_,(normal.rank_iff x i).mpr read⟩
+      rw [←raw_eval] at zero
+      exact (QuadraticBounds.roots_iff active _ _ _).mpr
+        (by simpa [SpanCheck.eval,Int.add_comm] using zero)
+    exact Nat.le_trans (count nd sub) (Nat.le_trans (List.length_filterMap_le ..)
+      (QuadraticBounds.roots_length ..))
+  · apply Nat.le_trans (count (ys := [0,size runs-1]) nd ?_) (Nat.le_refl 2)
+    intro i hit
+    have first {j} (h : j ∈ ranks runs f.raw false) := flat normal f.raw (by omega) (by omega) h
+    obtain ⟨_,last|cut|next⟩ := (positions_iff normal f _).mp (zeroPositions_iff.mp hit).1
+    · exact List.mem_cons_of_mem _ (List.mem_singleton.mpr (by omega))
+    · simp [first cut]
+    · have := first next
+      omega
+
+private theorem separated (f : Form) (active : f.raw.y ≠ 0 ∨ f.raw.x ≠ 0)
+    {a b : Int} (lt : a < b) (half : right f.raw a = right f.raw b) :
+    f.read a ≠ f.read b := by
+  intro eq
+  have sec := QuadraticProfiles.secant f.raw a b
+  rw [raw_eval,raw_eval,eq,Int.sub_self,Int.mul_zero] at sec
+  have opposite := (Int.mul_eq_zero.mp sec.symm).resolve_left (by omega)
+  have vanish : QuadraticProfiles.derivative f.raw a = 0 := by
+    by_cases flat : f.raw.y = 0
+    · simp [QuadraticProfiles.derivative,flat] at opposite ⊢
+      omega
+    by_cases pos : 0 < f.raw.y <;> simp [right,flat,pos] at half <;> omega
+  unfold QuadraticProfiles.derivative at opposite vanish
+  have diff : 2*f.raw.y*(b-a) = 0 := by rw [Int.mul_sub]; omega
+  have flat := (Int.mul_eq_zero.mp diff).resolve_right (by omega)
+  rw [flat,Int.zero_mul] at vanish
+  omega
+
+private theorem uncut (normal : Normal runs) {i : Nat} {a b : Int}
+    (lo : select runs i = some a) (hi : select runs (i+1) = some b)
+    (miss : i+1 ∉ ranks runs f.raw false) :
+    right f.raw a = right f.raw b ∧ (f.read a < 0 ↔ f.read b < 0) := by
+  have step : i+1 < size runs := by
+    rw [← length]
+    rw [select_eq] at hi
+    exact (List.getElem?_eq_some_iff.mp hi).choose
+  have steady : i+1 ≠ QuadraticProfiles.turn runs f.raw :=
+    fun eq => miss ((ranks_iff normal _ _ _).mpr ⟨step,.inr (.inl eq)⟩)
+  have same : RunProfiles.atRank runs (observe f.raw false) i =
+      RunProfiles.atRank runs (observe f.raw false) (i+1) :=
+    Classical.byContradiction fun neq => miss ((ranks_iff normal _ _ _).mpr ⟨step,.inr (.inr neq)⟩)
+  constructor
+  · rw [select_eq] at lo hi
+    obtain ⟨ha,rfl⟩ := List.getElem?_eq_some_iff.mp lo
+    obtain ⟨hb,rfl⟩ := List.getElem?_eq_some_iff.mp hi
+    rw [Bool.eq_iff_iff,turn_at normal _ ha,turn_at normal _ hb]
+    omega
+  · simpa [RunProfiles.atRank,lo,hi,observe,CellProfiles.shape,raw_eval] using same
+
+-- A zero strictly inside one piece would be between two nonnegative
+-- neighbors. One would also have to vanish, contradicting strictness.
+theorem zeroPositions_exact (normal : Normal runs) (active : f.raw.y ≠ 0 ∨ f.raw.x ≠ 0) (i) :
+    i ∈ zeroPositions f runs ↔ ∃ x, select runs i = some x ∧ f.read x = 0 := by
+  rw [zeroPositions_iff]
+  refine ⟨And.right,fun found => ⟨?_,found⟩⟩
+  obtain ⟨x,read,zero⟩ := found
+  rw [select_eq] at read
+  obtain ⟨live,eq⟩ := List.getElem?_eq_some_iff.mp read
+  apply (positions_iff normal f i).mpr
+  have legal : i < size runs := by rwa [←length]
+  refine ⟨legal,?_⟩
+  cases i with
+  | zero => exact .inr (.inl ((ranks_iff normal _ _ _).mpr ⟨legal,.inl rfl⟩))
+  | succ i =>
+    apply Classical.byContradiction
+    intro nope
+    obtain ⟨last,left,right⟩ := show i+1+1 ≠ size runs ∧ i+1 ∉ ranks runs f.raw false ∧
+        i+1+1 ∉ ranks runs f.raw false by simpa only [not_or] using nope
+    have u : i < (values runs).length := by omega
+    have v : i+1+1 < (values runs).length := by rw [length]; omega
+    have source : select runs (i+1) = some x := (select_eq ..).trans read
+    have start : select runs i = some (values runs)[i] := by rw [select_eq,List.getElem?_eq_getElem u]
+    have stop : select runs (i+1+1) = some (values runs)[i+1+1] := by
+      rw [select_eq,List.getElem?_eq_getElem v]
+    obtain ⟨same,sign⟩ := uncut normal start source left
+    obtain ⟨also,sgn⟩ := uncut normal source stop right
+    have lt := List.pairwise_iff_getElem.mp normal.sorted
+    have a : (values runs)[i] < x := eq ▸ lt i _ u live (Nat.lt_succ_self _)
+    have b : x < (values runs)[i+1+1] := eq ▸ lt _ _ live v (Nat.lt_succ_self _)
+    have ne := separated f active a same
+    have notEqual := separated f active b also
+    have lo := (side (Int.le_of_lt a) (Int.le_of_lt b) (same.trans also)).1
+    simp only [raw_eval] at lo
+    omega
+
+-- Two separated roots, a repeated root, and a whole zero interval.
+#guard zeroPositions ⟨⟨0,1,-4⟩,0,0⟩ [⟨-5,-1⟩,⟨1,3⟩] == [3,6]
+#guard zeroPositions ⟨⟨0,1,0⟩,0,0⟩ [⟨-3,3⟩] == [3]
+#guard zeroPositions ⟨⟨0,0,0⟩,0,0⟩ [⟨-3,3⟩] == [0,6]
+
+#print axioms zeroPositions_length
+#print axioms zeroPositions_exact
+
 -- Before a sign flip, before a turn over a hole, and at the final rank.
 #guard minimum ⟨⟨0,1,-8⟩,0,0⟩ [⟨-10,-1⟩] == some 1
 #guard minimum ⟨⟨0,1,0⟩,0,1⟩ [⟨-8,-1⟩,⟨2,8⟩] == some 2
