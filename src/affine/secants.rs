@@ -140,7 +140,46 @@ fn constrain(p: &mut Pool, d: &mut Domain, zero_at: Word, cols: &mut Vec<Column>
 type Target = (Id, View);
 type Shifted = ((Id, bool), Column);
 
+// If r−σ*t belongs to delta, r belongs to delta+σ*t.
+fn absolute(
+    p: &mut Pool,
+    delta: &Domain,
+    reflected: bool,
+    target: &Domain,
+    limit: usize,
+) -> Domain {
+    let mut signed = Domain::default();
+    signed.intersect_bounds(
+        p,
+        View {
+            reflected,
+            offset: zero(),
+        },
+        target,
+    );
+    let mut out = Domain::sum(p, delta, &signed);
+    out.limit(p, limit);
+    out
+}
+
 impl Column {
+    fn tighten(&mut self, p: &mut Pool, view: View, src: &Domain) -> bool {
+        if src.limits() == (None, None) {
+            return false;
+        }
+        let mut d = Domain::default();
+        if let Some(lo) = self.low {
+            d.lower(p, lo);
+        }
+        if let Some(hi) = self.high {
+            d.upper(p, hi);
+        }
+        d.intersect_bounds(p, view, src);
+        let changed = d.limits() != (self.low, self.high);
+        (self.low, self.high) = d.limits();
+        changed
+    }
+
     fn signed(mut self, p: &mut Pool, peer: Option<Id>, (id, reflected): (Id, bool)) -> Shifted {
         // At a grounded peer the second factor is 0-v. Negating
         // its offset and interval flips the entire product, letting
@@ -164,6 +203,23 @@ pub(super) enum Source {
     Shift(Target),
 }
 
+impl Source {
+    fn slot(self) -> Target {
+        match self {
+            Self::Output(x) | Self::Shift(x) => x,
+        }
+    }
+}
+
+type Group = std::ops::Range<usize>;
+
+#[derive(Clone, Copy)]
+struct Batch<'a> {
+    root: Id,
+    groups: &'a [Group],
+    publish: bool,
+}
+
 type Anchor = (Id, Option<Id>, Word);
 #[derive(Default)]
 pub(super) struct Secants {
@@ -175,7 +231,7 @@ pub(super) struct Secants {
     // fan-out decision of the initial pass.
     pending: Vec<((Id, Id, bool), Vec<Target>)>,
     doubles: Vec<(Id, Restrictions)>,
-    groups: Vec<std::ops::Range<usize>>,
+    groups: Vec<Group>,
 }
 
 impl Secants {
@@ -228,7 +284,7 @@ impl Secants {
     fn relative(
         &self,
         p: &mut Pool,
-        (root, peer, _): Anchor,
+        key @ (_, peer, _): Anchor,
         (r, view): Target,
         offset: Word,
         out: &mut Vec<Shifted>,
@@ -243,9 +299,21 @@ impl Secants {
             .signed(p, peer, (r, view.reflected)),
         );
 
+        self.links(key, r, |t, minus, delta| {
+            let mut interval = Domain::default();
+            interval.intersect_bounds(p, view, delta);
+            let (low, high) = interval.limits();
+            out.push(Column { offset, low, high }.signed(p, peer, (t, view.reflected != minus)));
+        });
+    }
+
+    fn links(&self, (root, peer, _): Anchor, r: Id, mut visit: impl FnMut(Id, bool, &Domain)) {
         // When both sides fan out, keep r as the shared boundary.
         // Otherwise each extra column belongs to one product or one
         // difference. The original constraints stay in the live queue.
+        if self.differences.is_empty() {
+            return;
+        }
         let mut links = self.differences.range((r, 0, false)..=(r, Id::MAX, true));
         let Some(first) = links.next() else { return };
         if self.shared[&r] && links.next().is_some() {
@@ -255,10 +323,7 @@ impl Secants {
             if t == root || Some(t) == peer {
                 continue;
             }
-            let mut interval = Domain::default();
-            interval.intersect_bounds(p, view, &link.fixed);
-            let (low, high) = interval.limits();
-            out.push(Column { offset, low, high }.signed(p, peer, (t, view.reflected != minus)));
+            visit(t, minus, &link.fixed);
         }
     }
 
@@ -320,14 +385,84 @@ impl Secants {
         Ok((!self.groups.is_empty()).then_some(self))
     }
 
-    // Spend each retained group at most once. Every observation reads
-    // the same snapshot. A derived slope cannot wake this scan again.
-    pub(super) fn refresh(
-        mut self,
+    // An output can feed another product group as an absolute
+    // endpoint. All groups narrowing the same root form one job.
+    // Register each distinct supplier once, even with repeated ports.
+    fn schedule(&self) -> Vec<Batch<'_>> {
+        let root = |g: &Group| {
+            let (r, ..) = self.rows[g.start].0;
+            r
+        };
+        let jobs: Vec<_> = self
+            .groups
+            .chunk_by(|a, b| root(a) == root(b))
+            .map(|gs| Batch {
+                root: root(&gs[0]),
+                groups: gs,
+                publish: false,
+            })
+            .collect();
+        if jobs.len() < 2 {
+            return jobs;
+        }
+        let mut readers: std::collections::HashMap<_, Vec<usize>> =
+            jobs.iter().map(|j| (j.root, vec![])).collect();
+        let mut waiting = vec![0usize; jobs.len()];
+        let mut order = Vec::with_capacity(jobs.len());
+        for (i, job) in jobs.iter().enumerate() {
+            let mut reads = |id| {
+                if id == job.root {
+                    return;
+                }
+                if let Some(used) = readers.get_mut(&id) {
+                    if used.last() != Some(&i) {
+                        used.push(i);
+                        waiting[i] += 1;
+                    }
+                }
+            };
+            for range in job.groups {
+                for &(key, _, source) in &self.rows[range.clone()] {
+                    let Some(source) = source else { continue };
+                    let (r, _) = source.slot();
+                    reads(r);
+                    if matches!(source, Source::Output(_)) {
+                        self.links(key, r, |t, _, _| reads(t));
+                    }
+                }
+            }
+            if waiting[i] == 0 {
+                order.push(*job);
+            }
+        }
+        let mut head = 0;
+        while head < order.len() {
+            let edges = &readers[&order[head].root];
+            order[head].publish = !edges.is_empty();
+            for &i in edges {
+                waiting[i] -= 1;
+                if waiting[i] == 0 {
+                    order.push(jobs[i]);
+                }
+            }
+            head += 1;
+        }
+        // Cycles and jobs still waiting on them read the same final
+        // acyclic snapshot. No edge can cause a job to run twice.
+        order.extend(
+            jobs.into_iter()
+                .zip(waiting)
+                .filter_map(|(job, n)| (n != 0).then_some(job)),
+        );
+        order
+    }
+
+    fn snapshot(
+        &mut self,
         p: &mut Pool,
-        roots: &mut Domains,
+        roots: &Domains,
         limit: usize,
-    ) -> Result<Vec<Id>, ()> {
+    ) -> Result<(Domains, std::collections::HashSet<Id>), ()> {
         // In a+b=c the two inputs may be images of one root.
         // The existing difference table then records r−(−r)=2r.
         // Read the original boundary even if an additive aggregate
@@ -351,12 +486,11 @@ impl Secants {
             }
             inputs.insert(r, d);
         }
-        let input = |r| inputs.get(&r).or_else(|| roots.get(&r));
         let mut updated = std::collections::HashSet::new();
         for (key, sources) in std::mem::take(&mut self.pending) {
             let mut bounds = Domain::default();
             for (root, view) in sources {
-                if let Some(source) = input(root) {
+                if let Some(source) = inputs.get(&root).or_else(|| roots.get(&root)) {
                     bounds.intersect_bounds(p, view, source);
                 }
             }
@@ -370,58 +504,85 @@ impl Secants {
                 updated.insert(key.0);
             }
         }
+        Ok((inputs, updated))
+    }
+
+    // Consume each group at most once. New supplier bounds feed
+    // absolute endpoints. Relative observations share one snapshot.
+    pub(super) fn refresh(
+        mut self,
+        p: &mut Pool,
+        roots: &mut Domains,
+        limit: usize,
+    ) -> Result<Vec<Id>, ()> {
+        let (mut inputs, updated) = self.snapshot(p, roots, limit)?;
         let mut result = Domains::new();
         let mut cols = vec![];
         let mut shifted = vec![];
-        for range in &self.groups {
-            let group = &self.rows[range.clone()];
-            let (root, _, anchor) = group[0].0;
-            let mut live = false;
-            let mut relative = false;
-            cols.clear();
-            shifted.clear();
-            for &(_, mut col, source) in group {
-                if let Some(Source::Output(target) | Source::Shift(target)) = source {
-                    let (r, view) = target;
-                    relative |= matches!(source, Some(Source::Output(_))) && updated.contains(&r);
-                    if let Some(src) = input(r).filter(|src| src.limits() != (None, None)) {
-                        let mut d = Domain::default();
-                        if let Some(lo) = col.low {
-                            d.lower(p, lo);
+        for job in self.schedule() {
+            let root = job.root;
+            let mut bound = Domain::default();
+            let input = |r| inputs.get(&r).or_else(|| roots.get(&r));
+            for range in job.groups {
+                let group = &self.rows[range.clone()];
+                let (_, _, anchor) = group[0].0;
+                let mut live = false;
+                let mut relative = false;
+                cols.clear();
+                shifted.clear();
+                for &(key, mut col, source) in group {
+                    if let Some(source) = source {
+                        let (r, view) = source.slot();
+                        if let Some(src) = input(r) {
+                            live |= col.tighten(p, view, src);
                         }
-                        if let Some(hi) = col.high {
-                            d.upper(p, hi);
+                        if matches!(source, Source::Output(_)) {
+                            relative |= updated.contains(&r);
+                            // A fixed interval on r−σ*t becomes an absolute
+                            // bound on r once the supplier t is bounded.
+                            if !inputs.is_empty() {
+                                self.links(key, r, |t, reflected, delta| {
+                                    let Some(d) = inputs.get(&t) else { return };
+                                    let interval = absolute(p, delta, reflected, d, limit);
+                                    live |= col.tighten(p, view, &interval);
+                                });
+                            }
                         }
-                        d.intersect_bounds(p, view, src);
-                        live |= d.limits() != (col.low, col.high);
-                        (col.low, col.high) = d.limits();
+                    }
+                    if col.low.is_some() || col.high.is_some() {
+                        cols.push(col);
                     }
                 }
-                if col.low.is_some() || col.high.is_some() {
-                    cols.push(col);
+                if live {
+                    constrain(p, &mut bound, anchor, &mut cols);
                 }
-            }
-            if live {
-                constrain(p, result.entry(root).or_default(), anchor, &mut cols);
-            }
-            if relative {
-                for &(key, col, source) in group {
-                    if let Some(Source::Output(target)) = source {
-                        self.relative(p, key, target, col.offset, &mut shifted);
+                if relative {
+                    for &(key, col, source) in group {
+                        if let Some(Source::Output(target)) = source {
+                            self.relative(p, key, target, col.offset, &mut shifted);
+                        }
                     }
+                    constrain_signed(p, &mut bound, anchor, &mut cols, &mut shifted);
                 }
-                constrain_signed(
-                    p,
-                    result.entry(root).or_default(),
-                    anchor,
-                    &mut cols,
-                    &mut shifted,
-                );
             }
+            bound.limit(p, limit);
+            if bound.limits() == (None, None) {
+                continue;
+            }
+            if job.publish {
+                let local = inputs.entry(root).or_default();
+                if let Some(old) = roots.get(&root) {
+                    local.intersect_bounds(p, View::translation(zero()), old);
+                }
+                local.intersect_bounds(p, View::translation(zero()), &bound);
+                if local.empty(p) {
+                    return Err(());
+                }
+            }
+            result.insert(root, bound);
         }
         let mut changed = Vec::new();
-        for (root, mut bound) in result {
-            bound.limit(p, limit);
+        for (root, bound) in result {
             let d = roots.entry(root).or_default();
             let old = d.limits();
             d.intersect_bounds(p, View::translation(zero()), &bound);

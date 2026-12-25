@@ -1298,14 +1298,57 @@ difference `x*(y+h)−x`. Dividing by two gives intervals on
 `x*(y−1)` and `x*(y−1+h)`. Subtracting now bounds `h*x`. A repeated
 sum `r+r` supplies the same bound through the difference `r−(−r)`.
 
-Only if the queue, sparse windows and additive regions still leave
-the choice open does the observer revisit the retained groups. It
-reads one snapshot of the product outputs and signed differences,
-recomputes slopes where endpoints changed, and wakes the original
-readers of tightened roots. This uses the remaining queue credits.
-There is no second refresh, even if a new endpoint could help another
-group. A shifted factor uses its comparison slot for bounds only.
-That slot cannot create an equality with an unrelated product.
+If the queue, sparse windows and additive regions still leave the
+choice open, the observer spends one visit per retained group.
+It reads signed differences from a single snapshot. For absolute
+endpoints, groups with the same anchored root work together. When
+that root supplies another group's product output, the consumer
+can use its newly tightened interval, clipped to the same size limit.
+A known interval on `r−σ*t` can now bound `r` by adding the new interval
+on `σ*t`. As in the initial scan, the observer follows this link only
+if `r` has one product or one difference. A shifted factor uses its
+comparison slot for bounds only.
+
+For example, let an earlier group place `a` within `w` of `A`.
+The interval may be too wide for direct enumeration. If `u*v = a`
+and `u*(v+h) = K`, a later group can divide the interval
+`[K−A−w,K−A+w]` by `h`. When `|h| > 2*w`, at most one integer
+`u` survives.
+
+Each supplier releases its readers once. Cycles and groups still
+waiting on them use the same snapshot after all acyclic updates.
+Finally the observer wakes the original readers of tightened roots,
+in root order, with the remaining queue credits. A later change
+does not trigger another slope calculation.
+
+This can change a search address. Save the following query as
+`bands.no` to see the distinction.
+
+```
+p : int -> int -> int -> int -> type = b a v u =>
+  lt -1 (mul 2 a) &
+  lt (mul 2 a) 12000001 &
+  lt 53999999799997 (mul 2 (mul a b)) &
+  lt (mul 2 (mul a b)) 54000000200003 &
+  lt 54000005799997 (mul 2 (mul a (add b 1))) &
+  lt (mul 2 (mul a (add b 1))) 54000006200003 &
+  not (ne a (mul u v)) &
+  not (ne (mul u (add v 1000000)) 13000000).
+%query all p _ _ _ _.
+```
+
+At commit `3043410`, `no --bits - bands.no` requested one of
+four choices. Only `--bits 10` succeeded, with interval `[2/4,3/4)`.
+The new bounds remove all three dead leaves. The empty prefix now
+returns `p 9000000 3000000 300000 10` on `[0/1,1/1)`. Replaying
+an old bit string can therefore consume fewer bits or reach a
+different leaf. Use the original search version to replay its tree.
+
+With `no --draw-answers --trace-draws --seed 19 bands.no`, the
+trace shortens from four draws to one. The successful path gains
+mass from `1/4` to `1`. Both searches have one checked witness
+and one distinct answer, whose probability stays `1/1`. Uniform
+answer draws count keys independently of search path mass.
 
 ### Rejecting impossible arithmetic branches
 

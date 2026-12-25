@@ -10,9 +10,12 @@ if not __debug__ or len(sys.argv) != 2:
 no = Path(sys.argv[1]).resolve()
 
 
-def run(src, *opts):
+def run(src, *opts, error=None):
     source.write_text(src)
     proc = subprocess.run([no, *opts, source], text=True, capture_output=True, timeout=10)
+    if error is not None:
+        assert proc.returncode == 2 and not proc.stdout and error in proc.stderr, (src, opts, proc)
+        return
     assert proc.returncode == 0, (src, opts, proc.stderr)
     return proc.stdout.splitlines()
 
@@ -208,6 +211,54 @@ with tempfile.TemporaryDirectory() as tmp:
     body = " & ".join(guards).replace("int_add y", "int_add z")
     check(f"p : int -> int -> int -> type = x y z => {body}. %query p _ _ _.",
           ["unresolved"])
+    # The first two bands bound A = R²*V too loosely to choose it.
+    # The width is less than h, enough to recover R² from R²*(V+h).
+    # Reversing the displayed fields changes the input order. The two
+    # signs give different private witnesses for the same public key.
+    r, v, h, gap = 1234, 1000003, 3000031, 1000003
+    a, width = r*r*v, 2*100001*gap
+    b = 3*a
+    def observations(uv, u):
+        return [(f"(int_mul 2 (int_mul B {uv}))", 2*a*b, width),
+                (f"(int_mul 2 (int_mul {uv} (int_add B {gap})))", 2*a*(b+gap), width),
+                (f"(int_mul {u} (int_add V {h}))", r*r*(v+h), 0)]
+
+    def bands(fields):
+        return " & ".join(f"lt {z-w-1} {name} & lt {name} {z+w+1}" if w
+                          else f"not (ne {name} {z})"
+                          for name, (_, z, w) in zip("xyz", fields))
+
+    square = "(int_mul R R)"
+    fields = observations(f"(int_mul {square} V)", square)
+    for order, private in [(fields, {f"{b} {x} {v}" for x in (r, -r)}),
+                           (fields[::-1], {f"{x} {v} {b}" for x in (r, -r)})]:
+        src = (f"p : int -> int -> int -> type = x y z => {bands(order)}. %query p "
+               + " ".join(e for e, _, _ in order) + ".")
+        key = "p " + " ".join(str(z) for _, z, _ in order)
+        check(src, [key], "--draw-answers")
+        proofs = [run(src, "--proof", "--bits", bit) for bit in ("0", "1")]
+        assert all(row[0] == f"%check decide : ({key})." for row in proofs)
+        assert {row[1] for row in proofs} == {f"%inputs {xs}." for xs in private}
+
+    # A may also differ from U*V by a bounded amount. That interval
+    # plus the width on A still leaves less than h between endpoints.
+    fields = observations("A", "U")
+    src = (f"p : int -> int -> int -> int -> int -> type = x y z d e => {bands(fields)}"
+           " & lt (-800001) d & lt d 800001 & not (ne d e). %query p "
+           + " ".join(e for e, _, _ in fields)
+           + f" (sub (int_mul 2 U) {2*r*r}) (sub (int_mul U V) A).")
+    assert run(src, "--proof", "--bits", "-")[1] == f"%inputs {b} {a} {r*r} {v}."
+    run(src, "--draw-answers", "--steps", "32", error="budget_exhausted")
+
+    # Each product output supplies the other group. At x = u = 0
+    # both y and v are arbitrary, so draining the cycle cannot certify
+    # a complete finite answer set.
+    cycle = """p : int -> int -> int -> int -> type = x y u v =>
+               not (ne (mul x y) u) & not (ne (mul u v) x) &
+               not (ne (mul x (add y 3)) 0) & not (ne (mul u (add v 3)) 0).
+               %query all p _ _ _ _."""
+    check(cycle, ["unresolved"])
+    run(cycle, "--draw-answers", error="unresolved branch")
     # Tightening one positive endpoint can make another window finite
     # without changing either sign. The two product bounds force y <= 3.
     # Substituting y = 2 gives a nonintegral x.
