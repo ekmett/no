@@ -5624,9 +5624,25 @@ omitted guard. `combine` allows reusing a solution of the remaining
 goals when they depend only on untouched values. The [comparison](../tests/bench/cover.rs)
 checks actual rows and columns against [Lean](PermutationCoverCases.lean),
 validates selected assignments and enumerates the small negative cases.
-The proof assumes faithful group extraction. An inference from search
-failure still requires complete traversal, including correct restoration
-of links. Interruption supplies no such result.
+The proof assumes faithful group extraction.
+
+[CoverTrace.lean](CoverTrace.lean) checks a negative traversal against
+the original matrix. At each uncovered column, `branch` derives every
+row still compatible with the selected path. At least one such row
+must belong to each possible completion. Trying a row leaves the other
+alternatives pending. Before resuming them the checker expects a
+restoration event for that row. Closing a column requires that all its
+alternatives have been discharged. `rejected` rules out a joint solution
+when the checked stack empties. `unfinished` shows that a proper prefix
+of a valid traversal still has obligations.
+
+The [test instrumentation](../tests/bench/cover.rs) checks restored
+links and column sizes against their saved state, including during
+backtracking to a successful sibling. On the small pure matrices it
+tries every shorter search budget. All interrupted traces must leave
+work pending. Production search emits no trace. The proof applies to
+checked traces and does not verify that every native search or link
+update implements those transitions.
 
 [Shared affine forms](../src/scalar/forms.rs) can sometimes rule out
 two original equalities before direct search. The optional check must
@@ -6767,6 +6783,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DynamicReplay.Distinct.Complete.hall, Complete.no_shortage and injection_safe](DistinctSupport.lean) | A deficient subset precludes a complete assignment. The checked cut and saturated support preserve every legal wire value for any search proposal. | [Finite-domain matching](../src/solver/matching.rs) |
 | [No.DynamicReplay.Capacity.holds_iff, one and preserve](Capacity.lean) | Each occurrence consumes one place. Tight cuts preserve every legal assignment across repeated wires and pinned values. | [Per-value capacity](../src/solver/capacity.rs) |
 | [No.DynamicReplay.Cover.project_iff, replay_ok, reject and combine](PermutationCover.lean) | A solution projects to a cover of the numbered columns. A cover assigns the original wires and preserves independent residuals. | [Permutation incidence and search](../tests/bench/cover.rs) |
+| [No.DynamicReplay.Cover.Search.branch, unfinished and rejected](CoverTrace.lean) | Every completion retains a pending branch. A checked traversal that closes all siblings proves absence of a cover. | [Column, row and restoration events](../tests/bench/cover.rs) |
 | [No.DynamicReplay.Cache.step_ok and run_eq](DynamicReplay.lean) | With a shared cell bank, each ordered support query agrees with a cold scan across arbitrary edits. Equal results can retain their change revision with fresh dependencies. | [Permutation support](../RELATIONS.md#reusing-deterministic-work) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.TapeRevision.Index.read_build](RevisionIndex.lean), [Valid.overlay](RevisionWords.lean) and [warm](RevisionWarm.lean) | Distinct in-range edits on fewer than 65,535 wires give valid sparse addresses. Spelling-only edits preserve the limb reader. Successful warm publication preserves the prior slot order, even when replacements arrive in another order. | [Revision arena](../proof/src/tape/revisions.rs) |

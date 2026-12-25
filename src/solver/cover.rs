@@ -80,6 +80,8 @@ struct Row {
 }
 
 struct Matrix {
+    #[cfg(all(test, feature = "bench"))]
+    trace: Option<incidence::Trace>,
     columns: Vec<Column>,
     nodes: Vec<Node>,
     rows: Vec<Row>,
@@ -166,6 +168,8 @@ impl Matrix {
         }
         // Prepay the actual sparse incidence matrix before allocating it.
         let mut m = Self {
+            #[cfg(all(test, feature = "bench"))]
+            trace: None,
             columns: Vec::with_capacity(count + 1),
             nodes: Vec::with_capacity(nodes),
             rows: Vec::with_capacity(rows),
@@ -285,10 +289,14 @@ impl Matrix {
         let mut path = Vec::<usize>::new();
         let mut c = self.smallest(work)?;
         while c != 0 {
+            #[cfg(all(test, feature = "bench"))]
+            self.observe(incidence::Event::Column(c));
             self.cover(c, work)?;
             let mut i = self.nodes[c].down;
             while i == c {
                 self.uncover(c, work)?;
+                #[cfg(all(test, feature = "bench"))]
+                self.observe(incidence::Event::Close(c));
                 let Some(parent) = path.pop() else {
                     return Some(None);
                 };
@@ -299,12 +307,16 @@ impl Matrix {
                         self.uncover(self.nodes[j].column, work)?;
                     }
                 }
+                #[cfg(all(test, feature = "bench"))]
+                self.observe(incidence::Event::Restored(parent));
                 c = self.nodes[parent].column;
                 i = self.nodes[parent].down;
             }
             let row = self.rows[self.nodes[i].row].nodes.clone();
             work.take(row.len())?;
             path.push(i);
+            #[cfg(all(test, feature = "bench"))]
+            self.observe(incidence::Event::Pick(i));
             for j in row {
                 if j != i {
                     self.cover(self.nodes[j].column, work)?;

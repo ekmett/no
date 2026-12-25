@@ -328,6 +328,7 @@ roots = [
   "DistinctSupport",
   "Capacity",
   "PermutationCover",
+  "CoverTrace",
   "Bridge",
   "Polynomial",
   "Composition",
