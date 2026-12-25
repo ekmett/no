@@ -1,7 +1,7 @@
 import CoreText
-import EliminatorStep
+import Quotient
 
-/- Test adapter for one family in a NO-LF-1 dependency graph. Rust
+/- Test adapter for installed eliminators in a NO-LF-1 dependency graph. Rust
    checks the canonical graph and its proof against the original source.
    Here the declaration rows supply the inputs to the shape comparison.
    A constant's graph position, never its type, identifies its atom. -/
@@ -9,9 +9,9 @@ open No.Explicit No.Eliminators
 
 -- Opening the same number of top-level binders on both sides gives the
 -- open arguments to the step. No reductions inside the arms are needed.
-private def matchesStep (s : Family) (m : Rule) (op : Nat) : Raw → Raw → Bool
-  | .lam l, .lam r => matchesStep s m op l r
-  | l, r => decide (step s m op l = some r)
+private def matchesStep (reduce : Raw → Option Raw) : Raw → Raw → Bool
+  | .lam l, .lam r => matchesStep reduce l r
+  | l, r => decide (reduce l = some r)
 
 private def check (title : String) (lines : List String) : Option Bool := do
   let family :: modes := title.splitOn " " | failure
@@ -20,6 +20,7 @@ private def check (title : String) (lines : List String) : Option Bool := do
   let ["bind",_,_,_] := footer.splitOn " " | failure
   let mut nodes : Array Entry := #[]
   let mut names : Std.HashMap String (Nat × Raw × List String) := ∅
+  let mut defs : Std.HashMap Nat Raw := ∅
   let mut ctors : Std.HashMap Nat ((Nat × Raw) × Nat) := ∅
   let mut unrelated := []
   for line in rest.reverse do
@@ -33,7 +34,9 @@ private def check (title : String) (lines : List String) : Option Bool := do
           names := names.insert name (nodes.size,a,info)
           if tag == "def" then
             let [b] := info | failure
-            unrelated := a :: (← get b) :: unrelated
+            let t ← get b
+            defs := defs.insert nodes.size t
+            unrelated := a :: t :: unrelated
           else
             match info with
             | ["constructor",position,count] =>
@@ -41,6 +44,8 @@ private def check (title : String) (lines : List String) : Option Bool := do
               guard (!ctors.contains i)
               ctors := ctors.insert i ((nodes.size,a),← count.toNat?)
             | ["eliminator",_] => pure ()
+            | ["class"] => guard (name == "classOf")
+            | ["lift"] => guard (name == "lift")
             | [] => unrelated := a :: unrelated
             | _ => failure
           pure ⟨.atom nodes.size,1,1⟩
@@ -50,6 +55,18 @@ private def check (title : String) (lines : List String) : Option Bool := do
       | _ => node nodes [] (fun _ _ => none) fields
     guard (nodes.size < 16384 && e.size ≤ 32768 && e.depth ≤ 256)
     nodes := nodes.push e
+  let body := fun name => do
+    let (i,_,_) ← names[name]?
+    defs[i]?
+  if title == "quot lift" then
+    let (e,eq,[_]) ← names["eq"]? | failure
+    let (q,kind,[]) ← names["quot"]? | failure
+    let (c,intro,["class"]) ← names["classOf"]? | failure
+    let (l,elim,["lift"]) ← names["lift"]? | failure
+    let (_,sound,[]) ← names["sound"]? | failure
+    let p : Prefix := ⟨id,fun i => defs[i]?,fun _ => none⟩
+    let reduce := No.Quotient.step ⟨e,q,c,l⟩ ⟨eq,← body "eq",kind,intro,sound,elim⟩ p defs.size
+    return matchesStep reduce (← body "lhs") (← body "rhs")
   let (f,kind,[]) ← names[family]? | failure
   let rows ← (List.range ctors.size).mapM fun i => do
     let (c,count) ← ctors[i]?
@@ -73,10 +90,7 @@ private def check (title : String) (lines : List String) : Option Bool := do
       | "caseDep" => some Rule.dependent
       | "ind" => some Rule.induction
       | _ => none
-    let body := fun name => do
-      let (_,_,[i]) ← names[name]? | failure
-      return (← nodes[← i.toNat?]?).raw
-    return matchesStep s m (declarations m).1 (← body "lhs") (← body "rhs")
+    return matchesStep (step s m (declarations m).1) (← body "lhs") (← body "rhs")
   return modes.isEmpty && unrelated.all (clean f 0)
 
 def main : IO Unit := do

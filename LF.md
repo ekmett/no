@@ -1379,6 +1379,19 @@ applying the underlying function to the representative. The reduction
 is keyed by the installed declaration IDs. It does not decide arbitrary
 quotient equalities.
 
+[The representative law](formal/Quotient.lean) checks the product
+types from [the installed declarations](src/core/foundation.no). For
+`lift a r b f h (classOf a r x)`, the live arguments are `f` and `x`.
+The erased proof `h` contributes no uses. The reduct `f x` has the
+same instantiated result and the same residual for every starting
+budget. This calculation assumes the operand types and flows, including
+that the two erased pairs of class parameters agree by conversion.
+
+In the separate interpretation by Lean classes, a transport for every
+generating witness exists exactly when `f` factors through a unique map
+on classes. The proof leaves the general consistency of the extended
+kernel open.
+
 [Reflection](examples/reflection.no) defines expressions by their fold
 over natural literals and addition. Evaluation induces the relation `same`.
 A map on the quotient can constant-fold its representative, since the

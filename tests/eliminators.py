@@ -1,4 +1,4 @@
-"""Compare generated eliminator signatures with the constructor telescope law."""
+"""Compare generated cases and trusted quotient lifts against actual LF graphs."""
 from pathlib import Path
 import subprocess
 import sys
@@ -51,9 +51,9 @@ def reject(family, text):
     graphs.append((family, text, False))
 
 
-def corrupt(data, family, ctor):
+def mutations(data, family):
     rows = [line.split() for line in data.splitlines()[1:]]
-    find = lambda name: next(row for row in rows if row[:2] == ["const", name])
+    find = lambda name: next(row for row in rows if row[0] in ("def", "const") and row[1] == name)
     node = lambda i: rows[int(i)]
 
     def change(row, i, value):
@@ -64,6 +64,11 @@ def corrupt(data, family, ctor):
         row[i] = old
         reject(family, text)
 
+    return find, node, change
+
+
+def corrupt(data, family, ctor):
+    find, node, change = mutations(data, family)
     ind = find(family + "_ind")
     change(ind, -1, "1")  # evaluator arity
     p = node(ind[2])
@@ -91,32 +96,37 @@ def corrupt(data, family, ctor):
     change(node(child[2]), 1, "500")  # de Bruijn escape
 
 
+def compare(title, signature, lhs, body, equal, extra):
+    declarations = f"{signature} lhs : test = {lhs}. rhs : test = {body}.\n"
+    src.write_text(declarations + "%norm lhs : test. %norm rhs : test.")
+    norms = [line for line in run(tools[0], src).splitlines() if line.startswith("ok %norm")]
+    assert len(norms) == 2 and (norms[0] == norms[1]) == equal, norms
+    claim = declarations + "observe : test -> type. good : observe lhs. "
+    error = None if equal else "type mismatch"
+    src.write_text(claim + "%check good : observe rhs.")
+    run(tools[0], src, error=error)
+    src.write_text(claim + "%synth use : observe rhs.")
+    proof.write_text("use = good.")
+    for tool in tools:
+        run(tool, "--verify-proof", proof, src, error=error)
+    # Keep declarations outside the redex in the graph as well.
+    src.write_text(declarations + "hold : {0 a : type} -> pi (0 x : a). nat. "
+                   "%synth use : test & (test & nat).")
+    proof.write_text(f"use = <lhs,<rhs,{extra}>>.")
+    graph = run(tools[0], "--compile-proof", proof, src)
+    assert graph == run(tools[1], "--compile-proof", proof, src)
+    proof.write_text(graph)
+    for tool in tools:
+        run(tool, "--verify-proof", proof, src)
+    graphs.append((title, graph, equal))
+    return graph
+
+
 def reduction(family, mode, signature, lhs, rhs, wrong, arguments=()):
     # Both reducts must type-check and replay as ordinary terms. Equality
     # of the two functions is a separate claim, tested in each evaluator.
     for body, equal in [(rhs, True), (wrong, False)]:
-        declarations = f"{signature} lhs : test = {lhs}. rhs : test = {body}.\n"
-        src.write_text(declarations + "%norm lhs : test. %norm rhs : test.")
-        norms = [line for line in run(tools[0], src).splitlines() if line.startswith("ok %norm")]
-        assert len(norms) == 2 and (norms[0] == norms[1]) == equal, norms
-        claim = declarations + "observe : test -> type. good : observe lhs. "
-        error = None if equal else "type mismatch"
-        src.write_text(claim + "%check good : observe rhs.")
-        run(tools[0], src, error=error)
-        src.write_text(claim + "%synth use : observe rhs.")
-        proof.write_text("use = good.")
-        for tool in tools:
-            run(tool, "--verify-proof", proof, src, error=error)
-        # Retain every constructor even when _case omits their names.
-        src.write_text(declarations + "hold : {0 a : type} -> pi (0 x : a). nat. "
-                       "%synth use : test & (test & nat).")
-        proof.write_text(f"use = <lhs,<rhs,{products(family, arguments)}>>.")
-        graph = run(tools[0], "--compile-proof", proof, src)
-        assert graph == run(tools[1], "--compile-proof", proof, src)
-        proof.write_text(graph)
-        for tool in tools:
-            run(tool, "--verify-proof", proof, src)
-        graphs.append((f"{family} {mode}", graph, equal))
+        compare(f"{family} {mode}", signature, lhs, body, equal, products(family, arguments))
 
 
 def steps():
@@ -164,6 +174,54 @@ def steps():
     src.write_text(forest + " rhs : test = " +
                    rhs.replace("mark r ops", "mark {add m n} r ops") + ".")
     run(tools[0], src, error="type mismatch")
+
+
+def quotients():
+    # In the open case the map and representative are linear. Its
+    # respect proof mentions the map in its type and is erased.
+    signature = """%use foundation.
+        rel : nat -> nat -> type.
+        test : type = pi (1 f : nat -o nat)
+          (0 h : pi (0 x y : nat). rel x y -o eq nat (f x) (f y)) (1 n : nat). nat."""
+    lhs = "f h n => lift nat rel nat f h (classOf nat rel n)"
+    rhs = "g k x => g x"
+    wrong = "g k x => g (add x 1)"
+
+    def check(prelude, redex, result, equal):
+        return compare("quot lift", signature + prelude, redex, result, equal, "hold sound")
+
+    graph = check("", lhs, rhs, True)
+    find, node, change = mutations(graph, "quot lift")
+    for name, position, grade in [("lift", 3, "w"), ("lift", 4, "1"), ("lift", 5, "0"),
+                                  ("classOf", 2, "0"), ("sound", 4, "0")]:
+        binder = node(find(name)[2])
+        for _ in range(position):
+            binder = node(binder[3])
+        change(binder, 1, grade)
+    change(find("lift"), -1, "class")
+    change(find("classOf"), -1, "lift")
+    change(find("eq"), 3, find("eq")[2])
+    check("", lhs, wrong, False)
+    # Only the installed class constructor reduces. The opaque function
+    # has the same type as its transparent counterpart.
+    seal = " box : nat -o quot nat rel"
+    wrapped = lhs.replace("classOf nat rel", "wrap")
+    alias = seal + " = classOf nat rel. wrap : nat -o quot nat rel = box."
+    check(alias, wrapped, rhs, True)
+    check(seal + ". wrap : nat -o quot nat rel = box.", wrapped, rhs, False)
+    for value, amount in [("add n n", "many"), ("0", "0")]:
+        bad = lhs.replace("rel n)", f"rel ({value}))")
+        src.write_text(f"{signature} lhs : test = {bad}.")
+        run(tools[0], src, error=f"inferred {amount}")
+
+    # The erased class parameters can be convertible aliases. The
+    # map's codomain here differs from the type of representatives.
+    closed = """%use foundation. rel : nat -> nat -> type.
+        domain : type = nat. link : domain -> domain -> type = rel.
+        test : type = nat & nat. observePair : nat -o test.
+        maps : pi (0 x y : nat). rel x y -o eq test (observePair x) (observePair y)."""
+    compare("quot lift", closed, "lift nat rel test observePair maps (classOf domain link 77)",
+            "observePair 77", True, "hold sound")
 
 
 def declaration_order():
@@ -297,7 +355,9 @@ with tempfile.TemporaryDirectory() as tmp:
             run(tool, "--verify-proof", proof, src, error=reason)
     signature_count = len(graphs)
     steps()
-    subprocess.run(["lake", "--wfail", "build", "CoreText", "EliminatorUsage", "Positivity"],
+    quotient_start = len(graphs)
+    quotients()
+    subprocess.run(["lake", "--wfail", "build", "CoreText", "Quotient"],
                    cwd=formal, check=True, stdout=subprocess.DEVNULL)
     cases = "".join(f"{name}\n{text}\n" for name, text, _ in graphs)
     results = subprocess.check_output(
@@ -309,4 +369,5 @@ with tempfile.TemporaryDirectory() as tmp:
     signatures = results[:signature_count]
     print(f"Generated eliminators: {signatures.count('accept')} families, "
           f"{signatures.count('reject')} changed signatures, {len(forbidden)} positivity rejections, "
-          f"{len(graphs) - signature_count} reduction comparisons")
+          f"{quotient_start - signature_count} reduction comparisons")
+    print(f"Quotient eliminator: {len(graphs) - quotient_start} application and signature checks")

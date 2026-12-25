@@ -93,6 +93,26 @@ coverage of all Rust conversion rules. Eta comparison, cut commuting
 conversions, quotient equations and signed computations remain outside
 this relation.
 
+[Quotient.lean](Quotient.lean) checks the Leibniz equality definition
+and the four [quotient declarations](../src/core/foundation.no) against
+mixed LF syntax. The [same graph test](../tests/eliminators.py) compares
+principal `lift` steps with conversion and normalization by evaluation.
+The proof uses `Forward` to expose aliases at the two heads. It extracts
+the original map and representative, computes their declared domains
+and the result by simultaneous substitution, and equates the two usage
+transformers on arbitrary operand flows. The proof assumes typing of
+the operands and convertibility of the two class parameters. The graph
+adapter, the parser and the two evaluation algorithms remain outside
+the theorem.
+
+The separate interpretation uses Lean's `Quot` for the relation that
+an edge has a witness. A Leibniz transport gives equality by choosing
+the family of equalities to the first endpoint. `factors` proves that
+the erased respect obligation is inhabited exactly when a unique
+function on classes satisfies the representative equation. The usage
+theorem checks linearity separately from this interpretation by total
+functions.
+
 [Core.lean](Core.lean) gives a separate scoped object judgment. It includes
 impredicative quantification over types, nondependent functions, additive
 pairs and sums, involutive refutation, counterexamples, unpacking, cut and
@@ -1219,6 +1239,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Eliminators.generated_closed and checked_closed](EliminatorScope.lean) | All three generated types are closed for a closed kind and accepted constructors. | [Graph comparison](../tests/eliminators.py) |
 | [No.Eliminators.serial_parallel and calls_match](EliminatorStep.lean) | Open child indices agree under the two substitution strategies. Each recursive call has the expected instantiated hypothesis type. | [Substitution](../src/core/data.rs) and [NbE](../src/core/nbe.rs) |
 | [No.Eliminators.checked_step](EliminatorUsage.lean) | A saturated constructor step preserves the instantiated result and the exact residual of the projected application flows. | [Open reductions](../tests/eliminators.py) |
+| [No.Quotient.checked, principal and factors](Quotient.lean) | A lift on a represented class consumes the map and representative once. The respect obligation characterizes maps on classes. | [Quotient controls](../tests/eliminators.py) |
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root at exact constructor indices takes the registered simple case step with the generated result equation and conditional resource preservation. | [Linked graph and manifest](EventProof.lean) |
