@@ -90,6 +90,40 @@ private theorem hit {c : Colors} {o xs} (ok : Allowed c o xs) (value : Nat → �
         exact later ((ok j (List.mem_cons_of_mem _ hj)).2 i hi collision ▸ hj)
       rw [miss _ _ alone,Array.getElem?_setIfInBounds,if_pos rfl,if_pos bound]
 
+-- Viewed in forward order, an input that remains live after this
+-- operation cannot have its slot overwritten by a different operand.
+-- The two scans use the same closed intervals.
+theorem forward {c : Colors} {x before after} (ok : reserve c x after = some before) :
+    before.size = after.size ∧
+    (∀ i ∈ x.reads, c.slot i < after.size ∧
+      ∀ j, j ∈ x.reads ∨ after[c.slot j]? = some (some j) → c.slot i = c.slot j → i = j) ∧
+    ∀ i, x.close i = false → i ∈ x.reads ∨ after[c.slot i]? = some (some i) →
+      before[c.slot i]? = some (some i) := by
+  obtain ⟨safe,rfl⟩ := allowed ok
+  refine ⟨size ..,?_,?_⟩
+  · intro i hi
+    obtain ⟨claim,unique⟩ := safe i hi
+    constructor
+    · rcases claim with h|h <;> exact (Array.getElem?_eq_some_iff.mp h).choose
+    intro j kept eq
+    rcases kept with hj|owner
+    · exact unique j hj eq
+    · rw [eq] at claim
+      simp [owner] at claim
+      exact claim.symm
+  · intro i active kept
+    by_cases here : i ∈ x.reads
+    · rw [hit safe _ _ rfl here]
+      simp [active]
+    · have owner := kept.resolve_left here
+      have apart (j) (hj : j ∈ x.reads) : c.slot j ≠ c.slot i := by
+        intro eq
+        have h := (safe j hj).1
+        rw [eq] at h
+        simp [owner] at h
+        exact here (h ▸ hj)
+      rw [miss _ _ apart,owner]
+
 structure State (F : Type) where
   bias : F
   data : Array F
@@ -429,6 +463,7 @@ theorem streamed_opening {q plan left right xs ys n c} (e : Air.Encoding F q)
   rw [changes safe]
   exact DeltaSweep.streamed_opening e old new ok₀ ok₁ count positive roots away rows j
 
+#print axioms forward
 #print axioms refinement
 #print axioms residual
 #print axioms changes

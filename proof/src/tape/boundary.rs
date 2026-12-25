@@ -1,7 +1,7 @@
 //! Exact integer replay. In gate order, each reconstructed value stays
 //! available until both its last read and its turn in declaration order.
 //! Retained variables and constants already have durable storage.
-use super::{Element, Field, Layout, Tape, NONE, RADIX};
+use super::{Element, Field, Layout, Tape, NONE, RADIX, ZERO};
 
 type Observer<'a> = &'a mut dyn FnMut(usize, &[u64]);
 
@@ -12,50 +12,104 @@ pub(crate) struct Boundary<'a> {
     peak: usize,
 }
 
-impl<'a> Boundary<'a> {
-    pub(super) fn checked(
-        tape: Tape<'a>,
-        compact: Vec<u64>,
-        observer: Option<Observer<'_>>,
-    ) -> Result<Self, String> {
+/// Only the input grammar and supplied limbs have been checked. The
+/// inner boundary must not escape until all exact gates have succeeded.
+pub(crate) struct Pending<'a>(Boundary<'a>);
+
+impl<'a> Pending<'a> {
+    pub(super) fn new(tape: Tape<'a>, compact: Vec<u64>) -> Result<Self, String> {
         if compact.len() != tape.supplied * (tape.graph.bits / 16)
             || compact.iter().any(|&v| v >= RADIX)
         {
             return Err("invalid compact values".into());
         }
         let (slots, peak) = tape.exact_slots();
-        let boundary = Self {
+        Ok(Self(Boundary {
             tape,
             compact,
             slots,
             peak,
-        };
-        boundary.walk::<true>(observer)?;
-        Ok(boundary)
+        }))
     }
 
+    pub fn tape(&self) -> &Tape<'a> {
+        &self.0.tape
+    }
+
+    pub fn validate(self, observer: Option<Observer<'_>>) -> Result<Boundary<'a>, String> {
+        self.0.walk::<true>(observer)?;
+        Ok(self.0)
+    }
+
+    pub fn peak_words(&self) -> usize {
+        self.0.peak_words()
+    }
+    pub fn index_bytes(&self) -> usize {
+        self.0.index_bytes()
+    }
+
+    pub fn checked_inputs(self, emit: Observer<'_>) -> Result<(Tape<'a>, Vec<u64>), String> {
+        self.0.collect::<true>(Some(emit))
+    }
+
+    /// Visit each active row immediately after its gate, before any
+    /// subsequent gate can reuse these exact slots. The two observers
+    /// have no control over validation. Discard their outputs on error.
+    pub fn checked_rows(
+        &self,
+        f: &Field,
+        layout: Layout,
+        mut emit: impl FnMut(usize, &[u64]),
+        push: &mut dyn FnMut([Element; 5]),
+    ) -> Result<usize, String> {
+        let tape = &self.0.tape;
+        let mut live = vec![(NONE, ZERO); tape.live_slots()];
+        let mut count = 0;
+        self.0.walk_rows::<true>(Some(&mut emit), |i, replay| {
+            if let Some(row) = tape.step(layout, i).row {
+                push(f.gather(row, |id| {
+                    let (owner, value) = &mut live[usize::from(tape.wires[id].slot)];
+                    if usize::from(*owner) != id {
+                        *owner = id as u16;
+                        *value = f.project(replay.word(id));
+                        count += 1;
+                    }
+                    *value
+                }));
+            }
+        })?;
+        Ok(count)
+    }
+}
+
+impl<'a> Boundary<'a> {
     /// The prover collects the nonlinear cuts during its commitment walk.
     /// A verifier can keep just the transmitted words and replay scratch.
-    pub fn into_tape(self, mut emit: Option<Observer<'_>>) -> (Tape<'a>, Vec<u64>) {
+    pub fn into_tape(self, emit: Option<Observer<'_>>) -> (Tape<'a>, Vec<u64>) {
+        self.collect::<false>(emit).expect("validated definitions")
+    }
+
+    fn collect<const CHECK: bool>(
+        self,
+        mut emit: Option<Observer<'_>>,
+    ) -> Result<(Tape<'a>, Vec<u64>), String> {
         if self.tape.supplied == self.tape.slots {
-            if let Some(emit) = emit {
-                self.walk::<false>(Some(emit))
-                    .expect("validated definitions");
+            if CHECK || emit.is_some() {
+                self.walk::<CHECK>(emit)?;
             }
-            return (self.tape, self.compact);
+            return Ok((self.tape, self.compact));
         }
         let mut inputs = Vec::with_capacity(self.tape.slots * (self.tape.graph.bits / 16));
         inputs.extend_from_slice(&self.compact);
-        self.walk::<false>(Some(|id, word: &[u64]| {
+        self.walk::<CHECK>(Some(|id, word: &[u64]| {
             if let Some(emit) = &mut emit {
                 emit(id, word);
             }
             if self.tape.generated(id) && self.tape.retained(id) {
                 inputs.extend_from_slice(word);
             }
-        }))
-        .expect("validated definitions");
-        (self.tape, inputs)
+        }))?;
+        Ok((self.tape, inputs))
     }
 
     pub fn into_recipe(self) -> Tape<'a> {
@@ -86,6 +140,14 @@ impl<'a> Boundary<'a> {
         &self,
         observer: Option<impl FnMut(usize, &[u64])>,
     ) -> Result<usize, String> {
+        self.walk_rows::<CHECK>(observer, |_, _| {})
+    }
+
+    fn walk_rows<const CHECK: bool>(
+        &self,
+        observer: Option<impl FnMut(usize, &[u64])>,
+        mut after_gate: impl FnMut(usize, &Replay<'_>),
+    ) -> Result<usize, String> {
         let mut replay = self.replay();
         let mut pending = 0;
         if let Some(mut emit) = observer {
@@ -100,6 +162,7 @@ impl<'a> Boundary<'a> {
                 while pending < end {
                     if CHECK || self.tape.definition(pending) {
                         replay.step(pending)?;
+                        after_gate(pending, &replay);
                     }
                     pending += 1;
                 }
@@ -109,6 +172,7 @@ impl<'a> Boundary<'a> {
         if CHECK {
             while pending < self.tape.graph.gates.len() {
                 replay.step(pending)?;
+                after_gate(pending, &replay);
                 pending += 1;
             }
         }
@@ -146,6 +210,14 @@ impl<'a> Boundary<'a> {
 }
 
 impl Tape<'_> {
+    #[cfg(test)]
+    pub(super) fn projected_counts(&self, text: &str) -> Result<[usize; 2], String> {
+        let f = Field::select(&[17; 32])?;
+        let pending = Tape::compile(self.graph)?.pending(text)?;
+        let count = |layout| pending.checked_rows(&f, layout, |_, _| {}, &mut |_| {});
+        Ok([count(Layout::Expanded)?, count(Layout::Residual)?])
+    }
+
     /// A wire can have a comparison after its final arithmetic use. The
     /// prover's field coloring does not account for such reads, or for a
     /// blocked hash prefix. Compute the integer coloring independently.
@@ -224,6 +296,14 @@ impl Replay<'_> {
 mod tests {
     use super::Tape;
     use crate::Plan;
+
+    #[test]
+    fn slot_tags_preserve_shared_reads_and_drop_unused_inputs() {
+        let p = Plan::parse("NO-NAT-1 16\nv\nv\nv\nv\nv\nadd 0 1 2\nmul 2 2 3\neq 3 3\nlt 0 3\n")
+            .unwrap();
+        let tape = Tape::compile(&p).unwrap();
+        assert_eq!(tape.projected_counts("$boundary 2 3 99").unwrap(), [4, 2]);
+    }
 
     #[test]
     fn visit_stops_at_the_last_declaration_but_validation_continues() {

@@ -70,6 +70,8 @@ fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &
     let plan = Plan::parse(src).unwrap();
     let tape = Tape::compile(&plan).unwrap();
     products(&tape);
+    let counts = tape.projected_counts(data);
+    assert_eq!(counts.is_ok(), valid);
     let (mut slots, peak) = tape.exact_slots();
     for id in &mut slots {
         if *id == super::NONE {
@@ -101,6 +103,11 @@ fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &
             write!(words, " {}", decimal(word)).unwrap();
         }
         assert_eq!(tape.compact(observed).unwrap(), inputs);
+        let [expanded, residual] = counts.unwrap();
+        write!(words, "|{expanded} {residual} {}", tape.live_slots()).unwrap();
+        for wire in &tape.wires {
+            write!(words, " {}", wire.slot).unwrap();
+        }
     }
     let mut emit = |kind: &str, slots: &[u16]| {
         write!(out, "{kind} {peak}").unwrap();
@@ -175,7 +182,7 @@ fn exact_cases(out: &mut String) {
 }
 
 #[test]
-#[ignore = "requires lake build ExactSweep in formal"]
+#[ignore = "requires lake build ForwardSweep in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,

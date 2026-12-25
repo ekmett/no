@@ -520,11 +520,12 @@ root=$("$replay" --commit "$d/plan" "$d/record" "$d/nonce")
 
 Keep the root from the commitment step. In a protocol the verifier
 must pin it independently of the column. The [opening code](proof/src/opening.rs)
-accepts one revision. It parses and range-checks all wires, creates a
-fresh 32-byte nonce file with exclusive creation and hashes
+accepts one revision. It parses the supplied words, draws a fresh
+32-byte nonce and hashes
 `No/integer-opening/v1`, the BLAKE3 plan digest, nonce and all fixed-width
 little-endian integers in wire order using BLAKE3. Encoding one wire
-for the hash uses at most 64 bytes of scratch.
+for the hash uses at most 64 bytes of scratch. Only after the opening
+passes its checks does the command create the nonce file exclusively.
 [Lean](formal/Encoding.lean) proves uniqueness of this encoding
 for a fixed plan. The deterministic
 multi-revision diagnostic uses a separate domain. Repeating a commitment
@@ -598,9 +599,10 @@ still processes the full plan and discloses the whole assignment.
 The [compact reader](proof/src/tape/boundary.rs) keeps a reconstructed
 word until both its last read and its turn in the commitment's declaration
 order. It can then recycle the slot. The same boundary supports fresh
-nonces by replaying the definitions for each digest. During that walk the
-default prover appends the reconstructed nonlinear products to the supplied
-words, each group in declaration order. [BoundaryPlan.lean](formal/BoundaryPlan.lean)
+nonces by replaying the definitions for each digest. For a fresh compact
+input, the CLI combines the initial validation and hashing walks. The
+default prover also appends the reconstructed nonlinear products to the
+supplied words during that walk, each group in declaration order. [BoundaryPlan.lean](formal/BoundaryPlan.lean)
 proves that this buffer provides the original affine inputs and keeps every
 nonlinear equation in order. The compact verifier replays exact operands
 again in gate order. Explicit wire-column
@@ -802,6 +804,46 @@ bounds passing paths under explicit assumptions on the field, commitments
 and challenge order. A succinct integer opening and a concrete
 Fiat–Shamir reduction remain open. The protocol makes no
 claimed security level or privacy guarantee.
+
+### Checking a fresh opening
+
+`plan.opening(input)?` parses all supplied words and checks their widths.
+It returns an [unvalidated opening](proof/src/opening/fresh.rs). Consume
+it with `commitment`, `prove` or `verify_projection`. For compact input,
+commitment and tape proving check each gate and hash the declaration
+sequence in one walk. The prover checks the root before choosing the
+field. The full and Horner paths keep their existing checks.
+
+For verification the caller must independently pin the integer root and
+public statement. Both orders accept the same inputs as the existing
+`verify_fri` call with a matching record and nonce.
+
+- `VerificationOrder::DigestFirst` is the CLI order. On a compact input
+  it checks every gate while hashing. Only after matching the root does
+  it choose the field and replay definitions to project the active rows.
+- `VerificationOrder::PinnedStream` is a library option for a complete
+  immutable input. It derives the field and outside point from the
+  supplied pin and statement before matching the digest. Each successful
+  gate makes its active row available before scratch reuse. A field slot
+  tagged with the same wire supplies its previous projection. Otherwise
+  the verifier projects the exact word and replaces the slot.
+
+The second order can spend time on field work before rejecting a wrong
+nonce. The provisional sums cannot select any integer checks. A failed
+gate, even after the last emitted declaration, or a digest mismatch
+discards the entire observation before comparing openings or checking
+sampled paths. Both orders release compact storage before checking FRI.
+Neither skips any integer in the commitment. See the [timings and
+rejection costs](PERFORMANCE.md#fresh-opening-costs).
+
+[ForwardSweep.lean](formal/ForwardSweep.lean) proves that the tagged
+slots project each active address once under checked schedules.
+`barrier` requires complete exact replay and a successful pin comparison.
+`streamed_opening` identifies the five sums with interpolation given
+the field encoding, roots, padding and outside point. The digest and pin
+test are parameters. This theorem does not verify the hash or derive
+the concrete transcript. The [tests](proof/tests/fresh.rs) compare both
+orders, full and compact records, stale nonces and late failures.
 
 ### Preparing a verifier for repeated checks
 
@@ -1047,7 +1089,7 @@ independently. It compares the words observed during validation with the
 later declaration-order traversal and with Lean replay.
 
 ```sh
-(cd formal && lake build ExactSweep)
+(cd formal && lake build ForwardSweep)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```

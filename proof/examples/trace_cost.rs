@@ -1,5 +1,8 @@
 //! Opt-in public replay benchmark. See PERFORMANCE.md for costs and units.
-use no_proof::{field::Field, verify_fri, Layout, Plan, Producer};
+use no_proof::{
+    field::{Element, Field},
+    verify_fri, Layout, Plan, Producer, VerificationOrder,
+};
 use std::{fmt::Write, time::Instant};
 
 // Fixed only for reproducibility. Each plan and witness still select their
@@ -132,8 +135,53 @@ fn measure(shape: Shape, n: usize, bits: usize, reps: usize) -> Result<(), Strin
                     Ok(setup)
                 })?;
                 let (_, warm) = timed(|| prepared[i].verify(&control.statement, &control.proof))?;
+                let (pin, fresh_bind) = timed(|| plan.opening(input)?.commitment(&NONCE))?;
+                assert_eq!(pin, root);
+                let (fresh, fresh_prove) = timed(|| {
+                    plan.opening(input)?.prove(
+                        root,
+                        &NONCE,
+                        layout,
+                        Producer::Tape { stats: false },
+                    )
+                })?;
+                assert_eq!(fresh.statement, control.statement);
+                assert_eq!(fresh.proof, control.proof);
+                let check = |order, nonce: &[u8; 32]| {
+                    plan.opening(input)?.verify_projection(
+                        root,
+                        nonce,
+                        &control.statement,
+                        &control.proof,
+                        order,
+                    )
+                };
+                let (_, digest_first) = timed(|| check(VerificationOrder::DigestFirst, &NONCE))?;
+                let (_, fresh_verify) = timed(|| check(VerificationOrder::PinnedStream, &NONCE))?;
+                // The same public claim and proof but a failed integer link.
+                let mut wrong = NONCE;
+                wrong[0] ^= 1;
+                let reject = |order| timed(|| Ok(check(order, &wrong).unwrap_err()));
+                let (error, bad_digest) = reject(VerificationOrder::DigestFirst)?;
+                let (other, bad_stream) = reject(VerificationOrder::PinnedStream)?;
+                assert_eq!(error, "integer commitment mismatch");
+                assert_eq!(error, other);
                 if r > 0 {
-                    samples[i].push([bind, prove, linked, sampled, setup, cold, warm]);
+                    samples[i].push([
+                        bind,
+                        prove,
+                        linked,
+                        sampled,
+                        setup,
+                        cold,
+                        warm,
+                        fresh_bind,
+                        fresh_prove,
+                        digest_first,
+                        fresh_verify,
+                        bad_digest,
+                        bad_stream,
+                    ]);
                 }
             }
         }
@@ -192,14 +240,34 @@ fn measure(shape: Shape, n: usize, bits: usize, reps: usize) -> Result<(), Strin
             } else {
                 exact
             };
-            for k in 0..7 {
+            let medians: [u128; 13] = std::array::from_fn(|k| {
                 times.sort_unstable_by_key(|sample| sample[k]);
-                print!(",{}", times[reps / 2][k]);
+                times[reps / 2][k]
+            });
+            for t in &medians[..7] {
+                print!(",{t}");
             }
-            println!(
+            print!(
                 ",{prepared_exact},{distinct},{},{supplied},{cuts}",
                 verifier.retained_bytes()
             );
+            for t in &medians[7..] {
+                print!(",{t}");
+            }
+            let (projected, tags) = if encoding == "compact" {
+                (
+                    distinct,
+                    get("forward_elements")? * size_of::<(u16, Element)>(),
+                )
+            } else {
+                (wires, 0)
+            };
+            let digest_exact = if encoding == "compact" {
+                prepared_exact + replayed
+            } else {
+                exact
+            };
+            println!(",{projected},{tags},{digest_exact}");
         }
     }
     Ok(())
@@ -230,7 +298,9 @@ fn main() -> Result<(), String> {
         "shape,n,bits,layout,encoding,prime_attempts,wires,plan_bytes,opening_bytes,\
               statement_bytes,proof_bytes,active,padded,extended_elements,exact_gate_ops,\
               word_projections,{},bind_ns,prove_ns,verify_ns,sampled_ns,prepare_ns,\
-              cold_ns,warm_ns,prepared_exact_gate_ops,projected_words,retained_bytes,supplied_slots,product_cuts",
+              cold_ns,warm_ns,prepared_exact_gate_ops,projected_words,retained_bytes,supplied_slots,product_cuts,\
+              fresh_bind_ns,fresh_prove_ns,digest_first_ns,pinned_stream_ns,reject_digest_ns,reject_pinned_ns,\
+              pinned_projections,projection_slot_bytes,digest_first_exact_gate_ops",
         STORAGE.join(",")
     );
     for n in sizes {

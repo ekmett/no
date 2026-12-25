@@ -11,6 +11,8 @@ use crate::{
 };
 use std::{borrow::Borrow, fmt::Write as _};
 
+mod fresh;
+pub use fresh::{Opening, VerificationOrder};
 mod prepared;
 pub use prepared::PreparedProjection;
 
@@ -55,15 +57,7 @@ impl Plan {
     /// Parse a full assignment or validate the exact reconstruction of a
     /// compact boundary. Full assignments may be committed before validation.
     pub fn record(&self, input: &str) -> Result<Record<'_>, String> {
-        let payload = if input.starts_with("$boundary") {
-            Payload::Compact(Tape::compile(self)?.decode_boundary(input)?)
-        } else {
-            Payload::Full(self.words(full_line(input)?)?)
-        };
-        Ok(Record {
-            graph: self,
-            payload,
-        })
+        self.opening(input)?.decode(None)
     }
 }
 
@@ -78,14 +72,14 @@ pub(crate) fn full_line(input: &str) -> Result<&str, String> {
 
 pub struct Record<'a> {
     graph: &'a Plan,
-    payload: Payload<'a>,
+    payload: Payload<Boundary<'a>>,
 }
 
 // Full assignments may be committed before checking. A compact input
 // is accepted only after every bounded integer obligation succeeds.
-enum Payload<'a> {
+enum Payload<C> {
     Full(Vec<Vec<u64>>),
-    Compact(Boundary<'a>),
+    Compact(C),
 }
 
 impl<'a> Record<'a> {
@@ -592,61 +586,95 @@ pub fn verify_fri(
     opening: Option<(Record<'_>, &[u8; 32])>,
 ) -> Result<String, String> {
     let claim = parse_claim(public, bytes)?;
-    let kind = if let Some((r, nonce)) = opening {
-        let graph = r.graph;
-        if r.root(nonce) != root {
-            return Err("integer commitment mismatch".into());
+    if let Some((record, nonce)) = opening {
+        let actual = record.root(nonce);
+        return verify_linked(root, actual, record, claim, bytes);
+    }
+    Field::select(&root)?.verify_quotient_fri(root, claim, bytes, None)?;
+    Ok(verification_report(
+        "sampled quotient and FRI openings",
+        claim.trace,
+        bytes.len(),
+    ))
+}
+
+fn projection_rows(tape: &Tape, claim: Public) -> Result<usize, String> {
+    let layout = claim.trace.layout();
+    let used = tape.committed(layout).count();
+    validate_trace(layout, used, claim)?;
+    Ok(used)
+}
+
+fn validate_trace(layout: Layout, used: usize, claim: Public) -> Result<(), String> {
+    if Trace::new(layout, used) != claim.trace || used.next_power_of_two().max(2) != claim.size / 4
+    {
+        return Err("wrong public trace length".into());
+    }
+    Ok(())
+}
+
+fn verify_linked(
+    root: [u8; 32],
+    actual: [u8; 32],
+    r: Record<'_>,
+    claim: Public,
+    bytes: &[u8],
+) -> Result<String, String> {
+    if actual != root {
+        return Err("integer commitment mismatch".into());
+    }
+    let graph = r.graph;
+    ring_rows(graph)?;
+    let layout = claim.trace.layout();
+    let kind = r.kind();
+    // The prover cannot decide which equations go uncommitted. Derive the
+    // same ordered schedule independently and require exact equality for
+    // every omitted affine definition as well as every side condition.
+    match r.payload {
+        Payload::Compact(b) => {
+            let used = projection_rows(b.tape(), claim)?;
+            let field = Field::select(&root)?;
+            let f = &field;
+            let query = Projection::Stream {
+                visit: Box::new(move |push| {
+                    b.rows(f, layout).for_each(push);
+                    Ok(())
+                }),
+                used,
+            };
+            field.verify_quotient_fri(root, claim, bytes, Some(query))?;
         }
-        ring_rows(graph)?;
-        let layout = claim.trace.layout();
-        let kind = r.kind();
-        // The prover cannot decide which equations go uncommitted. Derive the
-        // same ordered schedule independently and require exact equality for
-        // every omitted affine definition as well as every side condition.
-        let row_count = |tape: &Tape| -> Result<usize, String> {
-            let used = tape.committed(layout).count();
-            if Trace::new(layout, used) != claim.trace {
-                return Err("wrong public trace length".into());
-            }
-            Ok(used)
-        };
-        match r.payload {
-            Payload::Compact(b) => {
-                let used = row_count(b.tape())?;
-                let field = Field::select(&root)?;
-                let query = Projection::Stream {
-                    rows: &mut b.rows(&field, layout),
-                    used,
-                };
-                field.verify_quotient_fri(root, claim, bytes, Some(query))?;
-            }
-            Payload::Full(ref words) => {
-                let tape = Tape::compile(graph)?;
-                r.check(|i| tape.requires_exact(layout, i))?;
-                row_count(&tape)?;
-                let field = Field::select(&root)?;
-                let wires: Vec<_> = words.iter().map(|w| field.project(w)).collect();
-                drop(r);
-                let query = Projection::Dense {
-                    wires: &wires,
-                    rows: &mut tape.committed(layout),
-                };
-                field.verify_quotient_fri(root, claim, bytes, Some(query))?;
-            }
+        Payload::Full(ref words) => {
+            let tape = Tape::compile(graph)?;
+            r.check(|i| tape.requires_exact(layout, i))?;
+            projection_rows(&tape, claim)?;
+            let field = Field::select(&root)?;
+            let wires: Vec<_> = words.iter().map(|w| field.project(w)).collect();
+            drop(r);
+            let query = Projection::Dense {
+                wires: &wires,
+                rows: &mut tape.committed(layout),
+            };
+            field.verify_quotient_fri(root, claim, bytes, Some(query))?;
         }
-        format!("sampled projection with {kind} integer opening")
-    } else {
-        Field::select(&root)?.verify_quotient_fri(root, claim, bytes, None)?;
-        "sampled quotient and FRI openings".into()
-    };
-    let layout = match claim.trace {
+    }
+    Ok(projection_report(kind, claim.trace, bytes.len()))
+}
+
+fn projection_report(kind: &str, trace: Trace, len: usize) -> String {
+    verification_report(
+        &format!("sampled projection with {kind} integer opening"),
+        trace,
+        len,
+    )
+}
+
+fn verification_report(kind: &str, trace: Trace, len: usize) -> String {
+    let layout = match trace {
         Trace::Expanded => "expanded".into(),
         Trace::Residual(active) => format!("residual rows={active}"),
     };
-    Ok(format!(
-        "verified {kind}, {} bytes, layout={layout}",
-        bytes.len()
-    ))
+    format!("verified {kind}, {len} bytes, layout={layout}")
 }
 
 pub const MAX_PROOF_BYTES: usize = 2 << 20;

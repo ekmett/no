@@ -72,13 +72,16 @@ impl Field {
     }
 }
 
+// Owning the visitor releases compact words and live slots before FRI.
+type Visit<'a> = dyn FnOnce(&mut dyn FnMut([Element; 5])) -> Result<(), String> + 'a;
+
 pub(crate) enum Projection<'a> {
     Dense {
         wires: &'a [Element],
         rows: &'a mut dyn Iterator<Item = Row>,
     },
     Stream {
-        rows: &'a mut dyn Iterator<Item = [Element; 5]>,
+        visit: Box<Visit<'a>>,
         used: usize,
     },
 }
@@ -117,7 +120,7 @@ impl Projection<'_> {
                 let map = field.pullback(n, z, wires.len(), rows)?;
                 Ok(map.evaluate(field, wires))
             }
-            Self::Stream { rows, used } => field.interpolate(n, z, used, rows),
+            Self::Stream { visit, used } => field.interpolate(n, z, used, visit),
         }
     }
 }
@@ -161,12 +164,15 @@ impl Field {
     // Weight i is ((z^n - 1)/n) * root_i / (z - root_i), including when
     // n accounts for zero padding. Bound inversion scratch independently
     // of the number of wires and avoid storing any projected column.
+    // Interpolation is provisional until the visitor has completed every
+    // check. Neither the challenge nor a projection error can affect which
+    // integer gates the visitor checks or which words it hashes.
     fn interpolate(
         &self,
         n: usize,
         z: Element,
         used: usize,
-        mut rows: impl Iterator<Item = [Element; 5]>,
+        visit: impl FnOnce(&mut dyn FnMut([Element; 5])) -> Result<(), String>,
     ) -> Result<[Element; 5], String> {
         const BATCH: usize = 64;
         if used.next_power_of_two().max(2) != n {
@@ -180,25 +186,40 @@ impl Field {
         let step = self.generator(n);
         let mut root = self.one;
         let mut diff = Vec::with_capacity(used.min(BATCH));
-        for base in (0..used).step_by(BATCH) {
-            diff.clear();
-            let mut x = root;
-            for _ in 0..(used - base).min(BATCH) {
-                diff.push(self.sub(z, x));
-                x = self.mul(x, step);
+        let mut i = 0;
+        let mut error = None;
+        visit(&mut |row| {
+            if error.is_some() {
+                return;
             }
-            self.invert_all(&mut diff)?;
-            for &inv in &diff {
-                let row = rows.next().ok_or("missing projected row")?;
-                let weight = self.mul(self.mul(scale, root), inv);
-                for (o, value) in out.iter_mut().zip(row) {
-                    *o = self.add(*o, self.mul(weight, value));
+            if i == used {
+                error = Some("extra projected row".to_owned());
+                return;
+            }
+            if i % BATCH == 0 {
+                diff.clear();
+                let mut x = root;
+                for _ in 0..(used - i).min(BATCH) {
+                    diff.push(self.sub(z, x));
+                    x = self.mul(x, step);
                 }
-                root = self.mul(root, step);
+                if let Err(e) = self.invert_all(&mut diff) {
+                    error = Some(e);
+                    return;
+                }
             }
+            let weight = self.mul(self.mul(scale, root), diff[i % BATCH]);
+            for (o, value) in out.iter_mut().zip(row) {
+                *o = self.add(*o, self.mul(weight, value));
+            }
+            root = self.mul(root, step);
+            i += 1;
+        })?;
+        if let Some(error) = error {
+            return Err(error);
         }
-        if rows.next().is_some() {
-            return Err("extra projected row".into());
+        if i != used {
+            return Err("missing projected row".into());
         }
         Ok(out)
     }
@@ -364,10 +385,35 @@ fn streamed_rows_match_interpolation_across_batch_boundaries() {
             }
         }
         let expected = f.evaluate_rows(&cols, z).unwrap();
-        assert_eq!(f.interpolate(n, z, used, rows(used)).unwrap(), expected);
-        assert!(f.interpolate(n, z, used, rows(used + 1)).is_err());
+        let stream = |count| {
+            f.interpolate(n, z, used, |push| {
+                rows(count).for_each(push);
+                Ok(())
+            })
+        };
+        assert_eq!(stream(used).unwrap(), expected);
+        assert!(stream(used + 1).is_err());
         if used > 0 {
-            assert!(f.interpolate(n, z, used, rows(used - 1)).is_err());
+            assert!(stream(used - 1).is_err());
         }
     }
+}
+
+#[test]
+fn a_weight_error_cannot_interrupt_an_exact_walk() {
+    let f = Field::select(&[12; 32]).unwrap();
+    let mut visited = 0;
+    // Deliberately outside the caller's precondition. The first batch
+    // has a zero denominator, but the late exact failure still wins.
+    let error = f
+        .interpolate(128, f.one, 65, |push| {
+            for _ in 0..65 {
+                push([ZERO; 5]);
+                visited += 1;
+            }
+            Err("last gate".into())
+        })
+        .unwrap_err();
+    assert_eq!(visited, 65);
+    assert_eq!(error, "last gate");
 }

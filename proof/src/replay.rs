@@ -1,5 +1,5 @@
 //! Public, full-data replay at a characteristic selected after the record.
-use no_proof::{verify_fri, Layout, Plan, Producer, MAX_PROOF_BYTES};
+use no_proof::{verify_fri, Layout, Plan, Producer, VerificationOrder, MAX_PROOF_BYTES};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -64,11 +64,12 @@ fn proof(path: &str) -> Result<Vec<u8>, String> {
 
 fn commit(path: &str, input: &str, secret: &str) -> Result<String, String> {
     let graph = plan(path)?;
-    let r = graph.record(&read(input)?)?;
+    let opening = graph.opening(&read(input)?)?;
     let mut nonce = [0; 32];
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut nonce))
         .map_err(ioerr)?;
+    let root = opening.commitment(&nonce)?;
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -80,9 +81,7 @@ fn commit(path: &str, input: &str, secret: &str) -> Result<String, String> {
         .open(secret)
         .and_then(|mut f| f.write_all(&nonce))
         .map_err(|e| format!("cannot create fresh nonce file: {e}"))?;
-    Ok(blake3::Hash::from_bytes(r.root(&nonce))
-        .to_hex()
-        .to_string())
+    Ok(blake3::Hash::from_bytes(root).to_hex().to_string())
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -116,7 +115,7 @@ fn run(args: &[String]) -> Result<(), String> {
             } else {
                 Producer::Horner
             };
-            let result = plan(path)?.record(&read(record)?)?.prove_with_layout(
+            let result = plan(path)?.opening(&read(record)?)?.prove(
                 pin(root)?,
                 &nonce(secret)?,
                 layout,
@@ -134,11 +133,12 @@ fn run(args: &[String]) -> Result<(), String> {
             verify_fri(pin(root)?, public, &proof(input)?, None)?
         }
         [op, root, path, record, secret, public, input] if op == "--verify-projection" => {
-            verify_fri(
+            plan(path)?.opening(&read(record)?)?.verify_projection(
                 pin(root)?,
+                &nonce(secret)?,
                 public,
                 &proof(input)?,
-                Some((plan(path)?.record(&read(record)?)?, &nonce(secret)?)),
+                VerificationOrder::DigestFirst,
             )?
         }
         [op, root, path, record, secret, trace] if op == "--verify-link" => {

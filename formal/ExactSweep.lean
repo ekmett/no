@@ -259,22 +259,13 @@ def replayExact (p : Plan) (c : Colors) (data : List Nat) : Option (List Nat) :=
   let seed ← fill (mask p.slots (definitions .opening p)) data
   run c (values seed) (2^p.width) (events p) (Array.replicate c.peak 0)
 
-private theorem observed {p : Plan} {c data xs}
-    (safe : validate p c = true) :
-    replayExact p c data = some xs ↔
-      ∃ seed, Binds (mask p.slots (definitions .opening p)) data seed ∧
-        let w := replay (definitions .opening p) (values seed)
-        Accept (remaining .opening p) w ∧ (∀ i < p.slots.length, w i < 2^p.width) ∧
-          xs = (List.range p.slots.length).map w := by
-  obtain ⟨final,scheduleOk⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp safe).2
-  simp [replayExact,Option.bind_eq_some_iff,fill_iff]
-  apply exists_congr
-  intro seed
-  apply and_congr_right
-  intro init
+private theorem initial_state {p c} (safe : validate p c = true) (seed : List Nat) :
+    let w := replay (definitions .opening p) (values seed)
+    Represents c (Array.replicate c.peak none) (Array.replicate c.peak 0) (values seed) w ∧
+    ∀ d ∈ (events p).filterMap Event.definition, w d.z = d.result w := by
   let w := replay (definitions .opening p) (values seed)
   obtain ⟨same,defs⟩ := (replay_iff (ordered .opening p) (values seed) w).mpr rfl
-  obtain ⟨decl,checks,outputs⟩ := traversal p
+  have decl := (traversal p).1
   have current : Represents c (Array.replicate c.peak none)
       (Array.replicate c.peak 0) (values seed) w := by
     refine ⟨by simp,?_⟩
@@ -293,6 +284,23 @@ private theorem observed {p : Plan} {c data xs}
   have allDefs : ∀ d ∈ (events p).filterMap Event.definition, w d.z = d.result w := by
     rw [decl]
     exact fun d hd => (d.holds w).mp (defs _ (List.mem_map_of_mem hd))
+  exact ⟨current,allDefs⟩
+
+private theorem observed {p : Plan} {c data xs}
+    (safe : validate p c = true) :
+    replayExact p c data = some xs ↔
+      ∃ seed, Binds (mask p.slots (definitions .opening p)) data seed ∧
+        let w := replay (definitions .opening p) (values seed)
+        Accept (remaining .opening p) w ∧ (∀ i < p.slots.length, w i < 2^p.width) ∧
+          xs = (List.range p.slots.length).map w := by
+  obtain ⟨final,scheduleOk⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp safe).2
+  simp [replayExact,Option.bind_eq_some_iff,fill_iff]
+  apply exists_congr
+  intro seed
+  apply and_congr_right
+  intro init
+  obtain ⟨current,allDefs⟩ := initial_state safe seed
+  obtain ⟨decl,checks,outputs⟩ := traversal p
   rw [simulate scheduleOk current allDefs,decl,checks,outputs]
   simp only [List.mem_range]
   exact and_iff_right_of_imp (fun h d hd => h.2.1 _ (index (p := p) (List.mem_map_of_mem hd)))
@@ -336,6 +344,150 @@ theorem replay_iff {p : Plan} {c data xs} (safe : validate p c = true) :
       · simp
       · intro i hi _
         simp [values,hi]
+
+-- Gate callbacks are ordered exactly as in the public plan, including
+-- definitions and comparison rows. Newly computed outputs are readable
+-- before their scratch slots can be recycled.
+def Event.gate : Event → Option Gate
+  | .define d => some d.gate
+  | .test g => some g
+  | .emit _ => none
+
+private theorem schedule_order (slots gs seen waiting pending acc) :
+    let rows := collectGates .opening slots (fun g d => some (g,d)) gs seen
+    (schedule rows waiting pending acc).filterMap Event.gate =
+      acc.toList.filterMap Event.gate ++ gs := by
+  have empty (xs : List Nat) : (xs.map Event.emit).filterMap Event.gate = [] := by
+    induction xs <;> simp_all [Event.gate]
+  induction gs generalizing seen waiting pending acc with
+  | nil => simp [collectGates,schedule,empty]
+  | cons g gs ih =>
+    dsimp only
+    rw [collectGates]
+    cases h : select .opening slots seen g with
+    | none => simp [schedule,ih,empty,Event.gate]
+    | some d => simp [schedule,ih,empty,Event.gate,(selected h).1]
+
+theorem gate_order (p : Plan) : (events p).filterMap Event.gate = p.gates :=
+  schedule_order _ _ _ _ _ #[]
+
+structure Observer (H S : Type) where
+  absorb : H → Nat → H
+  gate : S → Gate → Values → S
+  localGate : ∀ s g u v, (∀ i ∈ g.reads, u i = v i) → gate s g u = gate s g v
+
+variable {H S : Type}
+
+-- Both accumulators remain internal until the whole traversal succeeds.
+-- The callback sees scratch *after* each checked gate. No list of
+-- emitted words or snapshots is kept in this pass.
+private def walk (obs : Observer H S) (c : Colors) (base : Values) (limit : Nat) :
+    List Event → Array Nat → H → S → Option (H × S)
+  | [], _, h, a => some (h,a)
+  | .emit i :: es, m, h, a =>
+    let v := word c base m i
+    if v < limit then walk obs c base limit es m (obs.absorb h v) a else none
+  | .test g :: es, m, h, a =>
+    let w := word c base m
+    if Record.test w g then walk obs c base limit es m h (obs.gate a g w) else none
+  | .define d :: es, m, h, a =>
+    let v := d.result (word c base m)
+    let next := store c m d.z v
+    if v < limit then walk obs c base limit es next h (obs.gate a d.gate (word c base next))
+    else none
+
+private theorem ready_after {s : Colors} {o d next} (yes : claim s o (.define d) = some next) :
+    ∀ i ∈ d.gate.reads, ready s next i := by
+  simp [claim,guard,Option.bind_eq_some_iff] at yes
+  obtain ⟨fit,⟨x,ux,y,uy⟩,rfl⟩ := yes
+  have hy : s.slot d.y = s.peak ∨ ¬s.slot d.y = s.slot d.z := by grind
+  have keep (i) (ok : ready s o i) (same : s.slot i = s.peak ∨ ¬s.slot i = s.slot d.z) :
+      ready s (store s o d.z (some d.z)) i := by
+    rcases same with same | diff
+    · simp [ready,same]
+    · simpa [ready,store,Array.getElem?_setIfInBounds,Ne.symm diff] using ok
+  have z : ready s (store s o d.z (some d.z)) d.z := by
+    simp [ready,store,fit]
+  cases op : d.op <;> simp [Def.gate,op,Gate.reads,keep d.x x ux,keep d.y y hy,z]
+
+private theorem walk_eq {limit c m o last es base w}
+    (obs : Observer H S) (h : H) (a : S)
+    (safe : es.foldlM (claim c) o = some last)
+    (current : Represents c o m base w)
+    (defs : ∀ d ∈ es.filterMap Event.definition, w d.z = d.result w) :
+    walk obs c base limit es m h a =
+      (run c base limit es m).map fun xs =>
+        (xs.foldl obs.absorb h, (es.filterMap Event.gate).foldl (fun s g => obs.gate s g w) a) := by
+  induction es generalizing h a o m with
+  | nil => rfl
+  | cons event es ih =>
+    rw [List.foldlM_cons] at safe
+    obtain ⟨next,step,tail⟩ := Option.bind_eq_some_iff.mp safe
+    cases event with
+    | test g =>
+      simp [claim,List.all_eq_true] at step
+      obtain ⟨ready,rfl⟩ := step
+      have eq := obs.localGate a g _ _ (fun i hi => current.2 i (ready i hi))
+      simp only [List.filterMap_cons,Event.definition] at defs
+      rw [walk,run]
+      split
+      · simpa only [eq,List.filterMap_cons,Event.gate,List.foldl_cons] using
+          ih h (obs.gate a g w) tail current defs
+      · rfl
+    | emit i =>
+      simp [claim] at step
+      obtain ⟨_,rfl⟩ := step
+      simp only [List.filterMap_cons,Event.definition] at defs
+      rw [walk,run]
+      split
+      · simpa [Event.gate] using ih (obs.absorb h (word c base m i)) a tail current defs
+      · rfl
+    | define d =>
+      have after := ready_after step
+      obtain ⟨fit,x,y,rfl⟩ := claim_define step
+      simp only [List.filterMap_cons,Event.definition,List.forall_mem_cons] at defs
+      have value : d.result (word c base m) = w d.z := by
+        rw [defs.1]
+        simp [Def.result,current.2 _ x,current.2 _ y]
+      have next := replace current fit
+      have eq := obs.localGate a d.gate _ _ (fun i hi => next.2 i (after i hi))
+      rw [walk,run,value]
+      split
+      · simpa only [eq,List.filterMap_cons,Event.gate,List.foldl_cons] using
+          ih h (obs.gate a d.gate w) tail next defs.2
+      · rfl
+
+def monitor (obs : Observer H S) (p : Plan) (c : Colors) (data : List Nat)
+    (h : H) (a : S) : Option (H × S) := do
+  let seed ← fill (mask p.slots (definitions .opening p)) data
+  walk obs c (values seed) (2^p.width) (events p) (Array.replicate c.peak 0) h a
+
+-- Stepping and observing scratch in a single pass agrees with first
+-- validating the full record, then folding on the final assignment.
+-- This equality also covers rejection at any point in the traversal.
+theorem monitor_eq {p c} (safe : validate p c = true)
+    (obs : Observer H S) (data) (h : H) (a : S) :
+    monitor obs p c data h a = (replayExact p c data).map fun xs =>
+      (xs.foldl obs.absorb h, p.gates.foldl (fun s g => obs.gate s g (values xs)) a) := by
+  obtain ⟨_,valid⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp safe).2
+  cases start : fill (mask p.slots (definitions .opening p)) data with
+  | none => simp [monitor,replayExact,start]
+  | some seed =>
+    obtain ⟨current,defs⟩ := initial_state safe seed
+    have eq := walk_eq (limit := 2^p.width) obs h a valid current defs
+    rw [gate_order] at eq
+    have main : monitor obs p c data h a = (replayExact p c data).map fun xs =>
+        (xs.foldl obs.absorb h, p.gates.foldl
+          (fun s g => obs.gate s g (replay (definitions .opening p) (values seed))) a) := by
+      simpa [monitor,replayExact,start] using eq
+    rw [main]
+    cases ok : replayExact p c data with
+    | none => rfl
+    | some xs =>
+      obtain ⟨_,decoded,init,_⟩ := (replay_iff safe).mp ok
+      obtain ⟨base,ys,b,bs,ran⟩ := reconstructed decoded
+      rw [b.unique (fill_iff.mp start),bs.unique (prepare_iff.mp init).1] at ran
+      simp only [Option.map_some,ran]
 
 -- The smaller exact payload suffices for the original affine reverse
 -- sweep with its own, independently checked field slot assignment.
@@ -476,6 +628,8 @@ theorem prepared {p : Plan} {c data xs} (safe : validate p c = true)
   have yes : used gs i := List.any_eq_true.mpr ⟨g,hg,by simp [layout,read]⟩
   exact congrArg (fun o => o.getD 0) (position cast (scope _ (subset g hg) i read) yes)
 
+#print axioms gate_order
+#print axioms monitor_eq
 #print axioms traversal
 #print axioms replay_iff
 #print axioms affine_opening

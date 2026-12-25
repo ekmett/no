@@ -844,6 +844,25 @@ proves that a checked integer replay and this buffer suffice to open each
 column of the original residual trace under a checked field coloring.
 The product rows keep their original order and multiplicity.
 
+For a single compact verification, [ExactSweep.monitor_eq](ExactSweep.lean)
+allows a gate observer to read operands and the newly written result
+before scratch reuse. The gate fold agrees with reading the entire final
+assignment. A second fold consumes the words in declaration order.
+[ForwardSweep.lean](ForwardSweep.lean) starts an empty tagged cache for
+the pinned field and updates five sums over the selected rows. Its proof
+uses the same slot certificate as the reverse sweep. Each distinct wire
+in an active row needs one projection, even if a square reads it twice.
+The miss list in the model measures this work. Rust keeps a count.
+
+With the prescribed number of weights, `opens_iff` releases an opening
+exactly when the compact replay and the supplied pin comparison both
+succeed. This includes all comparisons after the final active row.
+`streamed_opening` identifies the five sums with the padded column
+interpolants under the stated domain and field assumptions. These
+theorems cover the compact calculation for either row layout. The
+digest function, field selection, generation of roots and batched
+inverses, and the subsequent proof checks remain separate.
+
 The verifier and prover must instantiate these premises. Remaining work
 includes the concrete hash and Fiat–Shamir model, authentication of
 parsed bytes, implementation refinement, and a succinct replacement
@@ -988,6 +1007,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.LiveTape.released, transpose and live_opening](LiveTape.lean) | With valid actions and releases, the interleaved reverse sweep clears all weights and computes the same opening as interpolation on the original rows. | [Tape opening](../proof/src/opening.rs) |
 | [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/field/deep.rs) |
 | [No.DeltaSweep.transport and streamed_opening](DeltaSweep.lean) | For two checked records, the previous opening plus the live change gives the current residual interpolant in every column. Both use the same field, roots and outside point. | [Two-endpoint proof producer](../PROOFS.md#producing-a-proof-from-two-checked-records) |
+| [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
+| [No.ForwardSweep.projected, opens_iff and streamed_opening](ForwardSweep.lean) | A checked field coloring permits one projection per distinct active wire. A successful compact replay and matching pin yield the five interpolated openings. | [Streaming verifier](../proof/src/opening/fresh.rs) and [projection counts](../proof/src/tape/slot_tests.rs) |
 | [No.ExactSweep.visit_prefix and visit_all](ExactSweep.lean) | After successful replay, skipping checks preserves slot ownership and returns the same words through any requested declaration. | [Checked boundary visits](../proof/src/tape/boundary.rs) |
 | [No.ExactSweep.replay_iff, position and prepared](ExactSweep.lean) | Checked scratch reuse preserves exact integer acceptance and declaration order. Filtering the emitted vector and reserving zero and one gives the same ordered field rows. | [Compact integer replay](../proof/src/tape/boundary.rs) and [prepared projection](../proof/src/opening/prepared.rs) |
 | [No.SlotSweep.refinement and streamed_opening](SlotSweep.lean) | With a checked coloring, a physical array of the declared size gives the logical opening and ends entirely cleared. The same certificate covers both reverse passes and all five residual columns. | [Allocator comparison](../proof/src/tape/slot_tests.rs) and [Lean driver](SlotCases.lean) |

@@ -1,4 +1,4 @@
-import ExactSweep
+import ForwardSweep
 import PlanText
 
 /- Cross-check the field allocator's actual first reads and colors. The
@@ -24,6 +24,33 @@ private def exercise (p : Record.Plan) (c : Colors) (first : Array Nat) : Bool :
       if actual.data != Array.replicate c.peak 0 then return false
   return true
 
+-- Compare fresh projections against the number observed inside Rust,
+-- and the ordered five-column sums against an uncached rational gather.
+-- The test pin is the declaration-order word vector itself.
+private def forward (p : Record.Plan) (scratch : Colors) (data xs : List Nat)
+    (params : String) : Bool := Id.run do
+  let some (a :: b :: peak :: slots) := (params.splitOn " ").mapM String.toNat? | return false
+  let field := Colors.mk peak slots.toArray
+  if !SlotSweep.check p field then return false
+  let cast := fun i : Nat => (i : Rat)
+  let digest : ForwardSweep.Digest (List Nat) := ⟨[],fun h i => i::h,fun h => h == xs.reverse⟩
+  for (mode,count) in [(ForwardSweep.Mode.expanded,a),(.residual,b)] do
+    let gs := ForwardSweep.chosen mode p
+    let rows := gs.filterMap (Air.lower (cast ∘ Record.values xs))
+    let points := (List.range rows.length).map fun i : Nat => (i+1 : Rat)
+    let n := rows.length + 2
+    let z : Rat := -2
+    let sample := fun d => ForwardSweep.openings mode p scratch field data cast d n z points
+    let some (misses,answer) := sample digest | return false
+    if (sample {digest with matchesPin := fun _ => false}).isSome then return false
+    let reads := (List.range xs.length).filter (ExactSweep.used gs)
+    if misses.length != count || misses.mergeSort != reads then return false
+    for j in Extraction.slots do
+      let direct := (points.zip rows).foldl (fun total (x,r) =>
+        total + Wiring.weight n z x * Extraction.column (fun _ => r) j 0) 0
+      if direct != answer j then return false
+  return true
+
 private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
     (input words : String) : Bool := Id.run do
   if !ExactSweep.validate p c then return mode == "reuse"
@@ -35,16 +62,25 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
     Record.prepare p full
   let live := ExactSweep.replayExact p c data
   if live != reference then return false
-  let some xs := live | return mode == "invalid"
+  let some xs := live | do
+    -- Even a permissive pin cannot release provisional results after
+    -- a late exact failure. This includes the maximum-size negative.
+    let dense := Colors.mk p.slots.length (List.range p.slots.length).toArray
+    if !SlotSweep.check p dense then return false
+    let pin : ForwardSweep.Digest Unit := ⟨(),fun _ _ => (),fun _ => true⟩
+    let provisional := ForwardSweep.checkedFold .residual p c dense data
+      (fun v => (v : Rat)) (fun count _ => count+1) (0 : Nat) pin
+    return mode == "invalid" && provisional.isNone
   for n in [0,1,xs.length / 2,xs.length,xs.length + 1] do
     if ExactSweep.visit p c data n != some (xs.take n) then return false
-  let [emitted, tape] := words.splitOn "|" | return false
+  let [emitted, tape, projections] := words.splitOn "|" | return false
   let some buffer := TextRecord.decodeValues tape | return false
   if buffer != Boundary.tapeInputs p data xs then return false
   let some seed := Boundary.tapeSeed p buffer | return false
   let slots := Boundary.mask p.slots (Boundary.definitions .affine p)
   if Record.fill slots (Boundary.inputs .affine p xs) != some seed then return false
-  return mode == "exact" && TextRecord.decodeValues emitted == some xs
+  return mode == "exact" && TextRecord.decodeValues emitted == some xs &&
+    forward p c data xs projections
 
 def main : IO Unit := do
   let cases := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"

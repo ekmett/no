@@ -56,7 +56,7 @@ impl Field {
     ) -> Option<[Element; 5]> {
         Some(self.gather(gate.row()?, at))
     }
-    pub(crate) fn gather(&self, row: Row, at: impl Fn(usize) -> Element) -> [Element; 5] {
+    pub(crate) fn gather(&self, row: Row, at: impl FnMut(usize) -> Element) -> [Element; 5] {
         row.gather(ZERO, self.one, at)
     }
     pub(crate) fn trace_rows(

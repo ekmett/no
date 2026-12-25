@@ -2,8 +2,8 @@
 //! every address and the pinned root fixes the field. No interpolation
 //! weights, outside points or results of proof checks survive a call.
 use super::{
-    full_line, integer_hasher, parse_claim, ring_rows, Element, Field, Layout, Plan, Projection,
-    Tape, Trace,
+    full_line, integer_hasher, parse_claim, ring_rows, validate_trace, Element, Field, Layout,
+    Plan, Projection, Tape,
 };
 use crate::field::ZERO;
 
@@ -101,15 +101,14 @@ impl PreparedProjection {
     pub fn verify(&self, public: &str, bytes: &[u8]) -> Result<(), String> {
         let claim = parse_claim(public, bytes)?;
         let used = self.rows.len();
-        if Trace::new(self.layout, used) != claim.trace {
-            return Err("wrong public trace length".into());
-        }
-        let mut rows = self
-            .rows
-            .iter()
-            .map(|row| row.map(|i| self.values[usize::from(i)]));
+        validate_trace(self.layout, used, claim)?;
         let query = Projection::Stream {
-            rows: &mut rows,
+            visit: Box::new(|push| {
+                for row in &self.rows {
+                    push(row.map(|i| self.values[usize::from(i)]));
+                }
+                Ok(())
+            }),
             used,
         };
         self.field

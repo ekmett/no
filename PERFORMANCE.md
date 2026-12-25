@@ -42,6 +42,8 @@ match the Horner statement and proof byte for byte. The program alternates
 the two input orders after a warmup. Each time column is a separate median
 in nanoseconds, starting from a parsed plan.
 
+The original `Record` API supplies the reference columns.
+
 - `bind_ns` decodes a fresh record and computes the integer commitment.
 - `prove_ns` decodes a fresh record, checks the root, builds the tape proof
   and runs the producer's self-check.
@@ -54,8 +56,9 @@ The size columns distinguish plan, integer opening, statement and proof.
 `extended_elements` counts the five committed columns after 4× extension.
 `exact_gate_ops` and `word_projections` model verifier work from the observed
 schedule. The full path checks omitted gates and projects each wire once.
-Compact decoding checks all gates. Commitment and row traversal each
-recompute all fresh definitions, including products of two witness values.
+In the reference procedure compact decoding checks all gates.
+Commitment and row traversal each recompute all fresh definitions,
+including products of two witness values.
 `supplied_slots` counts the compact tokens after the header and `product_cuts`
 counts the private products restored before the field sweeps. Projection then reads two words per
 equality and three per arithmetic row, counting repeated operands. Both
@@ -102,7 +105,7 @@ The remaining multipliers are just 2 through 1,025. The commitment
 still hashes all 2,050 declarations, including the public limit.
 Both formats disclose the entire assignment by reconstruction.
 
-The ordinary compact verifier performs 4,097 exact gate operations,
+The reference compact verifier performs 4,097 exact gate operations,
 up from 2,049, and still makes 3,074 field projections. The new
 product results need one live scratch word here. Together with the
 supplied words that is 1,026 words instead of 2,049. A late declaration
@@ -110,6 +113,58 @@ can require more scratch. Each word occupies 256 bytes in the unpacked
 512-bit representation. The prover also allocates the 2,049-word tape
 input buffer while collecting the cuts. Preparation checks 2,049 gates
 once and projects the same 2,050 distinct wires in either format.
+
+## Fresh opening costs
+
+[One-use openings](PROOFS.md#checking-a-fresh-opening) share the exact
+check and hash walk. For a compact record with G gates and D fresh
+definitions, `fresh_bind_ns` and `fresh_prove_ns` measure the CLI paths.
+Each does G exact operations instead of G + D. Every path hashes the
+same complete integer vector. Full-input checks are unchanged.
+
+| Compact verifier | Time column | Exact operations | Wire projections |
+| --- | --- | ---: | --- |
+| Separate record and hash | `verify_ns` | G + 2D | Per row operand |
+| CLI digest first | `digest_first_ns` | G + D | Per row operand |
+| Pinned stream | `pinned_stream_ns` | G | Per distinct active wire |
+| Prepare and verify once | `cold_ns` | G | Per distinct active wire |
+
+The CSV reports `digest_first_exact_gate_ops`, `pinned_projections`
+and `projection_slot_bytes`. Pinned streaming adds a tagged field
+element per live field slot. Preparation instead collects the distinct
+active integers and their wiring before field selection. On the
+1,024-product example the stream adds three 40-byte slots. Preparation
+uses 524,800 temporary bytes of exact words, a 4,100-byte index and
+10,250 bytes of row addresses. This excludes the common tape, compact
+words, integer slot map and scratch. The streamed verifier releases
+these buffers before the sampled path checks.
+
+```sh
+cargo build --release --locked --manifest-path proof/Cargo.toml --example trace_cost
+taskset -c 2 proof/target/release/examples/trace_cost 5 512 64 1024
+```
+
+Five-run medians in milliseconds for 512-bit compact openings, residual
+layout, pinned i9-12900K thread and portable rustc 1.91.0 release.
+Each column includes parsing the record. Compare methods within each
+row because the number of candidate trials depends on the root.
+
+| Family | Steps | Reference prove | CLI prove | Reference verify | Digest first | Pinned stream | Prepare and verify |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chain | 1,024 | 1.35 | 1.26 | 1.25 | 1.16 | 1.06 | 1.07 |
+| Reverse | 1,024 | 1.70 | 1.59 | 1.59 | 1.50 | 1.39 | 1.40 |
+| Fanout | 1,024 | 4.94 | 4.53 | 5.00 | 4.58 | 4.18 | 4.20 |
+| Products | 1,024 | 40.61 | 40.23 | 8.83 | 8.33 | 7.85 | 7.88 |
+| Products | 64 | 7.82 | 7.78 | 5.76 | 5.74 | 5.67 | 5.69 |
+
+The wrong-nonce control changes one byte of the nonce while leaving
+the pin, record, statement and proof fixed. `reject_digest_ns` and
+`reject_pinned_ns` time rejection. The 64-product case took 0.048 ms
+digest first and 4.117 ms when projecting early, which also paid for
+516 prime candidates. At 1,024 products the pin selected the tenth
+candidate and rejection cost 0.667 and 1.318 ms respectively.
+This is why the CLI checks the digest first. Both modes reject malformed
+compact tokens before any candidate trials.
 
 ## Repeated projection checks
 
@@ -120,7 +175,7 @@ The CSV also measures the [prepared verifier](PROOFS.md#preparing-a-verifier-for
 already prepared opening. All paths check the proof anew. Warm checks
 reuse field selection as well as the integer work.
 
-With G gates and D replayed definitions, the ordinary compact path
+With G gates and D replayed definitions, the reference compact path
 performs G + 2D exact gate operations. Preparation fuses checking and
 hashing for G exact operations. For full input both methods check G − R
 gates exactly, where R is the active row count. The prepared object

@@ -42,7 +42,7 @@ pub(crate) struct Row {
 impl Row {
     /// Equality reads zero in the middle column. The two opcode columns
     /// are public and exactly one is active on each committed ring row.
-    pub(crate) fn gather<T: Copy>(self, zero: T, one: T, at: impl Fn(usize) -> T) -> [T; 5] {
+    pub(crate) fn gather<T: Copy>(self, zero: T, one: T, mut at: impl FnMut(usize) -> T) -> [T; 5] {
         let mut row = [zero; 5];
         for (value, id) in row.iter_mut().zip(self.data) {
             if let Some(i) = id {

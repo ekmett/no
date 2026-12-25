@@ -47,6 +47,33 @@ def timeline (slots : Array (Option Nat)) (j : Extraction.Slot) :
     | some r => event j g r (select .affine slots seen g) (select .opening slots seen g) live ::
         timeline slots j gs next (g.reads ++ live)
 
+-- Validation can cover every one of the 16,384 allowed gates. Keep
+-- the structural equations for proofs, and use a forward accumulator
+-- in the evaluator, just as for the plan's definition scan.
+private def timelineTR (slots : Array (Option Nat)) (j : Extraction.Slot)
+    (gs : List Gate) (seen : Std.HashSet Nat) (live : List Nat) :=
+  go gs seen live #[] where
+  go : List Gate → Std.HashSet Nat → List Nat → Array Event → List Event
+    | [], _, _, acc => acc.toList
+    | g :: gs, seen, live, acc =>
+      let next := seen.insertMany g.reads
+      match layout g with
+      | none => go gs next live acc
+      | some r =>
+        let e := event j g r (select .affine slots seen g) (select .opening slots seen g) live
+        go gs next (g.reads ++ live) (acc.push e)
+
+@[csimp] private theorem timeline_eq : timeline = timelineTR := by
+  funext slots j gs seen live
+  have go (xs used prior acc) : timelineTR.go slots j xs used prior acc =
+      acc.toList ++ timeline slots j xs used prior := by
+    induction xs generalizing used prior acc with
+    | nil => simp [timelineTR.go,timeline]
+    | cons g xs ih =>
+      rw [timelineTR.go,timeline]
+      cases layout g <;> simp [ih]
+  exact (go gs seen live #[]).symm
+
 theorem seeds (slots j gs seen live) :
     (timeline slots j gs seen live).filterMap Event.seed =
       ((keep .affine slots gs seen).filterMap layout).map (column j) := by
@@ -202,7 +229,7 @@ private theorem attach_ok {width ds prior es} (valid : Ready width ds prior es)
       simp only [Option.getD_some]
       grind
 
-private theorem pad_zero (p : F → F) (n : Nat) (z : F) (xs ys : List F)
+theorem pad_zero (p : F → F) (n : Nat) (z : F) (xs ys : List F)
     (empty : ys.map p = List.replicate ys.length 0) :
     Opening.barycentric n p (xs ++ ys) z = Opening.barycentric n p xs z := by
   induction xs with
@@ -277,6 +304,7 @@ theorem streamed_opening {q n : Nat} (e : Air.Encoding F q)
     Opening.agreement p z positive nonzero sep length roots away small (fun _ _ => rfl)] at out
   exact congrArg some (out.trans (by grind))
 
+#print axioms timeline_eq
 #print axioms seeds
 #print axioms streamed_opening
 end No.ResidualSweep

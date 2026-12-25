@@ -50,7 +50,7 @@ struct Step<'a> {
 }
 
 mod boundary;
-pub(crate) use boundary::Boundary;
+pub(crate) use boundary::{Boundary, Pending};
 mod revisions;
 pub use revisions::RevisionProver;
 mod changes;
@@ -327,9 +327,14 @@ impl<'a> Tape<'a> {
 
     /// The plan supplies both the positions and the widths. Never trust a
     /// producer-supplied mask, address or length to choose what is checked.
-    pub fn decode_boundary(self, text: &str) -> Result<Boundary<'a>, String> {
+    pub fn pending(self, text: &str) -> Result<Pending<'a>, String> {
         let compact = self.read_boundary(text)?;
-        Boundary::checked(self, compact, None)
+        Pending::new(self, compact)
+    }
+
+    #[cfg(test)]
+    pub fn decode_boundary(self, text: &str) -> Result<Boundary<'a>, String> {
+        self.pending(text)?.validate(None)
     }
 
     /// Emit the expanded declaration order during validation. Discard
@@ -339,8 +344,7 @@ impl<'a> Tape<'a> {
         text: &str,
         mut emit: impl FnMut(usize, &[u64]),
     ) -> Result<(), String> {
-        let compact = self.read_boundary(text)?;
-        Boundary::checked(self, compact, Some(&mut emit)).map(drop)
+        self.pending(text)?.validate(Some(&mut emit)).map(drop)
     }
 
     fn read_boundary(&self, text: &str) -> Result<Vec<u64>, String> {
@@ -523,7 +527,8 @@ impl<'a> Tape<'a> {
 
     #[cfg(test)]
     fn expand(&self, compact: &[u64]) -> Result<Vec<Vec<u64>>, String> {
-        Boundary::checked(Self::compile(self.graph)?, compact.to_vec(), None)
+        Pending::new(Self::compile(self.graph)?, compact.to_vec())?
+            .validate(None)
             .map(|b| b.materialize())
     }
 }
