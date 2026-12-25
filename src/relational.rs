@@ -486,6 +486,17 @@ pub fn answer(
                         else {
                             return Ok(None);
                         };
+                        if !proof && !witness && !hidden {
+                            let same = crate::lf_parse::check_resolved(
+                                k,
+                                q,
+                                &claim,
+                                original,
+                                proposal.term,
+                                &proposal.text,
+                            )?;
+                            return Ok(same.then(|| format!("{claim}\n")));
+                        }
                         let text = format!("%check {} : {}.\n", proposal.text, claim);
                         let same = crate::lf_parse::read_answer(k, q, &text, |k, goal| {
                             k.equal(original, goal)

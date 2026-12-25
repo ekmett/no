@@ -2078,6 +2078,70 @@ pub fn check_law(k: &mut Kernel, text: &str, scope: &Scope) -> Result<(), String
     })
 }
 
+/// Validate a resolution witness against the printed claim while its
+/// term IDs still belong to the matching trial. No checked state escapes.
+pub fn check_resolved(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    claim: &str,
+    original: Id,
+    term: Id,
+    proof: &str,
+) -> Result<bool, String> {
+    let mut left = 1_000_000;
+    if q.inputs().is_empty() {
+        if let Some(same) = try_resolved(k, q, claim, original, term, &mut left)? {
+            return Ok(same);
+        }
+    }
+    let text = format!("%check {proof} : {claim}.\n");
+    read_answer_with_budget(k, q, &text, left, |k, goal| k.equal(original, goal))
+        .map(|(same, _)| same)
+}
+
+fn try_resolved(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    claim: &str,
+    original: Id,
+    term: Id,
+    left: &mut usize,
+) -> Result<Option<bool>, String> {
+    let result = k.isolated(left, |k| -> Result<Option<bool>, String> {
+        let mut source = Parser::new(claim)?;
+        source.scope = q.scope.clone();
+        let syntax = source.expr(k)?;
+        if !source.peek().is_empty() {
+            return Err("extra answer material".into());
+        }
+        let goal = source.elaborate(k, syntax, None)?;
+        k.check_closed(original, TYPE, false)?;
+        // Require the same declaration closure and visibility as exported
+        // evidence. If the graph cannot represent it, use the text reader.
+        let mut graph = evidence::Graph::new(&q.scope);
+        for root in [original, goal, term] {
+            if graph.root(k, root).is_err() {
+                k.check_budget()?;
+                return Ok(None);
+            }
+        }
+        verify_query(
+            k,
+            q,
+            goal,
+            true,
+            &mut (),
+            |_, _| Ok(Vec::new()),
+            |_, _| Ok(term),
+        )?;
+        Ok(Some(k.equal(original, goal)?))
+    });
+    if *left == 0 {
+        return Err("LF answer budget exhausted".into());
+    }
+    result
+}
+
 // Normal typed answers discharge the same source obligations as certificates.
 pub fn check_answer(k: &mut Kernel, q: &crate::frontend::Query, text: &str) -> Result<(), String> {
     read_answer(k, q, text, |_, _| Ok(()))
@@ -2515,6 +2579,73 @@ mod tests {
         assert!(result.is_err());
         assert!(check_law(&mut k, "%check 1 : nat. %check 2 : nat.", &scope).is_err());
         assert!(check_law(&mut k, "%check 1 : void.", &scope).is_err());
+    }
+
+    #[test]
+    fn resolved_terms_still_require_a_visible_matching_proof() -> Result<(), String> {
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new("p : nat -> type. a : p 0. b : p 1. %query p 0.")?;
+        p.run(&mut k, false)?;
+        let q = &mut p.program.queries[0];
+        let a = k.lookup("a")?;
+        let b = k.lookup("b")?;
+        let goal = k.constant_type(a);
+        let wrong = k.constant_type(b);
+        // A valid alternate spelling must not repair an ill-typed graph.
+        assert!(check_resolved(&mut k, q, "p 0", goal, a, "a")?);
+        assert!(check_resolved(&mut k, q, "p 0", goal, b, "a").is_err());
+        assert!(check_resolved(&mut k, q, "p 1", wrong, b, "b").is_err());
+        assert!(check_resolved(&mut k, q, "p", goal, a, "a").is_err());
+        assert!(check_resolved(&mut k, q, "p 0", a, a, "a").is_err());
+        assert!(!check_resolved(&mut k, q, "p 0", wrong, a, "a")?);
+        let mut short = 1;
+        assert!(try_resolved(&mut k, q, "p 0", goal, a, &mut short)
+            .unwrap_err()
+            .contains("LF answer budget exhausted"));
+        assert_eq!(short, 0);
+        // Shadowing a source name must not preserve access to the old ID.
+        Arc::make_mut(&mut q.scope).insert("a".into(), "Other::a".into());
+        assert!(check_resolved(&mut k, q, "p 0", goal, a, "a").is_err());
+        Arc::make_mut(&mut q.scope).clear();
+        let stop = crate::lf::Interrupt::default();
+        k.set_interrupt(&stop);
+        stop.cancel();
+        assert!(check_resolved(&mut k, q, "p 0", goal, a, "a")
+            .unwrap_err()
+            .contains("cancelled"));
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_proofs_recheck_linear_uses_after_rewind() -> Result<(), String> {
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new(
+            "a : type. t : a. pairA : a -> a -> a. p : type. ok : (a -o a) -> p. %query p.",
+        )?;
+        p.run(&mut k, false)?;
+        let query = &p.program.queries[0];
+        let goal = k.lookup("p")?;
+        let head = k.lookup("ok")?;
+        for copies in [1, 2, 0, 1] {
+            let accepted = k.isolated(&mut 100_000, |k| {
+                let x = k.push(Node::Var(0));
+                let pair = k.lookup("pairA").unwrap();
+                let left = k.push(Node::App(pair, x));
+                let both = k.push(Node::App(left, x));
+                let body = [k.lookup("t").unwrap(), x, both][copies];
+                let lambda = k.lambda("x".into(), body);
+                let proof = k.push(Node::App(head, lambda));
+                check_resolved(k, query, "p", goal, proof, "ok (x => x)")
+            });
+            match copies {
+                1 => assert_eq!(accepted, Ok(true)),
+                0 => assert!(accepted.unwrap_err().contains("unused at scope exit")),
+                _ => assert!(accepted
+                    .unwrap_err()
+                    .contains("unavailable at this occurrence")),
+            }
+        }
+        Ok(())
     }
 
     #[test]
