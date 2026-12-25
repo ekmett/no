@@ -28,16 +28,13 @@ private def fields : List Raw := [double 7 (.var 2),.nat]
 #guard fitsFields (.pi .zero .universe (.var 0)) [EventText.closeLams 255 (.var 0)]
 
 -- One raw variable can stand for an index, an object, or a type
--- argument. The first two have substitution proofs. A type argument
--- remains pending, in its original lexical position.
+-- argument. The observed application resolves its checked role.
 private def armCall : Raw :=
   .app (.app (.proj true (.pair (.lam (.lam (.var 1))) .nat)) (.var 1)) (.var 0)
-#guard decide (EventText.replayFields (some ⟨[.typeVar,.index],[]⟩) armCall =
-  .app (.lam (.var 2)) (.var 0))
+#guard decide (EventText.replayFields (some ⟨[.typeVar,.index],[]⟩) armCall = .var 1)
 #guard decide (EventText.replayFields (some ⟨[.index,.index],[]⟩) armCall = .var 1)
 #guard decide (EventText.replayFields (some ⟨[.index,.proof],[.object]⟩) armCall = .var 1)
-#guard decide (EventText.replayFields (some ⟨[.index,.typeVar],[]⟩) armCall =
-  EventText.selectMethod armCall)
+#guard decide (EventText.replayFields (some ⟨[.index,.typeVar],[]⟩) armCall = .var 1)
 
 -- Under otherwise identical roles, a bound natural type cannot be
 -- treated as an object. An identity lambda is an object, while an
@@ -87,6 +84,26 @@ private def numeral : Proof → Option Ix
 #guard match EventText.MixedReduct.applyInputs [.index (.lit 2),.index (.lit 3)] (convertedCall .one) with
   | some p => verify [] nat p && decide (numeral p = some (.lit 3))
   | none => false
+
+-- An ordinary erased type and a nullary motive have distinct
+-- binders. Each can specialize an identity's domain to nat.
+private def identityAt (a : Ty) : Ty := .arr .one a a
+private def call (head : Proof) := Proof.atNat .one nat head (.lit 7)
+private def through (f : Proof) :=
+  verify [] nat (call f) &&
+    match EventText.MixedReduct.applyInputs [.parameter,.index (.lit 7)] (call f) with
+    | some p => verify [] nat p && decide (numeral p = some (.lit 7))
+    | none => false
+private def ident := Proof.lam .one (.localVar 0)
+#guard through (.atTy (identityAt (.tvar 0)) nat (.introTy ident))
+#guard through (.atMotive 0 (identityAt (.motive 0 [])) nat (.introMotive ident))
+#guard !through (.atTy (identityAt (.tvar 0)) nat (.introMotive ident))
+#guard !through (.atMotive 0 (identityAt (.motive 0 [])) nat (.introTy ident))
+private def withArgument (width : Nat) :=
+  Proof.atMotive width (identityAt (.motive 0 [.lit 0])) nat (.introMotive ident)
+#guard !verify [] nat (call (withArgument 0))
+#guard verify [] nat (call (withArgument 1))
+#guard !through (withArgument 1)
 
 end
 

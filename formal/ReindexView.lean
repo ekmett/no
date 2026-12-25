@@ -69,7 +69,7 @@ theorem rank_below {ks : Roles} {i role} (hit : ks[i]? = some role) :
       omega
 
 -- Removing one role preserves the rank of every other role.
-private theorem other_slot {ks : Roles} {drop keep : Kind} (ne : drop ≠ keep)
+theorem other_slot {ks : Roles} {drop keep : Kind} (ne : drop ≠ keep)
     (x : Explicit.Raw) (before : Roles) {i : Nat}
     (hit : (before ++ drop :: ks)[i]? = some keep) :
     ∃ j, Eliminators.instantiate [x] before.length (.var i) = .var j ∧
@@ -408,17 +408,18 @@ private theorem View.cross {ks before : Roles} {x u}
   rw [Eliminators.lift_comp x 1 before.length 0 0 (Nat.zero_le _)] at step
   exact step
 
--- The operand is inserted in an object position. Existing natural
--- expressions only lose a raw slot and retain all their natural ranks.
-private theorem supply_raw {ks : Roles} (x : Raw) (before : Roles) {t v}
-    (read : readIx (before ++ .proof :: ks) t = some v) :
+-- Removing a binder of any other role shifts raw positions while
+-- preserving every natural rank, including those in arithmetic trees.
+theorem other_index {ks : Roles} {drop : Kind} (ne : drop ≠ .index)
+    (x : Raw) (before : Roles) {t v}
+    (read : readIx (before ++ drop :: ks) t = some v) :
     ∃ w, Eliminators.instantiate [x] before.length (indexRaw t) = indexRaw w ∧
       readIx (before ++ ks) w = some v := by
   induction t generalizing v with
   | var i =>
     simp [readIx,guard,Option.bind_eq_some_iff] at read
     obtain ⟨hit,rfl⟩ := read
-    obtain ⟨j,moved,valid,rank⟩ := other_slot (by decide) x before hit
+    obtain ⟨j,moved,valid,rank⟩ := other_slot ne x before hit
     exact ⟨.var j,moved,by simp [readIx,guard,valid,rank]⟩
   | lit n => cases read; exact ⟨.lit n,rfl,rfl⟩
   | add _ _ ih ik | mul _ _ ih ik =>
@@ -477,7 +478,7 @@ private theorem View.supply_under {ks x b e rs} (body : View rs b e)
           (before ++ ks).count .proof + i by rw [List.count_append]; omega]
     exact valid
   case natural read =>
-    obtain ⟨_,raw,slot⟩ := supply_raw x before read
+    obtain ⟨_,raw,slot⟩ := other_index (by decide) x before read
     rw [raw]
     exact .natural slot
   all_goals simp only [Eliminators.instantiate,Proof.supply]
@@ -494,7 +495,7 @@ private theorem View.supply_under {ks x b e rs} (body : View rs b e)
     apply View.introMotive
     simpa using ih (.motive::before) rfl (arg.cross .motive)
   case atNat eq _ read ih =>
-    obtain ⟨_,raw,slot⟩ := supply_raw x before read
+    obtain ⟨_,raw,slot⟩ := other_index (by decide) x before read
     rw [raw]
     exact .atNat (ih before rfl arg) slot eq
   case atTy ih => exact .atTy (ih before rfl arg)

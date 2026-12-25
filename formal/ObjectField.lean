@@ -179,6 +179,58 @@ theorem not_motive {h dag g n i ks x v j k p} (graph : readGraph h dag = some g)
   rw [natural_head read] at incompatible
   contradiction
 
+-- A bare operand may be a type variable or a motive applied to
+-- indices. A lambda still belongs to the explicit motive telescope.
+def bareType (ks : Roles) (x : Raw) : Bool :=
+  typeHead (typeSlots ks) x && (match x with | .lam _ => false | _ => true)
+
+private def Masks (ks : Roles) (slots : List Bool) :=
+  ∀ (i : Nat) (k : Kind), ks[i]? = some k → k = .index ∨ k = .proof → slots[i]?.getD false = false
+
+private theorem Masks.enter {ks slots} (h : Masks ks slots) (role : Kind) :
+    Masks (role::ks) (false::slots) := by
+  rintro (_|i) k hit live
+  · rfl
+  · exact h i k hit live
+
+private theorem View.term_head {ks x e} (view : View ks x e)
+    {slots} (mask : Masks ks slots) : typeHead slots x = false := by
+  induction view generalizing slots with
+  | localVar hit => exact mask _ _ hit (.inr rfl)
+  | global => simp [typeHead,objectKey]
+  | @natural _ t _ read =>
+    cases t with
+    | var i =>
+      simp [readIx,guard,Option.bind_eq_some_iff] at read
+      exact mask _ _ read.1 (.inl rfl)
+    | _ => rfl
+  | lam _ ih | intro _ ih | introTy _ ih | introMotive _ ih => exact ih (mask.enter _)
+  | app _ _ ih _ | atNat _ _ _ ih | atTy _ ih | atMotive _ ih | convert _ ih => exact ih mask
+  | _ => rfl
+
+theorem bare_not_term {ks x e} (yes : bareType ks x) (view : View ks x e) : False := by
+  have mask : Masks ks (typeSlots ks) := by
+    rintro i k hit (rfl|rfl) <;> simp [typeSlots,hit]
+  exact Bool.noConfusion ((Bool.and_eq_true_iff.mp yes).1.symm.trans (view.term_head mask))
+
+theorem bare_not_index {ks x i} (yes : bareType ks (indexRaw x)) (read : readIx ks x = some i) :
+    False := by
+  exact Bool.noConfusion ((Bool.and_eq_true_iff.mp yes).1.symm.trans (natural_head read))
+
+theorem bare_motive {h dag g n i x ks j k p} (_graph : readGraph h dag = some g)
+    (yes : bareType ks x) (exp : g.expand n i = some x) (arg : motiveArg g ks j i k = some p) :
+    k = 0 ∧ g.dependent j = false ∧ typeArg g ks i = some p := by
+  obtain ⟨_,peeled,body⟩ := motiveArg_iff.mp arg
+  obtain ⟨_,_,_,rfl⟩ := Graph.expand_peel peeled exp
+  cases dep : g.dependent j <;> cases k <;> simp [bareType,dep,closeLams] at yes
+  simp [dep,peelLams] at peeled
+  cases peeled
+  simpa [dep] using body
+
+#print axioms bare_not_term
+#print axioms bare_not_index
+#print axioms bare_motive
+
 -- Shape and role supply different information. An erased motive can
 -- look like a function, and an ordinary application may return nat.
 -- Only their conjunction justifies object substitution.

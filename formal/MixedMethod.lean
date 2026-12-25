@@ -1,4 +1,4 @@
-import ObjectField
+import ParameterMethod
 import IndexReindexUsage
 
 /- Replay a sequence of mixed arguments at one selected handler.
@@ -91,21 +91,6 @@ private def consume (v : Ix) (source : Ty) : Proof → Option Proof
     | .arr _ (.base .nat) b => some (.convert b (e.supply 0 (.natural v)))
     | _ => none
   | _ => none
-
-private inductive Binder (ks : Roles) (body : Raw) : Proof → Prop where
-  | lam : View (.proof::ks) body p → Binder ks body (.lam d p)
-  | intro : View (.index::ks) body p → Binder ks body (.intro d p)
-  | introTy : Binder ks body (.introTy p)
-  | introMotive : Binder ks body (.introMotive p)
-  | convert : Binder ks body p → Binder ks body (.convert srcTy p)
-
-private theorem View.binder (rep : View ks (.lam body) e) : Binder ks body e := by
-  generalize eq : Raw.lam body = t at rep
-  induction rep
-  case natural x => rename_i raw _; cases raw <;> contradiction
-  case convert ih => exact .convert (ih eq)
-  all_goals cases eq
-  all_goals constructor <;> assumption
 
 private theorem converted {objects grades} {source goal : Ty}
     (read : readIx ks x = some v) (view : Binder ks body e)
@@ -286,14 +271,11 @@ private theorem append_index {act f}
 -- Conversion can alter the spelling of both domain and codomain.
 -- Keep the original argument annotation at its old type when the
 -- checked body expects a different but convertible type.
-private def atDomain (given expected : Ty) (arg : Proof) :=
-  if given = expected then arg else .convert given arg
-
 private def objectThrough (d : Ty) (arg : Proof) (source : Ty) : Proof → Option Proof
   | .convert a p => objectThrough d arg a p
   | .lam _ p =>
     match source with
-    | .arr _ a b => some (.convert b (p.supply 0 (atDomain d a arg)))
+    | .arr _ a b => some (.convert b (p.supply 0 (Proof.adapt d a arg)))
     | _ => none
   | _ => none
 
@@ -322,19 +304,10 @@ private theorem transported {objects grades} {d source goal : Ty} {arg : Proof}
     simp only [normal,arrow] at eq
     split at eq <;> try contradiction
     obtain ⟨rfl,eqDom,eqBody⟩ := Ty.arr.inj eq
-    have aligned : View ks t (atDomain d domain arg) ∧
-        Index.check objects domain (atDomain d domain arg) ∧
-        Fit ks (atDomain d domain arg) ∧
-        (atDomain d domain arg).flow grades = arg.flow grades := by
-      unfold atDomain
-      split
-      · subst d
-        exact ⟨input,supplied,argFit,rfl⟩
-      · exact ⟨.convert input,Bool.and_eq_true_iff.mpr ⟨decide_eq_true eqDom.symm,supplied⟩,
-          Bool.and_eq_true_iff.mpr ⟨dom,argFit⟩,rfl⟩
-    obtain ⟨raw,typed,sc,used⟩ := aligned
-    have sim := @Proof.supply_flow grades grade p (atDomain d domain arg)
-    rw [used] at sim
+    have raw := input.adapt d domain
+    obtain ⟨typed,sc⟩ := Proof.adapted eqDom.symm dom supplied argFit
+    have sim := @Proof.supply_flow grades grade p (Proof.adapt d domain arg)
+    rw [Proof.adapt_flow] at sim
     exact ⟨_,rfl,.convert (View.supply raw inner),
       Bool.and_eq_true_iff.mpr ⟨decide_eq_true eqBody,Proof.supply_checked ok typed⟩,
       Bool.and_eq_true_iff.mpr ⟨(Bool.and_eq_true_iff.mp scope).2,
@@ -365,7 +338,6 @@ private theorem object_valid {objects grades} {d goal : Ty} {arg : Proof}
       Proof.supply_fits (e:=p) fit argFit 0,Proof.supply_flow grades _ _ arg⟩
   | _ => contradiction
 
-
 private def appendObject (act : Proof → Option Proof) : Proof → Option Proof
   | .app _ a f arg => (act f).bind (substituteObject a arg)
   | _ => none
@@ -388,18 +360,23 @@ theorem append_object {f act}
 
 -- A read index carries its precise natural rank. An object keeps its
 -- complete typed operand and the domain recorded by its application.
+-- The checked application disambiguates a type and a nullary motive.
 inductive Field where
   | index (i : Ix)
   | object
+  | parameter
 
 def classify (env : Layout) (x : Raw) : Option Field :=
   match (parseIndex x).bind (readIx env.roles) with
   | some i => some (.index i)
-  | none => if eligible env x then some .object else none
+  | none =>
+    if bareType env.roles x then some .parameter
+    else if eligible env x then some .object else none
 
 inductive Field.At (env : Layout) : Raw → Field → Prop where
   | index : readIx env.roles termIx = some i → Field.At env (indexRaw termIx) (.index i)
   | object : ObjectRole env operand → Field.At env operand .object
+  | parameter : bareType env.roles operand → Field.At env operand .parameter
 
 theorem classified {arg field} (seen : classify env arg = some field) : Field.At env arg field := by
   unfold classify at seen
@@ -409,13 +386,16 @@ theorem classified {arg field} (seen : classify env arg = some field) : Field.At
     cases seen
     rw [parseIndex_iff.mp raw]
     exact .index read
-  · split at seen <;> try contradiction
+  · split at seen
+    · cases seen; exact .parameter (by assumption)
+    split at seen <;> try contradiction
     cases seen
     exact .object (object_role (by assumption))
 
 private def appendField (act : Proof → Option Proof) : Field → Proof → Option Proof
   | .index i => appendIndex act i
   | .object => appendObject act
+  | .parameter => appendParameter act
 
 private theorem append_field {x v act f} (graph : readGraph h dag = some g)
     (hit : Field.At env x v) (hot : ¬ MethodStep.inert false f)
@@ -424,6 +404,7 @@ private theorem append_field {x v act f} (graph : readGraph h dag = some g)
   cases hit with
   | index read => exact append_index graph read hot advance
   | object proper => exact append_object graph proper hot advance
+  | parameter bare => exact append_parameter graph bare hot advance
 
 -- Earlier raw arguments are lifted over the remaining lambda. Removing
 -- that binder cannot substitute into any of those arguments.

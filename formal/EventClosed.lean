@@ -182,31 +182,6 @@ private theorem arg_scoped {g ks k x} (ok : argument g ks k = some x) : x.fits (
   obtain ⟨_,_,h,_⟩ := ok
   exact readIx_fits h
 
-theorem weaken_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weaken a).fitsIn m u (n+1) := by
-  apply (ty_scope ..).mpr
-  have e := congrArg weaken ((ty_scope ..).mp h)
-  simp only [raise,weaken,ren,renAll_comp] at e ⊢
-  exact e
-
-theorem weakenTy_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenTy a).fitsIn m (u+1) n := by
-  apply (ty_scope ..).mpr
-  have e := congrArg weakenTy ((ty_scope ..).mp h)
-  simp only [raise,weakenTy,ren,renAll_comp] at e ⊢
-  exact e
-
-theorem weakenMotive_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenMotive a).fitsIn (m+1) u n := by
-  apply (ty_scope ..).mpr
-  have e := congrArg weakenMotive ((ty_scope ..).mp h)
-  simp only [raise,weakenMotive,renAll_comp] at e ⊢
-  exact e
-
-theorem arrow_fits {a b : Ty} {m u n} (q) (ha : a.fitsIn m u n) (hb : b.fitsIn m u n) :
-    (arrow q a b).fitsIn m u n := by
-  rw [arrow]
-  split
-  · exact weaken_fits hb
-  · exact Bool.and_eq_true_iff.mpr ⟨ha,hb⟩
-
 mutual
   private theorem rebind_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (rebind a).fitsIn m u n := by
     cases a with

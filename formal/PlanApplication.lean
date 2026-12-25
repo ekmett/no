@@ -1,6 +1,6 @@
 import PlanBinding
 import PlanCounts
-import EventClosed
+import IndexScope
 
 /- Keep every operand in the shared premise order until selection of
    a specialized declaration. The inverse peels exactly that order. -/
@@ -128,7 +128,7 @@ private theorem ready_required {s goal ts} (ok : coherent s goal ts) :
       rw [required]
       by_cases h : a.ty = .base .nat
       · rw [arrow,if_pos h]
-        exact ⟨IndexEvents.weaken_fits tail.1,by simp [normal,weaken,normal_ren,tail.2]⟩
+        exact ⟨Index.Scope.weaken_fits tail.1,by simp [normal,weaken,normal_ren,tail.2]⟩
       · rw [arrow,if_neg h]
         exact ⟨Bool.and_eq_true_iff.mpr ⟨arg.1,tail.1⟩,by simp [normal,arg.2,tail.2,arrow,h]⟩
     | atNat | typeArg | motiveArg =>
@@ -148,7 +148,7 @@ private theorem push_ok {s goal e w c} (x : Operand s) (ready : Ready s goal)
       Bool.and_eq_true_iff.mpr ⟨fn.2.1,arg.2.1⟩,.seq fn.2.2 charge⟩
   all_goals
     refine ⟨?_,?_,.seq fn.2.2 charge⟩
-    · simpa [Proof.fitsIn,IndexEvents.weaken_fits ready.1,fn.1] using arg.1
+    · simpa [Proof.fitsIn,Index.Scope.weaken_fits ready.1,fn.1] using arg.1
     · simpa [Index.check,inst_weaken,ready.2,arrow,Port.ty,Port.grade] using fn.2.1
 
 private theorem atNat_ok {s goal q b e w c x u v} (ready : Ready s (.pi q b))

@@ -953,12 +953,12 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
         &[Handler(&simple("right"))],
     )?;
 
-    // Both natural fields specialize. The erased type, two linear
-    // fields and extra caller application keep their positions.
-    let mixed = |fields: &str| {
+    // Both indices, the erased arrow and both linear fields run.
+    // Changing only the arrow grade still checks. The caller waits.
+    let mixed = |arrow: &str, fields: &str| {
         format!(
             "n m x y w => packet_case {{a -o a}} {{add n (add 1 1)}} {{m}}
-              (send n m (a -o a) {fields})
+              (send n m ({arrow}) {fields})
               <i j t u v z => join i j t u v z, blank> w"
         )
     };
@@ -971,10 +971,13 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
            empty : packet 0 0.
          %end.",
         "pi (1 n : nat) (0 m : nat). a -o a -o a -o a",
-        &mixed("x y"),
-        "n m x y w => join n m (a -o a) x y w",
-        Prefix(2),
-        &[Handler(&mixed("y x"))],
+        &mixed("nat -o nat", "x y"),
+        "n m x y w => join n m (nat -o nat) x y w",
+        Prefix(5),
+        &[
+            Handler(&mixed("nat -o nat", "y x")),
+            Handler(&mixed("nat -> nat", "x y")),
+        ],
     )?;
 
     // The first computation closes x's domain at p 4. Substitute
@@ -1018,22 +1021,84 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
         &[Handler(&short("right"))],
     )?;
 
-    // A type argument specializing an arrow to nat comes first. The
-    // later natural field cannot be substituted across that binder.
-    let typed = |ctor: &str| {
-        format!("n => box_case {{nat}} {{0}} ({ctor} nat n) <t x => l t x, t x => r t x>")
+    // A nullary case motive still takes its erased subject. The field
+    // after the bare type can be an index, an object, or an opaque
+    // natural call that must remain pending after type substitution.
+    for (ty, field, stage) in [
+        ("nat", "x", Stage::Beta),
+        ("a", "x", Stage::Beta),
+        ("nat", "(op x)", Prefix(1)),
+    ] {
+        let typed = |ctor: &str| {
+            format!(
+                "x => box_caseDep (b => nat) ({ctor} {ty} {field}) <t y => l t y, t y => r t y>"
+            )
+        };
+        probe(
+            input,
+            "a : type. op : nat -o nat.
+             l : pi (0 t : type). t -o nat. r : pi (0 t : type). t -o nat.
+             %data box : type where
+               left : pi (0 t : type). t -o box. right : pi (0 t : type). t -o box.
+             %end.",
+            &format!("{ty} -o nat"),
+            &typed("left"),
+            &format!("x => l {ty} {field}"),
+            stage,
+            &[Handler(&typed("right"))],
+        )?;
+    }
+
+    // A positive-arity motive still needs its index lambda. It cannot
+    // be consumed as a bare type before the following object field.
+    let family = |ctor: &str| {
+        format!(
+            "x => box_case {{a}} {{0}} ({ctor} (i => a) x)
+                <p y => l (j => p j) y, p y => r (j => p j) y>"
+        )
     };
     probe(
         input,
-        "l : pi (0 t : type). t -o nat. r : pi (0 t : type). t -o nat.
+        "a : type.
+         l : pi (0 p : nat -> type). p 0 -o a.
+         r : pi (0 p : nat -> type). p 0 -o a.
          %data box : nat -> type where
-           left : pi (0 t : type). t -o box 0. right : pi (0 t : type). t -o box 0.
+           left : pi (0 p : nat -> type). p 0 -o box 0.
+           right : pi (0 p : nat -> type). p 0 -o box 0.
          %end.",
-        "nat -o nat",
-        &typed("left"),
-        "n => l nat n",
+        "a -o a",
+        &family("left"),
+        "x => l (i => a) x",
         Stage::Opaque,
-        &[Handler(&typed("right"))],
+        &[Handler(&family("right"))],
+    )?;
+
+    // The supplied type captures both an outer index and a motive.
+    // Substitution shifts it under two erased binders and a linear one.
+    let result = "pi (0 u : type) (0 k : nat -> type). a -o a";
+    let lifted = |ctor: &str| {
+        format!(
+            "p n x => box_case {{{result}}} {{n}} ({ctor} n (p n) x)
+               <i t v u k y => l i t v u (j => k j) y,
+                i t v u k y => r i t v u (j => k j) y>"
+        )
+    };
+    probe(
+        input,
+        &format!(
+            "a : type.
+             l : pi (0 i : nat) (0 t : type) (1 v : t). {result}.
+             r : pi (0 i : nat) (0 t : type) (1 v : t). {result}.
+             %data box : nat -> type where
+               left : pi (0 i : nat) (0 t : type). t -o box i.
+               right : pi (0 i : nat) (0 t : type). t -o box i.
+             %end."
+        ),
+        &format!("pi (0 p : nat -> type) (0 n : nat) (1 x : p n). {result}"),
+        &lifted("left"),
+        "p n x u k y => l n (p n) x u (j => k j) y",
+        Stage::Beta,
+        &[Handler(&lifted("right"))],
     )?;
 
     Ok(())
@@ -1069,7 +1134,7 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
     }
 
     // The pair and lambda both capture linear arguments. Substituting
-    // them must preserve the lambda's own binder and the pending type.
+    // them must preserve the lambda's own binder through the final type.
     let pack = |args: &str| {
         format!(
             "x y => box_case {{a}} {{0}} (put <x,x> (z => merge {args}) nat)
@@ -1087,7 +1152,7 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
         "a -o a -o a",
         &pack("y z"),
         "x y => finish nat <x,x> (z => merge y z)",
-        Stage::Prefix(2),
+        Stage::Beta,
         &[Handler(&pack("z y"))],
     )?;
 

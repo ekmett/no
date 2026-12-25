@@ -56,6 +56,31 @@ theorem normal_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (normal a).fitsIn m 
   apply (ty_scope ..).mpr
   rw [← normal_renAll,(ty_scope ..).mp h]
 
+theorem weaken_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weaken a).fitsIn m u (n+1) := by
+  apply (ty_scope ..).mpr
+  have e := congrArg weaken ((ty_scope ..).mp h)
+  simp only [raise,weaken,ren,renAll_comp] at e ⊢
+  exact e
+
+theorem weakenTy_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenTy a).fitsIn m (u+1) n := by
+  apply (ty_scope ..).mpr
+  have e := congrArg weakenTy ((ty_scope ..).mp h)
+  simp only [raise,weakenTy,ren,renAll_comp] at e ⊢
+  exact e
+
+theorem weakenMotive_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenMotive a).fitsIn (m+1) u n := by
+  apply (ty_scope ..).mpr
+  have e := congrArg weakenMotive ((ty_scope ..).mp h)
+  simp only [raise,weakenMotive,renAll_comp] at e ⊢
+  exact e
+
+theorem arrow_fits {a b : Ty} {m u n} (q) (ha : a.fitsIn m u n) (hb : b.fitsIn m u n) :
+    (arrow q a b).fitsIn m u n := by
+  rw [arrow]
+  split
+  · exact weaken_fits hb
+  · exact Bool.and_eq_true_iff.mpr ⟨ha,hb⟩
+
 theorem raise_add (n k) : raise (n+k) = liftMany k (raise n) := by
   induction k with
   | zero => rfl

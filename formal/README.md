@@ -1003,12 +1003,32 @@ natural slot as the head of a type application. Together these checks
 supply `ObjectRole`. The proof still obtains the actual domain, grade
 and argument evidence from the checked application.
 
+[ParameterMethod.lean](ParameterMethod.lean) recovers a bare type
+argument from the checked graph. `ParameterAt` keeps the original form,
+its lexical reading and the application rule. In the indexed calculus
+a type slot and a motive with zero indices both take one type. They
+use separate variable spaces. The latter must have width zero at
+every occurrence in the quantified body. In source declarations a
+bare `type` field uses the type slot. Even for a nullary family, the
+motive of a generated dependent operator still binds the subject.
+
+[IndexParameter.lean](IndexParameter.lean) specializes the proof
+annotations while preserving its entire linear usage.
+[ParameterSquare.lean](ParameterSquare.lean) commutes this substitution
+with natural, type and motive applications. The motive equation
+protects exactly the declared formal indices.
+[ParameterLaws.lean](ParameterLaws.lean) relates the action at the
+innermost slot to the checker's two instantiation functions.
+[ParameterCheck.lean](ParameterCheck.lean) proves scope and checking
+for the transformed evidence, including conversions when an ordinary
+arrow acquires a natural domain and normalizes to a product.
+
 [MixedMethod.lean](MixedMethod.lean) applies these rules in field
-order. For example, `(i x t => f i x t) n y a` with natural `n`, linear
-object `y` and erased type `a` gives `(t => f n y t) a`. Both `n` and
-`y` move under the remaining binder. If specialization changes a
-domain's spelling, the checker compares the new domain against the
-original argument annotation before using that argument.
+order. Given `x : nat`, the selected method `(t y => l t y) nat x`
+produces `l nat x`. With `op x` in place of `x`, the first substitution
+still yields `(y => l nat y) (op x)`. The second stops because `op x`
+has no arithmetic reading. In either case, the checked introduction
+determines how to substitute in the original body.
 
 [MixedContext.lean](MixedContext.lean) rebuilds the remaining fields
 and caller frames, retaining pending induction hypotheses at their
@@ -1018,7 +1038,7 @@ the same resource run. This does not imply that the event emitter can
 infer the type of an isolated result after it has lost annotations.
 
 Using the supplied type or motive to resolve a dependent result
-shape, consuming erased type and motive fields, and reaching
+shape, consuming motive fields with index binders and reaching
 constructors through beta or unfolding remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
@@ -3311,7 +3331,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
 | [No.EventText.MixedReduct.View.shape_ok and object_role](ObjectField.lean) | A known object shape excludes natural results. [Erased specialization](MethodShape.lean) preserves every known component. Exact raw expansion distinguishes terms from shared type and motive syntax. | [Field and projection probes](../tests/bench/method.rs) |
-| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes the recognized natural and object fields and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
+| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes recognized natural, object and [erased type fields](ParameterMethod.lean) and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

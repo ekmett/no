@@ -219,16 +219,17 @@ When the Core handler exposes a lambda for each field, [field
 replay](formal/HandlerFields.lean) synchronizes raw substitution with
 checked reduction after erasure, preserving any remaining caller
 frames. [Mixed methods](formal/MixedMethod.lean) consume successive
-arithmetic and object fields at their declared grades.
+arithmetic, object and erased type fields at their declared grades.
 [Object substitution](formal/IndexSupply.lean) lifts any checked
 argument through all four binder roles.
 [Field recognition](formal/ObjectField.lean) follows ordinary
 applications, additive projections and sum cases using the checked
 result shapes of lexical and global slots.
-[Erased specialization](formal/MethodShape.lean) preserves result
-components independent of type and motive arguments. Resolve the
-remaining dependent components from their actual arguments and
-extend substitution to erased fields.
+[Erased substitution](formal/ParameterMethod.lean) recovers the supplied
+type from the checked graph, distinguishing a type slot from a nullary
+motive. [Result shapes](formal/MethodShape.lean) retain the components
+independent of these arguments. Resolve the remaining dependent
+components and extend substitution to motives with index binders.
 Follow intervening beta steps and unfolding, support subject-dependent
 motives and mixed type and natural telescopes, and prove evaluator
 refinement.
