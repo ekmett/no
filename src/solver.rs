@@ -1438,6 +1438,7 @@ struct Constraints {
     equations: Vec<Equation>,
     // A repeated writer or a fixed output may join two producers.
     may_join: bool,
+    products: Option<residues::Shape>,
     // Suffix containing the free/free tests. Resolved wires remain
     // local to this collection and never enter a suspended state.
     first_comparison: Option<usize>,
@@ -1469,6 +1470,9 @@ impl Constraints {
                         self.bounds.entry(id).or_default().signed();
                     }
                 }
+            }
+            if let (Op::Mul, Some(shape)) = (equation.op, self.products.as_mut()) {
+                shape.note(s, equation.ports);
             }
             self.equations.push(equation);
             equation.op == Op::Mul && equation.ports[0] == equation.ports[1]
@@ -1513,7 +1517,14 @@ impl Constraints {
     }
 
     fn collect(s: &State, p: &mut Pool, prog: &Program) -> Self {
-        let mut constraints = Self::default();
+        Self::collect_for(s, p, prog, false)
+    }
+
+    fn collect_for(s: &State, p: &mut Pool, prog: &Program, dfs: bool) -> Self {
+        let mut constraints = Self {
+            products: dfs.then(residues::Shape::default),
+            ..Self::default()
+        };
         for (at, &job) in s.delayed.iter().enumerate() {
             let Goal::Run(i) = job else { continue };
             let (name, a) = match &s.heap[s.get(i)] {
@@ -1662,7 +1673,7 @@ impl State {
         db: Option<&mut db::Db>,
         left: &mut usize,
     ) -> Step {
-        let mut c = Constraints::collect(self, p, prog);
+        let mut c = Constraints::collect_for(self, p, prog, !decoded);
         if c.bounds.values().any(|d| d.empty(p)) {
             return Step::Fail;
         }
@@ -1748,7 +1759,9 @@ impl State {
             if !decoded {
                 // Exactly one pass owns the temporary root masks.
                 // With no seed the product pass supplies its own images.
-                let mut products = c.may_join.then(residues::Products::default);
+                let mut products = c
+                    .may_join
+                    .then(|| residues::Products::start(c.products.as_ref()));
                 if !masks.is_empty()
                     && self
                         .residue_support(p, masks, &c.equations, joined, products.take())

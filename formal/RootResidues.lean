@@ -91,6 +91,41 @@ theorem scaled_fact {s : Store} {w : Word} {k x : Int}
   rw [same] at kept
   simpa only [Fact.accepts,eq] using scaled kept x
 
+-- Two signed links and one directed scale. The low digits of the
+-- offsets suffice even if neither link is the identity.
+def directed (f g : View) (k : Nat) : List Nat :=
+  let scale : Int := if g.reflected then -(k:Int) else k
+  let slope := if f.reflected then -scale else scale
+  let shift := (residue g.offset : Int) + scale * residue f.offset
+  (List.range 64).map (fun (r : Nat) => residue ((r:Int) * (slope*r + shift)))
+
+theorem directed_length (f g : View) (k : Nat) : (directed f g k).length = 64 := by
+  simp [directed]
+
+private theorem lowMul {a b c d : Int} (left : a%64 = c%64) (right : b%64 = d%64) :
+    a*b%64 = c*d%64 := by
+  rw [Int.mul_emod,left,right,←Int.mul_emod]
+
+theorem directed_fact {s : Store} {w : Word} {k x : Int} {f g : View}
+    (live : Centered.Live s w k) (eq : x * g.eval (k * f.eval x) = h.eval (v root))
+    (ok : ∀ c, WordPool.read s.values w false = some c → Covers m (directed f g (digit c))) :
+    Fact.accepts ⟨root,h,m⟩ v := by
+  obtain ⟨c,read,same⟩ := live_digit live
+  rw [Fact.accepts]
+  dsimp only
+  rw [←eq]
+  apply ok c read
+  rw [same]
+  refine List.mem_map.mpr ⟨residue x,List.mem_range.mpr (by unfold residue; omega),?_⟩
+  have low (z : Int) : (residue z : Int)%64 = z%64 := by unfold residue; omega
+  have offset := lowMul (low k) (low f.offset)
+  have linear := lowMul (low k) (low x)
+  apply congrArg Int.toNat
+  apply lowMul (low x)
+  cases left : f.reflected <;> cases right : g.reflected <;>
+    simp [View.eval,left,right,Int.mul_add,Int.mul_sub,Int.neg_mul] <;>
+    have := low g.offset <;> omega
+
 -- Replacing a signed output offset by the low bits read through
 -- its live pool handle leaves the test on the root unchanged.
 theorem reduced_offset {s : Store} {w : Word} {c : Cell}
@@ -169,6 +204,8 @@ theorem survives {v : Assignment} {facts : List (Option Fact)}
 #print axioms live_digit
 #print axioms linked_fact
 #print axioms scaled_fact
+#print axioms directed_length
+#print axioms directed_fact
 #print axioms reduced_offset
 #print axioms scaled
 #print axioms linked

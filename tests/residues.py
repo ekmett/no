@@ -163,8 +163,46 @@ with tempfile.TemporaryDirectory() as tmp:
                         expected.append(f"tied {x} {number(y)} {number(z)}")
                 assert sorted(solve(no)) == sorted(expected), (k, reflected, op)
 
-    # The two full supports belong to distinct classes. A nonunit
-    # multiplier also fails to justify pairing the two operands.
+    # A literal scaling joins two input roots without identifying
+    # them. The odd residues flip between k=3 and k=5. The even k
+    # also determines Y from X, though it has no inverse modulo 64.
+    for k, offset, shift, reverse in [
+        (3, 0, 2, False), (5, 0, 2, False), (2, 0, 2, False),
+        (-(2**320+3), 2**278+5, -(2**300+1), False),
+        (-3, 0, -(2**300+2), True),
+    ]:
+        left = f"(sub {offset} X)" if offset else "X"
+        right = "sub" if reverse else "int_add"
+        for rem in range(4):
+            source.write_text(f"""
+                %rule via : between 0 63 X -> X != 11 ->
+                    Y={right} {number(shift)} (int_mul {left} {number(k)}) ->
+                    S=int_mul Y X -> S=int_add (int_mul 4 Z) {rem} -> p X Y Z.
+                %query all p _ _ _.
+            """)
+            expected = []
+            for x in range(64):
+                u = k*(offset-x if offset else x)
+                y = shift-u if reverse else shift+u
+                if x != 11 and x*y % 4 == rem:
+                    expected.append(f"p {x} {number(y)} {number((x*y-rem)//4)}")
+            if expected:
+                assert sorted(solve(no)) == sorted(expected)
+            else:
+                assert solve(no, "--steps", "128") == ["no_answer"]
+                assert solve(no, "--bits", "-") == ["- [0/1, 1/1) need_bit 63"]
+
+    # An unrelated product precedes the useful one in either pass.
+    for order in permutations(["Y=3*X+2", "S=X*Y", "S=4*Z+3"]):
+        for seed in ("", "between 0 63 H ->"):
+            source.write_text(f"""
+                %rule via : {seed} B=2*A+1 -> T=A*B -> T=2*U+1 ->
+                    {" -> ".join(order)} -> p X Y Z.
+                %query all p _ _ _.
+            """)
+            assert solve(no, "--steps", "128") == ["no_answer"]
+
+    # Neither separate roots nor the map Y=2*X+1 implies an even product.
     for link, allows in [
         ("T=X+5 -> T<69 -> U=63-Y -> U<64", lambda x, y: True),
         ("Y=2*X+1", lambda x, y: y == 2*x+1),

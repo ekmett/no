@@ -2504,6 +2504,30 @@ each further contributing root. A meet costs a logarithmic lookup
 and a rotation or reflection followed by intersection. The table
 expires with that pass. It supplies no values or decoder choices.
 
+A literal scale can connect **different** input roots. For example,
+`Y=3*X+2` forces `X*Y` to be 0 or 1 modulo 4, while `Y=5*X+2`
+allows 0 or 3. Given signed links `A=f(X)` and `Y=g(B)` around
+`B=k*A`, each residue of `X` gives one product
+`X*g(k*f(X))`. This direction also works for even `k`. The solver
+meets that image at the product's signed output root. The two input
+roots stay distinct and retain their own integer witnesses.
+
+The optional join counts literal scales and distinct free-input
+products with free outputs during collection. It needs the competing
+writer hint, both kinds of occurrence and at most 64 such occurrences
+in total. The existing active pass records their equation positions.
+After cheaper tests, the solver drops same-root pairs and products
+without a signed output link. If both kinds remain it sorts by
+unordered root pair and equation position. Each group takes its
+first scale and tests each product once, in either operand order.
+Other scales may reveal contradictions that this choice misses.
+Unmatched pairs and declined joins add no conditions.
+
+With `n` eligible occurrences this costs `O(n)` temporary records,
+`O(n log n)` comparisons and at most `64n` additional residue
+pairs. Each occurrence uses a bounded number of signed forest reads.
+Only the low limb and sign of a scale or shift are needed.
+
 If multiplication of independent wires would inspect more than 64 residue pairs,
 [fold each mask](formal/MaskFold.lean) onto half the period and count
 again. Even two full masks fit at period eight. Multiply the remaining

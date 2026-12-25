@@ -430,6 +430,18 @@ impl Projection {
         Some(self.reduced(p, *self.forest.nodes.get(&id)?))
     }
 
+    // Only signed outputs can contribute to the root meet. Group by
+    // input roots without reading offsets until we have a match.
+    pub(super) fn product_roots(&self, x: Id, y: Id, output: Option<Id>) -> Option<[Id; 2]> {
+        let f = &self.forest;
+        if output.is_some_and(|z| !f.nodes.contains_key(&z)) {
+            return None;
+        }
+        let root = |i| f.polarity(i, f.nodes.get(&i).copied()).0;
+        let (a, b) = (root(x), root(y));
+        (a != b).then_some([a.min(b), a.max(b)])
+    }
+
     // For x=f(r), y=g(r), return the sign and shift of g ∘ f⁻¹.
     pub(super) fn residue_link(&self, p: &Pool, x: Id, y: Id) -> Option<(bool, u32)> {
         if x == y {
@@ -460,14 +472,17 @@ impl Projection {
         equations: &[Equation],
         mut starters: Option<super::residues::Products>,
     ) -> Result<Option<(Id, Word)>, ()> {
-        for &Equation {
-            op,
-            ports: [x, y, z],
-            ..
-        } in equations
-        {
+        for (i, eq) in equations.iter().enumerate() {
+            let &Equation {
+                op,
+                ports: [x, y, z],
+                ..
+            } = eq;
             if op != Op::Mul || !s.free(z) {
                 continue;
+            }
+            if let Some(table) = starters.as_mut() {
+                table.note(s, [x, y, z], i);
             }
             let (left, right) = (s.free(x), s.free(y));
             if left == right {
@@ -506,6 +521,9 @@ impl Projection {
             if let Some(r) = domain.unique_residue(p, origin, k)? {
                 return Ok(Some((z, view.eval(p, r))));
             }
+        }
+        if let Some(table) = starters {
+            table.finish(s, p, equations, self)?;
         }
         Ok(None)
     }
