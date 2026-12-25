@@ -1945,15 +1945,16 @@ agree. Both text and graph replay reject the altered checkpoint.
 
 ### Resuming at a program counter
 
-[ProgramCounter.no](examples/ProgramCounter.no) represents a segment
+[The counter machine](examples/CounterMachine.no) represents a segment
 by an immutable instruction store, an absolute address and a remaining
 instruction count. Zero remaining instructions hand control back to the
 caller without a fetch. Reading a missing cell yields `invalidFetch`.
 A blocked load saves its own address, the number of instructions *after*
 it, the stack and the read history. `resumePC` retries that address.
 
-`alignBlock` proves that any code placed between an arbitrary prefix and
-suffix occupies the slice beginning at the length of the prefix.
+[`alignBlock`](examples/ProgramCounter.no) proves that any code placed
+between an arbitrary prefix and suffix occupies the slice beginning at
+the length of the prefix.
 `sliceOK` works for any store with the same cells in that slice.
 It relates execution to the original `runSuffix` for any caller
 continuation. At a wait, the saved address contains the requested load,
@@ -1970,6 +1971,44 @@ Continuing past the end would read address 99. The checker compares
 the Rust state at the wait and after resumption and rejects a stale
 program counter with the same stack and history. The general proofs
 cover the No definitions. The Rust implementation has concrete checks.
+
+### Scanning only new pulses
+
+An unanswered request remembers the first pulse it has yet to try.
+[The interval law](examples/Pulse.no) compares a chronological scan from
+that offset with the complete timeline. If the caller at cursor `p` was
+still waiting after `r` pulses, `repliesSince` says that scanning pulses
+`r` through `s−1` gives exactly `poll a gen s p`. For a load, `readsSince`
+requires the same successful history and address. All supplied reads of
+that address return the fixed value `rho i`. At unchanged horizons
+`sameHorizon` reduces the scan to an empty interval.
+
+[The resumption proof](examples/PulseResume.no) derives those waiting
+conditions from the earlier execution. Only the outstanding command or
+load uses the offset. Its continuation sees the complete timelines,
+including when a segment returns to the same cursor. A caller that ran
+out of commands has yet to poll, so it starts at pulse zero.
+
+For comparisons `replies : budget r s`, `reads : budget t v` and
+`commands : budget d e`, the `scanBounds` theorem gives
+
+```
+retryWindow a (beginAt a gen send rho r t d p c u) gen send rho
+  r s t v replies reads (leftover d e commands)
+  = beginAt a gen send rho s v e p c u
+```
+
+For any instruction store, `scanPC` proves that retrying only the
+unread interval at a saved program counter yields the same pause as
+`resumePC`. The slice bounds and replay law therefore still apply.
+
+In the [Rust test](tests/resumption.rs) pulse zero is silent, pulse one
+issues a load of 3 and returns to the same cursor, and pulse two tries
+to stop. The earlier command wins on every visit. The first load waits
+for read pulse one. With history `[3]`, the second load succeeds at
+read pulse zero. The test records each probe and checks the checkpoints
+against No. Both text and graph replay reject the old offset after a
+change to the history.
 
 ### Quotients for interrupted execution
 
@@ -2018,12 +2057,10 @@ The kernel does not reduce addition on an unknown natural.
 - Extend [checked counter transport](formal/ChuCounter.lean) beyond
   arithmetic index maps. Relate LF proofs of coherence to the semantic
   cut equations for arbitrary checked terms.
-- Prove that the [Rust evaluator](tests/resumption.rs) implements the
-  [resumption laws](#resuming-an-interrupted-caller) when it scans only
-  new pulses for an outstanding request. Include repeated visits to
-  the same cursor and [program counter](#resuming-at-a-program-counter).
-- Relate a native backend to the checked stack evaluator. There is no
-  native JIT yet.
+- Prove a refinement from the Rust evaluator's mutable state and iterator
+  visits to the [checked pulse scans](#scanning-only-new-pulses).
+  The current Rust comparisons cover concrete runs. There is no native
+  JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current
   [backends](PROOFS.md) cover bounded natural arithmetic, arrow and additive
   inhabitation and ordered short synthesis.

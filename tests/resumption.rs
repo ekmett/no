@@ -131,13 +131,15 @@ impl<'a> Machine<'a> {
     }
 }
 
+fn modules(source: &str) -> Result<Modules, String> {
+    Modules::load(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/examples/native.no"),
+        source,
+    )
+}
+
 fn check(source: &str) -> Result<(), String> {
-    let modules = Modules::resolve("native", source, |name| match name {
-        "Caller" => Ok(include_str!("../examples/Caller.no").into()),
-        "resumption" => Ok(include_str!("../examples/resumption.no").into()),
-        "ProgramCounter" => Ok(include_str!("../examples/ProgramCounter.no").into()),
-        _ => Err(name.into()),
-    })?;
+    let modules = modules(source)?;
     let mut parser = Parser::new(source)?;
     let mut kernel = Kernel::new(1_000_000);
     modules.prepare(&mut parser, &mut kernel)?;
@@ -455,9 +457,8 @@ fn program_counter_inside_a_larger_store() {
         reads: 2,
         commands: 1,
     });
-    let source = |point: &str| {
-        format!(
-            "%import ProgramCounter. %open ProgramCounter.
+    let memory = format!(
+        "%import CounterMachine. %open CounterMachine.
       {SESSION}
       rho : env = i => add i 20.
       base = {}.
@@ -466,9 +467,17 @@ fn program_counter_inside_a_larger_store() {
       trailer = {}.
       rom = cells base.
       initial = ready (push 99 empty) start.
+      done = {done}.",
+        code(machine.pool, &base),
+        code(machine.pool, &base[..2]),
+        code(machine.pool, &base[end..]),
+    );
+    let source = |point: &str| {
+        format!(
+            "%import ProgramCounter. %open ProgramCounter.
+      {memory}
       layout = alignBlock before tape trailer.
       point = {point}.
-      done = {done}.
       %check runBound rom (seen send one) rho (extent tape) two initial :
         withinPC two (extent tape) point.
       %check resumeBound rom (seen send two) rho two (extent tape) point
@@ -488,9 +497,6 @@ fn program_counter_inside_a_larger_store() {
           done ({}).
       %check refl pause (invalidFetch (extent base) initial) : eq pause
         (runPC rom available rho (extent base) one initial) (invalidFetch (extent base) initial).",
-            code(machine.pool, &base),
-            code(machine.pool, &base[..2]),
-            code(machine.pool, &base[end..]),
             machine.checkpoint()
         )
     };
@@ -498,4 +504,185 @@ fn program_counter_inside_a_larger_store() {
     assert!(check(&source(&stale))
         .unwrap_err()
         .contains("type mismatch"));
+    let resume = format!(
+        "%import PulseResume. %open PulseResume.
+      {memory}
+      %check scanPC rom send rho one two (nextBudget one) {} two initial :
+        eq pause (retryPC rom send rho one two (nextBudget one) ({paused})) done.",
+        depth(end - 2)
+    );
+    check(&resume).unwrap();
+}
+
+// Pulse one commits a self-loop. Pulse two's stop must never replace it.
+// The very same instruction and address are visited on the second lap,
+// but the first successful read has changed the request history.
+const REVISIT: &str = r#"
+%import Caller.
+%import resumption.
+%import CounterMachine.
+%import Pulse.
+%import PulseResume.
+%open Caller.
+%open resumption.
+%open CounterMachine.
+%open Pulse.
+%open PulseResume.
+%use foundation.
+one = tick zero.
+two = tick one.
+three = tick two.
+rho : env = i => i.
+again : generator depth = t p => case t of
+  | zero => await
+  | tick u => case u of
+    | zero => segment (load_op 3 halt) p
+    | tick v => stop
+  end
+end.
+feed : pulses = t h i => case h of
+  | start => case t of | zero => waiting | tick _ => supplied end
+  | snoc past j => discardHistory past gate
+      (case t of | zero => supplied | tick _ => waiting end)
+end.
+"#;
+
+#[test]
+fn unread_pulses_are_local_to_one_request() {
+    #[derive(Debug, PartialEq)]
+    enum Probe {
+        Request(usize, usize),
+        Read(usize, usize, Vec<usize>),
+    }
+    struct Repeat {
+        probes: std::cell::RefCell<Vec<Probe>>,
+        body: [Op; 1],
+    }
+    impl Client for Repeat {
+        fn reply(&self, t: usize, p: usize) -> Option<Reply<'_>> {
+            self.probes.borrow_mut().push(Probe::Request(t, p));
+            match t {
+                0 => None,
+                1 => Some(Reply::Segment(&self.body, p)),
+                _ => Some(Reply::Stop),
+            }
+        }
+        fn supplied(&self, t: usize, h: &[Word], i: Word) -> bool {
+            let prior = h.iter().map(|w| w.index_value().unwrap()).collect();
+            self.probes
+                .borrow_mut()
+                .push(Probe::Read(t, i.index_value().unwrap(), prior));
+            (t == 0) != h.is_empty()
+        }
+        fn read(&self, _: &mut Pool, i: Word) -> Word {
+            i
+        }
+    }
+
+    let client = Repeat {
+        probes: Default::default(),
+        body: [Load(Word::small(3))],
+    };
+    let mut pool = Pool::new();
+    let mut m = Machine::new(&mut pool, &client, &[], 3, vec![], vec![]);
+    let mut bound = Limits {
+        replies: 1,
+        reads: 1,
+        commands: 2,
+    };
+    m.advance(bound);
+    let command = m.checkpoint();
+    m.advance(bound);
+    assert_eq!(m.scanned, 1);
+    assert_eq!(m.checkpoint(), command);
+    assert_eq!(client.probes.borrow().len(), 1);
+
+    bound.replies = 3;
+    m.advance(bound);
+    let blocked = m.checkpoint();
+    m.advance(bound);
+    assert_eq!(m.scanned, 1);
+    assert_eq!(m.checkpoint(), blocked);
+    assert_eq!(client.probes.borrow().len(), 3);
+
+    bound.reads = 2;
+    m.advance(bound);
+    let after = m.checkpoint();
+    assert_eq!(m.scanned, 0);
+    bound.commands = 3;
+    m.advance(bound);
+    let next = m.checkpoint();
+    use Probe::{Read, Request};
+    assert_eq!(
+        *client.probes.borrow(),
+        [
+            Request(0, 3),
+            Request(1, 3),
+            Read(0, 3, vec![]),
+            Read(1, 3, vec![]),
+            Request(0, 3),
+            Request(1, 3),
+            Read(0, 3, vec![3]),
+            Request(0, 3),
+            Request(1, 3),
+            Read(0, 3, vec![3, 3]),
+        ]
+    );
+
+    let source = format!(
+        "{REVISIT}
+      initial = ready empty start.
+      unanswered : checkpoint depth = {command}.
+      loading : checkpoint depth = {blocked}.
+      boundary : checkpoint depth = {after}.
+      following : checkpoint depth = {next}.
+      step = more zero two (fromZero two).
+      %check sameHorizon (command depth) await (commit depth) (d => again d three) one (sameBudget one) :
+        eq (command depth) (newReplies depth again three (leftover one one (sameBudget one)) one) await.
+      %check scanBounds depth again feed rho one three one one two two
+          step (sameBudget one) (sameBudget two) three halt initial :
+        eq (checkpoint depth) (retryWindow depth unanswered again feed rho one three one one
+          step (sameBudget one) zero) loading.
+      %check scanBounds depth again feed rho three three one two two two
+          (sameBudget three) (nextBudget one) (sameBudget two) three halt initial :
+        eq (checkpoint depth) (retryWindow depth loading again feed rho three three one two
+          (sameBudget three) (nextBudget one) zero) boundary.
+      %check scanBounds depth again feed rho three three two two two three
+          (sameBudget three) (sameBudget two) (nextBudget two) three halt initial :
+        eq (checkpoint depth) (retryWindow depth boundary again feed rho three three two two
+          (sameBudget three) (sameBudget two) one) following.
+      rom = cells (load_op 3 halt).
+      %check scanPC rom feed rho one two (nextBudget one) one zero initial :
+        eq pause (retryPC rom feed rho one two (nextBudget one) (pausedAt zero zero empty start))
+          (reached (ready (push 3 empty) (snoc start 3)))."
+    );
+    check(&source).unwrap();
+}
+
+#[test]
+fn scanned_offset_requires_the_original_history() {
+    let source = |prior: &str| {
+        format!(
+            "{REVISIT}
+      prior = {prior}.
+      resumed : history -> type = h =>
+        eq gate (newReads feed h 3 one one) (seen feed two h 3).
+      %query resumed prior."
+        )
+    };
+    let fresh = source("start");
+    let stale = source("snoc start 3");
+    let claim = "%check readsSince feed prior 3 one two (nextBudget one)
+        (refl gate waiting) : resumed prior.";
+    let imports = modules(&fresh).unwrap();
+    let checked = imports.checked(1_000_000).unwrap();
+    let graph = checked.clone().compile_proof(&fresh, claim).unwrap();
+    for proof in [claim, graph.as_str()] {
+        assert_eq!(checked.clone().replay(&fresh, proof).unwrap(), 1);
+        assert!(checked
+            .clone()
+            .replay(&stale, proof)
+            .unwrap_err()
+            .contains("type mismatch"));
+    }
 }

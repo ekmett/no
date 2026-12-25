@@ -490,10 +490,11 @@ agree with direct source evaluation of a compiled expression.
 with the checked machine on open expressions, underflow and interruptions
 inside issued segments. The [program counter law](LF.md#resuming-at-a-program-counter)
 connects aligned slices of immutable instruction storage to the checked
-caller and suffix semantics for arbitrary programs. The Rust evaluator
-also remembers which pulses it already tried at a pending request. Next
-prove that scanning only new pulses agrees with the accumulated read
-and reply horizons, including when a cursor is revisited.
+caller and suffix semantics for arbitrary programs. The [pulse scan
+law](LF.md#scanning-only-new-pulses) shows that retrying just the unread
+interval for an outstanding request preserves the checkpoint, including
+on repeated visits to a cursor. Next relate the Rust iterator state and
+its sequence of probes to the checked transition for every execution.
 
 ## Reproduction
 
