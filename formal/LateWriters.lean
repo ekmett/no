@@ -256,13 +256,15 @@ private theorem consistent (stmt : Statement q v) (old : Agrees v h ids) :
     stmt.2.2 _ (Array.mem_toList_iff.mp (List.mem_filter.mp mem).1)⟩
   simp [yes] at no
 
+private theorem candidate {e es} (hit : e ∈ candidates es ids) :
+    e ∈ es.filterMap (prepare ids) := by
+  simp only [candidates,List.mem_append,List.mem_filter] at hit
+  exact hit.elim (fun h => h.elim And.left And.left) And.left
+
 private theorem prepared {e fuel result} (stmt : Statement q v) (old : Agrees v h ids)
     (scope : q.Scoped) (hit : e ∈ candidates (links q) ids)
     (done : evaluate q h fuel e = .ok result) : result = some (v[e.origin]?.getD 0) := by
-  have option : e ∈ (links q).filterMap (prepare ids) := by
-    simp only [candidates,List.mem_append,List.mem_filter] at hit
-    exact hit.elim (fun h => h.elim And.left And.left) And.left
-  obtain ⟨pair,mem,ready⟩ := List.mem_filterMap.mp option
+  obtain ⟨pair,mem,ready⟩ := List.mem_filterMap.mp (candidate hit)
   obtain ⟨⟨l,r⟩,present,rfl⟩ := List.mem_map.mp mem
   obtain ⟨_,_,eq⟩ := List.mem_filterMap.mp present
   obtain ⟨_,_,same⟩ := oriented_ok scope stmt eq
@@ -378,6 +380,55 @@ private theorem restored {fuel quota es result} (scope : q.Scoped) (stmt : State
       split
       · next same => exact same.symm ▸ (checkedValue_eq (required.mp safe)).symm
       · next diff => exact old _ ((List.mem_cons.mp mem).resolve_left diff)
+
+-- A chosen field is fresh even when aliases or both sides mention it.
+private theorem unwritten {es j} (issued : job es ids = some j) :
+    j.first.origin ∉ ids := by
+  unfold job at issued
+  split at issued <;> try contradiction
+  next first rest same =>
+    cases issued
+    have mem : first ∈ candidates es ids := by simp [same]
+    obtain ⟨e,_,ready⟩ := List.mem_filterMap.mp (candidate mem)
+    simp only [prepare] at ready
+    split at ready <;> try contradiction
+    next i is hit =>
+      obtain ⟨_,_,made⟩ := Option.bind_eq_some_iff.mp ready
+      cases made
+      have used : i ∈ (e.1.origins.filter fun j => !(ids.contains j)) ++
+          (e.2.origins.filter fun j => !(ids.contains j)) := by rw [hit]; exact List.mem_cons_self
+      rcases List.mem_append.mp used with left|right
+      · simpa using (List.mem_filter.mp left).2
+      · simpa using (List.mem_filter.mp right).2
+
+private theorem seeded {fuel quota es left row i}
+    (built : schedule q (links q) fuel ids = some es)
+    (done : replay q quota h es = .ok (left,some row))
+    (live : Live q i) (mem : i ∈ ids) : row[i]? = some (h i) := by
+  induction es generalizing ids fuel quota h with
+  | nil =>
+    cases done
+    obtain ⟨a,slot,val⟩ := Option.bind_eq_some_iff.mp live
+    change (if a.value.isSome then none else some a.origin) = some i at val
+    cases pin : a.value <;> simp [pin] at val
+    simp [Rectangle.display,slot,pin,val]
+  | cons e es ih =>
+    cases fuel
+    · simp [schedule] at built
+    rw [schedule] at built
+    split at built
+    · cases built
+    obtain ⟨chosen,first,more⟩ := Option.bind_eq_some_iff.mp built
+    obtain ⟨tail,later,eq⟩ := Option.bind_eq_some_iff.mp more
+    simp only [Option.pure_def,Option.some.injEq,List.cons.injEq] at eq
+    obtain ⟨rfl,rfl⟩ := eq
+    rw [replay] at done
+    obtain ⟨⟨_,choice⟩,_,rest⟩ := bind_ok.mp done
+    cases choice
+    · cases rest
+    obtain ⟨z,_,go⟩ := bind_ok.mp rest
+    have diff : i ≠ chosen.first.origin := fun eq => unwritten first (eq ▸ mem)
+    simpa [diff] using ih later go (List.mem_cons_of_mem _ mem)
 
 local instance (args : Array Arg) (a : Array Int) : Decidable (Bindings args a) := by
   unfold Bindings
@@ -501,6 +552,15 @@ theorem Program.run_ok (p : Program q ids) {fuel left result} {heap : Nat → In
     have same : raw = some v.toList := restored scope stmt assigned p.scheduled run
     simp [filtered,same,Option.filter,stmt]
 
+theorem Program.seed (p : Program q ids) {fuel left row i} {heap : Nat → Int}
+    (live : Live q i) (mem : i ∈ ids) (ok : p.run fuel heap = .ok (left,some row)) :
+    row[i]? = some (heap i) := by
+  obtain ⟨raw,run,filtered⟩ := trial_ok ok
+  cases raw <;> simp [Option.filter] at filtered
+  rw [filtered.2]
+  exact seeded p.scheduled run live mem
+
+#print axioms Program.seed
 #print axioms Program.run_paid
 #print axioms Program.run_ok
 end No.LateChoice.Writers

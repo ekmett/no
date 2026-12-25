@@ -38,7 +38,7 @@ theorem size (f : α → κ) (xs : List α) : (xs.groupByKey f).size ≤ xs.leng
     · omega
     · split <;> omega
 
-theorem gather {α β : Type} [DecidableEq α] (key : β → α) (ks : List α)
+theorem gather {α β : Type} [BEq α] [LawfulBEq α] (key : β → α) (ks : List α)
     (unique : ks.Nodup) (items : List β) (cover : ∀ f ∈ items, key f ∈ ks) :
     (ks.flatMap fun k => items.filter fun f => key f == k).Perm items := by
   induction ks generalizing items with

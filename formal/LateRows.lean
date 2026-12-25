@@ -234,6 +234,170 @@ theorem rows_ok {out} (scope : q.Scoped) (ok : rows q = some out) :
   obtain ⟨_,_,hit⟩ := List.mem_filterMap.mp inside
   exact (projected scope hit).2
 
+-- Recover a candidate's digits by reading the original row, never
+-- the grouped public key or the values of newly derived fields.
+def originalDigits (ids : List Nat) (row : List Int) :=
+  ids.map fun i => row[i]?.getD 0
+
+private theorem collected_order {fuel xs acc rows} {p : Program q ids}
+    (nd : ids.Nodup) (live : ∀ i ∈ ids, Live q i)
+    (len : ∀ ds ∈ xs, ds.length = ids.length)
+    (ok : collect p fuel xs acc = .ok rows) :
+    ∃ tail, rows = acc.reverse ++ tail ∧ (tail.map (originalDigits ids)).Sublist xs := by
+  induction xs generalizing fuel acc with
+  | nil =>
+    cases ok
+    exact ⟨[],by simp,List.Sublist.refl _⟩
+  | cons ds xs ih =>
+    rw [collect] at ok
+    obtain ⟨⟨left,row⟩,run,rest⟩ := bind_ok.mp ok
+    obtain ⟨size,more⟩ := List.forall_mem_cons.mp len
+    obtain ⟨tail,eq,sub⟩ := ih more rest
+    cases row with
+    | none => exact ⟨_,by simpa using eq,sub.cons _⟩
+    | some r =>
+      have same : originalDigits ids r = ds := by
+        apply Eq.trans _ (Rectangle.fill_ok nd size)
+        apply List.map_congr_left
+        intro i mem
+        simp [p.seed (live _ mem) mem run]
+      exact ⟨r::tail,by simpa using eq,by simpa [same] using sub.cons₂ (originalDigits ids r)⟩
+
+private theorem batch_order {budget issued rows} (nd : (axes.map Axis.slot).Nodup)
+    (live : ∀ i ∈ axes.map Axis.slot, Live q i)
+    (ok : batch q axes budget issued = .ok rows) :
+    (rows.map (originalDigits (axes.map Axis.slot))).Sublist (Rectangle.keys (axes.map Axis.runs)) := by
+  obtain ⟨_,_,ok⟩ := bind_ok.mp ok
+  dsimp only at ok
+  split at ok
+  · cases ok; simp
+  · obtain ⟨_,_,next⟩ := bind_ok.mp ok
+    obtain ⟨_,_,rest⟩ := bind_ok.mp next
+    obtain ⟨p,_,rest⟩ := bind_ok.mp rest
+    obtain ⟨_,eq,sub⟩ := collected_order nd live
+      (fun ds mem => by simpa using Rectangle.shape mem) rest
+    simpa [eq] using sub
+
+private theorem projected_slots (scope : q.Scoped) (keep : Nat → Bool) (slots : List Nat) :
+    let g := retained q keep
+    ((slots.filterMap (project g (partition g))).map Axis.slot).Sublist slots := by
+  induction slots with
+  | nil => exact List.Sublist.refl _
+  | cons i tail ih =>
+    dsimp only
+    cases found : project (retained q keep) (partition (retained q keep)) i with
+    | none => rw [List.filterMap_cons_none found]; exact ih.cons i
+    | some a =>
+      rw [List.filterMap_cons_some found,List.map_cons,(projected scope found).1]
+      exact ih.cons₂ i
+
+private theorem coordinate_live (scope : q.Scoped) {i}
+    (mem : i ∈ Rectangle.coordinates [] q.args.toList) : Live q i := by
+  have fromSlot (seen spine) (hit : i ∈ Rectangle.pivots id seen spine) :
+      ∃ a ∈ spine, a.value = none ∧ a.origin = i := by
+    induction spine generalizing seen with
+    | nil => contradiction
+    | cons a as ih =>
+      rw [Rectangle.pivots] at hit
+      split at hit
+      · obtain ⟨b,slot,info⟩ := ih _ hit
+        exact ⟨b,List.mem_cons_of_mem _ slot,info⟩
+      · next use =>
+        rcases List.mem_cons.mp hit with eq|later
+        · exact ⟨a,List.mem_cons_self,by simp at use; exact use.1,eq.symm⟩
+        · obtain ⟨b,slot,info⟩ := ih _ later
+          exact ⟨b,List.mem_cons_of_mem _ slot,info⟩
+  obtain ⟨a,slot,pin,rfl⟩ := fromSlot _ _ mem
+  obtain ⟨k,pos⟩ := Array.mem_iff_getElem?.mp (Array.mem_toList_iff.mp slot)
+  apply live_origin (i:=k) scope
+  rw [origin,pos,Option.bind_some]
+  change (if a.value.isSome then none else some a.origin) = _
+  simp [pin]
+
+-- The result of a retry is ordered by its own complete box. No prefix
+-- from an abandoned attempt occurs in front of it.
+theorem rows_order {out} (scope : q.Scoped) (ok : rows q = some out) :
+    ∃ axes : List Axis, (axes.map Axis.slot).Sublist (Rectangle.coordinates [] q.args.toList) ∧
+      Rectangle.Sorted (axes.map Axis.runs) ∧
+      (out.map (originalDigits (axes.map Axis.slot))).Sublist (Rectangle.keys (axes.map Axis.runs)) := by
+  obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp ok
+  let fs := q.atoms.map (factor q)
+  let full := seeds q fs
+  let small := choose fs full
+  have ordered {as : List Axis} {budget issued} (subset : as.Sublist full)
+      (hit : batch q as budget issued = .ok out) :
+      (as.map Axis.slot).Sublist (Rectangle.coordinates [] q.args.toList) ∧
+      Rectangle.Sorted (as.map Axis.runs) ∧
+      (out.map (originalDigits (as.map Axis.slot))).Sublist (Rectangle.keys (as.map Axis.runs)) := by
+    have pos := (subset.map Axis.slot).trans (projected_slots scope (retain fs) _)
+    have unique : (Rectangle.coordinates [] q.args.toList).Nodup := by
+      simpa [Rectangle.coordinates] using (Rectangle.fresh_axes id [] q.args.toList).1
+    refine ⟨pos,?_,batch_order (unique.sublist pos)
+      (fun _ mem => coordinate_live scope (pos.subset mem)) hit⟩
+    intro runs mem
+    obtain ⟨a,member,rfl⟩ := List.mem_map.mp mem
+    obtain ⟨_,_,read⟩ := List.mem_filterMap.mp (subset.subset member)
+    exact (projected scope read).2.normal
+  have fewer : small.Sublist full := by
+    simp only [small,choose]
+    split
+    · exact List.Sublist.refl _
+    · exact List.filter_sublist
+  change completeRows q small full = some out at done
+  simp only [completeRows] at done
+  split at done
+  · exact ⟨_,ordered (List.Sublist.refl _) (finished_ok.mp done)⟩
+  split at done
+  · next rs hit => cases done; exact ⟨_,ordered fewer hit⟩
+  · contradiction
+  · split at done <;> try contradiction
+    exact ⟨_,ordered (List.Sublist.refl _) (finished_ok.mp done)⟩
+
+theorem rows_distinct {out} (scope : q.Scoped) (ok : rows q = some out) : out.Nodup := by
+  obtain ⟨axes,_,normal,sub⟩ := rows_order scope ok
+  have distinct := (Rectangle.distinct normal).sublist sub
+  unfold List.Nodup at *
+  rw [List.pairwise_map] at distinct
+  exact distinct.imp fun neq eq => neq (congrArg _ eq)
+
+open AnswerSupport (index preimages)
+
+theorem private_inputs {source all d out} (parsed : Application.parse source all = some d)
+    (ok : rows d.query = some out) :
+    ((index d out (fun _ => true)).keys.flatMap (preimages d out)).Perm out ∧
+    ∀ key, let group := preimages d out key
+      (group.map fun row => (d.hidden row.toArray).toList).Nodup ∧
+      ∀ row, row ∈ group ↔ d.Realizes row.toArray ∧ (d.shown row.toArray).toList = key := by
+  have scope := Application.wellScoped (Application.legal parsed).2
+  refine ⟨AnswerSupport.gather_preimages ..,fun key => ?_⟩
+  obtain ⟨nd,mem⟩ := AnswerSupport.preimages_rows (d:=d)
+    (rows_distinct scope ok) (rows_ok scope ok).2 key
+  have join (row) (seen : row ∈ preimages d out key) :
+      key ++ (d.hidden row.toArray).toList = row := by
+    rw [←((mem row).mp seen).2,←Array.toList_append,d.rejoin,List.toList_toArray]
+  constructor
+  · rw [List.Nodup,List.pairwise_map]
+    apply List.Pairwise.imp_of_mem _ nd
+    intro a b left right diff eq
+    exact diff ((join _ left).symm.trans ((congrArg (key ++ ·) eq).trans (join _ right)))
+  · intro row
+    exact (mem row).trans (and_congr_left fun _ => Application.realizes_iff parsed)
+
+#print axioms rows_order
+#print axioms rows_distinct
+#print axioms private_inputs
+-- At x = z = 0, y needs its own axis. Both choices of the erased
+-- argument survive for each key, including those found before retry.
+#guard Id.run do
+  let some d := Application.parse ("p : int -> int -> int -> int -> type = x y z h => " ++
+    "lt (int_mul x x) 2 & lt (int_mul y y) 2 & lt (int_mul z z) 2 & " ++
+    "ne (int_mul (int_mul y y) y) 0 & not (ne (int_mul x y) z) & not (ne h 0). " ++
+    "%query p _ _ _ (int_mul 0 (of_nat (1-X))).") | return false
+  let some out := rows d.query | return false
+  let expected := ([-1,0,1] : List Int).flatMap fun x =>
+    ([-1,1] : List Int).flatMap fun y => [0,1].map fun t => [x,y,x*y,0,t]
+  return out == expected && preimages d out [0,1,0,0] == [[0,1,0,0,0],[0,1,0,0,1]]
+
 -- The last displayed slot aliases the second private input.
 #guard Id.run do
   let some d := Application.parse ("p : int -> int -> int -> type = x y c => " ++

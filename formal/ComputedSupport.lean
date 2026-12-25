@@ -524,12 +524,18 @@ private def grouped (d : Application) (rows : List Row) :=
 def preimages (d : Application) (rows : List Row) (key : Row) :=
   (grouped d rows)[key]?.getD []
 
-theorem preimages_exact {d rows} (ok : computed d = some rows) (key) :
+theorem preimages_rows {d : Application} {rows : List Row}
+    (nd : rows.Nodup) (exact : ∀ row, row ∈ rows ↔ Statement d.query row.toArray) (key) :
     (preimages d rows key).Nodup ∧ ∀ row, row ∈ preimages d rows key ↔
       Statement d.query row.toArray ∧ (d.shown row.toArray).toList = key := by
   rw [preimages,grouped,Grouped.lookup]
-  refine ⟨(computed_exact ok).1.filter _,fun row => ?_⟩
-  simp [(computed_exact ok).2.2,display_eq]
+  refine ⟨nd.filter _,fun row => ?_⟩
+  simp [exact,display_eq]
+
+theorem preimages_exact {d rows} (ok : computed d = some rows) (key) :
+    (preimages d rows key).Nodup ∧ ∀ row, row ∈ preimages d rows key ↔
+      Statement d.query row.toArray ∧ (d.shown row.toArray).toList = key :=
+  preimages_rows (computed_exact ok).1 (computed_exact ok).2.2 key
 
 def index (d : Application) (rows : List Row) (allow : Array Int → Bool) :=
   let table := grouped d rows
@@ -546,6 +552,17 @@ theorem index_order (d : Application) (rows : List Row) (allow) :
     exact fun _ _ _ => List.le_trans
   · simp only [Bool.or_eq_true,decide_eq_true_eq]
     exact List.le_total
+
+-- Grouping permutes the original rows, preserving even repeated
+-- occurrences. Only the distinct keys receive public ranks.
+theorem gather_preimages (d : Application) (rows : List Row) (allow) :
+    ((index d rows allow).keys.flatMap (preimages d rows)).Perm rows := by
+  change ((index d rows allow).keys.flatMap (fun key => preimages d rows key)).Perm rows
+  simp only [preimages,grouped,Grouped.lookup]
+  apply Grouped.gather _ _ (index_order ..).1
+  intro row mem
+  simp only [index,Projection.keys_index,List.mem_mergeSort,grouped,Grouped.mem]
+  exact ⟨row,mem,rfl⟩
 
 private theorem index_witness (d : Application) (rows : List Row) (allow) (key) :
     (index d rows allow).witness key = (preimages d rows key).find? (allow ∘ List.toArray) := rfl

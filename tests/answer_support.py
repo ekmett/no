@@ -167,6 +167,19 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(f"{bands} & {shared} & ne z 1" + inputs)
     run(lean, "--answer-support", src, reject=True)
 
+    # A repeated visible input shares its original coordinate.
+    # The hidden cast admits three different witnesses for each key.
+    src.write_text("p : int -> int -> int -> int -> int -> int -> type = x c k y z h => "
+                   "lt (int_mul (int_add x x) (int_add x k)) 6 & "
+                   "lt (int_mul (int_add z z) (int_add z 2)) 6 & "
+                   "not (ne (int_mul c y) (int_add y z)) & not (ne h 0). "
+                   "%query p V V 2 _ _ (int_mul 0 (of_nat (2-T))).")
+    fibers = {f"p {argument(x)} {argument(x)} 2 {argument(y)} {argument(z)} 0":
+              [(0,), (1,), (2,)] for x, y, z in answers if -2 <= x <= 0 and -2 <= z <= 0}
+    assert compare(src, fibers) == list(fibers)
+    record(8, (0, 0, 2, 0, 0, 0, 2))
+    record(8, (0, 0, 2, 0, 0, 0, 3), reject=True)
+
     # The common coefficient cancels before division. Even when the
     # residual has no integral solution, both operands must fit.
     for exponent in (106, 107):

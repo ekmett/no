@@ -3065,6 +3065,16 @@ fields. The discovery estimate (one setup per argument) and the
 full-width candidate box must each fit 65,536 cells. An empty certified
 axis needs no enumeration.
 
+The seed positions retain their original addresses. `Program.seed`
+proves that reconstruction leaves them unchanged. Reading these
+positions from every accepted row yields an ordered subsequence of
+the completed box, including after a retry (`rows_order`). Each full
+witness occurs once. `private_inputs` proves that collecting the
+groups in public key order permutes those original rows and that
+within a group the hidden input suffixes are distinct. For example,
+`(int_mul 0 (of_nat (2-T)))` contributes one displayed zero with
+three possible private inputs, 0, 1 and 2.
+
 ### Filtering a uniform permutation
 
 Take a list of `n` distinct candidate keys. A fixed predicate accepts
