@@ -550,9 +550,10 @@ outstanding load, segment suffix, next caller cursor and unspent command
 budget. The checked law in No gives the same checkpoint as replay from
 the start under any increase of the three horizons. The resulting observations
 agree with direct source evaluation of a compiled expression.
-[The native experiment](tests/resumption.rs) compares a Rust evaluator
-with the checked machine on open expressions, underflow and interruptions
-inside issued segments. The [program counter law](LF.md#resuming-at-a-program-counter)
+The [native session](runtime/src/lib.rs) exposes typed pauses and
+optional callback observation. [Replay tests](tests/resumption.rs)
+compare its execution with the checked machine on open expressions,
+underflow and interruptions inside issued segments. The [program counter law](LF.md#resuming-at-a-program-counter)
 connects aligned slices of immutable instruction storage to the checked
 caller and suffix semantics for arbitrary programs. The [pulse scan
 law](LF.md#scanning-only-new-pulses) shows that retrying just the unread

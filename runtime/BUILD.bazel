@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "no_runtime",
+    deps = ["//numbers:no_numbers", "@rattle//library/std"],
+    visibility = ["//:__pkg__"],
+)

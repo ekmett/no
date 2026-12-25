@@ -2035,13 +2035,31 @@ to stop. The earlier command wins on every visit. The first load waits
 for read pulse one. With history `[3]`, the second load succeeds at
 read pulse zero.
 
+### Running a native session
+
+The [`no_runtime` library](runtime/src/lib.rs) executes the stack
+instructions of [Caller](examples/Caller.no). A `Session` borrows a
+program, a pulse provider implementing `Client`, and the number pool.
+It owns the stack and the chronological history of successful reads.
+Keep all words valid in that same pool.
+
+Pass absolute reply, read and command limits to `advance_to`. Lowering
+any one of them returns `LimitDecrease` without changing the session or
+calling the provider. On success the returned `Pause` borrows the stack,
+history and pool. Its `Reason` distinguishes a fresh caller out of budget,
+an unanswered caller, a blocked load, a stop and an underflow. A blocked
+load exposes the address and the original slice after the instruction.
+Use the same session to resume. `into_parts` returns the stack and
+history when execution is over.
+
 ### Checking native probe logs
 
-The [monitor](tests/resumption/callbacks.rs) wraps the Rust pulse provider. Each
-advance records the pulse and cursor for every command request, including
-the actual reply. A read test records the pulse, successful history,
+`advance_observed` runs the same transition and reports each provider
+call through a borrowed event. The [replay harness](tests/resumption.rs)
+records the pulse and cursor for every command request, including the
+actual reply. A read test records the pulse, successful history,
 address and availability. A successful test also records the value fetch.
-The native result includes the first unread pulse and the checkpoint.
+Only observers that need an owned record have to copy these data.
 
 [ProbeTrace](examples/ProbeTrace.no) checks an advance with `traceAt`.
 The checkpoint stays linear. The log is reusable evidence, so the proof
@@ -2078,9 +2096,9 @@ the new bounds.
 
 ### Sharing read histories across advances
 
-The monitor owns one address vector. Every availability test receives
-the whole current slice and records its length. The only change to the
-vector is appending the address after a value fetch. Each old slice is
+The session owns one address vector. Every availability test receives
+the whole current slice. The replay observer records its length.
+A value fetch appends its address to the vector. Each old slice is
 therefore a prefix of the final vector, even if the vector was reallocated.
 The No input gives each prefix a shared name. Recording a test takes
 constant space for the history reference and requires no prefix scan.
@@ -2096,7 +2114,7 @@ exact log from the initial history and the preceding fetches.
 
 The generator, availability function and value environment must stay
 fixed. A Rust client can use interior mutability to give a different
-response on the next visit to the same key. The monitor retains those
+response on the next visit to the same key. The observer retains those
 calls too. The [differential tests](tests/resumption/callbacks.rs) compare
 them with independently copied slices. Replay against the original
 provider rejects a changed command or a changed value.
@@ -2199,7 +2217,7 @@ The kernel does not reduce addition on an unknown natural.
 - Prove that every Rust advance produces an
   [accepted log](#checking-native-probe-logs). The No law covers every
   accepted log. Relating Rust's mutable state, slice lifetimes and
-  iterator order to that law remains open. The native experiment uses
+  iterator order to that law remains open. The native session uses
   an interpreter. A JIT remains future work.
 - Arithmetize certificate checking for a general STARK backend. The current
   [backends](PROOFS.md) cover bounded natural arithmetic, arrow and additive

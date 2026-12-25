@@ -7,8 +7,16 @@ name = "no"
 version = "0.1.0"
 dependencies = [
  "no_numbers",
+ "no_runtime",
 ]
 
 [[package]]
 name = "no_numbers"
 version = "0.1.0"
+
+[[package]]
+name = "no_runtime"
+version = "0.1.0"
+dependencies = [
+ "no_numbers",
+]

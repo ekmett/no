@@ -1,133 +1,12 @@
-//! Experimental evaluator for Caller.no. Each native advance produces a
-//! record of the provider calls, first unread pulse and checkpoint. No
-//! replays the log and compares compiled runs to source observations.
+//! Observe production sessions at the provider boundary and replay their
+//! exact ordered callbacks, unread offset and checkpoint in No.
 use no_core::{
     lf::Kernel,
     lf_parse::{Modules, Parser},
-    number::{Pool, Word},
 };
+use no_runtime::Op::*;
+use no_runtime::{Client, Event, Limits, Op, Pause, Pool, Reason, Reply, Session, Word};
 use std::fmt::Write;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Op {
-    Push(Word),
-    Load(Word),
-    Add,
-}
-use Op::*;
-
-// Silence leaves a request unanswered. The first reply to each cursor
-// commits both the segment and its successor.
-enum Reply<'a> {
-    Stop,
-    Segment(&'a [Op], usize),
-}
-
-trait Client {
-    fn reply(&self, pulse: usize, cursor: usize) -> Option<Reply<'_>>;
-    fn supplied(&self, pulse: usize, history: &[Word], address: Word) -> bool;
-    fn read(&self, pool: &mut Pool, address: Word) -> Word;
-}
-
-enum Phase<'a> {
-    Live(&'a [Op]),
-    Stopped,
-    Fault,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Limits {
-    replies: usize,
-    reads: usize,
-    commands: usize,
-}
-
-struct Machine<'a, C: Client> {
-    pool: &'a mut Pool,
-    client: callbacks::Tracked<'a, C>,
-    phase: Phase<'a>,
-    cursor: usize,
-    left: usize,
-    // Pulses already tested for the outstanding load or caller request.
-    scanned: usize,
-    limits: Limits,
-    stack: Vec<Word>,
-}
-
-impl<'a, C: Client> Machine<'a, C> {
-    fn new(
-        pool: &'a mut Pool,
-        client: &'a C,
-        program: &'a [Op],
-        cursor: usize,
-        stack: Vec<Word>,
-        history: Vec<Word>,
-    ) -> Self {
-        Self {
-            pool,
-            client: callbacks::Tracked::new(client, history),
-            phase: Phase::Live(program),
-            cursor,
-            left: 0,
-            scanned: 0,
-            limits: Limits::default(),
-            stack,
-        }
-    }
-
-    // Live code always starts at the next instruction. An empty slice
-    // means halt, at which point the next command may be requested.
-    fn advance(&mut self, to: Limits) {
-        let old = self.limits;
-        assert!(old.replies <= to.replies && old.reads <= to.reads && old.commands <= to.commands);
-        self.left += to.commands - old.commands;
-        self.limits = to;
-        while let Phase::Live(code) = self.phase {
-            let Some((&op, rest)) = code.split_first() else {
-                if self.left == 0 {
-                    return;
-                }
-                let mut unseen = std::mem::take(&mut self.scanned)..to.replies;
-                match unseen.find_map(|t| self.client.reply(t, self.cursor)) {
-                    None => {
-                        self.scanned = to.replies;
-                        return;
-                    }
-                    Some(Reply::Stop) => self.phase = Phase::Stopped,
-                    Some(Reply::Segment(body, next)) => {
-                        self.left -= 1;
-                        self.cursor = next;
-                        self.phase = Phase::Live(body);
-                    }
-                }
-                continue;
-            };
-            match op {
-                Push(x) => self.stack.push(x),
-                Load(i) => {
-                    let mut unseen = std::mem::take(&mut self.scanned)..to.reads;
-                    if !unseen.any(|t| self.client.supplied(t, i)) {
-                        self.scanned = to.reads;
-                        return;
-                    }
-                    self.stack.push(self.client.read(self.pool, i));
-                }
-                Add => {
-                    let Some(y) = self.stack.pop() else {
-                        self.phase = Phase::Fault;
-                        return;
-                    };
-                    let Some(x) = self.stack.last_mut() else {
-                        self.phase = Phase::Fault;
-                        return;
-                    };
-                    self.pool.add(x, y);
-                }
-            }
-            self.phase = Phase::Live(rest);
-        }
-    }
-}
 
 fn modules(source: &str) -> Result<Modules, String> {
     Modules::load(
@@ -226,31 +105,35 @@ fn code(pool: &Pool, ops: &[Op]) -> String {
     })
 }
 
-impl<C: Client> Machine<'_, C> {
-    fn stack_term(&self) -> String {
-        self.stack.iter().fold("empty".into(), |s, &x| {
-            format!("(push {} {s})", self.pool.show(x))
-        })
-    }
+fn stack_term(pool: &Pool, words: &[Word]) -> String {
+    words.iter().fold("empty".into(), |s, &x| {
+        format!("(push {} {s})", pool.show(x))
+    })
+}
 
-    fn history_term(&self) -> String {
-        history(self.pool, self.client.history())
-    }
-
-    fn checkpoint(&self) -> String {
-        let h = self.history_term();
-        let (d, p, s) = (depth(self.left), depth(self.cursor), self.stack_term());
-        match self.phase {
-            Phase::Stopped => format!("finished (ready {s} {h})"),
-            Phase::Fault => format!("finished (underflow {h})"),
-            Phase::Live([]) => format!("atCaller {d} {p} {s} {h}"),
-            Phase::Live([Load(i), k @ ..]) => format!(
-                "atLoad {d} {p} {} {} {s} {h}",
-                self.pool.show(*i),
-                code(self.pool, k)
-            ),
-            Phase::Live(_) => panic!("stopped between nonblocking instructions"),
-        }
+fn checkpoint(pause: &Pause<'_>) -> String {
+    let h = history_term(pause.pool, pause.history);
+    let s = stack_term(pause.pool, pause.stack);
+    match pause.reason {
+        Reason::Stopped => format!("finished (ready {s} {h})"),
+        Reason::Underflow => format!("finished (underflow {h})"),
+        Reason::Budget { cursor } => format!("atCaller zero {} {s} {h}", depth(cursor)),
+        Reason::Caller {
+            cursor, remaining, ..
+        } => format!("atCaller {} {} {s} {h}", depth(remaining), depth(cursor)),
+        Reason::Load {
+            cursor,
+            remaining,
+            address,
+            suffix,
+            ..
+        } => format!(
+            "atLoad {} {} {} {} {s} {h}",
+            depth(remaining),
+            depth(cursor),
+            pause.pool.show(address),
+            code(pause.pool, suffix)
+        ),
     }
 }
 
@@ -296,26 +179,76 @@ struct Recording {
 #[path = "resumption/callbacks.rs"]
 mod callbacks;
 
-impl<C: Client> Machine<'_, C> {
-    fn capture(&mut self, end: Limits) {
-        let old = self.limits;
-        self.advance(end);
-        self.client.pause(old, end, self.scanned, self.checkpoint());
-    }
-
-    fn windows(mut self, clocks: &[(usize, usize, usize)]) -> Recording {
-        for &(replies, reads, commands) in clocks {
-            self.capture(Limits {
-                replies,
-                reads,
-                commands,
-            });
+impl From<Event<'_>> for Probe {
+    fn from(event: Event<'_>) -> Self {
+        match event {
+            Event::Call {
+                pulse,
+                cursor,
+                reply,
+            } => Self::Call(
+                pulse,
+                cursor,
+                match reply {
+                    None => Answer::Await,
+                    Some(Reply::Stop) => Answer::Stop,
+                    Some(Reply::Segment(body, next)) => Answer::Segment(body.to_vec(), next),
+                },
+            ),
+            Event::Test {
+                pulse,
+                history,
+                address,
+                supplied,
+            } => Self::Read(
+                pulse,
+                ObservedHistory::Prefix(history.len()),
+                address,
+                supplied,
+            ),
+            Event::Fetch { address, value } => Self::Fetch(address, value),
         }
-        self.client.finish()
     }
 }
 
-fn history(pool: &Pool, entries: &[Word]) -> String {
+fn capture<'s>(
+    session: &'s mut Session<'_, impl Client>,
+    end: Limits,
+    windows: &mut Vec<Window>,
+) -> Pause<'s> {
+    let old = session.limits();
+    let mut probes = Vec::new();
+    let pause = session
+        .advance_observed(end, |event| probes.push(Probe::from(event)))
+        .unwrap();
+    windows.push(Window {
+        old,
+        end,
+        probes,
+        scanned: pause.next_pulse(),
+        point: checkpoint(&pause),
+    });
+    pause
+}
+
+fn record(mut session: Session<'_, impl Client>, clocks: &[(usize, usize, usize)]) -> Recording {
+    let mut windows = Vec::new();
+    for &(replies, reads, commands) in clocks {
+        capture(
+            &mut session,
+            Limits {
+                replies,
+                reads,
+                commands,
+            },
+            &mut windows,
+        );
+    }
+    let (_, addresses) = session.into_parts();
+    Recording { addresses, windows }
+}
+
+fn history_term(pool: &Pool, entries: &[Word]) -> String {
     let mut h = "(snoc ".repeat(entries.len());
     h.push_str("start");
     for &i in entries {
@@ -361,7 +294,7 @@ fn visits(pool: &Pool, probes: &[Probe]) -> String {
             Probe::Read(t, h, i, yes) => {
                 let prior = match h {
                     ObservedHistory::Prefix(n) => format!("history{n}"),
-                    ObservedHistory::Literal(entries) => history(pool, entries),
+                    ObservedHistory::Literal(entries) => history_term(pool, entries),
                 };
                 write!(
                     text,
@@ -459,15 +392,15 @@ fn run(
         code(&pool, suffix),
         code(&pool, &program)
     );
-    let machine = Machine::new(&mut pool, &client, &program, 2, stack, history);
     writeln!(
         source,
         "initial = ready {} {}.",
-        machine.stack_term(),
-        machine.history_term()
+        stack_term(&pool, &stack),
+        history_term(&pool, &history)
     )
     .unwrap();
-    let recording = machine.windows(clocks);
+    let session = Session::new(&mut pool, &client, &program, 2, stack, history);
+    let recording = record(session, clocks);
     source.push_str(&replay(&pool, 2, &recording, true));
     check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
 }
@@ -544,46 +477,62 @@ fn program_counter_inside_a_larger_store() {
     let end = base.len() - 1;
     let mut pool = Pool::new();
     let client = Example::new(w(20));
-    let mut machine = Machine::new(&mut pool, &client, &base[2..end], 2, vec![w(99)], vec![]);
-    machine.capture(Limits {
-        replies: 1,
-        reads: 1,
-        commands: 0,
-    });
-    let Phase::Live(rest @ [Load(_), tail @ ..]) = machine.phase else {
-        panic!("expected a blocked load");
+    let mut session = Session::new(&mut pool, &client, &base[2..end], 2, vec![w(99)], vec![]);
+    let mut windows = Vec::new();
+    let pause = capture(
+        &mut session,
+        Limits {
+            replies: 1,
+            reads: 1,
+            commands: 0,
+        },
+        &mut windows,
+    );
+    let Reason::Load {
+        address, suffix, ..
+    } = pause.reason
+    else {
+        panic!("expected a blocked load")
     };
-    let pc = end - rest.len();
-    assert!(std::ptr::eq(rest, &base[pc..end]));
+    let pc = end - suffix.len() - 1;
+    assert!(address == w(1));
+    assert!(std::ptr::eq(suffix, &base[pc + 1..end]));
     let stopped = |pc| {
         format!(
             "pausedAt {} {} {} {}",
             depth(pc),
-            depth(tail.len()),
-            machine.stack_term(),
-            machine.history_term()
+            depth(suffix.len()),
+            stack_term(pause.pool, pause.stack),
+            history_term(pause.pool, pause.history)
         )
     };
     let paused = stopped(pc);
     let stale = stopped(2);
-    let saved = machine.checkpoint();
-
-    machine.capture(Limits {
-        replies: 2,
-        reads: 2,
-        commands: 0,
-    });
-    assert!(matches!(machine.phase, Phase::Live([])));
+    let saved = checkpoint(&pause);
+    let complete = capture(
+        &mut session,
+        Limits {
+            replies: 2,
+            reads: 2,
+            commands: 0,
+        },
+        &mut windows,
+    );
+    assert!(matches!(complete.reason, Reason::Budget { .. }));
     let done = format!(
         "reached (ready {} {})",
-        machine.stack_term(),
-        machine.history_term()
+        stack_term(complete.pool, complete.stack),
+        history_term(complete.pool, complete.history)
     );
-    machine.capture(Limits {
-        replies: 2,
-        reads: 2,
-        commands: 1,
-    });
+    let issued = capture(
+        &mut session,
+        Limits {
+            replies: 2,
+            reads: 2,
+            commands: 1,
+        },
+        &mut windows,
+    );
     let memory = format!(
         "%import CounterMachine. %open CounterMachine.
       {SESSION}
@@ -595,9 +544,9 @@ fn program_counter_inside_a_larger_store() {
       rom = cells base.
       initial = ready (push 99 empty) start.
       done = {done}.",
-        code(machine.pool, &base),
-        code(machine.pool, &base[..2]),
-        code(machine.pool, &base[end..]),
+        code(issued.pool, &base),
+        code(issued.pool, &base[..2]),
+        code(issued.pool, &base[end..]),
     );
     let source = |point: &str| {
         format!(
@@ -624,14 +573,15 @@ fn program_counter_inside_a_larger_store() {
           done ({}).
       %check refl pause (invalidFetch (extent base) initial) : eq pause
         (runPC rom available rho (extent base) one initial) (invalidFetch (extent base) initial).",
-            machine.checkpoint()
+            checkpoint(&issued)
         )
     };
     check(&source(&paused)).unwrap();
     assert!(check(&source(&stale))
         .unwrap_err()
         .contains("type mismatch"));
-    let recording = machine.client.finish();
+    let (_, addresses) = session.into_parts();
+    let recording = Recording { addresses, windows };
     let transcript = replay(&pool, 2, &recording, false);
     let resume = format!(
         "%import PulseResume. %open PulseResume.
@@ -700,7 +650,7 @@ fn laps(pool: &mut Pool, clocks: &[(usize, usize, usize)]) -> Recording {
     let client = Repeat {
         body: [Load(Word::small(3))],
     };
-    Machine::new(pool, &client, &[], 3, vec![], vec![]).windows(clocks)
+    record(Session::new(pool, &client, &[], 3, vec![], vec![]), clocks)
 }
 
 #[test]

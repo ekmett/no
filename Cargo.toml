@@ -1,6 +1,6 @@
 [workspace]
-members = ["numbers"]
-default-members = [".", "numbers"]
+members = ["numbers", "runtime"]
+default-members = [".", "numbers", "runtime"]
 exclude = ["proof"]
 resolver = "2"
 
@@ -17,6 +17,9 @@ bench = []
 
 [dependencies]
 no_numbers = { path = "numbers" }
+
+[dev-dependencies]
+no_runtime = { path = "runtime" }
 
 [lib]
 path = "src/core/lib.rs"

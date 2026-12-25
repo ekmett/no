@@ -72,6 +72,7 @@ are experimental and expose witness information. Use public examples.
 | --- | --- |
 | [`no`](src/main.rs) | Elaborate source, discover witnesses and export LF evidence or arithmetic plans. |
 | [`no-check`](src/verify.rs) | Replay supplied evidence with the same [`no_core`](src/core/lib.rs) library and [exact arithmetic](numbers/src/lib.rs) as `no`, without linking search. |
+| [`no_runtime`](runtime/src/lib.rs) | Execute [resumable stack programs](LF.md#running-a-native-session) from Rust with optional callback observation. |
 | [`no-lean`](formal/CheckRecord.lean) | Independently check the [formalized fragments](formal/README.md) and their links to the source judgment. |
 | [`no-replay`](proof/src/replay.rs) | Use [`no_proof`](proof/src/lib.rs) to check bounded records and produce or verify late-prime proofs. |
 | [`no-proof`](proof/src/main.rs) | Run the optional fixed-field comparison backend. |
@@ -107,6 +108,10 @@ bazel build //:no //:no_check
 no=bazel-bin/no
 check=bazel-bin/no_check
 ```
+
+Cargo builds the session library as a workspace member. The standalone
+Rattle target is `//runtime:no_runtime`. Its only project dependency is
+`no_numbers`. The front end uses the session library only in tests.
 
 ## Run
 

@@ -1,80 +1,11 @@
-// Pass the whole tape to each read test. The only mutation is the
-// append after a fetch, so every observed slice remains a prefix of
-// the exact vector moved into the recording.
 use super::Op::Load;
 use super::{
-    check, replay, Answer, Client, Limits, Machine, ObservedHistory, Pool, Probe, Recording,
-    Repeat, Reply, Window, Word, REVISIT,
+    check, record, replay, Answer, Client, Example, ObservedHistory, Pool, Probe, Recording,
+    Repeat, Reply, Session, Word, REVISIT,
 };
+use no_runtime::{LimitDecrease, Limits, Reason};
 
-pub(super) struct Tracked<'a, C> {
-    provider: &'a C,
-    addresses: Vec<Word>,
-    probes: Vec<Probe>,
-    windows: Vec<Window>,
-}
-
-impl<'a, C: Client> Tracked<'a, C> {
-    pub(super) fn new(provider: &'a C, addresses: Vec<Word>) -> Self {
-        Self {
-            provider,
-            addresses,
-            probes: Vec::new(),
-            windows: Vec::new(),
-        }
-    }
-
-    pub(super) fn history(&self) -> &[Word] {
-        &self.addresses
-    }
-
-    pub(super) fn reply(&mut self, pulse: usize, cursor: usize) -> Option<Reply<'a>> {
-        let reply = self.provider.reply(pulse, cursor);
-        let answer = match &reply {
-            None => Answer::Await,
-            Some(Reply::Stop) => Answer::Stop,
-            Some(Reply::Segment(body, next)) => Answer::Segment(body.to_vec(), *next),
-        };
-        self.probes.push(Probe::Call(pulse, cursor, answer));
-        reply
-    }
-
-    pub(super) fn supplied(&mut self, pulse: usize, address: Word) -> bool {
-        let supplied = self.provider.supplied(pulse, &self.addresses, address);
-        self.probes.push(Probe::Read(
-            pulse,
-            ObservedHistory::Prefix(self.addresses.len()),
-            address,
-            supplied,
-        ));
-        supplied
-    }
-
-    pub(super) fn read(&mut self, pool: &mut Pool, address: Word) -> Word {
-        let value = self.provider.read(pool, address);
-        self.probes.push(Probe::Fetch(address, value));
-        self.addresses.push(address);
-        value
-    }
-
-    pub(super) fn pause(&mut self, old: Limits, end: Limits, scanned: usize, point: String) {
-        self.windows.push(Window {
-            old,
-            end,
-            probes: std::mem::take(&mut self.probes),
-            scanned,
-            point,
-        });
-    }
-    pub(super) fn finish(self) -> Recording {
-        assert!(self.probes.is_empty());
-        Recording {
-            addresses: self.addresses,
-            windows: self.windows,
-        }
-    }
-}
-// A differential observer sits on the other side of the adapter. It
+// An independent observer sits on the provider side of the session. It
 // retains the actual slice at each callback and never consults the tape.
 // Interior mutability is permitted by Client, even on a repeated key.
 #[derive(Clone, Copy)]
@@ -84,14 +15,14 @@ enum Behavior {
     ChangeValue,
 }
 
-struct Reference {
-    provider: Repeat,
+struct Reference<C> {
+    provider: C,
     behavior: Behavior,
     repeated: std::cell::Cell<bool>,
     events: std::cell::RefCell<Vec<Probe>>,
 }
 
-impl Client for Reference {
+impl<C: Client> Client for Reference<C> {
     fn reply(&self, t: usize, p: usize) -> Option<Reply<'_>> {
         let answer = if matches!(self.behavior, Behavior::ChangeReply)
             && t == 1
@@ -145,7 +76,7 @@ fn compared(
         events: Default::default(),
     };
     let mut length = history.len();
-    let run = Machine::new(pool, &client, &[], 3, vec![], history).windows(clocks);
+    let run = record(Session::new(pool, &client, &[], 3, vec![], history), clocks);
     let mut original = client.events.into_inner().into_iter();
     let mut previous = None;
     for event in run.windows.iter().flat_map(|w| &w.probes) {
@@ -212,4 +143,75 @@ fn inconsistent_callbacks_remain_visible_to_replay() {
             .unwrap_err()
             .contains("type mismatch"));
     }
+}
+
+#[test]
+fn decreasing_any_horizon_is_atomic() {
+    let mut pool = Pool::new();
+    let w = Word::small;
+    let client = Reference {
+        provider: Example::new(w(20)),
+        behavior: Behavior::Fixed,
+        repeated: Default::default(),
+        events: Default::default(),
+    };
+    let mut session = Session::new(&mut pool, &client, &[], 2, vec![w(99)], vec![w(13)]);
+    let previous = Limits {
+        replies: 2,
+        reads: 1,
+        commands: 2,
+    };
+    let paused = session.advance_to(previous).unwrap();
+    let blocked = Reason::Load {
+        cursor: 1,
+        remaining: 1,
+        next_pulse: 1,
+        address: w(1),
+        suffix: &[],
+    };
+    assert!(paused.reason == blocked);
+    let calls = client.events.borrow().len();
+    for requested in [
+        Limits {
+            replies: 1,
+            reads: 2,
+            commands: 3,
+        },
+        Limits {
+            replies: 3,
+            reads: 0,
+            commands: 3,
+        },
+        Limits {
+            replies: 3,
+            reads: 2,
+            commands: 1,
+        },
+    ] {
+        let failure = LimitDecrease {
+            previous,
+            requested,
+        };
+        assert_eq!(session.advance_to(requested).err(), Some(failure));
+        assert_eq!(
+            session
+                .advance_observed(requested, |_| panic!("observed invalid advance"))
+                .err(),
+            Some(failure)
+        );
+        assert_eq!(session.limits(), previous);
+        let unchanged = session.advance_to(previous).unwrap();
+        assert!(unchanged.reason == blocked);
+        assert!(unchanged.stack == [w(99)] && unchanged.history == [w(13)]);
+        assert_eq!(client.events.borrow().len(), calls);
+    }
+    let resumed = session
+        .advance_to(Limits {
+            reads: 2,
+            ..previous
+        })
+        .unwrap();
+    assert!(matches!(resumed.reason, Reason::Budget { cursor: 0 }));
+    assert!(resumed.stack == [w(99), w(21), w(5), w(25)]);
+    assert!(resumed.history == [w(13), w(1), w(5)]);
 }
