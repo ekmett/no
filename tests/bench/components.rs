@@ -36,7 +36,12 @@ fn sites(g: &Graph<'_>) -> Vec<Vec<usize>> {
         .collect()
 }
 
-fn capture(text: &str, argument: usize, buffer: &mut String) -> Result<(), String> {
+fn capture(
+    text: &str,
+    argument: usize,
+    cases: &[Vec<(usize, &str)>],
+    buffer: &mut String,
+) -> Result<(), String> {
     let mut kernel = Kernel::new(1_000_000);
     let mut parser = discovery::parser(text)?;
     parser.run(&mut kernel, false)?;
@@ -54,7 +59,24 @@ fn capture(text: &str, argument: usize, buffer: &mut String) -> Result<(), Strin
         100_000,
     )?;
     let wire = g.boundary[argument];
-    let ids = g.partition(wire)?;
+    let mut budget = 1_000_000;
+    let mut solver = if cases.is_empty() {
+        g.separator(&mut pool, 16, argument, &mut budget)?
+    } else {
+        g.automatic(&mut pool, 16, cases, &mut budget)?
+    };
+    assert_eq!(solver.wire(), Some(wire));
+    let mut shared: Vec<_> = solver
+        .join
+        .as_ref()
+        .unwrap()
+        .required
+        .keys()
+        .copied()
+        .collect();
+    shared.sort_unstable();
+    assert_eq!(shared.is_empty(), cases.is_empty());
+    let ids = g.partition_under(wire, |i| shared.contains(&i))?;
     let factors = sites(&g);
     let links: Vec<_> = g.wires.iter().map(|w| &w.incident).collect();
     let variables: Vec<_> = (0..g.wires.len())
@@ -68,6 +90,7 @@ fn capture(text: &str, argument: usize, buffer: &mut String) -> Result<(), Strin
                 .copied()
                 .filter(|&i| {
                     i != wire
+                        && !shared.contains(&i)
                         && part
                             .iter()
                             .any(|&j| g.factors[j].relation.ports().contains(&i))
@@ -76,7 +99,7 @@ fn capture(text: &str, argument: usize, buffer: &mut String) -> Result<(), Strin
         })
         .collect();
     let header = format!(
-        r#"{{"source":{},"plan":{},"family":{},"index":{},"boundary":{:?},"sites":{:?},"links":{:?},"wire":{},"ids":{:?}"#,
+        r#"{{"source":{},"plan":{},"family":{},"index":{},"boundary":{:?},"sites":{:?},"links":{:?},"wire":{},"ids":{:?},"shared":{:?}"#,
         quote(text),
         quote(&plan),
         quote(name),
@@ -85,24 +108,38 @@ fn capture(text: &str, argument: usize, buffer: &mut String) -> Result<(), Strin
         factors,
         links,
         wire,
-        ids
+        ids,
+        shared
     );
-    let mut budget = 1_000_000;
-    let mut solver = g.separator(&mut pool, 16, argument, &mut budget)?;
     let mut rows = Vec::new();
-    let stat = solver.enumerate(&[], true, &mut budget, |_, cells| {
-        let full = unpack(cells);
-        let values: Vec<_> = variables.iter().map(|&i| full[i]).collect();
-        let columns: Vec<Vec<_>> = local
+    let empty = [Vec::new()];
+    let revisions = if cases.is_empty() { &empty } else { cases };
+    for bindings in revisions {
+        let pins: Vec<_> = bindings
             .iter()
-            .map(|part| part.iter().map(|&i| [i, full[i]]).collect())
+            .map(|&(i, n)| [g.boundary[i], n.parse::<usize>().unwrap()])
             .collect();
-        rows.push(format!(
-            r#"{{"key":{},"data":{values:?},"columns":{columns:?}}}"#,
-            full[wire]
-        ));
-    })?;
-    assert!(stat.witnesses > 1);
+        let stat = solver.enumerate(bindings, false, &mut budget, |_, cells| {
+            let full = unpack(cells);
+            let values: Vec<_> = variables.iter().map(|&i| full[i]).collect();
+            let columns: Vec<Vec<_>> = local
+                .iter()
+                .map(|part| part.iter().map(|&i| [i, full[i]]).collect())
+                .collect();
+            rows.push(format!(
+                r#"{{"key":{},"pins":{pins:?},"data":{values:?},"columns":{columns:?}}}"#,
+                full[wire]
+            ));
+        })?;
+        assert!(stat.components >= 2);
+    }
+    assert!(rows.len() > 1);
+    if !shared.is_empty() {
+        // A later unpinned request must no longer use the prepared split.
+        let fallback = solver.enumerate(&[], false, &mut budget, |_, _| {})?;
+        assert_eq!(fallback.components, 0);
+        assert!(fallback.witnesses > 0);
+    }
     writeln!(buffer, r#"{header},"rows":[{}]}}"#, rows.join(",")).unwrap();
     Ok(())
 }
@@ -111,12 +148,17 @@ fn capture(text: &str, argument: usize, buffer: &mut String) -> Result<(), Strin
 #[ignore = "requires Lean component replay"]
 fn public_children() -> Result<(), String> {
     let mut buffer = String::new();
-    capture(include_str!("../../examples/overlap.no"), 1, &mut buffer)?;
+    capture(
+        include_str!("../../examples/overlap.no"),
+        1,
+        &[],
+        &mut buffer,
+    )?;
     let source = "pair : nat -> nat -> nat -> type = s t x =>
       lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3).
       %query pair (X+Y) (J+(K*2)) X.";
     for arg in [0, 1] {
-        capture(source, arg, &mut buffer)?;
+        capture(source, arg, &[], &mut buffer)?;
     }
     // These bounds refer to different binders before the query aliases them.
     // Keep both occurrences of the strict comparison and one repeated port.
@@ -125,6 +167,22 @@ fn public_children() -> Result<(), String> {
           not (lt x 0) & not (lt 3 y) & lt s 4 & lt s 4 & lt t 4 & not (ne (add s t) 3).
           %query more (X+X) (J+K) X X.",
         1,
+        &[],
+        &mut buffer,
+    )?;
+    // The two sums meet through both S and H. Every revision supplies H
+    // through one of its two argument positions.
+    let cases =
+        [(1, "1"), (2, "2"), (1, "3"), (2, "4"), (1, "0"), (1, "4")].map(|binding| vec![binding]);
+    capture(
+        "paired : nat -> nat -> nat -> nat -> nat -> nat -> nat -> type =
+           s h k a b u v =>
+             lt h 6 & lt k 6 & lt a 4 & lt b 4 & lt u 4 & lt v 4 &
+             lt a h & lt u k & ne h 5 & ne s h &
+             not (ne (add a b) s) & not (ne (add u v) s) & not (ne s 3).
+         %query paired _ P P _ _ _ _.",
+        0,
+        &cases,
         &mut buffer,
     )?;
     let mut child = Command::new("lake")

@@ -1,4 +1,4 @@
-import Incidence
+import FixedPorts
 import SourceText
 
 /- Public replay of a discovery split. A child identifies original factor
@@ -86,6 +86,33 @@ theorem schedule_eq (p w fs) :
     exact h.symm
   simp only [batch,bucketOf_eq,spec,wires,original]
 
+variable {shared : List Nat} {pins more : Pins}
+
+-- A prepared partition is independent of the current supplied values,
+-- including the order of local columns and the original occurrence IDs.
+private theorem same_job (ok : FixedPorts.ready p shared pins)
+    (next : FixedPorts.ready p shared more)
+    {i : Block (FixedPorts.condition p shared pins) w fs}
+    {j : Block (FixedPorts.condition p shared more) w fs} (eq : i.val = j.val) :
+    spec (FixedPorts.condition p shared pins) w fs i =
+    spec (FixedPorts.condition p shared more) w fs j := by
+  have same (f : Factor) : (tag (FixedPorts.condition p shared pins) w fs f == i) =
+      (tag (FixedPorts.condition p shared more) w fs f == j) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [beq_iff_eq,Fin.ext_iff,eq,FixedPorts.same_bucket ok next]
+  simp only [spec,wires,bucket,same,FixedPorts.reads ok next]
+
+theorem schedule_stable (ok : FixedPorts.ready p shared pins)
+    (next : FixedPorts.ready p shared more) (w : Nat) (fs : Graph) :
+    schedule (FixedPorts.condition p shared pins) w fs =
+    schedule (FixedPorts.condition p shared more) w fs := by
+  rw [schedule_eq,schedule_eq]
+  apply List.ext_getElem
+  · simp [FixedPorts.same_groups ok next]
+  · intro i left right
+    rw [List.getElem_map,List.getElem_map]
+    exact same_job ok next (by simp)
+
 def Job.packet (j : Job) (v : Values) : Child :=
   ⟨j.ids,j.columns.map fun i => (i,v i)⟩
 
@@ -104,16 +131,17 @@ theorem occurrences (p w fs v) :
 def replay (jobs : List Job) (v : Values) (parts : List Child) : Bool :=
   decide (parts.Perm (children jobs v)) && jobs.all fun j => j.gates.all (test v)
 
-theorem replay_iff (checked : valid p w fs back = true) (ready : prepare p data = some xs) :
+theorem replay_iff {q : Plan} (checked : valid p w fs back = true) (ready : prepare q data = some xs)
+    (same : q.gates = p.gates := by rfl) :
     replay (schedule p w fs) (values xs) parts = true ↔
-    parts.Perm (children (schedule p w fs) (values xs)) ∧ check p data = true := by
+    parts.Perm (children (schedule p w fs) (values xs)) ∧ check q data = true := by
   rw [replay,Bool.and_eq_true,decide_eq_true_eq]
   apply and_congr_right
   intro _
   have covered : ((schedule p w fs).flatMap Job.gates).Perm p.gates := by
     rw [schedule_eq,List.flatMap_map]
     exact (cut checked).cover
-  rw [check,ready]
+  rw [check,ready,same]
   simp only [List.all_eq_true]
   constructor
   · intro ok g hit
@@ -156,6 +184,7 @@ structure Report where
   sites : List Site
   links : Links
   wire : Nat
+  shared : List Nat
   deriving DecidableEq
 
 private def original : Gate → Factor
@@ -230,48 +259,90 @@ instance (d : SourceText.Problem) (index : Nat) (o : Report) : Decidable (aligne
 structure Compiled where
   plan : Plan
   wire : Nat
+  shared : List Nat
   jobs : List Job
+
+-- Only presence affects a slot's role in the graph. The placeholder
+-- values never enter an equation, a supplied assignment or its record.
+private def shape (ids : List Nat) : Pins := ids.map (·,0)
 
 def compile (source plan : String) (index : Nat) (o : Report) : Option Compiled := do
   let d ← SourceText.problemWith source plan []
   guard (Source.certified d.query d.plan d.formula)
   guard (aligned d index o)
-  guard (validGraph d.plan o.wire o.graph o.links)
-  let r := route d.plan o.wire o.graph
-  guard (separatesWith d.plan o.wire o.graph r.names)
-  return ⟨d.plan,o.wire,r.jobs⟩
+  guard o.shared.Nodup
+  let choices := Producer.choices d.plan (producers o.graph)
+  guard (o.shared.all fun i => o.boundary.contains i && choices.contains i)
+  let split := FixedPorts.condition d.plan o.shared (shape o.shared)
+  guard (validGraph split o.wire o.graph o.links)
+  let r := route split o.wire o.graph
+  guard (separatesWith split o.wire o.graph r.names)
+  return ⟨d.plan,o.wire,o.shared,r.jobs⟩
 
-def Compiled.accepts (c : Compiled) (data : List Nat) (key : Nat) (parts : List Child) : Bool :=
-  (prepare c.plan data).any fun xs =>
-    key == values xs c.wire && replay c.jobs (values xs) parts
+-- Revisions supply the shared coordinates by original wire ID.
+-- Without a required binding even an unchanged local row must fail.
+def Compiled.accepts (c : Compiled) (data : List Nat) (key : Nat) (parts : List Child)
+    (pins : Pins := []) : Bool :=
+  decide ((pins.map Prod.fst).Perm c.shared) &&
+    (prepare c.plan data).any fun xs =>
+      (pins.all fun entry => values xs entry.1 == entry.2) &&
+      key == values xs c.wire && replay c.jobs (values xs) parts
+
+theorem missing_pin {c : Compiled} {i key : Nat} (required : i ∈ c.shared)
+    (absent : i ∉ pins.map Prod.fst) : c.accepts data key parts pins = false := by
+  have no : ¬ (pins.map Prod.fst).Perm c.shared := fun h => absent (h.symm.subset required)
+  simp [Compiled.accepts,no]
+
+private theorem ready_of {o : Report}
+    (legal : ∀ i ∈ o.shared, i ∈ o.boundary ∧ i ∈ Producer.choices p (producers o.graph))
+    (all : (pins.map Prod.fst).Perm o.shared) : FixedPorts.ready p o.shared pins = true := by
+  apply List.all_eq_true.mpr
+  intro i h
+  obtain ⟨entry,hit,eq⟩ := List.mem_map.mp (all.symm.subset h)
+  exact Bool.and_eq_true_iff.mpr ⟨decide_eq_true (Producer.choice_iff.mp (legal i h).2).1,
+    List.lookup_isSome_iff.mpr ⟨entry,hit,beq_iff_eq.mpr eq.symm⟩⟩
 
 theorem verified {source plan : String} {index key : Nat} {o : Report} {c : Compiled}
-    (built : compile source plan index o = some c) (ok : c.accepts data key parts = true) :
+    (built : compile source plan index o = some c) (ok : c.accepts data key parts pins = true) :
     ∃ d, SourceText.problemWith source plan data = some d ∧ aligned d index o ∧
       (parts.flatMap Child.ids).Perm (List.range o.sites.length) ∧
-      check d.plan data = true ∧
-      ∃ (checked : valid d.plan o.wire o.graph o.links = true) (xs : List Nat),
-        prepare d.plan data = some xs ∧
+      check d.plan data = true ∧ (pins.map Prod.fst).Perm o.shared ∧ o.shared.Nodup ∧
+      (∀ i ∈ o.shared, i ∈ o.boundary ∧ i ∈ Producer.choices d.plan (producers o.graph)) ∧
+      FixedPorts.ready d.plan o.shared pins = true ∧
+      ∃ (checked : valid (FixedPorts.condition d.plan o.shared pins) o.wire o.graph o.links = true)
+        (xs : List Nat), prepare d.plan data = some xs ∧ Pinned pins (values xs) ∧
         key = values xs o.wire ∧ parts.Perm (children c.jobs (values xs)) ∧
         (∀ j, Part (cut checked) key j (restrict (cut checked) (values xs) j)) ∧
         ∀ v R, Index.holds v R (values (Source.answer d.query xs)) d.query.body := by
   simp [compile,guard,Option.bind_eq_some_iff] at built
-  obtain ⟨d,parsed,certified,origin,validPorts,nontrivial,rfl⟩ := built
-  have h : valid d.plan o.wire o.graph o.links = true :=
+  obtain ⟨d,parsed,certified,origin,unique,legal,validPorts,nontrivial,rfl⟩ := built
+  have h : valid (FixedPorts.condition d.plan o.shared (shape o.shared)) o.wire o.graph o.links = true :=
     Bool.and_eq_true_iff.mpr ⟨validPorts,nontrivial⟩
-  simp only [Compiled.accepts,Option.any_eq_true,Bool.and_eq_true,beq_iff_eq] at ok
-  obtain ⟨xs,prep,eq,localOk⟩ := ok
-  obtain ⟨pieces,good⟩ := (replay_iff h prep).mp localOk
-  have seen := replay_ids (p:=d.plan) (w:=o.wire) (fs:=o.graph) _ localOk
+  simp only [Compiled.accepts,Option.any_eq_true,Bool.and_eq_true,beq_iff_eq,
+    List.all_eq_true,decide_eq_true_eq] at ok
+  obtain ⟨all,xs,prep,⟨fixed,eq⟩,localOk⟩ := ok
+  have base := ready_of (p:=d.plan) (o:=o) (pins:=shape o.shared) legal (by simp [shape,Function.comp_def])
+  have now := ready_of (p:=d.plan) (o:=o) (pins:=pins) legal all
+  have current := (FixedPorts.stable base now).symm.trans h
+  change replay (schedule _ _ _) _ _ = true at localOk
+  rw [schedule_stable base now] at localOk
+  have row := (replay_iff current prep).mp localOk
+  have seen := replay_ids _ localOk
+  rw [← schedule_stable base now] at row
   simp only [Report.graph,List.length_map] at seen
-  have fits := (checked_iff (scope h) _).mp ⟨data,xs,prep,good,rfl⟩
-  refine ⟨_,SourceText.problemWith_replace parsed data,origin,seen,good,h,xs,prep,eq,pieces,?_,?_⟩
+  have within : Scoped d.plan := fun g hg i hi => by
+    simpa [FixedPorts.condition] using scope current g hg i hi
+  have fits := (checked_iff within _).mp ⟨data,xs,prep,row.2,rfl⟩
+  refine ⟨_,SourceText.problemWith_replace parsed data,origin,seen,row.2,all,unique,legal,now,current,xs,prep,
+    fixed,eq,row.1,?_,?_⟩
   · rw [eq]
-    exact Separator.split (cut h) fits.1 fits.2
+    exact Separator.split (cut current) ((FixedPorts.fits_iff now _ fixed).mpr fits.1) fits.2
   · intro v R
     rw [Source.quoted]
-    exact ((Source.exact certified prep v R).mp good).2
+    exact ((Source.exact certified prep v R).mp row.2).2
 
+#print axioms missing_pin
+#print axioms schedule_stable
 #print axioms atSlot_eq
 #print axioms schedule_eq
 #print axioms verified

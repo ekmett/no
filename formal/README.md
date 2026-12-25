@@ -2104,6 +2104,17 @@ and `no_splice` rules out replacing a child at a fixed row. The
 [differential](../tests/bench/components.rs) uses the solver's actual
 split on [overlap](../examples/overlap.no) and both cuts of the
 [computed pair](../PROOFS.md#two-witnesses-for-one-displayed-answer).
+
+A batch can remove original choice wires supplied in every case from
+the local columns. `schedule_stable` uses [FixedPorts.lean](FixedPorts.lean)
+to show that changing these values preserves the complete schedule,
+including occurrence IDs. Replay takes one current value per required
+wire, even when multiple argument names refer to it, and checks each
+against the original record. `missing_pin` rejects reuse after a required
+binding disappears. The solver can still fall back to ordinary search.
+The differential exercises both outcomes and swaps private columns at
+a fixed boundary.
+
 Run it after building the Lean library.
 
 ```sh

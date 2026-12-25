@@ -6,6 +6,7 @@ import Lean.Data.Json
 open No No.Separator No.Separator.Incidence No.Separator.ComponentReplay
 
 private structure Row where
+  pins : Pins
   key : Nat
   data : List Nat
   columns : List (List (Nat × Nat))
@@ -20,6 +21,7 @@ private structure Line where
   sites : List (List Nat)
   links : Links
   wire : Nat
+  shared : List Nat
   ids : List (List Nat)
   rows : List Row
   deriving Lean.FromJson
@@ -40,15 +42,17 @@ private def site : List Nat → Option Site
   | _ => none
 
 private structure Witness where
+  pins : Pins
   key : Nat
   shown : List Nat
   parts : List Child
 
 private def controls (line : Line) : Option Nat := do
   let sites ← line.sites.mapM site
-  let o : Report := ⟨line.family,line.boundary,sites,line.links,line.wire⟩
+  let o : Report := ⟨line.family,line.boundary,sites,line.links,line.wire,line.shared⟩
   let build := ComponentReplay.compile line.source line.plan line.index
   let c ← build o
+  if !line.shared.isEmpty then guard (build {o with shared := []}).isNone
   let first :: rest := sites | failure
   guard (build {o with links := line.links.dropLast}).isNone
   guard (build {o with sites := {first with declared := first.declared+1} :: rest}).isNone
@@ -59,19 +63,26 @@ private def controls (line : Line) : Option Nat := do
   let short := {o with sites := sites.dropLast}
   let fake := {short with links := (List.range c.plan.slots.length).map (incident short.graph)}
   guard (fake.graph.flatMap Factor.emit = c.plan.gates)
-  guard (valid c.plan o.wire fake.graph fake.links && (build fake).isNone)
+  let head :: _ := line.rows | failure
+  let split := FixedPorts.condition c.plan line.shared head.pins
+  guard (valid split o.wire fake.graph fake.links && (build fake).isNone)
 
   let d ← SourceText.problemWith line.source line.plan []
   let producer :: _ := producers o.graph | failure
   let mut seen := #[]
   let mut splices := 0
+  let mut rebound := false
   for row in line.rows do
     guard (line.ids.length = row.columns.length)
     let parts := line.ids.zipWith Child.mk row.columns
-    let accepts := c.accepts row.data row.key
+    let accepts := fun parts => c.accepts row.data row.key parts row.pins
     guard (accepts parts && Record.check c.plan row.data)
     guard (accepts parts.reverse && !accepts parts.dropLast && !accepts (parts ++ parts.take 1))
-    guard (!c.accepts row.data (row.key+1) parts)
+    guard (!c.accepts row.data (row.key+1) parts row.pins)
+    if let pin :: rest := row.pins then
+      guard (!c.accepts row.data row.key parts rest)
+      guard (!c.accepts row.data row.key parts (pin :: row.pins))
+      guard (!c.accepts row.data row.key parts ((pin.1,pin.2+1) :: rest))
     let child :: others := parts | failure
     guard (!accepts ({child with ids := child.ids.dropLast} :: others))
     let xs ← Record.prepare c.plan row.data
@@ -83,22 +94,29 @@ private def controls (line : Line) : Option Nat := do
 
     let shown := Source.answer d.query xs
     for prev in (seen : Array Witness) do
-      if row.key == prev.key && shown == prev.shown then
+      if row.key == prev.key && row.pins != prev.pins then
+        guard (!c.accepts row.data row.key parts prev.pins)
+        rebound := true
+      if row.key == prev.key && row.pins == prev.pins &&
+          (shown == prev.shown || !row.pins.isEmpty) then
         for a in parts, b in prev.parts, k in [:parts.length] do
           if a.sites != b.sites then
             guard (!accepts (parts.set k b))
             splices := splices+1
-    seen := seen.push ⟨row.key,shown,parts⟩
+    seen := seen.push ⟨row.pins,row.key,shown,parts⟩
+  if !line.shared.isEmpty then guard (rebound && splices > 0)
   return splices
 
 def main : IO Unit := do
   let text ← (← IO.getStdin).readToEnd
   let mut rows := 0
   let mut splices := 0
+  let mut pinned := 0
   for line in TextRecord.lines text do
     let a : Line ← IO.ofExcept ((Lean.Json.parse line).bind Lean.fromJson?)
     let some n := controls a | throw (IO.userError s!"component replay rejected {a.family} {a.index}")
     rows := rows+a.rows.length
-    splices := splices+n
+    if a.shared.isEmpty then splices := splices+n else pinned := pinned+n
   if splices == 0 then throw (IO.userError "missing same-answer splice control")
-  IO.println s!"component replay checked {rows} rows and refused {splices} same-answer splices"
+  if pinned == 0 then throw (IO.userError "missing same-boundary splice control")
+  IO.println s!"{rows} rows, refused {splices} same-answer and {pinned} pinned splices"
