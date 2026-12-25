@@ -19,6 +19,7 @@ mod integer_domain;
 mod matching;
 mod progression;
 mod trail;
+mod wake;
 use trail::{Branch, History};
 #[path = "residues.rs"]
 mod residues;
@@ -2366,7 +2367,15 @@ fn drive(
         cache.track(&mut initial);
     }
     let mut s = initial;
-    let mut stack = Vec::<(Branch, Choice, usize)>::new();
+    let mut stack = Vec::<(Branch, Choice, usize, wake::Watch)>::new();
+    // Each live DFS save retains at most one fixed-size reader table.
+    // The existing 10,000-suspension limit bounds these snapshots too.
+    let mut watched = wake::Watch::default();
+    let early = decoder.is_none()
+        && matches!(
+            output,
+            Output::Checked(_) | Output::Proof | Output::Graph(..) | Output::Search
+        );
     let mut suspended = 0usize;
     let mut out = String::new();
     let mut unresolved = run.incomplete;
@@ -2413,6 +2422,7 @@ fn drive(
                     }
                 }
                 None if !s.delayed.is_empty() => {
+                    watched = wake::Watch::default();
                     if s.changed {
                         s.changed = false;
                         while let Some(g) = s.delayed.pop() {
@@ -2503,6 +2513,16 @@ fn drive(
                     break None;
                 }
             };
+            if early
+                && trial.is_none()
+                && s.changed
+                && !s.delayed.is_empty()
+                && (matches!(step, Step::Choose(_))
+                    || matches!(&step, Step::Enumerate(_, values, Some(_)) if values.len() > 1))
+                && watched.conflict(&s, prog, budget)
+            {
+                break None;
+            }
             match step {
                 Step::Choose(choice) => {
                     let Some((d, cache)) = decoder.as_mut() else {
@@ -2595,8 +2615,9 @@ fn drive(
         }
         let (choice, i) = if let Some(choice) = choice {
             (choice, 0)
-        } else if let Some((saved, choice, next)) = stack.pop() {
+        } else if let Some((saved, choice, next, index)) = stack.pop() {
             saved.restore(&mut s);
+            watched = index;
             (choice, next)
         } else {
             break;
@@ -2629,7 +2650,7 @@ fn drive(
         let saved = more.then(|| Branch::save(&mut s));
         choice.resume(prog, p, &mut s, i);
         if let Some(saved) = saved {
-            stack.push((saved, choice, i + 1));
+            stack.push((saved, choice, i + 1, watched.clone()));
         }
     }
     if matches!(output, Output::Census(_)) {

@@ -249,6 +249,34 @@ decisions. As with other LF relations, an additional declaration can
 supply new proofs, including proofs of a helper such as `apart`.
 Open the library explicitly in each file that needs its names.
 
+### Checking delayed guards before another choice
+
+Ordinary depth-first search can revisit a delayed disequality or distinctness
+check just before branching over clauses or lookup positions. For example,
+two earlier lookups can assign the same crew to two jobs in one shift.
+The [guard check](src/solver/wake.rs) can reject that prefix before trying
+the bids for a later shift. It never binds a wire or discharges a premise.
+Decoder walks, ordered assignment callbacks and answer censuses keep their
+original choices.
+
+As with a ground contradiction, a rejected prefix can skip runtime errors
+in later alternatives. Reachable calls still report errors, and LF name
+resolution still checks the whole source.
+
+One reader bit represents one of the first 64 delayed jobs. The index
+uses 64 buckets, so different slot numbers can wake the same job. Every
+rejection requires a fresh comparison of the current operands. Each DFS
+save shares its reader table until a write, then restores it with the
+delayed queue and undo log. A table holds 64 masks, one slot bound and
+one active mask. The existing suspension limit bounds the number of
+live copies.
+
+Each probe charges for the edit suffix, newly inspected jobs, list cells,
+link traversal and pair comparisons. Copying or initializing a table
+costs 64 steps. The edit scan and each job inspection are individually
+limited to 64 steps. Exceeding either limit disables further probes on
+that queue until ordinary search revisits it or restores a sibling.
+
 ## Interacting permutations
 
 In the following edge colouring, each variable names an edge and each

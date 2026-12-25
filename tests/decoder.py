@@ -96,6 +96,26 @@ select : pick P -> P X -> book [X].
 %query all book _."""
     assert sorted(run(callbacks)) == ["book [2]", "book [3]", "book [4]"]
 
+    # A delayed contradiction prunes the tied branch of ordinary DFS.
+    # Both choices in that subtree still have decoder addresses.
+    delayed = """%use constraints.
+wire : nat -> nat -> type.
+tied : wire X X.
+split : wire 0 1.
+flip : nat -> type.
+low : flip 0.
+high : flip 1.
+plan : nat -> nat -> nat -> type.
+go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
+%query all plan _ _ _."""
+    assert run(delayed) == ["plan 0 1 0", "plan 0 1 1"]
+    assert run(delayed, "--bits", "0") == ["0 [0/2, 1/2) need_bit 2"]
+    for bits in ("00", "01"):
+        assert run(delayed, "--bits", bits)[0].endswith(" no_answer")
+    # A live prefix retains the diagnostic from a missing producer.
+    live = delayed.replace("low : flip 0.\nhigh : flip 1.", "").replace("plan _ _ _.", "plan 0 1 _.")
+    assert "undefined relation flip/1" in run(live, error=True)
+
     program=(examples/"bits.no").read_text()
     assert run(program,"--bits","-")==["- [0/1, 1/1) need_bit 3"]
     assert run(program,"--bits","01")==["01 [0/1, 1/1) need_bit 3"]

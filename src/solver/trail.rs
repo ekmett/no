@@ -17,6 +17,12 @@ pub(super) struct Trail {
 }
 
 impl State {
+    pub(super) fn changes(&self) -> (usize, &[(Id, Term)]) {
+        match &self.history {
+            History::Search(log) => (log.boundary, &log.edits),
+            _ => (0, &[]),
+        }
+    }
     pub(super) fn templates(&self) -> &[checkpoint::Template] {
         match &self.history {
             History::Templates(ts) => ts,
