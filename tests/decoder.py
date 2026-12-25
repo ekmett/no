@@ -569,9 +569,20 @@ later : pi (0 x y : int).
         assert key=="p 4" and hi-lo==Fraction(1+(h_value==-4),16)
         seen[x,h_value]+=1
     assert seen==Counter(itertools.product((-2,2),range(-4,3)))
+    # The earlier output z depends on a cycle. Substitution leaves
+    # y²+y=2. The weight belongs to y, even when y+8 has a lower
+    # address than the free cell to which matching has linked y.
+    cycle=("p : int -> int -> int -> type = z x y => not (ne z (int_mul 3 x)) & "
+           "not (ne x (int_mul 2 y)) & "
+           "not (ne y (sub (int_add (int_mul x x) (int_mul 5 y)) 8)). "
+           "%query all p _ _ _.")
+    expected_cycle={"p (-12) (-4) (-2)":(1,Fraction(1,4)), "p 6 2 1":(1,Fraction(3,4))}
+    assert sorted(run(cycle))==sorted(expected_cycle)
+    assert classes(cycle,"--weight","1=3")[1:]==(expected_cycle,(0,0))
     # A finite sibling must not turn a genuinely open component
     # or a suspended opaque test into a new decoder choice.
-    for blocked in [complete.replace("lt (int_mul (int_add y y) (int_add y k)) 30","lt 0 y"),
+    for blocked in [cycle.replace("(sub (int_add (int_mul x x) (int_mul 5 y)) 8)","(sub x y)"),
+                    complete.replace("lt (int_mul (int_add y y) (int_add y k)) 30","lt 0 y"),
                     "hidden : int. "+complete.replace("30 &","30 & lt hidden x &")]:
         assert run(blocked,"--range","--bits","-")==["- [0b0, 0b1) unresolved"]
     # Shifting the caller toward or away from the polynomial's

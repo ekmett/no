@@ -157,6 +157,75 @@ pub(super) struct Components {
     pub gates: Vec<Owner>,
 }
 
+// Once every ordinary input has fired, a closed dependency cycle
+// may still need a starting coordinate. Traverse the remaining reads
+// in original slot order. Process tree starts in reverse so that a
+// cycle has a chance to fill earlier downstream temporaries first.
+// This proposes coordinates only. Every defining equation remains a
+// restriction, including those that produce a proposed coordinate.
+fn stalled(
+    s: &State,
+    coordinates: &[Option<(Id, affine::View)>],
+    cells: &[Option<(Owner, Form)>],
+    pending: &Incidence<'_, Equation>,
+    left: &mut usize,
+) -> Option<Vec<Id>> {
+    let mut seen = vec![false; coordinates.len()];
+    let mut starts = Vec::new();
+    let mut todo = Vec::new();
+    // Matching can link an early input to a later slot. Its value
+    // must retain priority over an earlier arithmetic temporary.
+    // Link slots and free roots are disjoint. Visit each only once.
+    'slots: for mut id in 0..coordinates.len() {
+        while let Term::Link(next) = s.heap[id] {
+            if seen[id] {
+                continue 'slots;
+            }
+            *left = left.checked_sub(1)?;
+            seen[id] = true;
+            id = next;
+        }
+        let Some((root, _)) = coordinates[id] else {
+            continue;
+        };
+        if cells[root].is_some() || seen[root] {
+            continue;
+        }
+        let mut active = false;
+        seen[root] = true;
+        todo.push(root);
+        while let Some(from) = todo.pop() {
+            *left = left.checked_sub(1)?;
+            let Some(edges) = pending.readers.get(&from) else {
+                continue;
+            };
+            for &j in edges {
+                *left = left.checked_sub(1)?;
+                let [x, y, z] = pending.rules[j].ports;
+                let target = coordinates[z]?.0;
+                // A two-input operation can only start from this
+                // class if its other input is known or the same class.
+                if cells[target].is_some()
+                    || [x, y].iter().any(|&input| {
+                        coordinates[input].is_some_and(|(r, _)| r != from && cells[r].is_none())
+                    })
+                {
+                    continue;
+                }
+                active = true;
+                if !seen[target] {
+                    seen[target] = true;
+                    todo.push(target);
+                }
+            }
+        }
+        if active {
+            starts.push(id);
+        }
+    }
+    Some(starts)
+}
+
 // First run the closed producers. Each still unassigned public
 // occurrence starts a new axis only after all previous wakes drain.
 // A later output can share a digit with distant earlier arguments.
@@ -185,9 +254,11 @@ pub(super) fn expressions(
     // different literal has the same integer value.
     let mut cells = Vec::with_capacity(s.heap.len());
     let mut coordinates = Vec::with_capacity(s.heap.len());
+    let mut open = 0usize;
     for (id, t) in s.heap.iter().enumerate() {
         coordinates.push(matches!(t, Term::Free).then(|| {
             let (r, v, _) = projection.coordinate(p, id);
+            open += usize::from(id == r);
             (r, v)
         }));
         cells.push(if let Term::Num(n) = t {
@@ -222,7 +293,7 @@ pub(super) fn expressions(
     let mut pivots = Vec::new();
     // Public ordering starts at the first visible occurrence. Search
     // instead needs the original input addresses, including private
-    // ones. A produced class cannot be a second independent choice.
+    // ones. A produced class normally follows its inputs.
     let live;
     let args = match order {
         Order::Public(args, _) => args,
@@ -242,6 +313,7 @@ pub(super) fn expressions(
             &live
         }
     };
+    let mut cycles = None;
     let mut seeds = args.iter().map(|&i| s.get(i)).filter(|&id| s.free(id));
     loop {
         while let Some(e) = pending.pop() {
@@ -283,10 +355,26 @@ pub(super) fn expressions(
                 }
             };
             cells[root] = Some((owner, result));
+            open -= 1;
             pending.wake(root);
         }
-        let Some(pivot) = seeds.find(|&id| cells[root(id)].is_none()) else {
+        if open == 0 {
             break;
+        }
+        let pivot = if let Some(id) = seeds.find(|&id| cells[root(id)].is_none()) {
+            id
+        } else {
+            if matches!(order, Order::Public(..)) {
+                return None;
+            }
+            if cycles.is_none() {
+                cycles = Some(stalled(s, &coordinates, &cells, &pending, left)?);
+            }
+            let id = cycles.as_mut()?.pop()?;
+            if cells[root(id)].is_some() {
+                continue;
+            }
+            id
         };
         let (r, v) = coordinates[pivot]?;
         let inv = v.inverse(p);
@@ -295,6 +383,7 @@ pub(super) fn expressions(
             return None;
         }
         cells[r] = Some((Owner::Axis(pivots.len()), seed));
+        open -= 1;
         pivots.push(pivot);
         pending.wake(r);
     }

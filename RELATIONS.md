@@ -1510,6 +1510,18 @@ list, an opaque test or an unrelated unbounded input keeps the branch
 unresolved. The discovery budget pays for heap slots, active guards
 and definitions, newly determined results and candidate axes.
 
+Closed cycles can lack a producer-free input. Discovery then follows
+the original slots through their links and walks the still blocked
+reads. A read can carry a choice forward when the other operand is
+already known or shares its class. Trying the starts of these walks
+in reverse lets a cycle supply an earlier downstream result. The
+walk only proposes inputs. Substitution into every equation,
+including those producing the proposed inputs, must still give
+finite runs. For example, `x = 2y` and `y = x² + 5y − 8` give
+`y² + y = 2`, allowing `y = −2` and `y = 1`. Replacing the second
+equation with `y = x − y` leaves the branch unresolved. Each
+visited link, class and incident read costs a discovery step.
+
 Search chooses the fewest surviving values, breaking ties by
 original address. It binds one value through the ordinary choice
 mechanism. All original goals wake and run again. This preserves
