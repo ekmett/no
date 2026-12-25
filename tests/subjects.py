@@ -4,9 +4,10 @@ import subprocess
 import sys
 import tempfile
 
-if not __debug__ or len(sys.argv) != 2:
-    raise SystemExit("Usage: python3 tests/subjects.py NO_CHECK (without -O)")
+if not __debug__ or len(sys.argv) not in (2, 3):
+    raise SystemExit("Usage: python3 tests/subjects.py NO_CHECK [NO_LEAN] (without -O)")
 check = Path(sys.argv[1]).resolve()
+inspect = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
 formal = Path(__file__).resolve().parents[1] / "formal"
 batch = []
 
@@ -322,6 +323,31 @@ def erased_tree():
     """, "b => box_caseDep (v => q v) b method", "reject")
 
 
+def inspect_pair(mode, computed, sources, graphs):
+    if inspect is None:
+        return
+    src.write_text(" ".join(sources[0].split()))
+    for i, dag in enumerate(graphs):
+        cert.write_text(dag)
+        result = subprocess.run([inspect, "--inspect-subject", cert, src],
+                                text=True, capture_output=True, timeout=10)
+        if i:
+            assert result.returncode == 1 and not result.stdout and result.stderr
+            continue
+        assert result.returncode == 0 and not result.stderr, result
+        lines = result.stdout.splitlines()
+        assert lines[0] == f"matched use via tree_{mode}"
+        assert lines[1] == ("predicate p via tree_case" if computed else "predicate q")
+        for line, ctor, method, tag in zip(lines[2:5], ("yes", "no", "fork"),
+                                           ("ay", "an", "combine"), (13, 21, 29), strict=True):
+            expected = f"requires {method} for {ctor}"
+            assert line == (f"{expected} (tag {tag})" if computed else expected)
+        assert "no-check --verify-proof" in lines[-1]
+        # Inspecting a source-dependent motive cannot create an event plan.
+        old = subprocess.run([inspect, "--event-plan", cert, src], capture_output=True, timeout=10)
+        assert old.returncode == 1 and not old.stdout and old.stderr
+
+
 def hidden_children(mode):
     # Exchange visibility at the same grade. The two applications
     # have the same erased syntax and the same two children.
@@ -358,6 +384,7 @@ def hidden_children(mode):
             term = f"tree_{mode} (j v => {at('j', 'v')}) {{1}} (fork {{0}} {children}) <ay,<an,combine>>"
             sources.append(text)
             graphs.append(sample(mode, text, term, expected))
+        inspect_pair(mode, computed, sources, graphs)
         wrong(mode, sources[0], graphs[1])
         wrong(mode, sources[1], graphs[0])
 

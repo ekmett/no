@@ -410,3 +410,30 @@ theorem certified {text dag mode} (ok : accept text dag mode) :
 #print axioms result_at
 #print axioms Request.exact_result
 end No.EventText.Subject.Tag
+
+namespace No.EventText.Subject
+
+-- Each line names the method at the original constructor slot.
+theorem Aligned.report_at {s : Source} {g j name f} (h : Aligned s g)
+    (slot : s.d.ctors[j]? = some (name,f)) :
+    ∃ row, MethodAt s g j f row ∧
+      (report s).requirements[j]? = some ⟨name,row.name,none⟩ := by
+  obtain ⟨row,decl⟩ := h.methodAt slot
+  refine ⟨row,decl,?_⟩
+  obtain ⟨_,e,found,eq,_⟩ := decl
+  change s.rows[j]? = some e at found
+  simp [report,requirements,List.getElem?_map,List.getElem?_zipIdx,Tag.paired slot found,eq]
+
+theorem Tag.Request.report_at {s : Tag.Source} {g j name f} (r : Tag.Request s g)
+    (slot : s.d.ctors[j]? = some (name,f)) :
+    ∃ k row, Tag.MethodAt s g j f k row ∧
+      (tagReport s).requirements[j]? = some ⟨name,row.name,some k⟩ := by
+  obtain ⟨k,row,decl⟩ := r.methodAt slot
+  refine ⟨k,row,decl,?_⟩
+  obtain ⟨_,tag,e,found,eq,_⟩ := decl
+  change s.rows[j]? = some e at found
+  simp [tagReport,requirements,List.getElem?_map,List.getElem?_zipIdx,Tag.paired slot found,eq,tag]
+
+#print axioms Aligned.report_at
+#print axioms Tag.Request.report_at
+end No.EventText.Subject

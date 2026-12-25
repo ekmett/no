@@ -1,4 +1,5 @@
 import EventProof
+import SubjectTagSource
 import Applications
 import LinkedText
 import ArithmeticText
@@ -193,6 +194,10 @@ private def commands : List Command := [
     let [source,tape,record] := args | return 2
     verdict (No.Applications.linkText (← read source) (← read tape) (← read record))
       "accept spine link" "rejected linear application link",
+  positional "--inspect-subject" "DAG SOURCE" fun args => do
+    let [dag,source] := args | return 2
+    let result := No.EventText.Subject.inspect (← read source) (← read dag)
+    output (result.map No.EventText.Subject.Report.render) "no matching subject certificate",
   positional "--event-plan" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
     output (No.EventProof.planText (← read dag) (← read source))

@@ -232,8 +232,8 @@ the ordered fields of the witness and recovers the binder grades.
 Closed subjects use the bounded constructor reader above. `certified`
 derives the semantic conclusion from explicit validity premises for
 the named methods. It also recovers the address-only rule when the
-predicate ignores the tree. This check leaves the event format and
-public checker unchanged.
+predicate ignores the tree. The event format and ordinary
+event replay remain unchanged.
 
 [SubjectDispatch.lean](SubjectDispatch.lean) proves progress for
 these named methods. A variable subject blocks dispatch. For every
@@ -271,9 +271,39 @@ even when the children have identical indices and tags. The semantic
 rule uses the direct induction telescope with this computed predicate.
 Opaque methods remain explicit semantic premises.
 
+#### Inspecting the method obligations
+
+Run `no-lean --inspect-subject DAG SOURCE` on the same two files as
+`no-check --verify-proof DAG SOURCE`. The Lean report identifies the
+binding, registered operator, predicate and named method required
+for each constructor, in declaration order. Computed predicates also
+show the selector and each tag. A match is conditional on the
+interpretation of those methods. Run the independent Rust LF check
+for typing, conversion and resource usage.
+
+```sh
+(cd formal && lake build no-lean)
+d=$(mktemp -d)
+cat > "$d/hue.no" <<'LF'
+%data hue : type where green : hue. red : hue. %end.
+q : hue -> type. light : q green. dark : q red.
+%synth use : pi (1 x : hue). q x.
+LF
+echo 'use = x => hue_caseDep (v => q v) x <light,dark>.' > "$d/witness"
+target/release/no-check --compile-proof "$d/witness" "$d/hue.no" > "$d/graph"
+formal/.lake/build/bin/no-lean --inspect-subject "$d/graph" "$d/hue.no"
+target/release/no-check --verify-proof "$d/graph" "$d/hue.no"
+```
+
+`inspect_erases` proves that forgetting the report recovers exactly
+the two existing subject checks. The `report_at` lemmas tie each method
+name and tag to its checked constructor slot. Event replay remains
+separate.
+
 After building `SubjectTagProof`, run
 `python3 tests/subjects.py target/release/no-check` from the repository
-root. The [differential suite](../tests/subjects.py) includes equal
+root. Append `formal/.lake/build/bin/no-lean` to exercise the native
+inspection command too. The [differential suite](../tests/subjects.py) includes equal
 and distinct tags, swapped same-index children, and changes to a
 hypothesis, its grade or a hidden binder.
 

@@ -216,3 +216,78 @@ theorem accepted {text dag m} (ok : accept text dag m) :
 #print axioms accepted
 #print axioms source_prefix
 end No.EventText.Subject.Tag
+
+-- A conditional report on the two existing LF readers. It never
+-- accepts event evidence or discharges the named methods.
+namespace No.EventText.Subject
+open Eliminators (Rule)
+
+structure Requirement where
+  ctor : String
+  method : String
+  tag : Option Nat
+
+structure Report where
+  goal : String
+  operator : String
+  predicate : String
+  selector : Option String
+  requirements : List Requirement
+
+def requirements (d : DataBlock) (rows : List Global) (tags : List Nat) :=
+  (d.ctors.zip rows).zipIdx.map fun ((c,e),j) => Requirement.mk c.1 e.name tags[j]?
+
+def report (s : Source) : Report :=
+  ⟨s.h.name,s.d.operatorName s.mode,s.family.name,none,requirements s.d s.rows []⟩
+
+def tagReport (s : Tag.Source) : Report :=
+  ⟨s.h.name,s.d.operatorName s.mode,s.family.name,some s.selector.name,
+     requirements s.d s.rows s.labels⟩
+
+private def inspectMode (text dag : String) (mode : Rule) : Option Report :=
+    ((source text mode).filter fun s => (read s.h s.extra dag).any (aligns s)).map report <|>
+    ((Tag.source text mode).filter fun s =>
+      (read s.h s.extra dag).any fun g => (Tag.request s g).isSome).map tagReport
+
+def inspect (text dag : String) : Option Report :=
+  indexedModes.findSome? (inspectMode text dag)
+
+-- Dropping the report recovers exactly the existing checks.
+theorem inspect_erases (text dag : String) :
+    (inspect text dag).isSome =
+      indexedModes.any (fun m => accept text dag m || Tag.accept text dag m) := by
+  have step (mode : Rule) :
+      (inspectMode text dag mode).isSome = (accept text dag mode || Tag.accept text dag mode) := by
+    simp [inspectMode,accept,Tag.accept]
+  unfold inspect
+  generalize indexedModes = modes
+  induction modes with
+  | nil => rfl
+  | cons mode modes ih =>
+    rw [List.findSome?_cons,List.any_cons,← step]
+    cases inspectMode text dag mode <;> simp [ih]
+
+theorem inspect_origin {text dag result} (ok : inspect text dag = some result) :
+    (∃ mode s, source text mode = some s ∧ accept text dag mode ∧ result = report s) ∨
+    (∃ mode s, Tag.source text mode = some s ∧ Tag.accept text dag mode ∧ result = tagReport s) := by
+  obtain ⟨m,_,picked⟩ := List.exists_of_findSome?_eq_some ok
+  simp only [inspectMode,Option.orElse_eq_orElse,Option.orElse_eq_or,Option.or_eq_some_iff,Option.map_eq_some_iff,Option.filter_eq_some_iff] at picked
+  rcases picked with ⟨s,⟨src,graph⟩,rfl⟩ | ⟨_,s,⟨src,graph⟩,rfl⟩
+  · exact .inl ⟨m,s,src,by simpa [accept,src] using graph,rfl⟩
+  · exact .inr ⟨m,s,src,by simpa [Tag.accept,src] using graph,rfl⟩
+
+def Report.render (r : Report) : String :=
+  let predicate := match r.selector with
+    | some op => s!"predicate {r.predicate} via {op}"
+    | none => s!"predicate {r.predicate}"
+  let branches := r.requirements.map fun b =>
+    let tag := match b.tag with
+      | none => ""
+      | some k => s!" (tag {k})"
+    s!"requires {b.method} for {b.ctor}{tag}"
+  String.intercalate "\n" ([s!"matched {r.goal} via {r.operator}",predicate] ++ branches ++
+    ["LF replay unchecked. Run no-check --verify-proof DAG SOURCE separately."])
+
+#print axioms inspect_erases
+#print axioms inspect_origin
+end No.EventText.Subject
