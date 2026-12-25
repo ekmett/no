@@ -234,6 +234,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert cached[1]["searches"] == cached[5]["searches"] == 0
     assert cached[5]["empty_hits"] or not cached[5]["exclusions"]
 
+    # A stricter guard preserves exhausted empty tables. Relaxing it can
+    # restore the missing 13 * 13 witness at separator value 169.
+    for guard, bound in [("X<H", 13), ("X<=H", 12), ("between 11 H X", 12)]:
+        source.write_text(f"""
+            %rule p : between 160 180 S -> between 11 100 X ->
+                      between 11 100 Y -> {guard} -> S=X*Y ->
+                      between 11 100 U -> between 11 100 V -> S=U*V -> point S H X.
+            %query point _ _ _.
+        """)
+        edits = [bound+1, bound, bound+1, bound-1, bound+2]
+        warm, _, _ = replay("".join(f"2={x}\n" for x in edits), 1)
+        assert warm[1]["empty_hits"] > 0
+        assert warm[2]["witnesses"] == warm[0]["witnesses"] > warm[1]["witnesses"]
+        # Both ends of the comparison tighten. Changing X also changes
+        # the multiplication, so its old exclusion of 169 must expire.
+        warm, _, _ = replay("2=17 3=11\n2=16 3=13\n2=15\n", 1)
+        assert warm[1]["witnesses"] == 1
+
     # An unbound choice is an observation too. The left component sometimes
     # has two witnesses per address. H is independent of the address.
     source.write_text("""

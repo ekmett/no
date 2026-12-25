@@ -63,6 +63,61 @@ theorem Exact.unaffected {s before after}
   simp only [inputs,List.mem_cons,List.mem_filter,beq_iff_eq]
   grind
 
+-- Conditional exclusion at one original separator value. An edit
+-- can add a pin or tighten an inequality at every read of a changed
+-- pin. The two inequalities from a bounded interval obey the same rule.
+inductive Narrower (d : Cut p n) (j : Fin n) : Pins → Pins → Prop
+  | extend {before after} : before ⊆ after → Narrower d j before after
+  | bound {pins i x y} : d.owner i = j → d.wire ≠ i →
+      p.slots[i]? = some none → x < 2^p.width → (∀ q ∈ pins, q.1 ≠ i) →
+      (∀ g ∈ d.part j, i ∈ g.reads → ∃ k, k ≠ i ∧
+        ((x ≤ y ∧ (g = .le i k ∨ g = .lt i k)) ∨
+         (y ≤ x ∧ (g = .le k i ∨ g = .lt k i)))) →
+      Narrower d j ((i,x)::pins) ((i,y)::pins)
+  | trans {a b c} : Narrower d j a b → Narrower d j b c → Narrower d j a c
+
+theorem Narrower.restore {before after} (edit : Narrower d j before after)
+    {v} (now : Row d j after v) :
+    ∃ w, Row d j before w ∧ w d.wire = v d.wire := by
+  induction edit generalizing v with
+  | extend add =>
+    exact ⟨v,⟨now.1,fun q h => now.2 q (add h)⟩,rfl⟩
+  | trans _ _ left right =>
+    obtain ⟨u,hu,h⟩ := right now
+    obtain ⟨w,hw,k⟩ := left hu
+    exact ⟨w,hw,k.trans h⟩
+  | @bound pins i x y own apart slot bound fresh read =>
+    obtain ⟨⟨fits,_,ok,inside⟩,fixed⟩ := now
+    obtain ⟨hit,rest⟩ := Pinned.cons.mp fixed
+    have same : ∀ k, k ≠ i → replace v i x k = v k := fun k ne => by simp [replace,ne]
+    refine ⟨replace v i x,⟨⟨?_,rfl,?_,?_⟩,Pinned.cons.mpr ⟨by simp [replace],?_⟩⟩,same _ apart⟩
+    · intro k
+      by_cases e : k = i
+      · subst k; simp [replace,slot,bound]
+      · rw [same k e]; exact fits k
+    · intro g mem
+      have valid := ok g mem
+      by_cases h : i ∈ g.reads
+      · obtain ⟨k,ne,⟨dir,rfl|rfl⟩|⟨dir,rfl|rfl⟩⟩ := read g mem h <;>
+          simp [Gate.holds,replace,ne,hit] at valid ⊢ <;> omega
+      exact (congr_gate g (fun k hk => same k (by rintro rfl; exact h hk))).mpr valid
+    · funext k
+      by_cases e : k = i
+      · subst k; simp [restrict,own]
+      · simpa [restrict,replace,e] using congrFun inside k
+    · exact fun q h => (same _ (fresh q h)).trans (rest q h)
+
+-- Only a complete table with no rows supplies the contradiction.
+-- A stored row with no private columns still has an index.
+theorem Exact.narrow_empty {before after} {empty : Fin 0 → Values}
+    (table : Exact (Row d j before) empty) (edit : Narrower d j before after) :
+    Exact (Row d j after) empty := by
+  refine ⟨fun i => Fin.elim0 i,?_,table.unique⟩
+  intro v now
+  obtain ⟨w,h,_⟩ := edit.restore now
+  obtain ⟨i,_⟩ := table.complete w h
+  exact Fin.elim0 i
+
 private theorem Row.repin {pins i a x y v}
     (old : Row d j ((i,x)::pins) v)
     (port : d.owner i = j ∨ i = d.wire) (slot : p.slots[i]? = some none)
@@ -372,6 +427,8 @@ theorem enumerate_exact (scope : Scoped p) {pins} {m : Nat}
   Exact.across (fun v => v d.wire) keys _ distinct cover
     (fun k => join_exact d scope (rows k) (tables k))
 
+#print axioms Narrower.restore
+#print axioms Exact.narrow_empty
 #print axioms Exact.fiber
 #print axioms Exact.unaffected
 #print axioms Exact.repin

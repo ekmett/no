@@ -314,7 +314,7 @@ impl Join<'_, '_> {
         let pieces = &mut self.pieces;
         spend(budget, self.answers.entries.len())?;
         let inputs = observe(graph, cut, p, pins, budget)?;
-        let evictions = self.answers.advance(pieces, &inputs);
+        let evictions = self.answers.advance(pieces, &inputs, graph, p, budget)?;
         let mut stats = Stats {
             components: pieces.len(),
             interval: projection.interval,
@@ -502,6 +502,39 @@ fn observe<'a>(
     Ok(observed)
 }
 
+// Compare the new local bindings to the previous ones. New pins
+// restrict the old search. Replacing a pin can do so too, but only
+// when every incident factor permits restoring the old value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Same,
+    Narrower,
+    Other,
+}
+
+fn narrows(
+    graph: &Graph,
+    p: &Pool,
+    v: Id,
+    old: Option<Word>,
+    new: Option<Word>,
+    budget: &mut usize,
+) -> Result<bool, String> {
+    let Some(a) = old else { return Ok(true) };
+    let Some(b) = new else { return Ok(false) };
+    // For either x < y or x ≤ y, tightening can only raise x or lower y.
+    let rises = p.less(a, b);
+    let tighter = |x, y| (x != v || rises) && (y != v || !rises);
+    let edges = &graph.wires[v].incident;
+    spend(budget, edges.len())?;
+    Ok(edges.iter().all(|&i| match graph.factors[i].relation {
+        Relation::Domain(..) => true,
+        Relation::Less(_, [x, y]) | Relation::AtMost([x, y]) => tighter(x, y),
+        Relation::Between([lo, hi, x]) => tighter(lo, x) && tighter(x, hi),
+        _ => false,
+    }))
+}
+
 // Small local heaps name only the wires used by this component. Choice
 // tuples, including hidden ones, are always returned in original wire IDs.
 struct Piece {
@@ -509,7 +542,7 @@ struct Piece {
     cut: Option<Id>,
     choices: Vec<(usize, Id, Id)>,
     width: usize,
-    changed: usize,
+    change: Change,
 }
 
 impl Piece {
@@ -551,12 +584,20 @@ impl Piece {
             cut: local.get(&cut).copied(),
             width: original.len(),
             choices: original,
-            changed: 0,
+            change: Change::Same,
         }
     }
-    fn condition(&mut self, pins: &[Option<Word>], revision: usize) {
-        // Backdate only identical residual inputs. Removing or introducing
-        // a pin always changes the query, even if all current rows agree.
+
+    fn condition(
+        &mut self,
+        pins: &[Option<Word>],
+        graph: &Graph,
+        p: &Pool,
+        reuse: bool,
+        budget: &mut usize,
+    ) -> Result<(), String> {
+        // Finish checking the edit before touching the query or row shape.
+        self.change = Change::Same;
         for &(_, local, v) in &self.choices {
             let old = match self.query.nodes[local] {
                 Term::Free => None,
@@ -564,21 +605,25 @@ impl Piece {
                 _ => unreachable!(),
             };
             if old != pins[v] {
-                self.changed = revision;
-                self.query.nodes[local] = pins[v].map_or(Term::Free, Term::Num);
+                if !reuse || !narrows(graph, p, v, old, pins[v], budget)? {
+                    self.change = Change::Other;
+                    break;
+                }
+                self.change = Change::Narrower;
             }
         }
-        // Never change column order while earlier rows can be reused.
-        // The suffix contains exactly the externally supplied choices.
-        if self.changed == revision {
+        if self.change != Change::Same {
             self.width = self.choices.len();
-            for at in (0..self.choices.len()).rev() {
-                if pins[self.choices[at].2].is_some() {
+            for at in (0..self.width).rev() {
+                let (_, local, v) = self.choices[at];
+                self.query.nodes[local] = pins[v].map_or(Term::Free, Term::Num);
+                if pins[v].is_some() {
                     self.width -= 1;
                     self.choices.swap(at, self.width);
                 }
             }
         }
+        Ok(())
     }
 
     fn solve(
@@ -674,27 +719,38 @@ impl Answers {
         self.used = 0;
     }
 
-    fn advance(&mut self, pieces: &mut [Piece], pins: &[Option<Word>]) -> usize {
+    fn advance(
+        &mut self,
+        pieces: &mut [Piece],
+        pins: &[Option<Word>],
+        graph: &Graph,
+        p: &Pool,
+        budget: &mut usize,
+    ) -> Result<usize, String> {
         let last = self.revision;
         self.revision += 1;
         for piece in pieces.iter_mut() {
-            piece.condition(pins, self.revision);
+            piece.condition(pins, graph, p, !self.entries.is_empty(), budget)?;
         }
-        // Keep a single entry per observed boundary. Retire all answers of
-        // changed components, including ones not requested this time. Under
+        // Revalidate every table, including those skipped this time. Under
         // pressure also retire keys untouched in the preceding case. A long
         // ascending scan cannot evict the keys it will use again next time.
         let before = self.entries.len();
         self.entries.retain(|&(id, _), saved| {
-            let keep =
-                saved.observed >= pieces[id].changed && (!self.full || saved.observed == last);
+            // Narrowing can drop witnesses, but cannot create one.
+            let valid = match pieces[id].change {
+                Change::Same => true,
+                Change::Narrower => saved.rows.count == 0,
+                Change::Other => false,
+            };
+            let keep = valid && (!self.full || saved.observed == last);
             if !keep {
                 self.used -= saved.bytes();
             }
             keep
         });
         self.full = false;
-        before - self.entries.len()
+        Ok(before - self.entries.len())
     }
 
     fn get(&mut self, key: Key) -> Option<Rc<Rows>> {

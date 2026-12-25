@@ -727,18 +727,32 @@ Suppose `H` occurs only in order and disequality tests. If literal guards
 place every compared operand in `[L,U]`, each comparison sees the same
 result after clamping `H` to `[L−1,U+1]`. For example, with `0 ≤ X ≤ 15`,
 `X < H` sees the same input for `H = 16` and `H = 23`. The [solver](src/scalar/separator.rs)
-keeps the old change revision when all local inputs agree after this
-step. It uses the actual supplied value for arithmetic and equality,
+can reuse all rows when all local inputs agree after this step. It uses
+the actual supplied value for arithmetic and equality,
 for comparisons with the separator or another pin, and whenever it lacks
 independent finite bounds. Each case supplies its live pins once, by
 original wire ID. A component stores only its remaining choices. Adding
-or dropping a pin invalidates the component's old tables before any new
-column layout can be used. The join checks the complete record.
+or dropping a pin invalidates every nonempty table of that component
+before using the new column layout. The join checks the complete record.
 
 Only exhaustion supplies a complete local table, including an empty one.
 [Guarded updates](formal/Separator.lean) preserve completions and transfer
 conditional exclusions within an observation class. A reused projection
 alone cannot justify reusing a table.
+
+An exhausted **empty** table survives a tighter local query. Adding
+a pin restricts the choices. After clamping, a changed pin can raise a
+lower bound or lower an upper bound if every incident factor permits that
+direction. This includes strict and inclusive comparisons and both ends of
+`between`. Removing a pin, loosening a bound or changing a pin read by
+arithmetic, equality or disequality invalidates the exclusion.
+
+For example, if no private row at `S=169` meets `X*Y=S` and `X<13`
+with `X,Y≥11`, none meets `X<12` either. At `X<14` the pair `13,13`
+becomes possible again. [`Narrower.restore`](formal/ComponentRows.lean)
+proves that any row after a sequence of tightenings would supply an
+old row at the same separator value. `Exact.narrow_empty` therefore
+transfers the exclusion, even across revisions that skipped that key.
 
 [The component proof](formal/ComponentRows.lean) assumes each local table
 contains every valid reconstructed row exactly once. Restoring a clamped
@@ -777,6 +791,34 @@ for `X*(15-X)`, and from 2,514 to 2,507 for `X*Z`. The comparator at
 bytes held for keys, entries and allocated row storage after each case,
 excluding hash table slack, allocator overhead and active search state.
 An answer too large to retain still participates in the current join.
+
+Here is a two-product control for empty-table reuse. Run
+`no --separator 32 auto --cases CASES INPUT`, using each row's numeric
+bounds and guard and one `2=H` assignment per case. Ranges include both
+ends. The alternating row repeats the pair nine times.
+
+```
+%rule p : between a b S -> between l u X -> between l u Y ->
+          GUARD -> S=X*Y -> between l u U -> between l u V ->
+          S=U*V -> work S H X Y U V.
+%query work _ _ _ _ _ _.
+```
+
+| a,b | l,u | Guard | H | Searches | Evictions | CPU ms | Direct ms |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| 190,205 | 13,91 | `X<H` | 89 down to 70 | 322 / 56 | 304 / 38 | 16.33 / 5.10 | 30.14 |
+| 471,482 | 21,120 | `X<=H` | 90 down to 73 | 216 / 12 | 204 / 0 | 14.12 / 2.30 | 21.55 |
+| 254,275 | 9,88 | `H<X` | 10 up to 25 | 404 / 208 | 257 / 83 | 31.30 / 18.07 | 66.34 |
+| 441,453 | 21,108 | `X<=H` | 92,91 alternating | 235 / 127 | 221 / 113 | 10.67 / 6.22 | 18.77 |
+| 238,252 | 14,98 | `X<H` | 75 up to 94 | 303 / 303 | 285 / 285 | 13.69 / 13.71 | 30.09 |
+| 622,631 | 24,126 | `X!=H` | 42 down to 23 | 202 / 202 | 190 / 190 | 12.73 / 12.77 | 25.38 |
+
+Pairs compare `259f366` with tightening. The last two guards invalidate
+the previous exclusions on every change. Peak retained bytes were equal
+in each pair. Times are medians of nine rotating release runs on one
+i9-12900K CPU, including startup and printing. Both versions agreed in
+order with cold replay and in multiplicity with direct DFS, measured
+with automatic cuts disabled.
 
 For shifts 0 through 31 in order on the complete layouts, the following
 measurements used a 64-bit release build before omitting pin columns.
