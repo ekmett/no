@@ -188,7 +188,7 @@ theorem Building.push {out : Words}
     · simp [batch.coverage,eq]
   · exact List.forall_mem_cons.mpr ⟨⟨fit,by simp⟩,batch.checked⟩
 
-private theorem emitted {ys : Edits} (layout : Layout p n)
+theorem emitted {ys : Edits} (layout : Layout p n)
     (order : Ordered ds) (vars : ∀ i ∈ ds.map Def.z, p.slots[i]? = some none)
     (gates : ∀ g ∈ ds.map Def.gate, g ∈ p.gates)
     (batch : Building p n ds xs)

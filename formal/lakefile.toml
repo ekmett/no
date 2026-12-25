@@ -296,6 +296,7 @@ roots = [
   "RevisionInput",
   "RevisionSkip",
   "RevisionSparse",
+  "RevisionFused",
   "SparseSweep",
   "CorrectionCheck",
   "CorrectionRepair",

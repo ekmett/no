@@ -1,6 +1,6 @@
 //! Observe the numeric overlay that supplies both sweeps. The slot
 //! indices below stay local to the Rust and Lean comparisons.
-use super::{Checked, Field, Layout, Plan, RevisionProver, Tape};
+use super::{Checked, Field, Layout, Plan, RevisionProver, Tape, Visit};
 use crate::{field::Element, Producer};
 use std::{
     cell::RefCell,
@@ -137,16 +137,32 @@ fn attempt(
     };
     let before = snapshot(session);
     let mut trace = None;
-    let result = session.prove_using(pin, &nonce, layout, text, |view, f, table, point| {
-        trace = Some(observe(view, f, text)?);
-        if outcome == Fail {
-            return Err("injected after forward sweep".into());
-        }
-        f.extend(table, point)
-    });
+    let mut visits = Vec::new();
+    let observe_gate = |i, event| {
+        assert_eq!(visits.len(), i);
+        visits.push(event);
+    };
+    let result = session.prove_using(
+        pin,
+        &nonce,
+        layout,
+        text,
+        observe_gate,
+        |view, f, table, point| {
+            trace = Some(observe(view, f, text)?);
+            if outcome == Fail {
+                return Err("injected after forward sweep".into());
+            }
+            f.extend(table, point)
+        },
+    );
     let status = match outcome {
         Accept => {
             let proof = result?;
+            assert_eq!(
+                session.exact_reused(),
+                visits.iter().filter(|&&e| e == Visit::Reuse).count()
+            );
             let expected = record?.prove_with_layout(pin, &nonce, layout, Producer::Horner)?;
             assert_eq!(proof.statement, expected.statement);
             assert!(proof.proof == expected.proof);
@@ -168,6 +184,28 @@ fn attempt(
         }
     };
     assert_eq!(trace.is_none(), outcome == Reject);
+    if outcome == Reject {
+        assert!(
+            visits.is_empty() || matches!(visits.last(), Some(Visit::Failed | Visit::Overflow))
+        );
+    } else {
+        assert_eq!(visits.len(), plan.gates.len());
+    }
+    let events: Vec<_> = visits
+        .iter()
+        .enumerate()
+        .map(|(i, event)| {
+            let kind = match event {
+                Visit::Reuse => "r",
+                Visit::Generated => "g",
+                Visit::Same => "s",
+                Visit::Checked => "c",
+                Visit::Failed => "x",
+                Visit::Overflow => "o",
+            };
+            format!("{kind}{i}")
+        })
+        .collect();
     let (sources, words) = trace.unwrap_or_default();
     let mut slots = Vec::new();
     let mut tokens = Vec::new();
@@ -190,9 +228,10 @@ fn attempt(
         assert_eq!(values.join(" "), words);
     }
     Ok(format!(
-        "{status}|{sources}|{words}|{}|{}",
+        "{status}|{sources}|{words}|{}|{}|{}",
         slots.join(" "),
-        tokens.join(" ")
+        tokens.join(" "),
+        events.join(" ")
     ))
 }
 
@@ -200,7 +239,7 @@ fn attempt(
 // Wire 5 is unused. The boundary supplies 1,4,5 before computing 0,3,2.
 fn histories() -> Result<(String, String), String> {
     let program = |bits| {
-        format!("NO-NAT-1 {bits}\nv\nv\nv\nv\nv\nv\nk 1\nk 1\neq 6 7\nadd 4 1 0\nmul 0 0 3\nadd 3 6 2\nlt 3 2\nle 4 1\neq 0 0\n")
+        format!("NO-NAT-1 {bits}\nv\nv\nv\nv\nv\nv\nk 1\nk 1\nk 400\neq 6 7\nadd 4 1 0\nle 4 1\nmul 0 0 3\nadd 3 6 2\nlt 3 2\neq 0 0\nne 1 8\n")
     };
     let sources = [program(16), program(512)];
     let plans = [Plan::parse(&sources[0])?, Plan::parse(&sources[1])?];
@@ -225,11 +264,16 @@ fn histories() -> Result<(String, String), String> {
         [(Reject, "$values 8 5 65 64 3"); 2],
         [(Fail, "$values 8 5 65 64 3 92"); 2],
         [(Accept, "$boundary 5 3 92"); 2],
-        // First overflow the square, then overflow its input at 16 bits.
+        // Both records yield the same sum. The first comparison must
+        // reject before attempting a square that overflows at 16 bits.
+        [(Reject, "$boundary 1 300 91"); 2],
         [
             (Reject, "$boundary 300 1 91"),
             (Accept, "$boundary 300 1 91"),
         ],
+        // The reverse precedence: the narrow square overflows before
+        // the final disequality, while the wider session reaches it.
+        [(Reject, "$boundary 400 1 91"); 2],
         [(Reject, huge.as_str()), (Accept, huge.as_str())],
         [(Fail, "$boundary 4 4 91"); 2],
         [(Accept, "$boundary 4 4 91"); 2],

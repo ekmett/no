@@ -103,6 +103,18 @@ impl Plan {
     }
 }
 
+// Observations are in original gate order. Only the test observer
+// collects them. The ordinary producer leaves each event unrecorded.
+#[derive(Clone, Copy, PartialEq)]
+enum Visit {
+    Reuse,
+    Generated,
+    Same,
+    Checked,
+    Failed,
+    Overflow,
+}
+
 impl RevisionProver<'_> {
     /// Gate checks reused in the most recent successful call.
     pub fn exact_reused(&self) -> usize {
@@ -145,9 +157,14 @@ impl RevisionProver<'_> {
         layout: Layout,
         input: &str,
     ) -> Result<Proof, String> {
-        self.prove_using(pin, nonce, layout, input, |_, f, table, point| {
-            f.extend(table, point)
-        })
+        self.prove_using(
+            pin,
+            nonce,
+            layout,
+            input,
+            |_, _| {},
+            |_, f, table, point| f.extend(table, point),
+        )
     }
 
     fn prove_using(
@@ -156,6 +173,7 @@ impl RevisionProver<'_> {
         nonce: &[u8; 32],
         layout: Layout,
         input: &str,
+        mut observe: impl FnMut(usize, Visit),
         extend: impl FnOnce(
             Checked<'_>,
             &Field,
@@ -211,17 +229,38 @@ impl RevisionProver<'_> {
             if !self.previous.slots.is_empty()
                 && record::unchanged(gate, |id| edits.slot(id).is_none())
             {
+                observe(i, Visit::Reuse);
                 reused += 1;
                 continue;
             }
             let at = |id| self.word(&edits, id);
-            if !boundary {
-                record::check_gate(gate, at)?;
-            } else if let Some((id, out)) = self.tape.compact_step(i, at)? {
-                // A recomputed value can stay equal, so later observers
-                // may still be able to reuse their previous checks.
-                if self.previous.word(id, limbs) != Some(&out[..limbs]) {
-                    edits.put(graph.wires.len(), id, "", &out[..limbs]);
+            let effect = if boundary {
+                self.tape.compact_step(i, at)
+            } else {
+                record::check_gate(gate, at).map(|()| None)
+            };
+            match effect {
+                Ok(None) => observe(i, Visit::Checked),
+                Ok(Some((id, out))) => {
+                    // Equal digits leave later checks eligible for reuse.
+                    if self.previous.word(id, limbs) == Some(&out[..limbs]) {
+                        observe(i, Visit::Same);
+                    } else {
+                        edits.put(graph.wires.len(), id, "", &out[..limbs]);
+                        observe(i, Visit::Generated);
+                    }
+                }
+                Err(error) => {
+                    let omitted = boundary && self.tape.definition(i);
+                    observe(
+                        i,
+                        if omitted {
+                            Visit::Overflow
+                        } else {
+                            Visit::Failed
+                        },
+                    );
+                    return Err(error);
                 }
             }
         }
@@ -272,9 +311,14 @@ fn unpublished_after_field_failure() -> Result<(), String> {
     let retained = s.retained_bytes();
     // A valid integer commitment reaches the field stage. Even an
     // error here cannot replace any part of the checked predecessor.
-    let failed = s.prove_using(next, &nonce, Layout::Residual, candidate, |_, _, _, _| {
-        Err("extension stopped".into())
-    });
+    let failed = s.prove_using(
+        next,
+        &nonce,
+        Layout::Residual,
+        candidate,
+        |_, _| {},
+        |_, _, _, _| Err("extension stopped".into()),
+    );
     assert_eq!(failed.err().as_deref(), Some("extension stopped"));
     assert_eq!(s.retained_bytes(), retained);
     let retried = s.prove(pin, &nonce, Layout::Expanded, old)?;

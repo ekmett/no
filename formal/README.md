@@ -3829,19 +3829,27 @@ derives the `Prepared` and `Ready` hypotheses of the arena bridge.
 [RevisionSkip.lean](RevisionSkip.lean) accounts for the omitted
 calculation when both operands still agree with the prior.
 [RevisionSparse.lean](RevisionSparse.lean) performs those skips, reuses
-unchanged input spellings and stores only changed digits. Its updates,
-slots and publication agree with building every definition afresh.
+unchanged input spellings and stores only changed digits.
+[RevisionFused.lean](RevisionFused.lean) reconstructs compact outputs
+and checks supplied values in the original gate order. The resulting
+updates, slot reads and publication agree with constructing every
+definition afresh and then checking the complete assignment.
 A cold success adopts the staged slots. A warm success preserves the
 original addresses. A failed read, check or final verification retains
 the entire snapshot.
 
-[RevisionArenaCases.lean](RevisionArenaCases.lean) runs the sparse
-construction for the [Rust comparison](../proof/src/tape/revision_tests.rs).
-The driver uses one space between fields. The token laws start after
-the caller has separated a record into fields.
+[RevisionArenaCases.lean](RevisionArenaCases.lean) compares gate
+occurrences with the [Rust observer](../proof/src/tape/revision_tests.rs).
+An ordinary check can fail before a later product overflows. If the
+order is reversed, the overflow can occur first. In either case the
+trace ends at the first failing gate. Successful steps distinguish
+reused checks, observed values and reconstructed words whose digits
+changed or stayed equal. The driver uses one space between fields.
+The token laws start after the caller has separated a record into
+fields.
 
 ```sh
-(cd formal && lake --wfail build RevisionSparse)
+(cd formal && lake --wfail build RevisionFused)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```
