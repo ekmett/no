@@ -2,8 +2,8 @@ import Scope
 
 /- A de Bruijn model of examples/stlc.no. The proof family is indexed by
    derivations, so its output gives both the result typing and the tree
-   made by the three preservation clauses. The model assumes the fixed
-   object signature below. It does not parse or translate LF files. -/
+   made by the preservation clauses and local hypotheses. The model
+   assumes the fixed object signature below. It does not parse LF files. -/
 namespace No.Stlc
 open No.Core
 
@@ -19,10 +19,26 @@ inductive Of : Context → Term → Tp → Type where
   | lam : Of (a::Γ) t b → Of Γ (.lam t) (.arr a b)
   | app : Of Γ m (.arr a b) → Of Γ n a → Of Γ (.app m n) b
 
+-- Eval records the shape of a derivation. A contextual evaluation
+-- premise can only relate a variable to itself. The active world
+-- determines which of these leaves are licensed.
 inductive Eval : Term → Term → Type where
+  | hyp : Eval (.var i) (.var i)
   | lit : Eval (.num n) (.num n)
   | lam : Eval (.lam f) (.lam f)
   | app : Eval m (.lam f) → Eval n v → Eval (subst v f) w → Eval (.app m n) w
+
+def Eval.Licensed (allows : Nat → Prop) {m v} : Eval m v → Prop
+  | .hyp (i:=i) => allows i
+  | .lit | .lam => True
+  | .app f x b => f.Licensed allows ∧ x.Licensed allows ∧ b.Licensed allows
+
+theorem Eval.Licensed.mono {p q : Nat → Prop} {m v} {e : Eval m v}
+    (ok : e.Licensed p) (incl : ∀ i, p i → q i) : e.Licensed q := by
+  induction e with
+  | hyp => exact incl _ ok
+  | lit | lam => trivial
+  | app _ _ _ f x b => exact ⟨f ok.1,x ok.2.1,b ok.2.2⟩
 
 def translate (q : Kernel.Grade) : Tp → Ty
   | .base => .nat
@@ -80,6 +96,7 @@ def Of.apply {Γ a b t v} (db : Of (a::Γ) t b) (dv : Of Γ v a) :
   | succ i => exact .hyp h
 
 inductive Pres {Γ : Context} : {m v : Term} → {a : Tp} → Eval m v → Of Γ m a → Of Γ v a → Prop where
+  | hyp {i a} {h : Γ[i]? = some a} : Pres (.hyp (i:=i)) (.hyp h) (.hyp h)
   | lit : Pres (.lit (n:=n)) .lit .lit
   | lam : Pres .lam (.lam d) (.lam d)
   | app : Pres e1 d1 (.lam db) → Pres e2 d2 dv → Pres e3 (db.apply dv) dw →
@@ -88,6 +105,7 @@ inductive Pres {Γ : Context} : {m v : Term} → {a : Tp} → Eval m v → Of Γ
 def preserve {Γ m v} (e : Eval m v) {a} (d : Of Γ m a) :
     {out : Of Γ v a // Pres e d out} :=
   match e, d with
+  | .hyp, .hyp hit => ⟨.hyp hit,.hyp⟩
   | .lit, .lit => ⟨.lit, .lit⟩
   | .lam, .lam d => ⟨.lam d, .lam⟩
   | .app first second third, .app d1 d2 =>
@@ -97,6 +115,27 @@ def preserve {Γ m v} (e : Eval m v) {a} (d : Of Γ m a) :
       let ⟨dw,pw⟩ := preserve third (db.apply dv)
       ⟨dw,.app pf pv pw⟩
 termination_by structural e
+
+-- Every evaluation subcall sees the original context. For the last
+-- call the preserved typing of the argument discharges the fresh
+-- variable in the function body.
+theorem Eval.scoped {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
+    e.Licensed (fun i => i < Γ.length) := by
+  induction e generalizing Γ a with
+  | hyp =>
+    cases d with
+    | hyp hit => exact (List.getElem?_eq_some_iff.mp hit).choose
+  | lit | lam => trivial
+  | app first second _ f x b =>
+    cases d with
+    | app fn arg =>
+      refine ⟨f fn,x arg,?_⟩
+      cases (preserve first fn).val with
+      | lam body => exact b (body.apply (preserve second arg).val)
+
+theorem Eval.closed {m v a} (e : Eval m v) (d : Of [] m a) :
+    e.Licensed (fun _ => False) :=
+  (e.scoped d).mono (fun _ h => Nat.not_lt_zero _ h)
 
 theorem total {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
     ∃ out, Pres e d out :=
@@ -218,7 +257,7 @@ theorem open_subst {t v} (body : Linear t) (arg : Linear v) : Linear (subst v t)
 theorem Eval.resources {m v} (e : Eval m v) (h : Linear m) :
     Linear v ∧ ∀ i, uses v i = uses m i := by
   induction e with
-  | lit | lam => exact ⟨h,fun _ => rfl⟩
+  | hyp | lit | lam => exact ⟨h,fun _ => rfl⟩
   | app _ _ _ first second third =>
     obtain ⟨linF,func⟩ := first h.1
     obtain ⟨linV,arg⟩ := second h.2
@@ -238,7 +277,7 @@ theorem total_linear {Γ m v a} (e : Eval m v) (d : Of Γ m a) (h : Linear m) :
 theorem Pres.functional {Γ m v a} {e : Eval m v} {d : Of Γ m a}
     {x y : Of Γ v a} (p : Pres e d x) (q : Pres e d y) : x = y := by
   induction p with
-  | lit | lam => cases q; rfl
+  | hyp | lit | lam => cases q; rfl
   | app _ _ _ ih1 ih2 ih3 =>
     cases q with
     | app f u b =>
@@ -249,8 +288,7 @@ theorem Pres.functional {Γ m v a} {e : Eval m v} {d : Of Γ m a}
 -- Determinism concerns the result syntax, independently of typing.
 theorem unique {m v w} (e : Eval m v) (other : Eval m w) : v = w := by
   induction e generalizing w with
-  | lit => cases other; rfl
-  | lam => cases other; rfl
+  | hyp | lit | lam => cases other; rfl
   | app _ _ _ first second third =>
     cases other with
     | app a b c =>
@@ -258,6 +296,9 @@ theorem unique {m v w} (e : Eval m v) (other : Eval m w) : v = w := by
       cases second b
       exact third c
 
+#print axioms Eval.Licensed.mono
+#print axioms Eval.scoped
+#print axioms Eval.closed
 #print axioms Pres.functional
 #print axioms unique
 #print axioms total_linear

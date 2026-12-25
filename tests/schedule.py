@@ -269,6 +269,73 @@ def specialized_world(original, demand):
     validate(run(no, "--schedule", "pres", source), mode="--normalized", reject=True)
 
 
+def contextual(original, demand):
+    # A bare variable evaluates by a local premise. Its local preservation
+    # proof is used at both the argument and the substituted body of id.
+    grade = "1" if demand == "linear" else "w"
+    block = (f"%block value : some {{B : tp}} block {{0 x : tm}} {{{grade} d : of x B}} "
+             "{w e : eval x x} {w h : pres e d d}.")
+    source_text = replace(original, "%worlds (bind) (of _ _).", "")
+    source_text = replace(source_text, "%covers pres +E +D -Result.", "")
+    source_text = replace(source_text, "%worlds () (eval",
+                          block + "\n%worlds (value | bind) (of _ _) (eval")
+    consume = f"""
+        proofId : of id (arr base base) = ofLam (x dx => dx).
+        localApp : pi (0 x : tm) ({grade} d : of x base) (w e : eval x x) (w h : pres e d d)
+            (1 k : pres (evApp (evLam {{(z => z)}}) e e) (ofApp proofId d) d -> of x base -o of x base).
+            of x base =
+          x d e h k =>
+            k (presApp {{id}} {{x}} {{x}} {{x}} {{(z => z)}} {{base}} {{base}}
+                {{evLam {{(z => z)}}}} {{e}} {{e}} {{proofId}} {{d}} {{(z dz => dz)}} {{d}} {{d}}
+                (presLam {{(z => z)}} {{base}} {{base}} {{(z dz => dz)}}) h h) d.
+        """
+    source.write_text(source_text + consume)
+    text = run(no, "--schedule", "pres", source)
+    assert f"open {demand}" in validate(text, mode="--normalized")
+    validate(text, reject=True)
+    validate(text, mode="--recursive", reject=True)
+    # Reassign every symbol, including the self-reference.
+    header, symbols = text.splitlines()[:2]
+    names = [f"s{i}" for i in range(len(symbols.split()) - 1)]
+    renamed = replace(text, symbols, "symbols " + " ".join(names))
+    validate(renamed, mode="--normalized", reject=True)
+    validate(replace(renamed, header, replace(header, "pres", names[symbols.split()[1:].index("pres")])),
+             mode="--normalized")
+
+    fields = text.split("world value ", 1)[1].split("field ", 1)[0].splitlines()[1:]
+    _, _, _, ev, ih = fields
+    # Removing the local clause, changing its conclusion, or binding
+    # another evaluation breaks the joint row even if the types coincide.
+    for old, new in [
+        (ih + "\n", ""), (ev, replace(ev, "v1 v1", "v1 v0")),
+        (ih, replace(ih, "v3 v2 v2", "v3 v2 v1")),
+        (ih, replace(ih, "v3 v2 v2", "v2 v2 v2")),
+        (ih, replace(ih, "many", "1")), (ev, replace(ev, "many", "0")),
+    ]:
+        validate(replace(text, old, new), reject=True, mode="--normalized")
+
+    # Rust accepts a three-field context, but the omitted local clause
+    # would leave preservation uncovered. An unrelated evaluation and
+    # matching local clause also fail to establish the indexed rule.
+    unrelated = replace(block, "eval x x", "eval (lit 0) (lit 0)")
+    unrelated = replace(unrelated, "pres e d d", "pres e (ofLit {0}) (ofLit {0})")
+    for changed in (replace(block, " {w h : pres e d d}", ""), unrelated):
+        source.write_text(replace(source_text, block, changed))
+        validate(run(no, "--schedule", "pres", source), reject=True, mode="--normalized")
+    source.write_text(source_text + replace(consume, "(w h", "(1 h"))
+    run(no, source, reject=True)
+    # Merely having the right evaluation type does not make two
+    # evaluation derivations interchangeable in the local clause.
+    wrong = replace(consume, "(w h : pres e d d)", "(w e2 : eval x x) (w h : pres e2 d d)")
+    source.write_text(source_text + replace(wrong, "x d e h k =>", "x d e e2 h k =>"))
+    run(no, source, reject=True)
+    # h's type mentions d only at quantity zero. Passing d twice to
+    # live parameters is legal exactly for a reusable hypothesis.
+    duplicate = replace(consume, "-> of x base -o of x base", "-> of x base -o of x base -o of x base")
+    source.write_text(source_text + replace(duplicate, "h h) d.", "h h) d d."))
+    run(no, source, reject=demand == "linear")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
@@ -283,6 +350,7 @@ with tempfile.TemporaryDirectory() as tmp:
         open_world(original, demand)
         mixed_world(original, demand)
         specialized_world(original, demand)
+        contextual(original, demand)
         source.write_text(replace(original, "(ofLam d) (ofLam d)", "(ofLam d) (ofLam f)"))
         run(no, "--schedule", "pres", source, reject=True)
         grade = "1" if name == "linear-stlc" else "w"

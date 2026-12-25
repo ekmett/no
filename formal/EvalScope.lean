@@ -7,7 +7,7 @@ import HoasQuote
    Never decompose a flexible index as a rigid constructor. -/
 namespace No.Stlc.Hoas.EvalScope
 open No.Core No.Coverage
-open No.Coverage.Schedule (Plan Clause Call Choice Field part Canonical direct)
+open No.Coverage.Schedule (Plan Clause Call Choice Field part Canonical CanonicalAt direct)
 
 -- These are the positions in an evaluation *constructor*. The levels in a
 -- client clause may be in a completely different order.
@@ -92,6 +92,7 @@ def grammar (p : Plan) (a : Axis) (names : Names) (i j : Nat) (k : Args Nat) :=
 def closure (f : Term) := Raw.abs (encode (liftIndex object) f)
 
 def quoteEval (names : Names) (table : List Raw) {m v} : Eval m v → P
+  | .hyp (i:=i) => box names table (.evaluation i)
   | .lit (n:=n) => .app (rigid names "evLit") (.symbol (2*n+1))
   | .lam (f:=f) => .app (rigid names "evLam") (box names table (closure f))
   | .app (m:=m) (f:=f) (n:=n) (v:=v) (w:=w) e₁ e₂ e₃ =>
@@ -100,6 +101,7 @@ def quoteEval (names : Names) (table : List Raw) {m v} : Eval m v → P
       quoteEval names table e₁,quoteEval names table e₂,quoteEval names table e₃⟩).1
 
 def atomsEval {m v} : Eval m v → List Raw
+  | .hyp (i:=i) => [.evaluation i,.var (object i)]
   | .lit => []
   | .lam (f:=f) => [closure f]
   | .app (m:=m) (f:=f) (n:=n) (v:=v) (w:=w) e₁ e₂ e₃ =>
@@ -108,9 +110,9 @@ def atomsEval {m v} : Eval m v → List Raw
 
 variable {p : Plan} {a : Axis} {names : Names} {i j : Nat} {k : Args Nat}
 
-private theorem introduced {q : Choice} (u : Sub) (mem : q ∈ a.choices)
-    (fields : ∀ pair ∈ binderFields p q, Canonical p a (act u pair.1) (act u pair.2)) :
-    Canonical p a (act u q.1) (act u q.2) :=
+private theorem introduced {given} {q : Choice} (u : Sub) (mem : q ∈ a.choices)
+    (fields : ∀ pair ∈ binderFields p q, CanonicalAt p a given (act u pair.1) (act u pair.2)) :
+    CanonicalAt p a given (act u q.1) (act u q.2) :=
   .node mem (fun f hf ok =>
     fields (.var f.level,f.domain) (List.mem_map.mpr ⟨f,List.mem_filter.mpr ⟨hf,ok⟩,rfl⟩))
 
@@ -119,18 +121,22 @@ private theorem mapped_branch (u : Sub) (x : Args Nat) :
     (act u q.1,act u q.2) = branch names (x.map u) := by
   simp [branch,Args.list,Args.map,application,judgment,rigid,act]
 
-theorem canonical (ok : grammar p a names i j k = true) (table : List Raw) {m v}
-    (e : Eval m v) :
-    Canonical p a (quoteEval names table e)
+theorem canonicalAt {given : P → P → Prop} {allow : Nat → Prop}
+    (ok : grammar p a names i j k = true) (table : List Raw) {m v}
+    (e : Eval m v) (scope : e.Licensed allow)
+    (provided : ∀ i, allow i → given (box names table (.evaluation i))
+      (judgment names (quoteTm names table (.var i)) (quoteTm names table (.var i)))) :
+    CanonicalAt p a given (quoteEval names table e)
       (judgment names (quoteTm names table m) (quoteTm names table v)) := by
   simp only [grammar,Bool.and_eq_true,decide_eq_true_eq] at ok
   obtain ⟨⟨⟨⟨_,⟨unique,_,lit,lam,app⟩⟩,_⟩,_⟩,lf,af,pf⟩ := ok
   induction e with
+  | @hyp h => exact .hyp (provided h scope)
   | @lit n =>
-    have node := introduced (p:=p) (fun _ => .symbol (2*n+1)) lit (by rw [lf]; simp)
+    have node := introduced (p:=p) (given:=given) (fun _ => .symbol (2*n+1)) lit (by rw [lf]; simp)
     simpa [quoteEval,unary,quoteTm,rigid,act,judgment] using node
   | @lam f =>
-    have node := introduced (p:=p) (fun _ => box names table (closure f)) lam (by rw [af]; simp)
+    have node := introduced (p:=p) (given:=given) (fun _ => box names table (closure f)) lam (by rw [af]; simp)
     simpa [quoteEval,unary,quoteTm,closure,rigid,act,judgment] using node
   | @app m f n v w e₁ e₂ e₃ ih₁ ih₂ _ =>
     let tm := quoteTm names table
@@ -139,22 +145,28 @@ theorem canonical (ok : grammar p a names i j k = true) (table : List Raw) {m v}
     let u := assign k x
     have aligned : k.map u = x := recovers k x unique
     have args : ∀ pair ∈ binderFields p (branch names (k.map P.var)),
-        Canonical p a (act u pair.1) (act u pair.2) := by
+        CanonicalAt p a given (act u pair.1) (act u pair.2) := by
       rw [pf]
       simp only [premises,List.take_succ_cons,List.take_zero,List.forall_mem_cons]
       refine ⟨?_,?_,by simp⟩
-      · change Canonical p a (k.map u).first
+      · change CanonicalAt p a given (k.map u).first
           (judgment names (k.map u).m (abstraction names (k.map u).fn))
         rw [aligned]
-        exact ih₁
-      · change Canonical p a (k.map u).second (judgment names (k.map u).n (k.map u).v)
+        exact ih₁ scope.1
+      · change CanonicalAt p a given (k.map u).second (judgment names (k.map u).n (k.map u).v)
         rw [aligned]
-        exact ih₂
+        exact ih₂ scope.2.1
     have node := introduced u app args
     have eq := mapped_branch (names:=names) u k
     rw [aligned] at eq
     rw [(Prod.mk.inj eq).1, (Prod.mk.inj eq).2] at node
     exact node
+
+theorem canonical (ok : grammar p a names i j k = true) (table : List Raw) {m v}
+    (e : Eval m v) (scope : e.Licensed (fun _ => False)) :
+    Canonical p a (quoteEval names table e)
+      (judgment names (quoteTm names table m) (quoteTm names table v)) :=
+  canonicalAt ok table e scope (fun _ h => h.elim)
 
 -- The role names form an interpretation of symbol *positions*. They
 -- come from the constructor structure, never from the user's spelling.
@@ -284,6 +296,7 @@ def values (names : Names) (table : List Raw) {m n f v w}
 private theorem source_known {m v} (e : Eval m v) :
     ∀ x ∈ atomsTm m, x ∈ atomsEval e := by
   cases e with
+  | hyp => simp [atomsTm,atomsEval]
   | lit => simp [atomsTm]
   | lam => simp [atomsTm,atomsEval,closure]
   | app =>
@@ -332,7 +345,8 @@ open Coverage.Schedule (request learn Agree)
 
 theorem transport {x : Args Nat} (extra : List Raw) (modelOK : d.valid p a = true)
     (site : linked d r c x = true)
-    {m n f v w} (e₁ : Eval m (.lam f)) (e₂ : Eval n v) (e₃ : Eval (subst v f) w) :
+    {m n f v w} (e₁ : Eval m (.lam f)) (e₂ : Eval n v) (e₃ : Eval (subst v f) w)
+    (scope : e₃.Licensed (fun _ => False)) :
     let e := Eval.app e₁ e₂ e₃
     let table := atomsEval e ++ extra
     let tm := quoteTm d.labels table
@@ -381,7 +395,7 @@ theorem transport {x : Args Nat} (extra : List Raw) (modelOK : d.valid p a = tru
     rfl
   have run : Run (read source) (read (tm w)) := by
     rw [betaStep,show read (tm w) = _ from interpret_term labels w hasValue]
-    exact forward object e₃
+    exact forward object e₃ scope
   have replaces : norm = row.set d.source (tm (subst v f)) := by
     unfold norm rewrites
     rw [src]
@@ -401,7 +415,7 @@ theorem transport {x : Args Nat} (extra : List Raw) (modelOK : d.valid p a = tru
   have targetAt : norm[d.target]? = some (tm w) := by
     rw [replaces,List.getElem?_set_ne disjoint.1.1,dst]
   simpa only [part,input,ty,judgment,rigid,act,assignment,kept,sourceAt,targetAt,
-    Option.getD_some] using canonical valid table e₃
+    Option.getD_some] using canonical valid table e₃ scope
 
 
 theorem closed_eval (names table) {m v} (e : Eval m v) :
@@ -418,6 +432,7 @@ theorem located {x} (site : locate d r c = some x) : linked d r c x = true := by
 example : beta (encode (liftIndex object) (.lam (.var 1))) (encode object (.var 0)) =
     lambda (.var 2) := by rfl
 
+#print axioms canonicalAt
 #print axioms canonical
 #print axioms spelling
 #print axioms transport

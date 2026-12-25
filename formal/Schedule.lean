@@ -45,6 +45,8 @@ structure Schema where
   indices : Row
   parameters : Nat
   telescope : List Argument
+  -- References to a local declaration are its position in this block.
+  levels : ∀ (i : Nat) (x : Argument), telescope[i]? = some x → x.level = i
 
 structure Plan where
   family : String
@@ -57,6 +59,9 @@ structure Plan where
   clauses : List Clause
   fields : List Field
   world : List Schema
+  -- A local rule can mention the scheduled family itself. The reader
+  -- resolves its identity before a structural interpretation renames roles.
+  relation : Option Nat := none
 
 def Clause.params (r : Clause) :=
   r.slots.zipIdx.filterMap fun (b,i) => match b with
@@ -250,14 +255,18 @@ def accepts (p : Plan) : Bool :=
 
 -- All lexical parameters must have values. Every recursive premise must
 -- have a derivation at its input and output under the same substitution.
-inductive DerivesVia (p : Plan) (step : Row → Row → Prop) : Row → P → Prop where
+-- The chosen context can also supply a complete local rule. Such a
+-- leaf has no recursive request and must justify the entire indexed row.
+inductive DerivesVia (p : Plan) (step : Row → Row → Prop) (given : Row → P → Prop) :
+    Row → P → Prop where
+  | hyp : given xs y → DerivesVia p step given xs y
   | apply {r : Clause} {s : Sub} : r ∈ p.clauses → Filled s r.params →
-      (∀ c ∈ r.calls, DerivesVia p step (request s c.inputs) (act s c.result)) →
-      DerivesVia p step (request s r.inputs) (act s r.result)
-  | convert : step xs ys → DerivesVia p step ys y → DerivesVia p step xs y
+      (∀ c ∈ r.calls, DerivesVia p step given (request s c.inputs) (act s c.result)) →
+      DerivesVia p step given (request s r.inputs) (act s r.result)
+  | convert : step xs ys → DerivesVia p step given ys y → DerivesVia p step given xs y
 
 -- A direct derivation has no conversion rule available.
-abbrev Derives (p : Plan) := DerivesVia p (fun _ _ => False)
+abbrev Derives (p : Plan) := DerivesVia p (fun _ _ => False) (fun _ _ => False)
 
 -- Once the head and all answers are ground, every declared parameter
 -- of an accepted clause has a value, regardless of binder order.

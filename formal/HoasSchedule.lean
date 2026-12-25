@@ -154,7 +154,8 @@ theorem scheduled {Γ m n f v w a b}
       Totality.run Schedule.rules fuel child = some dw ∧
       Totality.run Schedule.rules (fuel+1) root = some dw ∧
       Typed Γ (encode object child.m) b (proof child.typing) ∧
-      Run (encode object child.m) (encode object w) ∧
+      (∀ allows, e₃.Licensed (allows ∘ object) →
+        RunAt allows (encode object child.m) (encode object w)) ∧
       Levels.exec (blocks .many Γ) (project .many (proof child.typing)) [] = some [] ∧
       ∀ q gs bits rest, LiveAt q gs (.app d₁ d₂) bits rest →
         LiveAt q gs child.typing bits rest := by
@@ -168,7 +169,7 @@ theorem scheduled {Γ m n f v w a b}
     have typed := represents (db.apply dv)
     obtain ⟨dw,third,pw⟩ := Totality.total Schedule.ready Schedule.builds fuel
       (Schedule.goal e₃ (db.apply dv)) r
-    refine ⟨db,dv,dw,fn,arg,third,?_,typed,forward object e₃,typed.unlimited,
+    refine ⟨db,dv,dw,fn,arg,third,?_,typed,fun _ => forward object e₃,typed.unlimited,
       fun _ _ _ _ live => live_third e₁ e₂ d₁ d₂ db dv live⟩
     have proof : Pres (.app e₁ e₂ e₃) (.app d₁ d₂) dw := .app pf pv pw
     exact (Schedule.agrees _ _ (Nat.lt_succ_self _)).trans

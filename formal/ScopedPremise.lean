@@ -134,7 +134,7 @@ private theorem input {t d}
   simp only [List.mem_cons,List.not_mem_nil,or_false] at h
   rcases h with rfl | rfl
   · rw [evIndex.1,evIndex.2]
-    exact EvalScope.canonical valid table e₃
+    exact EvalScope.canonical valid table e₃ (e₃.closed (db.apply dv))
   · exact answer
 
 

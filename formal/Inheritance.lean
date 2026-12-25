@@ -15,15 +15,20 @@ def direct (p : Plan) (q : Choice) (f : Field) :=
 
 -- A finite constructor tree includes evidence at every direct recursive
 -- field. All the other fields and the terms inside indices are opaque.
-inductive Canonical (p : Plan) (a : Axis) : P → P → Prop where
+inductive CanonicalAt (p : Plan) (a : Axis) (given : P → P → Prop) : P → P → Prop where
+  | hyp : given x y → CanonicalAt p a given x y
   | node {q : Choice} {u : Sub} :
       q ∈ a.choices →
-      (∀ f ∈ p.fields, direct p q f = true → Canonical p a (u f.level) (act u f.domain)) →
-      Canonical p a (act u q.1) (act u q.2)
+      (∀ f ∈ p.fields, direct p q f = true → CanonicalAt p a given (u f.level) (act u f.domain)) →
+      CanonicalAt p a given (act u q.1) (act u q.2)
 
-def Input (p : Plan) (xs : Row) :=
+def InputAt (p : Plan) (given : P → P → Prop) (xs : Row) :=
   xs.length = p.inputs.length ∧ (∀ x ∈ xs, Closed x) ∧
-    ∀ a ∈ p.axes, Canonical p a (act (assignment xs) a.input) (act (assignment xs) a.domain)
+    ∀ a ∈ p.axes, CanonicalAt p a given (act (assignment xs) a.input) (act (assignment xs) a.domain)
+
+-- Generic inversion and coverage use only the global constructors.
+abbrev Canonical p a := CanonicalAt p a (fun _ _ => False)
+abbrev Input p := InputAt p (fun _ _ => False)
 
 private def support (a : Axis) := a.choices.flatMap fun q => vars q.1
 
@@ -74,6 +79,7 @@ private theorem project {q : Choice} {f : Field} (ok : shapes p = true)
   have invert {x y} (tree : Canonical p a x y) (eq : x = act s q.1) :
       Canonical p a (s f.level) (act s f.domain) := by
     cases tree with
+    | hyp h => exact h.elim
     | @node v t hv sub =>
       have choices := (shape_facts ok ha).2
       have same : head v.1 = head q.1 := by
@@ -106,7 +112,9 @@ private theorem joint {axes : List Axis} {ks : List Nat}
         act s a.input = act u q.1 ∧ act s a.domain = act u q.2 := by
       have unpack {x y} (h : Canonical p a x y) :
           ∃ q ∈ a.choices, ∃ u, x = act u q.1 ∧ y = act u q.2 := by
-        cases h with | @node q u hq _ => exact ⟨q,hq,u,rfl,rfl⟩
+        cases h with
+        | hyp h => exact h.elim
+        | @node q u hq _ => exact ⟨q,hq,u,rfl,rfl⟩
       exact unpack (tree a (by simp))
     let v : Sub := fun i => if i ∈ support a then u i else s i
     have old : Agree s v ks := by

@@ -7,10 +7,13 @@ open No.Stlc No.Core No.Stlc.Hoas
 private def spine (name : String) (xs : List String) :=
   String.intercalate " " (name :: xs.map fun x => if x.contains ' ' then "(" ++ x ++ ")" else x)
 
-private def render {m v} (suffix : String) : Eval m v → String
-  | .lit => suffix ++ "Lit"
-  | .lam => suffix ++ "Lam"
-  | .app f x b => spine (suffix ++ "App") [render suffix f, render suffix x, render suffix b]
+private def render {m v} (suffix : String) :
+    (e : Eval m v) → e.Licensed (fun _ => False) → String
+  | .hyp, h => False.elim h
+  | .lit, _ => suffix ++ "Lit"
+  | .lam, _ => suffix ++ "Lam"
+  | .app f x b,h => spine (suffix ++ "App")
+      [render suffix f h.1, render suffix x h.2.1, render suffix b h.2.2]
 
 private def output {v} : Of [] v .base → String
   | .lit (n:=n) => "ofLit {" ++ toString n ++ "}"
@@ -46,7 +49,7 @@ private def emit {m v} (e : Eval m v) (d : Of [] m .base) : IO Unit := do
       throw (IO.userError "rejected input or output evidence")
   IO.println (String.intercalate "\t"
     [objectText 0 (encode object m),derivationText 0 (proof d),
-     render "ev" e,render "pres" e,output result.val])
+     render "ev" e (e.closed d),render "pres" e (e.closed d),output result.val])
 
 private def nested (n : Nat) : Nat → (m : Term) × Eval m (.num n) × Of [] m .base
   | 0 => ⟨_,.lit,.lit⟩

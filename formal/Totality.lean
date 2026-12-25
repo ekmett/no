@@ -82,6 +82,7 @@ def rank (i : Input) := Descent.size (Descent.shape i.eval)
 
 def clause {Γ m v a} (e : Eval m v) (d : Of Γ m a) : Body Output (goal e d) :=
   match e,d with
+  | .hyp,.hyp hit => .done (.hyp hit)
   | .lit,.lit => .done .lit
   | .lam,.lam h => .done (.lam h)
   | .app first second third,.app d1 d2 =>
@@ -95,7 +96,7 @@ def rules (i : Input) : Body Output i := clause i.eval i.typing
 theorem ready (i : Input) : Ready rank (rules i) := by
   obtain ⟨Γ,m,v,a,e,d⟩ := i
   cases e with
-  | lit | lam => cases d; exact .done
+  | hyp | lit | lam => cases d; exact .done
   | app first second third =>
     cases d with
     | app d1 d2 =>
@@ -111,6 +112,7 @@ theorem ready (i : Input) : Ready rank (rules i) := by
 theorem builds (i : Input) : Builds post (rules i) := by
   obtain ⟨Γ,m,v,a,e,d⟩ := i
   cases e with
+  | hyp => cases d; exact .done .hyp
   | lit => cases d; exact .done .lit
   | lam => cases d; exact .done .lam
   | app first second third =>

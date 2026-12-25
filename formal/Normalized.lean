@@ -122,20 +122,98 @@ private theorem checked (ok : Coverage.Schedule.accepts p = true)
     · contradiction
   · contradiction
 
+variable {gs : Grades} {table : List Raw} {m n f v w : Term} {a b : Tp} {Γ : Context}
+
+-- Each evaluation leaf selects a four-field block at its own index.
+-- The typing pair alone never licenses an evaluation.
+def permission (p : Plan) (roles : List String) (gs : Grades) (Γ : Context) (i : Nat) :=
+  ∃ g a, gs[i]? = some g ∧ Γ[i]? = some a ∧ OpenBlocks.localAt p roles g a = true
+
+-- The HOAS reader sees the address of the erased object, never the
+-- adjacent typing slot. Inversion recovers the very same permission.
+def addressed (p : Plan) (roles : List String) (gs : Grades) (Γ : Context) (j : Nat) :=
+  ∃ i, object i = j ∧ permission p roles gs Γ i
+
+theorem evaluation_iff {y : Raw} :
+    RunAt (addressed p roles gs Γ) (encode object m) y ↔
+      ∃ v, ∃ e : Eval m v, e.Licensed (permission p roles gs Γ) ∧ encode object v = y := by
+  rw [runAt_iff]
+  have atObject : addressed p roles gs Γ ∘ object = permission p roles gs Γ := by
+    funext i
+    apply propext
+    constructor
+    · rintro ⟨j,eq,h⟩
+      have : i = j := by unfold object at eq; omega
+      exact this.symm ▸ h
+    · exact fun h => ⟨i,rfl,h⟩
+  rw [atObject]
+
+-- The full instantiated block is the evidence behind all three local
+-- facts. Its final field supplies a nonrecursive row with every index
+-- fixed by the preceding fields, including both occurrences of d.
+def Installed (p : Plan) (roles : List String) (gs : Grades) (Γ : Context)
+    (table : List Raw) (i : Nat) (a : Tp) :=
+  let x := quoteTm roles table (.var i)
+  let d := box roles table (.var (i*2))
+  let e := box roles table (.evaluation i)
+  Γ[i]? = some a ∧ interpret (symbols roles table) e = .evaluation i ∧
+    ∃ g id b, ∃ σ : Coverage.Sub, gs[i]? = some g ∧ p.relation = some id ∧ b ∈ p.world ∧
+      OpenBlocks.instanceAt (OpenBlocks.mode b p.relation) b roles gs table i a = true ∧
+      σ b.parameters = x ∧ σ (b.parameters+1) = d ∧ σ (b.parameters+2) = e ∧
+      OpenBlocks.instantiate b σ = OpenBlocks.selfFields roles id g x (quoteTp roles a) d e
+
+inductive Fact (p : Plan) (roles : List String) (gs : Grades) (Γ : Context) (table : List Raw) :
+    P → P → Prop where
+  | eval {i : Nat} {a : Tp} : Installed p roles gs Γ table i a →
+      Fact p roles gs Γ table (box roles table (.evaluation i))
+        (EvalScope.judgment roles (quoteTm roles table (.var i)) (quoteTm roles table (.var i)))
+  | typing {i : Nat} {a : Tp} : Installed p roles gs Γ table i a →
+      Fact p roles gs Γ table (box roles table (.var (i*2)))
+        (ofType roles (quoteTm roles table (.var i)) (quoteTp roles a))
+
+inductive Assumption (p : Plan) (roles : List String) (gs : Grades) (Γ : Context) (table : List Raw) :
+    Row → P → Prop where
+  | self {i : Nat} {a : Tp} : Installed p roles gs Γ table i a →
+      Assumption p roles gs Γ table
+        [quoteTm roles table (.var i),quoteTm roles table (.var i),quoteTp roles a,
+          box roles table (.evaluation i),box roles table (.var (i*2))]
+        (box roles table (.var (i*2)))
+
+abbrev Supplied (p : Plan) (roles : List String) (gs : Grades) (Γ : Context) (table : List Raw) :=
+  ∀ i, permission p roles gs Γ i → ∃ a, Installed p roles gs Γ table i a
+
+private theorem provision (world : OpenBlocks.Admitted p roles gs table Γ)
+    (avail : ∀ i, i < Γ.length → Raw.evaluation i ∈ table) :
+    Supplied p roles gs Γ table := by
+  rintro i ⟨g,a,grade,hit,ok⟩
+  obtain ⟨id,b,σ,head,mem,found,tie⟩ :=
+    world.local_fields grade hit ok (box roles table (.evaluation i))
+  exact ⟨a,hit,interpret_box (avail _ (List.getElem?_eq_some_iff.mp hit).1),
+    g,id,b,σ,grade,head,mem,found,tie⟩
+
+private theorem supplied_typing (supply : Supplied p roles gs Γ table)
+    (i : Nat) (a : Tp) (hit : Γ[i]? = some a) (live : permission p roles gs Γ i) :
+    Fact p roles gs Γ table (box roles table (.var (2*i)))
+      (ofType roles (quoteTm roles table (.var i)) (quoteTp roles a)) := by
+  obtain ⟨b,installed⟩ := supply i live
+  obtain rfl := Option.some.inj (hit.symm.trans installed.1)
+  rw [Nat.mul_comm]
+  exact .typing installed
+
 -- There is one permitted kind of change, witnessed by an actual typed
 -- substitution. Record both the protected columns and the usage check.
 structure Step (p : Plan) (ty : Axis) (roles : List String) (table : List Raw)
     (q : Grade) (gs : Grades) (Γ : Context) (xs ys : Row) : Prop where
   witness : ∃ (a b : Tp) (f v : Term) (db : Of (a::Γ) f b) (dv : Of Γ v a), ∃ bits rest,
-    NormalAt p ty roles table q gs db dv xs bits rest ∧ ys = normalizeTyping roles table db dv xs ∧
+    NormalAt p ty roles table q gs db dv xs bits rest (Fact p roles gs Γ table) ∧
+    ys = normalizeTyping roles table db dv xs ∧
     Levels.exec (layout gs) (project q (interpret (symbols roles table)
       (Coverage.Schedule.part ys ty.input))) (initial gs bits) = some rest
   protectedCols : Transport p (interpret (symbols roles table)) xs ys
 
 abbrev Derives (p : Plan) (ty : Axis) (roles : List String) (table : List Raw) (q : Grade)
-    (gs : Grades) (Γ : Context) := DerivesVia p (Step p ty roles table q gs Γ)
-
-variable {gs : Grades} {table : List Raw} {m n f v w : Term} {a b : Tp} {Γ : Context}
+    (gs : Grades) (Γ : Context) :=
+  DerivesVia p (Step p ty roles table q gs Γ) (Assumption p roles gs Γ table)
 
 private theorem atomic {rule : Row} {m v a} {e : Eval m v} {d : Of Γ m a} {y : P}
     (model : Model p ty roles q)
@@ -193,6 +271,7 @@ private theorem instantiated {r : Clause} {first second third : Call}
 
 private theorem apply_clause (model : Model p ty roles q)
     (e₁ : Eval m (.lam f)) (e₂ : Eval n v) (e₃ : Eval (subst v f) w)
+    (supply : Supplied p roles gs Γ table) (scope : e₃.Licensed (permission p roles gs Γ))
     (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
     (dw : Of Γ w b) {bits rest} (live : LiveAt q gs (.app d₁ d₂) bits rest)
     (available : ∀ x ∈ premiseAtoms db dv, x ∈ table)
@@ -204,9 +283,11 @@ private theorem apply_clause (model : Model p ty roles q)
   obtain ⟨r,mem,first,second,third,_,_,calls,profile,shape,matched⟩ := model.app
   obtain ⟨s,root,fn,arg,last,fnOut,argOut,childOut,out⟩ :=
     instantiated matched table e₁ e₂ e₃ d₁ d₂ db dv dw
-  have normal := third_typing_at (ks:=Coverage.Schedule.learn second.inputs) (s:=s) (t:=s)
+  have normal := third_from (ks:=Coverage.Schedule.learn second.inputs) (s:=s) (t:=s)
     profile shape (fun i hi => List.mem_append_left _ hi) (fun _ _ => rfl)
-    e₁ e₂ e₃ d₁ d₂ db dv live available fnOut (by rw [arg]; rfl) argOut
+    e₁ e₂ d₁ d₂ db dv live available fnOut (by rw [arg]; rfl) argOut
+    (canonical_typing model.typing table (db.apply dv) (supplied_typing supply)
+      (.inr ⟨_,e₃,scope⟩))
   have step : Step p ty roles table q gs Γ (request s third.inputs)
       (normalizeTyping roles table db dv (request s third.inputs)) :=
     ⟨⟨_,_,_,_,db,dv,_,_,normal,rfl,normal.resources_after⟩,normal.transport model.order⟩
@@ -225,35 +306,54 @@ private theorem apply_clause (model : Model p ty roles q)
 -- The induction hypothesis works in *every* table containing the required
 -- terms. In an application the three children and any fresh closures made
 -- by substitution therefore use a single numbering, even under nesting.
+-- Each application propagates the actual residual. The unrestricted
+-- signature restricts its own premises to reusable inputs. A bare
+-- variable at the root can still consume a linear slot directly.
 private theorem simulate (model : Model p ty roles q)
-    {e : Eval m v} {d : Of Γ m a} {out : Of Γ v a} (h : Pres e d out) :
+    {e : Eval m v} {d : Of Γ m a} {out : Of Γ v a} (h : Pres e d out)
+    (shape : Fits gs Γ) (scope : e.Licensed (permission p roles gs Γ)) :
     ∃ required : List Raw, ∀ table : List Raw, (∀ x ∈ required, x ∈ table) →
-      ∀ bits rest, LiveAt q gs d bits rest →
+      Supplied p roles gs Γ table →
+      ∀ bits rest, bits.length ≤ (Levels.keys (layout gs)).length →
+        Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest →
         Derives p ty roles table q gs Γ (row roles table e d) (quoteOf roles table out) := by
   induction h with
+  | @hyp i a hit =>
+    refine ⟨[],fun table _ supplied _ _ _ _ => ?_⟩
+    obtain ⟨b,installed⟩ := supplied i scope
+    obtain rfl := Option.some.inj (hit.symm.trans installed.1)
+    exact .hyp (.self installed)
   | @lit n =>
-    refine ⟨[],fun table _ _ _ _ => ?_⟩
+    refine ⟨[],fun table _ _ _ _ _ _ => ?_⟩
     exact atomic model model.lit (assignment [.symbol (2*n+1)]) rfl
   | @lam a f b db =>
-    refine ⟨atomsOf (.lam db),fun table _ _ _ _ => ?_⟩
+    refine ⟨atomsOf (.lam db),fun table _ _ _ _ _ _ => ?_⟩
     exact atomic model model.lam (assignment [box roles table (EvalScope.closure f),
       quoteTp roles a,quoteTp roles b,box roles table (.abs (.abs (proof db)))]) rfl
   | @app m f e₁ a b d₁ db n v e₂ d₂ dv w e₃ dw _ _ _ left right last =>
-    obtain ⟨l,ih₁⟩ := left
-    obtain ⟨r,ih₂⟩ := right
-    obtain ⟨z,ih₃⟩ := last
+    obtain ⟨l,ih₁⟩ := left scope.1
+    obtain ⟨r,ih₂⟩ := right scope.2.1
+    obtain ⟨z,ih₃⟩ := last scope.2.2
     refine ⟨l ++ r ++ z ++ premiseAtoms db dv,?_⟩
-    intro table available bits rest live
+    intro table available supplied bits rest bound input
     simp only [List.forall_mem_append] at available
     obtain ⟨⟨⟨hl,hr⟩,hz⟩,fields⟩ := available
+    have live := LiveAt.ofHead (d:=Of.app d₁ d₂) (by simp) shape bound input
     obtain ⟨mid,one,two⟩ := live_children_at d₁ d₂ live
     have three := live_third e₁ e₂ d₁ d₂ db dv live
-    exact apply_clause model e₁ e₂ e₃ d₁ d₂ db dv dw live fields
-      (ih₁ table hl _ _ one) (ih₂ table hr _ _ two) (ih₃ table hz _ _ three)
+    have allowed : q ≠ .zero := by
+      have valid := model.typing
+      simp only [typingAxis,Bool.and_eq_true,decide_eq_true_eq] at valid
+      exact valid.1.1.1.2.2.1
+    exact apply_clause model e₁ e₂ e₃ supplied scope.2.2 d₁ d₂ db dv dw live fields
+      (ih₁ table hl supplied _ _ one.bound (one.exec allowed))
+      (ih₂ table hr supplied _ _ two.bound (two.exec allowed))
+      (ih₃ table hz supplied _ _ three.bound (three.exec allowed))
 
 private theorem member (model : Model p ty roles q) (table : List Raw)
-    (e : Eval m v) (d : Of Γ m a) :
-    Coverage.Schedule.Input p (row roles table e d) := by
+    (supply : Supplied p roles gs Γ table)
+    (e : Eval m v) (d : Of Γ m a) (licensed : e.Licensed (permission p roles gs Γ)) :
+    Coverage.Schedule.InputAt p (Fact p roles gs Γ table) (row roles table e d) := by
   obtain ⟨ev,axes,input,domain,i,j,k,grammar⟩ := model.evaluation
   obtain ⟨r,mem,first,second,third,_,_,_,_,_,shape⟩ := model.app
   have valid := List.all_eq_true.mp (Bool.and_eq_true_iff.mp model.valid).2 _ mem
@@ -265,14 +365,12 @@ private theorem member (model : Model p ty roles q) (table : List Raw)
   simp only [List.mem_cons,List.not_mem_nil,or_false] at h
   rcases h with rfl | rfl
   · rw [input,domain]
-    exact EvalScope.canonical grammar table e
+    exact EvalScope.canonicalAt grammar table e licensed
+      (fun j grant => (supply j grant).elim (fun _ hit => .eval hit))
   · have typing := model.typing
     simp only [typingAxis,Bool.and_eq_true,decide_eq_true_eq] at typing
     rw [typing.1.1.1.2.2.2.1,typing.1.1.1.2.2.2.2.1]
-    exact canonical_at_eval model.typing table e d
-
-private theorem constructorHead {m v : Term} (e : Eval m v) : ∀ i, m ≠ .var i := by
-  cases e <;> simp
+    exact canonical_typing model.typing table d (supplied_typing supply) (.inr ⟨_,e,licensed⟩)
 
 -- A fresh binder may have any object type even if an ambient slot
 -- used a narrower alternative, such as a homogeneous function.
@@ -285,11 +383,11 @@ theorem underBinder {text} (ok : Coverage.Schedule.checkText text = some p)
   exact OpenBlocks.extend model.world openWorld scope a
 
 -- An empty-world projection still requires an empty context. Otherwise
--- each ambient hypothesis chooses one of the declared pair blocks.
+-- a local evaluation selects the entire four-field block at its index.
 theorem certified {text} {bits : Usage.Env} {rest : Levels.Levels} (ok : Coverage.Schedule.checkText text = some p)
     (recognized : recognize p = some (roles,q))
     (scope : OpenBlocks.allows p roles gs Γ = true) (bound : bits.length ≤ (Levels.keys (layout gs)).length)
-    (e : Eval m v) (d : Of Γ m a)
+    (e : Eval m v) (d : Of Γ m a) (licensed : e.Licensed (permission p roles gs Γ))
     (input : Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest) :
     ∃ ty ∈ p.axes, typingAxis p ty roles q = true ∧ ∃ table, ∃ out : Of Γ v a,
       OpenBlocks.Admitted p roles gs table Γ ∧
@@ -297,8 +395,11 @@ theorem certified {text} {bits : Usage.Env} {rest : Levels.Levels} (ok : Coverag
         (No.Stlc.Schedule.rank (No.Stlc.Schedule.goal e d) + 1) (No.Stlc.Schedule.goal e d) =
         some out ∧
       Pres e d out ∧
-      Coverage.Schedule.Input p (row roles table e d) ∧
-      (∃ y : Coverage.Schedule.Result p (row roles table e d), y.val = quoteOf roles table out) ∧
+      Coverage.Schedule.InputAt p (Fact p roles gs Γ table) (row roles table e d) ∧
+      (Closed (quoteOf roles table out) ∧
+        (Coverage.Schedule.Compatible p (Coverage.Schedule.target p (row roles table e d))
+          (quoteOf roles table out) ∨ Fact p roles gs Γ table (quoteOf roles table out)
+            (Coverage.Schedule.target p (row roles table e d)))) ∧
       interpret (symbols roles table) (quoteOf roles table d) = proof d ∧
       Derives p ty roles table q gs Γ (row roles table e d) (quoteOf roles table out) ∧
       interpret (symbols roles table) (quoteOf roles table out) = proof out ∧
@@ -312,27 +413,35 @@ theorem certified {text} {bits : Usage.Env} {rest : Levels.Levels} (ok : Coverag
   obtain ⟨out,ran,post⟩ := No.Stlc.Schedule.complete (No.Stlc.Schedule.goal e d)
   change Of Γ v a at out
   have h : Pres e d out := post
-  obtain ⟨support,ih⟩ := simulate model h
-  let table := support ++ OpenBlocks.locals Γ ++ EvalScope.atomsEval e ++ atomsOf d ++ atomsOf out
+  have shape := OpenBlocks.shape scope
+  obtain ⟨support,ih⟩ := simulate model h shape licensed
+  let evaluations := (List.range Γ.length).map Raw.evaluation
+  let table := support ++ OpenBlocks.locals Γ ++ evaluations ++ EvalScope.atomsEval e ++ atomsOf d ++ atomsOf out
   have typing := model.typing
   simp only [typingAxis,Bool.and_eq_true,decide_eq_true_eq] at typing
   obtain ⟨names,_,allowed,_⟩ := typing.1.1.1
   obtain ⟨ev,axes,_⟩ := model.evaluation
-  have answer : Coverage.Schedule.Compatible p (Coverage.Schedule.target p (row roles table e d))
-      (quoteOf roles table out) := by
-    rw [Coverage.Schedule.target,output_schema model.typing]
-    obtain ⟨evalOut⟩ := value_self e
-    exact compatible model.typing (canonical_at_eval model.typing table evalOut out)
-  have shape := OpenBlocks.shape scope
-  have live := LiveAt.ofHead (constructorHead e) shape bound input
   have world := OpenBlocks.admitted (table:=table) scope
     (fun i hi => by simp [table,hi])
-  refine ⟨ty,by simp [axes],model.typing,table,out,world,ran,h,member model table e d,
-    ⟨⟨_,closed_of _ _ _,answer⟩,rfl⟩,interpret_of names _ (fun i hi => by simp [table,hi]),
-    ih table (fun x hx => by simp [table,hx]) _ _ live,
-    interpret_of names _ (fun i hi => List.mem_append_right _ hi),
-    LiveAt.exec allowed (LiveAt.preserve e out live),?_⟩
-  exact fun i inside => LiveAt.retained (i:=i) allowed live inside
+  have supply : Supplied p roles gs Γ table :=
+    provision world (fun i hit => by simp [table,evaluations,hit])
+  have answer : Coverage.Schedule.Compatible p (Coverage.Schedule.target p (row roles table e d))
+      (quoteOf roles table out) ∨ Fact p roles gs Γ table (quoteOf roles table out)
+        (Coverage.Schedule.target p (row roles table e d)) := by
+    rw [Coverage.Schedule.target,output_schema model.typing]
+    obtain ⟨evalOut,ok⟩ := value_self e licensed
+    exact compatibleAt model.typing
+      (canonical_typing model.typing table out (supplied_typing supply) (.inr ⟨_,evalOut,ok⟩))
+  refine ⟨ty,by simp [axes],model.typing,table,out,world,ran,h,member model table supply e d licensed,
+    ⟨closed_of _ _ _,answer⟩,interpret_of names _ (fun i hi => by simp [table,hi]),
+    ih table (fun x hx => by simp [table,hx]) supply _ _ bound input,
+    interpret_of names _ (fun i hi => by simp [table,hi]),?_⟩
+  rcases LiveAt.ofEval (d:=d) e shape bound input with live | ⟨i,rfl,rfl⟩
+  · exact ⟨LiveAt.exec allowed (live.preserve e out),
+      fun i inside => LiveAt.retained (i:=i) allowed live inside⟩
+  · cases d
+    cases out
+    exact ⟨input,fun _ inside => retained_hyp shape bound input inside⟩
 
 -- (λz. z) (λx. f x) under f : base → base, y : base. The proof
 -- captures f (level 3) and leaves y (level 1) for the caller.
@@ -351,7 +460,7 @@ example {text p roles} (ok : Coverage.Schedule.checkText text = some p)
       Levels.exec (layout [.one,.one]) (project .one (proof out)) [3,1] = some [1] := by
   obtain ⟨_,_,_,_,out,_,_,post,_,_,_,_,_,used,_⟩ :=
     certified (bits:=[true,true]) (rest:=[1]) ok model scope (by decide)
-      evaluated typed (by decide)
+      evaluated typed (by simp [evaluated,Eval.Licensed]) (by decide)
   exact ⟨out,post,used⟩
 
 -- Capturing f twice is possible in the very same term if and only if
@@ -369,16 +478,47 @@ example {text p roles} (ok : Coverage.Schedule.checkText text = some p)
       Levels.exec (layout [.many,.one]) (project .one (proof out)) [1] = some [1] := by
   obtain ⟨_,_,_,_,out,_,_,post,_,_,_,_,_,used,_⟩ :=
     certified (bits:=[true]) (rest:=[1]) ok model scope (by decide)
-      twiceEvaluated twiceTyped (by decide)
+      twiceEvaluated twiceTyped (by simp [twiceEvaluated,Eval.Licensed]) (by decide)
   exact ⟨out,post,used⟩
 
 example : Levels.exec (layout [.one,.many]) (project .one (proof twiceTyped)) [3] = none := by decide
 example : Levels.exec (layout [.one,.one]) (project .one (proof typed)) [1] = none := by decide
 example : Levels.exec (layout [.one,.many]) (project .many (proof typed)) [3] = none := by decide
 example : Levels.exec (layout [.many,.one]) (project .many (proof twiceTyped)) [1] = some [1] := by decide
+
+-- Applying identity to an ambient variable reads the same evaluation
+-- twice. The second and third requests share its preservation hypothesis,
+-- and the resulting typing consumes just its own slot.
+private def arg := Term.app (.lam (.var 0)) (.var 1)
+private def runId : Eval arg (.var 1) := .app .lam .hyp .hyp
+private def typeId : Of [.base,.base] arg .base :=
+  .app (a:=.base) (.lam (.hyp rfl)) (.hyp rfl)
+
+example {text p roles} (ok : Coverage.Schedule.checkText text = some p)
+    (model : recognize p = some (roles,.one))
+    (scope : OpenBlocks.allows p roles [.one,.one] [.base,.base] = true)
+    (grant : OpenBlocks.localAt p roles .one .base = true) :
+    ∃ out : Of [.base,.base] (.var 1) .base, Pres runId typeId out ∧
+      Levels.exec (layout [.one,.one]) (project .one (proof out)) [3,1] = some [3] := by
+  have atOne : permission p roles [.one,.one] [.base,.base] 1 :=
+    ⟨.one,.base,rfl,rfl,grant⟩
+  obtain ⟨_,_,_,_,out,_,_,post,_,_,_,_,_,used,_⟩ :=
+    certified (bits:=[true,true]) (rest:=[3]) ok model scope (by decide)
+      runId typeId ⟨by simp [Eval.Licensed],atOne,atOne⟩ (by decide)
+  exact ⟨out,post,used⟩
+
+-- A variable reached only by the substituted third premise must still
+-- have its own local evaluation and preservation fields.
+private def after : Eval (.app (.lam (.var 1)) (.num 0)) (.var 0) := .app .lam .lit .hyp
+example (policy : Nat → Prop) : after.Licensed policy ↔ policy 0 := by
+  simp [after,Eval.Licensed]
+example : Levels.exec (layout [.many,.one]) (project .many (proof typeId)) [1] = none := by decide
+example : Levels.exec (layout [.many,.one]) (project .many (.var 2)) [1] = some [] := by decide
+
 end Capture
 
 #print axioms spelling
+#print axioms evaluation_iff
 #print axioms underBinder
 #print axioms certified
 end No.Stlc.Hoas.Normalized

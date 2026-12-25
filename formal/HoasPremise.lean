@@ -6,7 +6,7 @@ import HoasTyping
    match alone does not provide those witnesses. -/
 namespace No.Stlc.Hoas
 open No.Core No.Coverage
-open No.Coverage.Schedule (Canonical part Plan Call learn observed request Agree Rewrite Transport)
+open No.Coverage.Schedule (Canonical CanonicalAt part Plan Call learn observed request Agree Rewrite Transport)
 
 variable {gs : Grades} {roles : List String} {table : List Raw} {Γ : Context} {f v : Term} {a b : Tp}
   {first second third : Call} {d : Fields} {ks : List Nat} {s t : Coverage.Sub}
@@ -109,13 +109,13 @@ theorem interpret_app (symbols : Nat → Raw) :
 -- proof, not to an application headed by a table reference.
 structure NormalAt (p : Plan) (axis : Axis) (roles : List String) (table : List Raw)
     (q : Kernel.Grade) (gs : Grades) (db : Of (a::Γ) f b) (dv : Of Γ v a) (xs : Row)
-    (bits : Usage.Env) (rest : Levels.Levels) : Prop where
+    (bits : Usage.Env) (rest : Levels.Levels) (given : P → P → Prop := fun _ _ => False) : Prop where
   term : interpret (symbols roles table) (part xs (.var 0)) = encode object (subst v f)
   typing : interpret (symbols roles table) (part xs axis.input) = proof (db.apply dv)
   columns : Rewrite (interpret (symbols roles table)) [0,4] xs
     (normalizeTyping roles table db dv xs)
   output : p.output = ofType roles (.var 1) (.var 2)
-  indexed : Canonical p axis (part (normalizeTyping roles table db dv xs) axis.input)
+  indexed : CanonicalAt p axis given (part (normalizeTyping roles table db dv xs) axis.input)
     (part (normalizeTyping roles table db dv xs) axis.domain)
   allowed : q ≠ .zero
   live : LiveAt q gs (db.apply dv) bits rest
@@ -124,7 +124,7 @@ namespace NormalAt
 
 variable {p : Plan} {axis : Axis} {q : Kernel.Grade} {xs : Row}
   {db : Of (a::Γ) f b} {dv : Of Γ v a} {bits : Usage.Env} {rest : Levels.Levels}
-  (h : NormalAt p axis roles table q gs db dv xs bits rest)
+  {given : P → P → Prop} (h : NormalAt p axis roles table q gs db dv xs bits rest given)
 
 include h
 
@@ -203,7 +203,7 @@ theorem live_children {q : Kernel.Grade} {m n a b}
   subst mid
   exact ⟨left.linear,right.linear⟩
 
-private theorem third_from {p axis extra q bits rest}
+theorem third_from {p axis extra q bits rest} {given : P → P → Prop}
     (model : typingModel p axis extra = some (roles,q))
     (shape : link roles first second third = some d)
     (known : ∀ i ∈ learn second.inputs, i ∈ observed ks first.result)
@@ -215,9 +215,9 @@ private theorem third_from {p axis extra q bits rest}
     (fn : act s first.result = quoteOf roles table (.lam db))
     (value : (request s second.inputs)[1]? = some (quoteTm roles table v))
     (arg : act t second.result = quoteOf roles table dv)
-    (canonical : Canonical p axis (quoteOf roles table (db.apply dv))
+    (canonical : CanonicalAt p axis given (quoteOf roles table (db.apply dv))
       (ofType roles (quoteTm roles table (subst v f)) (quoteTp roles b))) :
-    NormalAt p axis roles table q gs db dv (request t third.inputs) bits rest := by
+    NormalAt p axis roles table q gs db dv (request t third.inputs) bits rest given := by
   have valid := model_valid model
   have facts := valid
   simp only [typingAxis,Bool.and_eq_true,decide_eq_true_eq] at facts
@@ -243,6 +243,7 @@ theorem third_typing_at {p axis extra q bits rest}
     (known : ∀ i ∈ learn second.inputs, i ∈ observed ks first.result)
     (stable : Agree s t (observed ks first.result))
     {m n w} (e₁ : Eval m (.lam f)) (e₂ : Eval n v) (e₃ : Eval (subst v f) w)
+    (scope : e₃.Licensed (fun _ => False))
     (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
     (live : LiveAt q gs (.app d₁ d₂) bits rest)
     (available : ∀ x ∈ premiseAtoms db dv, x ∈ table)
@@ -251,7 +252,7 @@ theorem third_typing_at {p axis extra q bits rest}
     (arg : act t second.result = quoteOf roles table dv) :
     NormalAt p axis roles table q gs db dv (request t third.inputs) bits rest := by
   exact third_from model shape known stable e₁ e₂ d₁ d₂ db dv live available fn value arg
-    (canonical_at_eval (model_valid model) table e₃ (db.apply dv))
+    (canonical_at_eval (model_valid model) table e₃ (db.apply dv) scope)
 
 theorem third_typing {p axis extra q}
     (model : typingModel p axis extra = some (roles,q))
@@ -281,9 +282,9 @@ def Reached (p : Plan) {root} (tree : Totality.Body (Result p) root) (t : Covera
         y₂.val = arg ∧ act t second.result = arg ∧ k₂ y₂ = .call (request t third.inputs) k₃
 
 private def result {p axis q xs} (valid : typingAxis p axis roles q = true)
-    {m w a} (e : Eval m w) (d : Of Γ m a)
+    {m w a} (e : Eval m w) (scope : e.Licensed (fun _ => False)) (d : Of Γ m a)
     (ty : target p xs = ofType roles (quoteTm roles table m) (quoteTp roles a)) : Result p xs :=
-  ⟨quoteOf roles table d,closed_of _ _ _,by rw [ty]; exact compatible valid (canonical_at_eval valid _ e _)⟩
+  ⟨quoteOf roles table d,closed_of _ _ _,by rw [ty]; exact compatible valid (canonical_at_eval valid _ e _ scope)⟩
 
 private theorem second_value {p axis q} (valid : typingAxis p axis roles q = true)
     (shape : link roles first second third = some d) {term ty}
@@ -309,6 +310,7 @@ private theorem follows_from {p axis extra q r root tree bits rest}
     (trace : Follows p r root ks [first,second,third] s tree)
     (early : ∀ i ∈ learn second.inputs, i ∈ ks)
     {m n} (e₁ : Eval m (.lam f)) (e₂ : Eval n v)
+    (scope : e₂.Licensed (fun _ => False))
     (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
     (live : LiveAt q gs (.app d₁ d₂) bits rest)
     (available : ∀ x ∈ premiseAtoms db dv, x ∈ table)
@@ -322,14 +324,14 @@ private theorem follows_from {p axis extra q r root tree bits rest}
       Reached p tree t first second third s (quoteOf roles table (.lam db)) (quoteOf roles table dv) := by
   have valid := model_valid model
   obtain ⟨k₁,rfl,_,next₁⟩ := next_call trace
-  let y₁ := result valid .lam (.lam db) fn
+  let y₁ := result valid (Eval.lam (f:=f)) (by simp [Eval.Licensed]) (.lam db) fn
   obtain ⟨u,fixed,firstHit,trace₂⟩ := next₁ y₁
   obtain ⟨k₂,step₂,known,next₂⟩ := next_call trace₂
   have same : request u second.inputs = request s second.inputs :=
     Coverage.Schedule.request_eq (fun i hi => fixed i (early i hi))
   rw [← same] at arg
-  obtain ⟨e⟩ := value_self e₂
-  let y₂ := result valid e dv arg
+  obtain ⟨e,granted⟩ := value_self e₂ scope
+  let y₂ := result valid e granted dv arg
   obtain ⟨t,stable,secondHit,trace₃⟩ := next₂ y₂
   obtain ⟨k₃,step₃,_⟩ := next_call trace₃
   exact ⟨t,fun i hi => (stable i (List.mem_append_left _ hi)).trans (fixed i hi),
@@ -343,6 +345,7 @@ theorem follows_normal_at {p axis extra q r root tree bits rest}
     (trace : Follows p r root ks [first,second,third] s tree)
     (early : ∀ i ∈ learn second.inputs, i ∈ ks)
     {m n w} (e₁ : Eval m (.lam f)) (e₂ : Eval n v) (e₃ : Eval (subst v f) w)
+    (argScope : e₂.Licensed (fun _ => False)) (bodyScope : e₃.Licensed (fun _ => False))
     (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
     (live : LiveAt q gs (.app d₁ d₂) bits rest)
     (available : ∀ x ∈ premiseAtoms db dv, x ∈ table)
@@ -352,8 +355,8 @@ theorem follows_normal_at {p axis extra q r root tree bits rest}
       ofType roles (quoteTm roles table v) (quoteTp roles a)) :
     ∃ t, Agree s t ks ∧ NormalAt p axis roles table q gs db dv (request t third.inputs) bits rest ∧
       Reached p tree t first second third s (quoteOf roles table (.lam db)) (quoteOf roles table dv) := by
-  exact follows_from model shape trace early e₁ e₂ d₁ d₂ db dv live available fn arg
-    (canonical_at_eval (model_valid model) table e₃ (db.apply dv))
+  exact follows_from model shape trace early e₁ e₂ argScope d₁ d₂ db dv live available fn arg
+    (canonical_at_eval (model_valid model) table e₃ (db.apply dv) bodyScope)
 
 theorem follows_normal {p axis extra q r root tree}
     (model : typingModel p axis extra = some (roles,q))
@@ -371,7 +374,7 @@ theorem follows_normal {p axis extra q r root tree}
     ∃ t, Agree s t ks ∧ Normal p axis roles table q db dv (request t third.inputs) ∧
       Reached p tree t first second third s (quoteOf roles table (.lam db)) (quoteOf roles table dv) := by
   have start : LiveAt q [] (.app d₁ d₂) [] [] := LiveAt.closed live
-  exact follows_from model shape trace early e₁ e₂ d₁ d₂ db dv start available fn arg
+  exact follows_from model shape trace early e₁ e₂ (e₂.closed d₂) d₁ d₂ db dv start available fn arg
     (canonical_of (model_valid model) table (db.apply dv))
 
 -- Discharge the live field check using the parent's own usage, before

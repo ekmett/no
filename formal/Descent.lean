@@ -80,6 +80,7 @@ open No.Stlc
 -- The selected input of pres is the evaluation derivation. Keep only
 -- its direct evaluation subtrees, omitting the other LF indices.
 def shape {m v} : Eval m v → Tree
+  | .hyp (i:=i) => .leaf (i+2)
   | .lit => .leaf 0
   | .lam => .leaf 1
   | .app f x b => .branch (shape f) (.branch (shape x) (shape b))

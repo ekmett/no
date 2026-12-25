@@ -164,9 +164,9 @@ theorem LiveAt.exec {d : Of Γ m a} (allowed : q ≠ .zero) (live : LiveAt q gs 
     rfl
   | zero => contradiction
 
--- Evaluated heads are constructors. In the ordinary signature all
--- their premises are checked at empty ambient budget, so a successful
--- level run already implies independence of every ambient linear slot.
+-- At a constructor head the ordinary signature checks its premises
+-- with no ambient budget, so a successful level run already implies
+-- independence of every ambient linear slot.
 theorem LiveAt.ofHead (head : ∀ i, m ≠ .var i) {d : Of Γ m a} (ok : Fits gs Γ)
     (bound : bits.length ≤ (Levels.keys (layout gs)).length)
     (h : Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest) :
@@ -186,6 +186,16 @@ theorem LiveAt.ofHead (head : ∀ i, m ≠ .var i) {d : Of Γ m a} (ok : Fits gs
       simp [budgetFlow,evidence,Levels.compact,Levels.argument,run] at pass ⊢
       split at pass <;> simp_all
   exact ⟨(many_iff ok d).mp same.1,congrArg (initial gs) same.2⟩
+
+-- A local evaluation has no constructor premises. Its typing proof
+-- reads the actual hypothesis, even in the ordinary signature.
+theorem LiveAt.ofEval (e : Eval m v) {d : Of Γ m a} (ok : Fits gs Γ)
+    (bound : bits.length ≤ (Levels.keys (layout gs)).length)
+    (h : Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest) :
+    LiveAt q gs d bits rest ∨ ∃ i, m = .var i ∧ v = .var i := by
+  cases e with
+  | hyp => exact .inr ⟨_,rfl,rfl⟩
+  | lit | lam | app => exact .inl (LiveAt.ofHead (by simp) ok bound h)
 
 theorem LiveAt.isLinear {d : Of Γ m a} (live : LiveAt .one gs d bits rest) : Linear m := by
   have start := live.linear rfl
@@ -320,6 +330,23 @@ theorem LiveAt.retained {d : Of Γ m a} (allowed : q ≠ .zero) (live : LiveAt q
     rw [initial,live_member (Levels.fresh _) key,free i slot,eq_self,and_true]
     rfl
 
+-- Changing the grade of the signature leaves the lookup itself
+-- unchanged. It is the local slot grade that controls consumption.
+theorem retained_hyp {j} {d : Of Γ (.var j) a} (ok : Fits gs Γ)
+    (bound : bits.length ≤ (Levels.keys (layout gs)).length)
+    (h : Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest)
+    {i} (slot : gs[i]? = some .one) :
+    (layout gs).length - 1 - 2*i ∈ rest ↔
+      bits[index gs i]? = some true ∧ uses (.var j) i = 0 := by
+  cases d with
+  | hyp hit =>
+    have live : LiveAt .one gs (.hyp hit) bits rest :=
+      ⟨ok,bound,fun _ => h,by simp⟩
+    exact live.retained (by decide) slot
+
+example : Levels.exec (layout [.one,.many,.one]) (project .many (.var 0)) [5,1] = some [1] := by decide
+example : Levels.exec (layout [.one,.many,.one]) (project .one (.var 2)) [5,1] = some [5,1] := by decide
+
 -- The free evidence crosses two binders. A single shift would refer
 -- to the erased object variable instead of its typing hypothesis.
 example : instantiate (intro (.var 2)) (.var 1) (.var 0) = intro (.var 2) := rfl
@@ -379,6 +406,8 @@ example : Levels.exec (blocks .one ctx) (project .one (applied 6))
 end OpenExample
 
 #print axioms LiveAt.ofHead
+#print axioms LiveAt.ofEval
+#print axioms retained_hyp
 #print axioms LiveAt.preserve
 #print axioms LiveAt.retained
 #print axioms live_children_at

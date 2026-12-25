@@ -113,19 +113,19 @@ def project (q : Kernel.Grade) : Raw → Levels.Steps
 theorem project_ok {Γ m a} (q) (d : Of Γ m a) : project q (proof d) = evidence q d := by
   induction d <;> simp_all [proof,project,intro,elim,evidence]
 
-theorem preservation {Γ x a p y} (typed : Typed Γ x a p) (evaluated : Run x y) :
+theorem preservation {Γ x a p y allows} (typed : Typed Γ x a p) (evaluated : RunAt allows x y) :
     ∃ out, Typed Γ y a out := by
   obtain ⟨m,d,rfl,rfl⟩ := recover typed
-  obtain ⟨v,⟨e⟩,rfl⟩ := run_iff.mp evaluated
+  obtain ⟨v,e,_,rfl⟩ := runAt_iff.mp evaluated
   exact ⟨_,represents (preserve e d).val⟩
 
-theorem linear_preservation {Γ x a p y s r} (typed : Typed Γ x a p) (evaluated : Run x y)
+theorem linear_preservation {Γ x a p y s r allows} (typed : Typed Γ x a p) (evaluated : RunAt allows x y)
     (fit : List.length s ≤ Γ.length)
     (checked : Levels.exec (blocks .one Γ) (project .one p) (liveSet Γ s) = some r) :
     ∃ out, Typed Γ y a out ∧
       Levels.exec (blocks .one Γ) (project .one out) (liveSet Γ s) = some r := by
   obtain ⟨m,d,rfl,rfl⟩ := recover typed
-  obtain ⟨v,⟨e⟩,rfl⟩ := run_iff.mp evaluated
+  obtain ⟨v,e,_,rfl⟩ := runAt_iff.mp evaluated
   rw [project_ok] at checked
   obtain ⟨out,_,_,left⟩ := verified e d fit checked
   exact ⟨proof out,represents out,by rw [project_ok]; exact left⟩

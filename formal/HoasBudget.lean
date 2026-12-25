@@ -207,7 +207,7 @@ theorem independent_app {n} :
 
 theorem Independent.eval (free : Independent gs m) (e : Eval m v) : Independent gs v := by
   induction e with
-  | lit | lam => exact free
+  | hyp | lit | lam => exact free
   | app _ _ _ first second third =>
     obtain ⟨l,r⟩ := independent_app.mp free
     apply third

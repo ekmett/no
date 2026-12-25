@@ -645,11 +645,11 @@ introduced by `ofLam`. An open schedule requires a generic alternative
 at the constructor's grade. [The extension theorem](formal/Normalized.lean)
 then permits the binder at any object type.
 
-A local typing proof is a possible input to `of`. It types a variable,
-and the projected evaluation constructors cannot evaluate a bare
-variable. [Joint inversion](formal/HoasTyping.lean) therefore excludes
-that case at an evaluated head and its immediate subcalls. A lambda body
-can still capture ambient hypotheses.
+The projected evaluation constructors alone cannot evaluate a bare
+variable. [Joint inversion](formal/HoasTyping.lean) excludes a local
+typing at an evaluated head or its immediate subcalls unless a block
+also supplies [local evaluation](#evaluating-a-local-variable).
+A lambda body can still capture ambient hypotheses.
 
 The [normalized theorem](formal/Normalized.lean) takes a canonical
 evaluation, its input typing and a successful resource check of that
@@ -668,9 +668,49 @@ For example, under an outer linear `y` and an inner reusable `f`, the
 for `f` twice and leaves the evidence for `y` available. Giving `f`
 grade `1` makes that typing fail.
 
-An empty world still requires an empty context. Local evaluation rules,
-different shapes of hypothesis blocks and arbitrary user-defined worlds
-remain outside this normalized interpretation.
+An empty world still requires an empty context.
+
+### Evaluating a local variable
+
+An ordinary variable block supplies typing alone. To also make the
+variable a value, give it a reusable evaluation and a reusable proof
+that this evaluation preserves the very same typing. In
+[`linear-stlc.no`](examples/linear-stlc.no), remove both `%worlds`
+declarations and `%covers`. Insert the following before `%terminates`.
+
+```no
+%block value : some {A : tp} block
+  {0 x : tm} {1 d : of x A} {w e : eval x x} {w h : pres e d d}.
+%worlds (bind | value) (of _ _) (eval _ _) (pres _ _ _).
+```
+
+The new block can refer to `pres` because it follows the declaration
+of that family. The checked symbol table resolves this reference by
+the family in the schedule header. Renaming both occurrences together
+preserves the link. The ordinary `bind` remains necessary for `ofLam`,
+which introduces only an object and its typing proof.
+
+Consider `app id x`. Its second evaluation premise uses `e`. After
+substituting into the body of `id`, the third premise again uses `e`.
+In each request `h` returns `d`. These two references to `d` are in
+types. The resulting live typing consumes the one linear slot for `d`
+exactly once. The [source checks](tests/schedule.py) use the evidence
+twice and verify that a second live use of `d` fails at grade `1`.
+
+[`Eval.Licensed`](formal/Stlc.lean) requires permission at every local
+leaf, including leaves reached only after substitution. Each such leaf
+selects an entire matching four-field block at its own index.
+[`Installed`](formal/Normalized.lean) records the actual instantiated
+telescope, including the target and both occurrences of the typing
+reference. The level calculation projects each block onto its object
+and typing fields. The two local rule fields are reusable and need no
+linear bits. A bare hypothesis reads its own grade even in the ordinary
+signature, where the premises of an application must be reusable.
+
+The normalized theorem is conditional on a licensed canonical
+evaluation and a successful resource check. A local hypothesis for
+`eval x y` with a different result, a missing preservation field or
+a recursive local rule falls outside this interpretation.
 
 ## Totality of a typed rule tree
 

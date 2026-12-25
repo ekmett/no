@@ -62,9 +62,14 @@ private def readSchema : List String → Option Schema
     let fields ← rows.mapM (readArgument "local")
     let n ← number count
     guard (n < fields.length)
-    guard (fields.zipIdx.all fun (slot,i) => slot.level == i &&
-      (i ≥ n || decide (slot.grade = .zero)) && (vars slot.domain).all (· < i))
-    return ⟨label,← readTerms xs,n,fields⟩
+    if h : fields.zipIdx.all fun (slot,i) => slot.level == i &&
+        (i ≥ n || decide (slot.grade = .zero)) && (vars slot.domain).all (· < i) then
+      return ⟨label,← readTerms xs,n,fields,by
+        intro i x hit
+        have checked := List.all_eq_true.mp h (x,i) (List.mem_zipIdx_iff_getElem?.mpr hit)
+        simp only [Bool.and_eq_true,beq_iff_eq] at checked
+        exact checked.1.1⟩
+    else failure
 
 private def readField (lines : List String) : Option Field := do
   let first :: rest := lines | failure
@@ -112,12 +117,16 @@ private def fieldOK (p : Plan) (f : Field) : Bool :=
     f.args.zipIdx.all fun (arg,i) => inScope arg.domain (earlier ++ locals.take i)
 
 private def wellFormed (p : Plan) : Bool :=
-  let labels := p.family :: p.names ++ p.clauses.map Clause.name ++ p.world.map Schema.name
+  let labels := p.names ++ p.clauses.map Clause.name ++ p.world.map Schema.name
+  -- A self-reference is legal only as an actual block hypothesis.
+  let selfOK := match p.relation with
+    | none => !labels.contains p.family
+    | some n => p.world.any fun b => b.telescope.any fun f => head f.domain == some n
   let count := p.names.length
   let fields := p.axes.flatMap fun axis => axis.choices.flatMap fun q => vars q.1
   let calls := (p.clauses.map fun r => r.calls.length).sum
   calls ≤ 512 && calls * p.choices.length ≤ 4096 && fields.length ≤ 4096 &&
-    labels.all name && decide labels.Nodup &&
+    name p.family && selfOK && labels.all name && decide labels.Nodup &&
     (p.world.all fun b => b.indices.all (term count true) &&
       b.telescope.all fun arg => term count true arg.domain) &&
     decide (p.inputs = (List.range p.inputs.length).map P.var) &&
@@ -159,6 +168,7 @@ def parse (text : String) : Option Plan := do
   guard (names.length + blocks.length + choices.length + schemas.length ≤ 4096)
   let plan := Plan.mk family names (← number pos) input.inputs input.axes y
     options.reverse (← blocks.mapM readClause) (← fields.mapM readField) (← schemas.mapM readSchema)
+    (if names.contains family then some (2 * names.idxOf family) else none)
   guard (wellFormed plan)
   return plan
 

@@ -133,6 +133,7 @@ theorem nine : ((List.range 3).all fun i => (List.range 3).all fun j =>
 open No.Stlc
 
 def evalHead {t v} : Eval t v → Nat
+  | .hyp => 3
   | .lit => 0
   | .lam => 1
   | .app .. => 2
@@ -143,10 +144,14 @@ def typingHead {Γ t a} : Of Γ t a → Nat
   | .app .. => 2
   | .hyp _ => 3
 
-theorem head_coverage {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
+-- A local leaf can only match the hypothesis at the same object.
+-- The projected global matrix has exactly the other three cases.
+theorem head_coverage {Γ m v a allow} (e : Eval m v) (d : Of Γ m a)
+    (scope : e.Licensed allow) :
     evalHead e = typingHead d ∧
-    [.symbol (evalHead e),.symbol (typingHead d + 3)] ∈ heads := by
-  cases e <;> cases d <;> simp [evalHead,typingHead,heads]
+    ([.symbol (evalHead e),.symbol (typingHead d + 3)] ∈ heads ∨
+     ∃ i, m = .var i ∧ v = .var i ∧ Γ[i]? = some a ∧ allow i) := by
+  cases e <;> cases d <;> simp_all [evalHead,typingHead,heads,Eval.Licensed]
 
 -- A repeated pattern variable cannot cover two unrelated input slots.
 example : check [[.var 0,.var 0]] (.matchRow 0 [.var 1]) [.var 1,.var 2] [] =

@@ -7,7 +7,7 @@ import Transport
    renaming. Names in the supplied plan do not establish these facts. -/
 namespace No.Stlc.Hoas
 open No.Core No.Coverage
-open No.Coverage.Schedule (Plan Choice Field direct request Canonical)
+open No.Coverage.Schedule (Plan Choice Field direct request Canonical CanonicalAt)
 open No.Kernel (Grade)
 
 def ofType (roles : List String) (m a : P) := P.app (.app (rigid roles "of") m) a
@@ -128,9 +128,11 @@ theorem model_valid {p axis roles q extra}
 
 variable {p : Plan} {axis : Axis} {roles : List String} {q : Grade}
 
+variable {given : P → P → Prop}
+
 private theorem leaf {c : Choice} {s : Sub} (member : c ∈ axis.choices)
     (empty : (children p c).isEmpty = true) :
-    Canonical p axis (act s c.1) (act s c.2) := by
+    CanonicalAt p axis given (act s c.1) (act s c.2) := by
   refine .node member ?_
   intro f hf direct
   have hit : f ∈ children p c := List.mem_filter.mpr ⟨hf,direct⟩
@@ -142,18 +144,18 @@ private theorem application {c : Choice} {left right : Field} {table : List Raw}
     (member : c ∈ axis.choices)
     (typed : pairOK roles q c left right = true)
     (both : ∀ y ∈ children p c, y = left ∨ y = right)
-    (ihf : Canonical p axis (quoteOf roles table f)
+    (ihf : CanonicalAt p axis given (quoteOf roles table f)
       (ofType roles (quoteTm roles table m) (quoteTp roles (.arr a b))))
-    (ihx : Canonical p axis (quoteOf roles table x)
+    (ihx : CanonicalAt p axis given (quoteOf roles table x)
       (ofType roles (quoteTm roles table n) (quoteTp roles a))) :
-    Canonical p axis (quoteOf roles table (.app f x))
+    CanonicalAt p axis given (quoteOf roles table (.app f x))
       (ofType roles (quoteTm roles table (.app m n)) (quoteTp roles b)) := by
   let s := assignment [quoteTm roles table m,quoteTp roles a,quoteTp roles b,
     quoteTm roles table n,quoteOf roles table f,quoteOf roles table x]
   obtain ⟨u,h⟩ := instanceOf (Bool.and_eq_true_iff.mp typed).2 s
   simp only [applicationRow,List.map_cons,List.map_nil,List.cons.injEq,and_true,act] at h
   obtain ⟨term,domain,l,lt,r,rt⟩ := h
-  have node : Canonical p axis (act u c.1) (act u c.2) := by
+  have node : CanonicalAt p axis given (act u c.1) (act u c.2) := by
     refine .node member ?_
     intro y hy field
     rcases both y (List.mem_filter.mpr ⟨hy,field⟩) with rfl|rfl
@@ -162,23 +164,30 @@ private theorem application {c : Choice} {left right : Field} {table : List Raw}
   rw [term,domain] at node
   exact node
 
-private theorem canonical_given (ok : typingAxis p axis roles q = true)
-    (table : List Raw) {Γ m a} (d : Of Γ m a) (given : Γ = [] ∨ ∃ v, Nonempty (Eval m v)) :
-    Canonical p axis (quoteOf roles table d)
+-- An evaluated variable must come from the *same* admitted slot as
+-- its local typing. This premise is never needed under an abstraction.
+theorem canonical_typing (ok : typingAxis p axis roles q = true)
+    (table : List Raw) {Γ m a} (d : Of Γ m a) {allow : Nat → Prop}
+    (provided : ∀ i b, Γ[i]? = some b → allow i →
+      given (box roles table (.var (2*i))) (ofType roles (quoteTm roles table (.var i)) (quoteTp roles b)))
+    (tested : Γ = [] ∨ ∃ v, ∃ e : Eval m v, e.Licensed allow) :
+    CanonicalAt p axis given (quoteOf roles table d)
       (ofType roles (quoteTm roles table m) (quoteTp roles a)) := by
   simp only [typingAxis,Bool.and_eq_true,List.any_eq_true] at ok
   obtain ⟨⟨⟨_,lit⟩,lam⟩,app⟩ := ok
   induction d with
-  | hyp hit =>
-    rcases given with rfl | ⟨v,⟨e⟩⟩
+  | @hyp Γ i a hit =>
+    rcases tested with rfl | ⟨v,e,scope⟩
     · simp at hit
     · cases e
+      apply CanonicalAt.hyp
+      simpa [quoteOf,Nat.mul_comm] using provided _ _ hit scope
   | @lit _ n =>
     obtain ⟨c,mem,condition⟩ := lit
     obtain ⟨empty,matched⟩ := Bool.and_eq_true_iff.mp condition
     obtain ⟨u,eq⟩ := instanceOf matched (assignment [.symbol (2*n+1)])
     simp only [literalRow,List.map_cons,List.map_nil,List.cons.injEq,and_true] at eq
-    have node := leaf (s:=u) mem empty
+    have node := leaf (given:=given) (s:=u) mem empty
     rw [eq.1,eq.2] at node
     exact node
   | @lam a Γ t b h _ =>
@@ -191,46 +200,48 @@ private theorem canonical_given (ok : typingAxis p axis roles q = true)
         quoteTp roles b,box roles table (.abs (.abs (proof h)))]
       obtain ⟨u,eq⟩ := instanceOf (Bool.and_eq_true_iff.mp checked).2 env
       simp only [lambdaRow,List.map_cons,List.cons.injEq] at eq
-      have node := leaf (s:=u) mem empty
+      have node := leaf (given:=given) (s:=u) mem empty
       rw [eq.1,eq.2.1] at node
       exact node
     · contradiction
   | @app Γ m a b n f x l r =>
-    have pair : (Γ = [] ∨ ∃ v, Nonempty (Eval m v)) ∧
-                (Γ = [] ∨ ∃ v, Nonempty (Eval n v)) := by
-      rcases given with nil | ⟨v,⟨e⟩⟩
+    have pair : (Γ = [] ∨ ∃ v, ∃ e : Eval m v, e.Licensed allow) ∧
+                (Γ = [] ∨ ∃ v, ∃ e : Eval n v, e.Licensed allow) := by
+      rcases tested with nil | ⟨v,e,h⟩
       · exact ⟨.inl nil,.inl nil⟩
       · cases e with
-        | app first second _ => exact ⟨.inr ⟨_,⟨first⟩⟩,.inr ⟨_,⟨second⟩⟩⟩
+        | app first second _ => exact ⟨.inr ⟨_,first,h.1⟩,.inr ⟨_,second,h.2.1⟩⟩
     obtain ⟨c,mem,checked⟩ := app
     unfold appOK at checked
     split at checked
     · rename_i _ _ childrenEq
       rcases Bool.or_eq_true_iff.mp checked with xy|yx
-      · exact application f x mem xy (by simp [childrenEq]) (l pair.1) (r pair.2)
-      · exact application f x mem yx (by simp [childrenEq,or_comm]) (l pair.1) (r pair.2)
+      · exact application f x mem xy (by simp [childrenEq]) (l provided pair.1) (r provided pair.2)
+      · exact application f x mem yx (by simp [childrenEq,or_comm]) (l provided pair.1) (r provided pair.2)
     · contradiction
 
 theorem canonical_of (ok : typingAxis p axis roles q = true)
     (table : List Raw) {m a} (d : Of [] m a) :
     Canonical p axis (quoteOf roles table d)
       (ofType roles (quoteTm roles table m) (quoteTp roles a)) :=
-  canonical_given ok table d (.inl rfl)
+  canonical_typing ok table d (allow:=fun _ => False) (by simp) (.inl rfl)
 
--- A local hypothesis would type a variable. A canonical evaluation
--- cannot have a variable head, including in its two immediate subcalls.
--- Lam bodies may still use any of the ambient hypotheses.
+-- Without local evaluation leaves, joint inversion recovers the
+-- original constructor-only claim even for a captured lambda.
 theorem canonical_at_eval (ok : typingAxis p axis roles q = true)
-    (table : List Raw) {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
+    (table : List Raw) {Γ m v a} (e : Eval m v) (d : Of Γ m a)
+    (scope : e.Licensed (fun _ => False)) :
     Canonical p axis (quoteOf roles table d)
       (ofType roles (quoteTm roles table m) (quoteTp roles a)) :=
-  canonical_given ok table d (.inr ⟨_,⟨e⟩⟩)
+  canonical_typing ok table d (allow:=fun _ => False) (by simp) (.inr ⟨_,e,scope⟩)
 
-theorem value_self {m v} (e : Eval m v) : Nonempty (Eval v v) := by
+theorem value_self {m v allow} (e : Eval m v) (scope : e.Licensed allow) :
+    ∃ s : Eval v v, s.Licensed allow := by
   induction e with
-  | lit => exact ⟨.lit⟩
-  | lam => exact ⟨.lam⟩
-  | app _ _ _ _ _ ih => exact ih
+  | hyp => exact ⟨.hyp,scope⟩
+  | lit => exact ⟨.lit,scope⟩
+  | lam => exact ⟨.lam,scope⟩
+  | app _ _ _ _ _ ih => exact ih scope.2.2
 
 theorem output_schema (ok : typingAxis p axis roles q = true) :
     p.output = ofType roles (.var 1) (.var 2) := by
@@ -238,16 +249,22 @@ theorem output_schema (ok : typingAxis p axis roles q = true) :
   obtain ⟨_,_,_,_,_,_,_,schema,_⟩ := ok.1.1.1
   exact schema
 
-theorem compatible {x ty} (ok : typingAxis p axis roles q = true)
-    (h : Canonical p axis x ty) : Coverage.Schedule.Compatible p ty x := by
+theorem compatibleAt {x ty} (ok : typingAxis p axis roles q = true)
+    (h : CanonicalAt p axis given x ty) : Coverage.Schedule.Compatible p ty x ∨ given x ty := by
   simp only [typingAxis,Bool.and_eq_true,decide_eq_true_eq] at ok
   obtain ⟨_,_,_,_,_,_,_,_,allowed⟩ := ok.1.1.1
   cases h with
+  | hyp localHit => exact .inr localHit
   | @node c s mem _ =>
+    left
     obtain ⟨row,hit,u,eq⟩ := all_cases (s:=s) (List.all_eq_true.mp allowed c mem) .nil
       (by simp [Satisfies])
     obtain ⟨r,hr,rfl⟩ := List.mem_map.mp hit
     exact ⟨r,hr,u,by simpa using eq⟩
+
+theorem compatible {x ty} (ok : typingAxis p axis roles q = true)
+    (h : Canonical p axis x ty) : Coverage.Schedule.Compatible p ty x :=
+  (compatibleAt ok h).resolve_right id
 
 -- Read the grades from the field in telescope order, including the
 -- grade of the whole hypothetical premise in the constructor.
@@ -313,6 +330,7 @@ theorem spelling (p : Plan) (axis : Axis) (extra names : List String)
 #print axioms spelling
 #print axioms model_valid
 #print axioms canonical_of
+#print axioms canonical_typing
 #print axioms canonical_at_eval
 #print axioms compatible
 #print axioms binding
