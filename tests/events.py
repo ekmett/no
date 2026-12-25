@@ -155,6 +155,29 @@ with tempfile.TemporaryDirectory() as tmp:
     orders = trace(source, "flip = x y => <join x y, join y x>.")
     reject(change(orders, "merge", 6, lambda _: 0))
 
+    # Same payload type and footprint. The graph still fixes the injection.
+    source.write_text("a : type. %synth tag : a -o a + a.")
+    left = trace(source, "tag = x => inl x.")
+    trace(source, "tag = x => inr x.")
+    reject(left)
+    source.write_text("a : type. b : type. f : a -o b. g : a -o b. %synth use : a + a -o b.")
+    arms = trace(source, "use = s => cases s f g.")
+    reject(change(arms, "arms", 5, lambda row: row[4]))
+    reject(change(arms, "cases", 5, lambda row: row[4]))
+    # Even equal-typed handlers have an order in the given graph.
+    row = next(line for line in arms.splitlines() if line.startswith("arms "))
+    fields = row.split()
+    fields[4], fields[5] = fields[5], fields[4]
+    reject(arms.replace(row, " ".join(fields)))
+
+    # Both alternatives consume x. The subject s is consumed separately.
+    source.write_text("a : type. b : type. join : a -o a -o b. %synth use : a -o a + a -o b.")
+    captured = trace(source, "use = x s => cases s (u => join x u) (v => join v x).")
+    for rule in ("arms", "cases"):
+        reject(change(captured, rule, 6, lambda _: 0))
+    source.write_text("a : type. b : type. %synth use : a + a + b -o a + b.")
+    trace(source, "use = s => cases s (p => cases p (x => inl x) (y => inl y)) (z => inr z).")
+
     # These are valid unrestricted functions. Tightening just the input
     # grade leaves the same syntax, but invalidates its resource flow.
     for declarations, result, body in [

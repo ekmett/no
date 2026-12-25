@@ -18,13 +18,26 @@ private structure Fragment (s : Statement) (depth id : Nat) where
   source : CheckEvents.Reads s depth id (erase term)
 
 -- An expected type supplies annotations for introductions. Application
--- heads and projection subjects must synthesize their own type.
+-- heads, projections and case subjects must synthesize their own type.
 private def annotate (s : Statement) : Nat → (ctx : Ctx) → (id : Nat) → Option Ty →
     Option (Fragment s ctx.length id)
   | 0, _, _, _ => none
   | fuel+1, ctx, id, expected => do
     match h : s.code id with
     | none => failure
+    | some (.inj first i) =>
+      let some (.neg (.both (.neg a) (.neg b))) := expected | failure
+      let x ← annotate s fuel ctx i (some (if first then a else b))
+      match first with
+      | true => return ⟨either a b, .inl x.term, .inj h x.source⟩
+      | false => return ⟨either a b, .inr x.term, .inj h x.source⟩
+    | some (.cases i j k) =>
+      let goal ← expected
+      let t ← annotate s fuel ctx i none
+      let .neg (.both (.neg a) (.neg b)) := t.ty | failure
+      let l ← annotate s fuel ctx j (some (.arr a goal))
+      let r ← annotate s fuel ctx k (some (.arr b goal))
+      return ⟨goal, .cases a b t.term l.term r.term, .cases h t.source l.source r.source⟩
     | some (.var i) =>
       if hi : i < ctx.length then
         return ⟨ctx[i], .var i, .var h hi⟩
@@ -243,11 +256,14 @@ private def witness (s : Statement) (rs : List Row) : Option (List Nat) := do
   let mut inputs := []
   for r in rs do
     let e ← step s db r
-    if let .term cs out := e then
+    match e with
+    | .term cs out =>
       match r.rule, out.ty with
       | .lam, .arr _ _ .one => inputs := collect cs out.uses true inputs
-      | .lam, _ | .proj _, _ => pure ()
+      | .lam, _ | .proj _, _ | .inj _, _ => pure ()
       | _, _ => inputs := collect cs out.uses false inputs
+    | .arms cs out => inputs := collect cs out.uses false inputs
+    | _ => pure ()
     db := db.push e
   let root ← termAt db [] db.size
   guard (root.code = s.root ∧ root.ty = s.goal ∧ root.uses = [])

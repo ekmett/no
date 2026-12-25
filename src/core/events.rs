@@ -44,9 +44,9 @@ impl Write for Stream<'_> {
 }
 
 impl Row {
-    fn product(left: usize, right: usize) -> Self {
+    fn type_node(rule: &'static str, left: usize, right: usize) -> Self {
         Self {
-            rule: "with",
+            rule,
             left,
             right,
             ..Self::default()
@@ -119,7 +119,18 @@ impl Machine<'_> {
                 right: self.ty(b)?,
                 ..Row::default()
             },
-            Node::With(a, b) => Row::product(self.ty(a)?, self.ty(b)?),
+            Node::With(a, b) => Row::type_node("with", self.ty(a)?, self.ty(b)?),
+            // The graph stores A + B as not (not A & not B). This
+            // structural fragment needs no normalization or conversion.
+            Node::Not(p) => {
+                let Node::With(l, r) = self.k.node(p) else {
+                    return Err("expected an additive sum".into());
+                };
+                let (Node::Not(a), Node::Not(b)) = (self.k.node(l), self.k.node(r)) else {
+                    return Err("expected sum components".into());
+                };
+                Row::type_node("sum", self.ty(a)?, self.ty(b)?)
+            }
             _ => return Err("type outside LF event fragment".into()),
         };
         let result = self.share(r)?;
@@ -161,6 +172,22 @@ impl Machine<'_> {
             ..Row::default()
         })?;
         Ok(uses)
+    }
+
+    fn alternatives(&self, left: usize, right: usize) -> Result<usize, String> {
+        let uses = self.rows[left].uses;
+        if uses != self.rows[right].uses {
+            return Err("unequal additive footprints".into());
+        }
+        Ok(uses)
+    }
+
+    fn handler(&mut self, id: Id, domain: usize, goal: usize) -> Result<usize, String> {
+        let ty = self.share(Row {
+            ty: LINEAR,
+            ..Row::type_node("arrow", domain, goal)
+        })?;
+        self.term(id, Some(ty))
     }
 
     fn term(&mut self, id: Id, want: Option<usize>) -> Result<usize, String> {
@@ -233,15 +260,12 @@ impl Machine<'_> {
                 let left = self.term(x, want.map(|_| expected.left))?;
                 let right = self.term(y, want.map(|_| expected.right))?;
                 let (a, b) = (self.rows[left], self.rows[right]);
-                if a.uses != b.uses {
-                    return Err("unequal additive footprints".into());
-                }
                 (
                     "pair",
-                    self.share(Row::product(a.ty, b.ty))?,
+                    self.share(Row::type_node("with", a.ty, b.ty))?,
                     left,
                     right,
-                    a.uses,
+                    self.alternatives(left, right)?,
                 )
             }
             Node::Proj(first, pair) => {
@@ -256,6 +280,39 @@ impl Machine<'_> {
                 } else {
                     ("snd", product.right, left, 0, x.uses)
                 }
+            }
+            Node::Inj(first, x) => {
+                let ty = want
+                    .filter(|_| expected.rule == "sum")
+                    .ok_or("injection expects a sum")?;
+                let domain = if first { expected.left } else { expected.right };
+                let child = self.term(x, Some(domain))?;
+                let tag = if first { "inl" } else { "inr" };
+                (tag, ty, child, 0, self.rows[child].uses)
+            }
+            Node::Cases(s, l, r) => {
+                let ty = want.ok_or("cases requires an expected type")?;
+                let subject = self.term(s, None)?;
+                let sum = self.rows[self.rows[subject].ty];
+                if sum.rule != "sum" {
+                    return Err("cases expects an additive sum".into());
+                }
+                let left = self.handler(l, sum.left, ty)?;
+                let right = self.handler(r, sum.right, ty)?;
+                let uses = self.alternatives(left, right)?;
+                // Cases is a sequence of the subject and an additive
+                // choice. Each binary step fits the same physical row.
+                let arms = self.step(Row {
+                    rule: "arms",
+                    code,
+                    env,
+                    ty,
+                    left,
+                    right,
+                    uses,
+                })?;
+                let merged = self.merge(self.rows[subject].uses, uses)?;
+                ("cases", ty, subject, arms, merged)
             }
             _ => return Err("term outside LF event fragment".into()),
         };

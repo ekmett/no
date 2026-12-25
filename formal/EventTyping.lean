@@ -21,7 +21,8 @@ private def headTag (bad : Nat) : Ty → Nat
   | .arr _ _ .one => 2
   | .arr _ _ .many => 3
   | .both .. => 4
-  | .atom i => 5+i
+  | .neg .. => 5
+  | .atom i => 6+i
   | _ => bad
 
 def compareTypes (a b : Ty) (s : Tags) : Tags :=
@@ -29,6 +30,7 @@ def compareTypes (a b : Ty) (s : Tags) : Tags :=
   match a,b with
   | .arr x y _, .arr u v _ | .both x y, .both u v =>
     compareTypes y v (compareTypes x u out)
+  | .neg x, .neg u => compareTypes x u out
   | _,_ => out
 
 theorem equal {a b s} (ok : Agree (compareTypes a b s)) : a = b ∧ Agree s := by
@@ -41,6 +43,9 @@ theorem equal {a b s} (ok : Agree (compareTypes a b s)) : a = b ∧ Agree s := b
   case both.both x y hx hy u v =>
     obtain ⟨rfl,more⟩ := hy ok
     obtain ⟨rfl,tags⟩ := hx more
+    exact ⟨rfl,(insert.mp tags).2⟩
+  case neg.neg x hx u =>
+    obtain ⟨rfl,tags⟩ := hx ok
     exact ⟨rfl,(insert.mp tags).2⟩
   all_goals repeat cases ‹Kernel.Grade›
   all_goals simp [headTag] at ok ⊢ <;> first | exact ok | omega
@@ -63,6 +68,16 @@ def demand (Γ : Ctx) (goal : Ty) : Evidence → Tags → Tags
     | _ => s.insert (0,1)
   | .fst b p, s => demand Γ (.both goal b) p s
   | .snd a p, s => demand Γ (.both a goal) p s
+  | .inl x, s =>
+    match goal with
+    | .neg (.both (.neg a) (.neg _)) => demand Γ a x s
+    | _ => s.insert (0,1)
+  | .inr x, s =>
+    match goal with
+    | .neg (.both (.neg _) (.neg b)) => demand Γ b x s
+    | _ => s.insert (0,1)
+  | .cases a b t l r, s =>
+    demand Γ (.arr b goal) r (demand Γ (.arr a goal) l (demand Γ (either a b) t s))
   | _, s => s.insert (0,1)
 
 theorem typed {Γ goal e s} (ok : Agree (demand Γ goal e s)) :
@@ -90,6 +105,18 @@ theorem typed {Γ goal e s} (ok : Agree (demand Γ goal e s)) :
   | fst b p ih | snd b p ih =>
     simp only [demand] at ok
     exact ih ok
+  | inl x ih | inr x ih =>
+    rw [demand.eq_def] at ok
+    dsimp only at ok
+    split at ok
+    · exact ih ok
+    · simp [insert] at ok
+  | cases a b t l r ht hl hr =>
+    simp only [demand] at ok
+    obtain ⟨right,more⟩ := hr ok
+    obtain ⟨left,more⟩ := hl more
+    obtain ⟨subject,rest⟩ := ht more
+    exact ⟨Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨subject,left⟩,right⟩,rest⟩
   | _ => simp [demand,insert] at ok
 
 -- The order is independent of hash table traversal. Each equation gets

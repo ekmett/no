@@ -310,8 +310,10 @@ formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 ```
 
 [EventText.lean](EventText.lean) reads opaque type and object declarations
-followed by one `%synth` goal. It supports nondependent `pi`, `->`, `-o`
-and additive `&`, with `nat` and `int` as opaque atoms. Binder groups
+followed by one `%synth` goal. It supports nondependent `pi`, `->`, `-o`,
+additive `&` and `+`, with `nat` and `int` as opaque atoms. Products bind
+more tightly than sums. The graph expands `A + B` to `not (not A & not B)`.
+Binder groups
 can use `1` or `w`. Definitions, erased binders, shadowing of atomic
 sorts and dependent types are outside this fragment. The graph must
 match the goal name, binder forms, grades and types of referenced
@@ -325,6 +327,12 @@ type. Quantitative verification from an empty linear context leaves
 no residual resources. Opaque object declarations remain unrestricted
 assumptions. The theorem concerns Lean's decoding of all three inputs.
 Equivalence with the Rust parser and event producer remains open.
+
+[CheckEvents.lean](CheckEvents.lean) treats a case as a sequence of
+the subject and two alternative handlers. The `arms` row stores a
+pending elimination. Only a matching `cases` row can supply the subject
+and combine its disjoint footprint with the handlers' common footprint.
+An injection preserves the payload's footprint.
 
 The [event proof commands](../BACKEND.md#proving-typing-and-linear-usage)
 use the same graph and source. Only `--event-values` needs the seven-field
@@ -356,7 +364,10 @@ and the weight sum suffices for `UseCount.Cert.tight`.
 [Routing.lean](Routing.lean) tracks both weight and count for a tree
 of possible derivations. A selected alternative contributes evidence
 and the other contributes an empty footprint. An additive pair requires
-evidence in both arms with matching footprints. The read mask for each
+evidence in both arms with matching footprints. A case uses this same
+constraint on its two handlers and adds the subject's footprint. The
+planner considers direct linear reads as case subjects, including
+distinct binders of the same sum type. The read mask for each
 grade uses its own index space. Restoring the original index connects
 the selected address to the typing context. [Applications.lean](Applications.lean)
 links a full or reconstructed record to the decoded goal under the

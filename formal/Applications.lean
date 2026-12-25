@@ -56,27 +56,52 @@ private def introduce {Γ : Scope}
     let x ← sub Γ l
     let y ← sub Γ r
     return Rule.pair <$> x <*> y
+  | .neg (.both (.neg a) (.neg b)) => do
+    let x ← sub Γ a
+    let y ← sub Γ b
+    return alternatives (x.map Rule.inl) (y.map Rule.inr)
+  | _ => pure none
+
+-- Only a direct linear read can be the subject of a case in this
+-- search policy. Both handler functions must exist. Each receives
+-- the same remaining outer context and one linear argument.
+private def handlers {Γ : Scope} (goal : Ty)
+    (sub : (a : Ty) → Work (Option (Rule Γ a))) : Ty → Work (Option (Rule Γ goal))
+  | .neg (.both (.neg a) (.neg b)) => do
+    let some l ← sub (.arr a goal) | return none
+    let some r ← sub (.arr b goal) | return none
+    return some (.cases (.read true) l r)
   | _ => pure none
 
 -- A premise descends one application level. A curried head need not
 -- spend another level for each sibling argument. At the frontier we
 -- still allow introductions, variables and projections. Exhausting the
 -- separate work budget aborts the plan instead of fabricating a failure.
-private def search : Nat → Nat → (Γ : Scope) → (goal : Ty) → Work (Option (Rule Γ goal))
-  | 0, _, _, _ => failure
-  | depth+1, rounds, Γ, goal => do
+private def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) → Work (Option (Rule Γ goal))
+  | 0, _, _, _, _ => failure
+  | depth+1, rounds, spent, Γ, goal => do
     spend
     guard ((members true Γ).length ≤ 256 ∧ (members false Γ).length ≤ 256)
-    let mut ways ← introduce (Γ:=Γ) (search depth rounds) goal
+    let mut ways ← introduce (Γ:=Γ) (search depth rounds spent) goal
     let premise : (a : Ty) → Work (Option (Rule Γ a)) := fun a => match rounds with
       | 0 => pure none
-      | n+1 => search depth n Γ a
+      | n+1 => search depth n spent Γ a
+    -- Count consumed sum subjects by type during planning only. Keep
+    -- all positions in the actual scope and read masks. Equal-typed
+    -- binders remain distinct and the arithmetic checks their identities.
+    let mut used := spent
     let mut seen : Std.HashSet (Ty × Bool) := ∅
     for (a,q) in Γ do
+      if q && used.contains a then
+        used := used.erase a
+        continue
       if seen.contains (a,q) then continue
       seen := seen.insert (a,q)
       let branch ← eliminate goal premise a (Rule.read q)
       ways := alternatives ways branch
+      if q then
+        let arm ← handlers goal (search depth rounds (a::spent) Γ) a
+        ways := alternatives ways arm
     return ways
 
 -- A projection may repeat a previously assembled prefix in both arms.
@@ -95,14 +120,19 @@ private def measure {Γ a} (r : Rule Γ a) (conditional : Bool) (depth : Nat) : 
   | .pair x y =>
     measure x conditional (depth-1)
     measure y conditional (depth-1)
-  | .fst t | .snd t => measure t conditional (depth-1)
+  | .fst t | .snd t | .inl t | .inr t => measure t conditional (depth-1)
+  | .cases s x y =>
+    spend 2
+    measure s conditional (depth-1)
+    measure x conditional (depth-1)
+    measure y conditional (depth-1)
   | .choice x y =>
     spend 4
     measure x true (depth-1)
     measure y true (depth-1)
 
 def derive (s : EventText.Signature) : Option (Rule (outer s.globals) s.target.ty) := do
-  let (some r,_) ← (search 256 4 (outer s.globals) s.target.ty).run 16384 | failure
+  let (some r,_) ← (search 256 4 [] (outer s.globals) s.target.ty).run 16384 | failure
   let _ ← (measure r false 256).run 4093
   return r
 
@@ -112,6 +142,14 @@ private structure Output where
   cells : List Nat
   w : Nat
   c : Nat
+
+private def Output.sequence (l r : Output) : Output :=
+  let w := l.w + r.w
+  let c := l.c + r.c
+  ⟨w::c::(l.cells ++ r.cells),w,c⟩
+
+private def Output.paired (l r : Output) : Output :=
+  ⟨l.cells ++ r.cells,l.w,l.c⟩
 
 private def visit (g : EventText.Graph) (i : Nat) (off : α)
     (k : CheckEvents.Node → Option α) : Option α :=
@@ -149,22 +187,31 @@ private def produce (g : EventText.Graph) {Γ a} (r : Rule Γ a)
     let (j,k) ← visit g i (0,0) fun | .app j k => some (j,k) | _ => none
     let l ← produce g f depth j conditional
     let r ← produce g x depth k conditional
-    let cells := l.cells ++ r.cells
-    if !q then return ⟨cells,l.w,l.c⟩
-    let w := l.w + r.w
-    let c := l.c + r.c
-    return ⟨w::c::cells,w,c⟩
+    if !q then return ⟨l.cells ++ r.cells,l.w,l.c⟩
+    return l.sequence r
   | .pair x y =>
     let (j,k) ← visit g i (0,0) fun | .pair j k => some (j,k) | _ => none
     let l ← produce g x depth j conditional
     let r ← produce g y depth k conditional
-    return ⟨l.cells ++ r.cells,l.w,l.c⟩
+    return l.paired r
   | .fst p =>
     let j ← visit g i 0 fun | .proj true j => some j | _ => none
     produce g p depth j conditional
   | .snd p =>
     let j ← visit g i 0 fun | .proj false j => some j | _ => none
     produce g p depth j conditional
+  | .inl p =>
+    let j ← visit g i 0 fun | .inj true j => some j | _ => none
+    produce g p depth j conditional
+  | .inr p =>
+    let j ← visit g i 0 fun | .inj false j => some j | _ => none
+    produce g p depth j conditional
+  | .cases subject left right =>
+    let (j,k,m) ← visit g i (0,0,0) fun | .cases j k m => some (j,k,m) | _ => none
+    let s ← produce g subject depth j conditional
+    let l ← produce g left depth k conditional
+    let r ← produce g right depth m conditional
+    return s.sequence (l.paired r)
   | .choice x y =>
     let first := produce g x depth i true
     let l ← first <|> produce g x depth 0 true

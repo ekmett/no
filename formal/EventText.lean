@@ -16,18 +16,21 @@ inductive Form where
   | atom (n : Nat)
   | arr (named : Bool) (g : Grade) (a b : Form)
   | both (a b : Form)
+  | neg (a : Form)
   deriving DecidableEq
 
 def Form.ty : Form → Ty
   | .atom n => .atom n
   | .arr _ g a b => .arr a.ty b.ty g
   | .both a b => .both a.ty b.ty
+  | .neg a => .neg a.ty
 
 -- A grouped binder repeats its domain once per name. Charge expanded
 -- occurrences against one signature budget before converting to Core.
 private def remaining : Nat → Form → Nat → Option Nat
   | 0, _, _ | _, _, 0 => none
   | _+1, .atom _, k+1 => some k
+  | n+1, .neg a, k+1 => remaining n a k
   | n+1, .arr _ _ a b, k+1 | n+1, .both a b, k+1 => do
     remaining n b (← remaining n a k)
 
@@ -43,6 +46,22 @@ private def quantity : String → Option Grade
   | "1" => some .one
   | "w" => some .many
   | _ => none
+
+-- Products bind more tightly than sums. Both associate to the left.
+-- Expand sums exactly as the LF parser does before comparing graph types.
+private def chain (next : List String → Option (Form × List String))
+    (op : String) (join : Form → Form → Form) (input : List String) :
+    Option (Form × List String) := do
+  let (first,rest) ← next input
+  let mut a := first
+  let mut more := rest
+  for _ in [:256] do
+    let symbol :: tail := more | break
+    if symbol != op then break
+    let (b,after) ← next tail
+    a := join a b
+    more := after
+  return (a,more)
 
 -- A binder shadowing an atom is outside the nondependent fragment.
 mutual
@@ -79,14 +98,8 @@ private def form (atoms : List String) : Nat → List String → Option (Form ×
   | 0, _ => none
   | n+1, "pi" :: rest => products atoms n [] rest
   | n+1, input => do
-    let (first,rest) ← leaf atoms n input
-    let mut a := first
-    let mut more := rest
-    for _ in [:256] do
-      let "&" :: tail := more | break
-      let (b,after) ← leaf atoms n tail
-      a := .both a b
-      more := after
+    let product := chain (leaf atoms n) "&" .both
+    let (a,more) ← chain product "+" (fun x y => .neg (.both (.neg x) (.neg y))) input
     match more with
     | op :: tail =>
       if op == "->" || op == "-o" then
@@ -98,7 +111,7 @@ end
 
 def signature (src : String) : Option Signature := do
   guard (src.utf8ByteSize ≤ 262144)
-  let mut input := FindText.tokens (src.replace "-o" " -o ")
+  let mut input := FindText.tokens ((src.replace "-o" " -o ").replace "+" " + ")
   let mut names := []
   let mut atoms := ["int","nat"]
   let mut objs := []
@@ -190,6 +203,15 @@ private def cell (s : Signature) (cells : Array Cell) (line : String) : Option C
       guard (s.objects[index]? = some (name,t))
       return ⟨.code (.global index),[i],1,1⟩
     | _ => failure
+  | ["cases",x,y,z] =>
+    let (i,scrut) ← get x
+    let (j,left) ← get y
+    let (k,right) ← get z
+    let .code _ := scrut.decl | failure
+    let .code _ := left.decl | failure
+    let .code _ := right.decl | failure
+    return ⟨.code (.cases i j k),[i,j,k],scrut.size+left.size+right.size+1,
+      max scrut.depth (max left.depth right.depth)+1⟩
   | [kind,q,x,y] =>
     guard (kind == "arrow" || kind == "pi")
     let (i,a) ← get x
@@ -208,6 +230,10 @@ private def cell (s : Signature) (cells : Array Cell) (line : String) : Option C
       | _,_,_ => none
     return ⟨decl,[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
   | ["var",x] => return { decl := .code (.var (← number x)) }
+  | ["not",x] =>
+    let (i,a) ← get x
+    let .ty t := a.decl | failure
+    return ⟨.ty (.neg t),[i],a.size+1,a.depth+1⟩
   | [kind,x] =>
     let (i,a) ← get x
     let .code _ := a.decl | failure
@@ -215,6 +241,8 @@ private def cell (s : Signature) (cells : Array Cell) (line : String) : Option C
       | "lam" => some (Node.lam i)
       | "fst" => some (.proj true i)
       | "snd" => some (.proj false i)
+      | "inl" => some (.inj true i)
+      | "inr" => some (.inj false i)
       | _ => none
     return ⟨.code node,[i],a.size+1,a.depth+1⟩
   | _ => failure
@@ -260,6 +288,7 @@ private def row (line : String) : Option Row := do
     | "atom" => some Rule.atom
     | "arrow" => some .arrow
     | "with" => some .both
+    | "sum" => some .sum
     | "bind" => some .bind
     | "use" => some .use
     | "merge" => some .merge
@@ -270,6 +299,10 @@ private def row (line : String) : Option Row := do
     | "pair" => some .pair
     | "fst" => some (.proj true)
     | "snd" => some (.proj false)
+    | "inl" => some (.inj true)
+    | "inr" => some (.inj false)
+    | "arms" => some .arms
+    | "cases" => some .cases
     | _ => none
   return ⟨rule, ← number c, ← number e, ← number t, ← number l, ← number r, ← number u⟩
 
@@ -286,7 +319,7 @@ private def atRow (rows : Array Row) (i : Nat) : Option Row := do
   guard (i > 0)
   rows[i-1]?
 
--- Each nontrivial application union consumes one merge row. Its recursive
+-- Each nontrivial sequential union consumes one merge row. Its recursive
 -- tail union consumes the preceding merge. Empty inputs require no row.
 private def merged (rows : Array Row) (pending x y out : Nat) : Option (List Nat) := do
   if x == 0 || y == 0 then
@@ -316,13 +349,14 @@ private def checkOrder (input : List Row) : Option Unit := do
       guard (r.env + r.ty + r.left + r.right + r.uses = 0)
       shape := (1,1)
       reusable := true
-    | .arrow | .both =>
+    | .arrow | .both | .sum =>
       guard (r.code + r.env + r.uses = 0)
-      if let .both := r.rule then guard (r.ty = 0)
+      if r.rule != .arrow then guard (r.ty = 0)
       let (a,x) ← shapes[r.left]?
       let (b,y) ← shapes[r.right]?
-      guard (a + b < 32768 ∧ max x y < 256)
-      shape := (a + b + 1, max x y + 1)
+      -- The sum abbreviation adds three negations and one product.
+      shape := if r.rule == .sum then (a+b+4,max x y+3) else (a+b+1,max x y+1)
+      guard (shape.1 ≤ 32768 ∧ shape.2 ≤ 256)
       deps := [r.left,r.right]
       reusable := true
     | .use =>
@@ -351,13 +385,23 @@ private def checkOrder (input : List Row) : Option Unit := do
       let b ← atRow rows r.left
       guard (b.code = r.code ∧ b.env = r.env ∧ b.ty = r.ty)
       deps := [r.left,r.right]
-    | .app =>
+    | .app | .cases =>
       let l ← atRow rows r.left
       let a ← atRow rows r.right
       guard (← synthesizes[r.left]?)
+      if r.rule == .cases then
+        guard (a.rule == .arms && a.code == r.code && a.env == r.env && a.ty == r.ty)
       deps := [r.left,r.right] ++ (← merged rows pending l.uses a.uses r.uses)
       pending := 0
-      infer := true
+      infer := r.rule == .app
+    | .arms =>
+      -- Each handler's arrow is constructed immediately before checking it.
+      let l ← atRow rows r.left
+      let a ← atRow rows r.right
+      deps := [l.ty,r.left,a.ty,r.right]
+    | .inj _ =>
+      guard (r.right = 0)
+      deps := [r.left]
     | .pair =>
       infer := (← synthesizes[r.left]?) && (← synthesizes[r.right]?)
       deps := [r.left,r.right,r.ty]

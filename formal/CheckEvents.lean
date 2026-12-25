@@ -119,6 +119,8 @@ inductive Node where
   | app (fn arg : Nat)
   | pair (left right : Nat)
   | proj (first : Bool) (child : Nat)
+  | inj (first : Bool) (child : Nat)
+  | cases (scrut left right : Nat)
   deriving DecidableEq
 
 structure Statement where
@@ -137,6 +139,9 @@ inductive Reads (s : Statement) : Nat → Nat → Term → Prop where
   | app : s.code k = some (.app i j) → Reads s d i f → Reads s d j x → Reads s d k (.app f x)
   | pair : s.code k = some (.pair i j) → Reads s d i x → Reads s d j y → Reads s d k (.pair x y)
   | proj : s.code k = some (.proj first i) → Reads s d i p → Reads s d k (.proj first p)
+  | inj : s.code k = some (.inj first i) → Reads s d i p → Reads s d k (.inj first p)
+  | cases : s.code k = some (.cases i j l) → Reads s d i x → Reads s d j f →
+      Reads s d l g → Reads s d k (.cases x f g)
 
 def context (s : Statement) (cs : Scope) := cs.map Binding.ty ++ s.globals
 def grades (s : Statement) (cs : Scope) :=
@@ -227,13 +232,42 @@ def proj (first : Bool) (src : s.code k = some (.proj first i))
   | true => ⟨.fst b p.term, .proj src p.source, p.typed, p.usage⟩
   | false => ⟨.snd a p.term, .proj src p.source, p.typed, p.usage⟩
 
+def inject (first : Bool) (src : s.code k = some (.inj first i))
+    (p : Fact s cs i (if first then a else b) x) : Fact s cs k (either a b) x := by
+  cases first
+  · exact ⟨.inr p.term, .inj src p.source, p.typed, p.usage⟩
+  · exact ⟨.inl p.term, .inj src p.source, p.typed, p.usage⟩
+
+-- A pair of checked handlers is a pending elimination, never a term
+-- that can be used on its own. Its footprint is common to both arms.
+structure Arms (s : Statement) (cs : Scope) where
+  code : Nat
+  subject : Nat
+  input : Ty
+  goal : Ty
+  uses : UsesList
+  finish : ∀ {xs zs}, Fact s cs subject input xs → union xs uses = some zs →
+    Fact s cs code goal zs
+
+def handlers {l c} (src : s.code k = some (.cases i j l))
+    (left : Fact s cs j (.arr a c) x) (right : Fact s cs l (.arr b c) x) :
+    Arms s cs := by
+  refine ⟨k,i,either a b,c,x,?_⟩
+  intro xs zs subject joined
+  refine ⟨.cases a b subject.term left.term right.term, .cases src subject.source left.source right.source,
+    Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨subject.typed,left.typed⟩,right.typed⟩, ?_⟩
+  obtain ⟨sep,eq⟩ := union_sound cs joined
+  rw [eq]
+  exact .seq subject.usage (.alt left.usage right.usage) sep
+
 /- Fixed-width rows. Terms reference the external code table. Other
    references index the already processed prefix, with zero reserved for
    the empty environment and footprint. Auxiliary merge rows can only
    certify a disjoint union; applications check that same relation. -/
 inductive Rule where
-  | atom | arrow | both | bind | use | merge
+  | atom | arrow | both | sum | bind | use | merge
   | var | global | lam | app | pair | proj (first : Bool)
+  | inj (first : Bool) | arms | cases
 
 structure Row where
   rule : Rule
@@ -255,6 +289,7 @@ inductive Entry (s : Statement) where
   | bind (cs : Scope)
   | usage (xs : UsesList)
   | term (cs : Scope) (out : Result s cs)
+  | arms (cs : Scope) (out : Arms s cs)
   | merged
 
 abbrev Table (s : Statement) := Array (Entry s)
@@ -311,6 +346,29 @@ private def grade : Nat → Option Grade
   | 2 => some .many
   | _ => none
 
+private def armsRow (db : Table s) (r : Row) (cs : Scope) : Option (Entry s) := do
+  let .cases i _ _ ← s.code r.code | failure
+  match ← termAt db cs r.left, ← termAt db cs r.right with
+  | ⟨j,.arr a c .one,x,left⟩, ⟨l,.arr b d .one,y,right⟩ =>
+    let ⟨src⟩ ← ensure (s.code r.code = some (.cases i j l))
+    let ⟨goal⟩ ← ensure (d = c)
+    let ⟨same⟩ ← ensure (y = x)
+    guard ((← typeAt db r.ty) = c ∧ (← useAt db r.uses) = x)
+    return .arms cs (handlers (a := a) (b := b) src left (goal ▸ same ▸ right))
+  | _,_ => failure
+
+private def casesRow (db : Table s) (r : Row) (cs : Scope) : Option (Entry s) := do
+  let .arms scope out ← entry db r.right | failure
+  let ⟨env⟩ ← ensure (scope = cs)
+  let arms : Arms s cs := env ▸ out
+  let ⟨i,t,x,subject⟩ ← termAt db cs r.left
+  let ⟨src⟩ ← ensure (i = arms.subject)
+  let ⟨input⟩ ← ensure (t = arms.input)
+  let ⟨code⟩ ← ensure (arms.code = r.code)
+  let z ← useAt db r.uses
+  let ⟨ok⟩ ← ensure (union x arms.uses = some z)
+  save db r (code ▸ arms.finish (src ▸ input ▸ subject) ok)
+
 private def lambdaRow (db : Table s) (r : Row) (cs : Scope) : Option (Entry s) := do
   let .arr a _ q ← typeAt db r.ty | failure
   let binder : Binding := ⟨r.left,a,q⟩
@@ -332,6 +390,7 @@ def step (s : Statement) (db : Table s) (r : Row) : Option (Entry s) := do
   | .atom => return .ty (← s.atom r.code)
   | .arrow => return .ty (.arr (← typeAt db r.left) (← typeAt db r.right) (← grade r.ty))
   | .both => return .ty (.both (← typeAt db r.left) (← typeAt db r.right))
+  | .sum => return .ty (either (← typeAt db r.left) (← typeAt db r.right))
   | .bind =>
     let .arr a _ q ← typeAt db r.ty | failure
     guard ((← typeAt db r.left) = a ∧ (← grade r.right) = q)
@@ -363,6 +422,14 @@ def step (s : Statement) (db : Table s) (r : Row) : Option (Entry s) := do
     save db r (globalAt (cs := cs) src decl)
   | .lam => lambdaRow db r cs
   | .app => appRow db r cs
+  | .inj first =>
+    let .neg (.both (.neg a) (.neg b)) ← typeAt db r.ty | failure
+    let ⟨i,t,_,p⟩ ← termAt db cs r.left
+    let ⟨src⟩ ← ensure (s.code r.code = some (.inj first i))
+    let ⟨ty⟩ ← ensure (t = if first then a else b)
+    save db r (inject (a := a) (b := b) first src (ty ▸ p))
+  | .arms => armsRow db r cs
+  | .cases => casesRow db r cs
   | .pair =>
     match ← termAt db cs r.left, ← termAt db cs r.right with
     | ⟨i,_,x,l⟩, ⟨j,_,y,q⟩ =>

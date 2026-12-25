@@ -183,14 +183,36 @@ with tempfile.TemporaryDirectory() as tmp:
     run(replay, "--verify-projection", pin, plan, deep, nonce, claim, proof, reject=True)
     reject_graph(wide.replace("\nfst ", "\nsnd ", 1))
 
-    # Same binder, same type, different projections. Use an unrestricted
-    # binder so *only* the selector sum rules out both on and both off.
-    plan_for("a : type. %synth use : (a & a) -> a.")
-    left, right = [encode(f"x => {side} x")[1].split()[1:] for side in ("fst", "snd")]
-    for x, y in [(left, right), (right, left)]:
-        assert x[0] == y[1] != x[1]
-        merged = [x[0], y[1], *splice_reads(x[2:], y[2:])]
-        refute("$values " + " ".join(merged) + "\n", ["add"])
+    # Same binder, same type, different projection or injection. Use an
+    # unrestricted binder so only the selector sum rules out both on or off.
+    for target, sides in [("(a & a) -> a", ("fst", "snd")), ("a -> a + a", ("inl", "inr"))]:
+        plan_for(f"a : type. %synth use : {target}.")
+        left, right = [encode(f"x => {side} x")[1].split()[1:] for side in sides]
+        for x, y in [(left, right), (right, left)]:
+            assert x[0] == y[1] != x[1]
+            merged = [x[0], y[1], *splice_reads(x[2:], y[2:])]
+            refute("$values " + " ".join(merged) + "\n", ["add"])
+
+    # Elimination needs both handlers. Both capture x in the valid term,
+    # while replacing just the second arm can drop or duplicate x.
+    captured = ("a : type. b : type. join : a -o a -o b. one : a -o b. three : a -o a -o a -o b. "
+                "%synth use : pi (1 x : a) (1 s : a + a). b.")
+    source.write_text(captured.replace("(1 x", "(w x"))
+    invalid = [compile_term(f"x s => cases s (u => join x u) (v => {body})")
+               for body in ("one v", "three v x x")]
+    plan_for(captured)
+    encode("x s => cases s (u => join x u) (v => join v x)")
+    for graph in invalid:
+        reject_graph(graph.replace("\npi w ", "\npi 1 "))
+
+    # The inner case and payloads are shared in the DAG. The same raw
+    # index denotes a different binder each time we enter an arm.
+    plan_for("a : type. b : type. join : a -o a -o b. %synth use : (a + a) -o (a + a) -o b.")
+    arm = "x => cases t (u => join x u) (v => join v x)"
+    encode(f"s t => cases s ({arm}) ({arm})")
+    plan_for("a : type. b : type. %synth use : a + b -o b + a.")
+    tagged, _, _ = prove("sum", "s => cases s (x => inr x) (y => inl y)")
+    reject_graph(tagged.replace("inl ", "tmp ").replace("inr ", "inl ").replace("tmp ", "inr "))
 
     # An out-of-scope variable cannot alias the first global.
     plan_for("a : type. c : a. %synth use : a -> a -> a.")

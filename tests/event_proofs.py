@@ -44,9 +44,26 @@ def propagate(plan):
                 target, value = x, cells[y]
             else:
                 z = gate[2]
-                if cells[x] is None or cells[y] is None:
+                # A case may force a handler's footprint from its body
+                # or from the result and subject. Solve in either direction.
+                if cells[x] is not None and cells[y] is not None:
+                    target, value = z, cells[x] + cells[y]
+                elif cells[z] is None:
                     continue
-                target, value = z, cells[x] + cells[y]
+                elif x == y:
+                    if cells[z] % 2:
+                        conflict = True
+                        continue
+                    target, value = x, cells[z] // 2
+                elif cells[x] is not None:
+                    target, value = y, cells[z] - cells[x]
+                elif cells[y] is not None:
+                    target, value = x, cells[z] - cells[y]
+                else:
+                    continue
+                if value < 0:
+                    conflict = True
+                    continue
             if value is None:
                 continue
             if cells[target] is None:
@@ -143,12 +160,39 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("a : type. b : type. %synth ids : (a -o a) & (b -o b).")
     prove(source, "ids = <x => x, y => y>.", "scoped")
 
+    # Equal-typed global handlers can have identical numeric event addresses.
+    # The public plan must still bind the order in this particular graph.
+    source.write_text("a : type. b : type. f : a -o b. g : a -o b. %synth use : a + a -o b.")
+    prove(source, "use = s => cases s f g.", "arms")
+    compile_term(source, "use = s => cases s g f.")
+    run(lean, "--link-events", dag, source, plan, short, reject=True)
+    source.write_text("a : type. b : type. %synth use : a + b -o b + a.")
+    prove(source, "use = s => cases s (u => inr u) (v => inl v).", "injections")
+    # Swap the two tags without disturbing sharing, scope or resource use.
+    wrong = dag.read_text().replace("inl ", "tmp ").replace("inr ", "inl ").replace("tmp ", "inr ")
+    refute(wrong, "case payload", typing=True)
+
+    # Strengthen one binder. The right arm alone drops the capture, or
+    # both handlers agree but consume the subject itself a second time.
+    for label, decls, args, body in [
+        ("missing capture", "f : a -o a -o b. g : a -o b.", "(w x : a) (1 s : a + a)",
+         "x s => cases s (u => f x u) g"),
+        ("reused subject", "k : a + a -o a -o b.", "(w s : a + a)",
+         "s => cases s (x => k s x) (y => k s y)"),
+    ]:
+        raw = f"a : type. b : type. {decls} %synth use : pi {args}. b."
+        source.write_text(raw)
+        graph = compile_term(source, f"use = {body}.")
+        source.write_text(raw.replace("(w ", "(1 "))
+        refute(graph.replace("\npi w ", "\npi 1 "), label)
+
     # Each redirect preserves closed, empty use. The declared and required
     # types differ in an atom, an arrow grade or a binary constructor.
     for label, target, body in [
         ("atom", "a -> b -> a", "x"),
         ("grade", "(a -> a) -> (a -o a) -> (a -> a)", "x"),
         ("constructor", "(a & a) -> (a -> a) -> a & a", "x"),
+        ("sum", "(a + b) -> (b + b) -> a + b", "x"),
         ("projection", "(a & b) -> (b & b) -> a", "fst x"),
         ("shared", "a -> b -> a & a", "<x,x>"),
     ]:

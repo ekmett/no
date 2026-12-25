@@ -71,6 +71,9 @@ inductive Rule : Scope → Ty → Type where
   | pair : Rule Γ a → Rule Γ b → Rule Γ (.both a b)
   | fst : Rule Γ (.both a b) → Rule Γ a
   | snd : Rule Γ (.both a b) → Rule Γ b
+  | inl : Rule Γ a → Rule Γ (either a b)
+  | inr : Rule Γ b → Rule Γ (either a b)
+  | cases : Rule Γ (either a b) → Rule Γ (.arr a c) → Rule Γ (.arr b c) → Rule Γ c
   | choice : Rule Γ a → Rule Γ a → Rule Γ a
 
 structure Block where
@@ -96,6 +99,17 @@ def read (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) : Block :=
       if lin then i+13 else 0, if lin then on else 0,
       fun v => .var (restore lin Γ (v (i+4)).log2)⟩
 
+-- Application sequences two computations. Pair introduction checks
+-- both arms against the same footprint. Case elimination uses both
+-- operations, first the subject and then the two agreeing handlers.
+private def sequence (i : Nat) (l r : Block) (e : Values → Evidence) : Block :=
+  ⟨List.replicate 2 none ++ (l.slots ++ r.slots),
+    l.gates ++ r.gates ++ [.add l.w r.w i,.add l.c r.c (i+1)],i,i+1,e⟩
+
+private def paired (l r : Block) : Block :=
+  ⟨l.slots ++ r.slots,l.gates ++ r.gates ++ [.eq l.w r.w,.eq l.c r.c],
+    l.w,l.c,fun v => .pair (l.term v) (r.term v)⟩
+
 def build {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
   match r with
   | .read lin => read Γ a lin on i
@@ -110,9 +124,7 @@ def build {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
   | .app true (a := d) f x =>
     let l := build f on (i+2)
     let r := build x on (i+2+l.slots.length)
-    ⟨List.replicate 2 none ++ (l.slots ++ r.slots),
-      l.gates ++ r.gates ++ [.add l.w r.w i,.add l.c r.c (i+1)],
-      i,i+1,fun v => .app .one d (l.term v) (r.term v)⟩
+    sequence i l r fun v => .app .one d (l.term v) (r.term v)
   | .app false (a := d) f x =>
     let l := build f on i
     let r := build x on (i+l.slots.length)
@@ -121,14 +133,24 @@ def build {Γ a} (r : Rule Γ a) (on i : Nat) : Block :=
   | .pair x y =>
     let l := build x on i
     let r := build y on (i+l.slots.length)
-    ⟨l.slots ++ r.slots,l.gates ++ r.gates ++ [.eq l.w r.w,.eq l.c r.c],
-      l.w,l.c,fun v => .pair (l.term v) (r.term v)⟩
+    paired l r
   | .fst (b := d) p =>
     let b := build p on i
     { b with term := fun v => .fst d (b.term v) }
   | .snd (a := d) p =>
     let b := build p on i
     { b with term := fun v => .snd d (b.term v) }
+  | .inl x =>
+    let b := build x on i
+    { b with term := fun v => .inl (b.term v) }
+  | .inr y =>
+    let b := build y on i
+    { b with term := fun v => .inr (b.term v) }
+  | .cases (a:=x) (b:=y) subject left right =>
+    let s := build subject on (i+2)
+    let l := build left on (i+2+s.slots.length)
+    let r := build right on (i+2+s.slots.length+l.slots.length)
+    sequence i s (paired l r) fun v => .cases x y (s.term v) (l.term v) (r.term v)
   | .choice x y =>
     let l := build x i (i+4)
     let r := build y (i+1) (i+4+l.slots.length)
@@ -208,7 +230,7 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
         rw [eqs.1,eqs.2.1,eqs.2.2]
         exact used
   | app q f x hf hx =>
-    cases q <;> simp only [build,independent] at fixed pass ⊢
+    cases q <;> simp only [build,sequence,independent] at fixed pass ⊢
     · obtain ⟨⟨l,r⟩,eqs⟩ := pass
       have fn := hf (split fixed).1 l
       have arg := hx (split fixed).2 r
@@ -235,7 +257,7 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
         rw [← eqs.1,← eqs.2]
         exact ⟨Bool.and_eq_true_iff.mpr ⟨a,b⟩,.seq u w⟩
   | pair x y hx hy =>
-    simp only [build,independent] at fixed pass ⊢
+    simp only [build,paired,independent] at fixed pass ⊢
     obtain ⟨⟨l,r⟩,eqs⟩ := pass
     have first := hx (split fixed).1 l
     have second := hy (split fixed).2 r
@@ -245,9 +267,30 @@ theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
     obtain ⟨b,w⟩ := second.2 active
     rw [← eqs.1,← eqs.2] at w
     exact ⟨Bool.and_eq_true_iff.mpr ⟨a,b⟩,.alt u w⟩
-  | fst p ih | snd p ih =>
+  | fst p ih | snd p ih | inl p ih | inr p ih =>
     simp only [build] at fixed pass ⊢
     exact ih fixed pass
+  | cases s x y hs hx hy =>
+    simp only [build,sequence,paired,independent] at fixed pass ⊢
+    obtain ⟨⟨scrut,⟨⟨l,r⟩,same⟩⟩,sum⟩ := pass
+    obtain ⟨subjectSlots,handlers⟩ := split (split fixed).2
+    simp only [List.length_replicate] at subjectSlots handlers
+    have subject := hs subjectSlots scrut
+    have left := hx (split handlers).1 l
+    have right := hy (split handlers).2 r
+    simp [Accept,Gate.holds] at same sum
+    rw [← sum.1,← sum.2]
+    constructor
+    · intro off
+      have u := subject.1 off
+      have w := left.1 off
+      omega
+    · intro active
+      obtain ⟨a,u⟩ := subject.2 active
+      obtain ⟨b,v⟩ := left.2 active
+      obtain ⟨c,w⟩ := right.2 active
+      rw [← same.1,← same.2] at w
+      exact ⟨Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨a,b⟩,c⟩,.seq u (.alt v w)⟩
   | choice x y hx hy =>
     simp only [build,independent] at fixed pass ⊢
     obtain ⟨⟨l,r⟩,eqs⟩ := pass

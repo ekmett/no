@@ -57,10 +57,10 @@ single `%synth` goal. They resolve the graph's constants against that
 signature and check that the canonical graph names the original goal.
 The graph supplies the syntax of the proposed term. The event machine
 checks the term itself independently of LF proof-term inference. It
-supports variables, object constants, lambdas, application, additive pairs
-and projections over atomic types, nondependent linear or unrestricted
-arrows, and additive products. Dependent conversion and erased binders
-remain outside this fragment.
+supports variables, object constants, lambdas, application, additive
+pairs and projections, injections and case analysis. Types include atoms,
+nondependent linear or unrestricted arrows, products `A & B` and sums
+`A + B`. Dependent conversion and erased binders remain outside this fragment.
 
 Each line after `NO-EVENTS-1` has seven fields.
 
@@ -76,13 +76,22 @@ and trailing rows. Both commands charge the ordinary `--steps` budget.
 
 | Rule | What the row establishes |
 | --- | --- |
-| `atom`, `arrow`, `with` | An atom's code identifies its declaration. The binary constructors use two type addresses. An arrow carries its grade in the type field, 1 for linear and 2 for unrestricted. |
+| `atom`, `arrow`, `with`, `sum` | An atom's code identifies its declaration. The binary constructors use two type addresses. An arrow carries its grade in the type field, 1 for linear and 2 for unrestricted. |
 | `bind` | Extend the parent environment with the domain and grade of the expected arrow, recorded in left and right. The row address is the binder identity. |
 | `var`, `const` | Resolve the code at this use. A variable's left address must be the binder selected by the de Bruijn index in this environment. A linear read consumes its singleton footprint. |
 | `use`, `merge` | A use cell links a linear binder to a tail of smaller binder addresses. Each merge step combines two disjoint ordered lists. Interning cells gives equal sets the same address, independent of consumption order. |
 | `app` | The left premise has arrow type and the right premise has its domain type. Combine disjoint footprints. An unrestricted argument must capture no linear inputs. |
 | `pair`, `fst`, `snd` | Both alternatives require identical footprints. A projection preserves the footprint of the pair. |
+| `inl`, `inr` | Check the payload at the selected summand of the expected sum. Keep its footprint. |
+| `arms` | Check the two handlers at `A -o C` and `B -o C` in the same environment, with the same footprint. Record their common result type `C`. |
+| `cases` | Check the left premise at `A + B`. Merge its footprint with the disjoint footprint of the `arms` row on the right. Both rows refer to the same case node. |
 | `lam` | The body in the right premise uses the extended environment in the left. Discharge a linear binder exactly once. |
+
+For example, in `cases s (u => join x u) (v => join v x)`, both
+handlers consume the outer `x` and their own payload. After discharging
+`u` and `v`, the common footprint is just `x`. The final row combines
+it with `s`. Dropping `x` in one arm or reading `s` again in both arms
+fails. The two rows keep the event width fixed for a three-child term.
 
 The final row must prove the original goal in an empty local environment
 with an empty footprint. [The tests](tests/events.py) include a term with
@@ -121,14 +130,16 @@ claim=$("$replay" --prove-fri "$root" "$d/plan" "$d/open" "$d/nonce" "$d/proof")
 
 [EventProof.lean](formal/EventProof.lean) builds the plan from the public
 graph and [decoded signature](formal/EventText.lean). It resolves names
-and binder indices, reads function and product annotations and records
-the graph bytes as public constants. Each occurrence of a shared node
-has its own lexical context.
+and binder indices, derives type annotations and records the graph bytes
+as public constants. Each occurrence of a shared node has its own lexical
+context. Swapping two global handlers of the same type can leave numeric
+event addresses unchanged. The public graph still fixes their names.
 
 [EventTyping.lean](formal/EventTyping.lean) compares each variable's or
 global's declared type with the type required at its use. It walks the
 two trees together. An equality gate compares the corresponding tags
-for the atom index, arrow grade or additive product. Repeated pairs of
+for the atom index, arrow grade, product or negation. The graph expands
+`A + B` to `not (not A & not B)`. Repeated pairs of
 tags share one equation after lookup. For example, in a context with
 `x : a` and `y : b` unrestricted, the bodies `x` and `y` both use no
 linear resources. If the goal is `a`, the second plan requires the
@@ -253,7 +264,13 @@ choice are inactive. A disabled read uses the mask 1 and contributes
 zero weight and count. Thus `fst p` and `snd p` can have distinct
 openings even when `p` offers two identical types.
 
-An additive pair checks **both** arms with matching weight and count.
+An injection selects one summand. An additive pair checks **both** arms
+with matching weight and count. A case first consumes a sum and then
+checks both handlers with the same remaining resources. The source-only
+planner takes case subjects directly from linear binders. Nested cases
+may consume distinct binders of the same sum type. The read masks keep
+their identities separate.
+
 Linear application adds the two footprints. An unrestricted argument
 must use no linear resource. A linear lambda with activation `s` and
 output `(w,n)` requires body `(2w+s,n+s)`. Both root totals must be
