@@ -7,8 +7,6 @@ use std::collections::{BTreeSet, HashMap};
 
 struct Axis {
     slot: Id,
-    // Starting value and exclusive cumulative rank of each run.
-    ranges: Vec<(Word, usize)>,
     width: usize,
     // Each distinct vector of dependent offsets owns consecutive ranks.
     lanes: Vec<Lane>,
@@ -16,6 +14,7 @@ struct Axis {
 
 struct Lane {
     end: usize,
+    ranges: RankedRuns,
     members: Vec<(Id, bool, Word)>,
 }
 
@@ -48,25 +47,22 @@ impl Product {
         assert!(rank < self.size);
         for axis in &self.axes {
             let offset = rank % axis.width;
-            let j = axis.ranges.partition_point(|&(_, end)| end <= offset);
-            let mut n = axis.ranges[j].0;
-            let start = if j == 0 { 0 } else { axis.ranges[j - 1].1 };
-            p.add(&mut n, Word::small(offset - start));
+            let i = axis.lanes.partition_point(|lane| lane.end <= offset);
+            let lane = &axis.lanes[i];
+            let start = lane.end - lane.ranges.len();
+            let n = lane.ranges.select(p, offset - start);
             rank /= axis.width;
             if !bind(s, axis.slot, n) {
                 return false;
             }
-            if !axis.lanes.is_empty() {
-                let i = axis.lanes.partition_point(|lane| lane.end <= offset);
-                for &(id, reflected, mut value) in &axis.lanes[i].members {
-                    if reflected {
-                        p.sub(&mut value, n)
-                    } else {
-                        p.add(&mut value, n)
-                    }
-                    if !bind(s, id, value) {
-                        return false;
-                    }
+            for &(id, reflected, mut value) in &lane.members {
+                if reflected {
+                    p.sub(&mut value, n)
+                } else {
+                    p.add(&mut value, n)
+                }
+                if !bind(s, id, value) {
+                    return false;
                 }
             }
         }
@@ -144,13 +140,19 @@ enum Cover {
 }
 
 fn axis(p: &mut Pool, slot: Id, spans: Vec<(Word, Word)>, cover: Cover) -> Result<Axis, String> {
-    let ranges = crate::scalar::ranked_runs(p, spans, cover == Cover::Hull)?;
-    let width = ranges.last().ok_or("empty axis")?.1;
+    let ranges = RankedRuns::union(p, spans, cover == Cover::Hull)?;
+    let width = ranges.len();
+    if width == 0 {
+        return Err("empty axis".into());
+    }
     Ok(Axis {
         slot,
-        ranges,
         width,
-        lanes: Vec::new(),
+        lanes: vec![Lane {
+            end: width,
+            ranges,
+            members: vec![],
+        }],
     })
 }
 
@@ -228,16 +230,15 @@ fn coordinates(
         });
         let mut result = Axis {
             slot,
-            ranges: vec![],
             width: 0,
             lanes: vec![],
         };
         for (offsets, spans) in lanes {
-            let base = result.width;
-            for (lo, end) in crate::scalar::ranked_runs(p, spans, false)? {
-                result.width = base.checked_add(end).ok_or("axis overflow")?;
-                result.ranges.push((lo, result.width));
-            }
+            let ranges = RankedRuns::union(p, spans, false)?;
+            result.width = result
+                .width
+                .checked_add(ranges.len())
+                .ok_or("axis overflow")?;
             let members = group[1..]
                 .iter()
                 .zip(offsets)
@@ -245,6 +246,7 @@ fn coordinates(
                 .collect();
             result.lanes.push(Lane {
                 end: result.width,
+                ranges,
                 members,
             });
         }

@@ -84,7 +84,7 @@ fn runs(p: &Pool, spans: impl IntoIterator<Item = Span>) -> Vec<Span> {
 }
 
 // Images of disjoint private intervals can overlap or arrive out of order.
-fn ordered_union(p: &Pool, mut images: Vec<Span>, fuel: &mut usize) -> Result<Vec<Span>, String> {
+fn order(p: &Pool, images: &mut [Span]) -> usize {
     let mut comparisons = 0;
     images.sort_unstable_by(|a, b| {
         comparisons += 1;
@@ -96,7 +96,11 @@ fn ordered_union(p: &Pool, mut images: Vec<Span>, fuel: &mut usize) -> Result<Ve
             std::cmp::Ordering::Greater
         }
     });
-    spend(fuel, comparisons + images.len())?;
+    comparisons
+}
+
+fn ordered_union(p: &Pool, mut images: Vec<Span>, fuel: &mut usize) -> Result<Vec<Span>, String> {
+    spend(fuel, order(p, &mut images) + images.len())?;
     Ok(runs(p, images))
 }
 
@@ -117,32 +121,100 @@ fn intersect(p: &Pool, a: &[Span], b: &[Span]) -> Vec<Span> {
     out
 }
 
-// Compute exclusive rank ends for the finite answer experiment.
-#[cfg(test)]
-pub(crate) fn ranked_runs(
-    p: &mut Pool,
-    spans: Vec<(Word, Word)>,
-    hull: bool,
-) -> Result<Vec<(Word, usize)>, String> {
-    let images = spans.into_iter().map(|(a, b)| Span(a, b)).collect();
-    let mut fuel = usize::MAX;
-    let mut runs = ordered_union(p, images, &mut fuel)?;
-    if hull && runs.len() > 1 {
-        runs[0].1 = runs.last().unwrap().1;
-        runs.truncate(1);
+// A run stores its first value and exclusive rank end. Neither the
+// origin nor the distance across a gap needs to fit in a machine word.
+pub(crate) struct RankedRuns(Box<[(Word, usize)]>);
+
+impl RankedRuns {
+    fn from_ordered(p: &mut Pool, spans: Vec<Span>) -> Option<Self> {
+        let mut end = 0usize;
+        let mut index = Vec::with_capacity(spans.len());
+        for span in spans {
+            end = end.checked_add(span.width(p)?)?;
+            index.push((span.0, end));
+        }
+        Some(Self(index.into_boxed_slice()))
     }
-    if !runs.windows(2).all(|pair| p.less(pair[0].1, pair[1].0)) {
-        return Err("overlapping answer ranges".into());
+
+    #[cfg(test)]
+    pub(crate) fn union(
+        p: &mut Pool,
+        spans: Vec<(Word, Word)>,
+        hull: bool,
+    ) -> Result<Self, String> {
+        let mut images = spans
+            .into_iter()
+            .map(|(a, b)| Span(a, b))
+            .collect::<Vec<_>>();
+        order(p, &mut images);
+        let mut spans = runs(p, images);
+        if hull && spans.len() > 1 {
+            spans[0].1 = spans.last().unwrap().1;
+            spans.truncate(1);
+        }
+        Self::from_ordered(p, spans).ok_or_else(|| "axis too wide".into())
     }
-    let mut end = 0usize;
-    runs.into_iter()
-        .map(|r| {
-            end = end
-                .checked_add(r.width(p).ok_or("axis too wide")?)
-                .ok_or("rank overflow")?;
-            Ok((r.0, end))
-        })
-        .collect()
+
+    // Clip and union closed holes before counting their complement.
+    // None means rank overflow. An empty complement has zero ranks.
+    pub(crate) fn excluding(
+        p: &mut Pool,
+        (low, high): (Word, Word),
+        holes: impl Iterator<Item = (Word, Word)>,
+    ) -> Option<Self> {
+        let outer = Span(low, high);
+        let mut cuts: Vec<_> = holes.map(|(l, h)| outer.meet(p, Span(l, h))).collect();
+        order(p, &mut cuts);
+        let mut spans = Vec::new();
+        let mut start = low;
+        for Span(mut l, h) in runs(p, cuts) {
+            if p.less(start, l) {
+                p.sub(&mut l, one());
+                spans.push(Span(start, l));
+            }
+            start = h;
+            p.add(&mut start, one());
+        }
+        if !p.less(high, start) {
+            spans.push(Span(start, high));
+        }
+        Self::from_ordered(p, spans)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.last().map_or(0, |&(_, end)| end)
+    }
+
+    pub(crate) fn cost(&self) -> usize {
+        let words_per_run = size_of::<(Word, usize)>() / size_of::<usize>();
+        words_per_run * self.0.len()
+    }
+
+    fn start(&self, i: usize) -> usize {
+        if i == 0 {
+            0
+        } else {
+            self.0[i - 1].1
+        }
+    }
+
+    fn rank(&self, p: &mut Pool, mut n: Word) -> Option<usize> {
+        let j = self
+            .0
+            .partition_point(|&(lo, _)| !p.less(n, lo))
+            .checked_sub(1)?;
+        p.sub(&mut n, self.0[j].0);
+        let rank = self.start(j).checked_add(n.index_value()?)?;
+        (rank < self.0[j].1).then_some(rank)
+    }
+
+    pub(crate) fn select(&self, p: &mut Pool, rank: usize) -> Word {
+        let j = self.0.partition_point(|&(_, end)| end <= rank);
+        let mut n = self.0[j].0;
+        p.add(&mut n, Word::small(rank - self.start(j)));
+        debug_assert_eq!(self.rank(p, n), Some(rank));
+        n
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -983,6 +1055,40 @@ impl<'g, 'a> Cache<'g, 'a> {
 mod tests {
     use super::*;
     use crate::{discovery, lf::Kernel};
+
+    #[test]
+    fn rank_and_select_after_clipping_holes() {
+        let p = &mut Pool::new();
+        let values: Vec<_> = (-3..=3).map(|x| p.integer(&x.to_string())).collect();
+        let intervals: Vec<_> = (0..7).flat_map(|l| (l..7).map(move |h| (l, h))).collect();
+        for &(a, b) in &intervals {
+            for &(c, d) in &intervals {
+                let cuts = [(a, b), (c, d), (a, b)].map(|(l, h)| (values[l], values[h]));
+                let runs =
+                    RankedRuns::excluding(p, (values[1], values[5]), cuts.into_iter()).unwrap();
+                let mut count = 0;
+                for (i, &x) in values.iter().enumerate() {
+                    if (1..=5).contains(&i) && !(a..=b).contains(&i) && !(c..=d).contains(&i) {
+                        assert_eq!(runs.rank(p, x), Some(count));
+                        assert!(runs.select(p, count) == x);
+                        count += 1;
+                    } else {
+                        assert_eq!(runs.rank(p, x), None);
+                    }
+                }
+                assert_eq!(runs.len(), count);
+            }
+        }
+        let big = p.integer(&"9".repeat(90));
+        let whole = (zero(), big);
+        assert!(RankedRuns::excluding(p, whole, std::iter::empty()).is_none());
+        assert_eq!(
+            RankedRuns::excluding(p, whole, std::iter::once(whole))
+                .unwrap()
+                .len(),
+            0
+        );
+    }
 
     #[test]
     fn large_coordinates_and_machine_length_ranges() {

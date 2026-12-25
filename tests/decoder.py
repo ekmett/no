@@ -362,6 +362,16 @@ with tempfile.TemporaryDirectory() as directory:
     counts = Counter(key for key, _, _ in recovered.elements())
     assert groups == {key: (count, mass[key]) for key, count in counts.items()}
     assert "unresolved" in run(product.replace("pos : p 4", "pos : p 0"), "--draw-answers", error=True)
+    # Both factors are translated. The sparse choice belongs to the
+    # original x coordinate, so its numeric weight travels with it.
+    h = 2**270 + 1
+    term = f"(int_mul (sub x {origin}) (sub x {origin+h}))"
+    bands = f"p : int -> type = x => lt {-2*h-1} {term} & lt {term} {2*h+1}. %query all p _."
+    weights = ("--weight", f"{origin}=9")
+    traced = classes(bands, *weights)
+    assert traced == classes(bands, *weights, "--cold")
+    assert traced[1] == {f"p {origin+x}": (1, Fraction(9 if x==0 else 1,16))
+                         for x in (-1, 0, 1, 2, h-2, h-1, h, h+1)}
     # Rewind wide named values even when the same constructor has
     # multiple private witnesses for each result.
     alias=(f"one : int = int_add -1 {2**270+1}. p : int -> type. "

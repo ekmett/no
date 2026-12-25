@@ -19,7 +19,7 @@ use crate::frontend::{
 };
 use crate::lf::{Decision, Kernel};
 use crate::number::{one, zero, Pool, Word};
-use crate::scalar::{Equation, Op, Sort};
+use crate::scalar::{Equation, Op, RankedRuns, Sort};
 pub(crate) use census::bounded_census;
 pub use checkpoint::Cache;
 use checkpoint::Choice;
@@ -123,12 +123,14 @@ fn displayed(
 enum Candidates {
     Offsets(Word, Vec<usize>),
     Roots(Vec<Word>),
+    Runs(RankedRuns),
 }
 impl Candidates {
     fn len(&self) -> usize {
         match self {
             Self::Offsets(_, xs) => xs.len(),
             Self::Roots(xs) => xs.len(),
+            Self::Runs(runs) => runs.len(),
         }
     }
     fn value(&self, i: usize, p: &mut Pool) -> Word {
@@ -139,6 +141,7 @@ impl Candidates {
                 n
             }
             Self::Roots(xs) => xs[i],
+            Self::Runs(runs) => runs.select(p, i),
         }
     }
     fn cost(&self) -> usize {
@@ -146,6 +149,7 @@ impl Candidates {
         match self {
             Self::Offsets(_, xs) => words + xs.len(),
             Self::Roots(xs) => words * xs.len(),
+            Self::Runs(runs) => runs.cost(),
         }
     }
 }

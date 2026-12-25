@@ -205,6 +205,29 @@ with tempfile.TemporaryDirectory() as tmp:
                   {relation}not (ne (int_mul x y) (sub 2 x)). %query all p _ _."""
         check(src, answers("p", ((x, y) for x in range(-2, 3) for y in range(-3, 2)
                                  if x*y == 2-x and (not relation or x == y))))
+    # The exterior bounds and the omitted middle interval can come
+    # from different occurrences. Exclusions live in either coordinate.
+    h = 2**270 + 1
+    for sign in (1,-1):
+        factor = f"sub x {h}" if sign == 1 else f"sub {h} x"
+        src = f"""p : int -> int -> type = x y =>
+                  not (ne y ({factor})) & lt {-2*h-1} (int_mul x y) &
+                  lt (int_mul y x) {2*h+1} & ne y 0 & ne x 1 & ne x 1.
+                  %query all p _ _."""
+        rows = [(x, sign*(x-h)) for x in (-1, 0, 2, h-2, h-1, h+1)]
+        expected = answers("p", rows)
+        check(src, expected)
+        weights = ("--weight", f"{h+1}=7")
+        draw = run(src, "--draw", *weights)
+        assert draw == run(src, "--draw", "--cold", *weights)
+        assert sorted(line.split(") ", 1)[1] for line in draw) == expected
+        check(src, expected, "--draw-answers")
+    # Two independently supplied gaps leave three isolated values.
+    src = f"""p : int -> type = x => lt -1 x & lt x {2*h+1} &
+              lt -1 (int_mul x (sub x {h})) &
+              lt -1 (int_mul (sub x {h}) (sub x {2*h})).
+              %query all p _."""
+    check(src, answers("p", [(0,), (h,), (2*h,)]))
     # The large intermediate product exceeds a search window. Its
     # endpoints still constrain the preceding scale.
     k = 2**270+3

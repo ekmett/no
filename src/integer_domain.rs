@@ -3,7 +3,7 @@
 //! Only the width of a finite search window needs to fit in an index.
 use super::{
     affine::{negate, View},
-    one, zero, Pool, Word,
+    one, zero, Pool, RankedRuns, Word,
 };
 
 /// A free untyped input defaults to a nonnegative enumeration. A computed
@@ -23,6 +23,8 @@ pub(crate) struct Domain {
     excluded: Vec<Word>,
     origin: Origin,
 }
+
+const MAX_OFFSET: usize = 100_000;
 
 pub(crate) struct Window {
     pub base: Word,
@@ -117,18 +119,38 @@ impl Domain {
             return Ok(());
         };
         let (u, d) = other.discriminant(p, h);
-        let cap = p.floor_square_root(d).ok_or(())?;
+        let (lo, hi) = Self::centered(p, u, d).ok_or(())?;
+        self.lower(p, lo);
+        self.upper(p, hi);
+        Ok(())
+    }
+
+    // For t = 2*x-u, the opposite endpoint requires t² ≥ D. Its
+    // forbidden interval therefore uses the same inversion at D-1.
+    pub(super) fn quadratic_gap(&self, p: &mut Pool, other: View) -> Option<(Word, Word)> {
+        let low = if other.reflected { self.high } else { self.low }?;
+        let (u, mut d) = other.discriminant(p, low);
+        p.sub(&mut d, one());
+        let (lo, hi) = Self::centered(p, u, d)?;
+        (!p.less(hi, lo)).then_some((lo, hi))
+    }
+
+    fn centered(p: &mut Pool, u: Word, d: Word) -> Option<(Word, Word)> {
+        let cap = p.floor_square_root(d)?;
         let two = Word::small(2);
         let mut hi = u;
         p.add(&mut hi, cap);
         let upper = p.divide(hi, two).unwrap().0;
-        self.upper(p, upper);
         let mut lo = cap;
         p.sub(&mut lo, u);
         let lower = p.divide(lo, two).unwrap().0;
-        let lower = negate(p, lower);
-        self.lower(p, lower);
-        Ok(())
+        Some((negate(p, lower), upper))
+    }
+
+    pub(super) fn ranked(&self, p: &mut Pool, gaps: Vec<(Word, Word)>) -> Option<RankedRuns> {
+        let points = self.excluded.iter().map(|&x| (x, x));
+        RankedRuns::excluding(p, self.endpoints()?, gaps.into_iter().chain(points))
+            .filter(|r| r.len() <= MAX_OFFSET + 1)
     }
 
     // Restrict x given z=x*y. These cases follow ScalarBounds.inverse_ok.
@@ -297,7 +319,7 @@ impl Domain {
             .or_else(|| (self.origin == Origin::Input).then(zero))?;
         let high = self.high?;
         let high = distance(p, low, high)?;
-        if high > 100_000 {
+        if high > MAX_OFFSET {
             return None;
         }
         let mut excluded: Vec<_> = self

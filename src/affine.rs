@@ -4,8 +4,8 @@
 //! Nothing is written to the heap or checkpoints, so restoring a branch
 //! and collecting again gives exactly the forest of its active equations.
 use super::{
-    one, zero, BTreeMap, Candidates, Domain, Domains, Equation, Id, Incidence, Op, Pool, State,
-    Term, Window, Word,
+    one, zero, BTreeMap, Candidates, Domain, Domains, Equation, Id, Incidence, Op, Pool,
+    RankedRuns, State, Term, Window, Word,
 };
 
 #[derive(Clone, Copy)]
@@ -42,6 +42,11 @@ impl View {
         }
         n
     }
+    fn interval(self, p: &mut Pool, (lo, hi): (Word, Word)) -> (Word, Word) {
+        let (a, b) = if self.reflected { (hi, lo) } else { (lo, hi) };
+        (self.eval(p, a), self.eval(p, b))
+    }
+
     pub(super) fn inverse(self, p: &mut Pool) -> Self {
         if self.reflected {
             self
@@ -424,7 +429,79 @@ impl Projection {
             let local = self.operand(s, p, id).unwrap().domain;
             Self::consider(p, &mut best, id, &local)?;
         }
-        Ok(best.map(|(id, w)| (id, Candidates::Offsets(w.base, w.offsets()))))
+        if let Some((id, w)) = best {
+            return Ok(Some((id, Candidates::Offsets(w.base, w.offsets()))));
+        }
+        self.sparse_products(s, p, equations)
+    }
+
+    // Only when every enclosing window failed, subtract the intervals
+    // ruled out by lower square bounds. Work in the common root for
+    // intersection, then rank in the same coordinate as affine refinement.
+    fn sparse_products(
+        &self,
+        s: &State,
+        p: &mut Pool,
+        equations: &[Equation],
+    ) -> Result<Option<(Id, Candidates)>, ()> {
+        let mut groups = BTreeMap::new();
+        for e in equations.iter().filter(|e| e.op == Op::Mul) {
+            let [x, y, z] = e.ports;
+            if !s.free(x) || !s.free(y) {
+                continue;
+            }
+            let (root, f, d) = self.coordinate(p, x);
+            if d.and_then(Domain::endpoints).is_none() {
+                continue;
+            }
+            let (r, g) = self.forest.find(p, y);
+            if r != root {
+                continue;
+            }
+            let Some(out) = self.operand(s, p, z) else {
+                continue;
+            };
+            let inv = f.inverse(p);
+            let relative = g.compose(p, inv);
+            let Some(cut) = out.domain.quadratic_gap(p, relative) else {
+                continue;
+            };
+            groups
+                .entry(root)
+                .or_insert_with(|| (root, Vec::new()))
+                .1
+                .push(inv.interval(p, cut));
+        }
+        if groups.is_empty() {
+            return Ok(None);
+        }
+        // A product port can be a translated temporary. Restore the
+        // least original ID before assigning labels, weights and ranks.
+        for &id in self.forest.nodes.keys() {
+            if let Some((first, _)) = groups.get_mut(&self.forest.find(p, id).0) {
+                *first = (*first).min(id);
+            }
+        }
+        let mut best: Option<(Id, RankedRuns)> = None;
+        for (id, mut cuts) in groups.into_values() {
+            let operand = self.operand(s, p, id).unwrap();
+            for cut in &mut cuts {
+                *cut = operand.view.interval(p, *cut);
+            }
+            let Some(runs) = operand.domain.ranked(p, cuts) else {
+                continue;
+            };
+            if runs.len() == 0 {
+                return Err(());
+            }
+            if best
+                .as_ref()
+                .is_none_or(|(slot, prev)| (runs.len(), id) < (prev.len(), *slot))
+            {
+                best = Some((id, runs));
+            }
+        }
+        Ok(best.map(|(id, runs)| (id, Candidates::Runs(runs))))
     }
 
     pub fn refine(

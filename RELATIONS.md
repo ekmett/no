@@ -1017,6 +1017,17 @@ output itself is `t*x+b` for `t = ±1`, shift the other factor first
 using `x*(y-t) = b`. The [affine laws](formal/AffineView.lean) prove
 the shift, the root characterization and the interval enclosure.
 
+An interval can be too wide even when only a few values survive.
+For `H = 2^270 + 1`, the inequality `−2H ≤ x*(x−H) ≤ 2H` admits
+`−1, 0, 1, 2` and `H−2, H−1, H, H+1`. The lower square bound
+`D ≤ (2*x−H)²` removes the interval where `(2*x−H)² ≤ D−1`.
+When no ordinary window fits, the solver combines such intervals
+across affine views, clips them to the enclosing bounds and merges
+them with point exclusions. It [ranks the surviving runs](src/scalar/projection.rs)
+in the original coordinate. The window limit applies to their total
+size. A rank selects its run by cumulative count, then adds the
+offset within that run.
+
 All choices use original coordinates. Existing decoder choices retain
 their order, and the original equations and guards still check each
 assignment. A missing or excessively wide window can still leave a
