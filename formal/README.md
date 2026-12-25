@@ -6174,6 +6174,15 @@ additional rejections, including malformed packets. The argument assumes
 prior fixation and authenticated rows. It uses direct field powers and
 division and does not verify the Rust code or the hash-derived draws.
 
+[BatchBytes.lean](BatchBytes.lean) reads the five opening claims, later
+roots, terminal scalar, scalar batches and final five-column batch.
+It checks canonical 32-byte little-endian cells and rejects trailing
+bytes. For a prior transcript and table, `observed` turns an accepting
+byte stream into the premise of `CheckedPaths.dominated`. It assumes
+the supplied challenges and indices, field conversion, claims and local
+binding for the observed Merkle calls and table commitment. It does
+not verify the Rust implementation or derive the transcript from hashes.
+
 The default [residual trace](../PROOFS.md#standalone-fri-openings)
 applies this argument on the rows left after removing the first-use
 affine definitions. The exact omitted equations and the original bounds
@@ -7148,6 +7157,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.FreshDraw.candidates and Account.mixed](FreshDraw.lean) | Conditional finite bounds for adaptive candidate queries and compositions of local charges on surviving tapes. | [Ideal sampling assumptions](../SOUNDNESS.md#composing-the-counts) |
 | [No.SingleRun.sound and uniform](SingleRun.lean) | False acceptance bound for one full-layout oracle interaction, including candidate exhaustion, outside openings, mixing, folds and path checks. | [Ideal verifier](../SOUNDNESS.md#one-full-layout-oracle-interaction) |
 | [No.CheckedPaths.check_iff, queries and dominated](CheckedPaths.lean) | The batched arithmetic verdict matches every original path. Masking ideal words preserves the ordered draw law. | [Layer checks](../proof/src/field/fri.rs) |
+| [No.BatchBytes.honest, parsed_lookup and observed](BatchBytes.lean) | Decoding an honest batch preserves the suffix. Local binding authenticates the parsed maps used by the arithmetic checks. | [Proof reader](../proof/src/field/fri.rs) and [batch format](../proof/src/field/merkle.rs) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
