@@ -37,3 +37,38 @@ dualDup : pi (0 a r : type) (0 p : parBy (whyNotBy a) (bang a) (whyNotBy a) (ban
   eq r (tensorProp (bang a) (whyNotBy a) (bang a) (whyNotBy a) (urProp a)
     r (dupUr a (ur x)) p) (urProp a r (ur x) (contractWhyNot a p)) =
   a r p x agree => agree.
+
+# Swapping an offer. The backward map of the proof and the
+# contrapositive of the forward map have different domains.
+swap : (nat & ()) -o (() & nat) = p => <snd p, fst p>.
+unswap : (() & nat) -o (nat & ()) = p => <snd p, fst p>.
+%contra swap_refute = swap.
+%contra unswap_refute = unswap.
+exchange : iso (nat & ()) (() & nat) =
+  <<unswap_refute, unswap>, <swap_refute, swap>>.
+%norm snd (exchange <41, unit>) : nat.
+%norm fst (inv exchange <unit, 43>) : nat.
+
+%norm identity nat 40 : nat.
+round_trip = iso_compose (nat & ()) (() & nat) (nat & ()) (inv exchange) exchange.
+%norm fst (round_trip <44, unit>) : nat.
+
+# Observe both alternatives on arbitrary inputs.
+round_fst : pi (0 p : nat & ()). eq nat (fst (round_trip p)) (fst p) =
+  p => refl nat (fst p).
+round_snd : pi (0 p : nat & ()). eq () (snd (round_trip p)) (snd p) =
+  p => refl () (snd p).
+%norm (f x => f x) : lol nat nat -o nat -o nat.
+%norm (i x => i x) : iso nat nat -o nat -o nat.
+%norm (i x => inv i x) : iso nat nat -o nat -o nat.
+
+%check (i n => contra (snd i) n) : iso nat () -o not () -o not nat.
+%check (i n => contra (fst i) n) : iso nat () -o not nat -o not ().
+
+# The chosen apartness survives challenge and collapse on both constructors.
+apart_l : pi (0 a b : type) (0 na : not a) (0 y : b).
+  eq (apart b a) (collapse a b (challenge a b (inl (counter na y)))) (inl (counter na y)) =
+  a b na y => refl (apart b a) (inl (counter na y)).
+apart_r : pi (0 a b : type) (0 x : a) (0 nb : not b).
+  eq (apart b a) (collapse a b (challenge a b (inr (counter x nb)))) (inr (counter x nb)) =
+  a b x nb => refl (apart b a) (inr (counter x nb)).

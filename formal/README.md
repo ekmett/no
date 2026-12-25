@@ -107,6 +107,14 @@ the typing of `absurd` and `contradict`, and the impossibility of closed
 impredicative product. `Core.Conv.neg_iff` proves injectivity of refutation
 for conversion, independently of the interpretation into propositions.
 
+[Chu.lean](Chu.lean) proves that the four pointwise inverse laws in
+[isomorphism.no](../examples/isomorphism.no) characterize inverse maps in a
+model with two carriers and a pairing. Separation makes the positive laws
+sufficient. For a subsingleton cut target, separation would force the
+negative carrier to be a subsingleton too. The model gives a counterexample
+with two distinct refutations. This is a semantic theorem. An interpretation
+of arbitrary checked LF terms as these maps remains open.
+
 [Modal.lean](Modal.lean) checks explicit certificates for
 [whyNot introduction, joining, contraction and par exchange](../examples/Modal.no).
 The box type and its unrestricted constructor are parameters.

@@ -66,3 +66,36 @@ lol : type -> type -> type = a b => par (not a) b.
 identity : pi (0 a : type). lol a a = a => <n => n, x => x>.
 compose : pi (0 a b c : type). lol b c -o lol a b -o lol a c =
   a b c f g => <n => fst g (fst f n), x => snd f (snd g x)>.
+
+%apply lol = snd.
+contra : lol A B -o not B -o not A = f => fst f.
+
+# Match the order of the two choices in linear-logic's (⧟).
+iso : type -> type -> type = a b => lol b a & lol a b.
+%apply iso = snd snd.
+inv : iso A B -o iso B A = i => <snd i, fst i>.
+iso_id : pi (0 a : type). iso a a = a => <identity a, identity a>.
+iso_compose : pi (0 a b c : type). iso b c -o iso a b -o iso a c =
+  a b c f g =>
+    <compose c b a (fst g) (fst f), compose a b c (snd f) (snd g)>.
+
+# b # a. The left challenge supplies a b and refutes a.
+# The right challenge supplies an a and refutes b.
+apart : type -> type -> type = b a => tensor (not a) b + tensor a (not b).
+iso_prop : pi (0 a b : type). propBy (iso a b) (apart b a) =
+  a b r i d => cases d
+    (l => unpack l (na y => contradict (snd (fst i) y) na))
+    (h => unpack h (x nb => contradict (snd (snd i) x) nb)).
+
+# A challenge to either component of a lol carries the same two
+# resources. Forget which of the two components it challenged.
+collapse : pi (0 a b : type). not (iso a b) -o apart b a =
+  a b n => cases n
+    (l => inl (cases l (t => t) (t => unpack t (y na => counter na y))))
+    (h => inr (cases h (t => unpack t (nb x => counter x nb)) (t => t))).
+
+# Challenge the forward proof component of the selected direction.
+challenge : pi (0 a b : type). apart b a -o not (iso a b) =
+  a b d => cases d
+    (l => inl (inr (unpack l (na y => counter y na))))
+    (h => inr (inr h)).

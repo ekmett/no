@@ -234,6 +234,7 @@ impl Document {
             let named = !matches!(
                 tag.as_str(),
                 "%covers"
+                    | "%apply"
                     | "%freeze"
                     | "%worlds"
                     | "%terminates"
@@ -508,6 +509,7 @@ impl Document {
                 "%query" => "Find a ground answer",
                 "%rule" => "Introduce a search clause",
                 "%covers" => "Check constructor input coverage in a frozen empty world",
+                "%apply" => "Project a function when a value of this family is applied",
                 "%freeze" => "Close LF families to new constructors and incoming dependencies",
                 "%worlds" => "Check which blocks can extend each judgment's context",
                 "%block" => "Declare a dependent block of local hypotheses",
@@ -583,6 +585,7 @@ impl Document {
             "%terminates",
             "%block",
             "%worlds",
+            "%apply",
             "%freeze",
             "%covers",
             "%query",

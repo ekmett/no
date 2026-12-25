@@ -52,6 +52,23 @@ run("%rule R : test 1.", "constant names must start lowercase")
 run("%data t : type where Upper : t. %end.", "constant names must start lowercase")
 run("%contra back = back.", "unknown LF name back")
 
+# Application notation follows the declared path, even through aliases.
+offer = "offer : type = (nat -> nat) & (nat -> nat). choose : offer = <x => 1, x => 2>. "
+run(offer+"%norm choose 0 : nat.", "application expects")
+for side, expected in [("fst",1),("snd",2)]:
+    path = offer+f"%apply offer = {side}. alias = offer. also : alias = choose. "
+    assert run(path+"%norm also 0 : nat.")[-1] == f"ok %norm = {expected}"
+    run(path+"%apply offer = fst.", "duplicate %apply")
+    run(path+"%norm also 0 1 : nat.", "application expects")
+    run(path+"%check (x => also x) : nat -o nat.", "unavailable")
+run(offer+"%apply offer = .", "nonempty")
+run(offer+"%apply offer = snd fst.", "additive pair")
+run(offer+"%apply choose = fst.", "type family")
+run("t : type = nat & nat. %apply t = snd.", "must project a function")
+run("t : type = nat. %apply t = snd.", "additive pair")
+run("f : type = nat & ({0 a : type} -> a -o a). %apply f = snd. "
+    "v : f = <0, a x => x>. %check v {nat} 1 : nat. %check v 1 : nat.")
+
 # Omitting the grade in a named pi means unrestricted use.
 run("dup : pi (m : nat). nat = m => add m m. %check dup : nat -> nat.")
 run("drop : pi (m : nat). nat = m => 0. %check drop : pi (w x : nat). nat.")

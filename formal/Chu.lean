@@ -1,0 +1,73 @@
+/- Semantic criterion for examples/isomorphism.no. The model keeps both
+   actions of a map. LF linear usage and syntax are separate obligations. -/
+namespace No.Chu
+
+structure Space (R : Type) where
+  Pos : Type
+  Neg : Type
+  cut : Pos → Neg → R
+
+variable {R : Type} {A B C : Space R}
+
+structure Map (A B : Space R) where
+  pos : A.Pos → B.Pos
+  neg : B.Neg → A.Neg
+  coherent : ∀ x n, B.cut (pos x) n = A.cut x (neg n)
+
+def identity (A : Space R) : Map A A := ⟨id, id, fun _ _ => rfl⟩
+
+def compose (g : Map B C) (f : Map A B) : Map A C :=
+  ⟨fun x => g.pos (f.pos x), fun n => f.neg (g.neg n),
+    fun x n => (g.coherent (f.pos x) n).trans (f.coherent x (g.neg n))⟩
+
+-- The relevant premise on the cut object is at most one result.
+def automatic [Subsingleton R] (p : A.Pos → B.Pos) (n : B.Neg → A.Neg) : Map A B :=
+  ⟨p, n, fun _ _ => Subsingleton.elim _ _⟩
+
+def Round (f : Map A B) (g : Map B A) : Prop :=
+  (∀ x, g.pos (f.pos x) = x) ∧ (∀ n, f.neg (g.neg n) = n)
+
+theorem round_iff (f : Map A B) (g : Map B A) :
+    Round f g ↔ compose g f = identity A := by
+  constructor
+  · rintro ⟨p,n⟩
+    have hp : (compose g f).pos = (identity A).pos := funext p
+    have hn : (compose g f).neg = (identity A).neg := funext n
+    generalize compose g f = h at hp hn ⊢
+    cases h
+    cases hp
+    cases hn
+    rfl
+  · intro h
+    exact ⟨congrFun (congrArg Map.pos h), congrFun (congrArg Map.neg h)⟩
+
+theorem iso_iff (f : Map A B) (g : Map B A) :
+    Round f g ∧ Round g f ↔ compose g f = identity A ∧ compose f g = identity B :=
+  and_congr (round_iff f g) (round_iff g f)
+
+def Separates (A : Space R) : Prop :=
+  ∀ n m, (∀ x, A.cut x n = A.cut x m) → n = m
+
+theorem positive_suffices (f : Map A B) (g : Map B A)
+    (sep : Separates A) (p : ∀ x, g.pos (f.pos x) = x) : Round f g := by
+  refine ⟨p, fun n => sep _ _ (fun x => ?_)⟩
+  exact ((compose g f).coherent x n).symm.trans (congrArg (fun y => A.cut y n) (p x))
+
+theorem separated_subsingleton [Subsingleton R] (sep : Separates A) :
+    Subsingleton A.Neg :=
+  ⟨fun n m => sep n m (fun _ => Subsingleton.elim _ _)⟩
+
+def two : Space Empty := ⟨Empty, Bool, fun x => nomatch x⟩
+def forget : Map two two := automatic id (fun _ => false)
+
+theorem negative_needed :
+    (∀ x, forget.pos (forget.pos x) = x) ∧ compose forget forget ≠ identity two := by
+  refine ⟨fun _ => rfl, fun h => ?_⟩
+  have bad : false = true := congrFun (congrArg Map.neg h) true
+  cases bad
+
+#print axioms iso_iff
+#print axioms positive_suffices
+#print axioms separated_subsingleton
+#print axioms negative_needed
+end No.Chu

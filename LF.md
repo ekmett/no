@@ -782,6 +782,76 @@ cut. In `dualDup` the tensor exclusion uses the left projection while
 contraction uses the right. The lemma takes exactly the equality needed
 for those cuts on the duplicated input.
 
+## Applying a linear implication or an isomorphism
+
+[Modal.no](examples/Modal.no) represents the two choices in
+[linear-logic](https://github.com/ekmett/linear-logic/blob/3894864db6695a996385d4fdbfe4dbd303f5ba3c/src/Linear/Logic/Internal.hs#L307-L368)
+as ordinary additive products.
+
+```
+lol : type -> type -> type = a b => par (not a) b.
+%apply lol = snd.
+iso : type -> type -> type = a b => lol b a & lol a b.
+%apply iso = snd snd.
+```
+
+`%apply` gives a local type family one path through additive projections.
+The path runs left to right and must end at a function for arbitrary
+parameters. The elaborator follows it when an argument is present. The
+explicit checker sees only projections and applications. A bare value
+keeps its whole type. To pass a function to a higher-order consumer,
+write the projection or a lambda such as `x => i x`.
+
+| Expression | Selected operation |
+| --- | --- |
+| `f x` for `f : lol a b` | `(snd f) x` |
+| `contra f n` | `(fst f) n` |
+| `i x` for `i : iso a b` | `(snd (snd i)) x` |
+| `inv i y` | `(snd (fst i)) y` |
+| `contra (snd i) n` | Transport a refutation of `b` to one of `a` |
+| `contra (fst i) n` | Transport a refutation of `a` to one of `b` |
+
+The caller chooses one operation per linear offer. A single `i` suffices
+for `<x => i x, y => inv i y>` since only one branch runs. Evaluating
+`inv i (i x)` needs two uses. [The example](examples/isomorphism.no)
+opens a reusable `bang (iso a b)` in `run_reusable`, or accepts a
+`tensor (lol a b) (lol b a)` in `run_both`. Each tensor field is spent
+once. A tensor alone supplies no inverse laws.
+
+The library dual `apart b a` challenges one direction with a proof and
+a refutation. `iso_prop` eliminates the conflict. The kernel's
+`not (iso a b)` also records which side of a `lol` was challenged.
+`collapse` forgets that choice and `challenge` selects a proof map.
+[Both constructor cases](examples/modalities.no) check that collapsing
+a chosen challenge recovers the original apartness witness.
+
+### Proving the inverse laws
+
+`is_iso a b i` asks for identity on proofs and refutations at both
+endpoints. At `a` this means the following two pointwise equalities.
+At `b` use the same requirements for `inv i`.
+
+```
+(pi (0 x : a). eq a (inv i (i x)) x) &
+(pi (0 n : not a). eq (not a) (contra (snd i) (contra (fst i) n)) n)
+```
+
+Both endpoints of `eq` have quantity zero. The nested applications
+still have to typecheck, but their use of `i` costs zero. In `remember`
+the binder `i` itself has quantity one. The payload `i x` spends it once
+and the refinement mentions the round trip in its erased indices.
+
+`checked_iso` packages the offer with erased evidence of these laws.
+`checked_id`, `checked_inv` and `checked_compose` construct certified
+offers. `forget` projects the computational offer. The example includes
+a refutation of invertibility even when both proof round trips hold.
+
+There are two distinct checks for Chu compatibility. Inside No, `chu`
+proves equality of the two cuts by eliminating one result of type
+`void`. The `%contra` directive below requires the two open cut terms
+to agree by conversion. The [Lean model](formal/Chu.lean) relates the
+four pointwise laws to equality of both composite Chu maps.
+
 ## Structural contraposition
 
 In LF types, `A + B` abbreviates `not (not A & not B)`. The injections

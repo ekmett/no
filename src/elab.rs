@@ -821,7 +821,20 @@ impl Elab<'_> {
         };
         let mut pos = 0;
         loop {
-            let t = self.normal(ty, d)?;
+            let mut t = self.normal(ty, d)?;
+            if !args.is_empty() && matches!(self.k.node(t), With(..)) {
+                // Project only a value in function position. A bare
+                // value retains its whole offer, even at higher order.
+                if let Some(path) = self.k.application_path(ty)?.map(<[_]>::to_vec) {
+                    for left in path {
+                        let With(a, b) = self.k.node(t) else {
+                            return Err("invalid %apply projection".into());
+                        };
+                        f = self.k.push(Proj(left, f));
+                        t = self.normal(if left { a } else { b }, d)?;
+                    }
+                }
+            }
             let Pi(q, dom, cod, vis) = self.k.node(t) else {
                 if !args.is_empty() {
                     return Err("application expects a function".to_string());

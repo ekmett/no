@@ -1148,6 +1148,25 @@ impl Parser {
             k.foundation()?;
             return Ok("%use foundation".to_string());
         }
+        if self.eat("%apply") {
+            let short = self.constant_name()?;
+            let owner = format!("{}{}", self.prefix, short);
+            let id = k
+                .lookup(&owner)
+                .map_err(|_| "%apply requires a local family")?;
+            self.expect("=")?;
+            let mut path = Vec::new();
+            while !self.eat(".") {
+                if self.eat("fst") {
+                    path.push(true);
+                } else {
+                    self.expect("snd")?;
+                    path.push(false);
+                }
+            }
+            k.register_application(id, path)?;
+            return Ok(format!("%apply {}", short));
+        }
         if self.eat("%freeze") {
             let mut families = Vec::new();
             while !self.eat(".") {

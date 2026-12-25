@@ -98,6 +98,7 @@ struct Local {
 // to immutable prefixes of the arenas and do not clone the signature.
 #[derive(Clone, Copy)]
 pub struct Mark {
+    projections: usize,
     frozen: usize,
     worlds: usize,
     blocks: usize,
@@ -112,6 +113,9 @@ pub struct Mark {
     list_ops: Option<(Id, Id)>,
 }
 pub struct Kernel {
+    // Surface application notation, indexed by the declaring family.
+    // The explicit checker only receives ordinary Proj and App nodes.
+    projections: Vec<(Id, Vec<bool>)>,
     frozen: Vec<(Id, HashSet<Id>)>,
     worlds: Vec<worlds::World>,
     blocks: Vec<worlds::Block>,
@@ -140,6 +144,7 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(fuel: usize) -> Self {
         let mut k = Self {
+            projections: Vec::new(),
             frozen: Vec::new(),
             worlds: Vec::new(),
             blocks: Vec::new(),
@@ -197,6 +202,7 @@ impl Kernel {
     }
     pub fn mark(&self) -> Mark {
         Mark {
+            projections: self.projections.len(),
             frozen: self.frozen.len(),
             worlds: self.worlds.len(),
             blocks: self.blocks.len(),
@@ -213,6 +219,7 @@ impl Kernel {
     }
     pub fn rewind(&mut self, m: Mark) {
         self.context.clear();
+        self.projections.truncate(m.projections);
         self.frozen.truncate(m.frozen);
         self.worlds.truncate(m.worlds);
         self.blocks.truncate(m.blocks);
@@ -518,16 +525,22 @@ impl Kernel {
         };
         Ok(Some(out))
     }
-    pub fn whnf(&mut self, mut t: Id) -> Result<Id, String> {
+    pub fn whnf(&mut self, t: Id) -> Result<Id, String> {
+        self.reduce_head(t, false)
+    }
+    // During elaboration, unfold aliases only as far as the first
+    // registered family. Ordinary conversion always unfolds through it.
+    fn reduce_head(&mut self, mut t: Id, stop: bool) -> Result<Id, String> {
         loop {
             self.tick()?;
             match self.nodes[t] {
+                Const if stop && self.projections.iter().any(|(id, _)| *id == t) => return Ok(t),
                 Const => match self.decls[&t].1 {
                     Some(v) => t = v,
                     None => return Ok(t),
                 },
                 App(f, a) => {
-                    let g = self.whnf(f)?;
+                    let g = self.reduce_head(f, stop)?;
                     if let Lam(_, b) = self.nodes[g] {
                         t = self.subst(b, a)?;
                         continue;
@@ -617,6 +630,55 @@ impl Kernel {
             }
         }
         None
+    }
+    pub fn register_application(&mut self, id: Id, path: Vec<bool>) -> Result<(), String> {
+        if self.projections.iter().any(|(head, _)| *head == id) {
+            return Err("duplicate %apply declaration".into());
+        }
+        let mut kind = self.constant_type(id);
+        let mut arity = 0;
+        while let Pi(_, _, cod, _) = self.node(kind) {
+            arity += 1;
+            kind = cod;
+        }
+        if kind != TYPE || path.is_empty() {
+            return Err("%apply expects a type family and a nonempty projection path".into());
+        }
+        // Check the whole path once with rigid arguments. No choice
+        // depends on the argument value or on the desired result.
+        let mut ty = id;
+        for i in (0..arity).rev() {
+            let x = self.push(Var(i));
+            ty = self.push(App(ty, x));
+        }
+        for &left in &path {
+            let shape = self.whnf(ty)?;
+            let With(a, b) = self.node(shape) else {
+                return Err("%apply projection expects an additive pair".into());
+            };
+            ty = if left { a } else { b };
+        }
+        let result = self.whnf(ty)?;
+        if !matches!(self.node(result), Pi(..)) {
+            return Err("%apply must project a function".into());
+        }
+        self.projections.push((id, path));
+        self.has_implicits = true;
+        Ok(())
+    }
+    pub fn application_path(&mut self, ty: Id) -> Result<Option<&[bool]>, String> {
+        if self.projections.is_empty() {
+            return Ok(None);
+        }
+        let mut h = self.reduce_head(ty, true)?;
+        while let App(f, _) = self.node(h) {
+            h = f;
+        }
+        Ok(self
+            .projections
+            .iter()
+            .find(|(id, _)| *id == h)
+            .map(|(_, p)| p.as_slice()))
     }
     pub fn rigid_head(&self, mut t: Id) -> Option<Id> {
         while let App(f, _) = self.node(t) {

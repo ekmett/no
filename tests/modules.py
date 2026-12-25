@@ -90,6 +90,34 @@ with tempfile.TemporaryDirectory() as path:
     run(demo.replace("a r p x agree => agree.", "a r p x agree => refl r (snd p (ur x) r x)."),
         reject="type mismatch")
     modal="%import Modal. %open Modal. "
+    assert all(f"ok %norm = {n}\n" in answer for n in [40,41,43,44])
+    assert "ok apart_l" in answer and "ok apart_r" in answer
+    cert.write_text(run(demo,"--proof"))
+    assert run(demo,"--verify-proof",cert).startswith("verified 2")
+    laws=(examples/"isomorphism.no").read_text()
+    verified=run(laws)
+    assert all("ok "+name+"\n" in verified for name in
+               ["chu","compose_laws","checked_inv","positive","lossy_fails","negative_fails"])
+    assert "ok %norm = 45\n" in verified and "ok %norm = 1\n" in verified
+    cert.write_text(run(laws,"--proof"))
+    assert run(laws,"--verify-proof",cert).startswith("verified 1")
+    run(laws.replace("lt (snd p) 2","lt (fst p) 2"),reject="wrong polarity")
+    run(laws.replace("inl (inr (counter <1, 2>", "inl (inl (counter <1, 2>"),reject="projection")
+    run(laws+"bad = certify pair pair lossy (id_laws pair).",reject="type mismatch")
+    assert "ok %norm = 46\n" in verified and "ok %norm = 47\n" in verified
+    assert "ok remember" in verified
+    run(modal+"bad : pi (0 i : iso nat nat). nat = i => i 0.",reject="erased variable in live term")
+    run(modal+"%use foundation. bad : pi (0 i : iso nat ()). type = i => eq nat (inv i (i unit)) 1.",
+        reject="expected nat, inferred ()")
+    run(modal+"bad : iso nat nat -o nat -o nat = i x => inv i (i x).",reject="unavailable")
+    run(modal+"bad : lol nat nat -o lol nat nat -o iso nat nat = f g => <g, f>.",
+        reject="additive branches leave different resources")
+    run(modal+"bad : iso nat nat -o bang (iso nat nat) = i => ur i.",reject="unavailable")
+    run(modal+"bad : iso nat nat -o nat = i => add (i 1) (inv i 2).", reject="unavailable")
+    run(modal+"take : (nat -o nat) -o nat. bad : iso nat nat -o nat = i => take i.", reject="type mismatch")
+    run(modal+"bad : ((nat -o nat) & (nat -o nat)) -o nat = f => f 1.", reject="application expects")
+    run(modal+"%apply iso = fst fst.",reject="requires a local family")
+    run("%import Modal. %norm Modal::iso_id nat 8 : nat.")
     run(modal+"bad : nat -o bang nat = x => ur x.",reject="unavailable")
     run(modal+"bad : whyNot nat -o not nat -o nat = q n => q nat n.",reject="unavailable")
     run(modal+"bad : whyNot nat -o not nat -> nat = q n => add (q nat n) (q nat n).",

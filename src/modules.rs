@@ -112,6 +112,7 @@ impl Modules {
                             | "%terminates"
                             | "%block"
                             | "%worlds"
+                            | "%apply"
                             | "%freeze"
                             | "%covers"
                     )

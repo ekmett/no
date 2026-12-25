@@ -382,6 +382,17 @@ def run():
     assert replace(3,lists.replace("%use lists.", ""))[0]["message"]
     assert replace(4,lists)==[]
     close(4)
+    # The registration is scoped to the checked prefix, including after a rewind.
+    base="offer : type = nat & (nat -o nat).\nx : offer.\n"
+    call="y : nat = x 7."
+    rule="%apply offer = snd.\n"
+    assert open_doc(base+rule+call)==[]
+    assert doc("definition",position=pos(2,9))[0]["range"]==span(0,0,5)
+    assert "application expects" in replace(2,base+call)[0]["message"]
+    assert replace(3,base+rule+call)==[]
+    assert "must project" in replace(4,base+rule.replace("snd","fst")+call)[0]["message"]
+    assert replace(5,base+rule+call)==[]
+    close(5)
     # Reuse of a checked %rule prefix must retain its reserved predicate.
     rule="%rule foo : pick 10.\n"
     assert open_doc(rule)==[]
