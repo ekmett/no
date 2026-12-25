@@ -473,7 +473,7 @@ def check (plan : Record.Plan) (c : Colors) :=
     (validate c ((timeline plan.slots.toArray .x plan.gates ∅ []).map access)).any
       (fun o => o.all Option.isNone)
 
-private theorem refine_order {plan c j} {ts : List (Event × F)} (p : Pass F)
+theorem refine_order {plan c j} {ts : List (Event × F)} (p : Pass F)
     (safe : check plan c = true)
     (order : ts.map Prod.fst = timeline plan.slots.toArray j plan.gates ∅ []) :
     (physical c p plan.slots.length ts).data = Array.replicate c.peak 0 ∧

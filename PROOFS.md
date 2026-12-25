@@ -1159,12 +1159,30 @@ and the result must fit together before any are released. A shared
 operand can appear twice, and an unused slot must contain zero. For
 any assignment passing this check, the physical sweep gives the same
 opening as the logical one and returns every slot to zero. This covers
-both ordinary and two-endpoint sweeps on the residual layout.
+ordinary, two-endpoint and fused passes. The fused pass covers both
+layouts.
+
+[SlotPeak.lean](formal/SlotPeak.lean) also checks whether the allocation
+uses the fewest possible field slots for this row order. A witness names
+one ring gate and distinct wires whose lifetimes include that gate, from
+first read through last read. These lifetimes can overlap even when the
+wires never occur together in a row. Comparisons contribute no field
+reads. The listed wires must fit simultaneously under any valid coloring.
+If their count matches the allocated peak, the witness proves minimality.
+An empty field schedule uses zero slots. This bound allows renaming
+colors and changing the free list. It assumes fixed wire lifetimes and
+says nothing about reordering the gates, recomputing values or allocating
+integer scratch.
 
 The [allocator test](proof/src/tape/slot_tests.rs) sends Rust's actual
-slot indices, peak and first uses to [Lean](formal/SlotCases.lean).
-It also tries corrupt schedules, including an overlap between wires
-that never share a row. The theorem certifies each checked assignment.
+slot indices, peak, first uses and overlap witness to
+[Lean](formal/SlotCases.lean). Every observed Rust allocation in this
+suite matched its lower bound. One plan needs four slots even though
+each ring gate mentions a single distinct wire. Permuting those colors
+preserves the certificate. Deliberately adding a fifth slot still
+passes the safety check but loses the minimum claim. The witness is test
+data only.
+
 The same test checks [integer scratch](#preparing-a-verifier-for-repeated-checks)
 independently. It compares the words observed during validation with the
 later declaration-order traversal and with Lean replay. For two compact
@@ -1175,7 +1193,7 @@ in the selected modulus. Cases include slot reuse, repeated operands,
 omitted rows and distinct integer squares with equal projections.
 
 ```sh
-(cd formal && lake build ForwardSweep SparseSweep)
+(cd formal && lake build ForwardSweep SparseSweep SlotPeak)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```

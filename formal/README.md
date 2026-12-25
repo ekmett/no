@@ -1145,6 +1145,13 @@ Both the sparse update and column extraction use this fold. The full
 current pass and the shorter previous pass share the same ownership
 proof. The previous buffer tracks only omitted affine destinations.
 
+[SlotPeak.lean](SlotPeak.lean) checks a lower bound separately from the
+safety of a coloring. Each wire in a witness has a ring read on each
+side of the same gate, with both sides inclusive. Every checked coloring
+assigns distinct slots to these wires. A matching peak therefore proves
+minimum physical adjoint storage among checked colorings of this schedule.
+The Rust test constructs witnesses without changing the tape format.
+
 For a single compact verification, [ExactSweep.monitor_eq](ExactSweep.lean)
 allows a gate observer to read operands and the newly written result
 before scratch reuse. The gate fold agrees with reading the entire final
@@ -1342,6 +1349,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ExactSweep.visit_prefix and visit_all](ExactSweep.lean) | After successful replay, skipping checks preserves slot ownership and returns the same words through any requested declaration. | [Checked boundary visits](../proof/src/tape/boundary.rs) |
 | [No.ExactSweep.replay_iff, position and prepared](ExactSweep.lean) | Checked scratch reuse preserves exact integer acceptance and declaration order. Filtering the emitted vector and reserving zero and one gives the same ordered field rows. | [Compact integer replay](../proof/src/tape/boundary.rs) and [prepared projection](../proof/src/opening/prepared.rs) |
 | [No.SlotSweep.refinement, fused_value and fused_eq](SlotSweep.lean) | A checked coloring yields cleared physical adjoints and the correct weighted column. The fused pass covers both layouts and agrees with the two-pass residual opening. | [Allocator comparison](../proof/src/tape/slot_tests.rs) and [Lean driver](SlotCases.lean) |
+| [No.SlotPeak.lower, minimum and run](SlotPeak.lean) | The overlap certificate bounds storage for any assignment respecting these lifetimes. A matching checked coloring uses the smallest physical adjoint array and preserves the opening. | [Field allocator tests](../proof/src/tape/slot_tests.rs) |
 | [No.Boundary.product_permutation and changed_count](ChangeCount.lean) | Compact product outputs and fresh product events agree up to permutation and count the same integer changes. | [Product suffix](../proof/src/tape/changes.rs) |
 | [No.CurrentSweep.frame, captured and columns](CurrentSweep.lean) | Filling compact inputs at first use and computing affine results in physical slots gives the accepted live reads and the selected column in either layout. | [Current tape](../proof/src/tape.rs) and [live comparison](SlotCases.lean) |
 | [No.SparseSweep.prefix_replay, cursor and checked](SparseSweep.lean) | Checked compact inputs yield the exact old affine prefix and a single log whose reverse consumption clears all adjoints and gives the weighted current column in either layout. | [Scratch and product comparison](../proof/src/tape/slot_tests.rs) |

@@ -1,5 +1,6 @@
 import ForwardSweep
 import SparseSweep
+import SlotPeak
 import PlanText
 
 /- Cross-check the field allocator's actual first reads and colors. The
@@ -33,10 +34,10 @@ private def exercise (p : Record.Plan) (c : Colors) (first : Array Nat) : Bool :
 -- and the ordered five-column sums against an uncached rational gather.
 -- The test pin is the declaration-order word vector itself.
 private def forward (p : Record.Plan) (scratch : Colors) (data xs : List Nat)
-    (params : String) : Bool := Id.run do
+    (params : String) (claim : Option SlotPeak.Witness) : Bool := Id.run do
   let some (a :: b :: peak :: slots) := (params.splitOn " ").mapM String.toNat? | return false
   let field := Colors.mk peak slots.toArray
-  if !SlotSweep.check p field then return false
+  if !SlotPeak.optimal p field claim then return false
   let cast := fun i : Nat => (i : Rat)
   let digest : ForwardSweep.Digest (List Nat) := ⟨[],fun h i => i::h,fun h => h == xs.reverse⟩
   for (mode,count) in [(Mode.expanded,a),(.residual,b)] do
@@ -57,7 +58,7 @@ private def forward (p : Record.Plan) (scratch : Colors) (data xs : List Nat)
   return true
 
 private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
-    (input words : String) : Bool := Id.run do
+    (input words : String) (claim : Option SlotPeak.Witness) : Bool := Id.run do
   if !ExactSweep.validate p c then return mode == "reuse"
   let "$boundary" :: tokens := input.splitOn " " | return false
   let some data := tokens.mapM String.toNat? | return false
@@ -85,7 +86,7 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
   let slots := Boundary.mask p.slots (Boundary.definitions .affine p)
   if Record.fill slots (Boundary.inputs .affine p xs) != some seed then return false
   return mode == "exact" && TextRecord.decodeValues emitted == some xs &&
-    forward p c data xs projections
+    forward p c data xs projections claim
 
 -- Compare every write and retained correction in order, in the field
 -- selected by the Rust run. Read each prior/current boundary independently.
@@ -96,9 +97,10 @@ private def compact (p : Record.Plan) (input : String) : Option (List Nat) := do
   guard (Record.check p full)
   return Boundary.tapeInputs p data (← Record.prepare p full)
 
-private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes live : String) : Bool :=
+private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes live : String)
+    (claim : Option SlotPeak.Witness) : Bool :=
   Id.run do
-    if !SlotSweep.check p c then return false
+    if !SlotPeak.optimal p c claim then return false
     let some prev := compact p old | return false
     let some now := compact p new | return false
     let some (q :: scratch) := (writes.splitOn " ").mapM String.toNat? | return false
@@ -118,27 +120,39 @@ def main : IO Unit := do
   let cases := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
   for (item,n) in cases.zipIdx do
     let header :: inputs :: rest := item.splitOn "\n" | throw (IO.userError "missing schedule")
-    let verdict :: bound :: wires := header.splitOn " " | throw (IO.userError "missing peak")
+    let [schedule,proof] := header.splitOn "|" | throw (IO.userError "missing peak witness")
+    let claim : Option SlotPeak.Witness ← if proof == "none" then pure none else do
+      let some (gate::ids) := (proof.splitOn " ").mapM String.toNat? |
+        throw (IO.userError "bad peak witness")
+      pure (some ⟨gate,ids⟩)
+    let verdict :: bound :: wires := schedule.splitOn " " | throw (IO.userError "missing peak")
     let some slots := wires.mapM String.toNat? | throw (IO.userError "bad slots")
     let some peak := bound.toNat? | throw (IO.userError "bad peak")
     let c := Colors.mk peak slots.toArray
-    let field := verdict == "accept" || verdict == "reject"
+    let field := ["accept","reject","suboptimal","invalid_witness"].contains verdict
     let body := if field then rest else rest.drop (if verdict == "sparse" then 4 else 1)
     let some p := TextRecord.decodePlan (String.intercalate "\n" body) |
       throw (IO.userError s!"bad plan in case {n}")
     if field then
       let some first := (inputs.splitOn " ").mapM String.toNat? | throw (IO.userError "bad first uses")
       let ok := SlotSweep.check p c
-      unless verdict == (if ok then "accept" else "reject") do
-        throw (IO.userError s!"unexpected schedule verdict in case {n}")
+      let accepted := SlotPeak.optimal p c claim
+      let correct := match verdict,claim with
+        | "accept",_ => accepted
+        | "reject",_ => !ok
+        | "suboptimal",some w => ok && !accepted && SlotPeak.witness p w && w.wires.length < c.peak
+        | "invalid_witness",some w => ok && !accepted && !SlotPeak.witness p w
+        | _,_ => false
+      unless correct do
+        throw (IO.userError s!"unexpected schedule or peak verdict in case {n}")
       if ok && !exercise p c first.toArray then
         throw (IO.userError s!"physical sweep mismatch in case {n}")
     else if verdict == "sparse" then
       let now :: writes :: notes :: live :: _ := rest | throw (IO.userError "missing change log")
-      unless sparseCase p c inputs now writes notes live do
+      unless sparseCase p c inputs now writes notes live claim do
         throw (IO.userError s!"sparse replay mismatch in case {n}")
     else
       let words :: _ := rest | throw (IO.userError "missing output words")
-      unless exactCase verdict p c inputs words do
+      unless exactCase verdict p c inputs words claim do
         throw (IO.userError s!"integer replay mismatch in case {n}")
   IO.println s!"Checked {cases.length} field and integer schedules and mutations"

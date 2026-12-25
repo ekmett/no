@@ -35,32 +35,88 @@ fn products(tape: &Tape<'_>) {
     }
 }
 
-fn cases(out: &mut String, src: &str, conflicts: &[(usize, usize)]) {
+// Reconstruct closed intervals from the ring columns alone. An ID
+// contributes once even if it appears in several columns of a row.
+// The first event reaching the claimed peak witnesses a lower bound
+// for every coloring, independent of the allocator's choices.
+fn witness(tape: &Tape<'_>) -> String {
+    let gates = &tape.graph.gates;
+    if tape.live_slots() == 0 {
+        assert!(gates.iter().all(|g| g.row().is_none()));
+        return "none".into();
+    }
+    let mut spans = vec![None; tape.wires.len()];
+    for (i, gate) in gates.iter().enumerate() {
+        if let Some(row) = gate.row() {
+            for id in row.data.into_iter().flatten() {
+                spans[id].get_or_insert((i, i)).1 = i;
+            }
+        }
+    }
+    let mut delta = vec![0isize; gates.len() + 1];
+    for &(first, last) in spans.iter().flatten() {
+        delta[first] += 1;
+        delta[last + 1] -= 1;
+    }
+    let mut live = 0;
+    let gate = delta
+        .into_iter()
+        .position(|d| {
+            live += d;
+            live == tape.live_slots() as isize
+        })
+        .expect("no ring event needs the allocated peak");
+    let mut claim = gate.to_string();
+    for (id, span) in spans.into_iter().enumerate() {
+        if span.is_some_and(|(a, b)| a <= gate && gate <= b) {
+            write!(claim, " {id}").unwrap();
+        }
+    }
+    claim
+}
+
+fn cases(out: &mut String, src: &str, conflicts: &[(usize, usize)], invalid: &[&str]) {
     let plan = Plan::parse(src).unwrap();
     let tape = Tape::compile(&plan).unwrap();
     products(&tape);
+    let peak = tape.live_slots();
+    let claim = witness(&tape);
     let mut colors: Vec<_> = tape.wires.iter().map(|w| w.slot).collect();
-    let mut emit = |verdict: &str, slots: &[u16]| {
-        write!(out, "{verdict} {}", tape.live_slots()).unwrap();
+    let mut emit = |verdict: &str, bound: usize, slots: &[u16], witness: &str| {
+        write!(out, "{verdict} {bound}").unwrap();
         for slot in slots {
             write!(out, " {slot}").unwrap();
         }
+        write!(out, "|{witness}").unwrap();
         for (i, wire) in tape.wires.iter().enumerate() {
             write!(out, "{}{}", if i == 0 { '\n' } else { ' ' }, wire.first).unwrap();
         }
         writeln!(out, "\n{src}").unwrap();
     };
-    emit("accept", &colors);
+    emit("accept", peak, &colors, &claim);
+    if !invalid.is_empty() {
+        // Permuting colors preserves validity. Adding an unused slot
+        // keeps the schedule valid but can no longer match the lower bound.
+        let mut renamed = colors.clone();
+        for slot in renamed.iter_mut().filter(|s| **s != super::NONE) {
+            *slot = (peak - 1) as u16 - *slot;
+        }
+        emit("accept", peak, &renamed, &claim);
+        emit("suboptimal", peak + 1, &colors, &claim);
+        for bad in invalid {
+            emit("invalid_witness", peak, &colors, bad);
+        }
+    }
     for &(a, b) in conflicts {
-        let old = colors[a];
-        assert_ne!(old, colors[b]);
-        colors[a] = colors[b];
-        emit("reject", &colors);
-        colors[a] = old;
+        let old = colors[b];
+        assert_ne!(old, colors[a]);
+        colors[b] = colors[a];
+        emit("reject", peak, &colors, &claim);
+        colors[b] = old;
     }
     if let Some(slot) = colors.iter_mut().find(|x| **x != super::NONE) {
-        *slot = tape.live_slots() as u16;
-        emit("reject", &colors);
+        *slot = peak as u16;
+        emit("reject", peak, &colors, &claim);
     }
 }
 
@@ -70,6 +126,7 @@ fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &
     let plan = Plan::parse(src).unwrap();
     let tape = Tape::compile(&plan).unwrap();
     products(&tape);
+    let claim = witness(&tape);
     let counts = tape.projected_counts(data);
     assert_eq!(counts.is_ok(), valid);
     let (mut slots, peak) = tape.exact_slots();
@@ -114,7 +171,7 @@ fn exact_case(out: &mut String, src: &str, data: &str, valid: bool, conflicts: &
         for id in slots {
             write!(out, " {id}").unwrap();
         }
-        writeln!(out, "\n{data}\n{words}\n{src}").unwrap();
+        writeln!(out, "|{claim}\n{data}\n{words}\n{src}").unwrap();
     };
     emit(if valid { "exact" } else { "invalid" }, &slots);
     for &(a, b) in conflicts {
@@ -218,7 +275,13 @@ fn sparse_case(
     for w in &tape.wires {
         write!(out, " {}", w.slot).unwrap();
     }
-    write!(out, "\n{previous}\n{current}\n{}", f.decimal_modulus()).unwrap();
+    write!(
+        out,
+        "|{}\n{previous}\n{current}\n{}",
+        witness(&tape),
+        f.decimal_modulus()
+    )
+    .unwrap();
     let trace = a.trace.as_ref().unwrap();
     for &(gate, slot, value) in &trace.writes {
         write!(out, " {gate} {slot} {}", f.decimal(value)).unwrap();
@@ -286,16 +349,26 @@ fn sparse_cases(out: &mut String) {
 }
 
 #[test]
-#[ignore = "requires lake build ForwardSweep SparseSweep in formal"]
+#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,
     // 0 and 2 never share a row but their closed live intervals overlap.
-    cases(&mut input, "NO-NAT-1 16\nv\nv\nlt 0 1\n", &[]);
+    cases(&mut input, "NO-NAT-1 16\nv\nv\nlt 0 1\n", &[], &[]);
     cases(
         &mut input,
         "NO-NAT-1 16\nv\nv\nv\nv\nadd 0 0 1\neq 2 2\nmul 0 3 3\n",
         &[(0, 2), (0, 1), (0, 3)],
+        &[],
+    );
+    // Each ring row touches just one distinct wire. At gate 4 all four
+    // intervals overlap. Gate 5 is a comparison inside all four intervals.
+    cases(
+        &mut input,
+        "NO-NAT-1 16\nv\nv\nv\nv\nv\nv\neq 0 0\neq 1 1\neq 2 2\nlt 4 5\n\
+         mul 3 3 3\nlt 4 5\neq 3 3\neq 2 2\neq 1 1\neq 0 0\neq 4 4\n",
+        &[(0, 3), (1, 2)],
+        &["4 0 1 2 2", "4 0 1 2 4", "4 0 1 2 9", "5 0 1 2 3"],
     );
     // A long chain consists solely of omitted definitions. Each output
     // is born on its predecessor's last read. They need distinct slots.
@@ -303,7 +376,7 @@ fn check_physical_sweeps() {
     for i in 1..65 {
         writeln!(chain, "v\nadd {0} {0} {i}", i - 1).unwrap();
     }
-    cases(&mut input, &chain, &[(31, 32)]);
+    cases(&mut input, &chain, &[(31, 32)], &[]);
     exact_case(&mut input, &chain, "$boundary 0", true, &[(31, 32)]);
     for stride in [1, 3, 5, 7] {
         for offset in 0..8 {
@@ -315,7 +388,7 @@ fn check_physical_sweeps() {
                 "NO-NAT-1 16\n{slots}lt {x} {z}\nadd {x} {x} {s}\nmul {k} {s} {p}\n\
                  mul {x} {p} {t}\nmul {t} {t} {m}\nadd {m} {s} {u}\nmul {u} {m} {z}\neq {z} {z}\n"
             );
-            cases(&mut input, &graph, &[(x, t), (s, m), (u, z)]);
+            cases(&mut input, &graph, &[(x, t), (s, m), (u, z)], &[]);
             let mut values = [0; 8];
             for (i, n) in [(x, 1), (z, 10200)] {
                 values[i] = n;
