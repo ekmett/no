@@ -2133,7 +2133,11 @@ peakCode rho (compile e halt) s h = plusDepth (height s) (peak e)
 
 `compileBound` bounds the stack visible through `serve` by that same
 maximum for any availability signal, including a wait at an internal
-load. The [Rust comparisons](tests/resumption/compiler.rs) execute
+load. `withinBudget` and `budgetWithin` convert between this maximum
+comparison and the caller's `budget` relation. `compileBudget` supplies
+the bound directly in that form.
+
+The [Rust comparisons](tests/resumption/compiler.rs) execute
 every instruction prefix on small examples and replay these laws
 against the actual prepared counts. Both text and graph replay reject
 an off-by-one claim in either direction. These are general proofs for

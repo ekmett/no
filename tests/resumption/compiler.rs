@@ -652,8 +652,8 @@ fn checked_peak_includes_the_incoming_stack_and_bounds_a_blocked_load() {
             result : eq state
               (meter state rho tape stateOnly (ready incoming start) (height incoming)) done =
                 meterState rho tape (ready incoming start) (height incoming).
-            bounded : within (viewHeight (checkpointView depth held)) {} =
-              compileBound tree (seen send one) rho incoming start.
+            bounded : budget (viewHeight (checkpointView depth held)) {} =
+              compileBudget tree (seen send one) rho incoming start.
             claimed = {}.
             highWater : depth -> type = n => eq depth (peakCode rho tape incoming start) n.
             %query highWater claimed.",

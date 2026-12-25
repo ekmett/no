@@ -287,3 +287,25 @@ compileBound : pi (w e : expr) (w m : signal) (w rho : env) (w s : stack) (w h :
   e m rho s h => compilePeak e rho s h
     (within (viewHeight (serve m rho (compile e halt) (ready s h))))
     (snd (boundCode m rho (compile e halt) (ready s h) (height s)) (initialMark s h)).
+
+# The executable comparison and the caller's typed budget express
+# the same order. The latter can be reused by any later advance.
+toMaximum : pi (1 x : depth) (w y : depth). budget x (higher x y) =
+  x => byDepth (n => pi (w y : depth). budget n (higher n y))
+    (y => fromZero y)
+    (n ih y => case y return (m => budget (tick n) (higher (tick n) m)) of
+      | zero => more n (higher n zero) (ih zero)
+      | tick m => more n (higher n m) (ih m)
+    end) x.
+withinBudget : pi (w x y : depth). within x y -o budget x y =
+  x y fits => fits (budget x) (toMaximum x y).
+budgetWithin : pi (0 x y : depth). budget x y -o within x y =
+  x y proof => budget_ind (n m b => within n m) proof
+    <m => refl depth m, n m b ih => ih
+      (v => eq depth (tick (higher n m)) (tick v)) (refl depth (tick (higher n m)))>.
+
+compileBudget : pi (w e : expr) (w m : signal) (w rho : env) (w s : stack) (w h : history).
+    budget (viewHeight (serve m rho (compile e halt) (ready s h)))
+      (plusDepth (height s) (peak e)) =
+  e m rho s h => withinBudget (viewHeight (serve m rho (compile e halt) (ready s h)))
+    (plusDepth (height s) (peak e)) (compileBound e m rho s h).
