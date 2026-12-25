@@ -59,7 +59,15 @@ fn signed_division_across_word_boundaries() {
     let low = p.limb_mask(2);
     let mut reserved = p.limb_mask(8);
     p.sub(&mut reserved, low);
-    for d in ["1", "2", "10", "4294967295", "4294967296"] {
+    for d in [
+        "1",
+        "2",
+        "10",
+        "4294967295",
+        "4294967296",
+        "18446744073709551615",
+        "18446744073709551617",
+    ] {
         let divisor = p.integer(d);
         let negative = p.integer(&format!("-{d}"));
         for mut multiple in [zero(), one(), low, reserved] {

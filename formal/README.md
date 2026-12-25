@@ -3649,8 +3649,16 @@ the quotient moves one step in the direction determined by the
 divisor sign. The new remainder is nonnegative and strictly smaller
 than the divisor magnitude. The live pool preserves the provisional
 quotient, any corrected quotient and the final remainder until
-rewind. The general wrapper also accepts a separately verified
-magnitude step for larger divisors.
+rewind.
+
+[IntegerWide.lean](IntegerWide.lean) proves the remaining case of
+larger divisors. Binary division processes each input limb from
+the most significant bit down, then stores its quotient in the
+vacated limb. It needs no separate quotient buffer or machine-sized
+count of all bits. The inner loop keeps the remainder below the
+divisor and the partial quotient within the bits produced so far.
+`divide_eq` composes this loop with the signed wrapper for arbitrary
+magnitudes.
 
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
@@ -4390,6 +4398,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Arithmetic.add_eq and sub_eq](IntegerPool.lean) | Signed add and subtract give exactly the word and store of the mathematical result. | [Inline and pooled arithmetic](../numbers/src/lib.rs) |
 | [No.WordPool.Arithmetic.mul_eq](IntegerProduct.lean) | Multiplication gives the same word and store contract, including high-limb overflow and exact cancellation of signs. | [Schoolbook rows](../numbers/src/nat.rs) |
 | [No.WordPool.Arithmetic.single_divide and small_divisor](IntegerDivide.lean) | Signed correction preserves the Euclidean quotient, remainder and original live handles. | [Pool division](../numbers/src/lib.rs) |
+| [No.WordPool.Binary.limb_ok and divide_eq](IntegerWide.lean) | Limb-local shifts and subtraction give exact Euclidean division across all widths. | [In-place long division](../numbers/src/nat.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |

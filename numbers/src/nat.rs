@@ -173,27 +173,30 @@ impl Nat {
             let rem = self.divide_limb(limb);
             return (self, Self::word(rem));
         }
-        // Binary long division for larger divisors.
-        let mut q = vec![0u32; self.0.len()];
+        // Process each input limb from its high bit down. Once consumed,
+        // the limb can hold its quotient without a separate bit count.
         let mut r = Self::zero();
-        let mut i = self.0.len() * 32;
-        while i > 0 {
-            i -= 1;
-            let mut carry = (self.0[i / 32] >> (i % 32)) & 1;
-            for digit in &mut r.0 {
-                let hi = *digit >> 31;
-                *digit = (*digit << 1) | carry;
-                carry = hi;
+        for limb in self.0.iter_mut().rev() {
+            let mut q = 0u32;
+            for bit in (0..u32::BITS).rev() {
+                let mut carry = (*limb >> bit) & 1;
+                for digit in &mut r.0 {
+                    let hi = *digit >> 31;
+                    *digit = (*digit << 1) | carry;
+                    carry = hi;
+                }
+                if carry != 0 {
+                    r.0.push(carry);
+                }
+                q <<= 1;
+                if !r.smaller(d) {
+                    r = r.gap(d);
+                    q |= 1;
+                }
             }
-            if carry != 0 {
-                r.0.push(carry);
-            }
-            if !r.smaller(d) {
-                r = r.gap(d);
-                q[i / 32] |= 1u32 << (i % 32);
-            }
+            *limb = q;
         }
-        (Self::from_digits(q), r)
+        (Self::from_digits(self.0), r)
     }
 }
 
