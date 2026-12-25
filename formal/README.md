@@ -2185,7 +2185,7 @@ no valid assignment inside it. Different formulas or checker shapes
 need separate coverage.
 
 ```sh
-(cd formal && lake --wfail build AffineInverse)
+(cd formal && lake --wfail build SwapRemove)
 cargo test --locked --release --features bench -p no --lib lf::answer_trace
 ```
 
@@ -2219,6 +2219,16 @@ one replay fails, no prefix can be published. With a fixed checker
 and limit, a feasible prefix leaving `r` answers then has either
 `r!` completing slot sequences or zero. These laws take the slot
 choices as input and leave the random bit source separate.
+
+[SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
+iterator](../src/decoder/answers.rs) with the sparse rank deck.
+`rank_step` identifies the removed rank and the entire remaining array.
+`widths` gives the decreasing choice bounds. `census` proves exact
+order for the same slot transcript, including failure on invalid
+choices. Duplicate payloads may occupy different slots. For the
+single affine class, `sorted_table` allows any independently collected
+and sorted table with exactly the source support. `publication`
+transfers the checked output law to that traversal.
 
 [AffineEndpoints.lean](AffineEndpoints.lean) checks a row whose argument
 formulas and guard differences are affine. On any normalized collection
@@ -2765,6 +2775,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.RunEnvelope.earliest, representative and replay](RunEnvelope.lean) | Legal-rank search covers every reachable sign pattern for a fixed affine row across gaps. | [Opposing signs](../tests/bench/answer_trace.rs) |
 | [No.AffineLine.compiled, canonical, census and first_rank](AffineLine.lean) | A single affine class uses the first varying visible slope to restore sorted ranks while retaining hidden arguments for replay. | [One affine class](#one-affine-class-in-source-order) |
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
+| [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |

@@ -325,6 +325,7 @@ roots = [
   "AffineEndpoints",
   "AffineLine",
   "AffineInverse",
+  "SwapRemove",
   "CandidateMask",
   "Limbs",
   "Borrow",

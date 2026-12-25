@@ -29,6 +29,19 @@ private theorem read_drop (d : Deck) (i : Nat) {j} (lt : j < d.left-1) :
   simp [Deck.rank,Deck.drop]
   split <;> simp [Std.HashMap.getD_insert,Std.HashMap.getD_erase] <;> grind
 
+-- The permutation alone does not identify which old rank a later
+-- slot choice will read. Record the exact replacement at every slot.
+theorem remove_at {d : Deck} {slot rank next}
+    (ok : d.remove slot = some (rank,next)) :
+    slot < d.left ∧ rank = d.rank slot ∧
+      ∀ i < next.left, next.rank i = if i = slot then d.rank next.left else d.rank i := by
+  simp [Deck.remove,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨lt,rfl,rfl⟩ := ok
+  refine ⟨lt,rfl,fun i inside => ?_⟩
+  rw [read_drop _ _ inside]
+  simp only [eq_comm (a:=slot)]
+  rfl
+
 -- No assumptions about the table. Every step removes exactly the
 -- reported rank, including when that rank is already at the last slot.
 theorem remove_perm {d : Deck} {slot rank next}
@@ -387,6 +400,7 @@ theorem next {p : Projection} {seen rest key} (nd : p.keys.Nodup)
     (sample p [1,1,0]).isNone && (sample p [4,0,0,0]).isNone &&
     ways p [[0]] == 0 && ways p [[3]] == 8 && ways p [[1],[2]] == 4
 
+#print axioms remove_at
 #print axioms remove_perm
 #print axioms transcript_count
 #print axioms all_orders
