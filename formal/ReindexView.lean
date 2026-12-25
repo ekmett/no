@@ -49,11 +49,11 @@ private theorem quote_shift {ks : Roles} {x u} (arg : readIx ks x = some u)
     first | refine ⟨.add a b, rfl, ?_⟩ | refine ⟨.mul a b, rfl, ?_⟩
     simp [readIx,ra,rb,replace]
 
-private theorem beyond (x : Ix) (n j : Nat) :
-    Eliminators.instantiate [indexRaw x] n (.var (j+1+n)) = .var (j+n) := by
+private theorem beyond (x : Explicit.Raw) (n j : Nat) :
+    Eliminators.instantiate [x] n (.var (j+1+n)) = .var (j+n) := by
   simp [Eliminators.instantiate,Eliminators.read,Eliminators.lift,show ¬j+1+n < n by omega]
 
-private theorem rank_below {ks : Roles} {i role} (hit : ks[i]? = some role) :
+theorem rank_below {ks : Roles} {i role} (hit : ks[i]? = some role) :
     (ks.take i).count role < ks.count role := by
   induction i generalizing ks with
   | zero =>
@@ -69,9 +69,10 @@ private theorem rank_below {ks : Roles} {i role} (hit : ks[i]? = some role) :
       omega
 
 -- Removing one role preserves the rank of every other role.
-private theorem other_slot {ks : Roles} {drop keep : Kind} (ne : drop ≠ keep) (x : Ix) (before : Roles) {i : Nat}
+private theorem other_slot {ks : Roles} {drop keep : Kind} (ne : drop ≠ keep)
+    (x : Explicit.Raw) (before : Roles) {i : Nat}
     (hit : (before ++ drop :: ks)[i]? = some keep) :
-    ∃ j, Eliminators.instantiate [indexRaw x] before.length (.var i) = .var j ∧
+    ∃ j, Eliminators.instantiate [x] before.length (.var i) = .var j ∧
       (before ++ ks)[j]? = some keep ∧
       ((before ++ ks).take j).count keep = ((before ++ drop :: ks).take i).count keep := by
   by_cases local' : i < before.length
@@ -92,7 +93,7 @@ theorem reindex_slot {ks : Roles} (x : Ix) (before : Roles) {i : Nat}
     ∃ j, Eliminators.instantiate [indexRaw x] before.length (.var i) = .var j ∧
       (before ++ ks)[j]? = some .proof ∧
       ((before ++ ks).take j).count .proof = ((before ++ .index :: ks).take i).count .proof :=
-  other_slot (by decide) x before hit
+  other_slot (by decide) (indexRaw x) before hit
 
 theorem reindex_raw {ks : Roles} {x u : Ix} (arg : readIx ks x = some u)
     (before : Roles) {t v} (read : readIx (before ++ .index :: ks) t = some v) :
@@ -116,7 +117,7 @@ theorem reindex_raw {ks : Roles} {x u : Ix} (arg : readIx ks x = some u)
     | zero =>
       simpa [indexRaw,Eliminators.instantiate,Eliminators.read,Core.cons] using quote_shift arg before
     | succ j =>
-      refine ⟨.var (j+before.length),beyond x _ _,?_⟩
+      refine ⟨.var (j+before.length),beyond (indexRaw x) _ _,?_⟩
       simp [readIx,guard,outer_hit,outer_rank,show ks[j]? = some .index from hit,Core.cons,replace]
   | lit n => cases read; exact ⟨.lit n,rfl,rfl⟩
   | add _ _ ih ik | mul _ _ ih ik =>
@@ -285,11 +286,133 @@ theorem View.subst {ks x u b e} (arg : readIx ks x = some u)
     View ks (Eliminators.instantiate [indexRaw x] 0 b) (e.reindex (Core.cons u Ix.var)) :=
   body.subst_under arg [] rfl
 
+-- Raw lifting moves every outer slot. In each typed coordinate it
+-- skips the binders of that kind and moves just the inserted role.
+private def insertAt (before : Roles) (k : Kind) : Renaming :=
+  fun j i => if j = k ∧ before.count j ≤ i then i+1 else i
+
+private theorem insert_zero (k : Kind) : insertAt [] k = Renaming.insert k := by
+  funext j i
+  by_cases same : j = k <;> simp [insertAt, Renaming.insert, same]
+
+private theorem insert_cons (before : Roles) (k j : Kind) :
+    insertAt (j::before) k = (insertAt before k).under j := by
+  funext r i
+  by_cases same : r = j
+  · subst r
+    cases i <;> simp [insertAt, Renaming.under, Core.liftIndex]
+    split <;> rfl
+  · simp [insertAt, Renaming.under, same, Ne.symm same]
+
+private theorem inserted_slot {ks : Roles} {i : Nat} {role : Kind}
+    (before : Roles) (k : Kind) (hit : (before ++ ks)[i]? = some role) :
+    ∃ j, Eliminators.lift 1 before.length (.var i) = .var j ∧
+      (before ++ k::ks)[j]? = some role ∧
+      ((before ++ k::ks).take j).count role =
+        insertAt before k role (((before ++ ks).take i).count role) := by
+  by_cases young : i < before.length
+  · rw [List.getElem?_append_left young] at hit
+    have short := rank_below hit
+    refine ⟨i, by simp [Eliminators.lift, young], ?_, ?_⟩
+    · rw [List.getElem?_append_left young, hit]
+    · simp [List.take_append_of_le_length (Nat.le_of_lt young), insertAt, Nat.not_le_of_gt short]
+  obtain ⟨j,rfl⟩ : ∃ j, i = j + before.length := ⟨i-before.length, by omega⟩
+  rw [outer_hit] at hit
+  refine ⟨j+1+before.length, ?_, ?_, ?_⟩
+  · rw [Eliminators.lift, if_neg young]
+    exact congrArg Raw.var (by omega)
+  · rw [outer_hit]; exact hit
+  · rw [outer_rank, outer_rank, List.take_succ_cons]
+    by_cases same : role = k
+    · subst role; simp [insertAt]; omega
+    · simp [insertAt, same, Ne.symm same]
+
+private theorem inserted_ix {ks : Roles} {x u} (before : Roles) (k : Kind)
+    (read : readIx (before ++ ks) x = some u) :
+    ∃ w, Eliminators.lift 1 before.length (indexRaw x) = indexRaw w ∧
+      readIx (before ++ k::ks) w = some ((insertAt before k).ix u) := by
+  induction x generalizing u with
+  | var i =>
+    simp [readIx,guard,Option.bind_eq_some_iff] at read
+    obtain ⟨hit,rfl⟩ := read
+    obtain ⟨j,moved,ok,rank⟩ := inserted_slot before k hit
+    exact ⟨.var j,moved,by simp [readIx,guard,ok,rank,Renaming.ix,replace]⟩
+  | lit n => cases read; exact ⟨.lit n,rfl,rfl⟩
+  | add _ _ ih ik | mul _ _ ih ik =>
+    simp [readIx,Option.bind_eq_some_iff] at read
+    obtain ⟨_,l,_,r,rfl⟩ := read
+    obtain ⟨a,la,ra⟩ := ih l
+    obtain ⟨b,lb,rb⟩ := ik r
+    simp only [indexRaw,Eliminators.lift,la,lb]
+    first | refine ⟨.add a b, rfl, ?_⟩ | refine ⟨.mul a b, rfl, ?_⟩
+    simp [readIx,ra,rb,Renaming.ix,replace]
+
+private theorem View.push_under {ks b e rs}
+    (body : View rs b e) (k : Kind) (before : Roles) (split : rs = before ++ ks) :
+    View (before ++ k::ks) (Eliminators.lift 1 before.length b)
+      (e.rename (insertAt before k)) := by
+  induction body generalizing before <;> subst_vars
+  case localVar hit =>
+    obtain ⟨j,raw,ok,rank⟩ := inserted_slot before k hit
+    rw [raw,Proof.rename,← rank]
+    exact .localVar ok
+  case global =>
+    rename_i i
+    have rank : insertAt before k .proof ((before ++ ks).count .proof + i) =
+        (before ++ k::ks).count .proof + i := by
+      by_cases same : k = .proof
+      · subst k; simp [insertAt]; split <;> omega
+      · simp [insertAt, same, Ne.symm same]
+    rw [Proof.rename,rank]
+    exact .global
+  case natural read =>
+    obtain ⟨_,raw,slot⟩ := inserted_ix before k read
+    rw [raw, Proof.rename]
+    exact .natural slot
+  all_goals simp only [Eliminators.lift,Proof.rename]
+  case lam ih =>
+    apply View.lam
+    simpa only [List.cons_append,List.length_cons,insert_cons] using ih (.proof::before) rfl
+  case intro ih =>
+    apply View.intro
+    simpa only [List.cons_append,List.length_cons,insert_cons] using ih (.index::before) rfl
+  case introTy ih =>
+    apply View.introTy
+    simpa only [List.cons_append,List.length_cons,insert_cons] using ih (.typeVar::before) rfl
+  case introMotive ih =>
+    apply View.introMotive
+    simpa only [List.cons_append,List.length_cons,insert_cons] using ih (.motive::before) rfl
+  case atNat eq _ read ih =>
+    obtain ⟨_,raw,slot⟩ := inserted_ix before k read
+    rw [raw]
+    exact .atNat (ih before rfl) slot (operand eq _)
+  case atTy ih => exact .atTy (ih before rfl)
+  case atMotive ih => exact .atMotive (ih before rfl)
+  case app l r => exact .app (l before rfl) (r before rfl)
+  case pair l r => exact .pair (l before rfl) (r before rfl)
+  case fst ih => exact .fst (ih before rfl)
+  case snd ih => exact .snd (ih before rfl)
+  case inl ih => exact .inl (ih before rfl)
+  case inr ih => exact .inr (ih before rfl)
+  case cases s l r => exact .cases (s before rfl) (l before rfl) (r before rfl)
+  case convert ih => exact .convert (ih before rfl)
+
+theorem View.push {ks x u} (arg : View ks x u) (k : Kind) :
+    View (k::ks) (Eliminators.lift 1 0 x) (u.push k) := by
+  simpa only [insert_zero, Proof.push] using arg.push_under (ks:=ks) k [] rfl
+
+private theorem View.cross {ks before : Roles} {x u}
+    (arg : View (before ++ ks) (Eliminators.lift before.length 0 x) u) (k : Kind) :
+    View ((k::before) ++ ks) (Eliminators.lift (k::before).length 0 x) (u.push k) := by
+  have step := arg.push k
+  rw [Eliminators.lift_comp x 1 before.length 0 0 (Nat.zero_le _)] at step
+  exact step
+
 -- The operand is inserted in an object position. Existing natural
 -- expressions only lose a raw slot and retain all their natural ranks.
-private theorem supply_raw {ks : Roles} (x : Ix) (before : Roles) {t v}
+private theorem supply_raw {ks : Roles} (x : Raw) (before : Roles) {t v}
     (read : readIx (before ++ .proof :: ks) t = some v) :
-    ∃ w, Eliminators.instantiate [indexRaw x] before.length (indexRaw t) = indexRaw w ∧
+    ∃ w, Eliminators.instantiate [x] before.length (indexRaw t) = indexRaw w ∧
       readIx (before ++ ks) w = some v := by
   induction t generalizing v with
   | var i =>
@@ -307,14 +430,12 @@ private theorem supply_raw {ks : Roles} (x : Ix) (before : Roles) {t v}
     first | refine ⟨.add a b, rfl, ?_⟩ | refine ⟨.mul a b, rfl, ?_⟩
     simp [readIx,ra,rb]
 
-private def inserted (ks : Roles) (u : Ix) :=
-  liftSub (ks.count .index) (Core.cons u Ix.var) (ks.count .index)
-
-private theorem supply_slot {ks x u i} (arg : readIx ks x = some u) (before : Roles)
+private theorem supply_slot {ks : Roles} {x u i} (before : Roles)
+    (arg : View (before ++ ks) (Eliminators.lift before.length 0 x) u)
     (hit : (before ++ .proof :: ks)[i]? = some .proof) :
-    View (before ++ ks) (Eliminators.instantiate [indexRaw x] before.length (.var i))
+    View (before ++ ks) (Eliminators.instantiate [x] before.length (.var i))
       ((Proof.localVar (((before ++ .proof :: ks).take i).count .proof)).supply
-        (before.count .proof) (inserted before u)) := by
+        (before.count .proof) u) := by
   by_cases young : i < before.length
   · rw [List.getElem?_append_left young] at hit
     have short := rank_below hit
@@ -328,11 +449,7 @@ private theorem supply_slot {ks x u i} (arg : readIx ks x = some u) (before : Ro
   rw [outer_rank,Proof.supply]
   cases j with
   | zero =>
-    obtain ⟨w,moved,read⟩ := quote_shift arg before
-    have edge := outer_lift (before.count .index) 0 (Core.cons u Ix.var)
-    rw [Nat.zero_add] at edge
-    simpa [Eliminators.instantiate,Eliminators.read,moved,inserted,edge,Core.cons]
-      using View.natural read
+    simpa [Eliminators.instantiate,Eliminators.read] using arg
   | succ j =>
     rw [beyond,List.take_succ_cons,List.count_cons_self,if_neg (by omega),
       if_neg (by omega)]
@@ -344,13 +461,13 @@ private theorem supply_slot {ks x u i} (arg : readIx ks x = some u) (before : Ro
           (ks.take j).count .proof + before.count .proof by omega]
     exact valid
 
-private theorem View.supply_under {ks x u b e rs}
-    (arg : readIx ks x = some u) (body : View rs b e)
-    (before : Roles) (split : rs = before ++ .proof :: ks) :
-    View (before ++ ks) (Eliminators.instantiate [indexRaw x] before.length b)
-      (e.supply (before.count .proof) (inserted before u)) := by
-  induction body generalizing before <;> subst_vars
-  case localVar hit => exact supply_slot arg before hit
+private theorem View.supply_under {ks x b e rs} (body : View rs b e)
+    (before : Roles) (split : rs = before ++ .proof :: ks) {u}
+    (arg : View (before ++ ks) (Eliminators.lift before.length 0 x) u) :
+    View (before ++ ks) (Eliminators.instantiate [x] before.length b)
+      (e.supply (before.count .proof) u) := by
+  induction body generalizing before u <;> subst_vars
+  case localVar hit => exact supply_slot before arg hit
   case global =>
     rename_i i
     simp only [Eliminators.instantiate,Proof.supply,List.count_append,List.count_cons_self]
@@ -366,36 +483,37 @@ private theorem View.supply_under {ks x u b e rs}
   all_goals simp only [Eliminators.instantiate,Proof.supply]
   case lam ih =>
     apply View.lam
-    simpa [inserted] using ih (.proof::before) rfl
+    simpa using ih (.proof::before) rfl (arg.cross .proof)
   case intro ih =>
     apply View.intro
-    simpa [inserted,liftSub,lift] using ih (.index::before) rfl
+    simpa using ih (.index::before) rfl (arg.cross .index)
   case introTy ih =>
     apply View.introTy
-    simpa [inserted] using ih (.typeVar::before) rfl
+    simpa using ih (.typeVar::before) rfl (arg.cross .typeVar)
   case introMotive ih =>
     apply View.introMotive
-    simpa [inserted] using ih (.motive::before) rfl
+    simpa using ih (.motive::before) rfl (arg.cross .motive)
   case atNat eq _ read ih =>
     obtain ⟨_,raw,slot⟩ := supply_raw x before read
     rw [raw]
-    exact .atNat (ih before rfl) slot eq
-  case atTy ih => exact .atTy (ih before rfl)
-  case atMotive ih => exact .atMotive (ih before rfl)
-  case app l r => exact .app (l before rfl) (r before rfl)
-  case pair l r => exact .pair (l before rfl) (r before rfl)
-  case fst ih => exact .fst (ih before rfl)
-  case snd ih => exact .snd (ih before rfl)
-  case inl ih => exact .inl (ih before rfl)
-  case inr ih => exact .inr (ih before rfl)
-  case cases s l r => exact .cases (s before rfl) (l before rfl) (r before rfl)
-  case convert ih => exact .convert (ih before rfl)
+    exact .atNat (ih before rfl arg) slot eq
+  case atTy ih => exact .atTy (ih before rfl arg)
+  case atMotive ih => exact .atMotive (ih before rfl arg)
+  case app l r => exact .app (l before rfl arg) (r before rfl arg)
+  case pair l r => exact .pair (l before rfl arg) (r before rfl arg)
+  case fst ih => exact .fst (ih before rfl arg)
+  case snd ih => exact .snd (ih before rfl arg)
+  case inl ih => exact .inl (ih before rfl arg)
+  case inr ih => exact .inr (ih before rfl arg)
+  case cases s l r => exact .cases (s before rfl arg) (l before rfl arg) (r before rfl arg)
+  case convert ih => exact .convert (ih before rfl arg)
 
-theorem View.supply {ks x u b e} (arg : readIx ks x = some u)
+theorem View.supply {ks x u b e} (arg : View ks x u)
     (body : View (.proof::ks) b e) :
-    View ks (Eliminators.instantiate [indexRaw x] 0 b) (e.supply 0 u) :=
-  body.supply_under arg [] rfl
+    View ks (Eliminators.instantiate [x] 0 b) (e.supply 0 u) :=
+  body.supply_under [] rfl (by simpa using arg)
 
+#print axioms View.push
 #print axioms View.supply
 #print axioms Evidence.view
 #print axioms View.subst

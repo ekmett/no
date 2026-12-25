@@ -27,15 +27,16 @@ private def fields : List Raw := [double 7 (.var 2),.nat]
 #guard !fitsFields (.pi .zero .universe (.var 1)) [EventText.closeLams 255 (.var 0)]
 #guard fitsFields (.pi .zero .universe (.var 0)) [EventText.closeLams 255 (.var 0)]
 
--- The very same raw variable can be a proof or a natural. Only the
--- natural reading specializes the leading binder. The next field is
--- outside its scope and stays in its original lexical position.
+-- One raw variable can stand for an index, an object, or a type
+-- argument. The first two have substitution proofs. A type argument
+-- remains pending, in its original lexical position.
 private def armCall : Raw :=
   .app (.app (.proj true (.pair (.lam (.lam (.var 1))) .nat)) (.var 1)) (.var 0)
-#guard decide (EventText.replayFields (some [.proof,.index]) armCall =
+#guard decide (EventText.replayFields (some [.typeVar,.index]) armCall =
   .app (.lam (.var 2)) (.var 0))
 #guard decide (EventText.replayFields (some [.index,.index]) armCall = .var 1)
-#guard decide (EventText.replayFields (some [.index,.proof]) armCall =
+#guard decide (EventText.replayFields (some [.index,.proof]) armCall = .var 1)
+#guard decide (EventText.replayFields (some [.index,.typeVar]) armCall =
   EventText.selectMethod armCall)
 
 end
@@ -74,7 +75,7 @@ private def numeral : Proof → Option Ix
 
 #guard verify [] nat (convertedCall .one)
 #guard !verify [] nat (convertedCall .many)
-#guard match EventText.MixedReduct.applyIndices [.lit 2,.lit 3] (convertedCall .one) with
+#guard match EventText.MixedReduct.applyInputs [.index (.lit 2),.index (.lit 3)] (convertedCall .one) with
   | some p => verify [] nat p && decide (numeral p = some (.lit 3))
   | none => false
 

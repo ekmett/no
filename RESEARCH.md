@@ -218,13 +218,12 @@ and residual of the application while leaving recursive calls intact.
 When the Core handler exposes a lambda for each field, [field
 replay](formal/HandlerFields.lean) synchronizes raw substitution with
 checked reduction after erasure, preserving any remaining caller
-frames. [Indexed substitution](formal/NaturalMethod.lean) handles
-successive arithmetic fields at their declared grades, including
-erased, linear and reusable naturals.
-[Object substitution](formal/IndexSupply.lean) covers natural
-arguments when conversion exposes an ordinary arrow.
-Later fields and recursive calls keep their checked positions.
-Extend substitution to arbitrary objects and erased type arguments.
+frames. [Mixed methods](formal/MixedMethod.lean) consume successive
+arithmetic and object fields at their declared grades.
+[Object substitution](formal/IndexSupply.lean) lifts any checked
+argument through all four binder roles. Extend
+[field recognition](formal/ObjectField.lean) to more application
+forms and generalize substitution to erased types and motives.
 Follow intervening beta steps and unfolding, support subject-dependent
 motives and mixed type and natural telescopes, and prove evaluator
 refinement.

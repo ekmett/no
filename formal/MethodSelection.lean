@@ -1,7 +1,7 @@
 import ProjectedOpen
 import MixedSelection
 import HandlerFields
-import NaturalMethod
+import MixedMethod
 
 /- Selecting an inline handler acts at the method computed by the
    original dispatch. The input gives the type and residual even when
@@ -146,9 +146,8 @@ private theorem strip_exact {n t b} (ok : strip n t = some b) : t = closeLams n 
     cases t <;> try contradiction
     exact congrArg Raw.lam (ih ok)
 
--- A mixed method can specialize an arithmetic field only if its
--- syntax reads as an index in the caller's actual binder telescope.
--- A term of natural type may instead be an opaque function call.
+-- Distinguish natural, object, type and motive arguments in the
+-- actual lexical telescope before selecting an evaluation rule.
 def outerDepth : Raw → Nat
   | .lam body => outerDepth body + 1
   | _ => 0
@@ -189,42 +188,41 @@ private theorem roles_at {scope n raw} (graph : readGraph h dag = some g)
     obtain ⟨ks,matched,rfl⟩ := roles
     exact ⟨ks,rfl,matched⟩
 
--- Stop at the first non-index argument or missing binder. In
+-- Stop at the first unknown role or missing binder. In
 -- particular, a lambda supplied by substitution cannot extend the
 -- part of the method recognized at the original site.
-private def indexPrefix (ks : IndexEvents.Roles) : Nat → List Raw → List Raw × List Raw
+private def visiblePrefix (ks : IndexEvents.Roles) : Nat → List Raw → List Raw × List Raw
   | n+1,x::xs =>
-    match (parseIndex x).bind (IndexEvents.readIx ks) with
+    match MixedReduct.classify ks x with
     | none => ([],x::xs)
     | some _ =>
-      let (front,rest) := indexPrefix ks n xs
+      let (front,rest) := visiblePrefix ks n xs
       (x::front,rest)
   | _,args => ([],args)
 
 -- A later field would require both a remaining visible binder and
--- an arithmetic operand at this exact position.
+-- a checked role for the operand at this exact position.
 def MixedReduct.Stopped (ks : IndexEvents.Roles) (n : Nat) (front rest : List Raw) : Prop :=
-  ∀ x xs, rest = x::xs → front.length = n ∨ (parseIndex x).bind (IndexEvents.readIx ks) = none
+  ∀ x xs, rest = x::xs → front.length = n ∨ MixedReduct.classify ks x = none
 
-private theorem indexPrefix_ok (ks n args) :
-    let z := indexPrefix ks n args
-    args = z.1 ++ z.2 ∧ ∃ vs, MixedReduct.Indices ks z.1 vs ∧ MixedReduct.Stopped ks n z.1 z.2 := by
+private theorem visiblePrefix_ok (ks n args) :
+    let z := visiblePrefix ks n args
+    args = z.1 ++ z.2 ∧ ∃ vs, MixedReduct.Inputs ks z.1 vs ∧ MixedReduct.Stopped ks n z.1 z.2 := by
   induction args generalizing n with
-  | nil => cases n <;> exact ⟨rfl,_,.nil,by simp [MixedReduct.Stopped,indexPrefix]⟩
+  | nil => cases n <;> exact ⟨rfl,_,.nil,by simp [MixedReduct.Stopped,visiblePrefix]⟩
   | cons x xs ih =>
     cases n with
     | zero => exact ⟨rfl,_,.nil,fun _ _ _ => .inl rfl⟩
     | succ n =>
-      rw [indexPrefix]
-      cases hit : (parseIndex x).bind (IndexEvents.readIx ks)
+      rw [visiblePrefix]
+      cases hit : MixedReduct.classify ks x
       · refine ⟨rfl,_,.nil,?_⟩
         rintro y ys eq
         obtain ⟨rfl,_⟩ := List.cons.inj eq
         exact .inr hit
-      · obtain ⟨i,raw,read⟩ := Option.bind_eq_some_iff.mp hit
-        obtain rfl := parseIndex_iff.mp raw
+      · have read := MixedReduct.classified hit
         specialize ih n
-        cases prefixAt : indexPrefix ks n xs with
+        cases prefixAt : visiblePrefix ks n xs with
         | mk front rest =>
           rw [prefixAt] at ih
           obtain ⟨eq,vs,indices,stopped⟩ := ih
@@ -235,7 +233,7 @@ private def partition (scope : Option IndexEvents.Roles) (n : Nat) (args : List 
     Option (List Raw × List Raw) := do
   let parts := match scope with
     | none => (args,[])
-    | some ks => indexPrefix ks n args
+    | some ks => visiblePrefix ks n args
   guard (!parts.1.isEmpty)
   return parts
 
@@ -244,7 +242,7 @@ private theorem partition_ok {scope n args front rest}
     args = front ++ rest ∧ front ≠ [] ∧
       match scope with
       | none => rest = []
-      | some ks => ∃ vs, MixedReduct.Indices ks front vs ∧ MixedReduct.Stopped ks n front rest := by
+      | some ks => ∃ vs, MixedReduct.Inputs ks front vs ∧ MixedReduct.Stopped ks n front rest := by
   cases scope with
   | none =>
     simp [partition,guard,Option.bind_eq_some_iff] at hit
@@ -252,7 +250,7 @@ private theorem partition_ok {scope n args front rest}
     exact ⟨by simp,nonempty,rfl⟩
   | some ks =>
     simp [partition,guard,Option.bind_eq_some_iff] at hit
-    have result := indexPrefix_ok ks n args
+    have result := visiblePrefix_ok ks n args
     rw [hit.2] at result
     rw [hit.2] at hit
     exact ⟨result.1,hit.1,result.2⟩
@@ -293,9 +291,9 @@ def BetaReduct (h : Header) (g : Graph) (j : EventProof.Judgment) (op : Operator
         run (Quantitative.flow grades s.target.ty u) = run p.flow
     | .indexed (s:=s) p _ =>
       ∃ ks vs e u, MixedReduct.bodyRoles n [] s.goal = some ks ∧
-        MixedReduct.Indices ks xs vs ∧ MixedReduct.Stopped ks (outerDepth (closeLams xs.length b)) xs rest ∧
+        MixedReduct.Inputs ks xs vs ∧ MixedReduct.Stopped ks (outerDepth (closeLams xs.length b)) xs rest ∧
         MixedReduct.Represents g chosen e ∧ Index.verify s.globals s.goal e ∧
-        MixedReduct.applyIn (MixedReduct.applyIndices vs) n (fs ++ (rest.map Demand.arg).reverse) e = some u ∧
+        MixedReduct.applyIn (MixedReduct.applyInputs vs) n (fs ++ (rest.map Demand.arg).reverse) e = some u ∧
         MixedReduct.View [] result u ∧ Index.verify s.globals s.goal u ∧
         run (Index.Proof.flow (Index.signature s.globals) u) = run p.flow
 
@@ -368,7 +366,7 @@ private theorem contract {scope reached middle immediate chosen result op}
     obtain ⟨e,rep,ok,runs⟩ := typed
     obtain ⟨vs,read,stoppedAfter⟩ := permit
     rw [← pending_context fs _ rest]
-    obtain ⟨u,whereAt,view,verified,same⟩ := MixedReduct.verified_indices graph inside read nonempty
+    obtain ⟨u,whereAt,view,verified,same⟩ := MixedReduct.verified_inputs graph (Index.normal_idem _) inside read nonempty
       (body:=b) (fs:=fs ++ (rest.map Demand.arg).reverse) rep ok
     exact ⟨ks,vs,e,u,inside,read,stoppedAfter,rep,ok,whereAt,view,verified,same.trans runs⟩
 

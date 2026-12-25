@@ -20,7 +20,6 @@ enum Stage {
 
 enum Alternative<'a> {
     Handler(Stage, &'a str),
-    Complete(&'a str),
     StopEarly(usize, &'a str),
     EagerChild(usize),
     Witness(&'a str),
@@ -40,7 +39,7 @@ impl Alternative<'_> {
     fn stage(&self) -> Option<Stage> {
         match self {
             Self::Handler(stage, _) => Some(*stage),
-            Self::EagerChild(_) | Self::Complete(_) => Some(Stage::Prefix(1)),
+            Self::EagerChild(_) => Some(Stage::Prefix(1)),
             Self::StopEarly(n, _) => Some(Stage::Prefix(*n)),
             _ => None,
         }
@@ -145,13 +144,13 @@ fn follow(k: &mut Kernel, result: Id, stage: Stage) -> Result<Vec<Id>, String> {
     let mut stages = vec![chosen];
     if let Stage::Prefix(n) = stage {
         // Only lambdas visible before substitution count. Supply the
-        // expected natural prefix and put back the entire untouched tail.
-        assert!(0 < n && n < args.len());
+        // expected prefix and put back the entire untouched tail.
+        assert!(0 < n && n <= args.len());
         let (front, rest) = args.split_at(n);
         let mut body = arm;
         for _ in front {
             let Lam(_, next) = k.node(body) else {
-                return Err("missing natural binder".into());
+                return Err("missing method binder".into());
             };
             body = next;
         }
@@ -403,9 +402,7 @@ fn probe(
                 assert_eq!(claim.replay(&candidate)?, 1);
                 candidate
             }
-            Alternative::Handler(_, sibling)
-            | Alternative::Complete(sibling)
-            | Alternative::StopEarly(_, sibling) => {
+            Alternative::Handler(_, sibling) | Alternative::StopEarly(_, sibling) => {
                 // Change one choice or one pending operand in another
                 // checked call and follow the same evaluator path.
                 let other = claim.compile_proof(&format!("use = {sibling}."))?;
@@ -418,16 +415,14 @@ fn probe(
                     // The alternative beta is also well typed at this goal.
                     let changed = graph(&mut k, alt_ty, wrong_stages[1])?;
                     assert_eq!(claim.replay(&changed)?, 1);
-                } else if stage == Some(Stage::Pending)
-                    || matches!(alternative, Alternative::Complete(_))
-                {
-                    // Consuming the remaining fields or caller's beta
-                    // would yield a convertible but premature result.
+                } else if stage == Some(Stage::Pending) {
+                    // Consuming the caller's beta would yield a
+                    // convertible but premature result.
                     assert_eq!(claim.replay(&graph(&mut k, ty, normal)?)?, 1);
                     wrong_stages[1] = normal;
                 } else if let Alternative::StopEarly(n, _) = alternative {
                     // A shorter contraction of the same call is still
-                    // convertible, but leaves the final index unapplied.
+                    // convertible, but leaves the final field unapplied.
                     assert!(*n > 1);
                     let short = trace_step(&mut k, original, Some(Stage::Prefix(n - 1)))?;
                     assert!(k.equal(short.stages[1], answer)?);
@@ -888,7 +883,7 @@ fn natural_handlers(input: &mut String) -> Result<(), String> {
 }
 
 fn prefix_handlers(input: &mut String) -> Result<(), String> {
-    use Alternative::{Complete, Handler, StopEarly};
+    use Alternative::{Handler, StopEarly};
     use Stage::Prefix;
 
     // A direct natural arrow supplies a live index even though the
@@ -905,7 +900,7 @@ fn prefix_handlers(input: &mut String) -> Result<(), String> {
         "nat -o a -o a",
         &simple("left"),
         "n x => l n x",
-        &[Complete(&simple("right"))],
+        &[Handler(Stage::Beta, &simple("right"))],
     )?;
 
     // Both natural fields specialize. The erased type, two linear
@@ -931,8 +926,8 @@ fn prefix_handlers(input: &mut String) -> Result<(), String> {
         &[Handler(Prefix(2), &mixed("y x"))],
     )?;
 
-    // An erased computation, a live index and a reusable index cross
-    // the remaining binders. The later literal follows an object field.
+    // The first computation closes x's domain at p 4. Substitute
+    // through all three grades and the last literal, leaving w pending.
     let triple = |fields: &str| {
         format!(
             "n m x w => pack_case {{a -o a}} {{add 2 n}}
@@ -942,16 +937,16 @@ fn prefix_handlers(input: &mut String) -> Result<(), String> {
     };
     probe(
         input,
-        "a : type. blank : a -o a.
-         join : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : a) (0 l : nat). a -o a.
+        "a : type. p : nat -> type. blank : a -o a.
+         join : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : p (add i 2)) (0 l : nat). a -o a.
          %data pack : nat -> type where
-           put : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : a) (0 l : nat). pack (add i j).
+           put : pi (0 i : nat) (1 j : nat) (w k : nat) (1 x : p (add i 2)) (0 l : nat). pack (add i j).
            empty : pack 0.
          %end.",
-        "pi (1 n : nat) (w m : nat). a -o a -o a",
+        "pi (1 n : nat) (w m : nat). p 4 -o a -o a",
         &triple("x 9"),
         "n m x w => join (add 1 1) n m x 9 w",
-        &[StopEarly(3, &triple("x 8"))],
+        &[StopEarly(5, &triple("x 8"))],
     )?;
 
     // Both fields are arithmetic, but the selected arm exposes just
@@ -990,8 +985,60 @@ fn prefix_handlers(input: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-fn handlers(input: &mut String) -> Result<(), String> {
+fn object_handlers(input: &mut String) -> Result<(), String> {
     use Alternative::Handler;
+    // Substituting x past a captured v and one binder of each role
+    // exchanges two adjacent raw variables. Only a reusable field can
+    // be supplied twice to the same linear function.
+    let result = "pi (0 i : nat) (0 t : type) (0 p : nat -> type). a -o a";
+    for (q, field, expected) in [("1", "z", "x"), ("w", "(l z z)", "(l x x)")] {
+        let call = |args: &str| {
+            format!(
+                "x v => box_case {{{result}}} {{0}} (put x)
+                   <z i t p y => l (l {args}) y, i t p y => l v y>"
+            )
+        };
+        probe(
+            input,
+            &format!(
+                "a : type. l : a -o a -o a.
+                 %data box : nat -> type where
+                   put : pi ({q} z : a). box 0. skip : box 0.
+                 %end."
+            ),
+            &format!("pi ({q} x : a). a -o {result}"),
+            &call(&format!("{field} v")),
+            &format!("x v i t p y => l (l {expected} v) y"),
+            &[Handler(Stage::Beta, &call(&format!("v {field}")))],
+        )?;
+    }
+
+    // The pair and lambda both capture linear arguments. Substituting
+    // them must preserve the lambda's own binder and the pending type.
+    let pack = |args: &str| {
+        format!(
+            "x y => box_case {{a}} {{0}} (put <x,x> (z => merge {args}) nat)
+                 <p f t => finish t p f, empty>"
+        )
+    };
+    probe(
+        input,
+        "a : type. merge : a -o a -o a. empty : a.
+         finish : pi (0 t : type). (a & a) -o (a -o a) -o a.
+         %data box : nat -> type where
+           put : (a & a) -o (a -o a) -o pi (0 t : type). box 0.
+           skip : box 0.
+         %end.",
+        "a -o a -o a",
+        &pack("y z"),
+        "x y => finish nat <x,x> (z => merge y z)",
+        &[Handler(Stage::Prefix(2), &pack("z y"))],
+    )?;
+    Ok(())
+}
+
+fn handlers(input: &mut String) -> Result<(), String> {
+    use Alternative::{Handler, StopEarly};
     use Stage::{Beta, Neutral, Prefix};
     let simple = "a : type. l : a -o a. r : a -o a.
         %data box : type where left : a -o box. right : a -o box. %end.";
@@ -1136,8 +1183,8 @@ fn handlers(input: &mut String) -> Result<(), String> {
         &mixed("two", "outer"),
         "n x y w => r y x (outer w)",
         &[
-            Handler(Prefix(1), &mixed("three", "outer")),
-            Handler(Prefix(1), &mixed("two", "other")),
+            Handler(Prefix(3), &mixed("three", "outer")),
+            StopEarly(3, &mixed("two", "other")),
         ],
     )?;
 
@@ -1573,6 +1620,7 @@ fn case_steps() -> Result<(), String> {
     handlers(&mut input)?;
     natural_handlers(&mut input)?;
     prefix_handlers(&mut input)?;
+    object_handlers(&mut input)?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([

@@ -1,91 +1,9 @@
-import MixedContext
+import ObjectField
 import IndexReindexUsage
 
-/- A natural argument may share graph syntax with a bound type, but
-   their projected lexical roles cannot agree in the same telescope. -/
-namespace No.EventText.MixedReduct
-open Index IndexEvents
-open Eliminators (spine spine_apps)
-
-private theorem not_form {ks x v f a} (read : readIx ks x = some v)
-    (ty : readTy ks f = some a) (eq : f.dataRaw = indexRaw x) : False := by
-  have head := type_head f
-  rw [eq] at head
-  cases x with
-  | add => exact head.1 rfl
-  | mul => exact head.2 rfl
-  | lit =>
-    cases f with
-    | atom i => cases i <;> contradiction
-    | motive j xs =>
-      have h := congrArg (fun t => (spine t).1) eq
-      simp [Form.dataRaw,spine_apps,indexRaw,spine] at h
-    | _ => contradiction
-  | var i =>
-    simp [readIx,guard,Option.bind_eq_some_iff] at read
-    obtain ⟨role,_⟩ := read
-    cases f with
-    | atom j => cases j <;> contradiction
-    | motive j xs =>
-      have h := congrArg (fun t => (spine t).1) eq
-      simp [Form.dataRaw,spine_apps,indexRaw,spine] at h
-      subst j
-      simp [readTy,resolve,guard,role,Option.bind_eq_some_iff] at ty
-    | bound j =>
-      have h : j = i := Explicit.Raw.var.inj eq
-      subst j
-      simp [readTy,resolve,guard,role,Option.bind_eq_some_iff] at ty
-    | _ => contradiction
-
-theorem not_type {h dag g n i ks x v a} (graph : readGraph h dag = some g)
-    (exp : g.expand n i = some (indexRaw x)) (read : readIx ks x = some v)
-    (ty : typeArg g ks i = some a) : False := by
-  obtain ⟨f,form,typed⟩ := Option.bind_eq_some_iff.mp ty
-  have shared {y} (ix : g.index i = some y) (same : indexRaw y = indexRaw x) : False := by
-    obtain ⟨j,rfl,rfl⟩ := index_type graph ix form
-    exact not_form read typed same
-  cases code : g.code i with
-  | some node =>
-    obtain ⟨j,rfl,rfl⟩ := Graph.index_node exp code
-    exact shared (index_var graph code) rfl
-  | none =>
-    cases n with
-    | zero => contradiction
-    | succ n =>
-      rw [Graph.expand,code] at exp
-      cases ix : g.index i with
-      | some y =>
-        rw [ix] at exp
-        exact shared ix (Option.some.inj exp)
-      | none =>
-        rw [ix,form] at exp
-        exact not_form read typed (Option.some.inj exp)
-
-theorem not_motive {h dag g n i ks x v j k p} (graph : readGraph h dag = some g)
-    (exp : g.expand n i = some (indexRaw x)) (read : readIx ks x = some v)
-    (ty : motiveArg g ks j i k = some p) : False := by
-  obtain ⟨t,lams,body⟩ := motiveArg_iff.mp ty
-  have no_lam (m : Nat) (hit : peelLams g (m+1) i = some t) : False := by
-    simp [peelLams,Option.bind_eq_some_iff] at hit
-    obtain ⟨node,code,rest⟩ := hit
-    obtain ⟨_,_,rfl⟩ := Graph.index_node exp code
-    contradiction
-  cases dep : g.dependent j with
-  | true => exact no_lam k (by simpa [dep] using lams)
-  | false =>
-    cases k with
-    | succ m => exact no_lam m (by simpa [dep] using lams)
-    | zero =>
-      simp [dep,peelLams] at lams
-      subst t
-      exact not_type graph exp read (by simpa [dep] using body)
-
-#print axioms not_type
-#print axioms not_motive
-end No.EventText.MixedReduct
-
-/- A syntactic index in a selected mixed handler has a unique reading
-   in its actual lexical telescope. No type slot can stand in for it. -/
+/- Replay a sequence of mixed arguments at one selected handler.
+   Each operand determines its binder role before substitution.
+   Preserve the remaining caller frames and linear resources. -/
 namespace No.EventText.MixedReduct
 open Index IndexEvents Usage
 open Explicit (Raw)
@@ -170,15 +88,9 @@ private def consume (v : Ix) (source : Ty) : Proof → Option Proof
     | _ => none
   | .lam _ e =>
     match source with
-    | .arr _ (.base .nat) b => some (.convert b (e.supply 0 v))
+    | .arr _ (.base .nat) b => some (.convert b (e.supply 0 (.natural v)))
     | _ => none
   | _ => none
-
-private theorem normal_nat {a : Ty} (eq : normal a = .base .nat) : a = .base .nat := by
-  cases a with
-  | arr => simp [normal,arrow] at eq; split at eq <;> contradiction
-  | base => exact eq
-  | _ => contradiction
 
 private inductive Binder (ks : Roles) (body : Raw) : Proof → Prop where
   | lam : View (.proof::ks) body p → Binder ks body (.lam d p)
@@ -221,11 +133,11 @@ private theorem converted {objects grades} {source goal : Ty}
     obtain ⟨rfl,eq⟩ := Ty.pi.inj piAt
     have resultEq : normal result = normal goal := by
       rw [← out,← normal_inst,← eq,inst_weaken,normal_idem]
-    exact ⟨_,rfl,.convert (inner.supply read),
-      Bool.and_eq_true_iff.mpr ⟨decide_eq_true resultEq,Proof.supply_checked ok v⟩,
+    exact ⟨_,rfl,.convert (View.supply (.natural read) inner),
+      Bool.and_eq_true_iff.mpr ⟨decide_eq_true resultEq,Proof.supply_checked ok (x:=.natural v) (decide_eq_true rfl)⟩,
       Bool.and_eq_true_iff.mpr ⟨(Bool.and_eq_true_iff.mp sc).2,
-        Proof.supply_fits (e:=p) fit (readIx_fits read) 0⟩,
-      Proof.supply_flow grades d p v⟩
+        Proof.supply_fits (e:=p) (x:=.natural v) fit (readIx_fits read) 0⟩,
+      Proof.supply_flow grades d p (.natural v)⟩
   | @intro p d inner =>
     cases source <;> simp [Index.check] at ok
     obtain ⟨rfl,ok⟩ := ok
@@ -301,7 +213,7 @@ private theorem next_valid {objects grades} {goal tag}
         Proof.reindex_flow grades d p v⟩
 
 private theorem continueAt {objects grades w act f goal tag}
-    (read : readIx ks x = some v)
+    (read : readIx ks x = some v) (slots : ObjectSlots ks objects)
     (advance : Action g ks f (.lam body) act) (fn : Evidence g ks f e)
     (ok : Index.check objects (.pi q b) e)
     (fit : e.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index))
@@ -310,7 +222,7 @@ private theorem continueAt {objects grades w act f goal tag}
       Index.check objects goal z ∧
       z.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index) ∧
       Simulates (.seq (e.flow grades) (Quantitative.arg q (Ix.flow grades w))) (z.flow grades) := by
-  obtain ⟨p,hit,view,typed,fits,used⟩ := advance (grades:=grades) fn ok fit
+  obtain ⟨p,hit,view,typed,fits,used⟩ := advance (grades:=grades) slots fn ok fit
   obtain ⟨z,done,out,valid,scope,step⟩ := next_valid (grades:=grades) read view typed fits target
   refine ⟨z,by rw [hit,Option.bind_some]; exact done,out,valid,scope,?_⟩
   have sim : Simulates (.seq (e.flow grades) (Quantitative.arg q (v.flow grades))) (z.flow grades) :=
@@ -334,7 +246,7 @@ private theorem append_index {act f}
     (advance : Action g ks f (.lam body) act) :
     Action g ks (.app f (indexRaw x))
       (instantiate [indexRaw x] 0 body) (appendIndex act v) := by
-  intro objects grades goal p rep ok fit
+  intro objects grades goal p slots rep ok fit
   generalize argEq : indexRaw x = z at rep
   cases rep.expose graph (fun h => hot h.1) with
   | app fn arg =>
@@ -344,7 +256,7 @@ private theorem append_index {act f}
     obtain ⟨ok,rfl⟩ := ok
     rw [arrow,if_pos rfl] at ok
     obtain ⟨dom,_⟩ := Bool.and_eq_true_iff.mp fit
-    exact continueAt (tag:=none) (grades:=grades) read advance fn ok
+    exact continueAt (tag:=none) (grades:=grades) read slots advance fn ok
       (Bool.and_eq_true_iff.mp dom).2 rfl (.inl rfl)
   | atNat fn exp arg =>
     subst z
@@ -355,7 +267,7 @@ private theorem append_index {act f}
     obtain ⟨rfl,ok⟩ := ok
     obtain ⟨dom,_⟩ := Bool.and_eq_true_iff.mp fit
     obtain ⟨bnd,fits⟩ := Bool.and_eq_true_iff.mp dom
-    exact continueAt (tag:=some _) (grades:=grades) read advance fn ok fits
+    exact continueAt (tag:=some _) (grades:=grades) read slots advance fn ok fits
       ⟨rfl,rfl,bnd⟩ (.inl rfl)
   | atTy _ exp arg => subst z; exact (not_type graph exp read arg).elim
   | atMotive _ _ exp arg => subst z; exact (not_motive graph exp read arg).elim
@@ -366,8 +278,150 @@ private theorem append_index {act f}
     obtain ⟨rfl,ok⟩ := ok
     obtain ⟨dom,_⟩ := Bool.and_eq_true_iff.mp fit
     obtain ⟨bnd,fits⟩ := Bool.and_eq_true_iff.mp dom
-    exact continueAt (tag:=some _) (grades:=grades) read advance fn ok fits
+    exact continueAt (tag:=some _) (grades:=grades) read slots advance fn ok fits
       ⟨rfl,normal_inst_arg ..,bnd⟩ (.inr rfl)
+
+-- Conversion can alter the spelling of both domain and codomain.
+-- Keep the original argument annotation at its old type when the
+-- checked body expects a different but convertible type.
+private def atDomain (given expected : Ty) (arg : Proof) :=
+  if given = expected then arg else .convert given arg
+
+private def objectThrough (d : Ty) (arg : Proof) (source : Ty) : Proof → Option Proof
+  | .convert a p => objectThrough d arg a p
+  | .lam _ p =>
+    match source with
+    | .arr _ a b => some (.convert b (p.supply 0 (atDomain d a arg)))
+    | _ => none
+  | _ => none
+
+private abbrev Fit (ks : Roles) := Proof.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index)
+private abbrev ScopedTy (ks : Roles) := Ty.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index)
+
+private theorem transported {objects grades} {d source goal : Ty} {arg : Proof}
+    (view : Binder ks body e) (input : View ks t arg)
+    (ok : Index.check objects source e) (supplied : Index.check objects d arg)
+    (fit : Fit ks e) (scope : ScopedTy ks source) (argFit : Fit ks arg) (dom : ScopedTy ks d)
+    (eq : normal source = .arr q (normal d) (normal goal)) :
+    ∃ z, objectThrough d arg source e = some z ∧ View ks (instantiate [t] 0 body) z ∧
+      Index.check objects goal z ∧ Fit ks z ∧
+      Simulates (.seq (e.flow grades) (Quantitative.arg q (arg.flow grades))) (z.flow grades) := by
+  induction view generalizing source with
+  | convert _ ih =>
+    simp only [Index.check,Fit,Proof.fitsIn,Bool.and_eq_true,decide_eq_true_eq] at ok fit
+    exact ih ok.2 fit.2 fit.1 (ok.1.trans eq)
+  | intro | introTy | introMotive =>
+    cases source <;> simp [Index.check] at ok
+    contradiction
+  | @lam p grade inner =>
+    cases source <;> simp [Index.check] at ok
+    rename_i d' domain result
+    obtain ⟨rfl,ok⟩ := ok
+    simp only [normal,arrow] at eq
+    split at eq <;> try contradiction
+    obtain ⟨rfl,eqDom,eqBody⟩ := Ty.arr.inj eq
+    have aligned : View ks t (atDomain d domain arg) ∧
+        Index.check objects domain (atDomain d domain arg) ∧
+        Fit ks (atDomain d domain arg) ∧
+        (atDomain d domain arg).flow grades = arg.flow grades := by
+      unfold atDomain
+      split
+      · subst d
+        exact ⟨input,supplied,argFit,rfl⟩
+      · exact ⟨.convert input,Bool.and_eq_true_iff.mpr ⟨decide_eq_true eqDom.symm,supplied⟩,
+          Bool.and_eq_true_iff.mpr ⟨dom,argFit⟩,rfl⟩
+    obtain ⟨raw,typed,sc,used⟩ := aligned
+    have sim := @Proof.supply_flow grades grade p (atDomain d domain arg)
+    rw [used] at sim
+    exact ⟨_,rfl,.convert (View.supply raw inner),
+      Bool.and_eq_true_iff.mpr ⟨decide_eq_true eqBody,Proof.supply_checked ok typed⟩,
+      Bool.and_eq_true_iff.mpr ⟨(Bool.and_eq_true_iff.mp scope).2,
+        Proof.supply_fits (e:=p) fit sc 0⟩,sim⟩
+
+private def substituteObject (d : Ty) (arg : Proof) : Proof → Option Proof
+  | .lam _ e => some (e.supply 0 arg)
+  | .convert a p => objectThrough d arg a p
+  | _ => none
+
+private theorem object_valid {objects grades} {d goal : Ty} {arg : Proof}
+    (notNat : d ≠ .base .nat) (view : View ks (.lam body) e) (input : View ks t arg)
+    (ok : Index.check objects (.arr q d goal) e) (supplied : Index.check objects d arg)
+    (fit : Fit ks e) (argFit : Fit ks arg) (dom : ScopedTy ks d) :
+    ∃ z, substituteObject d arg e = some z ∧ View ks (instantiate [t] 0 body) z ∧
+      Index.check objects goal z ∧ Fit ks z ∧
+      Simulates (.seq (e.flow grades) (Quantitative.arg q (arg.flow grades))) (z.flow grades) := by
+  cases view.binder with
+  | convert inner =>
+    simp only [Index.check,Fit,Proof.fitsIn,Bool.and_eq_true,decide_eq_true_eq] at ok fit
+    have eq := ok.1
+    rw [normal,arrow,if_neg (fun h => notNat (normal_nat h))] at eq
+    exact transported inner input ok.2 supplied fit.2 fit.1 argFit dom eq
+  | @lam p grade inner =>
+    simp [Index.check] at ok
+    obtain ⟨rfl,ok⟩ := ok
+    exact ⟨_,rfl,View.supply input inner,Proof.supply_checked ok supplied,
+      Proof.supply_fits (e:=p) fit argFit 0,Proof.supply_flow grades _ _ arg⟩
+  | _ => contradiction
+
+
+private def appendObject (act : Proof → Option Proof) : Proof → Option Proof
+  | .app _ a f arg => (act f).bind (substituteObject a arg)
+  | _ => none
+
+theorem append_object {f act}
+    (graph : readGraph h dag = some g) (role : ObjectRole ks t)
+    (hot : ¬ MethodStep.inert false f)
+    (advance : Action g ks f (.lam body) act) :
+    Action g ks (.app f t) (instantiate [t] 0 body) (appendObject act) := by
+  intro objects grades goal p slots rep ok fit
+  obtain ⟨q,d,head,arg,rfl,proper,fn,operand⟩ := role.application graph slots hot rep ok
+  simp only [Index.check,arrow,if_neg proper,Bool.and_eq_true] at ok
+  obtain ⟨⟨dom,fit⟩,scope⟩ :=
+    (show (_ ∧ _) ∧ _ from by simpa only [Proof.fitsIn,Bool.and_eq_true] using fit)
+  obtain ⟨_,hit,view,typed,inScope,used⟩ := advance (grades:=grades) slots fn ok.1 fit
+  obtain ⟨out,step,raw,valid,sc,sim⟩ :=
+    object_valid (grades:=grades) proper view (operand.view graph) typed ok.2 inScope scope dom
+  exact ⟨out,by rw [appendObject,hit,Option.bind_some]; exact step,raw,valid,sc,
+    Simulates.trans (used.after _) sim⟩
+
+-- A read index carries its precise natural rank. An object keeps its
+-- complete typed operand and the domain recorded by its application.
+inductive Field where
+  | index (i : Ix)
+  | object
+
+def classify (ks : Roles) (x : Raw) : Option Field :=
+  match (parseIndex x).bind (readIx ks) with
+  | some i => some (.index i)
+  | none => if eligible ks x then some .object else none
+
+inductive Field.At (ks : Roles) : Raw → Field → Prop where
+  | index : readIx ks termIx = some i → Field.At ks (indexRaw termIx) (.index i)
+  | object : ObjectRole ks operand → Field.At ks operand .object
+
+theorem classified {arg field} (seen : classify ks arg = some field) : Field.At ks arg field := by
+  unfold classify at seen
+  split at seen
+  · rename_i hit
+    obtain ⟨i,raw,read⟩ := Option.bind_eq_some_iff.mp hit
+    cases seen
+    rw [parseIndex_iff.mp raw]
+    exact .index read
+  · split at seen <;> try contradiction
+    cases seen
+    exact .object (object_role (by assumption))
+
+private def appendField (act : Proof → Option Proof) : Field → Proof → Option Proof
+  | .index i => appendIndex act i
+  | .object => appendObject act
+
+private theorem append_field {x v act f} (graph : readGraph h dag = some g)
+    (hit : Field.At ks x v) (hot : ¬ MethodStep.inert false f)
+    (advance : Action g ks f (.lam body) act) :
+    Action g ks (.app f x) (instantiate [x] 0 body) (appendField act v) := by
+  cases hit with
+  | index read => exact append_index graph read hot advance
+  | object proper => exact append_object graph proper hot advance
 
 -- Earlier raw arguments are lifted over the remaining lambda. Removing
 -- that binder cannot substitute into any of those arguments.
@@ -398,20 +452,20 @@ private theorem insert_newest (x t : Raw) (env : List Raw) (d : Nat) :
     simp [Eliminators.read]
   | _ => simp_all [Eliminators.instantiate]
 
--- Fields and proof indices are in application order. Build the
--- substitution at the head before attaching each later argument.
-inductive Indices (ks : Roles) : List Raw → List Ix → Prop where
-  | nil : Indices ks [] []
-  | push : Indices ks xs vs → readIx ks ix = some u →
-      Indices ks (xs ++ [indexRaw ix]) (vs ++ [u])
+-- Keep the order of the original mixed telescope, including erased
+-- fields. Each step consumes the immediately preceding result.
+inductive Inputs (ks : Roles) : List Raw → List Field → Prop where
+  | nil : Inputs ks [] []
+  | push : Inputs ks xs vs → Field.At ks arg field →
+      Inputs ks (xs ++ [arg]) (vs ++ [field])
 
-theorem Indices.prepend {xs vs} (indices : Indices ks xs vs) (hit : readIx ks x = some v) :
-    Indices ks (indexRaw x::xs) (v::vs) := by
-  induction indices with
-  | nil => exact Indices.push .nil hit
+theorem Inputs.prepend {xs vs arg field} (prior : Inputs ks xs vs) (hit : Field.At ks arg field) :
+    Inputs ks (arg::xs) (field::vs) := by
+  induction prior with
+  | nil => exact Inputs.push .nil hit
   | push _ arg ih => exact ih.push arg
 
-def applyIndices (vs : List Ix) := vs.foldl appendIndex some
+def applyInputs (vs : List Field) := vs.foldl appendField some
 
 private theorem expose_args {xs : List Raw} (start : ¬ MethodStep.inert false body) :
     ¬ MethodStep.inert false (Eliminators.apps body xs) := by
@@ -425,24 +479,24 @@ private theorem one_more (n : Nat) (b : Raw) :
   | zero => rfl
   | succ _ ih => exact congrArg Raw.lam ih
 
-theorem consume_indices {xs vs}
-    (graph : readGraph h dag = some g) (read : Indices ks xs vs) (body : Raw) :
+theorem consume_inputs {xs vs}
+    (graph : readGraph h dag = some g) (read : Inputs ks xs vs) (body : Raw) :
     Action g ks (Eliminators.apps (closeLams xs.length body) xs)
-      (instantiate xs.reverse 0 body) (applyIndices vs) := by
+      (instantiate xs.reverse 0 body) (applyInputs vs) := by
   induction read generalizing body with
   | nil =>
-    intro objects grades goal p rep ok fit
+    intro objects grades goal p slots rep ok fit
     rw [List.reverse_nil,← Eliminators.serial_parallel]
     exact ⟨p,rfl,rep.view graph,ok,fit,Simulates.refl _⟩
   | @push xs vs x v _ hit ih =>
     have hot : ¬ MethodStep.inert false (Eliminators.apps (closeLams (xs.length+1) body) xs) :=
       expose_args (by simp [closeLams,MethodStep.inert])
     rw [one_more] at hot
-    rw [applyIndices,List.foldl_append,List.foldl_cons,List.foldl_nil,List.reverse_append,
+    rw [applyInputs,List.foldl_append,List.foldl_cons,List.foldl_nil,List.reverse_append,
       List.reverse_cons,List.reverse_nil,List.nil_append,List.singleton_append,← insert_newest,
       List.length_append,List.length_singleton,one_more,Eliminators.apps,List.foldl_append]
-    intro objects grades goal p rep ok fit
-    exact append_index (grades:=grades) graph hit hot (ih (.lam body)) rep ok fit
+    intro objects grades goal p slots rep ok fit
+    exact append_field (grades:=grades) graph hit hot (ih (.lam body)) slots rep ok fit
 
 private theorem active {body arg : Raw} (xs : List Raw)
     (start : ¬ MethodStep.inert false body) :
@@ -451,13 +505,13 @@ private theorem active {body arg : Raw} (xs : List Raw)
   | nil => exact fun h => start h.1
   | cons x _ ih => exact ih (body:=.app body arg) (arg:=x) (fun h => start h.1)
 
-theorem verified_indices {n fs goal objects xs vs}
-    (graph : readGraph h dag = some g) (roles : bodyRoles n [] goal = some ks)
-    (read : Indices ks xs vs) (more : xs ≠ [])
+theorem verified_inputs {n fs goal objects xs vs}
+    (graph : readGraph h dag = some g) (normalGoal : normal goal = goal) (roles : bodyRoles n [] goal = some ks)
+    (read : Inputs ks xs vs) (more : xs ≠ [])
     (src : Represents g (closeLams n (Demand.plug fs
       (Eliminators.apps (closeLams xs.length body) xs))) e)
     (ok : Index.verify objects goal e) :
-    ∃ u, applyIn (applyIndices vs) n fs e = some u ∧
+    ∃ u, applyIn (applyInputs vs) n fs e = some u ∧
       View [] (closeLams n (Demand.plug fs (instantiate xs.reverse 0 body))) u ∧
       Index.verify objects goal u ∧
       run (u.flow (Index.signature objects)) = run (e.flow (Index.signature objects)) := by
@@ -468,12 +522,14 @@ theorem verified_indices {n fs goal objects xs vs}
     | nil => contradiction
     | cons x xs => exact active xs (by simp [closeLams,MethodStep.inert])
   obtain ⟨u,whereAt,view,valid,fit,sim⟩ :=
-    lift_action (gs:=Index.signature objects) graph roles hot (consume_indices graph read body)
+    lift_action (gs:=Index.signature objects) graph normalGoal (by simp [ObjectSlots]) roles hot (consume_inputs graph read body)
       src typed fits
   refine ⟨u,whereAt,view,?_,sim.run_eq used⟩
   simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq]
   exact ⟨⟨⟨scope,fit⟩,valid⟩,sim used⟩
 
-#print axioms consume_indices
-#print axioms verified_indices
+#print axioms append_object
+#print axioms classified
+#print axioms consume_inputs
+#print axioms verified_inputs
 end No.EventText.MixedReduct

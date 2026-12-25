@@ -2,7 +2,7 @@ import IndexSupply
 import CaseResource
 import GradedSubstitution
 
-/- Natural substitution changes an index into a whole computation.
+/- A substitution replaces an index or object by a whole computation.
 A lexical variable counts binders of its own sort, while a linear
 read counts all intervening quantity-one binders on the shared tape. -/
 namespace No.Index
@@ -73,46 +73,37 @@ private theorem Ix.weaken_use (gs k q) (x : Ix) :
   | add _ _ l r | mul _ _ l r =>
     by_cases h : k = Kind.index <;> simp [h] at l r ⊢ <;> exact l.seq r
 
--- A natural argument can enter either namespace. The substitution
--- must follow the binder in the proof, even if the normalized type
--- presents an ordinary natural arrow as a product.
-private inductive Opening where
-  | index (σ : Nat → Ix)
-  | proof (slot : Nat) (x : Ix)
+-- Lifting an object substitution requires weakening its argument.
+-- Prove the common traversal first for renamings, where a lifted
+-- object variable is still a variable, then for both substitutions.
+private inductive Mode where
+  | renaming | substitution
 
-private def Opening.ix : Opening → Ix → Ix
+private inductive Opening : Mode → Type where
+  | rename (ρ : Renaming) : Opening .renaming
+  | index (σ : Nat → Ix) : Opening .substitution
+  | proof (slot : Nat) (x : Proof) : Opening .substitution
+
+private def Opening.ix : Opening mode → Ix → Ix
+  | .rename ρ => ρ.ix
   | .index σ => replace σ
   | .proof .. => id
 
-private def Opening.act : Opening → Proof → Proof
+private def Opening.act : Opening mode → Proof → Proof
+  | .rename ρ => Proof.rename ρ
   | .index σ => Proof.reindex σ
-  | .proof slot x => Proof.supply slot x
+  | .proof slot x => fun e => e.supply slot x
 
-private def Opening.under (k : Kind) : Opening → Opening
+private def Opening.under (k : Kind) : Opening mode → Opening mode
+  | .rename ρ => .rename (ρ.under k)
   | .index σ => .index (if k = .index then lift σ else σ)
-  | .proof slot x => .proof (cross k .proof slot) (if k = .index then shift x else x)
+  | .proof slot x => .proof (cross k .proof slot) (x.push k)
 
-private theorem Opening.proof_weaken (o : Opening) (gs k q i) :
-    Moves (Quantitative.Substitution.extend q) ((o.act (.localVar i)).flow gs)
-      (((o.under k).act (.localVar (cross k .proof i))).flow ((k,q)::gs)) := by
-  cases o with
-  | index σ => exact use_weaken gs k q .proof i
-  | proof slot x =>
-    by_cases hit : i = slot
-    · subst i
-      simpa only [under,act,Proof.supply,if_pos rfl,Proof.flow] using Ix.weaken_use gs k q x
-    have different : cross k .proof i ≠ cross k .proof slot := by
-      unfold cross
-      split <;> omega
-    have gap : (if cross k .proof i < cross k .proof slot then cross k .proof i
-        else cross k .proof i - 1) = cross k .proof (if i < slot then i else i-1) := by
-      by_cases same : k = Kind.proof
-      · by_cases lower : i < slot <;> simp [cross,same,lower] <;> omega
-      · simp [cross,same]
-    simp only [under,act,Proof.supply,if_neg different,if_neg hit,gap,Proof.flow]
-    exact use_weaken gs k q .proof _
+private def Opening.Weakens (o : Opening mode) : Prop :=
+  ∀ gs k q i, Moves (Quantitative.Substitution.extend q) ((o.act (.localVar i)).flow gs)
+    (((o.under k).act (.localVar (cross k .proof i))).flow ((k,q)::gs))
 
-private structure Agreement (gs ds : Grades) (o : Opening) (m : Action) : Prop where
+private structure Agreement (gs ds : Grades) (o : Opening mode) (m : Action) : Prop where
   index : ∀ i, Moves m (use .index gs i 0) ((o.ix (.var i)).flow ds)
   proof : ∀ i, Moves m (use .proof gs i 0) ((o.act (.localVar i)).flow ds)
 
@@ -132,7 +123,8 @@ private theorem lift_uses {gs ds : Grades} {w k q m} {before after : Nat → Flo
     · simpa only [cross,if_pos rfl] using move i
   · simpa only [cross,if_neg same] using move
 
-private theorem Agreement.under {gs ds o m} (ok : Agreement gs ds o m) (k q) :
+private theorem Agreement.under {gs ds m} {o : Opening mode} (ok : Agreement gs ds o m)
+    (wk : o.Weakens) (k q) :
     Agreement ((k,q)::gs) ((k,q)::ds) (o.under k) (m.under q) := by
   constructor
   · refine lift_uses (ds:=ds) ok.index ?_ ?_
@@ -144,33 +136,35 @@ private theorem Agreement.under {gs ds o m} (ok : Agreement gs ds o m) (k q) :
         cases o <;> cases k <;> rfl
       rw [shiftVar]
       exact Ix.weaken_use ds k q _
-  · refine lift_uses (ds:=ds) ok.proof ?_ (o.proof_weaken ds k q)
+  · refine lift_uses (ds:=ds) ok.proof ?_ (wk ds k q)
     rintro rfl
-    cases o <;> simp [Opening.under,Opening.act,cross,Proof.reindex,Proof.supply,Proof.flow]
+    cases o <;> simp [Opening.under,Opening.act,cross,Proof.reindex,Proof.supply,Proof.rename,
+      Renaming.under,Core.liftIndex,Proof.flow]
 
-private theorem Agreement.ix {gs ds o m} (ok : Agreement gs ds o m) (x : Ix) :
+private theorem Agreement.ix {gs ds m} {o : Opening mode} (ok : Agreement gs ds o m) (x : Ix) :
     Moves m (x.flow gs) ((o.ix x).flow ds) := by
   induction x with
   | var i => exact ok.index i
   | lit => cases o <;> exact Moves.skip _
   | add _ _ l r | mul _ _ l r => cases o <;> exact l.seq r
 
-private theorem Agreement.moves {gs ds o m} (ok : Agreement gs ds o m) (e : Proof) :
+private theorem Agreement.moves {gs ds m} {o : Opening mode} (ok : Agreement gs ds o m)
+    (wk : ∀ a : Opening mode, a.Weakens) (e : Proof) :
     Moves m (e.flow gs) ((o.act e).flow ds) := by
   induction e generalizing gs ds o m with
   | localVar i => exact ok.proof i
   | base | decide => cases o <;> exact Moves.skip _
   | natural x => cases o <;> exact ok.ix x
-  | lam q _ ih => cases o <;> exact Moves.scope (ih (ok.under .proof q))
-  | intro q _ ih => cases o <;> exact Moves.scope (ih (ok.under .index q))
-  | introTy _ ih => cases o <;> exact ih (ok.under .typeVar .zero)
-  | introMotive _ ih => cases o <;> exact ih (ok.under .motive .zero)
+  | lam q _ ih => cases o <;> exact Moves.scope (ih (ok.under (wk _) .proof q))
+  | intro q _ ih => cases o <;> exact Moves.scope (ih (ok.under (wk _) .index q))
+  | introTy _ ih => cases o <;> exact ih (ok.under (wk _) .typeVar .zero)
+  | introMotive _ ih => cases o <;> exact ih (ok.under (wk _) .motive .zero)
   | atTy _ _ _ ih | atMotive _ _ _ _ ih =>
-    cases o <;> simp only [Opening.act,Proof.reindex,Proof.supply,Proof.adjust_flow,Proof.flow] <;>
+    cases o <;> simp only [Opening.act,Proof.rename,Proof.reindex,Proof.supply,Proof.adjust_flow,Proof.flow] <;>
       exact ih ok
   | app q _ _ _ l r => cases o <;> exact (l ok).seq ((r ok).arg q)
   | atNat q _ _ x ih =>
-    cases o <;> simp only [Opening.act,Proof.reindex,Proof.supply,Proof.adjust_flow,Proof.flow] <;>
+    cases o <;> simp only [Opening.act,Proof.rename,Proof.reindex,Proof.supply,Proof.adjust_flow,Proof.flow] <;>
       exact (ih ok).seq ((ok.ix x).arg q)
   | pair _ _ l r => cases o <;> exact (l ok).alt (r ok)
   | fst _ _ ih | snd _ _ ih | convert _ _ ih | double _ ih | cancel _ ih
@@ -178,6 +172,34 @@ private theorem Agreement.moves {gs ds o m} (ok : Agreement gs ds o m) (e : Proo
   | cases _ _ _ _ _ s l r => cases o <;> exact (s ok).seq ((l ok).alt (r ok))
   | counter q x _ ih => cases o <;> exact ((ok.ix x).arg q).seq (ih ok)
   | unpack _ _ _ _ l r | cut _ _ _ l r => cases o <;> exact (l ok).seq (r ok)
+
+private theorem Proof.push_flow (gs k q) (x : Proof) :
+    Moves (Quantitative.Substitution.extend q) (x.flow gs) ((x.push k).flow ((k,q)::gs)) := by
+  have ok : Agreement gs ((k,q)::gs) (.rename (.insert k)) (Quantitative.Substitution.extend q) := by
+    constructor <;> intro i <;> cases k
+    all_goals exact use_weaken gs _ q _ i
+  refine ok.moves ?_ x
+  rintro ⟨ρ⟩ ds w r i
+  cases w <;> exact use_weaken ds _ r .proof (ρ .proof i)
+
+private theorem Opening.proof_weaken (o : Opening .substitution) : o.Weakens := by
+  intro gs k q i
+  cases o with
+  | index σ => exact use_weaken gs k q .proof i
+  | proof slot x =>
+    by_cases hit : i = slot
+    · subst i
+      simpa only [under,act,Proof.supply,if_pos rfl,Proof.flow] using Proof.push_flow gs k q x
+    have different : cross k .proof i ≠ cross k .proof slot := by
+      unfold cross
+      split <;> omega
+    have gap : (if cross k .proof i < cross k .proof slot then cross k .proof i
+        else cross k .proof i - 1) = cross k .proof (if i < slot then i else i-1) := by
+      by_cases same : k = Kind.proof
+      · by_cases lower : i < slot <;> simp [cross,same,lower] <;> omega
+      · simp [cross,same]
+    simp only [under,act,Proof.supply,if_neg different,if_neg hit,gap,Proof.flow]
+    exact use_weaken gs k q .proof _
 
 private theorem replace_agrees {gs q x z} (u : Footprint.Uses (arg q (Ix.flow gs x)) z) :
     Agreement ((.index,q)::gs) gs (.index (Core.cons x Ix.var)) (Quantitative.Substitution.replace z q) := by
@@ -193,7 +215,7 @@ private theorem replace_agrees {gs q x z} (u : Footprint.Uses (arg q (Ix.flow gs
     rw [crossed,lookup_eq]
     exact Quantitative.Substitution.replace_tail _ _ _ _
 
-private theorem supply_agrees {gs q x z} (u : Footprint.Uses (arg q (Ix.flow gs x)) z) :
+private theorem supply_agrees {gs q x z} (u : Footprint.Uses (arg q (Proof.flow gs x)) z) :
     Agreement ((.proof,q)::gs) gs (.proof 0 x) (Quantitative.Substitution.replace z q) := by
   constructor
   · intro i
@@ -207,22 +229,22 @@ private theorem supply_agrees {gs q x z} (u : Footprint.Uses (arg q (Ix.flow gs 
       rw [crossed,lookup_eq]
       exact Quantitative.Substitution.replace_tail _ _ _ _
 
-private theorem beta {gs q x k o} (e : Proof)
-    (agree : ∀ {z}, Footprint.Uses (arg q (Ix.flow gs x)) z →
+private theorem beta {gs q f k} {o : Opening .substitution} (e : Proof)
+    (agree : ∀ {z}, Footprint.Uses (arg q f) z →
       Agreement ((k,q)::gs) gs o (Quantitative.Substitution.replace z q)) :
-    Usage.Simulates (.seq (scope q (e.flow ((k,q)::gs))) (arg q (x.flow gs)))
+    Usage.Simulates (.seq (scope q (e.flow ((k,q)::gs))) (arg q f))
       ((o.act e).flow gs) := by
   intro b r ok
   obtain ⟨_,used,_⟩ := Footprint.extract ok
   obtain ⟨_,u,pay⟩ := Quantitative.Substitution.redex used
-  exact used.replay (pay ((agree u).moves e)) ok
+  exact used.replay (pay ((agree u).moves Opening.proof_weaken e)) ok
 
 theorem Proof.reindex_flow (gs : Grades) (q : Grade) (e : Proof) (x : Ix) :
     Usage.Simulates (.seq (scope q (e.flow ((.index,q)::gs))) (arg q (x.flow gs)))
       ((e.reindex (Core.cons x Ix.var)).flow gs) :=
   beta (o:=.index (Core.cons x Ix.var)) e replace_agrees
 
-theorem Proof.supply_flow (gs : Grades) (q : Grade) (e : Proof) (x : Ix) :
+theorem Proof.supply_flow (gs : Grades) (q : Grade) (e x : Proof) :
     Usage.Simulates (.seq (scope q (e.flow ((.proof,q)::gs))) (arg q (x.flow gs)))
       ((e.supply 0 x).flow gs) :=
   beta (o:=.proof 0 x) e supply_agrees
