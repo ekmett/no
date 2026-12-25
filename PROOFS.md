@@ -1307,8 +1307,8 @@ for t in ordinary ranked; do
   "$c" --compile-proof "$d/$t" "$p" > "$d/$t.graph"
   awk -F '[ ().]+' '/^%check / {a=$5; b=$6} /^%inputs / {print "$values",a,b,$2,$3}' "$d/$t" > "$d/row"
   "$k" --signed-values 8 "$p" "$d/row" > "$d/$t.full"
-  "$r" --boundary "$d/plan" "$d/$t.full" > "$d/open"
-  "$k" --link-signed 8 "$p" "$d/plan" "$d/open" "$d/$t.graph"
+  "$r" --boundary "$d/plan" "$d/$t.full" > "$d/$t.open"
+  "$k" --link-signed 8 "$p" "$d/plan" "$d/$t.open" "$d/$t.graph"
 done
 cat "$d/ordinary.full" "$d/ranked.full" > "$d/both"
 "$r" --audit-delta "$d/plan" "$d/both"
@@ -1321,6 +1321,23 @@ Rust and Lean agree on every source in the fragment remains open.
 The [delta audit](#checking-changes-across-products)
 compares the reverse sweep with direct evaluation on the two full
 records. It produces no proof file.
+
+Now run [one retained prover](#proving-successive-assignments) on the
+full record from ordinary search, the compact ranked witness and the
+same compact witness again. Pass one opening per file.
+
+```sh
+cargo run --release --locked --manifest-path proof/Cargo.toml --example revision_cost -- \
+  "$d/plan" "$d/ordinary.full" "$d/ranked.open" "$d/ranked.open"
+```
+
+Each line reports the [session](proof/examples/revision_cost.rs) counters
+after its statement and proof bytes match fresh Horner evaluation and
+both sampled and linked verification succeed. The first call reuses no
+gates. On the repeat, `parsed_words` is zero and `exact_reused` counts
+every gate. The field sweeps run on every proof. The counters exclude
+the reference and verification work. This example uses a fixed nonce
+for local comparison and writes no proof files.
 
 `--answer-support` has no word width. It prints `no_answer` for proven
 empty support and fails if it cannot establish or materialize the set.

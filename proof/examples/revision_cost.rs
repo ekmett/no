@@ -1,7 +1,13 @@
 //! Compare the real tape prover under different checked predecessors.
-//! Hold the target assignment, nonce, proof and field fixed per plan.
-use no_proof::{field::Field, verify_fri, Layout, Plan, Producer};
-use std::{fmt::Write as _, time::Instant};
+//! With no arguments, hold the target assignment, nonce and proof fixed.
+//! With PLAN RECORD..., replay each opening in order on a retained tape.
+//! The fixed nonce is for local comparisons only.
+use no_proof::{field::Field, verify_fri, Layout, Plan, Producer, VerificationOrder};
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 const NONCE: [u8; 32] = [13; 32];
 const REPS: usize = 7;
@@ -147,7 +153,54 @@ fn measure(n: usize, nonlinear: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn read(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn replay(plan: &Path, records: &[PathBuf]) -> Result<(), String> {
+    if records.is_empty() {
+        return Err("usage: revision_cost [PLAN RECORD ...]".into());
+    }
+    let plan = Plan::parse(&read(plan)?)?;
+    let mut session = plan.prover()?;
+    for (i, path) in records.iter().enumerate() {
+        let input = read(path)?;
+        let record = plan.record(&input)?;
+        let root = record.root(&NONCE);
+        let tape = session.prove(root, &NONCE, Layout::Residual, &input)?;
+        let reference = record.prove(root, &NONCE, Producer::Horner)?;
+        if tape.statement != reference.statement || tape.proof != reference.proof {
+            return Err(format!(
+                "{}: tape and Horner proofs disagree",
+                path.display()
+            ));
+        }
+        verify_fri(root, &tape.statement, &tape.proof, None)?;
+        plan.opening(&input)?.verify_projection(
+            root,
+            &NONCE,
+            &tape.statement,
+            &tape.proof,
+            VerificationOrder::DigestFirst,
+        )?;
+        println!(
+            "revision={} parsed_words={} exact_reused={} retained_bytes={} proof_bytes={}",
+            i + 1,
+            session.parsed_words(),
+            session.exact_reused(),
+            session.retained_bytes(),
+            tape.proof.len()
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), String> {
+    let files: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if let Some((plan, records)) = files.split_first() {
+        return replay(plan, records);
+    }
+
     println!("products,nonlinear,encoding,prime_attempts,previous,parsed_words,exact_reused,retained_bytes,direct_ns,cold_ns,reused_ns,rejected_ns");
     measure(1024, false)?;
     measure(128, true)

@@ -226,7 +226,9 @@ accepts one scalar definition and query. For a plan supplied independently,
 To compare [ordinary search and a ranked draw](PROOFS.md#two-roots-one-plan),
 use two independent signed variables. Lean enumerates the 15 distinct
 answers, then links each chosen witness and its original arithmetic
-inputs to the same plan. The AD tape checks the change between records.
+inputs to the same plan. A prover that retains the AD tape reports
+how many inputs it parses and how many exact gate checks it reuses.
+Each proof must match a fresh direct evaluation byte for byte.
 
 For a direct [core check](formal/README.md#explicit-lf-graphs) of a
 closed LF declaration, run
