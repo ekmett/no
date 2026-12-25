@@ -640,7 +640,7 @@ private def layout (q : Query) :=
   else
     let axes := dependent q f represents
     let cuts := restrictions q f axes s
-    let stronger := ScalarBounds.infer axes (refineDomain s f cuts)
+    let stronger := ScalarBounds.infer axes (refineDomain s f cuts) ScalarBounds.settled
     arrange q stronger f cuts
 
 private theorem layout_length (q : Query) : (layout q).length = q.args.size := by
@@ -649,7 +649,7 @@ private theorem layout_length (q : Query) : (layout q).length = q.args.size := b
 
 private theorem layout_ok {q a} (ok : Statement q a) : Complete (layout q) a := by
   have lift := represents ok
-  have inside := @ScalarBounds.infer_ok _ _ _ (.free q) ok (allows ok)
+  have inside := @ScalarBounds.infer_ok _ _ _ ScalarBounds.bounded (.free q) ok (allows ok)
   simp only [layout]
   split
   · exact arrange_ok ok lift (noCuts a) inside

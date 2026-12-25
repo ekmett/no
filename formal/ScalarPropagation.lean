@@ -250,15 +250,34 @@ private def missing : Option Int → Nat
   | none => 3
   | some x => if x < 0 then 2 else if x = 0 then 1 else 0
 
+-- An interval can reach a singleton or an impossible pair of endpoints
+-- only once. This wakes a dependent comparison even when both endpoints
+-- were finite and stayed on the same side of zero.
+def settled (d : Domain) : Bool :=
+  match d.low,d.high with
+  | some l,some h => decide (h ≤ l)
+  | _,_ => false
+
 private def gaps (d : Domain) :=
-  missing d.low + missing (d.high.map (-·)) + if 0 ∈ d.excluded then 0 else 1
+  missing d.low + missing (d.high.map (-·)) + (if 0 ∈ d.excluded then 0 else 1) +
+    (if settled d then 0 else 1)
+
+private theorem settled_meet {l : Domain} (set : settled l = true) (r : Domain) :
+    settled (meet l r) = true := by
+  cases ll : l.low <;> cases lh : l.high <;> simp [settled,ll,lh] at set
+  cases rl : r.low <;> cases rh : r.high <;> simp [meet,combine,ll,lh,rl,rh,settled] <;> omega
 
 private theorem meet_gaps (l r : Domain) : gaps (meet l r) ≤ gaps l := by
   have lo : missing (meet l r).low ≤ missing l.low := by
     cases h : l.low <;> cases k : r.low <;> simp [meet,combine,h,k,missing] <;> grind
   have hi : missing ((meet l r).high.map (-·)) ≤ missing (l.high.map (-·)) := by
     cases h : l.high <;> cases k : r.high <;> simp [meet,combine,h,k,missing] <;> grind
+  have fixed : (if settled (meet l r) then 0 else 1 : Nat) ≤ (if settled l then 0 else 1) := by
+    by_cases set : settled l
+    · simp [set,settled_meet set r]
+    · simp [set]; split <;> omega
   unfold gaps
+  apply Nat.add_le_add _ fixed
   by_cases h : 0 ∈ l.excluded <;> simp [meet,h] at * <;> grind
 
 private def Refines (s t : Table) := ∀ i, gaps (atSlot t i) ≤ gaps (atSlot s i)
@@ -353,14 +372,20 @@ private theorem run_ok {q a s} (axes : Axes q) (stmt : Statement q a) (good : Go
     rw [fired]
     exact ih (visit_ok axes stmt good (Array.mem_toList_iff.mp job.property))
 
-def infer {q} (axes : Axes q) (seed : Arg → Domain) : Table :=
+def bounded (d : Domain) := d.low.isSome && d.high.isSome
+
+-- The first box only needs finite endpoints. If that box was too
+-- large, a later call can ask for narrower intervals even though all
+-- endpoints already exist. This test only skips the initial queue.
+def infer {q} (axes : Axes q) (seed : Arg → Domain)
+    (done : Domain → Bool := bounded) : Table :=
   let s := q.args.toList.foldl (fun acc arg => narrow acc arg.origin (seed arg)) ∅
-  if s.toList.all (fun (_,d) => d.low.isSome && d.high.isSome) then s
+  if s.toList.all (fun (_,d) => done d) then s
   else run axes (listen q) q.atoms.toList.attach s
 
-private theorem infer_good {q a seed} (axes : Axes q) (stmt : Statement q a)
+private theorem infer_good {q a seed done} (axes : Axes q) (stmt : Statement q a)
     (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x) :
-    Good (infer axes seed) a := by
+    Good (infer axes seed done) a := by
   have empty : Good ∅ a := by simp [Good,atSlot,top,Domain.allows]
   have seeded : Good (q.args.toList.foldl
       (fun acc arg => narrow acc arg.origin (seed arg)) (∅ : Table)) a := by
@@ -381,13 +406,13 @@ private theorem infer_good {q a seed} (axes : Axes q) (stmt : Statement q a)
 theorem infer_slot {q a seed} (axes : Axes q) (stmt : Statement q a)
     (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x) (i : Nat) :
     (atSlot (infer axes seed) i).allows (a[i]?.getD 0) :=
-  infer_good axes stmt initial i
+  infer_good (done:=bounded) axes stmt initial i
 
-theorem infer_ok {q a seed} (axes : Axes q) (stmt : Statement q a)
+theorem infer_ok {q a seed done} (axes : Axes q) (stmt : Statement q a)
     (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x)
-    {arg x} (mem : (arg,x) ∈ q.args.zip a) : (atSlot (infer axes seed) arg.origin).allows x := by
+    {arg x} (mem : (arg,x) ∈ q.args.zip a) : (atSlot (infer axes seed done) arg.origin).allows x := by
   have val : a[arg.origin]? = some x := (stmt.2.1 _ mem).2.1
-  simpa only [val,Option.getD_some] using infer_good axes stmt initial arg.origin
+  simpa only [val,Option.getD_some] using infer_good (done:=done) axes stmt initial arg.origin
 
 -- Read the consequences for either endpoint of a relation, including
 -- expressions whose value has no dedicated column in the census.
@@ -399,7 +424,7 @@ theorem targets_ok {q a seed} (axes : Axes q) (stmt : Statement q a)
     {t} (mem : t ∈ q.atoms) :
     let ab := targets axes (infer axes seed) t
     ab.1.allows (t.left.eval a) ∧ ab.2.allows (t.right.eval a) := by
-  have good := infer_good axes stmt initial
+  have good := infer_good (done:=bounded) axes stmt initial
   exact exchange_ok (range_ok axes stmt good t.left) (range_ok axes stmt good t.right) (stmt.2.2 t mem)
 
 #print axioms infer_slot

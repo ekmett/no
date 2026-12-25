@@ -182,6 +182,17 @@ with tempfile.TemporaryDirectory() as tmp:
             "not (ne (int_mul x (int_add y 2)) 3000009). %query p _ _.")
     src.write_text(pair)
     assert compare(src) == ["p 3 1000001"]
+    # The new y bound must reach z and then w. Their initial ranges
+    # are finite and stay positive, so only a singleton can wake 2w.
+    chain = ["not (ne (int_add w w) (int_add z 1))",
+             "not (ne (int_add z z) (int_add y 1))"]
+    for order in (chain, chain[::-1]):
+        src.write_text("p : int -> int -> int -> int -> type = x y z w => "
+                       "lt 0 z & lt 0 w & lt z 10000000 & lt w 10000000 & "
+                       + " & ".join(order) + " & not (ne (int_mul x y) 3000003) & "
+                       "not (ne (int_mul x (int_add y 2)) 3000009). %query p _ _ _ _.")
+        assert compare(src) == ["p 3 1000001 500001 250001"]
+
     src.write_text(pair.replace("3000009", "3000010"))
     assert compare(src) == ["no_answer"]  # 2*x = 7
     src.write_text("p : int -> int -> type = a b => not (ne a 3000003) & "

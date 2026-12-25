@@ -1594,12 +1594,14 @@ bound. Intersecting them leaves one axis with three values. All original
 arguments are restored before checking the full statement, including
 cycles, disequalities and nonlinear constraints.
 
-If some endpoints are missing, [interval propagation](ScalarPropagation.lean)
-registers each comparison with the original variables it reads. A newly
-finite endpoint, a change of sign or the exclusion of zero wakes the
-comparisons for that variable. Each endpoint can become finite, reach
-zero and cross it once. A cycle of small numerical changes therefore
-stops without scanning the whole interval.
+[Interval propagation](ScalarPropagation.lean) registers each comparison
+with the original variables it reads. A newly finite endpoint, a change
+of sign or the exclusion of zero wakes the comparisons for that variable.
+The first change to a singleton or empty interval also wakes them.
+Each endpoint can become finite, reach zero and cross it once, and
+an interval with at most one value stays that small. A cycle of small
+numerical changes therefore stops without scanning the whole interval.
+The resulting bounds can still admit values that no witness realizes.
 [Forward and inverse bounds](ScalarBounds.lean) handle sums, differences
 and products. A square below ten bounds its input between −3 and 3.
 A bounded integral product bounds each factor when the other cannot
@@ -1650,6 +1652,12 @@ The checker never builds the list of pairs. It uses the resulting
 intervals to bound each opposite factor once, keeping the original
 equations and exclusions for the final check. For example, two zero
 products can force `x = 0` while leaving `y` unbounded.
+
+After the first box exceeds the budget, propagation can resume even
+with finite endpoints. In the same example, `2w = z+1` may be visited
+before `2z = y+1`. Once `y = 1000001` forces `z = 500001`, the checker
+revisits the first equality and obtains `w = 250001` regardless of
+the initial order.
 
 The same views supply bounds inside larger expressions. For example,
 `Y(−Y) ≤ 0` holds even before either endpoint of `Y` is known. In
