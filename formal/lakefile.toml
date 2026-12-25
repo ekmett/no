@@ -314,6 +314,7 @@ roots = [
   "SignedGraph",
   "SignedOpening",
   "OpeningRanks",
+  "SignedCertificate",
   "ProbeOpening",
   "SignedSupport",
   "ScalarBounds",

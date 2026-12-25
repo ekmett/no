@@ -1749,6 +1749,21 @@ A shuffled traversal can visit them in another order. The
 The first two require a square above 127. At 8 bits `−1` keeps candidate
 rank two and becomes the first displayed answer.
 
+[SignedCertificate.lean](SignedCertificate.lean) proves that at one
+source and width, equal answer lines identify the same visible tuple.
+Equal certificates also identify the hidden tuple. For accepted
+openings that is equivalent to equality of the compact fields, even
+when the files differ in their optional final newline.
+
+The link checks the source query rows and tracks each `input` row
+back to its signed graph symbol and original variable position.
+For example, the query `mix X (int_mul X X) (int_mul Y Y)` can
+display `mix 2 4 4` with either `%inputs 2 2.` or `%inputs 2 -2.`.
+If `X` is directly bound at `int`, it keeps that sort even at
+positive two. The private `Y` is interpreted as natural at two and
+signed at minus two. The [signed checks](../tests/signed.py)
+exercise altered input rows and changed operand order.
+
 [ProbeOpening.lean](ProbeOpening.lean) builds the canonical compact
 file for the exact witness returned by a private probe. A later hit
 at a saved cursor agrees with a fresh search using both allowances.
@@ -3102,6 +3117,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
+| [No.SignedCertificate.opened, ranked and linked](SignedCertificate.lean) | At one source, displayed answers can have multiple completions. The complete certificate determines the checked tuple including its hidden input values. | [Checked links](../tests/signed.py) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
 | [No.QuadraticBounds.project_ok](QuadraticRegion.lean), [hints_ok and work](QuadraticSweep.lean) | Signed coefficient aggregation preserves every satisfying root. Reverse emission is bounded by the original observation and producer entries. | [Quadratic bounds](#enumerating-bounded-scalar-answers) |

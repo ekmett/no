@@ -1,4 +1,5 @@
 import SignedQuery
+import DecimalText
 import SignedPlan
 import CompareText
 
@@ -806,10 +807,10 @@ def link (width source ring record : String) : Option (Problem × Array Int) := 
 
 def certificate (d : Problem) (a : Array Int) :=
   let shown := d.call.shown a
-  let claim := "%check decide : (" ++ String.intercalate " " (d.query.name :: shown.toList.map toString) ++ ")."
+  let claim := "%check decide : (" ++ String.intercalate " " (d.query.name :: shown.toList.map DecimalText.signed) ++ ")."
   let hidden := d.call.hidden a
   if hidden.isEmpty then claim
-  else claim ++ "\n%inputs " ++ String.intercalate " " (hidden.toList.map toString) ++ "."
+  else claim ++ "\n%inputs " ++ String.intercalate " " (hidden.toList.map DecimalText.signed) ++ "."
 
 def validate (width source ring record : String) : Option String := do
   let (d,a) ← link width source ring record

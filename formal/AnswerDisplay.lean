@@ -13,10 +13,7 @@ private theorem marks (z : Int) (b : Bool) :
     let cs := (argument b z).data
     ' ' ∉ cs ∧ ('{' ∈ cs ↔ b = true) ∧ ('-' ∈ cs ↔ z < 0) ∧
       DecimalText.decimalValue (cs.filter Char.isDigit) = z.natAbs := by
-  obtain ⟨digits,value⟩ := DecimalText.decimal z.natAbs
-  have outside (c : Char) (h : c.isDigit = false) : c ∉ (toString z.natAbs).data :=
-    fun mem => Bool.noConfusion (h.symm.trans (digits c mem))
-  have kept := List.filter_eq_self.mpr digits
+  obtain ⟨outside,kept,value⟩ := DecimalText.punctuation z.natAbs
   cases b <;> by_cases neg : z < 0 <;>
     simp [argument,neg,List.filter_append,kept,value,outside ' ' (by decide),
       outside '{' (by decide),outside '-' (by decide)]
@@ -31,40 +28,7 @@ theorem argument_eq (b c : Bool) (x y : Int) :
   have mag := value.symm.trans digits
   exact ⟨Bool.eq_iff_iff.mpr (tag.symm.trans kind),by omega⟩
 
-private def spaced (xs : List String) := xs.flatMap (fun x => ' ' :: x.data)
-
-private theorem separated (head : String) (xs : List String) :
-    (String.intercalate " " (head::xs)).data = head.data ++ spaced xs := by
-  induction xs generalizing head with
-  | nil => exact (List.append_nil head.data).symm
-  | cons x xs ih =>
-    change (String.intercalate " " ((head ++ " " ++ x)::xs)).data = _
-    rw [ih]
-    simp [spaced]
-
-private theorem first (x : String) (xs : List String) (word : ' ' ∉ x.data) :
-    (x.data ++ spaced xs).takeWhile (· != ' ') = x.data := by
-  rw [List.takeWhile_append_of_pos]
-  · cases xs <;> simp [spaced]
-  · exact fun c mem => bne_iff_ne.mpr (fun h => word (h ▸ mem))
-
-private theorem unique {xs ys : List String}
-    (left : ∀ x ∈ xs, ' ' ∉ x.data) (right : ∀ y ∈ ys, ' ' ∉ y.data)
-    (same : spaced xs = spaced ys) : xs = ys := by
-  induction xs generalizing ys with
-  | nil => cases ys <;> simp [spaced] at *
-  | cons x xs ih =>
-    cases ys with
-    | nil => contradiction
-    | cons y ys =>
-      obtain ⟨hx,tx⟩ := List.forall_mem_cons.mp left
-      obtain ⟨hy,ty⟩ := List.forall_mem_cons.mp right
-      change ' ' :: (x.data ++ spaced xs) = ' ' :: (y.data ++ spaced ys) at same
-      have raw := (List.cons.inj same).2
-      have word := congrArg (List.takeWhile (· != ' ')) raw
-      rw [first _ _ hx,first _ _ hy] at word
-      obtain rfl := String.ext word
-      rw [ih tx ty (List.append_cancel_left raw)]
+open DecimalText (separated spaced_unique)
 
 private def columns (flags : Nat → Bool) (xs : List Int) :=
   xs.mapIdx fun i => argument (flags i)
@@ -104,7 +68,7 @@ private theorem line_eq (head f g xs ys) :
   refine ⟨fun eq => ?_,congrArg (fun fields => String.intercalate " " (head::fields))⟩
   have raw := congrArg String.data eq
   rw [separated,separated] at raw
-  exact unique (spaces f _) (spaces g _) (List.append_cancel_left raw)
+  exact spaced_unique (spaces f _) (spaces g _) (List.append_cancel_left raw)
 
 theorem displayed {xs ys : List Cell} (vx : Valid xs) (vy : Valid ys)
     (head : String) (f g) :

@@ -58,6 +58,58 @@ theorem decimal (n : Nat) :
   exact (spelling (by omega : 0 < n+1) (Nat.lt_of_lt_of_le bound
     (Nat.pow_le_pow_right (by decide) (Nat.le_succ n)))).2.2
 
+theorem punctuation (n : Nat) :
+    let cs := (toString n).data
+    (∀ c : Char, c.isDigit = false → c ∉ cs) ∧ cs.filter Char.isDigit = cs ∧
+      decimalValue cs = n := by
+  obtain ⟨digits,value⟩ := decimal n
+  exact ⟨fun c h mem => Bool.noConfusion (h.symm.trans (digits c mem)),
+    List.filter_eq_self.mpr digits,value⟩
+
+-- Bare signed words occur in both visible and hidden portions of
+-- a checked certificate. A zero magnitude always prints as "0".
+def signed (z : Int) :=
+  if z < 0 then "-" ++ toString z.natAbs else toString z.natAbs
+
+-- For any fixed head, one ASCII space separates adjacent fields.
+def spaced (xs : List String) := xs.flatMap (fun x => ' ' :: x.data)
+
+theorem separated (head : String) (xs : List String) :
+    (String.intercalate " " (head::xs)).data = head.data ++ spaced xs := by
+  induction xs generalizing head with
+  | nil => exact (List.append_nil head.data).symm
+  | cons x xs ih =>
+    change (String.intercalate " " ((head ++ " " ++ x)::xs)).data = _
+    rw [ih]
+    simp [spaced]
+
+private theorem first (x : String) (xs : List String) (word : ' ' ∉ x.data) :
+    (x.data ++ spaced xs).takeWhile (· != ' ') = x.data := by
+  rw [List.takeWhile_append_of_pos]
+  · cases xs <;> simp [spaced]
+  · exact fun c mem => bne_iff_ne.mpr (fun h => word (h ▸ mem))
+
+theorem spaced_unique {xs ys : List String}
+    (left : ∀ x ∈ xs, ' ' ∉ x.data) (right : ∀ y ∈ ys, ' ' ∉ y.data)
+    (same : spaced xs = spaced ys) : xs = ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp [spaced] at *
+  | cons x xs ih =>
+    cases ys with
+    | nil => contradiction
+    | cons y ys =>
+      obtain ⟨hx,tx⟩ := List.forall_mem_cons.mp left
+      obtain ⟨hy,ty⟩ := List.forall_mem_cons.mp right
+      change ' ' :: (x.data ++ spaced xs) = ' ' :: (y.data ++ spaced ys) at same
+      have raw := (List.cons.inj same).2
+      have word := congrArg (List.takeWhile (· != ' ')) raw
+      rw [first _ _ hx,first _ _ hy] at word
+      obtain rfl := String.ext word
+      rw [ih tx ty (List.append_cancel_left raw)]
+
 #print axioms spelling
 #print axioms decimal
+#print axioms punctuation
+#print axioms separated
+#print axioms spaced_unique
 end No.DecimalText
