@@ -1944,9 +1944,23 @@ pub struct Proposal<'a> {
     kernel: &'a mut Kernel,
     query: &'a crate::frontend::Query,
     nodes: Vec<(Id, usize)>,
+    // Share only exact syntax inside one answer. Each proposed edge
+    // still pays its own tick and checks its own depth.
+    applications: HashMap<(Id, Id), Id>,
+    decide: Option<Id>,
 }
 
-impl Proposal<'_> {
+impl<'a> Proposal<'a> {
+    fn new(kernel: &'a mut Kernel, query: &'a crate::frontend::Query) -> Self {
+        Self {
+            kernel,
+            query,
+            nodes: Vec::new(),
+            applications: HashMap::new(),
+            decide: None,
+        }
+    }
+
     /// Every descent through a value crosses at least one application
     /// edge. Use the stored height as a conservative bound on those steps.
     pub fn fits(&self, value: usize, edges: usize) -> bool {
@@ -1978,7 +1992,7 @@ impl Proposal<'_> {
                 };
                 (k.push(literal), 1)
             }
-            Part::Decide => (k.push(Node::Decide), 1),
+            Part::Decide => (*self.decide.get_or_insert_with(|| k.push(Node::Decide)), 1),
             Part::App(f, x) => {
                 let &(f, a) = self.nodes.get(f)?;
                 let &(x, b) = self.nodes.get(x)?;
@@ -1986,7 +2000,11 @@ impl Proposal<'_> {
                 if depth > crate::lf::MAX_CHECK_DEPTH {
                     return None;
                 }
-                (k.push(Node::App(f, x)), depth)
+                let node = *self
+                    .applications
+                    .entry((f, x))
+                    .or_insert_with(|| k.push(Node::App(f, x)));
+                (node, depth)
             }
         };
         self.nodes.push((node, depth));
@@ -2027,11 +2045,7 @@ fn try_proposal(
     build: impl FnOnce(&mut Proposal<'_>) -> Option<(usize, usize)>,
 ) -> Result<bool, String> {
     let result = k.isolated(left, |k| {
-        let mut proposal = Proposal {
-            kernel: k,
-            query: q,
-            nodes: vec![],
-        };
+        let mut proposal = Proposal::new(k, q);
         let Some((goal, term)) = build(&mut proposal) else {
             k.check_budget()?;
             return Ok(false);
@@ -2044,6 +2058,7 @@ fn try_proposal(
                 .ok_or("invalid proposal root")
         };
         let (goal, term) = (root(goal)?, root(term)?);
+        drop(proposal);
         let (goal, term, inputs) = verify_query(
             k,
             q,
@@ -2491,15 +2506,16 @@ mod tests {
         let mut parser = Parser::new("%query lt 0 1.")?;
         parser.run(&mut k, false)?;
         let q = &parser.program.queries[0];
-        let mut p = Proposal {
-            kernel: &mut k,
-            query: q,
-            nodes: vec![],
-        };
+        let mut p = Proposal::new(&mut k, q);
         let add = p.push(Constant("add")).unwrap();
         let zero = p.push(Number(0)).unwrap();
         let step = p.push(App(add, zero)).unwrap();
         let shared = p.push(App(step, zero)).unwrap();
+        // Repeating applications shares their arena identity but retains
+        // each local address and the full depth of the child.
+        let plus = p.push(Constant("add")).unwrap();
+        let again = p.push(App(plus, zero)).unwrap();
+        assert_eq!(p.nodes[again], p.nodes[step]);
         let left = p.push(App(add, shared)).unwrap();
         let mut right = shared;
         for _ in 3..MAX_CHECK_DEPTH - 1 {
@@ -2530,6 +2546,35 @@ mod tests {
             .contains("budget exhausted"));
         let deep = format!("{rows}app {prefix} {value}\ncheck {ty} {}\n", value + 1);
         assert!(read(&mut k, &deep).unwrap_err().contains("too deep"));
+        Ok(())
+    }
+
+    #[test]
+    fn shared_decisions_still_check_each_premise() -> Result<(), String> {
+        use Part::{App, Constant, Decide};
+        let mut k = Kernel::new(100_000);
+        let mut parser = Parser::new(
+            "p : type. good : lt 0 1 -o lt 1 2 -o p. bad : lt 0 1 -o lt 1 0 -o p. %query p.",
+        )?;
+        parser.run(&mut k, false)?;
+        let q = &parser.program.queries[0];
+        for name in ["good", "bad", "good"] {
+            let result = try_proposal(&mut k, q, &mut 100_000, None, |p| {
+                let goal = p.push(Constant("p"))?;
+                let f = p.push(Constant(name))?;
+                let a = p.push(Decide)?;
+                let b = p.push(Decide)?;
+                assert_eq!(p.nodes[a], p.nodes[b]);
+                let g = p.push(App(f, a))?;
+                let term = p.push(App(g, b))?;
+                Some((goal, term))
+            });
+            if name == "bad" {
+                assert!(result.is_err())
+            } else {
+                assert!(result?)
+            }
+        }
         Ok(())
     }
 
