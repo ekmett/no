@@ -185,8 +185,12 @@ In the [signed square](examples/signed-square.no), the query
 example, `X = −2` and `X = 2` give the same displayed 4. Both are
 available to search. Zero has just one square root. A natural input
 or an explicit `of_nat` cast rules out a negative input, but an
-intermediate can still be negative. With natural `X` the equation
-`(X−5)² = 4` has solutions 3 and 7.
+intermediate can still be negative.
+
+The [inline arithmetic example](examples/inline.no) illustrates both
+domains. In `square_after_shift` the input is an integer, so `(x+1)² = 9`
+admits −4 and 2. In `two_roots` the input is a natural through 10 and
+`sub` computes a signed difference. Both 2 and 8 solve `(x−5)² = 9`.
 
 This corrects an earlier principal-root shortcut for computed query
 arguments. A newly available sign can change the first witness, split

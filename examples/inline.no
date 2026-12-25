@@ -1,7 +1,15 @@
-%rule shift : between 2 4 (X + 1) -> shifted X.
-%rule square : (X + 1) * (X + 1) = 9 -> square_after_shift X.
-%rule roots : between 0 10 X -> (X - 5) ** 2 = 9 -> two_roots X.
+# The interval constrains the sum, so x ranges from 1 through 3.
+shifted : nat -> type =
+  x => not (lt (add x 1) 2) & not (lt 4 (add x 1)).
+
+# The input is signed. Both signs of x + 1 are possible.
+square_after_shift : int -> type =
+  x => not (ne (int_mul (int_add x 1) (int_add x 1)) 9).
+
+# A natural input can still give a negative difference.
+two_roots : nat -> type =
+  x => not (lt 10 x) & not (ne (int_mul (sub x 5) (sub x 5)) 9).
 
 %query all shifted _.
-%query square_after_shift _.
+%query all square_after_shift _.
 %query all two_roots _.

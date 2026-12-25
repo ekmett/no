@@ -831,6 +831,20 @@ with tempfile.TemporaryDirectory() as tmp:
     for other in ("divide -7 3 -4 5", "divide -7 3 -2 -1"):
         verify(source, replace(claims, "divide -7 3 -3 2", other), reject=True)
 
+    # Both predicates hold at 2. The predicate and signed input are
+    # part of the claim, even when two squares have the same value.
+    inline = (examples / "inline.no").read_text().partition("%query")[0]
+    goals = """%query shifted _. %query square_after_shift (-4). %query square_after_shift 2.
+               %query two_roots 2. %query two_roots 8."""
+    source.write_text(inline + goals)
+    claims = run(no, "--proof", source)
+    graph = compile_proof(source, claims)
+    verify(source, run(no, "--proof-graph", source))
+    source.write_text(inline + goals.replace("square_after_shift 2", "two_roots 2"))
+    verify(source, claims, reject=True)
+    source.write_text(inline + goals.replace("two_roots 8", "two_roots 2"))
+    verify(source, graph, reject=True)
+
     # The recursive signed sum also solves for a missing negative input.
     source.write_text(numerics + "%query total [4,_] 1.")
     assert run(no, source).strip() == "total [(of_nat 4), -3] 1"

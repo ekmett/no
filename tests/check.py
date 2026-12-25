@@ -401,19 +401,25 @@ for r in range(16): holes[r][r]=None
 resp=run(rules+"%query sudoku "+str(holes).replace("None","_")+" 4.")
 assert resp==["sudoku "+str(pattern)+" 4"]
 print("callbacks, inferred shape, malformed lists, mutual recursion, 16x16 missing diagonal: pass")
-assert run(source("inline")) == [
-    "shifted 1", "shifted 2", "shifted 3", "square_after_shift 2",
-    "two_roots 2", "two_roots 8"
-]
-sq = "%rule go : (X+1)*(X+1) = 9 -> sq X. %query sq _."
-ir = run(sq, "--anf")
+assert sorted(run(source("inline"))) == sorted([
+    "shifted 1", "shifted 2", "shifted 3",
+    "square_after_shift (-4)", "square_after_shift 2",
+    "two_roots 2", "two_roots 8",
+])
+# Exercise the search-only arithmetic independently. Either root is a
+# valid first witness and both must check when supplied.
+sq = "%rule go : (X+1)*(X+1) = 9 -> sq X."
+ir = run(sq + " %query sq _.", "--anf")
 adds = [s for s in ir if " := (+ " in s]
 assert len(adds) == 1, ir
 temp = adds[0].split()[0]
 assert sum(f" := (* {temp} {temp})" in s for s in ir) == 1, ir
-assert run(sq) == ["sq 2"]
-assert run("%rule go : (X+1)**2 = 9 -> sq X. %query sq _.") == ["sq 2"]
-assert run("%rule go : Y=X+1 -> Z=X+1 -> Y*Z=9 -> share X. %query share _.") == ["share 2"]
+for rule in (sq, "%rule go : (X+1)**2 = 9 -> sq X.",
+             "%rule go : Y=X+1 -> Z=X+1 -> Y*Z=9 -> sq X."):
+    witness, left, right = run(rule + " %query sq _. %query sq (-4). %query sq 2.")
+    assert (left, right) == ("sq (-4)", "sq 2") and witness in (left, right)
+assert sorted(run("%rule roots : between 0 10 X -> (X-5)**2 = 9 -> roots X. "
+                  "%query all roots _.")) == ["roots 2", "roots 8"]
 assert run("%query all between 2 4 (X+1).") == [f"between 2 4 {i}" for i in (2,3,4)]
 assert run("%rule go : between 2 4 (X+1) -> dom X. %query dom 1. %query dom 4.") == ["dom 1", "no_answer"]
 assert run("%rule go : head (X+1) X. %query head 5 _.") == ["head 5 4"]
