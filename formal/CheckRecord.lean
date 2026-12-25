@@ -5,6 +5,7 @@ import ArithmeticText
 import BoardText
 import Normalized
 import MixedReplay
+import AmbientWorld
 import CoreText
 import ChuReader
 import CompareText
@@ -116,8 +117,13 @@ private def schedule (rest : List String) : IO UInt32 := do
       IO.eprintln "no matching normalized interpretation"
       return 1
     if !p.world.isEmpty then
-      IO.eprintln "a nonempty schedule world requires --normalized"
-      return 1
+      if No.Coverage.Schedule.Data.hasTable text then
+        let some d := No.Coverage.Schedule.Data.Live.Ambient.checkPlan text
+          | return ← reject "rejected open payload coverage or live balance"
+        IO.println (s!"accept open payload schedule {d.group.root}, " ++
+          "coverage and live balance for admitted blocks, source unchecked")
+        return 0
+      return ← reject "expected a typed payload signature or --normalized"
     report p
     let calls := (p.clauses.map fun r => r.calls.length).sum
     let missing := No.Coverage.Schedule.pending p (No.Stlc.Hoas.ScopedPremise.explain p)

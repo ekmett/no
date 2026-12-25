@@ -999,9 +999,26 @@ def live_blocks():
         return linear
 
     linear = check_grade(text)
+    verdict = validate(linear)
+    assert "open payload" in verdict and "source unchecked" in verdict, verdict
     validate(linear, mode="--termination")
+    validate(linear, mode="--normalized", reject=True)
     validate(linear, mode="--recursive", reject=True)
     run(lean, "--schedule", plan, "--recursive", "(leaf bill)", reject=True)
+
+    # Descent still holds with a missing leaf, a new local tree, or
+    # an output that duplicates the first recursive answer.
+    for changed in [
+        replace(text, "mirLeaf : {0 x : coin} -> mirror (leaf x) (leaf x).", ""),
+        replace(text, "owns : block {1 x : coin}", "owns : block {1 x : tree}"),
+        replace(text.split("witness :")[0], "(node d c)", "(node c c)"),
+    ]:
+        source.write_text(changed)
+        changed_plan = run(no, "--schedule", "mirror", source)
+        validate(changed_plan, mode="--termination")
+        run(checker, *verify, source)
+        validate(changed_plan, reject=True)
+    plan.write_text(linear)
 
     # The block field has its own grade even when no clause mentions it.
     source.write_text(replace(text, "borrow : block {w", "borrow : block {1"))
@@ -1013,11 +1030,13 @@ def live_blocks():
     source.write_text(spare)
     run(checker, *verify, source, reject=True)
     open_plan = run(no, "--schedule", "mirror", source)
+    validate(open_plan, reject=True)
     validate(open_plan, mode="--recursive", reject=True)
     frozen = check_grade(replace(spare, "%freeze coin tree mirror.",
                                  "%freeze coin tree mirror spare."))
     symbols = frozen.splitlines()[1].split()[1:]
     assert f"sort c{symbols.index('spare')}" in frozen.splitlines()
+    validate(frozen)
 
     # Replay genuine LF proofs under the same schedule. Erased labels
     # neither consume an assumption nor compensate for an unused payload.
@@ -1039,12 +1058,20 @@ def live_blocks():
         proof.write_text(f"probe = {term}.")
         run(checker, *verify, "--evidence", proof, source, reject=not valid)
 
+    # A plan verdict does not discharge the source's synthesis request.
+    tag = examples / "linked-continuation.no"
+    validate(run(no, "--schedule", "tag", tag))
+    proof.write_text("take = c k => k (make {c}) (mark c).")
+    run(checker, "--verify-schedule", "tag", plan, tag, reject=True)
+    run(checker, "--verify-schedule", "tag", plan, "--evidence", proof, tag)
+
 
 def typed_blocks():
     text = (examples / "typed-mirror.no").read_text()
     verify = ("--verify-schedule", "mirror", plan)
     source.write_text(text)
     original = run(no, "--schedule", "mirror", source)
+    validate(original)
     validate(original, mode="--recursive", reject=True)
     run(checker, *verify, source)
     many = replace(text, "of x a -o tree", "of x a -> tree")
@@ -1052,10 +1079,13 @@ def typed_blocks():
     changed = run(no, "--schedule", "mirror", source)
     assert changed == replace(original, "bind 2 1 visible", "bind 2 many visible")
     run(checker, *verify, source, reject=True)
-    plan.write_text(changed)
+    # Both tables have the plan property. Only one matches the source.
+    validate(changed)
     run(checker, *verify, source)
     source.write_text(text)
     run(checker, *verify, source, reject=True)
+
+    validate(replace(original, "bind 2 1 visible", "bind 2 invalid visible"), reject=True)
 
     # Repeated blocks supply distinct variables even at the same type.
     probe = """

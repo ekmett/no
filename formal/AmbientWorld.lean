@@ -97,23 +97,47 @@ theorem repetitions {d ctx} {p : OrderedPlan} (ok : uniform d)
     matchesOutput_append outputs (fun _ h => ((extra _ h).2 _ hq).1),
     base.families q hq,base.unchanged q hq⟩
 
--- One source-linked group check suffices for every admitted repetition.
--- The witness of existence may use any eligible clause. It is live
--- whenever the original input is live, with exactly the same remainder.
-theorem complete {metadata headers frozen plan d}
-    (built : Live.check metadata headers frozen plan = some d) (ok : uniform d) :
-    (∀ p ∈ d.group.members, d.group.covered p) ∧ WellFounded d.group.Calls ∧
-    ∀ (p : OrderedPlan), p ∈ d.group.members → ∀ (ctx : Context) (x : P),
-      admits d ctx p → argumentsAt d.sig (env ctx) (d.family p.family).params [x] →
-      ∃ y t, typed d ctx p.family x y ∧
-        Fold.Execution d.group (argument d ctx) Fold.anyClause p.family [x] y t ∧
-        ∀ bits : Usage.Env, bits.length ≤ (Levels.keys (ctx.map Prod.fst)).length →
-          execute d ctx bits x = execute d ctx bits y := by
+-- This is a judgment about the supplied plan alone. Match it to the
+-- source separately, including the declaration order and block rows.
+def checkPlan (text : String) : Option Checked := do
+  let d ← declarationsAt text
+  guard (eligible d && balancedGroup d && uniform d)
+  return d
+
+-- Any eligible derivation suffices. The answer is live whenever the
+-- input is live, with exactly the same remaining levels.
+abbrev Complete (d : Checked) : Prop :=
+  (∀ p ∈ d.group.members, d.group.covered p) ∧ WellFounded d.group.Calls ∧
+  ∀ (p : OrderedPlan), p ∈ d.group.members → ∀ (ctx : Context) (x : P),
+    admits d ctx p → argumentsAt d.sig (env ctx) (d.family p.family).params [x] →
+    ∃ y t, typed d ctx p.family x y ∧
+      Fold.Execution d.group (argument d ctx) Fold.anyClause p.family [x] y t ∧
+      ∀ bits : Usage.Env, bits.length ≤ (Levels.keys (ctx.map Prod.fst)).length →
+        execute d ctx bits x = execute d ctx bits y
+
+theorem complete_of_balance {d} (balance : balancedGroup d) (ok : uniform d) :
+    Complete d := by
   have initial := (Bool.and_eq_true_iff.mp ok).1
   refine ⟨(covered initial).steps,terminates initial,?_⟩
   intro p member ctx x world typedInput
-  exact (live_answer built (repetitions ok member world) member world typedInput).2
+  obtain ⟨y,t,answer,proof⟩ :=
+    exists_execution (repetitions ok member world) member typedInput
+  exact ⟨y,t,Bool.and_eq_true_iff.mpr ⟨typedInput,answer⟩,proof,transport balance proof _⟩
 
+theorem checked_plan {text d} (hit : checkPlan text = some d) :
+    declarationsAt text = some d ∧ eligible d ∧ balancedGroup d ∧ uniform d ∧ Complete d := by
+  simp [checkPlan,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨table,admitted,balance,ok⟩ := hit
+  exact ⟨table,admitted,balance,ok,complete_of_balance balance ok⟩
+
+theorem complete {metadata headers frozen plan d}
+    (built : Live.check metadata headers frozen plan = some d) (ok : uniform d) :
+    Complete d := by
+  simp [Live.check,guard,Option.bind_eq_some_iff] at built
+  obtain ⟨_,_,_,_,⟨_,_,_,balance⟩,rfl⟩ := built
+  exact complete_of_balance balance ok
+
+#print axioms checked_plan
 #print axioms complete
 #print axioms in_context
 #print axioms repetitions

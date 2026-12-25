@@ -852,9 +852,9 @@ standalone live objects. For an existing single-input execution at the
 checked types, both fail or leave precisely the same residual levels,
 even if some were spent initially. The [full differential
 law](tests/bench/schedule.rs) exercises all three grades and rejects
-typed rules that lose or duplicate a sibling's payload. It establishes
-neither coverage of arbitrary local objects nor existence of an open
-execution. The recursive interpreter still requires empty worlds.
+typed rules that lose or duplicate a sibling's payload. Balance assumes
+an existing execution. The [coverage check](#covering-local-payloads)
+below adds a sufficient condition for existence.
 
 ### Inferring a block parameter from its fields
 
@@ -924,6 +924,27 @@ input in every admitted context. Whenever the input is live, the answer
 leaves exactly the same levels available. This applies to both mirror
 examples.
 
+The default `--schedule PLAN` command checks this condition and live
+balance for a typed unary plan with a nonempty world. Check the same
+bytes against the source to establish which declarations they describe.
+
+```sh
+d=$(mktemp -d)
+for example in linear-mirror typed-mirror; do
+  p=examples/$example.no
+  target/release/no --schedule mirror "$p" > "$d/plan"
+  formal/.lake/build/bin/no-lean --schedule "$d/plan"
+  target/release/no-check --verify-schedule mirror "$d/plan" "$p"
+done
+```
+
+The Lean verdict says `coverage and live balance for admitted blocks,
+source unchecked`. Two plans with different field grades may both have
+this property. Only the matching one passes source verification. A
+source with an outstanding synthesis request also needs `--evidence`
+as in the [continuation example](#linking-a-supplied-open-execution).
+This check neither runs an open query nor selects a proof.
+
 Removing the leaf rule leaves the resource equations and termination
 intact but loses coverage. Adding an overlapping leaf rule can instead
 give two distinct answers. The theorem requires no chosen derivation
@@ -946,6 +967,7 @@ argument. You can check both against the same source and schedule.
 d=$(mktemp -d)
 p=examples/linked-continuation.no
 target/release/no --schedule tag "$p" > "$d/plan"
+formal/.lake/build/bin/no-lean --schedule "$d/plan"
 for v in mark other; do
   echo "take = c k => k (make {c}) ($v c)." > "$d/proof"
   target/release/no-check --compile-proof "$d/proof" "$p" > "$d/$v.dag"
