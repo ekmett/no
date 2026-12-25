@@ -105,6 +105,8 @@ to expose resource limits. A failed check produces no successful timing.
 
 See [two-worker scheduling](SCHEDULING.md) for larger search cases with
 independent checks of the assignment and feasibility.
+[Round-robin calendars](ROUND_ROBIN.md) use the checked permutation library
+to schedule a league with fixed games and test cross-division conflicts.
 
 ## Optional references
 
