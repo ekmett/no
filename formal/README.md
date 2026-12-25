@@ -3826,6 +3826,16 @@ interval at the lower discriminant minus one gives exactly the
 allowed band. The result covers collected convex terms and reflected
 products given their corresponding discriminant words.
 
+[WordRoots.lean](WordRoots.lean) starts from the live offset and
+target of [View::product_roots](../src/affine.rs). It derives the
+center and discriminant using the view's orientation, then takes the
+exact root and divides both signed numerators by two. The returned
+list contains exactly the allowed first coordinates in increasing
+order. Its length is at most two, even for unbounded domains.
+Live word equality implements holes and removes the repeated answer
+when the discriminant vanishes. Pool growth preserves the inputs
+and can be rewound to the initial mark.
+
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
 32-bit limbs in place in blocks of up to nine decimal digits.
@@ -4597,6 +4607,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Binary.limb_ok and divide_eq](IntegerWide.lean) | Limb-local shifts and subtraction give exact Euclidean division across all widths. | [In-place long division](../numbers/src/nat.rs) |
 | [No.WordPool.Width.test_eq](IntegerWidth.lean) and [No.WordPool.Root.solve_eq](IntegerRoot.lean) | Bit budgets measure the full magnitude. Restoring square root computes the floor and detects perfect squares. | [Language integers](../numbers/src/lib.rs) |
 | [No.WordPool.Centered.compute_ok, polynomial and affine](WordWindow.lean) | Integer endpoints and the omitted interior preserve exactly the points satisfying both bounds. | [Quadratic propagation](../src/integer_domain/arithmetic.rs) |
+| [No.WordPool.Product.roots](WordRoots.lean) | Exact product roots respect both endpoints and holes, with no repeats. | [Affine product choices](../src/affine.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |

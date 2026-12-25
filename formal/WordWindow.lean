@@ -11,16 +11,16 @@ abbrev Live (s : Store) (w : Word) (z : Int) := Holds s ⟨w,false⟩ (z,false)
 
 variable {h : Hash} {s t : Store} {a b : Word} {x y : Int}
 
-private theorem literal (s : Store) (n : UInt64) : Live s (single n) n.toNat :=
+theorem literal (s : Store) (n : UInt64) : Live s (single n) n.toNat :=
   ⟨rfl,field false false (.inline (single n)),rfl,Prod.ext (congrArg Int.ofNat (single_exact n).1) rfl⟩
 
-private def operation (h : Hash) (s : Store) (op : Op) :=
+def operation (h : Hash) (s : Store) (op : Op) :=
   match op with
   | .add => Arithmetic.add h s
   | .sub => Arithmetic.sub h s
   | .mul => Arithmetic.mul h s
 
-private theorem applied (ok : History h s) (room : s.values.size < radix)
+theorem applied (ok : History h s) (room : s.values.size < radix)
     (op : Op) (left : Live s a x) (right : Live s b y) :
     ∃ w t, operation h s op a b = some (w,t) ∧
       Live t w (op.eval x y) ∧ Growth h s t 1 := by
@@ -35,7 +35,7 @@ private theorem applied (ok : History h s) (room : s.values.size < radix)
   rw [materialize_eq] at stored
   exact ⟨_,_,eq,stored⟩
 
-private theorem divided (ok : History h s) (room : s.values.size + 3 ≤ radix)
+theorem divided (ok : History h s) (room : s.values.size + 3 ≤ radix)
     (left : Live s a x) (right : Live s b y) (pos : 0 < y) :
     ∃ w r t, Arithmetic.divide Binary.wide h s a b = some (w,r,t) ∧
       Live t w (x/y) ∧ Live t r (x%y) ∧ Growth h s t 3 := by
@@ -108,7 +108,7 @@ theorem compute_ok (ok : History h s) (room : s.values.size + 10 ≤ radix)
     refine ⟨sign,(next.compose g6).compose g7,?_,up.kept ((g5.compose g6).compose g7).same⟩
     simpa [Op.eval] using lowerBound
 
-private theorem less (ok : History h s) (left : Live s a x) (right : Live s b y) :
+theorem less (ok : History h s) (left : Live s a x) (right : Live s b y) :
     lessSigned s a b = some (decide (x < y)) := by
   obtain ⟨sa,p,ra,pv⟩ := left
   obtain ⟨sb,q,rb,qv⟩ := right
