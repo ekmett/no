@@ -7,10 +7,10 @@ import Permutation
 namespace No.PlanTree
 open Index
 
-def counts (labels : List Ty) (demand : List Ty) : List Nat :=
+def counts (labels : List Label) (demand : List Label) : List Nat :=
   labels.map fun a => demand.count a
 
-theorem counts_perm {labels xs ys : List Ty}
+theorem counts_perm {labels xs ys : List Label}
     (left : xs ⊆ labels) (right : ys ⊆ labels) :
     counts labels xs = counts labels ys ↔ xs.Perm ys := by
   rw [counts,counts,List.map_inj_left,List.perm_iff_count]
@@ -39,13 +39,13 @@ private theorem weight_eq {f x} (ok : UseCount.Cert f x) : weight f = x.weight :
   | _ => rfl
 
 -- A key for dispatch, valid on certified evidence.
-def uses (labels : List Ty) (s : Scope) (e : Proof) : List Nat :=
+def uses (labels : List Label) (s : Scope) (e : Proof) : List Nat :=
   let w := weight (e.flow s.grades)
-  let slots := (List.range s.locals.length).filter w.testBit
-  let supply := s.locals.toArray
+  let slots := (List.range s.supply.length).filter w.testBit
+  let supply := s.supply.toArray
   counts labels (slots.filterMap fun j => supply[j]?)
 
-private theorem selected {xs demand : List Ty} {js}
+private theorem selected {xs demand : List Label} {js}
     (reads : Permutation.Matches xs demand js) (nd : js.Nodup) :
     ((List.range xs.length).filter (Permutation.mask js).testBit).Perm js := by
   have bound : ∀ j ∈ js, j < xs.length := by
@@ -64,16 +64,16 @@ private theorem selected {xs demand : List Ty} {js}
   simp only [distinct.count,nd.count,List.mem_filter,List.mem_range,Permutation.lookup,
     and_iff_right_of_imp (bound j)]
 
-theorem uses_eq (labels : List Ty) {s : Scope} {a e demand js}
+theorem uses_eq (labels : List Label) {s : Scope} {a e demand js}
     (typed : Result s a e ⟨Permutation.powerSum js,js.length⟩)
-    (reads : Permutation.Matches s.locals demand js) (nd : js.Nodup) :
+    (reads : Permutation.Matches s.supply demand js) (nd : js.Nodup) :
     uses labels s e = counts labels demand := by
   have same : weight (e.flow s.grades) = Permutation.mask js :=
     (weight_eq typed.2.2).trans (Permutation.mask_eq nd).symm
-  have labels : (js.filterMap fun j => s.locals.toArray[j]?) = demand := by
+  have labels : (js.filterMap fun j => s.supply.toArray[j]?) = demand := by
     have mapped := congrArg (List.filterMap id) (Permutation.matches_iff.mp reads)
     simpa [List.filterMap_map] using mapped
-  have perm := (selected reads nd).filterMap (fun j => s.locals.toArray[j]?)
+  have perm := (selected reads nd).filterMap (fun j => s.supply.toArray[j]?)
   rw [labels] at perm
   simp only [uses,same,counts,List.map_inj_left]
   exact fun a _ => (List.perm_iff_count.mp perm) a

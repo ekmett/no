@@ -1,11 +1,13 @@
 import IndexEvents
 import Relative
+import PlanScope
 
 /- Build a family of applications from a source telescope alone.
    Heads sharing a multiset of premises use one argument tree. Different
    trees can still share a permutation of their linear leaves. -/
 namespace No.Pattern
 open Index
+open PlanTree (Label)
 
 -- Each digit selects a position in the remaining list. Selecting the
 -- first still available occurrence of a type keeps repeats in order.
@@ -159,9 +161,9 @@ def owner : Proof → Nat
 -- In the body, group the leaves at the binder's type first. One of
 -- these becomes local address zero. The other leaves refer to captures.
 structure Binding where
-  domain : Ty
+  domain : Label
   extra : Nat
-  rest : List Ty
+  rest : List Label
   order : List Nat
 
 def Binding.captures (c : Binding) :=
@@ -306,14 +308,43 @@ private def spine : Ty → Option (List Ty × Ty)
   | a@(.base _) | a@(.family ..) => some ([],a)
   | _ => none
 
-private def parameters : Ty → Nat → Nat → Option (List Ty × Ty × Answers)
+-- The dependent live prefix is specialized before any argument
+-- exchange. Its slots come first in the result's de Bruijn context.
+private def separate : Ty → Nat → Option (Nat × List Ty × Ty)
+  | .pi .one b,k => do
+    if (IndexEvents.strengthen? b).isNone then separate b (k+1)
+    else
+      let (ds,pat) ← spine (.pi .one b)
+      return (k,ds,pat)
+  | a,k => do
+    let (ds,pat) ← spine a
+    return (k,ds,pat)
+
+private def parameters : Ty → Nat → Nat → Option (Nat × List Ty × Ty × Answers)
   | .allTy b,n,t => parameters b n (t+1)
   | .pi .zero b,n,t => parameters b (n+1) t
   | a,n,t => do
-    let (ds,pat) ← spine a
-    return (ds,pat,⟨Array.replicate n none,Array.replicate t none⟩)
+    let (k,ds,pat) ← separate a 0
+    return (k,ds,pat,⟨Array.replicate (k+n) none,Array.replicate t none⟩)
 
-abbrev Work := StateT Nat Option
+-- A head is a leaf if specialization alone consumes its entire
+-- telescope. A selected live index still contributes its address.
+def leaf (a : Ty) :=
+  match parameters a 0 0 with
+  | some (_,[],_) => true
+  | _ => false
+
+-- The budget is outside both failure and refinement. A request for
+-- additional lexical distinctions cannot restore work already spent.
+structure Refine where
+  levels : Nat
+
+abbrev Work := OptionT (ExceptT Refine (StateM Nat))
+
+def run {α : Type} (job : Work α) (budget : Nat) : Option α :=
+  match (job.run.run.run budget).1 with
+  | .ok x => x
+  | .error _ => none
 
 def spend (cost := 1) : Work Unit := do
   let n ← get
@@ -351,10 +382,11 @@ private def specialize (head : Ty) (id : Nat) (s : Answers) : Work (Ty × Proof)
     | _ => failure
   return (a,e)
 
--- Group only after replaying all erased arguments. Source order fixes
--- the head ordinals. A declaration has a single lexical address and
--- the matcher provides at most one specialization for that address.
+-- Group after replaying the erased arguments and the dependent live
+-- prefix. At fixed levels each declaration has a single specialization.
+-- Store the levels in elimination order, outermost application first.
 structure Heads where
+  levels : List Nat
   inputs : List Ty
   terms : List Proof
   orders : Orders
@@ -362,34 +394,73 @@ structure Heads where
 
 -- Preserve declaration order within a group and first occurrence
 -- between groups. Only one argument tree is built per multiset.
-private def group (ds : List Ty) (e : Proof) (height : Nat) : List Heads → Work (List Heads)
-  | [] => pure [⟨ds,[e],{},height⟩]
+private def group (levels : List Nat) (ds : List Ty) (e : Proof) (height : Nat) : List Heads → Work (List Heads)
+  | [] => pure [⟨levels,ds,[e],{},height⟩]
   | h::hs => do
-    let order := if ds = h.inputs then some [] else Exchange.align h.inputs ds
+    let order := if levels != h.levels then none else
+        if ds = h.inputs then some [] else Exchange.align h.inputs ds
     match order with
     | some ns =>
       let orders := if ns.isEmpty then h.orders else h.orders.insert (owner e) ns
-      return ⟨h.inputs,e::h.terms,orders,max height h.height⟩ :: hs
+      return ⟨h.levels,h.inputs,e::h.terms,orders,max height h.height⟩ :: hs
     | none =>
       spend
-      return h :: (← group ds e height hs)
+      return h :: (← group levels ds e height hs)
 
-def select (globals : List (Ty × Nat)) (goal : Ty) (closed := false) : Work (List Heads) := do
+-- A specialization keeps the selected index levels in reverse order,
+-- matching the outermost application first on readback.
+private structure Candidate where
+  ty : Ty
+  term : Proof
+  levels : List Nat
+
+-- A known result can force a literal or name a variable. An open
+-- slot ranges over the live binders alone. Never invent numerals or
+-- try to invert arithmetic by searching for a value.
+private def candidates (depth : Nat) (levels : List Nat) :
+    Option Ix → List (Ix × Option Nat)
+  | some (.lit n) => [(.lit n,none)]
+  | some (.var i) =>
+    let level := depth-i-1
+    if i < depth && levels.contains level then [(.var i,some level)] else []
+  | some _ => []
+  | none => levels.map fun l => (.var (depth-l-1),some l)
+
+private def specializeLive (depth : Nat) (levels : List Nat)
+    (slots : List (Option Ix)) (a : Ty) (e : Proof) : Work (Array Candidate) := do
+  let mut current : Array Candidate := #[⟨a,e,[]⟩]
+  for expected in slots do
+    let mut next := #[]
+    for c in current do
+      let .pi .one b := c.ty | failure
+      for (x,level) in candidates depth levels expected do
+        spend
+        if level.any c.levels.contains then continue
+        let some t := IndexEvents.specializeNat b x | failure
+        spend (dimensions t).1
+        next := next.push ⟨normal t,.atNat .one b c.term x,level.toList ++ c.levels⟩
+    current := next
+  return current
+
+def select (globals : List (Ty × Nat)) (goal : Ty) (depth : Nat) (levels : List Nat)
+    (leaves := false) : Work (List Heads) := do
   let mut found := []
   for (a,i) in globals do
     spend
-    let some (ds,pat,s) := parameters a 0 0 | continue
-    if closed && !ds.isEmpty then continue
+    let some (k,ds,pat,s) := parameters a 0 0 | continue
+    if leaves && !ds.isEmpty then continue
     let some args := matchTy {} pat goal s | continue
-    -- A direct port is already a complete possibility. Its competitors
-    -- must be closed leaves, with every erased argument determined.
-    if closed && !(args.indices.all Option.isSome && args.types.all Option.isSome) then continue
-    let (t,e) ← specialize a i args
-    let some (ds,_) := spine t | failure
-    -- Deferred arithmetic equalities must agree after specializing.
-    -- PlanTree.accepted checks the assembled terms against the full scope.
-    if t = ds.foldr (arrow .one) goal then
-      found ← group ds e (1+args.indices.size+args.types.size) found
+    let erased := args.indices.extract k args.indices.size
+    if leaves && !(erased.all Option.isSome && args.types.all Option.isSome) then continue
+    -- Result matching may leave a live slot open. Its finite domain
+    -- is the set of actual linear index variables in this scope.
+    let slots := (args.indices.toList.take k).reverse
+    let (t,e) ← specialize a i {args with indices := erased}
+    for c in ← specializeLive depth levels slots t e do
+      let some (ds,_) := spine c.ty | failure
+      -- Deferred arithmetic equalities must agree after specialization.
+      if c.ty = ds.foldr (arrow .one) goal then
+        found ← group c.levels ds c.term (1+args.indices.size+args.types.size) found
   return found
 
 -- A shape-changing choice has one bounded ordinal. Never multiply
@@ -401,13 +472,13 @@ def boundedProduct : List Nat → Nat → Option Nat
     guard (0 < n ∧ n ≤ 2^256 ∧ m*n ≤ 2^256)
     boundedProduct ns (m*n)
 
-def abstractInput (a : Ty) (xs : List Ty) : Option Binding := do
+def abstractInput (a : Label) (xs : List Label) : Option Binding := do
   let k+1 := xs.count a | failure
   let rest := xs.filter (· != a)
   let order ← Exchange.align (List.replicate (k+1) a ++ rest) xs
   return ⟨a,k,rest,order⟩
 
-private theorem collect (a : Ty) (xs : List Ty) :
+private theorem collect (a : Label) (xs : List Label) :
     (List.replicate (xs.count a) a ++ xs.filter (· != a)).Perm xs := by
   induction xs with
   | nil => simp
@@ -417,7 +488,7 @@ private theorem collect (a : Ty) (xs : List Ty) :
       simpa [List.count_cons,List.replicate_succ] using List.Perm.cons a ih
     · simpa [List.count_cons,eq] using List.perm_middle.trans (List.Perm.cons x ih)
 
-theorem abstract_iff (a : Ty) (xs : List Ty) :
+theorem abstract_iff (a : Label) (xs : List Label) :
     (abstractInput a xs).isSome ↔ a ∈ xs := by
   rw [← List.count_pos_iff]
   cases c : xs.count a with

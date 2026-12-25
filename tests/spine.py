@@ -45,6 +45,23 @@ def swap_vars(graph, i, j):
     return "\n".join(swap.get(row, row) for row in graph.split("\n"))
 
 
+def swap_arguments(graph, i, j):
+    # Redirect the two applications only. Their variable nodes may
+    # also occur in the declaration or in the public goal.
+    magic, *lines = graph.splitlines()
+    nodes = [row.split() for row in lines]
+    pos = int(nodes[-1][-1])
+    while nodes[pos][0] == "lam":
+        pos = int(nodes[pos][1])
+    apps = []
+    while nodes[pos][0] == "app":
+        apps.append(nodes[pos])
+        pos = int(nodes[pos][1])
+    apps.reverse()
+    apps[i][2], apps[j][2] = apps[j][2], apps[i][2]
+    return magic + "\n" + "".join(" ".join(node) + "\n" for node in nodes)
+
+
 def record(labels, *arms, compact=False):
     # In these examples the locals and demands have the same type order.
     # Derive the record from the chosen weights, independently of the plan.
@@ -577,8 +594,8 @@ with tempfile.TemporaryDirectory() as tmp:
     moved = boundary("x y => g y (c x)")
     assert first != moved and first[3:] == moved[3:]
 
-    # A live natural that occurs in a later premise cannot be exchanged
-    # as an independent argument, even when the final result is fixed.
+    # No live index is available. Inferring an arbitrary numeral
+    # from a later premise alone lies outside the planner.
     source.write_text(families + "g : pi (1 n : nat). p n -o q 0. "
                       "%synth use : p 3 -o q 0.")
     compile_term("x => g 3 x")
@@ -625,15 +642,104 @@ with tempfile.TemporaryDirectory() as tmp:
              "%synth use : pi (0 n : nat) (1 x : p n) (0 a : type) (0 m : nat). out n.")
     encode("n x a m => k (i => step x i)")
 
-    # A bound natural may also be used at grade zero. A head whose
-    # live operand determines its own result needs more than routing.
-    plan_for("p : nat -> type. f : {0 i : nat} -> nat -o p i. "
-             "%synth use : pi (1 i : nat). p i.")
-    encode("i => f i")
-    source.write_text("p : nat -> type. f : pi (1 i : nat). p i. "
-                      "%synth use : pi (1 i : nat). p i.")
-    compile_term("i => f i")
+    # A single index determines both later premises and the result.
+    # The same proof passes event replay and compact projection.
+    dependent = Path(__file__).resolve().parents[1] / "examples" / "dependent.no"
+    plan_for(dependent.read_text())
+    graph, short, _ = prove("dependent", "n p q => build n p q", "intro")
+    assert short.read_text() == record("npq", (4, 2, 1), compact=True)
+    dag.write_text(graph)
+    trace.write_text(run(check, "--events", dag, source))
+    run(lean, "--verify-events", trace, dag, source)
+
+    # Neither the live index's lexical position (3) nor its term
+    # position (5) is its linear rank (2). The result alone does not
+    # identify the right input here. The later p n premise does.
+    later = (families + "f : pi (1 n : nat). p n -o nat -o q 3. "
+             "%synth use : pi (1 i : nat) (0 j : nat) (0 a : type) "
+             "(1 x : p i) (0 m : nat) (1 k : nat). q 3.")
+    plan_for(later)
+    graph, vals = encode("i j a x m k => f i x k")
+    assert vals == record("ixk", (4, 2, 1))
+    reject_graph(swap_arguments(graph, 0, 2))
+    refute(record("ixk", (1, 2, 4)), ["eq", "eq"])
+
+    # A specialized leaf can also compete with a direct local.
+    # It spends i exactly once or consumes a result-fixed literal.
+    joint = (families + "f : pi (1 n : nat). p n. "
+             "k : {0 i : nat} -> p i -o p i -o q i. %synth use : ")
+    plan_for(joint + "pi (1 i : nat) (1 x : p i). q i.")
+    assert boundary("i x => k x (f i)") != boundary("i x => k (f i) x")
+    plan_for(joint + "p 3 -o q 3.")
+    assert boundary("x => k x (f 3)") != boundary("x => k (f 3) x")
+
+    # One head and the same set of addresses. The dependency still
+    # distinguishes these two applications before the last operand.
+    plan_for(families + "c : {0 n : nat} -> p n. "
+             "f : pi (1 n : nat). p n -o nat -o q 3. %synth use : nat -o nat -o q 3.")
+    left = boundary("i k => f i c k")
+    right = boundary("i k => f k c i")
+    assert left[1:3] != right[1:3] and left[3:] == right[3:]
+
+    # Consecutive dependent binders use different levels. Matching
+    # the same variable at both would spend it twice.
+    twice = (families + "r : nat -> nat -> type. "
+             "f : pi (1 n m : nat). p n -o p m -o r n m. "
+             "%synth use : pi (1 i j : nat) (1 x : p i) (1 y : p j). r i j.")
+    plan_for(twice)
+    graph, vals = encode("i j x y => f i j x y")
+    assert vals == record("ijxy", (8, 4, 2, 1))
+    reject_graph(swap_arguments(graph, 0, 1))
+    source.write_text(twice.replace("r i j.", "r i i."))
     run(lean, "--spine-plan", source, reject=True)
+
+    # A literal fixed by the result consumes no rank. Its position
+    # in a mixed prefix can precede or follow a linear index.
+    heads = twice.split("%synth")[0]
+    for i, j in (("n", "3"), ("3", "n")):
+        plan_for(heads + f"%synth use : pi (1 n : nat) (1 x : p {i}) (1 y : p {j}). r {i} {j}.")
+        assert encode(f"n x y => f {i} {j} x y")[1] == record("nxy", (4, 2, 1))
+
+    # An erased or reusable index cannot discharge a required linear
+    # address, and an open arithmetic expression is not a live variable.
+    for clause in [
+        "pi (0 i : nat) (1 j : nat). p i.",
+        "pi (w i : nat) (1 j : nat). p i.",
+        "pi (1 i : nat). p (add i 1).",
+    ]:
+        source.write_text(families + "f : pi (1 n : nat). p n. %synth use : " + clause)
+        run(lean, "--spine-plan", source, reject=True)
+
+    # Erased parameters can precede a live index. A nested natural
+    # binder can supply its own live argument in an extended scope.
+    plan_for("vec : nat -> type -> type. out : nat -> nat -> type -> type. "
+             "f : {0 t : type} -> {0 i : nat} -> pi (1 j : nat). vec i t -o out j i t. "
+             "%synth use : pi (0 a : type) (0 i : nat) (1 j : nat) (1 x : vec i a). out j i a.")
+    encode("a i j x => f j x")
+    plan_for(families + "out : nat -> type. f : pi (1 n : nat). p n -o q n. "
+             "g : {0 i : nat} -> p i. k : (pi (1 m : nat). q m) -o p 0 -o out 3. "
+             "%synth use : p 0 -o out 3.")
+    encode("x => k (i => f i g) x")
+
+    # A bound natural may be used at grade zero as well as grade one.
+    plan_for(families + "f : {0 i : nat} -> nat -o p i. g : pi (1 i : nat). p i. "
+             "%synth use : pi (1 i : nat). p i.")
+    assert boundary("i => f i") != boundary("i => g i")
+
+    # Unrelated dependent declarations do not separate the ordinary
+    # nat permutation. Only the actually selected level is distinguished.
+    tail = "nat -o " * 24
+    names = [f"x{i}" for i in range(24)]
+    inputs = " ".join(names)
+    reverse = " ".join(reversed(names))
+    ordinary = f"f : {tail}q 3. %synth use : {tail}q 3."
+    plan_for(families + ordinary)
+    plain = boundary(f"{inputs} => f {reverse}")
+    plan_for(families + "other : pi (1 i : nat). p i. " + ordinary)
+    assert boundary(f"{inputs} => f {reverse}") == plain
+    plan_for(families + f"f : pi (1 i : nat). {tail}q i. "
+             f"%synth use : pi (1 j : nat). {tail}q j.")
+    assert boundary(f"j {inputs} => f j {reverse}")[3:] == plain[1:]
 
     # A closed constant does not discharge the linear input.
     identity = families + "f : p 3. %synth use : pi (1 x : p 3). p 3."

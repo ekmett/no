@@ -79,6 +79,21 @@ private def Good (objects : List Ty) (indices : Nat) (a : Ty) : Var → Prop
 private def Ranked (locals objects : List Ty) (gs : Grades) (indices : Nat) : Prop :=
   ∀ j : Nat, Option.Rel (Good objects indices) locals[j]? (locate gs j)
 
+-- Ordinary ports exchange by type. A live natural used as an index
+-- must instead keep its identity under every intervening binder.
+inductive Label where
+  | plain (a : Ty)
+  | index (level : Nat)
+  deriving DecidableEq
+
+def Label.ty : Label → Ty
+  | .plain a => a
+  | .index _ => .base .nat
+
+def Label.map (f : Ty → Ty) : Label → Label
+  | .plain a => .plain (f a)
+  | .index i => .index i
+
 structure Scope where
   locals : List Ty
   objects : List Ty
@@ -87,12 +102,13 @@ structure Scope where
   motives : Nat
   types : Nat
   indices : Nat
+  precise : Nat
   rank : Ranked locals objects grades indices
 
 def Scope.context (s : Scope) := s.objects ++ s.globals
 
-def outer (globals : List Ty) : Scope :=
-  ⟨[],[],globals,signature globals,0,0,0,by
+def outer (globals : List Ty) (precise := 0) : Scope :=
+  ⟨[],[],globals,signature globals,0,0,0,precise,by
     intro j
     have empty : locate (signature globals) j = none := by
       induction globals with
@@ -103,7 +119,7 @@ def outer (globals : List Ty) : Scope :=
 
 def Scope.obj (s : Scope) (a : Ty) : Scope :=
   ⟨a::s.locals,a::s.objects,s.globals,(.proof,.one)::s.grades,
-    s.motives,s.types,s.indices,by
+    s.motives,s.types,s.indices,s.precise,by
     intro j
     cases j with
     | zero => exact .some rfl
@@ -150,18 +166,18 @@ private theorem under {s : Scope} {k : Kind} (other : k ≠ .proof)
 
 def Scope.underType (s : Scope) : Scope :=
   ⟨s.locals.map weakenTy,s.objects.map weakenTy,s.globals.map weakenTy,
-    (.typeVar,.zero)::s.grades,s.motives,s.types+1,s.indices,
+    (.typeVar,.zero)::s.grades,s.motives,s.types+1,s.indices,s.precise,
     under (s:=s) (k:=.typeVar) (by decide) weakenTy rfl .zero _ (by simp) rfl⟩
 
 def Scope.underMotive (s : Scope) : Scope :=
   ⟨s.locals.map weakenMotive,s.objects.map weakenMotive,s.globals.map weakenMotive,
-    (.motive,.zero)::s.grades,s.motives+1,s.types,s.indices,
+    (.motive,.zero)::s.grades,s.motives+1,s.types,s.indices,s.precise,
     under (s:=s) (k:=.motive) (by decide) weakenMotive rfl .zero _ (by simp) rfl⟩
 
 def Scope.underIndex (s : Scope) (q : Grade) : Scope :=
   ⟨if q = .one then .base .nat :: s.locals.map weaken else s.locals.map weaken,
     s.objects.map weaken,s.globals.map weaken,(.index,q)::s.grades,
-    s.motives,s.types,s.indices+1,
+    s.motives,s.types,s.indices+1,s.precise,
     under (s:=s) (k:=.index) (by decide) weaken rfl q _ (by simp) rfl⟩
 
 -- The body of a valid port always uses one of the two variable arms.
@@ -179,6 +195,160 @@ def Scope.address (s : Scope) (e : Proof) : Option Nat :=
     | .read j => some j
     | _ => none
   | _ => none
+
+-- Scan both contexts together. Count every index binder to recover
+-- its stable level, but consume a local only for a linear binder.
+private def labels (keep : Nat → Bool) : Grades → Nat → List Ty → List Label
+  | [],_,xs => xs.map Label.plain
+  | _::_,_,[] => []
+  | (k,q)::gs,n,a::xs =>
+    let older := if k = .index then n-1 else n
+    if q = .one then
+      (if k = .index ∧ keep older then Label.index older else .plain a) :: labels keep gs older xs
+    else labels keep gs older (a::xs)
+
+def Scope.supply (s : Scope) : List Label :=
+  labels s.precise.testBit s.grades s.indices s.locals
+
+def Scope.fresh (s : Scope) : Label :=
+  if s.precise.testBit s.indices then .index s.indices else .plain (.base .nat)
+
+-- Keep all linear index levels in tape order independently of the
+-- precision demanded by this particular expression.
+def Scope.liveLevels (s : Scope) : List Nat :=
+  (labels (fun _ => true) s.grades s.indices s.locals).filterMap fun
+    | .index i => some i
+    | .plain _ => none
+
+private theorem labels_map (keep gs n xs) (f : Ty → Ty) :
+    labels keep gs n (xs.map f) = (labels keep gs n xs).map (Label.map f) := by
+  induction gs generalizing n xs with
+  | nil => simp [labels,List.map_map,Function.comp_def,Label.map]
+  | cons g gs ih =>
+    obtain ⟨k,q⟩ := g
+    cases xs with
+    | nil => rfl
+    | cons a xs =>
+      by_cases ok : q = .one
+      · by_cases h : k = .index <;> simp [labels,h,ok,Label.map,ih] <;> split <;> rfl
+      · simp only [List.map_cons,labels,if_neg ok]
+        exact ih _ (a::xs)
+
+theorem Scope.supply_obj (s : Scope) (a : Ty) :
+    (s.obj a).supply = .plain a :: s.supply := by
+  simp [Scope.supply,Scope.obj,labels]
+
+theorem Scope.supply_index (s : Scope) :
+    (s.underIndex .one).supply = s.fresh :: s.supply.map (Label.map weaken) := by
+  simp [Scope.supply,Scope.underIndex,Scope.fresh,labels,labels_map]
+
+-- Characterize the linear scan pointwise by the same lexical lookup
+-- that reconstructs the read. An index level counts from the outside.
+private def classify (keep : Nat → Bool) (n : Nat) (v : Option Var) (a : Ty) : Label :=
+  match v with
+  | some (.index,i) => if keep (n-i-1) then .index (n-i-1) else .plain a
+  | _ => .plain a
+
+private theorem classify_shift (keep : Nat → Bool) (n : Nat) (k : Kind) (v : Option Var) :
+    classify keep n (v.map (shift k)) = classify keep (if k = .index then n-1 else n) v := by
+  funext a
+  rcases v with _ | ⟨w,i⟩
+  · rfl
+  · cases w <;> by_cases h : k = .index <;> simp [classify,shift,h]
+    rw [show n - (i+1) = n - 1 - i by omega]
+
+private theorem labels_get (keep gs n xs j) :
+    (labels keep gs n xs)[j]? = xs[j]?.map (classify keep n (locate gs j)) := by
+  induction gs generalizing n xs j with
+  | nil => simp [labels,locate]; rfl
+  | cons g gs ih =>
+    obtain ⟨k,q⟩ := g
+    cases xs with
+    | nil => rfl
+    | cons a xs =>
+      by_cases ok : q = .one
+      · cases j with
+        | zero =>
+          cases k <;> simp [labels,ok,classify,locate]
+        | succ j =>
+          simp only [labels,ok,if_true,List.getElem?_cons_succ,locate,classify_shift]
+          exact ih _ _ _
+      · simp only [labels,ok,if_false,locate,classify_shift]
+        exact ih _ _ _
+
+theorem Scope.supply_ty (s : Scope) : s.supply.map Label.ty = s.locals := by
+  apply List.ext_getElem?
+  intro j
+  rw [List.getElem?_map,Scope.supply,labels_get]
+  have valid := s.rank j
+  generalize s.locals[j]? = t, locate s.grades j = v at valid ⊢
+  cases valid with
+  | none => rfl
+  | @some t v h =>
+    obtain ⟨k,i⟩ := v
+    cases k <;> simp_all [Good,classify,Label.ty]
+    by_cases kept : s.precise.testBit (s.indices - i - 1) <;> simp [kept]
+
+@[simp] theorem Scope.supply_length (s : Scope) : s.supply.length = s.locals.length := by
+  simpa using congrArg List.length s.supply_ty
+
+private theorem labels_index_iff {s : Scope} {keep j level} :
+    (labels keep s.grades s.indices s.locals)[j]? = some (.index level) ↔
+      keep level = true ∧ level < s.indices ∧ s.read j = .natural (.var (s.indices-level-1)) := by
+  rw [labels_get]
+  constructor
+  · intro hit
+    have valid := s.rank j
+    generalize pos : locate s.grades j = v, s.locals[j]? = t at valid hit
+    cases valid with
+    | none => contradiction
+    | @some a v proof =>
+      obtain ⟨k,i⟩ := v
+      cases k <;> simp [classify] at hit
+      simp [Good] at proof
+      split at hit <;> simp_all [Scope.read] <;> omega
+  · rintro ⟨kept,lt,read⟩
+    unfold Scope.read at read
+    split at read <;> try contradiction
+    rename_i i eq
+    cases read
+    rw [eq]
+    have valid := s.rank j
+    rw [eq] at valid
+    generalize s.locals[j]? = t at valid ⊢
+    cases valid
+    simp [classify,show s.indices - (s.indices-level-1) - 1 = level by omega,kept]
+
+theorem index_iff {s : Scope} {j level} :
+    s.supply[j]? = some (.index level) ↔
+      s.precise.testBit level = true ∧ level < s.indices ∧
+        s.read j = .natural (.var (s.indices-level-1)) :=
+  labels_index_iff (s := s)
+
+theorem index_hit {s : Scope} {j level} (h : s.supply[j]? = some (.index level)) :
+    level < s.indices ∧ s.read j = .natural (.var (s.indices-level-1)) :=
+  (index_iff.mp h).2
+
+theorem liveLevels_iff {s : Scope} {level} :
+    level ∈ s.liveLevels ↔ level < s.indices ∧
+      ∃ j, s.read j = .natural (.var (s.indices-level-1)) := by
+  rw [Scope.liveLevels,List.mem_filterMap]
+  constructor
+  · rintro ⟨l,hl,hit⟩
+    cases l with
+    | plain => contradiction
+    | index i =>
+      cases hit
+      obtain ⟨j,hj⟩ := List.mem_iff_getElem?.mp hl
+      obtain ⟨_,lt,read⟩ := (labels_index_iff (s := s)).mp hj
+      exact ⟨lt,j,read⟩
+  · rintro ⟨lt,j,read⟩
+    exact ⟨.index level,List.mem_iff_getElem?.mpr
+      ⟨j,(labels_index_iff (s := s)).mpr ⟨rfl,lt,read⟩⟩,rfl⟩
+
+theorem index_mem {s : Scope} {level} :
+    .index level ∈ s.supply ↔ s.precise.testBit level = true ∧ level ∈ s.liveLevels := by
+  simp only [List.mem_iff_getElem? (l:=s.supply),index_iff,liveLevels_iff,exists_and_left]
 
 def Result (s : Scope) (goal : Ty) (e : Proof) (x : UseCount.Pair) :=
   e.fitsIn s.motives s.types s.indices = true ∧ Index.check s.context goal e = true ∧
@@ -239,6 +409,12 @@ theorem address_iff {s : Scope} {j : Nat} {e : Proof} :
   · rintro ⟨inside,rfl⟩
     exact (port (s:=s) (List.getElem?_eq_getElem inside)).2
 
+#print axioms Scope.supply_ty
+#print axioms Scope.supply_index
+#print axioms Scope.supply_obj
+#print axioms index_iff
+#print axioms liveLevels_iff
+#print axioms index_mem
 #print axioms locate_iff
 #print axioms port
 #print axioms address_iff

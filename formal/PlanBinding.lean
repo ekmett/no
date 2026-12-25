@@ -84,7 +84,7 @@ private theorem inserted {js : List Nat} {j} (bound : j ≤ js.length) :
 
 -- The body may use a strict subset of the ambient context. Independent
 -- of any other demands, its one local read contributes the new low bit.
-theorem entered {supply : List Ty} {c : Binding} {js j}
+theorem entered {supply : List Label} {c : Binding} {js j}
     (reads : Permutation.Matches supply c.captures js) (slot : j ≤ c.extra) :
     Permutation.Matches (c.domain :: supply)
       (Exchange.move c.order (c.domain::c.captures)) (c.enter j js) ∧
@@ -110,27 +110,36 @@ theorem entered {supply : List Ty} {c : Binding} {js j}
     rw [List.Nodup,List.pairwise_map]
     exact nd.imp (fun ne eq => ne (Nat.succ.inj eq))
 
-private theorem map_matches {supply xs : List Ty} {js}
-    (f : Ty → Ty) (h : Permutation.Matches supply xs js) :
+private theorem map_matches {supply xs : List Label} {js}
+    (f : Label → Label) (h : Permutation.Matches supply xs js) :
     Permutation.Matches (supply.map f) (xs.map f) js := by
   induction h with
   | nil => exact .nil
   | cons hit _ ih => exact .cons (by simp [hit]) ih
 
-private theorem shifted_iff {supply xs : List Ty} {js} :
+private theorem shifted_iff {supply xs : List Label} {js} :
     Permutation.Assigned supply xs js ↔
-      Permutation.Assigned (supply.map weaken) (xs.map weaken) js := by
+      Permutation.Assigned (supply.map (Label.map weaken)) (xs.map (Label.map weaken)) js := by
   constructor
   · rintro ⟨h,all⟩
-    exact ⟨map_matches weaken h,by simpa using all⟩
+    exact ⟨map_matches (Label.map weaken) h,by simpa using all⟩
   · rintro ⟨h,all⟩
-    have prior := map_matches (fun a => inst a (.var 0)) h
-    exact ⟨by simpa [List.map_map,Function.comp_def,inst_weaken] using prior,
+    have prior := map_matches (Label.map fun a => inst a (.var 0)) h
+    have cancel : (Label.map (fun a => inst a (.var 0))) ∘ Label.map weaken = id := by
+      funext a
+      cases a <;> simp [Label.map,inst_weaken]
+    exact ⟨by simpa [List.map_map,cancel] using prior,
       by simpa using all⟩
 
 variable {s : Scope} {a b : Ty}
 
-def direct (s : Scope) (a : Ty) : Route s a :=
+theorem typed_port {s : Scope} {j : Nat} {a : Label} (hit : s.supply[j]? = some a) :
+    Result s a.ty (s.read j) ⟨2^j,1⟩ ∧ s.address (s.read j) = some j := by
+  apply port
+  rw [← s.supply_ty,List.getElem?_map,hit]
+  rfl
+
+def direct (s : Scope) (a : Label) : Route s a.ty :=
   ⟨[a],[],fun js _ => s.read (js.headD 0),
     fun e => do return ([← s.address e],[]), by
       intro js es reads _ picks
@@ -138,16 +147,16 @@ def direct (s : Scope) (a : Ty) : Route s a :=
       cases reads with
       | cons hit rest =>
         cases rest
-        obtain ⟨typed,addr⟩ := port (s:=s) hit
+        obtain ⟨typed,addr⟩ := typed_port (s:=s) hit
         exact ⟨by simpa [Permutation.powerSum] using typed,by simp [addr]⟩⟩
 
 -- The shared abstraction rule handles both proof and index binders.
 private def abstractRow {inner : Scope} {goal : Ty}
     (c : Binding) (t : Route inner b) (wrap : Proof → Proof)
     (unwrap : Proof → Option Proof) (inv : ∀ e, unwrap (wrap e) = some e)
-    (move : ∀ {js}, Permutation.Matches (c.domain :: s.locals)
+    (move : ∀ {js}, Permutation.Matches (c.domain :: s.supply)
       (Exchange.move c.order (c.domain::c.captures)) js →
-      Permutation.Matches inner.locals t.demand js)
+      Permutation.Matches inner.supply t.demand js)
     (close : ∀ {e w n}, Result inner b e ⟨2*w+1,n+1⟩ → Result s goal (wrap e) ⟨w,n⟩) :
     Route s goal :=
   ⟨c.captures,(c.extra+1)::t.bases,fun js es =>
@@ -165,21 +174,25 @@ private def abstractRow {inner : Scope} {goal : Ty}
       exact ⟨close body,by simp [inv,origin,undo]⟩⟩
 
 def bindObject (c : Binding) (t : Route (s.obj a) b)
-    (dom : c.domain = a)
+    (dom : c.domain = .plain a)
     (order : Exchange.move c.order (c.domain::c.captures) = t.demand) :
     Route s (.arr .one a b) :=
   abstractRow c t (.lam .one) (fun | .lam .one e => some e | _ => none)
-    (fun _ => rfl) (by intro js h; rw [order] at h; simpa [dom] using h) closeAt
+    (fun _ => rfl) (by intro js h; rw [order] at h; simpa [Scope.supply_obj,dom] using h) closeAt
+
+private theorem fresh_weaken (s : Scope) : s.fresh.map weaken = s.fresh := by
+  unfold Scope.fresh
+  split <;> rfl
 
 def bindIndex (c : Binding) (t : Route (s.underIndex .one) b)
-    (dom : c.domain = .base .nat)
-    (order : (Exchange.move c.order (c.domain::c.captures)).map weaken = t.demand) :
+    (dom : c.domain = s.fresh)
+    (order : (Exchange.move c.order (c.domain::c.captures)).map (Label.map weaken) = t.demand) :
     Route s (.pi .one b) :=
   abstractRow c t (.intro .one) (fun | .intro .one e => some e | _ => none)
     (fun _ => rfl) (by
       intro js h
       rw [← order]
-      simpa [Scope.underIndex,dom,weaken,ren,renAll] using map_matches weaken h) closeNatAt
+      simpa [Scope.supply_index,dom,fresh_weaken] using map_matches (Label.map weaken) h) closeNatAt
 
 -- A complete assignment below either kind of lambda has one local
 -- at a uniquely determined occurrence of its domain. All other
@@ -190,9 +203,9 @@ private theorem under_iff {s inner : Scope} {c : Binding} {t : Route inner b} {e
     (make : ∀ js j es, wrap.fill js (j::es) = build (t.fill (c.enter j js) es))
     (inj : Function.Injective build)
     (other : c.domain ∉ c.rest)
-    (order : ∀ js, Permutation.Assigned (c.domain :: s.locals)
+    (order : ∀ js, Permutation.Assigned (c.domain :: s.supply)
       (Exchange.move c.order (c.domain::c.captures)) js ↔
-      Permutation.Assigned inner.locals (t.demand) js) :
+      Permutation.Assigned inner.supply (t.demand) js) :
     wrap.Represents (build e) ↔ t.Represents e := by
   constructor
   · rintro ⟨js,es,reads,picks,eq⟩
@@ -206,31 +219,32 @@ private theorem under_iff {s inner : Scope} {c : Binding} {t : Route inner b} {e
         ((Permutation.bind_iff (k:=c.extra) other).mpr ⟨j,js,Nat.le_of_lt_succ pos,reads,rfl⟩)
       exact ⟨_,_,(order _).mp entered,more,inj eq⟩
   · rintro ⟨ks,es,reads,picks,rfl⟩
-    have mapped : Permutation.Assigned (c.domain::s.locals)
+    have mapped : Permutation.Assigned (c.domain::s.supply)
         (c.domain::c.captures) (Exchange.undo c.order ks) :=
       (assigned_iff (order:=c.order) rfl).mpr (by simpa using (order ks).mpr reads)
     obtain ⟨j,js,slot,outer,inv⟩ := (Permutation.bind_iff other).mp mapped
     refine ⟨js,j::es,by rwa [ports],by rw [radices]; exact .cons (Nat.lt_succ_of_le slot) picks,?_⟩
     simp [make,Binding.enter,← inv]
 
-theorem binding_iff {c : Binding} {t : Route (s.obj c.domain) b} {e}
+theorem binding_iff {c : Binding} {t : Route (s.obj a) b} {e}
+    (dom : c.domain = .plain a)
     (order : Exchange.move c.order (c.domain::c.captures) = t.demand)
     (other : c.domain ∉ c.rest) :
-    (bindObject c t rfl order).Represents (.lam .one e) ↔ t.Represents e :=
+    (bindObject c t dom order).Represents (.lam .one e) ↔ t.Represents e :=
   under_iff rfl rfl (fun _ _ _ => rfl)
-    (by intro a b h; cases h; rfl) other (fun _ => by rw [order]; rfl)
+    (by intro a b h; cases h; rfl) other (fun _ => by rw [order,dom,Scope.supply_obj])
 
 theorem intro_iff {c : Binding} {t : Route (s.underIndex .one) b} {e}
-    (dom : c.domain = .base .nat)
-    (order : (Exchange.move c.order (c.domain::c.captures)).map weaken = t.demand)
+    (dom : c.domain = s.fresh)
+    (order : (Exchange.move c.order (c.domain::c.captures)).map (Label.map weaken) = t.demand)
     (other : c.domain ∉ c.rest) :
     (bindIndex c t dom order).Represents (.intro .one e) ↔ t.Represents e := by
   refine under_iff rfl rfl (fun _ _ _ => rfl)
     (by intro a b h; cases h; rfl) other ?_
   intro js
   rw [← order]
-  simpa [dom,Scope.underIndex,weaken,ren,renAll] using
-    (shifted_iff (js:=js) (supply:=c.domain::s.locals)
+  simpa [dom,Scope.supply_index,fresh_weaken] using
+    (shifted_iff (js:=js) (supply:=c.domain::s.supply)
       (xs:=Exchange.move c.order (c.domain::c.captures)))
 
 def share (l : Route s a) (r : Route s b) (order : List Nat)
@@ -250,7 +264,7 @@ def share (l : Route s a) (r : Route s b) (order : List Nat)
     intro js es reads distinct picks
     obtain ⟨digits,both,rfl,selected,branches⟩ := ChoiceTape.Within.append_iff.mp picks
     obtain ⟨ls,rs,rfl,lp,rp⟩ := ChoiceTape.Within.append_iff.mp branches
-    have start : Permutation.Matches s.locals r.demand (Exchange.move order js) :=
+    have start : Permutation.Matches s.supply r.demand (Exchange.move order js) :=
       reorder ▸ moved order reads
     have ex := Exchange.perm order js
     obtain ⟨mt,step,back⟩ := Relative.run start (ex.nodup distinct) selected
@@ -267,8 +281,8 @@ theorem pair_iff {l : Route s a} {r : Route s b} {x y js order}
     (share l r order reorder).Captures (.pair x y) js ↔
       l.Captures x js ∧ ∃ ys, js.Perm ys ∧ r.Captures y ys := by
   have ex := Exchange.perm order js
-  have start (h : Permutation.Matches s.locals l.demand js) :
-      Permutation.Matches s.locals r.demand (Exchange.move order js) :=
+  have start (h : Permutation.Matches s.supply l.demand js) :
+      Permutation.Matches s.supply r.demand (Exchange.move order js) :=
     reorder ▸ moved order h
   constructor
   · rintro ⟨reads,nd,es,picks,eq⟩

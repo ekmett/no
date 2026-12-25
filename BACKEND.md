@@ -467,8 +467,10 @@ multiplicity, including grades within those types. A declaration that
 needs an unavailable input cannot contribute a filling. Cycles and
 unresolved parameters can prevent a plan.
 
-For a global head's linear `nat` premise, dropping its index binder
-and weakening back must recover every later premise and the result.
+A head can start with [dependent linear naturals](#dependent-natural-arguments)
+after its erased parameters. Any natural premise in the remaining
+exchangeable part must be independent. Dropping its index binder and
+weakening back must recover every later premise and the result.
 The whole mixed plan shares a work budget of 16,384. If matching
 fixes a parameter at `3`, a graph supplying `add 1 2` can pass LF
 conversion but falls outside this plan.
@@ -486,8 +488,11 @@ k : p 3 -o p 3 -o q 3.
 Both `x => k x c` and `x => k c x` spend `x` once. The opening selects
 which site gets the local. Only `x` has an address in the permutation.
 A constant can fill any number of sites, and its erased arguments
-must be determined by its result. A global that needs another live
-argument cannot compete directly with a matching local.
+must be determined by its result. A [dependent head](#dependent-natural-arguments)
+can also compete directly if specialization finishes its application.
+An argument that reads a linear index must still pay for that address.
+A global that needs further argument search cannot compete directly
+with a matching local.
 
 For each subtree the planner groups fillings by the number of captures
 of each type. Applications add the counts of their operands. A nested
@@ -638,6 +643,38 @@ own kind. The erased `n` has a natural index but no linear rank.
 the address. A direct natural argument records its index and the
 shifted codomain. A computed natural such as `make x` records the
 application producing the value. The two can occur in one graph.
+
+#### Dependent natural arguments
+
+The source alone can plan [dependent.no](examples/dependent.no).
+In `build n p q`, the result determines `n`. Applying `build` spends that
+linear input before checking the remaining two premises at the chosen
+index. References to `n` in their types have no additional cost in
+linear inputs.
+
+A later premise can also determine the index.
+
+```no
+p : nat -> type.
+q : nat -> type.
+f : pi (1 n : nat). p n -o nat -o q 3.
+%synth use : pi (1 i : nat) (0 j : nat) (1 x : p i) (1 k : nat). q 3.
+```
+
+Here the result leaves `n` open. The planner tries the available
+linear indices `i` and `k`. Only `i` admits a proof of `p n`, giving
+`i j x k => f i x k`. Swapping the two natural inputs keeps their
+total usage but breaks the dependency. A separate label for the
+selected binder prevents this swap. Other natural inputs can still
+share a permutation.
+
+A declaration can have several consecutive dependent natural
+binders immediately after its erased parameters. A literal fixed by
+the result takes no linear address. An undetermined index ranges
+over linear variables in scope. The planner does not guess literals
+from later premises or invert arithmetic. Both specialization and any
+retry to distinguish newly requested indices spend the same planning
+budget. A failed plan leaves the question of inhabitation open.
 
 #### Sharing captures in an additive premise
 

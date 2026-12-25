@@ -8,11 +8,11 @@ namespace No.PlanTree
 open Index Pattern
 
 structure Row {α : Type} (s : Scope) (Good : α → UseCount.Pair → Prop) where
-  demand : List Ty
+  demand : List Label
   bases : List Nat
   fill : List Nat → List Nat → α
   positions : α → Option (List Nat × List Nat)
-  filled : ∀ {js es}, Permutation.Matches s.locals demand js → js.Nodup →
+  filled : ∀ {js es}, Permutation.Matches s.supply demand js → js.Nodup →
     ChoiceTape.Within bases es →
     Good (fill js es) ⟨Permutation.powerSum js,js.length⟩ ∧
     positions (fill js es) = some (js,es)
@@ -20,28 +20,28 @@ structure Row {α : Type} (s : Scope) (Good : α → UseCount.Pair → Prop) whe
 variable {α β : Type} {s : Scope} {Good : α → UseCount.Pair → Prop} {key : α → β}
 
 def Row.Captures (r : Row s Good) (e : α) (js : List Nat) :=
-  Permutation.Matches s.locals r.demand js ∧ js.Nodup ∧
+  Permutation.Matches s.supply r.demand js ∧ js.Nodup ∧
     ∃ es, ChoiceTape.Within r.bases es ∧ e = r.fill js es
 
 def Row.Represents (r : Row s Good) (e : α) :=
-  ∃ js es, Permutation.Assigned s.locals r.demand js ∧
+  ∃ js es, Permutation.Assigned s.supply r.demand js ∧
     ChoiceTape.Within r.bases es ∧ e = r.fill js es
 
 -- A tag identifies the chosen branch even for a partial capture.
 structure Tagged {α β : Type} (s : Scope) (Good : α → UseCount.Pair → Prop)
     (key : α → β) extends Row s Good where
   keys : List β
-  tag : ∀ {js es}, Permutation.Matches s.locals demand js → js.Nodup →
+  tag : ∀ {js es}, Permutation.Matches s.supply demand js → js.Nodup →
     ChoiceTape.Within bases es → key (fill js es) ∈ keys
 
 open Permutation (matches_iff)
 
-theorem moved {supply xs : List Ty} {js} (order : List Nat)
+theorem moved {supply xs : List Label} {js} (order : List Nat)
     (h : Permutation.Matches supply xs js) :
     Permutation.Matches supply (Exchange.move order xs) (Exchange.move order js) := by
   rw [matches_iff,← Exchange.move_map,← Exchange.move_map,matches_iff.mp h]
 
-private theorem aligned_iff {supply xs ys : List Ty} {js order}
+private theorem aligned_iff {supply xs ys : List Label} {js order}
     (ok : Exchange.move order xs = ys) :
     Permutation.Matches supply xs js ↔
       Permutation.Matches supply ys (Exchange.move order js) := by
@@ -52,7 +52,7 @@ private theorem aligned_iff {supply xs ys : List Ty} {js order}
   simp only [Exchange.undo_move] at same
   exact matches_iff.mpr same
 
-theorem assigned_iff {supply xs ys : List Ty} {js order}
+theorem assigned_iff {supply xs ys : List Label} {js order}
     (ok : Exchange.move order xs = ys) :
     Permutation.Assigned supply xs js ↔
       Permutation.Assigned supply ys (Exchange.move order js) := by
@@ -93,7 +93,7 @@ private def combine (l r : Tagged s Good key) {order n m}
     else
       let (js,es) ← r.positions e
       return (Exchange.undo order js,[n + ChoiceTape.pack r.bases es])
-  have checked : ∀ {js es}, Permutation.Matches s.locals l.demand js → js.Nodup →
+  have checked : ∀ {js es}, Permutation.Matches s.supply l.demand js → js.Nodup →
       ChoiceTape.Within [n+m] es →
       (Good (fill js es) ⟨Permutation.powerSum js,js.length⟩ ∧
         positions (fill js es) = some (js,es)) ∧ key (fill js es) ∈ l.keys ++ r.keys := by
@@ -197,7 +197,7 @@ theorem perm_iff {l r u : Tagged s Good key} {e slots} (ok : l.union r = some u)
       exact (Exchange.perm order _).trans (by simpa using p)
 
 private theorem full {r : Row s Good} {e} :
-    r.Represents e ↔ ∃ js, List.Perm js (List.range s.locals.length) ∧ r.Captures e js := by
+    r.Represents e ↔ ∃ js, List.Perm js (List.range s.supply.length) ∧ r.Captures e js := by
   constructor
   · rintro ⟨js,es,⟨reads,p⟩,h⟩
     exact ⟨js,p,reads,p.symm.nodup List.nodup_range,es,h⟩

@@ -38,7 +38,7 @@ private def pair {s : Scope} {a b i} (l : Block s a i)
 def assemble {s : Scope} {goal i} {h : ChoiceTape.Block} {b}
     (t : Route s goal)
     (heads : ChoiceTape.build t.bases i = some h)
-    (ports : PermutationTape.build s.locals t.demand (i+h.slots.length) = some b) :
+    (ports : PermutationTape.build s.supply t.demand (i+h.slots.length) = some b) :
     Block s goal i :=
   ⟨h.slots ++ b.slots,h.gates ++ b.gates,
     fun v => t.fill (b.order v) (h.choices v),
@@ -53,7 +53,7 @@ def assemble {s : Scope} {goal i} {h : ChoiceTape.Block} {b}
       obtain ⟨use,origin⟩ := t.filled assigned.1
         (assigned.2.symm.nodup List.nodup_range) picks
       unfold Permutation.powerSum at use
-      rw [Permutation.weight assigned, assigned.2.length_eq,List.length_range] at use
+      rw [Permutation.weight assigned, assigned.2.length_eq,List.length_range,s.supply_length] at use
       refine ⟨use,?_⟩
       simp [origin,ChoiceTape.canonical heads ls left,
         PermutationTape.canonical ports rs right,PermutationTape.payload_append]⟩
@@ -63,8 +63,8 @@ def assemble {s : Scope} {goal i} {h : ChoiceTape.Block} {b}
 theorem complete {s : Scope} {goal i js es} {h : ChoiceTape.Block} {b}
     (t : Route s goal)
     (heads : ChoiceTape.build t.bases i = some h)
-    (ports : PermutationTape.build s.locals t.demand (i+h.slots.length) = some b)
-    (reads : Permutation.Assigned s.locals t.demand js)
+    (ports : PermutationTape.build s.supply t.demand (i+h.slots.length) = some b)
+    (reads : Permutation.Assigned s.supply t.demand js)
     (picks : ChoiceTape.Within t.bases es) :
     let r := assemble t heads ports
     ∃ full xs, r.inputs (t.fill js es) = some full ∧ Binds r.slots full xs ∧
@@ -105,7 +105,9 @@ private def rows {α β : Type} {s : Scope} {Good : α → UseCount.Pair → Pro
 -- Collect declaration offsets and the type classes once per lexical
 -- scope. An exact constant only competes with a local of its own type.
 private structure Inventory where
-  labels : List Ty
+  labels : List Label
+  levels : List Nat
+  types : List Ty
   zero : List Nat
   limit : List Nat
   globals : List (Ty × Nat)
@@ -113,18 +115,21 @@ private structure Inventory where
   generic : List (Ty × Nat)
 
 private def inventory (s : Scope) : Inventory := Id.run do
-  let labels := s.locals.eraseDups
+  let labels := s.supply.eraseDups
+  let types := labels.map Label.ty
+  let levels := s.liveLevels
   let globals := s.globals.zipIdx s.objects.length
   let mut fixed := Array.replicate labels.length []
   let mut generic := []
   for (a,i) in globals.reverse do
     match a with
     | .base .. | .family .. =>
-      if let some j := labels.idxOf? a then
+      if let some j := types.idxOf? a then
         fixed := fixed.modify j ((a,i)::·)
-    | .allTy .. | .pi .zero _ => generic := (a,i)::generic
+    | .allTy .. | .pi .. =>
+      if Pattern.leaf a then generic := (a,i)::generic
     | _ => continue
-  return ⟨labels,counts labels [],counts labels s.locals,globals,fixed,generic⟩
+  return ⟨labels,levels,types,counts labels [],counts labels s.supply,globals,fixed,generic⟩
 
 private def within (xs ys : List Nat) :=
   (List.zipWith (fun x y => decide (x ≤ y)) xs ys).all id
@@ -228,21 +233,31 @@ private def schedule {s : Scope} (inv : Inventory) (xs : List (Child s)) (full :
 
 private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List Heads)
     (solve : Bool → ∀ a, Work (Offers s a × Nat)) (full : Bool) : Work (Offers s goal × Nat) := do
+  -- Split the natural class only at levels that a selected head
+  -- actually mentions. A declaration outside this search has no effect.
+  let requested := heads.foldl
+    (fun m h => h.levels.foldl (fun m j => m ||| (1 <<< j)) m) s.precise
+  if requested != s.precise then throwThe Refine ⟨requested⟩
   let mut table := {}
   let mut height := 1
   for head in heads do
+    -- Specialization has already spent these exact index variables.
+    -- Reserve their singleton classes before distributing the rest.
+    let used := counts inv.labels (head.levels.map Label.index)
+    unless within used inv.limit do continue
+    let residual := { inv with limit := List.zipWith (·-·) inv.limit used }
     let mut children : List (Child s) := []
     for a in head.inputs do
       if ready : Ready s a then
-        let (xs,h) ← solve (full && head.inputs.length == 1) a
+        let (xs,h) ← solve (full && head.levels.isEmpty && head.inputs.length == 1) a
         let lo := xs.keys.foldl (List.zipWith min) inv.limit
         let hi := xs.keys.foldl (List.zipWith max) inv.zero
         children := ⟨a,ready,xs,h,lo,hi⟩::children
       else failure
     if children.any (·.offers.isEmpty) then continue
-    let some group ← schedule inv children.reverse full | continue
+    let some group ← schedule residual children.reverse full | continue
     let orders ← reorder head group.domains
-    let h : Heads := ⟨group.domains,head.terms.reverse,orders,head.height⟩
+    let h : Heads := ⟨head.levels,group.domains,head.terms.reverse,orders,head.height⟩
     if ok : accepted s goal h then
       -- A deep child moved earlier increases the height of the spine.
       let extent := fun xs : List Nat => xs.foldl (fun z x => max z x + 1) h.height
@@ -252,9 +267,13 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
         height := max height (extent (Exchange.move order group.heights))
       guard (height ≤ 256)
       for (profile,r) in group.rows.toList do
-        table ← insert table profile (invoke ok r)
+        table ← insert table (List.zipWith (·+·) used profile) (invoke ok r)
     else failure
   return (rows table,height)
+
+private def strengthen : Label → Option Label
+  | .plain a => return .plain (← IndexEvents.strengthen? a)
+  | .index i => some (.index i)
 
 private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
     (goal : Ty) → Work (Offers s goal × Nat)
@@ -262,18 +281,24 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
   | depth+1,s,inv,path,full,goal => do
     spend (dimensions goal).1
     let child := solve depth s inv (goal::path)
-    if let some j := inv.labels.idxOf? goal then
-      -- At a direct input, a fully specialized reusable constant is
-      -- a second possible leaf. It consumes no address.
-      let reads := counts inv.labels [goal]
-      if full then
-        if reads != inv.limit then return ({},1)
-        return (({} : Offers s goal).insert reads (direct s goal),1)
-      let exact := inv.fixed[j]?.getD []
-      let candidates := exact.merge inv.generic (fun x y => x.2 ≤ y.2)
-      let found ← select candidates goal true
-      let (closed,h) ← applications inv goal found child full
-      return (closed.insert reads (direct s goal),h)
+    if let some j := inv.types.idxOf? goal then
+      -- A direct input can compete with a fully specialized head.
+      -- The latter may already have consumed dependent indices.
+      let mut table : Offers s goal := {}
+      let mut height := 1
+      if !full then
+        let exact := inv.fixed[j]?.getD []
+        let candidates := exact.merge inv.generic (fun x y => x.2 ≤ y.2)
+        let found ← select candidates goal s.indices inv.levels true
+        let (alternatives,h) ← applications inv goal found child false
+        table := alternatives
+        height := h
+      for a in inv.labels do
+        if eq : a.ty = goal then
+          let reads := counts inv.labels [a]
+          if !full || reads == inv.limit then
+            table := table.insert reads (eq ▸ direct s a)
+      return (table,height)
     guard (!path.contains goal)
     match goal with
     | .arr .one a b =>
@@ -283,8 +308,8 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
       let mut table : Offers s (.arr .one a b) := {}
       for t in bodies.values do
         spend
-        let some c := abstractInput a t.demand | continue
-        if dom : c.domain = a then
+        let some c := abstractInput (.plain a) t.demand | continue
+        if dom : c.domain = .plain a then
           if order : Exchange.move c.order (c.domain::c.captures) = t.demand then
             table := table.insert (counts inv.labels c.captures) (bindObject c t dom order)
           else failure
@@ -298,10 +323,10 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
       let mut table : Offers s (.pi .one b) := {}
       for t in bodies.values do
         spend
-        let some prior := t.demand.mapM IndexEvents.strengthen? | failure
-        let some c := abstractInput (.base .nat) prior | continue
-        if dom : c.domain = .base .nat then
-          if order : (Exchange.move c.order (c.domain::c.captures)).map weaken = t.demand then
+        let some prior := t.demand.mapM strengthen | failure
+        let some c := abstractInput s.fresh prior | continue
+        if dom : c.domain = s.fresh then
+          if order : (Exchange.move c.order (c.domain::c.captures)).map (Label.map weaken) = t.demand then
             table := table.insert (counts inv.labels c.captures) (bindIndex c t dom order)
           else failure
         else failure
@@ -321,10 +346,10 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
           table := table.insert profile (share x y order (Exchange.aligned eq))
       return (table,h+1)
     | target =>
-      let found ← select inv.globals target
+      let found ← select inv.globals target s.indices inv.levels
       applications inv target found child full
 
-private def body (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
+private def planBody (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
   guard (s.locals.length ≤ 256)
   guard (inBounds goal && s.locals.all inBounds && s.globals.all inBounds)
   let inv := inventory s
@@ -333,9 +358,23 @@ private def body (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
   match heads : ChoiceTape.build t.bases i with
   | none => failure
   | some h =>
-    match ports : PermutationTape.build s.locals t.demand (i+h.slots.length) with
+    match ports : PermutationTape.build s.supply t.demand (i+h.slots.length) with
     | none => failure
     | some _ => return assemble t heads ports
+
+-- A more precise label changes the permutation supply, but neither
+-- the lexical context nor the meaning of a complete proof. Each retry
+-- adds levels and spends from the same budget as the previous pass.
+private def body (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
+  let rec attempt : Nat → Nat → Work (Block s goal i)
+    | 0,_ => failure
+    | fuel+1,precise =>
+      tryCatchThe Refine (do
+        let b ← planBody {s with precise} goal i
+        return ⟨b.slots,b.gates,b.term,b.inputs,b.sound⟩) (fun more => do
+        guard (precise < more.levels)
+        attempt fuel more.levels)
+  attempt ((← get)+1) s.precise
 
 -- Each alternative must consume the entire scope. Build the two
 -- blocks independently; in particular, neither can borrow a read from
@@ -396,7 +435,7 @@ def compile (h : EventText.Header) : Option (Program h) := do
   | some (Γ,a) =>
     if ok : (Γ.map normal).all (Ty.fits 0) && (normal a).fits 0 then
       -- All additive arms spend the same finite planning budget.
-      let (tree,_) ← (build 256 (outer (Γ.map normal)) (normal a) 0).run 16384
+      let tree ← Pattern.run (build 256 (outer (Γ.map normal)) (normal a) 0) 16384
       return ⟨Γ,a,source,ok,tree⟩
     else failure
 

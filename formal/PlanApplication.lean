@@ -10,10 +10,81 @@ open Index Pattern
 private theorem support {f x} (h : Footprint.Uses f x) : UseCount.Supported f := by
   induction h <;> simp_all [UseCount.Supported]
 
-private theorem fixed {s : Scope} {a e} (fits : Proof.fitsIn s.motives s.types s.indices e)
-    (typed : Index.check s.context a e) (run : Usage.run (e.flow s.grades) [] = some []) :
-    Result s a e ⟨0,0⟩ :=
-  ⟨fits,typed,(UseCount.run_iff (support ((Footprint.exhausts 0 _).mp run))).mpr run⟩
+-- The head may have consumed a prefix of dependent live variables.
+-- Recover their lexical positions and prove that every permitted
+-- permutation supplies precisely the same physical addresses.
+def ranks (s : Scope) (levels : List Nat) :=
+  levels.mapM fun l => s.address (.natural (.var (s.indices-l-1)))
+
+-- Distinct levels are needed only where a selected head uses them.
+-- For such a prefix, lexical lookup recovers exactly the assignments
+-- allowed by the permutation, even inside a larger partial capture.
+theorem ranks_iff {s : Scope} {levels js}
+    (active : ∀ l ∈ levels, Label.index l ∈ s.supply) :
+    ranks s levels = some js ↔
+      Permutation.Matches s.supply (levels.map Label.index) js := by
+  induction levels generalizing js with
+  | nil =>
+    constructor
+    · intro h
+      cases h
+      exact .nil
+    · intro h
+      cases h
+      rfl
+  | cons l ls ih =>
+    have tail := fun x (hx : x ∈ ls) => active x (List.mem_cons_of_mem _ hx)
+    have lookup (j : Nat) (hit : s.supply[j]? = some (.index l)) :
+        s.address (.natural (.var (s.indices-l-1))) = some j := by
+      rw [← (index_hit hit).2]
+      exact (typed_port hit).2
+    constructor
+    · intro eq
+      obtain ⟨j,hit⟩ := List.mem_iff_getElem?.mp (active l List.mem_cons_self)
+      simp [ranks,lookup j hit,Option.bind_eq_some_iff] at eq
+      obtain ⟨ks,rest,rfl⟩ := eq
+      exact .cons hit ((ih tail).mp rest)
+    · intro ok
+      cases ok with
+      | cons hit rest =>
+        have back := (ih tail).mpr rest
+        unfold ranks at back
+        simp [ranks,lookup _ hit,back]
+
+private def consumes (s : Scope) : List Nat → Proof → Bool
+  | [],e => decide (Usage.run (e.flow s.grades) [] = some [])
+  | l::ls,.atNat .one _ f (.var i) => decide (i = s.indices-l-1) && consumes s ls f
+  | l::ls,.atNat .one _ f (.lit _) => consumes s (l::ls) f
+  | _,_ => false
+
+private theorem consumed {s : Scope} {levels e js}
+    (ok : consumes s levels e)
+    (reads : Permutation.Matches s.supply (levels.map Label.index) js) :
+    UseCount.Cert (e.flow s.grades) ⟨Permutation.powerSum js,js.length⟩ := by
+  induction levels,e using consumes.induct generalizing js with
+  | case1 e =>
+    cases reads
+    rw [consumes] at ok
+    have run : Usage.run (e.flow s.grades) [] = some [] := of_decide_eq_true ok
+    exact (UseCount.run_iff (support ((Footprint.exhausts 0 _).mp run))).mpr run
+  | case2 l ls b f i ih =>
+    simp only [consumes,Bool.and_eq_true,decide_eq_true_eq] at ok
+    obtain ⟨lexical,rest⟩ := ok
+    cases reads with
+    | cons hit tail =>
+      have prev := ih rest tail
+      have identity := (index_hit (s:=s) hit).2
+      have typed := (typed_port (s:=s) hit).1
+      rw [identity] at typed
+      rw [lexical]
+      have seq := UseCount.Cert.seq prev typed.2.2
+      simpa [Proof.flow,Quantitative.arg,Permutation.powerSum,Nat.add_comm] using seq
+  | case3 l ls b f n ih =>
+    have seq := UseCount.Cert.seq (ih ok reads) UseCount.Cert.skip
+    simpa [Proof.flow,Quantitative.arg,Ix.flow] using seq
+  | case4 =>
+    unfold consumes at ok
+    split at ok <;> grind
 
 deriving instance DecidableEq for Core.Evidence
 deriving instance DecidableEq for Index.Proof
@@ -37,14 +108,25 @@ private def applyArgs (goal : Ty) : List Arg → Proof → Proof
   | [], e => e
   | x::xs, e => applyArgs goal xs (push goal xs e x)
 
-@[simp] private theorem apply_owner (goal : Ty) (args : List Arg) (e : Proof) :
-    owner (applyArgs goal args e) = owner e := by
+-- The same declaration can specialize at several live indices. An
+-- ordinary natural application has a weakened codomain and contributes
+-- no dependent index to the tag.
+private def stamp : Proof → Nat × List Ix
+  | .app _ _ f _ => stamp f
+  | .atNat .one b f x =>
+    let k := stamp f
+    if (IndexEvents.strengthen? b).isSome then k else (k.1,x::k.2)
+  | e => (owner e,[])
+
+@[simp] private theorem apply_stamp (goal : Ty) (args : List Arg) (e : Proof) :
+    stamp (applyArgs goal args e) = stamp e := by
   induction args generalizing e with
   | nil => rfl
   | cons x xs ih =>
     rw [applyArgs,ih]
     unfold push
-    split <;> rfl
+    split <;> try rfl
+    simp [stamp,IndexEvents.strengthen?,inst_weaken]
 
 private def peel : Nat → Proof → List Arg → Option (Proof × List Arg)
   | 0, e, xs => some (e,xs)
@@ -187,11 +269,11 @@ private def consInput {s : Scope} {a ds} (ready : Ready s a)
 -- An argument partition is tagged by the live profile of the first
 -- operand. Its siblings cannot borrow an address or use a global as
 -- a fresh linear rank.
-def firstUses (labels : List Ty) (s : Scope) : List Arg → List Nat
+def firstUses (labels : List Label) (s : Scope) : List Arg → List Nat
   | [] => []
   | (_,e)::_ => uses labels s e
 
-def prepend (labels : List Ty) {s : Scope} {a ds} (ready : Ready s a) (x : Route s a) (xs : Inputs s ds) :
+def prepend (labels : List Label) {s : Scope} {a ds} (ready : Ready s a) (x : Route s a) (xs : Inputs s ds) :
     Tagged s (Arguments s (a::ds)) (firstUses labels s) :=
   ⟨consInput ready x xs,[counts labels x.demand],by
     intro js es reads distinct picks
@@ -203,7 +285,7 @@ def prepend (labels : List Ty) {s : Scope} {a ds} (ready : Ready s a) (x : Route
 
 -- Multiplicative composition divides the actual address list. A
 -- matching type total alone would not establish disjointness.
-theorem prepend_iff (labels : List Ty) {s : Scope} {a ds e es js} {x : Route s a} {xs : Inputs s ds}
+theorem prepend_iff (labels : List Label) {s : Scope} {a ds e es js} {x : Route s a} {xs : Inputs s ds}
     (ready : Ready s a) :
     (prepend labels ready x xs).toRow.Captures ((a,e)::es) js ↔
       js.Nodup ∧ ∃ ys zs, js = ys ++ zs ∧ x.Captures e ys ∧ xs.Captures es zs := by
@@ -223,7 +305,7 @@ def accepted (s : Scope) (goal : Ty) (h : Heads) : Bool :=
   decide (Ready s goal) && ChoiceTape.ordered owner h.terms && h.terms.all fun e =>
     e.fitsIn s.motives s.types s.indices &&
     Index.check s.context (domains (Exchange.move (h.orders.getD (owner e) []) h.inputs) goal) e &&
-    decide (Usage.run (e.flow s.grades) [] = some [])
+    consumes s h.levels e
 
 private def realize (goal : Ty) (h : Heads) (index : Nat) (args : List Arg) :=
   let f := h.terms[index]?.getD (.localVar 0)
@@ -234,11 +316,13 @@ private def recover (h : Heads) (e : Proof) : Option (Nat × List Arg) := do
   let j ← h.terms.idxOf? f
   return (j,Exchange.undo (h.orders.getD (owner f) []) args)
 
-private theorem realized {s : Scope} {goal h j args used}
+private theorem realized {s : Scope} {goal h j args used js}
     (ok : accepted s goal h) (inside : j < h.terms.length)
-    (checked : Arguments s h.inputs args used) :
+    (checked : Arguments s h.inputs args used)
+    (reads : Permutation.Matches s.supply (h.levels.map Label.index) js) :
     let e := realize goal h j args
-    Result s goal e used ∧ recover h e = some (j,args) ∧ owner e ∈ h.terms.map owner := by
+    Result s goal e ⟨Permutation.powerSum js + used.weight,js.length + used.count⟩ ∧
+    recover h e = some (j,args) ∧ ranks s h.levels = some js ∧ stamp e ∈ h.terms.map stamp := by
   obtain ⟨os,types,rfl,w,c⟩ := checked
   have hit := List.getElem?_eq_getElem inside
   let e := h.terms[j]
@@ -249,17 +333,24 @@ private theorem realized {s : Scope} {goal h j args used}
     (ChoiceTape.sorted ord).imp (fun h eq => (Nat.ne_of_lt h) (congrArg owner eq))
   have rank : h.terms.idxOf? e = some j := ChoiceTape.rank nd hit
   have term := List.all_eq_true.mp terms _ mem
-  simp only [Bool.and_eq_true,decide_eq_true_eq] at term
+  simp only [Bool.and_eq_true] at term
   let ns := h.orders.getD (owner e) []
   have reordered := Exchange.perm ns os
   rw [← types, Exchange.move_map] at term
-  have assembled := apply_ok (Exchange.move ns os) (of_decide_eq_true ready)
-    (fixed term.1.1 term.1.2 term.2)
+  have use := consumed term.2 reads
+  have back : ranks s h.levels = some js := by
+    refine (ranks_iff ?_).mpr reads
+    intro l present
+    obtain ⟨i,hit⟩ := List.mem_iff_getElem?.mp
+      (show Label.index l ∈ h.levels.map Label.index from List.mem_map_of_mem present)
+    exact List.mem_of_getElem? (reads.hit hit)
+  have assembled := apply_ok (s:=s) (e:=e) (w:=Permutation.powerSum js) (c:=js.length)
+    (Exchange.move ns os) (of_decide_eq_true ready) ⟨term.1.1,term.1.2,use⟩
   simp only [realize,hit,Option.getD_some]
   rw [Exchange.move_map]
-  refine ⟨?_,?_,by rw [apply_owner]; exact List.mem_map_of_mem mem⟩
+  refine ⟨?_,?_,back,by rw [apply_stamp]; exact List.mem_map_of_mem mem⟩
   · rw [← sum_eq (reordered.map Operand.weight),← sum_eq (reordered.map Operand.count),
-      w,c,Nat.zero_add,Nat.zero_add] at assembled
+      w,c] at assembled
     exact assembled
   · have len : ((Exchange.move ns os).map Operand.arg).length = h.inputs.length := by
       rw [List.length_map,← reordered.length_eq,← types,List.length_map]
@@ -270,26 +361,40 @@ private theorem realized {s : Scope} {goal h j args used}
     simp [recover,read,rank,ns]
 
 def invoke {s : Scope} {goal h} (ok : accepted s goal h) (args : Inputs s h.inputs) :
-    Tagged s (Result s goal) owner :=
-  ⟨⟨args.demand,h.terms.length::args.bases,
-    fun js es => realize goal h (es.headD 0) (args.fill js es.tail),
-    fun e => do
-      let (j,xs) ← recover h e
-      let (js,es) ← args.positions xs
-      return (js,j::es),by
+    Tagged s (Result s goal) stamp :=
+  -- Match the tape's leading addresses to declaration order. The
+  -- head proof itself peels the last application first.
+  let pinned := (h.levels.map Label.index).reverse
+  let fill js (es : List Nat) :=
+    realize goal h (es.headD 0) (args.fill (js.drop pinned.length) es.tail)
+  let positions e := do
+    let (j,xs) ← recover h e
+    let (js,es) ← args.positions xs
+    return ((← ranks s h.levels).reverse ++ js,j::es)
+  have valid : ∀ {js es}, Permutation.Matches s.supply (pinned ++ args.demand) js → js.Nodup →
+      ChoiceTape.Within (h.terms.length::args.bases) es →
+      (Result s goal (fill js es) ⟨Permutation.powerSum js,js.length⟩ ∧
+        positions (fill js es) = some (js,es)) ∧ stamp (fill js es) ∈ h.terms.map stamp := by
     intro js es reads nd picks
+    obtain ⟨left,right,rfl,pins,rest⟩ := Permutation.Matches.append_iff.mp reads
     cases picks with
-    | cons inside rest =>
-      obtain ⟨checked,origin⟩ := args.filled reads nd rest
-      obtain ⟨result,back,_⟩ := realized ok inside checked
-      exact ⟨result,by simp [back,origin]⟩⟩,
-    h.terms.map owner,by
-    intro js es reads nd picks
-    cases picks with
-    | cons inside rest => exact (realized ok inside (args.filled reads nd rest).1).2.2⟩
+    | cons inside choices =>
+      obtain ⟨checked,origin⟩ :=
+        args.filled rest (nd.sublist (List.sublist_append_right _ _)) choices
+      have rev : Permutation.Matches s.supply (h.levels.map Label.index) left.reverse := by
+        rw [Permutation.matches_iff,List.map_reverse,Permutation.matches_iff.mp pins]
+        simp [pinned]
+      obtain ⟨result,back,levels,tag⟩ := realized ok inside checked rev
+      rw [← Permutation.sum_perm (List.reverse_perm left).symm,List.length_reverse] at result
+      simp only [fill,← pins.length_eq,List.drop_left,List.headD_cons,List.tail_cons]
+      exact ⟨⟨by simpa [Permutation.powerSum] using result,
+        by simp [positions,back,origin,levels]⟩,tag⟩
+  ⟨⟨pinned ++ args.demand,h.terms.length::args.bases,fill,positions,
+    fun h nd c => (valid h nd c).1⟩,h.terms.map stamp,fun h nd c => (valid h nd c).2⟩
 
 #print axioms appendInputs
 #print axioms prepend_iff
+#print axioms ranks_iff
 #print axioms invoke
 
 end No.PlanTree
