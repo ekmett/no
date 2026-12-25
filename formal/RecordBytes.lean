@@ -1,4 +1,5 @@
 import RecordInputs
+import ExactAllocation
 import Encoding
 
 /- Decimal input and little-endian emission for the 16-bit wire cells
@@ -453,10 +454,10 @@ theorem payload_eq {p : Plan} (positive : 0 < p.width/16) (c tokens) :
     · simp [guard,spell]
       rfl
 
-theorem payload_iff {source p c text line tokens bytes}
+theorem payload_iff {source p c text tokens bytes}
     (parsed : TextRecord.decodePlan source = some p)
     (safe : ExactSweep.validate p c = true)
-    (one : TextRecord.lines text = [line]) (fields : line.splitOn " " = "$boundary" :: tokens) :
+    (fields : compactFields text = some tokens) :
     payload p c tokens = some bytes ↔
       ∃ full xs, record p text = some full ∧ prepare p full = some xs ∧ check p full = true ∧
         bytes = cells (p.width/16) xs := by
@@ -466,7 +467,7 @@ theorem payload_iff {source p c text line tokens bytes}
       ∃ data, tokens.mapM TextRecord.number = some data ∧ tokens = data.map toString ∧
         reconstruct p data = some full := by
     intro full
-    simp [record,one,fields,guard,Option.bind_eq_some_iff]
+    simp [record,fields,guard,Option.bind_eq_some_iff]
   have stream (data) : (replay p c data).map (List.flatMap emit) =
       (ExactSweep.replayExact p c data).bind (emitAll (p.width/16)) := by
     rw [replay_eq size range safe,width]
@@ -481,8 +482,9 @@ theorem payload_iff {source p c text line tokens bytes}
   constructor
   · rintro ⟨ds,⟨num,_⟩,_,canonical,xs,⟨full,rec,ready,ok⟩,out⟩
     have spell : tokens = ds.map toString := by
-      unfold guard at canonical
-      split at canonical <;> first | assumption | contradiction
+      by_cases eq : tokens = ds.map toString
+      · exact eq
+      · simp [guard,eq] at canonical
     have fits := (prepare_iff.mp ready).2.1
     rw [size] at fits
     rw [width,emitAll_eq fits] at out
@@ -496,6 +498,98 @@ theorem payload_iff {source p c text line tokens bytes}
     rw [width]
     exact ⟨ds,⟨num,inBounds⟩,(),by simp [guard,spell],xs,⟨full,rec,ready,ok⟩,emitAll_eq fits⟩
 
+-- This is the compact branch of the opening reader. Full assignments
+-- have a separate grammar and are permitted before exact validation.
+def framed (p : Plan) (c : SlotSweep.Colors) (raw : ByteArray) := do
+  let text ← String.fromUTF8? raw
+  let tokens ← compactFields text
+  payload p c tokens
+
+private theorem separates {n words} {tokens : List String}
+    (valid : tokens.mapM (compactWord n) = some words) :
+    ∀ s ∈ tokens, ∀ c ∈ s.data, c ≠ ' ' ∧ c ≠ '\n' := by
+  induction tokens generalizing words with
+  | nil => simp
+  | cons s ts ih =>
+    simp only [List.mapM_cons,Option.bind_eq_bind,Option.bind_eq_some_iff] at valid
+    obtain ⟨w,parsed,ws,rest,_⟩ := valid
+    refine List.forall_mem_cons.mpr ⟨?_,ih rest⟩
+    unfold compactWord at parsed
+    split at parsed <;> try contradiction
+    unfold parse at parsed
+    obtain ⟨_,ok,_⟩ := Option.bind_eq_some_iff.mp parsed
+    simp [guard] at ok
+    intro c h
+    have digit := (ascii ok.2).2.1 c h
+    constructor <;> rintro rfl <;> contradiction
+
+-- Characterize framing independently of the splitter. A successful
+-- token stream admits either ending, and no extra character anywhere.
+theorem framed_payload_iff {p c raw bytes} :
+    framed p c raw = some bytes ↔
+      ∃ tokens last, payload p c tokens = some bytes ∧ (last = [] ∨ last = ['\n']) ∧
+        String.fromUTF8? raw = some (String.mk ("$boundary".data ++
+          (tokens.flatMap fun t => ' ' :: t.data) ++ last)) := by
+  simp only [framed,Option.bind_eq_bind,Option.bind_eq_some_iff]
+  constructor
+  · rintro ⟨text,read,tokens,got,ok⟩
+    obtain ⟨last,ending,shape⟩ := compactFields_spelling got
+    exact ⟨tokens,last,ok,ending,read.trans (congrArg some (String.ext shape))⟩
+  · rintro ⟨tokens,last,ok,ending,read⟩
+    have valid := separates (Option.bind_eq_some_iff.mp ok).choose_spec.1
+    exact ⟨_,read,tokens,(compactFields_eq valid).mpr ⟨last,ending,rfl⟩,ok⟩
+
+theorem framed_iff {source p c raw bytes}
+    (parsed : TextRecord.decodePlan source = some p)
+    (safe : ExactSweep.validate p c = true) :
+    framed p c raw = some bytes ↔
+      ∃ text full xs, String.fromUTF8? raw = some text ∧ (compactFields text).isSome = true ∧
+        record p text = some full ∧ prepare p full = some xs ∧ check p full = true ∧
+        bytes = cells (p.width/16) xs := by
+  cases h : String.fromUTF8? raw with
+  | none => simp [framed,h]
+  | some text =>
+    cases f : compactFields text with
+    | none => simp [framed,h,f]
+    | some ts =>
+      simpa [framed,h,f] using payload_iff (bytes:=bytes) parsed safe f
+
+theorem framed_spelling {source p c raw bytes}
+    (parsed : TextRecord.decodePlan source = some p)
+    (safe : ExactSweep.validate p c = true)
+    (accepted : framed p c raw = some bytes) :
+    ∃ xs last, bytes = cells (p.width/16) xs ∧ (last = [] ∨ last = ['\n']) ∧
+      String.fromUTF8? raw = some (String.mk ("$boundary".data ++
+        ((pack p xs).flatMap fun x => ' ' :: (toString x).data) ++ last)) := by
+  obtain ⟨text,full,xs,read,tag,decoded,ready,ok,rfl⟩ := (framed_iff parsed safe).mp accepted
+  obtain ⟨ts,fields⟩ := Option.isSome_iff_exists.mp tag
+  simp [record,fields,guard,Option.bind_eq_some_iff] at decoded
+  obtain ⟨data,_,rfl,got⟩ := decoded
+  rw [(unique_payload ready ok data).mp got] at fields
+  obtain ⟨last,ending,shape⟩ := compactFields_spelling fields
+  refine ⟨xs,last,rfl,ending,?_⟩
+  rw [read,Option.some.injEq]
+  apply String.ext
+  simpa [List.flatMap_map] using shape
+
+-- From statement text and compact input bytes alone. The verified
+-- allocator supplies the scratch layout, with no certificate input.
+def compactBytes (source : String) (raw : ByteArray) : Option Bytes := do
+  let p ← TextRecord.decodePlan source
+  framed p (ExactAllocation.allocate p) raw
+
+theorem compactBytes_iff {source raw bytes} :
+    compactBytes source raw = some bytes ↔
+      ∃ p text full xs, TextRecord.decodePlan source = some p ∧
+        String.fromUTF8? raw = some text ∧ (compactFields text).isSome = true ∧
+        record p text = some full ∧ prepare p full = some xs ∧ check p full = true ∧
+        bytes = cells (p.width/16) xs := by
+  cases parsed : TextRecord.decodePlan source with
+  | none => simp [compactBytes,parsed]
+  | some p =>
+    simpa [compactBytes,parsed] using
+      framed_iff (raw:=raw) (bytes:=bytes) parsed (ExactAllocation.checked parsed)
+
 #print axioms emit_eq
 #print axioms emit_roundtrip
 #print axioms parse_eq
@@ -505,4 +599,8 @@ theorem payload_iff {source p c text line tokens bytes}
 #print axioms compactWord_eq
 #print axioms payload_eq
 #print axioms payload_iff
+#print axioms framed_payload_iff
+#print axioms framed_iff
+#print axioms framed_spelling
+#print axioms compactBytes_iff
 end No.RecordLimbs

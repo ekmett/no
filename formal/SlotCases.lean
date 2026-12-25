@@ -1,6 +1,6 @@
 import ForwardSweep
 import SparseSweep
-import ExactPeak
+import ExactAllocation
 import RecordBytes
 import PlanText
 
@@ -85,9 +85,13 @@ private def checkInputs (p : Record.Plan) (mode : Boundary.Purpose) (xs data : L
     if RecordLimbs.digits n (values i) != some (table.read i) then return false
   return true
 
-private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
+private def exactCase (mode source : String) (p : Record.Plan) (c : Colors)
     (input words : String) (claim scratch : Option SlotPeak.Witness) : Bool := Id.run do
   if !ExactSweep.validate p c then return mode == "reuse"
+  let original := mode == "exact" || mode == "invalid"
+  if original then
+    let actual := ExactAllocation.allocate p
+    if actual.peak != c.peak || actual.slots != c.slots then return false
   let accepted := ExactPeak.optimal p c scratch
   let expected := match mode,scratch with
     | "suboptimal_exact",some w => !accepted && ExactPeak.witness p w && w.wires.length < c.peak
@@ -96,7 +100,8 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
     | _,_ => false
   if !expected then return false
   let "$boundary" :: tokens := input.splitOn " " | return false
-  let bytes := RecordLimbs.payload p c tokens
+  let bytes := if original then RecordLimbs.compactBytes source input.toUTF8
+    else RecordLimbs.framed p c input.toUTF8
   let some data := tokens.mapM TextRecord.number | return mode == "invalid" && bytes.isNone
   if tokens != data.map toString then return mode == "invalid" && bytes.isNone
   let reference := do
@@ -173,7 +178,8 @@ def main : IO Unit := do
     if (field || verdict == "sparse") && !extra.isEmpty then
       throw (IO.userError "unexpected integer witness")
     let body := if field then rest else rest.drop (if verdict == "sparse" then 4 else 1)
-    let some p := TextRecord.decodePlan (String.intercalate "\n" body) |
+    let source := String.intercalate "\n" body
+    let some p := TextRecord.decodePlan source |
       throw (IO.userError s!"bad plan in case {n}")
     if field then
       let some first := (inputs.splitOn " ").mapM String.toNat? | throw (IO.userError "bad first uses")
@@ -197,6 +203,6 @@ def main : IO Unit := do
       let words :: _ := rest | throw (IO.userError "missing output words")
       let [bound] := extra | throw (IO.userError "missing integer witness")
       let scratch ← parseWitness bound
-      unless exactCase verdict p c inputs words claim scratch do
+      unless exactCase verdict source p c inputs words claim scratch do
         throw (IO.userError s!"integer replay mismatch in case {n}")
   IO.println s!"Checked {cases.length} field and integer schedules and mutations"

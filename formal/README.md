@@ -1558,18 +1558,44 @@ The raw array check in `Pending::new` requires exactly `n` limbs per
 transmitted word, each less than 65,536. For a decoded width these
 conditions characterize a unique vector of bounded natural numbers.
 
-[RecordBytes.lean](RecordBytes.lean) starts with a decoded plan, checked
-scratch and the tokens of a single `$boundary` line. For at most 160
-ASCII digits, multiplying each cell by ten and adding the incoming carry
+[RecordBytes.lean](RecordBytes.lean) starts with statement text and an
+input byte array. `compactBytes_iff` runs the decoder and exact allocator
+before replay. It needs no slot assignment or certificate from the
+caller. `framed_payload_iff` characterizes acceptance
+after Lean's UTF-8 decoder. The decoded text consists of `$boundary`,
+one literal space before each accepted token, and at most one final LF.
+[BoundaryText.lean](BoundaryText.lean) proves both directions for the
+field splitter shared with the graph reader. For at most 160 ASCII
+digits, multiplying each cell by ten and adding the incoming carry
 computes the decimal value or rejects overflow. A compact token may
 start with zero only when it has one byte. `shortest_iff` proves this
 guard equivalent to canonical decimal spelling on accepted digit
 strings. The parser sends its limbs directly to the packed input array.
 `payload_iff` composes this path with all six gate checks and
-little-endian byte emission. Success yields exactly
-the bytes of an accepted full assignment, in declaration order. Rust
-token splitting, the free-list allocator and compilation remain outside
-the proof.
+little-endian byte emission. `framed_iff` identifies the result with
+the bytes of an accepted full assignment in declaration order.
+`framed_spelling` recovers the canonical line from its retained words.
+The [file tests](../tests/judgment.py) compare Rust and Lean on the same
+raw bytes, including malformed UTF-8. The proof models the compact
+reader. It assumes the library decoder. Rust compilation remains
+outside its scope.
+
+[PlanSchedule.lean](PlanSchedule.lean) proves that the opening scan
+defines each generated wire before any gate or publication needs its
+value. [ExactAllocation.lean](ExactAllocation.lean) reserves each new
+destination before returning any slot to the free list. A square
+returns an operand's slot once. A word whose last gate has passed
+still occupies its slot until publication, and a later comparison
+can extend its lifetime beyond publication.
+
+Live slots and free slots partition the allocated range at each event.
+With no free slot, the new destination and every old occupant overlap.
+Hence the allocator passes the ownership check and its peak equals the
+maximum number of overlapping lifetimes. The peak is zero exactly when
+the plan has no generated destinations. The proof relates retirement
+at the final observation to Rust's last gate and publication cursor.
+The Rust test also compares every resulting slot, including the order
+of reuse after several operands retire together.
 
 [ExactPeak.lean](ExactPeak.lean) uses the same overlap check for integer
 scratch. Only a definition starts a lifetime. Exact comparisons and
@@ -1808,7 +1834,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.RecordLimbs.Scratch.capacity, read_copy and run_eq](RecordLimbs.lean) | Every checked scratch slice fits the allocated buffer. A copy changes just one word. Flat replay returns exactly the digits of the reference outputs. | [Decoded dimensions](PlanText.lean) and [Rust scratch](../proof/src/tape/boundary.rs) |
 | [No.RecordLimbs.Inputs.ordered, bounds, from_full and No.RecordLimbs.replay_iff](RecordInputs.lean) | Literal, supplied and cut offsets form distinct consecutive ranges within their buffers. Both packed layouts recover the full record on every retained wire. | [Rust input addresses](../proof/src/tape.rs) and [offset comparison](SlotCases.lean) |
 | [No.RecordLimbs.Inputs.valid_iff, flat_unique and pending_iff](RecordInputs.lean) | At every positive stride, a checked raw buffer determines exactly one vector of supplied words and the same table as packing those words. | [Pending boundary](../proof/src/tape/boundary.rs) |
-| [No.RecordLimbs.parse_eq, shortest_iff, emit_eq and payload_iff](RecordBytes.lean) | Bounded decimal input, compact reconstruction and little-endian emission agree with the full record and its bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
+| [No.ExactSweep.scheduled_inputs](PlanSchedule.lean) and [No.ExactAllocation.checked, peak and minimum](ExactAllocation.lean) | The allocator generates safe minimum-size scratch for every decoded plan at the fixed gate and publication orders. | [Rust allocation](../proof/src/tape/boundary.rs) and [slot comparison](SlotCases.lean) |
+| [No.RecordLimbs.compactBytes_iff, framed_payload_iff and framed_spelling](RecordBytes.lean) | Compact files require canonical decimal words and exact separators. Replaying them gives the full record's little-endian bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |

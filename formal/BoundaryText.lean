@@ -198,15 +198,100 @@ theorem unique_payload {p full xs} (prepared : prepare p full = some xs)
 
 open TextRecord
 
+-- Spaces separate fields, including empty ones. Only the very last
+-- character may be discarded, and only if it is LF. Decimal validation
+-- rejects interior newlines just like every other non-digit.
+private def splitFields : List Char → String → List String → List String
+  | [], word, done => (word::done).reverse
+  | c::cs, word, done =>
+    if c = '\n' ∧ cs = [] then (word::done).reverse
+    else if c = ' ' then splitFields cs "" (word::done)
+    else splitFields cs (word.push c) done
+
+def compactFields (text : String) : Option (List String) := do
+  let "$boundary" :: tokens := splitFields text.data "" [] | failure
+  return tokens
+
+private def spaced (xs : List String) := xs.flatMap fun x => ' ' :: x.data
+
+private theorem split_eq (cs : List Char) (word done) :
+    ∃ last, (last = [] ∨ last = ['\n']) ∧
+      spaced done.reverse ++ (' ' :: word.data) ++ cs =
+        spaced (splitFields cs word done) ++ last := by
+  induction cs generalizing word done with
+  | nil => exact ⟨[],.inl rfl,by simp [splitFields,spaced]⟩
+  | cons c cs ih =>
+    rw [splitFields]
+    split
+    · next h =>
+      obtain ⟨rfl,rfl⟩ := h
+      exact ⟨_,.inr rfl,by simp [spaced]⟩
+    split
+    · next h =>
+      subst c
+      simpa [spaced] using ih "" (word::done)
+    · simpa using ih (word.push c) done
+
+theorem compactFields_spelling {text tokens} (fields : compactFields text = some tokens) :
+    ∃ last, (last = [] ∨ last = ['\n']) ∧
+      text.data = "$boundary".data ++ (tokens.flatMap fun t => ' ' :: t.data) ++ last := by
+  have split := split_eq text.data "" []
+  unfold compactFields at fields
+  generalize h : splitFields text.data "" [] = xs at fields split
+  split at fields <;> try contradiction
+  cases fields
+  simpa [spaced] using split
+
+private theorem word_eq (cs : List Char) (tail word done)
+    (valid : ∀ c ∈ cs, c ≠ ' ' ∧ c ≠ '\n') :
+    splitFields (cs ++ tail) word done = splitFields tail (word ++ String.mk cs) done := by
+  induction cs generalizing word with
+  | nil => simp
+  | cons c cs ih =>
+    obtain ⟨⟨space,lf⟩,rest⟩ := List.forall_mem_cons.mp valid
+    simp only [List.cons_append,splitFields,space,lf,false_and,if_false]
+    rw [ih _ rest]
+    congr 1
+    apply String.ext
+    simp
+
+private theorem spaced_eq {xs : List String} {last : List Char} (word done)
+    (valid : ∀ s ∈ xs, ∀ c ∈ s.data, c ≠ ' ' ∧ c ≠ '\n')
+    (ending : last = [] ∨ last = ['\n']) :
+    splitFields (spaced xs ++ last) word done = (word::done).reverse ++ xs := by
+  induction xs generalizing word done with
+  | nil => rcases ending with rfl | rfl <;> simp [spaced,splitFields]
+  | cons x xs ih =>
+    obtain ⟨h,t⟩ := List.forall_mem_cons.mp valid
+    change splitFields ((' ' :: x.data ++ spaced xs) ++ last) word done = _
+    rw [List.append_assoc,List.cons_append,splitFields]
+    simp only [Char.reduceEq,false_and,if_false,if_true,word_eq _ _ _ _ h]
+    simpa using ih x (word::done) t
+
+theorem compactFields_eq {text : String} {tokens : List String}
+    (valid : ∀ s ∈ tokens, ∀ c ∈ s.data, c ≠ ' ' ∧ c ≠ '\n') :
+    compactFields text = some tokens ↔ ∃ last, (last = [] ∨ last = ['\n']) ∧
+      text.data = "$boundary".data ++ (tokens.flatMap fun t => ' ' :: t.data) ++ last := by
+  refine ⟨compactFields_spelling,?_⟩
+  rintro ⟨last,ending,h⟩
+  change text.data = "$boundary".data ++ spaced tokens ++ last at h
+  rw [List.append_assoc] at h
+  unfold compactFields
+  rw [h,word_eq _ _ _ _ (by decide)]
+  rw [spaced_eq _ _ valid ending]
+  rfl
+
 def record (p : Plan) (text : String) : Option (List Nat) := do
-  let [line] := lines text | failure
-  match line.splitOn " " with
-  | "$boundary" :: tokens =>
+  match compactFields text with
+  | some tokens =>
     let inputs ← tokens.mapM number
     guard (tokens = inputs.map toString)
     reconstruct p inputs
-  | _ => decodeValues line
+  | none =>
+    let [line] := lines text | failure
+    decodeValues line
 
+#print axioms compactFields_eq
 #print axioms reconstructed
 #print axioms restored
 #print axioms roundtrip

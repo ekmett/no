@@ -360,6 +360,13 @@ fn exact_cases(out: &mut String) {
     exact_case(out, reuse, &format!("$boundary {all} 1"), true, &[(4, 5)]);
     exact_case(out, reuse, &format!("$boundary {all} 2"), false, &[]);
 
+    // Squaring 1 retires it once. The next destination reuses its slot.
+    // Then 3 and 2 die in the same row. Their return order determines
+    // the next two placements, even though either order fits the peak.
+    let endpoints = "NO-NAT-1 16\nv\nv\nv\nv\nv\nv\nv\n\
+        add 0 0 1\nmul 1 1 2\nadd 2 0 3\nadd 3 2 4\nmul 4 4 5\nadd 5 4 6\n";
+    exact_case(out, endpoints, "$boundary 1", true, &[(1, 2), (3, 4)]);
+
     // 1 and 2 are never read by a later gate. Both wait for declaration 0.
     let blocked = "NO-NAT-1 16\nv\nv\nv\nv\nk 5\nk 2\nadd 3 4 1\nmul 5 3 2\nadd 3 5 0\n";
     exact_controls(
@@ -535,7 +542,7 @@ fn sparse_cases(out: &mut String) {
 }
 
 #[test]
-#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak ExactPeak RecordBytes in formal"]
+#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak ExactAllocation RecordBytes in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,

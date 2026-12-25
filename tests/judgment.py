@@ -249,10 +249,17 @@ with tempfile.TemporaryDirectory() as tmp:
     # A wrapping implementation would still obtain y for this changed x.
     overflow = x + 2**512 // k
     bad, nonce = folder / "bad", folder / "bad-nonce"
-    for malformed in [f"$boundary {overflow} {y}", f"$boundary {x} {y+1}", f"$boundary {y} {x}",
-                      f"$boundary {x}", f"{line} 0", f"$boundary 0{x} {y}", f"$boundary  {x} {y}",
-                      f"$other {x} {y}", line + "\r\n", line + "\n\n", line + "\n" + line]:
-        bad.write_text(malformed)
+    changed = [f"$boundary {overflow} {y}", f"$boundary {x} {y+1}", f"$boundary {y} {x}",
+               f"$boundary {x}", f"{line} 0", f"$boundary 0{x} {y}", f"$other {x} {y}"]
+    # Preserve the witness while varying its framing. The overlong UTF-8
+    # spelling of space would split the same two words in a lax reader.
+    frame = line.encode()
+    malformed = [frame + tail for tail in (b" ", b"\r\n", b"\n\n", b"\n" + frame, b"\0", b"\xff")]
+    malformed += [b" " + frame, b"\xef\xbb\xbf" + frame]
+    malformed += [frame.replace(b" ", sep, 1)
+                  for sep in (b"  ", b"\t", b"\n", b"\xc2\xa0", b"\xc0\xa0")]
+    for data in [entry.encode() for entry in changed] + malformed:
+        bad.write_bytes(data)
         run(lean, "--link-ring", *link, bad, reject=True)
         run(replay, "--commit", ring, bad, nonce, reject=True)
         assert not nonce.exists()

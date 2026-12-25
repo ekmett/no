@@ -136,7 +136,7 @@ private theorem bound {c o slots j gs seen live k}
           simp [overlap,liveAt,reads,h,or_left_comm]
         rw [same]; exact next
 
-private theorem Fits.count {slot peak demand} {xs : List Nat} (fit : Fits slot peak demand)
+theorem Fits.count {slot peak demand} {xs : List Nat} (fit : Fits slot peak demand)
     (distinct : xs.Nodup) (used : ∀ i ∈ xs, demand i) :
     xs.length ≤ peak := by
   let occupied := Std.HashSet.ofList (xs.map slot)

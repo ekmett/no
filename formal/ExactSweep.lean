@@ -25,13 +25,13 @@ def Event.output : Event → Option Nat
   | .emit i => some i
   | _ => none
 
-private abbrev Blocked := Std.HashSet Nat
-private def blocked (p : Plan) := Std.HashSet.ofList ((definitions .opening p).map Def.z)
+abbrev Blocked := Std.HashSet Nat
+def blocked (p : Plan) := Std.HashSet.ofList ((definitions .opening p).map Def.z)
 
 -- The first unavailable definition blocks all later outputs. A gate
 -- can release several previously completed words at once.
 -- Accumulate in forward order to keep the traversal tail-recursive.
-private def schedule : List (Gate × Option Def) → Blocked → List Nat → Array Event → List Event
+def schedule : List (Gate × Option Def) → Blocked → List Nat → Array Event → List Event
   | [], _, pending, acc => acc.toList ++ pending.map Event.emit
   | (g,d)::rest, waiting, pending, acc =>
     let ready := match d with
@@ -85,13 +85,13 @@ theorem traversal (p : Plan) :
 -- Retained inputs and literals have durable storage. Only reconstructed
 -- cells use the peak-sized array. Its contents need no initialization
 -- assumption because every load checks the last writer's address.
-private def ready (c : Colors) (o : Owners) (i : Nat) :=
+def ready (c : Colors) (o : Owners) (i : Nat) :=
   c.slot i == c.peak || o[c.slot i]? == some (some i)
 
 def store (c : Colors) (m : Array α) (i : Nat) (v : α) :=
   m.setIfInBounds (c.slot i) v
 
-private def claim (s : Colors) (o : Owners) : Event → Option Owners
+def claim (s : Colors) (o : Owners) : Event → Option Owners
   | .test g => if g.reads.all (ready s o) then some o else none
   | .emit i => if ready s o i then some o else none
   | .define d => do
@@ -463,7 +463,7 @@ def Event.reads : Event → List Nat
   | .test g => g.reads
   | .emit i => [i]
 
-private theorem writes_eq (es : List Event) :
+theorem writes_eq (es : List Event) :
     es.flatMap Event.writes = (es.filterMap Event.definition).map Def.z := by
   induction es with
   | nil => rfl

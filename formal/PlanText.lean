@@ -47,22 +47,24 @@ def decodePlan (s : String) : Option Plan := do
   guard (slots.any Option.isNone && !gates.isEmpty)
   return ⟨w, slots.toList, gates.toList⟩
 
--- Each successful row returns both size guards, including the last row.
+-- The invariant grows with both arrays. A later slot declaration
+-- preserves the scope of every earlier gate.
 private theorem loop_bound {xs : List α} {init out : β} {step : α → β → Option (ForInStep β)}
     {P : β → Prop} (ok : forIn xs init step = some out)
-    (start : P init) (next : ∀ x b s, step x b = some s → P s.value) : P out := by
+    (start : P init) (next : ∀ x b s, P b → step x b = some s → P s.value) : P out := by
   induction xs generalizing init with
   | nil => simp at ok; exact ok ▸ start
   | cons x xs ih =>
     rw [List.forIn_cons] at ok
     obtain ⟨s,read,more⟩ := Option.bind_eq_some_iff.mp ok
-    have bound := next _ _ _ read
+    have bound := next _ _ _ start read
     cases s with
     | done b => cases more; exact bound
     | yield b => exact ih more bound
 
-theorem decoded_layout {source p} (parsed : decodePlan source = some p) :
-    ∃ n : Nat, p.width = 16*n ∧ 1 ≤ n ∧ n ≤ 32 ∧ p.slots.length ≤ 4096 ∧ p.gates.length ≤ 16384 := by
+private theorem decoded {source p} (parsed : decodePlan source = some p) :
+    (∃ n : Nat, p.width = 16*n ∧ 1 ≤ n ∧ n ≤ 32) ∧ p.slots.length ≤ 4096 ∧
+    p.gates.length ≤ 16384 ∧ ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length := by
   unfold decodePlan at parsed
   obtain ⟨_,_,body⟩ := Option.bind_eq_some_iff.mp parsed
   split at body <;> try contradiction
@@ -73,18 +75,36 @@ theorem decoded_layout {source p} (parsed : decodePlan source = some p) :
   obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp steps
   cases eq
   simp [guard] at fits
-  refine ⟨w/16,by dsimp; omega,by omega,by omega,?_⟩
-  simp only [Array.length_toList]
-  refine loop_bound (P:=fun t => t.2.size ≤ 4096 ∧ t.1.size ≤ 16384) read (by decide) ?_
-  intro line b s ok
+  refine ⟨⟨w/16,by dsimp; omega,by omega,by omega⟩,?_⟩
+  simp only [Array.length_toList,Array.mem_toList_iff]
+  refine loop_bound (P:=fun t => t.2.size ≤ 4096 ∧ t.1.size ≤ 16384 ∧
+    ∀ g ∈ t.1, ∀ i ∈ g.reads, i < t.2.size) read (by simp) ?_
+  intro line b s prior ok
   dsimp at ok
-  split at ok <;> simp [Option.bind_eq_some_iff,guard] at ok
+  split at ok <;> simp [Option.bind_eq_some_iff,guard,List.all_eq_true] at ok
   · obtain ⟨good,rfl⟩ := ok
-    simpa [ForInStep.value] using good
-  all_goals
-    obtain ⟨_,_,_,good,rfl⟩ := ok
-    simpa [ForInStep.value] using good
+    exact ⟨by simpa [ForInStep.value] using good.1,good.2,fun g mem i hit => by
+      simpa [ForInStep.value] using Nat.lt_succ_of_lt (prior.2.2 g mem i hit)⟩
+  · obtain ⟨_,_,_,good,rfl⟩ := ok
+    exact ⟨by simpa [ForInStep.value] using good.1,good.2,fun g mem i hit => by
+      simpa [ForInStep.value] using Nat.lt_succ_of_lt (prior.2.2 g mem i hit)⟩
+  · obtain ⟨gate,_,valid,good,rfl⟩ := ok
+    refine ⟨good.1,by simpa [ForInStep.value] using good.2,?_⟩
+    intro g mem
+    rcases Array.mem_push.mp mem with earlier | rfl
+    · exact prior.2.2 g earlier
+    · exact valid
 
+theorem decoded_layout {source p} (parsed : decodePlan source = some p) :
+    ∃ n : Nat, p.width = 16*n ∧ 1 ≤ n ∧ n ≤ 32 ∧ p.slots.length ≤ 4096 ∧ p.gates.length ≤ 16384 := by
+  obtain ⟨⟨n,width,lo,hi⟩,slots,gates,_⟩ := decoded parsed
+  exact ⟨n,width,lo,hi,slots,gates⟩
+
+theorem decoded_scope {source p} (parsed : decodePlan source = some p) :
+    ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length :=
+  (decoded parsed).2.2.2
+
+#print axioms decoded_scope
 #print axioms decoded_layout
 
 def decodeValues (s : String) : Option (List Nat) := do

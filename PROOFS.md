@@ -666,7 +666,11 @@ The full format, commitment, statement and proof bytes are unchanged.
 The line begins with `$boundary` followed by one ASCII space and one
 unsigned decimal numeral per supplied variable. Zero is `0`. Other
 numerals have no leading zeroes. With no supplied variables the line
-is just `$boundary`. A single final newline is optional.
+is just `$boundary`. A single final LF is optional. Both readers reject
+CRLF, repeated spaces, tabs and invalid UTF-8 in a compact record.
+For a full `$values` opening, use single spaces and LF for portability.
+Rust also accepts CRLF and separates full-record fields on Unicode
+whitespace. Lean expects the canonical separators.
 
 `--commit`, `--trace`, `--verify-link`, `--prove-fri`,
 `--prove-fri-reference` and `--verify-projection` accept either line.
@@ -1228,9 +1232,14 @@ preserves the certificate. Deliberately adding a fifth slot still
 passes the safety check but loses the minimum claim. The witness is test
 data only.
 
-The same test checks [integer scratch](#preparing-a-verifier-for-repeated-checks)
-independently. It compares the words observed during validation with the
-later declaration-order traversal and with Lean replay.
+For [integer scratch](#preparing-a-verifier-for-repeated-checks),
+[Lean](formal/ExactAllocation.lean) also constructs the allocation.
+Its peak equals the largest overlap of generated words, including
+gate endpoints and delayed publication. The test compares Rust's slot
+vector with the generated one. A square exercises repeated reads,
+and two operands retired at the same gate exercise the order of reuse.
+The test compares words observed during validation with those from the
+later declaration-order traversal and from Lean replay.
 [RecordLimbs.lean](formal/RecordLimbs.lean) runs the same schedule with
 16-bit digits in 64-bit cells for both reconstructed and checked sums
 and products. The comparison gates use inputs whose low and high digits
@@ -1263,7 +1272,7 @@ in the selected modulus. Cases include slot reuse, repeated operands,
 omitted rows and distinct integer squares with equal projections.
 
 ```sh
-(cd formal && lake build ForwardSweep SparseSweep SlotPeak ExactPeak RecordBytes)
+(cd formal && lake build ForwardSweep SparseSweep SlotPeak ExactAllocation RecordBytes)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```
