@@ -5047,6 +5047,38 @@ target and preserves the gate and pin assumptions. Different wires
 can take different values even with equal covers, so
 `Conditional.transfer` continues to apply there.
 
+[Shared affine forms](../src/scalar/forms.rs) can sometimes rule out
+two original equalities before direct search. The optional check must
+preserve every assignment satisfying the original graph. It cannot add
+a witness or change the coordinates that own one.
+
+[ResidualExpansion.lean](ResidualExpansion.lean) derives the producer
+order when each result names its first incident occurrence, that
+occurrence defines it and its destination differs from both inputs.
+These are assumptions on lowering. Picking the latest producer from
+the [pending terms](ResidualBuffer.lean) coalesces both demands on its
+output. A zero pair earns no credit. Only an opaque terminal uses a
+signed coordinate in place of an original wire. The [credit
+law](ResidualCredit.lean) bounds expansion by 64 units plus 48 per
+distinct active writer. A coordinate walk draws on the remaining
+component allowance without replenishing expansion.
+
+[ResidualComparison.lean](ResidualComparison.lean) groups exact multiples
+of a primitive signed direction. Their ratio gcd yields one integer
+form. Both rows must admit that form in their inward-rounded windows.
+The residual offsets also obey two individual divisibility conditions
+and a third after eliminating the shared form. Comparison can spend at
+most 16 times the number of surviving columns plus 32, subject to the
+same component allowance. Missing required bounds, overflow and
+exhaustion leave the original search in place.
+
+[ResidualWalk.lean](ResidualWalk.lean) checks the dense entry against the
+original wire ID before using a cached label. Starting with immutable
+bounds that cover each original assignment, the walk transports signed
+links through singleton facts. An inconsistent cycle or a failed
+arithmetic or credit check declines the probe. The resulting rejection
+law concerns the modeled operations and debits.
+
 [UnitEdge.lean](UnitEdge.lean) handles equality, addition or subtraction
 with a known port, and multiplication by one. For `left = g(right)`,
 it intersects the left cover with the transported right cover and
@@ -6057,6 +6089,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.MaskFold.bounded, spec and monotone](MaskFold.lean) | Folding to smaller powers of two bounds the number of active pairs and preserves all products. Narrowing the inputs can only remove output bits. | [Arithmetic rejection](../RELATIONS.md#rejecting-impossible-arithmetic-branches) |
 | [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. A dense product can admit additional congruent residues. | [Forward projection](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionImage.diagonalTransfer_iff and Conditional.diagonalTransfer](ProjectionImage.lean) | Two reads of one wire use the exact diagonal residue image, preserving every legal result in the current target. | [Repeated inputs](../src/scalar.rs) |
+| [No.Separator.Forms.ordered_of_first_use and expand_ok](ResidualExpansion.lean) | Given fresh producers and exact signed labels, the two compacted rows hold for every original witness. Each active writer earns credit at most once. | [Row expansion](../src/scalar/forms.rs) |
+| [No.Separator.Forms.Projection.disjoint_ok and No.Separator.Forms.capped_work](ResidualComparison.lean) | An interval or divisibility contradiction excludes both equations holding together. Expansion, coordinate reads and comparison share a single component allowance. | [Shared affine forms](../src/scalar/forms.rs) |
+| [No.Separator.Forms.Quotient.certified and preserves](ResidualWalk.lean) | With covering input bounds and ordered producers, the signed walk and row check preserve every original witness. | [Signed coordinates](../src/scalar/quotient.rs) |
 | [No.Separator.UnitEdge.link_iff, through_comp, pivot_iff and Conditional.link](UnitEdge.lean) | Unit edges transfer both covers exactly across the original ports. A shared port retains only supported fixed points. | [Projection steps](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionMeet.intersect_iff and Summary.restrictRuns_iff](ProjectionMeet.lean) | The two-cursor meet and subsequent reduction preserve exactly the common values. | [Projection runs](../src/scalar/projection.rs) |
 | [No.Separator.Slice.visited_all and published](PrivateSplit.lean) | Private intervals yield one checked conclusion only after validating coverage, replaying every branch and paying the scan cost. | [Projection replay](../src/scalar/projection.rs) |
