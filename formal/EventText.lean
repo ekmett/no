@@ -349,17 +349,17 @@ def core (s : Header) : Option Signature := do
 def signature (src : String) := (header src).bind core
 
 -- Keep each object in its original slot when resolving a signature.
-theorem mapped_slot {os : List α} {ts : List β} {f : α → Option β} {i : Nat} {o t}
-    (done : os.mapM f = some ts) (a : os[i]? = some o) (b : ts[i]? = some t) :
-    f o = some t := by
+theorem mapped_slot {os : List α} {ts : List β} {f : α → Option β} {i : Nat} {o}
+    (done : os.mapM f = some ts) (a : os[i]? = some o) :
+    ∃ t, f o = some t ∧ ts[i]? = some t := by
   induction os generalizing ts i with
   | nil => simp at a
   | cons x os ih =>
     simp [List.mapM_cons,Option.bind_eq_some_iff] at done
-    obtain ⟨_,read,_,more,rfl⟩ := done
+    obtain ⟨_,read,rest,more,rfl⟩ := done
     cases i with
-    | zero => cases a; cases b; exact read
-    | succ j => exact ih more a b
+    | zero => cases a; exact ⟨_,read,rfl⟩
+    | succ j => exact ih (i:=j) (ts:=rest) more a
 
 theorem core_slot {s sig} {i : Nat} {obj : String × Form} {t} (ok : core s = some sig)
     (atObj : s.objects[i]? = some obj) (atTy : sig.globals[i]? = some t) :
@@ -367,7 +367,8 @@ theorem core_slot {s sig} {i : Nat} {obj : String × Form} {t} (ok : core s = so
   simp [core,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,done,_,_,rfl⟩ := ok
   obtain ⟨c,read,rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map ▸ atTy)
-  have hit := mapped_slot done atObj read
+  obtain ⟨_,hit,same⟩ := mapped_slot done atObj
+  obtain rfl := Option.some.inj (same.symm.trans read)
   unfold checked at hit
   split at hit <;> cases hit
   assumption

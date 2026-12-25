@@ -520,6 +520,23 @@ The recovered applications reconstruct the input flow exactly. Its run
 agrees with the projected method's run on every budget, including the
 successful empty run at the root.
 
+[CaseReduct.lean](CaseReduct.lean) proves that the immediate reduct
+checks at the original goal. `linked_case_reduct` derives this from a
+link and a saturated case at the root. `witnessed_case_reduct` starts
+from a row witness alone. Both recover the typed arguments from the
+source graph. The selected handler takes these same arguments in order
+and leaves the same residual for every input budget.
+
+For [Core](CoreReduct.lean), the proof tracks the constructor and
+handler types under type substitution. For a mixed signature,
+[CaseHead.lean](CaseHead.lean) reads the generated tuple and locates
+the branch by constructor ordinal. [CasePrefix.lean](CasePrefix.lean)
+shows that replacing just the constructor result commutes with
+specialization along the declared prefix. When the chosen result is
+a function, its arrows belong to the result and take no constructor
+fields. [CaseSpine.lean](CaseSpine.lean) replays the original value,
+natural, type and motive arguments, preserving their scope checks.
+
 The [substitution evaluator](../src/core/data.rs) and
 [normalization by evaluation](../src/core/nbe.rs) share the registered
 constructor check and a sequence of projections. Skip one right branch
@@ -536,20 +553,24 @@ its immediate output. Both graphs use the same header. The
 reducing a projection or applying a lambda. A fully normalized value can
 therefore fail this comparison even when it passes conversion. Neutral
 handlers also allow independent replay of the reduct. An inline pair of
-lambdas can lose its expected type after projection.
+lambdas can lose its expected type after projection. `observed_reduct`
+supplies typing evidence for the exact expanded term in either case,
+using the original graph and the generated handler type. The controls
+include two well-typed alternatives that swap erased arguments or
+change only an arrow grade.
 
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build CaseFlow)
+(cd formal && lake --wfail build CaseReduct)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
 
 The theorem assumes agreement with the expanded output on a particular
-input. General conversion under open indices, a typing derivation for
-every intermediate reduct and refinement of both Rust evaluators remain
-open.
+input. General conversion under open indices, preservation under
+arbitrary evaluation contexts and refinement of both Rust evaluators
+remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -1480,7 +1501,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching closed index values converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
-| [No.EventText.observed_case](CaseFlow.lean) | The expanded output agrees with registered case dispatch and its recovered field flows. | [Actual Rust method selection](../tests/bench/method.rs) |
+| [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
+| [No.EventText.observed_reduct](CaseReduct.lean) | A matching output graph expands to the certified immediate method application. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

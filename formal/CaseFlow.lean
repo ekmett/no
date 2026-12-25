@@ -27,27 +27,27 @@ private theorem core_prefix (b : Core.Ty) (σ : Nat → Core.Ty) :
   induction b generalizing σ <;>
     simp_all [Core.replaceTy,coreGrades,List.cons_prefix_cons]
 
-private theorem ren_grades (b : Index.Ty) (ν τ κ) :
+theorem ren_grades (b : Index.Ty) (ν τ κ) :
     mixedGrades (Index.renAll ν τ κ b) = mixedGrades b := by
   cases b <;> simp [Index.renAll,mixedGrades,ren_grades]
 termination_by structural b
 
-private theorem arrow_grades (q a b) :
+theorem arrow_grades (q a b) :
     mixedGrades (Index.arrow q a b) = q :: mixedGrades b := by
   unfold Index.arrow
   split <;> simp [mixedGrades,Index.weaken,Index.ren,ren_grades]
 
-private theorem norm_grades (b : Index.Ty) :
+theorem norm_grades (b : Index.Ty) :
     mixedGrades (Index.normal b) = mixedGrades b := by
   cases b <;> simp [Index.normal,mixedGrades,arrow_grades,norm_grades]
 termination_by structural b
 
-private theorem mixed_prefix (b : Index.Ty) (σ τ) :
+theorem mixed_prefix (b : Index.Ty) (σ τ) :
     mixedGrades b <+: mixedGrades (Index.mixed σ τ b) := by
   cases b <;> simp [Index.mixed,mixedGrades,List.cons_prefix_cons,mixed_prefix]
 termination_by structural b
 
-private theorem motive_prefix (b : Index.Ty) (π) :
+theorem motive_prefix (b : Index.Ty) (π) :
     mixedGrades b <+: mixedGrades (Index.motives π b) := by
   cases b <;> simp [Index.motives,mixedGrades,List.cons_prefix_cons,motive_prefix]
 termination_by structural b
@@ -141,15 +141,19 @@ inductive Reading (h : Header) (g : Graph) (k : Nat) : List Grade → Flow → P
 
 variable {h : Header} {g : Graph} {dag : String} {k i j slot : Nat} {qs : List Grade} {u : Flow}
 
-private theorem mixed_slot {s name form t} (ok : IndexEvents.model h g = some s)
-    (slotAt : h.objects[slot]? = some (name,form)) (hit : s.globals[slot]? = some t) :
-    grades form = mixedGrades t := by
+theorem mixed_read {s name form} (ok : IndexEvents.model h g = some s)
+    (slotAt : h.objects[slot]? = some (name,form)) :
+    ∃ b, IndexEvents.readTy [] form = some b ∧ s.globals[slot]? = some (Index.normal b) := by
   simp [IndexEvents.model,IndexEvents.profile,Option.bind_eq_some_iff] at ok
   obtain ⟨ts,_,⟨done,_⟩,rfl⟩ := ok
-  simp [IndexEvents.Statement.globals] at hit
-  obtain ⟨b,ty,rfl⟩ := hit
-  rw [norm_grades]
-  have read := mapped_slot done slotAt ty
+  obtain ⟨_,read,hit⟩ := mapped_slot done slotAt
+  exact ⟨_,read,by simp [IndexEvents.Statement.globals,hit]⟩
+
+theorem mixed_slot {s name form t} (ok : IndexEvents.model h g = some s)
+    (slotAt : h.objects[slot]? = some (name,form)) (hit : s.globals[slot]? = some t) :
+    grades form = mixedGrades t := by
+  obtain ⟨_,read,same⟩ := mixed_read ok slotAt
+  rw [Option.some.inj (hit.symm.trans same),norm_grades]
   simp [IndexEvents.readTy,guard,Option.bind_eq_some_iff] at read
   exact (ix_grades _ read.2.1).1
 
@@ -162,7 +166,7 @@ private theorem lookup {ts : List Index.Ty} {a} (hit : ts[slot]? = some a) :
     | zero => rfl
     | succ i => simpa [Index.signature,Index.use] using ih (slot:=i) hit
 
-private theorem no_ix {x n} (graph : readGraph h dag = some g)
+theorem no_ix {x n} (graph : readGraph h dag = some g)
     (hit : g.code k = some n) (bad : ∀ i, n ≠ .var i)
     (arg : IndexEvents.argument g [] k = some x) : False := by
   obtain ⟨_,ix,_⟩ := Option.bind_eq_some_iff.mp arg
@@ -281,7 +285,7 @@ private theorem trace_run (fs : List (Field h g)) :
     rcases a with ⟨x,q,r,b,_,_,_,op⟩
     cases op <;> simp [push,Field.charge,chain,run,Option.bind_assoc,arg]
 
-private theorem head_ref {t : Raw} (hit : (spine t).1 = .atom (objectKey slot)) :
+theorem head_ref {t : Raw} (hit : (spine t).1 = .atom (objectKey slot)) :
     Ref.global (objectKey slot) ∈ refs 0 t := by
   induction t with
   | app f x ih => exact List.mem_append_left _ (ih hit)
@@ -513,16 +517,11 @@ def Reduces (s : Header) (g : Graph) (d : DataBlock) (input : Flow) (rhs : Raw) 
 theorem reduces {d rhs} (graph : readGraph h dag = some g)
     (mem : d ∈ h.data) (read : Reading h g g.root qs u) (used : run u [] = some [])
     (step : CaseAt h g d rhs) : Reduces h g d u rhs := by
-  obtain ⟨_,_,i,name,ty,p,handler,xs,is,method,root,aligned,_,_,_,slot,decl,len,projected,
+  obtain ⟨_,_,i,name,ty,p,handler,xs,is,method,root,count,aligned,_,_,_,slot,decl,len,projected,
       eq,_,_,_,_,preserve⟩ := step
   let c := (objectKey (d.first+i),ty.dataRaw)
-  have ok := d.checkedCase.2.2.1 c (List.mem_of_getElem? (d.constructorAt slot).1)
-  obtain ⟨_,formed,sz,_⟩ := (direct_only ok).1
   have arity : ([p] ++ is).length = 1 + d.family.indices.length := by
-    have lengths := congrArg List.length aligned
-    change (is.map indexKey).length = ((indicesAt c xs).map indexKey).length at lengths
-    simp [indicesAt,formed,spine_apps,spine,sz] at lengths
-    simp [lengths,Nat.add_comm]
+    simp [count,d.indexCount,Nat.add_comm]
   obtain ⟨n,j,pre,f,a,ps,subject,checked,actual,params,erased,combined⟩ :=
     split_case arity graph mem read root
   obtain ⟨fs,rfl,gradesOK,unfolded⟩ := saturated_flow graph decl checked subject len

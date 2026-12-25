@@ -185,9 +185,12 @@ order for its opaque signatures. When the graph root applies an
 ordinary case to a fully applied constructor, [replay](formal/CaseFlow.lean)
 recovers the operand flows and preserves the linear residual. A closed
 natural index can match by [evaluation](formal/DataStep.lean).
-Derive typing for the reduct and relate the step to Rust evaluation.
-Extend this work to open conversion, dependent cases, induction and
-semantic positivity.
+The [immediate reduct](formal/CaseReduct.lean) checks at the same goal,
+including when the handler is an inline tuple of lambdas. A
+[comparison](tests/bench/method.rs) connects this result to the actual
+output of one Rust case step on each matching graph. Prove that both
+evaluators implement the step in general. Extend preservation to open
+conversion, dependent cases, induction and semantic positivity.
 
 The [quotient representative law](formal/Quotient.lean) checks the
 installed signatures and usage under explicit operand assumptions.

@@ -8,6 +8,12 @@ use std::process::{Command, Stdio};
 
 const BUDGET: usize = 100_000;
 
+enum Alternative<'a> {
+    Witness(&'a str),
+    Partial,
+    Normal,
+}
+
 fn graph(k: &mut Kernel, ty: Id, t: Id) -> Result<String, String> {
     let mut g = evidence::Graph::new(&Scope::default());
     let goal = g.root(k, ty)?;
@@ -21,7 +27,7 @@ fn probe(
     signature: &str,
     lhs: &str,
     expected: &str,
-    alternative: Option<&str>,
+    alternatives: &[Alternative<'_>],
 ) -> Result<(), String> {
     let modules = Modules::default();
     let source = format!("{signature} %synth use : nat.");
@@ -48,25 +54,40 @@ fn probe(
     let normal = k.normal(original, ty, true)?.term;
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
     assert!(k.syntax_equal(normal, answer)?);
-    // A neutral handler can still synthesize its type after projection.
-    // An inline pair of lambdas can lose that annotation. In this case
-    // even its correct normal form must fail as a one-step output.
-    let other = if let Some(body) = alternative {
-        assert_eq!(after, graph(&mut k, ty, answer)?);
-        assert_eq!(claim.replay(&after)?, 1);
-        parser.witness(&mut k, "use", ty, &format!("use = {body}."))?
-    } else {
-        normal
-    };
-    let other = graph(&mut k, ty, other)?;
-    assert_ne!(after, other);
-    write!(input, "{source}\n\n{before}\n{rows}\n{after}\n{other}\n").unwrap();
+    for alternative in alternatives {
+        let other = match alternative {
+            Alternative::Witness(body) => {
+                // Neutral handlers retain enough information for replay.
+                assert_eq!(after, graph(&mut k, ty, answer)?);
+                assert_eq!(claim.replay(&after)?, 1);
+                let term = parser.witness(&mut k, "use", ty, &format!("use = {body}."))?;
+                let candidate = graph(&mut k, ty, term)?;
+                assert_eq!(claim.replay(&candidate)?, 1);
+                candidate
+            }
+            Alternative::Partial => {
+                let App(prefix, _) = k.node(raw) else {
+                    return Err("expected a final field".into());
+                };
+                let short = graph(&mut k, ty, prefix)?;
+                assert!(claim.replay(&short).is_err());
+                short
+            }
+            // A projected inline pair can lose an annotation. Even its
+            // correct normal form must fail as a one-step output.
+            Alternative::Normal => graph(&mut k, ty, normal)?,
+        };
+        assert_ne!(after, other);
+        write!(input, "{source}\n\n{before}\n{rows}\n{after}\n{other}\n").unwrap();
+    }
     Ok(())
 }
 
 #[test]
 #[ignore = "compare ordinary case steps with independent Lean graph judgments"]
 fn case_steps() -> Result<(), String> {
+    use Alternative::*;
+
     let mut input = String::new();
     // Swapping these two fields preserves typing but changes the result.
     let one = "%data only : type where two : nat -o nat -o only. %end. h : nat -o nat -o nat.";
@@ -75,7 +96,7 @@ fn case_steps() -> Result<(), String> {
         one,
         "only_case {nat} (two 4 3) h",
         "h 4 3",
-        Some("h 3 4"),
+        &[Witness("h 3 4")],
     )?;
     let choices = "%data marker : type where mark : marker. %end.
         %data choice : type where red : choice. green : choice. blue : choice. %end.
@@ -90,7 +111,7 @@ fn case_steps() -> Result<(), String> {
             choices,
             &format!("choice_case {{nat}} {ctor} h"),
             result,
-            Some(other),
+            &[Witness(other)],
         )?;
     }
     let pack = "%data pack : type where box : pi (0 a : type). a -o pack. %end.
@@ -100,7 +121,25 @@ fn case_steps() -> Result<(), String> {
         pack,
         "pack_case {nat} (box nat 7) openBox",
         "openBox nat 7",
-        Some("openBox nat 8"),
+        &[Witness("openBox nat 8")],
+    )?;
+    // Named values keep this graph in Core. The identity checks at both
+    // grades, so even swapping the erased types or changing just one
+    // arrow grade gives a well-typed but incorrect immediate reduct.
+    let parcel = "x : nat. y : nat. %data parcel : type where
+        seal : pi (0 r s : type). r -o nat -> nat -o parcel. empty : parcel. %end.
+        h : (pi (0 r s : type). r -o nat -> nat -o nat) & nat.";
+    probe(
+        &mut input,
+        parcel,
+        "parcel_case {nat} (seal (nat -o nat) (nat -> nat) (n => n) x y) h",
+        "fst h (nat -o nat) (nat -> nat) (n => n) x y",
+        &[
+            Witness("fst h (nat -> nat) (nat -o nat) (n => n) x y"),
+            Witness("fst h (nat -> nat) (nat -> nat) (n => n) x y"),
+            Witness("fst h (nat -o nat) (nat -> nat) (n => n) y x"),
+            Partial,
+        ],
     )?;
     let packet = "%data packet : nat -> type where
       send : pi (0 i : nat). (nat -o nat) -> (nat -o nat) -o packet (add i 1).
@@ -113,7 +152,7 @@ fn case_steps() -> Result<(), String> {
             packet,
             &format!("packet_case {{nat}} {{{index}}} {subject} {handler}"),
             "4",
-            None,
+            &[Normal],
         )?;
     }
     let mut child = Command::new("lake")

@@ -54,30 +54,30 @@ private def owner : Form → List Parameter → Option Nat
 
 -- Enter the family indices in declaration order. The earliest of
 -- them is farthest away when forming the scrutinee's type.
-private def subject (h : Form) : List Parameter → Form
+def subject (h : Form) : List Parameter → Form
   | [] => h
   | .nat::ps => subject (.natArg h (.var ps.length)) ps
   | .ty::ps => subject (.tyArg h (.bound ps.length)) ps
 
-private def implicitParams : List Parameter → Form → Form
+def implicitParams : List Parameter → Form → Form
   | [], b => b
   | .nat::ps, b => .implicitNat (implicitParams ps b)
   | .ty::ps, b => .all true (implicitParams ps b)
 
 -- A case handler takes each implicit constructor field explicitly.
 -- Existing named and anonymous object fields keep their visibility.
-private def branch (k : Nat) : Form → Form
+def branch (k : Nat) : Form → Form
   | .all _ b => .all false (branch (k+1) b)
   | .allMotive _ b => .allMotive false (branch (k+1) b)
   | .implicitNat b => .arr true .zero (.atom 0) (branch (k+1) b)
   | .arr named q a b => .arr named q a (branch (k+1) b)
   | _ => .bound k
 
-private def tupleForm (a : Form) : List Form → Form
+def tupleForm (a : Form) : List Form → Form
   | [] => a
   | b::bs => .both a (tupleForm b bs)
 
-private def caseForm (head : Form) (params : List Parameter) (c : Form) (cs : List Form) : Form :=
+def caseForm (head : Form) (params : List Parameter) (c : Form) (cs : List Form) : Form :=
   let armAt := branch (params.length+1)
   let hs := tupleForm (armAt c) (cs.map armAt)
   Form.all true (implicitParams params (.arr true .one (subject head params)
@@ -105,6 +105,15 @@ structure DataBlock where
   caseType : Form
   checked : simpleCase head params (ctors.map Prod.snd) = some caseType
   first : Nat := 0
+
+theorem DataBlock.shape (d : DataBlock) :
+    ∃ c cs, d.ctors.map Prod.snd = c::cs ∧ d.caseType = caseForm d.head d.params c cs := by
+  have ok := d.checked
+  cases eq : d.ctors.map Prod.snd with
+  | nil => simp [eq,simpleCase,Option.bind_eq_some_iff] at ok
+  | cons c cs =>
+    simp [eq,simpleCase,guard,Option.bind_eq_some_iff] at ok
+    exact ⟨c,cs,rfl,by grind⟩
 
 def DataBlock.caseSlot (d : DataBlock) := d.first + d.ctors.length
 
@@ -361,6 +370,7 @@ private def field := Form.arr false .one (wide 13) (.atom 2)
 #print axioms DataBlock.caseProducts
 #print axioms DataBlock.indexCount
 #print axioms DataBlock.constructorAt
+#print axioms DataBlock.shape
 #print axioms DataBlock.checkedCase
 #print axioms DataBlock.exactCase
 #print axioms DataBlock.caseClosed

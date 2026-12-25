@@ -237,6 +237,7 @@ def CaseAt (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
     let branch := arm .simple d.family.id d.family.indices.length c
     let redex := fun ks => apps (.atom (objectKey d.caseSlot)) ([p] ++ ks ++ [subject,h])
     g.expand 256 g.root = some (redex is) ∧
+    is.length = d.params.length ∧
     is.map indexKey = js.map indexKey ∧
     CaseReduction (installed s.data) (redex is) (redex js) rhs ∧
     (∀ earlier next later, s.data = earlier ++ next::later → d ∈ earlier →
@@ -277,7 +278,7 @@ theorem Graph.case_at {s : Header} {g : Graph} {d rhs} (mem : d ∈ s.data)
     exact this.trans n
   have reg := s.history.slots d mem
   simp only [simple_args] at out len
-  refine ⟨?_,reg.caseAt,i,name,ty,p,h,xs,is,method,got,same,
+  refine ⟨?_,reg.caseAt,i,name,ty,p,h,xs,is,method,got,m.trans d.indexCount,same,
     reduction same (.data (case_present s.history.order mem) canonical),?_,?_,row,
     reg.ctorAt row,arity,chosen,out,subject,?_,len,?_,fun _ _ _ _ => preserve_usage _⟩
   · apply Graph.origin (d:=0) got

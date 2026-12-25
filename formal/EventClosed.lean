@@ -168,6 +168,12 @@ mutual
   termination_by structural xs
 end
 
+-- A type transformation commuting with renaming introduces no free variables.
+theorem transform_fits {a : Ty} {m u n} (ok : a.fitsIn m u n) (f : Ty → Ty)
+    (comm : ∀ ν τ κ, renAll ν τ κ (f a) = f (renAll ν τ κ a)) : (f a).fitsIn m u n := by
+  apply (ty_scope ..).mpr
+  rw [comm,(ty_scope ..).mp ok]
+
 private theorem fixes_raise (ks : Roles) (k : Kind) : Fixes ks k (raise (ks.count k)) := by
   intro i hit
   apply (raise_eq _ _).mpr
