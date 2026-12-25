@@ -1,3 +1,4 @@
+import DirectedBounds
 import UnitEdge
 import WordViews
 
@@ -126,17 +127,131 @@ theorem directed_fact {s : Store} {w : Word} {k x : Int} {f g : View}
     simp [View.eval,left,right,Int.mul_add,Int.mul_sub,Int.neg_mul] <;>
     have := low g.offset <;> omega
 
+-- The executable image uses 32-bit wrapping arithmetic and the full
+-- rotation distance. Rust rotates a single 64-bit one on each trial.
+private def trial (f g : View) (k r : Nat) : BitVec 32 :=
+  let c := BitVec.ofInt 32 k
+  let scale := if g.reflected then -c else c
+  let slope := if f.reflected then -scale else scale
+  let shift := BitVec.ofInt 32 (residue g.offset) + scale * BitVec.ofInt 32 (residue f.offset)
+  let x := BitVec.ofInt 32 r
+  x * (slope * x + shift)
+
+def image (f g : View) (k : Nat) : Mask :=
+  (List.range 64).foldl (fun m r => m ||| (1#64).rotateLeft (trial f g k r).toNat) 0
+
+private theorem wrap (i : Int) : (BitVec.ofInt 32 i).toNat % 64 = residue i := by
+  rw [BitVec.toNat_ofInt,residue]
+  omega
+
+private theorem trial_eq (f g : View) (k : Nat) :
+    (List.range 64).map (fun r => (trial f g k r).toNat % 64) = directed f g k := by
+  cases left : f.reflected <;> cases right : g.reflected <;>
+    simp only [trial,directed,left,right,Bool.false_eq_true,if_false,if_true,
+      ←BitVec.ofInt_neg,←BitVec.ofInt_mul,←BitVec.ofInt_add,wrap]
+
+private theorem rotate_one (i n : Nat) :
+    ((1#64).rotateLeft n).getLsbD i = true ↔ n % 64 = i := by
+  rw [BitVec.getLsbD_rotateLeft]
+  by_cases h : i < n%64
+  · simp [h,BitVec.getLsbD_one]; omega
+  · simp [h,BitVec.getLsbD_one]; omega
+
+theorem image_iff (f g : View) (k i : Nat) :
+    (image f g k).getLsbD i = true ↔ i ∈ directed f g k := by
+  have step (rs : List Nat) (m : Mask) :
+      (rs.foldl (fun a r => a ||| (1#64).rotateLeft (trial f g k r).toNat) m).getLsbD i =
+        true ↔ m.getLsbD i ∨ i ∈ rs.map (fun r => (trial f g k r).toNat % 64) := by
+    induction rs generalizing m with
+    | nil => simp
+    | cons r rs ih =>
+      simp only [List.foldl_cons,ih,BitVec.getLsbD_or,Bool.or_eq_true,rotate_one,
+        List.map_cons,List.mem_cons,or_assoc,eq_comm (a := i)]
+  rw [image,step,trial_eq]
+  simp
+
+-- A path can reduce offsets before composing edges. The two
+-- endpoints of a relative link can also be reduced separately.
+def reduced (f : View) : View := ⟨f.reflected,residue f.offset⟩
+
+theorem reduced_live {s : Store} {w : Word} {c : Cell}
+    (live : Centered.Live s w h.offset) (read : WordPool.read s.values w false = some c) :
+    reduced h = ⟨h.reflected,digit c⟩ := by
+  obtain ⟨d,lookup,same⟩ := live_digit live
+  obtain rfl := Option.some.inj (lookup.symm.trans read)
+  rw [same]
+  rfl
+
+theorem reduced_comp (f g : View) :
+    reduced ((reduced f).comp (reduced g)) = reduced (f.comp g) := by
+  simp [reduced,View.comp,View.eval,residue]
+  split <;> omega
+
+def link (f g : View) := reduced (Linked.relative (reduced f) (reduced g))
+
+private theorem link_eq (f g : View) : link f g = reduced (Linked.relative f g) := by
+  simp [link,reduced,Linked.relative,residue]
+  split <;> omega
+
+private theorem image_reduced (f g : View) (k : Nat) :
+    image (reduced f) (reduced g) k = image f g k := by
+  have low (v : View) : residue (reduced v).offset = residue v.offset := by
+    simp only [residue,reduced]
+    omega
+  simp only [image,trial,low]
+  rfl
+
+private theorem accepts_reduced :
+    Fact.accepts ⟨root,reduced h,m⟩ v ↔ Fact.accepts ⟨root,h,m⟩ v := by
+  simp only [Fact.accepts,View.eval,reduced,residue]
+  apply iff_of_eq
+  congr 2
+  split <;> omega
+
+-- The scale can put its literal in either input. Independently,
+-- the product can read the dependent operand first.
+def product (x y z : Nat) (swap : Bool) : Separator.Producer :=
+  if swap then ⟨.mul,y,x,z⟩ else ⟨.mul,x,y,z⟩
+
+private theorem ordered {x y z : Nat} {swap : Bool}
+    (ok : DirectedBounds.holds v (product x y z swap)) : v x * v y = v z := by
+  cases swap
+  · exact ok
+  · rw [Int.mul_comm]
+    exact ok
+
+private theorem relative {p : Forest} {i j : Nat} (same : p.root i = p.root j) :
+    (Linked.relative (p.view i) (p.view j)).eval (p.lift v i) = p.lift v j := by
+  simp only [Forest.lift,same,Linked.related]
+
+-- The two root comparisons relate x to a and b to y. No assumption
+-- about an ordering of equations or a shared root of x and y.
+theorem selected_fact {s : Store} {w : Word} {c : Cell} {p : Forest}
+    {literal a b x y z : Nat} {reverse swap : Bool}
+    (scale : DirectedBounds.holds (p.lift v) (product literal a b reverse))
+    (target : DirectedBounds.holds (p.lift v) (product x y z swap))
+    (live : Centered.Live s w (p.lift v literal))
+    (read : WordPool.read s.values w false = some c)
+    (left : p.root x = p.root a) (right : p.root b = p.root y) :
+    Fact.accepts ⟨p.root z, reduced (p.view z), image
+      (link (p.view x) (p.view a))
+      (link (p.view b) (p.view y)) (digit c)⟩ v := by
+  rw [accepts_reduced,link_eq,link_eq,image_reduced]
+  apply directed_fact (x := p.lift v x)
+    (f := Linked.relative (p.view x) (p.view a))
+    (g := Linked.relative (p.view b) (p.view y)) live
+  · rw [relative left,ordered scale,relative right,ordered target]
+    rfl
+  · intro d lookup i mem
+    obtain rfl := Option.some.inj (read.symm.trans lookup)
+    exact (image_iff ..).mpr mem
+
 -- Replacing a signed output offset by the low bits read through
 -- its live pool handle leaves the test on the root unchanged.
 theorem reduced_offset {s : Store} {w : Word} {c : Cell}
     (live : Centered.Live s w h.offset) (read : WordPool.read s.values w false = some c) :
     Fact.accepts ⟨root,⟨h.reflected,digit c⟩,m⟩ v ↔ Fact.accepts ⟨root,h,m⟩ v := by
-  obtain ⟨d,lookup,same⟩ := live_digit live
-  obtain rfl := Option.some.inj (lookup.symm.trans read)
-  simp only [Fact.accepts,View.eval,same,residue]
-  apply iff_of_eq
-  congr 2
-  split <;> omega
+  rw [←reduced_live live read,accepts_reduced]
 
 abbrev Table := Nat → Mask
 
@@ -206,6 +321,10 @@ theorem survives {v : Assignment} {facts : List (Option Fact)}
 #print axioms scaled_fact
 #print axioms directed_length
 #print axioms directed_fact
+#print axioms image_iff
+#print axioms reduced_comp
+#print axioms reduced_live
+#print axioms selected_fact
 #print axioms reduced_offset
 #print axioms scaled
 #print axioms linked

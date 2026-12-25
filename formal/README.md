@@ -5426,12 +5426,27 @@ occurrence preserves the table. `survives` shows that intersections in
 any order retain the original root values, so an empty meet rules out
 the assignment.
 
-For a directed scale between two roots, `directed_fact` assumes
-`A=f(X)`, `B=k*A` and `Y=g(B)` through the original product
-equation. It uses the live multiplier digit and reduces both signed
-offsets modulo 64. `directed_length` counts 64 pairs regardless of
-the multiplier. Choosing a matching edge and constructing a mask
-covering its image are obligations of the implementation.
+For a scale between two roots, `image_iff` characterizes every bit of
+the 64-trial image. Each trial uses wrapping 32-bit arithmetic to
+rotate a 64-bit one. The accumulated mask contains exactly the
+residues of `X*g(k*f(X))` as `X` ranges over one period.
+`reduced_comp` permits reducing signed offsets along the path.
+`reduced_live` supplies the low digit of each live offset.
+
+`selected_fact` takes the two original [producer
+equations](DirectedBounds.lean) `B=k*A` and `Z=X*Y` in either operand
+order, evaluated under the signed forest lift. If `X` shares a root
+with `A` and `B` shares one with `Y`, the relative views give
+`A=f(X)` and `Y=g(B)`. Together with the live literal these suffice
+for `directed_fact` and the meet at the root of `Z`. The proof assumes
+the forest represents the wires and the selected ports refer to
+the original producers. It does not depend on how candidates are sorted.
+
+The [cross-language test](../tests/bench/residues.rs) recovers the
+Rust mask through singleton output intersections and compares it with
+[Lean trials](DirectedMaskCases.lean). Moving the shift in `2*X+1`
+inside the scale loses the product 3 at `X=1`. Reversing the last
+link of `3*(X+1)+1` loses 7 at the same input.
 
 [Shared affine forms](../src/scalar/forms.rs) can sometimes rule out
 two original equalities before direct search. The optional check must
@@ -6539,6 +6554,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.MaskFold.bounded, spec and monotone](MaskFold.lean) | Folding to smaller powers of two bounds the number of active pairs and preserves all products. Narrowing the inputs can only remove output bits. | [Arithmetic rejection](../RELATIONS.md#rejecting-impossible-arithmetic-branches) |
 | [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. A dense product can admit additional congruent residues. | [Forward projection](../src/scalar/projection.rs) |
 | [No.RootResidues.seeded_fact, linked_fact, scaled_fact, directed_fact and survives](RootResidues.lean) | Product masks transported to a shared output root preserve every original assignment in any order. | [Reordered and interleaved products](../tests/residues.py) |
+| [No.RootResidues.image_iff and selected_fact](RootResidues.lean) | The wrapping image contains exactly the directed trials and retains the product of the original signed ports. | [Full product masks](../tests/bench/residues.rs) |
 | [No.Separator.UnitEdge.Linked.survives and bounded](UnitEdge.lean) | The signed view between two inputs sharing a root preserves every legal residue in at most 64 pairs. | [Affine aliases and independent masks](../tests/residues.py) |
 | [No.Separator.ProjectionImage.diagonalTransfer_iff and Conditional.diagonalTransfer](ProjectionImage.lean) | Two reads of one wire use the exact diagonal residue image, preserving every legal result in the current target. | [Repeated inputs](../src/scalar.rs) |
 | [No.Separator.Forms.Builder.first_use, posted_first and preserves](ResidualBuilder.lean) | Successful graph construction gives each result a distinct destination and its writer as the first incident factor. With covering bounds, the residual check keeps every original witness. | [Scoped calls and pre-bound destinations](../src/scalar.rs) |

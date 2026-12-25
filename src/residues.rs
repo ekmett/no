@@ -265,3 +265,7 @@ impl State {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "bench"))]
+#[path = "../tests/bench/residues.rs"]
+mod comparison;
