@@ -9,12 +9,19 @@ pub(super) struct Product {
     pub offset: Element,
 }
 
+#[cfg(test)]
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Trace {
+    pub writes: Vec<(usize, usize, Element)>,
+    pub live: Vec<(usize, Vec<Element>)>,
+}
+
 pub(crate) struct Changes {
     previous: Vec<u64>,
     products: Vec<Product>,
     forward: usize,
     #[cfg(test)]
-    pub(super) writes: Option<Vec<(usize, usize, Element)>>,
+    pub(super) trace: Option<Trace>,
 }
 
 impl Changes {
@@ -24,7 +31,7 @@ impl Changes {
             products: Vec::new(),
             forward: 0,
             #[cfg(test)]
-            writes: None,
+            trace: None,
         }
     }
 
@@ -54,6 +61,13 @@ impl Changes {
         let mut live = Vec::new();
         let slot = |id: usize| usize::from(tape.wires[id].slot);
         tape.forward(layout, f, current, move |step, now| {
+            // Current values remain observable after old scratch stops,
+            // including at affine definitions omitted from the table.
+            #[cfg(test)]
+            if let Some(trace) = &mut self.trace {
+                let reads = step.gate.reads().iter().map(|&i| now[slot(i)]).collect();
+                trace.live.push((step.index, reads));
+            }
             if remaining == 0 || !tape.definition(step.index) {
                 return;
             }
@@ -87,8 +101,8 @@ impl Changes {
                 }
                 live[slot(z)] = value;
                 #[cfg(test)]
-                if let Some(writes) = &mut self.writes {
-                    writes.push((step.index, slot(z), live[slot(z)]));
+                if let Some(trace) = &mut self.trace {
+                    trace.writes.push((step.index, slot(z), live[slot(z)]));
                 }
             } else if tape.input(z, &previous) != tape.input(z, current) {
                 remaining -= 1;

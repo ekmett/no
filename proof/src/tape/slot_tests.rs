@@ -181,7 +181,7 @@ fn exact_cases(out: &mut String) {
     exact_case(out, &max, "$boundary 7", false, &[]);
 }
 
-// Check the scratch writes and product notes of the real forward pass.
+// Check current reads, prior scratch and product notes of the forward pass.
 // Both layouts must report the same sequence at original gate addresses.
 fn sparse_case(
     out: &mut String,
@@ -203,7 +203,7 @@ fn sparse_case(
     let (_, old) = checked(&previous);
     let observe = |layout| {
         let mut c = Changes::new(old.clone());
-        c.writes = Some(Vec::new());
+        c.trace = Some(Default::default());
         assert!(c
             .rows(&tape, layout, &f, &new)
             .unwrap()
@@ -212,14 +212,15 @@ fn sparse_case(
     };
     let a = observe(Layout::Residual);
     let b = observe(Layout::Expanded);
-    assert_eq!(a.writes, b.writes);
+    assert_eq!(a.trace, b.trace);
     assert_eq!(a.notes(), b.notes());
     write!(out, "sparse {}", tape.live_slots()).unwrap();
     for w in &tape.wires {
         write!(out, " {}", w.slot).unwrap();
     }
     write!(out, "\n{previous}\n{current}\n{}", f.decimal_modulus()).unwrap();
-    for &(gate, slot, value) in a.writes.as_ref().unwrap() {
+    let trace = a.trace.as_ref().unwrap();
+    for &(gate, slot, value) in &trace.writes {
         write!(out, " {gate} {slot} {}", f.decimal(value)).unwrap();
     }
     out.push_str("\nnotes");
@@ -234,6 +235,13 @@ fn sparse_case(
             f.decimal(product.offset)
         )
         .unwrap();
+    }
+    out.push_str("\nlive");
+    for (gate, reads) in &trace.live {
+        write!(out, " {gate}").unwrap();
+        for &value in reads {
+            write!(out, " {}", f.decimal(value)).unwrap();
+        }
     }
     writeln!(out, "\n{src}").unwrap();
 }
@@ -264,10 +272,17 @@ fn sparse_cases(out: &mut String) {
     }
 
     // The third affine output reuses the first one's slot. The
-    // final square must read the newer value twice.
-    let reuse = "NO-NAT-1 16\nk 1\nv\nv\nv\nv\nv\n\
+    // final square must read the newer value twice. The current
+    // input exceeds q and its square occupies both 256-bit blocks.
+    let reuse = "NO-NAT-1 512\nk 1\nv\nv\nv\nv\nv\n\
         add 1 0 2\nadd 2 0 3\nadd 3 0 4\nmul 4 4 5\n";
-    sparse_case(out, reuse, "$boundary 7", |_| "$boundary 3".into());
+    let wide = format!("$boundary 1{}", "0".repeat(77));
+    sparse_case(out, reuse, &wide, |_| "$boundary 3".into());
+
+    // Equality first reads two distinct slots. There are no nonlinear
+    // cuts, yet the live trace continues through both omitted additions.
+    let affine = "NO-NAT-1 16\nv\nv\nv\nv\neq 0 1\nadd 0 1 2\nadd 2 1 3\neq 3 3\n";
+    sparse_case(out, affine, "$boundary 5 5", |_| "$boundary 3 3".into());
 }
 
 #[test]

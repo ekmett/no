@@ -552,7 +552,7 @@ private theorem rank_exists {bs r} (hit : r ∈ product bs) :
 
 -- A cover of a distinct list with the same size has neither omissions
 -- nor extra ranks. The independent enumerator may use a different order.
-private theorem perm_of_cover [DecidableEq α] {xs ys : List α}
+theorem perm_of_cover [DecidableEq α] {xs ys : List α}
     (nd : xs.Nodup) (len : xs.length = ys.length) (cover : xs ⊆ ys) : xs.Perm ys := by
   induction xs generalizing ys with
   | nil => simp [List.length_eq_zero_iff.mp len.symm]
@@ -733,6 +733,7 @@ theorem output {source rows} (ok : lines source = some rows) :
   obtain ⟨q,parsed,keys,found,rfl⟩ := ok
   exact ⟨q,parsed,projected found (render q)⟩
 
+#print axioms perm_of_cover
 #print axioms Projection.key_eq
 #print axioms rank_bound
 #print axioms rank_unique

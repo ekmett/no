@@ -926,6 +926,32 @@ witness requires neither that list nor the product of private assignments.
 With no visible classes the sole candidate is the empty tuple. It passes
 only when the original statement has a solution.
 
+[AnswerShuffle.lean](AnswerShuffle.lean) starts with the direct ranks
+and follows the [experimental Rust sampler](../src/solver/ambient.rs).
+A missing map entry means that slot still holds its original rank.
+Choosing a slot removes its current rank, moves the last rank into that
+slot if needed and shortens the array. `remove_perm` proves this step
+loses exactly the reported rank. For four slots, choosing slot 1 twice
+returns ranks 1 and 3.
+
+Assume an independent uniform choice at each remaining width. The
+`n!` full sequences of slot choices then have equal weight. `all_orders`
+shows that each candidate order occurs exactly once. `exhaustive` proves
+each valid sequence returns every supported key exactly once, and
+`next` gives the equal next-key count. Only the counting argument needs
+to consider all sequences.
+
+An unresolved check retains the selected rank, its key and the unused
+choices. A conclusive rejection moves on, and an accepted key retains
+a full checked witness. `suspension` shows that resolving the pending
+check and finishing with the exact test produces the uninterrupted
+trace when all earlier replies agree with the test. If the replies agree
+only on acceptance, `same_keys` gives the same projected order even when
+the private witnesses differ. A truncated or out-of-range choice sequence
+is invalid. The proof concerns the Lean
+rank and membership functions. It leaves the Rust generator, private
+search cursor and planner correspondence open.
+
 For [correlated coordinates](../PERFORMANCE.md#ranking-correlated-coordinates),
 `AnswerOrder.Axis.projected` applies the same count to an original anchor
 and signed affine reads of that anchor. Each offset vector has a unique
@@ -1097,7 +1123,14 @@ scratch writes using the same slot certificate as the reverse sweep.
 A changed integer consumes the counter even when its field projection
 agrees. Only a changed projection emits a note. The reverse cursor
 matches notes by original gate index, including gaps left by comparisons.
-The current values come from ordinary affine replay.
+
+[CurrentSweep.lean](CurrentSweep.lean) exposes the current row from
+physical slots after filling fresh compact inputs and computing any
+affine destination. A consumer sees the same values as a gather from
+the accepted assignment whenever it depends only on that row's reads.
+Both the sparse update and column extraction use this fold. The full
+current pass and the shorter previous pass share the same ownership
+proof. The previous buffer tracks only omitted affine destinations.
 
 For a single compact verification, [ExactSweep.monitor_eq](ExactSweep.lean)
 allows a gate observer to read operands and the newly written result
@@ -1204,6 +1237,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
 | [No.SignedText.link_iff and text_evidence](SignedText.lean) | The linked ring record recovers arguments satisfying the decoded signed query. | [Signed examples](../tests/signed.py) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
+| [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
@@ -1294,6 +1328,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ExactSweep.replay_iff, position and prepared](ExactSweep.lean) | Checked scratch reuse preserves exact integer acceptance and declaration order. Filtering the emitted vector and reserving zero and one gives the same ordered field rows. | [Compact integer replay](../proof/src/tape/boundary.rs) and [prepared projection](../proof/src/opening/prepared.rs) |
 | [No.SlotSweep.refinement, fused_value and fused_eq](SlotSweep.lean) | A checked coloring yields cleared physical adjoints and the correct weighted column. The fused pass covers both layouts and agrees with the two-pass residual opening. | [Allocator comparison](../proof/src/tape/slot_tests.rs) and [Lean driver](SlotCases.lean) |
 | [No.Boundary.product_permutation and changed_count](ChangeCount.lean) | Compact product outputs and fresh product events agree up to permutation and count the same integer changes. | [Product suffix](../proof/src/tape/changes.rs) |
+| [No.CurrentSweep.frame, captured and columns](CurrentSweep.lean) | Filling compact inputs at first use and computing affine results in physical slots gives the accepted live reads and the selected column in either layout. | [Current tape](../proof/src/tape.rs) and [live comparison](SlotCases.lean) |
 | [No.SparseSweep.prefix_replay, cursor and checked](SparseSweep.lean) | Checked compact inputs yield the exact old affine prefix and a single log whose reverse consumption clears all adjoints and gives the weighted current column in either layout. | [Scratch and product comparison](../proof/src/tape/slot_tests.rs) |
 | [No.ResidualSweep.streamed_opening](ResidualSweep.lean) | The reverse sweep propagates through omitted definitions without consuming row weights and evaluates the residual column interpolant. | [Live weights](../proof/src/tape.rs) |
 | [No.AffineView.Domain.transport, observe and reconstruct](AffineView.lean) | Signed translations and reflections preserve the original assignments under domain transport and reconstruction. Relocated observations use the inverse view. | [Affine search](../src/affine.rs) |

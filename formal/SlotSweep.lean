@@ -124,6 +124,49 @@ theorem forward {c : Colors} {x before after} (ok : reserve c x after = some bef
         exact here (h ▸ hj)
       rw [miss _ _ apart,owner]
 
+-- A repeated address starts just once within a row. Keep the first
+-- occurrence, as in the allocator's forward traversal.
+private def starts (fresh : Nat → Bool) : List Nat → List Nat → List Nat
+  | _, [] => []
+  | seen, i::is =>
+    let tail := starts fresh (i::seen) is
+    if fresh i && i ∉ seen then i::tail else tail
+
+private theorem first_read {i : Nat} {fresh seen xs} :
+    i ∈ starts fresh seen xs ↔ i ∈ xs ∧ fresh i ∧ i ∉ seen := by
+  induction xs generalizing seen with
+  | nil => simp [starts]
+  | cons j xs ih =>
+    rw [starts]
+    split <;> simp_all <;> grind
+
+def prefill (c : Colors) (x : Access) (fresh : Nat → Bool) (v : Nat → α) (a : Array α) :=
+  write c (starts fresh [] x.reads) v a
+
+theorem prefill_eq {c x before after} (ok : reserve c x after = some before)
+    {a : Array α} (sz : a.size = before.size) (fresh : Nat → Bool) (v : Nat → α) :
+    let b := prefill c x fresh v a
+    b.size = after.size ∧
+    ∀ i, i ∈ x.reads ∨ after[c.slot i]? = some (some i) →
+      b[c.slot i]? = if i ∈ x.reads ∧ fresh i then some (v i) else a[c.slot i]? := by
+  have width := sz.trans (forward ok).1
+  have sub {i} (h : i ∈ starts fresh [] x.reads) := (first_read.mp h).1
+  refine ⟨(size ..).trans width,?_⟩
+  intro i hi
+  split
+  · rename_i used
+    have small : Allowed c after (starts fresh [] x.reads) := by
+      intro j hj
+      obtain ⟨fit,uniq⟩ := (allowed ok).1 j (sub hj)
+      exact ⟨fit,fun k hk => uniq k (sub hk)⟩
+    exact hit small v a width (first_read.mpr ⟨used.1,used.2,by simp⟩)
+  · rename_i skip
+    apply miss
+    intro j hj eq
+    have same := ((forward ok).2.1 j (sub hj)).2 i hi eq
+    subst j
+    exact skip ⟨sub hj,(first_read.mp hj).2.1⟩
+
 theorem owner_size {c accesses o}
     (safe : validate c accesses = some o) : o.size = c.peak := by
   induction accesses generalizing o with
@@ -573,6 +616,7 @@ theorem streamed_opening {q plan left right xs ys n c} (e : Air.Encoding F q)
   exact DeltaSweep.streamed_opening e old new ok₀ ok₁ count positive roots away rows j
 
 #print axioms forward
+#print axioms prefill_eq
 #print axioms refinement
 #print axioms residual
 #print axioms changes

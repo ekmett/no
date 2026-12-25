@@ -96,7 +96,7 @@ private def compact (p : Record.Plan) (input : String) : Option (List Nat) := do
   guard (Record.check p full)
   return Boundary.tapeInputs p data (← Record.prepare p full)
 
-private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes : String) : Bool :=
+private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes live : String) : Bool :=
   Id.run do
     if !SlotSweep.check p c then return false
     let some prev := compact p old | return false
@@ -108,7 +108,11 @@ private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes : St
     let some t := SparseSweep.replay p c (Fin.ofNat (pred+1)) prev now .x | return false
     let log := t.writes.flatMap fun (i,k,z) => [i,k,z.val]
     let lines := t.notes.flatMap fun (i,m) => [i,m.x.val,m.y.val,m.bias.val]
-    return scratch == log && stored == lines
+    let "live" :: fields := live.splitOn " " | return false
+    let some samples := fields.mapM String.toNat? | return false
+    let some rows := CurrentSweep.fold p c (Fin.ofNat (pred+1)) now .x CurrentSweep.reads [] | return false
+    let seen := rows.flatMap fun (i,vs) => i :: vs.map Fin.val
+    return scratch == log && stored == lines && samples == seen
 
 def main : IO Unit := do
   let cases := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
@@ -119,7 +123,7 @@ def main : IO Unit := do
     let some peak := bound.toNat? | throw (IO.userError "bad peak")
     let c := Colors.mk peak slots.toArray
     let field := verdict == "accept" || verdict == "reject"
-    let body := if field then rest else rest.drop (if verdict == "sparse" then 3 else 1)
+    let body := if field then rest else rest.drop (if verdict == "sparse" then 4 else 1)
     let some p := TextRecord.decodePlan (String.intercalate "\n" body) |
       throw (IO.userError s!"bad plan in case {n}")
     if field then
@@ -130,8 +134,8 @@ def main : IO Unit := do
       if ok && !exercise p c first.toArray then
         throw (IO.userError s!"physical sweep mismatch in case {n}")
     else if verdict == "sparse" then
-      let now :: writes :: notes :: _ := rest | throw (IO.userError "missing change log")
-      unless sparseCase p c inputs now writes notes do
+      let now :: writes :: notes :: live :: _ := rest | throw (IO.userError "missing change log")
+      unless sparseCase p c inputs now writes notes live do
         throw (IO.userError s!"sparse replay mismatch in case {n}")
     else
       let words :: _ := rest | throw (IO.userError "missing output words")

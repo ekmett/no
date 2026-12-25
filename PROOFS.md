@@ -515,9 +515,16 @@ two accepted compact replays. It derives every old scratch write, the
 earliest stopping point and the ordered list of product corrections.
 One log suffices for all five columns in both layouts. The reverse
 cursor exhausts that log, returns every slot to zero and gives the direct
-weighted column. The proof models the current values by affine replay
-and assumes the field encoding. Rust's current-value cache, limb
-representation and allocation policy remain outside this theorem.
+weighted column.
+
+[CurrentSweep.lean](formal/CurrentSweep.lean) supplies the current
+values used by this proof from the second compact buffer. It projects
+each boundary input at its first ring use and computes an affine result
+after loading both operands. The same forward traversal exposes the
+current row to the sparse update and to column extraction. The current
+pass continues after the previous-value prefix ends. The proof
+assumes the field encoding and checked slot assignments. It leaves limb
+representation, the choice of colors and actual memory use to Rust.
 
 ```sh
 cargo test --release --locked --manifest-path proof/Cargo.toml --test nonlinear
@@ -1161,10 +1168,11 @@ that never share a row. The theorem certifies each checked assignment.
 The same test checks [integer scratch](#preparing-a-verifier-for-repeated-checks)
 independently. It compares the words observed during validation with the
 later declaration-order traversal and with Lean replay. For two compact
-records it also sends the gate, slot and value of each old affine write
-and the index, slopes and offset of each retained product. Lean compares
-both sequences in the selected modulus, including a case where different
-integer squares project to the same value.
+records it also sends the current operands and result in read order,
+the gate, slot and value of each previous affine write and the index,
+slopes and offset of each retained product. Lean compares these sequences
+in the selected modulus. Cases include slot reuse, repeated operands,
+omitted rows and distinct integer squares with equal projections.
 
 ```sh
 (cd formal && lake build ForwardSweep SparseSweep)
