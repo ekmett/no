@@ -61,7 +61,7 @@ pub struct Plan<'g, 'a> {
     graph: &'g Graph<'a>,
     bits: usize,
     join: Option<Join<'g, 'a>>,
-    empty: bool,
+    filter: quotient::Filter,
 }
 
 // One entry per shared wire, even for a guard with no consumer.
@@ -190,7 +190,7 @@ impl<'a> Graph<'a> {
             pool,
             bits,
             join,
-            empty: false,
+            filter: quotient::Filter::None,
         })
     }
 
@@ -251,8 +251,7 @@ impl<'a> Graph<'a> {
         let choice = cuts::reuse_cut(self, pool, &pinned, cases.len().max(1), budget);
         pool.rewind(mark);
         let choice = choice?;
-        let empty = matches!(choice, cuts::Plan::Empty);
-        let join = match choice {
+        let (join, filter) = match choice {
             cuts::Plan::Cut(cuts::Candidate { wire, parts, aim }) => {
                 let mut required = Shared::new();
                 if matches!(aim, cuts::Aim::Conditioned) {
@@ -267,22 +266,23 @@ impl<'a> Graph<'a> {
                     cuts::Aim::Join | cuts::Aim::Conditioned => true,
                     cuts::Aim::Probe(limit) => join.cache.verify_width(pool, limit, budget)?,
                 };
-                if !accepted {
+                let join = if !accepted {
                     drop(join);
                     pool.rewind(mark);
                     None
                 } else {
                     Some(join)
-                }
+                };
+                (join, quotient::Filter::None)
             }
-            cuts::Plan::Direct | cuts::Plan::Empty => None,
+            cuts::Plan::Direct(filter) => (None, filter),
         };
         Ok(Plan {
             graph: self,
             pool,
             bits,
             join,
-            empty,
+            filter,
         })
     }
 
@@ -367,7 +367,7 @@ impl Plan<'_, '_> {
                 return Err("duplicate or aliased case argument".into());
             }
         }
-        if self.empty {
+        if self.filter.rejects(self.pool, &pins) {
             return Ok(Stats::default());
         }
         // A missing binding disables the split, even if this plan is
@@ -1359,7 +1359,7 @@ mod tests {
                 pool: c,
                 bits: 16,
                 join: None,
-                empty: false,
+                filter: Default::default(),
             };
             // Interrupt the first solve. The next pin can have the same
             // observed value, but a partial table proves no exclusion.
@@ -1459,6 +1459,66 @@ mod tests {
                 assert_eq!(count, expected, "s={s} h={h}");
             }
         }
+    }
+
+    #[test]
+    fn shared_residues_follow_live_pins_without_operand_bounds() {
+        // X+Y is 8 and 11-H modulo 6. Neither A nor U has a direct bound.
+        let text = "%rule r : between 0 12 X -> between 0 12 Y -> between 2 3 H ->
+            D=6-H -> I=1+X -> J=12-Y -> X+6*A=8-Y -> I+6*U=J-H ->
+            r X Y A U I J H D. %query r _ _ _ _ _ _ _ _.";
+        let mut k = Kernel::new(100_000);
+        let mut parser = discovery::parser(text).unwrap();
+        parser.run(&mut k, false).unwrap();
+        let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let mut pool = k.pool().clone();
+        let cases = [vec![(7, "4")], vec![(6, "3")], vec![(6, "2")]];
+        let mut plan = graph
+            .automatic(&mut pool, 16, &cases, &mut 100_000)
+            .unwrap();
+        let mut baseline = k.pool().clone();
+        let mut direct = graph
+            .automatic(&mut baseline, 16, &[], &mut 100_000)
+            .unwrap();
+        let run = |plan: &mut super::Plan, pins: &[(usize, &str)]| {
+            let mut budget = 100_000;
+            let mut rows = vec![];
+            plan.enumerate(pins, false, &mut budget, |_, row| rows.push(row.to_vec()))
+                .unwrap();
+            (rows, 100_000 - budget)
+        };
+        for (i, pins) in cases.iter().enumerate() {
+            let (expected, cost) = run(&mut direct, pins);
+            let (rows, spent) = run(&mut plan, pins);
+            assert!(rows == expected);
+            if i == 1 {
+                assert_eq!(rows.len(), 12);
+                assert_eq!(spent, cost);
+            } else {
+                assert!(rows.is_empty());
+                assert!(spent < cost, "no pruning at {pins:?}");
+            }
+        }
+        // Reusing a plan past its batch must fall back even on a previous
+        // contradiction. Dropping the pin restores the full witness stream.
+        for pins in [&cases[0][..], &[], &cases[1]] {
+            assert!(run(&mut plan, pins) == run(&mut direct, pins));
+        }
+
+        // More calls than the absolute component credit, even at one unit
+        // per check. Funding must run out *within* this declared batch.
+        let repeats = vec![cases[0].clone(); 16 * 64 + 1];
+        let mut pool = k.pool().clone();
+        let mut long = graph
+            .automatic(&mut pool, 16, &repeats, &mut 100_000)
+            .unwrap();
+        let dead = run(&mut direct, &cases[0]);
+        assert!(run(&mut long, &cases[0]).1 < dead.1);
+        // No current pin, despite the forecast. Never reuse a prior value.
+        assert!(run(&mut long, &[]) == run(&mut direct, &[]));
+        assert!(repeats[2..].iter().any(|pins| run(&mut long, pins) == dead));
+        assert!(run(&mut long, &cases[0]) == dead);
+        assert!(run(&mut long, &cases[1]) == run(&mut direct, &cases[1]));
     }
 
     #[test]

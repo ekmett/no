@@ -1,5 +1,5 @@
 //! A temporary signed quotient for two small residual observations.
-//! Only original, unpinned facts can establish an equality or bound.
+//! Only original, unpinned facts establish the shared coordinates.
 use super::forms::Credit;
 use super::*;
 use crate::solver::View;
@@ -44,12 +44,14 @@ impl Observations {
         graph: &Graph<'_>,
         p: &mut Pool,
         bounds: &[Option<(Word, Word)>],
+        pins: &[usize],
+        cases: usize,
     ) -> cuts::Plan {
         if self.index.len() < graph.wires.len() {
-            return cuts::Plan::Direct;
+            return cuts::Plan::Direct(Filter::None);
         }
         let Some((pair, size)) = self.chosen else {
-            return cuts::Plan::Direct;
+            return cuts::Plan::Direct(Filter::None);
         };
         // One pair per batch. Even a long unit chain or a large fanout
         // cannot earn more work than a 64-vertex component.
@@ -60,11 +62,11 @@ impl Observations {
             index: self.index,
             nodes: Vec::new(),
         };
-        if forms::reject(graph, p, &mut q, pair, &mut credit) == Some(true) {
-            cuts::Plan::Empty
-        } else {
-            cuts::Plan::Direct
-        }
+        let Some(rows) = forms::Rows::expand(graph, p, &mut q, pair, &mut credit) else {
+            return cuts::Plan::Direct(Filter::None);
+        };
+        let filter = rows.check(q, credit, pins, cases).unwrap_or_default();
+        cuts::Plan::Direct(filter)
     }
 }
 
@@ -133,6 +135,52 @@ struct Node {
     range: Option<Range>,
 }
 
+#[derive(Default)]
+pub(super) enum Filter {
+    #[default]
+    None,
+    Empty,
+    Cases(Cases),
+}
+
+pub(super) struct Cases {
+    condition: forms::Condition,
+    nodes: Vec<Node>,
+    credit: Credit,
+    calls_left: usize,
+}
+
+impl Filter {
+    pub(super) fn rejects(&mut self, p: &Pool, pins: &[Option<Word>]) -> bool {
+        let test = match self {
+            Self::None => return false,
+            Self::Empty => return true,
+            Self::Cases(test) => test,
+        };
+        // Neither an additional call nor a missing pin replenishes the
+        // batch. The very same credit paid for expansion and comparison.
+        if test.calls_left == 0 {
+            return false;
+        }
+        test.calls_left -= 1;
+        test.condition.rejects(&mut test.credit, |i, c| {
+            let root = &test.nodes[i];
+            for node in &test.nodes[i..] {
+                c.pay(1)?;
+                if node.label.root != root.wire {
+                    break;
+                }
+                if let Some(pin) = pins[node.wire] {
+                    c.pay(1)?;
+                    let n = c.integer(p, pin)?;
+                    return Some(node.label.inverse((n, n))?.0);
+                }
+            }
+            None
+        }) == Some(true)
+    }
+}
+
 pub(super) struct Quotient<'g, 'a> {
     graph: &'g Graph<'a>,
     input: &'g [Option<(Word, Word)>],
@@ -163,12 +211,40 @@ impl Quotient<'_, '_> {
         Some(())
     }
 
-    pub(super) fn bounds(&self, root: Id) -> Option<Range> {
-        self.get(root)?.range
+    pub(super) fn bounds(&self, i: usize) -> Option<Range> {
+        self.nodes[i].range
+    }
+
+    pub(super) fn supplied(&self, i: usize, pins: &[usize], c: &mut Credit) -> Option<bool> {
+        for node in &self.nodes[i..] {
+            c.pay(1)?;
+            if node.label.root != self.nodes[i].wire {
+                break;
+            }
+            if pins[node.wire] > 0 {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    pub(super) fn filter(
+        self,
+        condition: forms::Condition,
+        credit: Credit,
+        calls_left: usize,
+    ) -> Filter {
+        Filter::Cases(Cases {
+            condition,
+            nodes: self.nodes,
+            credit,
+            calls_left,
+        })
     }
 
     // One activation per queried class. The growing dense side doubles
     // as a worklist. No original incidence is traversed more than once.
+    // Return the dense index of the first node in this class.
     pub(super) fn coordinate(
         &mut self,
         p: &mut Pool,
@@ -178,7 +254,7 @@ impl Quotient<'_, '_> {
         c.pay(1)?;
         if let Some(node) = self.get(root) {
             let label = node.label;
-            return Some((label.root, label.reflected, label.offset));
+            return Some((self.index[label.root], label.reflected, label.offset));
         }
         let start = self.nodes.len();
         let mut head = start;
@@ -238,7 +314,7 @@ impl Quotient<'_, '_> {
             }
         }
         self.nodes[start].range = domain;
-        Some((root, false, 0))
+        Some((start, false, 0))
     }
 
     fn edge(&self, p: &mut Pool, r: Relation) -> Option<(Id, View, Id)> {

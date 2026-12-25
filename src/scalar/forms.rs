@@ -1,7 +1,10 @@
 //! Compare two affine observations after exact unit links. Both rows
 //! come from immutable factor occurrences. Only a proved contradiction
-//! changes search. Missing bounds, overflow or exhausted work decline.
-use super::{quotient::Quotient, Graph, Id, Op, Pool, Relation, Source, Word};
+//! changes search. Divisibility remains necessary without finite bounds.
+use super::{
+    quotient::{Filter, Quotient},
+    Graph, Id, Op, Pool, Relation, Source, Word,
+};
 use crate::number::Digits;
 
 pub(super) struct Credit {
@@ -98,13 +101,13 @@ fn include(group: &mut Vec<(Id, Pair)>, id: Id, value: Pair, c: &mut Credit) -> 
 }
 
 #[derive(Default)]
-struct Rows {
+pub(super) struct Rows {
     constant: Pair,
     columns: Vec<(Id, Pair)>,
 }
 
 impl Rows {
-    fn expand(
+    pub(super) fn expand(
         graph: &Graph<'_>,
         p: &mut Pool,
         q: &mut Quotient<'_, '_>,
@@ -213,8 +216,7 @@ fn gcd(mut a: i128, b: i128, c: &mut Credit) -> Option<i128> {
 }
 
 struct Rest {
-    lo: i128,
-    hi: i128,
+    span: Option<(i128, i128)>,
     offset: i128,
     divisor: i128,
 }
@@ -222,32 +224,36 @@ struct Rest {
 impl Rest {
     fn new(n: i128) -> Self {
         Self {
-            lo: n,
-            hi: n,
+            span: Some((n, n)),
             offset: n,
             divisor: 0,
         }
     }
-    fn include(&mut self, k: i128, lo: i128, hi: i128, c: &mut Credit) -> Option<()> {
+    fn include(&mut self, k: i128, bounds: Option<(i128, i128)>, c: &mut Credit) -> Option<()> {
         c.pay(4)?;
-        let a = k.checked_mul(lo)?;
-        let b = k.checked_mul(hi)?;
-        self.lo = self.lo.checked_add(a.min(b))?;
-        self.hi = self.hi.checked_add(a.max(b))?;
-        if lo == hi {
-            self.offset = self.offset.checked_add(a)?;
+        if let Some((lo, hi)) = bounds {
+            let a = k.checked_mul(lo)?;
+            if let Some((low, high)) = self.span {
+                let b = k.checked_mul(hi)?;
+                self.span = Some((low.checked_add(a.min(b))?, high.checked_add(a.max(b))?));
+            }
+            if lo == hi {
+                self.offset = self.offset.checked_add(a)?;
+                return Some(());
+            }
         } else {
-            self.divisor = gcd(self.divisor, k, c)?;
+            self.span = None;
         }
+        self.divisor = gcd(self.divisor, k, c)?;
         Some(())
     }
     // k*form + rest = 0. Round both bounds inward. An impossible
     // exact quotient gives a crossed interval.
-    fn pull(&self, k: i128) -> Option<Pair> {
+    fn pull((low, high): (i128, i128), k: i128) -> Option<Pair> {
         let (lo, hi) = if k < 0 {
-            (self.lo, self.hi)
+            (low, high)
         } else {
-            (self.hi.checked_neg()?, self.lo.checked_neg()?)
+            (high.checked_neg()?, low.checked_neg()?)
         };
         let d = k.checked_abs()?;
         Some([
@@ -258,7 +264,14 @@ impl Rest {
 }
 
 impl Rows {
-    fn disjoint(self, q: &Quotient<'_, '_>, c: &mut Credit) -> Option<bool> {
+    pub(super) fn check(
+        mut self,
+        q: Quotient<'_, '_>,
+        mut credit: Credit,
+        pins: &[usize],
+        cases: usize,
+    ) -> Option<Filter> {
+        let c = &mut credit;
         // Do not carry credit for cancelled columns or unrelated wires.
         c.begin(self.columns.len().saturating_add(2));
         let mut rests = self.constant.map(Rest::new);
@@ -268,7 +281,10 @@ impl Rows {
         // rational direction. A shared coordinate is an integer form:
         // dividing one restricted row by its signed gcd gives the
         // primitive coefficients of that form for both observations.
-        for (root, [a, b]) in self.columns {
+        let mut residual = 0;
+        let mut correlated = false;
+        for i in 0..self.columns.len() {
+            let (root, [a, b]) = self.columns[i];
             c.pay(4)?;
             let bounds = q.bounds(root);
             if a != 0 && b != 0 && bounds.is_none_or(|(l, h)| l != h) {
@@ -283,26 +299,34 @@ impl Rows {
                     continue;
                 }
             }
-            let (lo, hi) = bounds?;
-            if lo > hi {
-                return Some(true);
+            if bounds.is_some_and(|(lo, hi)| lo > hi) {
+                return Some(Filter::Empty);
+            }
+            // Compact the variable residuals into the paid column buffer.
+            if bounds.is_none_or(|(lo, hi)| lo != hi) {
+                correlated |= a != 0 && b != 0;
+                self.columns[residual] = (root, [a, b]);
+                residual += 1;
             }
             for (term, k) in rests.iter_mut().zip([a, b]) {
                 if k != 0 {
-                    term.include(k, lo, hi, c)?;
+                    term.include(k, bounds, c)?;
                 }
             }
         }
         let Some([a, b]) = pivot else {
-            return Some(false);
+            return Some(Filter::None);
         };
         let [x, y] = rests;
-        c.pay(14)?;
+        c.pay(2)?;
         let [k, l] = times([a, b], scale)?;
-        let [xl, xh] = x.pull(k)?;
-        let [yl, yh] = y.pull(l)?;
-        if xl.max(yl) > xh.min(yh) {
-            return Some(true);
+        if let (Some(xs), Some(ys)) = (x.span, y.span) {
+            c.pay(12)?;
+            let [xl, xh] = Rest::pull(xs, k)?;
+            let [yl, yh] = Rest::pull(ys, l)?;
+            if xl.max(yl) > xh.min(yh) {
+                return Some(Filter::Empty);
+            }
         }
 
         // Eliminate the common form once. The remaining equality must
@@ -310,28 +334,95 @@ impl Rows {
         c.pay(8)?;
         for (rest, factor) in [(&x, k), (&y, l)] {
             if rest.offset % gcd(rest.divisor, factor, c)? != 0 {
-                return Some(true);
+                return Some(Filter::Empty);
             }
         }
         let left = l.checked_abs()?.checked_mul(x.divisor)?;
         let right = k.checked_mul(y.divisor)?;
         let d = gcd(left, right, c)?;
-        if d <= 1 {
-            return Some(false);
+        let eliminate = |[u, v]: Pair| l.checked_mul(u)?.checked_sub(k.checked_mul(v)?);
+        let offset = eliminate([x.offset, y.offset])?;
+        if d == 0 {
+            return Some(if offset != 0 {
+                Filter::Empty
+            } else {
+                Filter::None
+            });
         }
-        let offset = l
-            .checked_mul(x.offset)?
-            .checked_sub(k.checked_mul(y.offset)?)?;
-        Some(offset % d != 0)
+        if offset % d != 0 {
+            return Some(Filter::Empty);
+        }
+        if cases == 0 && !correlated {
+            return Some(Filter::None);
+        }
+
+        // In l*row0 - k*row1 a shared root occurs once, with coefficient
+        // l*u - k*v. Keep this correlation even without a finite span.
+        c.pay(residual * 4)?;
+        let mut divisor = 0;
+        let mut terms = Vec::new();
+        if cases != 0 {
+            c.pay(residual)?;
+            terms.try_reserve_exact(residual).ok()?;
+        }
+        for &(root, pair) in &self.columns[..residual] {
+            let coefficient = eliminate(pair)?;
+            if cases != 0 && q.supplied(root, pins, c)? {
+                terms.push((root, coefficient));
+            } else {
+                divisor = gcd(divisor, coefficient, c)?;
+            }
+        }
+        if correlated {
+            let mut all = divisor;
+            c.pay(terms.len() + 1)?;
+            for &(_, k) in &terms {
+                all = gcd(all, k, c)?;
+            }
+            if incompatible(offset, all) {
+                return Some(Filter::Empty);
+            }
+        }
+        if terms.is_empty() || divisor == 1 {
+            return Some(Filter::None);
+        }
+        Some(q.filter(
+            Condition {
+                offset,
+                divisor,
+                terms,
+            },
+            credit,
+            cases,
+        ))
     }
 }
 
-pub(super) fn reject(
-    graph: &Graph<'_>,
-    p: &mut Pool,
-    q: &mut Quotient<'_, '_>,
-    pair: [usize; 2],
-    c: &mut Credit,
-) -> Option<bool> {
-    Rows::expand(graph, p, q, pair, c)?.disjoint(q, c)
+fn incompatible(offset: i128, divisor: i128) -> bool {
+    if divisor == 0 {
+        offset != 0
+    } else {
+        offset % divisor != 0
+    }
+}
+
+pub(super) struct Condition {
+    offset: i128,
+    divisor: i128,
+    terms: Vec<(Id, i128)>,
+}
+
+impl Condition {
+    pub(super) fn rejects(
+        &self,
+        c: &mut Credit,
+        pin: impl Fn(Id, &mut Credit) -> Option<i128>,
+    ) -> Option<bool> {
+        c.pay(1 + self.terms.len() * 3)?;
+        let mut sum = self.offset;
+        for &(id, k) in &self.terms {
+            sum = sum.checked_add(k.checked_mul(pin(id, c)?)?)?;
+        }
+        Some(incompatible(sum, self.divisor))
+    }
 }

@@ -312,8 +312,7 @@ pub(super) enum Aim {
 }
 
 pub(super) enum Plan {
-    Direct,
-    Empty,
+    Direct(quotient::Filter),
     Cut(Candidate),
 }
 
@@ -353,6 +352,7 @@ pub(super) fn reuse_cut(
         })
         .collect();
     let mut choices = 0;
+    let mut any_pins = false;
     let mut least = usize::MAX;
     let mut spans = Vec::new();
     let mut bounds = vec![None; graph.wires.len()];
@@ -363,6 +363,7 @@ pub(super) fn reuse_cut(
         }
         let d = domain(graph, p, v, |i| literal[i]);
         bounds[v] = d.endpoints();
+        any_pins |= pins[v] != 0;
         if pins[v] == cases {
             // A singleton per case, even without a static upper bound.
             // Zero is a trial origin, never a binding for the search.
@@ -384,14 +385,15 @@ pub(super) fn reuse_cut(
         spans.push((v, n, sample));
     }
     if choices < 2 {
-        return Ok(Plan::Direct);
+        return Ok(Plan::Direct(quotient::Filter::None));
     }
     let supplied = |v: Id| pins[v] == cases;
     let mut observed = quotient::Observations::default();
     let mut candidates = low_links(graph, supplied, false, Some(&mut observed));
-    let has_pins = pins.contains(&cases);
-    if candidates.is_empty() && !has_pins {
-        return Ok(observed.finish(graph, p, &bounds));
+    let funded = if any_pins { cases } else { 0 };
+    let always_pinned = pins.contains(&cases);
+    if candidates.is_empty() && !always_pinned {
+        return Ok(observed.finish(graph, p, &bounds, pins, funded));
     }
     let mut points = vec![None; graph.wires.len()];
     for &(v, n, sample) in &spans {
@@ -404,7 +406,7 @@ pub(super) fn reuse_cut(
     // additional vertices supplied in every case of this batch.
     for conditioned in [false, true] {
         if conditioned {
-            if !has_pins {
+            if !always_pinned {
                 break;
             }
             spend(budget, graph.wires.len() + graph.factors.len())?;
@@ -493,7 +495,7 @@ pub(super) fn reuse_cut(
             aim,
         }));
     }
-    Ok(observed.finish(graph, p, &bounds))
+    Ok(observed.finish(graph, p, &bounds, pins, funded))
 }
 
 #[cfg(test)]

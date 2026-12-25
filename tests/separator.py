@@ -844,6 +844,22 @@ with tempfile.TemporaryDirectory() as tmp:
         (x, 8-2*a-x, a, a, x+1, 4+2*a+x) for a in range(5) for x in range(9-2*a)
     )
 
+    # Subtracting the two rows gives 2*Y=5. Considering each occurrence
+    # of Y independently loses this parity constraint.
+    mixed = """
+        %rule r : between 0 12 X -> between 0 12 Y -> between 0 3 Z ->
+          X+Y=7+2*Z -> X-Y=2+2*Z -> r X Y Z. %query r _ _ _.
+    """
+    source.write_text(mixed)
+    assert not separate("auto", options=("--steps", "128"))[0]
+    source.write_text(mixed.replace("2+2*Z", "3+2*Z"))
+    assert inputs(separate("auto")[0], 3) == [(5+2*z, 2, z) for z in range(4)]
+
+    # The residual strides still constrain X+Y without upper bounds on A,U.
+    unbounded = parity.replace("between 0 12 A -> between 0 12 U ->", "")
+    source.write_text(unbounded)
+    assert not separate("auto", options=("--steps", "1000"))[0]
+
     # The immutable intersection is [6,8]. Closing the first case with
     # H=0 cannot make that rejection valid under different pins.
     source.write_text("""

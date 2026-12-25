@@ -628,11 +628,25 @@ original equations and bounds independent of case pins. It follows
 translations and reflections on demand. The [row check](src/scalar/forms.rs)
 expands definitions newest first and leaves nonlinear products as
 individual wires. Proportional columns give a shared integral form
-`T`. Each equation `k*T+R=0` bounds `T` by inward rounding and
-requires the fixed part of `R` to be divisible by the gcd of `k`
-and its variable coefficients. Eliminating `T` gives one more
-divisibility test. Only a contradiction can skip direct search.
-All pins are still validated.
+`T`. Each equation `k*T+R=0` bounds `T` by inward rounding when
+`R` has a finite span. Even without that span, the fixed part of `R`
+must be divisible by the gcd of `k` and its variable coefficients.
+
+For rows with multipliers `k,l`, subtract `k` times the second row from
+`l` times the first. First check divisibility by the gcd of the two
+scaled residual strides. A root occurring in both residuals with
+coefficients `u,v` contributes just one coefficient `l*u-k*v` to the
+result. Taking the gcd over these combined coefficients can detect
+more contradictions. For example, `X+Y=7+2*Z` and `X-Y=2+2*Z`
+require `2*Y=5`. Changing the second equation to `X-Y=3+2*Z`
+permits `Y=2`.
+
+If the batch supplies pins on residual roots, the plan can repeat the
+last divisibility check with their values substituted. Each value comes
+from a current original pin through its inverse translation or reflection.
+The remaining coefficients give the divisor. A zero divisor requires
+the fixed part to vanish. Only a contradiction can skip direct search.
+All pins are still validated and the original graph supplies every witness.
 
 The ordinary planning charge covers the connectivity scan. Within
 that pass's linear work allowance the optional test spends at most
@@ -641,8 +655,11 @@ to an absolute implementation limit. Expansion starts with 64 units
 and gains 48 per activated producer. Comparison gets up to 16 per
 surviving column plus 32. Signed links draw on the component allowance
 directly. Scans, vector growth and Euclidean steps draw on the same
-overall limit. An unpaid operation, missing bound or overflow of
-checked signed 128-bit arithmetic leaves direct search unchanged.
+overall limit. Conditional checks share the unspent comparison and
+component allowances across the batch, with at most one attempt per
+declared case. No declared cases means no conditional checks. A missing
+required pin, exhausted allowance, extra call or overflow of checked
+signed 128-bit arithmetic leaves the case to direct search.
 
 The original [comparison](src/scalar/planning.rs) used 28 development
 graphs and 38 held-out graphs, varying tile geometry, arithmetic, sharing, hidden
