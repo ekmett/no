@@ -46,10 +46,10 @@ NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
 [source alone](BACKEND.md#linear-applications-from-the-source-alone)
 determines the plan. A function takes two arguments of the same type.
 Either order works if both inputs are used exactly once. The compact
-opening reveals the chosen order and supplies 10 of 20 witness values.
-The prover retains 12 values for the field sweeps, including two
-reconstructed products, and leaves 9 of 17 equations in the proof trace.
-Lean checks all 17 over the integers.
+opening reveals the order and supplies four values. Lean checks two
+factorizations and one sum. [Route](examples/route.no) adds indexed
+types and two additive arms. Each arm orders three inputs independently,
+giving 36 choices under one source plan.
 
 **[Transpose](examples/transpose.no) checks one specific term.**
 The source and `transpose.dag` together determine the plan.

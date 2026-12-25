@@ -293,51 +293,112 @@ reveals the assignment and the integer linker performs full replay.
 
 ### Linear applications from the source alone
 
-The verifier can build a plan before the prover chooses the term.
-This source-only planner handles nondependent arrows and additives.
-Use the [public graph](#proving-typing-and-linear-usage) for polymorphic
-and indexed proofs.
-In this example one application takes two arguments. Another takes
-one argument computed by a second application. Both consume `f`, `p`
-and `x` exactly once. Use the tools and temporary directory above.
+The verifier can build a plan before the prover chooses a term.
+In [route.no](examples/route.no), `finish` needs a chunk and a vector.
+Only `pack` makes a chunk, from two more vectors. The result type
+`out n a` fixes the erased length and element type for both operations.
+The opening chooses which of `x`, `y` and `z` supplies each vector.
+Each side of `out n a & out n a` can choose independently.
+
+Use the tools and temporary directory above.
 
 ```sh
-p="$d/spine.no"
-cat > "$p" <<'EOF'
-a : type. b : type. c : type. r : type.
-%synth use : ((a -o b -o r) & (c -o r)) -o (a & (b -o c)) -o b -o r.
-EOF
+p=examples/route.no
 "$lean" --spine-plan "$p" > "$d/plan"
-echo 'use = f p x => (snd f) ((snd p) x).' > "$d/term"
+echo 'route = n a x y z => <finish (pack x y) z, finish (pack z y) x>.' > "$d/term"
 "$check" --compile-proof "$d/term" "$p" > "$d/graph"
 "$check" --verify-proof "$d/graph" "$p"
 "$lean" --spine-values "$d/graph" "$p" > "$d/values"
 "$replay" --boundary "$d/plan" "$d/values" > "$d/open"
 root=$("$replay" --commit "$d/plan" "$d/open" "$d/spine.nonce")
-claim=$("$replay" --prove-fri "$root" "$d/plan" "$d/values" "$d/spine.nonce" "$d/spine.proof")
+claim=$("$replay" --prove-fri --stats "$root" "$d/plan" "$d/open" "$d/spine.nonce" "$d/spine.proof")
 "$replay" --verify-projection "$root" "$d/plan" "$d/open" "$d/spine.nonce" "$claim" "$d/spine.proof"
 "$lean" --link-spine "$p" "$d/plan" "$d/open"
 ```
 
-The other body, `(fst f) (fst p) x`, has a different opening under the
-same plan. The [tests](tests/spine.py) check both proofs and reject
-exchanging the openings. Only `--spine-values` reads the graph.
-`--link-spine` rebuilds the plan from the nondependent source signature
-and checks every integer equation. A compact opening reveals the choices.
+Only `--spine-values` needs the proof graph. The producer checks that
+its heads and erased arguments match the plan. `--link-spine` rebuilds
+the plan from the source, checks every integer equation and establishes
+inhabitation under the declared assumptions. The [tests](tests/spine.py)
+exercise all 36 orders under one plan. A claim about one specific graph
+uses the [event commands](#proving-typing-and-linear-usage).
 
-#### Reading a binder
+#### Permutations within a type
 
-Each read selects a binder of the required type and grade. A public mask
-has one set bit per matching position, numbered from the nearest binder
-within that grade. Each grade has room for 256 positions. Unrestricted
-globals follow unrestricted locals.
+For a fixed application tree, group the required arguments and supplied
+linear variables by type. Each group must have the same number of
+arguments as variables. Number variables from zero, nearest first,
+keeping their ranks across groups. A read of rank `j` supplies
+`z = 2^j` and its complementary factor `w`. The equations are
+
+```
+z * w = 2^255                                      per read
+sum of z for type A = sum of 2^j for inputs of A    per type
+```
+
+A factor of a power of two is a power of two. The right side of the
+second equation has one set bit per supplied variable. A duplicate
+would cause a carry and leave too few set bits. So the equations
+characterize exactly the type-preserving permutations, even for sparse
+groups. For inputs of types `a, b, a`, the two sums must be 5 and 2.
+Checking only a grand total of 7 would allow a read of the wrong type.
+Pooling additive arms would likewise let totals of 6 and 8 compensate.
+[Permutation.lean](formal/Permutation.lean) proves the criterion.
+
+[PermutationTape.lean](formal/PermutationTape.lean) writes factor pairs
+in argument order. A singleton compares its weight directly with its
+mask. A larger group adds its weights, targeting the public mask on the
+last addition. The compact opening omits intermediate sums.
+For `n > 0` reads in `c` groups, of which `g` have at least two
+members, a block costs `1 + 3n − g` slots and `2n − g` gates.
+The full record holds `3n − c − g` values. Compact replay and the
+field tape keep `2n` values, with `n + c` residual equations.
+Each additive arm has its own block. The plan also includes one public
+slot per 31 bytes of UTF-8 source, rounding up once for the whole file.
+
+| Source | Slots | Gates | Full values | Compact values | Residual equations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Exchange](examples/exchange.no) | 10 | 3 | 4 | 4 | 3 |
+| [Route](examples/route.no) | 28 | 10 | 14 | 12 | 8 |
+
+Regenerate plans and records that used the previous fixed-head
+layout. At `afa71a2`, exchange needed 17 gates and a compact opening
+of 10 values.
+
+#### Choosing the tree
+
+[Spine.lean](formal/Spine.lean) recognizes
+`F -o T₁ -o … -o Tₙ -o R` with `F = A₁ -o … -o Aₙ -o R`, positive
+arity, atomic inputs and result, and no object globals. The local
+function is fixed and consumed once, outside the argument permutation.
+For example, [exchange](examples/exchange.no) permits either order.
+The source depth limit permits 254 atomic arguments. The graph depth
+limit of 256 admits up to 127 under the leading lambdas.
+
+The [indexed planner](formal/PlanTree.lean) follows leading binders
+and additive pairs. Erased binders affect lexical scope and leave
+the linear ranks unchanged. Each arm needs at least one linear object
+input. A leaf can read a matching linear local.
+Otherwise a unique global head must produce the requested type,
+with its erased type and natural parameters determined by
+[matching the result](formal/Pattern.lean). The planner rechecks
+the specialization and recurses on its linear arguments. The whole
+mixed plan shares a work budget of 16,384. Competing heads, unresolved
+parameters and cycles can prevent a plan even when a supplied graph checks.
+If matching fixes a parameter at `3`, a graph supplying `add 1 2`
+can pass LF conversion but falls outside this plan.
+
+#### Choosing among alternatives
+
+Each general read selects a binder of the required type and grade.
+A public mask has one set bit per matching position within that grade,
+up to 256 positions. Unrestricted globals follow unrestricted locals.
 [Routing.restore_hit](formal/Routing.lean) recovers the position in the
-combined context. A linear read at position `j` within its grade contributes
-weight `2^j` and count 1. An unrestricted read contributes two zeros.
+combined context. A linear read at position `j` contributes weight
+`2^j` and count 1. An unrestricted read contributes two zeros.
 
 [ReadMask.selection](formal/ReadMask.lean) proves that `z` selects a
-set bit of `M` at an index up to 255 exactly when there are naturals
-satisfying
+set bit of `M` exactly when there are naturals satisfying
 
 ```
 z * w = 2^255
@@ -348,32 +409,8 @@ lo + 1 + slack = z
 The first equation forces a power of two. The others force an odd
 quotient and a remainder below `z`.
 
-#### Two shapes of plan
-
-[Spine.lean](formal/Spine.lean) handles a goal of the form
-`F -o T₁ -o … -o Tₙ -o R` with `F = A₁ -o … -o Aₙ -o R`. It peels
-all leading linear arrows on both sides of the outermost arrow.
-The lists must have equal positive length and the results must agree.
-The specialized plan requires atomic `Tᵢ`, `Aᵢ` and `R`, with no object
-globals. Its terms bind `f` and the `n` arguments, then apply `f` to
-local variables, as in
-[exchange](examples/exchange.no). Exactly `n` weights must sum to
-`2^n - 1`. A repeated index would cause a carry, leaving fewer than
-`n` set bits. Thus every local occurs once.
-
-`Spine.cost` counts `8n + 1` gates and `11n + 4` slots plus one public
-slot per 31 bytes of UTF-8 source, rounding up. Even whitespace binds
-the plan. Compact replay reconstructs four additions and one product
-per argument. The opening sends `5n` private values. The field tape
-retains `6n` and commits `4n + 1` residual equations. The
-256-bit plan has the usual 4,096-slot limit. The address calculation
-allows up to 255 arguments. The signature depth limit of 256 permits
-at most 254 with atomic types. The graph reader also limits depth to
-256, so `n+1` lambdas above `n` applications and one variable fit up to
-`n = 127`.
-
-For the other goals, [Applications.lean](formal/Applications.lean) builds
-a bounded tree of typed alternatives. A branch can introduce a lambda
+For other monomorphic goals, [Applications.lean](formal/Applications.lean)
+builds a bounded tree of typed alternatives. A branch can introduce a lambda
 or additive pair, read a local or global, project a component or apply
 a function. For example, `(a -o r) -o (a & b) -o r` needs a projection
 inside the application `f (fst p)`.
@@ -410,7 +447,7 @@ zero. [Routing.compiled](formal/Routing.lean) proves that an active
 branch supplies typed evidence with its stated footprint and an
 inactive branch has zero footprint.
 
-The planner allows four nested descents into arguments. For example,
+This search allows four nested descents into arguments. For example,
 `f x y` places both arguments at the same level, while `f (g x)` uses
 two levels. Planning limits depth to 256 and visits to 16,384 across
 goal and elimination searches. Each alternative costs slots even if
@@ -421,7 +458,7 @@ whole plan. Failure to produce a plan or encode a term says nothing
 about uninhabitability.
 
 `Applications.text_evidence` gives a quantitative judgment under the
-decoded source assumptions for either shape. Products of two 256-bit
+decoded source assumptions. Products of two 256-bit
 words raise the bound to 512 bits. `Applications.frequent_link` requires frequent
 residual acceptance at **three** distinct certified primes for one
 fixed prepared opening with exact omitted definitions. The same

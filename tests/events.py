@@ -438,7 +438,8 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("%synth ident : pi (0 a : type). a -o a.")
     rows = trace(source, "ident = a x => x.")
     if lean:
-        run(lean, "--spine-plan", source, reject=True)
+        run(lean, "--spine-plan", source)
+        run(lean, "--spine-values", dag, source)
     reject(change(rows, "tvar", 4, lambda _: 1))
     reject(change(rows, "tbind", 5, lambda _: 1))
     reject(change(rows, "intro", 4, lambda row: row[5]))

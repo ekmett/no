@@ -1,13 +1,14 @@
 import CompareText
 import EventText
 import ReadMask
+import PermutationTape
 import Scalar
 import TermLink
 import UseCount
 
-/- A closed linear application. The checked source fixes the telescope
-   and the domains of the head function. The record chooses each read,
-   independently of every other occurrence, without a public term graph. -/
+/- The atomic linear application is a typed permutation of the local
+   arguments. Only the producer reads the proof graph. Reconstruct the
+   Core term from the checked addresses in argument order. -/
 namespace No.Spine
 open Core Record
 open Kernel (Grade)
@@ -78,30 +79,11 @@ def Problem.context (p : Problem) := p.locals.reverse ++ [arrows p.args p.result
 def grades (Γ : Ctx) := List.replicate Γ.length Grade.one
 def Problem.goal (p : Problem) := TermLink.target p.context (grades p.context) p.result
 
--- A block stores a public mask, the nine read slots and the running sum.
-def blocks (extra : Slots) : List Nat → Slots
-  | [] => extra
-  | m::ms => some m :: (List.replicate 10 none ++ blocks extra ms)
+def applyArgs (as : Ctx) (order : List Nat) (head : Evidence) : Evidence :=
+  (as.zip order).foldl (fun e arg => .app .one arg.1 e (.var arg.2)) head
 
-def gates : Nat → Nat → Nat → List Gate
-  | 0, _, prev => [.eq prev 3]
-  | n+1, i, prev => ReadMask.gates 1 2 i (i+1) ++
-    [.add prev (i+1) (i+10)] ++ gates n (i+11) (i+10)
-
-def plan (source : String) (p : Problem) : Plan :=
-  let ms := p.args.map (mask (directory p.locals))
-  ⟨256, some 0 :: some 1 :: some (2^255) :: some (2^p.locals.length-1) ::
-    blocks (Compare.publicWords source) ms, gates p.args.length 4 0⟩
-
--- Reconstruct exactly the term named by the address at each read.
--- Only the theorem uses this interpretation. The linker checks gates.
-def applyArgs (v : Values) : Ctx → Nat → Evidence → Evidence
-  | [], _, e => e
-  | a::as, i, e =>
-    applyArgs v as (i+11) (.app .one a e (.var (v (i+1)).log2))
-
-def term (p : Problem) (v : Values) : Evidence :=
-  TermLink.binders (grades p.context) (applyArgs v p.args 4 (.var p.locals.length))
+def body (p : Problem) (order : List Nat) :=
+  applyArgs p.args order (.var p.locals.length)
 
 def Result (Γ : Ctx) (t : Ty) (e : Evidence) (w c : Nat) :=
   Core.check Γ t e = true ∧
@@ -116,89 +98,56 @@ theorem varRead {Γ : Ctx} {i a} (slot : Γ[i]? = some a) :
     List.countP_replicate,Quantitative.linear]
   exact .read _
 
-theorem compiled {p : Problem} {as : Ctx} {i prev c extra e} {v : Values}
-    (unit : v 1 = 1) (power : v 2 = 2^255)
-    (fixed : ∀ j k, (blocks extra (as.map (mask (directory p.locals))))[j]? = some (some k) →
-      v (i+j) = k)
-    (start : Result p.context (arrows as p.result) e (2^p.locals.length + v prev) c)
-    (pass : Accept (gates as.length i prev) v) :
-    Result p.context p.result (applyArgs v as i e)
-      (2^p.locals.length + v 3) (c+as.length) := by
-  induction as generalizing i prev c e with
-  | nil =>
-    have eq : v prev = v 3 := pass (.eq prev 3) (by simp [gates])
-    rw [← eq]
-    exact start
-  | cons a as ih =>
-    simp only [List.length_cons,gates,independent] at pass
-    obtain ⟨⟨read,add⟩,more⟩ := pass
-    obtain ⟨j,_,hz,bit⟩ := ReadMask.read unit power read
-    have m : v i = mask (directory p.locals) a := fixed 0 _ rfl
-    rw [m,lookup] at bit
-    have hit : p.context[j]? = some a := by
-      rw [Problem.context,List.getElem?_append_left (List.getElem?_eq_some_iff.mp bit).choose]
-      exact bit
-    have arg := varRead hit
-    have step : v prev + v (i+1) = v (i+10) := by simpa [Accept, Gate.holds] using add
-    simp only [applyArgs,hz,Nat.log2_two_pow]
-    rw [List.length_cons,show c+(as.length+1) = c+1+as.length by omega]
-    refine ih (prev := i+10) ?_ ?_ more
-    · intro l k h
-      rw [Nat.add_assoc,Nat.add_comm 11]
-      exact fixed (l+11) k h
-    · refine ⟨Bool.and_eq_true_iff.mpr ⟨start.1,arg.1⟩,?_⟩
-      rw [← step,hz,← Nat.add_assoc]
-      exact .seq start.2 arg.2
+-- Keep the application lemma independent of how the permutation was
+-- encoded. Each supplied position has its original de Bruijn index.
+private theorem apply_ok {p : Problem} {as order e w c}
+    (hits : Permutation.Matches p.locals.reverse as order)
+    (start : Result p.context (arrows as p.result) e w c) :
+    Result p.context p.result (applyArgs as order e)
+      (w + Permutation.powerSum order) (c + as.length) := by
+  induction hits generalizing e w c with
+  | nil => exact start
+  | @cons j a as js hit _ ih =>
+    have slot : p.context[j]? = some a := by
+      rw [Problem.context,List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose]
+      exact hit
+    have arg := varRead slot
+    have step : Result p.context (arrows as p.result) (.app .one a e (.var j))
+        (w + 2^j) (c+1) :=
+      ⟨Bool.and_eq_true_iff.mpr ⟨start.1,arg.1⟩,.seq start.2 arg.2⟩
+    simpa [applyArgs,Permutation.powerSum,Nat.add_assoc,Nat.add_comm 1] using ih step
+
+theorem compiled {p : Problem} {order}
+    (assigned : Permutation.Assigned p.locals.reverse p.args order) :
+    Result p.context p.result (body p order) (2^p.context.length-1) p.context.length := by
+  have head : p.context[p.locals.length]? = some (arrows p.args p.result) := by
+    simp [Problem.context]
+  have built := apply_ok assigned.1 (varRead head)
+  have weight : Permutation.powerSum order = 2^p.locals.length-1 := by
+    simpa [Permutation.powerSum] using Permutation.weight assigned
+  have length : p.args.length = p.locals.length := by
+    simpa using assigned.1.length_eq.symm.trans assigned.2.length_eq
+  have width : p.context.length = p.locals.length+1 := by simp [Problem.context]
+  rw [weight,show 2^p.locals.length + (2^p.locals.length-1) = 2^p.context.length-1 by
+      rw [width,Nat.pow_succ]; have := Nat.two_pow_pos p.locals.length; omega,
+    show 1 + p.args.length = p.context.length by omega] at built
+  exact built
 
 -- All n+1 inputs are linear, including the function. Exactly n+1 reads
 -- with the full weight have no carries, by UseCount.Cert.tight.
 private theorem full (n : Nat) :
     UseCount.population (2^n-1) = n ∧ UseCount.bits (2^n-1) = Footprint.full n := by
-  induction n with
-  | zero =>
-    refine ⟨by simp,?_⟩
-    funext i
-    simp [Footprint.full,Usage.units,Footprint.zero]
-  | succ n ih =>
-    rw [show 2^(n+1)-1 = (2^n-1)+(2^n-1)+1 by
-      rw [Nat.pow_succ]; have := Nat.two_pow_pos n; omega]
-    refine ⟨by rw [UseCount.pop_bind,ih.1],?_⟩
-    funext i
-    cases i with
-    | zero => simp [UseCount.bits,Footprint.full,Usage.units]; omega
-    | succ i =>
-      rw [UseCount.bits,show ((2^n-1)+(2^n-1)+1)/2 = 2^n-1 by omega,ih.2]
-      simp [Footprint.full,List.replicate_succ,Usage.units]
+  have hits := Permutation.sparse (show (List.range n).Nodup from List.nodup_range)
+  rw [Permutation.sum_range,List.length_range] at hits
+  refine ⟨hits.1,?_⟩
+  funext i
+  rw [hits.2,List.nodup_range.count]
+  simp [Footprint.full,Usage.units,List.getElem?_replicate]
 
-theorem transfer {p : Problem} {source inputs xs}
-    (size : p.args.length = p.locals.length)
-    (ready : prepare (plan source p) inputs = some xs)
-    (ok : Record.check (plan source p) inputs = true) :
-    Levels.accepts p.goal (term p (values xs)) = true := by
-  have bind := (prepare_iff.mp ready).1
-  obtain ⟨ys,also,_,pass⟩ := check_iff.mp ok
-  obtain rfl := also.unique bind
-  let v := values ys
-  have zero : v 0 = 0 := Scalar.constant bind rfl
-  have one : v 1 = 1 := Scalar.constant bind rfl
-  have power : v 2 = 2^255 := Scalar.constant bind rfl
-  have last : v 3 = 2^p.locals.length-1 := Scalar.constant bind rfl
-  have head : p.context[p.locals.length]? = some (arrows p.args p.result) := by
-    simp [Problem.context]
-  have start := varRead head
-  have fixed (j k) (h : (blocks (Compare.publicWords source)
-      (p.args.map (mask (directory p.locals))))[j]? = some (some k)) : v (4+j) = k := by
-    rw [Nat.add_comm]
-    exact Scalar.constant bind h
-  have built := compiled (p:=p) (as:=p.args) (prev:=0) one power fixed
-    (by simpa only [zero,Nat.add_zero] using start :
-      Result p.context (arrows p.args p.result) (.var p.locals.length)
-        (2^p.locals.length + v 0) 1) pass
-  obtain ⟨typed,used⟩ := built
-  have width : p.context.length = p.locals.length+1 := by simp [Problem.context]
-  rw [last,show 2^p.locals.length + (2^p.locals.length-1) = 2^p.context.length-1 by
-      rw [width,Nat.pow_succ]; have := Nat.two_pow_pos p.locals.length; omega,
-    show 1 + p.args.length = p.context.length by omega] at used
+theorem close {p : Problem} {order}
+    (assigned : Permutation.Assigned p.locals.reverse p.args order) :
+    Levels.accepts p.goal (TermLink.binders (grades p.context) (body p order)) = true := by
+  obtain ⟨typed,used⟩ := compiled assigned
   have all := used.tight (full p.context.length).1
   rw [(full p.context.length).2] at all
   apply TermLink.close
@@ -207,21 +156,6 @@ theorem transfer {p : Problem} {source inputs xs}
     simp [grades,List.countP_replicate,Quantitative.linear]
   rw [if_pos ⟨List.length_replicate,List.length_replicate,typed⟩,count]
   exact (Footprint.exhausts _ _).mpr all
-
-theorem cost (p : Problem) (source : String) :
-    (plan source p).slots.length = 4 + 11 * p.args.length + (Compare.publicWords source).length ∧
-    (plan source p).gates.length = 8 * p.args.length + 1 := by
-  have words (ms : List Nat) (extra : Slots) :
-      (blocks extra ms).length = 11 * ms.length + extra.length := by
-    induction ms with
-    | nil => simp [blocks]
-    | cons m ms ih => simp [blocks,ih]; omega
-  have rows (n i prev : Nat) : (gates n i prev).length = 8*n + 1 := by
-    induction n generalizing i prev with
-    | zero => simp [gates]
-    | succ n ih => simp [gates,ReadMask.gates,ih]; omega
-  simp [plan,words,rows]
-  omega
 
 -- The signature parser independently caps depth at 256. The producer
 -- also obeys the graph decoder's depth and expansion bounds. Neither
@@ -274,22 +208,59 @@ private def indices (g : EventText.Graph) (n : Nat) : Option (List Nat) := do
   guard (g.code i = some (.var n))
   return order
 
-private def assignment (p : Problem) (order : List Nat) : List Nat := Id.run do
-  let table := directory p.locals
-  let mut total := 0
-  let mut inputs := #[]
-  for j in order, a in p.args do
-    total := total + 2^j
-    for x in ReadMask.witness 255 (mask table a) j do
-      inputs := inputs.push x
-    inputs := inputs.push total
-  return inputs.toList
+-- The nearest argument has de Bruijn index zero. The function at
+-- index n is read exactly once and is absent from the permutation.
+def compile (p : Problem) : Option PermutationTape.Block :=
+  PermutationTape.build p.locals.reverse p.args 0
 
-def inputs (p : Problem) (g : EventText.Graph) : Option (List Nat) := do
-  return assignment p (← indices g p.locals.length)
+def plan (source : String) (b : PermutationTape.Block) : Plan :=
+  ⟨256,b.slots ++ Compare.publicWords source,b.gates⟩
+
+def inputs (p : Problem) (b : PermutationTape.Block) (g : EventText.Graph) : Option (List Nat) :=
+  (indices g p.locals.length).bind b.inputs
+
+def term (p : Problem) (b : PermutationTape.Block) (v : Values) : Evidence :=
+  TermLink.binders (grades p.context) (body p (b.order v))
+
+variable {p : Problem} {b : PermutationTape.Block} {source : String} {record xs : List Nat}
+
+theorem assigned (emitted : compile p = some b)
+    (ready : prepare (plan source b) record = some xs)
+    (ok : Record.check (plan source b) record = true) :
+    Permutation.Assigned p.locals.reverse p.args (b.order (values xs)) := by
+  have bind := (prepare_iff.mp ready).1
+  obtain ⟨ys,also,_,pass⟩ := check_iff.mp ok
+  obtain rfl := also.unique bind
+  apply PermutationTape.sound emitted _ pass
+  intro j k hit
+  rw [Nat.zero_add]
+  apply Scalar.constant bind
+  change (b.slots ++ Compare.publicWords source)[j]? = some (some k)
+  rwa [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose]
+
+theorem transfer (emitted : compile p = some b)
+    (ready : prepare (plan source b) record = some xs)
+    (ok : Record.check (plan source b) record = true) :
+    Levels.accepts p.goal (term p b (values xs)) = true :=
+  close (assigned emitted ready ok)
+
+theorem derives (emitted : compile p = some b)
+    (ready : prepare (plan source b) record = some xs)
+    (ok : Record.check (plan source b) record = true) :
+    Core.Has [] (erase (term p b (values xs))) p.goal :=
+  Levels.derives (transfer emitted ready ok)
+
+theorem cost (emitted : compile p = some b) (source : String) :
+    (plan source b).slots.length ≤ 1 + 3*p.args.length + (Compare.publicWords source).length ∧
+    (plan source b).gates.length ≤ 2*p.args.length := by
+  obtain ⟨slots,gates⟩ := PermutationTape.cost emitted
+  exact ⟨by simpa [plan] using Nat.add_le_add_right slots (Compare.publicWords source).length,gates⟩
 
 #print axioms lookup
 #print axioms compiled
+#print axioms close
+#print axioms assigned
 #print axioms transfer
+#print axioms derives
 #print axioms cost
 end No.Spine

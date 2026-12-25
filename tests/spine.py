@@ -1,4 +1,5 @@
 """The source fixes a typing problem. Each opening chooses a quantitative derivation."""
+from itertools import accumulate, permutations, product
 from pathlib import Path
 import subprocess
 import sys
@@ -18,8 +19,8 @@ def run(tool, *args, reject=False):
     return p.stdout
 
 
-def compile_term(text):
-    term.write_text(f"use = {text}.")
+def compile_term(text, query="use"):
+    term.write_text(f"{query} = {text}.")
     graph = run(check, "--compile-proof", term, source)
     term.unlink()
     dag.write_text(graph)
@@ -43,17 +44,19 @@ def swap_vars(graph, i, j):
     return "\n".join(swap.get(row, row) for row in graph.split("\n"))
 
 
-def record(masks, weights, *, borrow=False):
-    # An independent witness, including for candidates the DAG reader rejects.
-    words, total = [], 0
-    for mask, z in zip(masks, weights, strict=True):
-        q, lo = divmod(mask, z)
-        if borrow and q % 2 == 0:
-            q, lo = q - 1, lo + z
-        total += z
-        words.extend([z, (1 << 255) // z, q // 2, q // 2 * 2, q, q * z,
-                      lo, lo + 1, max(0, z - lo - 1), total])
-    return "$values " + " ".join(map(str, words)) + "\n"
+def record(labels, *arms, compact=False):
+    # In these examples the locals and demands have the same type order.
+    # Derive the record from the chosen weights, independently of the plan.
+    words = []
+    for weights in arms:
+        for z in weights:
+            words.extend([z, (1 << 255) // z])
+        if compact:
+            continue
+        for label in dict.fromkeys(reversed(labels)):
+            group = [z for t, z in zip(labels, weights, strict=True) if t == label]
+            words.extend(list(accumulate(group))[1:-1])
+    return ("$boundary " if compact else "$values ") + " ".join(map(str, words)) + "\n"
 
 
 def refute(candidate, failures=None):
@@ -75,14 +78,14 @@ def refute(candidate, failures=None):
             bad.append(op)
             continue
         kept.append(line)
-    assert bad and (failures is None or bad == failures), bad
+    assert bad and (failures is None or sorted(bad) == sorted(failures)), bad
     weakened.write_text("\n".join(kept) + "\n")
     run(replay, "--boundary", weakened, full)
     run(lean, "--link-spine", source, weakened, full, reject=True)
 
 
-def encode(body):
-    graph = compile_term(body)
+def encode(body, query="use"):
+    graph = compile_term(body, query)
     values = run(lean, "--spine-values", dag, source)
     dag.unlink()
     full.write_text(values)
@@ -104,14 +107,10 @@ def splice_reads(x, y):
     return x[:cut] + y[cut:]
 
 
-def prove(name, body, weights=None):
-    graph, values = encode(body)
-    if weights:
-        assert values == record((5, 2, 5), weights)
+def prove(name, body, query="use"):
+    graph, _ = encode(body, query)
     nonce, proof, short = (root / (name + ext) for ext in (".nonce", ".proof", ".open"))
     short.write_text(run(replay, "--boundary", plan, full))
-    if weights:
-        assert len(short.read_text().split()) - 1 == 5 * len(weights)
     pin = run(replay, "--commit", plan, short, nonce).strip()
     claim = run(replay, "--prove-fri", pin, plan, full, nonce, proof).strip()
     for opening in (full, short):
@@ -127,8 +126,10 @@ with tempfile.TemporaryDirectory() as tmp:
     goal = ("a : type. b : type. %synth use : "
             "pi (1 f : a -o b -o a -o b) (1 x : a) (1 y : b) (1 z : a). b.")
     plan_for(goal)
-    graph, first, (pin, nonce, claim, proof) = prove("first", "f x y z => f x y z", (4, 2, 1))
-    _, second, _ = prove("second", "f x y z => f z y x", (1, 2, 4))
+    graph, first, (pin, nonce, claim, proof) = prove("first", "f x y z => f x y z")
+    assert full.read_text() == record("aba", (4, 2, 1))
+    _, second, _ = prove("second", "f x y z => f z y x")
+    assert full.read_text() == record("aba", (1, 2, 4))
     run(replay, "--verify-projection", pin, plan, second, nonce, claim, proof, reject=True)
     source.write_text(goal + "\n")
     run(lean, "--link-spine", source, plan, first, reject=True)
@@ -151,18 +152,29 @@ with tempfile.TemporaryDirectory() as tmp:
     for bad in [swap_vars(graph, 2, 1), graph.replace("var 3", "var 4"), graph.replace("bind use", "bind other")]:
         reject_graph(bad)
 
-    # Wrong type with exact coverage. Duplicate and missing addresses with correct types.
-    refute(record((5, 2, 5), (2, 4, 1)), ["add", "add"])
+    # Swapping unlike types preserves the grand total but spoils both
+    # class totals. Duplicating either a spoils just its own total.
+    refute(record("aba", (2, 4, 1)), ["add", "eq"])
     for weights in [(4, 2, 4), (1, 2, 1)]:
-        refute(record((5, 2, 5), weights), ["eq"])
+        refute(record("aba", weights), ["add"])
 
-    # A missing middle bit cannot be borrowed from the remainder.
-    plan_for(goal.replace("a -o b -o a", "a -o a -o a"))
-    refute(record((5, 5, 5), (4, 2, 1), borrow=True), ["add"])
+    # Unrestricted reads still test one selected bit. With mask 5 and
+    # z = 2, using quotient 1 would require an out-of-range remainder 3.
+    plan_for("a : type. b : type. %synth use : a -> b -> a -> a.")
+    refute(f"$values 2 {1 << 254} 0 0 1 2 3 4 0\n", ["add"])
 
-    # 5 + 1 + 1 = 7 and each quotient is odd. Only divisibility excludes 5.
+    # 5 + 1 + 1 = 7. Only divisibility excludes the non-power 5.
     plan_for("a : type. %synth use : (a -o a -o a -o a) -o a -o a -o a -o a.")
-    refute(record((7, 7, 7), (5, 1, 1)), ["mul"])
+    refute(record("aaa", (5, 1, 1)), ["mul"])
+
+    # Two sparse classes have independent intermediate sums. The
+    # nearest binder is a b, although the first argument asks for a.
+    plan_for("a : type. b : type. r : type. %synth use : "
+             "(a -o b -o a -o b -o a -o b -o r) -o a -o b -o a -o b -o a -o b -o r.")
+    compact = boundary("f x y z u v w => f v u x w z y")
+    weights = (2, 4, 32, 1, 8, 16)
+    assert full.read_text() == record("ababab", weights)
+    assert compact == record("ababab", weights, compact=True).split()
 
     # The domains differ only in the grade of a nested arrow.
     plan_for("a : type. b : type. r : type. %synth use : "
@@ -279,5 +291,63 @@ with tempfile.TemporaryDirectory() as tmp:
         tree = f"({tree} & {tree})"
     source.write_text(f"a : type. %synth use : a -o {tree}.")
     run(lean, "--spine-plan", source, reject=True)
+
+    # Later erased binders shift both indices in x's type. They do
+    # not occupy positions in the linear permutation.
+    plan_for("src : nat -> type -> type. out : nat -> type -> type. "
+             "send : {0 k : nat} -> {0 t : type} -> src k t -o t -o out k t. "
+             "%synth use : pi (0 n : nat) (0 a : type) (1 x : src n a) "
+             "(0 b : type) (0 m : nat) (1 y : a). out n a.")
+    assert encode("n a x b m y => send x y")[1] == record("xy", (2, 1))
+
+    # Conversion alone permits a different erased argument. The
+    # source-only plan inferred the literal and has no choice for it.
+    families = "p : nat -> type. q : nat -> type. "
+    plan_for(families + "k : pi (0 n : nat). p n -o q n. %synth use : p 3 -o q 3.")
+    encode("x => k 3 x")
+    compile_term("x => k (add 1 2) x")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # Instantiating t at nat turns the ordinary argument of k into a
+    # nondependent natural input. Its producer still spends x once.
+    plan_for("a : type. p : type -> type. k : pi (0 t : type). t -o p t. "
+             "c : a -o nat. %synth use : a -o p nat.")
+    encode("x => k nat (c x)")
+
+    # A constant result leaves the index unresolved even when LF
+    # accepts a concrete witness.
+    source.write_text(families + "k : pi (0 n : nat). p 3 -o q 0. %synth use : p 3 -o q 0.")
+    compile_term("x => k 3 x")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Check specialization, grade, ambiguous heads, termination and arity.
+    # Four demands for three inputs must fail before a carry can make
+    # 1 + 1 + 1 + 4 look like 1 + 2 + 4.
+    for clause in [
+        "k : pi (0 n : nat). p n -o q n. %synth use : p 4 -o q 3.",
+        "k : pi (0 n : nat). p n -> q n. %synth use : p 3 -o q 3.",
+        "f : p 3 -o q 3. g : p 3 -o q 3. %synth use : p 3 -o q 3.",
+        "k : pi (0 n : nat). q (add n 1) -o q n. %synth use : q 0.",
+        "k : pi (0 n : nat). p n -o p n -o p n -o p n -o q n. "
+        "%synth use : p 3 -o p 3 -o p 3 -o q 3.",
+    ]:
+        source.write_text(families + clause)
+        run(lean, "--spine-plan", source, reject=True)
+
+    # The source fixes both pack/finish trees. Enumerate the independent
+    # input permutations, with the nearest binder z at weight one.
+    source = Path(__file__).resolve().parents[1] / "examples" / "route.no"
+    plan.write_text(run(lean, "--spine-plan", source))
+    opening = root / "route.boundary"
+    arms = {f"finish (pack {x} {y}) {z}": tuple(1 << "zyx".index(v) for v in (x, y, z))
+            for x, y, z in permutations("xyz")}
+    for left, right in product(arms, repeat=2):
+        _, values = encode(f"n a x y z => <{left}, {right}>", "route")
+        assert values == record("aaa", arms[left], arms[right])
+        opening.write_text(record("aaa", arms[left], arms[right], compact=True))
+        run(lean, "--link-spine", source, plan, opening)
+    # Totals of six and eight compensate globally. Each arm needs seven.
+    refute(record("aaa", (1, 1, 4), (2, 2, 4)), ["add", "add"])
+    prove("route", "n a x y z => <finish (pack x y) z, finish (pack z y) x>", "route")
 
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

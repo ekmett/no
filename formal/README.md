@@ -493,27 +493,42 @@ generating equations.
 ### Linear applications from the source alone
 
 The [spine commands](../BACKEND.md#linear-applications-from-the-source-alone)
-move the choice of term into the opening for nondependent, monomorphic
-goals. Only the producer needs the
-LF graph. [ReadMask.lean](ReadMask.lean) characterizes the equations
-for reading one set bit of a mask. [Spine.lean](Spine.lean) identifies
-the set bits with binders of the required type. The specialized plan
-uses a fixed linear head with atomic arguments and result, atomic local
-inputs and no object globals. Here the source determines the read count
-and the weight sum suffices for `UseCount.Cert.tight`.
+build the arithmetic plan from the public source. Only the producer
+reads the LF graph. [Exchange](../examples/exchange.no) has a fixed
+local function and two linear arguments. [Route](../examples/route.no)
+uses indexed library functions and two additive arms. A compact
+opening reveals the binder order in each arm.
 
-[Routing.lean](Routing.lean) tracks both weight and count for a tree
-of possible derivations. A selected alternative contributes evidence
-and the other contributes an empty footprint. An additive pair requires
-evidence in both arms with matching footprints. A case uses this same
-constraint on its two handlers and adds the subject's footprint. The
-planner follows applications and projections from a linear head to a
-sum. Case subjects headed by unrestricted locals or globals require
-an explicit graph. The read mask for each
-grade uses its own index space. Restoring the original index connects
-the selected address to the typing context. [Applications.lean](Applications.lean)
-links a full or reconstructed record to the decoded goal under the
-unrestricted global declarations. The bounded planner may omit valid terms.
+[Permutation.lean](Permutation.lean) characterizes the orders that
+use each input once at the required type. For a class of equal types,
+count the reads and add their power-of-two weights. The sum must be
+the mask of the original binder ranks in that class. With exactly
+as many reads as set bits, a carry is impossible.
+[PermutationTape.lean](PermutationTape.lean) checks each weight by
+factoring `2^255` and computes a separate total for each class.
+`PermutationTape.opening` identifies the canonical private values
+inside a larger plan and the unique compact opening for that record.
+[Spine.lean](Spine.lean) turns the selected order into a closed
+application of the fixed function.
+
+For mixed binders, [Pattern.lean](Pattern.lean) matches each required
+result against the output of a declaration to determine its erased
+arguments. [PlanTree.lean](PlanTree.lean) checks the resulting application
+tree and assigns its linear reads. Each additive arm must exhaust the
+whole linear context independently. [`Applications.mixed_readback`](Applications.lean)
+uses `PlanTree.readback` to show that successful `--spine-values` on
+this path yields a verified term for the given graph, including its
+erased arguments.
+The verifier establishes typing and resource use for the reconstructed
+term from the source and opening alone.
+
+When a monomorphic goal allows different application trees,
+[Routing.lean](Routing.lean) tracks both weight and count across
+alternatives. A selected branch supplies evidence and an inactive
+branch has zero footprint. [ReadMask.lean](ReadMask.lean) checks a
+single address within its grade. Case subjects headed by unrestricted
+locals or globals require an explicit graph. The bounded planner
+can omit valid terms.
 
 ### Natural quantification
 
@@ -1043,7 +1058,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.IndexEvents.sound and motiveArg_iff](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural, type and motive arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for supported flows. An erased subterm contributes zero after independent scope and type checks. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.values_evidence, text_evidence and frequent_link](EventProof.lean) | The producer's record contains the inputs extracted from the rows. Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
-| [No.Spine.transfer](Spine.lean) and [No.Routing.compiled](Routing.lean) | A specialized linear application supplies closed evidence. In the general plan active branches yield typed evidence with a checked footprint and inactive branches consume nothing. | [Application trees and projections](../tests/spine.py) |
+| [No.Permutation.assigned_iff](Permutation.lean) and [No.PermutationTape.sound](PermutationTape.lean) | Equal counts and matching sums in each class characterize type-preserving permutations. An accepted block selects such an order. | [Permuting linear inputs](../BACKEND.md#permutations-within-a-type) |
+| [No.Spine.transfer](Spine.lean) and [No.PlanTree.filled](PlanTree.lean) | A specialized linear application supplies closed evidence. Matching reads in a validated indexed application tree give typed evidence with their combined weight and count. | [Indexed inputs](../examples/route.no) |
+| [No.Routing.compiled](Routing.lean) | In the general plan active branches yield typed evidence with a checked footprint and inactive branches consume nothing. | [Application trees and projections](../tests/spine.py) |
 | [No.Applications.text_evidence and frequent_link](Applications.lean) | A source-linked opening yields quantitative evidence for the decoded goal under its global assumptions. Frequent residual acceptance at three distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Distinct applications under one plan](../tests/spine.py) |
 | [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |
 | [No.TermLink.sound](LinkedText.lean) | Linked acceptance ties the graph's decoded claim and syntax to the reconstructed instruction stream. | [Swap replay](../PROOFS.md) |

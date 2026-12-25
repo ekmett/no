@@ -1,6 +1,7 @@
 import Candidates
 import Residual
 import Routing
+import PlanTree
 
 /- Build a finite family of typed introductions and neutral elimination
    paths. The compiler is a search policy. Any well-typed family satisfies
@@ -246,39 +247,95 @@ structure Compiler (s : EventText.Signature) where
     Quantitative.verify s.globals (List.replicate s.globals.length .many)
       s.target.ty (evidence (values xs)) [] = some []
 
--- The source-only routing family has no type-level binder or choice
--- of type argument. Keep those obligations on the exact graph path.
+-- A type-level binder requires the mixed evaluator. Otherwise use the
+-- Core derivation, which also supports dynamic choices of eliminator.
 private def simple : Ty → Bool
   | .allTy _ => false
   | .arr a b _ | .both a b => simple a && simple b
   | .neg a => simple a
   | _ => true
 
-def compile (source : String) (s : EventText.Signature) : Option (Compiler s) := do
-  guard (simple s.target.ty && s.globals.all simple)
+private def compileCore (source : String) (s : EventText.Signature) : Option (Compiler s) := do
   if empty : s.globals = [] then
     if let some h := Spine.shape s then
-      return ⟨Spine.plan source h.problem, Spine.inputs h.problem, Spine.term h.problem, rfl, by
-        intro inputs xs ready ok
-        have proof := Spine.transfer h.size ready ok
-        rw [Levels.accepts_eq,Quantitative.closed,decide_eq_true_eq] at proof
-        rw [empty,h.goal]
-        exact proof⟩
+      match emitted : Spine.compile h.problem with
+      | none => failure
+      | some b =>
+        return ⟨Spine.plan source b, Spine.inputs h.problem b, Spine.term h.problem b, rfl, by
+          intro inputs xs ready ok
+          have proof := Spine.transfer emitted ready ok
+          rw [Levels.accepts_eq,Quantitative.closed,decide_eq_true_eq] at proof
+          rw [empty,h.goal]
+          exact proof⟩
   let r ← derive s
   return ⟨plan source r, fun g => (produce g r 0 g.root false).map Output.cells,
     term r, rfl, fun ready ok => transfer r ready ok⟩
 
+-- Both branches retain the source interpretation, including the
+-- declaration order under which each reconstructed term is checked.
+inductive Program (source : String) (h : EventText.Header) where
+  | core (s : EventText.Signature) (parsed : EventText.core h = some s) (p : Compiler s)
+  | mixed (p : PlanTree.Program h)
+
+namespace Program
+variable {source : String} {h : EventText.Header}
+
+def tape : Program source h → Plan
+  | .core _ _ p => p.tape
+  | .mixed p => p.plan source
+
+def inputs : Program source h → EventText.Graph → Option (List Nat)
+  | .core _ _ p => p.inputs
+  | .mixed p => p.inputs source
+
+theorem width (p : Program source h) : p.tape.width = 256 := by
+  cases p with
+  | core _ _ p => exact p.width
+  | mixed _ => rfl
+
+def Valid (v : Values) : Program source h → Prop
+  | .core s _ p =>
+    Quantitative.verify s.globals (List.replicate s.globals.length .many)
+      s.target.ty (p.evidence v) [] = some [] ∧
+    Has s.globals (erase (p.evidence v)) s.target.ty
+  | .mixed p =>
+    let Γ := p.declarations.map Index.normal
+    let a := Index.normal p.target
+    Index.verify Γ a (p.evidence v) = true ∧
+    (∀ w R ρ δ μ, Index.Valid w R ρ Γ δ μ → Index.holds w R ρ a δ μ) ∧
+    Usage.run ((p.evidence v).flow (Index.signature Γ)) [] = some []
+
+theorem sound (p : Program source h) {words xs}
+    (ready : prepare p.tape words = some xs)
+    (ok : Record.check p.tape words = true) : p.Valid (values xs) := by
+  cases p with
+  | core _ _ p =>
+    have proof := p.valid ready ok
+    exact ⟨proof,(Quantitative.sound proof).1⟩
+  | mixed p =>
+    have proof := PlanTree.transfer (source:=source) p ready ok
+    exact ⟨proof,Index.verifiedIn proof⟩
+end Program
+
+def compile (source : String) (h : EventText.Header) : Option (Program source h) := do
+  match parsed : EventText.core h with
+  | some s =>
+    if simple s.target.ty && s.globals.all simple then
+      return .core s parsed (← compileCore source s)
+  | none => pure ()
+  return .mixed (← PlanTree.compile h)
+
 structure Target (source : String) where
-  signature : EventText.Signature
-  program : Compiler signature
+  header : EventText.Header
+  program : Program source header
   text : String
-  parsed : EventText.signature source = some signature
-  built : compile source signature = some program
+  parsed : EventText.header source = some header
+  built : compile source header = some program
   rendered : text = Compare.render program.tape
   decoded : TextRecord.decodePlan text = some program.tape
 
 def target (source : String) : Option (Target source) := do
-  match parsed : EventText.signature source with
+  match parsed : EventText.header source with
   | none => failure
   | some s =>
     match built : compile source s with
@@ -296,7 +353,7 @@ def planText (source : String) : Option String := do
 
 def valuesText (dag source : String) : Option String := do
   let t ← target source
-  let g ← EventText.graph t.signature dag
+  let g ← EventText.readGraph t.header dag
   let inputs ← t.program.inputs g
   guard (Record.check t.program.tape inputs)
   let record := Compare.words inputs ++ "\n"
@@ -317,22 +374,38 @@ theorem produced {dag source record} (ok : valuesText dag source = some record) 
   obtain ⟨t,ht,g,_,js,_,valid,read,rfl⟩ := ok
   exact ⟨t.text, by simp [planText,ht], by simp [linkText,ht,read,valid,guard]⟩
 
+-- The mixed producer has a stronger obligation than inhabitation.
+-- Its reconstructed term must read the very graph it was given.
+theorem mixed_readback {source dag record h} {p : PlanTree.Program h}
+    (ok : valuesText dag source = some record)
+    (parsed : EventText.header source = some h)
+    (built : compile source h = some (.mixed p)) :
+    ∃ g words xs, EventText.readGraph h dag = some g ∧
+      Boundary.record (p.plan source) record = some words ∧
+      prepare (p.plan source) words = some xs ∧
+      IndexEvents.Reads g [] g.root (p.evidence (values xs)) ∧
+      Index.verify (p.declarations.map Index.normal) (Index.normal p.target)
+        (p.evidence (values xs)) = true := by
+  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨s,program,_,hp,hb,_,_⟩,_,g,graph,words,inputs,valid,read,rfl⟩ := ok
+  obtain rfl := Option.some.inj (hp.symm.trans parsed)
+  obtain rfl := Option.some.inj (hb.symm.trans built)
+  obtain ⟨xs,ready,reads⟩ := PlanTree.readback (source:=source) (p:=p) (g:=g) inputs
+  exact ⟨g,words,xs,graph,read,ready,reads,PlanTree.transfer p ready valid⟩
+
 theorem text_evidence {source tape record} (ok : linkText source tape record = true) :
-    ∃ s, ∃ p : Compiler s, ∃ inputs xs, EventText.signature source = some s ∧
+    ∃ s, ∃ p : Program source s, ∃ inputs xs, EventText.header source = some s ∧
       compile source s = some p ∧ tape = Compare.render p.tape ∧
       TextRecord.decodePlan tape = some p.tape ∧
       Boundary.record p.tape record = some inputs ∧
       prepare p.tape inputs = some xs ∧
-      Quantitative.verify s.globals (List.replicate s.globals.length .many) s.target.ty
-        (p.evidence (values xs)) [] = some [] ∧
-      Has s.globals (erase (p.evidence (values xs))) s.target.ty := by
+      p.Valid (values xs) := by
   simp [linkText,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,_,rfl,inputs,data,checked⟩ := ok
   obtain ⟨xs,bind,ran,_⟩ := check_iff.mp checked
   have ready := prepare_iff.mpr (And.intro bind ran)
-  have proof := t.program.valid ready checked
-  exact ⟨t.signature,t.program,inputs,xs,t.parsed,t.built,t.rendered,t.decoded,data,ready,
-    proof,(Quantitative.sound proof).1⟩
+  exact ⟨t.header,t.program,inputs,xs,t.parsed,t.built,t.rendered,t.decoded,data,ready,
+    t.program.sound ready checked⟩
 
 -- Multiplication of two witness words has a 512-bit bound. Frequent
 -- acceptance at three distinct, certified primes suffices under the
@@ -360,6 +433,7 @@ theorem frequent_link {source tape record p inputs xs qs}
   simp [linkText,ht,opening,checked,guard]
 
 #print axioms produced
+#print axioms mixed_readback
 #print axioms text_evidence
 #print axioms frequent_link
 end No.Applications

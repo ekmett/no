@@ -5,7 +5,7 @@ import Compare
    a public or previously constrained mask, independent of its density. -/
 namespace No.ReadMask
 
-private theorem divisor {x y d : Nat} (product : x*y = 2^d) :
+theorem divisor {x y d : Nat} (product : x*y = 2^d) :
     ∃ j ≤ d, x = 2^j := by
   induction d generalizing x y with
   | zero =>

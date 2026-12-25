@@ -96,9 +96,13 @@ structure Statement where
 def Statement.globals (s : Statement) := s.declarations.map normal
 def Statement.goal (s : Statement) := normal s.target
 
-def model (s : Header) (graph : Graph) : Option Statement := do
+def profile (s : Header) : Option (List Ty × Ty) := do
   let globals ← s.objects.mapM fun obj => readTy [] obj.2
   let goal ← readTy [] s.target
+  return (globals,goal)
+
+def model (s : Header) (graph : Graph) : Option Statement := do
+  let (globals,goal) ← profile s
   return ⟨graph,globals,goal⟩
 
 def statement (s : Header) (dag : String) := (readGraph s dag).bind (model s)
@@ -179,13 +183,13 @@ mutual
     | .ty a xs => .ty (rebind a) (argsRebind xs)
 end
 
-private def specializeNat (b : Ty) (x : Ix) : Option Ty := do
+def specializeNat (b : Ty) (x : Ix) : Option Ty := do
   guard (fitsNat b x)
   let t := inst b x
   guard (bounded t)
   return t
 
-private def specializeTy (b a : Ty) : Option Ty := do
+def specializeTy (b a : Ty) : Option Ty := do
   guard (fitsType b a)
   let t := instTy b a
   guard (bounded t)
