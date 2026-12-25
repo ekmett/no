@@ -107,7 +107,22 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("cancel : int -> type = x => not (ne (sub (add x 1) 1) x). %query cancel _.\n")
     values(source, "8", (126,))
     values(source, "8", (127,), reject=True)
+    values(source, "16", (127,))
     for bits in ("0", "9", "264"):
         run(lean, "--signed-plan", bits, source, reject=True)
+
+    # Both completions agree on a visible x. The first multiplies by
+    # two before cancellation. The second has only a unit factor.
+    source.write_text("times : nat -> nat -> type = x y => lt x 2 & lt y 2 & "
+                      "not (ne (sub (mul (sub 2 y) 64) (mul (sub 2 y) 64)) 0). "
+                      "%query times _ _.")
+    for x in (0, 1):
+        for y in (0, 1):
+            values(source, "8", (x, y), reject=(y == 0))
+            values(source, "16", (x, y))
+    # An unused argument still crosses the signed boundary and must fit.
+    source.write_text("extra : nat -> int -> type = n i => lt n 3. %query extra 0 (-129).")
+    run(lean, "--signed-plan", "8", source, reject=True)
+    values(source, "16", (0, -129))
 
 print("Signed arithmetic: both endpoints, aliases, widening, overflow, full and compact proofs")

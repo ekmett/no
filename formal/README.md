@@ -83,26 +83,32 @@ decoded declaration list.
 
 The proof allows finite sequences of beta reduction, unfolding,
 projections, case selection, unpacking, double negation, natural sums
-and products and earlier exact-index constructor steps, including under
-binders. An independent field and a direct recursive field cannot reach
-the same reduct. Two accepted signatures with a common reduct agree on
-their recursive positions. Reverse steps and later substitution of the
-family for a type parameter have checked counterexamples. The theorem
+and products, earlier exact-index constructor steps and the installed
+quotient equation, including under binders. An independent field
+and a direct recursive field cannot reach the same reduct. Two accepted
+signatures with a common reduct agree on their recursive positions.
+Reverse steps and later substitution of the family for a type parameter
+have checked counterexamples. The theorem
 does not establish semantic positivity, termination, confluence or
 coverage of all Rust conversion rules. Eta comparison, cut commuting
-conversions, quotient equations and signed computations remain outside
-this relation.
+conversions and signed computations remain outside this relation.
 
 [Quotient.lean](Quotient.lean) checks the Leibniz equality definition
 and the four [quotient declarations](../src/core/foundation.no) against
 mixed LF syntax. The [same graph test](../tests/eliminators.py) compares
 principal `lift` steps with conversion and normalization by evaluation.
-The proof uses `Forward` to expose aliases at the two heads. It extracts
-the original map and representative, computes their declared domains
-and the result by simultaneous substitution, and equates the two usage
-transformers on arbitrary operand flows. The proof assumes typing of
-the operands and convertibility of the two class parameters. The graph
-adapter, the parser and the two evaluation algorithms remain outside
+The proof exposes aliases at the two heads and derives a `Forward`
+step using the installed `(lift,classOf)` pair. The declaration
+preservation theorem applies when both identities precede the family.
+In particular, reducing a lift inside a recursive field's index keeps
+that field recursive. An absent or different pair prevents reduction
+even if the products match.
+
+The proof extracts the original map and representative, computes their
+declared domains and the result by simultaneous substitution, and equates
+the two usage transformers on arbitrary operand flows. The proof assumes
+typing of the operands and convertibility of the two class parameters.
+The graph adapter, parser and evaluation algorithms remain outside
 the theorem.
 
 The separate interpretation uses Lean's `Quot` for the relation that
@@ -888,9 +894,23 @@ and width, `unique` proves that equal recovered tuples, equal full records
 and equal compact payloads are equivalent conditions. This concerns the
 complete tuple before any coordinates are hidden.
 
-The width restriction matters. At eight bits the formula
+Once a width and source produce a plan, `SignedText.succeeds` gives an
+exact criterion for a tuple to have a record. The decoded statement
+must hold. Every original argument and every subexpression on either
+side of a comparison must lie in the signed range, including a natural
+after widening and an argument unused in the body. At eight bits
 `not (ne (sub (add x 1) 1) x)` holds over the integers at `x = 127`.
-Its intermediate 128 prevents a record at this width.
+Its intermediate 128 prevents a record at this width. The same tuple
+has a record at sixteen bits.
+
+[SignedSupport.lean](SignedSupport.lean) applies this criterion to
+[bounded answers](#enumerating-bounded-scalar-answers). For a draw
+that retains a particular witness, `selected` tests the range of that
+whole witness. Two completions of one visible key can have different
+intermediate ranges. If every tuple in the census fits, `sufficient`
+proves that a visible key is accepted exactly when a checked record
+exists for some completion.
+
 The [cross-checks](../tests/signed.py) exercise Rust LF elaboration
 and replay. Equivalence of the two source readers remains open.
 
@@ -1306,7 +1326,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Usage.balance, binder_once and agree](Usage.lean) | All paths of an accepted flow have the same counts, with one use per discharged linear binder. | [Residual checking](../src/core/lf.rs) |
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
-| [No.SignedText.recovered, roundtrip, compact_iff and unique](SignedText.lean) | Each checked record regenerates from its recovered tuple with a unique compact payload. | [Signed examples](../tests/signed.py) |
+| [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |

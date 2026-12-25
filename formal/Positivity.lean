@@ -13,6 +13,8 @@ structure Prefix where
   rank : Nat → Nat
   body : Nat → Option Raw
   elim : Nat → Option (Family × Rule)
+  -- Installed (lift,classOf) identities in the same order as the kernel.
+  quotient : Option (Nat × Nat) := none
 
 def Earlier (s : Prefix) (i : Nat) (t : Raw) :=
   ∀ j, Ref.global j ∈ refs 0 t → s.rank j < s.rank i
@@ -23,6 +25,8 @@ structure Ordered (s : Prefix) (f : Nat) : Prop where
   eliminator : ∀ {i family m}, s.elim i = some (family,m) →
     s.rank i < s.rank f ∧ ∀ c ∈ family.ctors,
       Earlier s i c.2 ∧ ctorOK family.id family.indices.length c.2 = true
+  quotient : ∀ {l c}, s.quotient = some (l,c) →
+    s.rank l < s.rank f ∧ s.rank c < s.rank f
 
 theorem Earlier.fresh {s i t} (h : Earlier s i t) {f} (old : s.rank i < s.rank f) :
     Ref.global f ∉ refs 0 t :=
@@ -204,6 +208,11 @@ theorem previous_step {p : Prefix} {f d s m op a b} (prior : Ordered p f)
   · exact fields _ (List.mem_of_getElem? actual)
   · exact handler
 
+-- The two erased pairs can agree by conversion. Only the map and
+-- representative survive the step. Both occur in the original term.
+def liftClass (l c : Nat) (a r b map h a' r' x : Raw) :=
+  apps (.atom l) [a,r,b,map,h,apps (.atom c) [a',r',x]]
+
 -- Compatible, directed computations. A generated step is the same
 -- saturated, exact-index step as in EliminatorStep. Conversion may also
 -- compare terms in the opposite direction, which is excluded here.
@@ -219,6 +228,8 @@ inductive Forward (p : Prefix) : Raw → Raw → Prop where
   | openCounter : Forward p (.unpack (.counter x n) h) (.app (.app h x) n)
   | involution : Forward p (.neg (.neg x)) x
   | data : p.elim i = some (s,m) → step s m i a = some b → Forward p a b
+  | quotient : p.quotient = some (l,c) →
+      Forward p (liftClass l c a r b map h a' r' x) (.app map x)
   | add : Forward p (.app (.app .add (.num a)) (.num b)) (.num (a+b))
   | mul : Forward p (.app (.app .mul (.num a)) (.num b)) (.num (a*b))
   | lam : Forward p a b → Forward p (.lam a) (.lam b)
@@ -248,6 +259,9 @@ theorem Forward.independent {p a b f d} (red : Forward p a b)
     simp at ok
     exact instantiate_fresh 0 (by simpa using ok.2) ok.1
   | data installed step => exact previous_step old installed step ok
+  | quotient =>
+    simp [liftClass,apps] at ok ⊢
+    grind
   | add | mul => simp [Independent,refs]
   | _ => simp at ok ⊢; grind
 
@@ -287,6 +301,11 @@ theorem Forward.saturated {p a b f n d} (red : Forward p a b)
     rw [spine_apps] at name
     cases name
     exact absurd (old.eliminator hit).1 (Nat.lt_irrefl _)
+  | quotient installed =>
+    have head := (saturated_iff.mp ok).1
+    simp only [liftClass,spine_apps,spine,Raw.atom.injEq] at head
+    subst f
+    exact absurd (old.quotient installed).1 (Nat.lt_irrefl _)
   | app _ arg func _ =>
     obtain ⟨k,rfl,h,x⟩ := saturated_app.mp ok
     exact saturated_app.mpr ⟨k,rfl,func h,arg.independent old x⟩

@@ -416,6 +416,24 @@ theorem accepted {p : Plan} {full} (wf : p.WellFormed)
 
 def ring (p : Plan) := Compare.compile (compile p)
 
+-- Both lowerings append their witnesses. The public count of private
+-- source slots therefore recovers the original input words exactly.
+theorem complete {p : Plan} {inputs} (wf : p.WellFormed) (ok : valid p inputs) :
+    ∃ full, check (ring p) full = true ∧ full.take (p.slots.count none) = inputs := by
+  obtain ⟨middle,first⟩ := Option.isSome_iff_exists.mp ((expand_valid wf).mpr ok)
+  obtain ⟨xs,b,fit,truth,eq⟩ := (expand_iff wf).mp first
+  have pass : check (compile p) middle = true := by
+    rw [eq]
+    exact (compile_iff wf b _).mpr ⟨fit,truth,rfl⟩
+  obtain ⟨ys,bound,range,_⟩ := check_iff.mp pass
+  let full := middle ++ Compare.witness (values ys) (compile p).gates
+  have second : Compare.expand (compile p) middle = some full :=
+    Compare.expand_iff.mpr ⟨ys,prepare_iff.mpr ⟨bound,range⟩,Nat.mul_pos (by decide) wf.1,pass,rfl⟩
+  have original : full.take (p.slots.count none) = inputs := by
+    unfold full
+    rw [eq,List.append_assoc,← Compare.count b,List.take_left]
+  exact ⟨full,(ring_iff wf).mpr ⟨middle,by rwa [original],second⟩,original⟩
+
 -- The same frozen integer vector must support every sample. The inputs
 -- here are the reduced trace's hypotheses, including exact replay of all
 -- omitted definitions. The concrete transcript lies outside this model.
@@ -442,5 +460,6 @@ theorem frequent {p : Plan} {full ys qs}
 #print axioms ring_iff
 #print axioms expand_valid
 #print axioms accepted
+#print axioms complete
 #print axioms frequent
 end No.SignedPlan

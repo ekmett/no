@@ -7,6 +7,18 @@ import CompareText
 namespace No.SignedText
 open Record
 
+-- The range condition is stated entirely on decoded source syntax.
+-- k counts the magnitude bits. A wide child cannot be hidden by a
+-- cancellation at its parent. A pin or unused argument must also fit.
+def Expr.Fits (k : Nat) (a : Array Int) : Expr → Prop
+  | .arg i => Signed.Fits k (a[i]?.getD 0)
+  | .lit z => Signed.Fits k z
+  | .bin op x y => x.Fits k a ∧ y.Fits k a ∧ Signed.Fits k (op.eval (x.eval a) (y.eval a))
+
+def Fits (k : Nat) (q : Query) (a : Array Int) :=
+  (∀ x ∈ a, Signed.Fits k x) ∧
+    ∀ t ∈ q.atoms, t.left.Fits k a ∧ t.right.Fits k a
+
 -- Graph identity uses canonical query coordinates, not the values supplied
 -- by a producer. Hash-cons only pure expressions and public literals.
 private inductive Wire where
@@ -85,10 +97,24 @@ private def Available (q : Query) (i : Nat) : Wire → Prop
   | .lit _ => True
   | .bin _ x y => x < i ∧ y < i
 
+private def Reads (answer : Array Int) (v : Nat → Int) (i : Nat) : Wire → Prop
+  | .arg j => answer[j]? = some (v i)
+  | .lit x => v i = x
+  | .bin op x y => x < i ∧ y < i ∧ v i = op.eval (v x) (v y)
+
+-- The checked prefix is the random-access environment for the next
+-- operation. Literals extend that environment but emit no payload.
+private def Trace (s : Builder) (a : Array Int) (v : Nat → Int) :=
+  ∀ {i : Nat} {w : Wire}, s.nodes[i]? = some w → Reads a v i w
+
+private def Bounded (s : Builder) (k : Nat) (v : Nat → Int) :=
+  ∀ i, i < s.nodes.size → Signed.Fits k (v i)
+
 private structure Correct (q : Query) (s : Builder) : Prop where
   index : ∀ {w : Wire} {i : Nat}, s.memo[w]? = some i ↔ s.nodes[i]? = some w
   order : ∀ {i : Nat} {w : Wire}, s.nodes[i]? = some w → Available q i w
   eval : ∀ {w : Wire} {i : Nat}, s.memo[w]? = some i → ∀ {v}, Satisfies s v → Means v i w
+  realize : ∀ {a v k}, Statement q a → Fits k q a → Trace s a v → Satisfies s v ∧ Bounded s k v
 
 private theorem Correct.below {q s} (good : Correct q s) {w : Wire} {i : Nat}
     (hit : s.memo[w]? = some i) : i < s.nodes.size :=
@@ -107,15 +133,33 @@ private theorem Extension.trans {q s t u} (a : Extension q s t) (b : Extension q
     Extension q s u := ⟨fun h => b.lookup (a.lookup h),fun h => a.back (b.back h),
       Nat.le_trans a.grows b.grows,b.good⟩
 
-private theorem emit_gate {q s} (good : Correct q s) (g : Gate) :
+private theorem Extension.trace {q s t a v} (ext : Extension q s t)
+    (good : Correct q s) (h : Trace t a v) : Trace s a v :=
+  fun hit => h (ext.good.index.mp (ext.lookup (good.index.mpr hit)))
+
+private theorem Extension.limit {q s t k v} (ext : Extension q s t)
+    (bound : Bounded t k v) : Bounded s k v :=
+  fun i hi => bound i (Nat.lt_of_lt_of_le hi ext.grows)
+
+private theorem emit_gate {q s} (good : Correct q s) (g : Gate)
+    (valid : ∀ {a v}, Statement q a → Trace s a v → Satisfies s v → SignedPlan.holds v g) :
     Extension q s { s with gates := s.gates.push g } :=
   let old : ∀ {v}, Satisfies { s with gates := s.gates.push g } v → Satisfies s v :=
     fun h => ⟨h.1,fun x hx => h.2 x (Array.mem_push_of_mem _ hx)⟩
   ⟨fun h => h,fun h => old h,Nat.le_refl _,good.index,good.order,
-    fun {_ _} h {_} hv => good.eval h (old hv)⟩
+    fun {_ _} h {_} hv => good.eval h (old hv),by
+      intro a v k stmt fits run
+      obtain ⟨sat,size⟩ := good.realize stmt fits run
+      refine ⟨⟨sat.1,?_⟩,size⟩
+      intro w h
+      rcases Array.mem_push.mp h with hit | rfl
+      · exact sat.2 w hit
+      · exact valid stmt run sat⟩
 
 private theorem intern {q s} (good : Correct q s) (w : Wire)
-    (ready : Available q s.nodes.size w) :
+    (ready : Available q s.nodes.size w)
+    (width : ∀ {a v k}, Statement q a → Fits k q a → Trace s a v → Satisfies s v →
+      Reads a v s.nodes.size w → Signed.Fits k (v s.nodes.size)) :
     let (i,t) := (put w).run s
     Extension q s t ∧ t.memo[w]? = some i := by
   simp only [put, StateT.run_bind, StateT.run_get, pure_bind,bind_pure_comp]
@@ -140,7 +184,7 @@ private theorem intern {q s} (good : Correct q s) (w : Wire)
         · exact (h.2 (.mul x y s.nodes.size) (by simp [t,Builder.add])).symm
         · exact ((SignedPlan.sub_iff ..).mp (h.2 _ (by simp [t,Builder.add]))).symm
     change Extension q s t ∧ t.memo[w]? = some s.nodes.size
-    refine ⟨⟨?_,fun h => old h,by simp [t,Builder.add],?_,?_,?_⟩,by simp [t,Builder.add]⟩
+    refine ⟨⟨?_,fun h => old h,by simp [t,Builder.add],?_,?_,?_,?_⟩,by simp [t,Builder.add]⟩
     · intro k i prior
       have ne : w ≠ k := by rintro rfl; simp [hit] at prior
       simp [t,Builder.add,Std.HashMap.getElem?_insert,ne,prior]
@@ -167,52 +211,122 @@ private theorem intern {q s} (good : Correct q s) (w : Wire)
       · next eq => subst k; cases stored; exact fresh h
       · exact good.eval stored (old h)
 
+    · intro a v bits stmt fits run
+      have earlier : Trace s a v := by
+        intro i x found
+        apply run
+        have hi := (Array.getElem?_eq_some_iff.mp found).choose
+        simp [t,Builder.add,Array.getElem?_push,Nat.ne_of_lt hi,found]
+      have now : Reads a v s.nodes.size w := run (by simp [t,Builder.add])
+      obtain ⟨sat,limit⟩ := good.realize stmt fits earlier
+      refine ⟨⟨fun i z h => run h,?_⟩,?_⟩
+      · intro g mem
+        cases w with
+        | bin op x y =>
+          obtain ⟨_,_,eq⟩ := now
+          cases op <;> rcases Array.mem_push.mp mem with hit | rfl <;>
+            first | exact sat.2 _ hit | exact eq.symm | exact (SignedPlan.sub_iff ..).mpr eq.symm
+        | _ => exact sat.2 g mem
+      · intro i hi
+        simp [t,Builder.add] at hi
+        rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ hi) with lt | rfl
+        · exact limit i lt
+        · exact width stmt fits earlier sat now
+
+private def Agrees (q : Query) (s : Builder) (refs : Array Nat) :=
+  ∀ {a v}, Statement q a → Trace s a v → refs.map v = a
+
+private theorem Extension.agrees {q s t refs} (ext : Extension q s t) (good : Correct q s)
+    (a : Agrees q s refs) : Agrees q t refs :=
+  fun stmt h => a stmt (ext.trace good h)
+
 private def Inside (refs : Array Nat) (s : Builder) := ∀ i ∈ refs, i < s.nodes.size
 
 private theorem Extension.retain {q s t refs} (a : Extension q s t) (valid : Inside refs s) :
     Inside refs t := fun _ h => Nat.lt_of_lt_of_le (valid _ h) a.grows
 
 private theorem lower_sound {q s} (good : Correct q s) {refs : Array Nat}
-    (valid : Inside refs s) (e : Expr) (ok : e.Scoped refs.size) :
+    (valid : Inside refs s) (same : Agrees q s refs) (e : Expr) (ok : e.Scoped refs.size)
+    (width : ∀ {k a}, Fits k q a → e.Fits k a) :
     let (i,t) := (lower refs e).run s
-    Extension q s t ∧ i < t.nodes.size ∧ ∀ v, Satisfies t v → v i = e.eval (refs.map v) := by
+    Extension q s t ∧ i < t.nodes.size ∧ ∀ v, Satisfies t v →
+      v i = e.eval (refs.map v) ∧ ∀ k, Bounded t k v → e.Fits k (refs.map v) := by
   induction e generalizing s with
   | arg i =>
     have lim : i < refs.size := ok
     refine ⟨good.same,valid _ ?_,?_⟩
     · simp [lim]
     · intro v _
-      simp [Expr.eval,lim]
+      simp [Expr.eval,Expr.Fits,lim]
+      exact fun bits bounded => bounded _ (valid _ (Array.getElem_mem lim))
   | lit z =>
-    have h := intern good (.lit z) trivial
-    exact ⟨h.1,h.1.good.below h.2,fun _ hs => h.1.good.eval h.2 hs⟩
+    have h := intern good (.lit z) trivial (by
+      intro a v k _ fits _ _ now
+      rw [show v _ = z from now]
+      exact width fits)
+    refine ⟨h.1,h.1.good.below h.2,?_⟩
+    intro v hs
+    have eq : v _ = z := h.1.good.eval h.2 hs
+    exact ⟨eq,fun k lim => eq ▸ lim _ (h.1.good.below h.2)⟩
   | bin op x y hx hy =>
-    have a := hx good valid ok.1
-    have b := hy a.1.good (a.1.retain valid) ok.2
+    have a := hx good valid same ok.1 (fun h => (width h).1)
+    have b := hy a.1.good (a.1.retain valid) (a.1.agrees good same) ok.2 (fun h => (width h).2.1)
+    have ab := a.1.trans b.1
     have c := intern b.1.good (.bin op ((lower refs x).run s).1
         ((lower refs y).run ((lower refs x).run s).2).1)
-      ⟨Nat.lt_of_lt_of_le a.2.1 b.1.grows,b.2.1⟩
-    refine ⟨(a.1.trans b.1).trans c.1,c.1.good.below c.2,?_⟩
+      ⟨Nat.lt_of_lt_of_le a.2.1 b.1.grows,b.2.1⟩ (by
+        intro answer v k stmt fits trace sat step
+        obtain ⟨_,_,eq⟩ := step
+        have ax := (a.2.2 v (b.1.back sat)).1
+        have by' := (b.2.2 v sat).1
+        rw [eq]
+        have value := (width fits).2.2
+        rw [← ab.agrees good same stmt trace,← ax,← by'] at value
+        exact value)
+    refine ⟨ab.trans c.1,c.1.good.below c.2,?_⟩
     intro v hs
-    rw [Expr.eval,← a.2.2 _ (b.1.back (c.1.back hs)),← b.2.2 _ (c.1.back hs)]
-    exact c.1.good.eval c.2 hs
+    have ax := a.2.2 v (b.1.back (c.1.back hs))
+    have by' := b.2.2 v (c.1.back hs)
+    constructor
+    · rw [Expr.eval,← ax.1,← by'.1]
+      exact c.1.good.eval c.2 hs
+    intro k lim
+    refine ⟨ax.2 k (b.1.limit (c.1.limit lim)),by'.2 k (c.1.limit lim),?_⟩
+    rw [← ax.1,← by'.1]
+    have h := lim _ (c.1.good.below c.2)
+    exact (show v _ = _ from c.1.good.eval c.2 hs) ▸ h
 
 private theorem constrain {q s} (good : Correct q s) {refs : Array Nat} {t : Atom}
-    (valid : Inside refs s)
+    (valid : Inside refs s) (same : Agrees q s refs) (member : t ∈ q.atoms)
     (ok : t.left.Scoped refs.size ∧ t.right.Scoped refs.size) :
-    Extension q s (addAtom refs s t) ∧
-      ∀ v, Satisfies (addAtom refs s t) v → t.holds (refs.map v) := by
-  have a := lower_sound good valid t.left ok.1
-  have b := lower_sound a.1.good (a.1.retain valid) t.right ok.2
+    let u := addAtom refs s t
+    Extension q s u ∧ ∀ v, Satisfies u v → t.holds (refs.map v) ∧
+      ∀ k, Bounded u k v → t.left.Fits k (refs.map v) ∧ t.right.Fits k (refs.map v) := by
+  have a := lower_sound good valid same t.left ok.1 (fun fits => (fits.2 _ member).1)
+  have b := lower_sound a.1.good (a.1.retain valid) (a.1.agrees good same)
+    t.right ok.2 (fun fits => (fits.2 _ member).2)
   let x := ((lower refs t.left).run s).1
-  let y := ((lower refs t.right).run ((lower refs t.left).run s).2).1
-  have c := emit_gate b.1.good (test t x y)
-  refine ⟨(a.1.trans b.1).trans c,?_⟩
+  let u := ((lower refs t.left).run s).2
+  let y := ((lower refs t.right).run u).1
+  let r := ((lower refs t.right).run u).2
+  have iff' (v) (sat : Satisfies r v) :
+      SignedPlan.holds v (test t x y) ↔ t.holds (refs.map v) := by
+    rw [Atom.holds,← (a.2.2 _ (b.1.back sat)).1,← (b.2.2 _ sat).1]
+    cases ht : t.less <;> cases hn : t.negated <;>
+      simp [test,ht,hn,SignedPlan.holds,x,y,u,StateT.run] <;> omega
+  have ab := a.1.trans b.1
+  have c := emit_gate b.1.good (test t x y) (by
+    intro answer v stmt trace sat
+    apply (iff' v sat).mpr
+    rw [ab.agrees good same stmt trace]
+    exact stmt.2.2 _ member)
+  refine ⟨ab.trans c,?_⟩
   intro v hs
   have g := hs.2 (test t x y) (Array.mem_push.mpr (.inr rfl))
-  rw [Atom.holds,← a.2.2 _ (b.1.back (c.back hs)),← b.2.2 _ (c.back hs)]
-  cases ht : t.less <;> cases hn : t.negated <;>
-    simp [test,ht,hn,SignedPlan.holds,x,y,StateT.run] at g ⊢ <;> omega
+  refine ⟨(iff' v (c.back hs)).mp g,?_⟩
+  intro k lim
+  exact ⟨(a.2.2 _ (b.1.back (c.back hs))).2 k (b.1.limit (c.limit lim)),
+    (b.2.2 _ (c.back hs)).2 k (c.limit lim)⟩
 
 private theorem arrayPush {α} {P : Array α → Prop} (xs : Array α)
     (empty : P #[]) (step : ∀ a x, P a → P (a.push x)) : P xs := by
@@ -228,42 +342,75 @@ private theorem arrayPush {α} {P : Array α → Prop} (xs : Array α)
     exact step _ _ ih
 
 private theorem atoms_ok {q s} (good : Correct q s) {refs : Array Nat}
-    (valid : Inside refs s) (ts : Array Atom)
+    (valid : Inside refs s) (same : Agrees q s refs) (ts : Array Atom)
+    (fromQ : ∀ t ∈ ts, t ∈ q.atoms)
     (scope : ∀ t ∈ ts, t.left.Scoped refs.size ∧ t.right.Scoped refs.size) :
     let u := ts.foldl (addAtom refs) s
-    Extension q s u ∧ ∀ v, Satisfies u v → ∀ t ∈ ts, t.holds (refs.map v) := by
+    Extension q s u ∧ ∀ v, Satisfies u v → ∀ t ∈ ts, t.holds (refs.map v) ∧
+      ∀ k, Bounded u k v → t.left.Fits k (refs.map v) ∧ t.right.Fits k (refs.map v) := by
   induction ts using arrayPush with
   | empty =>
     rw [Array.foldl_empty]
     exact ⟨good.same,by simp⟩
   | step ts a ih =>
+    simp only [Array.mem_push] at fromQ scope
     rw [Array.foldl_push]
-    simp only [Array.mem_push] at scope
-    have h := ih (fun t ht => scope t (Or.inl ht))
-    have g := constrain h.1.good (h.1.retain valid) (scope a (Or.inr rfl))
+    have h := ih (fun t ht => fromQ t (Or.inl ht)) (fun t ht => scope t (Or.inl ht))
+    have g := constrain h.1.good (h.1.retain valid) (h.1.agrees good same)
+      (fromQ a (Or.inr rfl)) (scope a (Or.inr rfl))
     refine ⟨h.1.trans g.1,?_⟩
     intro v hs t ht
     rcases Array.mem_push.mp ht with prior | rfl
-    · exact h.2 v (g.1.back hs) t prior
+    · have keep := h.2 v (g.1.back hs) t prior
+      exact ⟨keep.1,fun k lim => keep.2 k (g.1.limit lim)⟩
     · exact g.2 v hs
+
+private theorem argument {q : Query} {a : Array Int} {arg : Arg} {i : Nat} {v : Nat → Int} {j}
+    (hit : q.args[i]? = some arg) (stmt : Statement q a)
+    (read : Reads a v j (key arg)) : a[i]? = some (v j) ∧ (arg.natural = true → 0 ≤ v j) := by
+  have hi := (Array.getElem?_eq_some_iff.mp hit).choose
+  rw [stmt.1] at hi
+  have mem : (arg,a[i]) ∈ q.args.zip a :=
+    Array.mem_iff_getElem?.mpr ⟨i,Array.getElem?_zip_eq_some.mpr ⟨hit,Array.getElem?_eq_getElem hi⟩⟩
+  obtain ⟨nonneg,origin,pin⟩ := stmt.2.1 _ mem
+  dsimp only at nonneg origin pin
+  have eq : v j = a[i] := by
+    rcases pin with free | fixed
+    · simp [key,free,Reads,origin] at read
+      exact read.symm
+    · simpa [key,fixed,Reads] using read
+  rw [eq]
+  exact ⟨Array.getElem?_eq_getElem hi,nonneg⟩
 
 private def Selected (s : Builder) (a : Arg) (i : Nat) :=
   s.memo[key a]? = some i ∧ ∀ v, Satisfies s v → a.natural = true → 0 ≤ v i
 
 private theorem addArg_ok {q s} (good : Correct q s) (a : Arg) (refs : Array Nat)
-    (ready : Available q s.nodes.size (key a)) :
+    (member : a ∈ q.args) (ready : Available q s.nodes.size (key a)) :
     let (rs,t) := (addArg refs a).run s
     Extension q s t ∧ ∃ i, rs = refs.push i ∧ Selected t a i := by
-  have h := intern good (key a) ready
+  obtain ⟨idx,hit⟩ := Array.mem_iff_getElem?.mp member
+  have h := intern good (key a) ready (by
+    intro answer v k stmt fit _ _ read
+    exact fit.1 _ (Array.mem_iff_getElem?.mpr ⟨idx,(argument hit stmt read).1⟩))
   let i := ((put (key a)).run s).1
   let t := ((put (key a)).run s).2
   cases hn : a.natural
   · simp only [addArg,hn, Bool.false_eq_true, ↓reduceIte]
     exact ⟨h.1,i,rfl,h.2,fun _ _ h' => nomatch (hn.symm.trans h')⟩
   · simp only [addArg,hn, ↓reduceIte]
-    have z := intern h.1.good (.lit 0) trivial
+    have z := intern h.1.good (.lit 0) trivial (by
+      intro answer v k _ _ _ _ read
+      have pos := Nat.two_pow_pos k
+      rw [show v _ = 0 from read]
+      unfold Signed.Fits Signed.bias
+      omega)
     let j := ((put (.lit 0)).run t).1
-    let k := emit_gate z.1.good (.le j i)
+    have k := emit_gate z.1.good (.le j i) (by
+      intro answer v stmt trace sat
+      have read := trace (z.1.good.index.mp (z.1.lookup h.2))
+      have eq : v j = 0 := z.1.good.eval z.2 sat
+      exact show v j ≤ v i from eq.symm ▸ (argument hit stmt read).2 hn)
     refine ⟨(h.1.trans z.1).trans k,i,rfl,k.lookup (z.1.lookup h.2),?_⟩
     intro v hs _
     have le : v j ≤ v i := hs.2 (.le j i) (Array.mem_push.mpr (.inr rfl))
@@ -282,13 +429,13 @@ private theorem args_ok {q : Query} (scope : q.Scoped) (args : Array Arg)
     rw [Array.foldlM_empty]
     change Indexed q #[] (#[],{})
     unfold Indexed
-    exact ⟨⟨by simp,by simp,by simp⟩,rfl,by simp⟩
+    exact ⟨⟨by simp,by simp,by simp,by simp [Satisfies,Bounded]⟩,rfl,by simp⟩
   | step args a ih =>
     rw [Array.foldlM_push,StateT.run_bind]
     generalize (args.foldlM addArg #[]).run {} = p at *
     obtain ⟨refs,s⟩ := p
     obtain ⟨good,len,all⟩ := ih (fun x h => inQuery x (Array.mem_push_of_mem a h))
-    have h := addArg_ok good a refs (by
+    have h := addArg_ok good a refs (inQuery _ (by simp)) (by
       obtain ⟨b,hit,idEq,valEq⟩ := scope.origin a (inQuery _ (by simp))
       cases val : a.value with
       | some => simp [key,val,Available]
@@ -316,7 +463,8 @@ private theorem allocation_sound {q : Query} (scope : q.Scoped) :
     let (refs,s) := allocate q
     Correct q s ∧ Inside refs s ∧
       (∀ i j : Nat, s.nodes[i]? = some (.arg j) → refs[j]? = some i) ∧
-      ∀ v, Satisfies s v → Statement q (refs.map v) := by
+      Agrees q s refs ∧ ∀ v, Satisfies s v → Statement q (refs.map v) ∧
+        ∀ k, Bounded s k v → Fits k q (refs.map v) := by
   unfold allocate
   have h := args_ok scope q.args (fun _ h => h)
   generalize (q.args.foldlM addArg #[]).run {} = state at *
@@ -329,35 +477,50 @@ private theorem allocation_sound {q : Query} (scope : q.Scoped) :
     have lt : i < q.args.size := by rwa [← len]
     obtain ⟨k,hk,stored,_⟩ := all i _ (Array.getElem?_eq_getElem lt)
     exact Option.some.inj (hk.symm.trans eq) ▸ good.below stored
-  have emit := atoms_ok good valid q.atoms (by rw [len]; exact scope.terms)
-  refine ⟨emit.1.good,emit.1.retain valid,?_,?_⟩
+  have same : Agrees q s refs := by
+    intro answer v stmt run
+    apply Array.ext_getElem?
+    intro i
+    by_cases hi : i < q.args.size
+    · have hit := Array.getElem?_eq_getElem hi
+      obtain ⟨j,ref,stored,_⟩ := all i _ hit
+      rw [Array.getElem?_map,ref,Option.map_some]
+      exact (argument hit stmt (run (good.index.mp stored))).1.symm
+    · simp [len,← stmt.1,hi]
+  have emit := atoms_ok good valid same q.atoms (fun _ h => h) (by rw [len]; exact scope.terms)
+  refine ⟨emit.1.good,emit.1.retain valid,?_,emit.1.agrees good same,?_⟩
   · intro i a hit
     obtain ⟨b,pos,var⟩ := emit.1.good.order hit
     obtain ⟨k,origin,stored,_⟩ := all _ _ pos
     rw [var] at stored
     exact Option.some.inj ((emit.1.lookup stored).symm.trans (emit.1.good.index.mpr hit)) ▸ origin
   intro v ok
-  refine ⟨by simp [len],?_,emit.2 v ok⟩
-  intro pair mem
-  obtain ⟨i,hit⟩ := Array.mem_iff_getElem?.mp mem
-  obtain ⟨arg,value⟩ := Array.getElem?_zip_eq_some.mp hit
-  obtain ⟨j,ref,keyAt,nat⟩ := all _ _ arg
-  have sat := emit.1.back ok
-  rw [Array.getElem?_map,ref,Option.map_some] at value
-  have read := Option.some.inj value
-  rw [← read]
-  refine ⟨nat v sat,?_,?_⟩
-  · obtain ⟨b,found,idEq,litEq⟩ := scope.origin _ (Array.mem_iff_getElem?.mpr ⟨_,arg⟩)
-    obtain ⟨k,origin,stored,_⟩ := all _ _ found
-    rw [show key b = key pair.1 by simp [key,idEq,litEq],keyAt] at stored
-    cases stored
-    rw [Array.getElem?_map,origin,Option.map_some]
-  · cases d : pair.1.value with
-    | none => exact .inl rfl
-    | some z =>
-      have lit := good.eval keyAt sat
-      have eq : v j = z := by simpa [key,d,Means] using lit
-      exact .inr (congrArg some eq.symm)
+  refine ⟨⟨by simp [len],?_,fun t h => (emit.2 v ok t h).1⟩,?_⟩
+  · intro pair mem
+    obtain ⟨i,hit⟩ := Array.mem_iff_getElem?.mp mem
+    obtain ⟨arg,value⟩ := Array.getElem?_zip_eq_some.mp hit
+    obtain ⟨j,ref,keyAt,nat⟩ := all _ _ arg
+    have sat := emit.1.back ok
+    rw [Array.getElem?_map,ref,Option.map_some] at value
+    have read := Option.some.inj value
+    rw [← read]
+    refine ⟨nat v sat,?_,?_⟩
+    · obtain ⟨b,found,idEq,litEq⟩ := scope.origin _ (Array.mem_iff_getElem?.mpr ⟨_,arg⟩)
+      obtain ⟨k,origin,stored,_⟩ := all _ _ found
+      rw [show key b = key pair.1 by simp [key,idEq,litEq],keyAt] at stored
+      cases stored
+      rw [Array.getElem?_map,origin,Option.map_some]
+    · cases d : pair.1.value with
+      | none => exact .inl rfl
+      | some z =>
+        have lit := good.eval keyAt sat
+        have eq : v j = z := by simpa [key,d,Means] using lit
+        exact .inr (congrArg some eq.symm)
+  · intro k lim
+    refine ⟨?_,fun t h => (emit.2 v ok t h).2 k lim⟩
+    intro x hit
+    obtain ⟨i,mem,rfl⟩ := Array.mem_map.mp hit
+    exact lim i (emit.1.retain valid i mem)
 
 private def encode (k : Nat) (x : Int) : Option Nat := do
   guard (-(Signed.bias k : Int) ≤ x ∧ x < (Signed.bias k : Int))
@@ -449,13 +612,6 @@ def recover (d : Problem) (full : List Nat) : Option (Array Int) := do
   let a := cells.toArray
   d.refs.mapM fun i => do pure (Signed.decode d.plan.k (← a[i]?))
 
-private def Reads (answer : Array Int) (v : Nat → Int) (i : Nat) : Wire → Prop
-  | .arg j => answer[j]? = some (v i)
-  | .lit x => v i = x
-  | .bin op x y => x < i ∧ y < i ∧ v i = op.eval (v x) (v y)
-
--- The checked prefix is the random-access environment for the next
--- operation. Literals extend that environment but emit no payload.
 private theorem emit_all {k answer v}
     {step : Wire → MProd (Array Int) (Array Nat) →
       Option (ForInStep (MProd (Array Int) (Array Nat)))}
@@ -572,21 +728,21 @@ private theorem mapM_total {f : α → Option β} {g : α → β} {as : Array α
 -- the actual producer, regenerates the complete private input prefix.
 private theorem readback {d : Problem} {full}
     (ok : check d.ring full = true) :
-    ∃ answer, recover d full = some answer ∧ Statement d.query answer ∧
+    ∃ answer, recover d full = some answer ∧ Statement d.query answer ∧ Fits d.plan.k d.query answer ∧
       inputs d answer = some (full.take (d.plan.slots.count none)) := by
   obtain ⟨s,allocated,nodes,literals,gates⟩ := d.generated
   obtain ⟨xs,bind,fit,pass⟩ := SignedPlan.accepted d.wellFormed ok
   let v := Signed.decode d.plan.k ∘ values xs
   have facts := allocation_sound d.scope
   rw [allocated] at facts
-  obtain ⟨good,inside,vars,solve⟩ := facts
+  obtain ⟨good,inside,vars,_,solve⟩ := facts
   have sat : Satisfies s v := by
     refine ⟨?_,fun g h => pass g (by simpa [← gates] using h)⟩
     intro i z hit
     obtain ⟨fixed,range⟩ := literal literals (i:=i) (z:=z) (by simpa using hit)
     exact (congrArg (Signed.decode d.plan.k) (Scalar.constant bind fixed)).trans
       (Signed.roundtrip range).2
-  refine ⟨d.refs.map v,?_,solve v sat,?_⟩
+  refine ⟨d.refs.map v,?_,(solve v sat).1,(solve v sat).2 d.plan.k ?_,?_⟩
   · unfold recover
     rw [fill_iff.mpr bind]
     simp only [Option.bind_eq_bind,Option.bind_some]
@@ -597,6 +753,10 @@ private theorem readback {d : Problem} {full}
     have lt := inside i hi
     rw [width] at lt
     simp [v,values,lt]
+  · intro i hi
+    have width : s.nodes.size = xs.length := by simpa [bind.width] using length_of_mapM literals
+    rw [width] at hi
+    simpa [v,values,hi] using (fit _ (List.getElem_mem hi)).1
   · apply inputs_exact bind fit (by rwa [nodes])
     intro i w hit
     rw [nodes] at hit
@@ -662,7 +822,7 @@ theorem build_ok {d a full} (ok : build d a = some full) : Accepted d a full := 
 -- Two identical projections need not have the same record.
 theorem roundtrip {d : Problem} {full} (ok : check d.ring full = true) :
     ∃ a, recover d full = some a ∧ build d a = some full := by
-  obtain ⟨a,read,_,input⟩ := readback ok
+  obtain ⟨a,read,_,_,input⟩ := readback ok
   obtain ⟨_,middle,expanded⟩ := (SignedPlan.ring_iff d.wellFormed).mp ok
   exact ⟨a,read,by simp [build,input,middle,expanded,read,guard]⟩
 
@@ -675,6 +835,133 @@ theorem build_iff {d a full} :
   · rintro ⟨ok,read⟩
     obtain ⟨_,hit,rebuilt⟩ := roundtrip ok
     exact Option.some.inj (hit.symm.trans read) ▸ rebuilt
+
+-- Evaluate in original wire order. This function is confined to the
+-- proof of existence. Only earlier addresses occur at a binary node.
+private noncomputable def computed (s : Builder) (a : Array Int) (i : Nat) : Int :=
+  match s.nodes[i]? with
+  | some (.lit x) => x
+  | some (.arg j) => a[j]?.getD 0
+  | some (.bin op x y) => op.eval
+      (if _h : x < i then computed s a x else 0)
+      (if _h : y < i then computed s a y else 0)
+  | none => 0
+termination_by i
+
+private theorem trace_exists {s q a} (good : Correct q s) (stmt : Statement q a) :
+    ∃ v, Trace s a v := by
+  refine ⟨computed s a,?_⟩
+  intro i w hit
+  have before := good.order hit
+  cases w with
+  | arg j =>
+    obtain ⟨b,pos,_⟩ := before
+    have hi := (Array.getElem?_eq_some_iff.mp pos).choose
+    rw [stmt.1] at hi
+    rw [Reads,computed,hit]
+    simp [hi]
+  | lit x => rw [Reads,computed,hit]
+  | bin op x y =>
+    obtain ⟨hx,hy⟩ := before
+    refine ⟨hx,hy,?_⟩
+    rw [computed,hit]
+    simp [hx,hy]
+
+private theorem constant_wire {ns : List Wire} {k slots}
+    (placed : ns.mapM (slot k) = some slots)
+    {i n : Nat} (hit : slots[i]? = some (some n)) :
+    ∃ x, ns[i]? = some (.lit x) ∧ Signed.Fits k x ∧ Signed.encode k x = n := by
+  induction ns generalizing slots i with
+  | nil => simp at placed; subst slots; simp at hit
+  | cons w ns ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at placed
+    obtain ⟨a,ha,rest,hr,rfl⟩ := placed
+    cases i with
+    | zero =>
+      have e : a = some n := Option.some.inj hit
+      subst a
+      cases w <;> simp [slot,encode,Option.bind_eq_some_iff,guard] at ha
+      exact ⟨_,rfl,ha⟩
+    | succ i => exact ih hr hit
+
+private theorem codes {slots : Slots} {v : Nat → Int} {k : Nat}
+    (fit : ∀ i, i < slots.length → Signed.Fits k (v i))
+    (fixed : ∀ (i n : Nat), slots[i]? = some (some n) → v i = Signed.decode k n ∧ n < 2^(k+1)) :
+    ∃ words xs, Binds slots words xs ∧ (∀ u ∈ xs, u < 2^(k+1)) ∧
+      ∀ i, i < slots.length → (Signed.decode k ∘ values xs) i = v i := by
+  induction slots generalizing v with
+  | nil => exact ⟨[],[],.nil,by simp,by simp⟩
+  | cons s ss ih =>
+    obtain ⟨words,xs,bound,range,atTail⟩ := ih (v := fun i => v (i+1))
+      (fun i hi => fit _ (Nat.succ_lt_succ hi)) (fun i n h => fixed (i+1) n h)
+    obtain ⟨u,data,bind,size,atHead⟩ : ∃ u data, Binds (s :: ss) data (u :: xs) ∧
+        u < 2^(k+1) ∧ Signed.decode k u = v 0 := by
+      cases s with
+      | none => exact ⟨_,_,.variableSlot bound,Signed.roundtrip (fit 0 (by simp))⟩
+      | some n =>
+        obtain ⟨eq,lt⟩ := fixed 0 n rfl
+        exact ⟨n,_,.constant bound,lt,eq.symm⟩
+    refine ⟨data,_,bind,List.forall_mem_cons.mpr ⟨size,range⟩,?_⟩
+    rintro (_|i) hi
+    · simpa [values] using atHead
+    · simpa [values] using atTail i (Nat.lt_of_succ_lt_succ hi)
+
+-- This implication starts from the unencoded source and a width. No
+-- accepted ring record, compiler trace or candidate wires are assumed.
+theorem complete {d : Problem} {a : Array Int} (stmt : Statement d.query a)
+    (fits : Fits d.plan.k d.query a) : ∃ full, build d a = some full := by
+  obtain ⟨s,allocated,_,slots,gates⟩ := d.generated
+  have facts := allocation_sound d.scope
+  rw [allocated] at facts
+  obtain ⟨good,inside,_,agrees,_⟩ := facts
+  obtain ⟨v,run⟩ := trace_exists good stmt
+  obtain ⟨sat,bounded⟩ := good.realize stmt fits run
+  have size : s.nodes.size = d.plan.slots.length := by
+    simpa using length_of_mapM slots
+  have fixed (i n : Nat) (hit : d.plan.slots[i]? = some (some n)) :
+      v i = Signed.decode d.plan.k n ∧ n < 2^(d.plan.k+1) := by
+    obtain ⟨x,lit,range,rfl⟩ := constant_wire slots hit
+    have eq := sat.1 i x (by simpa using lit)
+    obtain ⟨lt,code⟩ := Signed.roundtrip range
+    exact ⟨eq.trans code.symm,lt⟩
+  obtain ⟨words,xs,bind,range,agree⟩ :=
+    codes (fun i h => bounded i (by rwa [size])) fixed
+  have width : d.plan.k+1 = d.plan.width := by
+    have := d.wellFormed.1
+    unfold SignedPlan.Plan.k
+    omega
+  have valid : SignedPlan.valid d.plan words := by
+    refine ⟨xs,bind,by rwa [← width],?_⟩
+    intro g mem
+    have eq : ∀ i ∈ g.reads, (Signed.decode d.plan.k ∘ values xs) i = v i :=
+      fun i h => agree i (d.wellFormed.2 g mem _ h)
+    have holds := sat.2 g (by simpa [← gates] using mem)
+    cases g <;> simp only [Gate.reads,List.forall_mem_cons,SignedPlan.holds] at eq holds ⊢ <;> grind
+  obtain ⟨full,checked,first⟩ := SignedPlan.complete d.wellFormed valid
+  refine ⟨full,build_iff.mpr ⟨checked,?_⟩⟩
+  unfold recover
+  rw [first,fill_iff.mpr bind,← agrees stmt run]
+  simp only [Option.bind_eq_bind,Option.bind_some]
+  apply mapM_total
+  intro i hi
+  have lt := inside i hi
+  rw [size] at lt
+  have index : i < xs.length := by rwa [bind.width]
+  simp [← agree i lt,values,index]
+
+theorem succeeds (d : Problem) (a : Array Int) :
+    (build d a).isSome = true ↔ Statement d.query a ∧ Fits d.plan.k d.query a := by
+  rw [Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨full,ok⟩
+    obtain ⟨pass,read⟩ := build_iff.mp ok
+    obtain ⟨_,hit,stmt,fits,_⟩ := readback pass
+    obtain rfl := Option.some.inj (hit.symm.trans read)
+    exact ⟨stmt,fits⟩
+  · exact fun h => complete h.1 h.2
+
+#print axioms complete
+#print axioms succeeds
 
 -- For every tuple the record equations accept, the compact payload
 -- must be precisely the packing of the producer's full assignment.

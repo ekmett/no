@@ -177,6 +177,8 @@ theorem History.ordered {earlier d later os}
       have e : j = objectKey (j/3) := by unfold objectKey; omega
       exact x.2.not_object (j/3) 0 (e ▸ ref)
     simp [prior,EventText.installed,neq,kind]
+  · intro _ _ uninstalled
+    contradiction
 
 theorem History.forward {earlier d later os k b} {i : Nat} {name : String} {ty : Form}
     (hist : History os (earlier ++ d::later))

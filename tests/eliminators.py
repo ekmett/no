@@ -240,6 +240,18 @@ def declaration_order():
         %end.
     """
     bundle(aliases, "d", ["0"])
+    # The representative step changes an index under a binder. The
+    # constructor must still expose exactly its original recursive child.
+    classes = """%use foundation.
+        rel : nat -> nat -> type.
+        f : nat -o nat.
+        h : pi (0 x y : nat). rel x y -o eq nat (f x) (f y).
+        box : nat -o quot nat rel = classOf nat rel.
+        %data d : nat -> type where
+          leaf : d 0.
+          next : pi (0 n : nat). d (lift nat rel nat f h (box n)) -o d n.
+        %end."""
+    bundle(classes, "d", ["0"])
     # The bound parameter a in the second field can be instantiated at d.
     # The resulting negative occurrence is outside the declaration check.
     generic = """%data d : type where
@@ -249,6 +261,7 @@ def declaration_order():
     # Ordinary conversion can erase a forbidden occurrence or contract
     # double negation. Freshness cannot be a law of symmetric conversion.
     probes = [
+        (classes, "pi (0 n : nat). d (f n) -o d n", "next"),
         (aliases, "pi (0 a : type) (w k : nat). (a -o a) -o d k -o d (add k 1)", "push"),
         (generic, "(d -> nat) -o d", "p => pack d p"),
         ("forget : type -> type = a => nat. %data d : type where c : d. %end.",

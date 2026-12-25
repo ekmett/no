@@ -64,7 +64,7 @@ private def check (title : String) (lines : List String) : Option Bool := do
     let (c,intro,["class"]) ← names["classOf"]? | failure
     let (l,elim,["lift"]) ← names["lift"]? | failure
     let (_,sound,[]) ← names["sound"]? | failure
-    let p : Prefix := ⟨id,fun i => defs[i]?,fun _ => none⟩
+    let p : Prefix := ⟨id,fun i => defs[i]?,fun _ => none,some (l,c)⟩
     let reduce := No.Quotient.step ⟨e,q,c,l⟩ ⟨eq,← body "eq",kind,intro,sound,elim⟩ p defs.size
     return matchesStep reduce (← body "lhs") (← body "rhs")
   let (f,kind,[]) ← names[family]? | failure

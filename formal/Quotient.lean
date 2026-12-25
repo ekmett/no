@@ -95,7 +95,7 @@ structure Call where
   x : Raw
 
 def Call.redex (c : Call) (d : Ids) :=
-  apps (.atom d.elim) [c.a,c.r,c.b,c.f,c.respects,pack d c.a' c.r' c.x]
+  liftClass d.elim d.intro c.a c.r c.b c.f c.respects c.a' c.r' c.x
 
 def matchCall (d : Ids) (p : Prefix) (n : Nat) (lhs : Raw) : Option Call := do
   let some [a,r,b,f,h,t] := direct d.elim (expose p n lhs) | failure
@@ -133,35 +133,43 @@ def applied (ty : Raw) (args : List Flow) : Flow :=
   ((telescope ty).1.zip args).foldl
     (fun prev b => .seq prev (Quantitative.arg b.1.1 b.2)) .skip
 
-def Call.flow (c : Call) (s : Products) (read : Raw → Flow) :=
-  applied s.elim ([c.a,c.r,c.b,c.f,c.respects].map read ++
-    [applied s.intro ([c.a',c.r',c.x].map read)])
-
 def step (d : Ids) (s : Products) (p : Prefix) (n : Nat) (lhs : Raw) : Option Raw := do
-  guard (s = expected d)
+  guard (s = expected d ∧ p.quotient = some (d.elim,d.intro))
   let c ← matchCall d p n lhs
   return .app c.f c.x
+
+-- Matching the products does not confer the privilege of reducing.
+-- User postulates can have the same types as the installed constants.
+theorem uninstalled {p : Prefix} {d : Ids} (absent : p.quotient ≠ some (d.elim,d.intro))
+    (s n t) : step d s p n t = none := by
+  simp [step,guard,absent]
 
 -- The graph supplies opaque declaration IDs. Every saturated instance
 -- of the representative equation then takes a step, even in an open scope.
 theorem principal {d : Ids} {p : Prefix} (elim : p.body d.elim = none)
-    (intro : p.body d.intro = none) (n : Nat) (c : Call) :
+    (intro : p.body d.intro = none) (installed : p.quotient = some (d.elim,d.intro))
+    (n : Nat) (c : Call) :
     step d (expected d) p n (c.redex d) = some (.app c.f c.x) := by
   cases n <;>
-    simp [step,guard,matchCall,Call.redex,pack,direct,expose,spine_apps,spine,elim,intro]
+    simp [step,guard,installed,matchCall,Call.redex,liftClass,direct,expose,spine_apps,spine,elim,intro]
 
+-- Give every operand its own flow. In particular, the same graph node
+-- can occur as both an erased argument and a live argument.
 theorem checked {d s p n lhs rhs} (ok : step d s p n lhs = some rhs) :
-    s = expected d ∧ ∃ c : Call, Forward p lhs (c.redex d) ∧ rhs = .app c.f c.x ∧
+    s = expected d ∧ Forward p lhs rhs ∧
+    ∃ c : Call, Forward p lhs (c.redex d) ∧ rhs = .app c.f c.x ∧
       domain s.intro [c.a',c.r'] = some (.one,c.a') ∧
       result s.intro [c.a',c.r',c.x] = family d c.a' c.r' ∧
       domain s.elim [c.a,c.r,c.b] = some (.one,.pi .one c.a (lift 1 0 c.b)) ∧
       domain s.elim [c.a,c.r,c.b,c.f,c.respects] = some (.one,family d c.a c.r) ∧
       result s.elim [c.a,c.r,c.b,c.f,c.respects,pack d c.a' c.r' c.x] =
         instantiate [c.x] 0 (lift 1 0 c.b) ∧
-      ∀ read, run (c.flow s read) = run (.seq (read c.f) (read c.x)) := by
+      ∀ a r b f h a' r' x,
+        run (applied s.elim [a,r,b,f,h,applied s.intro [a',r',x]]) = run (.seq f x) := by
   simp [step,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨rfl,c,hit,rfl⟩ := ok
-  refine ⟨rfl,c,matched hit,rfl,?_,?_,?_,?_,?_,?_⟩
+  obtain ⟨⟨rfl,installed⟩,c,hit,rfl⟩ := ok
+  have aliases := matched hit
+  refine ⟨rfl,.trans aliases (.quotient installed),c,aliases,rfl,?_,?_,?_,?_,?_,?_⟩
   · simp [domain,expected,over,telescope,instantiate,Eliminators.read]
   · simp [result,expected,over,telescope,instantiate,Eliminators.read,family,apps]
   · simp [domain,expected,over,telescope,instantiate,Eliminators.read]
@@ -169,9 +177,9 @@ theorem checked {d s p n lhs rhs} (ok : step d s p n lhs = some rhs) :
   · have cleared := cancel_lift [c.x] [] 0 c.b
     rw [← serial_parallel []] at cleared
     simpa [result,expected,over,telescope,instantiate,Eliminators.read] using cleared.symm
-  · intro read
-    funext r
-    simp [Call.flow,applied,expected,over,telescope,Quantitative.arg,run]
+  · intro a r b f h a' r' x
+    funext env
+    simp [applied,expected,over,telescope,Quantitative.arg,run]
 
 -- The checked equality declaration has the Leibniz interpretation.
 -- Its result transports one premise for a generating edge. The proof
@@ -242,6 +250,7 @@ end
 #print axioms factors
 #print axioms exposed
 #print axioms matched
+#print axioms uninstalled
 #print axioms principal
 #print axioms checked
 end No.Quotient
