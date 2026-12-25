@@ -649,6 +649,57 @@ escape = bad (x y p => p) (x y p => p).
 run(capture,"younger binder")
 run(capture.replace("of y -o","of x -o"))
 run(deferred.replace("{0 g : tm -> tm -> tm}", "{1 g : tm -o tm -o tm}"),"inferred 0")
+# In both variants only y survives the first equation. The composite
+# argument in the second equation is outside the pattern fragment until
+# pruning discards that position. Permuting the other spine preserves y.
+prune = """tm : type. of : tm -> type. join : tm -o tm -o tm.
+two : (tm -> tm -> tm) -> type.
+infer : {0 f g : tm -> tm -> tm} ->
+  (pi (0 x y z : tm). of (f x y) -o of (g y z)) -o
+  (pi (0 t : tm). of t -o of (f (join t t) t)) -o two g.
+ex = infer (x y z h => h) (t h => h).
+%check ex : two (u v => u).
+"""
+run(prune)
+same = prune.replace("f g :", "f :").replace("g y z", "f z y").replace(
+    "two g", "two f").replace("u v => u", "u v => v")
+run(same)
+run(prune.replace("g y z", "g z y").replace("u v => u", "u v => v"))
+run(prune.replace("{0 f g", "{1 f g").replace("tm -> tm -> tm", "tm -o tm -o tm"), "inferred 0")
+run("""tm : type. of : tm -> type. join : tm -o tm -o tm. base : tm.
+infer : {0 f : tm -> tm} -> {0 g : tm -> tm -> tm} ->
+  (pi (0 x y : tm). of (f x) -o of (join x (g x y))) -o
+  (pi (0 t : tm). of t -o of (g t (join t t))) -o of (f base).
+ex = infer (x y h => h) (t h => h).
+%check ex : of (join base base).
+""")
+run("""tm : type. of : tm -> type. join : tm -o tm -o tm.
+infer : {0 f : tm -> tm} ->
+  (pi (0 x : tm). of (f x) -o of (join (f x) x)) -o tm.
+ex = infer (x h => h).
+""","occurs check")
+# A nested lambda keeps its own argument and the shared outer one.
+under = """tm : type. of : tm -> type. join : tm -o tm -o tm. base : tm.
+wrap : (tm -> tm) -> tm.
+infer : {0 f : tm -> tm} -> {0 g : tm -> tm -> tm -> tm} ->
+  (pi (0 x y : tm). of (f x) -o of (wrap (z => g y z x))) -o
+  (pi (0 s t : tm). of (join t s) -o of (g base s t)) -o of (f base).
+ex = infer (x y h => h) (s t h => h).
+%check ex : of (wrap (a => join base a)).
+"""
+run(under)
+run(under.replace("join t s", "join s t"), "type mismatch")
+run(under.replace("g y z x", "g y z y"), "cannot infer implicit")
+# An in-scope non-pattern can survive abstraction unchanged. Its sibling
+# determines the head later, without decomposing the application.
+run("""tm : type. of : tm -> type. base : tm.
+pack : (tm -> tm) -> tm -> tm.
+infer : {0 f g : tm -> tm} ->
+  (pi (0 x : tm). of (f x) -o of (pack g (g base))) -o
+  (of (f base) -o of (pack (z => z) base)) -o of (g base).
+ex = infer (x h => h) (h => h).
+%check ex : of base.
+""")
 # A redex in an inferred type stays well scoped inside an open cut.
 run("""tm : type. of : tm -> type.
 proof : pi (0 f : tm -> tm) (0 x : tm). of (f x).

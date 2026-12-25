@@ -8,6 +8,7 @@ use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
 
 const YOUNGER_HOLE: &str = "implicit argument escapes its scope";
+const CAPTURE: &str = "implicit argument captures a younger binder";
 
 #[derive(Clone, Copy)]
 struct Hole {
@@ -23,6 +24,7 @@ struct Rebase<'a> {
     params: &'a [usize],
     avoid: Option<Id>,
     finish: bool,
+    prune: bool,
 }
 
 pub struct Goal {
@@ -329,6 +331,7 @@ impl Elab<'_> {
                 params: &[],
                 avoid,
                 finish,
+                prune: false,
             },
         )
     }
@@ -340,6 +343,11 @@ impl Elab<'_> {
         }
         if self.k.fixed_under(t, under) {
             return Ok(t);
+        }
+        if map.prune {
+            if let Some(m) = self.flexible(t) {
+                return self.restrict(m, t, under, map);
+            }
         }
         if let Some(h) = self.holes.get(&t).copied() {
             if let Some(v) = h.solution {
@@ -374,7 +382,7 @@ impl Elab<'_> {
                         .params
                         .iter()
                         .position(|&x| x == rel)
-                        .ok_or("implicit argument captures a younger binder".to_string())?;
+                        .ok_or(CAPTURE.to_string())?;
                     Var(under + j)
                 } else {
                     Var(i + map.to + map.params.len() - map.from)
@@ -391,10 +399,10 @@ impl Elab<'_> {
                 let fun = self.copy_at(f, under, map)?;
                 let arg = self.copy_at(x, under, map)?;
                 // Solving a family hole can expose a beta redex in an
-                // inferred argument. A bare lambda cannot synthesize a
-                // domain. Contract only the newly filled head at readback.
-                if map.finish && self.flexible(f).is_some() {
-                    if let Lam(_, body) = self.k.node(fun) {
+                // inferred argument. Contract the newly filled head before
+                // any subsequent rebase sees its discarded arguments.
+                if let Lam(_, body) = self.k.node(fun) {
+                    if self.flexible(f).is_some() {
                         return self.k.subst(body, arg);
                     }
                 }
@@ -456,17 +464,7 @@ impl Elab<'_> {
     }
 
     fn bind(&mut self, m: Id, t: Id, d: usize) -> Result<(), String> {
-        let depth = self.holes[&m].depth;
-        let v = self.copy(t, d, depth, Some(m), false)?;
-        self.solved += 1;
-        self.holes.insert(
-            m,
-            Hole {
-                depth,
-                solution: Some(v),
-            },
-        );
-        Ok(())
+        self.abstract_over(m, &[], t, d)
     }
 
     // Solve ?F x1 ... xn = rhs by abstraction. Only distinct rigid
@@ -483,47 +481,139 @@ impl Elab<'_> {
             None
         }
     }
-    fn pattern(&mut self, m: Id, mut lhs: Id, rhs: Id, d: usize) -> Result<(), String> {
+    // A pattern can depend on its lexical prefix plus the distinct
+    // younger variables supplied here, listed from last to first.
+    fn pattern(&mut self, m: Id, mut lhs: Id, d: usize) -> Result<Option<Vec<usize>>, String> {
         let depth = self.holes[&m].depth;
-        let equation = (lhs, rhs, d);
         let mut params = Vec::new();
         while let App(f, arg) = self.k.node(lhs) {
             let v = self.normal(arg, d)?;
             let Var(i) = self.k.node(v) else {
-                self.pending.push(equation);
-                return Ok(());
+                return Ok(None);
             };
             if i >= d.saturating_sub(depth) || params.contains(&i) {
-                self.pending.push(equation);
-                return Ok(());
+                return Ok(None);
             }
             params.push(i);
             lhs = f;
         }
+        Ok(Some(params))
+    }
+
+    fn abstract_over(&mut self, m: Id, params: &[usize], rhs: Id, d: usize) -> Result<(), String> {
+        let depth = self.holes[&m].depth;
         let mut sol = self.copy_at(
             rhs,
             0,
             &Rebase {
                 from: d,
                 to: depth,
-                params: &params,
+                params,
                 avoid: Some(m),
                 finish: false,
+                prune: d > depth,
             },
         )?;
         for i in 0..params.len() {
             sol = self.k.lambda(format!("inferred{}", i), sol);
         }
         self.solved += 1;
-        self.holes.insert(
-            m,
-            Hole {
-                depth,
-                solution: Some(sol),
-            },
-        );
+        self.holes.get_mut(&m).unwrap().solution = Some(sol);
         Ok(())
     }
+
+    // Factor m through a fresh unknown at the shared lexical depth.
+    // The surviving variables become its explicit arguments. There is
+    // no default for that unknown. Another equation must determine it.
+    fn project_pattern(
+        &mut self,
+        m: Id,
+        params: &[usize],
+        d: usize,
+        base: usize,
+        keep: impl Iterator<Item = usize>,
+    ) -> Result<Id, String> {
+        let mut term = self.fresh_at(m, 1, base);
+        for i in keep {
+            self.k.tick()?;
+            let v = self.k.push(Var(i));
+            term = self.k.push(App(term, v));
+        }
+        self.abstract_over(m, params, term, d)?;
+        Ok(term)
+    }
+
+    // Intersect a nested pattern's possible dependencies with the support
+    // of the hole currently being solved. Binders introduced inside the
+    // right hand side stay in scope. A rigid escape still fails in copy_at.
+    fn restrict(&mut self, m: Id, t: Id, under: usize, map: &Rebase<'_>) -> Result<Id, String> {
+        if Some(m) == map.avoid {
+            return Err("occurs check in implicit argument".into());
+        }
+        let d = map.from + under;
+        let h = self.holes[&m];
+        if h.solution.is_some() {
+            let solved = self.normal(t, d)?;
+            return self.copy_at(solved, under, map);
+        }
+        if h.depth > d {
+            return Err(YOUNGER_HOLE.to_string());
+        }
+        // Decide once for the whole spine. Its prefixes cannot justify
+        // further pruning. Retain a non-pattern unchanged if in scope,
+        // otherwise defer until its head is known.
+        let unchanged = Rebase {
+            prune: false,
+            ..*map
+        };
+        let Some(args) = self.pattern(m, t, d)? else {
+            return match self.copy_at(t, under, &unchanged) {
+                Err(e) if e == CAPTURE => Err(YOUNGER_HOLE.to_string()),
+                result => result,
+            };
+        };
+        let survives =
+            |&i: &usize| i < under || i >= d - map.to || map.params.contains(&(i - under));
+        if h.depth <= map.to && args.iter().all(survives) {
+            return self.copy_at(t, under, &unchanged);
+        }
+        let common = h.depth.min(map.to);
+        let keep = (d - h.depth..d - common)
+            .rev()
+            .chain(args.iter().rev().copied())
+            .filter(survives);
+        let smaller = self.project_pattern(m, &args, d, common, keep)?;
+        self.copy_at(smaller, under, &unchanged)
+    }
+
+    fn solve_pattern(&mut self, m: Id, lhs: Id, rhs: Id, d: usize) -> Result<(), String> {
+        let Some(args) = self.pattern(m, lhs, d)? else {
+            self.pending.push((lhs, rhs, d));
+            return Ok(());
+        };
+        if let Some(n) = self.flexible(rhs) {
+            let Some(other) = self.pattern(n, rhs, d)? else {
+                self.pending.push((lhs, rhs, d));
+                return Ok(());
+            };
+            if m == n {
+                if args.len() != other.len() {
+                    self.pending.push((lhs, rhs, d));
+                } else if args != other {
+                    // For the same head, support must agree positionally.
+                    let keep = args
+                        .iter()
+                        .zip(&other)
+                        .rev()
+                        .filter_map(|(&i, &j)| (i == j).then_some(i));
+                    self.project_pattern(m, &args, d, self.holes[&m].depth, keep)?;
+                }
+                return Ok(());
+            }
+        }
+        self.abstract_over(m, &args, rhs, d)
+    }
+
     // Collect information from matching spines. The kernel subsequently
     // decides conversion, including arithmetic that was stuck on a hole.
     fn constrain(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
@@ -600,12 +690,8 @@ impl Elab<'_> {
             _ => (),
         }
         match (self.flexible(a), self.flexible(b)) {
-            (Some(_), Some(_)) => {
-                self.pending.push((a, b, d));
-                return Ok(());
-            }
-            (Some(m), None) => return self.pattern(m, a, b, d),
-            (None, Some(m)) => return self.pattern(m, b, a, d),
+            (Some(m), _) => return self.solve_pattern(m, a, b, d),
+            (None, Some(m)) => return self.solve_pattern(m, b, a, d),
             _ => (),
         }
         match (self.k.node(a), self.k.node(b)) {
@@ -870,6 +956,7 @@ impl Elab<'_> {
                     to: 0,
                     params: &params,
                     avoid: Some(meta),
+                    prune: false,
                     finish: false,
                 },
             )?;
@@ -890,6 +977,7 @@ impl Elab<'_> {
                 to: 0,
                 params: &params,
                 avoid: Some(meta),
+                prune: false,
                 finish: false,
             },
         )?;

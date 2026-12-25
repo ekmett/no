@@ -91,6 +91,16 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(f"a : type. %synth take : pi ({group} : a). a.")
         verify(source, grouped)
 
+    # An unused declaration preserves the goal. Each grouped binder
+    # doubles its domain in the expanded type, even at shallow depth.
+    if lean:
+        for depth, oversized in [(12, False), (16, True)]:
+            domain = "a"
+            for _ in range(depth):
+                domain = f"pi (x y : {domain}). a"
+            source.write_text(f"a : type. unused : {domain}. %synth take : pi (x y : a). a.")
+            run(lean, "--verify-events", table, dag, source, reject=oversized)
+
     # Two different opaque types may give the same pattern of local rows.
     # The signature still determines which global atom is in scope.
     source.write_text("%synth ident : nat -o nat.")

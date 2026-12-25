@@ -490,13 +490,24 @@ It preserves variables in scope when the hole was allocated and rejects
 capture of any later local missing from the parameter list.
 
 The elaborator solves a function applied to distinct younger variables
-against a rigid term. When both heads are unknown or the argument
-list is outside the pattern fragment, it saves the equation and its
-lexical depth. For example, the result type of `eachCons` can determine
-the predicate `P` after seeing a premise of type `P X`. Once `P` is
-`permutation 9`, the elaborator can recover the omitted digits of
-`perm9_intro decide` from the row `X`. Each new solution retries pending
-equations until a round solves no new holes. In
+against a rigid term. Two unknown heads share only the dependencies
+available to both. For example, with distinct locals `x`, `y`, `z`,
+the equation `F x y = G y z` factors through a fresh `H y`. A later
+equation `F (join t t) t = t` then asks for `H t = t`, which determines
+both functions. When the head is the same, only positions with matching
+variables survive. Thus `F x y = F y x` leaves neither parameter available.
+
+This pruning also works inside a rigid term. In `F x = join x (G x y)`,
+the right side must be independent of `y`, so `G` must ignore its second
+argument. The kernel still checks the inferred lambdas against their
+declared quantities. A live argument cannot discard a linear parameter.
+
+For an application outside the pattern fragment the elaborator can
+defer the equation with its lexical depth. For example, the result type of
+`eachCons` can determine the predicate `P` after seeing a premise of type
+`P X`. Once `P` is `permutation 9`, the elaborator can recover the omitted
+digits of `perm9_intro decide` from the row `X`. Each new solution retries
+pending equations until a round solves no new holes. In
 [deferred inference](examples/deferred.no) the last premise fixes
 `f`. Earlier premises then determine `g` and `h`. The equations may have
 different binder depths. Readback of an inferred type uses the original
@@ -1153,8 +1164,7 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 ## Remaining work
 
-- Extend higher-order pattern inference with dependency pruning.
-  Extend dependent witness search beyond local and declared atoms.
+- Extend dependent witness search beyond local and declared atoms.
 - Extend structural contraposition to dependent binders and complete the
   proof and refutation interpretation of the multiplicative connectives.
 - Extend the reflection example to open code, effects and divergence.

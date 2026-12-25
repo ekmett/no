@@ -23,12 +23,13 @@ def Form.ty : Form → Ty
   | .arr _ g a b => .arr a.ty b.ty g
   | .both a b => .both a.ty b.ty
 
--- Parsing a left-associative sequence of products does not consume
--- parser stack. Bound the resulting type before recursing over it.
-private def fits : Nat → Form → Bool
-  | 0, _ => false
-  | _+1, .atom _ => true
-  | n+1, .arr _ _ a b | n+1, .both a b => fits n a && fits n b
+-- A grouped binder repeats its domain once per name. Charge expanded
+-- occurrences against one signature budget before converting to Core.
+private def remaining : Nat → Form → Nat → Option Nat
+  | 0, _, _ | _, _, 0 => none
+  | _+1, .atom _, k+1 => some k
+  | n+1, .arr _ _ a b, k+1 | n+1, .both a b, k+1 => do
+    remaining n b (← remaining n a k)
 
 structure Signature where
   atoms : List String
@@ -101,6 +102,7 @@ def signature (src : String) : Option Signature := do
   let mut names := []
   let mut atoms := ["int","nat"]
   let mut objs := []
+  let mut budget := 32768
   for _ in [:4096] do
     let s :: rest := input | failure
     let goal := s == "%synth"
@@ -114,7 +116,7 @@ def signature (src : String) : Option Signature := do
       input := tail
     | _ =>
       let (a,"." :: tail) ← form atoms.reverse 260 ty | failure
-      guard (fits 256 a)
+      budget ← remaining 256 a budget
       if goal then
         guard tail.isEmpty
         return ⟨atoms.reverse,objs.reverse,name,a⟩
