@@ -4798,6 +4798,16 @@ invalid partition, missing pin or failed debit yields no new evidence.
 The model starts after proposal construction and requires space for
 word operations. It assumes successful allocations for returned values.
 
+[ProjectionImage.lean](ProjectionImage.lean) checks the forward transfer
+from the two operand covers. It sends each run through the opposite hull,
+reverses the subtrahend stream, and intersects both unions. A shift by a
+whole number of residue periods lets the checker represent signed
+intermediate differences until it intersects with the natural target.
+Addition and subtraction compute the residue image exactly. When a
+product would inspect more than 64 residue pairs, Rust admits all
+residues and keeps the interval constraints. Every subsequent transfer
+retains the current target and the original gate and pin assumptions.
+
 [ProjectionUnion.lean](ProjectionUnion.lean) shows that any sort by
 lower endpoint gives the same merged intervals, including ties.
 [ProjectionMeet.lean](ProjectionMeet.lean) checks the two cursors
@@ -5787,6 +5797,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.Slice.pin_identity, Checked.excluded, irrelevant and exclusive](ProjectionReuse.lean) | A checked reason excludes only under its own live assumptions. The work count excludes exactly those supplied IDs read at least once across components. | [Reusing projections](../RELATIONS.md#reusing-projections-across-cases) |
 | [No.WordPool.Split.accepts and covers_iff](WordSplit.lean) | Exact partition acceptance includes host width limits and arbitrary live origins. | [Private intervals](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionUnion.runs_eq_unite and retain_ok](ProjectionUnion.lean) | Tie order preserves merged runs. Filtering sorted candidates preserves order and multiplicity. | [Ordering and selection](../src/scalar/projection.rs) |
+| [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. Dense products may omit only the residue test. | [Forward projection](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionMeet.intersect_iff and Summary.restrictRuns_iff](ProjectionMeet.lean) | The two-cursor meet and subsequent reduction preserve exactly the common values. | [Projection runs](../src/scalar/projection.rs) |
 | [No.Separator.Slice.visited_all and published](PrivateSplit.lean) | Private intervals yield one checked conclusion only after validating coverage, replaying every branch and paying the scan cost. | [Projection replay](../src/scalar/projection.rs) |
 | [No.Separator.Exact.fixed_columns](ComponentRows.lean) and [Exact.replay](ComponentTraversal.lean) | The compact layout preserves all unpinned choices. A certified permutation of the surviving cursors then reproduces a completed fresh traversal in order. | [Component reuse](../RELATIONS.md#filtering-completed-tables) |

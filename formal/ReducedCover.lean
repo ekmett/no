@@ -256,6 +256,14 @@ theorem ordered (a : Summary) [DecidablePred a.residues] (m : Nat)
   have ge := (edge (extrema onRight).1).2.1.1
   omega
 
+theorem run_endpoints (a : Summary) [DecidablePred a.residues] (m : Nat)
+    (mem : i ∈ (a.reduce m).spans) : i.lo ≤ i.hi ∧ a.has m i.lo ∧ a.has m i.hi := by
+  obtain ⟨s,h,ok⟩ := List.mem_filterMap.mp mem
+  obtain ⟨rfl,ne⟩ := trimmed ok
+  obtain ⟨lo,hi,within⟩ := extrema ne
+  exact ⟨(within _ hi).1,original (List.mem_flatMap.mpr ⟨s,h,lo⟩),
+    original (List.mem_flatMap.mpr ⟨s,h,hi⟩)⟩
+
 theorem endpoints (a : Summary) [DecidablePred a.residues] (m : Nat)
     (nonempty : (a.reduce m).hull.lo ≤ (a.reduce m).hull.hi) :
     a.has m (a.reduce m).hull.lo ∧ a.has m (a.reduce m).hull.hi := by
@@ -301,6 +309,7 @@ theorem Conditional.empty_of_reduction {p gs pins i} {a : Summary} [DecidablePre
   h.weaken ((a.empty_iff pos).mp empty)
 
 #print axioms Summary.reduce_iff
+#print axioms Summary.run_endpoints
 #print axioms Summary.endpoints
 #print axioms Summary.empty_iff
 #print axioms Summary.ordered

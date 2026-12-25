@@ -596,6 +596,7 @@ roots = [
   "ProjectionReuse",
   "ProjectionUnion",
   "ProjectionMeet",
+  "ProjectionImage",
   "VariableScale",
   "WordSplit",
   "PrivateSplit",
