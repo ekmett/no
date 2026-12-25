@@ -26,6 +26,7 @@ pub(super) struct Trace {
     allowance: usize,
     input: Option<usize>,
     visits: Vec<usize>,
+    key: Vec<String>,
 }
 
 impl Kernel {
@@ -107,9 +108,13 @@ fn trial(
 ) -> (Trace, Result<(), String>) {
     let start = k.fuel;
     k.answer_trace = Some(Box::default());
+    let mut fields = Vec::new();
     let key = |k: &mut Kernel, goal| {
-        k.visit_arguments(goal, |_, value| {
-            assert!(matches!(value, Node::Num(_) | Node::Integer(_)));
+        k.visit_arguments(goal, |pool, value| {
+            let (Node::Num(n) | Node::Integer(n)) = value else {
+                panic!("expected scalar")
+            };
+            fields.push(pool.show(n));
             Ok(())
         })?;
         Ok(())
@@ -119,7 +124,9 @@ fn trial(
         Some(fuel) => read_answer_with_budget(k, q, cert, fuel, key),
     };
     assert_eq!(k.fuel, start);
-    let trace = *k.answer_trace.take().unwrap();
+    let mut trace = *k.answer_trace.take().unwrap();
+    fields.reverse();
+    trace.key = fields;
     for (phase, sites) in &trace.phases {
         if *phase == Inputs {
             assert_eq!(trace.visits.len(), sites.len());
@@ -293,27 +300,24 @@ fn private_corner_for_every_public_sign() {
 // Separability is a property of the original terms, including
 // typed comparisons and the input trailer. Count each visited site
 // in each phase, without assigning costs to LF syntax.
-fn check_profiles(xs: &[i32], ys: &[i32], mut visit: impl FnMut(i32, i32) -> Trace) {
-    let sites = |x: &Trace, y: &Trace| {
-        let mut out = Vec::new();
-        for t in [x, y] {
-            for (phase, (_, ticks)) in t.phases.iter().enumerate() {
-                out.extend(
-                    ticks
-                        .iter()
-                        .map(|s| (phase, s.file(), s.line(), s.column())),
-                );
-            }
+fn sites<'a>(traces: impl IntoIterator<Item = &'a Trace>) -> Vec<(usize, Site)> {
+    let mut out = Vec::new();
+    for t in traces {
+        for (phase, (_, ticks)) in t.phases.iter().enumerate() {
+            out.extend(ticks.iter().map(|site| (phase, *site)));
         }
-        out.sort_unstable();
-        out
-    };
+    }
+    out.sort_unstable();
+    out
+}
+
+fn check_profiles(xs: &[i32], ys: &[i32], mut visit: impl FnMut(i32, i32) -> Trace) {
     let base = visit(xs[0], ys[0]);
     let columns = ys.iter().map(|&y| visit(xs[0], y)).collect::<Vec<_>>();
     for &x in xs {
         let row = visit(x, ys[0]);
         for (&y, col) in ys.iter().zip(&columns) {
-            assert_eq!(sites(&base, &visit(x, y)), sites(&row, col));
+            assert_eq!(sites([&base, &visit(x, y)]), sites([&row, col]));
         }
     }
 }
@@ -521,5 +525,145 @@ fn pooled_calculation() {
         );
         assert_eq!(state.0.pool.mark(), mark);
         assert_eq!(state.0.pool.show(old), "-7");
+    }
+}
+
+// Lean supplies the actual certificates, observations and local rank
+// offsets. All costs for elaboration and proof checking come from the
+// Rust reader. The comparison does not assign costs to syntax.
+#[test]
+#[ignore = "compare measured LF trials with the checked product schedule"]
+fn product_phases() -> std::io::Result<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let sources = [
+        "p : int -> int -> int -> int -> int -> type = x u y v z =>
+        lt -2 x & lt x 2 & lt -2 y & lt y 2 &
+        not (ne u (sub z (int_mul x x))) & not (ne v (sub z (int_mul y y))).
+        %query p X (int_add U 0) Y (int_add V 0) 100.",
+        "p : int -> int -> int -> int -> int -> type = a x b y z =>
+        lt -3 a & lt a 3 & ne a 0 & lt -2 b & lt b 3 &
+        not (ne x (int_mul a a)) & not (ne y (int_mul b b)).
+        %query p (sub 1 A) (int_add X 1) (int_add B 3) (sub 11 Y) (int_add X 1).",
+        "p : nat -> int -> int -> int -> type = n x a y =>
+        lt n 3 & lt -2 x & lt x 2 & lt -2 y & lt y 3 & ne y 0 &
+        not (ne a (int_mul x x)). %query p _ _ _ _.",
+    ]
+    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "));
+    let mut child = Command::new("lake")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
+        .args([
+            "env",
+            "lean",
+            "-j1",
+            "-DwarningAsError=true",
+            "--run",
+            "ProductPhaseCases.lean",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    writeln!(child.stdin.take().unwrap(), "{}", sources.join("\n"))?;
+    let reply = child.wait_with_output()?;
+    assert!(reply.status.success());
+    let text = String::from_utf8(reply.stdout).unwrap();
+    let mut lines = text.lines();
+    for source in &sources {
+        verify_product(source, &mut lines);
+    }
+    assert!(lines.next().is_none());
+    Ok(())
+}
+
+fn verify_product(source: &str, lines: &mut std::str::Lines<'_>) {
+    fn indices(lines: &mut std::str::Lines<'_>) -> Vec<usize> {
+        lines
+            .next()
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|s| s.parse().unwrap())
+            .collect()
+    }
+    struct Row {
+        trace: Trace,
+        single: Vec<usize>,
+        claim: String,
+    }
+    let mut state = query(source);
+    let [count, axes]: [usize; 2] = indices(lines).try_into().unwrap();
+    assert!(count > 0 && axes > 1);
+    let mut rows: Vec<Row> = Vec::new();
+    for i in 0..count {
+        let [rank, previous, parse, matching, key]: [usize; 5] = indices(lines).try_into().unwrap();
+        assert_eq!(rank, i);
+        let shown = lines.next().unwrap();
+        let visits = indices(lines);
+        let single = indices(lines);
+        assert_eq!(single.len(), axes);
+        assert_eq!(single.iter().sum::<usize>(), rank);
+        let mut claim = lines.next().unwrap().to_owned();
+        if !visits.is_empty() {
+            claim.push('\n');
+            claim.push_str(lines.next().unwrap());
+        }
+        let trace = accepted(&mut state, &claim);
+        assert_eq!(trace.key.join(" "), shown);
+        assert_eq!(trace.visits, visits);
+        for (phase, expected) in [(Parse, parse), (Match, matching), (Key, key), (Trailing, 0)] {
+            let (_, sites) = trace.phases.iter().find(|(p, _)| *p == phase).unwrap();
+            assert_eq!(sites.len(), expected, "{phase:?} at rank {rank}");
+        }
+        if previous != rank {
+            let same = &rows[previous].trace;
+            assert_eq!(trace.phases, same.phases);
+            assert_eq!(trace.visits, same.visits);
+        }
+        rows.push(Row {
+            trace,
+            single,
+            claim,
+        });
+    }
+
+    let base = &rows[0].trace;
+    for row in &rows {
+        let combined = std::iter::once(&row.trace).chain(std::iter::repeat_n(base, axes - 1));
+        let separate = row.single.iter().map(|&rank| &rows[rank].trace);
+        assert_eq!(sites(combined), sites(separate));
+    }
+    // Combine the most expensive measured local offsets and check the
+    // actual row at their sum, including all ties at the fuel boundary.
+    let cost = |i: usize| rows[i].trace.allowance - rows[i].trace.left();
+    let mut peak = cost(0);
+    let mut chosen = Vec::new();
+    for axis in 0..axes {
+        let mut best = 0;
+        for i in indices(lines) {
+            assert_eq!(rows[i].single[axis], i);
+            if cost(i) > cost(best) {
+                best = i;
+            }
+        }
+        assert!(rows.iter().all(|r| cost(r.single[axis]) <= cost(best)));
+        chosen.push(best);
+        peak += cost(best) - cost(0);
+    }
+    let winner = chosen.iter().sum::<usize>();
+    assert_eq!(rows[winner].single, chosen);
+    assert_eq!(cost(winner), peak);
+    assert_eq!((0..count).map(cost).max(), Some(peak));
+    for (i, row) in rows.iter().enumerate() {
+        let (exact, res) = trial(&mut state, &row.claim, Some(peak));
+        if cost(i) == peak {
+            assert_eq!(res.unwrap_err(), "LF answer budget exhausted");
+            assert_eq!(exact.left(), 0);
+        } else {
+            res.unwrap();
+        }
+        assert_eq!(exact.phases, row.trace.phases);
+        let (spare, res) = trial(&mut state, &row.claim, Some(peak + 1));
+        res.unwrap();
+        assert_eq!(spare.left(), peak + 1 - cost(i));
+        assert_eq!(spare.key, row.trace.key);
     }
 }

@@ -3184,6 +3184,21 @@ rank issues the complete row at the joint charge. `text_iff` relates
 the strict threshold to every generated certificate for the supplied
 reader visits.
 
+The [phase comparison](ProductPhaseCases.lean) issues every
+certificate on several small interleaved products. Lean supplies the
+rank, public values, input visits, local offsets, and the sign and
+decimal profiles. The [Rust test](../tests/bench/answer_trace.rs)
+checks the actual isolated reader through key extraction. It compares
+the source-derived parser, input, matching and key work, and requires
+equal profiles to give the same ordered visits within each phase.
+
+For each joint row the test compares the multiplicity of every
+measured site with its multiplicity in the separate component trials,
+accounting for the shared baseline. It computes the peak from actual
+probe charges and checks every row at the peak allowance and one tick
+above it. This tests agreement on these sources. Elaboration and
+checking visits for arbitrary programs remain external to the proof.
+
 #### Ordering and displaying checked answers
 
 [SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
