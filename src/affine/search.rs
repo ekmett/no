@@ -11,9 +11,11 @@ use std::{cell::Cell, mem, time::Instant};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Cold,
+    Full,
     Trail,
     Relocate,
     Defer,
+    Selective,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,7 +145,7 @@ impl Experiment {
             };
             // Defer new edges while looking for the old prefix as
             // a subsequence. This can change representative orientation.
-            if (self.staged.is_empty() || self.mode == Mode::Defer)
+            if (self.staged.is_empty() || matches!(self.mode, Mode::Defer | Mode::Selective))
                 && self.kept.get(at).is_some_and(|(old, _)| *old == edge)
             {
                 at += 1;
@@ -177,11 +179,14 @@ impl Experiment {
         Ok(())
     }
 
-    // The actual dense read in search pulls each original bound back
-    // to its current representative. Read every active wire just once.
+    // Visit every coordinate, using the production filter for Selective
+    // and the historical dense read for the three other retained modes.
     fn roots(&mut self, p: &mut Pool, bounds: &Domains) -> Result<Domains, ()> {
         let f = &self.trail.forest;
         self.stats.reads += f.nodes.len();
+        if self.mode == Mode::Selective {
+            return f.root_domains(p, bounds);
+        }
         if self.mode == Mode::Trail {
             return dense_domains(f, p, bounds);
         }
@@ -207,8 +212,26 @@ impl Experiment {
         bounds: &Domains,
         equations: &[Equation],
     ) -> Result<Projection, ()> {
-        if self.mode == Mode::Cold {
-            return Projection::collect(s, p, bounds, equations);
+        // Timed Cold runs go directly through ordinary collection. Use
+        // the same builder to separate linking and projection in profiles.
+        if matches!(self.mode, Mode::Cold | Mode::Full) {
+            let start = self.clock();
+            let built = Forest::build(s, p, equations);
+            self.stats.link_ns += elapsed(start);
+            let forest = built?;
+            self.stats.reads += forest.nodes.len();
+            let start = self.clock();
+            let roots = if self.mode == Mode::Full {
+                dense_domains(&forest, p, bounds)
+            } else {
+                forest.root_domains(p, bounds)
+            };
+            self.stats.read_ns += elapsed(start);
+            return Ok(Projection {
+                forest,
+                roots: roots?,
+                leased: false,
+            });
         }
         let start = self.clock();
         let prior = self.stats.rollback_ns;
@@ -330,7 +353,11 @@ fn run(case: &Case, mode: Mode, pass: Pass) -> (String, Stats) {
     let mut stats = if let Some(mut ex) = ACTIVE.take() {
         ex.restore(0);
         assert_eq!(ex.stats.links, ex.stats.undo);
-        assert!(ex.trail.forest.nodes.is_empty() && ex.trail.lists.is_empty());
+        assert!(
+            ex.trail.forest.nodes.is_empty()
+                && ex.trail.forest.slots.is_empty()
+                && ex.trail.lists.is_empty()
+        );
         ex.stats
     } else {
         Stats::default()
@@ -600,7 +627,14 @@ fn family(shape: Shape, size: usize, choices: i32) -> Case {
     }
 }
 
-const METHODS: [Mode; 4] = [Mode::Cold, Mode::Trail, Mode::Relocate, Mode::Defer];
+const METHODS: [Mode; 6] = [
+    Mode::Cold,
+    Mode::Full,
+    Mode::Trail,
+    Mode::Relocate,
+    Mode::Defer,
+    Mode::Selective,
+];
 
 fn verify(case: &Case) -> (String, Stats) {
     let (original, cold) = run(case, Mode::Cold, Pass::Compare);

@@ -56,14 +56,17 @@ impl Trail {
         while self.undo.len() > mark.undo {
             match self.undo.pop().unwrap() {
                 Undo::Insert(x) => {
-                    self.forest.nodes.remove(&x);
+                    let last = self.forest.nodes.remove(&x).unwrap();
+                    assert_eq!(self.forest.slots.pop().unwrap().id, x);
+                    assert_eq!(last, self.forest.slots.len());
                 }
                 Undo::Link(x) => {
-                    let n = self.forest.nodes.get_mut(&x).unwrap();
+                    let i = self.forest.nodes[&x];
+                    let n = &mut self.forest.slots[i];
                     let (parent, size) = (n.parent, n.size);
-                    n.parent = x;
+                    n.parent = i;
                     n.edge = identity();
-                    self.forest.nodes.get_mut(&parent).unwrap().size -= size;
+                    self.forest.slots[parent].size -= size;
                 }
                 Undo::Readers(x, Some(old)) => {
                     self.lists.insert(x, old);
@@ -118,11 +121,14 @@ impl Trail {
             self.undo.push(Undo::Link(child));
             if let Some(readers) = self.lists.remove(&child) {
                 self.undo.push(Undo::Readers(child, Some(readers)));
-                let node = &self.forest.nodes[&child];
+                let node = &self.forest.slots[self.forest.nodes[&child]];
                 // child = edge(parent), hence edge = d⁻¹ for d : old → new.
                 // Only the top tag changes. Later joins act on the right too.
                 let (list, h) = readers;
-                self.append(node.parent, (list, h.compose(p, node.edge)));
+                self.append(
+                    self.forest.slots[node.parent].id,
+                    (list, h.compose(p, node.edge)),
+                );
             }
         }
         Ok(())
@@ -368,6 +374,46 @@ fn observers_follow_both_inverse_links_and_rollback() {
             assert_ne!(trail.forest.find(p, 0).0, trail.forest.find(p, 1).0);
             p.rewind(words);
         }
+    }
+}
+
+#[test]
+fn recycled_slots_keep_the_new_source_label_and_pooled_value() {
+    let mut pool = Pool::new();
+    let mut trail = Trail::default();
+    let anchor = 17;
+    trail.register(&mut pool, (anchor, identity()));
+    let before = trail.mark();
+    let checkpoint = pool.mark();
+
+    // Reuse both the forest positions and the integer arena while
+    // changing which original coordinate determines the branch order.
+    for (id, token) in [(usize::MAX - 1, "7".repeat(90)), (2, "5".repeat(100))] {
+        let offset = pool.integer(&token);
+        trail
+            .relate(&mut pool, (id, View::translation(offset), anchor))
+            .unwrap();
+        trail.register(&mut pool, (id, identity()));
+        let mut bounds = Domains::new();
+        bounds.entry(anchor).or_default().lower(&pool, zero());
+        bounds.entry(anchor).or_default().upper(&pool, one());
+        let roots = trail.forest.root_domains(&mut pool, &bounds).unwrap();
+        let reads = trail.force(&mut pool, &roots, &bounds);
+        assert_eq!(pool.show(reads[1].limits().0.unwrap()), token);
+        let mut projection = Projection {
+            forest: std::mem::take(&mut trail.forest),
+            roots,
+            #[cfg(all(test, feature = "bench"))]
+            leased: false,
+        };
+        let (chosen, window) = projection.refine(&mut pool, None).unwrap().unwrap();
+        assert_eq!(chosen, anchor.min(id));
+        assert_eq!(window.len(), 2);
+        assert!(window.base == if chosen == anchor { zero() } else { offset });
+        trail.forest = std::mem::take(&mut projection.forest);
+        trail.rollback(before);
+        pool.rewind(checkpoint);
+        assert!(trail.forest.nodes.is_empty() && trail.forest.slots.is_empty());
     }
 }
 

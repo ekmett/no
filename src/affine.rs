@@ -114,48 +114,88 @@ impl View {
 }
 
 struct Node {
-    parent: Id,
+    id: Id,
+    parent: usize,
     edge: View,
     size: usize,
 }
 
+// Keep original wire order for iteration and choice. Once a coordinate
+// is registered, following an edge needs only its index in this forest.
 #[derive(Default)]
 struct Forest {
-    nodes: BTreeMap<Id, Node>,
+    nodes: BTreeMap<Id, usize>,
+    slots: Vec<Node>,
     fixed: Vec<(Id, Word)>,
 }
 
 impl Forest {
-    fn find(&self, p: &mut Pool, x: Id) -> (Id, View) {
-        self.find_from(p, x, self.nodes.get(&x))
-    }
-
-    fn find_from<'a>(&'a self, p: &mut Pool, mut x: Id, mut node: Option<&'a Node>) -> (Id, View) {
-        let mut view = View::translation(zero());
-        while let Some(n) = node {
-            if n.parent == x {
-                break;
+    fn build(s: &State, p: &mut Pool, equations: &[Equation]) -> Result<Self, ()> {
+        let mut forest = Forest::default();
+        for (i, &eq) in equations.iter().enumerate() {
+            if let Some((a, h, b)) = Forest::edge(s, p, eq) {
+                forest.reserve_for(equations.len() - i);
+                forest.relate(p, a, h, b)?;
             }
-            view = view.compose(p, n.edge);
-            x = n.parent;
-            node = self.nodes.get(&x);
         }
-        (x, view)
+        Ok(forest)
     }
 
-    // A successful union reports the root that acquired a parent.
-    fn relate(&mut self, p: &mut Pool, x: Id, h: View, y: Id) -> Result<Option<Id>, ()> {
-        let (mut a, f) = self.find(p, x);
-        let (mut b, g) = self.find(p, y);
-        // f(a) = h(g(b)) iff a = (f⁻¹ ∘ h ∘ g)(b).
-        let mut edge = f.inverse(p).compose(p, h).compose(p, g);
-        for i in [a, b] {
-            self.nodes.entry(i).or_insert_with(|| Node {
+    // Each remaining equation can introduce at most two coordinates.
+    // Near the end of a batch, bound the last allocation by that many
+    // slots instead of doubling the vector for one more endpoint.
+    fn reserve_for(&mut self, remaining: usize) {
+        let cap = self.slots.capacity();
+        if cap - self.slots.len() < 2 && 2 * remaining < cap {
+            self.slots.reserve_exact(2 * remaining);
+        }
+    }
+
+    fn insert(&mut self, id: Id) -> usize {
+        let slots = &mut self.slots;
+        *self.nodes.entry(id).or_insert_with(|| {
+            let i = slots.len();
+            slots.push(Node {
+                id,
                 parent: i,
                 edge: View::translation(zero()),
                 size: 1,
             });
+            i
+        })
+    }
+
+    fn find(&self, p: &mut Pool, id: Id) -> (Id, View) {
+        let Some(&i) = self.nodes.get(&id) else {
+            return (id, View::translation(zero()));
+        };
+        self.find_from(p, i)
+    }
+
+    fn find_from(&self, p: &mut Pool, i: usize) -> (Id, View) {
+        let (root, view) = self.walk(p, i);
+        (self.slots[root].id, view)
+    }
+
+    fn walk(&self, p: &mut Pool, mut i: usize) -> (usize, View) {
+        let mut view = View::translation(zero());
+        while self.slots[i].parent != i {
+            let n = &self.slots[i];
+            view = view.compose(p, n.edge);
+            i = n.parent;
         }
+        (i, view)
+    }
+
+    // A successful union reports the original wire of the root that
+    // acquired a parent. No local indices escape the projection.
+    fn relate(&mut self, p: &mut Pool, x: Id, h: View, y: Id) -> Result<Option<Id>, ()> {
+        let x = self.insert(x);
+        let y = self.insert(y);
+        let (mut a, f) = self.walk(p, x);
+        let (mut b, g) = self.walk(p, y);
+        // f(a) = h(g(b)) iff a = (f⁻¹ ∘ h ∘ g)(b).
+        let mut edge = f.inverse(p).compose(p, h).compose(p, g);
         if a == b {
             if !edge.reflected {
                 return if edge.offset == zero() {
@@ -168,19 +208,19 @@ impl Forest {
             if remainder != zero() {
                 return Err(());
             }
-            self.fixed.push((a, v));
+            self.fixed.push((self.slots[a].id, v));
             return Ok(None);
         }
-        if self.nodes[&a].size > self.nodes[&b].size {
+        if self.slots[a].size > self.slots[b].size {
             std::mem::swap(&mut a, &mut b);
             edge = edge.inverse(p);
         }
-        let size = self.nodes[&a].size;
-        self.nodes.get_mut(&b).unwrap().size += size;
-        let child = self.nodes.get_mut(&a).unwrap();
+        let size = self.slots[a].size;
+        self.slots[b].size += size;
+        let child = &mut self.slots[a];
         child.parent = b;
         child.edge = edge;
-        Ok(Some(a))
+        Ok(Some(child.id))
     }
 
     // One known summand, difference, or sum determines the entire map
@@ -224,14 +264,14 @@ impl Forest {
         // Every representative needs an entry, even an unbounded
         // one fixed by a reflected cycle. Other coordinates contribute
         // only explicit endpoints and exclusions, never their origin.
-        for (&id, node) in &self.nodes {
+        for (&id, &i) in &self.nodes {
             let Some(d) = bounds.get(&id).filter(|d| d.constrains_image()) else {
-                if id == node.parent {
+                if i == self.slots[i].parent {
                     roots.entry(id).or_insert_with(Domain::default);
                 }
                 continue;
             };
-            let (root, view) = self.find_from(p, id, Some(node));
+            let (root, view) = self.find_from(p, i);
             let inverse = view.inverse(p);
             roots
                 .entry(root)
@@ -339,12 +379,7 @@ impl Projection {
         if let Some(result) = observers::search::collect(s, p, bounds, equations) {
             return result;
         }
-        let mut forest = Forest::default();
-        for &eq in equations {
-            if let Some((a, h, b)) = Forest::edge(s, p, eq) {
-                forest.relate(p, a, h, b)?;
-            }
-        }
+        let forest = Forest::build(s, p, equations)?;
         let roots = forest.root_domains(p, bounds)?;
         Ok(Self {
             forest,
@@ -358,12 +393,12 @@ impl Projection {
     // falls back to zero. Only negative values could be lost by default.
     // Keeping an existing nonnegative range preserves its decoder edges.
     pub fn recover_lower_bounds(&self, p: &mut Pool, bounds: &mut Domains) {
-        for &id in self.forest.nodes.keys() {
+        for (&id, &slot) in &self.forest.nodes {
             let Some(d) = bounds.get_mut(&id) else {
                 continue;
             };
             if d.defaults_to_zero() {
-                let (root, view) = self.forest.find(p, id);
+                let (root, view) = self.forest.find_from(p, slot);
                 if let Some(low) = self.roots[&root].image_low(p, view) {
                     if p.negative(low) {
                         d.lower(p, low);
@@ -407,11 +442,11 @@ impl Projection {
         // independently of union order or parent orientation.
         let mut answer = None;
         let mut seen = std::collections::BTreeSet::new();
-        for &id in self.forest.nodes.keys() {
+        for (&id, &slot) in &self.forest.nodes {
             if best.as_ref().is_some_and(|(chosen, _)| *chosen != id) {
                 continue;
             }
-            let (root, view) = self.forest.find(p, id);
+            let (root, view) = self.forest.find_from(p, slot);
             if best.is_none() && !seen.insert(root) {
                 continue;
             }
