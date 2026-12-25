@@ -42,7 +42,7 @@ private theorem literal_at (xs : List (Scalar × Nat)) (i : Nat) :
     rw [Std.HashMap.getElem?_insert,List.find?_cons,ih]
     cases x.2 == i <;> rfl
 
-private def install (source : Nat → Scalar) (m : Registers) (xs : List Nat) :=
+def install (source : Nat → Scalar) (m : Registers) (xs : List Nat) :=
   xs.foldl (fun t i => t.insert i (source i)) m
 
 private theorem installed (source : Nat → Scalar) (m : Registers) (xs : List Nat) (i : Nat) :
@@ -286,16 +286,42 @@ structure Program where
   rows : List Binding
   seed : Registers
 
--- Construct the source index, setup rows and groups once per
--- replay, sharing the same source order with the loaded values.
-def prepare (d : Application) (vs : Array Int) : Option Program := do
+-- Compile the source independently of its proposed assignment.
+-- The logical and physical initializers share these slot identities.
+structure Template where
+  groups : Groups
+  rows : List Binding
+  count : Nat
+  names : List Nat
+  constants : Registers
+
+def compile (d : Application) : Option Template := do
   let (xs,count) ← Calc.fields d.family
   let (fields,s) := xs.toList.foldl field ([],{next:=count})
   let rows := s.bindings.reverse
-  let ids := resolve count rows
-  let (kinds,values) := positioned d ids count vs
-  let start := seed ids (inputs kinds values) s
-  return ⟨group rows fields.reverse,demand d vs,rows,start⟩
+  return ⟨group rows fields.reverse,rows,count,resolve count rows,literals s.literals.toList⟩
+
+def Template.source (t : Template) (d : Application) (vs : Array Int) :=
+  let (kinds,values) := positioned d t.names t.count vs
+  inputs kinds values
+
+def Template.program (t : Template) (d : Application) (vs : Array Int) : Program :=
+  ⟨t.groups,demand d vs,t.rows,install (t.source d vs) t.constants t.names⟩
+
+def prepare (d : Application) (vs : Array Int) : Option Program :=
+  (compile d).map (·.program d vs)
+
+theorem compiled {source all d} (parsed : Application.parse source all = some d) :
+    ∃ t, compile d = some t ∧
+      d.args.size = d.arity + t.names.length ∧ t.names.Nodup ∧ ∀ i ∈ t.names, i < t.count := by
+  obtain ⟨_,_,xs,count,read,_,_⟩ := Application.parsed parsed
+  obtain ⟨terms,size,_⟩ := Application.input_order parsed read
+  rw [compile,read]
+  refine ⟨_,rfl,size,?_⟩
+  let ids := resolve count (layout count xs).2.1
+  change ids.Nodup ∧ ∀ i ∈ ids, i < count
+  rw [show ids = _ from resolve_eq count xs terms]
+  exact ⟨List.nodup_range.filter _,fun i h => List.mem_range.mp (List.mem_filter.mp h).1⟩
 
 def replay (d : Application) (vs : Array Int) : Option Report :=
   (prepare d vs).map fun p => scan p.groups p.check p.rows p.seed
@@ -303,13 +329,13 @@ def replay (d : Application) (vs : Array Int) : Option Report :=
 theorem prepared {source all d} (parsed : Application.parse source all = some d) (vs) :
     (prepare d vs).isSome = true := by
   obtain ⟨_,_,xs,count,read,_,_⟩ := Application.parsed parsed
-  rw [prepare,read]
+  rw [prepare,compile,read]
   rfl
 
 theorem replay_eq {source all d} (parsed : Application.parse source all = some d) (vs) :
     (replay d vs).any (fun r => r.failure.isNone) = computations d vs := by
   obtain ⟨_,_,xs,count,read,_,_⟩ := Application.parsed parsed
-  rw [replay,prepare,computations,read]
+  rw [replay,prepare,compile,computations,read]
   exact execute_eq (Application.input_order parsed read).1 _ _ _
 
 -- The first row computes an internal operand. The second has two

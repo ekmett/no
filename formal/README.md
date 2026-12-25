@@ -1954,6 +1954,18 @@ outcome. `certificate` ties those words and paid positions to the
 hidden tuple in the original source order. These laws assume a live
 pool with its cached minus one and space for the input count.
 
+[PooledSource.lean](PooledSource.lean) passes those same words to
+the shared arithmetic replay. It pairs them with the free operand
+IDs in original source order. A direct binding keeps its declared
+sort. The sign of a purely private value selects its sort. Only
+the literal table and arithmetic updates can request new pool
+entries after the trailer. `trial_ok` preserves the first arithmetic
+failure even when a later displayed occurrence disagrees.
+`invalid` restores the pool after a malformed trailer. These are
+input and arithmetic checks given an elaborated claim. Pinning,
+direct bindings, family predicates and the remaining LF budget
+are separate obligations.
+
 [ProbeOpening.lean](ProbeOpening.lean) builds the canonical compact
 file for the exact witness returned by a private probe. A later hit
 at a saved cursor agrees with a fresh search using both allowances.
@@ -3708,6 +3720,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedText.QueryRows.resolve_eq](QueryRows.lean) and [Application.input_order](SignedQuery.lean) | Reverse traversal of shared arithmetic resolves the same ordered source inputs as the query layout. | [Operand resolution](../src/core/frontend/computed.rs) |
 | [No.InputCharge.whole, complete, budget and shortfall](InputCharge.lean) | The generated input suffix decodes to the hidden tuple. A digit budget fixes the paid prefix and the exact first unpaid position. | [Input and key traces](../tests/bench/answer_trace.rs) |
 | [No.WordPool.Numeral.token_eq](IntegerInput.lean) and [No.PooledInput.certificate](PooledInput.lean) | Paid decimal words preserve the hidden input order, exact values and previous pool on rewind. | [Input loop](../src/core/lf_parse.rs) and [integer ingestion](../numbers/src/nat.rs) |
+| [No.SharedCalc.PooledSource.trial_ok and certificate](PooledSource.lean) | The ordered input handles feed the original variable IDs and preserve arithmetic status on rewind. | [Computed argument checks](../src/core/frontend/computed.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |

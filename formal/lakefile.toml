@@ -435,6 +435,7 @@ roots = [
   "IntegerProduct",
   "IntegerInput",
   "PooledInput",
+  "PooledSource",
   "Merkle",
   "MerkleBatch",
   "PaddingMask",

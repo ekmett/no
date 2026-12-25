@@ -267,22 +267,32 @@ theorem declared {d : Application} {vs} (ready : d.Realizes vs) :
 
 -- One cursor for the fixed decide syntax. Read the number of visible
 -- and hidden words from the source, and consume the final period.
-def decode (d : Application) (text : String) : Option (Array Int × Array Int × List Nat) := do
+def openClaim (d : Application) (text : String) : Option (Array Int × List String) := do
   let "%check" :: "decide" :: ":" :: "(" :: family :: body := LFSyntax.tokens text | failure
   guard (family = d.family.name)
   let (shown,some (")" :: "." :: tail)) := prefixWords true d.arity body | failure
-  return ((shown.map Literal.value).toArray,← scan (d.args.size-d.arity) tail)
+  return ((shown.map Literal.value).toArray,tail)
+
+def decode (d : Application) (text : String) : Option (Array Int × Array Int × List Nat) := do
+  let (shown,tail) ← openClaim d text
+  return (shown,← scan (d.args.size-d.arity) tail)
+
+theorem opened {width source p vs} (src : problem width source = some p)
+    (ready : p.call.Realizes vs) :
+    openClaim p.call (certificate p vs) =
+      some (p.call.shown vs,LFSyntax.tokens (suffix p.call vs)) := by
+  have visible := collect_eq true (p.call.shown vs).toList
+    (")" :: "." :: LFSyntax.tokens (suffix p.call vs))
+  rw [Array.length_toList,← ready.2.2.1.1] at visible
+  have name : p.query.name = p.call.family.name := by rw [p.source]; rfl
+  rw [openClaim,whole src]
+  simp [header,List.append_assoc,name,guard,visible,Function.comp_def,written_value]
 
 theorem decoded {width source p vs} (src : problem width source = some p)
     (ready : p.call.Realizes vs) :
     decode p.call (certificate p vs) =
       some (p.call.shown vs,p.call.hidden vs,visits p.call vs) := by
-  have visible := collect_eq true (p.call.shown vs).toList
-    (")" :: "." :: LFSyntax.tokens (suffix p.call vs))
-  rw [Array.length_toList,← ready.2.2.1.1] at visible
-  have name : p.query.name = p.call.family.name := by rw [p.source]; rfl
-  rw [decode,whole src]
-  simp [header,List.append_assoc,name,guard,visible,declared ready,Function.comp_def,written_value]
+  simp [decode,opened src ready,declared ready]
 
 -- Locate the first period in the generated certificate. This only
 -- determines the boundary. It does not validate an arbitrary claim.

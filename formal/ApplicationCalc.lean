@@ -61,14 +61,22 @@ private theorem named {xs : List Nat} {i} (mem : i ∈ xs) :
     · rw [List.idxOf_cons,beq_eq_false_iff_ne.mpr same]
       exact ih ((List.mem_cons.mp mem).resolve_left (Ne.symm same))
 
+-- Position each free operand by its first source occurrence. The
+-- inverse map is shared with the physical register initialization.
+theorem positioned_at {i count} (within : i < count) (d names vs) :
+    let (kinds,values) := positioned d names count vs
+    let j := names.idxOf i
+    (values[i]?.getD 0,kinds i) =
+      ((d.hidden vs)[j]?.getD 0,d.native vs (d.arity+j)) := by
+  simp [positioned,inverse_at within]
+
 -- No completeness assumption on the proposed record. If its hidden
 -- suffix is short, both executions use the same missing-value default.
 private theorem input_at {i count} (within : i < count) (d xs vs) :
     let j := (Application.ordinals count xs).idxOf i
     ((sourceValues d xs count vs)[i]?.getD 0,sourceKinds d xs count vs i) =
       (vs[d.arity+j]?.getD 0,d.native vs (d.arity+j)) := by
-  simp only [sourceValues,sourceKinds,sourceInputs,positioned,Array.getElem?_map,
-    inverse_at within,Option.map_some,Option.getD_some]
+  refine (positioned_at within d (Application.ordinals count xs) vs).trans ?_
   simp only [Application.hidden,Array.getElem?_extract]
   split
   · rfl
