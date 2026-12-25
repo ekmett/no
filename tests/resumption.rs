@@ -54,7 +54,28 @@ struct Machine<'a> {
     history: Vec<Word>,
 }
 
-impl Machine<'_> {
+impl<'a> Machine<'a> {
+    fn new(
+        pool: &'a mut Pool,
+        client: &'a dyn Client,
+        program: &'a [Op],
+        cursor: usize,
+        stack: Vec<Word>,
+        history: Vec<Word>,
+    ) -> Self {
+        Self {
+            pool,
+            client,
+            phase: Phase::Live(program),
+            cursor,
+            left: 0,
+            scanned: 0,
+            limits: Limits::default(),
+            stack,
+            history,
+        }
+    }
+
     // Live code always starts at the next instruction. An empty slice
     // means halt, at which point the next command may be requested.
     fn advance(&mut self, to: Limits) {
@@ -114,6 +135,7 @@ fn check(source: &str) -> Result<(), String> {
     let modules = Modules::resolve("native", source, |name| match name {
         "Caller" => Ok(include_str!("../examples/Caller.no").into()),
         "resumption" => Ok(include_str!("../examples/resumption.no").into()),
+        "ProgramCounter" => Ok(include_str!("../examples/ProgramCounter.no").into()),
         _ => Err(name.into()),
     })?;
     let mut parser = Parser::new(source)?;
@@ -158,6 +180,18 @@ struct Example {
     first: [Op; 1],
     second: [Op; 2],
     events: std::cell::RefCell<Vec<String>>,
+}
+
+impl Example {
+    fn new(offset: Word) -> Self {
+        let w = Word::small;
+        Self {
+            offset,
+            first: [Load(w(1))],
+            second: [Push(w(5)), Load(w(5))],
+            events: Default::default(),
+        }
+    }
 }
 
 impl Client for Example {
@@ -245,13 +279,7 @@ fn run(
     clocks: &[(usize, usize, usize)],
 ) -> Vec<String> {
     let mut pool = Pool::new();
-    let w = Word::small;
-    let client = Example {
-        offset: pool.integer(offset),
-        first: [Load(w(1))],
-        second: [Push(w(5)), Load(w(5))],
-        events: Default::default(),
-    };
+    let client = Example::new(pool.integer(offset));
     let program = [prefix, suffix].concat();
     let mut source = format!(
         "{SESSION}
@@ -263,17 +291,7 @@ fn run(
         code(&pool, suffix),
         code(&pool, &program)
     );
-    let mut machine = Machine {
-        pool: &mut pool,
-        client: &client,
-        phase: Phase::Live(&program),
-        cursor: 2,
-        left: 0,
-        scanned: 0,
-        limits: Limits::default(),
-        stack,
-        history,
-    };
+    let mut machine = Machine::new(&mut pool, &client, &program, 2, stack, history);
     writeln!(
         source,
         "initial = ready {} {}.",
@@ -377,4 +395,107 @@ fn open_addition_extends_the_callers_stack_and_history() {
         &"9".repeat(95),
         &[(0, 1, 0), (0, 2, 0), (0, 2, 1)],
     );
+}
+
+#[test]
+fn program_counter_inside_a_larger_store() {
+    // Entering from address zero would fault. Running past the end of
+    // the chosen slice would issue an extra load of address 99.
+    let w = Word::small;
+    let base = [
+        Add,
+        Add,
+        Load(w(3)),
+        Push(w(7)),
+        Load(w(1)),
+        Add,
+        Add,
+        Load(w(99)),
+    ];
+    let end = base.len() - 1;
+    let mut pool = Pool::new();
+    let client = Example::new(w(20));
+    let mut machine = Machine::new(&mut pool, &client, &base[2..end], 2, vec![w(99)], vec![]);
+    machine.advance(Limits {
+        replies: 1,
+        reads: 1,
+        commands: 0,
+    });
+    let Phase::Live(rest @ [Load(_), tail @ ..]) = machine.phase else {
+        panic!("expected a blocked load");
+    };
+    let pc = end - rest.len();
+    assert!(std::ptr::eq(rest, &base[pc..end]));
+    let stopped = |pc| {
+        format!(
+            "pausedAt {} {} {} {}",
+            depth(pc),
+            depth(tail.len()),
+            machine.stack_term(),
+            machine.history_term()
+        )
+    };
+    let paused = stopped(pc);
+    let stale = stopped(2);
+    let saved = machine.checkpoint();
+
+    machine.advance(Limits {
+        replies: 2,
+        reads: 2,
+        commands: 0,
+    });
+    assert!(matches!(machine.phase, Phase::Live([])));
+    let done = format!(
+        "reached (ready {} {})",
+        machine.stack_term(),
+        machine.history_term()
+    );
+    machine.advance(Limits {
+        replies: 2,
+        reads: 2,
+        commands: 1,
+    });
+    let source = |point: &str| {
+        format!(
+            "%import ProgramCounter. %open ProgramCounter.
+      {SESSION}
+      rho : env = i => add i 20.
+      base = {}.
+      before = {}.
+      tape = compile (openTree 3) halt.
+      trailer = {}.
+      rom = cells base.
+      initial = ready (push 99 empty) start.
+      layout = alignBlock before tape trailer.
+      point = {point}.
+      done = {done}.
+      %check runBound rom (seen send one) rho (extent tape) two initial :
+        withinPC two (extent tape) point.
+      %check resumeBound rom (seen send two) rho two (extent tape) point
+          (runBound rom (seen send one) rho (extent tape) two initial) :
+        withinPC two (extent tape) done.
+      %check sliceOK depth zero two (seen send one) rho
+          (runCaller depth (poll depth wire one) (seen send one) rho zero two)
+          rom two (extent tape) tape layout initial :
+        representsPC depth rom zero two
+          (runCaller depth (poll depth wire one) (seen send one) rho zero two)
+          point ({saved}).
+      %check replayPC depth wire send rho one two one two zero one
+          (nextBudget one) (nextBudget one) (fromZero one)
+          two rom two (extent tape) tape initial layout :
+        representsPC depth rom one two
+          (runCaller depth (poll depth wire two) (seen send two) rho one two)
+          done ({}).
+      %check refl pause (invalidFetch (extent base) initial) : eq pause
+        (runPC rom available rho (extent base) one initial) (invalidFetch (extent base) initial).",
+            code(machine.pool, &base),
+            code(machine.pool, &base[..2]),
+            code(machine.pool, &base[end..]),
+            machine.checkpoint()
+        )
+    };
+    check(&source(&paused)).unwrap();
+    assert!(check(&source(&stale))
+        .unwrap_err()
+        .contains("type mismatch"));
 }

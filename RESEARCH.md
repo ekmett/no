@@ -462,8 +462,12 @@ the start under any increase of the three horizons. The resulting observations
 agree with direct source evaluation of a compiled expression.
 [The native experiment](tests/resumption.rs) compares a Rust evaluator
 with the checked machine on open expressions, underflow and interruptions
-inside issued segments. Proving correspondence for every instruction and
-checkpoint remains open.
+inside issued segments. The [program counter law](LF.md#resuming-at-a-program-counter)
+connects aligned slices of immutable instruction storage to the checked
+caller and suffix semantics for arbitrary programs. The Rust evaluator
+also remembers which pulses it already tried at a pending request. Next
+prove that scanning only new pulses agrees with the accumulated read
+and reply horizons, including when a cursor is revisited.
 
 ## Reproduction
 

@@ -1870,6 +1870,34 @@ The [replay test](tests/explicit.py) inserts a push of zero and an
 addition into the saved suffix. The frozen view and eventual result
 agree. Both text and graph replay reject the altered checkpoint.
 
+### Resuming at a program counter
+
+[ProgramCounter.no](examples/ProgramCounter.no) represents a segment
+by an immutable instruction store, an absolute address and a remaining
+instruction count. Zero remaining instructions hand control back to the
+caller without a fetch. Reading a missing cell yields `invalidFetch`.
+A blocked load saves its own address, the number of instructions *after*
+it, the stack and the read history. `resumePC` retries that address.
+
+`alignBlock` proves that any code placed between an arbitrary prefix and
+suffix occupies the slice beginning at the length of the prefix.
+`sliceOK` works for any store with the same cells in that slice.
+It relates execution to the original `runSuffix` for any caller
+continuation. At a wait, the saved address contains the requested load,
+the following cells hold exactly the pending code, and stack and history
+agree. At segment completion, the caller receives the same state.
+
+`runBound` and `resumeBound` track how each instruction advances the
+address and spends one cell. `replayPC` relates a resumed segment and
+its caller to a fresh `beginAt` under the three horizon comparisons.
+
+The [native test](tests/resumption.rs) enters a borrowed slice at
+address 2 and waits at address 4. Entering at zero would fault.
+Continuing past the end would read address 99. The checker compares
+the Rust state at the wait and after resumption and rejects a stale
+program counter with the same stack and history. The general proofs
+cover the No definitions. The Rust implementation has concrete checks.
+
 ### Quotients for interrupted execution
 
 The [partial compiler](examples/compiler.no) has two observational
