@@ -1,0 +1,277 @@
+import SignedText
+
+/- Input suffixes consume LF ticks on the ASCII magnitude digits in
+   source order. This phase can spend the last available tick even
+   though the enclosing answer trial requires positive fuel at exit. -/
+namespace No.InputCharge
+open SignedText
+
+def widths (d : Application) (vs : Array Int) :=
+  (d.hidden vs).toList.map fun z => (toString z.natAbs).length
+
+def count (d vs) := (widths d vs).sum
+
+def visitsAt (start : Nat) : List Nat → List Nat
+  | [] => []
+  | k::ks => List.replicate k start ++ visitsAt (start+1) ks
+
+def visits (d vs) := visitsAt 0 (widths d vs)
+
+private theorem visits_size (ks : List Nat) (i : Nat) : (visitsAt i ks).length = ks.sum := by
+  induction ks generalizing i <;> simp [visitsAt, *]
+
+theorem visits_length (d vs) : (visits d vs).length = count d vs :=
+  visits_size _ _
+
+theorem visits_eq {d a b} (eq : widths d a = widths d b) : visits d a = visits d b := by
+  rw [visits,visits,eq]
+
+abbrev claim := SignedText.shownText
+abbrev suffix := SignedText.inputSuffix
+
+theorem suffix_eq (p : Problem) (vs : Array Int) :
+    certificate p vs = claim p vs ++ suffix p.call vs := rfl
+
+def fields (xs : List Int) :=
+  xs.flatMap fun z =>
+    if z < 0 then ["-",toString z.natAbs] else [toString z.natAbs]
+
+private theorem numeral (z : Int) :
+    (toString z.natAbs).isEmpty = false ∧
+    ∀ c ∈ (toString z.natAbs).data, c.isDigit = true := by
+  have h := DecimalText.read_nat z.natAbs
+  unfold String.toNat? at h
+  split at h <;> try contradiction
+  rename_i checked
+  simp [String.isNat] at checked
+  exact ⟨checked.1,(DecimalText.decimal z.natAbs).1⟩
+
+theorem lexical (d : Application) (vs : Array Int) :
+    LFSyntax.tokens (suffix d vs) =
+      if (d.hidden vs).isEmpty then []
+      else "%inputs" :: fields (d.hidden vs).toList ++ ["."] := by
+  let xs := (d.hidden vs).toList
+  let data := xs.map fun z => (decide (z < 0),toString z.natAbs)
+  have ok := LFSyntax.signed_directive "inputs" (by decide) data (by
+    intro t mem
+    obtain ⟨z,_,rfl⟩ := List.mem_map.mp mem
+    exact numeral z)
+  rw [suffix,SignedText.inputSuffix]
+  split
+  · exact LFSyntax.tokens_empty
+  · next nonempty =>
+    have neq : xs ≠ [] := by simpa [xs,Array.isEmpty] using nonempty
+    have chars : ("\n%inputs " ++ String.intercalate " " (xs.map DecimalText.signed) ++ ".").data =
+        '\n' :: '%' :: ("inputs".data ++
+          data.flatMap (fun t => ' ' :: (if t.1 then '-'::t.2.data else t.2.data)) ++ ['.']) := by
+      have rendered (z : Int) : (DecimalText.signed z).data =
+          if z < 0 then '-'::(toString z.natAbs).data else (toString z.natAbs).data := by
+        rw [DecimalText.signed]; split <;> rfl
+      dsimp [data]
+      rw [List.flatMap_map]
+      cases hxs : xs with
+      | nil => exact (neq hxs).elim
+      | cons x xs =>
+        simp [DecimalText.separated,DecimalText.spaced,List.flatMap_map,rendered]
+    rw [← chars] at ok
+    simpa [fields,data,xs,List.flatMap_map] using ok
+
+-- The input loop consumes an optional minus and one nonempty digit
+-- token per source input. Only the bytes of that token cost ticks.
+private def next (tokens : List String) : Option (Int × Nat × List String) := do
+  let (negative,words) := match tokens with
+    | "-"::rest => (true,rest)
+    | _ => (false,tokens)
+  let word::rest := words | failure
+  let n ← word.toNat?
+  return (if negative then -(n : Int) else n,word.utf8ByteSize,rest)
+
+private def collect : Nat → List String → Option (List Int × List Nat)
+  | 0,rest => if rest = ["."] then some ([],[]) else none
+  | n+1,tokens => do
+    let (z,k,more) ← next tokens
+    let (xs,ks) ← collect n more
+    return (z::xs,k::ks)
+
+def scan (n : Nat) (tokens : List String) : Option (Array Int × List Nat) := do
+  if n = 0 then
+    guard (tokens = [])
+    return (#[],[])
+  let "%inputs" :: body := tokens | failure
+  let (xs,ks) ← collect n body
+  return (xs.toArray,visitsAt 0 ks)
+
+private theorem collect_eq (xs : List Int) :
+    collect xs.length (fields xs ++ ["."]) =
+      some (xs,xs.map fun z => (toString z.natAbs).length) := by
+  induction xs with
+  | nil => rfl
+  | cons z xs ih =>
+    have bytes := ((DecimalText.cursor _).2 (numeral z).2).1
+    have number := DecimalText.read_nat z.natAbs
+    have notMinus : toString z.natAbs ≠ "-" := by
+      intro bad
+      have only := (numeral z).2
+      rw [bad] at only
+      exact (show ¬'-'.isDigit by decide) (only '-' (by decide))
+    have word : next (fields (z::xs) ++ ["."]) =
+        some (z,(toString z.natAbs).length,fields xs ++ ["."]) := by
+      by_cases neg : z < 0
+      · simp [fields,next,neg,number,bytes]; omega
+      · simp [fields,next,neg,number,bytes,notMinus]
+        omega
+    rw [List.length_cons,collect,word]
+    simp [ih]
+
+theorem scan_eq (d : Application) (vs : Array Int) :
+    scan (d.hidden vs).size (LFSyntax.tokens (suffix d vs)) =
+      some (d.hidden vs,visits d vs) := by
+  rw [lexical,visits,widths]
+  generalize d.hidden vs = a
+  cases a with
+  | mk xs =>
+    cases xs with
+    | nil => rfl
+    | cons z xs =>
+      have run := collect_eq (z::xs)
+      simp only [List.length_cons] at run
+      simp [scan,Array.isEmpty,run]
+
+-- The input phase starts with the remainder of the answer allowance.
+-- A failed tick spends nothing and keeps its source position.
+structure Trace where
+  paid : List Nat
+  unpaid : Option Nat
+  left : Nat
+
+def charge : List Nat → Nat → Trace
+  | [],fuel => ⟨[],none,fuel⟩
+  | i::_,0 => ⟨[],some i,0⟩
+  | i::xs,n+1 =>
+    let t := charge xs n
+    { t with paid := i :: t.paid }
+
+theorem charged (xs : List Nat) (fuel : Nat) :
+    charge xs fuel = ⟨xs.take fuel,xs[fuel]?,fuel-xs.length⟩ := by
+  induction xs generalizing fuel with
+  | nil => simp [charge]
+  | cons i xs ih =>
+    cases fuel with
+    | zero => simp [charge]
+    | succ n => simp [charge,ih]
+
+def run (d : Application) (vs : Array Int) (fuel : Nat) : Option Trace :=
+  (scan (d.hidden vs).size (LFSyntax.tokens (suffix d vs))).map fun (_,slots) => charge slots fuel
+
+theorem budget (d vs fuel) :
+    run d vs fuel = some ⟨(visits d vs).take fuel,(visits d vs)[fuel]?,fuel-count d vs⟩ := by
+  simp [run,scan_eq,charged,visits_length]
+
+-- Spending exactly the last tick finishes the words but leaves no
+-- allowance for the rest of the trial or its final positive-fuel test.
+theorem exhausted {d vs fuel t} (ok : run d vs fuel = some t) :
+    (t.unpaid = none ↔ count d vs ≤ fuel) ∧ (0 < t.left ↔ count d vs < fuel) := by
+  rw [budget] at ok
+  cases ok
+  simp [visits_length]; omega
+
+private theorem sequence (prior more : List Nat) (start : Nat) :
+    visitsAt start (prior ++ more) =
+      visitsAt start prior ++ visitsAt (start+prior.length) more := by
+  induction prior generalizing start with
+  | nil => simp [visitsAt]
+  | cons n prior ih =>
+    simp [visitsAt,ih,show start+1+prior.length = start+(prior.length+1) by omega]
+
+private theorem bound {j i ks} (hit : j ∈ visitsAt i ks) : j < i + ks.length := by
+  induction ks generalizing i with
+  | nil => contradiction
+  | cons k ks ih =>
+    rw [visitsAt] at hit
+    rcases List.mem_append.mp hit with first|later
+    · obtain ⟨_,rfl⟩ := List.mem_replicate.mp first
+      simp
+    · have := ih later
+      simp
+      omega
+
+-- The unpaid position gives both the zero-based input ordinal
+-- and, by counting its previous ticks, the next digit within it.
+theorem shortfall {d vs prior k more j t}
+    (width : widths d vs = prior ++ k::more) (short : j < k)
+    (runOut : run d vs (prior.sum+j) = some t) :
+    t.unpaid = some prior.length ∧ t.paid.count prior.length = j ∧ t.left = 0 := by
+  rw [budget] at runOut
+  cases runOut
+  have miss : prior.length ∉ visitsAt 0 prior := by
+    intro hit
+    have := bound hit
+    omega
+  simp only [count,visits,width,sequence,visitsAt,Nat.zero_add,List.sum_append_nat,List.sum_cons]
+  have le : (visitsAt 0 prior).length ≤ prior.sum+j := by rw [visits_size]; omega
+  rw [List.getElem?_append_right le,List.take_append,List.take_of_length_le le,visits_size,
+    Nat.add_sub_cancel_left,List.getElem?_append_left (by simpa using short),
+    List.take_append_of_le_length (by simp;omega)]
+  simp [short,List.count_eq_zero_of_not_mem miss,List.take_replicate,Nat.min_eq_left (Nat.le_of_lt short)]
+  omega
+
+private theorem append_bytes (s t : String) :
+    (s ++ t).utf8ByteSize = s.utf8ByteSize + t.utf8ByteSize := by
+  change String.utf8ByteSize.go (s.data ++ t.data) =
+    String.utf8ByteSize.go s.data + String.utf8ByteSize.go t.data
+  induction s.data with
+  | nil => simp [String.utf8ByteSize.go]
+  | cons c cs ih => simp [String.utf8ByteSize.go,ih]; omega
+
+private theorem line_bytes (head : String) (xs : List String) :
+    (String.intercalate " " (head::xs)).utf8ByteSize =
+      head.utf8ByteSize + xs.length + (xs.map String.utf8ByteSize).sum := by
+  induction xs generalizing head with
+  | nil => exact (show head.utf8ByteSize = _ from by simp)
+  | cons s xs ih =>
+    change (String.intercalate " " ((head ++ " " ++ s)::xs)).utf8ByteSize = _
+    rw [ih,append_bytes,append_bytes,show " ".utf8ByteSize = 1 by rfl]
+    simp
+    omega
+
+theorem suffix_bytes (d : Application) (vs : Array Int) :
+    let xs := (d.hidden vs).toList
+    (suffix d vs).utf8ByteSize =
+      if xs.isEmpty then 0 else
+        "\n%inputs.".utf8ByteSize + xs.length + xs.countP (fun z => decide (z < 0)) + count d vs := by
+  have body (xs : List Int) :
+      ((xs.map DecimalText.signed).map String.utf8ByteSize).sum =
+        xs.countP (fun z => decide (z < 0)) + (xs.map fun z => (toString z.natAbs).length).sum := by
+    induction xs with
+    | nil => rfl
+    | cons x xs ih =>
+      simp only [List.map_cons,List.sum_cons,List.countP_cons,ih,
+        DecimalText.signed_bytes,DecimalText.signed_length]
+      by_cases sign : x < 0 <;> simp [sign] <;> omega
+  rw [suffix,SignedText.inputSuffix,count,widths]
+  generalize d.hidden vs = a
+  cases a with
+  | mk xs =>
+    cases xs with
+    | nil => rfl
+    | cons z xs =>
+      have text := body (z::xs)
+      simp only [List.map_cons,List.sum_cons] at text
+      simp only [Array.isEmpty,Array.size,List.length_cons,Nat.succ_ne_zero,decide_false,
+        Bool.false_eq_true,if_false,List.isEmpty_cons,List.map_cons,append_bytes,line_bytes,
+        List.length_map,List.sum_cons]
+      have marker : "\n%inputs.".utf8ByteSize = "\n%inputs ".utf8ByteSize := rfl
+      have endByte : ".".utf8ByteSize = 1 := rfl
+      omega
+
+#print axioms charged
+#print axioms budget
+#print axioms exhausted
+#print axioms shortfall
+#print axioms suffix_bytes
+#print axioms suffix_eq
+#print axioms lexical
+#print axioms scan_eq
+#print axioms visits_length
+#print axioms visits_eq
+end No.InputCharge

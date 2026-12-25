@@ -77,7 +77,7 @@ private theorem spelling (d : Problem) (a : Array Int) :
           ')' :: '.' :: extras (d.call.hidden a).toList) := by
   generalize shown : d.call.shown a = outputs
   generalize hidden : d.call.hidden a = inputs
-  rw [certificate,shown,hidden]
+  rw [certificate,shownText,inputSuffix,shown,hidden]
   cases inputs with
   | mk words =>
     cases words <;> simp [extras,separated,spaced,Array.isEmpty]
@@ -96,7 +96,7 @@ theorem certificate_eq (d : Problem) (a b : Array Int) :
     exact ⟨Array.toList_inj.mp ((words_eq ..).mp front),
       Array.toList_inj.mp ((extras_eq ..).mp rest)⟩
   · rintro ⟨shown,inputs⟩
-    rw [certificate,certificate,shown,inputs]
+    simp [certificate,shownText,inputSuffix,shown,inputs]
 
 theorem opened {d text next body more a b}
     (first : Association d text body a) (second : Association d next more b) :

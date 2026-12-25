@@ -52,22 +52,114 @@ decreasing_by all_goals subst_vars; simp_wf <;> omega
 
 def tokens (src : String) := scan src.toList "" [] false
 
-private theorem word {xs : List Char} (valid : xs.all part) (stem : String) :
-    scan xs stem [] false = flush (stem ++ String.mk xs) [] := by
+theorem tokens_empty : tokens "" = [] := by
+  change scan [] "" [] false = []
+  rw [scan]
+  rfl
+
+-- Stop at any known boundary, preserving both the prior tokens and
+-- the unfinished word. The caller supplies the untouched suffix.
+private theorem word_before {xs : List Char} (valid : xs.all part) (stem : String)
+    (tail : List Char) (done : List String) :
+    scan (xs ++ tail) stem done false = scan tail (stem ++ String.mk xs) done false := by
   induction xs generalizing stem with
-  | nil => simp [scan,flush]; split <;> rfl
+  | nil => simp
   | cons x xs ih =>
     obtain ⟨yes,rest⟩ := Bool.and_eq_true_iff.mp (List.all_cons ▸ valid)
-    rw [scan,if_pos yes,ih rest]
+    rw [List.cons_append,scan,if_pos yes,ih rest]
     congr 1
     apply String.ext
     simp
 
+private theorem digit_word (d : String) (valid : ∀ c ∈ d.data, c.isDigit = true)
+    (tail : List Char) (done : List String) :
+    scan (d.data ++ tail) "" done false = scan tail d done false := by
+  have all : d.data.all part := by
+    apply List.all_eq_true.mpr
+    intro c h
+    simp [part,Char.isAlphanum,valid c h]
+  rw [word_before all]
+  simp
+
+private theorem punctuation (c : Char) (token : c = '-' ∨ c = '.') :
+    "(){}:.=&+-*".contains c = true := by
+  rcases token with rfl|rfl
+  all_goals
+    rw [String.contains,String.any]
+    repeat'
+      rw [String.anyAux,dif_pos (by decide)]
+      first | rw [if_pos (by decide)] | rw [if_neg (by decide)]
+
+private theorem minus (d : String) (full : d.isEmpty = false)
+    (valid : ∀ c ∈ d.data, c.isDigit = true) (tail : List Char) (done : List String) :
+    scan ('-' :: (d.data ++ tail)) "" done false = scan tail d ("-"::done) false := by
+  rw [← digit_word d valid]
+  cases d with
+  | mk cs =>
+    cases cs with
+    | nil => contradiction
+    | cons c cs =>
+      have digit := valid c (List.mem_cons_self ..)
+      have gt : c ≠ '>' := by rintro rfl; contradiction
+      have letter : c ≠ 'o' := by rintro rfl; contradiction
+      change scan ('-'::c::(cs++tail)) "" done false = _
+      rw [scan,if_neg (by decide : ¬part '-')]
+      split <;> try contradiction
+      · grind
+      · grind
+      · simp only [show ('-'.isWhitespace || '-'.toNat == 12) = false by decide,
+          punctuation '-' (.inl rfl),Bool.false_eq_true,if_false,if_true]
+        rfl
+
+-- A line starting with a directive name, followed by spaces and
+-- signed decimal fields. No negative sign can become an arrow.
+theorem signed_directive (tag : String) (name : identifier tag)
+    (xs : List (Bool × String))
+    (valid : ∀ t ∈ xs, t.2.isEmpty = false ∧ ∀ c ∈ t.2.data, c.isDigit = true) :
+    tokens (String.mk ('\n' :: '%' :: (tag.data ++
+      xs.flatMap (fun t => ' ' :: (if t.1 then '-'::t.2.data else t.2.data)) ++ ['.']))) =
+      ("%" ++ tag) :: xs.flatMap (fun t => if t.1 then ["-",t.2] else [t.2]) ++ ["."] := by
+  have go (w : String) (filled : w.isEmpty = false) (done : List String) :
+      scan (xs.flatMap (fun t => ' ' :: (if t.1 then '-'::t.2.data else t.2.data)) ++ ['.'])
+        w done false =
+      (w::done).reverse ++ xs.flatMap (fun t => if t.1 then ["-",t.2] else [t.2]) ++ ["."] := by
+    induction xs generalizing w done with
+    | nil =>
+      simp only [List.flatMap_nil,List.nil_append]
+      rw [scan,if_neg (by decide : ¬part '.')]
+      simp [flush,filled,scan,punctuation '.' (.inr rfl),
+        show "".isEmpty = true by rfl,show String.singleton '.' = "." by rfl]
+    | cons t xs ih =>
+      obtain ⟨⟨full,digits⟩,more⟩ := List.forall_mem_cons.mp valid
+      simp only [List.flatMap_cons,List.cons_append,List.append_assoc]
+      rw [scan,if_neg (by decide : ¬part ' ')]
+      change scan _ "" (flush w done) false = _
+      simp only [flush,filled,Bool.false_eq_true,if_false]
+      cases neg : t.1
+      · simp only [Bool.false_eq_true,if_false,digit_word t.2 digits,ih more _ full]
+        simp
+      · simp only [if_true,List.cons_append,minus t.2 full digits,ih more _ full]
+        simp
+  simp only [identifier,Bool.and_eq_true] at name
+  rw [tokens,List.append_assoc]
+  change scan ('\n'::'%'::(tag.data ++ _)) "" [] false = _
+  rw [scan,if_neg (by decide : ¬part '\n')]
+  change scan ('%'::(tag.data ++ _)) "" [] false = _
+  rw [scan,if_neg (by decide : ¬part '%')]
+  change scan (tag.data ++ _) "%" [] false = _
+  rw [word_before (xs:=tag.data) name.1.2]
+  have nonempty : ("%" ++ tag).isEmpty = false := by
+    cases tag
+    rfl
+  simpa using go ("%" ++ tag) nonempty []
+
 theorem tokens_name {s} (ok : identifier s) : tokens s = [s] := by
   simp only [identifier,Bool.and_eq_true] at ok
-  rw [tokens,word ok.1.2]
+  have top := word_before ok.1.2 "" [] []
   have ne : s.isEmpty = false := by simpa using ok.1.1.1
-  simp [flush,ne]
+  simpa [tokens,scan,flush,ne] using top
 
+#print axioms tokens_empty
 #print axioms tokens_name
+#print axioms signed_directive
 end No.LFSyntax

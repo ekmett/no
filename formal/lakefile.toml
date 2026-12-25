@@ -319,6 +319,7 @@ roots = [
   "SignedOpening",
   "OpeningRanks",
   "SignedCertificate",
+  "InputCharge",
   "ProbeOpening",
   "SignedSupport",
   "ScalarBounds",

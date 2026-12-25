@@ -910,12 +910,16 @@ def link (width source ring record : String) : Option (Problem × Array Int) := 
   let a ← recover d full
   return (d,a)
 
-def certificate (d : Problem) (a : Array Int) :=
-  let shown := d.call.shown a
-  let claim := "%check decide : (" ++ String.intercalate " " (d.query.name :: shown.toList.map DecimalText.signed) ++ ")."
-  let hidden := d.call.hidden a
-  if hidden.isEmpty then claim
-  else claim ++ "\n%inputs " ++ String.intercalate " " (hidden.toList.map DecimalText.signed) ++ "."
+def shownText (d : Problem) (a : Array Int) :=
+  "%check decide : (" ++ String.intercalate " "
+    (d.query.name :: (d.call.shown a).toList.map DecimalText.signed) ++ ")."
+
+def inputSuffix (d : Application) (a : Array Int) :=
+  let hidden := d.hidden a
+  if hidden.isEmpty then ""
+  else "\n%inputs " ++ String.intercalate " " (hidden.toList.map DecimalText.signed) ++ "."
+
+def certificate (d : Problem) (a : Array Int) := shownText d a ++ inputSuffix d.call a
 
 def validate (width source ring record : String) : Option String := do
   let (d,a) ← link width source ring record
