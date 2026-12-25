@@ -190,6 +190,7 @@ roots = [
   "MethodSubstitution",
   "DataView",
   "SubjectSplit",
+  "SubjectIndices",
   "DirectMethod",
   "MethodContinuation",
   "CaseTrack",

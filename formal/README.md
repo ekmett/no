@@ -580,13 +580,20 @@ therefore change its own head by a registered step. The subject reduces
 to the corresponding constructor applied to its fields. Replacing the
 subject at that call retains a path to the same common term.
 `enumerate` follows this requirement through nested case subjects.
-Only the innermost family needs an unindexed, entirely nullary table.
+The checked constructor declarations determine the number of indices.
+Only the innermost family needs an entirely nullary table.
 
 `choices_iff` requires every registered position to have a visible
-active constructor and preserves declaration order. `dispatch` uses
-the checked data block to recover each position’s actual method.
-`direct` gives equivalence of existence when other obligations respect
-subject reduction. Distinct positions name constructors that cannot
+active constructor and preserves declaration order, including positions
+whose indices fail. `dispatch` recovers each position’s method and
+fires the exact rule at the constructor’s declared indices. Written
+indices can meet those indices after alias exposure and natural
+normalization. For example, `0` and an alias for `add 0 0` agree even
+though `0` cannot reduce to that alias. `aligned` extends `direct` to
+comparisons with a common reduct at such a representative, provided
+other obligations respect subject reduction.
+
+Distinct positions name constructors that cannot
 reduce to a common term, even when their methods give identical results.
 `allocated` applies the [range partition](RangeReplay.lean) with no
 label weights. All child widths, including failures, sum to the
@@ -598,6 +605,26 @@ assumes faithful extraction of LF identities, visibility and demands,
 and a common forward reduct for the exposed comparison. It does not
 assert confluence of arbitrary kernel conversions, uniqueness of a
 witness spelling, or completeness of the surrounding search.
+
+[SubjectIndices.lean](SubjectIndices.lean) treats the
+[joint check](../src/core/frontend/views/closed/indices.rs) at a fixed
+caller valuation. `joint` compares all projected first-order indices
+using the same graph prefix and resolved arguments. It separates rigid
+shape, agreement at repeated inputs, and satisfaction of one or more
+retained equations per key. A conflict rules out that valuation even
+when each site could match on its own. `spelling` transports a checked
+representative across agreeing domains and preserves alias comparison.
+`agreed_spine` supplies the index equality for `dispatch` when the
+ordered declared indices belong to the selected constructor.
+
+The separate scalar law `scalar` uses the registered widening and
+literal comparison budget. A cast and an integer can agree where the
+same word at natural type differs. `mixed` shows why a shared computed
+wire can need separate occurrence keys. A genuine repeated input must
+have one readback. These laws assume faithful extraction of the typed
+occurrences, wire identities and constructor results. Pending domains
+need a later check. The laws do not certify heap traversal, arbitrary
+kernel conversion or independent solvability of computed expressions.
 
 For the quotient fragment, `Quotient.preserve` recovers all operand checks from
 the exposed redex, including agreement of the class parameters and the
@@ -6682,7 +6709,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Coverage.Schedule.Group.checkedRecursive](ScheduleGroup.lean), [Reentry.step](Inheritance.lean) and [coveredResume](Schedule.lean) | Each member has a derivation for every canonical input. The continuation matches the named callee's answer at its own indices. Inherited calls may cross result types. Chaining answers into new requests uses one constructor grammar across arities. | [Mutual coverage](../TWELF.md#mutually-recursive-schedules) |
 | [No.Coverage.output_coverage](CoverageMatrix.lean) | Given a returned constructor at the output type, a matching clause substitution agrees on the previously known columns. | [Projection and tests](../TWELF.md#output-coverage) |
 | [No.Coverage.branches_iff and all_cases](CoverageMatrix.lean) | The independent matrix checker covers every simultaneous constructor choice and every assignment satisfying its index constraints. | [Coverage projection](../TWELF.md#input-coverage) |
-| [No.Eliminators.SubjectSplit.demanded, enumerate, direct and allocated](SubjectSplit.lean) | A rigid opposing result forces a constructor. Complete nullary choices preserve solutions up to reduction and partition the decoder interval. | [Subject choices](../tests/decoder.py) |
+| [No.Eliminators.SubjectSplit.demanded, enumerate, aligned and allocated](SubjectSplit.lean) | A rigid opposing result forces a constructor. Complete nullary choices preserve solutions up to reduction and partition the decoder interval. | [Subject choices](../tests/decoder.py) |
+| [No.Eliminators.SubjectSplit.joint, spelling and mixed](SubjectIndices.lean) | Joint index comparisons preserve the equations on repeated inputs and distinguish scalar reads by occurrence. | [Indexed cases](../tests/explicit.py), [visible representatives](../tests/modules.py) |
 | [No.Coverage.DataView.equation, arguments and cycle](DataView.lean) | Scoped alias comparison and the projected data equation agree after substitution. Only surviving slots constrain a match. | [LF application spines](RawSpine.lean) |
 | [No.Coverage.sound and head_coverage](Coverage.lean) | A checked index refinement covers all satisfying instances of that symbolic row. Matching STLC derivations have compatible outer heads. | [Direct input coverage](../src/core/coverage.rs) |
 | [No.Modes.valid_clause and schedule](Modes.lean) | Known inputs and previously observed outputs determine the next call's inputs up to conversion. The pattern model assumes the stated constructor cancellation laws. | [Mode checker](../src/core/modes.rs) |

@@ -199,7 +199,37 @@ def CaseRoot (g : Graph) (d : DataBlock) : Prop :=
       ([p] ++ is ++ [apps (.atom c.1) xs,h]))
 
 -- Constructor membership fixes the branch ordinal in all three
--- eliminators. No external lookup or successful step is assumed.
+-- eliminators. This computes stepBy for its given comparison key.
+-- Only exact indices give a directed data step without conversion.
+theorem contractAt {s : Family} {key : List Raw → List Raw} {i c xs is}
+    (distinct : (s.ctors.map Prod.fst).Nodup)
+    (slot : s.ctors[i]? = some c)
+    (arity : List.length xs = (telescope c.2).1.length)
+    (same : key is = key (indicesAt c xs))
+    (m : Rule) (op : Nat) (p h : Raw) :
+    let branch := arm m s.id s.indices.length
+    ∃ method, Eliminators.project h i (s.ctors.map branch) = some (method,branch c) ∧
+      stepBy key s m op
+        (.app (.app (apps (.atom op) ([p] ++ is)) (apps (.atom c.1) xs)) h) =
+        some (apps method (arguments m s.id op c p h xs)) := by
+  have position : s.ctors.findIdx (fun a => a.1 == c.1) = i := by
+    obtain ⟨bound,atI⟩ := List.getElem?_eq_some_iff.mp slot
+    apply (List.findIdx_eq bound).mpr
+    refine ⟨by simp [atI],?_⟩
+    intro j lt
+    have different := List.pairwise_iff_getElem.mp distinct j i
+      (by simp; omega) (by simpa using bound) lt
+    simp [atI] at different
+    exact beq_eq_false_iff_ne.mpr different
+  let branch := arm m s.id s.indices.length
+  have hit : (s.ctors.map branch)[i]? = some (branch c) := by
+    rw [List.getElem?_map,slot]; rfl
+  obtain ⟨method,projected⟩ := Eliminators.projected hit h
+  refine ⟨method,projected,?_⟩
+  simp [stepBy,spine_apps,spine,guard]
+  rw [position,slot,projected]
+  simp [arity,same]
+
 theorem DataBlock.contract {d : DataBlock} {i c xs is}
     (slot : d.family.ctors[i]? = some c)
     (arity : List.length xs = (telescope c.2).1.length)
@@ -209,25 +239,9 @@ theorem DataBlock.contract {d : DataBlock} {i c xs is}
     ∃ method, Eliminators.project h i (d.family.ctors.map branch) = some (method,branch c) ∧
       stepBy (List.map indexKey) d.family m op
         (.app (.app (apps (.atom op) ([p] ++ is)) (apps (.atom c.1) xs)) h) =
-        some (apps method (arguments m d.family.id op c p h xs)) := by
-  have position : d.family.ctors.findIdx (fun a => a.1 == c.1) = i := by
-    obtain ⟨bound,atI⟩ := List.getElem?_eq_some_iff.mp slot
-    apply (List.findIdx_eq bound).mpr
-    refine ⟨by simp [atI],?_⟩
-    intro j lt
-    have distinct := (List.nodup_cons.mp d.checkedCase.2.1).2
-    have different := List.pairwise_iff_getElem.mp distinct j i
-      (by simp; omega) (by simpa using bound) lt
-    simp [atI] at different
-    exact beq_eq_false_iff_ne.mpr different
-  let branch := arm m d.family.id d.family.indices.length
-  have hit : (d.family.ctors.map branch)[i]? = some (branch c) := by
-    rw [List.getElem?_map,slot]; rfl
-  obtain ⟨method,projected⟩ := Eliminators.projected hit h
-  refine ⟨method,projected,?_⟩
-  simp [stepBy,spine_apps,spine,guard]
-  rw [position,slot,projected]
-  simp [arity,same]
+        some (apps method (arguments m d.family.id op c p h xs)) :=
+  contractAt (key:=List.map indexKey) (List.nodup_cons.mp d.checkedCase.2.1).2
+    slot arity same m op p h
 
 theorem CaseRoot.progress {g : Graph} {d : DataBlock} (ready : CaseRoot g d) :
     ∃ rhs, g.caseStep d = some rhs := by
@@ -373,6 +387,7 @@ private def indexCase (index : Raw) : Option (Option Raw × Option Raw) := do
 
 #print axioms indexKey_read
 #print axioms Graph.expand_lam
+#print axioms contractAt
 #print axioms DataBlock.contract
 #print axioms Graph.origin
 #print axioms CaseRoot.progress
