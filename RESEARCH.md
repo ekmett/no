@@ -299,9 +299,12 @@ the key. [Private rank probes](formal/AnswerProbe.lean) preserve a
 pending key across suspensions. A checked hit determines the first
 answer for all completions of the same slot prefix. The
 [Rust experiment](PERFORMANCE.md#probing-the-first-answer) measures
-when probing saves a census. Extend direct rank selection to correlated
-groups where all ranks are live and in canonical source order. Relate
-the Rust cursor and LF checks to the Lean probe.
+when probing saves a census. [Cursor accounting](formal/DrawCursor.lean)
+now covers the global row allowance, saved branch and private offset,
+and retries after a checker error. The comparison uses the Rust
+evaluator's replies. Relate those replies to the LF semantics, and
+extend direct rank selection to correlated groups where all ranks
+are live and in canonical source order.
 
 Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
 distinguishes a resident object from a verified opening. In

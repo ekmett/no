@@ -1695,8 +1695,34 @@ visible draw order after resumption.
 of every valid completion of the slot transcript and supplies a checked
 witness. For a parsed computed query, `application_first` also recovers
 the original inputs and proves the selected row realizes that query.
-The Lean proof leaves correspondence with Rust's multi-clause planner,
-cursor implementation, LF checker and bit generator open.
+
+[DrawCursor.lean](DrawCursor.lean) models one global allowance per
+call to [`Draws::next`](../src/solver/ambient.rs). It reserves a rank
+only when work is available. Each inspection charges one row. A public
+mismatch skips the branch, a guard failure advances the private cursor,
+and a checked hit finishes the call. An empty deck with no pending
+cursor finishes even if the last inspection spent the final unit.
+
+`next_add` proves that splitting the allowance across pauses preserves
+the exact trace, saved cursor, deck and unused slot choices. After a
+checker error, `retry` proves that any positive allowance with unchanged
+replies revisits the same row without a new choice.
+Given a valid slot transcript and
+positive private widths, `outcome` bounds one fresh call by the number
+of ranks times the sum of the branch widths. By then the call has
+found an answer, exhausted the deck or reported a checker error.
+
+The [comparison](CursorCases.lean) uses decisions from Rust's actual
+row evaluator. It checks calls with multiple inspections against runs
+sliced one row at a time, including overlapping clauses and a failed
+LF check after a branch change. This isolates the cursor. The branch
+planner, validity of the replies and bit generation remain separate
+obligations.
+
+```sh
+(cd formal && lake --wfail build DrawCursor)
+cargo test --locked --release --features bench -p no --bin no solver::ambient::cursor_steps -- --exact --ignored
+```
 
 #### Ranking independent scalar fields
 
@@ -2241,6 +2267,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerShuffle.advance_add, permuted_keys and application_first](AnswerProbe.lean) | Private membership resumes at the same key. A checked hit fixes the first key for every valid continuation of the chosen slots. | [First-answer comparison](../PERFORMANCE.md#probing-the-first-answer) |
+| [No.DrawCursor.next_add, accounted, retry and outcome](DrawCursor.lean) | Global row fuel composes across pauses. A checker error keeps the exact pending cursor and a retry consumes no new slot choice. | [Rust cursor](../src/solver/ambient.rs) and [trace comparison](CursorCases.lean) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |

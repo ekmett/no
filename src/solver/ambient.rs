@@ -546,20 +546,21 @@ impl<'a> Plan<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pending {
     rank: usize,
     branch: usize,
     row: usize,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Progress {
     Found(String),
     Yield,
     Done,
 }
 
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq, Eq)]
 struct Stats {
     ranks: usize,
     rows: usize,
@@ -1132,3 +1133,211 @@ mod first;
 
 #[cfg(feature = "bench")]
 pub(crate) use first::validation;
+
+// The checked row evaluator supplies the decision table to Lean. Compare
+// every full call to a second execution in single-row slices so its event
+// trace is observable without instrumentation in the search loop.
+#[cfg(feature = "bench")]
+#[test]
+#[ignore = "cross-check the cursor with Lean"]
+fn cursor_steps() -> std::io::Result<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn line(out: &mut String, words: impl IntoIterator<Item = usize>) {
+        out.push_str(
+            &words
+                .into_iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        out.push('\n');
+    }
+
+    let mut input = String::new();
+    let mut expected = String::new();
+    let mut retries = 0;
+    let mut late_error = false;
+    let mut attempts = [0; 4];
+    for source in [
+        "p : nat -> type. empty : pi (0 x : nat). lt x 0 -> p x. %query all p _.",
+        "p : type. a : p. %query all p.",
+        "p : nat -> type = x => lt x 2 & ne x x. %query all p _.",
+        // The first branch overlaps a later one, but only the last
+        // private row succeeds. A mismatched public argument skips all three.
+        "p : nat -> type.
+         a : pi (0 h : nat). lt h 3 -> lt 3 (mul h h) -> p 0.
+         b : p 0.
+         c : pi (0 x h : nat). lt x 4 -> lt h 3 -> ne (mul x x) 4 -> lt h x -> p x.
+         %query all p _.",
+        // The repeated name unifies numerically but its LF types differ.
+        // The error occurs after a rollover and two private rejections.
+        "p : nat -> int -> nat -> type.
+         a : lt 1 0 -> p 1 1 2.
+         b : pi (0 h : nat). lt h 3 -> lt 2 (mul h h) -> p 1 1 3.
+         %query all p X X _.",
+    ] {
+        let (mut kernel, program) = parse(source);
+        let mut plan = Plan::new(&program, &mut kernel, Cover::Factored).unwrap();
+        let size = plan.public.size;
+        let widths: Vec<_> = plan.branches.iter().map(|b| b.hidden.size).collect();
+        let mut table = Vec::new();
+        for rank in 0..size {
+            for (branch, &width) in widths.iter().enumerate() {
+                let mark = plan.pool.mark();
+                let mut state = plan.branches[branch].template.clone();
+                let fits = plan.public.bind(&mut state, &mut plan.pool, rank);
+                plan.pool.rewind(mark);
+                for row in 0..width {
+                    let mut cursor = Pending { rank, branch, row };
+                    let answer = plan.row(&mut kernel, &mut cursor);
+                    plan.pool.rewind(mark);
+                    let code = match (fits, &answer) {
+                        (false, Ok(None)) => 0,
+                        (true, Ok(None)) => 1,
+                        (true, Ok(Some(_))) => 2,
+                        (true, Err(_)) => 3,
+                        _ => panic!("mismatched public binding emitted a result"),
+                    };
+                    table.push((code, answer));
+                }
+            }
+        }
+        // All possible live slot choices, including repeated slots
+        // that now refer to the rank moved from the end of the deck.
+        for mut code in 0..(1..=size).product::<usize>() {
+            let slots: Vec<_> = (1..=size)
+                .rev()
+                .map(|n| {
+                    let i = code % n;
+                    code /= n;
+                    i
+                })
+                .collect();
+            for budgets in [
+                &[0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0][..],
+                &[2, 0, 3, 5, 0, 9, 9, 0],
+                &[32, 32, 32, 32, 32, 0],
+            ] {
+                line(
+                    &mut input,
+                    [size, widths.len(), budgets.len()]
+                        .into_iter()
+                        .chain(widths.iter().copied())
+                        .chain(slots.iter().copied())
+                        .chain(budgets.iter().copied())
+                        .chain(table.iter().map(|(code, _)| *code)),
+                );
+                let mut full = Draws::new(size);
+                let mut single = Draws::new(size);
+                let mut pick = |n: usize| slots[size - n];
+                let mut failed = None;
+                for &fuel in budgets {
+                    let result = full.next(&mut plan, &mut kernel, &mut pick, fuel);
+                    let mut events = vec![];
+                    let end = single.stats.rows + fuel;
+                    loop {
+                        let pending = single.pending.or_else(|| {
+                            if single.left == 0 {
+                                return None;
+                            }
+                            let slot = slots[size - single.left];
+                            let rank = single.swaps.get(&slot).copied().unwrap_or(slot);
+                            Some(Pending {
+                                rank,
+                                branch: 0,
+                                row: 0,
+                            })
+                        });
+                        let before = single.stats.rows;
+                        let step = single.next(
+                            &mut plan,
+                            &mut kernel,
+                            &mut pick,
+                            usize::from(before < end),
+                        );
+                        let spent = usize::from(before < end && pending.is_some());
+                        assert_eq!(single.stats.rows, before + spent);
+                        if single.stats.rows != before {
+                            let Pending { rank, branch, row } = pending.unwrap();
+                            let i = rank * widths.iter().sum::<usize>()
+                                + widths[..branch].iter().sum::<usize>()
+                                + row;
+                            let (outcome, answer) = &table[i];
+                            match (&step, answer) {
+                                (Ok(Progress::Found(x)), Ok(Some(y))) => assert_eq!(x, y),
+                                (Err(x), Err(y)) => {
+                                    assert_eq!(x, y);
+                                    assert_eq!(single.pending, pending);
+                                    late_error |= branch > 0 && row > 0;
+                                    if failed == pending {
+                                        retries += 1;
+                                    }
+                                    failed = pending;
+                                }
+                                (Ok(Progress::Yield | Progress::Done), Ok(None)) => {}
+                                _ => panic!("cursor and row disagree: {step:?}, {answer:?}"),
+                            }
+                            attempts[*outcome] += 1;
+                            events.extend([rank, branch, row, *outcome]);
+                        }
+                        if !matches!(step, Ok(Progress::Yield)) || single.stats.rows == end {
+                            assert_eq!(step, result);
+                            break;
+                        }
+                    }
+                    assert_eq!(full.left, single.left);
+                    assert_eq!(full.pending, single.pending);
+                    assert_eq!(full.swaps, single.swaps);
+                    assert_eq!(full.stats, single.stats);
+                    let status = match result {
+                        Ok(Progress::Done) => 0,
+                        Ok(Progress::Yield) => 1,
+                        Ok(Progress::Found(_)) => 2,
+                        Err(_) => 3,
+                    };
+                    let cursor = full
+                        .pending
+                        .map_or([0; 3], |c| [c.rank + 1, c.branch, c.row]);
+                    line(
+                        &mut expected,
+                        [status, full.stats.ranks, full.stats.rows]
+                            .into_iter()
+                            .chain(cursor)
+                            .chain(events),
+                    );
+                }
+            }
+        }
+    }
+    assert!(attempts.iter().all(|&n| n > 0) && retries > 0 && late_error);
+    let mut lean = Command::new("lake")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
+        .args([
+            "env",
+            "lean",
+            "-DwarningAsError=true",
+            "--run",
+            "CursorCases.lean",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    lean.stdin.take().unwrap().write_all(input.as_bytes())?;
+    let reply = lean.wait_with_output()?;
+    assert!(reply.status.success());
+    let actual = String::from_utf8(reply.stdout).unwrap();
+    assert_eq!(expected.lines().count(), actual.lines().count());
+    for (i, (want, got)) in expected.lines().zip(actual.lines()).enumerate() {
+        assert_eq!(want, got, "cursor call {i}");
+    }
+    println!(
+        "{} cursor plans, {} calls, {} checks, {} retries",
+        input.lines().count(),
+        expected.lines().count(),
+        attempts.iter().sum::<usize>(),
+        retries
+    );
+    Ok(())
+}
