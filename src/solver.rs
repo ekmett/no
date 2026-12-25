@@ -68,6 +68,8 @@ enum Goal {
 struct State {
     plans: Option<std::sync::Arc<crate::frontend::Plans>>,
     heap: Vec<Term>,
+    // Enabled only while a decoder can save another checkpoint.
+    templates: Option<Vec<checkpoint::Template>>,
     // Append-only, sorted by the absolute address in this branch.
     indices: Vec<(Id, HeadIndex)>,
     goals: Vec<Goal>,
@@ -171,15 +173,6 @@ impl Candidates {
             Self::Roots(xs) => xs[i],
             Self::Runs(runs) => runs.select(p, i),
             Self::Tied(groups) => groups[i].value,
-        }
-    }
-    fn cost(&self) -> usize {
-        let words = size_of::<Word>() / size_of::<usize>();
-        match self {
-            Self::Offsets(_, xs) => words + xs.len(),
-            Self::Roots(xs) => words * xs.len(),
-            Self::Runs(runs) => runs.cost(),
-            Self::Tied(groups) => groups.len() * size_of::<Tied>() / size_of::<usize>(),
         }
     }
 }
@@ -899,7 +892,7 @@ impl State {
             return Step::Fail;
         }
         if alternatives.len() == 1 {
-            self.enter(&program.clauses[alternatives[0]], &args, id);
+            self.enter_rule(program, alternatives[0], &args, id);
             return Step::Done;
         }
         if decoded {
@@ -917,7 +910,13 @@ impl State {
         }
         Step::Fork(forks)
     }
+    fn enter_rule(&mut self, program: &Program, rule: usize, args: &[Id], id: Id) {
+        self.enter_frame(&program.clauses[rule], args, id, Some(rule));
+    }
     fn enter(&mut self, c: &Clause, args: &[Id], id: Id) {
+        self.enter_frame(c, args, id, None);
+    }
+    fn enter_frame(&mut self, c: &Clause, args: &[Id], id: Id, rule: Option<usize>) {
         if let Some(plans) = self.plans.take() {
             let Some(plan) = plans.select(&c.label) else {
                 self.goals.push(Goal::Conflict);
@@ -929,7 +928,7 @@ impl State {
             let Term::Call(_, args) = &self.heap[id] else {
                 unreachable!()
             };
-            self.enter(c, &args.clone(), id);
+            self.enter_frame(c, &args.clone(), id, rule);
             self.goals
                 .extend(plan.setup.iter().copied().rev().map(Goal::Run));
             return;
@@ -946,6 +945,9 @@ impl State {
             }
         }
         for t in &c.nodes {
+            if let (Some(templates), Some(rule)) = (&mut self.templates, rule) {
+                checkpoint::Template::record(templates, t, self.heap.len(), off, rule);
+            }
             self.heap.push(t.shift(off));
         }
         self.indices
@@ -2028,7 +2030,7 @@ fn drive(
     } else {
         None
     };
-    let initial = resume.unwrap_or_else(|| {
+    let mut initial = resume.unwrap_or_else(|| {
         if let Some(plans) = query.plans() {
             return State {
                 plans: Some(plans),
@@ -2057,6 +2059,9 @@ fn drive(
             ..State::default()
         }
     });
+    if let Some((_, cache)) = &decoder {
+        cache.track(&mut initial);
+    }
     // A suspended domain owns one snapshot. Branches are instantiated
     // on demand, so between(1,100000,x) doesn't copy the heap 100000 times.
     let mut stack = vec![(

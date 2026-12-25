@@ -455,6 +455,16 @@ The four-by-four Sudoku regression used 133,504 cold solver steps and
 step counts a goal-processing iteration. It excludes copying and memo
 maintenance, so these counts alone cannot establish a wall-time speedup.
 
+The cache budgets about 4 MiB on a 64-bit host for the checkpoint tree.
+It charges copied names and argument lists, proof spines, reserved choice
+and node storage, and an estimate for sparse child maps. Large immutable
+clause calls and atoms can use their [template and heap offset](src/checkpoint/snapshot.rs)
+until restoration. Allocator overhead, live search, the shared program,
+query plans, integer pool and support database are outside this estimate.
+After a refused save the walk still decodes every choice. It can reuse
+earlier checkpoints, but cannot attach a descendant across the missing
+edge. Recomputing a suffix can consume more steps under a tight limit.
+
 How cheaply can we rule out a region of the search space? The
 [affine solver](RELATIONS.md#sharing-integer-coordinates) uses
 union-find to reduce dimension exactly. A link `x = ±r + b` lets us

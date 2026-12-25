@@ -1081,7 +1081,10 @@ later : pi (0 x y : int).
     assert one.stderr.count("draw=")==1 and "flips=0" in one.stderr
     # Compare all observations. Replay uses semantic choices even when
     # the address for a choice changes after interval removal.
-    for src in (program,filtered,duplicated,"%query all nth _ [7,3,8] _.",
+    # Both changed wires are read through repeated ports of a saved clause term.
+    nested=("%rule a : bit 0. %rule b : bit 1. "
+            "%rule c : bit X -> bit Y -> X != Y -> p (f X Y X Y X). %query all p _.")
+    for src in (program,filtered,duplicated,nested,"%query all nth _ [7,3,8] _.",
                 "%rule pairs : between 1 5 A -> between 1 7 B -> A != B -> p A B. %query all p _ _."):
         for mode in (["--draw"],["--luby","2","--adaptive","--mutate"],["--bit-depth","9"]):
             assert run(src,*mode)==run(src,*mode,"--cold")

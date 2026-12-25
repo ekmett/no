@@ -1,8 +1,14 @@
 //! Checkpoints for one immutable query, program, reconstruction mode and
 //! integer pool. Randomness, frontier mass and step limits belong to the
 //! caller. A path key consists of semantic choices, independent of its bits.
-use super::{Candidates, Decoder, HeadIndex, Id, Pool, Program, State};
+use super::{Candidates, Decoder, Id, Pool, Program, State};
+#[path = "checkpoint/snapshot.rs"]
+mod snapshot;
+use snapshot::Snapshot;
+pub(super) use snapshot::Template;
 use std::collections::HashMap;
+
+const LIMIT: usize = (1 << 19) * size_of::<usize>();
 
 pub(super) enum Choice {
     Clause {
@@ -35,9 +41,7 @@ impl Choice {
     }
     fn resume(&self, prog: &Program, p: &mut Pool, state: &mut State, index: usize) {
         match self {
-            Self::Clause { goal, args, rules } => {
-                state.enter(&prog.clauses[rules[index]], args, *goal)
-            }
+            Self::Clause { goal, args, rules } => state.enter_rule(prog, rules[index], args, *goal),
             Self::Value {
                 wire,
                 values,
@@ -45,18 +49,28 @@ impl Choice {
             } => state.assign_choice(*wire, values.value(index, p), lookup.as_ref()),
         }
     }
-    fn cost(&self) -> usize {
+    // Choices move into the cache, including unused vector capacity.
+    fn bytes(&self) -> usize {
+        fn reserved<T>(xs: &Vec<T>) -> usize {
+            xs.capacity() * size_of::<T>()
+        }
         match self {
-            Self::Clause { args, rules, .. } => args.len() + rules.len(),
+            Self::Clause { args, rules, .. } => reserved(args) + reserved(rules),
             Self::Value { values, lookup, .. } => {
-                values.cost() + lookup.as_ref().map_or(0, |(_, xs)| xs.len())
+                let candidates = match values {
+                    Candidates::Offsets(_, xs) => reserved(xs),
+                    Candidates::Roots(xs) => reserved(xs),
+                    Candidates::Runs(runs) => runs.cost() * size_of::<usize>(),
+                    Candidates::Tied(groups) => reserved(groups),
+                };
+                candidates + lookup.as_ref().map_or(0, |(_, xs)| reserved(xs))
             }
         }
     }
 }
 
 struct Saved {
-    state: State,
+    snapshot: Snapshot,
     choice: Choice,
     children: HashMap<usize, usize>,
 }
@@ -74,7 +88,14 @@ impl Cache {
             nodes: Vec::new(),
             parent: None,
             hits: 0,
-            left: if enabled { 1 << 19 } else { 0 },
+            left: if enabled { LIMIT } else { 0 },
+        }
+    }
+    pub(super) fn track(&self, state: &mut State) {
+        if self.left == 0 {
+            state.templates = None;
+        } else {
+            state.templates.get_or_insert_with(Vec::new);
         }
     }
     pub fn counts(&self) -> (usize, usize, usize) {
@@ -97,13 +118,33 @@ impl Cache {
             if let Some(&child) = entry.children.get(&i) {
                 id = child;
             } else {
-                let mut state = entry.state.clone();
+                let mut state = entry.snapshot.restore(prog);
                 entry.choice.resume(prog, p, &mut state, i);
                 self.parent = Some((id, i));
                 return Some(state);
             }
         }
     }
+    // Preflight fixed costs before inspecting nested allocations. Over
+    // the walk, successful scans pay for every slot they visit and at
+    // most one failing scan can spend the remaining allowance.
+    // Include spare node slots. Each non-root node adds one child edge.
+    // Allow six pairs per node for sparse buckets and control bytes.
+    // HashMap layout and allocator rounding make this an estimate.
+    fn remaining(&self, state: &State, choice: &Choice) -> Option<(usize, usize)> {
+        let mut left = self.left.checked_sub(6 * size_of::<(usize, usize)>())?;
+        let extra = if self.nodes.len() == self.nodes.capacity() {
+            self.nodes.len().max(1)
+        } else {
+            0
+        };
+        left = left.checked_sub(extra * size_of::<Saved>())?;
+        Some((
+            Snapshot::remaining(state, left.checked_sub(choice.bytes())?)?,
+            extra,
+        ))
+    }
+
     pub(super) fn choose(
         &mut self,
         prog: &Program,
@@ -113,39 +154,139 @@ impl Cache {
         choice: Choice,
     ) -> bool {
         let selected = choice.select(prog, d, p);
-        // Limit retained work in approximate words. Falling off this
-        // budget changes only retention. No branch disappears.
-        let cost = 32
-            + choice.cost()
-            + state.heap.len() * 8
-            + state.indices.len() * size_of::<(Id, HeadIndex)>() / size_of::<usize>()
-            + state.goals.len() * 3
-            + state.delayed.len() * 3
-            + state.calls.len() * 2
-            + state.proofs.len() * 8;
-        if self.left >= cost {
-            self.left -= cost;
+        if let Some((left, extra)) = self.remaining(state, &choice) {
+            self.left = left;
+            self.nodes.reserve_exact(extra);
             let id = self.nodes.len();
             if let Some((parent, i)) = self.parent {
                 self.nodes[parent].children.insert(i, id);
             }
-            let saved = state.clone();
+            let snapshot = Snapshot::save(state, prog);
             if let Some(i) = selected {
                 self.parent = Some((id, i));
                 choice.resume(prog, p, state, i);
             }
             self.nodes.push(Saved {
-                state: saved,
+                snapshot,
                 choice,
                 children: HashMap::new(),
             });
         } else {
             // Do not attach a descendant by skipping an uncached edge.
             self.left = 0;
+            state.templates = None;
             if let Some(i) = selected {
                 choice.resume(prog, p, state, i);
             }
         }
         selected.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decoder::{explore, Mode, Walk};
+    use crate::frontend::{Argument, Term};
+    use crate::number::zero;
+
+    fn address(bits: &str) -> Walk {
+        Walk {
+            mode: Mode::Address(bits.into()),
+            finite: false,
+            weights: HashMap::new(),
+            seed: 0,
+            adaptive: false,
+            mutate: false,
+            log: false,
+            cold: false,
+        }
+    }
+
+    #[test]
+    fn resume_after_callback_expansion_matches_cold_prefixes() {
+        use crate::{discovery, lf::Kernel, solver};
+
+        // Each F application is rewritten in place. The enclosing term
+        // keeps its original repeated ports through two clause choices,
+        // a rejecting guard and, on surviving branches, a value choice.
+        let mut parser = discovery::parser(
+            "%rule a : bit 0 0 0 0. %rule b : bit 1 1 1 1.
+             %rule step : F X X X X -> F Y Y Y Y -> between 1 2 Z ->
+               X != Y -> pick F (ports X Y Z X Y Z).
+             %rule outer : pick bit T -> out T. %query all out _.",
+        )
+        .unwrap();
+        let mut kernel = Kernel::new(1_000_000);
+        parser.run(&mut kernel, false).unwrap();
+        let program = parser.into_program().0;
+        let query = &program.queries[0];
+        let mut pool = kernel.pool().clone();
+        let mut cache = Cache::new(true);
+        // Visit each prefix before its extensions, including pending
+        // decisions. Compare the paid interval as well as the answer.
+        for n in 1..16 {
+            let walk = address(&format!("{n:b}")[1..]);
+            let probe = |cache: &mut Cache, pool: &mut Pool| {
+                explore(&walk, pool, 10_000, true, None, |d, p, left| {
+                    solver::probe(&program, query, p, d, cache, left, solver::Output::Search)
+                })
+                .unwrap()
+            };
+            let cold = probe(&mut Cache::new(false), &mut kernel.pool().clone());
+            assert_eq!(probe(&mut cache, &mut pool), cold);
+        }
+        assert!(cache.hits > 0);
+    }
+
+    #[test]
+    fn oversized_edge_still_decodes_and_blocks_descendants() {
+        let walk = address("101");
+        let program = Program::default();
+        for case in 0..7 {
+            let mut cache = Cache::new(true);
+            cache.left = 4096;
+            explore(&walk, &mut Pool::new(), 100, false, None, |d, p, _| {
+                let mut large = State::default();
+                let mut offsets = vec![0, 1];
+                match case {
+                    0 => large.heap.push(Term::Call("x".repeat(8192), vec![])),
+                    1 => large.heap.push(Term::Apply(0, vec![0; 2048])),
+                    2 => large.heap.push(Term::Atom(0, "x".repeat(8192))),
+                    3 => large.proofs.push(super::super::Instance {
+                        goal: 0,
+                        name: "intro".into(),
+                        args: vec![Argument::Decide; 2048],
+                    }),
+                    4 => offsets.reserve(2048),
+                    5 => large.proofs.push(super::super::Instance {
+                        goal: 0,
+                        name: "p".repeat(8192),
+                        args: vec![],
+                    }),
+                    _ => large.heap.push(Term::Call("f".into(), vec![0; 2048])),
+                }
+                for (mut state, xs, expected) in [
+                    (State::default(), vec![0, 1], 1),
+                    (large, offsets, 0),
+                    (State::default(), vec![0, 1], 1),
+                ] {
+                    let choice = Choice::Value {
+                        wire: 0,
+                        values: Candidates::Offsets(zero(), xs),
+                        lookup: None,
+                    };
+                    assert!(cache.choose(&program, p, d, &mut state, choice));
+                    let Some(Term::Num(n)) = state.heap.last() else {
+                        panic!()
+                    };
+                    assert_eq!(n.index_value(), Some(expected));
+                }
+                Ok(String::new())
+            })
+            .unwrap();
+            assert_eq!(cache.len(), 1, "case {case}");
+            assert!(cache.nodes[0].children.is_empty());
+        }
     }
 }
