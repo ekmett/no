@@ -381,6 +381,212 @@ theorem recover_prefix (h : Digests A H) (row : Nat → A)
       Option.bind_some,Nat.zero_add,atNode,Nat.shiftLeft_eq,Nat.zero_mul] using
     recover_path h row valid ⟨i,mem_ordered.mpr hit⟩ 0 tail
 
+-- Only compare the hash inputs of a parent actually issued by the
+-- receiver with the corresponding children of the fixed tree.
+private def levelBound (h : Digests A H) (f : Nat → H) (values : Nat → Option H) :
+    List Nat → List H → Prop
+  | [], _ => True
+  | i::is, bytes =>
+    let s := values (i ^^^ 1)
+    if i % 2 = 1 ∧ s.isSome then levelBound h f values is bytes
+    else ∀ x, values i = some x → ∀ y rest, other s bytes = some (y,rest) →
+      (combine h i x y = combine h i (f i) (f (i ^^^ 1)) →
+        x = f i ∧ y = f (i ^^^ 1)) ∧ levelBound h f values is rest
+
+private def pathBound (h : Digests A H) (row : Nat → A) (level : Nat) :
+    Nat → List Nat → (Nat → Option H) → List H → Prop
+  | 0, _, _, _ => True
+  | n+1, ids, values, bytes =>
+    levelBound h (atNode h row level) values ids bytes ∧
+    ∀ next rest, recoverLevel h values ids bytes = some (next,rest) →
+      pathBound h row (level+1) n (up ids) next rest
+
+-- Local binding for the indexed leaves and the sibling pairs seen
+-- during recovery. No condition is imposed on the trailing digests.
+def Bound (h : Digests A H) (row : Nat → A) (height : Nat) (ids : List Nat)
+    (rows : List A) (path : List H) : Prop :=
+  let ks := ordered ids
+  let read := fun i => (ks.zip rows).lookup i
+  (∀ i ∈ ks, ∀ x, read i = some x → h.leaf (i,x) = h.leaf (i,row i) → x = row i) ∧
+  pathBound h row 0 height ks (fun i => (read i).map fun x => h.leaf (i,x)) path
+
+private def Domain (ids : List Nat) (v : Nat → Option H) :=
+  ∀ i, (v i).isSome = true ↔ i ∈ ids
+
+-- Each issued parent occurs just once. Recover the two child hashes
+-- from that write, including any sibling read from the path.
+private theorem level_binding {h : Digests A H} {row : Nat → A} {level : Nat}
+    {known ids : List Nat} {values upper : Nat → Option H} {bytes tail : List H}
+    (dom : Domain known values) (present : ∀ i ∈ ids, i ∈ known)
+    (sorted : ids.Pairwise (· < ·)) (bound : levelBound h (atNode h row level) values ids bytes)
+    (read : recoverLevel h values ids bytes = some (upper,tail)) :
+    Domain ((ids.filter (issued known)).map (· / 2)) upper ∧
+    ((∀ i ∈ ids, issued known i → upper (i/2) = some (atNode h row (level+1) (i/2))) →
+      (∀ i ∈ ids, issued known i → values i = some (atNode h row level i) ∧
+        (i ^^^ 1 ∈ known → values (i ^^^ 1) = some (atNode h row level (i ^^^ 1)))) ∧
+      bytes = (missing known ids).map (atNode h row level) ++ tail) := by
+  induction ids generalizing upper bytes with
+  | nil =>
+    simp [recoverLevel] at read
+    obtain ⟨rfl,rfl⟩ := read
+    simp [Domain,missing]
+  | cons i is ih =>
+    obtain ⟨here,rest⟩ := List.forall_mem_cons.mp present
+    obtain ⟨lt,sorted⟩ := List.pairwise_cons.mp sorted
+    obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp ((dom i).mpr here)
+    simp only [recoverLevel,hx,Option.bind_eq_bind,Option.bind_some,levelBound,dom _] at read bound
+    by_cases skip : i % 2 = 1 ∧ i ^^^ 1 ∈ known
+    · rw [if_pos skip] at read bound
+      have no : issued known i = false := by simp [issued,skip]
+      simpa [no,missing,skip.2] using ih rest sorted bound read
+    rw [if_neg skip] at read bound
+    have yes : issued known i = true := by simp [issued]; grind
+    obtain ⟨⟨y,bs⟩,otherRead,more⟩ := Option.bind_eq_some_iff.mp read
+    obtain ⟨⟨next,t⟩,nextRead,done⟩ := Option.bind_eq_some_iff.mp more
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj done)
+    obtain ⟨pair,bd⟩ := bound x rfl y bs otherRead
+    obtain ⟨keys,auth⟩ := ih rest sorted bd nextRead
+    constructor
+    · intro k
+      by_cases eq : k = i/2
+      · simp [eq,yes]
+      · simpa [eq,yes] using keys k
+    intro agree
+    have eq := agree i (by simp) yes
+    simp only [if_true,Option.some.injEq,← combine_eq h row level i] at eq
+    obtain ⟨ex,ey⟩ := pair eq
+    have below (j) (hj : j ∈ is) (writes : issued known j) : j/2 ≠ i/2 := by
+      intro same
+      have l := lt j hj
+      have sib := sibling j
+      have a : j % 2 = 1 := by omega
+      have b : j ^^^ 1 = i := by omega
+      simp [issued,a,b,here] at writes
+    obtain ⟨ok,used⟩ := auth fun j hj writes => by
+      simpa [below j hj writes] using agree j (by simp [hj]) writes
+    simp only [List.forall_mem_cons,yes,forall_const,hx,ex]
+    cases s : values (i ^^^ 1) with
+    | none =>
+      have miss : i ^^^ 1 ∉ known := by simp [← dom _,s]
+      cases bytes <;> simp [s,other] at otherRead
+      obtain ⟨rfl,rfl⟩ := otherRead
+      simp [missing,miss,ey] at used ⊢
+      exact ⟨ok,used⟩
+    | some z =>
+      have mem : i ^^^ 1 ∈ known := by simp [← dom _,s]
+      simp [s,other] at otherRead
+      obtain ⟨rfl,rfl⟩ := otherRead
+      simp [missing,mem,ey] at used ⊢
+      exact ⟨ok,used⟩
+
+private theorem path_binding {h : Digests A H} {row : Nat → A} {level n ids values bytes tail}
+    (dom : Domain ids values) (sorted : ids.Pairwise (· < ·)) (range : InRange n ids)
+    (bound : pathBound h row level n ids values bytes)
+    (read : recoverPath h n ids values bytes = some (atNode h row (level+n) 0,tail)) :
+    (∀ i ∈ ids, values i = some (atNode h row level i)) ∧
+      bytes = (route level n ids).map (fun p => atNode h row p.1 p.2) ++ tail := by
+  induction n generalizing level ids values bytes with
+  | zero =>
+    rw [recoverPath] at read
+    obtain ⟨_,hit,eq⟩ := Option.map_eq_some_iff.mp read
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj eq
+    refine ⟨fun i hi => ?_,rfl⟩
+    have zero : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ (range i hi))
+    exact zero.symm ▸ hit
+  | succ n ih =>
+    rw [recoverPath] at read
+    obtain ⟨⟨next,rest⟩,step,more⟩ := Option.bind_eq_some_iff.mp read
+    rw [pathBound] at bound
+    obtain ⟨keys,auth⟩ := level_binding dom (fun _ m => m) sorted bound.1 step
+    have valid : Domain (up ids) next := fun k => (keys k).trans (issued_keys ids k)
+    rw [show level+(n+1) = level+1+n by omega] at more
+    obtain ⟨ok,used⟩ := ih valid (increasing _) (up_range range) (bound.2 _ _ step) more
+    obtain ⟨cells,first⟩ := auth fun i hi _ =>
+      ok (i/2) (mem_ordered.mpr (List.mem_map.mpr ⟨i,hi,rfl⟩))
+    constructor
+    · intro i hi
+      by_cases emit : issued ids i
+      · exact (cells i hi emit).1
+      -- The odd child was checked as the sibling of the even one.
+      simp [issued] at emit
+      have even := (cells (i ^^^ 1) emit.2 (by simp [issued,emit.1])).2
+      rw [Nat.xor_assoc,Nat.xor_self,Nat.xor_zero] at even
+      exact even hi
+    · simp [route,first,used,Function.comp_def]
+
+private theorem lookup_domain (h : Digests A H) {ks : List Nat} {rows : List A}
+    (len : ks.length = rows.length) :
+    Domain ks (fun i => ((ks.zip rows).lookup i).map fun x => h.leaf (i,x)) := by
+  intro i
+  induction ks generalizing rows with
+  | nil => simp
+  | cons k ks ih =>
+    cases rows with
+    | nil => simp at len
+    | cons x xs =>
+      by_cases eq : i = k
+      · simp [eq]
+      · have ne : (i == k) = false := by simp [eq]
+        simpa [List.lookup,eq,ne] using ih (rows := xs) (by simpa using len)
+
+private theorem lookup_rows (row : Nat → A) {ks : List Nat} {rows : List A}
+    (len : ks.length = rows.length) (sorted : ks.Pairwise (· < ·))
+    (read : ∀ i ∈ ks, (ks.zip rows).lookup i = some (row i)) : rows = ks.map row := by
+  induction ks generalizing rows with
+  | nil => simpa using len.symm
+  | cons k ks ih =>
+    cases rows with
+    | nil => simp at len
+    | cons x xs =>
+      obtain ⟨lt,sorted⟩ := List.pairwise_cons.mp sorted
+      have ex : x = row k := by simpa using read k (by simp)
+      rw [List.map_cons,ex]
+      congr 1
+      exact ih (by simpa using len) sorted fun i hi => by
+        have ne : (i == k) = false := by simp [Nat.ne_of_gt (lt i hi)]
+        simpa [List.lookup,ne] using read i (by simp [hi])
+
+private theorem recover_agreement {h : Digests A H} {row : Nat → A} {height ids rows path tail}
+    (bound : Bound h row height ids rows path)
+    (accepted : recover h height ids rows path = some (root h (segment row 0 height),tail)) :
+    (ordered ids).length = rows.length ∧
+    (∀ i ∈ ordered ids, ((ordered ids).zip rows).lookup i = some (row i)) ∧
+    path = (route 0 height (ordered ids)).map (fun p => atNode h row p.1 p.2) ++ tail := by
+  by_cases len : (ordered ids).length = rows.length
+  · by_cases valid : (ordered ids).all (fun i => decide (i < 2^height)) = true
+    · have range : InRange height (ordered ids) :=
+        fun i hi => of_decide_eq_true (List.all_eq_true.mp valid i hi)
+      simp only [recover,len,valid,guard,if_true,Option.bind_eq_bind] at accepted
+      obtain ⟨hashes,used⟩ := path_binding (tail := tail) (lookup_domain h len)
+        (increasing ids) range bound.2 (by
+          simpa only [Nat.zero_add,atNode,Nat.shiftLeft_eq,Nat.zero_mul] using accepted)
+      refine ⟨len,fun i hi => ?_,used⟩
+      obtain ⟨x,hit,eq⟩ := Option.map_eq_some_iff.mp (hashes i hi)
+      rw [hit,bound.1 i hi x hit (by simpa [atNode,segment,root] using eq)]
+    · simp [recover,len,valid,guard] at accepted; contradiction
+  · simp [recover,len,guard] at accepted; contradiction
+
+-- The receiver can look up any original draw, including a duplicate.
+theorem recover_lookup {h : Digests A H} {row : Nat → A} {height ids rows path tail}
+    (bound : Bound h row height ids rows path)
+    (accepted : recover h height ids rows path = some (root h (segment row 0 height),tail))
+    {i} (hit : i ∈ ids) :
+    ((ordered ids).zip rows).lookup i = some (row i) :=
+  (recover_agreement bound accepted).2.1 i (mem_ordered.mpr hit)
+
+-- All the supplied rows and exactly the consumed path prefix match
+-- the canonical packet for this fixed tree.
+theorem recover_binding {h : Digests A H} {row : Nat → A} {height ids rows path tail}
+    (bound : Bound h row height ids rows path)
+    (accepted : recover h height ids rows path = some (root h (segment row 0 height),tail)) :
+    rows = (ordered ids).map row ∧
+    path = (route 0 height (ordered ids)).map (fun p => atNode h row p.1 p.2) ++ tail := by
+  obtain ⟨len,read,used⟩ := recover_agreement bound accepted
+  exact ⟨lookup_rows row len (increasing ids) read,used⟩
+
+#print axioms recover_lookup
+#print axioms recover_binding
+
 -- Digest storage excludes the original evaluation columns. The cached
 -- layers include the final singleton even for a tree below the cutoff.
 private theorem size_levels (h : Digests A H) (row : Nat → A) (level n : Nat) :
