@@ -435,6 +435,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Pin the inputs independently of the relational proof producer.
     # Swapping the pushes leaves 42 on the stack but changes the emitted code.
     compiler = examples / "compiler.no"
+    (root / "Caller.no").write_text((examples / "Caller.no").read_text())
     source.write_text(compiler.read_text() + """
         %query compiled (bin (num 20) (num 22)) C N.
         %query compiled (bin (bin (num 1) (num 2)) (num 3)) C N.
@@ -467,7 +468,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The second read in one expression is never supplied. The altered
     # provider agrees initially, then responds at the next tick.
-    load = compiler.read_text() + """
+    load_setup = """
         inputs : env = i => add 20 i.
         first : pulses = d h i => case h of
           | start => supplied
@@ -475,8 +476,8 @@ with tempfile.TemporaryDirectory() as tmp:
         end.
         program = compile (twoReads 1 3) (load_op 5 halt).
         initial = ready empty start.
-        %query stalls first inputs program initial.
     """
+    load = compiler.read_text() + load_setup + "%query stalls first inputs program initial."
     source.write_text(load)
     claim = """%check waitSecond first inputs 1 3 (load_op 5 halt) empty
         (d => refl gate supplied) (d => refl gate waiting) :
@@ -487,9 +488,42 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, claim, reject=True)
     verify(source, graph, reject=True)
 
+    # Inserting a push and an addition of zero preserves the pending
+    # view and the final state, but changes the saved continuation.
+    checkpoint = (examples / "resumption.no").read_text() + load_setup + """
+        one = tick zero.
+        two = tick one.
+        client : generator nat = r i => stop.
+        both : pulses = d => case d of | zero => first zero | tick t => available end.
+        saved : checkpoint nat =
+          atLoad one 0 3 (add_op (load_op 5 halt)) (push 21 empty) (snoc start 1).
+        resumedState = ready (push 25 (push 44 empty)) (snoc (snoc (snoc start 1) 3) 5).
+        capture : checkpoint nat -> type = point =>
+          eq (checkpoint nat) (beginAt nat client both inputs one one one 0 program initial) point.
+        completed : checkpoint nat -> type = point =>
+          eq view (checkpointView nat (resumeAt nat client both inputs one two zero point))
+            (settled resumedState).
+        %query capture saved.
+        %query completed saved.
+    """
+    source.write_text(checkpoint)
+    claim = """%check refl (checkpoint nat) saved : capture saved.
+        %check resumeCompiled (twoReads 1 3) nat client both inputs one one one two one one
+          (sameBudget one) (nextBudget one) (sameBudget one) 0 (load_op 5 halt) initial :
+          completed saved."""
+    graph = compile_proof(source, claim)
+    longer = replace(checkpoint, "add_op (load_op 5 halt)", "add_op (push_op 0 (add_op (load_op 5 halt)))")
+    for changed in [longer, replace(checkpoint, "(push 21 empty) (snoc start 1)",
+                                    "(push 21 empty) (snoc start 3)")]:
+        source.write_text(changed)
+        verify(source, claim, reject=True)
+        verify(source, graph, reject=True)
+    source.write_text(replace(longer, "%query capture saved.", ""))
+    verify(source, "%check refl view (settled resumedState) : completed saved.")
+
     # The same interruption inside a caller segment must block its
     # continuation at every command budget.
-    stream = load.split("%query stalls")[0] + """
+    stream = compiler.read_text() + load_setup + """
         client : depth -> command depth = d => case d of
           | zero => stop
           | tick rest => segment program rest

@@ -13,12 +13,16 @@ examples = Path(__file__).resolve().parents[1] / "examples"
 runs = 0
 
 
-def run(source, reject=None, *, flags=()):
+def run(source, reject=None, *, flags=(), caller=None):
     global runs
     runs += 1
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "test.no"
         path.write_text(source)
+        if "%import Caller." in source:
+            if caller is None:
+                caller = (examples / "Caller.no").read_text()
+            path.with_name("Caller.no").write_text(caller)
         result = subprocess.run([binary, *flags, path], cwd=d, text=True,
                                 env={"PATH": "/nonexistent", "HOME": d},
                                 timeout=15, capture_output=True)
@@ -466,6 +470,14 @@ run(f"%check decide : not (lt {wide+1} {wide}).")
 print("Refutation: independent terms, checked search, scope, witness quantity and polarity passed")
 
 law = (examples / "compiler.no").read_text()
+
+
+def wrong_caller(old, new):
+    caller = (examples / "Caller.no").read_text()
+    assert old in caller
+    run(law, "type mismatch", caller=caller.replace(old, new, 1))
+
+
 # A finite and an infinite caller agree up to the final stop request.
 observers = """
 inputs : env = i => add 20 i.
@@ -502,12 +514,12 @@ callers : views (compile tree) (compile other) =
 run(law + observers)
 run(law + observers + "%check refl view (live (tick two)) : "
     "eq view (live (tick two)) (finite (tick two)).", "type mismatch")
-run(law.replace("runOne c (ready s h)", "runOne c (ready s (snoc h 0))", 1), "type mismatch")
+wrong_caller("runOne c (ready s h)", "runOne c (ready s (snoc h 0))")
 run(law.replace("| zero => stop", "| zero => segment (load_op i halt) zero"), "type mismatch")
 run(law.replace("=> segment (load_op i halt) i.", "=> stop."), "type mismatch")
 # A stalled and a delayed load agree at the first horizon. The two
 # disjoint pulses must accumulate before the addition and suffix can run.
-loading = """
+read_scenario = """
 inputs : env = i => add 20 i.
 one = tick zero.
 two = tick one.
@@ -530,6 +542,8 @@ both : pulses = d => case d of
     | tick u => unavailable
   end
 end.
+"""
+loading = read_scenario + """
 %check waitSecond onlyFirst inputs 1 3 suffix (push 99 empty)
   (d => refl gate supplied) (d => refl gate waiting) :
   stalls onlyFirst inputs program initial.
@@ -557,11 +571,34 @@ run(law + loading + """
 """, "type mismatch")
 run(law + loading + "%check refl view prefix : eq view (survey both inputs two program initial) prefix.",
     "type mismatch")
+client_scenario = """
+three = tick two.
+left = compile (num 7) halt.
+partial = pending (push 21 (push 7 (push 99 empty))) (snoc start 1).
+# Distinct cursor values can wait independently. A later stop at
+# cursor two cannot replace its already supplied segment.
+wire : generator depth = pulse p => case p of
+  | zero => stop
+  | tick q => case q of
+    | zero => case pulse of
+      | zero => await
+      | tick t => segment (push_op 5 suffix) zero
+    end
+    | tick r => case pulse of
+      | zero => segment (load_op 1 halt) one
+      | tick t => stop
+    end
+  end
+end.
+runClient : depth -> depth -> depth -> view = r t d =>
+    dispatch depth wire both inputs r t d two left initial.
+fetched = ready (push 25 (push 5 (push 21 (push 7 (push 99 empty)))))
+    (snoc (snoc start 1) 5).
+"""
 # Read availability and the number of caller requests can advance
 # separately. A blocked command prevents both the addition and the
 # following segment from running. The same execution can later resume.
-combined = loading + """
-three = tick two.
+combined = loading + client_scenario + """
 steps : depth -> command depth = p => case p of
   | zero => stop
   | tick q => case q of
@@ -569,8 +606,6 @@ steps : depth -> command depth = p => case p of
     | tick r => segment (compile tree halt) one
   end
 end.
-left = compile (num 7) halt.
-partial = pending (push 21 (push 7 (push 99 empty))) (snoc start 1).
 middle = pending (push 44 (push 7 (push 99 empty))) (snoc (snoc start 1) 3).
 done = ready (push 25 (push 44 (push 7 (push 99 empty)))) (snoc (snoc (snoc start 1) 3) 5).
 %check streamOK (num 7) depth steps both inputs one three two halt initial :
@@ -611,25 +646,6 @@ faulty : nat -> command nat = i => segment (load_op i (add_op halt)) 5.
   eq view (stream nat faulty both inputs two two 1 halt (ready empty start))
     (settled (underflow (snoc start 1))).
 
-# Distinct cursor values can wait independently. A later stop at
-# cursor two cannot replace its already supplied segment.
-wire : generator depth = pulse p => case p of
-  | zero => stop
-  | tick q => case q of
-    | zero => case pulse of
-      | zero => await
-      | tick t => segment (push_op 5 suffix) zero
-    end
-    | tick r => case pulse of
-      | zero => segment (load_op 1 halt) one
-      | tick t => stop
-    end
-  end
-end.
-runClient : depth -> depth -> depth -> view = r t d =>
-    dispatch depth wire both inputs r t d two left initial.
-fetched = ready (push 25 (push 5 (push 21 (push 7 (push 99 empty)))))
-    (snoc (snoc start 1) 5).
 frozenSecond : pi (1 d : depth). eq view (runClient one two (tick d)) partial =
   d => waitReply depth (poll depth wire one) one (survey both inputs two)
     (ready (push 21 (push 7 (push 99 empty))) (snoc start 1)) (refl (command depth) await) d.
@@ -659,6 +675,49 @@ repeats : pi (w i : nat) (w d : depth).
   eq view (dispatch nat again prompt inputs two one two 3 halt (ready empty start))
           (pending (push 23 (push 23 empty)) (snoc (snoc start 3) 3)).
 """
+# A blocked command retains its request. Its issued segment spends
+# that request even if the segment then waits for a load.
+resumption = (examples / "resumption.no").read_text()
+run(resumption + read_scenario + client_scenario + """
+clientAt : depth -> depth -> depth -> checkpoint depth =
+  r t d => beginAt depth wire both inputs r t d two left initial.
+continueAt = resumeAt depth wire both inputs.
+beforeCommand : checkpoint depth = atCaller zero two (push 7 (push 99 empty)) start.
+replyPoint : checkpoint depth = atCaller two one (push 21 (push 7 (push 99 empty))) (snoc start 1).
+loadPoint : checkpoint depth =
+  atLoad one zero 5 halt (push 5 (push 21 (push 7 (push 99 empty)))) (snoc start 1).
+%check refl (checkpoint depth) beforeCommand : eq (checkpoint depth) (clientAt two two zero) beforeCommand.
+%check refl (checkpoint depth) replyPoint : eq (checkpoint depth) (clientAt one one three) replyPoint.
+%check refl (checkpoint depth) loadPoint : eq (checkpoint depth) (clientAt two one three) loadPoint.
+%check resumeBounds depth wire both inputs one two one one three three
+    (nextBudget one) (sameBudget one) (sameBudget three) two left initial :
+  eq (checkpoint depth) (continueAt two one zero replyPoint) loadPoint.
+%check refl (checkpoint depth) loadPoint : eq (checkpoint depth) (continueAt two one zero loadPoint) loadPoint.
+%check refl (checkpoint depth) (finished fetched) :
+  eq (checkpoint depth) (continueAt two two zero loadPoint) (clientAt two two three).
+%check resumeView depth wire both inputs two two one two three three
+    (sameBudget two) (nextBudget one) (sameBudget three) two left initial :
+  eq view (checkpointView depth (continueAt two two zero loadPoint)) (settled fetched).
+moreCommands : pi (w d : depth).
+    eq (checkpoint depth) (continueAt two two d beforeCommand) (clientAt two two d) =
+  d => resumeBounds depth wire both inputs two two two two zero d
+    (sameBudget two) (sameBudget two) (fromZero d) two left initial.
+%check moreCommands three :
+  eq (checkpoint depth) (continueAt two two three beforeCommand) (finished fetched).
+%check replayAt depth wire both inputs two two zero two left initial :
+  eq view (checkpointView depth beforeCommand) (pending (push 7 (push 99 empty)) start).
+%check replayAt depth wire both inputs one one three two left initial :
+  eq view (checkpointView depth replyPoint) partial.
+%check replayAt depth wire both inputs two one three two left initial :
+  eq view (checkpointView depth loadPoint) (runClient two one three).
+%check refl (checkpoint depth) (finished fetched) :
+  eq (checkpoint depth) (continueAt three three one (finished fetched)) (finished fetched).
+%check refl (checkpoint depth) (finished (underflow (snoc start 1))) :
+  eq (checkpoint depth)
+     (continueAt two two three (beginAt depth wire both inputs zero zero zero two
+       (add_op suffix) (ready empty (snoc start 1))))
+     (finished (underflow (snoc start 1))).
+""")
 run(law + combined)
 run(law + combined + """
 %check refl view partial : eq view (stream depth steps both inputs two three two left initial) partial.
@@ -723,7 +782,8 @@ twice = bin (var 1) (bin (num 7) (var 1)).
   eq state (observe inputs halt (push 99 empty) prior (jit (seal twice)))
     (ready (push 49 (push 99 empty)) (snoc (snoc prior 1) 1)).
 %norm observe inputs (add_op later) empty prior (jit (seal tree)) : state.
-""")[-1] == "ok %norm = (underflow ((snoc ((snoc ((snoc start) 9)) 1)) 3))"
+""")[-1] == ("ok %norm = (Caller::underflow "
+             "((Caller::snoc ((Caller::snoc ((Caller::snoc Caller::start) 9)) 1)) 3))")
 # Swapping reads can keep the numeric answer while changing the history.
 reads = """
 alias : env = i => 21.
@@ -754,15 +814,15 @@ inputs : env = i => i.
 %check preserves (bin (num 20) (num 22)) (bin (num 22) (num 20)) (identical (constant 42) quiet) :
   equivalent (plus (lit 20) (lit 22)) (plus (lit 22) (lit 20)).
 %norm observe inputs suffix caller start (jit (seal tree)) : state.
-""")[-1] == "ok %norm = ((ready ((push 10) ((push 99) empty))) start)"
-run(law.replace("=> x (y (add_op k))", "=> y (x (add_op k))"), "type mismatch")
+""")[-1] == "ok %norm = ((Caller::ready ((Caller::push 10) ((Caller::push 99) Caller::empty))) Caller::start)"
+wrong_caller("=> x (y (add_op k))", "=> y (x (add_op k))")
 run(law.replace("(hy rho (add_op k)", "(hx rho (add_op k)"), "unavailable")
-run(law.replace("x (y (add_op k))", "x (y k)"), "type mismatch")
-run(law.replace("push (add m n) rest", "push (mul m n) rest"), "type mismatch")
-run(law.replace("push (rho i) s", "push (rho 0) s"), "type mismatch")
-run(law.replace("ready (push (rho i) s) (snoc h i)", "ready (push (rho i) s) h"), "type mismatch")
-run(law.replace("=> y (x h)", "=> x (y h)"), "type mismatch")
-run(law.replace("| underflow h => underflow h", "| underflow h => ready empty h", 1), "type mismatch")
+wrong_caller("x (y (add_op k))", "x (y k)")
+wrong_caller("push (add m n) rest", "push (mul m n) rest")
+wrong_caller("push (rho i) s", "push (rho 0) s")
+wrong_caller("ready (push (rho i) s) (snoc h i)", "ready (push (rho i) s) h")
+wrong_caller("=> y (x h)", "=> x (y h)")
+wrong_caller("| underflow h => underflow h", "| underflow h => ready empty h")
 run(law + "bad : correct (constant 43) quiet (lit 42) = literal 42.", "type mismatch")
 run(law + "leak = lift block equivalent code (c => c halt) (x y h => h (i => i) halt empty start).",
     "type mismatch")

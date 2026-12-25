@@ -451,12 +451,13 @@ allocator, limb operations and serialized records to those models.
 Connect these results to the kernel via checked quotation and arithmetic
 semantics. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
 is a useful model for separating representation and binding assumptions.
-The [compiler example](examples/compiler.no) now preserves finite
-observations of streaming callers, including waits for loads and
-[unanswered command requests](LF.md#waiting-for-a-command). Increasing
-the bounds replays the program. Next relate those observations to a
-machine that resumes at the waiting instruction or cursor. Compare
-executions and prove refinement for every input in the stated fragment.
+The [resuming machine](LF.md#resuming-an-interrupted-caller) now saves the
+outstanding load, segment suffix, next caller cursor and unspent command
+budget. The checked law in No gives the same checkpoint as replay from
+the start under any increase of the three horizons. The resulting observations
+agree with direct source evaluation of a compiled expression. Next compare
+a native implementation against these checkpoints, including underflow,
+a delayed response and a wait inside a previously issued segment.
 
 ## Reproduction
 

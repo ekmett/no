@@ -1434,6 +1434,7 @@ entire claim, including any slots the solver filled.
 
 ```sh
 d=$(mktemp -d)
+cp examples/Caller.no "$d/"
 no --certify examples/compiler.no examples/certify.no > "$d/claims.no"
 cat examples/compiler.no - > "$d/expected.no" <<'EOF'
 %query compiled (bin (num 20) (num 22)) C N.
@@ -1566,7 +1567,7 @@ or a metatheorem for the extended kernel.
 
 ## Compiler experiment
 
-[The stack compiler](examples/compiler.no) accepts literals, variables
+[The stack compiler](examples/Caller.no) accepts literals, variables
 and binary addition. The environment `rho : nat -> nat` gives a value at
 every address. Two folds define the observations. `denote e rho` computes
 the value and `reads e h` appends the addresses read, left to right, to an
@@ -1579,7 +1580,7 @@ leave the history alone. Execution ends in `ready` with the whole stack
 and history, or in `underflow` with the history at the fault.
 
 The calling convention returns one natural on the caller's stack.
-`compilerOK` proves the following equality for every expression `e`,
+[`compilerOK`](examples/compiler.no) proves the following equality for every expression `e`,
 environment `rho`, continuation `k`, initial stack `s` and history `h`.
 
 ```
@@ -1681,7 +1682,7 @@ checker's step budget supplies no observation.
 ### Waiting inside a compiled expression
 
 A finite segment can also wait forever at a load. In
-[the same machine](examples/compiler.no), each tick of `survey` reveals
+[the same machine](examples/Caller.no), each tick of `survey` reveals
 another set of available requests. A request consists of the successful read
 history and the next address. `seen` accumulates these sets, so a response
 stays available even if later ticks are silent. The environment fixes the
@@ -1767,7 +1768,7 @@ and history.
 
 ### Waiting for a command
 
-A [generator](examples/compiler.no) of type `depth -> a -> command a`
+A [generator](examples/Caller.no) of type `depth -> a -> command a`
 can produce a reply later. A **response horizon** of `r` makes the
 first `r` pulses visible. For each cursor, `poll` takes the earliest
 `stop` or `segment` among them. If none has arrived, `drive` observes
@@ -1780,7 +1781,9 @@ next cursor of a segment whose own loads are still waiting. Revisiting
 the cursor runs that segment again, including its loads. To request
 different commands at the same address, the caller can include an
 occurrence number in the cursor.
-Increasing a horizon replays the execution from its initial state.
+The reference observer `dispatch` starts from the initial state at each
+horizon. The [resuming machine](#resuming-an-interrupted-caller) below
+retains the unfinished work.
 
 ```
 dispatch a gen send rho r t d p c u
@@ -1814,6 +1817,57 @@ constant generator and all loads available on the first pulse,
 `dispatchReady` recovers `probe` for every budget. The calling
 convention `dispatchOK` specializes the quotient theorem below to
 the caller supplied by `poll` at any horizon.
+
+### Resuming an interrupted caller
+
+[The resuming machine](examples/resumption.no) runs the same code and
+generator. `beginAt` takes the arguments of `dispatch` and returns a
+`checkpoint` identifying the continuation.
+
+| Checkpoint | Work remaining |
+| --- | --- |
+| `finished u` | The caller stopped or the machine faulted. |
+| `atCaller d p s h` | Poll cursor `p` from stack `s` and history `h`. A zero `d` means the budget ran out. A positive `d` includes the unanswered request. |
+| `atLoad d p i k s h` | Retry address `i`. On success append `i` to `h`, push its value on `s`, run suffix `k`, then poll `p` with `d` commands left. |
+
+Each suffix offers either its code or an executor through an additive
+pair. A waiting load saves the code. A successful load uses the executor.
+Neither path needs an earlier instruction. The caller spends one request
+when it issues a segment, even if a load in that segment waits.
+
+In the [example above](#waiting-for-a-command), start with horizons
+`(1, 1, 3)` for replies, loads and commands. Two requests remain at
+cursor one. Raising the reply horizon to two supplies the push of 5 and
+the load of address 5. That load waits with one command left at cursor
+zero. Raising the read horizon to two completes the load and spends the
+last request on `stop`. The resumed machine never polls cursor two again.
+
+`resumeAt` consumes a checkpoint, the new reply and read horizons and
+the **additional** command budget. Let `r ≤ s`, `t ≤ v` and `d ≤ e` be
+three `budget` proofs. With the same generator, pulse provider and
+environment, `resumeBounds` proves
+
+```
+resumeAt a gen send rho s v (leftover d e commands)
+  (beginAt a gen send rho r t d p c u)
+  = beginAt a gen send rho s v e p c u
+```
+
+Here `commands` witnesses `d ≤ e`. Equality of whole checkpoints lets a
+later resumption use either side. The underlying `restartOK` also works
+with changed providers when every supplied read stays available and
+each issued command keeps its code and next cursor. The environment
+that assigns values to addresses stays fixed.
+
+`replayAt` projects the saved checkpoint to the original `dispatch`
+observation. `resumeView` gives that observation at the larger bounds.
+For a compiled expression and any suffix, `resumeCompiled` equates it
+to direct source execution by `sourceStream`. These laws concern the
+No definitions. They make no timing claim about evaluation or polling.
+
+The [replay test](tests/explicit.py) inserts a push of zero and an
+addition into the saved suffix. The frozen view and eventual result
+agree. Both text and graph replay reject the altered checkpoint.
 
 ### Quotients for interrupted execution
 

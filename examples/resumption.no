@@ -1,0 +1,428 @@
+%import Caller.
+%open Caller.
+%use foundation.
+
+# A resume point owns the state. The count includes the next command
+# request, so a blocked load in an issued segment has already spent it.
+%data checkpoint : type -> type where
+  finished : state -o checkpoint A.
+  atCaller : depth -> A -> stack -o history -o checkpoint A.
+  atLoad : depth -> A -> nat -> code -o stack -o history -o checkpoint A.
+%end.
+discardCode : code -o () = c => code_ind (k => ()) c
+  <unit, <n k ih => ih, <i k ih => ih, k ih => ih>>>.
+checkpointView : pi (0 a : type). checkpoint a -o view = a point => case point of
+  | finished u => settled u
+  | atCaller d p s h => pending s h
+  | atLoad d p i k s h => discardCode k view (pending s h)
+end.
+
+# Each suffix offers its instructions or their execution, exclusively.
+# A waiting load saves the former. No earlier instruction is retained.
+worker : type -> type = a => state -o checkpoint a.
+suffixPlan : type -> type = a => code & worker a.
+issueLoad : pi (0 a : type). depth -> a -> env -> nat -> gate -o
+    suffixPlan a -o stack -o history -o checkpoint a =
+  a d p rho i g => case g return (x => suffixPlan a -o stack -o history -o checkpoint a) of
+    | waiting => rest s h => atLoad d p i (fst rest) s h
+    | supplied => rest s h => snd rest (loadStep rho i (ready s h))
+  end.
+tryLoad : pi (0 a : type). depth -> a -> signal -> env -> nat -> suffixPlan a -o worker a =
+  a d p m rho i rest u => case u of
+    | underflow h => snd rest (underflow h)
+    | ready s h => withHistory (checkpoint a) h (t => issueLoad a d p rho i (m t i) rest s t)
+  end.
+planSuffix : pi (0 a : type). depth -> a -> signal -> env -> worker a -> code -o suffixPlan a =
+  a d p m rho k c => code_ind (t => suffixPlan a) c
+    <<halt,k>, <n t next => <push_op n (fst next), u => snd next (pushStep n u)>,
+     <i t next => <load_op i (fst next), tryLoad a d p m rho i next>,
+      t next => <add_op (fst next), u => snd next (addStep u)>>>>.
+runSuffix : pi (0 a : type). depth -> a -> signal -> env -> worker a -> code -o worker a =
+  a d p m rho k c => snd (planSuffix a d p m rho k c).
+
+waitAt : pi (0 a : type). depth -> a -> worker a = a d p u => case u of
+  | ready s h => atCaller d p s h
+  | underflow h => finished (underflow h)
+end.
+callerPlan : type -> type = a => depth & (a -> worker a).
+issueCommand : pi (0 a : type). command a -o a -> signal -> env -> callerPlan a -> worker a =
+  a cmd => case cmd return (b c => b -> signal -> env -> callerPlan b -> worker b) of
+    | await {b} => p m rho next => waitAt b (tick (fst next)) p
+    | stop => p m rho next u => finished u
+    | segment {b} c q => p m rho next u => case u of
+      | underflow h => finished (underflow h)
+      | ready s h => runSuffix b (fst next) q m rho (snd next q) c (ready s h)
+    end
+  end.
+planCaller : pi (0 a : type). (a -> command a) -> signal -> env -> depth -o callerPlan a =
+  a emit m rho d => depth_ind (t => callerPlan a) d
+    <<zero,waitAt a zero>, t next => <tick (fst next),p => issueCommand a (emit p) p m rho next>>.
+runCaller : pi (0 a : type). (a -> command a) -> signal -> env -> depth -o a -> worker a =
+  a emit m rho d => snd (planCaller a emit m rho d).
+launch : pi (0 a : type). (a -> command a) -> signal -> env -> depth -> a -> code -o worker a =
+  a emit m rho d p => runSuffix a d p m rho (runCaller a emit m rho d p).
+restart : pi (0 a : type). checkpoint a -o (a -> command a) -> signal -> env -> depth -> checkpoint a =
+  a point => case point return (b t => (b -> command b) -> signal -> env -> depth -> checkpoint b) of
+    | finished u => emit m rho extra => finished u
+    | atCaller {b} d p s h => emit m rho extra =>
+        runCaller b emit m rho (plusDepth d extra) p (ready s h)
+    | atLoad {b} d p i k s h => emit m rho extra =>
+        launch b emit m rho (plusDepth d extra) p (load_op i k) (ready s h)
+  end.
+
+beginAt : pi (0 a : type). generator a -> pulses -> env ->
+    depth -> depth -> depth -> a -> code -o worker a =
+  a gen send rho r t => launch a (poll a gen r) (seen send t) rho.
+resumeAt : pi (0 a : type). generator a -> pulses -> env ->
+    depth -> depth -> depth -> checkpoint a -o checkpoint a =
+  a gen send rho r t extra point => restart a point (poll a gen r) (seen send t) rho extra.
+leftover : pi (0 d e : depth). budget d e -o depth =
+  d e b => budget_ind (i j t => depth) b <j => j, i j t ih => ih>.
+
+# Lift an induction hypothesis together with its reconstructed
+# argument. Both can then be used in either load branch.
+inductionAt : pi (0 a : type) (0 p : a -> type) (0 x : a). type =
+  a p x => pi (0 q : a -> type). (pi (w y : a). p y -> q y) -o q x.
+byCode : pi (0 p : code -> type). p halt ->
+    (pi (w n : nat) (w c : code). p c -> p (push_op n c)) ->
+    (pi (w i : nat) (w c : code). p c -> p (load_op i c)) ->
+    (pi (w c : code). p c -> p (add_op c)) -> pi (1 c : code). p c =
+  p done put get plus c => code_ind (inductionAt code p) c
+    <q k => k halt done,
+    <n t ih q k => ih (v => q (push_op n v)) (v h => k (push_op n v) (put n v h)),
+    <i t ih q k => ih (v => q (load_op i v)) (v h => k (load_op i v) (get i v h)),
+     t ih q k => ih (v => q (add_op v)) (v h => k (add_op v) (plus v h))>>>
+    p (v h => h).
+byDepth : pi (0 p : depth -> type). p zero ->
+    (pi (w t : depth). p t -> p (tick t)) -> pi (1 d : depth). p d =
+  p base step d => depth_ind (inductionAt depth p) d
+    <q k => k zero base, t ih q k => ih (v => q (tick v)) (v h => k (tick v) (step v h))>
+    p (v h => h).
+
+loadAt : pi (0 a : type) (0 d : depth) (0 p : a) (0 m : signal) (0 rho : env)
+    (0 i : nat) (0 rest : suffixPlan a) (0 s : stack) (1 h : history).
+    eq (checkpoint a) (tryLoad a d p m rho i rest (ready s h))
+      (issueLoad a d p rho i (m h i) rest s h) =
+  a d p m rho i rest s h =>
+    historyOK (checkpoint a) h (t => issueLoad a d p rho i (m t i) rest s t).
+dropCode : pi (1 c : code) (0 v : view). eq view (discardCode c view v) v =
+  c v => code_ind (t => eq view (discardCode t view v) v) c
+    <refl view v, <n k ih => ih, <i k ih => ih, k ih => ih>>>.
+
+# Project each segment to the old service. A blocked suffix disappears
+# from the observation but remains in the checkpoint.
+projectsTo : pi (0 a : type). worker a -> (state -o view) -> type =
+  a k f => pi (w u : state). eq view (checkpointView a (k u)) (f u).
+projectLoad : pi (0 a : type) (w d : depth) (w p : a) (w m : signal) (w rho : env)
+    (w k : worker a) (0 f : state -o view) (w i : nat) (w c : code).
+    projectsTo a (runSuffix a d p m rho k c) (u => deliver f (serve m rho c u)) ->
+    projectsTo a (runSuffix a d p m rho k (load_op i c)) (u => deliver f (serve m rho (load_op i c) u)) =
+  a d p m rho k f i c ih u => onState (t => eq view
+      (checkpointView a (runSuffix a d p m rho k (load_op i c) t))
+      (deliver f (serve m rho (load_op i c) t))) u
+    <s h =>
+      sym (checkpoint a) (runSuffix a d p m rho k (load_op i c) (ready s h))
+        (issueLoad a d p rho i (m h i) (planSuffix a d p m rho k c) s h)
+        (loadAt a d p m rho i (planSuffix a d p m rho k c) s h)
+        (z => eq view (checkpointView a z) (deliver f (serve m rho (load_op i c) (ready s h))))
+        (sym view (request m rho i (settled (ready s h))) (reply (m h i) rho i s h)
+          (respond m rho i s h)
+          (v => eq view (checkpointView a (issueLoad a d p rho i (m h i) (planSuffix a d p m rho k c) s h))
+            (deliver f (inspect m rho c v)))
+          (case (m h i) return (g => eq view
+              (checkpointView a (issueLoad a d p rho i g (planSuffix a d p m rho k c) s h))
+              (deliver f (inspect m rho c (reply g rho i s h)))) of
+            | waiting => sym view (inspect m rho c (pending s h)) (pending s h) (blocked c m rho s h)
+                (v => eq view (discardCode (fst (planSuffix a d p m rho k c)) view (pending s h))
+                               (deliver f v))
+                (dropCode (fst (planSuffix a d p m rho k c)) (pending s h))
+            | supplied => ih (loadStep rho i (ready s h))
+          end)),
+     h => ih (underflow h)>.
+projectSuffix : pi (0 a : type) (w d : depth) (w p : a) (w m : signal) (w rho : env)
+    (w k : worker a) (0 f : state -o view). projectsTo a k f -> pi (1 c : code).
+    projectsTo a (runSuffix a d p m rho k c) (u => deliver f (serve m rho c u)) =
+  a d p m rho k f endOK =>
+    byCode (c => projectsTo a (runSuffix a d p m rho k c) (u => deliver f (serve m rho c u)))
+      endOK (n c ih u => ih (pushStep n u)) (projectLoad a d p m rho k f)
+      (c ih u => ih (addStep u)).
+
+projectWait : pi (0 a : type) (0 d : depth) (0 p : a). projectsTo a (waitAt a d p) snapshot =
+  a d p u => onState (v => eq view (checkpointView a (waitAt a d p v)) (snapshot v)) u
+    <s h => refl view (pending s h), h => refl view (settled (underflow h))>.
+projectCommand : pi (0 a : type) (1 cmd : command a) (w p : a) (w m : signal) (w rho : env)
+    (w next : callerPlan a) (0 f : a -> state -o view).
+    (pi (w q : a). projectsTo a (snd next q) (f q)) ->
+    projectsTo a (issueCommand a cmd p m rho next) (performBy a cmd (serve m rho) f) =
+  a cmd => case cmd return (b c => pi (w p : b) (w m : signal) (w rho : env)
+    (w next : callerPlan b) (0 f : b -> state -o view).
+    (pi (w q : b). projectsTo b (snd next q) (f q)) ->
+    projectsTo b (issueCommand b c p m rho next) (performBy b c (serve m rho) f)) of
+    | await {b} => p m rho next f ih => projectWait b (tick (fst next)) p
+    | stop => p m rho next f ih u => refl view (settled u)
+    | segment {b} c q => p m rho next f ih u => onState (v => eq view
+        (checkpointView b (issueCommand b (segment c q) p m rho next v))
+        (performBy b (segment c q) (serve m rho) f v)) u
+        <s h => projectSuffix b (fst next) q m rho (snd next q) (f q) (ih q) c (ready s h),
+         h => refl view (settled (underflow h))>
+  end.
+projectCaller : pi (0 a : type) (w emit : a -> command a) (w m : signal) (w rho : env)
+    (1 d : depth) (w p : a). projectsTo a (runCaller a emit m rho d p) (drive a emit (serve m rho) d p) =
+  a emit m rho => byDepth (d => pi (w p : a).
+      projectsTo a (runCaller a emit m rho d p) (drive a emit (serve m rho) d p))
+    (p => projectWait a zero p)
+    (d ih p => projectCommand a (emit p) p m rho (planCaller a emit m rho d)
+      (drive a emit (serve m rho) d) ih).
+replayAt : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t d : depth) (w p : a) (1 c : code) (w u : state).
+    eq view (checkpointView a (beginAt a gen send rho r t d p c u))
+      (dispatch a gen send rho r t d p c u) =
+  a gen send rho r t d p => projectSuffix a d p (seen send t) rho
+    (runCaller a (poll a gen r) (seen send t) rho d p)
+    (drive a (poll a gen r) (survey send rho t) d p)
+    (projectCaller a (poll a gen r) (seen send t) rho d p).
+
+# The stronger law compares whole checkpoints. When a load has
+# answered, its response stays fixed. When it has not, recover the
+# exact code suffix from the first projection and retry that load.
+keepsLoad : pi (0 l r : gate). follows l r -o pi (0 p : gate -> type).
+    p waiting -> (eq gate r supplied -> p supplied) -> p l =
+  l r h => case h return (x y w => pi (0 p : gate -> type).
+      p waiting -> (eq gate y supplied -> p supplied) -> p x) of
+    | followsWaiting g => p no yes => no
+    | followsSupplied => p no yes => yes (refl gate supplied)
+  end.
+restCode : pi (0 a : type) (0 d : depth) (0 p : a) (0 m : signal) (0 rho : env)
+    (0 k : worker a) (1 c : code). eq code (fst (planSuffix a d p m rho k c)) c =
+  a d p m rho k c => code_ind (t => eq code (fst (planSuffix a d p m rho k t)) t) c
+    <refl code halt, <n t => cong code code (push_op n) (fst (planSuffix a d p m rho k t)) t,
+      <i t => cong code code (load_op i) (fst (planSuffix a d p m rho k t)) t,
+       t => cong code code add_op (fst (planSuffix a d p m rho k t)) t>>>.
+resumesTo : pi (0 a : type). (a -> command a) -> signal -> env -> depth ->
+    checkpoint a -> checkpoint a -> type =
+  a g n rho extra old new => eq (checkpoint a) (restart a old g n rho extra) new.
+segmentResumes : pi (0 a : type). (a -> command a) -> (a -> command a) ->
+    signal -> signal -> env -> depth -> depth -> a -> code -> type =
+  a f g m n rho d extra p c => pi (w u : state).
+    resumesTo a g n rho extra (launch a f m rho d p c u)
+      (launch a g n rho (plusDepth d extra) p c u).
+atGate : pi (0 a : type). (a -> command a) -> signal -> env -> depth -> a ->
+    code -> nat -> stack -> history -> gate -o checkpoint a =
+  a f m rho d p c i s h v => issueLoad a d p rho i v
+    (planSuffix a d p m rho (runCaller a f m rho d p) c) s h.
+retryLoad : pi (0 a : type) (w f g : a -> command a) (w m n : signal) (w rho : env).
+    increases m n -> pi (w d extra : depth) (w p : a) (w i : nat) (w c : code).
+    segmentResumes a f g m n rho d extra p c -> segmentResumes a f g m n rho d extra p (load_op i c) =
+  a f g m n rho loads d extra p i c ih u => onState (v =>
+      resumesTo a g n rho extra (launch a f m rho d p (load_op i c) v)
+        (launch a g n rho (plusDepth d extra) p (load_op i c) v)) u
+    <s h =>
+      sym (checkpoint a) (launch a f m rho d p (load_op i c) (ready s h))
+        (atGate a f m rho d p c i s h (m h i))
+        (loadAt a d p m rho i (planSuffix a d p m rho (runCaller a f m rho d p) c) s h)
+        (z => resumesTo a g n rho extra z
+           (launch a g n rho (plusDepth d extra) p (load_op i c) (ready s h)))
+        (keepsLoad (m h i) (n h i) (loads h i)
+          (v => resumesTo a g n rho extra (atGate a f m rho d p c i s h v)
+             (launch a g n rho (plusDepth d extra) p (load_op i c) (ready s h)))
+          (cong code (checkpoint a)
+            (k => launch a g n rho (plusDepth d extra) p (load_op i k) (ready s h))
+            (fst (planSuffix a d p m rho (runCaller a f m rho d p) c)) c
+            (restCode a d p m rho (runCaller a f m rho d p) c))
+          (yes => sym (checkpoint a)
+            (launch a g n rho (plusDepth d extra) p (load_op i c) (ready s h))
+            (atGate a g n rho (plusDepth d extra) p c i s h (n h i))
+            (loadAt a (plusDepth d extra) p n rho i
+              (planSuffix a (plusDepth d extra) p n rho
+                (runCaller a g n rho (plusDepth d extra) p) c) s h)
+            (resumesTo a g n rho extra (atGate a f m rho d p c i s h supplied))
+            (sym gate (n h i) supplied yes
+              (v => resumesTo a g n rho extra (atGate a f m rho d p c i s h supplied)
+                 (atGate a g n rho (plusDepth d extra) p c i s h v))
+              (ih (loadStep rho i (ready s h)))))),
+     h => ih (underflow h)>.
+callerResumes : pi (0 a : type). (a -> command a) -> (a -> command a) ->
+    signal -> signal -> env -> depth -> depth -> type =
+  a f g m n rho d extra => pi (w p : a) (w u : state).
+    resumesTo a g n rho extra (runCaller a f m rho d p u)
+      (runCaller a g n rho (plusDepth d extra) p u).
+retrySegment : pi (0 a : type) (w f g : a -> command a) (w m n : signal) (w rho : env).
+    increases m n -> pi (w d extra : depth). callerResumes a f g m n rho d extra ->
+    pi (w p : a) (1 c : code). segmentResumes a f g m n rho d extra p c =
+  a f g m n rho loads d extra commands p => byCode (segmentResumes a f g m n rho d extra p)
+    (commands p) (j c ih u => ih (pushStep j u)) (retryLoad a f g m n rho loads d extra p)
+    (c ih u => ih (addStep u)).
+
+# When the caller is unanswered the next request still belongs to the
+# saved budget. Otherwise its segment and successor are already fixed.
+byCommand : pi (0 a : type) (1 cmd : command a) (0 p : command a -> type).
+    p await -> p stop -> (pi (w c : code) (w q : a). p (segment c q)) -> p cmd =
+  a cmd => case cmd return (b t => pi (0 p : command b -> type).
+      p await -> p stop -> (pi (w c : code) (w q : b). p (segment c q)) -> p t) of
+    | await => p waiting stopped sent => waiting
+    | stop => p waiting stopped sent => stopped
+    | segment c q => p waiting stopped sent => sent c q
+  end.
+byReply : pi (0 a : type) (0 old new : command a). refines a old new -o
+    pi (0 p : command a -> type). p await -> (eq (command a) new stop -> p stop) ->
+    (pi (w c : code) (w q : a). eq (command a) new (segment c q) -> p (segment c q)) -> p old =
+  a old new h p waiting stopped sent =>
+    h (x y => eq (command a) new y -> p x)
+      (cmd eqv => waiting)
+      (cmd => byCommand a cmd (c => eq (command a) new c -> p c)
+        (eqv => waiting) stopped sent)
+      (refl (command a) new).
+remaining : pi (0 a : type) (0 f : a -> command a) (0 m : signal) (0 rho : env) (1 d : depth).
+    eq depth (fst (planCaller a f m rho d)) d =
+  a f m rho d => depth_ind (t => eq depth (fst (planCaller a f m rho t)) t) d
+    <refl depth zero, t ih => ih
+      (v => eq depth (tick (fst (planCaller a f m rho t))) (tick v))
+      (refl depth (tick (fst (planCaller a f m rho t))))>.
+callerFault : pi (0 a : type) (w f : a -> command a) (0 m : signal) (0 rho : env)
+    (1 d : depth) (w p : a) (0 h : history).
+    eq (checkpoint a) (runCaller a f m rho d p (underflow h)) (finished (underflow h)) =
+  a f m rho d p h => case d return (t =>
+      eq (checkpoint a) (runCaller a f m rho t p (underflow h)) (finished (underflow h))) of
+    | zero => refl (checkpoint a) (finished (underflow h))
+    | tick t => byCommand a (f p) (cmd => eq (checkpoint a)
+        (issueCommand a cmd p m rho (planCaller a f m rho t) (underflow h))
+        (finished (underflow h)))
+      (refl (checkpoint a) (finished (underflow h)))
+      (refl (checkpoint a) (finished (underflow h)))
+      (c q => refl (checkpoint a) (finished (underflow h)))
+  end.
+retryCaller : pi (0 a : type) (w g : a -> command a) (0 n : signal) (0 rho : env)
+    (w d extra : depth) (w p : a) (1 u : state).
+    resumesTo a g n rho extra (waitAt a d p u) (runCaller a g n rho (plusDepth d extra) p u) =
+  a g n rho d extra p u => onState (v =>
+    resumesTo a g n rho extra (waitAt a d p v) (runCaller a g n rho (plusDepth d extra) p v)) u
+    <s h => refl (checkpoint a) (runCaller a g n rho (plusDepth d extra) p (ready s h)),
+     h => sym (checkpoint a) (runCaller a g n rho (plusDepth d extra) p (underflow h))
+       (finished (underflow h)) (callerFault a g n rho (plusDepth d extra) p h)>.
+
+issuedAt : pi (0 a : type). (a -> command a) -> signal -> env ->
+    depth -> a -> command a -o worker a =
+  a f m rho d p cmd => issueCommand a cmd p m rho (planCaller a f m rho d).
+issueSegment : pi (0 a : type) (0 f : a -> command a) (0 m : signal) (0 rho : env)
+    (1 d : depth) (0 p q : a) (0 c : code) (0 s : stack) (0 h : history).
+    eq (checkpoint a) (issuedAt a f m rho d p (segment c q) (ready s h))
+      (launch a f m rho d q c (ready s h)) =
+  a f m rho d p q c s h => remaining a f m rho d
+    (t => eq (checkpoint a) (issuedAt a f m rho d p (segment c q) (ready s h))
+      (runSuffix a t q m rho (runCaller a f m rho d q) c (ready s h)))
+    (refl (checkpoint a) (issuedAt a f m rho d p (segment c q) (ready s h))).
+
+retryStep : pi (0 a : type) (w f g : a -> command a) (w m n : signal) (w rho : env).
+    extendsCaller a f g -> increases m n -> pi (w extra d : depth).
+    callerResumes a f g m n rho d extra -> callerResumes a f g m n rho (tick d) extra =
+  a f g m n rho replies loads extra d ih p =>
+    byReply a (f p) (g p) (replies p) (cmd => pi (w u : state).
+      resumesTo a g n rho extra (issuedAt a f m rho d p cmd u)
+        (runCaller a g n rho (tick (plusDepth d extra)) p u))
+      (u => sym depth (fst (planCaller a f m rho d)) d (remaining a f m rho d)
+        (t => resumesTo a g n rho extra (waitAt a (tick t) p u)
+          (runCaller a g n rho (tick (plusDepth d extra)) p u))
+        (retryCaller a g n rho (tick d) extra p u))
+      (fixed u => sym (command a) (g p) stop fixed (cmd =>
+          resumesTo a g n rho extra (finished u) (issuedAt a g n rho (plusDepth d extra) p cmd u))
+        (refl (checkpoint a) (finished u)))
+      (c q fixed u => sym (command a) (g p) (segment c q) fixed (cmd =>
+          resumesTo a g n rho extra (issuedAt a f m rho d p (segment c q) u)
+            (issuedAt a g n rho (plusDepth d extra) p cmd u))
+        (onState (v => resumesTo a g n rho extra (issuedAt a f m rho d p (segment c q) v)
+            (issuedAt a g n rho (plusDepth d extra) p (segment c q) v)) u
+          <s h => sym (checkpoint a) (issuedAt a f m rho d p (segment c q) (ready s h))
+            (launch a f m rho d q c (ready s h)) (issueSegment a f m rho d p q c s h)
+            (z => resumesTo a g n rho extra z
+              (issuedAt a g n rho (plusDepth d extra) p (segment c q) (ready s h)))
+            (sym (checkpoint a) (issuedAt a g n rho (plusDepth d extra) p (segment c q) (ready s h))
+              (launch a g n rho (plusDepth d extra) q c (ready s h))
+              (issueSegment a g n rho (plusDepth d extra) p q c s h)
+              (resumesTo a g n rho extra (launch a f m rho d q c (ready s h)))
+              (retrySegment a f g m n rho loads d extra ih q c (ready s h))),
+           h => refl (checkpoint a) (finished (underflow h))>)).
+restartOK : pi (0 a : type) (w f g : a -> command a) (w m n : signal) (w rho : env).
+    extendsCaller a f g -> increases m n -> pi (w d extra : depth) (w p : a) (1 c : code).
+    segmentResumes a f g m n rho d extra p c =
+  a f g m n rho replies loads d extra =>
+    retrySegment a f g m n rho loads d extra
+      (byDepth (t => callerResumes a f g m n rho t extra)
+        (p u => retryCaller a g n rho zero extra p u)
+        (retryStep a f g m n rho replies loads extra) d).
+
+# The three horizon comparisons preserve issued commands and available
+# reads, and determine how many extra commands the machine may request.
+chainReply : pi (0 a : type) (0 x y : command a) (w z : command a).
+    refines a x y -o refines a y z -> refines a x z =
+  a x y z xy yz p arrives fixed => xy (l r => refines a r z -> p l z)
+    (cmd later => arrives z) (cmd later => later p arrives fixed) yz.
+chainLoad : pi (0 x y : gate) (w z : gate). follows x y -o follows y z -> follows x z =
+  x y z xy => case xy return (l r t => follows r z -> follows l z) of
+    | followsWaiting g => later => followsWaiting z
+    | followsSupplied => later => later
+  end.
+moreReplies : pi (0 a : type) (w gen : generator a) (w r s : depth). budget r s -o
+    extendsCaller a (poll a gen r) (poll a gen s) =
+  a gen r s replies => advanceBy r s replies (i => extendsCaller a (poll a gen r) (poll a gen i))
+    (i old p => chainReply a (poll a gen r p) (poll a gen i p) (poll a gen (tick i) p)
+      (old p) (nextReply a gen i p)) (unchangedCaller a (poll a gen r)).
+moreLoads : pi (w send : pulses) (w t v : depth). budget t v -o
+    increases (seen send t) (seen send v) =
+  send t v loads => advanceBy t v loads (i => increases (seen send t) (seen send i))
+    (i old h j => chainLoad (seen send t h j) (seen send i h j) (seen send (tick i) h j)
+      (old h j) (nextSignals send i h j)) (sameSignals (seen send t)).
+budgetSum : pi (0 d e : depth) (1 b : budget d e).
+    eq depth (plusDepth d (leftover d e b)) e =
+  d e b => budget_ind (i j t => eq depth (plusDepth i (leftover i j t)) j) b
+    <j => refl depth j, i j t ih => ih
+      (z => eq depth (tick (plusDepth i (leftover i j t))) (tick z))
+      (refl depth (tick (plusDepth i (leftover i j t))))>.
+
+# With the same generator, read pulses and environment the resumed
+# checkpoint is exactly the one obtained from the beginning. Thus a
+# further increase can continue from either checkpoint.
+resumeBounds : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v d e : depth). budget r s -> budget t v -> pi (w commands : budget d e)
+    (w p : a) (1 c : code) (w u : state).
+    eq (checkpoint a)
+       (resumeAt a gen send rho s v (leftover d e commands) (beginAt a gen send rho r t d p c u))
+       (beginAt a gen send rho s v e p c u) =
+  a gen send rho r s t v d e replies loads commands p c u =>
+    budgetSum d e commands (j => eq (checkpoint a)
+       (resumeAt a gen send rho s v (leftover d e commands) (beginAt a gen send rho r t d p c u))
+       (beginAt a gen send rho s v j p c u))
+      (restartOK a (poll a gen r) (poll a gen s) (seen send t) (seen send v) rho
+        (moreReplies a gen r s replies) (moreLoads send t v loads) d (leftover d e commands) p c u).
+
+resumeView : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v d e : depth). budget r s -> budget t v -> pi (w commands : budget d e)
+    (w p : a) (w c : code) (w u : state).
+    eq view
+      (checkpointView a (resumeAt a gen send rho s v (leftover d e commands)
+        (beginAt a gen send rho r t d p c u)))
+      (dispatch a gen send rho s v e p c u) =
+  a gen send rho r s t v d e replies loads commands p c u =>
+    sym (checkpoint a)
+      (resumeAt a gen send rho s v (leftover d e commands) (beginAt a gen send rho r t d p c u))
+      (beginAt a gen send rho s v e p c u)
+      (resumeBounds a gen send rho r s t v d e replies loads commands p c u)
+      (z => eq view (checkpointView a z) (dispatch a gen send rho s v e p c u))
+      (replayAt a gen send rho s v e p c u).
+
+# A compiled prefix followed by its suffix and caller can be compared
+# directly to source evaluation at the larger horizons.
+resumeCompiled : pi (w x : expr) (0 a : type) (w gen : generator a)
+    (w send : pulses) (w rho : env) (w r s t v d e : depth).
+    budget r s -> budget t v -> pi (w commands : budget d e)
+    (w p : a) (w k : code) (w u : state).
+    eq view
+      (checkpointView a (resumeAt a gen send rho s v (leftover d e commands)
+        (beginAt a gen send rho r t d p (compile x k) u)))
+      (sourceStream a (poll a gen s) send rho v e p x k u) =
+  x a gen send rho r s t v d e replies loads commands p k u => trans view
+    (checkpointView a (resumeAt a gen send rho s v (leftover d e commands)
+      (beginAt a gen send rho r t d p (compile x k) u)))
+    (dispatch a gen send rho s v e p (compile x k) u)
+    (sourceStream a (poll a gen s) send rho v e p x k u)
+    (resumeView a gen send rho r s t v d e replies loads commands p (compile x k) u)
+    (streamOK x a (poll a gen s) send rho v e p k u).
