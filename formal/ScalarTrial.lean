@@ -103,15 +103,15 @@ private theorem proof_last (d : Application) (m : Labels) (ambient : Bool) :
 
 -- One ordered trace, including slots charged repeatedly and the
 -- suffix paid after the fixed decide term has been elaborated.
-theorem visits {all} (parsed : Application.parse source all = some d)
-    (built : AnswerPhases.compile d (shape d m ambient) = some p) (vs : Array Int) :
+theorem visits_with {all} (parsed : Application.parse source all = some d)
+    (built : AnswerPhases.compile d (shape d m ambient) = some p) (vs : Array Int) (labels : List Nat) :
     let rate := sites (shape d m ambient)
     ∃ work, setup d = some work ∧
-      ComputedReplay.ticks (shape d m ambient) p vs (InputCharge.visits d vs) =
+      ComputedReplay.ticks (shape d m ambient) p vs labels =
         List.replicate 3 (.parse,0) ++
         (ClaimElab.cost d ⟨m.term,m.reduce⟩ ambient).map (.claimElab,·) ++
         trace rate (ClaimVisit.code d) vs ++
-        (InputCharge.visits d vs).map (.inputs,·) ++
+        labels.map (.inputs,·) ++
         trace rate (matchFields d ++ work) vs ++ (proof d m ambient).map (.proofElab,·) ++
         (ProofVisit.word d vs m.proof).map (.proofCheck,·) ++ trace rate (keyCode d) vs := by
   obtain ⟨work,known,back⟩ := suffix parsed built vs
@@ -129,6 +129,19 @@ theorem visits {all} (parsed : Application.parse source all = some d)
   dsimp only [ComputedReplay.ticks]
   rw [front,back,trace_append,trace_append,check]
   simp only [← List.append_assoc]
+
+theorem visits {all} (parsed : Application.parse source all = some d)
+    (built : AnswerPhases.compile d (shape d m ambient) = some p) (vs : Array Int) :
+    let rate := sites (shape d m ambient)
+    ∃ work, setup d = some work ∧
+      ComputedReplay.ticks (shape d m ambient) p vs (InputCharge.visits d vs) =
+        List.replicate 3 (.parse,0) ++
+        (ClaimElab.cost d ⟨m.term,m.reduce⟩ ambient).map (.claimElab,·) ++
+        trace rate (ClaimVisit.code d) vs ++
+        (InputCharge.visits d vs).map (.inputs,·) ++
+        trace rate (matchFields d ++ work) vs ++ (proof d m ambient).map (.proofElab,·) ++
+        (ProofVisit.word d vs m.proof).map (.proofCheck,·) ++ trace rate (keyCode d) vs := by
+  exact visits_with parsed built vs (InputCharge.visits d vs)
 
 -- Derive the two fuel grants from one trial allowance. The input
 -- reader consumes its own digits, and the final key owns its words.
@@ -208,6 +221,106 @@ theorem threshold {maxRows} (input : problem width source = some q)
   exact ⟨⟨fun fits vs valid => (each valid).1.mp (Nat.lt_of_le_of_lt (bound vs valid) fits),
     fun full => (each real).1.mpr (full _ real)⟩,(each real).2⟩
 
+-- The allowance for the proof phase starts only after the prefix
+-- through proof elaboration. Exhaustion before entry pays no proof
+-- ticks. A failed decision never enters the key visitor.
+def observeProof (before : List Tick) (d : Application) (pool : Pool)
+    (ws : Array Word) (m : Labels) (limit : Nat) := do
+  if limit ≤ before.length then
+    return (ProofVisit.Outcome.exhausted,before.take limit,0)
+  let (outcome,paid,left) ← ProofVisit.observe d pool ws m.proof (limit-before.length)
+  return (outcome,before ++ paid.map (Phase.proofCheck,·),left)
+
+private theorem bill {pool ws proof} (run : ProofVisit.run d pool ws m.proof = some (false,proof))
+    (before : List Tick) (limit : Nat) :
+    let steps := before ++ proof.map (.proofCheck,·)
+    observeProof before d pool ws m limit =
+      some (if limit ≤ steps.length then .exhausted else .wrongPolarity,
+        steps.take limit,limit-steps.length) := by
+  by_cases short : limit ≤ before.length
+  · have low : limit ≤ (before ++ proof.map (fun i => (Phase.proofCheck,i))).length :=
+      by simp;omega
+    simp only [observeProof,if_pos short,if_pos low,List.take_append_of_le_length short,
+      Nat.sub_eq_zero_of_le low]
+    rfl
+  simp [observeProof,short,ProofVisit.observe,run,List.take_append,
+    List.take_of_length_le (Nat.le_of_not_ge short),Nat.sub_sub,Nat.add_comm]
+
+-- Meter the original token spellings. Noncanonical leading zeroes
+-- in the hidden trailer still count individually. The hypothetical
+-- successful key suffix is excluded from a rejected trial's bill.
+def beforeKey (d : Application) (m : Labels) (ambient : Bool) (p : Program)
+    (vs : Array Int) (labels : List Nat) :=
+  let model := shape d m ambient
+  let all := ComputedReplay.ticks model p vs labels
+  all.take (all.length - ClaimKey.keyCost model d vs)
+
+theorem rejection {all text shown hidden labels u ws}
+    (parsed : Application.parse source all = some d)
+    (decoded : InputCharge.decode d text = some (shown,hidden,labels))
+    (live : History h s) (cache : Numeral.Cached s)
+    (space : PooledClaim.Capacity s.values.size d)
+    (registered : a[ofNat]? = some .widening)
+    (built : AnswerPhases.compile d (shape d m ambient) = some p)
+    (failed : PooledClaim.stages h s d (LiteralSpine.reader a ofNat) text labels.length =
+      some (u,ws,some false)) :
+    let vs := shown ++ hidden
+    let model := shape d m ambient
+    let steps := beforeKey d m ambient p vs labels
+    let proof := ProofVisit.word d vs m.proof
+    ∃ before, steps = before ++ proof.map (.proofCheck,·) ∧
+      u.rewind h s.values.size = s ∧ ProofVisit.run d u.values ws.toArray m.proof = some (false,proof) ∧
+      ∀ limit, observeProof before d u.values ws.toArray m limit =
+        some (if limit ≤ steps.length then .exhausted else .wrongPolarity,
+          steps.take limit,limit-steps.length) ∧
+        ∀ family keyFuel, ClaimKey.publish h s a ofNat family d text
+          (limit - ClaimKey.beforeInput model p vs) keyFuel = some (s,none) := by
+  let vs := shown ++ hidden
+  have faithful := LiteralSpine.faithful registered
+  obtain ⟨store,words,found,old,row,rollback⟩ :=
+    PooledClaim.stages_eq parsed decoded live cache space faithful labels.length
+  rw [failed,if_pos (Nat.le_refl _)] at found
+  obtain ⟨rfl,more⟩ := Prod.mk.inj (Option.some.inj found)
+  obtain ⟨rfl,state⟩ := Prod.mk.inj more
+  have bound := (PooledClaim.refuted_iff parsed decoded live cache space faithful).mp
+    ⟨_,_,failed⟩
+  obtain ⟨literals,_,opened,shown_eq,read⟩ := PooledClaim.decoded_words decoded
+  have width : shown.size = d.arity := by
+    rw [← shown_eq,List.size_toArray,List.length_map,InputCharge.openWords_size opened]
+  have actual : d.shown vs = shown := by simp [vs,Application.shown,← width]
+  have domain : FamilyDecision.Domains d.family.sorts (d.shown vs) := by
+    rw [actual]
+    exact PooledClaim.domains parsed width bound.1
+  have checked := ProofVisit.check_typed (Application.legal parsed).1 domain old
+    (show ClaimBindings.Row u ws.toArray (d.shown vs) by rwa [actual]) m.proof
+  have negative : PooledClaim.specification d shown = false := by
+    rw [PooledClaim.outcome,if_pos ((PooledClaim.matches_iff ..).mpr ⟨bound.1,bound.2.1⟩)] at state
+    exact (Option.some.inj state).symm
+  rw [actual,negative] at checked
+  obtain ⟨_,_,size,_⟩ := SharedCalc.Stream.compiled parsed
+  have rejected : ComputedReplay.accepts d (shown ++ hidden) = false := by
+    rw [← PooledClaim.outcome_eq parsed width (by rw [width,InputCharge.scan_size read];omega),
+      ← state];rfl
+  obtain ⟨work,_,history⟩ := visits_with parsed built vs labels
+  let rate := sites (shape d m ambient)
+  let prior := List.replicate 3 (Phase.parse,0) ++
+    (ClaimElab.cost d ⟨m.term,m.reduce⟩ ambient).map (.claimElab,·) ++
+    trace rate (ClaimVisit.code d) vs ++ labels.map (.inputs,·) ++
+    trace rate (matchFields d ++ work) vs ++ (proof d m ambient).map (.proofElab,·)
+  have length : beforeKey d m ambient p vs labels =
+      prior ++ (ProofVisit.word d vs m.proof).map (.proofCheck,·) := by
+    unfold beforeKey ClaimKey.keyCost
+    dsimp only
+    rw [history,List.length_append,Nat.add_sub_cancel,List.take_left]
+  refine ⟨prior,length,rollback,checked,fun limit => ⟨?_,?_⟩⟩
+  · rw [length]
+    exact bill checked prior limit
+  · intro family keyFuel
+    obtain ⟨t,fields,ran,_,_,restored⟩ := PooledClaim.processed parsed decoded live cache
+      space faithful (limit - ClaimKey.beforeInput (shape d m ambient) p vs)
+    simp [ClaimKey.publish,ran,rejected,restored,vs]
+
+#print axioms rejection
 #print axioms entrance
 #print axioms ready
 #print axioms visits

@@ -18,20 +18,42 @@ def direct (h : Hash) (s : Store) (d : Application) (reduce : Reader)
   checked reduce s d visible.toArray &&
     ClaimBindings.check h s d.args (visible.toArray ++ hidden.toArray)
 
-theorem direct_eq (parsed : Application.parse source all = some d)
+theorem direct_iff (parsed : Application.parse source all = some d)
     (live : History h s) (room : s.values.size < radix) (faithful : Correct reduce)
     (left : Row s publicWords.toArray shown) (right : Row s privateWords.toArray hidden)
     (width : shown.size = d.arity) (size : shown.size + hidden.size = d.args.size) :
-    (direct h s d reduce publicWords privateWords && specification d shown) =
-      ComputedReplay.premises d (shown ++ hidden) := by
+    direct h s d reduce publicWords privateWords ↔ Bindings d.args (shown ++ hidden) := by
+  have confirm := sorted (hidden:=hidden) parsed faithful live left width
+  simp only [direct,Bool.and_eq_true,check_iff live room (left.append right),
+    Array.size_append,size,true_and]
+  exact ⟨And.right,fun binds => ⟨confirm binds,binds⟩⟩
+
+private instance (args vs) : Decidable (Bindings args vs) := by unfold Bindings;infer_instance
+
+def matchesRow (d : Application) (vs : Array Int) :=
+  decide (Bindings d.args vs) && computations d vs
+
+theorem matches_iff (d vs) :
+    matchesRow d vs ↔ Bindings d.args vs ∧ computations d vs := by
+  simp [matchesRow]
+
+-- none means an input or matching failure. A present answer records
+-- the actual family decision, distinguishing rejection from absence.
+def outcome (d : Application) (visible hidden : Array Int) : Option Bool :=
+  if matchesRow d (visible ++ hidden) then some (specification d visible) else none
+
+theorem outcome_eq (parsed : Application.parse source all = some d)
+    (width : shown.size = d.arity) (size : shown.size + hidden.size = d.args.size) :
+    (outcome d shown hidden).getD false = ComputedReplay.accepts d (shown ++ hidden) := by
   have head : d.shown (shown ++ hidden) = shown := by simp [Application.shown,← width]
   rw [width] at size
-  have confirm := sorted (hidden:=hidden) parsed faithful live left width
   apply Bool.eq_iff_iff.mpr
-  simp only [direct,Bool.and_eq_true,check_iff live room (left.append right),
-    specification,Array.all_eq_true_iff_forall_mem,decide_eq_true_eq,ComputedReplay.premises,
-    Array.size_append,size,head,width,true_and]
-  exact ⟨fun t => ⟨t.1.2,t.2⟩,fun t => ⟨⟨confirm t.1,t.1⟩,t.2⟩⟩
+  rw [ComputedReplay.accepts_shared parsed]
+  simp only [outcome,matches_iff,specification,
+    ComputedReplay.premises,decide_eq_true_eq,Bool.and_eq_true,Array.size_append,
+    head,width,size,true_and]
+  split <;> simp only [Option.getD_none,Option.getD_some,Array.all_eq_true_iff_forall_mem,
+    decide_eq_true_eq] <;> grind
 
 -- With a successful direct check every visible natural argument is
 -- nonnegative. No property of the family's truth value is needed.
@@ -58,13 +80,13 @@ theorem domains (parsed : Application.parse source all = some d)
 -- argument. Its leaves compare the same live words that were read
 -- from the displayed claim, including any arithmetic operands.
 def finish (h : Hash) (s : Store) (d : Application) (reduce : Reader)
-    (shown : Array Int) (visible hidden : List Word) : Option (Store × Bool) := do
-  if !direct h s d reduce visible hidden then return (s,false)
+    (shown : Array Int) (visible hidden : List Word) : Option (Store × Option Bool) := do
+  if !direct h s d reduce visible hidden then return (s,none)
   let program ← Stream.compile d
   let out ← PooledSource.evaluate h s d shown program hidden
-  if out.failure.isSome then return (out.pool,false)
+  if out.failure.isSome then return (out.pool,none)
   let (accepted,u) ← FamilyDecision.all h visible.toArray out.pool d.family.atoms.toList
-  return (u,accepted)
+  return (u,some accepted)
 
 def work (d : Application) (p : Stream.Template) :=
   p.constants.size + p.rows.length + FamilyDecision.capacity d.family.atoms.toList
@@ -76,11 +98,15 @@ theorem finish_ok (parsed : Application.parse source all = some d)
     (space : ∀ p, Stream.compile d = some p → s.values.size + work d p ≤ radix) :
     ∃ p t, Stream.compile d = some p ∧
       finish h s d reduce shown publicWords privateWords =
-        some (t,ComputedReplay.accepts d (shown ++ hidden)) ∧ Growth h s t (work d p) := by
+        some (t,outcome d shown hidden) ∧ Growth h s t (work d p) := by
   obtain ⟨p,built,count,unique,inside⟩ := Stream.compiled parsed
   refine ⟨p,?_⟩
-  rw [finish,ComputedReplay.accepts_shared parsed,
-      ← direct_eq parsed live room faithful left right width size]
+  have matched := direct_iff parsed live room faithful left right width size
+  have equivalent : matchesRow d (shown ++ hidden) =
+      (direct h s d reduce publicWords privateWords && computations d (shown ++ hidden)) := by
+    apply Bool.eq_iff_iff.mpr
+    rw [matches_iff,Bool.and_eq_true,matched]
+  rw [finish,outcome,equivalent]
   cases valid : direct h s d reduce publicWords privateWords with
   | false => exact ⟨s,built,rfl,Growth.refl live _⟩
   | true =>
@@ -103,8 +129,7 @@ theorem finish_ok (parsed : Application.parse source all = some d)
       exact ⟨grow.live,grow.same,grow.monotone,
         Nat.le_trans grow.limit (Nat.add_le_add_left (Nat.le_add_right ..) _),grow.rewind⟩
     | none =>
-      have binds := ((ClaimBindings.check_iff live room (left.append right) d.args).mp
-        (Bool.and_eq_true_iff.mp valid).2).2
+      have binds := matched.mp valid
       have domain := domains parsed width binds
       have typed := (declaration_typed (Application.legal parsed).1).2
       have limit := grow.limit
@@ -115,15 +140,20 @@ theorem finish_ok (parsed : Application.parse source all = some d)
 
 -- Keep the displayed handles available for the key visitor until
 -- the trial rewinds. No raw handle may cross that boundary.
-def process (h : Hash) (s : Store) (d : Application) (reduce : Reader)
-    (text : String) (fuel : Nat) : Option (Store × List Word × Bool) := do
+def stages (h : Hash) (s : Store) (d : Application) (reduce : Reader)
+    (text : String) (fuel : Nat) : Option (Store × List Word × Option Bool) := do
   let (literals,body) ← InputCharge.openWords d text
   let (visible,t) ← PooledInput.load h s literals
   let hidden ← PooledInput.run h t (d.args.size-d.arity) body fuel
-  if !hidden.complete then return (hidden.pool,visible,false)
+  if !hidden.complete then return (hidden.pool,visible,none)
   let (u,ok) ← finish h hidden.pool d reduce
     (literals.map InputCharge.Literal.value).toArray visible hidden.words
   return (u,visible,ok)
+
+def process (h : Hash) (s : Store) (d : Application) (reduce : Reader)
+    (text : String) (fuel : Nat) : Option (Store × List Word × Bool) := do
+  let (t,ws,result) ← stages h s d reduce text fuel
+  return (t,ws,result.getD false)
 
 def trial (h : Hash) (s : Store) (d : Application) (reduce : Reader)
     (text : String) (fuel : Nat) : Option (Store × Bool) := do
@@ -134,7 +164,7 @@ def Capacity (horizon : Nat) (d : Application) :=
   horizon + d.args.size < radix ∧
     ∀ p, Stream.compile d = some p → horizon + d.args.size + work d p ≤ radix
 
-private theorem decoded_words {text labels}
+theorem decoded_words {text labels}
     (decoded : InputCharge.decode d text = some (shown,hidden,labels)) :
     ∃ literals body, InputCharge.openWords d text = some (literals,body) ∧
       (literals.map InputCharge.Literal.value).toArray = shown ∧
@@ -147,12 +177,12 @@ private theorem decoded_words {text labels}
   cases last
   exact ⟨literals,more,words,rfl,scan⟩
 
-theorem processed {text labels} (parsed : Application.parse source all = some d)
+theorem stages_eq {text labels} (parsed : Application.parse source all = some d)
     (decoded : InputCharge.decode d text = some (shown,hidden,labels))
     (live : History h s) (cache : Numeral.Cached s) (room : Capacity s.values.size d)
     (faithful : Correct reduce) (fuel) :
-    ∃ u ws, process h s d reduce text fuel =
-      some (u,ws,decide (labels.length ≤ fuel) && ComputedReplay.accepts d (shown ++ hidden)) ∧
+    ∃ u ws, stages h s d reduce text fuel =
+      some (u,ws,if labels.length ≤ fuel then outcome d shown hidden else none) ∧
       History h u ∧ Row u ws.toArray shown ∧ u.rewind h s.values.size = s := by
   obtain ⟨xs,body,opened,rfl,scan⟩ := decoded_words decoded
   let shown := (xs.map InputCharge.Literal.value).toArray
@@ -166,7 +196,7 @@ theorem processed {text labels} (parsed : Application.parse source all = some d)
     PooledInput.scanned scan more.live (cache.kept more.same) fuel (by omega)
   have publicRow : Row t ws.toArray shown :=
     ⟨by simpa using fixed,by simpa [shown] using first⟩
-  rw [process,opened]
+  rw [stages,opened]
   simp only [bind,Option.bind,pure,loaded,read]
   by_cases full : labels.length ≤ fuel
   · have yes := done.mpr full
@@ -190,6 +220,49 @@ theorem processed {text labels} (parsed : Application.parse source all = some d)
     exact ⟨r.pool,ws,by simp [full,no],growth.live,
       publicRow.kept growth.same,(more.compose growth).restore⟩
 
+-- The family can fail only after matching the actual supplied
+-- arguments and every use of each shared calculation. Conversely,
+-- a false family cannot be confused with a stale operand.
+theorem refuted_iff {text labels} (parsed : Application.parse source all = some d)
+    (decoded : InputCharge.decode d text = some (shown,hidden,labels))
+    (live : History h s) (cache : Numeral.Cached s) (room : Capacity s.values.size d)
+    (faithful : Correct reduce) :
+    (∃ u ws, stages h s d reduce text labels.length = some (u,ws,some false)) ↔
+      Bindings d.args (shown ++ hidden) ∧ computations d (shown ++ hidden) ∧
+        ∃ a ∈ d.family.atoms, ¬ a.holds shown := by
+  obtain ⟨u,ws,done,_⟩ := stages_eq parsed decoded live cache room faithful labels.length
+  have failed : specification d shown = false ↔ ∃ a ∈ d.family.atoms, ¬ a.holds shown := by
+    rw [Bool.eq_false_iff,Ne,specification,Array.all_eq_true_iff_forall_mem]
+    simp
+  rw [done,if_pos (Nat.le_refl _),outcome]
+  simp only [Option.some.injEq,Prod.mk.injEq]
+  by_cases ok : matchesRow d (shown ++ hidden)
+  · rw [if_pos ok]
+    obtain ⟨bound,ran⟩ := (matches_iff ..).mp ok
+    simp [bound,ran,failed]
+  · rw [if_neg ok]
+    rw [matches_iff] at ok
+    simp
+    exact fun bound ran => (ok ⟨bound,ran⟩).elim
+
+theorem processed {text labels} (parsed : Application.parse source all = some d)
+    (decoded : InputCharge.decode d text = some (shown,hidden,labels))
+    (live : History h s) (cache : Numeral.Cached s) (room : Capacity s.values.size d)
+    (faithful : Correct reduce) (fuel) :
+    ∃ u ws, process h s d reduce text fuel =
+      some (u,ws,decide (labels.length ≤ fuel) && ComputedReplay.accepts d (shown ++ hidden)) ∧
+      History h u ∧ Row u ws.toArray shown ∧ u.rewind h s.values.size = s := by
+  obtain ⟨u,ws,done,live,row,restored⟩ := stages_eq parsed decoded live cache room faithful fuel
+  obtain ⟨xs,body,opened,eq,scan⟩ := decoded_words decoded
+  obtain ⟨_,_,count,_⟩ := Stream.compiled parsed
+  have width : shown.size = d.arity := by
+    rw [← eq,List.size_toArray,List.length_map,InputCharge.openWords_size opened]
+  have size : shown.size + hidden.size = d.args.size := by
+    rw [width,InputCharge.scan_size scan]; omega
+  refine ⟨u,ws,?_,live,row,restored⟩
+  rw [process,done]
+  by_cases paid : labels.length ≤ fuel <;> simp [paid,outcome_eq parsed width size]
+
 theorem trial_eq {text labels} (parsed : Application.parse source all = some d)
     (decoded : InputCharge.decode d text = some (shown,hidden,labels))
     (live : History h s) (cache : Numeral.Cached s) (room : Capacity s.values.size d)
@@ -208,7 +281,7 @@ theorem malformed {text} (bad : InputCharge.decode d text = none)
     trial h s d reduce text fuel = none ∨
       trial h s d reduce text fuel = some (s,false) := by
   rw [InputCharge.decode,InputCharge.openClaim] at bad
-  rw [trial,process]
+  rw [trial,process,stages]
   cases opened : InputCharge.openWords d text with
   | none => exact .inl rfl
   | some pair =>
@@ -256,7 +329,9 @@ theorem read_eq {text labels shape program} (parsed : Application.parse source a
     rw [AnswerPhases.key_value parsed ok,head]
   · rfl
 
-#print axioms direct_eq
+#print axioms direct_iff
+#print axioms stages_eq
+#print axioms refuted_iff
 #print axioms finish_ok
 #print axioms processed
 #print axioms trial_eq

@@ -2179,6 +2179,15 @@ decision for any decoded submission and digit allowance given the
 stated pool space. `processed` keeps the displayed words available
 to the key visitor up to the final rewind.
 
+A decoded submission may fail before reaching the proof.
+`refuted_iff` distinguishes an actual false decision from a bad
+binding or a mismatched calculation. For a false decision,
+[ScalarTrial.rejection](ScalarTrial.lean) measures the whole trial
+through the last proof tick, including any extra digits in a padded
+input. At or below that cost the isolated reader exhausts. Above it
+the reader reports wrong polarity. No allowance publishes a key or
+retains a new pool entry.
+
 [LiteralSpine.lean](LiteralSpine.lean) implements the scalar part of
 [argument visitation](../src/core/lf.rs) with registered node IDs.
 It follows the application spine from right to left. In the current
@@ -4293,6 +4302,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ClaimVisit.traced and paid](ClaimVisit.lean) | A checked family application gives the same ordered visits as its scoped claim program at every fuel cut. | [Measured claim checks](../tests/bench/answer_trace.rs) |
 | [No.ClaimElab.issued](ClaimElab.lean) | The opened claim and its family domains determine the checked application and its charge through the input boundary. | [Elaboration](../src/core/elab.rs) and [phase costs](../tests/bench/answer_trace.rs) |
 | [No.ScalarTrial.visits and threshold](ScalarTrial.lean) | The assembled reader derives all phase visits and a sharp cutoff for publishing typed keys with rollback. | [Product trials](ProductPhaseCases.lean) and [measured fuel](../tests/bench/answer_trace.rs) |
+| [No.PooledClaim.refuted_iff](PooledClaim.lean) and [No.ScalarTrial.rejection](ScalarTrial.lean) | The last proof tick separates exhaustion from wrong polarity after a successful match. Both withhold the key. | [Isolated trial](../src/core/lf_parse.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
