@@ -135,9 +135,131 @@ private def update (js : Jobs) (box : Nat → Domain) (table : Updates) (i : Nat
 
 -- The residual jobs include the entire blocked suffix. They all use
 -- the same finished prefix, so no cyclic edge can create another pass.
+@[inline] private def execute (js : Jobs) (order : DependencyOrder.Plan)
+    (view : Updates → Nat → Domain) :=
+  let live := order.ready.foldl (fun t i => update js (view t) t i) ∅
+  order.blocked.foldl (update js (view live)) live
+
 def run (seed : Nat → Domain) (js : Jobs) (order : DependencyOrder.Plan) :=
-  let live := order.ready.foldl (fun t i => update js (read seed t) t i) ∅
-  order.blocked.foldl (update js (read seed live)) live
+  execute js order (read seed)
+
+-- A worker can inspect its previous bounds and the named inputs of
+-- its own groups. All other entries are immaterial, including leaves
+-- that contribute final proposals but have no registered consumers.
+private theorem update_eq {js : Jobs} {i : Nat} {left right : Nat → Domain}
+    (same : ∀ k, k = i ∨ k ∈ suppliers js i → left k = right k) (t : Updates) :
+    update js left t i = update js right t i := by
+  have localRows : (atRoot js i).map (bound left) = (atRoot js i).map (bound right) := by
+    apply List.map_congr_left
+    intro g group
+    have facts : (g.2.map fun m => m.2.absolute left) = (g.2.map fun m => m.2.absolute right) := by
+      apply List.map_congr_left
+      intro m hit
+      unfold Reading.absolute
+      split
+      · rfl
+      · next k b d edge =>
+        have port : k ∈ suppliers js i :=
+          List.mem_flatMap.mpr ⟨g,group,List.mem_filterMap.mpr ⟨m,hit,by simp [edge]⟩⟩
+        rw [same k (.inr port)]
+    unfold bound
+    rw [facts]
+  have eq := congrArg (List.foldl ScalarBounds.meet (⟨none,none,[]⟩ : Domain)) localRows
+  simp only [List.foldl_map] at eq
+  unfold update
+  rw [eq,same _ (.inl rfl)]
+
+private def visible (seed : Nat → Domain) (r : DependencyOrder.Registry)
+    (t : Updates) (i : Nat) :=
+  if r.used i then read seed t i else seed i
+
+-- Lost publications are the only change to the view. All results
+-- remain in the output map, with their original representative IDs.
+def selective (seed : Nat → Domain) (js : Jobs) (roots : List Nat) :=
+  let r := DependencyOrder.register roots (suppliers js)
+  execute js (DependencyOrder.ofRegistry roots r) (visible seed r)
+
+private def Fresh (roots pending : List Nat) (t : Updates) :=
+  ∀ k, k ∈ pending ∨ k ∉ roots → t[k]? = none
+
+private theorem same_job {roots pending : List Nat} {t : Updates} {i : Nat}
+    (seed : Nat → Domain) (js : Jobs) (nd : roots.Nodup) (clear : Fresh roots pending t)
+    (inside : i ∈ roots) (later : i ∈ pending) (out : Updates) :
+    update js (read seed t) out i =
+      update js (visible seed (DependencyOrder.register roots (suppliers js)) t) out i := by
+  apply update_eq
+  intro k port
+  unfold visible
+  split
+  · rfl
+  · next omitted =>
+    have untouched : k ∈ pending ∨ k ∉ roots := by
+      by_cases member : k ∈ roots
+      · by_cases self : k = i
+        · exact .inl (self.symm ▸ later)
+        exact False.elim (omitted ((DependencyOrder.used_iff nd).mpr
+          ⟨i,inside,member,self,port.resolve_left self⟩))
+      · exact .inr member
+    simp [read,clear k untouched]
+
+private theorem after_job {roots tail : List Nat} {t : Updates} {i : Nat}
+    (js : Jobs) (box : Nat → Domain) (clear : Fresh roots (i::tail) t)
+    (inside : i ∈ roots) (unseen : i ∉ tail) : Fresh roots tail (update js box t i) := by
+  intro k h
+  have other : i ≠ k := by intro eq; subst k; exact h.elim unseen (· inside)
+  have prior := clear k (h.imp (List.mem_cons_of_mem _) id)
+  unfold update
+  dsimp only
+  split
+  · rw [Std.HashMap.getElem?_insert,if_neg (by simpa using other),prior]
+  · exact prior
+
+private theorem lockstep {α : Type} (f g : α → Nat → α) (P : List Nat → α → Prop)
+    (step : ∀ i ids t, P (i::ids) t → f t i = g t i ∧ P ids (f t i))
+    (ids : List Nat) (t : α) (start : P ids t) :
+    ids.foldl f t = ids.foldl g t ∧ P [] (ids.foldl f t) := by
+  induction ids generalizing t with
+  | nil => exact ⟨rfl,start⟩
+  | cons i rest ih =>
+    obtain ⟨same,next⟩ := step i rest t start
+    simp only [List.foldl_cons,← same]
+    exact ih _ next
+
+private theorem agree (seed : Nat → Domain) (js : Jobs) {roots : List Nat} (nd : roots.Nodup)
+    (order : DependencyOrder.Plan) (perm : (order.ready ++ order.blocked).Perm roots) :
+    execute js order (read seed) =
+      execute js order (visible seed (DependencyOrder.register roots (suppliers js))) := by
+  let r := DependencyOrder.register roots (suppliers js)
+  let full := fun (t : Updates) i => update js (read seed t) t i
+  let thin := fun (t : Updates) i => update js (visible seed r t) t i
+  let valid := fun (xs : List Nat) (t : Updates) =>
+    (xs ++ order.blocked).Nodup ∧ (xs ++ order.blocked) ⊆ roots ∧ Fresh roots (xs ++ order.blocked) t
+  have step (i xs t) (prior : valid (i::xs) t) : full t i = thin t i ∧ valid xs (full t i) := by
+    simp only [valid,List.cons_append,List.nodup_cons] at prior
+    obtain ⟨⟨fresh,nd'⟩,sub,clear⟩ := prior
+    have inside : i ∈ roots := sub List.mem_cons_self
+    exact ⟨same_job seed js nd clear inside List.mem_cons_self t,nd',
+      fun _ h => sub (List.mem_cons_of_mem _ h),after_job js _ clear inside fresh⟩
+  have start : valid order.ready ∅ :=
+    ⟨perm.symm.nodup nd,fun _ h => perm.mem_iff.mp h,by simp [Fresh]⟩
+  obtain ⟨eq,_,sub,clear⟩ := lockstep full thin valid step _ _ start
+  let live := order.ready.foldl full ∅
+  let left := update js (read seed live)
+  let right := update js (visible seed r live)
+  let later := fun (xs : List Nat) (_ : Updates) => xs ⊆ order.blocked
+  have tail (i xs t) (prior : later (i::xs) t) : left t i = right t i ∧ later xs (left t i) := by
+    have last : i ∈ order.blocked := prior List.mem_cons_self
+    exact ⟨same_job seed js nd clear (sub last) last t,fun _ h => prior (List.mem_cons_of_mem _ h)⟩
+  change order.blocked.foldl left live =
+    order.blocked.foldl (update js (visible seed r (order.ready.foldl thin ∅))) (order.ready.foldl thin ∅)
+  rw [← eq]
+  exact (lockstep left right later tail order.blocked live (fun _ h => h)).1
+
+theorem selective_eq (seed : Nat → Domain) (js : Jobs) {roots : List Nat} (nd : roots.Nodup) :
+    selective seed js roots = run seed js (DependencyOrder.schedule roots (suppliers js)) :=
+  (agree seed js nd _ (DependencyOrder.covers nd)).symm
+
+#print axioms selective_eq
 
 private def Valid (a : Assignment) (seed : Nat → Domain) (t : Updates) :=
   ∀ k, (read seed t k).allows (a k)

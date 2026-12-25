@@ -1,4 +1,4 @@
-import Std
+import DependencyRegistration
 
 /- Process each supply edge once. A stalled suffix includes both cycles
    and any jobs that still depend on them. -/
@@ -10,30 +10,11 @@ structure Plan where
   blocked : List Nat
   deriving BEq, Repr
 
-def Depends (roots : List Nat) (suppliers : Nat → List Nat) (job src : Nat) : Prop :=
-  src ∈ roots ∧ src ≠ job ∧ src ∈ suppliers job
-
-private def inputs (domain : HashSet Nat) (suppliers : Nat → List Nat) (job : Nat) :=
-  (HashSet.ofList ((suppliers job).filter fun src => src != job && domain.contains src)).toList
-
-private abbrev Readers := HashMap Nat (List Nat)
-private abbrev Counts := HashMap Nat Nat
-
-private def register (job : Nat) (srcs : List Nat) (back : Readers) :=
-  srcs.foldl (fun b src => b.insert src (job :: b.getD src [])) back
-
--- Prepending in reverse root order gives each supplier its readers
--- in source order. Hash iteration never breaks a tie.
-private def index (needs : Nat → List Nat) (roots : List Nat) : Readers × Counts :=
-  roots.foldr (fun job (back,wait) =>
-    let srcs := needs job
-    (register job srcs back, wait.insert job srcs.length)) (∅,∅)
-
 private structure State where
-  wait : Counts
+  wait : HashMap Nat Nat
   queue : Queue Nat
 
-private def start (roots : List Nat) (wait : Counts) : State :=
+private def start (roots : List Nat) (wait : HashMap Nat Nat) : State :=
   ⟨wait, { dList := roots.filter fun j => wait.getD j 0 == 0 }⟩
 
 private def notify (s : State) (job : Nat) : State :=
@@ -45,64 +26,21 @@ private def finish (roots done : List Nat) (s : State) : Plan :=
 
 -- Each iteration consumes a different root. The bound is sufficient
 -- even when no jobs start blocked.
-private def run (roots : List Nat) (back : Readers) (done : List Nat) (s : State) : Nat → Plan
+private def run (roots : List Nat) (back : Registry) (done : List Nat) (s : State) : Nat → Plan
   | 0 => finish roots done s
   | fuel+1 =>
     match s.queue.dequeue? with
     | none => finish roots done s
     | some (src,q) =>
-      run roots back (src::done) ((back.getD src []).foldl notify ⟨s.wait,q⟩) fuel
+      run roots back (src::done) ((back.readers src).foldl notify ⟨s.wait,q⟩) fuel
+
+def ofRegistry (roots : List Nat) (r : Registry) : Plan :=
+  run roots r [] (start roots r.wait) roots.length
 
 def schedule (roots : List Nat) (suppliers : Nat → List Nat) : Plan :=
-  let (back,wait) := index (inputs (HashSet.ofList roots) suppliers) roots
-  run roots back [] (start roots wait) roots.length
+  ofRegistry roots (register roots suppliers)
 
-variable {roots : List Nat} {suppliers needs : Nat → List Nat} {job src : Nat}
-
-private theorem inputs_iff :
-    src ∈ inputs (HashSet.ofList roots) suppliers job ↔ Depends roots suppliers job src := by
-  simp [inputs,Depends,HashSet.mem_ofList]
-  grind
-
-private theorem inputs_nodup (dom : HashSet Nat) (f : Nat → List Nat) (j : Nat) :
-    (inputs dom f j).Nodup :=
-  HashSet.distinct_toList.imp (by simp)
-
-private theorem registered {srcs : List Nat} (nd : srcs.Nodup)
-    (back : Readers) (j i : Nat) :
-    (register j srcs back).getD i [] =
-      if i ∈ srcs then j :: back.getD i [] else back.getD i [] := by
-  induction srcs generalizing back with
-  | nil => simp [register]
-  | cons x xs ih =>
-    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp nd
-    unfold register at *
-    rw [List.foldl_cons, ih tail, HashMap.getD_insert]
-    by_cases e : x = i
-    · subst x
-      simp [fresh]
-    · simp [e, Ne.symm e]
-
-private theorem readers (uniq : ∀ j, (needs j).Nodup) (jobs : List Nat) (i : Nat) :
-    (index needs jobs).1.getD i [] =
-      jobs.filter (fun j => decide (i ∈ needs j)) := by
-  induction jobs with
-  | nil => simp [index]
-  | cons j js ih =>
-    change (register j (needs j) (index needs js).1).getD i [] = _
-    rw [registered (uniq j),ih]
-    simp [List.filter_cons]
-
-private theorem counts (h : job ∈ roots) :
-    (index needs roots).2.getD job 0 = (needs job).length := by
-  induction roots with
-  | nil => contradiction
-  | cons j js ih =>
-    change ((index needs js).2.insert j (needs j).length).getD job 0 = _
-    rw [HashMap.getD_insert]
-    by_cases e : j = job
-    · simp [e]
-    · simpa [e] using ih ((List.mem_cons.mp h).resolve_left (Ne.symm e))
+variable {roots : List Nat} {suppliers needs : Nat → List Nat} {job src : Nat} {r : Registry}
 
 private def contents (q : Queue Nat) := q.dList ++ q.eList.reverse
 
@@ -189,16 +127,16 @@ private structure Valid (roots : List Nat) (needs : Nat → List Nat)
 
 variable {done : List Nat} {s : State}
 
-private theorem initial (nd : roots.Nodup) :
-    Valid roots needs [] (start roots (index needs roots).2) := by
+private theorem initial (nd : roots.Nodup) (edges : Registered roots needs r) :
+    Valid roots needs [] (start roots r.wait) := by
   constructor
   · intro j h
     have allInputs : unmet (needs j) [] = needs j :=
       List.filter_eq_self.mpr (by simp)
     rw [allInputs]
-    exact counts h
+    exact edges.counts j h
   · simpa [reached,contents,start] using
-      nd.filter (fun j => (index needs roots).2.getD j 0 == 0)
+      nd.filter (fun j => r.wait.getD j 0 == 0)
   · intro j; simp [reached,contents,start]
   · exact .nil
 
@@ -219,12 +157,12 @@ private theorem partition (nd : roots.Nodup) (ok : Valid roots needs done s) :
   rw [once.count,nd.count]
   simp only [same]
 
-
-private theorem advance (nd : roots.Nodup) (uniq : ∀ j, (needs j).Nodup)
+private theorem advance (nd : roots.Nodup) (edges : Registered roots needs r)
+    (uniq : ∀ j, (needs j).Nodup)
     (ok : Valid roots needs done s) {q : Queue Nat}
     (pop : s.queue.dequeue? = some (src,q)) :
     Valid roots needs (src :: done)
-      (((index needs roots).1.getD src []).foldl notify ⟨s.wait,q⟩) := by
+      ((r.readers src).foldl notify ⟨s.wait,q⟩) := by
   have queue := popped pop
   have active : src ∈ roots ∧ s.wait.getD src 0 = 0 := by
     apply (ok.mem src).mp
@@ -233,7 +171,7 @@ private theorem advance (nd : roots.Nodup) (uniq : ∀ j, (needs j).Nodup)
     intro mem
     have separate := (List.nodup_append.mp ok.once).2.2
     exact separate src (List.mem_reverse.mpr mem) src (by simp [queue]) rfl
-  rw [readers uniq]
+  rw [edges.readers]
   let jobs := roots.filter (fun j => decide (src ∈ needs j))
   let newJobs := jobs.filter (fun j => s.wait.getD j 0 == 1)
   let t := jobs.foldl notify ⟨s.wait,q⟩
@@ -267,7 +205,6 @@ private theorem advance (nd : roots.Nodup) (uniq : ∀ j, (needs j).Nodup)
     · simp [hit]
   · exact .step ok.order (unmet_zero.mp ((ok.count src active.1).symm.trans active.2))
 
-
 private structure Complete (roots : List Nat) (needs : Nat → List Nat) (p : Plan) : Prop where
   cover : (p.ready ++ p.blocked).Perm roots
   order : Ordered needs p.ready.reverse
@@ -291,10 +228,11 @@ private theorem terminal (nd : roots.Nodup) (scope : ∀ j i, i ∈ needs j → 
   have member := perm.mem_iff.mpr (scope j i dep)
   exact ⟨i,dep,(List.mem_append.mp member).resolve_left (by simpa using fresh)⟩
 
-private theorem complete (nd : roots.Nodup) (uniq : ∀ j, (needs j).Nodup)
+private theorem complete (nd : roots.Nodup) (edges : Registered roots needs r)
+    (uniq : ∀ j, (needs j).Nodup)
     (scope : ∀ j i, i ∈ needs j → i ∈ roots) {fuel : Nat}
     (bound : done.length + fuel = roots.length) (ok : Valid roots needs done s) :
-    Complete roots needs (run roots (index needs roots).1 done s fuel) := by
+    Complete roots needs (run roots r done s fuel) := by
   induction fuel generalizing done s with
   | zero =>
     have size := (partition nd ok).length_eq
@@ -306,21 +244,20 @@ private theorem complete (nd : roots.Nodup) (uniq : ∀ j, (needs j).Nodup)
     · rename_i h
       exact terminal nd scope ok (stopped h)
     · rename_i src q h
-      apply ih _ (advance nd uniq ok h)
+      apply ih _ (advance nd edges uniq ok h)
       simp only [List.length_cons]
       omega
 
 private theorem result (nd : roots.Nodup) :
     Complete roots (inputs (HashSet.ofList roots) suppliers) (schedule roots suppliers) := by
-  apply complete nd (inputs_nodup _ _)
+  apply complete nd (registered nd) (inputs_nodup _ _)
   · exact fun _ _ h => (inputs_iff.mp h).1
   · simp
-  · exact initial nd
+  · exact initial nd (registered nd)
 
 theorem covers (nd : roots.Nodup) :
     ((schedule roots suppliers).ready ++ (schedule roots suppliers).blocked).Perm roots :=
   (result nd).cover
-
 
 private theorem before {earlier later : List Nat}
     (order : Ordered needs (later ++ job :: earlier)) :
@@ -376,6 +313,90 @@ theorem blocked_iff (nd : roots.Nodup) :
       exact ⟨i,inputs_iff.mpr dep,waiting⟩)
     exact (List.mem_append.mp (ok.cover.mem_iff.mpr (sub member))).resolve_left
       (fun h => disjoint job (List.mem_reverse.mpr h) member)
+
+-- A producer releases one pending dependency in every registered
+-- reader. This count is independent of the per-root numerical budget.
+def pending (roots : List Nat) (suppliers : Nat → List Nat) (done : List Nat) (job : Nat) :=
+  (unmet (inputs (HashSet.ofList roots) suppliers job) done).length
+
+theorem pending_start (nd : roots.Nodup) (member : job ∈ roots) :
+    (register roots suppliers).wait.getD job 0 = pending roots suppliers [] job := by
+  rw [(registered nd).counts _ member]
+  exact congrArg List.length (List.filter_eq_self.mpr (by simp)).symm
+
+theorem pending_zero :
+    pending roots suppliers done job = 0 ↔
+    ∀ src, Depends roots suppliers job src → src ∈ done := by
+  simp only [pending,unmet_zero,inputs_iff]
+
+theorem released (nd : roots.Nodup) (fresh : src ∉ done)
+    (reader : job ∈ (register roots suppliers).readers src) :
+    pending roots suppliers (src::done) job + 1 = pending roots suppliers done job := by
+  rw [(registered nd).readers,List.mem_filter,decide_eq_true_eq] at reader
+  have nonempty : pending roots suppliers done job ≠ 0 :=
+    fun empty => fresh (pending_zero.mp empty src (inputs_iff.mp reader.2))
+  unfold pending at *
+  rw [debit (inputs_nodup ..) fresh,if_pos reader.2]
+  omega
+
+theorem still_waiting (nd : roots.Nodup) (member : job ∈ roots) :
+    job ∈ (schedule roots suppliers).blocked ↔
+    pending roots suppliers (schedule roots suppliers).ready job ≠ 0 := by
+  constructor
+  · intro stuck empty
+    obtain ⟨src,dep,blocked⟩ := (result nd).stuck job stuck
+    have seen := pending_zero.mp empty src (inputs_iff.mp dep)
+    have nd' := (covers (suppliers:=suppliers) nd).symm.nodup nd
+    exact (List.nodup_append.mp nd').2.2 src seen src blocked rfl
+  · intro waiting
+    rcases List.mem_append.mp ((covers (suppliers:=suppliers) nd).mem_iff.mpr member) with ready | stuck
+    · obtain ⟨beforeJobs,rest,eq⟩ := List.append_of_mem ready
+      apply False.elim
+      apply waiting
+      rw [pending_zero]
+      intro i dep
+      rw [eq]
+      exact List.mem_append_left _ (ready_before nd eq dep)
+    · exact stuck
+
+#print axioms pending_start
+#print axioms released
+#print axioms still_waiting
+
+-- A leaf contributes its final proposal without storing a temporary
+-- supplier interval. Even a reader in the blocked suffix needs to see
+-- an acyclic supplier. No blocked job publishes to a later reader.
+def dispatch (roots : List Nat) (suppliers : Nat → List Nat) :=
+  let r := register roots suppliers
+  let order := ofRegistry roots r
+  order.ready.map (fun i => (i,r.used i)) ++ order.blocked.map (fun i => (i,false))
+
+theorem dispatch_order (roots suppliers) :
+    (dispatch roots suppliers).map Prod.fst =
+      (schedule roots suppliers).ready ++ (schedule roots suppliers).blocked := by
+  simp [dispatch,schedule,List.map_map,Function.comp_def]
+
+theorem publishes_iff (nd : roots.Nodup) :
+    (src,true) ∈ dispatch roots suppliers ↔
+      src ∈ (schedule roots suppliers).ready ∧ ∃ j ∈ roots, Depends roots suppliers j src := by
+  simp [dispatch,schedule,used_iff nd]
+  grind
+
+-- The repeated edge is separated by unrelated reads. Root 8 is
+-- published for a blocked reader only. Self and stale ports are inert.
+#guard Id.run do
+  let sources := fun
+    | 2 => [8,4,9,8,2]
+    | 4 => [2,2]
+    | 6 => [6,9]
+    | _ => []
+  let roots := [2,4,6,8]
+  let r := register roots sources
+  return r.readers 8 == [2] && r.wait.getD 2 0 == 2 &&
+    dispatch roots sources == [(6,false),(8,true),(2,false),(4,false)]
+
+#print axioms dispatch_order
+#print axioms publishes_iff
 
 -- Two sources ready at the start. Releasing the first appends its
 -- readers behind the second, in root order. Repeated and stale ports

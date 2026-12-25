@@ -2113,6 +2113,16 @@ the combined endpoint proposals separately and keeps all existing holes.
 for another drain. These laws assume the supplied root map, bounds and
 notification trace. They do not require propagation to find every bound.
 
+[LiveCredits](LiveCredits.lean) accounts for each numerical request
+against the balance of its projected root. Two writes can spend two
+units while posting a single visit to a pending reader. Structural
+changes need no credit. A late proposal that changes an endpoint posts
+once, even on an exhausted root. The next drain inherits the remaining
+balance. Given the recorded writes and a completed drain,
+`resumed_dispatch` identifies the revisited rule occurrences through
+their original ports. Sharing a balance preserves separate factors
+and witness coordinates.
+
 [Translated observations](ShiftedSecants.lean) can also share an
 unknown output. For example, `xy = t`, `x(y+2) = t+6` and
 `(x+2)y = t+2000010` force `x = 3` and `y = 1000005` before there is
@@ -2139,6 +2149,17 @@ supplier once and ignores self-edges. `ready_before` orders every ready
 job after its suppliers. `blocked_iff` identifies the remaining cycles
 and the jobs waiting on them. Those jobs all read the same completed
 acyclic prefix. A job cannot use its own update to schedule itself again.
+
+[Registration](DependencyRegistration.lean) visits the supplied ports
+in order. A job is added only if the producer’s latest reader differs.
+Even interleaved repetitions such as `a,b,a,b` create just two pending
+dependencies. `registered` proves the reader order and waiting counts.
+`released` accounts for each decrement, and `still_waiting` identifies
+the blocked suffix by the residual counts. The
+[Rust scheduler](../src/affine/secants.rs) publishes temporary bounds
+only from ready jobs with readers. A reader in a cycle still counts.
+`Ordered.selective_eq` proves this policy yields the same final updates
+as exposing every ready proposal while freezing the blocked snapshot.
 
 The checker retains the original query and private input order. Only
 inferred endpoints are clipped. Recovered answers still have to satisfy
