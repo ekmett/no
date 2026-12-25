@@ -157,12 +157,79 @@ def other_arities(mode):
     wrong(mode, binary.replace("q i j x.", "q j i x."), dag)
 
 
+def select_subject(dag, label):
+    header, *body, bind = dag.splitlines()
+    rows = [line.split() for line in body]
+    index = next(i for i, row in enumerate(rows) if row[:2] == ["const", label])
+    call = rows[int(bind.split()[-1])]
+    subject = rows[int(call[1])]
+    assert call[0] == subject[0] == "app"
+    assert rows[int(subject[2])][:2] == ["const", "red"]
+    subject[2] = str(index)
+    return "\n".join([header, *(" ".join(row) for row in rows), bind, ""])
+
+
+def tags(mode):
+    # Two results inhabit the same index and have the same computed tag.
+    # Exchanging them changes a direct predicate, but not this result.
+    base = """
+      %data hue : type where red : hue. blue : hue. rose : hue. %end.
+      p : nat -> type. hot : p 43. cold : p 7. pale : p 43.
+      %synth use : """
+    op = f"hue_{mode} (x => p (hue_case {{nat}} x <43,<7,43>>))"
+    cases = "<hot,<cold,pale>>"
+    for name, value in (("red", 43), ("blue", 7), ("rose", 43)):
+        text = base + f"p {value}."
+        dag = sample(mode, text, f"{op} {name} {cases}", f"tag {value}")
+        if name == "red":
+            red = dag
+            wrong(mode, text, select_subject(dag, "blue"))
+            wrong(mode, text.replace("use : p 43", "use : p 7"), dag)
+            # Keep the goal and selected branch. The other methods
+            # still have to match their own tags.
+            wrong(mode, text.replace("cold : p 7", "cold : p 43"), dag)
+        if name == "rose":
+            assert select_subject(red, name) == dag
+    direct = base.split("p : nat")[0] + """
+      q : hue -> type. hot : q red. cold : q blue. pale : q rose.
+      %synth use : q red."""
+    dag = sample(mode, direct, f"hue_{mode} (x => q x) red {cases}", "red")
+    wrong(mode, direct, select_subject(dag, "rose"))
+    # Erased and unrestricted fields may be ignored by the tag function.
+    grid = """
+      %data grid : nat -> nat -> type where
+        far : pi (0 i j : nat) (w n : nat). grid i j.
+        near : pi (0 i j : nat). grid i j.
+      %end.
+      mark : nat -> type.
+      high : pi (0 i j : nat) (w n : nat). mark 23.
+      low : pi (0 i j : nat). mark 8.
+      %synth use : """
+    arms = "<u v z => 23, u v => 8>"
+    call = f"grid_{mode} (i j x => mark (grid_case {{nat}} {{i}} {{j}} x {arms})) {{i}} {{j}}"
+    sample(mode, grid + "pi (0 i j : nat) (w n : nat). mark 23.",
+           f"i j n => {call} (far i j n) <high,low>", "tags 23 8")
+    goal = f"pi (0 i j : nat) (1 x : grid i j). mark (grid_case {{nat}} {{i}} {{j}} x {arms})."
+    dag = sample(mode, grid + goal, f"i j x => {call} x <high,low>", "tags 23 8")
+    wrong(mode, grid + goal.replace("{i} {j}", "{j} {i}"), dag)
+    wrong(mode, grid + goal.replace("u v z => 23", "u v z => 8"), dag)
+    linear = grid.replace("(w n : nat)", "(1 n : nat)")
+    wrong(mode, linear + goal, dag)
+    # The selector is erased in the motive. A live method still
+    # receives its linear field, and the same live selector cannot drop it.
+    sample(mode, linear + goal, f"i j x => {call} x <high,low>", "tags 23 8")
+    live = linear + "pi (0 i j : nat) (1 x : grid i j). nat."
+    result = f"use = i j x => grid_case {{nat}} {{i}} {{j}} x {arms}.\n"
+    rust("--compile-proof", result, live, reject=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     src, cert = Path(tmp) / "source.no", Path(tmp) / "claim"
     for rule in ["caseDep", "ind"]:
         flags(rule)
         other_arities(rule)
         siblings(rule)
+        tags(rule)
 
 cases = "".join(f"{m}\n{source}\n{dag}\n" for m, source, dag, _ in batch)
 answers = subprocess.check_output(

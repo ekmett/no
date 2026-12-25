@@ -210,11 +210,31 @@ the named methods. It also recovers the address-only rule when the
 predicate ignores the tree. This check leaves the event format and
 public checker unchanged.
 
-After building `SubjectCertificate`, run
+[SubjectTag.lean](SubjectTag.lean) also handles a predicate computed
+by an ordinary case on the subject. For example,
+`p (hue_case {nat} x <43,<7,43>>)` gives the first and last constructors
+the same result even though a direct predicate can distinguish them.
+The method declarations supply the numbers in constructor order.
+[SubjectTagSource.lean](SubjectTagSource.lean) compares the selector in
+an open goal and [SubjectTagProof.lean](SubjectTagProof.lean) checks the
+one in the witness. A numeral in a goal requires an actual constructor
+at the indicated indices. The proof reduces the generated arm at that
+constructor's fields to the method's declared result. The `factors_iff` theorem characterizes
+when a direct predicate can be expressed using tags. It must give
+equivalent answers on every two inhabitants carrying the same tag,
+even at different indices.
+
+The selector lives in the erased motive. A constant tag can ignore a
+linear field there. The corresponding live method keeps the field's
+quantity, and the same selector can fail as a live LF term. The tag
+fragment excludes methods requiring recursive induction hypotheses.
+Opaque methods remain explicit semantic premises.
+
+After building `SubjectTagProof`, run
 `python3 tests/subjects.py target/release/no-check` from the repository
-root. The [differential suite](../tests/subjects.py) includes swapped
-same-index children and changes to a hypothesis, its grade or a hidden
-binder.
+root. The [differential suite](../tests/subjects.py) includes equal
+and distinct tags, swapped same-index children, and changes to a
+hypothesis, its grade or a hidden binder.
 
 [Quotient.lean](Quotient.lean) checks the Leibniz equality definition
 and the four [quotient declarations](../src/core/foundation.no) against
@@ -4408,6 +4428,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.IndexPositive.monotone, prior_step and realizes](FamilyModel.lean) | The constructor operator is monotone at a fresh indexed family. Taking its least fixed point preserves the meaning of every earlier block. | [Direct occurrence check](IndexPositive.lean) |
 | [No.IndexPositive.linked, linked_projected, impossible and rejects_void](CaseModel.lean) | Constructors, ordinary cases and projections of dependent cases and induction over natural indices need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
 | [No.EventText.Subject.certified](SubjectCertificate.lean) | A method at each constructor implies the actual predicate at the observed subject. | [LF subject controls](../tests/subjects.py) |
+| [No.EventText.Subject.Tag.certified](SubjectTagProof.lean) | An ordinary case computes the predicate argument at the actual constructor. The generated product and live method agree after substitution. | [Computed subject tags](../tests/subjects.py) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
 | [No.IndexEvents.projected_row and linked_projection](CaseMotive.lean) | Both indexed operators use the source-generated motive product. Substituting another subject in the checked motive body leaves the type unchanged. | [Mixed rows](../tests/events.py) and [source binding](../tests/event_proofs.py) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |

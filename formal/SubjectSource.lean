@@ -28,7 +28,7 @@ def Goal (d : DataBlock) (scope : Telescope) (indices : List Raw) (subject : Raw
   (scope = [] ∧ ∃ ns, (IndexPositive.Subject.read d subject).map Prod.fst = some ns ∧
     indices.mapM IndexPositive.Subject.natural = some ns)
 
-private def goalProof (d : DataBlock) (scope : Telescope) (indices : List Raw) (subject : Raw) :
+def goalProof (d : DataBlock) (scope : Telescope) (indices : List Raw) (subject : Raw) :
     Option (PLift (Goal d scope indices subject)) := do
   if h : scope = d.family.erased ++ [(.one,d.family.subject)] ∧
       indices = variables d.params.length 1 ∧ subject = .var 0 then return ⟨.inl h⟩
@@ -104,18 +104,19 @@ theorem Source.method_at (s : Source) {i name ty}
 -- The ordinary declaration reader owns everything through %end.
 -- Its temporary goal supplies a fresh name for the context window.
 -- The suffix reader below checks the real target independently.
-structure Window (text : String) where
+structure Window (text : String) (lex : String → List String := LFSyntax.tokens) where
   h : Header
   data : List String
   suffix : List String
-  original : LFSyntax.tokens text = data ++ suffix
+  original : lex text = data ++ suffix
   context : String
   visible : LFSyntax.tokens context = data ++ ["%synth",h.name,":","nat","."]
   parsed : header context = some h
 
-private def context (text : String) : Option (Window text) := do
+def context (text : String) (lex : String → List String := LFSyntax.tokens) :
+    Option (Window text lex) := do
   guard (text.utf8ByteSize ≤ 262144)
-  let words := LFSyntax.tokens text
+  let words := lex text
   let pre := words.takeWhile (· != "%end")
   let "%end" :: "." :: suffix := words.drop pre.length | failure
   let "%synth" :: name :: ":" :: _ := suffix.dropWhile (· != "%synth") | failure
@@ -127,7 +128,7 @@ private def context (text : String) : Option (Window text) := do
     return ⟨h,data,suffix,ok.1,window,by rw [ok.2.1]; exact ok.2.2,parsed⟩
   else failure
 
-private abbrev Symbols := Std.HashMap String Symbol
+abbrev Symbols := Std.HashMap String Symbol
 
 private def resolve (syms : Symbols) (vars : List String) (name : String) : Option Raw := do
   if let some i := vars.idxOf? name then return .var i
@@ -158,17 +159,22 @@ private def binder (xs : List String) : Option (Grade × List String) := do
   guard (!names.isEmpty && names.all fun x => LFSyntax.identifier x && x != "_")
   return (q,names)
 
-private structure Heading where
+structure Heading where
   name : String
   ty : Raw
   binders : List String
 
-private def Heading.atKey (x : Heading) (key : Nat) : Global := ⟨x.name,key,x.ty,x.binders⟩
+def Heading.atKey (x : Heading) (key : Nat) : Global := ⟨x.name,key,x.ty,x.binders⟩
+
+-- A reader of a specialized terminal can consume exactly the
+-- remaining goal tokens under the current mixed telescope.
+abbrev Terminal := List String → List String → Option Raw
 
 -- The suffix has first-order domains, named pi groups, hidden natural
 -- parameters and ordinary arrows. Anonymous domains still occupy a slot.
-private def declaration (h : Header) (syms : Symbols) (pred : List String)
-    (tokens : List String) : Option (Heading × List String) := do
+def declaration (h : Header) (syms : Symbols) (pred : List String)
+    (tokens : List String) (terminal : Terminal := fun _ _ => none) :
+    Option (Heading × List String) := do
   let name :: ":" :: body := tokens | failure
   guard (LFSyntax.constantName name)
   let mut rest := body
@@ -208,6 +214,10 @@ private def declaration (h : Header) (syms : Symbols) (pred : List String)
         fields := (grade,lift i 0 dom) :: fields
         tags := (if implicitArg then "implicit" else "pi") :: tags
     else
+      if let some out := terminal vars rest then
+        let result := products fields.reverse out
+        guard (CoreReduct.fitsFields result [])
+        return (⟨name,result,tags.reverse⟩,[])
       let (t,_,next) ← SourceOverlay.readApplication (resolve syms vars) (hidden h pred)
         ["->","-o","."] rest
       let sep :: tail := next | failure
@@ -224,8 +234,9 @@ private def declaration (h : Header) (syms : Symbols) (pred : List String)
       rest := tail
   failure
 
-private def methods (h : Header) (d : DataBlock) (syms : Symbols) (pred : List String)
-    (tokens : List String) : Option (List Global × Heading) := do
+def methods (h : Header) (d : DataBlock) (syms : Symbols) (pred : List String)
+    (tokens : List String) (terminal : List Global → Terminal := fun _ _ _ => none) :
+    Option (List Global × Heading) := do
   let mut rows := #[]
   let mut rest := tokens
   let mut size := 0
@@ -237,7 +248,7 @@ private def methods (h : Header) (d : DataBlock) (syms : Symbols) (pred : List S
     rows := rows.push (x.atKey (methodKey h i))
     rest := tail
   let "%synth" :: target := rest | failure
-  let (goal,[]) ← declaration h syms pred target | failure
+  let (goal,[]) ← declaration h syms pred target (terminal rows.toList) | failure
   guard (goal.name = h.name ∧ size + (CoreReduct.dimensions goal.ty).1 ≤ 32768)
   return (rows.toList,goal)
 
@@ -290,15 +301,26 @@ theorem source_prefix {text m s} (ok : source text m = some s) :
 theorem mode_ok {text m s} (ok : source text m = some s) :
     m = .dependent ∨ m = .induction := (source_prefix ok).1 ▸ s.dependent
 
-def Aligned (s : Source) (g : Graph) : Prop :=
-  g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = s.binders ∧ g.term = s.term ∧
-  g.termBinders = [] ∧ s.d.operatorName s.mode ∈ g.uses ∧
-  ∀ e ∈ s.extra, ∃ row ∈ g.declarations, row.name = e.name ∧ row.symbol = e.symbol
+def Matches (h : Header) (d : DataBlock) (m : Rule) (extra : List Global)
+    (goal : Raw) (binders : List String) (term : Raw) (g : Graph) : Prop :=
+  g.name = h.name ∧ g.goal = goal ∧ g.binders = binders ∧ g.term = term ∧
+  g.termBinders = [] ∧ d.operatorName m ∈ g.uses ∧
+  ∀ e ∈ extra, ∃ row ∈ g.declarations, row.name = e.name ∧ row.symbol = e.symbol
 
-private def aligns (s : Source) (g : Graph) : Bool :=
-  decide (g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = s.binders ∧ g.term = s.term ∧
-    g.termBinders = [] ∧ s.d.operatorName s.mode ∈ g.uses) &&
-  s.extra.all fun e => g.declarations.any fun row => row.name == e.name && row.symbol == e.symbol
+def matchesOutput (h : Header) (d : DataBlock) (m : Rule) (extra : List Global)
+    (goal : Raw) (binders : List String) (term : Raw) (g : Graph) : Bool :=
+  decide (g.name = h.name ∧ g.goal = goal ∧ g.binders = binders ∧ g.term = term ∧
+    g.termBinders = [] ∧ d.operatorName m ∈ g.uses) &&
+  extra.all fun e => g.declarations.any fun row => row.name == e.name && row.symbol == e.symbol
+
+theorem matchesOutput_iff (h d m extra goal binders term g) :
+    matchesOutput h d m extra goal binders term g = true ↔
+      Matches h d m extra goal binders term g := by
+  simp [Matches,matchesOutput,List.all_eq_true,List.any_eq_true,and_assoc]
+
+abbrev Aligned (s : Source) := Matches s.h s.d s.mode s.extra s.goal s.binders s.term
+
+private def aligns (s : Source) := matchesOutput s.h s.d s.mode s.extra s.goal s.binders s.term
 
 def accept (text dag : String) (m : Rule) : Bool :=
   (source text m).any fun s => (read s.h s.extra dag).any (aligns s)
@@ -308,7 +330,7 @@ theorem accepted {text dag m} (ok : accept text dag m) :
   simp only [accept,Option.any_eq_true] at ok
   obtain ⟨s,src,g,graph,same⟩ := ok
   refine ⟨s,g,src,graph,(source_prefix src).1,?_⟩
-  simpa [Aligned,aligns,List.all_eq_true,List.any_eq_true,and_assoc] using same
+  exact (matchesOutput_iff ..).mp same
 
 theorem Aligned.operator {s g dag} (same : Aligned s g) (graph : read s.h s.extra dag = some g) :
     ∃ row ∈ g.declarations, row.name = s.d.operatorName s.mode ∧

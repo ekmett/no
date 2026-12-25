@@ -1,4 +1,4 @@
-import SubjectCertificate
+import SubjectTagProof
 
 /- Compare successful roots to an independently expected observation
    of the closed constructor tree, including the order and original
@@ -22,12 +22,24 @@ private def labels (d : DataBlock) : Nat → IndexPositive.Subject → Option (L
       | _ => failure
     return name :: parts.flatten
 
+-- An open selector retains all tags in constructor order. At a
+-- closed subject, read its tree and compute the selected tag.
+private def tag (text dag : String) (m : Eliminators.Rule) : Option String := do
+  if !Subject.Tag.accept text dag m then return "reject"
+  let s ← Subject.Tag.source text m
+  if !s.scope.isEmpty then return "tags " ++ String.intercalate " " (s.labels.map toString)
+  let g ← Subject.read s.h s.extra dag
+  let r ← Subject.Tag.request s g
+  let (ns,v) ← IndexPositive.Subject.read s.d r.subject
+  let n := Subject.Tag.compute s.d s.labels (IndexPositive.address ns) v
+  return s!"tag {n}"
+
 private def observe (kind text dag : String) : Option String := do
   let m ← match kind with
     | "caseDep" => some Eliminators.Rule.dependent
     | "ind" => some Eliminators.Rule.induction
     | _ => none
-  if !Subject.accept text dag m then return "reject"
+  if !Subject.accept text dag m then return ← tag text dag m
   let s ← Subject.source text m
   if !s.scope.isEmpty then return "open"
   let (ns,v) ← IndexPositive.Subject.read s.d s.subject

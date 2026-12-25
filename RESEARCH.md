@@ -263,8 +263,10 @@ child. For one block with natural indices, the [LF graph
 certificate](formal/SubjectCertificate.lean) links a predicate and
 its opaque methods to the actual declarations and derives the result
 for a variable, a constructor telescope or a closed tree. Method
-validity is an explicit premise. Extend this to checked method bodies
-and to the independent Core replay.
+validity is an explicit premise. A [computed predicate](formal/SubjectTagProof.lean)
+can select a natural tag by ordinary case on the subject. Extend
+these certificates to computed recursive hypotheses, checked method
+bodies and the independent Core replay.
 Other source declarations still need their own interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the

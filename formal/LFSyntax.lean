@@ -12,30 +12,32 @@ def part (c : Char) := c.isAlphanum || c == '_' || c == '\''
 def flush (word : String) (out : List String) :=
   if word.isEmpty then out else word :: out
 
+abbrev marks := "(){}:.=&+-*"
+
 -- Punctuation terminates a word even without whitespace. Each arrow is
 -- one token. A space or comment inside it must not join its two halves.
-def scan : List Char → String → List String → Bool → List String
-  | [],word,out,_ => (flush word out).reverse
-  | c::cs,_,out,true => scan cs "" out (c != '\n')
-  | c::cs,word,out,false =>
-    if part c then scan cs (word.push c) out false
+def scan : List Char → String → List String → Bool → optParam String marks → List String
+  | [],word,out,_,_ => (flush word out).reverse
+  | c::cs,_,out,true,allowed => scan cs "" out (c != '\n') allowed
+  | c::cs,word,out,false,allowed =>
+    if part c then scan cs (word.push c) out false allowed
     else
       let done := flush word out
       match c, _h : cs with
-      | '#',_ => scan cs "" done true
-      | '-', '>'::rest => scan rest "" ("->"::done) false
-      | '-', 'o'::rest => scan rest "" ("-o"::done) false
-      | '=', '>'::rest => scan rest "" ("=>"::done) false
+      | '#',_ => scan cs "" done true allowed
+      | '-', '>'::rest => scan rest "" ("->"::done) false allowed
+      | '-', 'o'::rest => scan rest "" ("-o"::done) false allowed
+      | '=', '>'::rest => scan rest "" ("=>"::done) false allowed
       | '%',_ =>
         if done.isEmpty || done.head? == some "." || done.head? == some "where" then
-          scan cs "%" done false
+          scan cs "%" done false allowed
         else []
       | _,_ =>
-        if c.isWhitespace || c.toNat == 12 then scan cs "" done false
-        else if "(){}:.=&+-*".contains c then scan cs "" (String.singleton c::done) false
+        if c.isWhitespace || c.toNat == 12 then scan cs "" done false allowed
+        else if allowed.contains c then scan cs "" (String.singleton c::done) false allowed
         else []
 
-termination_by xs _ _ _ => xs.length
+termination_by xs _ _ _ _ => xs.length
 decreasing_by all_goals subst_vars; simp_wf <;> omega
 
 end Lexer
