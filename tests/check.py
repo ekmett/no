@@ -49,8 +49,9 @@ assert run(source("structured")) == [
     *[f"permutation 3 {list(p)}" for p in itertools.permutations([1,2,3])]]
 a=1234567890123456789012345678901234567890
 b=1234567
-assert run(source('inverse')) == ["square 12 144","no_answer","affine 12 43","no_answer",
-    f"divide {a} {b} {a//b} {a%b}"]
+inverse = source("inverse")
+assert run(inverse) == ["square 12 144","no_answer","affine 12 43","no_answer",
+    "affine (-3) (-2)", f"divide {a} {b} {a//b} {a%b}", "divide (-7) 3 (-3) 2"]
 print("clauses, backtracking, callbacks, lists, trees, SK, arithmetic inversion: pass")
 for i,j in [(0,1),(3,5),(4,4)]:
     program=f"""%rule base : foo 0 {i}.
@@ -72,6 +73,17 @@ print(f"recurrences: 150 answers, 3 guarded exceptions, fib(10000) {x.bit_length
 def number(n):
     return f"({n})" if n < 0 else str(n)
 
+
+# A divisor far wider than the step budget still has one legal
+# remainder. Exact multiples include zero and both signs of the dividend.
+divisor = 2**270 + 7
+dividends = [-divisor-1, -divisor, -1, 0, divisor-1, divisor, divisor+1]
+signature = inverse.partition("%query")[0]
+calls = "".join(f"%query all divide {number(n)} {divisor} _ _.\n" for n in dividends)
+assert run(signature + calls, "--steps", "256") == [
+    f"divide {number(n)} {divisor} {number(n//divisor)} {n%divisor}" for n in dividends]
+assert run(signature + "%query divide 3 0 _ _. %query divide 3 (-2) _ _.") == [
+    "no_answer", "no_answer"]
 
 rng=random.Random(824)
 program="""%rule calc : S=A+B -> D=A-B -> M=A*B -> Q=A/B -> R=A%B ->

@@ -121,10 +121,12 @@ can be timed even when the reader receives several lines together. First
 and total still use one query. The [choices query](../examples/choices.no)
 accepts any of the four checked tuples regardless of discovery order.
 
-For comparisons across reports, check the case in the JSON saved by
-`--json`. For example, `config.cases.total32.sha256` identifies the
-program and query, and `config.cases.total32.batch` gives the warm block
-size. Older `total32` and `choices` workloads used search-only rules.
+The `square` and `nonsquare` cases use all declarations from the
+[inverse example](../examples/inverse.no), including the signed affine
+and Euclidean division definitions. Their setup is part of the first
+answer time. Before comparing reports, match the program and query
+hash in `config.cases.square.sha256` and the warm block size in
+`config.cases.square.batch`, substituting the relevant case name.
 Use one driver and checkout with `--no` and `--baseline` to run both
 executables on the same source.
 

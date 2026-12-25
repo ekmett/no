@@ -30,6 +30,22 @@ a known factor and find a nonnegative square root. The checker validates
 the result against the declared type. Higher-order LF terms remain
 available for explicit checking.
 
+The [inverse example](examples/inverse.no) uses naturals for `square`
+and signed integers for `affine`. Solving `3a + 7 = −2` gives `a = −3`.
+An output of 44 has no integral preimage.
+
+The same file defines Euclidean division by ordinary LF comparisons.
+In `divide n d q r` the dividend and quotient are signed. The divisor and
+remainder are natural, with `d > 0`, `r < d` and `q·d + r = n`. For example,
+`%query divide (-7) 3 _ _.` returns `divide (-7) 3 (-3) 2`.
+
+For known `n` and `d > 1`, ordinary search sees that `n − r` must be a
+multiple of `d`. The [product check](src/affine.rs) finds the unique
+[residue](src/integer_domain.rs) in `0 ≤ r < d`. Exact multiplication
+inversion gives `q` without trying every remainder. For `d = 1` the
+bounds already fix `r = 0`. The LF checker verifies the original
+comparisons and equation in either case.
+
 ### Implicit arguments in typed queries
 
 Each omitted implicit argument of a first-order application behaves like

@@ -772,6 +772,15 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(numerics + "%query fact 9 _. %query triples _ _ 10.")
     verify(source, graph, reject=True)
 
+    # The equation alone would accept shifting a full divisor into
+    # the remainder. Both the bound and the natural type are required.
+    signature = (examples / "inverse.no").read_text().partition("%query")[0]
+    source.write_text(signature + "%query affine _ (-2). %query divide (-7) 3 _ _.")
+    claims = run(no, "--proof", source)
+    compile_proof(source, claims)
+    for other in ("divide -7 3 -4 5", "divide -7 3 -2 -1"):
+        verify(source, replace(claims, "divide -7 3 -3 2", other), reject=True)
+
     # The recursive signed sum also solves for a missing negative input.
     source.write_text(numerics + "%query total [4,_] 1.")
     assert run(no, source).strip() == "total [(of_nat 4), -3] 1"

@@ -1,10 +1,16 @@
 square : nat -> nat -> type.
 sq : pi (0 x : nat). square x (mul x x).
-%rule linear : 3 * A + 7 = B -> affine A B.
-%rule euclid : D > 0 -> Q = N / D -> mod N D R -> divide N D Q R.
+
+affine : int -> int -> type =
+  a b => not (ne (int_add (int_mul 3 a) 7) b).
+
+divide : int -> nat -> int -> nat -> type =
+  n d q r => lt 0 d & lt r d & not (ne (int_add (int_mul q d) r) n).
 
 %query square _ 144.
 %query square _ 145.
 %query affine _ 43.
 %query affine _ 44.
+%query affine _ (-2).
 %query divide 1234567890123456789012345678901234567890 1234567 _ _.
+%query divide (-7) 3 _ _.
