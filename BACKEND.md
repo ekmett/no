@@ -424,9 +424,9 @@ Pooling additive arms would likewise let totals of 6 and 8 compensate.
 [Permutation.lean](formal/Permutation.lean) proves the criterion.
 
 [PermutationTape.lean](formal/PermutationTape.lean) writes factor pairs
-in argument order. A singleton compares its weight directly with its
-mask. A larger group adds its weights, targeting the public mask on the
-last addition. The compact opening omits intermediate sums.
+in the plan's argument order. A singleton compares its weight with
+its mask. A larger group adds its weights, targeting the public mask
+on the last addition. The compact opening omits intermediate sums.
 For `n > 0` reads in `c` groups, of which `g` have at least two
 members, a block costs `1 + 3n − g` slots and `2n − g` gates.
 The full record holds `3n − c − g` values. Compact replay and the
@@ -459,12 +459,15 @@ and additive pairs. Erased binders affect lexical scope and leave
 the linear ranks unchanged. A required type can come from a matching
 local or a table of global declarations. The planner determines each
 declaration's erased arguments by [matching its result](formal/Pattern.lean).
-It checks the specialization and recurses on the common linear premises.
-Both their types and grades must agree in order. A direct local competing
-with a global, different premise lists, unresolved parameters or cycles
-can prevent a plan. The whole mixed plan shares a work budget of 16,384.
-If matching fixes a parameter at `3`, a graph supplying `add 1 2` can
-pass LF conversion but falls outside this plan.
+The first matching declaration sets the order of the shared linear
+premises. Each alternative must require the same types with the same
+multiplicities, including grades within those types. A direct local
+competing with a global, unequal demands, unresolved parameters or
+cycles can prevent a plan. A linear `nat` premise is independent only
+if dropping its index binder and weakening back recovers every later
+premise and the result. The whole mixed plan shares a work budget of
+16,384. If matching fixes a parameter at `3`, a graph supplying
+`add 1 2` can pass LF conversion but falls outside this plan.
 
 #### Choosing a declaration
 
@@ -472,18 +475,25 @@ Insert these lines before `%synth` in [Route](examples/route.no).
 
 ```no
 collect : {0 a : type} -> {0 n : nat} -> vec n a -o vec n a -o chunk n a.
-seal : pi (0 a : type) (0 n : nat). chunk n a -o vec n a -o out n a.
+seal : pi (0 a : type) (0 n : nat). vec n a -o chunk n a -o out n a.
 glue : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o chunk n a.
 ```
 
 Each arm can now choose `finish` or `seal`, then `pack`, `collect`
-or `glue`. The premises stay the same even though the erased argument
-orders differ. With six ways to order the inputs, the two arms give
+or `glue`. Both the erased parameters and the linear premises can be
+in different orders. With six ways to order the inputs, the two arms give
 `(2 × 3 × 6)² = 1,296` choices. The [test](tests/spine.py) uses
 
 ```no
-route = n a x y z => <seal a n (collect x y) z, finish (glue n a z y) x>.
+route = n a x y z => <seal a n z (collect x y), finish (glue n a z y) x>.
 ```
+
+The shared input order follows `finish`, with the chunk before the
+vector. Choosing `seal` moves the entire chunk derivation to its second
+argument. Repeated types match by occurrence, so the two inputs to
+`collect` keep their relative order. The producer undoes the exchange
+before writing the opening, which needs no additional words or gates
+for the change of order.
 
 For a table of `k > 1` eligible declarations, the opening supplies a
 zero-based ordinal `j` in declaration order and a slack value. The

@@ -694,18 +694,28 @@ reading the arguments back out recovers the accepted full record.
 For mixed binders, [Pattern.lean](Pattern.lean) matches each required
 result against the output of a declaration to determine its erased
 arguments. Several declarations can share a tree of premises when the
-specialized input types and grades agree in order. [ChoiceTape.lean](ChoiceTape.lean)
-checks one ordinal per [nontrivial choice](../BACKEND.md#choosing-a-declaration).
+specialized linear input types form the same multiset.
+`Pattern.Exchange.align_iff` characterizes this test. The first remaining
+occurrence of the required type supplies each argument. The permutation
+moves whole subtrees, including their nested head choices. `undo_move`
+and `move_undo` prove that the two operations are inverse.
+A linear natural premise must pass [strengthening](IndexEvents.lean)
+on every later premise and the result.
+[ChoiceTape.lean](ChoiceTape.lean) checks one ordinal per
+[nontrivial choice](../BACKEND.md#choosing-a-declaration).
 Each entry retains the declaration and its erased arguments.
 `ChoiceTape.exact_iff` characterizes the accepted private words for
 each selection when the public slots are fixed.
 
 [PlanTree.lean](PlanTree.lean) checks every candidate and assigns the
-linear reads. `PlanTree.complete` gives a sequence of 256-bit cells for every
-legal combination of heads and input permutation within a validated
-application tree. Storing those cells at the block's declared offset
-satisfies its gates and recovers the chosen term. Each additive arm
-must exhaust the whole linear context independently.
+linear reads. `PlanTree.filled` proves that the selected order preserves
+total weight and count, and reading back the assembled term recovers
+the original choices and addresses. `PlanTree.complete` gives a sequence
+of 256-bit cells for every legal combination of heads and input
+permutation within a validated application tree. Storing those cells
+at the block's declared offset satisfies its gates and recovers the
+chosen term. Each additive arm must exhaust the whole linear context
+independently.
 `PlanTree.unique` concerns one fixed mixed plan. Two accepted full
 records reconstruct the same annotated proof exactly when the records
 are equal. The goal can have many such proofs.

@@ -2,13 +2,162 @@ import IndexEvents
 
 /- Select a public application tree from a source telescope alone.
    A leaf is a typed linear read or a finite choice of fully specialized
-   declarations. Every candidate at a leaf has the same premises. -/
+   declarations with a common multiset of linear premises. -/
 namespace No.Pattern
 open Index
 
+-- Each digit selects a position in the remaining list. Selecting the
+-- first still available occurrence of a type keeps repeats in order.
+namespace Exchange
+
+def align [BEq α] (xs : List α) : List α → Option (List Nat)
+  | [] => if xs.isEmpty then some [] else none
+  | y::ys => do
+    let i ← xs.idxOf? y
+    return i :: (← align (xs.eraseIdx i) ys)
+
+def move : List Nat → List α → List α
+  | [], xs => xs
+  | i::is, xs =>
+    match xs[i]? with
+    | some x => x :: move is (xs.eraseIdx i)
+    | none => xs
+
+def undo : List Nat → List α → List α
+  | [], xs => xs
+  | _::_, [] => []
+  | i::is, x::xs =>
+    if i ≤ xs.length then (undo is xs).insertIdx i x else x::xs
+
+private theorem restore {xs : List α} {i x} (hit : xs[i]? = some x) :
+    (xs.eraseIdx i).insertIdx i x = xs := by
+  induction xs generalizing i with
+  | nil => simp at hit
+  | cons a as ih =>
+    cases i with
+    | zero => simp at hit; simp [hit]
+    | succ i =>
+      change as[i]? = some x at hit
+      simp [ih hit]
+
+theorem perm (ns : List Nat) (xs : List α) : xs.Perm (move ns xs) := by
+  induction ns generalizing xs with
+  | nil => simp [move]
+  | cons i is ih =>
+    rw [move]
+    split
+    next x hit =>
+      have inside := (List.getElem?_eq_some_iff.mp hit).choose
+      have bound : i ≤ (xs.eraseIdx i).length := by
+        rw [List.length_eraseIdx_of_lt inside]; omega
+      have first := List.perm_insertIdx x (xs.eraseIdx i) bound
+      rw [restore hit] at first
+      exact first.trans (.cons x (ih _))
+    · exact .refl _
+
+@[simp] theorem undo_move (ns : List Nat) (xs : List α) : undo ns (move ns xs) = xs := by
+  induction ns generalizing xs with
+  | nil => rfl
+  | cons i is ih =>
+    rw [move]
+    split
+    next x hit =>
+      have inside := (List.getElem?_eq_some_iff.mp hit).choose
+      rw [undo,← (perm is _).length_eq,List.length_eraseIdx_of_lt inside,
+        if_pos (by omega),ih,restore hit]
+    next hit =>
+      have := List.getElem?_eq_none_iff.mp hit
+      cases xs with
+      | nil => rfl
+      | cons x xs =>
+        rw [undo,if_neg (by simp at this; omega)]
+
+@[simp] theorem move_undo (ns : List Nat) (xs : List α) : move ns (undo ns xs) = xs := by
+  induction ns generalizing xs with
+  | nil => rfl
+  | cons i is ih =>
+    cases xs with
+    | nil => rfl
+    | cons x xs =>
+      have len := (perm is (undo is xs)).length_eq
+      rw [ih] at len
+      rw [undo]
+      split
+      next ok =>
+        rw [move,List.getElem?_insertIdx_self,len,if_pos ok,List.eraseIdx_insertIdx_self,ih]
+      next bad =>
+        have large : (x::xs).length ≤ i := by simp; omega
+        rw [move,List.getElem?_eq_none_iff.mpr large]
+
+theorem move_map (ns : List Nat) (xs : List α) (f : α → β) :
+    move ns (xs.map f) = (move ns xs).map f := by
+  induction ns generalizing xs with
+  | nil => rfl
+  | cons i is ih =>
+    have drop : (xs.map f).eraseIdx i = (xs.eraseIdx i).map f := by
+      simp [List.eraseIdx_eq_take_drop_succ]
+    rw [move,move,List.getElem?_map,drop,ih]
+    cases xs[i]? <;> rfl
+
+private theorem first [BEq α] [LawfulBEq α] {xs : List α} {i x}
+    (hit : xs.idxOf? x = some i) : xs[i]? = some x := by
+  induction xs generalizing i with
+  | nil => simp at hit
+  | cons a as ih =>
+    rw [List.idxOf?_cons] at hit
+    split at hit
+    next he => simp at he hit; subst i; simp [he]
+    · obtain ⟨j,got,rfl⟩ := Option.map_eq_some_iff.mp hit
+      exact ih got
+
+theorem aligned [BEq α] [LawfulBEq α] {xs ys : List α} {ns}
+    (ok : align xs ys = some ns) : move ns xs = ys := by
+  induction ys generalizing xs ns with
+  | nil => cases xs <;> simp_all [align,move]
+  | cons y ys ih =>
+    simp [align,Option.bind_eq_some_iff] at ok
+    obtain ⟨i,hit,order,next,rfl⟩ := ok
+    rw [move,first hit]
+    exact congrArg (List.cons y) (ih next)
+
+theorem align_iff [BEq α] [LawfulBEq α] {xs ys : List α} :
+    (align xs ys).isSome ↔ xs.Perm ys := by
+  constructor
+  · intro ok
+    obtain ⟨ns,found⟩ := Option.isSome_iff_exists.mp ok
+    exact aligned found ▸ perm ns xs
+  · intro p
+    induction ys generalizing xs with
+    | nil => cases xs <;> simp_all [align]
+    | cons y ys ih =>
+      have inside : y ∈ xs := p.mem_iff.mpr (by simp)
+      have found : (xs.idxOf? y).isSome := by simp [Option.isSome_iff_ne_none,inside]
+      obtain ⟨i,hit⟩ := Option.isSome_iff_exists.mp found
+      have prev := (List.perm_cons_erase inside).symm.trans p
+      rw [List.erase_eq_eraseIdx,hit] at prev
+      obtain ⟨ns,next⟩ := Option.isSome_iff_exists.mp (ih prev.cons_inv)
+      simp [align,hit,next]
+
+#print axioms perm
+#print axioms undo_move
+#print axioms move_undo
+#print axioms move_map
+#print axioms aligned
+#print axioms align_iff
+end Exchange
+
+-- Only heads whose argument order differs from the first need an entry.
+-- Each key names a lexical declaration, including its local offset.
+abbrev Orders := Std.HashMap Nat (List Nat)
+
+def owner : Proof → Nat
+  | .localVar i => i
+  | .atTy _ _ f | .atNat _ _ f _ | .atMotive _ _ f => owner f
+  | _ => 0
+
 inductive Tree where
   | port (a : Ty)
-  | heads (es : List Proof)
+  | heads (es : List Proof) (orders : Orders)
   | app (domain : Ty) (fn arg : Tree)
 
 -- Erased parameters are initially unknown. A position in the result
@@ -127,19 +276,26 @@ mutual
   termination_by structural xs
 end
 
--- The result must have a rigid head. Function parameters after the
--- erased prefix are ordinary linear obligations, in declaration order.
-private def output : Ty → Nat → Option (Ty × Nat)
-  | .arr .one _ b,i => output b (i+1)
-  | a@(.base _),i | a@(.family ..),i => some (a,i)
-  | _,_ => none
+-- One decomposition before and after specialization. A directly written
+-- nat and a type parameter instantiated at nat both introduce an index
+-- binder. It is a movable premise only if the entire codomain is a
+-- weakening, including any later premises referring to outer indices.
+private def spine : Ty → Option (List Ty × Ty)
+  | .arr .one a b => do
+    let (ds,r) ← spine b
+    return (a::ds,r)
+  | .pi .one b => do
+    let (ds,r) ← spine b
+    return (.base .nat :: (← ds.mapM IndexEvents.strengthen?),← IndexEvents.strengthen? r)
+  | a@(.base _) | a@(.family ..) => some ([],a)
+  | _ => none
 
-private def parameters : Ty → Nat → Nat → Option (Ty × Nat × Answers)
+private def parameters : Ty → Nat → Nat → Option (Ty × Answers)
   | .allTy b,n,t => parameters b n (t+1)
   | .pi .zero b,n,t => parameters b (n+1) t
   | a,n,t => do
-    let (pat,arity) ← output a 0
-    return (pat,arity,⟨Array.replicate n none,Array.replicate t none⟩)
+    let (_,pat) ← spine a
+    return (pat,⟨Array.replicate n none,Array.replicate t none⟩)
 
 private abbrev Work := StateT Nat Option
 
@@ -179,39 +335,35 @@ private def specialize (head : Ty) (id : Nat) (s : Answers) : Work (Ty × Proof)
     | _ => failure
   return (a,e)
 
--- A previously ordinary premise can specialize to nat. Recover it
--- only if weakening reconstructs the entire remaining codomain.
-private def domains : Nat → Ty → Option (List Ty)
-  | 0,_ => some []
-  | k+1,.arr .one a b => return a :: (← domains k b)
-  | k+1,.pi .one b => return .base .nat :: (← domains k (← IndexEvents.strengthen? b))
-  | _,_ => none
-
 -- Group only after replaying all erased arguments. Source order fixes
 -- the head ordinals. A declaration has a single lexical address and
 -- the matcher provides at most one specialization for that address.
 private structure Heads where
   inputs : List Ty
   terms : List Proof
+  orders : Orders
   height : Nat
 
 private def select (locals globals : List Ty) (goal : Ty) : Work (Option Heads) := do
   let mut found := none
   for a in globals, i in [:globals.length] do
     spend
-    let some (pat,arity,s) := parameters a 0 0 | continue
+    let some (pat,s) := parameters a 0 0 | continue
     let some args := matchTy {} pat goal s | continue
     let (t,e) ← specialize a (locals.length+i) args
-    let some ds := domains arity t | failure
+    let some (ds,_) := spine t | failure
     -- Deferred arithmetic equalities must agree after specializing.
     -- PlanTree.valid checks the assembled terms against the full scope.
     if t = ds.foldr (arrow .one) goal then
       let height := 1+args.indices.size+args.types.size
       match found with
-      | none => found := some (Heads.mk ds [e] height)
+      | none => found := some (Heads.mk ds [e] {} height)
       | some prev =>
-        guard (ds = prev.inputs)
-        found := some ⟨ds,e::prev.terms,max height prev.height⟩
+        let mut orders := prev.orders
+        if ds ≠ prev.inputs then
+          let some ns := Exchange.align prev.inputs ds | failure
+          orders := orders.insert (owner e) ns
+        found := some ⟨prev.inputs,e::prev.terms,orders,max height prev.height⟩
   return found
 
 private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
@@ -225,13 +377,20 @@ private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
       guard found.isNone
       return (.port goal,1)
     let some head := found | failure
-    let mut tree := Tree.heads head.terms.reverse
-    let mut height := head.height
+    let mut tree := Tree.heads head.terms.reverse head.orders
+    let mut heights := []
     for a in head.inputs do
       let (arg,h) ← build locals globals (goal::path) a depth
-      height := max height h + 1
-      guard (height ≤ 256)
+      heights := h :: heights
       tree := .app a tree arg
+    -- Moving a deep child to an earlier argument increases its height
+    -- in a left-associated application. Charge the worst legal order.
+    let hs := heights.reverse
+    let extent := fun xs : List Nat => xs.foldl (fun h x => max h x + 1) head.height
+    let mut height := extent hs
+    for (_,order) in head.orders do
+      height := max height (extent (Exchange.move order hs))
+    guard (height ≤ 256)
     return (tree,height)
 
 -- The caller shares this budget across the entire public statement.

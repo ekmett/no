@@ -393,14 +393,62 @@ with tempfile.TemporaryDirectory() as tmp:
              "%synth use : pi (0 a : type). a -o tag a.")
     assert encode("a x => left a x")[1] != encode("a x => right a x")[1]
 
-    # Matching result types are insufficient. Premise order, nested
+    # A selected head can reorder whole subtrees. The two occurrences
+    # of p 3 keep their relative positions, including across the nested
+    # choice of k or j, and g retains its own erased argument.
+    plan_for(families + "k : p 5 -o p 4. j : p 5 -o p 4. "
+             "f : p 3 -o p 4 -o p 3 -o q 3. "
+             "g : pi (0 n : nat). p 4 -o p n -o p n -o q n. "
+             "%synth use : p 3 -o p 5 -o p 3 -o q 3.")
+    openings = set()
+    for a, b in permutations("xz"):
+        for op in ("k", "j"):
+            nested = f"({op} y)"
+            first = boundary(f"x y z => f {a} {nested} {b}")
+            moved = boundary(f"x y z => g 3 {nested} {a} {b}")
+            # Only the outer head's ordinal and slack change.
+            assert first[3:] == moved[3:]
+            openings.update((tuple(first), tuple(moved)))
+    assert len(openings) == 8
+    graph, _, _ = prove("reordered", "x y z => g 3 (j y) z x")
+    reject_graph(swap_vars(graph, 0, 1))
+    compile_term("x y z => g (add 1 2) (j y) z x")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # The two premise types differ only in a nested binder grade.
+    # Exchanging them must also exchange their lexical addresses.
+    plan_for(families + "f : (p 3 -o p 4) -o (p 3 -> p 4) -o q 3. "
+             "g : (p 3 -> p 4) -o (p 3 -o p 4) -o q 3. "
+             "%synth use : (p 3 -o p 4) -o (p 3 -> p 4) -o q 3.")
+    first = boundary("x y => f x y")
+    moved = boundary("x y => g y x")
+    assert first != moved and first[3:] == moved[3:]
+
+    # Both n occurrences refer to the erased parameter, even under
+    # the live natural binder. Removing the latter shifts n back.
+    plan_for(families + "c : p 1 -o nat. "
+             "f : pi (0 n : nat). nat -o p n -o q n. "
+             "g : {0 n : nat} -> p n -o nat -o q n. "
+             "%synth use : p 1 -o p 3 -o q 3.")
+    first = boundary("x y => f 3 (c x) y")
+    moved = boundary("x y => g y (c x)")
+    assert first != moved and first[3:] == moved[3:]
+
+    # A live natural that occurs in a later premise cannot be exchanged
+    # as an independent argument, even when the final result is fixed.
+    source.write_text(families + "g : pi (1 n : nat). p n -o q 0. "
+                      "%synth use : p 3 -o q 0.")
+    compile_term("x => g 3 x")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Matching result types are insufficient. Multiplicities, nested
     # grades and overlap with a direct local read also matter.
     # Four demands for three inputs must fail before a carry can make
     # 1 + 1 + 1 + 4 look like 1 + 2 + 4.
     for clause in [
         "k : pi (0 n : nat). p n -o q n. %synth use : p 4 -o q 3.",
         "k : pi (0 n : nat). p n -> q n. %synth use : p 3 -o q 3.",
-        "f : p 3 -o p 4 -o q 3. g : p 4 -o p 3 -o q 3. %synth use : p 3 -o p 4 -o q 3.",
+        "f : p 3 -o p 4 -o q 3. g : p 4 -o p 4 -o q 3. %synth use : p 3 -o p 4 -o q 3.",
         "f : (p 3 -o p 4) -o q 3. g : (p 3 -> p 4) -o q 3. %synth use : (p 3 -o p 4) -o q 3.",
         "f : p 3. %synth use : p 3 -o p 3.",
         "k : pi (0 n : nat). q (add n 1) -o q n. %synth use : q 0.",
@@ -415,10 +463,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # ordinals skip unrelated declarations and preserve erased arguments.
     route = Path(__file__).resolve().parents[1] / "examples" / "route.no"
     extra = ("collect : {0 a : type} -> {0 n : nat} -> vec n a -o vec n a -o chunk n a.\n"
-             "seal : pi (0 a : type) (0 n : nat). chunk n a -o vec n a -o out n a.\n"
+             "seal : pi (0 a : type) (0 n : nat). vec n a -o chunk n a -o out n a.\n"
              "glue : pi (0 n : nat) (0 a : type). vec n a -o vec n a -o chunk n a.\n")
     plan_for(route.read_text().replace("%synth", extra + "%synth"))
-    body = "n a x y z => <seal a n (collect x y) z, finish (glue n a z y) x>"
+    body = "n a x y z => <seal a n z (collect x y), finish (glue n a z y) x>"
     _, short, _ = prove("choices", body, "route")
     for path, compact in ((full, False), (short, True)):
         left = record("aaa", (4, 2, 1), compact=compact).split()[1:]

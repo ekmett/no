@@ -9,7 +9,9 @@ The checker determines what must hold for that evidence, independently
 of its origin. The tape records shared computations and carries weights
 back through them once the proof challenges are known. The aim is a
 STARK-style proof that a small independent verifier can check without
-repeating search or reading the entire execution.
+repeating search or reading the entire execution. Today `no-check`
+can replay supplied evidence without search. For a fresh opening,
+the linked arithmetic verifier still processes every integer.
 
 Run [the demo](demo.sh) from a checkout with Rust, Cargo and Bash.
 
@@ -43,12 +45,19 @@ both uses add at the same wire.
 
 The [running experiment](PROOFS.md#affine-tape-experiment) uses the same
 public rule twice. A [compact integer opening](PROOFS.md#compact-integer-openings)
-omits the outputs of fresh sums and products. A residual trace omits
-only the affine defining rows. Rust and Lean reconstruct the integers
-independently.
-The linked verifier checks the omitted equations exactly. Their operations
-still carry weights backward from later rows, without spending a row weight
-of their own.
+omits the outputs of fresh sums and products. Rust and Lean reconstruct
+the integers independently. A residual trace omits only affine defining
+rows. Their operations still carry weights backward from later rows,
+without spending a row weight of their own. The linked verifier checks
+the omitted equations exactly.
+
+The [tape law](formal/AffineTape.lean) relates an affine form `a` on
+the wires to its pullback on retained inputs `b`. Those inputs include
+the values at nonlinear cuts.
+
+```
+eval(pullback(a), b) = eval(a, replay(b))
+```
 
 After lowering comparisons to ring equations, overlap drops from 19 active
 rows to 8. Padding to a power of two now takes 8 rows instead of 32.
@@ -59,15 +68,20 @@ evaluation and reverse accumulation must produce identical proofs.
 The [compact verifier](proof/src/tape/boundary.rs) reuses storage as soon
 as a word has served its last reader and entered the hash in declaration
 order. A late definition at the front of that order can keep many values
-live. Even a narrow live set still requires processing every integer.
-Can the verifier authenticate just the required linear combinations?
+live.
+[Reordering destinations](PROOFS.md#ordering-destinations-by-definition)
+cut peak integer scratch from 197 words to three in one signed example.
+Total proof time and peak process memory barely changed. The default
+keeps the original order. Can the verifier authenticate just the required
+linear combinations?
 
 [Signed scaling](examples/signed.no) uses the same proof machinery.
-The [source link](formal/SignedText.lean) checks the recovered arguments
-over integers. Bias and wider arithmetic scratch let the natural ring
-plan express the signed equations while retaining the original bounds.
-This changes the statement and the size of the plan. Choosing a compact
-opening for that plan changes only how the assignment is transmitted.
+Bias and wider arithmetic scratch let the natural ring plan express
+signed equations. For a [generated plan](formal/SignedText.lean), a
+tuple has a record exactly when it satisfies the decoded query and
+every argument and intermediate fits the selected width. A product
+can overflow even if a later subtraction cancels it. For that plan,
+each accepted tuple fixes both the full record and the compact payload.
 
 Compare four costs separately.
 
@@ -105,11 +119,13 @@ For two checked assignments under one plan, the
 [prover](PROOFS.md#producing-a-proof-from-two-checked-records) uses
 `Δ(xy) = y₀ Δx + x₁ Δy` to pull weights across changed products.
 Folding the old operands into a constant term leaves one reverse sweep
-in the current field. [DeltaSweep.lean](formal/DeltaSweep.lean) gives
-the two-endpoint identity for the five residual openings. Nonlinear
-rows stay committed. Sparse changes reduce the stored coefficients,
-but both assignments still undergo exact checking. Can a sequence of
-verified edits reduce the work of preparing those endpoints?
+in the current field. [Sparse replay](formal/SparseSweep.lean) recovers
+all five openings in either layout. Nonlinear rows stay committed.
+For one sparse edit, the [benchmark](PROOFS.md#producing-a-proof-from-two-checked-records)
+took 0.90 ms to build and open the residual trace with one sweep,
+down from 2.06 ms with two. In the smaller end-to-end comparison,
+proof time barely changed. Both assignments still undergo exact
+checking. Can verified edits reduce the work of preparing those endpoints?
 
 ## Decisions that need evidence
 
@@ -124,7 +140,7 @@ verified edits reduce the work of preparing those endpoints?
 | Sampling without replacement and stationary MCMC | Use a live interval set. Local replay and mutation are policies for finding witnesses. | Compare exact root draws with adaptive runs. A removed leaf has zero reverse probability. A stationary sampler needs a separate fixed-support mode and a justified acceptance rule. |
 | A proof of existence, a first result and uniqueness | Expose three different judgments. Check positive evidence of exclusion where available. | Compare a forced-move proof with two explicit rivals and a branching certificate. Failure to find a rival is inconclusive. |
 | Linear resources and implementation sharing | Keep types and neutral variables at stable levels while consuming live hypotheses. Share code and immutable values. | Applying both projections in sequence must fail. Supplying one projection per additive branch must succeed with matching residuals. |
-| Fast evaluator and a trusted JIT | Keep an executable reference semantics. Check a preservation law before specializing. | Extend the continuation law to open terms, effects and divergence. Identify observations for which a quotient is a congruence. |
+| Fast evaluator and a trusted JIT | Keep an executable reference semantics. Check a preservation law before specializing. | Compare a native backend to the [checked compiler](LF.md#quotients-for-interrupted-execution) on open terms, ordered reads, faults and waits inside caller segments. |
 
 ## Work packages in dependency order
 
@@ -162,10 +178,21 @@ preserves the instantiated result and the [projected linear residual](formal/Eli
 for a saturated application at the constructor's own indices.
 [Forward reductions](formal/Positivity.lean) preserve the constructor
 check and recursive positions under an ordered signature. Symmetric
-conversion can introduce a syntactically forbidden occurrence. Next
-derive the order and operand premises from LF checking, establish
-semantic positivity and relate conversion to the evaluators. Check the
-trusted quotient equations before extending the consistency argument.
+conversion can introduce a syntactically forbidden occurrence.
+
+The [event reader](formal/DataOrder.lean) establishes declaration
+order for its opaque signatures. When the graph root applies an
+ordinary case to a fully applied constructor, [replay](formal/CaseFlow.lean)
+recovers the operand flows and preserves the linear residual. A closed
+natural index can match by [evaluation](formal/DataStep.lean).
+Derive typing for the reduct and relate the step to Rust evaluation.
+Extend this work to open conversion, dependent cases, induction and
+semantic positivity.
+
+The [quotient representative law](formal/Quotient.lean) checks the
+installed signatures and usage under explicit operand assumptions.
+Derive those assumptions from typing before extending the consistency
+argument.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
 of `void` are impossible and show that successful checking implies the
@@ -176,11 +203,13 @@ postulates changes the signature and makes the claim false.
 [The Twelf target](TWELF.md) extends these obligations to open
 derivations. A mode states which arguments a relation must produce.
 A world describes admissible contexts. Each successful output must
-meet its own resource contract. [Typed rule trees](formal/Totality.lean) now have a totality theorem
-and an executable STLC instance. Next prove that an LF signature and
-its checked projections elaborate to a tree satisfying the two hypotheses.
-This requires tying each matrix to its clause and deriving all live
-output obligations, including for implicit parameters.
+meet its own resource contract. The [preservation example](TWELF.md#preservation-under-a-repeated-block)
+admits mixed linear and reusable typing hypotheses. It still requires
+a generic block for a fresh lambda binder. Extend it to local evaluation
+rules and prove descent for mutual calls. [Typed rule trees](formal/Totality.lean)
+have a totality theorem and an executable STLC instance. To derive its
+hypotheses from the signature, tie each matrix to its clause and
+derive all live output obligations, including for implicit parameters.
 
 ### 2. Stabilize explicit evidence
 
@@ -192,15 +221,17 @@ paired with linear refutation evidence. A term of `not A` can participate
 in a cut. A function `A -> void` alone does not supply that evidence.
 
 The [standalone LF checker](src/verify.rs) builds independently of the
-solver. Its [explicit graph](LF.md#replaying-compiled-lf-evidence) records
-the term, goal and transitive dependencies. Replay checks the source
-and imports again, then checks the explicit proof directly.
+solver. [Library loading](src/core/library.rs) checks bundled declarations
+against the primitive kernel. An [explicit graph](LF.md#replaying-compiled-lf-evidence)
+records the term, goal and transitive dependencies. Replay checks the
+source and imports again, then checks the explicit proof directly.
 For the [supported fragment](BACKEND.md#fixed-width-events),
-[Lean](formal/EventText.lean) decodes the source, graph and typing events
-and derives the quantitative judgment for that graph. Next, connect the
-declarations to a versioned module interface and relate Rust replay
-to the declarative judgment for the full language. Keep inferred
-parameters, hole filling, renaming and branch heuristics outside the
+[Lean replay](formal/EventUsage.lean) derives a scoped, typed reading
+of the decoded graph and its exact resource use from the rows. The
+arithmetic planner still annotates the graph to build its equations.
+Next connect the declarations to a versioned module interface and prove
+agreement with Rust parsing, elaboration and traversal. Keep parameter
+inference, hole filling, renaming and branch heuristics outside the
 trusted core.
 
 **Exit test.** Replay [transpose](examples/transpose.no), [tensor](examples/tensor.no)
@@ -219,12 +250,23 @@ frontier separate from deterministic observations. Different addresses
 can describe the same derivation. Different derivations can return the
 same value.
 
-[`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers) exhausts
-the paths of a finite scalar query and groups checked successes by
-ground arguments in source order. It samples the resulting keys uniformly
-without replacement. This gives a reference distribution over the
-observed support. Can we sample the same distribution before storing
-the entire table, even when several derivations return one answer?
+[`--draw-answers`](RELATIONS.md#drawing-distinct-scalar-answers) groups
+checked successes by their typed ground arguments in source order.
+Four paths returning `p 1` and one returning `p 2` give two equally
+likely first answers under the fair-bit model. A [depth-first walk](PERFORMANCE.md#collecting-checked-support)
+can fill the table for a single bounded arithmetic definition.
+Traced and weighted runs use the interval decoder. Both exhaust their
+search before drawing without replacement from the same sorted keys.
+Unresolved branches block the draw.
+
+Can we draw earlier? [Lean's sparse shuffle](formal/AnswerShuffle.lean)
+gives each remaining key the same chance after any feasible prefix,
+given uniform slot choices and exact membership. For a [bounded signed
+plan](formal/SignedSupport.lean), test each private completion at the
+chosen width. If the first witness overflows, another may still justify
+the key. Relate the [experimental Rust sampler](src/solver/ambient.rs)
+to that law, including suspension and resumption inside a membership
+test.
 
 Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
 distinguishes a resident object from a verified opening. In
@@ -237,24 +279,32 @@ dependency list. Independent children can replay in parallel. A parent
 may consume a proposed result before validation, but the final decision
 waits for every link. No dependency can be justified by a cycle of guesses.
 
-The [current checkpoint cache](src/checkpoint.rs) restores a complete
-solver state at the first changed semantic edge. The [first incremental
-queries](src/db.rs) track finite domain support inside permutation groups.
+The [checkpoint cache](src/checkpoint.rs) restores a complete solver
+state at the first changed semantic edge. The [support queries](src/db.rs)
+track finite domains inside permutation groups. [Dynamic replay](formal/DynamicReplay.lean)
+proves agreement with a cold scan across edits, even when an unchanged
+answer depends on a different set of cells.
 The four-by-four Sudoku regression used 133,504 cold solver steps and
 34,262 with both caches, yielding identical seeded intervals. A solver
 step counts a goal-processing iteration. It excludes copying and memo
 maintenance, so these counts alone cannot establish a wall-time speedup.
 
-The [affine solver](RELATIONS.md#sharing-integer-coordinates) transports
-bounds and exclusions through signed translations and reflections.
-It rebuilds the forest from the current delayed equations. Compare the
-cost of that rebuild with retaining reversible links and relocating
-observers at each union. Both methods must recover the same assignments
-in the original coordinates. The [factor graph](RELATIONS.md#searching-through-a-shared-coordinate)
-keeps those coordinates available for a different decision. Fixing one
-shared coordinate can split the remaining search into independent groups.
-Compare separator choices by total projection, search and reconstruction
-cost, including [reuse across revisions](RELATIONS.md#reusing-complete-component-answers).
+The [affine solver](RELATIONS.md#sharing-integer-coordinates) reduces
+dimension by writing each linked variable as `x = ±r + b`. It transports
+bounds and exclusions to the representative `r`. Compare rebuilding
+the forest with retaining reversible links and
+[relocating observers](PERFORMANCE.md#signed-affine-observers) through
+the inverse view at each union.
+
+Keep the [factor graph](RELATIONS.md#choosing-a-separator) on the
+original wires. Trying a few values of a shared coordinate can separate
+independent groups more cheaply than propagating over a joint domain.
+Compare the cost of rejecting a candidate by bounds, residues or a
+split, including planning, search and reconstruction. Given complete
+local tables, [joining components](formal/ComponentRows.lean) restores
+live pins and preserves every full witness. Several witnesses can still
+produce the same answer key. Derive local completeness from traversal
+and check [reuse across revisions](RELATIONS.md#reusing-complete-component-answers).
 
 **Exit test.** Compare cold and incremental replay with the same random
 draws. Require identical evidence and live intervals with sufficient fuel.
@@ -269,10 +319,15 @@ Follow the [backend design](BACKEND.md). Freeze a bounded integer record
 before choosing the characteristic. The first pass also records exactly
 which comparison, address or constructor was selected. Translate true
 integer obligations to range and carry checks. Extend the reverse sweep
-from openings to constraint evaluation. At each nonlinear boundary,
-account for the degree of the recomputed expression and any discrepancy
-away from the trace domain. The language's contrapositive transformation
-has a separate cut law.
+from openings to constraint evaluation. The language's contrapositive
+transformation has a separate cut law.
+
+For columns `X` and `Y` of degree below `n`, let `P` interpolate the row
+products on `n` roots of unity. Then `XY = P + (Tⁿ − 1)D`. The correction
+disappears on those roots but contributes to the quotient.
+[ProductCut.streamed](formal/ProductCut.lean) derives the quotient
+and composition degree bounds from successful compact replay in either
+layout under the field and domain hypotheses.
 
 The [arithmetic proof chain](formal/README.md#from-scalar-clauses-to-arithmetic-gates)
 now covers resolved clauses through exact checking and the full-domain
@@ -291,13 +346,19 @@ Two obligations govern the next implementation steps.
   with a fixed tree, each additive arm checks its own permutation.
   Grouping reads by type lets one sum per group enforce exact use.
   [Alternative declarations](BACKEND.md#choosing-a-declaration) can
-  share the same ordered premises. Both linkers still check every
-  integer equation. Extend the source-only approach to heads with
-  different premises, conversion and dependent eliminators.
-- **Projection.** Replace linear replay of the integer vector
-  with a binding proof of the same bounded row evaluations. Preserve exact side checks or
-  discharge them with their own range proofs. Refine the [sampled oracle theorem](formal/SampledTrace.lean) to the
-  concrete verifier and account for all transcript retries. The [candidate bound](SOUNDNESS.md)
+  share the same linear premises in different orders. Both linkers
+  still check every integer equation. Extend the source-only approach
+  to heads requiring different premise types or multiplicities, then
+  handle conversion and live dependencies in eliminators.
+- **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
+  residual column openings to
+  [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)
+  on the committed bytes. Bind all three replies to the same bounded
+  integers fixed before field selection. Measure verifier reads as the
+  affine prefix grows at fixed residual size. Preserve exact side checks
+  or discharge them with their own range proofs. Refine the
+  [sampled oracle theorem](formal/SampledTrace.lean) to the concrete verifier and
+  account for all transcript retries. The [candidate bound](SOUNDNESS.md)
   isolates the error from selecting the characteristic.
 
 **Exit test.** Change one address, branch guard, carry, reduction, lookup
@@ -364,15 +425,19 @@ but cannot establish zero knowledge.
 
 ### 7. Formalize the connected path
 
-The [first Lean specifications](formal/README.md) establish the algebraic
-column link, independent gate replay, incremental reuse, projection and
-gluing local assignments into a global one. Next prove that the executable
-representation refines these abstract operations. Connect these results to the kernel via checked
-quotation and arithmetic semantics. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
+The [Lean specifications](formal/README.md) connect decoded statements,
+bounded records and column openings. The [integer](formal/ExactPeak.lean)
+and [field](formal/SlotPeak.lean) storage proofs certify minimum slot
+counts for checked schedules at a fixed order. Next relate the actual
+allocator, limb operations and serialized records to those models.
+Connect these results to the kernel via checked quotation and arithmetic
+semantics. [Auth's Lean replay proof](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/lean/AuthReplay.lean#L46-L96)
 is a useful model for separating representation and binding assumptions.
-Extend to the compiler and quotient observers only after the operational
-semantics is explicit. Existing regression tests provide examples and
-counterexamples for these theorems. They do not constitute formal verification.
+The [compiler example](examples/compiler.no) now preserves finite
+observations of streaming callers, including waits inside an expression.
+Its generators must still return a command. Model a generator that can
+itself block. Use executable comparisons to find counterexamples and
+prove the refinement for every input in the stated fragment.
 
 ## Reproduction
 
