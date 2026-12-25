@@ -99,6 +99,12 @@ jobs:
       - name: Audit transitive axioms for every specification
         if: env.FULL == 'true'
         run: ./formal/check.sh
+      - name: Check native projection proofs with the compiled Lean verifier
+        if: env.FULL == 'true'
+        run: |
+          proof/lean/build.sh
+          python3 tests/lean_projection.py proof/target/release/no-replay \
+            proof/lean/.lake/build/bin/no-lean-projection
       - name: Compare Lean usage decisions to checking and proof replay
         if: env.FULL == 'true'
         run: |

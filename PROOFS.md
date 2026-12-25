@@ -1086,6 +1086,12 @@ Choose the check according to the claim you need.
   assignments. It checks the integer gates and their ring reductions
   without a prior commitment, nonce or FRI proof.
 
+For an independent check of the same proof bytes, build
+[`no-lean-projection`](proof/lean/README.md) and pass it the same
+`--verify-projection` arguments. Lean derives the challenges and checks
+the linked projection. The two executables share the pinned BLAKE3
+and SHAKE256 implementations.
+
 The library exposes the same choices through `verify_fri(..., None)`,
 `verify_fri(..., Some((record, nonce)))` and `plan.replay(records, None)`,
 respectively. A successful transcript check alone establishes no integer
