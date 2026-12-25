@@ -11,7 +11,7 @@ import CoreText
 import ChuReader
 import CompareText
 import AnswerOutput
-import SignedGraph
+import CheckedNaturalLink
 import Candidates
 
 private def isFlag (s : String) := s.startsWith "-"
@@ -241,12 +241,22 @@ private def commands : List Command := [
       "invalid plan, capacity or assignment" IO.print,
   positional "--link-ring" "GRAPH SOURCE ORIGINAL EXPANDED RECORD" fun args => do
     let [graph,source,original,expanded,inputs] := args | return 2
-    verdict (No.Compare.linkText (← read graph) (← read source)
-      (← read original) (← read expanded) (← read inputs))
-      "accept ring link" "rejected ring link",
+    let g ← read graph
+    let src ← read source
+    let plan ← read original
+    let ring ← read expanded
+    let record ← read inputs
+    if g.startsWith "NO-LF-1\n" then
+      output (No.CheckedNaturalLink.link g src plan ring record) "rejected ring link"
+    else
+      verdict (No.Compare.linkText g src plan ring record) "accept ring link" "rejected ring link",
   positional "--relation-values" "SOURCE PLAN ANSWER" fun args => do
     let [source,plan,answer] := args | return 2
-    let values := No.SourceText.relationValues (← read source) (← read plan) (← read answer)
+    let src ← read source
+    let original ← read plan
+    let row ← read answer
+    let values := if row.startsWith "NO-LF-1\n" then No.CheckedNaturalLink.graphValues src original row
+      else No.SourceText.relationValues src original row
     output (values.map No.Compare.words) "rejected relation answer",
   positional "--relation" "SOURCE PLAN RECORD" fun args => do
     let [source,plan,record] := args | return 2

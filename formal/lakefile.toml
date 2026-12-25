@@ -425,6 +425,7 @@ roots = [
   "PooledCalc",
   "SignedText",
   "SignedGraph",
+  "CheckedNaturalLink",
   "SignedOpening",
   "OpeningRanks",
   "SignedCertificate",

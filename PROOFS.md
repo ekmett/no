@@ -1245,6 +1245,59 @@ The file limits of 4,096 wires, 16,384 operations and
 256 KiB apply after expansion. The record command accepts one assignment.
 Recompute the projection bound on the new plan.
 
+### Two witnesses for one displayed answer
+
+The query below adds four private naturals in two expressions. It also
+displays `X` directly. The goal `pair 1 2 0` has two solutions in source
+order, `X Y J K = 0 1 2 0` and `0 1 0 1`. The plan allocates the product
+`K*2` before reading `J`. Using the plan's wire order for `%inputs` would
+therefore change the proof.
+
+Use the same build as in the triangle example. Draw one answer and
+compile its actual LF evidence. Give that graph directly to the natural
+witness producer. The verifier can recover the same certificate from
+the graph and compact opening.
+
+```sh
+d=$(mktemp -d)
+p="$d/pair.no"
+c=target/release/no
+check=target/release/no-check
+k=formal/.lake/build/bin/no-lean
+r=proof/target/release/no-replay
+cat > "$p" <<'EOF'
+pair : nat -> nat -> nat -> type = s t x =>
+  lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3).
+%query pair (X+Y) (J+(K*2)) X.
+EOF
+"$c" --draw-answers --seed 3 --proof "$p" > "$d/claim"
+"$check" --compile-proof "$d/claim" "$p" > "$d/graph"
+"$c" --air 16 "$p" > "$d/plan"
+"$k" --relation-values "$p" "$d/plan" "$d/graph" > "$d/record"
+"$k" --ring-plan "$d/plan" > "$d/ring"
+"$k" --ring-values "$d/plan" "$d/record" > "$d/full"
+"$r" --boundary "$d/ring" "$d/full" > "$d/open"
+root=$("$r" --commit "$d/ring" "$d/open" "$d/nonce")
+statement=$("$r" --prove-fri "$root" "$d/ring" "$d/open" "$d/nonce" "$d/proof")
+"$r" --verify-projection "$root" "$d/ring" "$d/open" "$d/nonce" "$statement" "$d/proof"
+"$k" --link-ring "$d/graph" "$p" "$d/plan" "$d/ring" "$d/open" > "$d/recovered"
+cmp "$d/claim" "$d/recovered"
+"$check" --verify-proof "$d/recovered" "$p"
+```
+
+Here `--verify-projection` checks the commitment, opening and sampled
+proof. `--link-ring` checks the natural plan and the source, including
+the LF declaration, query definitions, public tuple and ordered hidden
+inputs. Rust independently checks the recovered certificate against
+that query. Keep the same ring bytes and opening across checks.
+
+[The replay test](tests/judgment.py) also reads the other witness at
+`--range --bits 00011`. It rejects crossing the two graphs or openings
+even though their public tuples coincide. The expanded and residual
+layouts have 11 and 7 rows respectively. Both recover the 14-word
+integer record from 10 supplied words. These checks establish the
+chosen witness. They make no claim about the draw probabilities.
+
 ### Signed arithmetic
 
 The [signed example](examples/signed.no) scales `x` about a center by a

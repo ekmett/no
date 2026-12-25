@@ -194,6 +194,13 @@ theorem problemWith_inputs {src planText values d}
   simp [problemWith,Option.bind_eq_some_iff] at ok
   grind
 
+theorem problemWith_replace {src planText values d}
+    (ok : problemWith src planText values = some d) (xs : List Nat) :
+    problemWith src planText xs = some {d with inputs := xs} := by
+  simp [problemWith,guard,Option.bind_eq_some_iff] at ok ⊢
+  obtain ⟨name,q,slots,hidden,read,plan,decoded,pre,owned,p,linked,rfl⟩ := ok
+  exact ⟨name,q,slots,hidden,read,plan,decoded,pre,owned,p,linked,by simp⟩
+
 def problem (src planText record : String) : Option Problem := do
   let [line] := TextRecord.lines record | failure
   problemWith src planText (← TextRecord.decodeValues line)
@@ -224,12 +231,12 @@ private def assign (cells : Array (Option Nat)) (limit i n : Nat) :
     return cells.set i (some n)
   else failure
 
-private def reconstruct (d : Problem) : Option (List Nat) := do
+private def propose (d : Problem) (shown privateInputs : List Nat) : Option (List Nat) := do
   let limit := 2 ^ d.plan.width
   let mut cells := d.plan.slots.toArray
-  for arg in d.query.args, n in d.inputs do
+  for arg in d.query.args, n in shown do
     if let .var i := arg then cells ← assign cells limit i n
-  for i in d.hidden, n in d.inputs.drop d.query.args.length do
+  for i in d.hidden, n in privateInputs do
     cells ← assign cells limit i n
   for g in Scalar.gates d.formula do
     match g with
@@ -244,14 +251,22 @@ private def reconstruct (d : Problem) : Option (List Nat) := do
     if slot.isNone then values := values.push (← cell)
   return values.toList
 
+def reconstruct (d : Problem) (shown privateInputs : List Nat) : Option (List Nat) := do
+  let values ← propose d shown privateInputs
+  guard (readback d values = some (shown,privateInputs))
+  return values
+
+theorem reconstructed {d shown privateInputs values}
+    (ok : reconstruct d shown privateInputs = some values) :
+    readback d values = some (shown,privateInputs) := by
+  simp [reconstruct,Option.bind_eq_some_iff,guard] at ok
+  grind
+
 -- Reconstruction is untrusted. Check the resulting record and compare the
 -- certified answer, including public arguments, with what was supplied.
 def relationValues (src planText answer : String) : Option (List Nat) := do
   let d ← problem src planText answer
-  let values ← reconstruct d
-  let (shown,hidden) ← readback d values
-  guard (shown = d.inputs.take d.query.args.length ∧ hidden = d.inputs.drop d.query.args.length)
-  return values
+  reconstruct d (d.inputs.take d.query.args.length) (d.inputs.drop d.query.args.length)
 
 theorem readback_ok {d values answer hidden}
     (ok : readback d values = some (answer,hidden)) :
@@ -276,9 +291,8 @@ theorem relationValues_ok {src planText answer values}
         Source.answer d.query cells = d.inputs.take d.query.args.length ∧
         d.hidden.map (Record.values cells) = d.inputs.drop d.query.args.length) ∧
       ∀ v R, Index.holds v R (Record.values (d.inputs.take d.query.args.length)) d.query.body := by
-  simp [relationValues,Option.bind_eq_some_iff,guard] at ok
-  obtain ⟨d,parsed,xs,_,_,_,h,⟨rfl,rfl⟩,rfl⟩ := ok
-  exact ⟨d,parsed,readback_ok h⟩
+  obtain ⟨d,parsed,ok⟩ := Option.bind_eq_some_iff.mp ok
+  exact ⟨d,parsed,readback_ok (reconstructed ok)⟩
 
 #print axioms computed_order
 #print axioms readback_ok

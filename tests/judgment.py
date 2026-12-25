@@ -32,9 +32,9 @@ def reconstruct(source, plan, fields, reject=False):
     return run(lean, "--relation-values", source, plan, answer, reject=reject)
 
 
-def compare_proofs(folder, link, full, previous=None):
+def compare_proofs(folder, link, full, previous=None, expected="accept ring link"):
     _, _, _, ring = link
-    assert run(lean, "--link-ring", *link, full).strip() == "accept ring link"
+    assert run(lean, "--link-ring", *link, full).strip() == expected
     if previous is not None:
         previous_link, previous_boundary = previous
         run(lean, "--link-ring", *previous_link, full, reject=True)
@@ -90,7 +90,7 @@ def compare_proofs(folder, link, full, previous=None):
 
     # From here on, each checker has only the compact opening.
     full.unlink()
-    assert run(lean, "--link-ring", *link, boundary).strip() == "accept ring link"
+    assert run(lean, "--link-ring", *link, boundary).strip() == expected
     opening = (root, ring, boundary, nonce)
     assert run(replay, "--prove-fri", *opening, tape).strip() == statement
     assert reference.read_bytes() == tape.read_bytes()
@@ -182,6 +182,51 @@ def exercise(source, candidates, wrong):
             print(answer)
             previous = prove_answer(folder, source, plan, ring, answer, record, previous,
                                     mutate=(index == 0))
+
+
+# The same displayed tuple has two different LF input rows. Recover the
+# chosen proof from its compiled graph and the compact natural opening.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source, plan, ring = (root / name for name in ("pair.no", "plan", "ring"))
+    source.write_text("""pair : nat -> nat -> nat -> type = s t x =>
+  lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3).
+%query pair (X+Y) (J+(K*2)) X.
+""")
+    plan.write_text(run(no, "--air", "16", source))
+    ring.write_text(run(lean, "--ring-plan", plan))
+    previous = None
+    seen = set()
+    for mode in [("--draw-answers", "--seed", "3"), ("--range", "--bits", "00011")]:
+        folder = root / mode[0][2:]
+        folder.mkdir()
+        cert, graph, record, full = (folder / name for name in ("cert", "graph", "record", "full"))
+        claim = run(no, "--proof", *mode, source)
+        goal, inputs = claim.splitlines()
+        assert goal == "%check decide : (pair 1 2 0)."
+        seen.add(inputs)
+        cert.write_text(claim)
+        graph.write_text(run(lf, "--compile-proof", cert, source))
+        private = inputs.removeprefix("%inputs ").removesuffix(".")
+        record.write_text(run(lean, "--relation-values", source, plan, graph))
+        assert record.read_text() == reconstruct(source, plan, "1 2 0 " + private)
+        bad = folder / "swapped"
+        rows = graph.read_text().splitlines()
+        rows[-4], rows[-3] = rows[-3], rows[-4]  # Same sum, wrong alias for X.
+        bad.write_text("\n".join(rows) + "\n")
+        run(lean, "--relation-values", source, plan, bad, reject=True)
+        full.write_text(run(lean, "--ring-values", plan, record))
+        record.unlink()
+        previous = compare_proofs(folder, (graph, source, plan, ring), full, previous, claim.strip())
+    assert seen == {"%inputs 0 1 2 0.", "%inputs 0 1 0 1."}
+    # A changed guard is true for the same values but names a different body.
+    _, boundary = previous
+    changed = root / "changed.no"
+    changed.write_text(source.read_text().replace("lt x 4", "lt x 5"))
+    graph.write_text(run(lf, "--compile-proof", cert, changed))
+    run(lean, "--relation-values", source, plan, graph, reject=True)
+    run(lean, "--link-ring", graph, source, plan, ring, boundary, reject=True)
+    run(lean, "--link-ring", graph, changed, plan, ring, boundary, reject=True)
 
 
 # Numeric plan replay and source replay have distinct domains. The Lean

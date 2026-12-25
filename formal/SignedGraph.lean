@@ -193,13 +193,22 @@ def decode (q : Application) (text : String) : Option Graph := do
     pure z
   return ⟨σ,term,head,goal,inputs.toArray⟩
 
+-- The graph comparison does not depend on the ring encoding.
+def readGraph (q : Application) (text : String) : Option (Graph × Array Int) := do
+  let g ← decode q text
+  let sorts := q.family.sorts
+  guard (formula g.symbols sorts g.term = some q.family.atoms)
+  let shown ← tuple g.symbols g.family sorts.toList.reverse g.goal
+  return (g,shown)
+
+def matchGraph (q : Application) (a : Array Int) (text : String) : Option Graph := do
+  let (g,shown) ← readGraph q text
+  guard (shown = q.shown a ∧ g.inputs = q.hidden a)
+  return g
+
 def validate (width source ring record text : String) : Option String := do
   let (d,a) ← link width source ring record
-  let g ← decode d.call text
-  let sorts := d.call.family.sorts
-  guard (formula g.symbols sorts g.term = some d.call.family.atoms)
-  guard (tuple g.symbols g.family sorts.toList.reverse g.goal = some (d.call.shown a))
-  guard (g.inputs = d.call.hidden a)
+  let _ ← matchGraph d.call a text
   return certificate d a
 
 -- The interpretation below has no source names, origin map or plan
@@ -373,6 +382,29 @@ theorem States.unique {ρ r p q} (a : States σ ρ r p) (b : States σ ρ r q) :
 def Graph.means (g : Graph) (q : Application) (xs : Array Int) :=
   States g.symbols (binders q.family.sorts xs) g.term True
 
+theorem matchGraph_ok {q : Application} {a g text} (realized : q.Realizes a)
+    (ok : matchGraph q a text = some g) :
+    decode q text = some g ∧
+      Applied g.symbols g.family q.family.sorts.toList.reverse g.goal (q.shown a) ∧
+      g.inputs = q.hidden a ∧
+      (∀ xs : Array Int, q.arity = xs.size →
+        (g.means q xs ↔ ∀ t ∈ q.family.atoms, t.holds xs)) ∧
+      g.means q (q.shown a) := by
+  simp [matchGraph,readGraph,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,⟨g,read,same,args,rfl⟩,⟨rfl,inputs⟩,rfl⟩ := ok
+  have valid := realized.2.2.1
+  have law (xs : Array Int) (size : q.arity = xs.size) :
+      g.means q xs ↔ ∀ t ∈ q.family.atoms, t.holds xs := by
+    have eq := pointwise (a:=xs) size same
+    constructor
+    · intro h
+      exact Eq.mpr (eq.unique h) trivial
+    · intro h
+      unfold Graph.means
+      rw [← eq_true h]
+      exact eq
+  exact ⟨read,applied args,inputs,law,(law _ valid.1).mpr valid.2⟩
+
 theorem linked {width source ring record text out}
     (ok : validate width source ring record text = some out) :
     ∃ d a g, link width source ring record = some (d,a) ∧
@@ -382,25 +414,16 @@ theorem linked {width source ring record text out}
       (∀ xs : Array Int, d.call.arity = xs.size →
         (g.means d.call xs ↔ ∀ t ∈ d.call.family.atoms, t.holds xs)) ∧
       g.means d.call (d.call.shown a) ∧ out = certificate d a := by
-  simp [validate,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨d,a,built,g,read,same,args,inputs,rfl⟩ := ok
+  simp [validate,Option.bind_eq_some_iff] at ok
+  obtain ⟨d,a,built,⟨g,matched⟩,rfl⟩ := ok
   obtain ⟨src,_,_,_,original⟩ := link_build_iff.mp built
   have stmt := (build_ok original).1
   have realized := (Application.realizes_iff (problem_ok src).1).mp
     (d.source ▸ stmt : Statement d.call.query a)
-  have valid := realized.2.2.1
-  have law (xs : Array Int) (size : d.call.arity = xs.size) :
-      g.means d.call xs ↔ ∀ t ∈ d.call.family.atoms, t.holds xs := by
-    have eq := pointwise (a:=xs) size same
-    constructor
-    · intro h
-      exact Eq.mpr (eq.unique h) trivial
-    · intro h
-      unfold Graph.means
-      rw [← eq_true h]
-      exact eq
-  exact ⟨d,a,g,built,read,stmt,realized,applied args,inputs,law,(law _ valid.1).mpr valid.2,rfl⟩
+  obtain ⟨read,args,inputs,law,truth⟩ := matchGraph_ok realized matched
+  exact ⟨d,a,g,built,read,stmt,realized,args,inputs,law,truth,rfl⟩
 
+#print axioms matchGraph_ok
 #print axioms value
 #print axioms pointwise
 #print axioms applied

@@ -2002,6 +2002,13 @@ each with its own `%inputs` line. `computed_order` connects that order
 to the source variables read by the query definitions. The source
 positions assigned to physical wires remain part of the reader.
 
+You can also supply the `NO-LF-1` graph that `no-check --compile-proof`
+produces as the final argument to `--relation-values`. This path reads
+the visible fields and `%inputs` directly and checks the same natural
+assignment. [CheckedNaturalLink.graphValues_ok](CheckedNaturalLink.lean)
+proves that expanding the returned record and opening it under the
+compiled plan lets `--link-ring` recover the certificate from that graph.
+
 [SourceText.lean](SourceText.lean) parses the files and proposes wire
 annotations by looking up literal and arithmetic slots. [Source.lean](Source.lean)
 compares the annotation-free expression with the parsed formula after
@@ -2057,10 +2064,21 @@ for the expanded plan. [BoundaryPlan.lean](BoundaryPlan.lean) identifies
 fresh sum and product destinations, counting every use including comparisons.
 [BoundaryText.lean](BoundaryText.lean) reconstructs them with the original
 width bound. A product of two private inputs can be absent from the compact
-line while its equation remains in the trace. Both paths reach
-[CompareText.lean](CompareText.lean), which checks the ring plan against
-the independently compiled one, checks every original gate and bound,
-and links the full assignment to the original scalar LF evidence.
+line while its equation remains in the trace. For either opening, the verifier checks the expanded
+plan against its own compilation and checks the original equations and bounds.
+
+For a `NO-CORE-1` graph, [CompareText.lean](CompareText.lean) checks the
+exact instantiated syntax and reports `accept ring link`. For a
+`NO-LF-1` graph from `no-check --compile-proof`,
+[CheckedNaturalLink.lean](CheckedNaturalLink.lean) recovers the original
+arguments and the ordered private inputs. It requires an all-natural
+source accepted by both scalar readers. [SignedGraph.lean](SignedGraph.lean)
+checks the declaration, query rows, applied tuple and individual input
+nodes, using the same graph check as the signed compiler. Success
+prints the complete LF certificate. `fixed_inputs` proves that a fixed
+opening and source cannot link two different private rows.
+[The worked example](../PROOFS.md#two-witnesses-for-one-displayed-answer)
+checks the returned certificate against the original query.
 
 Lean checks the decoded claim independently of the Rust proof verifier.
 The [worked example](../PROOFS.md#comparisons-as-ring-equations) runs
@@ -5281,6 +5299,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Index.verifiedIn, verified and refutes_fiber](IndexedUsage.lean) | Accepted evidence is sound under a valid context for each interpretation of natural, type and motive variables. A checked counterexample refutes its own instance. | [Counterexamples](../examples/refute.no) |
 | [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |
 | [No.Index.accept_sound and accepts_first](Counterexample.lean) | A passing answer has the requested name and refutes the fiber within the bound. The least false instance always gives such an answer for a well-scoped query. | [Counterexample reader](FindText.lean) |
+| [No.CheckedNaturalLink.linked and fixed_inputs](CheckedNaturalLink.lean) | A decoded natural ring opening fixes the hidden inputs of every linked LF proof, even at the same displayed answer. | [Projection replay](../tests/judgment.py) |
 | [No.Source.exact, certify and frequent](Source.lean) | The checked wire annotations describe the input proposition. Accepted answers carry evidence for the actual vector of natural arguments. | [Source comparison](SourceText.lean) |
 | [No.SourceText.relationValues_ok](SourceText.lean) | Reconstruction checks the visible answer and the separate input suffix against the prepared record and proves the relation on the visible arguments. | [Independent witnesses](../tests/judgment.py) |
 | [No.Scalar.validated_iff and frequent_decide](Scalar.lean) | For a checked lowering and a prepared assignment, exact replay is equivalent to intermediate coherence and ground LF inhabitation. The nested counting criterion implies `decide`. | [Scalar compilation](../src/jit.rs) |
