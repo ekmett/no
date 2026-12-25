@@ -21,31 +21,53 @@ private def alternatives {Γ a} : Option (Rule Γ a) → Option (Rule Γ a) → 
   | some l,some r => some (.choice l r)
 
 -- Avoid building premises when no further elimination reaches the goal.
-private def reaches (goal : Ty) (a : Ty) : Bool :=
+private def reaches (goal : Ty) (allowCases : Bool) (a : Ty) : Bool :=
   if a = goal then true else
   match a with
-  | .arr _ b _ => reaches goal b
-  | .both l r => reaches goal l || reaches goal r
+  | .arr _ b _ => reaches goal allowCases b
+  | .both l r => reaches goal allowCases l || reaches goal allowCases r
+  | .neg (.both (.neg _) (.neg _)) => allowCases
   | _ => false
 
+-- A case consumes the whole neutral subject, including its applications
+-- and projections. The handler pair starts after that subject.
+private def handlers {Γ : Scope} (goal : Ty)
+    (sub : (a : Ty) → Work (Option (Rule Γ a))) :
+    (subject : Ty) → Rule Γ subject → Work (Option (Rule Γ goal))
+  | .neg (.both (.neg a) (.neg b)), s => do
+    let some l ← sub (.arr a goal) | return none
+    let some r ← sub (.arr b goal) | return none
+    return some (.cases s l r)
+  | _,_ => pure none
+
 private def eliminate {Γ : Scope} (goal : Ty)
-    (premise : (a : Ty) → Work (Option (Rule Γ a))) (a : Ty) (head : Rule Γ a) :
+    (premise : (a : Ty) → Work (Option (Rule Γ a)))
+    (arms : Option ((a : Ty) → Work (Option (Rule Γ a))))
+    (a : Ty) (head : Rule Γ a) :
     Work (Option (Rule Γ goal)) := do
   spend
-  if h : a = goal then return some (h ▸ head)
+  let branch ← match arms with
+    | some sub => handlers goal sub a head
+    | none => pure none
+  if h : a = goal then return alternatives (some (h ▸ head)) branch
   match a with
   | .both l r =>
-    let x ← eliminate goal premise l (.fst head)
-    let y ← eliminate goal premise r (.snd head)
+    -- Equal projection types have the same continuations. Choose the
+    -- projection once before compiling the rest of the elimination path.
+    if same : r = l then
+      let pick := Rule.choice (.fst head) (same ▸ Rule.snd head)
+      return ← eliminate goal premise arms l pick
+    let x ← eliminate goal premise arms l (.fst head)
+    let y ← eliminate goal premise arms r (.snd head)
     return alternatives x y
   | .arr x y q =>
-    if !reaches goal y then return none
+    if !reaches goal arms.isSome y then return none
     let some arg ← premise x | return none
     match q with
-    | .one => eliminate goal premise y (.app true head arg)
-    | .many => eliminate goal premise y (.app false head arg)
+    | .one => eliminate goal premise arms y (.app true head arg)
+    | .many => eliminate goal premise arms y (.app false head arg)
     | .zero => return none
-  | _ => return none
+  | _ => return branch
 
 private def introduce {Γ : Scope}
     (sub : (Δ : Scope) → (a : Ty) → Work (Option (Rule Δ a))) :
@@ -62,17 +84,6 @@ private def introduce {Γ : Scope}
     return alternatives (x.map Rule.inl) (y.map Rule.inr)
   | _ => pure none
 
--- Only a direct linear read can be the subject of a case in this
--- search policy. Both handler functions must exist. Each receives
--- the same remaining outer context and one linear argument.
-private def handlers {Γ : Scope} (goal : Ty)
-    (sub : (a : Ty) → Work (Option (Rule Γ a))) : Ty → Work (Option (Rule Γ goal))
-  | .neg (.both (.neg a) (.neg b)) => do
-    let some l ← sub (.arr a goal) | return none
-    let some r ← sub (.arr b goal) | return none
-    return some (.cases (.read true) l r)
-  | _ => pure none
-
 -- A premise descends one application level. A curried head need not
 -- spend another level for each sibling argument. At the frontier we
 -- still allow introductions, variables and projections. Exhausting the
@@ -83,10 +94,7 @@ private def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) �
     spend
     guard ((members true Γ).length ≤ 256 ∧ (members false Γ).length ≤ 256)
     let mut ways ← introduce (Γ:=Γ) (search depth rounds spent) goal
-    let premise : (a : Ty) → Work (Option (Rule Γ a)) := fun a => match rounds with
-      | 0 => pure none
-      | n+1 => search depth n spent Γ a
-    -- Count consumed sum subjects by type during planning only. Keep
+    -- Count consumed linear heads by type during planning only. Keep
     -- all positions in the actual scope and read masks. Equal-typed
     -- binders remain distinct and the arithmetic checks their identities.
     let mut used := spent
@@ -97,11 +105,15 @@ private def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) �
         continue
       if seen.contains (a,q) then continue
       seen := seen.insert (a,q)
-      let branch ← eliminate goal premise a (Rule.read q)
+      let next := if q then a::spent else spent
+      let premise : (a : Ty) → Work (Option (Rule Γ a)) := fun a => match rounds with
+        | 0 => pure none
+        | n+1 => search depth n next Γ a
+      -- A linear head makes progress whether the subject was read,
+      -- projected or applied. A reusable head can repeat in both arms.
+      let arms := if q then some (search depth rounds next Γ) else none
+      let branch ← eliminate goal premise arms a (Rule.read q)
       ways := alternatives ways branch
-      if q then
-        let arm ← handlers goal (search depth rounds (a::spent) Γ) a
-        ways := alternatives ways arm
     return ways
 
 -- A projection may repeat a previously assembled prefix in both arms.

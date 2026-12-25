@@ -267,9 +267,21 @@ openings even when `p` offers two identical types.
 An injection selects one summand. An additive pair checks **both** arms
 with matching weight and count. A case first consumes a sum and then
 checks both handlers with the same remaining resources. The source-only
-planner takes case subjects directly from linear binders. Nested cases
-may consume distinct binders of the same sum type. The read masks keep
-their identities separate.
+planner can follow projections and applications from a linear binder
+to a sum. For example, `cases (fst (k x)) f g` first consumes the
+linear head `k` and any resources used by `x`. Nested cases may select
+different binders of the same type. The planner counts each use of a
+linear head while descending into its arguments and handlers. The read
+masks retain every lexical address, and the equations check which
+binder each occurrence actually uses. When a pair offers two values
+of the same type, the plan chooses the projection before checking any
+further applications or handlers. Both projections remain available
+under a single copy of those checks.
+
+Case subjects headed by an unrestricted local or global remain outside
+the source-only planner. Such a head can be reused indefinitely in its
+own handlers. The graph-based commands check a supplied finite term
+in this situation.
 
 Linear application adds the two footprints. An unrestricted argument
 must use no linear resource. A linear lambda with activation `s` and

@@ -366,8 +366,9 @@ of possible derivations. A selected alternative contributes evidence
 and the other contributes an empty footprint. An additive pair requires
 evidence in both arms with matching footprints. A case uses this same
 constraint on its two handlers and adds the subject's footprint. The
-planner considers direct linear reads as case subjects, including
-distinct binders of the same sum type. The read mask for each
+planner follows applications and projections from a linear head to a
+sum. Case subjects headed by unrestricted locals or globals require
+an explicit graph. The read mask for each
 grade uses its own index space. Restoring the original index connects
 the selected address to the typing context. [Applications.lean](Applications.lean)
 links a full or reconstructed record to the decoded goal under the

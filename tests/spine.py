@@ -214,6 +214,20 @@ with tempfile.TemporaryDirectory() as tmp:
     tagged, _, _ = prove("sum", "s => cases s (x => inr x) (y => inl y)")
     reject_graph(tagged.replace("inl ", "tmp ").replace("inr ", "inl ").replace("tmp ", "inr "))
 
+    # The two paths have the same head and the same sum type. Their
+    # openings still identify different projections under one public plan.
+    branch = ("a : type. b : type. c : type. r : type. "
+              "f : a -o r. g : b -o r. %synth use : ")
+    plan_for(branch + "((a + b) & (a + b)) -o r.")
+    left, right = [boundary(f"p => cases ({side} p) f g") for side in ("fst", "snd")]
+    assert left != right
+
+    # Continue eliminating through a projection, an application and
+    # another projection. Both the function and its argument are linear.
+    plan_for(branch + "((c -o (a + b) & c) & b) -o c -o r.")
+    mixed, _, _ = prove("mixed", "k x => cases (fst ((fst k) x)) f g")
+    reject_graph(mixed.replace("\nfst ", "\nsnd ", 1))
+
     # An out-of-scope variable cannot alias the first global.
     plan_for("a : type. c : a. %synth use : a -> a -> a.")
     local, x = encode("x y => x")
