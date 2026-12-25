@@ -1,4 +1,4 @@
-import PlanApplication
+import PlanOrbit
 import PlanCapacity
 import CompareText
 
@@ -430,7 +430,8 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
   let requested := heads.foldl
     (fun m h => h.levels.foldl (fun m j => m ||| (1 <<< j)) m) s.precise
   if requested != s.precise then throwThe Refine ⟨requested⟩
-  let mut table : Table (Tagged s (Result s goal) Telescope.stamp) := {}
+  let ids := heads.filterMap fun h => h.symbolic.map (·.id)
+  let mut table : Table (Symbolic.Alternative ids s goal) := {}
   let mut height := 1
   if nat : goal = .base .nat then
     for (i,_) in Rigid.eligible .many inv.variables do
@@ -438,7 +439,7 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
         match valid : Index.use .index s.grades i 0 with
         | .skip =>
           spend
-          table ← insert table inv.zero (nat ▸ indexVar s i inside valid)
+          table ← insert table inv.zero (Symbolic.ordinary ids (nat ▸ indexVar s i inside valid))
         | _ => failure
       else failure
   for head in heads do
@@ -465,16 +466,28 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
     let some children := expand Child.domain solved head.inputs | failure
     let some group ← schedule residual children full | continue
     let orders ← reorder head group.domains
-    let h : Heads := ⟨head.levels,group.domains,head.terms.reverse,orders⟩
+    let h : Heads := ⟨head.levels,group.domains,head.terms.reverse,orders,none⟩
     if ok : accepted s goal h then
       if !group.rows.isEmpty && h.terms.any (fun term => s.objects.length+s.ordinary ≤ term.id) then
         modify fun st => {st with observed := true}
       for term in h.terms do
         let hs := Exchange.move (h.orders.getD term.id []) group.heights
+        -- Any marker can move to the earliest argument position.
+        let hs := match head.symbolic with
+          | none => hs
+          | some o =>
+            let k := o.indices.length
+            List.replicate k ((hs.take k).foldl max 1) ++ hs.drop k
         height := max height (term.height hs)
       guard (height ≤ 256)
       for (profile,r) in group.rows.toList do
-        table ← insert table (List.zipWith (·+·) used profile) (invoke ok r)
+        let route ← match head.symbolic with
+          | none => pure (Symbolic.ordinary ids (invoke ok r))
+          | some o =>
+            if law : o.id ∈ ids ∧ Symbolic.Legal s goal o group.domains then
+              pure (Symbolic.route law.1 law.2 r)
+            else failure
+        table ← insert table (List.zipWith (·+·) used profile) route
     else failure
   return (rows table,height)
 

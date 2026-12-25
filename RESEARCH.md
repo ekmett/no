@@ -463,9 +463,10 @@ Two obligations govern the next implementation steps.
   This gives exact source reconstruction. A [family argument](BACKEND.md#inferring-a-family-argument-from-a-premise)
   can occur between other operands when independent inputs fix its
   formal indices. [Several families](BACKEND.md#checking-interacting-family-arguments)
-  can share observations from one typed input. Conversion, inference
-  with no independent index observation and compact representation of
-  large symmetric specialization sets remain open.
+  can share observations from one typed input. When a complete class
+  of markers supplies the indices, [one application plan](BACKEND.md#permuting-erased-indices)
+  covers all orders. Conversion, inference without an independent
+  index observation and overlapping marker classes remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
   residual column openings to
   [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)

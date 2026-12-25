@@ -1,4 +1,4 @@
-import IndexNormal
+import IndexScope
 
 /- A motive abstracts the supplied ambient naturals in declaration order.
    The rightmost argument occupies de Bruijn slot zero. Renaming lifts
@@ -30,6 +30,39 @@ theorem inst_abstractMotive (slots : List Nat) (goal : Ty) :
   apply mixed_ren
   · simpa only [List.reverse_reverse] using lookup slots.reverse
   · intro i; rfl
+
+-- Raising an out-of-scope natural never makes it match a selected slot.
+-- An unselected name crosses every new binder in either order.
+private theorem locate_raise {n : Nat} {js : List Nat} (bound : ∀ i ∈ js, i < n) :
+    Scope.raise (n + js.length) ∘ locate js = locate js ∘ Scope.raise n := by
+  have fixed {j : Nat} (below : j < n) (i) : Scope.raise n i = j ↔ i = j := by
+    clear bound
+    induction n generalizing i j with
+    | zero => contradiction
+    | succ n ih =>
+      cases j <;> cases i <;> simp [Scope.raise,Core.liftIndex]
+      exact ih (Nat.lt_of_succ_lt_succ below) _
+  induction js with
+  | nil => rfl
+  | cons j js ih =>
+    obtain ⟨inside,rest⟩ := List.forall_mem_cons.mp bound
+    funext i
+    simp only [Function.comp_apply,List.length_cons,Nat.add_succ,Scope.raise,
+      locate,fixed inside]
+    split
+    · rfl
+    · exact congrArg Nat.succ (congrFun (ih rest) i)
+
+theorem abstractMotive_fits {p : Ty} {m u n : Nat} (slots : List Nat)
+    (ok : p.fitsIn m u n) (bound : ∀ i ∈ slots, i < n) :
+    (abstractMotive slots p).fitsIn m u (n + slots.length) := by
+  have commute := locate_raise (n:=n) (js:=slots.reverse) (by simpa using bound)
+  rw [List.length_reverse] at commute
+  apply (Scope.ty_scope ..).mpr
+  rw [abstractMotive,ren,renAll_comp,commute]
+  change renAll (locate slots.reverse ∘ Scope.raise n) (id ∘ Scope.raise u)
+    (id ∘ Scope.raise m) p = _
+  rw [← renAll_comp,(Scope.ty_scope ..).mp ok]
 
 -- Replacing a shadowed ambient occurrence with its formal changes a
 -- noncanonical body, even though both specialize to the same goal.
@@ -110,5 +143,6 @@ example :
   ⟨rfl,by decide⟩
 
 #print axioms inst_abstractMotive
+#print axioms abstractMotive_fits
 #print axioms abstractMotive_eq_iff
 end No.Pattern

@@ -563,6 +563,60 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len({tuple(boundary(f"n x y z => g n (f (k => d k) n {a} z) {b}"))
                 for a, b in permutations("xy")}) == 2
 
+    # An entire rigid marker class determines the hidden tuple up
+    # to order. The family has to reverse that permutation. Moving
+    # the declaration arguments preserves all physical addresses.
+    def symmetric(n, order, capture=False):
+        names = lambda x, js=range(n): " ".join(f"{x}{j}" for j in js)
+        kind = "nat -> " * n + "type"
+        fields = lambda x: "".join(f"tag {x}{j} -o " for j in range(n))
+        plan_for(f"tag : nat -> type. o : type. sink : pi (0 f : {kind}) "
+                 f"(0 {names('i')} : nat). {fields('i')}f {names('i')} -o o. "
+                 f"%synth use : pi (0 {names('n')} : nat) (0 p : {kind}). "
+                 f"{fields('n')}p {names('n')} -o o.")
+        inverse = [order.index(i) for i in range(n)]
+        args = names("n") if capture else names("a", inverse)
+        return (f"{names('n')} p {names('x')} y => sink ({names('a')} => p {args}) "
+                f"{names('n', order)} {names('x', order)} y")
+
+    n = 5
+    order = (1, 3, 0, 2, 4)
+    graph, short, _ = prove("symmetric", symmetric(n, order))
+    first = short.read_text().split()
+    other = boundary(symmetric(n, tuple(reversed(order))))
+    assert first != other and first[-2*(n+1):] == other[-2*(n+1):]
+    reject_graph(swap_arguments(graph, 1, 2))
+    compile_term(symmetric(n, order, capture=True))
+    run(lean, "--spine-values", dag, source, reject=True)
+    encode(symmetric(32, tuple(range(31, -1, -1))))
+
+    # An ordinary declaration may solve the same goal. All three
+    # forms coexist under one choice of head and its own subchoices.
+    symmetric_head = ("tag : nat -> type. o : type. p : nat -> nat -> type. "
+                      "sink : pi (0 f : nat -> nat -> type) (0 i j : nat). "
+                      "tag i -o tag j -o f i j -o o. ")
+    plan_for(symmetric_head + "plain : pi (0 n m : nat). tag n -o tag m -o p n m -o o. "
+             "%synth use : pi (0 n m : nat). tag n -o tag m -o p n m -o o.")
+    assert len({tuple(boundary("n m x y z => " + term)) for term in
+                ("plain n m x y z", "sink (i j => p i j) n m x y z",
+                 "sink (i j => p j i) m n y x z")}) == 3
+
+    # Either the payload or its sibling can use the sole local v.
+    # This choice is independent of the order of the two markers.
+    plan_for(symmetric_head + "v : type. r : type. z : v. join : o -o v -o r. "
+             "%synth use : pi (0 n m : nat). tag n -o tag m -o v -o r.")
+    assert len({tuple(boundary(f"n m x y a => join (sink (i j => v) {args} {left}) {right}"))
+                for args in ("n m x y", "m n y x") for left, right in permutations("az")}) == 4
+
+    # Extra markers require ordinary matching. Duplicate formals
+    # alone do not determine a unique family abstraction.
+    plan_for(symmetric_head + "out : nat -> type. useBoth : pi (0 j : nat). o -o tag j -o out j. "
+             "%synth use : pi (0 n m c : nat). tag n -o tag m -o tag c -o p n m -o out c.")
+    encode("n m c x y u z => useBoth c (sink (i j => p j i) m n y x z) u")
+    source.write_text(symmetric_head + "%synth use : pi (0 n : nat). tag n -o tag n -o p n n -o o.")
+    compile_term("n x y z => sink (i j => p i j) n n x y z")
+    run(lean, "--spine-plan", source, reject=True)
+
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
     # family observations in a single row inside the generated method.

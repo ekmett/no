@@ -678,6 +678,41 @@ The original telescope checks every occurrence, including applications
 at repeated indices or literals once another occurrence determines
 the family. An unused family has no such evidence.
 
+#### Permuting erased indices
+
+A family application can depend on the order of a whole class of
+linear inputs.
+
+```no
+tag : nat -> type.
+o : type.
+sink : pi (0 f : nat -> nat -> nat -> type) (0 i j k : nat).
+       tag i -o tag j -o tag k -o f i j k -o o.
+%synth use : pi (0 n m l : nat) (0 p : nat -> nat -> nat -> type).
+             tag n -o tag m -o tag l -o p n m l -o o.
+```
+
+The final input `w` keeps its type `p n m l` in both proofs.
+
+```no
+use = n m l p x y z w => sink (i j k => p i j k) n m l x y z w.
+use = n m l p x y z w => sink (i j k => p k i j) m l n y z x w.
+```
+
+With `k` distinct marker indices, one operand plan can cover all
+`k!` orders. Each digit chooses one of the remaining indices. The last
+index is forced. The `k−1` nontrivial choices each cost an ordinal
+and slack, independent of the input addresses. Readback recovers the
+declared index order and the corresponding family body, then undoes
+the exchange of the marker arguments.
+
+This rule recognizes a leading family binder, the erased indices,
+one marker per index in declaration order, and the family applied to
+those indices before a fixed result. The markers must come from one
+rigid unary family. The available marker count must match the arity,
+and the remaining input labels must determine one payload type.
+Other shapes keep the general matching rules and their usual limits.
+
 #### Inferring a dependent case motive
 
 ```no

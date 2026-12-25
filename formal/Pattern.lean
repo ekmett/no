@@ -1,6 +1,7 @@
 import PlanLinear
 import PlanTelescope
-import PlanAbstract
+import PlanTower
+import PlanMarkers
 import PlanRelation
 import Relative
 import PlanScope
@@ -862,25 +863,41 @@ def Head.height (h : Head) (heights : List Nat) : Nat := Id.run do
     peak := peak+1
   return peak
 
+-- A rigid marker class can determine a whole index telescope up
+-- to order. Keep one representative and a separate coordinate for
+-- that order. The last operand supplies the observed motive instance.
+structure Orbit where
+  id : Nat
+  key : Nat
+  indices : List Nat
+  payload : Ty
+
+def Orbit.ports (o : Orbit) (xs : List Nat) :=
+  xs.map (fun i => Port.linear (Ty.pred o.key (.var i))) ++ [.linear o.payload]
+
+def Orbit.signature (o : Orbit) (goal : Ty) :=
+  Ty.allMotive o.indices.length (Tower.body o.key o.indices.length goal)
+
 structure Heads where
   levels : List Nat
   inputs : List Port
   terms : List Head
   orders : Orders
+  symbolic : Option Orbit
 
 -- The same declaration can be specialized at different live indices.
 -- Group only heads that consume the same levels in the same order.
 private def group (levels : List Nat) (ds : List Port) (e : Head) : List Heads → Work (List Heads)
-  | [] => pure [⟨levels,ds,[e],{}⟩]
+  | [] => pure [⟨levels,ds,[e],{},none⟩]
   | h::hs => do
     -- One group uses the declaration address as its inverse key.
     -- Keep further specializations of that declaration in other groups.
-    let order := if levels != h.levels || h.terms.head?.any (·.id ≥ e.id) then none
+    let order := if h.symbolic.isSome || levels != h.levels || h.terms.head?.any (·.id ≥ e.id) then none
       else if ds = h.inputs then some [] else Exchange.align h.inputs ds
     match order with
     | some ns =>
       let orders := if ns.isEmpty then h.orders else h.orders.insert e.id ns
-      return ⟨h.levels,h.inputs,e::h.terms,orders⟩ :: hs
+      return ⟨h.levels,h.inputs,e::h.terms,orders,none⟩ :: hs
     | none =>
       spend
       return h :: (← group levels ds e hs)
@@ -1062,9 +1079,50 @@ private def assignFamilies (globals : List Declaration) (t : Template) (goal : T
       out ← assignFamilies globals t goal d exposed s todo left (bodies.setIfInBounds i (some p)) out
     return out
 
+private def marker : Nat → Ty → Option Nat
+  | 0,.arr .one (.family key _) _ => some key
+  | n+1,.pi .zero b => marker n b
+  | _,_ => none
+
+-- Recognize only a complete orbit. Every marker must be obtained
+-- locally and the residual labels must determine a single payload
+-- type. With extra indices or competing payloads keep general search.
+private def recognize (src : Sources) (goal : Ty) (d : Declaration) : Option Orbit := do
+  guard d.ordinary
+  let .allMotive k b := d.type | failure
+  guard (1 < k)
+  let key ← marker k b
+  guard (rigidFamily src key)
+  let (xs,others) := Markers.split key src.supply
+  guard (xs.length = k ∧ xs.Nodup)
+  let [p] := others.eraseDups | failure
+  let o : Orbit := ⟨d.id,key,xs,p⟩
+  guard (d.type = o.signature goal)
+  return o
+
+-- Check and charge one representative with the usual bounded
+-- specializations. Each other order has the same marker domains up
+-- to exchange, and a motive obtained by renaming the same payload.
+private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template)
+    (exposed : List Nat → List Ty → Bool) : Work (Option Heads) := do
+  let some o := recognize src goal d | return none
+  let k := o.indices.length
+  unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == 2*k+2 do
+    return none
+  let ds := o.ports o.indices
+  unless exposed [] (Port.demand ds) do return none
+  spend (src.supply.length + (dimensions o.payload).1)
+  let s := {t.rigid.empty with indices := (o.indices.reverse.map (fun i => some (Ix.var i))).toArray}
+  let some (actual,steps) ← OptionT.lift
+      (replay d.type t.rigid.sites s #[some (abstractMotive o.indices o.payload)]).run | return none
+  unless actual == goal && Telescope.inputs steps == ds && (Telescope.levels steps).isEmpty do
+    return none
+  return some ⟨[],ds,[⟨d.id,steps⟩],{},some o⟩
+
 private def higher (src : Sources) (globals : List Declaration) (t : Template)
     (goal : Ty) (d : Declaration) (exposed : List Nat → List Ty → Bool)
     (found : List Heads) : Work (List Heads) := do
+  if let some h ← symbolic src goal d t exposed then return h :: found
   if let some fixed := t.result then
     unless (matchTy {} fixed goal t.rigid.empty).isSome do return found
   let mut out := ([],found)

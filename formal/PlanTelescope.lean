@@ -102,6 +102,38 @@ def tag (id : Nat) (ts : List Step) := (id, marks ts [])
 
 @[simp] theorem tag_id (id : Nat) (ts : List Step) : (tag id ts).1 = id := rfl
 
+-- Erased variable applications are recorded in reverse, just like
+-- other fixed marks. Recover this coordinate before decoding any
+-- ordinary inputs; their address permutation is independent.
+private def erased : Mark → Option Nat
+  | .atNat .zero (.var i) => some i
+  | _ => none
+
+def indices (xs : List Mark) := (xs.filterMap erased).reverse
+
+def positions : List Step → List Nat
+  | [] => []
+  | .atNat .zero _ (.var i) _ :: ts => i :: positions ts
+  | _ :: ts => positions ts
+
+private theorem erased_marks (ts : List Step) (acc : List Mark) :
+    indices (marks ts acc) = indices acc ++ positions ts := by
+  induction ts generalizing acc with
+  | nil => simp [marks,positions]
+  | cons t ts ih =>
+    cases t with
+    | atNat q b x l =>
+      cases q with
+      | zero => cases x <;> simp only [marks,ih] <;> simp [indices,positions,erased,record]
+      | one | many =>
+        simp only [marks,ih,record]
+        split <;> simp [indices,positions,erased]
+    | _ => simp only [marks,ih] <;> simp [indices,positions,erased]
+
+theorem indices_tag (i : Nat) (ts : List Step) :
+    indices (tag i ts).2 = positions ts := by
+  simpa [tag,indices] using erased_marks ts []
+
 -- Reading the applications outside in visits the instructions in
 -- reverse. Only ordinary operands return to the shared premise list.
 private def strip : Step → Proof × List Arg → Option (Proof × List Arg)
@@ -179,6 +211,7 @@ theorem apply_stamp {goal : Ty} {ts : List Step} {args : List Arg} {id : Nat}
     stamp (applyArgs goal ts args (.localVar id)) = tag id ts :=
   apply_marks _ ok
 
+#print axioms indices_tag
 #print axioms peel_apply
 #print axioms apply_stamp
 end Telescope

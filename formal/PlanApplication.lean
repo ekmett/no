@@ -102,7 +102,7 @@ private theorem free {s : Scope} {q x} (valid : origin s q x none) :
   | one => exact .skip
   | many => exact .many .skip
 
-private def coherent (s : Scope) (goal : Ty) : List Step → Bool
+def coherent (s : Scope) (goal : Ty) : List Step → Bool
   | [] => decide (Ready s goal)
   | .input a::ts => decide (Ready s a.ty) && coherent s goal ts
   | .atNat q b x l::ts =>
@@ -500,7 +500,7 @@ def introduced {s : Scope} {a} (t : Route s a)
   ⟨t,[false],by intro js es _ _ _; simp [shape]⟩
 
 def variables (s : Scope) (a : Ty) (ids : List Nat) : Option (Formed s a) :=
-  let h : Heads := ⟨[],[],ids.map (fun i => ⟨i,[]⟩),{}⟩
+  let h : Heads := ⟨[],[],ids.map (fun i => ⟨i,[]⟩),{},none⟩
   if ok : accepted s a h then
     some ⟨(invoke ok (noInputs s)).toRow,[true],by
       intro js es _ _ picks
