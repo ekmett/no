@@ -35,6 +35,10 @@ inductive Evidence (g : Graph) : Roles → Raw → Proof → Prop
   | fst : Evidence g ks h e → Evidence g ks (.proj true h) (.fst b e)
   | snd : Evidence g ks h e → Evidence g ks (.proj false h) (.snd a e)
   | app : Evidence g ks f e → Evidence g ks x u → Evidence g ks (.app f x) (.app q a e u)
+  -- An induction hypothesis can compute a fresh arithmetic argument.
+  -- Check its exact raw syntax against the same lexical roles.
+  | derived : Evidence g ks f e → readIx ks y = some u →
+      Evidence g ks (.app f (indexRaw y)) (.atNat .zero b e u.normal)
   | atNat : Evidence g ks f e → g.expand n i = some x → argument g ks i = some u →
       Evidence g ks (.app f x) (.atNat q b e u)
   | atTy : Evidence g ks f e → g.expand n i = some x → typeArg g ks i = some a →
@@ -310,7 +314,13 @@ private theorem track_motive {k} (step : Method (n+1) (.allMotive k b) h s r)
 
 open Index.Scope
 
-private theorem arrow_right {q} (fit : Γ.fits (arrow q a b)) : Γ.fits b := by
+theorem arrow_left {q} (fit : Γ.fits (arrow q a b)) : Γ.fits a := by
+  unfold arrow at fit
+  split at fit
+  · subst a; rfl
+  · exact (Bool.and_eq_true_iff.mp fit).1
+
+theorem arrow_right {q} (fit : Γ.fits (arrow q a b)) : Γ.fits b := by
   unfold arrow at fit
   split at fit
   · have body : (weaken b).fitsIn Γ.motives Γ.types (Γ.indices+1) := fit
@@ -318,40 +328,65 @@ private theorem arrow_right {q} (fit : Γ.fits (arrow q a b)) : Γ.fits b := by
     rwa [inst_weaken] at hit
   · exact (Bool.and_eq_true_iff.mp fit).2
 
+-- Match the eliminations allowed by an application edge. A method and
+-- an induction algebra differ only in how they relate the two tails.
+structure Steps (a h : Ty) (next : Ty → Ty → Prop) : Prop where
+  app : ∀ {q d b}, a = arrow q d b → normal b = b →
+    ∃ t, h = arrow q d t ∧ next b t
+  atNat : ∀ {q b}, a = .pi q b → ∀ x,
+    ∃ t, h = .pi q t ∧ next (normal (inst b x)) (normal (inst t x))
+  atTy : ∀ {b}, a = .allTy b → ∀ x,
+    ∃ t, h = .allTy t ∧ next (normal (instTy b x)) (normal (instTy t x))
+  atMotive : ∀ {k b}, a = .allMotive k b → b.arityOk 0 k → ∀ x,
+    ∃ t, h = .allMotive k t ∧ t.arityOk 0 k ∧
+      next (normal (instMotive b x)) (normal (instMotive t x))
+
+theorem Edge.transfer {next : Ty → Ty → Prop} (edge : Edge g Γ a x b charge)
+    (norm : normal b = b) (relation : Steps a h next) (valid : Γ.fits h)
+    (head : Typed g Γ f h v) :
+    ∃ t, next b t ∧ Γ.fits t ∧ Typed g Γ (.app f x) t (charge v) := by
+  obtain ⟨e,src,ok,fit,rfl⟩ := head
+  cases edge with
+  | app operand domain =>
+    obtain ⟨_,_,u,exp,read,checked,scope,rfl⟩ := operand
+    obtain ⟨_,rfl,meth⟩ := relation.app rfl norm
+    exact ⟨_,meth,arrow_right valid,_,.app src (.source exp read),Bool.and_eq_true_iff.mpr ⟨ok,checked⟩,
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨domain,fit⟩,scope⟩,rfl⟩
+  | atNat exp ix body scope =>
+    obtain ⟨t,rfl,meth⟩ := relation.atNat rfl _
+    exact ⟨_,meth,normal_fits (inst_fits (b:=t) valid scope),_,.atNat src exp ix,
+      Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,Bool.and_eq_true_iff.mpr
+        ⟨Bool.and_eq_true_iff.mpr ⟨valid,fit⟩,scope⟩,rfl⟩
+  | atTy exp ty body scope =>
+    obtain ⟨t,rfl,meth⟩ := relation.atTy rfl _
+    exact ⟨_,meth,normal_fits (instTy_fits (b:=t) valid scope),_,.atTy src exp ty,
+      Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,Bool.and_eq_true_iff.mpr
+        ⟨Bool.and_eq_true_iff.mpr ⟨valid,scope⟩,fit⟩,rfl⟩
+  | atMotive link exp motive arity body scope =>
+    obtain ⟨t,rfl,arity',meth⟩ := relation.atMotive rfl arity _
+    exact ⟨_,meth,normal_fits (instMotive_fits arity' valid scope),_,.atMotive src link exp motive,
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
+        ⟨decide_eq_true rfl,arity'⟩,ok⟩,Bool.and_eq_true_iff.mpr
+          ⟨Bool.and_eq_true_iff.mpr ⟨valid,scope⟩,fit⟩,rfl⟩
+
 private theorem Edge.replay (edge : Edge g Γ a x b charge)
     (nf : normal r = r) (norm : normal b = b)
     (le : n+1 ≤ (mixedGrades a).length)
     (relation : Method (n+1) a h s r) (valid : Γ.fits h)
     (head : Typed g Γ f h v) :
     ∃ t, Method n b t s r ∧ Γ.fits t ∧ Typed g Γ (.app f x) t (charge v) := by
-  obtain ⟨e,src,ok,fit,rfl⟩ := head
-  cases edge with
-  | app operand domain =>
-    obtain ⟨_,_,u,exp,read,checked,scope,rfl⟩ := operand
-    obtain ⟨_,rfl,meth⟩ := track_arg relation norm
-    exact ⟨_,meth,arrow_right valid,_,.app src (.source exp read),Bool.and_eq_true_iff.mpr ⟨ok,checked⟩,
-      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨domain,fit⟩,scope⟩,rfl⟩
-  | atNat exp ix body scope =>
-    simp [mixedGrades] at le
-    obtain ⟨t,rfl,meth⟩ := track_ix relation nf le _
-    exact ⟨_,meth,normal_fits (inst_fits (b:=t) valid scope),_,.atNat src exp ix,
-      Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,Bool.and_eq_true_iff.mpr
-        ⟨Bool.and_eq_true_iff.mpr ⟨valid,fit⟩,scope⟩,rfl⟩
-  | atTy exp ty body scope =>
-    simp [mixedGrades] at le
-    obtain ⟨t,rfl,meth⟩ := track_ty relation nf le _
-    exact ⟨_,meth,normal_fits (instTy_fits (b:=t) valid scope),_,.atTy src exp ty,
-      Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,Bool.and_eq_true_iff.mpr
-        ⟨Bool.and_eq_true_iff.mpr ⟨valid,scope⟩,fit⟩,rfl⟩
-  | atMotive link exp motive arity body scope =>
-    simp [mixedGrades] at le
-    obtain ⟨t,rfl,arity',meth⟩ := track_motive relation nf le arity _
-    exact ⟨_,meth,normal_fits (instMotive_fits arity' valid scope),_,.atMotive src link exp motive,
-      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
-        ⟨decide_eq_true rfl,arity'⟩,ok⟩,Bool.and_eq_true_iff.mpr
-          ⟨Bool.and_eq_true_iff.mpr ⟨valid,scope⟩,fit⟩,rfl⟩
+  refine edge.transfer (next:=fun a h => Method n a h s r) norm ?_ valid head
+  constructor
+  · rintro q d b rfl clean
+    exact track_arg relation clean
+  · rintro q b rfl x
+    exact track_ix relation nf (by simpa [mixedGrades] using le) x
+  · rintro b rfl x
+    exact track_ty relation nf (by simpa [mixedGrades] using le) x
+  · rintro k b rfl arity x
+    exact track_motive relation nf (by simpa [mixedGrades] using le) arity x
 
-private theorem Edge.prepend (edge : Edge g Γ a x b charge) {w : Flow}
+theorem Edge.prepend (edge : Edge g Γ a x b charge) {w : Flow}
     (same : run w = run (.seq u v)) :
     run (charge w) = run (.seq u (charge v)) := by
   cases edge with

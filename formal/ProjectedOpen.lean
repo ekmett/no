@@ -1,7 +1,7 @@
 import ProjectedStep
 import CaseOpen
 
-/- A dependent step is anchored to the projected operator reached by
+/- A dependent case or induction step uses the projected operator reached by
    the input graph. Its motive can mention the natural indices but not
    the erased subject. A second graph only identifies the output term. -/
 namespace No.EventText
@@ -57,13 +57,13 @@ theorem projected_registration {s dag g j p} (graph : readGraph s dag = some g)
 def ProjectedUnder (s : Header) (g : Graph) (p : Projection) (rhs : Raw) : Prop :=
   (∃ j, g.demandHead 256 g.root true = some (j,p.slot) ∧
     g.projection j = some p ∧ g.code j = some (.global p.slot)) ∧
-  p.mode = .dependent ∧ p.owner ∈ selected s g ∧
+  p.mode ∈ indexedModes ∧ p.owner ∈ selected s g ∧
   s.objects.length ≤ p.slot ∧
   (s.objects ++ s.extra g)[p.slot]? = some (p.owner.operatorName p.mode,p.form) ∧
-  p.raw = generated p.owner.family .dependent ∧ eraseSubject p.raw = some p.form.dataRaw ∧
+  p.raw = generated p.owner.family p.mode ∧ eraseSubject p.raw = some p.form.dataRaw ∧
   ∃ n fs t u exact, g.expand 256 g.root = some (closeLams n (Demand.plug fs t)) ∧
     rhs = closeLams n (Demand.plug fs u) ∧ p.fire t = some u ∧
-    Converted p.owner.family (generated p.owner.family) .dependent (objectKey p.slot) t u ∧
+    Converted p.owner.family (generated p.owner.family) p.mode (objectKey p.slot) t u ∧
     CaseReduction (projectedPrefix s p) (closeLams n (Demand.plug fs t))
       (closeLams n (Demand.plug fs exact)) rhs
 
@@ -84,10 +84,9 @@ theorem linked_projected {source dag tape record}
     | false => rfl
     | true => rw [(manifest_empty bytes).mp empty] at owned; contradiction
   have registered := (projected_registration graph hit).2
-  rw [mode] at registered
   obtain ⟨exact,step⟩ := converted_forward registered done
   refine ⟨payload,p,?_,typed_projected graph built valid hit mode expanded done⟩
-  refine ⟨⟨i,head,hit,code⟩,mode,owned,bound,entry,mode ▸ p.exact,?_,n,fs,t,u,exact,expanded,
+  refine ⟨⟨i,head,hit,code⟩,mode,owned,bound,entry,p.exact,?_,n,fs,t,u,exact,expanded,
     rfl,done,checked_conversion p.owner.valid_products done,(Demand.reduction step fs).close n⟩
   rw [p.exact]
   exact DataBlock.projected_raw p.checked

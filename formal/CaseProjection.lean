@@ -397,6 +397,58 @@ private theorem erase_generated {s : Family} {m n hs} (mode : m ≠ Rule.simple)
   rw [op,eraseSubject,parse_products _ _ rfl]
   simp [params,value,arms,guard]
 
+private theorem projected_handlers {d : DataBlock} {m a as} (mode : m ≠ Rule.simple)
+    (h : (d.ctors.map Prod.snd).mapM (projectedArm m d.head (d.params.length+1) []) = some (a::as)) :
+    eraseArm d.params.length (handlers d.family m) = some (tupleForm a as).dataRaw := by
+  unfold handlers
+  rw [d.indexCount]
+  apply erase_tuple
+  have ctors : d.family.ctors = (dataFamily d.family.id
+      (List.replicate d.params.length .nat) (d.ctors.map Prod.snd) d.first).ctors := rfl
+  rw [ctors]
+  apply arm_list mode d.checkedCase.1 d.first _ h
+  intro c mem
+  obtain ⟨⟨name,c⟩,hit,rfl⟩ := List.mem_map.mp mem
+  obtain ⟨i,slot⟩ := List.mem_iff_getElem?.mp hit
+  exact (d.constructorAt slot).2
+
+private theorem erase_refs {k t u} (ok : eraseAt k t = some u) (d : Nat) :
+    refs d u ⊆ refs d t := by
+  have domain (d j a) : refs d (eraseDomain j a) ⊆ refs d a := by
+    unfold eraseDomain
+    split
+    · split
+      · exact List.subset_append_left _ _
+      · exact List.Subset.refl _
+    · exact List.Subset.refl _
+  induction t generalizing k u d with
+  | pi _ a _ _ ih =>
+    simp [eraseAt,Option.bind_eq_some_iff] at ok
+    obtain ⟨_,hit,rfl⟩ := ok
+    rw [refs,refs,List.append_subset]
+    exact ⟨(domain d k a).trans (List.subset_append_left _ _),
+      (ih hit (d+1)).trans (List.subset_append_right _ _)⟩
+  | both _ _ l r =>
+    simp [eraseAt,Option.bind_eq_some_iff] at ok
+    obtain ⟨_,left,_,right,rfl⟩ := ok
+    rw [refs,refs,List.append_subset]
+    exact ⟨(l left d).trans (List.subset_append_left _ _),
+      (r right d).trans (List.subset_append_right _ _)⟩
+  | app =>
+    simp [eraseAt] at ok
+    obtain ⟨_,rfl⟩ := ok
+    exact List.subset_append_left _ _
+  | _ => simp [eraseAt] at ok
+
+-- Projection deletes arguments, so it cannot introduce a dependence
+-- on the subject or the enclosing indices of the caller.
+theorem DataBlock.projected_handler_refs {d : DataBlock} {m a as i} (mode : m ≠ Rule.simple)
+    (h : (d.ctors.map Prod.snd).mapM (projectedArm m d.head (d.params.length+1) []) = some (a::as))
+    (hit : Ref.bound i ∈ refs 0 (tupleForm a as).dataRaw) : i = d.params.length+1 := by
+  rw [← d.indexCount]
+  apply handler_refs m d.checkedCase.2.2.1
+  exact erase_refs (projected_handlers mode h) 0 hit
+
 theorem DataBlock.projected_raw {d : DataBlock} {m t} (ok : d.projected m = some t) :
     eraseSubject (generated d.family m) = some t.dataRaw := by
   have mode := projected_mode ok
@@ -405,18 +457,7 @@ theorem DataBlock.projected_raw {d : DataBlock} {m t} (ok : d.projected m = some
   have idx := DataBlock.natural_indices params
   have subj : (subject d.head d.params).dataRaw = d.family.subject := by
     rw [subject_raw,key,Family.subject,d.indexCount]
-  have hs : eraseArm d.params.length (handlers d.family m) = some (tupleForm a as).dataRaw := by
-    unfold handlers
-    rw [d.indexCount]
-    apply erase_tuple
-    have ctors : d.family.ctors = (dataFamily d.family.id
-        (List.replicate d.params.length .nat) (d.ctors.map Prod.snd) d.first).ctors := rfl
-    rw [ctors]
-    apply arm_list mode key d.first _ h
-    intro c mem
-    obtain ⟨⟨name,c⟩,hit,rfl⟩ := List.mem_map.mp mem
-    obtain ⟨i,slot⟩ := List.mem_iff_getElem?.mp hit
-    exact (d.constructorAt slot).2
+  have hs := projected_handlers mode h
   rw [erase_generated mode idx hs]
   dsimp only [projectedCase]
   rw [Form.dataRaw,← params,d.implicit_raw]
@@ -424,5 +465,6 @@ theorem DataBlock.projected_raw {d : DataBlock} {m t} (ok : d.projected m = some
 
 #print axioms DataBlock.projected_shape
 #print axioms projectedArm_raw
+#print axioms DataBlock.projected_handler_refs
 #print axioms DataBlock.projected_raw
 end No.EventText

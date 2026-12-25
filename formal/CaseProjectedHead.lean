@@ -7,12 +7,12 @@ namespace No.EventText.CasePrefix
 open Index IndexEvents IndexPositive
 open Eliminators (telescope)
 
-private theorem under_index (j : Nat) :
+theorem under_index (j : Nat) :
     MotiveBody.underIndex (motiveId j) = motiveId j := by
   funext n
   simp [MotiveBody.underIndex,liftFree,ren,motiveId,renAll,boundIndices_rename]
 
-private theorem rename_motive (τ κ : Nat → Nat) (j : Nat) :
+theorem rename_motive (τ κ : Nat → Nat) (j : Nat) :
     renAll id τ κ ∘ motiveId j = motiveId (κ j) := by
   funext n
   simp only [Function.comp_apply,motiveId,renAll]
@@ -86,7 +86,7 @@ private theorem outer_indices {ks : Roles} {f i m c a body}
     intro b next
     exact finish _ (by simpa [List.replicate_succ',List.append_assoc] using next)
 
-private theorem map_length {f : α → Option β} {xs ys} (ok : List.mapM f xs = some ys) :
+theorem map_length {f : α → Option β} {xs ys} (ok : List.mapM f xs = some ys) :
     xs.length = ys.length := by
   induction xs generalizing ys with
   | nil => cases ok; rfl

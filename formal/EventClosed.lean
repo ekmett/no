@@ -174,10 +174,13 @@ private theorem motive_scoped {g ks i j k p} (ok : motiveArg g ks i j k = some p
   cases h : g.dependent i <;>
     simpa [h,within,List.count_append,List.count_replicate,Nat.add_comm] using hp
 
+theorem readIx_fits {ks a b} (ok : readIx ks a = some b) : b.fits (ks.count .index) :=
+  (ix_scope ..).mpr (ix_fixed ok (fixes_raise _ _))
+
 private theorem arg_scoped {g ks k x} (ok : argument g ks k = some x) : x.fits (ks.count .index) := by
   simp [argument,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,h,_⟩ := ok
-  exact (ix_scope ..).mpr (ix_fixed h (fixes_raise _ _))
+  exact readIx_fits h
 
 theorem weaken_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weaken a).fitsIn m u (n+1) := by
   apply (ty_scope ..).mpr

@@ -28,7 +28,7 @@ theorem Pick.map {i m t a} (p : Pick i m t a) (f : Ty → Ty)
   | first => rw [pair]; exact .first
   | next _ ih => rw [pair]; exact .next ih
 
-private theorem mixed_arrow (σ τ q x y) :
+theorem mixed_arrow (σ τ q x y) :
     normal (mixed σ τ (arrow q x y)) =
       arrow q (normal (mixed σ τ x)) (normal (mixed σ τ y)) := by
   unfold arrow
@@ -76,7 +76,7 @@ theorem Head.subst {i m n k c t} (h : Head i m n k c t)
     rw [mixed_weakenMotive,weakenMotive,normal_renAll] at ih
     exact ih
 
-private theorem motives_arrow (π q x y) :
+theorem motives_arrow (π q x y) :
     normal (motives π (arrow q x y)) =
       arrow q (normal (motives π x)) (normal (motives π y)) := by
   unfold arrow
@@ -85,6 +85,15 @@ private theorem motives_arrow (π q x y) :
     simp [motives,motives_weaken,normal]
     rw [weaken,normal_ren]
   · rfl
+
+theorem motives_weakenTy (π : MotiveSub) (a : Ty) :
+    motives (fun i k => weakenTy (π i k)) (weakenTy a) = weakenTy (motives π a) :=
+  motives_square (by intro i k; rw [liftMany_id]; rfl) a
+
+theorem motives_weakenMotive (π : MotiveSub) (a : Ty) :
+    motives (Core.cons (motiveId 0) (fun i k => weakenMotive (π i k))) (weakenMotive a) =
+      weakenMotive (motives π a) :=
+  motives_square (by intro i k; rw [liftMany_id]; rfl) a
 
 theorem Head.substMotive {i m n k c t} (h : Head i m n k c t)
     (le : n ≤ (mixedGrades c).length) (π : MotiveSub) :
@@ -102,10 +111,7 @@ theorem Head.substMotive {i m n k c t} (h : Head i m n k c t)
     apply Head.ty
     rw [← ren_grades _ id Nat.succ id] at le
     specialize ih le (fun i k => weakenTy (π i k))
-    have eq (c) : motives (fun i k => weakenTy (π i k))
-        (weakenTy c) = weakenTy (motives π c) :=
-      motives_square (by intro i k; rw [liftMany_id]; rfl) c
-    rw [eq,weakenTy,normal_ren] at ih
+    rw [motives_weakenTy,weakenTy,normal_ren] at ih
     exact ih
   | ix _ ih =>
     apply Head.ix
@@ -117,10 +123,7 @@ theorem Head.substMotive {i m n k c t} (h : Head i m n k c t)
     apply Head.motive
     rw [← ren_grades _ id id Nat.succ] at le
     specialize ih le (Core.cons (motiveId 0) (fun i k => weakenMotive (π i k)))
-    have eq (c) : motives (Core.cons (motiveId 0) (fun i k => weakenMotive (π i k)))
-        (weakenMotive c) = weakenMotive (motives π c) :=
-      motives_square (by intro i k; rw [liftMany_id]; rfl) c
-    rw [eq,weakenMotive,normal_renAll] at ih
+    rw [motives_weakenMotive,weakenMotive,normal_renAll] at ih
     exact ih
 
 theorem select_tuple {c cs f i a ks}

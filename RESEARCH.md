@@ -199,12 +199,12 @@ projections and sum scrutinees that demand the exposed case.
 The [event reader](formal/CaseMotive.lean) checks dependent cases
 and induction for any number of natural indices, including zero, when
 the motive ignores the erased subject.
-[Projected cases](formal/ProjectedOpen.lean) preserve typing and the
-linear residual at the first demanded method application, including
-under lambdas. The result family specializes at the constructor's own
-indices. Extend this step proof to recursive induction.
-[Induction hypotheses](formal/InductionArm.lean) retain each child's
-ordered indices and original grade. Extend evaluation through cases
+[Projected cases and induction](formal/ProjectedOpen.lean) preserve
+typing and the linear residual at the first demanded method application,
+including under lambdas. The [recursive calls](formal/RecursiveCall.lean)
+reuse the same algebra at the indices of their respective children.
+[Replaying the induction step](formal/InductionReplay.lean) charges
+each hypothesis at its child's original grade. Extend evaluation through cases
 revealed by the subject, support subject-dependent motives and mixed
 type and natural telescopes, and prove evaluator refinement.
 

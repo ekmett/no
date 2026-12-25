@@ -541,7 +541,7 @@ theorem ren_comp (a : Ty) (ν τ μ υ) :
     ren ν τ (ren μ υ a) = ren (ν ∘ μ) (τ ∘ υ) a :=
   renAll_comp a ν τ id μ υ id
 
-private theorem ren_arrow (ν τ κ q a b) :
+theorem ren_arrow (ν τ κ q a b) :
     renAll ν τ κ (arrow q a b) = arrow q (renAll ν τ κ a) (renAll ν τ κ b) := by
   have eq : renAll ν τ κ a = .base .nat ↔ a = .base .nat := by
     cases a <;> simp [renAll]

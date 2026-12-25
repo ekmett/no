@@ -10,6 +10,7 @@ const BUDGET: usize = 100_000;
 
 enum Alternative<'a> {
     Witness(&'a str),
+    ChildIndex(&'a str),
     Partial,
     Unchanged,
     Normal,
@@ -66,8 +67,28 @@ fn step(k: &mut Kernel, t: Id) -> Result<Step, String> {
         immediate: plug(k, t, redex, result)?,
         head,
         contextual: t != redex,
-        projected: k.constructors.values().any(|c| c.cases[1] == operator),
+        projected: k
+            .constructors
+            .values()
+            .any(|c| c.cases[1..].contains(&operator)),
     })
+}
+
+// The test algebra reconstructs its constructor with the final
+// recursive call as its last field. Change only that call in the raw
+// contraction, leaving the unreduced handler projection in place.
+fn change_child(k: &mut Kernel, raw: Id, answer: Id) -> Result<Id, String> {
+    match (k.node(raw), k.node(answer)) {
+        (Lam(n, x), Lam(_, y)) => {
+            let body = change_child(k, x, y)?;
+            Ok(k.push(Lam(n, body)))
+        }
+        (App(method, x), App(_, y)) => {
+            assert!(k.syntax_equal(x, y)?);
+            Ok(k.push(App(method, y)))
+        }
+        _ => Err("expected a final induction hypothesis".into()),
+    }
 }
 
 fn probe(
@@ -99,7 +120,7 @@ fn probe(
     let output_rows = match (step.contextual, alternatives) {
         // Projection loses the expected type of the inline pair. The
         // original opening must suffice to type this intermediate graph.
-        (true, [Alternative::Normal]) => {
+        (true, choices) if choices.iter().any(|a| matches!(a, Alternative::Normal)) => {
             assert!(claim.replay(&after).is_err());
             "under\n".to_owned()
         }
@@ -127,6 +148,13 @@ fn probe(
                 let candidate = graph(&mut k, ty, term)?;
                 assert_eq!(claim.replay(&candidate)?, 1);
                 candidate
+            }
+            Alternative::ChildIndex(body) => {
+                let checked = parser.witness(&mut k, "use", ty, &format!("use = {body}."))?;
+                assert_eq!(claim.replay(&graph(&mut k, ty, checked)?)?, 1);
+                let changed = change_child(&mut k, raw, checked)?;
+                assert!(k.equal(raw, changed)? && k.syntax_equal(changed, checked)?);
+                graph(&mut k, ty, changed)?
             }
             Alternative::Unchanged => {
                 // This neutral projection returns the original root
@@ -161,8 +189,38 @@ fn probe(
     Ok(())
 }
 
+// Conversion may compute through an erased subject or a nested induction
+// in an index. The projected event language permits neither operation.
+fn check_induction_boundary(token: &str) -> Result<(), String> {
+    let modules = Modules::default();
+    let signature = format!(
+        "{token} %data path : nat -> type where start : path 0. %end.
+         p : nat -> type. z : p 0. o : p 1."
+    );
+    let source = format!("{signature} %synth use : p 0.");
+    let mut claim = modules.statement(&source, BUDGET)?;
+    let mut k = Kernel::new(BUDGET);
+    Parser::new(&signature)?.run(&mut k, false)?;
+    let z = k.lookup("z")?;
+    for term in [
+        "token_ind (b => p (token_case {nat} b <0,1>)) here <z,o>",
+        "path_ind (i b => p i) {token_ind (b => nat) here <0,1>} start z",
+    ] {
+        let before = claim.compile_proof(&format!("use = {term}."))?;
+        assert_eq!(claim.replay(&before)?, 1);
+        let (_, value) = evidence::Reader::new(
+            before.strip_prefix(evidence::HEADER).unwrap(),
+            &Scope::default(),
+        )
+        .judgment(&mut k)?;
+        assert_eq!(step(&mut k, value)?.head, z);
+        assert!(events::run(&modules, &source, &before, None, BUDGET).is_err());
+    }
+    Ok(())
+}
+
 #[test]
-#[ignore = "compare ordinary and dependent case steps with independent Lean graph judgments"]
+#[ignore = "compare case and induction steps with independent Lean graph judgments"]
 fn case_steps() -> Result<(), String> {
     use Alternative::*;
 
@@ -405,6 +463,52 @@ fn case_steps() -> Result<(), String> {
         "x => token_caseDep (ignored => nat) (put x) <u => u, 0>",
         "x => x",
         &[Normal],
+    )?;
+    check_induction_boundary(token)?;
+    // Nonrecursive induction still requires a reusable algebra. Both
+    // projections check, but only the selected branch is the contraction.
+    let choose = "h => token_ind (b => nat) here h";
+    let linear = format!("{token} %synth use : (nat & nat) -o nat.");
+    assert!(Modules::default()
+        .statement(&linear, BUDGET)?
+        .compile_proof(&format!("use = {choose}."))
+        .is_err());
+    probe(
+        &mut input,
+        token,
+        "(nat & nat) -> nat",
+        choose,
+        "h => fst h",
+        &[Witness("h => snd h")],
+    )?;
+
+    // The first child is linear and precedes the last natural field.
+    // The second is reusable. Their hypotheses follow *all* fields,
+    // each at its own instantiated pair of indices.
+    let tree = "%data tree : nat -> nat -> type where
+        leaf : tree 0 1.
+        fork : pi (0 i j : nat) (1 l : tree (add i 2) j)
+                   (0 k : nat) (w r : tree i (mul k j)). tree k (add i j).
+        %end.";
+    let fold = "tree_ind (i j t => tree i j)";
+    let algebra = "<leaf, i j l k r u v => fork i j u k v>";
+    let rhs = |index: &str| {
+        format!(
+            "m n a x y => fork n m
+         ({fold} {{add n 2}} {{m}} x {algebra}) (add a 2)
+         ({fold} {{n}} {{{index}}} y {algebra})"
+        )
+    };
+    // Changing only the spelling of the second child's index preserves
+    // conversion and grades. The immediate step must still distinguish it.
+    probe(
+        &mut input,
+        tree,
+        "pi (0 m n a : nat). tree (add n 2) m -o tree n (mul (add a 2) m) ->
+            tree (add a 2) (add n m)",
+        &format!("m n a x y => {fold} {{add a 2}} {{add n m}} (fork n m x (add a 2) y) {algebra}"),
+        &rhs("mul (add a 2) m"),
+        &[Normal, ChildIndex(&rhs("mul (add a (add 1 1)) m"))],
     )?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))

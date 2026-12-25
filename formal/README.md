@@ -727,7 +727,7 @@ whose immediate output cannot be annotated independently and a motive
 replacement that agrees at the chosen index but changes the operand.
 
 [ProjectedStep.lean](ProjectedStep.lean) follows the demanded occurrence
-of a dependent case in the same contexts. It checks the exact slot
+of a dependent case or induction in the same contexts. It checks the exact slot
 of the generated operator and the constructor of its family.
 [ProjectedOpen.lean](ProjectedOpen.lean) adds that declaration to the
 ordinary registry at its fresh slot and proves that every earlier
@@ -745,8 +745,30 @@ with substitution after applying it. Once the constructor fields run
 out, the subject and method determine the same result. A test exchanges
 two arguments of a binary motive used only on the diagonal. Both terms
 typecheck, but only the original operand agrees with the immediate
-Rust step. Recursive induction still requires constructing and typing
-the additional calls supplied as induction hypotheses.
+Rust step.
+
+Induction also builds a recursive call for each direct child.
+[InductionHead.lean](InductionHead.lean) proves that the handler type
+can refer to the motive independently of the current subject's indices.
+[InductionCall.lean](InductionCall.lean) recovers the original partially
+applied operator. [RecursiveCall.lean](RecursiveCall.lean) specializes
+it at each child's address and applies the same algebra. The
+[child index proof](ChildIndex.lean) relates the evaluator's successive
+substitutions of earlier fields to the checked natural arguments.
+The raw evidence retains the original arithmetic expressions. Their
+normalized values determine the types. The proof is about the immediate
+expanded term, including newly formed indices. A second bounded graph
+or event table can still fail a size, arithmetic or annotation check.
+
+[InductionAlgebra.lean](InductionAlgebra.lean) records the pending
+hypotheses as the constructor fields are supplied.
+[InductionReplay.lean](InductionReplay.lean) passes each recursive
+child at grade zero and charges its later hypothesis at the original
+grade. The input check requires the reusable algebra to succeed on
+an empty budget, even for a leaf. [CaseResource.lean](CaseResource.lean)
+propagates each successful budget transition through the surrounding
+context. At the root the known successful run determines the entire
+linear footprint, so source and result agree on every budget.
 
 From the repository root, run the comparison with
 
@@ -2296,7 +2318,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
 | [No.EventText.Header.demanded_iff](CaseDemand.lean) | The syntactic head path identifies exactly the exposed cases beneath applications, projections and sum eliminations. | [Observed demand](../tests/bench/method.rs) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
-| [No.EventText.linked_projected and observed_projected](ProjectedOpen.lean) | A demanded dependent case selects the actual registered method and preserves typing and resource use at its immediate result. | [Dependent case comparisons](../tests/bench/method.rs) |
+| [No.EventText.linked_projected and observed_projected](ProjectedOpen.lean) | Dependent case and induction select the registered method and preserve typing and resource use at the immediate result. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

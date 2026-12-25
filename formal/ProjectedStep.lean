@@ -1,7 +1,7 @@
 import CaseDemand
 import CaseMotive
 
-/- The declaration graph carries a full dependent case product. Its
+/- The declaration graph carries a dependent case or induction product. Its
    slot in the extended context is distinct from the ordinary case slot.
    Reduce only a saturated call at the operator actually being demanded. -/
 namespace No.EventText
@@ -9,7 +9,7 @@ open Eliminators
 open Explicit (Raw)
 
 def Projection.fire (p : Projection) (lhs : Raw) :=
-  stepBy (List.map indexKey) p.owner.family .dependent (objectKey p.slot) lhs
+  stepBy (List.map indexKey) p.owner.family p.mode (objectKey p.slot) lhs
 
 theorem Demand.projected_occurs {p lhs rhs} (done : Projection.fire p lhs = some rhs)
     (fs : List Demand) (n : Nat) :
@@ -21,44 +21,43 @@ theorem Demand.projected_occurs {p lhs rhs} (done : Projection.fire p lhs = some
 def ProjectedAt (s : Header) (g : Graph) (p : Projection) (rhs : Raw)
     (fuel := 256) (k := g.root) : Prop :=
   (∃ j, g.projection j = some p ∧ g.code j = some (.global p.slot)) ∧
-  p.mode = .dependent ∧ p.owner ∈ s.data ∧
+  p.owner ∈ s.data ∧
   (s.objects ++ s.extra g)[p.slot]? = some (p.owner.operatorName p.mode,p.form) ∧
   ∃ (i : Nat) (name : String) (ty : Form) (motive hnd : Raw) (xs is : List Raw) (method : Raw),
     let d := p.owner
     let c := (objectKey (d.first+i),ty.dataRaw)
     let subject := apps (.atom c.1) xs
-    let branch := arm .dependent d.family.id d.family.indices.length
+    let branch := arm p.mode d.family.id d.family.indices.length
     let redex := apps (.atom (objectKey p.slot)) ([motive] ++ is ++ [subject,hnd])
     g.expand fuel k = some redex ∧
     is.length = d.params.length ∧
     is.map indexKey = (indicesAt c xs).map indexKey ∧
-    Converted d.family (generated d.family) .dependent (objectKey p.slot) redex rhs ∧
+    Converted d.family (generated d.family) p.mode (objectKey p.slot) redex rhs ∧
     (∃ con, g.code con = some (.global (d.first+i))) ∧
     d.ctors[i]? = some (name,ty) ∧ s.objects[d.first+i]? = some (name,ty) ∧
     xs.length = (telescope ty.dataRaw).1.length ∧
     Eliminators.project hnd i (d.family.ctors.map branch) = some (method,branch c) ∧
-    rhs = apps method xs
+    rhs = apps method (arguments p.mode d.family.id (objectKey p.slot) c motive hnd xs)
 
 theorem Graph.projected_at_node {h dag g j p fuel k lhs rhs}
     (graph : readGraph h dag = some g) (hit : g.projection j = some p)
-    (mode : p.mode = .dependent) (got : g.expand fuel k = some lhs)
+    (got : g.expand fuel k = some lhs)
     (done : p.fire lhs = some rhs) : ProjectedAt h g p rhs fuel k := by
   obtain ⟨code,mem,_,entry⟩ := read_projection graph hit
+  rw [Projection.fire] at done
   have cert := checked_conversion p.owner.valid_products done
   obtain ⟨i,c,motive,hnd,xs,method,is,slot,arity,rfl,count,same,_,selected,out,_⟩ :=
     checked_conversion p.owner.valid_products done
   obtain ⟨name,ty,row,rfl⟩ := actual_slot slot
-  refine ⟨⟨j,hit,code⟩,mode,mem,entry,i,name,ty,motive,hnd,xs,is,method,
+  refine ⟨⟨j,hit,code⟩,mem,entry,i,name,ty,motive,hnd,xs,is,method,
     got,count.trans p.owner.indexCount,same,cert,?_,row,
-    (h.history.slots _ mem).ctorAt row,arity,selected,?_⟩
+    (h.history.slots _ mem).ctorAt row,arity,selected,out⟩
   · apply Graph.origin (d:=0) got
     rw [refs_apps]
     apply List.mem_append_right
     refine List.mem_flatMap.mpr ⟨apps (.atom (objectKey (p.owner.first+i))) xs,by simp,?_⟩
     rw [refs_apps]
     exact List.mem_append_left _ (by simp [refs])
-  · have noChildren (f c) : children .dependent f c = [] := simple_children f c
-    simpa [arguments,noChildren] using out
 
 -- Follow exactly the graph edges that can expose an operator. A
 -- lambda is transparent only in the initial abstraction prefix.
@@ -74,14 +73,14 @@ def Graph.demandHead (g : Graph) : Nat → Nat → Bool → Option (Nat × Nat)
 def Graph.projectedStep (g : Graph) : Option Raw := do
   let (j,slot) ← g.demandHead 256 g.root true
   let p ← g.projection j
-  guard (p.slot = slot ∧ p.mode = .dependent)
+  guard (p.slot = slot ∧ p.mode ∈ indexedModes)
   let lhs ← g.expand 256 g.root
   let reduce := fun t => Demand.atArity (p.owner.params.length+3) p.fire (Demand.path t [])
   underLams reduce lhs
 
 theorem Graph.projectedStep_some {g : Graph} {rhs} (ok : g.projectedStep = some rhs) :
     ∃ j, ∃ p : Projection, ∃ n fs t u, g.demandHead 256 g.root true = some (j,p.slot) ∧
-      g.projection j = some p ∧ p.mode = .dependent ∧
+      g.projection j = some p ∧ p.mode ∈ indexedModes ∧
       g.expand 256 g.root = some (closeLams n (Demand.plug fs t)) ∧
       rhs = closeLams n (Demand.plug fs u) ∧ p.fire t = some u := by
   simp [projectedStep,guard,Option.bind_eq_some_iff] at ok

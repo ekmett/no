@@ -29,7 +29,7 @@ inductive Method : Nat → Ty → Ty → Ty → Ty → Prop
 
 variable {p : MotiveBody} {n : Nat} {a b c : Ty}
 
-private theorem args_eq {xs ys} (eq : natArgs xs = natArgs ys) : xs = ys := by
+theorem args_eq {xs ys} (eq : natArgs xs = natArgs ys) : xs = ys := by
   induction xs generalizing ys with
   | nil => cases ys <;> first | rfl | contradiction
   | cons x xs ih =>
@@ -48,18 +48,18 @@ theorem Track.unique (h : Track p n a b) (other : Track p n a c) : b = c := by
     | family ys => rw [args_eq eq]
   | _ => cases other <;> congr 1 <;> solve_by_elim
 
-private theorem args_ren (ν τ κ xs) :
+theorem args_ren (ν τ κ xs) :
     (natArgs xs).renAll ν τ κ = natArgs (xs.map (replace (Ix.var ∘ ν))) := by
   induction xs <;> simp [natArgs,Args.renAll] at * <;> assumption
 
-private theorem args_nf (xs) :
+theorem args_nf (xs) :
     (natArgs xs).normal = natArgs (xs.map Ix.normal) := by
   induction xs <;> simp [natArgs,Args.normal] at * <;> assumption
 
-private def liftRen (ν τ κ : Nat → Nat) (p : MotiveBody) : MotiveBody :=
+def liftRen (ν τ κ : Nat → Nat) (p : MotiveBody) : MotiveBody :=
   fun k => renAll (liftMany k ν) τ κ (p k)
 
-private theorem Track.ren (h : Track p n a b) (ν τ κ) :
+theorem Track.ren (h : Track p n a b) (ν τ κ) :
     Track (liftRen ν τ κ p) n (renAll ν τ κ a) (renAll ν τ κ b) := by
   induction h generalizing ν τ κ with
   | @atom p i => simpa [liftRen,liftMany,renAll,normal_renAll] using
@@ -161,11 +161,11 @@ theorem Track.arity {p : MotiveBody} {n a b i k} (h : Track p n a b)
     obtain ⟨dom,cod⟩ := Bool.and_eq_true_iff.mp body
     exact Bool.and_eq_true_iff.mpr ⟨dom,ih cod out⟩
 
-private theorem args_mixed (σ τ xs) :
+theorem args_mixed (σ τ xs) :
     (natArgs xs).mixed σ τ = natArgs (xs.map (replace σ)) := by
   induction xs <;> simp [natArgs,Args.mixed] at * <;> assumption
 
-private theorem args_motives (π xs) :
+theorem args_motives (π xs) :
     (natArgs xs).motives π = natArgs xs := by
   induction xs <;> simp [natArgs,Args.motives] at * <;> assumption
 

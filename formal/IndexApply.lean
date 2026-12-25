@@ -105,7 +105,7 @@ end
 
 -- Source arguments are added on the right, so the last argument
 -- occupies slot zero. The ambient substitution follows the telescope.
-private theorem replace_liftSub (xs : List Ix) (σ : Nat → Ix) :
+theorem replace_liftSub (xs : List Ix) (σ : Nat → Ix) :
     replace (extend xs Ix.var) ∘ liftSub xs.length σ = extend xs σ := by
   rw [← List.reverse_reverse xs]
   generalize xs.reverse = ys
@@ -207,7 +207,7 @@ theorem liftFamily_motive (σ τ p) :
 #print axioms liftFamily_ty
 #print axioms liftFamily_motive
 
-private theorem formal {n i : Nat} (σ : Nat → Ix) (h : i < n) :
+theorem liftSub_lt {n i : Nat} (σ : Nat → Ix) (h : i < n) :
     liftSub n σ i = Ix.var i := by
   induction n generalizing i with
   | zero => contradiction
@@ -225,7 +225,7 @@ private theorem map_formals (σ : Nat → Ix) (k i : Nat) :
   apply List.map_congr_left
   intro j hj
   rw [List.mem_reverse,List.mem_range] at hj
-  exact formal σ hj
+  exact liftSub_lt σ hj
 
 private theorem type_identity :
     Core.cons (.tvar 0) (weakenTy ∘ Ty.tvar) = Ty.tvar := by

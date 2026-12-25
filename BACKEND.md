@@ -294,9 +294,12 @@ and event bounds. Motives that use the subject and families with type
 parameters remain outside this fragment. Event acceptance checks typing
 and resource use. For an exposed constructor, a separate
 [step theorem](formal/ProjectedOpen.lean) types the immediate result
-of `_caseDep` with the same linear usage. It selects the registered
-handler and passes the original fields to it. The corresponding step
-for recursive induction remains open.
+of `_caseDep` or `_ind` with the same linear usage. It selects the
+registered handler and passes the original fields to it. Induction
+also supplies a recursive call on each direct child, using the same
+motive and algebra and that child's own indices. This theorem types
+the expanded term. A new event table for that term still needs its
+own annotations and bounds checks.
 
 ### Erased motives
 
