@@ -120,13 +120,26 @@ fn run() -> Result<(), String> {
                         .ok_or("expected a witness assignment".to_string())?,
                 ))
             }
-            "--air" | "--air-witness" => {
+            "--air" | "--air-witness" | "--separator" => {
+                if arithmetic.is_some() {
+                    return Err("choose one arithmetic command".into());
+                }
                 let bits = args
                     .next()
                     .ok_or("expected AIR bit width".to_string())?
                     .parse::<usize>()
                     .map_err(|_| "invalid AIR bit width".to_string())?;
-                arithmetic = Some((bits, s == "--air-witness"));
+                let mode = match s.as_str() {
+                    "--air" => air::Mode::Statement,
+                    "--air-witness" => air::Mode::Witness,
+                    _ => air::Mode::Separator(
+                        args.next()
+                            .and_then(|arg| arg.parse::<usize>().ok())
+                            .and_then(|n| n.checked_sub(1))
+                            .ok_or("expected a one-based separator argument")?,
+                    ),
+                };
+                arithmetic = Some((bits, mode));
             }
             "--synth-air" | "--synth-trace" => {
                 search_air = Some(if s == "--synth-trace" {
@@ -142,6 +155,7 @@ fn run() -> Result<(), String> {
                 println!("no --term-air FILE | no --term-witness CERTIFICATE FILE");
                 println!("no --synth-air FILE | no --synth-trace FILE");
                 println!("no --air BITS FILE | no --air-witness BITS FILE");
+                println!("no --separator BITS ARG FILE    Enumerate bounded records at a one-based query argument");
                 println!("no --bits PREFIX FILE | no --draw FILE | no --bit-depth N FILE");
                 println!("no (--coverage|--output-coverage) FAMILY FILE    Export coverage matrices for Lean");
                 println!("no --core NAME FILE    Export an explicit LF definition for Lean");
@@ -348,14 +362,14 @@ fn run() -> Result<(), String> {
         &mut kernel,
         !certify && !show_anf && !jit_proof && arithmetic.is_none(),
     )?;
-    if let Some((bits, private)) = arithmetic {
+    if let Some((bits, mode)) = arithmetic {
         print!(
             "{}",
             air::compile(
                 &parser.program,
                 &mut kernel.pool().clone(),
                 bits,
-                private,
+                mode,
                 budget
             )?
         );

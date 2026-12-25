@@ -1,10 +1,16 @@
 //! Deterministic lowering for a bounded existential fragment. The same
 //! immutable factors supply the public statement and check candidate values.
-use crate::frontend::{Id, Program};
+use crate::frontend::Program;
 use crate::number::{Pool, Word};
 use crate::scalar::{Equation, Graph, Op, Relation, Sort, Source};
 use crate::solver;
 use std::fmt::Write;
+
+pub enum Mode {
+    Statement,
+    Witness,
+    Separator(usize),
+}
 
 impl Graph<'_> {
     fn validate(&self, p: &Pool, bits: usize) -> Result<(), String> {
@@ -67,16 +73,14 @@ impl Graph<'_> {
         out
     }
 
-    fn assignment(&self, p: &mut Pool, choices: &[(Id, Word)], bits: usize) -> Option<String> {
-        let cells = self.reconstruct(p, choices.iter().copied(), bits)?;
-        let mut out = String::from("$values");
-        for (w, n) in self.wires().iter().zip(cells) {
+    fn record(&self, p: &Pool, cells: &[Word], out: &mut String) {
+        out.push_str("$values");
+        for (w, &n) in self.wires().iter().zip(cells) {
             if !matches!(w.source, Source::Constant(_)) {
                 write!(out, " {}", p.show(n)).unwrap();
             }
         }
         out.push('\n');
-        Some(out)
     }
 }
 
@@ -84,30 +88,45 @@ pub fn compile(
     program: &Program,
     pool: &mut Pool,
     bits: usize,
-    witness: bool,
+    mode: Mode,
     mut budget: usize,
 ) -> Result<String, String> {
     if !(16..=512).contains(&bits) || bits % 16 != 0 {
         return Err("AIR width must be a multiple of 16 between 16 and 512".to_string());
     }
-    if program.queries.len() != 1 || program.queries[0].all {
+    if program.queries.len() != 1 || program.queries[0].all && !matches!(mode, Mode::Separator(_)) {
         return Err("AIR expects one existential query".to_string());
     }
     let graph = Graph::lower(program, &program.queries[0], budget)?;
     graph.validate(pool, bits)?;
-    if !witness {
-        return Ok(graph.statement(pool, bits));
+    match mode {
+        Mode::Statement => Ok(graph.statement(pool, bits)),
+        Mode::Witness => {
+            let mut result = String::new();
+            solver::assignments(&graph.query(), pool, &mut budget, |p, choices| {
+                if let Some(cells) = graph.reconstruct(p, choices.iter().copied(), bits) {
+                    graph.record(p, &cells, &mut result);
+                    return Ok(std::ops::ControlFlow::Break(()));
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            })?;
+            if result.is_empty() {
+                Err("AIR witness: no_answer".into())
+            } else {
+                Ok(result)
+            }
+        }
+        Mode::Separator(arg) => {
+            // Publish the census atomically. Incomplete enumeration is an error.
+            let mut result = String::new();
+            let stats = graph.separate(pool, bits, arg, budget, |p, cells| {
+                graph.record(p, cells, &mut result)
+            })?;
+            eprintln!("{stats}");
+            if result.is_empty() {
+                result.push_str("no_answer\n");
+            }
+            Ok(result)
+        }
     }
-    let answer = solver::solve(
-        &Program::default(),
-        &graph.query(),
-        pool,
-        false,
-        solver::Output::Assignment(&mut |p, choices| graph.assignment(p, choices, bits)),
-        &mut budget,
-    )?;
-    if !answer.starts_with("$values ") {
-        return Err(format!("AIR witness: {}", answer.trim()));
-    }
-    Ok(answer)
 }

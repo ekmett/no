@@ -1,0 +1,318 @@
+import Record
+
+/- Cutting the incidence graph fixes one original wire and all literals.
+   Ownership assigns every other wire, including hidden choices, to exactly
+   one component. A component can also contain only pinned obligations. -/
+namespace No.Separator
+open Record
+
+-- Canonical off-plan values agree with Record.values. This prevents
+-- padding or another component's private coordinates adding multiplicity.
+def Fits (p : Plan) (v : Values) : Prop :=
+  ∀ i, v i < 2^p.width ∧
+    (p.slots[i]? ≠ some none → v i = p.slots[i]?.join.getD 0)
+
+def Scoped (p : Plan) := ∀ g ∈ p.gates, ∀ i ∈ g.reads, i < p.slots.length
+
+private theorem fixed {ws data xs} (b : Binds ws data xs) (i : Nat)
+    (h : ws[i]? ≠ some none) : values xs i = ws[i]?.join.getD 0 := by
+  induction b generalizing i with
+  | nil => simp [values]
+  | constant _ ih | variableSlot _ ih =>
+    cases i with
+    | zero => simp_all [values]
+    | succ i => simpa [values] using ih i (by simpa using h)
+
+private theorem fill_exists {ws : Slots} {xs : List Nat}
+    (len : xs.length = ws.length)
+    (ok : ∀ (i k : Nat), ws[i]? = some (some k) → xs[i]? = some k) :
+    ∃ data, Binds ws data xs := by
+  induction ws generalizing xs with
+  | nil => exact ⟨[], by simp at len; subst xs; exact .nil⟩
+  | cons w ws ih =>
+    cases xs with
+    | nil => simp at len
+    | cons x xs =>
+      obtain ⟨rest,b⟩ := ih (xs := xs) (by simpa using len)
+        (fun i k h => ok (i+1) k (by simpa using h))
+      cases w with
+      | none => exact ⟨x :: rest, .variableSlot b⟩
+      | some k =>
+        have eq : x = k := by simpa using ok 0 k rfl
+        subst x
+        exact ⟨rest, .constant b⟩
+
+theorem checked_iff {p : Plan} (scope : Scoped p) (v : Values) :
+    (∃ data xs, prepare p data = some xs ∧ check p data = true ∧ v = values xs) ↔
+    Fits p v ∧ Accept p.gates v := by
+  constructor
+  · rintro ⟨data,xs,ready,ok,rfl⟩
+    obtain ⟨b,ranges⟩ := prepare_iff.mp ready
+    rw [check, ready, List.all_eq_true] at ok
+    refine ⟨fun i => ⟨?_,fixed b i⟩, fun g hg => (test_iff _ g).mp (ok g hg)⟩
+    by_cases h : i < xs.length
+    · simpa [values,h] using ranges.1 _ (List.getElem_mem h)
+    · simpa [values,List.getElem?_eq_none (Nat.le_of_not_lt h)] using
+        Nat.pow_pos (n := p.width) (show 0 < 2 by decide)
+  · rintro ⟨fits,ok⟩
+    let xs := List.ofFn (fun i : Fin p.slots.length => v i)
+    have len : xs.length = p.slots.length := by simp [xs]
+    have eq : v = values xs := by
+      funext i
+      by_cases h : i < p.slots.length
+      · simp [values,xs,h]
+      · have miss := List.getElem?_eq_none (l := p.slots) (Nat.le_of_not_lt h)
+        simpa [values,xs,h,miss] using (fits i).2 (by simp [miss])
+    obtain ⟨data,b⟩ := fill_exists len (by
+      intro i k h
+      obtain ⟨lt,_⟩ := List.getElem?_eq_some_iff.mp h
+      have same := (fits i).2 (by simp [h])
+      rw [h] at same
+      simpa [xs,lt] using same)
+    have range : InRange p xs := by
+      refine ⟨?_, by rw [len]; exact scope⟩
+      intro x hx
+      obtain ⟨i,rfl⟩ := List.mem_ofFn.mp hx
+      exact (fits i).1
+    exact ⟨data,xs,prepare_iff.mpr ⟨b,range⟩,check_iff.mpr ⟨xs,b,range,eq ▸ ok⟩,eq⟩
+
+-- The permutation counts gate occurrences even when two gates are equal.
+-- A factor may read each of its ports repeatedly and in arbitrary order.
+structure Cut (p : Plan) (n : Nat) where
+  wire : Nat
+  owner : Nat → Fin n
+  part : Fin n → List Gate
+  cover : ((List.finRange n).flatMap part).Perm p.gates
+  ports : ∀ j, ∀ g ∈ part j, ∀ i ∈ g.reads,
+    owner i = j ∨ i = wire ∨ p.slots[i]? ≠ some none
+
+variable {p : Plan} {n : Nat} (d : Cut p n)
+
+def restrict (v : Values) (j : Fin n) : Values := fun i =>
+  if d.owner i = j ∨ i = d.wire ∨ p.slots[i]? ≠ some none then v i else 0
+
+def join (w : Fin n → Values) : Values := fun i => w (d.owner i) i
+
+def Part (s : Nat) (j : Fin n) (w : Values) :=
+  Fits p w ∧ w d.wire = s ∧ Accept (d.part j) w ∧ restrict d w j = w
+
+-- The local product at a fixed separator has one row per global
+-- assignment. Hidden coordinates need not be determined by the separator.
+theorem join_restrict (v : Values) : join d (restrict d v) = v := by
+  funext i
+  simp [join,restrict]
+
+private theorem shared {s} {w : Fin n → Values} (ok : ∀ j, Part d s j (w j))
+    (j : Fin n) (i : Nat)
+    (h : d.owner i = j ∨ i = d.wire ∨ p.slots[i]? ≠ some none) :
+    w j i = join d w i := by
+  rcases h with rfl | rfl | fixedSlot
+  · rfl
+  · exact (ok j).2.1.trans (ok (d.owner d.wire)).2.1.symm
+  · exact ((ok j).1 i).2 fixedSlot |>.trans (((ok (d.owner i)).1 i).2 fixedSlot).symm
+
+theorem restrict_join {s} {w : Fin n → Values} (ok : ∀ j, Part d s j (w j)) :
+    restrict d (join d w) = w := by
+  funext j i
+  by_cases h : d.owner i = j ∨ i = d.wire ∨ p.slots[i]? ≠ some none
+  · exact (if_pos h).trans (shared d ok j i h).symm
+  · exact (if_neg h).trans ((if_neg h).symm.trans (congrFun (ok j).2.2.2 i))
+
+theorem split {v : Values} (fits : Fits p v) (ok : Accept p.gates v) :
+    ∀ j, Part d (v d.wire) j (restrict d v j) := by
+  intro j
+  refine ⟨fun i => ⟨?_,?_⟩,by simp [restrict],?_,?_⟩
+  · unfold restrict
+    split
+    · exact (fits i).1
+    · exact Nat.pow_pos (by decide)
+  · intro fixedSlot
+    simpa [restrict, fixedSlot] using (fits i).2 fixedSlot
+  · intro g hg
+    have mem : j ∈ List.finRange n := List.mem_iff_getElem.mpr ⟨j.val,by simp, by simp⟩
+    apply (congr_gate (v := v) g ?_).mp (ok g (d.cover.mem_iff.mp
+      (List.mem_flatMap.mpr ⟨j,mem,hg⟩)))
+    intro i hi
+    simp [restrict,d.ports j g hg i hi]
+  · funext i
+    unfold restrict
+    split <;> rfl
+
+theorem assemble {s} {w : Fin n → Values} (ok : ∀ j, Part d s j (w j)) :
+    Fits p (join d w) ∧ join d w d.wire = s ∧ Accept p.gates (join d w) := by
+  refine ⟨fun i => (ok (d.owner i)).1 i,(ok (d.owner d.wire)).2.1,?_⟩
+  intro g hg
+  obtain ⟨j,_,mem⟩ := List.mem_flatMap.mp (d.cover.mem_iff.mpr hg)
+  exact (congr_gate g (fun i hi => shared d ok j i (d.ports j g mem i hi))).mp ((ok j).2.2.1 g mem)
+
+theorem check_join (scope : Scoped p) {s} {w : Fin n → Values} (ok : ∀ j, Part d s j (w j)) :
+    ∃ data xs, prepare p data = some xs ∧ check p data = true ∧ join d w = values xs :=
+  (checked_iff scope _).mpr ⟨(assemble d ok).1,(assemble d ok).2.2⟩
+
+theorem no_loss (scope : Scoped p) (s : Nat) :
+    (∃ data xs, prepare p data = some xs ∧ check p data = true ∧ values xs d.wire = s) ↔
+      ∃ w : Fin n → Values, ∀ j, Part d s j (w j) := by
+  constructor
+  · rintro ⟨data,xs,ready,ok,rfl⟩
+    obtain ⟨fits,valid⟩ := (checked_iff scope _).mp ⟨data,xs,ready,ok,rfl⟩
+    exact ⟨_,split d fits valid⟩
+  · rintro ⟨w,h⟩
+    obtain ⟨data,xs,ready,ok,eq⟩ := check_join d scope h
+    exact ⟨data,xs,ready,ok,eq ▸ (assemble d h).2.1⟩
+
+
+-- A projected condition may be necessary without being sufficient.
+-- Keep every original obligation and use the outer support for refutation.
+def Supports (p : Plan) (gs : List Gate) (i : Nat) (a : Nat → Prop) :=
+  ∀ v, Fits p v → Accept gs v → a (v i)
+
+theorem Supports.meet {gs i a b} (ha : Supports p gs i a) (hb : Supports p gs i b) :
+    Supports p gs i (fun x => a x ∧ b x) :=
+  fun v fits ok => ⟨ha v fits ok, hb v fits ok⟩
+
+theorem Supports.alias {gs i j a} (h : Supports p gs i a) (g : .eq i j ∈ gs) :
+    Supports p gs j a := by
+  intro v fits ok
+  have eq : v i = v j := ok _ g
+  exact eq ▸ h v fits ok
+
+theorem Supports.omit {gs i j k} (h : Supports p gs j (· = k)) (g : .ne i j ∈ gs) :
+    Supports p gs i (· ≠ k) := by
+  intro v fits ok
+  have ne : v i ≠ v j := ok _ g
+  exact h v fits ok ▸ ne
+
+theorem project_exclusion (scope : Scoped p)
+    {s j test} (safe : Supports p (d.part j) d.wire test) (excluded : ¬test s) :
+    ¬ ∃ data xs, prepare p data = some xs ∧ check p data = true ∧ values xs d.wire = s := by
+  intro h
+  obtain ⟨w,valid⟩ := (no_loss d scope s).mp h
+  obtain ⟨fits,eq,ok,_⟩ := valid j
+  exact excluded (eq ▸ safe _ fits ok)
+
+structure Interval where
+  lo : Nat
+  hi : Nat
+
+def Interval.has (a : Interval) (x : Nat) := a.lo ≤ x ∧ x ≤ a.hi
+
+def covered (xs : List Interval) (x : Nat) := ∃ a ∈ xs, a.has x
+
+structure Summary where
+  hull : Interval
+  spans : List Interval
+  residues : Nat → Prop
+
+def Summary.has (a : Summary) (m x : Nat) :=
+  a.hull.has x ∧ covered a.spans x ∧ a.residues (x % m)
+
+inductive Op where
+  | add | sub | mul
+
+-- Bounded subtraction has an exact, reversed addition gate.
+def Op.gate (x y z : Nat) : Op → Gate
+  | .add => .add x y z
+  | .sub => .add z y x
+  | .mul => .mul x y z
+
+-- Operands have already been intersected with the natural range.
+-- Preserve a negative upper endpoint for subtraction until intersection.
+def Op.image (a b : Interval) : Op → Nat → Prop
+  | .add => Interval.has ⟨a.lo + b.lo, a.hi + b.hi⟩
+  | .sub => fun x => (a.lo : Int) - b.hi ≤ x ∧ (x : Int) ≤ (a.hi : Int) - b.lo
+  | .mul => Interval.has ⟨a.lo * b.lo, a.hi * b.hi⟩
+
+example : ¬Op.sub.image ⟨1,2⟩ ⟨4,4⟩ 0 := by simp [Op.image]
+
+def Op.compatible (m a b c : Nat) : Op → Prop
+  | .add => (a+b)%m = c
+  | .sub => (c+b)%m = a
+  | .mul => (a*b)%m = c
+
+theorem image_sound {v x y z a b} {op : Op}
+    (ok : (op.gate x y z).holds v) (left : Interval.has a (v x))
+    (right : Interval.has b (v y)) : op.image a b (v z) := by
+  cases op <;> simp [Op.gate,Gate.holds,Op.image,Interval.has] at *
+  · omega
+  · omega
+  · rw [← ok]
+    exact ⟨Nat.mul_le_mul left.1 right.1,Nat.mul_le_mul left.2 right.2⟩
+
+theorem residue_sound {v x y z} {op : Op}
+    (ok : (op.gate x y z).holds v) (m : Nat) :
+    op.compatible m (v x % m) (v y % m) (v z % m) := by
+  cases op <;> simp only [Op.gate,Gate.holds,Op.compatible] at ok ⊢
+  · rw [← Nat.add_mod, ok]
+  · rw [← Nat.add_mod, ok]
+  · rw [← Nat.mul_mod, ok]
+
+-- Keep the two one-sided images separately. Neither a Cartesian product
+-- of spans nor independence of the operands is needed to justify a cut.
+def Op.project (m : Nat) (a b : Summary) (op : Op) (z : Nat) :=
+  op.image a.hull b.hull z ∧
+  (∃ l r, a.residues l ∧ b.residues r ∧ op.compatible m l r (z%m)) ∧
+  (∃ i ∈ a.spans, op.image i b.hull z) ∧
+  (∃ j ∈ b.spans, op.image a.hull j z)
+
+theorem project_sound {p gs m x y z} {op : Op} {a b : Summary}
+    (gate : ∀ v, Accept gs v → (op.gate x y z).holds v)
+    (left : Supports p gs x (a.has m)) (right : Supports p gs y (b.has m)) :
+    Supports p gs z (op.project m a b) := by
+  intro v fits ok
+  have h := gate v ok
+  obtain ⟨hx,⟨i,im,hi⟩,lx⟩ := left v fits ok
+  obtain ⟨hy,⟨j,jm,hj⟩,ly⟩ := right v fits ok
+  exact ⟨image_sound h hx hy, ⟨_,_,lx,ly,residue_sound h m⟩,
+    ⟨i,im,image_sound h hi hy⟩, ⟨j,jm,image_sound h hx hj⟩⟩
+
+-- One addition supports propagation toward any port, including through
+-- an inverse subtraction. No subtraction is silently truncated.
+theorem project_add {gs m x y z} {a b c : Summary} (g : .add x y z ∈ gs)
+    (hx : Supports p gs x (a.has m)) (hy : Supports p gs y (b.has m))
+    (hz : Supports p gs z (c.has m)) :
+    Supports p gs z (Op.add.project m a b) ∧
+    Supports p gs x (Op.sub.project m c b) ∧
+    Supports p gs y (Op.sub.project m c a) := by
+  refine ⟨project_sound (fun _ ok => ok _ g) hx hy,
+          project_sound (fun _ ok => ok _ g) hz hy, project_sound ?_ hz hx⟩
+  intro v ok
+  have sum : v x + v y = v z := ok _ g
+  exact (Nat.add_comm _ _).trans sum
+
+-- A missing tile excludes its entire translated stride, for any radix
+-- and lane count. Two components can use different bases and strides.
+theorem skipped_tile {stride lane tile base hole : Nat}
+    (width : lane < stride) :
+    tile ≠ hole ↔
+    ¬(base + stride*hole ≤ base + stride*tile + lane ∧
+      base + stride*tile + lane < base + stride*(hole+1)) := by
+  rw [Nat.mul_succ]
+  constructor
+  · intro diff
+    rcases Nat.lt_or_gt_of_ne diff with h | h
+    · have low := Nat.mul_le_mul_left stride h
+      rw [Nat.mul_succ] at low
+      omega
+    · have high := Nat.mul_le_mul_left stride h
+      rw [Nat.mul_succ] at high
+      omega
+  · rintro skip rfl
+    omega
+
+#print axioms checked_iff
+#print axioms join_restrict
+#print axioms restrict_join
+#print axioms split
+#print axioms assemble
+#print axioms check_join
+#print axioms no_loss
+#print axioms Supports.meet
+#print axioms Supports.alias
+#print axioms Supports.omit
+#print axioms project_exclusion
+#print axioms image_sound
+#print axioms residue_sound
+#print axioms project_sound
+#print axioms project_add
+#print axioms skipped_tile
+end No.Separator

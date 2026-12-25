@@ -244,6 +244,38 @@ production conversion algorithm remain outside the theorem. A valid
 No file can be outside the supported fragment. Use the separate
 indexed checker for bounded natural refutations.
 
+### LF events against a source signature
+
+To check the [seven-field events](../BACKEND.md#fixed-width-events) against
+both the original source and the compiled proof graph, run from the repository root.
+
+```sh
+cargo build --locked --release
+(cd formal && lake build no-lean)
+d=$(mktemp -d)
+p=examples/apply.no
+target/release/no --proof "$p" > "$d/term"
+target/release/no-check --compile-proof "$d/term" "$p" > "$d/dag"
+target/release/no-check --events "$d/dag" "$p" > "$d/rows"
+formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
+```
+
+[EventText.lean](EventText.lean) reads opaque type and object declarations
+followed by one `%synth` goal. It supports nondependent `pi`, `->`, `-o`
+and additive `&`, with `nat` and `int` as opaque atoms. Binder groups
+can use `1` or `w`. Definitions, erased binders, shadowing of atomic
+sorts and dependent types are outside this fragment. The graph must
+match the goal name, binder forms, grades and types of referenced
+constants. The reader limits source and graph to 256 KiB each, the
+graph to 16,384 nodes and the event stream to 4 MiB and 65,536 rows.
+
+`No.EventText.sound` proves that acceptance supplies evidence whose
+erasure reads back at the `NO-LF-1` root and has the decoded source goal
+type. Quantitative verification from an empty linear context leaves
+no residual resources. Opaque object declarations remain unrestricted
+assumptions. The theorem concerns Lean's decoding of all three inputs.
+Equivalence with the Rust parser and event producer remains open.
+
 ### Natural quantification
 
 [Index.lean](Index.lean) gives natural expressions their own de Bruijn
@@ -652,6 +684,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Compare.frequent_evidence](CompareLink.lean) | Under the same sampled-trace conditions for the expanded plan, the original arithmetic LF link succeeds. | [Reconstruction](CompareText.lean) |
 | [No.ArithmeticLink.text_sound and frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Text reader](ArithmeticText.lean) |
 | [No.CheckEvents.sound and closed](CheckEvents.lean) | Decoded events check typed references, scope and disjoint linear footprints under unrestricted global assumptions. With no global assumptions they recover closed quantitative evidence. The proof assumes decoded lookups and semantic list merges. It leaves byte parsing, concrete address interning and physical merge transitions open. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
+| [No.EventText.sound](EventText.lean) | Acceptance of the source, proof graph and seven-field event text implies root readback, typing and quantitative verification under the source assumptions. | [Event replay](#lf-events-against-a-source-signature) and [cross-checks](../tests/events.py) |
 | [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |
 | [No.TermLink.sound](LinkedText.lean) | Linked acceptance ties the graph's decoded claim and syntax to the reconstructed instruction stream. | [Swap replay](../PROOFS.md) |
 | [No.Compact.recover and checked](Compact.lean) | Push counts recover disjoint resource sets and unrestricted application forbids argument captures. | [Arrow-only instructions](../proof/src/comparison/search/term.rs) |

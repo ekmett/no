@@ -2,7 +2,7 @@
 //! bit (v[i] mod 64) in mask i. Reduction commutes with +, - and *, so
 //! the Cartesian image is sound even for shared inputs. Definitions of
 //! the same output meet by intersection. Only emptiness refutes.
-use super::{Equation, Id, Op, Pool, State, Term};
+use super::{Equation, Id, Pool, State, Term};
 use std::collections::HashMap;
 
 pub(super) const PERIOD: usize = u64::BITS as usize;
@@ -38,33 +38,6 @@ impl Support {
     }
 }
 
-fn image(op: Op, x: u64, mut y: u64) -> u64 {
-    // Limit work on dense products to one word's worth of pairs.
-    if op == Op::Mul && x.count_ones() * y.count_ones() > u64::BITS {
-        return u64::MAX;
-    }
-    let mut out = 0;
-    while y != 0 {
-        let b = y.trailing_zeros();
-        y &= y - 1;
-        match op {
-            Op::Add => out |= x.rotate_left(b),
-            Op::Sub => out |= x.rotate_right(b),
-            Op::Mul => {
-                let mut xs = x;
-                while xs != 0 {
-                    out |= 1u64.rotate_left(b * xs.trailing_zeros());
-                    xs &= xs - 1;
-                }
-            }
-        }
-        if out == u64::MAX {
-            break;
-        }
-    }
-    out
-}
-
 impl State {
     pub(super) fn residue_support(
         &self,
@@ -76,7 +49,7 @@ impl State {
             let [left, right, id] = eq.ports;
             let x = masks.lookup(self, p, left);
             let y = masks.lookup(self, p, right);
-            let mask = image(eq.op, x, y) & masks.lookup(self, p, id);
+            let mask = eq.op.residues(x, y) & masks.lookup(self, p, id);
             if mask == 0 {
                 return false;
             }

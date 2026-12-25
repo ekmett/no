@@ -1,6 +1,9 @@
 //! A scalar factor's ports always name original coordinates. Solver
 //! representatives and the order in which a witness becomes known are
 //! deliberately absent. Each call instantiates its own binding environment.
+mod projection;
+mod separator;
+
 use crate::anf::signed_arithmetic;
 use crate::frontend::{Clause, Id, Program, Query, Term};
 use crate::number::{zero, Pool, Word};
@@ -23,6 +26,33 @@ impl Op {
             (Self::Sub, Sort::Int) => "sub",
             (Self::Mul, Sort::Int) => "int_mul",
         }
+    }
+
+    pub fn residues(self, x: u64, mut y: u64) -> u64 {
+        // Limit work on dense products to one word's worth of pairs.
+        if self == Op::Mul && x.count_ones() * y.count_ones() > u64::BITS {
+            return u64::MAX;
+        }
+        let mut out = 0;
+        while y != 0 {
+            let b = y.trailing_zeros();
+            y &= y - 1;
+            match self {
+                Op::Add => out |= x.rotate_left(b),
+                Op::Sub => out |= x.rotate_right(b),
+                Op::Mul => {
+                    let mut xs = x;
+                    while xs != 0 {
+                        out |= 1u64.rotate_left(b * xs.trailing_zeros());
+                        xs &= xs - 1;
+                    }
+                }
+            }
+            if out == u64::MAX {
+                break;
+            }
+        }
+        out
     }
 
     fn eval(self, p: &mut Pool, mut x: Word, y: Word) -> Word {
@@ -93,6 +123,19 @@ pub enum Relation {
 }
 
 impl Relation {
+    fn holds(self, pool: &mut Pool, [x, y, z]: [Word; 3]) -> bool {
+        match self {
+            Self::Domain(Sort::Nat, _) => !pool.negative(x),
+            Self::Domain(Sort::Int, _) => true,
+            Self::Equal(_) => x == y,
+            Self::Different(_, _) => x != y,
+            Self::Less(_, _) => pool.less(x, y),
+            Self::AtMost(_) => !pool.less(y, x),
+            Self::Between(_) => !pool.less(z, x) && !pool.less(y, z),
+            Self::Define(eq) => eq.op.eval(pool, x, y) == z,
+        }
+    }
+
     pub fn sort(&self) -> Sort {
         match self {
             Self::Domain(s, _) | Self::Different(s, _) | Self::Less(s, _) => *s,
@@ -110,7 +153,7 @@ impl Relation {
         }
     }
 
-    fn goal(self, nodes: &mut Vec<Term>) -> Term {
+    fn goal(self, nodes: &mut Vec<Term>, mut address: impl FnMut(Id) -> Id) -> Term {
         let name = match self {
             Self::Domain(Sort::Nat, _) => "natural",
             Self::Domain(Sort::Int, _) => "$integer",
@@ -127,11 +170,17 @@ impl Relation {
                 sort,
             }) => {
                 let id = nodes.len();
-                nodes.push(Term::Call(op.symbol(sort).into(), vec![a, b]));
-                return Term::Define(z, id);
+                nodes.push(Term::Call(
+                    op.symbol(sort).into(),
+                    vec![address(a), address(b)],
+                ));
+                return Term::Define(address(z), id);
             }
         };
-        Term::Call(name.into(), self.ports().to_vec())
+        Term::Call(
+            name.into(),
+            self.ports().iter().copied().map(address).collect(),
+        )
     }
 }
 
@@ -168,6 +217,11 @@ pub struct Graph<'a> {
     // Preserve source argument order and repetitions. Hidden choices
     // may change while the same observable tuple remains fixed.
     boundary: Vec<Id>,
+}
+
+fn spend(fuel: &mut usize, cost: usize) -> Result<(), String> {
+    *fuel = fuel.checked_sub(cost).ok_or("separator budget exhausted")?;
+    Ok(())
 }
 
 impl<'a> Graph<'a> {
@@ -243,7 +297,7 @@ impl<'a> Graph<'a> {
         }
         let mut setup = Vec::new();
         for f in &self.factors {
-            let goal = f.relation.goal(&mut nodes);
+            let goal = f.relation.goal(&mut nodes, |wire| wire);
             setup.push(nodes.len());
             nodes.push(goal);
         }
@@ -308,28 +362,20 @@ impl<'a> Graph<'a> {
                 if missing {
                     continue;
                 }
-                let [x, y, z] = values;
-                let holds = match f {
-                    Relation::Domain(Sort::Nat, _) => !pool.negative(x),
-                    Relation::Domain(Sort::Int, _) => true,
-                    Relation::Equal(_) => x == y,
-                    Relation::Different(_, _) => x != y,
-                    Relation::Less(_, _) => pool.less(x, y),
-                    Relation::AtMost(_) => !pool.less(y, x),
-                    Relation::Between(_) => !pool.less(z, x) && !pool.less(y, z),
-                    Relation::Define(eq) => {
-                        let out = eq.ports[2];
-                        let n = eq.op.eval(pool, x, y);
-                        if let Some(given) = cells[out] {
-                            given == n
-                        } else {
-                            cells[out] = Some(n);
-                            ready.push(out);
-                            valid(pool, n)
+                if let Relation::Define(eq) = f {
+                    let out = eq.ports[2];
+                    if cells[out].is_none() {
+                        let n = eq.op.eval(pool, values[0], values[1]);
+                        if !valid(pool, n) {
+                            return None;
                         }
+                        cells[out] = Some(n);
+                        ready.push(out);
+                        done[i] = true;
+                        continue;
                     }
-                };
-                if !holds {
+                }
+                if !f.holds(pool, values) {
                     return None;
                 }
                 done[i] = true;

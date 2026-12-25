@@ -4,19 +4,34 @@ import subprocess
 import sys
 import tempfile
 
-if not __debug__ or len(sys.argv) != 3:
-    raise SystemExit("Usage: python3 tests/events.py NO NO_CHECK")
-no, checker = (Path(arg).resolve() for arg in sys.argv[1:])
+if not __debug__ or len(sys.argv) not in (3, 4):
+    raise SystemExit("Usage: python3 tests/events.py NO NO_CHECK [NO_LEAN]")
+no, checker = (Path(arg).resolve() for arg in sys.argv[1:3])
+lean = Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None
 examples = Path(__file__).resolve().parents[1] / "examples"
 
 
 def run(tool, *args, reject=False):
     p = subprocess.run([tool, *args], cwd=root, text=True, capture_output=True,
                        env={"PATH": "/nonexistent", "HOME": str(root)}, timeout=15)
-    assert p.returncode == (2 if reject else 0), (args, p.stdout[:120], p.stderr[:300])
+    error = 1 if tool == lean else 2
+    assert p.returncode == (error if reject else 0), (tool, args, p.stdout[:120], p.stderr[:300])
     if reject:
         assert p.stderr and not p.stdout, args
     return p.stdout
+
+
+def verify(source, rows, *, reject=False):
+    table.write_text(rows)
+    args = ("--verify-events", table, dag, source)
+    if lean:
+        answer = run(lean, *args, reject=reject)
+        if not reject:
+            assert answer.strip() == "accept events", answer
+    for tool in checker, no:
+        answer = run(tool, *args, reject=reject)
+        if not reject:
+            assert answer.startswith("verified "), answer
 
 
 def trace(source, term):
@@ -29,15 +44,12 @@ def trace(source, term):
     header, *body = rows.splitlines()
     assert header == "NO-EVENTS-1" and body
     assert all(len(line.split()) == 7 for line in body)
-    table.write_text(rows)
-    for tool in checker, no:
-        assert run(tool, "--verify-events", table, dag, source).startswith("verified ")
+    verify(source, rows)
     return rows
 
 
 def reject(rows):
-    table.write_text(rows)
-    run(checker, "--verify-events", table, dag, source, reject=True)
+    verify(source, rows, reject=True)
 
 
 def change(rows, op, field, replacement):
@@ -59,6 +71,34 @@ with tempfile.TemporaryDirectory() as tmp:
         trace(source, run(no, "--proof", source))
 
     source = root / "goal.no"
+    # The source supplies the signature. Renaming a binder and adding an
+    # unused declaration preserve the judgment. Changing a reachable type,
+    # binder form or goal name invalidates the graph.
+    source.write_text("a : type. g : a -o a. %synth take : pi (1 x : a). a.")
+    named = trace(source, "take = x => g x.")
+    renamed = "a : type. unused : a. g : a -o a. %synth take : pi (1 y : a). a."
+    source.write_text(renamed)
+    verify(source, named)
+    for old, new in [("g : a -o", "g : a ->"), ("pi (1 y : a).", "a -o"), ("take", "other")]:
+        source.write_text(renamed.replace(old, new))
+        run(checker, "--verify-proof", dag, source, reject=True)
+        reject(named)
+
+    # Grouping binders preserves the named telescope and its grades.
+    source.write_text("a : type. %synth take : pi (w x : a) (w y : a). a.")
+    grouped = trace(source, "take = x y => x.")
+    for group in ("w x y", "x y"):
+        source.write_text(f"a : type. %synth take : pi ({group} : a). a.")
+        verify(source, grouped)
+
+    # Two different opaque types may give the same pattern of local rows.
+    # The signature still determines which global atom is in scope.
+    source.write_text("%synth ident : nat -o nat.")
+    natural = trace(source, "ident = x => x.")
+    source.write_text("%synth ident : int -o int.")
+    reject(natural)
+    trace(source, "ident = x => x.")
+
     source.write_text("a : type. %synth take : a -> a -> a.")
     outer = trace(source, "take = x y => x.")
     inner = trace(source, "take = x y => y.")
@@ -70,6 +110,19 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(change(inner, "var", 4, lambda _: 0))  # Drop the lookup target.
     reject(inner + inner.splitlines()[-1] + "\n")
     reject("\n".join(inner.splitlines()[:-1]) + "\n")
+    # Extra fields, different framing and redundant encodings of the
+    # same numeric references must not create equivalent event streams.
+    reject(change(inner, "var", 2, lambda row: "0" + row[2]))
+    reject(inner.replace("atom ", "atom 0 ", 1))
+    reject(inner.rstrip("\n"))
+    graph = dag.read_text()
+    for malformed in (graph + "var 0\n", graph.replace("\nbind ", "\nvar 0\nbind "),
+                      graph.replace("var 0", "var 00"),
+                      graph.replace("bind take", "bind other")):
+        assert malformed != graph
+        dag.write_text(malformed)
+        reject(inner)
+    dag.write_text(graph)
     # The same text remains valid with a linear second binder. The prior
     # unrestricted graph and rows describe a different public judgment.
     source.write_text("a : type. %synth take : a -> a -o a.")
@@ -132,4 +185,5 @@ with tempfile.TemporaryDirectory() as tmp:
     run(checker, "--events", dag, source, reject=True)
     reject(rows)
 
-print("LF events: scoped lookups, graded applications, additive branches and wide resource sets")
+tools = "Rust and Lean" if lean else "Rust"
+print(f"LF events ({tools}): scoped lookups, graded applications, additive branches and wide resource sets")

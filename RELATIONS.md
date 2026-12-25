@@ -283,6 +283,49 @@ that candidate and continues with `X = 1`. Every input, intermediate and
 output of the selected assignment must fit, even when the observable
 answer alone would fit for either choice.
 
+### Searching through a shared coordinate
+
+In [the overlap example](examples/overlap.no) two tiled layouts cover
+the same address `s`. With the shift fixed to 3, the layouts share no
+other unknown. Choose the second query argument as the separator.
+
+```sh
+no --separator 16 2 examples/overlap.no
+```
+
+`--separator BITS ARG FILE` takes one query in the bounded arithmetic
+fragment. It enumerates every checked `$values` record even for a query
+without `all`. The one-based argument must separate at least two groups
+of unknowns in the [factor graph](src/scalar/separator.rs). A literal,
+a bound on the argument alone or an already disconnected group cannot
+create a split. The graph keeps its original wires even when the local
+solvers can identify two coordinates.
+
+Each group [projects](src/scalar/projection.rs) necessary conditions onto
+the shared coordinate. The checker replays the narrowing steps by their
+original factor indices. Intersecting the spans leaves 25 possible
+addresses from 3 through 27. Residues reduce this to 3, 11, 19 and 27.
+Exclusions can remove further candidates when a tile is missing. Across
+[32 shifts](tests/separator.py) the three stages leave 406, 136 and 136
+candidates for complete layouts, or 406, 136 and 68 with one tile missing
+from each layout. These counts measure filtering. Total cost also includes
+projection, replay and solving the remaining components.
+
+For each surviving address, the solver checks the guards and joins the
+components' assignments by Cartesian product. It reuses assignments of
+disconnected groups. Every result must pass full reconstruction in the
+original wire order. Independent hidden choices can yield several records
+for one address. Standard error reports the survivor counts under
+`interval`, `residues` and `exclusions`, the number of `components`,
+replayed `deductions`, component `searches` and checked `witnesses`.
+An empty enumeration prints `no_answer`. An unsupported split, unresolved
+branch or exhausted budget fails without printing partial records.
+
+[Lean](formal/Separator.lean) proves that fixing the shared coordinate
+gives a unique split and join of satisfying assignments for a well-scoped
+partition. It also proves soundness laws for the projection operations.
+Completeness of the Rust search remains a separate obligation.
+
 ### Sharing integer coordinates
 
 Two unbounded intervals can determine a finite choice together.

@@ -46,6 +46,7 @@ jobs:
           cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
           python3 tests/judgment.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
           python3 tests/signed.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
+          python3 tests/events.py target/release/no target/release/no-check formal/.lake/build/bin/no-lean
       - name: Audit transitive axioms for every specification
         if: env.FULL == 'true'
         run: ./formal/check.sh
@@ -61,6 +62,7 @@ jobs:
         run: |
           python3 tests/core.py target/release/no formal/.lake/build/bin/no-lean
           python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-lean
+          python3 tests/separator.py target/release/no formal/.lake/build/bin/no-lean
           for suite in record ring late; do
             python3 "tests/$suite.py" target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean
           done

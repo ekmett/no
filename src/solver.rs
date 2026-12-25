@@ -1233,7 +1233,27 @@ impl State {
 
 // The projection sees only the values chosen for the original free
 // variables. A rejected candidate leaves the rest of DFS available.
-type Assignment<'a> = dyn FnMut(&mut Pool, &[(Id, Word)]) -> Option<String> + 'a;
+type Assignment<'a> =
+    dyn FnMut(&mut Pool, &[(Id, Word)]) -> Result<std::ops::ControlFlow<()>, String> + 'a;
+
+// Continuing to the end certifies traversal only when every branch is
+// resolved. Stopping at a witness needs no claim about the other branches.
+pub fn assignments(
+    query: &Query,
+    p: &mut Pool,
+    budget: &mut usize,
+    mut visit: impl FnMut(&mut Pool, &[(Id, Word)]) -> Result<std::ops::ControlFlow<()>, String>,
+) -> Result<(), String> {
+    solve(
+        &Program::default(),
+        query,
+        p,
+        false,
+        Output::Assignment(&mut visit),
+        budget,
+    )?;
+    Ok(())
+}
 
 pub enum Output<'a> {
     Assignment(&'a mut Assignment<'a>),
@@ -1317,6 +1337,9 @@ fn drive(
         }
         loop {
             if *budget == 0 || s.heap.len() > 2_000_000 || stack.len() > 10_000 {
+                if matches!(output, Output::Assignment(_)) {
+                    return Err("assignment budget exhausted".into());
+                }
                 if certify && decoder.is_none() {
                     return Err("certificate search budget exhausted".to_string());
                 }
@@ -1348,13 +1371,16 @@ fn drive(
                         let Term::Call(_, ids) = &query.nodes[query.root] else {
                             return Err("expected scalar choices".into());
                         };
+                        *budget = budget
+                            .checked_sub(ids.len())
+                            .ok_or("assignment budget exhausted")?;
                         let mut choices = Vec::with_capacity(ids.len());
                         for &id in ids {
                             let n = s.num(id, p).ok_or("unresolved scalar choice")?;
                             choices.push((id, n));
                         }
-                        if let Some(answer) = accept(p, &choices) {
-                            return Ok(answer);
+                        if accept(p, &choices)?.is_break() {
+                            return Ok(String::new());
                         }
                         break;
                     }
@@ -1443,6 +1469,13 @@ fn drive(
                 }
             }
         }
+    }
+    if matches!(output, Output::Assignment(_)) {
+        return if unresolved {
+            Err("unresolved scalar assignment".into())
+        } else {
+            Ok(String::new())
+        };
     }
     if certify && decoder.is_none() {
         return Err("no ground certificate found".to_string());
