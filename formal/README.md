@@ -2319,7 +2319,7 @@ no valid assignment inside it. Different formulas or checker shapes
 need separate coverage.
 
 ```sh
-(cd formal && lake --wfail build SlotBits WordPool)
+(cd formal && lake --wfail build SlotBits PoolChains)
 cargo test --locked --release --features bench -p no --lib lf::answer_trace
 cargo test --locked --release --features bench -p no --bin no decoder::answers::bit_tape -- --exact --ignored
 ```
@@ -2395,10 +2395,26 @@ shows that resolving it there and interning in the destination
 preserves the typed answer key and the destination's live values.
 The proof allows arbitrary candidate chains and checks the full
 sign and magnitude at each candidate. It assumes space for an
-address, canonical input digits and a legal source sort. It leaves
-the hash table's chains and the caller's pool lifetimes external.
+address, canonical input digits and a legal source sort. The caller
+supplies the live source and destination pools.
 The [Rust test](../numbers/src/lib.rs) gives the same address in
 two pools opposite signs at the reserved threshold.
+
+[PoolChains.lean](PoolChains.lean) proves that each bucket chain
+lists exactly the matching indices in descending order for any
+fixed hash of the magnitude. Interning stops at the first full
+match of sign and magnitude.
+Within one live pool, two four-word handles are equal exactly
+when their resolved integers agree. Import re-establishes this
+property at the destination, even with a different hash.
+
+Copying a prefix rebuilds bucket heads in insertion order.
+Rewinding pops entries and restores their previous heads.
+`History.copy_eq` proves the resulting states equal for a
+valid mark. Inline values and earlier addresses keep their
+meaning. An address from the deleted suffix no longer resolves
+at the mark. A later allocation may reuse that address for a
+different integer, so clients must preserve the original scope.
 
 [BitTape.lean](BitTape.lean) reads a finite supply of 64-bit words,
 most significant bit first. It accounts for cached bits and the
@@ -2970,6 +2986,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
 | [No.WordPool.inline_some, signed_ok and import_ok](WordPool.lean) | Packing, index extraction and cross-pool import preserve the integer and its typed key under the live-pool contract. | [Number pool](../numbers/src/lib.rs) |
+| [No.WordPool.History.chain_exact, same, imported and copy_eq](PoolChains.lean) | Hash collisions preserve value equality inside a live pool. Prefix copy and rewind agree on every retained chain and address. | [Pool lifetime](../numbers/src/lib.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |

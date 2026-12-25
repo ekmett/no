@@ -353,6 +353,7 @@ roots = [
   "SlotBits",
   "AnswerKey",
   "WordPool",
+  "PoolChains",
   "CandidateMask",
   "Limbs",
   "LimbOrder",
