@@ -54,6 +54,7 @@ fn prefix(k: &mut Kernel, term: Id, exact: bool, depth: usize) -> Result<Prefix,
     let mut head = term;
     let mut args = Vec::new();
     while let Node::App(f, x) = k.node(head) {
+        k.tick()?;
         head = f;
         args.push(x);
     }
@@ -186,19 +187,30 @@ impl Delayed {
         Ok(Some(q))
     }
 
+    pub(super) fn bind(mut self: Box<Self>, ids: Vec<Id>, signed: Vec<bool>) -> Box<Self> {
+        self.ids = ids;
+        self.signed = signed;
+        self
+    }
+
+    // Discovery alone needs constructor plans. Evidence replay aligns
+    // against the actual claim in checked(), without consulting this index.
     pub(super) fn prepare(
         mut self: Box<Self>,
         k: &mut Kernel,
         program: &mut Program,
-        source: &Query,
-        ids: Vec<Id>,
-        signed: Vec<bool>,
+        index: usize,
     ) -> Result<Box<Self>, String> {
-        self.ids = ids;
-        self.signed = signed;
-        let Term::Call(name, _) = &source.nodes[source.root] else {
+        let source = &program.queries[index];
+        let Term::Call(name, args) = &source.pattern()[source.root] else {
             unreachable!()
         };
+        let view = program
+            .predicates
+            .get(name)
+            .filter(|p| p.accepts(args.len()));
+        let family = view.map_or(name.as_str(), |p| &p.family);
+        let caller = k.lookup(name)?;
         let (base, mut setup) = source.instantiate();
         let mut edits: Vec<_> = self
             .slots
@@ -215,15 +227,33 @@ impl Delayed {
         };
         let mut choices = HashMap::new();
         let mut cache = HashMap::new();
-        for clause in program
-            .clauses
-            .iter()
-            .filter(|c| c.name == *name && c.constructor.is_some())
-        {
+        for clause in program.clauses.iter().filter(|c| {
+            c.name == family
+                && c.constructor
+                    .as_deref()
+                    .is_some_and(|label| label != "decide")
+        }) {
             let decl = k.lookup(&clause.label)?;
             let mut ty = k.constant_type(decl);
             while let Node::Pi(_, _, body, _) = k.node(ty) {
+                k.tick()?;
                 ty = body;
+            }
+            // Keep same-spelling conclusions intact. For a mixed clause
+            // observe its indices in the caller's argument order.
+            let mut head = ty;
+            while let Node::App(f, _) = k.node(head) {
+                k.tick()?;
+                head = f;
+            }
+            if head != caller {
+                ty = k.whnf(ty)?;
+                if let Some(view) = view {
+                    let Some(observed) = view.observe(k, caller, ty)? else {
+                        continue;
+                    };
+                    ty = observed;
+                }
             }
             let key = prefix(k, ty, false, 0)?;
             let plan = match cache.entry(key) {

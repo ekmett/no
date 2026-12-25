@@ -161,6 +161,12 @@ Success still needs the original clauses. Extending a helper through an
 alias disables any specialization that relies on its original rules.
 Arithmetic decisions keep their own `decide` branches.
 
+For a delayed implicit argument, each constructor supplies its own type
+information. Search reads that information in the caller's argument
+order. If an input occurs twice, a closed occurrence can supply a type
+that the other leaves unknown. Both fields must still match. Replay
+checks the actual claim against the original spelling.
+
 Importing a module alone does not open its clauses. An unavailable target,
 an erased input or a missing per-clause alignment can leave search
 `unresolved`. Decoding refuses incomplete coverage.

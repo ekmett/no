@@ -218,10 +218,28 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
     known = ["view (wrap {maker} (alias {3})) 1", "view (wrap {box} (alias {1} 3)) 2"]
     assert run(nested + query) == known
     assert run(nested + query, "--draw") == run(nested + query, "--draw", "--cold")
-    # A clause under the other spelling has no precomputed alignment.
-    mixed = nested + "other : tag 4 (wrap {box} (pack {2} 3)) 3. " + query
-    assert run(mixed) == known + ["unresolved"]
-    run(mixed, "--bits", "-", error=True)
+    # The observed type belongs to the matching declaration, even when
+    # it uses the other spelling. An explicit tag still has to match.
+    mixed = nested + "other : tag 4 (wrap {box} (pack {2} 3)) 3. "
+    for spelling in ("view", "tag 4"):
+        call = mixed + query.replace("view", spelling)
+        answers = known + ["view (wrap {box} (alias {2} 3)) 3"]
+        assert run(call) == [answer.replace("view", spelling) for answer in answers]
+        assert run(call, "--draw") == run(call, "--draw", "--cold")
+    assert run(mixed + query.replace("view", "tag 5")) == ["no_answer"]
+    # Either repeated field may supply the closed type. Both fields
+    # must agree even if the caller has omitted the element type.
+    linked = (packing + "holder : type. wrap : {0 a : type} -> a -> holder. "
+              "pair : holder -> holder -> type. twice : holder -> type = x => pair x x. "
+              "clash : pair (wrap {maker} (pack {3})) (wrap {box} (pack {1} 3)). ")
+    for args in ("x (wrap {maker} (pack {3}))", "(wrap {maker} (pack {3})) x"):
+        call = linked + f"ok : pi (0 x : holder). pair {args}. %query twice (wrap (alias 3))."
+        assert run(call) == ["twice (wrap {maker} (alias {3}))"]
+        assert run(call, "--bits", "0")[0].endswith(" no_answer")
+        graph = run(call, "--bits", "1", "--proof-graph")
+        checked.write_text("\n".join(graph) + "\n")
+        run(call, "--verify-proof", checked)
+        run(call.replace("(alias 3)", "(alias 2)"), "--verify-proof", checked, error=True)
     # An apparent recursive binding can disappear under a definition.
     # Reverse both the encounter order and the direction of the equations.
     cycle = ("color : type. red : color. box : color -> color. "

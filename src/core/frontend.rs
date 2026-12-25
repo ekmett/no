@@ -920,7 +920,7 @@ impl Program {
             q.computed.install(&f.applied, &ids);
             q.expand(k, expansions, &ids, &signed)?;
             if let Some(delayed) = delayed {
-                q.delayed = Some(delayed.prepare(k, self, &q, ids, signed)?);
+                q.delayed = Some(delayed.bind(ids, signed));
             }
         }
         self.queries.push(q);

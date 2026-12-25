@@ -154,11 +154,7 @@ impl Program {
         let mut predicates = BTreeSet::new();
         let mut collect = |nodes: &[Term], goals: &[Id], query: Option<&Query>, data: bool| {
             let mut skip = None;
-            let plans = query.and_then(Query::plans);
-            let edits = plans.iter().flat_map(|p| p.edits()).map(|(i, t)| (*i, t));
-            // A neutral short application can gain implicit arguments only
-            // in a specific alignment. Each actual arity needs its own view.
-            for (slot, node) in nodes.iter().enumerate().chain(edits) {
+            for (slot, node) in nodes.iter().enumerate() {
                 let Term::Call(name, args) = node else {
                     continue;
                 };
@@ -196,6 +192,31 @@ impl Program {
             }
         }
         self.resolve_predicates(k, predicates, &mut used)?;
+        // A neutral application can gain arguments only after its
+        // constructor is known. Include each aligned arity in data lookup.
+        for index in 0..self.queries.len() {
+            let Some(delayed) = self.queries[index].delayed.take() else {
+                continue;
+            };
+            let delayed = delayed.prepare(k, self, index)?;
+            let q = &mut self.queries[index];
+            q.delayed = Some(delayed);
+            let Some(plans) = q.plans() else { continue };
+            let goals: HashSet<_> = q.setup.iter().copied().collect();
+            for &(slot, ref node) in plans.edits() {
+                k.tick()?;
+                let Term::Call(name, args) = node else {
+                    continue;
+                };
+                if slot == q.root || goals.contains(&slot) {
+                    continue;
+                }
+                let Ok(head) = k.lookup(name) else { continue };
+                if reducible(k, head) {
+                    used.insert((head, args.len()));
+                }
+            }
+        }
         // A definition can only introduce earlier declarations. Visit in
         // reverse order so each head and arity is compiled at most once.
         while let Some((head, arity)) = used.pop_last() {

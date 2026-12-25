@@ -33,6 +33,45 @@ impl Predicate {
             .collect()
     }
 
+    // Reconstruct only the caller fields needed to observe a delayed
+    // argument's shape. A repeated input can have a closed occurrence
+    // even if another occurrence is neutral. The ordinary head equations
+    // still check every occurrence and every fixed field.
+    pub(in crate::frontend) fn observe(
+        &self,
+        k: &mut Kernel,
+        source: Id,
+        mut goal: Id,
+    ) -> Result<Option<Id>, String> {
+        let mut inputs = vec![None; self.arity];
+        for field in self.fields.iter().rev() {
+            k.tick()?;
+            let Node::App(head, arg) = k.node(goal) else {
+                return Ok(None);
+            };
+            if let Term::Link(i) = field {
+                if inputs[*i].is_none() || k.fixed_under(arg, 0) {
+                    inputs[*i] = Some(arg);
+                }
+            }
+            goal = head;
+        }
+        if k.lookup(&self.family)? != goal {
+            return Ok(None);
+        }
+        let mut call = source;
+        for input in inputs {
+            k.tick()?;
+            let Some(arg) = input else { return Ok(None) };
+            call = k.push(Node::App(call, arg));
+        }
+        Ok(Some(call))
+    }
+
+    pub(in crate::frontend) fn accepts(&self, arity: usize) -> bool {
+        self.arity == arity
+    }
+
     pub fn width(&self) -> usize {
         self.fields.len()
     }
@@ -117,7 +156,7 @@ impl Predicate {
 
 impl Program {
     pub fn predicate(&self, name: &str, arity: usize) -> Option<&Predicate> {
-        self.predicates.get(name).filter(|view| view.arity == arity)
+        self.predicates.get(name).filter(|view| view.accepts(arity))
     }
 
     pub fn canonical<'a>(&'a self, name: &'a str, arity: usize) -> (&'a str, usize) {
