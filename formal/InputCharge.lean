@@ -90,14 +90,16 @@ theorem lexical (d : Application) (vs : Array Int) :
 def header (p : Problem) (vs : Array Int) :=
   ["%check","decide",":","(",p.query.name] ++ fields (p.call.shown vs).toList ++ [")","."]
 
+private theorem identifier {width source p} (src : problem width source = some p) :
+    LFSyntax.identifier p.query.name := by
+  have name := (declaration_info (Application.legal (problem_ok src).1).1).1
+  rw [p.source]
+  exact (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp name).1).1
+
 theorem whole {width source p} (src : problem width source = some p) (vs) :
     LFSyntax.tokens (certificate p vs) =
       header p vs ++ LFSyntax.tokens (suffix p.call vs) := by
-  have name := (declaration_info (Application.legal (problem_ok src).1).1).1
-  have id : LFSyntax.identifier p.query.name := by
-    rw [p.source]
-    exact (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp name).1).1
-  have parsed := LFSyntax.check_fields _ id _ (valid (p.call.shown vs).toList)
+  have parsed := LFSyntax.check_fields _ (identifier src) _ (valid (p.call.shown vs).toList)
     (suffix_info p.call vs).2
   rw [chars] at parsed
   have spell : (certificate p vs).data =
@@ -177,6 +179,50 @@ theorem complete {width source p} (src : problem width source = some p) (vs) :
       some (p.call.hidden vs,visits p.call vs) := by
   rw [whole src,List.drop_left,scan_eq]
 
+-- Take the arity from the source, independently of the supplied
+-- lexical stream. Hidden inputs are the suffix after the telescope.
+theorem declared {d : Application} {vs} (ready : d.Realizes vs) :
+    scan (d.args.size - d.arity) (LFSyntax.tokens (suffix d vs)) =
+      some (d.hidden vs,visits d vs) := by
+  have size : (d.hidden vs).size = d.args.size - d.arity := by
+    simp [Application.hidden,ready.1]
+  rw [← size,scan_eq]
+
+-- Locate the first period in the generated certificate. This only
+-- determines the boundary. It does not validate an arbitrary claim.
+def capture (d : Application) (text : String) : Option (Array Int × List Nat) := do
+  let "." :: rest := (LFSyntax.tokens text).dropWhile (· != ".") | failure
+  scan (d.args.size - d.arity) rest
+
+private theorem no_period (xs : List Int) : "." ∉ fields xs := by
+  intro hit
+  obtain ⟨z,_,word⟩ := List.mem_flatMap.mp hit
+  have safe : "." ≠ toString z.natAbs := by
+    intro same
+    have valid := (numeral z).2
+    rw [← same] at valid
+    exact (show ¬'.'.isDigit by decide) (valid '.' (by decide))
+  split at word <;> simp [safe] at word
+
+theorem checked {width source p vs} (src : problem width source = some p)
+    (ready : p.call.Realizes vs) :
+    capture p.call (certificate p vs) = some (p.call.hidden vs,visits p.call vs) := by
+  have name : "." ≠ p.query.name := by
+    have id := identifier src
+    intro same
+    rw [← same] at id
+    exact (show ¬LFSyntax.identifier "." by decide) id
+  let first := ["%check","decide",":","(",p.query.name] ++
+    fields (p.call.shown vs).toList ++ [")"]
+  have clean : ∀ t ∈ first, (t != ".") = true := by
+    intro t mem
+    apply bne_iff_ne.mpr
+    rintro rfl
+    simp [first,name,no_period] at mem
+  have split : header p vs = first ++ ["."] := by simp [first,header]
+  rw [capture,whole src,split,List.append_assoc,List.dropWhile_append_of_pos clean]
+  simpa using declared ready
+
 -- The input phase starts with the remainder of the answer allowance.
 -- A failed tick spends nothing and keeps its source position.
 structure Trace where
@@ -223,7 +269,7 @@ private theorem sequence (prior more : List Nat) (start : Nat) :
   | cons n prior ih =>
     simp [visitsAt,ih,show start+1+prior.length = start+(prior.length+1) by omega]
 
-private theorem bound {j i ks} (hit : j ∈ visitsAt i ks) : j < i + ks.length := by
+private theorem bound {j i ks} (hit : j ∈ visitsAt i ks) : i ≤ j ∧ j < i + ks.length := by
   induction ks generalizing i with
   | nil => contradiction
   | cons k ks ih =>
@@ -234,6 +280,68 @@ private theorem bound {j i ks} (hit : j ∈ visitsAt i ks) : j < i + ks.length :
     · have := ih later
       simp
       omega
+
+-- Count per input, including zero occurrences for an absent index.
+theorem occurrences (d vs i) :
+    (visits d vs).count i =
+      ((d.hidden vs)[i]?.map (fun z => (toString z.natAbs).length)).getD 0 := by
+  have countAt (start i : Nat) (ks : List Nat) :
+      (visitsAt start ks).count (start+i) = ks[i]?.getD 0 := by
+    induction ks generalizing i start with
+    | nil => simp [visitsAt]
+    | cons k ks ih =>
+      have older : start ∉ visitsAt (start+1) ks := by
+        intro bad
+        have := bound bad
+        omega
+      cases i with
+      | zero => simp [visitsAt,List.count_eq_zero_of_not_mem older]
+      | succ i =>
+        rw [visitsAt,List.count_append,List.count_replicate,
+          show start + (i+1) = (start+1) + i by omega,ih]
+        simp [show start ≠ start+1+i by omega]
+  simpa [visits,widths] using countAt 0 i (widths d vs)
+
+-- Paid positions and the current unpaid position always lie in
+-- the source input list. Only a strict prefix of the latter's digits
+-- can have been charged.
+theorem reached {d vs fuel i}
+    (visit : i ∈ (charge (visits d vs) fuel).paid ∨
+      (charge (visits d vs) fuel).unpaid = some i) :
+    let t := charge (visits d vs) fuel
+    ∃ v, (d.hidden vs)[i]? = some v ∧
+      (visits d vs).count i = (toString v.natAbs).length ∧
+      t.paid.count i ≤ (toString v.natAbs).length ∧
+      (t.unpaid = some i → t.paid.count i < (toString v.natAbs).length) := by
+  rw [charged] at visit ⊢
+  have present : i ∈ visits d vs := by
+    rcases visit with paid|unpaid
+    · exact List.mem_of_mem_take paid
+    · exact List.mem_iff_getElem?.mpr ⟨fuel,unpaid⟩
+  have cnt := occurrences d vs i
+  cases hit : (d.hidden vs)[i]? with
+  | none =>
+    have pos := List.count_pos_iff.mpr present
+    rw [hit] at cnt
+    exact (Nat.ne_of_gt pos cnt).elim
+  | some v =>
+    rw [hit] at cnt
+    have total := congrArg (List.count i) (List.take_append_drop fuel (visits d vs))
+    rw [List.count_append] at total
+    change _ = (toString v.natAbs).length at cnt
+    refine ⟨v,rfl,cnt,?_,?_⟩
+    · dsimp only; omega
+    · dsimp only
+      intro atNext
+      obtain ⟨ready,eq⟩ := List.getElem?_eq_some_iff.mp atNext
+      have later : i ∈ (visits d vs).drop fuel := by
+        rw [List.drop_eq_getElem_cons ready]
+        exact List.mem_cons.mpr (.inl eq.symm)
+      have := List.count_pos_iff.mpr later
+      omega
+
+#print axioms occurrences
+#print axioms reached
 
 -- The unpaid position gives both the zero-based input ordinal
 -- and, by counting its previous ticks, the next digit within it.
@@ -304,6 +412,8 @@ theorem suffix_bytes (d : Application) (vs : Array Int) :
       have endByte : ".".utf8ByteSize = 1 := rfl
       omega
 
+#print axioms declared
+#print axioms checked
 #print axioms whole
 #print axioms complete
 #print axioms charged

@@ -1842,7 +1842,13 @@ recognizes a directive at the start of a file or after a period.
 `whole` locates that boundary in the complete generated certificate
 using the parsed family name. `complete` recovers the original
 private values in input order from the tokens after the claim.
-This establishes the lexical boundary independently of elaboration.
+`checked` locates the first period and reads the input count from
+the source declaration, independently of the proposed values.
+For a [linked opening](SignedCertificate.lean), `charged` traces
+each paid or interrupted position back to its input row, graph
+symbol and source binding. Repeated values can share one graph
+symbol while still incurring separate charges. This lexical
+result assumes a checked claim and leaves elaboration separate.
 The suffix byte length includes the directive, spaces, minus signs and period.
 The [answer reader](../src/core/lf_parse.rs) charges one tick per
 magnitude digit. With no inputs, the suffix and charge are empty.

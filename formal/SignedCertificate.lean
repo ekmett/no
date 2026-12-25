@@ -1,3 +1,4 @@
+import InputCharge
 import AnswerDisplay
 import OpeningRanks
 
@@ -179,14 +180,17 @@ private theorem mapped {α β : Type} {f : α → Option β} {xs ys}
       exact ⟨x,rfl,head⟩
     | succ i => exact ih done (i:=i) seen
 
+def InputRow (q : Application) (lines : List String) (g : SignedGraph.Graph) (i : Nat) (v : Int) :=
+  let n := q.args.size - q.arity
+  ∃ row label j, (lines.reverse.take n).reverse[i]? = some row ∧
+    row.splitOn " " = ["input",label] ∧ EventText.number label = some j ∧
+    g.symbols[j]? = some (.int v)
+
 def Located (q : Application) (text : String) (g : SignedGraph.Graph) : Prop :=
   let n := q.args.size - q.arity
   ∃ lines, EventText.tableBody "NO-LF-1" text 262144 = some lines ∧
     ((lines.reverse.drop (n+1)).take q.rows.length).reverse = q.rows ∧
-    ∀ (i : Nat) v, g.inputs[i]? = some v →
-      ∃ row label j, (lines.reverse.take n).reverse[i]? = some row ∧
-        row.splitOn " " = ["input",label] ∧ EventText.number label = some j ∧
-        g.symbols[j]? = some (.int v)
+    ∀ (i : Nat) v, g.inputs[i]? = some v → InputRow q lines g i v
 
 theorem located {q text g} (decoded : SignedGraph.decode q text = some g) : Located q text g := by
   unfold SignedGraph.decode at decoded
@@ -295,6 +299,33 @@ theorem readback {width source d text body a} (src : problem width source = some
   obtain ⟨left,right⟩ := List.forall_mem_append.mp all
   exact ⟨fields left,fields right⟩
 
+-- Read only the source arity and the emitted text. Every charged
+-- position, and the position of a failed tick, traces to the original
+-- input row and graph symbol. Distinct slots can refer to one symbol.
+theorem charged {width source wire raw graph body claim}
+    (ok : SignedOpening.link width source wire raw graph = some (body,claim)) :
+    ∃ d text a g lines, problem width source = some d ∧
+      String.fromUTF8? raw = some text ∧ Association d text body a ∧
+      SignedGraph.decode d.call graph = some g ∧
+      EventText.tableBody "NO-LF-1" graph 262144 = some lines ∧
+      InputCharge.capture d.call claim = some (g.inputs,InputCharge.visits d.call a) ∧
+      ∀ fuel i, let t := InputCharge.charge (InputCharge.visits d.call a) fuel
+        i ∈ t.paid ∨ t.unpaid = some i →
+        ∃ v, g.inputs[i]? = some v ∧ Origin d.call a i v ∧ InputRow d.call lines g i v ∧
+          (InputCharge.visits d.call a).count i = (toString v.natAbs).length ∧
+          t.paid.count i ≤ (toString v.natAbs).length ∧
+          (t.unpaid = some i → t.paid.count i < (toString v.natAbs).length) := by
+  obtain ⟨d,text,a,g,src,bytes,assoc,_,decoded,whereFrom,_,inputs,origins,rfl,_⟩ := linked ok
+  obtain ⟨lines,read,_,rows⟩ := whereFrom
+  refine ⟨d,text,a,g,lines,src,bytes,assoc,decoded,read,?_,?_⟩
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,valid⟩ := assoc
+    rw [inputs,InputCharge.checked src valid]
+  · intro fuel i t reached
+    obtain ⟨v,hit,counts⟩ := InputCharge.reached reached
+    rw [← inputs] at hit
+    exact ⟨v,hit,origins i v hit,rows i v hit,counts⟩
+
+#print axioms charged
 #print axioms readback
 #print axioms input_origin
 #print axioms located
