@@ -192,6 +192,24 @@ with tempfile.TemporaryDirectory() as path:
     run(found, "--verify-proof", cert, reject="mismatched LF evidence graph")
     assert run(paint + "%query pick (box Other::hot).") == "no_answer\n"
 
+    # A checked clause can reduce a private application without making
+    # the underlying function, arguments or result available to the caller.
+    pigment = ("%data hue : type where red : hue. blue : hue. %end. "
+               "swap : hue -> hue = x => case x of red => blue | blue => red end.")
+    put("Colors", pigment)
+    put("Lookup", "%import Colors. hot : Colors::hue = Colors::red. "
+        "gate : Colors::hue -> type. ok : gate (Colors::swap Colors::blue).")
+    lookup = "%import Lookup. %open Lookup. "
+    goal = lookup + "%query gate hot."
+    assert run(goal) == "Lookup::gate Lookup::hot\n"
+    assert run(lookup + "%query gate _.") == "unresolved\n"
+    run(lookup + "%query gate Colors::red.", reject="unknown LF name")
+    cert.write_text(run(goal, "--proof-graph"))
+    run(goal, "--verify-proof", cert)
+    put("Colors", pigment.replace("blue => red", "blue => blue"))
+    run(goal, "--verify-proof", cert, reject="mismatch")
+    assert run(goal) == "no_answer\n"
+
     # A public fact can carry a private scalar inside a constructor.
     # Matching the scalar grants no permission to use its private name.
     put("Keys","secret : nat = add 3 4.")

@@ -185,6 +185,31 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
     assert run(pair, "--draw") == run(pair, "--draw", "--cold")
     assert run(pair, "--bits", "0") == ["0 [0/2, 1/2) no_answer"]
     assert run(pair, "--bits", "1") == ["1 [1/2, 2/2) pick (diag blue) 2"]
+    # The first field fixes the subject of the generated eliminator.
+    # Its constructor remains in the same paid position as a plain fact.
+    pinned = """%data hue : type where hot : hue. cold : hue. %end.
+        motive : pi (0 x : hue). type = x => hue.
+        methods : hue & hue = <cold,hot>.
+        choice : hue -> hue -> nat -> type.
+        direct : choice cold hot 0.
+        computed : choice X (hue_ind motive X methods) 1.
+    """
+    all_pins = pinned + "%query all choice cold hot _."
+    expected = ["choice cold hot 0", "choice cold hot 1"]
+    assert run(all_pins) == run(all_pins, "--no-jit") == expected
+    drawn = run(all_pins, "--draw")
+    assert drawn == run(all_pins, "--draw", "--cold")
+    assert sorted(bounded(x)[3] for x in drawn) == expected
+    single = pinned + "%query choice cold hot _."
+    assert run(single, "--bits", "1") == ["1 [1/2, 2/2) choice cold hot 1"]
+    assert run(single.replace("<cold,hot>", "<hot,cold>"), "--bits", "1") == [
+        "1 [1/2, 2/2) no_answer"]
+    pin_proof = Path(directory) / "calculation.proof"
+    for flag in ("--proof", "--proof-graph"):
+        pin_proof.write_text("\n".join(run(single, "--bits", "1", flag)) + "\n")
+        run(single, "--verify-proof", pin_proof)
+        run(single, "--bits", "1", "--steps", "1", flag, error=True)
+
     # Erased input stays open until a separate coordinate determines it.
     ignore = (colors + "blue : color. erase : color -> color = x => red. "
               "p : color -> color -> type. yes : p (erase blue) red. ")

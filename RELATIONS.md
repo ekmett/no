@@ -88,6 +88,18 @@ those slots until the branch is restored. A child outside first-order
 syntax can remain unresolved while a rigid clash elsewhere still rejects
 the alternative. The original goal and evidence must pass LF replay.
 
+A case expression may need an argument that only a later field or
+premise determines. Search suspends that comparison and retries it
+after a binding changes. For example, if `swap` exchanges red and blue,
+`gate (swap X) X` can match `gate red blue`. Search checks the two
+closed sides by LF conversion. If one side contains a constructor
+pattern, a computed field can bind its variables.
+
+Each retry borrows the search allowance and discards its temporary
+LF terms. A failed alternative cannot supply a binding to its sibling.
+The retry adds no decoder choice and leaves the original proof check
+intact. A call that still needs a subject can remain unresolved.
+
 Omission applies at the query head and at fields with a known first-order
 domain. If the domain depends on an earlier argument, search checks
 that argument when it needs to determine the domain's shape. A list

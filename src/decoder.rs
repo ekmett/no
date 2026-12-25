@@ -303,15 +303,16 @@ pub fn walk(
     p: &mut Pool,
     budget: usize,
     proof: bool,
-    mut check: Option<&mut crate::lf::Kernel>,
+    kernel: &mut crate::lf::Kernel,
 ) -> Result<Option<String>, String> {
     if proof && q.all {
         return Err("bit proof expects a single-answer query".to_string());
     }
+    let typed = q.typed(kernel);
     let mut census = if matches!(mode.mode, Mode::Answers) {
-        let kernel = check
-            .take()
-            .ok_or("--draw-answers requires a typed scalar query")?;
+        if !typed {
+            return Err("--draw-answers requires a typed scalar query".into());
+        }
         let table = answers::Table::new(proof, mode.log);
         if !mode.log && !mode.adaptive && !mode.mutate && mode.weights.is_empty() {
             let mark = p.mark();
@@ -357,7 +358,7 @@ pub fn walk(
                 return table.exhaust(kernel, q, program, p, budget, mode.seed);
             }
         }
-        Some((kernel, table))
+        Some(table)
     } else {
         None
     };
@@ -372,16 +373,16 @@ pub fn walk(
         |d, p, left| {
             let before = *left;
             let output = if proof || census.is_some() {
-                solver::Output::Proof
-            } else if let Some(k) = check.as_deref_mut() {
-                solver::Output::Checked(k)
+                solver::Output::Proof(kernel)
+            } else if typed {
+                solver::Output::Checked(kernel)
             } else {
-                solver::Output::Search
+                solver::Output::Search(kernel)
             };
             let result = solver::probe(program, q, p, d, &mut cache, left, output);
             steps += before - *left;
             let path = result?;
-            if let Some((kernel, table)) = &mut census {
+            if let Some(table) = &mut census {
                 table.observe(d, kernel, q, &path)?;
             }
             Ok(path)
@@ -396,7 +397,7 @@ pub fn walk(
             steps
         );
     }
-    if let Some((_, table)) = census {
+    if let Some(table) = census {
         let status = answer?;
         if !status.is_empty() {
             return Err(status.trim().into());

@@ -1568,8 +1568,24 @@ for fact, query in [("blue red", "X (color_ind motive X methods)"),
         cert = Path(d) / "answer"
         cert.write_text(f"%check ok : {goal}.")
         assert run(source, flags=("--verify-proof", cert)) == ["verified 1 LF obligation"]
-    assert run(source) in ([goal], ["unresolved"])
-    assert run(source, flags=("--bits", "-")) in ([f"- [0/1, 1/1) {goal}"], ["- [0/1, 1/1) unresolved"])
+    assert run(source) == [goal]
+    assert run(source, flags=("--bits", "-")) == [f"- [0/1, 1/1) {goal}"]
+
+# A premise can determine the subject after its use. Undo the failed
+# red branch before reducing the application at blue.
+late = colors.split("gate :")[0] + """
+swap : color -> color = x => color_ind motive x methods.
+pin : color -> type. r : pin red. b : pin blue.
+test : color -> type. yes : test red.
+ask : color -> type.
+"""
+for call in ("swap X", "color_ind motive X methods"):
+    for body in (f"test ({call}) -> pin X", f"pin X -> test ({call})"):
+        program = late + f"join : {body} -> ask X. %query all ask _."
+        assert run(program) == run(program, flags=("--no-jit",)) == ["ask blue"]
+assert run(late + "%query test (swap X).") == ["unresolved"]
+assert run(late + "join : pin X -> ask (swap X). %query all ask _.") == [
+    "ask (swap red)", "ask (swap blue)"]
 
 # A supplied motive without the subject and handlers is still data.
 case_prefix = colors.split("gate :")[0] + "gate : (color -o (color & color) -o color) -> type. "
@@ -1582,7 +1598,48 @@ assert run(named_case) == run(partial)
 # Equal outputs of a saturated eliminator need not imply equal inputs.
 constant = colors.replace("<blue,red>", "<red,red>") + (
     "ok : gate (color_case {color} red methods) blue. %query gate (color_case {color} X methods) X.")
-assert run(constant) in (["unresolved"], ["gate (color_case {color} blue methods) blue"])
+assert run(constant) == ["gate (color_case {color} blue methods) blue"]
+
+# Comparison of a higher-order argument or a case tree can resume once
+# its inputs close. Keep the original application in the checked claim.
+data = colors.split("motive :")[0] + """
+id : color -> color = x => x.
+act : (color -> color) -> color -> color = f x => f x.
+swap : color -> color = x => case x of red => blue | blue => red end.
+gate : color -> type.
+"""
+for term in ("act id red", "swap blue", "swap (swap red)"):
+    goal = f"gate ({term})"
+    source = data + f"yes : gate red. %query {goal}."
+    assert run(source) == [goal]
+    assert run(data + f"yes : {goal}. %query gate red.") == ["gate red"]
+    assert run(data + f"no : gate blue. %query {goal}.") == ["no_answer"]
+    with tempfile.TemporaryDirectory() as d:
+        cert = Path(d) / "evidence"
+        for mode in ("--proof", "--proof-graph"):
+            cert.write_text("\n".join(run(source, flags=(mode,))) + "\n")
+            assert run(source, flags=("--verify-proof", cert)) == ["verified 1 LF obligation"]
+# A branch can expose a definition that has no precomputed comparison.
+nested = data + """box : color -> color.
+paint : color -> color = x => case x of red => box (swap red) | blue => box (swap blue) end.
+yes : gate (box red). %query gate (paint blue)."""
+assert run(nested) == ["gate (paint blue)"]
+# Rebuild list parameters and signed payloads at the expected domain.
+listed = """%use lists. color : type. red : color. blue : color.
+emit : {0 a : type} -> a -o list a -o color.
+read : list color -> color = x => case x of nil => red | cons h t => emit h t end.
+gate : color -> type. yes : gate (emit blue [red]).
+"""
+for row in ("[blue, red]", "(cons {color} blue (cons {color} red (nil {color})))"):
+    goal = f"gate (read {row})"
+    assert run(listed + f"%query {goal}.") == [goal]
+assert run(listed + "%query gate (read []).") == ["no_answer"]
+for value in (0, 7, 2**326+9, -(2**342+1)):
+    token = str(value) if value >= 0 else f"({value})"
+    signed = f"""%data packet : type where pack : int -> packet. %end.
+read : packet -> int = x => case x of pack n => n end.
+gate : int -> int -> type. yes : gate {token} {token}. %query gate X (read (pack X))."""
+    assert run(signed) == [f"gate {token} (read (pack {token}))"]
 
 # Reducing the data eliminator projects the originally checked handlers.
 run("%data b : type where off : b. on : b. %end. p : type = nat & nat. "

@@ -315,7 +315,15 @@ fn run(case: &Case, mode: Mode, pass: Pass) -> (String, Stats) {
     let mut budget = 10_000_000;
     let q = &program.queries[0];
     let answer = if !case.typed {
-        solver::solve(&program, q, &mut p, false, Output::Search, &mut budget).unwrap()
+        solver::solve(
+            &program,
+            q,
+            &mut p,
+            false,
+            Output::Search(&mut k),
+            &mut budget,
+        )
+        .unwrap()
     } else {
         let mut out = String::new();
         solver::solve(
@@ -323,8 +331,8 @@ fn run(case: &Case, mode: Mode, pass: Pass) -> (String, Stats) {
             q,
             &mut p,
             false,
-            Output::Census(&mut |path| {
-                let tuple = crate::lf_parse::read_answer(&mut k, q, path, |k, g| {
+            Output::Census(&mut k, &mut |k, path| {
+                let tuple = crate::lf_parse::read_answer(k, q, path, |k, g| {
                     let mut args = Vec::new();
                     let head = k.visit_arguments(g, |pool, value| {
                         let Node::Integer(v) = value else {

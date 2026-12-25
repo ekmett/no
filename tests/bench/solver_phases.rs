@@ -25,7 +25,7 @@ fn measure(name: &str, source: &str, expected: &str) -> Result<(), String> {
             let mut pool = k.pool().clone();
             let mut budget = DEFAULT_STEPS;
             let output = if j == 0 {
-                solver::Output::Search
+                solver::Output::Search(&mut k)
             } else {
                 solver::Output::Checked(&mut k)
             };

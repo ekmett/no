@@ -340,7 +340,7 @@ impl Table {
             q,
             pool,
             false,
-            solver::Output::Census(&mut |path| self.insert(k, q, path).map(|_| ())),
+            solver::Output::Census(k, &mut |k, path| self.insert(k, q, path).map(|_| ())),
             &mut budget,
         )?;
         self.emit(seed, q, program)

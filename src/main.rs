@@ -271,7 +271,7 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
             &mut search_pool,
             budget,
             reconstruct,
-            typed.then_some(&mut kernel),
+            &mut kernel,
         )?
         .unwrap_or_else(|| "no_answer\n".into());
         if let Some(imports) = replay {
@@ -325,12 +325,12 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
             let target = match output {
                 Output::Proof(ProofFormat::Graph) => match &mut graph {
                     Some(g) => solver::Output::Graph(&mut kernel, g),
-                    None => solver::Output::Proof,
+                    None => solver::Output::Proof(&mut kernel),
                 },
-                Output::Proof(ProofFormat::Text) => solver::Output::Proof,
-                Output::Certify(_) => solver::Output::Certify,
+                Output::Proof(ProofFormat::Text) => solver::Output::Proof(&mut kernel),
+                Output::Certify(_) => solver::Output::Certify(&mut kernel),
                 _ if typed => solver::Output::Checked(&mut kernel),
-                _ => solver::Output::Search,
+                _ => solver::Output::Search(&mut kernel),
             };
             solver::Run {
                 witness: matches!(output, Output::Witness),

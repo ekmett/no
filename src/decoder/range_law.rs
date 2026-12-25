@@ -172,7 +172,7 @@ fn collect(
         &mut pool,
         budget,
         !all,
-        Some(&mut kernel),
+        &mut kernel,
     );
     // Never publish a partial walk or reuse it for a later attempt.
     let observed = ACTIVE.take().unwrap();

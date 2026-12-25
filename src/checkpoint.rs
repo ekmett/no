@@ -229,13 +229,22 @@ mod tests {
         // decisions. Compare the paid interval as well as the answer.
         for n in 1..16 {
             let walk = address(&format!("{n:b}")[1..]);
-            let probe = |cache: &mut Cache, pool: &mut Pool| {
+            let mut fresh = kernel.pool().clone();
+            let mut probe = |cache: &mut Cache, pool: &mut Pool| {
                 explore(&walk, pool, 10_000, true, None, |d, p, left| {
-                    solver::probe(&program, query, p, d, cache, left, solver::Output::Search)
+                    solver::probe(
+                        &program,
+                        query,
+                        p,
+                        d,
+                        cache,
+                        left,
+                        solver::Output::Search(&mut kernel),
+                    )
                 })
                 .unwrap()
             };
-            let cold = probe(&mut Cache::new(false), &mut kernel.pool().clone());
+            let cold = probe(&mut Cache::new(false), &mut fresh);
             assert_eq!(probe(&mut cache, &mut pool), cold);
         }
         assert!(cache.hits > 0);

@@ -6,7 +6,7 @@ use crate::number::Word;
 use std::collections::{HashMap, HashSet};
 mod aliases;
 mod views;
-pub use views::View;
+pub use views::{Reduction, View};
 mod applications;
 pub use applications::Element;
 mod delayed;

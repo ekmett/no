@@ -125,6 +125,7 @@ impl From<()> for ComparisonError {
 }
 
 enum Step {
+    Reduce(Id, Id),
     Choose(Choice),
     Done,
     Wait,
@@ -391,7 +392,7 @@ impl State {
         }
         let mut arithmetic = false;
         let mut expand = None;
-        let mut pending = false;
+        let mut pending = None;
         for (id, other) in [(a, b), (b, a)] {
             let Term::Call(name, args) = &self.heap[id] else {
                 continue;
@@ -414,11 +415,11 @@ impl State {
                 }
                 View::Arithmetic(_) => arithmetic = true,
                 View::Structure(shape) => expand = Some((shape, id, other)),
-                View::Pending => pending = true,
+                View::Pending => pending = Some((id, other)),
             }
         }
-        if pending {
-            return Step::Wait;
+        if let Some((id, other)) = pending {
+            return Step::Reduce(id, other);
         }
         if let Some((shape, id, other)) = expand {
             let Some(id) = shape.instantiate(id, &mut self.heap, &mut self.indices, left) else {
@@ -2505,13 +2506,30 @@ pub(crate) fn inspect_assignments(
 }
 
 pub enum Output<'a> {
-    Census(&'a mut dyn FnMut(&str) -> Result<(), String>),
+    Census(
+        &'a mut Kernel,
+        &'a mut dyn FnMut(&mut Kernel, &str) -> Result<(), String>,
+    ),
     Assignment(&'a mut Visit<'a>),
-    Search,
+    Search(&'a mut Kernel),
     Checked(&'a mut Kernel),
     Graph(&'a mut Kernel, &'a mut crate::lf_parse::QueryGraph),
-    Proof,
-    Certify,
+    Proof(&'a mut Kernel),
+    Certify(&'a mut Kernel),
+}
+
+impl Output<'_> {
+    fn kernel(&mut self) -> &mut Kernel {
+        match self {
+            Self::Census(k, _)
+            | Self::Graph(k, _)
+            | Self::Search(k)
+            | Self::Checked(k)
+            | Self::Proof(k)
+            | Self::Certify(k) => k,
+            Self::Assignment(_) => unreachable!("scalar assignment has no LF definitions"),
+        }
+    }
 }
 
 pub fn solve(
@@ -2627,14 +2645,14 @@ fn drive(
     mut decoder: Option<(&mut Decoder, &mut Cache)>,
     budget: &mut usize,
 ) -> Result<String, String> {
-    let certify = matches!(output, Output::Certify | Output::Proof);
+    let certify = matches!(output, Output::Certify(_) | Output::Proof(_));
     // Offer only the first split of the root or of a requested block.
     let mut probe = matches!(output, Output::Assignment(_));
     let mut rows = None;
     let mut retained = 0;
     let reconstruct = matches!(
         output,
-        Output::Checked(_) | Output::Graph(..) | Output::Proof | Output::Census(_)
+        Output::Checked(_) | Output::Graph(..) | Output::Proof(_) | Output::Census(..)
     );
     let resume = if let Some((d, cache)) = &mut decoder {
         let start = cache.start(prog, p, d);
@@ -2687,7 +2705,7 @@ fn drive(
     let early = decoder.is_none()
         && matches!(
             output,
-            Output::Checked(_) | Output::Proof | Output::Graph(..) | Output::Search
+            Output::Checked(_) | Output::Proof(_) | Output::Graph(..) | Output::Search(_)
         );
     let mut suspended = 0usize;
     let mut out = String::new();
@@ -2699,7 +2717,7 @@ fn drive(
         && decoder.is_none()
         && !matches!(
             output,
-            Output::Census(_) | Output::Assignment(_) | Output::Certify
+            Output::Census(..) | Output::Assignment(_) | Output::Certify(_)
         );
     let complete = try_cover && reconstruct && !run.incomplete;
     let mut retry = false;
@@ -2712,7 +2730,7 @@ fn drive(
     loop {
         let choice = loop {
             if *budget == 0 || !within_limits(s.heap.len(), suspended) {
-                if matches!(output, Output::Census(_)) {
+                if matches!(output, Output::Census(..)) {
                     return Err(if *budget == 0 {
                         "budget_exhausted"
                     } else {
@@ -2815,8 +2833,8 @@ fn drive(
                             unresolved = true;
                             break None;
                         };
-                        if let Output::Census(visit) = &mut output {
-                            visit(&cert)?;
+                        if let Output::Census(k, visit) = &mut output {
+                            visit(k, &cert)?;
                             break None;
                         }
                         return Ok(cert);
@@ -2866,6 +2884,35 @@ fn drive(
                     };
                     if !cache.choose(prog, p, d, &mut s, choice) {
                         return Ok(String::new());
+                    }
+                }
+                Step::Reduce(id, other) => {
+                    use crate::frontend::Reduction;
+                    let mark = p.mark();
+                    match prog.expose(output.kernel(), p, &s.heap, &s.indices, [id, other], budget)
+                    {
+                        Ok(Reduction::Compared(true)) => (),
+                        Ok(Reduction::Compared(false)) => break None,
+                        Ok(Reduction::Structure(shape)) => {
+                            if let Some(value) =
+                                shape.instantiate(id, &mut s.heap, &mut s.indices, budget)
+                            {
+                                s.goals.push(Goal::Equal(value, other));
+                            } else {
+                                p.rewind(mark);
+                                *budget = 0;
+                            }
+                        }
+                        Ok(Reduction::Pending) => s
+                            .delayed
+                            .push(job.expect("a blocked comparison has a goal")),
+                        Err(error) => {
+                            p.rewind(mark);
+                            if *budget == 0 {
+                                continue;
+                            }
+                            return Err(error);
+                        }
                     }
                 }
                 Step::Done => (),
@@ -3014,7 +3061,7 @@ fn drive(
             stack.push((saved, choice, i + 1, watched.clone()));
         }
     }
-    if matches!(output, Output::Census(_)) {
+    if matches!(output, Output::Census(..)) {
         return if unresolved {
             Err("unresolved branch in answer enumeration".into())
         } else {
@@ -3160,7 +3207,14 @@ fn source_typing_selects_conversion_even_without_reconstruction() -> Result<(), 
     let mut pool = k.pool().clone();
     for (q, result) in prog.queries.iter().zip(["gate red\n", "no_answer\n"]) {
         assert_eq!(
-            solve(prog, q, &mut pool, false, Output::Search, &mut 1_000)?,
+            solve(
+                prog,
+                q,
+                &mut pool,
+                false,
+                Output::Search(&mut k),
+                &mut 1_000
+            )?,
             result
         );
         if q.typed(&k) {

@@ -172,7 +172,7 @@ fn each_alignment_starts_from_the_unexpanded_query() {
         query,
         &mut kernel.pool().clone(),
         false,
-        solver::Output::Search,
+        solver::Output::Search(&mut kernel),
         &mut 10_000,
     )
     .unwrap();

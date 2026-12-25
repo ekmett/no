@@ -650,7 +650,7 @@ fn census(program: &Program, k: &mut Kernel, seed: u64) -> Vec<String> {
         &mut p,
         1_000_000,
         false,
-        Some(k),
+        k,
     )
     .unwrap() else {
         return Vec::new();

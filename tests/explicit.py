@@ -502,6 +502,28 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(task.replace("[1, 2,", "[2, 2,", 1))
     verify(source, graph, reject=True)
 
+    # Import an argument computed in the search pool and return a new
+    # wide field from the LF trial. Each sibling needs its own number.
+    wide = 2**283 + 29
+    scaling = f"""%data ticket : type where card : nat -> ticket. %end.
+        seed : nat = {wide}.
+        scale : ticket -> ticket = x => case x of card n => card (mul n 3) end.
+        gate : ticket -> ticket -> nat -> type.
+        left : gate (card (add seed 1)) (card Y) Y.
+        right : gate (card (add seed 2)) (card Y) Y.
+    """
+    pool_query = "gate X (scale X) _."
+    source.write_text(scaling + "%query all " + pool_query)
+    assert run(no, source).splitlines() == [
+        f"gate (card {n}) (scale (card {n})) {3*n}" for n in (wide+1, wide+2)]
+    source.write_text(scaling + "%query " + pool_query)
+    for bit in ("0", "1"):
+        claim = run(no, "--bits", bit, "--proof", source)
+        compile_proof(source, claim)
+        verify(source, run(no, "--bits", bit, "--proof-graph", source))
+    source.write_text(scaling.replace("mul n 3", "mul n 4") + "%query " + pool_query)
+    verify(source, claim, reject=True)
+
     # A shared numeric slot is widened only at its integer use.
     source.write_text("""%use relations.
         twice : list nat -> list int -> type.

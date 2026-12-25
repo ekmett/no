@@ -7,6 +7,7 @@ use crate::scope::{visible, Scope};
 use std::collections::BTreeSet;
 
 mod arithmetic;
+mod closed;
 use arithmetic::Calculation;
 
 // Reducibility is a kernel property. A generated eliminator or
@@ -23,6 +24,12 @@ fn structural(k: &Kernel, mut head: Id) -> bool {
         arity += 1;
     }
     k.rigid_head(head).is_some() || k.partial_eliminator(head, arity)
+}
+
+pub enum Reduction {
+    Pending,
+    Compared(bool),
+    Structure(Structure),
 }
 
 pub enum View {
@@ -68,13 +75,16 @@ impl Structure {
 }
 
 #[derive(Default)]
-struct Builder {
+struct Builder<'a> {
+    // A branch-local result cannot register new definitions. It can
+    // retain a visible child only when the program can compare it.
+    registered: Option<&'a Program>,
     nodes: Vec<Term>,
     memo: HashMap<Id, Id>,
     cost: usize,
 }
 
-impl Builder {
+impl Builder<'_> {
     // Keep a rigid prefix even when a child lies outside first-order
     // syntax. A clash elsewhere can still refute this alternative.
     fn lower(&mut self, k: &mut Kernel, scope: &Scope, t: Id, depth: usize) -> Result<Id, String> {
@@ -88,12 +98,16 @@ impl Builder {
             // Nested visible calls can witness a fresh variable, even if
             // their definitions reduce to inaccessible private constants.
             let mut head = t;
+            let mut arity = 0;
             while let Node::App(f, _) = k.node(head) {
                 head = f;
+                arity += 1;
             }
             let named = depth != 0
                 && reducible(k, head)
-                && k.spelling(head).is_some_and(|s| visible(scope, s));
+                && k.spelling(head).is_some_and(|s| {
+                    visible(scope, s) && self.registered.is_none_or(|p| p.view(s, arity).is_some())
+                });
             match k.node(value) {
                 Node::Num(n) | Node::Integer(n) => Term::Num(n),
                 _ if named => self.spine(k, scope, t, depth)?,
@@ -139,6 +153,37 @@ impl Builder {
 }
 
 impl Program {
+    // Borrow the search allowance for one isolated LF trial. No local
+    // names, arena IDs or numeric pool offsets may escape.
+    pub fn expose(
+        &self,
+        k: &mut Kernel,
+        pool: &mut crate::number::Pool,
+        heap: &[Term],
+        indices: &[(Id, HeadIndex)],
+        pair: [Id; 2],
+        left: &mut usize,
+    ) -> Result<Reduction, String> {
+        k.isolated(left, |k| {
+            let mut result = self.closed(k, pool, heap, indices, pair)?;
+            if let Reduction::Structure(shape) = &mut result {
+                for node in &mut shape.nodes {
+                    if let Term::Num(word) | Term::Integer(word) = node {
+                        if let crate::number::Digits::Pooled(words) = k.pool().digits(*word) {
+                            let limbs = words.len();
+                            for _ in 0..limbs {
+                                k.tick()?;
+                            }
+                        }
+                        *word = pool.import(k.pool(), *word);
+                    }
+                }
+            }
+            k.check_budget()?;
+            Ok(result)
+        })
+    }
+
     pub fn view(&self, name: &str, arity: usize) -> Option<&View> {
         self.views.get(name)?.get(&arity)
     }

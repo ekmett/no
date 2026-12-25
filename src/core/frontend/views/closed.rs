@@ -1,0 +1,247 @@
+//! Only a blocked comparison asks the kernel to expose a fully supplied
+//! application. Rebuild it from the current branch, never from a previous
+//! assignment or an unchecked source suggestion.
+use super::{Builder, Reduction, Structure};
+use crate::frontend::{HashMap, HeadIndex, Id, Kernel, Node, Program, Term};
+use crate::lf::{INT, MAX_CHECK_DEPTH, NAT, TYPE};
+use crate::number::{Digits, Pool};
+use crate::scope::{visible, Scope};
+
+struct Reader<'a> {
+    pool: &'a Pool,
+    heap: &'a [Term],
+    indices: &'a [(Id, HeadIndex)],
+    scope: &'a Scope,
+    open: bool,
+    memo: HashMap<(Id, Option<Id>), Id>,
+}
+impl Reader<'_> {
+    fn term(
+        &mut self,
+        k: &mut Kernel,
+        mut i: Id,
+        expected: Option<Id>,
+        depth: usize,
+    ) -> Result<Option<Id>, String> {
+        k.tick()?;
+        while let Term::Link(next) = self.heap[i] {
+            k.tick()?;
+            i = next;
+        }
+        if depth > MAX_CHECK_DEPTH {
+            return Ok(None);
+        }
+        // The same search number can be used at either scalar sort.
+        let expected = expected.map(|ty| k.whnf(ty)).transpose()?;
+        if let Some(&out) = self.memo.get(&(i, expected)) {
+            return Ok(Some(out));
+        }
+        let out = match &self.heap[i] {
+            Term::Call(name, args) => {
+                // A private declaration can only enter through a checked
+                // field that already carries its visibility restriction.
+                if !visible(self.scope, name)
+                    && !self
+                        .indices
+                        .binary_search_by_key(&i, |&(id, _)| id)
+                        .is_ok_and(|j| matches!(self.indices[j].1, HeadIndex::Private))
+                {
+                    return Ok(None);
+                }
+                let Ok(mut term) = k.lookup(name) else {
+                    return Ok(None);
+                };
+                let mut ty = k.constant_type(term);
+                for &arg in args {
+                    let kind = k.whnf(ty)?;
+                    let Node::Pi(_, domain, rest, _) = k.node(kind) else {
+                        return Ok(None);
+                    };
+                    let Some(x) = self.term(k, arg, Some(domain), depth + 1)? else {
+                        return Ok(None);
+                    };
+                    term = k.push(Node::App(term, x));
+                    ty = if k.fixed_under(rest, 0) {
+                        rest
+                    } else {
+                        k.subst(rest, x)?
+                    };
+                }
+                if expected == Some(INT) && k.whnf(ty)? == NAT {
+                    k.push(Node::App(k.of_nat, term))
+                } else {
+                    term
+                }
+            }
+            Term::Num(n) | Term::Integer(n) => {
+                if let Digits::Pooled(words) = self.pool.digits(*n) {
+                    for _ in words {
+                        k.tick()?;
+                    }
+                }
+                let value = k.pool.import(self.pool, *n);
+                k.push(match expected {
+                    Some(INT) => Node::Integer(value),
+                    Some(NAT)
+                        if !self.pool.negative(*n) && matches!(self.heap[i], Term::Num(_)) =>
+                    {
+                        Node::Num(value)
+                    }
+                    _ => return Ok(None),
+                })
+            }
+            Term::Nil(index) | Term::Cons(index, ..) => {
+                let (Some(ty), Some((nil, cons))) = (expected, k.list_ops()) else {
+                    return Ok(None);
+                };
+                let Some(elem) = k.list_element(ty) else {
+                    return Ok(None);
+                };
+                if let Some(sort) = index.slot() {
+                    let Some(actual) = self.term(k, sort, Some(TYPE), depth + 1)? else {
+                        return Ok(None);
+                    };
+                    if !k.equal(actual, elem)? {
+                        return Ok(None);
+                    }
+                }
+                if let Term::Cons(_, h, t) = self.heap[i] {
+                    let Some(x) = self.term(k, h, Some(elem), depth + 1)? else {
+                        return Ok(None);
+                    };
+                    let Some(xs) = self.term(k, t, Some(ty), depth + 1)? else {
+                        return Ok(None);
+                    };
+                    let ctor = k.push(Node::App(cons, elem));
+                    let prefix = k.push(Node::App(ctor, x));
+                    k.push(Node::App(prefix, xs))
+                } else {
+                    k.push(Node::App(nil, elem))
+                }
+            }
+            Term::Free => {
+                self.open = true;
+                return Ok(None);
+            }
+            _ => return Ok(None),
+        };
+        self.memo.insert((i, expected), out);
+        Ok(Some(out))
+    }
+}
+
+impl Program {
+    // The owner of this trial imports output words before rewind. No
+    // reference to the temporary LF term can escape the conversion.
+    pub(super) fn closed(
+        &self,
+        k: &mut Kernel,
+        p: &Pool,
+        heap: &[Term],
+        indices: &[(Id, HeadIndex)],
+        [id, other]: [Id; 2],
+    ) -> Result<Reduction, String> {
+        let mut reader = Reader {
+            pool: p,
+            heap,
+            indices,
+            scope: &self.scope,
+            open: false,
+            memo: HashMap::new(),
+        };
+        let Some(term) = reader.term(k, id, None, 0)? else {
+            return Ok(Reduction::Pending);
+        };
+        let Ok((ty, sort)) = k.infer_definition(term) else {
+            k.check_budget()?;
+            return Ok(Reduction::Pending);
+        };
+        let kind = k.whnf(ty)?;
+        if sort != TYPE || k.rigid_head(kind).is_none() {
+            return Ok(Reduction::Pending);
+        }
+        // A closed comparison needs no branch allocations. If only
+        // one side is closed, its rigid fields may still bind the other.
+        if let Some(rhs) = reader.term(k, other, Some(kind), 0)? {
+            if k.check_closed(rhs, ty, true).is_ok() {
+                return k.equal(term, rhs).map(Reduction::Compared);
+            }
+            k.check_budget()?;
+        }
+        // Only a missing binding warrants decomposing the first side.
+        // A failed type or visibility check cannot establish a clash.
+        if !reader.open {
+            return Ok(Reduction::Pending);
+        }
+        let mut b = Builder {
+            registered: Some(self),
+            ..Builder::default()
+        };
+        let root = b.lower(k, &self.scope, term, 0)?;
+        if matches!(b.nodes[root], Term::Pending) {
+            return Ok(Reduction::Pending);
+        }
+        let mut private = Vec::new();
+        for (i, node) in b.nodes.iter().enumerate() {
+            if let Term::Call(f, _) = node {
+                if !visible(&self.scope, f) {
+                    private.push(i);
+                }
+            }
+        }
+        Ok(Reduction::Structure(Structure {
+            private,
+            cost: b.cost + b.nodes.len(),
+            nodes: b.nodes,
+        }))
+    }
+}
+
+#[test]
+fn comparison_borrows_only_search_steps() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    let mut parser = crate::lf_parse::Parser::new(
+        "%data color : type where red : color. blue : color. %end.
+         swap : color -> color = x => case x of red => blue | blue => red end.
+         paint : nat -> color -> color.",
+    )?;
+    parser.run(&mut k, false)?;
+    let prog = parser.into_program().0;
+    let mut pool = k.pool().clone();
+    let heap = [
+        Term::Call("blue".into(), vec![]),
+        Term::Call("red".into(), vec![]),
+        Term::Call("swap".into(), vec![0]),
+        Term::Pending,
+        Term::Num(pool.limb_mask(12)),
+        // The first field imports a wide number before the second blocks.
+        Term::Call("paint".into(), vec![4, 3]),
+    ];
+    let marks = (k.pool().mark(), pool.mark());
+    let mut document = 1;
+    k.isolated(&mut document, |k| {
+        let start = k.push(Node::Num(crate::number::zero()));
+        for (other, expected) in [(0, Some(false)), (1, Some(true)), (5, None)] {
+            let mut left = 10_000;
+            let result = prog.expose(k, &mut pool, &heap, &[], [2, other], &mut left)?;
+            let outcome = match result {
+                Reduction::Compared(v) => Some(v),
+                Reduction::Pending => None,
+                Reduction::Structure(_) => panic!("not a pattern"),
+            };
+            assert_eq!(outcome, expected);
+            let cost = 10_000 - left;
+            assert!(cost > 0);
+            let mut short = cost - 1;
+            assert!(prog
+                .expose(k, &mut pool, &heap, &[], [2, other], &mut short)
+                .is_err());
+            assert_eq!(short, 0);
+            assert_eq!((k.pool().mark(), pool.mark()), marks);
+        }
+        assert_eq!(k.push(Node::Num(crate::number::zero())), start + 1);
+        Ok::<_, String>(())
+    })?;
+    assert_eq!(document, 1);
+    Ok(())
+}
