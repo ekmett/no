@@ -47,9 +47,28 @@ works, as in `branch tip tip (leaf red) (leaf blue)`. A named explicit
 parameter still needs an argument at quantity zero.
 
 Omission applies at the query head and at fields with a known first-order
-domain. In a function-valued field, an unbraced prefix retains its
-positional meaning. Braces identify a supplied implicit parameter.
-Search-only predicates retain their original positional syntax.
+domain. If the domain depends on an earlier argument, search checks
+that argument when it needs to determine the domain's shape. A list
+literal passes the expected element type to each item, including through
+type aliases and nested lists.
+
+```
+%use lists.
+box : type.
+pack : {0 i : nat} -> nat -> box.
+p : pi (0 a : type). list a -> type.
+ok : p box [pack {1} 3].
+%query p box [pack 3].
+```
+
+The first argument fixes the element type to `box`, so `pack 3` matches
+`pack {1} 3`. At a function type such as `nat -> box`, the same prefix
+means `pack {3}`. An unknown domain also keeps the positional meaning.
+If recovering the type requires a term beyond the LF checker's depth
+bound, search reports that it cannot infer the missing arguments.
+Supplying the full application avoids that inference.
+Braces identify a supplied implicit parameter. Search-only predicates
+retain their original positional syntax.
 
 ### Scalar arguments
 

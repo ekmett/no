@@ -1,18 +1,18 @@
 //! Align surface applications with elaborated LF spines. The same
 //! declaration determines both where search inserts a fresh index and
 //! where reconstruction must put braces around its value.
-use super::{Binder, Frame, HashMap, HeadIndex, Id, Kernel, Node, Program, Query, Term};
+use super::{Binder, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node, Program, Query, Term};
+use crate::lf::{MAX_CHECK_DEPTH, TYPE};
+use crate::usage::Qty;
+use std::collections::BTreeMap;
 
-struct Parameter {
-    implicit: bool,
-    first_order: bool,
-}
-
+// Visibility belongs to the declaration. A domain can depend on the
+// actual prefix of the application and must be read at the occurrence.
 #[derive(Default)]
-pub(super) struct Signatures(HashMap<String, Vec<Parameter>>);
+pub(super) struct Signatures(HashMap<String, Vec<bool>>);
 
 impl Signatures {
-    fn parameters(&mut self, k: &mut Kernel, name: &str) -> Result<&[Parameter], String> {
+    fn parameters(&mut self, k: &mut Kernel, name: &str) -> Result<&[bool], String> {
         if !self.0.contains_key(name) {
             let Ok(head) = k.lookup(name) else {
                 return Ok(&[]);
@@ -21,14 +21,10 @@ impl Signatures {
             let mut fields = Vec::new();
             loop {
                 let shape = k.whnf(ty)?;
-                let Node::Pi(_, domain, body, binder) = k.node(shape) else {
+                let Node::Pi(_, _, body, binder) = k.node(shape) else {
                     break;
                 };
-                let domain = k.whnf(domain)?;
-                fields.push(Parameter {
-                    implicit: binder == Binder::Implicit,
-                    first_order: k.rigid_head(domain).is_some() || domain == crate::lf::TYPE,
-                });
+                fields.push(binder == Binder::Implicit);
                 ty = body;
             }
             self.0.insert(name.to_owned(), fields);
@@ -37,100 +33,354 @@ impl Signatures {
     }
 }
 
-pub(super) struct Expansion {
-    slot: Id,
-    args: Vec<Option<Id>>,
-}
+type Expansions = BTreeMap<Id, Vec<Option<Id>>>;
 
 impl Frame<'_> {
-    // Clause heads already contain elaborated LF applications. Align only
-    // a typed query with those spines. At a function domain a short spine
-    // may already denote the desired partial application.
     pub(super) fn expansions(
         &self,
         k: &mut Kernel,
         signatures: &mut Signatures,
         root: Id,
-    ) -> Result<Vec<Expansion>, String> {
-        let mut result = Vec::new();
+    ) -> Result<Expansions, String> {
         if !matches!(&self.nodes[root], Term::Call(name, _) if k.declared(name)) {
             if !self.braced.is_empty() {
                 return Err("braced arguments require a typed query".into());
             }
-            return Ok(result);
+            return Ok(Expansions::new());
         }
-        let mut pending = vec![(root, true)];
-        while let Some((slot, saturated)) = pending.pop() {
-            let (name, args) = match &self.nodes[slot] {
-                Term::Call(name, args) => (name, args),
-                Term::Cons(x, xs) => {
-                    pending.extend([(*x, false), (*xs, false)]);
-                    continue;
-                }
-                Term::Apply(_, args) => {
-                    pending.extend(args.iter().map(|&x| (x, false)));
-                    continue;
-                }
-                _ => continue,
-            };
-            let fields = signatures.parameters(k, name)?;
-            let marked = self.braced.get(&slot);
-            let short = saturated
-                && fields.len() > args.len()
-                && fields.iter().filter(|p| !p.implicit).count() == args.len();
-            if marked.is_none() && !short {
-                // The complete positional form includes all indices.
-                pending.extend(
-                    args.iter()
-                        .enumerate()
-                        .map(|(i, &x)| (x, fields.get(i).is_some_and(|p| p.first_order))),
-                );
+        // Only the alignment of source slots escapes. Temporary LF terms
+        // and neutral placeholders are discarded, including on failure.
+        let mark = k.mark();
+        let mut projection = Projection {
+            k,
+            frame: self,
+            signatures,
+            prefix: HashMap::new(),
+            result: Expansions::new(),
+        };
+        let result = projection.visit(root);
+        projection.k.discard_failed(mark);
+        result.map(|_| projection.result)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Prior {
+    Suspended { slot: Id, domain: Id, grade: Qty },
+    Checked(Id),
+}
+
+struct Projection<'a, 'b> {
+    k: &'a mut Kernel,
+    frame: &'a Frame<'b>,
+    signatures: &'a mut Signatures,
+    prefix: HashMap<Id, Prior>,
+    result: Expansions,
+}
+
+impl Projection<'_, '_> {
+    // In a function-valued field a positional prefix may already be the
+    // required partial application. Only a known value domain permits
+    // interpreting an unmarked short spine as a saturated application.
+    fn align(
+        &mut self,
+        slot: Id,
+        name: &str,
+        args: &[Id],
+        expected: Option<Id>,
+        lists: usize,
+    ) -> Result<Option<Vec<Option<Id>>>, String> {
+        let fields = self.signatures.parameters(self.k, name)?;
+        let marked = self.frame.braced.get(&slot);
+        let short = fields.len() > args.len()
+            && fields.iter().filter(|&&implicit| !implicit).count() == args.len();
+        if marked.is_none() && !short {
+            return Ok(None);
+        }
+        if let Some(xs) = marked.filter(|_| args.len() == fields.len()) {
+            if fields
+                .iter()
+                .enumerate()
+                .any(|(i, &implicit)| implicit != xs.contains(&i))
+            {
+                return Err(format!("incorrect braced argument for {name}"));
+            }
+            return Ok(None);
+        }
+        let mut domain = expected.map(|ty| self.shape(ty)).transpose()?;
+        for _ in 0..lists {
+            domain = domain
+                .and_then(|ty| self.k.list_element(ty))
+                .map(|ty| self.shape(ty))
+                .transpose()?;
+        }
+        let saturated = domain.is_some_and(|ty| self.k.rigid_head(ty).is_some() || ty == TYPE);
+        if marked.is_none() && !saturated {
+            return Ok(None);
+        }
+        let fields = self.signatures.parameters(self.k, name)?;
+        let mut expanded = Vec::new();
+        let mut pos = 0;
+        for &implicit in fields {
+            if !saturated && pos == args.len() {
+                break;
+            }
+            let written = marked.is_some_and(|xs| xs.contains(&pos));
+            if implicit && !written {
+                expanded.push(None);
                 continue;
             }
-            let mut expanded = Vec::new();
-            let mut pos = 0;
-            for field in fields {
-                if !saturated && pos == args.len() {
-                    break;
-                }
-                let written = marked.is_some_and(|xs| xs.contains(&pos));
-                if field.implicit && !written {
-                    expanded.push(None);
-                    continue;
-                }
-                if !field.implicit && written {
-                    return Err(format!(
-                        "braced argument at an explicit parameter of {name}"
-                    ));
-                }
-                let &arg = args.get(pos).ok_or("wrong query arity")?;
-                pending.push((arg, field.first_order));
-                expanded.push(Some(arg));
-                pos += 1;
-            }
-            if pos != args.len() {
+            if !implicit && written {
                 return Err(format!(
-                    "unexpected braced argument or wrong arity for {name}"
+                    "braced argument at an explicit parameter of {name}"
                 ));
             }
-            if expanded.len() != args.len() {
-                result.push(Expansion {
-                    slot,
-                    args: expanded,
-                });
+            let &arg = args.get(pos).ok_or("wrong query arity")?;
+            expanded.push(Some(arg));
+            pos += 1;
+        }
+        if pos != args.len() {
+            return Err(format!(
+                "unexpected braced argument or wrong arity for {name}"
+            ));
+        }
+        Ok((expanded.len() != args.len()).then_some(expanded))
+    }
+
+    // Reconstruct syntax only on demand, using the same depth guard
+    // as decoded LF evidence. Open and unsupported terms remain opaque.
+    fn syntax(
+        &mut self,
+        slot: Id,
+        depth: usize,
+        written: &mut HashSet<Id>,
+    ) -> Result<Option<Id>, String> {
+        self.k.tick()?;
+        if depth > MAX_CHECK_DEPTH {
+            return Err("query type argument too deep to infer implicit fields".into());
+        }
+        let (name, args) = match &self.frame.nodes[slot] {
+            Term::Num(n) => return Ok(Some(self.k.push(Node::Num(*n)))),
+            Term::Integer(n) => return Ok(Some(self.k.push(Node::Integer(*n)))),
+            Term::Nil => return Ok(self.k.list_ops().map(|(nil, _)| nil)),
+            Term::Cons(x, xs) => {
+                let Some((_, cons)) = self.k.list_ops() else {
+                    return Ok(None);
+                };
+                let Some(first) = self.syntax(*x, depth + 2, written)? else {
+                    return Ok(None);
+                };
+                let Some(tail) = self.syntax(*xs, depth + 1, written)? else {
+                    return Ok(None);
+                };
+                let head = self.k.push(Node::App(cons, first));
+                return Ok(Some(self.k.push(Node::App(head, tail))));
+            }
+            Term::Call(name, args) => (name, args),
+            _ => return Ok(None),
+        };
+        let Ok(mut head) = self.k.lookup(name) else {
+            return Ok(None);
+        };
+        let count = self.result.get(&slot).map_or(args.len(), Vec::len);
+        if count > self.signatures.parameters(self.k, name)?.len() {
+            return Ok(None);
+        }
+        if count > MAX_CHECK_DEPTH - depth {
+            return Err("query type argument too deep to infer implicit fields".into());
+        }
+        for i in 0..count {
+            let Some(x) = self
+                .result
+                .get(&slot)
+                .map_or_else(|| Some(args[i]), |xs| xs[i])
+            else {
+                continue;
+            };
+            let Some(value) = self.syntax(x, depth + count - i, written)? else {
+                return Ok(None);
+            };
+            head = self.k.push(Node::App(head, value));
+            if self.signatures.0[name][i] {
+                written.insert(head);
             }
         }
-        Ok(result)
+        Ok(Some(head))
+    }
+
+    // A demanded argument can itself have a dependent domain. Markers
+    // are allocated in telescope order, so dependencies always go back.
+    fn force(&mut self, head: Id) -> Result<Option<Id>, String> {
+        let mut pending = vec![head];
+        while let Some(marker) = pending.pop() {
+            let Some(Prior::Suspended {
+                slot,
+                mut domain,
+                grade,
+            }) = self.prefix.get(&marker).copied()
+            else {
+                continue;
+            };
+            if !self.k.fixed_under(domain, 0) {
+                let mut bindings = Vec::new();
+                let mut missing = None;
+                crate::elab::any_symbol(self.k, domain, &mut |key| {
+                    match self.prefix.get(&key) {
+                        Some(Prior::Checked(value)) => bindings.push((key, *value)),
+                        _ => missing = Some(key),
+                    }
+                    missing.is_some()
+                })?;
+                if let Some(key) = missing {
+                    if self.prefix.contains_key(&key) {
+                        pending.extend([marker, key]);
+                    } else {
+                        self.prefix.remove(&marker);
+                    }
+                    continue;
+                }
+                domain = crate::elab::instantiate_domain(self.k, domain, &bindings)?;
+            }
+            let mark = self.k.mark();
+            let mut written = HashSet::new();
+            if let Some(raw) = self.syntax(slot, 1, &mut written)? {
+                if let Ok(value) = crate::elab::elaborate(self.k, &written, raw, Some(domain)) {
+                    if self
+                        .k
+                        .check_closed(value, domain, grade != Qty::Zero)
+                        .is_ok()
+                    {
+                        self.prefix.insert(marker, Prior::Checked(value));
+                        continue;
+                    }
+                }
+            }
+            // Names already passed lexical resolution. A rejected shape
+            // probe cannot restore fuel, mask cancellation or supply a term.
+            self.k.discard_failed(mark);
+            self.k.tick()?;
+            self.prefix.remove(&marker);
+        }
+        Ok(match self.prefix.get(&head) {
+            Some(Prior::Checked(value)) => Some(*value),
+            _ => None,
+        })
+    }
+
+    // Keep a prior argument neutral unless it reaches the head of a
+    // domain we have to inspect. In particular, a rigid family F xs
+    // gives the same answer for every xs, even an open or very long list.
+    fn shape(&mut self, mut ty: Id) -> Result<Id, String> {
+        loop {
+            ty = self.k.whnf(ty)?;
+            let mut head = ty;
+            while let Node::App(f, _) = self.k.node(head) {
+                head = f;
+            }
+            if !matches!(self.k.node(head), Node::Symbol(_)) {
+                return Ok(ty);
+            }
+            let Some(value) = self.force(head)? else {
+                return Ok(ty);
+            };
+            let mut args = Vec::new();
+            while let Node::App(f, x) = self.k.node(ty) {
+                args.push(x);
+                ty = f;
+            }
+            ty = value;
+            for x in args.into_iter().rev() {
+                ty = self.k.push(Node::App(ty, x));
+            }
+        }
+    }
+
+    fn visit(&mut self, root: Id) -> Result<(), String> {
+        enum Work {
+            Enter(Id, Option<Id>, usize),
+            Spine(Id, usize, Option<Id>),
+        }
+        use Work::*;
+        let mut pending = vec![Enter(root, Some(TYPE), 0)];
+        while let Some(task) = pending.pop() {
+            let (slot, i, ty) = match task {
+                Enter(slot, expected, lists) => {
+                    let (name, args) = match &self.frame.nodes[slot] {
+                        Term::Call(name, args) => (name, args),
+                        Term::Cons(x, xs) => {
+                            // A list's head receives its element domain.
+                            // Its tail retains the whole list domain.
+                            pending.push(Enter(*xs, expected, lists));
+                            pending.push(Enter(*x, expected, lists + 1));
+                            continue;
+                        }
+                        Term::Apply(_, args) => {
+                            pending.extend(args.iter().rev().map(|&x| Enter(x, None, 0)));
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    if let Some(fields) = self.align(slot, name, args, expected, lists)? {
+                        self.result.insert(slot, fields);
+                    }
+                    let ty = self.k.lookup(name).ok().map(|h| self.k.constant_type(h));
+                    (slot, 0, ty)
+                }
+                Spine(slot, i, ty) => (slot, i, ty),
+            };
+            let Term::Call(_, args) = &self.frame.nodes[slot] else {
+                unreachable!()
+            };
+            let fields = self.result.get(&slot);
+            let count = fields.map_or(args.len(), Vec::len);
+            if i == count {
+                continue;
+            }
+            let supplied = fields.map_or_else(|| Some(args[i]), |xs| xs[i]);
+            let shape = ty.map(|t| self.shape(t)).transpose()?;
+            let Some(Node::Pi(grade, domain, body, _)) = shape.map(|t| self.k.node(t)) else {
+                pending.push(Spine(slot, i + 1, None));
+                if let Some(x) = supplied {
+                    pending.push(Enter(x, None, 0));
+                }
+                continue;
+            };
+            if i + 1 < count {
+                let rest = if self.k.fixed_under(body, 0) {
+                    body
+                } else {
+                    let marker = self.k.symbol("_".into());
+                    if let Some(slot) = supplied {
+                        self.prefix.insert(
+                            marker,
+                            Prior::Suspended {
+                                slot,
+                                domain,
+                                grade,
+                            },
+                        );
+                    }
+                    self.k.subst(body, marker)?
+                };
+                pending.push(Spine(slot, i + 1, Some(rest)));
+            }
+            if let Some(x) = supplied {
+                pending.push(Enter(x, Some(domain), 0));
+            }
+        }
+        Ok(())
     }
 }
 
 impl Query {
     // ANF has already numbered source variables and computations. Fresh
     // implicit fields occupy new slots, so sharing and input order survive.
-    pub(super) fn expand(&mut self, expansions: Vec<Expansion>, ids: &[Id]) -> Result<(), String> {
+    pub(super) fn expand(&mut self, expansions: Expansions, ids: &[Id]) -> Result<(), String> {
         if !expansions.is_empty() {
             let mut pattern = self.nodes.clone();
-            for Expansion { slot, args } in expansions {
+            // Source applications are numbered children first. Allocate
+            // holes in the original outer-to-inner search order.
+            for (slot, args) in expansions.into_iter().rev() {
                 let mut expanded = Vec::new();
                 for arg in args {
                     expanded.push(match arg {
@@ -160,7 +410,8 @@ impl Program {
             .0
             .get(name)
             .and_then(|fields| fields.get(i))
-            .is_some_and(|p| p.implicit)
+            .copied()
+            .unwrap_or(false)
     }
 
     // Once closed scalars have been reified, check the remaining names

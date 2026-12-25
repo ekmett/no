@@ -51,6 +51,10 @@ pub const TYPE: Id = 1;
 pub const NAT: Id = 2;
 pub const INT: Id = 3;
 
+// Limit the longest path in reconstructed syntax before passing it to
+// recursive LF operations. The total visit budget is independent.
+pub(crate) const MAX_CHECK_DEPTH: usize = 256;
+
 // Visibility guides elaboration and proof printing. Conversion and
 // resource accounting concern only the underlying dependent product.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -427,6 +431,18 @@ impl Kernel {
     }
     pub fn list_ops(&self) -> Option<(Id, Id)> {
         self.list_ops
+    }
+    // Bracket syntax belongs to the installed constructors. Recover
+    // their family from nil's result rather than matching a spelling.
+    pub(crate) fn list_element(&self, ty: Id) -> Option<Id> {
+        let (nil, _) = self.list_ops?;
+        let Pi(_, _, result, _) = self.node(self.constant_type(nil)) else {
+            return None;
+        };
+        match (self.node(result), self.node(ty)) {
+            (App(list, _), App(head, element)) if list == head => Some(element),
+            _ => None,
+        }
     }
     pub(crate) fn foundation(&mut self, caller: &Parser) -> Result<(), String> {
         if self.quotient.is_some() {

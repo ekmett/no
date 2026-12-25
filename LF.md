@@ -1392,12 +1392,61 @@ The continuation law follows [Bahr and Hutton](https://people.cs.nott.ac.uk/pszg
 For compilation through behavioral quotients see
 [Elkins's talk](https://www.youtube.com/watch?v=ljpE7NOb2Qg&t=1596s).
 
+### Finite observations of a continuation
+
+A caller can supply code indefinitely. In the [same development](examples/compiler.no),
+a function `emit : a -> command a` takes a cursor and either says `stop`
+or supplies a finite code segment and the next cursor. Each request must
+return one of these commands. The original machine executes each segment
+up to its `halt`. Control then returns to the caller.
+
+`probe` folds over a finite depth. A tick requests one command. At zero
+depth a live machine exposes `pending` with its stack and read history.
+A stop or fault exposes `settled` with the final state. `probeFault`
+preserves the history at underflow, and `settledStable` proves that an
+additional tick leaves every settled outcome unchanged.
+
+`watch` first runs the compiled block and its finite suffix `k`, then
+starts probing. `watchOK` holds for every cursor type `a`, generator,
+depth `d`, initial cursor `p` and choice of the original caller inputs.
+
+```
+watch a emit rho d p k s h (jit (seal e))
+  = probe a emit rho d p (run rho k (push (denote e rho) s) (reads e h))
+```
+
+`allViews` proves that agreement at every such probe is equivalent to
+the original block relation. Equal states feed the same probes. In the
+other direction, one request to a generator that stops exposes the
+whole state. The observer sees segment boundaries. It cannot count
+individual instructions within a segment or the compiled expression.
+
+For example, let address 1 hold 21 and address 3 hold 23. Compiling
+`var 1 + 7` from an empty stack and history leaves 28 and records 1.
+The [test](tests/lf.py) compares a caller that keeps reading 3 with
+one that reads 3 twice and then stops.
+
+| Requests | `repeatRead` | `readFor 3` with two reads remaining |
+| --- | --- | --- |
+| 0 | pending, history `[1]` | pending, history `[1]` |
+| 2 | pending, history `[1, 3, 3]` | pending, history `[1, 3, 3]` |
+| 3 | pending, history `[1, 3, 3, 3]` | settled, history `[1, 3, 3]` |
+
+`diverges` requires a pending observation at **every** finite depth.
+`repeatOK` proves by induction that the repeating caller adds exactly
+one stack cell and one read per request from any ready state. This gives
+`repeatDiverges`. `divergenceOK` transports divergence in both directions
+across compilation. A single pending result cannot establish divergence.
+For any finite number of reads, `separate` proves agreement through that
+many requests and refutes agreement at the next one. Exhausting the
+checker's step budget supplies no observation.
+
 ## Remaining work
 
 - Relate LF tensor and par offers to coherent Chu maps beyond the
   constructor laws, including dependent and graded packages.
-- Extend reflection beyond total environments and read histories.
-  Model divergence and specify what callers can observe before it.
+- Model divergence inside an expression or a segment. The current
+  semantics requires total environments and productive generators.
 - Relate a native backend to the checked stack evaluator. There is no
   native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current

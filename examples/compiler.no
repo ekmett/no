@@ -228,3 +228,199 @@ observe : env -> code -o stack -o history -o target -o state =
 executeOK : pi (1 e : expr) (0 rho : env) (0 k : code) (0 s : stack) (0 h : history).
   eq state (observe rho k s h (jit (seal e))) (run rho k (push (denote e rho) s) (reads e h)) =
   e => compilerOK e.
+
+# Finite observations of a caller. A cursor of any type can describe the
+# next segment. One tick reveals either a stop or one finite piece of code.
+# The depth counts requests after the compiled block and its finite suffix.
+%data depth : type where
+  zero : depth.
+  tick : depth -> depth.
+%end.
+%data command : type -> type where
+  stop : command A.
+  segment : code -> A -> command A.
+%end.
+%data view : type where
+  pending : stack -o history -o view.
+  settled : state -o view.
+%end.
+
+snapshot : state -o view = u => case u of
+  | ready s h => pending s h
+  | underflow h => settled (underflow h)
+end.
+perform : pi (0 a : type). command a -o env -> (a -> state -o view) -> state -o view =
+  a cmd => case cmd return (t c => env -> (t -> state -o view) -> state -o view) of
+    | stop => rho next u => settled u
+    | segment c p => rho next u => case u of
+      | ready s h => next p (run rho c s h)
+      | underflow h => settled (underflow h)
+    end
+  end.
+probe : pi (0 a : type). (a -> command a) -> env -> depth -o a -> state -o view =
+  a emit rho d => depth_ind (t => a -> state -o view) d
+    <p => snapshot, t next p => perform a (emit p) rho next>.
+
+# A caller cannot restart the machine after a fault.
+performFault : pi (0 a : type) (1 cmd : command a) (0 rho : env)
+    (0 next : a -> state -o view) (0 h : history).
+    eq view (perform a cmd rho next (underflow h)) (settled (underflow h)) =
+  a cmd => case cmd return (t c => pi (0 rho : env) (0 next : t -> state -o view) (0 h : history).
+    eq view (perform t c rho next (underflow h)) (settled (underflow h))) of
+    | stop => rho next h => refl view (settled (underflow h))
+    | segment c p => rho next h => refl view (settled (underflow h))
+  end.
+probeFault : pi (0 a : type) (w emit : a -> command a) (0 rho : env)
+    (1 d : depth) (w p : a) (0 h : history).
+    eq view (probe a emit rho d p (underflow h)) (settled (underflow h)) =
+  a emit rho d p h => case d return (t =>
+    eq view (probe a emit rho t p (underflow h)) (settled (underflow h))) of
+    | zero => refl view (settled (underflow h))
+    | tick t => performFault a (emit p) rho (probe a emit rho t) h
+  end.
+
+# All finite observations factor through the checked calling convention.
+watch : pi (0 a : type). (a -> command a) -> env -> depth -o a ->
+    code -o stack -o history -o target -o view =
+  a emit rho d p k s h t => probe a emit rho d p (observe rho k s h t).
+watchOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
+    (0 rho : env) (0 d : depth) (0 p : a) (0 k : code) (0 s : stack) (0 h : history).
+  eq view (watch a emit rho d p k s h (jit (seal e)))
+    (probe a emit rho d p (run rho k (push (denote e rho) s) (reads e h))) =
+  e a emit rho d p k s h => cong state view (probe a emit rho d p)
+    (observe rho k s h (jit (seal e))) (run rho k (push (denote e rho) s) (reads e h))
+    (executeOK e rho k s h).
+
+views : block -> block -> type = x y =>
+  pi (0 a : type) (0 emit : a -> command a) (0 rho : env)
+    (0 d : depth) (0 p : a) (0 k : code) (0 s : stack) (0 h : history).
+    eq view (probe a emit rho d p (run rho (x k) s h))
+            (probe a emit rho d p (run rho (y k) s h)).
+forget : view -o state = v => case v of
+  | pending s h => ready s h
+  | settled u => u
+end.
+# One immediate stop recovers the old observation, including faults.
+allViews : pi (0 x y : block). (equivalent x y -o views x y) & (views x y -o equivalent x y) =
+  x y =>
+    <proof a emit rho d p k s h => cong state view (probe a emit rho d p)
+       (run rho (x k) s h) (run rho (y k) s h) (proof rho k s h),
+     proof rho k s h => cong view state forget
+       (settled (run rho (x k) s h)) (settled (run rho (y k) s h))
+       (proof nat (i => stop) rho (tick zero) 0 k s h)>.
+
+inProgress : view -> type = v =>
+  lt (case v of | pending s h => 0 | settled u => 1 end) 1.
+diverges : pi (0 a : type). (a -> command a) -> env -> a -> state -> type =
+  a emit rho p u => pi (1 d : depth). inProgress (probe a emit rho d p u).
+
+# The two directions transport divergence across the source/target
+# boundary without performing any search for a stopping point.
+divergenceOK : pi (1 e : expr) (0 a : type) (0 emit : a -> command a)
+    (0 rho : env) (0 p : a) (0 k : code) (0 s : stack) (0 h : history).
+  (diverges a emit rho p (observe rho k s h (jit (seal e))) -o
+   diverges a emit rho p (run rho k (push (denote e rho) s) (reads e h))) &
+  (diverges a emit rho p (run rho k (push (denote e rho) s) (reads e h)) -o
+   diverges a emit rho p (observe rho k s h (jit (seal e)))) =
+  e a emit rho p k s h =>
+    <executeOK e rho k s h (diverges a emit rho p),
+     sym state (observe rho k s h (jit (seal e)))
+       (run rho k (push (denote e rho) s) (reads e h))
+       (executeOK e rho k s h) (diverges a emit rho p)>.
+
+# A settled observation stays settled, with the same state, at the
+# next depth. Only a pending view can still change.
+stable : view -> view -> type = v w =>
+  pi (0 r : state). eq view v (settled r) -o eq view w (settled r).
+extends : pi (0 a : type). (a -> state -o view) -> (a -> state -o view) -> type =
+  a f g => pi (w p : a) (1 u : state). stable (f p u) (g p u).
+discardState : state -o () = u => case u of
+  | ready s h => drain s () (discardHistory h)
+  | underflow h => discardHistory h
+end.
+firstStable : pi (0 a : type) (w c : command a) (0 rho : env)
+    (0 f : a -> state -o view) (1 u : state).
+  stable (snapshot u) (perform a c rho f u) =
+  a c rho f u => case u return (v => stable (snapshot v) (perform a c rho f v)) of
+    | ready s h => r q => discardState (ready s h)
+        (eq view (perform a c rho f (ready s h)) (settled r))
+        (contradict (q inProgress decide) decide)
+    | underflow h => r q => discardHistory h
+        (eq view (perform a c rho f (underflow h)) (settled r))
+        (trans view (perform a c rho f (underflow h)) (settled (underflow h)) (settled r)
+          (performFault a c rho f h) q)
+  end.
+stepStable : pi (0 a : type) (1 c : command a) (w rho : env)
+    (0 f g : a -> state -o view) (w ih : extends a f g) (1 u : state).
+  stable (perform a c rho f u) (perform a c rho g u) =
+  a c => case c return (t cmd => pi (w rho : env)
+      (0 f g : t -> state -o view) (w ih : extends t f g) (1 u : state).
+    stable (perform t cmd rho f u) (perform t cmd rho g u)) of
+    | stop => rho f g ih u r q => discardState u (eq view (settled u) (settled r)) q
+    | segment {t} c p => rho f g ih u => case u return (v =>
+        stable (perform t (segment c p) rho f v) (perform t (segment c p) rho g v)) of
+      | ready s h => ih p (run rho c s h)
+      | underflow h => r q => discardHistory h (eq view (settled (underflow h)) (settled r)) q
+    end
+  end.
+settledStable : pi (0 a : type) (w emit : a -> command a) (w rho : env) (1 d : depth).
+  extends a (probe a emit rho d) (probe a emit rho (tick d)) =
+  a emit rho d => depth_ind (t => extends a (probe a emit rho t) (probe a emit rho (tick t))) d
+    <p => firstStable a (emit p) rho (probe a emit rho zero),
+     t ih p => stepStable a (emit p) rho (probe a emit rho t) (probe a emit rho (tick t)) ih>.
+
+# A repeated read has no stop command. A finite reader stops after
+# its remaining count reaches zero. Both execute real load instructions.
+repeatRead : nat -> command nat = i => segment (load_op i halt) i.
+readFor : nat -> depth -> command depth = i d => case d of
+  | zero => stop
+  | tick remaining => segment (load_op i halt) remaining
+end.
+
+# The expected state has d additional stack cells and d additional events.
+iterate : pi (0 a : type). (a -o a) -> depth -o a -o a =
+  a f d => depth_ind (t => a -o a) d <x => x, t next x => next (f x)>.
+loaded : depth -> env -> nat -> stack -o history -o state =
+  d rho i s h => ready (iterate stack (push (rho i)) d s) (iterate history (record i) d h).
+
+repeatOK : pi (1 d : depth) (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
+  eq view (probe nat repeatRead rho d i (ready s h)) (snapshot (loaded d rho i s h)) =
+  d => depth_ind (t => pi (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
+      eq view (probe nat repeatRead rho t i (ready s h)) (snapshot (loaded t rho i s h))) d
+    <rho i s h => refl view (pending s h),
+     t ih rho i s h => ih rho i (push (rho i) s) (snoc h i)>.
+
+# The shorter probe is also correct when there are further reads to do.
+plusDepth : depth -o depth -> depth = d extra =>
+  depth_ind (t => depth) d <extra, t n => tick n>.
+boundary : pi (0 d : depth). type = d =>
+  pi (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
+    (pi (0 extra : depth).
+      eq view (probe depth (readFor i) rho d (plusDepth d extra) (ready s h))
+              (snapshot (loaded d rho i s h))) &
+    eq view (probe depth (readFor i) rho (tick d) d (ready s h)) (settled (loaded d rho i s h)).
+readForOK : pi (1 d : depth). boundary d =
+  d => depth_ind boundary d
+    <rho i s h => <extra => refl view (pending s h), refl view (settled (ready s h))>,
+     t ih rho i s h => ih rho i (push (rho i) s) (snoc h i)>.
+
+repeatDiverges : pi (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
+  diverges nat repeatRead rho i (ready s h) =
+  rho i s h d => sym view (probe nat repeatRead rho d i (ready s h))
+    (snapshot (loaded d rho i s h)) (repeatOK d rho i s h) inProgress decide.
+
+# A finite reader with at least d requests remaining agrees at depth d.
+# With exactly d remaining, the next request distinguishes the readers.
+separate : pi (w d : depth) (0 rho : env) (0 i : nat) (0 s : stack) (0 h : history).
+  (pi (0 extra : depth).
+     eq view (probe nat repeatRead rho d i (ready s h))
+             (probe depth (readFor i) rho d (plusDepth d extra) (ready s h))) &
+  (eq view (probe nat repeatRead rho (tick d) i (ready s h))
+           (probe depth (readFor i) rho (tick d) d (ready s h)) -o void) =
+  d rho i s h =>
+    <extra => trans view (probe nat repeatRead rho d i (ready s h)) (snapshot (loaded d rho i s h))
+       (probe depth (readFor i) rho d (plusDepth d extra) (ready s h)) (repeatOK d rho i s h)
+       (sym view (probe depth (readFor i) rho d (plusDepth d extra) (ready s h))
+         (snapshot (loaded d rho i s h)) (fst (readForOK d rho i s h) extra)),
+     eqv => contradict ((snd (readForOK d rho i s h)) inProgress
+       (eqv inProgress (repeatDiverges rho i s h (tick d)))) decide>.

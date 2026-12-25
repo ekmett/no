@@ -4,6 +4,7 @@
 #[path = "coverage.rs"]
 pub mod coverage;
 use crate::lf::{Binder, Id, Kernel, Node::*, INT, KIND, NAT, TYPE};
+use crate::lf_parse::{visible, Scope};
 use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
 
@@ -92,6 +93,7 @@ impl Matcher<'_> {
 }
 
 struct Elab<'a> {
+    names: Option<&'a Scope>,
     focus: Option<Id>,
     slots: &'a [(Id, Option<Id>)],
     scope: Vec<(usize, Qty)>,
@@ -112,6 +114,7 @@ impl<'a> Elab<'a> {
         Self {
             k,
             written,
+            names: None,
             focus,
             slots: &[],
             locals: locals.to_vec(),
@@ -143,12 +146,30 @@ pub fn in_context(
     expected: Option<Id>,
     locals: &[Id],
 ) -> Result<Id, String> {
-    let mut e = Elab::new(k, written, locals, None);
-    let (v, _) = e.term(term, expected)?;
-    if e.holes.is_empty() {
-        return Ok(v);
+    Elab::new(k, written, locals, None).elaborate(term, expected)
+}
+
+pub(crate) fn in_source(
+    k: &mut Kernel,
+    written: &HashSet<Id>,
+    term: Id,
+    expected: Option<Id>,
+    names: &Scope,
+) -> Result<Id, String> {
+    let mut e = Elab::new(k, written, &[], None);
+    e.names = Some(names);
+    e.elaborate(term, expected)
+}
+
+impl Elab<'_> {
+    fn elaborate(mut self, term: Id, expected: Option<Id>) -> Result<Id, String> {
+        let d = self.locals.len();
+        let (v, _) = self.term(term, expected)?;
+        if self.holes.is_empty() {
+            return Ok(v);
+        }
+        self.copy(v, d, d, None, true)
     }
-    e.copy(v, locals.len(), locals.len(), None, true)
 }
 
 pub fn filled(
@@ -657,6 +678,27 @@ impl Elab<'_> {
         if l == r || self.holes.is_empty() {
             return Ok(());
         }
+        // Keep a source-visible name when a closed type solves a bare
+        // implicit. Unfolding can expose a private dependency during
+        // replay. Later constraints still compare by conversion.
+        if let Some(names) = self.names {
+            for (hole, mut ty) in [(l, r), (r, l)] {
+                if !self.holes.get(&hole).is_some_and(|h| h.solution.is_none()) {
+                    continue;
+                }
+                while let Some(value) = self.holes.get(&ty).and_then(|h| h.solution) {
+                    self.k.tick()?;
+                    ty = value;
+                }
+                if matches!(self.k.node(ty), Const)
+                    && self.k.constant_type(ty) == TYPE
+                    && self.k.rigid_head(ty).is_none()
+                    && self.k.spelling(ty).is_some_and(|name| visible(names, name))
+                {
+                    return self.bind(hole, ty, d);
+                }
+            }
+        }
         let a = self.normal(l, d)?;
         let b = self.normal(r, d)?;
         if a == b {
@@ -765,20 +807,7 @@ impl Elab<'_> {
             }
         }
         let (v, ty) = match self.k.node(t) {
-            Symbol(_) if self.parameters.contains_key(&t) => {
-                let meta = self.parameters[&t];
-                // Preserve a closed type alias as written in a declaration.
-                // Later occurrences still check conversion against its body.
-                if let Some(a) = expected {
-                    if matches!(self.k.node(a), Const)
-                        && self.k.constant_type(a) == TYPE
-                        && self.holes[&meta].solution.is_none()
-                    {
-                        self.bind(meta, a, d)?;
-                    }
-                }
-                (t, meta)
-            }
+            Symbol(_) if self.parameters.contains_key(&t) => (t, self.parameters[&t]),
             Const if t == self.k.one && want.is_some_and(|a| a != TYPE && a != KIND) => {
                 let unit = self.k.lookup("unit")?;
                 (unit, self.k.one)
@@ -910,7 +939,16 @@ impl Elab<'_> {
             if a == INT && self.normal(ty, d)? == NAT {
                 return Ok((self.k.push(App(self.k.of_nat, v)), INT));
             }
-            self.constrain(ty, a, d)?;
+            // Preserve the spelling of a name (or a prior solution)
+            // when the result type itself is the unsolved parameter.
+            let target = if self.holes.get(&ty).is_some_and(|h| h.solution.is_none())
+                && matches!(self.k.node(expected), Const | Symbol(_))
+            {
+                expected
+            } else {
+                a
+            };
+            self.constrain(ty, target, d)?;
             return Ok((v, ty));
         }
         Ok((v, ty))
@@ -1240,20 +1278,51 @@ pub fn premises(
 }
 
 fn mentions(k: &mut Kernel, t: Id, m: Id) -> Result<bool, String> {
+    any_symbol(k, t, &mut |x| x == m)
+}
+
+pub(crate) fn any_symbol(
+    k: &mut Kernel,
+    t: Id,
+    test: &mut impl FnMut(Id) -> bool,
+) -> Result<bool, String> {
     k.tick()?;
     Ok(match k.node(t) {
-        Symbol(_) => t == m,
+        Symbol(_) => test(t),
         App(x, y)
         | Pi(_, x, y, _)
         | With(x, y)
         | Pair(x, y)
         | Counter(x, y)
         | Cut(x, y)
-        | Unpack(x, y) => mentions(k, x, m)? || mentions(k, y, m)?,
-        Lam(_, x) | Proj(_, x) | Inj(_, x) | Not(x) => mentions(k, x, m)?,
-        Cases(x, y, z) => mentions(k, x, m)? || mentions(k, y, m)? || mentions(k, z, m)?,
+        | Unpack(x, y) => any_symbol(k, x, test)? || any_symbol(k, y, test)?,
+        Lam(_, x) | Proj(_, x) | Inj(_, x) | Not(x) => any_symbol(k, x, test)?,
+        Cases(x, y, z) => {
+            any_symbol(k, x, test)? || any_symbol(k, y, test)? || any_symbol(k, z, test)?
+        }
         _ => false,
     })
+}
+
+// Substitute only checked, closed prior arguments. Unresolved symbols
+// remain in the type and prevent it from being used as a closed domain.
+pub(crate) fn instantiate_domain(
+    k: &mut Kernel,
+    domain: Id,
+    values: &[(Id, Id)],
+) -> Result<Id, String> {
+    let written = HashSet::new();
+    let mut e = Elab::new(k, &written, &[], None);
+    for &(marker, value) in values {
+        e.holes.insert(
+            marker,
+            Hole {
+                depth: 0,
+                solution: Some(value),
+            },
+        );
+    }
+    e.copy(domain, 0, 0, None, true)
 }
 
 // Use the same capture-avoiding substitution as implicit elaboration.
@@ -1292,8 +1361,10 @@ pub fn generalize(
     raw: Id,
     free: &[(Id, usize)],
     mut ordered: usize,
+    names: &Scope,
 ) -> Result<(Id, Vec<(usize, Id)>), String> {
     let mut e = Elab::new(k, written, &[], None);
+    e.names = Some(names);
     for &(m, _) in free {
         let ty = e.fresh(m, 1);
         e.parameters.insert(m, ty);

@@ -1017,7 +1017,8 @@ impl Parser {
         if free.is_empty() {
             return self.elaborate(k, t, None);
         }
-        let (ty, inferred) = crate::elab::generalize(k, &self.written, t, &free, ordered)?;
+        let (ty, inferred) =
+            crate::elab::generalize(k, &self.written, t, &free, ordered, &self.scope)?;
         self.inferred = inferred;
         Ok(ty)
     }
@@ -1038,7 +1039,7 @@ impl Parser {
         if !k.has_implicits && !k.signed && self.written.is_empty() {
             return Ok(t);
         }
-        crate::elab::elaborate(k, &self.written, t, expected)
+        crate::elab::in_source(k, &self.written, t, expected, &self.scope)
     }
     pub fn objects(&self) -> &[Id] {
         &self.objects

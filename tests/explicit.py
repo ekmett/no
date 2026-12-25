@@ -98,6 +98,82 @@ with tempfile.TemporaryDirectory() as tmp:
                       "maker : type = {0 i : nat} -> nat -> box. pack : maker. "
                       "p : alias -> type. a : p (pack {1} 3). %query p (pack 3).")
     compile_proof(source, run(no, "--proof", source))
+    # The very same prefix can be a value with an omitted index, or a
+    # partially applied function. Propagate that distinction at each use.
+    boxes = ("%use lists. box : type. pack : {0 i : nat} -> nat -> box. "
+             "maker : type = nat -> box. items : type = list box. "
+             "put : pi (0 a : type). a -> box. ")
+    for domain, fact, pattern in [
+        ("list box", "[pack {1} 3]", "[pack 3]"),
+        ("items", "[pack {1} 3,pack {2} 4]", "[_|[pack 4]]"),
+        ("list (list box)", "[[pack {1} 3]]", "[[pack 3]]"),
+        ("list maker", "[pack {1}]", "[pack 1]"),
+        ("box", "(put box (pack {1} 3))", "(put box (pack 3))"),
+        ("pi (0 a : type). list a", "box [pack {1} 3]", "box [pack 3]"),
+        ("pi (0 a : type). a", "(list box) [pack {1} 3]", "(list box) [pack 3]"),
+        ("pi (0 a : type). a", "(list maker) [pack {1}]", "(list maker) [pack 1]"),
+        ("{0 a : type} -> a", "{box} (pack {1} 3)", "{box} (pack 3)"),
+        ("pi (0 a b : type). a -> b", "maker box (pack {1}) (pack {2} 1)", "maker box (pack 1) (pack 1)"),
+    ]:
+        signature = boxes + f"p : {domain} -> type. a : p {fact}. "
+        source.write_text(signature + f"%query p {pattern}.")
+        compile_proof(source, run(no, "--proof", source))
+    # A family argument's own domain can depend on an earlier argument.
+    source.write_text(boxes + "f : nat -> type = n => box. "
+                      "p : pi (0 a : type) (0 g : a -> type) (0 x : a). g x -> type. "
+                      "ok : p nat f 0 (pack {1} 3). %query p nat f 0 (pack 3).")
+    compile_proof(source, run(no, "--proof", source))
+    # A rigid result family never needs its index elaborated to decide
+    # whether pack is saturated. Keep long list indices off the LF stack.
+    long_list = ",".join(["0"] * 8192)
+    source.write_text("%use lists. q : list nat -> type. pack : {0 i : nat} -> nat -> q []. "
+                      "p : pi (0 xs : list nat). q xs -> type. ok : p [] (pack {1} 3). "
+                      f"%query p [{long_list}] (pack 3).")
+    assert run(no, source).strip() == "no_answer"
+    # Without a type argument the positional function value stays viable.
+    generic = boxes + "p : pi (0 a : type). a -> type. a : p maker (pack {1}). "
+    source.write_text(generic + "%query p _ (pack 1).")
+    compile_proof(source, run(no, "--proof", source))
+    checked = boxes + "p : pi (0 a : type). a -> type. a : p box (pack {1} 3). "
+    source.write_text(checked + "%query p box (pack 3).")
+    evidence = run(no, "--proof", source)
+    for prior in ("_", "unknown", "(box 4)", "(pack 1 3)"):
+        source.write_text(checked + f"%query p {prior} (pack 3).")
+        assert run(no, source).strip() == "no_answer"
+        verify(source, evidence, reject=True)
+    # Inferring a type argument must keep the public alias. Its body
+    # remains part of the dependency graph, never a new source name.
+    (root / "Cell.no").write_text("box : type. other : type.")
+    (root / "Wrap.no").write_text(
+        "%import Cell. value : type = Cell::box. put : {0 i : nat} -> nat -> value.")
+    source.write_text("%import Wrap. %use lists. p : pi (0 a : type). list a -> type. "
+                      "ok : p Wrap::value [Wrap::put {1} 2]. %query p Wrap::value [Wrap::put 2].")
+    scoped = run(no, "--proof", source)
+    assert "Cell::" not in scoped
+    linked = compile_proof(source, scoped)
+    verify(source, replace(scoped, "Wrap::value", "Cell::box"), reject=True)
+    public = source.read_text()
+    source.write_text(public.replace("%query p Wrap::value", "%query p Cell::box"))
+    run(no, source, reject=True)
+    verify(source, linked, reject=True)
+    source.write_text(public)
+    wrapper = root / "Wrap.no"
+    wrapper.write_text(wrapper.read_text().replace("Cell::box", "Cell::other"))
+    verify(source, scoped)
+    verify(source, linked, reject=True)
+    source.write_text("%import Wrap. get : {0 a : type} -> a. "
+                      "choose : {0 a : type} -> a -> a -> a. %synth goal : Wrap::value.")
+    inferred = "goal = choose (Wrap::put {1} 2) get."
+    written = "goal = choose {Wrap::value} (Wrap::put {1} 2) (get {Wrap::value})."
+    assert compile_proof(source, inferred) == compile_proof(source, written)
+    verify(source, written.replace("Wrap::value", "Cell::other"), reject=True)
+    # Conversely, given a private alias of a public type, the inferred
+    # list must use the public type.
+    (root / "Cell.no").write_text("secret : type = nat.")
+    wrapper.write_text("%import Cell. make : nat -> Cell::secret.")
+    source.write_text("%import Wrap. %use lists. p : list nat -> type. "
+                      "ok : p [Wrap::make 2]. %query p _.")
+    compile_proof(source, run(no, "--proof", source))
     # Inserting a later implicit does not renumber X or forget it in
     # the earlier implicit field, which is part of the source query.
     indices = ("p : {0 i : nat} -> int -> {0 j : nat} -> int -> type. "
@@ -197,6 +273,24 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, claims.replace("load_op 1", "load_op 3"), reject=True)
     verify(source, claims.replace("fetch 1", "fetch 3"), reject=True)
     verify(source, claims.replace("(record 1) (record 3)", "(record 3) (record 1)"), reject=True)
+
+    # Replay a proof for every finite depth, then replace the caller by
+    # one that stops. The starting stack and the queried names stay fixed.
+    statement = compiler.read_text() + """
+        inputs : env = i => add 20 i.
+        tree = bin (var 1) (num 7).
+        init = observe inputs halt empty start (jit (seal tree)).
+        caller : nat -> command nat = repeatRead.
+        %query diverges nat caller inputs 3 init.
+    """
+    source.write_text(statement)
+    infinite = """%check snd (divergenceOK tree nat caller inputs 3 halt empty start)
+        (repeatDiverges inputs 3 (push 28 empty) (snoc start 1)) :
+        diverges nat caller inputs 3 init."""
+    graph = compile_proof(source, infinite)
+    source.write_text(statement.replace("= repeatRead.", "= i => stop."))
+    verify(source, infinite, reject=True)
+    verify(source, graph, reject=True)
 
     # Binder names and unrelated declarations have no semantic identity.
     identity = "%synth use : pi (1 x : nat). nat."

@@ -8,9 +8,6 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 pub(crate) const HEADER: &str = "NO-LF-1\n";
-// Bound the longest path before handing any decoded syntax to recursive
-// kernel operations, independently of the total budget for visits.
-const MAX_DEPTH: usize = 256;
 
 #[derive(Clone, Copy)]
 struct Ref {
@@ -162,7 +159,7 @@ impl Graph {
                     }
                 }
             }
-            if depth > MAX_DEPTH {
+            if depth > super::MAX_CHECK_DEPTH {
                 return Err("LF graph too deep".into());
             }
             if hidden && matches!(k.node(t), App(_, x) if !self.visited[&x].hidden) {
@@ -325,7 +322,7 @@ impl<'a> Reader<'a> {
                 ["unpack", x, h] => Unpack(child(x)?, child(h)?),
                 _ => return Err("unknown LF graph node".into()),
             };
-            if depth > MAX_DEPTH {
+            if depth > super::MAX_CHECK_DEPTH {
                 return Err("LF graph too deep".into());
             }
             self.nodes.push((k.push(node), depth));

@@ -383,6 +383,45 @@ run(f"%check decide : not (lt {wide+1} {wide}).")
 print("Refutation: independent terms, checked search, scope, witness quantity and polarity passed")
 
 law = (examples / "compiler.no").read_text()
+# A finite and an infinite caller agree up to the final stop request.
+observers = """
+inputs : env = i => add 20 i.
+tree = bin (var 1) (num 7).
+other = bin (var 1) (bin (num 3) (num 4)).
+program = jit (seal tree).
+one = tick zero.
+two = tick one.
+saved = push 28 empty.
+prior = snoc start 1.
+live : depth -o view = d => watch nat repeatRead inputs d 3 halt empty start program.
+finite : depth -o view = d => watch depth (readFor 3) inputs d two halt empty start program.
+%check watchOK tree nat repeatRead inputs two 3 halt empty start :
+  eq view (live two) (pending (push 23 (push 23 saved)) (snoc (snoc prior 3) 3)).
+%check snd (divergenceOK tree nat repeatRead inputs 3 halt empty start)
+  (repeatDiverges inputs 3 saved prior) :
+  diverges nat repeatRead inputs 3 (observe inputs halt empty start program).
+%check fst (separate one inputs 3 saved prior) one : eq view (live one) (finite one).
+%check fst (separate two inputs 3 saved prior) zero : eq view (live two) (finite two).
+%check snd (separate two inputs 3 saved prior) : eq view (live (tick two)) (finite (tick two)) -o void.
+resultAtStop = loaded two inputs 3 saved prior.
+%check settledStable depth (readFor 3) inputs (tick two) two (ready saved prior)
+  resultAtStop (snd (readForOK two inputs 3 saved prior)) :
+    eq view (finite (tick (tick two))) (settled resultAtStop).
+%check probeFault nat repeatRead inputs two 3 prior :
+  eq view (watch nat repeatRead inputs two 3 (add_op halt) empty start program)
+    (settled (underflow prior)).
+callers : views (compile tree) (compile other) =
+  fst (allViews (compile tree) (compile other))
+    (preserves tree other (identical (denote tree) (reads tree))).
+%check snd (allViews (compile tree) (compile other)) callers :
+  equivalent (compile tree) (compile other).
+"""
+run(law + observers)
+run(law + observers + "%check refl view (live (tick two)) : "
+    "eq view (live (tick two)) (finite (tick two)).", "type mismatch")
+run(law.replace("next p (run rho c s h)", "next p (run rho c s (snoc h 0))"), "type mismatch")
+run(law.replace("| zero => stop", "| zero => segment (load_op i halt) zero"), "type mismatch")
+run(law.replace("=> segment (load_op i halt) i.", "=> stop."), "type mismatch")
 assert run(law + """
 inputs : env = i => add 20 i.
 tree = bin (var 1) (var 3).
