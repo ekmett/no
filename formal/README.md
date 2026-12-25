@@ -5313,6 +5313,15 @@ limits this image to 64 pairs per equation, including negative offsets.
 These laws require the shared-root equations themselves. Equal masks
 alone provide no such evidence.
 
+[RootResidues.lean](RootResidues.lean) brings product outputs back
+to a common signed root. `live_digit` reads the low residue from the
+original inline or pooled magnitude, including the sign. The proof
+assumes the signed views hold on the original assignment. Coarse masks
+are sufficient if they contain every legal product residue. A skipped
+occurrence preserves the table. `survives` shows that intersections in
+any order retain the original root values, so an empty meet rules out
+the assignment.
+
 [Shared affine forms](../src/scalar/forms.rs) can sometimes rule out
 two original equalities before direct search. The optional check must
 preserve every assignment satisfying the original graph. It cannot add
@@ -6416,6 +6425,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.ProjectionUnion.runs_eq_unite and retain_ok](ProjectionUnion.lean) | Tie order preserves merged runs. Filtering sorted candidates preserves order and multiplicity. | [Ordering and selection](../src/scalar/projection.rs) |
 | [No.MaskFold.bounded, spec and monotone](MaskFold.lean) | Folding to smaller powers of two bounds the number of active pairs and preserves all products. Narrowing the inputs can only remove output bits. | [Arithmetic rejection](../RELATIONS.md#rejecting-impossible-arithmetic-branches) |
 | [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. A dense product can admit additional congruent residues. | [Forward projection](../src/scalar/projection.rs) |
+| [No.RootResidues.seeded_fact, linked_fact, scaled_fact and survives](RootResidues.lean) | Product masks transported to a shared output root preserve every original assignment in any order. | [Reordered and interleaved products](../tests/residues.py) |
 | [No.Separator.UnitEdge.Linked.survives and bounded](UnitEdge.lean) | The signed view between two inputs sharing a root preserves every legal residue in at most 64 pairs. | [Affine aliases and independent masks](../tests/residues.py) |
 | [No.Separator.ProjectionImage.diagonalTransfer_iff and Conditional.diagonalTransfer](ProjectionImage.lean) | Two reads of one wire use the exact diagonal residue image, preserving every legal result in the current target. | [Repeated inputs](../src/scalar.rs) |
 | [No.Separator.Forms.Builder.first_use, posted_first and preserves](ResidualBuilder.lean) | Successful graph construction gives each result a distinct destination and its writer as the first incident factor. With covering bounds, the residual check keeps every original witness. | [Scoped calls and pre-bound destinations](../src/scalar.rs) |

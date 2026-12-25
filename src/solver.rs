@@ -1436,6 +1436,8 @@ struct Constraints {
     groups: Vec<Permutation>,
     square: Option<(Id, Word)>,
     equations: Vec<Equation>,
+    // A repeated writer or a fixed output may join two producers.
+    may_join: bool,
     // Suffix containing the free/free tests. Resolved wires remain
     // local to this collection and never enter a suspended state.
     first_comparison: Option<usize>,
@@ -1448,7 +1450,13 @@ impl Constraints {
         };
         let output = s.get(output);
         if s.free(output) {
-            self.bounds.entry(output).or_default().computed();
+            let entry = self.bounds.entry(output);
+            // An earlier guard can also occupy this entry. This is
+            // only a scheduling hint, never evidence for rejection.
+            self.may_join |= matches!(entry, std::collections::btree_map::Entry::Occupied(_));
+            entry.or_default().computed();
+        } else {
+            self.may_join = true;
         }
         let [x, y] = args[..] else {
             return;
@@ -1738,10 +1746,17 @@ impl State {
                 return Step::Fail;
             };
             if !decoded {
-                if !masks.is_empty() && !self.residue_support(p, masks, &c.equations, joined) {
+                // Exactly one pass owns the temporary root masks.
+                // With no seed the product pass supplies its own images.
+                let mut products = c.may_join.then(residues::Products::default);
+                if !masks.is_empty()
+                    && self
+                        .residue_support(p, masks, &c.equations, joined, products.take())
+                        .is_err()
+                {
                     return Step::Fail;
                 }
-                match joined.forced_product(self, p, &c.bounds, &c.equations) {
+                match joined.forced_product(self, p, &c.bounds, &c.equations, products) {
                     Err(()) => return Step::Fail,
                     Ok(Some((id, value))) => {
                         self.assign(id, value);

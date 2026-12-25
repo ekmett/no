@@ -46,7 +46,7 @@ theorem through_iff (g : View) (w : BitVec 64) (i : Nat) :
 -- Masks carry the integer group action, before clipping coordinates to
 -- the natural range. In particular a negative intermediate value is
 -- still a perfectly good residue.
-private theorem through_bit (g : View) (w : BitVec 64) (x : Int) :
+theorem through_bit (g : View) (w : BitVec 64) (x : Int) :
     (through g w).getLsbD (x%64).toNat = w.getLsbD ((g.inverse.eval x)%64).toNat := by
   rw [Bool.eq_iff_iff,through_iff]
   have bound : (x%64).toNat < 64 := by omega

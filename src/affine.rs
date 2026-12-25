@@ -411,26 +411,34 @@ impl Projection {
 
     // Reduce each edge before composing. Even pooled offsets cost a
     // single low-limb read and never allocate an intermediate integer.
+    fn reduced(&self, p: &Pool, slot: usize) -> (Id, bool, u32) {
+        let mut flip = false;
+        let mut offset = 0u32;
+        let root = self.forest.follow(slot, |h| {
+            let k = p.residue64(h.offset);
+            offset = if flip {
+                offset.wrapping_sub(k)
+            } else {
+                offset.wrapping_add(k)
+            };
+            flip ^= h.reflected;
+        });
+        (self.forest.slots[root].id, flip, offset & 63)
+    }
+
+    pub(super) fn residue_view(&self, p: &Pool, id: Id) -> Option<(Id, bool, u32)> {
+        Some(self.reduced(p, *self.forest.nodes.get(&id)?))
+    }
+
     // For x=f(r), y=g(r), return the sign and shift of g ∘ f⁻¹.
     pub(super) fn residue_link(&self, p: &Pool, x: Id, y: Id) -> Option<(bool, u32)> {
+        if x == y {
+            return Some((false, 0));
+        }
         let nodes = &self.forest.nodes;
         let (i, j) = (*nodes.get(&x)?, *nodes.get(&y)?);
-        let view = |slot| {
-            let mut flip = false;
-            let mut offset = 0u32;
-            let root = self.forest.follow(slot, |h| {
-                let k = p.residue64(h.offset);
-                offset = if flip {
-                    offset.wrapping_sub(k)
-                } else {
-                    offset.wrapping_add(k)
-                };
-                flip ^= h.reflected;
-            });
-            (root, flip, offset)
-        };
-        let (r, a, left) = view(i);
-        let (s, b, right) = view(j);
+        let (r, a, left) = self.reduced(p, i);
+        let (s, b, right) = self.reduced(p, j);
         if r != s {
             return None;
         }
@@ -450,6 +458,7 @@ impl Projection {
         p: &mut Pool,
         bounds: &Domains,
         equations: &[Equation],
+        mut starters: Option<super::residues::Products>,
     ) -> Result<Option<(Id, Word)>, ()> {
         for &Equation {
             op,
@@ -457,17 +466,40 @@ impl Projection {
             ..
         } in equations
         {
-            if op != Op::Mul || !s.free(z) || s.free(x) == s.free(y) {
+            if op != Op::Mul || !s.free(z) {
                 continue;
             }
-            let Some(k) = s.num(if s.free(x) { y } else { x }, p) else {
+            let (left, right) = (s.free(x), s.free(y));
+            if left == right {
+                // Every unseeded product mask contains zero. At an
+                // unlinked output these masks cannot contradict.
+                if let (true, Some(table)) = (left, starters.as_mut()) {
+                    if let Some(view) = self.residue_view(p, z) {
+                        if let Some((flip, shift)) = self.residue_link(p, x, y) {
+                            let mask = op.linked_residues(u64::MAX, u64::MAX, flip, shift);
+                            table.meet(view, mask)?;
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(k) = s.num(if left { y } else { x }, p) else {
                 continue;
             };
             if k == zero() || k == one() || (p.negative(k) && k == negate(p, one())) {
                 continue;
             }
             let (root, view) = self.forest.find(p, z);
-            let Some(domain) = self.roots.get(&root).or_else(|| bounds.get(&root)) else {
+            let linked = self.roots.get(&root);
+            if let (Some(table), Some(_)) = (starters.as_mut(), linked) {
+                // An odd scale permutes all residues modulo 64.
+                let low = p.residue64(k);
+                if low & 1 == 0 {
+                    let mask = op.wire_residues(1 << low, u64::MAX, false);
+                    table.meet((root, view.reflected, p.residue64(view.offset)), mask)?;
+                }
+            }
+            let Some(domain) = linked.or_else(|| bounds.get(&root)) else {
                 continue;
             };
             let origin = view.inverse(p).eval(p, zero());

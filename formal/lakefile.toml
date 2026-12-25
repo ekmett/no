@@ -638,6 +638,7 @@ roots = [
   "MaskFold",
   "ProjectionImage",
   "UnitEdge",
+  "RootResidues",
   "ResidualWalk",
   "ResidualBuilder",
   "ResidualCases",

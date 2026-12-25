@@ -2423,12 +2423,33 @@ in the [current signed affine forest](src/affine.rs). For example,
 Removing the link admits 140 original tuples.
 
 When `Y=c±X`, the solver pulls the right mask back through the link
-and visits at most 64 matched pairs. In the existing forward pass,
-each equation with two distinct free inputs uses at most two forest
+and visits at most 64 matched pairs. Checking the inputs of one
+equation with two distinct free wires uses at most two forest
 lookups and two paths to their roots. Union by size bounds each path
 by the logarithm of the number of registered wires. Each edge needs
 only the sign and low six bits of its offset. The test adds no new
 passes or permanent facts. The decoder still sees the original choices.
+
+Product outputs may also share a root. Take `Y=X+1`, `S=X*Y`,
+`S=V+1` and `V=2*Z`. Both products are even. Expressing their masks
+in the same coordinate gives disjoint parities. This also works if
+`S=V+1` appears before either product or no variable has a finite
+window.
+
+A fixed or previously encountered destination suggests competing
+writers. A guard can also trigger this hint. Only a checked empty
+intersection rejects. When there are narrow inputs, the existing
+forward sweep contributes its product masks. Otherwise the existing
+[product pass](src/affine.rs) can start with a shared input root, a
+repeated wire or an even literal multiplier. Each eligible equation
+uses at most 64 pairs and may also read its output path. A product
+without an output link can be skipped because each unrestricted
+product image contains zero.
+
+The table keeps the first output root inline and a tree entry for
+each further contributing root. A meet costs a logarithmic lookup
+and a rotation or reflection followed by intersection. The table
+expires with that pass. It supplies no values or decoder choices.
 
 If multiplication of independent wires would inspect more than 64 residue pairs,
 [fold each mask](formal/MaskFold.lean) onto half the period and count

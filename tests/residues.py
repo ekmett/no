@@ -1,5 +1,5 @@
 """Arithmetic rejection must preserve the answers of exact enumeration."""
-from itertools import product
+from itertools import permutations, product
 from operator import add, mul, sub
 from pathlib import Path
 import subprocess
@@ -194,6 +194,47 @@ with tempfile.TemporaryDirectory() as tmp:
     assert draws == solve(no, "--cold", "--draw", "--seed", "101")
     assert all(r.startswith("1") for r in draws)
     assert sorted(r.split(") ", 1)[1] for r in draws) == expected
+
+    # S and V have opposite parity, in either declaration order.
+    # Interleave a second root with compatible product writers.
+    # The unrelated narrow domain must not disable the root meet.
+    facts = ["Y=X+1", "S=X*Y", "S=V+1", "V=2*Z"]
+    other = ["B=A+1", "T=A*B", "T=R+2", "R=2*J"]
+    for order in permutations(facts):
+        for extra in ([], ["between 0 63 H"]):
+            body = " -> ".join(extra + list(order[:2]) + other + list(order[2:]))
+            source.write_text(f"%rule root : {body} -> p X Y Z. %query all p _ _ _.")
+            assert solve(no, "--steps", "128") == ["no_answer"], body
+
+    source.write_text("""
+        %rule wide : between 0 4095 X -> between 0 4095 Y -> between 0 4095 Z ->
+            Y=X+1 -> S=X*Y -> S=2*Z+1 -> p X Y Z.
+        %query all p _ _ _.
+    """)
+    assert solve(no, "--steps", "128") == ["no_answer"]
+    assert solve(no, "--bits", "-") == ["- [0/1, 1/1) need_bit 4096"]
+
+    # A square requires no unit edge on its input. Reflect its output
+    # through a negative pooled offset congruent to 2 modulo 4.
+    for extra in ("", "between 0 63 H ->"):
+        source.write_text(f"""
+            %rule square : {extra} S=X*X -> S=sub (-{2**300+2}) V ->
+                V=int_mul (-4) Z -> square X Z.
+            %query all square _ _.
+        """)
+        assert solve(no, "--steps", "128") == ["no_answer"]
+
+    # Opposite parities on DIFFERENT output roots are compatible.
+    # Both products read the same X. Compare the original coordinates.
+    for high in (31, 95):
+        source.write_text(f"""
+            %rule coexist : between 0 {high} X -> Y=X+1 -> S=X*Y -> S=V+2 ->
+                T=X*X -> T=U+1 -> V=2*Z -> U=2*J -> both X Y Z J.
+            %query all both _ _ _ _.
+        """)
+        expected = [f"both {x} {x+1} {(x*(x+1)-2)//2} {(x*x-1)//2}"
+                    for x in range(1, high+1, 2)]
+        assert sorted(solve(no)) == sorted(expected)
 
     # Keep a smaller period when the full residue rectangle is dense.
     # The shifted odd factors agree on parity but disagree modulo four.

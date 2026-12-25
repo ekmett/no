@@ -37,6 +37,15 @@ fn products(x: u64, mut y: u64, period: u32) -> u64 {
     out
 }
 
+// Pull a result mask back through y = shift ± x modulo 64.
+pub(crate) fn pull_residues(mask: u64, reflected: bool, shift: u32) -> u64 {
+    if reflected {
+        mask.reverse_bits().rotate_left(shift + 1)
+    } else {
+        mask.rotate_right(shift)
+    }
+}
+
 impl Op {
     fn symbol(self, sort: Sort) -> &'static str {
         match (self, sort) {
@@ -61,11 +70,7 @@ impl Op {
     // before visiting pairs. At most one right residue matches each bit.
     pub(crate) fn linked_residues(self, x: u64, y: u64, reflected: bool, shift: u32) -> u64 {
         let shift = shift & 63;
-        let mut input = x & if reflected {
-            y.reverse_bits().rotate_left(shift + 1)
-        } else {
-            y.rotate_right(shift)
-        };
+        let mut input = x & pull_residues(y, reflected, shift);
         if input == 0 {
             return 0;
         }
