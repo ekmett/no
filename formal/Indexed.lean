@@ -1,7 +1,7 @@
 import Index
 
-/- Explicit checking for mixed natural and type quantification. The logical judgment
-   deliberately tolerates duplicated assumptions in erased arguments.
+/- Explicit checking for natural, type and unary motive quantification.
+   Logical checking tolerates duplicated assumptions in erased arguments.
    Resource use is derived separately from these same annotations. -/
 namespace No.Index
 open No.Kernel (Grade)
@@ -15,6 +15,8 @@ inductive Proof where
   | app (q : Grade) (a : Ty) (f x : Proof)
   | intro (q : Grade) (body : Proof)
   | introTy (body : Proof)
+  | introMotive (body : Proof)
+  | atMotive (body motive : Ty) (f : Proof)
   | atTy (b a : Ty) (f : Proof)
   | atNat (q : Grade) (b : Ty) (f : Proof) (x : Ix)
   | pair (x y : Proof)
@@ -40,8 +42,8 @@ def truth : Ty → Option Bool
 
 def arithmetic (a : Ty) : Bool := truth a == some true
 
-theorem truth_ok {a : Ty} {b : Bool} (h : truth a = some b) (v R ρ) (δ : Props := v) :
-    holds v R ρ a δ ↔ b = true := by
+theorem truth_ok {a : Ty} {b : Bool} (h : truth a = some b) (v R ρ) (δ : Props := v) (μ : Motives := noMotives) :
+    holds v R ρ a δ μ ↔ b = true := by
   cases a with
   | lt x y | ne x y =>
     obtain ⟨m,hx,h⟩ := Option.bind_eq_some_iff.mp h
@@ -51,17 +53,18 @@ theorem truth_ok {a : Ty} {b : Bool} (h : truth a = some b) (v R ρ) (δ : Props
   | neg a =>
     obtain ⟨x,hx,h⟩ := Option.bind_eq_some_iff.mp h
     cases h
-    simp [holds,truth_ok hx v R ρ δ]
+    simp [holds,truth_ok hx v R ρ δ μ]
   | both x y =>
     obtain ⟨x,hx,h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨y,hy,h⟩ := Option.bind_eq_some_iff.mp h
     cases h
-    simp [holds,truth_ok hx v R ρ δ,truth_ok hy v R ρ δ]
+    simp [holds,truth_ok hx v R ρ δ μ,truth_ok hy v R ρ δ μ]
   | _ => contradiction
 termination_by structural a
 
-theorem arithmetic_ok {a : Ty} (h : arithmetic a = true) (v R ρ) (δ : Props := v) : holds v R ρ a δ :=
-  (truth_ok (eq_of_beq h : truth a = some true) v R ρ δ).mpr rfl
+theorem arithmetic_ok {a : Ty} (h : arithmetic a = true) (v R ρ)
+    (δ : Props := v) (μ : Motives := noMotives) : holds v R ρ a δ μ :=
+  (truth_ok (eq_of_beq h : truth a = some true) v R ρ δ μ).mpr rfl
 
 
 def check (Γ : List Ty) (goal : Ty) : Proof → Bool
@@ -85,6 +88,11 @@ def check (Γ : List Ty) (goal : Ty) : Proof → Bool
     match goal with
     | .allTy b => check (Γ.map weakenTy) b body
     | _ => false
+  | .introMotive body =>
+    match goal with
+    | .allMotive b => check (Γ.map weakenMotive) b body
+    | _ => false
+  | .atMotive b p f => decide (goal = normal (instMotive b p)) && check Γ (.allMotive b) f
   | .atTy b a f => decide (goal = normal (instTy b a)) && check Γ (.allTy b) f
   | .atNat q b f x => decide (goal = normal (inst b x)) && check Γ (.pi q b) f
   | .pair x y =>
@@ -116,23 +124,30 @@ def check (Γ : List Ty) (goal : Ty) : Proof → Bool
     | _ => false
   | .cancel x => check Γ (.neg (.neg goal)) x
 
-def Valid (v R ρ) (Γ : List Ty) (δ : Props := v) := ∀ a ∈ Γ, holds v R ρ a δ
+def Valid (v R ρ) (Γ : List Ty) (δ : Props := v) (μ : Motives := noMotives) :=
+  ∀ a ∈ Γ, holds v R ρ a δ μ
 
-theorem lift_env {v R ρ Γ δ} (h : Valid v R ρ Γ δ) (n : Nat) :
-    Valid v R (Core.cons n ρ) (Γ.map weaken) δ := by
+theorem lift_env {v R ρ Γ δ μ} (h : Valid v R ρ Γ δ μ) (n : Nat) :
+    Valid v R (Core.cons n ρ) (Γ.map weaken) δ μ := by
   intro b hb
   obtain ⟨a,ha,rfl⟩ := List.mem_map.mp hb
-  exact (weakening v R ρ n a δ).mpr (h a ha)
+  exact (weakening v R ρ n a δ μ).mpr (h a ha)
 
-theorem lift_type {v R ρ Γ δ} (h : Valid v R ρ Γ δ) (P : Prop) :
-    Valid v R ρ (Γ.map weakenTy) (Core.cons P δ) := by
+theorem lift_type {v R ρ Γ δ μ} (h : Valid v R ρ Γ δ μ) (P : Prop) :
+    Valid v R ρ (Γ.map weakenTy) (Core.cons P δ) μ := by
   intro b hb
   obtain ⟨a,ha,rfl⟩ := List.mem_map.mp hb
-  exact (weakening_ty v R ρ δ P a).mpr (h a ha)
+  exact (weakening_ty v R ρ δ P a μ).mpr (h a ha)
 
-theorem soundAt {Γ goal e} (ok : check Γ goal e = true)
-    (v R ρ δ) (env : Valid v R ρ Γ δ) : holds v R ρ goal δ := by
-  induction e generalizing Γ goal ρ δ with
+theorem lift_motive {v R ρ Γ δ μ} (h : Valid v R ρ Γ δ μ) (P : Nat → Prop) :
+    Valid v R ρ (Γ.map weakenMotive) δ (Core.cons P μ) := by
+  intro b hb
+  obtain ⟨a,ha,rfl⟩ := List.mem_map.mp hb
+  exact (weakening_motive v R ρ δ μ P a).mpr (h a ha)
+
+theorem soundIn {Γ goal e} (ok : check Γ goal e = true)
+    (v R ρ δ μ) (env : Valid v R ρ Γ δ μ) : holds v R ρ goal δ μ := by
+  induction e generalizing Γ goal ρ δ μ with
   | localVar i =>
     have hit : Γ[i]? = some goal := of_decide_eq_true ok
     obtain ⟨h,rfl⟩ := List.getElem?_eq_some_iff.mp hit
@@ -146,14 +161,14 @@ theorem soundAt {Γ goal e} (ok : check Γ goal e = true)
   | natural x =>
     have eq : goal = .base .nat := of_decide_eq_true ok
     rw [eq]; trivial
-  | decide => exact arithmetic_ok ok v R ρ δ
+  | decide => exact arithmetic_ok ok v R ρ δ μ
   | lam _ _ ih =>
     rw [check.eq_def] at ok
     dsimp only at ok
     split at ok
     · obtain ⟨_,body⟩ := Bool.and_eq_true_iff.mp ok
       intro x
-      apply ih body ρ δ
+      apply ih body ρ δ μ
       intro t ht
       rcases List.mem_cons.mp ht with rfl|mem
       · exact x
@@ -161,82 +176,97 @@ theorem soundAt {Γ goal e} (ok : check Γ goal e = true)
     · contradiction
   | app q a _ _ f x =>
     obtain ⟨left,right⟩ := Bool.and_eq_true_iff.mp ok
-    exact (arrow_ok v R ρ δ q a goal).mp (f left ρ δ env) (x right ρ δ env)
+    exact (arrow_ok v R ρ δ q a goal μ).mp (f left ρ δ μ env) (x right ρ δ μ env)
   | intro _ _ ih =>
     rw [check.eq_def] at ok
     dsimp only at ok
     split at ok
     · obtain ⟨_,body⟩ := Bool.and_eq_true_iff.mp ok
       intro n
-      exact ih body _ δ (lift_env env n)
+      exact ih body _ δ μ (lift_env env n)
     · contradiction
   | introTy _ ih =>
     rw [check.eq_def] at ok
     dsimp only at ok
     split at ok
     · intro P
-      exact ih ok ρ _ (lift_type env P)
+      exact ih ok ρ _ μ (lift_type env P)
     · contradiction
+  | introMotive _ ih =>
+    rw [check.eq_def] at ok
+    dsimp only at ok
+    split at ok
+    · intro P
+      exact ih ok ρ δ _ (lift_motive env P)
+    · contradiction
+  | atMotive b p _ ih =>
+    simp only [check,Bool.and_eq_true,decide_eq_true_eq] at ok
+    rw [ok.1,normal_ok v R ρ δ _ μ,instantiate_motive]
+    exact ih ok.2 ρ δ μ env (motiveValue v R ρ δ μ p)
   | atTy b a _ ih =>
     simp only [check,Bool.and_eq_true,decide_eq_true_eq] at ok
-    rw [ok.1,normal_ok,instantiate_ty]
-    exact ih ok.2 ρ δ env (holds v R ρ a δ)
+    rw [ok.1,normal_ok v R ρ δ _ μ,instantiate_ty v R ρ δ b a μ]
+    exact ih ok.2 ρ δ μ env (holds v R ρ a δ μ)
   | atNat _ b _ x ih =>
     simp only [check,Bool.and_eq_true,decide_eq_true_eq] at ok
-    rw [ok.1,normal_ok,instantiate v R ρ b x δ]
-    exact ih ok.2 ρ δ env (eval ρ x)
+    rw [ok.1,normal_ok v R ρ δ _ μ,instantiate v R ρ b x δ μ]
+    exact ih ok.2 ρ δ μ env (eval ρ x)
   | pair _ _ x y =>
     rw [check.eq_def] at ok
     dsimp only at ok
     split at ok
     · obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp ok
-      exact ⟨x l ρ δ env,y r ρ δ env⟩
+      exact ⟨x l ρ δ μ env,y r ρ δ μ env⟩
     · contradiction
-  | fst _ _ p => exact (p ok ρ δ env).1
-  | snd _ _ p => exact (p ok ρ δ env).2
+  | fst _ _ p => exact (p ok ρ δ μ env).1
+  | snd _ _ p => exact (p ok ρ δ μ env).2
   | inl _ ih | inr _ ih =>
     rw [check.eq_def] at ok
     dsimp only at ok
     split at ok
     · intro bad
-      first | exact bad.1 (ih ok ρ δ env) | exact bad.2 (ih ok ρ δ env)
+      first | exact bad.1 (ih ok ρ δ μ env) | exact bad.2 (ih ok ρ δ μ env)
     · contradiction
   | cases a b _ _ _ s l r =>
     simp only [check,Bool.and_eq_true] at ok
     apply Classical.byContradiction
     intro bad
-    have left := (arrow_ok v R ρ δ .one a goal).mp (l ok.1.2 ρ δ env)
-    have right := (arrow_ok v R ρ δ .one b goal).mp (r ok.2 ρ δ env)
-    exact s ok.1.1 ρ δ env ⟨fun x => bad (left x),fun x => bad (right x)⟩
+    have left := (arrow_ok v R ρ δ .one a goal μ).mp (l ok.1.2 ρ δ μ env)
+    have right := (arrow_ok v R ρ δ .one b goal μ).mp (r ok.2 ρ δ μ env)
+    exact s ok.1.1 ρ δ μ env ⟨fun x => bad (left x),fun x => bad (right x)⟩
   | counter q x _ neg =>
     rw [check.eq_def] at ok
     dsimp only at ok
     split at ok
     · obtain ⟨_,n⟩ := Bool.and_eq_true_iff.mp ok
       intro all
-      apply neg n ρ δ env
-      rw [instantiate v R ρ _ _ δ]
+      apply neg n ρ δ μ env
+      rw [instantiate v R ρ _ _ δ μ]
       exact all (eval ρ x)
     · contradiction
   | unpack _ _ _ _ p k =>
     obtain ⟨left,right⟩ := Bool.and_eq_true_iff.mp ok
     apply Classical.byContradiction
     intro bad
-    apply p left ρ δ env
+    apply p left ρ δ μ env
     intro n
     apply Classical.byContradiction
     intro neg
-    exact bad ((weakening v R ρ n goal δ).mp (k right ρ δ env n neg))
+    exact bad ((weakening v R ρ n goal δ μ).mp (k right ρ δ μ env n neg))
   | cut _ _ _ x n =>
     simp only [check,Bool.and_eq_true,decide_eq_true_eq] at ok
-    exact False.elim (n ok.2 ρ δ env (x ok.1.2 ρ δ env))
+    exact False.elim (n ok.2 ρ δ μ env (x ok.1.2 ρ δ μ env))
   | double _ x =>
     rw [check.eq_def] at ok
     dsimp only at ok
     split at ok
-    · exact fun h => h (x ok ρ δ env)
+    · exact fun h => h (x ok ρ δ μ env)
     · contradiction
-  | cancel _ x => exact Classical.byContradiction (x ok ρ δ env)
+  | cancel _ x => exact Classical.byContradiction (x ok ρ δ μ env)
+
+theorem soundAt {Γ goal e} (ok : check Γ goal e = true)
+    (v R ρ δ) (env : Valid v R ρ Γ δ) : holds v R ρ goal δ :=
+  soundIn ok v R ρ δ noMotives env
 
 theorem sound {Γ goal e} (ok : check Γ goal e = true)
     (v R ρ) (env : Valid v R ρ Γ) : holds v R ρ goal :=
@@ -249,6 +279,7 @@ theorem rejects_void (e : Proof) : check [] (.base .void) e = false := by
       (by simp [Valid]) False)
 
 #print axioms arithmetic_ok
+#print axioms soundIn
 #print axioms soundAt
 #print axioms sound
 #print axioms rejects_void

@@ -33,9 +33,12 @@ theorem accept_iff {q a} :
   obtain ⟨label,w⟩ := a
   unfold instanceAt
   cases grade <;> cases h : truth (inst body (.lit w)) with
-  | none => simp [accept,verify,check,arithmetic,Ty.fits,Ty.fitsAt,Proof.fits,Proof.fitsAt,Ix.fits,truth,h]
+  | none =>
+    simp [accept,verify,check,arithmetic,Ty.fits,Ty.fitsAt,Ty.fitsIn,
+      Proof.fits,Proof.fitsAt,Proof.fitsIn,Ix.fits,truth,h]
   | some b =>
-    cases b <;> simp [accept,verify,check,arithmetic,Ty.fits,Ty.fitsAt,Proof.fits,Proof.fitsAt,Ix.fits,truth,h,
+    cases b <;> simp [accept,verify,check,arithmetic,Ty.fits,Ty.fitsAt,Ty.fitsIn,
+      Proof.fits,Proof.fitsAt,Proof.fitsIn,Ix.fits,truth,h,
       Proof.flow,Ix.flow,Quantitative.arg,Usage.run,and_assoc]
 
 theorem accepts_first {q : Query} {n} (scopedBody : q.body.fits 1 = true)

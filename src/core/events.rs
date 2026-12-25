@@ -1,4 +1,5 @@
-//! Fixed-width derivations for a mixed telescope of types, indices and objects.
+//! Fixed-width derivations for a mixed telescope of objects, types,
+//! natural indices and unary motives.
 //! The checked source supplies the goal and the types of constants. The DAG
 //! supplies syntax only. No LF proof-term checker runs to justify an event.
 //!
@@ -74,13 +75,14 @@ impl Row {
 }
 
 // Scope is ordered from outermost to innermost. A raw LF index
-// counts all three roles, but a reference within a type counts just
+// counts every role, but a reference within a type counts just
 // the binders of its own role.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Object,
     Type,
     Natural,
+    Motive,
 }
 
 // A simultaneous map between two telescopes. Keep crosses a binder
@@ -123,8 +125,9 @@ impl Machine<'_> {
         // expanded shape before subsequent substitutions traverse it.
         let shape = match r.rule {
             "atom" | "tvar" | "nlit" | "nvar" => (1, 1),
-            "all" | "npi" => {
-                let (n, d) = self.sizes[r.left];
+            "all" | "npi" | "mall" | "mref" => {
+                let child = if r.rule == "mref" { r.right } else { r.left };
+                let (n, d) = self.sizes[child];
                 (n + 1, d + 1)
             }
             "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" => {
@@ -202,7 +205,8 @@ impl Machine<'_> {
             return Ok(false);
         }
         match a.rule {
-            "all" | "npi" => self.equal(a.left, b.left),
+            "all" | "npi" | "mall" => self.equal(a.left, b.left),
+            "mref" => Ok(a.left == b.left && self.equal(a.right, b.right)?),
             "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" => {
                 Ok(self.equal(a.left, b.left)? && self.equal(a.right, b.right)?)
             }
@@ -214,6 +218,7 @@ impl Machine<'_> {
         match self.rows[row].rule {
             "tbind" => Role::Type,
             "nbind" => Role::Natural,
+            "mbind" => Role::Motive,
             _ => Role::Object,
         }
     }
@@ -261,14 +266,22 @@ impl Machine<'_> {
         self.share(r)
     }
 
-    // Follow the opaque declaration's kind, checking each actual in
-    // the caller's scope. A partial application is not an object type.
+    // Bound motives take exactly one natural. An opaque global family
+    // supplies its own parameter kinds. Both must be fully applied.
     fn family(&mut self, mut id: Id, scope: &mut Vec<Role>) -> Result<usize, String> {
         let mut args = Vec::new();
         while let Node::App(f, x) = self.k.node(id) {
             self.k.tick()?;
             args.push(x);
             id = f;
+        }
+        if let Node::Var(i) = self.k.node(id) {
+            let [arg] = args.as_slice() else {
+                return Err("expected a unary motive application".into());
+            };
+            let rank = Self::rank(scope, i, Role::Motive)?;
+            let index = self.natural(*arg, scope)?;
+            return self.share(Row::type_node("mref", rank, index));
         }
         if self.k.rigid_head(id) != Some(id) {
             return Err("expected an opaque family".into());
@@ -332,12 +345,22 @@ impl Machine<'_> {
             Node::Var(i) => Row::type_node("tvar", Self::rank(scope, i, Role::Type)?, 0),
             Node::App(..) => return self.family(id, scope),
             Node::Pi(q, a, b, visibility) => {
-                if visibility == Binder::Implicit && q != Qty::Zero {
-                    return Err("implicit event binders must be erased".into());
+                if (visibility == Binder::Implicit && q != Qty::Zero)
+                    || (visibility == Binder::Arrow && q == Qty::Zero)
+                {
+                    return Err("unsupported event binder grade and visibility".into());
                 }
                 let (role, domain) = match (a, q) {
-                    (TYPE, Qty::Zero) if visibility != Binder::Arrow => (Role::Type, 0),
+                    (TYPE, Qty::Zero) => (Role::Type, 0),
                     (NAT, _) => (Role::Natural, 0),
+                    (_, Qty::Zero)
+                        if matches!(
+                            self.k.node(a),
+                            Node::Pi(Qty::Many, NAT, TYPE, Binder::Arrow)
+                        ) =>
+                    {
+                        (Role::Motive, 0)
+                    }
                     (_, Qty::Zero) => return Err("unsupported erased object binder".into()),
                     _ => (Role::Object, self.read_type(a, scope)?),
                 };
@@ -346,6 +369,7 @@ impl Machine<'_> {
                 scope.pop();
                 match role {
                     Role::Type => Row::type_node("all", body, 0),
+                    Role::Motive => Row::type_node("mall", body, 0),
                     Role::Natural => Self::pi(grade(q), body),
                     Role::Object => Row {
                         ty: grade(q),
@@ -385,12 +409,7 @@ impl Machine<'_> {
     // Map a dense de Bruijn index through a mixed telescope change.
     // The replacement is lifted through all intervening binders, even
     // those whose role differs from the variable being replaced.
-    fn variable(&mut self, mut r: Row, changes: &[(Role, Change)]) -> Result<usize, String> {
-        let role = if r.rule == "tvar" {
-            Role::Type
-        } else {
-            Role::Natural
-        };
+    fn variable(&mut self, mut r: Row, role: Role, changes: &mut Changes) -> Result<usize, String> {
         let mut crossed = 0;
         for (pos, &(sort, change)) in changes.iter().enumerate().rev() {
             if sort != role {
@@ -401,10 +420,16 @@ impl Machine<'_> {
                 Change::Keep if r.left == 0 => break,
                 Change::Remove(arg) if r.left == 0 => {
                     let arg = arg.ok_or("application requires a natural index")?;
-                    let mut lift = changes[pos + 1..]
+                    let mut lift: Changes = changes[pos + 1..]
                         .iter()
                         .map(|&(s, _)| (s, Change::Insert))
                         .collect();
+                    if role == Role::Motive {
+                        // The supplied lambda's index is innermost. Its
+                        // occurrence argument is already under the crossed
+                        // binders. Lift only the lambda's free variables.
+                        lift.push((Role::Natural, Change::Remove(Some(r.right))));
+                    }
                     return self.change(arg, &mut lift);
                 }
                 Change::Keep => {
@@ -415,6 +440,9 @@ impl Machine<'_> {
             }
         }
         r.left += crossed;
+        if role == Role::Motive {
+            r.right = self.change(r.right, changes)?;
+        }
         self.share(r)
     }
 
@@ -439,8 +467,11 @@ impl Machine<'_> {
         let mut r = self.rows[ty];
         match r.rule {
             "nlit" | "atom" => return Ok(ty),
-            "tvar" | "nvar" => return self.variable(r, changes),
+            "tvar" => return self.variable(r, Role::Type, changes),
+            "nvar" => return self.variable(r, Role::Natural, changes),
+            "mref" => return self.variable(r, Role::Motive, changes),
             "all" => r.left = self.under(r.left, changes, Role::Type, Change::Keep)?,
+            "mall" => r.left = self.under(r.left, changes, Role::Motive, Change::Keep)?,
             "npi" => r.left = self.under(r.left, changes, Role::Natural, Change::Keep)?,
             "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" => {
                 r.left = self.change(r.left, changes)?;
@@ -554,6 +585,16 @@ impl Machine<'_> {
         })
     }
 
+    fn motive(&mut self, id: Id) -> Result<usize, String> {
+        self.k.tick()?;
+        let Node::Lam(_, body) = self.k.node(id) else {
+            return Err("expected a natural-indexed type abstraction".into());
+        };
+        let mut scope = self.scope();
+        scope.push(Role::Natural);
+        self.read_type(body, &mut scope)
+    }
+
     fn term(&mut self, id: Id, want: Option<usize>) -> Result<usize, String> {
         self.k.tick()?;
         let code = self.code(id)?;
@@ -597,6 +638,7 @@ impl Machine<'_> {
                 let ty = want.ok_or("lambda requires a function type")?;
                 let (bind, intro, domain, result) = match expected.rule {
                     "all" => ("tbind", "intro", 0, expected.left),
+                    "mall" => ("mbind", "mintro", 0, expected.left),
                     "npi" => ("nbind", "nintro", 0, expected.left),
                     "arrow" => ("bind", "lam", expected.left, expected.right),
                     _ => return Err("lambda requires a function type".into()),
@@ -626,13 +668,15 @@ impl Machine<'_> {
             Node::App(f, x) => {
                 let left = self.term(f, None)?;
                 let arrow = self.rows[self.rows[left].ty];
-                if arrow.rule == "all" {
-                    let right = self.ty(x)?;
-                    let result = self.change(
-                        arrow.left,
-                        &mut vec![(Role::Type, Change::Remove(Some(right)))],
-                    )?;
-                    ("inst", result, left, right, self.rows[left].uses)
+                if matches!(arrow.rule, "all" | "mall") {
+                    let (rule, role, right) = if arrow.rule == "all" {
+                        ("inst", Role::Type, self.ty(x)?)
+                    } else {
+                        ("minst", Role::Motive, self.motive(x)?)
+                    };
+                    let result =
+                        self.change(arrow.left, &mut vec![(role, Change::Remove(Some(right)))])?;
+                    (rule, result, left, right, self.rows[left].uses)
                 } else if arrow.rule == "npi"
                     && (arrow.ty == 0 || matches!(self.k.node(x), Node::Num(_) | Node::Var(_)))
                 {

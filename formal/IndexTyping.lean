@@ -43,6 +43,8 @@ private def tag (other : Nat) : Ty → Nat
   | .tvar _ => 7
   | .allTy _ => 8
   | .neg _ => 9
+  | .motive .. => 10
+  | .allMotive _ => 11
   | _ => other
 
 private def base (other : Nat) : Core.Ty → Nat
@@ -59,11 +61,12 @@ mutual
     match a,b with
     | .base x,.base y => out.insert (base 0 x,base 1 y)
     | .tvar i,.tvar j => out.insert (i,j)
+    | .motive i x,.motive j y => ix x y (out.insert (i,j))
     | .family p xs,.family q ys => compareArgs xs ys (out.insert (p,q))
     | .pi p x,.pi q y => compareTypes x y (out.insert (number p,number q))
     | .arr p x u,.arr q y v =>
       compareTypes u v (compareTypes x y (out.insert (number p,number q)))
-    | .allTy x,.allTy y | .neg x,.neg y => compareTypes x y out
+    | .allTy x,.allTy y | .allMotive x,.allMotive y | .neg x,.neg y => compareTypes x y out
     | .both x u,.both y v => compareTypes u v (compareTypes x y out)
     | _,_ => out
   def compareArgs (xs ys : Args) (s : Tags) : Tags :=
@@ -83,6 +86,10 @@ mutual
     case tvar.tvar =>
       obtain rfl := ok.1
       exact ⟨rfl,ok.2.2⟩
+    case motive.motive =>
+      obtain ⟨rfl,t⟩ := ix_equal.mp ok
+      obtain ⟨rfl,v⟩ := EventTyping.insert.mp t
+      exact ⟨rfl,(EventTyping.insert.mp v).2⟩
     case family.family =>
       obtain ⟨rfl,t⟩ := args_equal ok
       obtain ⟨rfl,v⟩ := EventTyping.insert.mp t
@@ -101,6 +108,9 @@ mutual
     case both.both =>
       obtain ⟨rfl,more⟩ := equal ok
       obtain ⟨rfl,t⟩ := equal more
+      exact ⟨rfl,(EventTyping.insert.mp t).2⟩
+    case allMotive.allMotive =>
+      obtain ⟨rfl,t⟩ := equal ok
       exact ⟨rfl,(EventTyping.insert.mp t).2⟩
     case allTy.allTy =>
       obtain ⟨rfl,t⟩ := equal ok
@@ -148,6 +158,12 @@ def demand (Γ : List Ty) (goal : Ty) : Proof → Tags → Tags
     match goal with
     | .allTy b => demand (Γ.map weakenTy) b t s
     | _ => s.insert (0,1)
+  | .introMotive t,s =>
+    match goal with
+    | .allMotive b => demand (Γ.map weakenMotive) b t s
+    | _ => s.insert (0,1)
+  | .atMotive b p f,s =>
+    demand Γ (.allMotive b) f (compareTypes (normal (instMotive b p)) goal s)
   | .atTy b a f,s =>
     demand Γ (.allTy b) f (compareTypes (normal (instTy b a)) goal s)
   | .atNat q b f x,s =>
@@ -192,10 +208,10 @@ theorem typed {Γ goal e s} (ok : Agree (demand Γ goal e s)) :
     obtain ⟨arg,more⟩ := hx ok
     obtain ⟨fn,rest⟩ := hf more
     exact ⟨Bool.and_eq_true_iff.mpr ⟨fn,arg⟩,rest⟩
-  | introTy t ih =>
+  | introTy t ih | introMotive t ih =>
     cases goal <;> simp [demand,EventTyping.insert] at ok
     exact ih ok
-  | atTy b a f ih | atNat _ b f _ ih =>
+  | atTy b a f ih | atNat _ b f _ ih | atMotive b _ f ih =>
     simp only [demand] at ok
     obtain ⟨fn,more⟩ := ih ok
     obtain ⟨rfl,rest⟩ := equal more
@@ -250,6 +266,16 @@ private def openVec := vec (.add (.var 0) (.lit 1)) (.tvar 0)
 #guard agrees (compareTypes openVec openVec ∅)
 #guard !agrees (compareTypes openVec (vec (.mul (.var 0) (.lit 1)) (.tvar 0)) ∅)
 #guard !agrees (compareTypes openVec (.family 0 (.ty (.tvar 0) (.nat (.add (.var 0) (.lit 1)) .nil))) ∅)
+
+-- As in transpose, the erased motive captures the width and element
+-- type. Only its length parameter is replaced under the step binder.
+private def step := Ty.pi .zero (.motive 0 (.add (.var 0) (.lit 1)))
+private def transpose := vec (.var 1) (vec (.var 0) (.tvar 0))
+private def expected := Ty.pi .zero (vec (.var 1) openVec)
+#guard agrees (demand [.allMotive step] expected (.atMotive step transpose (.localVar 0)) ∅)
+#guard !agrees (demand [.allMotive step] expected (.atMotive step (vec (.var 0) openVec) (.localVar 0)) ∅)
+#guard !agrees (compareTypes (.motive 0 (.var 0)) (.motive 1 (.var 0)) ∅)
+#guard !agrees (compareTypes (.motive 0 (.var 0)) (.pred 0 (.var 0)) ∅)
 
 #print axioms args_equal
 #print axioms equal

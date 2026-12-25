@@ -35,7 +35,8 @@ private def arithmetic : Ix → Option (Option Nat)
 
 mutual
   private def bounded : Ty → Bool
-    | .pi _ b | .allTy b | .neg b => bounded b
+    | .pi _ b | .allTy b | .allMotive b | .neg b => bounded b
+    | .motive _ x => (arithmetic x).isSome
     | .both x y | .arr _ x y => bounded x && bounded y
     | .family _ args => argsBounded args
     | _ => true
@@ -67,6 +68,10 @@ private def resolve (ks : Roles) : Form → Args → Option Ty
   | .bound i,.nil => do
     guard (ks[i]? = some .typeVar)
     return .tvar ((ks.take i).count .typeVar)
+  | .motive i x,.nil => do
+    guard (ks[i]? = some .motive)
+    return .motive ((ks.take i).count .motive) (← readIx ks x)
+  | .allMotive _ b,.nil => return .allMotive (← resolve (.motive::ks) b .nil)
   | .all _ b,.nil => return .allTy (← resolve (.typeVar::ks) b .nil)
   | .implicitNat b,.nil => return .pi .zero (← resolve (.index::ks) b .nil)
   | .arr _ q (.atom 0) b,.nil => return .pi q (← resolve (.index::ks) b .nil)
@@ -105,6 +110,18 @@ def argument (g : Graph) (ks : Roles) (id : Nat) : Option Ix := do
 
 def typeArg (g : Graph) (ks : Roles) (id : Nat) := (g.typeForm id).bind (readTy ks)
 
+-- The function's checked kind supplies the domain of this lambda.
+-- Its body is an object type under a fresh natural, never a sort.
+def motiveArg (g : Graph) (ks : Roles) (k : Nat) : Option Ty := do
+  let .lam body ← g.code k | failure
+  typeArg g (.index::ks) body
+
+theorem motiveArg_iff {g ks k p} : motiveArg g ks k = some p ↔
+    ∃ body, g.code k = some (.lam body) ∧ typeArg g (.index::ks) body = some p := by
+  cases h : g.code k with
+  | none => simp [motiveArg,h]
+  | some t => cases t <;> simp [motiveArg,h]
+
 inductive Reads (g : Graph) : Roles → Nat → Proof → Prop where
   | var : g.code k = some (.var i) → d[i]? = some .proof →
       Reads g d k (.localVar ((d.take i).count .proof))
@@ -113,12 +130,16 @@ inductive Reads (g : Graph) : Roles → Nat → Proof → Prop where
   | lam : g.code k = some (.lam i) → Reads g (.proof::d) i t → Reads g d k (.lam q t)
   | intro : g.code k = some (.lam i) → Reads g (.index::d) i t → Reads g d k (.intro q t)
   | introTy : g.code k = some (.lam i) → Reads g (.typeVar::d) i t → Reads g d k (.introTy t)
+  | introMotive : g.code k = some (.lam i) → Reads g (.motive::d) i t →
+      Reads g d k (.introMotive t)
   | app : g.code k = some (.app i j) → Reads g d i f → Reads g d j x →
       Reads g d k (.app q a f x)
   | atNat : g.code k = some (.app i j) → Reads g d i f → argument g d j = some x →
       Reads g d k (.atNat q b f x)
   | atTy : g.code k = some (.app i j) → Reads g d i f → typeArg g d j = some a →
       Reads g d k (.atTy b a f)
+  | atMotive : g.code k = some (.app i j) → Reads g d i f → motiveArg g d j = some p →
+      Reads g d k (.atMotive b p f)
   | pair : g.code k = some (.pair i j) → Reads g d i x → Reads g d j y →
       Reads g d k (.pair x y)
   | fst : g.code k = some (.proj true i) → Reads g d i p → Reads g d k (.fst b p)
@@ -147,6 +168,7 @@ mutual
     | .arr q a b => arrow q (rebind a) (rebind b)
     | .pi q b => .pi q (rebind b)
     | .allTy b => .allTy (rebind b)
+    | .allMotive b => .allMotive (rebind b)
     | .family p xs => .family p (argsRebind xs)
     | .both a b => .both (rebind a) (rebind b)
     | .neg a => .neg (rebind a)
@@ -166,6 +188,12 @@ private def specializeNat (b : Ty) (x : Ix) : Option Ty := do
 private def specializeTy (b a : Ty) : Option Ty := do
   guard (fitsType b a)
   let t := instTy b a
+  guard (bounded t)
+  return rebind t
+
+private def specializeMotive (b p : Ty) : Option Ty := do
+  guard (fitsMotive b p)
+  let t := instMotive b p
   guard (bounded t)
   return rebind t
 
@@ -204,6 +232,9 @@ private def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Na
       return ⟨← Γ[j]?, .localVar j, .global h⟩
     | some (.lam i) =>
       match expected with
+      | some (.allMotive b) =>
+        let t ← annotate g fuel (.motive::ks) (Γ.map weakenMotive) i (some b)
+        return ⟨.allMotive b,.introMotive t.term,.introMotive h t.source⟩
       | some (.allTy b) =>
         let t ← annotate g fuel (.typeVar::ks) (Γ.map weakenTy) i (some b)
         return ⟨.allTy b,.introTy t.term,.introTy h t.source⟩
@@ -220,6 +251,10 @@ private def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Na
       | .arr q a b =>
         let t ← annotate g fuel ks Γ j (some a)
         return ⟨b,.app q (normal a) f.term t.term,.app h f.source t.source⟩
+      | .allMotive b =>
+        match hp : motiveArg g ks j with
+        | some p => return ⟨← specializeMotive b p,.atMotive (normal b) p f.term,.atMotive h f.source hp⟩
+        | none => failure
       | .allTy b =>
         match ha : typeArg g ks j with
         | some a => return ⟨← specializeTy b a,.atTy (normal b) a f.term,.atTy h f.source ha⟩
@@ -288,7 +323,7 @@ theorem verified {s} (p : Program s) (tags : EventTyping.Agree p.tags)
   exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨p.fits,
     (IndexTyping.typed tags).1⟩,decide_eq_true run⟩
 
--- The proof environment shifts at either kind of quantifier. Only
+-- The proof environment shifts at each quantifier of the matching sort. Only
 -- object and natural slots can contribute to the resource footprint.
 private structure Binding where
   id : Nat
@@ -303,14 +338,15 @@ private def extend (id : Nat) (q : Grade) (role : Kind) (domain : Option Ty) (cs
   ⟨id,q,role,domain⟩ :: (match role with
     | .proof => cs
     | .index => cs.map fun b => { b with ty := b.ty.map weaken }
-    | .typeVar => cs.map fun b => { b with ty := b.ty.map weakenTy })
+    | .typeVar => cs.map fun b => { b with ty := b.ty.map weakenTy }
+    | .motive => cs.map fun b => { b with ty := b.ty.map weakenMotive })
 
 -- A checking rule consumes the demanded raw type. Synthesis may
 -- return a distinct but convertible type. A pair propagates a demand
 -- to each component independently, even through further pairs.
 private def accepts (rule : CheckEvents.Rule) (a : Ty) (expected : Ty) : Bool :=
   match rule with
-  | .lam | .intro | .nintro | .inj _ | .cases => a == expected
+  | .lam | .intro | .mintro | .nintro | .inj _ | .cases => a == expected
   | _ => normal a == normal expected
 
 private structure Result where
@@ -412,6 +448,7 @@ private def abstractRow (s : Statement) (db : Table) (r : Row) (cs : Scope) :
     | .lam,.arr q d b => some (q,Kind.proof,some d,b)
     | .nintro,.pi q b => some (q,.index,none,b)
     | .intro,.allTy b => some (.zero,.typeVar,none,b)
+    | .mintro,.allMotive b => some (.zero,.motive,none,b)
     | _,_ => none
   let inner := extend r.left q role dom cs
   guard ((← envAt db r.left) = inner)
@@ -447,6 +484,8 @@ private def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
   | .fiber => familyRow g db r
   | .npi => return .ty (.pi (← grade r.ty) (← typeAt db r.left))
   | .all => return .ty (.allTy (← typeAt db r.left))
+  | .mref => return .ty (.motive r.left (← ixAt db r.right))
+  | .mall => return .ty (.allMotive (← typeAt db r.left))
   | .arrow =>
     let q ← grade r.ty
     let a ← typeAt db r.left
@@ -462,6 +501,9 @@ private def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     let .pi q _ ← typeAt db r.ty | failure
     guard (grade r.right = some q)
     return .bind (extend (db.size+1) q .index none cs)
+  | .mbind =>
+    let .allMotive _ ← typeAt db r.ty | failure
+    return .bind (extend (db.size+1) .zero .motive none cs)
   | .tbind =>
     let .allTy _ ← typeAt db r.ty | failure
     return .bind (extend (db.size+1) .zero .typeVar none cs)
@@ -482,7 +524,7 @@ private def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     let a ← match b.role with
       | .index => some (Ty.base .nat)
       | .proof => b.ty
-      | .typeVar => none
+      | .typeVar | .motive => none
     save db r cs a (if b.grade = .one then [b.id] else [])
   | .global =>
     let .global i ← g.code r.code | failure
@@ -490,7 +532,7 @@ private def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
   | .num =>
     let .lit _ ← g.index r.code | failure
     save db r cs (.base .nat) []
-  | .lam | .nintro | .intro => abstractRow s db r cs
+  | .lam | .nintro | .intro | .mintro => abstractRow s db r cs
   | .narg => argRow g db r cs
   | .app =>
     let f ← termAt db cs r.left
@@ -510,6 +552,13 @@ private def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     let .arg d code p x uses ← get db r.right | failure
     guard (cs = d ∧ q = p ∧ g.code r.code = some (.app f.code code))
     save db r cs (← specializeNat b x) (← CheckEvents.union f.uses uses)
+  | .minst =>
+    let f ← termAt db cs r.left
+    let .allMotive b := f.ty | failure
+    let .app i j ← g.code r.code | failure
+    let p ← typeAt db r.right
+    guard (i = f.code ∧ motiveArg g (cs.map Binding.role) j = some p)
+    save db r cs (← specializeMotive b p) f.uses
   | .inst =>
     let f ← termAt db cs r.left
     let .allTy b := f.ty | failure
@@ -570,7 +619,8 @@ def witness (s : Statement) (rows : String) : Option (List Nat) := do
     | .term cs out =>
       match r.rule,out.ty with
       | .lam,.arr .one .. | .nintro,.pi .one _ => inputs := collect cs out.uses true inputs
-      | .lam,_ | .nintro,_ | .intro,_ | .inst,_ | .inj _,_ | .proj _,_ => pure ()
+      | .lam,_ | .nintro,_ | .intro,_ | .inst,_ | .mintro,_ | .minst,_
+      | .inj _,_ | .proj _,_ => pure ()
       | _,_ => inputs := collect cs out.uses false inputs
     | _ => pure ()
     db := db.push e
@@ -593,6 +643,7 @@ theorem sound {rows dag source} (ok : validate rows dag source = true) :
   obtain ⟨h,src,s,stmt,p,built,⟨_,record⟩,checked⟩ := ok
   exact ⟨h,s,p,src,stmt,built,by simp [record],p.source,checked⟩
 
+#print axioms motiveArg_iff
 #print axioms strengthen_iff
 #print axioms verified
 #print axioms sound

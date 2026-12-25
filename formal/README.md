@@ -399,21 +399,22 @@ formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 [EventText.lean](EventText.lean) reads opaque sorts, family and object
 declarations followed by one `%synth` goal. It supports arrows
 `->` and `-o`, additive `&` and `+`, explicit `pi` groups and implicit
-erased natural and type binders. Type binders have grade `0`.
-Natural binders allow all three grades. Other object binders have
-grade `1` or `w`. Products bind more tightly than sums. The graph
-expands `A + B` to `not (not A & not B)`. Definitions, dependencies on
-arbitrary objects and higher-order family parameters remain outside
-this fragment. The graph must match the goal name, binder forms,
-grades and types of referenced constants. The reader limits source
-and graph to 256 KiB each, the signature to 32,768 type nodes after
+erased natural, type and motive binders. Type and motive binders
+have grade `0`. Natural binders allow all three grades. Other object
+binders have grade `1` or `w`. Products bind more tightly than sums. The graph
+expands `A + B` to `not (not A & not B)`. Motives have kind
+`nat -> type`. Definitions, dependencies on arbitrary objects and other
+higher-order family parameters remain outside this fragment. The graph must
+match the goal name, binder forms, grades and types of referenced
+constants. The reader limits source and graph to 256 KiB each,
+the signature to 32,768 type nodes after
 expanding grouped binders, the graph to 16,384 nodes and the event
 stream to 4 MiB and 65,536 rows.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
 own lexical context. The same raw graph variable may stand for a
-natural, a type or an object in different scopes. The inferred root
+natural, a type, a motive or an object in different scopes. The inferred root
 type must agree with the source goal after normalization. A separate
 proof of equivalence with the Rust parser and producer remains open.
 
@@ -425,9 +426,9 @@ context leaves no residual resources. Opaque object declarations
 remain unrestricted assumptions.
 
 [IndexBounds.lean](IndexBounds.lean) measures each substitution before
-expanding it. `fitsNat_iff` and `fitsType_iff` prove that the checks
-agree with measuring the full instance, counting every occurrence
-of the argument before arithmetic folding. The limits are 32,768
+expanding it. `fitsNat_iff`, `fitsType_iff` and `fitsMotive_iff` prove
+that the checks agree with measuring the full instance, counting every
+occurrence of the argument before arithmetic folding. The limits are 32,768
 nodes and height 256.
 
 For case analysis, each `handler` row checks the inferred type of
@@ -447,6 +448,16 @@ compare the family, the ordered argument sorts and each value, including
 the operators in open index expressions. Closed additions and
 multiplications are evaluated before comparison.
 
+In [transpose.no](../examples/transpose.no), the fold takes the
+[erased motive](../BACKEND.md#erased-motives) `i => vec m (vec i a)`.
+`No.IndexEvents.motiveArg_iff` requires a lambda in the graph and checks
+its body as a type under a fresh natural index. `No.Index.instantiate_motive`
+proves that substituting this body for `p` interprets each `p k` at the
+value of `k`, including under further quantifiers. The result establishes
+the declared LF type and linear consumption of the input under the
+library assumptions. The library declarations give no equations for
+the contents of the resulting vectors.
+
 The [event proof commands](../BACKEND.md#proving-typing-and-linear-usage)
 use the same graph and source. Only `--event-values` needs the seven-field
 rows. `--event-plan` and `--link-events` resolve each occurrence in its
@@ -461,10 +472,10 @@ the source and graph both lie in the core fragment. The indexed
 judgment additionally interprets each ordered family application.
 Type abstraction lifts the surrounding object types. Specialization
 uses [capture-avoiding substitution](Index.lean) under nested quantifiers.
-Both type abstraction and type application leave linear usage unchanged.
+Type and motive abstraction and specialization leave linear usage unchanged.
 [UseCount.lean](UseCount.lean) derives the linear footprint from
-equations for the weighted sum and
-the number of uses. [EventProof.lean](EventProof.lean) combines both
+equations for the weighted sum and the number of uses.
+[EventProof.lean](EventProof.lean) combines both
 checks on the same annotated term. A plan can exist even when its type
 or usage equations are inconsistent. The source reader and annotation
 pass can still reject malformed graphs or unsupported syntax before
@@ -497,16 +508,17 @@ unrestricted global declarations. The bounded planner may omit valid terms.
 
 ### Natural quantification
 
-[Index.lean](Index.lean) gives natural and type variables separate de
-Bruijn stacks. A family takes an ordered list of naturals and
-propositions. Specializing a quantified type at `vec n a` under
+[Index.lean](Index.lean) gives natural, type and motive variables
+separate de Bruijn stacks. It interprets an opaque family on an ordered
+list of naturals and propositions, and a motive as a predicate on
+naturals. Specializing a quantified type at `vec n a` under
 another natural binder shifts `n`, while crossing a type binder
 shifts `a`. Weakening and instantiation commute with this interpretation.
 [Indexed.lean](Indexed.lean) checks proof annotations for these
 products and families. Closed certificates from the impredicative
 core can appear at base types.
 
-[IndexedUsage.lean](IndexedUsage.lean) interleaves natural, type and
+[IndexedUsage.lean](IndexedUsage.lean) interleaves natural, type, motive and
 object binders for resource checking. It contains worked examples corresponding
 to [dependent application](../examples/dependent.no),
 [unpacking](../examples/tensor.no) and [refutation](../examples/refute.no).
@@ -983,8 +995,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
 | [No.Index.substitute_both, instantiate and instantiate_ty](Index.lean) | Substitution acts on the natural and type environments, including under quantifiers and inside ordered family arguments. | [Substitution](../src/core/lf.rs) |
+| [No.Index.substitute_motives and instantiate_motive](Index.lean) | Substitution of a unary motive agrees with interpreting its body as a predicate on naturals, including under other motive binders. | [Erased motives](../BACKEND.md#erased-motives) |
 | [No.Index.normal_ok and conversion](Index.lean) | Folding closed arithmetic and turning a specialized natural arrow into a natural product preserve the proposition. | [Mixed quantification](#natural-quantification) |
-| [No.Index.verified and refutes_fiber](IndexedUsage.lean) | Accepted evidence is sound under a valid context. A checked counterexample refutes its own instance. | [Counterexamples](../examples/refute.no) |
+| [No.Index.verifiedIn, verified and refutes_fiber](IndexedUsage.lean) | Accepted evidence is sound under a valid context for each interpretation of natural, type and motive variables. A checked counterexample refutes its own instance. | [Counterexamples](../examples/refute.no) |
 | [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |
 | [No.Index.accept_sound and accepts_first](Counterexample.lean) | A passing answer has the requested name and refutes the fiber within the bound. The least false instance always gives such an answer for a well-scoped query. | [Counterexample reader](FindText.lean) |
 | [No.Source.exact, certify and frequent](Source.lean) | The checked wire annotations describe the input proposition. Accepted answers carry evidence for the actual vector of natural arguments. | [Source comparison](SourceText.lean) |
@@ -1007,9 +1020,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Compare.frequent_evidence](CompareLink.lean) | Under the same sampled-trace conditions for the expanded plan, the original arithmetic LF link succeeds. | [Reconstruction](CompareText.lean) |
 | [No.ArithmeticLink.text_sound and frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Text reader](ArithmeticText.lean) |
 | [No.CheckEvents.sound and closed](CheckEvents.lean) | The separate Core row model checks typed references, scope and disjoint linear footprints. An empty signature recovers closed evidence. The mixed binary uses the IndexEvents checker below. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
-| [No.Index.fitsNat_iff and fitsType_iff](IndexBounds.lean) | Measuring a substitution before expansion checks the exact size and height of the instance. | [Event replay](#lf-events-against-a-source-signature) |
+| [No.Index.fitsNat_iff, fitsType_iff and fitsMotive_iff](IndexBounds.lean) | Measuring a substitution before expansion checks the exact size and height of the instance. | [Event replay](#lf-events-against-a-source-signature) |
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
-| [No.IndexEvents.sound](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural and type arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
+| [No.IndexEvents.sound and motiveArg_iff](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural, type and motive arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for supported flows. An erased subterm contributes zero after independent scope and type checks. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.text_evidence and frequent_link](EventProof.lean) | Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
 | [No.Spine.transfer](Spine.lean) and [No.Routing.compiled](Routing.lean) | A specialized linear application supplies closed evidence. In the general plan active branches yield typed evidence with a checked footprint and inactive branches consume nothing. | [Application trees and projections](../tests/spine.py) |

@@ -1,7 +1,7 @@
 import Indexed
 
 /- All binder sorts share a lexical telescope. The scope check counts
-   natural and type variables separately, even in erased arguments. -/
+   natural, type and motive variables separately, even in erased arguments. -/
 namespace No.Index
 open No.Kernel (Grade)
 open No.Usage (Flow)
@@ -12,43 +12,50 @@ def Ix.fits (n : Nat) : Ix → Bool
   | .add x y | .mul x y => x.fits n && y.fits n
 
 mutual
-  def Ty.fitsAt (u n : Nat) : Ty → Bool
+  def Ty.fitsIn (m u n : Nat) : Ty → Bool
     | .base _ => true
     | .tvar i => decide (i < u)
-    | .family _ xs => xs.fitsAt u n
+    | .motive i x => decide (i < m) && x.fits n
+    | .family _ xs => xs.fitsIn m u n
     | .lt x y | .ne x y => x.fits n && y.fits n
-    | .pi _ b => b.fitsAt u (n+1)
-    | .allTy b => b.fitsAt (u+1) n
-    | .arr _ a b | .both a b => a.fitsAt u n && b.fitsAt u n
-    | .neg a => a.fitsAt u n
-  def Args.fitsAt (u n : Nat) : Args → Bool
+    | .pi _ b => b.fitsIn m u (n+1)
+    | .allTy b => b.fitsIn m (u+1) n
+    | .allMotive b => b.fitsIn (m+1) u n
+    | .arr _ a b | .both a b => a.fitsIn m u n && b.fitsIn m u n
+    | .neg a => a.fitsIn m u n
+  def Args.fitsIn (m u n : Nat) : Args → Bool
     | .nil => true
-    | .nat x xs => x.fits n && xs.fitsAt u n
-    | .ty a xs => a.fitsAt u n && xs.fitsAt u n
+    | .nat x xs => x.fits n && xs.fitsIn m u n
+    | .ty a xs => a.fitsIn m u n && xs.fitsIn m u n
 end
 
+def Ty.fitsAt (u n : Nat) := Ty.fitsIn 0 u n
+def Args.fitsAt (u n : Nat) := Args.fitsIn 0 u n
 def Ty.fits (n : Nat) := Ty.fitsAt 0 n
 
-def Proof.fitsAt (u n : Nat) : Proof → Bool
+def Proof.fitsIn (m u n : Nat) : Proof → Bool
   | .localVar _ | .base _ | .decide => true
   | .natural x => x.fits n
-  | .lam _ t | .double t | .cancel t | .inl t | .inr t => t.fitsAt u n
-  | .intro _ t => t.fitsAt u (n+1)
-  | .introTy t => t.fitsAt (u+1) n
-  | .app _ a f x | .cut a f x => a.fitsAt u n && f.fitsAt u n && x.fitsAt u n
-  | .atNat _ b f x => b.fitsAt u (n+1) && f.fitsAt u n && x.fits n
-  | .atTy b a f => b.fitsAt (u+1) n && a.fitsAt u n && f.fitsAt u n
-  | .pair x y => x.fitsAt u n && y.fitsAt u n
-  | .fst a t | .snd a t => a.fitsAt u n && t.fitsAt u n
+  | .lam _ t | .double t | .cancel t | .inl t | .inr t => t.fitsIn m u n
+  | .intro _ t => t.fitsIn m u (n+1)
+  | .introTy t => t.fitsIn m (u+1) n
+  | .introMotive t => t.fitsIn (m+1) u n
+  | .atMotive b p f => b.fitsIn (m+1) u n && p.fitsIn m u (n+1) && f.fitsIn m u n
+  | .app _ a f x | .cut a f x => a.fitsIn m u n && f.fitsIn m u n && x.fitsIn m u n
+  | .atNat _ b f x => b.fitsIn m u (n+1) && f.fitsIn m u n && x.fits n
+  | .atTy b a f => b.fitsIn m (u+1) n && a.fitsIn m u n && f.fitsIn m u n
+  | .pair x y => x.fitsIn m u n && y.fitsIn m u n
+  | .fst a t | .snd a t => a.fitsIn m u n && t.fitsIn m u n
   | .cases a b s l r =>
-    a.fitsAt u n && b.fitsAt u n && s.fitsAt u n && l.fitsAt u n && r.fitsAt u n
-  | .counter _ x e => x.fits n && e.fitsAt u n
-  | .unpack _ b p k => b.fitsAt u (n+1) && p.fitsAt u n && k.fitsAt u n
+    a.fitsIn m u n && b.fitsIn m u n && s.fitsIn m u n && l.fitsIn m u n && r.fitsIn m u n
+  | .counter _ x e => x.fits n && e.fitsIn m u n
+  | .unpack _ b p k => b.fitsIn m u (n+1) && p.fitsIn m u n && k.fitsIn m u n
 
+def Proof.fitsAt (u n : Nat) := Proof.fitsIn 0 u n
 def Proof.fits (n : Nat) := Proof.fitsAt 0 n
 
 inductive Kind where
-  | index | typeVar | proof
+  | index | typeVar | motive | proof
   deriving DecidableEq
 
 abbrev Grades := List (Kind × Grade)
@@ -79,7 +86,8 @@ def Proof.flow (gs : Grades) : Proof → Flow
   | .lam q t => Quantitative.scope q (t.flow ((.proof,q)::gs))
   | .intro q t => Quantitative.scope q (t.flow ((.index,q)::gs))
   | .introTy t => t.flow ((.typeVar,.zero)::gs)
-  | .atTy _ _ f => f.flow gs
+  | .introMotive t => t.flow ((.motive,.zero)::gs)
+  | .atTy _ _ f | .atMotive _ _ f => f.flow gs
   | .app q _ f x => .seq (f.flow gs) (Quantitative.arg q (x.flow gs))
   | .atNat q _ f x => .seq (f.flow gs) (Quantitative.arg q (x.flow gs))
   | .pair a b => .alt (a.flow gs) (b.flow gs)
@@ -89,18 +97,24 @@ def Proof.flow (gs : Grades) : Proof → Flow
   | .unpack _ _ p k | .cut _ p k => .seq (p.flow gs) (k.flow gs)
 
 -- Signature declarations are unrestricted, and closed with respect to
--- natural and type variables. Family symbols and core atoms are parameters.
+-- natural, type and motive variables. Family symbols and core atoms are parameters.
 def signature (Γ : List Ty) : Grades := Γ.map (fun _ => (.proof,.many))
 
 def verify (Γ : List Ty) (goal : Ty) (e : Proof) : Bool :=
   Γ.all (Ty.fits 0) && goal.fits 0 && e.fits 0 && check Γ goal e &&
     decide (Usage.run (e.flow (signature Γ)) [] = some [])
 
+theorem verifiedIn {Γ goal e} (ok : verify Γ goal e = true) :
+    (∀ v R ρ δ μ, Valid v R ρ Γ δ μ → holds v R ρ goal δ μ) ∧
+    Usage.run (e.flow (signature Γ)) [] = some [] := by
+  simp only [verify,Bool.and_eq_true,decide_eq_true_eq] at ok
+  exact ⟨soundIn ok.1.2,ok.2⟩
+
 theorem verified {Γ goal e} (ok : verify Γ goal e = true) :
     (∀ v R ρ, Valid v R ρ Γ → holds v R ρ goal) ∧
     Usage.run (e.flow (signature Γ)) [] = some [] := by
-  simp only [verify,Bool.and_eq_true,decide_eq_true_eq] at ok
-  exact ⟨sound ok.1.2,ok.2⟩
+  obtain ⟨soundness,usage⟩ := verifiedIn ok
+  exact ⟨fun v R ρ => soundness v R ρ v noMotives,usage⟩
 
 theorem once {Γ goal body} (ok : verify Γ goal (.intro .one body) = true)
     {path} (execution : Usage.Path (body.flow ((.index,.one)::signature Γ)) path) :
@@ -184,6 +198,37 @@ private def choose (r : Ix) : Proof :=
 example : verify [] (.pi .one (.base .nat)) (choose (.var 0)) = true := by decide
 example : verify [] (.pi .one (.base .nat)) (choose (.lit 0)) = false := by decide
 
+-- The fold in examples/transpose.no uses i ↦ vec m (vec i a).
+-- Under the step's k binder, the width m remains the next outer index.
+private def vector (n : Ix) (a : Ty) : Ty := .family 0 (.nat n (.ty a .nil))
+private def columns (width : Nat) := vector (.var width) (vector (.var 0) (.tvar 0))
+private def folded := Ty.pi .zero (.arr .one (.motive 0 (.var 0)) (.motive 0 (.add (.var 0) (.lit 1))))
+example : instMotive folded (columns 1) =
+    .pi .zero (.arr .one (columns 1) (vector (.var 1) (vector (.add (.var 0) (.lit 1)) (.tvar 0)))) := rfl
+
+private def identityBody := Ty.pi .zero (.arr .one (.motive 0 (.var 0)) (.motive 0 (.var 0)))
+private def useMotive (width : Nat) : Proof :=
+  .intro .many (.introTy (.atMotive identityBody (columns width)
+    (.introMotive (.intro .zero (.lam .one (.localVar 0))))))
+private def expected := Ty.pi .many (.allTy (.pi .zero (.arr .one (columns 1) (columns 1))))
+
+example : verify [] expected (useMotive 1) = true := by decide
+example : verify [] expected (useMotive 0) = false := by decide
+
+-- Under its formal slot, the erased motive may refer to the ambient n.
+-- Only the operational occurrence can discharge its linear binder.
+private def erasedMotive (p : Ty) (x : Ix) : Proof :=
+  .intro .one (.atMotive (.base .nat) p (.introMotive (.natural x)))
+example : verify [] (.pi .one (.base .nat))
+    (erasedMotive (.pred 0 (.var 1)) (.var 0)) = true := by decide
+example : verify [] (.pi .one (.base .nat))
+    (erasedMotive (.pred 0 (.var 1)) (.lit 0)) = false := by decide
+example : verify [] (.pi .one (.base .nat))
+    (erasedMotive (.motive 0 (.var 0)) (.var 0)) = false := by decide
+example : verify [] (.pi .one (.base .nat))
+    (erasedMotive (.pred 0 (.var 2)) (.var 0)) = false := by decide
+
+#print axioms verifiedIn
 #print axioms verified
 #print axioms once
 #print axioms refutes_fiber

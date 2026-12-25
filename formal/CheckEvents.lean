@@ -423,6 +423,7 @@ inductive Rule where
   | atom | tvar | all | arrow | both | sum | bind | tbind | use | merge
   | intro | inst
   | goal | num | nadd | nmul | handler
+  | mref | mall | mbind | mintro | minst
   | nvar | nlit | fiber | npi | nbind | narg | napp | nintro
   | var | global | lam | app | pair | proj (first : Bool)
   | inj (first : Bool) | arms | cases
@@ -546,6 +547,7 @@ def step (s : Statement) (db : Table s) (r : Row) : Option (Entry s) := do
   let cs ← envAt db r.env
   match r.rule with
   | .goal | .num | .nadd | .nmul | .handler
+  | .mref | .mall | .mbind | .mintro | .minst
   | .nvar | .nlit | .fiber | .npi | .nbind | .narg | .napp | .nintro => failure
   | .atom =>
     let .atom i ← s.atom r.code | failure

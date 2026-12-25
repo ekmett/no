@@ -73,15 +73,10 @@ def change(rows, op, field, replacement):
     return "\n".join(lines) + "\n"
 
 
-def reject_argument(rows, application, wrong):
-    # Keep the canonical graph and its goal. Redirect just one argument
-    # to another node already reachable from the public type.
+def reject_graph(rows, changed):
     original = dag.read_text()
-    header, *graph = original.splitlines()
-    app, fn, arg = graph[application].split()
-    assert app == "app" and int(arg) != wrong
-    graph[application] = f"app {fn} {wrong}"
-    dag.write_text("\n".join([header, *graph]) + "\n")
+    assert changed != original
+    dag.write_text(changed)
     run(checker, "--verify-proof", dag, source, reject=True)
     run(checker, "--events", dag, source, reject=True)
     if lean:
@@ -90,14 +85,55 @@ def reject_argument(rows, application, wrong):
     dag.write_text(original)
 
 
+def reject_argument(rows, application, wrong):
+    # Keep the canonical graph and its goal. Redirect just one argument
+    # to another node already reachable from the public type.
+    header, *graph = dag.read_text().splitlines()
+    app, fn, arg = graph[application].split()
+    assert app == "app" and int(arg) != wrong
+    graph[application] = f"app {fn} {wrong}"
+    reject_graph(rows, "\n".join([header, *graph]) + "\n")
+
+
+def sum_tree(x, depth):
+    for _ in range(depth):
+        x = f"(add {x} {x})"
+    return x
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     evidence, dag, table = (root / name for name in ("text", "graph", "events"))
-    for name in ("apply", "swap", "additive", "dependent", "push"):
+    for name in ("apply", "swap", "additive", "dependent", "push", "transpose"):
         source = examples / (name + ".no")
         trace(source, run(no, "--proof", source))
 
     source = root / "goal.no"
+    # Renaming the library and permuting the dimensions changes both
+    # lexical addresses. The generated proof must still check.
+    turned = (examples / "transpose.no").read_text().replace("fold", "reduce")
+    turned = turned.replace("zipWith", "combine").replace("transpose", "turn")
+    source.write_text(turned.replace("(0 n : nat) (w m : nat)", "(w m : nat) (0 n : nat)"))
+    trace(source, run(no, "--proof", source))
+
+    # The same application node means q n in the goal and q i in the
+    # motive. Replacing the latter with i uses a natural as a type.
+    hidden = ("k : {0 p : nat -> type} -> pi (0 n : nat). p n. "
+              "%synth use : pi (0 q : nat -> type) (0 n : nat). q n.")
+    source.write_text(hidden)
+    rows = trace(source, "use = q => k {i => q i}.")
+    for tag, field, wrong in [("mref", 4, 1), ("mall", 4, 0), ("mbind", 5, 1),
+                              ("mintro", 4, 0), ("minst", 5, 0)]:
+        reject(change(rows, tag, field, lambda _: wrong))
+    header, *nodes = dag.read_text().splitlines()
+    inst, = (r.split() for r in rows.splitlines() if r.startswith("minst "))
+    arg = int(nodes[int(inst[1]) - 1].split()[2])
+    nodes[arg] = f"lam {nodes.index('var 0')}"
+    reject_graph(rows, "\n".join([header, *nodes]) + "\n")
+    source.write_text(hidden.replace("{0 p : nat -> type} ->", "pi (0 p : nat -> type)."))
+    run(checker, "--verify-proof", dag, source, reject=True)
+    reject(rows)
+
     # Declaring an unused predicate cannot change ordinary term binders.
     source.write_text("%synth use : pi (1 n : nat). nat.")
     identity = trace(source, "use = n => n.")
@@ -429,12 +465,17 @@ with tempfile.TemporaryDirectory() as tmp:
     # graph still fits but the four trees in the result exceed 32,768.
     source.write_text("p : nat -> type. k : pi (0 n m : nat). p 0 & p (add (add n n) (add m m)). "
                       "%synth use : p 0.")
-    tree = "0"
-    for _ in range(11):
-        tree = f"(add {tree} {tree})"
+    tree = sum_tree("0", 11)
     trace(source, f"use = fst (k {tree} {tree}).")
     tree = f"(add {tree} {tree})"
     outside_fragment(f"use = fst (k {tree} {tree}).")
+
+    # Beta reduction copies the entire index at each use of i.
+    # Both results fold to p 0, but only the first fits in 32,768 nodes.
+    source.write_text(f"p : nat -> type. k : pi (0 f : nat -> type). f {sum_tree('0', 7)}. "
+                      "%synth use : p 0.")
+    trace(source, f"use = k (i => p {sum_tree('i', 7)}).")
+    outside_fragment(f"use = k (i => p {sum_tree('i', 8)}).")
 
     # Independent depth bound: one product and two chains of 127
     # arrows give an instantiated type of height 256.

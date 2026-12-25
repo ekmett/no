@@ -283,7 +283,7 @@ def Judgment.valid : Judgment → Prop
   | .indexed (s:=s) p =>
     IndexEvents.Reads s.graph [] s.graph.root p.term ∧
     Index.verify s.globals s.goal p.term = true ∧
-    (∀ v R ρ, Index.Valid v R ρ s.globals → Index.holds v R ρ s.goal) ∧
+    (∀ v R ρ δ μ, Index.Valid v R ρ s.globals δ μ → Index.holds v R ρ s.goal δ μ) ∧
     Usage.run p.flow [] = some []
 
 theorem Judgment.sound {dag inputs} (j : Judgment)
@@ -293,7 +293,7 @@ theorem Judgment.sound {dag inputs} (j : Judgment)
   | indexed p =>
     obtain ⟨tags,used⟩ := accepted ok
     have pass := IndexEvents.verified p tags used
-    exact ⟨p.source,pass,Index.verified pass⟩
+    exact ⟨p.source,pass,Index.verifiedIn pass⟩
 
 def obligation (dag source : String) : Option (Judgment × Plan) := do
   let j ← interpret (← EventText.header source) dag

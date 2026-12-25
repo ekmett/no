@@ -1,8 +1,8 @@
 import Quantitative
 
-/- Separate de Bruijn stacks for natural and type indices. A proof
-   variable binds neither sort. Family arguments retain their order
-   and sort. Rigid core atoms live outside both stacks. -/
+/- Separate de Bruijn stacks for naturals, types and unary motives. A proof
+   variable binds none of these sorts. Family arguments retain their order
+   and sort. Rigid core atoms live outside these stacks. -/
 namespace No.Index
 open No.Kernel (Grade)
 
@@ -15,6 +15,8 @@ inductive Ix where
 
 abbrev Env := Nat → Nat
 abbrev Props := Nat → Prop
+abbrev Motives := Nat → Nat → Prop
+def noMotives : Motives := fun _ _ => False
 abbrev Relations := Nat → List (Nat ⊕ Prop) → Prop
 
 def eval (ρ : Env) : Ix → Nat
@@ -83,11 +85,13 @@ mutual
   inductive Ty where
     | base (a : Core.Ty)
     | tvar (i : Nat)
+    | motive (i : Nat) (x : Ix)
     | family (key : Nat) (args : Args)
     | lt (x y : Ix)
     | ne (x y : Ix)
     | pi (q : Grade) (b : Ty)
     | allTy (b : Ty)
+    | allMotive (b : Ty)
     | arr (q : Grade) (a b : Ty)
     | both (a b : Ty)
     | neg (a : Ty)
@@ -105,25 +109,30 @@ def either (a b : Ty) := Ty.neg (.both (.neg a) (.neg b))
 
 -- Renamings never introduce an index of the other sort.
 mutual
-  def ren (ν τ : Nat → Nat) : Ty → Ty
+  def renAll (ν τ κ : Nat → Nat) : Ty → Ty
     | .base a => .base a
     | .tvar i => .tvar (τ i)
-    | .family p xs => .family p (xs.ren ν τ)
+    | .motive i x => .motive (κ i) (replace (Ix.var ∘ ν) x)
+    | .family p xs => .family p (xs.renAll ν τ κ)
     | .lt x y => .lt (replace (Ix.var ∘ ν) x) (replace (Ix.var ∘ ν) y)
     | .ne x y => .ne (replace (Ix.var ∘ ν) x) (replace (Ix.var ∘ ν) y)
-    | .pi q b => .pi q (ren (Core.liftIndex ν) τ b)
-    | .allTy b => .allTy (ren ν (Core.liftIndex τ) b)
-    | .arr q a b => .arr q (ren ν τ a) (ren ν τ b)
-    | .both a b => .both (ren ν τ a) (ren ν τ b)
-    | .neg a => .neg (ren ν τ a)
-  def Args.ren (ν τ : Nat → Nat) : Args → Args
+    | .pi q b => .pi q (renAll (Core.liftIndex ν) τ κ b)
+    | .allTy b => .allTy (renAll ν (Core.liftIndex τ) κ b)
+    | .allMotive b => .allMotive (renAll ν τ (Core.liftIndex κ) b)
+    | .arr q a b => .arr q (renAll ν τ κ a) (renAll ν τ κ b)
+    | .both a b => .both (renAll ν τ κ a) (renAll ν τ κ b)
+    | .neg a => .neg (renAll ν τ κ a)
+  def Args.renAll (ν τ κ : Nat → Nat) : Args → Args
     | .nil => .nil
-    | .nat x xs => .nat (replace (Ix.var ∘ ν) x) (xs.ren ν τ)
-    | .ty a xs => .ty (Index.ren ν τ a) (xs.ren ν τ)
+    | .nat x xs => .nat (replace (Ix.var ∘ ν) x) (xs.renAll ν τ κ)
+    | .ty a xs => .ty (Index.renAll ν τ κ a) (xs.renAll ν τ κ)
 end
 
+def ren (ν τ : Nat → Nat) := renAll ν τ id
+def Args.ren (ν τ : Nat → Nat) := Args.renAll ν τ id
 def weaken := ren Nat.succ id
 def weakenTy := ren id Nat.succ
+def weakenMotive := renAll id id Nat.succ
 
 -- A type substitution may itself contain natural indices. Crossing a
 -- natural binder must shift those indices even inside type arguments.
@@ -131,11 +140,13 @@ mutual
   def mixed (σ : Nat → Ix) (τ : Nat → Ty) : Ty → Ty
     | .base a => .base a
     | .tvar i => τ i
+    | .motive i x => .motive i (replace σ x)
     | .family p xs => .family p (xs.mixed σ τ)
     | .lt x y => .lt (replace σ x) (replace σ y)
     | .ne x y => .ne (replace σ x) (replace σ y)
     | .pi q b => .pi q (mixed (lift σ) (weaken ∘ τ) b)
     | .allTy b => .allTy (mixed σ (Core.cons (.tvar 0) (weakenTy ∘ τ)) b)
+    | .allMotive b => .allMotive (mixed σ (weakenMotive ∘ τ) b)
     | .arr q a b => .arr q (mixed σ τ a) (mixed σ τ b)
     | .both a b => .both (mixed σ τ a) (mixed σ τ b)
     | .neg a => .neg (mixed σ τ a)
@@ -149,6 +160,33 @@ def map (σ : Nat → Ix) := mixed σ Ty.tvar
 def inst (b : Ty) (x : Ix) := map (Core.cons x Ix.var) b
 def instTy (b a : Ty) := mixed Ix.var (Core.cons a Ty.tvar) b
 
+-- A motive is a type with one extra natural variable. Crossing a
+-- natural product raises its free indices while preserving formal slot 0.
+def liftFree := ren (Core.liftIndex Nat.succ) id
+
+mutual
+  def motives (π : Nat → Ty) : Ty → Ty
+    | .base a => .base a
+    | .tvar i => .tvar i
+    | .motive i x => inst (π i) x
+    | .family p xs => .family p (xs.motives π)
+    | .lt x y => .lt x y
+    | .ne x y => .ne x y
+    | .pi q b => .pi q (motives (liftFree ∘ π) b)
+    | .allTy b => .allTy (motives (weakenTy ∘ π) b)
+    | .allMotive b =>
+      .allMotive (motives (Core.cons (.motive 0 (.var 0)) (weakenMotive ∘ π)) b)
+    | .arr q a b => .arr q (motives π a) (motives π b)
+    | .both a b => .both (motives π a) (motives π b)
+    | .neg a => .neg (motives π a)
+  def Args.motives (π : Nat → Ty) : Args → Args
+    | .nil => .nil
+    | .nat x xs => .nat x (xs.motives π)
+    | .ty a xs => .ty (Index.motives π a) (xs.motives π)
+end
+
+def instMotive (b p : Ty) := motives (Core.cons p (fun i => .motive i (.var 0))) b
+
 -- A nondependent arrow can acquire a natural domain by specialization.
 -- The canonical natural binder has to shift the entire codomain.
 def arrow (q : Grade) (a b : Ty) :=
@@ -158,11 +196,13 @@ mutual
   def normal : Ty → Ty
     | .base a => .base a
     | .tvar i => .tvar i
+    | .motive i x => .motive i x.normal
     | .family p xs => .family p xs.normal
     | .lt x y => .lt x.normal y.normal
     | .ne x y => .ne x.normal y.normal
     | .pi q b => .pi q (normal b)
     | .allTy b => .allTy (normal b)
+    | .allMotive b => .allMotive (normal b)
     | .arr q a b => arrow q (normal a) (normal b)
     | .both a b => .both (normal a) (normal b)
     | .neg a => .neg (normal a)
@@ -173,24 +213,31 @@ mutual
 end
 
 mutual
-  def holds (v : Props) (R : Relations) (ρ : Env) (a : Ty) (δ : Props := v) : Prop :=
+  def holds (v : Props) (R : Relations) (ρ : Env) (a : Ty) (δ : Props := v)
+      (μ : Motives := noMotives) : Prop :=
     match a with
     | .base t => Core.holds v t
     | .tvar i => δ i
-    | .family p xs => R p (arguments v R ρ δ xs)
+    | .motive i x => μ i (eval ρ x)
+    | .family p xs => R p (arguments v R ρ δ μ xs)
     | .lt x y => eval ρ x < eval ρ y
     | .ne x y => eval ρ x ≠ eval ρ y
-    | .pi _ b => ∀ n : Nat, holds v R (Core.cons n ρ) b δ
-    | .allTy b => ∀ P : Prop, holds v R ρ b (Core.cons P δ)
-    | .arr _ x y => holds v R ρ x δ → holds v R ρ y δ
-    | .both x y => holds v R ρ x δ ∧ holds v R ρ y δ
-    | .neg x => ¬ holds v R ρ x δ
-  def arguments (v : Props) (R : Relations) (ρ : Env) (δ : Props) :
+    | .pi _ b => ∀ n : Nat, holds v R (Core.cons n ρ) b δ μ
+    | .allTy b => ∀ P : Prop, holds v R ρ b (Core.cons P δ) μ
+    | .allMotive b => ∀ P : Nat → Prop, holds v R ρ b δ (Core.cons P μ)
+    | .arr _ x y => holds v R ρ x δ μ → holds v R ρ y δ μ
+    | .both x y => holds v R ρ x δ μ ∧ holds v R ρ y δ μ
+    | .neg x => ¬ holds v R ρ x δ μ
+  def arguments (v : Props) (R : Relations) (ρ : Env) (δ : Props) (μ : Motives) :
       Args → List (Nat ⊕ Prop)
     | .nil => []
-    | .nat x xs => .inl (eval ρ x) :: arguments v R ρ δ xs
-    | .ty a xs => .inr (holds v R ρ a δ) :: arguments v R ρ δ xs
+    | .nat x xs => .inl (eval ρ x) :: arguments v R ρ δ μ xs
+    | .ty a xs => .inr (holds v R ρ a δ μ) :: arguments v R ρ δ μ xs
 end
+
+private theorem lift_id : Core.liftIndex id = id := by
+  funext i
+  cases i <;> rfl
 
 -- A simultaneous substitution cancels a renaming as soon as it does so
 -- on each of the two variable sorts. The type arguments of a family
@@ -202,12 +249,12 @@ private theorem replace_ren {ν : Nat → Nat} {σ : Nat → Ix}
 mutual
   theorem mixed_ren {ν μ : Nat → Nat} {σ : Nat → Ix} {τ : Nat → Ty}
       (hx : ∀ i, σ (ν i) = .var i) (ht : ∀ i, τ (μ i) = .tvar i) (a : Ty) :
-      mixed σ τ (ren ν μ a) = a := by
+      mixed σ τ (renAll ν μ id a) = a := by
     cases a with
     | base => rfl
     | tvar i => exact ht i
     | family p xs => exact congrArg (Ty.family p) (args_mixed_ren hx ht xs)
-    | lt | ne => simp only [ren,mixed,replace_ren hx]
+    | lt | ne | motive => simp only [renAll,mixed,replace_ren hx,id_eq]
     | pi q b =>
       apply congrArg (Ty.pi q)
       apply mixed_ren
@@ -225,17 +272,24 @@ mutual
       cases i with
       | zero => rfl
       | succ i => simp only [Core.liftIndex,Core.cons,Function.comp_apply,ht]; rfl
-    | arr _ a b | both a b => simp only [ren,mixed,mixed_ren hx ht a,mixed_ren hx ht b]
+    | allMotive b =>
+      rw [renAll,mixed,lift_id]
+      apply congrArg Ty.allMotive
+      apply mixed_ren hx
+      intro i
+      simp only [Function.comp_apply,ht]
+      rfl
+    | arr _ a b | both a b => simp only [renAll,mixed,mixed_ren hx ht a,mixed_ren hx ht b]
     | neg a => exact congrArg Ty.neg (mixed_ren hx ht a)
   termination_by structural a
 
   theorem args_mixed_ren {ν μ : Nat → Nat} {σ : Nat → Ix} {τ : Nat → Ty}
       (hx : ∀ i, σ (ν i) = .var i) (ht : ∀ i, τ (μ i) = .tvar i) (xs : Args) :
-      (xs.ren ν μ).mixed σ τ = xs := by
+      (xs.renAll ν μ id).mixed σ τ = xs := by
     cases xs with
     | nil => rfl
-    | nat x xs => simp only [Args.ren,Args.mixed,replace_ren hx,args_mixed_ren hx ht xs]
-    | ty a xs => simp only [Args.ren,Args.mixed,mixed_ren hx ht a,args_mixed_ren hx ht xs]
+    | nat x xs => simp only [Args.renAll,Args.mixed,replace_ren hx,args_mixed_ren hx ht xs]
+    | ty a xs => simp only [Args.renAll,Args.mixed,mixed_ren hx ht a,args_mixed_ren hx ht xs]
   termination_by structural xs
 end
 
@@ -246,6 +300,49 @@ theorem inst_weaken (b : Ty) (x : Ix) : inst (weaken b) x = b := by
 theorem instTy_weakenTy (b a : Ty) : instTy (weakenTy b) a = b := by
   unfold instTy weakenTy
   apply mixed_ren <;> intro i <;> rfl
+
+private theorem ident_ix (x : Ix) : replace (Ix.var ∘ id) x = x := by
+  induction x <;> simp_all [replace]
+
+mutual
+  theorem motives_ren {κ : Nat → Nat} {π : Nat → Ty}
+      (h : ∀ i, π (κ i) = .motive i (.var 0)) (a : Ty) :
+      motives π (renAll id id κ a) = a := by
+    cases a with
+    | base | tvar => rfl
+    | lt | ne => simp only [renAll,motives,ident_ix]
+    | motive => simp only [renAll,motives,ident_ix,h]; rfl
+    | family p xs => exact congrArg (Ty.family p) (args_motives_ren h xs)
+    | pi _ b =>
+      rw [renAll,motives,lift_id]
+      apply congrArg (Ty.pi _)
+      exact motives_ren (fun i => by simp only [Function.comp_apply,h]; rfl) b
+    | allTy b =>
+      rw [renAll,motives,lift_id]
+      apply congrArg Ty.allTy
+      exact motives_ren (fun i => by simp only [Function.comp_apply,h]; rfl) b
+    | allMotive b =>
+      apply congrArg Ty.allMotive
+      apply motives_ren
+      intro i
+      cases i with
+      | zero => rfl
+      | succ i => simp only [Core.liftIndex,Core.cons,Function.comp_apply,h]; rfl
+    | arr _ a b | both a b => simp only [renAll,motives,motives_ren h a,motives_ren h b]
+    | neg a => exact congrArg Ty.neg (motives_ren h a)
+  termination_by structural a
+  theorem args_motives_ren {κ : Nat → Nat} {π : Nat → Ty}
+      (h : ∀ i, π (κ i) = .motive i (.var 0)) (xs : Args) :
+      (xs.renAll id id κ).motives π = xs := by
+    cases xs with
+    | nil => rfl
+    | nat x xs => simp only [Args.renAll,Args.motives,ident_ix,args_motives_ren h xs]
+    | ty a xs => simp only [Args.renAll,Args.motives,motives_ren h a,args_motives_ren h xs]
+  termination_by structural xs
+end
+
+theorem instMotive_weakenMotive (b p : Ty) : instMotive (weakenMotive b) p = b :=
+  motives_ren (κ:=Nat.succ) (π:=Core.cons p (fun i => .motive i (.var 0))) (fun _ => rfl) b
 
 -- Specialization normalizes once. Subsequent weakening, including a
 -- fresh natural slot introduced by an acquired domain, preserves that
@@ -282,63 +379,72 @@ private theorem compose_lift (ν μ : Nat → Nat) :
   cases i <;> rfl
 
 mutual
-  theorem ren_comp (a : Ty) (ν τ μ υ) :
-      ren ν τ (ren μ υ a) = ren (ν ∘ μ) (τ ∘ υ) a := by
+  theorem renAll_comp (a : Ty) (ν τ κ μ υ ξ) :
+      renAll ν τ κ (renAll μ υ ξ a) = renAll (ν ∘ μ) (τ ∘ υ) (κ ∘ ξ) a := by
     cases a with
     | base | tvar => rfl
-    | family p xs => exact congrArg (Ty.family p) (args_ren_comp xs _ _ _ _)
-    | lt | ne => simp only [ren,Ix.ren_comp]
-    | pi _ b | allTy b => simp only [ren,ren_comp b,compose_lift]
-    | arr _ a b | both a b => simp only [ren,ren_comp a,ren_comp b]
-    | neg a => exact congrArg Ty.neg (ren_comp a _ _ _ _)
+    | family p xs => exact congrArg (Ty.family p) (args_renAll_comp xs _ _ _ _ _ _)
+    | lt | ne | motive => simp only [renAll,Ix.ren_comp,Function.comp_apply]
+    | pi _ b | allTy b | allMotive b => simp only [renAll,renAll_comp b,compose_lift]
+    | arr _ a b | both a b => simp only [renAll,renAll_comp a,renAll_comp b]
+    | neg a => exact congrArg Ty.neg (renAll_comp a _ _ _ _ _ _)
   termination_by structural a
 
-  theorem args_ren_comp (xs : Args) (ν τ μ υ) :
-      (xs.ren μ υ).ren ν τ = xs.ren (ν ∘ μ) (τ ∘ υ) := by
+  theorem args_renAll_comp (xs : Args) (ν τ κ μ υ ξ) :
+      (xs.renAll μ υ ξ).renAll ν τ κ = xs.renAll (ν ∘ μ) (τ ∘ υ) (κ ∘ ξ) := by
     cases xs with
     | nil => rfl
-    | nat x xs => simp only [Args.ren,Ix.ren_comp,args_ren_comp xs]
-    | ty a xs => simp only [Args.ren,ren_comp a,args_ren_comp xs]
+    | nat x xs => simp only [Args.renAll,Ix.ren_comp,args_renAll_comp xs]
+    | ty a xs => simp only [Args.renAll,renAll_comp a,args_renAll_comp xs]
   termination_by structural xs
 end
 
-private theorem ren_arrow (ν τ q a b) :
-    ren ν τ (arrow q a b) = arrow q (ren ν τ a) (ren ν τ b) := by
-  have eq : ren ν τ a = .base .nat ↔ a = .base .nat := by
-    cases a <;> simp [ren]
+theorem ren_comp (a : Ty) (ν τ μ υ) :
+    ren ν τ (ren μ υ a) = ren (ν ∘ μ) (τ ∘ υ) a :=
+  renAll_comp a ν τ id μ υ id
+
+private theorem ren_arrow (ν τ κ q a b) :
+    renAll ν τ κ (arrow q a b) = arrow q (renAll ν τ κ a) (renAll ν τ κ b) := by
+  have eq : renAll ν τ κ a = .base .nat ↔ a = .base .nat := by
+    cases a <;> simp [renAll]
   simp only [arrow,eq]
   split
-  · simp only [ren,weaken,ren_comp]
+  · simp only [renAll,weaken,ren,renAll_comp]
     rfl
   · rfl
 
 mutual
-  theorem normal_ren (ν τ a) : normal (ren ν τ a) = ren ν τ (normal a) := by
+  theorem normal_renAll (ν τ κ a) : normal (renAll ν τ κ a) = renAll ν τ κ (normal a) := by
     cases a with
     | base | tvar => rfl
-    | family p xs => exact congrArg (Ty.family p) (args_normal_ren _ _ xs)
-    | lt | ne => simp only [normal,ren,Ix.normal_ren]
-    | pi _ b | allTy b => simp only [normal,ren,normal_ren _ _ b]
-    | arr _ a b => simp only [normal,ren,normal_ren _ _ a,normal_ren _ _ b,ren_arrow]
-    | both a b => simp only [normal,ren,normal_ren _ _ a,normal_ren _ _ b]
-    | neg a => exact congrArg Ty.neg (normal_ren _ _ a)
+    | family p xs => exact congrArg (Ty.family p) (args_normal_renAll _ _ _ xs)
+    | lt | ne | motive => simp only [normal,renAll,Ix.normal_ren]
+    | pi _ b | allTy b | allMotive b => simp only [normal,renAll,normal_renAll _ _ _ b]
+    | arr _ a b =>
+      simp only [normal,renAll,normal_renAll _ _ _ a,normal_renAll _ _ _ b,ren_arrow]
+    | both a b => simp only [normal,renAll,normal_renAll _ _ _ a,normal_renAll _ _ _ b]
+    | neg a => exact congrArg Ty.neg (normal_renAll _ _ _ a)
   termination_by structural a
 
-  theorem args_normal_ren (ν τ xs) : (Args.ren ν τ xs).normal = xs.normal.ren ν τ := by
+  theorem args_normal_renAll (ν τ κ xs) :
+      (Args.renAll ν τ κ xs).normal = xs.normal.renAll ν τ κ := by
     cases xs with
     | nil => rfl
-    | nat x xs => simp only [Args.ren,Args.normal,Ix.normal_ren,args_normal_ren _ _ xs]
-    | ty a xs => simp only [Args.ren,Args.normal,normal_ren _ _ a,args_normal_ren _ _ xs]
+    | nat x xs => simp only [Args.renAll,Args.normal,Ix.normal_ren,args_normal_renAll _ _ _ xs]
+    | ty a xs => simp only [Args.renAll,Args.normal,normal_renAll _ _ _ a,args_normal_renAll _ _ _ xs]
   termination_by structural xs
 end
+
+theorem normal_ren (ν τ a) : normal (ren ν τ a) = ren ν τ (normal a) :=
+  normal_renAll ν τ id a
 
 mutual
   theorem normal_idem (a) : normal (normal a) = normal a := by
     cases a with
     | base | tvar => rfl
     | family p xs => exact congrArg (Ty.family p) (args_normal_idem xs)
-    | lt | ne => simp only [normal,Ix.normal_idem]
-    | pi _ b | allTy b => simp only [normal,normal_idem b]
+    | lt | ne | motive => simp only [normal,Ix.normal_idem]
+    | pi _ b | allTy b | allMotive b => simp only [normal,normal_idem b]
     | arr q a b =>
       rw [normal,arrow]
       split
@@ -363,46 +469,67 @@ private theorem lift_env_eq {α : Type} (x : α) (ρ : Nat → α) (ν : Nat →
   cases i <;> rfl
 
 mutual
-  theorem ren_ok (v R ρ δ ν τ a) :
-      holds v R ρ (ren ν τ a) δ ↔ holds v R (ρ ∘ ν) a (δ ∘ τ) := by
+  theorem renAll_ok (v R ρ δ μ ν τ κ a) :
+      holds v R ρ (renAll ν τ κ a) δ μ ↔ holds v R (ρ ∘ ν) a (δ ∘ τ) (μ ∘ κ) := by
     cases a with
     | base | tvar => rfl
-    | family p xs => exact Iff.of_eq (congrArg (R p) (args_ren v R ρ δ ν τ xs))
-    | lt x y | ne x y => simp only [ren,holds,eval_replace]; rfl
+    | family p xs => exact Iff.of_eq (congrArg (R p) (args_renAll v R ρ δ μ ν τ κ xs))
+    | lt | ne | motive => simp only [renAll,holds,eval_replace]; rfl
     | pi q b =>
-      simp only [ren,holds]
+      simp only [renAll,holds]
       apply forall_congr'
       intro n
-      rw [ren_ok v R _ δ _ τ b,lift_env_eq]
+      rw [renAll_ok v R _ δ μ _ τ κ b,lift_env_eq]
     | allTy b =>
-      simp only [ren,holds]
+      simp only [renAll,holds]
       apply forall_congr'
       intro P
-      rw [ren_ok v R ρ _ ν _ b,lift_env_eq]
-    | arr q a b => exact imp_congr (ren_ok v R ρ δ ν τ a) (ren_ok v R ρ δ ν τ b)
-    | both a b => exact and_congr (ren_ok v R ρ δ ν τ a) (ren_ok v R ρ δ ν τ b)
-    | neg a => exact not_congr (ren_ok v R ρ δ ν τ a)
+      rw [renAll_ok v R ρ _ μ ν _ κ b,lift_env_eq]
+    | allMotive b =>
+      simp only [renAll,holds]
+      apply forall_congr'
+      intro P
+      rw [renAll_ok v R ρ δ _ ν τ _ b,lift_env_eq]
+    | arr q a b => exact imp_congr (renAll_ok v R ρ δ μ ν τ κ a) (renAll_ok v R ρ δ μ ν τ κ b)
+    | both a b => exact and_congr (renAll_ok v R ρ δ μ ν τ κ a) (renAll_ok v R ρ δ μ ν τ κ b)
+    | neg a => exact not_congr (renAll_ok v R ρ δ μ ν τ κ a)
   termination_by structural a
 
-  theorem args_ren (v R ρ δ ν τ xs) :
-      arguments v R ρ δ (Args.ren ν τ xs) = arguments v R (ρ ∘ ν) (δ ∘ τ) xs := by
+  theorem args_renAll (v R ρ δ μ ν τ κ xs) :
+      arguments v R ρ δ μ (Args.renAll ν τ κ xs) =
+        arguments v R (ρ ∘ ν) (δ ∘ τ) (μ ∘ κ) xs := by
     cases xs with
     | nil => rfl
     | nat x xs =>
-      simp only [Args.ren,arguments,args_ren v R ρ δ ν τ xs,eval_replace]
+      simp only [Args.renAll,arguments,args_renAll v R ρ δ μ ν τ κ xs,eval_replace]
       rfl
     | ty a xs =>
-      simp only [Args.ren,arguments,args_ren v R ρ δ ν τ xs,ren_ok v R ρ δ ν τ a]
+      simp only [Args.renAll,arguments,args_renAll v R ρ δ μ ν τ κ xs,
+        renAll_ok v R ρ δ μ ν τ κ a]
   termination_by structural xs
 end
 
-theorem weakening (v R ρ n a) (δ : Props := v) :
-    holds v R (Core.cons n ρ) (weaken a) δ ↔ holds v R ρ a δ :=
-  ren_ok v R (Core.cons n ρ) δ Nat.succ id a
+theorem ren_ok (v R ρ δ ν τ a) (μ : Motives := noMotives) :
+    holds v R ρ (ren ν τ a) δ μ ↔ holds v R (ρ ∘ ν) a (δ ∘ τ) μ :=
+  renAll_ok v R ρ δ μ ν τ id a
 
-theorem weakening_ty (v R ρ δ P a) :
-    holds v R ρ (weakenTy a) (Core.cons P δ) ↔ holds v R ρ a δ :=
-  ren_ok v R ρ (Core.cons P δ) id Nat.succ a
+theorem weakening (v R ρ n a) (δ : Props := v) (μ : Motives := noMotives) :
+    holds v R (Core.cons n ρ) (weaken a) δ μ ↔ holds v R ρ a δ μ :=
+  ren_ok v R (Core.cons n ρ) δ Nat.succ id a μ
+
+theorem weakening_ty (v R ρ δ P a) (μ : Motives := noMotives) :
+    holds v R ρ (weakenTy a) (Core.cons P δ) μ ↔ holds v R ρ a δ μ :=
+  ren_ok v R ρ (Core.cons P δ) id Nat.succ a μ
+
+theorem weakening_motive (v R ρ δ μ P a) :
+    holds v R ρ (weakenMotive a) δ (Core.cons P μ) ↔ holds v R ρ a δ μ :=
+  renAll_ok v R ρ δ (Core.cons P μ) id id Nat.succ a
+
+theorem liftFree_ok (v R ρ δ μ n x a) :
+    holds v R (Core.cons x (Core.cons n ρ)) (liftFree a) δ μ ↔
+      holds v R (Core.cons x ρ) a δ μ := by
+  rw [liftFree,ren_ok v R _ _ _ _ _ μ,lift_env_eq]
+  rfl
 
 private theorem lift_nat_eq (ρ n σ) :
     eval (Core.cons n ρ) ∘ lift σ = Core.cons n (eval ρ ∘ σ) := by
@@ -412,111 +539,197 @@ private theorem lift_nat_eq (ρ n σ) :
   | succ j => exact eval_shift ρ n (σ j)
 
 mutual
-  theorem substitute_both (v R ρ δ σ τ a) :
-      holds v R ρ (mixed σ τ a) δ ↔
-        holds v R (eval ρ ∘ σ) a (fun i => holds v R ρ (τ i) δ) := by
+  theorem mixed_ok (v R ρ δ μ σ τ a) :
+      holds v R ρ (mixed σ τ a) δ μ ↔
+        holds v R (eval ρ ∘ σ) a (fun i => holds v R ρ (τ i) δ μ) μ := by
     cases a with
     | base | tvar => rfl
-    | family p xs => exact Iff.of_eq (congrArg (R p) (args_mixed v R ρ δ σ τ xs))
-    | lt x y | ne x y => simp only [mixed,holds,eval_replace]
+    | family p xs => exact Iff.of_eq (congrArg (R p) (args_mixed v R ρ δ μ σ τ xs))
+    | lt | ne | motive => simp only [mixed,holds,eval_replace]
     | pi q b =>
       simp only [mixed,holds]
       apply forall_congr'
       intro n
-      have eq : (fun i => holds v R (Core.cons n ρ) ((weaken ∘ τ) i) δ) =
-          (fun i => holds v R ρ (τ i) δ) :=
-        funext fun i => propext (weakening v R ρ n (τ i) δ)
-      rw [substitute_both v R _ δ _ _ b,lift_nat_eq,eq]
+      have eq : (fun i => holds v R (Core.cons n ρ) ((weaken ∘ τ) i) δ μ) =
+          (fun i => holds v R ρ (τ i) δ μ) :=
+        funext fun i => propext (weakening v R ρ n (τ i) δ μ)
+      rw [mixed_ok v R _ δ μ _ _ b,lift_nat_eq,eq]
     | allTy b =>
       simp only [mixed,holds]
       apply forall_congr'
       intro P
-      have eq : (fun i => holds v R ρ (Core.cons (Ty.tvar 0) (weakenTy ∘ τ) i) (Core.cons P δ)) =
-          Core.cons P (fun i => holds v R ρ (τ i) δ) := by
+      have eq : (fun i => holds v R ρ (Core.cons (Ty.tvar 0) (weakenTy ∘ τ) i) (Core.cons P δ) μ) =
+          Core.cons P (fun i => holds v R ρ (τ i) δ μ) := by
         funext i
         cases i with
         | zero => rfl
-        | succ i => exact propext (weakening_ty v R ρ δ P (τ i))
-      rw [substitute_both v R ρ _ σ _ b,eq]
-    | arr q a b => exact imp_congr (substitute_both v R ρ δ σ τ a) (substitute_both v R ρ δ σ τ b)
-    | both a b => exact and_congr (substitute_both v R ρ δ σ τ a) (substitute_both v R ρ δ σ τ b)
-    | neg a => exact not_congr (substitute_both v R ρ δ σ τ a)
+        | succ i => exact propext (weakening_ty v R ρ δ P (τ i) μ)
+      rw [mixed_ok v R ρ _ μ σ _ b,eq]
+    | allMotive b =>
+      simp only [mixed,holds]
+      apply forall_congr'
+      intro P
+      have eq : (fun i => holds v R ρ ((weakenMotive ∘ τ) i) δ (Core.cons P μ)) =
+          (fun i => holds v R ρ (τ i) δ μ) :=
+        funext fun i => propext (weakening_motive v R ρ δ μ P (τ i))
+      rw [mixed_ok v R ρ δ _ σ _ b,eq]
+    | arr q a b => exact imp_congr (mixed_ok v R ρ δ μ σ τ a) (mixed_ok v R ρ δ μ σ τ b)
+    | both a b => exact and_congr (mixed_ok v R ρ δ μ σ τ a) (mixed_ok v R ρ δ μ σ τ b)
+    | neg a => exact not_congr (mixed_ok v R ρ δ μ σ τ a)
   termination_by structural a
 
-  theorem args_mixed (v R ρ δ σ τ xs) :
-      arguments v R ρ δ (Args.mixed σ τ xs) =
-        arguments v R (eval ρ ∘ σ) (fun i => holds v R ρ (τ i) δ) xs := by
+  theorem args_mixed (v R ρ δ μ σ τ xs) :
+      arguments v R ρ δ μ (Args.mixed σ τ xs) =
+        arguments v R (eval ρ ∘ σ) (fun i => holds v R ρ (τ i) δ μ) μ xs := by
     cases xs with
     | nil => rfl
-    | nat x xs => simp only [Args.mixed,arguments,args_mixed v R ρ δ σ τ xs,eval_replace]
+    | nat x xs => simp only [Args.mixed,arguments,args_mixed v R ρ δ μ σ τ xs,eval_replace]
     | ty a xs =>
-      simp only [Args.mixed,arguments,args_mixed v R ρ δ σ τ xs,substitute_both v R ρ δ σ τ a]
+      simp only [Args.mixed,arguments,args_mixed v R ρ δ μ σ τ xs,mixed_ok v R ρ δ μ σ τ a]
   termination_by structural xs
 end
 
-theorem substitute (v R ρ σ a) (δ : Props := v) :
-    holds v R ρ (map σ a) δ ↔ holds v R (eval ρ ∘ σ) a δ :=
-  substitute_both v R ρ δ σ Ty.tvar a
+theorem substitute_both (v R ρ δ σ τ a) (μ : Motives := noMotives) :
+    holds v R ρ (mixed σ τ a) δ μ ↔
+      holds v R (eval ρ ∘ σ) a (fun i => holds v R ρ (τ i) δ μ) μ :=
+  mixed_ok v R ρ δ μ σ τ a
 
-theorem instantiate (v R ρ b x) (δ : Props := v) :
-    holds v R ρ (inst b x) δ ↔ holds v R (Core.cons (eval ρ x) ρ) b δ := by
-  rw [inst,substitute v R ρ _ b δ]
+theorem substitute (v R ρ σ a) (δ : Props := v) (μ : Motives := noMotives) :
+    holds v R ρ (map σ a) δ μ ↔ holds v R (eval ρ ∘ σ) a δ μ :=
+  mixed_ok v R ρ δ μ σ Ty.tvar a
+
+theorem instantiate (v R ρ b x) (δ : Props := v) (μ : Motives := noMotives) :
+    holds v R ρ (inst b x) δ μ ↔ holds v R (Core.cons (eval ρ x) ρ) b δ μ := by
+  rw [inst,substitute v R ρ _ b δ μ]
   have eq : eval ρ ∘ Core.cons x Ix.var = Core.cons (eval ρ x) ρ := by
     funext i
     cases i <;> rfl
   rw [eq]
 
-theorem instantiate_ty (v R ρ δ b a) :
-    holds v R ρ (instTy b a) δ ↔ holds v R ρ b (Core.cons (holds v R ρ a δ) δ) := by
-  rw [instTy,substitute_both]
-  have eq : (fun i => holds v R ρ (Core.cons a Ty.tvar i) δ) =
-      Core.cons (holds v R ρ a δ) δ := by
+theorem instantiate_ty (v R ρ δ b a) (μ : Motives := noMotives) :
+    holds v R ρ (instTy b a) δ μ ↔ holds v R ρ b (Core.cons (holds v R ρ a δ μ) δ) μ := by
+  rw [instTy,mixed_ok]
+  have eq : (fun i => holds v R ρ (Core.cons a Ty.tvar i) δ μ) =
+      Core.cons (holds v R ρ a δ μ) δ := by
     funext i
     cases i <;> rfl
   rw [eq]
   rfl
 
-theorem nat_arrow (v R ρ δ q b) :
-    holds v R ρ (.pi q (weaken b)) δ ↔
-      (holds v R ρ (.base .nat) δ → holds v R ρ b δ) :=
-  ⟨fun h _ => (weakening v R ρ 0 b δ).mp (h 0),
-   fun h n => (weakening v R ρ n b δ).mpr (h trivial)⟩
-
-theorem arrow_ok (v R ρ δ q a b) :
-    holds v R ρ (arrow q a b) δ ↔ (holds v R ρ a δ → holds v R ρ b δ) := by
-  unfold arrow
-  split
-  · subst a; exact nat_arrow _ _ _ _ _ _
-  · rfl
+-- Interpret the formal natural argument in slot 0. Ambient indices,
+-- types and other unary predicates can all occur in p.
+def motiveValue (v : Props) (R : Relations) (ρ : Env) (δ : Props) (μ : Motives) (p : Ty) : Nat → Prop :=
+  fun n => holds v R (Core.cons n ρ) p δ μ
 
 mutual
-  theorem normal_ok (v R ρ δ a) :
-      holds v R ρ (normal a) δ ↔ holds v R ρ a δ := by
+  theorem substitute_motives (v R ρ δ μ π a) :
+      holds v R ρ (motives π a) δ μ ↔
+        holds v R ρ a δ (motiveValue v R ρ δ μ ∘ π) := by
     cases a with
-    | base | tvar => rfl
-    | family p xs => exact Iff.of_eq (congrArg (R p) (args_normal v R ρ δ xs))
-    | lt x y | ne x y => simp only [normal,holds,Ix.eval_normal]
-    | pi q b => exact forall_congr' fun n => normal_ok v R (Core.cons n ρ) δ b
-    | allTy b => exact forall_congr' fun P => normal_ok v R ρ (Core.cons P δ) b
+    | base | tvar | lt | ne => rfl
+    | motive i x => exact instantiate v R ρ (π i) x δ μ
+    | family p xs => exact Iff.of_eq (congrArg (R p) (args_motives v R ρ δ μ π xs))
+    | pi q b =>
+      simp only [motives,holds]
+      apply forall_congr'
+      intro n
+      have eq : motiveValue v R (Core.cons n ρ) δ μ ∘ (liftFree ∘ π) =
+          motiveValue v R ρ δ μ ∘ π :=
+        funext fun i => funext fun x => propext (liftFree_ok v R ρ δ μ n x (π i))
+      rw [substitute_motives v R _ δ μ _ b,eq]
+    | allTy b =>
+      simp only [motives,holds]
+      apply forall_congr'
+      intro P
+      have eq : motiveValue v R ρ (Core.cons P δ) μ ∘ (weakenTy ∘ π) =
+          motiveValue v R ρ δ μ ∘ π :=
+        funext fun i => funext fun x =>
+          propext (weakening_ty v R (Core.cons x ρ) δ P (π i) μ)
+      rw [substitute_motives v R ρ _ μ _ b,eq]
+    | allMotive b =>
+      simp only [motives,holds]
+      apply forall_congr'
+      intro P
+      have eq : motiveValue v R ρ δ (Core.cons P μ) ∘
+          Core.cons (.motive 0 (.var 0)) (weakenMotive ∘ π) =
+          Core.cons P (motiveValue v R ρ δ μ ∘ π) := by
+        funext i
+        cases i with
+        | zero => rfl
+        | succ i =>
+          funext x
+          exact propext (weakening_motive v R (Core.cons x ρ) δ μ P (π i))
+      rw [substitute_motives v R ρ δ _ _ b,eq]
     | arr q a b =>
-      rw [normal,arrow_ok]
-      exact imp_congr (normal_ok v R ρ δ a) (normal_ok v R ρ δ b)
-    | both a b => exact and_congr (normal_ok v R ρ δ a) (normal_ok v R ρ δ b)
-    | neg a => exact not_congr (normal_ok v R ρ δ a)
+      exact imp_congr (substitute_motives v R ρ δ μ π a) (substitute_motives v R ρ δ μ π b)
+    | both a b =>
+      exact and_congr (substitute_motives v R ρ δ μ π a) (substitute_motives v R ρ δ μ π b)
+    | neg a => exact not_congr (substitute_motives v R ρ δ μ π a)
   termination_by structural a
 
-  theorem args_normal (v R ρ δ xs) :
-      arguments v R ρ δ (Args.normal xs) = arguments v R ρ δ xs := by
+  theorem args_motives (v R ρ δ μ π xs) :
+      arguments v R ρ δ μ (Args.motives π xs) =
+        arguments v R ρ δ (motiveValue v R ρ δ μ ∘ π) xs := by
     cases xs with
     | nil => rfl
-    | nat x xs => simp only [Args.normal,arguments,args_normal v R ρ δ xs,Ix.eval_normal]
-    | ty a xs => simp only [Args.normal,arguments,args_normal v R ρ δ xs,normal_ok v R ρ δ a]
+    | nat x xs => simp only [Args.motives,arguments,args_motives v R ρ δ μ π xs]
+    | ty a xs =>
+      simp only [Args.motives,arguments,args_motives v R ρ δ μ π xs,substitute_motives v R ρ δ μ π a]
   termination_by structural xs
 end
 
-theorem conversion {a b} (same : normal a = normal b) (v R ρ δ) :
-    holds v R ρ a δ ↔ holds v R ρ b δ := by
-  rw [← normal_ok v R ρ δ a,same,normal_ok]
+theorem instantiate_motive (v R ρ δ μ b p) :
+    holds v R ρ (instMotive b p) δ μ ↔
+      holds v R ρ b δ (Core.cons (motiveValue v R ρ δ μ p) μ) := by
+  rw [instMotive,substitute_motives]
+  have eq : motiveValue v R ρ δ μ ∘ Core.cons p (fun i => .motive i (.var 0)) =
+      Core.cons (motiveValue v R ρ δ μ p) μ := by
+    funext i
+    cases i <;> rfl
+  rw [eq]
+
+theorem nat_arrow (v R ρ δ q b) (μ : Motives := noMotives) :
+    holds v R ρ (.pi q (weaken b)) δ μ ↔
+      (holds v R ρ (.base .nat) δ μ → holds v R ρ b δ μ) :=
+  ⟨fun h _ => (weakening v R ρ 0 b δ μ).mp (h 0),
+   fun h n => (weakening v R ρ n b δ μ).mpr (h trivial)⟩
+
+theorem arrow_ok (v R ρ δ q a b) (μ : Motives := noMotives) :
+    holds v R ρ (arrow q a b) δ μ ↔ (holds v R ρ a δ μ → holds v R ρ b δ μ) := by
+  unfold arrow
+  split
+  · subst a; exact nat_arrow v R ρ δ q b μ
+  · rfl
+
+mutual
+  theorem normal_ok (v R ρ δ a) (μ : Motives := noMotives) :
+      holds v R ρ (normal a) δ μ ↔ holds v R ρ a δ μ := by
+    cases a with
+    | base | tvar => rfl
+    | family p xs => exact Iff.of_eq (congrArg (R p) (args_normal v R ρ δ μ xs))
+    | lt | ne | motive => simp only [normal,holds,Ix.eval_normal]
+    | pi q b => exact forall_congr' fun n => normal_ok v R (Core.cons n ρ) δ b μ
+    | allTy b => exact forall_congr' fun P => normal_ok v R ρ (Core.cons P δ) b μ
+    | allMotive b => exact forall_congr' fun P => normal_ok v R ρ δ b (Core.cons P μ)
+    | arr q a b =>
+      rw [normal,arrow_ok v R ρ δ _ _ _ μ]
+      exact imp_congr (normal_ok v R ρ δ a μ) (normal_ok v R ρ δ b μ)
+    | both a b => exact and_congr (normal_ok v R ρ δ a μ) (normal_ok v R ρ δ b μ)
+    | neg a => exact not_congr (normal_ok v R ρ δ a μ)
+  termination_by structural a
+
+  theorem args_normal (v R ρ δ μ xs) :
+      arguments v R ρ δ μ (Args.normal xs) = arguments v R ρ δ μ xs := by
+    cases xs with
+    | nil => rfl
+    | nat x xs => simp only [Args.normal,arguments,args_normal v R ρ δ μ xs,Ix.eval_normal]
+    | ty a xs => simp only [Args.normal,arguments,args_normal v R ρ δ μ xs,normal_ok v R ρ δ a μ]
+  termination_by structural xs
+end
+
+theorem conversion {a b} (same : normal a = normal b) (v R ρ δ) (μ : Motives := noMotives) :
+    holds v R ρ a δ μ ↔ holds v R ρ b δ μ := by
+  rw [← normal_ok v R ρ δ a μ,same,normal_ok v R ρ δ b μ]
 
 -- The original unary predicate model is the singleton natural spine.
 def unary (S : Nat → Nat → Prop) : Relations
@@ -539,6 +752,25 @@ example : instTy (.allTy (.pi .one (.tvar 1)))
 example : normal (instTy (.arr .one (.tvar 0) (.pred 3 (.var 0))) (.base .nat)) =
     .pi .one (.pred 3 (.var 1)) := rfl
 
+-- A type argument that mentions an ambient motive keeps referring to
+-- that motive under a new quantifier.
+example : instTy (.allMotive (.tvar 0)) (.motive 0 (.lit 3)) =
+    .allMotive (.motive 1 (.lit 3)) := rfl
+
+-- A nested natural, type and motive binder must each shift just its
+-- own free variables. The locally bound predicate remains untouched.
+example : instMotive
+    (.allMotive (.allTy (.pi .zero (.both (.motive 0 (.var 0)) (.motive 1 (.var 0))))))
+    (.family 1 (.nat (.var 1) (.ty (.tvar 0) (.ty (.motive 0 (.var 0)) .nil)))) =
+    .allMotive (.allTy (.pi .zero (.both (.motive 0 (.var 0))
+      (.family 1 (.nat (.var 1) (.ty (.tvar 1) (.ty (.motive 1 (.var 0)) .nil))))))) := rfl
+
+#print axioms instMotive_weakenMotive
+#print axioms renAll_ok
+#print axioms weakening_motive
+#print axioms liftFree_ok
+#print axioms substitute_motives
+#print axioms instantiate_motive
 #print axioms normal_ren
 #print axioms normal_idem
 #print axioms mixed_ren

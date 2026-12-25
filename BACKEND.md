@@ -38,7 +38,8 @@ No proof can supply an interface or choose a cached revision.
 
 Given a checked source signature and an explicit [LF graph](LF.md#replaying-compiled-lf-evidence),
 the [standalone checker](src/verify.rs) can expose and replay each step of
-a typing derivation. Try `apply`, `swap`, `additive`, `dependent` or `push`.
+a typing derivation. Try `apply`, `swap`, `additive`, `dependent`, `push` or
+[`transpose`](#erased-motives).
 
 ```sh
 cargo build --release --locked
@@ -150,8 +151,7 @@ open expression `add n 1` structurally. It folds closed subexpressions
 of `add` and `mul`. Every literal and intermediate result must fit in
 256 bits. These operations are supported in indices and erased
 natural arguments. When the result depends on a live natural input,
-supply a variable or literal. Higher-order family parameters and
-general LF conversion remain outside this checker.
+supply a variable or literal.
 
 Natural domains bind indices with grades `0`, `1` or `w`. A type
 argument can contain free indices. Substituting `vec n a` under a
@@ -176,6 +176,38 @@ The [negative check](tests/event_proofs.py) keeps the goal fixed and
 changes the argument to 1. The public plan then requires `1 = 0`, so
 no private record can satisfy it.
 
+### Erased motives
+
+Set `p=examples/transpose.no` in the [event commands](#fixed-width-events).
+The synthesized proof passes a type family, called a motive, to the
+library's indexed fold.
+
+```no
+transpose = n m a x =>
+  fold x (i => vec m (vec i a)) (replicate m nil) (k => zipWith cons).
+```
+
+The checker specializes `pi (0 p : nat -> type)` at the supplied
+lambda. At the base, `p 0` becomes `vec m (vec 0 a)`. For the step,
+`p k` and `p (add k 1)` describe columns before and after one row.
+The result `p n` is `vec m (vec n a)`. The free width `m` and element
+type `a` keep their meanings under the step binder. The fold consumes
+the input `x` exactly once. The motive consumes nothing.
+
+| Rule | What the row establishes |
+| --- | --- |
+| `mall`, `mbind`, `mintro` | Quantify over an erased unary family, extend the environment and check the body without changing the footprint. |
+| `mref` | Left counts intervening motive binders. Right points to the natural argument. |
+| `minst` | Left identifies the function. Right describes the lambda body under one extra natural binder. Check it against the graph and substitute it at every occurrence of the bound family. |
+
+The motive must be an explicit graph lambda over one natural, with a
+supported object type as its body. A bare family name, a family of
+another kind or general LF conversion remains outside this fragment.
+The proof establishes typing and linear usage relative to the opaque
+library declarations. Proving that every output cell equals the
+corresponding transposed input cell would require specifications of
+the library operations and a separate correctness argument.
+
 ### Proving typing and linear usage
 
 Continue with the graph, source and events above. The prover reads the
@@ -195,6 +227,10 @@ claim=$("$replay" --prove-fri "$root" "$d/plan" "$d/open" "$d/nonce" "$d/proof")
 "$replay" --verify-projection "$root" "$d/plan" "$d/open" "$d/nonce" "$claim" "$d/proof"
 "$lean" --link-events "$d/graph" "$p" "$d/plan" "$d/open"
 ```
+
+The [transpose test](tests/event_proofs.py) checks the default residual
+layout and the `--expanded` layout against the same commitment, with
+both full and compact openings.
 
 [EventProof.lean](formal/EventProof.lean) builds the plan from the public
 graph and [decoded signature](formal/EventText.lean). It resolves names
@@ -217,9 +253,9 @@ linear resources. If the goal is `a`, the second plan requires the
 distinct atom indices for `a` and `b` to be equal. Only the first plan
 can pass. The types and addresses are public. Lexical lookup and
 annotation still run on the host. So do substitution and normalization.
-A type or index application compares the instantiated result with
-the demanded type.
-Type abstraction and instantiation contribute no new resource equations.
+A type, index or motive application compares the instantiated result
+with the demanded type. Abstracting over or supplying an erased type
+or motive leaves the resource equations unchanged.
 
 Each footprint carries a weight and a count. The nearest linear binder
 weighs 1, the next 2, and so on. Application adds both numbers. Additive
@@ -570,7 +606,8 @@ environment link, a repeated linear key, unequal branch residuals, a
 fabricated type, a wrong constructor reduction and a changed public goal.
 Require fixed-width commitments and a verifier that reads the statement
 or an agreed digest plus the proof, with no linear pass over the trace.
-`transpose.no` is the first larger target once dependent conversion works.
+The [transpose example](#erased-motives) now runs through both event
+checking and arithmetic replay using an opaque vector library.
 
 [Measurements](PERFORMANCE.md) separate arithmetic replay from the field
 transforms. Neither microbenchmark is a proof of general LF checking.

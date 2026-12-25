@@ -124,7 +124,7 @@ def refute(graph, label, *, typing=False):
         run(lean, "--link-events", dag, source, plan, full, reject=True)
 
 
-def prove(source, text, name):
+def prove(source, text, name, *, both_layouts=False):
     compile_term(source, text)
     plan.write_text(run(lean, "--event-plan", dag, source))
     rows.write_text(run(checker, "--events", dag, source))
@@ -137,9 +137,17 @@ def prove(source, text, name):
     nonce, proof = root / (name + ".nonce"), root / (name + ".proof")
     pin = run(replay, "--commit", plan, short, nonce).strip()
     claim = run(replay, "--prove-fri", pin, plan, full, nonce, proof).strip()
+    proofs = [(claim, proof)]
+    if both_layouts:
+        expanded = root / (name + ".expanded")
+        opening = (pin, plan, short, nonce)
+        other = run(replay, "--prove-fri", "--expanded", *opening, expanded).strip()
+        proofs.append((other, expanded))
+        run(replay, "--verify-projection", *opening, claim, expanded, reject=True)
     for record in (full, short):
         assert run(lean, "--link-events", dag, source, plan, record).strip() == "accept event link"
-        run(replay, "--verify-projection", pin, plan, record, nonce, claim, proof)
+        for public, artifact in proofs:
+            run(replay, "--verify-projection", pin, plan, record, nonce, public, artifact)
     fields = full.read_text().split()
     fields[-1] = str(int(fields[-1]) ^ 1)
     full.write_text(" ".join(fields) + "\n")
@@ -153,6 +161,38 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in ("apply", "swap", "additive", "dependent", "push"):
         example = examples / (name + ".no")
         prove(example, run(no, "--proof", example), name)
+    example = examples / "transpose.no"
+    prove(example, run(no, "--proof", example), "transpose", both_layouts=True)
+
+    # The motive captures f, x and m. Each must shift under the
+    # remaining family, type and natural binders. Both uses of i become k.
+    source.write_text("grid : type -> nat -> type. "
+                      "assemble : pi (0 p q : nat -> type) (0 a : type) (0 n : nat). p n & q n & a. "
+                      "%synth use : pi (0 f : nat -> type) (0 x : type) (0 m : nat) "
+                      "(0 g : nat -> type) (0 b : type) (0 k : nat). "
+                      "grid (grid (x & f k) k) m & g k & b.")
+    prove(source, "use = f x m => assemble (i => grid (grid (x & f i) i) m).", "capture")
+
+    # Neither choosing f in the motive nor passing y instead of x
+    # changes any resource equation. Both change the demanded fiber.
+    source.write_text("pick : pi (0 p : nat -> type) (0 n : nat). p n. "
+                      "%synth use : pi (0 f g : nat -> type) (0 x y : nat). g x.")
+    prove(source, "use = f g x y => pick (i => g i) x.", "motive")
+    graph = dag.read_text()
+    refute(graph.replace("\nvar 3\n", "\nvar 4\n"), "wrong motive", typing=True)
+    refute(inner_argument(graph), "wrong motive argument", typing=True)
+
+    # Change just the required grade of the step function after
+    # specialization. The unchanged partial application has no free uses.
+    step = ("p : nat -> type. step : pi (0 q : nat -> type). "
+            "(pi (0 i : nat). q i -o q (add i 1)) -> q 0. "
+            "%synth use : (pi (0 i : nat). p i -o p (add i 1)) -> p 0.")
+    source.write_text(step)
+    header, *nodes = compile_term(source, "use = step (i => p i).").splitlines()
+    source.write_text(step.replace("-> p 0.", "-o p 0."))
+    target = int(nodes[-1].split()[2])
+    nodes[target] = nodes[target].replace("arrow w ", "arrow 1 ")
+    refute("\n".join([header, *nodes]) + "\n", "step grade", typing=True)
 
     # Changing the witness k 0 to k 1 preserves every linear use.
     # Build a canonical graph for the wrong fiber by inserting the
