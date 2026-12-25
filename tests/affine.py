@@ -151,6 +151,21 @@ with tempfile.TemporaryDirectory() as tmp:
     for root in ("1", "(-1)"):
         check(square.replace("ne z 0", f"ne {t} {root}"), ["unresolved"])
 
+    # At x=2-z both products agree for every y. An order guard
+    # can rule that out, as can disjoint runs inside overlapping hulls.
+    other = "(sub 2 z)"
+    joint = (f"p : int -> int -> int -> type = x y z => {band('x')} & {band(other)} & "
+             f"not (ne (int_mul x y) (int_mul {other} y))")
+    query = ". %query all p (int_add X 1) (sub 3 Y) (int_add Z 2)."
+    check(joint+query, ["unresolved"])
+    roots = range(-4, 3)
+    check(joint+f" & lt x {other}"+query,
+          answers("p", ((x, 0, 2-t) for x,t in product(roots,repeat=2) if x<t)),
+          "--draw-answers")
+    holes = "".join(f" & ne {('x' if n%2 else other)} {number(n)}" for n in roots)
+    check(joint+holes+query,
+          answers("p", ((x, 0, 2-t) for x,t in product(roots,repeat=2) if not x%2 and t%2)))
+
     # The summand shared by both sides cancels. Its actual value
     # must fit even though it disappears from the final equation.
     m = 2**270 + 3

@@ -124,8 +124,12 @@ impl Delta {
         })
     }
 
+    fn separate(&self, other: &Self) -> bool {
+        self.root.is_some() && other.root.is_some() && self.root != other.root
+    }
+
     fn apply(self, p: &mut Pool, op: Op, other: Self, limit: usize) -> Option<Self> {
-        if self.root.is_some() && other.root.is_some() && self.root != other.root {
+        if self.separate(&other) {
             return None;
         }
         if !self.coefficient.fits(p, limit) || !other.coefficient.fits(p, limit) {
@@ -149,6 +153,97 @@ impl Delta {
             coefficient,
             bias,
         })
+    }
+}
+
+// Compare the two disjoint run lists in one direction. A reflection
+// reverses the traversal as well as swapping the physical endpoints.
+fn overlap(
+    p: &mut Pool,
+    r: &RankedRuns,
+    t: &RankedRuns,
+    view: affine::View,
+    left: &mut usize,
+) -> Option<bool> {
+    let (mut i, mut j) = (0, 0);
+    while let (Some((lo, hi)), Some((u, v))) = (r.span(p, i, false), t.span(p, j, view.reflected)) {
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            return None;
+        }
+        let a = view.eval(p, if view.reflected { v } else { u });
+        let b = view.eval(p, if view.reflected { u } else { v });
+        if p.less(hi, a) {
+            i += 1;
+        } else if p.less(b, lo) {
+            j += 1;
+        } else {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+type Identifications = HashMap<(Id, Id, bool, Word), bool>;
+struct Pair<'a> {
+    input: Id,
+    r: &'a Axis,
+    t: &'a Axis,
+    next: Delta,
+    prior: Delta,
+}
+impl Pair<'_> {
+    fn screen(
+        self,
+        probes: &mut singular::Probes,
+        s: &State,
+        p: &mut Pool,
+        cache: &mut Identifications,
+        left: &mut usize,
+    ) -> Option<Domain> {
+        let bias = magnitude::image(p, Op::Sub, &self.next.bias, &self.prior.bias);
+        if !magnitude::covers(p, &bias, probes.limit) {
+            return None;
+        }
+        // Equal slopes would also require equal constant terms.
+        if !bias.allows(p, zero()) {
+            return Some(bias);
+        }
+        let [b, a, q] = self.next.coefficient.0;
+        let [mut d, c, h] = self.prior.coefficient.0;
+        if q != zero() || h != zero() || a == zero() {
+            return None;
+        }
+        let sign = if a == c {
+            one()
+        } else if a == negate(p, c) {
+            negate(p, one())
+        } else {
+            return None;
+        };
+        p.sub(&mut d, b);
+        if !Domain::fits(p, d, probes.limit) {
+            return None;
+        }
+        let (offset, rem) = p.divide(d, a)?;
+        if rem != zero() {
+            return Some(bias);
+        }
+        let view = affine::View::unit(p, sign, offset)?;
+        let key = (self.r.root, self.t.root, view.reflected, offset);
+        let accepted = cache.entry(key).or_insert_with(|| {
+            let mark = p.mark();
+            let common = overlap(p, &self.r.runs, &self.t.runs, view, left);
+            p.rewind(mark);
+            match common {
+                Some(false) => true,
+                Some(true) => {
+                    probes.paired(s, p, [self.r.root, self.t.root, self.input], view, left)
+                }
+                None => false,
+            }
+        });
+        (*accepted).then_some(bias)
     }
 }
 
@@ -200,12 +295,16 @@ impl singular::Probes {
         values.insert(input, Delta::variable());
         let mut order = vec![input];
         let mut head = 0;
-        while head < order.len() {
+        let mut pairs = Vec::new();
+        let mut seen = HashSet::new();
+        let mut winner = None;
+        'walk: while head < order.len() {
             let current = order[head];
             head += 1;
             for ix in 0..self.readers.get(&current)?.len() {
                 *left = left.checked_sub(1)?;
-                let Relation::Define(e) = self.rules[self.readers[&current][ix]] else {
+                let index = self.readers[&current][ix];
+                let Relation::Define(e) = self.rules[index] else {
                     continue;
                 };
                 let [x, y, _] = e.ports;
@@ -243,6 +342,19 @@ impl singular::Probes {
                         continue;
                     }
                 }
+                // In an additive row with all three terms available,
+                // put contributions from a common pivot on the same side.
+                if e.op != Op::Mul {
+                    if let [Some(a), Some(b), Some(c)] = &readings {
+                        if a.separate(b) {
+                            if !a.separate(c) {
+                                readings[1] = None;
+                            } else if !b.separate(c) {
+                                readings[0] = None;
+                            }
+                        }
+                    }
+                }
                 let Some((slot, a, op, b)) = singular::orient(e, readings) else {
                     continue;
                 };
@@ -256,6 +368,18 @@ impl singular::Probes {
                     }
                     continue;
                 };
+                if next.separate(&prior) {
+                    if seen.insert(index) {
+                        pairs.push(Pair {
+                            r: seeds.get(&next.root?)?.1,
+                            t: seeds.get(&prior.root?)?.1,
+                            input,
+                            next,
+                            prior,
+                        });
+                    }
+                    continue;
+                }
                 let Some(delta) = next.apply(p, Op::Sub, prior, self.limit) else {
                     continue;
                 };
@@ -283,22 +407,34 @@ impl singular::Probes {
                         continue;
                     }
                 }
-                // The difference of slopes is a nonzero integer on
-                // every completion. Its quotient cannot exceed the
-                // largest absolute difference of constant terms.
-                let (lo, hi) = delta.bias.endpoints()?;
-                let neg = negate(p, lo);
-                let radius = if p.less(hi, neg) { neg } else { hi };
-                let mut range = Domain::default();
-                let low = negate(p, radius);
-                range.lower(p, low);
-                range.upper(p, radius);
-                let mut ranges: BTreeMap<_, _> =
-                    supplied.into_iter().map(|(i, v)| (i, v.bias)).collect();
-                ranges.insert(input, range);
-                return Some((input, ranges));
+                winner = Some(delta.bias);
+                break 'walk;
             }
         }
-        None
+        // Preserve the one-pivot choices first. Only one candidate per
+        // actual equation is retained, regardless of the number of ranks.
+        if winner.is_none() {
+            let mut cache = HashMap::new();
+            for pair in pairs {
+                *left = left.checked_sub(1)?;
+                if let Some(bound) = pair.screen(self, s, p, &mut cache, left) {
+                    winner = Some(bound);
+                    break;
+                }
+            }
+        }
+        // The difference of slopes is a nonzero integer on
+        // every completion. Its quotient cannot exceed the
+        // largest absolute difference of constant terms.
+        let (lo, hi) = winner?.endpoints()?;
+        let neg = negate(p, lo);
+        let radius = if p.less(hi, neg) { neg } else { hi };
+        let mut range = Domain::default();
+        let low = negate(p, radius);
+        range.lower(p, low);
+        range.upper(p, radius);
+        let mut ranges: BTreeMap<_, _> = supplied.into_iter().map(|(i, v)| (i, v.bias)).collect();
+        ranges.insert(input, range);
+        Some((input, ranges))
     }
 }

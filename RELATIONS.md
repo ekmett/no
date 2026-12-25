@@ -1834,6 +1834,36 @@ the cancellation in `(x−h)²` across a narrow range near a large
 The [recovery](formal/FiberRecovery.lean), [singular case](formal/ZeroProbe.lean)
 and [writer bounds](formal/WriterBounds.lean) laws cover these checks.
 
+### Comparing coefficients on two independent pivots
+
+Consider `x*y = z*y + w` with finite runs for `x` and `z`.
+Any solution with `x = z` must have `w = 0`. If the difference
+of the two constant terms excludes zero, the remaining input
+`y` is therefore unique for fixed values of the marked slots.
+
+The solver keeps comparisons of two pivots until the earlier
+single-pivot checks have failed. For linear coefficients with
+equal slope magnitudes, equal values require a translation or
+reflection between the two pivots. A fractional offset rules out
+equality. For an integer offset the solver compares the two sorted
+run lists, reversing the second list under reflection. Each paid
+comparison finds an overlap or advances at least one list. This
+takes at most the sum of their run counts.
+
+If the lists overlap, the solver represents both pivots using one
+symbol `T` and keeps the missing input `Y` independent. A probe
+can carry `A(T)*Y+B(T)` with both coefficients at most quadratic
+in `T`. It may cancel matching nonconstant parts before comparing
+values. For example, a guard `x < z` fails on the whole diagonal.
+If the singular case remains possible, that comparison supplies
+no choice. The solver remembers the result for this pair of
+original slots and signed view during the current walk.
+
+The [coefficient comparison](formal/FiberCross.lean),
+[run intersection](formal/RunIntersection.lean) and
+[symbolic readings](formal/ProbePlane.lean) laws justify these
+tests. The original equations and guards still check every row.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can

@@ -10,7 +10,7 @@ pub(super) struct Probes {
     pub(super) rules: Vec<Relation>,
     pub(super) readers: HashMap<Id, Vec<usize>>,
     supplied: Vec<Option<usize>>,
-    trail: Vec<(Id, Coeff)>,
+    trail: Vec<(Id, Plane)>,
 }
 
 // Direct evaluation or an additive inverse. The same observation
@@ -27,9 +27,52 @@ pub(super) fn orient<T>(e: Equation, readings: [Option<T>; 3]) -> Option<(Id, T,
     })
 }
 
-impl Coeff {
+// In a singular case one pivot T can remain free independently
+// of the missing input Y. Retain A(T)*Y+B(T) through the same
+// probe, including the older one-symbol case A = 0.
+#[derive(Clone, Copy)]
+struct Plane {
+    a: Coeff,
+    b: Coeff,
+}
+
+impl Plane {
+    fn term(b: Coeff) -> Self {
+        Self {
+            a: Coeff::constant(zero()),
+            b,
+        }
+    }
+    fn constant(n: Word) -> Self {
+        Self::term(Coeff::constant(n))
+    }
     fn scalar(self) -> Option<Word> {
-        (self.0[1] == zero() && self.0[2] == zero()).then_some(self.0[0])
+        (self.a.0 == [zero(); 3] && self.b.0[1] == zero() && self.b.0[2] == zero())
+            .then_some(self.b.0[0])
+    }
+    fn parallel(self, other: Self) -> bool {
+        self.a.0 == other.a.0 && self.b.0[1..] == other.b.0[1..]
+    }
+    fn fits(self, p: &Pool, limit: usize) -> bool {
+        self.a.fits(p, limit) && self.b.fits(p, limit)
+    }
+    fn apply(self, p: &mut Pool, op: Op, other: Self) -> Option<Self> {
+        if let (Some(x), Some(y)) = (self.scalar(), other.scalar()) {
+            return Some(Self::constant(op.eval(p, x, y)));
+        }
+        let a = if op != Op::Mul {
+            self.a.apply(p, op, other.a)?
+        } else if self.a.0 == [zero(); 3] {
+            other.a.apply(p, op, self.b)?
+        } else if other.a.0 == [zero(); 3] {
+            self.a.apply(p, op, other.b)?
+        } else {
+            return None;
+        };
+        Some(Self {
+            a,
+            b: self.b.apply(p, op, other.b)?,
+        })
     }
 }
 
@@ -66,14 +109,14 @@ impl Probes {
         })
     }
 
-    fn read(&self, s: &State, id: Id) -> Option<Coeff> {
+    fn read(&self, s: &State, id: Id) -> Option<Plane> {
         if let Term::Num(n) = s.heap[id] {
-            return Some(Coeff::constant(n));
+            return Some(Plane::constant(n));
         }
         self.supplied[id].map(|i| self.trail[i].1)
     }
 
-    fn push(&mut self, id: Id, f: Coeff) {
+    fn push(&mut self, id: Id, f: Plane) {
         self.supplied[id] = Some(self.trail.len());
         self.trail.push((id, f));
     }
@@ -93,7 +136,7 @@ impl Probes {
         if let Some(&answer) = self.checked.get(&id) {
             return answer;
         }
-        self.push(id, Coeff::constant(zero()));
+        self.push(id, Plane::constant(zero()));
         let answer = self.ask(s, p, left);
         self.checked.insert(id, answer);
         answer
@@ -110,8 +153,30 @@ impl Probes {
         input: Id,
         left: &mut usize,
     ) -> bool {
-        self.push(pivot, Coeff::constant(value));
-        self.push(input, Coeff([zero(), one(), zero()]));
+        self.push(pivot, Plane::constant(value));
+        self.push(input, Plane::term(Coeff([zero(), one(), zero()])));
+        self.ask(s, p, left)
+    }
+
+    pub(super) fn paired(
+        &mut self,
+        s: &State,
+        p: &mut Pool,
+        [r, t, input]: [Id; 3],
+        v: affine::View,
+        left: &mut usize,
+    ) -> bool {
+        let sign = if v.reflected { negate(p, one()) } else { one() };
+        let offset = v.eval(p, zero());
+        self.push(r, Plane::term(Coeff([offset, sign, zero()])));
+        self.push(t, Plane::term(Coeff([zero(), one(), zero()])));
+        self.push(
+            input,
+            Plane {
+                a: Coeff::constant(one()),
+                b: Coeff::constant(zero()),
+            },
+        );
         self.ask(s, p, left)
     }
 
@@ -131,11 +196,19 @@ impl Probes {
                 let rule = self.rules[self.readers[&slot][ix]];
                 let Relation::Define(e) = rule else {
                     let mut arguments = [zero(); 3];
+                    let mut prior = None;
                     for (&id, v) in rule.ports().iter().zip(&mut arguments) {
-                        let Some(value) = self.read(s, s.get(id)).and_then(Coeff::scalar) else {
+                        let Some(value) = self.read(s, s.get(id)) else {
                             continue 'visit;
                         };
-                        *v = value;
+                        if matches!(rule, Relation::Domain(..)) && value.scalar().is_none() {
+                            continue 'visit;
+                        }
+                        if prior.is_some_and(|old| !value.parallel(old)) {
+                            continue 'visit;
+                        }
+                        prior = Some(value);
+                        *v = value.b.0[0];
                     }
                     if !rule.holds(p, arguments) {
                         return true;
@@ -144,19 +217,14 @@ impl Probes {
                 };
                 let reads = e.ports.map(|id| self.read(s, id));
                 let (target, next) = if let Some((id, a, op, b)) = orient(e, reads) {
-                    let term = if let (Some(u), Some(v)) = (a.scalar(), b.scalar()) {
-                        Some(Coeff::constant(op.eval(p, u, v)))
-                    } else {
-                        a.apply(p, op, b)
-                    };
-                    (id, term)
+                    (id, a.apply(p, op, b))
                 } else if e.op == Op::Mul
                     && reads[..2]
                         .iter()
                         .flatten()
                         .any(|a| a.scalar() == Some(zero()))
                 {
-                    (e.ports[2], Some(Coeff::constant(zero())))
+                    (e.ports[2], Some(Plane::constant(zero())))
                 } else {
                     continue;
                 };
@@ -164,7 +232,7 @@ impl Probes {
                     return false;
                 };
                 match self.read(s, target) {
-                    Some(prior) if prior.0[1..] == next.0[1..] && prior.0[0] != next.0[0] => {
+                    Some(prior) if prior.parallel(next) && prior.b.0[0] != next.b.0[0] => {
                         return true
                     }
                     Some(_) => (),

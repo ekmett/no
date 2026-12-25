@@ -210,18 +210,25 @@ impl RankedRuns {
         self.0.last().map_or(0, |&(_, end)| end)
     }
 
+    // Expose one closed run in either order without expanding ranks.
+    pub(crate) fn span(&self, p: &mut Pool, j: usize, reverse: bool) -> Option<(Word, Word)> {
+        let i = if reverse {
+            self.0.len().checked_sub(j.checked_add(1)?)?
+        } else {
+            j
+        };
+        let &(lo, end) = self.0.get(i)?;
+        let mut hi = lo;
+        p.add(&mut hi, Word::small(end - self.start(i) - 1));
+        Some((lo, hi))
+    }
+
     // Join sparse covers across alternative clauses without expanding
     // the included runs or visiting the gaps.
     #[cfg(test)]
     pub(crate) fn spans(&self, p: &mut Pool) -> Vec<(Word, Word)> {
-        self.0
-            .iter()
-            .enumerate()
-            .map(|(i, &(lo, end))| {
-                let mut hi = lo;
-                p.add(&mut hi, Word::small(end - self.start(i) - 1));
-                (lo, hi)
-            })
+        (0..self.0.len())
+            .map(|i| self.span(p, i, false).unwrap())
             .collect()
     }
 
