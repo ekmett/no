@@ -1230,6 +1230,14 @@ one ownership state holding every word that spans the selected event.
 The certificate names a gate in the original plan and Lean locates it
 among the interleaved emissions. The bound fixes both orders.
 
+[DestinationPeak.lean](DestinationPeak.lean) removes emission waits
+from the lower bound, so a matching gate witness certifies optimality
+even across changes of destination numbering. The
+[experiment](../PROOFS.md#ordering-destinations-by-definition) uses
+[DestinationOrder.lean](DestinationOrder.lean) to permute the same
+omitted addresses into definition order. The inverse recovers a signed
+record in its original declaration order before source checking.
+
 For a single compact verification, [ExactSweep.monitor_eq](ExactSweep.lean)
 allows a gate observer to read operands and the newly written result
 before scratch reuse. The gate fold agrees with reading the entire final
@@ -1427,6 +1435,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WireOpening.linked, accepted and signed](WireOpening.lean) | For one prior bounded record, correct byte answers and the nested sampling premises imply the existing linked-trace hypothesis and, at sufficiently many certified primes, integer acceptance. | [Open authentication obligations](../SOUNDNESS.md#linear-answers-on-the-fixed-bytes) |
 | [No.ForwardSweep.projected, opens_iff and streamed_opening](ForwardSweep.lean) | A checked field coloring permits one projection per distinct active wire. A successful compact replay and matching pin yield the five interpolated openings. | [Streaming verifier](../proof/src/opening/fresh.rs) and [projection counts](../proof/src/tape/slot_tests.rs) |
 | [No.ExactSweep.visit_prefix and visit_all](ExactSweep.lean) | After successful replay, skipping checks preserves slot ownership and returns the same words through any requested declaration. | [Checked boundary visits](../proof/src/tape/boundary.rs) |
+| [No.Relabel.equivalent and transport](Relabel.lean) | A checked permutation of omitted destinations transports compact replay and preserves both row layouts at a common field projection. | [Renaming benchmark](../proof/bench/destinations.rs) |
+| [No.DestinationOrder.correct and source](DestinationOrder.lean) | Assigning fresh addresses in production order produces a checked permutation and inverse. Restoring the signed record recovers its original source answer. | [Signed reconstruction](RelabelCases.lean) |
+| [No.DestinationPeak.least](DestinationPeak.lean) | A gate witness meeting the exact peak proves minimality across all checked renamings with fixed gate order. | [Reproduction](../proof/bench/destinations.py) |
 | [No.ExactSweep.resident](ExactSweep.lean) and [No.ExactPeak.minimum and replay](ExactPeak.lean) | Simultaneously needed reconstructed words bound exact scratch. A matching checked allocation is minimal and preserves both success and rejection. | [Integer allocator tests](../proof/src/tape/slot_tests.rs) |
 | [No.ExactSweep.replay_iff, position and prepared](ExactSweep.lean) | Checked scratch reuse preserves exact integer acceptance and declaration order. Filtering the emitted vector and reserving zero and one gives the same ordered field rows. | [Compact integer replay](../proof/src/tape/boundary.rs) and [prepared projection](../proof/src/opening/prepared.rs) |
 | [No.SlotSweep.refinement, fused_value and fused_eq](SlotSweep.lean) | A checked coloring yields cleared physical adjoints and the correct weighted column. The fused pass covers both layouts and agrees with the two-pass residual opening. | [Allocator comparison](../proof/src/tape/slot_tests.rs) and [Lean driver](SlotCases.lean) |

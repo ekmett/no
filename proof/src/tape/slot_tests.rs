@@ -506,3 +506,15 @@ fn check_physical_sweeps() {
         .unwrap();
     assert!(checker.wait().unwrap().success());
 }
+
+#[cfg(feature = "bench")]
+#[path = "../../bench/destinations.rs"]
+mod destinations;
+
+#[cfg(feature = "bench")]
+#[test]
+#[ignore = "isolated destination-order experiment with generated signed plans"]
+fn destination_cost() -> Result<(), String> {
+    let dir = std::env::var_os("NO_DESTINATIONS").expect("set NO_DESTINATIONS");
+    destinations::run(std::path::Path::new(&dir))
+}

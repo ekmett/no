@@ -1,0 +1,188 @@
+//! Reindex only fresh destinations, preserving their set, the order of
+//! gate occurrences, and all public and externally supplied coordinates.
+use super::{integer_witness, Field, Layout, Plan, Tape};
+use crate::tape::NONE;
+use crate::{verify_fri, Producer};
+use std::{fmt::Write, fs, path::Path, time::Instant};
+
+const NONCE: [u8; 32] = [39; 32];
+const REPS: usize = 9;
+
+fn reorder(p: &Plan, original: &str) -> (String, Vec<usize>, Vec<usize>) {
+    let source: Vec<_> = p.definitions().map(|d| d.output).collect();
+    let mut target = source.clone();
+    target.sort_unstable();
+    let mut forward: Vec<_> = (0..p.wires.len()).collect();
+    let mut inverse = forward.clone();
+    for (from, to) in source.into_iter().zip(target) {
+        forward[from] = to;
+        inverse[to] = from;
+    }
+    if forward.iter().copied().eq(0..forward.len()) {
+        return (original.to_owned(), forward, inverse);
+    }
+    let mut text = format!("NO-NAT-1 {}\n", p.bits);
+    for wire in &p.wires {
+        match wire {
+            Some(k) => writeln!(text, "k {k}").unwrap(),
+            None => text.push_str("v\n"),
+        }
+    }
+    for g in &p.gates {
+        text.push_str(g.name());
+        for &i in g.reads() {
+            write!(text, " {}", forward[i]).unwrap();
+        }
+        text.push('\n');
+    }
+    (text, forward, inverse)
+}
+
+fn line(ids: &[usize]) -> String {
+    ids.iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn schedule(t: &Tape<'_>, map: &mut String) -> usize {
+    let (slots, peak) = t.exact_slots();
+    let colors: Vec<_> = slots
+        .into_iter()
+        .map(|i| if i == NONE { peak } else { usize::from(i) })
+        .collect();
+    writeln!(
+        map,
+        "{peak} {}\n{}",
+        line(&colors),
+        integer_witness(t.graph, peak)
+    )
+    .unwrap();
+    peak
+}
+
+fn median<T: Ord + Copy>(mut values: [T; REPS]) -> T {
+    values.sort_unstable();
+    values[REPS / 2]
+}
+
+fn measure(dir: &Path, name: &str) -> Result<(), String> {
+    let path = |ext: &str| dir.join(format!("{name}.{ext}"));
+    let source = fs::read_to_string(path("air")).unwrap();
+    let boundary = fs::read_to_string(path("boundary")).unwrap();
+    let p = Plan::parse(&source)?;
+    let (candidate, r, s) = reorder(&p, &source);
+    let q = Plan::parse(&candidate)?;
+    let left = Tape::compile(&p)?.decode_boundary(&boundary)?;
+    let right = Tape::compile(&q)?.decode_boundary(&boundary)?;
+    let original = left.materialize();
+    let moved = right.materialize();
+    for (i, &j) in r.iter().enumerate() {
+        assert_eq!(s[j], i);
+        assert_eq!(original[i], moved[j]);
+    }
+    let (a, x) = left.into_tape(None);
+    let (b, y) = right.into_tape(None);
+    let plans = [&p, &q];
+    let roots = plans.map(|p| p.record(&boundary).unwrap().root(&NONCE));
+    assert_eq!(roots[0] == roots[1], source == candidate);
+    // Compare only at a common field. The real commitments select their
+    // own fields, so each proof gets its own Horner control below.
+    let f = Field::select(&roots[0])?;
+    for layout in [Layout::Expanded, Layout::Residual] {
+        assert!(a.rows(layout, &f, &x)?.eq(b.rows(layout, &f, &y)?));
+        let n = a.committed(layout).count();
+        let seeds = || (1..=n).map(|i| f.project(&[i as u64]));
+        assert_eq!(
+            a.open(layout, &f, &x, seeds())?,
+            b.open(layout, &f, &y, seeds())?
+        );
+    }
+    let mut map = format!("{}\n{}\n", line(&r), line(&s));
+    let peaks = [schedule(&a, &mut map), schedule(&b, &mut map)];
+    assert!(peaks[1] <= peaks[0]);
+    fs::write(path("candidate"), candidate).unwrap();
+    fs::write(path("map"), map).unwrap();
+
+    let mut setup = [0; REPS];
+    let mut exact = [[0; REPS]; 2];
+    let mut complete = exact;
+    let mut attempts = [[0u32; REPS]; 2];
+    let mut sizes = [[0usize; REPS]; 2];
+    // Pair each nonce across declaration orders. Their
+    // commitments and hence the costs of selecting a field can differ.
+    for k in 0..=REPS {
+        let nonce = [NONCE[0] + k as u8; 32];
+        let start = Instant::now();
+        let (text, _, _) = reorder(&p, &source);
+        let rebuilt = Plan::parse(&text)?;
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(rebuilt.digest(), q.digest());
+        if k > 0 {
+            setup[k - 1] = elapsed;
+        }
+        for i in [k % 2, 1 - k % 2] {
+            let t = Instant::now();
+            let record = plans[i].record(&boundary)?;
+            let root = record.root(&nonce);
+            let checked = t.elapsed().as_nanos();
+            let proof = record.prove(root, &nonce, Producer::Tape { stats: false })?;
+            let total = t.elapsed().as_nanos();
+            let control = plans[i].record(&boundary)?;
+            verify_fri(
+                root,
+                &proof.statement,
+                &proof.proof,
+                Some((control, &nonce)),
+            )?;
+            if k == 0 {
+                let reference =
+                    plans[i]
+                        .record(&boundary)?
+                        .prove(root, &nonce, Producer::Horner)?;
+                assert_eq!(proof.statement, reference.statement);
+                assert!(proof.proof == reference.proof);
+            } else {
+                exact[i][k - 1] = checked;
+                complete[i][k - 1] = total;
+                attempts[i][k - 1] = Field::select(&root)?.attempts;
+                sizes[i][k - 1] = proof.proof.len();
+            }
+        }
+    }
+    let mut report = String::from(concat!(
+        "plan,wire_bits,slots,gates,products_and_sums,exact_words,",
+        "field_attempts,relabel_ns,commit_ns,total_ns,proof_bytes\n"
+    ));
+    for (i, label) in ["source", "candidate"].into_iter().enumerate() {
+        let rebuild = if i == 1 { median(setup) } else { 0 };
+        writeln!(
+            report,
+            "{label},{},{},{},{},{},{},{},{},{},{}",
+            p.bits,
+            p.wires.len(),
+            p.gates.len(),
+            p.definitions().count(),
+            peaks[i],
+            median(attempts[i]),
+            rebuild,
+            median(exact[i]),
+            median(complete[i]),
+            median(sizes[i])
+        )
+        .unwrap();
+    }
+    fs::write(path("csv"), report).unwrap();
+    Ok(())
+}
+
+pub(super) fn run(dir: &Path) -> Result<(), String> {
+    let names = fs::read_to_string(dir.join("names.txt")).unwrap();
+    for n in names.lines() {
+        assert!(n
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
+        measure(dir, n)?;
+    }
+    Ok(())
+}

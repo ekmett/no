@@ -1294,6 +1294,56 @@ chain with
 cargo test --release --locked --manifest-path proof/Cargo.toml --lib exact_replay_frontier -- --nocapture
 ```
 
+### Ordering destinations by definition
+
+The [isolated benchmark](proof/bench/destinations.py) changes the order
+in which reconstructed words enter the commitment. It pairs fresh
+destinations in gate order with their existing IDs in increasing order,
+then rewrites every use. This preserves all gate occurrences, public
+literals and supplied addresses. It can release a computed integer
+sooner when its only remaining use was a blocked declaration visit.
+
+[DestinationOrder.lean](formal/DestinationOrder.lean) constructs both
+directions of the renaming. [Relabel.lean](formal/Relabel.lean) proves
+that the same compact words are accepted in both directions and produce
+the same expanded and residual arithmetic rows in a common field.
+The full record follows the new numbering. A changed plan needs its
+own digest, commitment and proof, and may select a different field.
+The driver inverts the reordering, recovers the exact original full
+record and checks its signed tuple against the original source. It
+also tests that the existing linker rejects a changed plan as a
+substitute for that source's plan.
+
+[DestinationPeak.lean](formal/DestinationPeak.lean) counts overlapping
+lifetimes using the actual gate reads, including comparisons, without
+counting waits for emission. That lower bound survives every checked
+destination permutation. Each reordered case below has a matching
+witness. This certifies optimality for those cases with gate order fixed.
+
+```sh
+cargo build --release --locked --bin no-check
+cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
+(cd formal && lake build DestinationOrder DestinationPeak no-lean)
+NO_JOBS=1 python3 proof/bench/destinations.py
+```
+
+The [Rust test](proof/bench/destinations.rs) alternates the two orders
+across nine paired nonces after warmup. It times the change of numbering
+including serialization and parsing separately. Total time starts at
+the compact record with the plan already parsed and ends with the
+residual proof. Every proof is verified outside the timing interval.
+On Linux with GNU time, the driver also measures peak resident memory
+for nine separate prover processes per order using fresh commitments.
+
+On one i9-12900K run with 96 guards and a shared square, peak integer
+scratch fell from 197 words to three at 512 bits (50,432 to 768 bytes).
+Median total time was 21.86 versus 21.91 ms, with 0.21 ms extra setup.
+Median proof size was 383,168 versus 384,576 bytes. Peak resident memory
+was about 4 MiB in both orders. The smaller examples varied in both
+directions with field selection. Given the limited effect on overall
+cost and the need to rebind the source and commitment, default plan
+generation keeps its existing order.
+
 ## Bounded arithmetic STARK
 
 Use public data. The STARK backends expose witness information.

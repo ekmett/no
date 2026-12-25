@@ -13,10 +13,10 @@ inductive Purpose where
   | affine
   deriving DecidableEq
 
-private def fixed (slots : Array (Option Nat)) (i : Nat) : Bool :=
+def fixed (slots : Array (Option Nat)) (i : Nat) : Bool :=
   (slots[i]?.join).isSome
 
-private def candidate (mode : Purpose) (slots : Array (Option Nat)) : Gate → Option Def
+def candidate (mode : Purpose) (slots : Array (Option Nat)) : Gate → Option Def
   | .add x y z => some ⟨.add, x, y, z⟩
   | .mul x y z =>
     if mode = .opening ∨ fixed slots y then some ⟨.mul, x, y, z⟩
@@ -278,7 +278,7 @@ theorem region (p : Plan)
   · intro d hd mul
     simpa [fixed] using (chosen hd).literal rfl mul
 
-private def collect : Slots → List Nat → List Nat
+def collect : Slots → List Nat → List Nat
   | some _ :: ws, _ :: xs => collect ws xs
   | none :: ws, x :: xs => x :: collect ws xs
   | _, _ => []

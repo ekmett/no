@@ -1,0 +1,50 @@
+import DestinationOrder
+import DestinationPeak
+
+/- Cross-check the experimental Rust producer against the total order
+   construction. The ordinary signed linker still sees its own plan. -/
+open No No.Record
+
+private def numbers (s : String) := (s.splitOn " ").mapM String.toNat?
+
+private def allocation (colors witness : String) : Option (SlotSweep.Colors × Option SlotPeak.Witness) := do
+  let peak :: slots ← numbers colors | failure
+  let c := SlotSweep.Colors.mk peak slots.toArray
+  if witness == "none" then return (c,none)
+  let gate :: ids ← numbers witness | failure
+  return (c,some ⟨gate,ids⟩)
+
+private def verify (d : SignedText.Problem) (plan rewritten maps payload : String) :
+    Option (List Nat) := do
+  let p ← TextRecord.decodePlan plan
+  let q ← TextRecord.decodePlan rewritten
+  guard (p = d.ring)
+  let [f,g,slots,peak,next,bound] := maps.trim.splitOn "\n" | failure
+  let t := DestinationOrder.order p
+  guard (q = t.plan ∧ numbers f = some t.forward.toList ∧ numbers g = some t.inverse.toList)
+  guard (Relabel.valid p q t.forward t.inverse && Relabel.valid q p t.inverse t.forward)
+  let (before,saved) ← allocation slots peak
+  let (after,w) ← allocation next bound
+  guard (ExactPeak.optimal p before saved && DestinationPeak.best q after w)
+  let "$boundary" :: tokens := payload.trim.splitOn " " | failure
+  let data ← tokens.mapM String.toNat?
+  let xs ← ExactSweep.replayExact p before data
+  let ys ← ExactSweep.replayExact q after data
+  let full := DestinationOrder.unorder p t.forward ys
+  guard (prepare p full = some xs ∧ check p full)
+  let answer ← SignedText.recover d full
+  guard (SignedText.build d answer = some full)
+  return full
+
+def main (args : List String) : IO Unit := do
+  let [dir] := args | throw (IO.userError "missing experiment directory")
+  let names := (← IO.FS.readFile s!"{dir}/names.txt").trim.splitOn "\n"
+  for name in names do
+    let read := fun ext => IO.FS.readFile s!"{dir}/{name}.{ext}"
+    let some d := SignedText.problem (← read "bits").trim (← read "no") |
+      throw (IO.userError s!"bad source {name}")
+    let some original := verify d (← read "air") (← read "candidate")
+        (← read "map") (← read "boundary") |
+      throw (IO.userError s!"invalid destination order, peak or source record for {name}")
+    IO.FS.writeFile s!"{dir}/{name}.restored" (Compare.words original ++ "\n")
+  IO.println s!"Checked {names.length} source links, inverse maps and minimum exact schedules"

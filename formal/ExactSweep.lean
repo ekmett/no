@@ -216,7 +216,7 @@ private theorem bind_exists {slots : Slots} {xs : List Nat}
 private theorem index {p : Plan} {i} (hidden : i ∈ (definitions .opening p).map Def.z) :
     i < p.slots.length := (List.getElem?_eq_some_iff.mp (private_slot .opening p i hidden)).choose
 
-private theorem readback {p : Plan} {payload seed w}
+theorem readback {p : Plan} {payload seed w}
     (init : Binds (mask p.slots (definitions .opening p)) payload seed)
     (agree : AffineTape.Boundary (definitions .opening p) (values seed) w) :
     let xs := (List.range p.slots.length).map w
@@ -467,6 +467,20 @@ private theorem pending {s : Colors} {es : List Event} {o final i}
       have different : i ≠ d.z := by simpa [Event.writes,Event.definition] using notWritten.1
       simp [ready,store,Array.getElem?_setIfInBounds,fit] at after ⊢
       split at after <;> grind
+
+-- A generated address observed by a checked prefix must already
+-- have been defined. Initial scratch has no owners.
+theorem produced {p c i} (safe : validate p c = true) (k : Nat)
+    (hidden : i ∈ (definitions .opening p).map Def.z)
+    (used : i ∈ ((events p).take k).flatMap Event.reads) :
+    i ∈ ((events p).take k).flatMap Event.writes := by
+  obtain ⟨_,ok⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp safe).2
+  rw [← List.take_append_drop k (events p),List.foldlM_append] at ok
+  obtain ⟨_,checked,_⟩ := Option.bind_eq_some_iff.mp ok
+  apply Classical.byContradiction
+  intro missing
+  have bad := pending checked missing used
+  simp [ready,Array.getElem?_replicate,Nat.ne_of_lt (hidden_slot safe hidden)] at bad
 
 private theorem across {s : Colors} {es : List Event} {o final} (prior : List Nat)
     (ok : es.foldlM (claim s) o = some final)
