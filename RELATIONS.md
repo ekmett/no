@@ -2703,13 +2703,14 @@ All probes share the separate `--steps` execution limit. A watchdog
 timeout temporarily sets the current interval aside and retries with
 a larger allowance. It cannot establish failure.
 
-For a single typed query, combine `--proof` with `--bits` or `--bit-depth`
-to export the corresponding checked term. Replay depends on the goal and
-the term. The bit path is specific to the search strategy, clause order
-and propagation plan. Switching propagation plans or learning a new
-constraint can change its meaning. In particular, marking a choice path
-finished is local to the current run. It is weaker than proving a nogood
-that survives reorderings.
+For a single typed query, combine `--bits`, `--bit-depth` or `--draw` with
+`--proof` for checked text or `--proof-graph` for a
+[replayed LF graph](LF.md#replaying-compiled-lf-evidence). Replay
+depends on the goal and the term. The bit path is specific to the search
+strategy, clause order and propagation plan. Switching propagation
+plans or learning a new constraint can change its meaning. Marking a
+choice path finished is local to the current run. It is weaker than
+proving a nogood that survives reorderings.
 
 ### Drawing distinct scalar answers
 
@@ -2758,7 +2759,7 @@ Independent scalar fields and products of univariate components can supply
 With `--trace-draws`, weights, adaptive scheduling or mutation, the
 decoder exhausts its range intervals on a fixed exploration seed.
 This path also handles queries outside the bounded fragment and preserves
-the choice of witness when `--proof` requires a particular private
+the choice of witness when proof export requires a particular private
 completion. Each completed path contributes its exact dyadic width after
 range rounding.
 The widths of failures and all classes must sum to one.
@@ -2782,8 +2783,10 @@ uniform index by rejection from fair bits and remove the selected key.
 Each conditional probability is `1/k`, independent of derivation count
 and path widths. Here each first choice has probability 1/2 under the
 fair-bit model. `%query all` prints the permutation and `%query` prints
-only the first value. For the latter, `--proof` exports one checked
-derivation of the selected value.
+only the first value. For the latter, `--proof` and `--proof-graph`
+export the same selected derivation as text or as a canonical
+`NO-LF-1` graph. Both require a complete draw. An unfinished address
+or an exhausted budget releases no certificate.
 
 A [ranked witness](src/solver/census.rs) can supply this proof directly
 when the single checked clause and the public rank determine every
@@ -2796,9 +2799,10 @@ original discovery path. These choices can affect the proof even
 when they do not affect the public key.
 
 The table stores each distinct typed tuple once. It retains class counts
-and aggregate widths for `--trace-draws` and one proof per key for `--proof`.
-A single draw selects its rank directly and formats only that answer
-unless tracing. An unresolved branch can invalidate a partial census.
+and aggregate widths for `--trace-draws` and one proof per key for either
+proof format. A single draw selects its rank directly and formats only
+that answer unless tracing. An unresolved branch can invalidate a
+partial census.
 
 #### Independent scalar fields
 
@@ -3259,7 +3263,7 @@ no --luby 1 --adaptive --mutate --seed 42 --trace-draws examples/bits.no
 The default seed is 0. A single query or synthesis stops at a success.
 A query marked `all` continues until coverage or exhaustion. To replay
 a draw, pass the printed address to `--range --bits` with the same weights.
-The optional `--proof` exports only verified evidence.
+Both `--proof` and `--proof-graph` export only verified evidence.
 
 ## Arithmetic sharing
 

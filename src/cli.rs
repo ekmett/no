@@ -24,15 +24,23 @@ pub enum LfExport {
     Schedule,
 }
 
+#[derive(Clone, Copy)]
+pub enum ProofFormat {
+    Text,
+    Graph,
+}
+
 pub enum Output {
     Normal,
     Witness,
-    Proof,
-    ProofGraph,
+    Proof(ProofFormat),
     Certify(String),
     Anf,
     JitProof,
-    Decode { walk: decoder::Walk, proof: bool },
+    Decode {
+        walk: decoder::Walk,
+        proof: Option<ProofFormat>,
+    },
 }
 
 fn program(output: Output) -> Action {
@@ -151,8 +159,8 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
                 };
                 Action::Arithmetic(bits, mode)
             }
-            "--proof" => program(Output::Proof),
-            "--proof-graph" => program(Output::ProofGraph),
+            "--proof" => program(Output::Proof(ProofFormat::Text)),
+            "--proof-graph" => program(Output::Proof(ProofFormat::Graph)),
             "--certify" => program(Output::Certify(value()?.into())),
             "--witness" => program(Output::Witness),
             "--anf" => program(Output::Anf),
@@ -173,11 +181,11 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             Action::Program {
                 output: Output::Normal,
                 ..
-            } => false,
+            } => None,
             Action::Program {
-                output: Output::Proof,
+                output: Output::Proof(format),
                 ..
-            } => true,
+            } => Some(format),
             _ => return Err(format!("choose one of {name} and {flag}")),
         };
         let sampling = !matches!(mode, decoder::Mode::Address(_));

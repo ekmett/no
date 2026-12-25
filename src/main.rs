@@ -19,7 +19,7 @@ mod synth;
 mod tape;
 mod unique;
 
-use cli::{Action, LfExport, Output};
+use cli::{Action, LfExport, Output, ProofFormat};
 
 const DEFAULT_STEPS: usize = 1_000_000;
 
@@ -31,7 +31,7 @@ fn help() {
     println!("no --air BITS FILE | no --air-witness BITS FILE");
     println!("no --separator BITS (ARG|auto) [--cases PATH [--cold]] FILE");
     println!(
-        "no [--proof] (--bits PREFIX | --draw | --draw-answers | --bit-depth N | --luby UNIT) FILE"
+        "no [--proof | --proof-graph] (--bits PREFIX | --draw | --draw-answers | --bit-depth N | --luby UNIT) FILE"
     );
     println!("no (--coverage|--output-coverage) FAMILY FILE    Export coverage matrices for Lean");
     println!("no --schedule FAMILY FILE    Export the indexed rule schedule for Lean");
@@ -53,6 +53,7 @@ fn help() {
     );
     println!("--cold disables relational choice checkpoints.");
     println!("--proof exports checked synthesis, refutation and query evidence.");
+    println!("--proof-graph exports checked LF evidence as a replayed NO-LF-1 graph.");
     println!(
         "no {}    Check supplied evidence or export its explicit LF graph.",
         replay_cli::USAGE
@@ -144,9 +145,13 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
     let modules = lf_parse::Modules::load(path, raw)?;
     let mut parser = discovery::parser(raw)?;
     let queries = parser.has_queries();
-    let graph_mode = matches!(output, Output::ProofGraph);
-    let reconstruct =
-        graph_mode || matches!(output, Output::Proof | Output::Decode { proof: true, .. });
+    let format = match &output {
+        Output::Proof(format) => Some(*format),
+        Output::Decode { proof, .. } => *proof,
+        _ => None,
+    };
+    let graph_mode = matches!(format, Some(ProofFormat::Graph));
+    let reconstruct = format.is_some();
     let diagnostic = matches!(output, Output::Anf | Output::JitProof);
     if !queries && !diagnostic {
         if !jit {
@@ -177,26 +182,6 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         modules.prepare(&mut parser, &mut k)?;
         (k, None)
     };
-    if let Output::Decode { walk, proof } = &output {
-        if !queries {
-            let result = discovery::bit_synthesis(&mut parser, &mut kernel, walk, budget, *proof)?;
-            if let Some(imports) = replay {
-                imports.replay(raw, &result)?;
-            }
-            print!("{result}");
-            return Ok(());
-        }
-    }
-    parser.run(&mut kernel, matches!(output, Output::Normal))?;
-    for (_, message) in &parser.reports {
-        println!("ok {}", message);
-    }
-    let (mut program, objects, generated) = parser.into_program();
-    let mut certificates = if reconstruct {
-        generated
-    } else {
-        String::new()
-    };
     // A supplied binding can affect later declarations. Compile the full
     // text in source order in that case. Query-only files can instead share
     // each checked answer's terms before its temporary arena is rewound.
@@ -216,6 +201,27 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
             print!("{text}");
         }
         Ok(())
+    };
+    if let Output::Decode { walk, .. } = &output {
+        if !queries {
+            let result =
+                discovery::bit_synthesis(&mut parser, &mut kernel, walk, budget, reconstruct)?;
+            if let Some(imports) = replay {
+                return publish(imports, &result, None);
+            }
+            print!("{result}");
+            return Ok(());
+        }
+    }
+    parser.run(&mut kernel, matches!(output, Output::Normal))?;
+    for (_, message) in &parser.reports {
+        println!("ok {}", message);
+    }
+    let (mut program, objects, generated) = parser.into_program();
+    let mut certificates = if reconstruct {
+        generated
+    } else {
+        String::new()
     };
     if program.queries.is_empty() && !diagnostic {
         if let Some(imports) = replay {
@@ -244,18 +250,23 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
     // Preserve the signature's interned numeric prefix. Search and kernel
     // trials can extend and rewind their own pools independently.
     let mut search_pool = kernel.pool().clone();
-    if let Output::Decode { walk, proof } = output {
+    let mut graph =
+        (graph_mode && certificates.is_empty()).then(|| lf_parse::QueryGraph::new(&program.scope));
+    if let Output::Decode { walk, .. } = output {
         let [query] = program.queries.as_slice() else {
             return Err("bit search expects one query".into());
         };
         let typed = query.typed(&kernel);
+        if graph_mode && !typed {
+            return Err("--proof-graph requires typed queries".into());
+        }
         let result = decoder::walk(
             &walk,
             &program,
             query,
             &mut search_pool,
             budget,
-            proof,
+            reconstruct,
             typed.then_some(&mut kernel),
         )?
         .unwrap_or_else(|| "no_answer\n".into());
@@ -263,17 +274,20 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
             if !result.starts_with("%check ") {
                 return Err(result.trim().to_string());
             }
-            certificates.push_str(&result);
-            imports.replay(raw, &certificates)?;
-            print!("{certificates}");
+            // Replay only the retained claim. A new search at this
+            // public key could choose different private inputs.
+            if let Some(g) = &mut graph {
+                g.record_text(&mut kernel, query, &result)?;
+            } else {
+                certificates.push_str(&result);
+            }
+            publish(imports, &certificates, graph)?;
         } else {
             print!("{result}");
         }
         return Ok(());
     }
-    let mut graph =
-        (graph_mode && certificates.is_empty()).then(|| lf_parse::QueryGraph::new(&program.scope));
-    let certify = graph_mode || matches!(output, Output::Proof | Output::Certify(_));
+    let certify = reconstruct || matches!(output, Output::Certify(_));
     for q in &program.queries {
         if certify && q.all {
             return Err("proof output expects a single answer per query".to_string());
@@ -283,19 +297,18 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         if graph_mode && !typed {
             return Err("--proof-graph requires typed queries".into());
         }
-        let resolved =
-            if typed && matches!(output, Output::Normal | Output::Proof | Output::ProofGraph) {
-                relational::answer(
-                    &mut kernel,
-                    &objects,
-                    &program,
-                    q,
-                    reconstruct,
-                    &mut remaining,
-                )?
-            } else {
-                None
-            };
+        let resolved = if typed && matches!(output, Output::Normal | Output::Proof(_)) {
+            relational::answer(
+                &mut kernel,
+                &objects,
+                &program,
+                q,
+                reconstruct,
+                &mut remaining,
+            )?
+        } else {
+            None
+        };
         let answer = if let Some(answer) = resolved {
             if let Some(g) = &mut graph {
                 g.record_text(&mut kernel, q, &answer)?;
@@ -304,11 +317,11 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
             answer
         } else {
             let target = match output {
-                Output::ProofGraph => match &mut graph {
+                Output::Proof(ProofFormat::Graph) => match &mut graph {
                     Some(g) => solver::Output::Graph(&mut kernel, g),
                     None => solver::Output::Proof,
                 },
-                Output::Proof => solver::Output::Proof,
+                Output::Proof(ProofFormat::Text) => solver::Output::Proof,
                 Output::Certify(_) => solver::Output::Certify,
                 _ if typed => solver::Output::Checked(&mut kernel),
                 _ => solver::Output::Search,

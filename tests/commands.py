@@ -38,6 +38,7 @@ with tempfile.TemporaryDirectory() as d:
 
     for left, right in [
         (("--anf",), ("--witness",)),
+        (("--proof-graph", "--draw"), ("--proof",)),
         (("--term-air",), ("--synth-trace",)),
         (("--core", "apply"), ("--no-jit",)),
         (("--steps", "0"), ("--steps", "10000")),
@@ -60,5 +61,7 @@ with tempfile.TemporaryDirectory() as d:
     assert "cannot read" not in run("--steps", "1", "--verify-unique", "absent", clues, reject=True)
     assert run("--proof", goal, "--bits", "-") == run(
         "--bits", "-", "--proof", goal) == "apply = f x => f x.\n"
+    assert run("--proof-graph", goal, "--bits", "-") == run(
+        "--bits", "-", "--proof-graph", goal) == run("--proof-graph", goal)
 
 print("CLI: one operation, one certificate and valid modifiers in either order")

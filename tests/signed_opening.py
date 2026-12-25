@@ -9,6 +9,7 @@ if not __debug__:
 root = Path(__file__).resolve().parents[1]
 lean = root / "formal/.lake/build/bin/no-lean"
 proof = root / "proof/target/release/no-replay"
+no = root / "target/release/no"
 check = root / "target/release/no-check"
 cases = {
     "square": ("16", "int_mul (sub X 126) (sub X 126)", [(124,), (128,)]),
@@ -73,6 +74,44 @@ def prepare(folder, name, width, expression, answers):
         run(check, "--verify-proof", claim, source)
         graph.write_text(run(check, "--compile-proof", claim, source))
         run(check, "--verify-proof", graph, source)
+
+
+def live_draws(folder):
+    source = folder / "source.no"
+    plan = folder / "original.air"
+    graph = folder / "selected.graph"
+
+    def selected(*options):
+        text = run(no, "--proof", *options, source)
+        graph.write_text(run(no, *options, "--proof-graph", source))
+        run(check, "--verify-proof", graph, source)
+        return text
+
+    # Let the draw choose both the key and its retained private input.
+    text = selected("--draw-answers")
+    claim = folder / "selected.claim"
+    claim.write_text(text)
+    assert graph.read_text() == run(check, "--compile-proof", claim, source)
+
+    # Enumerate the original paths without deduplicating keys, then
+    # replay both preimages of 4 by address. No ordering is prescribed.
+    labels = {(folder / f"{side}.claim").read_text(): side for side in ("left", "right")}
+    paths = folder / "paths.no"
+    paths.write_text(source.read_text().replace("%query square", "%query all square"))
+    seen = set()
+    for row in run(no, "--draw", paths).splitlines():
+        if not row.endswith(" square 4"):
+            continue
+        text = selected("--range", "--bits", row.split()[0])
+        side = labels[text]
+        seen.add(side)
+        assert graph.read_bytes() == (folder / f"{side}.graph").read_bytes()
+        for other in labels.values():
+            linked = run(lean, "--link-signed", "16", source, plan,
+                         folder / f"{other}.original", graph, reject=other != side)
+            if other == side:
+                assert linked == text
+    assert seen == {"left", "right"}
 
 
 def late(folder):
@@ -159,6 +198,7 @@ with tempfile.TemporaryDirectory() as work:
     for name, inputs in cases.items():
         prepare(directory / name, name, *inputs)
     square = directory / "square"
+    live_draws(square)
     run(lean, "--signed-values", "8", square / "source.no", square / "left.answer")
     run(lean, "--signed-values", "8", square / "source.no", square / "right.answer", reject=True)
     # Compare signed numeric order with the same projection at two widths.

@@ -62,12 +62,33 @@ with tempfile.TemporaryDirectory() as tmp:
     direct = run(no, "--proof-graph", source)
     assert direct == compile_proof(source, run(no, "--proof", source))
     assert direct.count("\ncheck ") == 3
+    run(no, "--draw-answers", "--proof-graph", source, reject=True)
     verify(source, replace(direct, "query ", "query forged "), reject=True)
     source.write_text(imports + goals + " %query p 3.")
     run(no, "--proof-graph", source, reject=True)
     for bad in ("%query all p _.", "%rule qI : q 3. %query q 3."):
         source.write_text(imports + bad)
         run(no, "--proof-graph", source, reject=True)
+        run(no, "--bits", "-", "--proof-graph", source, reject=True)
+
+    # A decoder returns one selected claim. Preserve earlier bindings
+    # and never release their prefix if the query does not complete.
+    bound = imports + "%synth ident : nat -o nat. "
+    source.write_text(bound + "%query p _.")
+    for flags in [("--bits", "0"), ("--draw", "--seed", "7")]:
+        graph = run(no, "--proof-graph", *flags, source)
+        assert graph == compile_proof(source, run(no, *flags, "--proof", source))
+    run(no, "--proof-graph", "--bits", "-", source, reject=True)
+    run(no, "--steps", "1", "--draw-answers", "--proof-graph", source, reject=True)
+    source.write_text(bound + "%query p 3.")
+    run(no, "--draw-answers", "--proof-graph", source, reject=True)
+
+    # A direct ranked witness fixes the original computed argument.
+    source.write_text("p : int -> type = x => lt -9 x & lt x 20. %query p (sub 1 X).")
+    flags = ("--draw-answers", "--seed", "13")
+    assert run(no, *flags, "--proof-graph", source) == compile_proof(
+        source, run(no, "--proof", *flags, source))
+
     # Text can infer a row alias where the directly proposed type uses
     # the unfolded list family. Each checked graph must round-trip itself.
     path = examples / "list-sudoku.no"

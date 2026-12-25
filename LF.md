@@ -1544,6 +1544,22 @@ before writing any output. The replay allowance covers the whole file.
 `--proof` continues to produce text. A large derivation can fit the
 replay budget in graph form even when its expanded text exceeds it.
 
+The decoder accepts either proof format for one completed answer.
+For example, the [signed square](examples/signed-square.no) has two
+roots for each displayed value.
+
+```sh
+d=$(mktemp -d)
+p=examples/signed-square.no
+target/release/no --draw-answers --seed 7 --proof-graph "$p" > "$d/root.dag"
+target/release/no-check --verify-proof "$d/root.dag" "$p"
+```
+
+The graph records the exact ordered `%inputs` of the selected proof.
+The solver checks that claim without repeating the search. The graph
+proves the answer for the source. It makes no claim about sampling
+probabilities, the seed or exhaustive enumeration.
+
 For a closed first-order answer, the solver can propose applications
 directly to the checker. Constants must be visible in the query's scope.
 For known `nat` and `int` domains, including nested lists, the solver
