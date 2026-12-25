@@ -68,8 +68,20 @@ def Atom.holds (a : Array Int) (t : Atom) : Prop :=
   let y := t.right.eval a
   (if t.less then x < y else x ≠ y) ↔ t.negated = false
 
+-- Membership may evaluate the same body for many candidate tuples.
+-- Evaluate directly so the erased tree is never rebuilt per candidate.
+private def Operand.run (a : Array Int) : Operand → Int
+  | .arg i _ => a[i]?.getD 0
+  | .lit z _ => z
+  | .widen x => x.run a
+  | .bin op _ x y => op.eval (x.run a) (y.run a)
+
+private theorem Operand.run_eq (a : Array Int) (x : Operand) : x.run a = x.erase.eval a := by
+  induction x <;> simp_all [run,erase,Expr.eval]
+
 instance (a : Array Int) (t : Atom) : Decidable (t.holds a) := by
-  unfold Atom.holds
+  unfold Atom.holds Atom.left Atom.right
+  rw [← Operand.run_eq,← Operand.run_eq]
   dsimp
   split <;> infer_instance
 
