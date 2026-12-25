@@ -2105,8 +2105,11 @@ arithmetic in prefix form or with infix `+`, `-` and `*`. The
 positions, pins and aliases used by the arithmetic proofs.
 
 - `--signed-plan BITS SOURCE` generates the final ring plan before search.
-- `--signed-values BITS SOURCE ANSWER` checks the complete tuple and
-  produces the ring assignment with both sets of auxiliaries.
+- `--signed-values BITS SOURCE ANSWER` takes a `$values` line or a
+  `NO-LF-1` graph produced by `no-check --compile-proof`. Both supply
+  the complete tuple to the same width-checked arithmetic builder.
+  [SignedGraph.graphValues_ok](SignedGraph.lean) proves that opening
+  the result under the compiled plan links back to that graph.
 - `--link-signed BITS SOURCE RING RECORD [GRAPH]` regenerates the plan,
   checks the full or compact record and recovers the source arguments.
   Replay the emitted certificate with `no-check`. The optional graph

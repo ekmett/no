@@ -405,6 +405,36 @@ theorem matchGraph_ok {q : Application} {a g text} (realized : q.Realizes a)
       exact eq
   exact ⟨read,applied args,inputs,law,(law _ valid.1).mpr valid.2⟩
 
+-- A checked graph already supplies every coordinate needed by the
+-- signed builder. Its width checks include the intermediate results.
+def graphValues (width source text : String) : Option (List Nat) := do
+  let d ← problem width source
+  let (g,shown) ← readGraph d.call text
+  build d (shown ++ g.inputs)
+
+private theorem Applied.size {head ns goal} (ok : Applied σ head ns goal a) :
+    ns.length = a.size := by
+  induction ok <;> simp_all
+
+theorem graphValues_ok {width source text full}
+    (ok : graphValues width source text = some full) :
+    ∃ d g shown, problem width source = some d ∧ readGraph d.call text = some (g,shown) ∧
+      Accepted d (shown ++ g.inputs) full ∧
+      ∀ ring record, TextRecord.decodePlan ring = some d.ring →
+        Boundary.record d.ring record = some full →
+        validate width source ring record text = some (certificate d (shown ++ g.inputs)) := by
+  simp [graphValues,Option.bind_eq_some_iff] at ok
+  obtain ⟨d,src,g,shown,read,h⟩ := ok
+  refine ⟨d,g,shown,src,read,build_ok h,?_⟩
+  intro ring record plan opened
+  have link := (link_build_iff (a := shown ++ g.inputs)).mpr
+    ⟨src,plan,full,opened,h⟩
+  have arity : d.call.arity = shown.size := by
+    simp [readGraph,Option.bind_eq_some_iff,guard] at read
+    obtain ⟨_,_,_,args,_⟩ := read
+    simpa [Application.arity] using (applied args).size
+  simp [validate,link,matchGraph,read,guard,Application.shown,Application.hidden,arity]
+
 theorem linked {width source ring record text out}
     (ok : validate width source ring record text = some out) :
     ∃ d a g, link width source ring record = some (d,a) ∧
@@ -423,6 +453,7 @@ theorem linked {width source ring record text out}
   obtain ⟨read,args,inputs,law,truth⟩ := matchGraph_ok realized matched
   exact ⟨d,a,g,built,read,stmt,realized,args,inputs,law,truth,rfl⟩
 
+#print axioms graphValues_ok
 #print axioms matchGraph_ok
 #print axioms value
 #print axioms pointwise

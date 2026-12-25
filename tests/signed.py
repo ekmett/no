@@ -47,6 +47,7 @@ def prove(folder, source, bits, name, answer, inputs=()):
         if record == full:
             graph.write_text(run(check, "--compile-proof", cert, source))
             run(check, "--verify-proof", graph, source)
+            assert run(lean, "--signed-values", bits, source, graph) == full.read_text()
         assert run(lean, "--link-signed", bits, source, plan, record, graph) == claim
     return plan, boundary, (root, full, nonce, statement, proof)
 
@@ -103,6 +104,7 @@ with tempfile.TemporaryDirectory() as tmp:
         graph = work / bits / "graph"
         graph.write_text(graph.read_text().replace(f"int {-b}\n", f"int {b}\n"))
         run(check, "--verify-proof", graph, source)
+        run(lean, "--signed-values", bits, source, graph, reject=True)
         run(lean, "--link-signed", bits, source, ring, opened, graph, reject=True)
         values(source, bits, (-b + 1, -1, b - 1))
         values(source, bits, (b - 1, 1, b - 1))
@@ -162,6 +164,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert text != original
         graph.write_text(text)
         run(check, "--verify-proof", graph, source, reject=True)
+        run(lean, "--signed-values", "8", source, graph, reject=True)
         run(*link, graph, reject=True)
 
     variant = work / "variant.no"

@@ -225,8 +225,12 @@ private def commands : List Command := [
     output (No.SignedText.planText width (← read source)) "invalid signed width, relation or plan" IO.print,
   positional "--signed-values" "BITS SOURCE ANSWER" fun args => do
     let [width,source,answer] := args | return 2
-    output (No.SignedText.valuesText width (← read source) (← read answer))
-      "rejected signed assignment" IO.print,
+    let src ← read source
+    let row ← read answer
+    let values := if row.startsWith "NO-LF-1\n" then
+      (No.SignedGraph.graphValues width src row).map fun xs => No.Compare.words xs ++ "\n"
+    else No.SignedText.valuesText width src row
+    output values "rejected signed assignment" IO.print,
   positional "--link-signed" "BITS SOURCE RING RECORD [GRAPH]" linkSigned,
   singleFile "--candidates" "DIGESTS" fun stream => do
     let some c := (No.Candidates.parse stream).bind No.Candidates.select

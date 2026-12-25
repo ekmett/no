@@ -1363,18 +1363,19 @@ target/release/no --proof "$p" > "$d/ordinary"
 target/release/no --draw-answers --seed 13 --proof "$p" > "$d/ranked"
 for t in ordinary ranked; do
   "$c" --compile-proof "$d/$t" "$p" > "$d/$t.graph"
-  awk -F '[ ().]+' '/^%check / {a=$5; b=$6} /^%inputs / {print "$values",a,b,$2,$3}' "$d/$t" > "$d/row"
-  "$k" --signed-values 8 "$p" "$d/row" > "$d/$t.full"
+  "$k" --signed-values 8 "$p" "$d/$t.graph" > "$d/$t.full"
   "$r" --boundary "$d/plan" "$d/$t.full" > "$d/$t.open"
-  "$k" --link-signed 8 "$p" "$d/plan" "$d/$t.open" "$d/$t.graph"
+  "$k" --link-signed 8 "$p" "$d/plan" "$d/$t.open" "$d/$t.graph" > "$d/recovered"
+  cmp "$d/$t" "$d/recovered"
+  "$c" --verify-proof "$d/recovered" "$p"
 done
 cat "$d/ordinary.full" "$d/ranked.full" > "$d/both"
 "$r" --audit-delta "$d/plan" "$d/both"
 ```
 
-For this two-line certificate, `awk` copies `a b` from the claim and
-`X Y` from `%inputs`. The [graph check](formal/README.md#checking-the-elaborated-signed-definition)
-ties that row to this elaborated declaration and claim. Proving that
+The [graph check](formal/README.md#checking-the-elaborated-signed-definition)
+reads `a b` from the applied goal and `X Y` from the input rows. The
+builder checks this tuple against the source and signed bounds. Proving that
 Rust and Lean agree on every source in the fragment remains open.
 The [delta audit](#checking-changes-across-products)
 compares the reverse sweep with direct evaluation on the two full
