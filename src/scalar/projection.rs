@@ -682,7 +682,7 @@ impl Derivation<'_> {
         &mut self,
         graph: &Graph<'_>,
         p: &mut Pool,
-        cut: Option<Id>,
+        boundary: Option<(Id, &[Option<Word>])>,
         part: &[usize],
         cyclic: bool,
         fuel: &mut usize,
@@ -708,9 +708,11 @@ impl Derivation<'_> {
                 break;
             }
             for &id in &changed {
-                // The cut and constants are the only shared wires. Each other
-                // wire's complete incidence list belongs to this component.
-                if Some(id) == cut || matches!(graph.wires[id].source, Source::Constant(_)) {
+                // Shared ports are either initialized as singletons
+                // or form the cut. Neither schedules a sibling here.
+                if boundary.is_some_and(|(cut, pins)| id == cut || pins[id].is_some())
+                    || matches!(graph.wires[id].source, Source::Constant(_))
+                {
                     continue;
                 }
                 self.work.reads += graph.wires[id].incident.len();
@@ -1146,6 +1148,7 @@ impl<'g, 'a> Cache<'g, 'a> {
             work: &mut work,
         };
         let mut proposal = None;
+        let mut read_pins = std::collections::HashSet::new();
         for group in 0..self.groups.len() {
             let part = &self.groups[group];
             if preflight && summary.hull.empty(p) {
@@ -1180,8 +1183,14 @@ impl<'g, 'a> Cache<'g, 'a> {
                 }
                 let fixed = part.ports.iter().filter_map(|&v| pins[v].map(|n| (v, n)));
                 part.seed(self, p, &mut discovery.state, fixed);
-                let trace =
-                    discovery.derive(graph, p, Some(cut), &part.factors, part.cyclic, fuel)?;
+                let trace = discovery.derive(
+                    graph,
+                    p,
+                    Some((cut, pins)),
+                    &part.factors,
+                    part.cyclic,
+                    fuel,
+                )?;
                 spend(fuel, trace.steps.len())?;
                 let proof = slice(graph, p, cut, trace, &discovery.state, &mut needed, pins);
                 let start = *fuel;
@@ -1209,13 +1218,14 @@ impl<'g, 'a> Cache<'g, 'a> {
                 });
             }
             let reason = self.groups[group].reason.as_ref().unwrap();
-            // A pinned private wire belongs to exactly one group.
-            discovery.work.irrelevant -= reason.proof.requires.len();
+            // Several reasons may depend on the same original pin.
+            read_pins.extend(reason.proof.requires.iter().map(|&(v, _)| v));
             discovery.work.split_reuses += usize::from(reason.split.is_some());
             discovery.work.cycles += usize::from(reason.proof.cycle.is_some());
             spend(fuel, summary.runs.len() + reason.conclusion.runs.len())?;
             summary.meet(p, &reason.conclusion);
         }
+        discovery.work.irrelevant -= read_pins.len();
         let checked = discovery.state;
         pins.clone_into(&mut self.previous);
         Ok(Analysis {

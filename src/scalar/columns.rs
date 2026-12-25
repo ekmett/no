@@ -96,6 +96,69 @@ fn table(g: &Graph<'_>, part: &[usize], pins: &[Option<Word>], piece: &Piece, ro
 }
 
 #[test]
+fn shared_inputs_follow_original_wires() {
+    // H connects both arms after S is removed. Supplying H under
+    // either alias leaves independent choices and a guard on H alone.
+    let source = "
+        %rule f : between 0 3 H -> H != 2 ->
+                  between 0 3 A -> between 0 3 B -> A<H -> A+B=S ->
+                  between 0 3 U -> between 0 3 V -> U<H -> U+V=S ->
+                  between 2 2 S -> join S H H.
+        %query join _ P P.";
+    let mut k = Kernel::new(100_000);
+    let mut parser = discovery::parser(source).unwrap();
+    parser.run(&mut k, false).unwrap();
+    let g = Graph::lower(&parser.program, &parser.program.queries[0], 100_000).unwrap();
+    let [s, h, alias] = g.boundary[..] else {
+        unreachable!()
+    };
+    assert_eq!(h, alias);
+    assert!(g.partition(s).is_err());
+    let batch = [
+        vec![(1, "1")],
+        vec![(2, "3")],
+        vec![(1, "0")],
+        vec![(2, "2")],
+    ];
+    let mut pool = k.pool().clone();
+    let mut plan = g.automatic(&mut pool, BITS, &batch, &mut 100_000).unwrap();
+    let join = plan.join.as_ref().unwrap();
+    assert_eq!(plan.wire(), Some(s));
+    assert_eq!(join.required.len(), 1);
+    assert_eq!(join.required[&h].len(), 2);
+    assert!(join
+        .pieces
+        .iter()
+        .all(|p| p.choices.iter().all(|&(_, _, id)| id != h)));
+    let factors: Vec<_> = (0..g.factors.len()).collect();
+    // Use the compiled plan again with the shared input missing,
+    // then restore the same IDs in a different order.
+    for &edit in &[
+        Some((1, "1")),
+        Some((2, "3")),
+        Some((1, "0")),
+        Some((2, "2")),
+        None,
+        Some((2, "3")),
+        Some((1, "1")),
+    ] {
+        let mut pins = vec![None; g.wires.len()];
+        pins[h] = edit.map(|(_, v)| Word::small(v.parse().unwrap()));
+        let mut expected = models(&g, &factors, &pins);
+        expected.sort_unstable();
+        let mut actual = Vec::new();
+        let report = plan
+            .enumerate(edit.as_slice(), false, &mut 100_000, |_, row| {
+                actual.push(unpack(row))
+            })
+            .unwrap();
+        assert_eq!(report.components == 0, edit.is_none());
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn original_columns() {
     // The head sum must agree with its pre-bound destination. In the
     // second query the square is the only producer of that destination.
@@ -118,7 +181,10 @@ fn original_columns() {
         let all: Vec<_> = (0..g.factors.len()).collect();
         let parts = g.partition(cut).unwrap();
         let (guards, parts) = parts.split_last().unwrap();
-        let mut pieces: Vec<_> = parts.iter().map(|part| Piece::new(&g, part, cut)).collect();
+        let mut pieces: Vec<_> = parts
+            .iter()
+            .map(|part| Piece::new(&g, part, cut, |_, _| false))
+            .collect();
         let mut pool = k.pool().clone();
         let mut hot_pool = k.pool().clone();
         let mut hot = g.separator(&mut hot_pool, BITS, 0, &mut 100_000).unwrap();
@@ -187,7 +253,7 @@ fn original_columns() {
                     }
                     products = next;
                 }
-                if !g.permits(&mut pool, guards, value) {
+                if !g.permits(&mut pool, guards, cut, value, &pins) {
                     continue;
                 }
                 for tuple in products {
@@ -286,7 +352,7 @@ fn original_incidence() {
         let mut pool = kernel.pool().clone();
         for key in 0..SIDE {
             assert_eq!(
-                g.permits(&mut pool, guards, Word::small(key)),
+                g.permits(&mut pool, guards, s, Word::small(key), &[]),
                 matches!(key, 1 | 3)
             );
         }

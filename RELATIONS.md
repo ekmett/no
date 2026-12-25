@@ -486,10 +486,11 @@ branch or exhausted budget fails without printing partial records.
 
 The [incidence checker](formal/Incidence.lean) takes the original natural
 factors, their reverse links and the emitted plan. It deletes the chosen
-wire and permanent literals. Later case pins stay in the graph. Two
-remaining wires share an owner exactly when a path of original factors
-connects them. Guards with no remaining ports can be checked on literals
-and the separator alone. A hidden wire with only a domain check still
+wire and permanent literals. Automatic planning can also remove
+[inputs supplied in every case](formal/FixedPorts.lean). Two remaining
+wires share an owner exactly when a path of original factors connects
+them. Guards with no remaining ports read the separator, literals and
+the current values of these shared inputs. A hidden wire with only a domain check still
 belongs to a component.
 
 For example, cutting `S` in `between L H S` leaves `L` and `H` connected.
@@ -554,6 +555,18 @@ query back to direct search. The verified cover applies to the whole
 batch. A guard `X<H` can exclude every candidate for `H=0`, but the
 next case with `H=5` still has ten private completions. Each revision
 starts from that same cover and rechecks its own conditions.
+
+If the ordinary graph offers no suitable split, the planner tries
+removing the wires supplied throughout the batch. For example, in
+`A+B=S`, `U*V=S`, `A<H`, `U<H`, cutting `S` still leaves a path
+through `H`. Supplying `H` in every case lets both sides read its
+current value without sharing a private choice. The planner looks for
+at least one affine direction, such as increasing `A` while decreasing
+`B`, or for disjoint writer ranges worth checking. A proposed split
+still needs projection replay with the actual pins and complete local
+searches. Changing a shared input invalidates affected tables. Dropping
+it disables any split that relies on it. The original record includes
+that wire once, even when supplied through different aliases.
 
 Consider `S+C=17` with `C` in `[0,1]`, both sums above, each also
 written in reverse, and all four summands in `[0,32]`. The 613 records

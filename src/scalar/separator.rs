@@ -63,7 +63,12 @@ pub struct Plan<'g, 'a> {
     join: Option<Join<'g, 'a>>,
 }
 
+// One entry per shared wire, even for a guard with no consumer.
+// Each destination names a piece and its local input node.
+type Shared = HashMap<Id, Vec<(usize, Id)>>;
+
 struct Join<'g, 'a> {
+    required: Shared,
     pieces: Vec<Piece>,
     cache: projection::Cache<'g, 'a>,
     answers: Answers,
@@ -72,11 +77,20 @@ struct Join<'g, 'a> {
 pub(super) type Parts = Vec<Vec<usize>>;
 
 impl<'a> Graph<'a> {
-    // Traverse the bipartite graph without the literal and separator
-    // vertices. A factor with no remaining ports is a guard on the
-    // separator and constants alone. Preserve each occurrence exactly once.
     pub(super) fn partition(&self, cut: Id) -> Result<Parts, String> {
-        let local = |id: Id| id != cut && !matches!(self.wires[id].source, Source::Constant(_));
+        self.partition_under(cut, |_| false)
+    }
+
+    // Delete just the boundary vertices. Keep every original factor
+    // occurrence, including guards reading only the boundary.
+    pub(super) fn partition_under(
+        &self,
+        cut: Id,
+        fixed: impl Fn(Id) -> bool,
+    ) -> Result<Parts, String> {
+        let local = |id: Id| {
+            id != cut && !fixed(id) && !matches!(self.wires[id].source, Source::Constant(_))
+        };
         let mut seen = vec![false; self.wires.len()];
         let mut owner = vec![None; self.factors.len()];
         let mut count = 0;
@@ -121,14 +135,22 @@ impl<'a> Graph<'a> {
 
     // A factor with no local port is checked directly for each boundary
     // value. It is neither a new component nor a witness choice.
-    fn permits(&self, p: &mut Pool, guards: &[usize], s: Word) -> bool {
+    fn permits(
+        &self,
+        p: &mut Pool,
+        guards: &[usize],
+        cut: Id,
+        s: Word,
+        pins: &[Option<Word>],
+    ) -> bool {
         guards.iter().all(|&i| {
             let r = self.factors[i].relation;
             let mut values = [zero(); 3];
             for (&id, x) in r.ports().iter().zip(&mut values) {
                 *x = match self.wires[id].source {
                     Source::Constant(k) => k,
-                    _ => s,
+                    _ if id == cut => s,
+                    _ => pins[id].expect("boundary value required by the partition"),
                 };
             }
             r.holds(p, values)
@@ -161,7 +183,7 @@ impl<'a> Graph<'a> {
         }
         spend(budget, self.wires.len() + self.factors.len())?;
         let parts = self.partition(cut)?;
-        let join = Some(self.join(pool, bits, cut, parts));
+        let join = Some(self.join(pool, bits, cut, parts, Shared::new()));
         Ok(Plan {
             graph: self,
             pool,
@@ -170,15 +192,33 @@ impl<'a> Graph<'a> {
         })
     }
 
-    fn join<'g>(&'g self, pool: &mut Pool, bits: usize, cut: Id, parts: Parts) -> Join<'g, 'a> {
+    fn join<'g>(
+        &'g self,
+        pool: &mut Pool,
+        bits: usize,
+        cut: Id,
+        parts: Parts,
+        mut required: Shared,
+    ) -> Join<'g, 'a> {
         let (_, factors) = parts.split_last().unwrap();
         let pieces = factors
             .iter()
-            .map(|part| Piece::new(self, part, cut))
+            .enumerate()
+            .map(|(piece, part)| {
+                Piece::new(self, part, cut, |wire, local| {
+                    if let Some(destinations) = required.get_mut(&wire) {
+                        destinations.push((piece, local));
+                        true
+                    } else {
+                        false
+                    }
+                })
+            })
             .collect::<Vec<_>>();
         let cache = projection::Cache::new(self, pool, bits, cut, parts);
         let answers = Answers::new(&pieces);
         Join {
+            required,
             pieces,
             cache,
             answers,
@@ -210,9 +250,17 @@ impl<'a> Graph<'a> {
         pool.rewind(mark);
         let join = match choice? {
             Some(cuts::Candidate { wire, parts, aim }) => {
-                let mut join = self.join(pool, bits, wire, parts);
+                let mut required = Shared::new();
+                if matches!(aim, cuts::Aim::Conditioned) {
+                    for (i, n) in pinned.into_iter().enumerate() {
+                        if n == cases.len().max(1) {
+                            required.insert(i, Vec::new());
+                        }
+                    }
+                }
+                let mut join = self.join(pool, bits, wire, parts, required);
                 let accepted = match aim {
-                    cuts::Aim::Join => true,
+                    cuts::Aim::Join | cuts::Aim::Conditioned => true,
                     cuts::Aim::Probe(limit) => join.cache.verify_width(pool, limit, budget)?,
                 };
                 if !accepted {
@@ -314,7 +362,13 @@ impl Plan<'_, '_> {
                 return Err("duplicate or aliased case argument".into());
             }
         }
-        let Some(join) = &mut self.join else {
+        // A missing binding disables the split, even if this plan is
+        // called later with a case outside its original batch.
+        let Some(join) = self
+            .join
+            .as_mut()
+            .filter(|j| j.required.keys().all(|&i| pins[i].is_some()))
+        else {
             let mut query = graph.query();
             for (node, n) in query.nodes.iter_mut().zip(pins) {
                 if let Some(value) = n {
@@ -351,9 +405,9 @@ impl Join<'_, '_> {
         let pieces = &mut self.pieces;
         spend(budget, self.answers.entries.len())?;
         let inputs = observe(graph, cut, p, pins, budget)?;
-        let (evictions, table_peak) = self
-            .answers
-            .advance(pieces, &inputs, graph, cut, p, budget)?;
+        let (evictions, table_peak) =
+            self.answers
+                .advance(pieces, &inputs, (graph, cut), &self.required, p, budget)?;
         let mut stats = Stats {
             components: pieces.len(),
             interval: projection.interval,
@@ -381,7 +435,7 @@ impl Join<'_, '_> {
         let fixed = values.len();
         'next_value: for &s in &projection.candidates {
             spend(budget, guards.len())?;
-            if !graph.permits(p, guards, s) {
+            if !graph.permits(p, guards, cut, s, pins) {
                 continue;
             }
             for (id, piece) in pieces.iter_mut().enumerate() {
@@ -589,7 +643,12 @@ fn evaluate(p: &mut Pool, op: Op, x: Word, y: Word) -> Option<Word> {
 }
 
 impl Piece {
-    fn new(graph: &Graph, factors: &[usize], cut: Id) -> Self {
+    fn new(
+        graph: &Graph,
+        factors: &[usize],
+        cut: Id,
+        mut shared: impl FnMut(Id, Id) -> bool,
+    ) -> Self {
         let mut original = Vec::new();
         let mut local = HashMap::new();
         let mut nodes = Vec::new();
@@ -601,7 +660,7 @@ impl Piece {
                     nodes.push(match graph.wires[v].source {
                         Source::Constant(k) => Term::Num(k),
                         source => {
-                            if v != cut {
+                            if v != cut && !shared(v, id) {
                                 if matches!(source, Source::Choice) {
                                     original.push((all.len(), id, v));
                                 }
@@ -1054,8 +1113,8 @@ impl Answers {
         &mut self,
         pieces: &mut [Piece],
         pins: &[Option<Word>],
-        graph: &Graph,
-        cut: Id,
+        (graph, cut): (&Graph, Id),
+        required: &Shared,
         p: &mut Pool,
         budget: &mut usize,
     ) -> Result<(usize, usize), String> {
@@ -1066,6 +1125,19 @@ impl Answers {
         self.revision += 1;
         for piece in pieces.iter_mut() {
             piece.classify(pins, graph, p, !self.entries.is_empty(), budget)?;
+        }
+        // A shared port is an input, never a stored choice. Its
+        // incidence can extend beyond one piece, so a local filter
+        // must not try to justify a change by checking sibling rows.
+        for (&wire, uses) in required {
+            let value = pins[wire].expect("missing shared input");
+            for &(id, node) in uses {
+                let piece = &mut pieces[id];
+                if !matches!(piece.query.nodes[node], Term::Num(old) if old == value) {
+                    piece.query.nodes[node] = Term::Num(value);
+                    piece.change = Change::Other;
+                }
+            }
         }
         // Revalidate every table, including those skipped this time. Under
         // pressure also retire keys untouched in the preceding case. A long
@@ -1156,7 +1228,7 @@ mod tests {
             .partition(cut)
             .unwrap()
             .iter()
-            .map(|part| Piece::new(&g, part, cut))
+            .map(|part| Piece::new(&g, part, cut, |_, _| false))
             .find(|p| p.width == 2)
             .unwrap();
         let mut p = k.pool().clone();
@@ -1204,7 +1276,7 @@ mod tests {
             .partition(cut)
             .unwrap()
             .iter()
-            .map(|part| Piece::new(&g, part, cut))
+            .map(|part| Piece::new(&g, part, cut, |_, _| false))
             .find(|p| p.width == 7)
             .unwrap();
         let mut p = k.pool().clone();

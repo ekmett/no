@@ -310,7 +310,7 @@ def Valid (p : Plan) (pins : Pins) (output : Option (List Nat)) :=
   ∃ data xs, output = some data ∧ prepare p data = some xs ∧
     check p data = true ∧ Pinned pins (values xs)
 
-private theorem exact_records {row : ι → Values} (table : Exact (Checked p pins) row) :
+theorem exact_records {row : ι → Values} (table : Exact (Checked p pins) row) :
     Exact (Valid p pins) (fun i => some (record p (row i))) := by
   refine ⟨?_,?_,?_⟩
   · intro i

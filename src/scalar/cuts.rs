@@ -25,9 +25,14 @@ impl Split {
 // deleting i. Everything else in this connected component stays together.
 // Singleton guards have no wire mass, even when several read one port.
 pub(super) fn cuts(graph: &Graph<'_>, fixed: impl Fn(Id) -> bool) -> Vec<Split> {
+    low_links(graph, fixed, false)
+}
+
+fn low_links(graph: &Graph<'_>, fixed: impl Fn(Id) -> bool, remove: bool) -> Vec<Split> {
     let n = graph.wires.len();
     let m = n + graph.factors.len();
-    let local = |v: usize| !matches!(graph.wires[v].source, Source::Constant(_));
+    let local =
+        |v: usize| !(matches!(graph.wires[v].source, Source::Constant(_)) || remove && fixed(v));
     let edge = |i: usize, pos: usize| {
         if i < n {
             graph.wires[i].incident.get(pos).map(|&f| n + f)
@@ -221,10 +226,10 @@ fn independent(
     groups: &[Vec<usize>],
     literal: &[Option<Word>],
     fixed: &[Option<Word>],
+    mut needed: usize,
 ) -> bool {
     let mut labels = vec![None; graph.wires.len()];
     let mut stack = Vec::new();
-    let mut free = false;
     for part in groups {
         let ports = || part.iter().flat_map(|&i| graph.factors[i].relation.ports());
         if !ports().any(|&i| i == cut) {
@@ -269,10 +274,10 @@ fn independent(
                 }
             }
             if moves {
-                if free {
+                needed -= 1;
+                if needed == 0 {
                     return true;
                 }
-                free = true;
                 break;
             }
         }
@@ -281,6 +286,7 @@ fn independent(
 }
 
 pub(super) enum Aim {
+    Conditioned,
     Join,
     Probe(usize),
 }
@@ -376,8 +382,10 @@ pub(super) fn reuse_cut(
     if choices < 2 {
         return Ok(None);
     }
-    let candidates = cuts(graph, |v| pins[v] == cases);
-    if candidates.is_empty() {
+    let supplied = |v: Id| pins[v] == cases;
+    let mut candidates = cuts(graph, supplied);
+    let has_pins = pins.contains(&cases);
+    if candidates.is_empty() && !has_pins {
         return Ok(None);
     }
     let mut points = vec![None; graph.wires.len()];
@@ -387,63 +395,100 @@ pub(super) fn reuse_cut(
         }
     }
     spread(graph, p, &literal, &mut points);
-    let preferred = candidates
-        .iter()
-        .filter(|c| pins[c.wire] == 0 && points[c.wire].is_some())
-        .min_by_key(|c| (c.largest, c.pairs, c.wire));
-    let (best, aim) = if let Some(best) = preferred {
-        (*best, Aim::Join)
-    } else {
-        // No direct or transported bound. Try the writer intersection.
-        // Without a finite choice to compare, admit no new branching.
-        let limit = if least == usize::MAX { 1 } else { least };
-        let mut choice = None;
-        for candidate in candidates {
-            let wire = candidate.wire;
-            if pins[wire] != 0 {
-                continue;
+    // Try the ordinary graph first. Only if it declines do we remove
+    // additional vertices supplied in every case of this batch.
+    for conditioned in [false, true] {
+        if conditioned {
+            if !has_pins {
+                break;
             }
-            if let Some((sample, n)) =
-                projection::overlap(p, writers(graph, wire), &bounds, budget)?
-            {
-                if n <= limit {
-                    points[wire] = Some(sample);
-                    choice = Some((candidate, Aim::Probe(n)));
+            spend(budget, graph.wires.len() + graph.factors.len())?;
+            candidates = low_links(graph, supplied, true);
+        }
+        let mut choice = candidates
+            .iter()
+            .filter(|c| pins[c.wire] == 0 && points[c.wire].is_some())
+            .min_by_key(|c| (c.largest, c.pairs, c.wire))
+            .map(|c| {
+                (
+                    *c,
+                    points[c.wire],
+                    if conditioned {
+                        Aim::Conditioned
+                    } else {
+                        Aim::Join
+                    },
+                )
+            });
+        // A disjoint pair of writers is worth checking even when the
+        // two sides have no affine freedom. A partition relying on pins
+        // must replay under their actual values, never a pin-free probe.
+        if choice.is_none() || conditioned {
+            let limit = if least == usize::MAX { 1 } else { least };
+            for &candidate in &candidates {
+                let wire = candidate.wire;
+                if pins[wire] != 0 {
+                    continue;
+                }
+                let Some((sample, n)) =
+                    projection::overlap(p, writers(graph, wire), &bounds, budget)?
+                else {
+                    continue;
+                };
+                if conditioned {
+                    if n == 0 {
+                        spend(budget, graph.wires.len() + graph.factors.len())?;
+                        return Ok(Some(Candidate {
+                            wire,
+                            parts: graph.partition_under(wire, supplied)?,
+                            aim: Aim::Conditioned,
+                        }));
+                    }
+                } else if n <= limit {
+                    choice = Some((candidate, Some(sample), Aim::Probe(n)));
                     break;
                 }
             }
         }
-        let Some(probe) = choice else {
-            return Ok(None);
+        let Some((best, sample, aim)) = choice else {
+            continue;
         };
-        probe
-    };
-    let cut = best.wire;
-    spend(budget, graph.wires.len() + graph.factors.len())?;
-    let parts = graph.partition(cut)?;
-    // A surplus of variables over equalities detects many useful
-    // products in the first traversal. If redundant writers could
-    // hide a free choice, examine this candidate's signed directions.
-    if best.free_groups < 2 && !matches!(aim, Aim::Probe(0 | 1)) {
+        let cut = best.wire;
         spend(budget, graph.wires.len() + graph.factors.len())?;
-        let sample = points[cut];
-        points.clone_from_slice(&literal);
-        for (v, n, sample) in spans {
-            if n == 1 {
-                points[v] = Some(sample);
+        let parts = graph.partition_under(cut, |v| conditioned && supplied(v))?;
+        // Surplus variables estimate two branching groups. When the
+        // pins expose a cut, check for at least one affine direction
+        // as well. Products alone often have few local assignments.
+        if (best.free_groups < 2 || conditioned) && !matches!(aim, Aim::Probe(0 | 1)) {
+            spend(budget, graph.wires.len() + graph.factors.len())?;
+            let mut fixed = literal.clone();
+            for &(v, n, sample) in &spans {
+                if n == 1 {
+                    fixed[v] = Some(sample);
+                }
+            }
+            fixed[cut] = sample;
+            spread(graph, p, &literal, &mut fixed);
+            let needed = if best.free_groups < 2 { 2 } else { 1 };
+            if !independent(
+                graph,
+                p,
+                cut,
+                &parts[..parts.len() - 1],
+                &literal,
+                &fixed,
+                needed,
+            ) {
+                continue;
             }
         }
-        points[cut] = sample;
-        spread(graph, p, &literal, &mut points);
-        if !independent(graph, p, cut, &parts[..parts.len() - 1], &literal, &points) {
-            return Ok(None);
-        }
+        return Ok(Some(Candidate {
+            wire: cut,
+            parts,
+            aim,
+        }));
     }
-    Ok(Some(Candidate {
-        wire: cut,
-        parts,
-        aim,
-    }))
+    Ok(None)
 }
 
 #[cfg(test)]

@@ -288,6 +288,7 @@ roots = [
   "StoredColumns",
   "FactorLabels",
   "Incidence",
+  "FixedPorts",
   "ComponentReplay",
   "IncidentWake",
   "Stack",
