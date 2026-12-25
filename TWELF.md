@@ -1124,9 +1124,12 @@ arities and grades, and every clause's name, telescope, head and return.
 typed input and output trees, a derivation of their scheduled patterns
 exists exactly when there is a ground proof of those trees in the
 specified family. Reading the argument spine recovers the substitution
-at every parameter level. Recursive coverage supplies a ground answer
-for each canonical input. When clauses overlap, the proof emitted by
-the existing fold has a schedule derivation for its own answer.
+at every parameter level. For any finite tree of the input signature,
+the checked constructor declarations establish canonical evidence at
+each child. Recursive coverage then supplies a ground answer. A sort
+with only a unary constructor has no finite tree, so this result does
+not imply that every sort is inhabited. When clauses overlap, the proof
+emitted by the existing fold has a schedule derivation for its own answer.
 
 Both projections use the same single input and single output interface,
 including in a mutual group. The Lean result is about the parsed plans

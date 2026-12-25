@@ -136,6 +136,15 @@ private theorem inheritance (ok : ∀ p ∈ g.members, g.inherited p = true)
   exact direct_input (ready m mem) (ready _ (List.mem_of_find?_eq_some found))
     (checked c hc _ found) len parent ground
 
+theorem shaped (ok : g.recursive = true) (member : p ∈ g.members) :
+    shapes p.toPlan = true := by
+  unfold recursive at ok
+  split at ok
+  · rename_i mode
+    have closed := List.all_eq_true.mp (Bool.and_eq_true_iff.mp mode).2 p member
+    exact (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp closed).1).2
+  · exact (inheritance (List.all_eq_true.mp ok) p member).1
+
 -- The recursive checker and termination checker resolve the same
 -- callee at each step. Forget the inversion and coverage obligations.
 private theorem ordered_of (ok : ∀ p ∈ g.members, g.covered p = true) :

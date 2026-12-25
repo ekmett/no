@@ -140,6 +140,27 @@ private theorem fromCanonical {y} (g : Grammar p) (ha : a ∈ p.axes)
     obtain ⟨f,hf,field,rfl⟩ := slots j hj
     exact ih f hf field
 
+-- Instantiate the constructor's own binder levels in field order.
+-- Its sort can be independent of a scheduled relation's result sort.
+theorem canonical_node {q : Choice} {ty : P} {i : Nat}
+    (hq : q ∈ a.choices) (target : q.2 = ty)
+    (shape : q.1 = ((vars q.1).map P.var).foldl P.app (.symbol i))
+    (fresh : (vars q.1).Nodup) (len : xs.length = (vars q.1).length)
+    (fields : ∀ f ∈ p.fields, f.domain = ty) (fixed : ∀ u, act u ty = ty)
+    (args : ∀ v ∈ xs, Canonical p a v ty) :
+    Canonical p a (xs.foldl P.app (.symbol i)) ty := by
+  obtain ⟨u,assigned⟩ := allocate fresh len
+  have node : Canonical p a (act u q.1) (act u q.2) := by
+    apply CanonicalAt.node hq
+    intro f hf field
+    rw [fields f hf,fixed]
+    apply args
+    rw [← assigned]
+    simp only [direct,Bool.and_eq_true,List.contains_iff] at field
+    exact List.mem_map_of_mem field.1.1.2
+  rw [shape,instantiate,assigned,act,target,fixed] at node
+  exact node
+
 -- Accumulate the rest of a curried application before selecting a
 -- constructor. Its parameter levels need not be consecutive or ordered.
 private theorem toCanonical (g : Grammar p) (ha : a ∈ p.axes)
@@ -152,17 +173,7 @@ private theorem toCanonical (g : Grammar p) (ha : a ∈ p.axes)
     obtain ⟨ty,fresh,⟨j,eq,shape⟩,_⟩ := g.rule a ha q hq
     rw [eq] at k
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj k)
-    obtain ⟨u,assigned⟩ := allocate fresh len
-    have node : Canonical p a (act u q.1) (act u q.2) := by
-      apply CanonicalAt.node hq
-      intro f hf field
-      rw [g.fields f hf,g.fixed]
-      apply args
-      rw [← assigned]
-      simp only [direct,Bool.and_eq_true,List.contains_iff] at field
-      exact List.mem_map_of_mem field.1.1.2
-    rw [shape,instantiate,assigned,act,ty,g.fixed] at node
-    exact node
+    exact canonical_node hq ty shape fresh len g.fields g.fixed args
   | @app f n x _ _ l r =>
     apply l (xs := x :: xs) (by simp [len])
     intro v hv

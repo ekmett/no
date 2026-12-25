@@ -143,6 +143,55 @@ private theorem closed_quote (ns : List String) (t : Term) : Closed (quoteTerm n
     obtain ⟨a,ha,rfl⟩ := List.mem_map.mp hx
     exact ih a ha
 
+private theorem covered_choice {ty sig xs op}
+    (ok : choices ns ty sig xs = true) (h : op ∈ sig) :
+    ∃ q ∈ xs, (vars q.1).length = op.2 ∧ q.2 = symbol ns ty ∧
+      q.1 = pattern ns (.make op.1 (vars q.1)) := by
+  obtain ⟨len,each⟩ := Bool.and_eq_true_iff.mp ok
+  have size : sig.length = xs.length := beq_iff_eq.mp len
+  rw [← List.map_fst_zip (l₂:=xs) (Nat.le_of_eq size)] at h
+  obtain ⟨⟨op,q⟩,hit,rfl⟩ := List.mem_map.mp h
+  have mem : q ∈ xs := by
+    rw [← List.map_snd_zip (l₁:=sig) (Nat.le_of_eq size.symm)]
+    exact List.mem_map_of_mem hit
+  have paired := List.all_eq_true.mp each _ hit
+  exact ⟨q,mem,by simpa using paired⟩
+
+-- The input constructor slots are lexical levels of the axis. Match
+-- them to each node's ordered children, independently of the output.
+theorem Linked.input {q : OrderedPlan} (ok : Linked ns g p) (member : q ∈ g.members)
+    (t : Tree p.inputs) : Input q.toPlan [quoteTerm ns (encode t)] := by
+  have checked := List.all_eq_true.mp (Bool.and_eq_true_iff.mp ok.same).2 _ member
+  have aligned : free ns p q = true :=
+    (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp checked).1).2
+  unfold free at aligned
+  split at aligned <;> try contradiction
+  rename_i a one
+  simp only [Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true] at aligned
+  obtain ⟨⟨⟨⟨⟨_,inputs,focus,domain,_⟩,constructors⟩,_⟩,_⟩,fields⟩ := aligned
+  refine ⟨by rw [inputs]; rfl,List.forall_mem_singleton.mpr (closed_quote _ _),?_⟩
+  intro b hb
+  rw [one] at hb
+  obtain rfl := List.mem_singleton.mp hb
+  rw [focus,domain]
+  change Canonical q.toPlan b (quoteTerm ns (encode t)) (symbol ns p.src)
+  have shape := Group.shaped ok.recursive member
+  have fresh := of_decide_eq_true (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp shape).1).2
+  have separate : (b.choices.flatMap fun c => vars c.1).Nodup := by
+    rw [one] at fresh
+    simpa using (List.nodup_append.mp fresh).2.1
+  induction t with
+  | node op ts ih =>
+    obtain ⟨c,mem,arity,sort,head⟩ := covered_choice constructors op.property
+    have unique := (List.pairwise_flatMap.mp separate).1 c mem
+    rw [RuleTree.encode,quoteTerm]
+    refine canonical_node mem sort head unique (by simp [arity]) ?_ (fun _ => rfl) ?_
+    · exact fun f hf => (fields f hf).2.2.trans domain
+    · intro v hv
+      obtain ⟨arg,ha,rfl⟩ := List.mem_map.mp hv
+      obtain ⟨i,rfl⟩ := List.mem_ofFn.mp ha
+      exact ih i
+
 -- Recover the *same* clause application by reading its spine. The
 -- recursive hypothesis at a call uses the earlier input and answer slots.
 theorem scheduled (ok : Linked ns g p) {f x y d} (ground : RuleTree.Ground p f x y d) :
@@ -412,14 +461,13 @@ def check (schedule rules : String) : Except String (Checked schedule rules) := 
 
 variable {schedule rules : String} (checked : Checked schedule rules)
 
--- The schedule theorem supplies an answer for canonical inputs. Its
--- exact value, including any returned subtrees, has ground evidence.
-theorem complete {q} (member : q ∈ checked.group.members) (t : Tree checked.plan.inputs)
-    (given : Input q.toPlan [quoteTerm checked.names (encode t)]) :
+-- The checked declarations supply the canonical input evidence for
+-- every tree of the source signature, even when that sort has no leaf.
+theorem complete {q} (member : q ∈ checked.group.members) (t : Tree checked.plan.inputs) :
     ∃ y : Result q.toPlan [quoteTerm checked.names (encode t)], ∃ u d,
       y.val = quoteTerm checked.names (encode u) ∧
       RuleTree.Ground checked.plan q.family t u d := by
-  obtain ⟨y,h⟩ := Group.complete checked.link.recursive member given
+  obtain ⟨y,h⟩ := Group.complete checked.link.recursive member (checked.link.input member t)
   exact ⟨y,(adequate checked.link q.family t y.val).mp h⟩
 
 -- The bounded producer may choose among overlapping clauses. Its own
@@ -439,6 +487,7 @@ theorem certified {input text} (ok : RuleTree.Replay.issue checked.plan input = 
 #print axioms realize
 #print axioms adequate
 #print axioms typed
+#print axioms Linked.input
 #print axioms complete
 #print axioms certified
 

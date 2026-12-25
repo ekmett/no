@@ -197,6 +197,15 @@ with tempfile.TemporaryDirectory() as tmp:
         schedule.write_text(change(original, " many\n", " 1\n"))
         run(lean, "--schedule", schedule, "--recursive")
         run(lean, *joined, tree, reject=True)
+        # The fork binds distinct field levels in argument order. The
+        # actual levels may be renamed independently of the clause spine.
+        axis = original.split("\noutput ", 1)[0]
+        fork = next(s for s in axis.splitlines() if s.startswith("choice @ @ "))
+        ctor, x, y, sort = fork.rsplit(" ", 3)
+        schedule.write_text(change(original, fork, f"{ctor} {y} {x} {sort}"))
+        assert run(lean, *joined, tree) == proof
+        schedule.write_text(change(original, fork, f"{ctor} {x} {x} {sort}"))
+        run(lean, *joined, tree, reject=True)
         schedule.write_text(original)
         witness.write_text(change(proof, "atBlue", "atRed"))
         run(checker, "--verify-proof", witness, example, reject=True)
@@ -287,6 +296,21 @@ with tempfile.TemporaryDirectory() as tmp:
     copy = accept(source, "copy")
     verify(source, flip, "copy", reject=True)
     verify(source, copy, "flip", reject=True)
+
+    # A signature may declare a recursive constructor without a leaf.
+    # Coverage on every finite input does not produce an inhabitant.
+    source.write_text("""
+        loop : type. turn : loop -> loop.
+        answer : type. yes : answer.
+        fold : loop -> answer -> type. %mode fold +X -Y.
+        again : {0 x : loop} -> pi (0 y : answer). fold x y -> fold (turn x) y.
+        %worlds () (fold _ _). %terminates X (fold X _). %freeze loop answer fold.
+    """)
+    accept(source)
+    if lean:
+        project(source, "fold")
+        run(lean, *joined)
+        run(lean, *joined, "(turn turn)", reject=True)
 
     # A dependency edit invalidates the old export of the same family.
     library = root / "Tree.no"
