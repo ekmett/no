@@ -413,23 +413,41 @@ must agree with a fresh call to
 `plan.record(input)?.prove_with_layout(pin, nonce, layout, Producer::Tape { stats: false })?`.
 
 The [session](proof/src/tape/revisions.rs) keeps one successful exact
-assignment. A byte-identical decimal token at the same wire can reuse its
-checked limbs. A changed token must parse and fit. The canonical limbs
-decide whether the value changed. Every exact gate check observes all
-its operands, including any claimed result. Only a compact opening can
-omit a fresh definition. If an operand changed, recompute the omitted
-result and check for overflow. If the result stayed equal, that read
-alone need not invalidate a later gate. [No.incremental](formal/Replay.lean)
-gives the reuse law assuming the recorded reads agree.
+assignment. A wire index addresses contiguous, fixed-width limb slices.
+The first compact opening can supply inputs in declaration order and
+produce the remaining words in gate order. Later proposals have their
+own indices. A proposal allocates its index only on the first numerical
+change. Each lookup reads a public literal, a replacement value or the
+previously checked value of that original wire.
 
-Every call hashes the whole assignment in declaration order, including
-unused inputs, and checks the supplied root. The ordinary tape prover
-selects its field, builds the rows, propagates fresh weights and checks
-its proof from scratch. Only success replaces the previous assignment.
-A new plan requires a new session. The layout and nonce may change
-between calls. The [tests](proof/tests/revisions.rs) compare with Horner
-proofs and exercise rejected revisions. [Measurements](PERFORMANCE.md#successive-assignments)
-include the cost of rescanning the input and retaining the previous words.
+A byte-identical token at the same wire can reuse its checked limbs.
+Changed tokens must parse and fit. For example, replacing `09` by `9`
+in a full opening changes the cached spelling on success while leaving
+all arithmetic reads unchanged. Compact inputs still require canonical
+spelling. The parser imports up to 14 decimal digits per block. A carry
+below the block base `B` and a 16-bit limb give an accumulator at most
+`65536*B−1`, which fits in 64 bits. Carry beyond the declared width
+rejects the word.
+
+Every gate observes all its operands, including a supplied destination.
+Only a compact opening can omit a fresh definition. If an operand
+changed, recompute the omitted result and check for overflow. An equal
+result leaves subsequent reads of that result valid. The [revision
+laws](formal/RevisionExact.lean) link unchanged reads to exact gate
+replay and cover later writes to omitted destinations.
+
+Each call hashes every original wire in declaration order, including
+unused inputs. After that commitment matches, both AD tape sweeps
+[read the checked words](formal/RevisionTape.lean) directly. The prover
+selects the field, builds the rows and derives fresh weights and
+openings for this proof. Only a successful proof publishes replacement
+limbs and takes ownership of changed token spellings. A failed proposal
+leaves the entire predecessor available for retry. Changing layout or
+nonce is permitted. Changing the plan requires a new session.
+
+The [tests](proof/tests/revisions.rs) compare statements and proofs
+against Horner and exercise rejected revisions. The [measurements](PERFORMANCE.md#successive-assignments)
+separate retained bytes, additional peak heap and complete proof time.
 
 ### Checking changes across products
 

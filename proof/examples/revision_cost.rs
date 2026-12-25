@@ -9,6 +9,11 @@ const PREVIOUS: [&str; 4] = ["same", "sparse", "dense", "unused"];
 
 const MODES: usize = PREVIOUS.len() + 2;
 
+fn median(mut samples: [u128; REPS]) -> u128 {
+    samples.sort_unstable();
+    samples[REPS / 2]
+}
+
 fn measure(n: usize, nonlinear: bool) -> Result<(), String> {
     // Public scale products can all disappear. A private scale keeps
     // exactly the same products in the committed trace.
@@ -66,6 +71,9 @@ fn measure(n: usize, nonlinear: bool) -> Result<(), String> {
         }
         let mut session = plan.prover()?;
         let mut times = [[0u128; REPS]; MODES];
+        let mut refused = [[0u128; REPS]; PREVIOUS.len()];
+        let mut wrong = root;
+        wrong[0] ^= 1;
         let mut counts = [(0, 0, 0); MODES];
         let layout = Layout::Residual;
         for r in 0..=REPS {
@@ -74,6 +82,17 @@ fn measure(n: usize, nonlinear: bool) -> Result<(), String> {
                 if mode >= 2 {
                     let (pin, text) = &prior[mode - 2];
                     session.prove(*pin, &NONCE, layout, text)?;
+                    // Reach the end of exact checking and hashing, but
+                    // leave the predecessor intact for the timed retry.
+                    let old = (session.parsed_words(), session.exact_reused());
+                    let start = Instant::now();
+                    let failed = session.prove(wrong, &NONCE, layout, &target);
+                    let elapsed = start.elapsed().as_nanos();
+                    assert_eq!(failed.err().as_deref(), Some("integer commitment mismatch"));
+                    assert_eq!((session.parsed_words(), session.exact_reused()), old);
+                    if r > 0 {
+                        refused[mode - 2][r - 1] = elapsed;
+                    }
                 }
                 let start = Instant::now();
                 let proof = match mode {
@@ -100,10 +119,7 @@ fn measure(n: usize, nonlinear: bool) -> Result<(), String> {
                 }
             }
         }
-        let medians = times.map(|mut samples| {
-            samples.sort_unstable();
-            samples[REPS / 2]
-        });
+        let medians = times.map(median);
         for (i, prior) in PREVIOUS.into_iter().enumerate() {
             let (parsed, reused, bytes) = counts[i + 2];
             assert_eq!(
@@ -125,14 +141,14 @@ fn measure(n: usize, nonlinear: bool) -> Result<(), String> {
                     _ => unreachable!(),
                 }
             );
-            println!("{n},{nonlinear},{encoding},{prime_attempts},{prior},{parsed},{reused},{bytes},{},{},{}",medians[0],medians[1],medians[i+2]);
+            println!("{n},{nonlinear},{encoding},{prime_attempts},{prior},{parsed},{reused},{bytes},{},{},{},{}",medians[0],medians[1],medians[i+2],median(refused[i]));
         }
     }
     Ok(())
 }
 
 fn main() -> Result<(), String> {
-    println!("products,nonlinear,encoding,prime_attempts,previous,parsed_words,exact_reused,retained_bytes,direct_ns,cold_ns,reused_ns");
+    println!("products,nonlinear,encoding,prime_attempts,previous,parsed_words,exact_reused,retained_bytes,direct_ns,cold_ns,reused_ns,rejected_ns");
     measure(1024, false)?;
     measure(128, true)
 }

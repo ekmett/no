@@ -108,7 +108,14 @@ impl<'a> Opening<'a> {
                 if *hash.finalize().as_bytes() != pin {
                     return Err("integer commitment mismatch".into());
                 }
-                prove_tape(tape, compact, pin, layout, storage, None, extend)
+                prove_tape(
+                    tape,
+                    super::TapeInputs::Packed(compact, None),
+                    pin,
+                    layout,
+                    storage,
+                    extend,
+                )
             }
             (payload, producer) => Self {
                 graph: self.graph,

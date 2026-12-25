@@ -135,3 +135,94 @@ fn only_missing_results_can_be_reconstructed() -> Result<(), String> {
     assert_eq!(session.exact_reused(), 5);
     Ok(())
 }
+
+#[test]
+fn cold_compact_slots_and_spelling_only_edits() -> Result<(), String> {
+    // The compact transmission supplies 1,4,5 before producing 0,3,2.
+    // The square reads its operand twice. Wire 5 is never read by a gate.
+    let plan = Plan::parse(
+        "NO-NAT-1 512\nv\nv\nv\nv\nv\nv\nk 1\n\
+         add 4 1 0\nmul 0 0 3\nadd 3 6 2\nlt 3 2\nle 4 1\neq 0 0\n",
+    )?;
+    let mut session = plan.prover()?;
+    let spelled = "$values 0007 0005 00050 0049 0002 00090";
+    let zeros = "0".repeat(70);
+    let square = format!("9{zeros}{zeros}");
+    let wide = format!(
+        "$values 3{zeros} 2{zeros} {}1 {square} 1{zeros} 0",
+        &square[..140]
+    );
+    for (i, (full, compact, parsed, reused)) in [
+        ("$values 7 5 50 49 2 90", true, 3, 0),
+        (spelled, false, 6, 6),
+        (spelled, false, 0, 6),
+        ("$values 8 5 65 64 3 91", false, 6, 0),
+        // Both inputs change but the sum and all its descendants agree.
+        ("$values 8 4 65 64 4 91", true, 2, 4),
+        ("$values 8 4 65 64 4 91", false, 0, 6),
+        (wide.as_str(), true, 3, 0),
+        (wide.as_str(), false, 3, 6),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let nonce = [i as u8; 32];
+        let layout = if i % 2 == 0 {
+            Layout::Expanded
+        } else {
+            Layout::Residual
+        };
+        let token = if compact {
+            plan.boundary(full)?
+        } else {
+            full.into()
+        };
+        let reference = plan.record(full)?;
+        let pin = reference.root(&nonce);
+        let expected = reference.prove_with_layout(pin, &nonce, layout, Producer::Horner)?;
+        let state = (
+            session.retained_bytes(),
+            session.parsed_words(),
+            session.exact_reused(),
+        );
+        let mut other = pin;
+        other[0] ^= 1;
+        assert!(session.prove(other, &nonce, layout, &token).is_err());
+        assert_eq!(
+            (
+                session.retained_bytes(),
+                session.parsed_words(),
+                session.exact_reused()
+            ),
+            state
+        );
+        let proof = session.prove(pin, &nonce, layout, &token)?;
+        assert_eq!(proof.statement, expected.statement);
+        assert_eq!(proof.proof, expected.proof);
+        assert_eq!(
+            (session.parsed_words(), session.exact_reused()),
+            (parsed, reused)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_with_only_generated_private_words() -> Result<(), String> {
+    let plan = Plan::parse("NO-NAT-1 16\nk 2\nk 3\nv\nk 5\nadd 0 1 2\neq 2 3\n")?;
+    let nonce = [55; 32];
+    let pin = plan.record("$values 5")?.root(&nonce);
+    let mut session = plan.prover()?;
+    let layout = Layout::Residual;
+    let first = session.prove(pin, &nonce, layout, "$boundary")?;
+    assert_eq!(session.parsed_words(), 0);
+    for (text, parsed) in [("$boundary", 0), ("$values 005", 1), ("$values 005", 0)] {
+        let next = session.prove(pin, &nonce, layout, text)?;
+        assert_eq!(first.proof, next.proof);
+        assert_eq!(
+            (session.parsed_words(), session.exact_reused()),
+            (parsed, 2)
+        );
+    }
+    Ok(())
+}

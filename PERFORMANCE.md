@@ -235,32 +235,61 @@ Each time includes reading the target opening, checking the supplied
 root, choosing the field and producing the complete proof. All results
 must match Horner byte for byte. Direct uses the ordinary tape prover.
 Cold includes creating and dropping a new [session](PROOFS.md#proving-successive-assignments).
-The other columns start from a session that already proved the indicated
-predecessor. Sparse changes the first input and dense changes every
-product input. Unused changes just an unobserved word. Seven-run medians
-in milliseconds on one i9-12900K thread, portable release, rustc 1.91.0.
+Each warm case first proves the indicated predecessor, submits the
+target with a wrong pin, then retries with the correct pin. Only the
+successful retry is timed here. Sparse changes the first product input,
+dense changes every product input and unused changes one word absent
+from all gates. Seven-run medians in milliseconds on Linux i9-12900K
+CPU 2, portable release, Rust 1.87.0, `NO_JOBS=1`.
 
 | Products | Scale | Opening | Direct | Cold | Same | Sparse | Dense | Unused | Retained bytes |
 | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,024 | Public | Full | 9.34 | 9.43 | 5.40 | 5.38 | 9.21 | 5.43 | 897,721 |
-| 1,024 | Public | Compact | 7.76 | 7.43 | 5.24 | 5.25 | 7.41 | 5.25 | 750,451 |
-| 128 | Witness | Full | 8.52 | 8.52 | 8.04 | 8.03 | 8.53 | 8.03 | 113,237 |
-| 128 | Witness | Compact | 8.18 | 8.31 | 8.01 | 7.89 | 8.17 | 7.86 | 94,952 |
+| 1,024 | Public | Full | 6.46 | 6.42 | 5.42 | 5.44 | 6.38 | 5.41 | 869,009 |
+| 1,024 | Public | Compact | 6.41 | 6.00 | 5.26 | 5.26 | 5.99 | 5.27 | 721,739 |
+| 128 | Witness | Full | 7.37 | 7.36 | 7.20 | 7.21 | 7.33 | 7.20 | 109,629 |
+| 128 | Witness | Compact | 7.35 | 7.28 | 7.18 | 7.19 | 7.27 | 7.19 | 91,344 |
 
-The public-scale sparse update reused 2,046 of 2,049 exact checks and
-parsed three full or two compact tokens afresh. Changing only the unused
-word reused all checks but still changed the commitment. All 585 prime
-candidates for this target were tested anew. The witness-scale target
-needed 199 candidates and 129 active rows.
+The public-scale sparse update reuses 2,046 of 2,049 exact checks and
+parses three full or two compact tokens. Changing only the unused word
+reuses all checks but still changes the commitment. The target tests
+585 prime candidates anew. The witness-scale target needs 199 candidates
+and 129 active rows. The separately timed wrong-pin attempts stop after
+exact checking and hashing. For a dense predecessor they cost 1.23 ms
+full and 0.86 ms compact at 1,024 products.
 
-The session keeps the compiled recipe, exact limbs, validated token bytes
-and one optional entry per wire. Retained bytes exclude the borrowed plan,
-allocator metadata and scratch. Each call also builds a temporary array
-of edits and change flags, copies the compact input for the field pass and
-allocates new token and limb buffers for changes. A dense revision can
-temporarily keep almost two whole assignments and reuse no exact checks.
-It can be slower than the ordinary prover. Even the unchanged case reads
-every token and hashes every integer.
+To isolate the effects, running the original benchmark at `5e50345`
+gave 9.21 ms for dense full and 7.45 ms for dense compact. Borrowing
+the exact words and staging sparse edits primarily saved memory.
+With the one-digit parser, this intermediate version took 11.02 and
+8.40 ms. Reading decimal blocks brought those times to 6.46 and 6.01 ms
+on the same driver. Unchanged full proofs stayed near 5.4 ms.
+
+The following table gives additional peak live heap bytes for a
+successful proof, relative to its already checked predecessor. A local
+counting allocator tracked requested sizes through the returned proof,
+subtracting freed buffers and counting resized allocations at their new
+size. This includes field work and proof bytes. It excludes the borrowed
+plan and opening, the retained predecessor, allocator metadata and
+the stack.
+
+| Products | Scale | Opening | Version | Same | Sparse | Dense | Unused |
+| ---: | --- | --- | --- | ---: | ---: | ---: | ---: |
+| 1,024 | Public | Full | `5e50345` | 332,260 | 333,451 | 1,151,116 | 332,517 |
+| 1,024 | Public | Compact | `5e50345` | 332,260 | 333,310 | 1,003,846 | 332,517 |
+| 1,024 | Public | Either | Borrowed | 5,824 | 11,016 | 568,072 | 11,016 |
+| 128 | Witness | Full | `5e50345` | 583,534 | 584,725 | 686,001 | 583,791 |
+| 128 | Witness | Compact | `5e50345` | 583,534 | 584,584 | 667,716 | 583,791 |
+| 128 | Witness | Either | Borrowed | 574,954 | 576,562 | 646,194 | 576,562 |
+
+At 1,024 products the old full session retained 897,721 bytes and the
+compact one 750,451. Eliminating the packed tape copy alone removed
+262,656 bytes from the proposal. With the sparse proposal, rejecting
+an unchanged submission allocates just the 27-byte error string.
+Rejecting a dense full submission takes 24 allocation or resize requests,
+down from 4,102. Growing the replacement arrays still requests 1,675,299
+bytes cumulatively versus 1,149,255 before. Their live peak falls
+because old buffers can be released. Dense proposals may still hold
+two complete sets of limbs until the proof succeeds.
 
 ## Late 254-bit projection
 

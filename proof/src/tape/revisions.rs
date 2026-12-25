@@ -1,22 +1,90 @@
 //! Keep the most recent successful assignment for one compiled plan.
 //! No field element, weight or commitment is copied across revisions.
-use super::{record, Field, Layout, Plan, Tape};
+use super::{record, Field, Layout, Plan, Tape, TapeInputs, NONE};
 use crate::{
     opening::{full_line, integer_hasher, prove_tape, ring_rows},
     Proof,
 };
 
-struct Word {
-    // Empty for an omitted definition, never for a supplied input.
-    token: Box<str>,
-    digits: Box<[u64]>,
+// The first accepted opening establishes one slot per private word.
+// Later proposals need slots only for changed values. A slot is local
+// to this block, so compact definitions can arrive out of wire order.
+#[derive(Default)]
+struct Words<T> {
+    slots: Vec<u16>,
+    tokens: Vec<T>,
+    digits: Vec<u64>,
+}
+
+impl<T> Words<T> {
+    fn slot(&self, id: usize) -> Option<usize> {
+        let &i = self.slots.get(id)?;
+        (i != NONE).then_some(usize::from(i))
+    }
+
+    fn word(&self, id: usize, width: usize) -> Option<&[u64]> {
+        let offset = self.slot(id)? * width;
+        Some(&self.digits[offset..offset + width])
+    }
+}
+
+impl<'a> Words<&'a str> {
+    // Tape::compile bounds the number of wires below NONE. A complete
+    // input supplies each wire once. Compact definitions write only
+    // the omitted results. Empty spelling marks a generated value.
+    fn put(&mut self, count: usize, id: usize, token: &'a str, value: &[u64]) {
+        if self.slots.is_empty() {
+            self.slots.resize(count, NONE);
+        }
+        debug_assert_eq!(self.slots[id], NONE);
+        let index = self.tokens.len();
+        if index == self.tokens.capacity() {
+            let more = index.max(4).min(count - index);
+            self.tokens.reserve_exact(more);
+            self.digits.reserve_exact(more * value.len());
+        }
+        self.slots[id] = index as u16;
+        self.tokens.push(token);
+        self.digits.extend_from_slice(value);
+    }
+
+    fn publish(self, prior: &mut Words<Box<str>>, width: usize) {
+        if prior.slots.is_empty() {
+            prior.slots = self.slots;
+            prior.digits = self.digits;
+            prior.tokens = self.tokens.into_iter().map(Box::from).collect();
+            return;
+        }
+        for (id, slot) in self.slots.into_iter().enumerate() {
+            if slot != NONE {
+                let old = prior.slot(id).expect("published private wire");
+                let new = usize::from(slot);
+                prior.tokens[old] = self.tokens[new].into();
+                prior.digits[old * width..(old + 1) * width]
+                    .copy_from_slice(&self.digits[new * width..(new + 1) * width]);
+            }
+        }
+    }
+}
+
+// Constructed after the exact checks. The same reader feeds all
+// integer bytes and both challenge-dependent field sweeps.
+pub(crate) struct Checked<'a> {
+    session: &'a RevisionProver<'a>,
+    edits: &'a Words<&'a str>,
+}
+
+impl Checked<'_> {
+    pub(super) fn word(&self, id: usize) -> &[u64] {
+        self.session.word(self.edits, id)
+    }
 }
 
 /// Repeated local proofs for a fixed plan. Only a complete, checked
 /// assignment with a successful proof can become the next reference.
 pub struct RevisionProver<'a> {
     tape: Tape<'a>,
-    previous: Vec<Option<Word>>,
+    previous: Words<Box<str>>,
     reused: usize,
     parsed: usize,
 }
@@ -27,7 +95,7 @@ impl Plan {
         ring_rows(self)?;
         Ok(RevisionProver {
             tape: Tape::compile(self)?,
-            previous: Vec::new(),
+            previous: Words::default(),
             reused: 0,
             parsed: 0,
         })
@@ -50,24 +118,21 @@ impl RevisionProver<'_> {
     pub fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + self.tape.bytes()
-            + self.previous.capacity() * size_of::<Option<Word>>()
-            + self
-                .previous
-                .iter()
-                .flatten()
-                .map(|w| w.token.len() + size_of_val(&*w.digits))
-                .sum::<usize>()
+            + self.previous.slots.capacity() * size_of::<u16>()
+            + self.previous.tokens.capacity() * size_of::<Box<str>>()
+            + self.previous.digits.capacity() * size_of::<u64>()
+            + self.previous.tokens.iter().map(|w| w.len()).sum::<usize>()
     }
 
-    fn word<'a>(&'a self, edits: &'a [Option<Word>], id: usize) -> &'a [u64] {
+    fn word<'a>(&'a self, edits: &'a Words<&str>, id: usize) -> &'a [u64] {
         if self.tape.graph.wires[id].is_some() {
             return self.tape.input(id, &[]);
         }
-        &edits[id]
-            .as_ref()
-            .or_else(|| self.previous[id].as_ref())
+        let width = self.tape.graph.bits / 16;
+        edits
+            .word(id, width)
+            .or_else(|| self.previous.word(id, width))
             .expect("every private word is supplied or defined before use")
-            .digits
     }
 
     /// Check a complete full or compact opening and produce the ordinary
@@ -79,26 +144,55 @@ impl RevisionProver<'_> {
         layout: Layout,
         input: &str,
     ) -> Result<Proof, String> {
+        self.prove_using(pin, nonce, layout, input, Field::extend)
+    }
+
+    fn prove_using(
+        &mut self,
+        pin: [u8; 32],
+        nonce: &[u8; 32],
+        layout: Layout,
+        input: &str,
+        extend: impl FnOnce(
+            &Field,
+            &mut crate::field::Table,
+            crate::field::Element,
+        ) -> Result<(), String>,
+    ) -> Result<Proof, String> {
         let graph = self.tape.graph;
         let limbs = graph.bits / 16;
-        let mut edits: Vec<Option<Word>> = (0..graph.wires.len()).map(|_| None).collect();
-        let mut changed = vec![false; graph.wires.len()];
-        let prior = |id: usize| self.previous.get(id).and_then(Option::as_ref);
+        // A cold proposal will become the entire retained assignment.
+        // Later proposals grow only as actual replacements arrive.
+        let mut edits = Words::default();
+        if self.previous.slots.is_empty() {
+            let count = graph.wires.len() - self.tape.literals.len() / limbs;
+            edits.tokens.reserve_exact(count);
+            edits.digits.reserve_exact(count * limbs);
+        }
+        let mut spellings = Vec::new();
         let mut parsed = 0;
-        let mut take = |id: usize, token: &str| {
-            let old = prior(id);
-            if graph.wires[id].is_some()
-                || old.is_some_and(|w| !token.is_empty() && token == w.token.as_ref())
-            {
+        let mut digits = [0; 32];
+        let mut take = |id: usize, token| {
+            let token: &str = token;
+            if graph.wires[id].is_some() {
                 return Ok(());
             }
-            let digits = record::digits(token, limbs)?.into_boxed_slice();
+            let old = self.previous.slot(id);
+            if old.is_some_and(|i| !token.is_empty() && token == self.previous.tokens[i].as_ref()) {
+                return Ok(());
+            }
+            let word = &mut digits[..limbs];
+            record::parse_digits(token, word)?;
             parsed += 1;
-            changed[id] = old.is_none_or(|w| w.digits != digits);
-            edits[id] = Some(Word {
-                token: token.into(),
-                digits,
-            });
+            if let Some(i) = old {
+                if self.previous.word(id, limbs) == Some(word) {
+                    // The new spelling is valid but all numeric reads
+                    // still agree. Defer ownership until publication.
+                    spellings.push((i, token));
+                    return Ok(());
+                }
+            }
+            edits.put(graph.wires.len(), id, token, word);
             Ok(())
         };
         let boundary = input.starts_with("$boundary");
@@ -110,7 +204,9 @@ impl RevisionProver<'_> {
 
         let mut reused = 0;
         for (i, gate) in graph.gates.iter().enumerate() {
-            if !self.previous.is_empty() && record::unchanged(gate, |id| !changed[id]) {
+            if !self.previous.slots.is_empty()
+                && record::unchanged(gate, |id| edits.slot(id).is_none())
+            {
                 reused += 1;
                 continue;
             }
@@ -120,40 +216,61 @@ impl RevisionProver<'_> {
             } else if let Some((id, out)) = self.tape.compact_step(i, at)? {
                 // A recomputed value can stay equal, so later observers
                 // may still be able to reuse their previous checks.
-                if prior(id).is_none_or(|w| *w.digits != out[..limbs]) {
-                    changed[id] = true;
-                    edits[id] = Some(Word {
-                        token: "".into(),
-                        digits: out[..limbs].into(),
-                    });
+                if self.previous.word(id, limbs) != Some(&out[..limbs]) {
+                    edits.put(graph.wires.len(), id, "", &out[..limbs]);
                 }
             }
         }
 
         let mut hash = integer_hasher(graph, nonce);
-        let mut compact = vec![0; self.tape.slots() * limbs];
+        let checked = Checked {
+            session: self,
+            edits: &edits,
+        };
         for id in 0..graph.wires.len() {
-            let word = self.word(&edits, id);
-            graph.absorb_word(&mut hash, word);
-            if self.tape.retained(id) {
-                compact[self.tape.limbs(id)].copy_from_slice(word);
-            }
+            graph.absorb_word(&mut hash, checked.word(id));
         }
         if *hash.finalize().as_bytes() != pin {
             return Err("integer commitment mismatch".into());
         }
-        let proof = prove_tape(&self.tape, compact, pin, layout, None, None, Field::extend)?;
-        if self.previous.is_empty() {
-            self.previous = edits;
-        } else {
-            for (entry, edit) in self.previous.iter_mut().zip(edits) {
-                if edit.is_some() {
-                    *entry = edit;
-                }
-            }
+        let proof = prove_tape(
+            &self.tape,
+            TapeInputs::Revision(checked),
+            pin,
+            layout,
+            None,
+            extend,
+        )?;
+        edits.publish(&mut self.previous, limbs);
+        for (i, token) in spellings {
+            self.previous.tokens[i] = token.into();
         }
         self.reused = reused;
         self.parsed = parsed;
         Ok(proof)
     }
+}
+
+#[test]
+fn unpublished_after_field_failure() -> Result<(), String> {
+    let plan = Plan::parse("NO-NAT-1 16\nv\nv\nv\nmul 0 1 2\n")?;
+    let nonce = [39; 32];
+    let old = "$values 2 7 14";
+    let candidate = "$boundary 4 8";
+    let pin = plan.record(old)?.root(&nonce);
+    let next = plan.record(candidate)?.root(&nonce);
+    let mut s = plan.prover()?;
+    let initial = s.prove(pin, &nonce, Layout::Expanded, old)?;
+    let retained = s.retained_bytes();
+    // A valid integer commitment reaches the field stage. Even an
+    // error here cannot replace any part of the checked predecessor.
+    let failed = s.prove_using(next, &nonce, Layout::Residual, candidate, |_, _, _| {
+        Err("extension stopped".into())
+    });
+    assert_eq!(failed.err().as_deref(), Some("extension stopped"));
+    assert_eq!(s.retained_bytes(), retained);
+    let retried = s.prove(pin, &nonce, Layout::Expanded, old)?;
+    assert_eq!(retried.proof, initial.proof);
+    assert_eq!((s.parsed_words(), s.exact_reused()), (0, 1));
+    Ok(())
 }

@@ -7,7 +7,7 @@ use crate::{
     },
     plan::{Gate, Layout, Plan},
     record,
-    tape::{Boundary, Changes, Tape},
+    tape::{Boundary, Changes, Tape, TapeInputs},
 };
 use std::{borrow::Borrow, fmt::Write as _};
 
@@ -224,13 +224,13 @@ fn tape_opening<'a>(
     field: &Field,
     layout: Layout,
     tape: impl Borrow<Tape<'a>>,
-    compact: Vec<u64>,
+    inputs: TapeInputs,
     used: usize,
     n: usize,
     point: Element,
 ) -> Result<([Element; 5], usize), String> {
     let seeds = field.reverse_lagrange(n, used, point);
-    tape.borrow().open(layout, field, &compact, seeds)
+    inputs.open(tape.borrow(), layout, field, seeds)
 }
 
 fn word_bytes(words: &Vec<Vec<u64>>) -> usize {
@@ -288,7 +288,15 @@ fn compare_openings(shape: &str, graph: &Plan, words: Vec<Vec<u64>>) -> usize {
     let tape_bytes = tape.bytes();
     let mut adjoints = 0;
     let open = |point| {
-        let (values, cells) = tape_opening(&f, Layout::Expanded, tape, compact, rows, n, point)?;
+        let (values, cells) = tape_opening(
+            &f,
+            Layout::Expanded,
+            tape,
+            TapeInputs::Packed(compact, None),
+            rows,
+            n,
+            point,
+        )?;
         adjoints = cells;
         Ok(values)
     };
@@ -457,7 +465,14 @@ impl Record<'_> {
             if *hash.finalize().as_bytes() != pin {
                 return Err("integer commitment mismatch".into());
             }
-            return prove_tape(tape, compact, pin, layout, storage, changes, extend);
+            return prove_tape(
+                tape,
+                TapeInputs::Packed(compact, changes),
+                pin,
+                layout,
+                storage,
+                extend,
+            );
         }
         let root = r.root(nonce);
         if pin != root {
@@ -492,11 +507,10 @@ impl Record<'_> {
 // session lends the same compiled recipe and supplies fresh checked inputs.
 pub(crate) fn prove_tape<'a, C: crate::field::Extended>(
     recipe: impl Borrow<Tape<'a>>,
-    compact: Vec<u64>,
+    mut inputs: TapeInputs,
     root: [u8; 32],
     layout: Layout,
     storage: Option<(usize, usize, usize)>,
-    mut changes: Option<Changes>,
     extend: impl FnOnce(&Field, &mut Table, Element) -> Result<C, String>,
 ) -> Result<Proof, String> {
     let tape = recipe.borrow();
@@ -509,28 +523,19 @@ pub(crate) fn prove_tape<'a, C: crate::field::Extended>(
     } else {
         0
     };
-    let (table, used) = if let Some(change) = &mut changes {
-        field.trace_table(change.rows(tape, layout, &field, &compact)?, 0)?
-    } else {
-        field.trace_table(tape.rows(layout, &field, &compact)?, 0)?
-    };
-    let extra = changes.as_ref().map(|c| (c.count(), c.bytes()));
-    let forward = tape.live_slots() + changes.as_ref().map_or(0, Changes::forward_elements);
+    let (table, used) = inputs.table(tape, layout, &field)?;
+    let (compact_bytes, changes) = inputs.storage();
+    let extra = changes.map(|c| (c.count(), c.bytes()));
+    let forward = tape.live_slots() + changes.map_or(0, Changes::forward_elements);
     let n = table[0].len();
     let width = graph.wires.len();
     let flat_full_bytes = width * (graph.bits / 16) * size_of::<u64>();
     let slots = tape.slots();
     let supplied = tape.supplied();
-    let compact_bytes = compact.capacity() * size_of::<u64>();
     let tape_bytes = tape.bytes();
     let mut adjoints = 0;
     let open = |point| {
-        let (values, cells) = if let Some(change) = changes {
-            let seeds = field.reverse_lagrange(n, used, point);
-            change.open(recipe.borrow(), layout, &field, &compact, seeds)?
-        } else {
-            tape_opening(&field, layout, recipe, compact, used, n, point)?
-        };
+        let (values, cells) = tape_opening(&field, layout, recipe, inputs, used, n, point)?;
         adjoints = cells;
         Ok(values)
     };

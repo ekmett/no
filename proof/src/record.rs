@@ -7,14 +7,27 @@ use crate::{
 use std::thread;
 pub(crate) const RADIX: u64 = 1 << 16;
 pub(crate) fn digits(text: &str, n: usize) -> Result<Vec<u64>, String> {
+    let mut v = vec![0; n];
+    parse_digits(text, &mut v)?;
+    Ok(v)
+}
+
+pub(crate) fn parse_digits(text: &str, v: &mut [u64]) -> Result<(), String> {
     if text.is_empty() || !text.bytes().all(|x| x.is_ascii_digit()) || text.len() > 160 {
         return Err("invalid natural literal".into());
     }
-    let mut v = vec![0; n];
-    for digit in text.bytes() {
-        let mut c = u64::from(digit - b'0');
-        for x in &mut v {
-            let y = *x * 10 + c;
+    // One multiply-add imports a block of decimal digits. At base
+    // B every carry is below B, hence the accumulator is at most
+    // RADIX*B-1. Any overflow is final since all digits are unsigned.
+    const BLOCK: usize = (u64::MAX / RADIX).ilog10() as usize;
+    v.fill(0);
+    for block in text.as_bytes().chunks(BLOCK) {
+        let base = 10u64.pow(block.len() as u32);
+        let mut c = block
+            .iter()
+            .fold(0, |n, &digit| n * 10 + u64::from(digit - b'0'));
+        for x in v.iter_mut() {
+            let y = *x * base + c;
             *x = y % RADIX;
             c = y / RADIX;
         }
@@ -22,7 +35,7 @@ pub(crate) fn digits(text: &str, n: usize) -> Result<Vec<u64>, String> {
             return Err("natural exceeds statement width".into());
         }
     }
-    Ok(v)
+    Ok(())
 }
 
 pub(crate) fn workers() -> Result<usize, String> {
@@ -65,10 +78,10 @@ pub(crate) fn parallel<T: Sync, U: Send>(
 }
 
 impl Plan {
-    pub(crate) fn tokens(
-        &self,
-        line: &str,
-        mut visit: impl FnMut(usize, &str) -> Result<(), String>,
+    pub(crate) fn tokens<'a>(
+        &'a self,
+        line: &'a str,
+        mut visit: impl FnMut(usize, &'a str) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut fields = line.split_whitespace();
         if fields.next() != Some("$values") {
@@ -289,5 +302,24 @@ impl Plan {
             previous = Some(words);
         }
         Ok(reports.join("\n"))
+    }
+}
+
+#[test]
+fn decimal_width_boundaries() {
+    // An independent printer supplies 2^(16n)-1 and 2^(16n), crossing
+    // every decimal block boundary throughout the supported widths.
+    for n in 1usize..=32 {
+        let mut max = vec![u32::MAX; n.div_ceil(2)];
+        if n % 2 == 1 {
+            max[n / 2] = u32::from(u16::MAX);
+        }
+        let text = no_numbers::decimal_limbs(max);
+        let expected = vec![RADIX - 1; n];
+        assert_eq!(digits(&text, n).unwrap(), expected);
+        assert_eq!(digits(&format!("{text:0>160}"), n).unwrap(), expected);
+        let mut next = vec![0; n / 2 + 1];
+        next[n / 2] = 1 << (16 * (n % 2));
+        assert!(digits(&no_numbers::decimal_limbs(next), n).is_err());
     }
 }

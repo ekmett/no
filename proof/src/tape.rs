@@ -5,7 +5,7 @@
 //! of two private operands as inputs. Pulling row weights back to these
 //! inputs and the public literals preserves all five openings.
 use crate::{
-    field::{Element, Field, ZERO},
+    field::{Element, Field, Table, ZERO},
     plan::{Gate, Layout, Plan, Row},
     record::{self, RADIX},
 };
@@ -68,6 +68,55 @@ mod revisions;
 pub use revisions::RevisionProver;
 mod changes;
 pub(crate) use changes::Changes;
+
+// One proof consumes either its own packed input or an immutable
+// proposal. Only the two-record producer carries a change tape.
+pub(crate) enum TapeInputs<'a> {
+    Packed(Vec<u64>, Option<Changes>),
+    Revision(revisions::Checked<'a>),
+}
+
+impl TapeInputs<'_> {
+    pub fn table(
+        &mut self,
+        tape: &Tape,
+        layout: Layout,
+        f: &Field,
+    ) -> Result<(Table, usize), String> {
+        match self {
+            Self::Packed(compact, Some(change)) => {
+                f.trace_table(change.rows(tape, layout, f, compact)?, 0)
+            }
+            Self::Packed(compact, None) => f.trace_table(tape.rows(layout, f, compact)?, 0),
+            Self::Revision(checked) => {
+                f.trace_table(tape.sweep(layout, f, |id| checked.word(id), |_, _| {}), 0)
+            }
+        }
+    }
+
+    pub fn open(
+        self,
+        tape: &Tape,
+        layout: Layout,
+        f: &Field,
+        weights: impl Iterator<Item = Element>,
+    ) -> Result<([Element; 5], usize), String> {
+        match self {
+            Self::Packed(compact, Some(change)) => change.open(tape, layout, f, &compact, weights),
+            Self::Packed(compact, None) => tape.open(layout, f, &compact, weights),
+            Self::Revision(checked) => {
+                tape.reverse_with(layout, f, |id| checked.word(id), weights, &[])
+            }
+        }
+    }
+
+    pub fn storage(&self) -> (usize, Option<&Changes>) {
+        match self {
+            Self::Packed(words, changes) => (words.capacity() * size_of::<u64>(), changes.as_ref()),
+            Self::Revision(_) => (0, None),
+        }
+    }
+}
 
 /// A first-use definition can be followed backwards on two checked
 /// assignments even when a witness product must stay in the proof.
@@ -391,10 +440,10 @@ impl<'a> Tape<'a> {
         Ok(compact)
     }
 
-    fn boundary_tokens(
+    fn boundary_tokens<'input>(
         &self,
-        text: &str,
-        mut visit: impl FnMut(usize, &str) -> Result<(), String>,
+        text: &'input str,
+        mut visit: impl FnMut(usize, &'input str) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut fields = text.strip_suffix('\n').unwrap_or(text).split(' ');
         if fields.next() != Some("$boundary") {
@@ -440,14 +489,26 @@ impl<'a> Tape<'a> {
         layout: Layout,
         f: &'b Field,
         compact: &'b [u64],
-        mut observe: impl FnMut(&Step<'_>, &[Element]) + 'b,
+        observe: impl FnMut(&Step<'_>, &[Element]) + 'b,
     ) -> Result<impl Iterator<Item = [Element; 5]> + 'b, String> {
         if compact.len() != self.slots * (self.graph.bits / 16) {
             return Err("wrong tape input count".into());
         }
+        Ok(self.sweep(layout, f, move |id| self.input(id, compact), observe))
+    }
+
+    // Both input representations are checked before this sweep. A
+    // session reads its validated limbs at the original wire address.
+    fn sweep<'b, 'w>(
+        &'b self,
+        layout: Layout,
+        f: &'b Field,
+        at: impl Fn(usize) -> &'w [u64] + 'b,
+        mut observe: impl FnMut(&Step<'_>, &[Element]) + 'b,
+    ) -> impl Iterator<Item = [Element; 5]> + 'b {
         let mut live = vec![ZERO; self.live_slots()];
         let slot = |id: usize| usize::from(self.wires[id].slot);
-        Ok(self.steps(layout).filter_map(move |step| {
+        self.steps(layout).filter_map(move |step| {
             let e = step.gate;
             for (j, &id) in e.reads().iter().enumerate() {
                 let wire = self.wires[id];
@@ -455,7 +516,7 @@ impl<'a> Tape<'a> {
                     continue;
                 }
                 live[slot(id)] = if wire.input != NONE {
-                    f.project(self.input(id, compact))
+                    f.project(at(id))
                 } else {
                     debug_assert!(step.affine);
                     let x = live[slot(e.reads()[0])];
@@ -469,7 +530,7 @@ impl<'a> Tape<'a> {
             }
             observe(&step, &live);
             Some(f.gather(step.row?, |id| live[slot(id)]))
-        }))
+        })
     }
 
     /// Reverse active rows with their corresponding weights. First seed
@@ -497,8 +558,19 @@ impl<'a> Tape<'a> {
         if compact.len() != self.slots * (self.graph.bits / 16) {
             return Err("wrong tape input count".into());
         }
+        self.reverse_with(layout, f, |id| self.input(id, compact), weights, products)
+    }
+
+    fn reverse_with<'b>(
+        &self,
+        layout: Layout,
+        f: &Field,
+        at: impl Fn(usize) -> &'b [u64],
+        weights: impl Iterator<Item = Element>,
+        products: &[changes::Product],
+    ) -> Result<([Element; 5], usize), String> {
         self.pullback(layout, f, weights, products, |id, seed| {
-            (seed != [ZERO; 3]).then(|| f.project(self.input(id, compact)))
+            (seed != [ZERO; 3]).then(|| f.project(at(id)))
         })
     }
 
