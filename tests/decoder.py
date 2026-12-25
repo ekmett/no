@@ -284,7 +284,13 @@ with tempfile.TemporaryDirectory() as directory:
     evidence.write_text("\n".join(proof)+"\n")
     goal=selected.replace("%query p _ _.","%query "+actual[0]+".")
     assert run(goal,"--verify-proof",evidence)==["verified 1 LF obligation"]
-    retry="p : nat -> type. slow : "+"lt 1 2 -> "*300+"p 1. fast : p 2. %query all p _."
+    guards=300
+    retry="p : nat -> type. slow : "+"lt 1 2 -> "*guards+"p 1. fast : p 2. %query all p _."
+    # One step per premise cannot finish slow and pay for the other half.
+    # A completed fast path is visible in the trace but cannot release a key.
+    stopped=run(retry,"--draw-answers","--trace-draws","--steps",str(guards),error=True)
+    assert "budget_exhausted" in stopped and re.search(r"^draw=.*%check fast\b",stopped,re.M)
+    assert "support=" not in stopped and "probability=" not in stopped
     assert classes(retry,"--steps","1024")[1]=={"p 1":(1,Fraction(1,2)),"p 2":(1,Fraction(1,2))}
     assert classes(scalar(clauses[-1:]))==(["no_answer"],{},(1,1))
     # For a single bounded decision, stack exhaustion and complete path
