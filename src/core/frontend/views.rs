@@ -16,6 +16,15 @@ fn reducible(k: &Kernel, head: Id) -> bool {
     matches!(k.node(head), Node::Const) && k.rigid_head(head).is_none() && !k.polynomial_head(head)
 }
 
+fn structural(k: &Kernel, mut head: Id) -> bool {
+    let mut arity = 0;
+    while let Node::App(f, _) = k.node(head) {
+        head = f;
+        arity += 1;
+    }
+    k.rigid_head(head).is_some() || k.partial_eliminator(head, arity)
+}
+
 pub enum View {
     Arithmetic(Calculation),
     Argument(usize),
@@ -89,7 +98,7 @@ impl Builder {
                 Node::Num(n) | Node::Integer(n) => Term::Num(n),
                 _ if named => self.spine(k, scope, t, depth)?,
                 Node::Var(i) => Term::Link(i),
-                _ if k.rigid_head(value).is_some() => self.spine(k, scope, value, depth)?,
+                _ if structural(k, value) => self.spine(k, scope, value, depth)?,
                 _ => Term::Pending,
             }
         };

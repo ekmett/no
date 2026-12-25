@@ -1576,6 +1576,9 @@ case_prefix = colors.split("gate :")[0] + "gate : (color -o (color & color) -o c
 partial = case_prefix + "ok : gate (color_case {color}). %query gate (color_case {color})."
 assert run(partial) == ["gate (color_case {color})"]
 assert run(partial, flags=("--proof",)) == ["%check ok : (gate (color_case {color}))."]
+named_case = partial.replace("ok : gate (color_case {color}).",
+                             "prefix : color -o (color & color) -o color = color_case {color}. ok : gate prefix.")
+assert run(named_case) == run(partial)
 # Equal outputs of a saturated eliminator need not imply equal inputs.
 constant = colors.replace("<blue,red>", "<red,red>") + (
     "ok : gate (color_case {color} red methods) blue. %query gate (color_case {color} X methods) X.")
