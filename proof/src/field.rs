@@ -175,10 +175,13 @@ impl Field {
         acc
     }
     pub fn project(&self, digits: &[u64]) -> Element {
+        self.project_digits(digits)
+    }
+    pub(crate) fn project_digits<T: Copy + Into<u64>>(&self, digits: &[T]) -> Element {
         self.blocks(digits.chunks(16).rev().map(|block| {
             let mut limbs = [0; 4];
             for (j, &v) in block.iter().enumerate() {
-                limbs[j / 4] |= v << (16 * (j % 4));
+                limbs[j / 4] |= v.into() << (16 * (j % 4));
             }
             limbs
         }))

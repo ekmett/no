@@ -1,6 +1,9 @@
 //! Keep the most recent successful assignment for one compiled plan.
 //! No field element, weight or commitment is copied across revisions.
-use super::{record, Field, Layout, Plan, Tape, TapeInputs, NONE};
+use super::{
+    record::{self, Digits},
+    Field, Layout, Plan, Tape, TapeInputs, NONE,
+};
 use crate::{
     opening::{full_line, integer_hasher, prove_tape, ring_rows},
     Proof,
@@ -10,7 +13,7 @@ use crate::{
 // Later proposals need slots only for changed values. A slot is local
 // to this block, so compact definitions can arrive out of wire order.
 #[derive(Default)]
-struct Words<T, D = Vec<u64>> {
+struct Words<T, D = Vec<u16>> {
     slots: Vec<u16>,
     tokens: Vec<T>,
     digits: D,
@@ -24,12 +27,12 @@ impl<T, D> Words<T, D> {
 }
 
 impl Words<Box<[u8]>> {
-    fn at_slot(&self, slot: usize, width: usize) -> &[u64] {
+    fn at_slot(&self, slot: usize, width: usize) -> &[u16] {
         let offset = slot * width;
         &self.digits[offset..offset + width]
     }
 
-    fn word(&self, id: usize, width: usize) -> Option<&[u64]> {
+    fn word(&self, id: usize, width: usize) -> Option<&[u16]> {
         Some(self.at_slot(self.slot(id)?, width))
     }
 
@@ -53,8 +56,8 @@ impl Words<Box<[u8]>> {
 // the prefix in place for both requests. Both vectors are call-local.
 #[derive(Default)]
 struct Staged {
-    prefix: Vec<u64>,
-    active: Vec<u64>,
+    prefix: Vec<u16>,
+    active: Vec<u16>,
 }
 
 impl Staged {
@@ -65,7 +68,7 @@ impl Staged {
         self.active.reserve_exact(limbs);
     }
 
-    fn at_slot(&self, slot: usize, width: usize) -> &[u64] {
+    fn at_slot(&self, slot: usize, width: usize) -> &[u16] {
         let offset = slot * width;
         let (digits, start) = if offset < self.prefix.len() {
             (&self.prefix, offset)
@@ -75,7 +78,7 @@ impl Staged {
         &digits[start..start + width]
     }
 
-    fn adopt(self) -> Vec<u64> {
+    fn adopt(self) -> Vec<u16> {
         debug_assert!(self.prefix.is_empty());
         self.active
     }
@@ -99,7 +102,7 @@ impl<'a> Edits<'a> {
         session: &RevisionProver<'_>,
         id: usize,
         token: &'a str,
-        value: &[u64],
+        value: &[u16],
         deferred: usize,
     ) -> usize {
         let tape = &session.tape;
@@ -157,6 +160,17 @@ impl<'a> Edits<'a> {
     }
 }
 
+// Successful decimal import and bounded arithmetic both reduce every
+// digit modulo 65536. Compare and stage that same word at its native width.
+fn narrow<'a>(word: &[u64], out: &'a mut [u16; 32]) -> &'a [u16] {
+    let digits = &mut out[..word.len()];
+    for (dst, &x) in digits.iter_mut().zip(word) {
+        debug_assert!(x < record::RADIX);
+        *dst = x as u16;
+    }
+    digits
+}
+
 // Constructed after the exact checks. The same reader feeds all
 // integer bytes and both challenge-dependent field sweeps.
 #[derive(Clone, Copy)]
@@ -166,7 +180,7 @@ pub(crate) struct Checked<'a> {
 }
 
 impl Checked<'_> {
-    pub(super) fn word(&self, id: usize) -> &[u64] {
+    pub(super) fn word(&self, id: usize) -> Digits<'_> {
         self.session.word(self.edits, id)
     }
 }
@@ -247,20 +261,24 @@ impl RevisionProver<'_> {
             + self.tape.bytes()
             + self.previous.slots.capacity() * size_of::<u16>()
             + self.previous.tokens.capacity() * size_of::<Box<[u8]>>()
-            + self.previous.digits.capacity() * size_of::<u64>()
+            + self.previous.digits.capacity() * size_of::<u16>()
             + self.previous.tokens.iter().map(|w| w.len()).sum::<usize>()
     }
 
-    fn word<'a>(&'a self, edits: &'a Edits<'_>, id: usize) -> &'a [u64] {
-        if self.tape.graph.wires[id].is_some() {
-            return self.tape.input(id, &[]);
-        }
+    #[inline]
+    fn word<'a>(&'a self, edits: &'a Edits<'_>, id: usize) -> Digits<'a> {
         let width = self.tape.graph.bits / 16;
-        edits
-            .slot(id)
-            .map(|i| edits.digits.at_slot(i, width))
-            .or_else(|| self.previous.word(id, width))
-            .expect("every private word is supplied or defined before use")
+
+        if self.tape.graph.wires[id].is_some() {
+            Digits::Wide(self.tape.input(id, &[]))
+        } else {
+            let stored = edits
+                .slot(id)
+                .map(|i| edits.digits.at_slot(i, width))
+                .or_else(|| self.previous.word(id, width))
+                .expect("every private word is supplied or defined before use");
+            Digits::Narrow(stored)
+        }
     }
 
     /// Check a complete full or compact opening and produce the ordinary
@@ -319,6 +337,8 @@ impl RevisionProver<'_> {
             record::parse_digits(token, word).inspect_err(|_| observe(Event::Invalid(id)))?;
             parsed += 1;
             observe(Event::Parsed(id));
+            let mut packed = [0; 32];
+            let word = narrow(word, &mut packed);
             if let Some(i) = old {
                 if self.previous.at_slot(i, limbs) == word {
                     // The new spelling is valid but all numeric reads
@@ -366,10 +386,12 @@ impl RevisionProver<'_> {
                 Ok(None) => observe(Event::Gate(i, Visit::Checked)),
                 Ok(Some((id, out))) => {
                     // Equal digits leave later checks eligible for reuse.
-                    if self.previous.word(id, limbs) == Some(&out[..limbs]) {
+                    let mut packed = [0; 32];
+                    let desired = narrow(&out[..limbs], &mut packed);
+                    if self.previous.word(id, limbs) == Some(desired) {
                         observe(Event::Gate(i, Visit::Same));
                     } else {
-                        let slot = edits.put(self, id, "", &out[..limbs], spellings.len());
+                        let slot = edits.put(self, id, "", desired, spellings.len());
                         #[cfg(test)]
                         tests::stage(&edits, &spellings);
                         observe(Event::Stage(Stage::Generated, id, slot));
@@ -397,7 +419,10 @@ impl RevisionProver<'_> {
             edits: &edits,
         };
         for id in 0..graph.wires.len() {
-            graph.absorb_word(&mut hash, checked.word(id));
+            match checked.word(id) {
+                Digits::Wide(w) => graph.absorb_word(&mut hash, w),
+                Digits::Narrow(w) => graph.absorb_word(&mut hash, w),
+            }
         }
         if *hash.finalize().as_bytes() != pin {
             return Err("integer commitment mismatch".into());

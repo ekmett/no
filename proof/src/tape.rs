@@ -357,10 +357,10 @@ impl<'a> Tape<'a> {
 
     // Only a missing first-use destination can be written. Return its
     // bounded value to the caller, which owns the storage and lifetime.
-    fn compact_step<'w>(
+    fn compact_step<'w, W: Into<record::Digits<'w>>>(
         &self,
         index: usize,
-        at: impl Fn(usize) -> &'w [u64],
+        at: impl Fn(usize) -> W,
     ) -> Result<Option<(usize, [u64; 32])>, String> {
         let gate = &self.graph.gates[index];
         if !self.definition(index) {
@@ -368,7 +368,9 @@ impl<'a> Tape<'a> {
             return Ok(None);
         }
         let ids = gate.reads();
-        let out = record::arithmetic(matches!(gate, Gate::Mul(_)), at(ids[0]), at(ids[1]))
+        let out = at(ids[0])
+            .into()
+            .arithmetic(matches!(gate, Gate::Mul(_)), at(ids[1]).into())
             .ok_or("overflow reconstructing wire")?;
         Ok(Some((ids[2], out)))
     }
@@ -544,11 +546,11 @@ impl<'a> Tape<'a> {
 
     // Both input representations are checked before this sweep. A
     // session reads its validated limbs at the original wire address.
-    fn sweep<'b, 'w>(
+    fn sweep<'b, 'w, W: Into<record::Digits<'w>>>(
         &'b self,
         layout: Layout,
         f: &'b Field,
-        at: impl Fn(usize) -> &'w [u64] + 'b,
+        at: impl Fn(usize) -> W + 'b,
         mut observe: impl FnMut(&Step<'_>, &[Element]) + 'b,
     ) -> impl Iterator<Item = [Element; 5]> + 'b {
         let mut live = vec![ZERO; self.live_slots()];
@@ -565,7 +567,7 @@ impl<'a> Tape<'a> {
                     continue;
                 }
                 live[slot(id)] = if wire.input != NONE {
-                    f.project(at(id))
+                    at(id).into().project(f)
                 } else {
                     debug_assert!(step.affine);
                     let x = live[slot(e.reads()[0])];
@@ -610,16 +612,16 @@ impl<'a> Tape<'a> {
         self.reverse_with(layout, f, |id| self.input(id, compact), weights, products)
     }
 
-    fn reverse_with<'b>(
+    fn reverse_with<'w, W: Into<record::Digits<'w>>>(
         &self,
         layout: Layout,
         f: &Field,
-        at: impl Fn(usize) -> &'b [u64],
+        at: impl Fn(usize) -> W,
         weights: impl Iterator<Item = Element>,
         products: &[changes::Product],
     ) -> Result<([Element; 5], usize), String> {
         self.pullback(layout, f, weights, products, |id, seed| {
-            (seed != [ZERO; 3]).then(|| f.project(at(id)))
+            (seed != [ZERO; 3]).then(|| at(id).into().project(f))
         })
     }
 

@@ -157,17 +157,18 @@ impl Plan {
             self.absorb_word(h, word);
         }
     }
-    pub(crate) fn absorb_word(&self, h: &mut blake3::Hasher, word: &[u64]) {
+    pub(crate) fn absorb_word<T: Copy + Into<u64>>(&self, h: &mut blake3::Hasher, word: &[T]) {
         self.emit_word(word, |bytes| {
             h.update(bytes);
         });
     }
 
-    pub(crate) fn emit_word(&self, word: &[u64], emit: impl FnOnce(&[u8])) {
+    pub(crate) fn emit_word<T: Copy + Into<u64>>(&self, word: &[T], emit: impl FnOnce(&[u8])) {
         let mut bytes = [0u8; 64];
         let active = &mut bytes[..self.bits / 8];
         debug_assert_eq!(word.len() * 2, active.len());
         for (pair, &x) in active.chunks_exact_mut(2).zip(word) {
+            let x = x.into();
             debug_assert!(x < RADIX);
             pair.copy_from_slice(&(x as u16).to_le_bytes());
         }
@@ -186,26 +187,84 @@ impl Plan {
     }
 }
 
+// Both representations hold little-endian base-65536 digits. A gate
+// can read a public literal and a private revision word together.
+// Dispatch on the two borrowed slices once, before any convolution.
+#[derive(Clone, Copy)]
+pub(crate) enum Digits<'a> {
+    Wide(&'a [u64]),
+    Narrow(&'a [u16]),
+}
+
+impl<'a> From<&'a [u64]> for Digits<'a> {
+    fn from(x: &'a [u64]) -> Self {
+        Self::Wide(x)
+    }
+}
+
+impl<'a> Digits<'a> {
+    pub(crate) fn arithmetic(self, mul: bool, other: Self) -> Option<[u64; 32]> {
+        match (self, other) {
+            (Self::Wide(x), Self::Wide(y)) => arithmetic(mul, x, y),
+            (Self::Wide(x), Self::Narrow(y)) => arithmetic(mul, x, y),
+            (Self::Narrow(x), Self::Wide(y)) => arithmetic(mul, x, y),
+            (Self::Narrow(x), Self::Narrow(y)) => arithmetic(mul, x, y),
+        }
+    }
+
+    fn len(self) -> usize {
+        match self {
+            Self::Wide(w) => w.len(),
+            Self::Narrow(w) => w.len(),
+        }
+    }
+
+    fn compare(self, other: Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Wide(x), Self::Wide(y)) => x.iter().rev().cmp(y.iter().rev()),
+            (Self::Wide(x), Self::Narrow(y)) => x
+                .iter()
+                .rev()
+                .copied()
+                .cmp(y.iter().rev().copied().map(u64::from)),
+            (Self::Narrow(_), Self::Wide(_)) => other.compare(self).reverse(),
+            (Self::Narrow(x), Self::Narrow(y)) => x.iter().rev().cmp(y.iter().rev()),
+        }
+    }
+
+    pub(crate) fn project(self, f: &Field) -> Element {
+        match self {
+            Self::Wide(w) => f.project(w),
+            Self::Narrow(w) => f.project_digits(w),
+        }
+    }
+}
+
 // Both replay and reconstruction use bounded naturals. Carry out of
 // the declared width is an error, including at a recomputed wire.
 // The maximum convolution coefficient is 32*(65535^2), which fits u64.
-pub(crate) fn arithmetic(mul: bool, a: &[u64], b: &[u64]) -> Option<[u64; 32]> {
+pub(crate) fn arithmetic<A: Copy + Into<u64>, B: Copy + Into<u64>>(
+    mul: bool,
+    a: &[A],
+    b: &[B],
+) -> Option<[u64; 32]> {
     let n = a.len();
     let mut accum = [0u64; 64];
     if mul {
         // A zero digit contributes an empty row. Discard only a
         // zero suffix of the other operand, keeping every offset.
-        let used = b.iter().rposition(|&y| y != 0).map_or(0, |j| j + 1);
+        let used = b.iter().rposition(|&y| y.into() != 0).map_or(0, |j| j + 1);
         for (i, &x) in a.iter().enumerate() {
+            let x = x.into();
             if x != 0 {
                 for (cell, &y) in accum[i..].iter_mut().zip(&b[..used]) {
-                    *cell += x * y;
+                    *cell += x * y.into();
                 }
             }
         }
     } else {
         for i in 0..n {
-            accum[i] = a[i] + b[i];
+            accum[i] = a[i].into() + b[i].into();
         }
     }
     let mut out = [0; 32];
@@ -224,22 +283,25 @@ pub(crate) fn unchanged(gate: &Gate, same: impl Fn(usize) -> bool) -> bool {
 
 #[cfg(test)]
 pub(crate) fn exact(e: &Gate, words: &[Vec<u64>]) -> bool {
-    check_gate(e, |i| &words[i]).is_ok()
+    check_gate(e, |i| words[i].as_slice()).is_ok()
 }
 
 // Every operand, including the result, has already been supplied or
 // reconstructed. Checking this gate never changes the assignment.
-pub(crate) fn check_gate<'a>(e: &Gate, at: impl Fn(usize) -> &'a [u64]) -> Result<(), String> {
-    let a = at(e.reads()[0]);
-    let b = at(e.reads()[1]);
+pub(crate) fn check_gate<'a, W: Into<Digits<'a>>>(
+    e: &Gate,
+    at: impl Fn(usize) -> W,
+) -> Result<(), String> {
+    let a = at(e.reads()[0]).into();
+    let b = at(e.reads()[1]).into();
     let holds = match *e {
-        Gate::Eq(_) => a == b,
-        Gate::Ne(_) => a != b,
-        Gate::Lt(_) => a.iter().rev().lt(b.iter().rev()),
-        Gate::Le(_) => a.iter().rev().le(b.iter().rev()),
-        Gate::Mul([_, _, z]) | Gate::Add([_, _, z]) => {
-            arithmetic(matches!(e, Gate::Mul(_)), a, b).is_some_and(|out| &out[..a.len()] == at(z))
-        }
+        Gate::Eq(_) => a.compare(b).is_eq(),
+        Gate::Ne(_) => !a.compare(b).is_eq(),
+        Gate::Lt(_) => a.compare(b).is_lt(),
+        Gate::Le(_) => a.compare(b).is_le(),
+        Gate::Mul([_, _, z]) | Gate::Add([_, _, z]) => a
+            .arithmetic(matches!(e, Gate::Mul(_)), b)
+            .is_some_and(|out| Digits::Wide(&out[..a.len()]).compare(at(z).into()).is_eq()),
     };
     holds.then_some(()).ok_or_else(|| e.error())
 }
@@ -297,7 +359,7 @@ impl Plan {
                     .as_ref()
                     .is_some_and(|old| unchanged(e, |j| old[j] == words[j]));
                 if !hit {
-                    check_gate(e, |id| &words[id])?;
+                    check_gate(e, |id| words[id].as_slice())?;
                 }
                 if !residue(e, &f, &field) {
                     return Err("field replay disagrees".into());

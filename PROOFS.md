@@ -421,6 +421,17 @@ own indices. A proposal allocates its index only on the first numerical
 change. Each lookup reads a public literal, a replacement value or the
 previously checked value of that original wire.
 
+Both private banks store one `u16` per base-65536 digit. The decimal
+reader and bounded arithmetic reduce each digit modulo 65536 and
+reject an overflowing word before it can enter either bank. Narrowing
+an accepted result and widening its digits therefore recovers the
+original word. Each private word takes exactly `bits / 8` initialized
+limb bytes. A single 32-digit local buffer holds the narrowed word
+during comparison and staging. Public literals and the ordinary tape
+retain their existing `u64` cells. Exact checks, byte emission and
+projection read the original slices directly, including gates with
+one operand of each width.
+
 A byte-identical token at the same wire can reuse its checked limbs.
 Changed tokens must parse and fit. For example, replacing `09` by `9`
 in a full opening changes the cached spelling on success while leaving

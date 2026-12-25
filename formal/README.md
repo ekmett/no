@@ -6270,11 +6270,14 @@ the proposal immediately before that gate. On a token failure it uses
 the partial intake. Publication is a separate operation.
 
 For `c ≤ 4096` declared wires and `n ≤ 32` limbs per word, one arena
-holds at most `c*n` limbs. Its initialized storage uses eight bytes
-per limb. The wire encoding emits two bytes per limb. An empty
-destination leaves room for the next slot and its requested limb
-growth. These bounds concern logical sizes and the requested growth.
-Allocator capacity can be larger.
+holds at most `c*n` limbs. Each retained or staged private digit takes
+two bytes. `Storage.limbs` models the widened arithmetic view.
+[`Retained.narrow`](RevisionPrefix.lean) proves that comparing a checked
+candidate with the retained word in 16-bit storage gives the same
+change decision. Its used slice fits a 64-byte conversion buffer.
+Parsing, literals and carry arithmetic retain their wider digits.
+An empty destination leaves room for the next slot and its requested
+growth. Allocator capacity can be larger.
 
 `Valid.private_count` counts every private declaration, including a
 generated destination with no supplied token. All declarations still
@@ -6303,16 +6306,21 @@ slots when `U = 0`.
 Until publication the old bank stays resident alongside the proposal.
 An integer rejection leaves only the last proposal to discard. A failed
 extension has already paid for the forward vector. The checked maximum
-for the initialized proposal and sweep vectors is below two MiB for
-16-byte borrowed strings, 24-byte deferred edits and 32-byte elements.
+for the initialized proposal and sweep vectors is at most 1,224 KiB
+for 16-byte borrowed strings, 24-byte deferred edits and 32-byte
+elements. This includes up to 8 KiB for slot indices, 320 KiB for
+staged words and deferred edits together, and 896 KiB for the sweeps.
 The Rust comparison observes vector scopes and checks used bytes against
 capacity. It accounts separately for old entries and owned token text.
 The bound excludes spare capacity, the retained session, proof tables,
-stack storage and allocator overhead.
+stack storage (including conversion scratch) and allocator overhead.
 
 `staged_slot` checks warm proposals split at a whole-word boundary.
 The selected slice agrees with the same slot in the concatenation,
 and the two initialized byte counts add to the original count.
+`read_banks` follows each original declaration through the split
+proposal and contiguous fallback bank. Widening those digits recovers
+the logical reader even for a proposal stopped before rejection.
 `shrinking_last_growth` shows that once a request covers half the
 eligible words, any later growth covers the rest. Each side can
 exclude the other’s completed edits. `capped_request` checks that the
@@ -6834,6 +6842,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.TapeRevision.Index.read_build](RevisionIndex.lean), [Valid.overlay](RevisionWords.lean) and [warm](RevisionWarm.lean) | Distinct in-range edits on fewer than 65,535 wires give valid sparse addresses. Spelling-only edits preserve the limb reader. Successful warm publication preserves the prior slot order, even when replacements arrive in another order. | [Revision arena](../proof/src/tape/revisions.rs) |
 | [No.TapeRevision.prefix_reads, recheck_iff, body_iff and commit_eq](RevisionExact.lean) | Later compact definitions leave earlier gate reads unchanged. For complete bounded words and an accepted prior, reuse gives the fresh acceptance decision. The byte stream includes unused wires. Rejection preserves the prior assignment. | [Mixed edit histories](../proof/tests/revisions.rs) |
 | [No.TapeRevision.borrowed](RevisionTape.lean) | The borrowed declaration reader and the packed tape inputs agree on all retained addresses. They give identical forward columns, physical reverse results and weight-length failures in both layouts. | [Successive assignments](../PROOFS.md#proving-successive-assignments) |
+| [No.TapeRevision.Retained.narrow](RevisionPrefix.lean) and [Pressure.read_banks, temporary and maximum](RevisionPressure.lean) | Private 16-bit digits preserve change decisions and reads from both banks. The peak counts the old bank separately from initialized proposal and sweep vectors. | [Revision arena](../proof/src/tape/revision_tests.rs) |
 | [No.TapeRevision.Pressure.changes_payload and stream_balance](RevisionPressure.lean) | Spelling bytes acquired, released and reused at publication account for the change in owned text over an entire revision stream. | [Mixed edit histories](RevisionArenaCases.lean) |
 | [No.TapeRevision.Prepared.atomic and bridge](RevisionArena.lean) | Original reads agree with both sweeps and declaration bytes. Warm slots survive publication, and rejection preserves slots, words and spellings. | [Mixed edit histories](RevisionArenaCases.lean) |
 | [No.independent](Replay.lean) | For one immutable assignment, checking two gate lists separately is equivalent to checking their concatenation. | [Parallel scheduler](../proof/src/record.rs) |

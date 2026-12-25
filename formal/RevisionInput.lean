@@ -189,7 +189,7 @@ private theorem zip_ids (ids : List Nat) (fields : List String) :
 theorem Session.supplied_prefix {h : Snapshot} {fields : List String} {k : Nat}
     (prior : Session p n h) (width : p.slots.length < 65535)
     (read : suppliedPrefix p n (packed p h).read ds fields k = some xs) :
-    Valid p.slots.length xs ∧ Uniform n xs ∧
+    Valid p.slots.length xs ∧ (∀ e ∈ xs, Checked n e.2) ∧
       (∀ i ∈ xs.map Prod.fst, p.slots[i]? = some none) := by
   rw [suppliedPrefix,prior.decode_eq] at read
   obtain ⟨es,decoded,done⟩ := Option.bind_eq_some_iff.mp read
@@ -203,7 +203,7 @@ theorem Session.supplied_prefix {h : Snapshot} {fields : List String} {k : Nat}
   have only (i) (hit : i ∈ es.reverse.map Prod.fst) : p.slots[i]? = some none := by
     rw [List.map_reverse,List.mem_reverse] at hit
     exact (mask_iff.mp (supplied_iff.mp (sub.subset hit))).1
-  refine ⟨⟨width,?_,?_⟩,fun e hit => (typed e (List.mem_reverse.mp hit)).1.1.1,only⟩
+  refine ⟨⟨width,?_,?_⟩,fun e hit => (typed e (List.mem_reverse.mp hit)).1,only⟩
   · exact fun i hit => (List.getElem?_eq_some_iff.mp (only i hit)).choose
   · rw [List.map_reverse]
     exact ((supplied_once _).sublist sub).perm (List.reverse_perm _).symm

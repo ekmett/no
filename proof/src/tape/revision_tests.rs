@@ -1,6 +1,6 @@
 //! Observe the numeric overlay that supplies both sweeps. The slot
 //! indices below stay local to the Rust and Lean comparisons.
-use super::{Checked, Event, Field, Layout, Plan, RevisionProver, Stage, Tape, Visit};
+use super::{Checked, Digits, Event, Field, Layout, Plan, RevisionProver, Stage, Tape, Visit};
 use crate::{
     field::Element,
     tape::pressure::{self, Bytes},
@@ -54,11 +54,11 @@ struct Sweeps {
     opening: ([Element; 5], usize),
 }
 
-fn sweeps<'a>(
+fn sweeps<'a, W: Into<Digits<'a>>>(
     tape: &Tape<'_>,
     layout: Layout,
     field: &Field,
-    load: impl Fn(usize) -> &'a [u64],
+    load: impl Fn(usize) -> W,
 ) -> Result<Sweeps, String> {
     let reads = RefCell::new(Vec::new());
     let at = |id| {
@@ -83,16 +83,18 @@ fn sweeps<'a>(
     })
 }
 
-fn decimal(word: &[u64]) -> String {
+fn decimal<T: Into<u64> + Copy>(word: &[T]) -> String {
     no_numbers::decimal_limbs(
         word.chunks(2)
-            .map(|p| p[0] as u32 | (p.get(1).copied().unwrap_or(0) as u32) << 16)
+            .map(|p| {
+                p[0].into() as u32 | (p.get(1).copied().map(Into::into).unwrap_or(0) as u32) << 16
+            })
             .collect(),
     )
 }
 
 // Independently enumerate the physical slices in staging order.
-pub(super) fn staged_slot(digits: &super::Staged, slot: usize, width: usize) -> &[u64] {
+pub(super) fn staged_slot(digits: &super::Staged, slot: usize, width: usize) -> &[u16] {
     digits
         .prefix
         .chunks_exact(width)
@@ -117,28 +119,39 @@ fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String, 
     let mut emitted = Vec::new();
     let mut literals = tape.literals.chunks_exact(width);
     for (id, word) in full.iter().enumerate() {
-        let got = view.word(id);
-        assert_eq!(got, word);
-        let old = &view.session.previous;
-        let (label, source) = if plan.wires[id].is_some() {
-            ("l".to_owned(), literals.next().unwrap())
-        } else if let Some(slot) = view.edits.slot(id) {
-            assert_ne!(old.word(id, width), Some(got));
-            (
-                format!("s{slot}"),
-                staged_slot(&view.edits.digits, slot, width),
-            )
-        } else {
-            let slot = old.slot(id).unwrap();
-            (
-                format!("p{slot}"),
-                &old.digits[slot * width..(slot + 1) * width],
-            )
-        };
-        assert!(std::ptr::eq(got, source));
-        ids.push(label);
-        values.push(decimal(got));
-        plan.emit_word(got, |bytes| emitted.extend(bytes.iter().map(u8::to_string)));
+        let emit = |bytes: &[u8]| emitted.extend(bytes.iter().map(u8::to_string));
+        match view.word(id) {
+            Digits::Wide(got) => {
+                assert!(plan.wires[id].is_some());
+                assert_eq!(got, word);
+                assert!(std::ptr::eq(got, literals.next().unwrap()));
+                ids.push("l".to_owned());
+                values.push(decimal(got));
+                plan.emit_word(got, emit);
+            }
+            Digits::Narrow(got) => {
+                assert!(plan.wires[id].is_none());
+                assert!(got.iter().copied().map(u64::from).eq(word.iter().copied()));
+                let old = &view.session.previous;
+                let (label, source) = if let Some(slot) = view.edits.slot(id) {
+                    assert_ne!(old.word(id, width), Some(got));
+                    (
+                        format!("s{slot}"),
+                        staged_slot(&view.edits.digits, slot, width),
+                    )
+                } else {
+                    let slot = old.slot(id).unwrap();
+                    (
+                        format!("p{slot}"),
+                        &old.digits[slot * width..(slot + 1) * width],
+                    )
+                };
+                assert!(std::ptr::eq(got, source));
+                ids.push(label);
+                values.push(decimal(got));
+                plan.emit_word(got, emit);
+            }
+        }
     }
     assert_eq!(literals.len(), 0);
     let packed = tape.compact(full)?;
@@ -632,5 +645,57 @@ fn compare_arenas() -> Result<(), String> {
     let out = lean.wait_with_output().unwrap();
     assert!(out.status.success());
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+    Ok(())
+}
+
+#[test]
+fn private_words_fit_the_declared_width() -> Result<(), String> {
+    for bits in [16usize, 64, 512] {
+        let near_max = |below: u32| {
+            let mut limbs = vec![u32::MAX; bits.div_ceil(32)];
+            *limbs.last_mut().unwrap() >>= (32 - bits % 32) % 32;
+            limbs[0] -= below;
+            no_numbers::decimal_limbs(limbs)
+        };
+        let (max, prev, first) = (near_max(0), near_max(1), near_max(2));
+        let plan = Plan::parse(&format!(
+            "NO-NAT-1 {bits}\nv\nk 1\nv\nv\nk {max}\nadd 0 1 2\nmul 1 2 3\nle 3 4\nlt 1 0\n"
+        ))?;
+        let nonce = [31; 32];
+        let layout = Layout::Residual;
+        let mut session = plan.prover()?;
+        for (input, result) in [(&first, &prev), (&prev, &max)] {
+            let compact = format!("$boundary {input}");
+            let full = format!("$values {input} {result} {result}");
+            let record = plan.record(&full)?;
+            let pin = record.root(&nonce);
+            let expected = record.prove_with_layout(pin, &nonce, layout, Producer::Horner)?;
+            let (out, log) = pressure::measure(|| session.prove(pin, &nonce, layout, &compact));
+            let actual = out?;
+            assert_eq!(actual.statement, expected.statement);
+            assert!(actual.proof == expected.proof);
+            // Three private words and five declaration indices. Only
+            // initialized payload is fixed across allocators.
+            assert_eq!(
+                size_of_val(session.previous.digits.as_slice()),
+                3 * (bits / 8)
+            );
+            assert_eq!(
+                log.proposal.used,
+                5 * size_of::<u16>() + 3 * (size_of::<&str>() + bits / 8)
+            );
+            let overflow = format!("$boundary {max}");
+            assert_eq!(
+                session
+                    .prove(pin, &nonce, layout, &overflow)
+                    .err()
+                    .as_deref(),
+                Some("overflow reconstructing wire")
+            );
+            let retry = session.prove(pin, &nonce, layout, &compact)?;
+            assert!(retry.proof == actual.proof);
+            assert_eq!((session.parsed_words(), session.exact_reused()), (0, 4));
+        }
+    }
     Ok(())
 }

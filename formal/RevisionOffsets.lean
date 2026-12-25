@@ -5,9 +5,13 @@ import RevisionPublish
 namespace No.TapeRevision
 open Record
 
+-- Private arenas use one u16 per radix-65536 digit. Arithmetic still
+-- uses UInt64, including high scratch coefficients before carry.
+abbrev digitBytes : Nat := 2
+
 def Addressed (n : Nat) (m : Memory) :=
   ∀ i, m.slot i ≠ 65535 → m.slot i < m.2.tokens.size ∧
-    (m.slot i+1)*n ≤ m.2.limbs.size ∧ 8*((m.slot i+1)*n) < 2^31
+    (m.slot i+1)*n ≤ m.2.limbs.size ∧ digitBytes*((m.slot i+1)*n) < 2^31
 
 theorem Valid.addressed {width n : Nat} {xs : Edits} (ok : Valid width xs)
     (sizes : Uniform n xs) (limit : n ≤ 32) : Addressed n (image (Index.build width xs)) := by
@@ -19,14 +23,14 @@ theorem Valid.addressed {width n : Nat} {xs : Edits} (ok : Valid width xs)
   have range := (ok.stored sizes hit).1
   obtain ⟨tokens,limbs⟩ := aligned width sizes
   change t.slot i < (store t).tokens.size ∧ (t.slot i+1)*n ≤ (store t).limbs.size ∧
-    8*((t.slot i+1)*n) < 2^31
+    digitBytes*((t.slot i+1)*n) < 2^31
   unfold t
   rw [tokens,limbs]
   refine ⟨range,Nat.mul_le_mul_right n range,?_⟩
   have bounded : t.slot i + 1 ≤ 2^16 := by
     unfold Index.slot
     exact UInt16.toNat_lt _
-  exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_left 8 (Nat.mul_le_mul bounded limit)) (by decide)
+  exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_left digitBytes (Nat.mul_le_mul bounded limit)) (by decide)
 
 -- These are logical lengths of initialized arrays and the packed
 -- wire payload. The allocator may reserve additional capacity.
@@ -39,7 +43,7 @@ structure Within (count n : Nat) (m : Memory) : Prop where
   limbs : m.2.limbs.size = m.2.tokens.size * n
   room : ∀ i, i < count → m.slot i = 65535 → m.2.tokens.size < count
   slotBytes : 2*m.1.size < 2^31
-  limbBytes : 8*m.2.limbs.size < 2^31
+  limbBytes : digitBytes*m.2.limbs.size < 2^31
   payloadBytes : 2*count*n < 2^31
 
 theorem Valid.within {count n : Nat} {xs : Edits} (ok : Valid count xs)
@@ -72,7 +76,7 @@ theorem Valid.within {count n : Nat} {xs : Edits} (ok : Valid count xs)
     omega
   · unfold image; dsimp only; omega
   · simp only [image,limbs]
-    exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_left 8 (Nat.mul_le_mul (Nat.le_trans fitting bound) limit))
+    exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_left digitBytes (Nat.mul_le_mul (Nat.le_trans fitting bound) limit))
       (by decide)
   · exact Nat.lt_of_le_of_lt (Nat.mul_le_mul (Nat.mul_le_mul_left 2 bound) limit) (by decide)
 
@@ -92,7 +96,7 @@ theorem Within.reserve {count n m i} (ok : Within count n m) (inside : i < count
     let k := m.2.tokens.size
     let more := min (max k 4) (count-k)
     0 < more ∧ k + more ≤ count ∧ k.toUInt16.toNat = k ∧ k ≠ 65535 ∧
-      8*(m.2.limbs.size + more*n) < 2^31 := by
+      digitBytes*(m.2.limbs.size + more*n) < 2^31 := by
   intro k more
   have room := ok.room i inside absent
   have cap := ok.declared
@@ -101,7 +105,7 @@ theorem Within.reserve {count n m i} (ok : Within count n m) (inside : i < count
   refine ⟨enough.1,enough.2,by simp [Nat.toUInt16,Nat.mod_eq_of_lt small],by omega,?_⟩
   rw [ok.limbs,← Nat.add_mul]
   exact Nat.lt_of_le_of_lt
-    (Nat.mul_le_mul_left 8 (Nat.mul_le_mul (Nat.le_trans enough.2 cap) ok.limit)) (by decide)
+    (Nat.mul_le_mul_left digitBytes (Nat.mul_le_mul (Nat.le_trans enough.2 cap) ok.limit)) (by decide)
 
 theorem Session.retainedWithin {p n h} (prior : Session p n h)
     (bound : p.slots.length ≤ 4096) (limit : n ≤ 32) :

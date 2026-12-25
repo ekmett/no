@@ -253,6 +253,11 @@ and sampled proof checks across the larger domain.
 
 ## Successive assignments
 
+The following two historical measurements of successive assignments
+and warm proposal growth use 64-bit cells for private digits. The
+[current comparison](#private-revision-digits) measures 16-bit cells
+on both sides of publication.
+
 The [revision benchmark](proof/examples/revision_cost.rs) fixes the
 target plan, assignment, nonce and residual proof while changing the
 previous assignment. Each product `y = 3x` has an exact order check
@@ -390,6 +395,53 @@ bytes matched fresh Horner proofs. On Linux CPU 2, Rust 1.91.0 release
 with `NO_JOBS=1`, the median of three alternating benchmark runs was
 5.92 versus 5.93 ms for the dense full retry. The saving is in requested
 bytes. Latency was essentially unchanged.
+
+### Private revision digits
+
+A 512-bit private value occupies 32 base-65536 digits. Storing each
+digit in two bytes reduces the initialized limb payload from 256 to
+64 bytes in both the saved assignment and the pending proposal.
+In the [revision benchmark](proof/examples/revision_cost.rs) with
+1,024 public-scale products, the session reports 475,409 bytes for
+full and 328,139 for compact openings, down from 869,009 and 721,739
+respectively. The difference is `2,050 × 32 × 6` bytes in either case.
+
+A local counting allocator compared the change against `1528582` on
+Linux CPU 11 with Rust 1.91.0, release optimization and `NO_JOBS=1`.
+Saved counts live heap requests owned by the compiled session and
+its accepted assignment. Extra counts the maximum increase during
+the next successful proof, including the proposal, proof work and
+returned bytes. Both columns count allocated capacity. They exclude
+the caller's plan and opening, allocator overhead, internal resize
+temporaries and stack storage, including the 64-byte narrowing buffer.
+
+| Compact edit | Saved bytes before → after | Extra peak bytes before → after | Proof ms before → after |
+| --- | ---: | ---: | ---: |
+| 8 adds, 16 bits | 305 → 251 | 6,060 → 6,006 | 3.101 → 3.110 |
+| 8 adds, 64 bits | 545 → 329 | 6,276 → 6,060 | 0.873 → 0.873 |
+| 4,094 adds, 512 bits | 1,146,865 → 360,625 | 1,127,856 → 341,616 | 2.158 → 2.188 |
+| Cancel at first gate, 512 bits | 1,146,865 → 360,625 | 15,104 → 14,336 | 0.783 → 0.774 |
+| One of 16 chains, 512 bits | 291,642 → 91,962 | 42,722 → 18,146 | 1.226 → 1.230 |
+| 128 private products, 512 bits | 36,402 → 11,442 | 375,756 → 350,796 | 4.883 → 4.888 |
+
+The add chains increment by public one. Changing the input from
+2 to 3 changes every result. Replacing the constant by zero and the
+first add by a multiply leaves all results unchanged. The private
+products use a supplied multiplier of one. These cases end with a
+check that the scale is at most the last result. In the mixed case
+each chain has 64 additions. Changing the first source from
+`2^512 − 70` to `2^512 − 65` gives the largest representable last
+result. The other 15 chains reuse all 960 checks.
+
+Each timing is the median of five alternating runs of nine measured
+proofs after a warmup, with the residual layout and a nonce of 32
+bytes equal to 13. Each cycle rejected a wrong pin, retried the
+predecessor, proved the edit and restored the predecessor. Successful
+retries and edits matched fresh Horner proofs. For the long add
+chain, saved plus extra fell from 2,274,721 to 702,241 bytes.
+The wrong-pin attempt, which ends after exact checking and hashing,
+slowed from 0.588 to 0.652 ms. The short 16-bit chain saved only
+108 bytes in total. Proof work dominates its peak.
 
 ## Late 254-bit projection
 

@@ -97,15 +97,15 @@ theorem tokens_at_start
     exact started
 
 def Represents (p : Plan) (h : Snapshot) (s : Overlay) :=
-  ∃ xs, Valid p.slots.length xs ∧ Uniform (p.width/16) xs ∧
+  ∃ xs, Valid p.slots.length xs ∧ (∀ e ∈ xs, Checked (p.width/16) e.2) ∧
     (∀ i ∈ xs.map Prod.fst, p.slots[i]? = some none) ∧ s = overlay p h xs
 
 private theorem input_shape (saved : Retained p h m) (bound : p.slots.length < 65535)
     (ok : m.inputPrefix p compact fields k = some s) : Represents p h s := by
   simp only [Memory.inputPrefix,saved.reader,saved.base_eq] at ok
   obtain ⟨batch,read,rfl⟩ := Option.map_eq_some_iff.mp ok
-  obtain ⟨valid,sized,only⟩ := saved.valid.supplied_prefix bound read
-  exact ⟨batch,valid,sized,only,initial_eq ..⟩
+  obtain ⟨valid,checked,only⟩ := saved.valid.supplied_prefix bound read
+  exact ⟨batch,valid,checked,only,initial_eq ..⟩
 
 theorem gate_shape (saved : Retained p h m)
     (plan : TextRecord.decodePlan source = some p)
@@ -127,21 +127,70 @@ theorem gate_shape (saved : Retained p h m)
     | false =>
       rw [walk_full] at done
       obtain ⟨same,_⟩ := Option.filter_eq_some_iff.mp done
-      exact ⟨xs,input.valid,(input.prepared saved.valid).sized,
+      exact ⟨xs,input.valid,input.checked,
         fun i hit => ((input.coverage i).mp hit).1,(Option.some.inj same).symm⟩
     | true =>
       obtain ⟨ys,_,stage,equal⟩ := compact_prefix (rest := p.gates.drop k)
         saved.valid (layout_of_plan plan) (List.take_sublist k p.gates).subset
         (by rw [List.take_append_drop]; rfl) (Boundary.ordered .opening p)
         (Boundary.private_slot .opening p) input done
-      exact ⟨ys,stage.valid,(stage.prepared saved.valid).sized,
+      exact ⟨ys,stage.valid,stage.checked,
         fun i hit => ((stage.coverage i).mp hit).1,equal⟩
+
+private theorem widen_narrow {ds : Words} (fit : Fits n ds) :
+    (ds.map UInt64.toUInt16).map UInt16.toUInt64 = ds := by
+  rw [List.map_map]
+  refine Eq.trans ?_ (List.map_id ds)
+  apply List.map_congr_left
+  intro d hit
+  exact UInt64.toNat_inj.mp ((UInt16.toNat_toUInt64 _).trans
+    ((UInt64.toNat_toUInt16 _).trans (Nat.mod_eq_of_lt (fit.2 d hit))))
+
+-- The comparison happens before staging a supplied or generated
+-- candidate. Its used slice fits one [u16; 32] conversion buffer.
+theorem Retained.narrow (saved : Retained p h m) (limit : p.width/16 ≤ 32)
+    (i : Nat) {w : Word} (fit : Fits (p.width/16) w.digits) :
+    let short := w.digits.map UInt64.toUInt16
+    digitBytes * short.length ≤ 64 ∧
+    ((contents (m.read (p.width/16)) i).map (List.map UInt64.toUInt16) = some short ↔
+      changed (packed p h).read (i,w) = false) := by
+  intro short
+  constructor
+  · simp only [short,List.length_map,fit.1]
+    exact Nat.mul_le_mul_left digitBytes limit
+  · rw [saved.reader]
+    cases read : (packed p h).read i with
+    | none => simp [contents,changed,read]
+    | some old =>
+      simp [contents,changed,read,short]
+      refine ⟨fun eq => ?_,fun eq => by rw [eq]⟩
+      have same := congrArg (List.map UInt16.toUInt64) eq
+      rwa [widen_narrow (saved.valid.retained read).1,widen_narrow fit] at same
+
+-- Storage.limbs is the logical arithmetic view. The actual private
+-- arena narrows each checked digit and widens it only when read.
+def Restores (m : Memory) :=
+  (m.2.limbs.map UInt64.toUInt16).map UInt16.toUInt64 = m.2.limbs
+
+private theorem restore_image (width : Nat) (checked : ∀ e ∈ xs, Checked n e.2) :
+    Restores (image (Index.build width xs)) := by
+  change ((arena _).map UInt64.toUInt16).map UInt16.toUInt64 = arena _
+  induction xs with
+  | nil => rfl
+  | cons e xs ih =>
+    obtain ⟨now,later⟩ := List.forall_mem_cons.mp checked
+    have digit := widen_narrow now.1
+    specialize ih later
+    simp [arena,-List.map_map] at ih
+    simp [arena,Index.build,Index.put,-List.map_map,ih,digit]
 
 -- Delayed spellings refer to live old addresses. They never require
 -- a numeric slot. Both kinds of edits target private declarations.
 structure BoundedPrefix (p : Plan) (m : Memory) (s : Overlay) : Prop where
   prior : Within p.slots.length (p.width/16) m
   proposal : Within p.slots.length (p.width/16) (image s.index)
+  retainedDigits : Restores m
+  stagedDigits : Restores (image s.index)
   changes : s.index.entries.size + s.deferred.length ≤ privateCount p
   unique : (s.deferred.map Prod.fst).Nodup
   live : ∀ e ∈ s.deferred, e.1 < p.slots.length ∧ e.2 ≠ "" ∧
@@ -156,13 +205,13 @@ theorem BoundedPrefix.capacity (ok : BoundedPrefix p m s) :
 theorem BoundedPrefix.growth (ok : BoundedPrefix p m s) {i batch : Nat}
     (appended : i < s.index.entries.size) (more : 0 < batch) :
     let stop := i + min batch (privateCount p - i)
-    i < stop ∧ stop ≤ privateCount p ∧ 8 * (stop * (p.width/16)) < 2^31 := by
+    i < stop ∧ stop ≤ privateCount p ∧ digitBytes * (stop * (p.width/16)) < 2^31 := by
   intro stop
   have total := ok.changes
   have range : i < stop ∧ stop ≤ privateCount p := by unfold stop; omega
   have width : privateCount p ≤ 4096 := Nat.le_trans (Nat.sub_le ..) ok.prior.declared
-  refine ⟨range.1,range.2,Nat.lt_of_le_of_lt ?_ (by decide : 8*(4096*32) < 2^31)⟩
-  exact Nat.mul_le_mul_left 8 (Nat.mul_le_mul (Nat.le_trans range.2 width) ok.prior.limit)
+  refine ⟨range.1,range.2,Nat.lt_of_le_of_lt ?_ (by decide : digitBytes*(4096*32) < 2^31)⟩
+  exact Nat.mul_le_mul_left digitBytes (Nat.mul_le_mul (Nat.le_trans range.2 width) ok.prior.limit)
 
 theorem BoundedPrefix.deferred (ok : BoundedPrefix p m s) : s.deferred.length ≤ p.slots.length :=
   Nat.le_trans (Nat.le_add_left ..) ok.capacity
@@ -186,10 +235,16 @@ private theorem split_size (b : Bank) (xs : Edits) :
 
 private theorem Represents.bounded (state : Represents p h s) (saved : Retained p h m)
     (count : p.slots.length ≤ 4096) (size : p.width/16 ≤ 32) : BoundedPrefix p m s := by
-  obtain ⟨xs,ok,sized,only,rfl⟩ := state
-  refine ⟨saved.exact.symm ▸ saved.valid.retainedWithin count size,?_,?_,?_,?_⟩
+  obtain ⟨xs,ok,checked,only,rfl⟩ := state
+  refine ⟨saved.exact.symm ▸ saved.valid.retainedWithin count size,?_,?_,?_,?_,?_,?_⟩
   · simp only [overlay,numeric,edits]
-    exact ok.within_filter sized count size _
+    exact ok.within_filter (fun e hit => (checked e hit).1.1) count size _
+  · rw [saved.exact]
+    cases h with
+    | none => rfl
+    | some ys => exact restore_image _ (saved.valid.stored ys rfl).checked
+  · simp only [overlay,numeric,edits]
+    exact restore_image (n:=p.width/16) _ fun e hit => checked e (List.mem_filter.mp hit).1
   · let b := (packed p h).read
     have sub : ((xs.filter (changed b)).map Prod.fst).Sublist (xs.map Prod.fst) :=
       List.filter_sublist.map _
@@ -352,6 +407,7 @@ theorem Retained.intake_complete (saved : Retained p h m)
       (inputIds p text).length by omega)]
     rfl
 
+#print axioms Retained.narrow
 #print axioms BoundedPrefix.growth
 #print axioms Retained.intake
 #print axioms Retained.intake_bounds

@@ -125,7 +125,7 @@ theorem minimum (plan : TextRecord.decodePlan source = some p) (mode : Mode)
 -- Warm staging may freeze a whole-word prefix and keep appending to
 -- the suffix. The original slot selects one contiguous slice even
 -- when the two vectors have unrelated base addresses.
-def staged (frozen active : Array UInt64) (n k : Nat) : List UInt64 :=
+def staged (frozen active : Array UInt16) (n k : Nat) : List UInt16 :=
   let offset := k*n
   if offset < frozen.size then
     (frozen.extract offset (offset+n)).toList
@@ -133,10 +133,10 @@ def staged (frozen active : Array UInt64) (n k : Nat) : List UInt64 :=
     let start := offset - frozen.size
     (active.extract start (start+n)).toList
 
-theorem staged_eq {frozen active : Array UInt64} {n cut : Nat}
+theorem staged_eq {frozen active : Array UInt16} {n cut : Nat}
     (aligned : frozen.size = cut*n) (k : Nat) :
-    staged frozen active n k = RecordLimbs.Scratch.slice n (frozen ++ active) k := by
-  rw [staged,RecordLimbs.Scratch.slice,Array.extract_append]
+    staged frozen active n k = ((frozen ++ active).extract (k*n) (k*n+n)).toList := by
+  rw [staged,Array.extract_append]
   dsimp only
   split
   · next early =>
@@ -152,11 +152,36 @@ theorem staged_eq {frozen active : Array UInt64} {n cut : Nat}
 -- The warm publication copy and both sweeps can use the old logical
 -- addresses. Their initialized limb bytes still sum to the same term
 -- of the proposal bound, including on a rejected prefix.
-theorem staged_slot {frozen active : Array UInt64} {n cut : Nat} {m : Storage}
-    (aligned : frozen.size = cut*n) (contents : m.limbs = frozen ++ active) (k : Nat) :
-    staged frozen active n k = (m.atSlot n k).digits ∧
-      8*frozen.size + 8*active.size = 8*m.limbs.size := by
-  simp [Storage.atSlot,contents,staged_eq aligned,Nat.mul_add]
+theorem staged_slot {frozen active : Array UInt16} {n cut : Nat} {bank : Memory}
+    (safe : Restores bank) (aligned : frozen.size = cut*n)
+    (contents : bank.2.limbs.map UInt64.toUInt16 = frozen ++ active) (k : Nat) :
+    (staged frozen active n k).map UInt16.toUInt64 = (bank.2.atSlot n k).digits ∧
+      digitBytes*frozen.size + digitBytes*active.size = digitBytes*bank.2.limbs.size := by
+  constructor
+  · rw [staged_eq aligned,← Array.toList_map,Array.map_extract,← contents,safe]
+    rfl
+  · rw [← Nat.mul_add,← Array.size_append,← contents,Array.size_map]
+
+-- The original declaration selects a staged slot when present,
+-- falling back to the contiguous prior. No conversion of literals.
+def privateRead (n : Nat) (bank : Memory) (frozen active : Array UInt16) : Data := fun i =>
+  if bank.slot i = 65535 then none
+  else some ((staged frozen active n (bank.slot i)).map UInt16.toUInt64)
+
+theorem read_banks {frozen active : Array UInt16} {cut : Nat} (ok : BoundedPrefix p m s)
+    (aligned : frozen.size = cut*(p.width/16))
+    (layout : (image s.index).2.limbs.map UInt64.toUInt16 = frozen ++ active) :
+    let n := p.width/16
+    let fresh := privateRead n (image s.index) frozen active
+    let old := privateRead n m #[] (m.2.limbs.map UInt64.toUInt16)
+    (fun i => (fresh i).orElse (fun _ => old i)) = m.staged (image s.index) n := by
+  intro n fresh old
+  funext i
+  have before := staged_slot (n:=n) (cut:=0) (frozen:=#[]) (active:=m.2.limbs.map UInt64.toUInt16)
+    ok.retainedDigits (by simp) (by simp) (m.slot i)
+  have after := staged_slot (n:=n) ok.stagedDigits aligned layout ((image s.index).slot i)
+  simp only [fresh,old,privateRead,Memory.staged,contents,Memory.read,after.1,before.1]
+  split <;> split <;> rfl
 
 -- Requests count word slots. A vector may have more capacity than
 -- requested. Even then any subsequent growth fills the final range.
@@ -240,7 +265,7 @@ structure Widths where
   element : Nat
 
 def arrays (token : Nat) (m : Memory) :=
-  2 * m.1.size + token * m.2.tokens.size + 8 * m.2.limbs.size
+  2 * m.1.size + token * m.2.tokens.size + digitBytes * m.2.limbs.size
 
 def spellings (s : Storage) := (s.tokens.toList.map String.utf8ByteSize).sum
 
@@ -251,17 +276,17 @@ def proposal (w : Widths) (s : Overlay) :=
   arrays w.borrowed (image s.index) + w.delayed * s.deferred.length
 
 def limit (w : Widths) (p : Plan) :=
-  2 * p.slots.length + max (w.borrowed + 8*(p.width/16)) w.delayed * privateCount p
+  2 * p.slots.length + max (w.borrowed + digitBytes*(p.width/16)) w.delayed * privateCount p
 
 theorem bounded (ok : BoundedPrefix p m s) (w : Widths) :
     proposal w s ≤ limit w p := by
-  let high := max (w.borrowed + 8*(p.width/16)) w.delayed
+  let high := max (w.borrowed + digitBytes*(p.width/16)) w.delayed
   have size : (image s.index).2.tokens.size = s.index.entries.size := by
     simp [image,store]
   have nums := Nat.mul_le_mul_right s.index.entries.size
-    (Nat.le_max_left (w.borrowed + 8*(p.width/16)) w.delayed)
+    (Nat.le_max_left (w.borrowed + digitBytes*(p.width/16)) w.delayed)
   have rest := Nat.mul_le_mul_right s.deferred.length
-    (Nat.le_max_right (w.borrowed + 8*(p.width/16)) w.delayed)
+    (Nat.le_max_right (w.borrowed + digitBytes*(p.width/16)) w.delayed)
   have together := Nat.mul_le_mul_left high ok.changes
   have slots := Nat.mul_le_mul_left 2 ok.proposal.slots
   rw [Nat.mul_add] at together
@@ -284,15 +309,15 @@ private theorem row_bound (p : Plan) (mode : Mode) : used p mode ≤ p.gates.len
   | expanded => exact Nat.le_refl _
   | residual => exact kept (Boundary.partition .affine p)
 
--- The temporary vector payload fits within two MiB on hosts with
+-- The temporary vector payload fits within 1224 KiB on hosts with
 -- at most these record widths, even if every declaration is edited.
 -- Old owned text, capacity slack and field-proof tables are separate.
 theorem temporary (plan : TextRecord.decodePlan source = some p) (mode : Mode) (stop : Through)
     (w : Widths) (token : w.borrowed ≤ 16) (delay : w.delayed ≤ 24) (field : w.element ≤ 32) :
-    limit w p + w.element * peak (FieldAllocation.allocate p).peak (used p mode) stop < 2^21 := by
+    limit w p + w.element * peak (FieldAllocation.allocate p).peak (used p mode) stop ≤ 1224*1024 := by
   obtain ⟨_,_,_,_,count,gates⟩ := TextRecord.decoded_layout plan
   have limbs := (layout_of_plan plan).bound
-  have stride : max (w.borrowed + 8*(p.width/16)) w.delayed ≤ 272 := by omega
+  have stride : max (w.borrowed + digitBytes*(p.width/16)) w.delayed ≤ 80 := by unfold digitBytes; omega
   have room : privateCount p ≤ 4096 := Nat.le_trans (Nat.sub_le ..) count
   have fits : (FieldAllocation.allocate p).peak ≤ p.slots.length :=
     of_decide_eq_true (Bool.and_eq_true_iff.mp
@@ -301,7 +326,7 @@ theorem temporary (plan : TextRecord.decodePlan source = some p) (mode : Mode) (
   have cells : peak (FieldAllocation.allocate p).peak (used p mode) stop ≤ 16384 + 3*4096 := by
     cases stop <;> simp [peak] <;> omega
   have bytes := Nat.add_le_add (Nat.mul_le_mul_left 2 count) (Nat.mul_le_mul stride room)
-  exact Nat.lt_of_le_of_lt (Nat.add_le_add bytes (Nat.mul_le_mul field cells)) (by decide)
+  exact Nat.le_trans (Nat.add_le_add bytes (Nat.mul_le_mul field cells)) (by decide)
 
 -- The sparse proposal remains borrowed until a proof returns. Only
 -- afterwards may publication replace a retained slot. The prior here
@@ -455,6 +480,7 @@ theorem stream_balance (p : Plan) (m : Memory) (ts : List (String × Verify)) :
 #print axioms sweeps
 #print axioms temporary
 #print axioms staged_slot
+#print axioms read_banks
 #print axioms last_growth
 #print axioms capped_request
 #print axioms combined_requests
