@@ -13,11 +13,11 @@ struct Delta {
 }
 
 impl Delta {
-    fn variable() -> Self {
+    fn variable(origin: Word) -> Self {
         Self {
             root: None,
             coefficient: Coeff::constant(one()),
-            bias: Domain::point(zero()),
+            bias: Domain::point(origin),
         }
     }
 
@@ -156,35 +156,7 @@ impl Delta {
     }
 }
 
-// Compare the two disjoint run lists in one direction. A reflection
-// reverses the traversal as well as swapping the physical endpoints.
-fn overlap(
-    p: &mut Pool,
-    r: &RankedRuns,
-    t: &RankedRuns,
-    view: affine::View,
-    left: &mut usize,
-) -> Option<bool> {
-    let (mut i, mut j) = (0, 0);
-    while let (Some((lo, hi)), Some((u, v))) = (r.span(p, i, false), t.span(p, j, view.reflected)) {
-        *left = left.saturating_sub(1);
-        if *left == 0 {
-            return None;
-        }
-        let a = view.eval(p, if view.reflected { v } else { u });
-        let b = view.eval(p, if view.reflected { u } else { v });
-        if p.less(hi, a) {
-            i += 1;
-        } else if p.less(b, lo) {
-            j += 1;
-        } else {
-            return Some(true);
-        }
-    }
-    Some(false)
-}
-
-type Identifications = HashMap<(Id, Id, bool, Word), bool>;
+type Identifications = HashMap<(Id, Id, [progression::Line; 2]), bool>;
 struct Pair<'a> {
     input: Id,
     r: &'a Axis,
@@ -210,53 +182,118 @@ impl Pair<'_> {
             return Some(bias);
         }
         let [b, a, q] = self.next.coefficient.0;
-        let [mut d, c, h] = self.prior.coefficient.0;
-        if q != zero() || h != zero() || a == zero() {
+        let [d, c, h] = self.prior.coefficient.0;
+        if q != zero() || h != zero() {
             return None;
         }
-        let sign = if a == c {
-            one()
-        } else if a == negate(p, c) {
-            negate(p, one())
-        } else {
-            return None;
-        };
-        p.sub(&mut d, b);
-        if !Domain::fits(p, d, probes.limit) {
-            return None;
-        }
-        let (offset, rem) = p.divide(d, a)?;
-        if rem != zero() {
+        let progression::Solutions::Family(lines) =
+            progression::solve(p, [a, b, c, d], probes.limit, left)?
+        else {
             return Some(bias);
-        }
-        let view = affine::View::unit(p, sign, offset)?;
-        let key = (self.r.root, self.t.root, view.reflected, offset);
+        };
+        let key = (self.r.root, self.t.root, lines);
         let accepted = cache.entry(key).or_insert_with(|| {
             let mark = p.mark();
-            let common = overlap(p, &self.r.runs, &self.t.runs, view, left);
-            p.rewind(mark);
-            match common {
-                Some(false) => true,
-                Some(true) => {
-                    probes.paired(s, p, [self.r.root, self.t.root, self.input], view, left)
+            let common = progression::overlap(p, &self.r.runs, &self.t.runs, lines, left);
+            let answer = match common {
+                Some(progression::Intersection::Empty) => true,
+                Some(progression::Intersection::At(k)) => {
+                    let chosen = if a == c || a == negate(p, c) {
+                        Some(lines)
+                    } else {
+                        progression::centered(p, lines, k, probes.limit)
+                    };
+                    chosen.is_some_and(|maps| {
+                        probes.paired(s, p, [self.r.root, self.t.root, self.input], maps, left)
+                    })
                 }
                 None => false,
-            }
+            };
+            p.rewind(mark);
+            answer
         });
         (*accepted).then_some(bias)
+    }
+}
+
+pub(super) struct Inputs<'a> {
+    pub state: &'a State,
+    pub projection: &'a affine::Projection,
+    pub equations: &'a [Equation],
+    pub known: &'a [bool],
+    pub seeds: &'a Seeds<'a>,
+}
+
+impl Inputs<'_> {
+    // A shifted caller may contribute a large constant to both sides
+    // of a product. Retry at their common affine zero, if there is one.
+    fn origin(&self, p: &mut Pool, input: Id, limit: usize, left: &mut usize) -> Option<Word> {
+        *left = left.saturating_sub(self.equations.len());
+        if *left == 0 {
+            return None;
+        }
+        let (root, pivot, _) = self.projection.coordinate(p, input);
+        let mut trial = None;
+        for eq in self.equations {
+            if eq.op != Op::Mul {
+                continue;
+            }
+            for &id in &eq.ports[..2] {
+                if !self.state.free(id) || self.known[id] {
+                    continue;
+                }
+                let (r, v, _) = self.projection.coordinate(p, id);
+                if r != root {
+                    continue;
+                }
+                let zero_at = v.inverse(p).eval(p, zero());
+                let x = pivot.eval(p, zero_at);
+                if x == zero()
+                    || !Domain::fits(p, x, limit)
+                    || trial.replace(x).is_some_and(|prior| prior != x)
+                {
+                    return None;
+                }
+            }
+        }
+        trial
     }
 }
 
 impl singular::Probes {
     pub(super) fn shared(
         &mut self,
-        s: &State,
         p: &mut Pool,
-        projection: &affine::Projection,
-        known: &[bool],
-        seeds: &Seeds,
+        inputs: Inputs<'_>,
+        left: &mut usize,
+    ) -> Option<Id> {
+        let mark = p.mark();
+        let (id, ranges) = self.observe(p, &inputs, zero(), left)?;
+        if magnitude::envelope(inputs.state, p, inputs.equations, ranges, self.limit, left) {
+            return Some(id);
+        }
+        p.rewind(mark);
+        let center = inputs.origin(p, id, self.limit, left)?;
+        let (original, ranges) = self.observe(p, &inputs, center, left)?;
+        (original == id
+            && magnitude::envelope(inputs.state, p, inputs.equations, ranges, self.limit, left))
+        .then_some(id)
+    }
+
+    fn observe(
+        &mut self,
+        p: &mut Pool,
+        inputs: &Inputs<'_>,
+        center: Word,
         left: &mut usize,
     ) -> Option<(Id, BTreeMap<Id, Domain>)> {
+        let Inputs {
+            state: s,
+            projection,
+            known,
+            seeds,
+            ..
+        } = *inputs;
         *left = left.saturating_sub(s.heap.len() + self.rules.len());
         if *left == 0 {
             return None;
@@ -292,7 +329,7 @@ impl singular::Probes {
             }
         }
         let mut values = BTreeMap::new();
-        values.insert(input, Delta::variable());
+        values.insert(input, Delta::variable(center));
         let mut order = vec![input];
         let mut head = 0;
         let mut pairs = Vec::new();
@@ -430,9 +467,11 @@ impl singular::Probes {
         let neg = negate(p, lo);
         let radius = if p.less(hi, neg) { neg } else { hi };
         let mut range = Domain::default();
-        let low = negate(p, radius);
-        range.lower(p, low);
-        range.upper(p, radius);
+        let (mut lo, mut hi) = (center, center);
+        p.sub(&mut lo, radius);
+        p.add(&mut hi, radius);
+        range.lower(p, lo);
+        range.upper(p, hi);
         let mut ranges: BTreeMap<_, _> = supplied.into_iter().map(|(i, v)| (i, v.bias)).collect();
         ranges.insert(input, range);
         Some((input, ranges))

@@ -551,12 +551,22 @@ fn determined(
         let Some(test) = probes.as_mut() else {
             break;
         };
-        let Some((slot, bounds)) = test.shared(s, p, projection, &known, &seeds, left) else {
+        let mark = p.mark();
+        let input = test.shared(
+            p,
+            differences::Inputs {
+                state: s,
+                projection,
+                equations,
+                known: &known,
+                seeds: &seeds,
+            },
+            left,
+        );
+        p.rewind(mark);
+        let Some(slot) = input else {
             break;
         };
-        if !magnitude::envelope(s, p, equations, bounds, test.limit, left) {
-            break;
-        }
         known[slot] = true;
         pending.wake(slot);
     }

@@ -12,6 +12,7 @@ mod checkpoint;
 mod db;
 #[path = "integer_domain.rs"]
 mod integer_domain;
+mod progression;
 #[path = "residues.rs"]
 mod residues;
 use crate::anf::arithmetic;

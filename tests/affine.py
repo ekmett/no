@@ -166,6 +166,25 @@ with tempfile.TemporaryDirectory() as tmp:
     check(joint+holes+query,
           answers("p", ((x, 0, 2-t) for x,t in product(roots,repeat=2) if not x%2 and t%2)))
 
+    # Equality of the two coefficients requires (x, 2-z)=(3k, 2k).
+    # Different holes remove k=0 and k=-1, although the hulls overlap.
+    unequal = (f"p : int -> int -> int -> type = x y z => {band('x')} & {band(other)} & "
+               f"not (ne (int_mul (int_mul 2 x) y) (int_mul (int_mul 3 {other}) y))")
+    cuts = f" & ne x 0 & ne {other} (-2)"
+    check(unequal+cuts+query, answers("p", ((x, 0, 2-t) for x,t in product(roots, repeat=2)
+                                          if x and t != -2)))
+    check(unequal+" & ne x 0"+query, ["unresolved"])
+
+    # The small output requires 2*x=3*z and w=-y. Expanding about
+    # Y=3 keeps the estimate for y small enough for all the writers.
+    scale = 2**270 + 3
+    moving = f"""p : int -> int -> int -> int -> type = w z y x =>
+        not (ne w (sub (int_mul y (int_mul {2*scale} x))
+                     (int_mul (int_add (int_mul {3*scale} z) 1) y))) &
+        ne w 0 & {band('w')} & {band('(sub 0 z)')} & {band('x')}.
+        %query all p (sub W 2) (sub 1 Z) (sub 3 Y) (int_add X 2)."""
+    check(moving, answers("p", ((w,z,-w,x) for x,z in [(-3,-2),(0,0)] for w in roots if w)))
+
     # The summand shared by both sides cancels. Its actual value
     # must fit even though it disappears from the final equation.
     m = 2**270 + 3

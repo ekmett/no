@@ -163,13 +163,11 @@ impl Probes {
         s: &State,
         p: &mut Pool,
         [r, t, input]: [Id; 3],
-        v: affine::View,
+        [x, z]: [progression::Line; 2],
         left: &mut usize,
     ) -> bool {
-        let sign = if v.reflected { negate(p, one()) } else { one() };
-        let offset = v.eval(p, zero());
-        self.push(r, Plane::term(Coeff([offset, sign, zero()])));
-        self.push(t, Plane::term(Coeff([zero(), one(), zero()])));
+        self.push(r, Plane::term(Coeff([x.origin, x.step, zero()])));
+        self.push(t, Plane::term(Coeff([z.origin, z.step, zero()])));
         self.push(
             input,
             Plane {

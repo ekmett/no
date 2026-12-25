@@ -1850,19 +1850,52 @@ run lists, reversing the second list under reflection. Each paid
 comparison finds an overlap or advances at least one list. This
 takes at most the sum of their run counts.
 
+Unequal scales also need just one integer parameter. For
+`a*r + b = c*t + d` with both scales nonzero, the
+[progression solver](src/solver/progression.rs) computes a positive
+common divisor `g` and checks `a*u + c*v = g` together with both
+exact divisions. If `g` does not divide `d−b`, the coefficients
+cannot agree. Otherwise it finds one integral pair `(r₀,t₀)`.
+Every solution has the form
+
+```
+r = r₀ + (c/g) k
+t = t₀ + (a/g) k
+```
+
+Indeed, `k = u*(t−t₀) + v*(r−r₀)`. The two lists can now be
+compared in `k`. Round each lower endpoint up and each upper
+endpoint down, reversing the second list when the signs differ.
+A run containing no point of the progression costs one visit to
+skip. For example, `2r = 3t` in the seven-value bands can only hold
+at `(0,0)` and `(−3,−2)`. Excluding `r = 0` and `t = −2` removes
+both, even though the real intervals still overlap.
+
 If the lists overlap, the solver represents both pivots using one
-symbol `T` and keeps the missing input `Y` independent. A probe
-can carry `A(T)*Y+B(T)` with both coefficients at most quadratic
+symbol `T` and keeps the missing input `Y` independent. For unequal
+scales it centers this representation at the first common point.
+A probe can carry `A(T)*Y+B(T)` with both coefficients at most quadratic
 in `T`. It may cancel matching nonconstant parts before comparing
 values. For example, a guard `x < z` fails on the whole diagonal.
 If the singular case remains possible, that comparison supplies
 no choice. The solver remembers the result for this pair of
 original slots and signed view during the current walk.
 
+If checking the original writers fails at origin zero, a shifted
+input such as `y = 3−Y` may still work at `Y = 3`. The solver
+tries once more when the participating affine factors have a
+common zero `C`. It then bounds `|Y−C|`, restores the interval
+in the original coordinates and repeats the same writer check.
+Each Euclidean remainder and each comparison consumes work. A
+size or work limit never proves that a singular case is impossible.
+
 The [coefficient comparison](formal/FiberCross.lean),
+[integer parameterization](formal/Progression.lean),
 [run intersection](formal/RunIntersection.lean) and
 [symbolic readings](formal/ProbePlane.lean) laws justify these
-tests. The original equations and guards still check every row.
+tests. The [recovery law](formal/FiberRecovery.lean) restores the
+input coordinates. The original equations and guards still check
+every row.
 
 ### Rejecting impossible arithmetic branches
 

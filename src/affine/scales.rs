@@ -106,20 +106,16 @@ impl Observation {
     fn bounded(
         mut self,
         p: &mut Pool,
-        [mut d, mut b]: [Word; 2],
+        pair: [Word; 2],
         limit: usize,
         left: &mut usize,
     ) -> Result<Option<Self>, ()> {
-        while b != zero() && b != one() && d != one() {
-            if *left == 0 {
-                return Ok(None);
-            }
-            *left -= 1;
-            let (_, r) = p.divide(d, b).unwrap();
-            d = b;
-            b = r;
-        }
-        if b == zero() && d != one() {
+        let Some((mut d, ())) =
+            crate::solver::progression::reduce(p, pair, [(), ()], left, |_, _, _, _| Some(()))
+        else {
+            return Ok(None);
+        };
+        if d != one() {
             if p.negative(d) {
                 d = negate(p, d);
             }
