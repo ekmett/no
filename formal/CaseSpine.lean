@@ -28,30 +28,32 @@ def Context.free (Γ : Context) (slot : Nat) :=
 
 -- Graph references keep the exact lexical roles of the source. The
 -- surrounding lambdas, projections and applications are reconstructed.
-inductive Evidence (g : Graph) : Roles → Raw → Proof → Prop
-  | source : g.expand n i = some x → IndexEvents.Reads g ks i e → Evidence g ks x e
+-- A proof can stop at a source node. To inspect a reconstructed
+-- frame, require its outermost constructor to be explicit instead.
+inductive Evidence (g : Graph) : Roles → Raw → Proof → (allowSource : Bool := true) → Prop
+  | source : g.expand n i = some x → IndexEvents.Reads g ks i e → Evidence g ks x e true
   | cases : Evidence g ks s e → Evidence g ks l x → Evidence g ks r y →
-      Evidence g ks (.cases s l r) (.cases a b e x y)
-  | fst : Evidence g ks h e → Evidence g ks (.proj true h) (.fst b e)
-  | snd : Evidence g ks h e → Evidence g ks (.proj false h) (.snd a e)
-  | app : Evidence g ks f e → Evidence g ks x u → Evidence g ks (.app f x) (.app q a e u)
+      Evidence g ks (.cases s l r) (.cases a b e x y) allow
+  | fst : Evidence g ks h e → Evidence g ks (.proj true h) (.fst b e) allow
+  | snd : Evidence g ks h e → Evidence g ks (.proj false h) (.snd a e) allow
+  | app : Evidence g ks f e → Evidence g ks x u → Evidence g ks (.app f x) (.app q a e u) allow
   -- An induction hypothesis can compute a fresh arithmetic argument.
   -- Check its exact raw syntax against the same lexical roles.
   | derived : Evidence g ks f e → readIx ks y = some u →
-      Evidence g ks (.app f (indexRaw y)) (.atNat .zero b e u.normal)
+      Evidence g ks (.app f (indexRaw y)) (.atNat .zero b e u.normal) allow
   | atNat : Evidence g ks f e → g.expand n i = some x → argument g ks i = some u →
-      Evidence g ks (.app f x) (.atNat q b e u)
+      Evidence g ks (.app f x) (.atNat q b e u) allow
   | atTy : Evidence g ks f e → g.expand n i = some x → typeArg g ks i = some a →
-      Evidence g ks (.app f x) (.atTy b a e)
+      Evidence g ks (.app f x) (.atTy b a e) allow
   | atMotive : Evidence g ks f e → g.code k = some (.app j i) →
       g.expand n i = some x → motiveArg g ks j i arity = some p →
-      Evidence g ks (.app f x) (.atMotive arity b p e)
-  | lam : Evidence g (.proof::ks) x e → Evidence g ks (.lam x) (.lam q e)
-  | intro : Evidence g (.index::ks) x e → Evidence g ks (.lam x) (.intro q e)
-  | introTy : Evidence g (.typeVar::ks) x e → Evidence g ks (.lam x) (.introTy e)
-  | introMotive : Evidence g (.motive::ks) x e → Evidence g ks (.lam x) (.introMotive e)
+      Evidence g ks (.app f x) (.atMotive arity b p e) allow
+  | lam : Evidence g (.proof::ks) x e → Evidence g ks (.lam x) (.lam q e) allow
+  | intro : Evidence g (.index::ks) x e → Evidence g ks (.lam x) (.intro q e) allow
+  | introTy : Evidence g (.typeVar::ks) x e → Evidence g ks (.lam x) (.introTy e) allow
+  | introMotive : Evidence g (.motive::ks) x e → Evidence g ks (.lam x) (.introMotive e) allow
 
-abbrev Represents (g : Graph) := Evidence g []
+abbrev Represents (g : Graph) := fun x e => Evidence g [] x e
 
 def Typed (g : Graph) (Γ : Context) (x : Raw) (a : Ty) (v : Flow) :=
   ∃ e, Evidence g Γ.roles x e ∧ Index.check Γ.objects a e ∧ Γ.fitsTerm e ∧ e.flow Γ.grades = v

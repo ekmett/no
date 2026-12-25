@@ -1,5 +1,6 @@
 import DemandPath
 import CaseResource
+import GraphOperand
 
 /- A saturated Core case consumes just a result type, its subject and
    the handler tuple. Transfer the checked operand spine to the selected
@@ -488,33 +489,6 @@ private theorem eliminate {a b p x h t u}
         refine ⟨_,_,_,_,rx,sx,tx,.source rh sh,th,?_⟩
         funext r; simp [run,arg]
 
--- A Core type argument can be an explicit variable or a type-only
--- node. Neither can contain the object key of a case in its expansion.
-private theorem argument_free {cs n i t a slot}
-    (read : (g.statement s).argument cs i = some a) (exp : g.expand n i = some t) :
-    Eliminators.Ref.global (objectKey slot) ∉ Eliminators.refs 0 t := by
-  cases n with
-  | zero => contradiction
-  | succ n =>
-    rw [Graph.expand] at exp
-    cases src : g.code i with
-    | some node =>
-      cases node <;> simp [CheckEvents.Statement.argument,Graph.statement,src] at read
-      rw [src] at exp
-      cases exp
-      simp [Eliminators.refs]
-    | none =>
-      rw [src] at exp
-      cases ix : g.index i with
-      | some x =>
-        rw [ix] at exp
-        cases exp
-        exact ix_not_object x slot 0
-      | none =>
-        rw [ix] at exp
-        obtain ⟨f,_,rfl⟩ := Option.map_eq_some_iff.mp exp
-        exact f.not_object slot 0
-
 -- Both the reached call and the method are checked in the surrounding
 -- eliminations. Each untouched operand keeps its original evidence.
 private def Moves (F : Frame s) (g : Graph) (x y : Raw) : Prop :=
@@ -543,7 +517,7 @@ private theorem Moves.subject {key f f' x y} (fn : Moves F g f f') (arg : Moves 
       exact Simulates.trans (used.after _) (same.argument _ _)
     case inst _ sa eq =>
       obtain ⟨rfl,rfl⟩ := eq
-      exact (argument_free (s:=s) sa sub hit).elim
+      exact ((ErasedOperand.core_at (s:=s) sa sub).free _ _ hit).elim
 
 private theorem Moves.through {key t u raw fs} (step : Moves F g t u)
     (hit : Eliminators.Ref.global (objectKey key) ∈ Eliminators.refs 0 t)

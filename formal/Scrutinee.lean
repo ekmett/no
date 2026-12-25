@@ -215,7 +215,7 @@ private theorem dispatch_ok {g op fn k x h z}
 
 -- Every recursive call enters a proper subterm of the original
 -- expansion. The path needs no independent fuel allowance.
-private def seekAt (s : Header) (g : Graph) (k : Nat) (t : Raw) (view : View)
+private def seekAt (observe : Raw → Raw) (s : Header) (g : Graph) (k : Nat) (t : Raw) (view : View)
     (_source : cursor g k t [] = view) : Option (Raw × Raw) :=
   match _walk : view with
   | none => none
@@ -230,17 +230,17 @@ private def seekAt (s : Header) (g : Graph) (k : Nat) (t : Raw) (view : View)
         -- when a nested operator itself demands a subject.
         let next := cursor g c.node c.subject []
         match dispatch op.fire c.fn c.handlers next with
-        | some result => some (plug c.outer result.1,plug c.outer result.2)
-        | none => (seekAt s g c.node c.subject next rfl).map (Prod.map (plug c.context) (plug c.context))
+        | some result => some (plug c.outer result.1,plug c.outer (observe result.2))
+        | none => (seekAt observe s g c.node c.subject next rfl).map (Prod.map (plug c.context) (plug c.context))
 termination_by sizeOf t
 decreasing_by exact smaller _source _site
 
-def seek (s : Header) (g : Graph) (k : Nat) (t : Raw) :=
-  seekAt s g k t (cursor g k t []) rfl
+def seek (observe : Raw → Raw) (s : Header) (g : Graph) (k : Nat) (t : Raw) :=
+  seekAt observe s g k t (cursor g k t []) rfl
 
-private theorem seekAt_ok {s g k t view ok u} (seen : seekAt s g k t view ok = some u) :
-    FiredAt s g t u.1 u.2 := by
-  fun_induction seekAt s g k t view ok generalizing u <;> try contradiction
+private theorem seekAt_ok {observe s g k t view ok u} (seen : seekAt observe s g k t view ok = some u) :
+    FiredAt s g t u.1 u.2 observe := by
+  fun_induction seekAt observe s g k t view ok generalizing u <;> try contradiction
   case case4 k t j pos fs walk op which c site next rhs step _ =>
     obtain ⟨valid,rfl⟩ := Operator.found (cursor_ok walk).1 which
     obtain ⟨xs,source,fn,len,straight,ctx,call⟩ := site_path walk site
@@ -264,8 +264,8 @@ private theorem seekAt_ok {s g k t view ok u} (seen : seekAt s g k t view ok = s
     · simp [left,plug]
     · simp [right,plug]
 
-theorem seek_ok {s g k t u} (seen : seek s g k t = some u) :
-    FiredAt s g t u.1 u.2 := seekAt_ok seen
+theorem seek_ok {observe s g k t u} (seen : seek observe s g k t = some u) :
+    FiredAt s g t u.1 u.2 observe := seekAt_ok seen
 
 private theorem cursor_frame {g k i n t f} (before : Source g n k i f)
     (straight : outer f) :
@@ -362,19 +362,19 @@ private theorem find_at {s g dag j op} (graph : readGraph s dag = some g)
     refine ⟨.projected j p,?_,rfl,rfl⟩
     simp [Operator.find,Operator.slot,read_same_projection graph hit code,mode,guard]
 
-private theorem seek_call {s g dag n k op fs xs x h src call}
+private theorem seek_call {observe : Raw → Raw} {s g dag n k op fs xs x h src call}
     (graph : readGraph s dag = some g) (reg : Operator.Registered s g op)
     (straight : List.all fs outer) (arity : List.length xs = op.owner.params.length + 1)
     (ctx : Path src fs call) (head : HeadPath op.slot call (xs ++ [x,h]))
     (exp : g.expand n k = some src) :
     let fn := apps (.atom (objectKey op.slot)) xs
     ∃ i fuel, g.expand fuel i = some x ∧
-      seek s g k src =
+      seek observe s g k src =
         match dispatch op.fire fn h (cursor g i x []) with
-        | some result => some (plug fs result.1,plug fs result.2)
+        | some result => some (plug fs result.1,plug fs (observe result.2))
         | none =>
           let fill := plug (fs ++ [.arg h,.subject fn])
-          (seek s g i x).map (Prod.map fill fill) := by
+          (seek observe s g i x).map (Prod.map fill fill) := by
   obtain ⟨j,stack,i,fuel,code,walk,cut,sub⟩ := cursor_call straight ctx head exp
   obtain ⟨_,found,owner,action⟩ := find_at graph reg code
   refine ⟨i,fuel,sub,?_⟩
@@ -392,22 +392,22 @@ private theorem seek_call {s g dag n k op fs xs x h src call}
       rw [action]
       rfl
 
-private theorem Route.complete {s g dag op fs a middle b n k src} (route : Route s g fs)
+private theorem Route.complete {observe : Raw → Raw} {s g dag op fs a middle b n k src} (route : Route s g fs)
     (graph : readGraph s dag = some g)
     (reg : Operator.Registered s g op) (redex : op.Exposes a middle b)
     (origin : Path src fs a) (exp : g.expand n k = some src) :
-    seek s g k src = some (plug fs middle,plug fs b) := by
+    seek observe s g k src = some (plug fs middle,plug fs (observe b)) := by
   induction route generalizing n k src with
   | direct straight =>
     obtain ⟨xs,x,h,slot,fields,path,len,head,rfl,principal⟩ := redex
-    obtain ⟨_,_,sub,action⟩ := seek_call graph reg straight len origin path exp
+    obtain ⟨_,_,sub,action⟩ := seek_call (observe:=observe) graph reg straight len origin path exp
     rw [action]
     simp [dispatch,atSubject_complete sub head,Operator.fire_iff.mpr principal]
   | @subject next xs fs inner h valid len straight path ih =>
     rw [List.append_assoc] at origin
     obtain ⟨_,ctx,inside⟩ := origin.cut
     obtain ⟨x,head,source⟩ := inside.call
-    obtain ⟨i,_,sub,action⟩ := seek_call graph valid straight len ctx head exp
+    obtain ⟨i,_,sub,action⟩ := seek_call (observe:=observe) graph valid straight len ctx head exp
     have miss (fn h) : dispatch next.fire fn h (cursor g i x []) = none := by
       cases fired : dispatch next.fire fn h (cursor g i x []) with
       | none => rfl
@@ -419,26 +419,26 @@ private theorem Route.complete {s g dag op fs a middle b n k src} (route : Route
     simp only [ih source sub]
     simp [plug,fill]
 
-theorem seek_iff {s g dag k t middle u n} (graph : readGraph s dag = some g)
+theorem seek_iff {observe s g dag k t middle u n} (graph : readGraph s dag = some g)
     (exp : g.expand n k = some t) :
-    seek s g k t = some (middle,u) ↔ FiredAt s g t middle u := by
+    seek observe s g k t = some (middle,u) ↔ FiredAt s g t middle u observe := by
   refine ⟨fun hit => seek_ok hit,?_⟩
   rintro ⟨op,fs,a,m,b,reg,route,origin,rfl,rfl,redex⟩
   exact route.complete graph reg redex origin exp
 
 end Demand
 
-private def Graph.enter (g : Graph) (s : Header) (k : Nat) : Raw → Option (Raw × Raw)
+private def Graph.enter (g : Graph) (observe : Raw → Raw) (s : Header) (k : Nat) : Raw → Option (Raw × Raw)
   | .lam body => do
     let .lam i ← g.code k | failure
-    let (middle,u) ← g.enter s i body
+    let (middle,u) ← g.enter observe s i body
     return (.lam middle,.lam u)
-  | t => Demand.seek s g k t
+  | t => Demand.seek observe s g k t
 
-private theorem Graph.enter_some {g s k x out} (hit : Graph.enter g s k x = some out) :
+private theorem Graph.enter_some {observe g s k x out} (hit : Graph.enter g observe s k x = some out) :
     ∃ n t m u, x = closeLams n t ∧ out = (closeLams n m,closeLams n u) ∧
-      Demand.FiredAt s g t m u := by
-  fun_induction Graph.enter g s k x generalizing out with
+      Demand.FiredAt s g t m u observe := by
+  fun_induction Graph.enter g observe s k x generalizing out with
   | case1 k body ih =>
     obtain ⟨node,_,more⟩ := Option.bind_eq_some_iff.mp hit
     cases node <;> try contradiction
@@ -451,16 +451,16 @@ private theorem Graph.enter_some {g s k x out} (hit : Graph.enter g s k x = some
 
 -- The first component is the reached call, the second its immediate
 -- method. Both retain every enclosing demand frame and lambda.
-def Graph.demandStep (g : Graph) (s : Header) : Option (Raw × Raw) :=
-  (g.expand 256 g.root).bind (g.enter s g.root)
+def Graph.demandStep (g : Graph) (s : Header) (observe : Raw → Raw := id) : Option (Raw × Raw) :=
+  (g.expand 256 g.root).bind (g.enter observe s g.root)
 
-private theorem Graph.enter_complete {s g dag n x middle y fuel k}
-    (graph : readGraph s dag = some g) (step : Demand.FiredAt s g x middle y)
+private theorem Graph.enter_complete {observe s g dag n x middle y fuel k}
+    (graph : readGraph s dag = some g) (step : Demand.FiredAt s g x middle y observe)
     (exp : g.expand fuel k = some (closeLams n x)) :
-    g.enter s k (closeLams n x) = some (closeLams n middle,closeLams n y) := by
+    g.enter observe s k (closeLams n x) = some (closeLams n middle,closeLams n y) := by
   induction n generalizing k fuel with
   | zero =>
-    rw [closeLams,closeLams,closeLams,Graph.enter.eq_2 _ _ _ x step.not_lam]
+    rw [closeLams,closeLams,closeLams,Graph.enter.eq_2 _ _ _ _ x step.not_lam]
     exact (Demand.seek_iff graph exp).mpr step
   | succ n ih =>
     cases fuel with
@@ -469,10 +469,11 @@ private theorem Graph.enter_complete {s g dag n x middle y fuel k}
       obtain ⟨i,code,inner⟩ := Graph.expand_lam exp
       simp [closeLams,enter,code,ih inner]
 
-theorem Graph.demandStep_iff {s g dag reached rhs} (graph : readGraph s dag = some g) :
-    g.demandStep s = some (reached,rhs) ↔
+theorem Graph.demandStep_iff {s g dag reached rhs} (graph : readGraph s dag = some g)
+    (observe : Raw → Raw := id) :
+    g.demandStep s observe = some (reached,rhs) ↔
       ∃ n t m u, g.expand 256 g.root = some (closeLams n t) ∧ reached = closeLams n m ∧
-        rhs = closeLams n u ∧ Demand.FiredAt s g t m u := by
+        rhs = closeLams n u ∧ Demand.FiredAt s g t m u observe := by
   constructor
   · intro seen
     obtain ⟨_,input,fired⟩ := Option.bind_eq_some_iff.mp seen

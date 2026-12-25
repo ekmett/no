@@ -839,9 +839,42 @@ input. The demand path may enter several nested subjects. The
 subject, handlers and unreduced method, then collects the enclosing
 frames as the evaluator returns. This distinguishes two occurrences
 of a shared term without searching for its identifier afterward.
-Reaching the constructor through unfolding or beta reduction, continuing
-after the first case step and proving refinement of both Rust evaluators
-remain open.
+### Selecting the dispatched handler
+
+For `box_case {a} (right x) <y => l y, z => r z>`, dispatch produces
+`snd <y => l y, z => r z> x`. The first projection gives `(z => r z) x`.
+A subsequent beta step gives `r x`. Each expression has a different
+graph. In particular, the first two can lose the expected type for
+the lambdas when sent back through the bidirectional checker.
+
+[MethodSelection.lean](MethodSelection.lean) obtains the type and
+resource run of the selected application from the input link.
+`Graph.demandStep` can observe the method at the fired occurrence
+before it plugs the caller's remaining frames back in. The
+[selector](MethodStep.lean) follows projections only at the head of
+that method. A neutral projection cannot complete the selection.
+Every field and recursive call stays in place. The tests change the
+branch, a pending argument, or just one recursive call while keeping
+the other subterms intact.
+
+[CoreSelection.lean](CoreSelection.lean) and
+[MixedSelection.lean](MixedSelection.lean) reconstruct the actual
+additive pair and its selected child from the graph. A projection and
+its enclosing applications may have been generated during dispatch.
+`ErasedOperand` excludes projections from type, motive and index
+operands, including cells with multiple graph views.
+
+When the selected Core term is a lambda applied to one argument
+beneath the outer binders, [MethodBeta.lean](MethodBeta.lean) relates
+its capture-avoiding LF substitution to Core reduction. An object
+argument gives an actual Core beta step. An erased type application
+leaves the erased term unchanged. The resulting evidence checks at
+the same goal with the same residual. `BetaReduct` relates its erasure
+to the exact LF result without requiring graph addresses for newly
+substituted subterms.
+
+Indexed beta, reaching constructors through beta or unfolding, and
+refinement of the full Rust evaluators remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -2703,6 +2736,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected operator or constructor prefixes. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
+| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. A unary Core application also has checked evidence for the erasure of its first LF beta result. | [Handler traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

@@ -114,9 +114,11 @@ inductive Route (s : Header) (g : Graph) : List Demand → Prop
       Route s g inner → Route s g
         (fs ++ [.arg h,.subject (apps (.atom (objectKey op.slot)) xs)] ++ inner)
 
-def FiredAt (s : Header) (g : Graph) (t reached u : Raw) : Prop :=
+-- Observe the method before plugging its untouched context back in.
+-- At dispatch itself the observation is the identity.
+def FiredAt (s : Header) (g : Graph) (t reached u : Raw) (observe : Raw → Raw := id) : Prop :=
   ∃ op : Operator, ∃ fs a middle b, op.Registered s g ∧ Route s g fs ∧
-    Path t fs a ∧ reached = plug fs middle ∧ u = plug fs b ∧ op.Exposes a middle b
+    Path t fs a ∧ reached = plug fs middle ∧ u = plug fs (observe b) ∧ op.Exposes a middle b
 
 -- Ordinary eliminators occupy their block's final slot. Projected
 -- slots follow the entire original table. A constructor cannot name
@@ -290,7 +292,7 @@ private theorem Path.not_lam {src fs x t} (origin : Path src fs x) (inner : x �
   | frame f => cases f <;> simp [fill]
   | subject => simp
 
-theorem FiredAt.not_lam {s g x reached y} (step : FiredAt s g x reached y) (t) : x ≠ .lam t := by
+theorem FiredAt.not_lam {s g x reached y observe} (step : FiredAt s g x reached y observe) (t) : x ≠ .lam t := by
   obtain ⟨_,_,_,_,_,_,_,origin,_,_,_,_,_,_,_,head,_⟩ := step
   have rigid {slot x xs} (path : HeadPath slot x xs) : x ≠ .lam t := by
     cases path with

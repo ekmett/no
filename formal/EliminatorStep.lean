@@ -44,7 +44,7 @@ theorem cancel_lift (a b : List Raw) (d : Nat) (t : Raw) :
         show i+a.length-d = i-d+a.length by omega,read_append]
   | _ => simp_all [lift,instantiate]
 
-private theorem lift_comp (t : Raw) (a b i k : Nat) (h : k ≤ b) :
+theorem lift_comp (t : Raw) (a b i k : Nat) (h : k ≤ b) :
     lift a (i+k) (lift b i t) = lift (b+a) i t := by
   induction t generalizing i with
   | var j =>

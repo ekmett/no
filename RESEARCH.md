@@ -212,9 +212,14 @@ typing and the linear residual at the first demanded method application,
 including under lambdas. The [recursive calls](formal/RecursiveCall.lean)
 reuse the same algebra at the indices of their respective children.
 [Replaying the induction step](formal/InductionReplay.lean) charges
-each hypothesis at its child's original grade. Extend this account
-through intervening beta steps and unfolding, support subject-dependent
-motives and mixed type and natural telescopes, and prove evaluator refinement.
+each hypothesis at its child's original grade.
+[Handler selection](formal/MethodSelection.lean) preserves the type
+and residual of the application while leaving recursive calls intact.
+For a single argument under outer lambdas, [Core beta](formal/MethodBeta.lean)
+relates the raw substitution to a checked erased term. Extend the
+substitution proof to indexed methods, follow intervening beta steps
+and unfolding, support subject-dependent motives and mixed type and
+natural telescopes, and prove evaluator refinement.
 
 The [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).

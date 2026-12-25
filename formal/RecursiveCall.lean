@@ -238,7 +238,7 @@ theorem Calls.child {p : MotiveBody} {op handler alg child ys}
   obtain ⟨e,src,ok,fit,rfl⟩ := typed
   obtain ⟨_,_,x,exp,read,checked,closed,rfl⟩ := node
   obtain ⟨_,_,y,algExp,algRead,algChecked,algClosed,rfl⟩ := entry
-  have call := Evidence.app (q:=.one) (a:=subj) src (.source exp read)
+  have call : Evidence g Γ.roles _ _ := .app (q:=.one) (a:=subj) src (.source exp read)
   refine ⟨.seq (.seq (e.flow Γ.grades) (x.flow Γ.grades)) (.many (y.flow Γ.grades)),?_,?_⟩
   · rw [apps,List.foldl_append]
     exact ⟨_,.app (q:=.many) (a:=h) call (.source algExp algRead),Bool.and_eq_true_iff.mpr

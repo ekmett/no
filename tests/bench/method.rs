@@ -8,7 +8,16 @@ use std::process::{Command, Stdio};
 
 const BUDGET: usize = 100_000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Neutral,
+    Selected,
+    Beta,
+}
+
 enum Alternative<'a> {
+    Handler(Stage, &'a str),
+    EagerChild(usize),
     Witness(&'a str),
     ChildIndex(&'a str),
     Sibling,
@@ -20,6 +29,16 @@ enum Alternative<'a> {
     Partial,
     Unchanged,
     Normal,
+}
+
+impl Alternative<'_> {
+    fn stage(&self) -> Option<Stage> {
+        match self {
+            Self::Handler(stage, _) => Some(*stage),
+            Self::EagerChild(_) => Some(Stage::Selected),
+            _ => None,
+        }
+    }
 }
 
 fn graph(k: &mut Kernel, ty: Id, t: Id) -> Result<String, String> {
@@ -93,21 +112,55 @@ impl Kernel {
 struct Step {
     reached: Id,
     immediate: Id,
+    stages: Vec<Id>,
     head: Id,
     contextual: bool,
     projected: bool,
     subjects: usize,
 }
 
+fn apply(k: &mut Kernel, head: Id, args: &[Id]) -> Id {
+    args.iter().fold(head, |f, &x| k.push(App(f, x)))
+}
+
+// Follow the evaluator only at the method head. The untouched spine
+// includes original constructor fields and any induction hypotheses.
+fn follow(k: &mut Kernel, result: Id, stage: Stage) -> Result<Vec<Id>, String> {
+    let (method, args) = spine(k, result);
+    assert!(matches!(k.node(method), Proj(..)));
+    let arm = k.whnf(method)?;
+    assert!(k.observed_case.is_none());
+    if stage == Stage::Neutral {
+        assert_eq!(arm, method);
+        return Ok(Vec::new());
+    }
+    assert!(matches!(k.node(arm), Lam(..)));
+    let chosen = apply(k, arm, &args);
+    let mut stages = vec![chosen];
+    if stage == Stage::Beta {
+        // These unary methods return a neutral term or a lambda.
+        // Confirm the exact one-step result against a checked witness.
+        assert_eq!(args.len(), 1);
+        stages.push(k.whnf(chosen)?);
+    }
+    assert!(k.observed_case.is_none());
+    Ok(stages)
+}
+
 // Opening a lambda is a test operation. Weak-head evaluation of the
 // resulting body decides which contraction is observed. Its final
 // result may discard that work, as with a neutral projection.
-fn step(k: &mut Kernel, t: Id) -> Result<Step, String> {
+fn trace_step(k: &mut Kernel, t: Id, stage: Option<Stage>) -> Result<Step, String> {
     if let Lam(name, body) = k.node(t) {
-        let inside = step(k, body)?;
+        let inside = trace_step(k, body, stage)?;
         return Ok(Step {
             reached: k.push(Lam(name, inside.reached)),
             immediate: k.push(Lam(name, inside.immediate)),
+            stages: inside
+                .stages
+                .into_iter()
+                .map(|x| k.push(Lam(name, x)))
+                .collect(),
             head: k.push(Lam(name, inside.head)),
             contextual: true,
             projected: inside.projected,
@@ -126,10 +179,15 @@ fn step(k: &mut Kernel, t: Id) -> Result<Step, String> {
     let applied = k.push(App(prefix, value));
     let call = k.push(App(applied, handlers));
     let operator = spine(k, prefix).0;
+    let stages = match stage {
+        Some(stage) => follow(k, result, stage)?,
+        None => Vec::new(),
+    };
     let mut plug = |t| frames.iter().fold(t, |x, frame| frame.plug(k, x));
     Ok(Step {
         reached: plug(call),
         immediate: plug(result),
+        stages: stages.into_iter().map(plug).collect(),
         subjects: frames
             .iter()
             .filter(|f| matches!(f, Frame::Subject(..)))
@@ -160,6 +218,33 @@ fn change_child(k: &mut Kernel, raw: Id, answer: Id) -> Result<Id, String> {
     }
 }
 
+// A projection must keep both recursive operands intact. Evaluate just
+// one saturated child to obtain a convertible, premature alternative.
+fn early_child(
+    k: &mut Kernel,
+    original: Id,
+    step: &Step,
+    which: usize,
+) -> Result<(Id, Id), String> {
+    let [selected] = step.stages.as_slice() else {
+        return Err("expected just the selected method".into());
+    };
+    let (arm, mut args) = spine(k, *selected);
+    let (method, fields) = spine(k, step.immediate);
+    assert_eq!(fields, args);
+    let fold = spine(k, original).0;
+    let child = args
+        .iter_mut()
+        .filter(|id| spine(k, **id).0 == fold)
+        .nth(which)
+        .ok_or("missing induction hypothesis")?;
+    let reduced = k.whnf(*child)?;
+    assert_ne!(*child, reduced);
+    assert!(k.equal(*child, reduced)?);
+    *child = reduced;
+    Ok((apply(k, method, &args), apply(k, arm, &args)))
+}
+
 fn probe(
     input: &mut String,
     signature: &str,
@@ -179,7 +264,9 @@ fn probe(
     parser.run(&mut k, false)?;
     let (ty, original) = judgment(&mut k, &before)?;
     k.check_closed(original, ty, true)?;
-    let step = step(&mut k, original)?;
+    let stage = alternatives.first().and_then(Alternative::stage);
+    assert!(alternatives.iter().all(|a| a.stage() == stage));
+    let step = trace_step(&mut k, original, stage)?;
     let raw = step.immediate;
     let observed = graph(&mut k, ty, step.reached)?;
     let after = graph(&mut k, ty, raw)?;
@@ -187,7 +274,17 @@ fn probe(
         && alternatives
             .iter()
             .any(|a| matches!(a, Alternative::Normal));
-    let output_rows = if inline {
+    let output_rows = if let Some(stage) = stage {
+        assert_eq!(before, observed);
+        // The input supplies the lost annotation. A selected lambda
+        // application need not support inference as an isolated term.
+        match stage {
+            Stage::Neutral => "neutral\n",
+            Stage::Selected => "selected\n",
+            Stage::Beta => "beta\n",
+        }
+        .to_owned()
+    } else if inline {
         // Projection loses the expected type of the inline pair. The
         // original opening must suffice to type this intermediate graph.
         assert!(claim.replay(&after).is_err());
@@ -216,7 +313,7 @@ fn probe(
         assert_ne!(before, observed);
         assert_ne!(observed, wrong);
         format!("reached\n\n{observed}\n{wrong}")
-    } else if step.subjects > 0 || step.projected {
+    } else if stage.is_none() && (step.subjects > 0 || step.projected) {
         assert_eq!(before, observed);
         "demand\n".to_owned()
     } else {
@@ -226,7 +323,16 @@ fn probe(
     let normal = k.normal(original, ty, true)?.term;
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
     assert!(k.syntax_equal(normal, answer)?);
+    if stage == Some(Stage::Beta) {
+        let [_, beta] = step.stages.as_slice() else {
+            return Err("missing beta step".into());
+        };
+        let emitted = graph(&mut k, ty, *beta)?;
+        assert_eq!(emitted, graph(&mut k, ty, answer)?);
+        assert_eq!(claim.replay(&emitted)?, 1);
+    }
     for alternative in alternatives {
+        let mut wrong_stages = Vec::new();
         let other = match alternative {
             Alternative::Witness(body)
             | Alternative::Selection {
@@ -241,6 +347,22 @@ fn probe(
                 let candidate = graph(&mut k, ty, term)?;
                 assert_eq!(claim.replay(&candidate)?, 1);
                 candidate
+            }
+            Alternative::Handler(stage, sibling) => {
+                // Change one choice or one pending operand in another
+                // checked call and follow the same evaluator path.
+                let other = claim.compile_proof(&format!("use = {sibling}."))?;
+                let (alt_ty, alt) = judgment(&mut k, &other)?;
+                k.check_closed(alt, alt_ty, true)?;
+                let wrong = trace_step(&mut k, alt, Some(*stage))?;
+                assert_eq!(other, graph(&mut k, alt_ty, wrong.reached)?);
+                wrong_stages = wrong.stages;
+                graph(&mut k, alt_ty, wrong.immediate)?
+            }
+            Alternative::EagerChild(which) => {
+                let (early, chosen) = early_child(&mut k, original, &step, *which)?;
+                wrong_stages.push(chosen);
+                graph(&mut k, ty, early)?
             }
             Alternative::Sibling => {
                 // Here the subject and handler are the very same DAG
@@ -289,9 +411,17 @@ fn probe(
             }
         };
         assert_ne!(after, other);
+        let mut extra = String::new();
+        assert_eq!(step.stages.len(), wrong_stages.len());
+        for (&next, bad) in step.stages.iter().zip(wrong_stages) {
+            let expected = graph(&mut k, ty, next)?;
+            let rejected = graph(&mut k, ty, bad)?;
+            assert_ne!(expected, rejected);
+            write!(extra, "\n{expected}\n{rejected}").unwrap();
+        }
         write!(
             input,
-            "{source}\n\n{before}\n{rows}\n{after}\n{other}\n{output}\n"
+            "{source}\n\n{before}\n{rows}\n{after}\n{other}\n{output}{extra}\n"
         )
         .unwrap();
     }
@@ -407,7 +537,7 @@ fn check_induction_boundary(token: &str) -> Result<(), String> {
         let before = claim.compile_proof(&format!("use = {term}."))?;
         assert_eq!(claim.replay(&before)?, 1);
         let (_, value) = judgment(&mut k, &before)?;
-        assert_eq!(step(&mut k, value)?.head, z);
+        assert_eq!(trace_step(&mut k, value, None)?.head, z);
         assert!(events::run(&modules, &source, &before, None, BUDGET).is_err());
     }
     Ok(())
@@ -561,6 +691,107 @@ fn projection_paths(input: &mut String, token: &str, open: &str) -> Result<(), S
             wrong_call: &format!("n x y => {op} (save n x y) h"),
             wrong_result: "n x y => snd h n x y",
         }],
+    )?;
+    Ok(())
+}
+
+fn handlers(input: &mut String) -> Result<(), String> {
+    use Alternative::Handler;
+    use Stage::{Beta, Neutral, Selected};
+    let simple = "a : type. l : a -o a. r : a -o a.
+        %data box : type where left : a -o box. right : a -o box. %end.";
+    let choose = |ctor: &str| format!("x => box_case {{a}} ({ctor} x) <y => l y, z => r z>");
+    probe(
+        input,
+        simple,
+        "a -o a",
+        &choose("right"),
+        "x => r x",
+        &[Handler(Beta, &choose("left"))],
+    )?;
+
+    // The first substitution crosses a binder. Closing the outer
+    // lambda must not capture the linear field in its place.
+    let capture = |ctor: &str| {
+        format!(
+            "x => box_case {{a -o a}} ({ctor} x)
+        <u v => pair u v, u v => pair v u>"
+        )
+    };
+    probe(
+        input,
+        &format!("{simple} pair : a -o a -o a."),
+        "a -o a -o a",
+        &capture("left"),
+        "x v => pair x v",
+        &[Handler(Beta, &capture("right"))],
+    )?;
+
+    // Erased type arguments also perform an actual LF beta step.
+    let typed = "a : type. l : pi (0 t : type). a. r : pi (0 t : type). a.
+        %data box : type where left : pi (0 t : type). box. right : pi (0 t : type). box. %end.";
+    let erased = |ctor: &str| format!("t => box_case {{a}} ({ctor} t) <u => l u, v => r v>");
+    probe(
+        input,
+        typed,
+        "pi (0 t : type). a",
+        &erased("left"),
+        "t => l t",
+        &[Handler(Beta, &erased("right"))],
+    )?;
+
+    // Selecting the middle branch needs both projections. Keep all
+    // arguments including the erased index and the pending sibling.
+    let parcel = "a : type. l : a -o a -o a -o a. r : a -o a -o a -o a.
+        outer : a -o a. other : a -o a.
+        %data parcel : nat -> type where
+          one : pi (0 i : nat). a -o a -o parcel (add i 2).
+          two : pi (0 i : nat). a -o a -o parcel (add i 2).
+          three : pi (0 i : nat). a -o a -o parcel (add i 2).
+        %end.";
+    let mixed = |ctor: &str, sibling: &str| {
+        format!(
+            "n x y w => parcel_caseDep (i b => a -o a)
+             {{add n (add 1 1)}} ({ctor} n x y)
+             <i p q t => l p q t, <i p q t => r q p t, i p q t => r p q t>> ({sibling} w)"
+        )
+    };
+    probe(
+        input,
+        parcel,
+        "pi (0 n : nat). a -o a -o a -o a",
+        &mixed("two", "outer"),
+        "n x y w => r y x (outer w)",
+        &[
+            Handler(Selected, &mixed("three", "outer")),
+            Handler(Selected, &mixed("two", "other")),
+        ],
+    )?;
+
+    // The two live hypotheses have different grades. Reducing either
+    // leaf would produce a convertible but later method application.
+    probe(
+        input,
+        "%data tree : nat -> type where
+          leaf : tree 0. bud : tree 0.
+          fork : pi (0 i : nat) (1 l : tree i) (w r : tree i). tree (add i 1).
+        %end.",
+        "tree (add 0 1)",
+        "tree_ind (i b => tree i) {add 0 1} (fork 0 leaf bud)
+          <bud, <leaf, i l r u v => fork i u v>>",
+        "fork 0 bud leaf",
+        &[Alternative::EagerChild(0), Alternative::EagerChild(1)],
+    )?;
+
+    // An opaque handler is a valid dispatch without an inline selection.
+    let stuck = |ctor: &str| format!("x h => box_case {{a}} ({ctor} x) h");
+    probe(
+        input,
+        simple,
+        "a -o ((a -o a) & (a -o a)) -o a",
+        &stuck("left"),
+        "x h => fst h x",
+        &[Handler(Neutral, &stuck("right"))],
     )?;
     Ok(())
 }
@@ -966,6 +1197,7 @@ fn case_steps() -> Result<(), String> {
     )?;
     projection_paths(&mut input, token, open)?;
     constructor_paths(&mut input)?;
+    handlers(&mut input)?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([

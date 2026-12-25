@@ -115,7 +115,7 @@ private theorem preserve_visit {op : Operator} {s g j dag t u raw fs n}
   | simple _ _ => exact .simple reg.2 visit
   | projected _ _ => exact .projected reg.2.1 reg.2.2 visit
 
-private theorem close_forward {env x y} (step : Forward env x y) (n) :
+theorem close_forward {env x y} (step : Forward env x y) (n) :
     Forward env (closeLams n x) (closeLams n y) := by
   induction n with
   | zero => exact step

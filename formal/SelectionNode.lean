@@ -33,7 +33,7 @@ theorem Node.project {side} (graph : readGraph h dag = some g)
       rw [Index.check] at ok
       exact ⟨_,fit.1,_,_,_,part,prior,ok,fit.2,rfl⟩
 
-private theorem Node.split (graph : readGraph h dag = some g)
+theorem Node.split (graph : readGraph h dag = some g)
     (node : Node g Γ (.pair x y) (.both a b) u) :
     ∃ l r, Node g Γ x a l ∧ Node g Γ y b r ∧ u = .alt l r := by
   obtain ⟨fuel,_,_,raw,read,ok,fit,rfl⟩ := node
