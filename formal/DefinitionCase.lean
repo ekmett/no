@@ -25,8 +25,8 @@ structure Input (source dag : String) where
   annotated : IndexEvents.program state = some proof
   expanded : state.graph.expand 256 state.graph.root = some term
 
-def readInput (source dag : String) : Option (Input source dag) := do
-  let ⟨h,parsed⟩ ← (EventText.header source).attach
+def inputAt {source : String} (h : Header) (parsed : EventText.header source = some h)
+    (dag : String) : Option (Input source dag) := do
   let ⟨s,reads⟩ ← (IndexEvents.statement h dag).attach
   let ⟨p,found⟩ ← (IndexEvents.program s).attach
   let ⟨t,exp⟩ ← (s.graph.expand 256 s.graph.root).attach
@@ -34,6 +34,10 @@ def readInput (source dag : String) : Option (Input source dag) := do
   else failure
 
 variable {real raw source dag bodySource bodyDag after tape record : String}
+
+def readInput (source dag : String) : Option (Input source dag) := do
+  let ⟨h,parsed⟩ ← (EventText.header source).attach
+  inputAt h parsed dag
 
 theorem Input.model (i : Input source dag) :
     readGraph i.header dag = some i.state.graph ∧ IndexEvents.model i.header i.state.graph = some i.state := by

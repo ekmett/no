@@ -1,5 +1,4 @@
-import DefinitionHandler
-import WeakCase
+import CaseChain
 import SubjectDispatch
 
 /- Each observation shares one source, input graph, event table and
@@ -330,6 +329,47 @@ private def checkDefinition (selected retained : Bool)
     guard (h.expandGraph dropped = some term)
   return ()
 
+private def weakLeg (n : Nat) : Reader EventText.Delta.Leg := do
+  guard (n ≤ 256)
+  let method ← graph
+  let steps ← (List.range n).mapM fun _ => do
+    let action ← takeBlock
+    return (action,← graph)
+  let reached ← graph
+  return ⟨method,steps,reached⟩
+
+-- Only the original caller and the closed body have event openings.
+-- Both definitions reach the same last graph, but the intermediate
+-- caller determines exactly which proof can continue the path.
+private def checkChain (n : Nat) (src dag rows : String) : Reader Unit := do
+  liftM (checkRows src dag rows)
+  let cert ← takeBlock
+  let leg : Reader EventText.Delta.Leg := do weakLeg (← liftM (← takeBlock).toNat?)
+  let read : Reader (String × String × String × EventText.Delta.Resume × EventText.Delta.Leg) := do
+    let body ← graph
+    liftM (checkRows cert body (← graph))
+    let real ← takeBlock
+    let raw ← graph
+    let first ← leg
+    let middle ← graph
+    return (real,raw,body,⟨first,middle⟩,← leg)
+  let (real,raw,body,first,last) ← read
+  let (other,alt,changed,earlier,later) ← read
+  guard (n = first.steps.length + last.steps.length + earlier.steps.length + later.steps.length)
+  let run := EventText.observesChain real raw src dag cert body
+  guard (run [first] last)
+  guard (EventText.observesChain other alt src dag cert changed [earlier] later)
+  guard (last.after = later.after ∧ first.shadow ≠ earlier.shadow)
+  let shortened ← graph
+  let stale ← liftM (EventText.Delta.readInput src shortened)
+  guard (Index.verify stale.state.globals stale.state.goal stale.proof.term)
+  guard (!run [{first with shadow := shortened}] last)
+  guard (!run [{first with shadow := earlier.shadow}] last)
+  guard (!run [{first with after := earlier.after}] later)
+  guard (!run [first] later && !run [] last)
+  guard (!EventText.observesWeak real raw src dag cert body first.method
+    (first.steps ++ last.steps) last.after)
+
 -- A supplied higher-order field can itself reduce before unfolding
 -- the definition. Only the original caller and its body are linked.
 private def checkWeak (n : Nat) (h : EventText.Header) (src dag rows : String) : Reader Unit := do
@@ -340,12 +380,9 @@ private def checkWeak (n : Nat) (h : EventText.Header) (src dag rows : String) :
   liftM (checkRows bodySource body (← graph))
   let real ← takeBlock
   let raw ← graph
-  let method ← graph
-  let steps ← (List.range n).mapM fun _ => do
-    let action ← takeBlock
-    return (action,← graph)
-  let reached ← graph
-  let observe := EventText.observesWeak real raw src dag bodySource body method
+  let ⟨method,steps,reached⟩ ← weakLeg n
+  let observe (trace result) := EventText.observesChain real raw src dag bodySource body []
+    ⟨method,trace,result⟩
   guard (observe steps reached)
   -- Swapping adjacent beta residuals preserves the entire label
   -- sequence and endpoint. Removing one also preserves the endpoint.
@@ -409,6 +446,7 @@ private def comparison : Reader Nat := do
       more changed
   match kind with
   | "weak" => checkWeak n h src dag rows
+  | "chain" => checkChain n src dag rows
   | "delta" | "retained" | "handler" | "handler-retained" =>
     let selected := kind == "handler" || kind == "handler-retained"
     let retained := kind == "retained" || kind == "handler-retained"

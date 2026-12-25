@@ -125,11 +125,12 @@ theorem session_prior {inner outer : Operator} {key entry}
     | simple => exact old
     | projected => exact projected_prior _ old
 
-theorem Target.agree (w : Target d after)
-    {first second : Operator} (inner : first.Registered d.caller.header d.caller.state.graph)
+theorem Target.agreeWith (w : Target d after) {graph text}
+    (reads : readGraph d.caller.header text = some graph)
+    {first second : Operator} (inner : first.Registered d.caller.header graph)
     (outer : second.Registered d.caller.header w.graph) (same : first.slot = second.slot) :
     (first.owner.family,first.mode) = (second.owner.family,second.mode) := by
-  have reg := (Operator.registration d.caller.model.1 inner).2
+  have reg := (Operator.registration reads inner).2
   have next := w.installed outer
   cases first with
   | simple =>
@@ -145,12 +146,18 @@ theorem Target.agree (w : Target d after)
   | projected =>
     cases second with
     | simple =>
-      have absent := (projected_registration d.caller.model.1 inner.2.1).1
+      have absent := (projected_registration reads inner.2.1).1
       rw [← same] at next
       exact Option.noConfusion (absent.symm.trans next)
     | projected =>
-      cases same_residual_projection d.caller.model.1 inner.2.1 w.parsed outer.2.1 same
+      cases same_residual_projection reads inner.2.1 w.parsed outer.2.1 same
       rfl
+
+theorem Target.agree (w : Target d after)
+    {first second : Operator} (inner : first.Registered d.caller.header d.caller.state.graph)
+    (outer : second.Registered d.caller.header w.graph) (same : first.slot = second.slot) :
+    (first.owner.family,first.mode) = (second.owner.family,second.mode) :=
+  w.agreeWith d.caller.model.1 inner outer same
 
 theorem Target.active (w : Target d after)
     {first second : Operator} (inner : first.Registered d.caller.header d.caller.state.graph)

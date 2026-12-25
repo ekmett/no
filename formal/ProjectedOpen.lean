@@ -128,13 +128,33 @@ theorem close_forward {env x y} (step : Forward env x y) (n) :
   | zero => exact step
   | succ _ ih => exact .lam ih
 
+-- Registration and the actual input occurrence determine a demand
+-- independently of how the caller's annotation was certified.
+theorem demand_at {s g dag n raw op t m u fs} (graph : readGraph s dag = some g)
+    (reg : Operator.Registered s g op) (route : Demand.Route s g fs)
+    (path : Demand.Path raw fs t) (expanded : g.expand 256 g.root = some (closeLams n raw))
+    (visit : op.Exposes t m u) :
+    Demanded s g op (closeLams n (Demand.plug fs m)) (closeLams n (Demand.plug fs u)) := by
+  have exactCall := Operator.fire_iff.mpr visit.principal
+  rw [Operator.fire_eq] at exactCall
+  obtain ⟨decl,entry⟩ := Operator.registration graph reg
+  obtain ⟨exact,step⟩ := converted_forward entry exactCall
+  have owned : op.owner ∈ selected s g := by
+    cases op with
+    | simple i d =>
+      exact ordinary_used graph reg.2 reg.1 (by rw [(s.history.slots _ reg.2).caseAt]; rfl)
+    | projected _ _ => exact projected_used graph reg.2.1
+  exact ⟨reg,owned,decl,n,fs,_,t,m,u,exact,route,path,expanded,rfl,rfl,visit,
+    close_forward (.trans (path.forward _) (Demand.map_forward (visit.forward _) fs)) n,
+    checked_conversion op.owner.valid_products exactCall,(Demand.reduction step fs).close n⟩
+
 theorem linked_demand {source dag tape record}
     (link : EventProof.linkText dag source tape record = true) :
     ∃ s g j, header source = some s ∧ readGraph s dag = some g ∧
       EventProof.interpret s dag = some j ∧ j.valid ∧
       ∀ reached rhs, g.demandStep s = some (reached,rhs) ↔ j.payload.isEmpty = false ∧
         ∃ op, Demanded s g op reached rhs ∧ TypedReduct g j reached ∧ TypedReduct g j rhs := by
-  obtain ⟨s,g,j,src,graph,built,bytes,_,reachable,valid⟩ := EventProof.linked_manifest link
+  obtain ⟨s,g,j,src,graph,built,bytes,_,_,valid⟩ := EventProof.linked_manifest link
   refine ⟨s,g,j,src,graph,built,valid,?_⟩
   intro reached rhs
   rw [Graph.demandStep_iff graph]
@@ -143,22 +163,13 @@ theorem linked_demand {source dag tape record}
     rintro ⟨_,op,⟨reg,_,_,n,fs,raw,t,m,u,_,route,path,exp,rfl,rfl,visit,_⟩,_⟩
     exact ⟨n,_,_,_,exp,rfl,rfl,op,fs,t,m,u,reg,route,path,rfl,rfl,visit⟩
   rintro ⟨n,_,_,_,expanded,rfl,rfl,op,fs,t,m,u,reg,route,path,rfl,rfl,visit⟩
-  have exactCall := Operator.fire_iff.mpr visit.principal
-  rw [Operator.fire_eq] at exactCall
-  obtain ⟨decl,entry⟩ := Operator.registration graph reg
-  obtain ⟨exact,step⟩ := converted_forward entry exactCall
-  have owned : op.owner ∈ selected s g := by
-    cases op with
-    | simple i d =>
-      exact (reachable d reg.2 i d.caseSlot reg.1 (by rw [(s.history.slots _ reg.2).caseAt]; rfl)).1
-    | projected _ _ => exact projected_used graph reg.2.1
+  have seen := demand_at graph reg route path expanded visit
+  have owned := seen.2.1
   have payload : j.payload.isEmpty = false := by
     cases empty : j.payload.isEmpty with
     | false => rfl
     | true => rw [(manifest_empty bytes).mp empty] at owned; contradiction
-  exact ⟨payload,op,⟨reg,owned,decl,n,fs,_,t,m,u,exact,route,path,expanded,rfl,rfl,visit,
-    close_forward (.trans (path.forward _) (Demand.map_forward (visit.forward _) fs)) n,
-    checked_conversion op.owner.valid_products exactCall,(Demand.reduction step fs).close n⟩,
+  exact ⟨payload,op,seen,
     preserve_visit graph built valid reg expanded path visit.visit.1,
     preserve_visit graph built valid reg expanded path visit.visit.2⟩
 

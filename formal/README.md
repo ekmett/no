@@ -1042,7 +1042,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build WeakCase)
+(cd formal && lake --wfail build CaseChain SubjectDispatch)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -1363,8 +1363,32 @@ application can also have an unknown result shape, in which case
 replay stops. For example, in `(g => fst <k,g>) make`, the shape comes
 from the captured slot `k`. If that slot is natural the application
 cannot be passed as an ordinary object. The source reader still accepts one explicit definition.
-Sum-branch dispatch and further data contractions within a trace
-remain open.
+Sum-branch dispatch remains open.
+
+### Resuming at the next case
+
+[CaseChain.lean](CaseChain.lean) reuses the same path check at
+successive dispatches. Each leg ends at the next saturated case.
+`Handoff.resume` identifies that case as the next starting point,
+including the surrounding lambdas, every waiting handler and the
+written index expressions. The operator keeps its registered family
+and mode across changes of graph address.
+
+A handoff needs the definition to remain in the reached graph. The
+checker reuses the body and source header. An opaque view of the
+reached graph lets the ordinary annotation pass recover the next
+input. This view must expand to the computed term, have the same
+focus, global types and goal, and pass the indexed verifier. The
+initial caller and closed definition supply the only event openings.
+`AtRoot.preserves` gives the original goal and resource run at every
+checkpoint. The entire chain shares the 256-transition limit.
+
+In the [evaluator comparison](../tests/bench/method.rs), two swaps
+and two identity applications lead to identical final graphs. The
+fields differ at the intermediate call. Crossing those calls fails,
+as does substituting `add i 2` for the convertible hidden operand
+`add i (add 1 1)`. The comparison stops before dispatching the last
+waiting case.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -5159,6 +5183,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.observed_resume](CaseResume.lean) | One application exposed by an indexed handler reaches the waiting constructor under the same caller frames, goal and resource run. | [Nested cases](../tests/bench/method.rs) |
 | [No.EventText.observed_definition](DefinitionCase.lean) | Two linked openings agree with the actual declaration and caller graph. Unfolding and applying the checked body reaches a registered constructor with unchanged resource use. | [Definition and alias comparisons](../tests/bench/method.rs) |
 | [No.EventText.observed_handler](DefinitionHandler.lean) | Dispatch, projection and unfolding in one registry take the original caller to the waiting constructor, preserving goal, usage and the definition at every retained occurrence. | [Defined handler comparisons](../tests/bench/method.rs) |
+| [No.EventText.observed_chain](CaseChain.lean) | A later dispatch resumes at the exact computed caller with the same checked definition, goal and usage. | [Repeated calls](../tests/bench/method.rs) |
 | [No.EventText.observed_weak](WeakCase.lean) | Every computed prefix checks at the original goal with the same waiting frames and resource run. [Transition composition](WeakHead.lean) determines the terminal trace uniquely. | [Weak-head traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |

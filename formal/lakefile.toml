@@ -215,6 +215,7 @@ roots = [
   "DefinitionHandler",
   "WeakHead",
   "WeakCase",
+  "CaseChain",
   "UseCount",
   "EventTyping",
   "IndexTyping",

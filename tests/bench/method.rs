@@ -1644,16 +1644,81 @@ fn definition_calls(input: &mut Batch, prefix: &str, selected: bool) -> Result<(
     Ok(())
 }
 
+struct Leg {
+    method: String,
+    steps: Vec<(&'static str, String)>,
+    reached: String,
+}
+
+impl Leg {
+    fn write(&self, out: &mut String) {
+        writeln!(out, "{}", self.method).unwrap();
+        for (label, term) in &self.steps {
+            writeln!(out, "{label}\n\n{term}").unwrap();
+        }
+        writeln!(out, "{}", self.reached).unwrap();
+    }
+}
+
+// Observe one dispatch and the actual head reductions up to the
+// nearest waiting call. A further leg resumes at that precise term.
+fn weak_leg(
+    k: &mut Kernel,
+    goal: Id,
+    t: Id,
+    raw: &str,
+    crossed: bool,
+) -> Result<(Leg, Id), String> {
+    k.observed_motion = Some(Vec::new());
+    let first = trace_step(k, t, Stage::Demand)?;
+    let records = k.observed_motion.take().unwrap();
+    assert_eq!(raw, graph(k, goal, first.reached)?);
+    let method = graph(k, goal, first.step.method)?;
+    if crossed {
+        let mut frames = first.site.frames.as_slice();
+        if let [Frame::Project(_), rest @ ..] = frames {
+            frames = rest;
+        }
+        let [Frame::Apply(inside), Frame::Subject(op, _), Frame::Apply(outside), ..] = frames
+        else {
+            return Err("expected arguments on either side of the subject".into());
+        };
+        assert_eq!(spine(k, first.site.prefix).0, spine(k, *op).0);
+        assert_ne!(inside, outside);
+    }
+    let mut steps = Vec::new();
+    for action in records {
+        let residual = apply(k, action.head, &action.args);
+        // Returned frames have already taken effect. The
+        // following applications are in the active call stack.
+        let whole = first.site.frames[action.returned..]
+            .iter()
+            .skip_while(|f| matches!(f, Frame::Apply(_)))
+            .fold(residual, |x, f| f.plug(k, x));
+        steps.push((action.kind, graph(k, goal, whole)?));
+    }
+    // An independent run starting at the method must reach
+    // precisely this constructor and the unchanged outer arms.
+    let next = trace_step(k, first.step.method, Stage::Demand)?;
+    assert_eq!(
+        first.site.waiting(),
+        Some((next.site.prefix, next.site.handlers))
+    );
+    let reached = graph(k, goal, next.reached)?;
+    assert_eq!(steps.last().map(|(_, t)| t), Some(&reached));
+    Ok((
+        Leg {
+            method,
+            steps,
+            reached,
+        },
+        next.reached,
+    ))
+}
+
 // The selected arm receives a higher-order field. Its application
 // produces a fresh use of the global before the waiting case can fire.
 fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
-    struct Run {
-        source: String,
-        raw: String,
-        method: String,
-        steps: Vec<(&'static str, String)>,
-        reached: String,
-    }
     let modules = Modules::default();
     let ty = "pi (0 n : nat). a -o a -o packet n";
     let direct = format!("({ty}) -o");
@@ -1726,7 +1791,7 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
         assert_eq!(shadow.replay(&dag)?, 1);
         let rows = events::run(&modules, &caller, &dag, None, BUDGET)?;
 
-        let observe = |definition: &str, call: &str| -> Result<Run, String> {
+        let observe = |definition: &str, call: &str| -> Result<(String, String, Leg), String> {
             let signature = format!("{prefix} = {definition}.");
             let source = format!("{signature} {goal}");
             let mut claim = modules.statement(&source, BUDGET)?;
@@ -1736,79 +1801,113 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
             Parser::new(&signature)?.run(&mut k, false)?;
             let (goal, t) = judgment(&mut k, &raw)?;
             k.check_closed(t, goal, true)?;
-            k.observed_motion = Some(Vec::new());
-            let first = trace_step(&mut k, t, Stage::Demand)?;
-            let records = k.observed_motion.take().unwrap();
-            assert_eq!(raw, graph(&mut k, goal, first.reached)?);
-            let method = graph(&mut k, goal, first.step.method)?;
-            if crossed.is_some() {
-                let mut frames = first.site.frames.as_slice();
-                if let [Frame::Project(_), rest @ ..] = frames {
-                    frames = rest;
-                }
-                let [Frame::Apply(inside), Frame::Subject(op, _), Frame::Apply(outside), ..] =
-                    frames
-                else {
-                    return Err("expected arguments on either side of the subject".into());
-                };
-                assert_eq!(spine(&k, first.site.prefix).0, spine(&k, *op).0);
-                assert_ne!(inside, outside);
-            }
-            let mut steps = Vec::new();
-            for action in records {
-                let residual = apply(&mut k, action.head, &action.args);
-                // Returned frames have already taken effect. The
-                // following applications are in the active call stack.
-                let whole = first.site.frames[action.returned..]
-                    .iter()
-                    .skip_while(|f| matches!(f, Frame::Apply(_)))
-                    .fold(residual, |x, f| f.plug(&mut k, x));
-                steps.push((action.kind, graph(&mut k, goal, whole)?));
-            }
-            // An independent run starting at the method must reach
-            // precisely this constructor and the unchanged outer arms.
-            let next = trace_step(&mut k, first.step.method, Stage::Demand)?;
-            assert_eq!(
-                first.site.waiting(),
-                Some((next.site.prefix, next.site.handlers))
-            );
-            let reached = graph(&mut k, goal, next.reached)?;
-            assert_eq!(steps.last().map(|(_, t)| t), Some(&reached));
-            assert_eq!(claim.replay(&reached)?, 1);
-            Ok(Run {
-                source,
-                raw,
-                method,
-                steps,
-                reached,
-            })
+            let (run, _) = weak_leg(&mut k, goal, t, &raw, crossed.is_some())?;
+            assert_eq!(claim.replay(&run.reached)?, 1);
+            Ok((source, raw, run))
         };
-        let run = observe(value, &call)?;
-        let other = observe("n p q => send n p q", &call)?;
+        let (source, raw, run) = observe(value, &call)?;
+        let (_, _, other) = observe("n p q => send n p q", &call)?;
         let wrong = match &crossed {
-            Some(term) => observe(value, term)?.reached,
+            Some(term) => observe(value, term)?.2.reached,
             None => other.reached,
         };
-        let mut original = modules.statement(&run.source, BUDGET)?;
+        let mut original = modules.statement(&source, BUDGET)?;
         assert_eq!(original.replay(&wrong)?, 1);
         assert_ne!(run.reached, wrong);
         input.push("weak", run.steps.len(), &caller, &dag, &rows);
         write!(
             input.data,
-            "{cert}\n\n{body}\n{body_rows}\n{}\n\n{}\n{}\n",
-            run.source, run.raw, run.method
+            "{cert}\n\n{body}\n{body_rows}\n{source}\n\n{raw}\n"
         )
         .unwrap();
-        for (label, term) in &run.steps {
-            writeln!(input.data, "{label}\n\n{term}").unwrap();
-        }
-        write!(
-            input.data,
-            "{}\n{}\n{}\n",
-            run.reached, other.steps[0].1, wrong
-        )
-        .unwrap();
+        run.write(&mut input.data);
+        write!(input.data, "{}\n{}\n", other.steps[0].1, wrong).unwrap();
     }
+    repeated_case(input, &signature, ty)
+}
+
+// Two swaps and two identity calls have the same final constructor.
+// The intermediate fields and the still-visible definition distinguish them.
+fn repeated_case(input: &mut Batch, prefix: &str, ty: &str) -> Result<(), String> {
+    let modules = Modules::default();
+    let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a.";
+    let caller = format!("{prefix}. {goal}");
+    let cert = format!("{prefix}. %synth certify : {ty}.");
+    let outer = |index: &str, subject: &str| {
+        format!(
+            "use = i x y w =>
+         packet_caseDep (j b => a) {{add i 2}}
+           (packet_caseDep (j b => packet j) {{{index}}} ({subject}) <make,save>)
+           <j p q => l j w (r j p q), j p q => r j w (l j p q)>."
+        )
+    };
+    let written = "add i (add 1 1)";
+    let call = outer(
+        written,
+        "packet_caseDep (j b => packet j) {add i 2} (save (add i 2) x y) <save,make>",
+    );
+    let mut opaque = modules.statement(&caller, BUDGET)?;
+    let dag = opaque.compile_proof(&call)?;
+    assert_eq!(opaque.replay(&dag)?, 1);
+    let rows = events::run(&modules, &caller, &dag, None, BUDGET)?;
+    // Replacing just the written index by its arithmetic normal form
+    // keeps a valid LF input, but loses the exact suspended call.
+    let swapped = "send (add i 2) y x";
+    let shortened = opaque.compile_proof(&outer("add i 2", swapped))?;
+    assert_eq!(opaque.replay(&shortened)?, 1);
+    let mut history = String::new();
+    let mut last = None;
+    let mut transitions = 0;
+    writeln!(history, "{cert}\n").unwrap();
+    for value in ["n p q => send n q p", "n p q => send n p q"] {
+        let signature = format!("{prefix} = {value}.");
+        let real = format!("{signature} {goal}");
+        let mut definition = modules.statement(&cert, BUDGET)?;
+        let body = definition.compile_proof(&format!("certify = {value}."))?;
+        assert_eq!(definition.replay(&body)?, 1);
+        let body_rows = events::run(&modules, &cert, &body, None, BUDGET)?;
+        let mut claim = modules.statement(&real, BUDGET)?;
+        let raw = claim.compile_proof(&call)?;
+        assert_eq!(claim.replay(&raw)?, 1);
+        let mut k = Kernel::new(BUDGET);
+        Parser::new(&signature)?.run(&mut k, false)?;
+        let (target, t) = judgment(&mut k, &raw)?;
+        k.check_closed(t, target, true)?;
+        let (first, middle) = weak_leg(&mut k, target, t, &raw, false)?;
+        assert_eq!(claim.replay(&first.reached)?, 1);
+
+        // Export a second view of precisely this occurrence for the
+        // original opaque header. The next reduction uses the live kernel.
+        let mut erased = k.clone();
+        let alias = erased.decls.last_mut().unwrap();
+        assert_eq!(&*alias.name, "make");
+        assert!(alias.body.take().is_some());
+        let shadow = graph(&mut erased, target, middle)?;
+        assert_eq!(opaque.replay(&shadow)?, 1);
+        let (second, _) = weak_leg(&mut k, target, middle, &first.reached, false)?;
+        assert_eq!(claim.replay(&second.reached)?, 1);
+        if let Some((boundary, terminal)) = &last {
+            assert_ne!(boundary, &shadow);
+            assert_eq!(terminal, &second.reached);
+        } else {
+            assert_eq!(shadow, opaque.compile_proof(&outer(written, swapped))?);
+            assert_ne!(shadow, shortened);
+        }
+        transitions += first.steps.len() + second.steps.len();
+        write!(
+            history,
+            "{body}\n{body_rows}\n{real}\n\n{raw}\n{}\n\n",
+            first.steps.len()
+        )
+        .unwrap();
+        first.write(&mut history);
+        write!(history, "{shadow}\n{}\n\n", second.steps.len()).unwrap();
+        second.write(&mut history);
+        last = Some((shadow, second.reached));
+    }
+    input.push("chain", transitions, &caller, &dag, &rows);
+    input.data.push_str(&history);
+    writeln!(input.data, "{shortened}").unwrap();
     Ok(())
 }
 

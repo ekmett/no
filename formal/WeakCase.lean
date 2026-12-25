@@ -29,19 +29,25 @@ variable {real raw source dag bodySource bodyDag method after : String}
 def Declaration.library (d : Declaration real raw source dag bodySource bodyDag) : Library :=
   fun key => if key = d.slot then some (d.callee.term,d.callee.proof.term) else none
 
-theorem Declaration.available (d : Declaration real raw source dag bodySource bodyDag)
-    {tape record bodyTape bodyRecord}
-    (caller : EventProof.linkText dag source tape record = true)
-    (body : EventProof.linkText bodyDag bodySource bodyTape bodyRecord = true)
+private theorem Declaration.availableAt (d : Declaration real raw source dag bodySource bodyDag)
+    (caller : Index.verify d.caller.state.globals d.caller.state.goal d.caller.proof.term)
+    (body : Index.verify d.callee.state.globals d.callee.state.goal d.callee.proof.term)
     (inner outer : Operator) :
     Weak.Installed d.library d.caller.state.globals (session d inner outer) := by
   intro slot value e hit
   simp [Declaration.library] at hit
   obtain ⟨rfl,rfl,rfl⟩ := hit
-  have ok := d.caller.checked caller
-  simp only [Index.verify,Bool.and_eq_true] at ok
+  simp only [Index.verify,Bool.and_eq_true] at caller
   exact ⟨by simp [session,Declaration.install],d.ordered outer,
-    d.checked ok.1.1.1.1 (d.callee.checked body)⟩
+    d.checked caller.1.1.1.1 body⟩
+
+theorem Declaration.available (d : Declaration real raw source dag bodySource bodyDag)
+    {tape record bodyTape bodyRecord}
+    (caller : EventProof.linkText dag source tape record = true)
+    (body : EventProof.linkText bodyDag bodySource bodyTape bodyRecord = true)
+    (inner outer : Operator) :
+    Weak.Installed d.library d.caller.state.globals (session d inner outer) :=
+  d.availableAt (d.caller.checked caller) (d.callee.checked body) inner outer
 
 -- Demand frames are stored outside first. The nearest subject
 -- separates the waiting call from any operations on the result of
@@ -238,24 +244,42 @@ def Checked (d : Declaration real raw source dag bodySource bodyDag)
       p.CheckedAt registry exact e front (p.start.see (finish p.start.input front))) ∧
     p.CheckedAt registry exact e p.trace p.stop.result
 
-theorem Path.checked (p : Path d method after rows) {tape record bodyTape bodyRecord}
-    (caller : EventProof.linkText dag source tape record = true)
-    (body : EventProof.linkText bodyDag bodySource bodyTape bodyRecord = true) :
+theorem Dispatch.firedAt (a : Dispatch d method)
+    (verified : Index.verify d.caller.state.globals d.caller.state.goal d.caller.proof.term) :
+    ∃ op, Demanded d.caller.header d.caller.state.graph op a.reached (atSite a.n a.site) ∧
+      ∃ e, Represents d.caller.state.graph (atSite a.n a.site) e ∧
+        Index.verify d.caller.state.globals d.caller.state.goal e ∧
+        run (e.flow (Index.signature d.caller.state.globals)) = run d.caller.proof.flow := by
+  obtain ⟨_,expanded,op,t,reg,route,focus,visit⟩ := Graph.focus_some a.demanded
+  have input := d.caller.model
+  refine ⟨op,demand_at input.1 reg route focus expanded visit,?_⟩
+  apply MixedReduct.preserve_under input.1 input.2 d.caller.proof.source verified expanded focus
+  cases op with
+  | simple _ _ => exact .simple reg.2 visit.visit.2
+  | projected _ _ => exact .projected reg.2.1 reg.2.2 visit.visit.2
+
+theorem Path.checkedAt (p : Path d method after rows)
+    (caller : Index.verify d.caller.state.globals d.caller.state.goal d.caller.proof.term)
+    (body : Index.verify d.callee.state.globals d.callee.state.goal d.callee.proof.term) :
     Checked d p := by
-  obtain ⟨op,j,built,demand,typed⟩ := p.start.fired caller
-  obtain ⟨_,rfl⟩ := d.caller.interpreted built
-  obtain ⟨e,src,ok,paid⟩ := typed
+  obtain ⟨op,demand,e,src,ok,paid⟩ := p.start.firedAt caller
   obtain ⟨_,_,outer,_,reg,_,_,fired⟩ := Graph.focus_some p.stop.tracked
   have enabled : (session d op outer).elim (objectKey op.slot) =
       some (op.owner.family,op.mode) := by simp [session]
   obtain ⟨exact,start⟩ := demanded_at demand enabled
   have live : Weak.Installed d.library d.caller.state.globals (session d op outer) :=
-    d.available caller body op outer
+    d.availableAt caller body op outer
   refine ⟨p.stop.preserved,op,outer,exact,e,demand,start,live,reg,
     p.stop.active demand.1 reg,fired.principal,src,ok,?_,?_⟩
   · exact fun _ _ cut => p.check live start src ok paid cut
   · rw [← p.endpoint]
     exact p.check live start src ok paid (List.append_nil _).symm
+
+theorem Path.checked (p : Path d method after rows) {tape record bodyTape bodyRecord}
+    (caller : EventProof.linkText dag source tape record = true)
+    (body : EventProof.linkText bodyDag bodySource bodyTape bodyRecord = true) :
+    Checked d p :=
+  p.checkedAt (d.caller.checked caller) (d.callee.checked body)
 
 end Delta
 
