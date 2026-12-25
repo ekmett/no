@@ -35,19 +35,21 @@ private def reuse (before : Bank) (n : Nat) (e : Nat × String) :=
 def cachedBatch (p : Plan) (n : Nat) (before : Bank) (ds : List Def) (fields : List String) :=
   collectWords p ds fields (reuse before n)
 
+private theorem Session.decode_eq {p n h} (prior : Session p n h) :
+    reuse (packed p h).read n = token n := by
+  funext e
+  unfold reuse
+  split
+  · rfl
+  · next w hit =>
+    obtain ⟨seen,agree⟩ := Option.filter_eq_some_iff.mp hit
+    simp only [Bool.and_eq_true,bne_iff_ne,beq_iff_eq] at agree
+    have got := (prior.retained seen).2 (agree.2 ▸ agree.1)
+    simp [token,agree.2,got]
+
 theorem Session.cached_eq {p n h} (prior : Session p n h) (ds fields) :
     cachedBatch p n (packed p h).read ds fields = beginBatch p n ds fields := by
-  have same : reuse (packed p h).read n = token n := by
-    funext e
-    unfold reuse
-    split
-    · rfl
-    · next w hit =>
-      obtain ⟨seen,agree⟩ := Option.filter_eq_some_iff.mp hit
-      simp only [Bool.and_eq_true,bne_iff_ne,beq_iff_eq] at agree
-      have got := (prior.retained seen).2 (agree.2 ▸ agree.1)
-      simp [token,agree.2,got]
-  rw [cachedBatch,same]
+  rw [cachedBatch,prior.decode_eq]
   rfl
 
 -- The unbuilt destinations are exactly the absent private words.
@@ -104,6 +106,52 @@ private theorem parsed {entries : List (Nat × String)}
       contradiction
     exact ⟨by rw [List.map_cons,keys]; rfl,List.forall_mem_cons.mpr
       ⟨⟨⟨fit,fun _ => got⟩,sent⟩,checked⟩⟩
+
+-- The streaming reader can have supplied a proper prefix when a
+-- later token is malformed or absent. Clip at the end of either list.
+def suppliedPrefix (p : Plan) (n : Nat) (before : Bank) (ds : List Def)
+    (fields : List String) (k : Nat) := do
+  let ids := supplied (Boundary.mask p.slots ds)
+  return (← ((ids.zip fields).take k).mapM (reuse before n)).reverse
+
+theorem supplied_complete (p n before ds fields xs)
+    (read : cachedBatch p n before ds fields = some xs) :
+    suppliedPrefix p n before ds fields fields.length = some xs := by
+  obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp read
+  unfold suppliedPrefix
+  dsimp only
+  rw [List.take_of_length_le (by simp [Nat.min_le_right])]
+  exact done
+
+private theorem zip_ids (ids : List Nat) (fields : List String) :
+    ((ids.zip fields).map Prod.fst).Sublist ids := by
+  induction ids generalizing fields with
+  | nil => simp
+  | cons i ids ih =>
+    cases fields with
+    | nil => simp
+    | cons f fields => exact (ih fields).cons₂ i
+
+theorem Session.supplied_prefix {h : Snapshot} {fields : List String} {k : Nat}
+    (prior : Session p n h) (width : p.slots.length < 65535)
+    (read : suppliedPrefix p n (packed p h).read ds fields k = some xs) :
+    Valid p.slots.length xs ∧ Uniform n xs := by
+  rw [suppliedPrefix,prior.decode_eq] at read
+  obtain ⟨es,decoded,done⟩ := Option.bind_eq_some_iff.mp read
+  cases done
+  obtain ⟨labels,typed⟩ := parsed decoded
+  have keys := congrArg (List.map Prod.fst) labels
+  rw [List.map_map,List.map_take] at keys
+  let ids := supplied (Boundary.mask p.slots ds)
+  have sub : (es.map Prod.fst).Sublist ids :=
+    keys.symm ▸ (List.take_sublist k _).trans (zip_ids ids fields)
+  refine ⟨⟨width,?_,?_⟩,fun e hit => (typed e (List.mem_reverse.mp hit)).1.1.1⟩
+  · intro i hit
+    rw [List.map_reverse,List.mem_reverse] at hit
+    have slot := (mask_iff.mp (supplied_iff.mp (sub.subset hit))).1
+    exact (List.getElem?_eq_some_iff.mp slot).choose
+  · rw [List.map_reverse]
+    exact ((supplied_once _).sublist sub).perm (List.reverse_perm _).symm
 
 theorem initial {fields : List String} (width : p.slots.length < 65535)
     (ok : beginBatch p n ds fields = some xs) : Building p n ds xs := by

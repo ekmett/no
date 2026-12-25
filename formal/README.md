@@ -4409,6 +4409,20 @@ Both banks have [checked offsets](RevisionOffsets.lean). A live slot and
 its whole word fit their buffers. The exclusive byte endpoint fits
 a signed 32-bit pointer difference.
 
+[RevisionPrefix.lean](RevisionPrefix.lean) bounds every supplied-token
+prefix and each prefix of the gate walk. A later malformed token, a
+failed gate or an overflowing output can discard that proposal.
+The proof uses the complete omission mask even for a stopped walk.
+It bounds the slot map, sparse proposal and pending spellings before
+the first failing gate, separately from the retained words.
+
+For `c ≤ 4096` declared wires and `n ≤ 32` limbs per word, one arena
+holds at most `c*n` limbs. Its initialized storage uses eight bytes
+per limb. The wire encoding emits two bytes per limb. An empty
+destination leaves room for the next slot and its requested limb
+growth. These bounds concern logical sizes and the requested growth.
+Allocator capacity can be larger.
+
 For every record that passes the exact checks, `Retained.reconstructed`
 agrees with decoding the complete assignment afresh. `Retained.tape`
 recovers its declaration bytes, forward rows and reverse observations
@@ -4416,7 +4430,7 @@ for any cast and weights. The comparison uses the same word emitter
 as Rust's declaration stream and checks every byte before publication.
 
 ```sh
-(cd formal && lake --wfail build RevisionHistory)
+(cd formal && lake --wfail build RevisionPrefix)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```

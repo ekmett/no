@@ -338,6 +338,7 @@ roots = [
   "RevisionParsed",
   "RevisionOffsets",
   "RevisionHistory",
+  "RevisionPrefix",
   "SparseSweep",
   "CorrectionCheck",
   "CorrectionRepair",

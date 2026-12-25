@@ -21,13 +21,16 @@ def walk (p : Plan) (n : Nat) (base : Reader) (slots : Array (Option Nat)) (comp
     | none => ⟨trace,none⟩
     | some t => walk p n base slots compact gs (seen.insertMany g.reads) t trace
 
-def runTokens (p : Plan) (base : Reader) (compact : Bool)
+-- Even a stopped traversal takes its omission mask from the full plan.
+def runGates (p : Plan) (base : Reader) (gates : List Gate) (compact : Bool)
     (tokens : List String) : Option Trace := do
   let n := p.width/16
   guard (!compact || tokens.all RecordLimbs.shortest)
   let defs := if compact then Boundary.definitions .opening p else []
   let xs ← cachedBatch p n base.read defs tokens
-  return walk p n base p.slots.toArray compact p.gates ∅ (base.initial p xs) #[]
+  return walk p n base p.slots.toArray compact gates ∅ (base.initial p xs) #[]
+
+def runTokens (p : Plan) (base : Reader) := runGates p base p.gates
 
 def Reader.attempt (base : Reader) (p : Plan) (text : String) : Trace :=
   (fromLine (runTokens p base) text).getD ⟨#[],none⟩
@@ -134,7 +137,7 @@ private theorem generated {out : Words} (batch : Building p n (d::ds) xs)
   cases op : d.op <;>
     simp [Def.result,op,agree _ ports.1,agree _ ports.2.1,agree _ ports.2.2,write,left,right]
 
-private theorem walk_full (p n base slots gs seen s events) :
+theorem walk_full (p n base slots gs seen s events) :
     (walk p n base slots false gs seen s events).output =
       (some s).filter (fun t => gs.all (t.checkOne p n base)) := by
   induction gs generalizing seen events with
@@ -221,7 +224,7 @@ private theorem run_tokens (prior : Session p (p.width/16) h)
       ((assemble p compact tokens).map (overlay p h)).filter
         (fun s => p.gates.all (s.checkOne p (p.width/16) (reader p h))) := by
   obtain ⟨_,_,_,_,width,_⟩ := TextRecord.decoded_layout plan
-  unfold runTokens assemble
+  unfold runTokens runGates assemble
   dsimp only
   generalize defs : (if compact then Boundary.definitions .opening p else []) = ds
   simp only [reader_read,prior.cached_eq,initial_eq]

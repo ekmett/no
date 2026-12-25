@@ -18,8 +18,9 @@ theorem initial_memory (p : Plan) : Retained p none (image (packed p none)) :=
 
 -- The physical evaluator has no logical edit list. A candidate
 -- starts with a reader for exactly the arrays returned last time.
-def Memory.attempt (m : Memory) (p : Plan) :=
-  Reader.attempt ⟨!m.1.isEmpty,m.read (p.width/16)⟩ p
+def Memory.base (m : Memory) (n : Nat) : Reader := ⟨!m.1.isEmpty,m.read n⟩
+
+def Memory.attempt (m : Memory) (p : Plan) := (m.base (p.width/16)).attempt p
 
 def revisions (p : Plan) (m : Memory) (trials : List (String × Verify)) :=
   trials.foldl (fun old trial =>
@@ -29,10 +30,14 @@ theorem Retained.reader (saved : Retained p h m) :
     m.read (p.width/16) = (packed p h).read := by
   rw [saved.exact,saved.valid.read_image]
 
+theorem Retained.base_eq (saved : Retained p h m) : m.base (p.width/16) = TapeRevision.reader p h := by
+  rw [Memory.base,saved.reader,saved.exact]
+  rfl
+
 -- Include every event and the first failure, even if nothing can
 -- be published and a following attempt must reuse the same state.
 theorem Retained.attempt_eq (saved : Retained p h m) : m.attempt p = attempt p h := by
-  rw [Memory.attempt,saved.reader,saved.exact]
+  rw [Memory.attempt,saved.base_eq]
   rfl
 
 theorem Retained.next (saved : Retained p h m)

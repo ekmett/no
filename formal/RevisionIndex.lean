@@ -69,7 +69,7 @@ theorem partition {width : Nat} {ids : List Nat} (inside : ∀ i ∈ ids, i < wi
   · simp [h]
 
 -- No valid slot can be confused with the sentinel or a later append.
-private theorem layout {width : Nat} {xs : List (Nat × α)} (fits : width < 65535)
+theorem layout {width : Nat} {xs : List (Nat × α)} (fits : width < 65535)
     (inside : ∀ i ∈ xs.map Prod.fst, i < width) (fresh : (xs.map Prod.fst).Nodup) :
     let p := build width xs
     (p.slots.isEmpty ∨ p.slots.size = width) ∧ p.entries.size = xs.length ∧
