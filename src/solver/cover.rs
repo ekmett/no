@@ -371,3 +371,7 @@ fn incomplete_is_not_empty() {
         c.groups.pop();
     }
 }
+
+#[cfg(all(test, feature = "bench"))]
+#[path = "../../tests/bench/cover.rs"]
+mod incidence;

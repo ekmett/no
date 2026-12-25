@@ -326,6 +326,7 @@ roots = [
   "Replay",
   "DynamicReplay",
   "DistinctSupport",
+  "PermutationCover",
   "Bridge",
   "Polynomial",
   "Composition",

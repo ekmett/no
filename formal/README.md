@@ -5559,6 +5559,34 @@ the search produced the set. There is no assumption about the
 owners or the traversal. The LF proof still uses the original
 [list constructors](../src/core/constraints.no).
 
+[PermutationCover.lean](PermutationCover.lean) uses the original wire
+IDs and the missing values of each permutation group. `Ready` assumes
+that the extracted table lists exactly the participating wires once.
+Within each group the free wires are distinct, the pins are distinct
+and in range, and the two counts add to its size in 1 through 64.
+A wire can participate in several groups, including repeated groups.
+
+`mem_rows` checks the intersection of missing-value masks for a wire.
+`compressed` identifies the local column number with the number of
+missing bits below the chosen value. The first block assigns columns
+1 through the wire count in increasing ID order. Subsequent blocks
+follow group order. `layout` shows the links on a row are distinct and
+in range. `project_iff` says that a valuation solves all the groups
+exactly when its projected rows cover each numeric column once.
+`accept_iff` and `replay_ok` recover that valuation from returned rows
+in any order and preserve the previous values of unrelated wires.
+
+The [matrix search](../src/solver/cover.rs) may project away extra
+scalar goals, even ones sharing wires. `reject` justifies a negative
+answer if there is no cover. A positive result can still violate an
+omitted guard. `combine` allows reusing a solution of the remaining
+goals when they depend only on untouched values. The [comparison](../tests/bench/cover.rs)
+checks actual rows and columns against [Lean](PermutationCoverCases.lean),
+validates selected assignments and enumerates the small negative cases.
+The proof assumes faithful group extraction. An inference from search
+failure still requires complete traversal, including correct restoration
+of links. Interruption supplies no such result.
+
 [Shared affine forms](../src/scalar/forms.rs) can sometimes rule out
 two original equalities before direct search. The optional check must
 preserve every assignment satisfying the original graph. It cannot add
@@ -6690,6 +6718,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DynamicReplay.Domain.project_eq, indexed_eq, filter_batch and backdate](DynamicReplay.lean) | Clipping signed endpoints and clearing each hole yields the exact packed membership mask. With explicit bounds inside 1 through 64, filtering a shared batch preserves membership for every integer. Equal masks justify keeping the change stamp. | [Domain projection](../src/integer_domain.rs) and [cell stamps](../src/db.rs) |
 | [No.DynamicReplay.Tally.probe_eq](DynamicReplay.lean) | The two bit masks give the same read prefix and action as counting supported values, for every word width that covers the group. | [Hidden singles](../src/db.rs) |
 | [No.DynamicReplay.Distinct.Complete.hall, Complete.no_shortage and injection_safe](DistinctSupport.lean) | A deficient subset precludes a complete assignment. The checked cut and saturated support preserve every legal wire value for any search proposal. | [Finite-domain matching](../src/solver/matching.rs) |
+| [No.DynamicReplay.Cover.project_iff, replay_ok, reject and combine](PermutationCover.lean) | A solution projects to a cover of the numbered columns. A cover assigns the original wires and preserves independent residuals. | [Permutation incidence and search](../tests/bench/cover.rs) |
 | [No.DynamicReplay.Cache.step_ok and run_eq](DynamicReplay.lean) | With a shared cell bank, each ordered support query agrees with a cold scan across arbitrary edits. Equal results can retain their change revision with fresh dependencies. | [Permutation support](../RELATIONS.md#reusing-deterministic-work) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.TapeRevision.Index.read_build](RevisionIndex.lean), [Valid.overlay](RevisionWords.lean) and [warm](RevisionWarm.lean) | Distinct in-range edits on fewer than 65,535 wires give valid sparse addresses. Spelling-only edits preserve the limb reader. Successful warm publication preserves the prior slot order, even when replacements arrive in another order. | [Revision arena](../proof/src/tape/revisions.rs) |
