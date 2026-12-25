@@ -695,26 +695,45 @@ assert list(itertools.chain.from_iterable(grid)) == cells
 assert run(ls.replace("_,_,3,  _,8,5", "_,_,3,  3,8,5")) == ["no_answer"]
 assert run(ls.replace("_,_,3,  _,8,5", "_,_,3,  _,8")) == ["no_answer"]
 print("List Sudoku: 81 matching cells, public clues, contradiction and malformed row passed")
-layout = source("layout").split("%query")[0]
+layout = source("GridLayout")
 def compare_layout(goal, primitive):
     a = run(layout + "%query all " + goal + ".")
     b = run("%query all " + primitive + ".")
     assert [x.split(" ",1)[-1] for x in a] == [x.split(" ",1)[-1] for x in b]
-for a in ["[]","[[],[]]","[[1,2,3],[4,5,6]]","[[1,2],[3]]"]:
+for a in ["[]","[[],[]]","[[1,2,3],[4,5,6]]","[[1,2],[3]]","[[],[1]]"]:
     compare_layout(f"columns {a} _", f"column {a} _")
 for n in (1,2,3):
     k=n*n
     a=[list(range(r*k, (r+1)*k)) for r in range(k)]
     compare_layout(f"blocks {n} {a} _", f"boxes {n} {a} _")
+    boxes = [[a[r*n+i][c*n+j] for i in range(n) for j in range(n)]
+             for r in range(n) for c in range(n)]
+    assert run(layout + f"%query all blocks {n} _ {boxes}.") == [f"blocks {n} {a} {boxes}"]
 assert run(layout+"%query blocks 2 [[1,2],[3,4]] _.") == ["no_answer"]
-# Compare the independent search-only implementation against the
-# typed derivation above, using exactly the same public clue pattern.
+assert run(layout+"%query blocks 0 [] _.") == ["no_answer"]
+assert run(layout+"%query all columns _ [[1,4],[2,5],[3,6]].") == [
+    "columns [[1, 2, 3], [4, 5, 6]] [[1, 4], [2, 5], [3, 6]]"]
+assert run(layout+"%query columns [[X,X]] [[1],[2]].") == ["no_answer"]
+assert run(layout+"%query groups {nat} 0 2 2 [1,2,3] _.") == ["no_answer"]
+assert run(layout+"%query all groups {nat} 0 2 2 _ [[1,2],[3,4]].") == [
+    "groups {nat} 0 2 2 [1, 2, 3, 4] [[1, 2], [3, 4]]"]
+
+# The generic layout and the specialized declaration use the same
+# clues. Every row variable also occurs in a column and a box.
 query = ls[ls.index("%query sudoku"):]
-alternative = """%rule board : columns Rows Cols -> blocks 3 Rows Blocks ->
-    each Rows (permutation 9) -> each Cols (permutation 9) ->
-    each Blocks (permutation 9) -> sudoku Rows.
+alternative = """%use constraints.
+sudoku : grid -> type.
+board : columns Rows Cols -o blocks 3 Rows Blocks -o
+    each {row} Rows (permutation 9) -o each {row} Cols (permutation 9) -o
+    each {row} Blocks (permutation 9) -o sudoku Rows.
 """
-assert run(layout + alternative + query) == [solved]
+shared = layout + alternative + query
+assert run(shared) == [solved]
+with tempfile.TemporaryDirectory() as d:
+    graph = Path(d)/"layout.dag"
+    graph.write_text("\n".join(run(shared, "--proof-graph"))+"\n")
+    assert run(shared, "--verify-proof", graph) == ["verified 1 LF obligation"]
+    run(shared.replace("_,_,3,  _,8,5", "_,_,3,  3,8,5"), "--verify-proof", graph, error=True)
 term, = run(ls,"--proof")
 assert term.startswith("%check (board {")
 assert term.count("(columnCons ") == 9 and term.count("(boxes3 ") == 1

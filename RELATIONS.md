@@ -340,12 +340,27 @@ to nine rows and three-by-three boxes.
 check accepts exactly when the five premises have derivations and
 the given clues match. Clues constrain the query separately from `board`.
 
-[Layout relations](examples/layout.no) implements the same grouping in
-No. `peel` collects the first cell of every row and the remaining rows.
-`columns` repeats that step. `blocks` splits the grid into bands and
-transposes chunks inside each band. The example uses distinct names so
-the tests can compare these definitions with the native `column` and
-`boxes` operations.
+The [layout example](examples/layout.no) imports the checked
+[GridLayout relations](examples/GridLayout.no). It opens the module and
+activates `%use relations.` for its callbacks. Answers display qualified
+names such as `GridLayout::columns`. The polymorphic `transpose` relation
+peels one cell from every row until all rows are empty. A ragged matrix
+cannot reach that base case. Empty input and a list of empty rows both
+give an empty transpose, so the latter alone does not determine a height.
+
+`groups {A} 0 N W Xs Parts` splits `Xs` into exactly `N` lists of width
+`W`. Counting up bounds the recursion when constructing `Xs` from
+`Parts`. For positive `B`, `blocks` uses this relation to form `B` bands
+of `B` rows and to split each row into `B` chunks of `B` cells.
+It transposes each band of chunks and flattens each box. Thus the
+grid must have `B²` rows and columns, and repeated cells keep their
+original identities.
+
+The [tests](tests/check.py) compare both operations with the native
+`column` and `boxes` operations. They also apply the checked permutation
+constraints to the rows, columns and boxes of the same 17-clue puzzle.
+Use `--proof-graph` for that larger derivation. Repeated lists in the
+expanded text can exhaust the LF budget even when the graph replays.
 
 ## Scalar Sudoku
 

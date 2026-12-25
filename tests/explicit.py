@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, cert = root / "problem.no", root / "evidence"
     for name in ("apply", "swap", "tensor", "transpose", "pythagoras", "imports", "contra", "integers",
-                 "vector-sudoku", "fold-package", "fold-algebra"):
+                 "vector-sudoku", "fold-package", "fold-algebra", "layout"):
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
 
@@ -91,9 +91,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Text can infer a row alias where the directly proposed type uses
     # the unfolded list family. Each checked graph must round-trip itself.
-    path = examples / "list-sudoku.no"
-    graph = run(no, "--proof-graph", path)
-    assert compile_proof(path, graph) == graph
+    for name in ("list-sudoku", "layout"):
+        path = examples / (name + ".no")
+        graph = run(no, "--proof-graph", path)
+        assert compile_proof(path, graph) == graph
     for name in ("imports", "apply", "integers"):
         path = examples / (name + ".no")
         assert run(no, "--proof-graph", path) == compile_proof(path, run(no, "--proof", path))
