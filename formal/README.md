@@ -2368,7 +2368,16 @@ either direction. Products of known fields use the same degree-two
 [arithmetic](PolynomialRow.lean) as span validation. The table keeps
 the original hidden and repeated coordinates. A stalled table,
 a surviving higher-degree term or an excessive coefficient can leave
-this path unavailable. Sweeps visit at most 65,536 source atoms.
+this path unavailable.
+
+Each equality waits for exactly one unknown occurrence. The reverse
+index retains repeated reads of the same origin, so filling one slot
+removes all of its occurrences from the pending counts. A priority
+queue preserves source order among competing definitions, including
+an earlier definition that must wait for the next pass. Each count
+can reach one only once. Equations whose inputs are already determined
+still contribute their final guard, without repeated lowering during
+propagation.
 
 [PolynomialRuns.lean](PolynomialRuns.lean) intersects exact polynomial
 preimages. One sweep removes open gaps and forbidden roots.
@@ -3824,6 +3833,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerSupport.Components.Table.join](ComponentProduct.lean) and [candidates_ok](ComponentSupport.lean) | Disjoint selections join without duplicate input rows, under one bound on local solves and product cells. | [Support verification](#enumerating-bounded-scalar-answers) |
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
+| [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |

@@ -78,6 +78,16 @@ with tempfile.TemporaryDirectory() as tmp:
     record(8, (-4, -36, 5, -39))
     record(8, (-4, -36, 5, -38), reject=True)
 
+    # One insertion supplies both occurrences of U. The earlier
+    # definition of y must now precede the competing square. Using
+    # the square to define y would make the final z quartic.
+    src.write_text("p : int -> int -> int -> int -> int -> type = x u v y z => "
+                   "lt (int_mul (int_add x x) (int_add x 2)) 64 & "
+                   "not (ne u (int_add x 4)) & not (ne y (int_add u v)) & "
+                   "not (ne y (int_mul x x)) & not (ne z (int_mul y y)). "
+                   "%query all p X U U Y Z.")
+    assert run(lean, "--answer-support", src) == ["p (-2) 2 2 4 16", "p 4 8 8 16 256"]
+
     # The two small spans are separated by a gap too large to enumerate.
     gap = base + 1
     edge = 2*gap + 1
