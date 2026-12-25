@@ -91,13 +91,13 @@ impl<'a> Opening<'a> {
         self.prove_using(pin, nonce, layout, producer, Field::extend)
     }
 
-    pub(crate) fn prove_using(
+    pub(crate) fn prove_using<C: crate::field::Extended>(
         self,
         pin: [u8; 32],
         nonce: &[u8; 32],
         layout: Layout,
         producer: Producer,
-        extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
+        extend: impl FnOnce(&Field, &mut Table, Element) -> Result<C, String>,
     ) -> Result<Proof, String> {
         match (self.payload, producer) {
             (Payload::Compact(pending), Producer::Tape { stats }) => {

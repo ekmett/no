@@ -4,10 +4,10 @@ use super::{fri::Statement, Element, Field, ZERO};
 use std::collections::BTreeMap;
 
 pub(super) struct Mix {
-    weights: [[Element; 3]; 5],
-    openings: [Element; 5],
-    powers: [Element; 4],
-    inverse: [Element; 4],
+    pub(super) weights: [[Element; 3]; 5],
+    pub(super) openings: [Element; 5],
+    pub(super) powers: [Element; 4],
+    pub(super) inverse: [Element; 4],
 }
 
 impl Field {

@@ -8,6 +8,10 @@ using Wide = unsigned __int128;
 struct Element { Word x[4]; };
 struct Domain { Element q, one, inverse, root, shift, scale; };
 static_assert(sizeof(Domain) == 6 * 32);
+struct Parameters {
+    Element point, reciprocal, vanishing[4], factors[4][5], slopes[5], bias;
+};
+static_assert(sizeof(Parameters) == 32 * 32);
 
 __device__ Element plus(Element a, Element b) {
     Word carry = 0;
@@ -106,8 +110,58 @@ __global__ void butterfly(Element q, int size, int h, const Element *tw, Element
     a[j + h] = minus(x, y, q);
 }
 
+// The first half of the root powers is already in the FFT workspace.
+// Index 1 receives the reciprocal of the product of all denominators.
+__global__ void denominators(Element q, Element shift, Element point, Element reciprocal,
+                             const Element *fw, int size, Element *tree) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= size) return;
+    if (i == 0) tree[1] = reciprocal;
+    Element t = mul(shift, fw[i % (size/2)], q);
+    if (i >= size/2) t = minus({}, t, q);
+    tree[size+i] = minus(t, point, q);
+}
+
+// Prefix-independent batch division. A level boundary is a launch
+// boundary. On descent, (ab)⁻¹ b and (ab)⁻¹ a replace a and b together.
+template<bool divide>
+__global__ void level(Element q, int count, Element *tree) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    int j = count + i;
+    Element a = tree[2*j], b = tree[2*j+1];
+    if (divide) {
+        Element inv = tree[j];
+        tree[2*j] = mul(inv, b, q);
+        tree[2*j+1] = mul(inv, a, q);
+    } else {
+        tree[j] = mul(a, b, q);
+    }
+}
+
+__global__ void blend(Element q, int size, const Element *cols, const Parameters p,
+                      Element *tree) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= size) return;
+    int r = i % 4;
+    Element x = cols[i], y = cols[size+i], z = cols[2*size+i];
+    Element s = mul(cols[3*size+i], minus(reduce(plus(x,y),q), z,q), q);
+    Element m = mul(cols[4*size+i], minus(mul(x,y,q), z,q), q);
+    Element v = mul(reduce(plus(s,m),q), p.vanishing[r], q);
+    Element t = p.bias;
+    #pragma unroll
+    for (int j = 0; j < 5; ++j) {
+        Element a = cols[j*size+i];
+        v = reduce(plus(v, mul(p.factors[r][j], a, q)), q);
+        t = reduce(plus(t, mul(p.slopes[j], a, q)), q);
+    }
+    tree[i] = reduce(plus(v, mul(t, tree[size+i], q)), q);
+}
+
 struct Workspace {
     Element *data = nullptr;
+    int n = 0;
+    Domain domain{};
     cudaEvent_t event[5]{};
     ~Workspace() {
         for (auto e : event) if (e) cudaEventDestroy(e);
@@ -117,9 +171,10 @@ struct Workspace {
 
 #define CHECK(expr) do { auto err = (expr); if (err != cudaSuccess) return cudaGetErrorString(err); } while (0)
 
-extern "C" const char *residual_new(int max_n, Workspace **out) {
+extern "C" const char *residual_new(int max_n, Workspace **out, size_t *bytes) {
     auto w = std::make_unique<Workspace>();
-    CHECK(cudaMalloc(&w->data, 34 * max_n * sizeof(Element)));
+    *bytes = 34 * max_n * sizeof(Element);
+    CHECK(cudaMalloc(&w->data, *bytes));
     for (auto &e : w->event) CHECK(cudaEventCreate(&e));
     *out = w.release();
     return nullptr;
@@ -131,6 +186,7 @@ extern "C" void residual_free(Workspace *w) {
 
 extern "C" const char *residual_run(Workspace *w, int n, const Domain *d,
                                     const Element *host, Element *out, float *ms) {
+    w->n = 0;
     Element *in = w->data, *tmp = in + 5*n, *dst = tmp + 5*n;
     Element *fw = dst + 20*n, *inv = fw + 2*n, *scale = inv + n/2;
     auto e = w->event;
@@ -153,5 +209,35 @@ extern "C" const char *residual_run(Workspace *w, int n, const Domain *d,
     CHECK(cudaEventRecord(e[4]));
     CHECK(cudaEventSynchronize(e[4]));
     for (int i = 0; i < 4; ++i) CHECK(cudaEventElapsedTime(ms+i, e[i], e[i+1]));
+    w->domain = *d;
+    w->n = n;
+    return nullptr;
+}
+
+extern "C" const char *residual_blend(Workspace *w, int size, const Parameters *p,
+                                      Element *out, float *ms) {
+    if (!w->n || size != 4*w->n) return "missing resident extension";
+    // Reuse the first 8n of the 10n input and scratch words. The
+    // upper level nodes are dead by the time the output replaces them.
+    Element *tree = w->data, *cols = tree + 10*w->n, *fw = cols + 5*size;
+    w->n = 0;
+    auto e = w->event;
+    auto q = w->domain.q;
+    constexpr int block = 128;
+    auto blocks = [](int count) { return (count + block - 1)/block; };
+    CHECK(cudaEventRecord(e[0]));
+    denominators<<<blocks(size), block>>>(q, w->domain.shift, p->point, p->reciprocal, fw, size, tree);
+    for (int h = size/2; h >= 2; h /= 2)
+        level<false><<<blocks(h), block>>>(q, h, tree);
+    for (int h = 1; h < size; h *= 2)
+        level<true><<<blocks(h), block>>>(q, h, tree);
+    CHECK(cudaEventRecord(e[1]));
+    blend<<<blocks(size), block>>>(q, size, cols, *p, tree);
+    CHECK(cudaGetLastError());
+    CHECK(cudaEventRecord(e[2]));
+    CHECK(cudaMemcpy(out, tree, size*sizeof(Element), cudaMemcpyDeviceToHost));
+    CHECK(cudaEventRecord(e[3]));
+    CHECK(cudaEventSynchronize(e[3]));
+    for (int i = 0; i < 3; ++i) CHECK(cudaEventElapsedTime(ms+i, e[i], e[i+1]));
     return nullptr;
 }

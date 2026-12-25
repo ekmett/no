@@ -18,7 +18,7 @@ pub(crate) use fri::{Public, Trace};
 mod link;
 mod merkle;
 mod padding;
-pub(crate) use padding::HORNER;
+pub(crate) use padding::{Extended, HORNER};
 pub(crate) type Table = [Vec<Element>; 5];
 type Limbs = [u64; 4];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

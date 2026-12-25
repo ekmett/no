@@ -15,6 +15,47 @@ pub struct Certificate {
     pub proof: Vec<u8>,
 }
 
+// Extension may retain the coset table for one later use. The caller
+// can only request composition after committing and opening that table.
+pub(crate) trait Extended {
+    fn blend(self, job: Blend<'_>) -> Result<Vec<Element>, String>;
+}
+
+impl Extended for () {
+    fn blend(self, job: Blend<'_>) -> Result<Vec<Element>, String> {
+        job.host(None)
+    }
+}
+
+pub(crate) struct Blend<'a> {
+    pub(super) field: &'a Field,
+    pub(super) size: usize,
+    pub(super) shift: Element,
+    pub(super) point: Element,
+    pub(super) mix: super::composition::Mix,
+    tree: &'a super::merkle::Tree<'a, 5>,
+}
+
+impl Blend<'_> {
+    pub(super) fn host(self, mut audit: Option<&mut Vec<Element>>) -> Result<Vec<Element>, String> {
+        let mut inverses: Vec<_> = self
+            .field
+            .points(self.size, self.shift)
+            .map(|x| self.field.sub(x, self.point))
+            .collect();
+        self.field.invert_all(&mut inverses)?;
+        let mut blended = Vec::with_capacity(self.size);
+        for (i, inv) in inverses.into_iter().enumerate() {
+            let (q, value) = self.field.compose_row(&self.mix, i, self.tree.row(i), inv);
+            blended.push(value);
+            if let Some(ref mut quotient) = audit {
+                quotient.push(q);
+            }
+        }
+        Ok(blended)
+    }
+}
+
 impl Field {
     pub(super) fn inverse(&self, x: Element) -> Element {
         // q - 2 = (k - 1) * 2^128 + (2^128 - 1).
@@ -148,23 +189,22 @@ impl Field {
         self.quotient_with(table, integer_root, trace, audit, open, Self::extend)
     }
 
-    pub(crate) fn quotient_with(
+    pub(crate) fn quotient_with<C: Extended>(
         &self,
         mut table: Table,
         integer_root: [u8; 32],
         trace: Trace,
         audit: bool,
         open: Option<impl FnOnce(Element) -> Openings>,
-        extend: impl FnOnce(&Self, &mut Table, Element) -> Result<(), String>,
+        extend: impl FnOnce(&Self, &mut Table, Element) -> Result<C, String>,
     ) -> Result<Certificate, String> {
         let n = table[0].len();
         let size = n * RATE;
         let shift = self.coset_shift(size);
         // The tape opens after the commitment, so its extension needs no
         // coefficient copy. Horner always interpolates independently here.
-        let coeff = if open.is_some() {
-            extend(self, &mut table, shift)?;
-            None
+        let (coeff, extended) = if open.is_some() {
+            (None, Some(extend(self, &mut table, shift)?))
         } else {
             for col in &mut table {
                 self.fft(col, true);
@@ -173,7 +213,7 @@ impl Field {
             for col in &mut table {
                 self.extend_coefficients(col, shift);
             }
-            Some(coeff)
+            (Some(coeff), None)
         };
         let tree = self.tree(table);
         let table_root = trace.commitment(integer_root, tree.root());
@@ -187,21 +227,19 @@ impl Field {
             }),
         };
         let mix = self.mix_parameters(integer_root, table_root, size, shift, openings);
-        let mut inverses: Vec<_> = self
-            .points(size, shift)
-            .map(|x| self.sub(x, point))
-            .collect();
-        self.invert_all(&mut inverses)?;
-        let mut blended = Vec::with_capacity(size);
+        let job = Blend {
+            field: self,
+            size,
+            shift,
+            point,
+            mix,
+            tree: &tree,
+        };
         let mut quotient = Vec::new();
-        for (i, inv) in inverses.into_iter().enumerate() {
-            let row = tree.row(i);
-            let (q, value) = self.compose_row(&mix, i, row, inv);
-            blended.push(value);
-            if audit {
-                quotient.push(q);
-            }
-        }
+        let blended = match extended {
+            Some(result) if !audit => result.blend(job)?,
+            _ => job.host(audit.then_some(&mut quotient))?,
+        };
 
         // The sampled prover folds evaluations directly. Keep the independent
         // tight quotient and coefficient calculation for explicit audits.

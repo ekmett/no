@@ -432,14 +432,14 @@ impl Record<'_> {
         )
     }
 
-    fn produce(
+    fn produce<C: crate::field::Extended>(
         self,
         pin: [u8; 32],
         nonce: &[u8; 32],
         layout: Layout,
         producer: Producer,
         changes: Option<Changes>,
-        extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
+        extend: impl FnOnce(&Field, &mut Table, Element) -> Result<C, String>,
     ) -> Result<Proof, String> {
         let r = self;
         let graph = r.graph;
@@ -486,14 +486,14 @@ impl Record<'_> {
 
 // A one-shot producer consumes its tape at the opening. A revision
 // session lends the same compiled recipe and supplies fresh checked inputs.
-pub(crate) fn prove_tape<'a>(
+pub(crate) fn prove_tape<'a, C: crate::field::Extended>(
     recipe: impl Borrow<Tape<'a>>,
     compact: Vec<u64>,
     root: [u8; 32],
     layout: Layout,
     storage: Option<(usize, usize, usize)>,
     mut changes: Option<Changes>,
-    extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
+    extend: impl FnOnce(&Field, &mut Table, Element) -> Result<C, String>,
 ) -> Result<Proof, String> {
     let tape = recipe.borrow();
     let graph = tape.graph;

@@ -370,11 +370,12 @@ general LF computation remains a target.
 ### 5. Place work on the right hardware
 
 The [hybrid prover benchmark](PERFORMANCE.md#residual-proofs-on-cpu-and-gpu)
-offloads interpolation, coset shift and evaluation of five columns to
-CUDA. The CPU handles commitments, reverse openings, composition and FRI.
-Each proof must match the CPU reference byte for byte and pass the linked
-and sampled CPU verifiers. On the largest measured table the warm native
-run fell from 296 to 155 ms. Device setup alone took 106–132 ms.
+offloads interpolation, coset shift and evaluation of five columns to CUDA.
+Keeping them resident through composition reduced the largest warm native
+run from 147 to 107 ms, including an extra 2 MiB download. Device setup
+alone took 119–124 ms. The CPU still reads all five columns for commitment,
+opens them by reverse replay and handles FRI. Each proof must match the
+CPU reference byte for byte and pass the linked and sampled CPU verifiers.
 
 **Exit test.** Compare the complete prover with more work kept resident,
 including [replay from tape inputs](PERFORMANCE.md#running-the-tape-on-the-gpu).

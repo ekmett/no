@@ -392,71 +392,88 @@ parents. Keeping the field values avoids a new interpolation pass.
 
 ## Residual proofs on CPU and GPU
 
-The [standalone driver](proof/bench/residual.rs) runs the CLI's fresh
-compact tape prover with and without [CUDA](proof/bench/residual.cu)
-for the five-column extension. The device interpolates each column, applies
-the coset shift and evaluates at 4× the padded length. It rebuilds powers
-for each selected 254-bit prime. Commitments, the reverse tape opening,
-composition, FRI and proof serialization stay on the CPU. Only this driver
-links CUDA. The optional Cargo `bench` feature also works on a CPU alone.
+The [standalone driver](proof/bench/residual.rs) compares three ways
+to produce the same proof from a fresh compact opening. The CPU path
+uses the ordinary tape prover. **Extension** moves interpolation,
+coset shift and evaluation of the five columns to
+[CUDA](proof/bench/residual.cu). **Resident** also keeps a device copy
+of those columns through composition. Only this driver links CUDA.
+The default prover and the verification paths remain on the CPU.
 
 ```sh
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib
-CUDA_VISIBLE_DEVICES=1 taskset -c 2 bash proof/bench/residual.sh 5
+CUDA_VISIBLE_DEVICES=1 NO_JOBS=1 taskset -c 2 bash proof/bench/residual.sh 5
 ```
 
-Select one idle GPU by index or UUID. The script builds for `sm_89` with
-`NVCC` or `/usr/local/cuda/bin/nvcc`. After the odd repeat count, optional
+Select one idle GPU by index or UUID. The script builds for `sm_89`
+with `NVCC` or `/usr/local/cuda/bin/nvcc`. Before each host build's
+run it checks five consecutive samples for zero compute and memory
+utilization and stable free memory. After the odd repeat count, optional
 arguments choose multiplication table sides from 1 to 96. Affine replay
 recovers one axis from repeated addition. The other axis uses private
 inputs and equal products share wires. A table of side *s* has *s*²
 residual multiplications. Each plan fixes its own root and prime.
 
-Every timed proof must match the full-record Horner statement and proof
-bytes and pass both the linked full-record and sampled CPU verifiers.
-The script also compares the binary results across host builds. Starting
-with a parsed plan, proving includes compact decoding, commitment checks,
-the whole extension and the prover's self-check. The two external verifier
-timings are separate. Runs alternate after one warmup per path.
+The order of work matters. Both GPU paths return the extended columns
+to the CPU for the table commitment. The CPU derives the outside point
+and runs the reverse tape to open those columns. These claims fix the
+composition weights. The resident path then supplies those parameters
+to CUDA without uploading the columns again. The CPU commits to the
+returned composition column and runs FRI.
 
-Both producers [reconstruct fresh products](#reconstructing-products)
-during the exact check and hash pass. They retain the first FRI tree for
-opening, saving a second construction of its 2N−1 hashes for N extended
-rows. Each fold allocates its half-length output directly. At N = 65,536
-the live nonterminal layers hold 2N−4 field elements, saving nearly 2 MiB
-over cloning the preceding layer and truncating it.
+On a coset of size `4n`, the product of all `x − z` at the outside
+point `z` is `z^(4n) − shift^(4n)`. The host inverts this product.
+A tree in the retired FFT scratch combines the denominators, then
+propagates the inverse to its leaves. For a parent product `ab`, the
+two child inverses are `b/(ab)` and `a/(ab)`. Each GPU thread then
+evaluates one [composition](PROOFS.md#checking-changes-across-products)
+row. Both GPU paths reserve the same 17 MiB workspace at startup for
+up to 16,384 padded rows. That count excludes the CUDA context.
 
-These GPU measurements predate [four-row retention](#retaining-rows-for-batch-openings).
-Median milliseconds for five proofs on one pinned i9-12900K thread,
-rustc 1.91.0, CUDA 12.8 and an RTX 4090. Native uses `-Ctarget-cpu=native`.
-The last column times CPU verification of the native hybrid proof.
+Every proof must match the full-record Horner statement and proof bytes
+and pass both linked and sampled CPU verification. The script also
+compares binary output across host builds. The timer starts with a
+parsed plan and includes compact decoding, integer commitment and
+field selection, the whole extension, composition, FRI and the prover's
+self-check. The two external verification timings are separate. Each
+path runs once for warmup, then the starting path rotates.
 
-| Active / padded | Portable CPU | Portable + CUDA | Native CPU | Native + CUDA | Native linked verify |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 / 2 | 0.668 | 0.704 | 0.678 | 0.715 | 0.521 |
-| 4 / 4 | 0.465 | 0.506 | 0.490 | 0.524 | 0.285 |
-| 9 / 16 | 2.073 | 2.081 | 2.123 | 2.124 | 1.703 |
-| 16 / 16 | 1.256 | 1.266 | 1.314 | 1.329 | 0.918 |
-| 25 / 32 | 1.238 | 1.189 | 1.272 | 1.228 | 0.653 |
-| 36 / 64 | 2.094 | 1.911 | 2.294 | 2.094 | 1.211 |
-| 64 / 64 | 3.769 | 3.619 | 3.747 | 3.592 | 2.950 |
-| 256 / 256 | 6.483 | 5.409 | 6.522 | 5.410 | 3.001 |
-| 1,024 / 1,024 | 18.935 | 13.553 | 19.356 | 13.461 | 5.426 |
-| 4,096 / 4,096 | 67.431 | 40.660 | 66.852 | 39.697 | 10.783 |
-| 9,216 / 16,384 | 267.596 | 135.113 | 270.176 | 132.448 | 16.386 |
+Median total proof time in milliseconds over five repetitions with
+Rust 1.91.0, CUDA 12.8 and an RTX 4090. One i9-12900K thread was pinned
+to CPU 2. Native uses `-Ctarget-cpu=native`. The host was shared.
+Two standby contexts held device memory. Every preflight sample reported
+zero activity and 22,380 MiB free. Small differences include host noise.
 
-The native CPU extension on the largest table took 143.94 ms. The hybrid
-extension took 10.23 ms including packing, staging and checking reduced
-results. CUDA events measured 0.856 ms for 2.5 MiB up, 0.053 ms for powers,
-0.378 ms for the resident transforms and 3.270 ms for 10 MiB down.
-Each time is an independent median. The resulting 1,135,680-byte proof
-took 12.21 ms for sampled verification alone.
+| Active / padded | Portable CPU | Portable extension | Portable resident | Native CPU | Native extension | Native resident |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 / 2 | 0.682 | 0.714 | 0.781 | 0.679 | 0.708 | 0.785 |
+| 4 / 4 | 0.475 | 0.512 | 0.565 | 0.478 | 0.508 | 0.567 |
+| 9 / 16 | 2.372 | 2.884 | 2.132 | 2.101 | 2.113 | 2.148 |
+| 16 / 16 | 1.248 | 1.273 | 1.321 | 1.667 | 1.301 | 1.403 |
+| 25 / 32 | 1.208 | 1.140 | 1.150 | 1.236 | 1.163 | 1.178 |
+| 36 / 64 | 2.009 | 1.832 | 1.783 | 2.053 | 1.965 | 1.897 |
+| 64 / 64 | 3.678 | 3.514 | 3.452 | 3.722 | 3.545 | 3.477 |
+| 256 / 256 | 6.270 | 5.229 | 4.762 | 6.400 | 5.359 | 4.878 |
+| 1,024 / 1,024 | 19.367 | 13.885 | 11.927 | 20.071 | 14.258 | 12.106 |
+| 4,096 / 4,096 | 68.961 | 42.276 | 33.816 | 70.546 | 43.008 | 33.797 |
+| 9,216 / 16,384 | 268.045 | 135.564 | 100.552 | 283.510 | 147.014 | 107.318 |
 
-The warm crossover fell between 16 and 32 padded rows on these plans.
-The two paths were within 16 microseconds at 16 rows. CUDA initialization
-and workspace allocation alone took about 109 ms per process before
-the first kernel launch. Small one-shot proofs and
-repeated proofs with an initialized context have different tradeoffs.
+On the largest native example, CUDA extension took 7.21 ms including
+host work and transfers. Moving composition to the same device reduced
+its time from 37.50 to 1.21 ms. CUDA events measured 0.887 ms for
+2.5 MiB up, 0.056 ms for powers, 0.377 ms for transforms and
+3.293 ms for 10 MiB down. Batch division and blending took 0.114 and
+0.036 ms, with another 0.737 ms for the 2 MiB composition column back.
+Transfer sizes exclude fixed-size kernel arguments. The resulting
+1,135,680-byte proof took 17.29 ms for linked verification and 13.82 ms
+for sampled verification. Each timing is an independent median.
+
+At 32 padded rows extension alone was faster in both host builds.
+At 64 rows and above the resident path was faster on every measured table.
+CUDA setup and workspace allocation added 119–124 ms per process,
+before the first resident proof at two padded rows took 1.14 ms.
+Cold one-shot proofs can therefore favor the CPU even when the warm
+GPU path is faster.
 
 ## SIMD and GPU
 

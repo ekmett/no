@@ -21,8 +21,16 @@ for target in portable native; do
         -l stdc++ -o "$dir/compare"
     echo "$target" >&2
     gpu=$(nvidia-smi -i "$CUDA_VISIBLE_DEVICES" --query-gpu=uuid --format=csv,noheader)
-    busy=$(nvidia-smi -i "$gpu" --query-gpu=utilization.gpu --format=csv,noheader,nounits)
-    [[ $busy == 0 ]] || { echo "GPU $gpu is in use" >&2; exit 1; }
+    # Require an idle interval before each trial. Standby contexts can
+    # retain allocations without running work or transferring data.
+    previous=
+    for sample in {1..5}; do
+        state=$(nvidia-smi -i "$gpu" --query-gpu=utilization.gpu,utilization.memory,memory.free --format=csv,noheader,nounits)
+        [[ $state == '0, 0, '* && ( -z $previous || $previous == "$state" ) ]] ||
+            { echo "GPU $gpu is in use" >&2; exit 1; }
+        previous=$state
+        if (( sample < 5 )); then sleep 0.25; fi
+    done
     CUDA_VISIBLE_DEVICES="$gpu" "$dir/compare" "$@" > "$dir/proofs"
 done
 cmp "$work/portable/proofs" "$work/native/proofs"
