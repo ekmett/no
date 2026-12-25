@@ -1196,6 +1196,8 @@ impl Kernel {
                         }
                     }
                 }
+                // Only this branch returns an application. Whether we
+                // retain t or rebuild it, its function is the reduced g.
                 g = if g == f { t } else { self.push(App(g, a)) };
             }
             return Ok(g);
@@ -1316,32 +1318,36 @@ impl Kernel {
         Ok(out)
     }
     // Independent substitution baseline and cut commuting conversions.
-    fn syntax_equal(&mut self, mut a: Id, mut b: Id) -> Result<bool, String> {
-        // The independent check still reduces both prefixes at each
-        // depth. Compare their arguments only after their heads agree.
+    fn syntax_equal(&mut self, a: Id, b: Id) -> Result<bool, String> {
         let mut args = Vec::new();
-        loop {
+        let mut next = Some((a, b));
+        while let Some((a, b)) = next {
             if a != b {
-                let l = self.whnf(a)?;
-                let r = self.whnf(b)?;
-                if l != r {
-                    if let (App(f, x), App(g, y)) = (self.node(l), self.node(r)) {
-                        args.push((x, y));
-                        a = f;
-                        b = g;
-                        continue;
+                let mut l = self.whnf(a)?;
+                let mut r = self.whnf(b)?;
+                // Both sides have independently reached weak-head form.
+                // Each retained function prefix is already reduced, even
+                // at a stuck eliminator. Charge one comparison per distinct
+                // prefix pair. The arguments still need fresh reductions.
+                while l != r {
+                    let (App(f, x), App(g, y)) = (self.node(l), self.node(r)) else {
+                        if !self.syntax_heads(l, r)? {
+                            return Ok(false);
+                        }
+                        break;
+                    };
+                    args.push((x, y));
+                    if f == g {
+                        break;
                     }
-                    if !self.syntax_heads(l, r)? {
-                        return Ok(false);
-                    }
+                    self.tick()?;
+                    l = f;
+                    r = g;
                 }
             }
-            let Some((x, y)) = args.pop() else {
-                return Ok(true);
-            };
-            a = x;
-            b = y;
+            next = args.pop();
         }
+        Ok(true)
     }
 
     fn syntax_heads(&mut self, l: Id, r: Id) -> Result<bool, String> {

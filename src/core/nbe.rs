@@ -701,8 +701,8 @@ pub(super) fn readback(k: &mut Kernel, t: Id, input: HashMap<Id, Option<Id>>) ->
 #[test]
 fn conversion_checks_the_whole_spine() -> Step<()> {
     use crate::lf_parse::Parser;
-    // The substitution check revisits every function prefix.
-    let mut k = Kernel::new(2_000_000);
+    // The full substitution check fits the ordinary file budget.
+    let mut k = Kernel::new(1_000_000);
     let domains = "int -> ".repeat(1024);
     let args = "0 ".repeat(1024);
     let src = format!(
@@ -716,6 +716,32 @@ fn conversion_checks_the_whole_spine() -> Step<()> {
         let error = Parser::new(&altered)?.run(&mut k, false).unwrap_err();
         assert!(error.contains("type mismatch"));
     }
+    Ok(())
+}
+
+#[test]
+fn neutral_arguments_still_require_substitution() -> Step<()> {
+    let mut k = Kernel::new(10_000);
+    crate::lf_parse::Parser::new(
+        "offer : (nat -> nat -> nat) & nat.
+         other : (nat -> nat -> nat) & nat.
+         original : nat = (fst offer) (add 1 2) 5.
+         same : nat = (fst offer) 3 (add 2 3).
+         first : nat = (fst offer) 4 5.
+         last : nat = (fst offer) 3 6.
+         head : nat = (fst other) 3 5.",
+    )?
+    .run(&mut k, false)?;
+    let a = k.lookup("original")?;
+    let b = k.lookup("same")?;
+    for name in ["head", "first", "last"] {
+        assert!(!k.syntax_equal(a, k.lookup(name)?)?);
+    }
+    let mut remaining = k.fuel;
+    assert!(k.isolated(&mut remaining, |k| k.syntax_equal(a, b))?);
+    let mut short = k.fuel - remaining - 1;
+    assert!(k.isolated(&mut short, |k| k.syntax_equal(a, b)).is_err());
+    assert_eq!(short, 0);
     Ok(())
 }
 

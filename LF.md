@@ -302,6 +302,16 @@ at the given type and cross-checks them by substitution. Head reduction
 for elaboration and exposing products still uses syntax. See the
 [comparison with substitution](PERFORMANCE.md#lf-conversion).
 
+In the substitution check, each side reaches weak-head form independently.
+The reducer retains an application only after reducing its function and
+finding no contraction. If an application survives, its function and
+every earlier function prefix have already been reduced. The checker
+charges one step for each distinct pair of these prefixes it compares.
+It still checks the arguments from left to right with fresh reductions.
+Long calls can therefore fit a smaller `--steps` budget. The [measured
+cutoff](PERFORMANCE.md#checking-a-quoted-call) includes both type checks
+and the substitution check.
+
 Unfolding can leave a term that needs an expected type where the
 surrounding operation needs to infer one. For example, run
 

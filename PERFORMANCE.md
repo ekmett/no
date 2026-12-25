@@ -808,6 +808,37 @@ nodes in these comparisons. The test measures the combined evaluator,
 including memoization and direct comparison. It does not isolate the
 choice of environment structure or estimate whole-program runtime.
 
+### Checking a quoted call
+
+For `%norm`, the substitution check independently reduces both terms.
+Previously it restarted head reduction for every function prefix of a
+neutral call. With 2,048 arguments and a common opaque head this spent
+4,196,350 extra steps. Comparing the already reduced prefixes takes
+2,047 steps. The minimum file budget fell from 4,245,519 to **51,216**.
+At 51,215 the checker still reports exhaustion.
+
+```sh
+python3 -c 'print("f : " + "nat -> " * 2048 + "nat. %norm f" + " 0" * 2048 + " : nat.")' > call.no
+target/release/no --steps 51216 call.no
+```
+
+Median end-to-end milliseconds, including startup and output, on Linux
+CPU 8 of an i9-12900K. Rust 1.87.0 release builds ran in shuffled order
+for nine rounds after a warmup, with ample fuel to compare the output.
+The reference used the LF checker at `e9fa983`.
+
+| Input | Restart each prefix | Reuse reduced prefixes |
+| --- | ---: | ---: |
+| Call above | 21.08 | 3.36 |
+| Same arity with one grouped parameter declaration | 20.05 | 2.21 |
+| Stuck two-way case followed by 256 arguments | 16.84 | 1.38 |
+| `examples/isomorphism.no` | 14.70 | 14.62 |
+| `examples/data.no` | 0.92 | 0.98 |
+
+Only the walk over the retained prefixes has a linear step count.
+Reductions inside arguments, substitution and type checking still
+depend on the terms involved.
+
 ## Filtering a finite answer space
 
 Can the first answer arrive before we know how many there are?
