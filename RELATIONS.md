@@ -752,8 +752,8 @@ the actual supplied value for arithmetic and equality,
 for comparisons with the separator or another pin, and whenever it lacks
 independent finite bounds. Each case supplies its live pins once, by
 original wire ID. A component stores only its remaining choices. Adding
-or dropping a pin invalidates every nonempty table of that component
-before using the new column layout. The join checks the complete record.
+a pin can filter that table and remove a stored column. Dropping a pin
+invalidates the old table. The join checks the complete record.
 
 Only exhaustion supplies a complete local table, including an empty one.
 [Guarded updates](formal/Separator.lean) preserve completions and transfer
@@ -982,6 +982,22 @@ The probe pays for source and column lookups, each guard and arithmetic
 operation per row, and every moved cell. An unavailable or over-budget
 probe discards the table, including any partially compacted prefix.
 
+When an edit fixes a previously free coordinate, the filter first tests
+any tightened **old** bounds on the original tuples. It then keeps rows
+matching each new pin. Removing the fixed column moves the last active
+column into its slot. Descending column order leaves each upcoming
+test at its original offset, even when several pins arrive together.
+One matching row with no columns left still contributes one witness.
+Relaxing an old bound or retracting a pin can admit new witnesses, so
+either change requires fresh search even when the edit adds other pins.
+
+[`Column.layout_original` and `Column.restrict_iff`](formal/ComponentRows.lean)
+connect the moving columns to their original wire IDs and values.
+`Exact.tighten_fix` composes guard filtering with these new pin tests.
+`Exact.fixed_columns` shows that every remaining private choice survives
+the change of layout. The same filter allowance covers scanning the
+old columns, checking each pin and moving cells in place.
+
 Filtering can change the **order** relative to a fresh traversal.
 In [the order control](tests/separator.py), `S=X+Y+Z=20`, `X,Z` range
 over 0 through 20, `Y` over 0 through 2 and `X<H`. Reducing `H` from 5
@@ -1036,6 +1052,33 @@ allocation for any one guard, independently of table visitation order.
 It includes this space even on a failed check. Like `retained`, it excludes
 ordinary solver and join workspace, hash table slack and allocator
 overhead. Only the rows and their last-use status remain cached.
+
+#### Cost of adding pins
+
+Run `--separator 16 1 --cases CASES` on the following model. Each case
+sets `2=60`. Use no further pins, then `3=0`, then `3=0 4=14`, then
+`3=0 4=14 5=12`. Repeat these four cases twelve times.
+
+```
+%rule p : between 0 1 X -> between 11 100 Y -> Y<H -> between 11 40 Z ->
+          S=X+Y*Z -> between 168 168 K -> S=K -> line S H X Y Z K.
+%query line _ _ _ _ _ _.
+```
+
+Filtering newly pinned columns reduced fresh component searches from
+49 to 13 and minimum passing steps from 17,542 to 14,208. CPU time
+fell from 2.14 to 1.80 ms, with peak table storage unchanged at 448
+bytes. The [blocked-key control](tests/separator.py) also exercises
+an added pin while another component temporarily excludes that key.
+
+The filter can cost extra when the key never returns. Replace the
+bounds on X, Y and Z by 0 through 9, 10 and 12 respectively, use
+`S=X+Y+Z`, and fix K to 2. Alternating `2=10` and `2=10 3=9` sixteen
+times excludes the entire second case before any table lookup.
+Minimum steps rose from 9,948 to 10,123 and CPU time from 1.45 to
+1.49 ms. Both versions required 17 searches and peaked at 1,024
+bytes. Times include startup and output, using medians of 13 rotating
+Rust 1.91.0 release runs on Linux i9-12900K CPU 8.
 
 #### Cost of computed guards
 

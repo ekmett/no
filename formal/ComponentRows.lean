@@ -196,6 +196,172 @@ theorem Exact.filter {before after} (old : Exact (Row d j before) row)
       exact ((old.sound i.val).2 q hq).trans ((old.sound k.val).2 q hq).symm
     simpa [revise,h] using congrFun equal x
 
+-- A newly fixed coordinate is already stored in the previous table.
+-- The old address is a column offset. The pin recovered from that
+-- address always names the original wire.
+namespace Column
+
+def remove (xs : List Nat) (i : Nat) :=
+  match xs.getLast? with
+  | none => []
+  | some tail => xs.dropLast.set i tail
+
+theorem remove_map (xs : List Nat) (v : Values) (i : Nat) :
+    remove (xs.map v) i = (remove xs i).map v := by
+  cases last : xs.getLast? with
+  | none => simp [List.getLast?_eq_none_iff.mp last,remove]
+  | some k => simp [remove,last]
+
+theorem retained {xs : List Nat} {i k x : Nat}
+    (atSlot : xs[i]? = some k) (different : x ≠ k) (present : x ∈ xs) :
+    x ∈ remove xs i := by
+  cases last : xs.getLast? with
+  | none => simp [List.getLast?_eq_none_iff.mp last] at present
+  | some endValue =>
+    obtain ⟨ys,rfl⟩ := List.getLast?_eq_some_iff.mp last
+    simp only [remove,last,List.dropLast_concat]
+    by_cases inside : i < ys.length
+    · rw [List.getElem?_append_left inside] at atSlot
+      rcases List.mem_append.mp present with prior | final
+      · obtain ⟨j,found⟩ := List.mem_iff_getElem?.mp prior
+        have ne : i ≠ j := by rintro rfl; exact different (Option.some.inj (found.symm.trans atSlot))
+        exact List.mem_iff_getElem?.mpr ⟨j,by rwa [List.getElem?_set_ne ne]⟩
+      · obtain rfl := List.mem_singleton.mp final
+        exact List.mem_set inside _
+    · rw [List.set_eq_of_length_le (Nat.le_of_not_gt inside)]
+      have eq : i = ys.length := by
+        obtain ⟨this,_⟩ := List.getElem?_eq_some_iff.mp atSlot
+        simp at this
+        omega
+      subst i
+      simpa [different,show endValue = k by simpa using atSlot] using present
+
+def layout : List Nat → Pins → Option (List Nat × Pins)
+  | ids, [] => some (ids,[])
+  | ids, (i,x)::rest => do
+    let k ← ids[i]?
+    let (keep,pins) ← layout (remove ids i) rest
+    return (keep,(k,x)::pins)
+
+def restrictRow : List Nat → Pins → Option (List Nat)
+  | xs, [] => some xs
+  | xs, (i,x)::rest =>
+    if xs[i]? = some x then restrictRow (remove xs i) rest else none
+
+theorem layout_keeps {ids edits keep extra} (ok : layout ids edits = some (keep,extra))
+    {x : Nat} (mem : x ∈ ids) (fresh : x ∉ extra.map Prod.fst) : x ∈ keep := by
+  induction edits generalizing ids extra with
+  | nil => cases ok; exact mem
+  | cons e es ih =>
+    rcases e with ⟨i,n⟩
+    simp [layout,Option.bind_eq_some_iff] at ok
+    obtain ⟨k,slot,_,pins,rest,rfl,rfl⟩ := ok
+    simp only [List.map_cons,List.mem_cons,not_or] at fresh
+    exact ih rest (retained slot fresh.1 mem) fresh.2
+
+-- Reading offsets in descending order binds every test to its source
+-- address even after a later physical column has filled a vacated slot.
+theorem layout_original {ids edits keep extra} (ok : layout ids edits = some (keep,extra))
+    (descending : edits.Pairwise (fun a b => b.1 < a.1)) (k x : Nat) :
+    (k,x) ∈ extra ↔ ∃ i, (i,x) ∈ edits ∧ ids[i]? = some k := by
+  induction edits generalizing ids extra with
+  | nil => cases ok; simp
+  | cons e es ih =>
+    rcases e with ⟨i,n⟩
+    simp [layout,Option.bind_eq_some_iff] at ok
+    obtain ⟨a,slot,_,pins,rest,rfl,rfl⟩ := ok
+    obtain ⟨earlier,down⟩ := List.pairwise_cons.mp descending
+    obtain ⟨inside,_⟩ := List.getElem?_eq_some_iff.mp slot
+    have same (m) (hit : (m,x) ∈ es) : (remove ids i)[m]? = ids[m]? := by
+      have lt : m < i := earlier _ hit
+      have nonempty : ids ≠ [] := by rintro rfl; simp at inside
+      rw [remove,List.getLast?_eq_some_getLast nonempty]
+      exact (List.getElem?_set_ne (Nat.ne_of_gt lt)).trans
+        (by rw [List.getElem?_dropLast,if_pos (by omega)])
+    rw [List.mem_cons,ih rest down]
+    constructor
+    · rintro (eq|⟨m,hit,found⟩)
+      · cases eq
+        exact ⟨_,List.mem_cons_self,slot⟩
+      exact ⟨m,List.mem_cons_of_mem _ hit,by rwa [← same m hit]⟩
+    · rintro ⟨m,mem,found⟩
+      rcases List.mem_cons.mp mem with eq|hit
+      · cases eq
+        exact .inl (by simp [Option.some.inj (found.symm.trans slot)])
+      exact .inr ⟨m,hit,by rwa [same m hit]⟩
+
+#print axioms layout_original
+
+theorem restrict_iff {ids edits keep extra} (ok : layout ids edits = some (keep,extra))
+    (v : Values) (data : List Nat) :
+    restrictRow (ids.map v) edits = some data ↔ Pinned extra v ∧ data = keep.map v := by
+  induction edits generalizing ids extra with
+  | nil => cases ok; simp [restrictRow,Pinned,eq_comm]
+  | cons e es ih =>
+    rcases e with ⟨i,n⟩
+    simp [layout,Option.bind_eq_some_iff] at ok
+    obtain ⟨k,slot,_,pins,rest,rfl,rfl⟩ := ok
+    by_cases h : v k = n <;>
+      simp [restrictRow,List.getElem?_map,slot,remove_map,h,Pinned.cons,ih rest]
+
+end Column
+
+-- Apply the new pin tests after any tightening of old guards. The
+-- compact table may have zero columns and a successful empty tuple.
+theorem Exact.fix {before after extra ids edits keep}
+    (table : Exact (Row d j before) row)
+    (more : ∀ q, q ∈ after ↔ q ∈ before ∨ q ∈ extra)
+    (plan : Column.layout ids edits = some (keep,extra)) :
+    Exact (Row d j after) (fun i : {k // (Column.restrictRow (ids.map (row k)) edits).isSome} =>
+      row i.val) := by
+  have pass (v : Values) : (Column.restrictRow (ids.map v) edits).isSome ↔ Pinned extra v := by
+    simp [Option.isSome_iff_exists,Column.restrict_iff plan]
+  constructor
+  · intro i
+    obtain ⟨valid,old⟩ := table.sound i.val
+    exact ⟨valid,fun q h => ((more q).mp h).elim (old q) ((pass _).mp i.property q)⟩
+  · rintro v ⟨valid,all⟩
+    obtain ⟨i,rfl⟩ := table.complete v ⟨valid,fun q h => all q ((more q).mpr (.inl h))⟩
+    exact ⟨⟨i,(pass _).mpr fun q h => all q ((more q).mpr (.inr h))⟩,rfl⟩
+  · exact fun _ _ h => Subtype.ext (table.unique h)
+
+-- Tightening an old bound can change the live value printed at a
+-- pinned port. The table contains no such column, so the added pin
+-- tests still inspect the original tuple after guard filtering.
+theorem Exact.tighten_fix {before bounds after extra ids edits keep now}
+    (old : Exact (Row d j before) row)
+    (edit : Narrower d j before bounds)
+    (same : bounds.map Prod.fst ⊆ before.map Prod.fst) (fixed : Pinned bounds now)
+    (owned : ∀ k ∈ bounds.map Prod.fst,
+      (d.owner k = j ∨ k = d.wire) ∧ p.slots[k]? = some none ∧ now k < 2^p.width)
+    (free : ∀ k ∈ ids, k ∉ before.map Prod.fst)
+    (added : ∀ q, q ∈ after ↔ q ∈ bounds ∨ q ∈ extra)
+    (plan : Column.layout ids edits = some (keep,extra)) :
+    Exact (Row d j after) (fun i : {c : {k // passes (d.part j) bounds now (row k)} //
+      (Column.restrictRow (ids.map (row c.val)) edits).isSome} =>
+      revise bounds now (row i.val.val)) := by
+  have untouched (v : Values) : ids.map (revise bounds now v) = ids.map v := by
+    apply List.map_inj_left.mpr
+    intro k h
+    exact if_neg (fun hit => free k h (same hit))
+  let pass := {k // passes (d.part j) bounds now (row k)}
+  let holds (bound : Values → Values) (i : pass) :=
+    (Column.restrictRow (ids.map (bound (row i.val))) edits).isSome = true
+  have eq : holds id = holds (revise bounds now) := by
+    funext i
+    simp only [holds,id,untouched]
+  let exactRows (p : pass → Prop) := Exact (Row d j after)
+    (fun i : Subtype p => revise bounds now (row i.val.val))
+  change exactRows (holds id)
+  rw [eq]
+  exact (old.filter edit same fixed owned).fix added plan
+
+#print axioms Exact.tighten_fix
+
+#print axioms Column.layout_keeps
+#print axioms Column.restrict_iff
+#print axioms Exact.fix
+
 -- With at most one surviving cursor, all complete traversals
 -- agree as lists. No stability of the solver's branching order is needed.
 theorem Exact.order {P : α → Prop} {xs : ι → α} (t : Exact P xs)
@@ -425,6 +591,35 @@ theorem Exact.store_part {s pins allIds} (table : Exact (Row d j (inputs d j s p
     have eq : k = j := by grind
     subst k
     exact ⟨okv g mem,okw g mem⟩
+
+-- Every original hidden choice that was needed before the edit is
+-- either fixed by a new pin or preserved in the new physical layout.
+theorem Exact.fixed_columns {s before after extra allIds ids edits keep}
+    (table : Exact (Row d j (inputs d j s before)) row)
+    (added : ∀ q, q ∈ after ↔ q ∈ before ∨ q ∈ extra)
+    (localPins : ∀ q ∈ extra, d.owner q.1 = j)
+    (plan : Column.layout ids edits = some (keep,extra))
+    (layout : Reconstructible p allIds)
+    (stored : ∀ i ∈ allIds, d.owner i = j → i ≠ d.wire → i ∉ before.map Prod.fst → i ∈ ids) :
+    Exact (fun data => ∃ v, Row d j (inputs d j s after) v ∧ keep.map v = data)
+      (fun i : {k // (Column.restrictRow (ids.map (row k)) edits).isSome} =>
+        keep.map (row i.val)) := by
+  have more (q) :
+      q ∈ inputs d j s after ↔ q ∈ inputs d j s before ∨ q ∈ extra := by
+    simp only [inputs,List.mem_cons,List.mem_filter,beq_iff_eq,added]
+    grind
+  apply (table.fix more plan).store_part layout keep
+  intro i all owned free unpinned
+  apply Column.layout_keeps plan
+  · apply stored _ all owned free
+    intro hit
+    obtain ⟨q,mem,rfl⟩ := List.mem_map.mp hit
+    exact unpinned (List.mem_map_of_mem ((added q).mpr (.inl mem)))
+  · intro hit
+    obtain ⟨q,mem,rfl⟩ := List.mem_map.mp hit
+    exact unpinned (List.mem_map_of_mem ((added q).mpr (.inr mem)))
+
+#print axioms Exact.fixed_columns
 
 -- Once the choices of all pieces are gathered, the separator is only
 -- supplied if it is itself a choice. A computed separator must also be

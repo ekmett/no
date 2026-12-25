@@ -74,9 +74,19 @@ impl Filter<'_, '_> {
     }
 
     fn lookup(&mut self, id: Id, steps: &[Operation]) -> Option<Load> {
+        // Check changed guards on the old columns first. A newly
+        // supplied coordinate still reads its value from the row.
+        let mut pin = self.pins[id];
+        if self.piece.change == Change::MorePins && pin.is_some() {
+            let old = &self.piece.choices[self.piece.width..];
+            self.charge(old.len())?;
+            if !old.iter().any(|&(_, _, v)| v == id) {
+                pin = None;
+            }
+        }
         let source = if id == self.cut {
             Input::Fixed(self.key?)
-        } else if let Some(n) = self.pins[id] {
+        } else if let Some(n) = pin {
             Input::Fixed(n)
         } else {
             match self.graph.wires[id].source {
@@ -199,12 +209,56 @@ impl Filter<'_, '_> {
                 }
             }
         }
+        let width = if self.piece.change == Change::MorePins {
+            self.fix(rows)?
+        } else {
+            width
+        };
         let size = rows.count * width;
         if size < rows.values.len() {
             rows.values.truncate(size);
             rows.values.shrink_to_fit();
         }
         Some(())
+    }
+
+    // Visit fixed columns in the same descending order as condition.
+    // Swapping the last active column into the erased slot leaves every
+    // lower address intact for the remaining tests. The output prefix
+    // never reaches the old tail cell before it is read.
+    fn fix(&mut self, rows: &mut Rows) -> Option<usize> {
+        let mut width = self.piece.width;
+        self.charge(width)?;
+        for at in (0..width).rev() {
+            let Some(value) = self.pins[self.piece.choices[at].2] else {
+                continue;
+            };
+            self.charge(rows.count)?;
+            let last = width - 1;
+            let mut kept = 0;
+            for i in 0..rows.count {
+                let src = i * width;
+                if rows.values[src + at] != value {
+                    continue;
+                }
+                let dst = kept * last;
+                if dst != src {
+                    self.charge(last)?;
+                    rows.values.copy_within(src..src + last, dst);
+                }
+                if at != last {
+                    self.charge(1)?;
+                    rows.values[dst + at] = rows.values[src + last];
+                }
+                kept += 1;
+            }
+            rows.count = kept;
+            width = last;
+            if kept == 0 {
+                break;
+            }
+        }
+        Some(width)
     }
 }
 

@@ -1050,7 +1050,7 @@ impl Answers {
                 && (!self.full || saved.observed == NonZeroUsize::new(last))
                 && match piece.change {
                     Change::Same => true,
-                    Change::Narrower if saved.rows.count != 0 => {
+                    Change::Narrower | Change::MorePins if saved.rows.count != 0 => {
                         let kept = Rc::get_mut(&mut saved.rows).is_some_and(|rows| {
                             let check = guard::filter(piece, graph, pins, (cut, key), p, rows);
                             scratch = scratch.max(check.scratch);

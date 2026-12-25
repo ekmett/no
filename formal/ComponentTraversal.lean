@@ -1143,6 +1143,23 @@ theorem Exact.filtered_order {ι : Type} {row : ι → Values}
 
 #print axioms Exact.filtered_order
 
+-- Choose a permutation of the surviving cursors after any exact
+-- filtering step, including Exact.fix for newly pinned columns.
+theorem Exact.replay {ι : Type} {row : ι → Values} {xs : List Values}
+    (table : Exact (Row d j ps) row) (cursor : Fin xs.length → ι)
+    (unique : Function.Injective cursor) (all : ∀ c, ∃ i, cursor i = c)
+    (fields : ∀ i, xs.get i = row (cursor i))
+    (replay : ReplayOrder d j order ps xs)
+    (done : traversePart d j order ps fuel = some rows) : xs = rows := by
+  apply replay.same _ done
+  refine ⟨fun i => by rw [fields]; exact table.sound (cursor i),?_,?_⟩
+  · intro v valid
+    obtain ⟨c,hit⟩ := table.complete v valid
+    obtain ⟨i,rfl⟩ := all c
+    exact ⟨i,(fields i).trans hit⟩
+  · intro i k eq
+    exact unique (table.unique ((fields i).symm.trans (eq.trans (fields k))))
+
 -- Choose a permutation of the filtered cursors. Coordinates are the
 -- original witness coordinates, including any private choices. A local
 -- fresh search may replace a whole block provided it enumerates those
@@ -1158,16 +1175,9 @@ theorem Exact.filtered_replay {ι : Type} {row : ι → Values}
     (fields : ∀ i, xs.get i = revise after now (row (cursor i).val))
     (replay : ReplayOrder d j order after xs)
     (done : traversePart d j order after fuel = some rows) : xs = rows := by
-  have table := old.filter edit same fixed owned
-  apply replay.same _ done
-  refine ⟨fun i => by rw [fields]; exact table.sound (cursor i),?_,?_⟩
-  · intro v valid
-    obtain ⟨c,hit⟩ := table.complete v valid
-    obtain ⟨i,rfl⟩ := all c
-    exact ⟨i,(fields i).trans hit⟩
-  · intro i k eq
-    exact unique (table.unique ((fields i).symm.trans (eq.trans (fields k))))
+  exact (old.filter edit same fixed owned).replay cursor unique all fields replay done
 
+#print axioms Exact.replay
 #print axioms Exact.filtered_replay
 
 -- With the separator fixed, a component needs only its own unpinned

@@ -298,6 +298,28 @@ with tempfile.TemporaryDirectory() as tmp:
         ]
         assert warm[1]["order_hits"] and warm[1]["searches"] < cold[1]["searches"]
 
+    # Tighten an old guard while removing a nonfinal column, then bind
+    # the remaining factors through two names for Y. Fully fixing the
+    # choices leaves one empty tuple. Retraction restores both factors.
+    # Raising H from 13 to 20 while fixing Y=14 admits a new assignment.
+    source.write_text("""
+        %rule pins : between 0 1 X -> between 11 100 Y -> Y<H -> between 11 40 Z ->
+                     S=X+Y*Z -> between 168 168 K -> S=K -> cell S H X Y Z K U.
+        %query cell _ _ _ A _ _ A.
+    """)
+    warm, _, rows = replay(
+        "2=60\n2=32 3=0\n2=30 3=0 7=12\n2=18 3=0 4=12 5=14\n2=18 3=0\n"
+        "2=13\n2=20 7=14\n", 1)
+    assert [s["witnesses"] for s in warm] == [2, 2, 1, 1, 2, 1, 1]
+    assert warm[1]["order_hits"] and not any(s["searches"] for s in warm[1:4])
+    assert rows[-1].split()[4:6] == ["14", "12"]
+
+    # A pin can arrive while another component excludes this key.
+    # Only the layout changes immediately. The order must be checked
+    # against the actual later traversal on the key's return.
+    warm, _, _ = replay("2=60 6=168\n2=60 3=0 6=167\n2=60 3=0 6=168\n", 1)
+    assert [s["witnesses"] for s in warm] == [2, 0, 2] and warm[2]["order_hits"]
+
     # A fresh traversal may change which coordinate it visits first.
     # Filtering the original rows in their old order would be wrong.
     # Even the small table has more than one row per split value.
