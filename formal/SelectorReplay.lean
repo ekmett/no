@@ -38,16 +38,17 @@ def Active (req : Request s g) (body : Raw) :=
       (select s.d s.labels req.indices req.subject) exact (.num k)) ∧
     Converted s.d.family (generated s.d.family) s.mode s.op req.input body
 
+theorem Source.width (s : Source) : s.rows.length = s.d.family.ctors.length := by
+  have key := congrArg List.length s.methodsAt
+  simpa [signatures,DataBlock.family,dataFamily,s.count] using key
+
 private theorem projection {j f k row fn a} (atRow : MethodAt s g j f k row)
     (pick : Eliminators.project s.algebra j
       (s.d.family.ctors.map (arm s.mode s.d.family.id s.d.family.indices.length)) =
         some (fn,a)) (env : Prefix) :
     Forward env fn row.symbol.head := by
-  have width : s.rows.length = s.d.family.ctors.length := by
-    have key := congrArg List.length s.methodsAt
-    simpa [signatures,DataBlock.family,dataFamily,s.count] using key
   have len : (s.d.family.ctors.map (arm s.mode s.d.family.id s.d.family.indices.length)).length =
-      (s.rows.map fun e => Raw.atom e.key).length := by simp [width]
+      (s.rows.map fun e => Raw.atom e.key).length := by simp [s.width]
   obtain ⟨_,_,e,located,_,symbol,_⟩ := atRow
   have member : (s.rows.map fun e => Raw.atom e.key)[j]? = some row.symbol.head := by
     change s.rows[j]? = some e at located
@@ -117,7 +118,7 @@ theorem Program.unique {other} (p : Program src dag after mode)
   have b := q.step.active
   exact Option.some.inj (a.symm.trans (by rw [same,graph]; exact b))
 
-private theorem target (req : Request s g) :
+theorem Request.target (req : Request s g) :
     ∃ v, g.goal = products s.scope (.app (.atom (predicateKey s.h)) v) := by
   rw [req.aligned.2.1]
   cases req.result with
@@ -144,7 +145,7 @@ structure Valid (p : Program src dag after mode) : Prop where
 theorem Program.valid (p : Program src dag after mode) {inputs}
     (ok : Record.check p.step.plan inputs = true) : Valid p := by
   obtain ⟨body,equal,dispatch⟩ := p.req.active p.step.active
-  obtain ⟨v,goal⟩ := target p.req
+  obtain ⟨v,goal⟩ := p.req.target
   have first : p.g.term = closeLams p.s.scope.length p.req.input := p.req.aligned.2.2.2.1
   obtain ⟨i,o,same⟩ := p.step.scopedRuns (sound _) goal first equal ok
   have recognized : accept src dag mode := by simp [accept,p.parsed,p.initial,p.requested]

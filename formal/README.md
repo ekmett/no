@@ -312,6 +312,24 @@ linear context and record checks. For computed predicates the
 semantic premise for each named method asks for the result at its
 own tag, given its fields and its children's hypotheses.
 
+[SelectedSpine.lean](SelectedSpine.lean) carries this evidence
+through projection of the method tuple. The successful additive
+check gives the chosen arm the same residual. The application proof
+keeps each argument at its original product and grade, including
+the erased children and the separate recursive hypotheses.
+[SubjectChoice.lean](SubjectChoice.lean) identifies the actual
+declaration at the constructor's ordinal. The original opening
+suffices for typing and linear use of the selected application.
+A later graph supplies the observed term and a matching declaration
+at its own address. Neither a fresh annotation nor another resource
+record is needed.
+
+The [Rust comparison](../tests/bench/method.rs) writes an erased
+outer index as `1` and as `add 0 1`. The two callers yield identical
+method and selected graphs. They still require different public plans.
+Swapping closed children at the selected head can preserve typing,
+but changes the arguments observed at that same declaration.
+
 #### Inspecting the method obligations
 
 Run `no-lean --inspect-subject DAG SOURCE` on the same two files as
@@ -1083,7 +1101,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build CaseChain SelectorReplay)
+(cd formal && lake --wfail build CaseChain SubjectChoice)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -5631,6 +5649,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Subject.Replay.opened](SubjectReplay.lean) | A direct subject-dependent step uses its registered methods and one shared linear context. | [Full and compact openings](CaseMethodCases.lean) |
 | [No.EventText.Subject.Tag.certified](SubjectTagProof.lean) | An ordinary case computes the predicate argument at the actual constructor. The generated product and live method agree after substitution. | [Computed subject tags](../tests/subjects.py) |
 | [No.EventText.Subject.Tag.opened](SelectorReplay.lean) | A computed result tag permits type conversion while the input still fixes the immediate method, fields and recursive calls. | [Equal and distinct tags](../tests/bench/method.rs) |
+| [No.EventText.Subject.Replay.Program.chosen and Tag.Program.chosen](SubjectChoice.lean) | The original opening gives the selected method its declared product, ordered arguments and caller budget. | [Observed choices](CaseMethodCases.lean) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
 | [No.IndexEvents.projected_row and linked_projection](CaseMotive.lean) | Both indexed operators use the source-generated motive product. Substituting another subject in the checked motive body leaves the type unchanged. | [Mixed rows](../tests/events.py) and [source binding](../tests/event_proofs.py) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |

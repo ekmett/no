@@ -78,11 +78,16 @@ def bundle : List Raw → Raw
   | [x] => x
   | x::y::xs => .pair x (bundle (y::xs))
 
-theorem bundle_projection {env : Prefix} {i : Nat} {ts xs : List Raw} {h g a t}
+-- Projection through a right-associated handler tuple. The same route
+-- gives both forward reduction and the evaluator's choice of head.
+theorem bundle_route {rel : Raw → Raw → Prop}
+    (left : ∀ {h a b}, rel h (.pair a b) → rel (.proj true h) a)
+    (right : ∀ {h a b}, rel h (.pair a b) → rel (.proj false h) b)
+    {i : Nat} {ts xs : List Raw} {h g a t}
     (same : ts.length = xs.length)
     (branch : Eliminators.project h i ts = some (g,a))
-    (slot : xs[i]? = some t) (start : Forward env h (bundle xs)) :
-    Forward env g t := by
+    (slot : xs[i]? = some t) (start : rel h (bundle xs)) :
+    rel g t := by
   induction i generalizing h ts xs with
   | zero =>
     cases ts with
@@ -96,7 +101,7 @@ theorem bundle_projection {env : Prefix} {i : Nat} {ts xs : List Raw} {h g a t}
         · cases branch
           exact start
         · cases branch
-          exact .trans (.proj start) .left
+          exact left start
   | succ i ih =>
     cases ts with
     | nil => contradiction
@@ -104,11 +109,19 @@ theorem bundle_projection {env : Prefix} {i : Nat} {ts xs : List Raw} {h g a t}
       cases xs with
       | nil => contradiction
       | cons x xs =>
-        have next : Forward env (.proj false h) (bundle xs) := by
+        have next : rel (.proj false h) (bundle xs) := by
           cases xs with
           | nil => simp at slot
-          | cons => exact .trans (.proj start) .right
+          | cons => exact right start
         exact ih (Nat.succ.inj same) branch slot next
+
+theorem bundle_projection {env : Prefix} {i : Nat} {ts xs : List Raw} {h g a t}
+    (same : ts.length = xs.length)
+    (branch : Eliminators.project h i ts = some (g,a))
+    (slot : xs[i]? = some t) (start : Forward env h (bundle xs)) :
+    Forward env g t :=
+  bundle_route (rel:=Forward env) (fun step => .trans (.proj step) .left)
+    (fun step => .trans (.proj step) .right) same branch slot start
 
 theorem applied {env : Prefix} {a b} (step : Forward env a b) (xs) :
     Forward env (apps a xs) (apps b xs) := by

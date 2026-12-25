@@ -116,6 +116,10 @@ theorem repacked {tape record} (ok : p.opens tape record) :
   have equal := (Boundary.emitted read ready valid).2.1
   exact ⟨inputs,xs,original,ready,equal,by simp [opens,←shown,read,equal,valid]⟩
 
+theorem charges {inputs} (ok : Record.check p.plan inputs = true) :
+    Footprint.Uses p.left Footprint.zero ∧ Footprint.Uses p.right Footprint.zero :=
+  joint_uses (EventProof.accepted ok).2
+
 theorem scopedRuns {inputs a b x y}
     (sound : s.rules.Sound (installed s.h.data))
     (goal : g.goal = products s.scope (.app a b))
@@ -125,8 +129,7 @@ theorem scopedRuns {inputs a b x y}
     InScope (s.signature g) s.scope (.app a b) x p.left ∧
     InScope (s.signature g) s.scope (.app a b) y p.right ∧
     run p.left = run p.right := by
-  obtain ⟨_,paid⟩ := EventProof.accepted ok
-  obtain ⟨l,r⟩ := joint_uses paid
+  obtain ⟨l,r⟩ := p.charges ok
   have first := p.incoming
   have second := p.outgoing
   unfold Site.check at first second

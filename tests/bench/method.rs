@@ -1969,7 +1969,7 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
             } else {
                 "named"
             };
-            named_step(input, rule, &signature, &target, &term, kind)?;
+            named_step(input, rule, &signature, &target, &term, kind, None)?;
         }
     }
 
@@ -1995,16 +1995,28 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
                 q : nat -> type. atYes : q 23. atNo : q {blue}.
                 combine : pi (0 i : nat) {method} q 7."
             );
+            let fork = "{1} (fork {0} {yes} no)";
             let mut check = |target: &str, binders: &str, call: &str, typed: bool| {
-                let term = format!(
-                    "use = {binders}tree_{rule} (j v => {}) {call} <atYes,<atNo,combine>>.",
-                    at("j", "v")
-                );
+                let term = |args: &str| {
+                    format!(
+                        "use = {binders}tree_{rule} (j v => {}) {args} <atYes,<atNo,combine>>.",
+                        at("j", "v")
+                    )
+                };
                 let kind = if typed { "tagged-typed" } else { "tagged" };
-                named_step(input, rule, &signature, target, &term, kind)
+                let again = (rule == "ind" && typed && call == fork)
+                    .then(|| term("{add 0 1} (fork {0} {yes} no)"));
+                named_step(
+                    input,
+                    rule,
+                    &signature,
+                    target,
+                    &term(call),
+                    kind,
+                    again.as_deref(),
+                )
             };
             check("q 23", "", "{0} yes", blue == 23)?;
-            let fork = "{1} (fork {0} {yes} no)";
             if rule == "ind" {
                 check("q 7", "", fork, blue == 23)?;
                 check(
@@ -2030,6 +2042,7 @@ fn named_step(
     target: &str,
     term: &str,
     kind: &str,
+    again: Option<&str>,
 ) -> Result<(), String> {
     let modules = Modules::default();
     let mode = format!("{rule}\n");
@@ -2080,6 +2093,27 @@ fn named_step(
             }
         }
     }
+    // Vary the erased caller index while holding both later observations
+    // byte-identical. A third endpoint uses the correct selected method
+    // on exchanged concrete children, which also passes LF replay.
+    if let Some(other) = again {
+        let alternate = claim.compile_proof(other)?;
+        assert_ne!(alternate, dag);
+        assert_eq!(claim.replay(&alternate)?, 1);
+        let (goal, t) = judgment(&mut k, &alternate)?;
+        let repeated = trace_step(&mut k, t, Stage::Demand)?;
+        assert_eq!(graph(&mut k, goal, repeated.reached)?, alternate);
+        assert_eq!(graph(&mut k, goal, repeated.step.method)?, method);
+        assert_eq!(graph(&mut k, goal, repeated.head)?, wrong[0]);
+        let (arm, mut fields) = spine(&k, repeated.head);
+        fields.swap(1, 2);
+        let changed = apply(&mut k, arm, &fields);
+        wrong.push(graph(&mut k, goal, changed)?);
+        input.push("tagged-repeat", wrong.len(), &source, &dag, &mode);
+        writeln!(input.data, "{alternate}").unwrap();
+    } else {
+        input.push(kind, wrong.len(), &source, &dag, &mode);
+    }
     for altered in &wrong[1..] {
         if kind == "tagged-typed" {
             assert_eq!(claim.replay(altered)?, 1);
@@ -2087,7 +2121,6 @@ fn named_step(
             assert!(claim.replay(altered).is_err());
         }
     }
-    input.push(kind, wrong.len(), &source, &dag, &mode);
     writeln!(input.data, "{method}").unwrap();
     for changed in wrong {
         assert_ne!(changed, method);

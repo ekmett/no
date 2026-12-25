@@ -249,6 +249,47 @@ theorem inferred (ok : infer σ t = some (a,u)) : Has σ t a u := synthesized (p
 
 theorem checked (ok : check σ a t = some u) : Has σ t a u := tested (plain _) ok
 
+-- Expose the actual open operand once. Any replacement function
+-- with that same product receives the same term, grade and flow.
+theorem synth_application {r : Rules} (sound : r.Sound σ.env)
+    (ok : synth r σ (.app t x) = some (a,u)) :
+    ∃ q dom cod v w, synth r σ t = some (.pi q dom cod,v) ∧ Has σ x dom w ∧
+      a = instantiate [x] 0 cod ∧ u = .seq v (Quantitative.arg q w) ∧
+      ∀ h z, synth r σ h = some (.pi q dom cod,z) →
+        synth r σ (.app h x) = some (a,.seq z (Quantitative.arg q w)) := by
+  rw [synth] at ok
+  obtain ⟨⟨ty,v⟩,head,rest⟩ := Option.bind_eq_some_iff.mp ok
+  let arg := fun a => match synth r σ x with
+    | none => r.intro σ a x
+    | some out => fit r σ a out
+  change feed (ty,v) x arg = _ at rest
+  cases ty <;> simp [feed,Signature.push,guard,Option.bind_eq_some_iff] at rest
+  rename_i q dom cod
+  obtain ⟨_,⟨w,accepted,rfl⟩,safe,rfl,rfl⟩ := rest
+  refine ⟨_,_,_,_,_,head,?_,rfl,rfl,?_⟩
+  · rw [←serial_parallel [] dom] at accepted
+    unfold arg at accepted
+    split at accepted
+    · exact sound.introduced accepted
+    · rename_i out hit
+      obtain ⟨_,_⟩ := out
+      exact (synthesized sound hit).meets sound accepted
+  · intro h z same
+    rw [synth,same]
+    change feed (.pi q dom cod,z) x arg = _
+    simp [feed,Signature.push,guard,accepted,safe,Spine.ty]
+
+theorem test_result {r : Rules} (ok : test r σ a t = some u) :
+    ∃ ty, synth r σ t = some (ty,u) ∧
+      ∀ h z, synth r σ h = some (ty,z) → test r σ a h = some z := by
+  obtain ⟨⟨ty,v⟩,hit,same⟩ := Option.bind_eq_some_iff.mp ok
+  simp [fit] at same
+  obtain ⟨eq,rfl⟩ := same
+  exact ⟨ty,hit,fun _ _ next => by simp [test,next,fit,eq]⟩
+
+#print axioms synth_application
+#print axioms test_result
+
 def wrap (bs : Telescope) (u : Flow) :=
   bs.foldr (fun b rest => Quantitative.scope b.1 rest) u
 

@@ -1,5 +1,5 @@
 import CaseChain
-import SelectorReplay
+import SubjectChoice
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -442,8 +442,9 @@ private def prepare (tagged : Bool) (src dag actual : String) (mode : Eliminator
   let p ← Replay.program src dag actual mode
   return ⟨_,_,p.step⟩
 
-private def openings (tagged : Bool) (src dag actual : String) (mode : Eliminators.Rule) :
-    Option (Replay.Site × EventText.Subject.Graph × (String → Bool)) := do
+private def openings (tagged : Bool) (src dag actual : String) (mode : Eliminators.Rule)
+    (repeatAt : Option String) :
+    Option (Replay.Site × EventText.Subject.Graph × (String → Bool) × (String → Bool)) := do
   let ⟨site,g,p⟩ ← prepare tagged src dag actual mode
   let opens := if tagged then Tag.opens else Replay.opens
   let tape := Compare.render p.plan
@@ -461,7 +462,13 @@ private def openings (tagged : Bool) (src dag actual : String) (mode : Eliminato
   let fresh := src ++ " "
   let _ ← prepare tagged fresh dag actual mode
   guard (!opens fresh dag actual mode tape small)
-  return (site,g,fun changed => opens src dag changed mode tape small)
+  if let some caller := repeatAt then
+    let ⟨_,_,again⟩ ← prepare tagged src caller actual mode
+    let other := Compare.render again.plan
+    guard (caller ≠ dag ∧ other ≠ tape ∧ again.selected = p.selected)
+    guard (opens src caller actual mode other small)
+    guard (!opens src caller actual mode tape small && !opens src dag actual mode other small)
+  return (site,g,(fun changed => opens src dag changed mode tape small),p.matchesSelection)
 
 -- A source-level predicate retains the subject. A legitimate
 -- neutral result still requires a checked input and a real open call.
@@ -475,22 +482,25 @@ private def named (src dag rule kind : String) (n : Nat) : Reader Unit := do
     guard (seen none && !seen (some dag))
     guard (EventText.Subject.Replay.program src dag dag mode).isNone
     return ()
+  let repeatAt ← if kind == "tagged-repeat" then some <$> graph else pure none
   let actual ← graph
   let tagged := kind != "named"
   guard (seen (some actual) == !tagged && !seen none)
-  let (s,input,reuse) ← liftM (openings tagged src dag actual mode)
+  let (s,input,reuse,selected) ← liftM (openings tagged src dag actual mode repeatAt)
   for i in [:n] do
     let changed ← graph
-    let g ← liftM (EventText.Subject.read s.h s.extra changed)
-    guard (g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = input.binders)
     guard (!seen (some changed) && !reuse changed)
     guard (prepare tagged src dag changed mode).isNone
-    -- The premature projection always type-checks. Some closed
-    -- alternatives can also exchange fields or hypotheses while
-    -- preserving their types. Rust replay checked the same distinction.
-    let typed := s.check input g.term
-    guard (typed.isSome == (i == 0 || kind == "tagged-typed"))
-    if let some u := typed then guard (Usage.run u [] = some [])
+    -- The first alternative is the actual method after projection.
+    -- Its typing and use follow from the same opening. Independently
+    -- check LF eligibility only for the deliberately altered terms.
+    guard (selected changed == (i == 0))
+    if i > 0 then
+      let g ← liftM (EventText.Subject.read s.h s.extra changed)
+      guard (g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = input.binders)
+      let typed := s.check input g.term
+      guard (typed.isSome == (kind == "tagged-typed" || repeatAt.isSome))
+      if let some u := typed then guard (Usage.run u [] = some [])
 
 end
 
@@ -499,7 +509,7 @@ private def comparison : Reader Nat := do
   let some n := count.toNat? | failure
   let src ← takeBlock
   let dag ← graph
-  if ["named","named-stuck","tagged","tagged-typed"].contains kind then
+  if ["named","named-stuck","tagged","tagged-typed","tagged-repeat"].contains kind then
     guard ((kind == "named-stuck") == (n == 0))
     named src dag (← takeBlock) kind n
     return n

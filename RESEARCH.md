@@ -275,7 +275,9 @@ each recursive child in an induction method. The selector keeps
 the child's own indices and the hypothesis inherits its grade.
 [Replay with computed tags](formal/SelectorReplay.lean) checks the
 original projection and arguments even when two methods have the
-same result type.
+same result type. [Selection of a named method](formal/SubjectChoice.lean)
+reuses the opening for the original caller and preserves each
+operand's type and charge, including open recursive calls.
 Extend these certificates to checked method bodies and the
 independent Core replay.
 Other source declarations still need their own interpretation.
