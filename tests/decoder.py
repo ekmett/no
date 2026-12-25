@@ -200,8 +200,9 @@ with tempfile.TemporaryDirectory() as directory:
     # to each actual integer, including when its label exceeds a machine word.
     certificate=Path(directory)/"draw.proof"
     translated=set()
-    for middle in (-1, -2**260, 2**260):
-        family=(f"s : int -> type. witness : pi (0 x : int). "
+    for sort,middle in [("int",-1), ("int",-2**260), ("int",2**260),
+                        ("nat",2**64-1), ("nat",2**260)]:
+        family=(f"s : {sort} -> type. witness : pi (0 x : {sort}). "
                 f"lt {middle-2} x -> lt x {middle+2} -> s x. ")
         src=family+"%query all s _."
         weights=["--weight",f"{middle}=2"]
@@ -211,6 +212,7 @@ with tempfile.TemporaryDirectory() as directory:
         partition(rows)
         draws=[]
         for bits,left,right,answer in map(bounded,rows):
+            assert answer.startswith("s "), (sort, middle, answer)
             offset=int(answer.split()[1].strip("()"))-middle
             draws.append((bits,left,right,offset))
             # The proof at this address must check for this particular result.

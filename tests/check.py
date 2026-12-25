@@ -128,15 +128,26 @@ computed = "%rule go : r (sub 6 4). %query r _."
 assert run(computed) == ["r 2"]
 assert "unsupported AIR operator" in run(computed, "--air", "16", error=True)[0]
 
-# An integer's finite search domain is determined by its endpoints.
-# Translating both endpoints must translate all answers, even through zero.
-for origin in (-2**300, -2, 0, 2**300):
+# Translate bounds and holes together. Both sorts enumerate the same
+# nonnegative windows, including the step across the machine-word boundary.
+for origin in (-2**300, -2, 0, 8, 2**64-2, 2**300):
     lo, hi = origin-1, origin+4
-    bounded = f"""window : int -> type.
-       point : pi (0 x : int). lt {lo} x -> lt x {hi} -> ne x {origin} -> window x.
-       %query all window _."""
-    expected = [f"window {number(x)}" for x in range(lo+1, hi) if x != origin]
-    assert sorted(run(bounded)) == sorted(expected)
+    for sort in (("int", "nat") if lo >= 0 else ("int",)):
+        bounded = f"""window : {sort} -> type.
+           point : pi (0 x : {sort}). lt {lo} x -> lt x {hi} -> ne x {origin} -> window x.
+           %query all window _."""
+        expected = [f"window {number(x)}" for x in range(lo+1, hi) if x != origin]
+        assert sorted(run(bounded)) == sorted(expected), (sort, origin)
+
+# An inclusive endpoint can itself be the largest machine word. Splitting
+# the bounds between aliased variables still intersects them on that value.
+for n in (2**64-1, 2**300):
+    assert run(f"%query all between {n} {n} _.") == [f"between {n} {n} {n}"]
+    shared = f"%rule r : {n-1} < X -> {n+1} > Y -> span X Y. %query all span I I."
+    assert run(shared) == [f"span {n} {n}"]
+    shifted = f"%rule r : between {n-1} {n} (X+1) -> offset X. %query all offset _."
+    assert sorted(run(shifted)) == sorted(f"offset {x}" for x in range(n-2, n))
+
 for guard in ("lt x 2", "lt x 0", "lt -3 x"):
     assert run(f"""partialWindow : int -> type.
        point : pi (0 x : int). {guard} -> partialWindow x.
@@ -177,6 +188,10 @@ shifted = """sq : nat -> int -> type.
     sqI : pi (0 x : nat). sq x (mul (sub x 10) (sub x 10)).
     %query all sq _ 4."""
 assert sorted(run(shifted)) == sorted(["sq 8 4", "sq 12 4"])
+# Explicit bounds also determine the roots of an untyped equation.
+for lo, hi in [(-3, 3), (-3, -1), (-1, 3)]:
+    square = f"%rule sqI : between {number(lo)} {number(hi)} X -> X*X=4 -> sq X. %query all sq _."
+    assert run(square) == [f"sq {number(x)}" for x in range(lo, hi+1) if x*x == 4]
 print("Signed LF: casts, interval translation, aliasing and inverse squares passed")
 
 

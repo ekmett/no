@@ -1,16 +1,47 @@
-//! Exact bounds for signed variables. The lower and upper bounds are
-//! independently optional. Translation by k changes the base by k, leaving
-//! the offsets (and hence the shape of the search tree) unchanged.
-use super::{one, Domain, Pool, Word};
+//! Closed integer intervals with holes. Intersect constraints at the
+//! representative, regardless of whether a value fits in a machine word.
+//! Only the width of a finite search window needs to fit in an index.
+use super::{one, zero, Pool, Word};
 
-#[derive(Default)]
-pub(super) struct IntegerDomain {
+/// A free untyped input defaults to a nonnegative enumeration. A computed
+/// value can be negative. Neither convention is evidence about a variable.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Origin {
+    #[default]
+    Input,
+    Computed,
+    Signed,
+}
+
+#[derive(Default, Clone, PartialEq, Eq)]
+pub(super) struct Domain {
     low: Option<Word>,
     high: Option<Word>,
     excluded: Vec<Word>,
+    origin: Origin,
 }
 
-impl IntegerDomain {
+pub(super) struct Window {
+    pub base: Word,
+    pub high: usize,
+    pub excluded: Vec<usize>,
+}
+
+impl Domain {
+    pub fn signed(&mut self) {
+        self.origin = Origin::Signed;
+    }
+    pub fn computed(&mut self) {
+        if self.origin == Origin::Input {
+            self.origin = Origin::Computed;
+        }
+    }
+    pub fn signed_roots(&self, p: &Pool) -> bool {
+        self.origin == Origin::Signed || self.low.is_some_and(|l| p.negative(l))
+    }
+    pub fn bounded_below(&self) -> bool {
+        self.low.is_some()
+    }
     pub fn lower(&mut self, p: &Pool, v: Word) {
         if self.low.is_none_or(|old| p.less(old, v)) {
             self.low = Some(v);
@@ -20,6 +51,9 @@ impl IntegerDomain {
         if self.high.is_none_or(|old| p.less(v, old)) {
             self.high = Some(v);
         }
+    }
+    pub fn exclude(&mut self, values: &[Word]) {
+        self.excluded.extend_from_slice(values);
     }
     pub fn compare(&mut self, p: &mut Pool, op: &str, reversed: bool, mut n: Word) {
         let strict = matches!(op, "<" | ">");
@@ -37,19 +71,6 @@ impl IntegerDomain {
             self.lower(p, n);
         }
     }
-
-    // A shared natural argument or a permutation can further restrict
-    // the same representative. The absent upper endpoint is not a word.
-    pub fn intersect(&mut self, p: &Pool, d: &Domain) {
-        if let Some(low) = d.low {
-            self.lower(p, Word::small(low));
-        }
-        if d.high != usize::MAX {
-            self.upper(p, Word::small(d.high));
-        }
-        self.excluded
-            .extend(d.excluded.iter().copied().map(Word::small));
-    }
     pub fn empty(&self, p: &Pool) -> bool {
         matches!((self.low, self.high), (Some(l), Some(h)) if p.less(h, l))
     }
@@ -59,28 +80,56 @@ impl IntegerDomain {
             && !self.excluded.contains(&x)
     }
 
-    // x belongs to this finite interval iff x = base + i for an allowed
-    // index i. Convert only differences to indices, never the endpoints.
-    pub fn offsets(&self, p: &mut Pool) -> Option<(Word, Domain)> {
-        let base = self.low?;
-        let mut span = self.high?;
-        p.sub(&mut span, base);
-        let high = span.index_value()?;
-        let mut excluded = Vec::new();
-        for &n in &self.excluded {
-            let mut offset = n;
-            p.sub(&mut offset, base);
-            if let Some(i) = offset.index_value() {
-                excluded.push(i);
-            }
+    // x is an allowed candidate iff x = base + i for an included offset i.
+    // A uniform translation thus preserves branch order and address shape.
+    pub fn window(&self, p: &mut Pool) -> Option<Window> {
+        let low = self
+            .low
+            .or_else(|| (self.origin == Origin::Input).then(zero))?;
+        let high = self.high?;
+        let high = distance(p, low, high)?;
+        if high > 100_000 {
+            return None;
         }
-        Some((
-            base,
-            Domain {
-                low: Some(0),
-                high,
-                excluded,
-            },
-        ))
+        let mut excluded: Vec<_> = self
+            .excluded
+            .iter()
+            .filter_map(|&v| distance(p, low, v).filter(|&i| i <= high))
+            .collect();
+        excluded.sort_unstable();
+        excluded.dedup();
+        Some(Window {
+            base: low,
+            high,
+            excluded,
+        })
+    }
+    pub fn defer_square(&self) -> bool {
+        self.origin == Origin::Computed && !self.bounded_below()
+    }
+}
+
+// Small inputs, including permutations, use machine subtraction directly.
+fn distance(p: &mut Pool, base: Word, mut end: Word) -> Option<usize> {
+    if let (Some(l), Some(h)) = (base.index_value(), end.index_value()) {
+        return h.checked_sub(l);
+    }
+    p.sub(&mut end, base);
+    end.index_value()
+}
+
+impl Window {
+    pub fn len(&self) -> usize {
+        self.high + 1 - self.excluded.len()
+    }
+    pub fn offsets(&self) -> Vec<usize> {
+        let mut values = Vec::with_capacity(self.len());
+        let mut next = 0;
+        for &hole in &self.excluded {
+            values.extend(next..hole);
+            next = hole + 1;
+        }
+        values.extend(next..=self.high);
+        values
     }
 }

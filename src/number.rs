@@ -192,6 +192,22 @@ impl Pool {
     pub fn negative(&self, w: Word) -> bool {
         w.escaped() && self.values[w.0[0] as usize].negative
     }
+    // Only the low limb contributes modulo 64. A pooled word stores
+    // an index, so read the signed magnitude without copying its limbs.
+    pub fn residue64(&self, w: Word) -> u32 {
+        let low = if w.escaped() {
+            let big = &self.values[w.0[0] as usize];
+            let digit = big.value.digits()[0]; // zero is always inline
+            if big.negative {
+                digit.wrapping_neg()
+            } else {
+                digit
+            }
+        } else {
+            w.0[0] as u32
+        };
+        low % 64
+    }
     fn magnitude(&self, w: Word) -> Nat {
         if w.escaped() {
             self.values[w.0[0] as usize].value.clone()

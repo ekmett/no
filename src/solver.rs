@@ -13,8 +13,8 @@ use crate::lf::{Binder, Kernel};
 use crate::number::{one, zero, Pool, Word};
 pub use checkpoint::Cache;
 use checkpoint::Choice;
-use integer_domain::IntegerDomain;
-use std::collections::HashMap;
+use integer_domain::{Domain, Window};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 enum Goal {
@@ -903,20 +903,184 @@ impl State {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Domain {
-    // A computed value may be negative. An upper bound alone does
-    // not give it a finite natural domain.
-    low: Option<usize>,
-    high: usize,
-    excluded: Vec<usize>,
+// Collect all information for a choice at one fixed point. Domains are
+// sparse but visited in heap order, preserving the tie break for decoding.
+type Domains = BTreeMap<Id, Domain>;
+
+struct Permutation {
+    goal: Id,
+    free: Vec<Id>,
+    used: Vec<usize>,
+    size: usize,
 }
-impl Domain {
-    fn lower(&mut self, n: usize) {
-        self.low = Some(self.low.unwrap_or(0).max(n));
+
+#[derive(Default)]
+struct Constraints {
+    bounds: Domains,
+    groups: Vec<Permutation>,
+    square: Option<(Id, Word)>,
+    arithmetic: bool,
+}
+
+impl Constraints {
+    fn definition(&mut self, s: &State, p: &mut Pool, output: Id, rhs: Id) {
+        let Term::Call(f, args) = &s.heap[rhs] else {
+            return;
+        };
+        let output = s.get(output);
+        if s.free(output) {
+            self.bounds.entry(output).or_default().computed();
+        }
+        if signed_arithmetic(f, args.len()).is_some() {
+            for &id in args.iter().chain(std::iter::once(&output)) {
+                if s.free(id) {
+                    self.bounds.entry(s.get(id)).or_default().signed();
+                }
+            }
+        }
+        let [x, y] = args[..] else { return };
+        let op = arithmetic(f, 2);
+        self.arithmetic |= matches!(op, Some("+" | "-" | "*"));
+        if s.free(x)
+            && ((op == Some("*") && s.get(x) == s.get(y))
+                || (f == "**" && s.index(y, p) == Some(2)))
+        {
+            if let Some(target) = s.num(output, p) {
+                self.square = Some((s.get(x), target));
+                self.bounds.entry(s.get(x)).or_default();
+            }
+        }
     }
-    fn allows(&self, n: usize) -> bool {
-        self.low.unwrap_or(0) <= n && n <= self.high && !self.excluded.contains(&n)
+
+    fn cells(&mut self, s: &State, p: &mut Pool, goal: Id, xs: &[Id], permutation: bool) {
+        let mut free = Vec::new();
+        let mut used = Vec::new();
+        for &id in xs {
+            if s.free(id) {
+                free.push(s.get(id));
+            } else if let Some(v) = s.num(id, p) {
+                used.push(v);
+            }
+        }
+        for &id in &free {
+            let d = self.bounds.entry(id).or_default();
+            if permutation {
+                d.lower(p, one());
+                d.upper(p, Word::small(xs.len()));
+            }
+            d.exclude(&used);
+        }
+        if permutation && used.len() + free.len() == xs.len() {
+            // cells() has checked every occupied value against 1..=size.
+            self.groups.push(Permutation {
+                goal,
+                free,
+                used: used.into_iter().map(|v| v.index_value().unwrap()).collect(),
+                size: xs.len(),
+            });
+        }
+    }
+
+    fn collect(s: &State, p: &mut Pool, prog: &Program) -> Self {
+        let mut constraints = Self::default();
+        for &job in &s.delayed {
+            let Goal::Run(i) = job else { continue };
+            let (name, a) = match &s.heap[s.get(i)] {
+                Term::Define(v, rhs) => {
+                    constraints.definition(s, p, *v, *rhs);
+                    continue;
+                }
+                Term::Call(name, a) => (name, a),
+                _ => continue,
+            };
+            if matches!(name.as_str(), "$integer" | "int_lt" | "int_ne") {
+                for &id in a {
+                    if s.free(id) {
+                        constraints.bounds.entry(s.get(id)).or_default().signed();
+                    }
+                }
+            }
+            let op = if prog.fused(name, a.len()) {
+                "$cells"
+            } else {
+                scalar_op(name)
+            };
+            match (op, &a[..]) {
+                ("natural", &[v]) if s.free(v) => constraints
+                    .bounds
+                    .entry(s.get(v))
+                    .or_default()
+                    .lower(p, zero()),
+                ("between", &[l, h, v]) if s.free(v) => {
+                    let domain = constraints.bounds.entry(s.get(v)).or_default();
+                    if let Some(n) = s.num(l, p) {
+                        domain.lower(p, n);
+                    }
+                    if let Some(n) = s.num(h, p) {
+                        domain.upper(p, n);
+                    }
+                }
+                ("<" | ">" | "<=" | ">=" | "!=" | "neq", &[x, y]) => {
+                    let (v, n, rev) = if s.free(x) {
+                        (x, y, false)
+                    } else {
+                        (y, x, true)
+                    };
+                    if s.free(v) {
+                        if let Some(n) = s.num(n, p) {
+                            constraints
+                                .bounds
+                                .entry(s.get(v))
+                                .or_default()
+                                .compare(p, op, rev, n);
+                        }
+                    }
+                }
+                ("$cells", xs) => constraints.cells(s, p, i, xs, true),
+                ("all_distinct", &[xs]) | ("permutation", &[_, xs]) => {
+                    if let List::Ready(cells) = s.list(xs) {
+                        constraints.cells(s, p, i, &cells, op == "permutation");
+                    }
+                }
+                _ => (),
+            }
+        }
+        constraints
+    }
+
+    fn support(&self, p: &Pool, mut db: Option<&mut db::Db>) -> db::Support {
+        use db::Support;
+        if let Some(db) = db.as_deref_mut() {
+            db.advance();
+        }
+        for Permutation {
+            goal,
+            free,
+            used,
+            size,
+        } in &self.groups
+        {
+            if let Some(db) = db.as_deref_mut().filter(|_| (1..=64).contains(size)) {
+                match db.support(*goal, free, used, *size, &self.bounds, p) {
+                    Support::Stable => continue,
+                    result => return result,
+                }
+            }
+            for v in 1..=*size {
+                if !used.contains(&v) {
+                    let mut support = free
+                        .iter()
+                        .filter(|&&i| self.bounds[&i].allows(p, Word::small(v)));
+                    let Some(&id) = support.next() else {
+                        return Support::Missing;
+                    };
+                    if support.next().is_none() {
+                        return Support::Forced(id, v);
+                    }
+                }
+            }
+        }
+        Support::Stable
     }
 }
 
@@ -957,184 +1121,20 @@ impl State {
         true
     }
 
-    // Collect finite domains after deterministic goals reach a fixed point.
-    // A permutation is a complete all-different group over 1..n.
     fn choose(
         &mut self,
         p: &mut Pool,
         prog: &Program,
         decoded: bool,
-        mut db: Option<&mut db::Db>,
+        db: Option<&mut db::Db>,
     ) -> Step {
-        let mut bounds = vec![
-            Domain {
-                low: Some(0),
-                high: usize::MAX,
-                excluded: Vec::new()
-            };
-            self.heap.len()
-        ];
-        // Give finite input domains priority over inverting a square.
-        // Otherwise taking only the principal root of (x-5)^2 loses x=2.
-        let mut square = None;
-        let mut check_residues = false;
-        // Discover the sort before collecting bounds. A signed value has no
-        // implicit lower endpoint, even when an upper bound appears first.
-        // Use the same representative throughout, including aliased inputs.
-        let mut integers = HashMap::<Id, IntegerDomain>::new();
-        for job in &self.delayed {
-            let Goal::Run(i) = *job else {
-                continue;
-            };
-            if let Term::Call(name, args) = &self.heap[self.get(i)] {
-                if matches!(name.as_str(), "$integer" | "int_lt" | "int_ne") {
-                    for &x in args {
-                        if self.free(x) {
-                            integers.entry(self.get(x)).or_default();
-                        }
-                    }
-                }
-                continue;
-            }
-            let Term::Define(v, expr) = self.heap[i] else {
-                continue;
-            };
-            bounds[self.get(v)].low = None;
-            let Term::Call(f, a) = &self.heap[expr] else {
-                continue;
-            };
-            check_residues |= !decoded && matches!(f.as_str(), "+" | "*");
-            let op = arithmetic(f, a.len());
-            if signed_arithmetic(f, a.len()).is_some() {
-                for &x in a.iter().chain(std::iter::once(&v)) {
-                    if self.free(x) {
-                        integers.entry(self.get(x)).or_default();
-                    }
-                }
-            }
-            if a.len() == 2
-                && self.free(a[0])
-                && ((op == Some("*") && self.get(a[0]) == self.get(a[1]))
-                    || (f == "**" && self.index(a[1], p) == Some(2)))
-            {
-                if let Some(target) = self.num(v, p) {
-                    square = Some((self.get(a[0]), target));
-                }
-            }
+        let c = Constraints::collect(self, p, prog);
+        if c.bounds.values().any(|d| d.empty(p)) {
+            return Step::Fail;
         }
-        for &id in integers.keys() {
-            bounds[id].low = None;
-        }
-        let mut groups = Vec::new();
-        let mut intervals = Vec::new();
-        for job in &self.delayed {
-            let Goal::Run(i) = *job else {
-                continue;
-            };
-            let Term::Call(name, a) = &self.heap[self.get(i)] else {
-                continue;
-            };
-            let name = if prog.fused(name, a.len()) {
-                "$cells"
-            } else {
-                scalar_op(name)
-            };
-            match name {
-                "natural" => bounds[self.get(a[0])].lower(0),
-                "between" => {
-                    let (Some(l), Some(h)) = (self.num(a[0], p), self.num(a[1], p)) else {
-                        continue;
-                    };
-                    let id = self.get(a[2]);
-                    if let Some(integer) = integers.get_mut(&id) {
-                        integer.lower(p, l);
-                        integer.upper(p, h);
-                        continue;
-                    }
-                    let (Some(l), Some(h)) = (l.index_value(), h.index_value()) else {
-                        continue;
-                    };
-                    let d = &mut bounds[id];
-                    d.lower(l);
-                    d.high = d.high.min(h);
-                    if check_residues && self.free(id) {
-                        intervals.push(id);
-                    }
-                }
-                ">" | "<" | ">=" | "<=" | "!=" | "neq" => {
-                    let (v, n, rev) = if self.free(a[0]) {
-                        (a[0], a[1], false)
-                    } else {
-                        (a[1], a[0], true)
-                    };
-                    let Some(endpoint) = self.num(n, p) else {
-                        continue;
-                    };
-                    if let Some(integer) = integers.get_mut(&self.get(v)) {
-                        integer.compare(p, name, rev, endpoint);
-                        continue;
-                    }
-                    let Some(b) = endpoint.index_value() else {
-                        continue;
-                    };
-                    let d = &mut bounds[self.get(v)];
-                    let strict = name == "<" || name == ">";
-                    if name == "!=" || name == "neq" {
-                        d.excluded.push(b);
-                    } else if (name == "<" || name == "<=") != rev {
-                        if strict && b == 0 {
-                            if d.low.is_some() {
-                                return Step::Fail;
-                            }
-                            continue;
-                        }
-                        d.high = d.high.min(b - if strict { 1 } else { 0 });
-                    } else {
-                        d.lower(b.saturating_add(if strict { 1 } else { 0 }));
-                    }
-                }
-                "all_distinct" | "permutation" | "$cells" => {
-                    let perm = name != "all_distinct";
-                    let xs = if name == "$cells" {
-                        a.clone()
-                    } else {
-                        let List::Ready(xs) = self.list(a[if perm { 1 } else { 0 }]) else {
-                            continue;
-                        };
-                        xs
-                    };
-                    let mut free = Vec::new();
-                    let mut used = Vec::new();
-                    for &id in &xs {
-                        if self.free(id) {
-                            free.push(self.get(id));
-                        } else if let Some(v) = self.index(id, p) {
-                            used.push(v);
-                        }
-                    }
-                    for &id in &free {
-                        let d = &mut bounds[id];
-                        if perm {
-                            d.lower(1);
-                            d.high = d.high.min(xs.len());
-                        }
-                        d.excluded.extend_from_slice(&used);
-                    }
-                    if perm && used.len() + free.len() == xs.len() {
-                        groups.push((i, free, used, xs.len()));
-                    }
-                }
-                _ => (),
-            }
-        }
-        for (&id, d) in &mut integers {
-            d.intersect(p, &bounds[id]);
-            if d.empty(p) {
-                return Step::Fail;
-            }
-        }
-        if let Some((id, target)) = square {
-            if let Some(d) = integers.get(&id) {
+        if let Some((id, target)) = c.square {
+            let d = &c.bounds[&id];
+            if d.signed_roots(p) {
                 let Some(root) = p.square_root(target) else {
                     return Step::Fail;
                 };
@@ -1150,94 +1150,41 @@ impl State {
                 return Step::Enumerate(id, Candidates::Roots(roots), None);
             }
         }
-        // Hidden singles are forced by the coverage half of permutation.
-        if let Some(db) = db.as_deref_mut() {
-            db.advance();
-        }
-        for (goal, free, used, n) in &groups {
-            if let Some(db) = db.as_deref_mut().filter(|_| (1..=64).contains(n)) {
-                match db.support(*goal, free, used, *n, &bounds) {
-                    db::Support::Stable => continue,
-                    db::Support::Missing => return Step::Fail,
-                    db::Support::Forced(id, v) => {
-                        self.assign(id, Word::small(v));
-                        return Step::Done;
-                    }
-                }
-            }
-            for v in 1..=*n {
-                if used.contains(&v) {
-                    continue;
-                }
-                let mut possible = 0;
-                let mut at = 0;
-                for &id in free {
-                    if bounds[id].allows(v) {
-                        at = id;
-                        possible += 1;
-                    }
-                }
-                if possible == 0 {
-                    return Step::Fail;
-                }
-                if possible == 1 {
-                    self.assign(at, Word::small(v));
-                    return Step::Done;
-                }
-            }
-        }
-        let mut best = usize::MAX;
-        let mut candidates = Vec::new();
-        let mut base = zero();
-        for (i, d) in bounds.iter().enumerate() {
-            if !matches!(self.heap[i], Term::Free) {
-                continue;
-            }
-            let translated;
-            let (origin, d) = if let Some(integer) = integers.get(&i) {
-                let Some((origin, offsets)) = integer.offsets(p) else {
-                    continue;
-                };
-                translated = offsets;
-                (origin, &translated)
-            } else {
-                (zero(), d)
-            };
-            let Some(low) = d.low else {
-                continue;
-            };
-            if low > d.high {
-                return Step::Fail;
-            }
-            if d.high == usize::MAX || d.high - low > 100_000 {
-                continue;
-            }
-            let mut values = Vec::new();
-            for v in low..=d.high {
-                if d.allows(v) {
-                    values.push(v);
-                }
-                if best != usize::MAX && values.len() >= candidates.len() {
-                    break;
-                }
-            }
-            if values.is_empty() {
-                return Step::Fail;
-            }
-            if values.len() == 1 {
-                let mut value = Word::small(values[0]);
-                p.add(&mut value, origin);
-                self.assign(i, value);
+        match c.support(p, db) {
+            db::Support::Stable => (),
+            db::Support::Missing => return Step::Fail,
+            db::Support::Forced(id, v) => {
+                self.assign(id, Word::small(v));
                 return Step::Done;
             }
-            if best == usize::MAX || values.len() < candidates.len() {
-                best = i;
-                candidates = values;
-                base = origin;
+        }
+
+        let mut best: Option<(Id, Window)> = None;
+        let mut masks = residues::Support::default();
+        for (&id, d) in &c.bounds {
+            let Some(w) = d.window(p) else { continue };
+            if w.len() == 0 {
+                return Step::Fail;
+            }
+            if w.len() == 1 {
+                let mut v = Word::small(w.offsets()[0]);
+                p.add(&mut v, w.base);
+                self.assign(id, v);
+                return Step::Done;
+            }
+            // Even a dead subtree has a decoder address. Only plain DFS
+            // may reject it. An assumed lower bound is never a residue fact.
+            if !decoded && c.arithmetic && d.bounded_below() && w.high < residues::PERIOD {
+                masks.seed(id, p.residue64(w.base), w.high, &w.excluded);
+            }
+            if best.as_ref().is_none_or(|(_, old)| w.len() < old.len()) {
+                best = Some((id, w));
             }
         }
-        if let Some((id, target)) = square {
-            if best == usize::MAX || bounds[self.get(id)].low.is_some() {
+        // Prefer finite inputs over inverting a square of a computed
+        // intermediate. The principal root of (x-5)^2=9 loses x=2.
+        if let Some((id, target)) = c.square {
+            if best.is_none() || !c.bounds[&id].defer_square() {
                 let Some(root) = p.square_root(target) else {
                     return Step::Fail;
                 };
@@ -1245,19 +1192,17 @@ impl State {
                 return Step::Done;
             }
         }
-        if best == usize::MAX {
-            if self.only_unused_definitions() {
-                self.delayed.clear();
-                return Step::Done;
+        if let Some((id, w)) = best {
+            if !masks.is_empty() && !self.residue_support(p, masks) {
+                return Step::Fail;
             }
-            return Step::Wait;
+            Step::Enumerate(id, Candidates::Offsets(w.base, w.offsets()), None)
+        } else if self.only_unused_definitions() {
+            self.delayed.clear();
+            Step::Done
+        } else {
+            Step::Wait
         }
-        // Only plain DFS may skip a subtree. Even a dead branch has a bit
-        // address during decoding, including cold runs without a database.
-        if !intervals.is_empty() && !self.residue_support(&bounds, &intervals) {
-            return Step::Fail;
-        }
-        Step::Enumerate(best, Candidates::Offsets(base, candidates), None)
     }
 }
 

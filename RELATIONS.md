@@ -149,9 +149,12 @@ point : pi (0 x : int). lt -3 x -> lt x 2 -> ne x 0 -> near x.
 
 The answers are `near (-2)`, `near (-1)` and `near 1`. Shifting both
 bounds and the excluded value by the same amount shifts every answer
-by that amount. The endpoints can be arbitrarily large. The current
-solver enumerates intervals with `high - low ≤ 100,000`, using inclusive
-endpoints before exclusions.
+by that amount. For both `nat` and `int`, the [domain](src/integer_domain.rs)
+intersects exact bounds and combines exclusions at each shared variable.
+Only offsets from the lower bound need to fit in a machine word. Even
+`%query all between 18446744073709551615 18446744073709551616 _.`
+has just two candidates. Enumeration currently requires
+`high - low ≤ 100,000` on the inclusive interval before exclusions.
 
 An upper bound alone leaves infinitely many integers below it. If no
 other constraint determines the value or bounds the search, the query
@@ -256,13 +259,19 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can
-[check residues](src/residues.rs) of delayed sums and products. For any
+[check residues](src/residues.rs) of delayed sums, differences and products. For any
 solution `v`, each mask for a variable `X` must contain `v(X) mod m`,
 where `m` is the chosen modulus (currently 64).
-Addition and multiplication commute with reduction, so the solver can
+Addition, subtraction and multiplication commute with reduction, so the solver can
 intersect the masks produced by several equations for one variable.
 For example, `S = 2*X` and `S = 2*Y+1` have disjoint residues even
 when their ranges overlap.
+
+On a bounded interval of at most `m` integers, each residue has a unique
+representative or none. The solver can remove holes before rotating the mask
+by the lower bound, even for negative or multiword endpoints. A wider interval
+starts with all residues. The fallback enumeration of untyped inputs from
+zero supplies no lower-bound evidence for rejection.
 
 An empty intersection rules out the whole branch. Unsupported operations
 or expensive products can leave extra possibilities. Surviving branches
@@ -436,4 +445,6 @@ A bounded input can be enumerated before taking an inverse square. Both
 2 and 8 solve `between 0 10 X -> (X-5)**2 = 9`. When inverting `mul x x`
 in a constructor index, search tries the nonnegative square root for
 `x : nat` and both signs for `x : int`, subject to the other constraints.
+An untyped input with no lower bound defaults to the nonnegative root.
+Explicit bounds such as `between (-3) 3 X` allow both signs.
 Zero has a single preimage. Exact arithmetic uses growable limbs.

@@ -1,90 +1,94 @@
-//! A single forward sweep of delayed arithmetic before DFS branches.
-//! For every solution v, bit (v[i] mod 64) belongs to the mask of i.
-//! Reduction commutes with + and *, so taking the Cartesian image preserves
-//! this invariant, even for aliased operands. Every definition of an output
-//! must hold, hence masks meet by intersection. Only emptiness refutes.
-use super::{Domain, Goal, Id, State, Term};
+//! One forward sweep before DFS branches. Every solution v must retain
+//! bit (v[i] mod 64) in mask i. Reduction commutes with +, - and *, so
+//! the Cartesian image is sound even for shared inputs. Definitions of
+//! the same output meet by intersection. Only emptiness refutes.
+use super::{arithmetic, Goal, Id, Pool, State, Term};
 use std::collections::HashMap;
 
-fn bit(v: usize) -> u64 {
-    1u64.rotate_left(v as u32)
-}
+pub(super) const PERIOD: usize = u64::BITS as usize;
 
-fn interval(d: &Domain) -> u64 {
-    let Some(lo) = d.low else {
-        return u64::MAX;
-    };
-    if lo > d.high {
-        return 0;
+#[derive(Default)]
+pub(super) struct Support(HashMap<Id, u64>);
+
+impl Support {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
-    if d.high - lo >= 64 {
-        return u64::MAX;
+
+    // Translating an interval rotates its mask. Delete holes before
+    // rotating, while each offset still has a unique representative.
+    pub fn seed(&mut self, id: Id, base: u32, high: usize, excluded: &[usize]) {
+        if high >= PERIOD {
+            return;
+        }
+        let mut mask = u64::MAX >> (PERIOD - 1 - high);
+        for &i in excluded {
+            if i <= high {
+                mask &= !(1 << i);
+            }
+        }
+        self.0.insert(id, mask.rotate_left(base));
     }
-    // A hole removes a residue only if its representative is unique.
-    let mut mask = (u64::MAX >> (63 - (d.high - lo))).rotate_left(lo as u32);
-    for &v in &d.excluded {
-        if lo <= v && v <= d.high {
-            mask &= !bit(v);
+
+    fn lookup(&self, s: &State, p: &Pool, id: Id) -> u64 {
+        match s.heap[id] {
+            Term::Num(n) => 1 << p.residue64(n),
+            _ => self.0.get(&id).copied().unwrap_or(u64::MAX),
         }
     }
-    mask
 }
 
-fn image(product: bool, mut x: u64, y: u64) -> u64 {
+fn image(op: &str, x: u64, mut y: u64) -> u64 {
     // Limit work on dense products to one word's worth of pairs.
-    if product && x.count_ones() * y.count_ones() > 64 {
+    if op == "*" && x.count_ones() * y.count_ones() > u64::BITS {
         return u64::MAX;
     }
     let mut out = 0;
-    while x != 0 {
-        let a = x.trailing_zeros();
-        x &= x - 1;
-        if product {
-            let mut ys = y;
-            while ys != 0 {
-                out |= 1u64.rotate_left(a * ys.trailing_zeros());
-                ys &= ys - 1;
+    while y != 0 {
+        let b = y.trailing_zeros();
+        y &= y - 1;
+        match op {
+            "+" => out |= x.rotate_left(b),
+            "-" => out |= x.rotate_right(b),
+            "*" => {
+                let mut xs = x;
+                while xs != 0 {
+                    out |= 1u64.rotate_left(b * xs.trailing_zeros());
+                    xs &= xs - 1;
+                }
             }
-        } else {
-            out |= y.rotate_left(a);
+            _ => unreachable!(),
+        }
+        if out == u64::MAX {
+            break;
         }
     }
     out
 }
 
 impl State {
-    pub(super) fn residue_support(&self, bounds: &[Domain], intervals: &[Id]) -> bool {
-        // Only explicit, nonnegative intervals can seed a mask. The default
-        // lower bound used to enumerate a free variable is not a constraint.
-        let mut masks = HashMap::new();
-        for &id in intervals {
-            masks.entry(id).or_insert_with(|| interval(&bounds[id]));
-        }
+    pub(super) fn residue_support(&self, p: &Pool, mut masks: Support) -> bool {
         for &goal in &self.delayed {
             let Goal::Run(i) = goal else { continue };
             let Term::Define(output, rhs) = self.heap[i] else {
                 continue;
             };
-            let Term::Call(op, args) = &self.heap[rhs] else {
+            let Term::Call(name, args) = &self.heap[rhs] else {
                 continue;
             };
-            if args.len() != 2 || !matches!(op.as_str(), "+" | "*") {
-                continue;
-            }
-            let lookup = |id| match self.heap[id] {
-                Term::Num(n) => n.index_value().map(bit),
-                _ => masks.get(&id).copied(),
-            };
-            let (Some(x), Some(y)) = (lookup(self.get(args[0])), lookup(self.get(args[1]))) else {
+            let [left, right] = args[..] else { continue };
+            let Some(op @ ("+" | "-" | "*")) = arithmetic(name, args.len()) else {
                 continue;
             };
+            let x = masks.lookup(self, p, self.get(left));
+            let y = masks.lookup(self, p, self.get(right));
             let id = self.get(output);
-            let mask = image(op == "*", x, y) & lookup(id).unwrap_or(u64::MAX);
+            let mask = image(op, x, y) & masks.lookup(self, p, id);
             if mask == 0 {
                 return false;
             }
-            if self.free(id) {
-                masks.insert(id, mask);
+            if mask != u64::MAX && self.free(id) {
+                masks.0.insert(id, mask);
             }
         }
         true

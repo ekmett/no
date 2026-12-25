@@ -32,6 +32,30 @@ def minimum_steps(binary, answers):
     return hi
 
 
+def number(n):
+    return f"({n})" if n < 0 else str(n)
+
+
+def translated(base, drift):
+    # X = base + Y + 5. The two scales are even, so adding one to
+    # the right-hand side refutes the whole interval before branching.
+    scale = -(2**260 + 2)
+    source.write_text(f"""
+        %rule r : between {number(base)} {number(base+63)} X ->
+                  X != {number(base+9)} -> between 0 63 Y ->
+                  S = int_mul {number(scale)} (sub X {number(base)}) ->
+                  S = int_add (int_mul {number(scale)} Y) {number(5*scale+drift)} ->
+                  meet X Y.
+        %query all meet _ _.
+    """)
+    if drift:
+        assert solve(no, "--steps", "128") == ["no_answer"]
+        assert "need_bit" in solve(no, "--bits", "-")[0]
+    else:
+        expected = [f"meet {number(base+y+5)} {y}" for y in range(59) if y != 4]
+        assert sorted(solve(no)) == sorted(expected)
+
+
 def overlap(stride, width, holes, shared):
     # Keep the reversed lane explicit. A repeated query variable additionally
     # constrains the two tile indices to denote the same value.
@@ -72,17 +96,22 @@ with tempfile.TemporaryDirectory() as tmp:
     source = Path(tmp)/"case.no"
     # Interleaved ranges are disjoint by parity. A small work budget should
     # suffice to reject them without visiting all 64 branches.
-    source.write_text("""
-        %rule split : between 0 63 X -> between 0 63 Y ->
-                      S = 2*X -> S = 2*Y+1 -> split S X Y.
-        %query all split _ _ _.
-    """)
-    assert solve(no) == ["no_answer"]
-    early = solve(no, "--steps", "128")
-    assert early == ["no_answer"], early
-    # The rejected subtree must still have its original decoding address.
-    assert "need_bit" in solve(no, "--bits", "-")[0]
-    assert solve(no, "--bit-depth", "0", "--cold") == ["depth_exhausted"]
+    for odd in ("2*Y+1", "2*Y-1", "1-2*Y"):
+        source.write_text(f"""
+            %rule split : between 0 63 X -> between 0 63 Y ->
+                          S = 2*X -> S = {odd} -> split S X Y.
+            %query all split _ _ _.
+        """)
+        assert solve(no) == ["no_answer"]
+        early = solve(no, "--steps", "128")
+        assert early == ["no_answer"], early
+        # The rejected subtree must still have its original decoding address.
+        assert "need_bit" in solve(no, "--bits", "-")[0]
+        assert solve(no, "--bit-depth", "0", "--cold") == ["depth_exhausted"]
+
+    for base in (-33, 2**256-1, -(2**320+5)):
+        translated(base, 0)
+        translated(base, 1)
 
     for stride, width in [(3, 4), (5, 3), (8, 4)]:
         for holes in (False, True):
@@ -106,14 +135,16 @@ with tempfile.TemporaryDirectory() as tmp:
     """)
     assert sorted(solve(no)) == [f"neg {i} (-{i})" for i in range(1, 4)]
 
-    # Products with signed or multiword factors still use exact arithmetic.
-    for scale in ("(-3)", str(2**80+1)):
+    # The projected factors must use their mathematical values, including
+    # the inline escape pattern 2**256-1 and arbitrarily wide magnitudes.
+    for scale in (-3, 2**80+1, 2**256-1, -(2**320+17)):
         source.write_text(f"""
             %rule scaled : between 0 3 X -> between 0 3 Y ->
-                           {scale}*X = {scale}*Y -> scale X Y.
+                           {number(scale)}*X - {number(scale-1)}*Y = 1 -> scale X Y.
             %query all scale _ _.
         """)
-        assert sorted(solve(no)) == [f"scale {i} {i}" for i in range(4)]
+        assert sorted(solve(no)) == [f"scale {i} {j}" for i, j in product(range(4), repeat=2)
+                                     if scale*i - (scale-1)*j == 1]
 
     # Squares alias the two operands. Mask products may overapproximate them,
     # but all true products must survive and spurious ones must fail exactly.

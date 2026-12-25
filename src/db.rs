@@ -1,7 +1,7 @@
 //! Incremental hidden-single queries, scoped to a single relational run.
 //! A cell's answer is its domain restricted to the values this group can
 //! observe. Editing a redundant bound leaves the change revision intact.
-use super::{Domain, Id};
+use super::{Domain, Domains, Id, Pool, Word};
 use std::collections::HashMap;
 
 struct Cell {
@@ -43,7 +43,7 @@ impl Db {
             self.groups.clear();
         }
     }
-    fn cell(&mut self, id: Id, size: usize, domain: &Domain) -> usize {
+    fn cell(&mut self, id: Id, size: usize, domain: &Domain, p: &Pool) -> usize {
         let now = self.revision;
         let key = (id, size);
         if let Some(old) = self.cells.get_mut(&key) {
@@ -54,7 +54,7 @@ impl Db {
         }
         let mut allowed = 0;
         for v in 1..=size {
-            if domain.allows(v) {
+            if domain.allows(p, Word::small(v)) {
                 allowed |= flag(v);
             }
         }
@@ -82,7 +82,8 @@ impl Db {
         free: &[Id],
         occupied: &[usize],
         size: usize,
-        bounds: &[Domain],
+        bounds: &Domains,
+        p: &Pool,
     ) -> Support {
         let key = (goal, size);
         let mut used = 0;
@@ -93,7 +94,7 @@ impl Db {
         }
         let mut changed = 0;
         for &id in free {
-            changed = changed.max(self.cell(id, size, &bounds[id]));
+            changed = changed.max(self.cell(id, size, &bounds[&id], p));
         }
         if let Some(old) = self.groups.get_mut(&key) {
             if old.free == free && old.used == used && old.verified >= changed {
@@ -143,35 +144,40 @@ impl Db {
 #[test]
 fn backdate_and_change_dependencies() {
     let mut db = Db::default();
-    let mut domains = vec![
-        Domain {
-            low: Some(1),
-            high: 2,
-            excluded: Vec::new()
-        };
-        3
-    ];
-    db.advance();
-    assert_eq!(db.support(7, &[0, 1], &[], 2, &domains), Support::Stable);
-    domains[0].excluded.push(9);
-    db.advance();
-    assert_eq!(db.support(7, &[0, 1], &[], 2, &domains), Support::Stable);
-    assert_eq!((db.hits, db.backdated), (1, 1));
-    domains[0].excluded.push(2);
+    let p = Pool::new();
+    let mut domains = Domains::new();
+    for i in 0..3 {
+        let d = domains.entry(i).or_default();
+        d.lower(&p, Word::small(1));
+        d.upper(&p, Word::small(2));
+    }
     db.advance();
     assert_eq!(
-        db.support(7, &[0, 1], &[], 2, &domains),
+        db.support(7, &[0, 1], &[], 2, &domains, &p),
+        Support::Stable
+    );
+    domains.get_mut(&0).unwrap().exclude(&[Word::small(9)]);
+    db.advance();
+    assert_eq!(
+        db.support(7, &[0, 1], &[], 2, &domains, &p),
+        Support::Stable
+    );
+    assert_eq!((db.hits, db.backdated), (1, 1));
+    domains.get_mut(&0).unwrap().exclude(&[Word::small(2)]);
+    db.advance();
+    assert_eq!(
+        db.support(7, &[0, 1], &[], 2, &domains, &p),
         Support::Forced(1, 2)
     );
     db.advance();
     assert_eq!(
-        db.support(7, &[0, 2], &[], 2, &domains),
+        db.support(7, &[0, 2], &[], 2, &domains, &p),
         Support::Forced(2, 2)
     );
-    domains[1].high = 1;
+    domains.get_mut(&1).unwrap().upper(&p, Word::small(1));
     db.advance();
     assert_eq!(
-        db.support(7, &[0, 2], &[], 2, &domains),
+        db.support(7, &[0, 2], &[], 2, &domains, &p),
         Support::Forced(2, 2)
     );
     assert_eq!(db.hits, 2);
