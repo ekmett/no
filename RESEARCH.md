@@ -278,12 +278,13 @@ original projection and arguments even when two methods have the
 same result type. [Selection of a named method](formal/SubjectChoice.lean)
 reuses the opening for the original caller and preserves each
 operand's type and charge, including open recursive calls.
-For `_caseDep`, [caller transport](formal/DependentBranch.lean)
+For `_caseDep` and `_ind`, [caller transport](formal/DependentBranch.lean)
 now derives both method judgments from the incoming LF check and
 resource run given the registered dispatch and result conversion.
 The public receipt continues to check both graphs and one joint
-record. The corresponding transport for the recursive hypotheses
-of `_ind` remains open.
+record. [Recursive arguments](formal/ChildOperand.lean) use the
+original child indices and retain the charge of each child in the
+corresponding hypothesis.
 Extend these certificates to checked method bodies and the
 independent Core replay.
 Other source declarations still need their own interpretation.

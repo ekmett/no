@@ -7,6 +7,7 @@ namespace No.EventText.Subject.Replay
 open Eliminators Usage
 open Explicit (Raw)
 open Kernel (Grade)
+
 private theorem instantiate_prepend (xs : List Raw) (x t : Raw) :
     instantiate [x] 0 (instantiate xs 1 t) = instantiate (x::xs) 0 t := by
   have aux : ∀ ys : List Raw, instantiate [x] 0 (instantiate ys.reverse 1 t) =
@@ -21,56 +22,148 @@ private theorem instantiate_prepend (xs : List Raw) (x t : Raw) :
       simpa [Nat.add_comm,Nat.add_assoc] using instantiate_last (x::ys.reverse) y t 0
   simpa using aux xs.reverse
 
-variable {σ : Eliminators.Signature} {r : Rules} {a t x : Raw} {u : Flow}
+-- At position i only the first i actuals are substituted, in reverse
+-- lexical order. Keep ungraded flows so a recursive child can move.
+structure Supplied (σ : Eliminators.Signature) (env : List Raw) (bs : Telescope)
+    (xs : List Raw) (us : List (Grade × Flow)) : Prop where
+  arity : xs.length = bs.length
+  count : us.length = bs.length
+  field : ∀ i q a x, bs[i]? = some (q,a) → xs[i]? = some x →
+    ∃ u, us[i]? = some (q,u) ∧ Has σ x (instantiate ((xs.take i).reverse ++ env) 0 a) u
 
-private theorem rebuild (a : Raw) : products (telescope a).1 (telescope a).2 = a := by
+variable {σ : Eliminators.Signature} {env : List Raw} {bs cs : Telescope}
+  {xs ys : List Raw} {us vs : List (Grade × Flow)} {a t : Raw} {q : Grade} {x : Raw}
+
+theorem supplied_cons : Supplied σ env ((q,a)::bs) (x::xs) us ↔
+    ∃ u vs, us = (q,u)::vs ∧ Has σ x (instantiate env 0 a) u ∧ Supplied σ (x::env) bs xs vs := by
+  constructor
+  · intro h
+    obtain ⟨u,head,first⟩ := h.field 0 q a x rfl rfl
+    cases us with
+    | nil => contradiction
+    | cons y ys =>
+      obtain rfl := Option.some.inj head
+      refine ⟨u,ys,rfl,first,Nat.succ.inj h.arity,Nat.succ.inj h.count,?_⟩
+      intro i q' b y slot found
+      simpa using h.field (i+1) q' b y slot found
+  · rintro ⟨u,vs,rfl,first,h⟩
+    refine ⟨by simp [h.arity],by simp [h.count],?_⟩
+    rintro (_ | i) q' b y slot found
+    · obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj slot)
+      obtain rfl := Option.some.inj found
+      exact ⟨u,rfl,first⟩
+    · simpa using h.field i q' b y slot found
+
+theorem supplied_iff {endTy : Raw} (len : xs.length = bs.length) :
+    Operands σ (instantiate env 0 (products bs endTy)) xs t us ↔
+      Supplied σ env bs xs us ∧ t = instantiate (xs.reverse ++ env) 0 endTy := by
+  induction bs generalizing env xs us t with
+  | nil =>
+    obtain rfl := List.eq_nil_of_length_eq_zero len
+    constructor
+    · intro args
+      have done {f : Raw} (x : Operands σ f [] t us) : f = t ∧ us = [] := by cases x; exact ⟨rfl,rfl⟩
+      obtain ⟨rfl,rfl⟩ := done args
+      exact ⟨⟨rfl,rfl,by simp⟩,rfl⟩
+    · rintro ⟨h,rfl⟩
+      obtain rfl := List.eq_nil_of_length_eq_zero h.count
+      exact .done
+  | cons item bs ih =>
+    obtain ⟨q,a⟩ := item
+    cases xs with
+    | nil => contradiction
+    | cons x xs =>
+      rw [supplied_cons]
+      constructor
+      · intro args
+        cases args with
+        | arg term rest =>
+          rw [instantiate_prepend] at rest
+          obtain ⟨more,eq⟩ := (ih (Nat.succ.inj len)).mp rest
+          exact ⟨⟨_,_,rfl,term,more⟩,by simpa using eq⟩
+      · rintro ⟨⟨u,us,rfl,term,more⟩,eq⟩
+        refine .arg term ?_
+        rw [instantiate_prepend]
+        exact (ih (Nat.succ.inj len)).mpr ⟨more,by simpa using eq⟩
+
+theorem Supplied.append (l : Supplied σ env bs xs us)
+    (r : Supplied σ (xs.reverse ++ env) cs ys vs) :
+    Supplied σ env (bs ++ cs) (xs ++ ys) (us ++ vs) := by
+  induction xs generalizing bs env us with
+  | nil =>
+    obtain rfl := List.eq_nil_of_length_eq_zero l.arity.symm
+    obtain rfl := List.eq_nil_of_length_eq_zero l.count
+    exact r
+  | cons x xs ih =>
+    match bs with
+    | [] => have := l.arity; contradiction
+    | b::bs =>
+      obtain ⟨u,us,rfl,head,tail⟩ := supplied_cons.mp l
+      exact supplied_cons.mpr ⟨_,_,rfl,head,ih tail (by simpa using r)⟩
+
+#print axioms supplied_iff
+#print axioms Supplied.append
+
+def flowAt (us : List (Grade × Flow)) (i : Nat) : Flow :=
+  (us[i]?.map Prod.snd).getD .blocked
+
+def charges (bs : Telescope) (f : Nat → Flow) :=
+  bs.zipIdx.map fun b => (b.1.1,f b.2)
+
+theorem Supplied.at_field (h : Supplied σ env bs xs us)
+    {i} (hit : bs[i]? = some (q,a)) (arg : xs[i]? = some x) :
+    Has σ x (instantiate ((xs.take i).reverse ++ env) 0 a) (flowAt us i) := by
+  obtain ⟨u,read,typed⟩ := h.field _ _ _ _ hit arg
+  simpa [flowAt,read] using typed
+
+theorem Supplied.charge_eq (h : Supplied σ env bs xs us) : us = charges bs (flowAt us) := by
+  apply List.ext_getElem?
+  intro i
+  cases hit : bs[i]? with
+  | none =>
+    have missed : us[i]? = none := by simpa [List.getElem?_eq_none_iff,h.count] using hit
+    simp [charges,List.getElem?_zipIdx,hit,missed]
+  | some row =>
+    obtain ⟨q,a⟩ := row
+    obtain ⟨x,arg⟩ : ∃ x, xs[i]? = some x := Option.isSome_iff_exists.mp
+      (by simpa [h.arity] using (List.getElem?_eq_some_iff.mp hit).choose)
+    obtain ⟨_,found,_⟩ := h.field _ _ _ _ hit arg
+    simp [charges,List.getElem?_zipIdx,hit,found,flowAt]
+
+theorem rebuild (a : Raw) : products (telescope a).1 (telescope a).2 = a := by
   induction a with
   | pi q x y _ ih => exact congrArg (Raw.pi q x) ih
   | _ => rfl
 
--- Every already checked argument still sees the same instantiated
--- domain. Even a type-level operand occupies its original position.
-private theorem retarget {env bs last xs us}
-    (args : Operands σ (instantiate env 0 (products bs last)) xs t us)
-    (len : xs.length = bs.length) :
-    t = instantiate (xs.reverse ++ env) 0 last ∧
-    us.map Prod.fst = bs.map Prod.fst ∧
-    ∀ result, Operands σ (instantiate env 0 (products bs result)) xs
-      (instantiate (xs.reverse ++ env) 0 result) us := by
-  induction bs generalizing env xs us t with
-  | nil =>
-    obtain rfl := List.eq_nil_of_length_eq_zero len
-    have done {b : Raw} (ok : Operands σ b [] t us) : b = t ∧ us = [] := by cases ok; exact ⟨rfl,rfl⟩
-    obtain ⟨rfl,rfl⟩ := done args
-    exact ⟨rfl,rfl,fun _ => .done⟩
-  | cons b bs ih =>
-    cases xs with
-    | nil => contradiction
-    | cons x xs =>
-      cases args with
-      | arg term rest =>
-        rw [instantiate_prepend] at rest
-        obtain ⟨ret,grades,move⟩ := ih rest (Nat.succ.inj len)
-        refine ⟨by simpa using ret,congrArg (List.cons _) grades,fun result => .arg term ?_⟩
-        rw [instantiate_prepend]
-        simpa using move result
+theorem Operands.supplied (args : Operands σ a xs t us)
+    (len : xs.length = (telescope a).1.length) :
+    Supplied σ [] (telescope a).1 xs us := by
+  have start : instantiate [] 0 (products (telescope a).1 (telescope a).2) = a := by
+    rw [rebuild,←serial_parallel [],serial]
+  rw [← start] at args
+  exact ((supplied_iff len).mp args).1
+
+theorem Supplied.apply {method : Raw} (args : Supplied σ [] (telescope method).1 xs us) :
+    Operands σ method xs (instantiate xs.reverse 0 (telescope method).2) us := by
+  have terms := (supplied_iff (endTy:=(telescope method).2) args.arity).mpr
+    ⟨args,rfl⟩
+  rwa [←serial_parallel [],serial,rebuild,List.append_nil] at terms
 
 theorem Operands.change_target {xs us method}
     (args : Operands σ a xs t us)
     (len : xs.length = (telescope a).1.length)
     (same : (telescope method).1 = (telescope a).1) :
-    Operands σ method xs (instantiate xs.reverse 0 (telescope method).2) us := by
-  have start : instantiate [] 0 (products (telescope a).1 (telescope a).2) = a := by
-    rw [rebuild,←serial_parallel [],serial]
-  rw [← start] at args
-  have moved := (retarget args len).2.2 (telescope method).2
-  rwa [←same,←serial_parallel [],serial,rebuild,List.append_nil] at moved
+    Operands σ method xs (instantiate xs.reverse 0 (telescope method).2) us :=
+  Supplied.apply (same.symm ▸ args.supplied len)
+
+#print axioms Supplied.charge_eq
+variable {r : Rules} {u : Flow}
 
 private theorem const {k} (r : Rules) (known : σ.globals k = some a) :
     synth r σ (.atom k) = some (a,.skip) := by
   simp [synth,Signature.infer,Spine.ty,known,←serial_parallel [],serial]
 
-private theorem erased {us : List (Grade × Flow)} (free : ∀ p ∈ us, p.1 = .zero) (v : Flow) :
+theorem erased {us : List (Grade × Flow)} (free : ∀ p ∈ us, p.1 = .zero) (v : Flow) :
     run (charge v us) = run v := by
   induction us generalizing v with
   | nil => rfl
@@ -116,40 +209,61 @@ private theorem algebra_closed {rows} (typed : Has σ (algebra rows) a u) :
 
 -- Peel the handler and the subject off the actual synthesized call.
 -- The motive and index arguments all have grade zero.
+theorem caller_data {op p is subject rows f goal mode}
+    (sound : r.Sound σ.env)
+    (head : σ.globals op = some (generated f mode))
+    (width : List.length is = f.indices.length)
+    (ok : test r σ goal (apps (.atom op) ([p] ++ is ++ [subject,algebra rows])) = some u) :
+    ∃ v pu w, Origin r σ subject v ∧ run u = run v ∧
+      Has σ p (motive f mode) pu ∧ Has σ (algebra rows)
+        (instantiate (outer p is subject) 0 (handlers f mode)) w ∧ run w = run .skip := by
+  obtain ⟨_,call,_⟩ := test_result ok
+  rw [show apps (.atom op) ([p] ++ is ++ [subject,algebra rows]) =
+      .app (.app (apps (.atom op) ([p] ++ is)) subject) (algebra rows) by
+        simp [apps]] at call
+  obtain ⟨h,_,_,_,w,first,alg,_,_,rfl,_⟩ := synth_application sound call
+  obtain ⟨q,_,_,_,v,preCall,_,origin,outerTy,rfl,_⟩ := synth_application sound first
+  obtain ⟨_,_,us,start,args,rfl,_⟩ := operands sound preCall
+  obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (start.symm.trans (const _ head)))
+  let bs := [(.zero,motive f mode)] ++ f.erased
+  let tail := products [(.one,f.subject),(handlerGrade mode,handlers f mode)]
+    (Eliminators.result f.indices.length mode)
+  have pre : generated f mode = instantiate [] 0 (products bs tail) := by
+    rw [←serial_parallel [],serial]
+    simp only [generated,products,bs,tail,List.foldr_append]
+  rw [pre] at args
+  obtain ⟨all,applied⟩ := (supplied_iff (by simp [bs,Family.erased,width])).mp args
+  have free : ∀ p ∈ us, p.1 = .zero := by
+    intro y mem
+    rw [all.charge_eq] at mem
+    obtain ⟨b,inside,rfl⟩ := List.mem_map.mp mem
+    have atBinder : b.1 ∈ bs := by rw [(List.mem_zipIdx inside).2.2]; exact List.get_mem ..
+    rcases List.mem_cons.mp atBinder with first|later
+    · exact congrArg Prod.fst first
+    · obtain ⟨_,_,same⟩ := List.mem_map.mp later
+      exact congrArg Prod.fst same.symm
+  obtain ⟨pu,_,_,motiveTyped,_⟩ := supplied_cons.mp all
+  simp only [tail,products,List.foldr_cons,List.foldr_nil,instantiate,Raw.pi.injEq] at applied
+  rw [applied.2.2,instantiate,instantiate_prepend] at outerTy
+  obtain ⟨rfl,domain,_⟩ := Raw.pi.inj outerTy
+  rw [domain] at alg
+  obtain rfl := applied.1
+  have empty := algebra_closed alg
+  refine ⟨v,pu,w,origin,?_,?_,?_,empty⟩
+  · cases mode <;> funext i <;> simp [run,Quantitative.arg,handlerGrade,erased free,empty]
+  · simpa [←serial_parallel [],serial] using motiveTyped
+  · simpa [outer] using alg
+
 theorem caller {op p is subject rows f goal}
     (sound : r.Sound σ.env)
     (head : σ.globals op = some (generated f .dependent))
     (width : List.length is = f.indices.length)
     (ok : test r σ goal (apps (.atom op) ([p] ++ is ++ [subject,algebra rows])) = some u) :
     ∃ v, Origin r σ subject v ∧ run u = run v := by
-  obtain ⟨_,call,_⟩ := test_result ok
-  rw [show apps (.atom op) ([p] ++ is ++ [subject,algebra rows]) =
-      .app (.app (apps (.atom op) ([p] ++ is)) subject) (algebra rows) by
-        simp [apps]] at call
-  obtain ⟨h,_,_,_,_,first,alg,_,_,rfl,_⟩ := synth_application sound call
-  obtain ⟨q,_,_,_,v,preCall,_,origin,outerTy,rfl,_⟩ := synth_application sound first
-  obtain ⟨_,_,us,start,args,rfl,_⟩ := operands sound preCall
-  obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (start.symm.trans (const _ head)))
-  let bs := [(.zero,motive f .dependent)] ++ f.erased
-  let tail := products [(.one,f.subject),(handlerGrade .dependent,handlers f .dependent)]
-    (Eliminators.result f.indices.length .dependent)
-  have pre : generated f .dependent = instantiate [] 0 (products bs tail) := by
-    rw [←serial_parallel [],serial]
-    simp only [generated,products,bs,tail,List.foldr_append]
-  rw [pre] at args
-  obtain ⟨applied,grades,_⟩ := retarget args (by simp [bs,Family.erased,width])
-  have free : ∀ p ∈ us, p.1 = .zero := by
-    intro p mem
-    have hit : p.1 ∈ us.map Prod.fst := List.mem_map_of_mem mem
-    rw [grades] at hit
-    simp [bs,Family.erased,Function.comp_def] at hit
-    exact hit.elim id (fun h => h.2.symm)
-  have gradesAt : q = .one ∧ h = .one := by
-    simp [tail,products,instantiate,handlerGrade] at applied
-    rw [applied.2.2] at outerTy
-    exact ⟨applied.1,(Raw.pi.inj outerTy).1⟩
-  obtain ⟨rfl,rfl⟩ := gradesAt
-  exact ⟨v,origin,by funext i;simp [run,Quantitative.arg,erased free,algebra_closed alg]⟩
+  obtain ⟨v,_,_,origin,same,_⟩ := caller_data sound head width ok
+  exact ⟨v,origin,same⟩
+
+#print axioms caller_data
 
 -- Recover the actual source product of the head. The graph reader
 -- enforces the object-key namespace for every successful lookup.

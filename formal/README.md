@@ -324,13 +324,24 @@ A later graph supplies the observed term and a matching declaration
 at its own address. Neither a fresh annotation nor another resource
 record is needed.
 
-For `_caseDep`, [CallerSpine.lean](CallerSpine.lean) recovers the fields
-from the incoming LF application under its original binders. Lookup
-at a constructor key recovers its declared product from the checked
-[graph dictionary](SubjectGraph.lean). Each successive domain uses the
-earlier arguments in their original order. The method has these same
-domains and grades, so the very same operand derivations apply after
+[CallerSpine.lean](CallerSpine.lean) recovers the fields from the
+incoming LF application under its original binders. Lookup at a
+constructor key recovers the product from the checked [graph
+dictionary](SubjectGraph.lean). Each domain uses the earlier arguments
+in their original order. For `_caseDep` the method has the same
+domains and grades, so the same operand derivations apply after
 changing the terminal type.
+
+For `_ind`, [ChildOperand.lean](ChildOperand.lean) derives the recursive
+calls from those fields. The [constructor trace](ChildProjection.lean)
+identifies natural slots in the mixed telescope. This lets a computed
+index read an earlier natural across intervening child binders.
+The caller's motive and reusable handler are applied at the child's
+own indices. Opening each hypothesis crosses every later field and
+every earlier hypothesis. `Routes.child` identifies the two positions
+of a child in the method application. Its original field is erased.
+The recursive call has that field's run and receives its original
+grade, including zero.
 
 [`Site.pass`](DependentBranch.lean) takes the incoming check, its exact
 linear run and the declaration, projection and result conversion facts
@@ -340,8 +351,7 @@ caller's open resource run on every input. This theorem has no
 receipt or outgoing typing premise. The two `Program.passed` corollaries
 specialize it to direct and computed predicates. The existing receipt
 still checks both graphs, and the joint record supplies the incoming
-run through its left alternative. Induction retains its separate
-recursive hypotheses.
+run through its left alternative.
 
 The [Rust comparison](../tests/bench/method.rs) writes an erased
 outer index as `1` and as `add 0 1`. The two callers yield identical
@@ -350,7 +360,10 @@ Swapping closed children at the selected head can preserve typing,
 but changes the arguments observed at that same declaration. In an open
 control, exchanging an erased child and a linear child still fits both
 domains. It consumes the wrong resource. The use check fails both
-before and after selecting the named method.
+before and after selecting the named method. For induction the
+comparison exchanges each child together with its recursive call.
+Even the computed hypothesis domains still match, so the failing
+linear use distinguishes this exchange.
 
 #### Inspecting the method obligations
 
@@ -5912,7 +5925,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Subject.Replay.opened](SubjectReplay.lean) | A direct subject-dependent step uses its registered methods and one shared linear context. | [Full and compact openings](CaseMethodCases.lean) |
 | [No.EventText.Subject.Tag.certified](SubjectTagProof.lean) | An ordinary case computes the predicate argument at the actual constructor. The generated product and live method agree after substitution. | [Computed subject tags](../tests/subjects.py) |
 | [No.EventText.Subject.Tag.opened](SelectorReplay.lean) | A computed result tag permits type conversion while the input still fixes the immediate method, fields and recursive calls. | [Equal and distinct tags](../tests/bench/method.rs) |
-| [No.EventText.Subject.Replay.Site.pass, Replay.Program.passed and Tag.Program.passed](DependentBranch.lean) | One incoming dependent case supplies the ordered method arguments and their grades. The projected and selected applications preserve the open linear run. | [Observed choices](CaseMethodCases.lean) |
+| [No.EventText.Subject.Replay.Site.pass, Replay.Program.passed and Tag.Program.passed](DependentBranch.lean) | The incoming case or induction supplies ordered fields and any recursive hypotheses at their declared grades. The projected and selected applications preserve the open linear run. | [Observed choices](CaseMethodCases.lean) |
 | [No.EventText.Subject.Replay.Program.chosen and Tag.Program.chosen](SubjectChoice.lean) | The original opening gives the selected method its declared product, ordered arguments and caller budget. | [Observed choices](CaseMethodCases.lean) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
 | [No.IndexEvents.projected_row and linked_projection](CaseMotive.lean) | Both indexed operators use the source-generated motive product. Substituting another subject in the checked motive body leaves the type unchanged. | [Mixed rows](../tests/events.py) and [source binding](../tests/event_proofs.py) |

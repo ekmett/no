@@ -16,17 +16,28 @@ inductive Trace (k : Nat) (q : Grade) : List Kind → Ty → List Ix → Prop
   | motive : Trace k q ks b ys → Trace k q (.motive::ks) (.allMotive arity b) ys
   | field : Trace k q ks b ys → Trace k q (.proof::ks) (arrow g a b) ys
 
-private def Seen (k : Nat) (q : Grade) (js : List Explicit.Raw) (n : Nat)
+-- Index slots are natural at their declaration, even in a telescope
+-- mixing objects, types, motives and erased fields.
+def NaturalSlots (ks : Roles) (slots : Eliminators.Telescope) : Prop :=
+  ∀ {i : Nat}, ks[i]? = some .index → ∃ q, slots[i]? = some (q,.nat)
+
+private def Seen (slots : Eliminators.Telescope) (k : Nat) (q : Grade) (js : List Explicit.Raw) (n : Nat)
     (env : Roles) (a : Ty) : Prop :=
   ∃ (ks : Roles) (xs ys : List Ix), ks.length = n ∧ js = xs.map indexRaw ∧
-    xs.mapM (readIx (ks.reverse ++ env)) = some ys ∧ Trace k q ks a (ys.map Ix.normal)
+    xs.mapM (readIx (ks.reverse ++ env)) = some ys ∧ Trace k q ks a (ys.map Ix.normal) ∧
+    NaturalSlots ks slots
 
-private theorem Seen.push {k q js n env a b role}
-    (done : Seen k q js n (role::env) b)
+private theorem Seen.push {k q js n env a b role slots slot}
+    (done : Seen slots k q js n (role::env) b)
+    (natural : role = .index → Prod.snd slot = Explicit.Raw.nat)
     (step : ∀ {ks ys}, Trace k q ks b ys → Trace k q (role::ks) a ys) :
-    Seen k q js (n+1) env a := by
-  obtain ⟨ks,xs,ys,rfl,raw,read,hit⟩ := done
-  exact ⟨role::ks,xs,ys,rfl,raw,by simpa [List.reverse_cons,List.append_assoc] using read,step hit⟩
+    Seen (slot::slots) k q js (n+1) env a := by
+  obtain ⟨ks,xs,ys,rfl,raw,read,hit,typed⟩ := done
+  refine ⟨role::ks,xs,ys,rfl,raw,by simpa [List.reverse_cons,List.append_assoc] using read,
+    step hit,?_⟩
+  rintro (_|i) found
+  · exact ⟨slot.1,congrArg some (Prod.ext rfl (natural (Option.some.inj found)))⟩
+  · exact typed found
 
 private theorem normal_at {k a xs} (field : At k a (natArgs xs)) :
     At k (normal a) (natArgs (xs.map Ix.normal)) := by
@@ -45,7 +56,7 @@ private theorem through {f c head i form k n q d js env hs}
     (key : head.dataRaw = .atom k)
     (field : (telescope f.dataRaw).1[n]? = some (q,d))
     (directField : direct k d = some js) :
-    Seen k q js n env (normal c) := by
+    Seen (telescope f.dataRaw).1 k q js n env (normal c) := by
   induction f generalizing c i form n env hs with
   | all _ _ ih | allMotive _ _ _ ih | implicitNat _ ih =>
     simp [resolve,projectedArm,Option.bind_eq_some_iff] at read proj
@@ -59,7 +70,10 @@ private theorem through {f c head i form k n q d js env hs}
     | succ n =>
       simp only [Form.dataRaw,telescope,List.getElem?_cons_succ] at field
       have tail := ih base branch field
-      first | exact tail.push .ty | exact tail.push .motive | exact tail.push .ix
+      first
+      | exact tail.push (by intro; contradiction) .ty
+      | exact tail.push (by intro; contradiction) .motive
+      | exact tail.push (fun _ => rfl) .ix
   | arr _ g dom _ _ ih =>
     rw [projectedArm] at proj
     obtain ⟨slot,detect,rest⟩ := Option.bind_eq_some_iff.mp proj
@@ -76,7 +90,7 @@ private theorem through {f c head i form k n q d js env hs}
       rw [natSpine_raw key sp] at directField
       simp [direct,Eliminators.spine_apps,Eliminators.spine] at directField
       rw [normal]
-      exact ⟨[],xs,ys,rfl,directField.symm,ix,.here (normal_at atChild)⟩
+      exact ⟨[],xs,ys,rfl,directField.symm,ix,.here (normal_at atChild),by simp [NaturalSlots]⟩
     | succ n =>
       simp only [Form.dataRaw,telescope,List.getElem?_cons_succ] at field
       cases slot <;> obtain ⟨_,branch,_⟩ := Option.bind_eq_some_iff.mp rest
@@ -84,13 +98,27 @@ private theorem through {f c head i form k n q d js env hs}
         by_cases nat : dom = .atom 0
         · simp [resolve,nat,Option.bind_eq_some_iff] at read
           obtain ⟨_,base,rfl⟩ := read
-          exact (ih base branch field).push .ix
+          subst dom
+          exact (ih base branch field).push (fun _ => rfl) .ix
         · obtain ⟨_,_,_,base,rfl⟩ := implication nat read
           rw [normal]
-          exact (ih base branch field).push .field
+          exact (ih base branch field).push (by intro; contradiction) .field
   | atom atomId => cases atomId <;> simp [Form.dataRaw,telescope] at field
   | head | natArg => simp [Form.dataRaw,telescope] at field
   | _ => simp [projectedArm] at proj
+
+theorem trace_child_slots {f c head i form k n q d js}
+    (read : readTy [] f = some c)
+    (proj : projectedArm .induction head i [] f = some form)
+    (key : head.dataRaw = .atom k)
+    (field : (telescope f.dataRaw).1[n]? = some (q,d))
+    (directField : direct k d = some js) :
+    ∃ (ks : Roles) (xs ys : List Ix), ks.length = n ∧ js = xs.map indexRaw ∧
+      xs.mapM (readIx ks.reverse) = some ys ∧ Trace k q ks (normal c) (ys.map Ix.normal) ∧
+      NaturalSlots ks (telescope f.dataRaw).1 := by
+  simp [readTy,guard,Option.bind_eq_some_iff] at read
+  simpa [Seen] using through read.2.1 proj key field directField
+
 
 theorem trace_child {f c head i form k n q d js}
     (read : readTy [] f = some c)
@@ -100,9 +128,10 @@ theorem trace_child {f c head i form k n q d js}
     (directField : direct k d = some js) :
     ∃ (ks : Roles) (xs ys : List Ix), ks.length = n ∧ js = xs.map indexRaw ∧
       xs.mapM (readIx ks.reverse) = some ys ∧ Trace k q ks (normal c) (ys.map Ix.normal) := by
-  simp [readTy,guard,Option.bind_eq_some_iff] at read
-  simpa [Seen] using through read.2.1 proj key field directField
+  obtain ⟨ks,xs,ys,len,shape,typed,trace,_⟩ := trace_child_slots read proj key field directField
+  exact ⟨ks,xs,ys,len,shape,typed,trace⟩
 
+#print axioms trace_child_slots
 
 -- A fixed position has a unique child vector. In particular, if a field
 -- type specializes to nat, the arrow representation introduces a binder

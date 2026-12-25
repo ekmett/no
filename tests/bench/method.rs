@@ -2040,6 +2040,27 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
             }
         }
     }
+    // The second child's index crosses the first child and still
+    // denotes the earlier natural. Move both fields together with their
+    // recursive calls to preserve every domain but change the charge.
+    named_step(
+        input,
+        "ind",
+        "%data tree : nat -> type where
+           leaf : tree 0.
+           fork : {0 i : nat} -> {0 x : tree (add i 1)} ->
+                  pi (1 y : tree (add i 1)). tree (add i 2).
+         %end.
+         q : nat -> type. base : q 3.
+         combine : pi (0 i : nat) (0 x y : tree (add i 1))
+           (0 hx : q (tree_case {nat} {add i 1} x <3, n a b => 7>)).
+           q (tree_case {nat} {add i 1} y <3, n a b => 7>) -o q 7.",
+        "pi (0 i : nat) (0 x : tree (add i 1)) (1 y : tree (add i 1)). q 7",
+        "use = i x y => tree_ind (j v => q (tree_case {nat} {j} v <3, n a b => 7>))
+           {add i 2} (fork {i} {x} y) <base,combine>.",
+        "tagged-unpaid",
+        None,
+    )?;
     Ok(())
 }
 
@@ -2083,6 +2104,17 @@ fn named_step(
         let second = k.push(Proj(true, right));
         let swapped = live.site.plug(&mut k, second);
         wrong.push(graph(&mut k, goal, swapped)?);
+    } else if kind == "tagged-unpaid" {
+        let mut fields = args.clone();
+        fields.swap(1, 2);
+        if rule == "ind" {
+            fields.swap(3, 4);
+        }
+        for arm in [op, k.whnf(op)?] {
+            let changed = apply(&mut k, arm, &fields);
+            let altered = live.site.plug(&mut k, changed);
+            wrong.push(graph(&mut k, goal, altered)?);
+        }
     } else {
         let mut change = |edit: fn(&mut [Id])| {
             let mut fields = args.clone();
@@ -2099,14 +2131,6 @@ fn named_step(
                 // still occurs in exactly one live recursive call.
                 wrong.push(change(|a| a[3] = a[4])?);
             }
-        }
-        if kind == "tagged-unpaid" {
-            let mut fields = args.clone();
-            fields.swap(1, 2);
-            let arm = k.whnf(op)?;
-            let changed = apply(&mut k, arm, &fields);
-            let altered = live.site.plug(&mut k, changed);
-            wrong.push(graph(&mut k, goal, altered)?);
         }
     }
     // Vary the erased caller index while holding both later observations

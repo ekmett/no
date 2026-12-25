@@ -180,6 +180,7 @@ roots = [
   "SelectedSpine",
   "SubjectChoice",
   "CallerSpine",
+  "ChildOperand",
   "DependentBranch",
   "CaseTrack",
   "CaseProjectedHead",

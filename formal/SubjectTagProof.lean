@@ -222,12 +222,19 @@ theorem MethodAt.grades {j name f k row} (atRow : MethodAt s g j f k row)
 #print axioms MethodAt.grades
 #print axioms MethodAt.usage
 
-private theorem child_scope {d : DataBlock} {c m child}
+end No.EventText.Subject.Tag
+
+namespace No.EventText.Subject
+open Eliminators
+open Explicit (Raw)
+
+-- Both predicate forms use this same source slot and lexical scope.
+theorem child_slot {d : DataBlock} {c m child}
     (valid : ctorOK d.family.id d.params.length c.2 = true)
-    (mem : child ∈ children m d.family.id c) (h labels) :
-    child.indices.length = d.params.length ∧ (∀ x ∈ child.indices, Scoped child.level x) ∧
+    (mem : child ∈ children m d.family.id c) :
+    child.indices.length = d.params.length ∧ (∀ x ∈ child.indices, Independent d.family.id child.level x) ∧
     ∃ a, (telescope c.2).1[child.level]? = some (child.grade,a) ∧
-      (domains h d m labels c)[child.level]? = some (.zero,a) := by
+      direct d.family.id a = some child.indices := by
   obtain ⟨_,rm,chosen⟩ := List.mem_filterMap.mp mem
   obtain ⟨⟨⟨q,a⟩,i⟩,bi,rfl⟩ := List.mem_map.mp rm
   have ok : fieldOK d.family.id d.params.length i a = true := by
@@ -240,29 +247,17 @@ private theorem child_scope {d : DataBlock} {c m child}
   have field : (telescope c.2).1[i]? = some (q,a) := by
     rw [List.getElem?_eq_getElem bound]
     simpa using (List.mem_zipIdx bi).2.2.symm
-  refine ⟨ok.1,fun x h => (ok.2 x h).2,a,field,?_⟩
-  unfold domains
-  rw [List.getElem?_append_left (by simpa using bound)]
-  simp [List.getElem?_map,List.getElem?_zipIdx,field,splitField,e]
-
-private theorem child_at {d : DataBlock} {m c i child}
-    (located : (children m d.family.id c)[i]? = some child) (h labels) :
-    (domains h d m labels c)[(telescope c.2).1.length+i]? =
-      some (atChild h d labels (hypothesis d.params.length (telescope c.2).1.length child i)) := by
-  unfold domains
-  rw [List.getElem?_append_right (by simp)]
-  simp [children] at located
-  simp [List.getElem?_map,List.getElem?_zipIdx,located]
+  exact ⟨ok.1,ok.2,a,field,e⟩
 
 -- The index operands originally lived before their own child. Cross
 -- all subsequent fields and the earlier hypotheses in the same
 -- order in which the evaluator applies them.
-private theorem open_child {d : DataBlock} {xs : List Raw} {child : Child} {x}
-    (h labels) (prior : List Raw) (field : xs[child.level]? = some x)
+theorem child_payload {d : DataBlock} {xs : List Raw} {child : Child} {x}
+    (prior : List Raw) (field : xs[child.level]? = some x)
     (scope : ∀ y ∈ child.indices, Scoped child.level y) :
     let req := hypothesis d.params.length xs.length child prior.length
-    instantiate (prior.reverse ++ xs.reverse) 0 (atChild h d labels req).2 =
-      .app (.atom (predicateKey h)) (select d labels (childArgs xs child) x) := by
+    (spine req.2).2.map (instantiate (prior.reverse ++ xs.reverse) 0) =
+      childArgs xs child ++ [x] := by
   intro req
   let env := prior.reverse ++ xs.reverse
   let offset := xs.length + prior.length - child.level
@@ -286,9 +281,38 @@ private theorem open_child {d : DataBlock} {xs : List Raw} {child : Child} {x}
     simp [instantiate,Eliminators.read,get]
   have payload : (spine req.2).2 = (child.indices.map (lift offset 0) ++ [.var (offset-1)]) := by
     simp [req,hypothesis,spine,spine_apps,offset]
-  simp only [env] at under arg
-  simp [instantiate] at arg
-  simp [atChild,payload,selectorCall,select,instantiate,instantiate_apps,under,arg,fixed_tags]
+  rw [payload,List.map_append,List.map_singleton,under,arg]
+
+#print axioms child_slot
+#print axioms child_payload
+end No.EventText.Subject
+
+namespace No.EventText.Subject.Tag
+open Eliminators
+open Explicit (Raw)
+open IndexPositive (Address World)
+open IndexPositive.Subject (Fields)
+variable {s : Source} {g : Graph} {W : World} {Q : Nat → Prop}
+
+private theorem child_at {d : DataBlock} {m c i child}
+    (located : (children m d.family.id c)[i]? = some child) (h labels) :
+    (domains h d m labels c)[(telescope c.2).1.length+i]? =
+      some (atChild h d labels (hypothesis d.params.length (telescope c.2).1.length child i)) := by
+  unfold domains
+  rw [List.getElem?_append_right (by simp)]
+  simp [children] at located
+  simp [List.getElem?_map,List.getElem?_zipIdx,located]
+
+private theorem open_child {d : DataBlock} {xs : List Raw} {child : Child} {x}
+    (h labels) (prior : List Raw) (field : xs[child.level]? = some x)
+    (scope : ∀ y ∈ child.indices, Scoped child.level y) :
+    let req := hypothesis d.params.length xs.length child prior.length
+    instantiate (prior.reverse ++ xs.reverse) 0 (atChild h d labels req).2 =
+      .app (.atom (predicateKey h)) (select d labels (childArgs xs child) x) := by
+  intro req
+  simp only [atChild,selectorCall,select,instantiate,instantiate_apps,List.map_append,
+    List.map_cons,List.map_nil,fixed_tags]
+  rw [show (spine req.2).2.map _ = _ from child_payload (d:=d) prior field scope]
 
 -- The computed predicate in the actual hypothesis is the predicate
 -- of the recursive call on precisely that child. The earlier
@@ -318,10 +342,13 @@ theorem MethodAt.hypothesis {j name f k row i child} (atRow : MethodAt s g j f k
   intro c p op algebra args bs js
   have mem : child ∈ children s.mode s.d.family.id c := List.mem_of_getElem? located
   obtain ⟨entry,equation,_⟩ := atRow.usage hit
-  obtain ⟨width,scope,a,field,ghost⟩ :=
-    child_scope (s.d.constructorAt hit).2 mem s.h s.labels
+  obtain ⟨width,scope,a,field,directAt⟩ := child_slot (s.d.constructorAt hit).2 mem
   obtain ⟨mode,x,_,value,_,_,call,_⟩ := calls_match s.d.valid_products
     (List.mem_of_getElem? entry) xs arity mem op p algebra written (len.trans s.d.indexCount.symm)
+  have ghost : (domains s.h s.d s.mode s.labels c)[child.level]? = some (.zero,a) := by
+    unfold domains
+    rw [List.getElem?_append_left (by simpa using (List.getElem?_eq_some_iff.mp field).choose)]
+    simp [List.getElem?_map,List.getElem?_zipIdx,field,splitField,directAt,mode]
   let ih := atChild s.h s.d s.labels
     (Eliminators.hypothesis s.d.params.length xs.length child i)
   refine ⟨mode,a,x,ih.2,field,?_,?_,value,?_,?_⟩
@@ -332,7 +359,7 @@ theorem MethodAt.hypothesis {j name f k row i child} (atRow : MethodAt s g j f k
     rw [List.getElem?_append_right (by omega),Nat.add_sub_cancel_left,List.getElem?_map]
     rw [located,Option.map_some,call]
   · intro prior priorLen
-    have exposed := open_child (d:=s.d) s.h s.labels prior value scope
+    have exposed := open_child (d:=s.d) s.h s.labels prior value (fun y mem => (scope y mem).2)
     rw [priorLen] at exposed
     refine ⟨exposed,fun env => ?_⟩
     rw [show instantiate _ _ ih.2 = _ from exposed]
