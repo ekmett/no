@@ -2006,9 +2006,37 @@ In the [Rust test](tests/resumption.rs) pulse zero is silent, pulse one
 issues a load of 3 and returns to the same cursor, and pulse two tries
 to stop. The earlier command wins on every visit. The first load waits
 for read pulse one. With history `[3]`, the second load succeeds at
-read pulse zero. The test records each probe and checks the checkpoints
-against No. Both text and graph replay reject the old offset after a
-change to the history.
+read pulse zero.
+
+### Checking native probe logs
+
+The [monitor](tests/resumption.rs) wraps the Rust pulse provider. Each
+advance records the pulse and cursor for every command request, including
+the actual reply. A read test records the pulse, successful history,
+address and availability. A successful test also records the value fetch.
+The native result includes the first unread pulse and the checkpoint.
+
+[ProbeTrace](examples/ProbeTrace.no) checks an advance with `traceAt`.
+Starting from the preceding checkpoint, `openWindow` restores the read
+or reply offset and adds the new command budget. A fresh request starts
+at zero. Each `probe` takes one pulse. It uses `issuedAt` or `issueLoad`
+with silent continuations so that the existing machine runs local
+instructions up to the next request. The checker compares the complete
+record after as many pulses as the log claims, then checks that one more
+step would leave it unchanged. Omitting a silent pulse can preserve the
+checkpoint and yield a valid shorter prefix. The final check rejects it.
+
+Given one previous checkpoint, fixed providers and bounds,
+`traceUnique` proves equality of any two accepted logs, offsets and
+checkpoints. Even if the proposed pulse counts differ, both iterations
+give the same result at their sum.
+Separately, `traceAt` checks the checkpoint against `retryWindow`.
+Given the preceding `beginAt` equality, `traceBounds` uses `scanBounds`
+to recover that equality at the new bounds.
+
+Run `cargo test --release --test resumption` to check these observations.
+Both text and graph replay reject altered histories, replies, offsets,
+probe order and fetch values with the final checkpoint held fixed.
 
 ### Quotients for interrupted execution
 
@@ -2057,10 +2085,12 @@ The kernel does not reduce addition on an unknown natural.
 - Extend [checked counter transport](formal/ChuCounter.lean) beyond
   arithmetic index maps. Relate LF proofs of coherence to the semantic
   cut equations for arbitrary checked terms.
-- Prove a refinement from the Rust evaluator's mutable state and iterator
-  visits to the [checked pulse scans](#scanning-only-new-pulses).
-  The current Rust comparisons cover concrete runs. There is no native
-  JIT yet.
+- Prove that every Rust advance produces an
+  [accepted log](#checking-native-probe-logs). The tests check individual
+  runs. A general proof must relate mutable state and iterator order to
+  the transition and justify the correspondence with `retryWindow`
+  independently of the per-run checkpoint comparison. The native
+  experiment uses an interpreter. A JIT remains future work.
 - Arithmetize certificate checking for a general STARK backend. The current
   [backends](PROOFS.md) cover bounded natural arithmetic, arrow and additive
   inhabitation and ordered short synthesis.

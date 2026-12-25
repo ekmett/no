@@ -543,8 +543,12 @@ connects aligned slices of immutable instruction storage to the checked
 caller and suffix semantics for arbitrary programs. The [pulse scan
 law](LF.md#scanning-only-new-pulses) shows that retrying just the unread
 interval for an outstanding request preserves the checkpoint, including
-on repeated visits to a cursor. Next relate the Rust iterator state and
-its sequence of probes to the checked transition for every execution.
+on repeated visits to a cursor. [Native log replay](LF.md#checking-native-probe-logs)
+checks each observed pulse, the first unread offset and the checkpoint.
+No proves uniqueness of the accepted log and agreement with fresh
+execution for a chain of accepted advances. Next prove that arbitrary
+Rust advances satisfy the relation, including that replaying individual
+probes agrees with the uninstrumented window transition.
 
 ## Reproduction
 

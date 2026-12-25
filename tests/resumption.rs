@@ -1,5 +1,6 @@
-//! Experimental evaluator for Caller.no. The native state is checked as
-//! data against the actual No machine and source expression at each pause.
+//! Experimental evaluator for Caller.no. Each native advance produces a
+//! record of the provider calls, first unread pulse and checkpoint. No
+//! replays the log and compares compiled runs to source observations.
 use no_core::{
     lf::Kernel,
     lf_parse::{Modules, Parser},
@@ -41,9 +42,9 @@ struct Limits {
     commands: usize,
 }
 
-struct Machine<'a> {
+struct Machine<'a, C: Client> {
     pool: &'a mut Pool,
-    client: &'a dyn Client,
+    client: &'a C,
     phase: Phase<'a>,
     cursor: usize,
     left: usize,
@@ -54,10 +55,10 @@ struct Machine<'a> {
     history: Vec<Word>,
 }
 
-impl<'a> Machine<'a> {
+impl<'a, C: Client> Machine<'a, C> {
     fn new(
         pool: &'a mut Pool,
-        client: &'a dyn Client,
+        client: &'a C,
         program: &'a [Op],
         cursor: usize,
         stack: Vec<Word>,
@@ -181,7 +182,6 @@ struct Example {
     offset: Word,
     first: [Op; 1],
     second: [Op; 2],
-    events: std::cell::RefCell<Vec<String>>,
 }
 
 impl Example {
@@ -191,7 +191,6 @@ impl Example {
             offset,
             first: [Load(w(1))],
             second: [Push(w(5)), Load(w(5))],
-            events: Default::default(),
         }
     }
 }
@@ -200,30 +199,19 @@ impl Client for Example {
     fn reply(&self, pulse: usize, cursor: usize) -> Option<Reply<'_>> {
         let command = match (pulse, cursor) {
             (_, 0) => Reply::Stop,
-            (0, 1) => {
-                self.events.borrow_mut().push("await".into());
-                return None;
-            }
+            (0, 1) => return None,
             (_, 1) => Reply::Segment(&self.second, 0),
             (0, _) => Reply::Segment(&self.first, 1),
             _ => Reply::Stop,
         };
-        self.events.borrow_mut().push(format!("issue {cursor}"));
         Some(command)
     }
 
     fn supplied(&self, pulse: usize, history: &[Word], _: Word) -> bool {
-        let yes = (pulse == 0) == history.is_empty();
-        if !yes {
-            self.events.borrow_mut().push("blocked".into());
-        }
-        yes
+        (pulse == 0) == history.is_empty()
     }
 
     fn read(&self, pool: &mut Pool, mut address: Word) -> Word {
-        self.events
-            .borrow_mut()
-            .push(format!("load {}", pool.show(address)));
         pool.add(&mut address, self.offset);
         address
     }
@@ -241,7 +229,7 @@ fn code(pool: &Pool, ops: &[Op]) -> String {
     })
 }
 
-impl Machine<'_> {
+impl<C: Client> Machine<'_, C> {
     fn stack_term(&self) -> String {
         self.stack.iter().fold("empty".into(), |s, &x| {
             format!("(push {} {s})", self.pool.show(x))
@@ -249,9 +237,7 @@ impl Machine<'_> {
     }
 
     fn history_term(&self) -> String {
-        self.history.iter().fold("start".into(), |h, &i| {
-            format!("(snoc {h} {})", self.pool.show(i))
-        })
+        history(self.pool, &self.history)
     }
 
     fn checkpoint(&self) -> String {
@@ -271,6 +257,192 @@ impl Machine<'_> {
     }
 }
 
+// Observe at the provider boundary. A repeated read of one address can
+// consult a different history. Preserve the actual reply, including a
+// segment's instructions and successor, until the pool is available.
+#[derive(Clone)]
+enum Answer {
+    Await,
+    Stop,
+    Segment(Vec<Op>, usize),
+}
+
+#[derive(Clone)]
+enum Probe {
+    Call(usize, usize, Answer),
+    Read(usize, Vec<Word>, Word, bool),
+    Fetch(Word, Word),
+}
+
+#[derive(Clone)]
+struct Window {
+    old: Limits,
+    end: Limits,
+    probes: Vec<Probe>,
+    scanned: usize,
+    point: String,
+}
+
+struct Monitor<C> {
+    client: C,
+    probes: std::cell::RefCell<Vec<Probe>>,
+}
+
+impl<C: Client> Monitor<C> {
+    fn new(client: C) -> Self {
+        Self {
+            client,
+            probes: Default::default(),
+        }
+    }
+}
+
+impl<C: Client> Machine<'_, Monitor<C>> {
+    fn capture(&mut self, end: Limits) -> Window {
+        let old = self.limits;
+        self.advance(end);
+        Window {
+            old,
+            end,
+            probes: self.client.probes.take(),
+            scanned: self.scanned,
+            point: self.checkpoint(),
+        }
+    }
+
+    fn windows(&mut self, clocks: &[(usize, usize, usize)]) -> Vec<Window> {
+        clocks
+            .iter()
+            .map(|&(replies, reads, commands)| {
+                self.capture(Limits {
+                    replies,
+                    reads,
+                    commands,
+                })
+            })
+            .collect()
+    }
+}
+
+impl<C: Client> Client for Monitor<C> {
+    fn reply(&self, pulse: usize, cursor: usize) -> Option<Reply<'_>> {
+        let reply = self.client.reply(pulse, cursor);
+        let answer = match &reply {
+            None => Answer::Await,
+            Some(Reply::Stop) => Answer::Stop,
+            Some(Reply::Segment(body, next)) => Answer::Segment(body.to_vec(), *next),
+        };
+        self.probes
+            .borrow_mut()
+            .push(Probe::Call(pulse, cursor, answer));
+        reply
+    }
+
+    fn supplied(&self, pulse: usize, history: &[Word], address: Word) -> bool {
+        let supplied = self.client.supplied(pulse, history, address);
+        self.probes
+            .borrow_mut()
+            .push(Probe::Read(pulse, history.to_vec(), address, supplied));
+        supplied
+    }
+
+    fn read(&self, pool: &mut Pool, address: Word) -> Word {
+        let value = self.client.read(pool, address);
+        self.probes.borrow_mut().push(Probe::Fetch(address, value));
+        value
+    }
+}
+
+fn history(pool: &Pool, entries: &[Word]) -> String {
+    entries.iter().fold("start".into(), |h, &i| {
+        format!("(snoc {h} {})", pool.show(i))
+    })
+}
+
+fn visits(pool: &Pool, probes: &[Probe]) -> String {
+    probes
+        .iter()
+        .fold("noVisits".into(), |xs, probe| match probe {
+            Probe::Call(t, p, reply) => {
+                let cmd = match reply {
+                    Answer::Await => "await".into(),
+                    Answer::Stop => "stop".into(),
+                    Answer::Segment(body, next) => {
+                        format!("(segment {} {})", code(pool, body), depth(*next))
+                    }
+                };
+                format!("(asked {xs} {} {} {cmd})", depth(*t), depth(*p))
+            }
+            Probe::Read(t, h, i, yes) => format!(
+                "(tested {xs} {} {} {} {})",
+                depth(*t),
+                history(pool, h),
+                pool.show(*i),
+                if *yes { "supplied" } else { "waiting" }
+            ),
+            Probe::Fetch(i, value) => {
+                format!("(fetched {xs} {} {})", pool.show(*i), pool.show(*value))
+            }
+        })
+}
+
+fn budget(from: usize, to: usize) -> String {
+    let extra = to - from;
+    (0..from).fold(format!("(fromZero {})", depth(extra)), |proof, n| {
+        format!("(more {} {} {proof})", depth(n), depth(n + extra))
+    })
+}
+
+// At zero horizons the uninstrumented machine reaches the first request.
+// Each native receipt then supplies the premise for the next checked step.
+fn replay(pool: &Pool, cursor: usize, windows: &[Window], source_view: bool) -> String {
+    let cursor = depth(cursor);
+    let mut text = format!(
+        "
+      saved0 = beginAt depth wire send rho zero zero zero {cursor} tape initial.
+      law0 = refl (checkpoint depth) saved0."
+    );
+    for (prev, w) in windows.iter().enumerate() {
+        let j = prev + 1;
+        let (r, s) = (depth(w.old.replies), depth(w.end.replies));
+        let (t, v) = (depth(w.old.reads), depth(w.end.reads));
+        let (d, e) = (depth(w.old.commands), depth(w.end.commands));
+        let replies = budget(w.old.replies, w.end.replies);
+        let loads = budget(w.old.reads, w.end.reads);
+        let commands = budget(w.old.commands, w.end.commands);
+        writeln!(
+            text,
+            "
+          saved{j} : checkpoint depth = {}.
+          log{j} : visits depth = {}.
+          index{j} = {}.
+          sample{j} : sample depth = recorded index{j} saved{j} log{j}.
+          law{j} : eq (checkpoint depth)
+            (beginAt depth wire send rho {s} {v} {e} {cursor} tape initial) saved{j} =
+            traceBounds depth wire send rho {r} {s} {t} {v} {d} {e}
+              {replies} {loads} {commands} {cursor} tape initial
+              saved{prev} log{j} index{j} saved{j} law{prev}
+              <refl (sample depth) sample{j},
+               <refl (sample depth) sample{j},refl (checkpoint depth) saved{j}>>.",
+            w.point,
+            visits(pool, &w.probes),
+            depth(w.scanned)
+        )
+        .unwrap();
+        if source_view {
+            writeln!(
+                text,
+                "
+              %check refl view (checkpointView depth saved{j}) : eq view
+                (sourceStream depth (poll depth wire {s}) send rho {v} {e} {cursor} tree suffix initial)
+                (checkpointView depth saved{j})."
+            )
+            .unwrap();
+        }
+    }
+    text
+}
+
 fn run(
     expression: &str,
     prefix: &[Op],
@@ -279,12 +451,13 @@ fn run(
     history: Vec<Word>,
     offset: &str,
     clocks: &[(usize, usize, usize)],
-) -> Vec<String> {
+) {
     let mut pool = Pool::new();
-    let client = Example::new(pool.integer(offset));
+    let client = Monitor::new(Example::new(pool.integer(offset)));
     let program = [prefix, suffix].concat();
     let mut source = format!(
-        "{SESSION}
+        "%import ProbeTrace. %open ProbeTrace.
+        {SESSION}
         rho : env = i => add i {offset}.
         tree = {expression}.
         suffix = {}.
@@ -301,46 +474,15 @@ fn run(
         machine.history_term()
     )
     .unwrap();
-    for (j, &(replies, reads, commands)) in clocks.iter().enumerate() {
-        let extra = commands - machine.limits.commands;
-        machine.advance(Limits {
-            replies,
-            reads,
-            commands,
-        });
-        let (r, t, d) = (depth(replies), depth(reads), depth(commands));
-        writeln!(
-            source,
-            "
-          saved{j} : checkpoint depth = {}.
-          %check refl (checkpoint depth) saved{j} : eq (checkpoint depth)
-            (beginAt depth wire send rho {r} {t} {d} two tape initial) saved{j}.
-          %check refl view (checkpointView depth saved{j}) : eq view
-            (sourceStream depth (poll depth wire {r}) send rho {t} {d} two tree suffix initial)
-            (checkpointView depth saved{j}).",
-            machine.checkpoint()
-        )
-        .unwrap();
-        if j > 0 {
-            writeln!(
-                source,
-                "
-              %check refl (checkpoint depth) saved{j} : eq (checkpoint depth)
-                (resumeAt depth wire send rho {r} {t} {} saved{}) saved{j}.",
-                depth(extra),
-                j - 1
-            )
-            .unwrap();
-        }
-    }
+    let windows = machine.windows(clocks);
+    source.push_str(&replay(machine.pool, 2, &windows, true));
     check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
-    client.events.into_inner()
 }
 
 #[test]
 fn issued_segment_retries_only_its_blocked_load() {
     let w = Word::small;
-    let events = run(
+    run(
         "num 7",
         &[Push(w(7))],
         &[],
@@ -359,17 +501,13 @@ fn issued_segment_retries_only_its_blocked_load() {
             (4, 3, 4),
         ],
     );
-    assert_eq!(
-        events,
-        ["issue 2", "load 1", "await", "issue 1", "blocked", "load 5", "issue 0"]
-    );
 }
 
 #[test]
 fn open_addition_and_fault_preserve_ordered_reads() {
     let w = Word::small;
     for i in [1, 3] {
-        let events = run(
+        run(
             &format!("openTree {i}"),
             &[Load(w(i)), Push(w(7)), Load(w(1)), Add, Add],
             &[Add, Load(w(5))],
@@ -377,10 +515,6 @@ fn open_addition_and_fault_preserve_ordered_reads() {
             vec![],
             &"9".repeat(95),
             &[(0, 0, 1), (1, 1, 1), (1, 2, 3), (2, 3, 4)],
-        );
-        assert_eq!(
-            events,
-            [format!("load {i}"), "blocked".into(), "load 1".into()]
         );
     }
 }
@@ -416,9 +550,9 @@ fn program_counter_inside_a_larger_store() {
     ];
     let end = base.len() - 1;
     let mut pool = Pool::new();
-    let client = Example::new(w(20));
+    let client = Monitor::new(Example::new(w(20)));
     let mut machine = Machine::new(&mut pool, &client, &base[2..end], 2, vec![w(99)], vec![]);
-    machine.advance(Limits {
+    let loading = machine.capture(Limits {
         replies: 1,
         reads: 1,
         commands: 0,
@@ -441,7 +575,7 @@ fn program_counter_inside_a_larger_store() {
     let stale = stopped(2);
     let saved = machine.checkpoint();
 
-    machine.advance(Limits {
+    let complete = machine.capture(Limits {
         replies: 2,
         reads: 2,
         commands: 0,
@@ -452,7 +586,7 @@ fn program_counter_inside_a_larger_store() {
         machine.stack_term(),
         machine.history_term()
     );
-    machine.advance(Limits {
+    let issued = machine.capture(Limits {
         replies: 2,
         reads: 2,
         commands: 1,
@@ -504,9 +638,12 @@ fn program_counter_inside_a_larger_store() {
     assert!(check(&source(&stale))
         .unwrap_err()
         .contains("type mismatch"));
+    let transcript = replay(machine.pool, 2, &[loading, complete, issued], false);
     let resume = format!(
         "%import PulseResume. %open PulseResume.
+      %import ProbeTrace. %open ProbeTrace.
       {memory}
+      {transcript}
       %check scanPC rom send rho one two (nextBudget one) {} two initial :
         eq pause (retryPC rom send rho one two (nextBudget one) ({paused})) done.",
         depth(end - 2)
@@ -520,11 +657,13 @@ fn program_counter_inside_a_larger_store() {
 const REVISIT: &str = r#"
 %import Caller.
 %import resumption.
+%import ProbeTrace.
 %import CounterMachine.
 %import Pulse.
 %import PulseResume.
 %open Caller.
 %open resumption.
+%open ProbeTrace.
 %open CounterMachine.
 %open Pulse.
 %open PulseResume.
@@ -547,116 +686,159 @@ feed : pulses = t h i => case h of
 end.
 "#;
 
+struct Repeat {
+    body: [Op; 1],
+}
+
+impl Client for Repeat {
+    fn reply(&self, t: usize, p: usize) -> Option<Reply<'_>> {
+        match t {
+            0 => None,
+            1 => Some(Reply::Segment(&self.body, p)),
+            _ => Some(Reply::Stop),
+        }
+    }
+    fn supplied(&self, t: usize, h: &[Word], _: Word) -> bool {
+        (t == 0) != h.is_empty()
+    }
+    fn read(&self, _: &mut Pool, i: Word) -> Word {
+        i
+    }
+}
+
+fn laps(pool: &mut Pool, clocks: &[(usize, usize, usize)]) -> Vec<Window> {
+    let client = Monitor::new(Repeat {
+        body: [Load(Word::small(3))],
+    });
+    let mut m = Machine::new(pool, &client, &[], 3, vec![], vec![]);
+    m.windows(clocks)
+}
+
 #[test]
 fn unread_pulses_are_local_to_one_request() {
-    #[derive(Debug, PartialEq)]
-    enum Probe {
-        Request(usize, usize),
-        Read(usize, usize, Vec<usize>),
-    }
-    struct Repeat {
-        probes: std::cell::RefCell<Vec<Probe>>,
-        body: [Op; 1],
-    }
-    impl Client for Repeat {
-        fn reply(&self, t: usize, p: usize) -> Option<Reply<'_>> {
-            self.probes.borrow_mut().push(Probe::Request(t, p));
-            match t {
-                0 => None,
-                1 => Some(Reply::Segment(&self.body, p)),
-                _ => Some(Reply::Stop),
-            }
-        }
-        fn supplied(&self, t: usize, h: &[Word], i: Word) -> bool {
-            let prior = h.iter().map(|w| w.index_value().unwrap()).collect();
-            self.probes
-                .borrow_mut()
-                .push(Probe::Read(t, i.index_value().unwrap(), prior));
-            (t == 0) != h.is_empty()
-        }
-        fn read(&self, _: &mut Pool, i: Word) -> Word {
-            i
-        }
-    }
-
-    let client = Repeat {
-        probes: Default::default(),
-        body: [Load(Word::small(3))],
-    };
     let mut pool = Pool::new();
-    let mut m = Machine::new(&mut pool, &client, &[], 3, vec![], vec![]);
-    let mut bound = Limits {
-        replies: 1,
-        reads: 1,
-        commands: 2,
-    };
-    m.advance(bound);
-    let command = m.checkpoint();
-    m.advance(bound);
-    assert_eq!(m.scanned, 1);
-    assert_eq!(m.checkpoint(), command);
-    assert_eq!(client.probes.borrow().len(), 1);
-
-    bound.replies = 3;
-    m.advance(bound);
-    let blocked = m.checkpoint();
-    m.advance(bound);
-    assert_eq!(m.scanned, 1);
-    assert_eq!(m.checkpoint(), blocked);
-    assert_eq!(client.probes.borrow().len(), 3);
-
-    bound.reads = 2;
-    m.advance(bound);
-    let after = m.checkpoint();
-    assert_eq!(m.scanned, 0);
-    bound.commands = 3;
-    m.advance(bound);
-    let next = m.checkpoint();
-    use Probe::{Read, Request};
-    assert_eq!(
-        *client.probes.borrow(),
-        [
-            Request(0, 3),
-            Request(1, 3),
-            Read(0, 3, vec![]),
-            Read(1, 3, vec![]),
-            Request(0, 3),
-            Request(1, 3),
-            Read(0, 3, vec![3]),
-            Request(0, 3),
-            Request(1, 3),
-            Read(0, 3, vec![3, 3]),
-        ]
+    let windows = laps(
+        &mut pool,
+        &[
+            (1, 1, 2),
+            (1, 1, 2),
+            (3, 1, 2),
+            (3, 1, 2),
+            (3, 2, 2),
+            (3, 2, 3),
+        ],
     );
-
     let source = format!(
         "{REVISIT}
+      wire = again.
+      send = feed.
       initial = ready empty start.
-      unanswered : checkpoint depth = {command}.
-      loading : checkpoint depth = {blocked}.
-      boundary : checkpoint depth = {after}.
-      following : checkpoint depth = {next}.
-      step = more zero two (fromZero two).
+      tape = halt.
+      {}
       %check sameHorizon (command depth) await (commit depth) (d => again d three) one (sameBudget one) :
         eq (command depth) (newReplies depth again three (leftover one one (sameBudget one)) one) await.
-      %check scanBounds depth again feed rho one three one one two two
-          step (sameBudget one) (sameBudget two) three halt initial :
-        eq (checkpoint depth) (retryWindow depth unanswered again feed rho one three one one
-          step (sameBudget one) zero) loading.
-      %check scanBounds depth again feed rho three three one two two two
-          (sameBudget three) (nextBudget one) (sameBudget two) three halt initial :
-        eq (checkpoint depth) (retryWindow depth loading again feed rho three three one two
-          (sameBudget three) (nextBudget one) zero) boundary.
-      %check scanBounds depth again feed rho three three two two two three
-          (sameBudget three) (sameBudget two) (nextBudget two) three halt initial :
-        eq (checkpoint depth) (retryWindow depth boundary again feed rho three three two two
-          (sameBudget three) (sameBudget two) one) following.
       rom = cells (load_op 3 halt).
       %check scanPC rom feed rho one two (nextBudget one) one zero initial :
         eq pause (retryPC rom feed rho one two (nextBudget one) (pausedAt zero zero empty start))
-          (reached (ready (push 3 empty) (snoc start 3)))."
+          (reached (ready (push 3 empty) (snoc start 3))).",
+          replay(&pool,3,&windows,false)
     );
-    check(&source).unwrap();
+    check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+}
+
+// Keep the same uninstrumented checkpoint for every mutation. A silent
+// pulse is particularly easy to skip without changing that checkpoint.
+#[test]
+fn replay_binds_the_entire_provider_interaction() {
+    let mut pool = Pool::new();
+    let windows = laps(&mut pool, &[(1, 1, 2), (3, 1, 2), (3, 2, 2)]);
+    let source = |prior: &str, w: &Window| {
+        let old = w.old;
+        let end = w.end;
+        format!(
+            "{REVISIT}
+          prior : checkpoint depth = {prior}.
+          actual : checkpoint depth = {}.
+          offset = {}.
+          observed : visits depth = {}.
+          report : sample depth = recorded offset actual observed.
+          accepts : visits depth -> depth -> type = log j =>
+            traceAt depth again feed rho {} {} {} {}
+              {} {} {} prior log j actual.
+          %query accepts observed offset.",
+            w.point,
+            depth(w.scanned),
+            visits(&pool, &w.probes),
+            depth(old.replies),
+            depth(end.replies),
+            depth(old.reads),
+            depth(end.reads),
+            budget(old.replies, end.replies),
+            budget(old.reads, end.reads),
+            depth(end.commands - old.commands)
+        )
+    };
+    let claim = "%check <refl (sample depth) report,
+      <refl (sample depth) report,refl (checkpoint depth) actual>> : accepts observed offset.";
+    let initial = "atCaller zero three empty start";
+    let imports = modules(&source(initial, &windows[0])).unwrap();
+    let checked = imports.checked(1_000_000).unwrap();
+    let discriminate = |prior: &str, valid: &Window, altered: &[Window]| {
+        let fresh = source(prior, valid);
+        let graph = checked.clone().compile_proof(&fresh, claim).unwrap();
+        for proof in [claim, graph.as_str()] {
+            assert_eq!(checked.clone().replay(&fresh, proof).unwrap(), 1);
+            for wrong in altered {
+                assert!(checked
+                    .clone()
+                    .replay(&source(prior, wrong), proof)
+                    .unwrap_err()
+                    .contains("type mismatch"));
+            }
+        }
+    };
+    let [caller, load, again] = windows.as_slice() else {
+        unreachable!()
+    };
+    let mut premature = caller.clone();
+    premature.probes.clear();
+    premature.scanned = 0;
+    let mut bad_cursor = caller.clone();
+    let [Probe::Call(_, cursor, _)] = bad_cursor.probes.as_mut_slice() else {
+        panic!("no unanswered command")
+    };
+    *cursor += 1;
+    discriminate(initial, caller, &[premature, bad_cursor]);
+
+    let mut stale = load.clone();
+    stale.scanned = 0;
+    let mut replayed = load.clone();
+    replayed.probes.splice(0..0, caller.probes.clone());
+    let mut successor = load.clone();
+    let Some(Probe::Call(_, _, Answer::Segment(_, next))) = successor.probes.first_mut() else {
+        panic!("expected an issued segment")
+    };
+    *next += 1;
+    discriminate(&caller.point, load, &[stale, replayed, successor]);
+
+    let mut reordered = again.clone();
+    reordered.probes.swap(0, 1);
+    let mut history = again.clone();
+    let prior = history
+        .probes
+        .iter_mut()
+        .find_map(|p| match p {
+            Probe::Read(_, h, _, _) if !h.is_empty() => Some(h),
+            _ => None,
+        })
+        .expect("same cursor should receive a new read history");
+    prior[0] = Word::small(4);
+    let mut fetched = again.clone();
+    let Some(Probe::Fetch(_, value)) = fetched.probes.last_mut() else {
+        panic!("expected a successful fetch")
+    };
+    *value = Word::small(4);
+    discriminate(&load.point, again, &[reordered, history, fetched]);
 }
 
 #[test]

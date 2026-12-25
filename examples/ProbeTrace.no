@@ -1,0 +1,162 @@
+%import Caller.
+%import resumption.
+%import PulseResume.
+%import Pulse.
+%open Caller.
+%open resumption.
+%open PulseResume.
+%open Pulse.
+%use foundation.
+
+# Actual calls into a pulse provider, in chronological order. Two reads
+# of the same address can have different histories.
+%data visits : type -> type where
+  noVisits : visits A.
+  asked : visits A -o depth -> A -> command A -> visits A.
+  tested : visits A -o depth -> history -> nat -> gate -> visits A.
+  fetched : visits A -o nat -> nat -> visits A.
+%end.
+%data sample : type -> type where
+  recorded : depth -> checkpoint A -o visits A -o sample A.
+%end.
+
+# A successful availability test and its value fetch form one pulse.
+# The only iteration bound is the number of pulse callbacks being checked.
+visitCount : pi (0 a : type). visits a -o depth =
+  a log => visits_ind (b xs => depth -> depth) log
+    <b n => n, <b xs d p cmd ih n => ih (tick n),
+      <b xs d h i g ih n => ih (tick n), b xs i x ih => ih>>> zero.
+pulseOpen : depth -o depth -> gate =
+  d => depth_ind (n => depth -> gate) d
+    <endAt => case endAt of | zero => waiting | tick m => supplied end,
+      n next endAt => case endAt of | zero => waiting | tick m => next m end>.
+afterReply : pi (0 a : type). depth -> command a -o depth =
+  a d cmd => case cmd of
+    | await => tick d
+    | stop => zero
+    | segment c q => zero
+  end.
+afterRead : depth -> gate -o depth =
+  d g => case g of | waiting => tick d | supplied => zero end.
+
+# A conclusive reply starts the next request at zero, even when the
+# segment returns to the same cursor. The silent continuations let the
+# checked machine execute local instructions up to the next request.
+probeCaller : pi (0 a : type). depth -> command a -> env -> depth -> a ->
+    stack -o history -o visits a -o sample a =
+  a j cmd rho n p s h xs => recorded (afterReply a j cmd)
+    (issuedAt a (q => await) unavailable rho n p cmd (ready s h)) (asked xs j p cmd).
+recordRead : pi (0 a : type). depth -> gate -> env -> nat -> history -> visits a -o visits a =
+  a j g rho i h xs => case g return (v => visits a) of
+    | waiting => tested xs j h i waiting
+    | supplied => fetched (tested xs j h i supplied) i (rho i)
+  end.
+probeLoad : pi (0 a : type). depth -> gate -> env -> depth -> a -> nat ->
+    code -o stack -o history -> visits a -o sample a =
+  a j g rho d p i k s h xs => recorded (afterRead j g)
+    (issueLoad a d p rho i g
+      (planSuffix a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k)
+      s h) (recordRead a j g rho i h xs).
+
+pollOne : pi (0 a : type). checkpoint a -o generator a -> pulses -> env ->
+    depth -> depth -> depth -> visits a -o sample a =
+  a point => case point return (b x => generator b -> pulses -> env ->
+      depth -> depth -> depth -> visits b -o sample b) of
+    | finished u => gen send rho r t j xs => recorded j (finished u) xs
+    | atCaller {b} d p s h => gen send rho r t j xs =>
+      case d return (n => sample b) of
+        | zero => recorded j (atCaller zero p s h) xs
+        | tick n => case (pulseOpen j r) return (g => sample b) of
+          | waiting => recorded j (atCaller (tick n) p s h) xs
+          | supplied => probeCaller b j (gen j p) rho n p s h xs
+        end
+      end
+    | atLoad {b} d p i k s h => gen send rho r t j xs =>
+      case (pulseOpen j t) return (g => sample b) of
+        | waiting => recorded j (atLoad d p i k s h) xs
+        | supplied => withHistory (sample b) h
+            (u => probeLoad b j (send j u i) rho d p i k s u xs)
+      end
+  end.
+
+probe : pi (0 a : type). sample a -o generator a -> pulses -> env ->
+    depth -> depth -> sample a =
+  a obs => case obs return (b x => generator b -> pulses -> env ->
+      depth -> depth -> sample b) of
+    | recorded {b} j point xs => gen send rho r t => pollOne b point gen send rho r t j xs
+  end.
+iterate : pi (0 a : type). (a -o a) -> depth -o a -o a =
+  a f count => depth_ind (n => a -o a) count <x => x, n prev x => f (prev x)>.
+
+# An outstanding request has already exhausted its own old horizon.
+# A caller at a command boundary has never tried any pulse.
+openWindow : pi (0 a : type). checkpoint a -o depth -> depth -> depth -> sample a =
+  a point => case point return (b x => depth -> depth -> depth -> sample b) of
+    | finished u => r t extra => recorded zero (finished u) noVisits
+    | atCaller d p s h => r t extra =>
+      recorded (case d return (v => depth) of | zero => zero | tick _ => r end)
+        (atCaller (plusDepth d extra) p s h) noVisits
+    | atLoad d p i k s h => r t extra =>
+      recorded t (atLoad (plusDepth d extra) p i k s h) noVisits
+  end.
+
+# Check the complete record and the stopped iterator. A truncated prefix
+# can predict a real intermediate checkpoint, but the next probe would
+# extend its log. Finally compare with the uninstrumented transition.
+traceAt : pi (0 a : type). generator a -> pulses -> env -> pi (w r s t v : depth).
+    budget r s -> budget t v -> depth -> checkpoint a -> visits a -> depth -> checkpoint a -> type =
+  a gen send rho r s t v replies loads extra prior log j point =>
+    eq (sample a)
+      (iterate (sample a) (x => probe a x gen send rho s v)
+        (visitCount a log) (openWindow a prior r t extra))
+      (recorded j point log) &
+    (eq (sample a) (probe a (recorded j point log) gen send rho s v) (recorded j point log) &
+     eq (checkpoint a) (retryWindow a prior gen send rho r s t v replies loads extra) point).
+
+# A sequence of accepted advances needs the initial execution once.
+# Its next checkpoint is suitable as the premise of another advance.
+traceBounds : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v d e : depth) (w replies : budget r s) (w loads : budget t v)
+    (w commands : budget d e) (w p : a) (w c : code) (w u : state)
+    (0 prior : checkpoint a) (0 log : visits a) (0 j : depth) (0 point : checkpoint a).
+    eq (checkpoint a) (beginAt a gen send rho r t d p c u) prior -o
+    traceAt a gen send rho r s t v replies loads (leftover d e commands) prior log j point -o
+    eq (checkpoint a) (beginAt a gen send rho s v e p c u) point =
+  a gen send rho r s t v d e replies loads commands p c u prior log j point first trace =>
+    scanBounds a gen send rho r s t v d e replies loads commands p c u
+      (x => eq (checkpoint a) x point)
+      (sym (checkpoint a) (beginAt a gen send rho r t d p c u) prior first
+        (x => eq (checkpoint a)
+          (retryWindow a x gen send rho r s t v replies loads (leftover d e commands)) point)
+        (snd (snd trace))).
+
+# Once an iteration is stationary, running it for longer cannot change
+# the result. Compare two candidate lengths at their common sum.
+stationary : pi (0 a : type) (w f : a -o a) (w x y : a) (w n : depth).
+    eq a (iterate a f n x) y -> eq a (f y) y ->
+    pi (1 extra : depth). eq a (iterate a f (plusDepth extra n) x) y =
+  a f x y n hit fixed => byDepth (d => eq a (iterate a f (plusDepth d n) x) y)
+    hit (d ih => trans a (f (iterate a f (plusDepth d n) x)) (f y) y
+      (cong a a (u => f u) (iterate a f (plusDepth d n) x) y ih) fixed).
+uniqueStop : pi (0 a : type) (w f : a -o a) (w x y z : a) (w m n : depth).
+    eq a (iterate a f m x) y -> eq a (f y) y ->
+    eq a (iterate a f n x) z -> eq a (f z) z -> eq a y z =
+  a f x y z m n left fixed right stable =>
+    stationary a f x y m left fixed n
+      (u => eq a u z)
+      (swapDepth n m (d => eq a (iterate a f d x) z)
+        (stationary a f x z n right stable m)).
+
+# The two candidates can propose different histories, lengths and
+# offsets. The proof needs only the replay and stopping equations.
+traceUnique : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra : depth) (w prior : checkpoint a)
+    (w xs ys : visits a) (w i j : depth) (w first second : checkpoint a).
+    traceAt a gen send rho r s t v replies loads extra prior xs i first ->
+    traceAt a gen send rho r s t v replies loads extra prior ys j second ->
+    eq (sample a) (recorded i first xs) (recorded j second ys) =
+  a gen send rho r s t v replies loads extra prior xs ys i j first second left right =>
+    uniqueStop (sample a) (x => probe a x gen send rho s v) (openWindow a prior r t extra)
+      (recorded i first xs) (recorded j second ys) (visitCount a xs) (visitCount a ys)
+      (fst left) (fst (snd left)) (fst right) (fst (snd right)).
