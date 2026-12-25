@@ -1,4 +1,4 @@
-import OpeningRanks
+import ProbeOpening
 
 /- Test-only producer and consumer for tests/signed_opening.py.
    The caller supplies source and witness files, never a wire map. -/
@@ -43,6 +43,8 @@ private def check (dir width source : String) (d : SignedText.Problem) : IO Unit
     IO.FS.writeBinFile s!"{dir}/{id}.body" (ByteArray.mk body.toArray)
     let text ← requireSome "invalid UTF-8" (String.fromUTF8? raw)
     let (_,answer) ← requireSome "original link" (SignedText.link width source original text)
+    unless ProbeOpening.write d answer == some (wire,raw) do
+      throw (IO.userError "emitted compact file differs from Rust")
     answers := answers.push answer
     if (SignedOpening.link width source wire raw wrong).isSome then
       throw (IO.userError "accepted graph with another hidden input")
@@ -54,6 +56,32 @@ private def check (dir width source : String) (d : SignedText.Problem) : IO Unit
   unless d.call.shown a == d.call.shown b && d.call.hidden a != d.call.hidden b do
     throw (IO.userError "expected different completions of the same answer")
 
+-- Suspend immediately before the first viable row and resume for
+-- one more inspection. Reversing only the private order may change
+-- the opening but must preserve the selected public key.
+private def paused (dir : String) (d : SignedText.Problem) (p : AnswerSupport.Projection)
+    (key : List Int) : IO Unit := do
+  let rows ← requireSome "private rows" (AnswerSupport.privateRows
+    (AnswerSupport.analysis d.call) (AnswerSupport.display d.call) (SignedText.within d))
+  let draws := [p.keys.idxOf key]
+  let mut opened := []
+  for r in [rows,AnswerShuffle.reorder rows (fun _ i => rows.size - 1 - i)] do
+    let fuel := ((List.range r.size).takeWhile (fun i => (r.inspect key i).isNone)).length
+    let .waiting u i [] := AnswerShuffle.first p r fuel (AnswerShuffle.start p.size) draws
+      | throw (IO.userError "lost reservation")
+    let .done (some row) := AnswerShuffle.advance r u.key i 1
+      | throw (IO.userError "failed to resume at the saved private row")
+    let .found k witness := AnswerShuffle.first p r (fuel+1) (AnswerShuffle.start p.size) draws
+      | throw (IO.userError "direct private scan failed")
+    let (_,raw) ← requireSome "no opening for resumed hit" (ProbeOpening.write d row.toArray)
+    unless k == key && u.key == key && witness == row do
+      throw (IO.userError "resumption changed the key or the witness")
+    opened := raw :: opened
+  let left ← IO.FS.readBinFile s!"{dir}/left.compact"
+  let right ← IO.FS.readBinFile s!"{dir}/right.compact"
+  unless opened.contains left && opened.contains right do
+    throw (IO.userError "private scheduling lost a checked opening")
+
 -- The shifted square has two witnesses at 16 bits. At 8 bits the
 -- larger input no longer fits. The displayed answer keeps its rank.
 private def square (dir source : String) (wide : SignedText.Problem) : IO Unit := do
@@ -63,6 +91,7 @@ private def square (dir source : String) (wide : SignedText.Problem) : IO Unit :
   let q ← requireSome "narrow square" (AnswerSupport.support narrow.call (SignedText.within narrow))
   let key := [4]
   let rank := p.keys.idxOf key
+  paused dir wide p key
   let both := OpeningRanks.eligible wide rows key
   let one := OpeningRanks.eligible narrow rows key
   unless p.key? rank == some key && q.key? rank == some key && p.accepts key && q.accepts key &&

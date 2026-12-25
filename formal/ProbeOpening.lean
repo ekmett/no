@@ -1,0 +1,117 @@
+import AnswerProbe
+import OpeningRanks
+import BoundaryWriter
+
+/- A successful probe can supply its own compact record. It need not
+   search for the private representative that the census would pick. -/
+namespace No.ProbeOpening
+open SignedText SignedOpening AnswerSupport AnswerShuffle
+
+def write (d : Problem) (a : Array Int) : Option (String × ByteArray) := do
+  let wire ← statement d
+  let data ← OpeningRanks.payload d a
+  return (wire,(Boundary.render data).toUTF8)
+
+def Issued (width source : String) (d : Problem) (wire : String) (a : Array Int) :=
+  ∃ raw text body, write d a = some (wire,raw) ∧
+    String.fromUTF8? raw = some text ∧ RecordLimbs.compactBytes wire raw = some body ∧
+    SignedText.link width source (Compare.render d.ring) text = some (d,a) ∧
+    Association d text body a
+
+-- Both plans read this exact compact file. Reordering can change
+-- the bytes of the expanded record, and each proof still needs its
+-- own commitment. The ordered statement must itself fit the format.
+theorem issue {width source d wire a full} (src : problem width source = some d)
+    (chosen : statement d = some wire) (built : build d a = some full) :
+    Issued width source d wire a := by
+  have checked := (build_iff.mp built).1
+  obtain ⟨xs,bind,fit,_⟩ := Record.check_iff.mp checked
+  have ready := Record.prepare_iff.mpr ⟨bind,fit⟩
+  let t := target d
+  let moved := DestinationOrder.unorder t.plan t.inverse xs
+  have made : produce d full = some (wire,moved) := by
+    simp [produce,chosen,ready,guard,checked,moved,t]
+  obtain ⟨_,decoded,zs,other,_,restored,valid⟩ := produced made
+  obtain rfl := Option.some.inj (other.symm.trans ready)
+  obtain ⟨ys,bound,range,_⟩ := Record.check_iff.mp valid
+  have prepared := Record.prepare_iff.mpr ⟨bound,range⟩
+  have eq := (Boundary.unique_payload prepared valid _).mp restored
+  obtain ⟨_,_,bytes⟩ := Boundary.emitted decoded prepared valid
+  rw [← eq] at bytes
+  have parsed := (problem_ok src).2.2
+  obtain ⟨read,original,_⟩ := Boundary.emitted parsed ready checked
+  have linked := SignedText.link_build_iff.mpr ⟨src,parsed,_,original,built⟩
+  obtain ⟨_,_,utf,got,opened⟩ := associated src decoded bytes
+  obtain rfl := Option.some.inj (utf.symm.trans read)
+  obtain rfl := (Prod.mk.inj (Option.some.inj (got.symm.trans linked))).2
+  exact ⟨_,_,_,by simp [write,chosen,OpeningRanks.payload,built,ready],read,bytes,linked,opened⟩
+
+theorem write_iff {width source d a} (src : problem width source = some d) :
+    (write d a).isSome = true ↔
+      (statement d).isSome = true ∧ d.call.Realizes a ∧ Fits d.plan.k d.query a := by
+  rw [← application_iff src,Option.isSome_iff_exists,Option.isSome_iff_exists,
+    Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨out,ok⟩
+    simp [write,OpeningRanks.payload,Option.bind_eq_some_iff] at ok
+    obtain ⟨wire,chosen,_,⟨full,built,_⟩,_⟩ := ok
+    exact ⟨⟨wire,chosen⟩,⟨full,built⟩⟩
+  · rintro ⟨⟨wire,chosen⟩,⟨full,built⟩⟩
+    obtain ⟨_,_,_,written,_⟩ := issue src chosen built
+    exact ⟨_,written⟩
+
+-- Restarting with a larger slice reaches the exact witness where a
+-- suspended cursor later succeeds. Earlier rejections stay conclusive.
+theorem resumed {p rows fuel deck ts u i rest extra row}
+    (held : first p rows fuel deck ts = .waiting u i rest)
+    (hit : advance rows u.key i extra = .done (some row)) :
+    first p rows (fuel+extra) deck ts = .found u.key row := by
+  induction ts generalizing deck with
+  | nil => rw [first] at held; split at held <;> contradiction
+  | cons slot ts ih =>
+    rw [first] at held ⊢
+    split at held
+    · contradiction
+    · split at held
+      · next wait =>
+        cases held
+        simp [advance_add,wait,continueWith,hit]
+      · next miss =>
+        simpa [advance_add,miss,continueWith] using ih held
+      · contradiction
+
+private theorem inspection {p rows fuel deck ts key row}
+    (hit : first p rows fuel deck ts = .found key row) :
+    advance rows key 0 fuel = .done (some row) := by
+  induction ts generalizing deck with
+  | nil => rw [first] at hit; split at hit <;> contradiction
+  | cons slot ts ih =>
+    rw [first] at hit
+    split at hit
+    · contradiction
+    · split at hit
+      · contradiction
+      · exact ih hit
+      · next ok => cases hit; exact ok
+
+-- The checked row suffices to issue its opening. Claiming that its key
+-- is first also needs a valid public projection and a live slot prefix.
+theorem opened {width source d wire p rows fuel ts key row}
+    (src : problem width source = some d) (chosen : statement d = some wire)
+    (ok : ExactProbe (analysis d.call) (display d.call) (within d) rows)
+    (hit : first p rows fuel (start p.size) ts = .found key row) :
+    key = (d.call.shown row.toArray).toList ∧ Issued width source d wire row.toArray ∧
+      ∀ (_ : Valid (analysis d.call) (display d.call) (within d) p) later,
+        ts ++ later ∈ transcripts p.size →
+          ∃ tail, sample p (ts ++ later) = some (key :: tail) := by
+  obtain ⟨stmt,pass,shown⟩ := probe_witness ok (inspection hit)
+  have valid : Statement d.query row.toArray := by rw [d.source]; exact (analysis_iff ..).mp stmt
+  obtain ⟨_,built⟩ := SignedText.complete (d:=d) valid (within_iff.mp pass)
+  exact ⟨by rw [← shown,display_eq],issue src chosen built,
+    fun plan _ live => (first_prefix ok plan hit live).1⟩
+
+#print axioms issue
+#print axioms write_iff
+#print axioms resumed
+#print axioms opened
+end No.ProbeOpening

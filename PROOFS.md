@@ -1484,10 +1484,17 @@ the same visible rank. Matching each opening against the eligible rows
 selects exactly its own input. At 8 bits only `124` can supply the
 answer. An accepted opening alone requires no finite census.
 
+[ProbeOpening.lean](formal/ProbeOpening.lean) constructs the compact
+file directly from a successful private probe. The driver suspends
+before the first fitting row, resumes and compares its file with
+`no-replay --boundary`. Reversing the private order selects the other
+input for the same displayed square. The theorem applies when the
+ordered statement fits the format. It issues no commitment or proof.
+
 ```sh
 cargo build --release --locked --bin no-check
 cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
-(cd formal && lake build OpeningRanks no-lean)
+(cd formal && lake build ProbeOpening no-lean)
 NO_JOBS=1 python3 tests/signed_opening.py
 ```
 

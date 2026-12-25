@@ -1423,6 +1423,15 @@ A shuffled traversal can visit them in another order. The
 The first two require a square above 127. At 8 bits `−1` keeps candidate
 rank two and becomes the first displayed answer.
 
+[ProbeOpening.lean](ProbeOpening.lean) builds the canonical compact
+file for the exact witness returned by a private probe. A later hit
+at a saved cursor agrees with a fresh search using both allowances.
+`opened` uses exact private membership to recover the signed tuple
+from the emitted file, without requiring a census of answers. A
+correct public projection and a live slot prefix additionally fix the
+first displayed key for every continuation. The [driver](../tests/signed_opening.py)
+compares both private orders with the files emitted by Rust.
+
 ### Enumerating bounded scalar answers
 
 `no-lean --answer-support SOURCE` reads one `%query` or `%query all`,
@@ -2006,9 +2015,17 @@ little-endian byte emission. `framed_iff` identifies the result with
 the bytes of an accepted full assignment in declaration order.
 `framed_spelling` recovers the canonical line from its retained words.
 The [file tests](../tests/judgment.py) compare Rust and Lean on the same
-raw bytes, including malformed UTF-8. The proof models the compact
-reader. It assumes the library decoder. Rust compilation remains
-outside its scope.
+raw bytes, including malformed UTF-8.
+
+[BoundaryWriter.lean](BoundaryWriter.lean) goes from an accepted full
+record to the exact compact file with final LF, then replays that file
+through `compactBytes`. Each 16-bit limb fits five decimal digits. At
+most 32 limbs suffice, so every retained word fits the 160-digit reader.
+`printed` proves that parsing the emitted decimal recovers the word.
+[Ascii.lean](Ascii.lean) proves that Lean's UTF-8 definitions round-trip
+every ASCII string, including this file. The proofs concern the Lean
+definitions. Native library implementations and Rust compilation remain
+outside their scope.
 
 [PlanSchedule.lean](PlanSchedule.lean) proves that the opening scan
 defines each generated wire before any gate or publication needs its
@@ -2216,6 +2233,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
+| [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
 | [No.QuadraticBounds.project_ok](QuadraticRegion.lean), [hints_ok and work](QuadraticSweep.lean) | Signed coefficient aggregation preserves every satisfying root. Reverse emission is bounded by the original observation and producer entries. | [Quadratic bounds](#enumerating-bounded-scalar-answers) |
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
@@ -2323,6 +2341,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.RecordLimbs.Inputs.valid_iff, flat_unique and pending_iff](RecordInputs.lean) | At every positive stride, a checked raw buffer determines exactly one vector of supplied words and the same table as packing those words. | [Pending boundary](../proof/src/tape/boundary.rs) |
 | [No.ExactSweep.scheduled_inputs](PlanSchedule.lean) and [No.ExactAllocation.checked, peak and minimum](ExactAllocation.lean) | The allocator generates safe minimum-size scratch for every decoded plan at the fixed gate and publication orders. | [Rust allocation](../proof/src/tape/boundary.rs) and [slot comparison](SlotCases.lean) |
 | [No.RecordLimbs.compactBytes_iff, framed_payload_iff and framed_spelling](RecordBytes.lean) | Compact files require canonical decimal words and exact separators. Replaying them gives the full record's little-endian bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
+| [No.Boundary.emitted](BoundaryWriter.lean) and [No.Ascii.roundtrip](Ascii.lean) | Printing any checked assignment produces a compact UTF-8 file whose exact replay recovers every declaration. | [Rust emission](../proof/src/tape.rs) and [opening comparison](SignedOpeningCases.lean) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
