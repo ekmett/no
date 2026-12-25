@@ -401,6 +401,7 @@ impl Projection {
         p: &mut Pool,
         bounds: Domains,
         equations: &[Equation],
+        suspended: impl FnOnce(&Self, &mut Pool, usize) -> Option<(Id, Candidates)>,
     ) -> Result<Option<(Id, Candidates)>, ()> {
         let mut products: Vec<_> = equations
             .iter()
@@ -466,15 +467,20 @@ impl Projection {
         // A scale or sum can supply an endpoint long after the first
         // secant observations. Only an otherwise unresolved frontier
         // pays for the affected groups. Keep the same queue and credit.
-        let Some(late) = late else { return Ok(None) };
-        let changed = late.refresh(p, &mut self.roots, limit)?;
-        if changed.is_empty() {
-            return Ok(None);
+        if let Some(late) = late {
+            let changed = late.refresh(p, &mut self.roots, limit)?;
+            if !changed.is_empty() {
+                for root in changed {
+                    queue.wake(root);
+                }
+                if let Some(choice) = self.drain(s, p, &mut queue, limit, &mut remaining)? {
+                    return Ok(Some(choice));
+                }
+            }
         }
-        for root in changed {
-            queue.wake(root);
-        }
-        self.drain(s, p, &mut queue, limit, &mut remaining)
+        // Keep the original signed views and the same coefficient
+        // limit. Only the caller knows which waits are scalar goals.
+        Ok(suspended(&self, p, limit))
     }
 
     fn drain(

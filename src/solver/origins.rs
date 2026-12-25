@@ -164,18 +164,23 @@ pub(super) fn expressions(
     s: &State,
     p: &mut Pool,
     projection: &affine::Projection,
-    facts: &Constraints,
-    args: &[Id],
+    order: Order<'_>,
     gates: &[Relation],
     left: &mut usize,
 ) -> Option<Components> {
-    let limit = Domain::limb_limit(
-        p,
-        s.heap
-            .iter()
-            .filter_map(|t| if let Term::Num(v) = t { Some(*v) } else { None }),
-        facts.bounds.values(),
-    );
+    let (equations, limit) = match order {
+        Order::Public(_, facts) => (
+            &facts.equations[..],
+            Domain::limb_limit(
+                p,
+                s.heap
+                    .iter()
+                    .filter_map(|t| if let Term::Num(v) = t { Some(*v) } else { None }),
+                facts.bounds.values(),
+            ),
+        ),
+        Order::Discovery(equations, limit) => (equations, limit),
+    };
     // Cache addresses once. A literal keeps its own slot even if a
     // different literal has the same integer value.
     let mut cells = Vec::with_capacity(s.heap.len());
@@ -205,8 +210,7 @@ pub(super) fn expressions(
     let mut trials: BTreeMap<Owner, Option<Word>> = BTreeMap::new();
     // A rule reading its own output class cannot establish a new
     // binding. It remains an obligation, as do closed destinations.
-    let producers: Vec<_> = facts
-        .equations
+    let producers: Vec<_> = equations
         .iter()
         .copied()
         .filter(|e| {
@@ -216,7 +220,29 @@ pub(super) fn expressions(
         .collect();
     let mut pending = Incidence::new(&producers, |e| [e.ports[0], e.ports[1]], root);
     let mut pivots = Vec::new();
-    let mut public = args.iter().map(|&i| s.get(i)).filter(|&id| s.free(id));
+    // Public ordering starts at the first visible occurrence. Search
+    // instead needs the original input addresses, including private
+    // ones. A produced class cannot be a second independent choice.
+    let live;
+    let args = match order {
+        Order::Public(args, _) => args,
+        Order::Discovery(_, _) => {
+            let mut produced = vec![false; coordinates.len()];
+            for e in &producers {
+                produced[root(e.ports[2])] = true;
+            }
+            live = coordinates
+                .iter()
+                .enumerate()
+                .filter_map(|(id, slot)| {
+                    let (r, _) = slot.as_ref()?;
+                    (!produced[*r]).then_some(id)
+                })
+                .collect::<Vec<_>>();
+            &live
+        }
+    };
+    let mut seeds = args.iter().map(|&i| s.get(i)).filter(|&id| s.free(id));
     loop {
         while let Some(e) = pending.pop() {
             let [x, y, z] = e.ports;
@@ -259,7 +285,7 @@ pub(super) fn expressions(
             cells[root] = Some((owner, result));
             pending.wake(root);
         }
-        let Some(pivot) = public.find(|&id| cells[root(id)].is_none()) else {
+        let Some(pivot) = seeds.find(|&id| cells[root(id)].is_none()) else {
             break;
         };
         let (r, v) = coordinates[pivot]?;

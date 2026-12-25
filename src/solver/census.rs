@@ -7,8 +7,15 @@ use crate::lf::Node;
 mod line;
 #[path = "polynomial.rs"]
 mod polynomial;
+pub(super) use polynomial::suspended;
 
 impl State {
+    pub(super) fn scalar_frontier(&self) -> bool {
+        self.delayed
+            .iter()
+            .all(|g| matches!(*g,Goal::Run(i) if self.scalar_goal(i)))
+    }
+
     fn scalar_goal(&self, g: Id) -> bool {
         let nodes = &self.heap;
         let numeric = |&i: &Id| matches!(nodes[self.get(i)], Term::Free | Term::Num(_));

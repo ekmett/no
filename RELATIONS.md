@@ -1434,6 +1434,48 @@ mass from `1/4` to `1`. Both searches have one checked witness
 and one distinct answer, whose probability stays `1/1`. Uniform
 answer draws count keys independently of search path mass.
 
+### Discovering finite inputs after propagation
+
+A suspended scalar branch can still have finite runs for every
+independent input. Consider this example.
+
+```
+p : int -> int -> int -> type = x y k =>
+  lt (int_mul (int_add x x) (int_add x k)) 30 &
+  lt (int_mul (int_add y y) (int_add y k)) 30.
+%query all p (sub 1 X) (int_add Y 2) 2.
+```
+
+With `k = 2`, both public coordinates range from −4 to 2. The original
+inputs are `X = 1−x` and `Y = y−2`. The 49 paths have distinct keys.
+Weights apply to the chosen input values. For example, `--weight 5=2`
+doubles the weight of the choice giving `x = −4`.
+
+Only after all earlier arithmetic choices, including the final
+observer refresh, have declined does the solver try the
+[polynomial restrictions](src/solver/polynomial.rs) used by
+[ranked answers](#independent-polynomial-components). Discovery
+starts at the first original address of each class without a producer,
+including private inputs. Every pending goal must be scalar and every
+remaining free coordinate must belong to a bounded component. A stuck
+list, an opaque test or an unrelated unbounded input keeps the branch
+unresolved. The discovery budget pays for heap slots, active guards
+and definitions, newly determined results and candidate axes.
+
+Search chooses the fewest surviving values, breaking ties by
+original address. It binds one value through the ordinary choice
+mechanism. All original goals wake and run again. This preserves
+existing choices and permits both signed witnesses and genuine
+duplicate proofs. For example, the following query has two signed
+inputs and seven possible constructor arguments, hence fourteen
+paths and just one answer key.
+
+```
+p : int -> type.
+c : pi (0 h : int). lt (int_mul (int_add h h) (int_add h 2)) 30 -> p 4.
+%query all p (int_mul X X).
+```
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can
@@ -1805,14 +1847,13 @@ nonzero quadratic coefficient, it splits at the first surviving rank
 where `2·a·r+b` is zero or has the sign of `a`. This also covers an
 integer plateau or a vertex in a removed interval.
 
-These exact runs can establish finite plain draws even when ordinary
-search cannot find a finite first choice. For example,
-`lt (int_mul (int_add x x) (int_add x 2)) 30` has the seven integer
-solutions −4 through 2. Its single witness per key also permits
-`--draw-answers --proof`. Traced or weighted paths still use ordinary
-discovery and can report `unresolved`.
-Unsupported products, higher degrees and coefficients beyond the
-existing arithmetic size limit also keep ordinary discovery.
+The same exact runs can supply a [late search choice](#discovering-finite-inputs-after-propagation).
+For example, `lt (int_mul (int_add x x) (int_add x 2)) 30` has the
+seven integer solutions −4 through 2. Its single witness per key
+permits `--draw-answers --proof` and ordinary discovery can enumerate
+the corresponding paths for tracing or weighting. Unsupported products,
+higher degrees and oversized coefficients can still leave a branch
+unresolved.
 
 #### Independent polynomial components
 

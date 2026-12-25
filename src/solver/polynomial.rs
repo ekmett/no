@@ -263,6 +263,104 @@ impl Restrictions {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Order<'a> {
+    Public(&'a [Id], &'a Constraints),
+    Discovery(&'a [Equation], usize),
+}
+
+fn restrict(
+    s: &State,
+    program: &Program,
+    p: &mut Pool,
+    projection: &affine::Projection,
+    order: Order<'_>,
+    goals: &[Goal],
+    left: &mut usize,
+) -> Option<(origins::Components, Vec<Restrictions>)> {
+    let mut gates = Vec::with_capacity(goals.len());
+    for &goal in goals {
+        *left = left.checked_sub(1)?;
+        let Goal::Run(i) = goal else { return None };
+        gates.push(match &s.heap[s.get(i)] {
+            Term::Define(out, expr) => Relation::Define(Equation::from_anf(&s.heap, *out, *expr)?),
+            Term::Call(f, xs) if !program.fused(f, xs.len()) => Relation::guard(f, xs)?,
+            _ => return None,
+        });
+    }
+    let components = origins::expressions(s, p, projection, order, &gates, left)?;
+    let mut domains: Vec<_> = components
+        .pivots
+        .iter()
+        .map(|_| Restrictions::default())
+        .collect();
+    let mut closed = Restrictions::default();
+    for (g, owner) in gates.into_iter().zip(components.gates.iter().copied()) {
+        let domain = match owner {
+            Owner::Fixed => &mut closed,
+            Owner::Axis(i) => &mut domains[i],
+        };
+        let mut ports = [Coeff::constant(zero()); 3];
+        for (&id, form) in g.ports().iter().zip(&mut ports) {
+            *form = components.cells[s.get(id)]?.1.centered(p);
+        }
+        domain.apply(p, g, ports)?;
+    }
+
+    Some((components, domains))
+}
+
+impl Restrictions {
+    fn runs(self, p: &mut Pool, origin: Word) -> Option<RankedRuns> {
+        let mut runs = self.bounds.ranked(p, self.holes)?;
+        if origin != zero() {
+            runs.translate(p, origin);
+        }
+        Some(runs)
+    }
+}
+
+// A necessary finite choice leaves all original obligations, including
+// every producer and repeated read, on the ordinary wake path.
+pub(in crate::solver) fn suspended(
+    s: &State,
+    program: &Program,
+    p: &mut Pool,
+    projection: &affine::Projection,
+    equations: &[Equation],
+    limit: usize,
+    left: &mut usize,
+) -> Option<(Id, Candidates)> {
+    *left = left.saturating_sub(s.heap.len());
+    if *left == 0 {
+        return None;
+    }
+    let (components, domains) = restrict(
+        s,
+        program,
+        p,
+        projection,
+        Order::Discovery(equations, limit),
+        &s.delayed,
+        left,
+    )?;
+    let mut best: Option<(Id, RankedRuns)> = None;
+    for (id, domain) in components.pivots.into_iter().zip(domains) {
+        *left = left.checked_sub(1)?;
+        let origin = components.cells[id]?.1.origin;
+        // Do not split one unresolved branch into many when another
+        // independent axis lacks finite support.
+        let runs = domain.runs(p, origin)?;
+        if best
+            .as_ref()
+            .is_none_or(|(old, prior)| (runs.len(), id) < (prior.len(), *old))
+        {
+            best = Some((id, runs));
+        }
+    }
+    best.map(|(id, runs)| (id, Candidates::Runs(runs)))
+}
+
 impl Product {
     pub(super) fn components(
         s: &mut State,
@@ -279,48 +377,22 @@ impl Product {
         left = left
             .checked_sub(args.len())?
             .checked_sub(query.inputs().len())?;
-        let mut gates = Vec::with_capacity(s.goals.len());
-        for &goal in &s.goals {
-            left = left.checked_sub(1)?;
-            let Goal::Run(i) = goal else { return None };
-            gates.push(match &s.heap[s.get(i)] {
-                Term::Define(out, expr) => {
-                    Relation::Define(Equation::from_anf(&s.heap, *out, *expr)?)
-                }
-                Term::Call(f, xs) if !program.fused(f, xs.len()) => Relation::guard(f, xs)?,
-                _ => return None,
-            });
-        }
-        let components = origins::expressions(s, p, projection, facts, args, &gates, &mut left)?;
-        let mut domains: Vec<_> = components
-            .pivots
-            .iter()
-            .map(|_| Restrictions::default())
-            .collect();
-        let mut closed = Restrictions::default();
-        for (g, owner) in gates.into_iter().zip(components.gates) {
-            let domain = match owner {
-                Owner::Fixed => &mut closed,
-                Owner::Axis(i) => &mut domains[i],
-            };
-            let mut ports = [Coeff::constant(zero()); 3];
-            for (&id, form) in g.ports().iter().zip(&mut ports) {
-                *form = components.cells[s.get(id)]?.1.centered(p);
-            }
-            domain.apply(p, g, ports)?;
-        }
-
+        let (components, domains) = restrict(
+            s,
+            program,
+            p,
+            projection,
+            Order::Public(args, facts),
+            &s.goals,
+            &mut left,
+        )?;
         // Roots are already oriented and ordered by first visible
         // occurrence. Restore each centered interval before ranking.
         let mut axes = Vec::new();
         let mut profiles = Vec::new();
         let mut size = 1usize;
         for (root, d) in components.pivots.into_iter().zip(domains) {
-            let origin = components.cells[root]?.1.origin;
-            let mut runs = d.bounds.ranked(p, d.holes)?;
-            if origin != zero() {
-                runs.translate(p, origin);
-            }
+            let runs = d.runs(p, components.cells[root]?.1.origin)?;
             let last = runs.len().checked_sub(1)?;
             size = size.checked_mul(runs.len())?;
             if !query.all {

@@ -146,6 +146,9 @@ impl Bounds<'_> {
                 p,
                 self.facts.bounds.clone(),
                 &self.facts.equations,
+                // Measure the existing sparse cover independently of
+                // any subsequent discovery of a new input.
+                |_, _, _| None,
             ) else {
                 return Err("missing finite cover".into());
             };

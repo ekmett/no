@@ -541,6 +541,39 @@ later : pi (0 x y : int).
     assert run(independent,*draw)==keys[:1]
     picked.write_text("\n".join(run(independent,*draw,"--proof"))+"\n")
     assert run(independent,"--verify-proof",picked)==["verified 1 LF obligation"]
+    # The same finite support must be discoverable through the
+    # original signed inputs. X=5 and Y=-6 correspond to x=y=-4.
+    complete=independent.replace("query","query all")
+    assert Counter(run(complete))==Counter(ordered)
+    options=(*draw[1:],"--weight","5=2","--weight","-6=2")
+    assert classes(complete,*options)==(keys,{
+        f"p {arg(x)} {arg(y)} 2":(1,Fraction((1+(x==-4))*(1+(y==-4)),64))
+        for x in range(-4,3) for y in range(-4,3)},(0,0))
+    # Seven constructor arguments times both signed square roots.
+    # The display hides both the proof argument and the original input.
+    duplicate=("p : int -> type. c : pi (0 h : int). "
+               "lt (int_mul (int_add h h) (int_add h 2)) 30 -> p 4. "
+               "%query all p (int_mul X X).")
+    weighted_h=("--weight","-4=2")
+    paths=run(duplicate,"--draw",*weighted_h)
+    assert paths==run(duplicate,"--draw","--cold",*weighted_h)
+    assert classes(duplicate,*weighted_h)==(["p 4"],{"p 4":(14,1)},(0,0))
+    seen=Counter()
+    for bits,lo,hi,key in map(bounded,paths):
+        problem=duplicate.replace("query all","query")
+        claim,inputs=run(problem,"--range","--bits",bits,"--proof",*weighted_h)
+        picked.write_text(f"{claim}\n{inputs}\n")
+        run(problem,"--verify-proof",picked)
+        h_value=int(claim.split()[2])
+        x=int(inputs.removeprefix("%inputs ").removesuffix("."))
+        assert key=="p 4" and hi-lo==Fraction(1+(h_value==-4),16)
+        seen[x,h_value]+=1
+    assert seen==Counter(itertools.product((-2,2),range(-4,3)))
+    # A finite sibling must not turn a genuinely open component
+    # or a suspended opaque test into a new decoder choice.
+    for blocked in [complete.replace("lt (int_mul (int_add y y) (int_add y k)) 30","lt 0 y"),
+                    "hidden : int. "+complete.replace("30 &","30 & lt hidden x &")]:
+        assert run(blocked,"--range","--bits","-")==["- [0b0, 0b1) unresolved"]
     # Shifting the caller toward or away from the polynomial's
     # natural origin must preserve both signed solutions.
     shift,scale=2**270,2**250+3

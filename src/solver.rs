@@ -87,6 +87,7 @@ enum Step {
     Choose(Choice),
     Done,
     Wait,
+    Exhausted,
     Fail,
     Fork(Vec<State>),
     Enumerate(Id, Candidates, Option<(Id, Vec<Id>)>),
@@ -1620,6 +1621,7 @@ impl State {
         prog: &Program,
         decoded: bool,
         db: Option<&mut db::Db>,
+        left: &mut usize,
     ) -> Step {
         let mut c = Constraints::collect(self, p, prog);
         if c.bounds.values().any(|d| d.empty(p)) {
@@ -1727,9 +1729,19 @@ impl State {
         } else {
             // Try joint propagation only if the direct and affine
             // choices above left the branch without a finite window.
-            match projection
-                .and_then(|joined| joined.arithmetic_choice(self, p, c.bounds, &c.equations))
-            {
+            let mut exhausted = false;
+            let result = projection.and_then(|joined| {
+                joined.arithmetic_choice(self, p, c.bounds, &c.equations, |views, p, limit| {
+                    if c.equations.is_empty() || !self.scalar_frontier() {
+                        return None;
+                    }
+                    let choice = census::suspended(self, prog, p, views, &c.equations, limit, left);
+                    exhausted = *left == 0;
+                    choice
+                })
+            });
+            match result {
+                _ if exhausted => Step::Exhausted,
                 Ok(Some((id, values))) => Step::Enumerate(id, values, None),
                 Ok(None) => Step::Wait,
                 Err(()) => Step::Fail,
@@ -2038,6 +2050,7 @@ fn drive(
                         prog,
                         decoder.is_some(),
                         decoder.as_mut().and_then(|(_, cache)| cache.db.as_mut()),
+                        budget,
                     )
                 }
                 None => {
@@ -2112,6 +2125,7 @@ fn drive(
                     }
                 }
                 Step::Done => (),
+                Step::Exhausted => continue, // Return via the shared budget boundary.
                 Step::Fail => break,
                 Step::Error(msg) => return Err(msg),
                 Step::Wait => {
