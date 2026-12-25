@@ -141,7 +141,7 @@ jobs:
           no_core=(-p no --lib)
           no_cli=(-p no --bin no)
           no_proof=(--manifest-path proof/Cargo.toml --lib)
-          run_laws no_core lf::data::method::case_steps
+          run_laws no_core lf::data::method::case_steps lf_parse::modules::tests::checked_revision_cases
           run_laws no_cli solver::ambient::cursor_steps decoder::answers::bit_tape
           run_laws no_proof \
             tape::slot_tests::check_physical_sweeps \

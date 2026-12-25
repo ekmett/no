@@ -542,6 +542,47 @@ production conversion algorithm remain outside the theorem. A valid
 No file can be outside the supported fragment. Use the separate
 indexed checker for bounded natural refutations.
 
+### Revising checked imports
+
+[ModuleGraph.lean](ModuleGraph.lean) resolves decoded headers in
+dependency order. A cached header requires the same module and exact
+source identity. The resolver still visits its dependencies. Every
+reachable file occurs once, after its imports. A change to a private
+dependency excludes its importer from the common prefix. Only direct
+imports expose qualified names, and ambiguous opens fail.
+
+[ModuleRevision.lean](ModuleRevision.lean) treats checking each file as
+a deterministic operation on the full installed signature and lexical
+scope. Success supplies the extension of each arena, new control state,
+exports and costs. A mark stores arena lengths, control state and fuel.
+`fork_exact` derives the earlier state by truncating the final arenas.
+`for_proof` restores discovery-only charges at every boundary. Editor
+marks keep those charges. For a fixed checker, mode and budget,
+`edits_eq` proves that reusing the longest unchanged prefix agrees with
+cold checking through any sequence of edits. Rejected edits preserve
+the last good state. The entry scope is rebound on every attempt.
+
+[ModuleRelocation.lean](ModuleRelocation.lean) treats moving a checked
+segment past unrelated siblings separately. Its compiler can observe
+the file, direct imported meanings, scope and ambient controls.
+It emits immutable payloads and references to earlier arenas or local
+offsets. A reference into the changed gap prevents reuse. Under this
+interface `revise_eq` proves that moving the addresses or taking the
+fallback gives the fresh segment and remaining fuel. The correspondence
+of the Rust LF checker to this restricted interface, including the
+classification of plain declarations, remains open.
+
+[RevisionCases.lean](RevisionCases.lean) compares ordered module identities,
+natural definitions, visibility, prefix lengths, fuel and rejected edits
+with the [Rust checker](../tests/bench/revision.rs). Rust measures primitive
+charges independently. The Lean model starts at decoded declarations.
+Run from the repository root with
+
+```sh
+(cd formal && lake --wfail build ModuleRelocation)
+cargo test --locked --release --features bench -p no --lib lf_parse::modules::tests::checked_revision_cases -- --exact --ignored
+```
+
 ### LF events against a source signature
 
 To check the [seven-field events](../BACKEND.md#fixed-width-events) against
