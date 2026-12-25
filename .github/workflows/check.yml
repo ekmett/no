@@ -48,6 +48,7 @@ jobs:
           python3 tests/signed.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
           python3 tests/events.py target/release/no target/release/no-check formal/.lake/build/bin/no-lean
           python3 tests/event_proofs.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean target/release/no-check
+          python3 tests/spine.py target/release/no-check formal/.lake/build/bin/no-lean proof/target/release/no-replay
           python3 tests/rule_tree.py target/release/no target/release/no-check formal/.lake/build/bin/no-lean
       - name: Audit transitive axioms for every specification
         if: env.FULL == 'true'

@@ -164,6 +164,77 @@ over many outside challenges and authenticated query paths. One successful
 assumes the opening and transcript are correctly linked. This experiment
 reveals the assignment and the integer linker performs full replay.
 
+### Linear applications from the source alone
+
+For a linear application, the verifier can build the plan before the
+prover chooses a term. For example, both `f x y z` and `f z y x` inhabit
+the body of this goal. Use the tools and temporary directory above.
+
+```sh
+p="$d/spine.no"
+cat > "$p" <<'EOF'
+a : type. b : type.
+%synth use : (a -o b -o a -o b) -o a -o b -o a -o b.
+EOF
+"$lean" --spine-plan "$p" > "$d/plan"
+echo 'use = f x y z => f z y x.' > "$d/term"
+"$check" --compile-proof "$d/term" "$p" > "$d/graph"
+"$check" --verify-proof "$d/graph" "$p"
+"$lean" --spine-values "$d/graph" "$p" > "$d/values"
+"$replay" --boundary "$d/plan" "$d/values" > "$d/open"
+root=$("$replay" --commit "$d/plan" "$d/open" "$d/spine.nonce")
+claim=$("$replay" --prove-fri "$root" "$d/plan" "$d/values" "$d/spine.nonce" "$d/spine.proof")
+"$replay" --verify-projection "$root" "$d/plan" "$d/open" "$d/spine.nonce" "$claim" "$d/spine.proof"
+"$lean" --link-spine "$p" "$d/plan" "$d/open"
+```
+
+[Spine.lean](formal/Spine.lean) takes a goal of the form
+`F -o T₁ -o … -o Tₙ -o R` with `F = A₁ -o … -o Aₙ -o R`. It peels
+all leading linear arrows on both sides of the outermost arrow.
+The lists must have equal positive length and the results must agree.
+The source uses the same nondependent signature fragment as the event
+checker. The term binds `f` and the `n` arguments, then applies `f` to
+local variables. Only `--spine-values` reads the graph.
+
+Each argument type selects a public mask. Bit `j` is set exactly when
+the binder at de Bruijn index `j` has that type. The nearest binder
+has index zero. In the example the masks are 5, 2, 5. The two possible
+orders give weights 4, 2, 1 and 1, 2, 4.
+[ReadMask.selection](formal/ReadMask.lean) proves that a positive
+weight `z` selects a set bit of `M` exactly when there are naturals
+satisfying
+
+```
+z * w = 2^255
+(2*h + 1) * z + lo = M
+lo + 1 + slack = z
+```
+
+The first equation forces a power of two. The others force an odd
+quotient and a remainder below `z`. Exactly `n` weights must sum to
+`2^n - 1`. A repeated index would cause a carry, leaving fewer than
+`n` set bits. Thus every local occurs once. The head `f` is used once
+by construction.
+
+`Spine.cost` counts `8n + 1` gates and `11n + 4` slots plus one public
+slot per 31 bytes of UTF-8 source, rounding up. Even whitespace binds
+the plan. Compact replay reconstructs four additions per argument,
+leaving `6n` private values and `4n + 1` residual equations. The
+256-bit plan has the usual 4,096-slot limit. The address calculation
+allows up to 255 arguments. The signature depth limit of 256 permits
+at most 254 with atomic types. The graph reader also limits depth to
+256, so `n+1` lambdas above `n` applications and one variable fit up to
+`n = 127`.
+
+`Spine.text_evidence` derives a closed quantitative inhabitant of the
+decoded source goal from the linked opening. The verifier need not
+know which graph produced it. The opening reveals the order and the
+linker checks every integer equation. Products of two 256-bit words
+raise the bound to 512 bits. `Spine.frequent_link` requires frequent
+residual acceptance at **three** distinct certified primes for one
+fixed prepared opening with exact omitted definitions. The same
+authentication assumptions and single-run caveat above apply.
+
 ### From events to algebraic constraints
 
 The [term AIR](proof/src/comparison/search/term.rs) has a column per atom and arrow,

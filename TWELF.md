@@ -440,6 +440,40 @@ signature. General LF normalization and conversion, indexed output
 inversions such as `ofLam`, and transport through open contexts remain
 outside this fragment.
 
+### Replaying a computed fold
+
+Pass a concrete input as the last argument to `no-lean --rule-tree`.
+The input uses the exact names from the plan and ordinary LF syntax
+with every nonempty application parenthesized. The command emits an
+ordinary `%check` certificate with all arguments present. Replay it
+against the source containing the intended query.
+
+```sh
+d=$(mktemp -d)
+target/release/no-check --rule-tree fold examples/tree-fold.no > "$d/plan"
+formal/.lake/build/bin/no-lean --rule-tree "$d/plan" '(fork red (wrap blue))' > "$d/proof"
+target/release/no-check --verify-proof "$d/proof" examples/tree-fold.no
+```
+
+[RuleReplay.lean](formal/RuleReplay.lean) computes a proof alongside
+the result. `No.RuleTree.Replay.certified` proves that each emitted
+statement has the requested input, the same output as the total
+interpreter, and a ground proof with exactly the printed argument
+spine. The example returns `pair right left`. The LF checker resolves
+the names, elaborates the printed proof and checks the original query
+independently. As with any supplied proof, replay proves one answer.
+A changed query or unavailable name can invalidate it.
+
+Family selection respects direct imports and `%open`. An exported plan
+includes the entire frozen family, even when a clause was supplied by a
+transitive dependency. Naming that clause in a certificate requires its
+module to be directly imported by the replay source.
+
+The concrete command accepts canonical inputs up to 128 constructors
+and 65,536 bytes. A separate work budget charges for all recursive
+calls and expanded trees, including duplicated outputs. Running out of
+budget produces no certificate and says nothing about totality.
+
 ## What a totality checker must verify
 
 The table links to Twelf's reference for each obligation. No currently

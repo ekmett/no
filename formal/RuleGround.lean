@@ -166,7 +166,7 @@ private theorem output_ok {s env ys o} {y : Tree s} (valid : Output.valid s ys o
     obtain ⟨lt,e⟩ := List.getElem?_eq_some_iff.mp ((atIx i k hi).trans hv)
     exact ⟨encode v,ht,by simp [lt,e]⟩
 
-private theorem call_iff {c : Call} :
+theorem call_iff {c : Call} :
     c ∈ r.calls ↔ r.telescope[c.position]? = some (.call c.input c.result) := by
   simp only [Clause.calls,List.mem_filterMap]
   constructor
@@ -269,7 +269,7 @@ private def Evidence (p : Plan) (r : Clause) (t : Tree p.inputs)
 
 -- Fill each original position. The proof argument at a call occupies one
 -- position, even though it never binds a variable of the conclusion.
-private def Fills (p : Plan) (r : Clause) (t : Tree p.inputs) (env : Env p.outputs)
+def Fills (p : Plan) (r : Clause) (t : Tree p.inputs) (env : Env p.outputs)
     (i : Nat) (b : Binder) (arg : Bool × Term) : Prop :=
   match b with
   | .param h _ =>
@@ -315,10 +315,10 @@ private theorem fill {t env} (valid : r.valid p = true)
       exact ⟨(false,d),x,y,d,hx,hy,g,rfl⟩
   exact tabulate slot
 
-private theorem application {t env u} (mem : r ∈ p.rules) (valid : r.valid p = true)
-    (shape : (r.ctor,r.fields.length) = head t) (ps : Evidence p r t r.calls env)
-    (out : r.result.construct env = some u) : ∃ d, Ground p t u d := by
-  obtain ⟨a,len,slots⟩ := fill valid shape ps
+theorem apply_spine {t env u} (mem : r ∈ p.rules) (valid : r.valid p = true)
+    (shape : (r.ctor,r.fields.length) = head t) (len : a.length = r.telescope.length)
+    (slots : ∀ i b, r.telescope[i]? = some b → ∃ d, a[i]? = some d ∧ Fills p r t env i b d)
+    (out : r.result.construct env = some u) : Ground p t u (.app r.name a) := by
   obtain ⟨n,inputs,calls,returns⟩ := schedule valid
   have fields : Inputs a r t := by
     intro i hi
@@ -333,9 +333,9 @@ private theorem application {t env u} (mem : r ∈ p.rules) (valid : r.valid p =
     obtain ⟨arg,hit,atIx⟩ := slots _ _ given
     obtain ⟨y,hy,rfl⟩ := atIx.2 (List.mem_map_of_mem hc)
     exact ⟨y,hy,by simp [read,hit]⟩
-  refine ⟨.app r.name a,.apply mem len ?_
+  refine .apply mem len ?_
     ((input_iff (List.nodup_append.mp n).1).mpr ⟨shape,fields⟩)
-    (output_ok returns results out)⟩
+    (output_ok returns results out)
   intro i b given
   obtain ⟨arg,hit,atIx⟩ := slots i b given
   cases b with
@@ -365,7 +365,8 @@ theorem represents {t u} (valid : ∀ r ∈ p.rules, r.valid p = true)
   | @apply r t env u mem shape _ out ih =>
     have valid := valid r mem
     have n := (List.nodup_append.mp (schedule valid).1).2.1
-    exact application mem valid shape (ih n) out
+    obtain ⟨a,len,slots⟩ := fill valid shape (ih n)
+    exact ⟨_,apply_spine mem valid shape len slots out⟩
   | nil => simp [Evidence]
   | @cons r t x y rest env final c child _ ps proof ih =>
     rename_i n

@@ -386,7 +386,7 @@ impl Parser {
             Err(format!("expected '{}', found '{}'", t, self.peek()))
         }
     }
-    fn resolved(&self, name: String) -> Result<String, String> {
+    pub(crate) fn resolved(&self, name: String) -> Result<String, String> {
         if let Some(full) = self.scope.get(&name) {
             return Ok(full.clone());
         }

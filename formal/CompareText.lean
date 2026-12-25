@@ -20,6 +20,22 @@ def render (p : Plan) :=
     | some n => s!"k {n}"
   String.intercalate "\n" (s!"NO-NAT-1 {p.width}" :: wires ++ p.gates.map renderGate) ++ "\n"
 
+-- Public text fits 31 bytes per 256-bit word. The leading one in each
+-- word preserves the size and any zero bytes of the final chunk.
+def publicWords (text : String) : Slots := Id.run do
+  let mut words := #[]
+  let mut word := 1
+  let mut n := 0
+  for byte in text.toUTF8 do
+    word := 256*word + byte.toNat
+    n := n+1
+    if n == 31 then
+      words := words.push (some word)
+      n := 0
+      word := 1
+  if n != 0 then words := words.push (some word)
+  return words.toList
+
 def supported (p : Plan) : Bool :=
   let c := compile p
   c.slots.length ≤ 4096 && c.gates.length ≤ 16384 && decide (decodePlan (render c) = some c)

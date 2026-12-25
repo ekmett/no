@@ -141,28 +141,12 @@ theorem compiled {v : Values} {f i} (zero : v 0 = 0) (one : v 1 = 1)
     exact child
   | blocked | erased => simp [gates,Accept,Gate.holds,zero,one] at ok
 
--- Keep the exact LF graph public even when distinct terms induce the same
--- flow. A leading 1 preserves the size and any zero bytes of each chunk.
-private def graphWords (dag : String) : Slots := Id.run do
-  let mut words := #[]
-  let mut word := 1
-  let mut n := 0
-  for byte in dag.toUTF8 do
-    word := 256*word + byte.toNat
-    n := n+1
-    if n == 31 then
-      words := words.push (some word)
-      n := 0
-      word := 1
-  if n != 0 then words := words.push (some word)
-  return words.toList
-
 def plan (dag : String) {s} (p : Program s) : Plan :=
   let f := p.flow
   let n := max 1 (powers f)
   let ks := (List.range n).map fun j => some (2^j)
   let i := n+1
-  let pre := some 0 :: (ks ++ List.replicate (cells f) none ++ graphWords dag)
+  let pre := some 0 :: (ks ++ List.replicate (cells f) none ++ Compare.publicWords dag)
   let tags := EventTyping.equations s.globals s.goal p.term
   ⟨256, pre ++ EventTyping.literals tags,
     emptyGates i ++ gates f i ++ EventTyping.gates tags pre.length⟩

@@ -97,7 +97,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             let mut input = lf_parse::Parser::new(&raw)?;
             modules.prepare(&mut input, &mut k)?;
             input.run(&mut k, false)?;
-            let tree = elab::coverage::export_rule_tree(&mut k, family)?;
+            let relation = input.resolved(family.to_string())?;
+            let tree = elab::coverage::export_rule_tree(&mut k, &relation)?;
             if let Some(path) = plan {
                 let supplied =
                     std::fs::read_to_string(path).map_err(|_| "cannot read rule tree")?;

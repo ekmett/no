@@ -44,6 +44,15 @@ def accept(path, family="fold"):
     return data
 
 
+def replay(path, tree):
+    text = run(lean, "--rule-tree", plan, tree)
+    witness.write_text(text)
+    run(checker, "--verify-proof", witness, path)
+    graph.write_text(run(checker, "--compile-proof", witness, path))
+    run(checker, "--verify-proof", graph, path)
+    return text
+
+
 def change(text, before, after):
     assert before in text, before
     return text.replace(before, after, 1)
@@ -54,10 +63,24 @@ with tempfile.TemporaryDirectory() as tmp:
     source, plan = root / "case.no", root / "rules"
     base = example.read_text()
     assert run(no, example).strip() == "fold (fork red (wrap blue)) (pair right left)"
-    witness = root / "witness"
+    witness, graph = root / "witness", root / "graph"
+    tree = "(fork red (wrap blue))"
     witness.write_text(run(no, "--proof", example))
     run(checker, "--verify-proof", witness, example)
     claim = accept(example)
+    if lean:
+        # Compare independently generated terms after elaboration. Both
+        # the text witness and its explicit graph must replay on the query.
+        reference = run(checker, "--compile-proof", witness, example)
+        proof = replay(example, tree)
+        assert graph.read_text() == reference
+        witness.write_text(change(proof, "atBlue", "atRed"))
+        run(checker, "--verify-proof", witness, example, reject=True)
+        witness.write_text(run(lean, "--rule-tree", plan, "blue"))
+        run(checker, "--verify-proof", witness, example, reject=True)
+        for malformed in ["", "(red)", "red blue", "(wrap red", "wrap red",
+                          "(fork red left)", "(fork blue)", "red. %import Extra."]:
+            run(lean, "--rule-tree", plan, malformed, reject=True)
     for tool in tools:
         args = ("--verify-rule-tree", "fold", plan, example)
         assert run(tool, "--steps", "1000000", "--rule-tree", "fold", example) == claim
@@ -84,6 +107,8 @@ with tempfile.TemporaryDirectory() as tmp:
     ]:
         source.write_text(change(base, before, after))
         other = accept(source)
+        if lean:
+            replay(source, tree)
         verify(source, claim, reject=True)
         verify(example, other, reject=True)
 
@@ -98,6 +123,8 @@ with tempfile.TemporaryDirectory() as tmp:
     witness.write_text(run(no, "--proof", source))
     run(checker, "--verify-proof", witness, source)
     ordered = accept(source)
+    if lean:
+        replay(source, tree)
     verify(source, claim, reject=True)
     # Swap result levels while preserving freshness and sorts. The first
     # premise of atFork would now refer to a parameter introduced later.
@@ -113,6 +140,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(run(no, source).splitlines()) == ["fold red left", "fold red right"]
     accept(source)
     verify(source, claim, reject=True)
+    if lean:
+        source.write_text(overlapping.split("%query")[0] + "%query fold red _.")
+        assert "atRed" in replay(source, "red")
 
     # The same family may supply both arguments. Swapping the family name
     # must still change the claim.
@@ -134,9 +164,46 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("%import Tree.")
     library.write_text(base.split("%query")[0])
     imported = accept(source, "Tree::fold")
+    if lean:
+        term = "(Tree::fork Tree::red (Tree::wrap Tree::blue))"
+        source.write_text(f"%import Tree. %query Tree::fold {term} _.")
+        verify(source, imported, "Tree::fold")
+        replay(source, term)
+    source.write_text("%import Tree. %open Tree.")
+    assert accept(source) == imported
+    (root / "Thin.no").write_text("%import Tree.")
+    source.write_text("%import Thin.")
+    for tool in tools:
+        run(tool, "--rule-tree", "Tree::fold", source, reject=True)
+    verify(source, imported, "Tree::fold", reject=True)
+    source.write_text("%import Tree.")
     library.write_text(change(library.read_text(), "fold blue right", "fold blue left"))
     verify(source, imported, "Tree::fold", reject=True)
     assert accept(source, "Tree::fold") != imported
+
+    if lean:
+        # The complete signature may include private clauses. A projection
+        # does not grant permission to spell them in a source proof.
+        (root / "Base.no").write_text("bit : type. off : bit. on : bit. "
+                                      "flip : bit -> bit -> type. %mode flip +X -Y.")
+        (root / "Hidden.no").write_text("%import Base. "
+            "turnOff : Base::flip Base::on Base::off. turnOn : Base::flip Base::off Base::on.")
+        (root / "Thin.no").write_text("%import Hidden.")
+        public = """%import Base. %import Hidden.
+            %worlds () (Base::flip _ _). %terminates X (Base::flip X _).
+            %freeze Base::bit Base::flip. %query Base::flip Base::off _."""
+        source.write_text(public)
+        complete = accept(source, "Base::flip")
+        replay(source, "Base::off")
+        source.write_text(change(public, "%import Hidden.", "%import Thin."))
+        verify(source, complete, "Base::flip")
+        for file in (witness, graph):
+            run(checker, "--verify-proof", file, source, reject=True)
+
+        # Recursion depth alone cannot bound expansion of duplicated results.
+        source.write_text(change(base, "fold (wrap x) y.", "fold (wrap x) (pair y y)."))
+        accept(source)
+        run(lean, "--rule-tree", plan, "(wrap " * 50 + "red" + ")" * 50, reject=True)
 
     # The frontend is responsible for the declaration and descent checks.
     for before, after in [
@@ -167,6 +234,7 @@ with tempfile.TemporaryDirectory() as tmp:
         verify(source, export(source))
         if lean:
             run(lean, "--rule-tree", plan, reject=True)
+            run(lean, "--rule-tree", plan, "red", reject=True)
 
     # The independent checker sees the full projected signature. Force
     # errors in coverage, freshness, telescope references and result arity

@@ -296,6 +296,17 @@ or usage equations are inconsistent. The source reader and annotation
 pass can still reject malformed graphs or unsupported syntax before
 generating equations.
 
+### Linear applications from the source alone
+
+The [spine commands](../BACKEND.md#linear-applications-from-the-source-alone)
+move the choice of argument order into the opening. [ReadMask.lean](ReadMask.lean)
+characterizes the equations for reading one set bit of a mask.
+[Spine.lean](Spine.lean) identifies the set bits with binders of the
+required type. Each read contributes its address weight. The source
+fixes the number of reads, so the sum alone suffices for `UseCount.Cert.tight`.
+The linker recovers a closed quantitative term from the opening.
+Only the producer needs the LF graph.
+
 ### Natural quantification
 
 [Index.lean](Index.lean) gives natural expressions their own de Bruijn
@@ -660,6 +671,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Stlc.Hoas.verified](HoasUsage.lean) | Replacing each object variable by an erased term and a linear typing hypothesis preserves the resource trace and residual of the scheduled result. | [Open typing examples](../examples/linear-stlc.no) |
 | [No.RuleTree.checked](RuleTree.lean) | For every finite input tree of an accepted free signature, the interpreter constructs an output and a derivation from the projected clauses. | [Source verification and projection](../TWELF.md#rule-trees-from-frozen-signatures) |
 | [No.RuleTree.adequate and checked_ground](RuleGround.lean) | Derivability is equivalent to existence of a ground application with one substitution for every binder and premise. An accepted fold has such a proof for its computed output. | [Ground applications](../TWELF.md#ground-applications) |
+| [No.RuleTree.Replay.certified](RuleReplay.lean) | Every emitted proof instantiates the complete ground spine for the supplied input and the interpreter's computed output. | [Replaying a computed fold](../TWELF.md#replaying-a-computed-fold) |
 | [No.Totality.total and No.Stlc.Schedule.complete_linear](Totality.lean) | An interpreter for covered, decreasing rule trees with justified outputs succeeds at sufficient depth. The STLC instance preserves exact linear residuals. | [Typed rule trees](../TWELF.md#totality-of-a-typed-rule-tree) |
 | [No.Stlc.Of.open_iff and open_preservation](StlcUsage.lean) | The open checker consumes exactly the free occurrences. Preservation returns a certificate with the same residual. | [Linear STLC](../examples/linear-stlc.no) |
 | [No.Stlc.total, total_linear and unique](Stlc.lean) | Derivation-directed preservation in the STLC model and determinism of evaluation. | [Language semantics](../TWELF.md) |
@@ -710,6 +722,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for flows without erased or blocked nodes. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.text_evidence and frequent_link](EventProof.lean) | Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
+| [No.Spine.text_evidence and frequent_link](Spine.lean) | A source-linked opening yields closed quantitative evidence for the decoded goal. Frequent residual acceptance at three distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Distinct applications under one plan](../tests/spine.py) |
 | [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |
 | [No.TermLink.sound](LinkedText.lean) | Linked acceptance ties the graph's decoded claim and syntax to the reconstructed instruction stream. | [Swap replay](../PROOFS.md) |
 | [No.Compact.recover and checked](Compact.lean) | Push counts recover disjoint resource sets and unrestricted application forbids argument captures. | [Arrow-only instructions](../proof/src/comparison/search/term.rs) |
