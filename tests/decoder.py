@@ -258,13 +258,13 @@ with tempfile.TemporaryDirectory() as directory:
         expected[v]=(n+1,m+r-l)
     assert set(expected)=={f"p ({v+1}) ({v})" for v in range(base-1,base+2)}
     assert classes(wide_pair)[1]==expected
-    # The seed permutes structural ranks. Compare mixed implicit and
-    # explicit coordinates to independently ranked little-endian tuples.
-    def digits(n):
-        return tuple(n>>i & 0xffffffff for i in range(0,n.bit_length(),32))
-    wide=[0,1,2**32,1+2**32,1+2**270,2**256-1,-1,-2**32,1-2**256]
+    # Python's integer tuples give the mathematical order independently
+    # of the decoder and the integer pool. Include leading implicit slots.
+    wide=[0,1,2,2**32-1,2**32,1+2**32,2**64,1+2**270,2**256-1,
+          -1,-2,-2**32,-2**32-1,1-2**256,-2**270]
     mixed=[(n,abs(n),-n) for n in wide]+[(1,0,n) for n in wide]
-    ordered=sorted(mixed,key=lambda xs:tuple((x<0,digits(abs(x))) for x in xs))
+    mixed.extend((1,n,0) for n in wide if n>1)
+    ordered=sorted(mixed)
     def render(x,y,z):
         return f"p {{{x}}} {y} "+(f"({z})" if z<0 else str(z))
     typed="p : {0 n : int} -> nat -> int -> type. "
@@ -275,7 +275,15 @@ with tempfile.TemporaryDirectory() as directory:
     reference=run(ranks,"--draw-answers","--seed","5")
     assert actual==[render(*ordered[int(row.split()[1])]) for row in reference]
     assert list(counts)==[render(*row) for row in ordered] and failed==(0,0)
-    assert run(typed.replace("query all","query"),"--draw-answers","--seed","5")==actual[:1]
+    selected=typed.replace("query all","query")
+    draw=["--draw-answers","--seed","5"]
+    assert run(selected,*draw)==actual[:1]
+    proof=run(selected,*draw,"--proof")
+    assert proof==run(selected,*draw,"--proof","--trace-draws")
+    evidence=Path(directory)/"mixed.proof"
+    evidence.write_text("\n".join(proof)+"\n")
+    goal=selected.replace("%query p _ _.","%query "+actual[0]+".")
+    assert run(goal,"--verify-proof",evidence)==["verified 1 LF obligation"]
     retry="p : nat -> type. slow : "+"lt 1 2 -> "*300+"p 1. fast : p 2. %query all p _."
     assert classes(retry,"--steps","1024")[1]=={"p 1":(1,Fraction(1,2)),"p 2":(1,Fraction(1,2))}
     assert classes(scalar(clauses[-1:]))==(["no_answer"],{},(1,1))

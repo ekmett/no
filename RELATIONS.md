@@ -1208,8 +1208,13 @@ For a computed argument, the key uses its checked value. For example,
 the two inputs to `int_mul X X` that yield
 4 share one answer class when `X` occurs nowhere else.
 
-After coverage, `--seed` permutes the keys in a reproducible way. Start
-with the distinct keys in a fixed order. With `k` keys left, draw a
+After coverage, `--seed` permutes the keys in a reproducible way.
+The starting order is lexicographic in source argument order, including
+implicit arguments. Each coordinate compares by its mathematical integer
+value, so `-10 < -2 < 0 < 2 < 4294967296`. A seed from an older build
+may select a different first key or proof for signed or wide inputs.
+The change preserves the key set, path addresses, weights and certificate
+verification. With `k` keys left, draw a
 uniform index by rejection from fair bits and remove the selected key.
 Each conditional probability is `1/k`, independent of derivation count
 and path widths. Here each first choice has probability 1/2 under the

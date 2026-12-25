@@ -4,19 +4,60 @@ use super::{solver, Decoder, Draw, Tape};
 use crate::frontend::{Program, Query, Term};
 use crate::lf::{Id, Kernel, Node};
 use crate::number::{decimal_limbs, Digits};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-// Flatten the typed tuple into one allocation. Tags sort before every
-// limb, so a shorter magnitude still sorts first when one is a prefix
-// of the other. Within a scalar the order is lexicographic, low limb first.
+// Each key owns its typed arguments in a single allocation. Keep the
+// pool's limb order for rendering, separate from the mathematical rank.
 #[derive(Eq, PartialEq, Ord, PartialOrd)]
 enum Part {
     Nat,
-    Int(bool),
+    Negative,
+    Nonnegative,
     Limb(u32),
 }
-type Key = Box<[Part]>;
+
+#[derive(Eq, PartialEq)]
+struct Key(Box<[Part]>);
+
+impl Key {
+    fn arguments(&self) -> impl Iterator<Item = &[Part]> {
+        self.0.chunk_by(|_, b| matches!(b, Part::Limb(_)))
+    }
+}
+
+impl Ord for Key {
+    fn cmp(&self, other: &Self) -> Ordering {
+        for (a, b) in self.arguments().zip(other.arguments()) {
+            let tag = a[0].cmp(&b[0]);
+            if tag != Ordering::Equal {
+                return tag;
+            }
+            // Magnitudes have no leading zero limbs. Compare by length,
+            // then from the most significant limb. Negation reverses both.
+            let magnitude = a
+                .len()
+                .cmp(&b.len())
+                .then_with(|| a[1..].iter().rev().cmp(b[1..].iter().rev()));
+            if magnitude != Ordering::Equal {
+                return if matches!(a[0], Part::Negative) {
+                    magnitude.reverse()
+                } else {
+                    magnitude
+                };
+            }
+        }
+        // Every shared argument has the same representation length.
+        self.0.len().cmp(&other.0.len())
+    }
+}
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 fn read(k: &mut Kernel, mut goal: Id) -> Result<Key, String> {
     let mut key = Vec::new();
@@ -26,7 +67,8 @@ fn read(k: &mut Kernel, mut goal: Id) -> Result<Key, String> {
         let v = k.whnf(x)?;
         let (tag, n) = match k.node(v) {
             Node::Num(n) => (Part::Nat, n),
-            Node::Integer(n) => (Part::Int(k.pool().negative(n)), n),
+            Node::Integer(n) if k.pool().negative(n) => (Part::Negative, n),
+            Node::Integer(n) => (Part::Nonnegative, n),
             _ => return Err("--draw-answers requires nat or int arguments".into()),
         };
         match k.pool().digits(n) {
@@ -43,13 +85,13 @@ fn read(k: &mut Kernel, mut goal: Id) -> Result<Key, String> {
         goal = f;
     }
     key.reverse();
-    Ok(key.into_boxed_slice())
+    Ok(Key(key.into_boxed_slice()))
 }
 
-fn render(key: &[Part], head: &str, program: &Program) -> String {
+fn render(key: &Key, head: &str, program: &Program) -> String {
     let mut name = head.to_owned();
-    for (i, arg) in key.chunk_by(|_, b| matches!(b, Part::Limb(_))).enumerate() {
-        let negative = matches!(arg[0], Part::Int(true));
+    for (i, arg) in key.arguments().enumerate() {
+        let negative = matches!(arg[0], Part::Negative);
         let (open, close) = if program.implicit(head, i) {
             (" {", "}")
         } else if negative {
@@ -255,7 +297,7 @@ impl Table {
             return Ok(None);
         }
         let mut out = String::new();
-        let mut emit = |n: usize, key: &[Part]| {
+        let mut emit = |n: usize, key: &Key| {
             let name = render(key, head, program);
             if log {
                 eprintln!("probability=1/{n} {name}");
