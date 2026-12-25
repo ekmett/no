@@ -1996,15 +1996,14 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
                 combine : pi (0 i : nat) {method} q 7."
             );
             let fork = "{1} (fork {0} {yes} no)";
-            let mut check = |target: &str, binders: &str, call: &str, typed: bool| {
+            let mut check = |target: &str, binders: &str, call: &str, kind: &str| {
                 let term = |args: &str| {
                     format!(
                         "use = {binders}tree_{rule} (j v => {}) {args} <atYes,<atNo,combine>>.",
                         at("j", "v")
                     )
                 };
-                let kind = if typed { "tagged-typed" } else { "tagged" };
-                let again = (rule == "ind" && typed && call == fork)
+                let again = (rule == "ind" && kind == "tagged-typed" && call == fork)
                     .then(|| term("{add 0 1} (fork {0} {yes} no)"));
                 named_step(
                     input,
@@ -2016,19 +2015,28 @@ fn named_cases(input: &mut Batch) -> Result<(), String> {
                     again.as_deref(),
                 )
             };
-            check("q 23", "", "{0} yes", blue == 23)?;
+            let leaf = if blue == 23 { "tagged-typed" } else { "tagged" };
+            check("q 23", "", "{0} yes", leaf)?;
             if rule == "ind" {
-                check("q 7", "", fork, blue == 23)?;
+                check("q 7", "", fork, leaf)?;
                 check(
                     "pi (0 i : nat) (0 x : tree i) (1 y : tree i). q 7",
                     "i x y => ",
                     "{add i 1} (fork {i} {x} y)",
-                    false,
+                    "tagged",
                 )?;
             } else if blue != 23 {
                 // With no hypotheses, even differently tagged fields
                 // can trade places in this closed application.
-                check("q 7", "", fork, true)?;
+                check("q 7", "", fork, "tagged-typed")?;
+                // On an open branch the same swap fits both domains,
+                // but it charges the erased child and drops the live one.
+                check(
+                    "pi (0 i : nat) (0 x : tree i) (1 y : tree i). q 7",
+                    "i x y => ",
+                    "{add i 1} (fork {i} {x} y)",
+                    "tagged-unpaid",
+                )?;
             }
         }
     }
@@ -2091,6 +2099,14 @@ fn named_step(
                 // still occurs in exactly one live recursive call.
                 wrong.push(change(|a| a[3] = a[4])?);
             }
+        }
+        if kind == "tagged-unpaid" {
+            let mut fields = args.clone();
+            fields.swap(1, 2);
+            let arm = k.whnf(op)?;
+            let changed = apply(&mut k, arm, &fields);
+            let altered = live.site.plug(&mut k, changed);
+            wrong.push(graph(&mut k, goal, altered)?);
         }
     }
     // Vary the erased caller index while holding both later observations

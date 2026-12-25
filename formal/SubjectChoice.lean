@@ -11,9 +11,11 @@ open Replay
 namespace Replay
 variable {src dag after : String} {s : Site} {g : Graph} (p : Receipt src dag after s g)
 
-def Receipt.selected : Option Raw := do
-  let method ← strip s.scope.length p.r.term
+def Site.selection (s : Site) (result : Raw) : Option Raw := do
+  let method ← strip s.scope.length result
   return closeLams s.scope.length (selectMethod method)
+
+def Receipt.selected : Option Raw := s.selection p.r.term
 
 def observedHead (s : Site) (out : Graph) :=
   (strip s.scope.length out.term).map fun t => (spine t).1
@@ -40,6 +42,18 @@ private theorem Receipt.observation {text} (ok : p.matchesSelection text) :
 
 def Site.algebra (s : Site) := bundle (s.extra.tail.map fun e => Raw.atom e.key)
 
+theorem Site.route {s : Site} {j : Nat} {e : Global} {fn a}
+    (width : s.extra.tail.length = s.d.family.ctors.length)
+    (located : s.extra[j+1]? = some e)
+    (projected : Eliminators.project s.algebra j
+      (s.d.family.ctors.map (arm s.mode s.d.family.id s.d.family.indices.length)) =
+        some (fn,a)) : Selection fn (.atom e.key) := by
+  have known : s.extra.tail[j]? = some e := by simpa using located
+  apply bundle_route (rel:=Selection) (fun step => .left step .same)
+    (fun step => .right step .same) _ projected _ (Selection.same (t:=s.algebra))
+  · simp only [List.length_map,width]
+  · simp only [List.getElem?_map,known,Option.map_some]
+
 -- Both predicate forms use the very same occurrence in the original
 -- graph. The selected application contains the original method's
 -- operands in order, with its recursive calls still suspended.
@@ -58,7 +72,7 @@ def Receipt.Chosen (subject motive : Raw)
     p.selected = some (closeLams s.scope.length (apps row.symbol.head args)) ∧
     Picked s.rules (s.signature g) s.scope target fn args e p.right
 
-private theorem strip_lams (n : Nat) (t : Raw) : strip n (closeLams n t) = some t := by
+theorem strip_lams (n : Nat) (t : Raw) : strip n (closeLams n t) = some t := by
   induction n <;> simp_all [closeLams,strip]
 
 theorem Receipt.choose {tape record subject motive j name f xs row e fn a b}
@@ -86,12 +100,7 @@ theorem Receipt.choose {tape record subject motive j name f xs row e fn a b}
   obtain ⟨_,_,_,_,ok⟩ := p.opened opened
   have paid := (p.charges ok).2.run_eq .skip
   have decl := p.actual e (List.mem_of_getElem? located)
-  have known : s.extra.tail[j]? = some e := by simpa using located
-  have route : Selection fn (.atom e.key) := by
-    apply bundle_route (rel:=Selection) (fun step => .left step .same)
-      (fun step => .right step .same) _ projected _ (Selection.same (t:=s.algebra))
-    · simp only [List.length_map,width]
-    · simp only [List.getElem?_map,known,Option.map_some]
+  have route := Site.route width located projected
   have profile : ArmGrades s.d s.mode c e.ty := by rw [address] at grades; exact grades
   have saturated : args.length = (telescope e.ty).1.length := by
     have size := (Eliminators.principal s.d.valid_products
@@ -106,7 +115,7 @@ theorem Receipt.choose {tape record subject motive j name f xs row e fn a b}
   rw [target,current] at before
   have picked := pick (σ:=s.signature g) (e:=e) sound before (congrFun paid) route decl saturated
   refine ⟨j,name,f,xs,row,e,fn,_,slot,head,member,fromGraph,located,same,address,profile,target,current,?_,picked⟩
-  unfold selected
+  unfold selected Site.selection
   rw [current,strip_lams,address]
   exact congrArg (fun t => some (closeLams s.scope.length t)) picked.2.1
 

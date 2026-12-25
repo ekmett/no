@@ -435,6 +435,126 @@ theorem Declared.object {h extra rows row slot f} (ok : Declared h extra rows ro
 
 #print axioms Declared.object
 
+-- A successful lookup at an original object key cannot have come from
+-- a primitive, an extra method, or a generated operator.
+private def AtSlot (slot : Nat) (f : Form) (t : Table) :=
+  ∀ (name : String) (sym : Symbol), t[name]? = some sym →
+    sym.head = .atom (objectKey slot) → sym.ty = f.dataRaw
+
+private theorem AtSlot.extend {t u slot f name sym}
+    (prior : AtSlot slot f t) (put : insert t name sym = some u)
+    (own : sym.head = .atom (objectKey slot) → sym.ty = f.dataRaw) : AtSlot slot f u := by
+  simp [insert,guard,Option.bind_eq_some_iff] at put
+  obtain ⟨_,rfl⟩ := put
+  intro k s hit
+  by_cases eq : name = k
+  · simp [eq] at hit
+    subst s
+    exact own
+  · exact prior k s (by simpa [Std.HashMap.getElem?_insert,eq] using hit)
+
+private theorem types_slot {h : Header} {table} (hit : types h = some table) (slot f) :
+    AtSlot slot f table := by
+  simp only [types,List.forIn_eq_foldlM,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+  obtain ⟨_,plus,_,times,_,atoms,_,families,final⟩ := hit
+  cases final
+  have init := AtSlot.extend (slot:=slot) (f:=f) (by simp [AtSlot]) plus (by simp)
+  have start := init.extend times (by simp)
+  obtain ⟨s,last,rfl⟩ := Option.map_eq_some_iff.mp families
+  obtain ⟨v,first,rfl⟩ := Option.map_eq_some_iff.mp atoms
+  refine keep (fun step : ForInStep Table => AtSlot slot f step.value) ?_ ?_ last
+  · intro state pair after before step
+    cases state with
+    | done t => cases step; exact before
+    | yield t =>
+      obtain ⟨_,ins,out⟩ := Option.bind_eq_some_iff.mp step
+      cases out
+      exact AtSlot.extend before ins (by simp [objectKey]; omega)
+  · refine keep (fun step : ForInStep Table => AtSlot slot f step.value) ?_ (t:=v) (s:=.yield _) start first
+    intro state pair after before step
+    cases state with
+    | done t => cases step; exact before
+    | yield t =>
+      obtain ⟨_,ins,out⟩ := Option.bind_eq_some_iff.mp step
+      cases out
+      apply AtSlot.extend before ins
+      cases pair.2 <;> simp [Form.dataRaw,objectKey] <;> omega
+
+private theorem install_slot {h extra table} {slot name f}
+    (field : h.objects[slot]? = some (name,f)) (hit : base h extra = some table) :
+    AtSlot slot f table := by
+  have bound := (List.getElem?_eq_some_iff.mp field).choose
+  obtain ⟨t,types,tail⟩ := Option.bind_eq_some_iff.mp hit
+  simp only [List.forIn_eq_foldlM,Option.bind_eq_bind,Option.bind_eq_some_iff] at tail
+  obtain ⟨_,keys,rest⟩ := tail
+  have separate : ∀ e ∈ extra, e.key ≠ objectKey slot := by
+    obtain ⟨a,walk,_⟩ := Option.map_eq_some_iff.mp keys
+    suffices ∀ r ∈ extra.zipIdx, r.1.key ≠ objectKey slot by
+      intro e mem
+      obtain ⟨i,get⟩ := List.mem_iff_getElem?.mp mem
+      exact this (e,i) (List.mem_of_getElem? (i:=i) (by simp [List.getElem?_zipIdx,get]))
+    clear rest keys
+    generalize extra.zipIdx = xs at *
+    induction xs with
+    | nil => simp
+    | cons e xs ih =>
+      obtain ⟨_,step,tail⟩ := Option.bind_eq_some_iff.mp walk
+      simp [guard,Option.bind_eq_some_iff] at step
+      obtain ⟨_,key,rfl⟩ := step
+      refine List.forall_mem_cons.mpr ⟨?_,ih tail⟩
+      rw [key]
+      split <;> simp [predicateKey,methodKey,objectKey] <;> omega
+  have keys : ∀ e ∈ entries h extra,
+      e.2.head = .atom (objectKey slot) → e.2.ty = f.dataRaw := by
+    intro e mem same
+    rcases List.mem_append.mp mem with a|b
+    · obtain ⟨⟨⟨n,x⟩,i⟩,seen,rfl⟩ := List.mem_map.mp a
+      have eq : i = slot := by simp [objectKey] at same; omega
+      subst i
+      obtain ⟨_,_,atSlot⟩ := List.mem_zipIdx seen
+      rw [List.getElem?_eq_getElem bound] at field
+      simp only [Nat.sub_zero] at atSlot
+      rw [←atSlot] at field
+      exact congrArg Form.dataRaw (Prod.mk.inj (Option.some.inj field)).2
+    · obtain ⟨g,present,rfl⟩ := List.mem_map.mp b
+      exact False.elim (separate _ present (Raw.atom.inj same))
+  have initial := types_slot types slot f
+  generalize entries h extra = es at rest keys
+  clear types
+  induction es generalizing t with
+  | nil => cases rest; exact initial
+  | cons e es ih =>
+    obtain ⟨_,put,next⟩ := Option.bind_eq_some_iff.mp rest
+    obtain ⟨first,more⟩ := List.forall_mem_cons.mp keys
+    exact ih _ (initial.extend put first) next more
+
+theorem Declared.at_object_key {h extra rows row slot name f}
+    (ok : Declared h extra rows row) (source : h.objects[slot]? = some (name,f))
+    (key : row.symbol.head = .atom (objectKey slot)) : row.symbol.ty = f.dataRaw := by
+  obtain ⟨_,registered,lookup⟩ := ok.registered
+  obtain ⟨t,first,more⟩ := Option.bind_eq_some_iff.mp registered
+  obtain ⟨⟨out,k⟩,folded,post⟩ := Option.bind_eq_some_iff.mp more
+  obtain rfl := Option.some.inj post
+  have initial := install_slot source first
+  suffices good : AtSlot slot f out from good _ _ lookup key
+  refine keep (fun r : Table × Nat => AtSlot slot f r.1) (t:=(out,k)) ?_ ?_ folded
+  · intro state d next before step
+    refine keep (fun r : Table × Nat => AtSlot slot f r.1) (t:=next) ?_ ?_ step
+    · intro s mode after prior reg n sym hit head
+      by_cases eq : d.operatorName mode = n
+      · subst n
+        rw [(register_ok reg).2.1] at hit
+        have wrong := (generated_exact hit).1.symm.trans head
+        have bound := (List.getElem?_eq_some_iff.mp source).choose
+        simp [methodKey,objectKey] at wrong
+        omega
+      · rw [(register_ok reg).2.2 _ eq] at hit
+        exact prior _ _ hit head
+    · exact before
+  · exact initial
+
+#print axioms Declared.at_object_key
+
 def Checked (h : SubjectHeader) (extra : List Global) (text : String) (g : Graph) : Prop :=
   ∃ rows a b, split text = some (rows,["bind",g.name,a,b]) ∧
     ∀ d ∈ g.declarations, Declared h extra rows d

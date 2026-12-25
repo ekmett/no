@@ -249,12 +249,27 @@ theorem inferred (ok : infer σ t = some (a,u)) : Has σ t a u := synthesized (p
 
 theorem checked (ok : check σ a t = some u) : Has σ t a u := tested (plain _) ok
 
+-- Record whether synthesis or the expected product established an
+-- operand. A constructor application cannot be a lambda introduction.
+def Origin (r : Rules) (σ : Eliminators.Signature) (x : Raw) (u : Flow) :=
+  ∃ a, synth r σ x = some (a,u) ∨ r.intro σ a x = some u
+
+-- When a non-lambda argument falls through to introduction, recover
+-- the synthesizer that actually checked it.
+def Rules.Recover (r : Rules) :=
+  ∀ {σ a t u}, (∀ b, t ≠ .lam b) → r.intro σ a t = some u →
+    ∃ s ty, Rules.Sound s σ.env ∧ synth s σ t = some (ty,u)
+
+theorem plain_recover : Rules.Recover {} := by
+  intro σ a t u neutral hit
+  cases t <;> first | contradiction | exact (neutral _ rfl).elim
+
 -- Expose the actual open operand once. Any replacement function
 -- with that same product receives the same term, grade and flow.
 theorem synth_application {r : Rules} (sound : r.Sound σ.env)
     (ok : synth r σ (.app t x) = some (a,u)) :
     ∃ q dom cod v w, synth r σ t = some (.pi q dom cod,v) ∧ Has σ x dom w ∧
-      a = instantiate [x] 0 cod ∧ u = .seq v (Quantitative.arg q w) ∧
+      Origin r σ x w ∧ a = instantiate [x] 0 cod ∧ u = .seq v (Quantitative.arg q w) ∧
       ∀ h z, synth r σ h = some (.pi q dom cod,z) →
         synth r σ (.app h x) = some (a,.seq z (Quantitative.arg q w)) := by
   rw [synth] at ok
@@ -266,14 +281,17 @@ theorem synth_application {r : Rules} (sound : r.Sound σ.env)
   cases ty <;> simp [feed,Signature.push,guard,Option.bind_eq_some_iff] at rest
   rename_i q dom cod
   obtain ⟨_,⟨w,accepted,rfl⟩,safe,rfl,rfl⟩ := rest
-  refine ⟨_,_,_,_,_,head,?_,rfl,rfl,?_⟩
-  · rw [←serial_parallel [] dom] at accepted
+  have facts : Has σ x dom w ∧ Origin r σ x w := by
+    rw [←serial_parallel [] dom] at accepted
     unfold arg at accepted
     split at accepted
-    · exact sound.introduced accepted
+    · exact ⟨sound.introduced accepted,_,.inr accepted⟩
     · rename_i out hit
-      obtain ⟨_,_⟩ := out
-      exact (synthesized sound hit).meets sound accepted
+      obtain ⟨srcTy,_⟩ := out
+      refine ⟨(synthesized sound hit).meets sound accepted,srcTy,.inl ?_⟩
+      simp [fit] at accepted
+      exact accepted.2 ▸ hit
+  refine ⟨_,_,_,_,_,head,facts.1,facts.2,rfl,rfl,?_⟩
   · intro h z same
     rw [synth,same]
     change feed (.pi q dom cod,z) x arg = _

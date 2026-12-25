@@ -114,5 +114,13 @@ def rules : Rules := ⟨normalize s,motiveUse⟩
 theorem sound : (rules s).Sound (installed s.h.data) :=
   ⟨normalized s,fun ok => motive_ok ok⟩
 
+theorem recover : (rules s).Recover := by
+  intro σ a t u neutral hit
+  change motiveUse σ a t = some u at hit
+  rw [motiveUse.eq_3 _ _ _ neutral] at hit
+  obtain ⟨ty,checked,_⟩ := test_result hit
+  exact ⟨_,ty,bundleRules_ok _,checked⟩
+
+#print axioms recover
 #print axioms sound
 end No.EventText.Subject.Tag

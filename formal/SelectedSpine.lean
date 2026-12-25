@@ -71,7 +71,7 @@ theorem operands {xs} (sound : r.Sound σ.env) (ok : synth r σ (apps x xs) = so
   | nil => exact ⟨_,_,[],ok,.done,rfl,fun _ _ read => read⟩
   | cons t xs ih =>
     obtain ⟨_,_,us,fn,args,rfl,replay⟩ := ih (x:=.app x t) ok
-    obtain ⟨q,dom,cod,w,v,head,arg,rfl,rfl,feed⟩ := synth_application sound fn
+    obtain ⟨q,dom,cod,w,v,head,arg,_,rfl,rfl,feed⟩ := synth_application sound fn
     exact ⟨_,_,(q,v)::us,head,.arg arg args,rfl,fun h z start => replay _ _ (feed h z start)⟩
 
 #print axioms take_head

@@ -1,5 +1,5 @@
 import CaseChain
-import SubjectChoice
+import DependentBranch
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -499,8 +499,12 @@ private def named (src dag rule kind : String) (n : Nat) : Reader Unit := do
       let g ← liftM (EventText.Subject.read s.h s.extra changed)
       guard (g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = input.binders)
       let typed := s.check input g.term
-      guard (typed.isSome == (kind == "tagged-typed" || repeatAt.isSome))
-      if let some u := typed then guard (Usage.run u [] = some [])
+      if kind == "tagged-unpaid" then
+        let some u := typed | failure
+        guard (Usage.run u [] = none)
+      else
+        guard (typed.isSome == (kind == "tagged-typed" || repeatAt.isSome))
+        if let some u := typed then guard (Usage.run u [] = some [])
 
 end
 
@@ -509,7 +513,7 @@ private def comparison : Reader Nat := do
   let some n := count.toNat? | failure
   let src ← takeBlock
   let dag ← graph
-  if ["named","named-stuck","tagged","tagged-typed","tagged-repeat"].contains kind then
+  if ["named","named-stuck","tagged","tagged-typed","tagged-unpaid","tagged-repeat"].contains kind then
     guard ((kind == "named-stuck") == (n == 0))
     named src dag (← takeBlock) kind n
     return n
