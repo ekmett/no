@@ -110,26 +110,25 @@ pub(super) fn cuts(graph: &Graph<'_>) -> Vec<Split> {
 
 // Read only direct interval guards. Natural AIR supplies the lower bound
 // of zero. Domain::window declines a range too wide for the local solver.
-fn span(graph: &Graph<'_>, p: &mut Pool, v: Id) -> Option<usize> {
-    let literal = |i: usize| match graph.wires[i].source {
-        Source::Constant(n) => Some(n),
-        _ => None,
-    };
+fn span(graph: &Graph<'_>, p: &mut Pool, v: Id, literal: &[Option<Word>]) -> Option<usize> {
+    if literal[v].is_some() {
+        return Some(1);
+    }
     let mut d = Domain::default();
     for &i in &graph.wires[v].incident {
         let r = graph.factors[i].relation;
         match r {
             Relation::Between([lo, hi, x]) if v == x => {
-                if let Some(x) = literal(lo) {
+                if let Some(x) = literal[lo] {
                     d.lower(p, x)
                 }
-                if let Some(x) = literal(hi) {
+                if let Some(x) = literal[hi] {
                     d.upper(p, x)
                 }
             }
             Relation::Less(_, [x, y]) | Relation::AtMost([x, y]) => {
                 let other = if x == v { y } else { x };
-                if let Some(n) = literal(other) {
+                if let Some(n) = literal[other] {
                     d.compare(
                         p,
                         if matches!(r, Relation::Less(..)) {
@@ -151,29 +150,57 @@ fn span(graph: &Graph<'_>, p: &mut Pool, v: Id) -> Option<usize> {
 // Prefer a narrow first choice that can avoid repeated Cartesian work.
 // Count variables in excess of defining equations as a proxy for private
 // choices. Aliased and nonlinear equations may confound this estimate.
-pub(super) fn reuse_cut(
-    graph: &Graph<'_>,
-    p: &mut Pool,
-    budget: usize,
-    pinned: &[bool],
-) -> Option<Id> {
+pub(super) fn reuse_cut(graph: &Graph<'_>, p: &mut Pool, pinned: &[bool]) -> Option<Id> {
+    // A literal may guard another wire through a directly bound argument.
+    // Count free choices after these guards. Even a fixed separator can
+    // factor a Cartesian product if both sides still have choices.
+    let constant = |i: Id| match graph.wires[i].source {
+        Source::Constant(n) => Some(n),
+        _ => None,
+    };
+    let literal: Vec<_> = graph
+        .wires
+        .iter()
+        .enumerate()
+        .map(|(v, w)| {
+            constant(v).or_else(|| {
+                w.incident
+                    .iter()
+                    .find_map(|&i| match graph.factors[i].relation {
+                        Relation::Equal([x, y]) => constant(if v == x { y } else { x }),
+                        Relation::Between([lo, hi, x]) if v == x && lo == hi => constant(lo),
+                        _ => None,
+                    })
+            })
+        })
+        .collect();
+    let mut choices = 0;
     let mut least = usize::MAX;
     let mut options = Vec::new();
     for (v, w) in graph.wires.iter().enumerate() {
         if matches!(w.source, Source::Constant(_)) || pinned[v] {
             continue;
         }
-        let Some(n) = span(graph, p, v) else { continue };
+        let width = span(graph, p, v, &literal);
+        if matches!(w.source, Source::Choice) && width != Some(1) {
+            choices += 1;
+        }
+        let Some(n) = width else { continue };
+        // A literal bound and two separate groups each need a factor.
+        // A forced leaf cannot be the first branching choice.
+        let candidate = w.incident.len() >= 3;
+        if n == 1 && !candidate {
+            continue;
+        }
         if n < least {
             options.clear();
             least = n;
         }
-        // A literal bound and two separate groups each need a factor.
-        if n == least && w.incident.len() >= 3 {
+        if candidate && n == least {
             options.push(v);
         }
     }
-    if options.is_empty() || least > budget {
+    if options.is_empty() || choices < 2 {
         return None;
     }
     let mut eligible = vec![false; graph.wires.len()];
@@ -182,7 +209,7 @@ pub(super) fn reuse_cut(
     }
     cuts(graph)
         .into_iter()
-        .filter(|c| eligible[c.wire] && c.free_groups >= 2 && least <= budget / c.total)
+        .filter(|c| eligible[c.wire] && c.free_groups >= 2)
         .min_by_key(|c| (c.largest, c.pairs, c.wire))
         .map(|c| c.wire)
 }

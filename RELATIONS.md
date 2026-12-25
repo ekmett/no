@@ -410,8 +410,17 @@ The diagnostic reports `direct`, a one-based query `argument` or a hidden
 order of records. It preserves their multiplicities. An explicit argument
 still requests that particular cut.
 
-The [planner](src/scalar/cuts.rs) first compares directly bounded spans.
-Among the narrowest coordinates it looks for an articulation point in
+For a fixed command and inputs, increasing `--steps` preserves a successful
+enumeration, including record order. The graph and supplied arguments
+determine the plan. Later choices use only data and completed work.
+At each charge a larger budget therefore takes the same step with the
+same extra fuel left. This applies across a batch, including cache reuse.
+
+The [planner](src/scalar/cuts.rs) compares directly bounded spans. It
+also reads literal equalities and singleton intervals when estimating
+adjacent guards. A fixed separator can still expose a Cartesian product.
+With fewer than two remaining choices the planner uses direct search.
+Among the narrowest candidates it looks for an articulation point in
 the original wire and factor graph. Fixing it should leave independent
 choices in at least two groups, so the join can reuse each group's work
 across the other group's answers. For example, fixing `S` in `S = X+Y`
@@ -561,8 +570,10 @@ the exact join still preserves all witnesses.
 
 The planner tries at most one product input per case. It compares
 measured replay work to the estimated cost of instantiating and visiting
-the remaining candidates. Balanced intervals can span several values.
-Their storage is bounded by the candidate array. `split_steps` reports
+the remaining candidates. It prefers a separate interval per private
+value when those replays fit the estimate. For coarser partitions it
+allows for sorting and merging the images and scanning the candidates.
+The candidate array bounds partition storage. `split_steps` reports
 work charged for planning, checking and applying a new split.
 `split_reuses` counts reused projections refined by a split.
 

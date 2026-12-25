@@ -5,7 +5,7 @@
 use super::*;
 use crate::solver;
 use std::fmt;
-use std::mem::{size_of, size_of_val};
+use std::mem::size_of;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
@@ -185,7 +185,7 @@ impl<'a> Graph<'a> {
             let &id = self.boundary.get(arg).ok_or("case argument out of range")?;
             pinned[id] = true;
         }
-        match cuts::reuse_cut(self, pool, *budget, &pinned) {
+        match cuts::reuse_cut(self, pool, &pinned) {
             Some(cut) => self.separator_at(pool, bits, cut, budget),
             None => Ok(Plan {
                 graph: self,
@@ -545,11 +545,12 @@ impl Answers {
     fn new(pieces: &[Piece]) -> Self {
         // Budget two compiled layouts (see RELATIONS.md for sensitivity).
         // Allocator and hash table slack are extra.
-        let mut limit = size_of_val(pieces);
+        let mut limit = 0;
         for piece in pieces {
-            limit += size_of_val(piece.query.nodes.as_slice())
-                + size_of_val(piece.query.setup.as_slice())
-                + size_of_val(piece.choices.as_slice());
+            limit += size_of::<Piece>()
+                + piece.query.nodes.len() * size_of::<Term>()
+                + piece.query.setup.len() * size_of::<Id>()
+                + piece.choices.len() * size_of::<(usize, Id, Id)>();
         }
         Self {
             entries: HashMap::new(),
@@ -613,6 +614,49 @@ impl Answers {
 #[cfg(test)]
 mod tests {
     use crate::{discovery, lf::Kernel, scalar::Graph};
+
+    #[test]
+    fn fuel_bounds_one_traversal() {
+        // A literal equality settles S early. The product admits a private
+        // split, including many different partitions with the same support.
+        for (auto, expected, body) in [
+            (true, 1, "between 0 14 S -> X<=S -> Y<=S -> S=0"),
+            (true, 30, "between 0 3 S -> X<=S -> Y<=S"),
+            (
+                false,
+                1,
+                "between 31 62 X -> S=X*(62-X) -> S=31*X -> S=Y -> between 961 1115 Y",
+            ),
+        ] {
+            let text = format!("%rule p : {body} -> join S. %query join _.");
+            let mut k = Kernel::new(100_000);
+            let mut parser = discovery::parser(&text).unwrap();
+            parser.run(&mut k, false).unwrap();
+            let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+            let run = |cap, cases| -> Result<_, String> {
+                let p = &mut k.pool().clone();
+                let mut left = cap;
+                let mut plan = if auto {
+                    graph.automatic(p, 16, std::iter::empty(), &mut left)?
+                } else {
+                    graph.separator(p, 16, 0, &mut left)?
+                };
+                let mut rows = vec![];
+                for _ in 0..cases {
+                    plan.enumerate(&[], false, &mut left, |_, row| rows.push(row.to_vec()))?;
+                }
+                Ok((cap - left, plan.wire(), rows))
+            };
+            let full = run(usize::MAX, 1).unwrap();
+            assert_eq!(full.2.len(), expected);
+            assert!(run(full.0, 1).unwrap() == full);
+            for cap in 0..full.0 {
+                assert!(run(cap, 1).is_err(), "cheaper plan at {cap} for {body}");
+            }
+            let twice = run(usize::MAX, 2).unwrap();
+            assert!(run(twice.0, 2).unwrap() == twice);
+        }
+    }
 
     #[test]
     fn exhaustion_drops_partial_answers_and_eviction_preserves_the_join() {

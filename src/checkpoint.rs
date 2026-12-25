@@ -1,7 +1,7 @@
 //! Checkpoints for one immutable query, program, reconstruction mode and
 //! integer pool. Randomness, frontier mass and step limits belong to the
 //! caller. A path key consists of semantic choices, independent of its bits.
-use super::{Candidates, Decoder, Id, Pool, Program, State};
+use super::{Candidates, Decoder, HeadIndex, Id, Pool, Program, State};
 use std::collections::HashMap;
 
 pub(super) enum Choice {
@@ -118,7 +118,7 @@ impl Cache {
         let cost = 32
             + choice.cost()
             + state.heap.len() * 8
-            + std::mem::size_of_val(state.indices.as_slice()) / size_of::<usize>()
+            + state.indices.len() * size_of::<(Id, HeadIndex)>() / size_of::<usize>()
             + state.goals.len() * 3
             + state.delayed.len() * 3
             + state.calls.len() * 2

@@ -809,19 +809,29 @@ impl<'g, 'a> Cache<'g, 'a> {
             }
             p.add(&mut v, one());
         }
-        // Compare the measured replay cost with the estimated work to
-        // instantiate and visit this component for the remaining candidates.
-        // Reserve a root replay before dividing the hull among the branches.
+        // Plan from the input and completed measurements only. Each
+        // starting budget therefore pays for a prefix of the same work.
         if let Some((group, wire, lo, width, cost)) = proposal {
             let start = *fuel;
             let part = &self.groups[group];
             let search = part.ports.len() + 2 * part.factors.len();
-            let allowance = candidates.len().saturating_mul(search).min(*fuel);
-            // Each proposed interval occupies two words. Keep the proposal
-            // within the storage of the candidate list it could shrink.
-            let branches = width
-                .min(candidates.len() / 2)
-                .min((allowance / cost).saturating_sub(1));
+            let allowance = candidates.len().saturating_mul(search);
+            // Prefer fixing the private input exactly when all its values
+            // fit the replay estimate. A piece needs two words, so cap
+            // their storage at the size of the candidate list.
+            let limit = (candidates.len() / 2).min((allowance / cost).saturating_sub(1));
+            let branches = if width <= limit {
+                width
+            } else {
+                // For grouped intervals reserve the root replay and final
+                // candidate scan. Count two passes over pieces (build and
+                // coverage), two over images (merge and intersection), and
+                // estimate sorting at one comparison per level per image.
+                let levels = usize::BITS - limit.saturating_sub(1).leading_zeros();
+                let fixed =
+                    cost + candidates.len() + part.reason.as_ref().unwrap().conclusion.runs.len();
+                limit.min(allowance.saturating_sub(fixed) / (cost + 4 + levels as usize))
+            };
             if branches >= 2 {
                 spend(fuel, branches)?;
                 let split = Split::balanced(p, wire, lo, width, branches);
