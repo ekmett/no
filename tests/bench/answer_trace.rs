@@ -485,6 +485,61 @@ fn original_operands() {
     }
 }
 
+// The application spine visits the rightmost argument first. A visit
+// appears in the key only after its entire weak-head read succeeds.
+#[test]
+fn partial_key_visits() {
+    let mut state = query(
+        "p : nat -> int -> int -> nat -> int -> type = a b c d e =>
+         not (ne (of_nat a) b) & lt c b & not (ne (of_nat d) e).
+         %query p _ _ _ _ _.",
+    );
+    let wide = "9".repeat(90);
+    let values = ["0", "0", "-3", &wide, &wide];
+    let natural = [true, false, false, true, false];
+    let claim = format!("%check decide : (p {}).", values.join(" "));
+    let full = accepted(&mut state, &claim);
+    assert_eq!(full.key, values);
+    let mut seen = Vec::new();
+    let (k, q) = &mut state;
+    measured_answer(k, q, &claim, |k, goal| {
+        let head = k.visit_arguments(goal, |pool, node| {
+            let (Node::Num(n) | Node::Integer(n)) = node else {
+                panic!("expected a scalar")
+            };
+            seen.push((matches!(node, Node::Num(_)), pool.show(n)));
+            Ok(())
+        })?;
+        assert_eq!(k.spelling(head), Some("p"));
+        Ok(())
+    })
+    .unwrap();
+    let mut ends = Vec::new();
+    let mut cost = 0;
+    for (&(is_nat, ref token), (sort, value)) in
+        seen.iter().zip(natural.into_iter().zip(values).rev())
+    {
+        assert_eq!((is_nat, token.as_str()), (sort, value));
+        cost += if is_nat || token.starts_with('-') {
+            1
+        } else {
+            3
+        };
+        ends.push(cost);
+    }
+    assert_eq!(seen.len(), values.len());
+    assert_eq!(full.phases.last().unwrap().1.len(), cost);
+    let start = full.allowance - full.left() - cost;
+    for paid in 0..=cost {
+        let (partial, status) = trial(&mut state, &claim, Some(start + paid));
+        assert_eq!(status.unwrap_err(), "LF answer budget exhausted");
+        assert_eq!(partial.phases.last().unwrap().1.len(), paid);
+        let completed = ends.partition_point(|&end| end <= paid);
+        assert_eq!(partial.key, values[values.len() - completed..]);
+    }
+    trial(&mut state, &claim, Some(start + cost + 1)).1.unwrap();
+}
+
 // The argument fits inline but X+1 has three all-one high limbs.
 // Subtracting one recovers X. The caller's pool must survive both a
 // stale second use and a subsequent successful replay of the same row.
