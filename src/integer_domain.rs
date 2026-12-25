@@ -6,7 +6,7 @@ mod arithmetic;
 
 use super::{
     affine::{negate, View},
-    one, zero, Pool, RankedRuns, Word,
+    one, zero, ComparisonError, Pool, RankedRuns, Word,
 };
 
 /// A free untyped input defaults to a nonnegative enumeration. A computed
@@ -33,6 +33,15 @@ pub(crate) struct Window {
     pub base: Word,
     pub high: usize,
     pub excluded: Vec<usize>,
+}
+
+// Prepay one pass per binary sort level and one for deduplication.
+// No comparison sort runs first and reports its cost after the fact.
+fn order_cost(n: usize) -> usize {
+    if n < 2 {
+        return 0;
+    }
+    n.saturating_mul((n - 1).ilog2() as usize + 2)
 }
 
 impl Domain {
@@ -350,6 +359,28 @@ impl Domain {
         (self.low, self.high)
     }
 
+    // Pull back a whole gap after its two ports become the same root.
+    pub(super) fn intersect_twice(&mut self, p: &mut Pool, view: View, gap: &Self) {
+        let mut bounds = Self::default();
+        bounds.intersect_bounds(p, view, gap);
+        if let Some(lo) = bounds.low {
+            self.compare_twice(p, ">=", false, lo);
+        }
+        if let Some(hi) = bounds.high {
+            self.compare_twice(p, "<=", false, hi);
+        }
+        for &hole in &gap.excluded {
+            let n = view.eval(p, hole);
+            self.compare_twice(p, "!=", false, n);
+        }
+    }
+
+    pub(super) fn window_cost(&self) -> usize {
+        self.excluded
+            .len()
+            .saturating_add(order_cost(self.excluded.len()))
+    }
+
     // For x-y in [lo,hi], all possible y lie in [x-hi,x-lo].
     // For x+y they lie in [lo-x,hi-x]. Reject x if this entire
     // translated interval occurs among the peer's explicit holes.
@@ -361,23 +392,20 @@ impl Domain {
         plus: bool,
         left: &mut usize,
     ) -> Option<()> {
-        if peer.excluded.len() < 2 {
+        if peer.excluded.is_empty() {
             return Some(());
         }
-        let Some((lo, hi)) = band.endpoints().filter(|(l, h)| l != h) else {
+        let Some((lo, hi)) = band.endpoints() else {
             return Some(());
         };
+        // A zero width is possible when two half-bands meet after relabeling.
         *left = left.checked_sub(1)?;
         let Some(width) = distance(p, lo, hi).filter(|&n| n < peer.excluded.len()) else {
             return Some(());
         };
-        // Pay for reading the holes, each comparison, the adjacent
-        // duplicate checks, each tested window and each emitted cut.
-        *left = left.checked_sub(peer.excluded.len())?;
+        *left = left.checked_sub(peer.window_cost())?;
         let mut points = peer.excluded.clone();
-        let mut comparisons = 0;
         points.sort_unstable_by(|&a, &b| {
-            comparisons += 1;
             if a == b {
                 std::cmp::Ordering::Equal
             } else if p.less(a, b) {
@@ -386,9 +414,6 @@ impl Domain {
                 std::cmp::Ordering::Greater
             }
         });
-        *left = left
-            .checked_sub(comparisons)?
-            .checked_sub(points.len() - 1)?;
         points.dedup();
         for run in points.windows(width + 1) {
             *left = left.checked_sub(1)?;
@@ -499,28 +524,46 @@ fn distance(p: &mut Pool, base: Word, mut end: Word) -> Option<usize> {
 impl Window {
     // Intersect in the wire's own direction. Rebasing the lower
     // endpoint must also rebase every previously excluded offset.
-    pub(super) fn restrict(&mut self, p: &mut Pool, view: View, root: &Domain) -> Result<(), ()> {
+    pub(super) fn restrict(
+        &mut self,
+        p: &mut Pool,
+        view: View,
+        root: &Domain,
+        left: &mut usize,
+    ) -> Result<(), ComparisonError> {
         let mut d = Domain::default();
-        d.intersect_image(p, view, root);
+        d.intersect_bounds(p, view, root);
         let mut top = self.base;
         p.add(&mut top, Word::small(self.high));
         d.lower(p, self.base);
         d.upper(p, top);
         if d.empty(p) {
-            return Err(());
+            return Err(ComparisonError::Impossible);
         }
         // A nonempty intersection fits the original finite span.
         let mut next = d.window(p).expect("intersection exceeds original window");
         let shift = distance(p, self.base, next.base).expect("invalid window shift");
+        let n = root.excluded.len() + self.excluded.len();
+        *left = left.checked_sub(n).ok_or(ComparisonError::Exhausted)?;
+        next.excluded.extend(root.excluded.iter().filter_map(|&v| {
+            let x = view.eval(p, v);
+            distance(p, next.base, x).filter(|&i| i <= next.high)
+        }));
+        let merging = !next.excluded.is_empty();
         next.excluded.extend(
             self.excluded
                 .iter()
                 .filter_map(|x| x.checked_sub(shift).filter(|&y| y <= next.high)),
         );
-        next.excluded.sort_unstable();
-        next.excluded.dedup();
+        if merging {
+            *left = left
+                .checked_sub(order_cost(next.excluded.len()))
+                .ok_or(ComparisonError::Exhausted)?;
+            next.excluded.sort_unstable();
+            next.excluded.dedup();
+        }
         if next.len() == 0 {
-            return Err(());
+            return Err(ComparisonError::Impossible);
         }
         *self = next;
         Ok(())
@@ -543,6 +586,49 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn band_work_tracks_holes_and_interruption_preserves_the_window() {
+        let mut p = Pool::new();
+        let peer = Domain {
+            excluded: (0..128).map(|i| Word::small((i * 37) % 128)).collect(),
+            ..Domain::default()
+        };
+        let mut band = Domain {
+            low: Some(zero()),
+            high: Some(p.integer(&"9".repeat(120))),
+            ..Domain::default()
+        };
+        let mut cuts = Domain::default();
+        let mut small = peer.excluded.len() / 2;
+        // The band is wider than the entire support, even before deduplication.
+        assert!(cuts
+            .exclude_band(&mut p, &peer, &band, false, &mut small)
+            .is_some());
+        assert!(cuts.excluded.is_empty());
+        band.high = Some(one());
+        assert!(cuts
+            .exclude_band(&mut p, &peer, &band, false, &mut small)
+            .is_none());
+        assert!(cuts.excluded.is_empty());
+        let mut plenty = 8192;
+        cuts.exclude_band(&mut p, &peer, &band, false, &mut plenty)
+            .unwrap();
+        let mut w = Window {
+            base: zero(),
+            high: 128,
+            excluded: vec![1, 23],
+        };
+        let prior = w.offsets();
+        let view = View::translation(zero());
+        assert!(matches!(
+            w.restrict(&mut p, view, &cuts, &mut 0),
+            Err(ComparisonError::Exhausted)
+        ));
+        assert_eq!(w.offsets(), prior);
+        assert!(w.restrict(&mut p, view, &cuts, &mut plenty).is_ok());
+        assert_eq!(w.offsets(), [0, 128]);
+    }
 
     #[test]
     fn signed_pair_projection_matches_integer_fibers() {
@@ -622,7 +708,7 @@ mod tests {
                                     _ => x != y,
                                 }
                             });
-                            if window.restrict(&mut p, view, &root).is_err() {
+                            if window.restrict(&mut p, view, &root, &mut 1000).is_err() {
                                 assert!(want.is_empty());
                             } else {
                                 let start = distance(&mut p, base, window.base).unwrap();

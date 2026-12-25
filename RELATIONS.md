@@ -1584,20 +1584,44 @@ Excluding 3 on y then rejects the whole branch, even if another
 coordinate was selected. The original factors and choice order
 remain available.
 
+The solver then rewrites the remaining gaps on the joined roots.
+Write `a=f(x)`, `b=g(y)`. For a sum, first negate the right view
+so the old gap is a difference. If `h=f⁻¹ ∘ g` with this adjusted
+view, multiply the gap by the sign of `f` and add `h(0)`. The result
+is `x+y` for a reflection and `x−y` otherwise. Sorting the two root
+IDs negates only a reversed difference. Intersect bounds and holes
+that now have the same key, even if the two bounds came from different
+pairs. On a single root a difference must allow zero. A sum bounds
+`2x` and only even holes have an integer preimage. For example,
+`Y=X+1`, `Z=Y+1` and `3≤X+Z≤5` force `X=1`. Deleting the sum 4
+rejects that assignment while deleting 3 has no effect.
+
 With `l≤x−y≤h`, the possible y values at a selected x lie between
 `x−h` and `x−l`. If the peer excludes every integer in that range,
 the solver can drop x. A sum uses `l−x` through `h−x` instead.
-For either sign the [scan](src/integer_domain.rs) sorts distinct
-exclusions and tests consecutive groups of `h−l+1` entries. A group
+For either sign the [scan](src/integer_domain.rs) sorts the joined
+peer's exclusions, removes duplicates and tests consecutive groups
+of `h−l+1` entries. A group
 covers the interval precisely when the last entry minus the first
-is `h−l`. Too few exclusions skip the scan. The step budget pays for
-reading, sorting and deduplicating the holes, testing groups and
-emitting cuts. Running short returns `budget_exhausted`.
+is `h−l`. Too few exclusions skip the scan. Only listed pairs are
+visited. Each peer can supply at most one band per sign to the
+selected root. This is one contraction pass. A newly tight residual
+can transfer holes at width zero without starting another contraction.
 
-[Lean](formal/AffineHoles.lean) proves reconstruction through the
-extra links and the coverage test for the holes. [The executable
-checks](tests/affine.py) include a duplicated exclusion, a missing
-middle point and a reflected band at a large negative offset.
+The step budget pays for moving holes, testing groups and emitting
+cuts. Sorting and deduplicating `n≥2` entries costs an advance charge
+of `n(⌈log₂ n⌉+1)` work units. The selected window merges cuts in its
+original direction, charging for the input lists and sorting only
+the offsets inside the clipped range. Running short returns
+`budget_exhausted`. Range decoding skips this pass and retains even
+the dead addresses.
+
+[Lean](formal/AffineHoles.lean) proves the signed change of coordinates,
+intersection and diagonal tests. Given a sorted, distinct list of
+the peer's holes, `linked_holes` shows every original witness survives
+the scan in either direction. [The executable checks](tests/affine.py)
+include a missing middle point, a reflected band at a large negative
+offset and a band whose two bounds coincide on a pair only after linking.
 
 ### Recovering a unique multiple
 

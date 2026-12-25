@@ -213,6 +213,33 @@ with tempfile.TemporaryDirectory() as tmp:
         check(band(None), ["budget_exhausted"], "--steps", "512")
         check(band(None), ["no_answer"], "--steps", "8192")
 
+    # Tight comparisons give B=2-X, D=B+1 and Q=4-Y. The intervening
+    # band therefore imposes -X <= Q <= 2-X. Only Q=0 survives the
+    # peer holes, and X=1 was already excluded on the original wire.
+    holes = " -> ".join(f"Q!={number(q)}" for q in range(66, -64, -1) if q)
+    linked = f"""%rule c : between (-64) 63 X -> X!=1 -> A=2-X -> A<=B -> B<=A ->
+                 C=B+1 -> C<=D -> D<=C -> E=5-D -> F=7-D -> E<=Y -> Y<=F ->
+                 P=4-Y -> P<=Q -> Q<=P -> {holes} -> out X B D Y Q.
+                 %query all out _ _ _ _ _."""
+    assert run(linked, "--steps", "8192") == ["out 0 2 3 4 0", "out 2 0 1 4 0"]
+    check(linked.replace("-> out", "-> Q!=0 -> out"), ["no_answer"], "--steps", "8192")
+    # Decoding still pays for all 127 choices of X and three of Y.
+    assert run(linked, "--bits", "000000000") == ["000000000 [0/381, 1/381) no_answer"]
+    assert run(linked, "--bits", "100000101") == ["100000101 [194/381, 195/381) out 0 2 3 4 0"]
+    # The same upper endpoint now comes from a different pair of roots.
+    split = linked.replace("F=7-D", "F=B-2").replace("Y<=F", "Q>=F")
+    assert run(split, "--steps", "16384") == ["out 0 2 3 4 0", "out 2 0 1 4 0"]
+
+    # After linking Z=X+2, 3 <= X+Z <= 5 leaves just the even sum 4.
+    # Deleting it refutes the component even when another wire was chosen.
+    diagonal = """%rule c : A=X+1 -> A<=Y -> Y<=A -> B=Y+1 -> B<=Z -> Z<=B ->
+                  L=3-X -> H=5-X -> L<=Z -> Z<=H -> F=3-X -> F!=Z ->
+                  out X Y Z. %query all out _ _ _."""
+    check(diagonal, ["out 1 2 3"])
+    other = diagonal.replace("A=X+1", "between 0 8191 K -> A=X+1")
+    for forbidden in ("4-X", "X+2"):
+        check(other.replace("F=3-X", f"F={forbidden}"), ["no_answer"], "--steps", "512")
+
     # The difference is one, so only an odd sum gives integer roots.
     # Exercise both signs across the pool boundary and replay the LF term.
     for y in (2, 2**300, -(2**300)):
