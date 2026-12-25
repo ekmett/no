@@ -322,7 +322,7 @@ enum Restricted {
         coupled: bool,
     },
     Residual {
-        axis: Axis,
+        axes: Vec<Axis>,
         coupled: bool,
         certified: Option<Sources>,
     },
@@ -409,11 +409,10 @@ fn restrict(
     };
     if incomplete {
         if !assigns && matches!(order, Order::Discovery(..)) {
-            let axis = axes.into_iter().min_by_key(|a| (a.runs.len(), a.root))?;
             // Every definition wholly on this axis has contributed
             // its original equality unless a local check was skipped.
             return Some(Restricted::Residual {
-                axis,
+                axes,
                 coupled: components.mixed,
                 certified: (!components.mixed && !skipped).then_some(sources),
             });
@@ -458,9 +457,9 @@ impl Restrictions {
 }
 
 type Seeds<'a> = BTreeMap<Id, (affine::View, &'a Axis)>;
-enum Check {
+enum Check<'a> {
     Agreement,
-    Bounded(magnitude::Caps),
+    Bounded(magnitude::Schedule<'a>),
     Singular(usize, Sources),
 }
 
@@ -474,7 +473,7 @@ fn determined(
     projection: &affine::Projection,
     equations: &[Equation],
     axes: &[Axis],
-    check: Check,
+    check: Check<'_>,
     left: &mut usize,
 ) -> bool {
     *left = left.saturating_sub(equations.len() + axes.len());
@@ -503,16 +502,16 @@ fn determined(
     let mut pending = Incidence::new(equations, |e| e.ports, |id| id);
     let mut retry = probes.is_some();
     loop {
-        let source = caps.as_ref().map(|limits| limits.seed);
+        let bounded = caps.is_some();
         let mut nonzero = |p: &mut Pool, id, left: &mut usize| {
             if let Term::Num(n) = s.heap[id] {
                 return n != zero();
             }
-            if source.is_some_and(|seed| seed != id) {
-                return false;
-            }
             let (root, view, _) = projection.coordinate(p, id);
             if let Some((pivot, a)) = seeds.get(&root) {
+                if bounded && id != a.root {
+                    return false;
+                }
                 let z = view.inverse(p).eval(p, zero());
                 let candidate = pivot.eval(p, z);
                 if a.runs.rank(p, candidate).is_none() {
@@ -578,17 +577,13 @@ fn determined(
         known[slot] = true;
         pending.wake(slot);
     }
-    let local = caps
-        .as_ref()
-        .is_some_and(|limits| limits.required.is_some());
+    let local = caps.as_ref().is_some_and(magnitude::Schedule::local);
     (local
         || s.heap
             .iter()
             .zip(known)
             .all(|(t, k)| k || !matches!(t, Term::Free)))
-        && caps.is_none_or(
-            |limits| matches!(axes,[axis] if limits.complete(s, axis, p, equations, left)),
-        )
+        && caps.is_none_or(|limits| limits.complete(s, axes, p, equations, left))
 }
 
 fn select(axes: Vec<Axis>) -> Step {
@@ -650,40 +645,85 @@ pub(in crate::solver) fn suspended(
         }
         _ => p.rewind(mark),
     }
-    let (axes, coupled, check, observed) = match partial {
+    let mut retained = None;
+    let (axes, focus, coupled, check, observed) = match partial {
         Some(Restricted::Partial {
             axes,
             coupled,
             sources,
         }) => (
             axes,
+            None,
             coupled,
             Check::Agreement,
             (!coupled).then_some(sources),
         ),
         Some(Restricted::Residual {
-            axis,
+            axes,
             coupled,
             certified,
         }) => {
-            let Some(mut caps) = magnitude::Caps::new(p, &axis, limit) else {
+            let Some((i, axis)) = axes
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, a)| (a.runs.len(), a.root))
+            else {
+                return Step::Wait;
+            };
+            let Some(mut caps) = magnitude::Caps::new(p, axis, limit) else {
                 p.rewind(mark);
                 return Step::Wait;
             };
             if !coupled {
-                caps.record(&axis, equations, certified);
+                retained = certified;
+                caps.record(axis, retained.as_ref());
             }
-            (vec![axis], coupled, Check::Bounded(caps), None)
+            (
+                axes,
+                Some(i),
+                coupled,
+                Check::Bounded(magnitude::Schedule::One(caps)),
+                None,
+            )
         }
         _ => return Step::Wait,
     };
-    let ready = determined(s, p, projection, equations, &axes, check, left);
+    // Keep the existing one-seed attempt first. It can sometimes
+    // determine even the other projected axes by exact inversion.
+    let initial = focus.map_or(&axes[..], |i| &axes[i..=i]);
+    let ready = determined(s, p, projection, equations, initial, check, left);
     p.rewind(mark);
     if *left == 0 {
         return Step::Exhausted;
     }
     if ready {
         return select(axes);
+    }
+    if !coupled && initial.len() < axes.len() {
+        *left = left.saturating_sub(s.heap.len());
+        if *left == 0 {
+            return Step::Exhausted;
+        }
+        let ready = magnitude::Schedule::grouped(s, p, &axes, limit, retained.as_ref())
+            .is_some_and(|caps| {
+                determined(
+                    s,
+                    p,
+                    projection,
+                    equations,
+                    &axes,
+                    Check::Bounded(caps),
+                    left,
+                )
+            });
+        p.rewind(mark);
+        return if *left == 0 {
+            Step::Exhausted
+        } else if ready {
+            select(axes)
+        } else {
+            Step::Wait
+        };
     }
     if !coupled {
         let Some(sources) = observed else {
@@ -754,7 +794,7 @@ pub(in crate::solver) fn suspended(
                 projection,
                 equations,
                 &axes[seed..=seed],
-                Check::Bounded(cap),
+                Check::Bounded(magnitude::Schedule::One(cap)),
                 left,
             );
             if *left == 0 {

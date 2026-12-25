@@ -680,6 +680,29 @@ later : pi (0 x y : int).
     both=quartic+"not (ne z (int_mul (int_mul x y) x)). %query all p _ _ _."
     assert classes(both,"--weight","-4=2")[1:]==({
         f"p {arg(x)} {x*x} {x**4}":(1,Fraction(1+(x==-4),8)) for x in range(-4,3)},(0,0))
+    # With only x=3 left, the inverted interval is empty. Search
+    # must still be able to reject the nonintegral quotient.
+    assert classes(odd.replace(" => "," => ne x 0 & "))[0]==["no_answer"]
+    # Two components share a pin, with their public fields interleaved.
+    # Only the second needs point replay for two quartic writers.
+    def block(x,y,z):
+        return (f"lt (int_mul (int_add {x} {x}) (int_add {x} k)) 64 & "
+                f"not (ne {y} (int_mul {x} {x})) & "
+                f"not (ne {y} (sub (int_mul (int_mul 2 {x}) {x}) (int_mul 2 {x}))) & "
+                f"not (ne {z} (int_mul {y} {y})) & not (lt {y} {x})")
+    body=f"{block('x','y','z')} & {block('a','b','c')} & not (ne c (int_mul (int_mul a b) a))"
+    joined=("p : "+"int -> "*7+f"type = x a y b z c k => {body}. "
+            "%query all p (sub 1 X) (sub 1 A) _ _ _ _ 2.")
+    assert classes(joined,"--weight","-1=3")[1:]==({
+        f"p {x} {a} {x*x} {a*a} {x**4} {a**4} 2":
+        (1,Fraction((3 if x else 1)*(3 if a else 1),16))
+        for x,a in itertools.product((0,2),repeat=2)},(0,0))
+    cross=joined.replace(". %query"," & lt c z. %query")
+    assert run(cross)==["p 2 0 4 0 16 0 2"]
+    # This equation can write across owners. At y=b=0, w is free.
+    open_join=("p : "+"int -> "*8+f"type = x a y b z c k w => {body} & "
+               "not (ne b (int_mul y w)). %query all p (sub 1 X) (sub 1 A) _ _ _ _ 2 _.")
+    assert "unresolved" in run(open_join,*draw,error=True)
     # The earlier output z depends on a cycle. Substitution leaves
     # y²+y=2. The weight belongs to y, even when y+8 has a lower
     # address than the free cell to which matching has linked y.

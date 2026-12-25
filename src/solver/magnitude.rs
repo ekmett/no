@@ -7,16 +7,16 @@ use super::*;
 // Each trial pays for one seed read, all writes and all equations.
 const REPLAY_LIMIT: usize = 16_384;
 
-pub(super) struct Caps {
+pub(super) struct Caps<'a> {
     limit: usize,
-    pub seed: Id,
+    seed: Id,
     pub required: Option<Vec<Id>>,
     values: BTreeMap<Id, Domain>,
     trial: Option<Vec<(Equation, Id)>>,
-    certified: Option<Sources>,
+    certified: Option<&'a Sources>,
 }
 
-impl Caps {
+impl<'a> Caps<'a> {
     pub(super) fn new(p: &mut Pool, axis: &Axis, limit: usize) -> Option<Self> {
         let mut seed = Domain::default();
         let lo = axis.runs.select(p, 0);
@@ -35,14 +35,9 @@ impl Caps {
         Some(caps)
     }
 
-    pub(super) fn record(
-        &mut self,
-        axis: &Axis,
-        equations: &[Equation],
-        certified: Option<Sources>,
-    ) {
+    pub(super) fn record(&mut self, axis: &Axis, certified: Option<&'a Sources>) {
         self.certified = certified;
-        if axis.runs.len().saturating_mul(equations.len()) <= REPLAY_LIMIT {
+        if axis.runs.len() <= REPLAY_LIMIT {
             self.trial = Some(Vec::new());
         }
     }
@@ -71,13 +66,7 @@ impl Caps {
         Some(image(p, eq.op, &a, &b))
     }
 
-    pub(super) fn assign(
-        &mut self,
-        s: &State,
-        p: &mut Pool,
-        eq: &Equation,
-        target: Id,
-    ) -> Option<()> {
+    fn assign(&mut self, s: &State, p: &mut Pool, eq: &Equation, target: Id) -> Option<()> {
         let [x, y, z] = eq.ports;
         let d = if target == z {
             self.forward(s, p, eq)?
@@ -94,6 +83,15 @@ impl Caps {
                 peer.exclude(&[zero()]);
                 let mut input = Domain::default();
                 input.factor(p, &result, &peer).ok()?;
+                // Rounding inward at a nonintegral quotient can cross
+                // the endpoints. Only a magnitude bound is needed here.
+                // Exact inversion in search still rejects that address.
+                if input.empty(p) {
+                    let (ceil, floor) = input.endpoints()?;
+                    input = Domain::default();
+                    input.lower(p, floor);
+                    input.upper(p, ceil);
+                }
                 input
             } else if eq.op == Op::Add {
                 let m = peer.negated_bounds(p);
@@ -107,54 +105,26 @@ impl Caps {
         };
         self.store(p, target, d)?;
         if let Some(writes) = &mut self.trial {
-            writes.push((*eq, target));
+            if writes.len() < REPLAY_LIMIT {
+                writes.push((*eq, target));
+            } else {
+                self.trial = None;
+            }
         }
         Some(())
     }
 
-    // A complete assignment satisfying every defining equation forces
-    // any competing arithmetic prefix to agree, including inversions.
-    // Guards remain obligations of the original search.
-    fn compatible(
+    fn audit<'b>(
         self,
         s: &State,
+        axis: &'b Axis,
         p: &mut Pool,
-        axis: &Axis,
-        equations: &[Equation],
+        equations: &'b [Equation],
         left: &mut usize,
-    ) -> bool {
-        let Some(writes) = self.trial else {
-            return false;
-        };
-        let cost = 1 + writes.len() + equations.len();
-        if axis.root != self.seed || axis.runs.len().saturating_mul(cost) > REPLAY_LIMIT {
-            return false;
-        }
-        let mut row = BTreeMap::new();
-        (0..axis.runs.len()).all(|rank| {
-            *left = left.saturating_sub(cost);
-            if *left == 0 {
-                return false;
-            }
-            let mark = p.mark();
-            row.insert(axis.root, axis.runs.select(p, rank));
-            let ok = replay(s, p, &mut row, self.limit, &writes, equations).is_some();
-            row.clear();
-            p.rewind(mark);
-            ok
-        })
-    }
-
-    pub(super) fn complete(
-        self,
-        s: &State,
-        axis: &Axis,
-        p: &mut Pool,
-        equations: &[Equation],
-        left: &mut usize,
+        trials: &mut Vec<Trial<'b>>,
     ) -> bool {
         *left = left.saturating_sub(equations.len());
-        if *left == 0 {
+        if axis.root != self.seed || *left == 0 {
             return false;
         }
         if let Some(required) = &self.required {
@@ -222,12 +192,169 @@ impl Caps {
         // The same argument applies outside an already checked
         // polynomial component. If every exterior equation owns an
         // exterior destination, none can write into that component.
-        active == self.values.len() - 1
+        if active == self.values.len() - 1
             || self.certified.is_some()
                 && !outside(self.seed)
                 && exterior == self.values.keys().filter(|&&id| outside(id)).count()
-            || self.compatible(s, p, axis, equations, left)
+        {
+            return true;
+        }
+        let Some(writes) = self.trial else {
+            return false;
+        };
+        trials.push(Trial {
+            axis,
+            equations,
+            writes,
+            limit: self.limit,
+        });
+        true
     }
+}
+
+// Physical slots, including all private temporaries, belong to the
+// same seed as the operands that supply them. Only literals may be
+// shared by definitions. A comparison can still read across owners.
+pub(super) enum Schedule<'a> {
+    One(Caps<'a>),
+    Separate {
+        owner: Vec<Option<usize>>,
+        parts: Vec<Caps<'a>>,
+    },
+}
+
+fn owner(s: &State, ids: &[Option<usize>], e: &Equation, fresh: Option<Id>) -> Option<usize> {
+    let mut found = None;
+    for id in e.ports {
+        if fresh == Some(id) || matches!(s.heap[id], Term::Num(_)) {
+            continue;
+        }
+        let next = ids[id]?;
+        if found.replace(next).is_some_and(|old| old != next) {
+            return None;
+        }
+    }
+    found
+}
+
+impl<'a> Schedule<'a> {
+    pub(super) fn grouped(
+        s: &State,
+        p: &mut Pool,
+        axes: &[Axis],
+        limit: usize,
+        certified: Option<&'a Sources>,
+    ) -> Option<Self> {
+        let mut owner = vec![None; s.heap.len()];
+        let mut parts = Vec::with_capacity(axes.len());
+        for axis in axes {
+            if owner[axis.root].replace(parts.len()).is_some() {
+                return None;
+            }
+            let mut part = Caps::new(p, axis, limit)?;
+            part.record(axis, certified);
+            parts.push(part);
+        }
+        Some(Self::Separate { owner, parts })
+    }
+
+    pub(super) fn local(&self) -> bool {
+        matches!(self, Self::One(caps) if caps.required.is_some())
+    }
+
+    pub(super) fn assign(
+        &mut self,
+        s: &State,
+        p: &mut Pool,
+        e: &Equation,
+        target: Id,
+    ) -> Option<()> {
+        let part = match self {
+            Self::One(caps) => caps,
+            Self::Separate { owner: ids, parts } => {
+                let i = owner(s, ids, e, Some(target))?;
+                if ids[target].replace(i).is_some() {
+                    return None;
+                }
+                &mut parts[i]
+            }
+        };
+        part.assign(s, p, e, target)
+    }
+
+    pub(super) fn complete(
+        self,
+        s: &State,
+        axes: &[Axis],
+        p: &mut Pool,
+        equations: &[Equation],
+        left: &mut usize,
+    ) -> bool {
+        let mut trials = Vec::new();
+        let mut groups;
+        let valid = match self {
+            Self::One(caps) => {
+                matches!(axes, [axis] if caps.audit(s, axis, p, equations, left, &mut trials))
+            }
+            Self::Separate { owner: ids, parts } => {
+                *left = left.saturating_sub(equations.len());
+                if parts.len() != axes.len() || *left == 0 {
+                    return false;
+                }
+                groups = vec![Vec::new(); parts.len()];
+                // Inspect all original equations again. Even a pre-bound
+                // destination must agree with both mutable input owners.
+                for e in equations {
+                    let Some(i) = owner(s, &ids, e, None) else {
+                        return false;
+                    };
+                    groups[i].push(*e);
+                }
+                parts
+                    .into_iter()
+                    .zip(axes)
+                    .zip(&groups)
+                    .all(|((part, axis), eqs)| part.audit(s, axis, p, eqs, left, &mut trials))
+            }
+        };
+        valid && compatible(s, p, trials, left)
+    }
+}
+
+struct Trial<'a> {
+    axis: &'a Axis,
+    equations: &'a [Equation],
+    writes: Vec<(Equation, Id)>,
+    limit: usize,
+}
+
+// A complete assignment satisfying every defining equation forces
+// any competing arithmetic prefix to agree, including inversions.
+// Price only the components that need point checks. The cost is a
+// sum over their individual ranks, independent of their product.
+fn compatible(s: &State, p: &mut Pool, trials: Vec<Trial<'_>>, left: &mut usize) -> bool {
+    let price = |t: &Trial<'_>| 1 + t.writes.len() + t.equations.len();
+    let cost = trials.iter().fold(0usize, |n, t| {
+        n.saturating_add(t.axis.runs.len().saturating_mul(price(t)))
+    });
+    if cost > REPLAY_LIMIT {
+        return false;
+    }
+    let mut row = BTreeMap::new();
+    trials.iter().all(|t| {
+        (0..t.axis.runs.len()).all(|rank| {
+            *left = left.saturating_sub(price(t));
+            if *left == 0 {
+                return false;
+            }
+            let mark = p.mark();
+            row.insert(t.axis.root, t.axis.runs.select(p, rank));
+            let ok = replay(s, p, &mut row, t.limit, &t.writes, t.equations).is_some();
+            row.clear();
+            p.rewind(mark);
+            ok
+        })
+    })
 }
 
 // Replay the recorded transfers in order. A nonintegral inverse

@@ -1948,7 +1948,11 @@ destination outside the component. A competing prefix cannot use
 one of them to overwrite a value inside. Ordinary search still
 checks the guards and exact divisibility. Changing the second
 definition to `y = 2x²−3x` moves the second root to `x = 3`.
-The check `2z = 81` fails with that input's original weight.
+The check `2z = 81` fails with that input's original weight. If
+3 is the only seed, dividing 81 by 2 rounds the lower endpoint
+up to 41 and the upper one down to 40. For the magnitude check
+alone, the solver keeps the span from 40 to 41. Exact division
+in search still rejects the assignment.
 
 Two higher-degree writers can require more work. For `y = x²`,
 both `z = y²` and `z = (x*y)*x` give the same quartic. If the count
@@ -1975,6 +1979,35 @@ counts to distinct supplying equations. The second law assumes
 the retained equations hold at every legal rank.
 [PointReplay.lean](formal/PointReplay.lean) checks complete rows,
 their cost and the safety of competing prefixes.
+
+#### Independent residual components
+
+Suppose two copies of the quartic example use independent inputs
+`x` and `a`, with outputs `z` and `c`. A comparison such as `c < z`
+can reject an assignment after both outputs are known. It never
+assigns either one. In contrast, an equation such as `c = x*z`
+can transmit a value between the two computations.
+
+If the narrowest finite input cannot determine all the slots,
+the solver can try the finite inputs together. A single walk of
+the [original equations](src/solver/magnitude.rs) labels each new
+slot with the seed responsible for all its mutable operands.
+Literal ports need no owner. The solver checks agreement on
+every mutable port of every equation, including a destination
+that already had a value. A missing slot or a disagreement
+blocks this route.
+
+The solver checks each owner's equations in their original order.
+The replay limit applies to the sum of `R × (1 + W + E)` over
+only the components needing point checks. It never constructs the
+product of the candidate sets. A successful check permits one
+ordinary choice at the narrowest input. Weights and proof reads
+refer to the original slots, and every comparison stays live.
+
+[ProducerSections.lean](formal/ProducerSections.lean) projects
+the assignment order and guards onto the physical owners.
+[TrialLedger.lean](formal/TrialLedger.lean) accounts for the
+shared replay limit and step budget.
 
 ### Checking a possibly zero multiplier
 
