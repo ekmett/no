@@ -1474,8 +1474,8 @@ Independent scalar fields, affine products and some quadratic guards supply
 With `--trace-draws`, weights, adaptive scheduling or mutation, the
 decoder exhausts its range intervals on a fixed exploration seed.
 This path also handles queries outside the bounded fragment and preserves
-the choice of witness for `--proof` with private inputs or constructor
-arguments. Each completed path contributes its exact dyadic width after
+the choice of witness when `--proof` requires a particular private
+completion. Each completed path contributes its exact dyadic width after
 range rounding.
 The widths of failures and all classes must sum to one.
 
@@ -1500,6 +1500,16 @@ and path widths. Here each first choice has probability 1/2 under the
 fair-bit model. `%query all` prints the permutation and `%query` prints
 only the first value. For the latter, `--proof` exports one checked
 derivation of the selected value.
+
+A [ranked witness](src/solver/census.rs) can supply this proof directly
+when the single checked clause and the public rank determine every
+original argument. The solver returns the exact certificate used for
+LF key extraction, with the ordered `%inputs` trailer when needed.
+For example, a displayed `X+1` determines `X`, whereas a displayed
+`X² = 4` alone leaves two signed preimages. Multiple clauses, ambiguous
+inputs or private fields with more than one legal value retain the
+original discovery path. These choices can affect the proof even
+when they do not affect the public key.
 
 The table stores each distinct typed tuple once. It retains class counts
 and aggregate widths for `--trace-draws` and one proof per key for `--proof`.
@@ -1533,8 +1543,9 @@ numeric pin. The solver checks each newly ground guard before drawing.
 Each free field needs a nonempty, explicit finite window satisfying all
 its occurrences. The rectangle route excludes computed inputs. Named
 definitions in guards, oversized public products and unresolved domains
-retain the ordinary traversal, as do proof output, tracing, weights
-and adaptive or mutated search.
+retain the ordinary traversal, as do tracing, weights and adaptive
+or mutated search. With `--proof`, each private coordinate must be
+fixed or have exactly one surviving value after exclusions.
 
 Each free coordinate contributes a digit at its first public occurrence,
 including any implicit argument. A pin or a repeated occurrence can never
@@ -1713,8 +1724,9 @@ integer plateau or a vertex in a removed interval.
 These exact runs can establish finite plain draws even when ordinary
 search cannot find a finite first choice. For example,
 `lt (int_mul (int_add x x) (int_add x 2)) 30` has the seven integer
-solutions −4 through 2. A request for a proof, traced or weighted
-paths still uses ordinary discovery and can report `unresolved`.
+solutions −4 through 2. Its single witness per key also permits
+`--draw-answers --proof`. Traced or weighted paths still use ordinary
+discovery and can report `unresolved`.
 Unsupported products, higher degrees and coefficients beyond the
 existing arithmetic size limit also keep ordinary discovery.
 

@@ -224,23 +224,41 @@ impl Readback {
     }
 }
 
+pub(super) enum First {
+    Key(Key),
+    Proof(String),
+}
+
 pub(super) fn projected(
     k: &mut Kernel,
     q: &Query,
     p: &Pool,
-    path: &str,
+    path: String,
     expected: &[Node],
-) -> Result<(Key, usize), String> {
+    proof: bool,
+) -> Result<(First, usize), String> {
     let mut read = Readback::default();
-    let cost = read.check(k, q, p, path, expected)?;
-    Ok((Key(read.key.into_boxed_slice()), cost))
+    let cost = read.check(k, q, p, &path, expected)?;
+    let result = if proof {
+        First::Proof(path)
+    } else {
+        First::Key(Key(read.key.into_boxed_slice()))
+    };
+    Ok((result, cost))
 }
 
-pub(super) fn output(q: &Query, program: &Program, key: &Key) -> Result<String, String> {
-    let Term::Call(head, _) = &q.nodes[q.root] else {
-        return Err("expected a predicate".into());
-    };
-    Ok(format!("{}\n", render(key, head, program)))
+impl First {
+    pub(super) fn output(self, q: &Query, program: &Program) -> Result<String, String> {
+        match self {
+            Self::Proof(claim) => Ok(claim),
+            Self::Key(key) => {
+                let Term::Call(head, _) = &q.nodes[q.root] else {
+                    return Err("expected a predicate".into());
+                };
+                Ok(format!("{}\n", render(&key, head, program)))
+            }
+        }
+    }
 }
 
 // Replay each full private completion before retaining its displayed

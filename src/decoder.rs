@@ -301,9 +301,13 @@ pub fn walk(
         let table = answers::Table::new(proof, mode.log);
         if !mode.log && !mode.adaptive && !mode.mutate && mode.weights.is_empty() {
             let mark = p.mark();
-            let direct = (!proof).then_some((&*kernel, budget));
+            let direct = Some((&*kernel, budget));
             let plan = solver::census_plan(program, q, p, proof, direct);
-            let decoder = matches!(plan, solver::Census::Decoder);
+            let decoder = match &plan {
+                solver::Census::Decoder => true,
+                solver::Census::Exhaust => false,
+                solver::Census::Ranked(r) => r.fallback_decoder,
+            };
             let ranked = match plan {
                 solver::Census::Ranked(mut r) if q.all => answers::all(
                     kernel,
@@ -322,9 +326,9 @@ pub fn walk(
                         q,
                         p,
                         |n| Tape::new().below(n, &mut Draw(mode.seed)),
-                        |p, path, expected| answers::projected(kernel, q, p, path, expected),
+                        |p, path, expected| answers::projected(kernel, q, p, path, expected, proof),
                     )
-                    .and_then(|key| key.map(|k| answers::output(q, program, &k)).transpose()),
+                    .and_then(|key| key.map(|k| k.output(q, program)).transpose()),
                 _ => Ok(None),
             };
             p.rewind(mark);

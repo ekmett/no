@@ -312,6 +312,8 @@ pub(crate) struct Ranked {
     state: State,
     fields: Vec<(Id, bool)>,
     product: Product,
+    // A failed projection must retain the original witness selection.
+    pub(crate) fallback_decoder: bool,
 }
 
 impl Ranked {
@@ -365,7 +367,7 @@ impl Ranked {
         query: &Query,
         p: &mut Pool,
         draw: impl FnOnce(usize) -> usize,
-        mut check: impl FnMut(&Pool, &str, &[Node]) -> Result<(T, usize), String>,
+        mut check: impl FnMut(&Pool, String, &[Node]) -> Result<(T, usize), String>,
     ) -> Result<Option<T>, String> {
         let mut expected = Vec::with_capacity(self.fields.len());
         let size = self.size();
@@ -378,7 +380,7 @@ impl Ranked {
             let mark = p.mark();
             let result = self
                 .row(program, query, p, rank, &mut expected)
-                .map(|(claim, _)| check(p, &claim, &expected));
+                .map(|(claim, _)| check(p, claim, &expected));
             p.rewind(mark);
             result.ok().transpose()
         };
@@ -404,9 +406,9 @@ impl Ranked {
         if corner {
             let mut maximum = Vec::with_capacity(self.fields.len());
             let (other, _) = self.row(program, query, p, self.size() - 1, &mut maximum)?;
-            check(p, &other, &maximum)?;
+            check(p, other, &maximum)?;
         }
-        check(p, &claim, &expected).map(|(value, _)| Some(value))
+        check(p, claim, &expected).map(|(value, _)| Some(value))
     }
 }
 
@@ -418,10 +420,14 @@ impl Product {
         bounds: &Domains,
         program: &Program,
         p: &mut Pool,
-        args: &[Id],
-        all: bool,
+        query: &Query,
+        proof: bool,
         mut left: usize,
     ) -> Option<Self> {
+        let Term::Call(_, args) = &query.pattern()[query.root] else {
+            return None;
+        };
+        let all = query.all;
         left = left.checked_sub(args.len())?;
         let mut order = Coordinates::collect(&s.heap, args.iter().map(|&a| s.get(a)))?;
         let shown = order.slots.len();
@@ -486,6 +492,11 @@ impl Product {
             let window = domain.ranked_window(p)?;
             let last = window.len().checked_sub(1)?;
             if axes.len() == shown {
+                // An evidence request cannot replace a path-dependent
+                // private witness by the most expensive legal completion.
+                if proof && last != 0 {
+                    return None;
+                }
                 // Nonnegative int literals elaborate with an extra of_nat.
                 // Use the most expensive legal shape for private evidence.
                 s.heap[id] = Term::Num(window.select(p, last));
@@ -590,9 +601,10 @@ pub(crate) fn census_plan(
     {
         return Census::Decoder;
     }
-    // Keep the decoder's choice of evidence when several proofs or
-    // distinct %inputs could establish the selected key.
-    if proof && (!c.spine.is_empty() || !query.inputs().is_empty()) {
+    // An exact rank can also return evidence if it determines every
+    // private argument. Otherwise retain the decoder's witness choice.
+    let fallback_decoder = proof && (!c.spine.is_empty() || !query.inputs().is_empty());
+    if fallback_decoder && direct.is_none() {
         return Census::Decoder;
     }
     let (heap, setup) = query.instantiate();
@@ -612,9 +624,7 @@ pub(crate) fn census_plan(
     // certificate as the clause, including its arithmetic inputs.
     let computed = !query.inputs().is_empty();
     let eligible = direct
-        .filter(|_| {
-            !proof && !args.is_empty() && (computed || setup.is_empty()) && c.indices.is_empty()
-        })
+        .filter(|_| !args.is_empty() && (computed || setup.is_empty()) && c.indices.is_empty())
         .and_then(|(k, n)| Some((n.checked_sub(1)?, c.scalar_fields(k, query)?)));
     // Run the same root dispatch as DFS. A declaration whose head is
     // handled by a primitive (for example lt) does not enter its clause.
@@ -677,7 +687,7 @@ pub(crate) fn census_plan(
         } else if fields.coupled || computed {
             Product::affine(&s, program, p, &projection, args, query, left)
         } else {
-            Product::rectangle(&mut s, &facts.bounds, program, p, args, query.all, left)
+            Product::rectangle(&mut s, &facts.bounds, program, p, query, proof, left)
         };
         if let Some(product) = product {
             let fields = args.iter().map(|&i| s.get(i)).zip(fields.signed).collect();
@@ -685,8 +695,12 @@ pub(crate) fn census_plan(
                 state: s,
                 fields,
                 product,
+                fallback_decoder,
             }));
         }
+    }
+    if fallback_decoder {
+        return Census::Decoder;
     }
     if bounded {
         return Census::Exhaust;
@@ -734,7 +748,7 @@ mod tests {
                 },
                 |_, path, _| {
                     reads += 1;
-                    Ok((path.to_string(), 0))
+                    Ok((path, 0))
                 },
             )
             .unwrap()?;

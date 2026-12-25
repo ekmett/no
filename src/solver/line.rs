@@ -333,7 +333,7 @@ mod tests {
             },
             |_, claim, _| {
                 let mut fields = Vec::new();
-                let (_, cost) = lf_parse::measured_answer(&mut k, q, claim, |k, g| {
+                let (_, cost) = lf_parse::measured_answer(&mut k, q, &claim, |k, g| {
                     k.visit_arguments(g, |pool, v| {
                         let (Node::Integer(x) | Node::Num(x)) = v else {
                             panic!("expected scalar")

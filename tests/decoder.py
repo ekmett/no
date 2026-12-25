@@ -303,16 +303,17 @@ with tempfile.TemporaryDirectory() as directory:
             assert run(single_query,*draw)==reference[:1]
             if reference != ["no_answer"]:
                 assert run(single_query,*draw,"--proof")==run(single_query,*draw,"--proof","--trace-draws")
-    # A single independent interval has no rejected rank. A proof
-    # or trace still requires its original walk. A full permutation
-    # reserves work for every checked key before returning any.
+    # A singleton witness can be returned with its checked key.
+    # Path observations and weights still require the original walk.
     limited="p : nat -> type = x => lt x 128. %query p _."
     assert run(limited,"--draw-answers","--steps","32")==run(limited,"--draw-answers")
     assert "budget_exhausted" in run(limited,"--draw-answers","--steps","1",error=True)
-    for flags in [("--proof",),("--trace-draws",),("--weight","7=2"),("--adaptive",),("--mutate",)]:
+    proof=["--draw-answers","--proof"]
+    assert run(limited,*proof,"--steps","32")==run(limited,*proof,"--trace-draws")
+    for flags in [("--trace-draws",),("--weight","7=2"),("--adaptive",),("--mutate",)]:
         assert "budget_exhausted" in run(limited,"--draw-answers","--steps","32",*flags,error=True)
     # A successful prefix of an ordinary census still cannot justify
-    # a draw. A non-unary test requires the entire table.
+    # a draw. More involved guards also need enough steps for their probes.
     for text in (limited.replace("query p","query all p"),
                  limited.replace("lt x 128","lt x 128 & ne (mul x x) 49")):
         assert "budget_exhausted" in run(text,"--draw-answers","--steps","32",error=True)
@@ -323,6 +324,12 @@ with tempfile.TemporaryDirectory() as directory:
     visible="p : nat -> type = x => lt x 5. %query all p _."
     draw=["--draw-answers","--seed","31"]
     assert run(private,*draw,"--steps","64")==run(visible,*draw,"--trace-draws")
+    # Two or more private completions retain path-dependent proof choice.
+    # Excluding h=2 from the narrower window leaves only h=1.
+    many=private.replace("query all","query")
+    one=many.replace("lt -65536 h","lt 0 h")
+    assert "budget_exhausted" in run(many,*draw,"--proof","--steps","64",error=True)
+    assert run(one,*draw,"--proof","--steps","64")==run(one,*draw,"--proof","--trace-draws")
     # A primitive takes precedence over clauses, even if a unique
     # constructor appears to provide finite domains for all arguments.
     for name,ty in (("lt","nat"),("ne","nat"),("int_lt","int"),("int_ne","int")):
@@ -373,7 +380,8 @@ with tempfile.TemporaryDirectory() as directory:
     full=line.replace("query","query all")
     assert run(full,*draw)==run(full,*draw,"--trace-draws")
     assert "budget_exhausted" in run(full,*draw,"--steps","150",error=True)
-    for flags in (("--proof",),("--trace-draws",),("--adaptive",),("--mutate",),("--weight","p=3")):
+    assert run(line,*draw,"--proof","--steps","150")==run(line,*draw,"--proof","--trace-draws")
+    for flags in (("--trace-draws",),("--adaptive",),("--mutate",),("--weight","p=3")):
         assert "budget_exhausted" in run(line,*draw,"--steps","150",*flags,error=True)
     # Two computed arguments reveal the same root through opposite
     # orientations. The original inputs stay outside the public keys.
@@ -512,6 +520,14 @@ later : pi (0 x y : int).
     found=run(nested.replace("query","query all"),*draw)
     assert set(found)=={f"p {arg(i)}" for i in range(-10,11) if 2*i*(i+2)<30}
     assert run(nested,*draw)==found[:1]
+    # The rank fixes the exact private input of the original source.
+    translated=nested.replace("p _.","p (sub 1 X).")
+    claim,inputs=run(translated,*draw,"--proof")
+    selected=int(found[0].split()[1].strip("()"))
+    assert inputs==f"%inputs {1-selected}."
+    picked=Path(directory)/"ranked.proof"
+    picked.write_text(f"{claim}\n{inputs}\n")
+    assert run(translated,"--verify-proof",picked)==["verified 1 LF obligation"]
     # Rewind wide named values even when the same constructor has
     # multiple private witnesses for each result.
     alias=(f"one : int = int_add -1 {2**270+1}. p : int -> type. "

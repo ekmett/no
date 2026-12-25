@@ -1161,6 +1161,29 @@ with `%query all` gave identical output at each seed 0 through 4.
 Medians went from 471 to 447 ms and 16,988 to 5,952 KiB peak RSS.
 Full draws still replay every key.
 
+### Returning a checked proof by rank
+
+For `--draw-answers --proof`, compare a full census with returning the
+selected rank's [unique checked witness](RELATIONS.md#drawing-distinct-scalar-answers).
+Each pair of releases produced byte-identical proofs, including private
+inputs. The figures are median end-to-end milliseconds for seven
+alternating fresh processes, Rust 1.87.0 on Linux i9-12900K CPU 10.
+Use seeds 0 through 6 and `--steps 5000000`.
+
+| Source | Keys | Prior ms | Ranked build ms |
+| --- | ---: | ---: | ---: |
+| Natural interval | 4,096 | 9.48 | 2.27 |
+| Singleton private field | 1,024 | 9.64 | 2.33 |
+| Four computed fields | 1,024 | 15.93 | 2.50 |
+| Two private completions | 512 | 10.39 | 10.48 |
+
+The interval is `x < 4096`. The private cases use a constructor
+`c : pi (0 h : int) (0 x : nat). lt 0 h -> lt h 3 -> ne h 2 -> lt x 1024 -> p x.`
+With `−1 < h` and `x < 512`, either 0 or 1 can fill the private field.
+Both builds follow the original decoder in this last case. The four
+computed fields use the [interleaved example](RELATIONS.md#independent-affine-classes)
+with both pivots in `−17 < v < 16` and no exclusions.
+
 ### One visible root with quadratic guards
 
 The [quadratic draw](RELATIONS.md#quadratic-guards-on-one-root) ranks
