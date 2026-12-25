@@ -155,6 +155,11 @@ verified modules when their source, options and dependencies match.
 Nightly and manual runs rebuild from source, audit the Lean axioms and
 exercise the comparison backend. Only a successful full Lean job on `main`
 can publish a module snapshot for later pushes and pull requests.
+The snapshot key covers the platform, toolchain, dependency manifest,
+Lean sources, Lake configuration and audit script. A full run with an
+existing key still builds from source and skips publication. When the
+exact key is missing, pushes and pull requests try the latest compatible
+snapshot.
 Local and full builds keep Lake's default optimization.
 The Rattle build and GPU benchmarks run separately.
 The [consistency suite](tests/consistency.py)

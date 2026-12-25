@@ -40,12 +40,15 @@ jobs:
           use-mathlib-cache: false
       # Restore only Lake's content-addressed store. Every build starts
       # with an empty workspace and asks Lake to check all its targets.
-      - name: Select a four-hour window for a verified Lean snapshot
+      # Each verified source tree gets one immutable key. A new tree
+      # can still reuse matching modules from the latest compatible run.
+      - name: Identify the Lean sources and compatible snapshots
         id: snapshot
         run: |
           prefix="no-lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}-"
+          sources="${{ hashFiles('formal/**/*.lean', 'formal/lakefile.toml', 'formal/check.sh', '!formal/.lake/**') }}"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
-          echo "key=$prefix$(( $(date +%s) / 14400 ))" >> "$GITHUB_OUTPUT"
+          echo "key=$prefix$sources" >> "$GITHUB_OUTPUT"
       - name: Restore verified modules on pushes and pull requests
         id: modules
         continue-on-error: true
