@@ -140,6 +140,7 @@ jobs:
           run_laws no_core lf::data::method::case_steps lf_parse::modules::tests::checked_revision_cases \
             lf_parse::schedule_cases::checked_schedules lf::answer_trace::product_phases
           run_laws no_cli solver::ambient::cursor_steps decoder::answers::bit_tape \
+            decoder::range_law::compare \
             scalar::separator::columns::components::public_children
           run_laws no_proof \
             tape::slot_tests::check_physical_sweeps \

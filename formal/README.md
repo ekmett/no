@@ -4150,6 +4150,26 @@ solver or scheduling policy produced them. A pending choice request
 fails replay. The producer is responsible for labeling only completed
 failures as such and for omitting unresolved or suspended attempts.
 
+The [Rust comparison](../src/decoder/range_law.rs) records successful
+ordinals and the actual weight vectors at `Decoder::select`, including
+checkpoint replay. Only a terminal frontier removal delivers a request
+list. A watchdog retry starts with its own decoder. The observer
+discards an unsuccessful walk before collecting another one.
+
+[RangeEvidenceCases.lean](RangeEvidenceCases.lean) checks each delivered
+address, both bounds and the exact mass in arrival order. It compares
+the public rank, saved slot, graph, signed opening claim and remaining
+tape with Rust. The shifted square runs with and without checkpoints,
+using uniform, all-one and unequal weights. Exchanging two arrivals for
+the same key preserves the rank but changes the first graph. A shifted
+ordinal or a changed unused public bit must fail the comparison.
+These observations are local to the bench test.
+
+```sh
+(cd formal && lake --wfail build RangeEvidence)
+cargo test --locked --release --features bench -p no --bin no decoder::range_law::compare -- --exact --ignored
+```
+
 The [signed opening suite](../tests/signed_opening.py) runs the
 [graph test](EvidenceDrawCases.lean). To run it alone after building the
 modules and checker, use

@@ -6,6 +6,8 @@ use crate::number::{one, zero, Pool, Word};
 use crate::solver;
 use std::collections::HashMap;
 mod answers;
+#[cfg(all(test, feature = "bench"))]
+mod range_law;
 #[cfg(test)]
 pub(crate) use answers::remove_rank;
 #[path = "frontier.rs"]
@@ -127,6 +129,8 @@ pub struct Decoder {
     den: Word,
 
     pub pending: usize,
+    #[cfg(all(test, feature = "bench"))]
+    requests: Option<Vec<range_law::Request>>,
 }
 
 impl Decoder {
@@ -154,6 +158,8 @@ impl Decoder {
             den: one(),
 
             pending: 0,
+            #[cfg(all(test, feature = "bench"))]
+            requests: range_law::requests(),
         })
     }
 
@@ -164,6 +170,10 @@ impl Decoder {
         label: impl Fn(usize, &mut Pool) -> String,
     ) -> Option<usize> {
         if n == 1 {
+            #[cfg(all(test, feature = "bench"))]
+            if let Some(requests) = &mut self.requests {
+                requests.push((1, Vec::new(), 0));
+            }
             return Some(0);
         }
         if let Some(range) = &mut self.range {
@@ -190,6 +200,10 @@ impl Decoder {
                 Some(one)
             });
             if let Some(i) = choice {
+                #[cfg(all(test, feature = "bench"))]
+                if let Some(requests) = &mut self.requests {
+                    requests.push((n, w, i));
+                }
                 return Some(i);
             }
             self.pending = n;
@@ -537,6 +551,10 @@ pub fn explore(
                 };
                 active.remove(&lo, hi.as_deref());
                 frontier.remove(&lo, hi.as_deref());
+                #[cfg(all(test, feature = "bench"))]
+                if let Some(requests) = d.requests.take() {
+                    range_law::commit(requests, bits, &lo, hi.as_deref(), range.mass(), &answer);
+                }
                 let retain = retain && !active.empty();
                 let new = if mode.log || (retain && mode.adaptive) {
                     active.profile(path)

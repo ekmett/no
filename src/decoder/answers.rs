@@ -423,6 +423,8 @@ impl Table {
             // collection of all keys. Coverage is already complete.
             let rank = tape.below(n, &mut rng);
             let (key, index) = self.classes.into_iter().nth(rank).unwrap();
+            #[cfg(all(test, feature = "bench"))]
+            super::range_law::selected(seed, n, rank, index, &tape);
             if log || self.evidence.is_none() {
                 emit(n, &key);
             }
