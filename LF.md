@@ -2111,6 +2111,34 @@ to inspect its operations without consuming the session. Once the
 expression is exhausted, `as_slice()` returns the exact remaining slice
 of the original tail or the current caller segment.
 
+The [source metrics](examples/ExpressionCost.no) have two independent
+checks against compiled code. [`compileCount`](examples/CompileSize.no)
+uses the program counter's `extent`. For any continuation `k` it proves
+
+```
+extent (compile e k) = plusDepth (occurrences e) (extent k)
+```
+
+[The stack meter](examples/CompilePeak.no) updates a running maximum
+after each push, load and addition using the original machine steps.
+`meterState` recovers `machine` when the consumer asks for the final
+state. `meterCompiler` lets any consumer observe the updated state and
+peak before continuing with arbitrary code. In particular, `compilePeak`
+gives the exact maximum for a complete expression on any incoming stack
+`s`, history `h` and environment `rho`.
+
+```
+peakCode rho (compile e halt) s h = plusDepth (height s) (peak e)
+```
+
+`compileBound` bounds the stack visible through `serve` by that same
+maximum for any availability signal, including a wait at an internal
+load. The [Rust comparisons](tests/resumption/compiler.rs) execute
+every instruction prefix on small examples and replay these laws
+against the actual prepared counts. Both text and graph replay reject
+an off-by-one claim in either direction. These are general proofs for
+the No compiler and concrete checks of the Rust implementation.
+
 [Time to first load](runtime/tests/first_load.rs) measures compilation
 or preparation, session creation and execution through the first
 unanswered availability test. It excludes constructing the syntax,

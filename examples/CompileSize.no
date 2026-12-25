@@ -1,0 +1,40 @@
+%import Caller.
+%import ProgramCounter.
+%import Pulse.
+%import ExpressionCost.
+%open Caller.
+%open ProgramCounter.
+%open Pulse.
+%open ExpressionCost.
+%use foundation.
+
+# The lengths of two consecutive operand programs and the final
+# addition fit exactly before the caller's original suffix.
+countBlock : pi (1 l : depth) (w r k : depth).
+    eq depth (plusDepth l (plusDepth r (tick k)))
+      (plusDepth (plusDepth l (tick r)) k) =
+  l r k => depth_ind (v => eq depth (plusDepth v (plusDepth r (tick k)))
+      (plusDepth (plusDepth v (tick r)) k)) l
+    <tickPlus r k,
+     v ih => ih
+       (d => eq depth (tick (plusDepth v (plusDepth r (tick k)))) (tick d))
+       (refl depth (tick (plusDepth v (plusDepth r (tick k)))))>.
+
+counts : expr -> type = e => pi (w k : code).
+  eq depth (extent (compile e k)) (plusDepth (occurrences e) (extent k)).
+compileCount : pi (1 e : expr). counts e = byExpr counts
+  (n k => countNext k zero)
+  (i k => countNext k zero)
+  (x y left right k =>
+    sym depth (combineCount (occurrences x) (occurrences y))
+      (plusDepth (occurrences x) (tick (occurrences y)))
+      (countSum (occurrences x) (occurrences y))
+      (n => eq depth (extent (compile (bin x y) k)) (plusDepth n (extent k)))
+      (countBlock (occurrences x) (occurrences y) (extent k)
+        (n => eq depth (extent (compile (bin x y) k)) n)
+        (countNext k zero
+          (n => eq depth (extent (compile (bin x y) k))
+            (plusDepth (occurrences x) (plusDepth (occurrences y) n)))
+          (right (add_op k)
+            (n => eq depth (extent (compile (bin x y) k)) (plusDepth (occurrences x) n))
+            (left (compile y (add_op k))))))).

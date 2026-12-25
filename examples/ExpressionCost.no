@@ -1,0 +1,52 @@
+%import Caller.
+%import resumption.
+%open Caller.
+%open resumption.
+%use foundation.
+
+# Structural induction with each operand available to name in the
+# continuation, even when the tree contains the same subtree twice.
+byExpr : pi (0 p : expr -> type).
+    (pi (w n : nat). p (num n)) ->
+    (pi (w i : nat). p (var i)) ->
+    (pi (w x y : expr). p x -> p y -> p (bin x y)) ->
+    pi (1 e : expr). p e =
+  p lit variable combine e => expr_ind (inductionAt expr p) e
+    <n q k => k (num n) (lit n),
+    <i q k => k (var i) (variable i),
+     x y l r q k => l (u => q (bin u y)) (u a =>
+       r (v => q (bin u v)) (v b => k (bin u v) (combine u v a b)))>>
+    p (v h => h).
+
+# One instruction per occurrence. The right operand and the addition
+# follow the left operand, then execution continues with the suffix.
+combineCount : depth -o depth -o depth =
+  l r => case r of
+    | zero => plusDepth l (tick zero)
+    | tick n => plusDepth l (tick (tick n))
+  end.
+occurrences : expr -o depth = e => expr_ind (v => depth) e
+  <n => tick zero, <i => tick zero, x y => combineCount>>.
+
+countSum : pi (w l : depth) (1 r : depth).
+    eq depth (combineCount l r) (plusDepth l (tick r)) =
+  l r => case r return (v => eq depth (combineCount l v) (plusDepth l (tick v))) of
+    | zero => refl depth (plusDepth l (tick zero))
+    | tick n => refl depth (plusDepth l (tick (tick n)))
+  end.
+
+# Maximum consumes both child measurements. Its associative law allows
+# two successive instruction blocks to update one high-water mark.
+higher : depth -o depth -o depth =
+  l => depth_ind (n => depth -o depth) l
+    <r => r, n ih r => case r of
+      | zero => tick (ih zero)
+      | tick k => tick (ih k)
+    end>.
+# A left operand runs at the incoming stack height. Its result
+# occupies one slot for the entire right operand.
+peakFrom : expr -o depth -> depth = e =>
+  expr_ind (t => depth -> depth) e
+    <n d => tick d, <i d => tick d, x y left right d =>
+      higher (left d) (right (tick d))>>.
+peak : expr -o depth = e => peakFrom e zero.

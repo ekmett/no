@@ -565,6 +565,9 @@ open expressions, faults and interruptions inside issued segments.
 [Bounded preparation](LF.md#bounding-a-shared-expression) counts every
 use of shared syntax while retaining just the current path for execution.
 The same replay checks cover materialized and incremental sessions.
+No proves the [instruction count](examples/CompileSize.no) including
+the continuation and the [stack peak](examples/CompilePeak.no) of a
+compiled expression, bounding the stack at any blocked load.
 The [program counter law](LF.md#resuming-at-a-program-counter)
 connects aligned slices of immutable instruction storage to the checked
 caller and suffix semantics for arbitrary programs. The [pulse scan

@@ -553,3 +553,122 @@ fn ancestor_cycles_fail_both_paths_without_partial_output() {
         Some(CompileError::CyclicExpression)
     );
 }
+
+#[test]
+fn compiled_extent_charges_the_shared_operand_twice_and_includes_the_tail() {
+    let pool = Pool::new();
+    let w = Word::small;
+    let x = Var(w(1));
+    let y = Num(w(7));
+    let shared = Bin(&x, &y);
+    let tree = Bin(&shared, &shared);
+    let tail = [Load(w(3)), Add];
+    let plan = tree.prepare(&pool, &tail, usize::MAX).unwrap();
+    let program: Vec<_> = plan.instructions().collect();
+    let source = |size| {
+        format!(
+            "%import Caller. %import ProgramCounter. %import CompileSize.
+        %open Caller. %open ProgramCounter. %open CompileSize. %use foundation.
+        tree = {}.
+        suffix = {}.
+        tape = {}.
+        compiledCode : eq code (compile tree suffix) tape = refl code tape.
+        claimed = {}.
+        sizeOf : depth -> type = n => eq depth (extent tape) n.
+        %query sizeOf claimed.",
+            quote(&pool, &tree),
+            code(&pool, &tail),
+            code(&pool, &program),
+            depth(size)
+        )
+    };
+    let count = plan.instruction_count();
+    assert_eq!(count, program.len());
+    discriminate(
+        &source(count),
+        "%check compileCount tree suffix : sizeOf claimed.",
+        &[source(count - 1), source(count + 1)],
+    );
+}
+
+// Measure the actual production session at every instruction boundary
+// without changing the evaluator or adding a per-instruction callback.
+#[test]
+fn checked_peak_includes_the_incoming_stack_and_bounds_a_blocked_load() {
+    let mut pool = Pool::new();
+    let w = Word::small;
+    let client = Example::new(w(20));
+    let initial = vec![w(99), w(11)];
+    let x = Var(w(1));
+    let y = Num(w(7));
+    let z = Var(w(3));
+    let xy = Bin(&x, &y);
+    let yz = Bin(&y, &z);
+    for tree in [Bin(&xy, &z), Bin(&x, &yz)] {
+        let plan = tree.prepare(&pool, &[], usize::MAX).unwrap();
+        let tape: Vec<_> = plan.instructions().collect();
+        let bound = initial.len() + plan.expression_peak();
+        let mut high = 0;
+        let mut completed = String::new();
+        for end in 0..=tape.len() {
+            let mut run =
+                Session::new(&mut pool, &client, &tape[..end], 2, initial.clone(), vec![]);
+            let p = run
+                .advance_to(Limits {
+                    reads: 2,
+                    ..Limits::default()
+                })
+                .unwrap();
+            assert!(matches!(p.reason, Reason::Budget { .. }));
+            high = high.max(p.stack.len());
+            if end == tape.len() {
+                completed = format!(
+                    "ready {} {}",
+                    stack_term(p.pool, p.stack),
+                    history_term(p.pool, p.history)
+                );
+            }
+        }
+        assert_eq!(bound, high);
+        let mut run = Session::from_prepared(&mut pool, &client, plan, 2, initial.clone(), vec![]);
+        let p = run
+            .advance_to(Limits {
+                reads: 1,
+                ..Limits::default()
+            })
+            .unwrap();
+        assert!(matches!(p.reason, Reason::Load { .. }) && p.stack.len() <= bound);
+        let source = |claimed| {
+            format!(
+                "%import CompilePeak. %open CompilePeak.
+            {SESSION}
+            rho : env = i => add i 20.
+            tree = {}.
+            tape = {}.
+            compiledCode : eq code (compile tree halt) tape = refl code tape.
+            incoming = {}.
+            held : checkpoint depth = {}.
+            done = {completed}.
+            result : eq state
+              (meter state rho tape stateOnly (ready incoming start) (height incoming)) done =
+                meterState rho tape (ready incoming start) (height incoming).
+            bounded : within (viewHeight (checkpointView depth held)) {} =
+              compileBound tree (seen send one) rho incoming start.
+            claimed = {}.
+            highWater : depth -> type = n => eq depth (peakCode rho tape incoming start) n.
+            %query highWater claimed.",
+                quote(p.pool, &tree),
+                code(p.pool, &tape),
+                stack_term(p.pool, &initial),
+                checkpoint(&p),
+                depth(bound),
+                depth(claimed)
+            )
+        };
+        discriminate(
+            &source(bound),
+            "%check compilePeak tree rho incoming start : highWater claimed.",
+            &[source(bound - 1), source(bound + 1)],
+        );
+    }
+}
