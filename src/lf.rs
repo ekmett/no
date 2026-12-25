@@ -3,6 +3,8 @@
 //! terms before reduction so typing and resource checking see the original uses.
 #[path = "data.rs"]
 mod data;
+#[path = "modes.rs"]
+pub mod modes;
 #[path = "nbe.rs"]
 mod nbe;
 use crate::lf_parse::Parser;
@@ -90,6 +92,7 @@ struct Local {
 // to immutable prefixes of the arenas and do not clone the signature.
 #[derive(Clone, Copy)]
 pub struct Mark {
+    modes: usize,
     nodes: usize,
     names: usize,
     values: usize,
@@ -99,6 +102,7 @@ pub struct Mark {
     list_ops: Option<(Id, Id)>,
 }
 pub struct Kernel {
+    modes: Vec<modes::Mode>,
     pub void: Id,
     pub one: Id,
     constructors: HashMap<Id, data::Constructor>,
@@ -122,6 +126,7 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(fuel: usize) -> Self {
         let mut k = Self {
+            modes: Vec::new(),
             void: 0,
             one: 0,
             constructors: HashMap::new(),
@@ -174,6 +179,7 @@ impl Kernel {
     }
     pub fn mark(&self) -> Mark {
         Mark {
+            modes: self.modes.len(),
             nodes: self.nodes.len(),
             names: self.names.len(),
             values: self.pool.mark(),
@@ -185,6 +191,7 @@ impl Kernel {
     }
     pub fn rewind(&mut self, m: Mark) {
         self.context.clear();
+        self.modes.truncate(m.modes);
         self.truncate(m.nodes);
         self.names.truncate(m.names);
         self.globals.retain(|_, id| *id < m.nodes);
@@ -360,6 +367,7 @@ impl Kernel {
         if self.declared(name) {
             return Err(format!("duplicate LF name {}", name));
         }
+        self.check_modes(name, ty)?;
         let id = self.push(Const);
         self.globals.insert(name.to_string(), id);
         self.decls.insert(id, (ty, value));

@@ -103,9 +103,9 @@ impl Modules {
             let mut names = Vec::new();
             while !unit.peek().is_empty() {
                 let line = unit.tokens[unit.at].line;
-                if !ident(unit.peek()) && !matches!(unit.peek(), "%check" | "%data") {
+                if !ident(unit.peek()) && !matches!(unit.peek(), "%check" | "%data" | "%mode") {
                     return Err(format!(
-                        "{} line {}: imported files accept LF declarations and %check",
+                        "{} line {}: imported files accept LF declarations, %mode and %check",
                         name, line
                     ));
                 }

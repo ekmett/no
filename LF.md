@@ -15,6 +15,7 @@ period. Use `#` for comments.
 | `%check t : A.` | Check an explicit term |
 | `%norm t : A.` | Check a term and read back its normal form |
 | `%find h through n : A.` | Search for and check a natural counterexample |
+| `%mode p +X -Y.` | Check input and output dependencies in direct LF clauses |
 | `%query goal.` | Search the executable fragment |
 | `%query all goal.` | Enumerate ground answers |
 | `%rule label : premises -> goal.` | Install a [search-only clause](RELATIONS.md#constraint-rules) for a predicate outside the LF signature |
@@ -537,6 +538,13 @@ determines the lambda body `F`, and the second supplies the argument
 value `V`. The last evaluates `F V`. See [the semantics target](TWELF.md)
 for the scope of the preservation example and the extra checks required
 for a metatheorem over all contexts.
+
+The short [mode declaration](TWELF.md#modes) checks the order in which
+an LF rule can determine its parameters. `%mode eval +M -V.` requires
+a known term `M` and a determined output value `V`. The argument names
+must be distinct. A star means the mode imposes no requirement on
+that argument. Modes and grades are separate. A successful check leaves
+coverage, context and termination obligations open.
 
 ### Dependent premises
 

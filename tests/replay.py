@@ -53,6 +53,8 @@ with tempfile.TemporaryDirectory() as d:
         verify(src,out+"%synth more : nat.",reject=True)
         if name in ["stlc","linear-stlc"]:
             assert "presApp presLam" in out and "evApp evLam" in out
+            assert "mode error in evApp" in verify(
+                src.replace("%mode eval +M -V.", "%mode eval -M +V."), out, reject=True)
             verify(src,out.replace("presLam","presLit",1),reject=True)
             verify(src,out.replace("evApp","evLit",1),reject=True)
             verify(src,out.replace("(ofLit {","(ofLit {9",1),reject=True)

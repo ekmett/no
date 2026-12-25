@@ -826,4 +826,31 @@ for linear in [False,True]:
     changed=source.replace("{0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n}).",
                            "pres (evLit {99}) (ofLit {99}) (ofLit {99}).")
     run(changed,"no ground certificate",flags=("--proof",))
+mode="r : nat -> nat -> type. "
+check_mode="%mode r +in -out. "
+run(mode+check_mode+"ok : r X X.")
+run(mode+"ok : r X X. "+check_mode)
+run(mode+check_mode+"bad : r X Y.","output needs undetermined")
+run(mode+"bad : r X Y. "+check_mode,"mode error in bad")
+run(mode+check_mode+"bad : r Y Y -> r X Y.","premise 1 input needs undetermined")
+run(mode+check_mode+"ok : r X Z -> r Z Y -> r X Y.")
+run(mode+"%mode r +X *Y. any : r X Y.")
+run(mode+"%mode r +X -X.","must be distinct")
+run(mode+"%mode r +X.","too few mode")
+run(mode+"%mode r +X -Y -Z.","too many mode")
+run(mode+check_mode+check_mode,"duplicate mode")
+run(mode+check_mode+"s : nat -> type. bad : s X -> r X 1.","needs a mode for s")
+run("r : {0 a : type} -> nat -> type. %mode r +N.","cannot infer mode")
+run("r : type -> type -> type. %mode r +X -Y. inv : r (not X) X.")
+run("r : type -> type -> type. %mode r +X -Y. "
+    "bad : {0 f : type -> type} -> {0 x : type} -> r (f x) x.","input pattern")
+source=(examples/"stlc.no").read_text()
+bad_eval=source.replace("eval M (lam F) -> eval N V -> eval (F V) W ->",
+                        "eval (F V) W -> eval M (lam F) -> eval N V ->")
+run(bad_eval,"mode error in evApp: premise 1 input")
+bad_pres=source.replace("  pres e3 (db v dv) dw ->","").replace(
+    "  pres e1 d1 (ofLam db) ->","  pres e3 (db v dv) dw -> pres e1 d1 (ofLam db) ->")
+run(bad_pres,"mode error in presApp: premise 1 input")
+# Well-moded recursion may still be partial or loop.
+run(mode+check_mode+"loop : r X Y -> r X Y.")
 print(f"PASS: {runs} isolated runs")

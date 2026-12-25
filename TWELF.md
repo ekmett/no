@@ -90,10 +90,42 @@ printed in braces in a certificate. This path does not enumerate
 `%query all`, implement general higher-order unification, or participate
 in decoded bit search. A failed search supplies no refutation.
 
+## Modes
+
+Both examples now include the short declarations
+
+```no
+%mode eval +M -V.
+%mode pres +E +D -Result.
+```
+
+[Mode checking](src/modes.rs) treats `+` as known on entry, `-` as
+determined on return and `*` as imposing neither condition. These
+labels describe the explicit arguments. The checker recovers hidden
+indices through the types of known arguments. In `pres`, the type of
+`E` determines the term and its value. The type of `D` supplies the
+object type. The two input derivations together therefore fix all three
+implicit indices.
+
+The checker analyzes the direct clauses in the signature, including
+those added after the directive. A premise must have its inputs before
+the checker credits any of that premise's outputs. Reversing the order
+of the three calls to `pres` fails because `db` and `dv` have not been
+produced yet. Modes do not control search order or change the grade of
+a binder. In particular, `%mode eval +M -V.` does not promise that
+every term evaluates.
+
+This first fragment supports direct heads with arrow premises, one
+mode per family, and no local world extension inside a premise.
+Definitions that hide a clause head, higher-order mode reconstruction,
+mutual mode groups and the full form of the directive remain outside
+the analysis. The checker does not use a mode declaration to justify
+a theorem.
+
 ## What a totality checker must verify
 
-The following are design targets. The directives in this table are
-references to Twelf, not commands implemented by No.
+The table links to Twelf's reference for each obligation. Only the
+mode fragment above has a corresponding directive in No today.
 
 | Obligation | No requirement | Regression to reject |
 | --- | --- | --- |

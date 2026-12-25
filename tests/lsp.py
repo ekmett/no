@@ -386,6 +386,14 @@ def run():
     assert replace(3,rule+"%query pick _.")==[]
     assert "cannot conclude LF name Void" in replace(4,"%rule foo : Void.")[0]["message"]
     close(4)
+    relation="rel : nat -> nat -> type.\n"
+    modes="%mode rel +X -Y.\n"
+    assert open_doc(relation+modes+"good : rel X X.")==[]
+    assert doc("definition",position=pos(1,7))[0]["range"]==span(0,0,3)
+    assert "mode error in bad" in replace(2,relation+modes+"bad : rel X Y.")[0]["message"]
+    assert replace(3,relation+"%mode rel +X *Y.\nbad : rel X Y.")==[]
+    assert replace(4,relation+"bad : rel X Y.")==[]
+    close(4)
     # All imported text comes from unsaved sibling buffers.
     lib="file:///private/project/Lib.no"
     client="file:///private/project/Main.no"

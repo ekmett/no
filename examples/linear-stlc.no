@@ -15,6 +15,7 @@ ofLam : (pi (0 x : tm). of x A -o of (F x) B) -o of (lam F) (arr A B).
 ofApp : of M (arr A B) -o of N A -o of (app M N) B.
 
 eval : tm -> tm -> type.
+%mode eval +M -V.
 evLit : eval (lit N) (lit N).
 evLam : eval (lam F) (lam F).
 evApp : eval M (lam F) -> eval N V -> eval (F V) W -> eval (app M N) W.
@@ -26,6 +27,7 @@ input : tm = app (lam (fn f => app f (lit 0))) id.
 # In the application case db is the typing proof under a hypothesis.
 # Applying db to v and dv performs substitution in that derivation.
 pres : {0 m v : tm} -> {0 a : tp} -> eval m v -> of m a -> of v a -> type.
+%mode pres +E +D -Result.
 presLit : {0 n : nat} -> pres (evLit {n}) (ofLit {n}) (ofLit {n}).
 presLam : {0 f : tm -> tm} -> {0 a b : tp} ->
   {0 d : pi (0 x : tm). of x a -o of (f x) b} ->

@@ -184,6 +184,7 @@ pub fn ident(s: &str) -> bool {
 impl Parser {
     pub fn new(src: &str) -> Result<Self, String> {
         let mut tokens: Vec<Token> = Vec::new();
+        let mut mode_labels = false;
         let mut line = 1;
         let mut base = 0;
         for (offset, s) in src.split('\n').enumerate() {
@@ -239,7 +240,7 @@ impl Parser {
                         }
                     }
                 } else if s[start..].starts_with("->")
-                    || s[start..].starts_with("-o")
+                    || (!mode_labels && s[start..].starts_with("-o"))
                     || s[start..].starts_with("=>")
                     || s[start..].starts_with("**")
                     || s[start..].starts_with("!=")
@@ -249,6 +250,13 @@ impl Parser {
                     i += 1;
                 } else if !b"(){}:&<>,.=[]|+-*/%".contains(&c) {
                     return Err(format!("line {}: invalid LF character at byte {}", line, i));
+                }
+                // In a mode declaration -out is a minus followed by
+                // the label out, not the start of a linear arrow.
+                match &s[start..i] {
+                    "%mode" => mode_labels = true,
+                    "." => mode_labels = false,
+                    _ => (),
                 }
                 tokens.push(Token {
                     start: base + start,
@@ -1079,6 +1087,31 @@ impl Parser {
             self.expect(".")?;
             k.foundation()?;
             return Ok("%use foundation".to_string());
+        }
+        if self.eat("%mode") {
+            use crate::lf::modes::Direction;
+            let input = self.reference()?;
+            let name = self.resolved(input)?;
+            let mut args = Vec::new();
+            let mut labels = HashSet::new();
+            while !self.eat(".") {
+                let dir = if self.eat("+") {
+                    Direction::Input
+                } else if self.eat("-") {
+                    Direction::Output
+                } else if self.eat("*") {
+                    Direction::Any
+                } else {
+                    return Err("expected +, - or * in mode".into());
+                };
+                let label = self.name()?;
+                if !labels.insert(label) {
+                    return Err("mode argument names must be distinct".into());
+                }
+                args.push(dir);
+            }
+            k.mode(&name, &args)?;
+            return Ok(format!("%mode {}", name));
         }
         if self.eat("%query") {
             let all = self.eat("all");
