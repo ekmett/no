@@ -477,9 +477,9 @@ impl Kernel {
     }
     // A generated law contains exactly one closed %check. Run it under a
     // separate budget so a costly optimization can fall back transparently.
-    pub fn check_law(&mut self, text: &str) -> Result<(), String> {
+    pub fn check_law(&mut self, text: &str, scope: &crate::lf_parse::Scope) -> Result<(), String> {
         let mut parser = Parser::new(text)?;
-        parser.generated = true;
+        parser.scope = scope.clone();
         let nodes = self.nodes.len();
         let names = self.names.len();
         let fuel = self.fuel;

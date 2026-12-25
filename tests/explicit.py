@@ -123,6 +123,66 @@ with tempfile.TemporaryDirectory() as tmp:
         compile_proof(source, "%check Packs::a : Packs::q (Packs::pack Packs::item).")
         verify(source, "%check Packs::a : Packs::q (Packs::pack {Keys::secret} Packs::item).", reject=True)
 
+    # Higher-order resolution must respect the very same source scope.
+    # A public item forces an omitted erased index, while an explicit
+    # private output must leave the next public constructor reachable.
+    packs = root / "Packs.no"
+    premise = "(pi (0 i : nat). nat -o nat) -> "
+    packs.write_text(packs.read_text().replace("a : q", "a : " + premise + "q"))
+    for arg in ("_", "(pack item)"):
+        source.write_text(f"%import Packs. %open Packs. %query q {arg}.")
+        assert "Keys::" not in run(no, source)
+        inferred = run(no, "--proof", source)
+        assert "Keys::" not in inferred
+        compile_proof(source, inferred)
+    # The public item determines the original index, but cannot grant
+    # permission to mention a private alias with the very same value.
+    (root / "Keys.no").write_text("secret : nat. alias : nat = secret. other : nat.")
+    unopened = source.read_text()
+    source.write_text("%import Keys. " + unopened)
+    public = run(no, "--proof", source)
+    alias = replace(public, "{Keys::secret}", "{Keys::alias}")
+    graph = compile_proof(source, alias)
+    verify(source, replace(public, "{Keys::secret}", "{Keys::other}"), reject=True)
+    source.write_text(unopened)
+    verify(source, alias, reject=True)
+    verify(source, graph, reject=True)
+    packs.write_text(packs.read_text().replace("q : box", "q : {0 i : nat} -> box")
+                     .replace("q (pack item)", "q {17} (pack item)"))
+    inferred = run(no, "--proof", source)
+    assert "{17}" in inferred and "Keys::" not in inferred
+    compile_proof(source, inferred)
+    packs.write_text(f"%import Keys. p : nat -> type. first : {premise}p Keys::secret.")
+    source.write_text("%import Packs. %open Packs. %query p _.")
+    assert run(no, source).strip() == "unresolved"
+    run(no, "--proof", source, reject=True)
+    private = packs.read_text()
+    packs.write_text(private + " third : pi (0 i : nat). lt i 1 -> p i.")
+    assert run(no, source).strip() == "Packs::p 0"
+    compile_proof(source, run(no, "--proof", source))
+    packs.write_text(private + f" second : {premise}p 17.")
+    assert run(no, source).strip() == "Packs::p 17"
+    compile_proof(source, run(no, "--proof", source))
+    source.write_text("%import Keys. %import Packs. %open Packs. %query p _.")
+    assert run(no, source).strip() == "Packs::p Keys::secret"
+    compile_proof(source, run(no, "--proof", source))
+
+    source.write_text("%import Keys. %use lists. values : list nat -> type. "
+                      "ok : values [Keys::secret,Keys::other]. %query values [Keys::secret,_].")
+    answer = run(no, "--proof", source)
+    assert "Keys::other" in run(no, source)
+    compile_proof(source, answer)
+    verify(source, replace(answer, "Keys::other", "Keys::secret"), reject=True)
+    # The generated optimization law uses the same direct import even
+    # when no query follows the declaration.
+    (root / "Perm.no").write_text((examples / "choices.no").read_text().split("%rule")[0])
+    header = "%import Perm. %open Perm. "
+    source.write_text(header)
+    law = run(no, "--jit-proof", source)
+    assert "Perm::arrange" in law
+    source.write_text(header + law)
+    run(no, source)
+
     # Pin the inputs independently of the relational proof producer.
     # Swapping the pushes leaves 42 on the stack but changes the emitted code.
     compiler = examples / "compiler.no"

@@ -331,7 +331,7 @@ pub fn specialize(program: &mut Program, k: &mut Kernel, show: bool) -> Result<(
         }
         let Some(order) = schedule(c) else { continue };
         let text = law(c, &candidate.shape, &order);
-        if let Err(e) = k.check_law(&text) {
+        if let Err(e) = k.check_law(&text, &program.scope) {
             if show {
                 return Err(e);
             }

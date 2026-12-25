@@ -147,7 +147,7 @@ impl Graph {
                 // Referencing a public declaration does not give its caller
                 // direct access to names imported privately by its module.
                 let name = k.spelling(t).unwrap();
-                hidden = name.contains("::") && !self.scope.contains_key(name);
+                hidden = !crate::lf_parse::visible(&self.scope, name);
                 depth = 1;
                 if let Some(info) = k.constructors.get(&t) {
                     write!(line, " constructor {} {}", info.position, info.count).unwrap();

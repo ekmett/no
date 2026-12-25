@@ -2,7 +2,7 @@
 //! Premises share the same elaborator. Only the finished object is trusted,
 //! after fresh elaboration and a kernel check of its type and usage.
 use crate::elab::{elaborate, matching, Matcher};
-use crate::frontend::{Query, Term};
+use crate::frontend::{Program, Query, Term};
 use crate::lf::{Binder, Id, Kernel, Node::*, TYPE};
 use crate::synth::Suggestion;
 use std::collections::{HashMap, HashSet};
@@ -14,10 +14,7 @@ enum Work {
     Bind(String),
 }
 
-struct Answer {
-    claim: Id,
-    proof: Suggestion,
-}
+type Accept<'a, T> = dyn FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String> + 'a;
 
 // The ordinary solver handles first-order relations. Use this path
 // only for a family with a function parameter or a hypothetical premise.
@@ -59,14 +56,15 @@ fn clause(
     Ok(m.constrain(result, goal, scope)?.then_some(domains))
 }
 
-fn resolve(
+fn resolve<T>(
     m: &mut Matcher<'_>,
     objects: &[Id],
     original: Id,
     mut todo: Vec<Work>,
     mut stack: Vec<Id>,
     left: usize,
-) -> Result<Option<Answer>, String> {
+    accept: &mut Accept<'_, T>,
+) -> Result<Option<T>, String> {
     while let Some(task) = todo.pop() {
         m.kernel().tick()?;
         match task {
@@ -134,7 +132,7 @@ fn resolve(
                         for premise in domains.into_iter().rev() {
                             rest.push(Work::Goal(premise, locals.clone(), depth - 1));
                         }
-                        resolve(m, objects, original, rest, stack.clone(), left - 1)
+                        resolve(m, objects, original, rest, stack.clone(), left - 1, accept)
                     });
                     if let Ok(Some(found)) = candidate {
                         return Ok(Some(found));
@@ -152,13 +150,15 @@ fn resolve(
     let term = elaborate(m.kernel(), &HashSet::new(), *raw, Some(claim))?;
     m.kernel().check_closed(term, claim, true)?;
     let text = crate::synth::display(m.kernel(), *raw)?;
-    Ok(Some(Answer {
-        claim,
-        proof: Suggestion { term, text },
-    }))
+    accept(m.kernel(), claim, Suggestion { term, text })
 }
 
-fn solve_family(m: &mut Matcher<'_>, objects: &[Id], goal: Id) -> Result<Option<Answer>, String> {
+fn solve_family<T>(
+    m: &mut Matcher<'_>,
+    objects: &[Id],
+    goal: Id,
+    mut accept: impl FnMut(&mut Kernel, Id, Suggestion) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
     let Some(family) = m.kernel().rigid_head(goal) else {
         return Ok(None);
     };
@@ -167,7 +167,7 @@ fn solve_family(m: &mut Matcher<'_>, objects: &[Id], goal: Id) -> Result<Option<
     }
     for depth in 0..=8 {
         let jobs = vec![Work::Goal(goal, Vec::new(), depth)];
-        if let Some(found) = resolve(m, objects, goal, jobs, Vec::new(), 96)? {
+        if let Some(found) = resolve(m, objects, goal, jobs, Vec::new(), 96, &mut accept)? {
             return Ok(Some(found));
         }
     }
@@ -215,12 +215,19 @@ fn pattern_goal(
 }
 
 pub fn closed(k: &mut Kernel, objects: &[Id], goal: Id) -> Result<Option<Suggestion>, String> {
-    matching(k, |m| Ok(solve_family(m, objects, goal)?.map(|a| a.proof)))
+    matching(k, |m| {
+        solve_family(m, objects, goal, |_, _, proof| Ok(Some(proof)))
+    })
 }
 
-// Claims have fully instantiated indices. Print implicit arguments in
-// braces so the fresh replay elaborator sees exactly that application.
-fn claim_text(k: &mut Kernel, t: Id) -> Result<String, String> {
+// Preserve written indices where possible. Only an erased implicit may
+// infer a private argument, and replay must reconstruct the original claim.
+fn claim_text(
+    k: &mut Kernel,
+    t: Id,
+    query: &Query,
+    hidden: &mut bool,
+) -> Result<Option<String>, String> {
     k.tick()?;
     let mut h = t;
     let mut args = Vec::new();
@@ -228,17 +235,35 @@ fn claim_text(k: &mut Kernel, t: Id) -> Result<String, String> {
         args.push(x);
         h = f;
     }
+    if k.spelling(h).is_some_and(|name| !query.in_scope(name)) {
+        *hidden = true;
+        return Ok(None);
+    }
     if !matches!(k.node(h), Const) || args.is_empty() {
-        return Ok(k.pretty(t, &mut Vec::new(), 256));
+        return Ok(Some(k.pretty(t, &mut Vec::new(), 256)));
     }
     let mut ty = k.constant_type(h);
     let mut out = k.render(h, 1);
+    let mut omitted = false;
     for x in args.into_iter().rev() {
         let head = k.whnf(ty)?;
-        let Pi(_, _, body, vis) = k.node(head) else {
+        let Pi(q, _, body, vis) = k.node(head) else {
             return Err("bad answer spine".into());
         };
-        let text = claim_text(k, x)?;
+        let text = claim_text(k, x, query, hidden)?;
+        // Braces always select the next implicit field. After a gap
+        // the rest of that run must also be reconstructed by LF.
+        omitted = vis == Binder::Implicit && (omitted || text.is_none());
+        if omitted {
+            if q != crate::usage::Qty::Zero {
+                return Ok(None);
+            }
+            ty = k.subst(body, x)?;
+            continue;
+        }
+        let Some(text) = text else {
+            return Ok(None);
+        };
         if vis == Binder::Implicit {
             out.push_str(&format!(" {{{}}}", text));
         } else if matches!(k.node(x), App(..)) {
@@ -249,12 +274,13 @@ fn claim_text(k: &mut Kernel, t: Id) -> Result<String, String> {
         }
         ty = k.subst(body, x)?;
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 pub fn answer(
     k: &mut Kernel,
     objects: &[Id],
+    program: &Program,
     q: &Query,
     proof: bool,
     left: &mut usize,
@@ -262,28 +288,44 @@ pub fn answer(
     if q.all || !q.setup.is_empty() {
         return Ok(None);
     }
-    let Term::Call(name, _) = &q.nodes[q.root] else {
+    let Term::Call(name, args) = &q.pattern()[q.root] else {
         return Ok(None);
     };
     let family = k.lookup(name)?;
     if !higher(k, objects, family) {
         return Ok(None);
     }
+    let mut hidden = false;
     let result = k.trial(left, |k| {
         let candidate = matching(k, |m| {
             let Ok(goal) = pattern_goal(m, q, q.root, TYPE, &mut HashMap::new()) else {
                 return Ok(None);
             };
-            solve_family(m, objects, goal)
+            solve_family(m, objects, goal, |k, original, proposal| {
+                let Some(claim) = claim_text(k, original, q, &mut hidden)? else {
+                    return Ok(None);
+                };
+                let text = format!("%check {} : {}.\n", proposal.text, claim);
+                let same =
+                    crate::lf_parse::read_answer(k, q, &text, |k, goal| k.equal(original, goal))?;
+                Ok(same.then(|| if proof { text } else { format!("{}\n", claim) }))
+            })
         })?;
-        let Some(a) = candidate else {
-            return Ok(String::new());
-        };
-        let claim = claim_text(k, a.claim)?;
-        let text = format!("%check {} : {}.\n", a.proof.text, claim);
-        crate::lf_parse::check_answer(k, q, &text)?;
-        Ok(if proof { text } else { format!("{}\n", claim) })
+        Ok(candidate.unwrap_or_default())
     })?;
+    if hidden
+        && result.is_empty()
+        && !program
+            .clauses
+            .iter()
+            .any(|c| c.name == *name && c.head.len() == args.len())
+    {
+        return if proof {
+            Err("no ground certificate found".into())
+        } else {
+            Ok(Some("unresolved\n".into()))
+        };
+    }
     if proof && *left == 0 {
         return Err("certificate search budget exhausted".into());
     }

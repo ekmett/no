@@ -1,6 +1,7 @@
 // Source -> flat clause templates. Occurrences of the same variable in one
 // clause share an ID. Every call instantiates the local IDs at a fresh offset.
 use crate::lf::{Binder, Kernel, Node};
+use crate::lf_parse::Scope;
 use crate::number::Word;
 use std::collections::{HashMap, HashSet};
 mod applications;
@@ -96,10 +97,12 @@ pub struct Query {
     // The source graph keeps its original coordinates for replay. A
     // saturated LF pattern may additionally contain inferred indices.
     pattern: Option<Vec<Term>>,
+    pub(crate) scope: Scope,
     computed: computed::Operands,
 }
 #[derive(Default)]
 pub struct Program {
+    pub scope: Scope,
     signatures: applications::Signatures,
     pub candidates: Vec<Candidate>,
     pub permutations: HashMap<String, usize>,
@@ -487,6 +490,7 @@ impl Query {
         Self {
             nodes,
             pattern: None,
+            scope: Scope::default(),
             setup,
             root,
             all,
@@ -502,6 +506,10 @@ impl Query {
         lower_casts(&mut heap, &mut setup);
         (heap, setup)
     }
+    pub fn in_scope(&self, name: &str) -> bool {
+        crate::lf_parse::visible(&self.scope, name)
+    }
+
     pub fn pattern(&self) -> &[Term] {
         self.pattern.as_deref().unwrap_or(&self.nodes)
     }

@@ -201,11 +201,11 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         return Ok(());
     }
 
-    let library = lf_parse::Parser::prelude(prelude::SOURCE, &mut kernel)?;
-    for mut clause in library.clauses {
+    let mut library = lf_parse::Parser::prelude(prelude::SOURCE, &mut kernel)?;
+    for clause in &mut library.clauses {
         clause.line = 0;
-        program.clauses.push(clause);
     }
+    program.clauses.append(&mut library.clauses);
     let jit_proof = matches!(output, Output::JitProof);
     if jit {
         jit::specialize(&mut program, &mut kernel, jit_proof)?;
@@ -255,7 +255,14 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         let mut remaining = budget;
         let typed = q.typed(&kernel);
         let resolved = if typed && matches!(output, Output::Normal | Output::Proof) {
-            relational::answer(&mut kernel, &objects, q, reconstruct, &mut remaining)?
+            relational::answer(
+                &mut kernel,
+                &objects,
+                &program,
+                q,
+                reconstruct,
+                &mut remaining,
+            )?
         } else {
             None
         };

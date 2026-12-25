@@ -5,7 +5,7 @@ use crate::lf::Interrupt;
 #[path = "workspace.rs"]
 mod workspace;
 use crate::lf_parse::{ident, variable, Parser, Token};
-use crate::lf_parse::{Modules, Prefix};
+use crate::lf_parse::{Modules, Prefix, Scope};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -76,7 +76,7 @@ pub struct Document {
     pub text: String,
     modules: Rc<Modules>,
     dependencies: Vec<String>,
-    imports: HashMap<String, String>,
+    imports: Scope,
     body_start: usize,
     starts: Vec<usize>,
     tokens: Vec<Token>,
@@ -191,7 +191,7 @@ impl Analysis {
                 prefix: None,
                 modules: Rc::default(),
                 dependencies: Vec::new(),
-                imports: HashMap::new(),
+                imports: Scope::default(),
                 body_start: 0,
                 starts: offsets(&text),
                 text,

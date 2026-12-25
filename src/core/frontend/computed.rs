@@ -56,12 +56,9 @@ impl Program {
     // Clause projection rewinds temporary integers. Resolve the actual
     // declaration indices in the completed signature before search clones
     // its number pool. No private name is looked up on behalf of the caller.
-    pub(crate) fn resolve_heads(
-        &mut self,
-        k: &mut Kernel,
-        scope: &HashMap<String, String>,
-    ) -> Result<(), String> {
-        let visible = |name: &str| !name.contains("::") || scope.contains_key(name);
+    pub(crate) fn resolve_heads(&mut self, k: &mut Kernel) -> Result<(), String> {
+        let scope = self.scope.clone();
+        let visible = |name: &str| crate::lf_parse::visible(&scope, name);
         let mut known = HashMap::new();
         for c in &mut self.clauses {
             let Some(label) = c.constructor.as_deref() else {

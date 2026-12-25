@@ -1,7 +1,7 @@
 //! A module is a sibling .no file. Resolve an immutable snapshot first.
 //! Only the checker can turn it into an in-process checked interface.
 //! Certificates supply terms only, never paths, dependencies or imports.
-use super::{ident, Id, Kernel, Parser, Token};
+use super::{ident, Id, Kernel, Parser, Scope, Token};
 use crate::frontend::Program;
 use std::collections::{HashMap, HashSet};
 
@@ -49,7 +49,7 @@ pub struct Modules {
 pub struct CheckedImports<'a> {
     source: &'a Modules,
     kernel: Kernel,
-    scope: HashMap<String, String>,
+    scope: Scope,
 }
 
 impl CheckedImports<'_> {
@@ -166,7 +166,7 @@ impl Modules {
                     .map_err(|e| format!("{} line {}: {}", name, line, e))?;
             }
             projection += unit.projection;
-            for (key, value) in &unit.scope {
+            for (key, value) in unit.scope.iter() {
                 if !key.contains("::") && value.starts_with(&unit.prefix) {
                     names.push(key.clone());
                 }
@@ -234,11 +234,7 @@ impl Modules {
     }
 }
 
-fn bind(
-    h: &Header,
-    checked: &HashMap<String, Exports>,
-    k: &mut Kernel,
-) -> Result<HashMap<String, String>, String> {
+fn bind(h: &Header, checked: &HashMap<String, Exports>, k: &mut Kernel) -> Result<Scope, String> {
     let mut scope = HashMap::new();
     for name in &h.imports {
         let unit = checked
@@ -258,7 +254,7 @@ fn bind(
             scope.insert(short.clone(), full);
         }
     }
-    Ok(scope)
+    Ok(Scope::new(scope))
 }
 
 #[cfg(test)]
@@ -305,7 +301,7 @@ mod tests {
         };
         let modules = load("1");
         let mut p = discovery(source);
-        p.scope.insert("Base::k".into(), "Base::k".into());
+        Scope::make_mut(&mut p.scope).insert("Base::k".into(), "Base::k".into());
         let (mut k, imports) = modules.for_proof(&mut p, 100_000).unwrap();
         k.declare("extra", crate::lf::NAT, None).unwrap();
         for name in ["Base::k", "extra", "goal"] {

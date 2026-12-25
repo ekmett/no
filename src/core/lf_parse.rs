@@ -6,6 +6,7 @@ use crate::number::{zero, Word};
 use crate::usage::Qty;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::sync::Arc;
 #[path = "events.rs"]
 pub mod events;
 #[path = "modules.rs"]
@@ -178,6 +179,14 @@ enum Search {
     Query { all: bool },
 }
 
+// Source declarations, generated queries and optimization laws resolve
+// names through the same snapshot, including only direct imports.
+pub type Scope = Arc<HashMap<String, String>>;
+
+pub(crate) fn visible(scope: &HashMap<String, String>, name: &str) -> bool {
+    !name.contains("::") || scope.contains_key(name)
+}
+
 pub struct Parser {
     discovery: Option<Discovery>,
     projection: usize,
@@ -187,8 +196,7 @@ pub struct Parser {
     prefix: String,
     free: Option<Vec<(Id, usize)>>,
     pub inferred: Vec<(usize, Id)>,
-    pub scope: HashMap<String, String>,
-    pub generated: bool,
+    pub scope: Scope,
     pub tokens: Vec<Token>,
     pub at: usize,
     locals: Vec<(String, Option<usize>)>,
@@ -339,8 +347,7 @@ impl Parser {
             prefix: String::new(),
             free: None,
             inferred: Vec::new(),
-            scope: HashMap::new(),
-            generated: false,
+            scope: Scope::default(),
             tokens,
             at: 0,
             locals: Vec::new(),
@@ -405,7 +412,7 @@ impl Parser {
         if let Some(full) = self.scope.get(&name) {
             return Ok(full.clone());
         }
-        if name.contains("::") && !self.generated {
+        if !visible(&self.scope, &name) {
             return Err(format!("unknown LF name {}", name));
         }
         Ok(name)
@@ -824,7 +831,7 @@ impl Parser {
         let full = format!("{}{}", self.prefix, short);
         let id = k.declare(&full, ty, None)?;
         if !self.prefix.is_empty() {
-            self.scope.insert(short.to_string(), full);
+            Arc::make_mut(&mut self.scope).insert(short.to_string(), full);
         }
         Ok(id)
     }
@@ -869,7 +876,7 @@ impl Parser {
         if !self.prefix.is_empty() {
             for suffix in ["case", "caseDep", "ind"] {
                 let short = format!("{}_{}", name, suffix);
-                self.scope
+                Arc::make_mut(&mut self.scope)
                     .insert(short.clone(), format!("{}{}", self.prefix, short));
             }
         }
@@ -1271,7 +1278,7 @@ impl Parser {
         let ty = self.elaborate(k, ty, None)?;
         k.block(full.clone(), ty, parameters, length)?;
         if !self.prefix.is_empty() {
-            self.scope.insert(name, full.clone());
+            Arc::make_mut(&mut self.scope).insert(name, full.clone());
         }
         Ok(format!("%block {}", full))
     }
@@ -1579,7 +1586,7 @@ impl Parser {
                 return Err(format!("duplicate LF name {}", name));
             }
             let full = format!("{}{}", self.prefix, name);
-            self.scope.insert(name, full.clone());
+            Arc::make_mut(&mut self.scope).insert(name, full.clone());
             full
         };
         let id = k.declare(&name, a, value)?;
@@ -1612,8 +1619,14 @@ impl Parser {
             }
         }
         self.lower_search(k)?;
-        if self.discovery.is_some() && !self.program.queries.is_empty() {
-            self.program.resolve_heads(k, &self.scope)?;
+        if self.discovery.is_some() {
+            self.program.scope = self.scope.clone();
+            if !self.program.queries.is_empty() {
+                for query in &mut self.program.queries {
+                    query.scope = self.scope.clone();
+                }
+                self.program.resolve_heads(k)?;
+            }
         }
         Ok(())
     }
@@ -1675,7 +1688,7 @@ pub fn read_answer<T>(
     let mut left = 1_000_000;
     let result = k.trial(&mut left, |k| {
         let mut proof = Parser::new(text)?;
-        proof.generated = true;
+        proof.scope = q.scope.clone();
         let (goal, ..) = query_evidence(&mut proof, k, q)?;
         if !proof.peek().is_empty() {
             return Err("extra answer material".into());
