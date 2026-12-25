@@ -749,7 +749,7 @@ pub(in crate::solver) fn suspended(
         _ => None,
     };
     let mark = p.mark();
-    let forced = projection.scaled_assignments(s, p, equations, limit, left);
+    let forced = projection.scaled_assignments(s, p, equations, limit, left, partial.is_none());
     if *left == 0 {
         p.rewind(mark);
         return Step::Exhausted;

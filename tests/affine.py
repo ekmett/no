@@ -1,5 +1,5 @@
 """Check affine propagation against enumeration in the original coordinates."""
-from itertools import product
+from itertools import permutations, product
 from pathlib import Path
 import subprocess
 import sys
@@ -287,6 +287,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check(offset, ["no_answer"])
     check(offset.replace("y) 1", "y) 2"), ["unresolved"])
     check(offset.replace("2 x", "0 x").replace("y) 1", "y) 4"), ["unresolved"])
+
+    # W=4-Z is a single signed view. Z and W cannot both be multiples
+    # of 3, even when the first seed is V and both readings have divisor 15.
+    branches = ("not (ne (int_mul 5 z) v)", "not (ne z (int_mul 3 x))",
+                "not (ne w (int_mul 3 y))")
+    for order in permutations(branches):
+        text = ("p : int -> int -> int -> int -> int -> type = z w v x y => "
+                "not (ne w (sub 4 z)) & " + " & ".join(order) + ". %query all p _ _ _ _ _.")
+        check(text, ["no_answer"])
+        check(text.replace("sub 4", "sub 3"), ["unresolved"])
 
     # The two readings of y differ by slope 2*x-3, whose only
     # zero is nonintegral. The actual y still needs exact division.

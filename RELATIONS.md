@@ -1940,6 +1940,33 @@ The signed forest still merges only unit-affine views. The
 cancellation, intersection and exact readback. The Rust traversal
 and source extraction are checked separately.
 
+An acyclic component can also fail. Suppose `w = 4−z`, `v = 5z`,
+`z = 3x` and `w = 3y`. The signed forest first identifies the reflected
+coordinates `z` and `w`. Starting the scale walk at `v` then requires
+both `15x = v` and `15y = 20−v`. Each allows a residue class of
+integer seeds. Their intersection is empty. Replacing 4 by 3 leaves an
+unbounded family and the query stays unresolved.
+
+When no finite axis or cycle assignment is available, the solver
+retains the guards of all intermediate reads. Start with all seeds
+`t = k`. Given `t = r + s*k`, an observation `d*x = a*t + b` requires
+`(a*s)*k + (a*r+b) = d*x`. The [same integer progression solver](src/solver/progression.rs)
+used for two-pivot agreement gives every allowed old parameter
+`k = u + v*j`. Continue with `t = (r+s*u) + s*v*j`. Each physical
+coordinate is now integral along the remaining progression. If one
+coordinate's bounds and holes leave a single value, it determines the
+seed. Exact readback still checks every original observation. A
+parameter never acquires a decoder weight or an answer position.
+
+For a component with `n` stored representatives and a nontrivial
+denominator, the optional pass charges two visits per representative
+and allows at most `2n` more steps shared across Euclidean remainders
+and explicit holes. A forced seed pays another `n` for readback.
+The existing limb limit applies to each retained progression. Exceeding
+either limit yields no new assignment or rejection. The [weighted
+test](tests/decoder.py) checks the original choice intervals and LF
+inputs on a narrow outer choice with wide inner domains.
+
 ### When finite choices determine the remaining inputs
 
 One bounded coordinate can suffice. Take the earlier bound

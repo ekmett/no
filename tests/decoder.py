@@ -748,6 +748,32 @@ later : pi (0 x y : int).
     expected_cycle={"p (-12) (-4) (-2)":(1,Fraction(1,4)), "p 6 2 1":(1,Fraction(3,4))}
     assert sorted(run(cycle))==sorted(expected_cycle)
     assert classes(cycle,"--weight","1=3")[1:]==(expected_cycle,(0,0))
+    # Each H branch fixes W=H-Z. The wide bound forces X+Y=0
+    # since H=300000*(X+Y)+Y-X and |X|,|Y| are at most 100001.
+    # Only H=±2 remain, with the weight of the original choice.
+    guarded = """p : int -> int -> int -> int -> int -> int -> type = h z w v x y =>
+      lt (-3) h & lt h 3 & ne h 0 &
+      lt (-30000000000) z & lt z 30000000000 &
+      not (ne w (sub h z)) & not (ne (int_mul 5 z) v) &
+      not (ne z (int_mul 299999 x)) & not (ne w (int_mul 300001 y)).
+      %query all p (sub 1 H) (sub 2 Z) (int_add W 2) (sub 0 V) X Y."""
+    private = Path(directory) / "guards.proof"
+    single = guarded.replace("%query all","%query")
+    wanted = {}
+    for bit,y in (("00",-1),("11",1)):
+        h,z,w = 2*y,-299999*y,300001*y
+        vals = (h,z,w,5*z,-y,y)
+        key = "p "+" ".join(map(arg,vals))
+        wanted[key] = (1,Fraction(5 if y>0 else 1,8))
+        if y>0:
+            survives = key
+        body,inputs = run(single,"--proof","--range","--bits",bit)
+        assert inputs == f"%inputs {1-h} {2-z} {w-2} {-5*z}."
+        private.write_text(f"{body}\n{inputs}\n")
+        run(single,"--verify-proof",private)
+    assert sorted(run(guarded)) == sorted(wanted)
+    assert classes(guarded,"--weight","2=5")[1:] == (wanted,(2,Fraction(1,4)))
+    assert run(guarded.replace("ne h 0", "ne h 0 & ne x 1")) == [survives]
     # Only x has independent bounds. 2x=3y fails at five of the
     # seven inputs. The surviving x=-3 gets its weight from X=4.
     dependent=(f"p : int -> int -> int -> type = x y z => {band} & "
