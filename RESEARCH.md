@@ -372,6 +372,13 @@ well-typed graphs outside the scope of the
 
 ### 3. Make search resumable and incremental
 
+Keep [time to the first correct answer](benchmarks/README.md) visible
+while changing the solver. Compare No revisions on the same runner,
+separating process startup from repeated queries. Track failures alongside
+timings. For weekly comparisons, pin a known revision with the manual
+workflow’s `baseline` input. Compare with Twelf and zkFOL where the
+queries and answer checks agree, recording setup costs separately.
+
 [The frontier](src/frontier.rs) samples surviving dyadic intervals by
 their mass. The [scheduler](src/decoder.rs) can back up locally, restart
 at the root or mutate a recorded random choice. Keep the random tape and

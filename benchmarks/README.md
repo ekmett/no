@@ -80,6 +80,9 @@ Request `--case append32`, `--case reverse32`, `--case revfail32` or
 whether a non-palindrome reverses to itself. Run the largest case separately
 to expose resource limits. A failed check produces no successful timing.
 
+See [two-worker scheduling](SCHEDULING.md) for larger search cases with
+independent checks of the assignment and feasibility.
+
 ## Optional references
 
 With [Twelf](twelf.elf) installed, use

@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Optional full ancestor commit SHA for latency comparison (default first parent)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -184,6 +189,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A manual override needs history to verify ancestry.
+          fetch-depth: ${{ inputs.baseline && '0' || env.FULL == 'true' && '2' || '1' }}
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
       - name: Check formatting and build the frontend
         run: |
@@ -192,6 +199,69 @@ jobs:
           cargo clippy --locked --release --workspace --all-targets --features bench -- -D warnings
           cargo build --locked --release
           cargo test --locked --release
+      - name: Build the comparison solver on this runner
+        if: env.FULL == 'true'
+        env:
+          BASELINE_SHA: ${{ inputs.baseline }}
+        run: |
+          base=${BASELINE_SHA,,}
+          if [[ -z "$base" ]]; then
+            base=$(git rev-parse HEAD^1)
+          elif [[ ! "$base" =~ ^[0-9a-f]{40}$ || "$base" == "$(git rev-parse HEAD)" ]] ||
+               [[ "$(git cat-file -t "$base")" != commit ]] ||
+               ! git merge-base --is-ancestor "$base" HEAD; then
+            echo "::error::The baseline must be the full SHA of an earlier commit in this revision's history."
+            exit 1
+          fi
+          git worktree add --detach "$RUNNER_TEMP/no-baseline" "$base"
+          cargo build --locked --release --bin no --manifest-path "$RUNNER_TEMP/no-baseline/Cargo.toml"
+      - name: Measure time to first correct answer
+        id: latency
+        env:
+          REFERENCE: ${{ inputs.baseline && 'manual ancestor' || 'first parent' }}
+        run: |
+          out="$RUNNER_TEMP/no-latency"
+          mkdir "$out"
+          current=$(git rev-parse HEAD)
+          printf 'no\t%s\n' "$current" > "$out/revisions.tsv"
+          printf '### First correct answer · `%s`\n\n' "${current:0:12}" >> "$GITHUB_STEP_SUMMARY"
+          measure_cases() {
+            local report="$out/$1" status=0
+            shift
+            python3 benchmarks/solve.py --no target/release/no "$@" \
+              --json "$report.json" --markdown "$report.md" || status=$?
+            if [[ ! -s "$report.md" || ! -s "$report.json" ]]; then
+              echo '**Incomplete latency report. See the measurement log.**' >> "$GITHUB_STEP_SUMMARY"
+              return 1
+            fi
+            cat "$report.md" >> "$GITHUB_STEP_SUMMARY"
+            return "$status"
+          }
+          if [[ "$FULL" == true ]]; then
+            base=$(git -C "$RUNNER_TEMP/no-baseline" rev-parse HEAD)
+            printf 'baseline\t%s\n' "$base" >> "$out/revisions.tsv"
+            printf 'Compared with %s `%s` on this runner.\n\n' "$REFERENCE" "${base:0:12}" >> "$GITHUB_STEP_SUMMARY"
+            binary="$RUNNER_TEMP/no-baseline/target/release/no"
+            measure_cases measurements --baseline "$binary" --samples 7 --warmups 2
+            printf '\n#### Scheduling and list scaling\n\n' >> "$GITHUB_STEP_SUMMARY"
+            measure_cases scaling --baseline "$binary" --samples 3 --warmups 1 \
+              --case tight16 --case late16 --case reverse32
+          else
+            measure_cases measurements --samples 3 --warmups 1 \
+              --case scalar17 --case backtrack --case fib12 --case total32 --case nonsquare
+          fi
+      - name: Save solver measurements and revision IDs
+        if: ${{ !cancelled() && (steps.latency.outcome == 'success' || steps.latency.outcome == 'failure') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: no-latency-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/no-latency
+          if-no-files-found: error
+      - name: Test the latency harness
+        if: env.FULL == 'true'
+        run: |
+          python3 benchmarks/test_solve.py
+          python3 benchmarks/test_scheduling.py
       - name: Replay with transcript-selected primes
         run: |
           cargo clippy --locked --release --manifest-path proof/Cargo.toml --all-targets -- -D warnings
