@@ -141,6 +141,13 @@ theorem Prepared.proposed (ok : Prepared p n h xs) :
   exact congrArg (fun z => (contents _ i).orElse (fun _ => z))
     (prior.1.block prior.2 i)
 
+-- Gate reads index the sparse word directly. Flattening it after
+-- every append would repeatedly copy the growing limb array.
+theorem Prepared.read_overlay (ok : Prepared p n h xs) :
+    borrow (packed p h).read (proposal p h xs) =
+      physical n (packed p h) (proposal p h xs) := by
+  rw [ok.proposed,TapeRevision.proposed,← proposal,original]
+
 -- Cold publication adopts the staging order. Warm publication scatters
 -- back to the prior slots, even if the proposal order is unrelated.
 theorem Prepared.installed (ok : Prepared p n h xs) :

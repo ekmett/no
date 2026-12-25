@@ -4243,8 +4243,14 @@ counter after publication. A failed trial leaves the last count intact.
 
 [RevisionHistory.lean](RevisionHistory.lean) carries the retained slot
 map, spellings and flat limb array across arbitrary trials. The next
-record reads these arrays alongside its own sparse proposal. Both
-banks have [checked offsets](RevisionOffsets.lean). A live slot and
+record consumes only these arrays and the new text.
+`Memory.attempt` uses the previous slot map and a lookup by original
+declaration to choose the cache hits and run the gates. An omitted
+destination becomes available as soon as it is computed. Each gate
+indexes the growing proposal directly. `Retained.attempt_eq` includes
+the entire trace on rejection. `Retained.history` compares the final
+physical state with independently rebuilding each input in sequence.
+Both banks have [checked offsets](RevisionOffsets.lean). A live slot and
 its whole word fit their buffers. The exclusive byte endpoint fits
 a signed 32-bit pointer difference.
 

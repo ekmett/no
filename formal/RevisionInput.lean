@@ -27,17 +27,17 @@ def beginBatch (p : Plan) (n : Nat) (ds : List Def) (fields : List String) :=
 def cachedToken (before : Bank) (e : Nat × String) : Option Word :=
   (before e.1).filter fun w => e.2 != "" && e.2 == w.token
 
-private def reuse (before : Index Word) (n : Nat) (e : Nat × String) :=
-  match cachedToken before.read e with
+private def reuse (before : Bank) (n : Nat) (e : Nat × String) :=
+  match cachedToken before e with
   | none => token n e
   | some w => some (e.1,w)
 
-def cachedBatch (p : Plan) (n : Nat) (h : Snapshot) (ds : List Def) (fields : List String) :=
-  collectWords p ds fields (reuse (packed p h) n)
+def cachedBatch (p : Plan) (n : Nat) (before : Bank) (ds : List Def) (fields : List String) :=
+  collectWords p ds fields (reuse before n)
 
 theorem Session.cached_eq {p n h} (prior : Session p n h) (ds fields) :
-    cachedBatch p n h ds fields = beginBatch p n ds fields := by
-  have same : reuse (packed p h) n = token n := by
+    cachedBatch p n (packed p h).read ds fields = beginBatch p n ds fields := by
+  have same : reuse (packed p h).read n = token n := by
     funext e
     unfold reuse
     split

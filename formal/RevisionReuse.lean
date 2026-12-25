@@ -7,7 +7,7 @@ open Record RecordLimbs AffineTape
 
 def Event.reused (e : Event) : Bool := decide (e = .reuse)
 
-private theorem walk_effect {p : Plan} {n : Nat} {base : Index Word} {slots : Array (Option Nat)}
+private theorem walk_effect {p : Plan} {n : Nat} {base : Reader} {slots : Array (Option Nat)}
     {compact : Bool} {gs : List Gate} {seen : Std.HashSet Nat} {s t : Overlay} {es : Array Event}
     (absent : compact → ∀ d ∈ Boundary.scan .opening slots gs seen, s.index.slot d.z = 65535)
     (ok : (walk p n base slots compact gs seen s es).output = some t) :
@@ -78,9 +78,9 @@ variable {p : Plan} {n : Nat} {h : Snapshot} {source text : String} {t : Overlay
 
 private theorem staged (prior : Session p (p.width/16) h)
     (plan : TextRecord.decodePlan source = some p) (passed : (attempt p h text).output = some t) :
-    (attempt p h text).events.toList.map Event.reused = p.gates.map (t.untouched (packed p h)) := by
-  unfold attempt at passed ⊢
-  cases got : fromLine (runTokens p h) text with
+    (attempt p h text).events.toList.map Event.reused = p.gates.map (t.untouched (reader p h)) := by
+  unfold attempt Reader.attempt at passed ⊢
+  cases got : fromLine (runTokens p (reader p h)) text with
   | none => rw [got] at passed; contradiction
   | some result =>
     rw [got] at passed
@@ -89,11 +89,12 @@ private theorem staged (prior : Session p (p.width/16) h)
     obtain ⟨xs,start,done⟩ := Option.bind_eq_some_iff.mp tail
     cases done
     obtain ⟨_,_,_,_,width,_⟩ := TextRecord.decoded_layout plan
-    rw [prior.cached_eq] at start
+    rw [reader_read,prior.cached_eq] at start
+    rw [initial_eq] at passed ⊢
     have batch := initial (by omega : p.slots.length < 65535) start
     refine (walk_effect (s := overlay p h xs) (gs := p.gates) (seen := ∅) (es := #[])
       (n := p.width/16) (slots := p.slots.toArray) (compact := compact)
-      (base := packed p h) ?_ passed).2
+      (base := reader p h) ?_ passed).2
     intro mode d mem
     apply (batch.valid.proposal_slot (p := p) h _).mp
     rw [Option.isNone_iff_eq_none,numeric,batch.valid.lookup]
@@ -163,7 +164,7 @@ theorem Session.reuse (prior : Session p (p.width/16) h)
   apply List.map_congr_left
   intro g _
   apply Bool.eq_iff_iff.mpr
-  simp only [Overlay.untouched,sameReads,prior.has_slots,overlay,history,Option.isSome_map,
+  simp only [Overlay.untouched,reader,sameReads,prior.has_slots,overlay,history,Option.isSome_map,
     Bool.and_eq_true,List.all_eq_true,beq_iff_eq,addresses prior input]
 
 #print axioms Session.reuse

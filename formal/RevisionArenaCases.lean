@@ -39,11 +39,17 @@ private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
   let n := p.width/16
   let before := m.read n
   let ids := List.range p.slots.length
-  let result := attempt p h text
+  let result := m.attempt p text
   let proposalOk := result.output.isSome
   guard (proposalOk = (status != "reject"))
   let verify : Verify := fun _ _ => status == "accept"
-  let next := finish p h result.output verify
+  -- Independently decode the full assignment and recheck its gates.
+  -- Only the oracle sees the logical snapshot.
+  let reference := editsFor p text
+  let expected := reference.any fun xs =>
+    check p (full p n (contents (fun i => xs.lookup i)))
+  guard (proposalOk == expected)
+  let next := TapeRevision.step p n h reference verify
   let post := finishStorage p m result.output verify
   let bank := packed p next
   guard (post.1 == bank.slots && post.2.tokens == (store bank).tokens &&

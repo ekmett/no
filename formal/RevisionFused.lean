@@ -10,7 +10,7 @@ structure Trace where
   events : Array Event
   output : Option Overlay
 
-def walk (p : Plan) (n : Nat) (base : Index Word) (slots : Array (Option Nat)) (compact : Bool) :
+def walk (p : Plan) (n : Nat) (base : Reader) (slots : Array (Option Nat)) (compact : Bool) :
     List Gate → Std.HashSet Nat → Overlay → Array Event → Trace
   | [], _, s, events => ⟨events,some s⟩
   | g::gs, seen, s, events =>
@@ -21,16 +21,18 @@ def walk (p : Plan) (n : Nat) (base : Index Word) (slots : Array (Option Nat)) (
     | none => ⟨trace,none⟩
     | some t => walk p n base slots compact gs (seen.insertMany g.reads) t trace
 
-def runTokens (p : Plan) (h : Snapshot) (compact : Bool)
+def runTokens (p : Plan) (base : Reader) (compact : Bool)
     (tokens : List String) : Option Trace := do
   let n := p.width/16
   guard (!compact || tokens.all RecordLimbs.shortest)
   let defs := if compact then Boundary.definitions .opening p else []
-  let xs ← cachedBatch p n h defs tokens
-  return walk p n (packed p h) p.slots.toArray compact p.gates ∅ (overlay p h xs) #[]
+  let xs ← cachedBatch p n base.read defs tokens
+  return walk p n base p.slots.toArray compact p.gates ∅ (base.initial p xs) #[]
 
-def attempt (p : Plan) (h : Snapshot) (text : String) : Trace :=
-  (fromLine (runTokens p h) text).getD ⟨#[],none⟩
+def Reader.attempt (base : Reader) (p : Plan) (text : String) : Trace :=
+  (fromLine (runTokens p base) text).getD ⟨#[],none⟩
+
+def attempt (p : Plan) (h : Snapshot) := (reader p h).attempt p
 
 -- Consume the successful overlay directly. The verifier sees precisely
 -- the slots used by the gate traversal, including unused declarations.
@@ -61,14 +63,16 @@ private theorem early (prior : Session p n h) (layout : Layout p n) (gate : g �
     (built : emit p.slots.toArray n (Boundary.scan .opening p.slots.toArray gs
       (seen.insertMany g.reads)) xs (Index.build p.slots.length xs) = some ys)
     (complete : Complete p n ys) :
-    (overlay p h xs).checkOne p n (packed p h) g = (overlay p h ys).checkOne p n (packed p h) g := by
+    (overlay p h xs).checkOne p n (reader p h) g = (overlay p h ys).checkOne p n (reader p h) g := by
   obtain ⟨skip,reads⟩ := gate_reads prior layout gate batch built complete
   rw [Overlay.checkOne,Overlay.checkOne,prior.reuse_eq batch.valid,prior.reuse_eq complete.valid,skip]
+  simp only [Overlay.exact,reader_read,overlay,(batch.prepared prior).read_overlay,
+    (prior.prepared complete).read_overlay]
   congr 1
   apply same_gate
   intro i mem
   obtain ⟨_,_,a,b⟩ := reads i mem
-  simp only [load,overlay,a,b]
+  simp only [load,a,b]
 
 -- Writing the checked digits has the same effect as one natural-number
 -- instruction, even if they are retained from an earlier successful trial.
@@ -106,7 +110,7 @@ private theorem generated {out : Words} (batch : Building p n (d::ds) xs)
     (built : emit p.slots.toArray n ds ((d.z,⟨"",out⟩)::xs)
       (Index.build p.slots.length ((d.z,⟨"",out⟩)::xs)) = some ys)
     (complete : Complete p n ys) :
-    (overlay p h ys).checkOne p n (packed p h) d.gate = true := by
+    (overlay p h ys).checkOne p n (reader p h) d.gate = true := by
   subst ds
   have update := write_eq batch prior layout gate order slot ok
   rw [batch.compute_eq prior layout gate order] at ok
@@ -122,6 +126,7 @@ private theorem generated {out : Words} (batch : Building p n (d::ds) xs)
     cases op : d.op <;> simp [Def.gate,op,Gate.reads]
   rw [Overlay.checkOne,Bool.or_eq_true]
   right
+  simp only [Overlay.exact,reader_read,overlay,(prior.prepared complete).read_overlay]
   change checkGate (load p n (physical n (packed p h) (proposal p h ys))) d.gate = true
   rw [(prior.ready layout complete).gate,test_iff,Def.holds]
   have left : d.x ≠ d.z := fun eq => order.2.1 (List.mem_cons.mpr (.inl eq))
@@ -144,9 +149,9 @@ private theorem walk_compact (prior : Session p n h) (layout : Layout p n)
     (order : Ordered ds) (vars : ∀ i ∈ ds.map Def.z, p.slots[i]? = some none)
     (gates : ∀ g ∈ ds.map Def.gate, g ∈ p.gates)
     (batch : Building p n ds xs) (events : Array Event) :
-    (walk p n (packed p h) p.slots.toArray true gs seen (overlay p h xs) events).output =
+    (walk p n (reader p h) p.slots.toArray true gs seen (overlay p h xs) events).output =
       ((emit p.slots.toArray n ds xs (Index.build p.slots.length xs)).map
-        (overlay p h)).filter (fun s => gs.all (s.checkOne p n (packed p h))) := by
+        (overlay p h)).filter (fun s => gs.all (s.checkOne p n (reader p h))) := by
   induction gs generalizing seen ds xs events with
   | nil => subst ds; rfl
   | cons g gs ih =>
@@ -170,13 +175,13 @@ private theorem walk_compact (prior : Session p n h) (layout : Layout p n)
       cases done : emit p.slots.toArray n rem xs (Index.build p.slots.length xs) with
       | none =>
         rw [done] at next
-        cases decision : (overlay p h xs).checkOne p n (packed p h) g <;> simp [next]
+        cases decision : (overlay p h xs).checkOne p n (reader p h) g <;> simp [next]
       | some ys =>
         have complete := emitted layout order vars gates batch done
         have same := early (gs := gs) (seen := seen) prior layout gate batch done complete
         rw [done] at next
         rw [same]
-        cases decision : (overlay p h ys).checkOne p n (packed p h) g <;>
+        cases decision : (overlay p h ys).checkOne p n (reader p h) g <;>
           simp [next,Option.filter,decision]
     | some d =>
       rw [pick] at step
@@ -212,14 +217,14 @@ variable {source : String}
 
 private theorem run_tokens (prior : Session p (p.width/16) h)
     (plan : TextRecord.decodePlan source = some p) (compact tokens) :
-    (runTokens p h compact tokens).bind Trace.output =
+    (runTokens p (reader p h) compact tokens).bind Trace.output =
       ((assemble p compact tokens).map (overlay p h)).filter
-        (fun s => p.gates.all (s.checkOne p (p.width/16) (packed p h))) := by
+        (fun s => p.gates.all (s.checkOne p (p.width/16) (reader p h))) := by
   obtain ⟨_,_,_,_,width,_⟩ := TextRecord.decoded_layout plan
   unfold runTokens assemble
   dsimp only
   generalize defs : (if compact then Boundary.definitions .opening p else []) = ds
-  simp only [prior.cached_eq]
+  simp only [reader_read,prior.cached_eq,initial_eq]
   cases start : beginBatch p (p.width/16) ds tokens with
   | none => simp [guard]
   | some xs =>
@@ -228,7 +233,7 @@ private theorem run_tokens (prior : Session p (p.width/16) h)
     split
     · subst ds
       cases compact
-      · exact walk_full p (p.width/16) (packed p h) p.slots.toArray p.gates ∅ (overlay p h xs) #[]
+      · exact walk_full p (p.width/16) (reader p h) p.slots.toArray p.gates ∅ (overlay p h xs) #[]
       · exact walk_compact prior (layout_of_plan plan) (List.Subset.refl _) rfl
           (Boundary.ordered .opening p) (Boundary.private_slot .opening p)
           (Boundary.included .opening p) batch #[]
@@ -238,10 +243,10 @@ theorem Session.attempt_eq (prior : Session p (p.width/16) h)
     (plan : TextRecord.decodePlan source = some p) (text : String) :
     (attempt p h text).output =
       ((editsFor p text).map (overlay p h)).filter
-        (fun s => p.gates.all (s.checkOne p (p.width/16) (packed p h))) := by
+        (fun s => p.gates.all (s.checkOne p (p.width/16) (reader p h))) := by
   have project (res : Option Trace) :
       (res.getD ⟨#[],none⟩).output = res.bind Trace.output := by cases res <;> rfl
-  unfold attempt editsFor fromLine
+  unfold attempt Reader.attempt editsFor fromLine
   rw [project]
   cases record : RecordText.tokens (RecordText.compact text) text with
   | none => rfl
@@ -282,7 +287,7 @@ theorem Session.repeated (prior : Session p (p.width/16) h)
 
 -- A rejection discards the proposal at the first failing gate. Running
 -- only through that gate gives exactly the same trace as the full plan.
-theorem walk_failure {base : Index Word} {slots : Array (Option Nat)}
+theorem walk_failure {base : Reader} {slots : Array (Option Nat)}
     {compact : Bool} {s : Overlay} {events : Array Event}
     (failed : (walk p n base slots compact gs seen s events).output = none) :
     ∃ before g after e, gs = before ++ g::after ∧
