@@ -537,7 +537,10 @@ When a monomorphic goal allows different application trees,
 [Routing.lean](Routing.lean) tracks both weight and count across
 alternatives. A selected branch supplies evidence and an inactive
 branch has zero footprint. [ReadMask.lean](ReadMask.lean) checks a
-single address within its grade. Case subjects headed by unrestricted
+single address within its grade. For a contiguous interval, `factors`
+characterizes the possible offsets and `activated` forces a unique
+inactive factor pair. Masks with gaps use the quotient and remainder
+test in `selection`. Case subjects headed by unrestricted
 locals or globals require an explicit graph. The bounded planner
 can omit valid terms.
 

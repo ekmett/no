@@ -105,6 +105,145 @@ theorem exact_read {v : Values} {one cap mask i d}
     rw [Nat.mul_comm,Nat.pow_sub_mul_pow _ le,Nat.mul_comm _ (2^j),Nat.div_add_mod]
     omega
 
+-- A contiguous run is cheaper to check than a general sparse mask.
+-- Its least bit is the rank offset, and d is the largest local rank.
+def interval (lo d : Nat) := (2^(d+1)-1) * 2^lo
+
+theorem interval_iff (lo d j : Nat) :
+    (interval lo d).testBit j = true ↔ lo ≤ j ∧ j ≤ lo+d := by
+  simp [interval,Nat.testBit_mul_two_pow]
+  omega
+
+theorem factors (d x y : Nat) :
+    x*y = 2^d ↔ ∃ j ≤ d, x = 2^j ∧ y = 2^(d-j) := by
+  constructor
+  · intro h
+    obtain ⟨j,le,rfl⟩ := divisor h
+    refine ⟨j,le,rfl,Nat.mul_left_cancel (Nat.two_pow_pos j) ?_⟩
+    rw [h,Nat.mul_comm,Nat.pow_sub_mul_pow _ le]
+  · rintro ⟨j,le,rfl,rfl⟩
+    rw [Nat.mul_comm,Nat.pow_sub_mul_pow _ le]
+
+-- Gate the cap instead of the factors. The only inactive solution
+-- is (1,1), so a disabled alternative cannot hide another address.
+theorem activated {on : Nat} (bit : on = 0 ∨ on = 1) (d x y : Nat) :
+    x*y = 1 + on*(2^d-1) ↔
+      (on = 0 ∧ x = 1 ∧ y = 1) ∨
+      (on = 1 ∧ ∃ j ≤ d, x = 2^j ∧ y = 2^(d-j)) := by
+  rcases bit with rfl | rfl
+  · simpa using factors 0 x y
+  · have h : 1+(2^d-1) = 2^d := by have := Nat.two_pow_pos d; omega
+    simp [h,factors]
+
+open Record
+
+-- All dynamic routing uses this contract. Unit and cap occupy slots 1
+-- and 2. The activation address is 1 for an unconditional read.
+structure Lookup (m on i : Nat) where
+  slots : Slots
+  rows : List Gate
+  weight : Nat
+  inputs : Option Nat → List Nat
+  sound : ∀ {v : Values}, v 1 = 1 → v 2 = 2^255 →
+    (∀ j k, slots[j]? = some (some k) → v (i+j) = k) →
+    Accept rows v →
+    (v on = 0 → v weight = 0) ∧
+    (v on = 1 → ∃ j, v weight = 2^j ∧ m.testBit j = true)
+
+private def sparse (m on i : Nat) : Lookup m on i :=
+  if h : on = 1 then
+    ⟨some m :: List.replicate 9 none, gates 1 2 i (i+1),i+1,
+      fun rank => witness 255 m (rank.getD 0),by
+        intro v unit power fixed pass
+        have mask : v i = m := fixed 0 _ rfl
+        obtain ⟨j,_,hz,hit⟩ := read unit power pass
+        rw [mask] at hit
+        exact ⟨by simp [h,unit],fun _ => ⟨j,hz,hit⟩⟩⟩
+  else
+    ⟨some m :: List.replicate 13 none,
+      [.add on (i+1) 1,.mul on i (i+2),.add (i+2) (i+1) (i+3)] ++
+        gates 1 2 (i+3) (i+4) ++ [.mul on (i+4) (i+13)],i+13,
+      fun rank => match rank with
+        | none => [1,0,1] ++ witness 255 1 0 ++ [0]
+        | some j => [0,m,m] ++ witness 255 m j ++ [2^j],by
+        intro v unit power fixed pass
+        have mask : v i = m := fixed 0 _ rfl
+        simp only [independent] at pass
+        obtain ⟨⟨control,bit⟩,weight⟩ := pass
+        simp [Accept,Gate.holds,unit,mask] at control weight
+        constructor
+        · intro off
+          rw [← weight,off,Nat.zero_mul]
+        · intro active
+          rw [active,Nat.one_mul] at weight control
+          obtain ⟨j,_,hz,hit⟩ := read unit power bit
+          rw [show v (i+3) = m by omega] at hit
+          exact ⟨j,weight.symm.trans hz,hit⟩⟩
+
+-- A singleton needs no address choice. Emit its affine scaled weight
+-- in both cases. Even the plan for a single reusable variable then
+-- has a defined value, but its compact opening contains no words.
+private def singleton (lo on i : Nat) : Lookup (interval lo 0) on i :=
+  ⟨[some (2^lo),none],[.mul on i (i+1)],i+1,
+    fun rank => [if rank.isSome then 2^lo else 0],by
+      intro v _ _ fixed pass
+      have scale : v i = 2^lo := fixed 0 _ rfl
+      simp [Accept,Gate.holds,scale] at pass
+      exact ⟨fun off => by rw [← pass,off,Nat.zero_mul],fun active =>
+        ⟨lo,by rw [← pass,active,Nat.one_mul],(interval_iff ..).mpr (by omega)⟩⟩⟩
+
+private def run (lo d on i : Nat) : Lookup (interval lo d) on i :=
+  if h : on = 1 then
+    ⟨[some (2^d),some (2^lo),none,none,none],
+      [.mul (i+2) (i+3) i,.mul (i+1) (i+2) (i+4)],i+4,
+      fun rank =>
+        let j := rank.getD lo
+        [2^(j-lo),2^(lo+d-j),2^j],by
+        intro v unit _ fixed pass
+        have cap : v i = 2^d := fixed 0 _ rfl
+        have scale : v (i+1) = 2^lo := fixed 1 _ rfl
+        simp [Accept,Gate.holds,cap,scale] at pass
+        obtain ⟨j,le,hz,_⟩ := (factors ..).mp pass.1
+        exact ⟨by simp [h,unit],fun _ =>
+          ⟨lo+j,by rw [← pass.2,hz,Nat.pow_add],(interval_iff ..).mpr (by omega)⟩⟩⟩
+  else
+    ⟨[some (2^d-1),some (2^lo),none,none,none,none,none,none],
+      [.mul on i (i+2),.add 1 (i+2) (i+3),.mul (i+4) (i+5) (i+3),
+        .mul on (i+1) (i+6),.mul (i+6) (i+4) (i+7)],i+7,
+      fun rank => match rank with
+        | none => [0,1,1,1,0,0]
+        | some j => [2^d-1,2^d,2^(j-lo),2^(lo+d-j),2^lo,2^j],by
+        intro v unit _ fixed pass
+        have cap : v i = 2^d-1 := fixed 0 _ rfl
+        have scale : v (i+1) = 2^lo := fixed 1 _ rfl
+        simp [Accept,Gate.holds,unit,cap,scale] at pass
+        obtain ⟨x,y,prod,z,w⟩ := pass
+        rw [← y,← x] at prod
+        constructor
+        · intro off
+          rw [← w,← z,off,Nat.zero_mul,Nat.zero_mul]
+        · intro active
+          have act := (activated (Or.inr active) ..).mp prod
+          obtain ⟨j,le,hz,_⟩ := (act.resolve_left (by simp [active])).2
+          exact ⟨lo+j,by rw [← w,← z,active,Nat.one_mul,hz,Nat.pow_add],
+            (interval_iff ..).mpr (by omega)⟩⟩
+
+-- A run ending at h differs from the next power of two by exactly
+-- its lowest bit. Reconstruct the mask before choosing the shortcut.
+def lookup (m on i : Nat) : Lookup m on i :=
+  let h := m.log2
+  let lo := (2^(h+1)-m).log2
+  if valid : m = interval lo (h-lo) then
+    match d : h-lo with
+    | 0 => (valid.trans (congrArg (interval lo) d)).symm ▸ singleton lo on i
+    | n+1 => (valid.trans (congrArg (interval lo) d)).symm ▸ run lo (n+1) on i
+  else sparse m on i
+
+#print axioms interval_iff
+#print axioms factors
+#print axioms activated
+#print axioms lookup
+
 #print axioms selection
 #print axioms read
 #print axioms exact_read

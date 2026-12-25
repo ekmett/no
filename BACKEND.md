@@ -402,8 +402,30 @@ up to 256 positions. Unrestricted globals follow unrestricted locals.
 combined context. A linear read at position `j` contributes weight
 `2^j` and count 1. An unrestricted read contributes two zeros.
 
-[ReadMask.selection](formal/ReadMask.lean) proves that `z` selects a
-set bit of `M` exactly when there are naturals satisfying
+[ReadMask.lookup](formal/ReadMask.lean) chooses the equations from
+the public mask. A single matching position needs no choice. Its
+weight is the activation times the known power of two. The compact
+opening omits this affine output, so even a plan with no address
+choices, such as `a -> a`, can have an empty compact opening.
+
+For consecutive matching positions `l` through `l+d`, factor a
+smaller power of two. An unconditional read uses
+
+```
+r * t = 2^d
+z = 2^l * r
+```
+
+The factors are exactly `2^j` and `2^(d-j)` for `0 ≤ j ≤ d`, so
+`z` denotes position `l+j`. A conditional read with activation `s`
+uses `r * t = 1 + s * (2^d - 1)` and weight `(s * 2^l) * r`. The
+only inactive solution is `r = t = 1`. Both layouts transmit just
+the two factors. For example, the positions 1, 2 and 3 allow factor
+pairs (1, 4), (2, 2) and (4, 1).
+
+For a mask with gaps, [ReadMask.selection](formal/ReadMask.lean)
+proves that `z` selects a set bit of `M` exactly when there are
+naturals satisfying
 
 ```
 z * w = 2^255
@@ -422,9 +444,10 @@ inside the application `f (fst p)`.
 A binary choice splits its activation into two natural numbers whose
 sum equals the parent's activation. The root starts at 1. Exactly one
 child of a selected choice is active. Both children of an inactive
-choice are inactive. A disabled read uses the mask 1 and contributes
-zero weight and count. Thus `fst p` and `snd p` can have distinct
-openings even when `p` offers two identical types.
+choice are inactive. A disabled sparse read uses the mask 1.
+All disabled reads contribute zero weight and count. Thus `fst p`
+and `snd p` can have distinct openings even when `p` offers two
+identical types.
 
 An injection selects one summand. An additive pair checks **both** arms
 with matching weight and count. A case first consumes a sum and then
@@ -456,9 +479,15 @@ This search allows four nested descents into arguments. For example,
 `f x y` places both arguments at the same level, while `f (g x)` uses
 two levels. Planning limits depth to 256 and visits to 16,384 across
 goal and elimination searches. Each alternative costs slots even if
-the opening disables it. An unconditional read uses 10 slots and 7
-gates. A conditional read uses 14 slots and 11 gates. A binary choice
-adds four slots and three gates. The 4,096-slot cap applies to the
+the opening disables it. Each read has the following cost.
+
+| Matching positions | Unconditional slots | Gates | Conditional slots | Gates |
+| --- | ---: | ---: | ---: | ---: |
+| One | 2 | 1 | 2 | 1 |
+| Two or more consecutive | 5 | 2 | 8 | 5 |
+| With gaps | 10 | 7 | 14 | 11 |
+
+A binary choice adds four slots and three gates. The 4,096-slot cap applies to the
 whole plan. Failure to produce a plan or encode a term says nothing
 about uninhabitability.
 

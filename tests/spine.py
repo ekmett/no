@@ -163,6 +163,23 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for("a : type. b : type. %synth use : a -> b -> a -> a.")
     refute(f"$values 2 {1 << 254} 0 0 1 2 3 4 0\n", ["add"])
 
+    # The three addresses at ranks 1..3 share a cap of four.
+    # Wrong scaling can produce a power of two below this interval.
+    plan_for("a : type. b : type. %synth use : a -> a -> a -> b -> a.")
+    for v, r in zip("zyx", (1, 2, 4), strict=True):
+        assert boundary(f"x y z w => {v}") == ["$boundary", str(r), str(4 // r)]
+    refute("$values 1 4 1\n", ["mul"])
+    refute("$values 8 1 16\n", ["mul"])
+
+    # Only the active interval admits a choice of factors. Giving its
+    # unused sibling a second rank leaves the output weight at zero.
+    plan_for("a : type. b : type. %synth use : a -> a -> b -> a + a.")
+    _, active = encode("x y z => inl x")
+    disabled = active.split()
+    assert disabled[-4:-2] == ["1", "1"]
+    disabled[-4] = "2"
+    refute(" ".join(disabled) + "\n", ["mul"])
+
     # 5 + 1 + 1 = 7. Only divisibility excludes the non-power 5.
     plan_for("a : type. %synth use : (a -o a -o a -o a) -o a -o a -o a -o a.")
     refute(record("aaa", (5, 1, 1)), ["mul"])
@@ -285,11 +302,19 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(scope.replace("f :", "c255 : a. f :"))
     run(lean, "--spine-plan", source, reject=True)
 
-    # A shallow, well-formed type can still exceed the plan's slot budget.
+    # A single address needs no transmitted choice. Its weight is
+    # defined even in the absence of any other private cells.
+    plan_for("a : type. %synth use : a -> a.")
+    _, empty, _ = prove("singleton", "x => x")
+    assert empty.read_text().split() == ["$boundary"]
+
+    # A wide tree of forced reads now fits. Doubling its size and
+    # giving each read a choice can still exceed the slot budget.
     tree = "a"
     for _ in range(9):
         tree = f"({tree} & {tree})"
-    source.write_text(f"a : type. %synth use : a -o {tree}.")
+    plan_for(f"a : type. %synth use : a -o {tree}.")
+    source.write_text(f"a : type. %synth use : a -> a -> ({tree} & {tree}).")
     run(lean, "--spine-plan", source, reject=True)
 
     # Later erased binders shift both indices in x's type. They do

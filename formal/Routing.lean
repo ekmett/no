@@ -83,21 +83,12 @@ structure Block where
   c : Nat
   term : Values → Evidence
 
--- Shared constants occupy slots 0, 1 and 2. An unconditional read uses
--- its mask directly. A disabled read has mask 1, hence address 1, and
--- contributes zero regardless of grade. No inactive branch needs a term.
+-- Reusable and linear reads share one checked selector. Restore the
+-- lexical position before interpreting the resulting evidence.
 def read (Γ : Scope) (a : Ty) (lin : Bool) (on i : Nat) : Block :=
-  let m := available Γ lin a
-  if on = 1 then
-    ⟨some m :: List.replicate 9 none, ReadMask.gates 1 2 i (i+1),
-      if lin then i+1 else 0, if lin then 1 else 0,
-      fun v => .var (restore lin Γ (v (i+1)).log2)⟩
-  else
-    ⟨some m :: List.replicate 13 none,
-      [.add on (i+1) 1,.mul on i (i+2),.add (i+2) (i+1) (i+3)] ++
-        ReadMask.gates 1 2 (i+3) (i+4) ++ [.mul on (i+4) (i+13)],
-      if lin then i+13 else 0, if lin then on else 0,
-      fun v => .var (restore lin Γ (v (i+4)).log2)⟩
+  let q := ReadMask.lookup (available Γ lin a) on i
+  ⟨q.slots,q.rows,if lin then q.weight else 0,if lin then on else 0,
+    fun v => .var (restore lin Γ (v q.weight).log2)⟩
 
 -- Application sequences two computations. Pair introduction checks
 -- both arms against the same footprint. Case elimination uses both
@@ -181,28 +172,18 @@ theorem read_ok {Γ a lin on i} {v : Values} (zero : v 0 = 0) (unit : v 1 = 1)
     (pass : Accept (read Γ a lin on i).gates v) :
     Good Γ a ((read Γ a lin on i).term v) (v (read Γ a lin on i).w)
       (v (read Γ a lin on i).c) (v on) := by
-  by_cases yes : on = 1
-  · simp only [read,if_pos yes] at fixed pass ⊢
-    have m : v i = available Γ lin a := fixed 0 _ rfl
-    obtain ⟨j,_,hz,hit⟩ := ReadMask.read unit power pass
-    rw [m] at hit
-    rw [hz,Nat.log2_two_pow,yes,unit]
-    refine ⟨by simp,fun _ => ?_⟩
-    cases lin <;> simpa [unit,zero,hz] using read_hit hit
-  · simp only [read,if_neg yes,independent] at fixed pass ⊢
-    obtain ⟨⟨control,read⟩,weight⟩ := pass
-    simp [Accept,Gate.holds,unit] at control weight
-    have m : v i = available Γ lin a := fixed 0 _ rfl
-    constructor
-    · intro off
-      rw [off,Nat.zero_mul] at weight
-      cases lin <;> simp [off,zero,← weight]
-    · intro active
-      rw [active,Nat.one_mul] at weight control
-      obtain ⟨j,_,hz,hit⟩ := ReadMask.read unit power read
-      rw [show v (i+3) = available Γ lin a by omega] at hit
-      rw [hz,Nat.log2_two_pow]
-      cases lin <;> simpa [active,zero,← weight,hz] using read_hit hit
+  let q := ReadMask.lookup (available Γ lin a) on i
+  obtain ⟨off,active⟩ := q.sound unit power fixed pass
+  constructor
+  · intro h
+    cases lin <;> simp only [read,if_true,Bool.false_eq_true,if_false]
+    · exact ⟨zero,zero⟩
+    · exact ⟨off h,h⟩
+  · intro h
+    obtain ⟨j,hz,hit⟩ := active h
+    have yes := read_hit hit
+    unfold q at hz
+    cases lin <;> simpa [read,hz,Nat.log2_two_pow,zero,h] using yes
 
 theorem compiled {Γ a on i} (r : Rule Γ a) {v : Values}
     (zero : v 0 = 0) (unit : v 1 = 1) (power : v 2 = 2^255)

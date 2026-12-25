@@ -117,12 +117,18 @@ private def search : Nat → Nat → List Ty → (Γ : Scope) → (goal : Ty) �
       ways := alternatives ways branch
     return ways
 
+-- Frame-relative addresses are assigned by Routing.build later.
+-- Counting slots and projecting witness cells only need to know
+-- whether the activation address is the shared unit.
+private def layout (Γ : Scope) (a : Ty) (lin conditional : Bool) :=
+  ReadMask.lookup (available Γ lin a) (if conditional then 0 else 1) 0
+
 -- A projection may repeat a previously assembled prefix in both arms.
 -- Charge unfolded blocks before allocating any plan slots.
 private def measure {Γ a} (r : Rule Γ a) (conditional : Bool) (depth : Nat) : Work Unit := do
   guard (0 < depth)
   match r with
-  | .read _ => spend (if conditional then 14 else 10)
+  | .read lin => spend (layout Γ a lin conditional).slots.length
   | .lam q t =>
     if q then spend 3
     measure t conditional (depth-1)
@@ -176,13 +182,8 @@ private def access (g : EventText.Graph) (Γ : Scope) (a : Ty) (lin : Bool)
     | _ => none
   if i != 0 then guard (Γ[num]? = some (a,lin))
   let j := if i = 0 then 0 else ((Γ.take num).filter fun b => b.2 == lin).length
-  let m := available Γ lin a
-  let selected := if i = 0 then 1 else m
-  let cells := ReadMask.witness 255 selected j
   let z := if i = 0 then 0 else 2^j
-  let words := if conditional then
-      (if i = 0 then [1,0,1] else [0,m,m]) ++ cells ++ [z]
-    else cells
+  let words := (layout Γ a lin conditional).inputs (if i = 0 then none else some j)
   return ⟨words,if lin then z else 0,if lin && i != 0 then 1 else 0⟩
 
 private def produce (g : EventText.Graph) {Γ a} (r : Rule Γ a)
