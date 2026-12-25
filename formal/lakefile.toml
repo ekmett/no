@@ -459,6 +459,7 @@ roots = [
   "FreshDraw",
   "SingleRun",
   "CheckedPaths",
+  "HonestFri",
   "BatchBytes",
   "NativeFri",
   "ResidualRun",

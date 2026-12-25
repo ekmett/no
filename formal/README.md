@@ -6180,6 +6180,17 @@ additional rejections, including malformed packets. The argument assumes
 prior fixation and authenticated rows. It uses direct field powers and
 division and does not verify the Rust code or the hash-derived draws.
 
+[HonestFri.lean](HonestFri.lean) proves completeness for the byte verifier.
+When all five trace polynomials have degree below n and satisfy the
+gate constraint at the n trace roots, factoring out those roots gives
+the degree bound for the quotient. The fifteen weighted terms preserve
+the bound below 2n. For any matching fold challenges, one transcript
+works for every sequence of 512 draws, including repeats. Its encoder
+emits the five claims, later roots, terminal, scalar batches and table
+in order. The proof requires the certified domain, an outside point,
+canonical field conversion and 32-byte digests. Sampling those challenges
+and implementing the prover in Rust remain separate obligations.
+
 [BatchBytes.lean](BatchBytes.lean) reads the five opening claims, later
 roots, terminal scalar, scalar batches and final five-column batch.
 It checks canonical 32-byte little-endian cells and rejects trailing
@@ -7199,6 +7210,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.FreshDraw.candidates and Account.mixed](FreshDraw.lean) | Conditional finite bounds for adaptive candidate queries and compositions of local charges on surviving tapes. | [Ideal sampling assumptions](../SOUNDNESS.md#composing-the-counts) |
 | [No.SingleRun.sound and uniform](SingleRun.lean) | False acceptance bound for one full-layout oracle interaction, including candidate exhaustion, outside openings, mixing, folds and path checks. | [Ideal verifier](../SOUNDNESS.md#one-full-layout-oracle-interaction) |
 | [No.CheckedPaths.check_iff, queries and dominated](CheckedPaths.lean) | The batched arithmetic verdict matches every original path. Masking ideal words preserves the ordered draw law. | [Layer checks](../proof/src/field/fri.rs) |
+| [No.HonestFri.composition, roundtrip and complete](HonestFri.lean) | Valid trace polynomials yield a low-degree composition. The byte verifier accepts the encoded transcript for every draw sequence. | [FRI prover](../proof/src/field/fri.rs) |
 | [No.BatchBytes.honest, parsed_lookup and observed](BatchBytes.lean) | Decoding an honest batch preserves the suffix. Local binding authenticates the parsed maps used by the arithmetic checks. | [Proof reader](../proof/src/field/fri.rs) and [batch format](../proof/src/field/merkle.rs) |
 | [No.NativeFri.sources, domain and observed](NativeFri.lean) | Derive the FRI transcript and query indices from the statement, integer root and proof, then authenticate the opened maps. | [FRI verifier](../proof/src/field/fri.rs) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
