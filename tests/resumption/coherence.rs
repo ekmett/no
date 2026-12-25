@@ -11,7 +11,11 @@ use no_runtime::{
 };
 use std::fmt::Write;
 
-fn path(pool: &Pool, suffix: &Instructions<'_>, label: impl Fn(&Expr<'_>) -> String) -> String {
+pub(super) fn path(
+    pool: &Pool,
+    suffix: &Instructions<'_>,
+    mut label: impl FnMut(&Expr<'_>) -> String,
+) -> String {
     let mut text = String::new();
     let mut open = 0;
     suffix.visit_blocks(|block| match block {
@@ -128,8 +132,8 @@ fn candidate(pool: &Pool, windows: &[Window]) -> String {
 
 // Every successful load advances the history. Its new length is the
 // first available pulse for the next load.
-struct Successive {
-    segment: [Op; 7],
+pub(super) struct Successive {
+    pub(super) segment: [Op; 7],
 }
 
 impl Client for Successive {

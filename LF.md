@@ -2208,6 +2208,16 @@ the saved path gives the same checkpoint as compiling the whole
 expression first. `preparePathOK` covers either saving the path or
 executing it with the supplied state.
 
+[`remainingSize`](examples/CursorCount.no) proves that the count on a
+saved path is the extent of its flattened code. A pending operand
+contributes its checked instruction count, an addition contributes one
+and the last slice contributes its length. A held load is already
+outside the path. [The Rust test](tests/resumption/shared.rs) stops at
+each load across a shared tree, a suffix and an issued segment. It
+checks each remaining length against separately emitted instructions.
+At the word limit it checks the count directly from the retained blocks
+and rejects charging the held load twice.
+
 [CursorWindow](examples/CursorWindow.no) drives that representation.
 A waiting load keeps the same path. On supply, the driver fetches one
 value, records the address and continues after the load. `pulseOK`
@@ -2364,6 +2374,7 @@ proof checks include their imports.
 
 ```
 no --steps 1500000 examples/SharedCount.no
+no --steps 1800000 examples/CursorCount.no
 no --steps 1500000 examples/CursorWindow.no
 no --steps 1700000 examples/CursorLift.no
 no --steps 5000000 examples/CursorSchedule.no

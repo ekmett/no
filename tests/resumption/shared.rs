@@ -1,9 +1,13 @@
 //! Quote the borrowed DAG once per identity. Each use still contributes
 //! its full instruction count, even at the native word limit.
-use super::{code, coherence::staged, depth, histories, modules, visits, Example, Probe, SESSION};
+use super::{
+    code,
+    coherence::{path, staged, Successive},
+    depth, histories, modules, visits, Example, Probe, SESSION,
+};
 use no_runtime::Expr::{Bin, Num, Var};
 use no_runtime::Op::{Add, Load};
-use no_runtime::{Expr, Limits, Pool, Reason, Session, Word};
+use no_runtime::{Block, Expr, Instructions, Limits, Pool, Reason, Session, Word};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -30,6 +34,9 @@ impl Labels {
     }
 
     fn depths(&mut self, h: usize) {
+        if self.height == 0 {
+            self.text.push_str("d0 = zero.\n");
+        }
         while self.height < h {
             let prev = self.height;
             self.height += 1;
@@ -75,6 +82,38 @@ impl Labels {
         )
         .unwrap();
         i
+    }
+
+    // Quote the actual retained blocks, then build the witness from
+    // their child labels. Only No adds the pending instruction counts.
+    fn remainder(&mut self, pool: &Pool, suffix: &Instructions<'_>) -> (String, String) {
+        self.bits(suffix.len());
+        let k = path(pool, suffix, |e| format!("e{}", self.label(pool, e)));
+        let mut proof = String::new();
+        let mut open = 0;
+        suffix.visit_blocks(|block| match block {
+            Block::Expression(e) => {
+                write!(proof, "(atOperand p{} ", self.label(pool, e)).unwrap();
+                open += 1;
+            }
+            Block::Add => {
+                proof.push_str("(atAdd ");
+                open += 1;
+            }
+            Block::Slice(ops) => {
+                self.bits(ops.len());
+                write!(
+                    proof,
+                    "(atSlice {} b{} (refl depth {}))",
+                    code(pool, ops),
+                    ops.len(),
+                    depth(ops.len())
+                )
+                .unwrap();
+            }
+        });
+        proof.push_str(&")".repeat(open));
+        (k, proof)
     }
 }
 
@@ -138,22 +177,24 @@ fn costs_and_first_window_at_the_word_limit() {
     let Reason::Load { suffix, .. } = pause.reason else {
         panic!("expected the second read")
     };
-    assert_eq!(suffix.len(), total - 2);
+    let len = suffix.len();
+    let (path, witness) = labels.remainder(pause.pool, suffix);
+    labels.bits(len + 1);
     let held = staged(&pause, |e| {
         assert!(std::ptr::eq(e, body));
         "x".into()
     });
     let offset = depth(pause.next_pulse());
     let pool = pause.pool;
-    let source = |count, height, subtree: &str, log: &[Probe]| {
+    let source = |count, height, remaining, subtree: &str, log: &[Probe]| {
         format!(
             "%import CountBits. %open CountBits.
          %import SharedCount. %open SharedCount.
          %import ProbeTrace. %open ProbeTrace.
          %import CursorCode. %open CursorCode.
+         %import CursorCount. %open CursorCount.
          %import CursorWindow. %open CursorWindow.
          {SESSION}
-         d0 = zero.
          {}
          {}
          rho : env = i => add i 20.
@@ -162,6 +203,8 @@ fn costs_and_first_window_at_the_word_limit() {
          startAt : expr -> cursor depth = x =>
            beginExpr depth rho zero zero (tree x) suffix (ready empty start).
          endAt : expr -> cursor depth = x => {held}.
+         rest = {path}.
+         saved = {witness}.
          events : visits depth = {}.
          offset = {offset}.
          seenAt : expr -> receipt depth = x => logged offset (endAt x) events.
@@ -174,8 +217,8 @@ fn costs_and_first_window_at_the_word_limit() {
              (fst (prepareExprOK depth rho zero zero (copy x)))
              (fst (prepareExprOK depth rho zero zero x)).
          target : type =
-           (programCosts {subtree} suffix b{count} d{height} &
-            programCosts (bin e{right} e{first}) suffix b{count} d{lower}) &
+           ((programCosts {subtree} suffix b{count} d{height} &
+            programCosts (bin e{right} e{first}) suffix b{count} d{lower}) & pathCount rest b{remaining}) &
            (pi (w x : expr). window x x).
          %query target.",
             labels.text,
@@ -194,7 +237,7 @@ fn costs_and_first_window_at_the_word_limit() {
         )
     };
     let claim = format!(
-        "%check <<{}, {}>,
+        "%check <<<{}, {}>, saved>,
            x => twice x (y => window x y)
              <refl (receipt depth) (seenAt (copy (copy x))),
              <refl (receipt depth) (seenAt (copy (copy x))),
@@ -204,20 +247,22 @@ fn costs_and_first_window_at_the_word_limit() {
     );
     let original = format!("(tree e{rest})");
     let reassociated = format!("(bin (bin e{first} e{second}) e{rest})");
-    let good = source(total, peak, &original, &probes);
+    let good = source(total, peak, len, &original, &probes);
     let imports = modules(&good).unwrap();
     let checked = imports.checked(4_000_000).unwrap();
     let graph = checked.clone().compile_proof(&good, &claim).unwrap();
     // Drop the high bit while leaving the low digits untouched.
-    let changed_count = source(total / 2, peak, &original, &probes);
-    let changed_peak = source(total, lower, &original, &probes);
-    let changed_shape = source(total, peak, &reassociated, &probes);
+    let changed_count = source(total / 2, peak, len, &original, &probes);
+    let changed_peak = source(total, lower, len, &original, &probes);
+    let counted_load = source(total, peak, len + 1, &original, &probes);
+    let changed_shape = source(total, peak, len, &reassociated, &probes);
     probes.swap(0, 1);
-    let changed_events = source(total, peak, &original, &probes);
+    let changed_events = source(total, peak, len, &original, &probes);
     for proof in [claim, graph] {
         assert_eq!(checked.clone().replay(&good, &proof).unwrap(), 1);
         for bad in [
             &changed_count,
+            &counted_load,
             &changed_peak,
             &changed_shape,
             &changed_events,
@@ -225,5 +270,94 @@ fn costs_and_first_window_at_the_word_limit() {
             let err = checked.clone().replay(bad, &proof).unwrap_err();
             assert!(err.contains("type mismatch"), "{err}");
         }
+    }
+}
+
+#[test]
+fn every_held_load_excludes_itself_from_the_remaining_tape() {
+    let w = Word::small;
+    let mut pool = Pool::new();
+    let x = Var(w(3));
+    let y = Var(w(1));
+    let pair = Bin(&x, &y);
+    let term = Bin(&pair, &x);
+    let tree = Bin(&term, &term);
+    let tail = [Load(w(5)), Add, Load(w(6)), Add];
+    let client = Successive {
+        segment: [
+            Load(w(7)),
+            Add,
+            Load(w(8)),
+            Add,
+            Load(w(3)),
+            Add,
+            Load(w(1)),
+        ],
+    };
+    let mut tape = Vec::new();
+    tree.compile_into(&pool, &mut tape).unwrap();
+    tape.extend_from_slice(&tail);
+    let plan = tree.prepare(&pool, &tail, tape.len()).unwrap();
+    let mut session = Session::from_prepared(&mut pool, &client, plan, 0, vec![], vec![]);
+    let mut labels = Labels::default();
+    let mut goals = String::new();
+    let mut claims = String::new();
+    let mut reads = 0;
+    for segment in [tape.as_slice(), &client.segment] {
+        for (pos, &op) in segment.iter().enumerate() {
+            let Load(i) = op else { continue };
+            let pause = session
+                .advance_to(Limits {
+                    replies: 1,
+                    reads,
+                    commands: 1,
+                })
+                .unwrap();
+            let Reason::Load {
+                address, suffix, ..
+            } = pause.reason
+            else {
+                panic!("expected load at instruction {pos}")
+            };
+            assert!(i == address);
+            let actual = suffix.len();
+            let expected = &segment[pos + 1..];
+            assert!(suffix.clone().eq(expected.iter().copied()));
+            let (k, proof) = labels.remainder(pause.pool, suffix);
+            let tape = code(pause.pool, expected);
+            writeln!(
+                labels.text,
+                "path{reads} = {k}.
+                 tape{reads} = {tape}.
+                 exact{reads} : eq code (flatten path{reads}) tape{reads} = refl code tape{reads}.
+                 saved{reads} = {proof}."
+            )
+            .unwrap();
+            writeln!(goals, "%query sized tape{reads} b{actual}.").unwrap();
+            writeln!(
+                claims,
+                "%check remainingSize path{reads} b{actual} saved{reads} :
+                   sized tape{reads} b{actual}."
+            )
+            .unwrap();
+            reads += 1;
+        }
+    }
+    let source = format!(
+        "%import Caller. %open Caller.
+         %import CountBits. %open CountBits.
+         %import SharedCount. %open SharedCount.
+         %import CursorCode. %open CursorCode.
+         %import CursorCount. %open CursorCount.
+         %use foundation.
+         {}
+         {goals}",
+        labels.text
+    );
+    let imports = modules(&source).unwrap();
+    let checked = imports.checked(3_000_000).unwrap();
+    let graph = checked.clone().compile_proof(&source, &claims).unwrap();
+    for proof in [claims, graph] {
+        assert_eq!(checked.clone().replay(&source, &proof).unwrap(), reads);
     }
 }
