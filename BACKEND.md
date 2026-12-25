@@ -124,19 +124,15 @@ This experiment produces a public derivation, without a commitment or
 succinct proof.
 
 [IndexEvents.lean](formal/IndexEvents.lean) checks the decoded source,
-graph and event rows. `No.IndexEvents.sound` recovers quantitative
-evidence for the supplied code and goal under unrestricted global
-assumptions. Lean checks the rows and independently verifies the program
-reconstructed from the graph.
-
-[The replay proof](formal/EventUsage.lean) uses only the decoded
-statement and successful row replay. At each completed term, one reading
-of its graph node checks at the normalized row type and uses the recorded
-linear footprint. At the root, `No.IndexEvents.witness_typed` recovers a
-reading that checks at the public goal with an empty residual.
-The separate scope check for proof annotations, equality with the
-independently reconstructed program and equivalence with Rust's parser,
-interning and traversal remain open.
+graph and event rows. The graph annotator enforces scope and expansion
+limits. Replay establishes typing and resource use for the same term.
+[The replay proof](formal/EventUsage.lean) derives a reading of each
+completed term at its normalized row type, with exactly its recorded
+linear footprint. At the root, `No.IndexEvents.witness_agrees` identifies
+that reading with the graph annotator's result whenever annotation
+succeeds. `No.IndexEvents.validate_eq` proves that omitting a second
+typing and usage check preserves the answer for every input.
+Equivalence with Rust's parser, interning and traversal remains open.
 
 ### Natural indices
 
@@ -214,10 +210,22 @@ additive pairs account for the linear subject and handlers.
 
 Each block must have at least one constructor. Each constructor must
 return the fully applied family, and recursion is allowed only through
-direct fields. These checks also apply to unused constructors. The
-indexed `vec` block in [data.no](examples/data.no) infers erased
-parameters for `A` and `N`. In signatures containing a data block,
-write the parameter binders of ordinary declarations explicitly.
+direct fields. These checks also apply to unused constructors.
+
+The indexed `vec` block in [data.no](examples/data.no) infers erased
+parameters `A` then `N` for `cons`. A
+[named order](LF.md#named-inferred-parameters) puts the length first.
+
+```no
+cons : pi {N A}. A -o vec N A -o vec (add N 1) A.
+```
+
+The event reader infers independent natural and type parameters in
+constructor and ordinary object signatures. It checks the actual binder
+order in the graph. Switching the order requires a new graph for a use
+of `cons`. Even when two parameters have the same domain and the generated
+case type stays unchanged, the plan binds their uses in constructor results.
+
 Constructor fields become explicit handler arguments in declaration
 order. Dependent cases (`_caseDep`) and induction (`_ind`) remain outside
 the event fragment. Event acceptance checks typing and resource use

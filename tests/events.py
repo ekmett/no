@@ -142,6 +142,38 @@ with tempfile.TemporaryDirectory() as tmp:
     reject_judgment(rows)
     trace(source, "one = a x => cons x nil.")
 
+    # Ordering directives can put the length before the element type.
+    # Grouping, partial order and typed binders elaborate to the same DAG.
+    def ordered_cons(prefix):
+        return vec.replace("cons :", f"cons : {prefix}") + goal
+
+    source.write_text(ordered_cons("pi {N A}."))
+    one = "one = a x => cons {0} {a} x nil."
+    rows = trace(source, one)
+    graph = dag.read_text()
+    for order in ("pi {N}.", "pi {N}. pi {A}.", "{0 N : nat} -> {0 A : type} ->"):
+        source.write_text(ordered_cons(order))
+        assert trace(source, one) == rows and dag.read_text() == graph
+    source.write_text(ordered_cons("pi {A N}."))
+    reject_judgment(rows)
+
+    # A listed name hides a global, including a family in argument position.
+    # A nearer explicit binder in the function argument still wins.
+    tags = "tag : nat -> type -> type. n : type. a : nat -> type. "
+    signature = "put : pi {n a}. a -o (pi (0 n : type). n -o n) -> tag n a. "
+    want = "%synth use : nat -o tag 3 nat."
+    proof = "use = x => put {3} {nat} x (b y => y)."
+    source.write_text(tags + signature + want)
+    rows = trace(source, proof)
+    graph = dag.read_text()
+    for declarations in (vec + signature, signature + vec):
+        source.write_text(tags + declarations + want)
+        assert trace(source, proof) == rows and dag.read_text() == graph
+    for bad in ("pi {}. A", "pi {_}. A", "pi {A}. pi {A}. A", "pi {N}. A -o A",
+                "pi {a}. pi (0 a : type). a -o a", "pi {n}. n -o tag n n"):
+        source.write_text(tags + signature + vec + f" unused : {bad}. " + want)
+        reject_judgment(rows)
+
     # General induction and motives depending on the subject remain
     # valid LF evidence outside the nondependent event fragment.
     for name, body in [
@@ -164,13 +196,14 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(prefix + bad + " %end." + goal)
         reject_judgment(rows)
 
+    # First-order free parameters are inferred even in unused declarations.
+    source.write_text(prefix + "c : tree. %end. unused : A -o A." + goal)
+    trace(source, take)
     # Even unused declarations must be in the fragment. These valid LF
-    # examples erase an arbitrary object, index by a tree or infer an
-    # ordinary declaration's type parameter outside a constructor.
+    # examples erase an arbitrary object or index by a tree.
     for extra in ("c : pi (0 i : int). tree. %end.",
                   "c : tree. %end. unused : pi (0 i : int). tree.",
-                  "c : tree. %end. unused : tree -> type.",
-                  "c : tree. %end. unused : A -o A."):
+                  "c : tree. %end. unused : tree -> type."):
         source.write_text(prefix + extra + goal)
         outside_fragment(take)
     # The event reader needs a self-contained data signature.

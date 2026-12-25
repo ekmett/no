@@ -153,12 +153,12 @@ inductive Reads (g : Graph) : Roles → Nat → Proof → Prop where
   | cases : g.code k = some (.cases i j l) → Reads g d i x → Reads g d j f →
       Reads g d l h → Reads g d k (.cases a b x f h)
 
-private structure Fragment (g : Graph) (ks : Roles) (id : Nat) where
+structure Fragment (g : Graph) (ks : Roles) (id : Nat) where
   ty : Ty
   term : Proof
   source : Reads g ks id term
 
-private def value (g : Graph) (ks : Roles) (id : Nat) : Option (Fragment g ks id) :=
+def value (g : Graph) (ks : Roles) (id : Nat) : Option (Fragment g ks id) :=
   match h : argument g ks id with
   | some (.var i) => some ⟨.base .nat,.natural (.var i),.natural h⟩
   | some (.lit n) => some ⟨.base .nat,.natural (.lit n),.natural h⟩
@@ -220,7 +220,11 @@ theorem strengthen_iff (a b : Ty) : strengthen? b = some a ↔ b = weaken a := b
   · rintro rfl
     simp [inst_weaken]
 
-private def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Nat) → Option Ty →
+def pairGoals : Option Ty → Option Ty × Option Ty
+  | some (.both a b) => (some a,some b)
+  | _ => (none,none)
+
+def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Nat) → Option Ty →
     Option (Fragment g ks id)
   | 0,_,_,_,_ => none
   | fuel+1,ks,Γ,id,expected => do
@@ -277,9 +281,7 @@ private def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Na
           return ⟨result,.app q (.base .nat) f.term x.term,.app h f.source x.source⟩
       | _ => failure
     | some (.pair i j) =>
-      let (l,r) := match expected with
-        | some (.both a b) => (some a,some b)
-        | _ => (none,none)
+      let (l,r) := pairGoals expected
       let x ← annotate g fuel ks Γ i l
       let y ← annotate g fuel ks Γ j r
       guard (inBounds (.both x.ty y.ty))
@@ -638,23 +640,15 @@ def witness (s : Statement) (rows : String) : Option (List Nat) := do
   guard (last.code = s.graph.root ∧ last.accepts s.target = true ∧ last.uses = [])
   return inputs
 
+-- Annotation still checks scope and the expansion bounds. Row replay
+-- establishes typing and usage for that same term (EventUsage.lean).
 def validate (rows dag source : String) : Bool :=
   (do
     let s ← statement (← header source) dag
-    let p ← program s
-    let _ ← witness s rows
-    pure (verify s.globals s.goal p.term)) == some true
-
-theorem sound {rows dag source} (ok : validate rows dag source = true) :
-    ∃ h s p, header source = some h ∧ statement h dag = some s ∧
-      program s = some p ∧ (witness s rows).isSome ∧
-      Reads s.graph [] s.graph.root p.term ∧ verify s.globals s.goal p.term = true := by
-  simp [validate,Option.bind_eq_some_iff] at ok
-  obtain ⟨h,src,s,stmt,p,built,⟨_,record⟩,checked⟩ := ok
-  exact ⟨h,s,p,src,stmt,built,by simp [record],p.source,checked⟩
+    let _ ← program s
+    witness s rows).isSome
 
 #print axioms motiveArg_iff
 #print axioms strengthen_iff
 #print axioms verified
-#print axioms sound
 end No.IndexEvents

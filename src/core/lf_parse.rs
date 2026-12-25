@@ -1142,20 +1142,7 @@ impl Parser {
                 return Err("search AIR expects opaque declarations".to_string());
             }
             if let Some(ids) = &mut declarations {
-                if data {
-                    // The independent reader infers constructor indices
-                    // by first occurrence. An explicit ordering directive
-                    // would prescribe a different telescope.
-                    if self.tokens[start..self.at]
-                        .windows(2)
-                        .any(|w| w[0].text == "pi" && w[1].text == "{")
-                    {
-                        return Err("event constructors infer parameters in first-use order".into());
-                    }
-                } else {
-                    if !self.inferred.is_empty() {
-                        return Err("event data signatures require explicit parameters outside constructors".into());
-                    }
+                if !data {
                     ids.push(k.lookup(&name)?);
                 }
             }

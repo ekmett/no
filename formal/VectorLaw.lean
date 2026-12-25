@@ -1,4 +1,4 @@
-import IndexEvents
+import EventUsage
 
 /- Element semantics for an erased application of the abstract vector library.
    A checked type establishes which declarations may occupy the five roles.
@@ -12,6 +12,31 @@ inductive Role where
 
 private def vec (v : Nat) (n : Ix) (a : Ty) : Ty := .family v (.nat n (.ty a .nil))
 
+-- Only for role comparison, look under leading type binders for the
+-- erased length. Its index lives on a separate stack. Leave every type
+-- binder and every reference in the body in its original order.
+def lengthBody : Ty → Option Ty
+  | .pi .zero b => some b
+  | .allTy b => return .allTy (← lengthBody b)
+  | _ => none
+
+-- The matched prefix contains exactly these type binders before the
+-- length. No live, natural or motive binder can move across it.
+theorem lengthBody_exact {t b} (ok : lengthBody t = some b) :
+    ∃ n a, t = Nat.repeat Ty.allTy n (.pi .zero a) ∧ b = Nat.repeat Ty.allTy n a := by
+  cases t with
+  | pi q a =>
+    cases q <;> simp [lengthBody] at ok
+    subst b
+    exact ⟨0,a,rfl,rfl⟩
+  | allTy a =>
+    obtain ⟨c,read,eq⟩ := Option.bind_eq_some_iff.mp ok
+    cases eq
+    obtain ⟨n,d,hd,rfl⟩ := lengthBody_exact read
+    exact ⟨n+1,d,congrArg Ty.allTy hd,rfl⟩
+  | _ => simp [lengthBody] at ok
+termination_by structural t
+
 -- v is the family key read from the goal. The three variable stacks
 -- in the signatures count naturals, types and motives independently.
 private def classify (v : Nat) (t : Ty) : Option Role :=
@@ -22,13 +47,14 @@ private def classify (v : Nat) (t : Ty) : Option Role :=
   let P := Ty.motive 0
   let binary := Ty.arr .one (.tvar 2) (.arr .one (.tvar 1) a)
   let step := Ty.pi .zero (.arr .one a (.arr .one (P n) (P next)))
+  let indexed := lengthBody t
   if t = .allTy (V (.lit 0) a) then some .nil
-  else if t = .pi .zero (.allTy (.arr .one a (.arr .one (V n a) (V next a)))) then some .cons
+  else if indexed = some (.allTy (.arr .one a (.arr .one (V n a) (V next a)))) then some .cons
   else if t = .pi .many (.allTy (.arr .many a (V n a))) ∨
           t = .pi .one (.allTy (.arr .many a (V n a))) then some .replicate
-  else if t = .pi .zero (.allTy (.allTy (.allTy (.arr .many binary
+  else if indexed = some (.allTy (.allTy (.allTy (.arr .many binary
       (.arr .one (V n (.tvar 2)) (.arr .one (V n (.tvar 1)) (V n a))))))) then some .zipWith
-  else if t = .pi .zero (.allTy (.arr .one (V n a) (.allMotive
+  else if indexed = some (.allTy (.arr .one (V n a) (.allMotive
       (.arr .one (P (.lit 0)) (.arr .many step (P n)))))) then some .fold
   else none
 
@@ -336,6 +362,7 @@ theorem checked {trace dag source} (ok : validate trace dag source = true)
   rw [proj,Option.bind_some,← run_normalize law, norm]
   exact elements law x
 
+#print axioms lengthBody_exact
 #print axioms lists_lawful
 #print axioms rebuild
 #print axioms normalize_size

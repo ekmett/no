@@ -1,5 +1,6 @@
 """Check the element law against synthesized and separately replayed LF graphs."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,19 @@ with tempfile.TemporaryDirectory() as tmp:
     # The motive binder in fold hides this unused global type.
     check("p : type.\n" + original, proof=answer)
 
+    # The generated constructors bind A,N by first use. Asking for N,A
+    # instead gives the same live operations after LF replay.
+    vec = re.search(r"%data vec\b.*?%end\.", (stock.parent / "data.no").read_text(), re.S)[0]
+    library = original[original.index("replicate :"):]
+    check(vec + "\n" + library)
+    check(vec.replace("cons :", "cons : pi {N A}.") + "\n" + library)
+
+    # The erased length can occur between types. Keep the order among
+    # the three type arguments, which selects inputs and output.
+    shuffled = re.sub(r"zipWith :.*?\.", "zipWith : pi {A N}. (A -o B -o C) -> "
+                      "vec N A -o vec N B -o vec N C.", library, count=1, flags=re.S)
+    check(vec + "\n" + shuffled)
+
     # Shift both family and object numbers, permute the declarations, rename all heads.
     before, rest = original.split("nil :", 1)
     empty, rest = rest.split("cons :", 1)
@@ -80,6 +94,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(original.replace("%synth", snoc + "%synth"), "outside", term(columns("x", cons="snoc")))
     # Even when the live syntax is unchanged, check the primitive's full type.
     check(original.replace("b -o c) ->", "b -o c) -o"), "outside", answer)
+    check(original.replace("a b c : type", "b a c : type"), "outside", answer)
     check(original.replace("vec m (vec n a).", "vec n (vec m a)."), "outside")
 
     # The same live tree with the other width grade needs its own LF trace.

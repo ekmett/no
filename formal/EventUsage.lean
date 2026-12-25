@@ -1,4 +1,5 @@
 import EventClosed
+import EventReadback
 import IndexNormal
 
 /- Each replayed term has one graph reading that checks at its
@@ -14,13 +15,16 @@ private def roles (cs : Scope) := cs.map Binding.role
 private def grades (s : Statement) (cs : Scope) :=
   cs.map (fun b => (b.role,b.grade)) ++ Index.signature s.globals
 
-def context (s : Statement) (cs : Scope) :=
-  (cs.filterMap Binding.ty).map normal ++ s.globals
+private def rawContext (s : Statement) (cs : Scope) :=
+  cs.filterMap Binding.ty ++ s.declarations
+
+def context (s : Statement) (cs : Scope) := (rawContext s cs).map normal
 
 private structure Public (s : Statement) : Prop where
   var : ∀ {k i}, s.graph.code k = some (.var i) → s.graph.index k = some (.var i)
   lit : ∀ {k n}, s.graph.index k = some (.lit n) → n < 2^256
-  fixed : ∀ ν τ κ, s.globals.map (renAll ν τ κ) = s.globals
+  num : ∀ {k n}, s.graph.index k = some (.lit n) → s.graph.code k = none
+  fixed : ∀ ν τ κ, s.declarations.map (renAll ν τ κ) = s.declarations
 
 private def Sorted (cs : Scope) :=
   ∀ b ∈ cs, b.ty.isSome = (b.role == .proof)
@@ -30,9 +34,16 @@ private def Sorted (cs : Scope) :=
 private def Fresh (cs : Scope) (n : Nat) :=
   (slots cs).Nodup ∧ (∀ k ∈ slots cs, k ≤ n) ∧ Sorted cs
 
-private def Recorded (s : Statement) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesList) :=
+private def Recorded (s : Statement) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesList)
+    (p : Proof → Prop) :=
   ∃ e, Reads s.graph (roles cs) k e ∧ check (context s cs) (normal a) e = true ∧
-    Uses (e.flow (grades s cs)) (budget (slots cs) xs)
+    Uses (e.flow (grades s cs)) (budget (slots cs) xs) ∧ p e
+
+private def Term (s : Statement) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesList) (accept : Ty → Bool) :=
+  Recorded s cs k a xs fun e => Agrees s.graph (roles cs) (rawContext s cs) k a e accept
+
+private def Handler (s : Statement) (cs : Scope) (k : Nat) (a : Ty) (xs : UsesList) :=
+  Recorded s cs k a xs (Checks s.graph (roles cs) (rawContext s cs) k a)
 
 -- Checking may demand the exact raw annotation. Synthesis may allow
 -- conversion. Both imply the same normalized type.
@@ -42,9 +53,9 @@ private def Matches (a : Ty) (accept : Ty → Bool) :=
 private def Valid (s : Statement) (n : Nat) : Entry → Prop
   | .bind cs => Fresh cs n
   | .ty (.arr _ a _) => a ≠ .base .nat
-  | .term cs o => Recorded s cs o.code o.ty o.uses ∧ Matches o.ty o.accepts
-  | .handler cs o => Recorded s cs o.code o.ty o.uses
-  | .arms cs _ l r => Recorded s cs l.code l.ty l.uses ∧ Recorded s cs r.code r.ty l.uses
+  | .term cs o => Term s cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts
+  | .handler cs o => Handler s cs o.code o.ty o.uses
+  | .arms cs _ l r => Handler s cs l.code l.ty l.uses ∧ Handler s cs r.code r.ty l.uses
   | .arg cs k q x xs => argument s.graph (roles cs) k = some x ∧
       Uses (Quantitative.arg q (x.flow (grades s cs))) (budget (slots cs) xs)
   | _ => True
@@ -56,7 +67,7 @@ variable {s : Statement} {cs : Scope} {db : Table} {i j k n : Nat} {o : Result}
   {e : Entry} {r : Row} {b : Binding} {xs ys zs : UsesList} {q : Grade}
 
 private theorem Good.term (good : Good s db) (read : termAt db cs i = some o) :
-    Recorded s cs o.code o.ty o.uses ∧ Matches o.ty o.accepts := by
+    Term s cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts := by
   simp [termAt,guard,Option.bind_eq_some_iff] at read
   obtain ⟨d,hit,h⟩ := read
   cases d <;> try contradiction
@@ -245,7 +256,7 @@ private theorem index_count (sorted : Sorted cs) :
 
 private theorem object_type {a} (sorted : Sorted cs) (hit : cs[i]? = some b)
     (ty : b.ty = some a) :
-    (context s cs)[((roles cs).take i).count .proof]? = some (normal a) := by
+    (rawContext s cs)[((roles cs).take i).count .proof]? = some a := by
   induction cs generalizing i with
   | nil => simp at hit
   | cons x cs ih =>
@@ -253,16 +264,21 @@ private theorem object_type {a} (sorted : Sorted cs) (hit : cs[i]? = some b)
     cases i with
     | zero =>
       simp at hit; subst x
-      simp [context,ty]
+      simp [rawContext,ty]
     | succ i =>
       have tail := ih (fun b h => sorted b (by simp [h])) (i:=i) (by simpa using hit)
       cases ht : x.ty <;> cases h : x.role <;>
-        simp [context,roles,ht,h] at tail top ⊢ <;> exact tail
+        simp [rawContext,roles,ht,h] at tail top ⊢ <;> exact tail
 
 private theorem context_shift (graph : Public s) (ν τ κ cs) :
-    ((cs.map fun b : Binding => { b with ty := b.ty.map (renAll ν τ κ) }).filterMap Binding.ty).map normal ++
-      s.globals = (context s cs).map (renAll ν τ κ) := by
-  simp [context,List.filterMap_map,List.map_filterMap,Function.comp_def,normal_renAll,graph.fixed]
+    rawContext s (cs.map fun b : Binding => { b with ty := b.ty.map (renAll ν τ κ) }) =
+      (rawContext s cs).map (renAll ν τ κ) := by
+  simp [rawContext,List.filterMap_map,List.map_filterMap,Function.comp_def,graph.fixed]
+
+private theorem extend_context (graph : Public s) (ν τ κ cs) :
+    context s (cs.map fun b : Binding => { b with ty := b.ty.map (renAll ν τ κ) }) =
+      (context s cs).map (renAll ν τ κ) := by
+  simp [context,context_shift graph,Function.comp_def,normal_renAll]
 
 private theorem normal_nat (a : Ty) : normal a = .base .nat ↔ a = .base .nat := by
   cases a <;> simp [normal]
@@ -296,14 +312,14 @@ private theorem accepts_normal (r a) : Matches a (accepts r a) := by
   cases r <;> simp [accepts] at ok <;> simp [ok]
 
 private theorem saved_as {a demand} (ok : save db r cs a xs demand = some e)
-    (fact : Recorded s cs r.code a xs) (eqTy : Matches a demand) :
+    (fact : Term s cs r.code a xs demand) (eqTy : Matches a demand) :
     Valid s (db.size+1) e := by
   simp [save,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,_,_,_,rfl⟩ := ok
   exact ⟨fact,eqTy⟩
 
 private theorem saved {a rule} (ok : save db r cs a xs (accepts rule a) = some e)
-    (fact : Recorded s cs r.code a xs) : Valid s (db.size+1) e :=
+    (fact : Term s cs r.code a xs (accepts rule a)) : Valid s (db.size+1) e :=
   saved_as ok fact (accepts_normal rule a)
 
 private theorem abstract_valid (graph : Public s) (good : Good s db) (ok : abstractRow s db r cs = some e) :
@@ -313,31 +329,43 @@ private theorem abstract_valid (graph : Public s) (good : Good s db) (ok : abstr
   split at out <;> simp [Option.bind_eq_some_iff] at out
   all_goals
     obtain ⟨_,env,rfl,body,hit,⟨src,demand⟩,xs,drop,emit⟩ := out
-    obtain ⟨⟨p,read,typed,used⟩,eqTy⟩ := good.term hit
+    obtain ⟨⟨p,read,typed,used,ident⟩,eqTy⟩ := good.term hit
     rw [eqTy _ demand] at typed
     have done := scoped_use (good.env env) used drop
-    simp only [roles_extend,grades_extend] at read done
+    have agrees : Checks s.graph _ _ _ _ _ := ident.checks demand
+    simp only [roles_extend,grades_extend] at read done agrees
+    rename_i rule
+    rw [rule] at emit
     apply saved emit
-  · rename_i q d b _
-    refine ⟨.lam q p,.lam src read,?_,done⟩
+  · rename_i q d b
+    refine ⟨.lam q p,.lam src read,?_,done,Agrees.abstraction src (.lam agrees)⟩
     simp [normal,arrow,normal_nat,good.domain decl,check]
     exact typed
-  · rename_i q b _
-    refine ⟨.intro q p,.intro src read,?_,done⟩
-    simp [normal,check]
-    unfold weaken ren
-    rw [← context_shift graph Nat.succ id id]
-    exact typed
-  · refine ⟨_,.introTy src read,?_,done⟩
-    simp only [normal,check]
-    unfold weakenTy ren
-    rw [← context_shift graph id Nat.succ id]
-    exact typed
-  · refine ⟨_,.introMotive src read,?_,done⟩
-    simp only [normal,check]
-    unfold weakenMotive
-    rw [← context_shift graph id id Nat.succ]
-    exact typed
+  · rename_i q b
+    refine ⟨.intro q p,.intro src read,?_,done,Agrees.abstraction src (.intro ?_)⟩
+    · simp [normal,check]
+      unfold weaken ren
+      rw [← extend_context graph Nat.succ id id]
+      exact typed
+    · unfold weaken ren
+      rw [← context_shift graph Nat.succ id id]
+      exact agrees
+  · refine ⟨_,.introTy src read,?_,done,Agrees.abstraction src (.ty ?_)⟩
+    · simp [normal,check]
+      unfold weakenTy ren
+      rw [← extend_context graph id Nat.succ id]
+      exact typed
+    · unfold weakenTy ren
+      rw [← context_shift graph id Nat.succ id]
+      exact agrees
+  · refine ⟨_,.introMotive src read,?_,done,Agrees.abstraction src (.motive ?_)⟩
+    · simp [normal,check]
+      unfold weakenMotive
+      rw [← extend_context graph id id Nat.succ]
+      exact typed
+    · unfold weakenMotive
+      rw [← context_shift graph id id Nat.succ]
+      exact agrees
 
 private theorem arg_valid (fresh : Fresh cs db.size)
     (ok : argRow s.graph db r cs = some e) : Valid s (db.size+1) e := by
@@ -429,116 +457,129 @@ private theorem step_valid (graph : Public s) (good : Good s db)
     obtain ⟨b,hit,⟨_,live⟩,save⟩ := out
     have used := local_use s fresh hit live
     cases role : b.role <;> simp [role,Option.bind_eq_some_iff] at save used
-    · refine saved save ⟨.natural (.var (((roles cs).take i).count Kind.index)),.natural ?_,rfl,used⟩
-      simp [argument,graph.var node,readIx,roles,hit,role,guard,arithmetic]
+    · have arg : argument s.graph (roles cs) r.code =
+          some (.var (((roles cs).take i).count .index)) := by
+        simp [argument,graph.var node,readIx,roles,hit,role,guard,arithmetic]
+      exact saved save ⟨_,.natural arg,rfl,used,
+        Agrees.natural (.inr ⟨i,node,by simp [roles,hit,role]⟩) arg⟩
     · obtain ⟨_,type,ok⟩ := save
-      exact saved ok ⟨_,.var node (by simp [roles,hit,role]),
-        decide_eq_true (object_type fresh.2.2 hit type),used⟩
+      have pos := object_type (s:=s) fresh.2.2 hit type
+      have proof : (roles cs)[i]? = some .proof := by simp [roles,hit,role]
+      exact saved ok ⟨_,.var node proof,by simp [check,context,pos],used,Agrees.var node proof pos⟩
   case global =>
     obtain ⟨_,node,out⟩ := next
     split at out <;> try contradiction
     obtain ⟨_,hit,save⟩ := Option.bind_eq_some_iff.mp out
-    refine saved save ⟨_,.global node,?_,?_⟩
-    · simp [check,context,index_count fresh.2.2,List.getElem?_append_right,
-        Statement.globals,hit]
-    rw [Proof.flow,global_use s cs (by simpa [Statement.globals] using
-      (List.getElem?_eq_some_iff.mp hit).choose),CheckEvents.empty]
-    exact .skip
+    refine saved save ⟨_,.global node,?_,?_,Agrees.global node ?_⟩
+    · simp [check,context,rawContext,index_count fresh.2.2,List.getElem?_append_right,hit]
+    · rw [Proof.flow,global_use s cs (by simpa [Statement.globals] using
+        (List.getElem?_eq_some_iff.mp hit).choose),CheckEvents.empty]
+      exact .skip
+    · simp [rawContext,index_count fresh.2.2,List.getElem?_append_right,hit]
   case num =>
     obtain ⟨_,node,out⟩ := next
     split at out <;> try contradiction
     rename_i n
-    refine saved out ⟨.natural (.lit n),.natural ?_,rfl,?_⟩
-    · simp [argument,node,readIx,arithmetic,guard,graph.lit node]
-    · rw [CheckEvents.empty]; exact .skip
+    have arg : argument s.graph (roles cs) r.code = some (.lit n) := by
+      simp [argument,node,readIx,arithmetic,guard,graph.lit node]
+    refine saved out ⟨_,.natural arg,rfl,?_,Agrees.natural (.inl (graph.num node)) arg⟩
+    rw [CheckEvents.empty]; exact .skip
   case app =>
     obtain ⟨_,fn,_,arg,src,out⟩ := next
-    obtain ⟨⟨f,sf,tf,uf⟩,_⟩ := good.term fn
-    obtain ⟨⟨x,sx,tx,ux⟩,eqTy⟩ := good.term arg
+    obtain ⟨⟨f,sf,tf,uf,af⟩,_⟩ := good.term fn
+    obtain ⟨⟨x,sx,tx,ux,ax⟩,eqTy⟩ := good.term arg
     split at out <;> simp [Option.bind_eq_some_iff] at out
     · rename_i q a b eq
       obtain ⟨⟨demand,allowed⟩,_,join,save⟩ := out
-      rw [eq] at tf
+      rw [eq] at tf af
       rw [eqTy _ demand] at tx
       exact saved save ⟨.app q (normal a) f x,.app src sf sx,
-        Bool.and_eq_true_iff.mpr ⟨tf,tx⟩,joined uf (argument_use ux allowed) join⟩
+        Bool.and_eq_true_iff.mpr ⟨tf,tx⟩,joined uf (argument_use ux allowed) join,
+        Agrees.application src af (.app (ax.checks demand))⟩
     · rename_i q b eq
-      obtain ⟨_,_,indep,⟨demand,allowed⟩,_,join,save⟩ := out
+      rw [eq] at af
+      obtain ⟨⟨_,absent⟩,_,indep,⟨demand,allowed⟩,_,join,save⟩ := out
       rw [eq,(strengthen_iff _ _).mp indep,normal,weaken,normal_ren] at tf
       rw [eqTy _ demand] at tx
       exact saved save ⟨.app q (.base .nat) f x,.app src sf sx,
-        Bool.and_eq_true_iff.mpr ⟨tf,tx⟩,joined uf (argument_use ux allowed) join⟩
+        Bool.and_eq_true_iff.mpr ⟨tf,tx⟩,joined uf (argument_use ux allowed) join,
+        Agrees.application src af (.valueApp (ax.checks demand) absent indep)⟩
   case napp =>
     obtain ⟨_,fn,out⟩ := next
-    obtain ⟨⟨f,sf,tf,uf⟩,_⟩ := good.term fn
+    obtain ⟨⟨f,sf,tf,uf,af⟩,_⟩ := good.term fn
     split at out <;> try contradiction
     rename_i q b eq
-    rw [eq] at tf
+    rw [eq] at tf af
     obtain ⟨_,hit,more⟩ := Option.bind_eq_some_iff.mp out
     split at more <;> try contradiction
     simp [Option.bind_eq_some_iff] at more
     obtain ⟨⟨rfl,rfl,src⟩,_,instantiated,_,join,save⟩ := more
     obtain ⟨arg,used⟩ := good hit
+    refine saved save ⟨.atNat q (normal b) f _,.atNat src sf arg,?_,joined uf used join,
+      Agrees.application src af (.atNat arg instantiated)⟩
     simp [specializeNat,guard,Option.bind_eq_some_iff] at instantiated
     obtain ⟨_,_,rfl⟩ := instantiated
-    refine saved save ⟨.atNat q (normal b) f _,.atNat src sf arg,?_,joined uf used join⟩
     exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_inst],tf⟩
   case inst | minst =>
     obtain ⟨_,fn,out⟩ := next
-    obtain ⟨⟨f,sf,tf,uf⟩,_⟩ := good.term fn
+    obtain ⟨⟨f,sf,tf,uf,af⟩,_⟩ := good.term fn
     split at out <;> try contradiction
     rename_i b eq
-    rw [eq] at tf
+    rw [eq] at tf af
     obtain ⟨_,node,more⟩ := Option.bind_eq_some_iff.mp out
     split at more <;> try contradiction
     simp [Option.bind_eq_some_iff] at more
     obtain ⟨a,_,⟨rfl,arg⟩,_,instantiated,save⟩ := more
     first
-    | refine saved save ⟨.atTy (normal b) a f,.atTy node sf arg,?_,uf⟩
+    | refine saved save ⟨.atTy (normal b) a f,.atTy node sf arg,?_,uf,
+        Agrees.application node af (.atTy arg instantiated)⟩
       simp [specializeTy,guard,Option.bind_eq_some_iff] at instantiated
       obtain ⟨_,_,rfl⟩ := instantiated
       exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_rebind,normal_instTy],tf⟩
-    | refine saved save ⟨.atMotive (normal b) a f,.atMotive node sf arg,?_,uf⟩
+    | refine saved save ⟨.atMotive (normal b) a f,.atMotive node sf arg,?_,uf,
+        Agrees.application node af (.atMotive arg instantiated)⟩
       simp [specializeMotive,guard,Option.bind_eq_some_iff] at instantiated
       obtain ⟨_,_,rfl⟩ := instantiated
       exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_rebind,normal_instMotive],tf⟩
   case pair =>
     obtain ⟨_,left,_,right,⟨src,same⟩,save⟩ := next
-    obtain ⟨⟨_,sx,tx,ux⟩,mx⟩ := good.term left
-    obtain ⟨⟨_,sy,ty,uy⟩,my⟩ := good.term right
+    obtain ⟨⟨_,sx,tx,ux,ax⟩,mx⟩ := good.term left
+    obtain ⟨⟨_,sy,ty,uy,ay⟩,my⟩ := good.term right
     rw [← same] at uy
-    refine saved_as save ⟨_,.pair src sx sy,Bool.and_eq_true_iff.mpr ⟨tx,ty⟩,.alt ux uy⟩ ?_
+    refine saved_as save ⟨_,.pair src sx sy,Bool.and_eq_true_iff.mpr ⟨tx,ty⟩,.alt ux uy,
+      Agrees.pair src ax ay⟩ ?_
     intro a demand
     cases a <;> try contradiction
     obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp demand
     simp [normal,mx _ l,my _ r]
   case proj first =>
     obtain ⟨_,hit,out⟩ := next
-    obtain ⟨⟨p,read,typed,used⟩,_⟩ := good.term hit
+    obtain ⟨⟨p,read,typed,used,ap⟩,_⟩ := good.term hit
     split at out <;> try contradiction
     rename_i a b eq
-    rw [eq] at typed
+    rw [eq] at typed ap
     simp [Option.bind_eq_some_iff] at out
     obtain ⟨src,save⟩ := out
     cases first
-    · exact saved save ⟨.snd (normal a) p,.snd src read,typed,used⟩
-    · exact saved save ⟨.fst (normal b) p,.fst src read,typed,used⟩
+    · exact saved save ⟨.snd (normal a) p,.snd src read,typed,used,Agrees.proj src ap⟩
+    · exact saved save ⟨.fst (normal b) p,.fst src read,typed,used,Agrees.proj src ap⟩
   case inj first =>
     obtain ⟨_,hit,_,_,out⟩ := next
-    obtain ⟨⟨p,read,typed,used⟩,eqTy⟩ := good.term hit
+    obtain ⟨⟨p,read,typed,used,ap⟩,eqTy⟩ := good.term hit
     split at out <;> try contradiction
+    rename_i l u _
     simp [Option.bind_eq_some_iff] at out
     obtain ⟨⟨src,demand⟩,save⟩ := out
     rw [eqTy _ demand] at typed
     cases first
-    · exact saved save ⟨_,.inr src read,typed,used⟩
-    · exact saved save ⟨_,.inl src read,typed,used⟩
+    · exact saved save ⟨_,.inr src read,typed,used,Agrees.inj (a:=l) (b:=u) src (ap.checks demand)⟩
+    · exact saved save ⟨_,.inl src read,typed,used,Agrees.inj (a:=l) (b:=u) src (ap.checks demand)⟩
   case handler =>
     obtain ⟨_,hit,_,_,_,_,⟨same,demand,_⟩,rfl⟩ := next
-    obtain ⟨⟨p,read,typed,used⟩,eqTy⟩ := good.term hit
+    obtain ⟨⟨p,read,typed,used,ap⟩,eqTy⟩ := good.term hit
     rw [eqTy _ demand] at typed
-    rw [same] at read
-    exact ⟨p,read,typed,used⟩
+    rw [same] at read ap
+    exact ⟨p,read,typed,used,ap.checks demand⟩
   case arms =>
     obtain ⟨_,left,out⟩ := next
     split at out <;> try contradiction
@@ -549,20 +590,22 @@ private theorem step_valid (graph : Public s) (good : Good s db)
     exact ⟨good left,same.symm ▸ good right⟩
   case cases =>
     obtain ⟨_,hit,out⟩ := next
-    obtain ⟨⟨p,read,typed,used⟩,_⟩ := good.term hit
+    obtain ⟨⟨p,read,typed,used,ap⟩,_⟩ := good.term hit
     split at out <;> try contradiction
     rename_i a b eq
-    rw [eq] at typed
+    rw [eq] at typed ap
     obtain ⟨_,arms,more⟩ := Option.bind_eq_some_iff.mp out
     split at more <;> try contradiction
     simp [Option.bind_eq_some_iff] at more
     obtain ⟨_,_,⟨rfl,rfl,src⟩,⟨left,right⟩,_,join,save⟩ := more
-    obtain ⟨⟨l,sl,tl,ul⟩,⟨u,su,tu,uu⟩⟩ := good arms
+    obtain ⟨⟨l,sl,tl,ul,al⟩,⟨u,su,tu,uu,au⟩⟩ := good arms
+    rw [left] at al
+    rw [right] at au
     rw [left,normal_arrow] at tl
     rw [right,normal_arrow] at tu
     exact saved save ⟨.cases (normal a) (normal b) p l u,.cases src read sl su,
       Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨typed,tl⟩,tu⟩,
-      joined used (.alt ul uu) join⟩
+      joined used (.alt ul uu) join,Agrees.cases src ap al au⟩
 
 private theorem Good.push (good : Good s db) (ok : Valid s (db.size+1) e) :
     Good s (db.push e) := by
@@ -590,6 +633,22 @@ private theorem replay {rows : List Row} {before after : Table × List Nat}
     cases eq
     exact ih (good.push (step_valid graph good hit)) tail
 
+private theorem term_fact {h dag rs inputs}
+    (stmt : statement h dag = some s)
+    (done : List.foldlM (advance s) (#[],[]) rs = some (db,inputs))
+    (hit : termAt db cs i = some o) :
+    Term s cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts := by
+  have decoded : readGraph h dag = some s.graph := by
+    simp [statement,model,Option.bind_eq_some_iff] at stmt
+    obtain ⟨_,read,_,_,_,rfl⟩ := stmt
+    exact read
+  have graph : Public s := ⟨index_var decoded,index_lit decoded,literal_code decoded,raw_fixed stmt⟩
+  have start : Good s #[] := by
+    intro i e hit
+    cases i <;> simp [get] at hit
+  have good : Good s db := replay graph start done
+  exact good.term hit
+
 -- The prefix need only replay from the empty table. Its last row need
 -- not be the root, and its term can have open linear resources.
 theorem term_typed {h dag rs inputs}
@@ -601,16 +660,7 @@ theorem term_typed {h dag rs inputs}
       Uses (e.flow (cs.map (fun b => (b.role,b.grade)) ++ Index.signature s.globals))
         (budget (slots cs) o.uses) ∧
       ∀ a, o.accepts a = true → normal o.ty = normal a := by
-  have decoded : readGraph h dag = some s.graph := by
-    simp [statement,model,Option.bind_eq_some_iff] at stmt
-    obtain ⟨_,read,_,_,_,rfl⟩ := stmt
-    exact read
-  have graph : Public s := ⟨index_var decoded,index_lit decoded,globals_fixed stmt⟩
-  have start : Good s #[] := by
-    intro i e hit
-    cases i <;> simp [get] at hit
-  have good : Good s db := replay graph start done
-  obtain ⟨⟨p,source,typed,used⟩,same⟩ := good.term hit
+  obtain ⟨⟨p,source,typed,used,_⟩,same⟩ := term_fact stmt done hit
   exact ⟨p,source,typed,used,same⟩
 
 theorem term_usage {h dag rs inputs}
@@ -623,20 +673,42 @@ theorem term_usage {h dag rs inputs}
   obtain ⟨e,source,_,used,_⟩ := term_typed stmt done hit
   exact ⟨e,source,used⟩
 
--- Successful replay supplies a single typed graph reading with the
--- required resource use. The independent annotator does not enter here.
+-- The annotation is conditional. Replay itself supplies the reading.
+-- A successful independent annotation must give this very term.
+theorem witness_agrees {h dag s rows inputs}
+    (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :
+    ∃ e, Reads s.graph [] s.graph.root e ∧ check s.globals s.goal e = true ∧
+      Uses (e.flow (Index.signature s.globals)) Footprint.zero ∧
+      ∀ p, program s = some p → p.term = e := by
+  simp [witness,guard,Option.bind_eq_some_iff] at accepted
+  obtain ⟨rs,_,db,xs,done,o,hit,⟨root,demand,empty⟩,_⟩ := accepted
+  obtain ⟨⟨p,source,typed,used,agrees⟩,eqTy⟩ := term_fact stmt done hit
+  rw [root] at source agrees
+  rw [eqTy _ demand] at typed
+  rw [empty,CheckEvents.empty] at used
+  refine ⟨p,source,typed,used,?_⟩
+  intro result annotated
+  simp [program,Option.bind_eq_some_iff] at annotated
+  obtain ⟨t,found,ok⟩ := annotated
+  split at ok <;> try contradiction
+  cases ok
+  exact agrees.checks demand found
+
 theorem witness_typed {h dag s rows inputs}
     (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :
     ∃ e, Reads s.graph [] s.graph.root e ∧ check s.globals s.goal e = true ∧
       Uses (e.flow (Index.signature s.globals)) Footprint.zero ∧
       Usage.run (e.flow (Index.signature s.globals)) [] = some [] := by
-  simp [witness,guard,Option.bind_eq_some_iff] at accepted
-  obtain ⟨rs,_,db,xs,done,o,hit,⟨root,demand,empty⟩,_⟩ := accepted
-  obtain ⟨p,source,typed,used,eqTy⟩ := term_typed stmt done hit
-  rw [root] at source
-  rw [eqTy _ demand] at typed
-  rw [empty,CheckEvents.empty] at used
+  obtain ⟨p,source,typed,used,_⟩ := witness_agrees stmt accepted
   exact ⟨p,source,typed,used,congrFun (used.run_eq .skip) []⟩
+
+theorem replay_verified {h dag s rows inputs p}
+    (stmt : statement h dag = some s) (accepted : witness s rows = some inputs)
+    (built : program s = some p) : verify s.globals s.goal p.term = true := by
+  obtain ⟨_,_,typed,used,eq⟩ := witness_agrees stmt accepted
+  rw [← eq p built] at typed used
+  have run : Usage.run p.flow [] = some [] := congrFun (used.run_eq .skip) []
+  exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨p.fits,typed⟩,decide_eq_true run⟩
 
 theorem witness_usage {h dag s rows inputs}
     (stmt : statement h dag = some s) (accepted : witness s rows = some inputs) :
@@ -652,6 +724,40 @@ theorem witness_holds {h dag s rows inputs}
   obtain ⟨_,_,typed,_⟩ := witness_typed stmt accepted
   exact soundIn typed v R ρ δ μ env
 
+theorem sound {rows dag source} (ok : validate rows dag source = true) :
+    ∃ h s p, header source = some h ∧ statement h dag = some s ∧
+      program s = some p ∧ (witness s rows).isSome ∧
+      Reads s.graph [] s.graph.root p.term ∧ verify s.globals s.goal p.term = true := by
+  unfold validate at ok
+  obtain ⟨inputs,ok⟩ := Option.isSome_iff_exists.mp ok
+  simp [Option.bind_eq_some_iff] at ok
+  obtain ⟨h,src,s,stmt,⟨p,built⟩,record⟩ := ok
+  exact ⟨h,s,p,src,stmt,built,by simp [record],p.source,replay_verified stmt record built⟩
+
+-- Keeping the independent verification pass would give the same answer
+-- on every input, including graphs or traces that fail to decode.
+theorem validate_eq (rows dag source : String) :
+    validate rows dag source =
+      ((do
+        let s ← statement (← header source) dag
+        let p ← program s
+        let _ ← witness s rows
+        pure (verify s.globals s.goal p.term)) == some true) := by
+  apply Bool.eq_iff_iff.mpr
+  constructor
+  · intro ok
+    obtain ⟨h,s,p,src,stmt,built,w,_,valid⟩ := sound ok
+    obtain ⟨_,record⟩ := Option.isSome_iff_exists.mp w
+    simp [src,stmt,built,record,valid]
+  · intro ok
+    simp [Option.bind_eq_some_iff] at ok
+    obtain ⟨h,src,s,stmt,p,built,⟨_,record⟩,_⟩ := ok
+    simp [validate,src,stmt,built,record]
+
+#print axioms sound
+#print axioms validate_eq
+#print axioms witness_agrees
+#print axioms replay_verified
 #print axioms term_typed
 #print axioms term_usage
 #print axioms witness_typed

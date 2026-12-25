@@ -49,18 +49,25 @@ private def quantity : String → Option Grade
 -- towards the raw index. FindText.identifier reserves the builtins.
 private abbrev Names := List (String × Index.Kind)
 
--- With discovery enabled a free uppercase name has exactly two possible
--- domains. Its first occurrence determines the order of implicit products.
-private abbrev Parse := StateT (Option Names) Option
+-- Keep the requested order and first-use order separately. Both lists
+-- run from the innermost binder out, as in the final lexical telescope.
+private structure Discovery where
+  listed : List String
+  found : Names := []
+
+private abbrev Parse := StateT (Option Discovery) Option
+
+private def inferred (x : String) : Parse Bool := do
+  return (← get).any (fun d => x.front.isUpper || d.listed.contains x)
 
 private def discover (x : String) (k : Index.Kind) : Parse Unit := do
-  let some names ← get | failure
+  let some d ← get | failure
   guard (FindText.identifier x)
-  if let some found := names.lookup x then
+  if let some found := d.found.lookup x then
     guard (k = found)
   else
-    guard (names.length < 256)
-    set (some ((x,k)::names))
+    guard (d.found.length < 256)
+    set (some { d with found := (x,k)::d.found })
 
 -- Products bind more tightly than sums. Both associate to the left.
 -- Expand sums exactly as the LF parser does before comparing graph types.
@@ -108,7 +115,7 @@ private def indexAtom (names : Names) : Nat → List String → Parse (Index.Ix 
       let i := slots.idxOf x
       guard ((names[i]?).map Prod.snd = some .index)
       return (.var i,rest)
-    if x.front.isUpper then
+    if ← inferred x then
       discover x .index
       return (.var names.length,rest)
     return (.lit (← literal x),rest)
@@ -128,7 +135,7 @@ private def leaf (atoms : List String) (families : Families) (names : Names) :
         return (.motive i x,after)
       guard (role = .typeVar)
       return (.bound i,rest)
-    if s.front.isUpper then
+    if ← inferred s then
       discover s .typeVar
       return (.bound names.length,rest)
     let key := (families.map Prod.fst).idxOf s
@@ -145,8 +152,9 @@ private def leaf (atoms : List String) (families : Families) (names : Names) :
           -- An applied family in argument position needs parentheses.
           let hd :: _ := tail | failure
           let localHead := names.lookup hd
-          guard (localHead ≠ some .motive ∧
-            (hd ∉ families.map Prod.fst ∨ localHead = some .typeVar))
+          guard (localHead ≠ some .motive)
+          if localHead.isNone && (families.map Prod.fst).contains hd then
+            guard (← inferred hd)
           let (t,more) ← leaf atoms families names n tail
           app := .tyArg app t
           tail := more
@@ -232,17 +240,36 @@ private def kind (stop : String) : Nat → List String → Option (List Paramete
   | _+1, "type" :: sep :: tail => if sep == stop then some ([],tail) else none
   | _,_ => none
 
--- A discovery pass uses placeholders outside the local telescope.
--- Replay under the inferred scope to assign actual de Bruijn positions.
--- Ordinary declarations require an explicit telescope as before.
+-- Only a declaration's leading pi {x y}. groups prescribe an order.
+-- A listed lowercase name shadows a global, even in argument position.
+private def leading (input : List String) : Option (List String × List String) := do
+  let mut listed := []
+  let mut rest := input
+  for _ in [:256] do
+    let "pi" :: "{" :: more := rest | break
+    let names := more.takeWhile (· != "}")
+    let "}" :: "." :: tail := more.drop names.length | failure
+    guard (!names.isEmpty && listed.length + names.length ≤ 256)
+    for x in names do
+      guard (FindText.identifier x && x != "_" && !(listed.contains x))
+      listed := x :: listed
+    rest := tail
+  return (listed,rest)
+
+-- Only independent nat and type parameters are inferred. Require each
+-- listed parameter to occur and append unlisted names by first use.
+-- Replay with the complete telescope to obtain actual de Bruijn indices.
 private def signatureForm (atoms : List String) (families : Families)
     (infer : Bool) (ty : List String) : Option (Form × List String) := do
-  let ((a,"." :: tail),found) ← (form atoms families [] 260 ty).run
-    (if infer then some [] else none) | failure
-  let some params := found | return (a,tail)
+  let (listed,body) ← if infer then leading ty else some ([],ty)
+  let ((a,"." :: tail),found) ← (form atoms families [] 260 body).run
+    (if infer then some { listed } else none) | failure
+  let some d := found | return (a,tail)
+  let ordered ← listed.mapM fun x => do return (x,← d.found.lookup x)
+  let params := d.found.filter (fun entry => !listed.contains entry.1) ++ ordered
   if params.isEmpty then return (a,tail)
   let _ ← remaining 256 a 32768
-  let ((b,"." :: rest),_) ← (form atoms families params 260 ty).run none | failure
+  let ((b,"." :: rest),_) ← (form atoms families params 260 body).run none | failure
   let closed := params.foldl (fun body slot =>
     if slot.2 = .index then Form.implicitNat body else Form.all true body) b
   return (closed,rest)
@@ -301,7 +328,7 @@ def header (src : String) : Option Header := do
         input := after
     else
       guard (!block)
-      let (a,tail) ← signatureForm atoms.reverse families.reverse false ty
+      let (a,tail) ← signatureForm atoms.reverse families.reverse (!goal) ty
       budget ← remaining 256 a budget
       if goal then
         guard tail.isEmpty
@@ -627,6 +654,16 @@ theorem index_lit {h dag g k n} (ok : readGraph h dag = some g)
   case natural x bound => exact bound n index
   case code x => cases x <;> cases index
 
+theorem literal_code {h dag g k n} (ok : readGraph h dag = some g)
+    (hit : g.index k = some (.lit n)) : g.code k = none := by
+  obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨⟨decl,refs,size,depth⟩,found,index⟩ := Option.bind_eq_some_iff.mp hit
+  change (atCell cells k).bind Cell.code = _
+  rw [found,Option.bind_some]
+  cases decl <;> simp [Cell.index] at index
+  case natural => rfl
+  case code x => cases x <;> cases index
+
 def graph (s : Signature) (text : String) := readGraph s.header text
 
 private def row (line : String) : Option Row := do
@@ -883,5 +920,6 @@ theorem events_iff {text rs} :
 #print axioms read_global_iff
 #print axioms index_var
 #print axioms index_lit
+#print axioms literal_code
 #print axioms events_iff
 end No.EventText

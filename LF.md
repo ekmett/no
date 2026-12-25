@@ -653,6 +653,13 @@ each type argument and fold motive. For example, the step that builds a
 column prepends one cell. A step that copies a matrix prepends a whole row.
 The operation laws must hold at each of these types.
 
+The generated `cons` in [data.no](examples/data.no) takes its erased
+element type before the length. [transpose.no](examples/transpose.no)
+takes the length first. LF replay checks the declared order in each
+graph. Only the comparison of vector operations can look past leading
+erased type binders to find the length. `No.VectorLaw.lengthBody_exact`
+shows that this leaves the type binders in order and the body unchanged.
+
 In this model, `fold ys nil cons = ys` at every vector nesting depth.
 Lean proves by induction that removing these folds anywhere in the
 application tree preserves evaluation. It checks whether the simplified

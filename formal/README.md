@@ -412,14 +412,19 @@ the signature to 32,768 type nodes after
 expanding grouped binders, the graph to 16,384 nodes and the event
 stream to 4 MiB and 65,536 rows.
 
+The reader infers independent natural and type parameters in constructor
+and ordinary object signatures. Leading `pi {names}.` groups specify the
+first binders. Other free uppercase names follow in order of first use.
+An explicit local binder shadows a listed name, which in turn shadows
+a global. Every listed name must be distinct and used. All occurrences
+must agree on its domain. The reader resolves the signature again under
+the inferred binders. The final `%synth` goal requires explicit binders.
+
 For [data declarations](../BACKEND.md#constructors-and-generated-cases),
-the family kind may contain natural and type parameters. The reader
-infers free uppercase natural and type parameters in constructor
-signatures in order of first occurrence. Ordinary declarations require
-explicit parameter binders. The reader checks every block and matches
-LF graph metadata against constructor positions, counts and
-generated case arities. Binder visibility is checked before projecting
-the types to the quantitative model.
+the family kind may contain natural and type parameters. The reader checks
+every block and matches LF graph metadata against constructor positions,
+counts and generated case arities. Binder visibility is checked before
+projecting the types to the quantitative model.
 
 [DataSignature.lean](DataSignature.lean) connects the decoded block to
 the [eliminator specification](Eliminators.lean). `DataBlock.constructorAt`
@@ -438,9 +443,10 @@ type must agree with the source goal after normalization. A separate
 proof of equivalence with the Rust parser and producer remains open.
 
 `No.IndexEvents.sound` proves that acceptance supplies evidence for
-the decoded source goal. The checker extracts a witness from the rows
-and independently verifies the program reconstructed from the public
-graph. `IndexEvents.Reads` relates the evidence to the `NO-LF-1` root.
+the decoded source goal. The checker replays the rows and independently
+reconstructs the program from the public graph to enforce scope, size
+and depth bounds. `IndexEvents.Reads` relates the evidence to the
+`NO-LF-1` root.
 Even a constant family requires the selected argument to match the
 graph. Quantitative verification from an empty linear context leaves
 no residual resources. Opaque object declarations remain unrestricted
@@ -455,9 +461,19 @@ Its resource slot counts all intervening linear binders, both natural and
 object. At the root, `witness_typed` gives a reading that checks at the
 decoded goal, with zero footprint and an empty residual. `witness_holds`
 derives the goal under the declared assumptions. These proofs require
-only the decoded statement and successful replay. The separate scope
-check for proof annotations and the identification of this reading
-with the independently reconstructed program remain distinct obligations.
+only the decoded statement and successful replay.
+
+[EventReadback.lean](EventReadback.lean) compares each reading with the
+independent graph annotator. For example, a handler for `p (add 3 4)`
+can check against a demand for `p 7`. The handler equation fixes the
+term even when its synthesized type needs conversion. At the root,
+`witness_agrees` proves that any successful annotation gives the exact
+term obtained from the rows. Together with the annotation's scope checks,
+`replay_verified` recovers the full `Index.verify` judgment. The executable
+therefore omits the second typing and resource check. `validate_eq` proves
+that this preserves the result for all source, graph and event strings.
+Whether successful row replay alone guarantees annotation succeeds remains
+open.
 
 Two substitution laws connect the raw rows to the typed reading.
 [EventClosed.lean](EventClosed.lean) proves that extending a mixed
@@ -1150,8 +1166,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.CheckEvents.union_sound, variable_roles and fitsInstance_iff](CheckEvents.lean) | Merging binder addresses adds disjoint footprints in any slot order. Core graph readback distinguishes type and object occurrences and bounds each type instance before expansion. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
 | [No.Index.fitsNat_iff, fitsType_iff and fitsMotive_iff](IndexBounds.lean) | Measuring a substitution before expansion checks the exact size and height of the instance. | [Event replay](#lf-events-against-a-source-signature) |
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
-| [No.IndexEvents.sound and motiveArg_iff](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural, type and motive arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
+| [No.IndexEvents.motiveArg_iff](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural, type and motive arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
 | [No.IndexEvents.globals_fixed](EventClosed.lean) and [No.Index.normal_inst, normal_instTy and normal_instMotive](IndexNormal.lean) | Closed declarations survive weakening. Normalizing a body before substitution preserves the normal form of the result. | [Mixed substitutions](../tests/events.py) |
+| [No.IndexEvents.witness_agrees, sound and validate_eq](EventUsage.lean) | Successful annotation identifies the same term certified by replay. Checking typing and usage again gives the same Boolean result on every input. | [Graph readback](EventReadback.lean) |
 | [No.IndexEvents.term_typed, witness_typed and witness_holds](EventUsage.lean) | Each replayed term admits a typed graph reading with the recorded linear footprint. Successful replay yields the goal under the opaque declarations. | [Dropped and copied inputs, interleaved binders](../tests/events.py) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for supported flows. An erased subterm contributes zero after independent scope and type checks. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.values_evidence, text_evidence and frequent_link](EventProof.lean) | The producer's record contains the inputs extracted from the rows. Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |

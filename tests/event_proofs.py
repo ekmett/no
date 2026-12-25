@@ -210,6 +210,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert changed != vec
         replay_declarations(changed + choose, original, same_plan=same)
 
+    # The two hidden naturals have identical domains. Changing their order
+    # preserves the case handler type but changes the constructor result.
+    stamp = "%data stamp : nat -> nat -> type where seal : pi {Y X}. stamp X Y. %end. "
+    goal = "%synth openStamp : stamp 2 3 -o (pi (0 x y : nat). nat) -o nat."
+    source.write_text(stamp + goal)
+    original = prove(source, "openStamp = s h => stamp_case {nat} {2} {3} s h.", "stamp")
+    replay_declarations(stamp.replace("{Y X}", "{Y}") + goal, original, same_plan=True)
+    replay_declarations(stamp.replace("{Y X}", "{X Y}") + goal, original, same_plan=False)
+
     # In a family without indices, permuting equal-typed constructors
     # preserves every handler type but changes which branch fires.
     signal = "%data signal : type where low : signal. high : signal. idle : signal. %end. "

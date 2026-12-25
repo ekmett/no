@@ -111,20 +111,26 @@ theorem read_fixed {f a} (ok : readTy [] f = some a) (ν τ κ : Nat → Nat) :
 
 private theorem declarations_fixed {objs : List (String × Form)} {ts}
     (ok : objs.mapM (fun obj => readTy [] obj.2) = some ts) (ν τ κ : Nat → Nat) :
-    (ts.map normal).map (renAll ν τ κ) = ts.map normal := by
+    ts.map (renAll ν τ κ) = ts := by
   induction objs generalizing ts with
   | nil => simp at ok; subst ts; rfl
   | cons o os ih =>
     simp [List.mapM_cons,Option.bind_eq_some_iff] at ok
     obtain ⟨_,left,_,right,rfl⟩ := ok
-    simp only [List.map_cons,← normal_renAll,read_fixed left,ih right]
+    simp only [List.map_cons,read_fixed left,ih right]
 
-theorem globals_fixed {h dag s} (ok : statement h dag = some s) (ν τ κ : Nat → Nat) :
-    s.globals.map (renAll ν τ κ) = s.globals := by
+theorem raw_fixed {h dag s} (ok : statement h dag = some s) (ν τ κ : Nat → Nat) :
+    s.declarations.map (renAll ν τ κ) = s.declarations := by
   simp [statement,model,profile,Option.bind_eq_some_iff] at ok
   obtain ⟨_,_,_,_,⟨objects,_⟩,rfl⟩ := ok
   exact declarations_fixed objects ν τ κ
 
+theorem globals_fixed {h dag s} (ok : statement h dag = some s) (ν τ κ : Nat → Nat) :
+    s.globals.map (renAll ν τ κ) = s.globals := by
+  have eq := congrArg (List.map normal) (raw_fixed ok ν τ κ)
+  simpa only [Statement.globals,List.map_map,Function.comp_def,normal_renAll] using eq
+
 #print axioms read_fixed
+#print axioms raw_fixed
 #print axioms globals_fixed
 end No.IndexEvents
