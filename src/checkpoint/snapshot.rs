@@ -23,7 +23,7 @@ impl Template {
         rule: usize,
     ) {
         // Even a heap of empty slots could no longer fit past this point.
-        if slot < super::LIMIT / size_of::<Term>()
+        if slot < super::limit() / size_of::<Term>()
             && matches!(term, Term::Atom(..) | Term::Call(..))
             && !matches!(term, Term::Call(name, _) if name == builtin::INPUT_DOMAIN)
             && payload(term) > size_of::<Self>()

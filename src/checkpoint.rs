@@ -8,7 +8,9 @@ use snapshot::Snapshot;
 pub(super) use snapshot::Template;
 use std::collections::HashMap;
 
-const LIMIT: usize = (1 << 19) * size_of::<usize>();
+fn limit() -> usize {
+    (1 << 19) * size_of::<usize>()
+}
 
 pub(super) enum Choice {
     Clause {
@@ -88,7 +90,7 @@ impl Cache {
             nodes: Vec::new(),
             parent: None,
             hits: 0,
-            left: if enabled { LIMIT } else { 0 },
+            left: if enabled { limit() } else { 0 },
         }
     }
     pub(super) fn track(&self, state: &mut State) {
