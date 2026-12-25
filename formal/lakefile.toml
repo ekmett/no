@@ -580,6 +580,7 @@ roots = [
   "IntegerWidth",
   "IntegerRoot",
   "WordViews",
+  "WordKeep",
   "WordRows",
   "RowRetention",
   "ProjectionSlice",

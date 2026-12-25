@@ -4424,6 +4424,16 @@ meaning. An address from the deleted suffix no longer resolves
 at the mark. A later allocation may reuse that address for a
 different integer, so clients must preserve the original scope.
 
+[WordKeep.lean](WordKeep.lean) checks the single result that can
+outlive a temporary table of affine comparisons. An inline base
+or an address below the mark stays unchanged. A later pooled base
+is read before the rewind and interned again at the mark. Its raw
+address changes exactly when its previous slot was beyond the mark.
+`saved` characterizes every old handle that still names its original
+integer, even if another value now owns its former slot. Adding
+any original machine offset still yields the same signed candidate.
+The next rewind restores all prior bucket heads and links.
+
 [IntegerColumns.lean](IntegerColumns.lean) proves that a double-width
 sum or biased subtraction supplies the right low digit and next
 carry or borrow. [IntegerWords.lean](IntegerWords.lean) uses the
@@ -5585,6 +5595,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerKey.sorted_table, displayed, display_injective and printed_count](AnswerDisplay.lean) | Display preserves key identity at fixed sorts and implicit positions. Prefix counts apply to the emitted lines. | [Natural spelling](DecimalText.lean) and [sampling](SlotBits.lean) |
 | [No.WordPool.inline_some, signed_ok and import_ok](WordPool.lean) | Packing, index extraction and cross-pool import preserve the integer and its typed key under the live-pool contract. | [Number pool](../numbers/src/lib.rs) |
 | [No.WordPool.History.chain_exact, same, imported and copy_eq](PoolChains.lean) | Hash collisions preserve value equality inside a live pool. Prefix copy and rewind agree on every retained chain and address. | [Pool lifetime](../numbers/src/lib.rs) |
+| [No.WordPool.History.rewind_keep, saved and window](WordKeep.lean) | Retaining one live result preserves the prefix and places a reclaimed base at the mark. Old addresses survive exactly under the stated lifetime conditions. | [Retained comparison windows](../src/affine/comparisons.rs) |
 | [No.WordPool.Arithmetic.combineWords_iff, combineWords_eq, add_eq and sub_eq](IntegerPool.lean) | Signed add and subtract give exactly the word and store of the mathematical result. | [Inline and pooled arithmetic](../numbers/src/lib.rs) |
 | [No.WordPool.Arithmetic.mul_eq](IntegerProduct.lean) | Multiplication gives the same word and store contract, including high-limb overflow and exact cancellation of signs. | [Schoolbook rows](../numbers/src/nat.rs) |
 | [No.WordPool.Arithmetic.single_divide and small_divisor](IntegerDivide.lean) | Signed correction preserves the Euclidean quotient, remainder and original live handles. | [Pool division](../numbers/src/lib.rs) |
