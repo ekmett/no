@@ -237,15 +237,16 @@ impl<'a> Graph<'a> {
             fuel,
         };
         let top = b.scope(None, None);
+        let nodes = query.resolved_nodes();
         for &g in query.setup.iter().chain([&query.root]) {
-            b.goal(top, &query.nodes, g)?;
+            b.goal(top, &nodes, g)?;
         }
-        let Term::Call(_, ports) = &query.nodes[query.root] else {
+        let Term::Call(_, ports) = &nodes[query.root] else {
             return Err("expected scalar query".into());
         };
         for &port in ports {
             let wire = b
-                .known(top, &query.nodes, port)
+                .known(top, &nodes, port)
                 .ok_or("missing scalar argument")?;
             b.graph.boundary.push(wire);
         }

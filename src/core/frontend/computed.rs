@@ -2,6 +2,7 @@
 //! variables. Replay evaluates every source definition in first-use order.
 use super::{builtin, HashMap, HeadIndex, Id, Kernel, Node, Program, Query, Term, Word};
 use crate::anf;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
@@ -12,6 +13,14 @@ pub(super) struct Value {
 }
 
 impl Value {
+    fn literal(self) -> Term {
+        if self.signed {
+            Term::Integer(self.number)
+        } else {
+            Term::Num(self.number)
+        }
+    }
+
     pub(super) fn matches(self, k: &mut Kernel, term: Id) -> Result<bool, String> {
         Ok(scalar(k, term)?
             .is_some_and(|actual| actual.number == self.number && (!self.signed || actual.signed)))
@@ -94,13 +103,7 @@ impl Program {
                 };
                 match (*value, visible(name)) {
                     (Some(v), true) => c.indices.push((slot, HeadIndex::Named(v.number))),
-                    (Some(v), false) => {
-                        c.nodes[slot] = if v.signed {
-                            Term::Integer(v.number)
-                        } else {
-                            Term::Num(v.number)
-                        }
-                    }
+                    (Some(v), false) => c.nodes[slot] = v.literal(),
                     (None, false) => c.indices.push((slot, HeadIndex::Private)),
                     (None, true) => (),
                 }
@@ -128,6 +131,16 @@ impl Operands {
 }
 
 impl Query {
+    // Substitute just the closed operands checked in the source scope.
+    // Keep the source nodes, signed sorts, cast sites and wire IDs intact.
+    pub fn resolved_nodes(&self) -> Cow<'_, [Term]> {
+        let mut nodes = Cow::Borrowed(self.nodes.as_slice());
+        for (&slot, &(_, value)) in &self.computed.constants {
+            nodes.to_mut()[slot] = value.literal();
+        }
+        nodes
+    }
+
     pub fn inputs(&self) -> &[Id] {
         &self.computed.inputs
     }

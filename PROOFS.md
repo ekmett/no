@@ -1149,6 +1149,20 @@ must fit the chosen unsigned width. Widths are multiples of 16 from 16 to
 ordinary No arithmetic. Failure to find a bounded assignment is
 inconclusive.
 
+In a typed LF query, a visible definition of a closed natural can stand
+for its value, directly or inside a supported calculation. For example,
+with `n : nat = add 2 1.`, the query argument `n` contributes the same
+public constant as `3` in `--air`, `--air-witness` and `--separator`.
+The numeric statement binds the value. LF replay separately checks the
+source and import scope. Opaque names and signed values, even signed
+zero, cannot supply natural literals this way.
+
+The [Lean record checker](formal/Record.lean) can check the resulting
+plan and assignment. Its separate [source reader](formal/SourceText.lean)
+accepts one transparent family with natural numerals and variables in
+the query. It rejects sources requiring additional declarations or
+imports to interpret a name.
+
 The [backend](proof/src/comparison/natural.rs) allocates a 32-row trace over the
 Goldilocks field. Each 16-bit digit, one-bit addition carry and 24-bit
 multiplication carry uses a bit column and an accumulator. The initial

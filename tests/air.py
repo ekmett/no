@@ -36,10 +36,79 @@ def prove(source, bits):
     return public, witness, proof_path.read_bytes()
 
 
+def check_query_operands(folder):
+    family = "pair : nat -> nat -> type = a b => not (ne a b). "
+
+    def query(x):
+        return family + f"%query pair {x} _."
+
+    def exports(body, bits):
+        src.write_text(body)
+        width = str(bits)
+        plan = command(no, "--air", width, src)
+        record = command(no, "--air-witness", width, src)
+        assert command(no, "--separator", width, "auto", src) == record
+        return plan, record
+
+    def refused(body, bits=16):
+        src.write_text(body)
+        for args in [("--air", str(bits)), ("--air-witness", str(bits)),
+                     ("--separator", str(bits), "auto")]:
+            assert not command(no, *args, src, reject=True)
+
+    # Equal values have identical public constraints, literal
+    # interning and witness coordinates, including escaped words.
+    for width in (16, 256, 512):
+        largest = (1 << width)-1
+        named = f"n : nat = add {largest-1} 1. "
+        assert exports(named + query("n"), width) == exports(query(largest), width)
+        refused(f"n : nat = add {largest} 1. " + query("n"), width)
+    named = "three : nat = add 2 1. two : nat = 2. "
+    for expr, literal in [("(add three 3)", "(add 3 3)"),
+                          ("(three**two)", "(3**2)")]:
+        assert exports(named + query(expr), 16) == exports(query(literal), 16)
+    layout = (examples / "overlap.no").read_text()
+    src.write_text(layout)
+    records = command(no, "--separator", "16", "2", src)
+    src.write_text(named + layout.replace("%query overlap 3", "%query overlap three"))
+    assert command(no, "--separator", "16", "2", src) == records
+    command(no, "--separator", "16", "1", src, reject=True)
+
+    # Only checked natural query operands can become AIR constants.
+    for term in ("0", "(-0)", "of_nat 0", "sub 1 1"):
+        signed = f"n : int = {term}. "
+        refused(signed + query("n"))
+        refused(signed + query("(add n 1)"))
+    refused(named + query("(of_nat three)"))
+    refused("n : nat. " + query("n"))
+    refused("n : nat = 3. %rule r : X=Y -> untyped X Y. %query untyped n _.")
+
+    # A public definition may unfold through a private import. Its
+    # value binds the public claim, and a private spelling stays private.
+    base, lib = folder / "Base.no", folder / "Lib.no"
+    base.write_text("hidden : nat = 3.")
+    lib.write_text("%import Base. visible : nat = Base::hidden.")
+    public = "%import Lib. " + query("Lib::visible")
+    plan, record, _ = prove(public, 16)
+    base.write_text("hidden : nat = add 2 1.")
+    assert exports(public, 16) == (plan, record)
+    public_path.write_bytes(plan)
+    command(bridge, "verify-air", public_path, proof_path)
+    refused("%import Lib. " + query("Base::hidden"))
+    base.write_text("hidden : nat = 4.")
+    changed, _ = exports(public, 16)
+    assert changed != plan
+    public_path.write_bytes(changed)
+    command(bridge, "verify-air", public_path, proof_path, reject=True)
+    base.write_text("hidden : nat.")
+    refused(public)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp)/"test.no"
     public_path = Path(tmp)/"public.air"
     proof_path = Path(tmp)/"test.stark"
+    check_query_operands(Path(tmp))
     py = (examples/"pythagoras.no").read_text()
     plan, assignment, proof = prove(py, 32)
     print("Pythagoras",len(proof),"bytes",assignment.decode().strip())

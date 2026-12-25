@@ -170,6 +170,27 @@ def exercise(source, candidates, wrong):
                                     mutate=(index == 0))
 
 
+# Numeric plan replay and source replay have distinct domains. The Lean
+# source reader understands this single family with a literal argument.
+# The LF checker can also resolve a separate definition of that name.
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    source, plan, record, cert = (folder / name for name in ("q.no", "plan", "answer", "cert"))
+    family = "pair : nat -> nat -> type = a b => not (ne a b). "
+    named = "n : nat = add 2 1. " + family + "%query pair n _."
+    source.write_text(named)
+    plan.write_text(run(no, "--air", "16", source))
+    record.write_text(run(no, "--air-witness", "16", source))
+    cert.write_text(run(no, "--proof", source))
+    run(lean, plan, record)
+    run(lean, "--relation", source, plan, record, reject=True)
+    assert "verified 1 LF obligation" in run(lf, "--verify-proof", cert, source)
+    source.write_text(named.replace("add 2 1", "4"))
+    run(lf, "--verify-proof", cert, source, reject=True)
+    source.write_text(family + "%query pair 3 _.")
+    assert run(lean, "--relation", source, plan, record) == cert.read_text()
+
+
 exercise(examples / "overlap.no", [
     f"overlap 3 {8*i+u} {i} {u} {j} {v} {w}"
     for i, u, j, v, w in product(range(4), repeat=5)
