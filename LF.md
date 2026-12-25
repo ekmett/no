@@ -626,14 +626,28 @@ Given the goal `R n`, search supplies the explicit argument `n` and
 consumes it. The remaining goals are `P n` and `Q n`. Both types still
 refer to the same level. The resulting term is `build n p q`.
 
-When a named parameter affects only later domains, search tries atomic
-witnesses from the signature and context. [An example](examples/choose.no)
-requires `P x` and `Q x` for the same erased `x`. Both `a` and `b` leave the
-same residual, but only `b` leads to a proof. Each witness therefore gets
-its own branch. Try `no --bits 0 examples/choose.no` and
+When a named parameter affects only later domains, search keeps distinct
+witnesses even when they leave the same residual.
+[An example](examples/choose.no) requires `P x` and `Q x` for the same
+erased `x`. Both `a` and `b` are available, but only `b` leads to a proof.
+Try `no --bits 0 examples/choose.no` and
 `no --proof --bits 1 examples/choose.no`. The former fails and the
 latter returns `example = mk b pb qb.` The checker validates the entire
 application after substitution.
+
+Witnesses can be local assumptions, declared objects, projections of
+either and applications of those heads. For example, given a proof of
+`P (wrap (pack b a b))`, search can supply `wrap (pack b a b)` to a rule
+requiring `P x`. Even if `pack` takes ordinary arrow arguments, each
+choice of argument can change the index used in the next premise.
+
+Search matches the result of a head against the witness type before
+choosing its arguments. Each application of a head counts as one backward
+step per path, regardless of arity. The decoder chooses the head first,
+then its arguments. A linear witness spends the resources it uses. An
+erased witness leaves them available, and an unrestricted witness cannot
+capture linear assumptions. This rule constructs saturated applications.
+It does not synthesize partial applications, lambdas or pairs as witnesses.
 
 ## Addressing synthesis choices
 
@@ -678,9 +692,9 @@ the first order in `exchange` three quarters of the interval.
 [Evidence synthesis](examples/evidence.no) constructs refutations
 directly. It can choose a side of a refuted pair, eliminate a linear sum
 by cases, cut complementary assumptions and decide closed arithmetic.
-To refute a product, it chooses an available atomic witness at the
-declared grade, substitutes it into the result type and searches for an
-inhabitant of the resulting refutation type.
+To refute a product, it uses the same [witness search](#dependent-premises)
+at the declared grade, substitutes the witness into the result type and
+searches for an inhabitant of the resulting refutation type.
 
 ```
 five = 5.
@@ -941,8 +955,8 @@ select : alpha & beta -o alpha = x => fst x.
 
 The result is `negative => inl negative`. Given a closed transparent
 `f : A -o B`, the [transformation](src/discovery.rs) constructs a candidate
-`g : not B -o not A`. The [checker](src/core/contra.rs) checks two things. The ordinary usage and type
-checker validates the candidate. Conversion then compares
+`g : not B -o not A`. The [checker](src/core/contra.rs) validates the
+candidate's type and usage. Conversion then compares
 `cut (f x) n` with `cut x (g n)` under fresh `x` and `n`. The two
 terms must agree using the implemented cut reductions. They include
 projection, injection, additive pairing, cases, and applying a function
@@ -953,9 +967,45 @@ For `fst : A & A -o A`, both injections have the right type, but only
 the left injection passes the cut check. See [examples](examples/contra.no)
 for swaps, case elimination and evaluation at a fixed argument.
 
-The current translation is structural. It accepts ordinary nondependent
-linear arrows and closed branch handlers. Opaque maps, dependent
-contraposition and general commuting conversions remain open.
+### Dependent inputs
+
+The first linear input determines the direction of the map. Earlier
+erased and reusable parameters keep their types, grades and visibility.
+For each choice of those parameters, the rule is
+
+```
+f : pi (1 x : A). B x
+g : pi (0 x : A). not (B x) -o not A
+
+cut (f x) n  ≡  cut x (g x n)
+```
+
+The checker compares the cuts with the parameters, `x` and `n` all fresh.
+The right side consumes `x` once. Its use in `g x n` is erased, so `g` can
+use it to select an index but cannot spend it. If the codomain contains
+no occurrence of `x`, the checker omits that parameter of `g` and uses
+the ordinary arrow rule. The test is syntactic, so an occurrence inside
+an application of a constant family still counts.
+
+```
+at : nat -> type.
+table : type = pi (0 i : nat). at i.
+lookup : pi (0 chooseAt : table -> nat) (1 t : table). at (chooseAt t) =
+  chooseAt t => t (chooseAt t).
+%contra challenge = lookup.
+```
+
+The resulting term is `chooseAt t n => counter (chooseAt t) n`.
+Both cuts reduce to `cut (t (chooseAt t)) n`. Even if `at` always returns
+`nat`, a counter at `0` can fail the open cut equation. The
+[Lean model](formal/Chu.lean) proves the lookup law for any cut result
+and gives a two-index example where neither fixed index works.
+
+Discovery requires transparent structural terms. Some well-typed
+candidates still need further commuting conversions. For example, given
+`t : table & nat`, the cuts `cut (fst t (snd t)) n` and
+`cut t (inl (counter (snd t) n))` get stuck in different forms.
+The checker rejects that candidate.
 
 ## Replaying compiled LF evidence
 
@@ -1164,9 +1214,8 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 
 ## Remaining work
 
-- Extend dependent witness search beyond local and declared atoms.
-- Extend structural contraposition to dependent binders and complete the
-  proof and refutation interpretation of the multiplicative connectives.
+- Justify commuting cuts through applications of projected functions.
+  Complete the proof and refutation interpretation of the multiplicative connectives.
 - Extend the reflection example to open code, effects and divergence.
   Specify the observations preserved by each target.
 - Connect the compiler to a target evaluator with a checked calling convention.

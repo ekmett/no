@@ -1,4 +1,5 @@
 //! Surface LF. Resolve binders to de Bruijn indices during parsing.
+pub use crate::contra::Contraposition;
 use crate::frontend::Program;
 use crate::lf::{evidence, Binder, Id, Kernel, Node, KIND, TYPE};
 use crate::number::{zero, Word};
@@ -16,7 +17,7 @@ pub use modules::Modules;
 // or without search code linked. Neither source nor proof can opt in.
 pub enum Request {
     Synthesize(Id),
-    Contrapose(Id),
+    Contrapose(Contraposition),
     Find { body: Id, bound: usize },
 }
 
@@ -1424,16 +1425,17 @@ impl Parser {
             self.expect("=")?;
             let source = self.reference()?;
             let f = k.lookup(&self.resolved(source)?)?;
-            let ty = crate::contra::target(k, f)?;
+            let goal = Contraposition::new(k, f)?;
+            let ty = goal.ty;
             let (term, text) = if self.eat("by") {
                 let v = self.expr(k)?;
                 let term = self.elaborate(k, v, Some(ty))?;
                 (term, "checked".to_string())
             } else {
-                self.evidence(k, replay, &name, ty, Request::Contrapose(f))?
+                self.evidence(k, replay, &name, ty, Request::Contrapose(goal))?
             };
             self.expect(".")?;
-            crate::contra::validate(k, f, term, ty)?;
+            goal.validate(k, term)?;
             let id = k.declare(&name, ty, Some(term))?;
             self.register(k, &name, ty, id, line)?;
             return Ok(format!("%contra {} = {}", name, text));
@@ -1652,7 +1654,7 @@ impl Certificate<'_> {
             let kind = match request {
                 Request::Synthesize(_) => format!("bind {name}"),
                 Request::Find { bound, .. } => format!("find {name} {bound}"),
-                Request::Contrapose(f) => format!("contra {name} {}", g.root(k, f)?),
+                Request::Contrapose(c) => format!("contra {name} {}", g.root(k, c.forward)?),
             };
             let goal = g.root(k, ty)?;
             let evidence = g.root(k, term)?;

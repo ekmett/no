@@ -61,11 +61,67 @@ impl Evidence {
     }
 }
 
+#[derive(Clone)]
 struct Plan {
     head: Id,
     needs: Vec<Premise>,
     available: Vec<Qty>,
     depth: Option<usize>,
+}
+
+// Ordinary premises observe only residuals. A witness is observed as a
+// term by its continuation, so all of its arguments are observable too.
+#[derive(Clone)]
+struct WitnessGoal {
+    ty: Id,
+    grades: Vec<Qty>,
+    depth: usize,
+}
+
+impl WitnessGoal {
+    fn new(q: Qty, ty: Id, available: &[Qty], depth: usize) -> Self {
+        let mut grades = available.to_vec();
+        for grade in &mut grades {
+            if q == Qty::Zero {
+                *grade = Qty::Many;
+            } else if q == Qty::Many && *grade == Qty::One {
+                *grade = Qty::Zero;
+            }
+        }
+        Self { ty, grades, depth }
+    }
+}
+
+#[derive(Clone)]
+struct Frame {
+    goal: WitnessGoal,
+    plan: Plan,
+    next: usize,
+}
+
+struct Alternatives {
+    branch: Vec<Frame>,
+    goal: WitnessGoal,
+    plans: Vec<Plan>,
+}
+
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Proof(Id),
+    Witness(&'a WitnessGoal),
+}
+
+impl Target<'_> {
+    fn probe(self, s: &mut Search<'_>, term: Id) -> Result<Option<Residual>, String> {
+        let (ty, grades) = match self {
+            Self::Proof(ty) => (ty, &s.grades),
+            Self::Witness(w) => (w.ty, &w.grades),
+        };
+        let Some((_, rest)) = s.k.probe(term, Some(ty), &s.domains, grades)? else {
+            return Ok(None);
+        };
+        Ok((matches!(self, Self::Witness(_)) || s.request.accepts(&rest)).then_some(rest))
+    }
 }
 
 struct Search<'a> {
@@ -189,7 +245,10 @@ impl Search<'_> {
                 let start = self.names.len();
                 let mut body = t;
                 while let Lam(i, b) = self.k.node(body) {
-                    self.names.push(self.k.binder_name(i).to_string());
+                    // Moving a witness under fresh evidence binders can
+                    // bring two independently chosen names into scope.
+                    let name = self.fresh(self.k.binder_name(i));
+                    self.names.push(name);
                     body = b;
                 }
                 let args = self.names[start..].join(" ");
@@ -224,24 +283,12 @@ impl Search<'_> {
             _ => return Err("unsupported synthesis output form".to_string()),
         })
     }
-    fn fresh(&mut self, hint: &str) -> String {
+    fn fresh(&self, hint: &str) -> String {
         let mut name = hint.to_string();
         while self.names.contains(&name) || self.k.lookup(&name).is_ok() {
             name.push('\'');
         }
         name
-    }
-    fn test(&mut self, t: Id, want: Option<Id>) -> Result<Option<Id>, String> {
-        Ok(self
-            .k
-            .probe(t, want, &self.domains, &self.grades)?
-            .and_then(|(ty, rest)| {
-                if self.request.accepts(&rest) {
-                    Some(ty)
-                } else {
-                    None
-                }
-            }))
     }
     fn values(k: &mut Kernel, grades: &[Qty], objects: &[Id]) -> Vec<Id> {
         let mut atoms = Vec::new();
@@ -293,7 +340,7 @@ impl Search<'_> {
         x: usize,
         y: usize,
     ) -> Result<bool, String> {
-        let ok = self.test(t, Some(goal))?.is_some();
+        let ok = Target::Proof(goal).probe(self, t)?.is_some();
         if let Some(log) = &mut self.trace {
             log.push_str(&format!("{} {} {} {}\n", head + 1, x, y, usize::from(ok)));
         }
@@ -430,20 +477,7 @@ impl Search<'_> {
             Vec::new()
         };
         if self.address.is_some() && intro {
-            let mut choices = Vec::new();
-            for &head in &atoms {
-                if self.test(head, Some(goal))?.is_some() {
-                    choices.push(Plan {
-                        head,
-                        needs: Vec::new(),
-                        available: Vec::new(),
-                        depth: None,
-                    });
-                }
-            }
-            if depth > 0 {
-                self.backchain(goal, &atoms, depth, &mut choices)?;
-            }
+            let mut choices = self.plans(Target::Proof(goal), &atoms, depth)?;
             if elim {
                 self.eliminate(goal, &mut choices)?;
             }
@@ -467,8 +501,7 @@ impl Search<'_> {
                 return Ok(None);
             };
             if i < choices.len() {
-                let plan = choices.swap_remove(i);
-                return self.route(plan.head, goal, &plan.needs, plan.available, plan.depth);
+                return self.apply(choices.swap_remove(i), goal);
             }
             if i < choices.len() + evidence.len() {
                 return self.construct(evidence.swap_remove(i - choices.len()), goal, depth);
@@ -519,45 +552,148 @@ impl Search<'_> {
                 return Ok(Some(t));
             }
         }
-        if depth > 0 {
-            return self.backchain(goal, &atoms, depth, &mut Vec::new());
+        for &head in &atoms {
+            if let Some(plan) = self.plan(Target::Proof(goal), head, depth)? {
+                if let Some(t) = self.apply(plan, goal)? {
+                    return Ok(Some(t));
+                }
+            }
         }
         Ok(None)
     }
 
+    // A branch contains only the unfinished ancestors of the next term.
+    // Returning an argument pops its frame before starting its sibling.
+    // A recursive continuation here would keep every earlier sibling on
+    // the native stack, even for a shallow tree.
     fn witnesses(
         &mut self,
-        q: Qty,
-        ty: Id,
-        available: &[Qty],
-    ) -> Result<Vec<(Id, Residual)>, String> {
-        let mut local = available.to_vec();
-        for grade in &mut local {
-            if q == Qty::Zero {
-                *grade = Qty::Many;
-            } else if q == Qty::Many && *grade == Qty::One {
-                *grade = Qty::Zero;
+        goal: WitnessGoal,
+        mut accept: impl FnMut(&mut Self, Id, Residual) -> Result<Option<Id>, String>,
+    ) -> Result<Option<Id>, String> {
+        let mut pending = Vec::new();
+        self.expand(goal, Vec::new(), &mut pending)?;
+        while let Some(Alternatives {
+            mut branch,
+            goal,
+            mut plans,
+        }) = pending.pop()
+        {
+            let plan = plans.pop().unwrap();
+            if !plans.is_empty() {
+                // All other heads share a single snapshot of the prefix.
+                pending.push(Alternatives {
+                    branch: branch.clone(),
+                    goal: goal.clone(),
+                    plans,
+                });
             }
-        }
-        let atoms = Self::values(self.k, &local, self.objects);
-        let mut options = Vec::new();
-        for arg in atoms {
-            if let Some((_, rest)) = self.k.probe(arg, Some(ty), &self.domains, &local)? {
-                options.push((arg, rest));
-            }
-        }
-        if !options.is_empty() {
-            if let Some((decoder, pool)) = &mut self.address {
-                let Some(i) = decoder.select(options.len(), pool, |j, _| {
-                    label(self.k, &self.names, options[j].0)
-                }) else {
-                    return Ok(Vec::new());
+            branch.push(Frame {
+                goal,
+                plan,
+                next: 0,
+            });
+            while let Some(frame) = branch.last_mut() {
+                self.k.tick()?;
+                let plan = &mut frame.plan;
+                if let Some(&need) = plan.needs.get(frame.next) {
+                    if let Argument::Fixed(arg) = need.argument {
+                        if !self.fixed(need.grade, need.domain, arg, &mut plan.available)? {
+                            break;
+                        }
+                        plan.head = self.k.push(App(plan.head, arg));
+                        frame.next += 1;
+                        continue;
+                    }
+                    let subgoal = WitnessGoal::new(
+                        need.grade,
+                        need.domain,
+                        &plan.available,
+                        plan.depth.unwrap_or(0),
+                    );
+                    self.expand(subgoal, branch, &mut pending)?;
+                    break;
+                }
+                let term = plan.head;
+                let Some(rest) = Target::Witness(&frame.goal).probe(self, term)? else {
+                    break;
                 };
-                options.swap(0, i);
-                options.truncate(1);
+                branch.pop();
+                let Some(parent) = branch.last_mut() else {
+                    if let Some(answer) = accept(self, term, rest)? {
+                        return Ok(Some(answer));
+                    }
+                    break;
+                };
+                let plan = &mut parent.plan;
+                let need = plan.needs[parent.next];
+                if need.grade == Qty::One {
+                    rest.restrict(&mut plan.available);
+                }
+                parent.next += 1;
+                if let Argument::Choose(m) = need.argument {
+                    plan.needs =
+                        self.instantiate(m, term, need.domain, &plan.needs[parent.next..])?;
+                    parent.next = 0;
+                }
+                plan.head = self.k.push(App(plan.head, term));
             }
         }
-        Ok(options)
+        Ok(None)
+    }
+
+    fn expand(
+        &mut self,
+        goal: WitnessGoal,
+        branch: Vec<Frame>,
+        pending: &mut Vec<Alternatives>,
+    ) -> Result<(), String> {
+        let mut atoms = Self::values(self.k, &goal.grades, self.objects);
+        self.projections(&mut atoms)?;
+        let mut choices = self.plans(Target::Witness(&goal), &atoms, goal.depth)?;
+        if choices.is_empty() {
+            return Ok(());
+        }
+        if let Some((decoder, pool)) = &mut self.address {
+            let Some(i) = decoder.select(choices.len(), pool, |j, _| {
+                label(self.k, &self.names, choices[j].head)
+            }) else {
+                return Ok(());
+            };
+            choices.swap(0, i);
+            choices.truncate(1);
+        }
+        choices.reverse();
+        pending.push(Alternatives {
+            branch,
+            goal,
+            plans: choices,
+        });
+        Ok(())
+    }
+
+    // Checking the assembled spine validates erased and unrestricted
+    // arguments. Only the linear case changes the next residual.
+    fn fixed(&mut self, q: Qty, ty: Id, arg: Id, available: &mut [Qty]) -> Result<bool, String> {
+        if q == Qty::One {
+            let Some((_, rest)) = self.k.probe(arg, Some(ty), &self.domains, available)? else {
+                return Ok(false);
+            };
+            rest.restrict(available);
+        }
+        Ok(true)
+    }
+
+    fn instantiate(
+        &mut self,
+        marker: Id,
+        arg: Id,
+        ty: Id,
+        tail: &[Premise],
+    ) -> Result<Vec<Premise>, String> {
+        let witness =
+            crate::elab::in_context(self.k, &HashSet::new(), arg, Some(ty), &self.domains)?;
+        crate::elab::instantiate(self.k, &self.domains, marker, witness, tail)
     }
 
     // Evidence rules operate on positive proof objects. A failed proof
@@ -566,7 +702,7 @@ impl Search<'_> {
         let mut rules = Vec::new();
         if matches!(self.k.node(goal), App(..) | Not(..) | With(..)) {
             let t = self.k.push(Decide);
-            if self.test(t, Some(goal))?.is_some() {
+            if Target::Proof(goal).probe(self, t)?.is_some() {
                 rules.push(Evidence::Ready("decide", t));
             }
         }
@@ -574,7 +710,7 @@ impl Search<'_> {
             for &x in atoms {
                 for &y in atoms {
                     let t = self.k.push(Cut(x, y));
-                    if self.test(t, Some(goal))?.is_some() {
+                    if Target::Proof(goal).probe(self, t)?.is_some() {
                         rules.push(Evidence::Ready("cut", t));
                     }
                 }
@@ -629,29 +765,30 @@ impl Search<'_> {
             }
             Evidence::Counter(q, dom, cod) => {
                 let original = self.grades.clone();
-                for (arg, rest) in self.witnesses(q, dom, &original)? {
-                    let v = crate::elab::in_context(
-                        self.k,
-                        &HashSet::new(),
-                        arg,
-                        Some(dom),
-                        &self.domains,
-                    )?;
-                    let instance = self.k.subst(cod, v)?;
-                    let target = self.k.push(Not(instance));
-                    if q == Qty::One {
-                        rest.restrict(&mut self.grades);
-                    }
-                    let neg = self.solve(target, true, false, depth - 1);
-                    self.grades = original.clone();
-                    if let Some(n) = neg? {
-                        let t = self.k.push(Counter(arg, n));
-                        if self.test(t, Some(goal))?.is_some() {
-                            return Ok(Some(t));
+                return self.witnesses(
+                    WitnessGoal::new(q, dom, &original, depth - 1),
+                    |s, arg, rest| {
+                        let v = crate::elab::in_context(
+                            s.k,
+                            &HashSet::new(),
+                            arg,
+                            Some(dom),
+                            &s.domains,
+                        )?;
+                        let instance = s.k.subst(cod, v)?;
+                        let target = s.k.push(Not(instance));
+                        if q == Qty::One {
+                            rest.restrict(&mut s.grades);
                         }
-                    }
-                }
-                return Ok(None);
+                        let neg = s.solve(target, true, false, depth - 1);
+                        s.grades = original.clone();
+                        if let Some(n) = neg? {
+                            let t = s.k.push(Counter(arg, n));
+                            return Ok(Target::Proof(goal).probe(s, t)?.map(|_| t));
+                        }
+                        Ok(None)
+                    },
+                );
             }
             Evidence::Unpack(level, ty) => {
                 let x = self.k.push(Var(self.grades.len() - 1 - level));
@@ -679,64 +816,84 @@ impl Search<'_> {
                 self.k.push(Cases(x, l, r))
             }
         };
-        Ok(self.test(term, Some(goal))?.map(|_| term))
+        Ok(Target::Proof(goal).probe(self, term)?.map(|_| term))
     }
 
-    // A proof prefix determines its own residual. Only backtrack over
-    // residuals that were actually produced by a well-typed premise.
-    fn backchain(
+    // Decode a single neutral head before solving its premises. This
+    // avoids materializing combinations of arguments just to count them.
+    fn plans(
         &mut self,
-        goal: Id,
+        target: Target<'_>,
         atoms: &[Id],
         depth: usize,
-        choices: &mut Vec<Plan>,
-    ) -> Result<Option<Id>, String> {
-        let d = self.grades.len();
+    ) -> Result<Vec<Plan>, String> {
+        let mut choices = Vec::new();
         for &head in atoms {
-            self.k.tick()?;
-            let mut available = self.grades.clone();
-            let ty = match self.k.node(head) {
-                Var(i) => {
-                    if available[d - 1 - i] == Qty::One {
-                        available[d - 1 - i] = Qty::Zero;
-                    }
-                    self.k.weaken(self.domains[d - 1 - i], i + 1)?
-                }
-                Const => self.k.constant_type(head),
-                Proj(..) => {
-                    let Some((ty, rest)) = self.k.probe(head, None, &self.domains, &self.grades)?
-                    else {
-                        continue;
-                    };
-                    rest.restrict(&mut available);
-                    ty
-                }
-                _ => continue,
-            };
-            let Ok(needs) = crate::elab::premises(self.k, head, ty, goal, &self.domains) else {
-                continue;
-            };
-            if !needs.iter().any(|p| p.grade == Qty::One)
-                && available[self.request.limit..].contains(&Qty::One)
-            {
-                continue;
-            }
-            if self.address.is_some() {
+            if target.probe(self, head)?.is_some() {
                 choices.push(Plan {
                     head,
-                    needs,
-                    available,
-                    depth: Some(depth - 1),
+                    needs: Vec::new(),
+                    available: Vec::new(),
+                    depth: None,
                 });
-            } else if let Some(t) = self.route(head, goal, &needs, available, Some(depth - 1))? {
-                return Ok(Some(t));
             }
         }
-        Ok(None)
+        for &head in atoms {
+            if let Some(plan) = self.plan(target, head, depth)? {
+                choices.push(plan);
+            }
+        }
+        Ok(choices)
     }
 
-    // Arrow premises do not depend on their witnesses. Two witnesses that
-    // leave identical resources give exactly the same continuation problem.
+    fn apply(&mut self, plan: Plan, goal: Id) -> Result<Option<Id>, String> {
+        self.route(plan.head, goal, &plan.needs, plan.available, plan.depth)
+    }
+
+    // A matched head consumes its own resources before exposing any arguments.
+    fn plan(&mut self, target: Target<'_>, head: Id, depth: usize) -> Result<Option<Plan>, String> {
+        if depth == 0 {
+            return Ok(None);
+        }
+        self.k.tick()?;
+        let d = self.domains.len();
+        let (goal, mut available, limit) = match target {
+            Target::Proof(ty) => (ty, self.grades.clone(), self.request.limit),
+            Target::Witness(w) => (w.ty, w.grades.clone(), d),
+        };
+        let ty = match self.k.node(head) {
+            Var(i) => {
+                if available[d - 1 - i] == Qty::One {
+                    available[d - 1 - i] = Qty::Zero;
+                }
+                self.k.weaken(self.domains[d - 1 - i], i + 1)?
+            }
+            Const => self.k.constant_type(head),
+            Proj(..) => {
+                let Some((ty, rest)) = self.k.probe(head, None, &self.domains, &available)? else {
+                    return Ok(None);
+                };
+                rest.restrict(&mut available);
+                ty
+            }
+            _ => return Ok(None),
+        };
+        let Ok(needs) = crate::elab::premises(self.k, head, ty, goal, &self.domains) else {
+            return Ok(None);
+        };
+        if !needs.iter().any(|p| p.grade == Qty::One) && available[limit..].contains(&Qty::One) {
+            return Ok(None);
+        }
+        Ok(Some(Plan {
+            head,
+            needs,
+            available,
+            depth: Some(depth - 1),
+        }))
+    }
+
+    // An arrow premise of a proof can merge equal residuals. Under a
+    // witness, the continuation can distinguish the complete application.
     fn route(
         &mut self,
         head: Id,
@@ -755,39 +912,27 @@ impl Search<'_> {
             tail,
         )) = needs.split_first()
         else {
-            return Ok(self.test(head, Some(goal))?.map(|_| head));
+            return Ok(Target::Proof(goal).probe(self, head)?.map(|_| head));
         };
         if let Argument::Fixed(arg) = argument {
-            // Checking the assembled spine validates erased and unrestricted
-            // arguments. Only the linear case changes the next residual.
             let mut next = available;
-            if q == Qty::One {
-                let Some((_, rest)) = self.k.probe(arg, Some(ty), &self.domains, &next)? else {
-                    return Ok(None);
-                };
-                rest.restrict(&mut next);
+            if !self.fixed(q, ty, arg, &mut next)? {
+                return Ok(None);
             }
             let t = self.k.push(App(head, arg));
             return self.route(t, goal, tail, next, depth);
         }
         if let Argument::Choose(m) = argument {
-            // Different witnesses can induce different types even when they
-            // leave identical residuals. Keep each atomic candidate distinct.
-            let options = self.witnesses(q, ty, &available)?;
-            for (arg, rest) in options {
+            let witness = WitnessGoal::new(q, ty, &available, depth.unwrap_or(0));
+            return self.witnesses(witness, |s, arg, rest| {
                 let mut next = available.clone();
                 if q == Qty::One {
                     rest.restrict(&mut next);
                 }
-                let witness =
-                    crate::elab::in_context(self.k, &HashSet::new(), arg, Some(ty), &self.domains)?;
-                let following = crate::elab::instantiate(self.k, &self.domains, m, witness, tail)?;
-                let t = self.k.push(App(head, arg));
-                if let Some(proof) = self.route(t, goal, &following, next, depth)? {
-                    return Ok(Some(proof));
-                }
-            }
-            return Ok(None);
+                let following = s.instantiate(m, arg, ty, tail)?;
+                let t = s.k.push(App(head, arg));
+                s.route(t, goal, &following, next, depth)
+            });
         }
         let linear = q == Qty::One;
         let later = tail.iter().any(|p| p.grade == Qty::One);

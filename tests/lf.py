@@ -745,9 +745,56 @@ run(dep.replace("pred_p n -o pred_q n -o pred_r n", "pred_p n -o pred_q n -o pre
 exists=(examples/"choose.no").read_text()
 assert run(exists)[-1].endswith("mk b pb qb")
 run(exists.replace("pb : pred_p b.", "pa : pred_p a."),"unresolved")
+# A witness can be a whole elimination spine. The unused box and all
+# eight packings leave the same residual. Only one index admits evidence.
+for args in itertools.product(("a", "b"), repeat=3):
+    witness = "wrap (pack " + " ".join(args) + ")"
+    packed = ("source : type. middle : type. box : type. a : source. b : source. "
+              "pack : source -o source -o source -o middle. wrap : middle -o box. "
+              "unused : box. pred : box -> type. result : type. "
+              f"pb : pred ({witness}). mk : pi (0 x : box). pred x -o result. "
+              "%synth build : result.")
+    proof = run(packed, flags=("--proof",))
+    assert f"mk ({witness}) pb" in proof[0]
+    leaf, = run(packed, flags=("--bit-depth","4"))
+    assert proof == run(packed, flags=("--proof","--bits",leaf.split()[0]))
+# Inside a witness, the result fixes the linear input. Each choice of
+# erased index then determines the type of the final argument.
+run("source : type. index : type. a : index. b : index. tag : index -> type. "
+    "ta : tag a. tb : tag b. box : source -> type. "
+    "wrap : pi (1 y : source) (0 i : index). tag i -o box y. "
+    "pred : pi (0 y : source). box y -> type. result : source -> type. "
+    "mk : pi (0 z : source) (1 x : box z). pred z x -o result z. "
+    "%synth build : pi (1 v : source). pred v (wrap v b tb) -o result v.")
+# This witness has depth three but 8,000 leaves. Finishing one child
+# must release its native stack frames before the next child starts.
+wide = "s : type. a : s. b : type. c : type. d : type. "
+for head, dom, cod in [("f","s","b"), ("g","b","c"), ("h","c","d")]:
+    wide += head + " : " + (dom + " -> ")*20 + cod + ". "
+run(wide + "pred : d -> type. give : pi (0 x : d). pred x. result : type. "
+    "mk : pi (0 x : d). pred x -o result. %synth build : result.",
+    flags=("--steps","5000000"))
+# Erasure preserves the entire offer and its argument. Linear use spends
+# both, and an unrestricted witness cannot capture either.
+offer = ("source : type. box : type. offer : type = (source -o box) & source. "
+         "pred : box -> type. result : type. "
+         "mk : pi (1 x : box). pred x -o result. "
+         "%synth build : pi (1 p : offer) (1 a : source). pred (fst (p) a) -o result.")
+run(offer)
+shared = offer.replace("pred x -o result", "pred x -o offer -o source -o result")
+run(shared, "unresolved")
+run(shared.replace("(1 x", "(0 x"))
+run(shared.replace("(1 x", "(w x"), "unresolved")
+run("box : type. loop : box -o box. pred : box -> type. result : type. "
+    "mk : pi (0 x : box). pred x -o result. %synth build : result.", "unresolved")
+run("source : type. box : type. wrap : source -o box. a : source. "
+    "pred : box -> type. ref : not (pred (wrap a)). "
+    "%synth bad : not (pi (w x : box). pred x).")
 # Move a local under another binder in a later argument type.
-run("alpha : type. pred_p : alpha -> alpha -> type. epsilon : type. go : pi (1 x : alpha). (pi (0 y : alpha). pred_p x y) -o epsilon. "
-    "%synth go2 : pi (1 x : alpha). (pi (0 z : alpha). pred_p x z) -o epsilon.")
+for witness in ("x", "(f x)"):
+    run("alpha : type. f : alpha -o alpha. pred_p : alpha -> alpha -> type. epsilon : type. "
+        "go : pi (1 x : alpha). (pi (0 y : alpha). pred_p x y) -o epsilon. "
+        f"%synth go2 : pi (1 x : alpha). (pi (0 z : alpha). pred_p {witness} z) -o epsilon.")
 swap=(examples/"swap.no").read_text()
 assert run(swap)[-1].endswith("<snd (x), fst (x)>")
 run("alpha : type. beta : type. gamma : type. %synth project : alpha & (beta & gamma) -o gamma.")
@@ -793,7 +840,12 @@ assert "ok %contra reject = negative => inl (negative)" in dual
 assert "ok %contra counterexample = negative => counter (fixed) (negative)" in dual
 run(contra.replace("first by n => inl n","first by n => inr n"),"cut equation")
 run(contra+"opaque : alpha -o beta. %contra nope = opaque.","closed transparent")
-run(contra+"many : alpha -> alpha = x => x. %contra nope = many.","nondependent linear")
+run(contra+"many : alpha -> alpha = x => x. %contra nope = many.","linear input")
+run("family : pi (1 x : nat). type = x => nat. %contra bad = family.", "inferred kind")
+run(contra+"%contra wrong = lookup by p t n => counter 0 n.", "type mismatch")
+# A parameter moves beneath the fresh branch binder and must remain free.
+run("both : pi (w leftEvidence : nat). (nat -o nat) -o nat & nat = "
+    "leftEvidence f => <f leftEvidence, f leftEvidence>. %contra dual = both.")
 run(contra+"bad : alpha -o beta + beta = x => inl x.","type mismatch")
 run(contra+"bad : alpha -o alpha = x => inr x.","expected an additive sum")
 run(contra+"%check (x => x) : not (alpha + beta) -o (not alpha & not beta).")

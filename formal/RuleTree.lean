@@ -95,7 +95,7 @@ def validate (p : Plan) : Bool :=
     p.rules.all (Clause.valid p) &&
     p.inputs.all (fun op => p.rules.any fun r => r.ctor == op.1 && r.fields.length == op.2)
 
-private theorem coverage {p : Plan} (h : validate p = true) :
+theorem coverage {p : Plan} (h : validate p = true) :
     (∀ r ∈ p.rules, r.valid p = true) ∧
     ∀ op ∈ p.inputs, ∃ r ∈ p.rules, (r.ctor,r.fields.length) = op := by
   simp only [validate, Bool.and_eq_true,List.all_eq_true,List.any_eq_true,beq_iff_eq] at h
@@ -108,6 +108,19 @@ def child {s} (r : Clause) (t : Tree s) (x : Nat) : Option (Tree s) :=
   | .node op args =>
     let i := r.fields.idxOf x
     if h : i < op.val.2 then some (args ⟨i,h⟩) else none
+
+def head {s} : Tree s → String × Nat
+  | .node op _ => op.val
+
+theorem child_exists {r : Clause} {s} {t : Tree s} {i}
+    (shape : (r.ctor,r.fields.length) = head t) (hit : i ∈ r.fields) :
+    ∃ u, child r t i = some u := by
+  cases t with
+  | node op args =>
+    have idx := List.idxOf_lt_length_of_mem hit
+    have len : r.fields.length = op.val.2 := congrArg Prod.snd shape
+    rw [len] at idx
+    simp [child,idx]
 
 theorem smaller {r : Clause} {s} {t u : Tree s} {x}
     (h : child r t x = some u) : rank u < rank t := by
@@ -130,7 +143,7 @@ def Output.construct {s} (env : Env s) : Output → Option (Tree s)
     if h : (name,args.length) ∈ s then return .node ⟨(name,args.length),h⟩ args.get
     else failure
 
-private theorem output_covered {s xs r} (valid : Output.valid s xs r = true)
+theorem output_covered {s xs r} (valid : Output.valid s xs r = true)
     (env : Env s) (given : ∀ x ∈ xs, x ∈ env.map Prod.fst) :
     ∃ t, Output.construct env r = some t := by
   have available (x) (h : x ∈ xs) : ∃ t, env.lookup x = some t := by
@@ -184,9 +197,6 @@ def follow (p : Plan) (r : Clause) (t : Tree p.inputs) :
     | none => .fail
     | some u => .call u fun y => follow p r t more ((c.result,y)::env)
 
-def head {s} : Tree s → String × Nat
-  | .node op _ => op.val
-
 def rules (p : Plan) (t : Tree p.inputs) : Body (Result p) t :=
   match p.rules.find? (fun r => decide ((r.ctor,r.fields.length) = head t)) with
   | none => .fail
@@ -223,15 +233,7 @@ private theorem follow_ready (shape : (r.ctor,r.fields.length) = head t)
     rw [follow,hu]
     exact .done
   | cons c rest ih =>
-    have yes : ∃ u, child r t c.input = some u := by
-      have hit := (scope c (inputs c (by simp))).2.2.1
-      cases t with
-      | node op args =>
-        have idx := List.idxOf_lt_length_of_mem hit
-        have len : r.fields.length = op.val.2 := congrArg Prod.snd shape
-        rw [len] at idx
-        simp [child,idx]
-    obtain ⟨u,hu⟩ := yes
+    obtain ⟨u,hu⟩ := child_exists shape (scope c (inputs c (by simp))).2.2.1
     rw [follow,hu]
     refine .call (smaller hu) ?_
     intro y

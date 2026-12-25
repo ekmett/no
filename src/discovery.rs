@@ -186,79 +186,115 @@ pub fn certify(
 }
 
 // Structural refutation is only a proposal. The checker validates it
-// against the original map using two fresh rigid variables.
+// against the original map under the original parameters and fresh inputs.
 mod refutation {
     use crate::lf::{Id, Kernel, Node::*};
+    use crate::lf_parse::Contraposition;
 
-    fn closed(k: &Kernel, t: Id, depth: usize) -> bool {
-        match k.node(t) {
-            Var(i) => i < depth,
-            Lam(_, b) => closed(k, b, depth + 1),
-            Pi(_, a, b, _) => closed(k, a, depth) && closed(k, b, depth + 1),
-            Pair(a, b) | With(a, b) | Cut(a, b) | App(a, b) | Counter(a, b) | Unpack(a, b) => {
-                closed(k, a, depth) && closed(k, b, depth)
+    // A forward subterm lives under Γ, x. Backward evidence lives under
+    // Γ, [erased x], n, followed by one fresh binder per additive split.
+    #[derive(Clone, Copy)]
+    struct Scope {
+        dependent: bool,
+        extra: usize,
+    }
+
+    impl Scope {
+        fn outer(self, k: &mut Kernel, t: Id) -> Result<Id, String> {
+            if self.dependent {
+                Ok(t)
+            } else {
+                k.strengthen(t)?
+                    .ok_or_else(|| "refutation captures the linear input".into())
             }
-            Inj(_, x) | Proj(_, x) | Not(x) => closed(k, x, depth),
-            Cases(s, l, r) => closed(k, s, depth) && closed(k, l, depth) && closed(k, r, depth),
-            _ => true,
         }
     }
 
-    fn abstract_evidence(k: &mut Kernel, hint: &str, body: Id) -> Id {
-        let mut name = hint.to_string();
-        while k.lookup(&name).is_ok() {
-            name.push('\'');
-        }
-        k.lambda(name, body)
-    }
-
-    fn apply(k: &mut Kernel, f: Id, n: Id) -> Result<Id, String> {
+    fn lambda(k: &mut Kernel, f: Id) -> Result<(usize, Id), String> {
         let v = k.whnf(f)?;
-        if let Lam(_, b) = k.node(v) {
-            if closed(k, v, 0) {
-                return pull(k, b, n);
-            }
+        if let Lam(name, b) = k.node(v) {
+            return Ok((name, b));
         }
         Err("expected a closed transparent function for contraposition".to_string())
     }
 
-    fn pull(k: &mut Kernel, t: Id, n: Id) -> Result<Id, String> {
+    fn pull(k: &mut Kernel, t: Id, n: Id, scope: Scope) -> Result<Id, String> {
         let v = k.whnf(t)?;
         match k.node(v) {
             Var(0) => Ok(n),
             Proj(l, x) => {
                 let w = k.push(Inj(l, n));
-                pull(k, x, w)
+                pull(k, x, w, scope)
             }
             Inj(l, x) => {
                 let w = k.push(Proj(l, n));
-                pull(k, x, w)
+                pull(k, x, w, scope)
             }
             Pair(x, y) => {
                 let arg = k.push(Var(0));
-                let a = pull(k, x, arg)?;
-                let b = pull(k, y, arg)?;
-                let left = abstract_evidence(k, "leftEvidence", a);
-                let right = abstract_evidence(k, "rightEvidence", b);
+                let arm = Scope {
+                    extra: scope.extra + 1,
+                    ..scope
+                };
+                let a = pull(k, x, arg, arm)?;
+                let b = pull(k, y, arg, arm)?;
+                let left = k.lambda("leftEvidence".into(), a);
+                let right = k.lambda("rightEvidence".into(), b);
                 Ok(k.push(Cases(n, left, right)))
             }
             Cases(s, l, r) => {
-                let a = apply(k, l, n)?;
-                let b = apply(k, r, n)?;
+                // Each handler has its own linear input. There is no
+                // erased copy of that input in the backward context.
+                let mut handler = |h| {
+                    let f = scope.outer(k, h)?;
+                    let (_, t) = lambda(k, f)?;
+                    pull(
+                        k,
+                        t,
+                        n,
+                        Scope {
+                            dependent: false,
+                            ..scope
+                        },
+                    )
+                };
+                let a = handler(l)?;
+                let b = handler(r)?;
                 let pair = k.push(Pair(a, b));
-                pull(k, s, pair)
+                pull(k, s, pair, scope)
             }
-            App(f, x) if closed(k, x, 0) => {
+            App(f, x) => {
+                let x = scope.outer(k, x)?;
+                let x = k.weaken(x, scope.extra)?;
                 let w = k.push(Counter(x, n));
-                pull(k, f, w)
+                pull(k, f, w, scope)
             }
             _ => Err("no structural refutation map for this term".to_string()),
         }
     }
 
-    pub(super) fn derive(k: &mut Kernel, forward: Id) -> Result<Id, String> {
+    pub(super) fn derive(k: &mut Kernel, goal: Contraposition) -> Result<Id, String> {
+        let mut f = goal.forward;
+        let mut names = Vec::new();
+        for _ in 0..goal.parameters {
+            let (name, t) = lambda(k, f)?;
+            names.push(name);
+            f = t;
+        }
+        let (input, t) = lambda(k, f)?;
+        if goal.dependent {
+            names.push(input);
+        }
         let n = k.push(Var(0));
-        let body = apply(k, forward, n)?;
-        Ok(abstract_evidence(k, "negative", body))
+        let scope = Scope {
+            dependent: goal.dependent,
+            extra: 1,
+        };
+        let evidence = pull(k, t, n, scope)?;
+        let mut term = k.lambda("negative".into(), evidence);
+        for name in names.into_iter().rev() {
+            term = k.push(Lam(name, term));
+        }
+        Ok(term)
     }
 }

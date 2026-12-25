@@ -38,6 +38,31 @@ def compose (g : Map B C) (f : Map A B) : Map A C :=
   ⟨fun x => g.pos (f.pos x), fun n => f.neg (g.neg n),
     fun x n => (g.coherent (f.pos x) n).trans (f.coherent x (g.neg n))⟩
 
+-- A table offers a proof at each index. Its opponent chooses an index
+-- and refutes that very fiber. No restriction on the cut object is needed.
+def table {I : Type} (F : I → Space R) : Space R where
+  Pos := (i : I) → (F i).Pos
+  Neg := (i : I) × (F i).Neg
+  cut f c := (F c.1).cut (f c.1) c.2
+
+-- Specializing f to identity gives the lookup example in contra.no.
+theorem lookup_cut {I : Type} (F : I → Space R) (f : Map A (table F))
+    (choose : A.Pos → I) (x : A.Pos) (n : (F (choose x)).Neg) :
+    (F (choose x)).cut (f.pos x (choose x)) n = A.cut x (f.neg ⟨choose x, n⟩) :=
+  f.coherent x ⟨choose x, n⟩
+
+-- A constant family still lets the table distinguish the index. For
+-- choose f = f false, neither fixed witness works for every open f.
+def bit (_ : Bool) : Space Bool := ⟨Bool, Unit, fun b _ => b⟩
+
+theorem no_fixed_witness (i : Bool) :
+    ¬ ∀ f : Bool → Bool,
+      (bit (f false)).cut (f (f false)) () = (table bit).cut f ⟨i, ()⟩ := by
+  intro h
+  cases i
+  · exact Bool.noConfusion (h Bool.not)
+  · exact Bool.noConfusion (h id)
+
 -- The relevant premise on the cut object is at most one result.
 def automatic [Subsingleton R] (p : A.Pos → B.Pos) (n : B.Neg → A.Neg) : Map A B :=
   ⟨p, n, fun _ _ => Subsingleton.elim _ _⟩
@@ -87,6 +112,8 @@ theorem negative_needed :
 #print axioms transpose_twice
 #print axioms swap_twice
 #print axioms par_cut
+#print axioms lookup_cut
+#print axioms no_fixed_witness
 #print axioms iso_iff
 #print axioms positive_suffices
 #print axioms separated_subsingleton

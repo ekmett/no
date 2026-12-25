@@ -67,6 +67,16 @@ with tempfile.TemporaryDirectory() as d:
     verify(apply, "apply = f x => f x.", "--steps", "0", reject=True)
     verify(apply, "", reject=True)
     verify(apply, "apply = f x => _.", reject=True)
+    # The fiber is constant, so a counter at 0 has the right type. Only
+    # the open cut distinguishes it from the required counter at t 0.
+    lookup = ("at : nat -> type = i => nat. table : type = pi (0 i : nat). at i. "
+              "lookup : pi (1 t : table). at (t 0) = t => t (t 0). "
+              "wrong : pi (0 t : table). not nat -o not table = t n => counter 0 n. "
+              "%contra dual = lookup.")
+    verify(lookup, "dual = t n => counter (t 0) n.")
+    assert "cut equation" in verify(lookup, "dual = wrong.", reject=True)
+    assert "erased variable" in verify(
+        lookup, "dual = t n => counter 0 (contradict (t 0) n).", reject=True)
     assert "natural domain" in verify(
         "%find invalid through 5 : not (pi (w x : ()). lt 1 0).",
         "invalid = counter unit decide.", reject=True)

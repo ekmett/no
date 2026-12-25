@@ -121,8 +121,11 @@ uses these identities for sums, differences and products.
 model with two carriers and a pairing. Separation makes the positive laws
 sufficient. For a subsingleton cut target, separation would force the
 negative carrier to be a subsingleton too. The model gives a counterexample
-with two distinct refutations. This is a semantic theorem. An interpretation
-of arbitrary checked LF terms as these maps remains open.
+with two distinct refutations. For [dependent lookup](../examples/contra.no),
+`lookup_cut` proves the open cut equation at the index chosen from the input.
+`no_fixed_witness` shows why a constant family can still require that index.
+These are semantic theorems. An interpretation of arbitrary checked LF
+terms as these maps remains open.
 
 [Modal.lean](Modal.lean) checks explicit certificates for
 [whyNot introduction, joining, contraction and par exchange](../examples/Modal.no).
@@ -656,6 +659,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Stlc.Hoas.typed_iff and linear_preservation](Adequacy.lean) | Canonical typing reconstructs a de Bruijn typing. The result retains exactly the same live LF hypotheses. | [Generated syntax and proofs](StlcCases.lean) |
 | [No.Stlc.Hoas.verified](HoasUsage.lean) | Replacing each object variable by an erased term and a linear typing hypothesis preserves the resource trace and residual of the scheduled result. | [Open typing examples](../examples/linear-stlc.no) |
 | [No.RuleTree.checked](RuleTree.lean) | For every finite input tree of an accepted free signature, the interpreter constructs an output and a derivation from the projected clauses. | [Source verification and projection](../TWELF.md#rule-trees-from-frozen-signatures) |
+| [No.RuleTree.adequate and checked_ground](RuleGround.lean) | Derivability is equivalent to existence of a ground application with one substitution for every binder and premise. An accepted fold has such a proof for its computed output. | [Ground applications](../TWELF.md#ground-applications) |
 | [No.Totality.total and No.Stlc.Schedule.complete_linear](Totality.lean) | An interpreter for covered, decreasing rule trees with justified outputs succeeds at sufficient depth. The STLC instance preserves exact linear residuals. | [Typed rule trees](../TWELF.md#totality-of-a-typed-rule-tree) |
 | [No.Stlc.Of.open_iff and open_preservation](StlcUsage.lean) | The open checker consumes exactly the free occurrences. Preservation returns a certificate with the same residual. | [Linear STLC](../examples/linear-stlc.no) |
 | [No.Stlc.total, total_linear and unique](Stlc.lean) | Derivation-directed preservation in the STLC model and determinism of evaluation. | [Language semantics](../TWELF.md) |

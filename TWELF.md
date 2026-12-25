@@ -412,10 +412,33 @@ chooses the first matching clause and makes no uniqueness claim.
 [Tests](tests/rule_tree.py) distinguish a valid plan for a different
 source from a faithful plan with uncovered cases or aliased outputs.
 
-This theorem relies on the Rust translation for the link to LF. It
-covers canonical trees of the free signatures. Proving LF adequacy,
-inverting indexed outputs such as `ofLam` in the extracted tree, and
-transporting open contexts remain necessary for a general `%total`.
+### Ground applications
+
+[RuleGround.lean](formal/RuleGround.lean) checks what a derivation means
+in the canonical, fully applied fragment of the projected signature.
+A ground proof applies a named clause to one argument per binder,
+including implicit parameters and recursive proofs. This argument list
+is the substitution for the whole clause. The input and output patterns
+must instantiate to the given trees. Each premise proof must use the
+input and output at the two earlier levels named by its binder.
+
+For example, `atFork` on `fork red (wrap blue)` takes four hidden
+arguments `red`, `wrap blue`, `left` and `right`, followed by proofs of
+`fold red left` and `fold (wrap blue) right`. Applying the same
+substitution to the conclusion gives `pair right left`.
+
+`No.RuleTree.adequate` proves both directions. For valid clauses, a
+derivation of a given input and output exists exactly when a ground
+proof application exists. This equivalence needs no exhaustiveness
+assumption. `checked_ground` adds input coverage and gives existence of
+a ground proof for the output computed on every finite input. These are
+existence results. They do not identify a unique proof or promise that
+the search procedure will enumerate every proof.
+
+The Rust translation still supplies the link from LF to the projected
+signature. General LF normalization and conversion, indexed output
+inversions such as `ofLam`, and transport through open contexts remain
+outside this fragment.
 
 ## What a totality checker must verify
 

@@ -514,7 +514,7 @@ impl Kernel {
     pub fn declared(&self, name: &str) -> bool {
         self.globals.contains_key(name) || self.blocks.iter().any(|b| b.name == name)
     }
-    pub fn lookup(&mut self, name: &str) -> Result<Id, String> {
+    pub fn lookup(&self, name: &str) -> Result<Id, String> {
         self.globals
             .get(name)
             .copied()
@@ -603,6 +603,36 @@ impl Kernel {
     pub fn subst(&mut self, t: Id, a: Id) -> Result<Id, String> {
         self.rewrite(t, 0, Some(a), 0)
     }
+    // Remove the innermost hypothesis if it does not occur, including
+    // in erased positions. Older free indices still have to move down.
+    pub fn strengthen(&mut self, t: Id) -> Result<Option<Id>, String> {
+        if self.uses_index(t, 0)? {
+            return Ok(None);
+        }
+        // The replacement is unreachable by the occurrence check above.
+        self.subst(t, TYPE).map(Some)
+    }
+    fn uses_index(&mut self, t: Id, i: usize) -> Result<bool, String> {
+        if self.fixed_under(t, i) {
+            return Ok(false);
+        }
+        self.tick()?;
+        Ok(match self.node(t) {
+            Var(j) => i == j,
+            Lam(_, b) => self.uses_index(b, i + 1)?,
+            Pi(_, a, b, _) => self.uses_index(a, i)? || self.uses_index(b, i + 1)?,
+            Pair(a, b) | With(a, b) | Cut(a, b) | App(a, b) | Counter(a, b) | Unpack(a, b) => {
+                self.uses_index(a, i)? || self.uses_index(b, i)?
+            }
+            Inj(_, x) | Proj(_, x) | Not(x) => self.uses_index(x, i)?,
+            Cases(s, l, r) => {
+                self.uses_index(s, i)? || self.uses_index(l, i)? || self.uses_index(r, i)?
+            }
+            Symbol(_) => return Err("unresolved symbol under a binder".into()),
+            Const | Kind | Type | Num(_) | Integer(_) | Decide => false,
+        })
+    }
+
     // Commute a linear cut into the selected branch. Both the surrounding
     // value and the handler move under a fresh binder.
     fn cut_arm(&mut self, side: Id, other: Id, apply: bool, reverse: bool) -> Result<Id, String> {

@@ -87,6 +87,26 @@ with tempfile.TemporaryDirectory() as tmp:
         verify(source, claim, reject=True)
         verify(example, other, reject=True)
 
+    # A premise is a binder too. Later parameters retain their original
+    # levels, and both calls read only their own prefix of the telescope.
+    interleaved = change(base,
+        "{0 x y : tree} -> {0 l r : shape} ->\n  fold x l -> fold y r",
+        "{0 x : tree} -> {0 l : shape} -> fold x l ->\n"
+        "  pi (0 y : tree) (0 r : shape). fold y r")
+    source.write_text(interleaved)
+    assert run(no, source) == run(no, example)
+    witness.write_text(run(no, "--proof", source))
+    run(checker, "--verify-proof", witness, source)
+    ordered = accept(source)
+    verify(source, claim, reject=True)
+    # Swap result levels while preserving freshness and sorts. The first
+    # premise of atFork would now refer to a parameter introduced later.
+    bad = change(ordered, "call 2 w fold 0 1\nnamed 3", "call 2 w fold 0 4\nnamed 3")
+    bad = change(bad, "call 5 w fold 3 4", "call 5 w fold 3 1")
+    verify(source, bad, reject=True)
+    if lean:
+        run(lean, "--rule-tree", plan, reject=True)
+
     # Coverage does not imply uniqueness. Both successful rules count.
     overlapping = change(base, "%worlds", "alsoRed : fold red right.\n%worlds")
     source.write_text(overlapping.split("%query")[0] + "%query all fold red _.")
