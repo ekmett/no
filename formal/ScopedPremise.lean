@@ -13,7 +13,7 @@ open EvalScope (Model Args quoteEval atomsEval closed_eval)
 
 -- These numbers are the formal columns of one semantic application,
 -- independent of constructor and clause levels in the input plan.
-private def template (roles : List String) : Row :=
+def template (roles : List String) : Row :=
   let m := P.var 0
   let f := P.var 1
   let n := P.var 2
@@ -46,7 +46,7 @@ def row (roles : List String) (table : List Raw) {m v a}
 variable {p : Plan} {r : Clause} {first second third : Call} {roles : List String}
     {m n f v w : Term} {a b : Tp} {table : List Raw}
 
-private theorem closed (roles table) {m v a} (e : Eval m v) (d : Of [] m a) :
+theorem closed (roles table) {m v a} (e : Eval m v) (d : Of [] m a) :
     ∀ x ∈ row roles table e d, Closed x := by
   simp only [row,List.forall_mem_cons]
   exact ⟨closed_tm _ _ _,closed_tm _ _ _,closed_tp _ _,closed_eval _ _ _,closed_of _ _ _,by simp⟩

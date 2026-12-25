@@ -240,10 +240,34 @@ def accepts (p : Plan) : Bool :=
 
 -- All lexical parameters must have values. Every recursive premise must
 -- have a derivation at its input and output under the same substitution.
-inductive Derives (p : Plan) : Row → P → Prop where
+inductive DerivesVia (p : Plan) (step : Row → Row → Prop) : Row → P → Prop where
   | apply {r : Clause} {s : Sub} : r ∈ p.clauses → Filled s r.params →
-      (∀ c ∈ r.calls, Derives p (request s c.inputs) (act s c.result)) →
-      Derives p (request s r.inputs) (act s r.result)
+      (∀ c ∈ r.calls, DerivesVia p step (request s c.inputs) (act s c.result)) →
+      DerivesVia p step (request s r.inputs) (act s r.result)
+  | convert : step xs ys → DerivesVia p step ys y → DerivesVia p step xs y
+
+-- A direct derivation has no conversion rule available.
+abbrev Derives (p : Plan) := DerivesVia p (fun _ _ => False)
+
+-- Once the head and all answers are ground, every declared parameter
+-- of an accepted clause has a value, regardless of binder order.
+theorem parameters {t : Sub} (ok : valid p r = true)
+    (head : ∀ x ∈ request t r.inputs, Closed x)
+    (answers : ∀ c ∈ r.calls, Closed (act t c.result)) : Filled t r.params := by
+  have calls := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).2
+  suffices endOf : ∀ cs ks, checkCalls p r ks cs = true → Filled t ks →
+      (∀ c ∈ cs, Closed (act t c.result)) → Filled t r.params from
+    endOf r.calls _ calls (filled head) answers
+  intro cs
+  induction cs with
+  | nil =>
+    intro ks checked known _ i hi
+    exact known i (List.contains_iff.mp (List.all_eq_true.mp checked i (List.mem_append_left _ hi)))
+  | cons c cs ih =>
+    intro ks checked known next
+    apply ih (observed ks c.result) (Bool.and_eq_true_iff.mp checked).2
+    · exact List.forall_mem_append.mpr ⟨known,closed.mp (next c (by simp))⟩
+    · exact fun b hb => next b (List.mem_cons_of_mem _ hb)
 
 -- Record the actual requests, in order. Every possible result must be
 -- accepted without revising the values of any earlier observations.

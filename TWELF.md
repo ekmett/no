@@ -152,6 +152,34 @@ uses typed inputs, a table containing their required abstractions and,
 for the linear signature, a successful live check of the parent. A
 schedule without those witnesses cannot establish the same conclusion.
 
+### Transporting a normalized request
+
+[Transport.lean](formal/Transport.lean) separates the meaning of a
+request from the syntax that the scheduler inspects. A replacement
+must preserve the interpretation of the column. When application
+respects this equality, every larger expression built from the row
+has the same interpretation. Executing its graded resource trace gives
+the same result on every input budget, including failures.
+
+The scheduler also needs the original expression in the column used
+for descent and in every column referenced by the output family.
+For example, reducing an LF identity applied to `lit 7` preserves the
+value but shortens the measured expression. A result type that mentions
+the expression can change syntactically as well. The theorem therefore
+protects these columns from replacement. A compatible answer to the
+normalized request can then resume the original continuation with the
+same evidence and all previously observed bindings intact.
+
+For `presApp`, the two replacements are the source term and its typing
+proof. Descent uses the evaluation proof. The output family uses the
+result term and its type. The [substitution proof](formal/HoasPremise.lean)
+establishes the two replacements at any distinct positions in an open
+request. The interpretation forgets erased constructor arguments.
+For example, the two quotations of `ofLit {7}` and `ofLit {8}` differ
+but both yield the explicit proof `ofLit`. Equal interpretations alone
+cannot establish LF conversion or typing. The STLC instance separately
+proves that the new evidence is canonical at the required indices.
+
 ## What runs today
 
 [LF resolution](src/relational.rs) carries one substitution across
@@ -498,6 +526,44 @@ A plan records the clauses and their indices. It does not supply the
 canonical parent judgments or a live resource check. The stronger
 `--recursive` command still requires direct inheritance on every call
 and declines both STLC examples.
+
+## Normalized schedules for closed STLC
+
+Use `--normalized` to check the complete preservation relation under the
+canonical STLC interpretation. Both inputs to the theorem are derivations,
+one of evaluation and one of typing. No proof that all programs evaluate
+is required.
+
+```sh
+d=$(mktemp -d)
+for name in stlc linear-stlc; do
+  target/release/no --schedule pres "examples/$name.no" > "$d/plan"
+  formal/.lake/build/bin/no-lean --schedule "$d/plan" --normalized
+done
+```
+
+[Normalized.lean](formal/Normalized.lean) compares the full argument
+lists for the literal, lambda and application rules, including every
+recursive result and the final answer. For example, a forged lambda
+clause that returns `ofLam f` in place of `ofLam d` still has the expected
+outer constructor and type indices. It passes local coverage but fails
+this comparison. Each rule must match under one assignment of its slots.
+The match depends on the structure of the declarations and survives
+renaming.
+
+Theorem `certified` gives a projected derivation of the exact answer of
+the typed interpreter for every canonical closed input. One finite table
+holds the quoted terms across the entire derivation, including nested
+substitutions. At a computed premise, [transport](formal/Transport.lean)
+preserves the descent argument and all columns used by the result type.
+In the linear interpretation the parent typing must pass its live usage
+check. The final typing passes the same check at its declared grade.
+
+This is an existence theorem. Overlapping clauses can supply other
+answers. The generic `--recursive` test still requires direct inheritance.
+The normalized interpretation uses the substitution laws of the canonical
+STLC model, and the source link still depends on regenerating the LF
+projection.
 
 ## Totality of a typed rule tree
 

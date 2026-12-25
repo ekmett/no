@@ -6,7 +6,7 @@ import HoasTyping
    match alone does not provide those witnesses. -/
 namespace No.Stlc.Hoas
 open No.Core No.Coverage
-open No.Coverage.Schedule (Canonical part Plan Call learn observed request Agree)
+open No.Coverage.Schedule (Canonical part Plan Call learn observed request Agree Rewrite Transport)
 
 variable {roles : List String} {table : List Raw} {Γ : Context} {f v : Term} {a b : Tp}
   {first second third : Call} {d : Fields} {ks : List Nat} {s t : Coverage.Sub}
@@ -74,9 +74,35 @@ theorem interpret_calls (ok : validNames roles = true) (db : Of (a::Γ) f b) (dv
       interpret_tm ok _ value,interpret_of ok _ arg,proof_apply]
     rfl
 
+-- Substitution is independent of the call layout. The two interpreted
+-- spine heads may be at arbitrary distinct positions in an open request.
+theorem normalize_at (ok : validNames roles = true) (db : Of (a::Γ) f b) (dv : Of Γ v a)
+    (available : ∀ x ∈ premiseAtoms db dv, x ∈ table)
+    {xs : Row} {i j : Nat} (different : i ≠ j)
+    (termAt : xs[i]? = some (termCall roles table f v))
+    (proofAt : xs[j]? = some (proofCall roles table db dv)) :
+    let read := interpret (symbols roles table)
+    Rewrite read [i,j] xs
+      ((xs.set i (quoteTm roles table (subst v f))).set j (quoteOf roles table (db.apply dv))) ∧
+    read (part xs (.var i)) = encode object (subst v f) ∧
+    read (part xs (.var j)) = proof (db.apply dv) := by
+  obtain ⟨term,typing,source,result⟩ := interpret_calls ok db dv available
+  have left := Rewrite.set termAt (term.trans source.symm)
+  have right := Rewrite.set
+    ((List.getElem?_set_ne (a:=quoteTm roles table (subst v f)) different).trans proofAt)
+    (typing.trans result.symm)
+  refine ⟨left.trans right,?_,?_⟩
+  · simpa only [part,act,assignment,termAt,Option.getD_some] using term
+  · simpa only [part,act,assignment,proofAt,Option.getD_some] using typing
+
 def normalizeTyping (roles : List String) (table : List Raw)
     (db : Of (a::Γ) f b) (dv : Of Γ v a) (xs : Row) :=
   (xs.set 0 (quoteTm roles table (subst v f))).set 4 (quoteOf roles table (db.apply dv))
+
+theorem interpret_app (symbols : Nat → Raw) :
+    Coverage.Schedule.Compositional (interpret symbols) := by
+  intro f g x y fn arg
+  rw [interpret,interpret,fn,arg]
 
 -- Normalize by quotation of typed witnesses. Only the two computed
 -- columns change. Constructor membership belongs to the normalized
@@ -85,14 +111,73 @@ structure Normal (p : Plan) (axis : Axis) (roles : List String) (table : List Ra
     (q : Kernel.Grade) (db : Of [a] f b) (dv : Of [] v a) (xs : Row) : Prop where
   term : interpret (symbols roles table) (part xs (.var 0)) = encode object (subst v f)
   typing : interpret (symbols roles table) (part xs axis.input) = proof (db.apply dv)
-  term_eq : interpret (symbols roles table) (part xs (.var 0)) =
-    interpret (symbols roles table) (part (normalizeTyping roles table db dv xs) (.var 0))
-  typing_eq : interpret (symbols roles table) (part xs axis.input) =
-    interpret (symbols roles table) (part (normalizeTyping roles table db dv xs) axis.input)
+  columns : Rewrite (interpret (symbols roles table)) [0,4] xs
+    (normalizeTyping roles table db dv xs)
+  output : p.output = ofType roles (.var 1) (.var 2)
   indexed : Canonical p axis (part (normalizeTyping roles table db dv xs) axis.input)
     (part (normalizeTyping roles table db dv xs) axis.domain)
   resources : Levels.exec [] (project q (interpret (symbols roles table) (part xs axis.input))) [] =
     some []
+
+namespace Normal
+
+variable {p : Plan} {axis : Axis} {q : Kernel.Grade} {xs : Row}
+  {db : Of [a] f b} {dv : Of [] v a}
+  (h : Normal p axis roles table q db dv xs)
+
+include h
+
+theorem term_eq :
+    interpret (symbols roles table) (part xs (.var 0)) =
+    interpret (symbols roles table) (part (normalizeTyping roles table db dv xs) (.var 0)) :=
+  h.columns.part_eq (interpret_app _) _
+
+theorem typing_eq :
+    interpret (symbols roles table) (part xs axis.input) =
+    interpret (symbols roles table) (part (normalizeTyping roles table db dv xs) axis.input) :=
+  h.columns.part_eq (interpret_app _) _
+
+-- A field may observe an application built from several columns.
+-- Preserve the whole residual function at every argument grade.
+theorem field_usage (field : Coverage.Schedule.Field) (e : P)
+    (grade : Kernel.Grade) (gs : List Kernel.Grade) :
+    let read := interpret (symbols roles table)
+    Levels.exec gs (field.trace (project grade (read (part xs e)))) =
+    Levels.exec gs (field.trace (project grade
+      (read (part (normalizeTyping roles table db dv xs) e)))) :=
+  h.columns.exec (interpret_app _) e (field.trace ∘ project grade) gs
+
+theorem resources_after :
+    Levels.exec [] (project q (interpret (symbols roles table)
+      (part (normalizeTyping roles table db dv xs) axis.input))) [] = some [] := by
+  rw [← h.columns.exec (interpret_app _) axis.input (project q),h.resources]
+
+theorem transport (order : p.order = 3) :
+    Transport p (interpret (symbols roles table)) xs (normalizeTyping roles table db dv xs) :=
+  ⟨_,h.columns,by simp [order,h.output,ofType,rigid,Coverage.Schedule.vars]⟩
+
+end Normal
+
+-- Closed STLC applications split the empty budget. Both recursive
+-- premises therefore have the same closed-world input obligation.
+theorem live_children {q : Kernel.Grade} {m n a b}
+    (d₁ : Of [] m (.arr a b)) (d₂ : Of [] n a)
+    (live : q = .one → Levels.exec [] (project .one (proof (.app d₁ d₂))) [] = some []) :
+    (q = .one → Levels.exec [] (project .one (proof d₁)) [] = some []) ∧
+    (q = .one → Levels.exec [] (project .one (proof d₂)) [] = some []) := by
+  suffices both : q = .one →
+      Levels.exec [] (project .one (proof d₁)) [] = some [] ∧
+      Levels.exec [] (project .one (proof d₂)) [] = some [] from
+    ⟨fun one => (both one).1,fun one => (both one).2⟩
+  intro one
+  obtain ⟨mid,left,right⟩ := Option.bind_eq_some_iff.mp (live one)
+  have empty : mid = [] := by
+    change Levels.exec (blocks .one []) (project .one (proof d₁)) (liveSet [] []) = some mid at left
+    rw [project_ok,residual _ (by simp)] at left
+    obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp left
+    rfl
+  subst mid
+  exact ⟨left,right⟩
 
 theorem third_typing {p axis extra q}
     (model : typingModel p axis extra = some (roles,q))
@@ -111,23 +196,25 @@ theorem third_typing {p axis extra q}
   have facts := valid
   simp only [typingAxis,Bool.and_eq_true,decide_eq_true_eq] at facts
   obtain ⟨names,_,allowed,input,domain,_⟩ := facts.1.1.1
-  obtain ⟨term,typing,source,result⟩ := interpret_calls names db dv available
   have live' : Levels.exec [] (project q (proof (db.apply dv))) [] = some [] := by
     cases q with
     | zero => contradiction
     | many => exact (represents (db.apply dv)).unlimited
     | one => exact third_residual e₁ e₂ d₁ d₂ db dv (s:=[]) (by simp) (live rfl)
   rw [actual_request shape known stable db dv fn value arg]
+  let row := [termCall roles table f v,act t d.target,quoteTp roles b,
+    act t d.evaluation,proofCall roles table db dv]
+  obtain ⟨columns,term,typing⟩ := normalize_at names db dv available
+    (xs:=row) (i:=0) (j:=4) (by decide) rfl rfl
   constructor
   · exact term
   · rw [input]; exact typing
-  · exact term.trans source.symm
-  · rw [input]; exact typing.trans result.symm
+  · exact columns
+  · exact output_schema valid
   · rw [input,domain]
     exact canonical_of valid table (db.apply dv)
   · rw [input]
-    change Levels.exec [] (project q (interpret (symbols roles table) (proofCall roles table db dv)))
-      [] = some []
+    change Levels.exec [] (project q (interpret (symbols roles table) (part row (.var 4)))) [] = some []
     rw [typing]
     exact live'
 
@@ -231,6 +318,51 @@ theorem recorded_usage {p axis extra q}
       rfl
     exact ⟨checked,fun _ => linear_binding h db (s:=[]) (by simp) checked⟩
 
+-- Erased argument indices are not recoverable from observation alone.
+private def literalProof (n : Nat) := quoteOf ["ofLit"] [] (Of.lit (Γ:=[]) (n:=n))
+
+example : literalProof 7 ≠ literalProof 8 ∧
+    interpret (symbols ["ofLit"] []) (literalProof 7) =
+    interpret (symbols ["ofLit"] []) (literalProof 8) := by decide
+
+-- Even a genuine LF beta step can invalidate a syntactic obligation.
+-- Here the value is lit 7 both times, but the measured spine shrinks
+-- and a target that mentions the source changes.
+private def identityBody := [Raw.abs (.var 0)]
+private def before := termCall ["lit"] identityBody (.var 0) (.num 7)
+private def after := quoteTm ["lit"] identityBody (.num 7)
+
+example (p : Plan) :
+    let read := interpret (symbols ["lit"] identityBody)
+    let xs := [before, P.symbol 15]
+    let ys := [after, P.symbol 15]
+    Rewrite read [0] xs ys ∧
+    (p.order = 0 → Coverage.Schedule.rank p xs ≠ Coverage.Schedule.rank p ys) ∧
+    (p.output = .var 0 → target p xs ≠ target p ys) ∧
+    (Transport p read xs ys ↔ p.order ≠ 0 ∧ 0 ∉ Coverage.Schedule.vars p.output) := by
+  intro read xs ys
+  have change : Rewrite read [0] xs ys :=
+    Rewrite.set (xs:=xs) (i:=0) (y:=after) rfl rfl
+  refine ⟨change,?_,?_,?_⟩
+  · intro order
+    rw [Coverage.Schedule.rank,Coverage.Schedule.rank,order]
+    decide
+  · intro out
+    rw [target,target,out]
+    decide
+  · constructor
+    · intro h
+      have blocked : 0 ∉ p.order :: Coverage.Schedule.vars p.output := fun mem =>
+        (by decide : xs[0]? ≠ ys[0]?) (h.protected_eq mem)
+      simpa [eq_comm] using blocked
+    · rintro ⟨order,out⟩
+      exact ⟨_,change,by simp [order]; rintro i hit rfl; exact out hit⟩
+
+#print axioms normalize_at
+#print axioms Normal.field_usage
+#print axioms Normal.transport
+#print axioms Normal.resources_after
+#print axioms live_children
 #print axioms recorded_usage
 #print axioms actual_request
 #print axioms interpret_calls

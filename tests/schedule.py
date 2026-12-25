@@ -20,9 +20,9 @@ def run(tool, *args, reject=False):
     return p.stdout
 
 
-def validate(text, reject=False, recursive=False):
+def validate(text, reject=False, mode=None):
     plan.write_text(text)
-    flags = ("--recursive",) if recursive else ()
+    flags = (mode,) if mode else ()
     return run(lean, "--schedule", plan, *flags, reject=reject)
 
 
@@ -52,7 +52,24 @@ def check_transport(schedule):
     # common index substitution carry the information needed by the model.
     labels = schedule.splitlines()[1]
     names = [f"symbol{i}" for i, _ in enumerate(labels.split()[1:])]
-    canonical(validate(replace(schedule, labels, "symbols " + " ".join(names))))
+    renamed = replace(schedule, labels, "symbols " + " ".join(names))
+    canonical(validate(renamed))
+    validate(renamed, mode="--normalized")
+
+    # The lambda leaf must preserve the premise body. Substituting the
+    # object function instead leaves the same outer head and indices.
+    # The application-only model check cannot see this mistake.
+    body = next(line for line in schedule.splitlines()
+                if line.startswith("return ") and line.count("@") == 4)
+    fields = body.split()
+    fields[-1] = fields[-3]
+    wrong = replace(schedule, body, " ".join(fields))
+    canonical(validate(wrong))
+    validate(wrong, mode="--normalized", reject=True)
+    # The theorem is existential. Adding a second, correct leaf permits
+    # selection of that leaf without claiming all answers are equivalent.
+    leaf = schedule.split("clause presLam\n", 1)[1].split("end\n", 1)[0]
+    validate(wrong + "clause alternate\n" + leaf + "end\n", mode="--normalized")
 
     first, second, third = [line.split() for line in schedule.splitlines()
                             if line.startswith("call ")]
@@ -65,6 +82,7 @@ def check_transport(schedule):
         fields = [call, level, app, source, argument, target, ty, evidence, *typing]
         changed = replace(schedule, head, " ".join(fields))
         report = validate(changed)
+        validate(changed, mode="--normalized", reject=True)
         assert "conditional on canonical evaluation" not in report, report
         assert "conditional on canonical typing" not in report, report
 
@@ -73,6 +91,7 @@ def check_transport(schedule):
     fields[-1] = second[-1]
     wrong = replace(schedule, " ".join(first), " ".join(fields))
     report = validate(wrong)
+    validate(wrong, mode="--normalized", reject=True)
     assert "conditional on canonical evaluation" in report
     assert "conditional on canonical typing" not in report
 
@@ -81,7 +100,9 @@ def check_transport(schedule):
     args = [line for line in schedule.splitlines() if line.startswith("arg ")]
     binder = args[-1].split()
     binder[2] = "many" if binder[2] == "1" else "1"
-    report = validate(replace(schedule, args[-1], " ".join(binder)))
+    ungraded = replace(schedule, args[-1], " ".join(binder))
+    report = validate(ungraded)
+    validate(ungraded, mode="--normalized", reject=True)
     assert "conditional on canonical typing" not in report
 
 
@@ -94,11 +115,15 @@ with tempfile.TemporaryDirectory() as tmp:
         schedule = project(example)
         report = validate(schedule)
         check_transport(schedule)
+        demand = "linear" if name == "linear-stlc" else "ordinary"
+        assert demand in validate(schedule, mode="--normalized")
+        source.write_text(replace(original, "(ofLam d) (ofLam d)", "(ofLam d) (ofLam f)"))
+        run(no, "--schedule", "pres", source, reject=True)
         grade = "1" if name == "linear-stlc" else "w"
         assert "4 of 6 recursive inputs inherited" in report
         assert "index normalization" in report
         assert f"substitution under grade {grade} with arguments [0,{grade}]" in report
-        validate(schedule, recursive=True, reject=True)
+        validate(schedule, mode="--recursive", reject=True)
 
         # The same declaration names in a different constructor order
         # still permit local coverage, but do not justify the model link.
@@ -129,9 +154,12 @@ with tempfile.TemporaryDirectory() as tmp:
         moved = project(source)
         assert moved != schedule
         canonical(validate(moved))
+        validate(moved, mode="--normalized")
         reordered = replace(interleaved, "{0 m n v w : tm}", "{0 w n m v : tm}")
         source.write_text(reordered)
-        canonical(validate(project(source)))
+        reordered_plan = project(source)
+        canonical(validate(reordered_plan))
+        validate(reordered_plan, mode="--normalized")
         assert f"arguments [0,{grade}]" in validate(moved)
         source.write_text(replace(interleaved, "pi (0 dv", dead + "pi (0 dv"))
         assert partial(source) == (inputs, outputs)
@@ -186,20 +214,21 @@ with tempfile.TemporaryDirectory() as tmp:
     # outer families coincide. A wrong sibling passes local coverage.
     zip_source = examples / "tree-zip.no"
     zipped = project(zip_source, family="zip")
-    assert "accept recursive schedule zip" in validate(zipped, recursive=True)
+    assert "accept recursive schedule zip" in validate(zipped, mode="--recursive")
+    validate(zipped, mode="--normalized", reject=True)
     witness = root / "proof"
     witness.write_text(run(no, "--proof", zip_source))
     run(no, "--verify-proof", witness, zip_source)
     left, right = [line for line in zipped.splitlines() if line.startswith("call ")]
     wrong = replace(zipped, left, " ".join(left.split()[:-1] + right.split()[-1:]))
     assert "no matching inherited field" in validate(wrong)
-    validate(wrong, recursive=True, reject=True)
+    validate(wrong, mode="--recursive", reject=True)
     # A missing field cannot be silently supplied from the input.
     field = next(line for line in zipped.splitlines() if line.startswith("field "))
     domain = zipped.split(field + "\n", 1)[1].splitlines()[0]
     missing = replace(zipped, field + "\n" + domain + "\n", "")
     validate(missing)
-    validate(missing, recursive=True, reject=True)
+    validate(missing, mode="--recursive", reject=True)
     validate(replace(zipped, field, field.rsplit(" ", 1)[0] + " invalid"), reject=True)
 
     # Numbering is lexical, independent of the kernel arena. Source
@@ -211,7 +240,7 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("%import Tree. %open Tree.")
     folded = project(source, family="fold")
     assert folded == project(source, family="Tree::fold")
-    validate(folded, recursive=True)
+    validate(folded, mode="--recursive")
     (root / "Thin.no").write_text("%import Tree.")
     source.write_text("%import Thin.")
     run(no, "--schedule", "Tree::fold", source, reject=True)

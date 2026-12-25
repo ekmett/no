@@ -286,6 +286,13 @@ third typing input in the empty world. The linear result requires the
 parent's usage check. Recognizing the schedule alone does not supply
 the quoted answers.
 
+[Transport.lean](Transport.lean) proves a general law for replacing
+request columns without changing their interpretation. If the descent
+column and output dependencies stay fixed, a normalized answer can
+resume the original continuation. [HoasPremise.lean](HoasPremise.lean)
+instantiates the law for open term and proof substitutions, with
+identical graded resource checks on every starting budget.
+
 [Six generated inputs](StlcCases.lean) exercise this function against
 both example signatures. [The comparison](../tests/stlc.py) checks the
 evaluation and preservation clause trees, replays each certificate and
@@ -859,6 +866,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Worlds.accepts_iff and transport](Worlds.lean) | Reachability agrees with segmentation into whole context blocks. Admitting worlds transport a legal prefix. The individual dependent block checks are parameters. | [Regular contexts](../src/core/worlds.rs) |
 | [No.Stlc.Hoas.EvalScope.transport](EvalScope.lean) | Scoped substitution computes the source index for the same third evaluation proof in a structurally matched application clause. | [Computed indices](../TWELF.md#re-entering-the-schedule-after-substitution) |
 | [No.Stlc.Hoas.ScopedPremise.scheduled](ScopedPremise.lean) | With canonical closed evaluation and typing judgments and the linear usage premise when required, the normalized third request meets both input axes. | [Joint re-entry](../TWELF.md#re-entering-the-schedule-after-substitution) |
+| [No.Stlc.Hoas.Normalized.certified](Normalized.lean) | A matching normalized schedule derives the typed interpreter’s answer on every canonical closed STLC input, with the live usage premise in the linear case. | [Normalized schedules](../TWELF.md#normalized-schedules-for-closed-stlc) |
 | [No.Coverage.Schedule.checked_recursive](Inheritance.lean) | For each finite canonical input, a schedule whose recursive requests all inherit fields at their declared indices has an output and a projected derivation. | [Inherited inputs](../TWELF.md#inherited-recursive-inputs) |
 | [No.Coverage.Schedule.checked](ScheduleText.lean) | Each compatible closed input has a matching projected clause with a decreasing, exhaustive continuation and all parameters filled from its inputs and returned evidence. | [Indexed clause schedules](../TWELF.md#indexed-clause-schedules) |
 | [No.Coverage.output_coverage](CoverageMatrix.lean) | Given a returned constructor at the output type, a matching clause substitution agrees on the previously known columns. | [Projection and tests](../TWELF.md#output-coverage) |
@@ -870,6 +878,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Stlc.Hoas.follows and scheduled](HoasSchedule.lean) | With canonical field interpretations, the third request computes the same term and proof as the typed interpreter. | [Indexed schedules](../TWELF.md#indexed-clause-schedules) |
 | [No.Stlc.Hoas.interpret_tm and interpret_of](HoasQuote.lean) | Interpreting quotations with a table containing the required fields recovers the canonical term and proof. | [Canonical typing fields](../TWELF.md#canonical-typing-fields) |
 | [No.Stlc.Hoas.canonical_of and lambda_trace](HoasTyping.lean) | Closed typing quotations have canonical constructor evidence. Projecting the recorded hypothetical field gives the lambda proof's usage trace. | [Typing signatures](../TWELF.md#canonical-typing-fields) |
+| [No.Coverage.Schedule.Transport.field_eq and resume](Transport.lean) | Rewriting a request preserves observations of graded fields. Preserving the descent and output columns also preserves the result family and continuation. | [Request transport](../TWELF.md#transporting-a-normalized-request) |
+| [No.Stlc.Hoas.normalize_at and Normal.transport](HoasPremise.lean) | Substitution justifies replacing the two computed columns of an open request. In the preservation schedule both lie outside the descent and output dependencies. | [Application case](../TWELF.md#substitution-in-the-third-request) |
 | [No.Stlc.Hoas.follows_normal and recorded_usage](HoasPremise.lean) | The first two typed answers lead to a canonical third typing input after substitution. A linear parent discharges the bound hypothesis exactly once. | [Canonical typing fields](../TWELF.md#canonical-typing-fields) |
 | [No.Stlc.Hoas.typed_iff and linear_preservation](Adequacy.lean) | Canonical typing reconstructs a de Bruijn typing. The result retains exactly the same live LF hypotheses. | [Generated syntax and proofs](StlcCases.lean) |
 | [No.Stlc.Hoas.verified](HoasUsage.lean) | Replacing each object variable by an erased term and a linear typing hypothesis preserves the resource trace and residual of the scheduled result. | [Open typing examples](../examples/linear-stlc.no) |

@@ -98,6 +98,18 @@ theorem all_cases {m : Matrix} (ok : validate m = true) {eqs s}
   · contradiction
   · exact sound proof sat
 
+-- Matching both ways identifies a complete diagram up to renaming
+-- local variables. Each direction must use a single substitution for
+-- every column, including repeated occurrences and final results.
+def matchesRow (schema actual : Row) :=
+  validate ⟨schema,[],[actual]⟩ && validate ⟨actual,[],[schema]⟩
+
+theorem instanceOf {schema actual} (h : matchesRow schema actual = true) (s : Sub) :
+    ∃ u, actual.map (act u) = schema.map (act s) := by
+  obtain ⟨row,mem,u,eq⟩ := all_cases (s:=s) (Bool.and_eq_true_iff.mp h).1 .nil (by simp [Satisfies])
+  obtain rfl := List.mem_singleton.mp mem
+  exact ⟨u,eq⟩
+
 -- The prefix of each output problem is a list of parameters already
 -- known by the caller. The pattern must accept the returned value
 -- without changing any of these parameters.
@@ -120,6 +132,7 @@ theorem output_coverage {m : Matrix} (known : List Nat) (answer required : P)
     obtain ⟨rest,last⟩ := ih (by simpa only [Function.comp_def,act] using eq.2)
     exact ⟨List.forall_mem_cons.mpr ⟨eq.1,rest⟩,last⟩
 
+#print axioms instanceOf
 #print axioms output_coverage
 #print axioms branches_iff
 #print axioms all_cases

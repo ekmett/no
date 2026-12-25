@@ -1,5 +1,5 @@
 import HoasQuote
-import Inheritance
+import Transport
 
 /- Interpret the typing axis of pres in the canonical STLC signatures.
    A role table assigns symbols their meanings. Match constructor heads,
@@ -33,15 +33,6 @@ private def applicationRow (r : List String) : Row :=
    ofType r (.app (.app (rigid r "app") (.var 0)) (.var 3)) (.var 2),
    .var 4, ofType r (.var 0) (arrow r (.var 1) (.var 2)),
    .var 5, ofType r (.var 3) (.var 1)]
-
-private def matchesRow (schema actual : Row) :=
-  validate ⟨schema,[],[actual]⟩ && validate ⟨actual,[],[schema]⟩
-
-private theorem instanceOf {schema actual} (h : matchesRow schema actual = true) (s : Sub) :
-    ∃ u, request u actual = request s schema := by
-  obtain ⟨row,mem,u,eq⟩ := all_cases (s:=s) (Bool.and_eq_true_iff.mp h).1 .nil (by simp [Satisfies])
-  obtain rfl := List.mem_singleton.mp mem
-  exact ⟨u,eq⟩
 
 private def children (p : Plan) (c : Choice) := p.fields.filter (direct p c)
 
@@ -151,7 +142,7 @@ private theorem application {c : Choice} {left right : Field} {table : List Raw}
   let s := assignment [quoteTm roles table m,quoteTp roles a,quoteTp roles b,
     quoteTm roles table n,quoteOf roles table f,quoteOf roles table x]
   obtain ⟨u,h⟩ := instanceOf (Bool.and_eq_true_iff.mp typed).2 s
-  simp only [applicationRow,request,List.map_cons,List.map_nil,List.cons.injEq,and_true,act] at h
+  simp only [applicationRow,List.map_cons,List.map_nil,List.cons.injEq,and_true,act] at h
   obtain ⟨term,domain,l,lt,r,rt⟩ := h
   have node : Canonical p axis (act u c.1) (act u c.2) := by
     refine .node member ?_
@@ -178,7 +169,7 @@ theorem canonical_of (ok : typingAxis p axis roles q = true)
     obtain ⟨c,mem,condition⟩ := lit
     obtain ⟨empty,matched⟩ := Bool.and_eq_true_iff.mp condition
     obtain ⟨u,eq⟩ := instanceOf matched (assignment [.symbol (2*n+1)])
-    simp only [literalRow,request,List.map_cons,List.map_nil,List.cons.injEq,and_true] at eq
+    simp only [literalRow,List.map_cons,List.map_nil,List.cons.injEq,and_true] at eq
     have node := leaf (s:=u) mem empty
     rw [eq.1,eq.2] at node
     exact node
@@ -191,7 +182,7 @@ theorem canonical_of (ok : typingAxis p axis roles q = true)
     · let env := assignment [quoteTp roles a,box roles table (.abs (encode (liftIndex object) t)),
         quoteTp roles b,box roles table (.abs (.abs (proof h)))]
       obtain ⟨u,eq⟩ := instanceOf (Bool.and_eq_true_iff.mp checked).2 env
-      simp only [lambdaRow,request,List.map_cons,List.cons.injEq] at eq
+      simp only [lambdaRow,List.map_cons,List.cons.injEq] at eq
       have node := leaf (s:=u) mem empty
       rw [eq.1,eq.2.1] at node
       exact node
@@ -226,8 +217,7 @@ theorem compatible {x ty} (ok : typingAxis p axis roles q = true)
 
 -- Read the grades from the field in telescope order, including the
 -- grade of the whole hypothetical premise in the constructor.
-def fieldTrace (f : Field) (body : Levels.Steps) : Levels.Steps :=
-  Levels.argument f.grade (f.args.foldr (fun x t => .lam x.grade t) body)
+abbrev fieldTrace := Field.trace
 
 theorem binding (ok : typingAxis p axis roles q = true) :
     ∃ c ∈ axis.choices, ∃ f ∈ p.fields, hypothetical roles q c f = true := by
@@ -242,7 +232,7 @@ theorem lambda_trace {c f} (ok : hypothetical roles q c f = true) {Γ a t b}
   split at ok
   · rename_i _ _ eq
     obtain ⟨field,x,h⟩ := of_decide_eq_true (Bool.and_eq_true_iff.mp ok).1
-    rw [fieldTrace,eq,field,List.foldr_cons,List.foldr_cons,List.foldr_nil,x,h]
+    rw [fieldTrace,Field.trace,eq,field,List.foldr_cons,List.foldr_cons,List.foldr_nil,x,h]
     rfl
   · contradiction
 

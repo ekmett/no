@@ -3,9 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 files=(
   Kernel.lean Core.lean Scope.lean Stlc.lean StlcUsage.lean Skew.lean Conversion.lean
-  Injectivity.lean Modes.lean Coverage.lean CoverageMatrix.lean Schedule.lean ScheduleText.lean Inheritance.lean Worlds.lean Freeze.lean
+  Injectivity.lean Modes.lean Coverage.lean CoverageMatrix.lean Schedule.lean ScheduleText.lean Inheritance.lean Transport.lean Worlds.lean Freeze.lean
   Descent.lean Totality.lean RuleTree.lean RuleGround.lean RuleReplay.lean HoasUsage.lean Hoas.lean Adequacy.lean HoasSubstitution.lean HoasSchedule.lean
-  HoasQuote.lean HoasTyping.lean HoasPremise.lean EvalScope.lean ScopedPremise.lean Checker.lean Usage.lean
+  HoasQuote.lean HoasTyping.lean HoasPremise.lean EvalScope.lean ScopedPremise.lean Normalized.lean Checker.lean Usage.lean
   Quantitative.lean Modal.lean Chu.lean Levels.lean Lexical.lean Explicit.lean CoreText.lean
   ArithmeticLink.lean ArithmeticText.lean Units.lean Multiplicity.lean GradeSets.lean
   Eliminators.lean EliminatorScope.lean EliminatorStep.lean EliminatorUsage.lean
