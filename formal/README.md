@@ -200,11 +200,20 @@ addresses, product visibility and generated metadata. The root must
 use exactly those declarations at the indicated subject. The proof
 reduces the generated result to the predicate at that same subject.
 
-The subject reader also accepts a named quantity-zero constructor
+The subject reader accepts a named or braced quantity-zero constructor
 field when its type is the same family at all its natural indices.
 The [header guard](EventText.lean) still excludes erased proof fields
 in ordinary event input, even in an unused constructor. An unrelated
 object type cannot stand in for a direct child.
+
+A braced child can have exactly the same raw type as a named one.
+`SubjectHeader.at_slot` validates each hidden position against its
+constructor slot after adding inferred parameters. The source checks
+braces at the outer field positions. `Declared.object` checks the same
+positions against the graph's product tags, including any products
+inside field domains. For a fixed type, `same_fields` recovers field
+visibility from those tags. Generated methods expose the original
+hidden arguments explicitly.
 
 For such a child, Rust still constructs the recursive argument of
 `_ind`. Its hypothesis has quantity zero as well. `ArmGrades.zero_child`

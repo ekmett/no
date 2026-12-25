@@ -43,7 +43,7 @@ def goalProof (d : DataBlock) (scope : Telescope) (indices : List Raw) (subject 
   failure
 
 structure Source where
-  h : Header
+  h : SubjectHeader
   d : DataBlock
   mode : Rule
   family : Global
@@ -143,7 +143,7 @@ theorem Source.method_at (s : Source) {i name ty}
 -- Its temporary goal supplies a fresh name for the context window.
 -- The suffix reader below checks the real target independently.
 structure Window (text : String) (lex : String → List String := LFSyntax.tokens) where
-  h : Header
+  h : SubjectHeader
   data : List String
   suffix : List String
   original : lex text = data ++ suffix
@@ -180,12 +180,12 @@ private def resolve (syms : Symbols) (vars : List String) (name : String) : Opti
 
 -- Source syntax has braces exactly at the hidden operands of a
 -- constructor or predicate. Earlier pi and arrow binders both count.
-private def hidden (h : Header) (pred : List String) (fn : Raw) : Bool := Id.run do
+private def hidden (h : SubjectHeader) (pred : List String) (fn : Raw) : Bool := Id.run do
   let (.atom k,args) := spine fn | return false
   if k = predicateKey h then return pred[args.length]? == some "implicit"
   if k % 3 != 2 then return false
   let some (_,form) := h.objects[k/3]? | return false
-  return (visibility form)[args.length]? == some "implicit"
+  return (objectFields h (k/3) form)[args.length]?.any (·.1 == "implicit")
 
 private def binder (xs : List String) : Option (Grade × List String) := do
   let first :: rest := xs | failure
@@ -209,7 +209,7 @@ def Heading.atKey (x : Heading) (key : Nat) : Global := ⟨x.name,key,x.ty,x.bin
 -- visibility checks and return control at the next delimiter.
 abbrev Operand := (String → Option Raw) → (Raw → Bool) → List String → Option (Raw × List String)
 
-private def expression (h : Header) (syms : Symbols) (pred vars : List String)
+private def expression (h : SubjectHeader) (syms : Symbols) (pred vars : List String)
     (operand : Operand) (stops xs : List String) : Option (Raw × List String) := do
   let leaf := resolve syms vars
   let implicitArg := hidden h pred
@@ -221,7 +221,7 @@ private def expression (h : Header) (syms : Symbols) (pred vars : List String)
 
 -- The suffix has first-order domains, named pi groups, hidden natural
 -- parameters and ordinary arrows. Anonymous domains still occupy a slot.
-def declaration (h : Header) (syms : Symbols) (pred : List String)
+def declaration (h : SubjectHeader) (syms : Symbols) (pred : List String)
     (tokens : List String) (operand : Operand := fun _ _ _ => none) :
     Option (Heading × List String) := do
   let name :: ":" :: body := tokens | failure
@@ -277,7 +277,7 @@ def declaration (h : Header) (syms : Symbols) (pred : List String)
       rest := tail
   failure
 
-def methods (h : Header) (d : DataBlock) (syms : Symbols) (pred : List String)
+def methods (h : SubjectHeader) (d : DataBlock) (syms : Symbols) (pred : List String)
     (tokens : List String) (operand : Operand := fun _ _ _ => none) :
     Option (List Global × Heading) := do
   let mut rows := #[]
@@ -298,7 +298,7 @@ def methods (h : Header) (d : DataBlock) (syms : Symbols) (pred : List String)
 -- The parsed method signatures retain their original product tags.
 -- Their raw domains, grades, induction premises and conclusions must
 -- agree with the corresponding full generated arm.
-private def suffix (h : Header) (m : Rule) (tokens : List String) :
+private def suffix (h : SubjectHeader) (m : Rule) (tokens : List String) :
     Option {s : Source // s.h = h ∧ s.mode = m} := do
   match declared : h.data with
   | [d] =>

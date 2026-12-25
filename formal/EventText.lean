@@ -76,6 +76,9 @@ private abbrev Names := List (String × NameRole)
 private structure Discovery where
   listed : List String
   found : Names := []
+  -- Top-level positions of braced recursive children, before
+  -- prepending any inferred natural or type parameters.
+  children : List Nat := []
 
 private abbrev Parse := StateT (Option Discovery) Option
 
@@ -262,6 +265,22 @@ private def form (owner : Option (Form × Nat)) (atoms : List String) (families 
   | n+1, "{" :: "0" :: rest => do
     let names := rest.takeWhile (· != ":")
     let ":" :: fields := rest.drop names.length | failure
+    -- Retain the written visibility separately. The generated arm
+    -- exposes every implicit constructor argument as a named field.
+    if owner.isSome && (fields.take 3 != ["nat","}","->"]) &&
+        (erasedDomain "}" fields).isNone then
+      guard (!names.isEmpty && names.length ≤ 256 && names.all LFSyntax.identifier)
+      let (a,"}" :: "->" :: tail) ← form none atoms families scope n fields | failure
+      guard (a ≠ .atom 0 ∧ fieldAllowed owner .zero a)
+      let left ← remaining 256 a 32768
+      guard (names.length * (32768-left) ≤ 32768)
+      if let some d ← get then
+        set (some { d with children := List.range' scope.length names.length ++ d.children })
+      let locals := names.reverse.map (·,NameRole.proof)
+      let (b,after) ← form owner atoms families (locals ++ scope) n tail
+      let t := (List.range names.length).foldr (fun k t =>
+        Form.arr true .zero (if k = 0 then a else a.lift k 0) t) b
+      return (t,after)
     let (role,bind,tail) ← match fields with
       | "nat" :: "}" :: "->" :: tail => do
         guard (← unbound scope "nat")
@@ -306,19 +325,19 @@ private def leading (input : List String) : Option (List String × List String) 
 -- Replay with the complete telescope to obtain actual de Bruijn indices.
 private def signatureForm (atoms : List String) (families : Families)
     (infer : Bool) (ty : List String) (owner : Option (Form × Nat) := none) :
-    Option (Form × List String) := do
+    Option (Form × List String × List Nat) := do
   let (listed,body) ← if infer then leading ty else some ([],ty)
   let ((a,"." :: tail),found) ← (form owner atoms families [] 260 body).run
     (if infer then some { listed } else none) | failure
-  let some d := found | return (a,tail)
+  let some d := found | return (a,tail,[])
   let ordered ← listed.mapM fun x => do return (x,← d.found.lookup x)
   let params := d.found.filter (fun entry => !listed.contains entry.1) ++ ordered
-  if params.isEmpty then return (a,tail)
+  if params.isEmpty then return (a,tail,d.children)
   let _ ← remaining 256 a 32768
   let ((b,"." :: rest),_) ← (form owner atoms families params 260 body).run none | failure
   let closed := params.foldl (fun body slot =>
     if slot.2 = .index then Form.implicitNat body else Form.all true body) b
-  return (closed,rest)
+  return (closed,rest,d.children.map (params.length + ·))
 
 private def dataBlock (name : String) (head : Form) (params : List Parameter)
     (ctors : List (String × Form)) : Option DataBlock :=
@@ -326,7 +345,10 @@ private def dataBlock (name : String) (head : Form) (params : List Parameter)
   | none => none
   | some t => some {name,head,params,ctors,caseType := t,checked := h}
 
-private def parseHeader (subject : Bool) (src : String) : Option Header := do
+private abbrev Marks := List (Nat × List Nat)
+
+private def parseHeader (subject : Bool) (src : String) : Option (Header × Marks) := do
+  let mut marks : Marks := []
   guard (src.utf8ByteSize ≤ 262144)
   let mut input := LFSyntax.tokens src
   let mut names : Std.HashSet String := ∅
@@ -361,7 +383,9 @@ private def parseHeader (subject : Bool) (src : String) : Option Header := do
           guard (names.size < 4096 && LFSyntax.constantName ctor && !(names.contains ctor))
           names := names.insert ctor
           let owner := if subject then some (head,params.length) else none
-          let (t,after) ← signatureForm atoms.reverse families.reverse true fields owner
+          let (t,after,hidden) ← signatureForm atoms.reverse families.reverse true fields owner
+          if !hidden.isEmpty then
+            marks := (registry.objects.length + ctors.length,hidden) :: marks
           budget ← remaining 256 t budget
           ctors := (ctor,t) :: ctors
           input := after
@@ -372,22 +396,68 @@ private def parseHeader (subject : Bool) (src : String) : Option Header := do
         input := after
     else
       guard (!block)
-      let (a,tail) ← signatureForm atoms.reverse families.reverse (!goal) ty
+      let (a,tail,_) ← signatureForm atoms.reverse families.reverse (!goal) ty
       budget ← remaining 256 a budget
       if goal then
         guard tail.isEmpty
-        return ⟨atoms.reverse,families.reverse,registry.objects.reverse,name,a,
-          registry.blocks.reverse,registry.history⟩
+        return (⟨atoms.reverse,families.reverse,registry.objects.reverse,name,a,
+          registry.blocks.reverse,registry.history⟩,marks)
       registry := registry.declare name a
       input := tail
   failure
 
-def header (src : String) : Option Header := parseHeader false src
+def header (src : String) : Option Header := (parseHeader false src).map Prod.fst
 
--- Full LF graph certificates admit direct erased children. Their
--- products and hypotheses retain the original binder visibility.
-def subjectHeader (src : String) : Option Header := parseHeader true src
+-- In a full LF graph the constructor type distinguishes an implicit
+-- object from a named erased one. Validate each recorded offset at
+-- the corresponding source slot after inference and registration.
+def Marked (h : Header) (slot i : Nat) : Prop :=
+  ∃ d ∈ h.data, ∃ j name f a xs, slot = d.first+j ∧
+    d.ctors[j]? = some (name,f) ∧ h.objects[slot]? = some (name,f) ∧
+    (Eliminators.telescope f.dataRaw).1[i]? = some (.zero,a) ∧
+    Eliminators.direct d.family.id a = some xs
 
+private def marked (h : Header) (slot i : Nat) : Bool :=
+  h.data.any fun d =>
+    let j := slot - d.first
+    decide (d.first ≤ slot) && d.ctors[j]?.any fun ctor =>
+      (Eliminators.telescope ctor.2.dataRaw).1[i]?.any fun b =>
+        b.1 == .zero && (Eliminators.direct d.family.id b.2).isSome
+
+private theorem marked_ok {h slot i} (ok : marked h slot i) : Marked h slot i := by
+  simp only [marked,List.any_eq_true,Bool.and_eq_true,decide_eq_true_eq,Option.any_eq_true,
+    beq_iff_eq,Option.isSome_iff_exists] at ok
+  obtain ⟨d,mem,bound,⟨name,f⟩,hit,⟨q,a⟩,field,grade,xs,ready⟩ := ok
+  have entry := (h.history.slots _ mem).ctorAt hit
+  rw [Nat.add_sub_cancel' bound] at entry
+  change q = .zero at grade
+  subst q
+  exact ⟨d,mem,_,name,f,a,xs,(Nat.add_sub_cancel' bound).symm,hit,entry,field,ready⟩
+
+structure SubjectHeader extends Header where
+  children : List (Nat × List Nat)
+  valid : ∀ r ∈ children, ∀ i ∈ r.2, Marked toHeader r.1 i
+
+def SubjectHeader.implicitAt (h : SubjectHeader) (slot : Nat) :=
+  ((h.children.find? (·.1 == slot)).map Prod.snd).getD []
+
+theorem SubjectHeader.at_slot {h : SubjectHeader} {slot i}
+    (hit : i ∈ h.implicitAt slot) : Marked h.toHeader slot i := by
+  unfold implicitAt at hit
+  cases eq : h.children.find? (·.1 == slot) with
+  | none => simp [eq] at hit
+  | some e =>
+    have bound : e.1 = slot := by simpa using List.find?_some eq
+    exact bound ▸ h.valid e (List.mem_of_find?_eq_some eq) i (by simpa [eq] using hit)
+
+def subjectHeader (src : String) : Option SubjectHeader := do
+  let (h,marks) ← parseHeader true src
+  if ok : marks.all (fun r => r.2.all (marked h r.1)) then
+    return ⟨h,marks,fun r atRow i atField =>
+      marked_ok (List.all_eq_true.mp (List.all_eq_true.mp ok r atRow) i atField)⟩
+  failure
+
+#print axioms SubjectHeader.at_slot
 #print axioms ordinary_field
 #print axioms DataBlock.erased_child
 

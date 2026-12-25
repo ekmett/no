@@ -8,7 +8,7 @@ open Eliminators
 open Explicit (Raw)
 
 structure Source where
-  h : Header
+  h : SubjectHeader
   d : DataBlock
   mode : Rule
   family : Global
@@ -90,7 +90,7 @@ private def selector (h : Header) (d : DataBlock) : Operand := fun leaf hidden x
   let (labels,")"::rest) ← arms leaf true arities body | failure
   return (.app (.atom (predicateKey h)) (select d labels indices.toList (.var i)),rest)
 
-private def suffix (h : Header) (m : Rule) (tokens : List String) :
+private def suffix (h : SubjectHeader) (m : Rule) (tokens : List String) :
     Option {s : Source // s.h = h ∧ s.mode = m} := do
   match declared : h.data with
   | [d] =>

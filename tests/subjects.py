@@ -322,6 +322,59 @@ def erased_tree():
     """, "b => box_caseDep (v => q v) b method", "reject")
 
 
+def hidden_children(mode):
+    # Exchange visibility at the same grade. The two applications
+    # have the same erased syntax and the same two children.
+    for computed in [False, True]:
+        def at(i, x):
+            if computed:
+                return f"p (tree_case {{nat}} {{{i}}} {x} <13,<21,j u v => 29>>)"
+            return f"q {i} {x}"
+
+        ih = ""
+        if mode == "ind":
+            ih = f" (0 hx : {at('i', 'x')}) (0 hy : {at('i', 'y')})"
+        sources, graphs = [], []
+        for fields, args, children in [
+            ("{0 x : tree i} -> pi (0 y : tree i).", "{x} y", "{yes} no"),
+            ("pi (0 x : tree i). {0 y : tree i} ->", "x {y}", "yes {no}"),
+        ]:
+            if computed:
+                predicate = "p : nat -> type. ay : p 13. an : p 21."
+                result = goal = "p 29"
+                expected = "tag 29 0=13 yes 0=21 no" if mode == "ind" else "tag 29"
+            else:
+                predicate = "q : pi (0 i : nat) (0 b : tree i). type. ay : q 0 yes. an : q 0 no."
+                result = f"q (add i 1) (fork {{i}} {args})"
+                goal = f"q 1 (fork {{0}} {children})"
+                expected = "fork n0=0 c0 yes c0 no"
+            text = f"""
+              %data tree : nat -> type where yes : tree 0. no : tree 0.
+                fork : {{0 i : nat}} -> {fields} tree (add i 1).
+              %end.
+              {predicate}
+              combine : pi (0 i : nat) (0 x y : tree i){ih}. {result}.
+              %synth use : {goal}."""
+            term = f"tree_{mode} (j v => {at('j', 'v')}) {{1}} (fork {{0}} {children}) <ay,<an,combine>>"
+            sources.append(text)
+            graphs.append(sample(mode, text, term, expected))
+        wrong(mode, sources[0], graphs[1])
+        wrong(mode, sources[1], graphs[0])
+
+    # The inferred index comes before the explicitly hidden child.
+    hypothesis = " (0 h : q i x)" if mode == "ind" else ""
+    sample(mode, f"""
+      %data tree : nat -> type where
+        leaf : tree 0.
+        wrap : {{0 x : tree I}} -> tree I.
+      %end.
+      q : pi (0 i : nat) (0 x : tree i). type.
+      base : q 0 leaf.
+      step : pi (0 i : nat) (0 x : tree i){hypothesis}. q i (wrap {{i}} {{x}}).
+      %synth use : pi (0 i : nat) (1 z : tree i). q i z.
+    """, f"i z => tree_{mode} (j b => q j b) {{i}} z <base,step>")
+
+
 def shifted_tag():
     arms = "<j => 14,n x m y => 29>"
 
@@ -355,6 +408,7 @@ with tempfile.TemporaryDirectory() as tmp:
         other_arities(rule)
         siblings(rule)
         tags(rule)
+        hidden_children(rule)
     tagged_children()
     shifted_tag()
     erased_tree()

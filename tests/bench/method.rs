@@ -1750,34 +1750,46 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
 fn named_cases(input: &mut Batch) -> Result<(), String> {
     let modules = Modules::default();
     let live = "(1 x : tree i) (w y : tree i)";
-    for (rule, children, method) in [
-        ("caseDep", live, "(1 x : tree i) (w y : tree i)."),
-        ("ind", live, "(0 x y : tree i). q i x -o q i y ->"),
-        // An erased child still gets its own erased hypothesis. Swapping
-        // it with the live sibling must fail even at the same index.
-        (
-            "ind",
-            "(0 x : tree i) (1 y : tree i)",
-            "(0 x y : tree i) (0 hx : q i x). q i y -o",
-        ),
+    let erased = "(0 x : tree i) (1 y : tree i)";
+    let hypothesis = "(0 x y : tree i) (0 hx : q i x). q i y -o";
+    for (rule, children, method, hidden) in [
+        ("caseDep", live, "(1 x : tree i) (w y : tree i).", false),
+        ("ind", live, "(0 x y : tree i). q i x -o q i y ->", false),
+        // The original child can be implicit. Its handler still
+        // takes it explicitly, before the two hypotheses.
+        ("ind", erased, hypothesis, false),
+        ("ind", erased, hypothesis, true),
     ] {
+        let (ctor, open, closed) = if hidden {
+            (
+                "{0 x : tree i} -> pi (1 y : tree i)".to_string(),
+                "(fork {i} {x} y)",
+                "(fork {0} {yes} no)",
+            )
+        } else {
+            (
+                format!("pi {children}"),
+                "(fork {i} x y)",
+                "(fork {0} yes no)",
+            )
+        };
         let signature = format!(
             "a : type. old : a.
             %data tree : nat -> type where
               yes : tree 0. no : tree 0.
-              fork : {{0 i : nat}} -> pi {children}. tree (add i 1).
+              fork : {{0 i : nat}} -> {ctor}. tree (add i 1).
             %end.
             q : pi (0 i : nat) (0 x : tree i). type.
             atYes : q 0 yes. atNo : q 0 no.
-            combine : pi (0 i : nat) {method} q (add i 1) (fork {{i}} x y)."
+            combine : pi (0 i : nat) {method} q (add i 1) {open}."
         );
         let mode = format!("{rule}\n");
         let scope = format!("pi (0 i : nat) {children}. ");
         for (binders, scope, index, subject) in [
             ("i x => ", "pi (0 i : nat) (1 x : tree i). ", "i", "x"),
             ("", "", "0", "yes"),
-            ("", "", "1", "(fork {0} yes no)"),
-            ("i x y => ", scope.as_str(), "add i 1", "(fork {i} x y)"),
+            ("", "", "1", closed),
+            ("i x y => ", scope.as_str(), "add i 1", open),
         ] {
             let slot = if index.contains(' ') {
                 format!("({index})")

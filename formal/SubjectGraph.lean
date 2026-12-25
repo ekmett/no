@@ -8,6 +8,8 @@ namespace No.EventText.Subject
 open Eliminators
 open Explicit (Raw Entry)
 
+instance : Coe SubjectHeader Header := ⟨SubjectHeader.toHeader⟩
+
 def visibility : Form → List String
   | .all hidden b => (if hidden then "implicit" else "pi") :: visibility b
   | .allMotive hidden n b => (if hidden then "implicit" else "pi") ::
@@ -17,6 +19,91 @@ def visibility : Form → List String
   | .both a b | .tyArg a b => visibility a ++ visibility b
   | .natArg a _ | .neg a => visibility a
   | _ => []
+
+-- Field positions count only the outer products. The graph also
+-- records any products inside their domains, in preorder.
+private abbrev Binder := String × List String
+
+private def layout : Form → List Binder × List String
+  | .all hidden b =>
+    let (rows,tail) := layout b
+    (((if hidden then "implicit" else "pi"),[]) :: rows,tail)
+  | .allMotive hidden n b =>
+    let (rows,tail) := layout b
+    (((if hidden then "implicit" else "pi"),List.replicate n "arrow") :: rows,tail)
+  | .implicitNat b =>
+    let (rows,tail) := layout b
+    (("implicit",[]) :: rows,tail)
+  | .arr named _ a b =>
+    let (rows,tail) := layout b
+    (((if named then "pi" else "arrow"),visibility a) :: rows,tail)
+  | t => ([],visibility t)
+
+private def flatten (rows : List Binder) := rows.flatMap fun b => b.1 :: b.2
+
+def objectFields (h : SubjectHeader) (slot : Nat) (f : Form) :=
+  (layout f).1.zipIdx.map fun (b,i) =>
+    if i ∈ h.implicitAt slot then ("implicit",b.2) else b
+
+def objectTags (h : SubjectHeader) (slot : Nat) (f : Form) :=
+  flatten (objectFields h slot f) ++ (layout f).2
+
+theorem ordinary_tags {h : SubjectHeader} {slot} (clear : h.implicitAt slot = []) (f : Form) :
+    objectTags h slot f = visibility f := by
+  have same : objectFields h slot f = (layout f).1 := by
+    simp [objectFields,clear,List.zipIdx_map_fst]
+  rw [objectTags,same]
+  clear same
+  unfold flatten
+  induction f <;> simp_all [layout,visibility]
+
+private theorem positions_count (f : Form) :
+    (layout f).1.length = (telescope f.dataRaw).1.length := by
+  induction f <;> simp_all [layout,telescope,Form.dataRaw]
+  case motive i xs => rw [telescope_apps (h:=.var i) rfl]; rfl
+  case atom n => cases n <;> rfl
+
+theorem hidden_tag {h : SubjectHeader} {slot i}
+    (mark : i ∈ h.implicitAt slot) :
+    ∃ name f tags, h.objects[slot]? = some (name,f) ∧
+      (objectFields h slot f)[i]? = some ("implicit",tags) := by
+  obtain ⟨_,_,_,name,f,_,_,_,_,slotAt,atField,_⟩ := SubjectHeader.at_slot mark
+  have bound : i < (layout f).1.length := by
+    rw [positions_count]
+    exact (List.getElem?_eq_some_iff.mp atField).choose
+  refine ⟨name,f,((layout f).1[i]).2,slotAt,?_⟩
+  simp only [objectFields,List.getElem?_map,List.getElem?_zipIdx,
+    List.getElem?_eq_getElem bound,Option.map_some,Nat.zero_add,if_pos mark]
+
+-- The graph flattens the product tree. For a fixed declaration no
+-- change of field visibility can disappear in a nested domain.
+theorem same_fields {h h' : SubjectHeader} {slot slot' f}
+    (same : objectTags h slot f = objectTags h' slot' f) :
+    objectFields h slot f = objectFields h' slot' f := by
+  have decode {xs ys : List Binder} (matching : xs.map Prod.snd = ys.map Prod.snd)
+      (tags : flatten xs = flatten ys) : xs = ys := by
+    induction xs generalizing ys with
+    | nil => simpa using matching
+    | cons x xs ih =>
+      rcases x with ⟨a,u⟩
+      cases ys with
+      | nil => contradiction
+      | cons y ys =>
+        rcases y with ⟨b,v⟩
+        obtain ⟨rfl,rest⟩ := List.cons.inj matching
+        obtain ⟨rfl,tail⟩ := List.cons.inj tags
+        rw [ih rest (List.append_cancel_left tail)]
+  apply decode _ (List.append_cancel_right same)
+  simp only [objectFields,List.map_map]
+  apply List.map_congr_left
+  intro entry _
+  rcases entry with ⟨v,i⟩
+  simp only [Function.comp_apply]
+  split <;> split <;> rfl
+
+#print axioms same_fields
+#print axioms ordinary_tags
+#print axioms hidden_tag
 
 structure Global where
   name : String
@@ -86,7 +173,9 @@ theorem generated_exact {d m k symbol} (ok : generatedSymbol d m k = some symbol
   obtain rfl := Option.some.inj done
   exact ⟨rfl,rfl,_,_,found,rfl⟩
 
-private def base (h : Header) (extra : List Global) : Option (Std.HashMap String Symbol) := do
+private abbrev Table := Std.HashMap String Symbol
+
+private def types (h : Header) : Option Table := do
   let mut table := ∅
   let arith := Raw.pi .one .nat (.pi .one .nat .nat)
   table ← insert table "add" ⟨.add,arith,["arrow","arrow"]⟩
@@ -95,19 +184,26 @@ private def base (h : Header) (extra : List Global) : Option (Std.HashMap String
     table ← insert table name ⟨(Form.atom i).dataRaw,.universe,[]⟩
   for ((name,ps),i) in h.families.zipIdx do
     table ← insert table name ⟨.atom (3*i+1),kind ps,List.replicate ps.length "arrow"⟩
-  for ((name,f),i) in h.objects.zipIdx do
-    table ← insert table name ⟨.atom (objectKey i),f.dataRaw,visibility f⟩
+  return table
+
+private def entries (h : SubjectHeader) (extra : List Global) :=
+  (h.objects.zipIdx.map fun ((name,f),i) =>
+    (name,Symbol.mk (.atom (objectKey i)) f.dataRaw (objectTags h i f))) ++
+  extra.map fun e => (e.name,e.symbol)
+
+private def install (t : Table) (entry : String × Symbol) :=
+  insert t entry.1 entry.2
+
+private def base (h : SubjectHeader) (extra : List Global) : Option Table := do
+  let t ← types h
   let metadata := h.metadata
   for (x,i) in extra.zipIdx do
     guard (LFSyntax.constantName x.name && !metadata.contains x.name)
     guard (x.key = if i = 0 then predicateKey h else methodKey h (i-1))
-    table ← insert table x.name x.symbol
-  return table
+  (entries h extra).foldlM install t
 
 -- Reserve the names even when a product is too large to project.
 -- Only successfully generated products advance the operator slot.
-private abbrev Table := Std.HashMap String Symbol
-
 private def register (h : Header) (d : DataBlock) (state : Table × Nat) (m : Rule) :
     Option (Table × Nat) := do
   let name := d.operatorName m
@@ -116,7 +212,7 @@ private def register (h : Header) (d : DataBlock) (state : Table × Nat) (m : Ru
   | none => return state
   | some sym => return (state.1.insert name sym,state.2+1)
 
-def dictionary (h : Header) (extra : List Global) : Option (Std.HashMap String Symbol) := do
+def dictionary (h : SubjectHeader) (extra : List Global) : Option (Std.HashMap String Symbol) := do
   let table ← base h extra
   let (result,_) ← h.data.foldlM (fun acc d => indexedModes.foldlM (register h d) acc)
     (table, extra.length - 1)
@@ -147,6 +243,64 @@ private theorem register_ok {h d m a b} (hit : register h d a m = some b) :
     simp [found,Std.HashMap.getElem?_insert]
     intro n ne
     simp [ne]
+
+-- Later insertions cannot replace the declaration at an earlier
+-- name, including when the generated projections are appended.
+private theorem keep {α σ} (P : σ → Prop) {f : σ → α → Option σ}
+    (next : ∀ {s x t}, P s → f s x = some t → P t)
+    {s t : σ} {xs : List α} (first : P s) (done : xs.foldlM f s = some t) : P t := by
+  induction xs generalizing s with
+  | nil => cases done; exact first
+  | cons x xs ih =>
+    obtain ⟨_,change,rest⟩ := Option.bind_eq_some_iff.mp done
+    exact ih (next first change) rest
+
+private theorem inserted {t u entry} (ok : install t entry = some u) :
+    u[entry.1]? = some entry.2 ∧ ∀ (name : String) (sym : Symbol), t[name]? = some sym → u[name]? = some sym := by
+  simp [install,insert,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨fresh,rfl⟩ := ok
+  simp [Std.HashMap.getElem?_insert]
+  intro name sym hit
+  have ne : entry.1 ≠ name := by
+    rintro rfl
+    rw [Std.HashMap.getElem?_eq_none fresh] at hit
+    contradiction
+  simp [ne,hit]
+
+private theorem registered_object {h extra table} {slot : Nat} {name : String} {f : Form}
+    (ok : dictionary h extra = some table) (field : h.objects[slot]? = some (name,f)) :
+    table[name]? = some ⟨.atom (objectKey slot),f.dataRaw,objectTags h slot f⟩ := by
+  obtain ⟨t,first,more⟩ := Option.bind_eq_some_iff.mp ok
+  let expected : Symbol := ⟨.atom (objectKey slot),f.dataRaw,objectTags h slot f⟩
+  have listed : (name,expected) ∈ entries h extra := by
+    apply List.mem_append_left
+    apply List.mem_map.mpr
+    refine ⟨((name,f),slot),List.mem_of_getElem? (i:=slot) ?_,rfl⟩
+    simp [List.getElem?_zipIdx,field]
+  have beginAt : t[name]? = some expected := by
+    obtain ⟨start,_,tail⟩ := Option.bind_eq_some_iff.mp first
+    obtain ⟨_,_,all⟩ := Option.bind_eq_some_iff.mp tail
+    change (entries h extra).foldlM install start = some t at all
+    obtain ⟨xs,ys,eq⟩ := List.append_of_mem listed
+    rw [eq,List.foldlM_append] at all
+    obtain ⟨_,_,after⟩ := Option.bind_eq_some_iff.mp all
+    obtain ⟨_,found,rest⟩ := Option.bind_eq_some_iff.mp after
+    exact keep (fun u : Table => u[name]? = some expected)
+      (fun haveIt add => (inserted add).2 _ _ haveIt) (inserted found).1 rest
+  obtain ⟨⟨out,k⟩,folded,post⟩ := Option.bind_eq_some_iff.mp more
+  obtain rfl := Option.some.inj post
+  apply keep (fun r : Table × Nat => r.1[name]? = some expected) _ beginAt folded
+  intro state d next atName step
+  apply keep (fun r : Table × Nat => r.1[name]? = some expected) _ atName step
+  intro before mode after hit tracked
+  have fresh : d.operatorName mode ≠ name := by
+    obtain ⟨_,clear,_⟩ := Option.bind_eq_some_iff.mp tracked
+    have ok : d.operatorName mode ∉ before.1 := by simpa [guard] using clear
+    rintro same
+    rw [same] at ok
+    rw [Std.HashMap.getElem?_eq_none ok] at hit
+    contradiction
+  exact ((register_ok tracked).2.2 name fresh).trans hit
 
 private theorem mode_order (d : DataBlock) :
     d.operatorName .induction ≠ d.operatorName .dependent := by
@@ -253,7 +407,7 @@ private def scan (h : Header) (table : Table) (rows : List String) :=
   rows.foldlM (line h.metadata table) {}
 
 /-- The type at an earlier address, decoding only the given graph prefix. -/
-def typeBefore (h : Header) (extra : List Global) (rows : List String) (i : Nat) :
+def typeBefore (h : SubjectHeader) (extra : List Global) (rows : List String) (i : Nat) :
     Option (Raw × List String) := do
   let table ← dictionary h extra
   let s ← scan h table rows
@@ -261,7 +415,7 @@ def typeBefore (h : Header) (extra : List Global) (rows : List String) (i : Nat)
 
 -- The declaration row is bound to its lexical name, earlier type
 -- address, source symbol and full constructor or eliminator metadata.
-structure Declared (h : Header) (extra : List Global) (rows : List String)
+structure Declared (h : SubjectHeader) (extra : List Global) (rows : List String)
     (d : Declaration) : Prop where
   present : rows[d.address]? =
     some (String.intercalate " " (["const",d.name,toString d.atTy] ++ d.info))
@@ -270,7 +424,18 @@ structure Declared (h : Header) (extra : List Global) (rows : List String)
   exactType : typeBefore h extra (rows.take d.address) d.atTy = some (d.symbol.ty,d.symbol.binders)
   registered : ∃ table, dictionary h extra = some table ∧ table[d.name]? = some d.symbol
 
-def Checked (h : Header) (extra : List Global) (text : String) (g : Graph) : Prop :=
+theorem Declared.object {h extra rows row slot f} (ok : Declared h extra rows row)
+    (field : h.objects[slot]? = some (row.name,f)) :
+    row.symbol.head = .atom (objectKey slot) ∧
+      typeBefore h extra (rows.take row.address) row.atTy = some (f.dataRaw,objectTags h slot f) := by
+  obtain ⟨_,table,found⟩ := ok.registered
+  have sym := Option.some.inj (found.symm.trans (registered_object table field))
+  rw [sym,ok.exactType,sym]
+  exact ⟨rfl,rfl⟩
+
+#print axioms Declared.object
+
+def Checked (h : SubjectHeader) (extra : List Global) (text : String) (g : Graph) : Prop :=
   ∃ rows a b, split text = some (rows,["bind",g.name,a,b]) ∧
     ∀ d ∈ g.declarations, Declared h extra rows d
 
@@ -334,13 +499,13 @@ private theorem scan_ok {h extra table rows s} (lookup : dictionary h extra = so
       exact Option.bind_eq_some_iff.mpr ⟨table,lookup,
         Option.bind_eq_some_iff.mpr ⟨prior,before,ty⟩⟩
 
-def Roots (h : Header) (extra : List Global) (text : String) (g : Graph) : Prop :=
+def Roots (h : SubjectHeader) (extra : List Global) (text : String) (g : Graph) : Prop :=
   ∃ rows a b i j, split text = some (rows,["bind",g.name,a,b]) ∧
     number a = some i ∧ number b = some j ∧
     typeBefore h extra rows i = some (g.goal,g.binders) ∧
     typeBefore h extra rows j = some (g.term,g.termBinders)
 
-private def parse (h : Header) (extra : List Global) (text : String) :
+private def parse (h : SubjectHeader) (extra : List Global) (text : String) :
     Option {g // Checked h extra text g ∧ Roots h extra text g} := do
   let ⟨(rows,footer),input⟩ ← (split text).attach
   let ["bind",who,goal,term] := footer | failure
@@ -361,7 +526,7 @@ private def parse (h : Header) (extra : List Global) (text : String) :
     exact ((scan_ok chosen done).2 d (List.mem_reverse.mp mem)).2⟩,
     rows,goal,term,a,b,input,ga,gb,(atEnd a).trans atGoal,(atEnd b).trans atTerm⟩
 
-def read (h : Header) (extra : List Global) (dag : String) : Option Graph :=
+def read (h : SubjectHeader) (extra : List Global) (dag : String) : Option Graph :=
   (parse h extra dag).map Subtype.val
 
 theorem checked {h extra dag g} (hit : read h extra dag = some g) :
