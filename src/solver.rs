@@ -5,6 +5,7 @@ mod affine;
 mod ambient;
 #[cfg(all(test, feature = "bench"))]
 pub(crate) use ambient::validation;
+mod capacity;
 mod census;
 mod checked;
 #[path = "checkpoint.rs"]
@@ -864,8 +865,15 @@ impl State {
         if program.fused(&name, args.len()) {
             return self.cells(&args, true, p);
         }
-        if self.plans.is_none() && program.aggregate(&name, args.len()).is_some() {
-            if let Some(step) = self.aggregate(&args, true, p) {
+        if self.plans.is_none() {
+            let step = match program.aggregate(&name, args.len()) {
+                Some(Aggregate::AtMost) if !decoded => capacity::suspend(self, &args, p),
+                Some(Aggregate::Permutation | Aggregate::AllDifferent) => {
+                    self.aggregate(&args, true, p)
+                }
+                _ => None,
+            };
+            if let Some(step) = step {
                 return step;
             }
         }
@@ -1522,6 +1530,7 @@ struct Constraints {
     groups: Vec<Permutation>,
     natural_guards: usize,
     injections: Vec<Vec<Id>>,
+    capacities: Vec<capacity::Group>,
     square: Option<(Id, Word)>,
     equations: Vec<Equation>,
     // A repeated writer or a fixed output may join two producers.
@@ -1700,6 +1709,10 @@ impl Constraints {
                         _ => match prog.aggregate(name, a.len()) {
                             Some(Aggregate::Permutation) => Cells::Permutation(i),
                             Some(Aggregate::AllDifferent) => Cells::NaturalDistinct,
+                            Some(Aggregate::AtMost) => {
+                                constraints.capacity(s, a, p);
+                                continue;
+                            }
                             None => continue,
                         },
                     };
@@ -1813,6 +1826,11 @@ impl State {
         let mut c = Constraints::collect_for(self, p, prog, mode);
         if c.bounds.values().any(|d| d.empty(p)) {
             return Step::Fail;
+        }
+        for group in &c.capacities {
+            if group.restrict(&mut c.bounds).is_err() {
+                return Step::Fail;
+            }
         }
         let mut projection = if !c.equations.is_empty() {
             let result = affine::Projection::collect(self, p, &c.bounds, &c.equations);

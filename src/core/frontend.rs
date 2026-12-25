@@ -300,6 +300,7 @@ pub struct Query {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Aggregate {
     AllDifferent,
+    AtMost,
     Permutation,
 }
 
@@ -307,6 +308,7 @@ impl Aggregate {
     pub fn signature(self) -> (&'static str, usize) {
         match self {
             Self::AllDifferent => ("allDifferent", 1),
+            Self::AtMost => ("atMost", 2),
             Self::Permutation => ("permutation", 2),
         }
     }

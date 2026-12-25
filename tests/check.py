@@ -545,6 +545,42 @@ withLimit : inDomain 0 3 [K] -o atMost K [0,0,7] -o fit K.
 """
 assert run(limits) == run(limits, "--no-jit") == [
     "fit 2", "fit 3", "atMost 0 []", "no_answer", "atMost 2 [1]"]
+# Caller aliases count even when the premise spells different names.
+assert run(capacity + "%query all book 2 [X,X,_].") == ["no_answer"]
+# Compare paid addresses and intervals with the original LF walk.
+paid = capacity + "%query book 2 _."
+assert run(paid, "--draw", "--seed", "1") == run(paid, "--no-jit", "--draw", "--seed", "1")
+# An extra constructor at either depth changes the meaning of atMost.
+extra = """%use constraints.
+allow : limitCopies 1 X 1 [X].
+twice : nat -> type.
+dup : inDomain 0 1 [X] -o atMost 1 [X,X] -o twice X.
+%query all twice _.
+"""
+assert run(extra) == run(extra, "--no-jit") == ["twice 0", "twice 1"]
+assert run("%use constraints. over : atMost 0 [7]. %query atMost 0 [7].") == ["atMost 0 [7]"]
+# Even when the two occurrences of A could occupy different slots in
+# a relaxation, the same wire must supply both values to the proof.
+split = """%use constraints.
+venue : nat -> type.
+play : inDomain 0 1 [A] -o atMost 2 [0,1,A,A] -o venue A.
+%query all venue _.
+"""
+assert run(split) == run(split, "--no-jit") == ["no_answer"]
+# Eight positions fill dates 0..3. The remaining games must both use
+# date 4, which is forbidden by a separate team constraint.
+venue = """%use constraints.
+venue : list nat -> type.
+pick : inDomain 0 3 [A,B,C,D,E,F,G,H] -o inDomain 0 4 [X,Y] -o
+       atMost 2 [A,B,C,D,E,F,G,H,X,Y] -o allDifferent [X,Y] -o
+       venue [A,B,C,D,E,F,G,H,X,Y].
+%query venue _.
+"""
+assert run(venue, "--steps", "2048") == ["no_answer"]
+# Moving a ninth game inside gives a shortage even without the team.
+shortage = venue.replace("allDifferent [X,Y] -o", "").replace(
+    "0 4 [X,Y]", "0 3 [X] -o inDomain 0 5 [Y]")
+assert run(shortage, "--steps", "2048") == ["no_answer"]
 # Repeated free wires and occupied values fail before expanding a proof.
 assert run("%use constraints. %query allDifferent [0,1,A,2,3,A]. "
            "%query permutation 5 [1,2,_,4,4].", "--steps", "20") == ["no_answer"]*2

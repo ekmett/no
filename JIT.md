@@ -23,8 +23,8 @@ no replay.no
 ## Checked list constraints
 
 `%use constraints.` supplies ordinary LF constructors. With specialization
-enabled, a known list spine can suspend as one `allDifferent` or
-`permutation` goal. The selector starts at the checked declaration and
+enabled, a known list spine can suspend as one `allDifferent`, `atMost`
+or `permutation` goal. The selector starts at the checked declaration and
 follows its premise families through the projected library clauses. An
 extra user clause for any reachable family disables that plan. An
 unrelated declaration with the same spelling in another signature
@@ -69,6 +69,24 @@ returned no proposal. The check uses the same finite domains whether
 the group came from the library, a specialized comparison family or
 a search primitive. Decoder walks keep their original permutation
 choices and cached support dependencies.
+
+For `atMost K Xs`, ordinary depth-first search can suspend a closed list
+of at most 64 numbers or free wires with a known machine-sized capacity.
+More than `K` copies of a fixed number or of the same free wire already
+contradict the bound. Other repeats consume separate positions. No
+range is inferred beyond the natural lower bound.
+
+When the free domains fit in one window of 64 machine naturals, each
+distinct domain and their union suggest sets of values to check.
+A fixed number inside the window contributes a singleton domain.
+Count every position whose original domain lies entirely within a
+set of `d` values. More than `K*d` positions prove a shortage. Exactly
+`K*d` fill those values, so other positions must use values outside
+the set. The resulting exclusions also reach other constraints on
+the same wires. This single pass can miss other tight sets. It scans
+at most 64 exclusions per free position on average and skips the
+mask test if the window or scan would be larger. Decoder walks use
+the original clauses throughout.
 
 Open lists still use the generating LF clauses. When
 propagation stalls without a finite choice, unfolding exposes scalar

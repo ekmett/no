@@ -386,10 +386,14 @@ fn exclusive(program: &Program, k: &Kernel, op: Aggregate) -> bool {
 }
 
 pub fn specialize(program: &mut Program, k: &mut Kernel, show: bool) -> Result<(), String> {
-    program.aggregates = [Aggregate::AllDifferent, Aggregate::Permutation]
-        .into_iter()
-        .filter(|&op| exclusive(program, k, op))
-        .collect();
+    program.aggregates = [
+        Aggregate::AllDifferent,
+        Aggregate::AtMost,
+        Aggregate::Permutation,
+    ]
+    .into_iter()
+    .filter(|&op| exclusive(program, k, op))
+    .collect();
     for candidate in &program.candidates {
         let c = &program.clauses[candidate.clause];
         let n = c.head.len();
