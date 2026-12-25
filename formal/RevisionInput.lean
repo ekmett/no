@@ -24,11 +24,11 @@ def beginBatch (p : Plan) (n : Nat) (ds : List Def) (fields : List String) :=
 
 -- A token hit supplies the word from this declaration, including
 -- its original spelling. Generated words have no reusable spelling.
-def cachedToken (before : Index Word) (e : Nat × String) : Option Word :=
-  (before.read e.1).filter fun w => e.2 != "" && e.2 == w.token
+def cachedToken (before : Bank) (e : Nat × String) : Option Word :=
+  (before e.1).filter fun w => e.2 != "" && e.2 == w.token
 
 private def reuse (before : Index Word) (n : Nat) (e : Nat × String) :=
-  match cachedToken before e with
+  match cachedToken before.read e with
   | none => token n e
   | some w => some (e.1,w)
 

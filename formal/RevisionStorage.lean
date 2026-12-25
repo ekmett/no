@@ -76,6 +76,52 @@ theorem Valid.stored (ok : Valid width xs) (sizes : Uniform n xs)
     simp [Storage.atSlot,store,hit,show Scratch.slice n (arena t) (t.slot i) = x.digits
       from Option.some.inj data]⟩
 
+abbrev Memory := Array UInt16 × Storage
+
+def Memory.slot (m : Memory) (i : Nat) := (m.1[i]?.getD 65535).toNat
+
+def Memory.read (m : Memory) (n : Nat) : Bank := fun i =>
+  if m.slot i = 65535 then none else some (m.2.atSlot n (m.slot i))
+
+def image (t : Index Word) : Memory := (t.slots,store t)
+
+theorem Valid.read_image (ok : Valid width xs) (sizes : Uniform n xs) :
+    let t := Index.build width xs
+    (image t).read n = t.read := by
+  intro t
+  funext i
+  have off : t.slot i = 65535 ↔ t.read i = none := Index.absent_iff ok.fits ok.inside ok.unique i
+  change (if t.slot i = 65535 then none else some ((store t).atSlot n (t.slot i))) = _
+  cases found : t.read i with
+  | none => rw [if_pos (off.mpr found)]
+  | some w =>
+    rw [if_neg (fun empty => by cases (off.mp empty).symm.trans found)]
+    exact congrArg some (ok.stored sizes found).2
+
+theorem Session.read_image {p : Record.Plan} {h : Snapshot} (prior : Session p n h) :
+    (image (packed p h)).read n = (packed p h).read := by
+  cases h with
+  | none =>
+    funext i
+    simp [Memory.read,Memory.slot,image,packed,Index.build,Index.read]
+  | some old =>
+    have saved := prior.stored old rfl
+    exact saved.valid.read_image saved.sized
+
+-- Each bank has its own map from original IDs to contiguous slots.
+def Memory.staged (retained fresh : Memory) (n : Nat) : Data :=
+  fun i => (contents (fresh.read n) i).orElse (fun _ => contents (retained.read n) i)
+
+theorem staged_eq (n : Nat) (retained fresh : Index Word) :
+    (image retained).staged (image fresh) n = physical n retained fresh := by
+  have same (t : Index Word) (i : Nat) : contents ((image t).read n) i = block n t i := by
+    change (if t.slot i = 65535 then none else some ((store t).atSlot n (t.slot i))).map
+      Word.digits = block n t i
+    unfold block
+    split <;> rfl
+  funext i
+  rw [Memory.staged,same,same]; rfl
+
 -- The token is always written. Absent digits denote a spelling-only
 -- edit. Such an edit does not even copy equal limbs.
 structure Update where
@@ -241,6 +287,9 @@ theorem Storage.eq_of_slots {other : Storage} (left : m.Aligned n cap)
   cases m; cases other
   simp_all only
 
+#print axioms Valid.read_image
+#print axioms Session.read_image
+#print axioms staged_eq
 #print axioms Storage.eq_of_slots
 #print axioms Valid.distinct
 #print axioms Valid.stored

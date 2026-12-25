@@ -12,18 +12,19 @@ def inputIds (p : Plan) (text : String) : List Nat :=
 
 -- The exact parse requests for a successful batch, using the same
 -- tokenization and per-wire cache test as the fused walk.
-def parsedIds (p : Plan) (h : Snapshot) (text : String) : Option (List Nat) := do
+def parses (p : Plan) (before : Bank) (text : String) : Option (List Nat) := do
   let tokens ← RecordText.tokens (RecordText.compact text) text
   let ids := inputIds p text
   guard (tokens.length = ids.length)
-  let before := packed p h
   return ((ids.zip tokens).filter fun e => (cachedToken before e).isNone).map Prod.fst
+
+def parsedIds (p : Plan) (h : Snapshot) := parses p (packed p h).read
 
 variable {p : Plan} {n : Nat} {h : Snapshot} {xs : Edits} {source text : String}
 
 private theorem token_miss (prior : Session p n h) (input : Complete p n xs)
     {i : Nat} {w : Word} (mem : (i,w) ∈ xs) (sent : w.token ≠ "") :
-    (cachedToken (packed p h) (i,w.token)).isNone = true ↔
+    (cachedToken (packed p h).read (i,w.token)).isNone = true ↔
       i ∈ numericIds p h xs ++ spellingIds p h xs := by
   rw [List.mem_append,numericIds_iff h input,spellingIds_iff h input,
     at_slot input.valid.unique mem]
@@ -40,23 +41,23 @@ private theorem token_miss (prior : Session p n h) (input : Complete p n xs)
 private theorem parse_filter (accepted : editsFor p text = some xs)
     (keep : Nat → Bool)
     (matchesWire : ∀ i w, (i,w) ∈ xs → w.token ≠ "" →
-      (cachedToken (packed p h) (i,w.token)).isNone = keep i) :
+      (cachedToken (packed p h).read (i,w.token)).isNone = keep i) :
     parsedIds p h text = some ((inputIds p text).filter keep) := by
   obtain ⟨tokens,read,assembled⟩ := Option.bind_eq_some_iff.mp accepted
   obtain ⟨len,sequence⟩ := origins assembled
   have size : tokens.length = (inputIds p text).length := len
   let ids := inputIds p text
   have same (e : Nat × String) (member : e ∈ ids.zip tokens) :
-      (cachedToken (packed p h) e).isNone = keep e.1 := by
+      (cachedToken (packed p h).read e).isNone = keep e.1 := by
     have supplied := supplied_tokens assembled e member
     have present : e ∈ xs.reverse.map origin := by
       rw [sequence]
       exact List.mem_append_left _ member
     obtain ⟨⟨i,w⟩,mem,rfl⟩ := List.mem_map.mp present
     exact matchesWire i w (List.mem_reverse.mp mem) supplied
-  rw [parsedIds,read]
+  rw [parsedIds,parses,read]
   simp only [Option.bind_eq_bind,Option.bind_some,guard,if_pos size,Option.pure_def]
-  have lift := List.filter_congr (p := fun e => (cachedToken (packed p h) e).isNone)
+  have lift := List.filter_congr (p := fun e => (cachedToken (packed p h).read e).isNone)
     (q := keep ∘ Prod.fst) same
   rw [lift,← List.filter_map,List.map_fst_zip (Nat.le_of_eq size.symm)]
 

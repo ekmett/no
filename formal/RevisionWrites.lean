@@ -13,8 +13,10 @@ def numericIds (p : Plan) (h : Snapshot) (xs : Edits) :=
 private def spelling (old : Bank) (e : Nat × Word) : Bool :=
   e.2.token != "" && (old e.1).any fun w => w.digits == e.2.digits && w.token != e.2.token
 
-def spellingIds (p : Plan) (h : Snapshot) (xs : Edits) :=
-  (xs.reverse.filter (spelling (packed p h).read)).map Prod.fst
+def spellings (before : Bank) (xs : Edits) :=
+  (xs.reverse.filter (spelling before)).map Prod.fst
+
+def spellingIds (p : Plan) (h : Snapshot) := spellings (packed p h).read
 
 variable {p : Plan} {n : Nat} {h : Snapshot} {xs : Edits} {i : Nat}
 
@@ -23,7 +25,7 @@ theorem numericIds_nodup (p h xs) : (numericIds p h xs).Nodup :=
 
 theorem spellingIds_nodup (h : Snapshot) (input : Complete p n xs) :
     (spellingIds p h xs).Nodup := by
-  rw [spellingIds,List.filter_reverse,List.map_reverse]
+  rw [spellingIds,spellings,List.filter_reverse,List.map_reverse]
   exact (input.valid.unique.sublist (List.filter_sublist.map _)).perm (List.reverse_perm _).symm
 
 private theorem listed (ys : Edits) (i : Nat) :
@@ -52,7 +54,7 @@ theorem numericIds_iff (h : Snapshot) (input : Complete p n xs) :
 theorem spellingIds_iff (h : Snapshot) (input : Complete p n xs) :
     i ∈ spellingIds p h xs ↔ ∃ w, xs.lookup i = some w ∧ w.token ≠ "" ∧
       ∃ old, (packed p h).read i = some old ∧ old.digits = w.digits ∧ old.token ≠ w.token := by
-  rw [spellingIds,List.filter_reverse,List.map_reverse,List.mem_reverse,listed,
+  rw [spellingIds,spellings,List.filter_reverse,List.map_reverse,List.mem_reverse,listed,
     filtered input.valid.unique,Option.isSome_iff_exists]
   apply exists_congr
   intro w
@@ -130,7 +132,8 @@ theorem numeric_order (p h xs) : (numericIds p h xs).Sublist (List.range p.slots
 -- tokens nor the order of the delayed spelling writes.
 theorem spelling_pending (p h xs) :
     spellingIds p h (pending (packed p h).read xs) = spellingIds p h xs := by
-  rw [spellingIds,spellingIds,pending,List.filter_reverse,List.filter_reverse,List.filter_filter]
+  unfold spellingIds spellings
+  rw [pending,List.filter_reverse,List.filter_reverse,List.filter_filter]
   apply congrArg (fun ys : Edits => ys.reverse.map Prod.fst)
   apply List.filter_congr
   intro e _
@@ -160,7 +163,7 @@ theorem spelling_order {text} (h : Snapshot) (read : editsFor p text = some xs) 
   rw [generated,List.append_nil] at filtered
   have typed := (filtered.trans List.filter_sublist).map Prod.fst
   rw [List.map_fst_zip (Nat.le_of_eq len.symm)] at typed
-  simpa [spellingIds,List.map_map,Function.comp_def,delayed,origin] using typed
+  simpa [spellingIds,spellings,List.map_map,Function.comp_def,delayed,origin] using typed
 
 theorem writable {old : Edits} (prior : Session p n (some old)) (input : Complete p n xs)
     (mem : i ∈ numericIds p (some old) xs ++ spellingIds p (some old) xs) :
@@ -189,13 +192,15 @@ theorem Valid.dense {width : Nat} (ok : Valid width xs) {k : Nat}
 
 -- The fused walk's result supplies both publication passes. No
 -- reconstruction of its skipped compact definitions is needed.
-def actualIds (p : Plan) (h : Snapshot) (s : Overlay) :=
+def writesTo (p : Plan) (before : Bank) (s : Overlay) :=
   ((List.range p.slots.length).filter fun i => s.index.slot i != 65535) ++
-    spellingIds p h s.updates
+    spellings before s.updates
+
+def actualIds (p : Plan) (h : Snapshot) := writesTo p (packed p h).read
 
 theorem actualIds_overlay (p h xs) :
     actualIds p h (overlay p h xs) = numericIds p h xs ++ spellingIds p h xs := by
-  simp only [actualIds,overlay,spelling_pending,numericIds]
+  exact congrArg (numericIds p h xs ++ ·) (spelling_pending p h xs)
 
 theorem actual_spelling (h : Snapshot) (input : Complete p n xs)
     (mem : i ∈ spellingIds p h xs) :

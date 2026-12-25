@@ -27,14 +27,16 @@ inductive Source where
   | replacement (slot : Nat)
   deriving DecidableEq, Repr
 
-def location (p : Plan) (prior sparse : Index Word) (i : Nat) : Option Source :=
+def sourceAt (p : Plan) (prior sparse : Nat → Nat) (i : Nat) : Option Source :=
   match p.slots[i]? with
   | some (some _) => some .literal
   | some none =>
-    if sparse.slot i ≠ 65535 then some (.replacement (sparse.slot i))
-    else if prior.slot i ≠ 65535 then some (.retained (prior.slot i))
+    if sparse i ≠ 65535 then some (.replacement (sparse i))
+    else if prior i ≠ 65535 then some (.retained (prior i))
     else none
   | none => none
+
+def location (p : Plan) (prior sparse : Index Word) := sourceAt p prior.slot sparse.slot
 
 def physical (n : Nat) (prior sparse : Index Word) : Data :=
   fun i => (block n sparse i).orElse (fun _ => block n prior i)
@@ -60,25 +62,28 @@ def requested (old : Bank) (xs : Edits) : Bank := fun i =>
   | some w =>
     if contents old i = some w.digits ∧ w.token.isEmpty then old i else some w
 
-def fetch (p : Plan) (n i : Nat) (prior sparse : Index Word) : Source → Option Words
+def fetchAt (p : Plan) (n i : Nat) (prior sparse : Array UInt64) : Source → Option Words
   | .literal => p.slots[i]?.join.bind (digits n)
-  | .retained j => some (Scratch.slice n (arena prior) j)
-  | .replacement j => some (Scratch.slice n (arena sparse) j)
+  | .retained j => some (Scratch.slice n prior j)
+  | .replacement j => some (Scratch.slice n sparse j)
+
+def fetch (p : Plan) (n i : Nat) (prior sparse : Index Word) :=
+  fetchAt p n i (arena prior) (arena sparse)
 
 -- The address observed by the differential driver is the very
 -- address supplying the declaration bytes and both tape sweeps.
 theorem located (p n i prior sparse) :
     (location p prior sparse i).bind (fetch p n i prior sparse) =
       word p n (physical n prior sparse) i := by
-  simp only [location,word,physical,block]
+  simp only [location,sourceAt,word,physical,block]
   cases h : p.slots[i]? with
   | none => rfl
   | some item =>
     cases item with
-    | some c => simp [fetch,h]
+    | some c => simp [fetch,fetchAt,h]
     | none =>
       by_cases new : sparse.slot i = 65535 <;> by_cases old : prior.slot i = 65535 <;>
-        simp [fetch,new,old]
+        simp [fetch,fetchAt,new,old]
 
 structure Prepared (p : Plan) (n : Nat) (h : Snapshot) (xs : Edits) : Prop where
   valid : Valid p.slots.length xs

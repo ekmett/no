@@ -57,7 +57,7 @@ fn decimal(word: &[u64]) -> String {
 
 // Compare equal-valued wires by actual storage address as well as by
 // contents. A spelling change can reuse a word without staging a slot.
-fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String), String> {
+fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String, String), String> {
     let tape = &view.session.tape;
     let plan = tape.graph;
     let full = if text.starts_with("$boundary") {
@@ -68,6 +68,7 @@ fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String),
     let width = plan.bits / 16;
     let mut ids = Vec::new();
     let mut values = Vec::new();
+    let mut emitted = Vec::new();
     let mut literals = tape.literals.chunks_exact(width);
     for (id, word) in full.iter().enumerate() {
         let got = view.word(id);
@@ -91,6 +92,7 @@ fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String),
         assert!(std::ptr::eq(got, source));
         ids.push(label);
         values.push(decimal(got));
+        plan.emit_word(got, |bytes| emitted.extend(bytes.iter().map(u8::to_string)));
     }
     assert_eq!(literals.len(), 0);
     let packed = tape.compact(full)?;
@@ -99,7 +101,7 @@ fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String),
         let fresh = sweeps(tape, layout, f, |id| tape.input(id, &packed))?;
         assert_eq!(revised, fresh);
     }
-    Ok((ids.join(" "), values.join(" ")))
+    Ok((ids.join(" "), values.join(" "), emitted.join(" ")))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -240,7 +242,7 @@ fn attempt(
     if visits.is_empty() {
         decoded.clear();
     }
-    let (sources, words) = trace.unwrap_or_default();
+    let (sources, words, emitted) = trace.unwrap_or_default();
     let mut slots = Vec::new();
     let mut tokens = Vec::new();
     let mut values = Vec::new();
@@ -262,7 +264,7 @@ fn attempt(
         assert_eq!(values.join(" "), words);
     }
     Ok(format!(
-        "{status}|{sources}|{words}|{}|{}|{}|{}|{}",
+        "{status}|{sources}|{words}|{}|{}|{}|{}|{}|{emitted}",
         slots.join(" "),
         tokens.join(" "),
         events.join(" "),

@@ -4231,8 +4231,21 @@ consuming a token. The comparison records the IDs during Rust parsing,
 checks the order when the token loop completes and checks the public
 counter after publication. A failed trial leaves the last count intact.
 
+[RevisionHistory.lean](RevisionHistory.lean) carries the retained slot
+map, spellings and flat limb array across arbitrary trials. The next
+record reads these arrays alongside its own sparse proposal. Both
+banks have [checked offsets](RevisionOffsets.lean). A live slot and
+its whole word fit their buffers. The exclusive byte endpoint fits
+a signed 32-bit pointer difference.
+
+For every record that passes the exact checks, `Retained.reconstructed`
+agrees with decoding the complete assignment afresh. `Retained.tape`
+recovers its declaration bytes, forward rows and reverse observations
+for any cast and weights. The comparison uses the same word emitter
+as Rust's declaration stream and checks every byte before publication.
+
 ```sh
-(cd formal && lake --wfail build RevisionPublish RevisionParsed)
+(cd formal && lake --wfail build RevisionHistory)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```
