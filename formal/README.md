@@ -117,16 +117,18 @@ can only add addresses. Each block takes the least fixed point of this
 operation in declaration order. Later blocks preserve the earlier
 operators and leave unrelated interpretations unchanged.
 
-[CaseModel.lean](CaseModel.lean) proves the registered constructors and
-ordinary case operators true at their actual global slots. Every member
-of a fiber comes from a constructor, whose fields supply the arguments
-of the corresponding handler. **For data-only indexed signatures**,
+[CaseModel.lean](CaseModel.lean) proves the registered constructors,
+ordinary cases and projected unary cases true at their actual global
+slots. Every member of a fiber comes from a constructor, whose fields
+supply the arguments of the corresponding handler. A unary motive
+receives the exact natural index produced by those fields.
+**For data-only indexed signatures**,
 accepted event rows need no external object assumptions. They cannot
 inhabit `pi (0 a : type). a` or any fiber in a block whose constructors
-all require a recursive child. Other global slots retain explicit
+all require a recursive child. Other source objects retain explicit
 validity premises. The model interprets object types as propositions
 and forgets proof identity and usage. The theorem does not justify
-elimination into a universe, dependent cases or induction.
+elimination into a universe, subject-dependent motives or induction.
 
 [Quotient.lean](Quotient.lean) checks the Leibniz equality definition
 and the four [quotient declarations](../src/core/foundation.no) against
@@ -597,9 +599,11 @@ reads the two actual lambda nodes. The lexical subject position occurs
 in no free reference of the decoded type, so substituting any subject
 gives the same result. `linked_projection` recovers the source block,
 the exact generated declaration, the projected type in the interpreter
-and the nonempty manifest. The result is relative to global validity,
-including the projected slots. The proof leaves subject-dependent
-motives, induction and evaluator refinement open.
+and the nonempty manifest. [The least model](CaseModel.lean) validates
+the whole appended table, including unused projections from other
+eligible blocks. `linked_projected` gives the meaning of the actual slot
+and discharges it from the premises of the linked judgment. The proof
+leaves subject-dependent motives, induction and evaluator refinement open.
 
 [DataStep.lean](DataStep.lean) separately identifies an ordinary case
 at the root of a linked graph. `CaseRoot` requires a saturated constructor
@@ -1967,7 +1971,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
 | [No.IndexPositive.monotone, prior_step and realizes](FamilyModel.lean) | The constructor operator is monotone at a fresh indexed family. Taking its least fixed point preserves the meaning of every earlier block. | [Direct occurrence check](IndexPositive.lean) |
-| [No.IndexPositive.linked, impossible and rejects_void](CaseModel.lean) | Constructor and ordinary case slots need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
+| [No.IndexPositive.linked, linked_projected, impossible and rejects_void](CaseModel.lean) | Constructor, ordinary case and projected unary case slots need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
 | [No.IndexEvents.projected_row and linked_projection](CaseMotive.lean) | An indexed case uses the source-generated motive product. Substituting another subject in the checked motive body leaves the type unchanged. | [Mixed rows](../tests/events.py) and [source binding](../tests/event_proofs.py) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |

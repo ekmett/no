@@ -204,12 +204,13 @@ evaluator refinement.
 
 For indexed blocks the [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).
-Taking least fixed points in declaration order validates the constructor
-and ordinary case slots. In [data-only indexed signatures](formal/CaseModel.lean)
+Taking least fixed points in declaration order validates constructors,
+ordinary cases and unary case projections whose motives depend only
+on the natural index. In [data-only indexed signatures](formal/CaseModel.lean)
 this rules out a witness of the empty object and inhabitants of families
 with no base constructor. Extend semantic validity to unindexed blocks,
-dependent cases and induction. Other declarations still need their own
-interpretation.
+subject-dependent motives and induction. Other source declarations
+still need their own interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the
 operand checks and linear residual from a single check of the exposed

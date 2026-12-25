@@ -64,10 +64,10 @@ theorem Head.subst {i m n k c t} (h : Head i m n k c t)
     rw [mixed_weaken,weaken,normal_ren] at ih
     exact ih
 
-theorem select {c cs f i a ks k}
+theorem select_tuple {c cs f i a ks}
     (hit : (c :: cs : List Form)[i]? = some f)
-    (read : resolve ks (tupleForm (branch k c) (cs.map (branch k))) .nil = some a) :
-    ∃ b, resolve ks (branch k f) .nil = some b ∧ Pick i (cs.length+1) a b := by
+    (read : resolve ks (tupleForm c cs) .nil = some a) :
+    ∃ b, resolve ks f .nil = some b ∧ Pick i (cs.length+1) a b := by
   induction cs generalizing c i a with
   | nil =>
     cases i with
@@ -81,6 +81,13 @@ theorem select {c cs f i a ks k}
     | succ i =>
       obtain ⟨b,got,choose⟩ := ih (c:=x) (i:=i) hit r
       exact ⟨b,got,.next choose⟩
+
+theorem select {c cs f i a ks k}
+    (hit : (c :: cs : List Form)[i]? = some f)
+    (read : resolve ks (tupleForm (branch k c) (cs.map (branch k))) .nil = some a) :
+    ∃ b, resolve ks (branch k f) .nil = some b ∧ Pick i (cs.length+1) a b := by
+  have entry : ((c::cs).map (branch k))[i]? = some (branch k f) := by rw [List.getElem?_map,hit]; rfl
+  simpa using select_tuple (c:=branch k c) (cs:=cs.map (branch k)) entry read
 
 private theorem not_nat {h} (ps : List Parameter) (hne : h ≠ Form.atom 0) :
     subject h ps ≠ Form.atom 0 := by

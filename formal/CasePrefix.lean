@@ -14,7 +14,7 @@ def ret : Nat → Ty → Ty → Ty
   | _+1, _, r => r
 
 -- Extending the outer context leaves previously resolved operands intact.
-private theorem ix_append {ks x y} (ok : readIx ks x = some y) (tail : Roles) :
+theorem ix_append {ks x y} (ok : readIx ks x = some y) (tail : Roles) :
     readIx (ks ++ tail) x = some y := by
   induction x generalizing y with
   | var i =>
@@ -28,7 +28,7 @@ private theorem ix_append {ks x y} (ok : readIx ks x = some y) (tail : Roles) :
     obtain ⟨_,x,_,y,rfl⟩ := ok
     exact ⟨_,l x,_,r y,rfl⟩
 
-private theorem resolve_append {ks f xs a} (ok : resolve ks f xs = some a) (tail : Roles) :
+theorem resolve_append {ks f xs a} (ok : resolve ks f xs = some a) (tail : Roles) :
     resolve (ks ++ tail) f xs = some a := by
   induction f generalizing ks xs a with
   | head => exact ok

@@ -273,6 +273,28 @@ with tempfile.TemporaryDirectory() as tmp:
     for record in (full, short):
         run(lean, "--link-events", dag, source, plan, record, reject=True)
 
+    # No external object assumptions. Activating chain_caseDep appends
+    # projections for both unary blocks, including the unused loop.
+    source.write_text("%data chain : nat -> type where start : chain 0. "
+                      "more : pi (0 n : nat). chain n -o chain (add n 1). %end. "
+                      "%data loop : nat -> type where "
+                      "again : pi (0 n : nat). loop n -o loop n. %end. "
+                      "%synth use : pi (0 n : nat). chain n -o chain n.")
+    prove(source, "use = n x => chain_caseDep (i b => chain i) {n} x <start,more>.",
+          "projected-chain")
+    # Reuse the constructor application from the declaration at the
+    # call site. Both x and more n x consume x once, at different indices.
+    header, *nodes = dag.read_text().splitlines()
+    more = next(i for i, row in enumerate(nodes) if row.startswith("const more "))
+    at_n = nodes.index(f"app {more} {nodes.index('var 1')}")
+    changed = nodes.index(f"app {at_n} {nodes.index('var 0')}")
+    call = max(i for i, row in enumerate(nodes) if row.startswith("app "))
+    subject = int(nodes[call].split()[1])
+    tag, op, x = nodes[subject].split()
+    assert tag == "app" and nodes[int(x)] == "var 0"
+    nodes[subject] = f"app {op} {changed}"
+    refute("\n".join([header, *nodes]) + "\n", "shifted dependent subject", typing=True)
+
     # The motive captures f, x and m. Each must shift under the
     # remaining family, type and natural binders. Both uses of i become k.
     source.write_text("grid : type -> nat -> type. "

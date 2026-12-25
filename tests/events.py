@@ -185,6 +185,9 @@ with tempfile.TemporaryDirectory() as tmp:
                   "| empty => z | seal k y => step k y end.")
     rows = trace(source, "use = n x => box_caseDep (i b => p i) {n} x <z,step>.")
     reject(change(rows, "minst", 5, lambda row: row[3]))
+    # The subject is erased only in the motive. It is still the live
+    # argument to caseDep, so its actual variable read must be charged.
+    reject(change(rows, "var", 6, lambda _: 0))
     graph = dag.read_text()
     reject_graph(rows, graph.replace("eliminator 2", "eliminator 1", 1))
     # Alter only the erased subject at the conclusion of the generated
