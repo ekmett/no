@@ -99,6 +99,8 @@ roots = [
   "IndexScope",
   "Find",
   "Counterexample",
+  "LFSyntax",
+  "ScalarNames",
   "FindText",
   "Postfix",
   "Footprint",

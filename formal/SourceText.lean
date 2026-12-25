@@ -6,7 +6,7 @@ import PlanText
    subsequently compares all syntax, addresses and gate coverage.
    This reader handles one transparent scalar family and one query. -/
 namespace No.SourceText
-open No.Scalar No.Index No.FindText
+open No.Scalar No.Index No.FindText No.LFSyntax
 
 private def header : List String → Option (Nat × List String)
   | "nat" :: "->" :: rest => do
@@ -23,9 +23,7 @@ private def inputs (words : List String) : Option (List Ix × Record.Slots) := d
     if word == "_" then
       args := args.push (.var slots.size)
       slots := slots.push none
-    else if word.front.isUpper then
-      guard (word.toList.all
-        (fun c => c.isAlphanum || c = '_' || c = '\''))
+    else if variableName word then
       match names.lookup word with
       | some i => args := args.push (.var i)
       | none =>
@@ -44,10 +42,10 @@ def parse (src : String) : Option (String × Source.Query × Record.Slots) := do
   let (arity, rest) ← header hs
   guard (0 < arity)
   let vars := rest.take arity
-  guard (vars.all identifier && vars.length = arity && vars.Nodup)
-  let "=" :: ">" :: body := rest.drop arity | failure
-  let (ty,"." :: "%query" :: relation :: args) ← formula vars (body.length*3+4) body | failure
-  guard (name = relation ∧ args.length = arity+1 ∧ args.getLast? = some ".")
+  guard (vars.all identifier && vars.length = arity)
+  let "=>" :: body := rest.drop arity | failure
+  let (ty,"." :: "%query" :: relation :: args) ← formula (positions vars) (body.length*3+4) body | failure
+  guard (relation ≠ "all" ∧ name = relation ∧ args.length = arity+1 ∧ args.getLast? = some ".")
   let (params,slots) ← inputs (args.take arity)
   return (name,⟨ty,params⟩,slots)
 

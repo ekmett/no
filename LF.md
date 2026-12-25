@@ -185,6 +185,18 @@ cargo test --release --locked -p no --lib --features bench revision_cost -- --ig
 
 ## Terms, types and quantities
 
+An LF name begins with an ASCII letter or `_`. Later characters may also
+be digits or apostrophes. New constants start with a lowercase letter.
+The syntax words `type`, `pi`, `not`, `case`, `cases`, `inl`, `inr`, `fst`,
+`snd`, `counter`, `unpack`, `cut` and `decide` are reserved. A word such as
+`end` closes a case expression in context and can name a constructor elsewhere.
+The prelude already declares `nat`, `add` and other primitives. A local
+binder can shadow a global, so `pi (0 add : nat). vec add A` uses that
+index wherever `add` occurs in the body.
+
+Arrows `=>`, `->` and `-o` each form one token. Spaces and `#` line comments
+can separate tokens. For example, `x=>x` and `x => x` parse identically.
+
 Write `x y => body` for `x => (y => body)`. At the start of an expression,
 every name before `=>` is a binder. In `k x => x`, even `k` is bound.
 To pass a lambda to a function, write `k (x => x)`. Within a case arm the

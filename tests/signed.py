@@ -54,6 +54,15 @@ def prove(folder, source, bits, name, answer, inputs=()):
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     candidate, source = work / "answer", work / "case.no"
+    # A shadowed binder still occupies its original query column.
+    # Both source readers must agree with the Rust plan on the live one.
+    source.write_text("dupe:nat->nat->type=x x=>lt x 2.%query dupe 7 _.")
+    natural = work / "natural"
+    natural.write_text(run(no, "--air", "16", source))
+    for y in [1, 2]:
+        values(source, "8", (7, y), reject=y == 2)
+        run(lean, "--relation-values", source, natural, candidate, reject=y == 2)
+
     # The public inputs fix a center and scale factor. Either side of
     # zero is admissible, but only the selected record opens a given root.
     name, *args = run(no, example).split()
@@ -129,6 +138,18 @@ with tempfile.TemporaryDirectory() as tmp:
                       .replace("ne y", "ne b").replace("A A", "B B"))
     run(check, "--verify-proof", graph, source)
     assert run(*link, graph) == claim
+    # Keep the same typed graph under alpha-renaming, including names
+    # that are globals in the surrounding language. Arrows are indivisible.
+    renamed = ("point:int->int->nat->nat->type=mul end nat of=>lt nat 2&"
+               "not(lt mul end)&not(ne end(of_nat(add nat of))).%query point B B _ 0.")
+    source.write_text(renamed)
+    run(check, "--verify-proof", graph, source)
+    assert run(*link, graph) == claim
+    for bad in [renamed.replace("=>", "= >"), renamed.replace("=>", "=# comment\n>"),
+                renamed.replace("mul", "lt"), renamed.replace("mul", "add")]:
+        source.write_text(bad)
+        run(check, "--verify-proof", graph, source, reject=True)
+        run(*link, graph, reject=True)
     source.write_text(point)
     # Signed zero is also a genuine int literal. Positive numeral syntax
     # in an int argument elaborates to an application of of_nat.

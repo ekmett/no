@@ -16,7 +16,7 @@ private structure Names where
 private abbrev Read := StateT Names Option
 
 private def variableAt (s : String) : Read Calc := do
-  guard (s = "_" ∨ (s.front.isUpper && FindText.identifier s))
+  guard (LFSyntax.variableName s)
   let ns ← get
   if s ≠ "_" then
     if let some i := ns.seen[s]? then return .var i
@@ -77,8 +77,7 @@ end
 
 def fields (d : Declaration) : Option (Array Calc × Nat) := do
   let mut names : Names := {}
-  let mut xs := d.fields.flatMap fun s =>
-    (((s.replace "+" " + ").replace "-" " - ").replace "*" " * ").splitOn " " |>.filter (· != "")
+  let mut xs := d.fields
   let mut result := #[]
   for _ in d.sorts do
     let ((x,tail),next) ← term 256 xs names

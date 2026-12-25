@@ -502,6 +502,23 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(turned.replace("(0 n : nat) (w m : nat)", "(w m : nat) (0 n : nat)"))
     trace(source, run(no, "--proof", source))
 
+    # Contextual words are ordinary names outside the constructs that
+    # consume them. The declaration and the proof use the same spelling.
+    source.write_text("%data box:type where end:box.%end.of:box-obox.%synth return:box.")
+    trace(source, "return=of end.")
+
+    # Prefix arithmetic is available only when the operator is global.
+    # Renaming n to add must reject the application, while using the
+    # shadowing natural variable alone is valid and gives its own graph.
+    shape = "p:nat->type.%synth use:pi (0 n:nat).p (add 1 n)-op (add 1 n)."
+    source.write_text(shape)
+    rows = trace(source, "use=n x=>x.")
+    for bad in ("add", "case", "1n", "n?", "q::n", "n\0"):
+        source.write_text(re.sub(r"\bn\b", bad, shape))
+        reject_judgment(rows)
+    source.write_text("p:nat->type.%synth use:pi (0 add:nat).p add-op add.")
+    trace(source, "use=add x=>x.")
+
     # All four local roles can hide global atoms, families or objects.
     # A simultaneous renaming still gives the same lexical addresses.
     rename = dict(zip("anpx", "npxa"))
@@ -516,11 +533,10 @@ with tempfile.TemporaryDirectory() as tmp:
             source.write_text(extra + re.sub(r"\b[anpx]\b", lambda m: rename[m[0]], goal))
             assert trace(source, "use = n p x a => a.") == rows
             assert dag.read_text() == original
-        if lean:
-            # The Lean source fragment still reserves its builtins.
-            for reserved in ("nat", "int", "add", "mul"):
-                source.write_text(goal.replace("1 x :", f"1 {reserved} :"))
-                run(lean, "--verify-events", table, dag, source, reject=True)
+        for local in ("nat", "add"):
+            source.write_text(goal.replace("1 x :", f"1 {local} :"))
+            assert trace(source, f"use = a n p {local} => {local}.") == rows
+            assert dag.read_text() == original
 
     # Capture changes a real reference. The old graph cannot keep using
     # the hidden declaration, even when the new type is well formed.

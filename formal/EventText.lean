@@ -1,5 +1,5 @@
 import CheckEvents
-import FindText
+import LFSyntax
 import PlanText
 import DataOrder
 import CaseProjection
@@ -60,7 +60,7 @@ private def quantity : String → Option Grade
 
 -- Resolve the nearest local before any global atom or family. A local
 -- of the wrong role blocks the global too. Anonymous arrows still count
--- towards the raw index. FindText.identifier reserves the builtins.
+-- towards the raw index. Builtins can be shadowed too.
 -- A kind parameter occupies one lexical slot. Its arity comes from
 -- the declaration. Arity zero is a plain type variable.
 private inductive NameRole where
@@ -82,9 +82,12 @@ private abbrev Parse := StateT (Option Discovery) Option
 private def inferred (x : String) : Parse Bool := do
   return (← get).any (fun d => x.front.isUpper || d.listed.contains x)
 
+private def unbound (names : Names) (x : String) : Parse Bool := do
+  return (names.lookup x).isNone && !(← inferred x)
+
 private def discover (x : String) (k : NameRole) : Parse Unit := do
   let some d ← get | failure
-  guard (FindText.identifier x)
+  guard (LFSyntax.identifier x)
   if let some found := d.found.lookup x then
     guard (k = found)
   else
@@ -135,7 +138,7 @@ private def bindKind (hidden : Bool) : Nat → Form → Form
 private def indexAtom (names : Names) : Nat → List String → Parse (Index.Ix × List String)
   | 0,_ | _,[] => failure
   | n+1, "(" :: op :: rest => do
-    if op == "add" || op == "mul" then
+    if (op == "add" || op == "mul") && (← unbound names op) then
       let (a,more) ← indexAtom names n rest
       let (b,")"::tail) ← indexAtom names n more | failure
       return (if op == "add" then .add a b else .mul a b,tail)
@@ -211,9 +214,10 @@ private def products (atoms : List String) (families : Families) (scope : Names)
       | "w",_::_ => (.many,more)
       | _,_ => (.many,xs)
     guard (bs.length + names.length ≤ 256)
-    guard (names.all FindText.identifier)
+    guard (names.all LFSyntax.identifier)
     if let some (arity,tail) := erasedDomain ")" fields then
       guard (q = .zero)
+      if arity > 0 then guard (← unbound scope "nat")
       let locals := names.reverse.map (·,NameRole.parameter arity)
       let args := List.replicate names.length (bindKind false arity)
       products atoms families (locals ++ scope) n (args ++ bs) tail
@@ -241,11 +245,14 @@ private def form (atoms : List String) (families : Families) (scope : Names) :
     let names := rest.takeWhile (· != ":")
     let ":" :: fields := rest.drop names.length | failure
     let (role,bind,tail) ← match fields with
-      | "nat" :: "}" :: "->" :: tail => some (NameRole.index, Form.implicitNat,tail)
+      | "nat" :: "}" :: "->" :: tail => do
+        guard (← unbound scope "nat")
+        pure (NameRole.index, Form.implicitNat,tail)
       | _ => do
         let (arity, "->" :: tail) ← erasedDomain "}" fields | failure
+        if arity > 0 then guard (← unbound scope "nat")
         pure (NameRole.parameter arity,bindKind true arity,tail)
-    guard (!names.isEmpty && names.length ≤ 256 && names.all FindText.identifier)
+    guard (!names.isEmpty && names.length ≤ 256 && names.all LFSyntax.identifier)
     let (b,after) ← form atoms families (names.reverse.map (·,role) ++ scope) n tail
     return (names.foldl (fun v _ => bind v) b,after)
   | n+1, input => do
@@ -271,7 +278,7 @@ private def leading (input : List String) : Option (List String × List String) 
     let "}" :: "." :: tail := more.drop names.length | failure
     guard (!names.isEmpty && listed.length + names.length ≤ 256)
     for x in names do
-      guard (FindText.identifier x && x != "_" && !(listed.contains x))
+      guard (LFSyntax.identifier x && x != "_" && !(listed.contains x))
       listed := x :: listed
     rest := tail
   return (listed,rest)
@@ -302,8 +309,7 @@ private def dataBlock (name : String) (head : Form) (params : List Parameter)
 
 def header (src : String) : Option Header := do
   guard (src.utf8ByteSize ≤ 262144)
-  let text := (src.replace "{" " { ").replace "}" " } "
-  let mut input := FindText.tokens ((text.replace "-o" " -o ").replace "+" " + ")
+  let mut input := LFSyntax.tokens src
   let mut names : Std.HashSet String := ∅
   let mut atoms := ["int","nat"]
   let mut registry := Registry.empty
@@ -314,7 +320,7 @@ def header (src : String) : Option Header := do
     let goal := s == "%synth"
     let block := s == "%data"
     let name :: ":" :: ty := if goal || block then rest else input | failure
-    guard (names.size < 4096 && FindText.constantName name && !(names.contains name))
+    guard (names.size < 4096 && LFSyntax.constantName name && !(names.contains name))
     names := names.insert name
     if let some (params,tail) := kind (if block then "where" else ".") 256 ty then
       guard (!goal)
@@ -333,7 +339,7 @@ def header (src : String) : Option Header := do
         for _ in [:256] do
           if input.head? == some "%end" then break
           let ctor :: ":" :: fields := input | failure
-          guard (names.size < 4096 && FindText.constantName ctor && !(names.contains ctor))
+          guard (names.size < 4096 && LFSyntax.constantName ctor && !(names.contains ctor))
           names := names.insert ctor
           let (t,after) ← signatureForm atoms.reverse families.reverse true fields
           budget ← remaining 256 t budget

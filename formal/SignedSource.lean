@@ -1,10 +1,10 @@
-import FindText
+import ScalarNames
 
 /- Decode one scalar LF family and a query. The same source determines
    both the plan and the integer predicates used to check an answer.
    Compiler temporaries never occur in the source semantics. -/
 namespace No.SignedText
-open FindText
+open LFSyntax
 
 inductive Op where
   | add | mul | sub
@@ -119,20 +119,13 @@ def integer (s : String) : Option Int := do
   guard (toString z == s)
   return z
 
--- Only the source syntax carries the sign of a zero literal.
-private def sourceInteger (s : String) : Option (Int × Bool) := do
-  let signed := s.startsWith "-"
-  let magnitude ← integer (if signed then s.drop 1 else s)
-  guard (s.length ≤ integerDigits ∧ magnitude ≥ 0)
-  return ((if signed then -magnitude else magnitude), !signed)
-
 -- A syntactic widening is legal only on a natural operand. Its runtime
 -- value is unchanged. Other mixed operations widen natural operands.
-private def expr (vars : List String) (nat : Array Bool) :
+private def expr (vars : Slots) (nat : Array Bool) :
     Nat → List String → Option (Operand × List String)
   | 0, _ | _, [] => none
   | fuel+1, "(" :: op :: tail => do
-    if op == "(" || tail.head? == some ")" then
+    if op == "(" || op == "-" || vars.contains op || tail.head? == some ")" then
       let (x,")" :: more) ← expr vars nat fuel (op :: tail) | failure
       return (x,more)
     let (x,rest) ← expr vars nat fuel tail
@@ -148,19 +141,19 @@ private def expr (vars : List String) (nat : Array Bool) :
       | _ => none
     let n := x.natural && y.natural && (op == "add" || op == "mul")
     return (.bin kind n (x.promote n) (y.promote n),more)
+  | _+1, "-" :: digits :: tail => return (.lit (- (← integer digits)) false,tail)
   | _+1, s :: tail => do
-    let i := vars.idxOf s
+    let i := vars.getD s nat.size
     if let some n := nat[i]? then return (.arg i n,tail)
-    let (z,n) ← sourceInteger s
-    return (.lit z n,tail)
+    return (.lit (← integer s) true,tail)
 
-private def atom (vars : List String) (nat : Array Bool) (xs : List String) :
+private def atom (vars : Slots) (nat : Array Bool) (xs : List String) :
     Option (Atom × List String) := do
   let (negated,words) := match xs with
     | "not" :: "(" :: rest => (true,rest)
     | _ => (false,xs)
   let op :: more := words | failure
-  guard (op ∈ ["lt", "ne", "int_lt", "int_ne"])
+  guard (!vars.contains op && ["lt", "ne", "int_lt", "int_ne"].contains op)
   let (x,rest) ← expr vars nat 256 more
   let (y,tail) ← expr vars nat 256 rest
   let n := x.natural && y.natural && (op == "lt" || op == "ne")
@@ -191,19 +184,20 @@ def declaration (source : String) (allowAll : Bool := false) : Option Declaratio
     rest := tail
   let "type" :: "=" :: binder := rest | failure
   let vars := binder.take nat.size
-  guard (!nat.isEmpty && vars.length == nat.size && vars.all identifier && vars.Nodup)
-  let "=" :: ">" :: body := binder.drop nat.size | failure
+  guard (!nat.isEmpty && vars.length == nat.size && vars.all identifier)
+  let "=>" :: body := binder.drop nat.size | failure
+  let scope := positions vars
   let mut atoms := #[]
   rest := body
   for _ in [:16384] do
-    let (t,tail) ← atom vars nat rest
+    let (t,tail) ← atom scope nat rest
     atoms := atoms.push t
     rest := tail
     let "&" :: more := tail | break
     rest := more
   let "." :: "%query" :: goal := rest | failure
   let rel :: tail := if allowAll && goal.head? == some "all" then goal.drop 1 else goal | failure
-  guard (name == rel)
+  guard (name == rel && (allowAll || rel != "all"))
   return ⟨name,nat,atoms,tail⟩
 
 def Expr.Scoped (n : Nat) : Expr → Prop
@@ -224,7 +218,7 @@ private theorem expr_scoped {vars nat fuel xs x tail}
     split at ok <;> try contradiction
     · rename_i m op args eq
       obtain rfl : fuel = m := Nat.succ.inj eq
-      by_cases grouped : (op == "(" || args.head? == some ")") = true
+      by_cases grouped : (op == "(" || op == "-" || vars.contains op || args.head? == some ")") = true
       · rw [if_pos grouped] at ok
         obtain ⟨⟨l,rest⟩,left,finish⟩ := Option.bind_eq_some_iff.mp ok
         have valid := ih left
@@ -245,6 +239,9 @@ private theorem expr_scoped {vars nat fuel xs x tail}
         obtain ⟨rfl,_⟩ := Prod.mk.inj pair
         split at h <;> simp at h <;> obtain ⟨rfl,_⟩ := h <;>
           simp only [Operand.erase,Operand.erase_promote,Expr.Scoped] <;> exact ⟨hl,hr⟩
+    · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
+      cases h
+      exact True.intro
     · dsimp only at ok
       split at ok
       · rename_i hit
@@ -252,7 +249,7 @@ private theorem expr_scoped {vars nat fuel xs x tail}
         obtain ⟨rfl,_⟩ := ok
         exact (Array.getElem?_eq_some_iff.mp hit).choose
       · simp only [pure_bind] at ok
-        obtain ⟨⟨z,n⟩,_,h⟩ := Option.bind_eq_some_iff.mp ok
+        obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
         cases h
         exact True.intro
 
