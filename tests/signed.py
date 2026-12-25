@@ -291,6 +291,50 @@ with tempfile.TemporaryDirectory() as tmp:
     run(lean, "--signed-plan", "8", source, reject=True)
     source.write_text("bad : int -> type = x => ne (of_nat x) 0. %query bad 1.\n")
     run(lean, "--signed-plan", "8", source, reject=True)
+    # A reversed commutative expression reuses the first result, even
+    # across a cast. Keep the complete source formula in the LF graph.
+    shared = ("reuse : int -> nat -> int -> type = x y z => "
+              "ne (mul x y) z & lt (add x y) z")
+    extra = " & ne z (mul (of_nat y) x) & lt (int_add (of_nat y) x) z"
+    query = ". %query reuse _ _ _."
+    source.write_text(shared+query)
+    control = run(lean, "--signed-plan", "8", source)
+    vector = (-4, 2, 5)
+    baseline = values(source, "8", vector)
+    source.write_text(shared+extra+query)
+    reuse = work / "reuse"
+    reduced, compact, (_, complete, _, _, _) = prove(reuse, source, "8", "reuse", vector)
+    assert reduced.read_text() == control
+    assert complete.read_text() == baseline
+    source.write_text(shared+query)
+    run(lean, "--link-signed", "8", source, reduced, compact, reuse / "graph", reject=True)
+    source.write_text(shared+extra+query)
+    values(source, "8", (-4, -2, 5), reject=True)
+
+    # A shared offset preserves order. Moving the variables to the
+    # subtrahend side of a difference reverses order.
+    def shifted(atom):
+        source.write_text("offset : int -> int -> int -> type = x y w => " + atom +
+                          ". %query offset _ _ _.")
+
+    for left, right in [("add w x", "add y w"), ("sub x w", "sub y w"),
+                       ("sub w y", "sub w x")]:
+        guard = f"lt ({left}) ({right})"
+        shifted(guard)
+        ring = run(lean, "--signed-plan", "8", source)
+        shifted(guard + " & ne y x & not (lt y x)")
+        assert run(lean, "--signed-plan", "8", source) == ring
+        values(source, "8", (-4, 2, 5))
+        values(source, "8", (2, -4, 5), reject=True)
+        values(source, "8", (1, 1, 5), reject=True)
+    # Equal offsets never excuse an out-of-range intermediate.
+    shifted("lt (sub w y) (sub w x)")
+    values(source, "8", (-128, 0, 0), reject=True)
+    values(source, "16", (-128, 0, 0))
+    shifted("ne (sub x y) (sub y x)")
+    values(source, "8", (-1, 2, 0))
+    values(source, "8", (2, 2, 0), reject=True)
+
     # The result fits but an intermediate does not.
     source.write_text("cancel : int -> type = x => not (ne (sub (add x 1) 1) x). %query cancel _.\n")
     values(source, "8", (126,))

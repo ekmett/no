@@ -48,10 +48,17 @@ private def put (w : Wire) : StateM Builder Nat := do
   set (s.add w)
   return s.nodes.size
 
+-- Reuse a commuted arithmetic result without reordering the first
+-- occurrence. Subtraction, query rows and casts keep their direction.
+private def binary (op : Op) (x y : Nat) : StateM Builder Nat := fun s =>
+  match if op = .sub then none else s.memo[Wire.bin op y x]? with
+  | some i => (i,s)
+  | none => put (.bin op x y) s
+
 private def lower (refs : Array Nat) : Expr → StateM Builder Nat
   | .arg i => pure (refs[i]?.getD 0)
   | .lit z => put (.lit z)
-  | .bin op x y => do put (.bin op (← lower refs x) (← lower refs y))
+  | .bin op x y => do binary op (← lower refs x) (← lower refs y)
 
 private def key (a : Arg) : Wire :=
   match a.value with
@@ -65,15 +72,49 @@ private def addArg (refs : Array Nat) (a : Arg) : StateM Builder (Array Nat) := 
     modify fun s => { s with gates := s.gates.push (.le bias i) }
   return refs.push i
 
-private def test (t : Atom) (x y : Nat) :=
+def comparisonGate (t : Atom) (x y : Nat) :=
   if t.less then
     if t.negated then Gate.le y x else Gate.lt x y
   else if t.negated then Gate.eq x y else Gate.ne x y
 
+-- A common signed offset cancels from a difference. A reflection
+-- reverses its direction. The arithmetic nodes stay in the graph so
+-- both intermediate widths are still checked at the original addresses.
+private inductive Offset where
+  | plus (k : Nat)
+  | minus (k : Nat)
+  | fromBase (k : Nat)
+  deriving DecidableEq
+
+private def Offset.eval (v : Nat → Int) (x : Nat) : Offset → Int
+  | .plus k => v k + v x
+  | .minus k => v x - v k
+  | .fromBase k => v k - v x
+
+private def Offset.order (x y : Nat) : Offset → Nat × Nat
+  | .fromBase _ => (y,x)
+  | _ => (x,y)
+
+private def views (s : Builder) (i : Nat) : List (Offset × Nat) :=
+  match s.nodes[i]? with
+  | some (.bin .add x y) => [(.plus x,y),(.plus y,x)]
+  | some (.bin .sub x y) => [(.fromBase x,y),(.minus y,x)]
+  | _ => []
+
+private def common (s : Builder) (x y : Nat) :=
+  (views s x).findSome? fun (k,a) =>
+    ((views s y).lookup k).map fun b => k.order a b
+
+private def operands (s : Builder) (x y : Nat) := (common s x y).getD (x,y)
+
+private def comparison (s : Builder) (t : Atom) (x y : Nat) :=
+  let (a,b) := operands s x y
+  comparisonGate t a b
+
 private def addAtom (refs : Array Nat) (s : Builder) (t : Atom) : Builder :=
   let (x,u) := (lower refs t.left).run s
   let (y,v) := (lower refs t.right).run u
-  { v with gates := v.gates.push (test t x y) }
+  { v with gates := v.gates.push (comparison v t x y) }
 
 private def allocate (q : Query) : Array Nat × Builder :=
   let (refs,s) := (q.args.foldlM addArg #[]).run {}
@@ -234,6 +275,30 @@ private theorem intern {q s} (good : Correct q s) (w : Wire)
         · exact limit i lt
         · exact width stmt fits earlier sat now
 
+private theorem binary_ok {q s} (good : Correct q s) (op : Op) (x y : Nat)
+    (ready : x < s.nodes.size ∧ y < s.nodes.size)
+    (width : ∀ {a v k}, Statement q a → Fits k q a → Trace s a v → Satisfies s v →
+      Reads a v s.nodes.size (.bin op x y) → Signed.Fits k (v s.nodes.size)) :
+    let (i,t) := (binary op x y).run s
+    Extension q s t ∧ i < t.nodes.size ∧ ∀ v, Satisfies t v → v i = op.eval (v x) (v y) := by
+  cases hit : (if op = .sub then none else s.memo[Wire.bin op y x]?) with
+  | some i =>
+    simp only [binary,StateT.run,hit]
+    split at hit
+    · contradiction
+    · refine ⟨good.same,good.below hit,?_⟩
+      intro v sat
+      have eq : v i = op.eval (v y) (v x) := good.eval hit sat
+      rw [eq]
+      cases op with
+      | sub => contradiction
+      | add => exact Int.add_comm ..
+      | mul => exact Int.mul_comm ..
+  | none =>
+    simp only [binary,StateT.run,hit]
+    have h := intern good (.bin op x y) ready width
+    exact ⟨h.1,h.1.good.below h.2,fun v sat => h.1.good.eval h.2 sat⟩
+
 private def Agrees (q : Query) (s : Builder) (refs : Array Nat) :=
   ∀ {a v}, Statement q a → Trace s a v → refs.map v = a
 
@@ -273,8 +338,8 @@ private theorem lower_sound {q s} (good : Correct q s) {refs : Array Nat}
     have a := hx good valid same ok.1 (fun h => (width h).1)
     have b := hy a.1.good (a.1.retain valid) (a.1.agrees good same) ok.2 (fun h => (width h).2.1)
     have ab := a.1.trans b.1
-    have c := intern b.1.good (.bin op ((lower refs x).run s).1
-        ((lower refs y).run ((lower refs x).run s).2).1)
+    have c := binary_ok b.1.good op ((lower refs x).run s).1
+        ((lower refs y).run ((lower refs x).run s).2).1
       ⟨Nat.lt_of_lt_of_le a.2.1 b.1.grows,b.2.1⟩ (by
         intro answer v k stmt fits trace sat step
         obtain ⟨_,_,eq⟩ := step
@@ -284,18 +349,57 @@ private theorem lower_sound {q s} (good : Correct q s) {refs : Array Nat}
         have value := (width fits).2.2
         rw [← ab.agrees good same stmt trace,← ax,← by'] at value
         exact value)
-    refine ⟨ab.trans c.1,c.1.good.below c.2,?_⟩
+    refine ⟨ab.trans c.1,c.2.1,?_⟩
     intro v hs
     have ax := a.2.2 v (b.1.back (c.1.back hs))
     have by' := b.2.2 v (c.1.back hs)
     constructor
     · rw [Expr.eval,← ax.1,← by'.1]
-      exact c.1.good.eval c.2 hs
+      exact c.2.2 v hs
     intro k lim
     refine ⟨ax.2 k (b.1.limit (c.1.limit lim)),by'.2 k (c.1.limit lim),?_⟩
     rw [← ax.1,← by'.1]
-    have h := lim _ (c.1.good.below c.2)
-    exact (show v _ = _ from c.1.good.eval c.2 hs) ▸ h
+    have h := lim _ c.2.1
+    exact (show v _ = _ from c.2.2 v hs) ▸ h
+
+private theorem view_value {q s v} (ok : Correct q s) (sat : Satisfies s v)
+    {i k x} (hit : (k,x) ∈ views s i) : v i = k.eval v x := by
+  cases found : s.nodes[i]? with
+  | none => simp [views,found] at hit
+  | some w =>
+    have eq := ok.eval (ok.index.mpr found) sat
+    cases w with
+    | bin op a b =>
+      cases op <;> simp [views,found] at hit
+      all_goals
+        rcases hit with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩ <;>
+          simp [Offset.eval,Means,Op.eval] at eq ⊢ <;> omega
+    | _ => simp [views,found] at hit
+
+-- Transport the entire comparison, including negated order and
+-- disequality, using just the difference of the signed endpoints.
+theorem comparison_transport (t : Atom) (v : Nat → Int) {i j x y}
+    (diff : v i - v j = v x - v y) :
+    SignedPlan.holds v (comparisonGate t i j) ↔ SignedPlan.holds v (comparisonGate t x y) := by
+  cases ht : t.less <;> cases hn : t.negated <;>
+    simp [comparisonGate,SignedPlan.holds,ht,hn] <;> omega
+
+private theorem comparison_iff {q s v} (ok : Correct q s) (sat : Satisfies s v)
+    (t : Atom) (x y : Nat) :
+    SignedPlan.holds v (comparison s t x y) ↔ SignedPlan.holds v (comparisonGate t x y) := by
+  have diff : v (operands s x y).1 - v (operands s x y).2 = v x - v y := by
+    unfold operands
+    cases found : common s x y with
+    | none => rfl
+    | some pair =>
+      unfold common at found
+      obtain ⟨_,⟨k,a⟩,_,left,matchAt,_⟩ := List.findSome?_eq_some_iff.mp found
+      obtain ⟨b,right,rfl⟩ := Option.map_eq_some_iff.mp matchAt
+      obtain ⟨_,_,right,_⟩ := List.lookup_eq_some_iff.mp right
+      have lhs := view_value ok sat (i:=x) (k:=k) (x:=a) (by simp [left])
+      have rhs := view_value ok sat (i:=y) (k:=k) (x:=b) (by simp [right])
+      cases k <;> simp [Offset.eval,Offset.order] at lhs rhs ⊢ <;> omega
+  exact comparison_transport t v diff
 
 private theorem constrain {q s} (good : Correct q s) {refs : Array Nat} {t : Atom}
     (valid : Inside refs s) (same : Agrees q s refs) (member : t ∈ q.atoms)
@@ -311,19 +415,20 @@ private theorem constrain {q s} (good : Correct q s) {refs : Array Nat} {t : Ato
   let y := ((lower refs t.right).run u).1
   let r := ((lower refs t.right).run u).2
   have iff' (v) (sat : Satisfies r v) :
-      SignedPlan.holds v (test t x y) ↔ t.holds (refs.map v) := by
+      SignedPlan.holds v (comparison r t x y) ↔ t.holds (refs.map v) := by
+    rw [comparison_iff (s:=r) b.1.good sat t x y]
     rw [Atom.holds,← (a.2.2 _ (b.1.back sat)).1,← (b.2.2 _ sat).1]
     cases ht : t.less <;> cases hn : t.negated <;>
-      simp [test,ht,hn,SignedPlan.holds,x,y,u,StateT.run] <;> omega
+      simp [comparisonGate,ht,hn,SignedPlan.holds,x,y,u,StateT.run] <;> omega
   have ab := a.1.trans b.1
-  have c := emit_gate b.1.good (test t x y) (by
+  have c := emit_gate b.1.good (comparison r t x y) (by
     intro answer v stmt trace sat
     apply (iff' v sat).mpr
     rw [ab.agrees good same stmt trace]
     exact stmt.2.2 _ member)
   refine ⟨ab.trans c,?_⟩
   intro v hs
-  have g := hs.2 (test t x y) (Array.mem_push.mpr (.inr rfl))
+  have g := hs.2 (comparison r t x y) (Array.mem_push.mpr (.inr rfl))
   refine ⟨(iff' v (c.back hs)).mp g,?_⟩
   intro k lim
   exact ⟨(a.2.2 _ (b.1.back (c.back hs))).2 k (b.1.limit (c.limit lim)),
@@ -1122,6 +1227,7 @@ theorem text_evidence {width source ring record out}
   exact ⟨d,a,full,src,parsed,size,wire,input,h.2.2,signed_valid h,h.2.1,
     build_iff.mpr ⟨h.2.2,h.2.1⟩,h.1,(Application.realizes_iff parsed).mp (d.source ▸ h.1),rfl⟩
 
+#print axioms comparison_transport
 #print axioms problem_ok
 #print axioms recovered
 #print axioms roundtrip

@@ -1651,6 +1651,18 @@ expression preserves the addresses and equations of every earlier one.
 For example, in a query with arguments `X X 1 _`, adding the third
 argument to either of the first two selects the same sum.
 
+Reversed operands of a sum or product also reuse the first wire.
+Subtraction keeps its orientation. For comparisons, a shared translation
+can be canceled, and a shared reflection reverses the order.
+For example, `k − x < k − y` and `y < x` use the same comparison
+witness. `comparison_transport` proves that equality of signed differences
+preserves strict and weak order, equality and disequality. Both subexpressions must still fit. In eight
+bits the comparison `0 − 1 < 0 − (−128)` has no valid record.
+
+The signed graph comparison still checks every written operand in
+source order. Equivalent computations can yield the same ring plan
+while requiring different LF graphs.
+
 `SignedText.recovered` proves that checking the generated ring plan
 and recovering the tuple imply the entire decoded integer statement.
 The producer still compares the recovered tuple with the supplied
