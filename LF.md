@@ -862,6 +862,48 @@ cut. In `dualDup` the tensor exclusion uses the left projection while
 contraction uses the right. The lemma takes exactly the equality needed
 for those cuts on the duplicated input.
 
+### Currying a map out of a tensor
+
+Run `no examples/adjunction.no` to check [the three actions of a
+curried map](examples/adjunction.no). The kernel's `not (tensor a b)`
+converts to `a -o not b`. The chosen dual `par (not a) (not b)` offers
+both `b -o not a` and `a -o not b`. In `exchange_cut`, the two actions
+`g` and `f` come from a checked `%contra g = f`. For open `x` and `y`,
+the order of the two cuts matters.
+
+```
+cut f (tensorI x y)  ≡  cut (f x) y  ≡  cut x (g y)  ≡  cut (tensorI y x) g
+```
+
+An uncurried map `f` offers a proof map from the tensor to `c` and a
+refutation map from `not c` to that chosen dual. A curried map `g`
+offers a proof map from `a` to `lol b c` and a refutation map from
+`tensor b (not c)` to `not a`. This last choice supplies both fields
+directly. The built-in `not (lol b c)` also records which projection
+of the additive offer was challenged.
+
+| Linear inputs | Result | Uncurried action | Curried action |
+| --- | --- | --- | --- |
+| `x : a`, `y : b` | `c` | `snd f (tensorI x y)` | `snd (snd g x) y` |
+| `x : a`, `n : not c` | `not b` | `snd (fst f n) x` | `fst (snd g x) n` |
+| `y : b`, `n : not c` | `not a` | `fst (fst f n) y` | `fst g (tensorI y n)` |
+
+Both round trips recover all three actions by conversion. Each action
+can cut its result against the remaining input. `curry_cuts` and
+`uncurry_cuts` preserve those three cuts separately. Agreement between
+the cuts needs a further argument. For example, `unit_cuts` checks
+that all three reduce to `cut y n` at the Church constructor `unit`.
+The challenge to the unit is `counter a (counter y n)`, with an
+erased type and two linear fields.
+
+The [Chu model](formal/Chu.lean) requires agreement as part of each
+map. It proves the natural tensor–hom adjunction for an arbitrary cut
+result. The LF round trips observe tensors built from open fields.
+Repacking a neutral `p` with `unpack p (x y => counter x y)` still gets
+stuck. A dependent second field can mention the first, and a grade
+other than one changes its witness's use. The exchange here requires
+independent linear fields.
+
 ## Applying a linear implication or an isomorphism
 
 [Modal.no](examples/Modal.no) represents the two choices in
@@ -1325,7 +1367,8 @@ For compilation through behavioral quotients see
 
 ## Remaining work
 
-- Complete the proof and refutation interpretation of the multiplicative connectives.
+- Relate LF tensor and par offers to coherent Chu maps beyond the
+  constructor laws, including dependent and graded packages.
 - Extend reflection beyond total environments and read histories.
   Model divergence and specify what callers can observe before it.
 - Relate a native backend to the checked stack evaluator. There is no

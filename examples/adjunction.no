@@ -1,0 +1,87 @@
+%import Modal.
+%open Modal.
+%use foundation.
+
+# The built-in dual of tensor supplies one action. Here the other
+# action is the structural contrapositive, checked on fresh arguments.
+challengeTensor : not (tensor A B) -o (A -o not B) = h => h.
+select : pi (0 a : type). a & a -o a = a p => fst p.
+%contra reject = select.
+opponent : pi (0 a : type). par (not (a & a)) a = a => <reject a, select a>.
+exchange_cut : pi (0 a : type) (0 p : a & a) (0 n : not a).
+  eq void (cut (snd (opponent a)) (tensorI p n))
+          (cut (tensorI n p) (fst (opponent a))) =
+  a p n => refl void (cut (select a p) n).
+
+# Use explicit duals. A tensor challenge offers both directions.
+# A challenge to the inner hom carries a proof and a refutation.
+uncurried : type -> type -> type -> type = a b c =>
+  (not c -o par (not a) (not b)) & (tensor a b -o c).
+curried : type -> type -> type -> type = a b c =>
+  (tensor b (not c) -o not a) & (a -o lol b c).
+
+curry : pi (0 a b c : type). uncurried a b c -o curried a b c =
+  a b c f =>
+    <bn => unpack bn (y n => fst (fst f n) y),
+     x => <n => snd (fst f n) x, y => snd f (tensorI x y)>>.
+
+uncurry : pi (0 a b c : type). curried a b c -o uncurried a b c =
+  a b c g =>
+    <n => <y => fst g (tensorI y n), x => fst (snd g x) n>,
+     xy => unpack xy (x y => snd (snd g x) y)>.
+
+# Observe all three actions at arbitrary fields. A neutral package
+# itself need not convert to the result of unpacking and repacking it.
+actions : type -> type -> type -> type = a b c =>
+  (a -o b -o c) & ((a -o not c -o not b) & (b -o not c -o not a)).
+fromTensor : pi (0 a b c : type). uncurried a b c -o actions a b c =
+  a b c f =>
+    <x y => snd f (tensorI x y),
+     <x n => snd (fst f n) x, y n => fst (fst f n) y>>.
+fromHom : pi (0 a b c : type). curried a b c -o actions a b c =
+  a b c g =>
+    <x y => snd (snd g x) y,
+     <x n => fst (snd g x) n, y n => fst g (tensorI y n)>>.
+
+uncurry_curry : pi (0 a b c : type) (0 f : uncurried a b c).
+  eq (actions a b c) (fromTensor a b c (uncurry a b c (curry a b c f)))
+                     (fromTensor a b c f) =
+  a b c f => refl (actions a b c) (fromTensor a b c f).
+curry_uncurry : pi (0 a b c : type) (0 g : curried a b c).
+  eq (actions a b c) (fromHom a b c (curry a b c (uncurry a b c g)))
+                     (fromHom a b c g) =
+  a b c g => refl (actions a b c) (fromHom a b c g).
+
+# Each branch spends all four inputs once. Conversion preserves each
+# cut separately, even when the three results differ from each other.
+cuts : type = void & (void & void).
+tensorCuts : pi (0 a b c : type). uncurried a b c -o a -o b -o not c -o cuts =
+  a b c f x y n =>
+    <cut (snd f (tensorI x y)) n,
+     <cut (tensorI x y) (snd (fst f n)), cut x (fst (fst f n) y)>>.
+homCuts : pi (0 a b c : type). curried a b c -o a -o b -o not c -o cuts =
+  a b c g x y n =>
+    <cut (snd (snd g x) y) n,
+     <cut y (fst (snd g x) n), cut x (fst g (tensorI y n))>>.
+
+curry_cuts : pi (0 a b c : type) (0 f : uncurried a b c)
+  (0 x : a) (0 y : b) (0 n : not c).
+  eq cuts (homCuts a b c (curry a b c f) x y n) (tensorCuts a b c f x y n) =
+  a b c f x y n => refl cuts (tensorCuts a b c f x y n).
+uncurry_cuts : pi (0 a b c : type) (0 g : curried a b c)
+  (0 x : a) (0 y : b) (0 n : not c).
+  eq cuts (tensorCuts a b c (uncurry a b c g) x y n) (homCuts a b c g x y n) =
+  a b c g x y n => refl cuts (homCuts a b c g x y n).
+
+# Apply the Church unit. The challenge to () supplies the erased type
+# and a linear counterexample to its identity map.
+applyUnit : pi (0 a : type). uncurried () a a =
+  a => <n => <y => counter a (counter y n), u => u (not a) n>,
+        xy => unpack xy (u y => u a y)>.
+unit_cuts : pi (0 a : type) (0 y : a) (0 n : not a).
+  eq cuts (tensorCuts () a a (applyUnit a) unit y n)
+          <cut y n, <cut y n, cut y n>> =
+  a y n => refl cuts <cut y n, <cut y n, cut y n>>.
+
+%norm snd (uncurry () nat nat (curry () nat nat (applyUnit nat))) (tensorI unit 42) : nat.
+%norm (n => fst (curry () nat nat (applyUnit nat)) (tensorI 42 n)) : not nat -o bot.

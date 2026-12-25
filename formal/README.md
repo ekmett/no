@@ -149,8 +149,19 @@ with two distinct refutations. For [dependent lookup](../examples/contra.no),
 `projected_cut` follows an arbitrary path through additive offers and
 injects the counterexample along the same path.
 `no_fixed_witness` shows why a constant family can still require that index.
-These are semantic theorems. An interpretation of arbitrary checked LF
-terms as these maps remains open.
+
+The same model defines `tensor A B` with positive pairs and negative
+maps from `A` to `dual B`. The map's cut equation lets either action
+evaluate the pairing. `actions_need_cut` gives a Boolean example with
+two functions of the right types and no coherent pair. The dual of
+`tensor A (dual B)` is `hom A B`. The bijection between maps
+from `tensor A B` to `C` and maps from `A` to `hom B C` preserves both
+actions. `curry_natural` proves that it commutes with maps in all three
+arguments. The [LF example](../examples/adjunction.no) checks the
+corresponding operations on constructor fields. The [graph
+tests](../tests/core.py) recheck both implementations and their three
+cuts in the explicit core fragment. An interpretation of arbitrary
+checked LF terms as coherent maps remains open.
 
 [Modal.lean](Modal.lean) checks explicit certificates for
 [whyNot introduction, joining, contraction and par exchange](../examples/Modal.no).

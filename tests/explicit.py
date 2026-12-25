@@ -319,6 +319,10 @@ with tempfile.TemporaryDirectory() as tmp:
     dual = compile_proof(source, "dual = n => inl n.")
     verify(source, replace(dual, "\ninl ", "\ninr "), reject=True)
 
+    adjunction = examples / "adjunction.no"
+    compile_proof(adjunction, run(no, "--proof", adjunction))
+    verify(adjunction, "reject = a n => inr n.", reject=True)
+
     source.write_text("%synth id : pi (0 a : type). a -o a. %synth next : nat.")
     chain = compile_proof(source, "id = a x => x. next = id nat 3.")
     verify(source, chain[:chain.rindex("\nbind ") + 1], reject=True)

@@ -1,5 +1,6 @@
-/- Semantic criterion for examples/isomorphism.no. The model keeps both
-   actions of a map. LF linear usage and syntax are separate obligations. -/
+/- Semantics for examples/isomorphism.no and examples/adjunction.no.
+   The model keeps both actions of a map. LF linear usage and syntax
+   are separate obligations. -/
 namespace No.Chu
 
 structure Space (R : Type) where
@@ -88,6 +89,78 @@ theorem no_fixed_witness (i : Bool) :
   · exact Bool.noConfusion (h Bool.not)
   · exact Bool.noConfusion (h id)
 
+-- The negative carrier is Par (dual A) (dual B). Unlike an arbitrary
+-- additive offer, a refutation supplies an equation between its actions.
+def tensor (A B : Space R) : Space R where
+  Pos := A.Pos × B.Pos
+  Neg := Map A (dual B)
+  cut t h := B.cut t.2 (h.pos t.1)
+
+theorem tensor_cut (x : A.Pos) (y : B.Pos) (h : (tensor A B).Neg) :
+    (tensor A B).cut (x, y) h = A.cut x (h.neg y) :=
+  h.coherent x y
+
+-- The two raw actions can exist even when no coherent pair exists.
+theorem actions_need_cut :
+    let A := bit false
+    Nonempty ((A.Pos → A.Neg) × (A.Pos → A.Neg)) ∧ ¬ Nonempty (tensor A A).Neg := by
+  refine ⟨⟨fun _ => (), fun _ => ()⟩, ?_⟩
+  rintro ⟨h⟩
+  exact Bool.noConfusion (h.coherent true false)
+
+def exchange : Map (tensor A B) (tensor B A) where
+  pos := Prod.swap
+  neg := transpose
+  coherent t h := h.coherent t.2 t.1
+
+theorem exchange_twice :
+    compose exchange exchange = identity (tensor A B) := rfl
+
+-- Hom offers a coherent map. Its opponent supplies a proof of A
+-- and a refutation of B, without a tag selecting a direction.
+def hom (A B : Space R) := dual (tensor A (dual B))
+
+def curry (f : Map (tensor A B) C) : Map A (hom B C) where
+  pos x := ⟨fun y => f.pos (x, y), fun n => (f.neg n).pos x,
+    fun y n => f.coherent (x, y) n⟩
+  neg t := (f.neg t.2).neg t.1
+  coherent x t := (f.coherent (x, t.1) t.2).trans (tensor_cut x t.1 (f.neg t.2))
+
+def uncurry (g : Map A (hom B C)) : Map (tensor A B) C where
+  pos t := (g.pos t.1).pos t.2
+  neg n := ⟨fun x => (g.pos x).neg n, fun y => g.neg (y, n),
+    fun x y => ((g.pos x).coherent y n).symm.trans (g.coherent x (y, n))⟩
+  coherent t n := (g.pos t.1).coherent t.2 n
+
+theorem uncurry_curry (f : Map (tensor A B) C) : uncurry (curry f) = f := rfl
+theorem curry_uncurry (g : Map A (hom B C)) : curry (uncurry g) = g := rfl
+
+variable {X Y Z : Space R}
+
+def tensorMap (u : Map X A) (v : Map Y B) : Map (tensor X Y) (tensor A B) where
+  pos t := (u.pos t.1, v.pos t.2)
+  neg h := compose (transpose v) (compose h u)
+  coherent t h := v.coherent t.2 (h.pos (u.pos t.1))
+
+def homMap (v : Map Y B) (w : Map C Z) : Map (hom B C) (hom Y Z) :=
+  transpose (tensorMap v (transpose w))
+
+theorem tensor_identity : tensorMap (identity A) (identity B) = identity (tensor A B) := rfl
+
+theorem tensor_compose (u : Map X A) (v : Map Y B) (f : Map A C) (g : Map B Z) :
+    tensorMap (compose f u) (compose g v) =
+      compose (tensorMap f g) (tensorMap u v) := rfl
+
+theorem hom_identity : homMap (identity A) (identity B) = identity (hom A B) := rfl
+
+theorem hom_compose (u : Map X A) (v : Map B Y) (f : Map C X) (g : Map Y Z) :
+    homMap (compose u f) (compose g v) =
+      compose (homMap f g) (homMap u v) := rfl
+
+theorem curry_natural (u : Map X A) (v : Map Y B) (w : Map C Z) (f : Map (tensor A B) C) :
+    curry (compose w (compose f (tensorMap u v))) =
+      compose (homMap v w) (compose (curry f) u) := rfl
+
 -- The relevant premise on the cut object is at most one result.
 def automatic [Subsingleton R] (p : A.Pos → B.Pos) (n : B.Neg → A.Neg) : Map A B :=
   ⟨p, n, fun _ _ => Subsingleton.elim _ _⟩
@@ -140,6 +213,16 @@ theorem negative_needed :
 #print axioms lookup_cut
 #print axioms projected_cut
 #print axioms no_fixed_witness
+#print axioms tensor_cut
+#print axioms actions_need_cut
+#print axioms exchange_twice
+#print axioms uncurry_curry
+#print axioms curry_uncurry
+#print axioms tensor_identity
+#print axioms tensor_compose
+#print axioms hom_identity
+#print axioms hom_compose
+#print axioms curry_natural
 #print axioms iso_iff
 #print axioms positive_suffices
 #print axioms separated_subsingleton

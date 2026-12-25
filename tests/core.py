@@ -45,6 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("modalities",["exchange","swap","unswap","swap_refute","unswap_refute","round_trip","take_arrow","take_lol","take_iso"]),
         ("isomorphism",["par_as_lol","lol_as_par","select_again","project_dual",
                          "project_again","project_offer","one_sided","lossy","supply","run_both","directions"]),
+        ("adjunction",["curry","uncurry","tensorCuts","homCuts","applyUnit"]),
         ("apply",["apply"]),("exchange",["exchange"]),("swap",["swap"]),
         ("evidence",["merge","reject","apart","exclude"]),("tensor",["exchange"])]:
         for name in names:

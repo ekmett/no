@@ -103,6 +103,17 @@ with tempfile.TemporaryDirectory() as path:
     assert "ok apart_l" in answer and "ok apart_r" in answer
     cert.write_text(run(demo,"--proof"))
     assert run(demo,"--verify-proof",cert).startswith("verified 2")
+    # Preserving the three cuts does not identify the alternatives
+    # offered by a raw map. A neutral map has no such conversion.
+    adjunction=(examples/"adjunction.no").read_text()
+    assert "ok %norm = 42\n" in run(adjunction)
+    run(adjunction+"""
+        bad : pi (0 a b c : type) (0 f : uncurried a b c)
+          (0 x : a) (0 y : b) (0 n : not c).
+          eq void (fst (snd (tensorCuts a b c f x y n)))
+                  (snd (snd (tensorCuts a b c f x y n))) =
+          a b c f x y n => refl void (fst (snd (tensorCuts a b c f x y n))).
+    """,reject="type mismatch")
     laws=(examples/"isomorphism.no").read_text()
     verified=run(laws)
     assert all("ok "+name+"\n" in verified for name in
