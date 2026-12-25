@@ -57,17 +57,69 @@ private def links (q : Query) :=
   -- Preserve every schedule already resolved by constant coefficients.
   es.filter (·.fixed.isSome) ++ es.filter (·.fixed.isNone)
 
+-- A guard too large for polynomial projection is still an original
+-- source obligation. Check both operands of every guard before deciding
+-- the row, including any row ruled out by an earlier comparison.
+private def observe (read : Nat → Int) (ok : Bool) (t : Atom) : Option Bool := do
+  let x ← checkedExpr read t.left
+  let y ← checkedExpr read t.right
+  return ok && decide ((if t.less then x < y else x ≠ y) ↔ t.negated = false)
+
+private theorem observed {a : Array Int} {read tests init out}
+    (seen : ∀ t ∈ tests, ∀ i ∈ reads t.left ++ reads t.right, read i = a[i]?.getD 0)
+    (done : List.foldlM (observe read) init tests = some out) :
+    out = true ↔ init = true ∧ ∀ t ∈ tests, t.holds a := by
+  induction tests generalizing init with
+  | nil => cases done; simp
+  | cons t ts ih =>
+    rw [List.foldlM_cons] at done
+    obtain ⟨b,eval,rest⟩ := Option.bind_eq_some_iff.mp done
+    obtain ⟨x,left,after⟩ := Option.bind_eq_some_iff.mp eval
+    obtain ⟨y,right,eq⟩ := Option.bind_eq_some_iff.mp after
+    cases eq
+    obtain ⟨now,later⟩ := List.forall_mem_cons.mp seen
+    obtain ⟨l,r⟩ := List.forall_mem_append.mp now
+    rw [ih later rest,List.forall_mem_cons]
+    simp only [Bool.and_eq_true,decide_eq_true_eq,Atom.holds,
+      checkedExpr_eq left l,checkedExpr_eq right r,
+      and_assoc]
+
+private def readable (q : Query) (ids : List Nat) (t : Atom) :=
+  (reads t.left ++ reads t.right).all (known q ids)
+
+-- A failed inverse alone proves nothing. First certify that the
+-- specialized polynomial is a constant. A different result refutes
+-- this branch immediately. Otherwise a fully supplied original test
+-- must independently refute it.
+private def conflict (q : Query) (ids : List Nat) (h : Heap) (i : Nat)
+    (x : Expr) (y : Int) : Option Unit := do
+  let p ← PolynomialFields.lowerAt q i x
+  guard (PolynomialFields.within p ∧ p.x = 0 ∧ p.y = 0)
+  if p.bias ≠ y then return ()
+  let ok ← (q.atoms.toList.filter (readable q ids)).foldlM (observe (fetch q h)) true
+  guard (!ok)
+
+private def solve (q : Query) (ids : List Nat) (e : Equation) (i : Nat)
+    (h : Heap) (y : Int) : Option (Option Int) := do
+  match e.fixed <|> scale q (specializeReads q ids h e.left) with
+  | some f =>
+    guard (f.val.origin = i)
+    return f.val.invert y
+  | none =>
+    conflict q ids h i (specializeReads q ids h e.left) y
+    return none
+
 private structure Link where
   origin : Nat
   right : Expr
-  resolve : Heap → Option Scale
+  solve : Heap → Int → Option (Option Int)
 
 private def prepare (q : Query) (ids : List Nat) (e : Equation) : Option Link := do
   guard ((reads e.right).all (known q ids))
   let i::is := ((reads e.left).filterMap (origin q)).filter fun j => !(ids.contains j)
     | none
   guard (is.all (· == i))
-  return ⟨i,e.right,fun h => e.fixed <|> scale q (specializeReads q ids h e.left)⟩
+  return ⟨i,e.right,solve q ids e i⟩
 
 -- Write each original coordinate once. The source equalities used for
 -- recovery, including any alternative writers, all remain in the query.
@@ -84,10 +136,8 @@ private def schedule (q : Query) (es : List Equation) :
 private def replay (q : Query) : Heap → List Link → Option (Option (List Int))
   | h,[] => some (some (Rectangle.display q.args.toList h))
   | h,e::es => do
-    let f ← e.resolve h
-    guard (f.val.origin = e.origin)
     let y ← checkedExpr (fetch q h) e.right
-    let some z := f.val.invert y | return none
+    let some z ← e.solve h y | return none
     let v ← checkedValue z
     replay q (fun i => if i = e.origin then v else h i) es
 
@@ -125,10 +175,32 @@ private theorem specialized (stmt : Statement q v) (old : Agrees v h ids) (x) :
   | lit => rfl
   | bin _ _ _ l r => rw [specializeReads,Expr.eval,l,r,Expr.eval]
 
-private theorem prepared {e f} (stmt : Statement q v) (old : Agrees v h ids) (scope : q.Scoped)
-    (hit : (links q).findSome? (prepare q ids) = some e) (built : e.resolve h = some f) :
+private theorem consistent {i x y} (stmt : Statement q v) (old : Agrees v h ids)
+    (same : Expr.eval v x = y) : conflict q ids h i x y = none := by
+  cases done : conflict q ids h i x y with
+  | none => rfl
+  | some u =>
+    obtain ⟨p,read,rest⟩ := Option.bind_eq_some_iff.mp done
+    obtain ⟨_,guarded,rest⟩ := Option.bind_eq_some_iff.mp rest
+    have flags : PolynomialFields.within p ∧ p.x = 0 ∧ p.y = 0 := by
+      simpa [guard] using guarded
+    have value : p.bias = y := by
+      simpa [SpanCheck.eval,QuadraticBounds.term,flags.2.1,flags.2.2] using
+        (PolynomialFields.lowerAt_ok stmt read).trans same
+    rw [if_neg (show ¬ p.bias ≠ y from fun neq => neq value)] at rest
+    obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+    obtain ⟨ok,checked,no⟩ := Option.bind_eq_some_iff.mp rest
+    have valid := observed (a:=v) (fun t mem i used =>
+      fetch_ok stmt old (List.all_eq_true.mp (List.mem_filter.mp mem).2 i used)) checked
+    have yes := valid.mpr ⟨rfl,fun t mem =>
+      stmt.2.2 _ (Array.mem_toList_iff.mp (List.mem_filter.mp mem).1)⟩
+    simp [guard,yes] at no
+
+private theorem prepared {e} (stmt : Statement q v) (old : Agrees v h ids) (scope : q.Scoped)
+    (hit : (links q).findSome? (prepare q ids) = some e) :
     (∀ i ∈ reads e.right, known q ids i = true) ∧
-      f.val.invert (e.right.eval v) = some (v[f.val.origin]?.getD 0) := by
+      ∀ result, e.solve h (e.right.eval v) = some result →
+        result = some (v[e.origin]?.getD 0) := by
   obtain ⟨_,a,_,pos,go,_⟩ := List.findSome?_eq_some_iff.mp hit
   have mem : a ∈ links q := by simp [pos]
   have raw := (List.mem_append.mp mem).elim
@@ -141,15 +213,27 @@ private theorem prepared {e f} (stmt : Statement q v) (old : Agrees v h ids) (sc
   obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp rest
   cases found
   refine ⟨by simpa [guard] using ready,?_⟩
-  change (scale q l <|> scale q (specializeReads q ids h l)) = some f at built
-  cases initial : scale q l with
-  | some s =>
-    simp [initial] at built
-    subst s
-    exact (target_iff stmt.1 stmt.2.1 (scale_ok initial) _).mp same
-  | none =>
-    simp [initial] at built
-    exact (target_iff stmt.1 stmt.2.1 (scale_ok built) _).mp ((specialized stmt old l).trans same)
+  intro answer done
+  simp only [solve] at done
+  split at done
+  · next f built =>
+    obtain ⟨_,guarded,ok⟩ := Option.bind_eq_some_iff.mp done
+    cases ok
+    simp [guard] at guarded
+    dsimp only
+    rw [←guarded]
+    change (scale q l <|> scale q (specializeReads q ids h l)) = some f at built
+    cases initial : scale q l with
+    | some s =>
+      simp [initial] at built
+      subst s
+      exact (target_iff stmt.1 stmt.2.1 (scale_ok initial) _).mp same
+    | none =>
+      simp [initial] at built
+      exact (target_iff stmt.1 stmt.2.1 (scale_ok built) _).mp ((specialized stmt old l).trans same)
+  · obtain ⟨_,bad,_⟩ := Option.bind_eq_some_iff.mp done
+    rw [consistent stmt old ((specialized stmt old l).trans same)] at bad
+    contradiction
 
 private theorem finished (stmt : Statement q v) (old : Agrees v h ids)
     (ok : (List.range q.args.size).all (known q ids) = true) :
@@ -187,13 +271,12 @@ private theorem restored {fuel es result} (scope : q.Scoped) (stmt : Statement q
       obtain ⟨tail,next,eq⟩ := Option.bind_eq_some_iff.mp step
       cases eq
       rw [replay] at done
-      obtain ⟨f,selected,rest⟩ := Option.bind_eq_some_iff.mp done
-      obtain ⟨_,guarded,rest⟩ := Option.bind_eq_some_iff.mp rest
-      obtain ⟨y,eval,rest⟩ := Option.bind_eq_some_iff.mp rest
-      obtain ⟨ready,solve⟩ := prepared stmt old scope hit selected
-      have slot : f.val.origin = e.origin := by simpa [guard] using guarded
+      obtain ⟨y,eval,rest⟩ := Option.bind_eq_some_iff.mp done
+      obtain ⟨solution,selected,rest⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨ready,valid⟩ := prepared stmt old scope hit
       have val := checkedExpr_eq eval (fun i hi => fetch_ok stmt old (ready i hi))
-      rw [←val,solve,slot] at rest
+      rw [←val] at selected
+      rw [valid _ selected] at rest
       obtain ⟨z,safe,go⟩ := Option.bind_eq_some_iff.mp rest
       refine ih (h:=fun i => if i = e.origin then z else h i) ?_ next go
       intro i mem
@@ -227,30 +310,6 @@ private theorem inside (stmt : Statement q v) (ok : ∀ a ∈ axes, Covered q g 
     simp only [digits,List.map_cons,Rectangle.keys,slot,Option.getD_some]
     exact List.mem_flatMap.mpr ⟨x,mem,List.mem_map.mpr ⟨_,ih rest,rfl⟩⟩
 
--- A guard too large for polynomial projection is still an original
--- source obligation. Check both operands of every guard before deciding
--- the row, including any row ruled out by an earlier comparison.
-private def observe (a : Array Int) (ok : Bool) (t : Atom) : Option Bool := do
-  let x ← checkedExpr (fun i => a[i]?.getD 0) t.left
-  let y ← checkedExpr (fun i => a[i]?.getD 0) t.right
-  return ok && decide ((if t.less then x < y else x ≠ y) ↔ t.negated = false)
-
-private theorem observed {a tests init out}
-    (done : List.foldlM (observe a) init tests = some out) :
-    out = true ↔ init = true ∧ ∀ t ∈ tests, t.holds a := by
-  induction tests generalizing init with
-  | nil => cases done; simp
-  | cons t ts ih =>
-    rw [List.foldlM_cons] at done
-    obtain ⟨b,eval,rest⟩ := Option.bind_eq_some_iff.mp done
-    obtain ⟨x,left,after⟩ := Option.bind_eq_some_iff.mp eval
-    obtain ⟨y,right,eq⟩ := Option.bind_eq_some_iff.mp after
-    cases eq
-    rw [ih rest,List.forall_mem_cons]
-    simp only [Bool.and_eq_true,decide_eq_true_eq,Atom.holds,
-      checkedExpr_eq (a:=a) left (fun _ _ => rfl),checkedExpr_eq (a:=a) right (fun _ _ => rfl),
-      and_assoc]
-
 local instance (args : Array Arg) (a : Array Int) : Decidable (Bindings args a) := by
   unfold Bindings
   infer_instance
@@ -258,7 +317,7 @@ local instance (args : Array Arg) (a : Array Int) : Decidable (Bindings args a) 
 private def trial (q : Query) (h : Heap) (es : List Link) : Option (Option (List Int)) := do
   let some row ← replay q h es | return none
   let a := row.toArray
-  let ok ← q.atoms.toList.foldlM (observe a) true
+  let ok ← q.atoms.toList.foldlM (observe (fun i => a[i]?.getD 0)) true
   return if decide (q.args.size = a.size ∧ Bindings q.args a) && ok then some row else none
 
 private theorem trial_ok {es result} (done : trial q h es = some result) :
@@ -271,7 +330,7 @@ private theorem trial_ok {es result} (done : trial q h es = some result) :
   | some row =>
     obtain ⟨valid,hit,eq⟩ := Option.bind_eq_some_iff.mp rest
     cases eq
-    simp [observed hit,Option.filter,Statement,and_assoc]
+    simp [observed (a:=row.toArray) (fun _ _ _ _ => rfl) hit,Option.filter,Statement,and_assoc]
 
 private theorem mapped {α β : Type} {f : α → Option (Option β)} {xs ys}
     (ok : List.mapM f xs = some ys) :

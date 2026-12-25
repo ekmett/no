@@ -2952,9 +2952,13 @@ reconstruction limit, the entire attempt declines.
 When the coefficient depends on an earlier digit, the schedule
 substitutes known reads into the chosen side of the equation.
 For example, `z = 5(xy − x) + x` supplies `y` after `x` and `z` are
-known. Each inversion requires a proved nonzero coefficient. If
-`x = 0` is still possible, this plan declines the whole table, even
-after earlier candidates succeeded.
+known. Each inversion requires a proved nonzero coefficient.
+At `x = 0` the right side becomes the constant zero. A different
+`z` rules out that choice immediately. When `z = 0`, the checker
+can still refute the choice with a source guard such as `x³ ≠ 0`
+whose operands are already known. A compatible constant with no such
+contradiction leaves the branch unresolved. The whole attempt then
+declines, even after earlier candidates succeeded.
 
 `completeRows_ok` accepts any covering axes and proves that the resulting
 full rows give exactly the source witnesses. Every recovered tuple

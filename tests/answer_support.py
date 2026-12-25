@@ -108,8 +108,15 @@ with tempfile.TemporaryDirectory() as tmp:
               for x, z in product(roots, repeat=2) if x and (z+4*x) % (5*x) == 0
               for y in [(z+4*x)//(5*x)]}
     assert compare(src, nested) == list(nested)
-    src.write_text(variable + inputs)
-    run(lean, "--answer-support", src, reject=True)
+
+    # At x = 0 the right side is identically zero. Exclude this
+    # branch by its result, or by a fully known deferred guard.
+    for guard in ("ne z 0", "ne (int_mul (int_mul x x) x) 0"):
+        src.write_text(variable + f" & {guard}" + inputs)
+        assert run(lean, "--answer-support", src) == list(nested)
+    for extra in ("", " & ne y 0"):
+        src.write_text(variable + extra + inputs)
+        run(lean, "--answer-support", src, reject=True)
 
     # Both occurrences of the pivot supply the same cubic. Neither
     # deferred guard may disappear from the original statement.
