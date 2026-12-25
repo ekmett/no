@@ -953,9 +953,10 @@ query literal needs parentheses. Repeated variables must have one sort.
 - `--signed-plan BITS SOURCE` generates the final ring plan before search.
 - `--signed-values BITS SOURCE ANSWER` checks the complete answer in
   source order and produces the ring assignment with both sets of auxiliaries.
-- `--link-signed BITS SOURCE RING RECORD` regenerates the plan, checks
-  the full or compact record and recovers the source arguments. Replay
-  the emitted certificate with `no-check`.
+- `--link-signed BITS SOURCE RING RECORD [GRAPH]` regenerates the plan,
+  checks the full or compact record and recovers the source arguments.
+  Replay the emitted certificate with `no-check`. The optional graph
+  ties this tuple to the actual LF definition and `decide` application.
 
 For a multiple of eight `n` from 8 through 256, set `B = 2^(n−1)` and
 store `x` as `u = x + B`. Every original wire satisfies `0 ≤ u < 2ⁿ`.
@@ -1037,8 +1038,32 @@ proves that filtering the wider stream to the earlier accepted keys
 recovers their original order. The search can find a different hidden
 witness first. Each width uses its own plan and record.
 
-The [cross-checks](../tests/signed.py) exercise Rust LF elaboration
-and replay. Equivalence of the two source readers remains open.
+#### Checking the elaborated signed definition
+
+Run `no-check --compile-proof CERT SOURCE > GRAPH` on the emitted
+certificate and pass that graph as the last argument to `--link-signed`.
+[SignedGraph.lean](SignedGraph.lean) reads one `NO-LF-1` query with
+its transitive primitive declarations. It checks the family type, the
+order and sorts of the arguments, the definition under its binders,
+the query pattern and the final application. Closed arithmetic terms
+can supply the arguments if their sorts and values agree with the
+recovered tuple. The successful command prints the same certificate
+as the link without a graph.
+
+Binder names disappear in the graph. Coercions remain explicit.
+On a natural `x`, `lt x 2` and `int_lt x 2` can give identical integer
+plans. The latter LF definition widens both inputs with `of_nat`.
+The graph check distinguishes them. The query row numbers free
+variables by first occurrence, skipping pins. Repeated occurrences
+reuse that number. The source still fixes the query, including its
+pins and aliases.
+
+`SignedGraph.linked` relates evaluation of the decoded de Bruijn body
+to the source comparisons at every tuple of the declared arity. It
+also proves that the graph applies the family to the recovered tuple
+and that the comparison holds there. This checks agreement for one
+[elaborated graph](../tests/signed.py). Proving that Rust always
+elaborates the same declaration and query remains open.
 
 ### Enumerating bounded scalar answers
 
@@ -1342,6 +1367,19 @@ assigns distinct slots to these wires. A matching peak therefore proves
 minimum physical adjoint storage among checked colorings of this schedule.
 The Rust test constructs witnesses without changing the tape format.
 
+[RecordLimbs.lean](RecordLimbs.lean) instantiates the exact traversal
+with the [bounded record arithmetic](../proof/src/record.rs). A decoded
+plan has 1 to 32 little-endian digits per wire. Each digit occupies the
+low 16 bits of a `UInt64`. Multiplication accumulates full rows before
+propagating carries. At most 32 products of 16-bit digits and one carry
+of at most `32 × 65535` fit each cell without wrapping. After the low
+digits have been normalized, any nonzero cell in the remaining suffix
+means overflow, including an unpropagated high product. The proof covers
+both writing new destinations and checking existing ones. Scratch holds
+decoded naturals between operations. Comparisons still use their natural
+semantics. Parsing Rust inputs and indexing the physical Rust arrays
+remain separate obligations.
+
 [ExactPeak.lean](ExactPeak.lean) uses the same overlap check for integer
 scratch. Only a definition starts a lifetime. Exact comparisons and
 declaration-order emissions count as uses. `ExactSweep.resident` recovers
@@ -1476,6 +1514,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Projection.residual_bound](Projection.lean) | Bounded unsigned wires give signed equality, sum and product residuals of the stated sizes. | [Projection bounds](../SOUNDNESS.md) |
 | [No.SignedPlan.compile_iff, ring_iff and accepted](SignedPlan.lean) | The widened record enforces the original signed ranges, equations and unique auxiliary values. | [Signed lowering](SignedText.lean) |
 | [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
+| [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
@@ -1564,6 +1603,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/field/deep.rs) |
 | [No.FusedSweep.value and total_eq](FusedSweep.lean) | Changed products use an affine correction at the old and new endpoints. A single reverse pass gives the weighted current column in either layout. Unchanged outputs stay at the boundary, and aliased operands accumulate both contributions. | [Sparse product updates](../PROOFS.md#producing-a-proof-from-two-checked-records) |
 | [No.DeltaSweep.transport and streamed_opening](DeltaSweep.lean) | For two checked records, the previous opening plus the live change gives the current residual interpolant in every column. Both use the same field, roots and outside point. | [Two-endpoint proof producer](../PROOFS.md#producing-a-proof-from-two-checked-records) |
+| [No.RecordLimbs.exact, accepted and replay_iff](RecordLimbs.lean) | Delayed carry in 64-bit accumulators preserves exact add and multiply with overflow rejection for every decoded width and checked scratch schedule. | [Integer reconstruction](../proof/src/tape/slot_tests.rs) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |
 | [No.WireOpening.bytes_dot, replies and disclosed](WireOpening.lean) | Three linear forms on the exact preimage bytes plus public offsets and selectors give the five ordered residual openings. A disclosed compact replay agrees. | [Byte requests](../BACKEND.md#three-requests-on-the-integer-opening) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
@@ -1612,7 +1652,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Merkle.honest, requested and binding](Merkle.lean) | Pruning unopened subtrees preserves the root and exactly the requested rows. Local binding on compared hashes suffices for agreement at each disclosed path. | [Batch openings](../proof/src/field/merkle.rs) |
 | [No.fold_pair](Mask.lean) | The even/odd fold at a nonzero point agrees with the two-point formula in odd characteristic. | [Full fold audit](../proof/src/field/fold.rs) |
 
-The limb proofs model unsigned words as bounded naturals. To compare
+The Montgomery limb proofs model unsigned words as bounded naturals. To compare
 the executable reduction with the actual Rust loop, run the following
 from the repository root.
 

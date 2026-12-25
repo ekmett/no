@@ -375,11 +375,11 @@ theorem core_slot {s sig} {i : Nat} {obj : String × Form} {t} (ok : core s = so
 -- Both formats use first-visit postorder. A second visit can only reuse
 -- a completed shareable row. Every other row has one owner. The bound
 -- counts one descent, at most five edges and one finish per node.
-private structure Visit where
+structure Visit where
   children : List Nat
   shared : Bool
 
-private def postorder (table : Array Visit) (roots : List Nat) : Bool := Id.run do
+def postorder (table : Array Visit) (roots : List Nat) : Bool := Id.run do
   let mut done := 0
   let mut work := roots.map fun i => (i,false)
   for _ in [:7 * table.size + roots.length + 1] do
@@ -397,13 +397,13 @@ private def postorder (table : Array Visit) (roots : List Nat) : Bool := Id.run 
       work := row.children.foldr (fun j xs => (j,false) :: xs) ((i,true) :: todo)
   return false
 
-private def number (s : String) : Option Nat := do
+def number (s : String) : Option Nat := do
   guard (s.length ≤ 8)
   let i ← s.toNat?
   guard (s == toString i)
   return i
 
-private def tableBody (header text : String) (cap : Nat) : Option (List String) := do
+def tableBody (header text : String) (cap : Nat) : Option (List String) := do
   guard (text.utf8ByteSize ≤ cap ∧ text.endsWith "\n")
   let h :: rest := TextRecord.lines text | failure
   guard (h == header)

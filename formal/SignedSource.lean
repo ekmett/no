@@ -25,11 +25,43 @@ def Expr.eval (a : Array Int) : Expr → Int
   | .lit z => z
   | .bin op l r => op.eval (l.eval a) (r.eval a)
 
+-- The integer plan forgets the distinction between a natural operation
+-- and a widened one. Keep that distinction for comparison with LF terms.
+inductive Operand where
+  | arg (i : Nat) (natural : Bool)
+  | lit (z : Int) (natural : Bool)
+  | widen (x : Operand)
+  | bin (op : Op) (natural : Bool) (x y : Operand)
+  deriving DecidableEq
+
+def Operand.natural : Operand → Bool
+  | .arg _ n | .lit _ n | .bin _ n .. => n
+  | .widen _ => false
+
+def Operand.promote (x : Operand) (natural : Bool) :=
+  if x.natural && !natural then widen x else x
+
+def Operand.erase : Operand → Expr
+  | .arg i _ => .arg i
+  | .lit z _ => .lit z
+  | .widen x => x.erase
+  | .bin op _ x y => .bin op x.erase y.erase
+
+@[simp] theorem Operand.erase_promote (x : Operand) (n : Bool) :
+    (x.promote n).erase = x.erase := by
+  unfold promote
+  split <;> rfl
+
 structure Atom where
-  left : Expr
-  right : Expr
+  lhs : Operand
+  rhs : Operand
+  natural : Bool
   less : Bool
   negated : Bool
+  deriving DecidableEq
+
+def Atom.left (t : Atom) := t.lhs.erase
+def Atom.right (t : Atom) := t.rhs.erase
 
 def Atom.holds (a : Array Int) (t : Atom) : Prop :=
   let x := t.left.eval a
@@ -74,26 +106,27 @@ def integer (s : String) : Option Int := do
 -- A syntactic widening is legal only on a natural operand. Its runtime
 -- value is unchanged. Other mixed operations widen natural operands.
 private def expr (vars : List String) (nat : Array Bool) :
-    Nat → List String → Option (Expr × Bool × List String)
+    Nat → List String → Option (Operand × List String)
   | 0, _ | _, [] => none
   | fuel+1, "(" :: op :: tail => do
-    let (x,nx,rest) ← expr vars nat fuel tail
+    let (x,rest) ← expr vars nat fuel tail
     if op == "of_nat" then
       let ")" :: more := rest | failure
-      guard nx
-      return (x,false,more)
-    let (y,ny,")" :: more) ← expr vars nat fuel rest | failure
+      guard x.natural
+      return (.widen x,more)
+    let (y,")" :: more) ← expr vars nat fuel rest | failure
     let kind ← match op with
       | "add" | "int_add" => some Op.add
       | "mul" | "int_mul" => some Op.mul
       | "sub" => some Op.sub
       | _ => none
-    return (.bin kind x y,nx && ny && (op == "add" || op == "mul"),more)
+    let n := x.natural && y.natural && (op == "add" || op == "mul")
+    return (.bin kind n (x.promote n) (y.promote n),more)
   | _+1, s :: tail => do
     let i := vars.idxOf s
-    if let some n := nat[i]? then return (.arg i,n,tail)
+    if let some n := nat[i]? then return (.arg i n,tail)
     let z ← integer s
-    return (.lit z, decide (0 ≤ z), tail)
+    return (.lit z (decide (0 ≤ z)),tail)
 
 private def atom (vars : List String) (nat : Array Bool) (xs : List String) :
     Option (Atom × List String) := do
@@ -102,9 +135,10 @@ private def atom (vars : List String) (nat : Array Bool) (xs : List String) :
     | _ => (false,xs)
   let op :: more := words | failure
   guard (op ∈ ["lt", "ne", "int_lt", "int_ne"])
-  let (x,_,rest) ← expr vars nat 256 more
-  let (y,_,tail) ← expr vars nat 256 rest
-  let t : Atom := ⟨x,y,op == "lt" || op == "int_lt",negated⟩
+  let (x,rest) ← expr vars nat 256 more
+  let (y,tail) ← expr vars nat 256 rest
+  let n := x.natural && y.natural && (op == "lt" || op == "ne")
+  let t : Atom := ⟨x.promote n,y.promote n,n,op == "lt" || op == "int_lt",negated⟩
   if negated then
     let ")" :: after := tail | failure
     return (t,after)
@@ -174,16 +208,16 @@ structure Query.Scoped (q : Query) : Prop where
   origin : ∀ a ∈ q.args, ∃ b, q.args[a.origin]? = some b ∧ b.origin = a.origin ∧ b.value = a.value
   terms : ∀ t ∈ q.atoms, t.left.Scoped q.args.size ∧ t.right.Scoped q.args.size
 
-private theorem expr_scoped {vars nat fuel xs x n tail}
-    (ok : expr vars nat fuel xs = some (x,n,tail)) : x.Scoped nat.size := by
-  induction fuel generalizing xs x n tail with
+private theorem expr_scoped {vars nat fuel xs x tail}
+    (ok : expr vars nat fuel xs = some (x,tail)) : x.erase.Scoped nat.size := by
+  induction fuel generalizing xs x tail with
   | zero => simp [expr] at ok
   | succ fuel ih =>
     rw [expr.eq_def] at ok
     split at ok <;> try contradiction
     · rename_i m op args eq
       obtain rfl : fuel = m := Nat.succ.inj eq
-      obtain ⟨⟨l,nl,rest⟩,left,finish⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨⟨l,rest⟩,left,finish⟩ := Option.bind_eq_some_iff.mp ok
       have hl := ih left
       dsimp only at finish
       split at finish
@@ -191,12 +225,13 @@ private theorem expr_scoped {vars nat fuel xs x n tail}
         obtain ⟨_,rfl,_⟩ := finish
         exact hl
       · simp only [pure_bind] at finish
-        obtain ⟨⟨r,nr,zs⟩,right,h⟩ := Option.bind_eq_some_iff.mp finish
+        obtain ⟨⟨r,zs⟩,right,h⟩ := Option.bind_eq_some_iff.mp finish
         have hr := ih right
         split at h <;> try contradiction
         rename_i pair
         obtain ⟨rfl,_⟩ := Prod.mk.inj pair
-        split at h <;> simp at h <;> obtain ⟨rfl,_⟩ := h <;> exact ⟨hl,hr⟩
+        split at h <;> simp at h <;> obtain ⟨rfl,_⟩ := h <;>
+          simp only [Operand.erase,Operand.erase_promote,Expr.Scoped] <;> exact ⟨hl,hr⟩
     · dsimp only at ok
       split at ok
       · rename_i hit
@@ -213,14 +248,15 @@ private theorem atom_scoped {vars nat xs t tail}
   split at ok
   split at ok <;> try contradiction
   · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
-    obtain ⟨⟨l,_,xs⟩,left,h⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨⟨r,_,ys⟩,right,h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨⟨l,xs⟩,left,h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨⟨r,ys⟩,right,h⟩ := Option.bind_eq_some_iff.mp h
     dsimp only at h
     split at h
     all_goals try split at h <;> try contradiction
     all_goals
       simp at h
       obtain ⟨rfl,_⟩ := h
+      simp only [Atom.left,Atom.right,Operand.erase_promote]
       exact ⟨expr_scoped left,expr_scoped right⟩
 
 -- The loop invariant tracks remaining iterations. A break discharges

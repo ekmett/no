@@ -111,19 +111,23 @@ def validate (p : Plan) (c : Colors) :=
 private def word (s : Colors) (base : Values) (m : Array Nat) : Values := fun i =>
   if s.slot i = s.peak then base i else m[s.slot i]?.getD 0
 
+private def bounded (limit : Nat) (d : Def) (w : Values) :=
+  if d.result w < limit then some (d.result w) else none
+
 -- A failed gate invalidates the entire observation. Rust may have
 -- already emitted a prefix, which the caller must then discard.
-private def run (s : Colors) (base : Values) (limit : Nat) :
+private def run (compute : Def → Values → Option Nat) (test : Values → Gate → Bool)
+    (s : Colors) (base : Values) (limit : Nat) :
     List Event → Array Nat → Option (List Nat)
   | [], _ => some []
   | .test g :: es, m =>
-    if Record.test (word s base m) g then run s base limit es m else none
+    if test (word s base m) g then run compute test s base limit es m else none
   | .emit i :: es, m =>
     let v := word s base m i
-    if v < limit then (run s base limit es m).map (v :: ·) else none
+    if v < limit then (run compute test s base limit es m).map (v :: ·) else none
   | .define d :: es, m =>
-    let v := d.result (word s base m)
-    if v < limit then run s base limit es (store s m d.z v) else none
+    (compute d (word s base m)).bind fun v =>
+      run compute test s base limit es (store s m d.z v)
 
 private def Represents (s : Colors) (o : Owners) (m : Array Nat) (base w : Values) :=
   m.size = o.size ∧ ∀ i, ready s o i → word s base m i = w i
@@ -158,7 +162,7 @@ private theorem simulate {limit s m o final es base w out}
     (safe : es.foldlM (claim s) o = some final)
     (current : Represents s o m base w)
     (defs : ∀ d ∈ es.filterMap Event.definition, w d.z = d.result w) :
-    run s base limit es m = some out ↔
+    run (bounded limit) Record.test s base limit es m = some out ↔
       (∀ d ∈ es.filterMap Event.definition, w d.z < limit) ∧
       Accept (es.filterMap Event.residual) w ∧
       (∀ i ∈ es.filterMap Event.output, w i < limit) ∧
@@ -191,9 +195,10 @@ private theorem simulate {limit s m o final es base w out}
       have value : d.result (word s base m) = w d.z := by
         rw [defs.1]
         simp [Def.result,current.2 _ x,current.2 _ y]
-      rw [run,value]
-      simp [ih tail (replace current fit) defs.2]
-      grind
+      rw [run,bounded,value]
+      by_cases fitValue : w d.z < limit
+      · simp [fitValue, ih tail (replace current fit) defs.2]
+      · simp [fitValue]
 
 private theorem bind_exists {slots : Slots} {xs : List Nat}
     (size : xs.length = slots.length)
@@ -257,7 +262,8 @@ theorem readback {p : Plan} {payload seed w}
 -- placeholders in the seed are inaccessible to physical reads.
 def replayExact (p : Plan) (c : Colors) (data : List Nat) : Option (List Nat) := do
   let seed ← fill (mask p.slots (definitions .opening p)) data
-  run c (values seed) (2^p.width) (events p) (Array.replicate c.peak 0)
+  run (bounded (2^p.width)) Record.test c (values seed) (2^p.width)
+    (events p) (Array.replicate c.peak 0)
 
 private theorem hidden_slot {p c i} (safe : validate p c = true)
     (hidden : i ∈ (definitions .opening p).map Def.z) : c.slot i < c.peak := by
@@ -347,6 +353,102 @@ theorem replay_iff {p : Plan} {c data xs} (safe : validate p c = true) :
       · simp
       · intro i hi _
         simp [values,hi]
+
+-- The parser and scratch always supply bounded operands. Use one
+-- physical traversal for the reference and for fixed-width arithmetic.
+def replayUsing (compute : Def → Values → Option Nat) (test : Values → Gate → Bool)
+    (p : Plan) (c : Colors) (data : List Nat) : Option (List Nat) := do
+  let seed ← fill (mask p.slots (definitions .opening p)) data
+  guard (seed.all fun x => decide (x < 2^p.width))
+  run compute test c (values seed) (2^p.width)
+    (events p) (Array.replicate c.peak 0)
+
+private theorem run_eq {s base limit}
+    (positive : 0 < limit) (initial : ∀ i : Nat, base i < limit)
+    {compute : Def → Values → Option Nat} {test : Values → Gate → Bool}
+    (exact : ∀ d w, (∀ i, w i < limit) →
+      compute d w = if d.result w < limit then some (d.result w) else none)
+    (same : ∀ w g, (∀ i, w i < limit) → test w g = Record.test w g)
+    (es : List Event) (m : Array Nat) (fit : ∀ i : Nat, m[i]?.getD 0 < limit) :
+    run compute test s base limit es m =
+      run (bounded limit) Record.test s base limit es m := by
+  induction es generalizing m with
+  | nil => rfl
+  | cons e es ih =>
+    have reads (i) : word s base m i < limit := by
+      unfold word
+      split
+      · exact initial i
+      · exact fit _
+    cases e with
+    | emit i => rw [run,run,ih m fit]
+    | test g => rw [run,run,same _ _ reads,ih m fit]
+    | define d =>
+      rw [run,run,bounded,exact _ _ reads]
+      split
+      · rename_i small
+        apply ih
+        intro i
+        simp only [store,Array.getElem?_setIfInBounds]
+        split
+        · split
+          · exact small
+          · exact positive
+        · exact fit _
+      · rfl
+
+theorem replayUsing_eq {p c} (data) (safe : validate p c = true)
+    {compute : Def → Values → Option Nat} {test : Values → Gate → Bool}
+    (exact : ∀ d w, (∀ i, w i < 2^p.width) →
+      compute d w = if d.result w < 2^p.width then some (d.result w) else none)
+    (same : ∀ w g, (∀ i, w i < 2^p.width) → test w g = Record.test w g) :
+    replayUsing compute test p c data = replayExact p c data := by
+  have pos : 0 < 2^p.width := Nat.pow_pos (by decide)
+  unfold replayUsing
+  cases h : fill (mask p.slots (definitions .opening p)) data with
+  | none => simp [replayExact,h]
+  | some seed =>
+    by_cases good : ∀ x ∈ seed, x < 2^p.width
+    · have bounded (i : Nat) : values seed i < 2^p.width := by
+        by_cases hi : i < seed.length
+        · simpa [values,hi] using good _ (List.getElem_mem hi)
+        · simpa [values,List.getElem?_eq_none (Nat.le_of_not_gt hi)] using pos
+      have ok : (seed.all fun x => decide (x < 2^p.width)) = true := by
+        simpa [List.all_eq_true] using good
+      simp only [replayExact,h,Option.bind_eq_bind,Option.bind_some,ok,guard,↓reduceIte]
+      apply run_eq pos bounded exact same
+      intro i
+      simp [Array.getElem?_replicate]
+      split <;> exact pos
+    · have bad : (seed.all fun x => decide (x < 2^p.width)) = false := by
+        simpa [← Bool.not_eq_true,List.all_eq_true] using good
+      simp only [bad,guard,Option.bind_eq_bind,Option.bind_some,Bool.false_eq_true,↓reduceIte]
+      cases report : replayExact p c data with
+      | none => rfl
+      | some xs =>
+        exfalso
+        obtain ⟨init,b,_,range,_⟩ := (observed safe).mp report
+        obtain rfl := b.unique (fill_iff.mp h)
+        have len := b.width
+        simp only [mask,List.length_mapIdx] at len
+        apply good
+        intro x hx
+        obtain ⟨i,hi,rfl⟩ := List.mem_iff_getElem.mp hx
+        have bounded : values init i < 2^p.width := by
+          by_cases hidden : i ∈ (definitions .opening p).map Def.z
+          · have fixed : (mask p.slots (definitions .opening p))[i]? = some (some 0) := by
+              have hs : i < p.slots.length := by omega
+              simp [mask,hs]
+              obtain ⟨d,inScope,rfl⟩ := List.mem_map.mp hidden
+              exact fun miss => False.elim (miss _ inScope rfl)
+            rw [Scalar.constant b fixed]
+            exact pos
+          · have eq := (AffineTape.replay_iff (ordered .opening p) (values init) _).mpr rfl
+            rw [← eq.1 _ hidden]
+            exact range i (by omega)
+        simpa [values,hi] using bounded
+
+#print axioms replayUsing_eq
 
 -- Gate callbacks are ordered exactly as in the public plan, including
 -- definitions and comparison rows. Newly computed outputs are readable
@@ -534,7 +636,7 @@ private theorem walk_eq {limit c m o last es base w}
     (current : Represents c o m base w)
     (defs : ∀ d ∈ es.filterMap Event.definition, w d.z = d.result w) :
     walk obs c base limit es m h a =
-      (run c base limit es m).map fun xs =>
+      (run (bounded limit) Record.test c base limit es m).map fun xs =>
         (xs.foldl obs.absorb h, (es.filterMap Event.gate).foldl (fun s g => obs.gate s g w) a) := by
   induction es generalizing h a o m with
   | nil => rfl
@@ -569,7 +671,7 @@ private theorem walk_eq {limit c m o last es base w}
         simp [Def.result,current.2 _ x,current.2 _ y]
       have next := replace current fit
       have eq := obs.localGate a d.gate _ _ (fun i hi => next.2 i (after i hi))
-      rw [walk,run,value]
+      rw [walk,run,bounded,value]
       split
       · simpa only [eq,List.filterMap_cons,Event.gate,List.foldl_cons] using
           ih h (obs.gate a d.gate w) tail next defs.2
@@ -662,8 +764,9 @@ private theorem through_safe {c es o last} (safe : es.foldlM (claim c) o = some 
         rw [through,List.foldlM_cons,head]
         apply ih rest
 
-private theorem through_run {c base limit es m xs} (ok : run c base limit es m = some xs) (n) :
-    run c base limit (through es n) m = some (xs.take n) := by
+private theorem through_run {c base limit es m xs}
+    (ok : run (bounded limit) Record.test c base limit es m = some xs) (n) :
+    run (bounded limit) Record.test c base limit (through es n) m = some (xs.take n) := by
   induction es generalizing m xs n with
   | nil => simp [run] at ok; simp [through,run,ok]
   | cons event es ih =>
@@ -675,8 +778,13 @@ private theorem through_run {c base limit es m xs} (ok : run c base limit es m =
         simp [run] at ok
         exact ih ok.2 (n+1)
       | define d =>
-        simp [run] at ok
-        simpa [through,run,ok.1] using ih ok.2 (n+1)
+        simp only [run] at ok
+        cases action : bounded limit d (word c base m) with
+        | none => simp [action] at ok
+        | some v =>
+          rw [action] at ok
+          rw [through,run,action]
+          exact ih ok (n+1)
       | emit i =>
         simp [run,Option.map_eq_some_iff] at ok
         obtain ⟨fit,tail,more,rfl⟩ := ok
@@ -684,7 +792,8 @@ private theorem through_run {c base limit es m xs} (ok : run c base limit es m =
 
 def visit (p : Plan) (c : Colors) (data : List Nat) (n : Nat) : Option (List Nat) := do
   let seed ← fill (mask p.slots (definitions .opening p)) data
-  run c (values seed) (2^p.width) (through (events p) n) (Array.replicate c.peak 0)
+  run (bounded (2^p.width)) Record.test c (values seed) (2^p.width)
+    (through (events p) n) (Array.replicate c.peak 0)
 
 theorem visit_prefix {p c data xs} (safe : validate p c = true)
     (ok : replayExact p c data = some xs) (n) :

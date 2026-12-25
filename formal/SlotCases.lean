@@ -1,6 +1,7 @@
 import ForwardSweep
 import SparseSweep
 import ExactPeak
+import RecordLimbs
 import PlanText
 
 /- Cross-check the field allocator's actual first reads and colors. The
@@ -74,7 +75,7 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
     guard (Record.check p full)
     Record.prepare p full
   let live := ExactSweep.replayExact p c data
-  if live != reference then return false
+  if live != reference || RecordLimbs.replay p c data != live then return false
   let some xs := live | do
     -- Even a permissive pin cannot release provisional results after
     -- a late exact failure. This includes the maximum-size negative.

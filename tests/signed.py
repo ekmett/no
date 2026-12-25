@@ -33,6 +33,7 @@ def prove(folder, source, bits, name, answer):
     boundary.write_text(run(replay, "--boundary", plan, full))
     root = run(replay, "--commit", plan, boundary, nonce).strip()
     statement = run(replay, "--prove-fri", root, plan, full, nonce, proof).strip()
+    graph = folder / "graph"
     for record in full, boundary:
         run(replay, "--verify-projection", root, plan, record, nonce, statement, proof)
         claim = run(lean, "--link-signed", bits, source, plan, record)
@@ -40,6 +41,9 @@ def prove(folder, source, bits, name, answer):
         cert.write_text(claim)
         for verifier in no, check:
             run(verifier, "--verify-proof", cert, source)
+        if record == full:
+            graph.write_text(run(check, "--compile-proof", cert, source))
+        assert run(lean, "--link-signed", bits, source, plan, record, graph) == claim
     return plan, boundary, (root, full, nonce, statement, proof)
 
 
@@ -57,6 +61,9 @@ with tempfile.TemporaryDirectory() as tmp:
     plan, short, first = prove(work / "solver", example, "8", name, chosen)
     other, second, _ = prove(work / "external", example, "8", name, external)
     assert plan.read_bytes() == other.read_bytes()
+    # Each graph checks against this query. The record fixes which
+    # accepted answer must appear in the graph.
+    run(lean, "--link-signed", "8", example, plan, short, work / "external" / "graph", reject=True)
     root, full, nonce, statement, proof = first
     run(replay, "--verify-projection", root, plan, second, nonce, statement, proof, reject=True)
     run(lean, "--link-signed", "16", example, plan, short, reject=True)
@@ -77,7 +84,13 @@ with tempfile.TemporaryDirectory() as tmp:
     for width in (8, 256):
         bits = str(width)
         b = 1 << (width - 1)
-        prove(work / bits, source, bits, "times", (-b, 1, -b))
+        ring, opened, _ = prove(work / bits, source, bits, "times", (-b, 1, -b))
+        # Both occurrences share a negative literal. Flipping its sign
+        # leaves the product equation true but changes the opened tuple.
+        graph = work / bits / "graph"
+        graph.write_text(graph.read_text().replace(f"int {-b}\n", f"int {b}\n"))
+        run(check, "--verify-proof", graph, source)
+        run(lean, "--link-signed", bits, source, ring, opened, graph, reject=True)
         values(source, bits, (-b + 1, -1, b - 1))
         values(source, bits, (b - 1, 1, b - 1))
         for bad in [(-b, -1, b), (-b, -1, -b), (-b - 1, 0, 0), (b, 0, 0)]:
@@ -94,6 +107,52 @@ with tempfile.TemporaryDirectory() as tmp:
     prove(work / "shared", source, "8", "square", (2, 2, 1, 9))
     for bad in [(3, 2, 1, 12), (2, 2, 2, 16), (2, 2, 1, 8), (2, 2, 1, 9, 0)]:
         values(source, "8", bad, reject=True)
+
+    # The answer is unchanged under all these edits. Declaration casts
+    # and the caller's repeated variables are significant even when their
+    # integer values agree. Bound variable names are irrelevant.
+    point = ("point : int -> int -> nat -> nat -> type = x y n z => "
+             "lt n 2 & not (lt x y) & not (ne y (of_nat (add n z))). "
+             "%query point A A _ 0.")
+    source.write_text(point)
+    folder = work / "point"
+    plan, short, _ = prove(folder, source, "8", "point", (0, 0, 0, 0))
+    graph, cert = folder / "graph", folder / "cert"
+    original = graph.read_text()
+    link = (lean, "--link-signed", "8", source, plan, short)
+    claim = run(*link)
+    source.write_text(point.replace("x y n z", "a b n z").replace("lt x y", "lt a b")
+                      .replace("ne y", "ne b").replace("A A", "B B"))
+    run(check, "--verify-proof", graph, source)
+    assert run(*link, graph) == claim
+    source.write_text(point)
+    # Signed zero is also a genuine int literal. Positive numeral syntax
+    # in an int argument elaborates to an application of of_nat.
+    for tuple_text in ("-0 -0 0 0", "0 (sub 1 1) (add 0 0) 0"):
+        cert.write_text(f"%check decide : (point {tuple_text}).")
+        graph.write_text(run(check, "--compile-proof", cert, source))
+        assert run(*link, graph) == claim
+
+    def reject_graph(text):
+        assert text != original
+        graph.write_text(text)
+        run(check, "--verify-proof", graph, source, reject=True)
+        run(*link, graph, reject=True)
+
+    variant = work / "variant.no"
+    for old, new in [("lt n 2", "int_lt n 2"), ("of_nat (add n z)", "int_add n z"),
+                     ("point", "other"), ("lt x y", "lt y x"), ("A A _ 0", "A B _ 0"),
+                     ("A A _ 0", "A A 0 _"), ("add n z", "mul n z")]:
+        variant.write_text(point.replace(old, new))
+        cert.write_text(claim.replace(old, new))
+        reject_graph(run(check, "--compile-proof", cert, variant))
+    for old, new in [("\nnum 0\n", "\nint 0\n"), ("\nvar 1\n", "\nvar 4\n"),
+                     ("\narrow w ", "\narrow 1 "), ("\ndecide\n", "\n"),
+                     ("\nquery ", "\ntype\nquery "), ("\nquery ", "\nnum 4\nquery ")]:
+        reject_graph(original.replace(old, new, 1))
+    reject_graph("".join(line for line in original.splitlines(True) if not line.startswith("not ")))
+    reject_graph(original + "decide\n")
+    assert run(*link) == claim
 
     source.write_text("same : nat -> int -> type = n i => not (ne (of_nat n) i). %query same _ _.\n")
     values(source, "8", (0, 0))

@@ -257,6 +257,35 @@ fn exact_cases(out: &mut String) {
     exact_case(out, self_read, "$boundary 1", true, &[]);
     exact_case(out, self_read, "$boundary", false, &[]);
 
+    // Carries in an odd number of limbs. The second add is a check of
+    // the recovered result, so both arithmetic paths see the same words.
+    let carry = "NO-NAT-1 48\nv\nv\nv\nadd 1 2 0\nadd 1 2 0\n";
+    exact_case(out, carry, "$boundary 4294967295 1", true, &[]);
+
+    // Write 2^512-1 as (2^256-1)(2^256+1). Squaring 2^256 leaves
+    // every low limb zero but sets the first excluded coefficient.
+    let mut high = vec![0; 9];
+    high[8] = 1;
+    let middle = no_numbers::decimal_limbs(high.clone());
+    high[0] = 1;
+    let before = no_numbers::decimal_limbs(vec![u32::MAX; 8]);
+    let after = no_numbers::decimal_limbs(high);
+    let all = no_numbers::decimal_limbs(vec![u32::MAX; 16]);
+    let product = "NO-NAT-1 512\nv\nv\nv\nmul 1 2 0\nmul 1 2 0\n";
+    exact_case(
+        out,
+        product,
+        &format!("$boundary {before} {after}"),
+        true,
+        &[],
+    );
+    for x in [&middle, &all] {
+        exact_case(out, product, &format!("$boundary {x} {x}"), false, &[]);
+    }
+    let sum = "NO-NAT-1 512\nv\nv\nv\nadd 1 2 0\n";
+    exact_case(out, sum, &format!("$boundary {all} 0"), true, &[]);
+    exact_case(out, sum, &format!("$boundary {all} 1"), false, &[]);
+
     // 1 and 2 are never read by a later gate. Both wait for declaration 0.
     let blocked = "NO-NAT-1 16\nv\nv\nv\nv\nk 5\nk 2\nadd 3 4 1\nmul 5 3 2\nadd 3 5 0\n";
     exact_controls(
@@ -432,7 +461,7 @@ fn sparse_cases(out: &mut String) {
 }
 
 #[test]
-#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak ExactPeak in formal"]
+#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak ExactPeak RecordLimbs in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,

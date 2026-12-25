@@ -96,12 +96,12 @@ private def facts (q : Query) := q.atoms.toList.filterMap (fact q)
 
 private theorem facts_ok {q a} (ok : Statement q a) (e) (mem : e ∈ facts q) :
     e.holds (read a) := by
-  obtain ⟨⟨x,y,lt,neg⟩,mt,hit⟩ := List.mem_filterMap.mp mem
+  obtain ⟨⟨x,y,_,lt,neg⟩,mt,hit⟩ := List.mem_filterMap.mp mem
   have cmp := ok.2.2 _ (Array.mem_toList_iff.mp mt)
-  dsimp [Atom.holds] at cmp
-  simp [fact,Option.bind_eq_some_iff] at hit
+  dsimp [Atom.holds,Atom.left,Atom.right] at cmp
+  simp [fact,Atom.left,Atom.right,Option.bind_eq_some_iff] at hit
   obtain ⟨l,h,r,g,rest⟩ := hit
-  have diff : (combine l r).eval (read a) = x.eval a + -y.eval a := by
+  have diff : (combine l r).eval (read a) = x.erase.eval a + -y.erase.eval a := by
     rw [eval_combine,expand_ok ok h,expand_ok ok g]
     simp [signed]
   split at rest <;> try contradiction

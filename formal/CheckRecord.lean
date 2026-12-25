@@ -8,7 +8,7 @@ import RuleReplay
 import CoreText
 import CompareText
 import AnswerSupport
-import SignedText
+import SignedGraph
 import Candidates
 
 private def run : List String → IO UInt32
@@ -95,9 +95,15 @@ def main (args : List String) : IO UInt32 := do
       return 0
     IO.eprintln "rejected signed assignment"
     return 1
-  if let ["--link-signed", width, source, ring, record] := args then
-    if let some text := No.SignedText.validate width (← IO.FS.readFile source)
-        (← IO.FS.readFile ring) (← IO.FS.readFile record) then
+  if let "--link-signed" :: width :: source :: ring :: record :: rest := args then
+    let file ← IO.FS.readFile source
+    let plan ← IO.FS.readFile ring
+    let values ← IO.FS.readFile record
+    let result ← match rest with
+      | [] => pure (No.SignedText.validate width file plan values)
+      | [graph] => do pure (No.SignedGraph.validate width file plan values (← IO.FS.readFile graph))
+      | _ => pure none
+    if let some text := result then
       IO.println text
       return 0
     IO.eprintln "rejected signed link"
@@ -234,7 +240,7 @@ def main (args : List String) : IO UInt32 := do
   if args.isEmpty || args.length % 2 != 0 then
     IO.eprintln "spine: no-lean --spine-plan SOURCE | no-lean --spine-values DAG SOURCE | no-lean --link-spine SOURCE PLAN RECORD"
     IO.eprintln "NO-EVENTS-2: no-lean --event-plan DAG SOURCE | no-lean --event-values ROWS DAG SOURCE | no-lean --link-events DAG SOURCE PLAN RECORD"
-    IO.eprintln "signed: no-lean --answer-support SOURCE | no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD"
+    IO.eprintln "signed: no-lean --answer-support SOURCE | no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD [GRAPH]"
     IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT] | no-lean --schedule PLAN [--recursive|--normalized]"
     return 2
   run args
