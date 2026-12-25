@@ -607,6 +607,57 @@ and challenge order. A succinct integer opening and a concrete
 Fiat–Shamir reduction remain open. The protocol makes no
 claimed security level or privacy guarantee.
 
+## Comparisons as ring equations
+
+The [Lean compiler](formal/Compare.lean) turns a bounded natural plan
+into a plan containing only addition, multiplication and equality.
+It keeps the original wire order, appends constants zero and one and
+allocates fresh wires in gate order. The plan depends only on the
+original statement. The auxiliary values enter the integer commitment
+before the transcript selects a prime.
+
+| Source | Equations | Auxiliary values |
+| --- | --- | ---: |
+| `x ≤ y` | `x + s = y` | 1 |
+| `x < y` | `x + d = y`, `1 + r = d` | 2 |
+| `x ≠ y` | `x + s = h`, `y + t = h`, `s*t = 0`, `s + t = d`, `1 + r = d` | 5 |
+
+All variables are bounded naturals. For disequality the zero product
+forces the common endpoint `h` to be the maximum, and the final
+successor forces a positive difference. Even when one operand is zero
+and the other is the largest word, no auxiliary needs another bit.
+
+```sh
+(cd formal && lake build no-check)
+cargo build --locked --release
+cargo build --locked --release --manifest-path proof/Cargo.toml
+d=$(mktemp -d)
+c=target/release/no
+k=formal/.lake/build/bin/no-check
+r=proof/target/release/no-replay
+p=examples/pythagoras.no
+"$c" --air 256 "$p" > "$d/plan"
+"$c" --air-witness 256 "$p" > "$d/record"
+"$k" --ring-plan "$d/plan" > "$d/ring"
+"$k" --ring-values "$d/plan" "$d/record" > "$d/full"
+sed '/^%query/,$d' "$p" > "$d/answer.no"
+echo 'result : triple 7 24 25 = decide.' >> "$d/answer.no"
+"$c" --core result "$d/answer.no" > "$d/answer.core"
+"$k" --link-ring "$d/answer.core" "$p" "$d/plan" "$d/ring" "$d/full"
+root=$("$r" --commit "$d/ring" "$d/full" "$d/nonce")
+public=$("$r" --prove-fri "$root" "$d/ring" "$d/full" "$d/nonce" "$d/proof")
+"$r" --verify-projection "$root" "$d/ring" "$d/full" "$d/nonce" "$public" "$d/proof"
+```
+
+The triangle has 11 ring gates after compilation. The proof still
+opens the entire integer record. Use the same verifier-generated
+plan bytes for the commitment and verification. `--link-ring`
+recomputes the expansion, checks the supplied plan by decoded
+equality, and reconstructs the original LF judgment from the same
+assignment. The file limits of 4,096 wires, 16,384 operations and
+256 KiB apply after expansion. The record command accepts one assignment.
+Recompute the projection bound on the new plan.
+
 ## Bounded arithmetic STARK
 
 Use public data. The STARK backends expose witness information.

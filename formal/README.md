@@ -313,6 +313,23 @@ coprime characteristics of the required size and sufficiently many of
 them relative to the public bound. It does not infer those hypotheses
 from one serialized proof.
 
+### Compiling comparisons into equations
+
+[Compare.lean](Compare.lean) gives the executable compiler and proves
+`compile_iff` for every prepared input at positive width. An expanded
+record passes exactly when the original passes and the additional
+values equal the unique prescribed suffix. The proof preserves the
+original wire numbers and covers saturation at the word limit.
+[CompareLink.lean](CompareLink.lean) transfers the sampled-trace theorem
+to that original record. Its `no_side` theorem discharges all side
+comparison requirements of the compiled gates.
+
+[CompareText.lean](CompareText.lean) checks serialization by decoding the
+result. It also checks the ring plan against the independently compiled
+one and connects the full assignment to the original scalar LF evidence.
+For reproduction see [the command sequence](../PROOFS.md#comparisons-as-ring-equations)
+or run `python3 tests/ring.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check`.
+
 ### Executable term checker
 
 The same binary accepts `NO-TERM-1` and the corresponding instruction
@@ -493,6 +510,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Selector.one_hot](Selector.lean) | Boolean flags and the Boolean idle complement select at most one opcode when small counts embed injectively. | [Opcode flags](../proof/src/search/term.rs) |
 | [No.StackAir.accepted](StackAir.lean) | Selected per-slot field updates enforce stack operations and resource masks. | [Additive stack](Stack.lean) |
 | [No.StackSignals.evidence](StackSignals.lean) | The 12-slot transition equations, boundary conditions and public type assumptions imply an accepted postfix witness. | [Field transitions](../proof/src/search/term.rs) |
+| [No.Compare.compile_iff](Compare.lean) | Every prepared satisfying record has exactly one bounded extension satisfying the ring equations. | [Width and mutation tests](../tests/ring.py) |
+| [No.Compare.frequent_evidence](CompareLink.lean) | Under the same sampled-trace conditions for the expanded plan, the original arithmetic LF link succeeds. | [Reconstruction](CompareText.lean) |
 | [No.ArithmeticLink.text_sound and frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Text reader](ArithmeticText.lean) |
 | [No.TermLink.physical_compact and physical_masks](TermLink.lean) | Both physical stack models imply closed LF evidence after restoring the public telescope. | [Link tests](../tests/core.py) |
 | [No.TermLink.sound](LinkedText.lean) | Linked acceptance ties the graph's decoded claim and syntax to the reconstructed instruction stream. | [Swap replay](../PROOFS.md) |

@@ -3,6 +3,7 @@ import ArithmeticText
 import BoardText
 import CoverageText
 import CoreText
+import CompareText
 
 private def run : List String → IO UInt32
   | [] => return 0
@@ -21,6 +22,25 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--link-ring", graph, source, original, expanded, inputs] := args then
+    if No.Compare.linkText (← IO.FS.readFile graph) (← IO.FS.readFile source)
+        (← IO.FS.readFile original) (← IO.FS.readFile expanded) (← IO.FS.readFile inputs) then
+      IO.println "accept ring link"
+      return 0
+    IO.eprintln "rejected ring link"
+    return 1
+  if let ["--ring-plan", file] := args then
+    if let some s := No.Compare.planText (← IO.FS.readFile file) then
+      IO.print s
+      return 0
+    IO.eprintln "invalid plan or expanded plan exceeds capacity"
+    return 1
+  if let ["--ring-values", file, input] := args then
+    if let some s := No.Compare.recordText (← IO.FS.readFile file) (← IO.FS.readFile input) then
+      IO.print s
+      return 0
+    IO.eprintln "invalid plan, capacity or assignment"
+    return 1
   if let ["--link-relation", graph, source, plan, inputs] := args then
     if No.ArithmeticLink.validateText (← IO.FS.readFile graph) (← IO.FS.readFile source)
         (← IO.FS.readFile plan) (← IO.FS.readFile inputs) then
@@ -74,6 +94,6 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --link-relation GRAPH SOURCE PLAN RECORD | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
+    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --ring-plan PLAN | no-check --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-check --ring-values PLAN RECORD | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --link-relation GRAPH SOURCE PLAN RECORD | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
     return 2
   run args

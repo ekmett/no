@@ -44,6 +44,7 @@ jobs:
           python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-check
           cargo build --locked --release --manifest-path proof/Cargo.toml
           python3 tests/record.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
+          python3 tests/ring.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
       - name: Check the same exported witnesses with Lean and the comparison prover
         run: |
           cargo build --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof

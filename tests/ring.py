@@ -1,0 +1,120 @@
+"""Exercise Lean comparison lowering against the late-characteristic verifier."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+no, replay, lean = (Path(x).resolve() for x in sys.argv[1:])
+examples = Path(__file__).resolve().parents[1]/"examples"
+verified = 0
+rejected = 0
+
+
+def run(*args, bad=False):
+    global rejected
+    result = subprocess.run(args,text=True,capture_output=True,timeout=30)
+    if bad:
+        rejected += 1
+        expected = "reject\n" if args[0] == lean and args[1] == expanded else ""
+        assert result.returncode == 1 and result.stdout == expected,(args,result)
+    else:
+        assert result.returncode == 0,(args,result)
+    return result.stdout
+
+
+def values(*xs):
+    return "$values " + " ".join(map(str,xs)) + "\n"
+
+
+def compile_plan(text):
+    original.write_text(text)
+    result = run(lean,"--ring-plan",original)
+    assert result.startswith("NO-NAT-1 ")
+    assert {line.split()[0] for line in result.splitlines()[1:]} <= {"add","mul","eq","v","k"}
+    expanded.write_text(result)
+    return result
+
+
+def lift(text, bad=False):
+    record.write_text(text)
+    return run(lean,"--ring-values",original,record,bad=bad)
+
+
+def proof(text):
+    global verified
+    full.write_text(text)
+    assert "accept B=" in run(lean,expanded,full)
+    nonce = root/f"nonce{verified}"
+    proof_file = root/f"proof{verified}"
+    digest = run(replay,"--commit",expanded,full,nonce).strip()
+    public = run(replay,"--prove-fri",digest,expanded,full,nonce,proof_file).strip()
+    assert "verified sampled projection" in run(
+        replay,"--verify-projection",digest,expanded,full,nonce,public,proof_file)
+    verified += 1
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    original,expanded,record,full,definition,graph = [
+        root/name for name in ["plan","ring","original","full","ground.no","claim"]]
+    for width in range(16,513,16):
+        maximum = 2**width-1
+        text = f"NO-NAT-1 {width}\nv\nv\nle 0 1\nlt 0 1\nne 0 1\nne 1 0\nle 1 1\n"
+        result = compile_plan(text)
+        assert result.count("mul ") == 2
+        expected = values(0,maximum,maximum,maximum,maximum-1,
+                          maximum,0,maximum,maximum,maximum-1,
+                          0,maximum,maximum,maximum,maximum-1,0)
+        assert lift(values(0,maximum)) == expected
+        full.write_text(expected)
+        assert "accept B=" in run(lean,expanded,full)
+        if width in (16,256,512):
+            proof(expected)
+            lift(values(maximum,0),bad=True)
+            lift(values(0,0),bad=True)
+            lift(values(0,maximum+1),bad=True)
+            lift(values(0,maximum)*2,bad=True)
+            nums = list(map(int,expected.split()[1:]))
+            for i in range(2,len(nums)):
+                corrupted = nums.copy()
+                corrupted[i] ^= 1
+                full.write_text(values(*corrupted))
+                run(lean,expanded,full,bad=True)
+                run(replay,expanded,full,bad=True)
+    # Without the zero product, equal inputs with both slacks nonzero
+    # can pass all additions. The canonical expansion rejects that row.
+    diseq = compile_plan("NO-NAT-1 16\nv\nv\nne 0 1\n")
+    lift(values(3,3),bad=True)
+    full.write_text(values(3,3,1,1,4,2,1))
+    run(lean,expanded,full,bad=True)
+    expanded.write_text("".join(line for line in diseq.splitlines(True)
+                                if not line.startswith("mul ")))
+    assert "accept B=" in run(lean,expanded,full)
+    # Exceed the wire budget only after expansion.
+    original.write_text("NO-NAT-1 16\n"+"v\n"*4096+"lt 0 1\n")
+    run(lean,"--ring-plan",original,bad=True)
+    run(lean,"--ring-values",original,record,bad=True)
+
+    source = examples/"pythagoras.no"
+    plan = run(no,"--air","256",source)
+    ir = compile_plan(plan)
+    first = lift(values(7,24,625,49,576,625))
+    other = lift(values(15,20,625,225,400,625))
+    assert first == values(7,24,625,49,576,625,6,17,23,0,17,16)
+    prefix = source.read_text().split("%query")[0]
+    for args,own,wrong in [("7 24",first,other),("15 20",other,first)]:
+        definition.write_text(prefix+f"answer : triple {args} 25 = decide.")
+        graph.write_text(run(no,"--core","answer",definition))
+        proof(own)
+        cmd = [lean,"--link-ring",graph,source,original,expanded,full]
+        assert run(*cmd) == "accept ring link\n"
+        full.write_text(wrong)
+        run(*cmd,bad=True)
+        full.write_text(own)
+        # This extra gate is true but it changes the compiled statement.
+        expanded.write_text(ir+"eq 0 0\n")
+        assert "accept B=" in run(lean,expanded,full)
+        run(*cmd,bad=True)
+        expanded.write_text(ir)
+
+print(f"Ring lowering: 32 widths, {verified} late-field checks, {rejected} negative controls")
