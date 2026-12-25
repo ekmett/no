@@ -81,6 +81,117 @@ theorem Ix.eval_normal (ρ : Env) (x : Ix) : eval ρ x.normal = eval ρ x := by
     split <;> first | rfl | simp_all [eval]
   | _ => rfl
 
+-- Arguments are supplied in source order. The rightmost binder
+-- occupies de Bruijn slot zero. The ambient environment follows.
+def extend (xs : List α) (env : Nat → α) : Nat → α :=
+  xs.foldl (fun prior x => Core.cons x prior) env
+
+theorem extend_append (xs ys : List α) (env : Nat → α) :
+    extend (xs ++ ys) env = extend ys (extend xs env) := by
+  simp only [extend,List.foldl_append]
+
+theorem extend_snoc (xs : List α) (x : α) (env : Nat → α) :
+    extend (xs ++ [x]) env = Core.cons x (extend xs env) := by
+  rw [extend_append]
+  rfl
+
+theorem extend_map (f : α → β) (xs : List α) (env : Nat → α) :
+    f ∘ extend xs env = extend (xs.map f) (f ∘ env) := by
+  induction xs generalizing env with
+  | nil => rfl
+  | cons x xs ih =>
+    change f ∘ extend xs (Core.cons x env) = extend (xs.map f) (Core.cons (f x) (f ∘ env))
+    rw [ih]
+    congr 1
+    funext i
+    cases i <;> rfl
+
+theorem extend_outer (xs : List α) (env : Nat → α) (i : Nat) :
+    extend xs env (i + xs.length) = env i := by
+  induction xs generalizing env i with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.length_cons,← Nat.add_assoc,Nat.add_right_comm]
+    exact ih (Core.cons x env) (i+1)
+
+-- A renaming under the telescope fixes its local slots. The number
+-- of local slots is independent of the expressions supplied later.
+def liftMany : Nat → (Nat → Nat) → Nat → Nat
+  | 0,ν => ν
+  | n+1,ν => Core.liftIndex (liftMany n ν)
+
+theorem liftMany_id (n) : liftMany n id = id := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [liftMany,ih]
+    funext i
+    cases i <;> rfl
+
+theorem liftMany_comp (n f g) : liftMany n f ∘ liftMany n g = liftMany n (f ∘ g) := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    funext i
+    cases i with
+    | zero => rfl
+    | succ i => exact congrArg Nat.succ (congrFun ih i)
+
+theorem liftMany_lt {n i : Nat} (ν : Nat → Nat) (lt : i < n) : liftMany n ν i = i := by
+  induction n generalizing i with
+  | zero => contradiction
+  | succ n ih =>
+    cases i with
+    | zero => rfl
+    | succ i => exact congrArg Nat.succ (ih (Nat.lt_of_succ_lt_succ lt))
+
+theorem extend_lift (xs : List α) (env : Nat → α) (ν : Nat → Nat) :
+    extend xs env ∘ liftMany xs.length ν = extend xs (env ∘ ν) := by
+  rw [← List.reverse_reverse xs]
+  generalize xs.reverse = ys
+  induction ys with
+  | nil => rfl
+  | cons y ys ih =>
+    rw [List.reverse_cons,extend_snoc,extend_snoc,List.length_append,List.length_singleton,liftMany]
+    funext i
+    cases i with
+    | zero => rfl
+    | succ i => exact congrFun ih i
+
+def boundIndices (n : Nat) := (List.range n).reverse.map Ix.var
+
+@[simp] theorem boundIndices_length (n : Nat) : (boundIndices n).length = n := by
+  simp [boundIndices]
+
+theorem boundIndices_rename (n : Nat) (ν : Nat → Nat) :
+    (boundIndices n).map (replace (Ix.var ∘ liftMany n ν)) = boundIndices n := by
+  simp only [boundIndices,List.map_map]
+  apply List.map_congr_left
+  intro i hi
+  rw [List.mem_reverse,List.mem_range] at hi
+  simp [replace,liftMany_lt ν hi]
+
+theorem extend_formals (xs : List α) (env : Nat → α) :
+    (List.range xs.length).reverse.map (extend xs env) = xs := by
+  rw [← List.reverse_reverse xs]
+  generalize xs.reverse = ys
+  induction ys with
+  | nil => rfl
+  | cons y ys ih =>
+    rw [List.reverse_cons,List.length_append,List.length_singleton,List.range_succ_eq_map,
+      List.reverse_cons,extend_snoc,List.map_append,← List.map_reverse,List.map_map]
+    exact congrArg (· ++ [y]) ih
+
+theorem boundIndices_eval (xs : List Nat) (ρ : Env) :
+    (boundIndices xs.length).map (eval (extend xs ρ)) = xs := by
+  rw [boundIndices,List.map_map]
+  exact extend_formals xs ρ
+
+theorem boundIndices_replace (xs : List Ix) (σ : Nat → Ix) :
+    (boundIndices xs.length).map (replace (extend xs σ)) = xs := by
+  rw [boundIndices,List.map_map]
+  exact extend_formals xs σ
+
 mutual
   inductive Ty where
     | base (a : Core.Ty)
@@ -157,6 +268,7 @@ mutual
 end
 
 def map (σ : Nat → Ix) := mixed σ Ty.tvar
+def instMany (b : Ty) (xs : List Ix) := map (extend xs Ix.var) b
 def inst (b : Ty) (x : Ix) := map (Core.cons x Ix.var) b
 def instTy (b a : Ty) := mixed Ix.var (Core.cons a Ty.tvar) b
 
@@ -292,6 +404,13 @@ mutual
     | ty a xs => simp only [Args.renAll,Args.mixed,mixed_ren hx ht a,args_mixed_ren hx ht xs]
   termination_by structural xs
 end
+
+theorem instMany_weaken (b : Ty) (xs : List Ix) :
+    instMany (ren (· + xs.length) id b) xs = b :=
+  mixed_ren (ν:=(· + xs.length)) (μ:=id) (σ:=extend xs Ix.var) (τ:=Ty.tvar)
+    (extend_outer xs Ix.var) (fun _ => rfl) b
+
+theorem instMany_single (b : Ty) (x : Ix) : instMany b [x] = inst b x := rfl
 
 theorem inst_weaken (b : Ty) (x : Ix) : inst (weaken b) x = b := by
   unfold inst map weaken
@@ -598,13 +717,25 @@ theorem substitute (v R ρ σ a) (δ : Props := v) (μ : Motives := noMotives) :
     holds v R ρ (map σ a) δ μ ↔ holds v R (eval ρ ∘ σ) a δ μ :=
   mixed_ok v R ρ δ μ σ Ty.tvar a
 
+theorem renAll_id (a : Ty) : renAll id id id a = a := by
+  have undo (b) : mixed Ix.var Ty.tvar (renAll id id id b) = b :=
+    mixed_ren (fun _ => rfl) (fun _ => rfl) b
+  rw [← undo (renAll id id id a),renAll_comp]
+  exact undo a
+
+@[simp] theorem instMany_nil (b : Ty) : instMany b [] = b := by
+  have eq := instMany_weaken b []
+  change instMany (renAll id id id b) [] = b at eq
+  rwa [renAll_id] at eq
+
+theorem instantiate_many (v R ρ b xs) (δ : Props := v) (μ : Motives := noMotives) :
+    holds v R ρ (instMany b xs) δ μ ↔ holds v R (extend (xs.map (eval ρ)) ρ) b δ μ := by
+  rw [instMany,substitute v R ρ _ b δ μ,extend_map]
+  rfl
+
 theorem instantiate (v R ρ b x) (δ : Props := v) (μ : Motives := noMotives) :
-    holds v R ρ (inst b x) δ μ ↔ holds v R (Core.cons (eval ρ x) ρ) b δ μ := by
-  rw [inst,substitute v R ρ _ b δ μ]
-  have eq : eval ρ ∘ Core.cons x Ix.var = Core.cons (eval ρ x) ρ := by
-    funext i
-    cases i <;> rfl
-  rw [eq]
+    holds v R ρ (inst b x) δ μ ↔ holds v R (Core.cons (eval ρ x) ρ) b δ μ :=
+  instantiate_many v R ρ b [x] δ μ
 
 theorem instantiate_ty (v R ρ δ b a) (μ : Motives := noMotives) :
     holds v R ρ (instTy b a) δ μ ↔ holds v R ρ b (Core.cons (holds v R ρ a δ μ) δ) μ := by
@@ -781,6 +912,10 @@ example : instMotive
 #print axioms substitute_both
 #print axioms substitute
 #print axioms weakening_ty
+#print axioms boundIndices_eval
+#print axioms boundIndices_replace
+#print axioms instMany_weaken
+#print axioms instantiate_many
 #print axioms instantiate
 #print axioms instantiate_ty
 #print axioms nat_arrow

@@ -47,13 +47,27 @@ theorem normal_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (normal a).fitsIn m 
   apply (ty_scope ..).mpr
   rw [← normal_renAll,(ty_scope ..).mp h]
 
-theorem inst_fits {b : Ty} {x : Ix} {m u n}
-    (body : b.fitsIn m u (n+1)) (arg : x.fits n) : (inst b x).fitsIn m u n := by
-  have closed := (ty_scope ..).mp body
-  rw [raise] at closed
-  apply (ty_scope ..).mpr
-  rw [← inst_rename,closed,(ix_scope ..).mp arg]
+theorem raise_add (n k) : raise (n+k) = liftMany k (raise n) := by
+  induction k with
+  | zero => rfl
+  | succ k ih => rw [← Nat.add_assoc,raise,liftMany,ih]
 
+theorem instMany_fits {b : Ty} {xs : List Ix} {m u n}
+    (body : b.fitsIn m u (n+xs.length)) (args : ∀ x ∈ xs, x.fits n) :
+    (instMany b xs).fitsIn m u n := by
+  have closed := (ty_scope ..).mp body
+  rw [raise_add] at closed
+  have scopedArgs : xs.map (replace (Ix.var ∘ raise n)) = xs := by
+    conv => rhs; rw [← List.map_id xs]
+    exact List.map_congr_left fun x mem => (ix_scope ..).mp (args x mem)
+  apply (ty_scope ..).mpr
+  rw [← instMany_rename,closed,scopedArgs]
+
+theorem inst_fits {b : Ty} {x : Ix} {m u n}
+    (body : b.fitsIn m u (n+1)) (arg : x.fits n) : (inst b x).fitsIn m u n :=
+  instMany_fits (xs:=[x]) body (by simpa using arg)
+
+#print axioms instMany_fits
 #print axioms normal_fits
 #print axioms inst_fits
 end No.Index.Scope

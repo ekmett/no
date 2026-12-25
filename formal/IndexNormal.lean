@@ -77,13 +77,22 @@ theorem mixed_weaken (σ τ b) :
     (fun _ => rfl) (fun _ => rfl) b
 
 
+theorem instMany_rename (ν μ κ b) (xs : List Ix) :
+    instMany (renAll (liftMany xs.length ν) μ κ b) (xs.map (replace (Ix.var ∘ ν))) =
+      renAll ν μ κ (instMany b xs) := by
+  unfold instMany map
+  apply mixed_square
+  · have agree : extend (xs.map (replace (Ix.var ∘ ν))) Ix.var ∘ liftMany xs.length ν =
+        replace (Ix.var ∘ ν) ∘ extend xs Ix.var := by
+      rw [extend_map]
+      simpa only [List.length_map] using extend_lift (xs.map (replace (Ix.var ∘ ν))) Ix.var ν
+    exact congrFun agree
+  · intro i; rfl
+
 theorem inst_rename (ν μ κ b x) :
     inst (renAll (Core.liftIndex ν) μ κ b) (replace (Ix.var ∘ ν) x) =
-      renAll ν μ κ (inst b x) := by
-  unfold inst map
-  apply mixed_square
-  · intro i; cases i <;> rfl
-  · intro i; rfl
+      renAll ν μ κ (inst b x) :=
+  instMany_rename ν μ κ b [x]
 
 mutual
   theorem motives_square {π π' : Nat → Ty} {ν μ κ κ' : Nat → Nat}
@@ -198,26 +207,39 @@ mutual
   termination_by structural xs
 end
 
+theorem normal_instMany (b xs) : normal (instMany (normal b) xs) = normal (instMany b xs) :=
+  normal_mixed (σ:=extend xs Ix.var) (fun _ => rfl) Ty.tvar b
+
 theorem normal_inst (b x) : normal (inst (normal b) x) = normal (inst b x) :=
-  normal_mixed (σ:=Core.cons x Ix.var) (fun _ => rfl) Ty.tvar b
+  normal_instMany b [x]
 
 theorem normal_instTy (b x) : normal (instTy (normal b) x) = normal (instTy b x) :=
   normal_mixed (σ:=Ix.var) (fun _ => rfl) (Core.cons x Ty.tvar) b
 
 
-theorem normal_inst_arg (b : Ty) (x : Ix) :
-    normal (inst b x.normal) = normal (inst b x) := by
-  rw [←normal_inst b x.normal]
+theorem normal_instMany_args (b : Ty) (xs : List Ix) :
+    normal (instMany b (xs.map Ix.normal)) = normal (instMany b xs) := by
+  rw [← normal_instMany b (xs.map Ix.normal)]
   apply normal_mixed
-  intro i
-  cases i with
-  | zero => exact Ix.normal_idem x
-  | succ => rfl
+  have eq : Ix.normal ∘ extend (xs.map Ix.normal) Ix.var = Ix.normal ∘ extend xs Ix.var := by
+    rw [extend_map,extend_map,List.map_map]
+    simp only [Function.comp_def,Ix.normal_idem]
+  exact congrFun eq
+
+theorem normal_inst_arg (b : Ty) (x : Ix) :
+    normal (inst b x.normal) = normal (inst b x) :=
+  normal_instMany_args b [x]
+
+theorem instMany_congr {b c : Ty} {xs ys : List Ix}
+    (family : normal b = normal c) (indices : xs.map Ix.normal = ys.map Ix.normal) :
+    normal (instMany b xs) = normal (instMany c ys) := by
+  rw [← normal_instMany_args b xs,indices,← normal_instMany b,family,
+    normal_instMany,normal_instMany_args]
 
 theorem inst_congr {b c : Ty} {x y : Ix}
     (family : normal b = normal c) (index : x.normal = y.normal) :
-    normal (inst b x) = normal (inst c y) := by
-  rw [← normal_inst_arg b x,index,← normal_inst b, family,normal_inst,normal_inst_arg]
+    normal (inst b x) = normal (inst c y) :=
+  instMany_congr (xs:=[x]) (ys:=[y]) family (by simp [index])
 
 mutual
   theorem normal_motives (π : Nat → Ty) (a : Ty) :
@@ -259,7 +281,16 @@ theorem normal_instMotive (b p) :
     normal (instMotive (normal b) p) = normal (instMotive b p) :=
   normal_motives (Core.cons p (fun i => .motive i (.var 0))) b
 
+-- The first actual is open, so the nested natural binder must shift it.
+-- The second actual occupies the nearer slot and folds independently.
+example : normal (instMany (.pi .one (.ne (.var 2) (.var 1)))
+    [.var 0,.add (.lit 2) (.lit 3)]) = .pi .one (.ne (.var 1) (.lit 5)) := rfl
+
+#print axioms instMany_rename
+#print axioms normal_instMany
+#print axioms normal_instMany_args
 #print axioms normal_inst
+#print axioms instMany_congr
 #print axioms inst_congr
 #print axioms normal_instTy
 #print axioms normal_instMotive
