@@ -654,9 +654,23 @@ independent finite bounds. The join restores every live pin by original
 wire ID and checks the complete record.
 
 Only exhaustion supplies a complete local table, including an empty one.
-[Lean](formal/Separator.lean) proves the guarded change of value preserves
-completions and transfers conditional exclusions within an observation
-class. A reused projection alone cannot justify reusing a table.
+[Guarded updates](formal/Separator.lean) preserve completions and transfer
+conditional exclusions within an observation class. A reused projection
+alone cannot justify reusing a table.
+
+[The component proof](formal/ComponentRows.lean) assumes each local table
+contains every valid reconstructed row exactly once. Restoring a clamped
+pin is reversible at each row index. An edit in an unrelated component
+leaves every row of this table unchanged. A disconnected component can
+retain its private choices at a new separator value.
+
+A cursor chooses one row index in each component. An empty table rules
+out that separator value. A successful test with no private choices
+contributes one empty row. Given distinct separator candidates covering
+the solutions, each checked assignment satisfying the pins has exactly
+one candidate and cursor. Several cursors can still give the same visible
+arguments. The theorem leaves Rust's traversal, local exhaustion and
+reconstruction from the stored choice columns to be verified.
 
 On the product examples above with `H` from 16 through 23, clamping
 reduced component searches from 179 to 95 for `X*(X+1)`, from 72 to 16

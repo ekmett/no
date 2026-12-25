@@ -773,6 +773,37 @@ mod tests {
     }
 
     #[test]
+    fn projected_keys_keep_every_private_witness() {
+        // The square guard has no private choices. At S=1 it contributes
+        // no row, elsewhere one empty row. The two sums contribute all
+        // ordered pairs independently, even when only S and H are visible.
+        let text = "%rule split : between 0 3 S -> S*S!=1 ->
+                    between 0 3 I -> between 0 3 U -> I<H -> S=I+U ->
+                    between 0 3 J -> between 0 3 V -> S=J+V -> pair S H.
+                    %query pair _ _.";
+        let mut kernel = Kernel::new(100_000);
+        let mut parser = discovery::parser(text).unwrap();
+        parser.run(&mut kernel, false).unwrap();
+        let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let mut p = kernel.pool().clone();
+        let mut plan = graph.separator(&mut p, 16, 0, &mut 100_000).unwrap();
+        for h in [4usize, 5, 1, 0, 6] {
+            let mut records = std::collections::HashSet::new();
+            let mut counts = [0; 4];
+            plan.enumerate(&[(1, &h.to_string())], false, &mut 100_000, |_, row| {
+                assert!(records.insert(row.to_vec()));
+                assert_eq!(row[graph.boundary[1]].index_value(), Some(h));
+                counts[row[graph.boundary[0]].index_value().unwrap()] += 1;
+            })
+            .unwrap();
+            for (s, &count) in counts.iter().enumerate() {
+                let expected = if s == 1 { 0 } else { h.min(s + 1) * (s + 1) };
+                assert_eq!(count, expected, "s={s} h={h}");
+            }
+        }
+    }
+
+    #[test]
     fn fuel_bounds_one_traversal() {
         // A literal equality settles S early. The product admits a private
         // split, including many different partitions with the same support.

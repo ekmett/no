@@ -381,7 +381,7 @@ def Guarded (p : Plan) (gs : List Gate) (pins : Pins) (i : Nat) (a : Interval) :
 theorem Guarded.transport {gs pins i a v w}
     (guards : Guarded p gs pins i a) (slot : p.slots[i]? = some none)
     (bound : w i < 2^p.width) (agree : ∀ j, j ≠ i → w j = v j)
-    (same : a.observe (v i) = a.observe (w i))
+    (same : Reads gs i → a.observe (v i) = a.observe (w i))
     (fits : Fits p v) (ok : Accept gs v) (fixed : Pinned pins v) :
     Fits p w ∧ Accept gs w := by
   constructor
@@ -398,11 +398,35 @@ theorem Guarded.transport {gs pins i a v w}
     have mem := support v fits ok fixed
     have left := Interval.observe_order mem (v i)
     have right := Interval.observe_order mem (w i)
-    rw [same] at left
+    rw [same ⟨g,hg,read⟩] at left
     have peer := agree j ne
     rcases kind with rfl | rfl | rfl | rfl | rfl | rfl <;>
       simp only [Gate.holds] at old ⊢ <;> omega
   exact (congr_gate g (fun j hj => agree j (by rintro rfl; exact read hj))).mpr old
+
+def replace (v : Values) (i x : Nat) : Values := fun j => if j = i then x else v j
+
+theorem Pinned.cons {i x pins v} :
+    Pinned ((i,x) :: pins) v ↔ v i = x ∧ Pinned pins v := by
+  simp [Pinned]
+
+-- Every coordinate except the live pin stays fixed. Replacing its
+-- observed value with the original value is invertible on pinned rows.
+theorem Guarded.repin {gs pins i a x y v}
+    (guards : Guarded p gs pins i a) (slot : p.slots[i]? = some none)
+    (fresh : ∀ q ∈ pins, q.1 ≠ i) (bound : y < 2^p.width)
+    (same : Reads gs i → a.observe x = a.observe y)
+    (fits : Fits p v) (ok : Accept gs v) (fixed : Pinned ((i,x) :: pins) v) :
+    let w := replace v i y
+    Fits p w ∧ Accept gs w ∧ Pinned ((i,y) :: pins) w ∧ replace w i x = v := by
+  obtain ⟨raw,kept⟩ := Pinned.cons.mp fixed
+  have agree : ∀ j, j ≠ i → replace v i y j = v j := fun j ne => by simp [replace,ne]
+  obtain ⟨fit,valid⟩ := guards.transport slot (w := replace v i y) (by simpa [replace])
+    agree (fun h => by simpa [replace,raw] using same h) fits ok kept
+  refine ⟨fit,valid,Pinned.cons.mpr ⟨by simp [replace],?_⟩,?_⟩
+  · exact fun q h => (agree _ (fresh q h)).trans (kept q h)
+  · funext j
+    by_cases eq : j = i <;> simp [replace,eq,raw]
 
 -- In particular, a completely exhausted empty table yields the constant
 -- False conclusion. An unfinished search supplies no such premise.
@@ -413,19 +437,8 @@ theorem Conditional.reobserve {gs pins i a x y cut test}
     (bound : x < 2^p.width) (same : a.observe y = a.observe x) :
     Conditional p gs ((i,y) :: pins) cut test := by
   intro v fits ok fixed
-  let w : Values := fun j => if j = i then x else v j
-  have agree : ∀ j, j ≠ i → w j = v j := fun j ne => by simp [w,ne]
-  have raw : v i = y := fixed (i,y) (by simp)
-  have atPin : w i = x := by simp [w]
-  have kept : Pinned pins v := fun q h => fixed q (List.mem_cons_of_mem _ h)
-  obtain ⟨fit,valid⟩ := guards.transport slot (w := w) (by rwa [atPin])
-    agree (by rwa [atPin,raw]) fits ok kept
-  rw [← agree cut other]
-  apply reason w fit valid
-  intro q h
-  rcases List.mem_cons.mp h with rfl | member
-  · exact atPin
-  · exact (agree _ (fresh _ member)).trans (kept _ member)
+  obtain ⟨fit,valid,updated,_⟩ := guards.repin slot fresh bound (fun _ => same) fits ok fixed
+  simpa [replace,other] using reason _ fit valid updated
 
 -- Absence on just the observed binding transfers to every supplied
 -- value in its class. In particular this does not permit removing a pin.
@@ -641,6 +654,7 @@ theorem skipped_tile {stride lane tile base hole : Nat}
 #print axioms Interval.observe_fits
 #print axioms Interval.observe_idem
 #print axioms Guarded.transport
+#print axioms Guarded.repin
 #print axioms Guarded.empty
 #print axioms Conditional.reobserve
 #print axioms Partition.unique
