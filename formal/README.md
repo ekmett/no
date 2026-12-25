@@ -582,12 +582,20 @@ using the original graph and the generated handler type. The controls
 include two well-typed alternatives that swap erased arguments or
 change only an arrow grade.
 
-[CaseOpen.lean](CaseOpen.lean) compares the same immediate step below
-a common prefix of lambdas. `observed_under` derives the registered
-case step and both type conversions from the input link and the output
-comparison. `linked_under` uses an independent link for the output
-graph to certify both terms at the same source goal with equal usage
-runs. The root theorem derives output evidence from the input alone.
+[CaseOpen.lean](CaseOpen.lean) covers the same ordinary case below
+any prefix of checked lambdas. `linked_under` needs only the input link.
+`witnessed_under` starts with checked event rows and the source graph.
+Both derive evidence for the immediate reduct at the original goal.
+The mixed proof weakens the open result under each constructor field,
+so a result such as `p n` keeps the enclosing motive and natural index.
+Replaying the actual operands preserves the run on every budget, which
+allows each enclosing linear binder to discharge its own slot.
+
+`observed_under` compares that certified term with a separate Rust
+output graph. Where independent annotation succeeds, `compared_under`
+also checks a second link. The tests include a projected inline handler
+whose immediate output cannot be annotated independently and a motive
+replacement that agrees at the chosen index but changes the operand.
 
 From the repository root, run the comparison with
 
@@ -597,7 +605,7 @@ cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
 
-The theorem assumes agreement with the expanded output on a particular
+The comparison checks agreement with the Rust output on each supplied
 input. Conversion inside type arguments, preservation under arbitrary
 evaluation contexts and refinement of both Rust evaluators remain open.
 
@@ -1705,7 +1713,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
-| [No.EventText.observed_reduct](CaseReduct.lean) and [linked_under](CaseOpen.lean) | A matching graph expands to the immediate method application. Under lambdas a separate output proof verifies its typing. | [Actual Rust method selection](../tests/bench/method.rs) |
+| [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs for a registered ordinary case step beneath a lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

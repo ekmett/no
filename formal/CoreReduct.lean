@@ -1,11 +1,11 @@
 import CaseFlow
-import Levels
 
-/- In a Core signature a saturated ordinary case consumes just a result
-   type, its subject, and the handler tuple. Transfer the typed operand
-   spine to the selected handler without re-inferring any operand. -/
+/- A saturated Core case consumes just a result type, its subject and
+   the handler tuple. Transfer the checked operand spine to the selected
+   handler in the scope of the original type and object binders. -/
 namespace No.EventText.CoreReduct
 open Core Usage
+open Kernel (Grade)
 open Explicit (Raw readTy under typeCount)
 open Eliminators (telescope spine apps)
 open Quantitative (flow arg)
@@ -14,16 +14,20 @@ variable {s : Signature} {g : Graph} {h : Header}
 
 -- A reduct is a term over actual graph subexpressions. Each projection
 -- and application is witnessed by the corresponding evidence node.
-inductive Represents (s : Signature) (g : Graph) : Raw → Evidence → Prop where
-  | source {n i x e} : g.expand n i = some x →
-      CheckEvents.Reads (g.statement s) [] i e → Represents s g x e
-  | fst {h e b} : Represents s g h e → Represents s g (.proj true h) (.fst b e)
-  | snd {h e a} : Represents s g h e → Represents s g (.proj false h) (.snd a e)
-  | app {f x e a q u} : Represents s g f e → Represents s g x u →
-      Represents s g (.app f x) (.app q a e u)
-  | inst {f e n i x b a} : Represents s g f e → g.expand n i = some x →
-      (g.statement s).argument [] i = some a →
-      Represents s g (.app f x) (.elimTy b a e)
+inductive At (s : Signature) (g : Graph) : Explicit.Ctx → Raw → Evidence → Prop where
+  | source {cs n i x e} : g.expand n i = some x →
+      CheckEvents.Reads (g.statement s) cs i e → At s g cs x e
+  | lam {a cs t e} : At s g (some a :: cs) t e → At s g cs (.lam t) (.lam e)
+  | intro {cs t e} : At s g (under cs) t e → At s g cs (.lam t) (.introTy e)
+  | fst {cs h e b} : At s g cs h e → At s g cs (.proj true h) (.fst b e)
+  | snd {cs h e a} : At s g cs h e → At s g cs (.proj false h) (.snd a e)
+  | app {cs f x e a q u} : At s g cs f e → At s g cs x u →
+      At s g cs (.app f x) (.app q a e u)
+  | inst {cs f e n i x b a} : At s g cs f e → g.expand n i = some x →
+      (g.statement s).argument cs i = some a →
+      At s g cs (.app f x) (.elimTy b a e)
+
+abbrev Represents (s : Signature) (g : Graph) := At s g []
 
 -- After a type application a field that used to be a bound variable
 -- may itself be an arrow. Only compare the declared prefix.
@@ -47,16 +51,16 @@ private theorem Aligned.instantiate {n p c d} (h : Aligned n (raiseTy p) c d) (a
 
 -- A handler lives under the result type and the subject, as well as
 -- any constructor fields already visited. Substitution erases that gap.
-private structure Gap (cs ds : Explicit.Ctx) (σ : Nat → Ty) (i : Nat) (p : Ty) : Prop where
-  atom : ∀ j, σ (typeCount ds + j) = .atom (typeCount cs + j)
+private structure Gap (cs ds : Explicit.Ctx) (τ σ : Nat → Ty) (i : Nat) (p : Ty) : Prop where
+  atom : ∀ j, σ (typeCount ds + j) = τ (typeCount cs + j)
   bound : ∀ j, cs[j]? = some none → ds[j]? = some none →
-      σ (typeCount (ds.take j)) = .atom (typeCount (cs.take j))
+      σ (typeCount (ds.take j)) = τ (typeCount (cs.take j))
   result : σ (typeCount (ds.take i)) = p
 
-variable {cs ds : Explicit.Ctx} {σ : Nat → Ty} {i : Nat} {p : Ty}
+variable {cs ds : Explicit.Ctx} {τ σ : Nat → Ty} {i : Nat} {p : Ty}
 
-private theorem Gap.term (a b) (h : Gap cs ds σ i p) :
-    Gap (some a :: cs) (some b :: ds) σ (i+1) p := by
+private theorem Gap.term (a b) (h : Gap cs ds τ σ i p) :
+    Gap (some a :: cs) (some b :: ds) τ σ (i+1) p := by
   refine ⟨fun j => h.atom j, ?_, h.result⟩
   rintro (_|j) h₁ h₂
   · simp at h₁
@@ -78,15 +82,14 @@ private theorem at_succ (cs : Explicit.Ctx) (j : Nat) :
   simp only [under,List.take_succ_cons,← List.map_take]
   exact ahead (cs.take j)
 
-private theorem Gap.type (h : Gap cs ds σ i p) :
-    Gap (under cs) (under ds) (liftTy σ) (i+1) (raiseTy p) := by
+private theorem Gap.type (h : Gap cs ds τ σ i p) :
+    Gap (under cs) (under ds) (liftTy τ) (liftTy σ) (i+1) (raiseTy p) := by
   constructor
   · intro j
-    rw [ahead,ahead,Nat.add_right_comm _ 1 j,Nat.add_right_comm _ 1 j,liftTy,h.atom]; rfl
+    rw [ahead,ahead,Nat.add_right_comm _ 1 j,Nat.add_right_comm _ 1 j,liftTy,h.atom,liftTy]
   · rintro (_|j) h₁ h₂
     · rfl
-    · rw [at_succ,at_succ,liftTy,h.bound]
-      · rfl
+    · rw [at_succ,at_succ,liftTy,h.bound,liftTy]
       · simpa [under] using h₁
       · simpa [under] using h₂
   · rw [at_succ,liftTy,h.result]
@@ -131,10 +134,10 @@ private theorem read_neg {t f} (h : read cs (.neg f) = some t) :
   obtain ⟨t,field,rfl⟩ := y
   exact ⟨t,Option.bind_eq_some_iff.mpr ⟨_,x,field⟩,rfl⟩
 
-private theorem Gap.same (gap : Gap cs ds σ i p) {a b : Ty} (f : Form)
+private theorem Gap.same (gap : Gap cs ds τ σ i p) {a b : Ty} (f : Form)
     (l : read cs f = some a) (r : read ds f = some b) :
-    replaceTy σ b = a := by
-  induction f generalizing cs ds σ i p a b with
+    replaceTy σ b = replaceTy τ a := by
+  induction f generalizing cs ds τ σ i p a b with
   | atom j => cases l; cases r; exact gap.atom j
   | bound j =>
     obtain ⟨x,rfl⟩ := read_bound l
@@ -143,25 +146,25 @@ private theorem Gap.same (gap : Gap cs ds σ i p) {a b : Ty} (f : Form)
   | all _ _ ih =>
     obtain ⟨_,x,rfl⟩ := read_all l
     obtain ⟨_,y,rfl⟩ := read_all r
-    rw [replaceTy,ih gap.type x y]
+    rw [replaceTy,replaceTy,ih gap.type x y]
   | arr _ _ _ _ ih ik =>
     obtain ⟨_,_,x,z,rfl⟩ := read_arr l
     obtain ⟨_,_,y,w,rfl⟩ := read_arr r
-    rw [replaceTy,ih gap x y,ik (gap.term ..) z w]
+    rw [replaceTy,replaceTy,ih gap x y,ik (gap.term ..) z w]
   | both _ _ ih ik =>
     obtain ⟨_,_,x,z,rfl⟩ := read_both l
     obtain ⟨_,_,y,w,rfl⟩ := read_both r
-    rw [replaceTy,ih gap x y,ik gap z w]
+    rw [replaceTy,replaceTy,ih gap x y,ik gap z w]
   | neg _ ih =>
     obtain ⟨_,x,rfl⟩ := read_neg l
     obtain ⟨_,y,rfl⟩ := read_neg r
-    rw [replaceTy,ih gap x y]
+    rw [replaceTy,replaceTy,ih gap x y]
   | _ => simp [read,Form.raw] at l
 
-private theorem Gap.branch_eq (gap : Gap cs ds σ i p) {a b : Ty} (f : Form)
+private theorem Gap.branch_eq (gap : Gap cs ds τ σ i p) {a b : Ty} (f : Form)
     (l : read cs f = some a) (r : read ds (branch i f) = some b) :
-    Aligned (telescope f.dataRaw).1.length p a (replaceTy σ b) := by
-  induction f generalizing cs ds σ i p a b with
+    Aligned (telescope f.dataRaw).1.length p (replaceTy τ a) (replaceTy σ b) := by
+  induction f generalizing cs ds τ σ i p a b with
   | all _ _ ih =>
     obtain ⟨_,x,rfl⟩ := read_all l
     simp only [branch] at r
@@ -171,7 +174,7 @@ private theorem Gap.branch_eq (gap : Gap cs ds σ i p) {a b : Ty} (f : Form)
     obtain ⟨_,_,x,z,rfl⟩ := read_arr l
     simp only [branch] at r
     obtain ⟨_,_,y,w,rfl⟩ := read_arr r
-    rw [replaceTy,gap.same _ x y]
+    rw [replaceTy,replaceTy,gap.same _ x y]
     exact .arr (ih (gap.term ..) z w)
   | atom j =>
     simp only [branch] at r
@@ -222,7 +225,61 @@ private theorem split {f c cs t} (ok : read [] (caseForm f [] c cs) = some t) :
   obtain ⟨_,rfl⟩ := read_bound v
   exact ⟨a,b,rfl,x⟩
 
-private abbrev charge (s : Signature) := flow (List.replicate s.globals.length .many)
+-- The reader counts only object binders in evidence indices. Every
+-- global keeps its grade, and type binders raise its declared type.
+private structure Frame (s : Signature) where
+  raw : Explicit.Ctx
+  terms : Core.Ctx
+  grades : List Grade
+  rename : Nat → Ty
+  lookup : ∀ i, terms[(raw.filterMap id).length+i]? = s.globals[i]?.map (replaceTy rename)
+  free : ∀ i, i < s.globals.length → grades[(raw.filterMap id).length+i]? = some .many
+
+private def Frame.start (s : Signature) : Frame s where
+  raw := []
+  terms := s.globals
+  grades := List.replicate s.globals.length .many
+  rename := Ty.atom
+  lookup i := by simp [show replaceTy Ty.atom = id from funext sub_identity]
+  free i h := by simp [h]
+
+-- Reads tracks the role of a binder. The checked goal supplies its
+-- actual type and grade independently of that syntactic annotation.
+private def Frame.bind (F : Frame s) (a b : Ty) (q : Grade) : Frame s where
+  raw := some a :: F.raw
+  terms := b :: F.terms
+  grades := q :: F.grades
+  rename := F.rename
+  lookup i := by simp [Nat.add_right_comm _ 1 i,F.lookup]
+  free i h := by simp [Nat.add_right_comm _ 1 i,F.free i h]
+
+private theorem count_under (cs : Explicit.Ctx) :
+    ((under cs).filterMap id).length = (cs.filterMap id).length := by
+  simp [under,List.filterMap_map]
+  induction cs with
+  | nil => rfl
+  | cons o cs ih => cases o <;> simp_all
+
+private def Frame.gen (F : Frame s) : Frame s where
+  raw := under F.raw
+  terms := F.terms.map raiseTy
+  grades := F.grades
+  rename := raiseTy ∘ F.rename
+  lookup i := by
+    rw [count_under,List.getElem?_map,F.lookup,Option.map_map]
+    simp only [Function.comp_def,raiseTy,ren_sub]
+  free i h := by rw [count_under,F.free i h]
+
+private theorem inst_lift (b a : Ty) (σ : Nat → Ty) :
+    inst (replaceTy (liftTy σ) b) a = replaceTy (cons a σ) b := by
+  rw [inst,sub_comp]
+  congr 1
+  funext i
+  cases i with
+  | zero => rfl
+  | succ i => exact inst_raise (σ i) a
+
+variable {F : Frame s}
 
 private theorem skip_first (h : Raw) (i n : Nat) :
     CaseFlow.choose h (i+1) (n+1) = CaseFlow.choose (.proj false h) i n := by
@@ -230,14 +287,15 @@ private theorem skip_first (h : Raw) (i n : Nat) :
     List.replicate_succ,List.cons_append,List.foldl_cons]
 
 -- Follow exactly the right-associated projections selected by dispatch.
-private theorem select {c cs chosen i whole a h e p}
+private theorem select {c cs chosen i whole a h e} (σ : Nat → Ty)
     (hit : (c::cs : List Form)[i]? = some chosen)
     (tuple : read [some a,none] (tupleForm (branch 1 c) (cs.map (branch 1))) = some whole)
-    (evidence : Represents s g h e)
-    (typed : check s.globals (inst whole p) e = true) :
+    (evidence : At s g F.raw h e)
+    (typed : check F.terms (replaceTy σ whole) e = true) :
     ∃ arm t, read [some a,none] (branch 1 chosen) = some arm ∧
-      Represents s g (CaseFlow.choose h i (c::cs).length) t ∧
-      check s.globals (inst arm p) t = true ∧ charge s (inst arm p) t = charge s (inst whole p) e := by
+      At s g F.raw (CaseFlow.choose h i (c::cs).length) t ∧
+      check F.terms (replaceTy σ arm) t = true ∧
+      flow F.grades (replaceTy σ arm) t = flow F.grades (replaceTy σ whole) e := by
   induction cs generalizing c i h whole e with
   | nil =>
     cases i with
@@ -252,43 +310,44 @@ private theorem select {c cs chosen i whole a h e p}
       have front : CaseFlow.choose h 0 (chosen::d::ds).length = .proj true h := by
         simp [CaseFlow.choose,CaseFlow.route]
       rw [front]
-      exact ⟨l,.fst (inst r p) e,x,.fst evidence,typed,rfl⟩
+      exact ⟨l,.fst (replaceTy σ r) e,x,.fst evidence,typed,rfl⟩
     | succ i =>
       rw [List.getElem?_cons_succ] at hit
       obtain ⟨arm,t,left,repr,ok,eq⟩ := ih hit y
-        (Represents.snd (a:=inst l p) evidence) typed
+        (At.snd (a:=replaceTy σ l) evidence) typed
       rw [List.length_cons,skip_first]
       exact ⟨arm,t,left,repr,ok,eq⟩
 
 -- An application spine takes an initial type and flow to their
 -- final values. Instantiations retain their graph argument verbatim.
-private inductive Applied (s : Signature) (g : Graph) :
+private inductive Applied {s : Signature} (F : Frame s) (g : Graph) :
     Ty → Flow → List Raw → Ty → Flow → Prop where
-  | stop : Applied s g a u [] a u
+  | stop : Applied F g a u [] a u
   | term {x e n i a q b u xs r v} (actual : g.expand n i = some x)
-      (source : CheckEvents.Reads (g.statement s) [] i e)
-      (typed : check s.globals a e = true)
-      (rest : Applied s g b (.seq u (arg q (charge s a e))) xs r v) :
-      Applied s g (.arr a b q) u (x::xs) r v
+      (source : CheckEvents.Reads (g.statement s) F.raw i e)
+      (typed : check F.terms a e = true)
+      (rest : Applied F g b (.seq u (arg q (flow F.grades a e))) xs r v) :
+      Applied F g (.arr a b q) u (x::xs) r v
   | instTy {x n i b a u xs r v} (actual : g.expand n i = some x)
-      (read : (g.statement s).argument [] i = some a)
-      (rest : Applied s g (inst b a) u xs r v) :
-      Applied s g (.allTy b) u (x::xs) r v
+      (read : (g.statement s).argument F.raw i = some a)
+      (rest : Applied F g (inst b a) u xs r v) :
+      Applied F g (.allTy b) u (x::xs) r v
 
-private theorem Applied.append {xs ys a b c u v w} (left : Applied s g a u xs b v)
-    (right : Applied s g b v ys c w) :
-    Applied s g a u (xs ++ ys) c w := by
+private theorem Applied.append {xs ys a b c u v w} (left : Applied F g a u xs b v)
+    (right : Applied F g b v ys c w) :
+    Applied F g a u (xs ++ ys) c w := by
   induction left with
   | stop => exact right
   | term actual src typed _ ih => exact .term actual src typed (ih right)
   | instTy actual read _ ih => exact .instTy actual read (ih right)
 
 private theorem expose {slot k n t x e}
-    (source : CheckEvents.Reads (g.statement s) [] k e)
-    (ok : check s.globals t e = true)
+    (source : CheckEvents.Reads (g.statement s) F.raw k e)
+    (ok : check F.terms t e = true)
     (exp : g.expand n k = some x)
     (hit : (spine x).1 = .atom (objectKey slot)) :
-    ∃ a, s.globals[slot]? = some a ∧ Applied s g a .skip (spine x).2 t (charge s t e) := by
+    ∃ a, s.globals[slot]? = some a ∧
+      Applied F g (replaceTy F.rename a) .skip (spine x).2 t (flow F.grades t e) := by
   induction n generalizing k t x e with
   | zero => contradiction
   | succ n ih =>
@@ -307,8 +366,10 @@ private theorem expose {slot k n t x e}
         cases source <;> simp [Graph.statement,src] at *
         subst_vars
         simp [Core.check] at ok
-        refine ⟨t,ok,?_⟩
-        simp [charge,flow,Quantitative.lookup,(List.getElem?_eq_some_iff.mp ok).choose]
+        rw [F.lookup] at ok
+        obtain ⟨a,slotAt,rfl⟩ := Option.map_eq_some_iff.mp ok
+        refine ⟨a,slotAt,?_⟩
+        simp [flow,Quantitative.lookup,F.free _ (List.getElem?_eq_some_iff.mp slotAt).choose]
         exact .stop
       | app i j =>
         simp [src,Option.bind_eq_some_iff] at exp
@@ -334,30 +395,30 @@ private theorem expose {slot k n t x e}
 private theorem slot {slot k n t xs e name f}
     (head : core h = some s)
     (decl : h.objects[slot]? = some (name,f))
-    (source : CheckEvents.Reads (g.statement s) [] k e)
-    (ok : check s.globals t e = true)
+    (source : CheckEvents.Reads (g.statement s) F.raw k e)
+    (ok : check F.terms t e = true)
     (exp : g.expand n k = some (apps (.atom (objectKey slot)) xs)) :
-    ∃ a, read [] f = some a ∧ Applied s g a .skip xs t (charge s t e) := by
+    ∃ a, read [] f = some a ∧ Applied F g (replaceTy F.rename a) .skip xs t (flow F.grades t e) := by
   obtain ⟨a,ty,proof⟩ := expose source ok exp (slot:=slot) (by simp [Eliminators.spine_apps,spine])
   exact ⟨a,core_slot head decl ty,by simpa [Eliminators.spine_apps,spine] using proof⟩
 
 -- Replay a constructor's arguments on the selected arm. Its own flow
 -- precedes all field uses, while the original constructor charged none.
 private theorem Applied.replay {source u xs result v}
-    (ok : Applied s g source u xs result v) {b : Ty} {f e} {start : Flow}
+    (ok : Applied F g source u xs result v) {b : Ty} {f e} {start : Flow}
     (types : Aligned xs.length p source b)
-    (method : Represents s g f e)
-    (checked : check s.globals b e = true)
-    (prefixFlow : run (charge s b e) = run (.seq start u)) :
-    ∃ z, Represents s g (apps f xs) z ∧ check s.globals p z = true ∧
-      run (charge s p z) = run (.seq start v) := by
+    (method : At s g F.raw f e)
+    (checked : check F.terms b e = true)
+    (prefixFlow : run (flow F.grades b e) = run (.seq start u)) :
+    ∃ z, At s g F.raw (apps f xs) z ∧ check F.terms p z = true ∧
+      run (flow F.grades p z) = run (.seq start v) := by
   induction ok generalizing b f e with
   | stop => cases types; exact ⟨e,method,checked,prefixFlow⟩
   | @term x t n i a q c w xs r v raw read typed _ ih =>
     cases types with
     | @arr _ _ _ d _ _ rest =>
       refine ih rest (.app (q:=q) (a:=a) method (.source raw read)) (by simp [check,checked,typed]) ?_
-      change run (.seq (charge s (.arr a d q) e) (arg q (charge s a t))) = _
+      change run (.seq (flow F.grades (.arr a d q) e) (arg q (flow F.grades a t))) = _
       funext x
       rw [run,prefixFlow]
       simp [run,Option.bind_assoc]
@@ -366,51 +427,37 @@ private theorem Applied.replay {source u xs result v}
     | @all _ _ _ d rest =>
       exact ih (rest.instantiate a) (.inst method raw read) (by simp [check,checked]) prefixFlow
 
-private theorem rotate {x y} (ok : run (.seq x y) [] = some []) :
-    run (.seq y x) = run (.seq x y) := by
-  apply Footprint.Uses.run_eq _ ((Footprint.exhausts 0 _).mp ok)
-  apply (Footprint.exhausts 0 _).mp
-  obtain ⟨r,l,h⟩ := Option.bind_eq_some_iff.mp ok
-  obtain rfl : r = [] := List.eq_nil_of_length_eq_zero (Levels.length_run l)
-  change run (.seq y x) [] = some []
-  simp [run,h,l]
-
 private theorem eliminate {a b p x h t u}
-    (call : Applied s g (.allTy (.arr a (.arr b (.atom 0)))) .skip [p,x,h] t u) :
-    ∃ n i e f, g.expand n i = some x ∧ CheckEvents.Reads (g.statement s) [] i e ∧
-      check s.globals (inst a t) e = true ∧ Represents s g h f ∧
-      check s.globals (inst b t) f = true ∧
-      run u = run (.seq (charge s (inst a t) e) (charge s (inst b t) f)) := by
+    (call : Applied F g (replaceTy F.rename (.allTy (.arr a (.arr b (.atom 0))))) .skip [p,x,h] t u) :
+    ∃ n i e f, g.expand n i = some x ∧ CheckEvents.Reads (g.statement s) F.raw i e ∧
+      check F.terms (replaceTy (cons t F.rename) a) e = true ∧ At s g F.raw h f ∧
+      check F.terms (replaceTy (cons t F.rename) b) f = true ∧
+      run u = run (.seq (flow F.grades (replaceTy (cons t F.rename) a) e)
+        (flow F.grades (replaceTy (cons t F.rename) b) f)) := by
   cases call with
   | instTy _ _ args =>
-    simp only [inst,replaceTy,cons] at args
+    rw [inst_lift] at args
+    simp only [replaceTy,cons] at args
     cases args with
     | term rx sx tx args =>
       cases args with
       | term rh sh th last =>
         cases last
         refine ⟨_,_,_,_,rx,sx,tx,.source rh sh,th,?_⟩
-        funext r; simp [run,arg,inst]
+        funext r; simp [run,arg]
 
--- No premise about the types of the constructor operands or the handler
--- is supplied. Both come from checking the displayed root application.
-theorem preserve {d e rhs}
+-- Reuse the checks attached to the source spine. The projected method
+-- runs before its operands, so commute the two linear subcomputations.
+private theorem body {d e rhs k target fuel}
     (head : core h = some s)
     (mem : d ∈ h.data)
-    (source : CheckEvents.Reads (g.statement s) [] g.root e)
-    (ok : Quantitative.verify s.globals (List.replicate s.globals.length .many)
-      s.target.ty e [] = some [])
-    (step : CaseAt h g d rhs) :
-    ∃ t, Represents s g rhs t ∧ Quantitative.verify s.globals
-      (List.replicate s.globals.length .many) s.target.ty t [] = some [] ∧
-      run (flow (List.replicate s.globals.length .many) s.target.ty t) =
-        run (flow (List.replicate s.globals.length .many) s.target.ty e) := by
-  unfold Quantitative.verify at ok
-  split at ok
-  case isFalse => contradiction
-  rename_i checked
+    (source : CheckEvents.Reads (g.statement s) F.raw k e)
+    (checked : check F.terms target e = true)
+    (step : CaseAt h g d rhs fuel k) :
+    ∃ t, At s g F.raw rhs t ∧ check F.terms target t = true ∧
+      run (flow F.grades target t) = run (flow F.grades target e) := by
   obtain ⟨_,_,i,name,ty,p,hnd,xs,is,m,root,count,_,_,_,_,hit,decl,len,picked,eq,_⟩ := step
-  obtain ⟨T,readT,call⟩ := slot head (h.history.slots _ mem).caseAt source checked.2.2 root
+  obtain ⟨T,readT,call⟩ := slot head (h.history.slots _ mem).caseAt source checked root
   obtain ⟨c,cs,ctors,caseTy⟩ := d.shape
   rw [caseTy] at readT
   have empty := no_params readT
@@ -423,23 +470,73 @@ theorem preserve {d e rhs}
   have atArm : (c::cs)[i]? = some ty := by
     rw [← ctors,List.getElem?_map,hit]
     rfl
-  obtain ⟨arm,t,readArm,atTerm,typed,used⟩ := select atArm tuple body handler
-  have gap : Gap [] [some a,none] (cons s.target.ty Ty.atom) 1 s.target.ty :=
+  obtain ⟨arm,t,readArm,atTerm,typed,used⟩ := select (cons target F.rename) atArm tuple body handler
+  have gap : Gap [] [some a,none] F.rename (cons target F.rename) 1 target :=
     ⟨fun j => by simp [typeCount,cons,Nat.add_comm],
       by simp,rfl⟩
   have shape := gap.branch_eq ty readStart readArm
   rw [← len] at shape
-  change Aligned xs.length s.target.ty start (inst arm s.target.ty) at shape
   obtain ⟨z,fromGraph,good,runs⟩ := args.replay shape atTerm typed
-    (start:=charge s (inst b s.target.ty) f) (by rw [used]; funext r; simp [run])
-  have turn := rotate (show run (.seq (charge s (inst a s.target.ty) x)
-    (charge s (inst b s.target.ty) f)) [] = some [] by rw [← trace]; exact ok)
-  rw [turn,← trace] at runs
+    (start:=flow F.grades (replaceTy (cons target F.rename) b) f) (by rw [used]; funext r; simp [run])
+  rw [Eliminators.commute,← trace] at runs
   have route : m = CaseFlow.choose hnd i (c::cs).length := by
     simpa [← ctors,DataBlock.family,dataFamily] using CaseFlow.projection picked
   rw [eq,route]
-  exact ⟨z,fromGraph,if_pos ⟨checked.1,checked.2.1,good⟩ |>.trans
-    ((congrFun runs []).trans ok),runs⟩
+  exact ⟨z,fromGraph,good,runs⟩
 
-#print axioms preserve
+private theorem lift_step {d e k target fuel n t u}
+    (head : core h = some s)
+    (mem : d ∈ h.data)
+    (source : CheckEvents.Reads (g.statement s) F.raw k e)
+    (checked : check F.terms target e = true)
+    (expanded : g.expand fuel k = some (closeLams n t))
+    (done : d.fire t = some u) :
+    ∃ out, At s g F.raw (closeLams n u) out ∧ check F.terms target out = true ∧
+      run (flow F.grades target out) = run (flow F.grades target e) := by
+  induction n generalizing k e target fuel F with
+  | zero => exact body head mem source checked (Graph.case_at_node mem expanded done)
+  | succ n ih =>
+    cases fuel with
+    | zero => contradiction
+    | succ fuel =>
+      obtain ⟨i,code,sub⟩ := Graph.expand_lam expanded
+      cases source <;> simp [Graph.statement,code] at *
+      case lam src eq =>
+        subst_vars
+        cases target <;> simp [check] at checked
+        rename_i a b q
+        obtain ⟨out,r,ok,used⟩ := ih (F:=F.bind _ a q) src checked sub
+        refine ⟨.lam out,.lam r,ok,?_⟩
+        simp only [Frame.bind] at used
+        cases q <;> funext env <;> simp [flow,Quantitative.scope,run,used]
+      case intro src eq =>
+        subst_vars
+        cases target <;> simp [check] at checked
+        obtain ⟨out,r,ok,used⟩ := ih (F:=F.gen) src checked sub
+        exact ⟨.introTy out,.intro r,ok,used⟩
+
+-- The same residual works for every initial budget, even when the
+-- method and its operands use different local linear variables.
+theorem preserve_under {d e n t u}
+    (head : core h = some s)
+    (mem : d ∈ h.data)
+    (source : CheckEvents.Reads (g.statement s) [] g.root e)
+    (ok : Quantitative.verify s.globals (List.replicate s.globals.length .many)
+      s.target.ty e [] = some [])
+    (expanded : g.expand 256 g.root = some (closeLams n t))
+    (done : d.fire t = some u) :
+    ∃ out, Represents s g (closeLams n u) out ∧ Quantitative.verify s.globals
+      (List.replicate s.globals.length .many) s.target.ty out [] = some [] ∧
+      run (flow (List.replicate s.globals.length .many) s.target.ty out) =
+        run (flow (List.replicate s.globals.length .many) s.target.ty e) := by
+  unfold Quantitative.verify at ok
+  split at ok
+  case isFalse => contradiction
+  rename_i checked
+  obtain ⟨out,rep,typed,used⟩ := lift_step (F:=Frame.start s) head mem source
+    checked.2.2 expanded done
+  exact ⟨out,rep,if_pos ⟨checked.1,checked.2.1,typed⟩ |>.trans
+    ((congrFun used []).trans ok),used⟩
+
+#print axioms preserve_under
 end No.EventText.CoreReduct

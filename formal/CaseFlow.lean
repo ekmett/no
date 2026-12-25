@@ -157,8 +157,8 @@ theorem mixed_slot {s name form t} (ok : IndexEvents.model h g = some s)
   simp [IndexEvents.readTy,guard,Option.bind_eq_some_iff] at read
   exact (ix_grades _ read.2.1).1
 
-private theorem lookup {ts : List Index.Ty} {a} (hit : ts[slot]? = some a) :
-    Index.use .proof (Index.signature ts) slot 0 = .skip := by
+theorem lookup {ts : List Index.Ty} {a} (hit : ts[slot]? = some a) (n := 0) :
+    Index.use .proof (Index.signature ts) slot n = .skip := by
   induction ts generalizing slot with
   | nil => simp at hit
   | cons t ts ih =>
@@ -166,9 +166,9 @@ private theorem lookup {ts : List Index.Ty} {a} (hit : ts[slot]? = some a) :
     | zero => rfl
     | succ i => simpa [Index.signature,Index.use] using ih (slot:=i) hit
 
-theorem no_ix {x n} (graph : readGraph h dag = some g)
+theorem no_ix {ks x n} (graph : readGraph h dag = some g)
     (hit : g.code k = some n) (bad : ∀ i, n ≠ .var i)
-    (arg : IndexEvents.argument g [] k = some x) : False := by
+    (arg : IndexEvents.argument g ks k = some x) : False := by
   obtain ⟨_,ix,_⟩ := Option.bind_eq_some_iff.mp arg
   obtain ⟨i,eq⟩ := index_code graph ix hit
   exact bad i eq
@@ -613,7 +613,7 @@ theorem observed_case {source dag after tape record}
     ∃ s g j d r rhs, header source = some s ∧ readGraph s dag = some g ∧
       EventProof.interpret s dag = some j ∧ j.valid ∧ d ∈ s.data ∧
       readGraph s after = some r ∧ r.expand 256 r.root = some rhs ∧
-      CaseAt s g d rhs ∧ CaseFlow.Reduces s g d j.flow rhs := by
+      g.caseStep d = some rhs ∧ CaseAt s g d rhs ∧ CaseFlow.Reduces s g d j.flow rhs := by
   obtain ⟨s,g,j,src,graph,built,_,_,valid,_⟩ := linked_step link
   simp [observes,observesBy,Header.fireCase,src,graph,Option.bind_eq_some_iff] at seen
   obtain ⟨r,afterOK,rhs,actual,_,expanded,d,hit,reduced⟩ := seen
@@ -621,7 +621,7 @@ theorem observed_case {source dag after tape record}
   have found : g.caseStep d = some rhs := by simp [Graph.caseStep,expanded,reduced]
   obtain ⟨⟨_,read⟩,used⟩ := CaseFlow.root graph built valid
   have step := Graph.case_at mem found
-  exact ⟨s,g,j,d,r,rhs,src,graph,built,valid,mem,afterOK,actual,step,
+  exact ⟨s,g,j,d,r,rhs,src,graph,built,valid,mem,afterOK,actual,found,step,
     CaseFlow.reduces graph mem read used step⟩
 
 #print axioms observed_case

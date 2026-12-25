@@ -1,23 +1,25 @@
 import CaseReduct
 
 /- A case below a prefix of lambdas keeps every operand in its original
-   scope. A second opening can independently certify the output graph. -/
+   scope. Only the input needs a proof. A separate evaluator graph can
+   then identify the certified result by expansion alone. -/
 namespace No.EventText
 open Eliminators Usage
 open Explicit (Raw)
 
+def Graph.stepUnder (g : Graph) (s : Header) :=
+  (g.expand 256 g.root).bind (underLams s.fireCase)
+
 def observesUnder := observesBy (fun s => underLams s.fireCase)
 
--- The same number of outer binders occurs on both graphs. Inside them
--- the registered case selects its exact operands and branch. Lifting
--- the conversion and directed reduction preserves those binders.
-def CaseUnder (s : Header) (g r : Graph) (d : DataBlock) : Prop :=
+-- Inside the same outer telescope the registered case selects its exact
+-- operands and branch. The conversion and the directed step lift together.
+def CaseUnder (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
   d ∈ selected s g ∧ ∃ n t u exact,
     g.expand 256 g.root = some (closeLams n t) ∧
-    r.expand 256 r.root = some (closeLams n u) ∧
-    d.fire t = some u ∧
+    rhs = closeLams n u ∧ d.fire t = some u ∧
     Converted d.family (generated d.family) .simple (objectKey d.caseSlot) t u ∧
-    CaseReduction (installed s.data) (closeLams n t) (closeLams n exact) (closeLams n u)
+    CaseReduction (installed s.data) (closeLams n t) (closeLams n exact) rhs
 
 private theorem head_under {t : Raw} {slot} (hit : (spine t).1 = .atom (objectKey slot))
     (n depth : Nat) : Ref.global (objectKey slot) ∈ refs depth (closeLams n t) := by
@@ -25,15 +27,16 @@ private theorem head_under {t : Raw} {slot} (hit : (spine t).1 = .atom (objectKe
   | zero => exact CaseFlow.head_ref hit depth
   | succ _ ih => exact ih (depth+1)
 
-theorem observed_under {source dag after tape record}
-    (link : EventProof.linkText dag source tape record = true)
-    (seen : observesUnder source dag after = true) :
-    ∃ s g j r d, header source = some s ∧
-      readGraph s dag = some g ∧ EventProof.interpret s dag = some j ∧ j.valid ∧
-      readGraph s after = some r ∧ j.payload.isEmpty = false ∧ CaseUnder s g r d := by
+theorem linked_under {source dag tape record}
+    (link : EventProof.linkText dag source tape record = true) :
+    ∃ s g j, header source = some s ∧ readGraph s dag = some g ∧
+      EventProof.interpret s dag = some j ∧ j.valid ∧
+      ∀ rhs, g.stepUnder s = some rhs → j.payload.isEmpty = false ∧
+        ∃ d, CaseUnder s g d rhs ∧ TypedReduct g j rhs := by
   obtain ⟨s,g,j,src,graph,built,_,_,reachable,valid⟩ := EventProof.linked_manifest link
-  simp [observesUnder,observesBy,src,graph,Option.bind_eq_some_iff] at seen
-  obtain ⟨r,result,y,afterOK,x,beforeOK,fired⟩ := seen
+  refine ⟨s,g,j,src,graph,built,valid,?_⟩
+  intro rhs result
+  obtain ⟨_,beforeOK,fired⟩ := Option.bind_eq_some_iff.mp result
   obtain ⟨n,t,u,rfl,rfl,found⟩ := underLams_some fired
   obtain ⟨d,hit,done⟩ := Option.bind_eq_some_iff.mp found
   have mem := List.mem_of_find?_eq_some hit
@@ -43,27 +46,44 @@ theorem observed_under {source dag after tape record}
   obtain ⟨sel,_,_,_,_,payload⟩ := reachable d mem op _ atOp
     (by rw [(s.history.slots d mem).caseAt]; rfl)
   obtain ⟨e,step⟩ := converted_forward (case_present s.history.order mem) done
-  exact ⟨s,g,j,r,d,src,graph,built,valid,result,payload,sel,n,t,u,e,beforeOK,afterOK,
-    done,checked_conversion d.valid_products done,step.close n⟩
+  exact ⟨payload,d,⟨sel,n,t,u,e,beforeOK,rfl,done,
+    checked_conversion d.valid_products done,step.close n⟩,
+    typed_under graph built valid mem beforeOK done⟩
 
--- Both openings use the same header and hence agree on the goal.
-theorem linked_under {source dag after tape record output rows}
+theorem observed_under {source dag after tape record}
+    (link : EventProof.linkText dag source tape record = true)
+    (seen : observesUnder source dag after = true) :
+    ∃ s g j r d rhs, header source = some s ∧
+      readGraph s dag = some g ∧ EventProof.interpret s dag = some j ∧ j.valid ∧
+      readGraph s after = some r ∧ r.expand 256 r.root = some rhs ∧
+      CaseUnder s g d rhs ∧ TypedReduct g j rhs := by
+  obtain ⟨s,g,j,src,graph,built,valid,checked⟩ := linked_under link
+  simp [observesUnder,observesBy,src,graph,Option.bind_eq_some_iff] at seen
+  obtain ⟨r,result,y,afterOK,x,beforeOK,fired⟩ := seen
+  obtain ⟨_,d,step,typed⟩ := checked y (Option.bind_eq_some_iff.mpr ⟨_,beforeOK,fired⟩)
+  exact ⟨s,g,j,r,d,y,src,graph,built,valid,result,afterOK,step,typed⟩
+
+-- A separately linked output provides an independent check at the same
+-- source goal. Its root resource run agrees with the input's on all budgets.
+theorem compared_under {source dag after tape record output rows}
     (link : EventProof.linkText dag source tape record = true)
     (seen : observesUnder source dag after = true)
     (checked : EventProof.linkText after source output rows = true) :
-    ∃ s g j r k d, header source = some s ∧
+    ∃ s g j r k d rhs, header source = some s ∧
       readGraph s dag = some g ∧ EventProof.interpret s dag = some j ∧ j.valid ∧
       readGraph s after = some r ∧ EventProof.interpret s after = some k ∧ k.valid ∧
-      CaseUnder s g r d ∧ run k.flow = run j.flow := by
-  obtain ⟨s,g,j,r,d,src,graph,built,valid,result,_,step⟩ := observed_under link seen
+      r.expand 256 r.root = some rhs ∧ CaseUnder s g d rhs ∧
+      TypedReduct g j rhs ∧ run k.flow = run j.flow := by
+  obtain ⟨s,g,j,r,d,rhs,src,graph,built,valid,result,exp,step,typed⟩ := observed_under link seen
   obtain ⟨s',k,_,src',parsed,_,_,_,ok⟩ := EventProof.text_evidence checked
   obtain rfl := Option.some.inj (src.symm.trans src')
   have beforeUsed := (CaseFlow.root graph built valid).2
   have afterUsed := (CaseFlow.root result parsed ok).2
-  exact ⟨s,g,j,r,k,d,src,graph,built,valid,result,parsed,ok,step,
+  exact ⟨s,g,j,r,k,d,rhs,src,graph,built,valid,result,parsed,ok,exp,step,typed,
     Footprint.Uses.run_eq ((Footprint.exhausts 0 _).mp afterUsed)
       ((Footprint.exhausts 0 _).mp beforeUsed)⟩
 
-#print axioms observed_under
 #print axioms linked_under
+#print axioms observed_under
+#print axioms compared_under
 end No.EventText

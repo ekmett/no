@@ -2,8 +2,8 @@ import CaseOpen
 
 /- A batch contains the original source, both graphs produced by Rust,
    the original event rows and a second well-formed candidate graph.
-   A root step derives typing from the original proof. Under lambdas
-   an extra set of rows independently certifies the output graph. -/
+   The source proof suffices for typing. An optional second set of
+   rows checks the result independently when it can be annotated. -/
 open No
 
 private def checkRows (source dag rows : String) : Option Unit := do
@@ -30,19 +30,32 @@ example {source dag rows actual other}
     EventText.observed_reduct link seen
   exact ⟨_,_,_,_,_,src,graph,built,output,exp,typed⟩
 
+-- Even a projected inline handler beneath lambdas can lose its
+-- expected type. No event rows from the evaluator's result are needed.
+example {source dag rows actual other}
+    (ok : compareMethod EventText.observesUnder source dag rows actual other = some ()) :
+    ∃ h g j r d rhs, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
+      EventProof.interpret h dag = some j ∧ j.valid ∧ EventText.readGraph h actual = some r ∧
+      r.expand 256 r.root = some rhs ∧ EventText.CaseUnder h g d rhs ∧
+      EventText.TypedReduct g j rhs := by
+  simp [compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
+  exact EventText.observed_under link seen
+
 private def compareUnder (source dag rows actual other output : String) : Option Unit := do
   compareMethod EventText.observesUnder source dag rows actual other
   checkRows source actual output
 
 example {source dag rows actual other output}
     (ok : compareUnder source dag rows actual other output = some ()) :
-    ∃ h g j r k d, EventText.header source = some h ∧
+    ∃ h g j r k d rhs, EventText.header source = some h ∧
       EventText.readGraph h dag = some g ∧ EventProof.interpret h dag = some j ∧ j.valid ∧
       EventText.readGraph h actual = some r ∧ EventProof.interpret h actual = some k ∧ k.valid ∧
-      EventText.CaseUnder h g r d ∧ Usage.run k.flow = Usage.run j.flow := by
+      r.expand 256 r.root = some rhs ∧ EventText.CaseUnder h g d rhs ∧
+      EventText.TypedReduct g j rhs ∧ Usage.run k.flow = Usage.run j.flow := by
   simp [compareUnder,compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨⟨⟨_,_,_,_,link⟩,seen,_⟩,_,_,_,_,checked⟩ := ok
-  exact EventText.linked_under link seen checked
+  exact EventText.compared_under link seen checked
 
 def main : IO Unit := do
   let batches := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
@@ -56,6 +69,8 @@ def main : IO Unit := do
     let other := other ++ "\n"
     let comparison := if output = "root" then
         compareMethod EventText.observes src dag rows actual other
+      else if output = "under" then
+        compareMethod EventText.observesUnder src dag rows actual other
       else compareUnder src dag rows actual other (output ++ "\n")
     if comparison.isNone then
       throw (IO.userError s!"case reduction disagreed in batch {i}")

@@ -168,11 +168,12 @@ mutual
   termination_by structural xs
 end
 
--- A type transformation commuting with renaming introduces no free variables.
-theorem transform_fits {a : Ty} {m u n} (ok : a.fitsIn m u n) (f : Ty → Ty)
-    (comm : ∀ ν τ κ, renAll ν τ κ (f a) = f (renAll ν τ κ a)) : (f a).fitsIn m u n := by
+-- A binary type operation commuting with renaming introduces no free variables.
+theorem transform_fits {a b : Ty} {m u n} (ok : a.fitsIn m u n) (arg : b.fitsIn m u n)
+    (f : Ty → Ty → Ty) (comm : ∀ ν τ κ,
+      renAll ν τ κ (f a b) = f (renAll ν τ κ a) (renAll ν τ κ b)) : (f a b).fitsIn m u n := by
   apply (ty_scope ..).mpr
-  rw [comm,(ty_scope ..).mp ok]
+  rw [comm,(ty_scope ..).mp ok,(ty_scope ..).mp arg]
 
 private theorem fixes_raise (ks : Roles) (k : Kind) : Fixes ks k (raise (ks.count k)) := by
   intro i hit
@@ -206,13 +207,13 @@ theorem weaken_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weaken a).fitsIn m 
   simp only [raise,weaken,ren,renAll_comp] at e ⊢
   exact e
 
-private theorem weakenTy_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenTy a).fitsIn m (u+1) n := by
+theorem weakenTy_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenTy a).fitsIn m (u+1) n := by
   apply (ty_scope ..).mpr
   have e := congrArg weakenTy ((ty_scope ..).mp h)
   simp only [raise,weakenTy,ren,renAll_comp] at e ⊢
   exact e
 
-private theorem weakenMotive_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenMotive a).fitsIn (m+1) u n := by
+theorem weakenMotive_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenMotive a).fitsIn (m+1) u n := by
   apply (ty_scope ..).mpr
   have e := congrArg weakenMotive ((ty_scope ..).mp h)
   simp only [raise,weakenMotive,renAll_comp] at e ⊢

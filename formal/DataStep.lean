@@ -29,6 +29,28 @@ def Graph.expand (g : Graph) : Nat → Nat → Option Raw
       | some x => some (indexRaw x)
       | none => (g.typeForm i).map Form.dataRaw
 
+-- Only an actual lambda node can expand to a lambda. An index or a
+-- type in the same graph cannot impersonate an enclosing binder.
+theorem Graph.expand_lam {g : Graph} {n k b} (exp : g.expand (n+1) k = some (.lam b)) :
+    ∃ i, g.code k = some (.lam i) ∧ g.expand n i = some b := by
+  rw [Graph.expand] at exp
+  cases src : g.code k with
+  | none =>
+    rw [src] at exp
+    cases idx : g.index k with
+    | some x =>
+      rw [idx] at exp
+      cases x <;> simp [indexRaw] at exp
+    | none =>
+      rw [idx] at exp
+      obtain ⟨t,_,eq⟩ := Option.map_eq_some_iff.mp exp
+      cases t with
+      | atom j => cases j <;> simp [Form.dataRaw] at eq
+      | _ => simp [Form.dataRaw] at eq
+  | some node =>
+    cases node <;> simp [src,Option.bind_eq_some_iff] at exp
+    exact ⟨_,rfl,exp⟩
+
 -- Recover the mixed position of a natural from its ordinal among the
 -- natural binders alone. Values beyond the telescope are never read.
 private def mixedPosition : IndexEvents.Roles → Nat → Nat
@@ -198,7 +220,8 @@ theorem CaseRoot.progress {g : Graph} {d : DataBlock} (ready : CaseRoot g d) :
 
 -- Keep the actual handler, constructor and projected method. The input
 -- budget and operand flows remain parameters, as in checked_step.
-def CaseAt (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
+def CaseAt (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw)
+    (fuel := 256) (k := g.root) : Prop :=
   (∃ op, g.code op = some (.global d.caseSlot)) ∧
   s.objects[d.caseSlot]? = some (d.name ++ "_case",d.caseType) ∧
   ∃ (i : Nat) (name : String) (ty : Form) (p h : Raw) (xs is : List Raw) (method : Raw),
@@ -207,7 +230,7 @@ def CaseAt (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
     let subject := apps (.atom c.1) xs
     let branch := arm .simple d.family.id d.family.indices.length c
     let redex := fun ks => apps (.atom (objectKey d.caseSlot)) ([p] ++ ks ++ [subject,h])
-    g.expand 256 g.root = some (redex is) ∧
+    g.expand fuel k = some (redex is) ∧
     is.length = d.params.length ∧
     is.map indexKey = js.map indexKey ∧
     CaseReduction (installed s.data) (redex is) (redex js) rhs ∧
@@ -230,9 +253,9 @@ def CaseAt (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
     ∀ flows algebra r rest, Usage.run (redexFlow .simple c flows algebra) r = some rest →
       Usage.run (reductFlow .simple d.family.id c flows algebra) r = some rest
 
-theorem Graph.case_at {s : Header} {g : Graph} {d rhs} (mem : d ∈ s.data)
-    (found : g.caseStep d = some rhs) : CaseAt s g d rhs := by
-  obtain ⟨lhs,got,reduced⟩ := Option.bind_eq_some_iff.mp found
+theorem Graph.case_at_node {s : Header} {g : Graph} {d rhs fuel k lhs} (mem : d ∈ s.data)
+    (got : g.expand fuel k = some lhs) (reduced : d.fire lhs = some rhs) :
+    CaseAt s g d rhs fuel k := by
   obtain ⟨i,c,p,h,xs,method,is,slot,arity,rfl,m,same,canonical,chosen,out,subject,len,
     result,converted,_,used⟩ := checked_conversion d.valid_products reduced
   obtain ⟨name,ty,row,rfl⟩ := actual_slot slot
@@ -254,6 +277,11 @@ theorem Graph.case_at {s : Header} {g : Graph} {d rhs} (mem : d ∈ s.data)
     rw [result,d.exactCase,result_at (s:=d.family) (m:=.simple) rfl _ _ _ _ n.symm,
       result_at (s:=d.family) (m:=.simple) rfl _ _ _ _ m]
     rfl
+
+theorem Graph.case_at {s : Header} {g : Graph} {d rhs} (mem : d ∈ s.data)
+    (found : g.caseStep d = some rhs) : CaseAt s g d rhs := by
+  obtain ⟨lhs,got,reduced⟩ := Option.bind_eq_some_iff.mp found
+  exact g.case_at_node mem got reduced
 
 -- A successful proof link supplies the very header used by expansion
 -- and certifies that the selected block was included in its payload.
@@ -322,6 +350,7 @@ private def indexCase (index : Raw) : Option (Option Raw × Option Raw) := do
 #guard indexCase (.app (.app .add (.var 0)) (.num 1)) == some (none,none)
 
 #print axioms indexKey_read
+#print axioms Graph.expand_lam
 #print axioms Graph.origin
 #print axioms CaseRoot.progress
 #print axioms Graph.case_at

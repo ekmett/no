@@ -66,7 +66,7 @@ private theorem ren_raise (a : Ty) (σ : Nat → Nat) :
   simp only [raiseTy, ren_comp]
   rfl
 
-private theorem ren_sub (a : Ty) (σ : Nat → Nat) (τ : Nat → Ty) :
+theorem ren_sub (a : Ty) (σ : Nat → Nat) (τ : Nat → Ty) :
     ren σ (replaceTy τ a) = replaceTy (ren σ ∘ τ) a := by
   induction a generalizing σ τ <;> simp_all [ren, replaceTy]
   congr 2
@@ -87,13 +87,13 @@ theorem sub_raise (a : Ty) (σ : Nat → Ty) :
   simp only [raiseTy, sub_ren, ren_sub]
   rfl
 
-private theorem sub_identity (a : Ty) : replaceTy atom a = a := by
+theorem sub_identity (a : Ty) : replaceTy atom a = a := by
   have idLift : liftTy atom = atom := by
     funext i
     cases i <;> rfl
   induction a <;> simp_all [replaceTy]
 
-private theorem sub_comp (a : Ty) (σ τ : Nat → Ty) :
+theorem sub_comp (a : Ty) (σ τ : Nat → Ty) :
     replaceTy σ (replaceTy τ a) = replaceTy (replaceTy σ ∘ τ) a := by
   induction a generalizing σ τ <;> simp_all [replaceTy]
   congr 2

@@ -63,10 +63,15 @@ fn probe(
     k.check_closed(original, ty, true)?;
     let raw = step(&mut k, original)?;
     let after = graph(&mut k, ty, raw)?;
-    let output_rows = if matches!(k.node(original), Lam(..)) {
-        events::run(&modules, &source, &after, None, BUDGET)?
-    } else {
-        "root\n".to_owned()
+    let output_rows = match (k.node(original), alternatives) {
+        // Projection loses the expected type of the inline pair. The
+        // original opening must suffice to type this intermediate graph.
+        (Lam(..), [Alternative::Normal]) => {
+            assert!(claim.replay(&after).is_err());
+            "under\n".to_owned()
+        }
+        (Lam(..), _) => events::run(&modules, &source, &after, None, BUDGET)?,
+        _ => "root\n".to_owned(),
     };
     let answer = parser.witness(&mut k, "use", ty, &format!("use = {expected}."))?;
     let normal = k.normal(original, ty, true)?.term;
@@ -93,7 +98,11 @@ fn probe(
             }
             // A projected inline pair can lose an annotation. Even its
             // correct normal form must fail as a one-step output.
-            Alternative::Normal => graph(&mut k, ty, normal)?,
+            Alternative::Normal => {
+                let reduced = graph(&mut k, ty, normal)?;
+                assert_eq!(claim.replay(&reduced)?, 1);
+                reduced
+            }
         };
         assert_ne!(after, other);
         write!(
@@ -200,6 +209,40 @@ fn case_steps() -> Result<(), String> {
             Witness("n m x y h => fst h n y x"),
             Witness("n m x y h => snd h n x y"),
         ],
+    )?;
+    probe(
+        &mut input,
+        &format!("combine : nat -o nat -o nat. {open}"),
+        "pi (0 n : nat). nat -o nat -o nat",
+        "n x y => parcel_case {nat} {add n 2} (send n x y)
+            <i a b => combine a b, i a b => combine b a>",
+        "n x y => combine x y",
+        &[Normal],
+    )?;
+    // Core counts both type and term binders in the graph, but only
+    // terms in evidence. The second type binder shifts the type of x.
+    probe(
+        &mut input,
+        "%data parcel : type where
+            seal : pi (0 t : type). t -o t -o parcel. empty : parcel. %end.",
+        "pi (0 a : type) (1 x : a) (0 b : type) (1 y : a).
+            ((pi (0 t : type). t -o t -o b) & b) -o b",
+        "a x b y h => parcel_case {b} (seal a x y) h",
+        "a x b y h => fst h a x y",
+        &[Witness("a x b y h => fst h a y x")],
+    )?;
+    // The open result depends on both the outer motive and index.
+    // A constant motive agrees at n yet changes the actual operand.
+    probe(
+        &mut input,
+        "%data parcel : nat -> type where
+            send : pi (0 q : nat -> type) (0 i : nat). q i -o q i -o parcel (add i 2).
+            stop : parcel 0. %end.",
+        "pi (0 p : nat -> type) (0 n : nat). p n -o p n -o
+            ((pi (0 q : nat -> type) (0 i : nat). q i -o q i -o p n) & p n) -o p n",
+        "p n x y h => parcel_case {p n} {add n (add 1 1)} (send (j => p j) n x y) h",
+        "p n x y h => fst h (j => p j) n x y",
+        &[Witness("p n x y h => fst h (j => p n) n x y")],
     )?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))

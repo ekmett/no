@@ -18,7 +18,7 @@ private theorem swap {a b r s} (ok : run (.seq a b) r = some s) :
     rw [show merge y x = merge x y by funext i; exact Nat.add_comm ..] at u
     exact (Uses.seq ha hb split).replay u ok
 
-private theorem commute (a b : Flow) : run (.seq a b) = run (.seq b a) := by
+theorem commute (a b : Flow) : run (.seq a b) = run (.seq b a) := by
   funext r
   cases left : run (.seq a b) r with
   | some s => exact (swap left).symm

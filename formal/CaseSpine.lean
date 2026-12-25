@@ -1,9 +1,8 @@
 import CasePrefix
-import Levels
 
-/- Recover a checked mixed application spine from the graph. Each operand
-   keeps its original node and its resource obligation. A new head can thus
-   consume exactly those operands, including erased specializations. -/
+/- Recover the checked application spine inside a lexical context. An
+   edge carries the exact charge of its operand. Replacing the head
+   keeps every argument in its own context, including erased indices. -/
 namespace No.EventText.MixedReduct
 open Index IndexEvents Usage CasePrefix
 open Explicit (Raw)
@@ -12,52 +11,71 @@ open Kernel (Grade)
 open Quantitative (arg)
 open CaseFlow (mixedGrades)
 
-inductive Represents (g : Graph) : Raw → Proof → Prop
-  | source : g.expand n i = some x → IndexEvents.Reads g [] i e → Represents g x e
-  | fst : Represents g h e → Represents g (.proj true h) (.fst b e)
-  | snd : Represents g h e → Represents g (.proj false h) (.snd a e)
-  | app : Represents g f e → Represents g x u → Represents g (.app f x) (.app q a e u)
-  | atNat : Represents g f e → g.expand n i = some x → argument g [] i = some u →
-      Represents g (.app f x) (.atNat q b e u)
-  | atTy : Represents g f e → g.expand n i = some x → typeArg g [] i = some a →
-      Represents g (.app f x) (.atTy b a e)
-  | atMotive : Represents g f e → g.expand n i = some x → motiveArg g [] i = some p →
-      Represents g (.app f x) (.atMotive b p e)
+structure Context where
+  roles : Roles
+  objects : List Ty
+  grades : Grades
 
-def Typed (g : Graph) (Γ : List Ty) (x : Raw) (a : Ty) :=
-  ∃ e, Represents g x e ∧ Index.check Γ a e ∧ e.fits 0 ∧ run (e.flow (Index.signature Γ)) [] = some []
+abbrev Context.motives (Γ : Context) := Γ.roles.count .motive
+abbrev Context.types (Γ : Context) := Γ.roles.count .typeVar
+abbrev Context.indices (Γ : Context) := Γ.roles.count .index
+abbrev Context.fits (Γ : Context) := Ty.fitsIn Γ.motives Γ.types Γ.indices
+abbrev Context.fitsTerm (Γ : Context) := Proof.fitsIn Γ.motives Γ.types Γ.indices
+def Context.lookup (Γ : Context) (slot : Nat) := Γ.objects[Γ.roles.count .proof + slot]?
+def Context.free (Γ : Context) (slot : Nat) :=
+  ∀ n, Index.use .proof Γ.grades (Γ.roles.count .proof + slot) n = .skip
 
-def Node (g : Graph) (Γ : List Ty) (x : Raw) (a : Ty) (q : Grade) :=
-  ∃ n i e, g.expand n i = some x ∧ IndexEvents.Reads g [] i e ∧ Index.check Γ a e ∧ e.fits 0 ∧
-    run (arg q (e.flow (Index.signature Γ))) [] = some []
+-- Graph references keep the exact lexical roles of the source. The
+-- surrounding lambdas, projections and applications are reconstructed.
+inductive Evidence (g : Graph) : Roles → Raw → Proof → Prop
+  | source : g.expand n i = some x → IndexEvents.Reads g ks i e → Evidence g ks x e
+  | fst : Evidence g ks h e → Evidence g ks (.proj true h) (.fst b e)
+  | snd : Evidence g ks h e → Evidence g ks (.proj false h) (.snd a e)
+  | app : Evidence g ks f e → Evidence g ks x u → Evidence g ks (.app f x) (.app q a e u)
+  | atNat : Evidence g ks f e → g.expand n i = some x → argument g ks i = some u →
+      Evidence g ks (.app f x) (.atNat q b e u)
+  | atTy : Evidence g ks f e → g.expand n i = some x → typeArg g ks i = some a →
+      Evidence g ks (.app f x) (.atTy b a e)
+  | atMotive : Evidence g ks f e → g.expand n i = some x → motiveArg g ks i = some p →
+      Evidence g ks (.app f x) (.atMotive b p e)
+  | lam : Evidence g (.proof::ks) x e → Evidence g ks (.lam x) (.lam q e)
+  | intro : Evidence g (.index::ks) x e → Evidence g ks (.lam x) (.intro q e)
+  | introTy : Evidence g (.typeVar::ks) x e → Evidence g ks (.lam x) (.introTy e)
+  | introMotive : Evidence g (.motive::ks) x e → Evidence g ks (.lam x) (.introMotive e)
 
-inductive Edge (g : Graph) (Γ : List Ty) : Ty → Raw → Ty → Prop
-  | app : Node g Γ x a q → a.fits 0 → Edge g Γ (arrow q a t) x t
-  | atNat : g.expand n i = some x → argument g [] i = some u →
-      b.fits 1 → u.fits 0 → run (arg q (u.flow (Index.signature Γ))) [] = some [] →
-      Edge g Γ (.pi q b) x (normal (inst b u))
-  | atTy : g.expand n i = some x → typeArg g [] i = some a →
-      b.fitsIn 0 1 0 → a.fits 0 → Edge g Γ (.allTy b) x (normal (instTy b a))
-  | atMotive : g.expand n i = some x → motiveArg g [] i = some p →
-      b.fitsIn 1 0 0 → p.fits 1 → Edge g Γ (.allMotive b) x (normal (instMotive b p))
+abbrev Represents (g : Graph) := Evidence g []
 
-inductive Spine (g : Graph) (Γ : List Ty) (slot : Nat) : List Raw → Ty → Prop
-  | start : Γ[slot]? = some t → Spine g Γ slot [] t
-  | push : Spine g Γ slot xs a → Edge g Γ a x b → Spine g Γ slot (xs ++ [x]) b
+def Typed (g : Graph) (Γ : Context) (x : Raw) (a : Ty) (v : Flow) :=
+  ∃ e, Evidence g Γ.roles x e ∧ Index.check Γ.objects a e ∧ Γ.fitsTerm e ∧ e.flow Γ.grades = v
 
-variable {g : Graph} {Γ : List Ty} {h : Header} {dag : String} {k i j n slot : Nat}
-  {a b c t r : Ty} {xs : List Raw} {f x : Raw} {e : Proof}
+def Node (g : Graph) (Γ : Context) (x : Raw) (a : Ty) (v : Flow) :=
+  ∃ n i e, g.expand n i = some x ∧ IndexEvents.Reads g Γ.roles i e ∧ Index.check Γ.objects a e ∧
+    Γ.fitsTerm e ∧ e.flow Γ.grades = v
 
-private theorem runs {u v : Flow} (ok : run (.seq u v) [] = some []) :
-    run u [] = some [] ∧ run v [] = some [] := by
-  obtain ⟨s,l,r⟩ := Option.bind_eq_some_iff.mp ok
-  obtain rfl : s = [] := List.eq_nil_of_length_eq_zero (Levels.length_run l)
-  exact ⟨l,r⟩
+inductive Edge (g : Graph) (Γ : Context) : Ty → Raw → Ty → (Flow → Flow) → Prop
+  | app : Node g Γ x a v → Γ.fits a → Edge g Γ (arrow q a t) x t (fun u => .seq u (arg q v))
+  | atNat : g.expand n i = some x → argument g Γ.roles i = some u →
+      b.fitsIn Γ.motives Γ.types (Γ.indices+1) → u.fits Γ.indices →
+      Edge g Γ (.pi q b) x (normal (inst b u)) (fun v => .seq v (arg q (u.flow Γ.grades)))
+  | atTy : g.expand n i = some x → typeArg g Γ.roles i = some a →
+      b.fitsIn Γ.motives (Γ.types+1) Γ.indices → Γ.fits a →
+      Edge g Γ (.allTy b) x (normal (instTy b a)) id
+  | atMotive : g.expand n i = some x → motiveArg g Γ.roles i = some p →
+      b.fitsIn (Γ.motives+1) Γ.types Γ.indices → p.fitsIn Γ.motives Γ.types (Γ.indices+1) →
+      Edge g Γ (.allMotive b) x (normal (instMotive b p)) id
 
-private theorem expose (graph : readGraph h dag = some g) (read : IndexEvents.Reads g [] k e)
-    (checked : Index.check Γ t e) (fits : e.fits 0) (used : run (e.flow (Index.signature Γ)) [] = some [])
+inductive Spine (g : Graph) (Γ : Context) (slot : Nat) : List Raw → Ty → Flow → Prop
+  | start : Γ.lookup slot = some t → Spine g Γ slot [] t .skip
+  | push : Spine g Γ slot xs a u → Edge g Γ a x b charge → Spine g Γ slot (xs ++ [x]) b (charge u)
+
+variable {g : Graph} {Γ : Context} {h : Header} {dag : String} {k n slot : Nat}
+  {a b c t r : Ty} {xs : List Raw} {f x : Raw} {e : Proof} {u v : Flow} {charge : Flow → Flow}
+
+private theorem expose (graph : readGraph h dag = some g) (free : Γ.free slot)
+    (read : IndexEvents.Reads g Γ.roles k e)
+    (checked : Index.check Γ.objects t e) (fits : Γ.fitsTerm e)
     (exp : g.expand n k = some f) (hit : (spine f).1 = .atom (objectKey slot)) :
-    Spine g Γ slot (spine f).2 t := by
+    Spine g Γ slot (spine f).2 t (e.flow Γ.grades) := by
   induction n generalizing k e t f with
   | zero => contradiction
   | succ n ih =>
@@ -84,7 +102,8 @@ private theorem expose (graph : readGraph h dag = some g) (read : IndexEvents.Re
         case natural arg => exact (CaseFlow.no_ix graph src (by simp) arg).elim
         all_goals simp [src] at *
         subst_vars
-        exact .start (by simpa [Index.check] using checked)
+        rw [Proof.flow,free]
+        exact .start (by simpa [Index.check,Context.lookup] using checked)
       | app i j =>
         simp [src,Option.bind_eq_some_iff] at exp
         obtain ⟨f,fn,x,operand,rfl⟩ := exp
@@ -92,40 +111,38 @@ private theorem expose (graph : readGraph h dag = some g) (read : IndexEvents.Re
         case natural arg => exact (CaseFlow.no_ix graph src (by simp) arg).elim
         all_goals simp only [src,Option.some.injEq,CheckEvents.Node.app.injEq,reduceCtorEq] at *
         all_goals simp [Index.check] at checked
-        all_goals simp [Proof.fits,Proof.fitsAt,Proof.fitsIn] at fits
+        all_goals simp [Context.fitsTerm,Proof.fitsIn] at fits
         case app sf sx eq =>
           obtain ⟨rfl,rfl⟩ := eq
-          have use := runs used
-          exact .push (ih sf checked.1 fits.1.2 use.1 fn hit)
-            (.app ⟨_,_,_,operand,sx,checked.2,fits.2,use.2⟩ fits.1.1)
+          exact .push (charge:=fun v => .seq v _) (ih sf checked.1 fits.1.2 fn hit)
+            (.app ⟨_,_,_,operand,sx,checked.2,fits.2,rfl⟩ fits.1.1)
         case atNat sf sx eq =>
           obtain ⟨rfl,rfl⟩ := eq
           obtain ⟨rfl,tf⟩ := checked
-          have use := runs used
-          exact .push (ih sf tf fits.1.2 use.1 fn hit)
-            (.atNat operand sx fits.1.1 fits.2 use.2)
+          exact .push (charge:=fun v => .seq v _) (ih sf tf fits.1.2 fn hit)
+            (.atNat operand sx fits.1.1 fits.2)
         case atTy sf sx eq =>
           obtain ⟨rfl,rfl⟩ := eq
           obtain ⟨rfl,tf⟩ := checked
-          exact .push (ih sf tf fits.2 used fn hit) (.atTy operand sx fits.1.1 fits.1.2)
+          exact .push (charge:=id) (ih sf tf fits.2 fn hit) (.atTy operand sx fits.1.1 fits.1.2)
         case atMotive sf sx eq =>
           obtain ⟨rfl,rfl⟩ := eq
           obtain ⟨rfl,tf⟩ := checked
-          exact .push (ih sf tf fits.2 used fn hit) (.atMotive operand sx fits.1.1 fits.1.2)
+          exact .push (charge:=id) (ih sf tf fits.2 fn hit) (.atMotive operand sx fits.1.1 fits.1.2)
       | var | lam | pair | proj | inj | cases =>
         simp [src,Option.bind_eq_some_iff] at exp
         all_goals grind [spine]
 
-theorem from_graph (graph : readGraph h dag = some g) (read : IndexEvents.Reads g [] k e)
-    (checked : Index.check Γ t e) (fits : e.fits 0) (used : run (e.flow (Index.signature Γ)) [] = some [])
+theorem from_graph (graph : readGraph h dag = some g) (free : Γ.free slot)
+    (read : IndexEvents.Reads g Γ.roles k e)
+    (checked : Index.check Γ.objects t e) (fits : Γ.fitsTerm e)
     (exp : g.expand n k = some (apps (.atom (objectKey slot)) xs)) :
-    Spine g Γ slot xs t := by
-  have exposed := expose (slot:=slot) graph read checked fits used exp (by simp [spine_apps,spine])
+    Spine g Γ slot xs t (e.flow Γ.grades) := by
+  have exposed := expose (slot:=slot) graph free read checked fits exp (by simp [spine_apps,spine])
   simpa [spine_apps,spine] using exposed
 
-
-theorem Spine.pop (sp : Spine g Γ slot (xs ++ [x]) t) :
-    ∃ a, Spine g Γ slot xs a ∧ Edge g Γ a x t := by
+theorem Spine.pop (sp : Spine g Γ slot (xs ++ [x]) t v) :
+    ∃ a u charge, Spine g Γ slot xs a u ∧ Edge g Γ a x t charge ∧ v = charge u := by
   generalize h : xs ++ [x] = ys at sp
   cases sp with
   | start => simp at h
@@ -135,7 +152,7 @@ theorem Spine.pop (sp : Spine g Γ slot (xs ++ [x]) t) :
     simp only [List.cons.injEq] at eq
     obtain ⟨rfl,_⟩ := eq
     subst xs
-    exact ⟨_,prev,last⟩
+    exact ⟨_,_,_,prev,last,rfl⟩
 
 theorem arrow_inj {p q a b u v} (h : arrow p a b = arrow q u v) :
     p = q ∧ a = u ∧ b = v := by
@@ -152,7 +169,7 @@ theorem normal_arrow (q a b) : normal (arrow q a b) = arrow q (normal a) (normal
     simp [arrow,normal,weaken,normal_ren]
   · rw [arrow,if_neg h,normal]
 
-theorem Spine.normalized (sp : Spine g Γ slot xs t) (init : Γ[slot]? = some (normal a)) :
+theorem Spine.normalized (sp : Spine g Γ slot xs t u) (init : Γ.lookup slot = some (normal a)) :
     normal t = t := by
   induction sp with
   | start head =>
@@ -165,7 +182,7 @@ theorem Spine.normalized (sp : Spine g Γ slot xs t) (init : Γ[slot]? = some (n
       exact (arrow_inj ih).2.2
     | _ => exact normal_idem _
 
-private theorem Edge.depth (edge : Edge g Γ a x b) :
+private theorem Edge.depth (edge : Edge g Γ a x b charge) :
     (mixedGrades a).length ≤ (mixedGrades b).length + 1 := by
   cases edge with
   | app => simp [CaseFlow.arrow_grades]
@@ -176,7 +193,7 @@ private theorem Edge.depth (edge : Edge g Γ a x b) :
     simp only [mixedGrades,List.length_cons,CaseFlow.norm_grades,instMotive]
     exact Nat.succ_le_succ (CaseFlow.motive_prefix ..).length_le
 
-private theorem Spine.depth (sp : Spine g Γ slot xs t) (init : Γ[slot]? = some a) :
+private theorem Spine.depth (sp : Spine g Γ slot xs t u) (init : Γ.lookup slot = some a) :
     (mixedGrades a).length ≤ xs.length + (mixedGrades t).length := by
   induction sp with
   | start head => rw [Option.some.inj (head.symm.trans init)]; simp
@@ -185,94 +202,97 @@ private theorem Spine.depth (sp : Spine g Γ slot xs t) (init : Γ[slot]? = some
     simp
     omega
 
-structure Closed (r : Ty) : Prop where
-  nf : normal r = r
-  fixed : ∀ ν τ κ, renAll ν τ κ r = r
+-- The open result is weakened exactly once under the corresponding
+-- binder. Specialization cancels this weakening without capturing any
+-- variable of the enclosing lambda telescope.
+private theorem ret_fit {m u k} (aok : a.fitsIn m u k) (rok : r.fitsIn m u k) :
+    (ret n a r).fitsIn m u k :=
+  transform_fits aok rok (ret n) (fun ν τ κ => ret_ren ν τ κ n a r)
 
-private theorem Closed.fit {m u k} (hr : Closed r) (fit : a.fitsIn m u k) :
-    (ret n a r).fitsIn m u k := by
-  exact transform_fits fit (fun t => ret n t r)
-    (fun ν τ κ => by rw [ret_ren,hr.fixed])
-
-private theorem Closed.arr (hr : Closed r) (q a b n) :
+private theorem ret_arr (q a b n r) :
     ret (n+1) (arrow q a b) r = arrow q a (ret n b r) := by
   simp only [arrow]
   split
-  · simp only [ret,weaken,ren,ret_ren,hr.fixed]
+  · simp only [ret,weaken,ren,ret_ren]
   · rfl
 
-private theorem Closed.nat (hr : Closed r) (le : n ≤ (mixedGrades b).length) (u) :
-    normal (inst (ret n b r) u) = ret n (normal (inst b u)) r := by
-  have fixed : inst r u = r := (congrArg (inst · u) (hr.fixed Nat.succ id id).symm).trans
-    (inst_weaken ..)
+private theorem ret_nat (nf : normal r = r) (le : n ≤ (mixedGrades b).length) (x) :
+    normal (inst (ret n b (weaken r)) x) = ret n (normal (inst b x)) r := by
+  have cancel := inst_weaken r x
   unfold inst Index.map at *
-  rw [ret_mixed _ _ le,fixed,ret_normal,hr.nf]
+  rw [ret_mixed _ _ le,cancel,ret_normal,nf]
 
-private theorem Closed.ty (hr : Closed r) (le : n ≤ (mixedGrades b).length) (u) :
-    normal (instTy (ret n b r) u) = ret n (normal (instTy b u)) r := by
-  have fixed : instTy r u = r := (congrArg (instTy · u) (hr.fixed id Nat.succ id).symm).trans
-    (instTy_weakenTy ..)
+private theorem ret_ty (nf : normal r = r) (le : n ≤ (mixedGrades b).length) (x) :
+    normal (instTy (ret n b (weakenTy r)) x) = ret n (normal (instTy b x)) r := by
+  have cancel := instTy_weakenTy r x
   unfold instTy at *
-  rw [ret_mixed _ _ le,fixed,ret_normal,hr.nf]
+  rw [ret_mixed _ _ le,cancel,ret_normal,nf]
 
-private theorem Closed.motive (hr : Closed r) (le : n ≤ (mixedGrades b).length) (u) :
-    normal (instMotive (ret n b r) u) = ret n (normal (instMotive b u)) r := by
-  have fixed : instMotive r u = r := (congrArg (instMotive · u) (hr.fixed id id Nat.succ).symm).trans
-    (instMotive_weakenMotive ..)
+private theorem ret_motive (nf : normal r = r) (le : n ≤ (mixedGrades b).length) (x) :
+    normal (instMotive (ret n b (weakenMotive r)) x) = ret n (normal (instMotive b x)) r := by
+  have cancel := instMotive_weakenMotive r x
   unfold instMotive at *
-  rw [ret_motives _ le,fixed,ret_normal,hr.nf]
+  rw [ret_motives _ le,cancel,ret_normal,nf]
 
-
-private theorem Edge.replay (edge : Edge g Γ a x b) (hr : Closed r)
-    (le : n+1 ≤ (mixedGrades a).length)
-    (head : Typed g Γ f (ret (n+1) a r)) :
-    Typed g Γ (.app f x) (ret n b r) := by
-  obtain ⟨e,src,ok,fit,used⟩ := head
+private theorem Edge.replay (edge : Edge g Γ a x b charge)
+    (nf : normal r = r) (hr : Γ.fits r) (le : n+1 ≤ (mixedGrades a).length)
+    (head : Typed g Γ f (ret (n+1) a r) v) :
+    Typed g Γ (.app f x) (ret n b r) (charge v) := by
+  obtain ⟨e,src,ok,fit,rfl⟩ := head
   cases edge with
   | app operand domain =>
-    obtain ⟨_,_,u,exp,read,valid,scope,charged⟩ := operand
-    rw [hr.arr] at ok
-    refine ⟨_,.app src (.source exp read),Bool.and_eq_true_iff.mpr ⟨ok,valid⟩,
-      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨domain,fit⟩,scope⟩,?_⟩
-    rw [Proof.flow,run,used]
-    exact charged
-  | atNat exp ix body scope charged =>
+    obtain ⟨_,_,u,exp,read,valid,scope,rfl⟩ := operand
+    rw [ret_arr] at ok
+    exact ⟨_,.app src (.source exp read),Bool.and_eq_true_iff.mpr ⟨ok,valid⟩,
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨domain,fit⟩,scope⟩,rfl⟩
+  | atNat exp ix body scope =>
     simp [mixedGrades] at le
-    rw [ret,show weaken r = r from hr.fixed ..] at ok
-    rw [← hr.nat le]
-    refine ⟨_,.atNat src exp ix,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
-      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨hr.fit body,fit⟩,scope⟩,?_⟩
-    rw [Proof.flow,run,used]
-    exact charged
+    rw [ret] at ok
+    rw [← ret_nat nf le]
+    exact ⟨_,.atNat src exp ix,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
+        ⟨ret_fit body (weaken_fits hr),fit⟩,scope⟩,rfl⟩
   | atTy exp ty body scope =>
     simp [mixedGrades] at le
-    rw [ret,show weakenTy r = r from hr.fixed ..] at ok
-    rw [← hr.ty le]
+    rw [ret] at ok
+    rw [← ret_ty nf le]
     exact ⟨_,.atTy src exp ty,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
-      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨hr.fit body,scope⟩,fit⟩,used⟩
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
+        ⟨ret_fit body (weakenTy_fits hr),scope⟩,fit⟩,rfl⟩
   | atMotive exp motive body scope =>
     simp [mixedGrades] at le
-    rw [ret,show weakenMotive r = r from hr.fixed ..] at ok
-    rw [← hr.motive le]
+    rw [ret] at ok
+    rw [← ret_motive nf le]
     exact ⟨_,.atMotive src exp motive,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
-      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨hr.fit body,scope⟩,fit⟩,used⟩
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
+        ⟨ret_fit body (weakenMotive_fits hr),scope⟩,fit⟩,rfl⟩
+
+private theorem Edge.prepend (edge : Edge g Γ a x b charge) {w : Flow}
+    (same : run w = run (.seq u v)) :
+    run (charge w) = run (.seq u (charge v)) := by
+  cases edge with
+  | atTy | atMotive => exact same
+  | app | atNat =>
+    funext r
+    simp [run,same,Option.bind_assoc]
 
 -- Every step consumes one declared field. Specializing the suffix can
 -- create further arrows, but only this prefix belongs to the constructor.
-theorem Spine.replay (sp : Spine g Γ slot xs t) (init : Γ[slot]? = some c) (hr : Closed r)
-    (le : xs.length + n ≤ (mixedGrades c).length)
-    (head : Typed g Γ f (ret (xs.length + n) c r)) :
-    Typed g Γ (apps f xs) (ret n t r) := by
+theorem Spine.replay (sp : Spine g Γ slot xs t u) (init : Γ.lookup slot = some c)
+    (nf : normal r = r) (hr : Γ.fits r) (le : xs.length + n ≤ (mixedGrades c).length)
+    (head : Typed g Γ f (ret (xs.length + n) c r) v) :
+    ∃ w, Typed g Γ (apps f xs) (ret n t r) w ∧ run w = run (.seq v u) := by
   induction sp generalizing n with
   | start hit =>
     obtain rfl := Option.some.inj (hit.symm.trans init)
-    simpa [apps] using head
+    exact ⟨v,by simpa [apps] using head,by funext r; simp [run]⟩
   | push prev edge ih =>
     rw [apps,List.foldl_append,List.foldl_cons,List.foldl_nil]
     simp only [List.length_append,List.length_singleton,Nat.add_right_comm _ 1 n,
       Nat.add_assoc] at head le
     have depth := prev.depth init
-    exact edge.replay hr (by omega) (ih le head)
+    obtain ⟨_,read,flow⟩ := ih le head
+    exact ⟨_,edge.replay nf hr (by omega) read,edge.prepend flow⟩
 
 #print axioms from_graph
 #print axioms Spine.replay

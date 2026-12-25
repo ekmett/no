@@ -191,10 +191,12 @@ The [immediate reduct](formal/CaseReduct.lean) checks at the same goal,
 including when the handler is an inline tuple of lambdas. A
 [comparison](tests/bench/method.rs) connects this result to the actual
 output of one Rust case step on each matching graph.
-[Under lambdas](formal/CaseOpen.lean), we currently check the output
-graph separately. Derive its typing from the input link alone. Extend
-the event reader to dependent cases and induction, prove evaluator
-refinement and establish semantic positivity.
+[Under lambdas](formal/CaseOpen.lean), the input link alone gives
+typing and resource preservation for the immediate method application.
+The result can depend on the enclosing indices and motives. Extend
+preservation to general evaluation contexts, support dependent cases
+and induction in the event reader, and prove evaluator refinement
+and semantic positivity.
 
 The [quotient representative law](formal/Quotient.lean) now derives the
 operand checks and linear residual from a single check of the exposed
