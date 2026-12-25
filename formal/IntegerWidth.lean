@@ -95,6 +95,32 @@ theorem test_eq {s : Store} {w : Word} {x} (issued : read s.values w false = som
     rw [fits_iff (by decide) (by decide) _ valid,decide_eq_true_eq]
     simp [Digits.magnitude,List.map_map,Function.comp_def]
 
+-- Domain::fits budgets the physical count of 32-bit limbs.
+-- An inline value is billed for every slot, including its high zeros.
+def limbs : Digits → Nat
+  | .inline ws => ws.length*2
+  | .pooled xs => xs.length
+
+theorem fits_bound {x : Cell} {limit : Nat} (fits : limbs x.digits ≤ limit) :
+    x.value.natAbs ≤ 2^(32*limit) - 1 := by
+  have abs : x.value.natAbs = x.digits.magnitude := by
+    rw [Cell.value]
+    split <;> simp
+  have core : x.digits.magnitude < 2^(32*limit) := by
+    cases kind : x.digits with
+    | inline ws =>
+      rw [kind,limbs] at fits
+      have bound := Limbs.fits radix (Arithmetic.fit64 ws)
+      rw [List.length_map,radix,← Nat.pow_mul] at bound
+      exact Nat.lt_of_lt_of_le bound (Nat.pow_le_pow_right (by decide) (by omega))
+    | pooled xs =>
+      rw [kind,limbs] at fits
+      have bound := Limbs.fits base (AnswerKey.fit xs)
+      rw [List.length_map,base,← Nat.pow_mul] at bound
+      exact Nat.lt_of_lt_of_le bound (Nat.pow_le_pow_right (by decide) (by omega))
+  omega
+
+#print axioms fits_bound
 #print axioms fits_iff
 #print axioms test_eq
 end No.WordPool.Width

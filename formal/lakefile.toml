@@ -501,6 +501,7 @@ roots = [
   "IntegerWide",
   "IntegerWidth",
   "IntegerRoot",
+  "WordWindow",
   "IntegerCompare",
   "ProductRows",
   "IntegerProduct",

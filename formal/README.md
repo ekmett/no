@@ -3783,7 +3783,9 @@ magnitudes.
 against a bit budget. It skips the covered limbs and inspects the
 uncovered bits of the next limb and all higher limbs. This works
 with both the inline and borrowed pool representations without
-forming the full bit count in a host index.
+forming the full bit count in a host index. `fits_bound` separately
+derives the magnitude bound from the solver's physical 32-bit limb
+limit, which counts even the unused high limbs of an inline word.
 
 [IntegerRoot.lean](IntegerRoot.lean) shares the shift operation with
 long division. For each pair of input bits it updates a root `r`
@@ -3792,6 +3794,17 @@ and `0 ≤ e ≤ 2r`. The final root therefore agrees with
 [ScalarBounds.radius](ScalarBounds.lean). An empty final residual
 characterizes a perfect square. Both root operations reject negative
 inputs and the exact operation also rejects nonsquares.
+
+[WordWindow.lean](WordWindow.lean) composes the live arithmetic
+operations in [Domain::centered](../src/integer_domain.rs). Given
+the center, discriminant and a positive step, it computes both
+endpoints using the floor root and signed Euclidean quotients.
+Reflecting the lower numerator before division gives the exact
+ceiling. A negative discriminant gives no interval, and even a
+nonnegative one can yield reversed endpoints. Removing the inner
+interval at the lower discriminant minus one gives exactly the
+allowed band. The result covers collected convex terms and reflected
+products given their corresponding discriminant words.
 
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
@@ -4562,6 +4575,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Arithmetic.single_divide and small_divisor](IntegerDivide.lean) | Signed correction preserves the Euclidean quotient, remainder and original live handles. | [Pool division](../numbers/src/lib.rs) |
 | [No.WordPool.Binary.limb_ok and divide_eq](IntegerWide.lean) | Limb-local shifts and subtraction give exact Euclidean division across all widths. | [In-place long division](../numbers/src/nat.rs) |
 | [No.WordPool.Width.test_eq](IntegerWidth.lean) and [No.WordPool.Root.solve_eq](IntegerRoot.lean) | Bit budgets measure the full magnitude. Restoring square root computes the floor and detects perfect squares. | [Language integers](../numbers/src/lib.rs) |
+| [No.WordPool.Centered.compute_ok, polynomial and affine](WordWindow.lean) | Integer endpoints and the omitted interior preserve exactly the points satisfying both bounds. | [Quadratic propagation](../src/integer_domain/arithmetic.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |
