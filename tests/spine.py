@@ -959,6 +959,48 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check_forced_positions()
 
+    def check_connected_positions():
+        base = ("tag : nat -> type. p : nat -> nat -> type. o : type. "
+                "k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
+                "tag i -o tag j -o tag l -o tag m -o tag n -o ")
+        goal = ("%synth use : pi (0 a b c d e : nat). tag a -o tag b -o tag c -o "
+                "tag d -o tag e -o ")
+        start = "a b c d e x y z u v h q => k "
+
+        # The middle name in the first observation must start the
+        # second one. Either type order still leaves d and e free.
+        plan_for(base + "f i j -o f j l -o o. " + goal + "p a b -o p b c -o o.")
+        records = set()
+        for tail, args in [("d e", "u v"), ("e d", "v u")]:
+            records.add(tuple(boundary(start + f"(s t => p s t) a b c {tail} x y z {args} h q")))
+            records.add(tuple(boundary(start + f"(s t => p t s) c b a {tail} z y x {args} q h")))
+        assert len(records) == 4
+
+        # Two observed coordinates suffice to place an entire cycle.
+        # The first payload omits b, which is visible in the second.
+        plan_for(base.replace("f : nat", "f : nat -> nat") + "f i j l -o f j l i -o o. " +
+                 goal + "p a c -o p b a -o o.")
+        records = set()
+        for order in permutations("abc"):
+            names = " ".join(order)
+            inputs = " ".join("xyz"["abc".index(i)] for i in order)
+            first, tail = ("ac", "h q") if names in ("a b c", "b c a", "c a b") else ("ba", "q h")
+            body = " ".join("str"[order.index(i)] for i in first)
+            for rest, args in [("d e", "u v"), ("e d", "v u")]:
+                records.add(tuple(boundary(start + f"(s t r => p {body}) {names} {rest} "
+                                            f"{inputs} {args} {tail}")))
+        assert len(records) == 12
+
+        # Disconnected observations still use the general matcher.
+        plan_for("tag : nat -> type. flag : nat -> type. p : nat -> nat -> type. o : type. "
+                 "k : pi (0 f : nat -> nat -> type) (0 i j l m : nat). "
+                 "tag i -o tag j -o tag l -o tag m -o flag i -o f i j -o f l m -o o. "
+                 "%synth use : pi (0 a b c d : nat). tag a -o tag b -o tag c -o tag d -o "
+                 "flag a -o p a b -o p c d -o o.")
+        encode("a b c d x y z v g h q => k (i j => p i j) a b c d x y z v g h q")
+
+    check_connected_positions()
+
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
     # family observations in a single row inside the generated method.

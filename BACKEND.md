@@ -756,10 +756,25 @@ complete types under the renaming in both directions. When both
 slots move, it fixes their pair of names and keeps either placement
 permitted by the markers. The remaining names can still exchange.
 
-The rule requires two rigid observations and a reversible replacement
-or swap. For example, replacing `b` by `e` in `p b e` gives `p e e`,
-but replacing `e` by `b` there changes both arguments. Such one-way
-changes keep the general matching rules.
+The same rule handles longer paths and cycles. With `f i j` and
+`f j l`, the shared `j` links the two observations. If the available
+types are `p a b` and `p b c`, the path `i → j → l` can take
+`a → b → c` or the reverse. With `f i j l` and `f j l i`, the
+positions instead form a cycle. Each permitted rotation can select
+a different family body.
+
+The planner follows matching occurrences of the free names through
+the two types. A connected set of matches needs at most one starting
+choice per moving position. Each choice determines the other linked
+positions in both directions. A digit selects the surviving placement
+and the other digits still permute the free names within their marker
+classes. All placements in a given type order share one operand plan.
+
+The two observations must be rigid, their tuples must be injective,
+and the complete renaming must check in both directions. Disconnected
+or partial evidence keeps the general search. So does a one-way
+change, such as replacing `b` by `e` in `p b e`. The reverse
+replacement in `p e e` would change both arguments.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

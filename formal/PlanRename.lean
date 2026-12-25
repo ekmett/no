@@ -1,238 +1,129 @@
-import PlanStability
-import PlanOrder
+import PlanConnection
+import PlanEvidence
+import PlanLayouts
 
-/- Two observations of one family can determine a pair of lexical
-   names. Compare where each name occurs, then check the actual
-   renaming of the complete types in both directions. -/
+/- The typed constraints yield a bounded list of partial assignments.
+   Check both directions on the entire types before admitting any
+   layout. Each other position remains on the shared order tape. -/
 namespace No.Pattern.Rename
 open Index
-open OrderCode (Orientation)
+open OrderCode (Pins Placed pin)
+open Action (Edges edges move demands)
+open Connection (schedule candidates attached)
 
--- One differing coordinate replaces x by y. When both coordinates
--- occur in the first tuple, exchanging them also sends y back to x.
-def action (both : Bool) (x y i : Nat) :=
-  if i = x then y else if both ∧ i = y then x else i
+private abbrev forward (a b : List Nat) (p q : Ty) (pins : Pins) :=
+  ren (move (attached (edges a b) pins)) id p = q
 
-abbrev image (both : Bool) (x y : Nat) := ren (action both x y) id
+private abbrev backward (a b : List Nat) (p q : Ty) (pins : Pins) :=
+  ren (move ((attached (edges a b) pins).map Prod.swap)) id q = p
 
--- Preserve the syntax tree, marking every free occurrence of i.
--- Renaming lifts over binders and leaves their local names untouched.
-def mark (i n : Nat) := if i = n then 0 else 1
+private def possible (profile : Nat → List Nat) (names a b : List Nat)
+    (t : Connection.Tree) :=
+  (candidates (edges a b) t).filter fun pins => (pin profile names pins).isSome
 
-abbrev changes (i : Nat) (p q : Ty) := ren (mark i) id p ≠ ren (mark i) id q
-
-abbrev Evidence (both : Bool) (p q : Ty) (x y : Nat) :=
-  x ≠ y ∧ changes x p q ∧ changes y p q ∧
-    image both x y p = q ∧ image both y x q = p
-
-def endpoints (both : Bool) (names : List Nat) (p q : Ty) : Option (Nat × Nat) := do
-  let [x,y] := names.filter fun i => decide (changes i p q) | failure
-  if Evidence both p q x y then some (x,y)
-  else if Evidence both p q y x then some (y,x)
+def search (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty) :
+    Option (List Pins) := do
+  let tree ← schedule (edges a b) needs
+  let choices := possible profile names a b tree
+  if ∀ pins ∈ choices, forward a b p q pins ↔ backward a b p q pins then
+    some (choices.filter fun pins => decide (forward a b p q pins))
   else none
 
-variable {names a b zs : List Nat} {p q : Ty} {i j x y u v : Nat} {both : Bool}
+variable {needs : Edges} {profile : Nat → List Nat} {names a b ys : List Nat} {p q : Ty} {ps : List Pins}
 
-theorem endpoints_sound (ok : endpoints both names p q = some (x,y)) : Evidence both p q x y := by
-  unfold endpoints at ok
-  split at ok <;> try contradiction
-  split at ok
-  · cases ok; assumption
-  · split at ok <;> try contradiction
-    cases ok; assumption
+private theorem built (ok : search profile names a b needs p q = some ps) :
+    ∃ tree, schedule (edges a b) needs = some tree ∧
+      let choices := possible profile names a b tree
+      (∀ pins ∈ choices, forward a b p q pins ↔ backward a b p q pins) ∧
+      ps = choices.filter fun pins => decide (forward a b p q pins) := by
+  unfold search at ok
+  obtain ⟨tree,hit,done⟩ := Option.bind_eq_some_iff.mp ok
+  dsimp only at done
+  split at done <;> try contradiction
+  exact ⟨tree,hit,by assumption,(Option.some.inj done).symm⟩
 
-theorem flip (e : Evidence both p q x y) : Evidence both q p y x := by
-  obtain ⟨xy,l,r,fw,bw⟩ := e
-  exact ⟨xy.symm,r.symm,l.symm,bw,fw⟩
+theorem count (ok : search profile names a b needs p q = some ps) :
+    ps.length ≤ (Connection.vertices (edges a b)).length := by
+  obtain ⟨tree,_,_,rfl⟩ := built ok
+  exact Nat.le_trans (List.length_filter_le ..) (Nat.le_trans (List.length_filter_le ..)
+    (Connection.size _ tree))
 
-theorem symmetric (x y : Nat) : action true x y = action true y x := by
-  funext i
-  simp [action]
-  grind
+private theorem valid_at (valid : Action.Valid a b names) (perm : names.Perm ys) :
+    Action.Valid a b ys := by
+  obtain ⟨na,nb,len,l,r,nd⟩ := valid
+  rw [perm.length_eq] at l r
+  exact ⟨na,nb,len,l,r,perm.nodup nd⟩
 
-theorem orient (e : Evidence both p q x y) (order : Orientation both x y u v) :
-    Evidence both p q u v := by
-  rcases order with ⟨rfl,rfl⟩ | ⟨rfl,rfl,rfl⟩
-  · exact e
-  · obtain ⟨xy,l,r,fw,bw⟩ := e
-    exact ⟨xy.symm,r,l,by simpa only [image,symmetric] using fw,
-      by simpa only [image,symmetric] using bw⟩
+-- Every admitted order rechecks the same actual renaming. No extra
+-- normalization or matching is needed to choose the other observation.
+private theorem checked (ok : search profile names a b needs p q = some ps)
+    (order : Layouts.Allowed profile names ps ys) :
+    ren (move (Action.project (edges a b) ys)) id p = q ∧
+    ren (move (Action.project (edges b a) ys)) id q = p := by
+  obtain ⟨_,_,same,eq⟩ := built ok
+  obtain ⟨pins,mem,placed⟩ := order.2.2
+  rw [eq,List.mem_filter,decide_eq_true_eq] at mem
+  have cover := Connection.covered (List.mem_filter.mp mem.1).1
+  rw [Action.edges_reverse a b,Action.project_reverse,Connection.projected cover placed]
+  exact ⟨mem.2,(same _ mem.1).mp mem.2⟩
 
-private theorem endpoint (seen : changes i p q) (ok : image both u v p = q) :
-    u = i ∨ v = i := by
-  apply Decidable.byContradiction
-  intro outside
-  have keep : mark i ∘ action both u v = mark i := by
-    funext n
-    simp only [Function.comp_apply,action,mark]
-    grind
-  apply seen
-  rw [← ok]
-  unfold image ren
-  rw [renAll_comp,keep]
-  rfl
+theorem agree (ok : search profile names a b needs p q = some ps) (valid : Action.Valid a b names)
+    (order : Layouts.Allowed profile names ps ys) :
+    abstractMotive (Tower.arguments a ys) p = abstractMotive (Tower.arguments b ys) q := by
+  have both := checked ok order
+  exact Action.agree (valid_at valid order.1) both.1 both.2
 
-theorem visible (e : Evidence both p q x y) (nd : names.Nodup)
-    (l : x ∈ names) (r : y ∈ names) :
-    (names.filter fun i => decide (changes i p q)).Perm [x,y] := by
-  obtain ⟨xy,left,right,fw,_⟩ := e
-  have distinct : [x,y].Nodup := by simp [xy]
-  apply List.perm_iff_count.mpr
-  intro n
-  have hit : n ∈ names ∧ changes n p q ↔ n = x ∨ n = y := by
-    constructor
-    · intro h
-      simpa [eq_comm] using endpoint h.2 fw
-    · rintro (rfl|rfl) <;> exact ⟨by assumption,by assumption⟩
-  have unique : (names.filter fun i => decide (changes i p q)).Nodup := List.Pairwise.filter _ nd
-  simp only [unique.count,distinct.count,List.mem_filter,decide_eq_true_eq,
-    List.mem_cons,List.not_mem_nil,or_false,hit]
+abbrev Matches (a b ys : List Nat) (p q : Ty) :=
+  normal (instMany (abstractMotive (Tower.arguments a ys) p)
+    ((Tower.arguments b ys).map Ix.var)) = q
 
--- One direction of specialization already forces the endpoints. The
--- opposite placement works exactly when the tuple exchanges both.
-theorem forced (e : Evidence both p q x y) :
-    image both u v p = q ↔ Orientation both x y u v := by
+-- An observation might have been learned from either role. The
+-- connected search cannot omit any such order when it commits.
+theorem allowed_iff (found : needs.Perm (demands names p q))
+    (ok : search profile names a b needs p q = some ps)
+    (valid : Action.Valid a b names) (hp : normal p = p) (hq : normal q = q) :
+    Layouts.Allowed profile names ps ys ↔
+      names.Perm ys ∧ names.map profile = ys.map profile ∧
+      (Matches a b ys p q ∨ Matches b a ys q p) := by
   constructor
-  · intro hit
-    obtain ⟨ne,left,right,_,back⟩ := e
-    rcases endpoint left hit with rfl | rfl <;>
-      rcases endpoint right hit with rfl | rfl <;> try contradiction
-    · exact .inl ⟨rfl,rfl⟩
-    · refine .inr ⟨?_,rfl,rfl⟩
-      cases both with
-      | true => rfl
-      | false =>
-        have idem : action false u v ∘ action false u v = action false u v := by
-          funext n
-          simp [action]
-          grind
-        have again : image false u v (image false u v p) = image false u v p := by
-          unfold image ren
-          rw [renAll_comp,idem]; rfl
-        rw [hit] at again
-        exact False.elim (left (congrArg (ren _ _) (back.symm.trans again)))
-  · exact fun h => (orient e h).2.2.2.1
-
-
--- The same action is used on declared slots and on their lexical
--- occupants. In a transposition either endpoint can be placed first.
-abbrev Replaces (both : Bool) (a b : List Nat) (i j : Nat) :=
-  i ≠ j ∧ i ∈ a ∧ (both = true ↔ j ∈ a) ∧ b = a.map (action both i j)
-
-def positions (a b : List Nat) : Option (Nat × Nat × Bool) := do
-  let (i,j) ← (a.zip b).find? fun t => t.1 != t.2
-  let both := a.contains j
-  guard (Replaces both a b i j)
-  return (i,j,both)
-
-private theorem project (edge : Replaces both a b i j) (nd : zs.Nodup)
-    (left : zs[i]? = some x) (right : zs[j]? = some y) :
-    Tower.arguments b zs = (Tower.arguments a zs).map (action both x y) := by
-  obtain ⟨ne,attached,other,rfl⟩ := edge
-  clear attached other
-  have hi := (List.getElem?_eq_some_iff.mp left).choose
-  have hj := (List.getElem?_eq_some_iff.mp right).choose
-  have xy : x ≠ y := by
-    rintro rfl
-    exact ne (List.getElem?_inj hi nd (left.trans right.symm))
-  have step (k : Nat) :
-      zs[action both i j k]? = zs[k]?.map (action both x y) := by
-    by_cases lhs : k = i
-    · subst k; simp [action,left,right]
-    by_cases rhs : k = j
-    · subst k; cases both <;> simp [action,left,right,ne.symm,xy.symm]
-    have keep : action both i j k = k := by simp [action,lhs,rhs]
-    rw [keep]
-    cases hit : zs[k]? with
-    | none => rfl
-    | some n =>
-      have nx : n ≠ x := by rintro rfl; exact lhs (List.getElem?_inj hi nd (left.trans hit.symm)).symm
-      have ny : n ≠ y := by rintro rfl; exact rhs (List.getElem?_inj hj nd (right.trans hit.symm)).symm
-      simp [action,nx,ny]
-  induction a with
-  | nil => rfl
-  | cons k ks ih =>
-    unfold Tower.arguments at *
-    simp only [List.map_cons,List.filterMap_cons,ih,step]
-    cases zs[k]? <;> rfl
-
-private theorem present (nd : zs.Nodup) (hit : zs[i]? = some x) :
-    x ∈ Tower.arguments a zs ↔ i ∈ a := by
-  constructor
-  · intro seen
-    obtain ⟨j,mem,row⟩ := List.mem_filterMap.mp seen
-    have eq := List.getElem?_inj (List.getElem?_eq_some_iff.mp hit).choose nd
-      (hit.trans row.symm)
-    exact eq ▸ mem
-  · exact fun mem => List.mem_filterMap.mpr ⟨i,mem,hit⟩
-
-private theorem outside (edge : Replaces both a b i j) (nd : zs.Nodup)
-    (left : zs[i]? = some x) (right : zs[j]? = some y) :
-    ∀ n, n ∉ Tower.arguments a zs → action both x y n = n := by
-  intro n other
-  have hx := (present nd left).mpr edge.2.1
-  have hy := edge.2.2.1.trans (present nd right).symm
-  unfold action
-  grind
-
-theorem substituted (edge : Replaces both a b i j) (nd : zs.Nodup)
-    (left : zs[i]? = some x) (right : zs[j]? = some y) (p : Ty) :
-    instMany (abstractMotive (Tower.arguments a zs) p)
-      ((Tower.arguments b zs).map Ix.var) = image both x y p := by
-  rw [project edge nd left right]
-  exact inst_abstract_renamed _ _ (outside edge nd left right)
-
-theorem forced_at (e : Evidence both p q x y) (normalP : normal p = p)
-    (edge : Replaces both a b i j) (nd : zs.Nodup)
-    (left : zs[i]? = some u) (right : zs[j]? = some v) :
-    normal (instMany (abstractMotive (Tower.arguments a zs) p)
-      ((Tower.arguments b zs).map Ix.var)) = q ↔ Orientation both x y u v := by
-  rw [substituted edge nd left right,image,normal_ren,normalP]
-  exact forced e
-
--- Starting at either typed observation reconstructs the same body.
-theorem agree (e : Evidence both p q x y) (edge : Replaces both a b i j)
-    (nd : zs.Nodup) (left : zs[i]? = some x) (right : zs[j]? = some y) :
-    abstractMotive (Tower.arguments a zs) p = abstractMotive (Tower.arguments b zs) q := by
-  obtain ⟨xy,_,_,fw,bw⟩ := e
-  have hy := edge.2.2.1.trans (present nd right).symm
-  rw [project edge nd left right,← fw]
-  symm
-  apply abstractMotive_reindex (g:=action both y x) (outside edge nd left right)
-  · intro n mem
-    unfold action
-    grind
-  · intro n
-    unfold action
-    grind
-  · change image both y x (image both x y p) = p
-    rw [fw,bw]
+  · intro order
+    refine ⟨order.1,order.2.1,.inl ?_⟩
+    rw [Matches,Action.substituted (valid_at valid order.1),(checked ok order).1,hq]
+  · rintro ⟨perm,labels,matchAt⟩
+    have shape := valid_at valid perm
+    have facts := Action.demanded (names:=names) shape hp hq matchAt
+    obtain ⟨tree,hit,same,eq⟩ := built ok
+    obtain ⟨pins,mem,placed⟩ := Connection.complete hit (Action.bijective valid)
+      shape.2.2.2.2.2 (List.Subset.trans found.subset facts)
+    have coverage := Connection.covered mem
+    have can : pins ∈ possible profile names a b tree :=
+      List.mem_filter.mpr ⟨mem,(OrderCode.pin_iff valid.2.2.2.2.2 coverage.1).mpr
+        ⟨ys,perm,labels,placed⟩⟩
+    refine ⟨perm,labels,pins,?_,placed⟩
+    rw [eq,List.mem_filter,decide_eq_true_eq]
+    refine ⟨can,?_⟩
+    have attached := Connection.projected coverage placed
+    rcases matchAt with left | right
+    · rw [Matches,Action.substituted shape,normal_ren,hp,attached] at left
+      exact left
+    · apply (same pins can).mpr
+      rw [Matches,Action.substituted shape.symm,normal_ren,hq,Action.edges_reverse,
+        Action.project_reverse,attached] at right
+      exact right
 
 structure Change where
   other : List Nat
   target : Ty
-  i : Nat
-  j : Nat
-  x : Nat
-  y : Nat
-  both : Bool
+  needs : Edges
+  layouts : List Pins
 
-abbrev Change.Valid (c : Change) (ds : List Tower.Field) (a names : List Nat) (p : Ty) :=
-  Tower.samples ds = [a,c.other] ∧ Replaces c.both a c.other c.i c.j ∧
-  Evidence c.both p c.target c.x c.y ∧ names[c.i]? = some c.x ∧ names[c.j]? = some c.y
+abbrev Change.Valid (c : Change) (ds : List Tower.Field) (a names : List Nat)
+    (profile : Nat → List Nat) (p : Ty) :=
+  Tower.samples ds = [a,c.other] ∧ Action.Valid a c.other names ∧
+  c.needs.Perm (demands names p c.target) ∧
+  search profile names a c.other c.needs p c.target = some c.layouts
 
--- Both names occur in both types, under an intervening binder.
-#guard endpoints true [3,9] (.pi .one (.ne (.var 4) (.var 10)))
-  (.pi .one (.ne (.var 10) (.var 4))) == some (3,9)
-#guard endpoints false [0,3,9] (.pi .one (.ne (.var 0) (.var 4)))
-  (.pi .one (.ne (.var 0) (.var 10))) == some (3,9)
-#guard (endpoints false [0,3,9] (.ne (.var 3) (.var 9)) (.ne (.var 9) (.var 9))).isNone
-
-#print axioms substituted
-#print axioms forced_at
+#print axioms count
+#print axioms allowed_iff
 #print axioms agree
-
-#print axioms endpoints_sound
-#print axioms visible
-#print axioms forced
 end No.Pattern.Rename

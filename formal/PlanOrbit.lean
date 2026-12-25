@@ -98,7 +98,7 @@ abbrev Legal (s : Scope) (goal : Ty) (o : Orbit) (ds : List Port) :=
   (∀ j ∈ List.range o.indices.length, j ∈ o.refs.map Prod.snd) ∧
   (∀ r ∈ o.refs, r.2 < o.indices.length) ∧
   o.selection.Nodup ∧ (∀ j ∈ o.selection, j < o.indices.length) ∧
-  o.selection ∈ Tower.samples o.premises ∧ o.Verified ∧
+  o.selection ∈ Tower.samples o.premises ∧ o.Verified ∧ o.Ranked ∧
   (∀ sel ∈ Tower.samples o.premises, Ready s (o.target sel)) ∧
   Ready s goal ∧ Ready s o.payload ∧ Ready s (o.signature goal) ∧
   (Tower.body o.premises o.indices.length goal).arityOk 0 o.selection.length ∧
@@ -178,14 +178,14 @@ theorem leftover_rank {s : Scope} {goal o ds} (legal : Legal s goal o ds)
   rw [admissible_iff nd covered arity]
   exact ⟨fun h => level.trans h,fun h => level.symm.trans h⟩
 
--- The physical argument plan can move every marker within its class.
--- A typed observation may additionally pin a pair of lexical names.
+-- A layout fixes the linked slots. Every other position can still
+-- move within its marker class.
 abbrev Permitted (o : Orbit) (xs : List Nat) :=
-  o.indices.Perm xs ∧ o.indices.map o.code = xs.map o.code
+  Layouts.Allowed o.profile o.indices o.layouts xs
 
 theorem unpinned {o : Orbit} {xs} (free : o.change = none) :
     Permitted o xs ↔ Admissible o xs := by
-  simp [Permitted,Admissible,Orbit.code,free,OrderCode.color_none]
+  simp [Permitted,Layouts.Allowed,Admissible,Orbit.layouts,free,OrderCode.Placed]
 
 private theorem agreement {o : Orbit} {xs} (nd : o.indices.Nodup)
     (slots : ∀ j ∈ o.selection, j < o.indices.length) (checked : o.Verified)
@@ -193,60 +193,44 @@ private theorem agreement {o : Orbit} {xs} (nd : o.indices.Nodup)
     Admissible o xs ∧
       ∀ sel ∈ Tower.samples o.premises, abstractMotive (Tower.arguments o.selection xs) o.payload =
         abstractMotive (Tower.arguments sel xs) (o.target sel) := by
-  have order := valid.1
+  refine ⟨⟨valid.1,valid.2.1⟩,?_⟩
+  intro sel hit
   cases rule : o.change with
   | none =>
     rw [Orbit.Verified,rule] at checked
-    have base := (unpinned rule).mp valid
-    refine ⟨base,?_⟩
-    intro sel hit
     rw [Orbit.target,rule]
-    exact Tower.Stable.agree slots (checked sel hit) nd order base.2
+    exact Tower.Stable.agree slots (checked sel hit) nd valid.1 valid.2.1
   | some c =>
     rw [Orbit.Verified,rule] at checked
-    obtain ⟨pair,edge,both,left,right⟩ := checked
-    have lo := (List.getElem?_eq_some_iff.mp left).choose
-    have hi := (List.getElem?_eq_some_iff.mp right).choose
-    rw [order.length_eq] at lo hi
-    have a := List.getElem?_eq_getElem lo
-    have b := List.getElem?_eq_getElem hi
-    have eq := valid.2
-    simp only [Orbit.code,rule,Option.map_some] at eq
-    obtain ⟨labels,way⟩ := (OrderCode.color_iff nd order both.1 left right a b).mp eq
-    refine ⟨⟨order,labels⟩,?_⟩
-    intro sel hit
+    obtain ⟨pair,covered,_,built⟩ := checked
+    unfold Permitted Orbit.layouts at valid
+    rw [rule] at valid
     simp only [Orbit.target,rule]
     split
     next same =>
       subst sel
-      exact Rename.agree (Rename.orient both way) edge (order.nodup nd) a b
+      exact Rename.agree built covered valid
     next ne =>
       have same : sel = o.selection := by simpa [pair,ne] using hit
       rw [same]
 
--- Readback over a pinned class admits exactly the marker orders
--- which replay the other typed observation at its declared tuple.
+-- Either typed observation may supply the canonical body. The
+-- pinned layouts and their free digits cover exactly these orders.
 theorem paired_rank {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
     {c} (rule : o.change = some c) :
-    (OrderCode.rank o.code o.indices xs).isSome ↔
+    (Layouts.rank o.profile o.indices o.layouts xs).isSome ↔
       Admissible o xs ∧
-      normal (instMany (abstractMotive (Tower.arguments o.selection xs) o.payload)
-        ((Tower.arguments c.other xs).map Ix.var)) = c.target := by
-  obtain ⟨nd,_,_,_,_,_,_,checked,_,_,value,_⟩ := legal
+      (Rename.Matches o.selection c.other xs o.payload c.target ∨
+        Rename.Matches c.other o.selection xs c.target o.payload) := by
+  obtain ⟨_,_,_,_,_,_,_,checked,rank,samples,_,value,_⟩ := legal
   rw [Orbit.Verified,rule] at checked
-  obtain ⟨_,edge,both,left,right⟩ := checked
-  rw [OrderCode.rankable nd]
-  by_cases order : o.indices.Perm xs
-  · have lo := (List.getElem?_eq_some_iff.mp left).choose
-    have hi := (List.getElem?_eq_some_iff.mp right).choose
-    rw [order.length_eq] at lo hi
-    have a := List.getElem?_eq_getElem lo
-    have b := List.getElem?_eq_getElem hi
-    rw [Rename.forced_at both value.2 edge (order.nodup nd) a b]
-    simp only [Admissible,Orbit.code,rule,Option.map_some,order,true_and,
-      OrderCode.color_iff nd order both.1 left right a b]
-  · simp [Admissible,order]
-
+  obtain ⟨pair,valid,found,built⟩ := checked
+  have target := samples c.other (by simp [pair])
+  simp [Orbit.target,rule] at target
+  rw [Layouts.rankable rank]
+  unfold Orbit.layouts
+  rw [rule]
+  exact (Rename.allowed_iff found built valid value.2 target.2).trans and_assoc.symm
 
 -- At a selected permutation the sample has exactly one canonical
 -- abstraction. Unselected names remain ambient references.
@@ -265,7 +249,7 @@ def active (goal : Ty) (o : Orbit) (ds : List Port) (xs : List Nat) : Heads :=
 theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
     (valid : Permitted o xs) :
     accepted s goal (active goal o ds xs) ∧ positions (steps o goal xs) = xs := by
-  obtain ⟨nd,bounds,covered,_,_,slots,_,verified,samples,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
+  obtain ⟨nd,bounds,covered,_,_,slots,_,verified,_,samples,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
   have order := valid.1
   have bound : ∀ i ∈ xs, i < s.indices := fun i hit => bounds i (order.mem_iff.mpr hit)
   obtain ⟨base,agree⟩ := agreement nd slots verified valid
@@ -337,19 +321,36 @@ def ordinary {s : Scope} {goal} (selections : Selections) (r : Tagged s (Result 
     intro js es hits nd choices
     exact List.mem_map_of_mem (r.tag hits nd choices)⟩
 
--- A row's evaluator is total even on stray inputs. Only the admitted
--- digits can reach replay. At those digits this check is exact.
-private def choose (o : Orbit) (cs : List Nat) (nd : o.indices.Nodup) :
-    {ys // Permitted o ys} :=
-  let ys := OrderCode.select o.code o.indices cs
-  if valid : (OrderCode.rank o.code o.indices ys).isSome then
-    ⟨ys,(OrderCode.rankable nd).mp valid⟩
-  else ⟨o.indices,.refl _,rfl⟩
+-- A row's evaluator is total even on stray inputs. At every admitted
+-- digit vector selection and rank are inverse.
+private def initial (o : Orbit) (ok : o.Ranked) : {ys // Permitted o ys} :=
+  let p := o.layouts.headD []
+  have mem : p ∈ o.layouts := by
+    have nonempty := ok.2.1
+    unfold p
+    cases h : o.layouts with
+    | nil => exact False.elim (nonempty h)
+    | cons => exact List.mem_cons_self
+  have usable := ok.2.2.2 p mem
+  let ys := (OrderCode.pin o.profile o.indices p).get usable.2.1
+  have placed := OrderCode.pin_sound ok.1 usable.1 (Option.some_get usable.2.1).symm
+  ⟨ys,placed.1,placed.2.1,p,mem,placed.2.2⟩
 
-private theorem chosen {o : Orbit} {cs} (nd : o.indices.Nodup)
-    (ok : ChoiceTape.Within (OrderCode.bases o.code o.indices) cs) :
-    OrderCode.rank o.code o.indices (choose o cs nd).val = some cs := by
-  simp [choose,(OrderCode.run nd ok).2]
+private def choose (o : Orbit) (cs : List Nat) (ok : o.Ranked) :
+    {ys // Permitted o ys} :=
+  let ys := Layouts.select o.profile o.indices o.layouts cs
+  if valid : (Layouts.rank o.profile o.indices o.layouts ys).isSome then
+    ⟨ys,(Layouts.rankable ok).mp valid⟩
+  else initial o ok
+
+private theorem chosen {o : Orbit} {cs} (rank : o.Ranked)
+    (ok : ChoiceTape.Within (Layouts.bases o.profile o.indices o.layouts) cs) :
+    Layouts.rank o.profile o.indices o.layouts (choose o cs rank).val = some cs := by
+  simp [choose,(Layouts.run rank ok).2]
+
+private theorem ranked {s : Scope} {goal o ds} (legal : Legal s goal o ds) : o.Ranked := by
+  obtain ⟨_,_,_,_,_,_,_,_,rank,_⟩ := legal
+  exact rank
 
 def ordered {s : Scope} {goal o ds} (legal : Legal s goal o ds) (args : Inputs s ds)
     (ys : {xs // Permitted o xs}) :=
@@ -361,13 +362,13 @@ def route {s : Scope} {goal ds} {o : Orbit} {selections : Selections}
     (selectedSlots : selections.lookup o.id = some o.selection)
     (legal : Legal s goal o ds) (args : Inputs s ds) :
     Alternative selections s goal :=
-  let radix := OrderCode.bases o.code o.indices
-  let selected := fun cs => choose o cs legal.1
+  let radix := Layouts.bases o.profile o.indices o.layouts
+  let selected := fun cs => choose o cs (ranked legal)
   let instanceAt := fun cs => ordered legal args (selected cs)
   let fill := fun (js es : List Nat) =>
     (instanceAt (es.take radix.length)).fill js (es.drop radix.length)
   let read := fun e => do
-    let cs ← OrderCode.rank o.code o.indices (indices (stamp e).2)
+    let cs ← Layouts.rank o.profile o.indices o.layouts (indices (stamp e).2)
     let (js,es) ← (instanceAt cs).positions e
     return (js,cs++es)
   have exactRead : ∀ {js es}, Permutation.Matches s.supply args.demand js → js.Nodup →
@@ -385,7 +386,7 @@ def route {s : Scope} {goal ds} {o : Orbit} {selections : Selections}
     have exactOrder : indices (stamp (r.fill js other)).2 = ys.val := by
       rw [root,indices_tag]
       exact (accepted_order legal ys.property).2
-    have decode : OrderCode.rank o.code o.indices ys.val = some cs := chosen legal.1 picks
+    have decode : Layouts.rank o.profile o.indices o.layouts ys.val = some cs := chosen (ranked legal) picks
     simp only [fill,← picks.length_eq,List.take_left,List.drop_left]
     change (Result s goal (r.fill js other) _ ∧ read (r.fill js other) = _) ∧
       branch selections (r.fill js other) ∈ _
@@ -408,15 +409,15 @@ theorem captures_iff {s : Scope} {goal ds} {o : Orbit} {selections : Selections}
       ∃ ys : {xs // Permitted o xs}, (ordered legal args ys).toRow.Captures e js := by
   constructor
   · rintro ⟨reads,nd,es,valid,eq⟩
-    change ChoiceTape.Within (OrderCode.bases o.code o.indices ++ (1::args.bases)) es at valid
+    change ChoiceTape.Within (Layouts.bases o.profile o.indices o.layouts ++ (1::args.bases)) es at valid
     obtain ⟨cs,tail,rfl,picks,more⟩ := ChoiceTape.Within.append_iff.mp valid
-    refine ⟨choose o cs legal.1,reads,nd,tail,more,?_⟩
+    refine ⟨choose o cs (ranked legal),reads,nd,tail,more,?_⟩
     simpa only [route,← picks.length_eq,List.take_left,List.drop_left] using eq
   · rintro ⟨ys,reads,nd,tail,more,eq⟩
-    obtain ⟨cs,picks,selected⟩ := OrderCode.complete legal.1 ys.property
-    have restore : choose o cs legal.1 = ys := by
+    obtain ⟨cs,picks,selected⟩ := Layouts.complete (ranked legal) ys.property
+    have restore : choose o cs (ranked legal) = ys := by
       apply Subtype.ext
-      simpa [choose,(OrderCode.run legal.1 picks).2] using selected
+      simpa [choose,(Layouts.run (ranked legal) picks).2] using selected
     refine ⟨reads,nd,cs++tail,picks.append more,?_⟩
     simpa only [route,← picks.length_eq,List.take_left,List.drop_left,restore] using eq
 

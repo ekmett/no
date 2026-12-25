@@ -900,12 +900,17 @@ def Orbit.profile (o : Orbit) :=
 abbrev Orbit.Stable (o : Orbit) :=
   ∀ sel ∈ Tower.samples o.premises, Tower.Stable o.indices o.profile o.selection o.payload sel
 
-def Orbit.code (o : Orbit) := OrderCode.color o.profile (o.change.map fun c => (c.x,c.y,c.both))
+def Orbit.layouts (o : Orbit) : List OrderCode.Pins :=
+  o.change.elim [[]] (·.layouts)
+
+def Orbit.Ranked (o : Orbit) : Prop := Layouts.Valid o.profile o.indices o.layouts
+
+instance (o : Orbit) : Decidable o.Ranked := by unfold Orbit.Ranked; infer_instance
 
 def Orbit.Verified (o : Orbit) : Prop :=
   match o.change with
   | none => o.Stable
-  | some c => c.Valid o.premises o.selection o.indices o.payload
+  | some c => c.Valid o.premises o.selection o.indices o.profile o.payload
 
 instance (o : Orbit) : Decidable o.Verified := by
   unfold Orbit.Verified
@@ -1167,19 +1172,24 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
   let .family second _ := q | return none
   unless rigidFamily src first && rigidFamily src second && p != q do return none
   let [a,b] := Tower.samples o.premises | return none
-  unless o.selection == a do return none
-  let some (i,j,both) := Rename.positions a b | return none
-  spend ((o.indices.length+2) * ((dimensions p).1 + (dimensions q).1))
-  let some (x,y) := Rename.endpoints both o.indices p q | return none
-  let assign := fun (p q : Ty) (x y : Nat) => do
-    let place := fun i j => do
-      let indices ← OrderCode.pin o.profile o.indices i j x y
-      return {o with indices,payload := p,change := some ⟨b,q,i,j,x,y,both⟩}
-    if let some placed := place i j then return placed
-    -- A transposition needs just one representative for the set.
-    guard both
-    place j i
-  return some ((assign p q x y).toList ++ (assign q p y x).toList)
+  unless o.selection == a && decide (Action.Valid a b o.indices) do return none
+  let width := (Connection.vertices (Action.edges a b)).length
+  let cost := (dimensions p).1 + (dimensions q).1
+  spend (o.indices.length * cost)
+  unless (Action.changed o.indices p q).length == width do return none
+  -- A connected schedule tries only its root positions. Charge
+  -- comparison of changed masks and the bounded walks up front.
+  spend (width * width * (cost + width))
+  -- Reverse the very same evidence for the opposite type order. This
+  -- retains each edge's priority, even when a cycle can start anywhere.
+  let facts := Action.demands o.indices p q
+  let assign := fun (p q : Ty) (needs : Action.Edges) => do
+    let layouts ← Rename.search o.profile o.indices a b needs p q
+    if layouts.isEmpty then return []
+    return [{o with payload := p,change := some ⟨b,q,needs,layouts⟩}]
+  let some left := assign p q facts | return none
+  let some right := assign q p (facts.map Prod.swap) | return none
+  return some (left ++ right)
 
 -- Apply the same reservation rule as ordinary matching. An open
 -- producer means a label remains available as an observation, including
@@ -1235,11 +1245,13 @@ private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template
     let k := o.indices.length
     unless t.rigid.motives == 1 && t.rigid.indices == k && t.rigid.sites.length == k+o.premises.length+1 do
       return none
-    let ds := o.ports o.indices
+    unless o.Ranked do return none
+    let some first := OrderCode.pin o.profile o.indices (o.layouts.headD []) | return none
+    let ds := o.ports first
     unless exposed [] (Port.demand ds) do return none
     spend (src.supply.length + (dimensions o.payload).1)
-    let s := {t.rigid.empty with indices := (o.indices.reverse.map (fun i => some (Ix.var i))).toArray}
-    let body := abstractMotive (Tower.arguments o.selection o.indices) o.payload
+    let s := {t.rigid.empty with indices := (first.reverse.map (fun i => some (Ix.var i))).toArray}
+    let body := abstractMotive (Tower.arguments o.selection first) o.payload
     let some (actual,steps) ← OptionT.lift
         (replay d.type t.rigid.sites s #[some body]).run | return none
     unless actual == goal && Telescope.inputs steps == ds && (Telescope.levels steps).isEmpty do

@@ -1586,15 +1586,22 @@ test to every permitted lexical order. It compares the rightmost
 occurrence of each slot and includes the slot’s whole marker class
 when that position changes.
 
-[`Rename.visible`](PlanRename.lean) identifies where the two free
-names differ, including transpositions that preserve the set of
-names. `Rename.forced_at` characterizes the permitted orientations
-from the normalized specialization. `Rename.agree` recovers the
-same canonical abstraction from either side.
-[`OrderCode.pin_rankable`](PlanOrder.lean) preserves every compatible
-order of the remaining positions. [`Symbolic.paired_rank`](PlanOrbit.lean)
-identifies success of the refined rank with the actual observation
-equation and the original marker classes.
+For two changing observations, [`Occurrence.forced`](PlanOccurrence.lean)
+uses the positions of a free name in both types to recover a necessary
+edge of the renaming. [`Action.substituted`](PlanAction.lean) proves
+that evaluation at the second tuple applies the corresponding partial
+bijection. [`Action.demanded`](PlanEvidence.lean) derives the same
+obligations whichever observation supplied the abstraction.
+
+[`Connection.complete`](PlanConnection.lean) reconstructs every
+admissible placement from its actual root slot. `Connection.size`
+bounds the list by the number of moving positions. The search checks
+both complete types and retains the ordinary path for one-way matches.
+[`Rename.allowed_iff`](PlanRename.lean) relates the surviving layouts
+to the two normalized observation equations. [`OrderCode.pin_rankable`](PlanOrder.lean)
+preserves the free marker positions. [`Layouts.rankable`](PlanLayouts.lean)
+and [`Symbolic.paired_rank`](PlanOrbit.lean) recover exactly the
+permitted rotation and remaining order.
 
 [`Capacity.supports_cons`](PlanCapacity.lean) distinguishes a rigid
 occurrence from an observation with a possible producer. At full

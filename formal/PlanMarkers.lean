@@ -40,7 +40,7 @@ theorem length {refs : List (Nat × Nat)} {xs : List α}
     obtain ⟨head,tail⟩ := List.forall_mem_cons.mp valid
     simpa [project,List.getElem?_eq_getElem head] using ih tail
 
-private theorem exact_support {xs ys : List Nat} (nd : xs.Nodup) (size : xs.length = ys.length)
+theorem exact_support {xs ys : List Nat} (nd : xs.Nodup) (size : xs.length = ys.length)
     (covered : xs ⊆ ys) : xs.Perm ys := by
   induction xs generalizing ys with
   | nil => cases ys <;> simp_all

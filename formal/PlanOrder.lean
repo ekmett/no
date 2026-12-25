@@ -135,97 +135,109 @@ theorem cost {i : Nat} {b : ChoiceTape.Block}
 
 end
 
--- Refine only the two observed names. A directed replacement keeps
--- their identities separate. A transposition preserves their set.
-private def tag (pair : Option (Nat × Nat × Bool)) (n : Nat) : Option Nat :=
-  match pair with
-  | none => none
-  | some (x,y,both) =>
-    if n = x then some x else if n = y then some (if both then x else y) else none
+-- A forced assignment pairs declaration positions with lexical names.
+-- Mark only those names. All other members of a marker class still
+-- share its relative-order tape.
+abbrev Pins := List (Nat × Nat)
 
-def color (profile : Nat → List Nat) (pair : Option (Nat × Nat × Bool)) (n : Nat) :=
-  (profile n,tag pair n)
+abbrev Placed (pins : Pins) (xs : List Nat) :=
+  ∀ p ∈ pins, xs[p.1]? = some p.2
 
-abbrev Orientation (both : Bool) (x y u v : Nat) :=
-  (u = x ∧ v = y) ∨ (both = true ∧ u = y ∧ v = x)
+abbrev Bijective (pins : Pins) :=
+  (pins.map Prod.fst).Nodup ∧ (pins.map Prod.snd).Nodup
 
-variable {profile : Nat → List Nat} {xs ys : List Nat} {i j x y u v : Nat} {both : Bool}
+private def tag (pins : Pins) (n : Nat) :=
+  (pins.find? (fun p => p.2 == n)).map Prod.fst
 
-theorem color_none (profile : Nat → List Nat) (xs ys : List Nat) :
-    xs.map (color profile none) = ys.map (color profile none) ↔ xs.map profile = ys.map profile := by
+def color (profile : Nat → List Nat) (pins : Pins) (n : Nat) :=
+  (profile n,tag pins n)
+
+variable {profile : Nat → List Nat} {xs ys : List Nat} {i x : Nat} {pins : Pins}
+
+theorem color_nil (profile : Nat → List Nat) (xs ys : List Nat) :
+    xs.map (color profile []) = ys.map (color profile []) ↔ xs.map profile = ys.map profile := by
   constructor
   · intro h
     simpa [Function.comp_def,color] using congrArg (List.map Prod.fst) h
   · intro h
-    rw [show color profile none = (fun a => (a,(none : Option Nat))) ∘ profile from rfl,
+    rw [show color profile [] = (fun a => (a,(none : Option Nat))) ∘ profile from rfl,
       ← List.map_map,h,List.map_map]
 
-private theorem orientations (ne : x ≠ y) (diff : u ≠ v) :
-    let mark := tag (some (x,y,both))
-    (mark x = mark u ∧ mark y = mark v) ↔ Orientation both x y u v := by
-  cases both <;> simp [tag,Orientation] <;> grind
+-- Tag a forced name by its slot. A different valid layout can move
+-- that name, but the same forced slot still has the same color.
+private theorem tagged (nd : xs.Nodup) (start : Placed pins xs) (slot : xs[i]? = some x) :
+    tag pins x = if i ∈ pins.map Prod.fst then some i else none := by
+  unfold tag
+  cases hit : pins.find? (fun p => p.2 == x) with
+  | none =>
+    have absent : i ∉ pins.map Prod.fst := by
+      intro mem
+      obtain ⟨p,h,rfl⟩ := List.mem_map.mp mem
+      have same := Option.some.inj ((start _ h).symm.trans slot)
+      exact List.find?_eq_none.mp hit p h (beq_iff_eq.mpr same)
+    simp [absent]
+  | some p =>
+    have mem := List.mem_of_find?_eq_some hit
+    have same := List.find?_some hit
+    rw [beq_iff_eq] at same
+    have index := List.getElem?_inj (List.getElem?_eq_some_iff.mp slot).choose nd
+      (slot.trans ((congrArg some same.symm).trans (start _ mem).symm))
+    rw [index,if_pos (List.mem_map_of_mem mem)]
+    rfl
 
-private theorem elsewhere {z k : Nat} (nd : xs.Nodup)
-    (a : xs[i]? = some x) (b : xs[j]? = some y) (c : xs[k]? = some z)
-    (ki : k ≠ i) (kj : k ≠ j) : z ≠ x ∧ z ≠ y := by
-  have bound := (List.getElem?_eq_some_iff.mp c).choose
-  exact ⟨fun e => ki (List.getElem?_inj bound nd (c.trans ((congrArg some e).trans a.symm))),
-    fun e => kj (List.getElem?_inj bound nd (c.trans ((congrArg some e).trans b.symm)))⟩
+theorem color_congr {more : Pins} (nd : xs.Nodup) (perm : xs.Perm ys)
+    (start : Placed pins xs) (finish : Placed more ys)
+    (slots : (pins.map Prod.fst).Perm (more.map Prod.fst))
+    (labels : xs.map profile = ys.map profile) :
+    xs.map (color profile pins) = ys.map (color profile more) := by
+  apply List.ext_getElem (by simpa using perm.length_eq)
+  intro j lo hi
+  have left : j < xs.length := by simpa using lo
+  have right : j < ys.length := by simpa using hi
+  have eq := congrArg (fun zs => zs[j]?) labels
+  simp [left,right] at eq
+  rw [List.getElem_map,List.getElem_map,color,color,eq,
+    tagged nd start (List.getElem?_eq_getElem left),
+    tagged (perm.nodup nd) finish (List.getElem?_eq_getElem right)]
+  simp only [slots.mem_iff]
 
-theorem color_iff (nd : xs.Nodup) (perm : xs.Perm ys) (ne : x ≠ y)
-    (a : xs[i]? = some x) (b : xs[j]? = some y)
-    (left : ys[i]? = some u) (right : ys[j]? = some v) :
-    xs.map (color profile (some (x,y,both))) = ys.map (color profile (some (x,y,both))) ↔
-      xs.map profile = ys.map profile ∧ Orientation both x y u v := by
-  have distinct := perm.nodup nd
-  have diff : u ≠ v := by
-    rintro rfl
-    have ij := List.getElem?_inj (List.getElem?_eq_some_iff.mp left).choose distinct
-      (left.trans right.symm)
-    subst j
-    exact ne (Option.some.inj (a.symm.trans b))
-  let mark := tag (some (x,y,both))
+theorem color_iff (nd : xs.Nodup) (perm : xs.Perm ys) (start : Placed pins xs) :
+    xs.map (color profile pins) = ys.map (color profile pins) ↔
+      xs.map profile = ys.map profile ∧ Placed pins ys := by
   constructor
   · intro eq
-    have same {k s t : Nat} (h : xs[k]? = some s) (g : ys[k]? = some t) : mark s = mark t := by
-      have entry := congrArg (fun zs => zs[k]?) eq
-      simp [h,g,color] at entry
-      exact entry.2
-    refine ⟨?_,(orientations ne diff).mp ⟨same a left,same b right⟩⟩
-    simpa [Function.comp_def,color] using congrArg (List.map Prod.fst) eq
-  · rintro ⟨labels,choice⟩
-    obtain ⟨first,last⟩ := (orientations ne diff).mpr choice
-    apply List.ext_getElem (by simpa using perm.length_eq)
-    intro k lo hi
-    have bound : k < xs.length := by simpa using lo
-    have limit : k < ys.length := by simpa using hi
-    have eq := congrArg (fun zs => zs[k]?) labels
-    simp [bound,limit] at eq
-    rw [List.getElem_map,List.getElem_map]
-    refine Prod.ext eq ?_
-    change mark xs[k] = mark ys[k]
-    by_cases ki : k = i
-    · subst k
-      rwa [Option.some.inj ((List.getElem?_eq_getElem bound).symm.trans a),
-        Option.some.inj ((List.getElem?_eq_getElem limit).symm.trans left)]
-    by_cases kj : k = j
-    · subst k
-      rwa [Option.some.inj ((List.getElem?_eq_getElem bound).symm.trans b),
-        Option.some.inj ((List.getElem?_eq_getElem limit).symm.trans right)]
-    obtain ⟨sx,sy⟩ := elsewhere nd a b (List.getElem?_eq_getElem bound) ki kj
-    obtain ⟨tu,tv⟩ := elsewhere distinct left right (List.getElem?_eq_getElem limit) ki kj
-    rcases choice with ⟨rfl,rfl⟩ | ⟨_,rfl,rfl⟩ <;> simp [mark,tag,sx,sy,tu,tv]
+    refine ⟨?_,?_⟩
+    · simpa [Function.comp_def,color] using congrArg (List.map Prod.fst) eq
+    intro p mem
+    have slot := start p mem
+    have mark := tagged nd start slot
+    rw [if_pos (List.mem_map_of_mem mem)] at mark
+    have seen := congrArg (fun zs => zs[p.1]?) eq
+    cases last : ys[p.1]? with
+    | none => simp [slot,last] at seen
+    | some y =>
+      simp only [List.getElem?_map,slot,last,Option.map_some,Option.some.injEq,color,
+        Prod.mk.injEq,mark] at seen
+      obtain ⟨q,hit,same⟩ := Option.map_eq_some_iff.mp seen.2.symm
+      have name := List.find?_some hit
+      rw [beq_iff_eq] at name
+      have read := start q (List.mem_of_find?_eq_some hit)
+      rw [same,name] at read
+      exact read.symm.trans slot
+  · rintro ⟨labels,finish⟩
+    exact color_congr nd perm start finish (.refl _) labels
 
--- Move a requested name to an equally labelled position by exchanging
--- it with the current occupant. The second placement reads that result.
 private def place (profile : Nat → List Nat) (xs : List Nat) (i x : Nat) : Option (List Nat) := do
   let old ← xs[i]?
   guard (profile old = profile x)
   let k ← xs.idxOf? x
   return (xs.set i x).set k old
 
-def pin (profile : Nat → List Nat) (xs : List Nat) (i j x y : Nat) :=
-  (place profile xs i x).bind fun zs => place profile zs j y
+-- Each exchange uses the current occupant. An earlier placement can
+-- move the name needed by a later one.
+def pin (profile : Nat → List Nat) (xs : List Nat) : Pins → Option (List Nat)
+  | [] => some xs
+  | (i,x)::pins => (place profile xs i x).bind fun zs => pin profile zs pins
 
 private theorem placed (nd : xs.Nodup) (hit : place profile xs i x = some ys) :
     xs.Perm ys ∧ xs.map profile = ys.map profile ∧ ys[i]? = some x ∧
@@ -264,57 +276,77 @@ private theorem possible (perm : xs.Perm ys) (labels : xs.map profile = ys.map p
   obtain ⟨old,slot,same⟩ := Option.map_eq_some_iff.mp equal
   simp [place,slot,same,guard,found]
 
-theorem pin_sound (nd : xs.Nodup) (ij : i ≠ j) (xy : x ≠ y)
-    (hit : pin profile xs i j x y = some ys) :
-    xs.Perm ys ∧ xs.map profile = ys.map profile ∧ ys[i]? = some x ∧ ys[j]? = some y := by
-  obtain ⟨zs,a,b⟩ := Option.bind_eq_some_iff.mp hit
-  obtain ⟨first,left,kept,_⟩ := placed nd a
-  obtain ⟨second,right,last,prior⟩ := placed (first.nodup nd) b
-  exact ⟨first.trans second,left.trans right,prior i x (Ne.symm ij) (Ne.symm xy) kept,last⟩
+-- Distinct requested names and positions ensure that later exchanges
+-- preserve earlier placements and every unrelated occurrence.
+private theorem placements (nd : xs.Nodup) (spec : Bijective pins)
+    (hit : pin profile xs pins = some ys) :
+    xs.Perm ys ∧ xs.map profile = ys.map profile ∧ Placed pins ys ∧
+      ∀ j z : Nat, j ∉ pins.map Prod.fst → z ∉ pins.map Prod.snd →
+      xs[j]? = some z → ys[j]? = some z := by
+  induction pins generalizing xs with
+  | nil =>
+    cases hit
+    exact ⟨.refl _,rfl,by simp [Placed],fun _ _ _ _ => id⟩
+  | cons p pins ih =>
+    obtain ⟨i,x⟩ := p
+    simp only [Bijective,List.map_cons,List.nodup_cons] at spec
+    obtain ⟨⟨fresh,left⟩,unused,right⟩ := spec
+    rw [pin] at hit
+    obtain ⟨zs,step,rest⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨move,labels,assigned,keep⟩ := placed nd step
+    obtain ⟨perm,same,done,prior⟩ := ih (move.nodup nd) ⟨left,right⟩ rest
+    refine ⟨move.trans perm,labels.trans same,
+      List.forall_mem_cons.mpr ⟨prior i x fresh unused assigned,done⟩,?_⟩
+    intro j z other diff a
+    simp only [List.map_cons,List.mem_cons,not_or] at other diff
+    exact prior j z other.2 diff.2 (keep j z (Ne.symm other.1) (Ne.symm diff.1) a)
 
-theorem pin_iff (nd : xs.Nodup) (ij : i ≠ j) (xy : x ≠ y) :
-    (pin profile xs i j x y).isSome ↔
-      ∃ ys, xs.Perm ys ∧ xs.map profile = ys.map profile ∧
-        ys[i]? = some x ∧ ys[j]? = some y := by
+theorem pin_sound (nd : xs.Nodup) (spec : Bijective pins)
+    (hit : pin profile xs pins = some ys) :
+    xs.Perm ys ∧ xs.map profile = ys.map profile ∧ Placed pins ys := by
+  obtain ⟨perm,labels,done,_⟩ := placements nd spec hit
+  exact ⟨perm,labels,done⟩
+
+theorem pin_iff (nd : xs.Nodup) (spec : Bijective pins) :
+    (pin profile xs pins).isSome ↔
+      ∃ ys, xs.Perm ys ∧ xs.map profile = ys.map profile ∧ Placed pins ys := by
   rw [Option.isSome_iff_exists]
   constructor
   · rintro ⟨ys,hit⟩
-    exact ⟨ys,pin_sound nd ij xy hit⟩
-  · rintro ⟨ys,perm,labels,a,b⟩
-    obtain ⟨zs,first⟩ := possible perm labels a
-    obtain ⟨move,same,_⟩ := placed nd first
-    obtain ⟨us,last⟩ := possible (move.symm.trans perm) (same.symm.trans labels) b
-    exact ⟨us,Option.bind_eq_some_iff.mpr ⟨zs,first,last⟩⟩
+    exact ⟨ys,pin_sound nd spec hit⟩
+  · rintro ⟨ys,perm,labels,goal⟩
+    clear spec
+    induction pins generalizing xs with
+    | nil => exact ⟨xs,rfl⟩
+    | cons p pins ih =>
+      obtain ⟨i,x⟩ := p
+      obtain ⟨first,rest⟩ := List.forall_mem_cons.mp goal
+      obtain ⟨zs,step⟩ := possible perm labels first
+      obtain ⟨move,same,_⟩ := placed nd step
+      obtain ⟨us,last⟩ := ih (move.nodup nd) (move.symm.trans perm) (same.symm.trans labels) rest
+      exact ⟨us,by rw [pin,step,Option.bind_some,last]⟩
 
--- Starting from either admitted orientation, a shared color retains
--- the opposite orientation exactly when the marker profiles allow it.
-theorem pin_rankable (nd : xs.Nodup) (ij : i ≠ j) (xy : x ≠ y)
-    (hit : pin profile xs i j x y = some ys) (both : Bool) (zs : List Nat) :
-    (rank (color profile (some (x,y,both))) ys zs).isSome ↔
-      (rank profile xs zs).isSome ∧
-      ∃ u v, zs[i]? = some u ∧ zs[j]? = some v ∧ Orientation both x y u v := by
-  obtain ⟨move,same,a,b⟩ := pin_sound nd ij xy hit
+-- Choosing one seed never commits the other slots to that seed.
+theorem pin_rankable (nd : xs.Nodup) (spec : Bijective pins)
+    (hit : pin profile xs pins = some ys) (zs : List Nat) :
+    (rank (color profile pins) ys zs).isSome ↔
+      (rank profile xs zs).isSome ∧ Placed pins zs := by
+  obtain ⟨move,same,done⟩ := pin_sound nd spec hit
   have distinct := move.nodup nd
   rw [rankable distinct,rankable nd]
   constructor
   · rintro ⟨perm,order⟩
-    have read {k z : Nat} (h : ys[k]? = some z) : ∃ w, zs[k]? = some w := by
-      have bound := (List.getElem?_eq_some_iff.mp h).choose
-      rw [perm.length_eq] at bound
-      exact ⟨_,List.getElem?_eq_getElem bound⟩
-    obtain ⟨u,left⟩ := read a
-    obtain ⟨v,right⟩ := read b
-    obtain ⟨labels,ok⟩ := (color_iff distinct perm xy a b left right).mp order
-    exact ⟨⟨move.trans perm,same.trans labels⟩,u,v,left,right,ok⟩
-  · rintro ⟨⟨perm,order⟩,u,v,left,right,ok⟩
+    obtain ⟨labels,fixed⟩ := (color_iff distinct perm done).mp order
+    exact ⟨⟨move.trans perm,same.trans labels⟩,fixed⟩
+  · rintro ⟨⟨perm,order⟩,fixed⟩
     have rest := move.symm.trans perm
-    exact ⟨rest,(color_iff distinct rest xy a b left right).mpr ⟨same.symm.trans order,ok⟩⟩
+    exact ⟨rest,(color_iff distinct rest done).mpr ⟨same.symm.trans order,fixed⟩⟩
 
 #print axioms color_iff
 #print axioms pin_rankable
-#print axioms color_none
 #print axioms pin_sound
 #print axioms pin_iff
+#print axioms color_nil
 
 private def signatures (i : Nat) := [i % 2]
 
@@ -324,18 +356,16 @@ private def signatures (i : Nat) := [i % 2]
 #guard (rank signatures [8,3,42] [42,3,42]).isNone
 #guard (rank signatures [8,3,42] [42,3,4]).isNone
 
--- Placing the first name moves the other. Both policies retain
--- independent exchanges at the unobserved positions.
+-- A three-cycle moves the last requested name twice. Remaining
+-- positions in both marker classes can still exchange independently.
 #guard Id.run do
-  let xs := [8,3,42,9,6,18]
-  let some ys := pin signatures xs 0 2 6 8 | return false
-  let read := fun both => rank (color signatures (some (6,8,both))) ys
-  let forward := [6,9,8,3,18,42]
-  let reverse := [8,9,6,3,18,42]
-  return (read false forward).isSome && (read false reverse).isNone &&
-    (read true forward).isSome && (read true reverse).isSome &&
-    (read true [18,9,6,3,8,42]).isNone && (read true [6,42,8,3,9,18]).isNone &&
-    (pin signatures xs 0 1 42 6).isNone && (pin signatures xs 0 1 42 11).isNone
+  let xs := [8,3,42,9,6,18,20]
+  let pins := [(0,42),(2,6),(4,8)]
+  let some ys := pin signatures xs pins | return false
+  let read := rank (color signatures pins) ys
+  return (read [42,9,6,3,8,20,18]).isSome &&
+    (read [42,9,8,3,6,20,18]).isNone && (read [42,20,6,3,8,9,18]).isNone &&
+    (pin signatures xs [(0,42),(1,6)]).isNone && (pin signatures xs [(0,12)]).isNone
 
 #print axioms run
 #print axioms complete
