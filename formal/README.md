@@ -3128,9 +3128,23 @@ The nonzero slope is an integer, so division cannot increase that
 magnitude. [WriterBounds.lean](WriterBounds.lean) then joins ranges
 from all writers before any dependent read, checking each right-hand
 side before cancellation. [FiberRecovery.lean](FiberRecovery.lean)
-proves agreement and these arithmetic bounds given the original
-assignments, marked inputs, signed views, pivot coverage and proposed
-equation order.
+uses that same pass to transport both agreement and interval
+membership to every required original slot.
+
+[FiberAgreement.lean](FiberAgreement.lean) derives the marks that
+permit these comparisons. Two solutions need agree initially only
+at the chosen pivots. Each visit names an original producer. A reverse
+product needs a nonzero divisor justified by a literal, a transported
+rank exclusion or the current snapshot’s zero probe. A cached failure
+leaves the slot open. Among the given free slots exactly one unmarked
+input must remain after removing every producer destination.
+
+`Proposal.checked` assumes the signed views, producer formulas and
+pivot ranges describe the original assignments. It proves agreement
+at all requested slots for any accepted order of visits. It also gives
+a lower bound on the work through the proposed collision. Choosing
+the visit order, proving a solution exists and accounting for later
+search remain separate obligations.
 
 For `(x−h)²*y = y+z` either `x = h−1` or `x = h+1` can leave `y`
 free. `Delta.screen_ok` requires a contradiction for every distinct
@@ -5146,6 +5160,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.Separator.Incidence.posted_eq](ReaderIndex.lean), [No.ZeroProbe.exclude_ok, budget and ask_ok](ZeroProbe.lean) | Each zero probe uses original rule occurrences and supplies nonzero evidence only through a checked contradiction. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.ZeroProbe.singular_ok](ZeroProbe.lean), [No.Fiber.certified](FiberRecovery.lean), [No.WriterBounds.Certificate.safe](WriterBounds.lean) | A checked slope determines one input after every feasible zero is ruled out. Original computations remain bounded in the presence of multiple writers. | [Late choices](#late-choices-on-original-coordinates) |
+| [No.Fiber.mark_ok, missing_iff and Proposal.checked](FiberAgreement.lean) | Starting at the original pivot runs, checked visits recover the unique missing input and establish value agreement and bounds at all requested free slots. | [Producer decisions](../src/solver/polynomial.rs) |
 | [No.Progression.solve_ok](Progression.lean), [No.RankedRuns.meetAlong_at](RunIntersection.lean), [No.ZeroProbe.excludeLines_ok](ZeroProbe.lean), [No.Fiber.cross_ok](FiberCross.lean) | Equal slopes at two independent pivots require compatible offsets, legal runs and a surviving symbolic test. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.LateChoice.Covered.unique and restored](LateChoice.lean), [target_iff](LateInverse.lean), [rank_zero_iff, admitted and discovered](LateSupply.lean) | A finite projected digit covers each source witness once. Deferred cross-owner obligations remain necessary at replay. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |

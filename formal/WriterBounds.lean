@@ -64,7 +64,10 @@ def Encloses (s : Snapshot) (t : Table) (e : Producer) :=
   ∃ d, image s t e = some d ∧ fits s.limit d = true ∧
     (s.literals[e.z]? = none → ∀ z, d.allows z → Holds s t e.z z)
 
-def Supplied (t : Table) (v : Assignment) := ∀ (i : Nat) (d : Domain), t[i]? = some d → d.allows (v i)
+-- An interval bounds speculative values. Two solutions agree at a
+-- supplied slot even when that interval contains several integers.
+def Supplied (t : Table) (v w : Assignment) :=
+  ∀ (i : Nat) (d : Domain), t[i]? = some d → v i = w i ∧ d.allows (v i)
 
 structure Certificate (s : Snapshot) (base : Table) (required order : List Nat) (t : Table) : Prop where
   once : order.Nodup
@@ -74,10 +77,10 @@ structure Certificate (s : Snapshot) (base : Table) (required order : List Nat) 
   literals : ∀ (i : Nat) (x : Int), s.literals[i]? = some x → x.natAbs ≤ s.limit
   fit : ∀ (i : Nat) (d : Domain), t[i]? = some d → fits s.limit d ∧ d.excluded.isEmpty
   full : ∀ i ∈ required, known t i = true
-  supply : ∀ v, Satisfies s v → Supplied base v → Supplied t v
+  supply : ∀ v w, Satisfies s v → Satisfies s w → Supplied base v w → Supplied t v w
 
 variable {s : Snapshot} {t base : Table} {d a : Domain} {i j : Nat} {x : Int}
-  {e : Producer} {v : Assignment} {order required : List Nat}
+  {e : Producer} {v w : Assignment} {order required : List Nat}
 
 private theorem merged {old : Option Domain} (hit : d.allows x ∨ ∃ a, old = some a ∧ a.allows x) :
     (merge old d).allows x := by
@@ -103,11 +106,12 @@ private theorem stays (s : Snapshot) (j : Nat) (d : Domain) (hit : Holds s t i x
       simpa [input,opt] using read
   · simpa only [Holds,input,unchanged same] using hit
 
-private theorem supplied (sat : Satisfies s v) (old : Supplied t v) (i : Nat)
-    (read : input s t i = some d) : d.allows (v i) := by
+private theorem supplied (sat : Satisfies s v) (other : Satisfies s w)
+    (old : Supplied t v w) (i : Nat) (read : input s t i = some d) :
+    v i = w i ∧ d.allows (v i) := by
   unfold input at read
   split at read
-  · next value hit => cases read; simp [Domain.allows,sat.pins _ _ hit]
+  · next value hit => cases read; simp [Domain.allows,sat.pins _ _ hit,other.pins _ _ hit]
   · exact old _ _ read
 
 private theorem eval {left right : Int} (ok : image s t e = some d)
@@ -120,7 +124,7 @@ private theorem eval {left right : Int} (ok : image s t e = some d)
   have hit := ScalarBounds.image_ok (signed e.op) false ha hb (by simp)
   exact ⟨hit.1,hit.2.1,by change _ ∉ ([] : List Int); simp⟩
 
-private theorem holds_of_writer (sat : Satisfies s v) (read : writer s j = some e) :
+theorem holds_of_writer (sat : Satisfies s v) (read : writer s j = some e) :
     holds v e := by
   unfold writer at read
   obtain ⟨row,pos,rest⟩ := Option.bind_eq_some_iff.mp read
@@ -128,15 +132,21 @@ private theorem holds_of_writer (sat : Satisfies s v) (read : writer s j = some 
   cases rest
   exact sat.rules _ (Array.mem_of_getElem? pos)
 
-private theorem publish (sat : Satisfies s v) (old : Supplied t v)
+private theorem publish (sat : Satisfies s v) (other : Satisfies s w) (old : Supplied t v w)
     (read : writer s j = some e) (built : image s t e = some d) :
-    Supplied (put s t e.z d) v := by
+    Supplied (put s t e.z d) v w := by
+  have inputs := built
+  simp only [image,Option.bind_eq_bind,Option.bind_eq_some_iff] at inputs
+  obtain ⟨a,ra,b,rb,_⟩ := inputs
+  obtain ⟨lx,hx⟩ := supplied sat other old _ ra
+  obtain ⟨ly,hy⟩ := supplied sat other old _ rb
+  have left := holds_of_writer sat read
+  have right := holds_of_writer other read
+  unfold holds at left right
+  have agree : v e.z = w e.z := by rw [←left,←right,lx,ly]
   have allowed : d.allows (v e.z) := by
-    rw [← show (signed e.op).eval (v e.x) (v e.y) = v e.z from holds_of_writer sat read]
-    have inputs := built
-    simp only [image,Option.bind_eq_bind,Option.bind_eq_some_iff] at inputs
-    obtain ⟨a,ra,b,rb,_⟩ := inputs
-    exact eval built ⟨_,ra,supplied sat old _ ra⟩ ⟨_,rb,supplied sat old _ rb⟩
+    rw [← left]
+    exact eval built ⟨_,ra,hx⟩ ⟨_,rb,hy⟩
   intro k c atSlot
   unfold put at atSlot
   split at atSlot
@@ -147,7 +157,7 @@ private theorem publish (sat : Satisfies s v) (old : Supplied t v)
     have eq := beq_iff_eq.mp same
     subst k
     cases atSlot
-    exact merged (.inl allowed)
+    exact ⟨agree,merged (.inl allowed)⟩
   · exact old _ _ atSlot
 
 private structure Trace (s : Snapshot) (u r : State) (js : List Nat) : Prop where
@@ -157,7 +167,7 @@ private structure Trace (s : Snapshot) (u r : State) (js : List Nat) : Prop wher
   fresh : ∀ j ∈ js, j ∉ u.done
   once : js.Nodup
   rows : ∀ j ∈ js, ∃ e, writer s j = some e ∧ Encloses s r.table e
-  supply : ∀ v, Satisfies s v → Supplied u.table v → Supplied r.table v
+  supply : ∀ v w, Satisfies s v → Satisfies s w → Supplied u.table v w → Supplied r.table v w
 
 -- Later writes can enlarge this destination. They cannot change
 -- either operand, so this row's original image remains a valid bound.
@@ -183,7 +193,7 @@ private theorem recorded {u r : State} (accepted : run s u order = some r) :
   induction order generalizing u with
   | nil =>
     cases accepted
-    exact ⟨fun _ _ h => h,fun _ _ => rfl,by simp,by simp,.nil,by simp,fun _ _ h => h⟩
+    exact ⟨fun _ _ h => h,fun _ _ => rfl,by simp,by simp,.nil,by simp,fun _ _ _ _ h => h⟩
   | cons j js ih =>
     simp only [run,Option.bind_eq_bind,Option.bind_eq_some_iff] at accepted
     obtain ⟨row,read,_,check,b,built,_,small,tail⟩ := accepted
@@ -191,7 +201,7 @@ private theorem recorded {u r : State} (accepted : run s u order = some r) :
       simpa [guard] using check
     have next := ih tail
     refine ⟨fun i x h => next.keep i x (stays s row.z b h),?_,?_,?_,?_,?_,
-      fun _ valid prior => next.supply _ valid (publish valid prior read built)⟩
+      fun _ _ left right prior => next.supply _ _ left right (publish left right prior read built)⟩
     · intro k seen
       have earlier : k ∈ (u.read.insert row.x).insert row.y := by simp [seen]
       have ne : row.z ≠ k := by rintro rfl;exact safe.2 earlier
@@ -239,15 +249,15 @@ theorem checked (ok : check s base required order = some t) :
     simpa using fit _ _ pos
 
 theorem Certificate.completion (cert : Certificate s base required order t)
-    (sat : Satisfies s v) (prior : Supplied base v) :
-    ∀ i ∈ required, Bounded t v i ∧ (v i).natAbs ≤ s.limit := by
+    (sat : Satisfies s v) (other : Satisfies s w) (prior : Supplied base v w) :
+    ∀ i ∈ required, v i = w i ∧ Bounded t v i ∧ (v i).natAbs ≤ s.limit := by
   intro k mem
   have present := cert.full k mem
   unfold known at present
   split at present <;> try contradiction
   next d hit =>
-    have ok := cert.supply _ sat prior k d hit
-    exact ⟨⟨d,hit,ok⟩,fits_ok (cert.fit _ _ hit).1 ok⟩
+    obtain ⟨same,ok⟩ := cert.supply _ _ sat other prior k d hit
+    exact ⟨same,⟨d,hit,ok⟩,fits_ok (cert.fit _ _ hit).1 ok⟩
 
 -- Each value originates either in a supplied range, or in one of
 -- the original computations. Distinct reads may choose different

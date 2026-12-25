@@ -484,6 +484,7 @@ roots = [
   "FiberCross",
   "WriterBounds",
   "FiberRecovery",
+  "FiberAgreement",
   "ComputedSupport",
   "AnswerOrder",
   "RankedRuns",

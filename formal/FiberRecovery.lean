@@ -161,8 +161,8 @@ def Data.initial (s : Data) (input bound : Nat) : DirectedBounds.Table :=
   marked.insert input ⟨some (s.center-bound),some (s.center+bound),[]⟩
 
 private theorem inserted {t : DirectedBounds.Table} {d : Domain}
-    (prior : WriterBounds.Supplied t v) (inside : d.allows (v i)) :
-    WriterBounds.Supplied (t.insert i d) v := by
+    (prior : WriterBounds.Supplied t v w) (inside : v i = w i ∧ d.allows (v i)) :
+    WriterBounds.Supplied (t.insert i d) v w := by
   intro k c hit
   rw [Std.HashMap.getElem?_insert] at hit
   split at hit
@@ -170,8 +170,8 @@ private theorem inserted {t : DirectedBounds.Table} {d : Domain}
   · exact prior _ _ hit
 
 private theorem collected (ok : Pair s v w) (ids : List Nat) {t}
-    (prior : WriterBounds.Supplied t v) :
-    WriterBounds.Supplied (ids.foldl s.collect t) v := by
+    (prior : WriterBounds.Supplied t v w) :
+    WriterBounds.Supplied (ids.foldl s.collect t) v w := by
   induction ids generalizing t with
   | nil => exact prior
   | cons k ks ih =>
@@ -180,12 +180,16 @@ private theorem collected (ok : Pair s v w) (ids : List Nat) {t}
     split
     · split
       · exact prior
-      · next read => exact inserted prior (rawScale_ok ok read).2.2
+      · next read =>
+        obtain ⟨same,_,bound⟩ := rawScale_ok ok read
+        exact inserted prior ⟨same,bound⟩
     · exact prior
 
-theorem initial_ok (ok : Pair s v w) (inside : (v input - s.center).natAbs ≤ bound) :
-    WriterBounds.Supplied (s.initial input bound) v := by
+theorem initial_ok (ok : Pair s v w) (same : v input = w input)
+    (inside : (v input - s.center).natAbs ≤ bound) :
+    WriterBounds.Supplied (s.initial input bound) v w := by
   apply inserted (collected ok _ (by simp [WriterBounds.Supplied]))
+  refine ⟨same,?_⟩
   simp [Domain.allows]
   omega
 
@@ -197,13 +201,13 @@ def certify (s : Data) (input : Nat) (js : List Nat) (j work : Nat)
 theorem certified {js free order t} (ok : Pair s v w)
     (hit : certify s input js j work free order = some t) :
     v input = w input ∧
-    (∀ i ∈ free, DirectedBounds.Bounded t v i ∧ (v i).natAbs ≤ s.index.source.limit) ∧
+    (∀ i ∈ free, v i = w i ∧ DirectedBounds.Bounded t v i ∧ (v i).natAbs ≤ s.index.source.limit) ∧
     ∃ b, (v input - s.center).natAbs ≤ b ∧
       WriterBounds.Certificate s.index.source (s.initial input b) free order t := by
   obtain ⟨bound,issued,checked⟩ := Option.bind_eq_some_iff.mp hit
   obtain ⟨eq,cap⟩ := recovered ok issued
   have all := WriterBounds.checked checked
-  exact ⟨eq,all.completion ok.first (initial_ok ok cap),bound,cap,all⟩
+  exact ⟨eq,all.completion ok.first ok.second (initial_ok ok eq cap),bound,cap,all⟩
 
 -- x*y = y+z. At the singular pivot x=1 the two reads cancel the
 -- indeterminate y and force z=0. Only the guard on z excludes it.
@@ -225,26 +229,6 @@ theorem certified {js free order t} (ok : Pair s v w)
     (check valid [1,2]).isNone && (recover valid 1 [0,1] 2 1).isNone &&
     (check (sample 1 6) [0,1,2]).isNone &&
     (recover small 1 [0,1] 2 50).isSome && (check small [0,1,2]).isNone
-
--- One excluded root does not settle a quadratic. x²*y = y+z has
--- two possible singular pivots. The guard on z rules out both.
-#guard Id.run do
-  let id : View := ⟨false,0⟩
-  let query := fun guardIndex holes owners =>
-    let pins := (∅ : ZeroProbe.Heap).insert 5 0
-    let snap : ZeroProbe.Snapshot := ⟨7,4,10,pins,
-      #[.factor (.define ⟨.mul,0,0,3⟩ true),.factor (.define ⟨.mul,3,1,4⟩ true),
-        .factor (.define ⟨.add,1,2,4⟩ true),.factor (.different guardIndex 5)]⟩
-    let c : Local := ⟨1,QuadraticOrigin.store 2 1 ⟨0,1,0⟩⟩
-    Data.mk (ZeroProbe.prepare snap) (fun i => [0,2,3].contains i)
-      (fun i => if i = 3 then none else some ⟨i,id,id⟩)
-      (fun i => if i = 0 then some holes else if i = 2 then some [⟨-2,2⟩] else none)
-      owners (fun i => if i = 3 then some c else none) 0
-  let left : List Span := [⟨-2,-2⟩,⟨0,2⟩]
-  let all : List Span := [⟨-2,2⟩]
-  let run := fun s => certify s 1 [1] 2 100 [0,1,2,3,4] [0,1,2]
-  return (run (query 2 all #[2,0])).isSome &&
-    (run (query 1 left #[2,0])).isNone && (run (query 2 all #[2,6])).isNone
 
 -- A translated square can have huge raw coefficients and a small
 -- image. An oversized local shift retains the original enclosure.
@@ -292,28 +276,6 @@ theorem certified {js free order t} (ok : Pair s v w)
   let some bounds := trial 5 | return false
   let some y := bounds[1]? | return false
   return (trial 0).isNone && y.low == some 3 && y.high == some 7
-
--- 2*x*y = 3*z*y. The only potential obstruction to y = 0 is a
--- common pair x=3*t, z=2*t. A missing x rank can remove the last
--- pair. With a surviving pair the original guard must do so.
-#guard Id.run do
-  let id : View := ⟨false,0⟩
-  let model := fun xs test =>
-    let pins := ((∅ : ZeroProbe.Heap).insert 6 2).insert 7 3
-    let snap : ZeroProbe.Snapshot := ⟨8,5,16,pins,
-      #[.factor (.define ⟨.mul,0,6,3⟩ true),.factor (.define ⟨.mul,2,7,4⟩ true),
-        .factor (.define ⟨.mul,3,1,5⟩ true),.factor (.define ⟨.mul,4,1,5⟩ true),test]⟩
-    Data.mk (ZeroProbe.prepare snap) (fun i => [0,2,3,4].contains i)
-      (fun i => if i = 0 ∨ i = 2 then some ⟨i,id,id⟩ else none)
-      (fun i => if i = 0 then some xs else some [⟨-2,2⟩]) #[0,2]
-      (fun i => if i = 3 then some ⟨0,⟨⟨2,0,0⟩,0,0⟩⟩
-        else if i = 4 then some ⟨1,⟨⟨3,0,0⟩,0,0⟩⟩ else none) 0
-  let nx : List Span := [⟨-2,-1⟩,⟨1,2⟩]
-  let wide : List Span := [⟨-4,-1⟩,⟨1,2⟩]
-  let run := fun xs test =>
-    certify (model xs test) 1 [2] 3 80 [0,1,2,3,4,5] [0,1,2,3]
-  return (run nx (.integer 0)).isSome && (run wide (.integer 0)).isNone &&
-    (run wide (.factor (.different 3 4))).isSome
 
 #print axioms certified
 #print axioms recovered

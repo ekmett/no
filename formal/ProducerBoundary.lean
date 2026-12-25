@@ -26,6 +26,33 @@ inductive Prefix (eqs : Array Producer) (v : Assignment) :
 variable {v : Assignment} {eqs : Array Producer} {e : Producer} {seen more : Nat → Prop}
   {i k b limit : Nat} {src : Source} {t : Table} {r : Result} {alt : List (Nat × Nat)}
 
+-- The same assignment direction also transports equality between
+-- any two solutions that agree on its already known operands.
+theorem Move.agree {w : Assignment} {known : Nat → Prop}
+    (fire : Move v known e k) (left : holds v e) (right : holds w e)
+    (same : ∀ i, known i → v i = w i) : v k = w k := by
+  unfold holds at left right
+  cases fire with
+  | forward x y => rw [←left,←right,same _ x,same _ y]
+  | left y z nz =>
+    rw [←same _ y,←same _ z] at right
+    cases op : e.op <;> simp [op,signed,SignedText.Op.eval] at left right <;> try omega
+    exact Int.eq_of_mul_eq_mul_right (nz op) (left.trans right.symm)
+  | right x z nz =>
+    rw [←same _ x,←same _ z] at right
+    cases op : e.op <;> simp [op,signed,SignedText.Op.eval] at left right <;> try omega
+    exact Int.eq_of_mul_eq_mul_left (nz op) (left.trans right.symm)
+  | twice add alias z =>
+    rw [←same _ z] at right
+    simp [add,signed,SignedText.Op.eval,alias] at left right ⊢
+    omega
+  | zeroLeft mul x zero =>
+    rw [←left,←right,←same _ x]
+    simp [mul,signed,SignedText.Op.eval,zero]
+  | zeroRight mul y zero =>
+    rw [←left,←right,←same _ y]
+    simp [mul,signed,SignedText.Op.eval,zero]
+
 private theorem Move.port (fire : Move v seen e k) : k ∈ ports e := by
   cases fire <;> simp [ports]
 
@@ -323,6 +350,7 @@ theorem Certificate.completion {w : Assignment}
     (run 2 ⟨.mul,3,5,8⟩).isNone && (run 2 ⟨.add,1,1,8⟩).isNone &&
     (run 2 ⟨.mul,7,5,8⟩).isNone && (run 2 ⟨.add,5,5,7⟩).isNone
 
+#print axioms Move.agree
 #print axioms checked
 #print axioms Certificate.interleaving
 #print axioms Certificate.completion
