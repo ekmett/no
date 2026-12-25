@@ -459,6 +459,7 @@ roots = [
   "SingleRun",
   "CheckedPaths",
   "BatchBytes",
+  "NativeFri",
   "ResidualRun",
   "Retry",
   "Signed",

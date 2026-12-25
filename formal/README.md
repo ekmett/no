@@ -6189,6 +6189,16 @@ the supplied challenges and indices, field conversion, claims and local
 binding for the observed Merkle calls and table commitment. It does
 not verify the Rust implementation or derive the transcript from hashes.
 
+[NativeFri.lean](NativeFri.lean) fills in the transcript for canonical
+`NO-FRI-4` and `NO-FRI-5` statements. Given the integer root, certified
+field selection and a standard BLAKE3 XOF, `sources` ties the parameters
+to the proof prefix and the tagged oracle requests. `challenge_first`
+accounts for skipped noncanonical draws. `status` reports `exhausted` if
+the local limit on 32-byte blocks per challenge runs out. Rust continues
+drawing in that case. Both try up to 128 outside points. `observed`
+still requires prior fixation and local binding. The caller must verify
+the selected candidate, plan, layout and expected five openings.
+
 The default [residual trace](../PROOFS.md#standalone-fri-openings)
 applies this argument on the rows left after removing the first-use
 affine definitions. The exact omitted equations and the original bounds
@@ -7173,6 +7183,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SingleRun.sound and uniform](SingleRun.lean) | False acceptance bound for one full-layout oracle interaction, including candidate exhaustion, outside openings, mixing, folds and path checks. | [Ideal verifier](../SOUNDNESS.md#one-full-layout-oracle-interaction) |
 | [No.CheckedPaths.check_iff, queries and dominated](CheckedPaths.lean) | The batched arithmetic verdict matches every original path. Masking ideal words preserves the ordered draw law. | [Layer checks](../proof/src/field/fri.rs) |
 | [No.BatchBytes.honest, parsed_lookup and observed](BatchBytes.lean) | Decoding an honest batch preserves the suffix. Local binding authenticates the parsed maps used by the arithmetic checks. | [Proof reader](../proof/src/field/fri.rs) and [batch format](../proof/src/field/merkle.rs) |
+| [No.NativeFri.sources, domain and observed](NativeFri.lean) | Derive the FRI transcript and query indices from the statement, integer root and proof, then authenticate the opened maps. | [FRI verifier](../proof/src/field/fri.rs) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
