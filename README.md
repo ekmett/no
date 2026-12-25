@@ -149,6 +149,9 @@ tests. Try a quick fix on `identity : nat -o nat = _.` to synthesize a body.
 ## Test
 
 [CI](.github/workflows/check.yml) checks code changes on pushes and pull requests.
+These runs check every Lean specification with warnings fatal and compile the
+generated C for `no-lean` with `-O0` to save build time. Local, nightly and
+manual builds keep Lake's default optimization.
 Nightly and manual runs also audit the Lean axioms and exercise the
 comparison backend. The Rattle build and GPU benchmarks run separately.
 The [consistency suite](tests/consistency.py)

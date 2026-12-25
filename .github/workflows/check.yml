@@ -40,13 +40,20 @@ jobs:
           use-mathlib-cache: false
       - name: Build Rust tools and check Lean with warnings fatal
         run: |
+          config=lakefile.toml
+          if [[ "$FULL" == false ]]; then
+            # Check the same Lean modules but skip native optimization of their generated C.
+            config="$RUNNER_TEMP/no-check.toml"
+            echo 'moreLeancArgs = ["-O0"]' > "$config"
+            cat formal/lakefile.toml >> "$config"
+          fi
           (
             cargo build --release --locked &&
             cargo build --release --locked --manifest-path proof/Cargo.toml --bin no-replay
           ) &
           rust=$!
           status=0
-          (cd formal && lake --wfail build) || status=$?
+          (cd formal && lake -f "$config" --wfail build) || status=$?
           wait "$rust" || status=$?
           exit "$status"
       - name: Check supplied LF witnesses and compare full and compact openings
