@@ -389,6 +389,7 @@ roots = [
   "ReplayProbes",
   "AffineOffsets",
   "AffineInspection",
+  "ReplayAdmission",
   "SwapRemove",
   "BitTape",
   "SlotBits",

@@ -2796,6 +2796,15 @@ charge. For any new allowance, `text_threshold` proves that reading
 all generated certificates succeeds exactly when the allowance
 strictly exceeds the reported charge.
 
+[ReplayAdmission.lean](ReplayAdmission.lean) proves the converse for
+a compiled independent product with a supported visit model, positive
+width and at least one free source coordinate. Each class has a public
+pivot. Taking any legal value of that pivot back through its inverse
+preserves the projected domains. Therefore every probe is a legal
+source row. Requiring a successful inspection and a charge strictly
+below the allowance then gives exactly the decision obtained by
+reading every generated certificate.
+
 #### Ordering and displaying checked answers
 
 [SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
@@ -3473,6 +3482,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ReplayBudget.from_roots, joint and admitted](ReplayProbes.lean) | Legal-rank probes produce an attaining witness and decide strict budget admission for the fixed reader. | [Original positions](SourceComponents.lean) |
 | [No.AffinePivots.sum_rank and No.ComputedPivots.peak_rank](AffineOffsets.lean) | One-root offsets from rank zero add up to the rank of the assembled maximum-cost witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ComputedPivots.inspected and text_threshold](AffineInspection.lean) | A successful inspection computes a legal maximum-cost witness and the exact strict budget boundary for generated decide text under the supplied visit model. | [Independent replay costs](#combining-independent-replay-costs) |
+| [No.ComputedPivots.legal_value, complete and text_iff](ReplayAdmission.lean) | Every probe of a supported active product is a source witness. Admission agrees with exhaustive replay at every allowance. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
 | [No.AnswerKey.division, decimal_eq and write_eq](AnswerDecimal.lean) | Decimal division preserves each limb and remainder bound. Rendering uses the recovered values and original implicit positions. | [Answer rendering](../src/decoder/answers.rs) |

@@ -15,7 +15,7 @@ open AffineView.Projection
 def axis (f : Forest) (t : Table) (i : Nat) :=
   Rectangle.collect [(Projection.read t (f.root i)).pull (f.view i).inverse]
 
-private theorem axis_ok {f t i a} (built : axis f t i = some a) :
+theorem axis_ok {f t i a} (built : axis f t i = some a) :
     RankedRuns.Normal a ∧ ∀ x, x ∈ RankedRuns.values a ↔
       (Projection.read t (f.root i)).allows ((f.view i).inverse.eval x) := by
   obtain ⟨normal,ok⟩ := Rectangle.collect_ok built
