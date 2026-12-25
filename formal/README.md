@@ -3262,6 +3262,29 @@ and early zero products. Logical guards can still reject a rank. An
 unpaid check, a nonintegral inverse or a single incompatible equation
 leaves this attempt inconclusive, even after earlier ranks succeeded.
 
+A retry can use several finite pivots when no single pivot supplies
+the component. Each mutable wire has one physical owner. A defining
+equation may share literals, but all its mutable ports must agree on
+the owner, including a result another equation already supplied.
+[ProducerSections.lean](ProducerSections.lean) filters the original
+sequence into these sections. The local address counts preceding
+retained equations, so equal equations keep separate occurrences.
+`safe` transfers the per-section bounds back to the global order.
+Original comparison guards still see the joined values, and
+`observations` preserves repeated and private reads in caller order.
+
+The bound for an inverse is about magnitude. At `2d=81` the signed
+endpoints give the interval [40,41]. Exact replay rejects the rank
+because neither endpoint solves the equation.
+
+[TrialLedger.lean](TrialLedger.lean) starts at the balance left after
+the first attempt. A retry pays for its own heap scan, indexing,
+each visited producer, partitioning and each component audit it reaches.
+Only deferred components enter the common point-check ceiling.
+Two groups of 390 ranks at 21 jobs per rank cost 16,380 jobs together.
+If a point fails, earlier work stays spent and later groups cost nothing.
+Insufficient credit or a missing certificate leaves the retry unresolved.
+
 #### Late choices on original coordinates
 
 Ordinary search can use a finite *necessary* set after the existing
@@ -5549,6 +5572,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
 | [No.WriterPlan.alternate, rejected](WriterPlan.lean), [dispatch_order, ticket_bound and execute](WriterQueue.lean) | Choosing a lower-degree formula keeps all original obligations and preserves each accepted physical assignment. | [Competing definitions](#competing-definitions-at-one-original-coordinate) |
+| [No.DirectedBounds.Sections.safe, guards](ProducerSections.lean) and [accepted, refused](TrialLedger.lean) | Filtering by physical owner preserves every speculative prefix and leaves cross-owner comparisons in place. Deferred point costs add across sections. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Exterior.retained_ok, partition and safe](ExteriorWrites.lean) | Multiple local writers can share a verified pivot while remaining equations own distinct destinations. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.PointReplay.checked, Checked.safe and debit](PointReplay.lean) | A checked arithmetic completion at each legal rank bounds all speculative writes in any order, including inverse steps. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |

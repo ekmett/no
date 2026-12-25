@@ -490,6 +490,8 @@ roots = [
   "DirectedBounds",
   "PointReplay",
   "ExteriorWrites",
+  "TrialLedger",
+  "ProducerSections",
   "ReaderIndex",
   "ProbePlane",
   "ProbeValues",

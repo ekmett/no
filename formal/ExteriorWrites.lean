@@ -278,32 +278,38 @@ structure Interior (eqs : Array Producer) (core : Nat → Bool) (s : Source)
   seed : v s.seed = w s.seed
   held : ∀ e ∈ eqs, localTo core e → holds w e
 
+private theorem known_nonzero (start : src.start limit = some t)
+    (i : Nat) (h : src.nonzero i = true) : known t i = true := by
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp start
+  obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp rest
+  cases done
+  by_cases eq : i = src.seed
+  · subst i; simp [known]
+  obtain ⟨z,slot,_⟩ := (Option.any_eq_true ..).mp (by simpa [Source.nonzero,eq] using h :
+    (src.literals[i]?.any (· != 0)) = true)
+  simp [known,Std.HashMap.getElem?_insert,Ne.symm eq,slot]
+
 private theorem initial (start : src.start limit = some t) (legal : src.Legal v)
     (base : Interior eqs core src v w) :
     (∀ i, known t i = true → v i = w i) ∧
     (∀ i, src.nonzero i = true → known t i = true) := by
+  refine ⟨?_,known_nonzero start⟩
   obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp start
   obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp rest
   cases done
-  constructor
-  · intro i seen
-    by_cases eq : i = src.seed
-    · subst i; exact base.seed
-    cases slot : src.literals[i]? with
-    | some z => exact (legal.literal _ _ slot).trans (base.legal.literal _ _ slot).symm
-    | none => simp [known,Std.HashMap.getElem?_insert,Ne.symm eq,slot] at seen
-  · intro i h
-    by_cases eq : i = src.seed
-    · subst i; simp [known]
-    obtain ⟨z,slot,_⟩ := (Option.any_eq_true ..).mp (by simpa [Source.nonzero,eq] using h :
-      (src.literals[i]?.any (· != 0)) = true)
-    simp [known,Std.HashMap.getElem?_insert,Ne.symm eq,slot]
+  intro i seen
+  by_cases eq : i = src.seed
+  · subst i; exact base.seed
+  cases slot : src.literals[i]? with
+  | some z => exact (legal.literal _ _ slot).trans (base.legal.literal _ _ slot).symm
+  | none => simp [known,Std.HashMap.getElem?_insert,Ne.symm eq,slot] at seen
 
 private def Good (u : Table) (core : Nat → Bool) (v w : Assignment) (i : Nat) :=
   Bounded u v i ∧ (core i = true → v i = w i)
 
 private theorem bounded (cert : Certificate eqs src limit core t r)
-    (legal : src.Legal v) (base : Interior eqs core src v w)
+    (legal : src.Legal v) (nz : ∀ i, src.nonzero i = true → known t i = true)
+    (localHolds : ∀ e ∈ eqs, localTo core e → ¬localTo (known t) e → holds w e)
     (steps : Prefix eqs v seen trace) (used : Executed eqs trace v)
     (keep : ∀ i, known t i = true → seen i)
     (prior : ∀ i, seen i → Good r.bounds core v w i)
@@ -328,7 +334,8 @@ private theorem bounded (cert : Certificate eqs src limit core t r)
           · rfl
         have ok : holds merged e := by
           simpa [holds,merged,inner e.x (by simp [ports]),inner e.y (by simp [ports]),
-            inner e.z (by simp [ports])] using base.held _ mem inner
+            inner e.z (by simp [ports])] using
+            localHolds _ mem inner (fun all => fresh (keep _ (all _ move.port)))
         have matched : v k = w k := by
           simpa [merged,inner _ move.port] using move.agree held ok knownEq
         have live := List.all_eq_true.mp (cert.ready _ mem) _ move.port
@@ -336,7 +343,6 @@ private theorem bounded (cert : Certificate eqs src limit core t r)
         obtain ⟨inside,small⟩ := localFit k written (inner k move.port)
         exact ⟨⟨by simpa [Bounded,matched] using inside,fun _ => matched⟩,by rwa [matched]⟩
       · obtain ⟨f,h⟩ := available cert.done cert.start legal
-        have nz := (initial cert.start legal base).2
         obtain ⟨inside,small⟩ := safeWrite (cert.done.issued _ hit) pos move held legal
           (fun a yes => keep a (nz a yes)) h (fun a yes => (prior a yes).1)
         exact ⟨⟨inside,by simp [external]⟩,small⟩
@@ -370,7 +376,8 @@ theorem safe (cert : Certificate eqs src limit core t r)
   have localFit := localBounds cert.done.steps cert.done.issued
     (fun _ _ _ => cert.part.closed cert.done.steps) base.legal base.held
     (fun i h _ => input base.legal i h)
-  have all := bounded cert legal base steps used (fun _ h => h)
+  have all := bounded cert legal (initial cert.start legal base).2
+    (fun e mem inner _ => base.held e mem inner) steps used (fun _ h => h)
     (fun i h => ⟨input legal i h,fun _ => (initial cert.start legal base).1 _ h⟩)
     routed localFit
   have valid (i) (seen : known t i = true ∨ i ∈ trace.map Prod.snd) : Bounded r.bounds v i :=
@@ -378,6 +385,24 @@ theorem safe (cert : Certificate eqs src limit core t r)
   exact ⟨fun i h => ⟨(all _ h).1.1,(all _ h).1.2,(all _ h).2⟩,
     fun _ _ _ hit pos outer => ((routed _ _ _ hit pos).resolve_left outer).1,
     fun _ mem x y => rhs_ok (cert.bounded _ mem) (valid _ x) (valid _ y)⟩
+
+-- If the direct count succeeds, only the initially supplied ports
+-- need be marked local. A row confined to them can never fire, so
+-- it need not hold in a speculative prefix.
+theorem direct (cert : Certificate eqs src limit (known t) t r)
+    (legal : src.Legal v) (steps : Prefix eqs v (fun i => known t i = true) trace)
+    (used : Executed eqs trace v) : ∀ i ∈ trace.map Prod.snd, (v i).natAbs ≤ limit := by
+  have routed := follows cert.done cert.part legal steps (by
+    intro _ _ _ h _ seen
+    simp [seen] at h)
+  have input (i) (seen : known t i = true) : Good r.bounds (known t) v v i := by
+    obtain ⟨_,slot,yes⟩ := legal.bounds cert.start i seen
+    exact ⟨⟨_,cert.done.keeps _ _ slot,yes⟩,fun _ => rfl⟩
+  have all := bounded cert legal (known_nonzero cert.start)
+    (fun _ _ inside outside => (outside inside).elim)
+    steps used (fun _ h => h) input routed
+    (fun i mem old => (cert.done.steps.fresh i mem old).elim)
+  exact fun i h => (all i h).2
 
 -- Physical cells are read after transporting the signed affine views.
 -- A constant with an owner still belongs to that physical source.
@@ -456,5 +481,6 @@ theorem retained_ok {cells} (verified : retained src cells eqs = true) (legal : 
 #print axioms retained_ok
 #print axioms partition
 #print axioms checked
+#print axioms direct
 #print axioms safe
 end No.DirectedBounds.Exterior

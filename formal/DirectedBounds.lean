@@ -67,10 +67,32 @@ private theorem hull_ok {d : Domain} {x} (inside : d.allows x) :
 
 def forward (op : Operation) (a b : Domain) := hull (ScalarBounds.image (signed op) false a b)
 
+-- For a nonintegral inverse the inward quotient endpoints can
+-- cross. Use their outward span for magnitude checks only. The
+-- source equation still requires an exact integer quotient.
+private def magnitude (op : Operation) (d : Domain) :=
+  hull <| if op = .mul then
+    match d.low, d.high with
+    | some l, some h => if h < l then {d with low := some h, high := some l} else d
+    | _, _ => d
+  else d
+
+private theorem magnitude_ok (op) {d : Domain} {x} (hit : d.allows x) :
+    (magnitude op d).allows x := by
+  unfold magnitude
+  apply hull_ok
+  split
+  · split
+    · next l h lo hi =>
+      have : ¬ h < l := Int.not_lt.mpr (Int.le_trans (hit.1 _ lo) (hit.2.1 _ hi))
+      simp [this,hit]
+    · exact hit
+  · exact hit
+
 private def reverse (op : Operation) (right : Bool) (d out : Domain) :=
   let peer := if op = .mul then {d with excluded := 0::d.excluded} else d
   let any : Domain := ⟨none,none,[]⟩
-  hull <| if right then (ScalarBounds.inverse (signed op) false out peer any).2
+  magnitude op <| if right then (ScalarBounds.inverse (signed op) false out peer any).2
   else (ScalarBounds.inverse (signed op) false out any peer).1
 
 private theorem inverse_ok {op : Operation} {a c x y z} (nz : op = .mul → x ≠ 0)
@@ -83,8 +105,8 @@ private theorem inverse_ok {op : Operation} {a c x y z} (nz : op = .mul → x �
       exact ⟨px.1,px.2.1,fun bad => (List.mem_cons.mp bad).elim (nz h) px.2.2⟩
     · exact px
   have any : Domain.allows ⟨none,none,[]⟩ y := by simp [Domain.allows]
-  exact ⟨fun eq => hull_ok (ScalarBounds.inverse_ok _ false safe any (by simp) (eq.symm ▸ out)).2,
-    fun eq => hull_ok (ScalarBounds.inverse_ok _ false any safe (by simp) (eq.symm ▸ out)).1⟩
+  exact ⟨fun eq => magnitude_ok op (ScalarBounds.inverse_ok _ false safe any (by simp) (eq.symm ▸ out)).2,
+    fun eq => magnitude_ok op (ScalarBounds.inverse_ok _ false any safe (by simp) (eq.symm ▸ out)).1⟩
 
 abbrev Table := Std.HashMap Nat Domain
 
