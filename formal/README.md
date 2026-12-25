@@ -1773,6 +1773,16 @@ Equal certificates also identify the hidden tuple. For accepted
 openings that is equivalent to equality of the compact fields, even
 when the files differ in their optional final newline.
 
+For a bare signed token the [integer reader](SignedSource.lean)
+counts the minus sign against its 160-character limit. Canonical
+nonnegative tokens therefore fit below `10^160`, and a negative
+token must have magnitude below `10^159`. The source expression
+lexer handles unary minus separately, including the signed literal
+`-0`. The [cursor proof](DecimalText.lean) follows the UTF-8 offset
+past the sign into the exact decimal substring. `readback` proves
+that the width of a checked opening puts every displayed and hidden
+certificate word within the limit and each reads back exactly.
+
 The link checks the source query rows and tracks each `input` row
 back to its signed graph symbol and original variable position.
 For example, the query `mix X (int_mul X X) (int_mul Y Y)` can
@@ -3136,6 +3146,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
 | [No.SignedCertificate.opened, ranked and linked](SignedCertificate.lean) | At one source, displayed answers can have multiple completions. The complete certificate determines the checked tuple including its hidden input values. | [Checked links](../tests/signed.py) |
+| [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
 | [No.QuadraticBounds.project_ok](QuadraticRegion.lean), [hints_ok and work](QuadraticSweep.lean) | Signed coefficient aggregation preserves every satisfying root. Reverse emission is bounded by the original observation and producer entries. | [Quadratic bounds](#enumerating-bounded-scalar-answers) |

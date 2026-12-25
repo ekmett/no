@@ -260,6 +260,80 @@ theorem between {a x b : Int} (lo : a ≤ x) (hi : x ≤ b)
     have := length_mono (by omega : x.natAbs ≤ b.natAbs)
     omega
 
+theorem read_nat (n : Nat) : (toString n).toNat? = some n := by
+  obtain ⟨digits,value⟩ := decimal n
+  obtain ⟨bytes,fold⟩ := (cursor (toString n)).2 digits
+  have nonzero : (toString n).endPos ≠ 0 := by
+    intro h
+    have empty : (toString n).utf8ByteSize = 0 := congrArg String.Pos.byteIdx h
+    have pos := ((length_iff n _).mp (Nat.le_refl _)).1
+    omega
+  have valid : (toString n).isNat = true := by
+    simp [String.isNat,String.isEmpty,nonzero,String.all,String.any,(cursor _).1.mpr digits]
+  simp only [String.toNat?,if_pos valid,fold]
+  exact congrArg some value
+
+private theorem positive (n : Nat) : (toString n).get 0 ≠ '-' := by
+  have pos := ((length_iff n _).mp (Nat.le_refl _)).1
+  obtain ⟨digits,_⟩ := decimal n
+  generalize text : toString n = s at *
+  cases s with
+  | mk cs =>
+    cases cs with
+    | nil => contradiction
+    | cons c cs =>
+      have head := digits c (List.mem_cons_self ..)
+      change c ≠ '-'
+      rintro rfl
+      contradiction
+
+-- String.toInt? advances the whole string's cursor past the minus
+-- sign. The remaining substring starts at byte one, not byte zero.
+private theorem after_minus (n : Nat) :
+    (("-" ++ toString n).toSubstring.drop 1).toNat? = some n := by
+  let s := "-" ++ toString n
+  let start : String.Pos := ⟨1⟩
+  have read (j : String.Pos) (after : start ≤ j) :
+      s.get j = String.utf8GetAux (toString n).data start j := by
+    have nz : (0 : String.Pos) ≠ j := by
+      rw [String.Pos.le_iff] at after
+      intro bad
+      subst j
+      contradiction
+    change String.utf8GetAux ('-'::(toString n).data) 0 j = _
+    rw [String.utf8GetAux,if_neg nz]
+    rfl
+  have endPos : start.byteIdx + String.utf8ByteSize.go (toString n).data = s.endPos.byteIdx := by
+    change _ = String.utf8ByteSize.go ('-'::(toString n).data)
+    rw [String.utf8ByteSize.go,Nat.add_comm]
+    rfl
+  obtain ⟨valid,walk⟩ := cursorAt s _ start read endPos
+  obtain ⟨digits,value⟩ := decimal n
+  obtain ⟨len,fold⟩ := walk digits
+  have pos : 0 < (toString n).data.length := ((length_iff n _).mp (Nat.le_refl _)).1
+  have dropped : s.toSubstring.drop 1 = ⟨s,start,s.endPos⟩ := rfl
+  have nonempty : (⟨s,start,s.endPos⟩ : Substring).isEmpty = false := by
+    simp only [Substring.isEmpty,beq_eq_false_iff_ne]
+    change s.endPos.byteIdx - start.byteIdx ≠ 0
+    omega
+  rw [dropped,Substring.toNat?]
+  have ok : (⟨s,start,s.endPos⟩ : Substring).isNat = true := by
+    simp [Substring.isNat,nonempty,Substring.all,Substring.any,valid.mpr digits]
+  rw [if_pos ok,Substring.foldl,fold]
+  exact congrArg some value
+
+theorem read_signed (z : Int) : (signed z).toInt? = some z := by
+  rw [signed]
+  split
+  · have minus : ("-" ++ toString z.natAbs).get 0 = '-' := rfl
+    simp [String.toInt?,minus,after_minus]
+    omega
+  · simp [String.toInt?,positive,read_nat]
+    omega
+
+#print axioms read_nat
+#print axioms read_signed
+
 #print axioms length_iff
 #print axioms length_mono
 #print axioms signed_length

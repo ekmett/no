@@ -142,19 +142,9 @@ private theorem decimal_repr {cs : List Char} (nonempty : cs ≠ [])
 
 theorem printed {n : Nat} (bound : n < 10^160) :
     TextRecord.number (toString n) = some n ∧ ∀ c ∈ (toString n).data, c.isDigit = true := by
-  obtain ⟨nonempty,size,digits,value⟩ := DecimalText.spelling (by decide : 0 < 160) bound
-  refine ⟨?_,digits⟩
-  obtain ⟨bytes,fold⟩ := (cursor (toString n)).2 digits
-  have nonzero : (toString n).endPos ≠ 0 := by
-    intro h
-    have empty : (toString n).utf8ByteSize = 0 := congrArg String.Pos.byteIdx h
-    exact nonempty (List.length_eq_zero_iff.mp (bytes.symm.trans empty))
-  have valid : (toString n).isNat = true := by
-    simp [String.isNat,String.isEmpty,nonzero,String.all,String.any,(cursor _).1.mpr digits]
+  obtain ⟨_,size,digits,_⟩ := DecimalText.spelling (by decide : 0 < 160) bound
   have len : (toString n).length ≤ 160 := size
-  simp only [TextRecord.number,guard,if_pos len,Option.bind_eq_bind,
-    String.toNat?,if_pos valid,fold]
-  exact congrArg some value
+  exact ⟨by simp [TextRecord.number,guard,len,DecimalText.read_nat],digits⟩
 
 -- The boundary parser in tape.rs checks only the first byte and
 -- length. On a valid digit string this is exactly canonical spelling.

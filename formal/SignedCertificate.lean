@@ -258,6 +258,44 @@ theorem linked {width source wire raw graph body claim}
       _ = d.call.shown b ++ d.call.hidden b := by rw [shown,hidden]
       _ = b := d.call.rejoin b
 
+-- The sign counts against the word limit. Even the most negative
+-- decoded assignment fits, with room for its leading minus.
+private theorem fits_word {d : Problem} {source width}
+    (src : problem width source = some d) {z : Int} (fits : Signed.Fits d.plan.k z) :
+    integer (signed z) = some z := by
+  obtain ⟨n,size,_,limit,_⟩ := TextRecord.decoded_layout (problem_ok src).2.2
+  change 2*d.plan.width = 16*n at size
+  have bits : d.plan.k ≤ 255 := by unfold SignedPlan.Plan.k; omega
+  have cap := Nat.pow_le_pow_right (by decide : 0 < 2) bits
+  unfold Signed.Fits Signed.bias at fits
+  have mag : z.natAbs ≤ 2^255 := by omega
+  rw [read_limit]
+  apply Nat.lt_of_le_of_lt mag
+  split <;> decide
+
+private theorem fields {xs : List Int} (valid : ∀ z ∈ xs, integer (signed z) = some z) :
+    (xs.map signed).mapM integer = some xs := by
+  induction xs with
+  | nil => rfl
+  | cons z xs ih =>
+    obtain ⟨read,more⟩ := List.forall_mem_cons.mp valid
+    simp [List.mapM_cons,read,ih more]
+
+theorem readback {width source d text body a} (src : problem width source = some d)
+    (opened : Association d text body a) :
+    ((d.call.shown a).toList.map signed).mapM integer = some (d.call.shown a).toList ∧
+    ((d.call.hidden a).toList.map signed).mapM integer = some (d.call.hidden a).toList := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,built,_⟩ := opened
+  have fits := ((succeeds d a).mp (Option.isSome_iff_exists.mpr ⟨_,built⟩)).2.1
+  have all : ∀ z ∈ (d.call.shown a).toList ++ (d.call.hidden a).toList,
+      integer (signed z) = some z := by
+    intro z mem
+    rw [← Array.toList_append,Application.rejoin,Array.mem_toList_iff] at mem
+    exact fits_word src (fits z mem)
+  obtain ⟨left,right⟩ := List.forall_mem_append.mp all
+  exact ⟨fields left,fields right⟩
+
+#print axioms readback
 #print axioms input_origin
 #print axioms located
 #print axioms linked

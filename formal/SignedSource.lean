@@ -1,4 +1,5 @@
 import ScalarNames
+import DecimalText
 
 /- Decode one scalar LF family and a query. The same source determines
    both the plan and the integer predicates used to check an answer.
@@ -116,8 +117,38 @@ def integerDigits : Nat := 160
 def integer (s : String) : Option Int := do
   guard (s.length ≤ integerDigits)
   let z ← s.toInt?
-  guard (toString z == s)
+  guard (DecimalText.signed z == s)
   return z
+
+-- The limit counts every character, including a minus sign.
+-- Source syntax tokenizes a unary minus separately, so the signed
+-- zero literal distinguished there is independent of bare words.
+theorem integer_iff (s : String) (z : Int) :
+    integer s = some z ↔ s = DecimalText.signed z ∧ s.length ≤ integerDigits := by
+  constructor
+  · intro h
+    simp [integer,guard,Option.bind_eq_some_iff] at h
+    grind
+  · rintro ⟨rfl,fit⟩
+    simp [integer,guard,fit,DecimalText.read_signed]
+
+theorem read_limit (z : Int) :
+    integer (DecimalText.signed z) = some z ↔
+      z.natAbs < 10^(integerDigits - if z < 0 then 1 else 0) := by
+  rw [integer_iff,DecimalText.signed_iff]
+  have enough : (if z < 0 then 1 else 0) < integerDigits := by split <;> decide
+  simp [enough]
+
+#guard Id.run do
+  let n := (10 : Int)^(integerDigits-1)
+  return integer (DecimalText.signed n) == some n &&
+    integer (DecimalText.signed (1-n)) == some (1-n) &&
+    (integer (DecimalText.signed (-n))).isNone &&
+    (integer (DecimalText.signed (10*n))).isNone &&
+    (["-0","00","+1","-01","-", "１２"]).all (integer · |>.isNone)
+
+#print axioms integer_iff
+#print axioms read_limit
 
 -- A syntactic widening is legal only on a natural operand. Its runtime
 -- value is unchanged. Other mixed operations widen natural operands.
