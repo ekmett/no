@@ -153,14 +153,14 @@ private def prefixWords (visible : Bool) :
       let (xs,tail) := prefixWords visible n more
       (t::xs,tail)
 
-private theorem prefix_bound (n tokens) :
-    let p := prefixWords false n tokens
+private theorem prefix_bound (visible n tokens) :
+    let p := prefixWords visible n tokens
     p.1.length ≤ n ∧ (p.2.isSome → p.1.length = n) := by
   induction n generalizing tokens with
   | zero => exact ⟨.refl,fun _ => rfl⟩
   | succ n ih =>
     rw [prefixWords]
-    cases step : takeWord false tokens with
+    cases step : takeWord visible tokens with
     | none => exact ⟨Nat.zero_le _,by simp⟩
     | some p =>
       obtain ⟨_,tail⟩ := p
@@ -185,7 +185,7 @@ theorem input_bound (n tokens) :
   | cons head body =>
     by_cases tag : head = "%inputs"
     · subst head
-      obtain ⟨size,exact⟩ := prefix_bound n body
+      obtain ⟨size,exact⟩ := prefix_bound false n body
       simp only [input,if_neg zero,beq_iff_eq]
       refine ⟨size,fun h => exact ?_⟩
       rw [h];rfl
@@ -267,11 +267,43 @@ theorem declared {d : Application} {vs} (ready : d.Realizes vs) :
 
 -- One cursor for the fixed decide syntax. Read the number of visible
 -- and hidden words from the source, and consume the final period.
-def openClaim (d : Application) (text : String) : Option (Array Int × List String) := do
+def openWords (d : Application) (text : String) : Option (List Literal × List String) := do
   let "%check" :: "decide" :: ":" :: "(" :: family :: body := LFSyntax.tokens text | failure
   guard (family = d.family.name)
   let (shown,some (")" :: "." :: tail)) := prefixWords true d.arity body | failure
-  return ((shown.map Literal.value).toArray,tail)
+  return (shown,tail)
+
+theorem openWords_size {d text xs tail} (ok : openWords d text = some (xs,tail)) :
+    xs.length = d.arity := by
+  unfold openWords at ok
+  split at ok <;> try contradiction
+  next family body _ =>
+    by_cases same : family = d.family.name
+    · simp [same,guard] at ok
+      split at ok <;> try contradiction
+      next fields rest found =>
+        cases ok
+        have bound := prefix_bound true d.arity body
+        rw [found] at bound
+        exact bound.2 rfl
+    · simp [same,guard] at ok
+      contradiction
+
+theorem scan_size {n tokens xs labels} (ok : scan n tokens = some (xs,labels)) : xs.size = n := by
+  have bound := input_bound n tokens
+  rw [scan] at ok
+  cases found : input n tokens with
+  | mk row valid =>
+    rw [found] at bound ok
+    cases valid with
+    | false => contradiction
+    | true =>
+      simp [guard] at ok
+      obtain ⟨rfl,_⟩ := ok
+      simpa using bound.2 rfl
+
+def openClaim (d : Application) (text : String) : Option (Array Int × List String) :=
+  (openWords d text).map fun p => ((p.1.map Literal.value).toArray,p.2)
 
 def decode (d : Application) (text : String) : Option (Array Int × Array Int × List Nat) := do
   let (shown,tail) ← openClaim d text
@@ -285,7 +317,7 @@ theorem opened {width source p vs} (src : problem width source = some p)
     (")" :: "." :: LFSyntax.tokens (suffix p.call vs))
   rw [Array.length_toList,← ready.2.2.1.1] at visible
   have name : p.query.name = p.call.family.name := by rw [p.source]; rfl
-  rw [openClaim,whole src]
+  rw [openClaim,openWords,whole src]
   simp [header,List.append_assoc,name,guard,visible,Function.comp_def,written_value]
 
 theorem decoded {width source p vs} (src : problem width source = some p)
