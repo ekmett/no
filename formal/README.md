@@ -4019,10 +4019,32 @@ packed-key comparator for typed readbacks of the same signature.
 the same public key with the same remaining tape. They may return
 different proofs, even for coincident private coordinates.
 
-The caller supplies the decoder choices, proof payloads and their
-map to original rows. Replay checks the stated choices against the
-address. It leaves solver scheduling and authentication of the
-evidence bytes separate. A timeout cannot count as terminal failure.
+For signed LF graphs, `GraphEvidence.draw` derives its rows directly
+from the supplied proof text. [SignedGraph.coordinates](SignedGraph.lean)
+checks the graph and tests the source statement on the displayed
+arguments followed by the ordered private inputs. The natural link
+uses the same check and additionally requires both parts to round-trip
+through natural numbers. `GraphEvidence.read_ok` recovers the original
+terminal sequence, including failures. A malformed success rejects
+the whole sequence, even after the first proof of its key.
+
+`draw_iff` requires a closed interval partition at the supplied depth
+and equality of full row support with a successful source census.
+`draw_ok` ties the selected graph to its original interval and proof
+slot. These checks establish neither the origin of the bytes nor that
+the supplied schedule, multiplicities or failures describe a particular
+solver run. A timeout cannot count as terminal failure. The generic
+payload theorems still take a caller-supplied row function.
+
+The [signed opening suite](../tests/signed_opening.py) runs the
+[graph test](EvidenceDrawCases.lean). To run it alone after building the
+modules and checker, use
+`lake env lean --run EvidenceDrawCases.lean ../target/debug/no-check`
+from this directory. The CLI compiles claims for `X = -1, 0, 1` to LF
+graphs. The test supplies a legal partition in both arrival orders.
+Inputs `-1` and `1` both give key `-1` for `X² - 2`. Substituting one
+legal proof for the other can lose private support while preserving
+both public keys.
 
 #### Ranking independent scalar fields
 

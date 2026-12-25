@@ -50,12 +50,11 @@ theorem recover_ok {source original expanded record d shown hidden}
 -- naturals is not injective, so both parts must round-trip separately.
 def fields (graph source : String) : Option (String × List Nat × List Nat) := do
   let q ← SignedText.Application.parse source
-  let (g,display) ← SignedGraph.readGraph q graph
+  let (display,inputs) ← SignedGraph.coordinates q graph
   let shown := display.toList.map Int.toNat
-  let hidden := g.inputs.toList.map Int.toNat
-  guard (q.family.sorts.all id ∧ q.arity = shown.length)
-  guard (integers shown = display ∧ integers hidden = g.inputs)
-  guard (SignedText.Statement q.query (display ++ g.inputs))
+  let hidden := inputs.toList.map Int.toNat
+  guard (q.family.sorts.all id)
+  guard (integers shown = display ∧ integers hidden = inputs)
   return (q.family.name,shown,hidden)
 
 theorem fields_ok {graph source name shown hidden}
@@ -66,16 +65,11 @@ theorem fields_ok {graph source name shown hidden}
       SignedGraph.Applied g.symbols g.family q.family.sorts.toList.reverse g.goal (integers shown) ∧
       g.inputs = integers hidden ∧ g.means q (integers shown) := by
   simp [fields,Option.bind_eq_some_iff,guard] at ok
-  obtain ⟨q,read,g,display,decoded,⟨nats,arity⟩,⟨pub,priv⟩,stmt,rfl,rfl,rfl⟩ := ok
-  have real := (SignedText.Application.realizes_iff read).mp stmt
-  have matched : SignedGraph.matchGraph q (display ++ g.inputs) graph = some g := by
-    simp [SignedGraph.matchGraph,decoded,guard,SignedText.Application.shown,
-      SignedText.Application.hidden,arity]
-  obtain ⟨decode,args,_,_,truth⟩ := SignedGraph.matchGraph_ok real matched
-  refine ⟨q,g,read,rfl,by simpa using nats,?_,decode,?_,priv.symm,?_⟩
-  · rwa [pub,priv]
-  · simpa [SignedText.Application.shown,arity,pub] using args
-  · simpa [SignedText.Application.shown,arity,pub] using truth
+  obtain ⟨q,read,display,inputs,decoded,nats,⟨pub,priv⟩,rfl,rfl,rfl⟩ := ok
+  obtain ⟨real,g,decode,args,values,truth⟩ := SignedGraph.coordinates_ok read decoded
+  refine ⟨q,g,read,rfl,by simpa using nats,?_⟩
+  rw [pub,priv]
+  exact ⟨real,decode,args,values,truth⟩
 
 def link (graph source original expanded record : String) : Option String := do
   let (d,shown,hidden) ← recover source original expanded record

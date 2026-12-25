@@ -412,9 +412,38 @@ def graphValues (width source text : String) : Option (List Nat) := do
   let (g,shown) ← readGraph d.call text
   build d (shown ++ g.inputs)
 
-private theorem Applied.size {head ns goal} (ok : Applied σ head ns goal a) :
+theorem Applied.size {head ns goal} (ok : Applied σ head ns goal a) :
     ns.length = a.size := by
   induction ok <;> simp_all
+
+private theorem read_arity {q : Application} {text g shown}
+    (read : readGraph q text = some (g,shown)) : q.arity = shown.size := by
+  simp [readGraph,Option.bind_eq_some_iff,guard] at read
+  obtain ⟨_,_,_,args,_⟩ := read
+  simpa [Application.arity] using (applied args).size
+
+-- A graph alone supplies both halves of the row. Check the source
+-- bindings and computed arguments too, before grouping by the goal.
+def coordinates (q : Application) (text : String) : Option (Array Int × Array Int) := do
+  let (g,shown) ← readGraph q text
+  guard (Statement q.query (shown ++ g.inputs))
+  return (shown,g.inputs)
+
+theorem coordinates_ok {source all q text shown hidden}
+    (parsed : Application.parse source all = some q)
+    (ok : coordinates q text = some (shown,hidden)) :
+    q.Realizes (shown ++ hidden) ∧ ∃ g, decode q text = some g ∧
+      Applied g.symbols g.family q.family.sorts.toList.reverse g.goal shown ∧
+      g.inputs = hidden ∧ g.means q shown := by
+  simp [coordinates,Option.bind_eq_some_iff,guard] at ok
+  obtain ⟨g,shown,read,stmt,rfl,rfl⟩ := ok
+  have real := (Application.realizes_iff parsed).mp stmt
+  have arity := read_arity read
+  have matched : matchGraph q (shown ++ g.inputs) text = some g := by
+    simp [matchGraph,read,guard,Application.shown,Application.hidden,arity]
+  obtain ⟨decoded,args,_,_,truth⟩ := matchGraph_ok real matched
+  exact ⟨real,g,decoded,by simpa [Application.shown,arity] using args,rfl,
+    by simpa [Application.shown,arity] using truth⟩
 
 theorem graphValues_ok {width source text full}
     (ok : graphValues width source text = some full) :
@@ -429,10 +458,7 @@ theorem graphValues_ok {width source text full}
   intro ring record plan opened
   have link := (link_build_iff (a := shown ++ g.inputs)).mpr
     ⟨src,plan,full,opened,h⟩
-  have arity : d.call.arity = shown.size := by
-    simp [readGraph,Option.bind_eq_some_iff,guard] at read
-    obtain ⟨_,_,_,args,_⟩ := read
-    simpa [Application.arity] using (applied args).size
+  have arity := read_arity read
   simp [validate,link,matchGraph,read,guard,Application.shown,Application.hidden,arity]
 
 theorem linked {width source ring record text out}
@@ -454,6 +480,7 @@ theorem linked {width source ring record text out}
   exact ⟨d,a,g,built,read,stmt,realized,args,inputs,law,truth,rfl⟩
 
 #print axioms graphValues_ok
+#print axioms coordinates_ok
 #print axioms matchGraph_ok
 #print axioms value
 #print axioms pointwise

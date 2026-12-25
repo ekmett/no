@@ -1,6 +1,7 @@
 import FirstEvidence
 import AnswerKey
 import BitTape
+import SignedGraph
 
 /- Single-answer proof mode draws a sorted key and uses its saved
    arrival ordinal to swap out the first proof. The two ordinals can
@@ -136,6 +137,111 @@ theorem packed {sorts ca cb p q} (xa : AnswerKey.Typed sorts ca)
   obtain ⟨b,other,keyB⟩ := (valid d row xs).forward _ _ (eq.symm.trans hit)
   cases Option.some.inj (first.symm.trans other)
   exact keyA.symm.trans keyB
+
+namespace GraphEvidence
+
+-- Only the original graph text is supplied at a successful terminal.
+structure Proof where
+  text : String
+  visible : Array Int
+  inputs : Array Int
+  deriving DecidableEq
+
+def Proof.assignment (a : Proof) : Key := (a.visible ++ a.inputs).toList
+
+def forget (p : Path Proof) : Path String := ⟨p.lo,p.hi,p.answer.map Proof.text⟩
+
+private def readPath (d : Application) (p : Path String) : Option (Path Proof) := do
+  match p.answer with
+  | none => return ⟨p.lo,p.hi,none⟩
+  | some text =>
+    let (v,h) ← SignedGraph.coordinates d text
+    return ⟨p.lo,p.hi,some ⟨text,v,h⟩⟩
+
+def read (d : Application) (paths : List (Path String)) := paths.mapM (readPath d)
+
+variable {paths : List (Path String)} {events : List (Path Proof)} {proof : Proof}
+
+-- Erasing the decoded fields restores the exact input sequence. A
+-- malformed success anywhere, even a later duplicate, aborts the read.
+theorem read_ok (ok : read d paths = some events) :
+    events.map forget = paths ∧ ∀ p ∈ events, ∀ a, p.answer = some a →
+      SignedGraph.coordinates d a.text = some (a.visible,a.inputs) := by
+  unfold read at ok
+  induction paths generalizing events with
+  | nil => cases ok; simp
+  | cons p ps ih =>
+    simp only [List.mapM_cons,Option.bind_eq_bind,Option.bind_eq_some_iff,
+      pure,Option.some.injEq] at ok
+    obtain ⟨q,step,qs,rest,rfl⟩ := ok
+    obtain ⟨back,valid⟩ := ih rest
+    rw [List.map_cons,back,List.forall_mem_cons]
+    cases p with
+    | mk lo hi answer =>
+      cases answer <;> simp [readPath,Option.bind_eq_some_iff] at step
+      · subst q
+        exact ⟨rfl,by simp,valid⟩
+      · obtain ⟨v,h,decoded,rfl⟩ := step
+        exact ⟨rfl,by simpa using decoded,valid⟩
+
+def draw (d : Application) (depth : Nat) (paths : List (Path String)) (t : Tape) := do
+  let events ← read d paths
+  guard (complete d Proof.assignment depth events)
+  (evidence d Proof.assignment events).draw t
+
+theorem draw_iff {source all} (parsed : Application.parse source all = some d) :
+    draw d depth paths t = some (k,proof,u) ↔
+      ∃ events, read d paths = some events ∧ complete d Proof.assignment depth events ∧
+        (∃ rank, below (publicDeck d Proof.assignment events).keys.length t = some (rank,u) ∧
+          (publicDeck d Proof.assignment events).key? rank = some k) ∧
+        ∃ p, (bucket d Proof.assignment events k).head? = some p ∧ p.answer = some proof := by
+  simp only [draw,guard,Option.bind_eq_bind,Option.bind_eq_some_iff]
+  apply exists_congr
+  intro events
+  by_cases ok : complete d Proof.assignment depth events = true
+  · simp [ok,first_draw parsed ok]
+  · simp [ok]
+
+theorem draw_ok {source all} (parsed : Application.parse source all = some d)
+    (hit : draw d depth paths t = some (k,proof,u)) :
+    k = proof.visible.toList ∧ d.Realizes proof.assignment.toArray ∧
+    (∃ g, SignedGraph.decode d proof.text = some g ∧
+      SignedGraph.Applied g.symbols g.family d.family.sorts.toList.reverse g.goal k.toArray ∧
+      g.inputs = proof.inputs ∧ g.means d k.toArray) ∧
+    ∃ events slot rank p, read d paths = some events ∧
+      (evidence d Proof.assignment events).classes[k]? = some slot ∧
+      (evidence d Proof.assignment events).saved[slot]? = some proof ∧
+      below (publicDeck d Proof.assignment events).keys.length t = some (rank,u) ∧
+      Routed d Proof.assignment events (fun _ i => i) ⟨rank,0,0⟩ p ∧ p.answer = some proof ∧
+      (publicDeck d Proof.assignment events).witness k = some proof.assignment ∧
+      forget p ∈ paths ∧ ∀ i, owns i p → paths.filter (owns i) = [forget p] := by
+  simp [draw,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨events,readAll,ok,selected⟩ := hit
+  obtain ⟨slot,rank,p,loc,stored,bits,route,ans,real,coords,witness,receipt⟩ :=
+    publication parsed ok selected
+  have mem := (bucket_iff.mp (List.mem_of_getElem? route.2.2.2)).1
+  obtain ⟨back,valid⟩ := read_ok readAll
+  obtain ⟨_,g,decoded,args,inputs,truth⟩ :=
+    SignedGraph.coordinates_ok parsed (valid p mem proof ans)
+  have arity : d.arity = proof.visible.size := by simpa [Application.arity] using args.size
+  have key : k = proof.visible.toList := by
+    rw [Proof.assignment,Array.toArray_toList] at coords
+    have hidden : d.hidden (proof.visible ++ proof.inputs) = proof.inputs := by
+      simp [Application.hidden,arity]
+    simpa [hidden] using coords
+  refine ⟨key,real,?_,events,slot,rank,p,readAll,loc,stored,bits,route,ans,witness,?_,?_⟩
+  · rw [key,Array.toArray_toList]
+    exact ⟨g,decoded,args,inputs,truth⟩
+  · rw [← back]
+    exact List.mem_map_of_mem mem
+  · intro i inside
+    rw [← back,List.filter_map]
+    exact congrArg (List.map forget) (receipt i inside)
+
+#print axioms read_ok
+#print axioms draw_iff
+#print axioms draw_ok
+end GraphEvidence
 
 -- Key 1 is inserted first. Rank 0 must recover slot 1. Reversing
 -- the arrivals changes the first proof for key 1 even though the

@@ -150,6 +150,9 @@ def verify(folder):
             salt, claim, file, reject=True)
 
 
+run("lake", "env", "lean", "-DwarningAsError=true", "--run", "EvidenceDrawCases.lean",
+    check, cwd=root / "formal")
+
 with tempfile.TemporaryDirectory() as work:
     directory = Path(work)
     (directory / "cases").write_text("\n".join(cases) + "\n")
