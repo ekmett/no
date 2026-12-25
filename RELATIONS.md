@@ -1989,10 +1989,13 @@ coordinate's bounds and holes leave a single value, it determines the
 seed. Exact readback still checks every original observation. A
 parameter never acquires a decoder weight or an answer position.
 
-For a component with `n` stored representatives and a nontrivial
-denominator, the optional pass charges two visits per representative
-and allows at most `2n` more steps shared across Euclidean remainders
-and explicit holes. A forced seed pays another `n` for readback.
+The optional pass runs only on components with a retained denominator
+greater than one. Its allowance counts all `n` stored representatives,
+including the seed and observations with denominator one. Translations
+and reflections of the same root share one entry. The pass charges two
+visits per representative and allows at most `2n` more steps shared
+across Euclidean remainders and explicit holes. A forced seed pays
+another `n` for readback.
 The existing limb limit applies to each retained progression. Exceeding
 either limit yields no new assignment or rejection. The [weighted
 test](tests/decoder.py) checks the original choice intervals and LF

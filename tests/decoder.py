@@ -773,6 +773,13 @@ later : pi (0 x y : int).
         run(single,"--verify-proof",private)
     assert sorted(run(guarded)) == sorted(wanted)
     assert classes(guarded,"--weight","2=5")[1:] == (wanted,(2,Fraction(1,4)))
+    # Extra signed views of Z must preserve the interval already paid
+    # for H, including the two branches that later fail.
+    aliased = guarded.replace("(sub 2 Z)", "(sub 5 (int_add Z 3))")
+    assert aliased != guarded
+    for prefix in ("000", "001", "010", "1"):
+        opts = ("--bits", prefix, "--weight", "2=5")
+        assert run(aliased, *opts) == run(guarded, *opts)
     assert run(guarded.replace("ne h 0", "ne h 0 & ne x 1")) == [survives]
     # Only x has independent bounds. 2x=3y fails at five of the
     # seven inputs. The surviving x=-3 gets its weight from X=4.

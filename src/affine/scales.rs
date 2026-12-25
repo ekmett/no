@@ -371,3 +371,60 @@ impl Projection {
         Ok(forced)
     }
 }
+
+#[test]
+fn translated_summands_need_joint_congruences() {
+    use crate::scalar::Sort;
+
+    let row = |op, ports| Equation {
+        op,
+        sort: Sort::Int,
+        ports,
+    };
+    let extra_work = |shift, redundant| {
+        let p = &mut Pool::new();
+        let mut s = State::default();
+        // Allocate z first so it seeds both observations. Coalescing
+        // x and its alias gives z = 2*x + shift, while z = 4*y.
+        let [z, x, y, alias] = std::array::from_fn(|_| s.push(Term::Free));
+        let delta = s.push(Term::Num(Word::small(shift)));
+        let four = s.push(Term::Num(Word::small(4)));
+        let mut equations = vec![
+            row(Op::Add, [x, delta, alias]),
+            row(Op::Add, [x, alias, z]),
+            row(Op::Mul, [four, y, z]),
+        ];
+        if redundant {
+            let translated = s.push(Term::Free);
+            let reflected = s.push(Term::Free);
+            equations.push(row(Op::Add, [alias, four, translated]));
+            equations.push(row(Op::Sub, [four, translated, reflected]));
+        }
+        let proj = Projection::collect(&s, p, &Domains::new(), &equations).unwrap();
+        let mut measure = |budget, no_axes| {
+            let mut left = budget;
+            let result = proj.scaled_assignments(&s, p, &equations, 16, &mut left, no_axes);
+            assert!(left > 0);
+            match &result {
+                Err(()) => assert_eq!(shift, 1),
+                Ok(values) => assert!(values.is_empty()),
+            }
+            (budget - left, result.is_err())
+        };
+        // Subtract each graph's own traversal cost. Only z, x and y
+        // survive as representatives. Neither case forces a seed.
+        let (traversal, _) = measure(64, false);
+        let cap = 4 * 3;
+        // A cheaper contradiction may succeed even under tight fuel.
+        for spare in 1..=cap {
+            measure(traversal + spare, true);
+        }
+        let (spent, rejected) = measure(64, true);
+        assert_eq!(rejected, shift == 1);
+        assert!(spent <= traversal + cap);
+        spent.saturating_sub(traversal)
+    };
+    for shift in [1, 2] {
+        assert!(extra_work(shift, true) <= extra_work(shift, false));
+    }
+}
