@@ -186,6 +186,7 @@ roots = [
   "Pattern",
   "PlanScope",
   "PlanCounts",
+  "PlanCapacity",
   "PlanRow",
   "PlanBinding",
   "PlanApplication",

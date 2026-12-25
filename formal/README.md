@@ -1181,6 +1181,18 @@ For an ordinary generated case, `Program.case_slot` in
 normalized declaration to `DataBlock.exactCase`. The source profile
 supplies that slot without graph-dependent extensions.
 
+[Polymorphic methods](../BACKEND.md#opening-a-polymorphic-method)
+can introduce types and natural-indexed families under a pending
+application. [PlanBinding.lean](PlanBinding.lean) weakens the ambient
+labels under each binder and checks the inverse on return. The
+`introType_iff` and `introMotive_iff` laws preserve representation.
+For each ordinary sibling, [`Alternatives.forced`](PlanTree.lean)
+bounds the guaranteed multiplicities by the actual addresses of
+every filling. `Alternatives.remaining` shows that setting aside
+these minima preserves every disjoint placement. Repeated goals
+retain only earlier occurrences still available. The multiset must
+[decrease strictly](PlanCapacity.lean) for another recursive search.
+
 For a [dependent case](../BACKEND.md#inferring-a-dependent-case-motive),
 `Program.projection_slot` inverts a lookup beyond that ordinary prefix.
 It recovers the data block, the generated product, its subject erasure
@@ -3165,6 +3177,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.IntegerRows.entails](IntegerRows.lean) and [No.Pattern.Rigid.Linear.infer_keeps](PlanLinear.lean) | Mandatory affine rows can determine a literal without guessing the remaining indices. | [Joint constraints](../BACKEND.md#combining-arithmetic-constraints) |
 | [No.Index.Ix.inverse_iff](IndexInverse.lean) and [No.Pattern.Rigid.Equation.replay](PlanEquation.lean) | A unique unary inverse gives a literal whose substitution normalizes to the requested value. | [Arithmetic indices](../BACKEND.md#inferring-a-literal-from-arithmetic) |
 | [No.Pattern.Rigid.selected, keeps_level and literal_forced](PlanSupport.lean) | Local labels constrain live index choices without losing a compatible selected level. | [Rigid premises](../BACKEND.md#resolving-live-indices-from-local-premises) |
+| [No.PlanTree.Alternatives.forced and remaining](PlanTree.lean) | Each sibling contributes only mandatory captures, preserving every disjoint placement. | [Polymorphic methods](../BACKEND.md#opening-a-polymorphic-method) |
+| [No.PlanTree.Capacity.decreases](PlanCapacity.lean) | Intersecting available labels with earlier ones shortens the list exactly when some multiplicity has decreased. | [Shared and competing inputs](../tests/spine.py) |
 | [No.PlanTree.Program.case_slot](PlanTree.lean) | An ordinary case operator has the generated type at its source-registered slot. | [Ordinary cases](../BACKEND.md#planning-an-ordinary-generated-case) |
 | [No.PlanTree.Program.projection_slot and model](PlanTree.lean) | Every extra slot comes from a generated projection. A graph using a projected head has the same signature. | [Dependent cases](../BACKEND.md#inferring-a-dependent-case-motive) |
 | [No.Pattern.abstractMotive_eq_iff](PlanAbstract.lean) | Simultaneous abstraction is inverse to instantiation on canonical bodies at distinct variables. | [Reversed indices](../tests/spine.py) |

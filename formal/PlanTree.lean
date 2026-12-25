@@ -1,4 +1,5 @@
 import PlanApplication
+import PlanCapacity
 import CompareText
 
 /- The public source fixes the family of applications. An opening
@@ -107,7 +108,8 @@ private def rows {α β : Type} {s : Scope} {Good : α → UseCount.Pair → Pro
 private structure Inventory where
   labels : List Label
   variables : Rigid.Variables
-  reserved : List Nat
+  visible : List Label
+  reserved : List Label
   hidden : Nat
   types : List Ty
   sources : Sources
@@ -117,24 +119,29 @@ private structure Inventory where
   fixed : Array (List Declaration)
   generic : List Declaration
 
--- The original scope is still required for lexical readback. Remove a
--- chosen level from the available resources, including under binders,
--- so a sibling can still look for a computed operand of the same type.
-private def Inventory.reserve (inv : Inventory) (slots : List Nat) : Inventory :=
-  if slots.isEmpty then inv else
-    let used := counts inv.labels (slots.map Label.index)
+-- Keep the complete scope for readback. A reservation removes
+-- multiplicities from the search, never a guessed physical address.
+private def Inventory.withhold (inv : Inventory) (taken : List Label) : Inventory :=
+  if taken.isEmpty then inv else
+    let visible := Capacity.remove inv.visible taken
+    let supply := visible.map Label.ty
+    let levels := taken.filterMap fun | .index i => some i | _ => none
     { inv with
-      variables := Rigid.reserve inv.variables slots
-      reserved := slots ++ inv.reserved
-      limit := List.zipWith (·-·) inv.limit used }
+      variables := Rigid.reserve inv.variables levels
+      reserved := taken ++ inv.reserved
+      visible
+      sources := {inv.sources with supply, localTypes := supply.eraseDups}
+      limit := counts inv.labels visible }
 
--- Keep the reusable declarations. Mark every live outer index
--- reserved so no later weakening can make it available again.
+private def Inventory.reserve (inv : Inventory) (slots : List Nat) : Inventory :=
+  inv.withhold (slots.map Label.index)
+
 private def Inventory.closed (inv : Inventory) (s : Scope) : Inventory :=
   {inv with
     hidden := s.locals.length
     variables := Rigid.eligible .many inv.variables
-    reserved := s.liveLevels
+    reserved := s.liveLevels.map Label.index
+    visible := []
     sources := {inv.sources with supply := [], localTypes := []}, limit := inv.zero}
 
 private def Inventory.localClass (inv : Inventory) (a : Ty) : Option Nat := do
@@ -152,13 +159,16 @@ private def Inventory.capture (inv : Inventory) (a : Ty) : Option Ty := do
   return left
 termination_by structural a
 
-private def Inventory.exposed (inv : Inventory) (pins : List Nat) (ds : List Ty) :=
-  (ds.mapM (inv.reserve pins).capture).isSome
+private def Inventory.exposed (inv : Inventory) (pins : List Nat) (ds : List Ty) : Bool :=
+  let available := inv.reserve pins
+  let missing := ds.filter fun a => (available.capture a).isNone
+  missing.isEmpty || (missing.all polymorphic && ds.any fun a => !polymorphic a)
 
 -- A single matching input cannot consume the rest of a full context.
 -- In that case try a complete application of exactly those inputs.
 private def Inventory.covers (inv : Inventory) (h : Heads) : Bool := Id.run do
-  let some labels := (Port.demand h.inputs).mapM (inv.reserve h.levels).capture | return false
+  let ds := Port.demand h.inputs
+  let some labels := ds.mapM (inv.reserve h.levels).capture | return inv.exposed h.levels ds
   let supply := (inv.labels.zip inv.limit).flatMap fun (a,n) => List.replicate n a.ty
   let need := List.replicate h.levels.length (Ty.base .nat) ++ labels
   return (Exchange.align supply need).isSome
@@ -166,7 +176,7 @@ private def Inventory.covers (inv : Inventory) (h : Heads) : Bool := Id.run do
 -- A reusable operand keeps the lexical context and hides only the
 -- outer linear addresses. New binders are pushed in front of that
 -- suffix. An unrestricted lexical object can itself be an applied head.
-private def inventory (s : Scope) (reserved : List Nat := []) (hidden := 0) : Inventory := Id.run do
+private def inventory (s : Scope) (reserved : List Label := []) (hidden := 0) : Inventory := Id.run do
   let supply := s.supply
   let labels := supply.eraseDups
   let active := s.locals.length-hidden
@@ -189,10 +199,10 @@ private def inventory (s : Scope) (reserved : List Nat := []) (hidden := 0) : In
       if d.leaf then generic := d::generic
     | _ => continue
   let inv : Inventory :=
-    ⟨labels,vars,[],hidden,types,sources (s.locals.take active) globals,counts labels [],
+    ⟨labels,vars,supply.take active,[],hidden,types,sources (s.locals.take active) globals,counts labels [],
       counts labels (supply.take active),
       globals,fixed,generic⟩
-  return inv.reserve reserved
+  return inv.withhold reserved
 
 private def within (xs ys : List Nat) :=
   (List.zipWith (fun x y => decide (x ≤ y)) xs ys).all id
@@ -204,6 +214,65 @@ private structure Child (s : Scope) where
   height : Nat
   lo : List Nat
   hi : List Nat
+
+-- Each operand chooses one row. Intersect all possible demands
+-- before reserving anything for a sibling. This preserves the exact
+-- multiplicities even if a declaration or grade changes the row.
+structure Alternatives (s : Scope) where
+  domain : Port
+  routes : List (Route s domain.ty)
+
+private def Child.alternatives {s : Scope} (c : Child s) : Alternatives s :=
+  ⟨c.domain,c.offers.toList.map Prod.snd⟩
+
+namespace Alternatives
+variable {s : Scope}
+
+def mandatory (supply : List Label) (xs : List (Alternatives s)) : List Label :=
+  xs.flatMap fun x => x.routes.foldr (fun t rest => Capacity.meet t.demand rest) supply
+
+-- Distinct addresses with the same type are intentionally treated
+-- alike here. Their final owners are determined by the permutation.
+inductive Filled : List (Alternatives s) → List Label → Prop
+  | nil : Filled [] []
+  | cons {x : Alternatives s} {t : Route s x.domain.ty} {e js xs labels} :
+      t ∈ x.routes → t.Captures e js → Filled xs labels →
+      Filled (x::xs) (js.filterMap (fun j => s.supply[j]?) ++ labels)
+
+private theorem minimum {a : Ty} (supply : List Label) {t : Route s a}
+    {ts : List (Route s a)} (selected : t ∈ ts) (l : Label) :
+    (ts.foldr (fun r rest => Capacity.meet r.demand rest) supply).count l ≤ t.demand.count l := by
+  induction ts with
+  | nil => contradiction
+  | cons u us ih =>
+    rw [List.foldr_cons,Capacity.meet_count]
+    rcases List.mem_cons.mp selected with rfl | later
+    · exact Nat.min_le_left _ _
+    · exact Nat.le_trans (Nat.min_le_right _ _) (ih later)
+
+theorem forced {xs : List (Alternatives s)} {actual}
+    (fill : Filled xs actual) (supply : List Label) (l : Label) :
+    (mandatory supply xs).count l ≤ actual.count l := by
+  induction fill with
+  | nil => simp [mandatory]
+  | @cons x t e js xs labels member used rest ih =>
+    have labelsEq : js.filterMap (fun j => s.supply[j]?) = t.demand := by
+      have each := congrArg (List.filterMap id) (Permutation.matches_iff.mp used.1)
+      simpa [List.filterMap_map,Function.comp_def] using each
+    simp only [mandatory,List.flatMap_cons,List.count_append,labelsEq]
+    exact Nat.add_le_add (minimum supply member l) ih
+
+theorem remaining {xs : List (Alternatives s)} {actual prior supply ks js}
+    (fill : Filled xs actual) (chosen : Permutation.Matches supply actual ks)
+    (other : Permutation.Matches supply prior js) (disjoint : (js ++ ks).Nodup) :
+    ∀ l, prior.count l ≤ (Capacity.remove supply (mandatory supply xs)).count l := by
+  intro l
+  have enough := Capacity.fits_placement other chosen disjoint l
+  have bound := forced fill supply l
+  rw [Capacity.remove_count] at enough ⊢
+  omega
+
+end Alternatives
 
 -- Convolve the child profiles. The first operand's live counts fix
 -- the remaining counts at each total. Project both bounds into the
@@ -335,6 +404,25 @@ theorem expanded {α : Type} {key : α → Port} {solved xs : List α} {ds}
   rw [same,pick y hy] at first
   exact (Option.some.inj first).symm
 
+-- First solve ordinary inputs. A method can use only the remaining
+-- capacity. Share a search within each group but count each occurrence
+-- separately, even when the head has repeated domains.
+private def operands {s : Scope} (inv : Inventory) (ports : List Port) (exhaust : Bool)
+    (solve : Inventory → Bool → ∀ a, Work (Offers s a × Nat)) : Work (List (Child s)) := do
+  let mut solved : List (Child s) := []
+  for a in ports.eraseDups do
+    if ready : Ready s a.ty then
+      let (xs,h) ← if a.grade = .many then
+          solve (inv.closed s) true a.ty <|> pure ({},1)
+        else if polymorphic a.ty then
+          solve inv exhaust a.ty <|> pure ({},1)
+        else solve inv exhaust a.ty
+      let lo := xs.keys.foldl (List.zipWith min) inv.limit
+      let hi := xs.keys.foldl (List.zipWith max) inv.zero
+      solved := ⟨a,ready,xs,h,lo,hi⟩::solved
+    else failure
+  return solved
+
 private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List Heads)
     (solve : Inventory → Bool → ∀ a, Work (Offers s a × Nat)) (full : Bool) : Work (Offers s goal × Nat) := do
   -- Split the natural class only at levels that a selected head
@@ -360,23 +448,19 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
     unless within used inv.limit do continue
     let residual := inv.reserve head.levels
     let exhaust := full && (Port.demand head.inputs).length == 1
-    -- The scope, residual resources and recursion path are fixed for
-    -- this head. Share only the search result, before choosing a row
-    -- or assigning addresses. Only a sole linear occurrence can be
-    -- required to exhaust the entire residual.
-    let mut solved : List (Child s) := []
-    for a in head.inputs.eraseDups do
-      if ready : Ready s a.ty then
-        let (xs,h) ← if a.grade = .many then
-            -- This independent closed search can be unsupported
-            -- without excluding another head. Its work stays spent.
-            solve (inv.closed s) true a.ty <|> pure ({},1)
-          else solve residual exhaust a.ty
-        let lo := xs.keys.foldl (List.zipWith min) inv.limit
-        let hi := xs.keys.foldl (List.zipWith max) inv.zero
-        solved := ⟨a,ready,xs,h,lo,hi⟩::solved
-      else failure
+    let (methods,ordinary) := head.inputs.partition fun a =>
+      a.grade == .one && polymorphic a.ty
+    let mut solved ← operands residual ordinary exhaust solve
     if solved.any (·.offers.isEmpty) then continue
+    if !methods.isEmpty then
+      let some siblings := expand Child.domain solved ordinary | failure
+      let options := siblings.map Child.alternatives
+      for x in options do spend x.routes.length
+      let held := Alternatives.mandatory residual.visible options
+      unless within (counts residual.labels held) residual.limit do continue
+      let more ← operands (residual.withhold held) methods exhaust solve
+      if more.any (·.offers.isEmpty) then continue
+      solved := more ++ solved
     spend head.inputs.length
     let some children := expand Child.domain solved head.inputs | failure
     let some group ← schedule residual children full | continue
@@ -394,9 +478,26 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
     else failure
   return (rows table,height)
 
-private def strengthen : Label → Option Label
-  | .plain a => return .plain (← IndexEvents.strengthen? a)
+private def lower (down : Ty → Option Ty) : Label → Option Label
+  | .plain a => return .plain (← down a)
   | .index i => some (.index i)
+
+-- A new erased binder adds no address. Every demand must lower
+-- through it and then lift back to exactly the same label.
+private def discharge {s inner : Scope} {goal b : Ty} (inv : Inventory)
+    (up : Ty → Ty) (down : Ty → Option Ty)
+    (wrap : ∀ t : Route inner b, ∀ prior : List Label, prior.map (Label.map up) = t.demand → Formed s goal)
+    (search : Work (Offers inner b × Nat)) : Work (Table (Formed s goal) × Nat) := do
+  let (bodies,h) ← search
+  guard (h < 256)
+  let mut table := {}
+  for t in bodies.values do
+    spend
+    let some prior := t.demand.mapM (lower down) | failure
+    if order : prior.map (Label.map up) = t.demand then
+      table := table.insert (counts inv.labels prior) (wrap t prior order)
+    else failure
+  return (table,h+1)
 
 -- Both a reusable value and an introduction may inhabit a functional
 -- premise. The empty profile handles the collision by proof syntax,
@@ -415,12 +516,48 @@ private def introductions {s : Scope} (inv : Inventory) (full : Bool) (goal : Ty
   let (table,h) ← build <|> pure ({},1)
   return (rows (← insert table inv.zero refs),h)
 
-private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
+private def addLocals {s : Scope} {goal} (inv : Inventory) (full : Bool)
+    (table : Offers s goal) : Offers s goal := Id.run do
+  let mut rows := table
+  for a in inv.labels do
+    if eq : a.ty = goal then
+      let reads := counts inv.labels [a]
+      if within reads inv.limit && (!full || reads == inv.limit) then
+        rows := rows.insert reads (eq ▸ direct s a)
+  return rows
+
+-- Terminal values have no ordinary operands. They need no recursive
+-- search, and still pass the usual grade and specialization checks.
+private def terminal (s : Scope) (inv : Inventory) (full : Bool) (goal : Ty) :
+    Work (Offers s goal × Nat) := do
+  let heads ← select inv.sources inv.globals goal inv.variables inv.exposed true
+  let (rows,h) ← applications inv goal heads (fun _ _ _ => failure) full
+  return (addLocals inv full rows,h)
+
+-- On a repeated goal only the original resources still available
+-- count towards progress. A fresh method binder cannot replenish this
+-- multiset. Renaming moves the goal and its labels together.
+private abbrev Path := List (Ty × List Label)
+
+private def liftPath (f : Ty → Ty) (path : Path) : Path :=
+  path.map fun (a,xs) => (f a,xs.map (Label.map f))
+
+private def enter (path : Path) (goal : Ty) (available : List Label) : Option Path := do
+  let some earlier := path.lookup goal | return (goal,available)::path
+  let kept := Capacity.meet earlier available
+  guard (kept.length < earlier.length)
+  return (goal,kept)::path
+
+private def solve : Nat → (s : Scope) → Inventory → Path → Bool →
     (goal : Ty) → Work (Offers s goal × Nat)
   | 0,_,_,_,_,_ => failure
   | depth+1,s,inv,path,full,goal => do
-    spend (dimensions goal).1
-    let child := fun available => solve depth s available (goal::path)
+    let (size,height) := dimensions goal
+    guard (height ≤ 256)
+    spend size
+    let next := enter path goal inv.visible
+    let inside := next.getD path
+    let child := fun available => solve depth s available inside
     if let some j := inv.localClass goal then
       -- A direct input can compete with a fully specialized head.
       -- The latter may already have consumed dependent indices.
@@ -433,26 +570,32 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
         let (alternatives,h) ← applications inv goal found child false
         table := alternatives
         height := h
-      for a in inv.labels do
-        if eq : a.ty = goal then
-          let reads := counts inv.labels [a]
-          if within reads inv.limit && (!full || reads == inv.limit) then
-            table := table.insert reads (eq ▸ direct s a)
-      if full && table.isEmpty then
+      table := addLocals inv full table
+      if full && table.isEmpty && next.isSome then
         let found ← select inv.sources inv.globals goal inv.variables inv.exposed
         return ← applications inv goal (found.filter inv.covers) child true
       return (table,height)
     let leaves (goal : Ty) : Work (Offers s goal × Nat) := do
       let found ← select inv.sources inv.globals goal inv.variables inv.exposed true
       applications inv goal found child full
-    if path.contains goal then
-      let result ← leaves goal
+    if next.isNone then
+      -- A sibling can have zero minimum when it can also use a
+      -- constant. Fresh inputs still enable a direct application,
+      -- with no reopening of any recursive premise search.
+      let finish : Work (Offers s goal × Nat) := do
+        let some earlier := path.lookup goal | failure
+        guard ((Capacity.meet inv.visible earlier).length < inv.visible.length)
+        let found ← select inv.sources inv.globals goal inv.variables inv.exposed
+        let result ← applications inv goal found (terminal s) full
+        guard (!result.1.isEmpty)
+        return result
+      let result ← finish <|> leaves goal
       guard (!result.1.isEmpty)
       return result
     match goal with
     | .arr .one a b => introductions inv full (.arr .one a b) do
       guard (s.locals.length < 256)
-      let (bodies,h) ← solve depth (s.obj a) (inventory (s.obj a) inv.reserved inv.hidden) (goal::path) full b
+      let (bodies,h) ← solve depth (s.obj a) (inventory (s.obj a) inv.reserved inv.hidden) inside full b
       guard (h < 256)
       let mut table : Table (Formed s (.arr .one a b)) := {}
       for t in bodies.values do
@@ -467,7 +610,7 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
     | .arr q a b => introductions inv full (.arr q a b) do
       if hq : q ≠ .one then
         let inner := s.underObject q a hq
-        let (bodies,h) ← solve depth inner (inventory inner inv.reserved inv.hidden) (goal::path) full b
+        let (bodies,h) ← solve depth inner (inventory inner inv.reserved inv.hidden) inside full b
         guard (h < 256)
         let mut table : Table (Formed s (.arr q a b)) := {}
         for t in bodies.values do
@@ -477,13 +620,14 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
       else failure
     | .pi .one b => introductions inv full (.pi .one b) do
       guard (s.locals.length < 256)
-      let (bodies,h) ← solve depth (s.underIndex .one) (inventory (s.underIndex .one) inv.reserved inv.hidden)
-        ((goal::path).map weaken) full b
+      let (bodies,h) ← solve depth (s.underIndex .one) (inventory (s.underIndex .one)
+        (inv.reserved.map (Label.map weaken)) inv.hidden)
+        (liftPath weaken inside) full b
       guard (h < 256)
       let mut table : Table (Formed s (.pi .one b)) := {}
       for t in bodies.values do
         spend
-        let some prior := t.demand.mapM strengthen | failure
+        let some prior := t.demand.mapM (lower IndexEvents.strengthen?) | failure
         let some c := abstractInput s.fresh prior | continue
         if dom : c.domain = s.fresh then
           if order : (Exchange.move c.order (c.domain::c.captures)).map (Label.map weaken) = t.demand then
@@ -494,18 +638,23 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
     | .pi q b => introductions inv full (.pi q b) do
       if hq : q ≠ .one then
         let inner := s.underIndex q
-        let (bodies,h) ← solve depth inner (inventory inner inv.reserved inv.hidden)
-          ((goal::path).map weaken) full b
-        guard (h < 256)
-        let mut table : Table (Formed s (.pi q b)) := {}
-        for t in bodies.values do
-          spend
-          let some prior := t.demand.mapM strengthen | failure
-          if order : prior.map (Label.map weaken) = t.demand then
-            table := table.insert (counts inv.labels prior) (introduced (introUntracked hq t prior order) (by intros; rfl))
-          else failure
-        return (table,h+1)
+        let available := inventory inner (inv.reserved.map (Label.map weaken)) inv.hidden
+        discharge inv weaken IndexEvents.strengthen?
+          (fun t xs eq => introduced (introUntracked hq t xs eq) (by intros; rfl))
+          (solve depth inner available (liftPath weaken inside) full b)
       else failure
+    | .allTy b => introductions inv full (.allTy b) do
+      let inner := s.underType
+      let available := inventory inner (inv.reserved.map (Label.map weakenTy)) inv.hidden
+      discharge inv weakenTy (lowerType 0 1 0)
+        (fun t xs eq => introduced (introType t xs eq) (by intros; rfl))
+        (solve depth inner available (liftPath weakenTy inside) full b)
+    | .allMotive k b => introductions inv full (.allMotive k b) do
+      let inner := s.underMotive
+      let available := inventory inner (inv.reserved.map (Label.map weakenMotive)) inv.hidden
+      discharge inv weakenMotive (lowerType 1 0 0)
+        (fun t xs eq => introduced (introMotive k t xs eq) (by intros; rfl))
+        (solve depth inner available (liftPath weakenMotive inside) full b)
     | .both a b => introductions inv full (.both a b) do
       let (l,hl) ← child inv full a
       let (r,hr) ← child inv full b
@@ -784,6 +933,8 @@ theorem unique {source left right xs ys} (p : Program h)
   · rintro rfl
     rw [Option.some.inj (first.symm.trans second)]
 
+#print axioms Alternatives.forced
+#print axioms Alternatives.remaining
 #print axioms expanded
 #print axioms complete
 #print axioms Program.case_slot

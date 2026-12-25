@@ -575,16 +575,48 @@ already supplies the checked type of `box_case`.
 The same rule handles a user declaration whose result is a type
 parameter or whose erased arguments occur only in the premises.
 The planner matches ordinary domains against available linear types,
-accounting for later binders when locating each parameter. Every
-ordinary operand must have a matching local input. An additive
-operand can also share an exposed input across its arms. A choice
+accounting for later binders when locating each parameter. A first-order
+premise needs a matching input. An additive operand can also share
+an exposed input across its arms. A choice
 of specialization can determine several possible address orders.
 Conversely, different erased arguments can yield the same input types
 in different orders. Readback distinguishes the erased arguments and
 recovers the original addresses independently.
 
-This rule requires exposed subjects and handlers. It does not search
-for arbitrary intermediate proofs to infer missing parameters.
+#### Opening a polymorphic method
+
+```no
+o : type.
+sink : pi (0 a b : type). a -o b -o o.
+%data packet : nat -> type -> type where
+  pack : pi (0 t : type) (0 i : nat) (0 p : nat -> type).
+         p i -o t -o packet i t.
+%end.
+%synth use : pi (0 n : nat) (0 b : type). packet n b -o o.
+```
+
+The subject determines the two erased family parameters. The method
+can introduce a fresh type, a natural and a family before binding the
+two fields. Both terms open the same plan.
+
+```no
+use = n b x => packet_case {o} {n} {b} x (t i p u v => sink (p i) t u v).
+use = n b x => packet_case {o} {n} {b} x (t i p u v => sink t (p i) v u).
+```
+
+Each opening fixes the type arguments of `sink` and the corresponding
+order of the linear fields. The same rule works for user declarations.
+The source must still determine every omitted argument before the
+method opens. In particular, no method can invent a missing data index.
+
+To check a method the planner first sets aside only the copies of
+each type needed by every possible filling of its siblings. A sibling
+that can use a constant might leave a linear input for the method.
+The final permutation decides which input each operand consumes.
+When a method returns the surrounding goal, recursive search resumes
+only after some of the original resources have been spent. Fresh
+binders can still support an immediate application of available
+values.
 
 #### Inferring a dependent case motive
 

@@ -488,9 +488,43 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(data + demand)
     term.write_text("use = t x => take t box_caseDep x.")
     run(check, "--compile-proof", term, source, reject=True)
-    run(lean, "--spine-plan", source, reject=True)
+    # The full lambda supplies the missing binder and a checked motive.
+    wrapper = "t x => take t (p n y h => box_caseDep (i b => p i) {n} y h) x"
+    plan_for(data + demand)
+    encode(wrapper)
     plan_for(data + f"legal : {product_ty}. " + demand)
-    encode("t x => take t legal x")
+    assert boundary("t x => take t legal x") != boundary(wrapper)
+
+    # The subject exposes the two erased parameters. Each method
+    # introduces a type, a natural and a family. Its field types
+    # can become arguments to sink in either order.
+    packet = ("%data packet : nat -> type -> type where "
+              "pack : pi (0 t : type) (0 i : nat) (0 p : nat -> type). "
+              "p i -o t -o packet i t. %end. ")
+    query = "%synth use : pi (0 n : nat) (0 b : type). packet n b -o "
+    start = "n b x => packet_case {o} {n} {b} x (t i p u v => "
+    plan_for("o : type. sink : pi (0 a b : type). a -o b -o o. " + packet + query + "o.")
+    _, left, _ = prove("method", start + "sink (p i) t u v)")
+    assert left.read_text().split() != boundary(start + "sink t (p i) v u)")
+
+    # The method and the subject can use distinct copies of one label.
+    # The same search must still reject a repeated address.
+    sink = "o : type. sink : pi (0 a b c : type). a -o b -o c -o o. "
+    plan_for(sink + packet + query + "packet n b -o o.")
+    def capture_method(x, y):
+        return (f"n b x y => packet_case {{o}} {{n}} {{b}} {x} (t i p u v => "
+                f"sink (p i) t (packet n b) u v {y})")
+    first, second = (encode(capture_method(x, y))[1].split() for x, y in permutations("xy"))
+    refute(" ".join(splice_reads(first, second)) + "\n")
+
+    # A sibling which can use a global has no guaranteed capture.
+    # Whichever operand consumes x must leave it out of the other one.
+    plan_for("p : nat -> type. o : type. default : p 0. one : pi (0 b : type). b -o o. "
+             "two : pi (0 b : type). b -o p 0 -o o. "
+             "take : p 0 -o (pi (0 b : type). b -o o) -o o. %synth use : p 0 -o o.")
+    assert len({tuple(boundary(body)) for body in
+                ("x => take x (b t => one b t)", "x => take default (b t => two b t x)",
+                 "x => one (p 0) x")}) == 3
 
     # No declaration is selected by a guessed ordering of equal
     # variables. The ordered LF graph is still well typed.

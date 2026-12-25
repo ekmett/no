@@ -511,9 +511,17 @@ private def offers (src : Sources) (sc : Scheme) (pat : Ty) (known : Partial)
   return out
 termination_by structural pat
 
--- A result variable can match any goal. Require exposed arguments
--- for each ordinary domain so that the match never recursively
--- reopens the original goal by merely choosing a result type.
+-- Quantified methods acquire new rigid parameters when opened.
+-- Ordinary first-order premises still need their exposed matches.
+def polymorphic : Ty → Bool
+  | .allTy .. | .allMotive .. => true
+  | .arr _ _ b | .pi _ b => polymorphic b
+  | .both a b => polymorphic a || polymorphic b
+  | _ => false
+
+-- Match the available ordinary domains. A deferred introduction can
+-- contribute a substitution only through a separate direct match.
+-- The caller still requires a complete assignment before replay.
 private def completeErased (src : Sources) (sc : Scheme) (seed : Answers) :
     Work (List Answers) := do
   let mut choices : List Partial := [⟨seed,src.supply⟩]
@@ -525,6 +533,9 @@ private def completeErased (src : Sources) (sc : Scheme) (seed : Answers) :
       | _ => false
     let mut next := []
     for known in choices do
+      if polymorphic pat then
+        next ← retain known next
+        if sc.resolved known.assignment then continue
       next ← offers src sc pat known next reserve
     choices := next.reverse
   -- Distinct ways to expose a parameter are not new specializations.
@@ -824,8 +835,10 @@ private def higher (src : Sources) (globals : List Declaration) (t : Template) (
     let (target,steps) ← replay (normal a) t.rigid.sites s
     let ds := Telescope.inputs steps
     if target != goal then continue
-    if ← (Port.demand ds).allM (available globals exposed) then
-      out ← group [] ds ⟨id,.motiveArg t.arity t.body p :: steps⟩ out
+    let linear := Port.demand ds
+    unless exposed [] linear do
+      unless ← linear.allM (available globals exposed) do continue
+    out ← group [] ds ⟨id,.motiveArg t.arity t.body p :: steps⟩ out
   return out
 
 def select (src : Sources) (globals : List Declaration) (goal : Ty) (vars : Rigid.Variables)

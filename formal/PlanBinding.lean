@@ -49,17 +49,23 @@ theorem closeUntracked {s : Scope} {a b e q} (h : q ≠ .one)
     Complete s (.arr q a b) (.lam q e) :=
   (untracked_object h).mpr body
 
+theorem untracked_type {s : Scope} {b e used} :
+    Result s (.allTy b) (.introTy e) used ↔ Result s.underType b e used := by
+  simp [Result,Proof.fitsIn,Index.check,Proof.flow,Scope.underType,Scope.context]
+
+theorem untracked_motive {s : Scope} {k b e used} :
+    Result s (.allMotive k b) (.introMotive e) used ↔ Result s.underMotive b e used := by
+  simp [Result,Proof.fitsIn,Index.check,Proof.flow,Scope.underMotive,Scope.context]
+
 theorem closeType {s : Scope} {b e} (body : Complete s.underType b e) :
     Complete s (.allTy b) (.introTy e) := by
-  refine ⟨body.1,?_,?_⟩
-  · simpa [Index.check,Scope.context,Scope.underType] using body.2.1
-  · simpa [Proof.flow,Scope.underType] using body.2.2
+  apply untracked_type.mpr
+  simpa [Complete,Scope.underType] using body
 
 theorem closeMotive {s : Scope} {k b e} (body : Complete s.underMotive b e) :
     Complete s (.allMotive k b) (.introMotive e) := by
-  refine ⟨body.1,?_,?_⟩
-  · simpa [Index.check,Scope.context,Scope.underMotive] using body.2.1
-  · simpa [Proof.flow,Scope.underMotive] using body.2.2
+  apply untracked_motive.mpr
+  simpa [Complete,Scope.underMotive] using body
 
 private theorem closeNatAt {s : Scope} {b e w n}
     (body : Result (s.underIndex .one) b e ⟨2*w+1,n+1⟩) :
@@ -136,15 +142,33 @@ private theorem map_matches {supply xs : List Label} {js}
   | nil => exact .nil
   | cons hit _ ih => exact .cons (by simp [hit]) ih
 
+-- Any weakening with a left inverse preserves and reflects assignments
+-- at the very same addresses. No permutation is chosen under the binder.
+private theorem map_matches_iff {supply xs : List Label} {js} (f g : Ty → Ty)
+    (left : ∀ a, g (f a) = a) :
+    Permutation.Matches supply xs js ↔
+      Permutation.Matches (supply.map (Label.map f)) (xs.map (Label.map f)) js := by
+  refine ⟨map_matches (Label.map f),fun h => ?_⟩
+  have prior := map_matches (Label.map g) h
+  have cancel : Label.map g ∘ Label.map f = id := by
+    funext a
+    cases a <;> simp [Label.map,left]
+  simpa [List.map_map,cancel] using prior
+
 private theorem weaken_matches {supply xs : List Label} {js} :
     Permutation.Matches supply xs js ↔
-      Permutation.Matches (supply.map (Label.map weaken)) (xs.map (Label.map weaken)) js := by
-  refine ⟨map_matches (Label.map weaken),fun h => ?_⟩
-  have prior := map_matches (Label.map fun a => inst a (.var 0)) h
-  have cancel : (Label.map (fun a => inst a (.var 0))) ∘ Label.map weaken = id := by
-    funext a
-    cases a <;> simp [Label.map,inst_weaken]
-  simpa [List.map_map,cancel] using prior
+      Permutation.Matches (supply.map (Label.map weaken)) (xs.map (Label.map weaken)) js :=
+  map_matches_iff weaken (fun a => inst a (.var 0)) fun a => inst_weaken a _
+
+private theorem type_matches {supply xs : List Label} {js} :
+    Permutation.Matches supply xs js ↔
+      Permutation.Matches (supply.map (Label.map weakenTy)) (xs.map (Label.map weakenTy)) js :=
+  map_matches_iff weakenTy (fun a => instTy a (.tvar 0)) fun a => instTy_weakenTy a _
+
+private theorem motive_matches {supply xs : List Label} {js} :
+    Permutation.Matches supply xs js ↔
+      Permutation.Matches (supply.map (Label.map weakenMotive)) (xs.map (Label.map weakenMotive)) js :=
+  map_matches_iff weakenMotive (fun a => instMotive a (.tvar 0)) fun a => instMotive_weakenMotive a _
 
 private theorem shifted_iff {supply xs : List Label} {js} :
     Permutation.Assigned supply xs js ↔
@@ -170,49 +194,82 @@ def direct (s : Scope) (a : Label) : Route s a.ty :=
         obtain ⟨typed,addr⟩ := typed_port (s:=s) hit
         exact ⟨by simpa [Permutation.powerSum] using typed,by simp [addr]⟩⟩
 
--- No extra digit or permutation coordinate is needed for a binder
--- without a linear address. Readback checks its actual grade.
+-- A binder without a linear address adds no radix or permutation.
+-- Readback retains the binder sort and the grade where applicable.
+private def untrackedRow {inner : Scope} {goal : Ty} (t : Route inner b)
+    (xs : List Label) (wrap : Proof → Proof) (unwrap : Proof → Option Proof)
+    (inv : ∀ e, unwrap (wrap e) = some e)
+    (move : ∀ {js}, Permutation.Matches s.supply xs js →
+      Permutation.Matches inner.supply t.demand js)
+    (close : ∀ {e u}, Result inner b e u → Result s goal (wrap e) u) : Route s goal :=
+  ⟨xs,t.bases,fun js es => wrap (t.fill js es),fun e => (unwrap e).bind t.positions,by
+    intro js es reads distinct picks
+    obtain ⟨good,back⟩ := t.filled (move reads) distinct picks
+    exact ⟨close good,by simp [inv,back]⟩⟩
+
 def bindUntracked {q : Kernel.Grade} (h : q ≠ .one)
     (t : Route (s.underObject q a h) b) : Route s (.arr q a b) :=
-  ⟨t.demand,t.bases,fun js es => .lam q (t.fill js es),
-    fun | .lam r e => if r = q then t.positions e else none | _ => none,by
-    intro js es reads distinct picks
-    have hit : Permutation.Matches (s.underObject q a h).supply t.demand js := by
-      rw [Scope.supply_underObject]
-      exact reads
-    obtain ⟨good,back⟩ := t.filled hit distinct picks
-    exact ⟨(untracked_object h).mpr good,by simp [back]⟩⟩
+  untrackedRow t t.demand (.lam q)
+    (fun | .lam r e => if r = q then some e else none | _ => none)
+    (by simp) (by rw [Scope.supply_underObject]; exact fun h => h) (untracked_object h).mpr
 
 def introUntracked {q : Kernel.Grade} (h : q ≠ .one) (t : Route (s.underIndex q) b)
     (xs : List Label) (order : xs.map (Label.map weaken) = t.demand) : Route s (.pi q b) :=
-  ⟨xs,t.bases,fun js es => .intro q (t.fill js es),
-    fun | .intro r e => if r = q then t.positions e else none | _ => none,by
-    intro js es reads distinct picks
-    have hit : Permutation.Matches (s.underIndex q).supply t.demand js := by
-      rw [Scope.supply_underIndex s h,←order]
-      exact weaken_matches.mp reads
-    obtain ⟨good,back⟩ := t.filled hit distinct picks
-    exact ⟨(untracked_index h).mpr good,by simp [back]⟩⟩
+  untrackedRow t xs (.intro q)
+    (fun | .intro r e => if r = q then some e else none | _ => none)
+    (by simp) (by rw [Scope.supply_underIndex s h,← order]; exact weaken_matches.mp)
+    (untracked_index h).mpr
+
+def introType (t : Route s.underType b)
+    (xs : List Label) (order : xs.map (Label.map weakenTy) = t.demand) : Route s (.allTy b) :=
+  untrackedRow t xs .introTy (fun | .introTy e => some e | _ => none)
+    (fun _ => rfl) (by rw [Scope.supply_underType,← order]; exact type_matches.mp)
+    untracked_type.mpr
+
+def introMotive (k : Nat) (t : Route s.underMotive b)
+    (xs : List Label) (order : xs.map (Label.map weakenMotive) = t.demand) :
+    Route s (.allMotive k b) :=
+  untrackedRow t xs .introMotive (fun | .introMotive e => some e | _ => none)
+    (fun _ => rfl) (by rw [Scope.supply_underMotive,← order]; exact motive_matches.mp)
+    untracked_motive.mpr
 
 theorem bindUntracked_captures {q : Kernel.Grade} {h : q ≠ .one}
     {t : Route (s.underObject q a h) b} {e js} :
     (bindUntracked h t).Captures (.lam q e) js ↔ t.Captures e js := by
-  simp [Row.Captures,bindUntracked,Scope.supply_underObject]
+  simp [Row.Captures,bindUntracked,untrackedRow,Scope.supply_underObject]
 
 theorem introUntracked_captures {q : Kernel.Grade} {h : q ≠ .one}
     {t : Route (s.underIndex q) b} {xs order e js} :
     (introUntracked h t xs order).Captures (.intro q e) js ↔ t.Captures e js := by
-  simp [Row.Captures,introUntracked,Scope.supply_underIndex s h,← order,← weaken_matches]
+  simp [Row.Captures,introUntracked,untrackedRow,Scope.supply_underIndex s h,← order,← weaken_matches]
+
+theorem introType_captures {t : Route s.underType b} {xs order e js} :
+    (introType t xs order).Captures (.introTy e) js ↔ t.Captures e js := by
+  simp [Row.Captures,introType,untrackedRow,Scope.supply_underType,← order,← type_matches]
+
+theorem introMotive_captures {k} {t : Route s.underMotive b} {xs order e js} :
+    (introMotive k t xs order).Captures (.introMotive e) js ↔ t.Captures e js := by
+  simp [Row.Captures,introMotive,untrackedRow,Scope.supply_underMotive,← order,← motive_matches]
 
 theorem bindUntracked_iff {q : Kernel.Grade} {h : q ≠ .one}
     {t : Route (s.underObject q a h) b} {e} :
     (bindUntracked h t).Represents (.lam q e) ↔ t.Represents e := by
-  simp [Row.Represents,bindUntracked,Scope.supply_underObject]
+  simp [Row.Represents,bindUntracked,untrackedRow,Scope.supply_underObject]
 
 theorem introUntracked_iff {q : Kernel.Grade} {h : q ≠ .one}
     {t : Route (s.underIndex q) b} {xs order e} :
     (introUntracked h t xs order).Represents (.intro q e) ↔ t.Represents e := by
-  simp [Row.Represents,introUntracked,Scope.supply_underIndex s h,← order,← shifted_iff]
+  simp [Row.Represents,introUntracked,untrackedRow,Scope.supply_underIndex s h,← order,← shifted_iff]
+
+theorem introType_iff {t : Route s.underType b} {xs order e} :
+    (introType t xs order).Represents (.introTy e) ↔ t.Represents e := by
+  simp [Row.Represents,introType,untrackedRow,Scope.supply_underType,← order,
+    Permutation.Assigned,← type_matches]
+
+theorem introMotive_iff {k} {t : Route s.underMotive b} {xs order e} :
+    (introMotive k t xs order).Represents (.introMotive e) ↔ t.Represents e := by
+  simp [Row.Represents,introMotive,untrackedRow,Scope.supply_underMotive,← order,
+    Permutation.Assigned,← motive_matches]
 
 -- The shared abstraction rule handles both proof and index binders.
 private def abstractRow {inner : Scope} {goal : Ty}
@@ -367,6 +424,12 @@ theorem pair_iff {l : Route s a} {r : Route s b} {x y js order}
 
 #print axioms untracked_object
 #print axioms untracked_index
+#print axioms untracked_type
+#print axioms untracked_motive
+#print axioms introType_iff
+#print axioms introMotive_iff
+#print axioms introType_captures
+#print axioms introMotive_captures
 #print axioms bindUntracked_iff
 #print axioms introUntracked_iff
 #print axioms bindUntracked_captures

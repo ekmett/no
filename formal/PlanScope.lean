@@ -270,6 +270,26 @@ theorem Scope.supply_underIndex (s : Scope) {q : Grade} (h : q ≠ .one) :
     (s.underIndex q).supply = s.supply.map (Label.map weaken) := by
   simp [Scope.supply,Scope.underIndex,h,labels_skip h,labels_map]
 
+-- Family binders shift the names in a captured type. The stable
+-- levels of natural variables and the addresses of reads stay fixed.
+theorem Scope.supply_underType (s : Scope) :
+    s.underType.supply = s.supply.map (Label.map weakenTy) := by
+  simp [Scope.supply,Scope.underType,labels_skip (q:=.zero) (by decide),labels_map]
+
+theorem Scope.supply_underMotive (s : Scope) :
+    s.underMotive.supply = s.supply.map (Label.map weakenMotive) := by
+  simp [Scope.supply,Scope.underMotive,labels_skip (q:=.zero) (by decide),labels_map]
+
+theorem Scope.address_underType (s : Scope) (e : Proof) :
+    s.underType.address e = s.address e := by
+  cases e <;> try rfl
+  case natural x => cases x <;> rfl
+
+theorem Scope.address_underMotive (s : Scope) (e : Proof) :
+    s.underMotive.address e = s.address e := by
+  cases e <;> try rfl
+  case natural x => cases x <;> rfl
+
 -- Characterize the linear scan pointwise by the same lexical lookup
 -- that reconstructs the read. An index level counts from the outside.
 private def classify (keep : Nat → Bool) (n : Nat) (v : Option Var) (a : Ty) : Label :=
@@ -442,6 +462,10 @@ theorem address_iff {s : Scope} {j : Nat} {e : Proof} :
 #print axioms Scope.supply_obj
 #print axioms Scope.supply_underObject
 #print axioms Scope.supply_underIndex
+#print axioms Scope.supply_underType
+#print axioms Scope.supply_underMotive
+#print axioms Scope.address_underType
+#print axioms Scope.address_underMotive
 #print axioms index_iff
 #print axioms liveLevels_iff
 #print axioms index_mem
