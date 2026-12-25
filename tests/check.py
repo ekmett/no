@@ -284,6 +284,31 @@ for n in (3, 4):
 odd = colouring(7)[0] + " %query colours _."
 assert run(odd, "--steps", "1000") == ["budget_exhausted"]
 assert run(odd) == ["no_answer"]
+# A separate arithmetic choice or a guard sharing a colour cannot make
+# an impossible permutation system possible. Incomplete search stays open.
+for extra in ("lt 0 X -o lt X 3", "ne E0 1"):
+    mixed = odd.replace("-o colours", f"-o {extra} -o colours")
+    assert run(mixed, "--steps", "1000") == ["budget_exhausted"]
+    assert run(mixed) == ["no_answer"]
+# Forbid precisely the first unguarded colour. Another cover works, and
+# the price is a separate free choice whose evidence must survive.
+plain = colouring(4)[0]
+initial, = run(plain + " %query colours _.")
+forbidden = ast.literal_eval(initial.removeprefix("colours "))[0]
+guarded = plain.replace("list nat -> type", "list nat -> nat -> type").replace(
+    "-o colours", f"-o ne E0 {forbidden} -o lt 0 X -o lt X 3 -o colours")
+guarded = guarded.removesuffix(".") + " X. %query colours _ _."
+answer, = run(guarded)
+colours, price = answer.removeprefix("colours ").rsplit(" ", 1)
+assert ast.literal_eval(colours)[0] != forbidden and int(price) in (1, 2)
+assert run(guarded, "--witness")[0] == answer
+proof, = run(guarded, "--proof")
+assert proof.endswith(f" : ({answer}).")
+with tempfile.TemporaryDirectory() as directory:
+    evidence = Path(directory) / "guarded.proof"
+    evidence.write_text(proof + "\n")
+    assert run(guarded, "--verify-proof", evidence) == ["verified 1 LF obligation"]
+assert run(guarded.replace("lt X 3", "lt X Y")) == ["unresolved"]
 pair = ("%use constraints. chain : nat -> nat -> nat -> type. "
         "both : permutation 3 [3,A,B] -o permutation 2 [B,C] -o ")
 assert run(pair + "chain A B C. %query chain X Y X.")[0] in ("chain 1 2 1", "chain 2 1 2")

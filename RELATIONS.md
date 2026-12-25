@@ -208,15 +208,23 @@ paint : permutation 3 [A,B,C] -o permutation 3 [A,D,E] -o
 ```
 
 Ordinary first-answer search can try [exact cover](src/solver/cover.rs)
-once, when propagation first stalls. Every delayed goal must be a closed
-permutation of at most 64 cells or a natural-number guard on a participating
-variable. The solver tries the matrix only when nontrivial groups have more
-free occurrences than there are distinct free variables. Other constraints
-and open lists stay with ordinary search.
+once, when propagation first stalls. Each permutation must be a closed
+list of at most 64 cells. The solver tries the matrix only when nontrivial
+groups have more free occurrences than distinct free variables. Open lists
+and delayed structural goals stay with ordinary search.
 
 A row assigns one value to a free variable. It covers that variable and
 the missing value in each group where it occurs. Covering each column once
 therefore satisfies all the groups, and any solution selects such a cover.
+
+If the remaining constraints are scalar goals on numbers and free
+variables, the solver can still reject the branch when there is no
+cover. Every solution must cover the permutation
+columns, even if an extra guard shares a variable with a group. A cover
+may violate such a guard, so ordinary search retains every choice when
+a cover exists. Natural-number guards on participating variables allow a
+positive proposal because every permutation value is already positive.
+
 Choosing the smallest column can change the first solution. The ordinary
 solver replays the proposed bindings and checks all remaining obligations,
 including the original LF constructors. A stalled or rejected proposal
@@ -224,8 +232,9 @@ restores the previous branch. Enumeration, decoder paths and ordered
 assignment callbacks retain their original choices.
 
 The attempt can visit at most as many matrix entries as there are remaining
-search steps. Setup, column scans, row selection, removals and restorations
-consume that allowance. Each started batch the size of one scan of the
+search steps. Setup (including sorting and deduplicating the free
+permutation variables in a mixed query), column scans, row selection,
+removals and restorations consume that allowance. Each started batch the size of one scan of the
 delayed permutation cells and natural guards costs one search step, even
 if interrupted. Replay pays the usual goal costs. Only a completed search
 of the matrix can reject the branch for lack of a cover.

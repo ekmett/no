@@ -2,7 +2,7 @@
 //! covers its wire and that value in every group containing the wire.
 //! Thus a cover assigns each wire once and uses each missing value once.
 //! Conversely every simultaneous solution selects just those rows.
-use super::{Constraints, Id, State, Step};
+use super::{Constraints, Goal, Id, State, Step};
 
 // The private trial can be discarded even halfway through a splice.
 // A failed withdrawal does no work. Only exhausting the whole search
@@ -17,24 +17,46 @@ impl Work {
 }
 
 pub(super) fn first(s: &State, c: &Constraints, left: &mut usize) -> Option<Step> {
-    if c.groups.len() < 2
-        || c.groups.len() + c.natural_guards != s.delayed.len()
-        || c.bounds.is_empty()
-        || c.groups.len() > *left
-    {
+    if c.groups.len() < 2 || c.bounds.is_empty() || c.groups.len() > *left {
         return None;
     }
     // One ordinary choice already scans all delayed cells. Charge one
     // additional step per such volume of matrix work, even on interruption.
     let scan = c.natural_guards + c.groups.iter().map(|g| g.size).sum::<usize>();
     let mut work = Work(*left - c.groups.len());
-    let result = Matrix::build(c, &mut work).and_then(|mut matrix| matrix.search(&mut work));
+    let mixed = c.groups.len() + c.natural_guards != s.delayed.len();
+    let result = if mixed && !scalar_remainder(s, c, &mut work) {
+        None
+    } else {
+        Matrix::build(c, mixed, &mut work).and_then(|mut matrix| matrix.search(&mut work))
+    };
     *left -= (*left - work.0).div_ceil(scan);
     match result? {
         None => Some(Step::Fail),
+        // Dropping guards is a relaxation even if they share variables:
+        // every joint solution induces a cover. A cover alone need not
+        // satisfy a single omitted guard, so keep all ordinary choices.
+        Some(_) if mixed => None,
         Some(row) if super::within_limits(s.heap.len() + row.len(), 0) => Some(Step::Cover(row)),
         Some(_) => None,
     }
+}
+
+// Collection records complete groups in delayed-goal order. Permit the
+// same fixed scalar ports used by scalar search, including aliases. Leave
+// open lists, callbacks and unresolved structural equations untouched.
+fn scalar_remainder(s: &State, c: &Constraints, work: &mut Work) -> bool {
+    let mut groups = c.groups.iter().peekable();
+    for &goal in &s.delayed {
+        let Goal::Run(id) = goal else { return false };
+        if work.take(1).is_none() {
+            return false;
+        }
+        if groups.next_if(|g| g.goal == id).is_none() && !s.scalar_goal(s.get(id)) {
+            return false;
+        }
+    }
+    groups.next().is_none()
 }
 
 struct Column {
@@ -64,10 +86,9 @@ struct Matrix {
 }
 
 impl Matrix {
-    fn build(c: &Constraints, work: &mut Work) -> Option<Self> {
-        let n = c.bounds.len();
+    fn build(c: &Constraints, mixed: bool, work: &mut Work) -> Option<Self> {
         let mut open = 0;
-        let mut count = n;
+        let mut count = 0;
         for group in &c.groups {
             work.take(1)?;
             if !(1..=64).contains(&group.size) {
@@ -79,6 +100,25 @@ impl Matrix {
             }
             count += free;
         }
+        // A mixed store can also bound unrelated variables. Only the
+        // distinct roots of permutation ports get primary wire columns.
+        let projected = if mixed {
+            if open == 0 || !super::within_limits(count, 0) {
+                return None;
+            }
+            work.take(count * (2 + count.ilog2() as usize))?;
+            let mut ids = Vec::with_capacity(count);
+            for group in &c.groups {
+                ids.extend_from_slice(&group.free);
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            Some(ids)
+        } else {
+            None
+        };
+        let n = projected.as_ref().map_or(c.bounds.len(), Vec::len);
+        count += n;
         // More ports in nontrivial groups than distinct wires guarantees
         // interaction. Independent and nearly finished groups stay cheap.
         if open <= n {
@@ -88,7 +128,7 @@ impl Matrix {
             return None;
         }
         work.take(count + 1)?;
-        let wires: Vec<_> = c.bounds.keys().copied().collect();
+        let wires = projected.unwrap_or_else(|| c.bounds.keys().copied().collect());
         let mut incident = vec![Vec::new(); n];
         let mut allowed = vec![u64::MAX; n];
         let mut base = n + 1;
@@ -299,7 +339,7 @@ fn incomplete_is_not_empty() {
     }
     for possible in [false, true] {
         let mut full = Work(crate::DEFAULT_STEPS);
-        let mut matrix = Matrix::build(&c, &mut full).unwrap();
+        let mut matrix = Matrix::build(&c, false, &mut full).unwrap();
         let outcome = matrix.search(&mut full).unwrap();
         assert_eq!(outcome.is_some(), possible);
         if let Some(row) = &outcome {
