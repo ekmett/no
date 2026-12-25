@@ -1150,6 +1150,21 @@ solver time rose from 1,031 to 1,045 µs with observation enabled
 (15 alternating release batches on Linux i9-12900K CPU 11,
 Rust 1.87.0, parsing excluded).
 
+A separate experiment [added signed targets](RELATIONS.md#bounding-products-with-a-common-factor)
+to this scan. In the last family below, every product has the same
+output and every comparison reads it. Expanding all combinations took
+87 ms at 512 products in a trial build. Keeping that output as the
+shared boundary uses space linear in the products and comparisons.
+The table gives median solver time in milliseconds before and after the
+change, excluding parsing, over eleven alternating release batches
+on a Linux i9-12900K with Rust 1.87.0. All three families remain open.
+
+| 512 products, indices 1 through 512 | Before | With signed targets |
+| --- | ---: | ---: |
+| `x*(yᵢ−i)>1` | 2.13 | 2.21 |
+| `x*(y−i)>bᵢ` | 2.88 | 3.18 |
+| `x*(y−i)=t` and `bᵢ<t` | 2.43 | 3.22 |
+
 ## Signed affine observers
 
 The [experiment](src/affine/observers.rs) feeds the solver's signed

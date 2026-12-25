@@ -134,54 +134,151 @@ fn constrain(p: &mut Pool, d: &mut Domain, zero_at: Word, cols: &mut Vec<Column>
     }
 }
 
+type Target = (Id, View);
+type Shifted = ((Id, bool), Column);
+
+impl Column {
+    fn signed(mut self, p: &mut Pool, peer: Option<Id>, (id, reflected): (Id, bool)) -> Shifted {
+        // At a grounded peer the second factor is 0-v. Negating
+        // its offset and interval flips the entire product, letting
+        // both target signs use the same group.
+        if reflected && peer.is_none() {
+            self.offset = negate(p, self.offset);
+            (self.low, self.high) = (
+                self.high.map(|n| negate(p, n)),
+                self.low.map(|n| negate(p, n)),
+            );
+            ((id, false), self)
+        } else {
+            ((id, reflected), self)
+        }
+    }
+}
+
+type Anchor = (Id, Option<Id>, Word);
 #[derive(Default)]
-pub(super) struct Secants(Vec<((Id, Id, Word), Column)>);
+pub(super) struct Secants {
+    rows: Vec<(Anchor, Column, Option<Target>)>,
+    differences: Differences,
+    shared: std::collections::HashMap<Id, bool>,
+}
 
 impl Secants {
-    // Reuse the signed keys from the scan for equivalent occurrences.
-    // Each direction names the anchored root, its peer and its zero.
+    pub(super) fn new(differences: Differences) -> Self {
+        Self {
+            differences,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn observe(
         &mut self,
         p: &mut Pool,
-        [a, b]: [(Id, Word); 2],
+        [a, b]: [(Option<Id>, Word); 2],
         reflected: bool,
         out: &Domain,
+        mut target: Option<Target>,
     ) {
         let (mut low, mut high) = out.limits();
-        if low.is_none() && high.is_none() {
+        if low.is_none() && high.is_none() && target.is_none() {
             return;
         }
         if reflected {
             (low, high) = (high.map(|n| negate(p, n)), low.map(|n| negate(p, n)));
+            if let Some((_, view)) = &mut target {
+                *view = View::reflection(zero()).compose(p, *view);
+            }
+        }
+        if !self.differences.is_empty() {
+            if let Some((r, _)) = target {
+                self.shared
+                    .entry(r)
+                    .and_modify(|more| *more = true)
+                    .or_insert(false);
+            }
         }
         for ((root, anchor), (peer, offset)) in [(a, b), (b, a)] {
-            self.0
-                .push(((root, peer, anchor), Column { offset, low, high }));
+            let Some(root) = root else { continue };
+            self.rows
+                .push(((root, peer, anchor), Column { offset, low, high }, target));
             if a == b {
                 break;
             }
         }
     }
 
-    pub(super) fn apply(mut self, p: &mut Pool, roots: &mut Domains) -> Result<(), ()> {
-        if !self.0.iter().any(|(_, c)| c.low.is_some())
-            || !self.0.iter().any(|(_, c)| c.high.is_some())
-        {
-            return Ok(());
+    // The normalized product is view(r). Its exact difference from
+    // the signed r is the offset. A bound on r-σ*t also bounds the
+    // product minus the corresponding signed t.
+    fn relative(
+        &self,
+        p: &mut Pool,
+        (root, peer, _): Anchor,
+        (r, view): Target,
+        offset: Word,
+        out: &mut Vec<Shifted>,
+    ) {
+        let value = Some(view.offset);
+        out.push(
+            Column {
+                offset,
+                low: value,
+                high: value,
+            }
+            .signed(p, peer, (r, view.reflected)),
+        );
+
+        // When both sides fan out, keep r as the shared boundary.
+        // Otherwise each extra column belongs to one product or one
+        // difference. The original constraints stay in the live queue.
+        let mut links = self.differences.range((r, 0, false)..=(r, Id::MAX, true));
+        let Some(first) = links.next() else { return };
+        if self.shared[&r] && links.next().is_some() {
+            return;
         }
-        self.0.sort_unstable_by(|((r, s, u), _), ((a, b, v), _)| {
-            (r, s).cmp(&(a, b)).then_with(|| compare(p, *u, *v))
-        });
+        for (&(_, t, minus), link) in std::iter::once(first).chain(links) {
+            if t == root || Some(t) == peer {
+                continue;
+            }
+            let mut interval = Domain::default();
+            interval.intersect_bounds(p, view, &link.fixed);
+            let (low, high) = interval.limits();
+            out.push(Column { offset, low, high }.signed(p, peer, (t, view.reflected != minus)));
+        }
+    }
+
+    pub(super) fn apply(mut self, p: &mut Pool, roots: &mut Domains) -> Result<(), ()> {
+        self.rows
+            .sort_unstable_by(|((r, s, u), _, _), ((a, b, v), _, _)| {
+                (r, s).cmp(&(a, b)).then_with(|| compare(p, *u, *v))
+            });
         let mut cols = vec![];
-        for group in self.0.chunk_by(|a, b| a.0 == b.0) {
+        let mut shifted = vec![];
+        for group in self.rows.chunk_by(|a, b| a.0 == b.0) {
             if group.len() < 2 {
                 continue;
             }
-            let ((root, _, anchor), _) = group[0];
+            let (root, _, anchor) = group[0].0;
             cols.clear();
-            cols.extend(group.iter().map(|&(_, c)| c));
+            shifted.clear();
+            for &(_, col, source) in group {
+                if col.low.is_some() || col.high.is_some() {
+                    cols.push(col);
+                }
+                if let Some(target) = source {
+                    self.relative(p, group[0].0, target, col.offset, &mut shifted);
+                }
+            }
             let d = roots.entry(root).or_default();
             constrain(p, d, anchor, &mut cols);
+            shifted.sort_unstable_by_key(|(k, _)| *k);
+            for target in shifted.chunk_by(|a, b| a.0 == b.0) {
+                if target.len() >= 2 {
+                    cols.clear();
+                    cols.extend(target.iter().map(|&(_, c)| c));
+                    constrain(p, d, anchor, &mut cols);
+                }
+            }
             if d.empty(p) {
                 return Err(());
             }
@@ -258,21 +355,33 @@ mod tests {
         p.add(&mut shifted, Word::small(2));
         let mut expected = u;
         p.add(&mut expected, Word::small(4));
-        let a = (0, u);
-        let b = (1, p.integer("-5"));
+        let a = (Some(0), u);
+        let b = (Some(1), p.integer("-5"));
         let neg = Domain::point(p.integer("-24"));
         for conflict in [false, true] {
             let mut facts = Secants::default();
-            facts.observe(p, [b, a], true, &neg);
-            facts.observe(p, [(0, shifted), b], false, &Domain::point(Word::small(12)));
+            facts.observe(p, [b, a], true, &neg, None);
+            facts.observe(
+                p,
+                [(Some(0), shifted), b],
+                false,
+                &Domain::point(Word::small(12)),
+                None,
+            );
             let mut low = Domain::default();
             low.lower(p, zero());
             let mut high = Domain::default();
             high.upper(p, zero());
-            facts.observe(p, [a, (1, one())], false, &low);
-            facts.observe(p, [(1, one()), a], false, &high);
+            facts.observe(p, [a, (Some(1), one())], false, &low, None);
+            facts.observe(p, [(Some(1), one()), a], false, &high, None);
             // Same numerical offset on another peer gives no bound.
-            facts.observe(p, [a, (2, one())], false, &Domain::point(Word::small(8)));
+            facts.observe(
+                p,
+                [a, (Some(2), one())],
+                false,
+                &Domain::point(Word::small(8)),
+                None,
+            );
             let mut roots = Domains::new();
             if conflict {
                 roots.insert(0, Domain::point(u));

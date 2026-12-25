@@ -21,7 +21,28 @@ struct Operand {
     domain: Domain,
 }
 
+type Hint = (Option<Id>, Id, View, Domain);
+
 impl Operand {
+    fn record(&self, s: &State, hints: &mut Vec<Hint>, hint: Domain) {
+        if s.free(self.id) {
+            hints.push((Some(self.id), self.root, self.view, hint));
+        }
+    }
+
+    // A literal k is the value of the expression 0 - (-k). A
+    // grounded peer contributes its offset but never has a root that
+    // could be chosen or mistaken for a wire on the heap.
+    fn axis(&self, s: &State, p: &mut Pool) -> (Option<Id>, Word) {
+        if s.free(self.id) {
+            (Some(self.root), self.view.inverse(p).eval(p, zero()))
+        } else {
+            let (value, upper) = self.domain.endpoints().unwrap();
+            debug_assert!(value == upper);
+            (None, negate(p, value))
+        }
+    }
+
     // x*y = t*x + b iff x*(y-t) = b, for either unit slope t.
     fn shift_target(&mut self, p: &mut Pool, x: View, z: View) -> Domain {
         let inv = x.inverse(p);
@@ -47,6 +68,8 @@ struct Restrictions {
     fixed: Domain,
     sources: Vec<(Id, View)>,
 }
+
+type Differences = BTreeMap<(Id, Id, bool), Restrictions>;
 
 impl Restrictions {
     fn include_sources(&mut self, p: &mut Pool, view: View, source: &Self) {
@@ -75,16 +98,21 @@ struct Product {
     extra: Option<Box<Restrictions>>,
 }
 
+// The free output of an unshifted product carries its exact view of
+// a third root. Keep that identity in addition to its current bounds.
+struct Reading {
+    x: Operand,
+    y: Operand,
+    out: Domain,
+    target: Option<(Id, View)>,
+}
+
 impl Product {
-    fn read(
-        &self,
-        projection: &Projection,
-        s: &State,
-        p: &mut Pool,
-    ) -> Option<(Operand, Operand, Domain)> {
+    fn read(&self, projection: &Projection, s: &State, p: &mut Pool) -> Option<Reading> {
         let [a, b, z] = self.ports;
         let mut x = projection.operand(s, p, a)?;
         let mut y = projection.operand(s, p, b)?;
+        let mut target = None;
         let mut out = if let Some(reflected) = self.shifted {
             y.shift(p, reflected);
             Domain::default()
@@ -95,6 +123,7 @@ impl Product {
             } else if y.root == z.root {
                 x.shift_target(p, y.view, z.view)
             } else {
+                target = s.free(z.id).then_some((z.root, z.view));
                 z.domain
             }
         };
@@ -106,7 +135,7 @@ impl Product {
                 }
             }
         }
-        Some((x, y, out))
+        Some(Reading { x, y, out, target })
     }
 }
 
@@ -194,8 +223,8 @@ impl Projection {
         guards: &[Comparison<'_>],
         sums: &[Equation],
         intersections: &mut Vec<Intersection>,
-    ) {
-        let mut differences = BTreeMap::<_, Restrictions>::new();
+    ) -> Differences {
+        let mut differences = Differences::new();
         for &Comparison { ports: [a, b], op } in guards {
             let left = self.forest.find(p, a);
             let right = self.forest.find(p, b);
@@ -242,7 +271,16 @@ impl Projection {
             }
         }
         if differences.is_empty() {
-            return;
+            return differences;
+        }
+        // Seed the initial endpoints once. The same difference can
+        // feed both a shifted factor and a common-target observation.
+        for d in differences.values_mut() {
+            for &(id, view) in &d.sources {
+                if let Some(source) = self.roots.get(&id) {
+                    d.fixed.intersect_bounds(p, view, source);
+                }
+            }
         }
         for i in 0..products.len() {
             let [x, y, z] = products[i].ports;
@@ -260,13 +298,6 @@ impl Projection {
                         continue;
                     };
                     if d.sources.len() > 1 {
-                        // Seed the initial endpoints once before replacing
-                        // these sources with their shared queue listener.
-                        for &(id, view) in &d.sources {
-                            if let Some(source) = self.roots.get(&id) {
-                                d.fixed.intersect_bounds(p, view, source);
-                            }
-                        }
                         let root = s.heap.len() + intersections.len();
                         intersections.push(Intersection {
                             root,
@@ -301,6 +332,10 @@ impl Projection {
                 }
             }
         }
+        // Exclusions alone cannot supply a slope. Dynamic readers
+        // above retain their subscriptions even without endpoints.
+        differences.retain(|&(r, t, _), d| r != t && d.fixed.limits() != (None, None));
+        differences
     }
 
     // f(r) = ±(r−f⁻¹(0)). Sorting the two (root,zero) pairs leaves
@@ -310,24 +345,29 @@ impl Projection {
         s: &State,
         p: &mut Pool,
         products: &mut [Product],
+        differences: Differences,
     ) -> Result<(), ()> {
-        let mut slopes = secants::Secants::default();
+        let mut slopes = secants::Secants::new(differences);
         let mut first = std::collections::HashMap::new();
         for i in 0..products.len() {
-            let Some((x, y, d)) = products[i].read(self, s, p) else {
+            let Some(Reading {
+                x,
+                y,
+                out: d,
+                target,
+            }) = products[i].read(self, s, p)
+            else {
                 continue;
             };
-            let a = (x.root, x.view.inverse(p).eval(p, zero()));
-            let b = (y.root, y.view.inverse(p).eval(p, zero()));
+            let a = x.axis(s, p);
+            let b = y.axis(s, p);
             let key = if a.0 > b.0 || (a.0 == b.0 && p.less(b.1, a.1)) {
                 [b, a]
             } else {
                 [a, b]
             };
             let sign = x.view.reflected != y.view.reflected;
-            if s.free(x.id) && s.free(y.id) {
-                slopes.observe(p, key, sign, &d);
-            }
+            slopes.observe(p, key, sign, &d, target);
             let (j, orientation) = *first.entry(key).or_insert((i, sign));
             if i != j {
                 let change = View {
@@ -341,14 +381,8 @@ impl Projection {
                 if let Some(extra) = &other.extra {
                     shared.include_sources(p, change, extra);
                 }
-                let id = other.ports[2];
-                if other.shifted.is_none() && s.free(id) {
-                    let (root, view) = self.forest.find(p, id);
-                    // If the output is one of the factors, shift_target
-                    // already supplied a fixed value in its place.
-                    if root != x.root && root != y.root {
-                        shared.sources.push((root, change.compose(p, view)));
-                    }
+                if let Some((root, view)) = target {
+                    shared.sources.push((root, change.compose(p, view)));
                 }
             }
         }
@@ -385,14 +419,16 @@ impl Projection {
             .copied()
             .filter(|e| e.op != Op::Mul && Forest::edge(s, p, *e).is_none())
             .collect();
-        if !products.is_empty()
+        let differences = if !products.is_empty()
             && (!guards.is_empty() || !sums.is_empty())
             && products.iter().any(|e| s.free(e.ports[2]))
         {
-            self.comparison_products(s, p, &mut products, &guards, &sums, &mut intersections);
-        }
+            self.comparison_products(s, p, &mut products, &guards, &sums, &mut intersections)
+        } else {
+            Differences::new()
+        };
         if products.len() > 1 {
-            self.share_products(s, p, &mut products)?;
+            self.share_products(s, p, &mut products, differences)?;
         }
         if let Some(choice) = self.propagate(s, p, &products, &sums, &guards, &intersections)? {
             return Ok(Some(choice));
@@ -430,11 +466,6 @@ impl Projection {
         let mut remaining = BTreeMap::new();
         let mut hints = Vec::with_capacity(3);
         while let Some(rule) = queue.pop() {
-            let mut record = |a: &Operand, hint: Domain| {
-                if s.free(a.id) {
-                    hints.push((Some(a.id), a.root, a.view, hint));
-                }
-            };
             match rule {
                 Transfer::Intersect(group) => {
                     let mut current = Domain::default();
@@ -450,8 +481,8 @@ impl Projection {
                         continue;
                     };
                     let [left, right] = Domain::exchange(p, g.op, &a.domain, &b.domain);
-                    record(&a, left);
-                    record(&b, right);
+                    a.record(s, &mut hints, left);
+                    b.record(s, &mut hints, right);
                 }
                 Transfer::Sum(eq) => {
                     let mut ids = eq.ports;
@@ -462,31 +493,28 @@ impl Projection {
                         continue;
                     };
                     let [left, right, out] = Domain::addition(p, &a.domain, &b.domain, &z.domain);
-                    record(&a, left);
-                    record(&b, right);
-                    record(&z, out);
+                    a.record(s, &mut hints, left);
+                    b.record(s, &mut hints, right);
+                    z.record(s, &mut hints, out);
                 }
                 Transfer::Product(e) => {
-                    let Some((x, y, out)) = e.read(self, s, p) else {
+                    let Some(Reading { x, y, out, target }) = e.read(self, s, p) else {
                         continue;
                     };
                     if out.empty(p) {
                         return Err(());
                     }
-                    if e.shifted.is_none() && s.free(e.ports[2]) {
-                        let z = self.operand(s, p, e.ports[2]).unwrap();
+                    if let Some((root, view)) = target {
                         // Invert a terminal quadratic directly. Forming
                         // its image first can enumerate impossible values
                         // only to solve each for the same input again.
-                        if z.root != x.root
-                            && z.root != y.root
-                            && (x.root != y.root || queue.shared(z.root))
-                        {
+                        if x.root != y.root || queue.shared(root) {
                             let relative = (x.root == y.root).then(|| {
                                 let inv = x.view.inverse(p);
                                 y.view.compose(p, inv)
                             });
-                            record(&z, Domain::product(p, &x.domain, &y.domain, relative));
+                            let image = Domain::product(p, &x.domain, &y.domain, relative);
+                            hints.push((Some(e.ports[2]), root, view, image));
                         }
                     }
                     for (a, b) in [(&x, &y), (&y, &x)] {
@@ -510,7 +538,7 @@ impl Projection {
                         if !out.allows(p, zero()) && a.domain.allows(p, zero()) {
                             hint.exclude(&[zero()]);
                         }
-                        record(a, hint);
+                        a.record(s, &mut hints, hint);
                         if a.root == b.root {
                             break;
                         }
@@ -567,7 +595,10 @@ impl Projection {
     ) -> Result<Option<(Id, Candidates)>, ()> {
         let mut groups = BTreeMap::new();
         for e in products {
-            let Some((a, b, out)) = e.read(self, s, p) else {
+            let Some(Reading {
+                x: a, y: b, out, ..
+            }) = e.read(self, s, p)
+            else {
                 continue;
             };
             if !s.free(a.id) || a.root != b.root || a.domain.endpoints().is_none() {

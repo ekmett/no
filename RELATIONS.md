@@ -1198,6 +1198,32 @@ of initial observations, including reversed arguments and missing
 endpoints. It makes no claim about later narrowing by the live queue.
 See the [comparison counts](PERFORMANCE.md#many-products-with-a-common-factor).
 
+The target can be unknown too. Suppose three equations give
+
+```
+x*y = t
+x*(y+2) = t+6
+(x+2)*y = t+2000010
+```
+
+Within one [signed target group](formal/ShiftedSecants.lean), subtracting
+observations cancels `t`. Here the second and third equations compared
+with the first give `x = 3` and `y = 1000005`. All three original
+coordinates still belong to the witness. After binding `x` the next
+search sees `3*y = t` and `5*y = t+2000010`. It can recover the same
+bound on `y` by representing each literal scale `k` as `0 − (−k)`.
+This constant peer has no slot to choose. Negating its offset and
+reflecting the interval together can normalize an opposite target
+sign. With a variable peer the signed target identities must agree.
+
+The [product scan](src/affine/products.rs) also indexes inequalities
+and bounded differences. For a product equal to `σ*r+b`, an interval
+on `r−τ*t` supplies an interval on the product minus `σ*τ*t`. If several
+products share `r` and several differences bound it, the scan keeps the
+direct observations on `r` and leaves the differences in the ordinary
+queue. This avoids expanding all combinations. A finite support can
+still be unresolved when recovering it requires that extra inference.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can

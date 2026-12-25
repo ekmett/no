@@ -229,9 +229,16 @@ with tempfile.TemporaryDirectory() as tmp:
                    "not (ne (int_mul x y) t) & "
                    "not (ne (int_mul x (int_add y 2)) (int_add t 6)) & "
                    "not (ne (int_mul (int_add x 2) y) (int_add t 2000010)). %query p _ _ _.")
-    assert run(lean, "--answer-support", src) == ["p 3 1000005 3000015"]
-    proof.write_text("%check decide : (p 3 1000005 3000015).")
-    run(check, "--verify-proof", proof, src)
+    assert compare(src) == ["p 3 1000005 3000015"]
+
+    # Differences of width-three intervals still fix both factors.
+    # The reflected third field leaves three private values of T.
+    src.write_text("p : int -> int -> int -> type = a b c => "
+                   "lt (-2) a & lt a 2 & lt 7 b & lt b 11 & lt (-3000017) c & lt c (-3000013). "
+                   "%query p (sub (int_mul X Y) T) (sub (int_mul X (int_add Y 3)) T) "
+                   "(sub T (int_mul (int_add X 3) Y)).")
+    compare(src, {f"p {argument(i)} {9+i} {argument(-3000015-i)}": [(3, 1000005, 3000015-i)]
+                  for i in (-1, 0, 1)})
 
     # Moving through u = 11-y reflects the target of the last product.
     src.write_text("p : int -> int -> int -> int -> int -> type = x y z w u => "
@@ -246,10 +253,12 @@ with tempfile.TemporaryDirectory() as tmp:
               "not (ne c 1). %query p (sub (int_mul X Y) T) (sub (int_mul X (int_add Y 2)) T) Y.")
     src.write_text(shared)
     compare(src, {"p 0 0 1": [(0, 1, 0)]})
-    src.write_text(shared.replace(" T) Y.", " U) Y."))
-    run(lean, "--answer-support", src, reject=True)
-    src.write_text(shared.replace("ne c 1", "ne c (-1)").replace(" T) Y.", " (sub 0 T)) Y."))
-    run(lean, "--answer-support", src, reject=True)
+    for text in (shared.replace(" T) Y.", " U) Y."),
+                 shared.replace("ne c 1", "ne c (-1)").replace(" T) Y.", " (sub 0 T)) Y.")):
+        src.write_text(text)
+        run(lean, "--answer-support", src, reject=True)
+        census = subprocess.run([no, "--draw-answers", src], capture_output=True, timeout=15)
+        assert census.returncode == 2 and not census.stdout and b"unresolved" in census.stderr, census
 
     # Each independently bounded term uses the sum of *all* signed
     # occurrences of its root, irrespective of association or scale.
