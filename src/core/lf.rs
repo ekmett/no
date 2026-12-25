@@ -227,6 +227,7 @@ struct Local {
 pub(crate) enum Library {
     Lists,
     Foundation,
+    Constraints,
 }
 
 impl Library {
@@ -236,6 +237,7 @@ impl Library {
         match self {
             Self::Lists => "@lists::",
             Self::Foundation => "@foundation::",
+            Self::Constraints => "@constraints::",
         }
     }
 }
@@ -244,6 +246,7 @@ impl Library {
 pub(crate) struct Uses {
     lists: bool,
     foundation: bool,
+    constraints: bool,
 }
 
 impl Uses {
@@ -251,6 +254,7 @@ impl Uses {
         match lib {
             Library::Lists => self.lists,
             Library::Foundation => self.foundation,
+            Library::Constraints => self.constraints,
         }
     }
 }
@@ -641,6 +645,7 @@ impl Kernel {
         match lib {
             Library::Lists => self.uses.lists = true,
             Library::Foundation => self.uses.foundation = true,
+            Library::Constraints => self.uses.constraints = true,
         }
     }
     pub(crate) fn close_libraries(&mut self) {

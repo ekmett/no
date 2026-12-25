@@ -11,6 +11,7 @@ period. Use `#` for comments.
 | `%contra g = f.` | Derive a structural refutation map and validate its cut equation |
 | `%synth f : A.` | Find a checked definition for the goal type |
 | `%use lists.` | Load the checked polymorphic list declaration and enable bracket notation in LF terms |
+| `%use constraints.` | Open lists and the [checked global constraints](RELATIONS.md#global-constraints-on-lists) for natural numbers |
 | `%use foundation.` | Load the bundled equality, refinement and quotient interface |
 | `%check t : A.` | Check an explicit term |
 | `%norm t : A.` | Check a term and read back its normal form |
@@ -72,10 +73,10 @@ which declarations the evidence depends on.
 
 [Startup](src/core/library.rs) checks the [unit definitions](src/core/units.no)
 against the primitive kernel before the entry file's budget starts.
-Each of `%use lists.` and `%use foundation.` checks its bundled declarations
+Each `%use` directive checks its bundled declarations
 once in the shared kernel, using the caller's budget. Within a file,
 `%use` makes the bundle's names available from that point on. Include
-`%use lists.` in each file that needs LF list literals. For example,
+`%use lists.` or `%use constraints.` in each file that needs LF list literals. For example,
 if `Rows.no` uses lists and defines `empty : list nat = [].`, a client
 can write
 

@@ -1318,9 +1318,11 @@ impl Parser {
     ) -> Result<(), String> {
         if self.discovery.is_some() {
             self.objects.push(id);
-            k.project(&mut self.projection, |k| {
+            if k.project(&mut self.projection, |k| {
                 self.program.clause(k, ty, line, name, true)
-            })?;
+            })? {
+                self.qualify(k);
+            }
         }
         Ok(())
     }
@@ -1604,6 +1606,11 @@ impl Parser {
                 self.expect(".")?;
                 self.load(k, library::Library::Lists)?;
                 return Ok("%use lists".to_string());
+            }
+            if self.eat("constraints") {
+                self.expect(".")?;
+                self.load(k, library::Library::Constraints)?;
+                return Ok("%use constraints".to_string());
             }
             self.expect("foundation")?;
             self.expect(".")?;

@@ -1,6 +1,7 @@
 //! Build a public signature by checking ordinary source declarations.
 //! A library has no discovery callbacks or permission to open imports.
-use super::{HashMap, Kernel, Parser};
+use super::{HashMap, Id, Kernel, Node, Parser, TYPE};
+use crate::frontend::{Clause, Term};
 pub(super) use crate::lf::Library;
 
 fn bootstrap(units: &str, fuel: usize) -> Result<Kernel, String> {
@@ -10,24 +11,67 @@ fn bootstrap(units: &str, fuel: usize) -> Result<Kernel, String> {
 }
 
 impl Kernel {
+    /// A checked declaration of the constraints library in this source scope.
+    /// An unrelated declaration with the same spelling has no such identity.
+    pub fn constraint(&self, short: &str) -> Option<Id> {
+        if !self.using(Library::Constraints) {
+            return None;
+        }
+        self.library(Library::Constraints)?.get(short).copied()
+    }
+
     pub fn new(fuel: usize) -> Self {
         bootstrap(include_str!("units.no"), fuel).expect("invalid bundled units")
     }
 }
 
+fn names(clause: &mut Clause, mut visit: impl FnMut(&mut String)) {
+    visit(&mut clause.name);
+    for term in &mut clause.nodes {
+        if let Term::Call(name, _) | Term::Atom(_, name) = term {
+            visit(name);
+        }
+    }
+}
+
 impl Parser {
+    // A module's aliases disappear when that file closes. Keep their
+    // declaration identities until the entry opens the same bundle.
+    pub(super) fn qualify(&mut self, k: &Kernel) {
+        let lib = Library::Constraints;
+        if self.prefix.is_empty() || !k.using(lib) {
+            return;
+        }
+        let aliases = k.library(lib).unwrap();
+        let clause = self.program.clauses.last_mut().unwrap();
+        names(clause, |name| {
+            if aliases
+                .get(name)
+                .is_some_and(|&id| k.lookup(name) == Ok(id))
+            {
+                name.insert_str(0, lib.prefix());
+            }
+        });
+    }
+
     // Install privately once. Reopening checks the caller's own scope,
     // including generated eliminators and reserved search names.
-    pub(super) fn load(&self, k: &mut Kernel, lib: Library) -> Result<(), String> {
+    pub(super) fn load(&mut self, k: &mut Kernel, lib: Library) -> Result<(), String> {
         if k.using(lib) {
             return Ok(());
         }
         let mark = k.mark();
+        let clauses = self.program.clauses.len();
+        let objects = self.objects.len();
         let result = (|| {
+            if lib == Library::Constraints {
+                self.load(k, Library::Lists)?;
+            }
             if k.library(lib).is_none() {
                 let text = match lib {
                     Library::Lists => include_str!("lists.no"),
                     Library::Foundation => include_str!("foundation.no"),
+                    Library::Constraints => include_str!("constraints.no"),
                 };
                 let mut parser = Self::new(text)?;
                 parser.prefix = lib.prefix().into();
@@ -48,6 +92,7 @@ impl Parser {
                     Library::Foundation => {
                         k.install_quotient(checked("lift")?, checked("classOf")?)
                     }
+                    Library::Constraints => (),
                 }
                 k.register_library(lib, aliases);
             }
@@ -62,12 +107,52 @@ impl Parser {
                 return Err(format!("duplicate LF name {name}"));
             }
             k.activate(lib);
-            self.check_heads(k)
+            self.check_heads(k)?;
+            if lib == Library::Constraints && self.discovery.is_some() && self.prefix.is_empty() {
+                self.project_library(k, lib)?;
+            }
+            Ok(())
         })();
         if result.is_err() {
+            self.objects.truncate(objects);
+            self.program.clauses.truncate(clauses);
             k.discard_failed(mark);
         }
         result
+    }
+
+    // Project once at the entry, in declaration order, even when
+    // several imported modules depend on the same checked signature.
+    fn project_library(&mut self, k: &mut Kernel, lib: Library) -> Result<(), String> {
+        let start = self.program.clauses.len();
+        let mut ids: Vec<_> = k.library(lib).unwrap().values().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let ty = k.constant_type(id);
+            let mut result = ty;
+            while let Node::Pi(_, _, body, _) = k.node(result) {
+                result = body;
+            }
+            if result != TYPE {
+                let label = k.spelling(id).unwrap().to_owned();
+                self.register(k, &label, ty, id, 0)?;
+            }
+        }
+        let aliases = k.library(lib).unwrap();
+        for clause in &mut self.program.clauses[..start] {
+            names(clause, |name| {
+                if let Some(short) = name.strip_prefix(lib.prefix()) {
+                    if aliases
+                        .get(short)
+                        .is_some_and(|&id| k.lookup(name) == Ok(id))
+                    {
+                        name.drain(..lib.prefix().len());
+                    }
+                }
+            });
+        }
+        self.program.constraint_clauses = start..self.program.clauses.len();
+        Ok(())
     }
 }
 
@@ -94,6 +179,16 @@ mod tests {
         assert!(p.run(&mut k, false).is_err());
         assert!(!k.declared("list"));
         assert!(k.tick().is_err());
+    }
+
+    #[test]
+    fn failed_dependency_open_is_atomic() {
+        let mut k = Kernel::new(100_000);
+        let mut p = Parser::new("apart : nat. %use constraints.").unwrap();
+        assert!(p.run(&mut k, false).is_err());
+        assert!(!k.declared("list"));
+        assert!(k.list_ops().is_none() && k.constraint("apart").is_none());
+        assert!(k.declared("apart"));
     }
 
     #[test]

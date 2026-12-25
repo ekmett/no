@@ -153,6 +153,46 @@ missing operands. [Compiled evidence](LF.md#replaying-compiled-lf-evidence)
 records the source definitions and references the supplied operands in
 the checked graph.
 
+## Global constraints on lists
+
+[`%use constraints.`](src/core/constraints.no) opens the checked list
+library and adds ordinary LF judgments on lists of natural numbers.
+A variable can occur in different constraints and in arithmetic guards.
+For example, [three tasks](examples/assignment.no) need different machines.
+The second task cannot use machine 2, and the first needs a lower machine
+number than the third.
+
+```no
+%use constraints.
+assignment : list nat -> type.
+schedule : inDomain 1 4 [X,Y,Z] -o allDifferent [X,Y,Z] -o
+  ne Y 2 -o lt X Z -o assignment [X,Y,Z].
+
+%query all assignment [_,_,_].
+```
+
+There are nine assignments. Run `no --proof examples/assignment.no`
+to obtain a checked derivation of one of them.
+
+| Judgment | Meaning in the bundled signature |
+| --- | --- |
+| `allDifferent Xs` | No two positions in `Xs` have the same number |
+| `inDomain L H Xs` | Each number is between `L` and `H`, inclusive |
+| `cardinality Xs N` | The list has exactly `N` elements |
+| `permutation N Xs` | The list contains each number from 1 through `N` exactly once |
+
+Distinctness alone supplies no upper bound. `permutation` combines the
+other three judgments. The cardinality proof counts up from zero and
+checks the upper bound before recurring. A known size can thus fill an
+open tail. For example, `%query all permutation 3 [2|Xs].` gives
+`[2,1,3]` and `[2,3,1]`. With both the size and tail open the search
+can be unbounded.
+
+The evidence consists of constructor applications and arithmetic
+decisions. As with other LF relations, an additional declaration can
+supply new proofs, including proofs of a helper such as `apart`.
+Open the library explicitly in each file that needs its names.
+
 ## Sudoku three ways
 
 Each example solves the same 17-clue puzzle.

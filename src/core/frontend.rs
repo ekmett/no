@@ -303,6 +303,9 @@ pub struct Program {
     signatures: applications::Signatures,
     pub candidates: Vec<Candidate>,
     pub permutations: HashMap<String, usize>,
+    // Half-open range projected by this entry's checked bundle.
+    // Imported and user-supplied clauses never enter this range.
+    pub constraint_clauses: std::ops::Range<usize>,
     pub clauses: Vec<Clause>,
     pub queries: Vec<Query>,
 }

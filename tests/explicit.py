@@ -233,6 +233,45 @@ with tempfile.TemporaryDirectory() as tmp:
         signature = boxes + f"p : {domain} -> type. a : p {fact}. "
         source.write_text(signature + f"%query p {pattern}.")
         compile_proof(source, run(no, "--proof", source))
+    # Checked global constraints replay as ordinary constructor proofs.
+    # The same evidence works with the declarations written out directly.
+    assignment = (examples / "assignment.no").read_text()
+    source.write_text(assignment)
+    proposed = run(no, "--proof", source)
+    graph = compile_proof(source, proposed)
+    library = (examples.parent / "src/core/constraints.no").read_text()
+    source.write_text(assignment.replace("%use constraints.", library))
+    verify(source, graph)
+
+    # Reopening the library must not duplicate its clauses. A known
+    # cardinality can also construct the rest of a partial list.
+    source.write_text("%use lists. %use constraints. %use constraints. "
+                      "%query all permutation 3 [2|Xs].")
+    assert sorted(run(no, source).splitlines()) == [
+        "permutation 3 [2, 1, 3]", "permutation 3 [2, 3, 1]"]
+    source.write_text("%use constraints. %query permutation 3 [2|Xs].")
+    compile_proof(source, run(no, "--proof", source))
+
+    # Open both modules. The second adds a proof to a helper family.
+    # Discarding its constructor would change the answer.
+    (root / "Tasks.no").write_text("""%use constraints.
+        tasks : list nat -> type.
+        place : permutation 2 Xs -o tasks Xs.""")
+    extra = root / "Extra.no"
+    extra.write_text("%use constraints. allow : apart 2 [2].")
+    source.write_text("%import Tasks. %import Extra. %open Tasks. %open Extra. "
+                      "%use constraints. %query tasks [2,2].")
+    extended = compile_proof(source, run(no, "--proof", source))
+    # A private import cannot extend an unrelated, same-named family.
+    source.write_text("%import Extra. %open Extra. %use lists. "
+                      "apart : nat -> list nat -> type. other : apart 1 [1]. "
+                      "%query all apart 2 [2].")
+    assert run(no, source).strip() == "no_answer"
+    source.write_text("%import Tasks. %import Extra. %open Tasks. %open Extra. "
+                      "%use constraints. %query tasks [2,2].")
+    extra.write_text("%use constraints. allow : apart 1 [1].")
+    verify(source, extended, reject=True)
+
     # In a bracket literal each number must infer the element type.
     # The same natural can occur at both types in a single answer.
     signed = "%use lists. p : list int -> type. z : p [-0]. %query p _."
