@@ -637,6 +637,20 @@ assert run(crowded, "--steps", "1024") == ["no_answer"]
 # remains impossible when the group requires a permutation.
 tight = crowded.replace("allDifferent", "permutation 9").replace("0 5", "1 6")
 assert run(tight, "--steps", "1024") == ["no_answer"]
+# Eight workers fill eight dates despite different days off. Neither X
+# nor Z can use those dates, even though no individual domain lists all
+# eight. The independent deadline rules out every completion.
+slots = """%use constraints.
+shift : list nat -> type.
+roster : allDifferent [11,A,B,C,D,E,F,G,H,X,Z] -o
+  inDomain 10 18 [A,B,C,D,E,F,G,H,Y] -o inDomain 10 20 [X,Z] -o
+  ne A 10 -o ne B 12 -o ne C 13 -o ne D 14 -o
+  ne E 15 -o ne F 16 -o ne G 17 -o ne H 18 -o
+  lt X Y -o shift [A,B,C,D,E,F,G,H,X,Z,Y].
+%query shift _.
+"""
+for group in ("allDifferent", "atMost 1"):
+    assert run(slots.replace("allDifferent", group), "--steps", "2048") == ["no_answer"]
 for lo in (0, 1000, 1 << 100):
     # Two wires share two nonconsecutive values. The third is forced
     # only when the union has exactly three members.

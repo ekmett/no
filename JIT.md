@@ -51,8 +51,8 @@ owner along a path ending at a vacancy. A failed attempt returns a
 set of visited values. The solver independently scans all original
 domains, counting cells whose entire domain lies in that set. It
 rejects the branch only if those cells outnumber the visited values.
-Otherwise the attempted matching is inconclusive. This extra linear
-scan runs only on failure and needs no owner identities.
+Otherwise the attempted matching is inconclusive. Checking a shortage
+takes one linear scan and needs no owner identities.
 
 For `n` free cells, a cell with at least `n` choices can wait until
 all others are matched. Each insertion tracks visited values in a
@@ -76,8 +76,8 @@ More than `K` copies of a fixed number or of the same free wire already
 contradict the bound. Other repeats consume separate positions. No
 range is inferred beyond the natural lower bound.
 
-When the free domains fit in one window of 64 machine naturals, each
-distinct domain and their union suggest sets of values to check.
+When the free domains fit in one window of 64 machine naturals, the
+usual candidate sets are the distinct domains and their union.
 A fixed number inside the window contributes a singleton domain.
 Count every position whose original domain lies entirely within a
 set of `d` values. More than `K*d` positions prove a shortage. Exactly
@@ -87,6 +87,23 @@ the same wires. This single pass can miss other tight sets. It scans
 at most 64 exclusions per free position on average and skips the
 mask test if the window or scan would be larger. Decoder walks use
 the original clauses throughout.
+
+For `allDifferent` and `atMost 1`, ordinary search can also find tight
+sets that span several different domains. It tries this when another
+group, a comparison between wires or an equation is present. Starting
+at a shared matched value, follow the choices of its owner and then
+the owners of those choices. Reaching a vacancy leaves a way to move
+the starting owner. Otherwise the reached values suggest a cut.
+Only the [independent count](formal/Capacity.lean) on the original
+masks authorizes a deletion. The matching supplies no answer.
+
+A cut that can remove an option has fewer than `n` values for `n`
+positions. It cannot confine a deferred row with at least `n` options.
+Each start visits at most `n` matched values. Checking the resulting
+cuts costs at most quadratic work in total. A single group with only
+unary bounds skips the pass. So does a graph where every row and
+value has degree two, since every edge lies on an alternating cycle.
+Permutation feasibility checks and decoder walks omit this filtering.
 
 Open lists still use the generating LF clauses. When
 propagation stalls without a finite choice, unfolding exposes scalar

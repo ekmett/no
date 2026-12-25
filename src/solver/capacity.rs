@@ -1,6 +1,6 @@
 //! Necessary conditions for the checked atMost relation. One position
 //! per occurrence, including repeated reads of the same wire.
-use super::{zero, Constraints, Domains, Id, Pool, State, Step, Term, Word};
+use super::{matching, zero, Constraints, Domains, Id, Pool, State, Step, Term, Word};
 
 pub(super) struct Group {
     limit: usize,
@@ -67,40 +67,60 @@ impl Group {
         Some((base, n, masks))
     }
 
-    pub(super) fn restrict(&self, bounds: &mut Domains) -> Result<(), ()> {
+    pub(super) fn restrict(&self, bounds: &mut Domains, interact: bool) -> Result<(), ()> {
         let Some((base, n, rows)) = self.masks(bounds) else {
             return Ok(());
         };
-        let allowed = filter(self.limit, &rows[..n])?;
-        for (i, id) in self.free.iter().enumerate() {
-            let mut removed = rows[i] & !allowed[i];
-            if removed != 0 && !self.free[..i].contains(id) {
-                let d = bounds.get_mut(id).unwrap();
-                while removed != 0 {
-                    let v = base + removed.trailing_zeros() as usize;
-                    d.exclude(&[Word::small(v)]);
-                    removed &= removed - 1;
-                }
+        let rows = &rows[..n];
+        let allowed = if interact && self.limit == 1 {
+            let Some(allowed) = matching::unit(rows)? else {
+                return Ok(());
+            };
+            allowed
+        } else {
+            filter(self.limit, rows, rows)?
+        };
+        publish(bounds, base, &self.free, rows, &allowed);
+        Ok(())
+    }
+}
+
+// Publish only deletions at the original wire addresses. All reads of
+// one wire have the same domain and receive the same restrictions.
+pub(super) fn publish(
+    bounds: &mut Domains,
+    base: usize,
+    free: &[Id],
+    rows: &[u64],
+    allowed: &[u64],
+) {
+    for (i, id) in free.iter().enumerate() {
+        let mut removed = rows[i] & !allowed[i];
+        if removed != 0 && !free[..i].contains(id) {
+            let d = bounds.get_mut(id).unwrap();
+            while removed != 0 {
+                let v = base + removed.trailing_zeros() as usize;
+                d.exclude(&[Word::small(v)]);
+                removed &= removed - 1;
             }
         }
-        Ok(())
     }
 }
 
 // Count positions on the original masks, including singleton pins.
 // A tight cut spends every slot inside it on the confined positions.
 // Every other position must therefore use a value outside the cut.
-fn filter(limit: usize, rows: &[u64]) -> Result<[u64; 64], ()> {
+pub(super) fn filter(limit: usize, rows: &[u64], cuts: &[u64]) -> Result<[u64; 64], ()> {
     let mut allowed = [0; 64];
     allowed[..rows.len()].copy_from_slice(rows);
     let union = rows.iter().fold(0, |a, b| a | b);
-    for (i, cut) in rows
+    for (i, cut) in cuts
         .iter()
         .copied()
         .chain(std::iter::once(union))
         .enumerate()
     {
-        if rows[..i].contains(&cut) {
+        if cuts[..i].contains(&cut) {
             continue;
         }
         let confined = rows.iter().filter(|&&r| r & !cut == 0).count();
@@ -156,7 +176,7 @@ mod tests {
         for matrix in 0..1u64 << 12 {
             let rows = std::array::from_fn::<_, 4, _>(|i| ((matrix >> (3 * i)) & 7) << 61);
             for k in 1..=3 {
-                let result = filter(k, &rows);
+                let result = filter(k, &rows, &rows);
                 for mut assignment in 0..81 {
                     let mut count = [0; 3];
                     let chosen = std::array::from_fn::<_, 4, _>(|_| {
@@ -176,9 +196,12 @@ mod tests {
 
     #[test]
     fn checks_subsets_against_original_occurrences() {
-        assert!(filter(2, &[5, 5, 5, 1, 4, 15]).is_err());
-        let kept = filter(2, &[5, 5, 1, 4, 15]).unwrap();
+        assert!(filter(2, &[5, 5, 5, 1, 4, 15], &[5]).is_err());
+        let rows = [5, 5, 1, 4, 15];
+        // An arbitrary larger proposal has slack and proves no deletion.
+        assert_eq!(&filter(2, &rows, &[7]).unwrap()[..5], &rows);
+        let kept = filter(2, &rows, &[5]).unwrap();
         assert_eq!(&kept[..5], &[5, 5, 1, 4, 10]);
-        assert!(filter(1, &[u64::MAX; 64]).is_ok());
+        assert!(filter(1, &[u64::MAX; 64], &[]).is_ok());
     }
 }

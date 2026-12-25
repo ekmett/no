@@ -1,6 +1,6 @@
-//! Feasibility of one allDifferent goal with finite natural domains.
+//! Matching and support for finite natural domains of capacity one.
 //! A successful matching supplies no assignments or LF evidence.
-use super::{db::Support, Constraints, Id};
+use super::{capacity, db::Support, Domains, Id};
 
 // Check the proposed Hall witness against the original domains. Count
 // every wire whose whole domain lies inside the cut, independent of
@@ -10,13 +10,18 @@ fn shortage(rows: &[u64], seen: u64) -> Option<Support> {
     (confined > seen.count_ones() as usize).then_some(Support::Missing)
 }
 
-impl Constraints {
+struct Matching {
+    owners: [u64; 64],
+    used: u64,
+}
+
+impl Matching {
     // Is there a matching covering every wire? Each occupied value
     // remembers its owner's entire domain. On a successful augmenting
     // path, reassign those owners as the recursion unwinds. Failure
     // leaves the matching unchanged: all visited values are occupied,
     // and their owners plus the new wire can only use those values.
-    fn match_rows(rows: &[u64]) -> Result<(), u64> {
+    fn find(rows: &[u64]) -> Result<Self, u64> {
         fn augment(bits: u64, owners: &mut [u64; 64], used: &mut u64, seen: &mut u64) -> bool {
             let vacant = bits & !*used;
             if vacant != 0 {
@@ -50,48 +55,128 @@ impl Constraints {
                 return Err(seen);
             }
         }
-        Ok(())
+        Ok(Self { owners, used })
     }
 
-    // State::cells has rejected aliases and duplicate occupied values,
-    // and every remaining wire excludes occupied values. A distinct
-    // assignment injects these wires into the union of their domains.
-    // At equal cardinality each bit must be used. Only then is a sole
-    // support forced. Offset zero may itself denote the value zero.
-    pub(super) fn injection(&self, free: &[Id]) -> Option<Support> {
-        let mut base = usize::MAX;
-        for id in free {
-            base = base.min(self.bounds[id].endpoints()?.0.index_value()?);
+    // Direct each matched value to the domain of its owner. A path to
+    // a vacancy can release the starting value. Otherwise the reached
+    // values suggest a tight cut. Verify every such proposal against
+    // the original masks before removing anything (Capacity.survives).
+    fn filter(&self, rows: &[u64], shared: u64) -> Result<Option<[u64; 64]>, ()> {
+        let mut pending = self.used & shared;
+        if pending == 0 {
+            return Ok(None);
         }
-        let (mut union, mut shared) = (0u64, 0u64);
-        let mut rows = [0; 64];
-        for (i, id) in free.iter().enumerate() {
-            let bits = self.bounds[id].exact_mask(base)?;
-            // Only a 65th *exact* mask proves a shortage. An unbounded
-            // wire could use a value outside this interval.
-            let Some(row) = rows.get_mut(i) else {
-                return Some(Support::Missing);
-            };
-            *row = bits;
-            shared |= union & bits;
-            union |= bits;
+        // A useful cut has fewer than n values. Deferred rows have
+        // at least n choices, so none can be confined to such a cut.
+        let n = rows.len();
+        let matched = self.used.count_ones() as usize;
+        let mut bound = matched.min(n - 1);
+        if matched == n && pending == self.used {
+            // Every occupied value occurs at least twice. Any proper
+            // tight set leaves a matched value with two outside rows.
+            bound = n - 2;
+            // With two choices apiece all edges lie on alternating cycles.
+            if rows.iter().all(|r| r.count_ones() == 2) {
+                return Ok(None);
+            }
         }
-        let rows = &rows[..free.len()];
-        let count = union.count_ones() as usize;
-        if count < free.len() {
+        if !rows.iter().any(|r| r.count_ones() as usize <= bound) {
+            return Ok(None);
+        }
+        // At most one proposal per matched value. Each traversal
+        // expands each owner at most once, including on a decline.
+        let mut cuts = [0; 64];
+        let mut count = 0;
+        let mut escape = !self.used;
+        while pending != 0 {
+            let start = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            let mut cut = self.owners[start];
+            let mut done = 1u64 << start;
+            while cut & escape == 0 && cut & !done != 0 {
+                let i = (cut & !done).trailing_zeros() as usize;
+                done |= 1 << i;
+                cut |= self.owners[i];
+            }
+            if cut & escape != 0 {
+                // Only the start is known to have a path to a vacancy.
+                escape |= 1u64 << start;
+            } else if cut.count_ones() as usize <= bound {
+                cuts[count] = cut;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return Ok(None);
+        }
+        capacity::filter(1, rows, &cuts[..count]).map(Some)
+    }
+}
+
+fn coverage(rows: &[u64]) -> (u64, u64) {
+    let (mut union, mut shared) = (0, 0);
+    for &r in rows {
+        shared |= union & r;
+        union |= r;
+    }
+    (union, shared)
+}
+
+// atMost 1 admits only distinct wires and pins after suspension. Its
+// masks still contain a singleton row for each in-window pin.
+pub(super) fn unit(rows: &[u64]) -> Result<Option<[u64; 64]>, ()> {
+    let (_, shared) = coverage(rows);
+    match Matching::find(rows) {
+        Ok(m) => m.filter(rows, shared),
+        Err(cut) => capacity::filter(1, rows, &[cut]).map(Some),
+    }
+}
+
+// State::cells has rejected aliases and duplicate occupied values,
+// and every remaining wire excludes occupied values. A distinct
+// assignment injects these wires into the union of their domains.
+// At equal cardinality each bit must be used. Only then is a sole
+// support forced. Offset zero may itself denote the value zero.
+pub(super) fn injection(bounds: &mut Domains, free: &[Id], filter: bool) -> Option<Support> {
+    let mut base = usize::MAX;
+    for id in free {
+        base = base.min(bounds[id].endpoints()?.0.index_value()?);
+    }
+    let mut rows = [0; 64];
+    for (i, id) in free.iter().enumerate() {
+        let bits = bounds[id].exact_mask(base)?;
+        // Only a 65th *exact* mask proves a shortage. An unbounded
+        // wire could use a value outside this interval.
+        let Some(row) = rows.get_mut(i) else {
             return Some(Support::Missing);
-        }
-        if let Err(seen) = Self::match_rows(rows) {
-            return shortage(rows, seen);
-        }
-        let unique = union & !shared;
-        if count > free.len() || unique == 0 {
-            return None;
-        }
+        };
+        *row = bits;
+    }
+    let rows = &rows[..free.len()];
+    let (union, shared) = coverage(rows);
+    let count = union.count_ones() as usize;
+    if count < free.len() {
+        return Some(Support::Missing);
+    }
+    let m = match Matching::find(rows) {
+        Ok(m) => m,
+        Err(seen) => return shortage(rows, seen),
+    };
+    let unique = union & !shared;
+    if count == free.len() && unique != 0 {
         let offset = unique.trailing_zeros() as usize;
         let i = rows.iter().position(|bits| bits & (1 << offset) != 0)?;
-        Some(Support::Forced(free[i], base + offset))
+        return Some(Support::Forced(free[i], base + offset));
     }
+    if filter {
+        match m.filter(rows, shared) {
+            Ok(Some(allowed)) => capacity::publish(bounds, base, free, rows, &allowed),
+            Ok(None) => (),
+            Err(()) => return Some(Support::Missing),
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -116,23 +201,34 @@ mod tests {
 
     #[test]
     fn agrees_with_injective_assignments() {
-        fn enumerate(rows: &[u64], used: u64) -> bool {
+        fn enumerate(rows: &[u64], used: u64, supported: &mut [u64]) -> bool {
             let Some((&row, rest)) = rows.split_first() else {
                 return true;
             };
-            (60..64).any(|i| {
+            let mut live = false;
+            for i in 60..64 {
                 let bit = 1u64 << i;
-                row & !used & bit != 0 && enumerate(rest, used | bit)
-            })
+                if row & !used & bit != 0 && enumerate(rest, used | bit, &mut supported[1..]) {
+                    supported[0] |= bit;
+                    live = true;
+                }
+            }
+            live
         }
         // All relations between up to four wires and four values.
         for n in 1..=4 {
             for matrix in 0..1u64 << (4 * n) {
                 let rows = std::array::from_fn::<_, 4, _>(|i| ((matrix >> (4 * i)) & 15) << 60);
                 let rows = &rows[..n];
-                let result = Constraints::match_rows(rows);
-                assert_eq!(result.is_ok(), enumerate(rows, 0), "{rows:?}");
-                if let Err(seen) = result {
+                let mut expected = [0; 4];
+                let live = enumerate(rows, 0, &mut expected);
+                let result = unit(rows);
+                assert_eq!(result.is_ok(), live, "{rows:?}");
+                if let Ok(allowed) = result {
+                    let kept = allowed.as_ref().map_or(rows, |a| &a[..n]);
+                    assert_eq!(kept, &expected[..n], "{rows:?}");
+                } else {
+                    let seen = Matching::find(rows).err().unwrap();
                     assert_eq!(shortage(rows, seen), Some(Support::Missing));
                 }
             }
@@ -140,24 +236,48 @@ mod tests {
         // The last wire displaces every previous owner.
         let mut chain = std::array::from_fn::<_, 64, _>(|i| 3u64 << i);
         chain[63] = 1;
-        assert!(Constraints::match_rows(&chain).is_ok());
+        assert!(Matching::find(&chain).is_ok());
         chain[62] = 1 << 62;
-        let seen = Constraints::match_rows(&chain).unwrap_err();
+        let seen = Matching::find(&chain).err().unwrap();
         assert_eq!(shortage(&chain, seen), Some(Support::Missing));
     }
 
     #[test]
+    fn no_cuts_for_cycles_or_paths_to_vacancies() {
+        let cycle = std::array::from_fn::<_, 64, _>(|i| 3u64.rotate_left(i as u32));
+        assert_eq!(unit(&cycle), Ok(None));
+        // A chain ending in an unmatched value can shift along its
+        // whole length. Keeping just the matched edges would be wrong.
+        assert_eq!(unit(&cycle[..63]), Ok(None));
+    }
+
+    #[test]
+    fn missing_endpoint_is_not_a_finite_domain() {
+        let mut bounds = Domains::default();
+        let p = Pool::new();
+        for id in 0..3 {
+            let d = bounds.entry(id).or_default();
+            d.upper(&p, Word::small(1));
+            if id != 2 {
+                d.lower(&p, zero());
+            }
+        }
+        // A default zero origin would manufacture a three-for-two shortage.
+        assert_eq!(injection(&mut bounds, &[0, 1, 2], true), None);
+    }
+
+    #[test]
     fn requires_exact_domains_before_rejecting_overflow() {
-        let mut c = Constraints::default();
+        let mut bounds = Domains::default();
         let p = Pool::new();
         let free: Vec<_> = (0..65).collect();
         for &id in &free {
-            let d = c.bounds.entry(id).or_default();
+            let d = bounds.entry(id).or_default();
             d.lower(&p, zero());
             d.upper(&p, Word::small(63));
         }
-        assert_eq!(c.injection(&free), Some(Support::Missing));
-        c.bounds.insert(64, Domain::point(Word::small(64)));
-        assert_eq!(c.injection(&free), None);
+        assert_eq!(injection(&mut bounds, &free, true), Some(Support::Missing));
+        bounds.insert(64, Domain::point(Word::small(64)));
+        assert_eq!(injection(&mut bounds, &free, true), None);
     }
 }

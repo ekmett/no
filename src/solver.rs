@@ -1732,6 +1732,7 @@ impl Constraints {
         constraints
     }
 
+    // Permutation supports, in the same order for cached and direct walks.
     fn support(&self, p: &Pool, mut db: Option<&mut db::Db>) -> db::Support {
         use db::Support;
         if let Some(db) = db.as_deref_mut() {
@@ -1764,10 +1765,7 @@ impl Constraints {
                 }
             }
         }
-        self.injections
-            .iter()
-            .find_map(|free| self.injection(free))
-            .unwrap_or(Support::Stable)
+        Support::Stable
     }
 }
 
@@ -1830,8 +1828,16 @@ impl State {
         if c.bounds.values().any(|d| d.empty(p)) {
             return Step::Fail;
         }
+        // A single injection with only unary bounds needs no extra
+        // pass. Other groups or residuals may use its exclusions.
+        // Preserve every decoder edge, including on cold walks.
+        let filter = !decoded
+            && (c.first_comparison.is_some()
+                || !c.equations.is_empty()
+                || !c.groups.is_empty()
+                || c.injections.len() + c.capacities.len() > 1);
         for group in &c.capacities {
-            if group.restrict(&mut c.bounds).is_err() {
+            if group.restrict(&mut c.bounds, filter).is_err() {
                 return Step::Fail;
             }
         }
@@ -1862,7 +1868,15 @@ impl State {
                 return Step::Enumerate(id, Candidates::Roots(roots), None);
             }
         }
-        let support = c.support(p, db);
+        let mut support = c.support(p, db);
+        if matches!(support, db::Support::Stable) {
+            for free in &c.injections {
+                if let Some(result) = matching::injection(&mut c.bounds, free, filter) {
+                    support = result;
+                    break;
+                }
+            }
+        }
         if matches!(support, db::Support::Missing) {
             return Step::Fail;
         }
@@ -1880,9 +1894,9 @@ impl State {
         // remaining permutation as an injection without changing any
         // decoder edges or the support cache's dependency prefixes.
         if !decoded
-            && c.groups
-                .iter()
-                .any(|g| c.injection(&g.free) == Some(db::Support::Missing))
+            && c.groups.iter().any(|g| {
+                matching::injection(&mut c.bounds, &g.free, false) == Some(db::Support::Missing)
+            })
         {
             return Step::Fail;
         }
