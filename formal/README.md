@@ -1615,6 +1615,24 @@ inputs. Either inequality by itself leaves unbounded solutions. The same
 analysis accepts a shift of the whole product or a reflection of both
 sides. Every restored row still has to satisfy the original comparisons.
 
+Two products can share just one factor. In the
+[common-factor example](../RELATIONS.md#bounding-products-with-a-common-factor),
+`xy = 3000003` and `x(y+2) = 3000009` imply `2x = 6`.
+The checker first gets `x = 3`, then uses the product intervals to
+obtain `y = 1000001`. It can apply this step when both original intervals
+are finite but much too wide to enumerate.
+
+For `(r−u)(s−v)`, hold `r`, `u` and the identity of `s` fixed and vary
+the offset `v`. The [hull laws](SecantHull.lean) `push_ok` and `seek_ok`
+justify discarding redundant endpoints and searching by tangent.
+The [two sweeps](SecantSweep.lean) give both slope bounds. By `bounds_iff`
+and [`Secants.derive_iff`](SecantGroups.lean), the combined bounds impose
+exactly the inequalities from all eligible pairs of observations.
+The checker never builds the list of pairs. It uses the resulting
+intervals to bound each opposite factor once, keeping the original
+equations and exclusions for the final check. For example, two zero
+products can force `x = 0` while leaving `y` unbounded.
+
 The same views supply bounds inside larger expressions. For example,
 `Y(−Y) ≤ 0` holds even before either endpoint of `Y` is known. In
 `X² − Y(−Y) < 5` both squares must therefore be below five. The

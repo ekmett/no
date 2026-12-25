@@ -1,5 +1,5 @@
 import SignedQuery
-import ProductBounds
+import SecantGroups
 import QuadraticSweep
 
 /- Enumerate the decoded scalar statement directly, without consulting
@@ -392,11 +392,41 @@ private def hints (q : Query) (f : Forest) (bound : ScalarBounds.Table) (t : Ato
   let (l,r) := ScalarBounds.targets (.free q) bound t
   [observation q f bound t,direct q f l t.left,direct q f r t.right].filterMap id
 
+private def products (q : Query) (f : Forest) (bound : ScalarBounds.Table) :=
+  ProductBounds.collect (q.atoms.toList.flatMap (hints q f bound))
+
+private theorem products_ok {q a f} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a) :
+    ∀ p ∈ products q f (ScalarBounds.infer (.free q) (domain (facts q))),
+      ProductBounds.holds (read a) p := by
+  intro p hit
+  refine ProductBounds.collect_ok ?_ hit
+  intro p h
+  obtain ⟨t,ht,hint⟩ := List.mem_flatMap.mp h
+  have member := Array.mem_toList_iff.mp ht
+  have valid := ScalarBounds.targets_ok (.free q) stmt (allows stmt) member
+  simp [hints] at hint
+  rcases hint with yes | yes | yes
+  · exact observation_ok stmt lift (stmt.2.2 _ member) yes.symm
+  · exact direct_ok stmt lift valid.1 yes.symm
+  · exact direct_ok stmt lift valid.2 yes.symm
+
+private def interval (hint : Nat × Domain) : Nat × Window :=
+  (hint.1,⟨hint.2.low,hint.2.high,.none⟩)
+
+private def prior (s : ScalarBounds.Table) (cuts : Cuts) (i : Nat) :=
+  ScalarBounds.meet (ScalarBounds.atSlot s i) (lookup cuts i).hull
+
+-- The secants and sums constrain the original representatives. Use
+-- those bounds for both factors of each distinct product. Even two
+-- finite domains can be too wide before this inverse step.
 private def restrictions (q : Query) (f : Forest) (axes : ScalarBounds.Axes q)
     (bound : ScalarBounds.Table) :=
-  let products := ProductBounds.derive (q.atoms.toList.flatMap (hints q f bound))
+  let ps := products q f bound
+  let slopes := (ProductBounds.Secants.derive ps).map interval
   let sums := QuadraticBounds.hints axes (ScalarBounds.atSlot bound)
-  (products ++ sums).foldl insert ∅
+  let cuts := (slopes ++ sums).foldl insert ∅
+  (ProductBounds.derive (prior bound cuts) ps).foldl insert cuts
 
 private theorem restrictions_ok {q a f axes} (stmt : Statement q a)
     (lift : Forest.lift f (read a) = read a) :
@@ -408,20 +438,22 @@ private theorem restrictions_ok {q a f axes} (stmt : Statement q a)
     | cons p xs ih =>
       obtain ⟨h,more⟩ := List.forall_mem_cons.mp good
       exact ih _ (insert_ok init h) more
+  have valid := products_ok stmt lift
+  have known := ScalarBounds.infer_slot (.free q) stmt (allows stmt)
+  let s := ScalarBounds.infer (.free q) (domain (facts q))
+  have extend (cuts : Cuts) (init : Permits cuts a) :
+      Permits ((ProductBounds.derive (prior s cuts) (products q f s)).foldl insert cuts) a := by
+    apply run _ _ init
+    rintro ⟨i,w⟩ mem
+    exact ProductBounds.derive_ok (fun j => ScalarBounds.meet_ok (known j) (init j).1) valid mem
+  apply extend
   apply run _ _ (noCuts a)
-  rintro ⟨i,w⟩ mem
-  rcases List.mem_append.mp mem with direct | sum
-  · refine ProductBounds.derive_ok (a:=read a) ?_ direct
-    intro p h
-    obtain ⟨t,ht,hit⟩ := List.mem_flatMap.mp h
-    have member := Array.mem_toList_iff.mp ht
-    have valid := ScalarBounds.targets_ok (.free q) stmt (allows stmt) member
-    simp [hints] at hit
-    rcases hit with yes | yes | yes
-    · exact observation_ok stmt lift (stmt.2.2 _ member) yes.symm
-    · exact direct_ok stmt lift valid.1 yes.symm
-    · exact direct_ok stmt lift valid.2 yes.symm
-  · exact QuadraticBounds.hints_ok axes stmt (ScalarBounds.infer_slot (.free q) stmt (allows stmt)) sum
+  intro hint mem
+  rcases List.mem_append.mp mem with slope | sum
+  · obtain ⟨⟨j,d⟩,hit,rfl⟩ := List.mem_map.mp slope
+    have h := ProductBounds.Secants.derive_ok valid hit
+    exact ⟨⟨h.1,h.2.1,by simp [interval,Window.hull]⟩,Gap.none_allows _⟩
+  · exact QuadraticBounds.hints_ok axes stmt known sum
 
 -- Return the new root interval to the original coordinate before
 -- propagating to other fields in the relation.

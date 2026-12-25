@@ -63,9 +63,13 @@ private def atKey (s : Table) (k : Key) : Domain := s[k]?.getD ⟨none,none,[]�
 private def insert (s : Table) (p : Fact) :=
   s.insert p.1 (ScalarBounds.meet (atKey s p.1) p.2)
 
-private theorem collected {a : Assignment} {ps : List Fact}
-    (ok : ∀ p ∈ ps, holds a p) {k d} (hit : (k,d) ∈ (ps.foldl insert ∅).toList) :
-    d.allows (value k a) := by
+-- Share one observation per signed root pair and pair of zeros between
+-- the secant sweep and the individual product inverses.
+def collect (ps : List Fact) : List Fact := (ps.foldl insert ∅).toList
+
+theorem collect_ok {a : Assignment} {ps : List Fact} (ok : ∀ p ∈ ps, holds a p)
+    {p} (hit : p ∈ collect ps) : holds a p := by
+  obtain ⟨k,d⟩ := p
   have run (xs : List Fact) (s : Table) (init : ∀ j, (atKey s j).allows (value j a))
       (good : ∀ p ∈ xs, holds a p) :
       ∀ j, (atKey (xs.foldl insert s) j).allows (value j a) := by
@@ -85,20 +89,21 @@ private theorem collected {a : Assignment} {ps : List Fact}
   simpa only [atKey,found,Option.getD_some] using
     run ps ∅ (by simp [atKey,Domain.allows]) ok k
 
-private def extract (p : Fact) :=
+private def extract (box : Nat → Domain) (p : Fact) :=
   let ((x,y),d) := p
   if x.root = y.root then [(x.root,Window.product x.view y.view d)]
   else
-    let (l,r) := Window.apart x.view y.view d
+    let (l,r) := Window.apart x.view y.view d (box x.root) (box y.root)
     [(x.root,l),(y.root,r)]
 
-def derive (ps : List Fact) := (ps.foldl insert ∅).toList.flatMap extract
+def derive (box : Nat → Domain) (ps : List Fact) := ps.flatMap (extract box)
 
-theorem derive_ok {a : Assignment} {ps : List Fact} (ok : ∀ p ∈ ps, holds a p)
-    {i w} (hit : (i,w) ∈ derive ps) : Window.allows w (a i) := by
+theorem derive_ok {a : Assignment} {box : Nat → Domain} {ps : List Fact}
+    (seed : ∀ j, (box j).allows (a j)) (ok : ∀ p ∈ ps, holds a p)
+    {i w} (hit : (i,w) ∈ derive box ps) : Window.allows w (a i) := by
   obtain ⟨⟨⟨x,y⟩,d⟩,mem,yes⟩ := List.mem_flatMap.mp hit
-  have valid := collected ok mem
-  simp only [value] at valid
+  have valid := ok _ mem
+  simp only [holds,value] at valid
   simp only [extract] at yes
   split at yes
   · next h =>
@@ -107,7 +112,7 @@ theorem derive_ok {a : Assignment} {ps : List Fact} (ok : ∀ p ∈ ps, holds a 
     rw [← h] at valid
     rw [Window.product_iff]
     exact ⟨valid.1,valid.2.1⟩
-  · have bounds := Window.apart_ok _ _ _ _ _ valid
+  · have bounds := Window.apart_ok _ _ _ (seed _) (seed _) valid
     simp at yes
     rcases yes with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩
     · exact bounds.1
@@ -115,5 +120,6 @@ theorem derive_ok {a : Assignment} {ps : List Fact} (ok : ∀ p ∈ ps, holds a 
 
 #print axioms observe_iff
 #print axioms aligned_ok
+#print axioms collect_ok
 #print axioms derive_ok
 end No.ProductBounds

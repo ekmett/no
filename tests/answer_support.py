@@ -176,6 +176,42 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(pair.replace("sub 3 Y", "sub 4 Y"))
     run(lean, "--answer-support", src, reject=True)
 
+    # Each product alone permits millions of possibilities. A change
+    # of offset fixes one factor and the original product fixes its peer.
+    pair = ("p : int -> int -> type = x y => not (ne (int_mul x y) 3000003) & "
+            "not (ne (int_mul x (int_add y 2)) 3000009). %query p _ _.")
+    src.write_text(pair)
+    assert compare(src) == ["p 3 1000001"]
+    src.write_text(pair.replace("3000009", "3000010"))
+    assert compare(src) == ["no_answer"]  # 2*x = 7
+    src.write_text("p : int -> int -> type = a b => not (ne a 3000003) & "
+                   "not (ne b 3000009). %query p (int_mul X Y) (int_mul X (int_add Y 2)).")
+    compare(src, {"p 3000003 3000009": [(3, 1000001)]})
+
+    # Both factors are translated. Reflecting and commuting one product
+    # must transport its endpoints. The final exclusion still removes
+    # the middle solution after interval narrowing.
+    a = "(int_mul (sub x 17) (sub y 7))"
+    b = "(int_mul (sub (-13) y) (sub x 17))"
+    src.write_text(f"p : int -> int -> type = x y => lt 2999999 {a} & lt {a} 3000007 & "
+                   f"lt (-3000067) {b} & lt {b} (-3000059) & ne {a} 3000003. %query p _ _.")
+    assert compare(src) == ["p 20 1000007", "p 20 1000009"]
+
+    # A common zero can leave the peer free. Two different peers can
+    # also each be zero, so their different offsets give no slope.
+    src.write_text(pair.replace("3000003", "0").replace("3000009", "0"))
+    run(lean, "--answer-support", src, reject=True)
+    src.write_text("p : int -> int -> int -> type = x y z => not (ne (int_mul x y) 0) & "
+                   "not (ne (int_mul x (int_add z 2)) 0) & lt (-2) y & lt y 2 & "
+                   "lt (-4) z & lt z 0. %query p _ _ _.")
+    run(lean, "--answer-support", src, reject=True)
+
+    # The first factor has different zeros. With x = 1 every y ≥ 5 works.
+    src.write_text("p : int -> int -> type = x y => lt 4 (int_mul x y) & "
+                   "lt (int_mul (sub x 2) (sub y 1)) 2 & "
+                   "lt (int_mul (sub x 2) (int_add y 1)) 2. %query p _ _.")
+    run(lean, "--answer-support", src, reject=True)
+
     # Each independently bounded term uses the sum of *all* signed
     # occurrences of its root, irrespective of association or scale.
     for expr, value in [

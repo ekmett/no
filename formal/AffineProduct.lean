@@ -195,10 +195,9 @@ theorem pull_comparison {f g : View} {less neg : Bool} {x z : Int}
   cases left : f.reflected <;> cases right : (f.inverse.comp g).reflected <;>
     cases less <;> cases neg <;> simp [relates,left,right,View.eval] at ok ⊢ <;> omega
 
--- If the second factor is independent, the same reduction instead
--- gives an ordinary inverse product. In particular x*y = ±x+b
--- constrains both coordinates when b cannot be zero.
-private def any : Domain := ⟨none,none,[]⟩
+-- With independent roots, carry each prior interval to its factor
+-- before division. A bound on one root can then constrain the other
+-- even when the product alone would permit a much wider interval.
 private def span (d : Domain) (f : View) : Window :=
   let a := d.pull f
   ⟨a.low,a.high,.none⟩
@@ -208,17 +207,19 @@ private theorem span_ok {d : Domain} {f : View} {x} (ok : d.allows (f.eval x)) :
   have h := (Domain.transport d f x).mpr ok
   exact ⟨⟨h.1,h.2.1,by simp [hull]⟩,Gap.none_allows _⟩
 
-def apart (l r : View) (out : Domain) : Window × Window :=
-  let (a,b) := ScalarBounds.inverse .mul false out any any
+def apart (l r : View) (out left right : Domain) : Window × Window :=
+  let (a,b) := ScalarBounds.inverse .mul false out (left.pull l.inverse) (right.pull r.inverse)
   (span a l,span b r)
 
-theorem apart_ok (l r : View) (out : Domain) (x y : Int)
-    (ok : out.allows (l.eval x * r.eval y)) :
-    let (a,b) := apart l r out
+theorem apart_ok (l r : View) (out : Domain) {x y : Int} {left right : Domain}
+    (hx : left.allows x) (hy : right.allows y) (ok : out.allows (l.eval x * r.eval y)) :
+    let (a,b) := apart l r out left right
     a.allows x ∧ b.allows y := by
-  have free (v) : any.allows v := by simp [any,Domain.allows]
-  obtain ⟨p,q⟩ := ScalarBounds.inverse_ok .mul false (free (l.eval x))
-    (free (r.eval y)) (by simp) ok
+  have lo : (left.pull l.inverse).allows (l.eval x) := by
+    rwa [Domain.transport,View.cancel]
+  have hi : (right.pull r.inverse).allows (r.eval y) := by
+    rwa [Domain.transport,View.cancel]
+  obtain ⟨p,q⟩ := ScalarBounds.inverse_ok .mul false lo hi (by simp) ok
   exact ⟨span_ok p,span_ok q⟩
 
 #print axioms pull_comparison
