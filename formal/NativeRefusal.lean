@@ -67,7 +67,7 @@ private theorem count_all {P : Ω → Prop} (all : ∀ ω ∈ s, P ω) :
   rw [← filter_count,List.filter_eq_self.mpr (by simpa)]
 
 -- Interpret completed draws and exhaustion on the original tapes.
-private theorem partition (large : 2^253 < p.q) (cap : p.q ≤ 2^254) (words : Words hash p msg j fuel s)
+theorem partition (large : 2^253 < p.q) (cap : p.q ≤ 2^254) (words : Words hash p msg j fuel s)
     (read : Ω → Residue p)
     (same : ∀ ω ∈ s, ∀ u, draw (hash ω) p msg (j*32) fuel = .ok u → read ω = u) :
     ∃ yes no, Challenge (encoding p) read s yes no ∧
@@ -283,6 +283,110 @@ theorem request_length (parsed : parse text = some head) (pin : integer.length =
   simp only [pointMessage,List.length_append,pin,little_length,(parse_widths parsed).1]
   rfl
 
+
+-- Bound the mass of every successful point. Keep all failures in the
+-- other part of the permutation, including inner and outer exhaustion.
+def Completed {F : Type} [OfNat F 0] (s : List Ω) (read : Ω → Except Error F) (q : Nat) :=
+  let val := fun ω => (read ω).toOption.getD 0
+  ∃ yes no, s.Perm (yes ++ no) ∧ Fresh yes val q ∧
+    (∀ ω ∈ yes, read ω = .ok (val ω)) ∧ (∀ ω ∈ no, ∀ u, read ω ≠ .ok u)
+
+private theorem complete_loop (large : 2^253 < p.q) (cap : p.q ≤ 2^254)
+    (pos : 0 < n) {shift : Residue p} {is : List Nat}
+    (laws : Counters hash fuel p msg n shift is s) :
+    Completed s (fun ω => loop (hash ω) fuel p msg (4*n) shift is) (p.q-1-5*n) := by
+  induction laws with
+  | stop => exact ⟨[],_,List.Perm.refl _,fun _ => Nat.le_refl _,by simp,fun _ _ _ h => by contradiction⟩
+  | @step s i is words _ ih =>
+    let first := fun ω => trial (hash ω) fuel p msg i
+    let z := fun ω => (first ω).toOption.getD 0
+    let more := fun ω => retry shift n (first ω)
+    let tail := fun ω => loop (hash ω) fuel p msg (4*n) shift is
+    let out := fun ω => loop (hash ω) fuel p msg (4*n) shift (i::is)
+    let good := fun ω => eligible n shift (z ω)
+    obtain ⟨done,pending,tree,hit,fail,_⟩ := partition large cap words z (by
+      intro ω _ u got
+      change first ω = .ok u at got
+      simp [z,got,Except.toOption])
+    change ∀ ω ∈ done, first ω = .ok (z ω) at hit
+    change ∀ ω ∈ pending, first ω = .error .exhausted at fail
+    obtain ⟨perm,law⟩ := tree.bound cap
+    have rest : (keep s more).Perm (drop done good) := by
+      have eq := perm.filter (fun ω => decide (more ω))
+      have empty : keep pending more = [] :=
+        List.filter_eq_nil_iff.mpr (by intro ω h; simp [more,fail ω h,retry])
+      unfold keep at empty
+      rw [List.filter_append,empty,List.append_nil] at eq
+      apply List.Perm.trans eq
+      apply List.Perm.of_eq
+      apply List.filter_congr
+      intro ω h
+      simp [more,hit ω h,retry,good]
+    have now (ω) (h : ω ∈ keep done good) : out ω = .ok (z ω) := by
+      obtain ⟨mem,ok⟩ := List.mem_filter.mp h
+      rw [show out ω = _ from loop_step (hash ω) shift i is]
+      change (match first ω with
+        | .error e => Except.error e
+        | .ok u => if eligible n shift u then Except.ok u else tail ω) = _
+      rw [hit ω mem]
+      exact if_pos (of_decide_eq_true ok)
+    have later (ω) (h : ω ∈ keep s more) : out ω = tail ω := by
+      have skip := of_decide_eq_true (List.mem_filter.mp h).2
+      rw [show out ω = _ from loop_step (hash ω) shift i is]
+      change (match first ω with
+        | .error e => Except.error e
+        | .ok u => if eligible n shift u then Except.ok u else tail ω) = _
+      unfold more at skip
+      cases f : first ω <;> rw [f] at skip
+      · contradiction
+      · exact if_neg skip
+    obtain ⟨yes,no,split,valid,ok,err⟩ := ih
+    have part : s.Perm ((keep done good ++ yes) ++ (no ++ pending)) := by
+      rw [List.append_assoc,← List.append_assoc yes]
+      apply perm.trans
+      rw [← List.append_assoc]
+      apply List.Perm.append_right
+      exact (List.filter_append_perm _ _).symm.trans
+        (List.Perm.append_left _ (rest.symm.trans split))
+    refine ⟨_,_,part,?_,?_,?_⟩
+    · intro x
+      rw [Proximity.count_append,Nat.mul_add,List.length_append]
+      apply Nat.add_le_add
+      · exact Nat.le_trans (Nat.mul_le_mul_left _ (mono fun ω h eq => by
+          change (out ω).toOption.getD 0 = x at eq
+          simpa [now ω h,Except.toOption] using eq))
+          (point shift law pos (by omega) x)
+      · apply Nat.le_trans _ (valid x)
+        apply Nat.mul_le_mul_left
+        apply mono
+        intro ω h eq
+        change (out ω).toOption.getD 0 = x at eq
+        rw [later ω (split.mem_iff.mpr (List.mem_append_left _ h))] at eq
+        exact eq
+    · intro ω h
+      change out ω = .ok ((out ω).toOption.getD 0)
+      rcases List.mem_append.mp h with h|h
+      · simp [now ω h,Except.toOption]
+      · rw [later ω (split.mem_iff.mpr (List.mem_append_left _ h))]
+        exact ok ω h
+    · intro ω h u
+      change out ω ≠ .ok u
+      rcases List.mem_append.mp h with h|h
+      · rw [later ω (split.mem_iff.mpr (List.mem_append_right _ h))]
+        exact err ω h u
+      · rw [show out ω = _ from loop_step (hash ω) shift i is,show trial _ _ _ _ i = _ from fail ω h]
+        simp
+
+theorem outside_law (passed : PrimeCheck.test k a = some w)
+    (width : head.size = 4*n) (pos : 0 < n) (shift : Residue (checked passed))
+    (laws : Counters hash fuel (checked passed) (pointMessage (checked passed) integer head shift)
+      n shift (List.range' 0 128) s) :
+    Completed s (fun ω => outsidePoint (hash ω) fuel (checked passed) integer head shift)
+      ((checked passed).q-1-5*n) := by
+  have h := complete_loop (sizes passed).1 (sizes passed).2 pos laws
+  rw [← width] at h
+  simpa only [run] using h
+
 theorem outside_errors (passed : PrimeCheck.test k a = some w)
     (parsed : parse text = some head) (shift : Residue (checked passed))
     (laws : Counters hash fuel (checked passed) (pointMessage (checked passed) integer head shift)
@@ -347,6 +451,7 @@ private def refusal (fuel : Nat) :=
 
 #print axioms challenge
 #print axioms request_length
+#print axioms outside_law
 #print axioms outside_errors
 #print axioms runtime
 end No.NativeRefusal

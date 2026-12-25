@@ -6223,6 +6223,16 @@ of 256 words, `runtime` bounds any error from one `outsidePoint` call
 by `3 · 2⁻²⁵⁶`. This estimate excludes field selection and the other
 challenge calls. The conditional word laws remain assumptions.
 
+[NativeCharge.lean](NativeCharge.lean) uses those raw block laws to
+charge exceptional replies at a fixed request in the global history.
+`fold` prices one fold challenge. `mix_charge` prices all 15 coefficients
+at the first exposure of any index, revealing each successful answer
+before the next draw. `outside` accounts for all 128 counters, with
+only eligible points able to yield a reply. Each charge keeps refusals
+in the original population and counts only successful bad replies.
+The field, request arguments and relevant earlier replies must be fixed
+at issue. Reusing the same request across files supplies no new draw.
+
 [CausalFri.lean](CausalFri.lean) fixes one honest folding strategy
 before sampling any fold challenge. Every step commits its evaluation
 vector, asks for the native challenge on the extended transcript, then
