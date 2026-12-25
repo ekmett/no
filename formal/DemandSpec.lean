@@ -1,4 +1,5 @@
 import ProjectedStep
+import Selection
 
 /- Describe an enabled case independently of the demand traversal.
    Only a saturated registered eliminator may lead to its subject.
@@ -67,6 +68,46 @@ theorem fire_iff {op : Operator} {lhs rhs} :
       simpa [DataBlock.family,dataFamily] using CaseFlow.projection pick
     rwa [route] at step
 
+-- Only the subject position changes on the way to a principal call.
+-- The same operator prefix and handler occur in both terms.
+def Exposes (op : Operator) (before reached rhs : Raw) : Prop :=
+  ∃ fn x y h, before = .app (.app fn x) h ∧ Selection x y ∧
+    reached = .app (.app fn y) h ∧ op.Principal reached rhs
+
+theorem Exposes.principal {op before reached rhs} (rel : Exposes op before reached rhs) :
+    op.Principal reached rhs := by
+  obtain ⟨_,_,_,_,_,_,_,step⟩ := rel
+  exact step
+
+theorem Exposes.forward {op before reached rhs} (rel : Exposes op before reached rhs)
+    (env) : Forward env before reached := by
+  obtain ⟨_,_,_,_,rfl,sel,rfl,_⟩ := rel
+  exact .app (.app .refl (sel.forward env)) .refl
+
+theorem Exposes.visit {op before reached rhs} (rel : Exposes op before reached rhs) :
+    CaseVisit op.fire before reached ∧ CaseVisit op.fire before rhs := by
+  obtain ⟨_,_,_,_,rfl,sel,rfl,fired⟩ := rel
+  have hit := fire_iff.mpr fired
+  exact ⟨⟨_,_,_,_,_,rfl,sel,hit,.inl rfl⟩,⟨_,_,_,_,_,rfl,sel,hit,.inr rfl⟩⟩
+
+theorem exposes_iff {op : Operator} {fn x h reached rhs} :
+    op.Exposes (.app (.app fn x) h) reached rhs ↔
+      reached = .app (.app fn (exposePairs x)) h ∧ op.fire reached = some rhs := by
+  constructor
+  · rintro ⟨_,_,y,_,before,sel,rfl,fired⟩
+    simp only [Raw.app.injEq] at before
+    obtain ⟨⟨rfl,rfl⟩,rfl⟩ := before
+    refine ⟨?_,fire_iff.mpr fired⟩
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,eq,_⟩ := fired
+    have subject := (Raw.app.inj (Raw.app.inj eq).1).2
+    have final : ∀ side t, y ≠ .proj side t := by
+      intro side t projected
+      have clash := congrArg (fun s => (spine s).1) (projected.symm.trans subject)
+      simp [spine_apps,spine] at clash
+    rw [sel.complete final]
+  · rintro ⟨rfl,fired⟩
+    exact ⟨_,_,_,_,rfl,.reached _,rfl,fire_iff.mp fired⟩
+
 end Operator
 
 namespace Demand
@@ -80,9 +121,9 @@ inductive Route (s : Header) (g : Graph) : List Demand → Prop
       Route s g inner → Route s g
         (fs ++ [.arg h,.subject (apps (.atom (objectKey op.slot)) xs)] ++ inner)
 
-def FiredAt (s : Header) (g : Graph) (t u : Raw) : Prop :=
-  ∃ op : Operator, ∃ fs a b, op.Registered s g ∧ Route s g fs ∧
-    t = plug fs a ∧ u = plug fs b ∧ op.Principal a b
+def FiredAt (s : Header) (g : Graph) (t reached u : Raw) : Prop :=
+  ∃ op : Operator, ∃ fs a middle b, op.Registered s g ∧ Route s g fs ∧
+    t = plug fs a ∧ reached = plug fs middle ∧ u = plug fs b ∧ op.Exposes a middle b
 
 -- Ordinary eliminators occupy their block's final slot. Projected
 -- slots follow the entire original table. A constructor cannot name
@@ -138,13 +179,15 @@ private theorem NoConstructor.outer {s t fs} (clear : NoConstructor s t) (ok : L
     | arg => exact ih more
     | proj | cases => intro d mem i c slot; simp [plug_cons,fill,spine]
 
-private theorem Route.no_constructor {s g dag op fs a b} (path : Route s g fs)
+private theorem Route.no_constructor {s g dag op fs a middle b} (path : Route s g fs)
     (graph : readGraph s dag = some g)
-    (reg : Operator.Registered s g op) (fired : op.Principal a b) :
+    (reg : Operator.Registered s g op) (fired : op.Exposes a middle b) :
     NoConstructor s (plug fs a) := by
   cases path with
   | direct straight =>
-    obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := fired
+    obtain ⟨_,_,_,_,rfl,_,rfl,step⟩ := fired
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,eq,_⟩ := step
+    rw [(Raw.app.inj (Raw.app.inj eq).1).1]
     exact (not_constructor graph reg _ _ _).outer straight
   | @subject next xs fs inner h valid _ straight _ =>
     simpa only [plug,List.foldr_append,List.foldr_cons,List.foldr_nil,fill] using
@@ -164,16 +207,38 @@ private theorem blocked {s g dag op x} (graph : readGraph s dag = some g)
     have same := (Raw.app.inj (Raw.app.inj eq).1).2
     exact (clear _ mem _ _ slot (by simp [same,spine_apps,spine])).elim
 
-theorem Route.waits {s g dag op outer fs a b} (path : Route s g fs)
-    (graph : readGraph s dag = some g)
-    (reg : Operator.Registered s g op) (redex : op.Principal a b)
-    (waiting : Operator.Registered s g outer) (fn h : Raw) :
-    outer.fire (.app (.app fn (plug fs a)) h) = none :=
-  blocked graph waiting (path.no_constructor graph reg redex) fn h
+-- A case application has no leading pair. The enclosing frames cannot
+-- create one, so a pending projection must leave this route untouched.
+private theorem stuck (fs : List Demand) (f x : Raw) :
+    exposePairs (plug fs (.app f x)) = plug fs (.app f x) ∧
+      ∀ a b, plug fs (.app f x) ≠ .pair a b := by
+  induction fs with
+  | nil => exact ⟨exposePairs_fixed (by simp [plug]),by simp [plug]⟩
+  | cons frame fs ih =>
+    cases frame with
+    | proj side =>
+      simp only [plug_cons,fill]
+      refine ⟨?_,by simp⟩
+      rw [exposePairs_proj,ih.1]
+      split
+      · rename_i hit
+        exact (ih.2 _ _ hit).elim
+      · rfl
+    | _ => exact ⟨exposePairs_fixed (by simp [plug_cons,fill]),by simp [plug_cons,fill]⟩
 
-theorem FiredAt.not_lam {s g x y} (step : FiredAt s g x y) (t) : x ≠ .lam t := by
-  obtain ⟨_,fs,_,_,_,_,rfl,_,contract⟩ := step
-  obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := contract
+theorem Route.waits {s g dag op outer fs a middle b} (path : Route s g fs)
+    (graph : readGraph s dag = some g)
+    (reg : Operator.Registered s g op) (redex : op.Exposes a middle b)
+    (waiting : Operator.Registered s g outer) (fn h : Raw) :
+    outer.fire (.app (.app fn (exposePairs (plug fs a))) h) = none := by
+  have clear := path.no_constructor graph reg redex
+  obtain ⟨_,_,_,_,rfl,_⟩ := redex
+  rw [(stuck fs _ _).1]
+  exact blocked graph waiting clear fn h
+
+theorem FiredAt.not_lam {s g x reached y} (step : FiredAt s g x reached y) (t) : x ≠ .lam t := by
+  obtain ⟨_,fs,_,_,_,_,_,rfl,_,_,contract⟩ := step
+  obtain ⟨_,_,_,_,rfl,_⟩ := contract
   cases fs with
   | nil => intro eq; contradiction
   | cons f fs => cases f <;> simp [plug_cons,fill]
@@ -181,5 +246,8 @@ theorem FiredAt.not_lam {s g x y} (step : FiredAt s g x y) (t) : x ≠ .lam t :=
 end Demand
 
 #print axioms Operator.fire_iff
+#print axioms Operator.exposes_iff
+#print axioms Operator.Exposes.visit
+#print axioms Operator.Exposes.forward
 #print axioms Demand.Route.waits
 end No.EventText

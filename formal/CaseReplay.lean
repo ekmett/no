@@ -1,3 +1,4 @@
+import SelectionNode
 import InductionReplay
 import ProjectedStep
 
@@ -148,15 +149,15 @@ theorem Available.enter {Γ : Context} (ok : Available h g Γ)
 -- The primitive step records its actual family, graph slot and rule.
 -- Both variants use the same method projection and field replay.
 inductive Fired (h : Header) (g : Graph) (lhs rhs : Raw) : Prop
-  | simple {d : DataBlock} : d ∈ h.data → d.fire lhs = some rhs → Fired h g lhs rhs
+  | simple {d : DataBlock} : d ∈ h.data → CaseVisit d.fire lhs rhs → Fired h g lhs rhs
   | projected {i p} : g.projection i = some p → p.mode ∈ indexedModes →
-      p.fire lhs = some rhs → Fired h g lhs rhs
+      CaseVisit p.fire lhs rhs → Fired h g lhs rhs
 
 theorem Fired.occurs {lhs rhs} (ok : Fired h g lhs rhs) (fs : List Demand) :
     ∃ slot, Ref.global (objectKey slot) ∈ refs 0 (Demand.plug fs lhs) := by
   cases ok with
-  | simple _ done => exact ⟨_,Demand.occurs done fs 0⟩
-  | projected _ _ done => exact ⟨_,Demand.projected_occurs done fs 0⟩
+  | simple _ done => exact ⟨_,CaseVisit.occurs done fs 0⟩
+  | projected _ _ done => exact ⟨_,CaseVisit.occurs done fs 0⟩
 
 private theorem Available.ordinary {name f} (globals : Available h g Γ)
     (decl : h.objects[slot]? = some (name,f)) :
@@ -164,19 +165,47 @@ private theorem Available.ordinary {name f} (globals : Available h g Γ)
       Γ.free slot ∧ CaseFlow.grades f = mixedGrades (normal t) :=
   globals ((List.getElem?_append_left (List.getElem?_eq_some_iff.mp decl).choose).trans decl)
 
-private theorem replay_method {e fuel pre j hnd}
-    (graph : readGraph h dag = some g)
-    (source : IndexEvents.Reads g Γ.roles k e)
-    (typed : Index.check Γ.objects r e) (fit : Γ.fitsTerm e)
-    (root : g.expand fuel k = some (apps (.atom (objectKey slot))
-      (pre ++ [apps (.atom (objectKey j)) xs,hnd])))
+-- Reconstruct the call at its original type by replaying the same
+-- checked spine. No handler or argument annotations are added.
+private theorem identity_steps (a : Ty) : Steps a a Eq := by
+  constructor
+  · rintro _ _ _ rfl _
+    exact ⟨_,rfl,rfl⟩
+  · rintro _ _ rfl _
+    exact ⟨_,rfl,rfl⟩
+  · rintro _ rfl _
+    exact ⟨_,rfl,rfl⟩
+  · rintro _ _ rfl checked _
+    exact ⟨_,rfl,checked,rfl⟩
+
+private theorem Spine.reached {op f}
+    (code : g.code op = some (.global slot)) (read : readTy [] f = some a)
     (init : Γ.lookup slot = some (normal a)) (idle : Γ.free slot)
+    (sp : Spine g Γ slot xs r u) :
+    Γ.fits r ∧ Typed g Γ (apps (.atom (objectKey slot)) xs) r u := by
+  induction sp with
+  | start hit =>
+    obtain rfl := Option.some.inj (hit.symm.trans init)
+    have scopedTy : Γ.fits (normal a) :=
+      Index.Scope.normal_fits ((Index.Scope.ty_scope ..).mpr (read_fixed read ..))
+    exact ⟨scopedTy,_,.source (n:=1) (i:=op)
+      (by simp [Graph.expand,code,apps]) (.global code),
+      by simpa [Index.check,Context.lookup] using init,rfl,idle _⟩
+  | push prev edge ih =>
+    obtain ⟨_,rfl,fit,typed⟩ := edge.transfer ((prev.push edge).normalized init)
+      (identity_steps _) ih.1 ih.2
+    rw [apps,List.foldl_append]
+    exact ⟨fit,typed⟩
+
+private theorem replay_method {pre j hnd}
+    (graph : readGraph h dag = some g)
+    (call : Spine g Γ slot (pre ++ [apps (.atom (objectKey j)) xs,hnd]) r u)
+    (init : Γ.lookup slot = some (normal a))
     (start : Γ.lookup j = some (normal c)) (free : Γ.free j)
     (le : xs.length ≤ (mixedGrades (normal c)).length)
     (shape : Head i m xs.length pre.length (normal c) (normal a)) :
     ∃ v, Typed g Γ (apps (CaseFlow.choose hnd i m) xs) r v ∧
-      Simulates (e.flow Γ.grades) v := by
-  have call := from_graph graph idle source typed fit root
+      Simulates u v := by
   obtain ⟨_,_,_,_,⟨_,_,_,exp,read,checked,localFit,rfl⟩,method,scope,selected,flows⟩ :=
     eliminate call init shape le (normal_idem _)
   have fields := from_graph graph free read checked localFit exp
@@ -184,6 +213,32 @@ private theorem replay_method {e fuel pre j hnd}
     fields.replay (n:=0) start (call.normalized init) le method scope selected
   rw [out.result] at valid
   exact ⟨v,valid,Simulates.of_eq (done.trans flows.symm)⟩
+
+
+-- Select through the term argument once and retain the resulting
+-- checked spine. It can witness the reached call or supply the field
+-- eliminator which performs the next method step.
+private theorem replay {fuel e pre j hnd original op rhs reduced}
+    (graph : readGraph h dag = some g)
+    (source : IndexEvents.Reads g Γ.roles k e)
+    (typed : Index.check Γ.objects r e) (fit : Γ.fitsTerm e)
+    (root : g.expand fuel k = some (apps (.atom (objectKey slot)) (pre ++ [original,hnd])))
+    (pick : Selection original (apps (.atom (objectKey j)) xs))
+    (decl : readTy [] op = some a) (init : Γ.lookup slot = some (normal a)) (idle : Γ.free slot)
+    (choice : rhs = apps (.atom (objectKey slot)) (pre ++ [apps (.atom (objectKey j)) xs,hnd]) ∨
+      rhs = reduced)
+    (contract : ∀ v, Spine g Γ slot (pre ++ [apps (.atom (objectKey j)) xs,hnd]) r v →
+      ∃ w, Typed g Γ reduced r w ∧ Simulates v w) :
+    ∃ v, Typed g Γ rhs r v ∧ Simulates (e.flow Γ.grades) v := by
+  have before := from_graph graph idle source typed fit root
+  obtain ⟨v,call,used⟩ := before.select (k:=j) graph pick
+    (CaseFlow.head_ref (by simp [Eliminators.spine_apps,Eliminators.spine]))
+  rcases choice with rfl|rfl
+  · obtain ⟨_,code⟩ := Graph.origin (k:=slot) (d:=0) root
+      (CaseFlow.head_ref (by simp [Eliminators.spine_apps,Eliminators.spine]))
+    exact ⟨v,(call.reached code decl init idle).2,used⟩
+  · obtain ⟨w,result,next⟩ := contract v call
+    exact ⟨w,result,used.trans next⟩
 
 theorem at_node {e lhs rhs fuel}
     (graph : readGraph h dag = some g) (globals : Available h g Γ)
@@ -193,26 +248,27 @@ theorem at_node {e lhs rhs fuel}
     ∃ v, Typed g Γ rhs r v ∧ Simulates (e.flow Γ.grades) v := by
   cases step with
   | @simple d mem done =>
-    obtain ⟨_,op,i,name,ty,p,hnd,xs,is,method,root,count,_,_,_,_,hit,decl,len,picked,eq,_⟩ :=
-      Graph.case_at_node mem expanded done
-    obtain ⟨a,elim,init,idle,_⟩ := globals.ordinary op
-    obtain ⟨c,ctor,start,free,grades⟩ := globals.ordinary decl
+    obtain ⟨i,name,ty,p,hnd,xs,is,original,rfl,pick,count,hit,len,choice⟩ :=
+      CaseVisit.shape (d:=d) (m:=.simple) (slot:=d.caseSlot) done
+    have slots := h.history.slots _ mem
+    obtain ⟨a,elim,init,idle,_⟩ := globals.ordinary slots.caseAt
+    obtain ⟨c,ctor,start,free,grades⟩ := globals.ordinary (slots.ctorAt hit)
+    refine replay graph source typed fit expanded pick elim init idle choice ?_
+    intro v call
+    simp only [Eliminators.arguments,Eliminators.simple_children,List.map_nil,List.append_nil]
     have shape := registered hit ctor elim
     have arity : ([p] ++ is).length = d.params.length + 1 := by simp [count]
-    have same : method = CaseFlow.choose hnd i d.ctors.length := by
-      simpa [DataBlock.family,dataFamily] using CaseFlow.projection picked
-    rw [eq,same]
     rw [← arity,← len] at shape
-    exact replay_method graph source typed fit root init idle start free
+    exact replay_method graph call init start free
       (by rw [← grades]; simp [CaseFlow.grades,len]) shape
   | @projected j op hit mode done =>
-    obtain ⟨_,_,decl,i,name,ty,p,hnd,xs,is,method,root,count,_,_,_,slot,entry,len,picked,eq⟩ :=
-      Graph.projected_at_node graph hit expanded done
+    obtain ⟨i,name,ty,p,hnd,xs,is,original,rfl,pick,count,slot,len,choice⟩ :=
+      CaseVisit.shape (d:=op.owner) (m:=op.mode) (slot:=op.slot) done
+    obtain ⟨code,mem,_,decl⟩ := read_projection graph hit
     obtain ⟨a,elim,init,idle,_⟩ := globals decl
-    obtain ⟨c,ctor,start,free,grades⟩ := globals.ordinary entry
-    have same : method = CaseFlow.choose hnd i op.owner.ctors.length := by
-      simpa [DataBlock.family,dataFamily] using CaseFlow.projection picked
-    rw [eq,same]
+    obtain ⟨c,ctor,start,free,grades⟩ := globals.ordinary ((h.history.slots _ mem).ctorAt slot)
+    refine replay graph source typed fit expanded pick elim init idle choice ?_
+    intro v call
     simp [indexedModes] at mode
     rcases mode with dep|ind
     · have plain (key c) : Eliminators.children .dependent key c = [] :=
@@ -221,16 +277,15 @@ theorem at_node {e lhs rhs fuel}
       have shape := projected slot (dep ▸ op.checked) ctor elim
       have arity : ([p] ++ is).length = op.owner.params.length + 1 := by simp [count]
       rw [← arity,← len] at shape
-      exact replay_method graph source typed fit root init idle start free
+      exact replay_method graph call init start free
         (by rw [← grades]; simp [CaseFlow.grades,len]) shape
     · rw [ind]
       have product : op.owner.projected .induction = some op.form := ind ▸ op.checked
       obtain ⟨_,_,_,arms,_⟩ := DataBlock.projected_shape product
       have selected : (op.owner.ctors.map Prod.snd)[i]? = some ty := by simp [slot]
       obtain ⟨_,member,_⟩ := mapped_slot arms selected
-      have call := from_graph graph idle source typed fit root
       obtain ⟨_,_,_,_,_,⟨_,_,_,exp,read,checked,localFit,rfl⟩,calls,last,shape,method,scope,used⟩ :=
-        induction_call slot product ctor elim (read_projection graph hit).1 init idle call count
+        induction_call slot product ctor elim code init idle call count
       have fields := from_graph graph free read checked localFit exp
       exact replay_induction graph start ctor member op.owner.checkedCase.1
         (op.owner.constructorAt slot).2 calls shape scope method fields len last used

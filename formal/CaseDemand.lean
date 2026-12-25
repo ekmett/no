@@ -71,7 +71,7 @@ theorem plug_args (op : Raw) (xs : List Raw) :
     plug (xs.map arg).reverse op = apps op xs := by
   simp [plug,apps,List.foldl_map,fill]
 
-private theorem map_forward {env x y} (step : Forward env x y) (fs : List Demand) :
+theorem map_forward {env x y} (step : Forward env x y) (fs : List Demand) :
     Forward env (plug fs x) (plug fs y) := by
   induction fs with
   | nil => exact step

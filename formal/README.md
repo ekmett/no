@@ -743,6 +743,21 @@ from expansion, including the precise subject occurrence when the
 handler shares its graph node. `read_same_projection` ensures every
 occurrence of a projected slot has the same source declaration.
 
+[Selection.lean](Selection.lean) follows leading `fst` and `snd` in a
+demanded subject. A projection selects a child only after its operand
+exposes an actual pair. The choice may expose another projection.
+The traversal returns the reached call and the immediate method
+application under the same enclosing frames. It never changes an
+unselected sibling, even when the same graph node occurs there.
+
+`CaseVisit` and [SelectionNode.lean](SelectionNode.lean)
+recover the typed constructor occurrence in its original scope.
+Both children of an additive pair must succeed with the same linear
+residual, so selecting either preserves a successful resource run.
+`linked_demand` derives typing at the original goal for both terms
+from the input link. `Demanded.composed` combines the projection steps
+and the subsequent case reduction, including index conversion.
+
 [GraphOperand.lean](GraphOperand.lean) proves that an object operator
 cannot be hidden in a checked type, motive or index. This includes
 applications that can also denote a local family at a different use.
@@ -804,9 +819,12 @@ cargo test --locked --release -p no --lib --features bench \
 
 The comparison checks the first Rust contraction on each supplied
 input. The demand path may enter several nested subjects. At the
-selected operator the constructor must already be exposed. Reaching
-it through unfolding or beta reduction, continuing after the first
-step and proving refinement of both Rust evaluators remain open.
+selected operator it can pass through leading projections of additive
+pairs. The [comparison](../tests/bench/method.rs) records the actual
+subject used for dispatch and the unreduced method separately.
+Reaching the constructor through unfolding or beta reduction, continuing
+after the first case step and proving refinement of both Rust evaluators
+remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -2471,7 +2489,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Header.demanded_iff](CaseDemand.lean) | The syntactic head path identifies exactly the exposed cases beneath applications, projections and sum eliminations. | [Observed demand](../tests/bench/method.rs) |
 | [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked graph traversal agrees in both directions with registered contractions under enclosing lambdas, elimination frames and nested subjects. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
-| [No.EventText.linked_demand and observed_demand](ProjectedOpen.lean) | The first demanded case or induction, including one inside a saturated subject, preserves typing and resource use at the immediate result. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
+| [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

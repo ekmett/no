@@ -42,15 +42,27 @@ example {source dag rows actual other}
   obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
   exact EventText.observed_under link seen
 
-example {source dag rows actual other}
-    (ok : compareMethod EventText.observesDemand source dag rows actual other = some ()) :
-    ∃ h g j r p rhs, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
-      EventProof.interpret h dag = some j ∧ j.valid ∧ EventText.readGraph h actual = some r ∧
-      r.expand 256 r.root = some rhs ∧ EventText.Demanded h g p rhs ∧
+private def compareDemand (source dag rows reached actual other : String) : Option Unit :=
+  compareMethod (fun s g => EventText.observesDemand s g reached) source dag rows actual other
+
+example {source dag rows reached actual other}
+    (ok : compareDemand source dag rows reached actual other = some ()) :
+    ∃ h g j q r p mid rhs, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
+      EventProof.interpret h dag = some j ∧ j.valid ∧
+      EventText.readGraph h reached = some q ∧ q.expand 256 q.root = some mid ∧
+      EventText.readGraph h actual = some r ∧ r.expand 256 r.root = some rhs ∧
+      EventText.Demanded h g p mid rhs ∧ EventText.TypedReduct g j mid ∧
       EventText.TypedReduct g j rhs := by
-  simp [compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
+  simp [compareDemand,compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
   exact EventText.observed_demand link seen
+
+-- Both alternatives are readable. Changing the reached call alone
+-- must fail even when the final result is the one Rust observed.
+private def compareSelection (src dag rows actual other reached wrong : String) : Option Unit := do
+  compareDemand src dag rows reached actual other
+  let _ ← EventText.readGraph (← EventText.header src) wrong
+  guard (!EventText.observesDemand src dag wrong actual)
 
 private def compareUnder (source dag rows actual other output : String) : Option Unit := do
   compareMethod EventText.observesUnder source dag rows actual other
@@ -81,6 +93,11 @@ private def compare : List String → Nat → Nat → IO Unit
     if (blocked src (dag ++ "\n") (rows ++ "\n")).isNone then
       throw (IO.userError s!"expected no case step in control {n}")
     compare tail i (n+1)
+  | src :: dag :: rows :: actual :: other :: "reached" :: reached :: wrong :: tail,i,n => do
+    let check := compareSelection src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n")
+      (other ++ "\n") (reached ++ "\n") (wrong ++ "\n")
+    if check.isNone then throw (IO.userError s!"case observation disagreed in batch {i}")
+    compare tail (i+1) n
   | src :: dag :: rows :: actual :: other :: output :: tail,i,n => do
     let dag := dag ++ "\n"
     let rows := rows ++ "\n"
@@ -91,7 +108,7 @@ private def compare : List String → Nat → Nat → IO Unit
       else if output = "under" then
         compareMethod EventText.observesUnder src dag rows actual other
       else if output = "demand" then
-        compareMethod EventText.observesDemand src dag rows actual other
+        compareDemand src dag rows dag actual other
       else compareUnder src dag rows actual other (output ++ "\n")
     if comparison.isNone then
       throw (IO.userError s!"case reduction disagreed in batch {i}")

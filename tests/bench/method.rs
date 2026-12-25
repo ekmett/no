@@ -12,6 +12,11 @@ enum Alternative<'a> {
     Witness(&'a str),
     ChildIndex(&'a str),
     Sibling,
+    Selection {
+        reached: &'a str,
+        wrong_call: &'a str,
+        wrong_result: &'a str,
+    },
     Partial,
     Unchanged,
     Normal,
@@ -35,32 +40,38 @@ fn judgment(k: &mut Kernel, text: &str) -> Result<(Id, Id), String> {
 
 // Rebuild exactly one occurrence, preserving even an identical
 // subterm in an argument or branch outside the demanded path.
-fn plug(k: &mut Kernel, t: Id, redex: Id, result: Id, subjects: &mut usize) -> Result<Id, String> {
+fn plug(k: &mut Kernel, t: Id, redex: Id, result: Id) -> Result<(Id, usize), String> {
     if t == redex {
-        return Ok(result);
+        return Ok((result, 0));
     }
-    let frame = match k.node(t) {
+    let (frame, subjects) = match k.node(t) {
         App(f, x) => {
             // Only a saturated eliminator demands the subject before
             // choosing a handler. Its indices and the handler stay put.
-            let op = match k.node(f) {
+            let (op, count) = match k.node(f) {
                 App(prefix, subject) if k.eliminator_prefix(prefix).is_some() => {
-                    *subjects += 1;
-                    let value = plug(k, subject, redex, result, subjects)?;
-                    k.push(App(prefix, value))
+                    let (value, count) = plug(k, subject, redex, result)?;
+                    (k.push(App(prefix, value)), count + 1)
                 }
-                _ => plug(k, f, redex, result, subjects)?,
+                _ => plug(k, f, redex, result)?,
             };
-            App(op, x)
+            (App(op, x), count)
         }
-        Proj(side, p) => Proj(side, plug(k, p, redex, result, subjects)?),
-        Cases(s, l, r) => Cases(plug(k, s, redex, result, subjects)?, l, r),
+        Proj(side, p) => {
+            let (value, count) = plug(k, p, redex, result)?;
+            (Proj(side, value), count)
+        }
+        Cases(s, l, r) => {
+            let (value, count) = plug(k, s, redex, result)?;
+            (Cases(value, l, r), count)
+        }
         _ => return Err("observed case outside the original demand path".into()),
     };
-    Ok(k.push(frame))
+    Ok((k.push(frame), subjects))
 }
 
 struct Step {
+    reached: Id,
     immediate: Id,
     head: Id,
     contextual: bool,
@@ -75,6 +86,7 @@ fn step(k: &mut Kernel, t: Id) -> Result<Step, String> {
     if let Lam(name, body) = k.node(t) {
         let inside = step(k, body)?;
         return Ok(Step {
+            reached: k.push(Lam(name, inside.reached)),
             immediate: k.push(Lam(name, inside.immediate)),
             head: k.push(Lam(name, inside.head)),
             contextual: true,
@@ -84,11 +96,26 @@ fn step(k: &mut Kernel, t: Id) -> Result<Step, String> {
     }
     k.observed_case = None;
     let head = k.whnf(t)?;
-    let (redex, result) = k.observed_case.take().ok_or("no demanded case")?;
-    let operator = spine(k, redex).0;
-    let mut subjects = 0;
-    let immediate = plug(k, t, redex, result, &mut subjects)?;
+    let (redex, value, result) = k.observed_case.take().ok_or("no demanded case")?;
+    let App(caller, handlers) = k.node(redex) else {
+        return Err("expected a handler".into());
+    };
+    let App(prefix, subject) = k.node(caller) else {
+        return Err("expected a subject".into());
+    };
+    // Keep the original motive, indices and handler. Only the operand
+    // found by the evaluator replaces the demanded subject.
+    let reached = if subject == value {
+        t
+    } else {
+        let applied = k.push(App(prefix, value));
+        let call = k.push(App(applied, handlers));
+        plug(k, t, redex, call)?.0
+    };
+    let operator = spine(k, prefix).0;
+    let (immediate, subjects) = plug(k, t, redex, result)?;
     Ok(Step {
+        reached,
         immediate,
         subjects,
         head,
@@ -161,15 +188,35 @@ fn probe(
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
     assert!(k.syntax_equal(normal, answer)?);
     for alternative in alternatives {
+        let mut selection = None;
         let other = match alternative {
-            Alternative::Witness(body) => {
+            Alternative::Witness(body)
+            | Alternative::Selection {
+                wrong_result: body, ..
+            } => {
                 // Neutral handlers retain enough information for replay.
                 assert_eq!(after, graph(&mut k, ty, answer)?);
                 assert_eq!(claim.replay(&after)?, 1);
-                let term = parser.witness(&mut k, "use", ty, &format!("use = {body}."))?;
-                let candidate = graph(&mut k, ty, term)?;
-                assert_eq!(claim.replay(&candidate)?, 1);
-                candidate
+                let mut witness = |k: &mut Kernel, body: &str| -> Result<String, String> {
+                    let t = parser.witness(k, "use", ty, &format!("use = {body}."))?;
+                    let candidate = graph(k, ty, t)?;
+                    assert_eq!(claim.replay(&candidate)?, 1);
+                    Ok(candidate)
+                };
+                if let Alternative::Selection {
+                    reached,
+                    wrong_call,
+                    ..
+                } = alternative
+                {
+                    let observed = graph(&mut k, ty, step.reached)?;
+                    assert_eq!(observed, witness(&mut k, reached)?);
+                    let wrong = witness(&mut k, wrong_call)?;
+                    assert_ne!(before, observed);
+                    assert_ne!(observed, wrong);
+                    selection = Some(format!("reached\n\n{observed}\n{wrong}"));
+                }
+                witness(&mut k, body)?
             }
             Alternative::Sibling => {
                 // Here the subject and handler are the very same DAG
@@ -218,6 +265,7 @@ fn probe(
             }
         };
         assert_ne!(after, other);
+        let output = selection.as_deref().unwrap_or(output);
         write!(
             input,
             "{source}\n\n{before}\n{rows}\n{after}\n{other}\n{output}\n"
@@ -242,6 +290,10 @@ fn blocked_subjects(input: &mut String, token: &str) -> Result<(), String> {
         (
             "nat",
             "token_case {nat} opaque <token_case {nat} here g, 0>",
+        ),
+        (
+            "nat",
+            "token_case {nat} (fst <opaque, token_case {token} here h>) g",
         ),
     ] {
         let source = format!("{signature} %synth use : {target}.");
@@ -622,6 +674,65 @@ fn case_steps() -> Result<(), String> {
         &format!("stamp_case {{stamp}} {shared} {shared}"),
         &format!("stamp_case {{stamp}} ink {shared}"),
         &[Sibling, Witness("stamp_case {stamp} ink ink")],
+    )?;
+    // The selected element is under two pair projections. Both
+    // constructors and both handler projections have the same type.
+    probe(
+        &mut input,
+        &format!("{token} a : type. h : a & a."),
+        "a",
+        "token_case {a} (fst (snd <here, <there, here>>)) h",
+        "snd h",
+        &[Selection {
+            reached: "token_case {a} there h",
+            wrong_call: "token_case {a} here h",
+            wrong_result: "fst h",
+        }],
+    )?;
+    // The selected method stays under the caller's subject frame.
+    probe(
+        &mut input,
+        &format!("{token} g : nat & nat."),
+        "(token & token) -o nat",
+        "h => token_caseDep (b => nat) (token_case {token} (snd <there, here>) h) g",
+        "h => token_caseDep (b => nat) (fst h) g",
+        &[Selection {
+            reached: "h => token_caseDep (b => nat) (token_case {token} here h) g",
+            wrong_call: "h => token_caseDep (b => nat) (token_case {token} there h) g",
+            wrong_result: "h => token_caseDep (b => nat) (snd h) g",
+        }],
+    )?;
+    // The open index converts without changing its spelling. Both
+    // constructor alternatives consume the same two linear fields.
+    let arm = "pi (0 i : nat). nat -o nat -o nat";
+    let select =
+        |value: &str| format!("n x y => parcel_ind (i b => nat) {{add n (add 1 1)}} ({value}) h");
+    probe(
+        &mut input,
+        &format!("{open} h : ({arm}) & ({arm})."),
+        "pi (0 n : nat). nat -o nat -o nat",
+        &select("snd <send n x y, save n y x>"),
+        "n x y => snd h n y x",
+        &[Selection {
+            reached: &select("save n y x"),
+            wrong_call: &select("send n x y"),
+            wrong_result: "n x y => fst h n x y",
+        }],
+    )?;
+    // Identical projections share a graph address. Selection must
+    // leave the second occurrence, in the handler, unreduced.
+    let both = "(fst <press, ink>)";
+    probe(
+        &mut input,
+        "%data stamp : type where press : stamp. %end. ink : stamp.",
+        "stamp",
+        &format!("stamp_case {{stamp}} {both} {both}"),
+        both,
+        &[Selection {
+            reached: &format!("stamp_case {{stamp}} press {both}"),
+            wrong_call: &format!("stamp_case {{stamp}} {both} press"),
+            wrong_result: "press",
+        }],
     )?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))

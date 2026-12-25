@@ -8,13 +8,15 @@ namespace No.EventText
 open Eliminators
 open Explicit (Raw)
 
-def observesDemand (source dag after : String) : Bool :=
+def observesDemand (source dag reached after : String) : Bool :=
   (do
     let s ← header source
     let g ← readGraph s dag
+    let q ← readGraph s reached
+    let atCall ← q.expand 256 q.root
     let r ← readGraph s after
     let rhs ← r.expand 256 r.root
-    return decide (g.demandStep s = some rhs)) == some true
+    return decide (g.demandStep s = some (atCall,rhs))) == some true
 
 -- Extend the ordinary registry by the one projected declaration at
 -- the demand head. Existing rules take precedence. The new entry
@@ -85,33 +87,56 @@ end Operator
 
 -- The complete route records every enclosing subject position. The
 -- final step retains the exact method syntax and constructor arguments.
-def Demanded (s : Header) (g : Graph) (op : Operator) (rhs : Raw) : Prop :=
+def Demanded (s : Header) (g : Graph) (op : Operator) (reached rhs : Raw) : Prop :=
   op.Registered s g ∧ op.owner ∈ selected s g ∧ op.declaration s g ∧
-    ∃ n fs t u exact, Demand.Route s g fs ∧
+    ∃ n fs t m u exact, Demand.Route s g fs ∧
       g.expand 256 g.root = some (closeLams n (Demand.plug fs t)) ∧
-      rhs = closeLams n (Demand.plug fs u) ∧ op.Principal t u ∧
-      Converted op.owner.family (generated op.owner.family) op.mode (objectKey op.slot) t u ∧
-      CaseReduction (op.registry s) (closeLams n (Demand.plug fs t))
-        (closeLams n (Demand.plug fs exact)) rhs
+      reached = closeLams n (Demand.plug fs m) ∧ rhs = closeLams n (Demand.plug fs u) ∧
+      op.Exposes t m u ∧
+      Forward (op.registry s) (closeLams n (Demand.plug fs t)) reached ∧
+      Converted op.owner.family (generated op.owner.family) op.mode (objectKey op.slot) m u ∧
+      CaseReduction (op.registry s) reached (closeLams n (Demand.plug fs exact)) rhs
+
+-- Projecting the subject and then dispatching the selected method is
+-- one case reduction from the original graph, up to index conversion.
+theorem Demanded.composed {s g op reached rhs} (path : Demanded s g op reached rhs) :
+    ∃ before exact, g.expand 256 g.root = some before ∧
+      CaseReduction (op.registry s) before exact rhs := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,input,_,_,_,selected,_,⟨mid,l,r⟩,step⟩ := path
+  exact ⟨_,_,input,⟨mid,.trans selected l,r⟩,step⟩
+
+private theorem preserve_visit {op : Operator} {s g j dag t u fs n}
+    (graph : readGraph s dag = some g) (built : EventProof.interpret s dag = some j)
+    (valid : j.valid) (reg : op.Registered s g)
+    (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs t)))
+    (visit : CaseVisit op.fire t u) : TypedReduct g j (closeLams n (Demand.plug fs u)) := by
+  apply typed_registered graph built valid expanded
+  cases op with
+  | simple _ _ => exact .simple reg.2 visit
+  | projected _ _ => exact .projected reg.2.1 reg.2.2 visit
+
+private theorem close_forward {env x y} (step : Forward env x y) (n) :
+    Forward env (closeLams n x) (closeLams n y) := by
+  induction n with
+  | zero => exact step
+  | succ _ ih => exact .lam ih
 
 theorem linked_demand {source dag tape record}
     (link : EventProof.linkText dag source tape record = true) :
     ∃ s g j, header source = some s ∧ readGraph s dag = some g ∧
       EventProof.interpret s dag = some j ∧ j.valid ∧
-      ∀ rhs, g.demandStep s = some rhs ↔ j.payload.isEmpty = false ∧
-        ∃ op, Demanded s g op rhs ∧ TypedReduct g j rhs := by
+      ∀ reached rhs, g.demandStep s = some (reached,rhs) ↔ j.payload.isEmpty = false ∧
+        ∃ op, Demanded s g op reached rhs ∧ TypedReduct g j reached ∧ TypedReduct g j rhs := by
   obtain ⟨s,g,j,src,graph,built,bytes,_,reachable,valid⟩ := EventProof.linked_manifest link
   refine ⟨s,g,j,src,graph,built,valid,?_⟩
-  intro rhs
+  intro reached rhs
+  rw [Graph.demandStep_iff graph]
   constructor
   case mpr =>
-    rintro ⟨_,op,⟨reg,_,_,n,fs,t,u,_,route,exp,rfl,principal,_⟩,_⟩
-    exact (Graph.demandStep_iff graph).mpr
-      ⟨n,_,_,exp,rfl,op,fs,t,u,reg,route,rfl,rfl,principal⟩
-  intro result
-  obtain ⟨n,_,_,expanded,rfl,op,fs,t,u,reg,route,rfl,rfl,principal⟩ := Graph.demandStep_some result
-  have done := Operator.fire_iff.mpr principal
-  have exactCall := done
+    rintro ⟨_,op,⟨reg,_,_,n,fs,t,m,u,_,route,exp,rfl,rfl,visit,_⟩,_⟩
+    exact ⟨n,_,_,_,exp,rfl,rfl,op,fs,t,m,u,reg,route,rfl,rfl,rfl,visit⟩
+  rintro ⟨n,_,_,_,expanded,rfl,rfl,op,fs,t,m,u,reg,route,rfl,rfl,rfl,visit⟩
+  have exactCall := Operator.fire_iff.mpr visit.principal
   rw [Operator.fire_eq] at exactCall
   obtain ⟨decl,entry⟩ := Operator.registration graph reg
   obtain ⟨exact,step⟩ := converted_forward entry exactCall
@@ -124,28 +149,31 @@ theorem linked_demand {source dag tape record}
     cases empty : j.payload.isEmpty with
     | false => rfl
     | true => rw [(manifest_empty bytes).mp empty] at owned; contradiction
-  refine ⟨payload,op,⟨reg,owned,decl,n,fs,t,u,exact,route,expanded,rfl,principal,
-    checked_conversion op.owner.valid_products exactCall,
-    (Demand.reduction step fs).close n⟩,?_⟩
-  cases op with
-  | simple _ _ => exact typed_under graph built valid reg.2 expanded done
-  | projected _ _ => exact typed_projected graph built valid reg.2.1 reg.2.2 expanded done
+  exact ⟨payload,op,⟨reg,owned,decl,n,fs,t,m,u,exact,route,expanded,rfl,rfl,visit,
+    close_forward (Demand.map_forward (visit.forward _) fs) n,
+    checked_conversion op.owner.valid_products exactCall,(Demand.reduction step fs).close n⟩,
+    preserve_visit graph built valid reg expanded visit.visit.1,
+    preserve_visit graph built valid reg expanded visit.visit.2⟩
 
-theorem observed_demand {source dag after tape record}
+-- The two observed graphs identify the exact terms by expansion. The
+-- only event opening is the one for the original input.
+theorem observed_demand {source dag reached after tape record}
     (link : EventProof.linkText dag source tape record = true)
-    (seen : observesDemand source dag after = true) :
-    ∃ s g j r op rhs, header source = some s ∧
+    (seen : observesDemand source dag reached after = true) :
+    ∃ s g j q r op mid rhs, header source = some s ∧
       readGraph s dag = some g ∧ EventProof.interpret s dag = some j ∧ j.valid ∧
+      readGraph s reached = some q ∧ q.expand 256 q.root = some mid ∧
       readGraph s after = some r ∧ r.expand 256 r.root = some rhs ∧
-      Demanded s g op rhs ∧ TypedReduct g j rhs := by
+      Demanded s g op mid rhs ∧ TypedReduct g j mid ∧ TypedReduct g j rhs := by
   obtain ⟨s,g,j,src,graph,built,valid,checked⟩ := linked_demand link
   simp [observesDemand,src,graph,Option.bind_eq_some_iff] at seen
-  obtain ⟨r,result,rhs,afterOK,fired⟩ := seen
-  obtain ⟨_,op,step,typed⟩ := (checked rhs).mp fired
-  exact ⟨s,g,j,r,op,rhs,src,graph,built,valid,result,afterOK,step,typed⟩
+  obtain ⟨q,entry,mid,actual,r,result,rhs,afterOK,fired⟩ := seen
+  obtain ⟨_,op,step,typed,out⟩ := (checked mid rhs).mp fired
+  exact ⟨s,g,j,q,r,op,mid,rhs,src,graph,built,valid,entry,actual,result,afterOK,step,typed,out⟩
 
 #print axioms projected_prior
 #print axioms projected_registration
+#print axioms Demanded.composed
 #print axioms linked_demand
 #print axioms observed_demand
 end No.EventText

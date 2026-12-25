@@ -239,7 +239,12 @@ impl Kernel {
         (self.eliminators.get(&head) == Some(&params.len())).then_some((head, params))
     }
 
-    pub(super) fn data_step(&mut self, g: Id, handlers: Id) -> Result<Option<Id>, String> {
+    pub(super) fn data_step(
+        &mut self,
+        g: Id,
+        handlers: Id,
+        #[cfg(all(test, feature = "bench"))] original: Id,
+    ) -> Result<Option<Id>, String> {
         if self.eliminators.is_empty() {
             return Ok(None);
         }
@@ -276,6 +281,8 @@ impl Kernel {
                 h = self.push(App(h, result));
             }
         }
+        #[cfg(all(test, feature = "bench"))]
+        self.observed_case.get_or_insert((original, value, h));
         Ok(Some(h))
     }
 }

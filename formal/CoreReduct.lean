@@ -1,5 +1,5 @@
-import CaseDemand
-import CaseFlow
+import Selection
+import CaseResource
 
 /- A saturated Core case consumes just a result type, its subject and
    the handler tuple. Transfer the checked operand spine to the selected
@@ -449,44 +449,6 @@ private theorem eliminate {a b p x h t u}
         refine ⟨_,_,_,_,rx,sx,tx,.source rh sh,th,?_⟩
         funext r; simp [run,arg]
 
--- Reuse the checks attached to the source spine. The projected method
--- runs before its operands, so commute the two linear subcomputations.
-private theorem body {d e rhs k target fuel}
-    (head : core h = some s)
-    (mem : d ∈ h.data)
-    (source : CheckEvents.Reads (g.statement s) F.raw k e)
-    (checked : check F.terms target e = true)
-    (step : CaseAt h g d rhs fuel k) :
-    ∃ t, At s g F.raw rhs t ∧ check F.terms target t = true ∧
-      run (flow F.grades target t) = run (flow F.grades target e) := by
-  obtain ⟨_,_,i,name,ty,p,hnd,xs,is,m,root,count,_,_,_,_,hit,decl,len,picked,eq,_⟩ := step
-  obtain ⟨T,readT,call⟩ := slot head (h.history.slots _ mem).caseAt source checked root
-  obtain ⟨c,cs,ctors,caseTy⟩ := d.shape
-  rw [caseTy] at readT
-  have empty := no_params readT
-  rw [empty] at readT
-  obtain ⟨a,b,rfl,tuple⟩ := split readT
-  have noIs : is = [] := List.eq_nil_of_length_eq_zero (by simpa [empty] using count)
-  subst is
-  obtain ⟨n,j,x,f,raw,src,subj,body,handler,trace⟩ := eliminate call
-  obtain ⟨start,readStart,args⟩ := slot head decl src subj raw
-  have atArm : (c::cs)[i]? = some ty := by
-    rw [← ctors,List.getElem?_map,hit]
-    rfl
-  obtain ⟨arm,t,readArm,atTerm,typed,used⟩ := select (cons target F.rename) atArm tuple body handler
-  have gap : Gap [] [some a,none] F.rename (cons target F.rename) 1 target :=
-    ⟨fun j => by simp [typeCount,cons,Nat.add_comm],
-      by simp,rfl⟩
-  have shape := gap.branch_eq ty readStart readArm
-  rw [← len] at shape
-  obtain ⟨z,fromGraph,good,runs⟩ := args.replay shape atTerm typed
-    (start:=flow F.grades (replaceTy (cons target F.rename) b) f) (by rw [used]; funext r; simp [run])
-  rw [Eliminators.commute,← trace] at runs
-  have route : m = CaseFlow.choose hnd i (c::cs).length := by
-    simpa [← ctors,DataBlock.family,dataFamily] using CaseFlow.projection picked
-  rw [eq,route]
-  exact ⟨z,fromGraph,good,runs⟩
-
 -- A Core type argument can be an explicit variable or a type-only
 -- node. Neither can contain the object key of a case in its expansion.
 private theorem argument_free {cs n i t a slot}
@@ -514,25 +476,68 @@ private theorem argument_free {cs n i t a slot}
         obtain ⟨f,_,rfl⟩ := Option.map_eq_some_iff.mp exp
         exact f.not_object slot 0
 
-private theorem graded {x y} (same : run x = run y) (q) : run (arg q x) = run (arg q y) := by
-  cases q <;> funext budget <;> simp [arg,run,same]
-
--- An enclosing elimination keeps its operands and their original
--- evidence. Only its demanded child gets the new derivation.
-private theorem through {d e k target fuel t u fs}
-    (head : core h = some s) (mem : d ∈ h.data)
+-- The selected subgraph retains the context and type checked at the
+-- subject. Both paths were checked, but only the chosen path remains.
+private theorem selected {x y} (pick : Selection x y) {e k target fuel}
     (source : CheckEvents.Reads (g.statement s) F.raw k e)
-    (checked : check F.terms target e = true)
-    (expanded : g.expand fuel k = some (Demand.plug fs t)) (done : d.fire t = some u) :
-    ∃ out, At s g F.raw (Demand.plug fs u) out ∧ check F.terms target out = true ∧
-      run (flow F.grades target out) = run (flow F.grades target e) := by
-  induction fs generalizing k e target fuel with
-  | nil => exact body head mem source checked (Graph.case_at_node mem expanded done)
-  | cons frame fs ih =>
+    (checked : check F.terms target e = true) (expanded : g.expand fuel k = some x) :
+    ∃ z i n, g.expand n i = some y ∧ CheckEvents.Reads (g.statement s) F.raw i z ∧
+      check F.terms target z = true ∧
+      Simulates (flow F.grades target e) (flow F.grades target z) := by
+  induction pick generalizing e k target fuel with
+  | same => exact ⟨_,_,_,expanded,source,checked,Simulates.refl _⟩
+  | left _ _ ih next | right _ _ ih next =>
     cases fuel with
     | zero => contradiction
     | succ fuel =>
-      obtain ⟨i,sub,src⟩ := frame.expose (Demand.occurs done fs 0) expanded
+      obtain ⟨i,code,operand⟩ := Graph.expand_proj expanded
+      cases source <;>
+        simp only [Graph.statement,code,Option.some.injEq,CheckEvents.Node.proj.injEq,
+          reduceCtorEq,true_and,false_and] at *
+      all_goals
+        rename_i read eq
+        subst_vars
+        rw [check] at checked
+        obtain ⟨z,j,n,raw,src,ok,used⟩ := ih read checked operand
+        cases n with
+        | zero => contradiction
+        | succ n =>
+          obtain ⟨l,r,pair,fst,snd⟩ := Graph.expand_pair raw
+          cases src <;>
+            simp only [pair,Option.some.injEq,CheckEvents.Node.pair.injEq,reduceCtorEq] at *
+          rename_i left right eq
+          obtain ⟨rfl,rfl⟩ := eq
+          simp [check] at ok
+          first
+          | obtain ⟨_,_,_,term,fromGraph,good,same⟩ := next left ok.1 fst
+            exact ⟨_,_,_,term,fromGraph,good,used.trans (Simulates.trans (Simulates.left _ _) same)⟩
+          | obtain ⟨_,_,_,term,fromGraph,good,same⟩ := next right ok.2 snd
+            exact ⟨_,_,_,term,fromGraph,good,used.trans (Simulates.trans (Simulates.right _ _) same)⟩
+
+-- Both the reached call and the method are checked in the surrounding
+-- eliminations. Each untouched operand keeps its original evidence.
+private def Moves (F : Frame s) (g : Graph) (x y : Raw) : Prop :=
+  ∀ {e k target fuel}, CheckEvents.Reads (g.statement s) F.raw k e →
+    check F.terms target e = true → g.expand fuel k = some x →
+    ∃ out, At s g F.raw y out ∧ check F.terms target out = true ∧
+      Simulates (flow F.grades target e) (flow F.grades target out)
+
+private theorem Moves.through {key t u} (step : Moves F g t u)
+    (hit : Eliminators.Ref.global (objectKey key) ∈ Eliminators.refs 0 t) (fs : List Demand) :
+    Moves F g (Demand.plug fs t) (Demand.plug fs u) := by
+  have present (as : List Demand) :
+      Eliminators.Ref.global (objectKey key) ∈ Eliminators.refs 0 (Demand.plug as t) := by
+    induction as with
+    | nil => exact hit
+    | cons f _ ih => cases f <;> simp [Demand.plug_cons,Demand.fill,Eliminators.refs,ih]
+  induction fs with
+  | nil => exact step
+  | cons frame fs ih =>
+    intro e k target fuel source checked expanded
+    cases fuel with
+    | zero => contradiction
+    | succ fuel =>
+      obtain ⟨i,sub,src⟩ := frame.expose (present fs) expanded
       rw [Demand.plug_cons]
       cases frame with
       | arg x =>
@@ -543,7 +548,7 @@ private theorem through {d e k target fuel t u fs}
           simp [check] at checked
           obtain ⟨out,rep,ok,same⟩ := ih sf checked.1 sub
           refine ⟨_,.app rep (.source operand sx),Bool.and_eq_true_iff.mpr ⟨ok,checked.2⟩,?_⟩
-          funext r; simp [flow,run,same]
+          exact same.after _
         case inst sf sa eq =>
           obtain ⟨rfl,rfl⟩ := eq
           simp [check] at checked
@@ -557,10 +562,10 @@ private theorem through {d e k target fuel t u fs}
           simp [check] at checked
           obtain ⟨out,rep,ok,same⟩ := ih sx checked.2 sub
           refine ⟨_,.app (.source function sf) rep,Bool.and_eq_true_iff.mpr ⟨checked.1,ok⟩,?_⟩
-          funext r; simp [flow,run,graded same]
+          exact same.argument _ _
         case inst _ sa eq =>
           obtain ⟨rfl,rfl⟩ := eq
-          exact (argument_free (s:=s) sa sub (Demand.occurs done fs 0)).elim
+          exact (argument_free (s:=s) sa sub (present fs)).elim
       | proj side =>
         simp only [Demand.Source] at src
         cases source <;> simp [Graph.statement,src] at *
@@ -583,7 +588,55 @@ private theorem through {d e k target fuel t u fs}
           obtain ⟨out,rep,ok,same⟩ := ih ss checked.1.1 sub
           refine ⟨_,.cases rep (.source left sl) (.source right sr),
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨ok,checked.1.2⟩,checked.2⟩,?_⟩
-          funext env; simp [flow,run,same]
+          exact same.after _
+
+-- The final two arguments are the subject and the handlers. A selector
+-- may expose the original constructor node before the case contracts.
+private theorem body {d lhs rhs}
+    (head : core h = some s) (mem : d ∈ h.data) (done : CaseVisit d.fire lhs rhs) :
+    Moves F g lhs rhs := by
+  obtain ⟨i,name,ty,p,hnd,xs,is,x,rfl,pick,count,hit,len,route⟩ :=
+    CaseVisit.shape (d:=d) (m:=.simple) (slot:=d.caseSlot) done
+  rcases route with rfl|rfl
+  · have sel : Moves F g x (apps (.atom (objectKey (d.first+i))) xs) := by
+      intro e k target fuel source checked expanded
+      obtain ⟨_,_,_,raw,src,ok,used⟩ := selected pick source checked expanded
+      exact ⟨_,.source raw src,ok,used⟩
+    have key := pick.refs 0 (CaseFlow.head_ref (slot:=d.first+i)
+      (by simp [Eliminators.spine_apps,spine]) 0)
+    have lift : Moves F g _ _ := sel.through key
+      [.arg hnd,.subject (apps (.atom (objectKey d.caseSlot)) ([p] ++ is))]
+    simp [apps,List.foldl_append,Demand.plug,Demand.fill] at lift ⊢
+    exact @lift
+  intro e k target fuel source checked expanded
+  obtain ⟨T,readT,call⟩ := slot head (h.history.slots _ mem).caseAt source checked expanded
+  obtain ⟨c,cs,ctors,caseTy⟩ := d.shape
+  rw [caseTy] at readT
+  have empty := no_params readT
+  rw [empty] at readT
+  obtain ⟨a,b,rfl,tuple⟩ := split readT
+  have noIs : is = [] := List.eq_nil_of_length_eq_zero (by simpa [empty] using count)
+  subst is
+  obtain ⟨n,j,v,f,raw,src,subj,handlerTerm,handler,trace⟩ := eliminate call
+  obtain ⟨_,_,_,con,reads,ok,sim⟩ := selected pick src subj raw
+  obtain ⟨start,readStart,args⟩ := slot head ((h.history.slots _ mem).ctorAt hit) reads ok con
+  have atArm : (c::cs)[i]? = some ty := by
+    rw [← ctors,List.getElem?_map,hit]
+    rfl
+  obtain ⟨arm,t,readArm,atTerm,typed,used⟩ :=
+    select (cons target F.rename) atArm tuple handlerTerm handler
+  have gap : Gap [] [some a,none] F.rename (cons target F.rename) 1 target :=
+    ⟨fun j => by simp [typeCount,cons,Nat.add_comm],
+      by simp,rfl⟩
+  have shape := gap.branch_eq ty readStart readArm
+  rw [← len] at shape
+  obtain ⟨z,fromGraph,good,runs⟩ := args.replay shape atTerm typed
+    (start:=flow F.grades (replaceTy (cons target F.rename) b) f) (by rw [used]; funext r; simp [run])
+  rw [Eliminators.commute] at runs
+  have size : d.ctors.length = (c::cs).length := by rw [← ctors,List.length_map]
+  simp only [size,Eliminators.arguments,Eliminators.simple_children,List.map_nil,List.append_nil]
+  exact ⟨z,fromGraph,good,Simulates.trans (Simulates.of_eq trace.symm)
+    (Simulates.trans (sim.after _) (Simulates.of_eq runs))⟩
 
 private theorem lift_step {d e k target fuel n t u fs}
     (head : core h = some s)
@@ -591,11 +644,13 @@ private theorem lift_step {d e k target fuel n t u fs}
     (source : CheckEvents.Reads (g.statement s) F.raw k e)
     (checked : check F.terms target e = true)
     (expanded : g.expand fuel k = some (closeLams n (Demand.plug fs t)))
-    (done : d.fire t = some u) :
+    (done : CaseVisit d.fire t u) :
     ∃ out, At s g F.raw (closeLams n (Demand.plug fs u)) out ∧ check F.terms target out = true ∧
-      run (flow F.grades target out) = run (flow F.grades target e) := by
+      Simulates (flow F.grades target e) (flow F.grades target out) := by
   induction n generalizing k e target fuel F with
-  | zero => exact through head mem source checked expanded done
+  | zero =>
+    have hit := CaseVisit.occurs (s:=d.family) (m:=.simple) (slot:=d.caseSlot) done [] 0
+    exact Moves.through (body head mem done) hit fs source checked expanded
   | succ n ih =>
     cases fuel with
     | zero => contradiction
@@ -609,7 +664,7 @@ private theorem lift_step {d e k target fuel n t u fs}
         obtain ⟨out,r,ok,used⟩ := ih (F:=F.bind _ a q) src checked sub
         refine ⟨.lam out,.lam r,ok,?_⟩
         simp only [Frame.bind] at used
-        cases q <;> funext env <;> simp [flow,Quantitative.scope,run,used]
+        exact used.scope q
       case intro src eq =>
         subst_vars
         cases target <;> simp [check] at checked
@@ -625,7 +680,7 @@ theorem preserve_under {d e n t u fs}
     (ok : Quantitative.verify s.globals (List.replicate s.globals.length .many)
       s.target.ty e [] = some [])
     (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs t)))
-    (done : d.fire t = some u) :
+    (done : CaseVisit d.fire t u) :
     ∃ out, Represents s g (closeLams n (Demand.plug fs u)) out ∧ Quantitative.verify s.globals
       (List.replicate s.globals.length .many) s.target.ty out [] = some [] ∧
       run (flow (List.replicate s.globals.length .many) s.target.ty out) =
@@ -636,6 +691,7 @@ theorem preserve_under {d e n t u fs}
   rename_i checked
   obtain ⟨out,rep,typed,used⟩ := lift_step (F:=Frame.start s) head mem source
     checked.2.2 expanded done
+  have used := used.run_eq ok
   exact ⟨out,rep,if_pos ⟨checked.1,checked.2.1,typed⟩ |>.trans
     ((congrFun used []).trans ok),used⟩
 

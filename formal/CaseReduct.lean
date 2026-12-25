@@ -9,20 +9,6 @@ open Explicit (Raw)
 variable {g : Graph} {Γ : Context} {h : Header} {dag : String} {k n : Nat}
   {r : Ty}
 
--- The function has already been checked. Retain its charge and
--- preserve the argument's run at the grade selected by that function.
-private theorem argument {x y : Flow} (step : Simulates x y) (q : Kernel.Grade) (f : Flow) :
-    Simulates (.seq f (Quantitative.arg q x)) (.seq f (Quantitative.arg q y)) := by
-  intro b r ok
-  obtain ⟨mid,left,right⟩ := Option.bind_eq_some_iff.mp ok
-  refine Option.bind_eq_some_iff.mpr ⟨mid,left,?_⟩
-  cases q with
-  | zero => exact right
-  | one => exact step right
-  | many =>
-    simp [Quantitative.arg,run] at right ⊢
-    exact ⟨step right.1,right.2⟩
-
 attribute [local simp] Context.motives Context.types Context.indices
 
 -- A successful read fixes the elimination form, including whether an
@@ -94,7 +80,7 @@ private theorem through {e fuel lhs rhs fs}
           simp only [Index.check,Bool.and_eq_true] at typed
           obtain ⟨out,rep,ok,valid,same⟩ := ih sx typed.2 fit.2 sub
           exact ⟨_,.app (.source pre sf) rep,Bool.and_eq_true_iff.mpr ⟨typed.1,ok⟩,
-            Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,argument same _ _⟩
+            Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,same.argument _ _⟩
         case atNat sf sx eq =>
           obtain ⟨rfl,rfl⟩ := eq
           obtain ⟨_,ix,_⟩ := Option.bind_eq_some_iff.mp sx
@@ -227,7 +213,7 @@ def TypedReduct (g : Graph) (j : EventProof.Judgment) (rhs : Raw) : Prop :=
     ∃ t, MixedReduct.Represents g rhs t ∧ Index.verify s.globals s.goal t ∧
       run (t.flow (Index.signature s.globals)) = run p.flow
 
-private theorem typed_registered {h dag g j n lhs rhs fs} (graph : readGraph h dag = some g)
+theorem typed_registered {h dag g j n lhs rhs fs} (graph : readGraph h dag = some g)
     (built : EventProof.interpret h dag = some j) (valid : j.valid)
     (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs lhs)))
     (done : MixedReduct.Fired h g lhs rhs) : TypedReduct g j (closeLams n (Demand.plug fs rhs)) := by
@@ -252,14 +238,14 @@ theorem typed_under {h dag g j d n lhs rhs fs} (graph : readGraph h dag = some g
     (built : EventProof.interpret h dag = some j) (valid : j.valid)
     (mem : d ∈ h.data) (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs lhs)))
     (done : d.fire lhs = some rhs) : TypedReduct g j (closeLams n (Demand.plug fs rhs)) :=
-  typed_registered graph built valid expanded (.simple mem done)
+  typed_registered graph built valid expanded (.simple mem (CaseVisit.direct done))
 
 theorem typed_projected {h dag g j i p n fs lhs rhs}
     (graph : readGraph h dag = some g) (built : EventProof.interpret h dag = some j) (valid : j.valid)
     (hit : g.projection i = some p) (mode : p.mode ∈ indexedModes)
     (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs lhs)))
     (done : p.fire lhs = some rhs) : TypedReduct g j (closeLams n (Demand.plug fs rhs)) :=
-  typed_registered graph built valid expanded (.projected hit mode done)
+  typed_registered graph built valid expanded (.projected hit mode (CaseVisit.direct done))
 
 #print axioms typed_projected
 
@@ -328,7 +314,7 @@ theorem witnessed_case_reduct {h dag s rows inputs}
   obtain ⟨rhs,found⟩ := ready.progress
   have step := Graph.case_at mem found
   obtain ⟨_,exp,done⟩ := Option.bind_eq_some_iff.mp found
-  exact ⟨rhs,found,step,under (n:=0) (fs:=[]) exp (.simple mem done)⟩
+  exact ⟨rhs,found,step,under (n:=0) (fs:=[]) exp (.simple mem (CaseVisit.direct done))⟩
 
 #print axioms typed_under
 #print axioms linked_case_reduct

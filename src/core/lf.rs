@@ -273,10 +273,10 @@ struct Declaration {
 
 #[derive(Clone)]
 pub struct Kernel {
-    // The differential test records the first successful constructor
-    // step, before evaluation resumes in the enclosing eliminations.
+    // Original call, reached subject, and immediate method of the
+    // first successful constructor step in the differential test.
     #[cfg(all(test, feature = "bench"))]
-    observed_case: Option<(Id, Id)>,
+    observed_case: Option<(Id, Id, Id)>,
     #[cfg(all(test, feature = "bench"))]
     answer_trace: Option<Box<answer_trace::Trace>>,
     // Surface application notation, indexed by the declaring family.
@@ -1060,9 +1060,12 @@ impl Kernel {
                         t = self.subst(b, a)?;
                         continue;
                     }
-                    if let Some(reduced) = self.data_step(g, a)? {
+                    if let Some(reduced) = self.data_step(
+                        g,
+                        a,
                         #[cfg(all(test, feature = "bench"))]
-                        self.observed_case.get_or_insert((t, reduced));
+                        t,
+                    )? {
                         t = reduced;
                         continue;
                     }

@@ -199,6 +199,9 @@ projections and sum scrutinees that demand the exposed case.
 A [saturated elimination](formal/Scrutinee.lean) can demand a case
 inside its own subject. The checker follows that occurrence, even
 when the same graph node also occurs in an untouched handler.
+[Additive projections](formal/Selection.lean) in that subject can
+select the constructor. The original proof types both the call with
+the selected constructor and the immediate handler application.
 The [event reader](formal/CaseMotive.lean) checks dependent cases
 and induction for any number of natural indices, including zero, when
 the motive ignores the erased subject.
