@@ -119,12 +119,22 @@ def integer (s : String) : Option Int := do
   guard (toString z == s)
   return z
 
+-- Only the source syntax carries the sign of a zero literal.
+private def sourceInteger (s : String) : Option (Int × Bool) := do
+  let signed := s.startsWith "-"
+  let magnitude ← integer (if signed then s.drop 1 else s)
+  guard (s.length ≤ integerDigits ∧ magnitude ≥ 0)
+  return ((if signed then -magnitude else magnitude), !signed)
+
 -- A syntactic widening is legal only on a natural operand. Its runtime
 -- value is unchanged. Other mixed operations widen natural operands.
 private def expr (vars : List String) (nat : Array Bool) :
     Nat → List String → Option (Operand × List String)
   | 0, _ | _, [] => none
   | fuel+1, "(" :: op :: tail => do
+    if op == "(" || tail.head? == some ")" then
+      let (x,")" :: more) ← expr vars nat fuel (op :: tail) | failure
+      return (x,more)
     let (x,rest) ← expr vars nat fuel tail
     if op == "of_nat" then
       let ")" :: more := rest | failure
@@ -141,8 +151,8 @@ private def expr (vars : List String) (nat : Array Bool) :
   | _+1, s :: tail => do
     let i := vars.idxOf s
     if let some n := nat[i]? then return (.arg i n,tail)
-    let z ← integer s
-    return (.lit z (decide (0 ≤ z)),tail)
+    let (z,n) ← sourceInteger s
+    return (.lit z n,tail)
 
 private def atom (vars : List String) (nat : Array Bool) (xs : List String) :
     Option (Atom × List String) := do
@@ -214,6 +224,13 @@ private theorem expr_scoped {vars nat fuel xs x tail}
     split at ok <;> try contradiction
     · rename_i m op args eq
       obtain rfl : fuel = m := Nat.succ.inj eq
+      by_cases grouped : (op == "(" || args.head? == some ")") = true
+      · rw [if_pos grouped] at ok
+        obtain ⟨⟨l,rest⟩,left,finish⟩ := Option.bind_eq_some_iff.mp ok
+        have valid := ih left
+        split at finish <;> try contradiction
+        grind
+      simp only [if_neg grouped,pure_bind] at ok
       obtain ⟨⟨l,rest⟩,left,finish⟩ := Option.bind_eq_some_iff.mp ok
       have hl := ih left
       dsimp only at finish
@@ -221,8 +238,7 @@ private theorem expr_scoped {vars nat fuel xs x tail}
       · split at finish <;> simp [guard,Option.bind_eq_some_iff] at finish
         obtain ⟨_,rfl,_⟩ := finish
         exact hl
-      · simp only [pure_bind] at finish
-        obtain ⟨⟨r,zs⟩,right,h⟩ := Option.bind_eq_some_iff.mp finish
+      · obtain ⟨⟨r,zs⟩,right,h⟩ := Option.bind_eq_some_iff.mp finish
         have hr := ih right
         split at h <;> try contradiction
         rename_i pair
@@ -235,8 +251,9 @@ private theorem expr_scoped {vars nat fuel xs x tail}
         simp at ok
         obtain ⟨rfl,_⟩ := ok
         exact (Array.getElem?_eq_some_iff.mp hit).choose
-      · simp [Option.bind_eq_some_iff] at ok
-        obtain ⟨_,_,rfl,_⟩ := ok
+      · simp only [pure_bind] at ok
+        obtain ⟨⟨z,n⟩,_,h⟩ := Option.bind_eq_some_iff.mp ok
+        cases h
         exact True.intro
 
 private theorem atom_scoped {vars nat xs t tail}

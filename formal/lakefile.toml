@@ -220,6 +220,8 @@ roots = [
   "SignedGraph",
   "SignedSupport",
   "ScalarBounds",
+  "Gap",
+  "AffineProduct",
   "ScalarPropagation",
   "AnswerSupport",
   "ComputedSupport",

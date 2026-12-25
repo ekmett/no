@@ -20,6 +20,10 @@ def run(*args, reject=False):
     return result.stdout.splitlines()
 
 
+def argument(value):
+    return f"({value})" if value < 0 else str(value)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     src, draws, proof = (Path(tmp) / name for name in ("source.no", "draws.no", "cert"))
 
@@ -53,6 +57,61 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(compare(src)) == [f"p {base}", f"p {base+1}"]
     src.write_text("p : int -> type = x => lt 1 x & lt x 2. %query p _.")
     assert compare(src) == ["no_answer"]
+
+    # The two small spans are separated by a gap too large to enumerate.
+    gap = base + 1
+    edge = 2*gap + 1
+    term = f"(int_mul x (sub x {gap}))"
+    band = f"lt -{edge} {term} & lt {term} {edge}"
+    src.write_text(f"p : int -> type = x => {band}. %query p _.")
+    roots = [-1, 0, 1, 2, gap-2, gap-1, gap, gap+1]
+    assert sorted(run(lean, "--answer-support", src)) == sorted(
+        f"p {argument(x)}" for x in roots)
+    for x in roots:
+        proof.write_text(f"%check decide : (p {x}).")
+        run(check, "--verify-proof", proof, src)
+
+    # Several exclusions can overlap or split one side further.
+    # x*(x-2) is negative only at 1. The second comparison excludes 2 as well.
+    src.write_text(f"p : int -> type = x => {band} & not (lt (int_mul x (sub x 2)) 0)"
+                   " & not (lt (int_mul x (sub x 3)) 0). %query p _.")
+    assert run(lean, "--answer-support", src) == [
+        f"p {argument(x)}" for x in roots if x not in (1, 2)]
+
+    # The product is displayed first. The hidden inputs use Y then X,
+    # including when a reflection turns a lower bound into a finite band.
+    for relation, limit, sign in [("int_add x 1", "lt z 9", 1), ("sub (-1) x", "lt (-9) z", -1)]:
+        src.write_text("p : int -> int -> int -> type = z x y => "
+                       f"not (ne y ({relation})) & {limit}. %query p (int_mul Y X) X Y.")
+        pairs = [(x, sign*(x+1)) for x in range(-3, 3)]
+        witnesses = {}
+        for z, x, y in sorted((x*y, x, y) for x, y in pairs):
+            key = "p " + " ".join(map(argument, (z, x, y)))
+            witnesses[key] = [(y, x)]
+        assert compare(src, witnesses) == list(witnesses)
+
+    # Both inputs give zero. At X=127 the second factor reaches 128.
+    src.write_text("p : int -> type = z => not (ne z 0). "
+                   "%query p (int_mul (sub X 127) (int_add X 1)).")
+    compare(src, {"p 0": [(-1,), (127,)]})
+    record(8, (0, -1))
+    record(8, (0, 127), reject=True)
+    record(16, (0, 127))
+    src.write_text("p : int -> type = z => not (ne z 0). %query p (int_mul X (sub X 0)).")
+    compare(src, {"p 0": [(0,)]})
+    # All three ports of the product can depend on the same input.
+    src.write_text("p : int -> type = x => not (ne (int_mul x x) (int_add x 2)). %query p _.")
+    assert sorted(compare(src)) == ["p (-1)", "p 2"]
+    # Shifting an independent factor reduces y*x = ±x + 6 to
+    # x*(y ∓ 1) = 6. The roots can have either sign.
+    for direction, target in ((1, "int_add x 6"), (-1, "sub 6 x")):
+        src.write_text("p : int -> int -> type = x y => "
+                       f"not (ne (int_mul y x) ({target})). %query p _ _.")
+        expected = [f"p {argument(x)} {argument(direction + 6//x)}"
+                    for x in range(-6, 7) if x and 6%x == 0]
+        assert sorted(compare(src)) == sorted(expected)
+    src.write_text("p : int -> type = z => lt -9 z. %query p (int_mul X (int_add X 1)).")
+    run(lean, "--answer-support", src, reject=True)
 
     # Derive each result from the independent inputs. Both sums share Y.
     # Every increasing pair is attainable by choosing Y = 0.

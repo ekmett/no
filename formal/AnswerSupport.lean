@@ -1,5 +1,6 @@
 import SignedQuery
 import ScalarPropagation
+import AffineProduct
 
 /- Enumerate the decoded scalar statement directly, without consulting
    a search path, a proposed answer or an arithmetic plan. -/
@@ -217,50 +218,237 @@ private theorem allows {q a arg x} (ok : Statement q a)
       simpa [Fact.holds,read,origin] using facts_ok ok _ he
   · simp [domain,fixed,Domain.allows]
 
+-- Expand each factor in its own original coordinate, then follow the
+-- affine forest. Different syntax or variables can have the same root.
+private def factor (q : Query) (f : Forest) (e : Expr) : Option (Nat × View) := do
+  let s ← expand q e false
+  let [(i,b)] := s.terms | failure
+  return (f.root i,(View.mk b s.offset).comp (f.view i))
+
+private theorem factor_ok {q a f e i v} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a)
+    (ok : factor q f e = some (i,v)) : v.eval (read a i) = e.eval a := by
+  obtain ⟨s,hit,h⟩ := Option.bind_eq_some_iff.mp ok
+  split at h <;> try contradiction
+  rename_i j b terms
+  cases h
+  have eq := expand_ok stmt hit
+  have value := congrFun lift j
+  rw [View.comp_eval]
+  change (f.view j).eval (read a (f.root j)) = _ at value
+  rw [value]
+  cases b <;> simp [Sum.eval,signed,View.eval,terms] at eq ⊢ <;> omega
+
+-- A product whose result shares one of its roots can be shifted to
+-- compare with a constant, whether or not the other factor is shared.
+private def aligned (i j : Nat) (l r v : View) (t : Atom) (left : Bool) :=
+  if i = j then [(i,Window.linked l r v t.less t.negated left)]
+  else
+    let (a,b) := Window.apart l r v t.less t.negated left
+    [(i,a),(j,b)]
+
+private theorem aligned_ok {a : Assignment} {i j l r v t left k w}
+    (relation : Window.relates (Atom.less t) t.negated left
+      (View.eval l (a i) * View.eval r (a j) - View.eval v (a i)))
+    (hit : (k,w) ∈ aligned i j l r v t left) : Window.allows w (a k) := by
+  unfold aligned at hit
+  split at hit
+  · next eq =>
+    subst j
+    simp at hit
+    obtain ⟨rfl,rfl⟩ := hit
+    exact Window.linked_ok _ _ _ _ _ _ _ relation
+  · have ok := Window.apart_ok l r v _ _ _ _ _ relation
+    simp at hit
+    rcases hit with ⟨rfl,rfl⟩ | ⟨rfl,rfl⟩
+    · exact ok.1
+    · exact ok.2
+
+private def productHints (q : Query) (f : Forest) (t : Atom) (left : Bool)
+    (out : Domain) (other : Expr) : Expr → List (Nat × Window)
+  | .bin .mul x y =>
+    match factor q f x with
+    | none => []
+    | some (i,l) =>
+      match factor q f y with
+      | none => []
+      | some (j,r) =>
+        let plain := if i = j then [(i,Window.product l r out)] else []
+        match factor q f other with
+        | some (k,v) =>
+          if k = i then aligned i j l r v t left
+          else if k = j then aligned j i r l v t left else plain
+        | none => plain
+  | _ => []
+
+private theorem productHints_ok {q a f t left out other e k w} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a) (valid : Domain.allows out (Expr.eval a e))
+    (relation : Window.relates (Atom.less t) t.negated left (e.eval a - Expr.eval a other))
+    (ok : (k,w) ∈ productHints q f t left out other e) : w.allows (read a k) := by
+  unfold productHints at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i _ i l hx _ j r hy
+  have p := factor_ok stmt lift hx
+  have q' := factor_ok stmt lift hy
+  have plain (hit : (k,w) ∈ if i = j then [(i,Window.product l r out)] else []) :
+      w.allows (read a k) := by
+    split at hit <;> try contradiction
+    next h =>
+      simp at hit
+      obtain ⟨rfl,rfl⟩ := hit
+      subst j
+      rw [Window.product_iff,p,q']
+      exact ⟨valid.1,valid.2.1⟩
+  dsimp only at ok
+  split at ok
+  · next m v hv =>
+    have z := factor_ok stmt lift hv
+    simp only [Expr.eval,Op.eval,← p,← q',← z] at relation
+    split at ok
+    · next eq => subst m; exact aligned_ok relation ok
+    split at ok
+    · next eq =>
+      subst m
+      rw [Int.mul_comm] at relation
+      exact aligned_ok relation ok
+    · exact plain ok
+  · exact plain ok
+
+private structure Restrictions where
+  hull : Domain := ⟨none,none,[]⟩
+  gaps : Gaps := []
+
+private abbrev Cuts := Std.HashMap Nat Restrictions
+
+private def lookup (cuts : Cuts) (i : Nat) : Restrictions := cuts[i]?.getD {}
+
+private def insert (cuts : Cuts) (hint : Nat × Window) : Cuts :=
+  let (i,w) := hint
+  let old := lookup cuts i
+  let gaps := if w.gap.width = 0 then old.gaps else old.gaps.insert w.gap
+  cuts.insert i ⟨bounds [old.hull,w.hull],gaps⟩
+
+private def Permits (cuts : Cuts) (a : Array Int) :=
+  ∀ i, (lookup cuts i).hull.allows (read a i) ∧ (lookup cuts i).gaps.allows (read a i)
+
+private theorem noCuts (a : Array Int) : Permits ∅ a := by
+  intro i
+  simp [lookup,Domain.allows,Gaps.allows,Gaps.encode,Gaps.decode]
+
+private theorem insert_ok {a cuts i w} (old : Permits cuts a)
+    (valid : Window.allows w (read a i)) : Permits (insert cuts (i,w)) a := by
+  intro j
+  simp only [lookup,insert,Std.HashMap.getElem?_insert]
+  split
+  · next eq =>
+    obtain rfl := beq_iff_eq.mp eq
+    refine ⟨bounds_ok ?_,?_⟩
+    · rw [List.forall_mem_cons,List.forall_mem_cons]
+      exact ⟨(old i).1,valid.1,by simp⟩
+    · dsimp only
+      split
+      · exact (old i).2
+      · exact Gaps.insert_ok (old i).2 valid.2
+  · exact old j
+
+private def hints (q : Query) (f : Forest) (bound : ScalarBounds.Table) (t : Atom) :=
+  let (l,r) := ScalarBounds.targets q bound t
+  productHints q f t true l t.right t.left ++ productHints q f t false r t.left t.right
+
+private def restrictions (q : Query) (f : Forest) (bound : ScalarBounds.Table) :=
+  (q.atoms.toList.flatMap (hints q f bound)).foldl insert ∅
+
+private theorem restrictions_ok {q a f} (stmt : Statement q a)
+    (lift : Forest.lift f (read a) = read a) :
+    Permits (restrictions q f (ScalarBounds.infer q (domain (facts q)))) a := by
+  have run (xs : List (Nat × Window)) (cuts : Cuts) (init : Permits cuts a)
+      (good : ∀ p ∈ xs, p.2.allows (read a p.1)) : Permits (xs.foldl insert cuts) a := by
+    induction xs generalizing cuts with
+    | nil => exact init
+    | cons p xs ih =>
+      obtain ⟨h,more⟩ := List.forall_mem_cons.mp good
+      exact ih _ (insert_ok init h) more
+  apply run _ _ (noCuts a)
+  rintro ⟨i,w⟩ mem
+  obtain ⟨t,ht,hit⟩ := List.mem_flatMap.mp mem
+  have valid := ScalarBounds.targets_ok stmt (allows stmt) (Array.mem_toList_iff.mp ht)
+  have signs : Window.relates t.less t.negated true (t.left.eval a - t.right.eval a) ∧
+      Window.relates t.less t.negated false (t.right.eval a - t.left.eval a) := by
+    have truth := stmt.2.2 t (Array.mem_toList_iff.mp ht)
+    cases lt : t.less <;> cases neg : t.negated <;>
+      simp [Atom.holds,Window.relates,lt,neg] at truth ⊢ <;> omega
+  simp only [hints,List.mem_append] at hit
+  rcases hit with yes | yes
+  · exact productHints_ok stmt lift valid.1 signs.1 yes
+  · exact productHints_ok stmt lift valid.2 signs.2 yes
+
+-- Return the new root interval to the original coordinate before
+-- propagating to other fields in the relation.
+private def refineDomain (s : ScalarBounds.Table) (f : Forest) (cuts : Cuts) (arg : Arg) :=
+  let original := ScalarBounds.atSlot s arg.origin
+  let restricted := lookup cuts (f.root arg.origin)
+  bounds [original,restricted.hull.pull (f.view arg.origin).inverse]
+
 private structure Column where
   root : Nat
   view : View
+  gaps : Gaps
   bounds : Domain
 
-private def column (bound : ScalarBounds.Table) (f : Forest) (arg : Arg) : Column :=
-  let v := f.view arg.origin
-  ⟨f.root arg.origin,v,(ScalarBounds.atSlot bound arg.origin).pull v⟩
+private def Column.value (c : Column) (r : Int) := c.view.eval (c.gaps.decode r)
+private def Column.index (c : Column) (x : Int) := c.gaps.encode (c.view.inverse.eval x)
 
-private def layout (q : Query) :=
-  let es := facts q
-  let bound := ScalarBounds.infer q (domain es)
-  q.args.toList.map (column bound (es.foldl (join q.args.size) start))
+@[simp] private theorem Column.roundtrip (c : Column) (r : Int) :
+    c.index (c.value r) = r := by simp [index,value]
+
+private def column (bound : ScalarBounds.Table) (f : Forest) (cuts : Cuts) (arg : Arg) : Column :=
+  let i := f.root arg.origin
+  let v := f.view arg.origin
+  let gaps := (lookup cuts i).gaps
+  ⟨i,v,gaps,gaps.project ((ScalarBounds.atSlot bound arg.origin).pull v)⟩
+
+private def arrange (q : Query) (bound : ScalarBounds.Table) (f : Forest) (cuts : Cuts) :=
+  q.args.toList.map (column bound f cuts)
 
 private def restore (cs : List Column) (r : Assignment) :=
-  cs.map fun c => c.view.eval (r c.root)
+  cs.map fun c => c.value (r c.root)
 
-private theorem layout_ok {q a} (ok : Statement q a) :
-    ∃ r : Assignment, restore (layout q) r = a.toList ∧
-      ∀ c ∈ layout q, c.bounds.allows (r c.root) := by
-  have lift := represents ok
-  let r := read a
-  let f := (facts q).foldl (join q.args.size) start
-  have value (arg : Arg) (x : Int) (h : (arg,x) ∈ q.args.zip a) :
-      (f.view arg.origin).eval (r (f.root arg.origin)) = x := by
-    change ((facts q).foldl (join q.args.size) start).lift r arg.origin = _
-    rw [lift,read]
-    exact congrArg (·.getD 0) (ok.2.1 _ h).2.1
+private theorem observed {q a f} (ok : Statement q a)
+    (lift : Forest.lift f (read a) = read a) {arg x} (h : (arg,x) ∈ q.args.zip a) :
+    (f.view arg.origin).eval (read a (f.root arg.origin)) = x := by
+  change f.lift (read a) arg.origin = _
+  rw [lift,read]
+  exact congrArg (·.getD 0) (ok.2.1 _ h).2.1
+
+private def Complete (cs : List Column) (a : Array Int) :=
+  ∃ r : Assignment, restore cs r = a.toList ∧ ∀ c ∈ cs, c.bounds.allows (r c.root)
+
+private theorem arrange_ok {q a f cuts s} (ok : Statement q a)
+    (lift : Forest.lift f (read a) = read a) (valid : Permits cuts a)
+    (inside : ∀ {arg x}, (arg,x) ∈ q.args.zip a → (ScalarBounds.atSlot s arg.origin).allows x) :
+    Complete (arrange q s f cuts) a := by
+  let r := fun i => (lookup cuts i).gaps.encode (read a i)
   let pairs := (q.args.zip a).toList
   have left : pairs.map Prod.fst = q.args.toList := by
     simp [pairs,List.map_fst_zip,ok.1]
   have right : pairs.map Prod.snd = a.toList := by
     simp [pairs,List.map_snd_zip,ok.1]
   refine ⟨r,?_,?_⟩
-  · rw [restore,layout,← left,← right,List.map_map,List.map_map]
+  · rw [restore,arrange,← left,← right,List.map_map,List.map_map]
     apply List.map_congr_left
-    exact fun y hy => value y.1 y.2 (Array.mem_toList_iff.mp hy)
-  · rw [layout,← left,List.map_map,List.forall_mem_map]
+    intro y hy
+    dsimp only [Function.comp,Column.value,column,r]
+    rw [Gaps.decode_encode (valid _).2]
+    exact observed ok lift (Array.mem_toList_iff.mp hy)
+  · rw [arrange,← left,List.map_map,List.forall_mem_map]
     intro y hy
     have h : (y.1,y.2) ∈ q.args.zip a := Array.mem_toList_iff.mp hy
+    apply Gaps.project_ok _ (valid _).2
     apply (Domain.transport ..).mpr
-    dsimp [Function.comp,column]
-    rw [value y.1 y.2 h]
-    exact ScalarBounds.infer_ok ok (allows ok) h
+    rw [observed ok lift h]
+    exact inside h
 
 private def roots (cs : List Column) :=
   (Std.HashSet.ofList (cs.map Column.root)).toList.mergeSort
@@ -366,6 +554,39 @@ private def charge (n : Nat) (b : Nat × Int × Int) :=
 private def fits (q : Query) (boxes : List (Nat × Int × Int)) : Bool :=
   decide (boxes.foldl charge q.args.size ≤ 65536)
 
+-- Keep the public rank order of every existing finite box. When the
+-- box is incomplete or excessive, use the affine product restrictions.
+private def layout (q : Query) :=
+  let es := facts q
+  let s := ScalarBounds.infer q (domain es)
+  let f := es.foldl (join q.args.size) start
+  let plain := arrange q s f ∅
+  if ((roots plain).mapM (box plain)).any (fits q) then plain
+  else
+    let cuts := restrictions q f s
+    let stronger := ScalarBounds.infer q (refineDomain s f cuts)
+    arrange q stronger f cuts
+
+private theorem layout_length (q : Query) : (layout q).length = q.args.size := by
+  simp only [layout]
+  split <;> simp [arrange]
+
+private theorem layout_ok {q a} (ok : Statement q a) : Complete (layout q) a := by
+  have lift := represents ok
+  have inside := @ScalarBounds.infer_ok _ _ _ ok (allows ok)
+  simp only [layout]
+  split
+  · exact arrange_ok ok lift (noCuts a) inside
+  have permitted := restrictions_ok ok lift
+  refine arrange_ok ok lift permitted (ScalarBounds.infer_ok ok ?_)
+  intro arg x mem
+  apply bounds_ok
+  rw [List.forall_mem_cons,List.forall_mem_cons]
+  refine ⟨inside mem,?_,by simp⟩
+  apply (Domain.transport ..).mpr
+  rw [← observed ok lift mem,View.cancel]
+  exact (permitted _).1
+
 def candidates (q : Query) : Option (List (List Int)) := do
   let cs := layout q
   let boxes ← (roots cs).mapM (box cs)
@@ -379,7 +600,7 @@ private theorem restore_distinct {cs pub bs} (found : (roots pub).mapM (box cs) 
   rintro r s ⟨i,mem,ne⟩ eq
   obtain ⟨c,hc,rfl⟩ := has_root.mp mem
   have agree := List.map_inj_left.mp eq c hc
-  exact ne (by simpa using congrArg c.view.inverse.eval agree)
+  exact ne (by simpa using congrArg c.index agree)
 
 private theorem restore_mem {cs pub bs} {r : Assignment}
     (found : (roots pub).mapM (box cs) = some bs)
@@ -436,7 +657,7 @@ private theorem selected (cs : List Column) (mask : List Bool) (r : Assignment) 
 -- Invert the public coordinates once per key. The final check also
 -- rejects a supplied key whose multiple observations disagree.
 private def recover (cs : List Column) (key : List Int) : Row :=
-  (cs.zip key).foldr (fun (c,x) r => r.insert c.root (c.view.inverse.eval x)) ∅
+  (cs.zip key).foldr (fun (c,x) r => r.insert c.root (c.index x)) ∅
 
 private theorem recover_ok (cs : List Column) (r : Assignment) (i : Nat) :
     (recover cs (restore cs r))[i]? = if i ∈ roots cs then some (r i) else none := by
@@ -444,7 +665,7 @@ private theorem recover_ok (cs : List Column) (r : Assignment) (i : Nat) :
   | nil => simp [recover,has_root]
   | cons c cs ih =>
     change ((recover cs (restore cs r)).insert c.root
-      (c.view.inverse.eval (c.view.eval (r c.root))))[i]? = _
+      (c.index (c.value (r c.root))))[i]? = _
     rw [Std.HashMap.getElem?_insert,ih]
     by_cases h : c.root = i <;> simp [h,has_root]
 
@@ -789,7 +1010,7 @@ theorem independent_ok {q mask rows} (ok : independent q mask = some rows) :
   obtain ⟨seed,mem,hit⟩ := List.mem_map.mp cover
   refine ⟨seed,mem,?_,hit⟩
   obtain ⟨s,_,rfl⟩ := List.mem_map.mp mem
-  simp [restore,layout,stmt.1]
+  simp [restore,layout_length,stmt.1]
 
 def Projection.index (ks : Array (List Int)) (witness : List Int → Option (List Int)) :
     Projection :=

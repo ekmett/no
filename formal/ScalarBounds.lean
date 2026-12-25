@@ -263,11 +263,41 @@ private theorem root_bound {n lo hi : Nat} (h : n < hi*hi) :
 termination_by hi - lo
 decreasing_by all_goals omega
 
+private theorem root_low {n lo hi : Nat} (h : lo*lo ≤ n) :
+    root n lo hi * root n lo hi ≤ n := by
+  rw [root]
+  split
+  · dsimp only
+    split
+    · exact root_low (by assumption)
+    · exact root_low h
+  · exact h
+termination_by hi - lo
+decreasing_by all_goals omega
+
+def radius (n : Int) : Int := root n.toNat 0 (n.toNat+1)
+
+theorem radius_iff (x : Int) {n : Int} (pos : 0 ≤ n) :
+    x*x ≤ n ↔ -radius n ≤ x ∧ x ≤ radius n := by
+  have cap : n.toNat < (n.toNat+1)*(n.toNat+1) :=
+    Nat.lt_of_lt_of_le (Nat.lt_succ_self _) (Nat.le_mul_of_pos_right _ (by omega))
+  rw [← Int.natAbs_mul_self]
+  unfold radius
+  constructor
+  · intro bound
+    have := Nat.mul_self_lt_mul_self_iff.mp
+      (Nat.lt_of_le_of_lt (show x.natAbs*x.natAbs ≤ n.toNat by omega) (root_bound (lo:=0) cap))
+    omega
+  · intro bound
+    have h : x.natAbs ≤ root n.toNat 0 (n.toNat+1) := by omega
+    have := Nat.le_trans (Nat.mul_le_mul h h) (root_low (by simp))
+    omega
+
 private def squareInverse (out : Domain) : Domain :=
   match out.high with
   | none => ⟨none,none,[]⟩
   | some h =>
-    let cap : Int := root h.toNat 0 (h.toNat+1)
+    let cap := radius h
     if h < 0 ∨ cap*cap < out.low.getD 0 then empty else ⟨some (-cap),some cap,[]⟩
 
 private theorem squareInverse_ok (ok : out.allows (x*x)) : (squareInverse out).allows x := by
@@ -275,27 +305,26 @@ private theorem squareInverse_ok (ok : out.allows (x*x)) : (squareInverse out).a
   split
   · simp [Domain.allows]
   rename_i h hh
-  have upper := ok.2.1 h hh
-  rw [← Int.natAbs_mul_self] at upper
-  have lt : h.toNat < (h.toNat+1)*(h.toNat+1) :=
-    Nat.lt_of_lt_of_le (Nat.lt_succ_self _) (Nat.le_mul_of_pos_right _ (by omega))
-  have bound : x.natAbs ≤ root h.toNat 0 (h.toNat+1) :=
-    Nat.le_of_lt_succ (Nat.mul_self_lt_mul_self_iff.mp
-      (Nat.lt_of_le_of_lt (by omega) (root_bound (lo := 0) lt)))
+  have high := ok.2.1 h hh
+  have nonneg : 0 ≤ x*x := by rw [← Int.natAbs_mul_self]; omega
+  have pos : 0 ≤ h := by omega
+  have bound := (radius_iff x pos).mp high
+  have lower : out.low.getD 0 ≤ x*x := by
+    have := ok.1
+    cases e : out.low <;> simp [e] at this ⊢
+    · exact nonneg
+    · exact this
   dsimp only
   split
-  · have lower : out.low.getD 0 ≤ x*x := by
-      have := ok.1
-      cases e : out.low <;> simp [e] at this ⊢
-      · rw [← Int.natAbs_mul_self]
-        omega
-      · exact this
+  · have := Nat.mul_le_mul (show x.natAbs ≤ (radius h).natAbs by omega)
+        (show x.natAbs ≤ (radius h).natAbs by omega)
     rw [← Int.natAbs_mul_self] at lower
-    have big := Int.ofNat_le.mpr (Nat.mul_le_mul bound bound)
-    rw [Int.natCast_mul (root _ _ _)] at big
+    rename_i gap
+    rw [← Int.natAbs_mul_self] at gap
     omega
-  · simp [Domain.allows]
-    omega
+  · simp [Domain.allows,bound]
+
+#print axioms radius_iff
 
 private def half (out : Domain) : Domain :=
   ⟨out.low.map (fun z => -((-z)/2)),out.high.map (fun z => z/2),[]⟩

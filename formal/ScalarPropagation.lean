@@ -282,9 +282,9 @@ def infer (q : Query) (seed : Arg → Domain) : Table :=
   if s.toList.all (fun (_,d) => d.low.isSome && d.high.isSome) then s
   else run q (listen q) q.atoms.toList.attach s
 
-theorem infer_ok {q a seed} (stmt : Statement q a)
-    (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x)
-    {arg x} (mem : (arg,x) ∈ q.args.zip a) : (atSlot (infer q seed) arg.origin).allows x := by
+private theorem infer_good {q a seed} (stmt : Statement q a)
+    (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x) :
+    Good (infer q seed) a := by
   have empty : Good ∅ a := by simp [Good,atSlot,top,Domain.allows]
   have seeded : Good (q.args.toList.foldl
       (fun acc arg => narrow acc arg.origin (seed arg)) (∅ : Table)) a := by
@@ -297,13 +297,30 @@ theorem infer_ok {q a seed} (stmt : Statement q a)
     have pair := Array.mem_toList_iff.mp hit
     have val : a[v.origin]? = some z := (stmt.2.1 _ pair).2.1
     exact narrow_ok good (by rw [val]; exact initial pair)
-  have valid : Good (infer q seed) a := by
-    simp only [infer]
-    split
-    · exact seeded
-    · exact run_ok stmt seeded _ _
-  have val : a[arg.origin]? = some x := (stmt.2.1 _ mem).2.1
-  simpa only [val,Option.getD_some] using valid arg.origin
+  simp only [infer]
+  split
+  · exact seeded
+  · exact run_ok stmt seeded _ _
 
+theorem infer_ok {q a seed} (stmt : Statement q a)
+    (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x)
+    {arg x} (mem : (arg,x) ∈ q.args.zip a) : (atSlot (infer q seed) arg.origin).allows x := by
+  have val : a[arg.origin]? = some x := (stmt.2.1 _ mem).2.1
+  simpa only [val,Option.getD_some] using infer_good stmt initial arg.origin
+
+-- Read the consequences for either endpoint of a relation, including
+-- expressions whose value has no dedicated column in the census.
+def targets (q : Query) (s : Table) (t : Atom) :=
+  exchange t.less t.negated (range q s t.left) (range q s t.right)
+
+theorem targets_ok {q a seed} (stmt : Statement q a)
+    (initial : ∀ {arg x}, (arg,x) ∈ q.args.zip a → Domain.allows (seed arg) x)
+    {t} (mem : t ∈ q.atoms) :
+    let ab := targets q (infer q seed) t
+    ab.1.allows (t.left.eval a) ∧ ab.2.allows (t.right.eval a) := by
+  have good := infer_good stmt initial
+  exact exchange_ok (range_ok stmt good t.left) (range_ok stmt good t.right) (stmt.2.2 t mem)
+
+#print axioms targets_ok
 #print axioms infer_ok
 end No.ScalarBounds

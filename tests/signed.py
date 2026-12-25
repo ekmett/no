@@ -158,6 +158,21 @@ with tempfile.TemporaryDirectory() as tmp:
     reject_graph(original + "decide\n")
     assert run(*link) == claim
 
+    # Parentheses preserve the sign of a source literal. Replacing
+    # signed zero by natural zero changes only the typed declaration.
+    signed = "origin : nat -> type = x => not (lt x (-0)). %query origin _."
+    source.write_text(signed)
+    folder = work / "origin"
+    ring, opened, _ = prove(folder, source, "8", "origin", (0,))
+    graph = folder / "graph"
+    source.write_text(signed.replace("(-0)", "-0"))
+    link = (lean, "--link-signed", "8", source, ring, opened)
+    assert run(*link, graph) == run(*link)
+    source.write_text(signed.replace("(-0)", "0"))
+    run(*link)
+    run(check, "--verify-proof", graph, source, reject=True)
+    run(*link, graph, reject=True)
+
     # Two witnesses give the same LF answer. Each valid graph must
     # open only the record carrying its own hidden input.
     square = "square : int -> type = z => lt z 10. %query square (int_mul X X)."

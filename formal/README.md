@@ -1314,6 +1314,24 @@ be zero. An explicit `ne x 0` can establish this even if the interval for
 `x` spans both signs. With no such constraint `X * 0` can have infinitely
 many preimages of a single value.
 
+If the ordinary affine box is already finite and within budget, its
+ranks stay unchanged. Otherwise the checker looks for products whose
+factors are [views of one representative](AffineProduct.lean). In the
+first factor's coordinate `x`, the second is `±(x−u)`. Completing the
+square gives `(2x−u)² = u² ± 4z` for a product `z`. Integer square roots
+and inward division by two give the exterior endpoints and the open
+interval to omit. A separate comparison can supply each endpoint.
+Reflection exchanges the roles of upper and lower bounds.
+
+For example, `x(x−u) = 0` with `u = 2²⁷⁰ + 1` has two possible inputs.
+The [gap map](Gap.lean) puts those inputs at adjacent ranks without
+visiting the integers between them. Multiple gaps may overlap.
+`Gaps.restore_iff` shows how to recover a retained rank from a signed
+view of its original value. The checker sends exterior bounds back
+through the inverse view for other comparisons to use. If the product
+is compared with a third view, the checker can also remove its slope.
+For example, `xy = x + 6` becomes `x(y−1) = 6`.
+
 Each independent class, including every hidden input, needs finite
 endpoints after transport. The analysis can still miss a bound.
 To limit growth under repeated squaring, the analysis forgets derived
@@ -2001,6 +2019,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.CurrentSweep.frame, captured and columns](CurrentSweep.lean) | Filling compact inputs at first use and computing affine results in physical slots gives the accepted live reads and the selected column in either layout. | [Current tape](../proof/src/tape.rs) and [live comparison](SlotCases.lean) |
 | [No.SparseSweep.prefix_replay, cursor and checked](SparseSweep.lean) | Checked compact inputs yield the exact old affine prefix and a single log whose reverse consumption clears all adjoints and gives the weighted current column in either layout. | [Scratch and product comparison](../proof/src/tape/slot_tests.rs) |
 | [No.ResidualSweep.streamed_opening](ResidualSweep.lean) | The reverse sweep propagates through omitted definitions without consuming row weights and evaluates the residual column interpolant. | [Live weights](../proof/src/tape.rs) |
+| [No.AffineView.Window.ranked_iff](AffineProduct.lean) and [No.AffineView.Gaps.restore_iff](Gap.lean) | Signed product bounds select the exact ordered intervals of a shared representative. Removing open gaps preserves the original witness coordinates. | [Scalar answer enumeration](#enumerating-bounded-scalar-answers) |
 | [No.AffineView.Domain.transport, observe and reconstruct](AffineView.lean) | Signed translations and reflections preserve the original assignments under domain transport and reconstruction. Relocated observations use the inverse view. | [Affine search](../src/affine.rs) |
 | [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/field/deep.rs) |
 | [No.Fri.complete](Fri.lean) | For every list of r challenges, a polynomial of degree below 2^r folds to a constant. | [Radix-two folds](../proof/src/field/fri.rs) |
