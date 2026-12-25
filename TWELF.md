@@ -180,6 +180,23 @@ but both yield the explicit proof `ofLit`. Equal interpretations alone
 cannot establish LF conversion or typing. The STLC instance separately
 proves that the new evidence is canonical at the required indices.
 
+In an open linear context, the function receives the caller's budget
+and the argument receives exactly the function's residual. The third
+premise starts from the caller's original budget because its evidence
+substitutes the first two answers. It leaves exactly the same levels as
+the parent application. [The resource law](formal/HoasSubstitution.lean)
+characterizes each remaining level. Its input bit must have been live,
+and its object variable must occur zero times in the checked term.
+
+For example, `(λh. λx. f (h x)) (λy. g y)` consumes `f` and then `g`.
+In four repeated blocks with proof levels `7, 5, 3, 1`, start with
+`7, 5, 3` live. The function leaves `5, 3` and the application leaves
+`3`. The already spent level `1` stays unavailable. Under both `x` and
+`y`, the proof of `g` has de Bruijn index 6. Missing a block shift gives
+index 4, captures `f` and attempts to spend it twice. The [open request
+theorem](formal/HoasPremise.lean) uses the supplied evaluation and typing
+of the substituted term to justify its canonical input.
+
 ## What runs today
 
 [LF resolution](src/relational.rs) carries one substitution across
@@ -275,9 +292,9 @@ that inclusion transports the caller's prefix. It assumes the individual
 block matching judgments. This is a conservative world check. It uses
 literal inclusion of block names and direct family heads. It does not
 infer subordination, prune irrelevant hypotheses or prove coverage
-of local assumptions. The examples ask for evaluation and preservation
-in the empty world, even though the separate Lean model admits open
-object terms.
+of arbitrary local assumptions. The examples declare an empty world
+for preservation. The [repeated-block variant](#preservation-under-a-repeated-block)
+uses the same signatures in open contexts.
 
 ## Descent on derivations
 
@@ -442,7 +459,7 @@ done
 ```
 
 The [projection](src/core/schedule.rs) uses the checked mode, declared
-empty world, structural order and frozen constructor families. It
+world, structural order and frozen constructor families. It
 records all erased parameters, all direct unrestricted recursive calls
 in telescope order, their full argument lists and the conclusion. Each
 parameter keeps its original level even across a premise proof. The
@@ -564,6 +581,50 @@ answers. The generic `--recursive` test still requires direct inheritance.
 The normalized interpretation uses the substitution laws of the canonical
 STLC model, and the source link still depends on regenerating the LF
 projection.
+
+## Preservation under a repeated block
+
+Use the existing `bind` block as the world for all three judgments.
+The standalone `%covers` directive checks empty worlds only, so omit it
+from these variants and check the complete normalized schedule instead.
+
+```sh
+d=$(mktemp -d)
+for name in stlc linear-stlc; do
+  sed -e 's/%worlds () (eval/%worlds (bind) (eval/' -e '/^%covers /d' \
+    "examples/$name.no" > "$d/input.no"
+  target/release/no --schedule pres "$d/input.no" > "$d/plan"
+  formal/.lake/build/bin/no-lean --schedule "$d/plan" --normalized
+done
+```
+
+The projection checks that the relation and all constructor families
+it splits share exactly one declared block. It records the implicit
+index domains, the erased type parameter and the two local declarations.
+[OpenBlocks.lean](formal/OpenBlocks.lean) checks the telescope against
+the typing constructor's grade, instantiates it at every type in the
+context and proves that the world checker accepts the resulting fields.
+The type parameter is supplied by the prefix. Each block contributes
+an erased object and its adjacent typing hypothesis.
+
+A local typing proof is a possible input to `of`. It types a variable,
+and the projected evaluation constructors cannot evaluate a bare
+variable. [Joint inversion](formal/HoasTyping.lean) therefore excludes
+that case at an evaluated head and its immediate subcalls. A lambda body
+can still capture ambient hypotheses.
+
+The same [normalized theorem](formal/Normalized.lean) now covers any
+number of these blocks. In the linear interpretation the function
+typing receives the initial budget and the argument receives the
+function's residual. The substituted typing and the final answer both
+leave precisely the levels left by the parent. A level remains exactly
+when it was initially available and the input term does not use it.
+The [two-block checks](tests/schedule.py) capture the typing of `f`
+inside a lambda and reserve `y` for a later application.
+
+An empty declaration still selects the closed theorem. Mixed blocks,
+local evaluation rules and arbitrary user-defined worlds remain outside
+the normalized interpretation.
 
 ## Totality of a typed rule tree
 

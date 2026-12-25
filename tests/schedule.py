@@ -106,6 +106,67 @@ def check_transport(schedule):
     assert "conditional on canonical typing" not in report
 
 
+def open_world(original, demand):
+    # A partial reduction under two complete blocks. The closure captures
+    # hf while the final application still needs hy.
+    source_text = replace(original, "%worlds () (eval", "%worlds (bind) (eval")
+    source_text = replace(source_text, "%covers pres +E +D -Result.", "")
+    grade = "1" if demand == "linear" else "w"
+    context = (f"pi (0 y : tm) ({grade} hy : of y base) "
+               f"(0 f : tm) ({grade} hf : of f (arr base base)).")
+    before = f"""
+        inputUnder : {context}
+          of (app (app id (lam (x => app f x))) y) base =
+          y hy f hf => ofApp (ofApp (ofLam (z hz => hz)) (ofLam (x hx => ofApp hf hx))) hy.
+        """
+    after = f"""
+        answerUnder : {context}
+          of (app (lam (x => app f x)) y) base =
+          y hy f hf => ofApp (ofLam (x hx => ofApp hf hx)) hy.
+        """
+    source.write_text(source_text + before + after)
+    evidence = root / "open.proof"
+    evidence.write_text(run(no, "--proof", source))
+    run(no, "--verify-proof", evidence, source)
+    for action in ("--coverage", "--output-coverage"):
+        run(no, action, "pres", source, reject=True)
+    text = run(no, "--schedule", "pres", source)
+    validate(text, reject=True)
+    validate(text, mode="--recursive", reject=True)
+    assert f"open {demand}" in validate(text, mode="--normalized")
+
+    # The proof must refer to its own erased object and external type.
+    header = next(line for line in text.splitlines() if line.startswith("world "))
+    parameter, obj, proof = [line for line in text.splitlines() if line.startswith("local ")]
+    qty = "many" if grade == "1" else "1"
+    for old, new in [
+        (header, replace(header, " 1 ", " 0 ")),
+        (parameter, parameter.rsplit(" ", 1)[0] + " " + obj.split()[-1]),
+        (obj, replace(obj, " 0 ", " 1 ")),
+        (proof, " ".join(proof.split()[:2] + [qty] + proof.split()[3:])),
+        (proof, replace(proof, "v1 v0", "v0 v1")),
+        (proof, replace(proof, "v1 v0", "v2 v0")),
+    ]:
+        validate(replace(text, old, new), mode="--normalized", reject=True)
+
+    renamed = source_text.replace("bind", "contextBlock")
+    source.write_text(renamed)
+    validate(run(no, "--schedule", "pres", source), mode="--normalized")
+
+    # Ordinary evidence can use hy twice while ignoring hx. Linear
+    # evidence cannot do either, even when the type mentions the same y.
+    capture = after.replace("app f x", "app f y").replace("ofApp hf hx", "ofApp hf hy")
+    source.write_text(source_text + before + capture)
+    run(no, "--schedule", "pres", source, reject=demand == "linear")
+
+    # A caller world alone cannot grant the input axes a new hypothesis.
+    rogue = "%block foreign : block {0 x : tm}.\n%worlds (foreign) (eval"
+    for world in (rogue, rogue.replace("(foreign)", "(bind | foreign)")):
+        source.write_text(replace(source_text, "%worlds (bind) (eval", world))
+        run(no, "--proof", source)
+        run(no, "--schedule", "pres", source, reject=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
@@ -116,7 +177,8 @@ with tempfile.TemporaryDirectory() as tmp:
         report = validate(schedule)
         check_transport(schedule)
         demand = "linear" if name == "linear-stlc" else "ordinary"
-        assert demand in validate(schedule, mode="--normalized")
+        assert f"closed {demand}" in validate(schedule, mode="--normalized")
+        open_world(original, demand)
         source.write_text(replace(original, "(ofLam d) (ofLam d)", "(ofLam d) (ofLam f)"))
         run(no, "--schedule", "pres", source, reject=True)
         grade = "1" if name == "linear-stlc" else "w"

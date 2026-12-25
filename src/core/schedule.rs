@@ -12,8 +12,57 @@ fn levels(inst: &Instance) -> HashMap<Id, usize> {
         .collect()
 }
 
+fn context(
+    e: &mut Elab<'_>,
+    m: &Matrix,
+    goal: &Instance,
+    output: Id,
+    text: &mut String,
+    names: &mut Names,
+) -> Result<(), String> {
+    let mut axes = vec![output];
+    for &i in &m.split {
+        axes.push(
+            e.k.rigid_head(goal.slots[i].domain)
+                .ok_or("expected an indexed input family")?,
+        );
+    }
+    let Some((name, count, mut telescope)) = e.k.schedule_block(m.family, &axes)? else {
+        return Ok(());
+    };
+    // Project the hidden input domains and the actual block in separate
+    // namespaces. The block parameter is scoped before the local fields.
+    let tag = format!("world {name} {count}");
+    let indices: Vec<_> = goal
+        .slots
+        .iter()
+        .filter(|s| s.binder == Binder::Implicit)
+        .map(|s| s.domain)
+        .collect();
+    row(e.k, &tag, &indices, &mut levels(goal), text, names, true)?;
+    let mut vars = HashMap::new();
+    while let Pi(q, domain, body, _) = e.k.node(telescope) {
+        let i = vars.len();
+        row(
+            e.k,
+            &format!("local {i} {}", q.name()),
+            &[domain],
+            &mut vars,
+            text,
+            names,
+            true,
+        )?;
+        let x = e.fresh(m.family, i);
+        vars.insert(x, i);
+        telescope = e.k.subst(body, x)?;
+    }
+    Ok(())
+}
+
 pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
-    let m = matrix(k, name, None)?;
+    let relation = k.lookup(name)?;
+    let (inputs, split) = k.coverage_inputs(relation, None)?;
+    let m = constructor_axes(k, relation, inputs, split)?;
     let order = k
         .descent_input(m.family)
         .ok_or("schedule needs a structural descent order")?;
@@ -50,6 +99,7 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
             true,
         )?;
     }
+    context(&mut e, &m, &goal, family, &mut text, &mut names)?;
     // Project exactly the recursive fields of the frozen input constructors.
     // A hypothetical field keeps its graded telescope. Its local variables
     // are fresh above the shared variables of all constructor axes.

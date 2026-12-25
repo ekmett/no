@@ -160,6 +160,15 @@ fn matrix(k: &mut Kernel, name: &str, dirs: Option<&[Direction]>) -> Result<Matr
     if !k.empty_world(family) {
         return Err("coverage requires a declared empty world".into());
     }
+    constructor_axes(k, family, inputs, split)
+}
+
+fn constructor_axes(
+    k: &mut Kernel,
+    family: Id,
+    inputs: Vec<usize>,
+    split: Vec<usize>,
+) -> Result<Matrix, String> {
     let rules = k.frozen_heads(family)?;
     let mut axes = Vec::new();
     let mut ty = k.constant_type(family);

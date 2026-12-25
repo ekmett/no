@@ -48,17 +48,31 @@ private def grade : String → Option Kernel.Grade
   | "many" => some .many
   | _ => none
 
+private def readArgument (tag line : String) : Option Argument := do
+  let kind :: j :: q :: xs := line.splitOn " " | failure
+  guard (kind = tag)
+  let [ty] ← readTerms xs | failure
+  return ⟨← number j,← grade q,ty⟩
+
+private def readWorld : List String → Option (Option Schema)
+  | [] => some none
+  | hdr :: rows => do
+    let "world" :: label :: count :: xs := hdr.splitOn " " | failure
+    guard (name label ∧ rows.length ≤ 256)
+    let fields ← rows.mapM (readArgument "local")
+    let n ← number count
+    guard (n < fields.length)
+    guard (fields.zipIdx.all fun (slot,i) => slot.level == i &&
+      (i ≥ n || decide (slot.grade = .zero)) && (vars slot.domain).all (· < i))
+    return some ⟨label,← readTerms xs,n,fields⟩
+
 private def readField (lines : List String) : Option Field := do
   let first :: rest := lines | failure
   let ["field",i,g] := first.splitOn " " | failure
   let last :: args := rest.reverse | failure
   let "domain" :: terms := last.splitOn " " | failure
   let [out] ← readTerms terms | failure
-  let mut binders := []
-  for arg in args do
-    let "arg" :: j :: q :: xs := arg.splitOn " " | failure
-    let [ty] ← readTerms xs | failure
-    binders := Argument.mk (← number j) (← grade q) ty :: binders
+  let binders ← args.reverse.mapM (readArgument "arg")
   return ⟨← number i,← grade g,binders,out⟩
 
 -- Variable-headed applications can occur in a request such as db v dv.
@@ -104,6 +118,8 @@ private def wellFormed (p : Plan) : Bool :=
   let calls := (p.clauses.map fun r => r.calls.length).sum
   calls ≤ 512 && calls * p.choices.length ≤ 4096 && fields.length ≤ 4096 &&
     labels.all name && decide labels.Nodup &&
+    (p.world.all fun b => !labels.contains b.name && b.indices.all (term count true) &&
+      b.telescope.all fun arg => term count true arg.domain) &&
     decide (p.inputs = (List.range p.inputs.length).map P.var) &&
     (p.axes.map Axis.input).contains (.var p.order) &&
     decide (p.axes.map Axis.input).Nodup &&
@@ -134,13 +150,14 @@ def parse (text : String) : Option Plan := do
     let "choice" :: ws := line.splitOn " " | failure
     let [x,ty] ← readTerms ws | failure
     options := (x,ty) :: options
+  let (world,rest) := rest.span (fun l => l.startsWith "world " || l.startsWith "local ")
   let (signatures,rest) := rest.span (fun l => !l.startsWith "clause ")
   let fields := signatures.splitBy (fun _ l => !l.startsWith "field ")
   guard (fields.length ≤ 4096)
   let blocks := rest.splitBy (fun l _ => l != "end")
   guard (names.length + blocks.length + choices.length ≤ 4096)
   let plan := Plan.mk family names (← number pos) input.inputs input.axes y
-    options.reverse (← blocks.mapM readClause) (← fields.mapM readField)
+    options.reverse (← blocks.mapM readClause) (← fields.mapM readField) (← readWorld world)
   guard (wellFormed plan)
   return plan
 

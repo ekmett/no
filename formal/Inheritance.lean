@@ -208,7 +208,7 @@ theorem inherited_input (ok : shapes p = true) (ha : a ∈ p.axes)
 def directCalls (p : Plan) (r : Clause) :=
   r.calls.all fun c => c.inputs.length == p.inputs.length && p.axes.all (inherited p r c)
 
-def closedRequests (p : Plan) := shapes p && p.clauses.all (directCalls p)
+def closedRequests (p : Plan) := p.world.isNone && shapes p && p.clauses.all (directCalls p)
 
 def recursive (p : Plan) := accepts p && closedRequests p
 
@@ -250,7 +250,7 @@ private theorem follow_total {ks cs b} (ok : shapes p = true) (directOk : direct
 theorem complete (ok : recursive p = true) (given : Input p xs) :
     ∃ y : Result p xs, Derives p xs y.val := by
   simp only [recursive,closedRequests,Bool.and_eq_true,List.all_eq_true] at ok
-  obtain ⟨localOk,syntaxOk,directOk⟩ := ok
+  obtain ⟨localOk,⟨_,syntaxOk⟩,directOk⟩ := ok
   induction xs using (measure (rank p)).wf.induction with
   | h xs ih =>
     obtain ⟨r,mem,s,b,root,trace,safe,build⟩ := local_tree localOk syntaxOk given

@@ -101,6 +101,11 @@ private def propose (p : Plan) (a : Axis) (extra : List String) :
   let heads := [(family,"of"),(tm,"tm"),(base,"base"),(arr,"arr"),(literal,"lit"),
     (lambda,"lam"),(apply,"app"),(← Coverage.Schedule.head lit.1,"ofLit"),
     (← Coverage.Schedule.head lam.1,"ofLam"),(← Coverage.Schedule.head app.1,"ofApp")]
+  -- In a repeated world, the third implicit argument identifies the
+  -- type sort. It must not occupy the role of any other constructor.
+  let heads := match p.world.bind (·.indices[2]?) with
+    | some (.symbol tp) => (tp,"tp") :: heads
+    | _ => heads
   let labels := (List.range p.names.length).map fun n =>
     (heads.lookup (2*n)).getD (extra[n]?.getD "")
   return (labels,field.grade)
@@ -129,7 +134,7 @@ private theorem leaf {c : Choice} {s : Sub} (member : c ∈ axis.choices)
   contradiction
 
 private theorem application {c : Choice} {left right : Field} {table : List Raw}
-    {m n a b} (f : Of [] m (.arr a b)) (x : Of [] n a)
+    {Γ m n a b} (f : Of Γ m (.arr a b)) (x : Of Γ n a)
     (member : c ∈ axis.choices)
     (typed : pairOK roles q c left right = true)
     (both : ∀ y ∈ children p c, y = left ∨ y = right)
@@ -153,18 +158,17 @@ private theorem application {c : Choice} {left right : Field} {table : List Raw}
   rw [term,domain] at node
   exact node
 
-theorem canonical_of (ok : typingAxis p axis roles q = true)
-    (table : List Raw) {m a} (d : Of [] m a) :
+private theorem canonical_given (ok : typingAxis p axis roles q = true)
+    (table : List Raw) {Γ m a} (d : Of Γ m a) (given : Γ = [] ∨ ∃ v, Nonempty (Eval m v)) :
     Canonical p axis (quoteOf roles table d)
       (ofType roles (quoteTm roles table m) (quoteTp roles a)) := by
   simp only [typingAxis,Bool.and_eq_true,List.any_eq_true] at ok
   obtain ⟨⟨⟨_,lit⟩,lam⟩,app⟩ := ok
-  suffices go : ∀ {Γ t b}, (h : Of Γ t b) → Γ = [] →
-      Canonical p axis (quoteOf roles table h)
-        (ofType roles (quoteTm roles table t) (quoteTp roles b)) from go d rfl
-  intro Γ t b h ctx
-  induction h with
-  | hyp hit => simp [ctx] at hit
+  induction d with
+  | hyp hit =>
+    rcases given with rfl | ⟨v,⟨e⟩⟩
+    · simp at hit
+    · cases e
   | @lit _ n =>
     obtain ⟨c,mem,condition⟩ := lit
     obtain ⟨empty,matched⟩ := Bool.and_eq_true_iff.mp condition
@@ -187,16 +191,42 @@ theorem canonical_of (ok : typingAxis p axis roles q = true)
       rw [eq.1,eq.2.1] at node
       exact node
     · contradiction
-  | app f x l r =>
-    subst_vars
+  | @app Γ m a b n f x l r =>
+    have pair : (Γ = [] ∨ ∃ v, Nonempty (Eval m v)) ∧
+                (Γ = [] ∨ ∃ v, Nonempty (Eval n v)) := by
+      rcases given with nil | ⟨v,⟨e⟩⟩
+      · exact ⟨.inl nil,.inl nil⟩
+      · cases e with
+        | app first second _ => exact ⟨.inr ⟨_,⟨first⟩⟩,.inr ⟨_,⟨second⟩⟩⟩
     obtain ⟨c,mem,checked⟩ := app
     unfold appOK at checked
     split at checked
     · rename_i _ _ childrenEq
       rcases Bool.or_eq_true_iff.mp checked with xy|yx
-      · exact application f x mem xy (by simp [childrenEq]) (l rfl) (r rfl)
-      · exact application f x mem yx (by simp [childrenEq,or_comm]) (l rfl) (r rfl)
+      · exact application f x mem xy (by simp [childrenEq]) (l pair.1) (r pair.2)
+      · exact application f x mem yx (by simp [childrenEq,or_comm]) (l pair.1) (r pair.2)
     · contradiction
+
+theorem canonical_of (ok : typingAxis p axis roles q = true)
+    (table : List Raw) {m a} (d : Of [] m a) :
+    Canonical p axis (quoteOf roles table d)
+      (ofType roles (quoteTm roles table m) (quoteTp roles a)) :=
+  canonical_given ok table d (.inl rfl)
+
+-- A local hypothesis would type a variable. A canonical evaluation
+-- cannot have a variable head, including in its two immediate subcalls.
+-- Lam bodies may still use any of the ambient hypotheses.
+theorem canonical_at_eval (ok : typingAxis p axis roles q = true)
+    (table : List Raw) {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
+    Canonical p axis (quoteOf roles table d)
+      (ofType roles (quoteTm roles table m) (quoteTp roles a)) :=
+  canonical_given ok table d (.inr ⟨_,⟨e⟩⟩)
+
+theorem value_self {m v} (e : Eval m v) : Nonempty (Eval v v) := by
+  induction e with
+  | lit => exact ⟨.lit⟩
+  | lam => exact ⟨.lam⟩
+  | app _ _ _ _ _ ih => exact ih
 
 theorem output_schema (ok : typingAxis p axis roles q = true) :
     p.output = ofType roles (.var 1) (.var 2) := by
@@ -279,6 +309,7 @@ theorem spelling (p : Plan) (axis : Axis) (extra names : List String)
 #print axioms spelling
 #print axioms model_valid
 #print axioms canonical_of
+#print axioms canonical_at_eval
 #print axioms compatible
 #print axioms binding
 #print axioms lambda_trace

@@ -213,6 +213,31 @@ impl Kernel {
 }
 
 impl Kernel {
+    // A repeated-block schedule must use one and the same declared
+    // schema for the relation and for every input and output axis.
+    pub(crate) fn schedule_block(
+        &self,
+        family: Id,
+        axes: &[Id],
+    ) -> Result<Option<(&str, usize, Id)>, String> {
+        let blocks = |id| {
+            self.worlds
+                .iter()
+                .find(|w| w.family == id)
+                .map(|w| w.blocks.as_slice())
+        };
+        let caller = blocks(family).ok_or("schedule requires a declared world")?;
+        let block = match caller {
+            [] => return Ok(None),
+            [i] => &self.blocks[*i],
+            _ => return Err("schedule supports one repeated context block".into()),
+        };
+        if axes.iter().any(|&id| blocks(id) != Some(caller)) {
+            return Err("schedule axes must admit exactly the caller's context block".into());
+        }
+        Ok(Some((&block.name, block.parameters, block.telescope)))
+    }
+
     pub fn empty_world(&self, family: Id) -> bool {
         self.worlds
             .iter()

@@ -199,6 +199,100 @@ theorem third_residual {Γ m n f v a b s r}
   rw [project_ok,residual _ fit,apply_residual db dv paired]
   rfl
 
+-- Linear blocks contribute one bit each to the initial budget, and
+-- the output lists the exact remaining LF levels. Reusable hypotheses
+-- contribute no linear slots.
+def LiveAt (q : Kernel.Grade) {Γ m a} (d : Of Γ m a) (bits : Env) (rest : Levels.Levels) :=
+  q = .one → bits.length ≤ Γ.length ∧
+    Levels.exec (blocks .one Γ) (project .one (proof d)) (liveSet Γ bits) = some rest
+
+def initial (q : Kernel.Grade) (Γ : Context) (bits : Env) :=
+  if q = .one then liveSet Γ bits else []
+
+def residualAt (q : Kernel.Grade) (rest : Levels.Levels) :=
+  if q = .one then rest else []
+
+variable {q : Kernel.Grade} {Γ : Context} {m n f v : Term} {a b : Tp}
+  {bits : Env} {rest : Levels.Levels}
+
+theorem LiveAt.exec {d : Of Γ m a} (allowed : q ≠ .zero) (live : LiveAt q d bits rest) :
+    Levels.exec (blocks q Γ) (project q (proof d)) (initial q Γ bits) =
+      some (residualAt q rest) := by
+  cases q with
+  | one => exact (live rfl).2
+  | many => exact (represents d).unlimited
+  | zero => contradiction
+
+theorem LiveAt.preserve {d : Of Γ m a} (e : Eval m v) (out : Of Γ v a)
+    (live : LiveAt q d bits rest) : LiveAt q out bits rest := by
+  intro linear
+  obtain ⟨fit,start⟩ := live linear
+  rw [project_ok,residual d fit] at start
+  obtain ⟨r,h,rfl⟩ := Option.map_eq_some_iff.mp start
+  have result := preserve_residual (s:=bits) (r:=r) e d out (by rw [d.actions_eq]; exact h)
+  rw [out.actions_eq] at result
+  exact ⟨fit,by rw [project_ok,residual out fit,result]; rfl⟩
+
+-- Both children start in the same lexical context, but only the
+-- hypotheses left by the function are available to the argument.
+theorem live_children_at (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a)
+    (live : LiveAt q (.app d₁ d₂) bits rest) :
+    ∃ mid : Env, LiveAt q d₁ bits (liveSet Γ mid) ∧ LiveAt q d₂ mid rest := by
+  by_cases linear : q = .one
+  · obtain ⟨fit,start⟩ := live linear
+    obtain ⟨levels,left,right⟩ := Option.bind_eq_some_iff.mp start
+    have first : Levels.exec (blocks .one Γ) (project .one (proof d₁)) (liveSet Γ bits) =
+        some levels := left
+    rw [project_ok,residual _ fit] at first
+    obtain ⟨mid,run,rfl⟩ := Option.map_eq_some_iff.mp first
+    exact ⟨mid,fun _ => ⟨fit,left⟩,fun _ => ⟨by rwa [Levels.length_run run],right⟩⟩
+  · exact ⟨[],fun h => (linear h).elim,fun h => (linear h).elim⟩
+
+theorem live_third (e₁ : Eval m (.lam f)) (e₂ : Eval n v)
+    (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
+    (live : LiveAt q (.app d₁ d₂) bits rest) : LiveAt q (db.apply dv) bits rest := by
+  intro linear
+  obtain ⟨fit,ok⟩ := live linear
+  exact ⟨fit,third_residual e₁ e₂ d₁ d₂ db dv fit ok⟩
+
+private theorem live_member {ks : Levels.Levels} {i k : Nat}
+    (unique : ks.Nodup) (hit : ks[i]? = some k) (bs : Env) :
+    k ∈ Levels.live ks bs ↔ bs[i]? = some true := by
+  induction ks generalizing bs i with
+  | nil => simp at hit
+  | cons j js ih =>
+    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp unique
+    cases i with
+    | zero =>
+      simp at hit
+      subst k
+      have absent (bs : Env) : j ∉ Levels.live js bs :=
+        fun h => fresh (Levels.subset h)
+      cases bs with
+      | nil => simp [Levels.live]
+      | cons b bs => cases b <;> simp [Levels.live,absent]
+    | succ i =>
+      have index : js[i]? = some k := hit
+      have ne : k ≠ j := fun eq => fresh (eq ▸ List.mem_of_getElem? index)
+      cases bs with
+      | nil => simp [Levels.live]
+      | cons b bs => cases b <;> simp [Levels.live,ne,ih tail index]
+
+-- This characterizes every leftover hypothesis, including a live slot
+-- reserved by the caller and a slot already spent before the request.
+theorem LiveAt.retained {d : Of Γ m a} (live : LiveAt .one d bits rest)
+    {i} (inside : i < Γ.length) :
+    (blocks .one Γ).length - 1 - i*2 ∈ rest ↔ bits[i]? = some true ∧ uses m i = 0 := by
+  obtain ⟨fit,exec⟩ := live rfl
+  rw [project_ok,residual _ fit] at exec
+  obtain ⟨r,run,rfl⟩ := Option.map_eq_some_iff.mp exec
+  have key := Levels.address (position inside .one).1
+  rw [rank inside] at key
+  rw [liveSet,live_member (Levels.fresh _) key]
+  have eq := balance run d.path i
+  unfold units at eq
+  split at eq <;> split at eq <;> simp_all
+
 -- The free evidence crosses two binders. A single shift would refer
 -- to the erased object variable instead of its typing hypothesis.
 example : instantiate (intro (.var 2)) (.var 1) (.var 0) = intro (.var 2) := rfl
@@ -226,6 +320,41 @@ example : Levels.exec [] (project .many (intro (proof copyProof))) [] = some [] 
 example : Levels.exec [] (project .one (intro (proof dropProof))) [] = none := by decide
 example : Levels.exec [] (project .one (intro (proof copyProof))) [] = none := by decide
 
+-- (λh. λx. f (h x)) (λy. g y) spends f, then g. The third
+-- hypothesis is reserved for a later premise, and the fourth is spent
+-- before we start. Only the third (level 3) survives.
+namespace OpenExample
+
+private def ctx : Context := [fnType,fnType,.base,.base]
+private def body := Term.lam (.app (.var 2) (.app (.var 1) (.var 0)))
+private def value := Term.lam (.app (.var 2) (.var 0))
+private def left : Of (fnType::ctx) body fnType :=
+  .lam (.app (.hyp rfl) (.app (.hyp rfl) (.hyp rfl)))
+private def right : Of ctx value fnType := .lam (.app (.hyp rfl) (.hyp rfl))
+private def start := [true,true,true,false]
+
+example : Levels.exec (blocks .one ctx) (project .one (proof (.lam left)))
+    (liveSet ctx start) = some [5,3] := by decide
+
+example : LiveAt .one (left.apply right) start [3] :=
+  live_third .lam .lam (.lam left) right left right (fun _ => ⟨by decide,by decide⟩)
+
+-- Under both x and y, g has proof index 6. A missing block shift
+-- captures f at index 4 and tries to spend it twice.
+private def applied (i : Nat) :=
+  intro (elim (.var 2) (elim (intro (elim (.var i) (.var 0))) (.var 0)))
+example : proof (left.apply right) = applied 6 := rfl
+example : Levels.exec (blocks .one ctx) (project .one (applied 4))
+    (liveSet ctx start) = none := by decide
+example : Levels.exec (blocks .one ctx) (project .one (applied 6))
+    (liveSet ctx [true,false,true,false]) = none := by decide
+
+end OpenExample
+
+#print axioms LiveAt.preserve
+#print axioms LiveAt.retained
+#print axioms live_children_at
+#print axioms live_third
 #print axioms third_residual
 #print axioms proof_shift
 #print axioms proof_apply

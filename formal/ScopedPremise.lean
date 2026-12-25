@@ -38,15 +38,15 @@ private def binds (roles : List String) (r : Clause) (first second : Call) : Boo
   (learn second.inputs).all (learn r.inputs).contains &&
   validate ⟨template roles,[],[r.inputs ++ first.inputs ++ second.inputs]⟩
 
-def row (roles : List String) (table : List Raw) {m v a}
-    (e : Eval m v) (d : Of [] m a) : Row :=
+def row (roles : List String) (table : List Raw) {Γ m v a}
+    (e : Eval m v) (d : Of Γ m a) : Row :=
   [quoteTm roles table m,quoteTm roles table v,quoteTp roles a,
     quoteEval roles table e,quoteOf roles table d]
 
 variable {p : Plan} {r : Clause} {first second third : Call} {roles : List String}
     {m n f v w : Term} {a b : Tp} {table : List Raw}
 
-theorem closed (roles table) {m v a} (e : Eval m v) (d : Of [] m a) :
+theorem closed (roles table) {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
     ∀ x ∈ row roles table e d, Closed x := by
   simp only [row,List.forall_mem_cons]
   exact ⟨closed_tm _ _ _,closed_tm _ _ _,closed_tp _ _,closed_eval _ _ _,closed_of _ _ _,by simp⟩

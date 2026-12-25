@@ -37,6 +37,15 @@ structure Field where
   args : List Argument
   domain : P
 
+-- A declaration's implicit indices and the block telescope have
+-- distinct namespaces. The first parameters of the telescope are
+-- erased witnesses supplied by the preceding context.
+structure Schema where
+  name : String
+  indices : Row
+  parameters : Nat
+  telescope : List Argument
+
 structure Plan where
   family : String
   names : List String
@@ -47,6 +56,7 @@ structure Plan where
   choices : List (P × P)
   clauses : List Clause
   fields : List Field
+  world : Option Schema
 
 def Clause.params (r : Clause) :=
   r.slots.zipIdx.filterMap fun (b,i) => match b with

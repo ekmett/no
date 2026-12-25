@@ -1,6 +1,7 @@
 import ScopedPremise
+import OpenBlocks
 
-/- Answer fidelity for the canonical, closed STLC interpretation.
+/- Answer fidelity for the canonical STLC interpretation.
    The diagram for each rule includes all inputs and results, including
    the omitted arguments. One finite table covers the entire derivation. -/
 namespace No.Stlc.Hoas.Normalized
@@ -61,12 +62,14 @@ def recognize (p : Plan) : Option (List String × Grade) := do
   let [ev,ty] := p.axes | failure
   let (roles,q) ← p.clauses.findSome? (checkApp p ev ty)
   guard (p.clauses.any (leaf (literal roles)) && p.clauses.any (leaf (lambda roles)))
+  guard (OpenBlocks.valid p roles q)
   return (roles,q)
 
 variable {p : Plan} {ty : Axis} {roles : List String} {q : Grade}
 
 private structure Model (p : Plan) (ty : Axis) (roles : List String) (q : Grade) : Prop where
   valid : Coverage.Schedule.accepts p = true
+  world : OpenBlocks.valid p roles q = true
   evaluation : ∃ ev, p.axes = [ev,ty] ∧ ev.input = .var 3 ∧
     ev.domain = EvalScope.judgment roles (.var 0) (.var 1) ∧
     ∃ i j k, EvalScope.grammar p ev roles i j k = true
@@ -86,7 +89,7 @@ private theorem checked (ok : Coverage.Schedule.accepts p = true)
   · rename_i ev ty axes
     obtain ⟨⟨names,g⟩,found,rest⟩ := Option.bind_eq_some_iff.mp recognized
     simp [guard,Option.bind_eq_some_iff] at rest
-    obtain ⟨⟨l,hl,lit,lam⟩,rfl,rfl⟩ := rest
+    obtain ⟨⟨l,hl,lit,lam⟩,world,rfl,rfl⟩ := rest
     obtain ⟨r,mem,app⟩ := List.exists_of_findSome?_eq_some found
     unfold checkApp at app
     split at app
@@ -103,7 +106,7 @@ private theorem checked (ok : Coverage.Schedule.accepts p = true)
       obtain ⟨grammar,_,input,domain,order,_⟩ := valid
       rw [src,dst] at domain
       rw [evIndex] at input
-      exact ⟨ty,ok,⟨ev,axes,input,domain,_,_,_,grammar⟩,
+      exact ⟨ty,ok,world,⟨ev,axes,input,domain,_,_,_,grammar⟩,
         model_valid typing,order.symm.trans evIndex,
         ⟨l,hl,lit⟩,lam,r,mem,first,second,third,_,_,calls,typing,linked,shape⟩
     · contradiction
@@ -112,26 +115,23 @@ private theorem checked (ok : Coverage.Schedule.accepts p = true)
 -- There is one permitted kind of change, witnessed by an actual typed
 -- substitution. Record both the protected columns and the usage check.
 structure Step (p : Plan) (ty : Axis) (roles : List String) (table : List Raw)
-    (q : Grade) (xs ys : Row) : Prop where
-  witness : ∃ (a b : Tp) (f v : Term) (db : Of [a] f b) (dv : Of [] v a),
-    Normal p ty roles table q db dv xs ∧ ys = normalizeTyping roles table db dv xs
+    (q : Grade) (Γ : Context) (xs ys : Row) : Prop where
+  witness : ∃ (a b : Tp) (f v : Term) (db : Of (a::Γ) f b) (dv : Of Γ v a), ∃ bits rest,
+    NormalAt p ty roles table q db dv xs bits rest ∧ ys = normalizeTyping roles table db dv xs ∧
+    Levels.exec (blocks q Γ) (project q (interpret (symbols roles table)
+      (Coverage.Schedule.part ys ty.input))) (initial q Γ bits) = some (residualAt q rest)
   protectedCols : Transport p (interpret (symbols roles table)) xs ys
-  live : Levels.exec [] (project q (interpret (symbols roles table)
-    (Coverage.Schedule.part ys ty.input))) [] = some []
 
-abbrev Derives (p : Plan) (ty : Axis) (roles : List String) (table : List Raw) (q : Grade) :=
-  DerivesVia p (Step p ty roles table q)
+abbrev Derives (p : Plan) (ty : Axis) (roles : List String) (table : List Raw) (q : Grade)
+    (Γ : Context) := DerivesVia p (Step p ty roles table q Γ)
 
-def Live (q : Grade) {m a} (d : Of [] m a) :=
-  q = .one → Levels.exec [] (project .one (proof d)) [] = some []
+variable {table : List Raw} {m n f v w : Term} {a b : Tp} {Γ : Context}
 
-variable {table : List Raw} {m n f v w : Term} {a b : Tp}
-
-private theorem atomic {rule : Row} {m v a} {e : Eval m v} {d : Of [] m a} {y : P}
+private theorem atomic {rule : Row} {m v a} {e : Eval m v} {d : Of Γ m a} {y : P}
     (model : Model p ty roles q)
     (ok : ∃ r ∈ p.clauses, leaf rule r = true)
     (s : Coverage.Sub) (inst : rule.map (act s) = row roles table e d ++ [y]) :
-    Derives p ty roles table q (row roles table e d) y := by
+    Derives p ty roles table q Γ (row roles table e d) y := by
   obtain ⟨r,mem,hit⟩ := ok
   obtain ⟨empty,matched⟩ := Bool.and_eq_true_iff.mp hit
   have none := List.isEmpty_iff.mp empty
@@ -147,8 +147,8 @@ private theorem atomic {rule : Row} {m v a} {e : Eval m v} {d : Of [] m a} {y : 
 private theorem instantiated {r : Clause} {first second third : Call}
     (matched : fits roles r first second third = true) (table : List Raw)
     (e₁ : Eval m (.lam f)) (e₂ : Eval n v) (e₃ : Eval (subst v f) w)
-    (d₁ : Of [] m (.arr a b)) (d₂ : Of [] n a) (db : Of [a] f b) (dv : Of [] v a)
-    (dw : Of [] w b) :
+    (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
+    (dw : Of Γ w b) :
     ∃ s, request s r.inputs = row roles table (.app e₁ e₂ e₃) (.app d₁ d₂) ∧
       request s first.inputs = row roles table e₁ d₁ ∧
       request s second.inputs = row roles table e₂ d₂ ∧
@@ -183,23 +183,23 @@ private theorem instantiated {r : Clause} {first second third : Call}
 
 private theorem apply_clause (model : Model p ty roles q)
     (e₁ : Eval m (.lam f)) (e₂ : Eval n v) (e₃ : Eval (subst v f) w)
-    (d₁ : Of [] m (.arr a b)) (d₂ : Of [] n a) (db : Of [a] f b) (dv : Of [] v a)
-    (dw : Of [] w b) (live : Live q (.app d₁ d₂))
+    (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
+    (dw : Of Γ w b) {bits rest} (live : LiveAt q (.app d₁ d₂) bits rest)
     (available : ∀ x ∈ premiseAtoms db dv, x ∈ table)
-    (left : Derives p ty roles table q (row roles table e₁ d₁) (quoteOf roles table (.lam db)))
-    (right : Derives p ty roles table q (row roles table e₂ d₂) (quoteOf roles table dv))
-    (child : Derives p ty roles table q (row roles table e₃ (db.apply dv)) (quoteOf roles table dw)) :
-    Derives p ty roles table q (row roles table (.app e₁ e₂ e₃) (.app d₁ d₂))
+    (left : Derives p ty roles table q Γ (row roles table e₁ d₁) (quoteOf roles table (.lam db)))
+    (right : Derives p ty roles table q Γ (row roles table e₂ d₂) (quoteOf roles table dv))
+    (child : Derives p ty roles table q Γ (row roles table e₃ (db.apply dv)) (quoteOf roles table dw)) :
+    Derives p ty roles table q Γ (row roles table (.app e₁ e₂ e₃) (.app d₁ d₂))
       (quoteOf roles table dw) := by
   obtain ⟨r,mem,first,second,third,_,_,calls,profile,shape,matched⟩ := model.app
   obtain ⟨s,root,fn,arg,last,fnOut,argOut,childOut,out⟩ :=
     instantiated matched table e₁ e₂ e₃ d₁ d₂ db dv dw
-  have normal := third_typing (ks:=Coverage.Schedule.learn second.inputs) (s:=s) (t:=s)
+  have normal := third_typing_at (ks:=Coverage.Schedule.learn second.inputs) (s:=s) (t:=s)
     profile shape (fun i hi => List.mem_append_left _ hi) (fun _ _ => rfl)
-    e₁ e₂ d₁ d₂ db dv live available fnOut (by rw [arg]; rfl) argOut
-  have step : Step p ty roles table q (request s third.inputs)
+    e₁ e₂ e₃ d₁ d₂ db dv live available fnOut (by rw [arg]; rfl) argOut
+  have step : Step p ty roles table q Γ (request s third.inputs)
       (normalizeTyping roles table db dv (request s third.inputs)) :=
-    ⟨⟨_,_,_,_,db,dv,normal,rfl⟩, normal.transport model.order, normal.resources_after⟩
+    ⟨⟨_,_,_,_,db,dv,_,_,normal,rfl,normal.resources_after⟩,normal.transport model.order⟩
   have normalized : normalizeTyping roles table db dv (request s third.inputs) =
       row roles table e₃ (db.apply dv) := by rw [last]; rfl
   rw [normalized] at step
@@ -216,15 +216,16 @@ private theorem apply_clause (model : Model p ty roles q)
 -- terms. In an application the three children and any fresh closures made
 -- by substitution therefore use a single numbering, even under nesting.
 private theorem simulate (model : Model p ty roles q)
-    {e : Eval m v} {d : Of [] m a} {out : Of [] v a} (h : Pres e d out) :
+    {e : Eval m v} {d : Of Γ m a} {out : Of Γ v a} (h : Pres e d out) :
     ∃ required : List Raw, ∀ table : List Raw, (∀ x ∈ required, x ∈ table) →
-      Live q d → Derives p ty roles table q (row roles table e d) (quoteOf roles table out) := by
+      ∀ bits rest, LiveAt q d bits rest →
+        Derives p ty roles table q Γ (row roles table e d) (quoteOf roles table out) := by
   induction h with
   | @lit n =>
-    refine ⟨[],fun table _ _ => ?_⟩
+    refine ⟨[],fun table _ _ _ _ => ?_⟩
     exact atomic model model.lit (assignment [.symbol (2*n+1)]) rfl
   | @lam a f b db =>
-    refine ⟨atomsOf (.lam db),fun table _ _ => ?_⟩
+    refine ⟨atomsOf (.lam db),fun table _ _ _ _ => ?_⟩
     exact atomic model model.lam (assignment [box roles table (EvalScope.closure f),
       quoteTp roles a,quoteTp roles b,box roles table (.abs (.abs (proof db)))]) rfl
   | @app m f e₁ a b d₁ db n v e₂ d₂ dv w e₃ dw _ _ _ left right last =>
@@ -232,17 +233,16 @@ private theorem simulate (model : Model p ty roles q)
     obtain ⟨r,ih₂⟩ := right
     obtain ⟨z,ih₃⟩ := last
     refine ⟨l ++ r ++ z ++ premiseAtoms db dv,?_⟩
-    intro table available live
+    intro table available bits rest live
     simp only [List.forall_mem_append] at available
     obtain ⟨⟨⟨hl,hr⟩,hz⟩,fields⟩ := available
-    obtain ⟨one,two⟩ := live_children (q:=q) d₁ d₂ live
-    have three : Live q (db.apply dv) :=
-      fun linear => third_residual e₁ e₂ d₁ d₂ db dv (s:=[]) (by simp) (live linear)
+    obtain ⟨mid,one,two⟩ := live_children_at d₁ d₂ live
+    have three := live_third e₁ e₂ d₁ d₂ db dv live
     exact apply_clause model e₁ e₂ e₃ d₁ d₂ db dv dw live fields
-      (ih₁ table hl one) (ih₂ table hr two) (ih₃ table hz three)
+      (ih₁ table hl _ _ one) (ih₂ table hr _ _ two) (ih₃ table hz _ _ three)
 
 private theorem member (model : Model p ty roles q) (table : List Raw)
-    (e : Eval m v) (d : Of [] m a) :
+    (e : Eval m v) (d : Of Γ m a) :
     Coverage.Schedule.Input p (row roles table e d) := by
   obtain ⟨ev,axes,input,domain,i,j,k,grammar⟩ := model.evaluation
   obtain ⟨r,mem,first,second,third,_,_,_,_,_,shape⟩ := model.app
@@ -259,14 +259,15 @@ private theorem member (model : Model p ty roles q) (table : List Raw)
   · have typing := model.typing
     simp only [typingAxis,Bool.and_eq_true,decide_eq_true_eq] at typing
     rw [typing.1.1.1.2.2.2.1,typing.1.1.1.2.2.2.2.1]
-    exact canonical_of model.typing table d
+    exact canonical_at_eval model.typing table e d
 
--- Supply a closed typing and evaluation. The checked clause family has
--- a derivation ending at the very answer returned by the typed schedule.
-theorem certified {text} (ok : Coverage.Schedule.checkText text = some p)
-    (recognized : recognize p = some (roles,q)) (e : Eval m v) (d : Of [] m a)
-    (live : Live q d) :
-    ∃ ty ∈ p.axes, typingAxis p ty roles q = true ∧ ∃ table, ∃ out : Of [] v a,
+-- An empty-world projection still requires an empty context. Otherwise
+-- the declared pair block is instantiated once per ambient hypothesis.
+theorem certified {text bits rest} (ok : Coverage.Schedule.checkText text = some p)
+    (recognized : recognize p = some (roles,q)) (scope : OpenBlocks.allows p Γ)
+    (e : Eval m v) (d : Of Γ m a) (live : LiveAt q d bits rest) :
+    ∃ ty ∈ p.axes, typingAxis p ty roles q = true ∧ ∃ table, ∃ out : Of Γ v a,
+      OpenBlocks.Admitted p roles q table Γ ∧
       Totality.run No.Stlc.Schedule.rules
         (No.Stlc.Schedule.rank (No.Stlc.Schedule.goal e d) + 1) (No.Stlc.Schedule.goal e d) =
         some out ∧
@@ -274,16 +275,19 @@ theorem certified {text} (ok : Coverage.Schedule.checkText text = some p)
       Coverage.Schedule.Input p (row roles table e d) ∧
       (∃ y : Coverage.Schedule.Result p (row roles table e d), y.val = quoteOf roles table out) ∧
       interpret (symbols roles table) (quoteOf roles table d) = proof d ∧
-      Derives p ty roles table q (row roles table e d) (quoteOf roles table out) ∧
+      Derives p ty roles table q Γ (row roles table e d) (quoteOf roles table out) ∧
       interpret (symbols roles table) (quoteOf roles table out) = proof out ∧
-      Levels.exec [] (project q (proof out)) [] = some [] := by
+      Levels.exec (blocks q Γ) (project q (proof out))
+        (initial q Γ bits) = some (residualAt q rest) ∧
+      (q = .one → ∀ i < Γ.length,
+        (blocks .one Γ).length - 1 - i*2 ∈ rest ↔ bits[i]? = some true ∧ uses m i = 0) := by
   simp [Coverage.Schedule.checkText,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨ty,model⟩ := checked ok.2 recognized
   obtain ⟨out,ran,post⟩ := No.Stlc.Schedule.complete (No.Stlc.Schedule.goal e d)
-  change Of [] v a at out
+  change Of Γ v a at out
   have h : Pres e d out := post
   obtain ⟨support,ih⟩ := simulate model h
-  let table := support ++ EvalScope.atomsEval e ++ atomsOf d ++ atomsOf out
+  let table := support ++ OpenBlocks.locals Γ ++ EvalScope.atomsEval e ++ atomsOf d ++ atomsOf out
   have typing := model.typing
   simp only [typingAxis,Bool.and_eq_true,decide_eq_true_eq] at typing
   obtain ⟨names,_,allowed,_⟩ := typing.1.1.1
@@ -291,22 +295,43 @@ theorem certified {text} (ok : Coverage.Schedule.checkText text = some p)
   have answer : Coverage.Schedule.Compatible p (Coverage.Schedule.target p (row roles table e d))
       (quoteOf roles table out) := by
     rw [Coverage.Schedule.target,output_schema model.typing]
-    exact compatible model.typing (canonical_of model.typing table out)
-  refine ⟨ty,by simp [axes],model.typing,table,out,ran,h,member model table e d,
+    obtain ⟨evalOut⟩ := value_self e
+    exact compatible model.typing (canonical_at_eval model.typing table evalOut out)
+  have world := OpenBlocks.admitted (table:=table) model.world scope
+    (fun i hi => by simp [table,hi])
+  refine ⟨ty,by simp [axes],model.typing,table,out,world,ran,h,member model table e d,
     ⟨⟨_,closed_of _ _ _,answer⟩,rfl⟩,interpret_of names _ (fun i hi => by simp [table,hi]),
-    ih table (fun x hx => by simp [table,hx]) live,
-    interpret_of names _ (fun i hi => List.mem_append_right _ hi),?_⟩
-  cases q with
-  | zero => contradiction
-  | many => exact (represents out).unlimited
-  | one =>
-    have entry := live rfl
-    rw [project_ok] at entry ⊢
-    obtain ⟨value,_,pres,residual⟩ := verified e d (s:=[]) (by simp) entry
-    have := Pres.functional h pres
-    subst value
-    exact residual
+    ih table (fun x hx => by simp [table,hx]) _ _ live,
+    interpret_of names _ (fun i hi => List.mem_append_right _ hi),
+    LiveAt.exec allowed (LiveAt.preserve e out live),?_⟩
+  rintro rfl i inside
+  exact LiveAt.retained live inside
+
+-- (λz. z) (λx. f x) under f : base → base, y : base. The proof
+-- captures f (level 3) and leaves y (level 1) for the caller.
+namespace Capture
+private def A := Tp.arr .base .base
+private def ambient := [A,Tp.base]
+private def close := Term.lam (.app (.var 1) (.var 0))
+private def before := Term.app (.lam (.var 0)) close
+private def typed : Of ambient before A :=
+  .app (.lam (.hyp rfl)) (.lam (.app (.hyp rfl) (.hyp rfl)))
+private def evaluated : Eval before close := .app .lam .lam .lam
+example {text p roles} (ok : Coverage.Schedule.checkText text = some p)
+    (model : recognize p = some (roles,.one)) (nonempty : p.world.isSome = true) :
+    ∃ out : Of ambient close A, Pres evaluated typed out ∧
+      Levels.exec (blocks .one ambient) (project .one (proof out)) [3,1] = some [1] := by
+  have live : LiveAt .one typed [true,true] [1] := fun _ => ⟨by decide,by decide⟩
+  obtain ⟨_,_,_,_,out,_,_,post,_,_,_,_,_,used,_⟩ :=
+    certified ok model (.inl nonempty) evaluated typed live
+  exact ⟨out,post,used⟩
+
+example : ¬ LiveAt .one typed [false,true] [1] := by
+  intro h
+  have bad := (h rfl).2
+  exact (by decide : Levels.exec (blocks .one ambient) (project .one (proof typed))
+    (liveSet ambient [false,true]) ≠ some [1]) bad
+end Capture
 
 #print axioms certified
-
 end No.Stlc.Hoas.Normalized
