@@ -7209,6 +7209,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PaddingMask.Schedule.coupled, inverse and adaptive_uniform](AdaptiveMask.lean) | An observer may choose later points from earlier replies. Equal transcript counts hold when the distinct points on each branch fit in the reserve. | [Adaptive observations](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
 | [No.MaskedWire.bridge and uniform](MaskedWire.lean) | The three masked byte replies give the five masked residual columns. A bounded adaptive observer sees the same joint counts with the public simulator. | [Tape queries](WireOpening.lean) and [adaptive simulation](AdaptiveMask.lean) |
 | [No.MaskedMix.honest, extracted, constraints and exceptional](MaskedMix.lean) | Using a fixed mask as the base and weighting the quotient first preserves the degree bound and trace extraction. The ideal weight budget covers sixteen draws. | Prospective [batching](Batch.lean) and [sampled path checks](Combined.lean) |
+| [No.MaskedView.uniform and paired](MaskedView.lean) | Joint simulation of the full mixed vector, adaptive rows, masked tape replies and requested mask values at fixed public challenges. | Prospective [masked batch](MaskedMix.lean) |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
@@ -7407,7 +7408,7 @@ The native wire format still uses fifteen weights with the quotient as
 the base. Integrating this variant would require a transcript binding
 both commitments before the draws, Merkle authentication of the mask
 values at every sampled pair, and checks tying those openings to the
-same FRI vector. Privacy of the combined disclosures remains separate.
+same FRI vector.
 
 [MaskedWire.lean](MaskedWire.lean) applies this observation model to
 the three [reverse tape requests](WireOpening.lean). For a valid schedule
@@ -7425,12 +7426,26 @@ reply by subtracting its public bias. The same bound on distinct points
 applies to the whole branch. Revealing either summand separately falls
 outside the theorem.
 
+[MaskedView.uniform](MaskedView.lean) couples these replies with the
+entire mixed evaluation vector `V = M + P` and the opened mask values
+for the prospective sixteen-weight batch. Fix the field, outside point
+`u` and weights. Given an accepted record, `low` derives the degree bound
+on `P` for every reserve assignment. An independent uniform mask `M` in
+the same degree-below-`2n` evaluation space makes translation by `P` a
+permutation. The simulator samples `V` directly and uses the two simulated
+rows at `u` and `x` to compute `M(x) = V(x) − P(x)`.
+
+The observer may use `V` and earlier rows when choosing more points.
+The initial and subsequent distinct points together must fit the reserve.
+`paired` specializes the distribution equality to both signs of every
+requested pair in draw order, preserving repeats. It permits deterministic
+processing of the joint view, including folds of `V` at public challenges.
+
 A protocol still needs to bind the record and reserve to the same
 commitment and authenticate the combined replies. These simulations
 exclude correlated coins, reuse across tables, integer disclosures,
-commitments, authentication paths and further FRI observations. They
-make no claim about the randomness source or the privacy of an actual
-proof.
+commitments and authentication paths. They make no claim about the
+randomness source or the privacy of an actual proof.
 
 These statements concern abstract values, gate lists and fields. A concrete
 refinement proof would also have to account for parsing, finite word widths,

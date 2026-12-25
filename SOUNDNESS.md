@@ -709,6 +709,14 @@ initial commitment. Either opening format discloses the entire witness.
 A private protocol also needs hiding openings, a masked trace and a
 simulation argument for the joint transcript.
 
+For the prospective [sixteen-weight composition](formal/MaskedMix.lean),
+[MaskedView.uniform](formal/MaskedView.lean) simulates the mixed vector,
+ordered rows, masked tape replies and opened mask values together.
+It fixes the public field, outside point and weights, uses sufficient
+reserve rows and samples an independent uniform low-degree mask.
+This covers neither commitment bytes nor authentication paths and
+gives no privacy guarantee for the current verifier.
+
 ## From a linked formula to explicit evidence
 
 [`No.ArithmeticLink.frequent_link`](formal/ArithmeticLink.lean) instantiates
