@@ -32,7 +32,7 @@ pub struct Field {
     root: Element,
     pub attempts: u32,
 }
-const ZERO: Element = Element([0; 4]);
+pub(crate) const ZERO: Element = Element([0; 4]);
 
 fn sub(a: Limbs, b: Limbs) -> (Limbs, bool) {
     let mut c = [0; 4];
@@ -203,6 +203,21 @@ impl Field {
         }
         v
     }
+    fn inverse_size(&self, n: usize) -> Element {
+        debug_assert!(n.is_power_of_two());
+        // 1/2 mod q = (q+1)/2.
+        let half = Element(mont(
+            [
+                1,
+                self.q[2] << 63,
+                (self.q[2] >> 1) | (self.q[3] << 63),
+                self.q[3] >> 1,
+            ],
+            self.r2,
+            self.q,
+        ));
+        self.pow(half, u128::from(n.ilog2()))
+    }
     fn fft(&self, a: &mut [Element], inverse: bool) {
         let n = a.len();
         assert!(n.is_power_of_two() && n >= 2);
@@ -235,18 +250,7 @@ impl Field {
             size *= 2;
         }
         if inverse {
-            // 1/2 mod q = (q+1)/2.
-            let half = Element(mont(
-                [
-                    1,
-                    self.q[2] << 63,
-                    (self.q[2] >> 1) | (self.q[3] << 63),
-                    self.q[3] >> 1,
-                ],
-                self.r2,
-                self.q,
-            ));
-            let scale = self.pow(half, u128::from(n.ilog2()));
+            let scale = self.inverse_size(n);
             for x in a {
                 *x = self.mul(*x, scale)
             }

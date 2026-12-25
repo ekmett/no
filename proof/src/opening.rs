@@ -2,9 +2,10 @@
 //! before opening. Verification reads all integers and the full wire column.
 use crate::record::{
     self,
-    variable::{Field, CANDIDATE_LIMIT, FREE_BITS, PRIME_LOWER_BITS},
+    variable::{Element, Field, CANDIDATE_LIMIT, FREE_BITS, PRIME_LOWER_BITS},
     Graph,
 };
+use crate::tape::Tape;
 use std::{
     fmt::Write as _,
     fs::{self, File, OpenOptions},
@@ -152,12 +153,164 @@ pub fn trace(
     ))
 }
 
+// For every opening point z, the five column polynomials evaluated at z
+// equal the Lagrange weights pulled through the row gather and the affine
+// definitions, then paired with the retained (including public) inputs.
+// Over the original domain, inactive rows have zero in all five columns.
+// Consume both buffers so that neither survives into composition or FRI.
+fn tape_opening(
+    field: &Field,
+    tape: Tape,
+    compact: Vec<u64>,
+    used: usize,
+    n: usize,
+    point: Element,
+) -> Result<([Element; 5], usize), String> {
+    let seeds = field.reverse_lagrange(n, used, point);
+    tape.open(field, &compact, seeds)
+}
+
+fn word_bytes(words: &Vec<Vec<u64>>) -> usize {
+    words.capacity() * size_of::<Vec<u64>>()
+        + words
+            .iter()
+            .map(|w| w.capacity() * size_of::<u64>())
+            .sum::<usize>()
+}
+
+#[cfg(test)]
+fn compare_openings(shape: &str, graph: &Graph, words: Vec<Vec<u64>>) -> usize {
+    let root = [47; 32];
+    let f = Field::select(&root).unwrap();
+    let gates = || {
+        graph
+            .events
+            .iter()
+            .map(|e| (e.op.as_str(), e.ids.as_slice()))
+    };
+    let wires: Vec<_> = words.iter().map(|w| f.project(w)).collect();
+    let reference = f.audit(gates(), &wires, None, root).unwrap();
+    let tape = Tape::compile(graph).unwrap();
+    let (table, rows) = f.trace_rows(gates(), |i| f.project(&words[i]), 0).unwrap();
+    let n = table[0].len();
+    // Direct streaming control. Pack all words like the compact inputs and
+    // accumulate five scalars from the same prefix products. No dense
+    // wire projection, recipe, or adjoint storage is needed.
+    let limbs = graph.bits / 16;
+    let flat = words.concat();
+    let flat_full_bytes = flat.capacity() * size_of::<u64>();
+    let streamed = |point| {
+        let mut out = [record::variable::ZERO; 5];
+        let project = |i: usize| f.project(&flat[i * limbs..(i + 1) * limbs]);
+        let gather = gates()
+            .rev()
+            .filter_map(|(op, ids)| f.trace_row(op, ids, project));
+        for (row, w) in gather.zip(f.reverse_lagrange(n, rows, point)) {
+            for (acc, x) in out.iter_mut().zip(row) {
+                *acc = f.add(*acc, f.mul(w, x));
+            }
+        }
+        Ok(out)
+    };
+    let direct = f
+        .quotient(table.clone(), root, false, Some(streamed))
+        .unwrap();
+    assert_eq!(direct.statement, reference.statement);
+    assert_eq!(direct.proof, reference.proof);
+    drop(flat);
+    let full_bytes = word_bytes(&words);
+    let compact = tape.compact(words).unwrap();
+    let compact_bytes = compact.capacity() * size_of::<u64>();
+    let tape_bytes = tape.bytes();
+    let mut adjoints = 0;
+    let open = |point| {
+        let (values, cells) = tape_opening(&f, tape, compact, rows, n, point)?;
+        adjoints = cells;
+        Ok(values)
+    };
+    let proof = f.quotient(table, root, false, Some(open)).unwrap();
+    assert_eq!(proof.statement, reference.statement);
+    assert_eq!(proof.proof, reference.proof);
+    let projection = record::variable::Projection {
+        wires: &wires,
+        gates: &mut gates(),
+    };
+    f.verify_quotient_fri(root, &reference.statement, &proof.proof, Some(projection))
+        .unwrap();
+    println!(
+        "{shape} rows={rows} stream_elements={rows} horner_elements={} lagrange_elements={} tape_elements={} \
+         adjoint_elements={adjoints} full_bytes={full_bytes} flat_full_bytes={flat_full_bytes} \
+         compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
+        5 * n,
+        rows + 3 * wires.len(),
+        rows + adjoints,
+    );
+    adjoints
+}
+
+#[test]
+fn wide_tapes_open_after_early_comparisons_and_reuse() {
+    // q = (x+y)*k, z = q+q, t = z+k. Reading z before its definition
+    // keeps it at the boundary. Its ring rows reuse x and y's slots.
+    for (width, zeros) in [(272, 78), (512, 150)] {
+        let k = "0".repeat(zeros);
+        let graph = Graph::parse(format!(
+            "NO-NAT-1 {width}\nv\nv\nk 1{k}\nv\nv\nv\nv\n\
+             lt 2 5\nadd 0 1 3\nmul 2 3 4\nle 4 5\nadd 4 4 5\nadd 5 2 6\neq 6 6\n"
+        ))
+        .unwrap();
+        let words = graph
+            .words(&format!("$values 2 3 5 5{k} 10{k} 11{k}"))
+            .unwrap();
+        assert!(graph.events.iter().all(|e| record::exact(e, &words)));
+        // A change above bit 256 in the replayed product must be caught
+        // before projecting to the (smaller) selected field.
+        assert!(words[2][16..].iter().any(|&x| x != 0));
+        let mut wrong = words.clone();
+        wrong[4][16] ^= 1;
+        assert!(Tape::compile(&graph).unwrap().compact(wrong).is_err());
+        let cells = compare_openings(&format!("wide-{width}"), &graph, words);
+        assert!(cells <= 3 * 3);
+    }
+}
+
+#[test]
+fn narrow_tapes_open_like_horner_and_dense_projection() {
+    for count in [7, 64, 257] {
+        for shape in ["chain", "fanout", "fresh"] {
+            let mut source = String::from("NO-NAT-1 16\nv\n");
+            let mut words = vec![vec![3]];
+            for i in 0..count {
+                let x = match shape {
+                    "chain" => words.len() - 1,
+                    "fanout" => 0,
+                    _ => {
+                        source.push_str("v\n");
+                        words.push(vec![i + 1]);
+                        words.len() - 1
+                    }
+                };
+                writeln!(source, "v\nadd {x} 0 {}", words.len()).unwrap();
+                words.push(vec![words[x][0] + 3]);
+            }
+            let graph = Graph::parse(source).unwrap();
+            // Match the exact allocation used by Graph::words.
+            words.shrink_to_fit();
+            let adjoints = compare_openings(shape, &graph, words);
+            // At most the shared input, the current operand, and the
+            // destination are live. Each requires three column weights.
+            assert!(adjoints <= 3 * 3, "{shape} {count}: {adjoints}");
+        }
+    }
+}
+
 pub fn prove_fri(
     pin: &str,
     path: &str,
     record: &str,
     secret: &str,
     output: &str,
+    use_tape: bool,
 ) -> Result<String, String> {
     let r = Record::read(path, record)?;
     let root = r.open(secret)?;
@@ -165,21 +318,65 @@ pub fn prove_fri(
         return Err("integer commitment mismatch".into());
     }
     let field = Field::select(&root)?;
-    let values: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
-    for e in &r.graph.events {
-        if !record::exact(e, &r.words) {
-            return Err(format!("incorrect {} at {:?}", e.op, e.ids));
-        }
-    }
-    let cert = field.audit(
+    let gates = || {
         r.graph
             .events
             .iter()
-            .map(|e| (e.op.as_str(), e.ids.as_slice())),
-        &values,
-        None,
-        root,
-    )?;
+            .map(|e| (e.op.as_str(), e.ids.as_slice()))
+    };
+    let check = |e: &record::Event| {
+        if record::exact(e, &r.words) {
+            Ok(())
+        } else {
+            Err(format!("incorrect {} at {:?}", e.op, e.ids))
+        }
+    };
+    let cert = if use_tape {
+        let tape = Tape::compile(&r.graph)?;
+        let mut residuals = 0;
+        for i in tape.gates() {
+            check(&r.graph.events[i])?;
+            residuals += 1;
+        }
+        // Stream projections from the original opening. Before computing
+        // the table commitment, compact checks each omitted definition exactly
+        // and releases its word. The verifier still sees the full record.
+        let (table, used) = field.trace_rows(gates(), |i| field.project(&r.words[i]), 0)?;
+        let full_bytes = word_bytes(&r.words);
+        let compact = tape.compact(r.words)?;
+        let n = table[0].len();
+        let width = r.graph.wires.len();
+        let flat_full_bytes = width * (r.graph.bits / 16) * size_of::<u64>();
+        let slots = tape.slots();
+        let compact_bytes = compact.capacity() * size_of::<u64>();
+        let tape_bytes = tape.bytes();
+        let mut adjoints = 0;
+        let open = |point| {
+            let (values, cells) = tape_opening(&field, tape, compact, used, n, point)?;
+            adjoints = cells;
+            Ok(values)
+        };
+        let cert = field.quotient(table, root, false, Some(open))?;
+        // Opening buffers only. Model a dense Lagrange transpose with the
+        // same active prefix products as the live tape for a fair comparison.
+        eprintln!(
+            "witness_slots={} tape_slots={slots} events={} tape_events={residuals} ring_rows={used} \
+             domain={n} coefficient_copies=0 horner_elements={} lagrange_elements={} \
+             stream_elements={used} tape_elements={} adjoint_elements={adjoints} \
+             full_bytes={full_bytes} flat_full_bytes={flat_full_bytes} \
+             compact_bytes={compact_bytes} tape_bytes={tape_bytes}",
+            r.graph.wires.iter().filter(|k| k.is_none()).count(),
+            r.graph.events.len(),
+            5 * n,
+            used + 3 * width,
+            used + adjoints,
+        );
+        cert
+    } else {
+        r.graph.events.iter().try_for_each(check)?;
+        let values: Vec<_> = r.words.iter().map(|w| field.project(w)).collect();
+        field.audit(gates(), &values, None, root)?
+    };
     File::create_new(output)
         .and_then(|mut f| f.write_all(&cert.proof))
         .map_err(|e| e.to_string())?;

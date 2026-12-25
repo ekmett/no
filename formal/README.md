@@ -212,6 +212,16 @@ definitions carry their type ascriptions. Opaque object assumptions
 are excluded. Declared atomic sorts receive distinct indices in
 first-occurrence order. The exporter leaves lambda bodies unreduced.
 
+[Rust LF replay](../src/verify.rs) checks source and supplied terms.
+The [core exporter](../src/core_text.rs) covers a subset of that language.
+It excludes the private `Kind` classifier, search `Symbol` nodes and
+signed integers. Opaque constants must be atomic sorts or supported
+natural primitives. This excludes opaque inhabitants, indexed family
+declarations and datatype constructors and eliminators. The remaining
+LF nodes have graph representations, with restrictions on their use.
+Object arrows must be nondependent, quantification over types must
+be erased and arithmetic in comparison indices must be ground.
+
 [Explicit.lean](Explicit.lean) separates object and type indices
 and reconstructs evidence for functions, type quantification, additive
 pairs and sums, refutation, counterexamples, opening packages, cuts
@@ -311,6 +321,14 @@ The reader accepts an explicit `nat -> ... -> type = ... => ...`
 signature, `lt` and `ne` comparisons, their atomic negations, conjunctions
 and parenthesized binary applications of `add` and `mul`. Arguments may
 be literal naturals, `_`, or repeated named logic variables.
+
+To supply an answer without choosing wire positions, use
+`no-check --relation-values SOURCE PLAN ANSWER`. Write one `$values`
+line with all the query arguments in order, including literals and
+each occurrence of a repeated variable. For example, `$values 7 24 25`
+answers `%query triple _ _ 25.`. The command reconstructs the arithmetic
+intermediates and checks that the certified answer agrees with the input.
+Its output is a record for `--relation` or `--ring-values`.
 
 [SourceText.lean](SourceText.lean) parses the files and proposes wire
 annotations by looking up literal and arithmetic slots. [Source.lean](Source.lean)
@@ -556,6 +574,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |
 | [No.Index.accept_sound and accepts_first](Counterexample.lean) | A passing answer has the requested name and refutes the fiber within the bound. The least false instance always gives such an answer for a well-scoped query. | [Counterexample reader](FindText.lean) |
 | [No.Source.exact, certify and frequent](Source.lean) | The checked wire annotations describe the input proposition. Accepted answers carry evidence for the actual vector of natural arguments. | [Source comparison](SourceText.lean) |
+| [No.SourceText.relationValues_ok](SourceText.lean) | Successful reconstruction yields a checked record and proves the decoded relation for the supplied arguments. | [Independent witnesses](../tests/judgment.py) |
 | [No.Scalar.validated_iff and frequent_decide](Scalar.lean) | For a checked lowering and a prepared assignment, exact replay is equivalent to intermediate coherence and ground LF inhabitation. The nested counting criterion implies `decide`. | [Scalar compilation](../src/jit.rs) |
 | [No.Judgment.iff_record and frequent_to_decide](Judgment.lean) | Logical inhabitation coincides with a bounded completion for the specific triangle family. The sampled counting criterion implies a checked ground decision in the core. | [One source definition](../examples/pythagoras.no) |
 | [No.Triangle.checked_iff and wrong_pair_count](Triangle.lean) | Characterization of both solutions and the deterministic projection bound for a fixed invalid record. | [Triangle exports](TrianglePlans.lean) |
@@ -592,6 +611,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/deep.rs) |
+| [No.AffineTape.reconstruction and tape_opening](AffineTape.lean) | Ordered affine definitions uniquely reconstruct the omitted wires under the original bounds and residual checks. Pulling the opening back to retained wires preserves its value. | [Prover tape](../proof/src/tape.rs) |
+| [No.LiveTape.released, transpose and live_opening](LiveTape.lean) | With valid actions and releases, the interleaved reverse sweep clears all weights and computes the same opening as interpolation on the original rows. | [Tape opening](../proof/src/opening.rs) |
+| [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/deep.rs) |
 | [No.Opening.agreement, opening and bad_points](Opening.lean) | Barycentric evaluation agrees with the degree-bounded interpolant. An exact divided-difference test fixes its claimed value. A wrong fixed column passes at fewer than n distinct outside points. | [Full-record opening](../proof/src/deep.rs) |
 | [No.Fri.complete](Fri.lean) | For every list of r challenges, a polynomial of degree below 2^r folds to a constant. | [Radix-two folds](../proof/src/fri.rs) |
 | [No.Fri.unique_close_challenge](Fri.lean) | If a vector differs from every degree ≤ 2n+1 polynomial on more than 2r opposite pairs, at most one challenge yields agreement with a degree ≤ n polynomial outside r pairs. | [FRI statement](../PROOFS.md#standalone-fri-openings) |

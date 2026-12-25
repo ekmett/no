@@ -97,6 +97,7 @@ impl Modules {
         let mut checked = HashMap::new();
         for (name, text) in &self.files {
             let mut unit = Parser::new(text)?;
+            unit.discovery = p.discovery;
             unit.prefix = format!("{}::", name);
             let h = header(&mut unit)?;
             bind(&mut unit, &h, &checked, k)?;

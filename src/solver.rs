@@ -2,6 +2,8 @@
 mod checkpoint;
 #[path = "db.rs"]
 mod db;
+#[path = "residues.rs"]
+mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
 use crate::frontend::{Clause, Id, Program, Query, Term};
@@ -912,7 +914,13 @@ impl State {
 
     // Collect finite domains after deterministic goals reach a fixed point.
     // A permutation is a complete all-different group over 1..n.
-    fn choose(&mut self, p: &mut Pool, prog: &Program, mut db: Option<&mut db::Db>) -> Step {
+    fn choose(
+        &mut self,
+        p: &mut Pool,
+        prog: &Program,
+        decoded: bool,
+        mut db: Option<&mut db::Db>,
+    ) -> Step {
         let mut bounds = vec![
             Domain {
                 low: Some(0),
@@ -924,6 +932,7 @@ impl State {
         // Give finite input domains priority over inverting a square.
         // Otherwise taking only the principal root of (x-5)^2 loses x=2.
         let mut square = None;
+        let mut arithmetic = false;
         for job in &self.delayed {
             let Goal::Run(i) = *job else {
                 continue;
@@ -935,6 +944,7 @@ impl State {
             let Term::Call(f, a) = &self.heap[expr] else {
                 continue;
             };
+            arithmetic |= !decoded && matches!(f.as_str(), "+" | "*");
             if a.len() == 2
                 && self.free(a[0])
                 && ((f == "*" && self.get(a[0]) == self.get(a[1]))
@@ -946,6 +956,7 @@ impl State {
             }
         }
         let mut groups = Vec::new();
+        let mut intervals = Vec::new();
         for job in &self.delayed {
             let Goal::Run(i) = *job else {
                 continue;
@@ -964,9 +975,13 @@ impl State {
                     let (Some(l), Some(h)) = (self.index(a[0], p), self.index(a[1], p)) else {
                         continue;
                     };
-                    let d = &mut bounds[self.get(a[2])];
+                    let id = self.get(a[2]);
+                    let d = &mut bounds[id];
                     d.lower(l);
                     d.high = d.high.min(h);
+                    if arithmetic && self.free(id) {
+                        intervals.push(id);
+                    }
                 }
                 ">" | "<" | ">=" | "<=" | "!=" | "neq" => {
                     let (v, n, rev) = if self.free(a[0]) {
@@ -1115,6 +1130,11 @@ impl State {
             }
             return Step::Wait;
         }
+        // Only plain DFS may skip a subtree. Even a dead branch has a bit
+        // address during decoding, including cold runs without a database.
+        if !intervals.is_empty() && !self.residue_support(&bounds, &intervals) {
+            return Step::Fail;
+        }
         Step::Enumerate(best, candidates, None)
     }
 }
@@ -1224,6 +1244,7 @@ fn drive(
                     s.choose(
                         p,
                         prog,
+                        decoder.is_some(),
                         decoder.as_mut().and_then(|(_, cache)| cache.db.as_mut()),
                     )
                 }

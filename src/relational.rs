@@ -32,35 +32,6 @@ fn higher(k: &Kernel, objects: &[Id], family: Id) -> bool {
 }
 
 impl Elab<'_> {
-    // A constructor clash cannot disappear after solving another hole.
-    // Keep stuck computations and unsolved applications for the final check.
-    pub(super) fn compatible(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
-        let x = self.normal(x, d)?;
-        let y = self.normal(y, d)?;
-        if let (Num(m), Num(n)) = (self.k.node(x), self.k.node(y)) {
-            return Ok(m.same(n));
-        }
-        // Under an LF binder the parameter itself is rigid. A constructor
-        // cannot become that local by solving other indices. Without this
-        // clash test, a later failure could recursively try every object
-        // constructor as the typing derivation for a fresh variable.
-        match (self.k.node(x), self.k.node(y)) {
-            (Var(i), Var(j)) => return Ok(i == j),
-            (Var(_), _) if self.k.rigid_head(y).is_some() => return Ok(false),
-            (_, Var(_)) if self.k.rigid_head(x).is_some() => return Ok(false),
-            _ => (),
-        }
-        if let (Some(a), Some(b)) = (self.k.rigid_head(x), self.k.rigid_head(y)) {
-            if a != b {
-                return Ok(false);
-            }
-            if let (App(f, u), App(g, v)) = (self.k.node(x), self.k.node(y)) {
-                return Ok(self.compatible(f, g, d)? && self.compatible(u, v, d)?);
-            }
-        }
-        Ok(true)
-    }
-
     fn clause(
         &mut self,
         head: Id,

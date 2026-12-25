@@ -223,6 +223,23 @@ introduce LF assumptions. Use `--certify` with a trusted signature to check
   the search stopped early. Each of these is a search outcome. Only checked
   evidence establishes a refutation.
 
+### Rejecting impossible arithmetic branches
+
+Before splitting a finite domain, plain depth-first search can
+[check residues](src/residues.rs) of delayed sums and products. For any
+solution `v`, each mask for a variable `X` must contain `v(X) mod m`,
+where `m` is the chosen modulus (currently 64).
+Addition and multiplication commute with reduction, so the solver can
+intersect the masks produced by several equations for one variable.
+For example, `S = 2*X` and `S = 2*Y+1` have disjoint residues even
+when their ranges overlap.
+
+An empty intersection rules out the whole branch. Unsupported operations
+or expensive products can leave extra possibilities. Surviving branches
+still need exact checks. [Tests](tests/residues.py) compare answers with
+enumeration. Bit decoding and sampling skip this pass so a failed branch
+keeps its original address.
+
 ## Arithmetic decoding of search paths
 
 The [synthesis path interpreter](LF.md#addressing-synthesis-choices) shares this scheduler.

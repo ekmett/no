@@ -103,4 +103,58 @@ def validate (src planText record : String) : Option String := do
   let args := answer.val.map toString
   return "%check decide : (" ++ String.intercalate " " (name::args) ++ ")."
 
+-- A candidate supplies the entire answer in source order. Run the definitions
+-- of the annotated formula in dependency order, even for a rescheduled plan.
+-- A shared slot may be visited more than once but must have a single value.
+private def assign (cells : Array (Option Nat)) (limit i n : Nat) :
+    Option (Array (Option Nat)) := do
+  guard (n < limit)
+  if h : i < cells.size then
+    if let some old := cells[i] then guard (old = n)
+    return cells.set i (some n)
+  else failure
+
+private def reconstruct (d : Problem) : Option (List Nat) := do
+  let limit := 2 ^ d.plan.width
+  let mut cells := d.plan.slots.toArray
+  for arg in d.query.args, n in d.inputs do
+    if let .var i := arg then cells ← assign cells limit i n
+  for g in Scalar.gates d.formula do
+    match g with
+    | .add x y z | .mul x y z =>
+      let some a ← cells[x]? | failure
+      let some b ← cells[y]? | failure
+      let n := match g with | .add .. => a + b | _ => a * b
+      cells ← assign cells limit z n
+    | _ => pure ()
+  let mut values := #[]
+  for slot in d.plan.slots, cell in cells do
+    if slot.isNone then values := values.push (← cell)
+  return values.toList
+
+-- Reconstruction is untrusted. Check the resulting record and compare the
+-- certified answer, including public arguments, with what was supplied.
+def relationValues (src planText answer : String) : Option (List Nat) := do
+  let d ← problem src planText answer
+  let values ← reconstruct d
+  let cert ← Source.certify d.query d.plan d.formula values
+  guard (cert.val = d.inputs)
+  return values
+
+theorem relationValues_ok {src planText answer values}
+    (ok : relationValues src planText answer = some values) :
+    ∃ d, problem src planText answer = some d ∧
+      Source.certified d.query d.plan d.formula = true ∧ Record.check d.plan values = true ∧
+      (∃ cells, Record.prepare d.plan values = some cells ∧
+        Source.answer d.query cells = d.inputs) ∧
+      ∀ v R, Index.holds v R (Record.values d.inputs) d.query.body := by
+  simp [relationValues,Option.bind_eq_some_iff,guard] at ok
+  obtain ⟨d,parsed,xs,_,_,⟨truth,checked⟩,rfl,rfl⟩ := ok
+  obtain ⟨well,valid⟩ := (Source.certificate_exists d.query d.plan d.formula xs).mp
+    (by simp [checked])
+  refine ⟨d,parsed,well,valid,?_,truth⟩
+  simp [Source.certify,well,valid] at checked
+  split at checked <;> simp_all
+
+#print axioms relationValues_ok
 end No.SourceText

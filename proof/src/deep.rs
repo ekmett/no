@@ -1,6 +1,7 @@
 //! Out-of-domain evaluations tying each trace column to its ordered rows.
-//! The prover evaluates coefficients. A full-opening verifier derives the
-//! expected values independently by interpolating the committed wires.
+//! The reference prover evaluates coefficients. The tape prover transposes
+//! interpolation through the affine definitions. The full-opening verifier
+//! always interpolates the original committed wires.
 use super::{Element, Field, ZERO};
 
 impl Field {
@@ -108,6 +109,42 @@ impl Projection<'_> {
 }
 
 impl Field {
+    // For roots w_i of X^n - 1, L_i(z) = (w_i/n) ∏_{j≠i}(z-w_j).
+    // Save prefixes of the active rows only. Fold all padding factors
+    // into the initial suffix, then stream weights in reverse row order.
+    // The optional Winterfell binary also builds this field module.
+    #[cfg_attr(feature = "comparison", allow(dead_code))]
+    pub(crate) fn reverse_lagrange(
+        &self,
+        n: usize,
+        used: usize,
+        z: Element,
+    ) -> impl Iterator<Item = Element> + '_ {
+        debug_assert!(used <= n);
+        let step = self.generator(n);
+        let back = self.pow(step, (n - 1) as u128);
+        let mut root = self.one;
+        let mut prefix = Vec::with_capacity(used);
+        let mut left = self.inverse_size(n);
+        for _ in 0..used {
+            prefix.push(left);
+            left = self.mul(left, self.sub(z, root));
+            root = self.mul(root, step);
+        }
+        let mut right = self.one;
+        let mut pad = root;
+        for _ in used..n {
+            right = self.mul(right, self.sub(z, pad));
+            pad = self.mul(pad, step);
+        }
+        prefix.into_iter().rev().map(move |left| {
+            root = self.mul(root, back);
+            let w = self.mul(root, self.mul(left, right));
+            right = self.mul(right, self.sub(z, root));
+            w
+        })
+    }
+
     fn lagrange(&self, n: usize, z: Element) -> Result<Vec<Element>, String> {
         // Include n in the same batch to use one inversion in total.
         let mut diff = Vec::with_capacity(n + 1);
@@ -187,6 +224,26 @@ impl Field {
 }
 
 #[test]
+fn reverse_weights_are_the_active_lagrange_basis() {
+    let f = Field::select(&[0x17; 32]).unwrap();
+    let z = f.encode(19);
+    for n in [2, 8, 128] {
+        let direct = f.lagrange(n, z).unwrap();
+        for used in [1, n - 1, n] {
+            let actual = f.reverse_lagrange(n, used, z);
+            assert!(actual.eq(direct[..used].iter().rev().copied()));
+            // The product form remains defined even on the trace. It must
+            // select the corresponding active row or zero in padding.
+            for (i, x) in f.points(n, f.one).enumerate() {
+                let weights = f.reverse_lagrange(n, used, x);
+                let expected = (0..used).rev().map(|j| if i == j { f.one } else { ZERO });
+                assert!(weights.eq(expected));
+            }
+        }
+    }
+}
+
+#[test]
 fn lagrange_matches_inverse_fft_and_horner() {
     let f = Field::select(&[0x15; 32]).unwrap();
     let z = f.encode(19);
@@ -231,7 +288,7 @@ fn transpose_accumulates_aliases_and_omits_comparisons() {
     assert!(f.pullback(8, z, 2, gates.into_iter()).is_err());
     for i in 0..8 {
         let wires = [f.encode(i), f.encode(i + 1), f.encode(3 * i), f.encode(7)];
-        let (dense, _) = f.trace_rows(gates.into_iter(), &wires, 0).unwrap();
+        let (dense, _) = f.trace_rows(gates.into_iter(), |i| wires[i], 0).unwrap();
         assert_eq!(
             map.evaluate(&f, &wires),
             f.evaluate_rows(&dense, z).unwrap()

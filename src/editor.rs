@@ -175,7 +175,7 @@ impl Document {
             globals: HashSet::new(),
             hole: None,
         };
-        let mut parser = match Parser::new(&doc.text) {
+        let mut parser = match Parser::discovering(&doc.text) {
             Ok(p) => p,
             Err(e) => {
                 let line = e
@@ -918,7 +918,7 @@ impl Document {
     // Keep '_' illegal in the trusted kernel. Try a separate synthesis
     // document and replay the resulting surface term at the original site.
     fn fill(&self, uri: &str, first: usize, hole: usize, versioned: bool) -> Option<String> {
-        let result = Parser::new(&self.text)
+        let result = Parser::discovering(&self.text)
             .ok()?
             .suggestions(first, hole, &self.modules)
             .ok()??;

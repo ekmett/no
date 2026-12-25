@@ -13,6 +13,7 @@ struct Builder<'a> {
     private: Vec<Id>,
     ids: HashMap<Id, usize>,
     constants: HashMap<Word, Id>,
+    expressions: HashMap<(&'static str, Id, Id), Id>,
     statement: String,
     path: Vec<String>,
     bits: usize,
@@ -146,20 +147,36 @@ impl Builder<'_> {
                     return Err("expected binary AIR equation".to_string());
                 }
                 let x = self.scalar(nodes, args[0], map)?;
-                let z = self.scalar(nodes, *v, map)?;
-                let (op, y) = if name == "**"
-                    && matches!(nodes[args[1]],Term::Num(n) if n.index_value()==Some(2))
-                {
-                    ("*", x)
-                } else {
-                    (name.as_str(), self.scalar(nodes, args[1], map)?)
-                };
-                match op {
-                    "+" => self.emit("add", &[x, y, z]),
-                    "-" => self.emit("add", &[z, y, x]),
-                    "*" => self.emit("mul", &[x, y, z]),
+                let (op, gate, right) = match name.as_str() {
+                    "+" => ("+", "add", args[1]),
+                    "-" => ("-", "add", args[1]),
+                    "*" => ("*", "mul", args[1]),
+                    "**" if matches!(nodes[args[1]], Term::Num(n) if n.index_value() == Some(2)) => {
+                        ("*", "mul", args[0])
+                    }
                     _ => return Err(format!("unsupported AIR operator {}", name)),
+                };
+                // Inlining can identify operands that were distinct in local ANF.
+                // Only a fresh temporary can be replaced. A result supplied by
+                // the caller is a constraint, even when its RHS is shared.
+                let fresh = !map.contains_key(v);
+                if fresh {
+                    let known = match nodes[right] {
+                        Term::Num(n) => self.constants.get(&n),
+                        _ => map.get(&right),
+                    };
+                    if let Some(&z) = known.and_then(|&y| self.expressions.get(&(op, x, y))) {
+                        map.insert(*v, z);
+                        return Ok(());
+                    }
                 }
+                let z = self.scalar(nodes, *v, map)?;
+                let y = self.scalar(nodes, right, map)?;
+                if fresh {
+                    self.expressions.insert((op, x, y), z);
+                }
+                let wires = if op == "-" { [z, y, x] } else { [x, y, z] };
+                self.emit(gate, &wires);
                 let rhs = self.push(Term::Call(op.to_string(), vec![x, y]));
                 let eq = self.push(Term::Define(z, rhs));
                 self.goals.push(eq);
@@ -193,6 +210,7 @@ pub fn compile(
         goals: Vec::new(),
         ids: HashMap::new(),
         constants: HashMap::new(),
+        expressions: HashMap::new(),
         path: Vec::new(),
         private: Vec::new(),
         statement: format!("NO-NAT-1 {}\n", bits),

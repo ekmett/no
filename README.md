@@ -116,15 +116,32 @@ cargo build --release --locked --manifest-path proof/Cargo.toml --features compa
 
 ## Independent verification
 
-Use the [Lean checker](formal/README.md#executable-integer-checker) to
-verify a bounded arithmetic assignment independently of search and the
-Rust replay engine.
+With Cargo, `no-lf` builds separately from the solver. Try checking a
+supplied [LF certificate](PROOFS.md#replaying-a-synthesis-result) with it.
+
+```sh
+cargo build --release --locked --bin no-lf
+d=$(mktemp -d)
+"$no" --proof examples/transpose.no > "$d/transpose.proof"
+target/release/no-lf --verify-proof "$d/transpose.proof" examples/transpose.no
+```
+
+It shares source parsing, elaboration and the LF kernel with `no`.
+Set `NO_LF=target/release/no-lf` when running `./test.sh "$no"` to compare
+their replay decisions. The Rattle target is `//:no_lf`, producing
+`bazel-bin/no_lf`.
+
+To supply a triangle directly, give the
+[Lean checker](formal/README.md#checking-a-source-relation) all three
+side lengths. It reconstructs the intermediate values of the bounded
+plan and checks the result against the source query.
 
 ```sh
 (cd formal && lake build no-check)
 d=$(mktemp -d)
 "$no" --air 256 examples/pythagoras.no > "$d/plan"
-"$no" --air-witness 256 examples/pythagoras.no > "$d/record"
+echo '$values 7 24 25' > "$d/triangle"
+formal/.lake/build/bin/no-check --relation-values examples/pythagoras.no "$d/plan" "$d/triangle" > "$d/record"
 formal/.lake/build/bin/no-check --relation examples/pythagoras.no "$d/plan" "$d/record" > "$d/answer"
 "$no" --verify-proof "$d/answer" examples/pythagoras.no
 ```
@@ -168,13 +185,10 @@ See [the general backend design](BACKEND.md), [late-prime soundness](SOUNDNESS.m
 and [field replay and transform benchmarks](PERFORMANCE.md).
 
 See [what the verifier checks](PROOFS.md) for the supported LF certificates,
-bounded arithmetic, application-tree and short-search STARKs, and Sudoku uniqueness. To export and independently
-check the transpose term, run
-
-```
-"$no" --proof examples/transpose.no > transpose.proof
-"$no" --verify-proof transpose.proof examples/transpose.no
-```
+bounded arithmetic, application-tree and short-search STARKs, and Sudoku uniqueness.
+The [affine tape experiment](PROOFS.md#affine-tape-experiment) follows
+witnesses from two arithmetic relations through LF replay, Lean checking
+and two ways of producing the same sampled proof.
 
 ## Optional fixed-field comparisons
 

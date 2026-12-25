@@ -766,7 +766,7 @@ impl Kernel {
     }
     // Only closed natural comparisons are decidable here. A stuck
     // computation, missing derivation or failed search proves neither side.
-    fn decide(&mut self, ty: Id) -> Result<bool, String> {
+    pub(crate) fn decide(&mut self, ty: Id) -> Result<bool, String> {
         let (head, negative) = match self.nodes[ty] {
             Not(a) => (self.whnf(a)?, true),
             _ => (ty, false),
@@ -827,6 +827,17 @@ impl Kernel {
         Err("counter requires a negated dependent product".to_string())
     }
 
+    // A %find obligation ranges over naturals, even when a witness
+    // comes from another producer.
+    pub fn find_body(&mut self, ty: Id) -> Result<Id, String> {
+        let goal = self.whnf(ty)?;
+        let (_, domain, body) = self.negative_product(goal)?;
+        if !self.equal(domain, NAT)? {
+            return Err("find expects a natural domain".to_string());
+        }
+        Ok(body)
+    }
+
     // s : Not (pi (q x : A). B x)
     // h : pi (q x : A). Not (B x) -o C
     // C lives in the surrounding scope and cannot mention x or its evidence.
@@ -838,28 +849,6 @@ impl Kernel {
         let tail = self.arrow(refutation, under)?;
         let name = self.remember_name("witness".to_string());
         Ok(self.push(Pi(q, dom, tail, Binder::Named(name))))
-    }
-
-    // A small producer of candidate proofs. The parser submits its output
-    // to the same checker as a hand-written term before declaring the name.
-    pub fn find(&mut self, ty: Id, bound: usize) -> Result<Id, String> {
-        let goal = self.whnf(ty)?;
-        let (_, domain, body) = self.negative_product(goal)?;
-        if !self.equal(domain, NAT)? {
-            return Err("find expects a natural domain".to_string());
-        }
-        for i in 0..=bound {
-            self.tick()?;
-            let n = self.push(Num(Word::small(i)));
-            let instance = self.subst(body, n)?;
-            let target = self.push(Not(instance));
-            let normal = self.whnf(target)?;
-            if self.decide(normal)? {
-                let d = self.push(Decide);
-                return Ok(self.push(Counter(n, d)));
-            }
-        }
-        Err(format!("unresolved: no counterexample through {}", bound))
     }
 
     // A prefix probe allocates temporary terms and names. Preserve the
@@ -1270,19 +1259,4 @@ impl Kernel {
             Cut(x, y) => format!("cut {} {}", sub(x), sub(y)),
         }
     }
-}
-
-pub fn certify(
-    modules: &crate::lf_parse::Modules,
-    signature: &str,
-    claims: &str,
-    fuel: usize,
-) -> Result<(), String> {
-    let mut kernel = Kernel::new(fuel);
-    let mut source = Parser::new(signature)?;
-    modules.prepare(&mut source, &mut kernel)?;
-    source.run(&mut kernel, false)?;
-    let mut proof = Parser::new(claims)?;
-    proof.scope = source.scope;
-    proof.run(&mut kernel, false)
 }

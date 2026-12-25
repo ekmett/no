@@ -5,3 +5,9 @@ rattle_binary(
     root = "src/main.rs",
     deps = ["@rattle//library/std"],
 )
+
+rattle_binary(
+    name = "no_lf",
+    root = "src/verify.rs",
+    deps = ["@rattle//library/std"],
+)

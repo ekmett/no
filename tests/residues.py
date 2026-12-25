@@ -1,0 +1,127 @@
+"""Arithmetic rejection must preserve the answers of exact enumeration."""
+from itertools import product
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+if not __debug__ or len(sys.argv) not in (2, 3):
+    raise SystemExit("Usage: python3 tests/residues.py NO [BASELINE] (without -O)")
+no = Path(sys.argv[1]).resolve()
+baseline = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
+
+
+def solve(binary, *args):
+    p = subprocess.run([binary, *args, source], check=True, capture_output=True,
+                       text=True, timeout=10)
+    return p.stdout.splitlines()
+
+
+def minimum_steps(binary, answers):
+    """Optional comparison using the existing DFS budget, independent of time."""
+    lo, hi = 0, 1_000_000
+    assert solve(binary) == answers
+    while hi > lo + 1:
+        mid = (lo + hi) // 2
+        lines = solve(binary, "--steps", str(mid))
+        if "budget_exhausted" in lines:
+            lo = mid
+        else:
+            assert lines == answers
+            hi = mid
+    return hi
+
+
+def overlap(stride, width, holes, shared):
+    # Keep the reversed lane explicit. A repeated query variable additionally
+    # constrains the two tile indices to denote the same value.
+    guard = "ne i 2 & ne j 1 &" if holes else ""
+    indices = "I _ I" if shared else "_ _ _"
+    before = after = 0
+    for shift in range(4 * stride):
+        source.write_text(f"""
+            meet : nat -> nat -> nat -> nat -> nat -> nat -> nat -> type =
+              k s i u j v w =>
+                not (lt i 0) & not (lt 3 i) &
+                not (lt u 0) & not (lt {width-1} u) &
+                not (lt j 0) & not (lt 3 j) &
+                not (lt v 0) & not (lt {width-1} v) &
+                not (lt w 0) & not (lt {width-1} w) &
+                {guard} not (ne (add v w) {width-1}) &
+                not (ne (add (mul {stride} i) u) s) &
+                not (ne (add (add (mul j {stride}) w) k) s).
+            %query all meet {shift} _ {indices} _ _.
+        """)
+        expected = [
+            f"meet {shift} {stride*i+u} {i} {u} {j} {v} {w}"
+            for i, j in product(range(4), repeat=2)
+            if not (shared and i != j or holes and (i == 2 or j == 1))
+            for u, v, w in product(range(width), repeat=3)
+            if v + w == width-1 and stride*i+u == stride*j+w+shift
+        ]
+        found = solve(no)
+        assert sorted(found) == sorted(expected or ["no_answer"]), (shift, found, expected)
+        if baseline and stride == 8:
+            before += minimum_steps(baseline, found)
+            after += minimum_steps(no, found)
+    if before:
+        print(f"Overlap DFS, holes={holes}, {before} -> {after} steps")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    source = Path(tmp)/"case.no"
+    # Interleaved ranges are disjoint by parity. A small work budget should
+    # suffice to reject them without visiting all 64 branches.
+    source.write_text("""
+        %rule split : between 0 63 X -> between 0 63 Y ->
+                      S = 2*X -> S = 2*Y+1 -> split S X Y.
+        %query all split _ _ _.
+    """)
+    assert solve(no) == ["no_answer"]
+    early = solve(no, "--steps", "128")
+    assert early == ["no_answer"], early
+    # The rejected subtree must still have its original decoding address.
+    assert "need_bit" in solve(no, "--bits", "-")[0]
+    assert solve(no, "--bit-depth", "0", "--cold") == ["depth_exhausted"]
+
+    for stride, width in [(3, 4), (5, 3), (8, 4)]:
+        for holes in (False, True):
+            overlap(stride, width, holes, shared=False)
+    overlap(5, 3, holes=False, shared=True)
+
+    # A hole outside an interval or in a different cycle cannot remove a
+    # supported residue. Exercise wraparound and wide domains at both edges.
+    for lo, hi, removed, wanted in [(0, 64, 0, 64), (62, 67, 1, 65), (62, 125, 126, 62)]:
+        source.write_text(f"""
+            %rule hit : between {lo} {hi} X -> X != {removed} ->
+                        between 0 1 Y -> 2*X = {2*wanted}+Y -> hit X Y.
+            %query all hit _ _.
+        """)
+        assert solve(no) == [f"hit {wanted} 0"]
+
+    # No lower bound is implied by an upper bound. X is solved by inversion.
+    source.write_text("""
+        %rule neg : between 1 3 Y -> X < 20 -> X+Y=0 -> neg Y X.
+        %query all neg _ _.
+    """)
+    assert sorted(solve(no)) == [f"neg {i} (-{i})" for i in range(1, 4)]
+
+    # Products with signed or multiword factors still use exact arithmetic.
+    for scale in ("(-3)", str(2**80+1)):
+        source.write_text(f"""
+            %rule scaled : between 0 3 X -> between 0 3 Y ->
+                           {scale}*X = {scale}*Y -> scale X Y.
+            %query all scale _ _.
+        """)
+        assert sorted(solve(no)) == [f"scale {i} {i}" for i in range(4)]
+
+    # Squares alias the two operands. Mask products may overapproximate them,
+    # but all true products must survive and spurious ones must fail exactly.
+    for size in (7, 11):
+        source.write_text(f"""
+            %rule sq : between 0 {size} X -> between 0 {size} Y ->
+                       X*X = Y*Y -> sq X Y.
+            %query all sq _ _.
+        """)
+        assert sorted(solve(no)) == sorted(f"sq {i} {i}" for i in range(size+1))
+print("Residues: exact answers across strides, shifts, exclusions, aliases and signed inversion")

@@ -104,6 +104,11 @@ no --proof examples/transpose.no > transpose.proof
 no --verify-proof transpose.proof examples/transpose.no
 ```
 
+The [standalone checker](src/verify.rs) accepts the second command with
+`no-lf` in place of `no`. It shares the LF parser, elaboration and
+kernel with `no` and excludes proof search, the solver and prover.
+Supply the original source and imports independently of the certificate.
+
 The verifier reads the original file, builds a fresh signature, and consumes
 one assignment for each generated definition. It checks the supplied
 right-hand side in place of searching. The proof cannot introduce a new
@@ -538,7 +543,7 @@ inputs before verification.
 
 There are `4n` points for `n` trace rows. Commit the five extended trace
 columns together. Draw an outside point `u` excluding zero, the trace
-roots and the extension coset. The prover evaluates each interpolated
+roots and the extension coset. The reference prover evaluates each interpolated
 trace polynomial at `u` by Horner evaluation. Absorb those values
 `v_j` before drawing fifteen mixing challenges and constructing one
 [composition column](proof/src/composition.rs).
@@ -647,7 +652,8 @@ k=formal/.lake/build/bin/no-check
 r=proof/target/release/no-replay
 p=examples/pythagoras.no
 "$c" --air 256 "$p" > "$d/plan"
-"$c" --air-witness 256 "$p" > "$d/record"
+echo '$values 7 24 25' > "$d/triangle"
+"$k" --relation-values "$p" "$d/plan" "$d/triangle" > "$d/record"
 "$k" --ring-plan "$d/plan" > "$d/ring"
 "$k" --ring-values "$d/plan" "$d/record" > "$d/full"
 sed '/^%query/,$d' "$p" > "$d/answer.no"
@@ -667,6 +673,90 @@ equality, and reconstructs the original LF judgment from the same
 assignment. The file limits of 4,096 wires, 16,384 operations and
 256 KiB apply after expansion. The record command accepts one assignment.
 Recompute the projection bound on the new plan.
+
+### Affine tape experiment
+
+Run the [comparison](tests/judgment.py) from the repository root with
+Cargo, Lean and Python.
+
+```sh
+cargo build --release --locked
+cargo build --release --locked --manifest-path proof/Cargo.toml
+(cd formal && lake build no-check)
+python3 tests/judgment.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check target/release/no-lf
+```
+
+The test compares enumeration with No search for the four shared addresses
+in [overlap](examples/overlap.no) and the two triangles with hypotenuse
+25 in [Pythagoras](examples/pythagoras.no). Each relation has one 16-bit
+plan. For every answer, both Rust checkers replay the LF term and Lean
+links the ground judgment to the expanded ring assignment. From the same
+integer commitment, `--prove-fri` and `--prove-fri-tape` must produce
+identical statements and proof bytes. The test runs `--verify-projection`
+on each proof and checks rejection of mismatched judgments and altered data.
+
+To try the [tape prover](proof/src/tape.rs), replace `--prove-fri` in
+the preceding example with `--prove-fri-tape`. It can replay a wire from
+an addition or multiplication by a public constant when the destination
+is fresh and both inputs are available. Products of two witness values
+remain explicit gates. Let `b` contain the retained values and public
+constants of the original assignment `w`. The two laws are
+
+```
+valid(w) ⇔ w = replay(b) ∧ inBounds(w) ∧ residualGatesHold(w)
+eval(pullback(a), b) = eval(a, replay(b))
+```
+
+The first law keeps the original bounds even on reconstructed values.
+The second evaluates any affine form `a` over the selected field.
+[AffineTape.lean](formal/AffineTape.lean) proves both laws for ordered
+definitions. For a column opening at `z` on the `n` roots of unity,
+row `i` has weight `(ωᵢ/n) ∏_{j≠i}(z−ωⱼ)`. The [prover](proof/src/deep.rs)
+saves one prefix product per active row and folds the zero padding's
+factors into the initial suffix. As it walks backward, weights add at
+shared wires. On reaching the earliest ring row that uses a wire, the
+prover propagates its weight through its definition or pairs it with a
+retained value, then recycles the slot.
+
+[Streaming.lean](formal/Streaming.lean) and [LiveTape.lean](formal/LiveTape.lean)
+connect the scan and reverse sweep to interpolation. The proofs require
+distinct roots, a degree-bounded column, correct field operations and a
+valid schedule for releasing weights. They assume the gate coverage,
+addresses and public operands. Rust's slot allocation remains unverified.
+Both producers still commit to every ring row and open the full integer
+record, including the values omitted from the tape.
+
+The [scaling test](proof/src/opening.rs) compares proof bytes for Horner
+evaluation, the tape and a direct stream that weights the original rows
+using the same prefix products. It checks that live weights stay bounded
+as the example chains, fanouts and sequences of fresh inputs grow. It
+also exercises scales wider than a field element.
+
+```sh
+cargo test --release --locked --manifest-path proof/Cargo.toml --bin no-replay tapes_open -- --nocapture
+```
+
+The test prints opening counts. The `--prove-fri-tape` command reports
+the same metrics on stderr. Each field element occupies 32 bytes.
+
+| Method | Field elements | Opening buffers |
+| --- | --- | --- |
+| Horner | `horner_elements` | Five coefficient vectors |
+| Dense transpose (modeled) | `lagrange_elements` | Prefixes and three weights per wire |
+| Direct stream | `stream_elements` | Prefixes only |
+| Live tape | `tape_elements` | Prefixes and three weights per live slot |
+
+The direct stream retains the full record in a single buffer
+(`flat_full_bytes`). The original nested vectors cost `full_bytes`.
+The scaling test runs the stream directly, while the CLI models its
+cost. Both the tape and the direct stream store the same prefixes, so compare
+`compact_bytes + tape_bytes + 32 × adjoint_elements` with `flat_full_bytes`.
+`tape_bytes` includes the recipe and public literals. The tape saves space
+here when the omitted limbs pay for the recipe and live weights. Long
+chains and wide words can do that. A fresh input per row can cost more
+even when few weights are live. These counts exclude setup and compaction
+scratch, the shared plan and trace, Merkle trees and FRI buffers. They
+measure neither peak process memory nor elapsed time.
 
 ## Bounded arithmetic STARK
 
@@ -690,7 +780,7 @@ only that public statement and the proof. The assignment need not be
 retained. Keep pipelines under `set -o pipefail` in automation.
 
 The [example](examples/pythagoras.no) asks for `1 ≤ a < b ≤ 24`
-and `a² + b² = 25²`. The current solver finds 7 and 24. The claim
+and `a² + b² = 25²`. Both (7, 24) and (15, 20) work. The claim
 allows every satisfying pair. It also allows equivalent source files that
 produce identical public constraints.
 

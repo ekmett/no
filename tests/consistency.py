@@ -1,30 +1,36 @@
-"""Bounded falsification of the LF checker. No search failure is a proof."""
+"""Bounded falsification of the LF checker. No search failure is a proof.
+
+With NO_LF, run every supplied candidate through both checkers.
+"""
 from itertools import product
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-binary = Path(sys.argv[1]).resolve()
+if not __debug__ or len(sys.argv) not in (2, 3):
+    raise SystemExit("Usage: python3 tests/consistency.py NO [NO_LF] (without -O)")
+binaries = [Path(arg).resolve() for arg in sys.argv[1:]]
 fixture = Path(__file__).parent / "reject" / "hurkens.no"
 
 
 def check(source, evidence=None, *, errors=()):
     program.write_text(source)
-    args = [binary]
+    args = []
     if evidence is not None:
         proof.write_text(evidence)
         args.extend(["--verify-proof", proof])
-    result = subprocess.run([*args, program], text=True, cwd=program.parent,
-                            capture_output=True, timeout=10)
-    details = (source[-140:], evidence, result.returncode, result.stdout, result.stderr)
-    if errors:
-        assert result.returncode == 2 and not result.stdout, details
-        assert any(e in result.stderr for e in errors), details
-        if evidence is not None and source.startswith(closed):
-            assert "replay at line" in result.stderr, details
-    else:
-        assert result.returncode == 0, details
+    for binary in (binaries if evidence is not None else binaries[:1]):
+        result = subprocess.run([binary, *args, program], text=True, cwd=program.parent,
+                                capture_output=True, timeout=10)
+        details = (binary, source[-140:], evidence, result.returncode, result.stdout, result.stderr)
+        if errors:
+            assert result.returncode == 2 and not result.stdout, details
+            assert any(e in result.stderr for e in errors), details
+            if evidence is not None and source.startswith(closed):
+                assert "replay at line" in result.stderr, details
+        else:
+            assert result.returncode == 0, details
 
 
 # Every constant in the generated context has a checked definition.

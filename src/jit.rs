@@ -1,19 +1,9 @@
 //! Runtime specialization of transparent arithmetic families. The generic
 //! clause and the LF definition survive compilation. Only search dispatch
 //! changes. The kernel knows lt, ne and &, but no permutation primitive.
-use crate::frontend::{Clause, Id, Program, Term};
+use crate::frontend::{Candidate, Clause, Id, Program, Term, Tree};
 use crate::lf::{Kernel, Node, TYPE};
 use crate::number::Word;
-
-#[derive(Clone, Copy)]
-enum Tree {
-    Leaf(usize),
-    Both(usize, usize),
-}
-pub struct Candidate {
-    pub(crate) clause: usize,
-    shape: Vec<Tree>,
-}
 
 // Sharing is scoped to one predicate. Operands are ordinary LF terms.
 // A repeated application references the same arithmetic result wire.

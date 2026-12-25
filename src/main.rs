@@ -1,3 +1,12 @@
+// Place discovery extensions next to the private state they use. The
+// standalone verifier compiles the same parent modules without these children.
+macro_rules! discovery_module {
+    ($name:ident, $path:literal) => {
+        #[path = $path]
+        pub mod $name;
+    };
+}
+
 mod air;
 mod anf;
 mod contra;
@@ -16,6 +25,7 @@ mod number;
 mod prelude;
 mod range;
 mod recurrence;
+mod replay_cli;
 mod solver;
 mod synth;
 mod tape;
@@ -23,6 +33,12 @@ mod unique;
 mod usage;
 
 fn run() -> Result<(), String> {
+    // A replay request must never dispatch an unrelated command first,
+    // even an early exit such as --help or --lsp.
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == replay_cli::FLAG) {
+        return replay_cli::run(args);
+    }
     let mut mode = None;
     let mut weights = std::collections::HashMap::new();
     let mut finite = false;
@@ -36,13 +52,12 @@ fn run() -> Result<(), String> {
     let mut search_air = None;
     let mut checked_export = None;
     let mut reconstruct = false;
-    let mut replay = None;
     let mut witness = false;
     let mut show_anf = false;
     let mut no_jit = false;
     let mut jit_proof = false;
     let mut budget = 1_000_000usize;
-    let mut args = std::env::args().skip(1);
+    let mut args = args.into_iter();
     while let Some(s) = args.next() {
         match s.as_str() {
             "--bits" | "--bit-depth" | "--luby" | "--draw" if mode.is_some() => {
@@ -105,16 +120,16 @@ fn run() -> Result<(), String> {
                         .ok_or("expected uniqueness certificate".to_string())?,
                 ))
             }
-            "--unique-term" => search_air = Some(lf_parse::Export::Linear(None)),
+            "--unique-term" => search_air = Some(lf_parse::discovery::Export::Linear(None)),
             "--verify-unique-term" => {
-                search_air = Some(lf_parse::Export::Linear(Some(
+                search_air = Some(lf_parse::discovery::Export::Linear(Some(
                     args.next()
                         .ok_or("expected a term certificate".to_string())?,
                 )))
             }
-            "--term-air" => search_air = Some(lf_parse::Export::Term),
+            "--term-air" => search_air = Some(lf_parse::discovery::Export::Term),
             "--term-witness" => {
-                search_air = Some(lf_parse::Export::Witness(
+                search_air = Some(lf_parse::discovery::Export::Witness(
                     args.next()
                         .ok_or("expected a witness assignment".to_string())?,
                 ))
@@ -129,9 +144,9 @@ fn run() -> Result<(), String> {
             }
             "--synth-air" | "--synth-trace" => {
                 search_air = Some(if s == "--synth-trace" {
-                    lf_parse::Export::Trace
+                    lf_parse::discovery::Export::Trace
                 } else {
-                    lf_parse::Export::Search
+                    lf_parse::discovery::Export::Search
                 })
             }
             "--lsp" => return lsp::run(),
@@ -159,7 +174,8 @@ fn run() -> Result<(), String> {
                 println!("--cold disables relational choice checkpoints.");
                 println!("--proof exports checked synthesis, refutation and query evidence.");
                 println!(
-                    "no --verify-proof CERTIFICATE FILE    Check terms against the original goals."
+                    "no {}    Check terms against the original goals.",
+                    replay_cli::USAGE
                 );
                 println!("square : nat -> nat -> type. sq : pi (0 x : nat). square x (mul x x). %query square _ 144.");
                 return Ok(());
@@ -170,12 +186,6 @@ fn run() -> Result<(), String> {
             "--no-jit" => no_jit = true,
             "--jit-proof" => jit_proof = true,
             "--proof" => reconstruct = true,
-            "--verify-proof" => {
-                replay = Some(
-                    args.next()
-                        .ok_or("expected a certificate file".to_string())?,
-                )
-            }
             "--core" | "--coverage" | "--output-coverage" => {
                 if checked_export.is_some() {
                     return Err("select one LF export".into());
@@ -229,7 +239,6 @@ fn run() -> Result<(), String> {
         if walk.is_some()
             || unique_proof.is_some()
             || search_air.is_some()
-            || replay.is_some()
             || signature.is_some()
             || arithmetic.is_some()
             || witness
@@ -240,7 +249,7 @@ fn run() -> Result<(), String> {
             return Err("LF export requires a standalone run".to_string());
         }
         let graph = lf_parse::Modules::load(&path, &raw)?;
-        let mut parser = lf_parse::Parser::new(&raw)?;
+        let mut parser = lf_parse::Parser::discovering(&raw)?;
         let mut k = lf::Kernel::new(budget);
         graph.prepare(&mut parser, &mut k)?;
         parser.run(&mut k, false)?;
@@ -257,7 +266,6 @@ fn run() -> Result<(), String> {
     if walk.is_some()
         && (unique_proof.is_some()
             || search_air.is_some()
-            || replay.is_some()
             || signature.is_some()
             || arithmetic.is_some()
             || witness
@@ -268,8 +276,7 @@ fn run() -> Result<(), String> {
         return Err("bit search requires a standalone query or synthesis goal".to_string());
     }
     if let Some(proof) = unique_proof {
-        if replay.is_some()
-            || arithmetic.is_some()
+        if arithmetic.is_some()
             || search_air.is_some()
             || reconstruct
             || signature.is_some()
@@ -293,8 +300,7 @@ fn run() -> Result<(), String> {
     }
     let modules = lf_parse::Modules::load(&path, &raw)?;
     if let Some(trace) = search_air {
-        if replay.is_some()
-            || arithmetic.is_some()
+        if arithmetic.is_some()
             || reconstruct
             || signature.is_some()
             || show_anf
@@ -304,29 +310,9 @@ fn run() -> Result<(), String> {
             return Err("search export requires a standalone run".to_string());
         }
         let mut k = lf::Kernel::new(budget);
-        let mut parser = lf_parse::Parser::new(&raw)?;
+        let mut parser = lf_parse::Parser::discovering(&raw)?;
         modules.prepare(&mut parser, &mut k)?;
         print!("{}", parser.short_problem(&mut k, trace)?);
-        return Ok(());
-    }
-    if let Some(proof) = replay {
-        if reconstruct
-            || signature.is_some()
-            || show_anf
-            || witness
-            || arithmetic.is_some()
-            || jit_proof
-        {
-            return Err("proof verification requires a standalone run".to_string());
-        }
-        let contents =
-            std::fs::read_to_string(&proof).map_err(|_| "cannot read proof".to_string())?;
-        let n = lf_parse::replay(&modules, &raw, &contents, budget)?;
-        println!(
-            "verified {} LF obligation{}",
-            n,
-            if n == 1 { "" } else { "s" }
-        );
         return Ok(());
     }
     if reconstruct && signature.is_some() {
@@ -353,7 +339,7 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    let mut parser = lf_parse::Parser::new(&raw)?;
+    let mut parser = lf_parse::Parser::discovering(&raw)?;
     if let Some(mode) = &walk {
         if !parser.has_queries() {
             let mut k = lf::Kernel::new(1_000_000);
@@ -514,7 +500,7 @@ fn run() -> Result<(), String> {
     }
     if let Some(path) = signature {
         let sig = std::fs::read_to_string(&path).map_err(|_| format!("cannot read {}", path))?;
-        lf::certify(
+        lf_parse::discovery::certify(
             &lf_parse::Modules::load(&path, &sig)?,
             &sig,
             &certificates,

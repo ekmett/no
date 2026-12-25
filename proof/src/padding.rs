@@ -5,6 +5,9 @@ use std::io::Read;
 
 const RATE: usize = 4;
 
+type Openings = Result<[Element; 5], String>;
+const HORNER: Option<fn(Element) -> Openings> = None;
+
 pub struct Certificate {
     pub report: String,
     pub statement: String,
@@ -34,9 +37,7 @@ impl Field {
             }
         }
     }
-    fn extend(&self, v: &mut Vec<Element>, shift: Element) -> Vec<Element> {
-        self.fft(v, true);
-        let coeff = v.clone();
+    fn extend_coefficients(&self, v: &mut Vec<Element>, shift: Element) {
         let mut power = self.one;
         for x in v.iter_mut() {
             *x = self.mul(*x, power);
@@ -44,26 +45,30 @@ impl Field {
         }
         v.resize(v.len() * RATE, ZERO);
         self.fft(v, false);
-        coeff
     }
     // Columns X, Y, Z and the two public opcode selectors. Equality
     // lowers to X + 0 = Y. Order tests remain exact in the host checker.
+    pub(crate) fn trace_row(
+        &self,
+        op: &str,
+        ids: &[usize],
+        at: impl Fn(usize) -> Element,
+    ) -> Option<[Element; 5]> {
+        Some(match op {
+            "eq" => [at(ids[0]), ZERO, at(ids[1]), self.one, ZERO],
+            "add" => [at(ids[0]), at(ids[1]), at(ids[2]), self.one, ZERO],
+            "mul" => [at(ids[0]), at(ids[1]), at(ids[2]), ZERO, self.one],
+            _ => return None,
+        })
+    }
     pub fn trace_rows<'a>(
         &self,
         events: impl Iterator<Item = (&'a str, &'a [usize])>,
-        f: &[Element],
+        at: impl Fn(usize) -> Element,
         reserved: usize,
     ) -> Result<([Vec<Element>; 5], usize), String> {
         let mut table: [Vec<Element>; 5] = std::array::from_fn(|_| Vec::new());
-        for (op, ids) in events {
-            let x = f[ids[0]];
-            let y = f[ids[1]];
-            let row = match op {
-                "eq" => [x, ZERO, y, self.one, ZERO],
-                "add" => [x, y, f[ids[2]], self.one, ZERO],
-                "mul" => [x, y, f[ids[2]], ZERO, self.one],
-                _ => continue,
-            };
+        for row in events.filter_map(|(op, ids)| self.trace_row(op, ids, &at)) {
             for (col, value) in table.iter_mut().zip(row) {
                 col.push(value);
             }
@@ -99,9 +104,9 @@ impl Field {
         integer_root: [u8; 32],
     ) -> Result<Certificate, String> {
         let reserved = audit.unwrap_or(0);
-        let (table, used) = self.trace_rows(events, f, reserved)?;
+        let (table, used) = self.trace_rows(events, |i| f[i], reserved)?;
         let n = table[0].len();
-        let mut certificate = self.quotient(table, integer_root, audit.is_some())?;
+        let mut certificate = self.quotient(table, integer_root, audit.is_some(), HORNER)?;
         certificate.report = format!(
             "ring_rows={used} random_rows={reserved} alignment_rows={} domain={n} quotient={}",
             n - used - reserved,
@@ -110,24 +115,36 @@ impl Field {
         Ok(certificate)
     }
 
-    fn quotient(
+    pub(crate) fn quotient(
         &self,
         mut table: [Vec<Element>; 5],
         integer_root: [u8; 32],
         audit: bool,
+        open: Option<impl FnOnce(Element) -> Openings>,
     ) -> Result<Certificate, String> {
         let n = table[0].len();
         let size = n * RATE;
         let shift = self.coset_shift(size);
-        let coeff = table.each_mut().map(|col| self.extend(col, shift));
+        for col in &mut table {
+            self.fft(col, true);
+        }
+        // The point depends on the commitment. Either preserve the
+        // coefficients for Horner, or recover openings from the tape later.
+        let coeff = open.is_none().then(|| table.clone());
+        for col in &mut table {
+            self.extend_coefficients(col, shift);
+        }
         let tree = self.tree(&table);
         let table_root = tree.root();
         let point = self.outside_point(integer_root, table_root, size, shift)?;
-        let openings = coeff.map(|v| {
-            v.iter()
-                .rev()
-                .fold(ZERO, |acc, &c| self.add(self.mul(acc, point), c))
-        });
+        let openings = match open {
+            Some(replay) => replay(point)?,
+            None => coeff.unwrap().map(|v| {
+                v.iter()
+                    .rev()
+                    .fold(ZERO, |acc, &c| self.add(self.mul(acc, point), c))
+            }),
+        };
         let mix = self.mix_parameters(integer_root, table_root, size, shift, openings);
         let mut inverses: Vec<_> = self
             .points(size, shift)
@@ -199,10 +216,10 @@ fn selectors_gate_only_the_inactive_rows() {
     let o = f.one;
     let z = ZERO;
     let mut rows = [vec![o, o], vec![o, o], vec![o, z], vec![z, z], vec![o, z]];
-    assert!(f.quotient(rows.clone(), [0; 32], true).is_ok());
+    assert!(f.quotient(rows.clone(), [0; 32], true, HORNER).is_ok());
     rows[4][1] = o;
-    assert!(f.quotient(rows.clone(), [0; 32], true).is_err());
+    assert!(f.quotient(rows.clone(), [0; 32], true, HORNER).is_err());
     rows[4][1] = z;
     rows[2][0] = z;
-    assert!(f.quotient(rows, [0; 32], true).is_err());
+    assert!(f.quotient(rows, [0; 32], true, HORNER).is_err());
 }

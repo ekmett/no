@@ -95,6 +95,13 @@ def main (args : List String) : IO UInt32 := do
       return 0
     IO.eprintln "rejected grid"
     return 1
+  if let ["--relation-values", source, plan, answer] := args then
+    if let some values := No.SourceText.relationValues (← IO.FS.readFile source)
+        (← IO.FS.readFile plan) (← IO.FS.readFile answer) then
+      IO.println (No.Compare.words values)
+      return 0
+    IO.eprintln "rejected relation answer"
+    return 1
   if let ["--relation", source, plan, record] := args then
     let answer := No.SourceText.validate (← IO.FS.readFile source)
       (← IO.FS.readFile plan) (← IO.FS.readFile record)
@@ -102,6 +109,6 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --candidates DIGESTS | no-check --ring-plan PLAN | no-check --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-check --ring-values PLAN RECORD | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --link-relation GRAPH SOURCE PLAN RECORD | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
+    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --candidates DIGESTS | no-check --ring-plan PLAN | no-check --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-check --ring-values PLAN RECORD | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --link-relation GRAPH SOURCE PLAN RECORD | no-check --relation SOURCE PLAN RECORD | no-check --relation-values SOURCE PLAN ANSWER | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
     return 2
   run args

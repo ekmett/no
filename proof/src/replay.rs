@@ -1,6 +1,7 @@
 //! Public, full-data replay at a characteristic selected after the record.
 mod opening;
 mod record;
+mod tape;
 
 const HELP: &str = "no-replay [--audit-padding ROWS] PLAN RECORD
 no-replay --bounds PLAN [ROOT_BUDGET]
@@ -8,6 +9,7 @@ no-replay --commit PLAN RECORD NEW_NONCE
 no-replay --trace PLAN RECORD NONCE
 no-replay --verify-link ROOT PLAN RECORD NONCE TRACE
 no-replay --prove-fri ROOT PLAN RECORD NONCE NEW_PROOF
+no-replay --prove-fri-tape ROOT PLAN RECORD NONCE NEW_PROOF
 no-replay --verify-fri ROOT STATEMENT PROOF
 no-replay --verify-projection ROOT PLAN RECORD NONCE STATEMENT PROOF
 FRI checks sampled arithmetic rows and folds. Opening reveals the whole record. NO_JOBS sets the replay worker cap.";
@@ -19,8 +21,10 @@ fn run(args: &[String]) -> Result<(), String> {
         [op, plan, trials] if op == "--bounds" => opening::bounds(plan, trials)?,
         [op, plan, record, nonce] if op == "--commit" => opening::commit(plan, record, nonce)?,
         [op, plan, record, nonce] if op == "--trace" => opening::trace(plan, record, nonce, None)?,
-        [op, root, plan, record, nonce, proof] if op == "--prove-fri" => {
-            opening::prove_fri(root, plan, record, nonce, proof)?
+        [op, root, plan, record, nonce, proof]
+            if matches!(op.as_str(), "--prove-fri" | "--prove-fri-tape") =>
+        {
+            opening::prove_fri(root, plan, record, nonce, proof, op == "--prove-fri-tape")?
         }
         [op, root, public, proof] if op == "--verify-fri" => {
             opening::verify_fri(root, public, proof, None)?

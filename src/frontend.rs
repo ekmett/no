@@ -32,6 +32,16 @@ impl Term {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Tree {
+    Leaf(usize),
+    Both(usize, usize),
+}
+pub struct Candidate {
+    pub(crate) clause: usize,
+    pub(crate) shape: Vec<Tree>,
+}
+
 pub struct Clause {
     pub label: String,
     pub constructor: Option<String>,
@@ -53,7 +63,7 @@ pub struct Query {
 pub struct Program {
     // An LF declaration owns the name even before it has constructors.
     pub shadowed: std::collections::HashSet<String>,
-    pub candidates: Vec<crate::jit::Candidate>,
+    pub candidates: Vec<Candidate>,
     pub permutations: HashMap<String, usize>,
     pub clauses: Vec<Clause>,
     pub queries: Vec<Query>,

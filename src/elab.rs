@@ -3,8 +3,7 @@
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
 #[path = "coverage.rs"]
 pub mod coverage;
-#[path = "relational.rs"]
-pub mod relational;
+discovery_module!(relational, "relational.rs");
 use crate::lf::{Binder, Id, Kernel, Node::*, KIND, NAT, TYPE};
 use crate::usage::{Qty, Tape, Use};
 use std::collections::{HashMap, HashSet};
@@ -367,6 +366,35 @@ impl Elab<'_> {
         };
         self.k.whnf(y)
     }
+    // A constructor clash cannot disappear after solving another hole.
+    // Keep stuck computations and unsolved applications for the final check.
+    fn compatible(&mut self, x: Id, y: Id, d: usize) -> Result<bool, String> {
+        let x = self.normal(x, d)?;
+        let y = self.normal(y, d)?;
+        if let (Num(m), Num(n)) = (self.k.node(x), self.k.node(y)) {
+            return Ok(m.same(n));
+        }
+        // Under an LF binder the parameter itself is rigid. A constructor
+        // cannot become that local by solving other indices. Without this
+        // clash test, a later failure could recursively try every object
+        // constructor as the typing derivation for a fresh variable.
+        match (self.k.node(x), self.k.node(y)) {
+            (Var(i), Var(j)) => return Ok(i == j),
+            (Var(_), _) if self.k.rigid_head(y).is_some() => return Ok(false),
+            (_, Var(_)) if self.k.rigid_head(x).is_some() => return Ok(false),
+            _ => (),
+        }
+        if let (Some(a), Some(b)) = (self.k.rigid_head(x), self.k.rigid_head(y)) {
+            if a != b {
+                return Ok(false);
+            }
+            if let (App(f, u), App(g, v)) = (self.k.node(x), self.k.node(y)) {
+                return Ok(self.compatible(f, g, d)? && self.compatible(u, v, d)?);
+            }
+        }
+        Ok(true)
+    }
+
     fn bind(&mut self, m: Id, t: Id, d: usize) -> Result<(), String> {
         let depth = self.holes[&m].depth;
         let v = self.copy(t, d, depth, Some(m), false)?;

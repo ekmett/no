@@ -8,12 +8,23 @@ use std::collections::{HashMap, HashSet};
 mod modules;
 pub use modules::Modules;
 
-pub enum Export {
-    Linear(Option<String>),
-    Search,
-    Trace,
-    Term,
-    Witness(String),
+discovery_module!(discovery, "discovery.rs");
+
+// Only a parser explicitly opened for discovery has either capability.
+// For fixed source and evidence, replay must make the same decision with
+// or without search code linked. Neither source nor proof can opt in.
+enum Request {
+    Synthesize(Id),
+    Contrapose(Id),
+    Find { body: Id, bound: usize },
+}
+
+type Producer = fn(&mut Kernel, &[Id], Request) -> Result<(Id, String), String>;
+
+#[derive(Clone, Copy)]
+struct Discovery {
+    produce: Producer,
+    lower: fn(&mut Program, &Kernel, &str, Id, Id, usize),
 }
 
 pub struct Token {
@@ -129,11 +140,8 @@ impl Prefix {
     }
 }
 
-pub struct HoleEdits {
-    pub terms: Vec<(usize, String)>,
-    pub end: usize,
-}
 pub struct Parser {
+    discovery: Option<Discovery>,
     pub members: Vec<Member>,
     before_where: bool,
     case_depth: usize,
@@ -282,6 +290,7 @@ impl Parser {
             line,
         });
         Ok(Self {
+            discovery: None,
             members: Vec::new(),
             before_where: false,
             case_depth: 0,
@@ -947,89 +956,6 @@ impl Parser {
         }
         crate::elab::elaborate(k, &self.written, t, expected)
     }
-    pub fn suggestions(
-        &mut self,
-        first: usize,
-        hole: usize,
-        modules: &Modules,
-    ) -> Result<Option<HoleEdits>, String> {
-        let mut k = Kernel::new(1_000_000);
-        modules.prepare(self, &mut k)?;
-        while self.at < first {
-            self.decl(&mut k)?;
-        }
-        if self.at != first {
-            return Err("bad declaration boundary".to_string());
-        }
-        self.name()?;
-        self.expect(":")?;
-        self.inferred.clear();
-        let ty = self.signature(&mut k)?;
-        k.check_closed(ty, TYPE, false)?;
-        self.expect("=")?;
-        self.markers = Some(Vec::new());
-        let raw = self.rhs(&mut k)?;
-        self.expect(".")?;
-        let end = self.tokens[self.at - 1].start + 1;
-        let markers = self.markers.take().unwrap();
-        if markers.first().map(|m| m.0) != Some(hole) {
-            return Ok(None);
-        }
-        let path =
-            |k: &mut Kernel,
-             mut address: Option<(&mut crate::decoder::Decoder, &mut crate::number::Pool)>|
-             -> Result<Option<HoleEdits>, String> {
-                let mut slots: Vec<_> = markers.iter().map(|&(_, m)| (m, None)).collect();
-                let mut terms = Vec::new();
-                for (i, &(token, m)) in markers.iter().enumerate() {
-                    let goal = crate::elab::inspect(k, &self.written, raw, ty, m, &slots)?;
-                    let draw = address.as_mut().map(|(d, p)| (&mut **d, &mut **p));
-                    let Some(solution) =
-                        crate::synth::fill(k, &self.objects, goal, draw, i + 1 < markers.len())?
-                    else {
-                        return Ok(None);
-                    };
-                    slots[i].1 = Some(solution.term);
-                    terms.push((token, solution.text));
-                }
-                crate::elab::filled(k, &self.written, raw, ty, &slots)?;
-                Ok(Some(HoleEdits { terms, end }))
-            };
-        if markers.len() == 1 {
-            return path(&mut k, None);
-        }
-        // Try the first path without spending bits on permutations of
-        // independent holes. Decode alternatives if a later goal fails.
-        if let Ok(Some(result)) = path(&mut k, None) {
-            return Ok(Some(result));
-        }
-        let mode = crate::decoder::Walk {
-            mode: crate::decoder::Mode::Tree(8),
-            finite: true,
-            weights: Default::default(),
-            seed: 0,
-            adaptive: false,
-            mutate: false,
-            log: false,
-            cold: false,
-        };
-        let mut solution = None;
-        let mut pool = crate::number::Pool::new();
-        crate::decoder::explore(&mode, &mut pool, 1_000_000, false, None, |d, p, left| {
-            k.trial(left, |k| {
-                // A failed type or usage constraint closes this assignment
-                // only. The decoder retries earlier choices on a new path.
-                if let Ok(Some(result)) = path(k, Some((d, p))) {
-                    solution = Some(result);
-                    Ok("solved\n".to_string())
-                } else {
-                    Ok("no_answer\n".to_string())
-                }
-            })
-        })?;
-        Ok(solution)
-    }
-
     // Read only the proposed right hand side. The binding, expected type
     // and initial signature come from the verifier's source, never the proof.
     fn assignment(&mut self, k: &mut Kernel, name: &str, ty: Id) -> Result<Id, String> {
@@ -1040,6 +966,29 @@ impl Parser {
         let v = self.elaborate(k, t, Some(ty))?;
         k.check_closed(v, ty, true)?;
         Ok(v)
+    }
+    fn evidence(
+        &mut self,
+        k: &mut Kernel,
+        proof: Option<&mut Parser>,
+        name: &str,
+        ty: Id,
+        request: Request,
+    ) -> Result<(Id, String), String> {
+        if let Some(proof) = proof {
+            return Ok((proof.assignment(k, name, ty)?, "replayed".into()));
+        }
+        let driver = self.discovery.ok_or("expected supplied LF evidence")?;
+        let (term, text) = (driver.produce)(k, &self.objects, request)?;
+        self.certificates
+            .push_str(&format!("{} = {}.\n", name, text));
+        Ok((term, text))
+    }
+    fn register(&mut self, k: &Kernel, name: &str, ty: Id, id: Id, line: usize) {
+        if self.discovery.is_some() {
+            self.objects.push(id);
+            self.program.clause(k, ty, line, name, true);
+        }
     }
     pub fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
         self.declaration(k, None)
@@ -1060,12 +1009,6 @@ impl Parser {
             return Err(format!("LF name {} already has a search-only %rule", head));
         }
         Ok(report)
-    }
-    pub fn prelude(k: &mut Kernel) -> Result<Program, String> {
-        let mut p = Self::new(crate::prelude::SOURCE)?;
-        p.prelude = true;
-        p.run(k, false)?;
-        Ok(p.program)
     }
     fn context_block(&mut self, k: &mut Kernel) -> Result<String, String> {
         let name = self.constant_name()?;
@@ -1325,20 +1268,13 @@ impl Parser {
                 let v = self.expr(k)?;
                 let term = self.elaborate(k, v, Some(ty))?;
                 (term, "checked".to_string())
-            } else if let Some(proof) = replay {
-                (proof.assignment(k, &name, ty)?, "replayed".to_string())
             } else {
-                let term = crate::contra::derive(k, f)?;
-                let text = crate::synth::display(k, term)?;
-                self.certificates
-                    .push_str(&format!("{} = {}.\n", name, text));
-                (term, text)
+                self.evidence(k, replay, &name, ty, Request::Contrapose(f))?
             };
             self.expect(".")?;
             crate::contra::validate(k, f, term, ty)?;
             let id = k.declare(&name, ty, Some(term))?;
-            self.objects.push(id);
-            self.program.clause(k, ty, line, &name, true);
+            self.register(k, &name, ty, id, line);
             return Ok(format!("%contra {} = {}", name, text));
         }
         if self.eat("%synth") {
@@ -1353,17 +1289,9 @@ impl Parser {
             let a = self.signature(k)?;
             self.expect(".")?;
             k.check_closed(a, TYPE, false)?;
-            let (v, text) = if let Some(proof) = replay {
-                (proof.assignment(k, &name, a)?, "replayed".to_string())
-            } else {
-                let result = crate::synth::search(k, &self.objects, a)?;
-                self.certificates
-                    .push_str(&format!("{} = {}.\n", name, result.text));
-                (result.term, result.text)
-            };
+            let (v, text) = self.evidence(k, replay, &name, a, Request::Synthesize(a))?;
             let id = k.declare(&name, a, Some(v))?;
-            self.objects.push(id);
-            self.program.clause(k, a, line, &name, true);
+            self.register(k, &name, a, id, line);
             return Ok(format!("%synth {} = {}", name, text));
         }
         if self.eat("%find") {
@@ -1382,22 +1310,15 @@ impl Parser {
             self.expect(".")?;
             let a = self.elaborate(k, a, Some(TYPE))?;
             k.check_closed(a, TYPE, false)?;
-            let v = if let Some(proof) = replay {
-                let value = proof.assignment(k, &name, a)?;
-                let Node::Counter(n, _) = k.node(value) else {
-                    return Err("expected a counterexample".to_string());
-                };
-                let raw = k.whnf(n)?;
-                if !matches!(k.node(raw),Node::Num(w) if w.index_value().is_some_and(|x|x<=bound)) {
-                    return Err("counterexample outside search bound".to_string());
-                }
-                value
-            } else {
-                let found = k.find(a, bound)?;
-                self.certificates
-                    .push_str(&format!("{} = {}.\n", name, k.render(found, 8)));
-                found
+            let body = k.find_body(a)?;
+            let (v, _) = self.evidence(k, replay, &name, a, Request::Find { body, bound })?;
+            let Node::Counter(n, _) = k.node(v) else {
+                return Err("expected a counterexample".to_string());
             };
+            let raw = k.whnf(n)?;
+            if !matches!(k.node(raw),Node::Num(w) if w.index_value().is_some_and(|x|x<=bound)) {
+                return Err("counterexample outside search bound".to_string());
+            }
             k.check_closed(v, a, true)?;
             k.declare(&name, a, Some(v))?;
             return Ok(format!("%find {} = {}", name, k.render(v, 8)));
@@ -1454,100 +1375,12 @@ impl Parser {
         };
         let id = k.declare(&name, a, value)?;
         if sort == TYPE {
-            self.objects.push(id);
-            self.program.clause(k, a, line, &name, true);
-        } else if let Some(rhs) = value {
-            crate::jit::lower(&mut self.program, k, &name, a, rhs, line);
+            self.register(k, &name, a, id, line);
+        } else if let (Some(driver), Some(rhs)) = (self.discovery, value) {
+            (driver.lower)(&mut self.program, k, &name, a, rhs, line);
         }
         Ok(name)
     }
-    pub fn bit_synthesis(
-        &mut self,
-        k: &mut Kernel,
-        mode: &crate::decoder::Walk,
-        budget: usize,
-        proof: bool,
-    ) -> Result<String, String> {
-        while self.peek() != "%synth" {
-            if !ident(self.peek()) && !matches!(self.peek(), "%data" | "%use" | "%check") {
-                return Err("bit search expects one query or a single final %synth".to_string());
-            }
-            self.decl(k)?;
-        }
-        self.expect("%synth")?;
-        let name = self.constant_name()?;
-        if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
-            return Err("expected a fresh synthesis name".to_string());
-        }
-        self.expect(":")?;
-        let a = self.signature(k)?;
-        self.expect(".")?;
-        if !self.peek().is_empty() {
-            return Err("expected a single final synthesis directive".to_string());
-        }
-        k.check_closed(a, TYPE, false)?;
-        crate::synth::walk(k, &self.objects, a, &name, mode, budget, proof)
-    }
-    // A closed simple signature followed by one synthesis obligation.
-    // Reject definitions and other directives before executing any search.
-    pub fn short_problem(&mut self, k: &mut Kernel, mode: Export) -> Result<String, String> {
-        while self.peek() != "%synth" {
-            if !ident(self.peek()) {
-                return Err("expected a simple signature and one %synth".to_string());
-            }
-            let start = self.at;
-            self.decl(k)?;
-            if self.tokens[start..self.at].iter().any(|t| t.text == "=") {
-                return Err("search AIR expects opaque declarations".to_string());
-            }
-        }
-        self.expect("%synth")?;
-        let name = self.constant_name()?;
-        if self.scope.contains_key(&name) || k.lookup(&name).is_ok() {
-            return Err("expected a fresh synthesis name".to_string());
-        }
-        self.expect(":")?;
-        let a = self.expr(k)?;
-        self.expect(".")?;
-        if !self.peek().is_empty() {
-            return Err("expected a single final synthesis directive".to_string());
-        }
-        k.check_closed(a, TYPE, false)?;
-        if let Export::Linear(path) = mode {
-            if !self.objects.is_empty() {
-                return Err("linear uniqueness requires a constant-free signature".to_string());
-            }
-            let input = if let Some(path) = path {
-                Some(
-                    std::fs::read_to_string(path)
-                        .map_err(|_| "cannot read linear certificate".to_string())?,
-                )
-            } else {
-                None
-            };
-            return crate::linear::run(k, a, &name, input.as_deref());
-        }
-        let term = matches!(mode, Export::Term | Export::Witness(_));
-        let public = crate::synth::statement(k, &self.objects, &name, a, term)?;
-        match mode {
-            Export::Linear(_) => unreachable!(),
-            Export::Trace => crate::synth::short_trace(k, &self.objects, a),
-            Export::Search => Ok(public),
-            Export::Term => Ok(public.replacen("NO-SEARCH-1", "NO-TERM-1", 1)),
-            Export::Witness(path) => {
-                let s = std::fs::read_to_string(&path)
-                    .map_err(|_| "cannot read witness".to_string())?;
-                let mut proof = Parser::new(&s)?;
-                proof.scope = self.scope.clone();
-                let term = proof.assignment(k, &name, a)?;
-                if !proof.peek().is_empty() {
-                    return Err("extra witness material".to_string());
-                }
-                crate::synth::instructions(k, &self.objects, a, term)
-            }
-        }
-    }
-
     pub fn run(&mut self, k: &mut Kernel, verbose: bool) -> Result<(), String> {
         if self.peek().is_empty() && self.at == 0 {
             return Err("empty LF source".to_string());

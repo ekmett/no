@@ -1,23 +1,30 @@
-"""Treat the proof file as untrusted. The verifier supplies the source file."""
+"""Treat the proof file as untrusted. The verifier supplies the source file.
+
+Run with NO [NO_LF]. Only NO produces examples. If given, the standalone
+checker must agree on every replay and reject attempts to ask it for proofs.
+"""
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 
+if not __debug__ or len(sys.argv) not in (2, 3):
+    raise SystemExit("Usage: python3 tests/replay.py NO [NO_LF] (without -O)")
 binary = Path(sys.argv[1]).resolve()
+checker = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
 examples = Path(__file__).resolve().parents[1] / "examples"
 count = 0
 
 
-def run(src, *opts, reject=False):
+def run(src, *opts, reject=False, tool=binary):
     global count
     count += 1
     claim.write_text(src)
-    p = subprocess.run([binary, *opts, claim], cwd=claim.parent, text=True,
+    p = subprocess.run([tool, *opts, claim], cwd=claim.parent, text=True,
                        env={"HOME":str(claim.parent),"PATH":"/nonexistent"},
                        capture_output=True, timeout=20)
-    assert p.returncode == (2 if reject else 0), (opts,p.stdout[:160],p.stderr[:220])
+    assert p.returncode == (2 if reject else 0), (tool,opts,p.stdout[:160],p.stderr[:220])
     if reject:
         assert not p.stdout
         return p.stderr
@@ -26,11 +33,56 @@ def run(src, *opts, reject=False):
 
 def verify(src, text, *opts, reject=False):
     proof.write_text(text)
-    return run(src, "--verify-proof", proof, *opts, reject=reject)
+    args = ("--verify-proof", proof, *opts)
+    reference = run(src, *args, reject=reject)
+    if checker is None:
+        return reference
+    replay = run(src, *args, reject=reject, tool=checker)
+    if not reject:
+        assert replay == reference, (replay, reference)
+    return replay
 
 
 with tempfile.TemporaryDirectory() as d:
     claim, proof = Path(d)/"original.no", Path(d)/"evidence.txt"
+    # Manual evidence for a solvable goal. Missing terms must never trigger
+    # discovery, even when the source or an imported declaration requests it.
+    apply = (examples / "apply.no").read_text()
+    if checker:
+        run(apply, tool=checker, reject=True)
+        run(apply, "--proof", tool=checker, reject=True)
+    # Every invocation selects exactly one operation, certificate and budget.
+    # Reject a conflicting mode even if it would normally exit immediately.
+    proof.write_text("apply = f x => f x.")
+    empty = Path(d)/"empty"
+    empty.write_text("")
+    for tool in (binary, checker) if checker else (binary,):
+        run(apply, "--help", "--verify-proof", empty, tool=tool, reject=True)
+        run(apply, "--verify-proof", empty, "--help", tool=tool, reject=True)
+        run(apply, "--verify-proof", empty, "--verify-proof", proof, tool=tool, reject=True)
+        run(apply, "--steps", "0", "--verify-proof", proof, "--steps", "1000000",
+            tool=tool, reject=True)
+        assert "verified 1" in run(apply, "--steps", "1000000", "--verify-proof", proof, tool=tool)
+    verify(apply, "apply = f x => f x.")
+    verify(apply, "apply = f x => f x.", "--steps", "0", reject=True)
+    verify(apply, "", reject=True)
+    verify(apply, "apply = f x => _.", reject=True)
+    assert "natural domain" in verify(
+        "%find invalid through 5 : not (pi (w x : ()). lt 1 0).",
+        "invalid = counter unit decide.", reject=True)
+    # Both invalid terms would type-check if the linear binder were unrestricted.
+    same = "alpha : type. %synth apply : (alpha -o alpha) -o alpha -o alpha."
+    verify(same, "apply = f x => f x.")
+    verify(same, "apply = f x => x.", reject=True)
+    verify(same, "apply = f x => f (f x).", reject=True)
+    unit = Path(d)/"Lib.no"
+    goal = "%import Lib. %synth goal : nat."
+    unit.write_text("x : nat = 1.")
+    verify(goal, "goal = Lib::x.")
+    unit.write_text("x : nat -o nat = n => 1.")
+    verify(goal, "goal = 1.", reject=True)
+    unit.write_text("%synth x : nat.")
+    verify(goal, "goal = Lib::x.", reject=True)
     assert "cannot conclude LF name void" in verify(
         "%rule foo : void. %query void.", "%check foo : void.", reject=True)
     verify("%synth f : void -o nat.", "f = v => absurd v.")
@@ -43,6 +95,9 @@ with tempfile.TemporaryDirectory() as d:
         bad="use : pi (0 p : void -o type). nat. %synth goal : nat."
         error=verify(bad,"goal = use (v => "+body+").",reject=True)
         assert "expected type, inferred kind" in error,error
+    assert "expected type, inferred kind" in verify(
+        "use : pi (0 p : not nat -o type). nat. %synth goal : nat.",
+        "goal = use (n => contradict 1 n).", reject=True)
     for name in ["stlc","linear-stlc","pythagoras", "list-sudoku", "transpose", "refute", "contra", "hypothetical", "sudoku", "vector-sudoku", "choose", "dependent", "evidence", "tensor"]:
         src = (examples/(name+".no")).read_text()
         out = run(src,"--proof")
@@ -94,6 +149,11 @@ with tempfile.TemporaryDirectory() as d:
             verify(src,out.replace("counter 10","counter 21"),reject=True)
             # This is proof of a bounded counterexample, not the first one.
             verify(src,out.replace("counter 10","counter 11"))
+            # Check the inclusive bound on the computed value. Both witnesses
+            # refute the proposition, only one satisfies the source bound.
+            verify(src, "bad = counter (add 19 1) decide.")
+            assert "outside search bound" in verify(
+                src, "bad = counter (add 19 2) decide.", reject=True)
         if name=="contra":
             assert "cut equation" in verify(src.replace("alpha & beta -o alpha","alpha & alpha -o alpha",1)
                 .replace("reject : not alpha -o not alpha + not beta","reject : not alpha -o not alpha + not alpha",1),
@@ -106,6 +166,10 @@ with tempfile.TemporaryDirectory() as d:
             verify(src,out.replace("7 24","8 24"),reject=True)
             assert "source query" in verify(src.replace("_ _ 25.", "_ _ 26."),out,reject=True)
         if name=="list-sudoku":
+            # Renaming digits preserves solvability but changes the claim.
+            prefix, directive, clues = src.partition("%query")
+            other = prefix + directive + clues.translate(str.maketrans("12", "21"))
+            assert "source query" in verify(other, out, reject=True)
             # No erased grid, predicate or digit arguments in the term.
             short = re.sub(r" \{[^}]*\}", "", out)
             assert "{" not in short and short.count("(perm9_intro decide)") == 27

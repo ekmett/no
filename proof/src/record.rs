@@ -191,7 +191,29 @@ impl Graph {
     }
 }
 
+// Both replay and reconstruction use bounded naturals. Carry out of
+// the declared width is an error, including at a recomputed wire.
 // The maximum convolution coefficient is 32*(65535^2), which fits u64.
+pub(super) fn arithmetic(mul: bool, a: &[u64], b: &[u64]) -> Option<[u64; 32]> {
+    let n = a.len();
+    let mut accum = [0u64; 64];
+    for i in 0..n {
+        if mul {
+            for j in 0..n {
+                accum[i + j] += a[i] * b[j];
+            }
+        } else {
+            accum[i] += a[i] + b[i];
+        }
+    }
+    let mut out = [0; 32];
+    for i in 0..n {
+        out[i] = accum[i] % RADIX;
+        accum[i + 1] += accum[i] / RADIX;
+    }
+    accum[n..2 * n].iter().all(|&v| v == 0).then_some(out)
+}
+
 pub(super) fn exact(e: &Event, words: &[Vec<u64>]) -> bool {
     let a = &words[e.ids[0]];
     let b = &words[e.ids[1]];
@@ -201,25 +223,7 @@ pub(super) fn exact(e: &Event, words: &[Vec<u64>]) -> bool {
         "lt" => a.iter().rev().lt(b.iter().rev()),
         "le" => a.iter().rev().le(b.iter().rev()),
         "mul" | "add" => {
-            let n = a.len();
-            let mut accum = [0u64; 64];
-            for i in 0..n {
-                if e.op == "add" {
-                    accum[i] += a[i] + b[i];
-                } else {
-                    for j in 0..n {
-                        accum[i + j] += a[i] * b[j];
-                    }
-                }
-            }
-            let z = &words[e.ids[2]];
-            for i in 0..n {
-                if accum[i] % RADIX != z[i] {
-                    return false;
-                }
-                accum[i + 1] += accum[i] / RADIX;
-            }
-            accum[n..2 * n].iter().all(|&v| v == 0)
+            arithmetic(e.op == "mul", a, b).is_some_and(|out| out[..a.len()] == words[e.ids[2]])
         }
         _ => false,
     }
