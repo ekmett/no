@@ -279,6 +279,46 @@ with tempfile.TemporaryDirectory() as tmp:
         signature = boxes + f"p : {domain} -> type. a : p {fact}. "
         source.write_text(signature + f"%query p {pattern}.")
         compile_proof(source, run(no, "--proof", source))
+    # The element types of a relational map need not agree. Replay
+    # with just the library's LF declarations as well as the bundle.
+    relations = (examples.parent / "src/core/relations.no").read_text()
+    calls = """%use relations.
+        colour : type. red : colour. blue : colour.
+        paint : nat -> colour -> type.
+        first : paint 1 red. second : paint 2 blue.
+        %query map {nat} {colour} _ paint [red,blue].
+        %query append {colour} [red] [blue] _.
+        %query concat {nat} [[1],[],[2]] _."""
+    source.write_text(calls)
+    assert run(no, source).splitlines() == [
+        "map {nat} {colour} [1, 2] paint [red, blue]",
+        "append {colour} [red] [blue] [red, blue]",
+        "concat {nat} [[1], [], [2]] [1, 2]"]
+    claims = run(no, "--proof", source)
+    graph = compile_proof(source, claims)
+    source.write_text(calls.replace("%use relations.", relations))
+    verify(source, graph)
+    source.write_text(calls.replace("[red,blue]", "[blue,red]"))
+    verify(source, graph, reject=True)
+
+    # Imported premises retain their declaration identities across
+    # different library opening orders. No prelude rule can prove them.
+    (root / "Shifts.no").write_text("""%use relations.
+        plus : nat -> nat -> nat -> type.
+        addTo : pi (0 k x : nat). plus k x (add k x).
+        shift : list nat -> list nat -> type.
+        go : map Xs (plus 2) Ys -o shift Xs Ys.""")
+    header = "%import Shifts. %open Shifts. "
+    uses = "%use relations. %use constraints. "
+    tasks = "%query shift [3,4] _. %query each {list nat} [[1,_,3]] (permutation 3)."
+    source.write_text(header + uses + tasks)
+    graph = run(no, "--proof-graph", source)
+    verify(source, graph)
+    source.write_text(header + "%use constraints. %use relations. %use relations. " + tasks)
+    verify(source, graph)
+    source.write_text(header + "%use lists. map : type. local : map. %query map.")
+    assert run(no, "--proof", source).strip() == "%check local : map."
+
     # Checked global constraints replay as ordinary constructor proofs.
     # The same evidence works with the declarations written out directly.
     assignment = (examples / "assignment.no").read_text()

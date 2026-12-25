@@ -628,6 +628,36 @@ module member. Ordinary LF relations
 called `column`, `boxes` or `permutation` select their own constructors
 before native solver operations of the same name.
 
+### Polymorphic list relations
+
+`%use relations.` opens lists and checks the [relation declarations](src/core/relations.no).
+`append` concatenates two lists. `concat` flattens a list of lists.
+`each` requires a proof of the supplied predicate for every element.
+`map` relates lists of equal length by applying its binary relation
+to corresponding elements. The two element types can differ.
+
+```no
+%use relations.
+plus : nat -> nat -> nat -> type.
+addTo : pi (0 k x : nat). plus k x (add k x).
+shift : list nat -> list nat -> type.
+byTwo : map Xs (plus 2) Ys -o shift Xs Ys.
+%query shift [3,4] _.
+%query all append {nat} _ _ [1,2].
+```
+
+The first query gives `shift [3, 4] [5, 6]`. Checking `byTwo`
+infers both element types from the declared callback and the lists.
+In a direct query, omitted implicit arguments are fresh search
+variables. Supply `{nat}` for `append`, `concat` or `each` and two
+type arguments for `map` when no other head determines them.
+The second query enumerates all three splits in order.
+Use `--proof` on a single-answer query to inspect the constructors.
+
+Open the library in every file that uses these names. Without this
+directive the legacy search prelude remains available. A declared
+LF family takes precedence over a prelude rule with the same name.
+
 ## Named inferred parameters
 
 At the beginning of a declaration signature use `pi {X Y}.` to specify

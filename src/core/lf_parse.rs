@@ -1602,20 +1602,12 @@ impl Parser {
             return self.data(k);
         }
         if self.eat("%use") {
-            if self.eat("lists") {
-                self.expect(".")?;
-                self.load(k, library::Library::Lists)?;
-                return Ok("%use lists".to_string());
-            }
-            if self.eat("constraints") {
-                self.expect(".")?;
-                self.load(k, library::Library::Constraints)?;
-                return Ok("%use constraints".to_string());
-            }
-            self.expect("foundation")?;
+            let name = self.name()?;
+            let lib = library::Library::resolve(&name)
+                .ok_or_else(|| format!("unknown library '{name}'"))?;
             self.expect(".")?;
-            self.load(k, library::Library::Foundation)?;
-            return Ok("%use foundation".to_string());
+            self.load(k, lib)?;
+            return Ok(format!("%use {name}"));
         }
         if self.eat("%apply") {
             let short = self.constant_name()?;

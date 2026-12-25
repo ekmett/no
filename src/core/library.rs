@@ -38,20 +38,13 @@ impl Parser {
     // A module's aliases disappear when that file closes. Keep their
     // declaration identities until the entry opens the same bundle.
     pub(super) fn qualify(&mut self, k: &Kernel) {
-        let lib = Library::Constraints;
-        if self.prefix.is_empty() || !k.using(lib) {
-            return;
+        if !self.prefix.is_empty() {
+            names(self.program.clauses.last_mut().unwrap(), |name| {
+                if let Some(full) = k.projected_name(name) {
+                    *name = full.to_owned();
+                }
+            });
         }
-        let aliases = k.library(lib).unwrap();
-        let clause = self.program.clauses.last_mut().unwrap();
-        names(clause, |name| {
-            if aliases
-                .get(name)
-                .is_some_and(|&id| k.lookup(name) == Ok(id))
-            {
-                name.insert_str(0, lib.prefix());
-            }
-        });
     }
 
     // Install privately once. Reopening checks the caller's own scope,
@@ -64,7 +57,7 @@ impl Parser {
         let clauses = self.program.clauses.len();
         let objects = self.objects.len();
         let result = (|| {
-            if lib == Library::Constraints {
+            if lib.projects() {
                 self.load(k, Library::Lists)?;
             }
             if k.library(lib).is_none() {
@@ -72,6 +65,7 @@ impl Parser {
                     Library::Lists => include_str!("lists.no"),
                     Library::Foundation => include_str!("foundation.no"),
                     Library::Constraints => include_str!("constraints.no"),
+                    Library::Relations => include_str!("relations.no"),
                 };
                 let mut parser = Self::new(text)?;
                 parser.prefix = lib.prefix().into();
@@ -92,7 +86,7 @@ impl Parser {
                     Library::Foundation => {
                         k.install_quotient(checked("lift")?, checked("classOf")?)
                     }
-                    Library::Constraints => (),
+                    Library::Constraints | Library::Relations => (),
                 }
                 k.register_library(lib, aliases);
             }
@@ -108,7 +102,7 @@ impl Parser {
             }
             k.activate(lib);
             self.check_heads(k)?;
-            if lib == Library::Constraints && self.discovery.is_some() && self.prefix.is_empty() {
+            if lib.projects() && self.discovery.is_some() && self.prefix.is_empty() {
                 self.project_library(k, lib)?;
             }
             Ok(())
@@ -151,7 +145,9 @@ impl Parser {
                 }
             });
         }
-        self.program.constraint_clauses = start..self.program.clauses.len();
+        if lib == Library::Constraints {
+            self.program.constraint_clauses = start..self.program.clauses.len();
+        }
         Ok(())
     }
 }

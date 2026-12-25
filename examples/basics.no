@@ -22,12 +22,14 @@ totalCons : pi (0 h : int) (0 t : list int) (0 rest : int).
   A < B -> B < C -> A * A + B * B = C * C ->
   triples A B C.
 
+# Check map and append against polymorphic LF declarations.
+%use relations.
 %query square 12 _.
 %query square 12 145.
 %query plus 3 _ 9.
 %query all pick _ _.
 %query total [3,4,5] _.
-%query map [1,2,3] (plus 10) _.
-%query all append _ _ [1,2,3].
+%query map {nat} {nat} [1,2,3] (plus 10) _.
+%query all append {nat} _ _ [1,2,3].
 %query fact 10 _.
 %query all triples _ _ _.

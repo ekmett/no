@@ -238,9 +238,24 @@ pub(crate) enum Library {
     Lists,
     Foundation,
     Constraints,
+    Relations,
 }
 
 impl Library {
+    pub(crate) fn resolve(name: &str) -> Option<Self> {
+        Some(match name {
+            "lists" => Self::Lists,
+            "foundation" => Self::Foundation,
+            "constraints" => Self::Constraints,
+            "relations" => Self::Relations,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn projects(self) -> bool {
+        matches!(self, Self::Constraints | Self::Relations)
+    }
+
     // @ cannot begin an LF identifier or an import. Even a user module
     // named lists or foundation has a distinct declaration namespace.
     pub(crate) fn prefix(self) -> &'static str {
@@ -248,6 +263,7 @@ impl Library {
             Self::Lists => "@lists::",
             Self::Foundation => "@foundation::",
             Self::Constraints => "@constraints::",
+            Self::Relations => "@relations::",
         }
     }
 }
@@ -257,6 +273,7 @@ pub(crate) struct Uses {
     lists: bool,
     foundation: bool,
     constraints: bool,
+    relations: bool,
 }
 
 impl Uses {
@@ -265,6 +282,7 @@ impl Uses {
             Library::Lists => self.lists,
             Library::Foundation => self.foundation,
             Library::Constraints => self.constraints,
+            Library::Relations => self.relations,
         }
     }
 }
@@ -645,6 +663,15 @@ impl Kernel {
             .find(|b| b.library == lib)
             .map(|b| b.aliases.as_ref())
     }
+    // Only a currently resolved library alias can be qualified on
+    // behalf of an imported clause. A user's homonym remains local.
+    pub(crate) fn projected_name(&self, name: &str) -> Option<&str> {
+        let id = self.global(name)?;
+        self.bundles
+            .iter()
+            .find(|b| b.library.projects() && b.aliases.get(name) == Some(&id))?;
+        Some(&self.decl(id).name)
+    }
     pub(crate) fn register_library(&mut self, lib: Library, aliases: HashMap<String, Id>) {
         self.bundles.push(Bundle {
             library: lib,
@@ -656,6 +683,7 @@ impl Kernel {
             Library::Lists => self.uses.lists = true,
             Library::Foundation => self.uses.foundation = true,
             Library::Constraints => self.uses.constraints = true,
+            Library::Relations => self.uses.relations = true,
         }
     }
     pub(crate) fn close_libraries(&mut self) {

@@ -29,10 +29,14 @@ assert run("NO-COLUMNS-1 2 1 1 0 0 7 9 x") == ["NO-COLUMNS-1 1 2"]
 assert run(source("basics")) == [
     "square 12 144", "no_answer", "plus 3 6 9",
     *[f"pick {i} {10*i}" for i in range(1,5)],
-    "total [(of_nat 3), (of_nat 4), (of_nat 5)] 12", "map [1, 2, 3] (plus 10) [11, 12, 13]",
-    "append [] [1, 2, 3] [1, 2, 3]", "append [1] [2, 3] [1, 2, 3]",
-    "append [1, 2] [3] [1, 2, 3]", "append [1, 2, 3] [] [1, 2, 3]",
+    "total [(of_nat 3), (of_nat 4), (of_nat 5)] 12", "map {nat} {nat} [1, 2, 3] (plus 10) [11, 12, 13]",
+    *[f"append {{nat}} {[1,2,3][:i]} {[1,2,3][i:]} [1, 2, 3]" for i in range(4)],
     "fact 10 3628800", "triples 3 4 5", "triples 6 8 10"]
+# A typed head never gains a second, search-only solution.
+assert run("%use relations. %query all append {nat} [] [] [].") == ["append {nat} [] [] []"]
+assert run("%use relations. %query append [] [] [].") == ["unresolved"]
+assert "cannot conclude LF name append" in run(
+    "%use relations. %rule extra : append [] [] [].", error=True)[0]
 assert run(source("structured")) == [
     "tree [[[0, 0], 0], 0] 3", "red [[[0, 1], 1], 0] 0",
     "rev [1, 2, 3] [3, 2, 1]", "residual 8 50",

@@ -1456,7 +1456,7 @@ run(digit + "bad : digit -o nat = d => d nat (x h => 0).","inferred 0")
 run(digit + "%check refl nat 8 : eq nat (readDigit seven) 8.", "type mismatch")
 run("value : type. %use foundation.", "duplicate LF")
 run("%use foundation. %use foundation. %check refl nat 77 : eq nat 77 77.")
-run("%use other.", "expected 'foundation'")
+run("%use other.", "unknown library 'other'")
 reflect=(examples/"reflection.no").read_text()
 assert run(reflect)[-1]=="ok %check"
 run(reflect.replace("num 22","num 23"),"type mismatch")
