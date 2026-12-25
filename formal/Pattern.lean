@@ -179,6 +179,7 @@ def Binding.leave (c : Binding) (xs : List Nat) : Option (List Nat × Nat) := do
 private structure Answers where
   indices : Array (Option Ix)
   types : Array (Option Ty)
+  equations : List Rigid.Equation
 
 private def assign {α : Type} [DecidableEq α] (xs : Array (Option α)) (i : Nat)
     (a : α) : Option (Array (Option α)) := do
@@ -245,9 +246,11 @@ private def index (d : Depth) (a b : Ix) (s : Answers) : Option Answers := do
     return { s with indices := ← assign s.indices (i-d.n) x }
   | .add x y,.add u v | .mul x y,.mul u v =>
     index d y v (← index d x u s)
-  -- Arithmetic can fold after instantiation. Leave this equality to
-  -- replay. It supplies no information about an unknown operand.
-  | .add ..,.lit _ | .mul ..,.lit _ => return s
+  -- Keep closed targets until all direct matches are known. A
+  -- variable introduced inside the result cannot escape its binder.
+  | .add ..,.lit n | .mul ..,.lit n =>
+    let some e := lowerIndex d.n a | return s
+    return {s with equations := ⟨0,e,n⟩ :: s.equations}
   | _,_ => guard (a = b); return s
 
 mutual
@@ -382,6 +385,11 @@ private def compileTables (src : Sources) (sc : Scheme) (s : Answers) : Work Tab
   unless sc.sites.any (fun | .live i => s.indices[i]?.join.isNone | _ => false) do
     return #[]
   let mut out := Array.replicate sc.indices []
+  for e in s.equations do
+    let slots := e.slots.filter fun i => s.indices[i]?.join.isNone
+    let factor : Factor := ⟨slots,[[.equation e]]⟩
+    for i in slots do
+      out := out.modify i (factor :: ·)
   for p in sc.premises do
     if src.producers.contains p.key then continue
     let slots := p.slots.filter fun i => s.indices[i]?.join.isNone
@@ -421,6 +429,32 @@ private def schedule (tables : Tables) (s : Answers) (sites : List Site) : Work 
     order := best :: order
   return order.reverse
 
+private def restrict (tables : Tables) (known : Rigid.Known) (i : Nat) :
+    Work (Option (List Ix)) := do
+  let constraints := (tables[i]?.getD []).map Factor.rows
+  for t in constraints do spend (Rigid.work t)
+  return Rigid.domain known i constraints
+
+-- Fixing one literal can leave just one unknown in another equation.
+-- Propagate only entailed values before choosing among live variables.
+-- Every successful pass removes a slot from the next pass.
+private def propagate (tables : Tables) (s : Answers) : Work Answers := do
+  let mut pending := []
+  for fs in tables, i in [:tables.size] do
+    if fs.any (fun f => f.slots.length > 1 && f.rows.any fun r =>
+        r.any fun | .equation _ => true | _ => false) then
+      pending := i :: pending
+  let mut known := s.indices
+  for _ in pending do
+    let mut next := []
+    for i in pending do
+      match Rigid.forced (← restrict tables known i) with
+      | some x => known := known.setIfInBounds i (some x)
+      | none => next := i::next
+    if next.length = pending.length || next.isEmpty then break
+    pending := next.reverse
+  return {s with indices := known}
+
 private def candidates (depth : Nat) (levels : List Nat) (known : Rigid.Known)
     (tables : Tables) (slot : Nat) : Work (List (Ix × Option Nat)) := do
   match known[slot]?.join with
@@ -429,10 +463,7 @@ private def candidates (depth : Nat) (levels : List Nat) (known : Rigid.Known)
     let level := depth-i-1
     return if i < depth && levels.contains level then [(.var i,some level)] else []
   | some _ => return []
-  | none =>
-    let constraints := (tables[slot]?.getD []).map Factor.rows
-    for t in constraints do spend t.length
-    return Rigid.choices depth levels (Rigid.domain known slot constraints)
+  | none => return Rigid.choices depth levels (← restrict tables known slot)
 
 structure Head where
   id : Nat
@@ -542,12 +573,13 @@ def select (src : Sources) (globals : List (Ty × Nat)) (goal : Ty) (depth : Nat
     spend
     let some schema := parameters a | continue
     if leaves && !schema.leaf then continue
-    let empty : Answers := ⟨Array.replicate schema.indices none,Array.replicate schema.types none⟩
+    let empty : Answers := ⟨Array.replicate schema.indices none,Array.replicate schema.types none,[]⟩
     let some args := matchTy {} schema.result goal empty | continue
     if !schema.resolved args then
       if leaves then continue
       failure
     let tables ← compileTables src schema args
+    let args ← propagate tables args
     let order ← schedule tables args schema.sites
     found ← search a goal i depth schema.sites tables order args levels found
   return found

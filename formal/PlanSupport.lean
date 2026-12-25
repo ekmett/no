@@ -1,9 +1,10 @@
+import PlanEquation
 import PlanScope
 import Permutation
 
 /- A rigid premise has a local label as its only possible source.
-   Project exposed argument positions, leaving compound arithmetic
-   and type arguments to checked specialization. -/
+   Project direct variables and closed arithmetic targets. Full
+   specialization checks every term and type argument. -/
 namespace No.Pattern.Rigid
 open Index
 
@@ -16,21 +17,40 @@ structure Premise where
 -- premise. Its own variables begin at the stored offset.
 private def slots (offset : Nat) : Args → List Nat
   | .nil => []
-  | .nat (.var i) xs => (offset+i) :: slots offset xs
-  | .nat _ xs | .ty _ xs => slots offset xs
+  | .nat x xs => Equation.variables offset x ++ slots offset xs
+  | .ty _ xs => slots offset xs
 
 def Premise.slots (p : Premise) := (Rigid.slots p.offset p.args).eraseDups
 
-abbrev Row := List (Nat × Ix)
+inductive Observation where
+  | direct (slot : Nat) (x : Ix)
+  | equation (e : Equation)
+
+abbrev Row := List Observation
 abbrev Table := List Row
+
+-- Equations are conjunctive within a row. Separate labels provide
+-- alternative rows. An unconstrained row retains all possibilities.
+def Observation.Holds (σ : Nat → Ix) : Observation → Prop
+  | .direct i x => (σ i).normal = x
+  | .equation e => e.Holds σ
+
+def Fits (σ : Nat → Ix) (r : Row) := ∀ t ∈ r, t.Holds σ
+
+def Witness (σ : Nat → Ix) (t : Table) := ∃ r ∈ t, Fits σ r
+
+private def compareClosed (offset : Nat) (a : Ix) : Ix → Row
+  | .lit y => [.equation ⟨offset,a,y⟩]
+  | _ => []
 
 private def project (offset : Nat) : Args → Args → Option Row
   | .nil,.nil => some []
-  | .nat (.var i) xs,.nat y ys => return (offset+i,y) :: (← project offset xs ys)
+  | .nat (.var i) xs,.nat y ys => return .direct (offset+i) y :: (← project offset xs ys)
   | .nat (.lit n) xs,.nat y ys => do
     guard (y = .lit n)
     project offset xs ys
-  | .nat _ xs,.nat _ ys | .ty _ xs,.ty _ ys => project offset xs ys
+  | .nat x xs,.nat y ys => return compareClosed offset x y ++ (← project offset xs ys)
+  | .ty _ xs,.ty _ ys => project offset xs ys
   | _,_ => none
 
 def Premise.table (p : Premise) (available : List Ty) : Table :=
@@ -38,12 +58,10 @@ def Premise.table (p : Premise) (available : List Ty) : Table :=
     | .family k ys => if k = p.key then project p.offset p.args ys else none
     | _ => none
 
--- A row can witness a substitution even if it does not mention every
--- parameter. Each occurrence of a repeated slot is an equation.
-def Fits (σ : Nat → Ix) (r : Row) :=
-  ∀ i x, (i,x) ∈ r → (σ i).normal = x
-
-def Witness (σ : Nat → Ix) (t : Table) := ∃ r ∈ t, Fits σ r
+private theorem closed_fits (σ : Nat → Ix) (off : Nat) (x : Ix) :
+    Fits σ (compareClosed off x (replace (fun i => σ (off+i)) x).normal) := by
+  cases h : (replace (fun i => σ (off+i)) x).normal <;>
+    simp [compareClosed,Fits,Observation.Holds,Equation.Holds,h]
 
 private theorem projected (σ : Nat → Ix) (τ : Nat → Ty) (offset : Nat) (xs : Args) :
     ∃ r, project offset xs (xs.mixed (fun i => σ (offset+i)) τ).normal = some r ∧ Fits σ r := by
@@ -54,15 +72,17 @@ private theorem projected (σ : Nat → Ix) (τ : Nat → Ty) (offset : Nat) (xs
     exact ⟨r,h,ok⟩
   | nat x xs =>
     obtain ⟨r,h,ok⟩ := projected σ τ offset xs
+    have support := List.forall_mem_append.mpr (show
+      Fits σ (compareClosed offset x (replace (fun i => σ (offset+i)) x).normal) ∧ Fits σ r from
+      ⟨closed_fits σ offset x,ok⟩)
     cases x with
     | var i =>
-      refine ⟨(offset+i,(σ (offset+i)).normal)::r,by simp [project,Args.mixed,Args.normal,replace,h],?_⟩
-      intro j y mem
-      rcases List.mem_cons.mp mem with eq | tail
-      · cases eq; rfl
-      · exact ok _ _ tail
+      refine ⟨.direct (offset+i) (σ (offset+i)).normal::r,?_,?_⟩
+      · simp [project,Args.mixed,Args.normal,replace,h]
+      · exact List.forall_mem_cons.mpr ⟨rfl,ok⟩
     | lit n => exact ⟨r,by simp [project,Args.mixed,Args.normal,replace,Ix.normal,h,guard],ok⟩
-    | add | mul => exact ⟨r,h,ok⟩
+    | add | mul =>
+      exact ⟨_,by simp [project,Args.mixed,Args.normal,h],support⟩
 termination_by structural xs
 
 -- A selected local of the required specialized type always contributes
@@ -86,31 +106,50 @@ theorem selected {s : PlanTree.Scope} {p : Premise} {σ : Nat → Ix} {τ : Nat 
   rw [← exact]
   exact List.mem_map_of_mem (Permutation.mem_eraseDups.mpr (List.mem_of_getElem? (reads.hit pos)))
 
-abbrev Known := Array (Option Ix)
+def work (t : Table) :=
+  t.foldl (fun n r => r.foldl (fun m obs =>
+    match obs with
+    | .direct .. => m
+    | .equation e => m + e.work) (n+1)) 0
 
-def Extends (σ : Nat → Ix) (known : Known) :=
-  ∀ i x, known[i]?.join = some x → (σ i).normal = x.normal
+private def resolve (known : Known) (slot : Nat) : Observation → Limit
+  | .direct i x =>
+    if (known[i]?.join).all (fun y => y.normal == x) then
+      if i = slot then .exactly x else .any
+    else .impossible
+  | .equation e => e.solve known slot
 
-theorem Extends.set {σ : Nat → Ix} {known : Known} (ext : Extends σ known) (i : Nat) :
-    Extends σ (known.setIfInBounds i (some (σ i))) := by
-  intro j x hit
-  rw [Array.getElem?_setIfInBounds] at hit
-  split at hit
-  · subst j
-    split at hit <;> cases hit
-    rfl
-  · exact ext j x hit
+private def narrow (known : Known) (slot : Nat) : Row → Limit
+  | [] => .any
+  | obs::rest => (resolve known slot obs).meet (narrow known slot rest)
 
-private def compatible (known : Known) (r : Row) :=
-  r.all fun (i,x) => (known[i]?.join).all fun y => y.normal == x
+private theorem narrow_keeps {σ : Nat → Ix} {known : Known} {r : Row}
+    (ext : Extends σ known) (fits : Fits σ r) (i : Nat) :
+    Limit.Allows (σ i).normal (narrow known i r) := by
+  induction r with
+  | nil => trivial
+  | cons obs rest ih =>
+    obtain ⟨first,tail⟩ := List.forall_mem_cons.mp fits
+    apply Limit.meet_keeps _ (ih tail)
+    cases obs with
+    | equation e => exact Equation.keeps ext first i
+    | direct j x =>
+      change (σ j).normal = x at first
+      have good : (known[j]?.join).all (fun y => y.normal == x) = true := by
+        cases eq : known[j]?.join with
+        | none => rfl
+        | some y => exact beq_iff_eq.mpr ((ext _ _ eq).symm.trans first)
+      by_cases eq : j = i <;> simp_all [resolve,Limit.Allows]
 
 -- none means unrestricted. A single omitted occurrence in a viable
 -- row suffices to leave this table silent about the slot.
 private def possible (known : Known) (i : Nat) : Table → Option (List Ix)
   | [] => some []
-  | r::rs => do
-    if compatible known r then return (← r.lookup i) :: (← possible known i rs)
-    possible known i rs
+  | r::rs =>
+    match narrow known i r with
+    | .any => none
+    | .impossible => possible known i rs
+    | .exactly y => return y :: (← possible known i rs)
 
 private def meet : Option (List Ix) → Option (List Ix) → Option (List Ix)
   | none,ys => ys
@@ -131,26 +170,14 @@ private theorem possible_keeps {σ : Nat → Ix} {known : Known} {t : Table}
   induction t with
   | nil => simp [Witness] at w
   | cons r rs ih =>
-    rw [possible]
     obtain ⟨u,mem,fits⟩ := w
+    rw [possible]
     rcases List.mem_cons.mp mem with rfl | rest
-    · have good : compatible known u = true := by
-        apply List.all_eq_true.mpr
-        rintro ⟨j,x⟩ hit
-        change (known[j]?.join).all _ = true
-        cases eq : known[j]?.join with
-        | none => rfl
-        | some y => exact beq_iff_eq.mpr ((ext _ _ eq).symm.trans (fits _ _ hit))
-      simp only [good,if_true]
-      cases read : u.lookup i with
-      | none => trivial
-      | some x =>
-        obtain ⟨l,r,rfl,_⟩ := List.lookup_eq_some_iff.mp read
-        have eq := fits i x (by simp)
-        cases possible known i rs <;> simp [Allows,eq]
+    · have ok := narrow_keeps ext fits i
+      cases e : narrow known i u <;> cases possible known i rs <;>
+        simp_all [Limit.Allows,Allows]
     · have tail := ih ⟨u,rest,fits⟩
-      cases p : possible known i rs <;> cases r.lookup i <;> cases compatible known r <;>
-        simp_all [Allows]
+      cases narrow known i r <;> cases eq : possible known i rs <;> simp_all [Allows]
 
 private theorem meet_keeps {x : Ix} {xs ys}
     (a : Allows x xs) (b : Allows x ys) : Allows x (meet xs ys) := by
@@ -167,7 +194,7 @@ theorem domain_keeps {σ : Nat → Ix} {known : Known} {ts : List Table}
 
 -- A literal can enter the search only when every remaining support
 -- agrees on that literal. Ambiguous constants are never enumerated.
-private def forced : Option (List Ix) → Option Ix
+def forced : Option (List Ix) → Option Ix
   | some (.lit n :: xs) => if xs.all (· == .lit n) then some (.lit n) else none
   | _ => none
 
@@ -213,6 +240,12 @@ theorem literal_forced {σ : Nat → Ix} {known : Known} {ts : List Table} {i x 
     · contradiction
   · contradiction
 
+theorem forced_eq {σ : Nat → Ix} {known : Known} {ts : List Table} {i x}
+    (ext : Extends σ known) (all : ∀ t ∈ ts, Witness σ t)
+    (hit : forced (domain known i ts) = some x) : (σ i).normal = x :=
+  literal_forced (i:=i) (levels:=[]) (depth:=0) ext all (by simp [choices,hit])
+
+#print axioms forced_eq
 #print axioms leaf
 #print axioms selected
 #print axioms Extends.set

@@ -594,14 +594,64 @@ with tempfile.TemporaryDirectory() as tmp:
     moved = boundary("x y => g y (c x)")
     assert first != moved and first[3:] == moved[3:]
 
-    # A direct family premise with no other producer can force its
-    # index, including a literal. Do not invert arithmetic, and do
-    # not choose between several compatible constants.
+    # With no producer for p, the local label can force a literal
+    # directly or through a closed arithmetic target.
     plan_for(families + "g : pi (1 n : nat). p n -o q 0. %synth use : p 3 -o q 0.")
     assert encode("x => g 3 x")[1] == record("x", (1,))
-    source.write_text(families + "g : pi (1 n : nat). p (add n 1) -o q 0. "
+    plan_for(families + "g : pi (1 n : nat). p (add n 1) -o q 0. "
+             "%synth use : p 4 -o q 0.")
+    graph, _, _ = prove("inverse", "x => g 3 x")
+    assert "num 3\n" in graph
+    reject_graph(graph.replace("num 3\n", "num 2\n", 1))
+
+    # Repeated occurrences are one unknown. A zero product alone
+    # supplies no value, but another observation may still fix it.
+    plan_for(families + "g : pi (1 n : nat). p (mul n 0) -o "
+             "q (add (mul n n) (mul 2 n)). %synth use : p 0 -o q 15.")
+    encode("x => g 3 x")
+    plan_for(families + "g : pi (1 n : nat). p (mul 7 n) -o q 0. "
+             "%synth use : p 0 -o q 0.")
+    encode("x => g 0 x")
+    plan_for(families + "g : pi (1 n m : nat). p m -o q (add n m). "
+             "%synth use : p 4 -o q 7.")
+    encode("x => g 3 4 x")
+
+    # A gap in the image excludes that branch alone. The sibling
+    # consumes the odd input while g takes the even one.
+    plan_for(families + "g : pi (1 n : nat). p (mul 2 n) -o q 0. "
+             "h : q 0 -o p 3 -o q 1. %synth use : p 3 -o p 4 -o q 1.")
+    encode("x y => h (g 2 y) x")
+
+    # A wide square has a unique inverse. A mathematically innocent
+    # zero factor cannot conceal an overflowing intermediate in replay.
+    r = (1 << 128) - 1
+    plan_for(families + "g : pi (1 n : nat). p (mul n n) -o q 0. "
+             f"%synth use : p {r*r} -o q 0.")
+    encode(f"x => g {r} x")
+    for expr, target in [("add n 1", 0), ("mul n 3", 7), ("mul n n", 8),
+                         ("mul 0 n", 1), ("add n (mul (mul n 2) 0)", 1 << 255)]:
+        source.write_text(families + f"g : pi (1 n : nat). p ({expr}) -o q 0. "
+                          f"%synth use : p {target} -o q 0.")
+        run(lean, "--spine-plan", source, reject=True)
+
+    # Open terms match by structure, without commuting the addends.
+    open_sum = (families + "g : pi (1 n : nat). p (add n 1) -o q 0. "
+                "%synth use : pi (1 i : nat) (1 x : p (add i 1)). q 0.")
+    plan_for(open_sum)
+    encode("i x => g i x")
+    source.write_text(open_sum.replace("add i 1", "add 1 i"))
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Do not choose among several compatible constants.
+    source.write_text(families + "g : pi (1 n : nat). p (mul n 0) -o q 0. "
+                      "%synth use : p 0 -o q 0.")
+    compile_term("x => g 0 x")
+    compile_term("x => g 7 x")
+    run(lean, "--spine-plan", source, reject=True)
+    source.write_text(families + "g : pi (1 n m : nat). p (add n m) -o q 0. "
                       "%synth use : p 4 -o q 0.")
-    compile_term("x => g 3 x")
+    compile_term("x => g 1 3 x")
+    compile_term("x => g 2 2 x")
     run(lean, "--spine-plan", source, reject=True)
     source.write_text(families + "g : pi (1 n m : nat). p n -o p m -o q 0. "
                       "%synth use : p 3 -o p 4 -o q 0.")

@@ -735,11 +735,39 @@ under a separate ordinal in the same plan.
 
 A literal forced by the result or by every surviving local match
 takes no linear address. Otherwise the planner considers available
-linear index variables. It never searches among competing numerals
-or inverts arithmetic. The full telescope still checks all specialized
+linear index variables. It never chooses among competing numerals.
+The full telescope still checks all specialized
 types, and the permutation still checks the original resource ranks.
 Searching, specializing and retrying with newly distinguished indices
 share the work budget. A failed plan leaves inhabitation open.
+
+#### Inferring a literal from arithmetic
+
+```no
+p : nat -> type.
+q : nat -> type.
+g : pi (1 i : nat). p (add i 1) -o q 0.
+%synth use : p 4 -o q 0.
+```
+
+Here the only input has type `p 4`. The equation `i + 1 = 4` fixes
+the proof `x => g 3 x`. The opening records the address of `x`. The
+planner reconstructs the literal `3` from the source. A result type
+can supply the same kind of equation directly.
+
+The [inverse](formal/IndexInverse.lean) applies to a closed target
+and a natural expression built from addition, multiplication,
+literals and one unknown, which can occur repeatedly. For example,
+`i*i + 2*i = 15` has the unique solution `3`. A missing value such as
+`i*i = 8` rules out that match. The equation `i*0 = 0` leaves the
+choice open for other premises.
+
+The planner propagates forced literals before choosing live
+variables. For `i+j = 7`, knowing `j = 4` leaves one unknown.
+Without another constraint the planner does not enumerate pairs.
+Open index expressions still compare structurally. The checked
+application replays the original operations, including the 256-bit
+limit on each closed intermediate.
 
 #### Sharing captures in an additive premise
 
