@@ -1,7 +1,10 @@
 //! Radix-two, rate-1/2 FRI for a committed evaluation vector.
 //! Batch openings use one transcript and a fixed number of draws.
 //! The first layer is bound to the five arithmetic columns by composition.
-use super::{merkle::take, Element, Field, ZERO};
+use super::{
+    merkle::{take, Tree},
+    Element, Field, ZERO,
+};
 use crate::plan::Layout;
 use blake3::{Hash, Hasher};
 use std::collections::{BTreeMap, BTreeSet};
@@ -112,6 +115,19 @@ pub(super) struct Statement {
     pub shift: Element,
 }
 
+// A commitment and the exact ordered evaluations it authenticates travel
+// together from the initial statement through batched opening.
+pub(super) struct Layer {
+    evals: Vec<Element>,
+    tree: Tree,
+}
+
+impl Layer {
+    pub(super) fn root(&self) -> Hash {
+        self.tree.root()
+    }
+}
+
 impl Statement {
     fn start(&self, field: &Field) -> Result<Hasher, String> {
         if !self.public.size.is_power_of_two()
@@ -208,14 +224,22 @@ impl Field {
         beta
     }
 
+    pub(super) fn commit_layer(&self, evals: Vec<Element>) -> Layer {
+        let tree = self.tree(std::slice::from_ref(&evals));
+        Layer { evals, tree }
+    }
+
     pub(super) fn prove_fri(
         &self,
         statement: Statement,
-        mut evals: Vec<Element>,
+        mut layer: Layer,
     ) -> Result<(Vec<u8>, BTreeSet<usize>), String> {
         let mut h = statement.start(self)?;
-        if evals.len() != statement.public.size {
+        if layer.evals.len() != statement.public.size {
             return Err("wrong FRI length".into());
+        }
+        if layer.root() != statement.public.initial {
+            return Err("incorrect initial FRI commitment".into());
         }
         let mut proof = Vec::new();
         for x in statement.openings {
@@ -223,37 +247,33 @@ impl Field {
         }
         let mut layers = Vec::new();
         let mut inv_shift = self.inverse(statement.shift);
-        while evals.len() > 2 {
-            let tree = self.tree(std::slice::from_ref(&evals));
-            let root = tree.root();
-            if layers.is_empty() {
-                if root != statement.public.initial {
-                    return Err("incorrect initial FRI commitment".into());
-                }
-            } else {
-                proof.extend(root.as_bytes());
-                h.update(root.as_bytes());
-            }
+        // The initial root is already in the public statement. Only
+        // subsequent nonterminal roots travel in the proof itself.
+        let terminal = loop {
             let beta = self.draw_fold(&mut h);
-            let mut next = evals.clone();
-            self.fold_evals(&mut next, beta, inv_shift);
-            layers.push((evals, tree));
-            evals = next;
+            let next = self.fold_evals(&layer.evals, beta, inv_shift);
+            layers.push(layer);
+            if next.len() == 2 {
+                if next[0] != next[1] {
+                    return Err("nonconstant FRI terminal".into());
+                }
+                break self.bytes(next[0]);
+            }
+            layer = self.commit_layer(next);
+            let root = layer.root();
+            proof.extend(root.as_bytes());
+            h.update(root.as_bytes());
             inv_shift = self.mul(inv_shift, inv_shift);
-        }
-        if evals[0] != evals[1] {
-            return Err("nonconstant FRI terminal".into());
-        }
-        let terminal = self.bytes(evals[0]);
+        };
         proof.extend(terminal);
         h.update(&terminal);
         let picked = queries(&h, statement.public.size);
-        for (layer, tree) in layers {
-            let indices = paired(&picked, layer.len());
+        for layer in layers {
+            let indices = paired(&picked, layer.evals.len());
             for &i in &indices {
-                proof.extend(self.bytes(layer[i]));
+                proof.extend(self.bytes(layer.evals[i]));
             }
-            tree.open(indices, &mut proof);
+            layer.tree.open(indices, &mut proof);
         }
         Ok((proof, paired(&picked, statement.public.size)))
     }
@@ -355,7 +375,9 @@ fn separate_verifier_and_canonical_openings() {
             },
             shift,
         };
-        let (mut proof, _) = f.prove_fri(statement, data.clone()).unwrap();
+        let (mut proof, _) = f
+            .prove_fri(statement, f.commit_layer(data.clone()))
+            .unwrap();
         f.verify_fri(statement, &proof).unwrap();
         for pos in [0, proof.len() / 2, proof.len() - 1] {
             proof[pos] ^= 1;
@@ -375,6 +397,7 @@ fn separate_verifier_and_canonical_openings() {
         assert!(f.verify_fri(other, &proof).is_err());
         proof.push(0);
         assert!(f.verify_fri(statement, &proof).is_err());
+        let valid = f.commit_layer(data.clone());
         data[0] = f.add(data[0], f.one);
         let changed = Statement {
             public: Public {
@@ -383,6 +406,9 @@ fn separate_verifier_and_canonical_openings() {
             },
             ..statement
         };
-        assert!(f.prove_fri(changed, data).is_err());
+        // Correct evaluations for a different first root must be rejected
+        // even when their degree is valid under every folding challenge.
+        assert!(f.prove_fri(changed, valid).is_err());
+        assert!(f.prove_fri(changed, f.commit_layer(data)).is_err());
     }
 }

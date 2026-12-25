@@ -221,18 +221,19 @@ impl Field {
         } else {
             String::new()
         };
+        let initial = self.commit_layer(blended);
         let statement = super::fri::Statement {
             integer: integer_root,
             openings,
             public: Public {
                 trace,
                 table: table_root,
-                initial: self.row_root(std::slice::from_ref(&blended)),
+                initial: initial.root(),
                 size,
             },
             shift,
         };
-        let (mut proof, indices) = self.prove_fri(statement, blended)?;
+        let (mut proof, indices) = self.prove_fri(statement, initial)?;
         for &i in &indices {
             for col in &table {
                 proof.extend(self.bytes(col[i]));

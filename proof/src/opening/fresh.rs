@@ -5,7 +5,10 @@ use super::{
     ring_rows, verify_linked, Field, Layout, Payload, Plan, Producer, Projection, Proof, Record,
     Tape,
 };
-use crate::tape::Pending;
+use crate::{
+    field::{Element, Table},
+    tape::Pending,
+};
 
 /// A parsed, unvalidated input. Each operation consumes it. Compact
 /// arithmetic, including all omitted words, still has to be checked.
@@ -76,6 +79,17 @@ impl<'a> Opening<'a> {
         layout: Layout,
         producer: Producer,
     ) -> Result<Proof, String> {
+        self.prove_using(pin, nonce, layout, producer, Field::extend)
+    }
+
+    pub(crate) fn prove_using(
+        self,
+        pin: [u8; 32],
+        nonce: &[u8; 32],
+        layout: Layout,
+        producer: Producer,
+        extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
+    ) -> Result<Proof, String> {
         match (self.payload, producer) {
             (Payload::Compact(pending), Producer::Tape { stats }) => {
                 let storage = stats.then(|| (0, pending.peak_words(), pending.index_bytes()));
@@ -85,14 +99,14 @@ impl<'a> Opening<'a> {
                 if *hash.finalize().as_bytes() != pin {
                     return Err("integer commitment mismatch".into());
                 }
-                prove_tape(tape, compact, pin, layout, storage, None, Field::extend)
+                prove_tape(tape, compact, pin, layout, storage, None, extend)
             }
             (payload, producer) => Self {
                 graph: self.graph,
                 payload,
             }
             .decode(None)?
-            .prove_with_layout(pin, nonce, layout, producer),
+            .produce(pin, nonce, layout, producer, None, extend),
         }
     }
 

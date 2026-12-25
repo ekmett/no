@@ -2,7 +2,7 @@
 //! is linked into the library. Each column must equal the degree < n
 //! interpolant of its input evaluated at shift * root^i, for 0 <= i < 4n.
 use super::{padding::RATE, Element, Field, Limbs, Table};
-use crate::{Layout, Producer, Proof, Record};
+use crate::{Layout, Opening, Producer, Proof};
 use std::time::{Duration, Instant};
 
 /// All values except the modulus are reduced Montgomery residues, least
@@ -65,13 +65,13 @@ fn offload(
 /// The returned duration covers the entire extension, including domain
 /// preparation, host data conversion and any device work or transfers.
 pub fn measure(
-    record: Record<'_>,
+    opening: Opening<'_>,
     pin: [u8; 32],
     nonce: &[u8; 32],
     device: Option<&mut Device<'_>>,
 ) -> Result<(Proof, Duration), String> {
     let mut elapsed = Duration::ZERO;
-    let proof = record.prove_using(
+    let proof = opening.prove_using(
         pin,
         nonce,
         Layout::Residual,
@@ -92,10 +92,19 @@ pub fn measure(
 #[test]
 fn transport_requires_reduced_residues_and_preserves_the_cpu_proof() {
     let plan = crate::Plan::parse("NO-NAT-1 16\nv\nv\nv\nmul 0 1 2\neq 2 2\n").unwrap();
-    let record = || plan.record("$values 3 4 12\n").unwrap();
+    let record = plan.record("$values 3 4 12\n").unwrap();
+    let compact = plan.boundary("$values 3 4 12\n").unwrap();
+    let opening = || plan.opening(&compact).unwrap();
     let nonce = [37; 32];
-    let pin = record().root(&nonce);
-    let control = record().prove(pin, &nonce, Producer::Horner).unwrap();
+    let pin = record.root(&nonce);
+    let control = record.prove(pin, &nonce, Producer::Horner).unwrap();
+    let wrong = measure(
+        opening(),
+        pin,
+        &[0; 32],
+        Some(&mut |_| panic!("invalid pin reached device")),
+    );
+    assert!(matches!(wrong, Err(msg) if msg == "integer commitment mismatch"));
     // Interpolate two points directly at ±1. This checks the transform
     // interface without a device or the prover's FFT.
     let f = Field::select(&pin).unwrap();
@@ -119,12 +128,12 @@ fn transport_requires_reduced_residues_and_preserves_the_cpu_proof() {
         Ok(())
     };
     for implementation in [None, Some(&mut linear as &mut Device<'_>)] {
-        let (proof, _) = measure(record(), pin, &nonce, implementation).unwrap();
+        let (proof, _) = measure(opening(), pin, &nonce, implementation).unwrap();
         assert_eq!(proof.statement, control.statement);
         assert_eq!(proof.proof, control.proof);
     }
     let bad = measure(
-        record(),
+        opening(),
         pin,
         &nonce,
         Some(&mut |batch| {

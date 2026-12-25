@@ -132,7 +132,7 @@ fn compare(side: usize, reps: usize, gpu: &Device) -> Result<(), String> {
             };
             let start = Instant::now();
             let (proof, extension) = measure(
-                plan.record(&compact)?,
+                plan.opening(&compact)?,
                 pin,
                 &NONCE,
                 if i == 0 { None } else { Some(&mut run) },
@@ -181,7 +181,7 @@ fn main() -> Result<(), String> {
     let reps = args.next().transpose()?.unwrap_or(3);
     let mut sides = args.collect::<Result<Vec<_>, _>>()?;
     if sides.is_empty() {
-        sides = vec![1, 2, 4, 6, 8, 16, 32, 64, 96];
+        sides = vec![1, 2, 3, 4, 5, 6, 8, 16, 32, 64, 96];
     }
     if reps % 2 != 1 || sides.iter().any(|s| !(1..=96).contains(s)) {
         return Err("expected odd repetitions and sides 1..96".into());

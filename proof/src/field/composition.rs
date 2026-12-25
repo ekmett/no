@@ -153,7 +153,7 @@ fn authentic_but_unrelated_column() {
     };
     // All arithmetic rows satisfy 1+1=2. Zero is also a low-degree
     // polynomial, but it is not the committed table's mixed column.
-    let (mut proof, indices) = f.prove_fri(statement, evals).unwrap();
+    let (mut proof, indices) = f.prove_fri(statement, f.commit_layer(evals)).unwrap();
     for &i in &indices {
         for col in &table {
             proof.extend(f.bytes(col[i]));

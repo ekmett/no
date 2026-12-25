@@ -347,9 +347,9 @@ mix of input columns, gates, integer sizes and sharing can move the crossover.
 
 ## Residual proofs on CPU and GPU
 
-The [standalone driver](proof/bench/residual.rs) compares the normal compact
-tape prover with the same prover using [CUDA](proof/bench/residual.cu) for
-the five-column extension. The device interpolates each column, applies
+The [standalone driver](proof/bench/residual.rs) runs the CLI's fresh
+compact tape prover with and without [CUDA](proof/bench/residual.cu)
+for the five-column extension. The device interpolates each column, applies
 the coset shift and evaluates at 4× the padded length. It rebuilds powers
 for each selected 254-bit prime. Commitments, the reverse tape opening,
 composition, FRI and proof serialization stay on the CPU. Only this driver
@@ -374,32 +374,42 @@ with a parsed plan, proving includes compact decoding, commitment checks,
 the whole extension and the prover's self-check. The two external verifier
 timings are separate. Runs alternate after one warmup per path.
 
-These measurements predate [reconstruction of fresh witness products](#reconstructing-products).
-The current driver keeps the same proof rows and sends fewer input words.
+Both producers [reconstruct fresh products](#reconstructing-products)
+during the exact check and hash pass. They retain the first FRI tree for
+opening, saving a second construction of its 2N−1 hashes for N extended
+rows. Each fold allocates its half-length output directly. At N = 65,536
+the live nonterminal layers hold 2N−4 field elements, saving nearly 2 MiB
+over cloning the preceding layer and truncating it.
+
 Median milliseconds for five proofs on one pinned i9-12900K thread,
 rustc 1.91.0, CUDA 12.8 and an RTX 4090. Native uses `-Ctarget-cpu=native`.
+The last column times CPU verification of the native hybrid proof.
 
 | Active / padded | Portable CPU | Portable + CUDA | Native CPU | Native + CUDA | Native linked verify |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 / 2 | 0.686 | 0.716 | 0.712 | 0.762 | 0.556 |
-| 16 / 16 | 1.304 | 1.317 | 1.365 | 1.447 | 0.918 |
-| 36 / 64 | 2.186 | 2.000 | 2.327 | 2.127 | 1.135 |
-| 64 / 64 | 3.829 | 3.693 | 3.912 | 3.807 | 2.776 |
-| 256 / 256 | 6.795 | 5.738 | 6.896 | 5.789 | 2.944 |
-| 1,024 / 1,024 | 20.523 | 14.988 | 20.889 | 15.169 | 5.502 |
-| 4,096 / 4,096 | 70.923 | 45.140 | 74.097 | 45.997 | 10.775 |
-| 9,216 / 16,384 | 296.965 | 158.606 | 295.811 | 154.716 | 16.643 |
+| 1 / 2 | 0.668 | 0.704 | 0.678 | 0.715 | 0.521 |
+| 4 / 4 | 0.465 | 0.506 | 0.490 | 0.524 | 0.285 |
+| 9 / 16 | 2.073 | 2.081 | 2.123 | 2.124 | 1.703 |
+| 16 / 16 | 1.256 | 1.266 | 1.314 | 1.329 | 0.918 |
+| 25 / 32 | 1.238 | 1.189 | 1.272 | 1.228 | 0.653 |
+| 36 / 64 | 2.094 | 1.911 | 2.294 | 2.094 | 1.211 |
+| 64 / 64 | 3.769 | 3.619 | 3.747 | 3.592 | 2.950 |
+| 256 / 256 | 6.483 | 5.409 | 6.522 | 5.410 | 3.001 |
+| 1,024 / 1,024 | 18.935 | 13.553 | 19.356 | 13.461 | 5.426 |
+| 4,096 / 4,096 | 67.431 | 40.660 | 66.852 | 39.697 | 10.783 |
+| 9,216 / 16,384 | 267.596 | 135.113 | 270.176 | 132.448 | 16.386 |
 
-The native CPU extension on the largest table took 147.11 ms. The hybrid
-extension took 10.83 ms including packing, staging and checking reduced
-results. CUDA events measured 0.870 ms for 2.5 MiB up, 0.053 ms for powers,
-0.376 ms for the resident transforms and 3.281 ms for 10 MiB down.
+The native CPU extension on the largest table took 143.94 ms. The hybrid
+extension took 10.23 ms including packing, staging and checking reduced
+results. CUDA events measured 0.856 ms for 2.5 MiB up, 0.053 ms for powers,
+0.378 ms for the resident transforms and 3.270 ms for 10 MiB down.
 Each time is an independent median. The resulting 1,135,680-byte proof
-took 12.46 ms for sampled verification alone.
+took 12.21 ms for sampled verification alone.
 
-The warm crossover fell between 16 and 64 padded rows on these plans.
-CUDA initialization and workspace allocation alone took 106–132 ms once
-per process, before the first kernel launch. Small one-shot proofs and
+The warm crossover fell between 16 and 32 padded rows on these plans.
+The two paths were within 16 microseconds at 16 rows. CUDA initialization
+and workspace allocation alone took about 109 ms per process before
+the first kernel launch. Small one-shot proofs and
 repeated proofs with an initialized context have different tradeoffs.
 
 ## SIMD and GPU

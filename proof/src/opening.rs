@@ -386,7 +386,7 @@ impl Record<'_> {
         layout: Layout,
         producer: Producer,
     ) -> Result<Proof, String> {
-        self.prove_using(pin, nonce, layout, producer, Field::extend)
+        self.produce(pin, nonce, layout, producer, None, Field::extend)
     }
 
     /// Prove this record using a checked second endpoint for the column
@@ -411,17 +411,6 @@ impl Record<'_> {
             Some(Changes::new(old)),
             Field::extend,
         )
-    }
-
-    pub(crate) fn prove_using(
-        self,
-        pin: [u8; 32],
-        nonce: &[u8; 32],
-        layout: Layout,
-        producer: Producer,
-        extend: impl FnOnce(&Field, &mut Table, Element) -> Result<(), String>,
-    ) -> Result<Proof, String> {
-        self.produce(pin, nonce, layout, producer, None, extend)
     }
 
     fn produce(

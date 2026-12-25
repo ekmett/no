@@ -19,7 +19,12 @@ impl Field {
     }
 
     // Given f(x), f(-x), evaluate even(x²)+beta*odd(x²).
-    pub(super) fn fold_evals(&self, ys: &mut Vec<Element>, beta: Element, inv_shift: Element) {
+    pub(super) fn fold_evals(
+        &self,
+        ys: &[Element],
+        beta: Element,
+        inv_shift: Element,
+    ) -> Vec<Element> {
         let n = ys.len();
         let mut g = self.root;
         for _ in n.ilog2()..128 {
@@ -28,14 +33,17 @@ impl Field {
         let inv_g = self.pow(g, (n - 1) as u128);
         let half = self.inverse(self.encode(2));
         let mut k = self.mul(beta, inv_shift);
-        for i in 0..n / 2 {
-            let (a, b) = (ys[i], ys[i + n / 2]);
+        // Earlier layers stay live until the terminal determines the
+        // queries. Store only the half-domain outputs in each new layer.
+        let mut next = Vec::with_capacity(n / 2);
+        let (left, right) = ys.split_at(n / 2);
+        for (&a, &b) in left.iter().zip(right) {
             let sum = self.add(a, b);
             let diff = self.sub(a, b);
-            ys[i] = self.mul(half, self.add(sum, self.mul(k, diff)));
+            next.push(self.mul(half, self.add(sum, self.mul(k, diff))));
             k = self.mul(k, inv_g);
         }
-        ys.truncate(n / 2);
+        next
     }
 
     pub(super) fn audit_folds(
@@ -77,7 +85,7 @@ impl Field {
             for limb in self.canonical(beta) {
                 h.update(&limb.to_le_bytes());
             }
-            self.fold_evals(&mut evals, beta, inv_shift);
+            evals = self.fold_evals(&evals, beta, inv_shift);
             // Interpolation of a shifted coset returns c_j*shift^j.
             // The odd terms therefore carry one additional factor of shift.
             let factor = self.mul(beta, inv_shift);
