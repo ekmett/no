@@ -175,6 +175,16 @@ result even at zero. The literal `-0` also has type `int`. A bare `0` can
 be a natural or widen to an integer with `of_nat`. A comparison such as
 `lt ((z+0)*1) 1` uses `int_lt` when `z : int`, even if `z` reduces to zero.
 
+A fully applied visible definition with explicit, independent scalar
+parameters can contribute a number too. For example, with
+[Arithmetic](examples/Arithmetic.no) open, `%query square (double 8).`
+matches `sixteen : square 16`. The answer displays the application.
+Replay accepts either that application or its checked value and binds
+the graph to the original query. This also works with `double = mul 2.`
+The checker uses the document budget to reduce a closed call. An open
+call can still match the same syntax in a clause. Comparing it with a
+number alone may leave the query unresolved.
+
 The checked signature resolves names before arithmetic lowering. For
 example, `reify (2=5)` computes 9 when `reify` is a search primitive.
 If the source declares `reify`, a query using that name instead matches

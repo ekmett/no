@@ -119,6 +119,7 @@ impl Argument {
 #[derive(Clone, Copy)]
 pub enum HeadIndex {
     Named(Word),
+    Applied(Option<Word>),
     NatType,
     IntType,
     Private,
@@ -464,6 +465,7 @@ struct Frame<'a> {
     nodes: Vec<Term>,
     written: Option<&'a HashSet<Id>>,
     braced: HashMap<Id, Vec<usize>>,
+    applied: computed::Applications,
 }
 
 impl Frame<'_> {
@@ -490,6 +492,7 @@ impl Frame<'_> {
                 _ => None,
             };
             if overload.is_none() && crate::anf::arithmetic(name, args.len()).is_none() {
+                signed[i] = self.applied.get(&i).is_some_and(|(_, _, signed)| *signed);
                 continue;
             }
             let mut integer = false;
@@ -888,6 +891,9 @@ impl Program {
             ..Frame::default()
         };
         let call = f.goal(k, t).ok_or("expected a query goal".to_string())?;
+        if matches!(&f.nodes[call], Term::Call(name, _) if k.declared(name)) {
+            f.applied = computed::applications(k, &f.nodes[..call], scope)?;
+        }
         let expansions = f.expansions(k, &mut self.signatures, call, scope, None)?;
         let delayed = expansions.delayed(&f, call, scope);
         let signed = f.resolve_arithmetic(k)?;
@@ -904,6 +910,7 @@ impl Program {
         let mut q = Query::new(f.nodes, setup, root, all);
         q.bindings = bindings;
         if q.typed(k) {
+            q.computed.install(&f.applied, &ids);
             q.expand(k, expansions, &ids, &signed)?;
             if let Some(delayed) = delayed {
                 q.delayed = Some(delayed.prepare(k, self, &q, ids, signed)?);
@@ -1010,10 +1017,26 @@ impl Query {
         let mut stack = vec![(self.root, goal)];
         while let Some((pattern, value)) = stack.pop() {
             if let Some(expected) = self.scalar_operand(pattern) {
-                if !expected.matches(k, value)? {
-                    return Err("certificate does not match the source query".into());
+                // A presented application still has to match the original
+                // spine. A numeric answer uses the checked scalar result.
+                let applied = matches!(&self.nodes[pattern], Term::Call(_, xs) if !xs.is_empty());
+                let literal = match k.node(value) {
+                    Node::Num(_) | Node::Integer(_) => true,
+                    Node::App(head, x) if head == k.of_nat => matches!(k.node(x), Node::Num(_)),
+                    _ => false,
+                };
+                if !applied || literal {
+                    if !expected.matches(k, value)? {
+                        return Err("certificate does not match the source query".into());
+                    }
+                    continue;
                 }
-                continue;
+                if let Node::App(head, x) = k.node(value) {
+                    if head == k.of_nat && !expected.signed {
+                        stack.push((pattern, x));
+                        continue;
+                    }
+                }
             }
             let ok = match &self.pattern()[pattern] {
                 Term::Free => {

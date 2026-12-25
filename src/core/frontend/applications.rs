@@ -709,6 +709,7 @@ impl Projection<'_, '_> {
                         Term::Integer(_) => true,
                         Term::Call(name, args) => {
                             args.is_empty()
+                                || self.frame.applied.contains_key(&slot)
                                 || crate::anf::arithmetic(name, args.len()).is_some()
                                 || matches!(
                                     (name.as_str(), args.len()),

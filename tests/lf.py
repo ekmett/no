@@ -270,6 +270,22 @@ run(lists+"column : list nat -> list nat -> type. %query column [] [].", "undefi
 assert run(lists+"column : list nat -> list nat -> type. never : column [1] [2]. %query column [1] _.",
            flags=("--proof",)) == ["%check never : (column [1] [2])."]
 
+# Saturated scalar definitions can meet a numeral in either direction.
+facts = "square : nat -> type. nine : square 9. sixteen : square 16. "
+for definition in ("double : nat -o nat = x => mul 2 x.", "double = mul 2.",
+                   "double : nat -o nat = mul 2.", "times = mul. double = times 2."):
+    file = facts + definition + " eight = add 3 5. "
+    queries = "%query square (double eight). %query square (double (double 4)). %query square (double 7)."
+    for flags in ((), ("--no-jit",)):
+        assert run(file + queries, flags=flags) == [
+            "square (double 8)", "square (double (double 4))", "no_answer"]
+    assert run(file + "%query square (double X).") == ["unresolved"]
+assert run("p : nat -> type. f = mul 2. a : p (f 8). "
+           "%query p 16. %query p (f X). %query p _.") == ["p 16", "p (f 8)", "p (f 8)"]
+assert run("p : nat -> type. f : nat -o nat. a : p (f 8). "
+           "%query p (f 8). %query p 16.") == ["p (f 8)", "no_answer"]
+assert run("p : int -> type. a : p (-6). f = sub 2. %query p (f 8).") == ["p (f 8)"]
+
 # One transparent type drives both search and the public arithmetic plan.
 triangle=(examples/"pythagoras.no").read_text()
 assert run(triangle,flags=("--proof",)) == ["%check decide : (triple 7 24 25)."]

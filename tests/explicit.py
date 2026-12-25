@@ -1149,6 +1149,50 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(index_source, graph, reject=True)
     assert run(no, index_source).strip() == "no_answer"
 
+    # Numeric results and the original application can both witness the
+    # same query. Keep the application and its dependencies in the graph.
+    arithmetic = (examples / "Arithmetic.no").read_text()
+    query = "%query square (double 8)."
+    index_source.write_text(arithmetic + query)
+    original_call = compile_proof(index_source, "%check sixteen : (square (double 8)).")
+    verify(index_source, "%check sixteen : (square 16).")
+    graph = run(no, "--proof-graph", index_source)
+    assert graph == original_call == compile_proof(index_source, run(no, "--proof", index_source))
+    index_source.write_text(arithmetic + "%query square (double 7).")
+    verify(index_source, graph, reject=True)
+    verify(index_source, "%check sixteen : (square 16).", reject=True)
+
+    # Even at equal values, an explicit application names its input.
+    index_source.write_text("p : nat -> type. ok : p 16. f : nat -> nat = x => 16. %query p (f 8).")
+    verify(index_source, "%check ok : p (f 8).")
+    verify(index_source, "%check ok : p (f 9).", reject=True)
+
+    # Both alignments must see the same closed and nested arguments.
+    delayed = boxes + ("f = mul 2. two = add 1 1. "
+                       "p : {0 a : type} -> a -> nat -> nat -> type. "
+                       "left : p {maker} (pack {3}) (f two) two. "
+                       "right : p {box} (pack {1} 3) 4 2. ")
+    index_source.write_text(delayed + "%query all p (pack 3) (f two) two.")
+    assert len(run(no, index_source).splitlines()) == 2
+    assert run(no, "--draw", index_source) == run(no, "--draw", "--cold", index_source)
+    index_source.write_text(delayed + "%query p (pack 3) (f two) two.")
+    compile_proof(index_source, run(no, "--proof", index_source))
+
+    base.write_text("scale = mul 2.")
+    lib.write_text("%import Base. twice = Base::scale. p : nat -> type. ok : p 16.")
+    index_source.write_text("%import Lib. %open Lib. %query p (twice 8).")
+    graph = compile_proof(index_source, run(no, "--proof", index_source))
+    verify(index_source, run(no, "--no-jit", "--proof-graph", index_source))
+    verify(index_source, "%check Lib::ok : Lib::p (Base::scale 8).", reject=True)
+    base.write_text("scale = add 8.")
+    verify(index_source, graph, reject=True)
+    verify(index_source, "%check Lib::ok : Lib::p 16.")
+    index_source.write_text("%import Lib. %open Lib. %query p (twice (twice 0)).")
+    nested = compile_proof(index_source, run(no, "--proof", index_source))
+    base.write_text("scale = mul 2.")
+    verify(index_source, nested, reject=True)
+    assert run(no, index_source).strip() == "no_answer"
+
     # Follow the declaration's own predicate references. The user cannot
     # name the private predicate even though the graph binds its definition.
     n = 2**290

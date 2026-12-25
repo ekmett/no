@@ -125,7 +125,12 @@ impl Graph<'_, '_> {
         }
         let result = match &self.state.heap[id] {
             Term::Call(name, args) if !signed => {
-                if arithmetic(name, args.len()).is_some() || self.state.head_index(id).is_some() {
+                if arithmetic(name, args.len()).is_some()
+                    || !matches!(
+                        self.state.head_index(id),
+                        None | Some(HeadIndex::Applied(_))
+                    )
+                {
                     return None;
                 }
                 let mut f = self.constant(name)?;

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Value {
     number: Word,
     // A signed LF value cannot narrow back to nat, even if nonnegative.
-    signed: bool,
+    pub(super) signed: bool,
 }
 
 impl Value {
@@ -65,6 +65,97 @@ fn resolve(
     Ok(value)
 }
 
+pub(super) type Applications = BTreeMap<Id, (Id, Option<Value>, bool)>;
+
+// A closed scalar application is checked while the source signature is
+// stable. Open arguments, partial calls, and non-scalar results remain
+// ordinary syntax. Never contract a function past a missing argument.
+pub(super) fn applications(
+    k: &mut Kernel,
+    nodes: &[Term],
+    scope: &super::Scope,
+) -> Result<Applications, String> {
+    use crate::lf::{INT, NAT};
+    let mut results = Applications::new();
+    let mut known = HashMap::new();
+    'calls: for (i, node) in nodes.iter().enumerate() {
+        let Term::Call(name, args) = node else {
+            continue;
+        };
+        if args.is_empty() || !k.declared(name) || !crate::lf_parse::visible(scope, name) {
+            continue;
+        }
+        let head = k.lookup(name)?;
+        if k.definition(head).is_none() {
+            continue;
+        }
+        let mut ty = k.constant_type(head);
+        let mut domains = Vec::new();
+        for _ in args {
+            k.tick()?;
+            let kind = k.whnf(ty)?;
+            let Node::Pi(_, dom, rest, binder) = k.node(kind) else {
+                continue 'calls;
+            };
+            if binder == super::Binder::Implicit || !k.fixed_under(rest, 0) {
+                continue 'calls;
+            }
+            let domain = k.whnf(dom)?;
+            if !matches!(domain, NAT | INT) {
+                continue 'calls;
+            }
+            domains.push(domain);
+            ty = rest;
+        }
+        let result = k.whnf(ty)?;
+        if !matches!(result, NAT | INT) {
+            continue;
+        }
+        results.insert(i, (head, None, result == INT));
+        let mut values = Vec::new();
+        for (&arg, domain) in args.iter().zip(domains) {
+            let value = match &nodes[arg] {
+                Term::Num(number) => Value {
+                    number: *number,
+                    signed: false,
+                },
+                Term::Integer(number) => Value {
+                    number: *number,
+                    signed: true,
+                },
+                Term::Call(f, xs)
+                    if xs.is_empty() && k.declared(f) && crate::lf_parse::visible(scope, f) =>
+                {
+                    let Some(v) = resolve(k, &mut known, k.lookup(f)?)? else {
+                        continue 'calls;
+                    };
+                    v
+                }
+                _ => {
+                    let Some(&(_, Some(v), _)) = results.get(&arg) else {
+                        continue 'calls;
+                    };
+                    v
+                }
+            };
+            values.push(match domain {
+                NAT if !value.signed => Node::Num(value.number),
+                INT => Node::Integer(value.number),
+                _ => continue 'calls,
+            });
+        }
+        let mut term = head;
+        for value in values {
+            let arg = k.push(value);
+            term = k.push(Node::App(term, arg));
+        }
+        if let Some(value) = scalar(k, term)? {
+            results.insert(i, (head, Some(value), result == INT));
+        }
+    }
+    Ok(results)
+}
+
 impl Program {
     // Clause projection rewinds temporary integers. Resolve the actual
     // declaration indices in the completed signature before search clones
@@ -112,6 +203,10 @@ impl Program {
                 }
                 pending |= matches!(node, Term::Pending);
             }
+            for (slot, (_, value, _)) in applications(k, &c.nodes, &scope)? {
+                c.indices
+                    .push((slot, HeadIndex::Applied(value.map(|v| v.number))));
+            }
             if pending {
                 // In particular, an opaque equality cannot become a call
                 // to first-order unification. Other guards remain live.
@@ -142,12 +237,28 @@ pub(super) struct Operands {
     pub(super) signed: Vec<Option<Id>>,
     // Query coordinate, source declaration and exact LF value.
     constants: BTreeMap<Id, (Id, Value)>,
+    indices: Vec<(Id, HeadIndex)>,
 }
 
 impl Operands {
+    pub(super) fn install(&mut self, applied: &Applications, ids: &[Id]) {
+        for (&slot, &(head, v, _)) in applied {
+            let id = ids[slot];
+            self.indices
+                .push((id, HeadIndex::Applied(v.map(|n| n.number))));
+            if let Some(value) = v {
+                self.constants.insert(id, (head, value));
+            }
+        }
+        // State::head_index searches the final ANF coordinates.
+        self.indices.sort_unstable_by_key(|&(slot, _)| slot);
+        self.indices.dedup_by_key(|entry| entry.0);
+    }
     pub(super) fn instantiate(&self, heap: &mut Vec<Term>, setup: &mut Vec<Id>) {
         for (&slot, &(_, v)) in &self.constants {
-            heap[slot] = Term::Num(v.number);
+            if matches!(&heap[slot], Term::Call(_, args) if args.is_empty()) {
+                heap[slot] = Term::Num(v.number);
+            }
         }
         for &(input, domain) in &self.natural {
             setup.push(heap.len());
@@ -172,6 +283,10 @@ impl Query {
             nodes.to_mut()[slot] = value.literal();
         }
         nodes
+    }
+
+    pub fn application_indices(&self) -> &[(Id, HeadIndex)] {
+        &self.computed.indices
     }
 
     pub fn inputs(&self) -> &[Id] {
@@ -201,7 +316,7 @@ impl Query {
                 number: *number,
                 signed: true,
             },
-            Term::Call(_, args) if args.is_empty() => self.computed.constants.get(&id)?.1,
+            Term::Call(..) => self.computed.constants.get(&id)?.1,
             _ => return None,
         })
     }

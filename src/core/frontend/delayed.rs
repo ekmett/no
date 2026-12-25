@@ -118,6 +118,7 @@ impl Expansions {
                 frame: Frame {
                     nodes: frame.nodes.clone(),
                     braced: frame.braced.clone(),
+                    applied: frame.applied.clone(),
                     ..Frame::default()
                 },
                 root,
@@ -153,6 +154,7 @@ impl Delayed {
             source.all,
         );
         let neutral = std::mem::take(&mut fields.neutral);
+        q.computed.install(&self.frame.applied, &self.ids);
         q.expand(k, fields, &self.ids, &self.signed)?;
         if q.computed.signed.contains(&None) {
             return Ok(None);

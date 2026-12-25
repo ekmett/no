@@ -283,8 +283,9 @@ impl State {
         let id = self.get(i);
         match &self.heap[id] {
             Term::Num(n) => Some(*n),
-            Term::Call(_, args) if args.is_empty() => match self.head_index(id) {
-                Some(HeadIndex::Named(n)) => Some(n),
+            Term::Call(f, args) if arithmetic(f, args.len()).is_none() => match self.head_index(id)
+            {
+                Some(HeadIndex::Named(n) | HeadIndex::Applied(Some(n))) => Some(n),
                 _ => None,
             },
             Term::Call(f, a) if f == builtin::REIFY && a.len() == 1 => self.num(a[0], p),
@@ -380,7 +381,7 @@ impl State {
             if let Some(n) = w {
                 // Keep a name for ordinary display. Numeric reads and LF
                 // certificate reconstruction still use its checked value.
-                if matches!(&self.heap[t],Term::Call(_,xs) if xs.is_empty()) {
+                if matches!(&self.heap[t],Term::Call(f,xs) if arithmetic(f,xs.len()).is_none()) {
                     return self.bind(v, t);
                 }
                 self.replace(v, Term::Num(n));
@@ -394,11 +395,16 @@ impl State {
             }
             return self.bind(v, t);
         }
-        if let Some(n) = left {
-            return self.invert(b, n, p);
-        }
-        if let Some(n) = right {
-            return self.invert(a, n, p);
+        // A checked numeric index may still describe a structural pattern.
+        if !matches!((&self.heap[a],&self.heap[b]),(Term::Call(f,xs),Term::Call(g,ys))
+             if f==g && xs.len()==ys.len() && arithmetic(f,xs.len()).is_none())
+        {
+            if let Some(n) = left {
+                return self.invert(b, n, p);
+            }
+            if let Some(n) = right {
+                return self.invert(a, n, p);
+            }
         }
         match (&self.heap[a], &self.heap[b]) {
             (Term::Nil(l), Term::Nil(r)) => self.match_elements(*l, *r),
@@ -483,7 +489,11 @@ impl State {
             return Step::Fail;
         };
         let Some(f) = arithmetic(f, a.len()) else {
-            return Step::Fail;
+            return if matches!(self.head_index(id), Some(HeadIndex::Applied(None))) {
+                Step::Wait
+            } else {
+                Step::Fail
+            };
         };
         if a.len() != 2 {
             return Step::Wait;
@@ -1138,8 +1148,13 @@ impl State {
         if depth > 128 {
             return Err(ReadbackError::TooDeep("certificate too deep"));
         }
-        if let Some(n) = self.num(id, p) {
-            return Ok(Self::numeral(p, n, integer));
+        // A closed application's numeric index is for comparison. Keep
+        // its LF spine and charge every level of certificate readback.
+        if !matches!(&self.heap[id], Term::Call(f, xs) if !xs.is_empty() && arithmetic(f, xs.len()).is_none())
+        {
+            if let Some(n) = self.num(id, p) {
+                return Ok(Self::numeral(p, n, integer));
+            }
         }
         if self.reconstruct && matches!(self.heap[self.get(id)], Term::Nil(_) | Term::Cons(..)) {
             let Some((items, tail)) = self.brackets(id) else {
@@ -2420,6 +2435,7 @@ fn drive(
             return State {
                 plans: Some(plans),
                 heap: query.instantiate().0,
+                indices: query.application_indices().to_vec(),
                 goals: vec![Goal::Run(query.root)],
                 reconstruct,
                 ..State::default()
@@ -2439,6 +2455,7 @@ fn drive(
         goals.extend(setup.into_iter().rev().map(Goal::Run));
         State {
             heap,
+            indices: query.application_indices().to_vec(),
             goals,
             reconstruct,
             ..State::default()
