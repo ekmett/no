@@ -98,13 +98,31 @@ def replay (d : Application) (s : Shape) (limit : Nat) (vs : Array Int) :=
   trial d s limit (d.shown vs)
     (InputCharge.scan (d.args.size-d.arity) (LFSyntax.tokens (InputCharge.suffix d vs)))
 
--- Find the input boundary in the entire generated certificate.
--- The claim tuple is supplied separately by the LF elaborator.
+-- This entry point takes only the source, the fixed phase model and
+-- the submitted text. No visible tuple or token offset is an input.
+def read (d : Application) (s : Shape) (limit : Nat) (text : String) : Report :=
+  match InputCharge.decode d text with
+  | none => .invalid
+  | some (shown,loaded) => trial d s limit shown (some loaded)
+
 theorem serialized {width source p vs} (src : problem width source = some p)
     (ok : p.call.Realizes vs) (s : Shape) (limit : Nat) :
-    trial p.call s limit (p.call.shown vs) (InputCharge.capture p.call (certificate p vs)) =
-      replay p.call s limit vs := by
-  rw [replay,InputCharge.checked src ok,InputCharge.declared ok]
+    read p.call s limit (certificate p vs) = replay p.call s limit vs := by
+  rw [read,replay,InputCharge.decoded src ok,InputCharge.declared ok]
+
+theorem readback {source all d p s limit text k cost}
+    (parsed : Application.parse source all = some d)
+    (line : AffineLine.compile (plan d) = some p)
+    (ok : (read d s limit text).result = some (k,cost)) :
+    ∃ inputs visits, InputCharge.decode d text = some (k.toArray,inputs,visits) ∧
+      AffineLine.recover (plan d) p k = some (k ++ inputs.toList) := by
+  rw [read] at ok
+  split at ok
+  · contradiction
+  · next shown loaded decoded =>
+    obtain ⟨inputs,visits,found,rfl,inverse⟩ := recovered parsed line ok
+    obtain rfl := Option.some.inj found
+    exact ⟨_,_,by rw [Array.toArray_toList,decoded],by simpa using inverse⟩
 
 theorem scheduled {source all d s b vs} (parsed : Application.parse source all = some d)
     (built : AnswerPhases.compile d s = some b) (ok : d.Realizes vs) (limit) :
@@ -197,6 +215,23 @@ theorem first_rank {source all d p s b limit}
   let keep := fun v : Tick => v.1 != .matching
   return a == b && t.filter keep == u.filter keep && t.length == u.length + 2
 
+#guard Id.run do
+  let some d := Application.parse
+    "p : int -> int -> type = a b => lt -9 a & lt b 9. %query p X (int_add X 1)."
+    | return false
+  let s : Shape := ⟨[],[],[],[],fun _ _ _ => []⟩
+  let ok := "%check decide : (p -1 0). %inputs -1."
+  let .accepted key _ := read d s 100 ok | return false
+  let .accepted zero _ := read d s 100 "%check decide : (p 0 1). %inputs -0."
+    | return false
+  return key == [-1,0] && zero == [0,1] &&
+    ["%check decide : (q -1 0). %inputs -1.",
+     "%check decide : (p -1 0). %inputs 0.",
+     "%check decide : (p -1). %inputs -1 0.",
+     "%check decide : (p -1 -0). %inputs -1.", ok ++ " extra"].all
+      (fun t => read d s 100 t == .invalid)
+
+#print axioms readback
 #print axioms recovered
 #print axioms serialized
 #print axioms first_rank

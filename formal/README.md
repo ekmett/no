@@ -2626,11 +2626,17 @@ definition, including when an earlier field introduced it.
 `wrapped_match` reads the natural operand during matching. Key extraction
 still visits the integer application required by the declared family.
 
-`serialized` tokenizes the entire generated certificate and locates
-the input directive. The model takes the displayed tuple from the claim
-elaborator. Claim and proof elaboration, checking and repeated-variable
-conversion use supplied visits. Proving their agreement with Rust and
-extending the fixed shape to arbitrary proof terms remain open.
+`read` consumes the entire fixed-shape certificate. The source sets
+the family name and both arities. The same scanner reads the visible
+claim and the hidden words in sequence. An explicit `-0` in the
+claim falls outside this shape since the generator emits zero as
+a nonnegative numeral. The raw input list accepts either spelling.
+`serialized` proves agreement with replay of the generated row.
+`readback` ties every accepted text to its exact affine preimage.
+
+Claim and proof elaboration, checking and repeated-variable conversion
+use supplied visits. Proving their agreement with Rust and extending
+the fixed shape to arbitrary proof terms remain open.
 
 [SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
 iterator](../src/decoder/answers.rs) with the sparse rank deck.

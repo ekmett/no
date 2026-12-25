@@ -110,34 +110,36 @@ theorem whole {width source p} (src : problem width source = some p) (vs) :
   rw [← spell] at parsed
   simpa [header,fields,words,List.flatMap_map] using parsed
 
--- The input loop consumes an optional minus and one nonempty digit
--- token per source input. Only the bytes of that token cost ticks.
-private def next (tokens : List String) : Option (Int × Nat × List String) := do
+-- Both lists consume an optional minus and one magnitude token.
+-- In a claim, -0 would be a signed literal distinct from the emitted
+-- widening of zero. The raw %inputs loop still accepts either spelling.
+private def next (visible : Bool) (tokens : List String) : Option (Int × Nat × List String) := do
   let (negative,words) := match tokens with
     | "-"::rest => (true,rest)
     | _ => (false,tokens)
   let word::rest := words | failure
   let n ← word.toNat?
+  guard (¬ (visible = true ∧ negative = true ∧ n = 0))
   return (if negative then -(n : Int) else n,word.utf8ByteSize,rest)
 
-private def collect : Nat → List String → Option (List Int × List Nat)
-  | 0,rest => if rest = ["."] then some ([],[]) else none
+private def collect (visible : Bool) : Nat → List String → Option (List Int × List Nat × List String)
+  | 0,rest => some ([],[],rest)
   | n+1,tokens => do
-    let (z,k,more) ← next tokens
-    let (xs,ks) ← collect n more
-    return (z::xs,k::ks)
+    let (z,k,more) ← next visible tokens
+    let (xs,ks,tail) ← collect visible n more
+    return (z::xs,k::ks,tail)
 
 def scan (n : Nat) (tokens : List String) : Option (Array Int × List Nat) := do
   if n = 0 then
     guard (tokens = [])
     return (#[],[])
   let "%inputs" :: body := tokens | failure
-  let (xs,ks) ← collect n body
+  let (xs,ks,["."]) ← collect false n body | failure
   return (xs.toArray,visitsAt 0 ks)
 
-private theorem collect_eq (xs : List Int) :
-    collect xs.length (fields xs ++ ["."]) =
-      some (xs,xs.map fun z => (toString z.natAbs).length) := by
+private theorem collect_eq (visible) (xs : List Int) (tail : List String) :
+    collect visible xs.length (fields xs ++ tail) =
+      some (xs,xs.map (fun z => (toString z.natAbs).length),tail) := by
   induction xs with
   | nil => rfl
   | cons z xs ih =>
@@ -148,11 +150,13 @@ private theorem collect_eq (xs : List Int) :
       have only := (numeral z).2
       rw [bad] at only
       exact (show ¬'-'.isDigit by decide) (only '-' (by decide))
-    have word : next (fields (z::xs) ++ ["."]) =
-        some (z,(toString z.natAbs).length,fields xs ++ ["."]) := by
+    have word : next visible (fields (z::xs) ++ tail) =
+        some (z,(toString z.natAbs).length,fields xs ++ tail) := by
       by_cases neg : z < 0
-      · simp [fields,next,neg,number,bytes]; omega
-      · simp [fields,next,neg,number,bytes,notMinus]
+      · have nonzero : z.natAbs ≠ 0 := by omega
+        simp [fields,next,neg,number,bytes,nonzero,guard]
+        omega
+      · simp [fields,next,neg,number,bytes,notMinus,guard]
         omega
     rw [List.length_cons,collect,word]
     simp [ih]
@@ -167,7 +171,7 @@ theorem scan_eq (d : Application) (vs : Array Int) :
     cases xs with
     | nil => rfl
     | cons z xs =>
-      have run := collect_eq (z::xs)
+      have run := collect_eq false (z::xs) ["."]
       simp only [List.length_cons] at run
       simp [scan,Array.isEmpty,run]
 
@@ -187,6 +191,25 @@ theorem declared {d : Application} {vs} (ready : d.Realizes vs) :
   have size : (d.hidden vs).size = d.args.size - d.arity := by
     simp [Application.hidden,ready.1]
   rw [← size,scan_eq]
+
+-- One cursor for the fixed decide syntax. Read the number of visible
+-- and hidden words from the source, and consume the final period.
+def decode (d : Application) (text : String) : Option (Array Int × Array Int × List Nat) := do
+  let "%check" :: "decide" :: ":" :: "(" :: family :: body := LFSyntax.tokens text | failure
+  guard (family = d.family.name)
+  let (shown,_,")" :: "." :: tail) ← collect true d.arity body | failure
+  return (shown.toArray,← scan (d.args.size-d.arity) tail)
+
+theorem decoded {width source p vs} (src : problem width source = some p)
+    (ready : p.call.Realizes vs) :
+    decode p.call (certificate p vs) =
+      some (p.call.shown vs,p.call.hidden vs,visits p.call vs) := by
+  have visible := collect_eq true (p.call.shown vs).toList
+    (")" :: "." :: LFSyntax.tokens (suffix p.call vs))
+  rw [Array.length_toList,← ready.2.2.1.1] at visible
+  have name : p.query.name = p.call.family.name := by rw [p.source]; rfl
+  rw [decode,whole src]
+  simp [header,List.append_assoc,name,guard,visible,declared ready]
 
 -- Locate the first period in the generated certificate. This only
 -- determines the boundary. It does not validate an arbitrary claim.
@@ -423,6 +446,7 @@ theorem suffix_bytes (d : Application) (vs : Array Int) :
 #print axioms suffix_bytes
 #print axioms suffix_eq
 #print axioms lexical
+#print axioms decoded
 #print axioms scan_eq
 #print axioms visits_length
 #print axioms visits_eq
