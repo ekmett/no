@@ -4707,6 +4707,16 @@ parent is in the array and carries the same signed edge and size.
 Inserting an existing ID reuses its slot. Inserting a missing ID
 appends one self-root without renumbering the others.
 
+[RefineOrder.lean](RefineOrder.lean) checks the
+[domain scan](../src/affine.rs). Looking up a previously selected ID
+visits the same slot as filtering the ordered map. With no selection,
+the parent-only walk recovers the root ID and reflection of the full
+signed walk. Only the least original ID for a requested root needs
+the full view. Once every requested root has appeared, no later ID
+can add a candidate. Ordinary root projection covers all its keys.
+An extra domain from a comparison can belong to an unlinked wire,
+which the final pass still considers under its own ID.
+
 [ForestJoin.lean](ForestJoin.lean) connects the indexed operations
 to the full link fold, including inverse links, pin order, cycle
 rejection and the resulting word store. The slot order is a
@@ -5737,6 +5747,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Links.Tracks.read and sum_bound](WordFind.lean) | A live walk takes at most the floor of the base-two logarithm of the component size. | [Parent traversal](../src/affine.rs) |
 | [No.WordPool.Links.relate_ok](WordRelate.lean) and [execute, rejected and projected](WordForest.lean) | Ordered signed links preserve original IDs through joins and fixed cycles. Accepted forests supply the live projection. | [Affine forest](../src/affine.rs) |
 | [No.WordPool.Links.Slots.walk_ok](ForestSlots.lean) and [relate_ok, projected and wake_ok](ForestJoin.lean) | Indexed links preserve the original representative, reflected offset, component size and listener registration. | [Compact parent array](../src/affine.rs) |
+| [No.WordPool.Links.Slots.at_path, selected and No.AffineView.Projection.Seen.first](RefineOrder.lean) | A selected ID keeps its own slot. Without a selection the scan visits each requested root in the coordinate of its least original ID. | [Affine refinement](../src/affine.rs) |
 | [No.WordPool.Links.Slots.detach_ok](SlotUndo.lean) and [Trail.related, link_growth and lookup](TrailUndo.lean) | Reverse-order undo and arena rewind recover the original parent array, reader heads, pairs and lookups. | [Reversible trial](../src/affine/observers.rs) |
 | [No.WordPool.Edges.collect_ok, reconstruct and incidence](WordEdges.lean) | Signed links account for exactly the selected producer equalities. Residual factors still use the original positions. | [Scalar producers](../src/scalar.rs) |
 | [No.WordPool.Review.transport_ok](WordQuestion.lean) and [clip_ok](WordClip.lean) | Signed links transport a live comparison window. Incident restrictions preserve any satisfying peer in that window. | [Guard clipping](../src/scalar/guard.rs) |

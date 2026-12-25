@@ -501,25 +501,38 @@ impl Projection {
         // finite choice, measure each component in its least original ID,
         // independently of union order or parent orientation.
         let mut answer = None;
+        let mut consider = |id, view, d: &Domain, p: &mut Pool| {
+            let mut local = Domain::default();
+            local.intersect_image(p, view, d);
+            Self::consider(p, &mut answer, id, &local)
+        };
+        if let Some(id) = selected {
+            if let Some(&slot) = self.forest.nodes.get(&id) {
+                let (root, view) = self.forest.find_from(p, slot);
+                if let Some(domain) = domains.get(&root) {
+                    consider(id, view, domain, p)?;
+                }
+            }
+            return Ok(answer);
+        }
         let mut seen = std::collections::BTreeSet::new();
         for (&id, &slot) in &self.forest.nodes {
-            if selected.is_some_and(|chosen| chosen != id) {
-                continue;
+            if seen.len() == domains.len() {
+                break;
             }
-            let (root, view) = self.forest.find_from(p, slot);
+            // Repeated roots need no signed offset or temporary pool words.
+            let root = self.forest.polarity(id, Some(slot)).0;
             let Some(domain) = domains.get(&root) else {
                 continue;
             };
-            if selected.is_none() && !seen.insert(root) {
-                continue;
+            if seen.insert(root) {
+                let (_, view) = self.forest.walk(p, slot);
+                consider(id, view, domain, p)?;
             }
-            let mut local = Domain::default();
-            local.intersect_image(p, view, domain);
-            Self::consider(p, &mut answer, id, &local)?;
         }
         // A comparison may involve an unlinked original wire. Its
         // representative and its least original ID coincide.
-        if selected.is_none() && seen.len() != domains.len() {
+        if seen.len() != domains.len() {
             for (&id, domain) in domains {
                 if !seen.contains(&id) {
                     Self::consider(p, &mut answer, id, domain)?;

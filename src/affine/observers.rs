@@ -410,6 +410,24 @@ fn recycled_slots_keep_the_new_source_label_and_pooled_value() {
         assert_eq!(chosen, anchor.min(id));
         assert_eq!(window.len(), 2);
         assert!(window.base == if chosen == anchor { zero() } else { offset });
+
+        // An existing selection keeps its own coordinate and direction.
+        let selected = anchor.max(id);
+        let (kept, window) = projection
+            .refine_domains(&mut pool, &projection.roots, Some(selected))
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept, selected);
+        assert!(window.base == if kept == anchor { zero() } else { offset });
+
+        // A tighter domain can also belong to a projected, unlinked ID.
+        let mut projected = projection.roots.clone();
+        projected.insert(usize::MAX, Domain::point(one()));
+        let (next, _) = projection
+            .refine_domains(&mut pool, &projected, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next, usize::MAX);
         trail.forest = std::mem::take(&mut projection.forest);
         trail.rollback(before);
         pool.rewind(checkpoint);
