@@ -168,8 +168,43 @@ closed constructor applications to these trees. It checks every
 natural operand and nested direct child, rejecting a child at the wrong
 address. Its readback recovers the declaration slot, field count and
 grades. Constructor fields requiring other evidence have not been
-assigned a default interpretation. This layer does not change event
-admission.
+assigned a default interpretation.
+
+### Subject-dependent calls on LF graphs
+
+[SubjectCertificate.lean](SubjectCertificate.lean) checks a separate
+bounded fragment of `_caseDep` and `_ind` against the original source
+and a Rust `NO-LF-1` witness. A predicate can mention both the natural
+indices and the subject. For instance, `q 0 yes` and `q 0 no` have
+different subjects even though `yes` and `no` inhabit the same fiber.
+The hypothesis for a child `x` is `q i x`, with the child's own index
+and grade.
+
+[SubjectSource.lean](SubjectSource.lean) uses the ordinary header
+reader through a single data block. A temporary natural goal reserves
+the original binding name. The suffix supplies a predicate, one opaque
+method per constructor in order, and the actual goal. Each method
+must match its full generated branch after substitution of the
+predicate. [SubjectGraph.lean](SubjectGraph.lean) checks earlier type
+addresses, product visibility and generated metadata. The root must
+use exactly those declarations at the indicated subject. The proof
+reduces the generated result to the predicate at that same subject.
+
+For an open subject the conclusion ranges over all constructor trees
+in the fiber. For a fully applied constructor under its own telescope,
+[SubjectOpen.lean](SubjectOpen.lean) evaluates the written indices in
+the ordered fields of the witness and recovers the binder grades.
+Closed subjects use the bounded constructor reader above. `certified`
+derives the semantic conclusion from explicit validity premises for
+the named methods. It also recovers the address-only rule when the
+predicate ignores the tree. This check leaves the event format and
+public checker unchanged.
+
+After building `SubjectCertificate`, run
+`python3 tests/subjects.py target/release/no-check` from the repository
+root. The [differential suite](../tests/subjects.py) includes swapped
+same-index children and changes to a hypothesis, its grade or a hidden
+binder.
 
 [Quotient.lean](Quotient.lean) checks the Leibniz equality definition
 and the four [quotient declarations](../src/core/foundation.no) against
@@ -695,8 +730,10 @@ the exact generated declaration, the projected type in the interpreter
 and the nonempty manifest. [The least model](CaseModel.lean) validates
 the whole appended table, including unused projections from other
 eligible blocks. `linked_projected` gives the meaning of the actual slot
-and discharges it from the premises of the linked judgment. The proof
-leaves subject-dependent motives and evaluator refinement open.
+and discharges it from the premises of the linked judgment. The event
+judgment still requires a subject-independent motive. The separate
+[LF graph check](#subject-dependent-calls-on-lf-graphs) retains subjects
+for named methods. Evaluator refinement remains open.
 
 [DataStep.lean](DataStep.lean) separately identifies an ordinary case
 at the root of a linked graph. `CaseRoot` requires a saturated constructor
@@ -4328,6 +4365,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
 | [No.IndexPositive.monotone, prior_step and realizes](FamilyModel.lean) | The constructor operator is monotone at a fresh indexed family. Taking its least fixed point preserves the meaning of every earlier block. | [Direct occurrence check](IndexPositive.lean) |
 | [No.IndexPositive.linked, linked_projected, impossible and rejects_void](CaseModel.lean) | Constructors, ordinary cases and projections of dependent cases and induction over natural indices need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
+| [No.EventText.Subject.certified](SubjectCertificate.lean) | A method at each constructor implies the actual predicate at the observed subject. | [LF subject controls](../tests/subjects.py) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
 | [No.IndexEvents.projected_row and linked_projection](CaseMotive.lean) | Both indexed operators use the source-generated motive product. Substituting another subject in the checked motive body leaves the type unchanged. | [Mixed rows](../tests/events.py) and [source binding](../tests/event_proofs.py) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |

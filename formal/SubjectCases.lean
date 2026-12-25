@@ -1,0 +1,43 @@
+import SubjectCertificate
+
+/- Compare successful roots to an independently expected observation
+   of the closed constructor tree, including the order and original
+   grade of each direct recursive field. -/
+open No No.EventText
+
+private def grade : Kernel.Grade → String
+  | .zero => "0"
+  | .one => "1"
+  | .many => "w"
+
+private def labels (d : DataBlock) : Nat → IndexPositive.Subject → Option (List String)
+  | 0,_ => none
+  | fuel+1,.node family slot fields => do
+    guard (family = d.family.id ∧ d.first ≤ slot)
+    let (name,_) ← d.ctors[slot-d.first]?
+    let parts ← fields.mapM fun field => do
+      match field with
+      | .natural q x => return [s!"n{grade q}={x}"]
+      | .child q _ v => return s!"c{grade q}" :: (← labels d fuel v)
+      | _ => failure
+    return name :: parts.flatten
+
+private def observe (kind text dag : String) : Option String := do
+  let m ← match kind with
+    | "caseDep" => some Eliminators.Rule.dependent
+    | "ind" => some Eliminators.Rule.induction
+    | _ => none
+  if !Subject.accept text dag m then return "reject"
+  let s ← Subject.source text m
+  if !s.scope.isEmpty then return "open"
+  let (ns,v) ← IndexPositive.Subject.read s.d s.subject
+  guard (s.indices.mapM IndexPositive.Subject.natural = some ns)
+  return String.intercalate " " (← labels s.d 256 v)
+
+def main : IO Unit := do
+  let chunks := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
+  for chunk in chunks do
+    let kind :: src :: graph := chunk.splitOn "\n" | throw (IO.userError "missing subject case")
+    let some result := observe kind src (String.intercalate "\n" graph ++ "\n") |
+      throw (IO.userError "invalid subject readback")
+    IO.println result

@@ -147,7 +147,7 @@ theorem instantiate_apps (env : List Raw) (f : Raw) (args : List Raw) :
 private theorem get (env : List Raw) (i : Nat) (a : Raw) (h : env[i]? = some a) :
     instantiate env 0 (.var i) = a := by simp [instantiate,read,h]
 
-private theorem vars (xs newer older : List Raw) :
+theorem instantiate_variables (xs newer older : List Raw) :
     (variables xs.length newer.length).map (instantiate (newer ++ xs.reverse ++ older) 0) = xs := by
   apply List.ext_getElem (by simp [variables])
   intro i hi bound
@@ -163,7 +163,7 @@ theorem subject_at (s : Family) (p : Raw) {is : List Raw}
     (len : is.length = s.indices.length) :
     instantiate (is.reverse ++ [p]) 0 s.subject = apps (.atom s.id) is := by
   rw [Family.subject,← len,instantiate_apps]
-  exact congrArg (apps (.atom s.id)) (vars is [] [p])
+  exact congrArg (apps (.atom s.id)) (instantiate_variables is [] [p])
 
 def conclusion (m : Rule) (p : Raw) (is : List Raw) (x : Raw) :=
   if m = .simple then p else Raw.app (apps p is) x
@@ -192,7 +192,7 @@ theorem result_at {s m ty} (decl : ty = generated s m) (p x h : Raw)
   split
   · exact motive
   · rw [instantiate,instantiate_apps,motive]
-    exact congr (congrArg Raw.app (congrArg (apps p) (vars is [h,x] [p]))) (get _ 1 x (by simp))
+    exact congr (congrArg Raw.app (congrArg (apps p) (instantiate_variables is [h,x] [p]))) (get _ 1 x (by simp))
 
 -- A branch sits inside the motive, the indices and the scrutinee.
 -- Auxiliary hypotheses are supplied after all constructor fields.
@@ -419,7 +419,7 @@ theorem principal {s types c} (accepted : validate s types = true) (member : c �
     split
     · rfl
     · rw [List.map_append,List.map_map,List.map_singleton,instantiate_apps]
-      have val := vars xs calls.reverse env
+      have val := instantiate_variables xs calls.reverse env
       rw [List.length_reverse] at val
       rw [val,apps,List.foldl_append,List.foldl_cons,List.foldl_nil]
       have mapped : idx.map (instantiate (calls.reverse ++ xs.reverse ++ env) 0 ∘

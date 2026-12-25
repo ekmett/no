@@ -1,0 +1,389 @@
+import CoreText
+import EventText
+
+/- Decode a full LF graph for a subject-indexed predicate. An application
+   keeps every operand, even when it is erased in the LF product.
+   Raw forgets binder visibility, so compare its preorder separately. -/
+namespace No.EventText.Subject
+open Eliminators
+open Explicit (Raw Entry)
+
+def visibility : Form → List String
+  | .all hidden b => (if hidden then "implicit" else "pi") :: visibility b
+  | .allMotive hidden n b => (if hidden then "implicit" else "pi") ::
+      (List.replicate n "arrow" ++ visibility b)
+  | .implicitNat b => "implicit" :: visibility b
+  | .arr named _ a b => (if named then "pi" else "arrow") :: (visibility a ++ visibility b)
+  | .both a b | .tyArg a b => visibility a ++ visibility b
+  | .natArg a _ | .neg a => visibility a
+  | _ => []
+
+structure Global where
+  name : String
+  key : Nat
+  ty : Raw
+  binders : List String
+  deriving DecidableEq
+
+def predicateKey (h : Header) := 3*h.families.length + 1
+
+def methodKey (h : Header) (i : Nat) := objectKey (h.objects.length+i)
+
+def operatorKey (h : Header) (extra : List Global) (d : DataBlock) (m : Rule) :=
+  if m = .simple then objectKey d.caseSlot
+  else methodKey h (extra.length - 1 + (h.projections.map Prod.fst).idxOf (d.operatorName m))
+
+structure Symbol where
+  head : Raw
+  ty : Raw
+  binders : List String
+  deriving DecidableEq
+
+structure Declaration where
+  address : Nat
+  name : String
+  atTy : Nat
+  symbol : Symbol
+  info : List String
+
+structure Graph where
+  name : String
+  goal : Raw
+  binders : List String
+  term : Raw
+  termBinders : List String
+  declarations : List Declaration
+
+def Graph.uses (g : Graph) := g.declarations.map Declaration.name
+
+def Global.symbol (g : Global) : Symbol := ⟨.atom g.key,g.ty,g.binders⟩
+
+private def kind : List Parameter → Raw
+  | [] => .universe
+  | .nat::ps => .pi .many .nat (kind ps)
+  | .ty::ps => .pi .zero .universe (kind ps)
+
+private def insert (table : Std.HashMap String Symbol) (name : String) (s : Symbol) :
+    Option (Std.HashMap String Symbol) := do
+  guard (!table.contains name)
+  return table.insert name s
+
+-- The dependent product is the full generated one. Its first binder
+-- names the motive, whose own natural binders are named and whose
+-- subject is anonymous. The remaining products keep exactly the
+-- visibility computed by the ordinary projection checker.
+def generatedSymbol (d : DataBlock) (m : Rule) (slot : Nat) : Option Symbol := do
+  let .allMotive false n body ← d.projected m | failure
+  return ⟨.atom slot,generated d.family m,
+    "pi" :: (List.replicate n "pi" ++ "arrow" :: visibility body)⟩
+
+theorem generated_exact {d m k symbol} (ok : generatedSymbol d m k = some symbol) :
+    symbol.head = .atom k ∧ symbol.ty = generated d.family m ∧
+      ∃ n b, d.projected m = some (.allMotive false n b) ∧
+        symbol.binders = "pi" :: (List.replicate n "pi" ++ "arrow" :: visibility b) := by
+  obtain ⟨f,found,done⟩ := Option.bind_eq_some_iff.mp ok
+  split at done <;> try contradiction
+  obtain rfl := Option.some.inj done
+  exact ⟨rfl,rfl,_,_,found,rfl⟩
+
+private def base (h : Header) (extra : List Global) : Option (Std.HashMap String Symbol) := do
+  let mut table := ∅
+  let arith := Raw.pi .one .nat (.pi .one .nat .nat)
+  table ← insert table "add" ⟨.add,arith,["arrow","arrow"]⟩
+  table ← insert table "mul" ⟨.mul,arith,["arrow","arrow"]⟩
+  for (name,i) in h.atoms.zipIdx do
+    table ← insert table name ⟨(Form.atom i).dataRaw,.universe,[]⟩
+  for ((name,ps),i) in h.families.zipIdx do
+    table ← insert table name ⟨.atom (3*i+1),kind ps,List.replicate ps.length "arrow"⟩
+  for ((name,f),i) in h.objects.zipIdx do
+    table ← insert table name ⟨.atom (objectKey i),f.dataRaw,visibility f⟩
+  let metadata := h.metadata
+  for (x,i) in extra.zipIdx do
+    guard (LFSyntax.constantName x.name && !metadata.contains x.name)
+    guard (x.key = if i = 0 then predicateKey h else methodKey h (i-1))
+    table ← insert table x.name x.symbol
+  return table
+
+-- Reserve the names even when a product is too large to project.
+-- Only successfully generated products advance the operator slot.
+private abbrev Table := Std.HashMap String Symbol
+
+private def register (h : Header) (d : DataBlock) (state : Table × Nat) (m : Rule) :
+    Option (Table × Nat) := do
+  let name := d.operatorName m
+  guard (name ∉ state.1)
+  match generatedSymbol d m (methodKey h state.2) with
+  | none => return state
+  | some sym => return (state.1.insert name sym,state.2+1)
+
+def dictionary (h : Header) (extra : List Global) : Option (Std.HashMap String Symbol) := do
+  let table ← base h extra
+  let (result,_) ← h.data.foldlM (fun acc d => indexedModes.foldlM (register h d) acc)
+    (table, extra.length - 1)
+  return result
+
+private theorem present_iff (d : DataBlock) (m k) :
+    (generatedSymbol d m k).isSome = (d.projected m).isSome := by
+  cases hit : d.projected m with
+  | none => simp [generatedSymbol,hit]
+  | some t =>
+    obtain ⟨_,a,as,_,rfl⟩ := d.projected_shape hit
+    simp [generatedSymbol,hit,projectedCase]
+
+private theorem register_ok {h d m a b} (hit : register h d a m = some b) :
+    b.2 = a.2 + (d.projected m).isSome.toNat ∧
+    b.1[d.operatorName m]? = generatedSymbol d m (methodKey h a.2) ∧
+    ∀ name, d.operatorName m ≠ name → b.1[name]? = a.1[name]? := by
+  unfold register at hit
+  obtain ⟨_,clear,hit⟩ := Option.bind_eq_some_iff.mp hit
+  rw [← present_iff d m (methodKey h a.2)]
+  split at hit
+  · rename_i miss
+    obtain rfl := Option.some.inj hit
+    have absent : d.operatorName m ∉ a.1 := by simpa [guard] using clear
+    simp [miss,Std.HashMap.getElem?_eq_none absent]
+  · rename_i sym found
+    obtain rfl := Option.some.inj hit
+    simp [found,Std.HashMap.getElem?_insert]
+    intro n ne
+    simp [ne]
+
+private theorem mode_order (d : DataBlock) :
+    d.operatorName .induction ≠ d.operatorName .dependent := by
+  intro eq
+  have size := congrArg String.length eq
+  simp [DataBlock.operatorName,operatorSuffix] at size
+  exact (by decide : "_ind".length ≠ "_caseDep".length) size
+
+private theorem positions {h : Header} {d : DataBlock} (only : h.data = [d]) :
+    h.projections = indexedModes.filterMap
+      (fun m => (d.projected m).map (fun t => (d.operatorName m,t))) := by
+  unfold Header.projections
+  change List.filterMap _ (h.data.flatMap fun x => indexedModes.map (x,·)) = _
+  rw [only]
+  rfl
+
+theorem operator_exact {h d m extra table sym} (env : dictionary h extra = some table)
+    (only : h.data = [d]) (dep : m = .dependent ∨ m = .induction)
+    (found : table[d.operatorName m]? = some sym) :
+    generatedSymbol d m (operatorKey h extra d m) = some sym := by
+  simp only [dictionary,only,indexedModes,List.foldlM_cons,List.foldlM_nil,bind_pure,
+    Option.bind_eq_bind,Option.bind_eq_some_iff] at env
+  obtain ⟨initial,_,last,⟨mid,first,second⟩,done⟩ := env
+  obtain rfl := Option.some.inj done
+  obtain ⟨advance,here,_⟩ := register_ok first
+  obtain ⟨_,there,prior⟩ := register_ok second
+  rcases dep with rfl | rfl
+  · rw [prior _ (mode_order d),here] at found
+    obtain ⟨_,_,n,t,yes,_⟩ := generated_exact found
+    simpa [operatorKey,positions only,indexedModes,yes,List.idxOf_cons] using found
+  · rw [there,advance] at found
+    obtain ⟨_,_,n,t,yes,_⟩ := generated_exact found
+    cases other : d.projected .dependent <;>
+      simpa [operatorKey,positions only,indexedModes,yes,other,List.idxOf_cons,
+        beq_eq_false_iff_ne.mpr (Ne.symm (mode_order d))] using found
+
+#print axioms operator_exact
+
+def split (text : String) : Option (List String × List String) := do
+  let footer :: rest := (← tableBody "NO-LF-1" text 262144).reverse | failure
+  return (rest.reverse,footer.splitOn " ")
+
+-- Each syntax node carries a difference list of product tags.
+-- A shared global is a leaf here, its type is checked separately.
+private abbrev Tags := List String → List String
+
+private def ordinary (nodes : Array Entry) (tags : Array Tags) (fields : List String) :
+    Option (Entry × Tags × List Nat) := do
+  let (fs,edges,pre) ← match fields with
+    | ["type"] => pure (fields,[],[])
+    | ["var",x] => do
+      let _ ← number x
+      pure (fields,[],[])
+    | ["num",x] => do
+      guard (x.length ≤ 78)
+      let n ← x.toNat?
+      guard (x = toString n ∧ n < 2^256)
+      pure (fields,[],[])
+    | ["lam",x] | ["not",x] | ["fst",x] | ["snd",x] | ["inl",x] | ["inr",x] =>
+      pure (fields,[x],[])
+    | ["app",x,y] | ["with",x,y] | ["pair",x,y] => pure (fields,[x,y],[])
+    | ["cases",x,y,z] => pure (fields,[x,y,z],[])
+    | [op,q,x,y] => do
+      guard (op == "pi" || op == "implicit" || op == "arrow")
+      pure (["pi",q,x,y],[x,y],[op])
+    | _ => failure
+  let refs ← edges.mapM number
+  let children ← refs.mapM (fun i => tags[i]?)
+  let binder := fun xs => pre ++ children.foldr (fun f ys => f ys) xs
+  return (← Explicit.node nodes [] (fun _ _ => none) fs,binder,refs)
+
+private structure State where
+  seen : Std.HashSet String := ∅
+  labels : Std.HashSet String := ∅
+  nodes : Array Entry := #[]
+  tags : Array Tags := #[]
+  order : Array Visit := #[]
+  decls : List Declaration := []
+
+private def State.inspect (s : State) (i : Nat) : Option (Raw × List String) := do
+  return ((← s.nodes[i]?).raw,(← s.tags[i]?) [])
+
+private def line (metadata : Std.HashMap String (List String)) (table : Table) (s : State) (text : String) : Option State := do
+  guard (!s.seen.contains text)
+  let seen := s.seen.insert text
+  let fields := text.splitOn " "
+  match fields with
+  | "const" :: name :: x :: info =>
+    guard (!s.labels.contains name)
+    let symbol ← table[name]?
+    let j ← number x
+    guard (j < s.nodes.size ∧ info = metadata.getD name [] ∧
+      text = String.intercalate " " (["const",name,toString j] ++ info) ∧
+      s.inspect j = some (symbol.ty,symbol.binders))
+    let d : Declaration := ⟨s.nodes.size,name,j,symbol,info⟩
+    return ⟨seen,s.labels.insert name,s.nodes.push ⟨symbol.head,1,1⟩,s.tags.push id,
+      s.order.push ⟨[j+1],true⟩,d::s.decls⟩
+  | _ =>
+    let (node,tag,refs) ← ordinary s.nodes s.tags fields
+    guard (node.size ≤ 32768 ∧ node.depth ≤ 256)
+    return ⟨seen,s.labels,s.nodes.push node,s.tags.push tag,s.order.push ⟨refs.map (·+1),true⟩,s.decls⟩
+
+private def scan (h : Header) (table : Table) (rows : List String) :=
+  rows.foldlM (line h.metadata table) {}
+
+/-- The type at an earlier address, decoding only the given graph prefix. -/
+def typeBefore (h : Header) (extra : List Global) (rows : List String) (i : Nat) :
+    Option (Raw × List String) := do
+  let table ← dictionary h extra
+  let s ← scan h table rows
+  s.inspect i
+
+-- The declaration row is bound to its lexical name, earlier type
+-- address, source symbol and full constructor or eliminator metadata.
+structure Declared (h : Header) (extra : List Global) (rows : List String)
+    (d : Declaration) : Prop where
+  present : rows[d.address]? =
+    some (String.intercalate " " (["const",d.name,toString d.atTy] ++ d.info))
+  earlier : d.atTy < d.address
+  suffix : d.info = h.metadata.getD d.name []
+  exactType : typeBefore h extra (rows.take d.address) d.atTy = some (d.symbol.ty,d.symbol.binders)
+  registered : ∃ table, dictionary h extra = some table ∧ table[d.name]? = some d.symbol
+
+def Checked (h : Header) (extra : List Global) (text : String) (g : Graph) : Prop :=
+  ∃ rows a b, split text = some (rows,["bind",g.name,a,b]) ∧
+    ∀ d ∈ g.declarations, Declared h extra rows d
+
+private theorem line_ok {metadata table s row out} (hit : line metadata table s row = some out) :
+    out.nodes.size = s.nodes.size+1 ∧ ∀ d ∈ out.decls, d ∈ s.decls ∨
+      (d.address = s.nodes.size ∧
+       row = String.intercalate " " (["const",d.name,toString d.atTy] ++ d.info) ∧
+       d.atTy < d.address ∧ d.info = metadata.getD d.name [] ∧
+       s.inspect d.atTy = some (d.symbol.ty,d.symbol.binders) ∧ table[d.name]? = some d.symbol) := by
+  unfold line at hit
+  obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp hit
+  dsimp only at hit
+  split at hit
+  · simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+    obtain ⟨_,_,sym,reg,j,_,_,good,done⟩ := hit
+    obtain rfl := Option.some.inj done
+    simp only [Array.size_push,true_and]
+    intro d mem
+    rcases List.mem_cons.mp mem with rfl | old
+    · simp [guard] at good
+      obtain ⟨lt,metaEq,same,ty⟩ := good
+      exact .inr ⟨rfl,same,lt,metaEq,ty,reg⟩
+    · exact .inl old
+  · obtain ⟨⟨node,tag,refs⟩,_,hit⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp hit
+    obtain rfl := Option.some.inj done
+    exact ⟨Array.size_push _,fun _ old => .inl old⟩
+
+private theorem scan_ok {h extra table rows s} (lookup : dictionary h extra = some table)
+    (hit : scan h table rows = some s) :
+    s.nodes.size = rows.length ∧ ∀ d ∈ s.decls, d.address < rows.length ∧ Declared h extra rows d := by
+  suffices ∀ (r : List String) (t : State), scan h table r.reverse = some t →
+      t.nodes.size = r.reverse.length ∧ ∀ d ∈ t.decls,
+        d.address < r.reverse.length ∧ Declared h extra r.reverse d by
+    simpa using this rows.reverse s (by simpa using hit)
+  intro r
+  induction r with
+  | nil =>
+    intro t ok
+    cases ok
+    exact ⟨rfl,by simp⟩
+  | cons row rs ih =>
+    intro t ok
+    rw [List.reverse_cons] at ok ⊢
+    simp only [scan,List.foldlM_append,List.foldlM_cons,List.foldlM_nil,bind_pure] at ok
+    obtain ⟨prior,before,after⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨len,previous⟩ := ih prior before
+    obtain ⟨size,current⟩ := line_ok after
+    refine ⟨by simp only [size,len,List.length_append,List.length_singleton],?_⟩
+    intro d mem
+    rcases current d mem with old | ⟨atSlot,same,lt,suffix,ty,reg⟩
+    · obtain ⟨bound,decl⟩ := previous _ old
+      exact ⟨by simp only [List.length_append,List.length_singleton]; omega,
+        by rw [List.getElem?_append_left bound]; exact decl.present,
+        decl.earlier,decl.suffix,
+        by rw [List.take_append_of_le_length (Nat.le_of_lt bound)]; exact decl.exactType,
+        decl.registered⟩
+    · rw [len] at atSlot
+      refine ⟨by simp [atSlot],⟨by simp [atSlot,same],lt,suffix,?_,table,lookup,reg⟩⟩
+      rw [atSlot,List.take_append_of_le_length (Nat.le_refl _),List.take_length]
+      exact Option.bind_eq_some_iff.mpr ⟨table,lookup,
+        Option.bind_eq_some_iff.mpr ⟨prior,before,ty⟩⟩
+
+def Roots (h : Header) (extra : List Global) (text : String) (g : Graph) : Prop :=
+  ∃ rows a b i j, split text = some (rows,["bind",g.name,a,b]) ∧
+    number a = some i ∧ number b = some j ∧
+    typeBefore h extra rows i = some (g.goal,g.binders) ∧
+    typeBefore h extra rows j = some (g.term,g.termBinders)
+
+private def parse (h : Header) (extra : List Global) (text : String) :
+    Option {g // Checked h extra text g ∧ Roots h extra text g} := do
+  let ⟨(rows,footer),input⟩ ← (split text).attach
+  let ["bind",who,goal,term] := footer | failure
+  guard (LFSyntax.constantName who ∧ rows.length ≤ 16384)
+  let ⟨table,chosen⟩ ← (dictionary h extra).attach
+  let ⟨s,done⟩ ← (scan h table rows).attach
+  let ⟨a,ga⟩ ← (number goal).attach
+  let ⟨b,gb⟩ ← (number term).attach
+  guard (postorder s.order [a+1,b+1])
+  let ⟨(ty,binders),atGoal⟩ ← (s.inspect a).attach
+  let ⟨(termRaw,termTags),atTerm⟩ ← (s.inspect b).attach
+  let g : Graph := ⟨who,ty,binders,termRaw,termTags,s.decls.reverse⟩
+  have atEnd : ∀ i, typeBefore h extra rows i = s.inspect i := by
+    intro i
+    simp only [typeBefore,chosen,done,Option.bind_eq_bind,Option.bind_some]
+  return ⟨g,⟨rows,goal,term,input,by
+    intro d mem
+    exact ((scan_ok chosen done).2 d (List.mem_reverse.mp mem)).2⟩,
+    rows,goal,term,a,b,input,ga,gb,(atEnd a).trans atGoal,(atEnd b).trans atTerm⟩
+
+def read (h : Header) (extra : List Global) (dag : String) : Option Graph :=
+  (parse h extra dag).map Subtype.val
+
+theorem checked {h extra dag g} (hit : read h extra dag = some g) :
+    Checked h extra dag g := by
+  obtain ⟨g',_,rfl⟩ := Option.map_eq_some_iff.mp hit
+  exact g'.property.1
+
+theorem read_roots {h extra dag g} (hit : read h extra dag = some g) :
+    Roots h extra dag g := by
+  obtain ⟨g',_,rfl⟩ := Option.map_eq_some_iff.mp hit
+  exact g'.property.2
+
+theorem read_registered {h extra dag g name} (hit : read h extra dag = some g)
+    (used : name ∈ g.uses) :
+    ∃ rows a b d, split dag = some (rows,["bind",g.name,a,b]) ∧
+      d ∈ g.declarations ∧ d.name = name ∧ Declared h extra rows d := by
+  obtain ⟨rows,a,b,full,all⟩ := checked hit
+  obtain ⟨d,mem,rfl⟩ := List.mem_map.mp used
+  exact ⟨rows,a,b,d,full,mem,rfl,all d mem⟩
+
+#print axioms generated_exact
+#print axioms checked
+#print axioms read_roots
+#print axioms read_registered
+end No.EventText.Subject

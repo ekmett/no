@@ -246,8 +246,8 @@ uses one registry for both cases and the same definition after graph
 addresses change. [Weak-head replay](formal/WeakCase.lean) computes
 successive projections, substitutions and unfoldings. Each prefix
 preserves the caller's type and resource run. Extend replay to a
-further data dispatch, support subject-dependent motives and mixed
-type and natural telescopes, and prove evaluator refinement.
+further data dispatch, support subject-dependent motives in event
+rows and mixed type and natural telescopes, and prove evaluator refinement.
 
 The [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).
@@ -259,7 +259,12 @@ with no base constructor. A [witness model](formal/SubjectModel.lean)
 retains the constructor tree at each address and recovers this least
 model by existential erasure. Its [dependent induction
 rule](formal/SubjectMethods.lean) supplies the motive at each actual
-child. Extend semantic validity to the independent Core replay.
+child. For one block with natural indices, the [LF graph
+certificate](formal/SubjectCertificate.lean) links a predicate and
+its opaque methods to the actual declarations and derives the result
+for a variable, a constructor telescope or a closed tree. Method
+validity is an explicit premise. Extend this to checked method bodies
+and to the independent Core replay.
 Other source declarations still need their own interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the

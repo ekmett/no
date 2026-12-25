@@ -84,25 +84,34 @@ private def attach (current : Option Part) (next : Part) : Option Part := do
   guard (depth ≤ 256)
   return (.app f next.1,depth)
 
-private def application (names locals : List String) (tokens : List String) : Option Part := do
-  let mut stack : List Part := []
+-- The resolver supplies globals and locals. A hidden operand is
+-- delimited by braces at exactly the positions its source head hides.
+def readApplication (resolve : String → Option Raw) (hidden : Raw → Bool)
+    (stops tokens : List String) : Option (Raw × Nat × List String) := do
+  let mut stack : List (Part × Bool) := []
   let mut current : Option Part := none
+  let mut tail := tokens
   for x in tokens do
-    if x == "(" then
+    if stack.isEmpty && stops.contains x then break
+    tail := tail.tail
+    if x == "(" || x == "{" then
       let some head := current | failure
-      guard (stack.length < 256)
-      stack := head :: stack
+      let brace := x == "{"
+      guard (stack.length < 256 ∧ hidden head.1 = brace)
+      stack := (head,brace) :: stack
       current := none
-    else if x == ")" then
-      let head :: rest := stack | failure
+    else if x == ")" || x == "}" then
+      let (head,brace) :: rest := stack | failure
       let some arg := current | failure
-      guard (arg.2 > 1)
+      guard (brace = (x == "}") ∧ (brace ∨ arg.2 > 1))
       current := some (← attach (some head) arg)
       stack := rest
     else
-      current := some (← attach current (← token names locals x,1))
+      guard (current.all fun head => !hidden head.1)
+      current := some (← attach current (← resolve x,1))
   guard stack.isEmpty
-  current
+  let some (t,d) := current | failure
+  return (t,d,tail)
 
 -- This fragment takes one explicit lambda prefix, followed by an
 -- applicative body. Types and linear uses are checked independently.
@@ -115,7 +124,7 @@ def readBody (o : SourceOverlay) (s : Header) : Option Raw := do
       guard (vars ≠ [] ∧ vars.length < 256 ∧ vars.all LFSyntax.identifier)
       pure (vars,rest)
     | _ => failure
-  let (e,depth) ← application names binders.reverse spine
+  let (e,depth,[]) ← readApplication (token names binders.reverse) (fun _ => false) [] spine | failure
   guard (binders.length + depth ≤ 256)
   return binders.foldr (fun _ t => .lam t) e
 

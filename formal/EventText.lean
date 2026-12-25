@@ -639,7 +639,7 @@ private def apply (a b : Cell) (i j : Nat) : Option Decl := do
 
 -- Only the source supplies constructor order, count and generated arity.
 -- Compare the exact suffix, including its absence on an ordinary declaration.
-private def Header.metadata (s : Header) : Std.HashMap String (List String) := Id.run do
+def Header.metadata (s : Header) : Std.HashMap String (List String) := Id.run do
   let mut entries := ∅
   for b in s.data do
     let count := toString b.ctors.length

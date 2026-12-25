@@ -1,0 +1,325 @@
+import SubjectGraph
+import DefinitionSource
+import HandlerFields
+import SubjectRead
+
+/- An opaque method per constructor at the generated motive, now
+   retaining the erased subject in both conclusions and hypotheses. -/
+namespace No.EventText.Subject
+open Eliminators
+open Explicit (Raw)
+open Kernel (Grade)
+
+-- The operator's indices and subject lie strictly inside the motive
+-- binder. Substitute only that binder. In particular no anonymous
+-- natural value stands in for any field or recursive child.
+def methodType (h : Header) (d : DataBlock) (m : Rule) (c : Nat × Raw) :=
+  instantiate [.atom (predicateKey h)] (d.params.length+1)
+    (arm m d.family.id d.params.length c)
+
+private def signatures (h : Header) (d : DataBlock) (m : Rule) :=
+  d.family.ctors.zipIdx.map fun (c,i) => (methodKey h i,methodType h d m c)
+
+def Goal (d : DataBlock) (scope : Telescope) (indices : List Raw) (subject : Raw) : Prop :=
+  (scope = d.family.erased ++ [(.one,d.family.subject)] ∧
+    indices = variables d.params.length 1 ∧ subject = .var 0) ∨
+  (scope ≠ [] ∧ ∃ c ∈ d.family.ctors, telescope c.2 = (scope,apps (.atom d.family.id) indices) ∧
+    subject = apps (.atom c.1) (variables scope.length 0)) ∨
+  (scope = [] ∧ ∃ ns, (IndexPositive.Subject.read d subject).map Prod.fst = some ns ∧
+    indices.mapM IndexPositive.Subject.natural = some ns)
+
+private def goalProof (d : DataBlock) (scope : Telescope) (indices : List Raw) (subject : Raw) :
+    Option (PLift (Goal d scope indices subject)) := do
+  if h : scope = d.family.erased ++ [(.one,d.family.subject)] ∧
+      indices = variables d.params.length 1 ∧ subject = .var 0 then return ⟨.inl h⟩
+  if h : scope ≠ [] ∧ d.family.ctors.any (fun c => decide
+      (telescope c.2 = (scope,apps (.atom d.family.id) indices) ∧
+        subject = apps (.atom c.1) (variables scope.length 0))) then
+    return ⟨.inr (.inl (by simpa [List.any_eq_true] using h))⟩
+  if closed : scope = [] then
+    let ⟨ns,hit⟩ ← ((IndexPositive.Subject.read d subject).map Prod.fst).attach
+    if ok : indices.mapM IndexPositive.Subject.natural = some ns then
+      return ⟨.inr (.inr ⟨closed,ns,hit,ok⟩)⟩
+  failure
+
+structure Source where
+  h : Header
+  d : DataBlock
+  mode : Rule
+  family : Global
+  rows : List Global
+  scope : Telescope
+  indices : List Raw
+  subject : Raw
+  only : h.data = [d]
+  natural : d.params = List.replicate d.params.length .nat
+  dependent : mode = .dependent ∨ mode = .induction
+  predKey : family.key = predicateKey h
+  predKind : ∃ q, family.ty = products (d.family.erased ++ [(q,d.family.subject)]) .universe
+  methodsAt : rows.map (fun g => (g.key,g.ty)) = signatures h d mode
+  arity : indices.length = d.params.length
+  goal_ok : Goal d scope indices subject
+  readable : ∀ {j : Nat} {name : String} {f : Form}, d.ctors[j]? = some (name,f) →
+    ∃ a, IndexEvents.readTy [] f = some a
+
+theorem Source.declared (s : Source) : s.d ∈ s.h.data := by simp [s.only]
+
+def Source.predicate (s : Source) := s.family.name
+def Source.methods (s : Source) := s.rows.map Global.name
+def Source.extra (s : Source) := s.family::s.rows
+
+def Source.goal (s : Source) :=
+  products s.scope (.app (apps (.atom (predicateKey s.h)) s.indices) s.subject)
+
+def Source.binders (s : Source) := List.replicate s.scope.length "pi"
+
+def bundle : List Raw → Raw
+  | [] => .universe
+  | [x] => x
+  | x::y::xs => .pair x (bundle (y::xs))
+
+def Source.motive (s : Source) :=
+  let k := s.d.params.length+1
+  closeLams k (apps (.atom (predicateKey s.h)) (variables k 0))
+
+def Source.term (s : Source) :=
+  let head := Raw.atom (operatorKey s.h s.extra s.d s.mode)
+  let methods := bundle (s.rows.map fun g => Raw.atom g.key)
+  closeLams s.scope.length (apps head ([s.motive] ++ s.indices ++ [s.subject,methods]))
+
+theorem Source.method_count (s : Source) : s.methods.length = s.d.ctors.length := by
+  have size := congrArg List.length s.methodsAt
+  simpa [signatures,Source.methods,DataBlock.family,dataFamily] using size
+
+theorem Source.method_at (s : Source) {i name ty}
+    (hit : s.d.ctors[i]? = some (name,ty)) :
+    ∃ g, s.extra[i+1]? = some g ∧ g.key = methodKey s.h i ∧
+      g.ty = methodType s.h s.d s.mode (objectKey (s.d.first+i),ty.dataRaw) := by
+  have result := congrArg (fun xs => xs[i]?) s.methodsAt
+  simp [signatures,List.getElem?_map,List.getElem?_zipIdx,(s.d.constructorAt hit).1] at result
+  obtain ⟨g,entry,key,body⟩ := result
+  exact ⟨g,entry,key,body⟩
+
+
+-- The ordinary declaration reader owns everything through %end.
+-- Its temporary goal supplies a fresh name for the context window.
+-- The suffix reader below checks the real target independently.
+structure Window (text : String) where
+  h : Header
+  data : List String
+  suffix : List String
+  original : LFSyntax.tokens text = data ++ suffix
+  context : String
+  visible : LFSyntax.tokens context = data ++ ["%synth",h.name,":","nat","."]
+  parsed : header context = some h
+
+private def context (text : String) : Option (Window text) := do
+  guard (text.utf8ByteSize ≤ 262144)
+  let words := LFSyntax.tokens text
+  let pre := words.takeWhile (· != "%end")
+  let "%end" :: "." :: suffix := words.drop pre.length | failure
+  let "%synth" :: name :: ":" :: _ := suffix.dropWhile (· != "%synth") | failure
+  let data := pre ++ ["%end","."]
+  let front := data ++ ["%synth",name,":","nat","."]
+  let window := String.intercalate " " front
+  let ⟨h,parsed⟩ ← (header window).attach
+  if ok : words = data ++ suffix ∧ h.name = name ∧ LFSyntax.tokens window = front then
+    return ⟨h,data,suffix,ok.1,window,by rw [ok.2.1]; exact ok.2.2,parsed⟩
+  else failure
+
+private abbrev Symbols := Std.HashMap String Symbol
+
+private def resolve (syms : Symbols) (vars : List String) (name : String) : Option Raw := do
+  if let some i := vars.idxOf? name then return .var i
+  if name = "type" then return .universe
+  if name.front.isDigit then
+    guard (name.length ≤ 78)
+    let n ← name.toNat?
+    guard (n < 2^256 ∧ name = toString n)
+    return .num n
+  return (← syms[name]?).head
+
+-- Source syntax has braces exactly at the hidden operands of a
+-- constructor or predicate. Earlier pi and arrow binders both count.
+private def hidden (h : Header) (pred : List String) (fn : Raw) : Bool := Id.run do
+  let (.atom k,args) := spine fn | return false
+  if k = predicateKey h then return pred[args.length]? == some "implicit"
+  if k % 3 != 2 then return false
+  let some (_,form) := h.objects[k/3]? | return false
+  return (visibility form)[args.length]? == some "implicit"
+
+private def binder (xs : List String) : Option (Grade × List String) := do
+  let first :: rest := xs | failure
+  let (q,names) := match first with
+    | "0" => (Grade.zero,rest)
+    | "1" => (.one,rest)
+    | "w" => (.many,rest)
+    | _ => (.many,xs)
+  guard (!names.isEmpty && names.all fun x => LFSyntax.identifier x && x != "_")
+  return (q,names)
+
+private structure Heading where
+  name : String
+  ty : Raw
+  binders : List String
+
+private def Heading.atKey (x : Heading) (key : Nat) : Global := ⟨x.name,key,x.ty,x.binders⟩
+
+-- The suffix has first-order domains, named pi groups, hidden natural
+-- parameters and ordinary arrows. Anonymous domains still occupy a slot.
+private def declaration (h : Header) (syms : Symbols) (pred : List String)
+    (tokens : List String) : Option (Heading × List String) := do
+  let name :: ":" :: body := tokens | failure
+  guard (LFSyntax.constantName name)
+  let mut rest := body
+  let mut vars : List String := []
+  let mut fields : Telescope := []
+  let mut tags : List String := []
+  let mut group := false
+  let mut used := 0
+  for _ in [:256] do
+    if !group && rest.head? == some "pi" then
+      group := true
+      rest := rest.tail
+    let implicitArg := rest.head? == some "{"
+    if group || implicitArg then
+      let openTag :: next := rest | failure
+      guard (openTag = if group then "(" else "{")
+      let names := next.takeWhile (· != ":")
+      let ":" :: src := next.drop names.length | failure
+      let (grade,slots) ← binder names
+      guard (vars.length + slots.length < 256)
+      let (dom,_,more) ← SourceOverlay.readApplication (resolve syms vars) (hidden h pred)
+        [")","}"] src
+      used := used + ((CoreReduct.dimensions dom).1+1) * slots.length
+      guard (used < 32768)
+      if group then
+        let ")" :: tail := more | failure
+        if tail.head? == some "." then
+          group := false
+          rest := tail.tail
+        else rest := tail
+      else
+        let "}" :: "->" :: tail := more | failure
+        guard (grade = .zero ∧ dom = .nat)
+        rest := tail
+      for (x,i) in slots.zipIdx do
+        vars := x :: vars
+        fields := (grade,lift i 0 dom) :: fields
+        tags := (if implicitArg then "implicit" else "pi") :: tags
+    else
+      let (t,_,next) ← SourceOverlay.readApplication (resolve syms vars) (hidden h pred)
+        ["->","-o","."] rest
+      let sep :: tail := next | failure
+      if sep == "." then
+        let result := products fields.reverse t
+        guard (CoreReduct.fitsFields result [])
+        return (⟨name,result,tags.reverse⟩,tail)
+      guard (sep == "->" || sep == "-o")
+      used := used + (CoreReduct.dimensions t).1 + 1
+      guard (used < 32768)
+      vars := "" :: vars
+      fields := (if sep == "-o" then Grade.one else Grade.many,t) :: fields
+      tags := "arrow" :: tags
+      rest := tail
+  failure
+
+private def methods (h : Header) (d : DataBlock) (syms : Symbols) (pred : List String)
+    (tokens : List String) : Option (List Global × Heading) := do
+  let mut rows := #[]
+  let mut rest := tokens
+  let mut size := 0
+  for i in [:d.ctors.length] do
+    let (x,tail) ← declaration h syms pred rest
+    guard (!x.binders.contains "implicit")
+    size := size + (CoreReduct.dimensions x.ty).1
+    guard (size ≤ 32768)
+    rows := rows.push (x.atKey (methodKey h i))
+    rest := tail
+  let "%synth" :: target := rest | failure
+  let (goal,[]) ← declaration h syms pred target | failure
+  guard (goal.name = h.name ∧ size + (CoreReduct.dimensions goal.ty).1 ≤ 32768)
+  return (rows.toList,goal)
+
+-- The parsed method signatures retain their original product tags.
+-- Their raw domains, grades, induction premises and conclusions must
+-- agree with the corresponding full generated arm.
+private def suffix (h : Header) (m : Rule) (tokens : List String) :
+    Option {s : Source // s.h = h ∧ s.mode = m} := do
+  match declared : h.data with
+  | [d] =>
+    if data : (m = .dependent ∨ m = .induction) ∧
+        d.params = List.replicate d.params.length .nat then
+      let (pred,tail) ← declaration h (← dictionary h []) [] tokens
+      let family := pred.atKey (predicateKey h)
+      let some (q,_) := (telescope pred.ty).1.getLast? | failure
+      let (rows,goal) ← methods h d (← dictionary h [family]) pred.binders tail
+      let table ← dictionary h (family::rows)
+      guard (table.size ≤ 4096 && !table.contains h.name)
+      let (scope, .app fn subject) := telescope goal.ty | failure
+      let (head,indices) := spine fn
+      guard (head = .atom (predicateKey h) ∧ goal.binders = List.replicate scope.length "pi")
+      if typed : pred.ty = products (d.family.erased ++ [(q,d.family.subject)]) .universe ∧
+          rows.map (fun g => (g.key,g.ty)) = signatures h d m ∧
+          indices.length = d.params.length ∧
+          d.ctors.all (fun c => (IndexEvents.readTy [] c.2).isSome) then
+        let ⟨shape⟩ ← goalProof d scope indices subject
+        let s : Source := ⟨h,d,m,family,rows,scope,indices,subject,declared,
+          data.2,data.1,rfl,⟨q,typed.1⟩,typed.2.1,typed.2.2.1,shape,
+          fun hit => Option.isSome_iff_exists.mp
+            (List.all_eq_true.mp typed.2.2.2 _ (List.mem_of_getElem? hit))⟩
+        guard (CoreReduct.fitsFields s.term [])
+        return ⟨s,rfl,rfl⟩
+    failure
+  | _ => failure
+
+def source (text : String) (m : Rule) : Option Source := do
+  let window ← context text
+  return (← suffix window.h m window.suffix).val
+
+theorem source_prefix {text m s} (ok : source text m = some s) :
+    s.mode = m ∧ ∃ w : Window text, s.h = w.h ∧
+      LFSyntax.tokens text = w.data ++ w.suffix ∧
+      LFSyntax.tokens w.context = w.data ++ ["%synth",s.h.name,":","nat","."] ∧
+      header w.context = some s.h := by
+  obtain ⟨w,_,part⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨a,same,mode⟩,_,done⟩ := Option.bind_eq_some_iff.mp part
+  cases done
+  exact ⟨mode,w,same,w.original,by rw [same]; exact w.visible,by rw [same]; exact w.parsed⟩
+
+theorem mode_ok {text m s} (ok : source text m = some s) :
+    m = .dependent ∨ m = .induction := (source_prefix ok).1 ▸ s.dependent
+
+def Aligned (s : Source) (g : Graph) : Prop :=
+  g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = s.binders ∧ g.term = s.term ∧
+  g.termBinders = [] ∧ s.d.operatorName s.mode ∈ g.uses ∧
+  ∀ e ∈ s.extra, ∃ row ∈ g.declarations, row.name = e.name ∧ row.symbol = e.symbol
+
+private def aligns (s : Source) (g : Graph) : Bool :=
+  decide (g.name = s.h.name ∧ g.goal = s.goal ∧ g.binders = s.binders ∧ g.term = s.term ∧
+    g.termBinders = [] ∧ s.d.operatorName s.mode ∈ g.uses) &&
+  s.extra.all fun e => g.declarations.any fun row => row.name == e.name && row.symbol == e.symbol
+
+def accept (text dag : String) (m : Rule) : Bool :=
+  (source text m).any fun s => (read s.h s.extra dag).any (aligns s)
+
+theorem accepted {text dag m} (ok : accept text dag m) :
+    ∃ s g, source text m = some s ∧ read s.h s.extra dag = some g ∧ s.mode = m ∧ Aligned s g := by
+  simp only [accept,Option.any_eq_true] at ok
+  obtain ⟨s,src,g,graph,same⟩ := ok
+  refine ⟨s,g,src,graph,(source_prefix src).1,?_⟩
+  simpa [Aligned,aligns,List.all_eq_true,List.any_eq_true,and_assoc] using same
+
+theorem Aligned.operator {s g dag} (same : Aligned s g) (graph : read s.h s.extra dag = some g) :
+    ∃ row ∈ g.declarations, row.name = s.d.operatorName s.mode ∧
+      generatedSymbol s.d s.mode (operatorKey s.h s.extra s.d s.mode) = some row.symbol := by
+  obtain ⟨_,_,_,row,_,mem,name,facts⟩ := read_registered graph same.2.2.2.2.2.1
+  obtain ⟨table,env,found⟩ := facts.registered
+  rw [name] at found
+  exact ⟨row,mem,name,operator_exact env s.only s.dependent found⟩
+
+#print axioms Source.method_at
+#print axioms source_prefix
+#print axioms accepted
+#print axioms Aligned.operator
+end No.EventText.Subject
