@@ -33,6 +33,15 @@ pub(crate) struct Window {
 }
 
 impl Domain {
+    #[cfg(all(test, feature = "bench"))]
+    pub(super) fn same_restrictions(&self, other: &Self) -> bool {
+        self.origin == other.origin
+            && self.low == other.low
+            && self.high == other.high
+            && self.excluded.iter().all(|n| other.excluded.contains(n))
+            && other.excluded.iter().all(|n| self.excluded.contains(n))
+    }
+
     pub(super) fn point(x: Word) -> Self {
         Self {
             low: Some(x),

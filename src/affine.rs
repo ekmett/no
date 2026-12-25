@@ -8,7 +8,7 @@ use super::{
     RankedRuns, State, Term, Window, Word,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct View {
     pub reflected: bool,
     offset: Word,
@@ -160,10 +160,10 @@ impl Forest {
 
     // One known summand, difference, or sum determines the entire map
     // between the other two coordinates. Multiplication must be invertible.
-    fn equation(&mut self, s: &State, p: &mut Pool, equation: Equation) -> Result<Option<Id>, ()> {
+    fn edge(s: &State, p: &mut Pool, equation: Equation) -> Option<(Id, View, Id)> {
         use Term::{Free, Num};
         let [x, y, z] = equation.ports;
-        let (a, h, b) = match (equation.op, &s.heap[x], &s.heap[y], &s.heap[z]) {
+        Some(match (equation.op, &s.heap[x], &s.heap[y], &s.heap[z]) {
             (Op::Add, Free, Num(k), Free) => (z, View::translation(*k), x),
             (Op::Add, Num(k), Free, Free) => (z, View::translation(*k), y),
             (Op::Add, Free, Free, Num(k)) => (x, View::reflection(*k), y),
@@ -182,9 +182,8 @@ impl Forest {
                     if s.free(x) { x } else { y },
                 )
             }
-            _ => return Ok(None),
-        };
-        self.relate(p, a, h, b)
+            _ => return None,
+        })
     }
 
     fn root_domains(&self, p: &mut Pool, bounds: &Domains) -> Result<Domains, ()> {
@@ -197,6 +196,10 @@ impl Forest {
                 domain.intersect_image(p, inverse, d);
             }
         }
+        self.finish(p, roots)
+    }
+
+    fn finish(&self, p: &mut Pool, mut roots: Domains) -> Result<Domains, ()> {
         // A root fixed by a reflection may have been attached again.
         for &(id, value) in &self.fixed {
             let (root, view) = self.find(p, id);
@@ -242,6 +245,8 @@ impl Operand {
 pub(super) struct Projection {
     forest: Forest,
     roots: BTreeMap<Id, Domain>,
+    #[cfg(all(test, feature = "bench"))]
+    leased: bool,
 }
 
 impl Projection {
@@ -292,12 +297,23 @@ impl Projection {
         bounds: &Domains,
         equations: &[Equation],
     ) -> Result<Self, ()> {
+        #[cfg(all(test, feature = "bench"))]
+        if let Some(result) = observers::search::collect(s, p, bounds, equations) {
+            return result;
+        }
         let mut forest = Forest::default();
         for &eq in equations {
-            forest.equation(s, p, eq)?;
+            if let Some((a, h, b)) = Forest::edge(s, p, eq) {
+                forest.relate(p, a, h, b)?;
+            }
         }
         let roots = forest.root_domains(p, bounds)?;
-        Ok(Self { forest, roots })
+        Ok(Self {
+            forest,
+            roots,
+            #[cfg(all(test, feature = "bench"))]
+            leased: false,
+        })
     }
 
     // Calculate the true lower endpoint before the untyped enumerator

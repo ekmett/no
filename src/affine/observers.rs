@@ -101,12 +101,20 @@ impl Trail {
     }
 
     fn link(&mut self, s: &State, p: &mut Pool, eq: Equation) -> Result<(), ()> {
-        for (i, &x) in eq.ports.iter().enumerate() {
-            if s.free(x) && !eq.ports[..i].contains(&x) && !self.forest.nodes.contains_key(&x) {
-                self.undo.push(Undo::Insert(x));
-            }
+        if let Some(edge) = Forest::edge(s, p, eq) {
+            self.relate(p, edge)?;
         }
-        if let Some(child) = self.forest.equation(s, p, eq)? {
+        Ok(())
+    }
+
+    fn relate(&mut self, p: &mut Pool, (x, h, y): (Id, View, Id)) -> Result<(), ()> {
+        if !self.forest.nodes.contains_key(&x) {
+            self.undo.push(Undo::Insert(x));
+        }
+        if x != y && !self.forest.nodes.contains_key(&y) {
+            self.undo.push(Undo::Insert(y));
+        }
+        if let Some(child) = self.forest.relate(p, x, h, y)? {
             self.undo.push(Undo::Link(child));
             if let Some(readers) = self.lists.remove(&child) {
                 self.undo.push(Undo::Readers(child, Some(readers)));
@@ -121,19 +129,13 @@ impl Trail {
     }
 
     // A skew list can be arbitrarily deeper than the union-by-size forest.
-    fn force(&self, p: &mut Pool, roots: &Domains, bounds: &Domains) -> Vec<Domain> {
-        let mut out = vec![Domain::default(); self.listeners];
+    fn visit(&self, p: &mut Pool, mut read: impl FnMut(&mut Pool, Id, usize, View)) {
         let mut todo = vec![];
         for (&root, &head) in &self.lists {
-            let source = roots.get(&root).or_else(|| bounds.get(&root));
             todo.push(head);
             while let Some((list, f)) = todo.pop() {
                 match list {
-                    List::Listener(i) => {
-                        if let Some(d) = source {
-                            out[i].intersect_image(p, f, d);
-                        }
-                    }
+                    List::Listener(i) => read(p, root, i, f),
                     List::Pair(i) => {
                         for (part, h) in self.pairs[i] {
                             todo.push((part, h.compose(p, f)));
@@ -142,6 +144,15 @@ impl Trail {
                 }
             }
         }
+    }
+
+    fn force(&self, p: &mut Pool, roots: &Domains, bounds: &Domains) -> Vec<Domain> {
+        let mut out = vec![Domain::default(); self.listeners];
+        self.visit(p, |p, root, i, f| {
+            if let Some(d) = roots.get(&root).or_else(|| bounds.get(&root)) {
+                out[i].intersect_image(p, f, d);
+            }
+        });
         out
     }
 }
@@ -512,3 +523,7 @@ mod timing {
         }
     }
 }
+
+#[cfg(feature = "bench")]
+#[path = "search.rs"]
+pub(super) mod search;

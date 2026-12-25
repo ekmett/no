@@ -974,6 +974,61 @@ For the last row, registration and 270 trailed joins cost 0.064 and
 0.136 ms. Forcing 32,768 reads through the lists cost 8.125 ms.
 The CSV separates registration, linking, projection, reads and rollback
 including integer arena rewind. Rebuild charges linking to projection.
-Repeated deep lookups can justify relocating listeners. In these runs
-both single choices with one read per coordinate favored rebuilding.
-The solver retains that default until comparable reuse is measured in search.
+Both single choices with one read per coordinate favored rebuilding.
+
+### Affine reuse during search
+
+The [whole-search comparison](src/affine/search.rs) runs the ordinary
+depth-first solver. **Trail** keeps the identical prefix of signed links
+from the preceding projection and rolls back its suffix. **Relocate**
+also uses the listener lists to pull current bounds back to each root.
+**Defer** lets new links wait while matching the old prefix in order
+among the active links. Every method recomputes the domains. A match
+requires both endpoints, orientation and offset in the current pool.
+The original goals, incidence graph and answer coordinates stay intact.
+
+```sh
+cargo test --release --locked --bin no --features bench affine_search_law
+taskset -c 6 cargo test --release --locked --bin no --features bench affine_search_cost -- --ignored --nocapture
+```
+
+Before timing, the harness checks projection failures, bounds and
+exclusions in the original coordinates against a fresh forest. It also
+compares the ordered answers and checks multiplicities against direct
+enumeration. Elapsed time includes parsing, setup, failed branches,
+answer reconstruction, rollback and the final integer pool rewind.
+The two typed cases also check each LF answer.
+
+Each column gives elapsed time as a percentage of cold rebuilding.
+Lower is faster. Each run rotates method order over 17 trials and
+compares medians. The table takes the median ratio over five runs
+on Linux, i9-12900K CPUs 6 and 11 alternately, Rust 1.91.0.
+
+| Active links across siblings | Coordinates | Siblings | Answers | Trail | Relocate | Defer |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Balanced, one choice | 8 | 1 | 4 | 102% | 103% | 105% |
+| Balanced | 8 | 32 | 10 | 89% | 94% | 94% |
+| Chain | 64 | 32 | 10 | 83% | 91% | 92% |
+| Balanced | 64 | 32 | 10 | 74% | 65% | 65% |
+| Changing link first | 64 | 32 | 10 | 109% | 130% | 63% |
+| Reflected cycle | 64 | 32 | 16 | 74% | 70% | 69% |
+| Wide offset | 64 | 32 | 10 | 76% | 68% | 67% |
+| Every offset changes | 64 | 32 | 10 | 110% | 138% | 137% |
+| Sum with exclusions | 16 | 8 | 105 | 96% | 97% | 97% |
+| Variable product | 16 | 8 | 110 | 97% | 97% | 97% |
+| Missing bound | 16 | 8 | unresolved | 88% | 90% | 89% |
+| Typed sum | 4 | 8 | 64 | 100% | 101% | 101% |
+| Typed sparse product | 4 | 8 | 48 | 100% | 100% | 100% |
+
+In the 64-coordinate balanced case, 28 siblings fail. Deferring
+one changing link saves 2,016 joins even when that link comes first.
+The CSV reports a separate profile from the median of seven trials
+by projection time. On CPU 11 the 2,144 root reads took 370 µs for
+Trail and 177 µs for Relocate, with linking and registration costing
+64 and 86 µs respectively. For the wide offset, 49 of 78 new pooled
+integers came from projection. Rewinding cost about 2 µs.
+
+When every offset changes the trail saves no joins and the listener
+variants register 2,048 reads. Shallow chains also favor ordinary finds
+over relocation. Production keeps cold rebuilding. The trial measures
+one DFS per pool lifetime and makes no claim about decoder checkpoints.
