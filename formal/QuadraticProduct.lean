@@ -1,0 +1,255 @@
+import QuadraticRanks
+import AffineOffsets
+
+/- Each connected component uses its first unpinned displayed value
+   as the coordinate of a polynomial row. Recover the other positions
+   from their owner, including interleaved public and private aliases. -/
+namespace No.QuadraticProduct
+open SignedText AffineView
+open SpanRows (Poly)
+open SpanCheck (eval)
+open Rectangle (Key Axis Box)
+open ComputedPivots (spine)
+open AnswerSupport.Components
+
+abbrev Deck := Nat → SpanRows.Row × Axis
+
+def owners (d : Application) := partition d.query
+def active (d : Application) := keys d.query (owners d)
+def pivots (d : Application) := Rectangle.pivots (owners d).owner [] (spine d)
+def order (d : Application) := (pivots d).map (owners d).owner
+def axes (d : Application) (c : Deck) := (order d).map fun k => (c k).2
+
+def field (d : Application) (c : Deck) (i : Nat) : Poly :=
+  ((c ((owners d).owner i)).1[i]?).getD (SpanRows.constant 0)
+
+def heap (d : Application) (c : Deck) (r : Assignment) (i : Nat) :=
+  eval (field d c i) (r ((owners d).owner i))
+
+def row (d : Application) (c : Deck) (r : Assignment) :=
+  ComputedPivots.row d (heap d c r)
+
+def key (d : Application) (c : Deck) (r : Assignment) :=
+  Rectangle.display (spine d) (heap d c r)
+
+def initial (c : Deck) (k : Nat) := (RankedRuns.select (c k).2 0).getD 0
+
+def seed (d : Application) (c : Deck) := row d c (initial c)
+
+-- Compile each one-dimensional trial in the same surrounding row.
+-- Literals retain their exact value. Only the chosen owner can vary.
+def slice (d : Application) (c : Deck) (k : Nat) : AffineLine.Line :=
+  let columns := d.args.map fun a =>
+    match a.value with
+    | some z => SpanRows.constant z
+    | none =>
+      if (owners d).owner a.origin = k then field d c a.origin
+      else SpanRows.constant (heap d c (initial c) a.origin)
+  ⟨(c k).2,columns,false⟩
+
+private def identity (f : Poly) := f.x == 1 && f.y == 0 && f.bias == 0
+
+private def valid (d : Application) (c : Deck) (k : Nat) :=
+  let l := slice d c k
+  (c k).1.size == d.args.size && (RankedRuns.select l.runs 0).isSome &&
+    (QuadraticRanks.certify d l.runs l.fields).any fun t => !t.reverse
+
+def check (d : Application) (c : Deck) :=
+  let ks := active d
+  let ps := order d
+  !ks.isEmpty && ps.all ks.contains && (pivots d).all (identity ∘ field d c) &&
+    ks.all fun k => ps.contains k && valid d c k
+
+structure Checked (d : Application) (c : Deck) : Prop where
+  live : active d ≠ []
+  tracks : ∀ k, k ∈ order d ↔ k ∈ active d
+  leading : ∀ i ∈ pivots d, ∀ x, eval (field d c i) x = x
+  width : ∀ k ∈ active d, (c k).1.size = d.args.size
+  first : ∀ k ∈ active d, RankedRuns.select (c k).2 0 = some (initial c k)
+  lines : ∀ k ∈ active d, QuadraticRanks.Checked d (slice d c k)
+
+variable {d : Application} {c : Deck} {src : String} {all : Bool}
+
+theorem checked (hit : check d c) : Checked d c := by
+  simp only [check,valid,Bool.and_eq_true,Bool.not_eq_true',List.isEmpty_eq_false_iff,
+    List.all_eq_true,List.contains_iff_mem,Function.comp_apply,beq_iff_eq,
+    Option.isSome_iff_exists,Option.any_eq_true] at hit
+  obtain ⟨⟨⟨live,seen⟩,lead⟩,pass⟩ := hit
+  refine ⟨live,fun k => ⟨seen k,fun h => (pass k h).1⟩,?_,fun k h => (pass k h).2.1.1,?_,?_⟩
+  · intro i mem x
+    have eq := lead i mem
+    simp [identity] at eq
+    simp [eval,QuadraticBounds.term,eq.1.1,eq.1.2,eq.2]
+  · intro k mem
+    obtain ⟨x,value⟩ := (pass k mem).2.1.2
+    change RankedRuns.select (c k).2 0 = some x at value
+    simp [initial,value]
+  · intro k mem
+    obtain ⟨p,built,forward⟩ := (pass k mem).2.2
+    obtain ⟨runs,fields,ok⟩ := QuadraticRanks.certified built
+    have same : p = slice d c k := by
+      cases p
+      simp [slice] at runs fields forward
+      simp [slice,runs,fields,forward]
+    rwa [← same]
+
+def Legal (d : Application) (c : Deck) (r : Assignment) :=
+  ∀ k ∈ active d, r k ∈ RankedRuns.values (c k).2
+
+def Image (d : Application) (c : Deck) (vs : Array Int) :=
+  ∃ r, Legal d c r ∧ row d c r = vs
+
+theorem base (ok : Checked d c) : Legal d c (initial c) := by
+  exact fun k mem => List.mem_of_getElem? ((RankedRuns.select_eq _ _).symm.trans (ok.first k mem))
+
+theorem local_row (d c k x) :
+    SpanRows.values (slice d c k).fields x =
+      row d c (AffinePivots.replace (initial c) (fun _ => x) k) := by
+  apply Array.toList_inj.mp
+  simp only [slice,row,ComputedPivots.row,Rectangle.display,SpanRows.values,
+    List.toList_toArray,Array.toList_map,List.map_map]
+  apply List.map_congr_left
+  intro a _
+  simp only [Function.comp_apply]
+  cases pin : a.value with
+  | some z => exact SpanRows.eval_constant z x
+  | none =>
+    by_cases here : (owners d).owner a.origin = k <;>
+      simp [here,heap,AffinePivots.replace,SpanRows.eval_constant]
+
+private theorem address {i : Nat} {a} (slot : d.args[i]? = some a) (c r) :
+    (row d c r)[i]? = some (a.value.getD (heap d c r a.origin)) :=
+  ComputedPivots.at_slot slot _
+
+private theorem combine (scope : d.query.Scoped) (c : Deck) (r : Assignment) :
+    assemble d.query (owners d) (fun k => SpanRows.values (slice d c k).fields (r k)) =
+      row d c r := by
+  apply Array.ext (by simp [assemble,row,ComputedPivots.row,Application.query,Rectangle.display])
+  intro i _ right
+  have inside : i < d.args.size := by
+    simpa [row,ComputedPivots.row,Rectangle.display] using right
+  have slot := Array.getElem?_eq_getElem inside
+  have same : (owners d).owner i = (owners d).owner d.args[i].origin := owner_origin scope slot
+  simp only [assemble,Array.getElem_map,Array.getElem_range,local_row,address slot]
+  rw [← Option.some.injEq,← Array.getElem?_eq_getElem right,address slot]
+  simp [heap,AffinePivots.replace,same]
+
+theorem source (parsed : Application.parse src all = some d) (ok : Checked d c)
+    {vs} (member : Image d c vs) : d.Realizes vs := by
+  obtain ⟨r,inside,rfl⟩ := member
+  have scope := Application.wellScoped (Application.legal parsed).2
+  rw [← combine scope]
+  apply (Application.realizes_iff parsed).mp
+  apply assemble_by scope (AnswerSupport.Components.independent scope ok.live)
+  intro k mem
+  have one := QuadraticRanks.source parsed (ok.lines k mem)
+    (vs:=SpanRows.values (slice d c k).fields (r k)) ⟨r k,inside k mem,rfl⟩
+  exact restrict ((Application.realizes_iff parsed).mpr one)
+
+theorem single (scope : d.query.Scoped) (c r k) :
+    ReplayBudget.single d.query (owners d) (seed d c) k (row d c r) =
+      SpanRows.values (slice d c k).fields (r k) := by
+  rw [local_row]
+  apply Array.ext (by simp [ReplayBudget.single,assemble,row,ComputedPivots.row,
+    Application.query,Rectangle.display])
+  intro i _ right
+  have inside : i < d.args.size := by
+    simpa [row,ComputedPivots.row,Rectangle.display] using right
+  have slot := Array.getElem?_eq_getElem inside
+  have same : (owners d).owner i = (owners d).owner d.args[i].origin := owner_origin scope slot
+  simp only [ReplayBudget.single,assemble,Array.getElem_map,Array.getElem_range,seed]
+  rw [← Option.some.injEq,← Array.getElem?_eq_getElem right,address slot]
+  by_cases here : (owners d).owner d.args[i].origin = k <;>
+    simp [address slot,heap,AffinePivots.replace,here,same]
+
+-- Compile each owner on its own source atoms. Missing owners are
+-- never read by checked requests, including hidden occurrences.
+private def gather (d : Application) : List Nat → Option Deck
+  | [] => some (fun _ => (#[],[]))
+  | k::ks => do
+    let piece ← PolynomialSupport.compile (freeze d.query (owners d) k)
+    let tail ← gather d ks
+    return fun i => if i = k then piece else tail i
+
+def generate (d : Application) : Option Deck := do
+  let c ← gather d (active d)
+  guard (check d c)
+  return c
+
+private theorem local_compile {ks : List Nat} (built : gather d ks = some c) :
+    ∀ k ∈ ks, PolynomialSupport.compile (freeze d.query (owners d) k) = some (c k) := by
+  induction ks generalizing c with
+  | nil => simp
+  | cons j ks ih =>
+    simp [gather,Option.bind_eq_some_iff] at built
+    obtain ⟨fields,runs,eq,tail,more,rfl⟩ := built
+    intro k mem
+    by_cases h : k = j
+    · simpa [h] using eq
+    · simpa [h] using ih more k ((List.mem_cons.mp mem).resolve_left h)
+
+theorem owned {i} (scope : d.query.Scoped) (slot : i ∈ ComputedPivots.ids d) :
+    (owners d).owner i ∈ active d := by
+  obtain ⟨arg,member,_,rfl⟩ := ComputedPivots.free_iff.mp slot
+  obtain ⟨_,origin,_⟩ := scope.origin arg member
+  exact key_mem (Array.getElem?_eq_some_iff.mp origin).choose
+
+-- The access default in field is unreachable for every live source
+-- slot, including an alias whose canonical position occurs elsewhere.
+theorem present {i} (scope : d.query.Scoped) (ok : Checked d c)
+    (slot : i ∈ ComputedPivots.ids d) :
+    (c ((owners d).owner i)).1[i]? = some (field d c i) := by
+  have size := ok.width _ (owned scope slot)
+  obtain ⟨a,member,_,rfl⟩ := ComputedPivots.free_iff.mp slot
+  obtain ⟨_,origin,_⟩ := scope.origin a member
+  have inside : a.origin < (c ((owners d).owner a.origin)).1.size := by
+    rw [size]
+    exact (Array.getElem?_eq_some_iff.mp origin).choose
+  simp [field,inside]
+
+structure Exact (d : Application) (c : Deck) : Prop extends Checked d c where
+  covers : ∀ vs, d.Realizes vs → Image d c vs
+
+-- Supply comes from the checked equations and recovered inverse
+-- windows of each part. No completeness of an opaque filter is needed.
+theorem generated (parsed : Application.parse src all = some d)
+    (hit : generate d = some c) : Exact d c := by
+  simp [generate,guard,Option.bind_eq_some_iff] at hit
+  obtain ⟨built,ready⟩ := hit
+  have ok := checked ready
+  have scope := Application.wellScoped (Application.legal parsed).2
+  have independent := AnswerSupport.Components.independent scope ok.live
+  refine ⟨ok,?_⟩
+  intro vs realized
+  have stmt := (Application.realizes_iff parsed).mpr realized
+  have localRow (k : Nat) (mem : k ∈ active d) :
+      ∃ x ∈ RankedRuns.values (c k).2,
+        ∀ i, (owners d).owner i = k → (SpanRows.values (c k).1 x)[i]? = vs[i]? := by
+    obtain ⟨b,valid,same⟩ := freeze_ok scope independent k stmt
+    have rows := (PolynomialSupport.compile_ok (local_compile built k mem)).2.2.2
+    obtain ⟨x,inside,rfl⟩ := (rows b).mp valid
+    exact ⟨x,inside,same⟩
+  let r (k : Nat) := if h : k ∈ active d then Classical.choose (localRow k h) else 0
+  have bound (k) (mem : k ∈ active d) :
+      r k ∈ RankedRuns.values (c k).2 ∧
+        ∀ i, (owners d).owner i = k → (SpanRows.values (c k).1 (r k))[i]? = vs[i]? := by
+    simpa only [r,dif_pos mem] using Classical.choose_spec (localRow k mem)
+  refine ⟨r,fun k h => (bound k h).1,?_⟩
+  rw [← ComputedPivots.restore stmt]
+  apply ComputedPivots.same_row
+  apply List.map_congr_left
+  intro i member
+  have read := (bound _ (owned scope member)).2 i rfl
+  rw [SpanRows.values,Array.getElem?_map,present scope ok member,Option.map_some] at read
+  simp only [heap,←read,Option.getD_some]
+
+theorem exact_iff (parsed : Application.parse src all = some d) (ok : Exact d c)
+    (vs : Array Int) : Image d c vs ↔ d.Realizes vs :=
+  ⟨source parsed ok.toChecked,ok.covers vs⟩
+
+#print axioms present
+#print axioms checked
+#print axioms source
+#print axioms generated
+#print axioms exact_iff
+end No.QuadraticProduct

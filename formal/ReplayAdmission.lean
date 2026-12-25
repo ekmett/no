@@ -104,7 +104,7 @@ private theorem probe_success (parsed : Application.parse src all = some d)
   intro vs probe
   obtain ⟨x,inside,rfl⟩ := List.mem_map.mp probe
   exact passes _ (legal_value parsed built checked base found
-    (RunProfiles.legal inside))
+    (ReplayBudget.legal inside))
 
 private theorem first
     (parsed : Application.parse src all = some d)

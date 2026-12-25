@@ -1,4 +1,5 @@
 import ReplayBudget
+import QuadraticReplay
 
 /- One run search per independent root. Vary that root against a
    common seed, keep the most expensive probe, then assemble all
@@ -8,8 +9,33 @@ open SignedText
 open AnswerPhases (Shape Program)
 open AnswerSupport.Components
 
+-- Keep the affine search for a linear row. Otherwise each field
+-- contributes a possible interior turn before its profile transitions.
+def points (d : Application) (l : AffineLine.Line) :=
+  if l.fields.all (fun f => f.y == 0) then
+    RunProfiles.probes l.runs (ComputedLine.profile d l #[])
+  else QuadraticProfiles.probes l.runs (QuadraticProfiles.cells d l #[])
+
+theorem legal {d l x} (hit : x ∈ points d l) : x ∈ RankedRuns.values l.runs := by
+  unfold points at hit
+  split at hit
+  · exact RunProfiles.legal hit
+  · exact QuadraticProfiles.legal hit
+
+private theorem representative {l : AffineLine.Line} (d : Application)
+    (normal : RankedRuns.Normal l.runs) {x} (inside : x ∈ RankedRuns.values l.runs) :
+    ∃ y ∈ points d l, ComputedLine.profile d l #[] x = ComputedLine.profile d l #[] y := by
+  unfold points
+  split
+  · next linear =>
+    have affine : ∀ f ∈ l.fields, f.y = 0 := by
+      simpa only [Array.all_eq_true_iff_forall_mem,beq_iff_eq] using linear
+    exact RunProfiles.representative normal (ComputedLine.convex d affine (by simp)) inside
+  · obtain ⟨y,hit,_,shape⟩ := QuadraticProfiles.coverage normal inside d #[]
+    exact ⟨y,hit,shape⟩
+
 def probes (d : Application) (l : AffineLine.Line) :=
-  (RunProfiles.probes l.runs (ComputedLine.profile d l #[])).map (SpanRows.values l.fields)
+  (points d l).map (SpanRows.values l.fields)
 
 -- Each line is written in full source coordinates. The arithmetic
 -- planner must cover the possible replacements by its legal runs.
@@ -17,7 +43,6 @@ def probes (d : Application) (l : AffineLine.Line) :=
 structure Covers (d : Application) (p : Partition) (seed : Array Int)
     (k : Nat) (l : AffineLine.Line) : Prop where
   normal : RankedRuns.Normal l.runs
-  linear : ∀ f ∈ l.fields, f.y = 0
   covered : ∀ vs, d.Realizes vs → ∃ x ∈ RankedRuns.values l.runs,
     single d.query p seed k vs = SpanRows.values l.fields x
   checked : ∀ vs ∈ probes d l,
@@ -86,8 +111,7 @@ theorem Covers.best (base : d.Realizes seed) (axis : Covers d p seed k l) (s b) 
   refine ⟨(fixed _ hit).1,(fixed _ hit).2,?_⟩
   intro vs valid
   obtain ⟨x,inside,view⟩ := axis.covered vs valid
-  obtain ⟨y,probe,eq⟩ := RunProfiles.representative axis.normal
-    (ComputedLine.convex d axis.linear (extra:=#[]) (by simp)) inside
+  obtain ⟨y,probe,eq⟩ := representative d axis.normal inside
   rw [view,cost,ComputedReplay.same_trace eq s b]
   exact bounds _ (List.mem_cons_of_mem _ (List.mem_map_of_mem probe))
 
@@ -203,11 +227,7 @@ theorem from_roots {f : Forest} {s limit}
       ∃ u, row d.query f u = vs ∧ u k ∈ RankedRuns.values l.runs)
     (checked : ∀ vs ∈ probes d l, (ComputedReplay.replay d s limit vs).result.isSome = true) :
     Covers d p (row d.query f r) k l := by
-  refine ⟨normal,?_,?_,?_⟩
-  · intro a h
-    rw [line,fields] at h
-    obtain ⟨b,_,rfl⟩ := Array.mem_map.mp h
-    split <;> first | rfl | split <;> rfl
+  refine ⟨normal,?_,?_⟩
   · intro vs legal
     obtain ⟨u,rfl,mem⟩ := cover vs legal
     exact ⟨u k,mem,by rw [line,root_row (q:=d.query) owner]⟩

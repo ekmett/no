@@ -570,45 +570,53 @@ private theorem fresh (seen spine) :
     (coordinates seen spine).Nodup ∧ ∀ i ∈ coordinates seen spine, i ∉ seen := by
   simpa [coordinates] using fresh_axes id seen spine
 
--- Only an unseen free coordinate can decide a lexicographic comparison.
+-- Only the first visible occurrence must distinguish values of an
+-- axis. Later occurrences can be noninjective functions of that value.
 theorem pivot_lt (axis : Nat → Nat) (spine : List Arg) (x y : Nat → Int)
-    (same : Nat → Prop) (agreeAt : ∀ i, x i = y i ↔ same (axis i)) :
+    (same : Nat → Prop) (shared : ∀ i, same (axis i) → x i = y i)
+    (detect : ∀ i ∈ pivots axis [] spine, x i = y i → same (axis i)) :
     display spine x < display spine y ↔
       (pivots axis [] spine).map x < (pivots axis [] spine).map y := by
   suffices ∀ seen, (∀ i ∈ seen, same i) →
+      (∀ i ∈ pivots axis seen spine, x i = y i → same (axis i)) →
       (display spine x < display spine y ↔
         (pivots axis seen spine).map x < (pivots axis seen spine).map y) from
-    this [] (by simp)
+    this [] (by simp) detect
+  clear detect
   induction spine with
   | nil => simp [display,pivots]
   | cons a as ih =>
-    intro seen agree
-    rw [pivots]
+    intro seen agree detects
+    rw [pivots] at detects ⊢
     change a.value.getD (x a.origin) :: display as x <
       a.value.getD (y a.origin) :: display as y ↔ _
     cases pin : a.value with
-    | some v => simp [ih seen agree]
+    | some v =>
+      simp [pin] at detects
+      simp [ih seen agree detects]
     | none =>
       by_cases h : axis a.origin ∈ seen
-      · simp [h,(agreeAt _).mpr (agree _ h),ih seen agree]
-      · simp only [h,decide_false,Bool.false_or,Option.isSome_none,
+      · simp [pin,h] at detects
+        simp [h,shared _ (agree _ h),ih seen agree detects]
+      · simp [pin,h] at detects
+        simp only [h,decide_false,Bool.false_or,Option.isSome_none,
           Bool.false_eq_true,if_false,List.map_cons,Option.getD_none,List.cons_lt_cons_iff]
         have tail (eq : x a.origin = y a.origin) :=
-          ih (axis a.origin::seen) (List.forall_mem_cons.mpr ⟨(agreeAt _).mp eq,agree⟩)
+          ih (axis a.origin::seen) (List.forall_mem_cons.mpr ⟨detects.1 eq,agree⟩) detects.2
         exact or_congr_right (and_congr_right tail)
 
 theorem display_lt (spine : List Arg) (x y : Nat → Int) :
     display spine x < display spine y ↔
       (coordinates [] spine).map x < (coordinates [] spine).map y :=
-  pivot_lt id spine x y (fun i => x i = y i) (fun _ => .rfl)
+  pivot_lt id spine x y (fun i => x i = y i) (fun _ h => h) (fun _ _ h => h)
 
 -- The default is outside the assigned slots. fill_ok proves that every
 -- read of an assigned slot returns its corresponding digit.
-private def fill : List Nat → Key → Nat → Int
+def fill : List Nat → Key → Nat → Int
   | i::is, x::xs, j => if i = j then x else fill is xs j
   | _, _, _ => 0
 
-private theorem fill_ok {is : List Nat} {xs : Key} (nd : is.Nodup)
+theorem fill_ok {is : List Nat} {xs : Key} (nd : is.Nodup)
     (length : xs.length = is.length) : is.map (fill is xs) = xs := by
   induction is generalizing xs with
   | nil => simp at length; simp [length]

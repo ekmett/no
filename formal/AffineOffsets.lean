@@ -12,13 +12,16 @@ open AnswerSupport.Components (Partition assemble keys)
 def replace (seed wanted : Assignment) (k i : Nat) :=
   if i = k then wanted i else seed i
 
-private theorem offsets {f : Forest} {ps : List Nat} {box : Box}
-    (sorted : Rectangle.Sorted box) (distinct : (ps.map f.root).Nodup)
+def access (axis : Nat → Nat) (read : Nat → Int → Int) (r : Assignment) (i : Nat) :=
+  read i (r (axis i))
+
+theorem offsets (axis : Nat → Nat) (read : Nat → Int → Int) {ps : List Nat} {box : Box}
+    (sorted : Rectangle.Sorted box) (distinct : (ps.map axis).Nodup)
     {seed wanted : Assignment} {amount : Nat → Nat}
-    (first : Rectangle.rank box (ps.map (f.lift seed)) = some 0)
-    (one : ∀ k ∈ ps.map f.root,
-      Rectangle.rank box (ps.map (f.lift (replace seed wanted k))) = some (amount k)) :
-    Rectangle.rank box (ps.map (f.lift wanted)) = some ((ps.map f.root).map amount).sum := by
+    (first : Rectangle.rank box (ps.map (access axis read seed)) = some 0)
+    (one : ∀ k ∈ ps.map axis,
+      Rectangle.rank box (ps.map (access axis read (replace seed wanted k))) = some (amount k)) :
+    Rectangle.rank box (ps.map (access axis read wanted)) = some ((ps.map axis).map amount).sum := by
   induction ps generalizing box with
   | nil =>
     cases box with
@@ -35,23 +38,23 @@ private theorem offsets {f : Forest} {ps : List Nat} {box : Box}
       obtain rfl : j = 0 := by omega
       have product : Rectangle.width box * d = 0 := by omega
       obtain rfl := (Nat.mul_eq_zero.mp product).resolve_left (by omega)
-      have head := one _ (List.mem_cons_self (a:=f.root i))
-      have fixed : ps.map (f.lift (replace seed wanted (f.root i))) = ps.map (f.lift seed) := by
+      have head := one _ (List.mem_cons_self (a:=axis i))
+      have fixed : ps.map (access axis read (replace seed wanted (axis i))) = ps.map (access axis read seed) := by
         apply List.map_congr_left
         intro t h
-        have diff : f.root t ≠ f.root i := fun eq => fresh (eq ▸ List.mem_map_of_mem h)
-        simp [Forest.lift,replace,diff]
-      have switched : f.lift (replace seed wanted (f.root i)) i = f.lift wanted i := by
-        simp [Forest.lift,replace]
+        have diff : axis t ≠ axis i := fun eq => fresh (eq ▸ List.mem_map_of_mem h)
+        simp [access,replace,diff]
+      have switched : access axis read (replace seed wanted (axis i)) i = access axis read wanted i := by
+        simp [access,replace]
       rw [List.map_cons,switched,fixed] at head
       obtain ⟨digit,idx,number,still,weight⟩ := (Rectangle.rank_cons sorted ..).mp head
       obtain rfl := Option.some.inj (still.symm.trans low)
-      have smaller : ∀ k ∈ ps.map f.root,
-          Rectangle.rank box (ps.map (f.lift (replace seed wanted k))) = some (amount k) := by
+      have smaller : ∀ k ∈ ps.map axis,
+          Rectangle.rank box (ps.map (access axis read (replace seed wanted k))) = some (amount k) := by
         intro k member
-        have different : f.root i ≠ k := fun same => fresh (same.symm ▸ member)
-        have high : f.lift (replace seed wanted k) i = f.lift seed i := by
-          simp [Forest.lift,replace,different]
+        have different : axis i ≠ k := fun same => fresh (same.symm ▸ member)
+        have high : access axis read (replace seed wanted k) i = access axis read seed i := by
+          simp [access,replace,different]
         have test := one k (List.mem_cons_of_mem _ member)
         rw [List.map_cons,high] at test
         obtain ⟨m,n,hit,done,eq⟩ := (Rectangle.rank_cons sorted ..).mp test
@@ -69,7 +72,8 @@ theorem sum_rank {f t args box seed wanted amount}
     total < Rectangle.width box ∧ select f args box total = some (display args (f.lift wanted)) := by
   simp only [rank_display] at zero one
   have sorted := (axes_ok built).1
-  have joined := offsets sorted (Rectangle.fresh_axes ..).1 zero one
+  have joined := offsets (f.root) (fun i => (f.view i).eval) sorted
+    (Rectangle.fresh_axes ..).1 zero one
   refine ⟨Rectangle.rank_lt sorted joined,(rank_iff built ..).mp ?_⟩
   rwa [rank_display]
 
@@ -84,9 +88,9 @@ open ReplayBudget (single winner)
 def owners (d : Application) (f : Forest) :=
   (Rectangle.pivots f.root [] (spine d)).map f.root
 
-private theorem one_slot (d f seed rows k) :
-    single d.query (partition d f) seed k (assemble d.query (partition d f) rows) =
-      single d.query (partition d f) seed k (rows k) := by
+theorem one_slot (d : Application) (p : AnswerSupport.Components.Partition) (seed rows k) :
+    single d.query p seed k (assemble d.query p rows) =
+      single d.query p seed k (rows k) := by
   apply Array.ext (by simp [single,assemble])
   intro i h _
   have bound : i < d.query.args.size := by simpa [single,assemble] using h

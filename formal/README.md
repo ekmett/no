@@ -2648,6 +2648,36 @@ pins. `independent` checks that each source comparison reads free slots
 from a single class for the replay-cost calculation. These proofs leave
 Rust dispatch and LF elaboration separate.
 
+#### Ranking independent polynomial components
+
+[QuadraticProduct.lean](QuadraticProduct.lean) starts from the original
+signed source incidence graph. Each arithmetic test belongs to the
+owner of all its free inputs, including hidden aliases. Fixed literals
+retain their values without connecting owners. A constant-only test
+still goes to one part. For local compilation, `freeze_ok` proves that
+zeroing the free slots outside this part preserves every satisfying
+assignment on the part itself. Every full row must still satisfy the
+original query.
+
+The first unpinned displayed field in each component is its coordinate.
+The checker requires that field to be the identity polynomial and
+every component to have a public pivot. It varies one coordinate at a
+time against a common reference row and checks those full rows on the
+supplied integer spans. The source generator derives the fields and
+spans by [polynomial compilation](PolynomialSupport.lean) on each
+part, proving coverage in addition to validity. A leading square with
+an undetermined private sign cannot pass this procedure.
+
+[QuadraticOrder.lean](QuadraticOrder.lean) uses the pivots in display
+order. For example, with fields `x, 100 − x², y, 100 − y²`, the second
+field need not distinguish `x` from `−x`. Equal first fields already
+fix its value. A rank reconstructs all original coordinates from the
+two digits, and the inverse compares the entire displayed tuple.
+`supported` describes a supplied image. `full` covers all source
+answers after successful generation. These results concern the
+decoded signed fragment. They do not establish that the Rust producer
+queue finds every polynomial accepted by this compiler.
+
 #### Ranking one correlated group
 
 [AffineSampler.lean](AffineSampler.lean) takes alternative scalar queries,
@@ -3054,7 +3084,10 @@ requires aliases to share an owner and the unpinned operands of each
 atom to share its assigned class. Fixed arguments retain their values.
 
 [ReplayProbes.lean](ReplayProbes.lean) computes those maxima using
-one-dimensional sign and decimal profiles. `from_roots` requires
+one-dimensional sign and decimal profiles. Affine rows keep the
+single monotone scan. For nonlinear rows each field contributes its
+own vertex and transitions along the two monotone halves.
+`from_roots` requires
 a necessary enclosure of the source rows by the supplied affine views
 and checks the actual probe replays. `admitted` proves that all legal
 rows pass exactly when the joint maximum is strictly below the budget.
@@ -3089,6 +3122,14 @@ preserves the projected domains. Therefore every probe is a legal
 source row. Requiring a successful inspection and a charge strictly
 below the allowance then gives exactly the decision obtained by
 reading every generated certificate.
+
+[QuadraticAdmission.lean](QuadraticAdmission.lean) uses the same sum of
+offsets for independent polynomial rows. Each component can have a
+different interior maximum, including one caused only by a hidden
+input crossing a decimal boundary. `peak_rank` proves that the combined
+rank issues the complete row at the joint charge. `text_iff` relates
+the strict threshold to every generated certificate for the supplied
+reader visits.
 
 #### Ordering and displaying checked answers
 

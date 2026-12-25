@@ -25,7 +25,7 @@ def spine (d : Application) := d.args.toList.take d.arity
 theorem shown (d w) : (d.shown (row d w)).toList = display (spine d) w := by
   simp [row,spine,Application.shown,display,List.extract]
 
-private theorem at_slot {d : Application} {i : Nat} {a} (hit : d.args[i]? = some a)
+theorem at_slot {d : Application} {i : Nat} {a} (hit : d.args[i]? = some a)
     (w : Assignment) :
     (row d w)[i]? = some (a.value.getD (w a.origin)) := by
   simp [row,display,hit]
@@ -36,7 +36,7 @@ private theorem read_free {d : Application} (scope : d.query.Scoped) (w : Assign
   obtain ⟨b,hit,id,pin⟩ := scope.origin a h
   simp [at_slot (d := d) hit,id,pin,free]
 
-private theorem restore {d : Application} {a} (stmt : Statement d.query a) :
+theorem restore {d : Application} {a} (stmt : Statement d.query a) :
     row d (fun i => a[i]?.getD 0) = a := by
   have size : d.args.size = a.size := stmt.1
   apply Array.ext (by simp [row,display,size])
@@ -281,7 +281,7 @@ theorem canonical {src all d f box} (parsed : Application.parse src all = some d
 
 -- Binding the free origins fixes every source slot, including literals
 -- and repeated occurrences in the private input list.
-private theorem same_row {d : Application} {v w} (same : (ids d).map v = (ids d).map w) :
+theorem same_row {d : Application} {v w} (same : (ids d).map v = (ids d).map w) :
     row d v = row d w := by
   unfold row display
   apply congrArg List.toArray

@@ -153,19 +153,20 @@ private theorem at_root (f : Forest) (r s : Assignment) (i : Nat) :
 theorem lex (f : Forest) (args : List Arg) (r s : Assignment) :
     display args (f.lift r) < display args (f.lift s) ↔
       (pivots f.root [] args).map (f.lift r) < (pivots f.root [] args).map (f.lift s) :=
-  Rectangle.pivot_lt _ _ _ _ (fun k => r k = s k) (at_root f r s)
+  Rectangle.pivot_lt _ _ _ _ (fun k => r k = s k)
+    (fun i => (at_root f r s i).mpr) (fun i _ => (at_root f r s i).mp)
 
 -- Read only the public pivots from a proposed key. The complete display
 -- is checked again below, including literals and every other occurrence.
-private def digits (f : Forest) (seen : List Nat) : List Arg → Key → Key
+def digits (axis : Nat → Nat) (seen : List Nat) : List Arg → Key → Key
   | a::as, x::xs =>
-    if a.value.isSome || f.root a.origin ∈ seen then digits f seen as xs
-    else x :: digits f (f.root a.origin::seen) as xs
+    if a.value.isSome || axis a.origin ∈ seen then digits axis seen as xs
+    else x :: digits axis (axis a.origin::seen) as xs
   | _, _ => []
 
-private theorem digits_display (f : Forest) (seen : List Nat) (args : List Arg)
-    (w : Assignment) : digits f seen args (display args w) =
-      (pivots f.root seen args).map w := by
+theorem digits_display (axis : Nat → Nat) (seen : List Nat) (args : List Arg)
+    (w : Assignment) : digits axis seen args (display args w) =
+      (pivots axis seen args).map w := by
   induction args generalizing seen with
   | nil => rfl
   | cons a as ih =>
@@ -184,7 +185,7 @@ def select (f : Forest) (args : List Arg) (box : Box) (i : Nat) :=
   (issue f args box i).map (display args)
 
 def rank (f : Forest) (args : List Arg) (box : Box) (key : Key) : Option Nat := do
-  let xs := digits f [] args key
+  let xs := digits f.root [] args key
   guard (display args (readback f args xs) = key)
   Rectangle.rank box xs
 
@@ -214,7 +215,7 @@ theorem rank_iff {f t args box} (bounded : axes f t args = some box) (key i) :
 -- The public key determines the original slots, in any requested order.
 -- This covers hidden inputs and repeated slots as well as public outputs.
 theorem recover {f args ids} (seen : Visible f args ids) (r : Assignment) :
-    ids.map (readback f args (digits f [] args (display args (f.lift r)))) =
+    ids.map (readback f args (digits f.root [] args (display args (f.lift r)))) =
       ids.map (f.lift r) := by
   rw [digits_display]
   let ps := pivots f.root [] args
@@ -262,7 +263,7 @@ theorem issue_ok (i : Nat) :
 
 include cover seen in
 theorem original {w : Assignment} (ok : Satisfies steps ids d w) :
-    ids.map (readback F args (digits F [] args (display args w))) = ids.map w := by
+    ids.map (readback F args (digits (F).root [] args (display args w))) = ids.map w := by
   obtain ⟨_,r,_,_,rfl⟩ := (reconstruct cover d w).mp ok
   exact recover seen r
 

@@ -31,11 +31,6 @@ def schedule (d : Application) (f : Forest) (box : Box) (seed : Array Int) (k : 
 variable {d : Application} {f : Forest} {box : Box} {i k : Nat}
     {a : Axis} {seed : Array Int} {src : String} {all : Bool}
 
-private theorem linear (d f seed i) : ∀ e ∈ columns d f seed i, e.y = 0 := by
-  intro e h
-  obtain ⟨j,_,rfl⟩ := Array.mem_mapIdx.mp h
-  split <;> first | rfl | split <;> rfl
-
 theorem pivot_row (d f seed i r) :
     SpanRows.values (columns d f seed i) (f.lift r i) =
       single d.query (partition d f) seed (f.root i) (row d (f.lift r)) := by
@@ -127,7 +122,7 @@ theorem covers {s limit} (parsed : Application.parse src all = some d)
     exact beq_iff_eq.mp exact
   rw [schedule,found] at tests ⊢
   refine ⟨(AffinePivots.axes_ok axes).1 _ (List.of_mem_zip m).2,
-    linear d f seed i,fun vs h => projected parsed built found seed h,?_⟩
+    fun vs h => projected parsed built found seed h,?_⟩
   intro vs hit
   have good := List.all_eq_true.mp tests vs hit
   obtain ⟨x,_,rfl⟩ := List.mem_map.mp hit

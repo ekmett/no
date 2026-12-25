@@ -357,6 +357,70 @@ theorem independent (scope : q.Scoped) (nonempty : keys q (partition q) ≠ []) 
     Independent q (partition q) :=
   ⟨owner_origin scope,port_owner scope,fun t _ => tag_mem nonempty t⟩
 
+
+-- A local producer pass pins unrelated free variables to zero. Keep the
+-- original indices and every source literal. In particular a constant
+-- test is retained in precisely the part selected by its tag.
+private def inactive (p : Partition) (k : Nat) (a : Arg) :=
+  a.value.isNone && p.owner a.origin != k
+
+def freeze (q : Query) (p : Partition) (k : Nat) : Query :=
+  {part q p k with args := q.args.map (fun a =>
+    if inactive p k a then {a with value := some 0} else a)}
+
+theorem freeze_ok {p : Partition} (scope : q.Scoped) (separate : Independent q p)
+    (k : Nat) (stmt : Statement q a) :
+    ∃ b, Statement (freeze q p k) b ∧ ∀ i, p.owner i = k → b[i]? = a[i]? := by
+  let b := q.args.mapIdx fun j x => if inactive p k x then 0 else a[j]?.getD 0
+  have read {i : Nat} {x} (slot : q.args[i]? = some x) :
+      b[i]? = if inactive p k x then some 0 else a[i]? := by
+    obtain ⟨lt,rfl⟩ := Array.getElem?_eq_some_iff.mp slot
+    have bound : i < a.size := stmt.1 ▸ lt
+    by_cases h : inactive p k q.args[i] <;> simp [b,lt,bound,h]
+  have kept (i : Nat) (same : p.owner i = k) : b[i]? = a[i]? := by
+    cases hit : q.args[i]? with
+    | none =>
+      have out := Array.getElem?_eq_none_iff.mp hit
+      rw [Array.getElem?_eq_none (by simpa [b] using out),
+        Array.getElem?_eq_none (stmt.1 ▸ out)]
+    | some x => simp [read hit,inactive,← separate.aliases hit,same]
+  refine ⟨b,⟨by simp [freeze,b],?_,?_⟩,kept⟩
+  · rintro ⟨x,v⟩ member
+    obtain ⟨j,m⟩ := Array.mem_iff_getElem?.mp member
+    obtain ⟨arg,w⟩ := Array.getElem?_zip_eq_some.mp m
+    simp only [freeze,Array.getElem?_map] at arg
+    obtain ⟨y,hit,rfl⟩ := Option.map_eq_some_iff.mp arg
+    obtain ⟨z,hz,eq,pin⟩ := scope.origin y (Array.mem_of_getElem? hit)
+    have same : inactive p k z = inactive p k y := by simp [inactive,eq,pin]
+    rw [read hit] at w
+    split at w
+    · next cut =>
+      cases w
+      simp [cut,read hz,same]
+    · next live =>
+      have before : (y,v) ∈ q.args.zip a :=
+        Array.mem_iff_getElem?.mpr ⟨j,Array.getElem?_zip_eq_some.mpr ⟨hit,w⟩⟩
+      simpa [live,read hz,same] using stmt.2.1 _ before
+  · intro t mem
+    obtain ⟨source,tag⟩ := Array.mem_filter.mp mem
+    have label : p.tag t = k := beq_iff_eq.mp tag
+    have agree (j : Nat) (seen : j ∈ reads t.left ++ reads t.right) (lt : j < q.args.size) :
+        b[j]? = a[j]? := by
+      have slot := Array.getElem?_eq_getElem lt
+      cases pin : q.args[j].value with
+      | some v => simp [read slot,inactive,pin]
+      | none =>
+        have live : q.args[j].origin ∈ ports q t := by
+          rw [ports_eq]
+          exact List.mem_filterMap.mpr ⟨j,seen,by simp [origin,free,slot,pin]⟩
+        exact kept j ((separate.aliases slot).trans ((separate.ports source live).trans label))
+    obtain ⟨l,r⟩ := scope.terms t source
+    rw [Atom.holds,eval_reads l (fun j h => agree j (List.mem_append_left _ h)),
+      eval_reads r (fun j h => agree j (List.mem_append_right _ h))]
+    exact stmt.2.2 _ source
+
+#print axioms freeze_ok
+
 theorem assemble_by {d} (scope : q.Scoped) (isolated : Independent q d)
     (valid : ∀ k ∈ keys q d, Statement (part q d k) (rows k)) :
     Statement q (assemble q d rows) := by
