@@ -64,8 +64,10 @@ impl Elab<'_> {
                 break;
             };
             let hole = self.fresh(head, slots.len() + 1);
+            // Classify the exposed family in every projection, including
+            // recursive fields and calls hidden behind a transparent alias.
             slots.push(Slot {
-                domain,
+                domain: self.k.whnf(domain)?,
                 variable: hole,
                 grade,
                 binder,
@@ -174,13 +176,14 @@ fn check_axis(k: &Kernel, family: Id) -> Result<(), String> {
 }
 
 impl Selection {
-    fn new(k: &Kernel, family: Id, dirs: Option<&[Direction]>) -> Result<Self, String> {
+    fn new(k: &mut Kernel, family: Id, dirs: Option<&[Direction]>) -> Result<Self, String> {
         let (inputs, split) = k.coverage_inputs(family, dirs)?;
         let mut axes = Vec::new();
         let mut ty = k.constant_type(family);
         let mut j = 0;
         while let Pi(_, domain, body, _) = k.node(ty) {
             if split.contains(&j) {
+                let domain = k.whnf(domain)?;
                 let input = k
                     .rigid_head(domain)
                     .ok_or("coverage needs a direct input family")?;
@@ -413,13 +416,12 @@ fn input_axes(
             )?;
             if matches!(names, Names::Indexed(_)) {
                 let family = e.k.rigid_head(head.result);
-                fields.extend(head.slots.into_iter().filter(|field| {
-                    let mut ty = field.domain;
-                    while let Pi(_, _, body, _) = e.k.node(ty) {
-                        ty = body;
+                for field in head.slots {
+                    let nested = e.k.clause(field.domain)?;
+                    if e.k.rigid_head(nested.result) == family {
+                        fields.push(field);
                     }
-                    e.k.rigid_head(ty) == family
-                }));
+                }
             }
         }
     }
@@ -514,6 +516,7 @@ pub fn outputs(k: &mut Kernel, name: &str) -> Result<String, String> {
             let Pi(_, domain, _, _) = e.k.node(ty) else {
                 return Err("missing output type".into());
             };
+            let domain = e.k.whnf(domain)?;
             let target =
                 e.k.rigid_head(domain)
                     .ok_or("expected a constructor family for the output")?;

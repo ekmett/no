@@ -365,6 +365,13 @@ struct Declaration {
     body: Option<Id>,
 }
 
+// Keep product domains in their original lexical prefixes. Unfolding a
+// result alias can expose new binders before the actual clause head.
+pub(crate) struct Clause {
+    pub(crate) slots: Vec<(Qty, Id, Binder)>,
+    pub(crate) result: Id,
+}
+
 #[derive(Clone)]
 pub struct Kernel {
     #[cfg(all(test, feature = "bench"))]
@@ -919,6 +926,59 @@ impl Kernel {
         self.global(name)
             .ok_or_else(|| format!("unknown LF name {}", name))
     }
+    fn clause_result(
+        &mut self,
+        mut ty: Id,
+        mut slot: impl FnMut(Qty, Id, Binder),
+    ) -> Result<Id, String> {
+        loop {
+            ty = self.whnf(ty)?;
+            let Pi(q, dom, cod, vis) = self.node(ty) else {
+                return Ok(ty);
+            };
+            slot(q, dom, vis);
+            ty = cod;
+        }
+    }
+
+    pub(crate) fn clause(&mut self, ty: Id) -> Result<Clause, String> {
+        let mut slots = Vec::new();
+        let result = self.clause_result(ty, |q, dom, vis| slots.push((q, dom, vis)))?;
+        Ok(Clause { slots, result })
+    }
+
+    // Static checks do not retain any syntax produced by conversion.
+    // Discard it on either outcome without refunding its cost.
+    fn inspect_clause(
+        &mut self,
+        ty: Id,
+        check: impl FnOnce(&mut Self, &Clause) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mark = self.mark();
+        let result = self.clause(ty).and_then(|mut clause| {
+            for (_, dom, vis) in &mut clause.slots {
+                if *vis == Binder::Arrow {
+                    *dom = self.whnf(*dom)?;
+                }
+            }
+            check(self, &clause)
+        });
+        self.discard_failed(mark);
+        result
+    }
+
+    fn inspect_signature(
+        &mut self,
+        mut check: impl FnMut(&mut Self, &str, &Clause) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for i in 0..self.decls.len() {
+            let decl = &self.decls[i];
+            let name = decl.name.clone();
+            self.inspect_clause(decl.ty, |k, clause| check(k, &name, clause))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn declare(&mut self, name: &str, ty: Id, value: Option<Id>) -> Result<Id, String> {
         if self.declared(name) {
             return Err(format!("duplicate LF name {}", name));
@@ -926,8 +986,12 @@ impl Kernel {
         if value.is_none() {
             self.check_frozen(name, ty)?;
         }
-        self.check_modes(name, ty)?;
-        self.check_worlds(name, ty)?;
+        if !self.modes.is_empty() || !self.worlds.is_empty() {
+            self.inspect_clause(ty, |k, clause| {
+                k.check_modes(name, clause)?;
+                k.check_worlds(name, clause)
+            })?;
+        }
         let id = self.push(Const);
         let name: Arc<str> = Arc::from(name);
         self.globals.insert(name.clone(), id);

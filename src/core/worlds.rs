@@ -1,6 +1,6 @@
 //! Regular LF contexts. A world is a set of permitted repeated
 //! telescope blocks. Check the context extensions of direct clauses.
-use super::{Binder, Id, Kernel, Local, Node::*, Qty, NAT, TYPE};
+use super::{Binder, Clause, Id, Kernel, Local, Node::*, Qty, NAT, TYPE};
 
 #[derive(Clone)]
 pub(super) struct Block {
@@ -59,7 +59,7 @@ impl Kernel {
     fn allowed(
         &mut self,
         prefix: &[Id],
-        fields: &[(Qty, Id)],
+        fields: &[(Qty, Id, Binder)],
         blocks: &[usize],
     ) -> Result<bool, String> {
         let mut reached = vec![false; fields.len() + 1];
@@ -76,7 +76,7 @@ impl Kernel {
                     }
                     let mark = self.mark();
                     let mut expected = NAT;
-                    for &(q, dom) in fields[start..end].iter().rev() {
+                    for &(q, dom, _) in fields[start..end].iter().rev() {
                         expected = self.push(Pi(q, dom, expected, Binder::Arrow));
                     }
                     let result = crate::elab::match_block(
@@ -98,16 +98,8 @@ impl Kernel {
         Ok(reached[fields.len()])
     }
 
-    pub(super) fn check_worlds(&mut self, name: &str, mut ty: Id) -> Result<(), String> {
-        if self.worlds.is_empty() {
-            return Ok(());
-        }
-        let mut domains = Vec::new();
-        while let Pi(_, a, b, vis) = self.node(ty) {
-            domains.push((a, vis));
-            ty = b;
-        }
-        let Some(head) = self.rigid_head(ty) else {
+    pub(super) fn check_worlds(&mut self, name: &str, clause: &Clause) -> Result<(), String> {
+        let Some(head) = self.rigid_head(clause.result) else {
             return Ok(());
         };
         let Some(world) = self.worlds.iter().find(|w| w.family == head).cloned() else {
@@ -115,17 +107,12 @@ impl Kernel {
         };
         let mut locals = Vec::new();
         let mut premise = 0;
-        for (a, vis) in domains {
+        for &(_, a, vis) in &clause.slots {
             if vis == Binder::Arrow {
                 premise += 1;
-                let mut body = a;
-                let mut fields = Vec::new();
-                while let Pi(q, t, b, _) = self.node(body) {
-                    fields.push((q, t));
-                    body = b;
-                }
+                let nested = self.clause(a)?;
                 let target = self
-                    .rigid_head(body)
+                    .rigid_head(nested.result)
                     .and_then(|p| self.worlds.iter().find(|w| w.family == p))
                     .cloned()
                     .ok_or_else(|| {
@@ -144,7 +131,7 @@ impl Kernel {
                         name, premise
                     ));
                 }
-                if !self.allowed(&locals, &fields, &target.blocks)? {
+                if !self.allowed(&locals, &nested.slots, &target.blocks)? {
                     return Err(format!(
                         "world error in {}: premise {} has an inadmissible context extension",
                         name, premise
@@ -202,14 +189,11 @@ impl Kernel {
         }
         let previous = self.worlds.len();
         self.worlds.extend(next);
-        for i in 0..self.decls.len() {
-            let d = &self.decls[i];
-            if let Err(error) = self.check_worlds(&d.name.clone(), d.ty) {
-                self.worlds.truncate(previous);
-                return Err(error);
-            }
+        let result = self.inspect_signature(|k, name, clause| k.check_worlds(name, clause));
+        if result.is_err() {
+            self.worlds.truncate(previous);
         }
-        Ok(())
+        result
     }
 }
 

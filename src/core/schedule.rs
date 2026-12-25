@@ -44,6 +44,7 @@ fn context(
         row(e.k, &tag, &indices, &mut levels(goal), text, names, true)?;
         let mut vars = HashMap::new();
         while let Pi(q, domain, body, _) = e.k.node(telescope) {
+            let domain = e.k.whnf(domain)?;
             let i = vars.len();
             row(
                 e.k,
@@ -74,29 +75,38 @@ struct Member {
 // The compact ground reader recovers one unindexed sort from the
 // output choices. Every term argument it prints is visible, and each
 // constructor field is an unrestricted subtree of that same sort.
-fn compact(k: &Kernel, members: &[Member], heads: &HashMap<Id, Vec<Id>>) -> bool {
+fn compact(
+    k: &mut Kernel,
+    members: &[Member],
+    heads: &HashMap<Id, Vec<Id>>,
+) -> Result<bool, String> {
     let Some(first) = members.first() else {
-        return false;
+        return Ok(false);
     };
     let sort = first.result;
-    heads.len() == members.len() + 1
-        && k.constant_type(sort) == TYPE
-        && members.iter().all(|m| {
+    if heads.len() != members.len() + 1
+        || k.constant_type(sort) != TYPE
+        || members.iter().any(|m| {
             m.goal
                 .slots
                 .iter()
-                .all(|s| s.domain == sort && s.binder != Binder::Implicit)
+                .any(|s| s.domain != sort || s.binder == Binder::Implicit)
         })
-        && heads[&sort].iter().all(|&id| {
-            let mut ty = k.constant_type(id);
-            while let Pi(Qty::Many, domain, body, Binder::Arrow | Binder::Named(_)) = k.node(ty) {
-                if domain != sort {
-                    return false;
-                }
-                ty = body;
+    {
+        return Ok(false);
+    }
+    for &id in &heads[&sort] {
+        let constructor = k.clause(k.constant_type(id))?;
+        if constructor.result != sort {
+            return Ok(false);
+        }
+        for (q, domain, binder) in constructor.slots {
+            if q != Qty::Many || binder == Binder::Implicit || k.whnf(domain)? != sort {
+                return Ok(false);
             }
-            ty == sort
-        })
+        }
+    }
+    Ok(true)
 }
 
 fn member(
@@ -154,6 +164,7 @@ fn member(
         writeln!(text, "field {level} {}{visibility}", field.grade.name()).unwrap();
         let mut ty = field.domain;
         while let Pi(q, dom, body, _) = e.k.node(ty) {
+            let dom = e.k.whnf(dom)?;
             let i = axis.levels.len();
             row(
                 e.k,
@@ -167,6 +178,7 @@ fn member(
             let x = e.fresh(m.family, i);
             axis.levels.insert(x, i);
             ty = e.k.subst(body, x)?;
+            ty = e.k.whnf(ty)?;
         }
         row(e.k, "domain", &[ty], &mut axis.levels, text, names, false)?;
     }
@@ -218,13 +230,21 @@ fn symbols(k: &Kernel, ids: HashMap<Id, usize>) -> Result<String, String> {
 // Block domains can mention indexed sorts and constructors that occur
 // nowhere in the rules. Include the sorts of those constructors too.
 // Keep the existing smaller projection outside the first-order grammar.
-fn open_signature(k: &Kernel, relation: Id, families: &BTreeSet<Id>) -> Option<BTreeSet<Id>> {
-    let blocks = k.schedule_blocks(relation, &[]).ok()?;
+fn open_signature(
+    k: &mut Kernel,
+    relation: Id,
+    families: &BTreeSet<Id>,
+) -> Result<Option<BTreeSet<Id>>, String> {
+    let blocks = k.schedule_blocks(relation, &[])?;
     let mut roots = families.clone();
     let mut terms = Vec::new();
     for (_, _, mut ty) in blocks {
         while let Pi(_, domain, body, _) = k.node(ty) {
-            roots.insert(k.rigid_head(domain)?);
+            let domain = k.whnf(domain)?;
+            let Some(head) = k.rigid_head(domain) else {
+                return Ok(None);
+            };
+            roots.insert(head);
             terms.push(domain);
             ty = body;
         }
@@ -241,16 +261,19 @@ fn open_signature(k: &Kernel, relation: Id, families: &BTreeSet<Id>) -> Option<B
                 terms.push(x);
             }
             Const if t != relation => {
-                let mut ty = k.constant_type(t);
-                while let Pi(_, _, body, _) = k.node(ty) {
-                    ty = body;
+                let ty = k.clause(k.constant_type(t))?.result;
+                if ty == TYPE {
+                    roots.insert(t);
+                } else if let Some(head) = k.rigid_head(ty) {
+                    roots.insert(head);
+                } else {
+                    return Ok(None);
                 }
-                roots.insert(if ty == TYPE { t } else { k.rigid_head(ty)? });
             }
-            _ => return None,
+            _ => return Ok(None),
         }
     }
-    k.frozen_closure(&roots)
+    Ok(k.frozen_closure(&roots))
 }
 
 // A single global symbol table identifies shared constructors. Member
@@ -291,7 +314,7 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
     // permit the ordinary coverage projection without a ground table.
     let open = !e.k.empty_world(relation);
     let schemas = if open {
-        open_signature(e.k, relation, &families)
+        open_signature(e.k, relation, &families)?
     } else {
         e.k.frozen_closure(&families)
     };
@@ -301,7 +324,11 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
     for (id, owner) in declarations {
         heads.get_mut(&owner).unwrap().push(id);
     }
-    let schemas = schemas.filter(|_| open || !compact(e.k, &members, &heads));
+    let schemas = if schemas.is_some() && !open && compact(e.k, &members, &heads)? {
+        None
+    } else {
+        schemas
+    };
     let mut names = Names::Indexed(HashMap::new());
     let mut text = String::new();
     let mut header = if outputs.len() > 1 {

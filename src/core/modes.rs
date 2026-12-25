@@ -1,7 +1,7 @@
 //! Static data flow for the short LF mode declaration. This analysis
 //! checks direct clauses. It neither reorders proof search nor asserts
 //! that every input is covered or that recursive calls terminate.
-use super::{Binder, Id, Kernel, Node::*, TYPE};
+use super::{Binder, Clause, Id, Kernel, Node::*, TYPE};
 use std::collections::{BTreeMap, HashSet};
 
 // Coordinates are in measure order, independent of the order of the
@@ -99,26 +99,18 @@ impl Kernel {
     fn clause_mode(
         &self,
         name: &str,
-        mut ty: Id,
+        clause: &Clause,
         mode: &Mode,
         order: Option<&Order>,
     ) -> Result<(), String> {
-        let mut premises = Vec::new();
-        let mut depth = 0;
-        while let Pi(_, a, b, vis) = self.node(ty) {
-            if vis == Binder::Arrow {
-                premises.push((depth, a));
-            }
-            depth += 1;
-            ty = b;
-        }
-        let (family, head) = self.mode_spine(ty);
+        let (family, head) = self.mode_spine(clause.result);
         if family != mode.family {
             return Ok(());
         }
         if head.len() != mode.args.len() {
             return Err(format!("mode arity mismatch in {}", name));
         }
+        let depth = clause.slots.len();
         let mut known = HashSet::new();
         let require = |x, d, known: &HashSet<usize>, part: &str| -> Result<(), String> {
             let mut needed = HashSet::new();
@@ -143,7 +135,12 @@ impl Kernel {
                 require(x, depth, &known, "input pattern")?;
             }
         }
-        for (i, (d, goal)) in premises.into_iter().enumerate() {
+        let premises = clause
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(d, &(_, goal, vis))| (vis == Binder::Arrow).then_some((d, goal)));
+        for (i, (d, goal)) in premises.enumerate() {
             let (p, args) = self.mode_spine(goal);
             let call = if p == family {
                 mode
@@ -219,20 +216,12 @@ impl Kernel {
         Ok(())
     }
 
-    fn clause_family(&self, mut t: Id) -> Id {
-        while let Pi(_, _, body, _) = self.node(t) {
-            t = body;
-        }
-        while let App(f, _) = self.node(t) {
-            t = f;
-        }
-        t
-    }
-
-    pub(super) fn check_modes(&self, name: &str, ty: Id) -> Result<(), String> {
-        let family = self.clause_family(ty);
+    pub(super) fn check_modes(&self, name: &str, clause: &Clause) -> Result<(), String> {
+        let Some(family) = self.rigid_head(clause.result) else {
+            return Ok(());
+        };
         if let Some(mode) = self.modes.iter().find(|m| m.family == family) {
-            self.clause_mode(name, ty, mode, self.descent_group(family))?
+            self.clause_mode(name, clause, mode, self.descent_group(family))?
         }
         Ok(())
     }
@@ -256,10 +245,20 @@ impl Kernel {
             } else {
                 Some(*next.next().ok_or("too few mode arguments")?)
             };
-            match dir {
-                Some(Input) => self.mode_vars(dom, args.len(), true, &mut inputs),
-                Some(Output) => self.mode_vars(dom, args.len(), true, &mut outputs),
-                _ => (),
+            let observed = match dir {
+                Some(Input) => Some(&mut inputs),
+                Some(Output) => Some(&mut outputs),
+                _ => None,
+            };
+            if let Some(vars) = observed {
+                // An alias can expose an index, permute it, or erase it.
+                // Only recover variables from the resulting domain.
+                let mark = self.mark();
+                let result = self
+                    .whnf(dom)
+                    .map(|t| self.mode_vars(t, args.len(), true, vars));
+                self.discard_failed(mark);
+                result?;
             }
             args.push(dir);
             ty = body;
@@ -294,9 +293,7 @@ impl Kernel {
             args: directions,
             explicit: positions,
         };
-        for decl in &self.decls {
-            self.clause_mode(&decl.name, decl.ty, &mode, None)?;
-        }
+        self.inspect_signature(|k, name, clause| k.clause_mode(name, clause, &mode, None))?;
         self.modes.push(mode);
         Ok(())
     }
@@ -388,13 +385,16 @@ impl Kernel {
         }
         // Validate the entire group before committing anything. The
         // signature's existing mark/rewind boundary is per directive.
-        for decl in &self.decls {
-            let family = self.clause_family(decl.ty);
+        self.inspect_signature(|k, name, clause| {
+            let Some(family) = k.rigid_head(clause.result) else {
+                return Ok(());
+            };
             if group.contains_key(&family) {
-                let mode = self.modes.iter().find(|m| m.family == family).unwrap();
-                self.clause_mode(&decl.name, decl.ty, mode, Some(&group))?;
+                let mode = k.modes.iter().find(|m| m.family == family).unwrap();
+                k.clause_mode(name, clause, mode, Some(&group))?;
             }
-        }
+            Ok(())
+        })?;
         self.orders.push(group);
         Ok(())
     }

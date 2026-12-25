@@ -500,6 +500,29 @@ def matrix_binding():
                 assert "cannot enumerate built-in arithmetic evidence" in run(
                     tool, *flags, source, reject=True)
 
+    # The recursive output x is fresh only if the call does not also
+    # require it as an input. A transparent return type used to bypass
+    # that check, producing the same matrix for the two signatures.
+    relation = """color : type. red : color. blue : color. r : color -> color -> type.
+        through : color -> color -> type = x y => r x y.
+        swapRed : r red blue. swapBlue : r blue red.
+        step : pi (0 x : color). r red x -> through red red."""
+    directives = "%mode r +X -Y. %worlds () (r _ _). %freeze color r."
+    source.write_text(relation + directives)
+    plan.write_text(run(no, "--output-coverage", "r", source))
+    run(lean, "--output-coverage", plan)
+    verify = ("--verify-output-coverage", "r", plan)
+    run(checker, *verify, source)
+    changed = replace(relation, "r red x ->", "r x x ->")
+    source.write_text(changed + directives)
+    for tool, flags in [(no, ("--output-coverage", "r")), (checker, verify)]:
+        assert "premise 1 input needs undetermined" in run(tool, *flags, source, reject=True)
+    proof = root / "typed"
+    proof.write_text("test = step blue swapRed.")
+    for signature in (relation, changed):
+        source.write_text(signature + "%synth test : r red red.")
+        run(checker, "--verify-proof", proof, source, reject=signature == changed)
+
 
 def source_binding():
     # A source projection commits to the caller's family and lexical roles.
@@ -572,6 +595,40 @@ def source_binding():
     (root / "Hidden.no").write_text("%import Folds.")
     source.write_text("%import Hidden.")
     run(checker, "--verify-schedule", "Folds::fold", plan, source, reject=True)
+
+
+def alias_domains():
+    # Keep declaration order fixed so even standalone matrices agree.
+    lib = root / "Domain.no"
+    source.write_text("%import Domain. %open Domain.")
+    direct = """u : type. z : u. other : type.
+        t : type = u. s : u -> u.
+        r : u -> u -> type. through : u -> u -> type = x y => r x y.
+        %mode r +X -Y. %worlds () (r _ _).
+        base : r z z. step : r X Y -> r (s X) Y.
+        %terminates X (r X _). %freeze u r. %covers r +X -Y."""
+    field = replace(direct, "s : u", "s : t")
+    aliases = replace(field, "r : u -> u", "r : t -> t")
+    aliases = replace(aliases, "r X Y -> r", "through X Y -> through")
+    for action in ("coverage", "output-coverage", "schedule"):
+        lib.write_text(direct)
+        plan.write_text(run(no, "--" + action, "r", source))
+        lib.write_text(aliases)
+        run(checker, "--verify-" + action, "r", plan, source)
+        if action == "schedule":
+            run(lean, "--schedule", plan, "--recursive")
+        else:
+            run(lean, "--" + action, plan)
+
+    # A nonrecursive rule remains well typed after the imported field
+    # changes sort. Only the old recursive field must disappear.
+    flat = replace(field, "r X Y -> r (s X) Y", "r (s X) z")
+    lib.write_text(flat)
+    plan.write_text(run(no, "--schedule", "r", source))
+    run(lean, "--schedule", plan, "--recursive")
+    lib.write_text(replace(flat, "type = u", "type = other"))
+    assert "field " not in run(no, "--schedule", "r", source)
+    run(checker, "--verify-schedule", "r", plan, source, reject=True)
 
 
 def dependent_replay(paired, left, right):
@@ -1221,6 +1278,10 @@ def typed_blocks():
     validate(original)
     validate(original, mode="--recursive", reject=True)
     run(checker, *verify, source)
+    # A block field alias preserves both its grade and the indexed signature.
+    alias = replace(text, "%block bind", "via : tm -> tp -> type = x a => of x a. %block bind")
+    source.write_text(replace(alias, "{1 h : of x A}", "{1 h : via x A}"))
+    run(checker, *verify, source)
     many = replace(text, "of x a -o tree", "of x a -> tree")
     source.write_text(many)
     changed = run(no, "--schedule", "mirror", source)
@@ -1310,11 +1371,17 @@ with tempfile.TemporaryDirectory() as tmp:
     ordered_open()
     typed_blocks()
     source_binding()
+    alias_domains()
     matrix_binding()
     for name in ("stlc", "linear-stlc"):
         example = examples / (name + ".no")
         original = example.read_text()
         schedule = project(example)
+        # The nested product in ofLam retains its complete graded context.
+        alias = replace(original, "ofLam :", "via : tm -> tp -> type = x a => of x a. ofLam :")
+        alias = replace(replace(alias, "of x A -", "via x A -"), "of (F x) B", "via (F x) B")
+        source.write_text(alias)
+        assert run(no, "--schedule", "pres", source) == schedule
         report = validate(schedule)
         check_transport(schedule)
         demand = "linear" if name == "linear-stlc" else "ordinary"

@@ -275,13 +275,19 @@ indices through the types of known arguments. In `pres`, the type of
 object type. The two input derivations together therefore fix all three
 implicit indices.
 
-The checker analyzes the direct clauses in the signature, including
-those added after the directive. A premise must have its inputs before
-the checker credits any of that premise's outputs. Reversing the order
-of the three calls to `pres` fails because `db` and `dv` have not been
-produced yet. Modes do not control search order or change the grade of
-a binder. In particular, `%mode eval +M -V.` does not promise that
-every term evaluates.
+The checker analyzes clauses in the signature, including those added
+after the directive. Modes, worlds and termination expose the products
+and result of each clause by weak-head reduction. For example, given
+`through : color -> color -> type = x y => r x y`, a clause returning
+`through red red` has to respect the mode of `r`. A premise `r x x` in
+mode `+X -Y` requires `x` to be known before the call. Otherwise output
+coverage could treat a fixed value as a fresh answer.
+
+A premise must have its inputs before the checker credits any of its
+outputs. Reversing the order of the three calls to `pres` fails because
+`db` and `dv` have not been produced yet. Modes do not control search
+order or change the grade of a binder. In particular,
+`%mode eval +M -V.` does not promise that every term evaluates.
 
 [The Lean data-flow theorem](formal/Modes.lean) considers two assignments
 that agree on the observed inputs. They must agree up to conversion on
@@ -294,10 +300,10 @@ the implicit modes from LF types are outside the theorem.
 This first fragment supports direct heads with arrow premises, one
 mode per family, and no local world extension inside a premise.
 Declare the mode of each participant before checking its mutual
-calls. Definitions that hide a clause head, higher-order mode
-reconstruction and simultaneous inference of modes remain outside
-the analysis. The checker does not use a mode declaration to justify
-a theorem.
+calls. The checker follows transparent aliases of the premise and
+result heads. Higher-order mode reconstruction and simultaneous
+inference of modes remain outside the analysis. The checker does not
+use a mode declaration to justify a theorem.
 
 ## Graded context blocks
 

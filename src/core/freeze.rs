@@ -165,15 +165,7 @@ impl Kernel {
                 continue;
             }
             let id = d.id;
-            let mut t = d.ty;
-            loop {
-                t = self.whnf(t)?;
-                if let Pi(_, _, body, _) = self.node(t) {
-                    t = body;
-                } else {
-                    break;
-                }
-            }
+            let t = self.clause_result(d.ty, |_, _, _| {})?;
             if let Some(head) = self.rigid_head(t) {
                 if let Some(entry) = select(id, head) {
                     result.push(entry);

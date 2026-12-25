@@ -2051,6 +2051,21 @@ run(tree+order,"requires a mode")
 run(tree+directive+"%terminates X (r X).","wrong termination pattern arity")
 run(tree+directive+"%terminates X (r X X).","one termination argument")
 run(tree+directive+order+order,"duplicate termination order")
+# A result alias can expose another product. The permutation in back
+# puts the input second in the source and first in the checked family.
+aliases = tree + """back : tm -> tm -> type = x y => r y x.
+step : tm -> tm -> type = x y => back y x -> back y (s x). """
+clause = "rule : pi (0 a b : tm). step a b. "
+for before, after in [(directive + order, ""), ("", directive + order)]:
+    case = aliases + before + clause + after
+    run(case)
+    run(case.replace("back y (s x)", "back y x"), "does not decrease")
+    run(case.replace(order, "").replace("back y x ->", "back x y ->"),
+        "premise 1 input needs undetermined")
+indexed = """tag : nat -> type. through : nat -> type = i => tag i.
+p : {0 i : nat} -> through i -> type. %mode p +X."""
+run(indexed)
+run(indexed.replace("=> tag i", "=> tag 0"), "cannot infer mode")
 # Each member chooses its own explicit input, checked on both sides
 # of the directive. A different input may grow on a decreasing call.
 mutual=tree+directive+"u : tm -> tm -> tm -> type. %mode u +K +X -Y. "
@@ -2126,6 +2141,13 @@ run(ctx+block+world+world,"duplicate world")
 run(ctx+block+"%worlds (local) (j _).","wrong world pattern arity")
 run(ctx+"%block bad : block {1 x : type}.","quantity")
 run(ctx+"%block bad : block {1 h : mark ghost}.","unknown LF name")
+# Unfolding an alias must retain each local's grade and scope.
+wrapped = ctx + block + "out : type = j. localTy : type = pi (0 x : tm). mark x -o out. "
+for before, after in [(world, ""), ("", world)]:
+    case = wrapped + before + "under : localTy -> out. " + after
+    run(case)
+    run(case.replace("mark x -o", "mark x ->"), "inadmissible context")
+    run(case.replace("(local)", "()"), "inadmissible context")
 # Freezing a family closes its constructors and dependency cone.
 freeze="a : type. start : a. b : type. mk : a -> b. %freeze b. "
 run(freeze+"more : b.", "extends frozen family b")
