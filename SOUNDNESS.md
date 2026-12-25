@@ -622,6 +622,32 @@ the prefix-based candidate mapping, Merkle calls and later typed
 challenges, with the stated conditional sampling laws. Proving these
 premises for a concrete adaptive hash transcript remains open.
 
+### Deriving cache entries from grouped requests
+
+[No.NativeExposure.sound](formal/NativeExposure.lean) derives the
+typed cache for attempts with a common field-sampler fuel limit.
+A schedule records the first exposure of each serialized address group.
+Each event carries the integer prefix before the pin’s first candidate
+and a Merkle prefix containing the relevant root declarations. The
+interpreter uses the selected field, public scope and those prefixes.
+It has no file or verdict parameter. `stable` proves that later Merkle
+reads cannot change an entry. `same_group` proves that the first index
+requested in an outside or mixing group does not change its meaning.
+
+An out-of-order read may require earlier group exposures. Charge the
+candidate scan before using its selected field, the outside group before
+the mixing group and the mixing group before the terminal query. Fold
+requests can appear in any order. Their serialized prefixes determine
+their individual squared domains and remaining degrees. The terminal
+prefix supplies the earlier roots, challenges and final constant.
+
+The theorem assumes coverage of the relevant integer reads, candidate
+addresses, Merkle calls, fold input bytes and terminal input bytes.
+It derives the five typed replies from that coverage and the grouped
+schedule. It still requires `Retry.Search` on the resulting cache.
+The interpreter omits exhausted samplers, so this theorem alone does
+not justify a conditional law after observing which requests completed.
+
 ### Consequences for arithmetic evidence
 
 [No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,

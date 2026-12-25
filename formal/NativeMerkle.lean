@@ -86,7 +86,7 @@ private theorem trace_eq {integer header} (valid : Proper hash) {h : Nat}
 def pin (b : Bytes) : Pin :=
   if h : b.length = 32 then ⟨b,h⟩ else ⟨List.replicate 32 0,by simp⟩
 
-private def kind (integer : Bytes) (header : Public) : Kind :=
+def kind (integer : Bytes) (header : Public) : Kind :=
   match header.active with
   | none => .raw
   | some used => if h : used < 256^8 then .residual (pin integer) ⟨used,h⟩ else .raw

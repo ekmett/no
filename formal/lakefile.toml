@@ -473,6 +473,7 @@ roots = [
   "NativeRetry",
   "NativePrior",
   "NativeDraw",
+  "NativeExposure",
   "Signed",
   "SignedPlan",
   "SignedTerms",
