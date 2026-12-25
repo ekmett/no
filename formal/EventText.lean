@@ -149,8 +149,9 @@ private def chain (next : List String → Option (Form × List String))
     more := after
   return (a,more)
 
--- Only an erased binder may range over the sort. Keep ordinary
--- binders in the name stack too, including anonymous arrow positions.
+-- Resolve the nearest local before any global atom or family. A local
+-- of the wrong role blocks the global too. Anonymous arrows still count
+-- towards the raw index. FindText.identifier reserves the builtins.
 private abbrev Names := List (String × Index.Kind)
 
 private inductive Binder where
@@ -236,7 +237,7 @@ private def products (atoms : List String) (families : Families) (scope : Names)
       | "w",_::_ => (.many,more)
       | _,_ => (.many,xs)
     guard (bs.length + names.length ≤ 256)
-    guard (names.all fun x => FindText.identifier x && !(atoms.contains x))
+    guard (names.all FindText.identifier)
     if let some (role,bind,tail) := erasedDomain ")" fields then
       guard (q = .zero)
       let locals := names.reverse.map (·,role)
@@ -273,8 +274,7 @@ private def form (atoms : List String) (families : Families) (scope : Names) :
       | _ => do
         let (role,_, "->" :: tail) ← erasedDomain "}" fields | failure
         pure (role, if role = .typeVar then Form.all true else Form.allMotive true,tail)
-    guard (!names.isEmpty && names.length ≤ 256 &&
-      names.all fun x => FindText.identifier x && !(atoms.contains x))
+    guard (!names.isEmpty && names.length ≤ 256 && names.all FindText.identifier)
     let (b,after) ← form atoms families (names.reverse.map (·,role) ++ scope) n tail
     return (names.foldl (fun v _ => bind v) b,after)
   | n+1, input => do

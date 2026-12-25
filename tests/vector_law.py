@@ -38,6 +38,9 @@ with tempfile.TemporaryDirectory() as tmp:
     original = stock.read_text()
     check(original.replace("(w m :", "(1 m :").replace("(w n :", "(1 n :"))
 
+    # The motive binder in fold hides this unused global type.
+    check("p : type.\n" + original, proof=answer)
+
     # Shift both family and object numbers, permute the declarations, rename all heads.
     before, rest = original.split("nil :", 1)
     empty, rest = rest.split("cons :", 1)

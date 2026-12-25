@@ -1,5 +1,6 @@
 """Check fixed-width derivations against the public LF goal and its evidence."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -115,6 +116,50 @@ with tempfile.TemporaryDirectory() as tmp:
     turned = turned.replace("zipWith", "combine").replace("transpose", "turn")
     source.write_text(turned.replace("(0 n : nat) (w m : nat)", "(w m : nat) (0 n : nat)"))
     trace(source, run(no, "--proof", source))
+
+    # All four local roles can hide global atoms, families or objects.
+    # A simultaneous renaming still gives the same lexical addresses.
+    rename = dict(zip("anpx", "npxa"))
+    for binders in ("pi (0 a : type) (0 n : nat) (0 p : nat -> type) ",
+                    "{0 a : type} -> {0 n : nat} -> {0 p : nat -> type} -> pi "):
+        goal = f"vec : nat -> type -> type. %synth use : {binders}(1 x : vec n a & p n). vec n a & p n."
+        source.write_text(goal)
+        rows = trace(source, "use = a n p x => x.")
+        original = dag.read_text()
+        for kind in ("type", "nat -> type", "nat"):
+            extra = "".join(f"{name} : {kind}. " for name in rename)
+            source.write_text(extra + re.sub(r"\b[anpx]\b", lambda m: rename[m[0]], goal))
+            assert trace(source, "use = n p x a => a.") == rows
+            assert dag.read_text() == original
+        if lean:
+            # The Lean source fragment still reserves its builtins.
+            for reserved in ("nat", "int", "add", "mul"):
+                source.write_text(goal.replace("1 x :", f"1 {reserved} :"))
+                run(lean, "--verify-events", table, dag, source, reject=True)
+
+    # Capture changes a real reference. The old graph cannot keep using
+    # the hidden declaration, even when the new type is well formed.
+    for decl, domain, result, valid in [
+        ("p : type.", "type", "p", True),
+        ("p : nat -> type.", "nat -> type", "p 0", True),
+        ("p : type.", "nat", "p", False),
+        ("p : nat -> type.", "type", "p 0", False),
+    ]:
+        goal = f"{decl} %synth use : pi (0 q : {domain}). {result} -o {result}."
+        source.write_text(goal)
+        rows = trace(source, "use = q x => x.")
+        original = dag.read_text()
+        source.write_text(goal.replace("0 q :", "0 p :"))
+        run(checker, "--verify-proof", dag, source, reject=True)
+        reject(rows)
+        if lean:
+            run(lean, "--event-plan", dag, source, reject=True)
+        if valid:
+            trace(source, "use = p x => x.")
+            assert dag.read_text() != original
+        else:
+            evidence.write_text("use = p x => x.")
+            run(checker, "--compile-proof", evidence, source, reject=True)
 
     # The same application node means q n in the goal and q i in the
     # motive. Replacing the latter with i uses a natural as a type.
