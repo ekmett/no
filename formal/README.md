@@ -1945,6 +1945,15 @@ for a successful answer. The [Rust trace](../tests/bench/answer_trace.rs)
 checks partial reads at the two interior maxima of `X + Y = 201`,
 including the later key read at the exact whole-trial limit.
 
+[PooledInput.lean](PooledInput.lean) uses the same scanner for
+valid and malformed trailers. Each token retains its digits until
+the last byte has been paid for. `prefix_ok` gives the exact ordered
+words available at that point, including earlier inputs when a
+later token fails. `replay_eq` restores the caller's pool on either
+outcome. `certificate` ties those words and paid positions to the
+hidden tuple in the original source order. These laws assume a live
+pool with its cached minus one and space for the input count.
+
 [ProbeOpening.lean](ProbeOpening.lean) builds the canonical compact
 file for the exact witness returned by a private probe. A later hit
 at a saved cursor agrees with a fresh search using both allowances.
@@ -3084,6 +3093,16 @@ with interning the exact mathematical result. Reusing an existing
 word leaves every bucket unchanged. The proofs cover executable
 Lean operations. Rust correspondence is checked separately.
 
+[IntegerInput.lean](IntegerInput.lean) follows the
+[language integer reader](../numbers/src/nat.rs). It updates
+32-bit limbs in place in blocks of up to nine decimal digits.
+The final carry extends the number only when nonzero. Nine is
+the largest block whose scale fits in one limb. `token_eq`
+includes the unsigned 64-bit fast path, the cached minus one,
+signed zero and leading zeroes. It uses the standard parser's
+contract for checked unsigned decimal strings. Every digit is
+still charged independently of block size.
+
 [BitTape.lean](BitTape.lean) reads a finite supply of 64-bit words,
 most significant bit first. It accounts for cached bits and the
 unread low bits of the current word. `below_iff` characterizes a
@@ -3397,10 +3416,12 @@ one literal space before each accepted token, and at most one final LF.
 [BoundaryText.lean](BoundaryText.lean) proves both directions for the
 field splitter shared with the graph reader.
 
-[DecimalBlocks.lean](DecimalBlocks.lean) checks the actual byte scan
-within a token. The UTF-8 bytes are all ASCII digits exactly when each
-character is a decimal digit accepted by Lean. For a nonempty token of
-at most 160 bytes, the scan takes blocks of 14 digits from the left.
+[DecimalDigits.lean](DecimalDigits.lean) supplies the common byte
+and carry laws for record cells and language integers. The UTF-8
+bytes are all ASCII digits exactly when each character is a decimal
+digit accepted by Lean. For a nonempty token of at most 160 bytes,
+[DecimalBlocks.lean](DecimalBlocks.lean) takes blocks of 14 digits
+from the left.
 Each block of length `k`, including a short last block, multiplies the
 current word by `10^k` and adds the block value. The initial and propagated
 carries are below `10^k`. Every 16-bit cell update fits in a `UInt64`.
@@ -3669,6 +3690,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedCertificate.opened, ranked and linked](SignedCertificate.lean) | At one source, displayed answers can have multiple completions. The complete certificate determines the checked tuple including its hidden input values. | [Checked links](../tests/signed.py) |
 | [No.SignedText.QueryRows.resolve_eq](QueryRows.lean) and [Application.input_order](SignedQuery.lean) | Reverse traversal of shared arithmetic resolves the same ordered source inputs as the query layout. | [Operand resolution](../src/core/frontend/computed.rs) |
 | [No.InputCharge.whole, complete, budget and shortfall](InputCharge.lean) | The generated input suffix decodes to the hidden tuple. A digit budget fixes the paid prefix and the exact first unpaid position. | [Input and key traces](../tests/bench/answer_trace.rs) |
+| [No.WordPool.Numeral.token_eq](IntegerInput.lean) and [No.PooledInput.certificate](PooledInput.lean) | Paid decimal words preserve the hidden input order, exact values and previous pool on rewind. | [Input loop](../src/core/lf_parse.rs) and [integer ingestion](../numbers/src/nat.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
@@ -3839,7 +3861,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.RecordLimbs.Inputs.valid_iff, flat_unique and pending_iff](RecordInputs.lean) | At every positive stride, a checked raw buffer determines exactly one vector of supplied words and the same table as packing those words. | [Pending boundary](../proof/src/tape/boundary.rs) |
 | [No.ExactSweep.scheduled_inputs](PlanSchedule.lean) and [No.ExactAllocation.checked, peak and minimum](ExactAllocation.lean) | The allocator generates safe minimum-size scratch for every decoded plan at the fixed gate and publication orders. | [Rust allocation](../proof/src/tape/boundary.rs) and [slot comparison](SlotCases.lean) |
 | [No.ExactCursor.publication, cursor_le and zero_slots](ExactCursor.lean) | Gate order and declaration order give the same cursor at every publication, including the initial durable prefix. | [Rust visitor](../proof/src/tape/boundary.rs) and [cursor comparison](SlotCases.lean) |
-| [No.RecordLimbs.Decimal.carry, block_eq and scan_eq](DecimalBlocks.lean) | Every full and partial block gives the reference decimal result, including fixed-width overflow. | [Digit parser](../proof/src/record.rs) and [byte checks](../proof/src/tape/slot_tests.rs) |
+| [No.DecimalDigits.carry](DecimalDigits.lean) and [No.RecordLimbs.Decimal.block_eq and scan_eq](DecimalBlocks.lean) | Every full and partial block gives the reference decimal result, including fixed-width overflow. | [Digit parser](../proof/src/record.rs) and [byte checks](../proof/src/tape/slot_tests.rs) |
 | [No.RecordLimbs.compactBytes_iff, framed_payload_iff and framed_spelling](RecordBytes.lean) | Compact files require canonical decimal words and exact separators. Replaying them gives the full record's little-endian bytes. | [Rust byte stream](../proof/src/tape/slot_tests.rs) and [Lean comparison](SlotCases.lean) |
 | [No.Boundary.emitted](BoundaryWriter.lean) and [No.Ascii.roundtrip](Ascii.lean) | Printing any checked assignment produces a compact UTF-8 file whose exact replay recovers every declaration. | [Rust emission](../proof/src/tape.rs) and [opening comparison](SignedOpeningCases.lean) |
 | [No.ExactSweep.gate_order and monitor_eq](ExactSweep.lean) | Observing each checked gate and each declaration in one pass agrees with separate folds over the fully checked assignment, including rejection. | [Checked rows](../proof/src/tape/boundary.rs) |

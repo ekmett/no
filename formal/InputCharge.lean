@@ -1,4 +1,5 @@
 import SignedText
+import DecimalDigits
 
 /- Input suffixes consume LF ticks on the ASCII magnitude digits in
    source order. This phase can spend the last available tick even
@@ -110,56 +111,128 @@ theorem whole {width source p} (src : problem width source = some p) (vs) :
   rw [← spell] at parsed
   simpa [header,fields,words,List.flatMap_map] using parsed
 
--- Both lists consume an optional minus and one magnitude token.
--- In a claim, -0 would be a signed literal distinct from the emitted
--- widening of zero. The raw %inputs loop still accepts either spelling.
-private def next (visible : Bool) (tokens : List String) : Option (Int × Nat × List String) := do
+-- Preserve the digit token through charging and conversion. Hidden
+-- words allow signed zero. A visible -0 would be a signed literal,
+-- distinct from the emitted widening of zero.
+structure Literal where
+  minus : Bool
+  word : String
+  valid : word.isNat = true
+
+def Literal.amount (t : Literal) := DecimalText.decimalValue t.word.data
+
+def Literal.value (t : Literal) : Int :=
+  if t.minus then -(t.amount : Int) else t.amount
+
+def Literal.width (t : Literal) := t.word.utf8ByteSize
+
+theorem Literal.exact (t : Literal) : t.word.toNat? = some t.amount := by
+  obtain ⟨_,_,fold⟩ := DecimalDigits.ascii t.valid
+  rw [String.toNat?,if_pos t.valid,fold]
+  rfl
+
+private def takeWord (visible : Bool) (tokens : List String) : Option (Literal × List String) := do
   let (negative,words) := match tokens with
     | "-"::rest => (true,rest)
     | _ => (false,tokens)
   let word::rest := words | failure
-  let n ← word.toNat?
-  guard (¬ (visible = true ∧ negative = true ∧ n = 0))
-  return (if negative then -(n : Int) else n,word.utf8ByteSize,rest)
+  if ok : word.isNat then
+    let lit := Literal.mk negative word ok
+    if visible && negative && lit.amount == 0 then none else some (lit,rest)
+  else none
 
-private def collect (visible : Bool) : Nat → List String → Option (List Int × List Nat × List String)
-  | 0,rest => some ([],[],rest)
-  | n+1,tokens => do
-    let (z,k,more) ← next visible tokens
-    let (xs,ks,tail) ← collect visible n more
-    return (z::xs,k::ks,tail)
+-- A malformed word stops the scan after the preceding valid words.
+-- Keep that prefix so its digit costs and allocations can be observed.
+private def prefixWords (visible : Bool) :
+    Nat → List String → List Literal × Option (List String)
+  | 0,rest => ([],some rest)
+  | n+1,tokens =>
+    match takeWord visible tokens with
+    | none => ([],none)
+    | some (t,more) =>
+      let (xs,tail) := prefixWords visible n more
+      (t::xs,tail)
+
+private theorem prefix_bound (n tokens) :
+    let p := prefixWords false n tokens
+    p.1.length ≤ n ∧ (p.2.isSome → p.1.length = n) := by
+  induction n generalizing tokens with
+  | zero => exact ⟨.refl,fun _ => rfl⟩
+  | succ n ih =>
+    rw [prefixWords]
+    cases step : takeWord false tokens with
+    | none => exact ⟨Nat.zero_le _,by simp⟩
+    | some p =>
+      obtain ⟨_,tail⟩ := p
+      obtain ⟨size,exact⟩ := ih tail
+      exact ⟨Nat.succ_le_succ size,fun h => congrArg Nat.succ (exact h)⟩
+
+def input (n : Nat) (tokens : List String) : List Literal × Bool :=
+  if n = 0 then ([],tokens.isEmpty)
+  else match tokens with
+    | "%inputs"::body =>
+      let (xs,tail) := prefixWords false n body
+      (xs,tail == some ["."])
+    | _ => ([],false)
+
+theorem input_bound (n tokens) :
+    let p := input n tokens
+    p.1.length ≤ n ∧ (p.2 → p.1.length = n) := by
+  by_cases zero : n = 0
+  · subst n;exact ⟨.refl,fun _ => rfl⟩
+  cases tokens with
+  | nil => simp [input,zero]
+  | cons head body =>
+    by_cases tag : head = "%inputs"
+    · subst head
+      obtain ⟨size,exact⟩ := prefix_bound n body
+      simp only [input,if_neg zero,beq_iff_eq]
+      refine ⟨size,fun h => exact ?_⟩
+      rw [h];rfl
+    · simp [input,zero,tag]
 
 def scan (n : Nat) (tokens : List String) : Option (Array Int × List Nat) := do
-  if n = 0 then
-    guard (tokens = [])
-    return (#[],[])
-  let "%inputs" :: body := tokens | failure
-  let (xs,ks,["."]) ← collect false n body | failure
-  return (xs.toArray,visitsAt 0 ks)
+  let (xs,done) := input n tokens
+  guard done
+  return ((xs.map Literal.value).toArray,visitsAt 0 (xs.map Literal.width))
+
+private def written (z : Int) : Literal :=
+  ⟨decide (z < 0),toString z.natAbs,by
+    have h := DecimalText.read_nat z.natAbs
+    rw [String.toNat?] at h
+    split at h <;> first | contradiction | assumption⟩
+
+private theorem written_value (z : Int) : (written z).value = z := by
+  have same : (written z).amount = z.natAbs :=
+    Option.some.inj ((written z).exact.symm.trans (DecimalText.read_nat z.natAbs))
+  rw [Literal.value,same]
+  simp only [written,decide_eq_true_eq]
+  split <;> omega
+
+private theorem written_width (z : Int) :
+    (written z).width = (toString z.natAbs).length :=
+  ((DecimalText.cursor _).2 (numeral z).2).1
 
 private theorem collect_eq (visible) (xs : List Int) (tail : List String) :
-    collect visible xs.length (fields xs ++ tail) =
-      some (xs,xs.map (fun z => (toString z.natAbs).length),tail) := by
+    prefixWords visible xs.length (fields xs ++ tail) = (xs.map written,some tail) := by
   induction xs with
   | nil => rfl
   | cons z xs ih =>
-    have bytes := ((DecimalText.cursor _).2 (numeral z).2).1
-    have number := DecimalText.read_nat z.natAbs
+    have valid := (written z).valid
+    change (toString z.natAbs).isNat = true at valid
     have notMinus : toString z.natAbs ≠ "-" := by
       intro bad
       have only := (numeral z).2
       rw [bad] at only
       exact (show ¬'-'.isDigit by decide) (only '-' (by decide))
-    have word : next visible (fields (z::xs) ++ tail) =
-        some (z,(toString z.natAbs).length,fields xs ++ tail) := by
+    have word : takeWord visible (fields (z::xs) ++ tail) = some (written z,fields xs ++ tail) := by
+      have amount := (DecimalText.decimal z.natAbs).2
       by_cases neg : z < 0
       · have nonzero : z.natAbs ≠ 0 := by omega
-        simp [fields,next,neg,number,bytes,nonzero,guard]
-        omega
-      · simp [fields,next,neg,number,bytes,notMinus,guard]
-        omega
-    rw [List.length_cons,collect,word]
-    simp [ih]
+        simp [fields,takeWord,neg,valid,written,Literal.amount,amount,nonzero]
+      · simp [fields,takeWord,neg,valid,written,notMinus]
+    rw [List.length_cons,prefixWords,word]
+    simp only [ih,List.map_cons]
 
 theorem scan_eq (d : Application) (vs : Array Int) :
     scan (d.hidden vs).size (LFSyntax.tokens (suffix d vs)) =
@@ -173,7 +246,7 @@ theorem scan_eq (d : Application) (vs : Array Int) :
     | cons z xs =>
       have run := collect_eq false (z::xs) ["."]
       simp only [List.length_cons] at run
-      simp [scan,Array.isEmpty,run]
+      simp [scan,input,guard,Array.isEmpty,run,Function.comp_def,written_value,written_width]
 
 -- Scan the real certificate, stopping just past the checked claim.
 -- LF elaboration and any earlier tick costs remain with the caller.
@@ -197,8 +270,8 @@ theorem declared {d : Application} {vs} (ready : d.Realizes vs) :
 def decode (d : Application) (text : String) : Option (Array Int × Array Int × List Nat) := do
   let "%check" :: "decide" :: ":" :: "(" :: family :: body := LFSyntax.tokens text | failure
   guard (family = d.family.name)
-  let (shown,_,")" :: "." :: tail) ← collect true d.arity body | failure
-  return (shown.toArray,← scan (d.args.size-d.arity) tail)
+  let (shown,some (")" :: "." :: tail)) := prefixWords true d.arity body | failure
+  return ((shown.map Literal.value).toArray,← scan (d.args.size-d.arity) tail)
 
 theorem decoded {width source p vs} (src : problem width source = some p)
     (ready : p.call.Realizes vs) :
@@ -209,7 +282,7 @@ theorem decoded {width source p vs} (src : problem width source = some p)
   rw [Array.length_toList,← ready.2.2.1.1] at visible
   have name : p.query.name = p.call.family.name := by rw [p.source]; rfl
   rw [decode,whole src]
-  simp [header,List.append_assoc,name,guard,visible,declared ready]
+  simp [header,List.append_assoc,name,guard,visible,declared ready,Function.comp_def,written_value]
 
 -- Locate the first period in the generated certificate. This only
 -- determines the boundary. It does not validate an arbitrary claim.

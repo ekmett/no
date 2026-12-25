@@ -24,13 +24,27 @@ impl Nat {
     }
 
     pub fn parse(s: &str) -> Self {
-        let mut n = Self::zero();
         assert!(!s.is_empty());
-        for &b in s.as_bytes() {
-            assert!(b.is_ascii_digit());
-            n = n.mul(&Self::word(10)).add(&Self::word((b - b'0') as u32));
+        // 10^9 fits in one limb. The input block and every propagated
+        // carry are below scale, so the multiply-add fits in u64.
+        let mut limbs: Vec<u32> = Vec::new();
+        for block in s.as_bytes().chunks(9) {
+            let scale = 10u64.pow(block.len() as u32);
+            let mut carry = 0u64;
+            for &b in block {
+                assert!(b.is_ascii_digit());
+                carry = carry * 10 + u64::from(b - b'0');
+            }
+            for limb in &mut limbs {
+                carry += u64::from(*limb) * scale;
+                *limb = carry as u32;
+                carry >>= 32;
+            }
+            if carry != 0 {
+                limbs.push(carry as u32);
+            }
         }
-        n
+        Nat(limbs)
     }
 
     pub fn digits(&self) -> &[u32] {
@@ -168,5 +182,24 @@ impl Nat {
             }
         }
         (Self::from_digits(q), r)
+    }
+}
+
+#[test]
+fn decimal_preserves_minimal_limbs() {
+    // Vary the starting offset independently of each carry boundary.
+    for value in [
+        Nat::zero(),
+        Nat::word(1),
+        Nat::word(u32::MAX),
+        Nat::from_digits(vec![0, 1]),
+        Nat::from_digits(vec![u32::MAX; 8]),
+        Nat::from_digits(vec![0, 0, u32::MAX, 0, 0, 0, 0, 0, 1]),
+    ] {
+        let digits = value.decimal();
+        for zeros in 0..=10 {
+            let padded = format!("{}{digits}", "0".repeat(zeros));
+            assert!(Nat::parse(&padded).same(&value));
+        }
     }
 }

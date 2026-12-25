@@ -44,22 +44,7 @@ theorem emit_roundtrip {xs n} (ok : Fits n xs) : decode (emit xs) = value xs := 
 
 open DecimalText (decimalValue digitValue digitChar cursor)
 
-private theorem ascii {s : String} (valid : s.isNat = true) :
-    s.utf8ByteSize = s.length ∧ (∀ c ∈ s.data, c.isDigit = true) ∧
-    ∀ {α : Type} (f : α → Char → α) (v : α), s.foldl f v = s.data.foldl f v := by
-  simp [String.isNat,String.all,String.any] at valid
-  have digits := (cursor s).1.mp valid.2
-  obtain ⟨len,fold⟩ := (cursor s).2 digits
-  exact ⟨len,digits,fold⟩
-
--- Match str::is_empty and bytes().all(is_ascii_digit) independently
--- of the conversion. Non-ASCII digits and signs fail the byte test.
-def numeral (s : String) := !s.isEmpty && s.toUTF8.data.toList.all Decimal.digit
-
-theorem numeral_eq (s : String) : numeral s = s.isNat := by
-  apply Bool.eq_iff_iff.mpr
-  rw [numeral,String.isNat,Bool.and_eq_true,Bool.and_eq_true,Decimal.alphabet]
-  simp [String.all,String.any,(cursor s).1]
+open DecimalDigits (ascii numeral numeral_eq)
 
 def parse (n : Nat) (s : String) : Option Words := do
   guard (s.utf8ByteSize ≤ 160 ∧ numeral s = true)
@@ -473,7 +458,6 @@ theorem compactBytes_iff {source raw bytes} :
 
 #print axioms emit_eq
 #print axioms emit_roundtrip
-#print axioms numeral_eq
 #print axioms parse_eq
 #print axioms read_iff
 #print axioms emitAll_eq
