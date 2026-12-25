@@ -727,6 +727,7 @@ roots = [
   "PaddingMask",
   "AdaptiveMask",
   "MaskedWire",
+  "MaskedMix",
   "Sudoku",
   "Board",
   "Perm9",

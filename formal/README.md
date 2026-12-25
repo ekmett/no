@@ -7208,6 +7208,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PaddingMask.Schedule.simulator, uniform and growth](PaddingMask.lean) | With enough reserved rows, translating independent mask choices preserves the ordered five-column observations. A full domain must grow for a nonempty observation list. | [Observation model](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
 | [No.PaddingMask.Schedule.coupled, inverse and adaptive_uniform](AdaptiveMask.lean) | An observer may choose later points from earlier replies. Equal transcript counts hold when the distinct points on each branch fit in the reserve. | [Adaptive observations](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
 | [No.MaskedWire.bridge and uniform](MaskedWire.lean) | The three masked byte replies give the five masked residual columns. A bounded adaptive observer sees the same joint counts with the public simulator. | [Tape queries](WireOpening.lean) and [adaptive simulation](AdaptiveMask.lean) |
+| [No.MaskedMix.honest, extracted, constraints and exceptional](MaskedMix.lean) | Using a fixed mask as the base and weighting the quotient first preserves the degree bound and trace extraction. The ideal weight budget covers sixteen draws. | Prospective [batching](Batch.lean) and [sampled path checks](Combined.lean) |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
@@ -7383,6 +7384,30 @@ using just those rows. A request for missing rows, coincident points
 or the wrong number of weights fails. `Blend.uniform` preserves the
 joint counts when the request list and weights are chosen from the
 view. This says nothing about how a commitment determines the weights.
+
+[MaskedMix.lean](MaskedMix.lean) studies a prospective FRI composition
+`M + c₀ Q + Σᵢ cᵢ Cᵢ`. The prover must commit to the mask `M` alongside
+the trace before mixing. The first fresh coefficient weights the
+quotient `Q`. The other fifteen weight the existing column terms in
+order. For an honest mask of degree at most `2n−1`, `honest` keeps that
+degree bound on the extension domain.
+
+For any fixed `M`, `joint` assumes regular weights, clean folds and a
+passing fraction above `2⁻¹³⁴` for 512 draws, checking both signs against
+the same mixed oracle. Dropping the mask approximation preserves one
+shared error set for the quotient and all fifteen terms. `extracted`
+then recovers a nearby trace satisfying the constraints and matching
+the claims. With the same trace and mask across at least `n` distinct
+eligible outside points, `constraints` gives validity of the prescribed
+rows when the claims are their expected openings. Under the conditional
+fresh-draw laws, `exceptional` bounds irregular weights by
+`16 · (lost n + 1) / q`, one extra draw over the current mix.
+
+The native wire format still uses fifteen weights with the quotient as
+the base. Integrating this variant would require a transcript binding
+both commitments before the draws, Merkle authentication of the mask
+values at every sampled pair, and checks tying those openings to the
+same FRI vector. Privacy of the combined disclosures remains separate.
 
 [MaskedWire.lean](MaskedWire.lean) applies this observation model to
 the three [reverse tape requests](WireOpening.lean). For a valid schedule
