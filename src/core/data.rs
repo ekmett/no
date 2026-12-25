@@ -239,6 +239,27 @@ impl Kernel {
         (self.eliminators.get(&head) == Some(&params.len())).then_some((head, params))
     }
 
+    // A case can proceed only by inspecting the subject at this
+    // registered prefix. Keep just an unindexed, directly demanded wire.
+    pub(crate) fn data_subject(&self, term: Id) -> Option<(Id, usize)> {
+        let App(g, _) = self.node(term) else {
+            return None;
+        };
+        let App(prefix, subject) = self.node(g) else {
+            return None;
+        };
+        let Var(slot) = self.node(subject) else {
+            return None;
+        };
+        let (head, params) = self.eliminator_prefix(prefix)?;
+        (params.len() == 1).then_some((head, slot))
+    }
+
+    pub fn nullary_method(&self, head: Id, name: &str) -> Option<(usize, usize)> {
+        let method = self.case_method(head, self.global(name)?, 0)?;
+        Some((method.position, method.count))
+    }
+
     pub(super) fn data_step(&mut self, g: Id, handlers: Id) -> Result<Option<Id>, String> {
         if self.eliminators.is_empty() {
             return Ok(None);

@@ -1586,7 +1586,7 @@ for call in ("swap X", "color_ind motive X methods"):
     for body in (f"test ({call}) -> pin X", f"pin X -> test ({call})"):
         program = late + f"join : {body} -> ask X. %query all ask _."
         assert run(program) == run(program, flags=("--no-jit",)) == ["ask blue"]
-assert run(late + "%query test (swap X).") == ["unresolved"]
+assert run(late + "%query test (swap X).") == ["test (swap blue)"]
 assert run(late + "join : pin X -> ask (swap X). %query all ask _.") == [
     "ask (swap red)", "ask (swap blue)"]
 

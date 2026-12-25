@@ -100,6 +100,38 @@ LF terms. A failed alternative cannot supply a binding to its sibling.
 The retry adds no decoder choice and leaves the original proof check
 intact. A call that still needs a subject can remain unresolved.
 
+If a case still needs a subject, search can sometimes infer it.
+
+```
+%data color : type where red : color. blue : color. %end.
+swap : color -> color = x => case x of red => blue | blue => red end.
+gate : color -> type.
+ok : gate red.
+%query all gate (swap X).
+```
+
+The answer is `gate (swap blue)`. The case must compute to match
+the rigid constant `red`. Its subject must therefore reduce to one
+of the constructors registered for that eliminator. An opaque
+`u : color` can inhabit the type, but `swap u` stays stuck. Against
+another stuck term such as `swap u`, that reasoning would fail
+because `X = u` could work. Search leaves that comparison unresolved.
+
+At a stalled comparison this split requires an unindexed family with
+every registered constructor visible, active and taking no arguments.
+Search follows aliases and links to the demanded wire. Each branch
+binds it once, in declaration order, and retries every obligation.
+This covers the possible values up to LF conversion. A second spelling
+of `blue` introduces no new branch. If both cases return `red`, both
+inputs survive. Distinct proof choices still have separate addresses.
+
+Existing choices retain their intervals. The new value choices divide
+a previously unresolved interval uniformly, including failed branches.
+Weights on proof labels do not weight these values. In this example
+`--bits 0` fails in the lower half and `--bits 1` succeeds in the upper
+half. The scan of delayed jobs, links, clauses and constructor positions
+uses the search allowance. A cutoff leaves the search incomplete.
+
 Omission applies at the query head and at fields with a known first-order
 domain. If the domain depends on an earlier argument, search checks
 that argument when it needs to determine the domain's shape. A list

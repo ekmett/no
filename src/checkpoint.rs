@@ -13,6 +13,10 @@ fn limit() -> usize {
 }
 
 pub(super) enum Choice {
+    Constructor {
+        wire: Id,
+        rules: Vec<usize>,
+    },
     Clause {
         goal: Id,
         args: Vec<Id>,
@@ -27,6 +31,7 @@ pub(super) enum Choice {
 impl Choice {
     fn select(&self, prog: &Program, d: &mut Decoder, p: &mut Pool) -> Option<usize> {
         match self {
+            Self::Constructor { rules, .. } => d.uniform(rules.len(), p),
             Self::Clause { rules, .. } => {
                 d.select(rules.len(), p, |i, _| prog.clauses[rules[i]].label.clone())
             }
@@ -43,6 +48,10 @@ impl Choice {
     }
     pub(super) fn resume(&self, prog: &Program, p: &mut Pool, state: &mut State, index: usize) {
         match self {
+            Self::Constructor { wire, rules } => {
+                let name = prog.clauses[rules[index]].constructor.as_ref().unwrap();
+                state.assign_constructor(*wire, name)
+            }
             Self::Clause { goal, args, rules } => state.enter_rule(prog, rules[index], args, *goal),
             Self::Value {
                 wire,
@@ -57,6 +66,7 @@ impl Choice {
             xs.capacity() * size_of::<T>()
         }
         match self {
+            Self::Constructor { rules, .. } => reserved(rules),
             Self::Clause { args, rules, .. } => reserved(args) + reserved(rules),
             Self::Value { values, lookup, .. } => {
                 let candidates = match values {

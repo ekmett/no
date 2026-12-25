@@ -169,6 +169,20 @@ impl Decoder {
         p: &mut Pool,
         label: impl Fn(usize, &mut Pool) -> String,
     ) -> Option<usize> {
+        self.select_with(n, p, Some(label))
+    }
+
+    // Data values have no evidence labels and take equal mass.
+    pub(crate) fn uniform(&mut self, n: usize, p: &mut Pool) -> Option<usize> {
+        self.select_with(n, p, None::<fn(usize, &mut Pool) -> String>)
+    }
+
+    fn select_with(
+        &mut self,
+        n: usize,
+        p: &mut Pool,
+        label: Option<impl Fn(usize, &mut Pool) -> String>,
+    ) -> Option<usize> {
         if n == 1 {
             #[cfg(all(test, feature = "bench"))]
             if let Some(requests) = &mut self.requests {
@@ -182,7 +196,7 @@ impl Decoder {
                 return None;
             }
             let mut w = Vec::new();
-            if !self.weights.is_empty() {
+            if let Some(label) = label.filter(|_| !self.weights.is_empty()) {
                 for i in 0..n {
                     w.push(*self.weights.get(&label(i, p)).unwrap_or(&1));
                 }

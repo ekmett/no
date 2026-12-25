@@ -35,6 +35,7 @@ pub enum Reduction {
 
 pub enum View {
     Arithmetic(Calculation),
+    Subject { eliminator: Id, slot: usize },
     Argument(usize),
     Structure(Structure),
     Pending,
@@ -80,6 +81,7 @@ struct Builder<'a> {
     // A branch-local result cannot register new definitions. It can
     // retain a visible child only when the program can compare it.
     registered: Option<&'a Program>,
+    subject: Option<(Id, usize)>,
     nodes: Vec<Term>,
     memo: HashMap<Id, Id>,
     cost: usize,
@@ -114,7 +116,12 @@ impl Builder<'_> {
                 _ if named => self.spine(k, scope, t, depth)?,
                 Node::Var(i) => Term::Link(i),
                 _ if structural(k, value) => self.spine(k, scope, value, depth)?,
-                _ => Term::Pending,
+                _ => {
+                    if depth == 0 && self.registered.is_none() {
+                        self.subject = k.data_subject(value);
+                    }
+                    Term::Pending
+                }
             }
         };
         let slot = self.nodes.len();
@@ -187,6 +194,10 @@ impl Program {
 
     pub fn view(&self, name: &str, arity: usize) -> Option<&View> {
         self.views.get(name)?.get(&arity)
+    }
+
+    pub fn has_subjects(&self) -> bool {
+        self.subjects
     }
 
     pub fn has_views(&self, q: &Query) -> bool {
@@ -269,6 +280,7 @@ impl Program {
         while let Some((head, arity)) = used.pop_last() {
             if let Some(view) = self.project_view(k, head, arity, &mut used)? {
                 let name = k.spelling(head).unwrap().to_owned();
+                self.subjects |= matches!(view, View::Subject { .. });
                 self.views.entry(name).or_default().insert(arity, view);
             }
         }
@@ -311,7 +323,10 @@ impl Program {
             // Computed scalar indices have their own evaluator. A literal
             // already exposed at neutral inputs needs no inversion.
             Term::Num(_) if scalar && arity == 0 => return Ok(None),
-            Term::Pending => View::Pending,
+            Term::Pending => match b.subject {
+                Some((eliminator, slot)) if slot < arity => View::Subject { eliminator, slot },
+                _ => View::Pending,
+            },
             _ => {
                 let mut private = Vec::new();
                 for (i, node) in b.nodes.iter().enumerate() {

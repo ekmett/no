@@ -20,6 +20,7 @@ mod integer_domain;
 mod matching;
 mod occurrence;
 mod progression;
+mod subjects;
 mod trail;
 mod wake;
 use trail::{Branch, History};
@@ -415,7 +416,7 @@ impl State {
                 }
                 View::Arithmetic(_) => arithmetic = true,
                 View::Structure(shape) => expand = Some((shape, id, other)),
-                View::Pending => pending = Some((id, other)),
+                View::Pending | View::Subject { .. } => pending = Some((id, other)),
             }
         }
         if let Some((id, other)) = pending {
@@ -2881,6 +2882,18 @@ fn drive(
                     break None;
                 }
             };
+            let step =
+                if convert && prog.has_subjects() && job.is_none() && matches!(step, Step::Wait) {
+                    match s.split_subject(output.kernel(), p, prog, query, budget) {
+                        Some(step) => step,
+                        None => {
+                            *budget = 0;
+                            continue;
+                        }
+                    }
+                } else {
+                    step
+                };
             if early
                 && trial.is_none()
                 && s.changed
@@ -3051,6 +3064,11 @@ fn drive(
             suspended -= 1;
         }
         let more = match &choice {
+            Choice::Constructor { rules, .. } => {
+                let more = i + 1 < rules.len();
+                suspended += usize::from(more);
+                more
+            }
             Choice::Clause { rules, .. } => {
                 if i == 0 {
                     suspended += rules.len() - 1;

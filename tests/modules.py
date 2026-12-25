@@ -210,6 +210,21 @@ with tempfile.TemporaryDirectory() as path:
     run(goal, "--verify-proof", cert, reject="mismatch")
     assert run(goal) == "no_answer\n"
 
+    # A public name for one value does not expose the other constructors.
+    # A sibling family with identical short names cannot fill those slots.
+    put("Colors", pigment)
+    put("Twin", pigment)
+    put("PaletteView", "%import Colors. tone : type = Colors::hue. "
+        "cold : tone = Colors::blue. turn : tone -> tone = Colors::swap. "
+        "pick : tone -> type. ok : pick Colors::red.")
+    query = "%import PaletteView. %open PaletteView. %query pick (turn X)."
+    cert.write_text("%check PaletteView::ok : PaletteView::pick (PaletteView::turn PaletteView::cold).")
+    run(query, "--verify-proof", cert)
+    assert run(query) == "unresolved\n"
+    assert run("%import Twin. %open Twin. " + query) == "unresolved\n"
+    assert run("%import Colors. %open Colors. " + query) == (
+        "PaletteView::pick (PaletteView::turn Colors::blue)\n")
+
     # A public fact can carry a private scalar inside a constructor.
     # Matching the scalar grants no permission to use its private name.
     put("Keys","secret : nat = add 3 4.")

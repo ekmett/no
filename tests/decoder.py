@@ -333,6 +333,62 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
         draws=re.findall(r"^probability=1/(\d+) (.+)$",result.stderr,re.M)
         assert draws==[(str(len(counts)-i),a) for i,a in enumerate(selected) if counts]
         return selected,counts,(int(summary[2]),endpoint(summary[3]))
+    # A stuck case facing a rigid head must see a constructor. A named
+    # alias gives another spelling, not another constructor position.
+    colors = """%data color : type where red : color. blue : color. %end.
+alias : color = blue. neutral : color.
+swap : color -> color = x => case x of red => blue | blue => red end.
+gate : color -> type.
+"""
+    inverted = colors + "ok : gate red. %query gate (swap X)."
+    assert run(inverted, "--bits", "-") == ["- [0/1, 1/1) need_bit 2"]
+    assert run(inverted, "--bits", "0") == ["0 [0/2, 1/2) no_answer"]
+    assert run(inverted, "--bits", "1") == ["1 [1/2, 2/2) gate (swap blue)"]
+    assert run(inverted, "--steps", "1") == ["budget_exhausted"]
+    proof = Path(directory) / "case.proof"
+    proof.write_text("%check ok : gate (swap alias).")
+    run(inverted, "--verify-proof", proof)
+    for flags in [(), ("--bits", "1")]:
+        proof.write_text("\n".join(run(inverted, "--proof-graph", *flags)) + "\n")
+        run(inverted, "--verify-proof", proof)
+    # A neutral opponent admits a neutral witness, even though neither
+    # constructor works. These two terms share the uncomputed case.
+    opaque = colors + "ok : gate (swap neutral). %query gate (swap X)."
+    proof.write_text("%check ok : gate (swap neutral).")
+    run(opaque, "--verify-proof", proof)
+    assert run(opaque) == ["unresolved"]
+    assert run(opaque, "--bits", "-") == ["- [0/1, 1/1) unresolved"]
+    blocked = ("%data c : type where a : c. b : nat -> c. %end. "
+               "f : c -> c = x => case x of a => a | b n => a end. "
+               "g : c -> type. y : g a. %query all g (f X).")
+    assert run(blocked) == ["unresolved"]
+    # Each witnessed proof retains its outer weight. Fresh value choices
+    # split their enclosing intervals uniformly, regardless of names.
+    dup = colors + "ok : gate red. alt : gate red. %query all gate (swap X)."
+    opts = ("--weight", "ok=3", "--weight", "red=7")
+    rows = sorted(map(bounded, run(dup, "--draw", *opts)))
+    assert rows == [("10", Fraction(3,8), Fraction(3,4), "gate (swap blue)"),
+                    ("111", Fraction(7,8), 1, "gate (swap blue)")]
+    for (bits, _, _, _), rule in zip(rows, ["ok", "alt"]):
+        single = dup.replace("query all", "query")
+        cert = run(single, "--range", "--bits", bits, "--proof", *opts)
+        assert cert == [f"%check {rule} : (gate (swap blue))."]
+        proof.write_text(cert[0])
+        run(single, "--verify-proof", proof)
+    same = colors.replace("red => blue", "red => red")
+    pair = (same + "p : color -> color -> type. both : p red red. "
+            "%query all p (swap X) (swap Y).")
+    expected = [f"p (swap {x}) (swap {y})" for x,y in itertools.product(["red","blue"], repeat=2)]
+    assert run(pair) == expected
+    assert run(pair.replace("swap Y", "swap X")) == expected[::3]
+    assert run(pair, "--bit-depth", "1") == ["depth_exhausted"]
+    for depth in (2,4):
+        result = run(pair, "--bit-depth", str(depth))
+        assert result == run(pair, "--cold", "--bit-depth", str(depth))
+        partition(result)
+        assert sorted(bounded(row)[3] for row in result) == sorted(expected)
+    hidden = same + "ok : gate red. h : nat -> type. via : gate (swap X) -> h 1. %query all h _."
+    assert classes(hidden) == (["h 1"], {"h 1": (2, 1)}, (0, 0))
     # Different inputs to the zero product remain distinct where the
     # second field observes them. An unpinned unused argument stays open.
     zero = "f : nat -> nat = x => mul 0 x. p : nat -> nat -> type. "
