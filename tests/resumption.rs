@@ -33,7 +33,6 @@ const SESSION: &str = r#"
 %use foundation.
 one = tick zero.
 two = tick one.
-openTree : nat -> expr = i => bin (var i) (bin (num 7) (var 1)).
 send : pulses = t h i => case h of
   | start => case t of | zero => supplied | tick n => waiting end
   | snoc prev j => discardHistory prev gate
@@ -249,8 +248,12 @@ fn record(mut session: Session<'_, impl Client>, clocks: &[(usize, usize, usize)
 }
 
 fn history_term(pool: &Pool, entries: &[Word]) -> String {
+    extend_history(pool, "start", entries)
+}
+
+fn extend_history(pool: &Pool, start: &str, entries: &[Word]) -> String {
     let mut h = "(snoc ".repeat(entries.len());
-    h.push_str("start");
+    h.push_str(start);
     for &i in entries {
         write!(h, " {})", pool.show(i)).unwrap();
     }
@@ -369,231 +372,8 @@ fn replay(pool: &Pool, cursor: usize, recording: &Recording, source_view: bool) 
     text
 }
 
-fn run(
-    expression: &str,
-    prefix: &[Op],
-    suffix: &[Op],
-    stack: Vec<Word>,
-    history: Vec<Word>,
-    offset: &str,
-    clocks: &[(usize, usize, usize)],
-) {
-    let mut pool = Pool::new();
-    let client = Example::new(pool.integer(offset));
-    let program = [prefix, suffix].concat();
-    let mut source = format!(
-        "%import ProbeTrace. %open ProbeTrace.
-        {SESSION}
-        rho : env = i => add i {offset}.
-        tree = {expression}.
-        suffix = {}.
-        tape = {}.
-        %check refl code tape : eq code (compile tree suffix) tape.",
-        code(&pool, suffix),
-        code(&pool, &program)
-    );
-    writeln!(
-        source,
-        "initial = ready {} {}.",
-        stack_term(&pool, &stack),
-        history_term(&pool, &history)
-    )
-    .unwrap();
-    let session = Session::new(&mut pool, &client, &program, 2, stack, history);
-    let recording = record(session, clocks);
-    source.push_str(&replay(&pool, 2, &recording, true));
-    check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
-}
-
-#[test]
-fn issued_segment_retries_only_its_blocked_load() {
-    let w = Word::small;
-    run(
-        "num 7",
-        &[Push(w(7))],
-        &[],
-        vec![w(99)],
-        vec![],
-        "20",
-        &[
-            (0, 0, 0),
-            (1, 0, 1),
-            (1, 1, 1),
-            (1, 1, 2),
-            (1, 1, 3),
-            (2, 1, 3),
-            (3, 1, 3),
-            (3, 2, 3),
-            (4, 3, 4),
-        ],
-    );
-}
-
-#[test]
-fn open_addition_and_fault_preserve_ordered_reads() {
-    let w = Word::small;
-    for i in [1, 3] {
-        run(
-            &format!("openTree {i}"),
-            &[Load(w(i)), Push(w(7)), Load(w(1)), Add, Add],
-            &[Add, Load(w(5))],
-            vec![],
-            vec![],
-            &"9".repeat(95),
-            &[(0, 0, 1), (1, 1, 1), (1, 2, 3), (2, 3, 4)],
-        );
-    }
-}
-
-#[test]
-fn open_addition_extends_the_callers_stack_and_history() {
-    let w = Word::small;
-    run(
-        "openTree 8",
-        &[Load(w(8)), Push(w(7)), Load(w(1)), Add, Add],
-        &[Add],
-        vec![w(17), w(99)],
-        vec![w(13)],
-        &"9".repeat(95),
-        &[(0, 1, 0), (0, 2, 0), (0, 2, 1)],
-    );
-}
-
-#[test]
-fn program_counter_inside_a_larger_store() {
-    // Entering from address zero would fault. Running past the end of
-    // the chosen slice would issue an extra load of address 99.
-    let w = Word::small;
-    let base = [
-        Add,
-        Add,
-        Load(w(3)),
-        Push(w(7)),
-        Load(w(1)),
-        Add,
-        Add,
-        Load(w(99)),
-    ];
-    let end = base.len() - 1;
-    let mut pool = Pool::new();
-    let client = Example::new(w(20));
-    let mut session = Session::new(&mut pool, &client, &base[2..end], 2, vec![w(99)], vec![]);
-    let mut windows = Vec::new();
-    let pause = capture(
-        &mut session,
-        Limits {
-            replies: 1,
-            reads: 1,
-            commands: 0,
-        },
-        &mut windows,
-    );
-    let Reason::Load {
-        address, suffix, ..
-    } = pause.reason
-    else {
-        panic!("expected a blocked load")
-    };
-    let pc = end - suffix.len() - 1;
-    assert!(address == w(1));
-    assert!(std::ptr::eq(suffix, &base[pc + 1..end]));
-    let stopped = |pc| {
-        format!(
-            "pausedAt {} {} {} {}",
-            depth(pc),
-            depth(suffix.len()),
-            stack_term(pause.pool, pause.stack),
-            history_term(pause.pool, pause.history)
-        )
-    };
-    let paused = stopped(pc);
-    let stale = stopped(2);
-    let saved = checkpoint(&pause);
-    let complete = capture(
-        &mut session,
-        Limits {
-            replies: 2,
-            reads: 2,
-            commands: 0,
-        },
-        &mut windows,
-    );
-    assert!(matches!(complete.reason, Reason::Budget { .. }));
-    let done = format!(
-        "reached (ready {} {})",
-        stack_term(complete.pool, complete.stack),
-        history_term(complete.pool, complete.history)
-    );
-    let issued = capture(
-        &mut session,
-        Limits {
-            replies: 2,
-            reads: 2,
-            commands: 1,
-        },
-        &mut windows,
-    );
-    let memory = format!(
-        "%import CounterMachine. %open CounterMachine.
-      {SESSION}
-      rho : env = i => add i 20.
-      base = {}.
-      before = {}.
-      tape = compile (openTree 3) halt.
-      trailer = {}.
-      rom = cells base.
-      initial = ready (push 99 empty) start.
-      done = {done}.",
-        code(issued.pool, &base),
-        code(issued.pool, &base[..2]),
-        code(issued.pool, &base[end..]),
-    );
-    let source = |point: &str| {
-        format!(
-            "%import ProgramCounter. %open ProgramCounter.
-      {memory}
-      layout = alignBlock before tape trailer.
-      point = {point}.
-      %check runBound rom (seen send one) rho (extent tape) two initial :
-        withinPC two (extent tape) point.
-      %check resumeBound rom (seen send two) rho two (extent tape) point
-          (runBound rom (seen send one) rho (extent tape) two initial) :
-        withinPC two (extent tape) done.
-      %check sliceOK depth zero two (seen send one) rho
-          (runCaller depth (poll depth wire one) (seen send one) rho zero two)
-          rom two (extent tape) tape layout initial :
-        representsPC depth rom zero two
-          (runCaller depth (poll depth wire one) (seen send one) rho zero two)
-          point ({saved}).
-      %check replayPC depth wire send rho one two one two zero one
-          (nextBudget one) (nextBudget one) (fromZero one)
-          two rom two (extent tape) tape initial layout :
-        representsPC depth rom one two
-          (runCaller depth (poll depth wire two) (seen send two) rho one two)
-          done ({}).
-      %check refl pause (invalidFetch (extent base) initial) : eq pause
-        (runPC rom available rho (extent base) one initial) (invalidFetch (extent base) initial).",
-            checkpoint(&issued)
-        )
-    };
-    check(&source(&paused)).unwrap();
-    assert!(check(&source(&stale))
-        .unwrap_err()
-        .contains("type mismatch"));
-    let (_, addresses) = session.into_parts();
-    let recording = Recording { addresses, windows };
-    let transcript = replay(&pool, 2, &recording, false);
-    let resume = format!(
-        "%import PulseResume. %open PulseResume.
-      %import ProbeTrace. %open ProbeTrace.
-      {memory}
-      {transcript}
-      %check scanPC rom send rho one two (nextBudget one) {} two initial :
-        eq pause (retryPC rom send rho one two (nextBudget one) ({paused})) done.",
-        depth(end - 2)
-    );
-    check(&resume).unwrap();
-}
+#[path = "resumption/compiler.rs"]
+mod compiler;
 
 // Pulse one commits a self-loop. Pulse two's stop must never replace it.
 // The very same instruction and address are visited on the second lap,

@@ -2049,11 +2049,19 @@ read pulse zero.
 
 ### Running a native session
 
-The [`no_runtime` library](runtime/src/lib.rs) executes the stack
-instructions of [Caller](examples/Caller.no). A `Session` borrows a
-program, a pulse provider implementing `Client`, and the number pool.
-It owns the stack and the chronological history of successful reads.
-Keep all words valid in that same pool.
+The [`no_runtime` library](runtime/src/lib.rs) compiles and executes
+the expressions of [Caller](examples/Caller.no). Its borrowed
+[`Expr` tree](runtime/src/expr.rs) has literals, variables and binary
+addition. `compile_into` appends instructions to an existing vector
+and returns their exact range. Negative literals and addresses fail
+without changing the original instructions. The compiler visits the
+left operand first and emits each occurrence of a shared subtree.
+It uses an explicit work stack, so a deep tree needs no recursive
+compiler calls.
+
+A `Session` borrows a slice of instructions, a pulse provider implementing
+`Client`, and the number pool. It owns the stack and the chronological
+history of successful reads. Keep all words valid in that same pool.
 
 Pass absolute reply, read and command limits to `advance_to`. Lowering
 any one of them returns `LimitDecrease` without changing the session or
@@ -2063,6 +2071,16 @@ an unanswered caller, a blocked load, a stop and an underflow. A blocked
 load exposes the address and the original slice after the instruction.
 Use the same session to resume. `into_parts` returns the stack and
 history when execution is over.
+
+The [compiler tests](tests/resumption/compiler.rs) quote the expression
+tree independently, then compare the Rust instructions and ordered loads
+with `compile` and `reads`. They replay `certificate` from
+[compiler.no](examples/compiler.no) and compare interrupted runs with
+`sourceStream`. For example, `(x + 7) + z` and `x + (7 + z)` give the same
+total and read the same addresses. When the load for `z` waits, the
+first program has already added 7 to the value of `x`. The second has
+both operands still on its stack. Text and graph replay reject exchanging
+these suspended views.
 
 ### Checking native probe logs
 

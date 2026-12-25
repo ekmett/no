@@ -553,9 +553,11 @@ budget. The checked law in No gives the same checkpoint as replay from
 the start under any increase of the three horizons. The resulting observations
 agree with direct source evaluation of a compiled expression.
 The [native session](runtime/src/lib.rs) exposes typed pauses and
-optional callback observation. [Replay tests](tests/resumption.rs)
-compare its execution with the checked machine on open expressions,
-underflow and interruptions inside issued segments. The [program counter law](LF.md#resuming-at-a-program-counter)
+optional callback observation. The [compiler bridge](tests/resumption/compiler.rs)
+compares emitted instructions and ordered reads with the No definitions,
+then checks the resulting session against direct source evaluation on
+open expressions, faults and interruptions inside issued segments.
+The [program counter law](LF.md#resuming-at-a-program-counter)
 connects aligned slices of immutable instruction storage to the checked
 caller and suffix semantics for arbitrary programs. The [pulse scan
 law](LF.md#scanning-only-new-pulses) shows that retrying just the unread

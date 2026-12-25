@@ -132,3 +132,22 @@ fn fault_keeps_history_and_never_polls() {
     assert!(p.stack.is_empty());
     assert!(p.history == [w(7)]);
 }
+
+#[test]
+fn compile_failure_preserves_the_previous_program() {
+    use super::{CompileError, Expr};
+
+    let mut pool = Pool::new();
+    let negative = pool.integer("-1");
+    let valid = Expr::Var(Word::small(9));
+    let mut code = vec![Op::Add];
+    for (bad, error) in [
+        (Expr::Num(negative), CompileError::NegativeLiteral),
+        (Expr::Var(negative), CompileError::NegativeAddress),
+    ] {
+        let result = Expr::Bin(&valid, &bad).compile_into(&pool, &mut code);
+        assert_eq!(result.err(), Some(error));
+        assert!(code == [Op::Add]);
+    }
+    assert_eq!(valid.compile_into(&pool, &mut code).unwrap(), 1..2);
+}

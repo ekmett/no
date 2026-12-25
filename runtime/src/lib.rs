@@ -8,7 +8,7 @@
 //! A load can wait and later resume in the same program.
 //!
 //! ```
-//! use no_runtime::{Client, Limits, Op, Pool, Reason, Reply, Session, Word};
+//! use no_runtime::{Client, Expr, Limits, Pool, Reason, Reply, Session, Word};
 //!
 //! struct Memory;
 //! impl Client for Memory {
@@ -24,15 +24,21 @@
 //! }
 //!
 //! let mut pool = Pool::new();
-//! let code = [Op::Load(Word::small(7))];
-//! let mut run = Session::new(&mut pool, &Memory, &code, 0, vec![], vec![]);
+//! let mut code = Vec::new();
+//! let x = Expr::Num(Word::small(5));
+//! let y = Expr::Var(Word::small(7));
+//! let tree = Expr::Bin(&x, &y);
+//! let program = tree.compile_into(&pool, &mut code).unwrap();
+//! let mut run = Session::new(&mut pool, &Memory, &code[program], 0, vec![], vec![]);
 //! let limits = Limits { replies: 1, reads: 1, commands: 1 };
 //! let waiting = run.advance_to(limits).unwrap();
 //! assert!(matches!(waiting.reason, Reason::Load { next_pulse: 1, .. }));
 //! let done = run.advance_to(Limits { reads: 2, ..limits }).unwrap();
 //! assert!(matches!(done.reason, Reason::Stopped));
-//! assert_eq!(done.pool.show(done.stack[0]), "7");
+//! assert_eq!(done.pool.show(done.stack[0]), "12");
 //! ```
+mod expr;
+pub use expr::{CompileError, Expr};
 pub use no_numbers::{Pool, Word};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
