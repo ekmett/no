@@ -244,3 +244,93 @@ fn original_columns() {
         }
     }
 }
+
+// Close adjacency on factors only, independently of the wire walk.
+// Deleting S leaves L and H connected through one between occurrence.
+// Deleting S from its two emitted gates would lose that connection.
+#[test]
+fn original_incidence() {
+    for (arg, computed) in [("_", false), ("(W*W)", true)] {
+        let text = format!(
+            "%rule split : between L H S -> between 1 3 S -> between 1 3 S ->
+             natural U -> S!=2 -> S=T*T -> join S L H T. %query join {arg} _ _ _."
+        );
+        let mut kernel = Kernel::new(10_000);
+        let mut parser = discovery::parser(&text).unwrap();
+        parser.run(&mut kernel, false).unwrap();
+        let g = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let [s, l, h, _] = g.boundary[..] else {
+            unreachable!()
+        };
+        let n = g.factors.len();
+        let reads = |i: usize| g.factors[i].relation.ports();
+        assert!(g
+            .factors
+            .iter()
+            .any(|f| matches!(f.relation, Relation::Between(ids) if ids == [l, h, s])));
+        assert!(g.factors.iter().any(|f| {
+            matches!(f.relation, Relation::Domain(_, [i]) if !g.boundary.contains(&i))
+        }));
+        assert_eq!(matches!(g.wires[s].source, Source::Result(_)), computed);
+        let parts = g.partition(s).unwrap();
+        let guards = parts.last().unwrap();
+        assert_eq!(
+            guards
+                .iter()
+                .filter(|&&i| matches!(g.factors[i].relation, Relation::Between(_)))
+                .count(),
+            2
+        );
+        let mut pool = kernel.pool().clone();
+        for key in 0..SIDE {
+            assert_eq!(
+                g.permits(&mut pool, guards, Word::small(key)),
+                matches!(key, 1 | 3)
+            );
+        }
+        for (x, wire) in g.wires.iter().enumerate() {
+            let mut edges = wire.incident.clone();
+            edges.sort_unstable();
+            let expected: Vec<_> = (0..n).filter(|&i| reads(i).contains(&x)).collect();
+            assert_eq!(edges, expected);
+            if matches!(wire.source, Source::Constant(_)) {
+                continue;
+            }
+            let local = |&v: &usize| v != x && !matches!(g.wires[v].source, Source::Constant(_));
+            let mut reach = vec![vec![false; n]; n];
+            for (i, row) in reach.iter_mut().enumerate() {
+                for (j, cell) in row.iter_mut().enumerate() {
+                    *cell = reads(i).iter().any(|v| local(v) && reads(j).contains(v));
+                }
+            }
+            for k in 0..n {
+                for i in 0..n {
+                    for j in 0..n {
+                        reach[i][j] |= reach[i][k] && reach[k][j];
+                    }
+                }
+            }
+            let touch = |i: usize| reach[i][i] && reads(i).contains(&x);
+            let useful = (0..n).any(|i| touch(i) && (0..n).any(|j| touch(j) && !reach[i][j]));
+            let parts = g.partition(x);
+            assert_eq!(parts.is_ok(), useful);
+            if let Ok(parts) = parts {
+                let guard = parts.len() - 1;
+                let mut owner = vec![None; n];
+                for (b, factors) in parts.iter().enumerate() {
+                    assert!(b == guard || !factors.is_empty());
+                    for &i in factors {
+                        assert!(owner[i].replace(b).is_none());
+                    }
+                }
+                for (i, row) in reach.iter().enumerate() {
+                    let b = owner[i].unwrap();
+                    assert_eq!(b == guard, !row[i]);
+                    for (j, &linked) in row.iter().enumerate() {
+                        assert_eq!(b != guard && owner[j] == Some(b), linked);
+                    }
+                }
+            }
+        }
+    }
+}

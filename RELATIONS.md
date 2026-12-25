@@ -469,10 +469,20 @@ replayed `deductions`, component `searches` and checked `witnesses`.
 An empty enumeration prints `no_answer`. An unsupported split, unresolved
 branch or exhausted budget fails without printing partial records.
 
-[Lean](formal/Separator.lean) proves that fixing the shared coordinate
-gives a unique split and join of satisfying assignments for a well-scoped
-partition. It also proves soundness laws for the projection operations.
-Completeness of the Rust search remains a separate obligation.
+The [incidence checker](formal/Incidence.lean) takes the original natural
+factors, their reverse links and the emitted plan. It deletes the chosen
+wire and permanent literals. Later case pins stay in the graph. Two
+remaining wires share an owner exactly when a path of original factors
+connects them. Guards with no remaining ports can be checked on literals
+and the separator alone. A hidden wire with only a domain check still
+belongs to a component.
+
+For example, cutting `S` in `between L H S` leaves `L` and `H` connected.
+The two emitted comparisons `L ≤ S` and `S ≤ H` alone would lose this
+edge. The checker validates the gate occurrences, port bounds and each
+reverse list, counting a repeated port once per factor. It constructs
+the [partition](formal/Separator.lean) needed for a unique split and
+join of satisfying assignments.
 
 ### Choosing a separator
 
@@ -818,10 +828,16 @@ the producer directions and a successful schedule. Given the completed
 key scan and local traversals, the stored columns, pins and input cut
 recover exactly the checked records in declaration order. A computed
 separator must be reconstructed and checked against the current key.
-The [original-wire test](src/scalar/columns.rs) compares Rust's actual
-local tables and joined records with exhaustive assignments, including
-the computed wires. Formal correspondence of Rust's source lowering,
-incidence lists and search heuristics to the model remains open.
+[`Incidence.records`](formal/Incidence.lean) derives the partition,
+scoping, producers and column IDs from the checked graph. The model
+takes the producer markers and original factors as inputs. The flat
+natural plan alone cannot recover them.
+
+The [original-wire tests](src/scalar/columns.rs) compare Rust's partitions
+with independent factor connectivity and its local tables and joined
+records with exhaustive assignments, including the computed wires.
+Formal correspondence of Rust's lowering, traversal and search
+heuristics to the model remains open.
 
 On the product examples above with `H` from 16 through 23, clamping
 reduced component searches from 179 to 95 for `X*(X+1)`, from 72 to 16
