@@ -1,4 +1,4 @@
-import Limbs
+import LimbOrder
 import ExactSweep
 import PlanText
 
@@ -268,46 +268,11 @@ open AffineTape Record Boundary
 
 -- Like the reversed iterators in record::check_gate, start at the high
 -- end and consult a lower digit only if the higher prefixes agree.
-private def digitOrder (a b : UInt64) := compare a.toNat b.toNat
-
-private theorem tie {xs ys : Words} (x y : UInt64) (size : xs.length = ys.length) :
-    List.compareLex digitOrder (xs ++ [x]) (ys ++ [y]) =
-      (List.compareLex digitOrder xs ys).then (digitOrder x y) := by
-  induction xs generalizing ys with
-  | nil =>
-    cases ys <;> simp [List.compareLex,Ordering.then] at *
-    cases digitOrder x y <;> rfl
-  | cons a xs ih =>
-    cases ys with
-    | nil => simp at size
-    | cons b ys =>
-      simp only [List.cons_append,List.compareLex_cons_cons,Ordering.then_assoc]
-      rw [ih (by simpa using size)]
-
-def order (xs ys : Words) := List.compareLex digitOrder xs.reverse ys.reverse
+def order := LimbOrder.high UInt64.toNat
 
 theorem order_eq {n xs ys} (hx : Fits n xs) (hy : Fits n ys) :
-    order xs ys = compare (value xs) (value ys) := by
-  induction xs generalizing n ys with
-  | nil =>
-    have := hy.1.trans hx.1.symm
-    cases ys with
-    | nil => rfl
-    | cons => simp at this
-  | cons x xs ih =>
-    have := hy.1.trans hx.1.symm
-    cases ys with
-    | nil => simp at this
-    | cons y ys =>
-      have lengths : xs.length = ys.length := (Nat.succ.inj this).symm
-      obtain ⟨lx,tx⟩ := List.forall_mem_cons.mp hx.2
-      obtain ⟨ly,ty⟩ := List.forall_mem_cons.mp hy.2
-      rw [order,List.reverse_cons,List.reverse_cons,tie _ _ (by simpa using lengths),
-        ← order,ih ⟨rfl,tx⟩ ⟨lengths.symm,ty⟩,val_cons,val_cons]
-      simp only [digitOrder,Nat.compare_eq_ite_lt]
-      unfold base at *
-      repeat' split
-      all_goals first | rfl | omega
+    order xs ys = compare (value xs) (value ys) :=
+  LimbOrder.fixed UInt64.toNat (hx.1.trans hy.1.symm) hx.2 hy.2
 
 def checkGate (w : Nat → Words) : Gate → Bool
   | .add x y z => arithmetic false (w x) (w y) == some (w z)

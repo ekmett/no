@@ -2260,7 +2260,7 @@ no valid assignment inside it. Different formulas or checker shapes
 need separate coverage.
 
 ```sh
-(cd formal && lake --wfail build SlotBits)
+(cd formal && lake --wfail build SlotBits AnswerKey)
 cargo test --locked --release --features bench -p no --lib lf::answer_trace
 cargo test --locked --release --features bench -p no --bin no decoder::answers::bit_tape -- --exact --ignored
 ```
@@ -2305,6 +2305,24 @@ choices. Duplicate payloads may occupy different slots. For the
 single affine class, `sorted_table` allows any independently collected
 and sorted table with exactly the source support. `publication`
 transfers the checked output law to that traversal.
+
+[AnswerKey.lean](AnswerKey.lean) starts from the signed magnitudes
+returned by the [number pool](../numbers/src/lib.rs). It splits
+inline words into 32-bit limbs, trims high zeros, reverses the LF
+arguments and recovers the groups marked by type tags. Pooled
+magnitudes must already be minimal. Zero has no limbs and a
+negative tag requires a nonzero magnitude.
+
+The [Rust comparator](../src/decoder/answers.rs) orders tags first,
+then compares magnitudes, reversing their order for negative values.
+Its final packed-length comparison handles a proper tuple prefix.
+Equal keys have exactly the same sorts and values. For a fixed
+signature, `numeric` and `aliases` recover lexicographic integer
+order and the number of occurrences of each tuple. Given a
+complete census of the declared sorts, `sorted_table` identifies
+the resulting deck with the affine source order. The
+[decoder test](../tests/decoder.py) compares mixed signed, natural
+and implicit arguments with Python integer tuples.
 
 [BitTape.lean](BitTape.lean) reads a finite supply of 64-bit words,
 most significant bit first. It accounts for cached bits and the
@@ -2564,8 +2582,9 @@ of at most `32 × 65535` fit each cell without wrapping. After the low
 digits have been normalized, any nonzero cell in the remaining suffix
 means overflow, including an unpropagated high product. The proof covers
 both writing new destinations and checking existing ones. Equal-width
-digit vectors agree exactly when their values do. Comparing from the
-highest digit first gives the natural order.
+digit vectors agree exactly when their values do. [LimbOrder.lean](LimbOrder.lean)
+proves the common high-digit-first comparison law for these fixed
+widths and for variable-width answer keys free of high zero digits.
 
 Replay stores generated words in a flat array of `peak × n` cells.
 For a physical slot `s`, both reading and copying use the interval
@@ -2873,6 +2892,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AffineLine.compiled, canonical, census and first_rank](AffineLine.lean) | A single affine class uses the first varying visible slope to restore sorted ranks while retaining hidden arguments for replay. | [One affine class](#one-affine-class-in-source-order) |
 | [No.AffineLine.index_iff, recover_iff and publication_count](AffineInverse.lean) | An original affine key determines one private assignment. A failed replay withholds the whole ordered result. | [Checked publication](#one-affine-class-in-source-order) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
+| [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
