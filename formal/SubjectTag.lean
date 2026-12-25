@@ -143,33 +143,6 @@ theorem paired {α β} {as : List α} {bs : List β} {j : Nat} {a b}
   | succ j ih =>
     cases as <;> cases bs <;> simp_all [List.zip_cons_cons]
 
-theorem selected {h : Header} {c xs is}
-    (declared : d ∈ h.data) (count : labels.length = d.ctors.length)
-    (slot : d.family.ctors[j]? = some c) (label : labels[j]? = some k)
-    (arity : List.length xs = (telescope c.2).1.length)
-    (same : List.map indexKey is = (indicesAt c xs).map indexKey) :
-    ∃ exact, CaseReduction (installed h.data)
-      (select d labels is (apps (.atom c.1) xs)) exact (.num k) := by
-  let arms := branches d labels
-  let op := objectKey d.caseSlot
-  obtain ⟨fn,pick,step⟩ := DataBlock.contract slot arity same .simple op .nat (bundle arms)
-  obtain ⟨exact,join,reduced⟩ := converted_forward (case_present h.history.order declared) step
-  have len : d.family.ctors.length = labels.length := by
-    simp [DataBlock.family,dataFamily,count]
-  have size : (d.family.ctors.map (arm .simple d.family.id d.family.indices.length)).length =
-      arms.length := by simp [arms,branches,List.length_zip,len]
-  have tag : arms[j]? = some (closeLams xs.length (.num k)) := by
-    rw [arity]
-    simp only [arms,branches,List.getElem?_map,paired slot label]
-    rfl
-  have method := bundle_projection size pick tag (Forward.refl (p:=installed h.data))
-  refine ⟨exact,?_,.trans reduced ?_⟩
-  · simpa only [select,selectorCall,apps,List.foldl_append,List.foldl_cons,List.foldl_nil] using join
-  · rw [show arguments .simple d.family.id op c .nat (bundle arms) xs = xs by
-      simp [arguments,simple_children]]
-    exact .trans (applied method xs) ((CoreReduct.beta_parallel xs (.num k)).2 _)
-
-#print axioms selected
 #print axioms lookup
 #print axioms agrees_iff
 #print axioms eliminate

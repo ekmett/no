@@ -1,5 +1,5 @@
 import SubjectMethods
-import InductionArm
+import CaseConversion
 
 /- Read a closed subject directly from a constructor application.
    Natural fields use the bounded arithmetic reader. A child must
@@ -108,7 +108,6 @@ private theorem location_exact (ok : location k ρ a = some ns) :
   | _ => contradiction
 
 
-
 -- The recursive judgment records a constructor at the exact term,
 -- including every field and all nested child occurrences.
 mutual
@@ -193,42 +192,8 @@ theorem read_concrete (ok : read d t = some (ns,v)) : Concrete d t ns v := by
 theorem read_member (ok : read d t = some (ns,v)) (W) :
     Subject.member d W (address ns) v := (read_concrete ok).member W
 
-
-def charge : Field Subject → Kernel.Grade
-  | .natural q _ | .child q .. | .premise q => q
-  | .typeArg _ | .motiveArg .. => .zero
-
-theorem Build.grades {X : Fiber} {W i ρ δ μ} (h : Build k W X i ρ δ μ a fs) :
-    fs.map charge = CaseFlow.mixedGrades a := by
-  induction h with
-  | result hit => cases hit <;> rfl
-  | natural _ ih | typeArg _ ih | motiveArg _ ih | premise _ _ _ ih | child _ _ _ _ ih =>
-    simp only [List.map_cons,charge,ih,CaseFlow.mixedGrades]
-
-theorem Build.declared_grades {X : Fiber} {W i ρ δ μ} {f}
-    (h : Build k W X i ρ δ μ a fs) (typed : readTy [] f = some a) :
-    fs.map charge = CaseFlow.grades f := by
-  simp [readTy,guard,Option.bind_eq_some_iff] at typed
-  exact h.grades.trans (CaseFlow.ix_grades f typed.2.1).1.symm
-
-theorem read_exact (ok : read d t = some (ns,v)) :
-    ∃ j name f args fields, d.ctors[j]? = some (name,f) ∧
-      t = apps (.atom (objectKey (d.first+j))) args ∧
-      v = .node d.family.id (d.first+j) fields ∧ Matches d args fields ∧
-      fields.map charge = CaseFlow.grades f ∧
-      args.length = (Eliminators.telescope f.dataRaw).1.length := by
-  cases read_concrete ok with
-  | node slot form build seen =>
-    have exact := (build (fun _ _ => False) (fun _ => False) noMotives).declared_grades form
-    refine ⟨_,_,_,_,_,slot,rfl,rfl,seen,exact,?_⟩
-    have size := congrArg List.length exact
-    rw [CaseFlow.grades,List.length_map,List.length_map] at size
-    exact seen.length.trans size
-
 #print axioms natural_normal
 #print axioms natural_exact
 #print axioms read_concrete
 #print axioms read_member
-#print axioms Build.declared_grades
-#print axioms read_exact
 end No.IndexPositive.Subject

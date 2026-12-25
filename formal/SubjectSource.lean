@@ -1,6 +1,6 @@
 import SubjectGraph
 import DefinitionSource
-import HandlerFields
+import RawBounds
 import SubjectRead
 
 /- An opaque method per constructor at the generated motive, now
@@ -137,7 +137,6 @@ theorem Source.method_at (s : Source) {i name ty}
   simp [signatures,List.getElem?_map,List.getElem?_zipIdx,(s.d.constructorAt hit).1] at result
   obtain ⟨g,entry,key,body⟩ := result
   exact ⟨g,entry,key,body⟩
-
 
 -- The ordinary declaration reader owns everything through %end.
 -- Its temporary goal supplies a fresh name for the context window.

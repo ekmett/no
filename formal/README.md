@@ -176,9 +176,10 @@ subjects at every depth, including arbitrarily many identical wrappers
 around distinct leaves. [SubjectRead.lean](SubjectRead.lean) connects
 closed constructor applications to these trees. It checks every
 natural operand and nested direct child, rejecting a child at the wrong
-address. Its readback recovers the declaration slot, field count and
-grades. Constructor fields requiring other evidence have not been
-assigned a default interpretation.
+address. [The field alignment proof](SubjectOpen.lean) recovers
+the declaration slot, field count and grades from that readback.
+Constructor fields requiring other evidence have not been assigned
+a default interpretation.
 
 ### Subject-dependent calls on LF graphs
 
@@ -1064,9 +1065,9 @@ a function for the variable in `(f => f) g x` cannot supply the missing
 second binder. [MethodBeta.lean](MethodBeta.lean) follows both lexical
 orders. Term fields contribute a Core beta step. Type fields consume a
 binder only in the raw LF term. `beta_parallel` equates the sequence of
-LF steps to one simultaneous substitution. The observer computes the
-instance's exact dimensions first and requires at most 32,768 nodes
-and depth 256 before copying the fields.
+LF steps to one simultaneous substitution. [RawBounds.lean](RawBounds.lean)
+computes the instance's exact dimensions first. The observer allows
+at most 32,768 nodes and depth 256 before copying the fields.
 
 `Sync.unique` proves that the chosen evidence and the position of the
 method determine the erased result. `Sync.effect` connects this result

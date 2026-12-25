@@ -1,4 +1,5 @@
 import SubjectRead
+import InductionArm
 
 /- The numeric rank of an index counts naturals only. A constructor's
    raw result indices count every preceding binder, including recursive
@@ -7,6 +8,46 @@ namespace No.IndexPositive.Subject
 open Index IndexEvents EventText
 open Explicit (Raw)
 open Eliminators (spine telescope Rule)
+
+section
+open Eliminators (apps)
+variable {d : DataBlock} {k : Nat} {a : Ty} {ns : List Nat}
+  {fs : Fields} {t : Raw} {v : Subject}
+
+def charge : Field Subject → Kernel.Grade
+  | .natural q _ | .child q .. | .premise q => q
+  | .typeArg _ | .motiveArg .. => .zero
+
+theorem Build.grades {X : Fiber} {W i ρ δ μ} (h : Build k W X i ρ δ μ a fs) :
+    fs.map charge = CaseFlow.mixedGrades a := by
+  induction h with
+  | result hit => cases hit <;> rfl
+  | natural _ ih | typeArg _ ih | motiveArg _ ih | premise _ _ _ ih | child _ _ _ _ ih =>
+    simp only [List.map_cons,charge,ih,CaseFlow.mixedGrades]
+
+theorem Build.declared_grades {X : Fiber} {W i ρ δ μ} {f}
+    (h : Build k W X i ρ δ μ a fs) (typed : readTy [] f = some a) :
+    fs.map charge = CaseFlow.grades f := by
+  simp [readTy,guard,Option.bind_eq_some_iff] at typed
+  exact h.grades.trans (CaseFlow.ix_grades f typed.2.1).1.symm
+
+theorem read_exact (ok : read d t = some (ns,v)) :
+    ∃ j name f args fields, d.ctors[j]? = some (name,f) ∧
+      t = apps (.atom (objectKey (d.first+j))) args ∧
+      v = .node d.family.id (d.first+j) fields ∧ Matches d args fields ∧
+      fields.map charge = CaseFlow.grades f ∧
+      args.length = (Eliminators.telescope f.dataRaw).1.length := by
+  cases read_concrete ok with
+  | node slot form build seen =>
+    have exact := (build (fun _ _ => False) (fun _ => False) noMotives).declared_grades form
+    refine ⟨_,_,_,_,_,slot,rfl,rfl,seen,exact,?_⟩
+    have size := congrArg List.length exact
+    rw [CaseFlow.grades,List.length_map,List.length_map] at size
+    exact seen.length.trans size
+
+#print axioms Build.declared_grades
+#print axioms read_exact
+end
 
 def fieldValue (stack : Fields) : Ix → Option Nat
   | .var i => do
@@ -134,7 +175,6 @@ private theorem produced (key : head.dataRaw = .atom k)
     obtain ⟨_,term,_⟩ := Option.map_eq_some_iff.mp ok
     exact last key term read env built
   | _ => contradiction
-
 
 theorem Build.open_address {d : DataBlock} {j : Nat} {name : String} {scope indices}
     (projected : d.projected m = some out)

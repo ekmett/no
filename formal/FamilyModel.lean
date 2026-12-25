@@ -11,6 +11,8 @@ abbrev Address := List (Nat ⊕ Prop)
 abbrev Fiber := Address → Prop
 abbrev World := Nat → Fiber
 
+def address (ns : List Nat) : Address := ns.map Sum.inl
+
 def atoms (W : World) : Props := fun i => W (3*i) []
 def families (W : World) : Relations := fun i => W (3*i+1)
 def initial (v : Props) (R : Relations) : World := fun i =>

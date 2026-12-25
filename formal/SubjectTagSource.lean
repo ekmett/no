@@ -132,5 +132,87 @@ theorem source_prefix {text m s} (ok : source text m = some s) :
   cases done
   exact ⟨mode,w,same⟩
 
+-- Read the application from the graph because a computed goal
+-- can name just the result tag, omitting the original subject.
+def Source.call (s : Source) (indices : List Raw) (x : Raw) :=
+  let head := Raw.atom (operatorKey s.h s.extra s.d s.mode)
+  let handlers := bundle (s.rows.map fun g => Raw.atom g.key)
+  closeLams s.scope.length (apps head ([motive s.h s.d s.labels] ++ indices ++ [x,handlers]))
+
+def Source.written (s : Source) (indices : List Raw) (x : Raw) :=
+  products s.scope (.app (.atom (predicateKey s.h)) (select s.d s.labels indices x))
+
+def Source.result (s : Source) (k : Nat) :=
+  products s.scope (.app (.atom (predicateKey s.h)) (.num k))
+
+theorem Source.method_at (s : Source) {i name ty}
+    (hit : s.d.ctors[i]? = some (name,ty)) :
+    ∃ g k, s.extra[i+1]? = some g ∧ s.labels[i]? = some k ∧ g.key = methodKey s.h i ∧
+      g.ty = methodType s.h s.d s.mode s.labels (objectKey (s.d.first+i),ty.dataRaw) k := by
+  have lt : i < s.labels.length := by rw [s.count]; exact (List.getElem?_eq_some_iff.mp hit).choose
+  obtain ⟨k,entry⟩ : ∃ k, s.labels[i]? = some k := ⟨_,List.getElem?_eq_getElem lt⟩
+  have relation := congrArg (fun xs => xs[i]?) s.methodsAt
+  simp [signatures,List.getElem?_map,List.getElem?_zipIdx,paired (s.d.constructorAt hit).1 entry] at relation
+  obtain ⟨g,actual,key,body⟩ := relation
+  exact ⟨g,k,actual,entry,key,body⟩
+
+inductive Conclusion (s : Source) (indices : List Raw) (x : Raw) : Prop
+  | openTerm : s.goal = s.written indices x → Conclusion s indices x
+  | tag {j : Nat} {c : Nat × Raw} {k : Nat} {xs : List Raw} : s.d.family.ctors[j]? = some c → s.labels[j]? = some k →
+      x = apps (.atom c.1) xs → xs.length = (telescope c.2).1.length →
+      indices.map indexKey = (indicesAt c xs).map indexKey → s.goal = s.result k →
+      Conclusion s indices x
+
+private def conclusion (s : Source) (indices : List Raw) (x : Raw) :
+    Option (PLift (Conclusion s indices x)) := do
+  if openTerm : s.goal = s.written indices x then return ⟨.openTerm openTerm⟩
+  match head : spine x with
+  | (.atom key,xs) =>
+    let j := key/3 - s.d.first
+    let ⟨c,slot⟩ ← s.d.family.ctors[j]?.attach
+    let ⟨k,entry⟩ ← s.labels[j]?.attach
+    if ok : c.1 = key ∧ xs.length = (telescope c.2).1.length ∧
+        indices.map indexKey = (indicesAt c xs).map indexKey ∧ s.goal = s.result k then
+      return ⟨.tag slot entry (by rw [ok.1,← spine_eq x,head]) ok.2.1 ok.2.2.1 ok.2.2.2⟩
+    failure
+  | _ => failure
+
+def Source.selector (s : Source) : Global :=
+  ⟨s.d.operatorName .simple,objectKey s.d.caseSlot,s.d.caseType.dataRaw,visibility s.d.caseType⟩
+
+structure Request (s : Source) (g : Graph) where
+  indices : List Raw
+  subject : Raw
+  arity : indices.length = s.d.params.length
+  valid : Goal s.d s.scope indices subject
+  result : Conclusion s indices subject
+  ordinary : ∃ row ∈ g.declarations, row.name = s.selector.name ∧ row.symbol = s.selector.symbol
+  aligned : Matches s.h s.d s.mode s.extra s.goal s.binders (s.call indices subject) g
+
+def request (s : Source) (g : Graph) : Option (Request s g) := do
+  let t ← strip s.scope.length g.term
+  let _ :: x :: rest := (spine t).2.reverse | failure
+  let _ :: indices := rest.reverse | failure
+  let ⟨valid⟩ ← goalProof s.d s.scope indices x
+  let ⟨result⟩ ← conclusion s indices x
+  if ok : indices.length = s.d.params.length ∧
+      g.declarations.any (fun row => row.name == s.selector.name && row.symbol == s.selector.symbol) ∧
+      matchesOutput s.h s.d s.mode s.extra s.goal s.binders (s.call indices x) g then
+    return ⟨indices,x,ok.1,valid,result,by simpa [List.any_eq_true] using ok.2.1,
+      (matchesOutput_iff ..).mp ok.2.2⟩
+  failure
+
+def accept (text dag : String) (m : Rule) : Bool :=
+  (source text m).any fun s => (read s.h s.extra dag).any fun g => (request s g).isSome
+
+theorem accepted {text dag m} (ok : accept text dag m) :
+    ∃ s g, source text m = some s ∧ read s.h s.extra dag = some g ∧ s.mode = m ∧
+      Nonempty (Request s g) := by
+  simp only [accept,Option.any_eq_true,Option.isSome_iff_exists] at ok
+  obtain ⟨s,src,g,graph,r,_⟩ := ok
+  exact ⟨s,g,src,graph,(source_prefix src).1,⟨r⟩⟩
+
+#print axioms Source.method_at
+#print axioms accepted
 #print axioms source_prefix
 end No.EventText.Subject.Tag

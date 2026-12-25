@@ -9,8 +9,6 @@ namespace No.IndexPositive
 open EventText Index IndexEvents CasePrefix
 open Kernel (Grade)
 
-def address (ns : List Nat) : Address := ns.map Sum.inl
-
 def onIndices (P : List Nat → Prop) : Fiber := fun i => ∀ ns, i = address ns → P ns
 
 def natArgs (xs : List Ix) := xs.foldr Args.nat .nil

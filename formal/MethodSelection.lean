@@ -132,20 +132,6 @@ theorem observed_selection {source dag immediate chosen tape record}
   exact ⟨_,_,_,_,_,_,_,src,graph,built,valid,immediate,chosen,path,
     atMethod,forward,reached,typed,out⟩
 
--- The chosen binder prefix must be visible before substitution.
--- A function supplied as a field cannot introduce the next binder.
-def strip : Nat → Raw → Option Raw
-  | 0,t => some t
-  | n+1,.lam t => strip n t
-  | _,_ => none
-
-theorem strip_exact {n t b} (ok : strip n t = some b) : t = closeLams n b := by
-  induction n generalizing t with
-  | zero => exact Option.some.inj ok
-  | succ n ih =>
-    cases t <;> try contradiction
-    exact congrArg Raw.lam (ih ok)
-
 -- Distinguish natural, object, type and motive arguments in the
 -- actual lexical telescope before selecting an evaluation rule.
 def outerDepth : Raw → Nat
