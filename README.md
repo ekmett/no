@@ -208,8 +208,10 @@ independently supplied and solver-generated answers through LF replay,
 Lean checking and the late-prime prover. It compares the default tape
 with a reference prover on the same statement and integer commitment.
 
-See [what the verifier checks](PROOFS.md) for LF certificates, bounded
-arithmetic, application-tree and short-search STARKs, and Sudoku uniqueness.
+See [what the verifier checks](PROOFS.md) for LF certificates and STARKs
+for bounded arithmetic, application trees and short searches. The Sudoku
+example separates [checking one grid](PROOFS.md#checking-a-sudoku-grid)
+from [proving uniqueness](PROOFS.md#positive-uniqueness-and-constructive-rivals).
 The [backend design](BACKEND.md), [late-prime soundness](SOUNDNESS.md)
 and [benchmarks](PERFORMANCE.md) cover the remaining research questions.
 
@@ -218,19 +220,6 @@ and [benchmarks](PERFORMANCE.md) cover the remaining research questions.
 Run `./demo.sh --comparison` to add the Winterfell proof of additive
 inhabitation and the linked arithmetic tiles. These comparison proofs
 use Goldilocks independently of the sampled replay prime.
-
-### Sudoku STARK
-
-Use public inputs. The fixed Sudoku AIR checks the clues and grid rules.
-The proof exposes witness information. The script builds the Rust prover,
-verifies a generated proof and checks that a changed clue causes rejection.
-
-```sh
-./prove-grid.sh "$no"
-./prove-grid.sh "$no" artifacts/list examples/list-sudoku.no
-./prove-grid.sh "$no" artifacts/vector examples/vector-sudoku.no
-cargo run --release --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof -- verify examples/sudoku.clues artifacts/sudoku.stark
-```
 
 ## Acknowledgments
 

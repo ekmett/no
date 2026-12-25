@@ -1099,7 +1099,7 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
 - Connect the compiler to a target evaluator with a checked calling convention.
   There is no native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current
-  [backends](PROOFS.md) cover Sudoku, bounded natural arithmetic, arrow and additive
+  [backends](PROOFS.md) cover bounded natural arithmetic, arrow and additive
   inhabitation and ordered short synthesis.
   The [checked specifications](formal/README.md) cover individual algebraic
   and replay properties. A refinement proof for the implementation remains open.

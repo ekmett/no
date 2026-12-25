@@ -1,4 +1,4 @@
-import CheckGrid
+import Sudoku
 import Core
 
 /- The inference rules of examples/list-sudoku.no. Lowercase and uppercase
@@ -86,28 +86,24 @@ theorem fixed {xs : Row} (size : xs.length = 9) :
   · simp at size
   cases xs <;> simp_all
 
-theorem perm9_of_perm {xs : Row} (h : xs.Perm (List.range 9)) :
-    Permutation 9 (xs.map Nat.succ) := by
+theorem perm9_of_perm {xs : Row} (h : xs.Perm (List.range' 1 9)) :
+    Permutation 9 xs := by
   have size : xs.length = 9 := by simpa using h.length_eq
-  have facts : Perm9 (xs.map Nat.succ) := by
-    refine ⟨by simpa, ?_, ?_⟩
-    · intro y hy
-      obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hy
-      have lt := List.mem_range.mp (h.mem_iff.mp hx)
+  have facts : Perm9 xs := by
+    refine ⟨size, ?_, ?_⟩
+    · intro x hx
+      obtain ⟨lo,hi⟩ := List.mem_range'_1.mp (h.mem_iff.mp hx)
       exact ⟨.ltYes (by omega),.ltYes (by omega)⟩
-    · have sep := h.nodup_iff.mpr List.nodup_range
-      exact List.pairwise_map.mpr (sep.imp (fun diff => .neYes (by omega)))
-  obtain ⟨a,b,c,d,e,f,g,i,j,shape⟩ := fixed (xs:=xs.map Nat.succ) (by simpa)
+    · have sep := h.nodup_iff.mpr (List.nodup_range' 1)
+      exact sep.imp fun diff => .neYes diff
+  obtain ⟨a,b,c,d,e,f,g,i,j,shape⟩ := fixed size
   rw [shape] at facts ⊢
   exact .nine facts
 
-def cells (v : Grid) := fun i j => (v i j).succ
-def rows (v : Grid) := (List.range 9).map (fun i => line 9 (cells v i))
-def cols (v : Grid) := (List.range 9).map (fun j => line 9 (fun i => cells v i j))
-def blockRow (v : Grid) (r s : Nat) :=
-  (List.range 3).flatMap fun i => line 3 (fun j => cells v (r*3+i) (s*3+j))
+def rows (v : Grid) := (List.range 9).map (fun i => line 9 (v i))
+def cols (v : Grid) := (List.range 9).map (fun j => line 9 (fun i => v i j))
 def blocks (v : Grid) := (List.range 3).flatMap fun r =>
-  (List.range 3).map fun s => blockRow v r s
+  (List.range 3).map (box 3 v r)
 
 theorem transpose (v : Grid) : Column (rows v) (cols v) :=
   .cons (.cons (.cons (.cons (.cons (.cons (.cons (.cons (.cons .nil))))))))
@@ -121,24 +117,6 @@ theorem each {p : Row → Prop} {rs} (facts : ∀ r ∈ rs, p r) : Each p rs := 
   | cons r rs ih =>
     exact .cons (facts r (by simp)) (ih fun x hx => facts x (by simp [hx]))
 
--- The AIR walks a box by column. The LF band rule emits it by row.
--- The permutation constraint is invariant under that reordering.
-private theorem reorder (a b c d e f g h i : Nat) :
-    [a,b,c,d,e,f,g,h,i].Perm [a,d,g,b,e,h,c,f,i] := by
-  apply List.perm_iff_count.mpr
-  intro x
-  simp only [List.count_cons]
-  omega
-
-def rawBox (v : Grid) (r s : Nat) :=
-  (List.range 3).flatMap fun i => line 3 (fun j => v (r*3+i) (s*3+j))
-
-theorem box_order (v : Grid) (r s : Nat) :
-    (rawBox v r s).Perm (Sudoku.box 3 v r s) :=
-  reorder (v (r*3) (s*3)) (v (r*3) (s*3+1)) (v (r*3) (s*3+2))
-    (v (r*3+1) (s*3)) (v (r*3+1) (s*3+1)) (v (r*3+1) (s*3+2))
-    (v (r*3+2) (s*3)) (v (r*3+2) (s*3+1)) (v (r*3+2) (s*3+2))
-
 theorem derive {clues v} (h : Solution 9 3 clues v) : Puzzle (rows v) := by
   obtain ⟨hrows,hcols,hboxes,_⟩ := h
   refine .board (transpose v) (boxes v) (each ?_) (each ?_) (each ?_)
@@ -151,15 +129,7 @@ theorem derive {clues v} (h : Solution 9 3 clues v) : Puzzle (rows v) := by
   · intro r hr
     obtain ⟨i,hi,inner⟩ := List.mem_flatMap.mp hr
     obtain ⟨j,hj,rfl⟩ := List.mem_map.mp inner
-    exact perm9_of_perm ((box_order v i j).trans
-      (hboxes i (List.mem_range.mp hi) j (List.mem_range.mp hj)))
-
-theorem from_trace {F : Type} [Lean.Grind.Field F] (f : Air.Encoding F Digits.prime)
-    {clues bits acc} (t : Sudoku.Trace f 9 3 clues bits acc) :
-    let v := fun i j => digit (bits i j)
-    Puzzle (rows v) ∧ ∀ i < 9, ∀ j < 9, clues i j ≠ 0 → cells v i j = clues i j := by
-  have h := Sudoku.solution f t
-  exact ⟨derive h,h.2.2.2⟩
+    exact perm9_of_perm (hboxes i (List.mem_range.mp hi) j (List.mem_range.mp hj))
 
 private theorem equal_size {xs ys : Row} (nd : xs.Nodup) (sub : ∀ x ∈ xs, x ∈ ys)
     (len : xs.length = ys.length) : xs.Perm ys := by
@@ -179,19 +149,14 @@ private theorem equal_size {xs ys : Row} (nd : xs.Nodup) (sub : ∀ x ∈ xs, x 
 theorem Permutation.valid {ys} (h : Permutation 9 ys) : Perm9 ys := by
   cases h with | nine proof => exact proof
 
-theorem perm_of_perm9 {xs : Row} (h : Permutation 9 (xs.map Nat.succ)) :
-    xs.Perm (List.range 9) := by
+theorem perm_of_perm9 {xs : Row} (h : Permutation 9 xs) :
+    xs.Perm (List.range' 1 9) := by
   obtain ⟨size,limits,sep⟩ := h.valid
-  have nd : xs.Nodup := by
-    apply (List.pairwise_map.mp sep).imp
-    intro x y d
-    have ne : x.succ ≠ y.succ := d.sound (fun _ => False)
-    omega
+  have nd : xs.Nodup := sep.imp (fun d => d.sound (fun _ => False))
   apply equal_size nd _ (by simpa using size)
   intro x hx
-  have lt : x.succ < 10 := (limits x.succ (List.mem_map.mpr ⟨x,hx,rfl⟩)).2.sound
-    (fun _ => False)
-  exact List.mem_range.mpr (by omega)
+  obtain ⟨lo, hi⟩ := limits x hx
+  exact List.mem_range'_1.mpr ⟨lo.sound (fun _ => False), hi.sound (fun _ => False)⟩
 
 theorem Each.member {p : Row → Prop} {rs} (all : Each p rs) {x} (hx : x ∈ rs) : p x := by
   induction all with
@@ -202,7 +167,7 @@ theorem Each.member {p : Row → Prop} {rs} (all : Each p rs) {x} (hx : x ∈ rs
     · exact ih rest
 
 def matchesClues (clues v : Grid) :=
-  ∀ i < 9, ∀ j < 9, clues i j ≠ 0 → cells v i j = clues i j
+  ∀ i < 9, ∀ j < 9, clues i j ≠ 0 → v i j = clues i j
 
 theorem solution_of_board {v clues} (h : Puzzle (rows v)) (given : matchesClues clues v) :
     Solution 9 3 clues v := by
@@ -216,19 +181,19 @@ theorem solution_of_board {v clues} (h : Puzzle (rows v)) (given : matchesClues 
     · intro j hj
       exact perm_of_perm9 (b.member (List.mem_map.mpr ⟨j,List.mem_range.mpr hj,rfl⟩))
     · intro i hi j hj
-      have hit : blockRow v i j ∈ blocks v := List.mem_flatMap.mpr
+      have hit : Sudoku.box 3 v i j ∈ blocks v := List.mem_flatMap.mpr
         ⟨i,List.mem_range.mpr hi,List.mem_map.mpr ⟨j,List.mem_range.mpr hj,rfl⟩⟩
-      exact (box_order v i j).symm.trans (perm_of_perm9 (c.member hit))
+      exact perm_of_perm9 (c.member hit)
 
 theorem check_board_iff {v clues} :
     check 9 3 clues v = true ↔ Puzzle (rows v) ∧ matchesClues clues v := by
   rw [check_iff]
   exact ⟨fun h => ⟨derive h,h.2.2.2⟩,fun h => solution_of_board h.1 h.2⟩
 
--- Arbitrary input can be ragged or contain zero. A lossy conversion alone
--- would conflate zero with one, so check that the board round-trips.
+-- Check the round-trip so a ragged or oversized matrix cannot be
+-- accepted by padding or truncating it to a fixed-size grid.
 def decode (xs : Matrix) : Grid :=
-  fun i j => (((xs[i]?.getD [])[j]?).getD 0).pred
+  fun i j => ((xs[i]?.getD [])[j]?).getD 0
 
 theorem roundtrip {xs : Matrix} (h : Puzzle xs) : rows (decode xs) = xs := by
   have size : xs.length = 9 := by
@@ -237,14 +202,12 @@ theorem roundtrip {xs : Matrix} (h : Puzzle xs) : rows (decode xs) = xs := by
   have all : Each (Permutation 9) xs := by cases h; assumption
   apply List.ext_getElem (by simp [rows,size])
   intro i _ hi
-  obtain ⟨width,bounds,_⟩ := (all.member (List.getElem_mem hi)).valid
+  obtain ⟨width,_,_⟩ := (all.member (List.getElem_mem hi)).valid
   simp only [rows,List.getElem_map,List.getElem_range]
   apply List.ext_getElem (by simp [line,width])
   intro j _ hj
-  have pos : 0 < xs[i][j] := (bounds _ (List.getElem_mem hj)).1.sound (fun _ => False)
-  simp only [line,List.getElem_map,List.getElem_range,cells,decode,
+  simp only [line,List.getElem_map,List.getElem_range,decode,
     List.getElem?_eq_getElem hi,Option.getD_some,List.getElem?_eq_getElem hj]
-  exact Nat.succ_pred_eq_of_pos pos
 
 def checkMatrix (clues : Grid) (xs : Matrix) :=
   decide (rows (decode xs) = xs) && check 9 3 clues (decode xs)
@@ -263,9 +226,7 @@ theorem checkMatrix_iff {clues xs} :
 #print axioms perm_of_perm9
 #print axioms solution_of_board
 #print axioms check_board_iff
-#print axioms box_order
 #print axioms derive
-#print axioms from_trace
 #print axioms column_unique
 #print axioms boxes_unique
 #print axioms perm9_of_perm

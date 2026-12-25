@@ -10,7 +10,7 @@
 | `--jit-proof` | Pair of linear maps | The source family and the propagation plan's logical specification imply each other. |
 | Bounded arithmetic | Winterfell proof | There is an assignment of bounded naturals satisfying the compiled constraints. |
 | `no-lean --sudoku` | Public 9×9 clues and solution | Every clue agrees and all 27 groups are permutations. |
-| Sudoku | Winterfell proof | A grid satisfies the public puzzle and Sudoku rules. |
+| `no-lean --board` | LF certificate | The supplied grid satisfies the list-based Sudoku judgment and agrees with the clues. |
 | Inhabitation | Winterfell proof | An application and additive tree has the goal type in the supplied simple signature. |
 | [`no-lean --relation`](formal/README.md#checking-a-source-relation) | Scalar LF family, exported plan and full integer record | The checked plan and exact assignment establish the printed instance of the original decoded formula. |
 | [`no-lean --link-ring`](formal/README.md#compiling-comparisons-into-equations) | Explicit LF graph, source, original and ring plans, full or compact ring record | The decoded ring plan is the specified expansion and the recovered assignment establishes the supplied ground judgment. |
@@ -24,20 +24,21 @@
 | `prove-tiles` | Bundle of Winterfell proofs | The arithmetic relation holds with one public integer per shared variable. |
 | Ordered synthesis | Winterfell proof | Every earlier short candidate fails and the indicated candidate succeeds. |
 | Sudoku uniqueness | Exact-cover tree | All completions agree, all are impossible, or two explicit grids differ. |
-| Forced-move Sudoku uniqueness | Winterfell proof | The published grid is valid and every blank follows from the clues by forcing alone. |
 
-## Sudoku trace and direct verification
+## Checking a Sudoku grid
 
 The independent checker reads the scalar, vector or list solution of
-the 9×9 example. To verify a disclosed answer, run
+the 9×9 example. To check one grid in Lean and replay its certificate
+against the original LF query, run
 
 ```sh
+cargo build --release --locked
 (cd formal && lake build no-lean)
 d=$(mktemp -d)
 target/release/no examples/list-sudoku.no > "$d/grid"
 formal/.lake/build/bin/no-lean --sudoku examples/sudoku.clues "$d/grid"
 formal/.lake/build/bin/no-lean --board examples/sudoku.clues "$d/grid" > "$d/board.proof"
-target/release/no --verify-proof "$d/board.proof" examples/list-sudoku.no
+target/release/no-check --verify-proof "$d/board.proof" examples/list-sudoku.no
 ```
 
 `--board` emits one compact LF certificate for the list signature.
@@ -46,28 +47,18 @@ fixed for a 9×9 solution. No infers the indices, checks every application
 and discharges all 27 arithmetic premises without running puzzle search.
 The verifier supplies its own source and rechecks the clues in its query.
 
-[Digits.lean](formal/Digits.lean) proves the packed permutation criterion
-for the 9- and 16-digit comparison traces. Internal digit d contributes
-16^d, starting at d = 0. A group must sum to the base-16 number with n
-ones. Even for a group of length 16, the count of zeros congruent to one
-modulo 16 can only be one. Dividing the remaining sum by 16 gives the
-same argument for the next digit. The largest 16-digit sum is 2^64.
-It can exceed the modulus but cannot reach the modulus plus the target.
-
-[Sudoku.lean](formal/Sudoku.lean) derives the row, column and box
-permutations from the Boolean bit equations, column accumulators, band
-endpoints and public clue bits. It assumes the field encoding and the
-stated equations on active rows. Subsequent padding has no role in
-extracting the grid. [CheckGrid.lean](formal/CheckGrid.lean) proves the
-direct checker's Boolean result equivalent to the solution predicate
-on decoded grids. Verifying this disclosed answer is separate from
-verifying a Winterfell proof and from proving uniqueness.
+[Sudoku.lean](formal/Sudoku.lean) proves that the Boolean checker accepts
+exactly the decoded grids that match every clue and have a permutation of
+1 through 9 in every row, column and box. A zero in the clues denotes a
+blank. This check establishes one solution.
+[Uniqueness](#positive-uniqueness-and-constructive-rivals) requires
+evidence covering every possible completion.
 
 [Board.lean](formal/Board.lean) connects that same check to the five
 premises of [`board`](examples/list-sudoku.no) and the separate public clues.
-For 9×9 grids the equivalence holds in both directions. It uses uniqueness
-of the column and box derivations' outputs and a permutation changing
-the traversal inside each box from column order to row order.
+For 9×9 grids the equivalence holds in both directions. The list rules
+determine the columns and boxes uniquely, with cells in row-major order
+within each box.
 `checkMatrix_iff` also covers arbitrary lists of rows. The Lean rules
 model the signature by hand. The proof assumes the indicated constructor
 set and does not verify the LF parser or extract these rules from the file.
@@ -343,13 +334,13 @@ trees can yield the same solution.
 [The Sudoku checker](src/unique.rs) uses that distinction at the level
 of filled cells. It is a separate native checker for 9×9 exact cover.
 The LF example specifies the idea, and the Sudoku evidence has its own
-format.
+format. To generate and replay a certificate for the example puzzle, run
 
 ```sh
-"$c" --unique examples/sudoku.clues > unique.cert
-"$c" --verify-unique unique.cert examples/sudoku.clues
-"$d" prove-unique examples/sudoku.clues unique.stark < unique.cert
-"$d" verify-unique examples/sudoku.clues unique.stark
+cargo build --release --locked --bin no
+d=$(mktemp -d)
+target/release/no --unique examples/sudoku.clues > "$d/unique.cert"
+target/release/no --verify-unique "$d/unique.cert" examples/sudoku.clues
 ```
 
 An exact-cover slot names a cell, row-digit, column-digit or box-digit.
@@ -361,14 +352,10 @@ certificate instead gives two valid completions and a distinguishing cell.
 Conflicting givens are rejected as invalid input. Exhausting the generation
 budget yields no certificate.
 
-The supplied 17 clues admit 64 forced steps, of which 40 are cell singles,
-19 row singles and 5 column singles. The direct certificate is 684 bytes.
-The optional [uniqueness AIR](proof/src/comparison/uniqueness.rs) handles branch-free
-certificates only. It publishes the 81-byte solution, checks its validity,
-starts with just the given cells marked, and proves each additional
-mark forced by previously marked cells. Its proof including the public grid
-is 242,637 bytes for this puzzle. Direct replay is smaller here. For other
+The supplied 17 clues admit a proof using only forced steps. For other
 puzzles an explicit tree can be exponential in the problem size.
+[The replay tests](tests/unique.py) also cover splits, inconsistent clues
+and pairs of distinct solutions.
 
 ## Parallel replay and narrow arithmetic proofs
 

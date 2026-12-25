@@ -15,7 +15,7 @@ for suite in check residues lf modules linear unique decoder lsp; do
     python3 "tests/$suite.py" "$1"
 done
 if [[ $# -eq 3 ]]; then
-    for suite in air tiles term_air search_air unique_air; do
+    for suite in air tiles term_air search_air; do
         python3 "tests/$suite.py" "$1" "$3"
     done
 fi

@@ -18,15 +18,14 @@ fn run(command: &str, source: &str, output: &str) -> Result<(), String> {
         );
         return Ok(());
     }
-    let (action, family) = command.split_once('-').unwrap_or((command, "sudoku"));
+    let unknown = "unknown command (see no-proof --help)";
+    let (action, family) = command.split_once('-').ok_or(unknown)?;
     let scheme = match family {
-        "sudoku" if command == action => Scheme::Sudoku,
         "air" => Scheme::Arithmetic,
         "tiles" => Scheme::Tiles,
         "term" => Scheme::Term,
         "search" => Scheme::Search,
-        "unique" => Scheme::Unique,
-        _ => return Err("unknown command (see no-proof --help)".into()),
+        _ => return Err(unknown.into()),
     };
     let mut witness = String::new();
     let input = match action {
@@ -35,7 +34,7 @@ fn run(command: &str, source: &str, output: &str) -> Result<(), String> {
             Input::Witness(&witness)
         }
         "verify" => Input::Proof(fs::read(output).map_err(ioerr)?),
-        _ => return Err("unknown command (see no-proof --help)".into()),
+        _ => return Err(unknown.into()),
     };
     let result = scheme.check(&text, input)?;
     if action == "prove" {
@@ -58,7 +57,6 @@ fn main() {
         println!("no-proof prove-air|verify-air PLAN PROOF");
         println!("no-proof prove-term|verify-term PLAN PROOF");
         println!("no-proof prove-search|verify-search PLAN PROOF");
-        println!("no-proof prove|verify|prove-unique|verify-unique CLUES PROOF");
         println!(
             "Proving reads the witness on stdin. NO_JOBS selects 1 to 64 replay or tile workers."
         );

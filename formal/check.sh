@@ -16,8 +16,8 @@ files=(
   Encoding.lean Lowering.lean Triangle.lean Link.lean Fingerprint.lean Mask.lean Fri.lean
   Sampling.lean Distance.lean Agreement.lean Proximity.lean Batch.lean Combined.lean
   Extraction.lean SampledTrace.lean Scalar.lean Judgment.lean Certification.lean Source.lean
-  SourceText.lean Coset.lean FFT.lean Butterfly.lean InPlace.lean Merkle.lean Digits.lean
-  Sudoku.lean CheckGrid.lean Board.lean Perm9.lean BoardText.lean
+  SourceText.lean Coset.lean FFT.lean Butterfly.lean InPlace.lean Merkle.lean
+  Sudoku.lean Board.lean Perm9.lean BoardText.lean
 )
 # Direct lean invocations do not emit .olean files for later imports.
 # Ask Lake for each checked file's imports, independently of check order.
