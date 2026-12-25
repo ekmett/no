@@ -6207,6 +6207,14 @@ handles the normalized LF judgment for the two input legs. All use
 the same prior fixation, authentication and conditional sampling
 assumptions as the full-layout game.
 
+[Retry.lean](Retry.lean) permits interleaving, aborting and reusing
+attempts across commitments. `coverage` proves that any accepting
+chain for a false record contains an exceptional cached reply. `sound`
+and `residual` use separate prior limits on candidate pairs, outside
+draws, mixing prefixes, folds and query vectors. The first request
+for a mixing index pays for all fifteen coordinates. See the
+[conditional laws and address assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments).
+
 The integer and field passes use different input vectors. Compact replay
 reconstructs every fresh destination, including a product of private
 wires. The affine tape takes the supplied words followed by those
@@ -7166,6 +7174,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.CheckedPaths.check_iff, queries and dominated](CheckedPaths.lean) | The batched arithmetic verdict matches every original path. Masking ideal words preserves the ordered draw law. | [Layer checks](../proof/src/field/fri.rs) |
 | [No.BatchBytes.honest, parsed_lookup and observed](BatchBytes.lean) | Decoding an honest batch preserves the suffix. Local binding authenticates the parsed maps used by the arithmetic checks. | [Proof reader](../proof/src/field/fri.rs) and [batch format](../proof/src/field/merkle.rs) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
+| [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
 | [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |

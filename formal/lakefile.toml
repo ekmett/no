@@ -460,6 +460,7 @@ roots = [
   "CheckedPaths",
   "BatchBytes",
   "ResidualRun",
+  "Retry",
   "Signed",
   "SignedPlan",
   "SignedTerms",

@@ -459,6 +459,62 @@ The same one-run assumptions apply. The identified integer record must
 be fixed before the first candidate query. A matching pin after
 disclosure does not establish that timing or authenticate later reads.
 
+### Adaptive retries across commitments
+
+[No.Retry.sound](formal/Retry.lean) fixes one public plan and padded
+row count n. The prover can interleave attempts, reuse replies and
+abandon a branch after seeing a challenge. Set five limits **before**
+the search. Each bounds the total fresh addresses of its kind on
+every execution, including discarded work and verifier queries.
+
+| Limit | One new address | Charge per address |
+| --- | --- | --- |
+| C | Candidate pair | `D(B)/2^124` |
+| O | Outside-point draw for a fixed table | `(n−1)/d` |
+| W | Mixing prefix, all fifteen weights | `15(2r+1)/L` |
+| F | Fold challenge for a fixed layer | `(r+1)/L` |
+| P | Vector of 512 starting pairs | `2^-134` |
+
+With `L = 2^253`, `d = L−1−5n > 0` and `r = floor(2n/6)`, the probability
+that the cache contains **any** complete acceptance for a false
+prepared record is at most
+
+```
+C D(B)/2^124 + O (n−1)/d + W 15(2r+1)/L + F (r+1)/L + P/2^134.
+```
+
+The fold charge uses the initial radius even on smaller layers.
+`Retry.residual` uses the residual gate list with the original bounds
+and exact omitted checks. Both results count equally likely tapes.
+They require the conditional mass bounds at each fresh address, with
+the fixed lower bounds L and d for field and outside draws.
+
+`Retry.coverage` derives an exceptional issued answer from an accepting
+chain selected even after the search ends. The chain must use the same
+prepared values, linked table, expected openings and authenticated
+layers throughout. It may use any successful candidate test in the
+cache. `Retry.first` proves that this includes the selector's first
+success on an issued stream. `unique` and `counts` prove address
+uniqueness and the five limits on every tape.
+
+The [mixing inputs](proof/src/field/composition.rs) share a prefix
+and differ by index. At the first request for **any** index, the ideal
+experiment samples the entire vector in proof order. Each accumulated
+column is fixed before the next internal draw. The search may see the
+whole vector immediately and consult it in any order thereafter.
+Applying this model requires consistent prefixes and conditionally
+independent ideal answers at distinct indices, or a proof of the same
+conditional mass bounds in proof order.
+
+A repeated address must preserve the original typed request and reply,
+including every input to its exceptional predicate. A concrete reduction
+must identify the actual input bytes for every address, separate the
+query domains and account for collisions. It must establish that each
+commitment fixes all earlier data needed to interpret its challenge,
+including data referenced through other digests. It must also justify
+the sampling and authentication hypotheses under the complete adaptive
+history. The cache theorem does not supply that hash reduction.
+
 ### Consequences for arithmetic evidence
 
 [No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,

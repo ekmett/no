@@ -41,7 +41,7 @@ private theorem slack {j : Nat} (h : Covered b out s k) (le : k ≤ j) :
   rw [List.filter_eq_self.mpr (by simp)]
   exact h
 
-private theorem branch {read : Ω → α} {next : List Ω → α → Prop} {price : Nat}
+theorem branch {read : Ω → α} {next : List Ω → α → Prop} {price : Nat}
     (tree : Reveal read next s) (bad : α → Prop)
     (charge : Charge b.N s (fun ω => bad (read ω)) price)
     (rest : ∀ s a, next s a → ¬bad a → Covered b out s k) :
@@ -76,7 +76,7 @@ def Weights (q : Nat) (finish : List Ω → List (Col F × F) → Prop) :
   | v :: vs, s => ∃ read : Ω → F, Fresh s read q ∧
       Reveal read (fun h a => Weights q (fun t ws => finish t ((v,a)::ws)) vs h) s
 
-private theorem weights {xs : List F} {d r : Nat} (u : Col F)
+theorem weights {xs : List F} {d r : Nat} (u : Col F)
     (sep : xs.Nodup) (room : d+3*r < xs.length)
     (pos : 0 < q) (scale : b.N ≤ b.field*q)
     {finish : List Ω → List (Col F × F) → Prop} {vs : List (Col F)}
@@ -329,15 +329,9 @@ def Bound (n A D : Nat) (out : Ω → Bool) (s : List Ω) : Prop :=
     (A*(2^129*d*D) + (2^253*(n-1) +
       (15*((lost n+1)*d) + (2*n*d + 2^119*d)))) * s.length
 
-/-- One explicit choice of rates. With d = 2^253 − 1 − 5n, use the
-    common denominator 2^253 d for every possible selected field. -/
-theorem uniform {p : Plan} {inputs xs : List Nat} {A : Nat}
-    (ready : prepare p inputs = some xs) (bad : check p inputs = false)
-    (room : 0 < 2^253 - 1 - 5*n)
-    (game : Run n p.gates (Record.values xs) out A s) :
-    Bound n A (divisorCap p) out s := by
+def standard (p : Plan) (n : Nat) (room : 0 < 2^253 - 1 - 5*n) : Prices :=
   let d := 2^253 - 1 - 5*n
-  let b : Prices := {
+  {
     N := 2^253*d
     prime := 2^129*d*divisorCap p
     point := 2^253*(n-1)
@@ -345,6 +339,12 @@ theorem uniform {p : Plan} {inputs xs : List Nat} {A : Nat}
     paths := 2^119*d
     positive := Nat.mul_pos (Nat.two_pow_pos _) room
     last := by rw [Nat.mul_right_comm]; exact Nat.le_refl _ }
+
+theorem standard_valid (p : Plan) (n : Nat) (room : 0 < 2^253 - 1 - 5*n) :
+    let b := standard p n room
+    b.N * divisorCap p ≤ b.prime * 2^124 ∧ ∀ q, 2^253 ≤ q → b.valid n q := by
+  intro b
+  let d := 2^253 - 1 - 5*n
   have price : b.N * divisorCap p ≤ b.prime * 2^124 := by
     change 2^253*d*divisorCap p ≤ 2^129*d*divisorCap p*2^124
     rw [Nat.mul_right_comm (2^129*d),Nat.mul_right_comm (2^129)]
@@ -359,6 +359,16 @@ theorem uniform {p : Plan} {inputs xs : List Nat} {A : Nat}
     · change 2^253*d ≤ d*q
       rw [Nat.mul_comm]
       exact Nat.mul_le_mul_left _ large
+  exact ⟨price,valid⟩
+
+/-- One explicit choice of rates. With d = 2^253 − 1 − 5n, use the
+    common denominator 2^253 d for every possible selected field. -/
+theorem uniform {p : Plan} {inputs xs : List Nat} {A : Nat}
+    (ready : prepare p inputs = some xs) (bad : check p inputs = false)
+    (room : 0 < 2^253 - 1 - 5*n)
+    (game : Run n p.gates (Record.values xs) out A s) :
+    Bound n A (divisorCap p) out s := by
+  obtain ⟨price,valid⟩ := standard_valid p n room
   exact sound ready bad price valid game
 
 #print axioms sound
