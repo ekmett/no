@@ -88,7 +88,8 @@ theorem checked_counter {body : Ty} {bound n : Nat} (q : Grade)
     unfold instanceAt at hit
     rw [truth,hit]
     rfl
-  cases q <;> simp [verify,Ty.fits,Proof.fits,Ix.fits,scope,check,arithmetic,no,
+  change body.fitsAt 0 1 = true at scope
+  cases q <;> simp [verify,Ty.fits,Ty.fitsAt,Proof.fits,Proof.fitsAt,Ix.fits,scope,check,arithmetic,no,
     Proof.flow,Ix.flow,Usage.run,Quantitative.arg]
 
 theorem least {body : Ty} {bound n : Nat} (found : find body bound = .found n)

@@ -1,0 +1,4 @@
+# The constructor infers the length and element type from its inputs.
+vec : nat -> type -> type.
+cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.
+%synth push : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a.

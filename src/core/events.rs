@@ -1,4 +1,4 @@
-//! Fixed-width derivations for arrows, additives and quantified types or natural indices.
+//! Fixed-width derivations for a mixed telescope of types, indices and objects.
 //! The checked source supplies the goal and the types of constants. The DAG
 //! supplies syntax only. No LF proof-term checker runs to justify an event.
 //!
@@ -8,11 +8,12 @@
 //! A shared piece of syntax still produces one derivation per occurrence.
 
 use super::{evidence, Binder, Id, Kernel, Modules, Node, Parser, Qty, Signature, TYPE};
-use crate::lf::{Mark, NAT};
-use std::collections::{HashMap, HashSet};
+use crate::lf::NAT;
+use crate::number::Word;
+use std::collections::HashMap;
 use std::fmt::{self, Write};
 
-const HEADER: &str = "NO-EVENTS-1\n";
+const HEADER: &str = "NO-EVENTS-2\n";
 const LINEAR: usize = 1;
 const MANY: usize = 2;
 
@@ -24,15 +25,6 @@ fn grade(q: Qty) -> usize {
     }
 }
 
-fn predicate(k: &Kernel, id: Id) -> bool {
-    matches!(k.node(id), Node::Const)
-        && k.rigid_head(id).is_some()
-        && matches!(
-            k.node(k.constant_type(id)),
-            Node::Pi(Qty::Many, NAT, TYPE, Binder::Arrow)
-        )
-}
-
 // A de Bruijn index of i crosses exactly i intervening binders.
 fn lookup<T>(scope: &[T], i: usize) -> Result<(&T, &[T]), String> {
     let at = scope
@@ -40,27 +32,6 @@ fn lookup<T>(scope: &[T], i: usize) -> Result<(&T, &[T]), String> {
         .checked_sub(i.saturating_add(1))
         .ok_or("unbound variable")?;
     Ok((&scope[at], &scope[at + 1..]))
-}
-
-// The checked signature fixes how to read a natural domain. An unused
-// family alone leaves ordinary object and type quantification unchanged.
-fn indexed(k: &Kernel, start: &Mark, goal: Id) -> bool {
-    let mut pending = vec![goal];
-    pending.extend(k.declarations_since(start).map(|id| k.constant_type(id)));
-    let mut seen = HashSet::new();
-    while let Some(t) = pending.pop() {
-        if !seen.insert(t) {
-            continue;
-        }
-        match k.node(t) {
-            Node::Pi(Qty::Zero, NAT, _, _) => return true,
-            Node::App(f, _) if predicate(k, f) => return true,
-            Node::Pi(_, a, b, _) | Node::With(a, b) | Node::App(a, b) => pending.extend([a, b]),
-            Node::Not(a) => pending.push(a),
-            _ => {}
-        }
-    }
-    false
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -102,22 +73,42 @@ impl Row {
     }
 }
 
+// Scope is ordered from outermost to innermost. A raw LF index
+// counts all three roles, but a reference within a type counts just
+// the binders of its own role.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Object,
+    Type,
+    Natural,
+}
+
+// A simultaneous map between two telescopes. Keep crosses a binder
+// on both sides. Insert crosses one only in the result. Remove passes
+// a supplied argument, or fails on use if we require independence.
 #[derive(Clone, Copy)]
 enum Change {
-    Raise(usize),
-    Instantiate(usize),
+    Keep,
+    Insert,
+    Remove(Option<usize>),
 }
+
+type Changes = Vec<(Role, Change)>;
 
 struct Machine<'a> {
     k: &'a mut Kernel,
     graph: &'a evidence::Graph,
-    indexed: bool,
+    // Builtins have dedicated index syntax. A qualified declaration
+    // with the same short name has a different kernel identity.
+    add: Id,
+    mul: Id,
     stream: Stream<'a>,
     rows: Vec<Row>,
-    // Only immutable types and usage lists are interned. The active stack
+    // Immutable types, indices and usage lists are interned. The active stack
     // contains the exact bind rows that a de Bruijn index can address.
     shared: HashMap<Row, usize>,
-    types: HashMap<(Id, usize), usize>,
+    types: HashMap<Id, usize>,
+    values: HashMap<usize, Word>,
     sizes: Vec<(u32, u32)>,
     stack: Vec<usize>,
 }
@@ -132,11 +123,11 @@ impl Machine<'_> {
         // expanded shape before subsequent substitutions traverse it.
         let shape = match r.rule {
             "atom" | "tvar" | "nlit" | "nvar" => (1, 1),
-            "all" | "npi" | "fiber" => {
+            "all" | "npi" => {
                 let (n, d) = self.sizes[r.left];
                 (n + 1, d + 1)
             }
-            "arrow" | "with" | "sum" => {
+            "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" => {
                 let (n, d) = self.sizes[r.left];
                 let (m, e) = self.sizes[r.right];
                 if r.rule == "sum" {
@@ -149,6 +140,25 @@ impl Machine<'_> {
         };
         if shape.0 > 32768 || shape.1 > 256 {
             return Err("expanded event type too large".into());
+        }
+        // Keep the structural rows even when both children are ground.
+        // Only conversion uses the cached value. Neutral arithmetic
+        // retains the operator and the exact order of its arguments.
+        if matches!(r.rule, "nadd" | "nmul") {
+            if let (Some(&left), Some(&right)) =
+                (self.values.get(&r.left), self.values.get(&r.right))
+            {
+                let mut n = left;
+                if r.rule == "nadd" {
+                    self.k.pool.add(&mut n, right);
+                } else {
+                    self.k.pool.mul(&mut n, right);
+                }
+                if !self.k.pool.fits_bits(n, 256) {
+                    return Err("natural index overflow".into());
+                }
+                self.values.insert(id, n);
+            }
         }
         self.sizes.push(shape);
         writeln!(
@@ -177,146 +187,271 @@ impl Machine<'_> {
             .ok_or_else(|| "missing LF code address".into())
     }
 
-    // Graph indices count every binder. The active fragment has a
-    // separate dense telescope of either type variables or naturals.
-    fn scope(&self) -> Vec<bool> {
-        self.stack
-            .iter()
-            .map(|&i| matches!(self.rows[i].rule, "tbind" | "nbind"))
-            .collect()
-    }
-
-    fn rank(scope: &[bool], index: usize) -> Result<usize, String> {
-        let (&quantified, inner) = lookup(scope, index)?;
-        if !quantified {
-            return Err("expected a quantified variable".into());
+    // Conversion changes only the closed subexpressions of indices.
+    // Footprints and graph addresses still use the original syntax.
+    fn equal(&mut self, x: usize, y: usize) -> Result<bool, String> {
+        if x == y {
+            return Ok(true);
         }
-        Ok(inner.iter().filter(|&&q| q).count())
+        self.k.tick()?;
+        if let (Some(a), Some(b)) = (self.values.get(&x), self.values.get(&y)) {
+            return Ok(a == b);
+        }
+        let (a, b) = (self.rows[x], self.rows[y]);
+        if a.rule != b.rule || a.ty != b.ty || a.code != b.code {
+            return Ok(false);
+        }
+        match a.rule {
+            "all" | "npi" => self.equal(a.left, b.left),
+            "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" => {
+                Ok(self.equal(a.left, b.left)? && self.equal(a.right, b.right)?)
+            }
+            _ => Ok(false),
+        }
     }
 
-    fn natural(&mut self, id: Id, scope: &[bool]) -> Result<usize, String> {
+    fn role(&self, row: usize) -> Role {
+        match self.rows[row].rule {
+            "tbind" => Role::Type,
+            "nbind" => Role::Natural,
+            _ => Role::Object,
+        }
+    }
+
+    fn scope(&self) -> Vec<Role> {
+        self.stack.iter().map(|&i| self.role(i)).collect()
+    }
+
+    fn rank(scope: &[Role], index: usize, want: Role) -> Result<usize, String> {
+        let (&role, inner) = lookup(scope, index)?;
+        if role != want {
+            return Err("wrong binder role".into());
+        }
+        Ok(inner.iter().filter(|&&r| r == want).count())
+    }
+
+    fn natural(&mut self, id: Id, scope: &[Role]) -> Result<usize, String> {
+        self.k.tick()?;
         let r = match self.k.node(id) {
-            Node::Var(i) => Row::type_node("nvar", Self::rank(scope, i)?, 0),
-            Node::Num(n) if !self.k.pool.negative(n) && self.k.pool.fits_bits(n, 256) => Row {
-                rule: "nlit",
-                code: self.code(id)?,
-                ..Row::default()
-            },
-            _ => return Err("expected a natural binder or bounded literal".into()),
+            Node::Var(i) => Row::type_node("nvar", Self::rank(scope, i, Role::Natural)?, 0),
+            Node::Num(n) if !self.k.pool.negative(n) && self.k.pool.fits_bits(n, 256) => {
+                let row = self.share(Row {
+                    rule: "nlit",
+                    code: self.code(id)?,
+                    ..Row::default()
+                })?;
+                self.values.insert(row, n);
+                return Ok(row);
+            }
+            Node::App(part, y) => {
+                let Node::App(op, x) = self.k.node(part) else {
+                    return Err("expected a binary index operation".into());
+                };
+                let rule = if op == self.add {
+                    "nadd"
+                } else if op == self.mul {
+                    "nmul"
+                } else {
+                    return Err("unsupported index operation".into());
+                };
+                Row::type_node(rule, self.natural(x, scope)?, self.natural(y, scope)?)
+            }
+            _ => return Err("unsupported natural index".into()),
         };
         self.share(r)
     }
 
-    fn ty(&mut self, id: Id) -> Result<usize, String> {
-        let mut scope = self.scope();
-        let depth = scope.iter().filter(|&&quantified| quantified).count();
-        self.read_type(id, &mut scope, depth)
+    // Follow the opaque declaration's kind, checking each actual in
+    // the caller's scope. A partial application is not an object type.
+    fn family(&mut self, mut id: Id, scope: &mut Vec<Role>) -> Result<usize, String> {
+        let mut args = Vec::new();
+        while let Node::App(f, x) = self.k.node(id) {
+            self.k.tick()?;
+            args.push(x);
+            id = f;
+        }
+        if self.k.rigid_head(id) != Some(id) {
+            return Err("expected an opaque family".into());
+        }
+        let code = self.code(id)?;
+        let mut kind = self.k.constant_type(id);
+        let mut prefix = 0;
+        for arg in args.into_iter().rev() {
+            let Node::Pi(q, dom, cod, Binder::Arrow) = self.k.node(kind) else {
+                return Err("invalid family application".into());
+            };
+            let actual = match (q, dom) {
+                (Qty::Many, NAT) => self.natural(arg, scope)?,
+                (Qty::Zero, TYPE) => self.read_type(arg, scope)?,
+                _ => return Err("unsupported family parameter".into()),
+            };
+            prefix = self.share(Row {
+                code,
+                ..Row::type_node("fiber", prefix, actual)
+            })?;
+            kind = cod;
+        }
+        if kind != TYPE {
+            return Err("unsaturated family".into());
+        }
+        Ok(prefix)
     }
 
-    fn read_type(&mut self, id: Id, scope: &mut Vec<bool>, depth: usize) -> Result<usize, String> {
-        // An open node shared by two contexts may denote different
-        // types even when both have the same number of type binders.
-        if let Some(&ty) = self.types.get(&(id, depth)) {
+    fn ty(&mut self, id: Id) -> Result<usize, String> {
+        let mut scope = if self.k.fixed_under(id, 0) {
+            Vec::new()
+        } else {
+            self.scope()
+        };
+        self.read_type(id, &mut scope)
+    }
+
+    // Closed families and their argument trees can be shared across
+    // occurrences. An open node may have a different role in each scope.
+    fn read_type(&mut self, id: Id, scope: &mut Vec<Role>) -> Result<usize, String> {
+        if let Some(&ty) = self.types.get(&id) {
             return Ok(ty);
         }
         self.k.tick()?;
+        let result = self.reify_type(id, scope)?;
+        if self.k.fixed_under(id, 0) {
+            self.types.insert(id, result);
+        }
+        Ok(result)
+    }
+
+    fn reify_type(&mut self, id: Id, scope: &mut Vec<Role>) -> Result<usize, String> {
         let r = match self.k.node(id) {
             Node::Const if self.k.constant_type(id) == TYPE && self.k.rigid_head(id).is_some() => {
                 Row {
                     rule: "atom",
                     code: self.code(id)?,
-                    left: if self.indexed { 0 } else { depth },
                     ..Row::default()
                 }
             }
-            Node::Var(i) if !self.indexed => Row::type_node("tvar", Self::rank(scope, i)?, 0),
-            Node::App(p, x) if self.indexed && predicate(self.k, p) => Row {
-                rule: "fiber",
-                code: self.code(p)?,
-                left: self.natural(x, scope)?,
-                ..Row::default()
-            },
-            Node::Pi(q, NAT, b, visibility)
-                if self.indexed && (visibility != Binder::Implicit || q == Qty::Zero) =>
-            {
-                scope.push(true);
-                let body = self.read_type(b, scope, depth + 1)?;
+            Node::Var(i) => Row::type_node("tvar", Self::rank(scope, i, Role::Type)?, 0),
+            Node::App(..) => return self.family(id, scope),
+            Node::Pi(q, a, b, visibility) => {
+                if visibility == Binder::Implicit && q != Qty::Zero {
+                    return Err("implicit event binders must be erased".into());
+                }
+                let (role, domain) = match (a, q) {
+                    (TYPE, Qty::Zero) if visibility != Binder::Arrow => (Role::Type, 0),
+                    (NAT, _) => (Role::Natural, 0),
+                    (_, Qty::Zero) => return Err("unsupported erased object binder".into()),
+                    _ => (Role::Object, self.read_type(a, scope)?),
+                };
+                scope.push(role);
+                let body = self.read_type(b, scope)?;
                 scope.pop();
-                Row {
-                    ty: grade(q),
-                    ..Row::type_node("npi", body, 0)
+                match role {
+                    Role::Type => Row::type_node("all", body, 0),
+                    Role::Natural => Self::pi(grade(q), body),
+                    Role::Object => Row {
+                        ty: grade(q),
+                        ..Row::type_node("arrow", domain, body)
+                    },
                 }
             }
-            Node::Pi(Qty::Zero, TYPE, b, Binder::Named(_)) if !self.indexed => {
-                scope.push(true);
-                let body = self.read_type(b, scope, depth + 1)?;
-                scope.pop();
-                Row::type_node("all", body, 0)
+            Node::With(a, b) => {
+                Row::type_node("with", self.read_type(a, scope)?, self.read_type(b, scope)?)
             }
-            Node::Pi(q, a, b, Binder::Named(_) | Binder::Arrow) if q != Qty::Zero => {
-                let left = self.read_type(a, scope, depth)?;
-                scope.push(false);
-                let right = self.read_type(b, scope, depth)?;
-                scope.pop();
-                Row {
-                    ty: grade(q),
-                    ..Row::type_node("arrow", left, right)
-                }
-            }
-            Node::With(a, b) => Row::type_node(
-                "with",
-                self.read_type(a, scope, depth)?,
-                self.read_type(b, scope, depth)?,
-            ),
-            // The graph stores A + B as not (not A & not B). This
-            // structural fragment needs no normalization or conversion.
-            Node::Not(p) if !self.indexed => {
+            Node::Not(p) => {
                 let Node::With(l, r) = self.k.node(p) else {
                     return Err("expected an additive sum".into());
                 };
                 let (Node::Not(a), Node::Not(b)) = (self.k.node(l), self.k.node(r)) else {
                     return Err("expected sum components".into());
                 };
-                Row::type_node(
-                    "sum",
-                    self.read_type(a, scope, depth)?,
-                    self.read_type(b, scope, depth)?,
-                )
+                Row::type_node("sum", self.read_type(a, scope)?, self.read_type(b, scope)?)
             }
             _ => return Err("type outside LF event fragment".into()),
         };
-        let result = self.share(r)?;
-        if self.k.fixed_under(id, 0) {
-            self.types.insert((id, depth), result);
-        }
-        Ok(result)
+        self.share(r)
     }
 
-    // Capture-avoiding substitution on interned rows. Type and natural
-    // arguments obey the same law. Global atoms move only in the type
-    // telescope. A predicate retains its identity as its index changes.
-    fn change(&mut self, ty: usize, op: Change, cutoff: usize) -> Result<usize, String> {
-        if matches!(op, Change::Raise(0)) {
+    fn pi(q: usize, body: usize) -> Row {
+        Row {
+            ty: q,
+            ..Row::type_node("npi", body, 0)
+        }
+    }
+
+    fn is_nat(&self, ty: usize) -> bool {
+        let t = self.rows[ty];
+        t.rule == "atom" && self.graph.index(NAT).is_some_and(|i| i + 1 == t.code)
+    }
+
+    // Map a dense de Bruijn index through a mixed telescope change.
+    // The replacement is lifted through all intervening binders, even
+    // those whose role differs from the variable being replaced.
+    fn variable(&mut self, mut r: Row, changes: &[(Role, Change)]) -> Result<usize, String> {
+        let role = if r.rule == "tvar" {
+            Role::Type
+        } else {
+            Role::Natural
+        };
+        let mut crossed = 0;
+        for (pos, &(sort, change)) in changes.iter().enumerate().rev() {
+            if sort != role {
+                continue;
+            }
+            match change {
+                Change::Insert => crossed += 1,
+                Change::Keep if r.left == 0 => break,
+                Change::Remove(arg) if r.left == 0 => {
+                    let arg = arg.ok_or("application requires a natural index")?;
+                    let mut lift = changes[pos + 1..]
+                        .iter()
+                        .map(|&(s, _)| (s, Change::Insert))
+                        .collect();
+                    return self.change(arg, &mut lift);
+                }
+                Change::Keep => {
+                    r.left -= 1;
+                    crossed += 1;
+                }
+                Change::Remove(_) => r.left -= 1,
+            }
+        }
+        r.left += crossed;
+        self.share(r)
+    }
+
+    fn under(
+        &mut self,
+        body: usize,
+        changes: &mut Changes,
+        role: Role,
+        how: Change,
+    ) -> Result<usize, String> {
+        changes.push((role, how));
+        let result = self.change(body, changes);
+        changes.pop();
+        result
+    }
+
+    fn change(&mut self, ty: usize, changes: &mut Changes) -> Result<usize, String> {
+        if changes.is_empty() || ty == 0 {
             return Ok(ty);
         }
         self.k.tick()?;
         let mut r = self.rows[ty];
         match r.rule {
-            "nlit" => return Ok(ty),
-            "atom" if self.indexed => return Ok(ty),
-            "tvar" | "nvar" if r.left < cutoff => return Ok(ty),
-            "tvar" | "nvar" | "atom" => match op {
-                Change::Raise(by) => r.left += by,
-                Change::Instantiate(arg) if r.rule != "atom" && r.left == cutoff => {
-                    return self.change(arg, Change::Raise(cutoff), 0);
+            "nlit" | "atom" => return Ok(ty),
+            "tvar" | "nvar" => return self.variable(r, changes),
+            "all" => r.left = self.under(r.left, changes, Role::Type, Change::Keep)?,
+            "npi" => r.left = self.under(r.left, changes, Role::Natural, Change::Keep)?,
+            "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" => {
+                r.left = self.change(r.left, changes)?;
+                // When a type parameter specializes to nat, the former
+                // object binder becomes a natural one. Preserve every
+                // free index in the codomain across this new binder.
+                if r.rule == "arrow" && self.is_nat(r.left) {
+                    let b = self.under(r.right, changes, Role::Natural, Change::Insert)?;
+                    return self.share(Self::pi(r.ty, b));
                 }
-                Change::Instantiate(_) => r.left -= 1,
-            },
-            "fiber" => r.left = self.change(r.left, op, cutoff)?,
-            "all" | "npi" => r.left = self.change(r.left, op, cutoff + 1)?,
-            "arrow" | "with" | "sum" => {
-                r.left = self.change(r.left, op, cutoff)?;
-                r.right = self.change(r.right, op, cutoff)?;
+                r.right = self.change(r.right, changes)?;
             }
             _ => return Err("expected an event type".into()),
         }
@@ -368,11 +503,29 @@ impl Machine<'_> {
     }
 
     fn handler(&mut self, id: Id, domain: usize, goal: usize) -> Result<usize, String> {
-        let ty = self.share(Row {
-            ty: LINEAR,
-            ..Row::type_node("arrow", domain, goal)
-        })?;
-        self.term(id, Some(ty))
+        let row = if self.is_nat(domain) {
+            let b = self.change(goal, &mut vec![(Role::Natural, Change::Insert)])?;
+            Self::pi(LINEAR, b)
+        } else {
+            Row {
+                ty: LINEAR,
+                ..Row::type_node("arrow", domain, goal)
+            }
+        };
+        let ty = self.share(row)?;
+        let child = self.term(id, Some(ty))?;
+        // The premise can synthesize a convertible but different type.
+        // Retain both the demanded arrow and the actual derivation.
+        let premise = self.rows[child];
+        self.step(Row {
+            rule: "handler",
+            code: premise.code,
+            env: premise.env,
+            ty,
+            left: child,
+            right: 0,
+            uses: premise.uses,
+        })
     }
 
     fn argument(&mut self, id: Id, demand: usize) -> Result<usize, String> {
@@ -408,20 +561,31 @@ impl Machine<'_> {
         let expected = self.rows[want.unwrap_or(0)];
         let (rule, ty, left, right, uses) = match self.k.node(id) {
             Node::Const => {
+                if id == self.add || id == self.mul {
+                    return Err("arithmetic is supported only in index expressions".into());
+                }
                 let ty = self.ty(self.k.constant_type(id))?;
                 ("const", ty, 0, 0, 0)
+            }
+            Node::Num(n) if !self.k.pool.negative(n) && self.k.pool.fits_bits(n, 256) => {
+                ("num", self.ty(NAT)?, 0, 0, 0)
             }
             Node::Var(i) => {
                 let (&binder, inner) = lookup(&self.stack, i)?;
                 let b = self.rows[binder];
-                if b.rule != "bind" {
-                    return Err("quantified variable used as an object".into());
-                }
-                let crossed = inner
-                    .iter()
-                    .filter(|&&i| matches!(self.rows[i].rule, "tbind" | "nbind"))
-                    .count();
-                let ty = self.change(b.left, Change::Raise(crossed), 0)?;
+                let ty = match self.role(binder) {
+                    Role::Natural if b.right != 0 => self.ty(NAT)?,
+                    Role::Object => {
+                        let mut lift = inner
+                            .iter()
+                            .map(|&i| self.role(i))
+                            .filter(|&r| r != Role::Object)
+                            .map(|r| (r, Change::Insert))
+                            .collect();
+                        self.change(b.left, &mut lift)?
+                    }
+                    _ => return Err("erased binder used as an object".into()),
+                };
                 let uses = if b.right == LINEAR {
                     self.cons(binder, 0)?
                 } else {
@@ -464,24 +628,45 @@ impl Machine<'_> {
                 let arrow = self.rows[self.rows[left].ty];
                 if arrow.rule == "all" {
                     let right = self.ty(x)?;
-                    let result = self.change(arrow.left, Change::Instantiate(right), 0)?;
+                    let result = self.change(
+                        arrow.left,
+                        &mut vec![(Role::Type, Change::Remove(Some(right)))],
+                    )?;
                     ("inst", result, left, right, self.rows[left].uses)
-                } else if arrow.rule == "npi" {
+                } else if arrow.rule == "npi"
+                    && (arrow.ty == 0 || matches!(self.k.node(x), Node::Num(_) | Node::Var(_)))
+                {
                     let right = self.argument(x, arrow.ty)?;
-                    let result =
-                        self.change(arrow.left, Change::Instantiate(self.rows[right].left), 0)?;
+                    let arg = self.rows[right].left;
+                    let result = self.change(
+                        arrow.left,
+                        &mut vec![(Role::Natural, Change::Remove(Some(arg)))],
+                    )?;
                     let uses = self.merge(self.rows[left].uses, self.rows[right].uses)?;
                     ("napp", result, left, right, uses)
-                } else if arrow.rule == "arrow" {
-                    let right = self.term(x, Some(arrow.left))?;
+                } else {
+                    // An ordinary natural computation may supply a
+                    // function argument if its result type is independent
+                    // of the missing index. Remove checks this condition.
+                    let (right, result) = match arrow.rule {
+                        "arrow" => (self.term(x, Some(arrow.left))?, arrow.right),
+                        "npi" => {
+                            let nat = self.ty(NAT)?;
+                            let arg = self.term(x, Some(nat))?;
+                            let result = self.change(
+                                arrow.left,
+                                &mut vec![(Role::Natural, Change::Remove(None))],
+                            )?;
+                            (arg, result)
+                        }
+                        _ => return Err("application expects an arrow".into()),
+                    };
                     let arg = self.rows[right].uses;
                     if arrow.ty == MANY && arg != 0 {
                         return Err("unrestricted argument captures a linear variable".into());
                     }
                     let uses = self.merge(self.rows[left].uses, arg)?;
-                    ("app", arrow.right, left, right, uses)
-                } else {
-                    return Err("application expects an arrow".into());
+                    ("app", result, left, right, uses)
                 }
             }
             Node::Pair(x, y) => {
@@ -547,8 +732,10 @@ impl Machine<'_> {
             }
             _ => return Err("term outside LF event fragment".into()),
         };
-        if want.is_some_and(|t| t != ty) {
-            return Err("wrong event result type".into());
+        if let Some(t) = want {
+            if !self.equal(t, ty)? {
+                return Err("wrong event result type".into());
+            }
         }
         self.step(Row {
             rule,
@@ -572,9 +759,7 @@ pub fn run(
     let mut parser = Parser::new(source)?;
     let mut k = Kernel::new(budget);
     modules.prepare(&mut parser, &mut k)?;
-    let start = k.mark();
     let (name, goal) = parser.synthesis_goal(&mut k, Signature::Opaque)?;
-    let indexed = indexed(&k, &start, goal);
     let body = dag
         .strip_prefix(evidence::HEADER)
         .ok_or("expected LF evidence graph")?;
@@ -591,17 +776,24 @@ pub fn run(
         None => Stream::Emit(HEADER.into()),
     };
     let mut machine = Machine {
+        add: k.lookup("add")?,
+        mul: k.lookup("mul")?,
         k: &mut k,
         graph: &graph,
-        indexed,
         stream,
         rows: vec![Row::default()],
         shared: HashMap::new(),
         types: HashMap::new(),
+        values: HashMap::new(),
         sizes: vec![(0, 0)],
         stack: Vec::new(),
     };
     let target = machine.ty(goal)?;
+    machine.step(Row {
+        rule: "goal",
+        ty: target,
+        ..Row::default()
+    })?;
     let result = machine.term(term, Some(target))?;
     if machine.rows[result].uses != 0 {
         return Err("unconsumed linear footprint".into());

@@ -150,7 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     evidence, dag, rows, plan, full, short, source = (
         root / n for n in ("term", "graph", "rows", "plan", "full", "short", "goal.no"))
-    for name in ("apply", "swap", "additive", "dependent"):
+    for name in ("apply", "swap", "additive", "dependent", "push"):
         example = examples / (name + ".no")
         prove(example, run(no, "--proof", example), name)
 
@@ -172,6 +172,46 @@ with tempfile.TemporaryDirectory() as tmp:
                       "%synth use : pi (0 x y z : nat). (p x & p z) -o (p x & p z).")
     prove(source, "use = x y => f x.", "nested-index")
     refute(inner_argument(dag.read_text()), "wrong bound index", typing=True)
+
+    # Specializing cons at 0 computes the new length. The nil argument
+    # and the result of cons refer to the same outer element type.
+    vec = "vec : nat -> type -> type. "
+    source.write_text(vec + "nil : pi (0 a : type). vec 0 a. "
+                            "cons : pi (0 n : nat) (0 a : type). a -o vec n a -o vec (add n 1) a. "
+                            "%synth singleton : pi (0 a : type). a -o vec 1 a.")
+    prove(source, "singleton = a x => cons 0 a x (nil a).", "singleton")
+    source.write_text(vec + "pair : pi (0 t : type). t -o t -o vec 2 t. "
+                            "%synth rows : pi (0 n : nat) (0 a : type). "
+                            "vec n a -o vec n a -o vec 2 (vec n a).")
+    prove(source, "rows = n a => pair (vec n a).", "rows")
+
+    # The substituted type mentions both outer binders. Both must move
+    # under m and t, while the references to m and t stay local.
+    source.write_text(vec + "f : pi (0 a : type) (0 m : nat) (0 t : type). vec m (a & t). "
+                            "%synth use : pi (0 n : nat) (0 b : type) (0 m : nat) (0 t : type). "
+                            "vec m (vec n b & t).")
+    prove(source, "use = n b => f (vec n b).", "mixed")
+
+    # Both unrestricted lookups spend nothing. Each redirect changes
+    # exactly one part of the vector type, down to the element's grade.
+    for other in ("box 0 (a -o b)", "vec 1 (a -o b)", "vec 0 (b -o b)", "vec 0 (a -> b)"):
+        source.write_text(vec + "box : nat -> type -> type. a : type. b : type. "
+                                f"%synth take : vec 0 (a -o b) -> {other} -> vec 0 (a -o b).")
+        graph = compile_term(source, "take = x y => x.")
+        refute(graph.replace("\nvar 1\n", "\nvar 0\n"), other, typing=True)
+
+    # Specializing an ordinary polymorphic arrow at nat permits both
+    # partial application and a computed natural argument consuming x.
+    source.write_text("p : nat -> type. id : pi (0 t : type). t -o t. "
+                      "g : pi (0 n : nat). p n -o nat. "
+                      "%synth use : pi (0 n : nat). (nat -o nat) & (p n -o nat).")
+    prove(source, "use = n => <id nat, x => id nat (g n x)>.", "natural")
+
+    # The two occurrences inside the erased expression only determine
+    # the result type. The last argument spends n exactly once.
+    source.write_text("p : nat -> type. f : pi (0 i : nat) (1 j : nat). p i. "
+                      "%synth use : pi (1 n : nat). p (add n n).")
+    prove(source, "use = n => f (add n n) n.", "erased-index")
 
     # An erased application spends no resource, even when n is linear.
     # Two linear applications spend it twice. Both violate exact use.

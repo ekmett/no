@@ -1,5 +1,6 @@
 import EventText
 import IndexTyping
+import IndexBounds
 import UseCount
 
 /- Decode dependent applications against the source. Graph indices use
@@ -12,62 +13,180 @@ open CheckEvents (Row UsesList)
 
 abbrev Roles := List Kind
 
+-- Check every closed arithmetic subtree before normalization. An
+-- oversized intermediate cannot hide under a later multiplication by 0.
+private def arithmetic : Ix → Option (Option Nat)
+  | .var _ => some none
+  | .lit n => do guard (n < 2^256); return some n
+  | .add x y => do
+    let a ← arithmetic x
+    let b ← arithmetic y
+    if let (some i,some j) := (a,b) then
+      guard (i+j < 2^256)
+      return some (i+j)
+    return none
+  | .mul x y => do
+    let a ← arithmetic x
+    let b ← arithmetic y
+    if let (some i,some j) := (a,b) then
+      guard (i*j < 2^256)
+      return some (i*j)
+    return none
+
+mutual
+  private def bounded : Ty → Bool
+    | .pi _ b | .allTy b | .neg b => bounded b
+    | .both x y | .arr _ x y => bounded x && bounded y
+    | .family _ args => argsBounded args
+    | _ => true
+  private def argsBounded : Args → Bool
+    | .nil => true
+    | .nat x xs => (arithmetic x).isSome && argsBounded xs
+    | .ty a xs => bounded a && argsBounded xs
+end
+
 def readIx (ks : Roles) : Ix → Option Ix
   | .lit n => some (.lit n)
   | .var i => do
     guard (ks[i]? = some .index)
     return .var ((ks.take i).count .index)
-  | _ => none
+  | .add x y => return .add (← readIx ks x) (← readIx ks y)
+  | .mul x y => return .mul (← readIx ks x) (← readIx ks y)
 
 def atom : Nat → Ty
   | 0 => .base .nat
   | n+1 => .base (.atom (n+1))
 
--- Seeing an actual natural domain decides whether an application
--- substitutes an index. A proof binder never shifts the index stack.
-def readTy (ks : Roles) : Form → Option Ty
-  | .atom i => some (atom i)
-  | .fiber p x => return .pred p (← readIx ks x)
-  | .implicitNat b => return .pi .zero (← readTy (.index::ks) b)
-  | .arr _ q (.atom 0) b => return .pi q (← readTy (.index::ks) b)
-  | .arr _ q a b => do
+-- Argument nodes wrap their prefixes in graph order. Reading the spine
+-- backwards conses the ordered arguments without a second reversal.
+private def resolve (ks : Roles) : Form → Args → Option Ty
+  | .head p,xs => some (.family p xs)
+  | .natArg f x,xs => do resolve ks f (.nat (← readIx ks x) xs)
+  | .tyArg f t,xs => do resolve ks f (.ty (← resolve ks t .nil) xs)
+  | .atom i,.nil => some (atom i)
+  | .bound i,.nil => do
+    guard (ks[i]? = some .typeVar)
+    return .tvar ((ks.take i).count .typeVar)
+  | .all _ b,.nil => return .allTy (← resolve (.typeVar::ks) b .nil)
+  | .implicitNat b,.nil => return .pi .zero (← resolve (.index::ks) b .nil)
+  | .arr _ q (.atom 0) b,.nil => return .pi q (← resolve (.index::ks) b .nil)
+  | .arr _ q a b,.nil => do
     guard (q ≠ .zero)
-    return .arr q (← readTy ks a) (← readTy (.proof::ks) b)
-  | .both a b => return .both (← readTy ks a) (← readTy ks b)
-  | _ => none
+    return .arr q (← resolve ks a .nil) (← resolve (.proof::ks) b .nil)
+  | .both a b,.nil => return .both (← resolve ks a .nil) (← resolve ks b .nil)
+  | .neg a,.nil => return .neg (← resolve ks a .nil)
+  | _,_ => none
+
+def readTy (ks : Roles) (f : Form) : Option Ty := do
+  guard f.supported
+  let a ← resolve ks f .nil
+  guard (inBounds a && bounded a)
+  return a
 
 structure Statement where
   graph : Graph
-  globals : List Ty
-  goal : Ty
+  declarations : List Ty
+  target : Ty
 
-def statement (s : Header) (dag : String) : Option Statement := do
-  guard s.indexed
+def Statement.globals (s : Statement) := s.declarations.map normal
+def Statement.goal (s : Statement) := normal s.target
+
+def model (s : Header) (graph : Graph) : Option Statement := do
   let globals ← s.objects.mapM fun obj => readTy [] obj.2
   let goal ← readTy [] s.target
-  return ⟨← readGraph s dag,globals,goal⟩
+  return ⟨graph,globals,goal⟩
 
-def argument (g : Graph) (ks : Roles) (id : Nat) := (g.index id).bind (readIx ks)
+def statement (s : Header) (dag : String) := (readGraph s dag).bind (model s)
+
+def argument (g : Graph) (ks : Roles) (id : Nat) : Option Ix := do
+  let x ← readIx ks (← g.index id)
+  guard (arithmetic x).isSome
+  return x
+
+def typeArg (g : Graph) (ks : Roles) (id : Nat) := (g.typeForm id).bind (readTy ks)
 
 inductive Reads (g : Graph) : Roles → Nat → Proof → Prop where
   | var : g.code k = some (.var i) → d[i]? = some .proof →
       Reads g d k (.localVar ((d.take i).count .proof))
+  | natural : argument g d k = some x → Reads g d k (.natural x)
   | global : g.code k = some (.global i) → Reads g d k (.localVar (d.count .proof+i))
   | lam : g.code k = some (.lam i) → Reads g (.proof::d) i t → Reads g d k (.lam q t)
   | intro : g.code k = some (.lam i) → Reads g (.index::d) i t → Reads g d k (.intro q t)
+  | introTy : g.code k = some (.lam i) → Reads g (.typeVar::d) i t → Reads g d k (.introTy t)
   | app : g.code k = some (.app i j) → Reads g d i f → Reads g d j x →
       Reads g d k (.app q a f x)
   | atNat : g.code k = some (.app i j) → Reads g d i f → argument g d j = some x →
       Reads g d k (.atNat q b f x)
+  | atTy : g.code k = some (.app i j) → Reads g d i f → typeArg g d j = some a →
+      Reads g d k (.atTy b a f)
   | pair : g.code k = some (.pair i j) → Reads g d i x → Reads g d j y →
       Reads g d k (.pair x y)
   | fst : g.code k = some (.proj true i) → Reads g d i p → Reads g d k (.fst b p)
   | snd : g.code k = some (.proj false i) → Reads g d i p → Reads g d k (.snd a p)
+  | inl : g.code k = some (.inj true i) → Reads g d i p → Reads g d k (.inl p)
+  | inr : g.code k = some (.inj false i) → Reads g d i p → Reads g d k (.inr p)
+  | cases : g.code k = some (.cases i j l) → Reads g d i x → Reads g d j f →
+      Reads g d l h → Reads g d k (.cases a b x f h)
 
 private structure Fragment (g : Graph) (ks : Roles) (id : Nat) where
   ty : Ty
   term : Proof
   source : Reads g ks id term
+
+private def value (g : Graph) (ks : Roles) (id : Nat) : Option (Fragment g ks id) :=
+  match h : argument g ks id with
+  | some (.var i) => some ⟨.base .nat,.natural (.var i),.natural h⟩
+  | some (.lit n) => some ⟨.base .nat,.natural (.lit n),.natural h⟩
+  | _ => none
+
+-- The event rows retain the unreduced index syntax. Type specialization
+-- can turn an object domain into nat. Canonicalize just this change of
+-- binder sort, preserving the written arguments for graph readback.
+mutual
+  private def rebind : Ty → Ty
+    | .arr q a b => arrow q (rebind a) (rebind b)
+    | .pi q b => .pi q (rebind b)
+    | .allTy b => .allTy (rebind b)
+    | .family p xs => .family p (argsRebind xs)
+    | .both a b => .both (rebind a) (rebind b)
+    | .neg a => .neg (rebind a)
+    | a => a
+  private def argsRebind : Args → Args
+    | .nil => .nil
+    | .nat x xs => .nat x (argsRebind xs)
+    | .ty a xs => .ty (rebind a) (argsRebind xs)
+end
+
+private def specializeNat (b : Ty) (x : Ix) : Option Ty := do
+  guard (fitsNat b x)
+  let t := inst b x
+  guard (bounded t)
+  return t
+
+private def specializeTy (b a : Ty) : Option Ty := do
+  guard (fitsType b a)
+  let t := instTy b a
+  guard (bounded t)
+  return rebind t
+
+-- An arbitrary term of type nat may be used without quoting it as an
+-- index only when the codomain is independent. The proposed inverse
+-- shift must reconstruct the entire original body.
+def strengthen? (b : Ty) : Option Ty :=
+  let a := inst b (.var 0)
+  if weaken a = b then some a else none
+
+theorem strengthen_iff (a b : Ty) : strengthen? b = some a ↔ b = weaken a := by
+  unfold strengthen?
+  dsimp only
+  constructor
+  · split
+    · rename_i h
+      intro eq
+      exact h.symm.trans (congrArg weaken (Option.some.inj eq))
+    · simp
+  · rintro rfl
+    simp [inst_weaken]
 
 private def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Nat) → Option Ty →
     Option (Fragment g ks id)
@@ -78,12 +197,16 @@ private def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Na
       if hit : ks[i]? = some .proof then
         let j := (ks.take i).count .proof
         return ⟨← Γ[j]?, .localVar j, .var h hit⟩
-      else failure
+      else value g ks id
+    | none => value g ks id
     | some (.global i) =>
       let j := ks.count .proof+i
       return ⟨← Γ[j]?, .localVar j, .global h⟩
     | some (.lam i) =>
       match expected with
+      | some (.allTy b) =>
+        let t ← annotate g fuel (.typeVar::ks) (Γ.map weakenTy) i (some b)
+        return ⟨.allTy b,.introTy t.term,.introTy h t.source⟩
       | some (.arr q a b) =>
         let t ← annotate g fuel (.proof::ks) (a::Γ) i (some b)
         return ⟨.arr q a b, .lam q t.term, .lam h t.source⟩
@@ -96,11 +219,23 @@ private def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Na
       match f.ty with
       | .arr q a b =>
         let t ← annotate g fuel ks Γ j (some a)
-        return ⟨b,.app q a f.term t.term,.app h f.source t.source⟩
+        return ⟨b,.app q (normal a) f.term t.term,.app h f.source t.source⟩
+      | .allTy b =>
+        match ha : typeArg g ks j with
+        | some a => return ⟨← specializeTy b a,.atTy (normal b) a f.term,.atTy h f.source ha⟩
+        | none => failure
       | .pi q b =>
         match hx : argument g ks j with
-        | some x => return ⟨inst b x,.atNat q b f.term x,.atNat h f.source hx⟩
-        | none => failure
+        | some x =>
+          match x with
+          | .add .. | .mul .. => guard (q = .zero)
+          | _ => pure ()
+          return ⟨← specializeNat b x,.atNat q (normal b) f.term x,.atNat h f.source hx⟩
+        | none =>
+          guard (q ≠ .zero)
+          let result ← strengthen? b
+          let x ← annotate g fuel ks Γ j (some (.base .nat))
+          return ⟨result,.app q (.base .nat) f.term x.term,.app h f.source x.source⟩
       | _ => failure
     | some (.pair i j) =>
       let (l,r) := match expected with
@@ -108,14 +243,27 @@ private def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Na
         | _ => (none,none)
       let x ← annotate g fuel ks Γ i l
       let y ← annotate g fuel ks Γ j r
+      guard (inBounds (.both x.ty y.ty))
       return ⟨.both x.ty y.ty,.pair x.term y.term,.pair h x.source y.source⟩
     | some (.proj first i) =>
       let p ← annotate g fuel ks Γ i none
       let .both a b := p.ty | failure
       match first with
-      | true => return ⟨a,.fst b p.term,.fst h p.source⟩
-      | false => return ⟨b,.snd a p.term,.snd h p.source⟩
-    | _ => failure
+      | true => return ⟨a,.fst (normal b) p.term,.fst h p.source⟩
+      | false => return ⟨b,.snd (normal a) p.term,.snd h p.source⟩
+    | some (.inj first i) =>
+      let some (.neg (.both (.neg a) (.neg b))) := expected | failure
+      let x ← annotate g fuel ks Γ i (some (if first then a else b))
+      match first with
+      | true => return ⟨either a b,.inl x.term,.inl h x.source⟩
+      | false => return ⟨either a b,.inr x.term,.inr h x.source⟩
+    | some (.cases i j k) =>
+      let goal ← expected
+      let t ← annotate g fuel ks Γ i none
+      let .neg (.both (.neg a) (.neg b)) := t.ty | failure
+      let l ← annotate g fuel ks Γ j (some (arrow .one a goal))
+      let r ← annotate g fuel ks Γ k (some (arrow .one b goal))
+      return ⟨goal,.cases (normal a) (normal b) t.term l.term r.term,.cases h t.source l.source r.source⟩
 
 structure Program (s : Statement) where
   term : Proof
@@ -123,7 +271,9 @@ structure Program (s : Statement) where
   fits : s.globals.all (Ty.fits 0) && s.goal.fits 0 && term.fits 0
 
 def program (s : Statement) : Option (Program s) := do
-  let t ← annotate s.graph 256 [] s.globals s.graph.root (some s.goal)
+  -- Use raw types to bound every specialization before conversion,
+  -- including arguments that will later reduce to a single numeral.
+  let t ← annotate s.graph 256 [] s.declarations s.graph.root (some s.target)
   if h : s.globals.all (Ty.fits 0) && s.goal.fits 0 && t.term.fits 0 then
     return ⟨t.term,t.source,h⟩
   else failure
@@ -138,34 +288,49 @@ theorem verified {s} (p : Program s) (tags : EventTyping.Agree p.tags)
   exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨p.fits,
     (IndexTyping.typed tags).1⟩,decide_eq_true run⟩
 
--- Replay decoded rows independently of the graph annotation pass. Each
--- immutable value is tagged by its sort. Index and proof bindings retain
--- distinct lexical addresses, but share one ordered list of linear keys.
+-- The proof environment shifts at either kind of quantifier. Only
+-- object and natural slots can contribute to the resource footprint.
 private structure Binding where
   id : Nat
   grade : Grade
+  role : Kind
   ty : Option Ty
   deriving DecidableEq
 
 private abbrev Scope := List Binding
 
-private def extend (id : Nat) (q : Grade) (domain : Option Ty) (cs : Scope) :=
-  ⟨id,q,domain⟩ :: (if domain.isNone then cs.map fun b => { b with ty := b.ty.map weaken }
-    else cs)
+private def extend (id : Nat) (q : Grade) (role : Kind) (domain : Option Ty) (cs : Scope) :=
+  ⟨id,q,role,domain⟩ :: (match role with
+    | .proof => cs
+    | .index => cs.map fun b => { b with ty := b.ty.map weaken }
+    | .typeVar => cs.map fun b => { b with ty := b.ty.map weakenTy })
+
+-- A checking rule consumes the demanded raw type. Synthesis may
+-- return a distinct but convertible type. A pair propagates a demand
+-- to each component independently, even through further pairs.
+private def accepts (rule : CheckEvents.Rule) (a : Ty) (expected : Ty) : Bool :=
+  match rule with
+  | .lam | .intro | .nintro | .inj _ | .cases => a == expected
+  | _ => normal a == normal expected
 
 private structure Result where
   code : Nat
   ty : Ty
   uses : UsesList
+  accepts : Ty → Bool
 
 private inductive Entry where
   | ty (a : Ty)
   | ix (x : Ix)
+  | partialTy (code : Nat) (params : List Parameter) (rev : List (Ix ⊕ Ty))
   | bind (cs : Scope)
   | usage (xs : UsesList)
   | merged
   | arg (cs : Scope) (code : Nat) (q : Grade) (x : Ix) (uses : UsesList)
   | term (cs : Scope) (out : Result)
+  | handler (cs : Scope) (out : Result)
+  | arms (cs : Scope) (code : Nat) (left right : Result)
+  | goal
 
 private abbrev Table := Array Entry
 
@@ -202,41 +367,56 @@ private def grade : Nat → Option Grade
   | 2 => some .many
   | _ => none
 
-private def save (db : Table) (r : Row) (cs : Scope) (a : Ty) (uses : UsesList) :
-    Option Entry := do
+private def save (db : Table) (r : Row) (cs : Scope) (a : Ty) (uses : UsesList)
+    (demand : Ty → Bool := accepts r.rule a) : Option Entry := do
   guard ((← typeAt db r.ty) = a ∧ (← useAt db r.uses) = uses)
-  return .term cs ⟨r.code,a,uses⟩
+  return .term cs ⟨r.code,a,uses,demand⟩
+
+private def familyRow (g : Graph) (db : Table) (r : Row) : Option Entry := do
+  let (key,params) ← g.family r.code
+  let (remaining,prev) ← if r.left = 0 then pure (params,[]) else do
+    let .partialTy code rest rev ← get db r.left | failure
+    guard (code = r.code)
+    pure (rest,rev)
+  let p :: rest := remaining | failure
+  let arg ← match p with
+    | .nat => Sum.inl <$> ixAt db r.right
+    | .ty => Sum.inr <$> typeAt db r.right
+  if !rest.isEmpty then return .partialTy r.code rest (arg::prev)
+  let args := (arg::prev).foldl (fun t x => match x with
+    | .inl i => Args.nat i t
+    | .inr a => Args.ty a t) Args.nil
+  return .ty (.family key args)
 
 private def argRow (g : Graph) (db : Table) (r : Row) (cs : Scope) : Option Entry := do
   let q ← grade r.ty
   let x ← ixAt db r.left
+  guard (argument g (cs.map Binding.role) r.code = some x)
   let uses ← useAt db r.uses
   match ← g.index r.code with
-  | .lit n => guard (x = .lit n ∧ r.right = 0 ∧ uses = [])
+  | .lit _ => guard (r.right = 0 ∧ uses = [])
+  | .add .. | .mul .. => guard (q = .zero ∧ r.right = 0 ∧ uses = [])
   | .var i =>
     let b ← cs[i]?
-    guard (b.ty = none ∧ r.right = b.id)
-    guard (x = .var ((cs.take i).countP fun u => u.ty.isNone))
-    -- Erasure permits an in-scope index even if it is not available
-    -- in live computation. Unrestricted arguments must have empty use.
+    guard (b.role = .index ∧ r.right = b.id)
     match q,b.grade with
     | .zero,_ | _,.many => guard (uses = [])
     | .one,.one => guard (uses = [b.id])
     | _,_ => failure
-  | _ => failure
   return .arg cs r.code q x uses
 
 private def abstractRow (s : Statement) (db : Table) (r : Row) (cs : Scope) :
     Option Entry := do
   let a ← typeAt db r.ty
-  let (q,dom,b) ← match r.rule,a with
-    | .lam,.arr q d b => some (q,some d,b)
-    | .nintro,.pi q b => some (q,none,b)
+  let (q,role,dom,b) ← match r.rule,a with
+    | .lam,.arr q d b => some (q,Kind.proof,some d,b)
+    | .nintro,.pi q b => some (q,.index,none,b)
+    | .intro,.allTy b => some (.zero,.typeVar,none,b)
     | _,_ => none
-  let inner := extend r.left q dom cs
+  let inner := extend r.left q role dom cs
   guard ((← envAt db r.left) = inner)
   let body ← termAt db inner r.right
-  guard (s.graph.code r.code = some (.lam body.code) ∧ body.ty = b)
+  guard (s.graph.code r.code = some (.lam body.code) ∧ body.accepts b = true)
   if q = .one then
     let head :: tail := body.uses | failure
     guard (head = r.left)
@@ -247,29 +427,44 @@ private def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
   let g := s.graph
   let cs ← envAt db r.env
   match r.rule with
+  | .goal =>
+    guard ((← typeAt db r.ty) = s.target)
+    return .goal
   | .atom =>
     let .atom i ← g.atom r.code | failure
     return .ty (atom i)
+  | .tvar => return .ty (.tvar r.left)
   | .nvar => return .ix (.var r.left)
   | .nlit =>
     let .lit n ← g.index r.code | failure
     return .ix (.lit n)
-  | .fiber => return .ty (.pred (← g.family r.code) (← ixAt db r.left))
+  | .nadd | .nmul =>
+    let x ← ixAt db r.left
+    let y ← ixAt db r.right
+    let t := if r.rule == .nadd then Ix.add x y else Ix.mul x y
+    guard (arithmetic t).isSome
+    return .ix t
+  | .fiber => familyRow g db r
   | .npi => return .ty (.pi (← grade r.ty) (← typeAt db r.left))
+  | .all => return .ty (.allTy (← typeAt db r.left))
   | .arrow =>
     let q ← grade r.ty
     let a ← typeAt db r.left
     guard (q ≠ .zero ∧ a ≠ .base .nat)
     return .ty (.arr q a (← typeAt db r.right))
   | .both => return .ty (.both (← typeAt db r.left) (← typeAt db r.right))
+  | .sum => return .ty (either (← typeAt db r.left) (← typeAt db r.right))
   | .bind =>
     let .arr q a _ ← typeAt db r.ty | failure
     guard (grade r.right = some q ∧ (← typeAt db r.left) = a)
-    return .bind (extend (db.size+1) q (some a) cs)
+    return .bind (extend (db.size+1) q .proof (some a) cs)
   | .nbind =>
     let .pi q _ ← typeAt db r.ty | failure
     guard (grade r.right = some q)
-    return .bind (extend (db.size+1) q none cs)
+    return .bind (extend (db.size+1) q .index none cs)
+  | .tbind =>
+    let .allTy _ ← typeAt db r.ty | failure
+    return .bind (extend (db.size+1) .zero .typeVar none cs)
   | .use =>
     let b :: _ ← envAt db r.left | failure
     let xs ← useAt db r.right
@@ -283,38 +478,81 @@ private def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
   | .var =>
     let .var i ← g.code r.code | failure
     let b ← cs[i]?
-    let some a := b.ty | failure
     guard (b.id = r.left ∧ b.grade ≠ .zero)
+    let a ← match b.role with
+      | .index => some (Ty.base .nat)
+      | .proof => b.ty
+      | .typeVar => none
     save db r cs a (if b.grade = .one then [b.id] else [])
   | .global =>
     let .global i ← g.code r.code | failure
-    save db r cs (← s.globals[i]?) []
-  | .lam | .nintro => abstractRow s db r cs
+    save db r cs (← s.declarations[i]?) []
+  | .num =>
+    let .lit _ ← g.index r.code | failure
+    save db r cs (.base .nat) []
+  | .lam | .nintro | .intro => abstractRow s db r cs
   | .narg => argRow g db r cs
   | .app =>
     let f ← termAt db cs r.left
     let x ← termAt db cs r.right
-    let .arr q a b := f.ty | failure
-    guard (g.code r.code = some (.app f.code x.code) ∧ x.ty = a)
-    guard (q = .one ∨ x.uses = [])
+    guard (g.code r.code = some (.app f.code x.code))
+    let (q,a,b) ← match f.ty with
+      | .arr q a b => some (q,a,b)
+      | .pi q body => do
+        guard (q ≠ .zero ∧ (g.index x.code).isNone)
+        pure (q,.base .nat,← strengthen? body)
+      | _ => none
+    guard (x.accepts a = true ∧ (q = .one ∨ x.uses = []))
     save db r cs b (← CheckEvents.union f.uses x.uses)
   | .napp =>
     let f ← termAt db cs r.left
     let .pi q b := f.ty | failure
     let .arg d code p x uses ← get db r.right | failure
     guard (cs = d ∧ q = p ∧ g.code r.code = some (.app f.code code))
-    save db r cs (inst b x) (← CheckEvents.union f.uses uses)
+    save db r cs (← specializeNat b x) (← CheckEvents.union f.uses uses)
+  | .inst =>
+    let f ← termAt db cs r.left
+    let .allTy b := f.ty | failure
+    let .app i j ← g.code r.code | failure
+    let a ← typeAt db r.right
+    guard (i = f.code ∧ typeArg g (cs.map Binding.role) j = some a)
+    save db r cs (← specializeTy b a) f.uses
   | .pair =>
     let x ← termAt db cs r.left
     let y ← termAt db cs r.right
     guard (g.code r.code = some (.pair x.code y.code) ∧ x.uses = y.uses)
-    save db r cs (.both x.ty y.ty) x.uses
+    save db r cs (.both x.ty y.ty) x.uses fun
+      | .both a b => x.accepts a && y.accepts b
+      | _ => false
   | .proj first =>
     let p ← termAt db cs r.left
     let .both a b := p.ty | failure
     guard (g.code r.code = some (.proj first p.code))
     save db r cs (if first then a else b) p.uses
-  | _ => failure
+  | .inj first =>
+    let p ← termAt db cs r.left
+    let a ← typeAt db r.ty
+    let .neg (.both (.neg l) (.neg u)) := a | failure
+    guard (g.code r.code = some (.inj first p.code) ∧ p.accepts (if first then l else u) = true)
+    save db r cs a p.uses
+  | .handler =>
+    let p ← termAt db cs r.left
+    let a ← typeAt db r.ty
+    guard (p.code = r.code ∧ p.accepts a = true ∧ (← useAt db r.uses) = p.uses)
+    return .handler cs ⟨r.code,a,p.uses,(· == a)⟩
+  | .arms =>
+    let .handler d l ← get db r.left | failure
+    let .handler e u ← get db r.right | failure
+    guard (cs = d ∧ cs = e ∧ l.uses = u.uses ∧ (← useAt db r.uses) = l.uses)
+    return .arms cs r.code l u
+  | .cases =>
+    let p ← termAt db cs r.left
+    let .neg (.both (.neg a) (.neg b)) := p.ty | failure
+    let .arms d code l u ← get db r.right | failure
+    let goal ← typeAt db r.ty
+    guard (cs = d ∧ code = r.code ∧ g.code code = some (.cases p.code l.code u.code))
+    guard (l.ty = arrow .one a goal ∧ u.ty = arrow .one b goal)
+    save db r cs goal (← CheckEvents.union p.uses l.uses)
 
 private def collect (cs : Scope) (xs : UsesList) (double : Bool) (tail : List Nat) :=
   let ks := (cs.filter (·.grade == .one)).map Binding.id
@@ -324,19 +562,20 @@ private def collect (cs : Scope) (xs : UsesList) (double : Bool) (tail : List Na
 def witness (s : Statement) (rows : String) : Option (List Nat) := do
   let mut db : Table := #[]
   let mut inputs := []
-  for r in ← indexRows rows do
+  for r in ← events rows do
     let e ← step s db r
     match e with
     | .arg cs _ _ _ xs => inputs := collect cs xs false inputs
+    | .arms cs _ l _ => inputs := collect cs l.uses false inputs
     | .term cs out =>
       match r.rule,out.ty with
       | .lam,.arr .one .. | .nintro,.pi .one _ => inputs := collect cs out.uses true inputs
-      | .lam,_ | .nintro,_ | .proj _,_ => pure ()
+      | .lam,_ | .nintro,_ | .intro,_ | .inst,_ | .inj _,_ | .proj _,_ => pure ()
       | _,_ => inputs := collect cs out.uses false inputs
     | _ => pure ()
     db := db.push e
   let last ← termAt db [] db.size
-  guard (last.code = s.graph.root ∧ last.ty = s.goal ∧ last.uses = [])
+  guard (last.code = s.graph.root ∧ last.accepts s.target = true ∧ last.uses = [])
   return inputs
 
 def validate (rows dag source : String) : Bool :=
@@ -354,6 +593,7 @@ theorem sound {rows dag source} (ok : validate rows dag source = true) :
   obtain ⟨h,src,s,stmt,p,built,⟨_,record⟩,checked⟩ := ok
   exact ⟨h,s,p,src,stmt,built,by simp [record],p.source,checked⟩
 
+#print axioms strengthen_iff
 #print axioms verified
 #print axioms sound
 end No.IndexEvents

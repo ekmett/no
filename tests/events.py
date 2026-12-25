@@ -42,7 +42,7 @@ def trace(source, term):
     rows = run(checker, "--events", dag, source)
     assert rows == run(no, "--events", dag, source)
     header, *body = rows.splitlines()
-    assert header == "NO-EVENTS-1" and body
+    assert header == "NO-EVENTS-2" and body
     assert all(len(line.split()) == 7 for line in body)
     verify(source, rows)
     return rows
@@ -73,10 +73,27 @@ def change(rows, op, field, replacement):
     return "\n".join(lines) + "\n"
 
 
+def reject_argument(rows, application, wrong):
+    # Keep the canonical graph and its goal. Redirect just one argument
+    # to another node already reachable from the public type.
+    original = dag.read_text()
+    header, *graph = original.splitlines()
+    app, fn, arg = graph[application].split()
+    assert app == "app" and int(arg) != wrong
+    graph[application] = f"app {fn} {wrong}"
+    dag.write_text("\n".join([header, *graph]) + "\n")
+    run(checker, "--verify-proof", dag, source, reject=True)
+    run(checker, "--events", dag, source, reject=True)
+    if lean:
+        run(lean, "--event-plan", dag, source, reject=True)
+    reject(rows)
+    dag.write_text(original)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     evidence, dag, table = (root / name for name in ("text", "graph", "events"))
-    for name in ("apply", "swap", "additive", "dependent"):
+    for name in ("apply", "swap", "additive", "dependent", "push"):
         source = examples / (name + ".no")
         trace(source, run(no, "--proof", source))
 
@@ -124,14 +141,61 @@ with tempfile.TemporaryDirectory() as tmp:
             trace(source, f"use = k {n}.")
         else:
             outside_fragment(f"use = k {n}.")
-    source.write_text("p : nat -> type. k : pi (0 n : nat). p n. %synth use : p 3.")
-    outside_fragment("use = k (add 1 2).")
+    source.write_text("p : nat -> type. k : pi (0 n : nat). p n. %synth use : p 7.")
+    folded = trace(source, "use = k (add 1 (mul 2 3)).")
+    reject(folded.replace("nmul ", "nadd ", 1))
+    reject(change(folded, "nadd", 4, lambda row: row[5]))
+    # The outer product is zero in both cases. Each intermediate
+    # still has to fit the same word as a literal.
+    source.write_text("p : nat -> type. k : pi (0 n : nat). p n. %synth use : p 0.")
+    trace(source, f"use = k (mul 0 (add {2**256 - 2} 1)).")
+    outside_fragment(f"use = k (mul 0 (add {2**256 - 1} 1)).")
+    # A natural may also be ordinary evidence. Arithmetic primitives
+    # are supported only in index expressions.
+    source.write_text("%synth use : nat.")
+    literal = trace(source, "use = 7.")
+    reject(change(literal, "num", 1, lambda _: 0))
+    source.write_text("%synth use : nat -o nat.")
+    outside_fragment("use = n => add n 1.")
+
+    # Crossing both sorts of quantifier lifts both arguments of the
+    # stored type. The one live use still belongs to x.
+    vec = "vec : nat -> type -> type. "
+    source.write_text(vec + "%synth use : pi (0 n : nat) (0 a : type) (1 x : vec n a) "
+                            "(0 m : nat) (0 b : type). vec n a.")
+    rows = trace(source, "use = n a x m b => x.")
+    reject(change(rows, "fiber", 5, lambda _: 0))
+
+    # A natural argument and an erased type can each be a raw variable.
+    # Neither may read the other slot, even at equal usage.
+    source.write_text(vec + "k : pi (0 n : nat) (0 a : type). vec n a. "
+                            "%synth use : pi (0 n : nat) (0 a : type). vec n a.")
+    rows = trace(source, "use = n a => k n a.")
+    _, *graph = dag.read_text().splitlines()
+    for op, wrong in [("napp", "var 0"), ("inst", "var 1")]:
+        row = next(r for r in rows.splitlines() if r.startswith(op + " "))
+        reject_argument(rows, int(row.split()[1]) - 1, graph.index(wrong))
+
+    # Even a constant result requires a fully applied type argument.
+    source.write_text(vec + "k : pi (0 a : type). vec 0 nat. %synth use : vec 0 nat.")
+    rows = trace(source, "use = k (vec 0 nat).")
+    _, *graph = dag.read_text().splitlines()
+    _, _, target, app = graph[-1].split()
+    reject_argument(rows, int(app), int(graph[int(target)].split()[1]))  # k (vec 0)
+    source.write_text("p : nat -> type. k : pi (0 f : nat -> type). f 0. %synth use : p 0.")
+    outside_fragment("use = k p.")
 
     # The source supplies the signature. Renaming a binder and adding an
     # unused declaration preserve the judgment. Changing a reachable type,
     # binder form or goal name invalidates the graph.
     source.write_text("a : type. g : a -o a. %synth take : pi (1 x : a). a.")
     named = trace(source, "take = x => g x.")
+    # A valid last row cannot replace the source's explicit goal.
+    goal, = (r for r in named.splitlines() if r.startswith("goal "))
+    atom = next(i for i, r in enumerate(named.splitlines()) if r.startswith("atom "))
+    reject(named.replace(goal + "\n", ""))
+    reject(change(named, "goal", 3, lambda _: atom))
+    reject(named.replace("NO-EVENTS-2", "NO-EVENTS-1"))
     renamed = "a : type. unused : a. g : a -o a. %synth take : pi (1 y : a). a."
     source.write_text(renamed)
     verify(source, named)
@@ -226,6 +290,30 @@ with tempfile.TemporaryDirectory() as tmp:
     fields[4], fields[5] = fields[5], fields[4]
     reject(arms.replace(row, " ".join(fields)))
 
+    # The left handler's inferred codomain reduces to the expected one.
+    # Bypassing the row that checks conversion must still fail.
+    source.write_text("p : nat -> type. a : type. b : type. "
+                      "f : a -o p (add 3 4). g : b -o p 7. %synth use : a + b -o p 7.")
+    converted = trace(source, "use = s => cases s f g.")
+    reject(change(converted, "handler", 4, lambda _: 0))
+    reject(change(converted, "arms", 4,
+                  lambda row: converted.splitlines()[int(row[4])].split()[4]))
+
+    # The first projection fixes the expected type of the inner lambda.
+    # The other arrow is convertible, but selecting it for both the
+    # binder and the lambda changes the public derivation.
+    source.write_text("p : nat -> type. a : type. b : type. g : a -o p 7. "
+                      "%synth use : ((a -o p 7) -o b) & ((a -o p (add 3 4)) -o b) -o b.")
+    rows = trace(source, "use = f => (fst f) (x => g x).")
+    fields = [line.split() for line in rows.splitlines()]
+    binder, = (r for r in fields if r[0] == "bind" and r[2] != "0")
+    other, = (str(i) for i, r in enumerate(fields)
+              if r[0] == "arrow" and r[4] == binder[4] and str(i) != binder[3])
+    for row in fields:
+        if row[0] in ("bind", "lam") and row[1] == binder[1]:
+            row[3] = other
+    reject("\n".join(" ".join(row) for row in fields) + "\n")
+
     # Both alternatives consume x. The subject s is consumed separately.
     source.write_text("a : type. b : type. join : a -o a -o b. %synth use : a -o a + a -o b.")
     captured = trace(source, "use = x s => cases s (u => join x u) (v => join v x).")
@@ -293,19 +381,12 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(change(rows, "inst", 3, lambda row: row[5]))
     # Redirect each application to the other binder: object as type,
     # then type as object. Both variable nodes also occur in the goal.
-    header, *graph = dag.read_text().splitlines()
+    _, *graph = dag.read_text().splitlines()
     for i, row in enumerate(graph):
         if row.startswith("app "):
-            _, fn, arg = row.split()
+            _, _, arg = row.split()
             wrong = {"var 1": "var 0", "var 0": "var 1"}[graph[int(arg)]]
-            bad = graph.copy()
-            bad[i] = f"app {fn} {graph.index(wrong)}"
-            dag.write_text("\n".join([header, *bad]) + "\n")
-            run(checker, "--verify-proof", dag, source, reject=True)
-            run(checker, "--events", dag, source, reject=True)
-            if lean:
-                run(lean, "--event-plan", dag, source, reject=True)
-            reject(rows)
+            reject_argument(rows, i, graph.index(wrong))
 
     # One raw variable node can denote different types on opposite
     # sides of an arrow. The anonymous codomain binder shifts its index.
@@ -325,8 +406,8 @@ with tempfile.TemporaryDirectory() as tmp:
     trace(source, "use = t u => <k u, k t>.")
     reject(previous)
 
-    # The first global atom and a bound variable can have equal internal
-    # indices at different depths. Their row encodings are not interchangeable.
+    # A global atom and a bound type variable are distinct even where
+    # both are in scope and neither contributes a linear use.
     source.write_text("k : pi (0 a : type). nat. %synth use : pi (0 t : type). nat.")
     rows = trace(source, "use = t => k t.")
     atom = next(line for line in rows.splitlines() if line.startswith("atom "))
@@ -343,6 +424,18 @@ with tempfile.TemporaryDirectory() as tmp:
     trace(source, f"use = fst (p {ty}).")
     outside_fragment(f"use = fst (p ({ty} & {ty})).")
 
+    # Successive natural substitutions must count both copies of the
+    # first argument even though it folds to zero. At depth 12 the
+    # graph still fits but the four trees in the result exceed 32,768.
+    source.write_text("p : nat -> type. k : pi (0 n m : nat). p 0 & p (add (add n n) (add m m)). "
+                      "%synth use : p 0.")
+    tree = "0"
+    for _ in range(11):
+        tree = f"(add {tree} {tree})"
+    trace(source, f"use = fst (k {tree} {tree}).")
+    tree = f"(add {tree} {tree})"
+    outside_fragment(f"use = fst (k {tree} {tree}).")
+
     # Independent depth bound: one product and two chains of 127
     # arrows give an instantiated type of height 256.
     arrows = "u -o " * 127
@@ -352,8 +445,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A constant family still needs a supported type argument.
     source.write_text("b : type. k : pi (0 t : type). b. %synth use : b.")
-    for unsupported in ("not b", "{1 x : b} -> b", "{w x : b} -> b",
-                        "{0 t : type} -> t -o t", "type -> b"):
+    trace(source, "use = k ({0 t : type} -> t -o t).")
+    for unsupported in ("not b", "{1 x : b} -> b", "{w x : b} -> b", "type -> b"):
         outside_fragment(f"use = k ({unsupported}).")
     source.write_text("a : type. %synth ident : pi (0 i : a). a -o a.")
     outside_fragment("ident = i x => x.")

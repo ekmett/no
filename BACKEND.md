@@ -38,7 +38,7 @@ No proof can supply an interface or choose a cached revision.
 
 Given a checked source signature and an explicit [LF graph](LF.md#replaying-compiled-lf-evidence),
 the [standalone checker](src/verify.rs) can expose and replay each step of
-a typing derivation. Try `apply`, `swap`, `additive` or `dependent`.
+a typing derivation. Try `apply`, `swap`, `additive`, `dependent` or `push`.
 
 ```sh
 cargo build --release --locked
@@ -61,10 +61,11 @@ supports variables, object constants, lambdas, application, additive
 pairs and projections, injections and case analysis. Types include atoms,
 nondependent linear or unrestricted arrows, products `A & B`, sums
 `A + B` and erased quantification `pi (0 a : type). T`. A polymorphic
-function can take a quantified type as its argument. A separate fragment
-checks [natural indices](#natural-indices) with the same commands.
+function can take a quantified type or an [indexed type](#natural-indices)
+such as `vec n a` as its argument.
 
-Each line after `NO-EVENTS-1` has seven fields.
+Regenerate older tables with `--events`. Each line after
+`NO-EVENTS-2` has seven fields.
 
 ```
 rule code environment type left right footprint
@@ -78,7 +79,8 @@ and trailing rows. Both commands charge the ordinary `--steps` budget.
 
 | Rule | What the row establishes |
 | --- | --- |
-| `atom`, `tvar`, `all` | An atom's code identifies its declaration and left gives the ambient type depth. A type variable's left field counts intervening type binders, starting at zero. A quantifier's left field points to its body type. |
+| `goal` | The type field points to the public goal. This row occurs once before the first term or binder. All other fields are zero. |
+| `atom`, `tvar`, `all` | An atom's code identifies its declaration. A type variable's left field counts intervening type binders, starting at zero. A quantifier's left field points to its body type. |
 | `arrow`, `with`, `sum` | The binary constructors use two type addresses. An arrow carries its grade in the type field, 1 for linear and 2 for unrestricted. |
 | `bind` | Extend the parent environment with the domain and grade of the expected arrow, recorded in left and right. The row address is the binder identity. |
 | `tbind`, `intro` | Extend the environment with a type variable, lifting the types of outer objects. Check the body in that environment. The abstraction preserves its footprint. |
@@ -88,7 +90,8 @@ and trailing rows. Both commands charge the ordinary `--steps` budget.
 | `app` | The left premise has arrow type and the right premise has its domain type. Combine disjoint footprints. An unrestricted argument must capture no linear inputs. |
 | `pair`, `fst`, `snd` | Both alternatives require identical footprints. A projection preserves the footprint of the pair. |
 | `inl`, `inr` | Check the payload at the selected summand of the expected sum. Keep its footprint. |
-| `arms` | Check the two handlers at `A -o C` and `B -o C` in the same environment, with the same footprint. Record their common result type `C`. |
+| `handler` | Check the left premise against the required handler type, preserving its code, environment and footprint. For example, `A -o p (add 3 4)` checks against `A -o p 7`. |
+| `arms` | Combine the two checked handlers at `A -o C` and `B -o C` in the same environment, with the same footprint. Record their common result type `C`. |
 | `cases` | Check the left premise at `A + B`. Merge its footprint with the disjoint footprint of the `arms` row on the right. Both rows refer to the same case node. |
 | `lam` | The body in the right premise uses the extended environment in the left. Discharge a linear binder exactly once. |
 
@@ -96,7 +99,7 @@ For example, in `cases s (u => join x u) (v => join v x)`, both
 handlers consume the outer `x` and their own payload. After discharging
 `u` and `v`, the common footprint is just `x`. The final row combines
 it with `s`. Dropping `x` in one arm or reading `s` again in both arms
-fails. The two rows keep the event width fixed for a three-child term.
+fails. These steps keep the event width fixed for a three-child term.
 
 The graph indexes type and term binders together. In
 `pi (0 a : type) (1 x : a) (0 b : type). a`, the body of
@@ -106,19 +109,23 @@ The same graph index can occur as a type argument in a different scope.
 Only the current environment determines which meaning is valid.
 
 The final row must prove the original goal in an empty local environment
-with an empty footprint. [The tests](tests/events.py) include a term with
+with an empty footprint. Its type and the `goal` type may use different
+addresses when specialization exposes arithmetic that reduces to the
+required index. A lambda, injection or case analysis takes its type
+from the expected type. Its row must keep that exact annotation, even
+when another type would reduce to the same result.
+[The tests](tests/events.py) include a term with
 65 linear binders and check shared syntax under different contexts. More
 binders or deeper merges can add rows without adding fields. The host
 checker reads the entire table and keeps earlier results in memory.
 This experiment produces a public derivation, without a commitment or
 succinct proof.
 
-[CheckEvents.lean](formal/CheckEvents.lean) models the decoded typing
-and resource transitions. `No.CheckEvents.sound` recovers quantitative
+[IndexEvents.lean](formal/IndexEvents.lean) checks the decoded source,
+graph and event rows. `No.IndexEvents.sound` recovers quantitative
 evidence for the supplied code and goal under unrestricted global
-assumptions. `No.CheckEvents.closed` specializes to an empty signature.
-The source reader, row encoding, interning and concrete traversal still
-need a refinement proof.
+assumptions. Equivalence with Rust's parser, interning and concrete
+traversal still needs a refinement proof.
 
 ### Natural indices
 
@@ -128,27 +135,43 @@ result. Those three occurrences specify which proofs are required or
 produced. They consume no resources. Substitute `p=examples/dependent.no`
 in the commands above to see the derivation.
 
-The checker selects this fragment when an object declaration or the goal
-applies an opaque family such as `p : nat -> type`, or binds an erased
-natural. An unused family declaration alone changes nothing. In this
-fragment natural domains bind indices with grades `0`, `1` or `w`.
-An implicit `{0 n : nat} ->` binder retains its visibility in the graph.
-Index arguments are natural binders or literals below `2^256`.
-Object arrows, additive pairs and projections are supported. Combining
-natural indices with type quantification, sums, computed indices or
-higher-arity families remains open.
+An opaque family can take an ordered sequence of natural and type
+arguments. It must be fully applied wherever a type is required.
+In [push.no](examples/push.no), the constructor has type
+
+```no
+cons : {0 n : nat} -> {0 a : type} -> a -o vec n a -o vec (add n 1) a.
+```
+
+The graph records both inferred arguments to `cons x xs` and the
+visibility of each binder. Only `x` and `xs` are consumed. Taking
+`n = 0` gives `vec 1 a`. With a bound `n`, the checker compares the
+open expression `add n 1` structurally. It folds closed subexpressions
+of `add` and `mul`. Every literal and intermediate result must fit in
+256 bits. These operations are supported in indices and erased
+natural arguments. When the result depends on a live natural input,
+supply a variable or literal. Higher-order family parameters and
+general LF conversion remain outside this checker.
+
+Natural domains bind indices with grades `0`, `1` or `w`. A type
+argument can contain free indices. Substituting `vec n a` under a
+natural binder shifts `n`, and substituting under a type binder shifts
+`a`. Specializing `t -o t` at `nat` gives `nat -o nat`. The argument
+of such a nondependent function can itself be a computation.
 
 | Rule | What the row establishes |
 | --- | --- |
 | `nvar`, `nlit` | Left counts intervening natural binders. A literal's code points to the graph numeral, preserving the entire value. |
-| `fiber` | Code identifies the predicate. Left points to the index at which it is applied. |
+| `nadd`, `nmul` | Left and right point to the operands of an index expression. |
+| `fiber` | Code identifies the family. Left points to its preceding application, or zero at the first argument. Right points to the next natural or type argument. |
+| `num` | A numeral used as an object has type `nat` and an empty footprint. |
 | `npi`, `nbind`, `nintro` | The product carries the grade and body. Extend the index scope, shift outer types and discharge a linear index exactly once. |
 | `narg` | Check the actual graph argument against its index row and binder. An erased argument still requires an in-scope index. Its footprint is empty. |
 | `napp` | Substitute that index into the function's result type. Merge the function and argument footprints disjointly. |
 
 For `k : pi (0 n : nat). p n`, both `k 0` and `k 1` have empty footprints.
 Only `k 0` checks at `p 0`. [IndexTyping.lean](formal/IndexTyping.lean)
-compares the predicate, the kind of index and its value separately.
+compares the family, each argument's sort and its value separately.
 The [negative check](tests/event_proofs.py) keeps the goal fixed and
 changes the argument to 1. The public plan then requires `1 = 0`, so
 no private record can satisfy it.
@@ -180,18 +203,22 @@ as public constants. Each occurrence of a shared node has its own lexical
 context. Swapping two global handlers of the same type can leave numeric
 event addresses unchanged. The public graph still fixes their names.
 
-[EventTyping.lean](formal/EventTyping.lean) compares each variable's or
-global's declared type with the type required at its use. It walks the
-two trees together. An equality gate compares the corresponding tags
-for the atom index, arrow grade, quantifier, product or negation. The graph expands
+The planner uses [EventTyping.lean](formal/EventTyping.lean) for the
+core fragment and [IndexTyping.lean](formal/IndexTyping.lean) for
+indexed graphs. Both compare the declared and required types at each
+use of a variable or global by walking the two trees together.
+Equality gates compare the tags for atoms, arrow grades, quantifiers,
+products and negations. Indexed graphs also compare the family and
+all its arguments. The graph expands
 `A + B` to `not (not A & not B)`. Repeated pairs of
 tags share one equation after lookup. For example, in a context with
 `x : a` and `y : b` unrestricted, the bodies `x` and `y` both use no
 linear resources. If the goal is `a`, the second plan requires the
 distinct atom indices for `a` and `b` to be equal. Only the first plan
 can pass. The types and addresses are public. Lexical lookup and
-annotation still run on the host. So does substitution. A type application
-adds a comparison between its instantiated result and the demanded type.
+annotation still run on the host. So do substitution and normalization.
+A type or index application compares the instantiated result with
+the demanded type.
 Type abstraction and instantiation contribute no new resource equations.
 
 Each footprint carries a weight and a count. The nearest linear binder
@@ -209,7 +236,7 @@ recovers the quantitative judgment for the public code relative to
 the decoded declarations. Use `--verify-events` to check the
 exact event serialization separately. The plan uses 256-bit
 words and the ordinary 4,096-slot limit. For one fixed bounded opening
-of an invalid term, `invalid_count` allows a full linked trace for at
+of an invalid core term, `invalid_count` allows a full linked trace for at
 most one of any set of pairwise coprime characteristics of at least
 \(2^{253}\).
 

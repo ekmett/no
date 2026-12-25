@@ -1,7 +1,7 @@
 import Indexed
 
-/- Natural and proof binders share one usage budget, even though the
-   syntax of indices is independent of the proof-variable telescope. -/
+/- All binder sorts share a lexical telescope. The scope check counts
+   natural and type variables separately, even in erased arguments. -/
 namespace No.Index
 open No.Kernel (Grade)
 open No.Usage (Flow)
@@ -11,28 +11,44 @@ def Ix.fits (n : Nat) : Ix → Bool
   | .var i => decide (i < n)
   | .add x y | .mul x y => x.fits n && y.fits n
 
-def Ty.fits (n : Nat) : Ty → Bool
-  | .base _ => true
-  | .pred _ x => x.fits n
-  | .lt x y | .ne x y => x.fits n && y.fits n
-  | .pi _ b => b.fits (n+1)
-  | .arr _ a b | .both a b => a.fits n && b.fits n
-  | .neg a => a.fits n
+mutual
+  def Ty.fitsAt (u n : Nat) : Ty → Bool
+    | .base _ => true
+    | .tvar i => decide (i < u)
+    | .family _ xs => xs.fitsAt u n
+    | .lt x y | .ne x y => x.fits n && y.fits n
+    | .pi _ b => b.fitsAt u (n+1)
+    | .allTy b => b.fitsAt (u+1) n
+    | .arr _ a b | .both a b => a.fitsAt u n && b.fitsAt u n
+    | .neg a => a.fitsAt u n
+  def Args.fitsAt (u n : Nat) : Args → Bool
+    | .nil => true
+    | .nat x xs => x.fits n && xs.fitsAt u n
+    | .ty a xs => a.fitsAt u n && xs.fitsAt u n
+end
 
-def Proof.fits (n : Nat) : Proof → Bool
+def Ty.fits (n : Nat) := Ty.fitsAt 0 n
+
+def Proof.fitsAt (u n : Nat) : Proof → Bool
   | .localVar _ | .base _ | .decide => true
   | .natural x => x.fits n
-  | .lam _ t | .double t | .cancel t => t.fits n
-  | .intro _ t => t.fits (n+1)
-  | .app _ a f x | .cut a f x => a.fits n && f.fits n && x.fits n
-  | .atNat _ b f x => b.fits (n+1) && f.fits n && x.fits n
-  | .pair x y => x.fits n && y.fits n
-  | .fst a t | .snd a t => a.fits n && t.fits n
-  | .counter _ x e => x.fits n && e.fits n
-  | .unpack _ b p k => b.fits (n+1) && p.fits n && k.fits n
+  | .lam _ t | .double t | .cancel t | .inl t | .inr t => t.fitsAt u n
+  | .intro _ t => t.fitsAt u (n+1)
+  | .introTy t => t.fitsAt (u+1) n
+  | .app _ a f x | .cut a f x => a.fitsAt u n && f.fitsAt u n && x.fitsAt u n
+  | .atNat _ b f x => b.fitsAt u (n+1) && f.fitsAt u n && x.fits n
+  | .atTy b a f => b.fitsAt (u+1) n && a.fitsAt u n && f.fitsAt u n
+  | .pair x y => x.fitsAt u n && y.fitsAt u n
+  | .fst a t | .snd a t => a.fitsAt u n && t.fitsAt u n
+  | .cases a b s l r =>
+    a.fitsAt u n && b.fitsAt u n && s.fitsAt u n && l.fitsAt u n && r.fitsAt u n
+  | .counter _ x e => x.fits n && e.fitsAt u n
+  | .unpack _ b p k => b.fitsAt u (n+1) && p.fitsAt u n && k.fitsAt u n
+
+def Proof.fits (n : Nat) := Proof.fitsAt 0 n
 
 inductive Kind where
-  | index | proof
+  | index | typeVar | proof
   deriving DecidableEq
 
 abbrev Grades := List (Kind × Grade)
@@ -62,15 +78,18 @@ def Proof.flow (gs : Grades) : Proof → Flow
   | .natural x => x.flow gs
   | .lam q t => Quantitative.scope q (t.flow ((.proof,q)::gs))
   | .intro q t => Quantitative.scope q (t.flow ((.index,q)::gs))
+  | .introTy t => t.flow ((.typeVar,.zero)::gs)
+  | .atTy _ _ f => f.flow gs
   | .app q _ f x => .seq (f.flow gs) (Quantitative.arg q (x.flow gs))
   | .atNat q _ f x => .seq (f.flow gs) (Quantitative.arg q (x.flow gs))
   | .pair a b => .alt (a.flow gs) (b.flow gs)
-  | .fst _ t | .snd _ t | .double t | .cancel t => t.flow gs
+  | .fst _ t | .snd _ t | .double t | .cancel t | .inl t | .inr t => t.flow gs
+  | .cases _ _ s l r => .seq (s.flow gs) (.alt (l.flow gs) (r.flow gs))
   | .counter q x e => .seq (Quantitative.arg q (x.flow gs)) (e.flow gs)
   | .unpack _ _ p k | .cut _ p k => .seq (p.flow gs) (k.flow gs)
 
 -- Signature declarations are unrestricted, and closed with respect to
--- natural variables. Predicate symbols and core atoms are parameters.
+-- natural and type variables. Family symbols and core atoms are parameters.
 def signature (Γ : List Ty) : Grades := Γ.map (fun _ => (.proof,.many))
 
 def verify (Γ : List Ty) (goal : Ty) (e : Proof) : Bool :=
@@ -128,6 +147,42 @@ example : verify [] (.pi .one (.base .nat)) (.intro .one (.natural (.var 0))) = 
 example : verify [] (.pi .one (.base .nat))
     (.intro .one (.natural (.add (.var 0) (.var 0)))) = false := by decide
 example : verify [] (.pi .zero (.base .nat)) (.intro .zero (.natural (.var 0))) = false := by decide
+
+-- The function and its natural argument occupy different slots even
+-- with an intervening erased type binder.
+private def applyGoal : Ty := .pi .one (.allTy (.arr .one (.pi .one (.tvar 0)) (.tvar 0)))
+private def applyAt (x : Ix) : Proof :=
+  .intro .one (.introTy (.lam .one (.app .one (.base .nat) (.localVar 0) (.natural x))))
+example : verify [] applyGoal (applyAt (.var 0)) = true := by decide
+example : verify [] applyGoal (applyAt (.lit 0)) = false := by decide
+example : verify [] applyGoal (applyAt (.add (.var 0) (.var 0))) = false := by decide
+
+-- Erased specialization still checks the argument's scope, even when
+-- the result does not depend on it.
+private def constantAt (a : Ty) : Proof :=
+  .atTy (.base .nat) a (.introTy (.natural (.lit 0)))
+example : verify [] (.base .nat) (constantAt (.base .nat)) = true := by decide
+example : check [] (.base .nat) (constantAt (.tvar 0)) = true ∧
+    verify [] (.base .nat) (constantAt (.tvar 0)) = false := by decide
+
+-- An open addition folds when the second specialization supplies its
+-- natural. Swapping argument sorts changes the family instance.
+private def fiber : Ty := .family 2 (.ty (.tvar 0) (.nat (.add (.var 0) (.lit 1)) .nil))
+private def specialized : Proof :=
+  .atNat .zero (instTy fiber (.base .nat))
+    (.atTy (.pi .zero fiber) (.base .nat) (.localVar 0)) (.lit 7)
+example : verify [.allTy (.pi .zero fiber)]
+    (.family 2 (.ty (.base .nat) (.nat (.lit 8) .nil))) specialized = true := by decide
+example : verify [.allTy (.pi .zero fiber)]
+    (.family 2 (.nat (.lit 8) (.ty (.base .nat) .nil))) specialized = false := by decide
+
+-- Both alternatives must discharge their own input. The second one
+-- cannot be ignored just because the scrutinee is a left injection.
+private def choose (r : Ix) : Proof :=
+  .intro .one (.cases (.base .nat) (.base .nat) (.inl (.natural (.var 0)))
+    (.intro .one (.natural (.var 0))) (.intro .one (.natural r)))
+example : verify [] (.pi .one (.base .nat)) (choose (.var 0)) = true := by decide
+example : verify [] (.pi .one (.base .nat)) (choose (.lit 0)) = false := by decide
 
 #print axioms verified
 #print axioms once

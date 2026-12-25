@@ -251,31 +251,32 @@ theorem invalid_count {s dag inputs xs qs} (p : Program s)
   unfold plan at bound
   omega
 
--- The header fixes the interpretation independently of the proposed
--- opening. An indexed program cannot fall back to the ordinary checker.
+-- All producers use the mixed event semantics. When the entire source
+-- and graph lie in Core, compile its stronger syntactic Has judgment
+-- directly. Exactly one annotation pass and one tag table are needed.
 inductive Judgment where
-  | core {s} (p : Program s)
+  | core (header : EventText.Header) (graph : EventText.Graph) {s} (p : Program s)
   | indexed {s} (p : IndexEvents.Program s)
 
 def interpret (h : EventText.Header) (dag : String) : Option Judgment := do
-  if h.indexed then
-    let s ← IndexEvents.statement h dag
+  let g ← EventText.readGraph h dag
+  if g.indexed then
+    let s ← IndexEvents.model h g
     return .indexed (← IndexEvents.program s)
   else
     let s ← EventText.core h
-    let g ← EventText.graph s dag
-    return .core (← program (g.statement s))
+    return .core h g (← program (g.statement s))
 
 def Judgment.flow : Judgment → Flow
-  | .core p => p.flow
+  | .core _ _ p => p.flow
   | .indexed p => p.flow
 
 def Judgment.tape (dag : String) : Judgment → Plan
-  | .core p => plan dag p
+  | .core _ _ p => plan dag p
   | .indexed p => compile dag p.flow p.tags
 
 def Judgment.valid : Judgment → Prop
-  | .core (s:=s) p =>
+  | .core _ _ (s:=s) p =>
     CheckEvents.Reads s [] s.root p.term ∧
     Quantitative.verify s.globals (List.replicate s.globals.length .many) s.goal p.term [] =
       some [] ∧ Has s.globals (erase p.term) s.goal
@@ -288,7 +289,7 @@ def Judgment.valid : Judgment → Prop
 theorem Judgment.sound {dag inputs} (j : Judgment)
     (ok : Record.check (j.tape dag) inputs = true) : j.valid := by
   cases j with
-  | core p => exact ⟨p.source,verified p ok,Core.sound (transfer p ok).1⟩
+  | core _ _ p => exact ⟨p.source,verified p ok,Core.sound (transfer p ok).1⟩
   | indexed p =>
     obtain ⟨tags,used⟩ := accepted ok
     have pass := IndexEvents.verified p tags used
@@ -312,40 +313,9 @@ theorem emitted {dag source tape} (ok : planText dag source = some tape) :
   obtain ⟨_,_,⟨h,hs,j,hj,_,rfl,rfl⟩,decode,rfl⟩ := ok
   exact ⟨h,j,hs,hj,rfl,decode⟩
 
--- Recover the footprint actually claimed at each term event. In particular,
--- a variable uses a binding address, while the arithmetic record addresses
--- only the active linear slots, ordered from the nearest binder outwards.
-private def collect (cs : Scope) (uses : UsesList) (double : Bool) (tail : List Nat) :=
-  let slots := keys (objects cs)
-  let w := uses.foldl (fun n id => n + 2 ^ slots.idxOf id) 0
-  w :: uses.length :: (if double then (w+w) :: tail else tail)
-
-private def witness (s : Statement) (rs : List Row) : Option (List Nat) := do
-  let mut db : Table s := #[]
-  let mut inputs := []
-  for r in rs do
-    let e ← step s db r
-    match e with
-    | .term cs out =>
-      match r.rule, out.ty with
-      | .lam, .arr _ _ .one => inputs := collect cs out.uses true inputs
-      | .lam, _ | .proj _, _ | .inj _, _ | .intro, _ | .inst, _ => pure ()
-      | _, _ => inputs := collect cs out.uses false inputs
-    | .arms cs out => inputs := collect cs out.uses false inputs
-    | _ => pure ()
-    db := db.push e
-  let root ← termAt db [] db.size
-  guard (root.code = s.root ∧ root.ty = s.goal ∧ root.uses = [])
-  return inputs
-
 private def inputsFor (rows : String) : Judgment → Option (List Nat)
-  | .core (s:=s) _ => (EventText.events rows).bind (witness s)
+  | .core h g _ => do IndexEvents.witness (← IndexEvents.model h g) rows
   | .indexed (s:=s) _ => IndexEvents.witness s rows
-
-def validate (rows dag source : String) : Bool := Id.run do
-  let some h := EventText.header source | return false
-  if h.indexed then return IndexEvents.validate rows dag source
-  return EventText.validate rows dag source
 
 def valuesText (rows dag source : String) : Option String := do
   let (s,p) ← obligation dag source

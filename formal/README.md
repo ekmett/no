@@ -396,53 +396,56 @@ target/release/no-check --events "$d/dag" "$p" > "$d/rows"
 formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 ```
 
-[EventText.lean](EventText.lean) reads opaque type and object declarations
-followed by one `%synth` goal. The ordinary fragment supports arrows
-`->` and `-o`, additive
-`&` and `+`, and explicit `pi` groups. Type binders have grade `0` and
-domain `type`. Object binders have grade `1` or `w`. Products bind more
-tightly than sums. The graph expands `A + B` to `not (not A & not B)`.
-`nat` and `int` are opaque atoms. Definitions, implicit products, object
-dependencies and shadowing of atomic sorts remain outside this fragment.
-The graph must
-match the goal name, binder forms, grades and types of referenced
-constants. The reader limits source and graph to 256 KiB each, the
-signature to 32,768 type nodes after expanding grouped binders, the
-graph to 16,384 nodes and the event stream to 4 MiB and 65,536 rows.
+[EventText.lean](EventText.lean) reads opaque sorts, family and object
+declarations followed by one `%synth` goal. It supports arrows
+`->` and `-o`, additive `&` and `+`, explicit `pi` groups and implicit
+erased natural and type binders. Type binders have grade `0`.
+Natural binders allow all three grades. Other object binders have
+grade `1` or `w`. Products bind more tightly than sums. The graph
+expands `A + B` to `not (not A & not B)`. Definitions, dependencies on
+arbitrary objects and higher-order family parameters remain outside
+this fragment. The graph must match the goal name, binder forms,
+grades and types of referenced constants. The reader limits source
+and graph to 256 KiB each, the signature to 32,768 type nodes after
+expanding grouped binders, the graph to 16,384 nodes and the event
+stream to 4 MiB and 65,536 rows.
 
-`No.CheckEvents.variable_roles` separates type and object occurrences
-of a shared variable. `fitsInstance_iff` proves that checking the size
-and height before substitution agrees with measuring the expanded type.
-The limits are 32,768 nodes and height 256, including repeated uses of
-the same type argument.
+`NO-EVENTS-2` records the public type in a single `goal` row. The
+[event checker](IndexEvents.lean) resolves each variable against its
+own lexical context. The same raw graph variable may stand for a
+natural, a type or an object in different scopes. The inferred root
+type must agree with the source goal after normalization. A separate
+proof of equivalence with the Rust parser and producer remains open.
 
-`No.EventText.sound` proves that acceptance supplies evidence for the
-decoded source goal. `CheckEvents.Reads` relates the evidence to the
-`NO-LF-1` root, including erased type applications. It uses
-[`Explicit.readTy`](Explicit.lean) to recover the type argument at each
-occurrence in the mixed binder stack. Even a constant type family
-requires the selected argument to match the graph. Quantitative
-verification from an empty linear context leaves
-no residual resources. Opaque object declarations remain unrestricted
-assumptions. The theorem concerns Lean's decoding of all three inputs.
-Equivalence with the Rust parser and event producer remains open.
+`No.IndexEvents.sound` proves that acceptance supplies evidence for
+the decoded source goal. `IndexEvents.Reads` relates the evidence to
+the `NO-LF-1` root. Even a constant family requires the selected argument
+to match the graph. Quantitative verification from an empty linear
+context leaves no residual resources. Opaque object declarations
+remain unrestricted assumptions.
 
-[CheckEvents.lean](CheckEvents.lean) treats a case as a sequence of
-the subject and two alternative handlers. The `arms` row stores a
-pending elimination. Only a matching `cases` row can supply the subject
-and combine its disjoint footprint with the handlers' common footprint.
-An injection preserves the payload's footprint.
+[IndexBounds.lean](IndexBounds.lean) measures each substitution before
+expanding it. `fitsNat_iff` and `fitsType_iff` prove that the checks
+agree with measuring the full instance, counting every occurrence
+of the argument before arithmetic folding. The limits are 32,768
+nodes and height 256.
 
-For [natural indices](../BACKEND.md#natural-indices), [IndexEvents.lean](IndexEvents.lean)
-separates natural binders from proof variables in the same mixed syntax.
-It checks the application against the actual graph argument and
-[substitutes](Index.lean) that index into the result type. The term
+For case analysis, each `handler` row checks the inferred type of
+one alternative against its required linear arrow. The `arms` row
+requires the two alternatives to have identical footprints. Only
+a matching `cases` row can supply the subject and combine its
+disjoint footprint with the handlers' common footprint.
+
+For [natural indices](../BACKEND.md#natural-indices), the term
 `build n p q` in [dependent.no](../examples/dependent.no) spends `n`
 once even though its value also occurs in the types of both premises
 and the result. Erased arguments are checked for scope before their
-footprint is set to zero. The [type equations](IndexTyping.lean) retain
-both the predicate name's index and the argument, including whether
-the latter is a literal or a bound variable.
+footprint is set to zero. The constructor in [push.no](../examples/push.no)
+binds both an erased length and an erased element type. A `fiber` row
+extends the family application by one argument. The [type equations](IndexTyping.lean)
+compare the family, the ordered argument sorts and each value, including
+the operators in open index expressions. Closed additions and
+multiplications are evaluated before comparison.
 
 The [event proof commands](../BACKEND.md#proving-typing-and-linear-usage)
 use the same graph and source. Only `--event-values` needs the seven-field
@@ -451,12 +454,16 @@ own public context. The linker checks the supplied plan against the
 regenerated one and checks every integer equation after expanding any
 compact opening.
 
-[EventTyping.lean](EventTyping.lean) derives ordinary typing from
-equalities of constructor tags at each lexical read and specialization.
+[EventTyping.lean](EventTyping.lean) and [IndexTyping.lean](IndexTyping.lean)
+derive typing from equalities of constructor tags at each lexical read
+and specialization. The planner retains the core typing judgment when
+the source and graph both lie in the core fragment. The indexed
+judgment additionally interprets each ordered family application.
 Type abstraction lifts the surrounding object types. Specialization
-uses [capture-avoiding substitution](Core.lean) under nested quantifiers.
-Both leave linear usage unchanged. [UseCount.lean](UseCount.lean)
-derives the linear footprint from equations for the weighted sum and
+uses [capture-avoiding substitution](Index.lean) under nested quantifiers.
+Both type abstraction and type application leave linear usage unchanged.
+[UseCount.lean](UseCount.lean) derives the linear footprint from
+equations for the weighted sum and
 the number of uses. [EventProof.lean](EventProof.lean) combines both
 checks on the same annotated term. A plan can exist even when its type
 or usage equations are inconsistent. The source reader and annotation
@@ -490,17 +497,17 @@ unrestricted global declarations. The bounded planner may omit valid terms.
 
 ### Natural quantification
 
-[Index.lean](Index.lean) gives natural expressions their own de Bruijn
-stack. It proves that weakening and instantiation commute with evaluation,
-including underneath another natural binder. [Indexed.lean](Indexed.lean)
-checks proof annotations for natural products and indexed predicates
-with a propositional interpretation. Closed certificates from the
-impredicative core can appear at base types. This is a restricted
-combination. It does not allow arbitrary substitution of indexed
-families for the core's quantified type variables.
+[Index.lean](Index.lean) gives natural and type variables separate de
+Bruijn stacks. A family takes an ordered list of naturals and
+propositions. Specializing a quantified type at `vec n a` under
+another natural binder shifts `n`, while crossing a type binder
+shifts `a`. Weakening and instantiation commute with this interpretation.
+[Indexed.lean](Indexed.lean) checks proof annotations for these
+products and families. Closed certificates from the impredicative
+core can appear at base types.
 
-[IndexedUsage.lean](IndexedUsage.lean) interleaves the two sorts of
-binder for resource checking. It contains worked examples corresponding
+[IndexedUsage.lean](IndexedUsage.lean) interleaves natural, type and
+object binders for resource checking. It contains worked examples corresponding
 to [dependent application](../examples/dependent.no),
 [unpacking](../examples/tensor.no) and [refutation](../examples/refute.no).
 The [bounded search result](Find.lean) proves that the first false
@@ -972,7 +979,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerOrder.prefix_count, next_key and projected](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
-| [No.Index.instantiate](Index.lean) | Instantiating an indexed proposition substitutes the actual natural into its meaning. | [Substitution](../src/core/lf.rs) |
+| [No.Index.substitute_both, instantiate and instantiate_ty](Index.lean) | Substitution acts on the natural and type environments, including under quantifiers and inside ordered family arguments. | [Substitution](../src/core/lf.rs) |
+| [No.Index.normal_ok and conversion](Index.lean) | Folding closed arithmetic and turning a specialized natural arrow into a natural product preserve the proposition. | [Mixed quantification](#natural-quantification) |
 | [No.Index.verified and refutes_fiber](IndexedUsage.lean) | Accepted evidence is sound under a valid context. A checked counterexample refutes its own instance. | [Counterexamples](../examples/refute.no) |
 | [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |
 | [No.Index.accept_sound and accepts_first](Counterexample.lean) | A passing answer has the requested name and refutes the fiber within the bound. The least false instance always gives such an answer for a well-scoped query. | [Counterexample reader](FindText.lean) |
@@ -995,10 +1003,10 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Compare.compile_iff](Compare.lean) | Every prepared satisfying record has exactly one bounded extension satisfying the ring equations. | [Width and mutation tests](../tests/ring.py) |
 | [No.Compare.frequent_evidence](CompareLink.lean) | Under the same sampled-trace conditions for the expanded plan, the original arithmetic LF link succeeds. | [Reconstruction](CompareText.lean) |
 | [No.ArithmeticLink.text_sound and frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Text reader](ArithmeticText.lean) |
-| [No.CheckEvents.sound and closed](CheckEvents.lean) | Decoded events check typed references, scope and disjoint linear footprints under unrestricted global assumptions. With no global assumptions they recover closed quantitative evidence. The proof assumes decoded lookups and semantic list merges. It leaves byte parsing, concrete address interning and physical merge transitions open. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
-| [No.EventText.sound](EventText.lean) | Acceptance of the source, proof graph and seven-field event text implies root readback, typing and quantitative verification under the source assumptions. | [Event replay](#lf-events-against-a-source-signature) and [cross-checks](../tests/events.py) |
+| [No.CheckEvents.sound and closed](CheckEvents.lean) | The separate Core row model checks typed references, scope and disjoint linear footprints. An empty signature recovers closed evidence. The mixed binary uses the IndexEvents checker below. | [Fixed-width derivations](../BACKEND.md#fixed-width-events) and [mutation tests](../tests/events.py) |
+| [No.Index.fitsNat_iff and fitsType_iff](IndexBounds.lean) | Measuring a substitution before expansion checks the exact size and height of the instance. | [Event replay](#lf-events-against-a-source-signature) |
 | [No.EventTyping.typed](EventTyping.lean) | Equality of the demanded tag pairs implies successful core type checking. Context lookup and elimination annotations use the public term. | [Event plan](../BACKEND.md#proving-typing-and-linear-usage) |
-| [No.IndexEvents.sound](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted indexed derivation reads back the actual argument from the graph. The type equations imply checking at the instantiated goal. | [Natural arguments and grades](../tests/events.py) |
+| [No.IndexEvents.sound](IndexEvents.lean) and [No.IndexTyping.typed](IndexTyping.lean) | An accepted derivation reads back the graph with its actual natural and type arguments. Agreement of the type equations implies checking at the instantiated goal. | [Mixed binders and grades](../tests/events.py) |
 | [No.UseCount.run_iff](UseCount.lean) | The two-number certificate at zero is equivalent to an empty run for supported flows. An erased subterm contributes zero after independent scope and type checks. | [Arithmetic records](EventProof.lean) |
 | [No.EventProof.text_evidence and frequent_link](EventProof.lean) | Link acceptance gives typing and quantitative verification against the decoded source. Frequent residual acceptance at two distinct certified primes suffices for a fixed prepared opening with exact omitted definitions. | [Full and compact links](../tests/event_proofs.py) |
 | [No.Spine.transfer](Spine.lean) and [No.Routing.compiled](Routing.lean) | A specialized linear application supplies closed evidence. In the general plan active branches yield typed evidence with a checked footprint and inactive branches consume nothing. | [Application trees and projections](../tests/spine.py) |

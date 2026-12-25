@@ -422,6 +422,7 @@ def handlers {l c} (src : s.code k = some (.cases i j l))
 inductive Rule where
   | atom | tvar | all | arrow | both | sum | bind | tbind | use | merge
   | intro | inst
+  | goal | num | nadd | nmul | handler
   | nvar | nlit | fiber | npi | nbind | narg | napp | nintro
   | var | global | lam | app | pair | proj (first : Bool)
   | inj (first : Bool) | arms | cases
@@ -544,6 +545,7 @@ private def lambdaRow (db : Table s) (r : Row) (cs : Scope) : Option (Entry s) :
 def step (s : Statement) (db : Table s) (r : Row) : Option (Entry s) := do
   let cs ← envAt db r.env
   match r.rule with
+  | .goal | .num | .nadd | .nmul | .handler
   | .nvar | .nlit | .fiber | .npi | .nbind | .narg | .napp | .nintro => failure
   | .atom =>
     let .atom i ← s.atom r.code | failure
@@ -656,7 +658,7 @@ theorem closed {rows} (h : accept s rows = true) (pure : s.globals = []) :
   exact ⟨e,code,decide_eq_true checked⟩
 
 -- Decoded tables for examples/apply.no and examples/swap.no. Row field
--- order agrees with NO-EVENTS-1, whose references are one-based.
+-- order of the original logical model, with one-based references.
 private def atom : Nat → Option Ty
   | 2 => some (.atom 0)
   | 3 => some (.atom 1)

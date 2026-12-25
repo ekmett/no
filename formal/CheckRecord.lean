@@ -67,7 +67,7 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "rejected LF event link"
     return 1
   if let ["--verify-events", rows, dag, source] := args then
-    if No.EventProof.validate (← IO.FS.readFile rows) (← IO.FS.readFile dag)
+    if No.IndexEvents.validate (← IO.FS.readFile rows) (← IO.FS.readFile dag)
         (← IO.FS.readFile source) then
       IO.println "accept events"
       return 0
@@ -228,7 +228,7 @@ def main (args : List String) : IO UInt32 := do
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
     IO.eprintln "spine: no-lean --spine-plan SOURCE | no-lean --spine-values DAG SOURCE | no-lean --link-spine SOURCE PLAN RECORD"
-    IO.eprintln "events: no-lean --event-plan DAG SOURCE | no-lean --event-values ROWS DAG SOURCE | no-lean --link-events DAG SOURCE PLAN RECORD"
+    IO.eprintln "NO-EVENTS-2: no-lean --event-plan DAG SOURCE | no-lean --event-values ROWS DAG SOURCE | no-lean --link-events DAG SOURCE PLAN RECORD"
     IO.eprintln "signed: no-lean --answer-support SOURCE | no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD"
     IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT] | no-lean --schedule PLAN [--recursive|--normalized]"
     return 2

@@ -2,7 +2,7 @@ import CheckEvents
 import FindText
 import PlanText
 
-/- Read NO-LF-1 and NO-EVENTS-1 against a separately supplied opaque
+/- Read NO-LF-1 and NO-EVENTS-2 against a separately supplied opaque
    signature. Source names resolve before visiting the evidence graph.
    Only the original statement can assign a type to an object constant. -/
 namespace No.EventText
@@ -12,12 +12,20 @@ open Kernel (Grade)
 -- Retain binder form while comparing the source with the graph. The
 -- quantitative model then forgets the distinction between named and
 -- anonymous products, but retains their grade.
+inductive Parameter where
+  | nat | ty
+  deriving DecidableEq
+
+abbrev Families := List (String × List Parameter)
+
 inductive Form where
   | atom (n : Nat)
   | bound (i : Nat)
-  | all (body : Form)
+  | all (hidden : Bool) (body : Form)
   | implicitNat (body : Form)
-  | fiber (family : Nat) (arg : Index.Ix)
+  | head (key : Nat)
+  | natArg (f : Form) (arg : Index.Ix)
+  | tyArg (f arg : Form)
   | arr (named : Bool) (g : Grade) (a b : Form)
   | both (a b : Form)
   | neg (a : Form)
@@ -28,34 +36,37 @@ inductive Form where
 def Form.raw : Form → Option Explicit.Raw
   | .atom n => some (.atom n)
   | .bound i => some (.var i)
-  | .all b => return .pi .zero .universe (← b.raw)
-  | .arr _ .zero .. | .implicitNat _ | .fiber .. => none
+  | .all _ b => return .pi .zero .universe (← b.raw)
+  | .arr _ .zero .. | .implicitNat _ | .head _ | .natArg .. | .tyArg .. => none
   | .arr _ g a b => return .pi g (← a.raw) (← b.raw)
   | .both a b => return .both (← a.raw) (← b.raw)
   | .neg a => return .neg (← a.raw)
 
 def Form.indexed : Form → Bool
-  | .implicitNat _ | .fiber .. | .arr _ .zero .. => true
-  | .all b | .neg b => b.indexed
+  | .implicitNat _ | .head _ | .natArg .. | .tyArg .. | .arr _ .zero .. => true
+  | .all _ b | .neg b => b.indexed
   | .arr _ _ a b | .both a b => a.indexed || b.indexed
   | _ => false
 
 -- The graph uses negations to spell a sum. Arbitrary negative types
 -- have no event type constructor, even as unused erased arguments.
-private def Form.supported : Form → Bool
+def Form.supported : Form → Bool
   | .neg (.both (.neg a) (.neg b)) => a.supported && b.supported
-  | .neg _ | .implicitNat _ | .fiber .. => false
-  | .all a => a.supported
-  | .arr _ _ a b | .both a b => a.supported && b.supported
-  | .atom _ | .bound _ => true
+  | .neg _ => false
+  | .implicitNat a | .all _ a | .natArg a _ => a.supported
+  | .tyArg a b | .arr _ _ a b | .both a b => a.supported && b.supported
+  | .atom _ | .bound _ | .head _ => true
 
 -- Each preceding name in a grouped object binder shifts the raw domain.
 private def Form.lift (byN : Nat) (cut : Nat) : Form → Form
   | .atom n => .atom n
   | .bound i => .bound (if i < cut then i else i+byN)
-  | .all b => .all (b.lift byN (cut+1))
+  | .all h b => .all h (b.lift byN (cut+1))
   | .implicitNat b => .implicitNat (b.lift byN (cut+1))
-  | .fiber p x => .fiber p (Index.replace (fun i => .var (if i < cut then i else i+byN)) x)
+  | .head p => .head p
+  | .natArg f x => .natArg (f.lift byN cut)
+      (Index.replace (fun i => .var (if i < cut then i else i+byN)) x)
+  | .tyArg f a => .tyArg (f.lift byN cut) (a.lift byN cut)
   | .arr p g a b => .arr p g (a.lift byN cut) (b.lift byN (cut+1))
   | .both a b => .both (a.lift byN cut) (b.lift byN cut)
   | .neg a => .neg (a.lift byN cut)
@@ -65,13 +76,21 @@ structure Checked where
   ty : Ty
   read : form.raw.bind (Explicit.readTy []) = some ty
 
+private def ixBudget : Nat → Index.Ix → Nat → Option Nat
+  | 0,_,_ | _,_,0 => none
+  | _+1,.lit _,k+1 | _+1,.var _,k+1 => some k
+  | n+1,.add a b,k+1 | n+1,.mul a b,k+1 => do
+    ixBudget n b (← ixBudget n a k)
+
 -- A grouped binder repeats its domain once per name. Charge expanded
 -- occurrences against one signature budget before converting to Core.
 private def remaining : Nat → Form → Nat → Option Nat
   | 0, _, _ | _, _, 0 => none
   | _+1, .atom _, k+1 | _+1, .bound _, k+1 => some k
-  | n+1, .all a, k+1 | n+1, .implicitNat a, k+1 => remaining n a k
-  | _+1, .fiber .., k+1 => (if k = 0 then none else some (k-1))
+  | n+1, .all _ a, k+1 | n+1, .implicitNat a, k+1 => remaining n a k
+  | _+1, .head _, k+1 => some k
+  | n+1, .natArg f x, k+1 => do ixBudget n x (← remaining n f k)
+  | n+1, .tyArg f x, k+1 => do remaining n x (← remaining n f k)
   | n+1, .neg a, k+1 => remaining n a k
   | n+1, .arr _ _ a b, k+1 | n+1, .both a b, k+1 => do
     remaining n b (← remaining n a k)
@@ -80,7 +99,7 @@ private def remaining : Nat → Form → Nat → Option Nat
 -- interpretation. Merely declaring an unused family changes no judgment.
 structure Header where
   atoms : List String
-  families : List String
+  families : Families
   objects : List (String × Form)
   name : String
   target : Form
@@ -126,28 +145,54 @@ private def chain (next : List String → Option (Form × List String))
 -- binders in the name stack too, including anonymous arrow positions.
 private abbrev Names := List (String × Bool)
 
+private def indexAtom (names : Names) : Nat → List String → Option (Index.Ix × List String)
+  | 0,_ | _,[] => none
+  | n+1, "(" :: op :: rest => do
+    if op == "add" || op == "mul" then
+      let (a,more) ← indexAtom names n rest
+      let (b,")"::tail) ← indexAtom names n more | failure
+      return (if op == "add" then .add a b else .mul a b,tail)
+    let (a,")"::tail) ← indexAtom names n (op::rest) | failure
+    return (a,tail)
+  | _+1, x::rest => do
+    let slots := names.map Prod.fst
+    if x ∈ slots then return (.var (slots.idxOf x),rest)
+    return (.lit (← literal x),rest)
+
 mutual
-private def leaf (atoms families : List String) (names : Names) :
+private def leaf (atoms : List String) (families : Families) (names : Names) :
     Nat → List String → Option (Form × List String)
   | 0, _ | _, [] => none
   | n+1, "(" :: rest => do
     let (a,")" :: tail) ← form atoms families names n rest | failure
     return (a,tail)
-  | _+1, s :: rest => do
+  | n+1, s :: rest => do
     let i := (names.map Prod.fst).idxOf s
     if let some (_,isType) := names[i]? then
       guard isType
       return (.bound i,rest)
-    if s ∈ families then
-      let x :: after := rest | failure
-      let slots := names.map Prod.fst
-      let arg ← if x ∈ slots then some (Index.Ix.var (slots.idxOf x))
-        else Index.Ix.lit <$> literal x
-      return (.fiber (families.idxOf s) arg,after)
+    let key := (families.map Prod.fst).idxOf s
+    if let some (_,params) := families[key]? then
+      let mut app := Form.head key
+      let mut tail := rest
+      for param in params do
+        match param with
+        | .nat =>
+          let (x,more) ← indexAtom names n tail
+          app := .natArg app x
+          tail := more
+        | .ty =>
+          -- An applied family in argument position needs parentheses.
+          let hd :: _ := tail | failure
+          guard (!(families.map Prod.fst).contains hd || (names.map Prod.fst).contains hd)
+          let (t,more) ← leaf atoms families names n tail
+          app := .tyArg app t
+          tail := more
+      return (app,tail)
     guard (s ∈ atoms)
     return (.atom (atoms.idxOf s), rest)
 
-private def products (atoms families : List String) (scope : Names) :
+private def products (atoms : List String) (families : Families) (scope : Names) :
     Nat → List (Grade × Option Form) → List String → Option (Form × List String)
   | 0, _, _ => none
   | n+1, bs, "(" :: rest => do
@@ -178,22 +223,25 @@ private def products (atoms families : List String) (scope : Names) :
     guard (!bs.isEmpty)
     let (b,tail) ← form atoms families scope n rest
     let result := bs.foldl (fun b p => match p.2 with
-      | none => Form.all b
+      | none => Form.all false b
       | some a => Form.arr true p.1 a b) b
     return (result,tail)
   | _, _, _ => none
 
-private def form (atoms families : List String) (scope : Names) :
+private def form (atoms : List String) (families : Families) (scope : Names) :
     Nat → List String → Option (Form × List String)
   | 0, _ => none
   | n+1, "pi" :: rest => products atoms families scope n [] rest
   | n+1, "{" :: "0" :: rest => do
     let names := rest.takeWhile (· != ":")
-    let ":" :: "nat" :: "}" :: "->" :: tail := rest.drop names.length | failure
+    let ":" :: sort :: "}" :: "->" :: tail := rest.drop names.length | failure
+    guard (sort == "nat" || sort == "type")
     guard (!names.isEmpty && names.length ≤ 256 &&
       names.all fun x => FindText.identifier x && !(atoms.contains x))
-    let (b,after) ← form atoms families (names.reverse.map (·,false) ++ scope) n tail
-    return (names.foldl (fun v _ => Form.implicitNat v) b,after)
+    let isTy := sort == "type"
+    let (b,after) ← form atoms families (names.reverse.map (·,isTy) ++ scope) n tail
+    let bind := if isTy then Form.all true else Form.implicitNat
+    return (names.foldl (fun v _ => bind v) b,after)
   | n+1, input => do
     let product := chain (leaf atoms families scope n) "&" .both
     let (a,more) ← chain product "+" (fun x y => .neg (.both (.neg x) (.neg y))) input
@@ -205,6 +253,19 @@ private def form (atoms families : List String) (scope : Names) :
       return (a,more)
     | [] => failure
 end
+
+-- Only first-order, saturated family applications are object types.
+-- A natural parameter has grade w in a kind and a type parameter grade 0.
+private def kind : Nat → List String → Option (List Parameter × List String)
+  | _+1, "type" :: "." :: tail => some ([],tail)
+  | n+1, dom :: "->" :: rest => do
+    let p ← match dom with
+      | "nat" => some Parameter.nat
+      | "type" => some Parameter.ty
+      | _ => none
+    let (ps,tail) ← kind n rest
+    return (p::ps,tail)
+  | _,_ => none
 
 def header (src : String) : Option Header := do
   guard (src.utf8ByteSize ≤ 262144)
@@ -221,16 +282,12 @@ def header (src : String) : Option Header := do
     let name :: ":" :: ty := if goal then rest else input | failure
     guard (FindText.constantName name && !(names.contains name))
     names := name :: names
-    match ty with
-    | "type" :: "." :: tail =>
+    if let some (params,tail) := kind 256 ty then
       guard (!goal)
-      atoms := name :: atoms
+      if params.isEmpty then atoms := name :: atoms
+      else families := (name,params) :: families
       input := tail
-    | "nat" :: "->" :: "type" :: "." :: tail =>
-      guard (!goal)
-      families := name :: families
-      input := tail
-    | _ =>
+    else
       let (a,"." :: tail) ← form atoms.reverse families.reverse [] 260 ty | failure
       budget ← remaining 256 a budget
       if goal then
@@ -253,7 +310,7 @@ def signature (src : String) := (header src).bind core
 
 -- Both formats use first-visit postorder. A second visit can only reuse
 -- a completed shareable row. Every other row has one owner. The bound
--- counts one descent, at most four edges and one finish per node.
+-- counts one descent, at most five edges and one finish per node.
 private structure Visit where
   children : List Nat
   shared : Bool
@@ -261,7 +318,7 @@ private structure Visit where
 private def postorder (table : Array Visit) (roots : List Nat) : Bool := Id.run do
   let mut done := 0
   let mut work := roots.map fun i => (i,false)
-  for _ in [:6 * table.size + roots.length + 1] do
+  for _ in [:7 * table.size + roots.length + 1] do
     let (i,finish) :: todo := work | return done == table.size
     let some row := table[i-1]? | return false
     if i == 0 then return false
@@ -289,9 +346,12 @@ private def tableBody (header text : String) (cap : Nat) : Option (List String) 
   return rest
 
 private inductive Decl where
-  | universe | familyKind
-  | family (key : Nat)
-  | number (n : Nat)
+  | universe
+  | kind (params : List Parameter)
+  | pending (f : Form) (params : List Parameter)
+  | operator (add : Bool)
+  | operand (add : Bool) (x : Index.Ix)
+  | natural (x : Index.Ix)
   | ty (t : Form)
   | code (node : Node)
 
@@ -307,9 +367,31 @@ private def Cell.form : Cell → Option Form
   | _ => none
 
 private def Cell.index : Cell → Option Index.Ix
-  | ⟨.number n,_,_,_⟩ => some (.lit n)
+  | ⟨.natural x,_,_,_⟩ => some x
   | ⟨.code (.var i),_,_,_⟩ => some (.var i)
   | _ => none
+
+private def Cell.term : Cell → Bool
+  | ⟨.code _,_,_,_⟩ | ⟨.natural (.lit _),_,_,_⟩ => true
+  | _ => false
+
+-- An application of a family is a type only after exhausting the
+-- declared telescope. No bare kind or unsaturated prefix is an object.
+private def apply (a b : Cell) (i j : Nat) : Option Decl := do
+  match a.decl with
+  | .pending f (arg::rest) =>
+    let t ← match arg with
+      | .nat => do pure (Form.natArg f (← b.index))
+      | .ty => do pure (Form.tyArg f (← b.form))
+    return if rest.isEmpty then .ty t else .pending t rest
+  | .operator add => return .operand add (← b.index)
+  | .operand add x =>
+    let y ← b.index
+    return .natural (if add then .add x y else .mul x y)
+  | .code _ =>
+    guard (b.term || b.form.isSome || b.index.isSome)
+    return .code (.app i j)
+  | _ => failure
 
 private def cell (s : Header) (cells : Array Cell) (line : String) : Option Cell := do
   let get := fun x => do
@@ -324,10 +406,14 @@ private def cell (s : Header) (cells : Array Cell) (line : String) : Option Cell
     | .universe =>
       guard (name ∈ s.atoms)
       return ⟨.ty (.atom (s.atoms.idxOf name)),[i],2,2⟩
-    | .familyKind =>
-      guard (name ∈ s.families)
-      return ⟨.family (s.families.idxOf name),[i],1,1⟩
+    | .kind params =>
+      let index := (s.families.map Prod.fst).idxOf name
+      guard (s.families[index]? = some (name,params))
+      return ⟨.pending (.head index) params,[i],1,1⟩
     | .ty t =>
+      if name == "add" || name == "mul" then
+        guard (t = .arr false .one (.atom 0) (.arr false .one (.atom 0) (.atom 0)))
+        return ⟨.operator (name == "add"),[i],1,1⟩
       let index := (s.objects.map Prod.fst).idxOf name
       guard (s.objects[index]? = some (name,t))
       return ⟨.code (.global index),[i],1,1⟩
@@ -336,46 +422,44 @@ private def cell (s : Header) (cells : Array Cell) (line : String) : Option Cell
     let (i,scrut) ← get x
     let (j,left) ← get y
     let (k,right) ← get z
-    let .code _ := scrut.decl | failure
-    let .code _ := left.decl | failure
-    let .code _ := right.decl | failure
+    guard (scrut.term && left.term && right.term)
     return ⟨.code (.cases i j k),[i,j,k],scrut.size+left.size+right.size+1,
       max scrut.depth (max left.depth right.depth)+1⟩
   | [kind,q,x,y] =>
     let (i,a) ← get x
     let (j,b) ← get y
-    match kind,q,a.decl,b.decl with
-    | "arrow", "w", .ty (.atom 0), .universe =>
-      return ⟨.familyKind,[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
-    | "pi","0",.universe,_ =>
-      return ⟨.ty (.all (← b.form)),[i,j],b.size+2,b.depth+1⟩
-    | "implicit","0",.ty (.atom 0),_ =>
-      return ⟨.ty (.implicitNat (← b.form)),[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
-    | "pi","0",.ty (.atom 0),_ =>
-      return ⟨.ty (.arr true .zero (.atom 0) (← b.form)),[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
-    | _,_,_,_ =>
-      guard (kind == "arrow" || kind == "pi")
-      return ⟨.ty (.arr (kind == "pi") (← quantity q) (← a.form) (← b.form)),[i,j],
-        a.size+b.size+1,max a.depth b.depth+1⟩
+    let out ← match kind,q,a.decl,b.decl with
+      | "arrow", "w", .ty (.atom 0), .universe => some (Decl.kind [.nat])
+      | "arrow", "w", .ty (.atom 0), .kind ps => some (.kind (.nat::ps))
+      | "arrow", "0", .universe, .universe => some (.kind [.ty])
+      | "arrow", "0", .universe, .kind ps => some (.kind (.ty::ps))
+      | "pi","0",.universe,_ | "implicit","0",.universe,_ => do
+        pure (.ty (.all (kind == "implicit") (← b.form)))
+      | "implicit","0",.ty (.atom 0),_ => do pure (.ty (.implicitNat (← b.form)))
+      | "pi","0",.ty (.atom 0),_ => do pure (.ty (.arr true .zero (.atom 0) (← b.form)))
+      | _,_,_,_ => do
+        guard (kind == "arrow" || kind == "pi")
+        pure (.ty (.arr (kind == "pi") (← quantity q) (← a.form) (← b.form)))
+    return ⟨out,[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
   | [kind,x,y] =>
     let (i,a) ← get x
     let (j,b) ← get y
-    let decl ← match kind,a.decl,b.decl with
-      | "with", _, _ => do pure (Decl.ty (.both (← a.form) (← b.form)))
-      | "app", .family p, _ => do pure (Decl.ty (.fiber p (← b.index)))
-      | "app", .code _, .code _ | "app", .code _, .ty _ | "app", .code _, .number _ =>
-        some (.code (.app i j))
-      | "pair", .code _, .code _ => some (.code (.pair i j))
-      | _,_,_ => none
+    let decl ← match kind with
+      | "with" => do pure (Decl.ty (.both (← a.form) (← b.form)))
+      | "app" => apply a b i j
+      | "pair" => do
+        guard (a.term && b.term)
+        pure (.code (.pair i j))
+      | _ => none
     return ⟨decl,[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
-  | ["num",x] => return { decl := .number (← literal x) }
+  | ["num",x] => return { decl := .natural (.lit (← literal x)) }
   | ["var",x] => return { decl := .code (.var (← number x)) }
   | ["not",x] =>
     let (i,a) ← get x
     return ⟨.ty (.neg (← a.form)),[i],a.size+1,a.depth+1⟩
   | [kind,x] =>
     let (i,a) ← get x
-    let .code _ := a.decl | failure
+    guard a.term
     let node ← match kind with
       | "lam" => some (Node.lam i)
       | "fst" => some (.proj true i)
@@ -389,30 +473,36 @@ private def cell (s : Header) (cells : Array Cell) (line : String) : Option Cell
 structure Graph where
   code : Nat → Option Node
   atom : Nat → Option Ty
-  typeCode : Nat → Option Explicit.Raw
-  family : Nat → Option Nat
+  typeForm : Nat → Option Form
+  family : Nat → Option (Nat × List Parameter)
   index : Nat → Option Index.Ix
   root : Nat
+  indexed : Bool
 
 def Graph.statement (g : Graph) (s : Signature) : Statement :=
-  ⟨s.globals,g.code,g.atom,s.target.ty,g.root,g.typeCode⟩
+  ⟨s.globals,g.code,g.atom,s.target.ty,g.root,fun i => (g.typeForm i).bind Form.raw⟩
 
 def readGraph (s : Header) (text : String) : Option Graph := do
   let footer :: body := (← tableBody "NO-LF-1" text 262144).reverse | failure
   let ["bind",name,goal,term] := footer.splitOn " " | failure
   guard (s.name == name)
   let mut cells : Array Cell := #[]
+  let mut indexed := s.indexed
   let mut seen : Std.HashSet String := ∅
   for line in body.reverse do
     guard (cells.size < 16384 && !(seen.contains line))
     seen := seen.insert line
     let c ← cell s cells line
     guard (c.depth ≤ 256 ∧ c.size ≤ 32768)
+    match c.decl with
+    | .natural _ | .pending .. => indexed := true
+    | .ty f => if f.indexed then indexed := true
+    | _ => pure ()
     cells := cells.push c
   let a ← number goal
   let t ← number term
   let .ty target := (← cells[a]?).decl | failure
-  let .code _ := (← cells[t]?).decl | failure
+  guard (← cells[t]?).term
   guard (target = s.target ∧ postorder (cells.map fun c => ⟨c.refs,true⟩) [a+1,t+1])
   let code := fun i => do
     guard (0 < i)
@@ -422,26 +512,30 @@ def readGraph (s : Header) (text : String) : Option Graph := do
     guard (0 < i)
     let .ty (.atom n) := (← cells[i-1]?).decl | failure
     pure (Ty.atom n)
-  let typeCode := fun i => do
+  let typeForm := fun i => do
     guard (0 < i)
-    let .ty f := (← cells[i-1]?).decl | failure
+    let f ← (← cells[i-1]?).form
     guard f.supported
-    f.raw
+    pure f
   let family := fun i => do
     guard (0 < i)
-    let .family p := (← cells[i-1]?).decl | failure
-    pure p
+    let .pending (.head p) ps := (← cells[i-1]?).decl | failure
+    pure (p,ps)
   let index := fun i => do
     guard (0 < i)
     (← cells[i-1]?).index
-  return ⟨code,atom,typeCode,family,index,t+1⟩
+  return ⟨code,atom,typeForm,family,index,t+1,indexed⟩
 
 def graph (s : Signature) (text : String) := readGraph s.header text
 
 private def row (line : String) : Option Row := do
   let [tag,c,e,t,l,r,u] := line.splitOn " " | failure
   let rule ← match tag with
-    | "atom" => some Rule.atom
+    | "goal" => some Rule.goal
+    | "num" => some .num
+    | "nadd" => some .nadd
+    | "nmul" => some .nmul
+    | "atom" => some .atom
     | "nvar" => some .nvar
     | "nlit" => some .nlit
     | "fiber" => some .fiber
@@ -471,6 +565,7 @@ private def row (line : String) : Option Row := do
     | "inl" => some (.inj true)
     | "inr" => some (.inj false)
     | "arms" => some .arms
+    | "handler" => some .handler
     | "cases" => some .cases
     | _ => none
   return ⟨rule, ← number c, ← number e, ← number t, ← number l, ← number r, ← number u⟩
@@ -478,7 +573,7 @@ private def row (line : String) : Option Row := do
 -- At this layer references are numbers only. This is the input for
 -- independent transition checkers and arithmetic lowering.
 def readRows (text : String) : Option (List Row) := do
-  let lines ← tableBody "NO-EVENTS-1" text 4194304
+  let lines ← tableBody "NO-EVENTS-2" text 4194304
   guard (lines.length ≤ 65536)
   lines.mapM row
 
@@ -498,37 +593,34 @@ private def merged (rows : Array Row) (pending x y out : Nat) : Option (List Nat
   guard (m.left = x ∧ m.right = y ∧ m.uses = out)
   return [pending]
 
--- A bound type variable needs a minimum ambient type depth. A global
--- atom instead pins the exact depth used to shift its index. Their Core
--- representations may coincide at *different* depths, so validate every
--- type occurrence, including erased arguments, before semantic replay.
+-- The two de Bruijn spaces have independent scope requirements.
+-- A quantifier discharges one rank of its own sort only.
 private structure Shape where
   size : Nat := 0
   height : Nat := 0
-  minimum : Nat := 0
-  exactDepth : Option Nat := none
+  types : Nat := 0
+  naturals : Nat := 0
 
-private def Shape.fits (x : Shape) (d : Nat) : Bool :=
-  x.size > 0 && x.minimum ≤ d && x.exactDepth.all (· == d)
+private def Shape.fits (x : Shape) (d : Nat × Nat) : Bool :=
+  x.size > 0 && x.types ≤ d.1 && x.naturals ≤ d.2
 
-private def combine (l r : Shape) (sum : Bool) : Option Shape := do
-  guard (l.size > 0 ∧ r.size > 0)
-  if let some a := l.exactDepth then guard (r.exactDepth.all (· == a))
-  return ⟨l.size + r.size + (if sum then 4 else 1),
+private def combine (l r : Shape) (sum : Bool) : Shape :=
+  ⟨l.size + r.size + (if sum then 4 else 1),
     max l.height r.height + (if sum then 3 else 1),
-    max l.minimum r.minimum,l.exactDepth <|> r.exactDepth⟩
+    max l.types r.types,max l.naturals r.naturals⟩
 
 -- The decoding pass enforces framing and producer order. The independent
 -- semantic checker below justifies each read, type and use, even if these
 -- syntactic restrictions were relaxed.
-private def checkOrder (indexed : Bool) (input : List Row) : Option Unit := do
+private def checkOrder (input : List Row) : Option Unit := do
   let mut rows : Array Row := #[]
   let mut schedule := #[]
   let mut shared : Std.HashSet Row := ∅
   let mut pending := 0
   let mut synthesizes := #[false]
   let mut shapes : Array Shape := #[{}]
-  let mut depths := #[0]
+  let mut depths := #[(0,0)]
+  let mut goal := 0
   for r in input do
     let depth ← depths[r.env]?
     let mut extended := depth
@@ -537,40 +629,33 @@ private def checkOrder (indexed : Bool) (input : List Row) : Option Unit := do
     let mut reusable := false
     let mut deps := []
     match r.rule with
-    | .atom =>
-      guard (r.env + r.ty + r.right + r.uses = 0)
-      if indexed then guard (r.left = 0)
-      shape := ⟨1,1,0,if indexed then none else some r.left⟩
-      reusable := true
-    | .nlit =>
+    | .goal =>
+      guard (goal = 0 ∧ r.code+r.env+r.left+r.right+r.uses = 0)
+      goal := rows.size+1
+      deps := [r.ty]
+    | .atom | .nlit =>
       guard (r.env + r.ty + r.left + r.right + r.uses = 0)
-      shape := ⟨1,1,0,none⟩
-      reusable := true
-    | .npi | .fiber =>
-      guard (r.env + r.right + r.uses = 0)
-      let t ← shapes[r.left]?
-      guard (t.size > 0)
-      if r.rule == .npi then guard (r.code = 0) else guard (r.ty = 0)
-      let low := if r.rule == .npi then t.minimum - 1 else t.minimum
-      shape := ⟨t.size+1,t.height+1,low,none⟩
-      deps := [r.left]
+      shape := ⟨1,1,0,0⟩
       reusable := true
     | .tvar | .nvar =>
       guard (r.code + r.env + r.ty + r.right + r.uses = 0)
-      shape := ⟨1,1,r.left+1,none⟩
+      shape := if r.rule == .tvar then ⟨1,1,r.left+1,0⟩ else ⟨1,1,0,r.left+1⟩
       reusable := true
-    | .all =>
-      guard (r.code + r.env + r.ty + r.right + r.uses = 0)
+    | .npi | .all =>
+      guard (r.code + r.env + r.right + r.uses = 0)
       let t ← shapes[r.left]?
-      guard (t.size > 0 ∧ t.exactDepth ≠ some 0)
-      shape := ⟨t.size+1,t.height+1,t.minimum-1,t.exactDepth.map Nat.pred⟩
+      guard (t.size > 0)
+      if r.rule == .all then guard (r.ty = 0)
+      shape := if r.rule == .npi then ⟨t.size+1,t.height+1,t.types,t.naturals-1⟩
+        else ⟨t.size+1,t.height+1,t.types-1,t.naturals⟩
       deps := [r.left]
       reusable := true
-    | .arrow | .both | .sum =>
-      guard (r.code + r.env + r.uses = 0)
+    | .arrow | .both | .sum | .nadd | .nmul | .fiber =>
+      guard (r.env + r.uses = 0)
+      if r.rule != .fiber then guard (r.code = 0)
       if r.rule != .arrow then guard (r.ty = 0)
-      shape ← combine (← shapes[r.left]?) (← shapes[r.right]?) (r.rule == .sum)
-      deps := [r.left,r.right]
+      shape := combine (← shapes[r.left]?) (← shapes[r.right]?) (r.rule == .sum)
+      deps := if r.rule == .fiber && r.left == 0 then [r.right] else [r.left,r.right]
       reusable := true
     | .use =>
       guard (r.code + r.env + r.ty + r.uses = 0)
@@ -588,9 +673,9 @@ private def checkOrder (indexed : Bool) (input : List Row) : Option Unit := do
     | .bind =>
       guard (r.uses = 0 && (← shapes[r.left]?).fits depth)
     | .tbind | .nbind =>
-      guard (r.left + r.uses = 0 ∧ depth < 256)
+      guard (r.left + r.uses = 0 ∧ depth.1 + depth.2 < 256)
       if r.rule == .tbind then guard (r.right = 0)
-      extended := depth+1
+      extended := if r.rule == .tbind then (depth.1+1,depth.2) else (depth.1,depth.2+1)
     | .narg =>
       guard ((← shapes[r.left]?).fits depth)
       deps := [r.left] ++ (if r.uses == 0 then [] else [r.uses])
@@ -598,7 +683,7 @@ private def checkOrder (indexed : Bool) (input : List Row) : Option Unit := do
       guard (r.right = 0)
       deps := [r.ty] ++ (if r.uses == 0 then [] else [r.uses])
       infer := true
-    | .global =>
+    | .global | .num =>
       guard (r.left + r.right + r.uses = 0)
       deps := [r.ty]
       infer := true
@@ -617,15 +702,17 @@ private def checkOrder (indexed : Bool) (input : List Row) : Option Unit := do
       guard (← synthesizes[r.left]?)
       if r.rule == .cases then
         guard (a.rule == .arms && a.code == r.code && a.env == r.env && a.ty == r.ty)
-      let typed := if r.rule == .napp then [r.ty] else []
-      deps := [r.left,r.right] ++ typed ++ (← merged rows pending l.uses a.uses r.uses)
+      let natural := r.rule == .app && (← atRow rows l.ty).rule == .npi
+      let typed := if natural then [r.left,a.ty,r.right,r.ty]
+        else if r.rule == .napp then [r.left,r.right,r.ty] else [r.left,r.right]
+      deps := typed ++ (← merged rows pending l.uses a.uses r.uses)
       pending := 0
       infer := r.rule != .cases
+    | .handler =>
+      guard (r.right = 0)
+      deps := [r.ty,r.left]
     | .arms =>
-      -- Each handler's arrow is constructed immediately before checking it.
-      let l ← atRow rows r.left
-      let a ← atRow rows r.right
-      deps := [l.ty,r.left,a.ty,r.right]
+      deps := [r.left,r.right]
     | .inj _ =>
       guard (r.right = 0)
       deps := [r.left]
@@ -647,15 +734,9 @@ private def checkOrder (indexed : Bool) (input : List Row) : Option Unit := do
     shapes := shapes.push shape
     depths := depths.push extended
     synthesizes := synthesizes.push infer
-  let last ← rows.back?
-  guard (pending = 0 ∧ postorder schedule [last.ty,rows.size])
+  guard (goal > 0 ∧ pending = 0 ∧ postorder schedule [goal,rows.size])
 
-def canonical (rs : List Row) := (checkOrder false rs).isSome
-
-def indexRows (text : String) : Option (List Row) := do
-  let rs ← readRows text
-  checkOrder true rs
-  return rs
+def canonical (rs : List Row) := (checkOrder rs).isSome
 
 def events (text : String) : Option (List Row) := do
   let rs ← readRows text
@@ -666,30 +747,5 @@ theorem events_iff {text rs} :
     events text = some rs ↔ readRows text = some rs ∧ canonical rs = true := by
   simp [events, guard, Option.bind_eq_some_iff]
 
-def validate (rows dag source : String) : Bool := Id.run do
-  let some s := signature source | return false
-  let some g := graph s dag | return false
-  let some rs := events rows | return false
-  return accept (g.statement s) rs
-
-theorem sound {rows dag source} (ok : validate rows dag source = true) :
-    ∃ s g rs e, signature source = some s ∧ graph s dag = some g ∧ events rows = some rs ∧
-      accept (Graph.statement g s) rs = true ∧
-      CheckEvents.Reads (g.statement s) [] g.root e ∧
-      Quantitative.verify s.globals (List.replicate s.globals.length .many) s.target.ty e [] =
-        some [] ∧ Has s.globals (erase e) s.target.ty := by
-  cases hs : signature source with
-  | none => simp [validate, hs] at ok
-  | some s =>
-    cases hg : graph s dag with
-    | none => simp [validate, hs, hg] at ok
-    | some g =>
-      cases hr : events rows with
-      | none => simp [validate, hs, hg, hr] at ok
-      | some rs =>
-        have yes : accept (g.statement s) rs = true := by simpa [validate, hs, hg, hr] using ok
-        obtain ⟨e,read,typed,usage⟩ := CheckEvents.sound yes
-        exact ⟨s,g,rs,e,rfl,hg,rfl,yes,read,typed,usage⟩
-
-#print axioms sound
+#print axioms events_iff
 end No.EventText
