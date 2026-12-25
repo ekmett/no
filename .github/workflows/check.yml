@@ -98,8 +98,6 @@ jobs:
           python3 tests/usage.py target/release/no
           python3 tests/conversion.py target/release/no
           python3 tests/eliminators.py target/release/no target/release/no-check
-          cargo test --locked --release -p no --lib --features bench \
-            lf::data::method::case_steps -- --exact --ignored --nocapture
           python3 tests/vector_law.py target/release/no target/release/no-check
           python3 tests/multiplicity.py target/release/no
           python3 tests/stlc.py target/release/no
@@ -109,6 +107,7 @@ jobs:
           python3 tests/core.py target/release/no formal/.lake/build/bin/no-lean
           python3 tests/indexed.py target/release/no formal/.lake/build/bin/no-lean
           python3 tests/separator.py target/release/no formal/.lake/build/bin/no-lean
+          python3 tests/signed_opening.py
           for suite in record ring late; do
             python3 "tests/$suite.py" target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-lean
           done
@@ -117,19 +116,43 @@ jobs:
         run: |
           cargo build --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof
           python3 tests/term_air.py target/release/no proof/target/debug/no-proof formal/.lake/build/bin/no-lean
-      - name: Check field and integer slot allocation against Lean
+      - name: Check solver, replay and cross-language laws
         if: env.FULL == 'true'
         run: |
-          cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
-            tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
+          # Ordinary tests here include the solver and correction laws.
+          # Some cross-checks require Lean or larger generated statements.
+          # Select those by exact name, never by excluding known timers.
+          run_laws() {
+            local -n target=$1
+            shift
+            local -a tests=(cargo test --locked --release --features bench "${target[@]}")
+            "${tests[@]}"
+            local law listing
+            for law in "$@"; do
+              local -a exact=("${tests[@]}" "$law" -- --exact --ignored)
+              listing=$("${exact[@]}" --list)
+              if ! grep -Fxq "$law: test" <<<"$listing"; then
+                echo "Missing ignored Rust test $law" >&2
+                return 1
+              fi
+              "${exact[@]}" --nocapture
+            done
+          }
+          no_core=(-p no --lib)
+          no_cli=(-p no --bin no)
+          no_proof=(--manifest-path proof/Cargo.toml --lib)
+          run_laws no_core lf::data::method::case_steps
+          run_laws no_cli
+          run_laws no_proof \
+            tape::slot_tests::check_physical_sweeps \
+            field::wire_tests::compare_byte_requests \
+            tape::slot_tests::destinations::encoded_limit
       - name: Compare decimal parsing and commitment encoding with Lean
         if: env.FULL == 'true'
         run: |
           cargo build --locked --release --manifest-path proof/Cargo.toml --example check_encoding
           (cd formal && lake build Encoding && lake env lean -DwarningAsError=true --run EncodingCases.lean > "$RUNNER_TEMP/encoding")
           proof/target/release/examples/check_encoding < "$RUNNER_TEMP/encoding"
-          cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
-            field::wire_tests::compare_byte_requests -- --exact --ignored --nocapture
       - name: Compare the Montgomery implementation with Lean
         if: env.FULL == 'true'
         run: |
