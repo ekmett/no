@@ -1,0 +1,3 @@
+# Each square has two signed roots. The proof records X in %inputs.
+positiveDigit : int -> type = z => lt 0 z & lt z 10.
+%query positiveDigit (X*X).

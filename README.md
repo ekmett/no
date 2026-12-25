@@ -75,7 +75,7 @@ With Lean 4.24.0 installed, you can also run the independent checker.
 NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
 ```
 
-The Lean demo illustrates two different claims.
+The Lean demo illustrates three different claims.
 
 - [Exchange](examples/exchange.no) asks whether **some program** can
   apply a function to two arguments, using each exactly once. The
@@ -86,6 +86,9 @@ The Lean demo illustrates two different claims.
   type exchanges the row and column dimensions and that the program
   uses its input matrix exactly once. Proving [element order](LF.md#element-order-in-transpose)
   also requires the recognized fold and the laws of the vector operations.
+- [Signed square](examples/signed-square.no) draws a square from 1, 4
+  and 9. Both 2 and −2 give 4. Lean checks that the compact opening
+  recovers **the root No used**, recorded publicly in `%inputs`.
 
 The arithmetic prover `no-replay` can replay sums from the AD tape,
 leaving fewer rows in the proof table. It runs the tape backward to

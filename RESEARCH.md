@@ -20,9 +20,10 @@ Run [the demo](demo.sh) from a checkout with Rust, Cargo and Bash.
 ```
 
 The demo leaves evidence, public plans, exact records and the triangle's
-trace in a fresh directory. [Enable Lean](README.md#start-here) to compare
+trace in a fresh directory. [Enable Lean](README.md#proofs) to compare
 an inhabitation proof for exchange with a proof about the exact
-synthesized transpose graph.
+synthesized transpose graph. The [signed square](examples/signed-square.no)
+demo checks which of two roots No used for the displayed answer.
 `./demo.sh --comparison` adds the fixed-field STARKs.
 [Proofs](PROOFS.md) specifies each claim. All current proof examples use
 public data. The code is experimental and has no security audit.

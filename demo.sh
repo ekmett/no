@@ -123,6 +123,20 @@ if [[ -n ${NO_LEAN:-} ]]; then
     "$NO_LEAN" --link-events "$out/transpose.dag" "$transpose" "$out/transpose.air" "$out/transpose.$record"
   done
   echo "Both openings check typing and linear use. Cell order also requires the recognized fold and five library laws."
+
+  echo "7. Draw a positive square and prove which signed root No used"
+  square=examples/signed-square.no
+  "$NO_LEAN" --signed-plan 8 "$square" > "$out/square.air"
+  "$NO" --draw-answers --proof "$square" > "$out/square.proof"
+  cat "$square" "$out/square.proof"
+  "$NO_CHECK" --verify-proof "$out/square.proof" "$square"
+  "$NO_CHECK" --compile-proof "$out/square.proof" "$square" > "$out/square.dag"
+  "$NO_LEAN" --signed-values 8 "$square" "$out/square.dag" > "$out/square.values"
+  prove_compact square
+  "$NO_LEAN" --link-signed 8 "$square" "$out/square.air" "$out/square.boundary" "$out/square.dag" > "$out/square.recovered"
+  cmp "$out/square.proof" "$out/square.recovered"
+  "$NO_CHECK" --verify-proof "$out/square.recovered" "$square"
+  echo "The compact opening recovers the same square and the same public %inputs root."
 fi
 
 if ! "$compare"; then exit 0; fi
