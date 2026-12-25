@@ -410,6 +410,7 @@ roots = [
   "CorrectionCheck",
   "CorrectionRepair",
   "WireOpening",
+  "PriorFixation",
   "WireStream",
   "WireReads",
   "PreparedProjection",

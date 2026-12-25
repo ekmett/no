@@ -6637,7 +6637,10 @@ the forward verifier's five values at every later eligible query.
 The [Rust control](../proof/src/opening/replies.rs) supplies these
 values to the existing verifier and compares the three replies with a
 disclosed byte evaluation. This assumes the local check against the
-supplied pin and leaves prior fixation and authentication open.
+supplied pin. [PriorFixation.lean](PriorFixation.lean) separately bounds
+[prior fixation failures](../SOUNDNESS.md#prior-fixation-for-a-disclosed-opening)
+for disclosed records in a classical ideal oracle log. Authentication
+of the three replies without disclosure remains open.
 
 [ProductCut.streamed](ProductCut.lean) constructs those interpolants
 from a successful compact opening in either layout, including a trace

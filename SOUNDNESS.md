@@ -54,6 +54,34 @@ shows that packing and reconstructing an accepted assignment recovers
 its original inputs. The verifier still processes every wire. A succinct
 argument connecting two committed oracles is open.
 
+### Prior fixation for a disclosed opening
+
+[No.PriorFixation.bound](formal/PriorFixation.lean) uses a classical
+ideal oracle log. The verifier fixes both the plan and its 32-byte
+digest in advance. Include all adaptive reads, even discarded attempts
+and verifier reads.
+Let `D` and `C` bound the numbers of distinct digest inputs and distinct
+candidate addresses on each path. An address includes the pin and the
+32-bit counter. Repeated reads return the logged answer. An edit or
+nonce change counts again whenever it produces unseen message bytes.
+
+At every fresh digest read, assume each possible answer has conditional
+probability at most `2^-256`. Charge a hit on any earlier digest output
+or any pin already used in a candidate request. The probability of a
+fixation failure is at most `(D*C + D*(D−1)/2) / 2^256`. This term needs
+only consistency of the candidate answers.
+
+Outside that exception, suppose the verifier recomputes a bounded
+opening's digest and it matches a pin used for sampling. The unique
+queried message for that pin already appears in the log strictly before
+its first candidate request, at any counter. `Run.disclosed` recovers
+the same nonce, wire values and inputs from that prefix and the public
+plan, plan digest and pin. Recovery uses classical choice over the log.
+It establishes neither efficient extraction nor prover knowledge.
+Applying this to Rust still requires justifying the concrete hashes,
+plan identity and coverage of every relevant read. The other stages
+retain their own sampling assumptions.
+
 ## Public bound for one assignment
 
 Let `R_i` be signed integer residuals. Compute `B` from the statement
@@ -479,13 +507,10 @@ nested sampling hypotheses. For a lowered signed plan, `signed` also
 recovers the original signed bounds and equations. The integer encoding
 bias applies only to the original signed codes.
 
-A matching digest after disclosure and prior fixation are different
-premises. The theorem `disclosed` gives agreement with the compact reader
-for a supplied pin check. Its conclusion describes one matching message
-after replay. It gives no way to fix that message before the first query
-or to authenticate the three linear answers without reading it. The
-sampling assumptions, implementation obligations and error accounting
-below still apply.
+The theorem `WireOpening.disclosed` gives agreement with the compact
+reader for a supplied pin check after replay. [Prior fixation](#prior-fixation-for-a-disclosed-opening)
+requires the additional oracle log and conditional law above. Authenticating
+the three linear answers without reading the opening remains open.
 
 ## Remaining error terms
 
