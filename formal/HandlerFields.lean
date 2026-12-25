@@ -328,13 +328,25 @@ private theorem size_exact (env : List Raw) (b : Raw) (d k) :
       cases env[i-d]? <;> simp [dimensions,extent]
   | _ => simp_all [extent,instantiate]
 
-def fitsFields (b : Raw) (xs : List Raw) : Bool :=
-  let (size,depth) := extent (xs.reverse.map dimensions) 0 b
+-- Later fields stay pending when only a prefix is consumed.
+-- Count their complete applications before expanding any copies.
+private def pending (initial : Dim) (xs : List Raw) :=
+  xs.foldl (fun acc t => join acc (dimensions t)) initial
+
+private theorem pending_apps (t : Raw) (xs) :
+    dimensions (apps t xs) = pending (dimensions t) xs := by
+  induction xs generalizing t with
+  | nil => rfl
+  | cons x _ ih => exact ih (.app t x)
+
+def fitsFields (b : Raw) (xs : List Raw) (rest : List Raw := []) : Bool :=
+  let (size,depth) := pending (extent (xs.reverse.map dimensions) 0 b) rest
   size ≤ 32768 && depth ≤ 256
 
-theorem fitsFields_iff (b xs) : fitsFields b xs ↔
-    let out := dimensions (instantiate xs.reverse 0 b)
+theorem fitsFields_iff (b xs) (rest : List Raw := []) : fitsFields b xs rest ↔
+    let out := dimensions (apps (instantiate xs.reverse 0 b) rest)
     out.1 ≤ 32768 ∧ out.2 ≤ 256 := by
+  rw [pending_apps]
   simp [fitsFields,dimensions,size_exact]
 
 #print axioms At.fields

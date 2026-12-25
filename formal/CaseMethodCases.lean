@@ -19,11 +19,23 @@ private def double : Nat → Raw → Raw
 private def body : Raw := .proj true (double 7 (.var 1))
 private def fields : List Raw := [double 7 (.var 2),.nat]
 #guard fitsFields body fields
+#guard !fitsFields body fields [.nat]
 #guard !fitsFields (.neg body) fields
 #guard fitsFields (.neg body) fields.reverse
 #guard fitsFields (.pi .zero .universe (.var 1)) [EventText.closeLams 254 (.var 0)]
+#guard !fitsFields (.pi .zero .universe (.var 1)) [EventText.closeLams 254 (.var 0)] [.nat]
 #guard !fitsFields (.pi .zero .universe (.var 1)) [EventText.closeLams 255 (.var 0)]
 #guard fitsFields (.pi .zero .universe (.var 0)) [EventText.closeLams 255 (.var 0)]
+
+-- The very same raw variable can be a proof or a natural. Only the
+-- natural reading specializes the leading binder. The next field is
+-- outside its scope and stays in its original lexical position.
+private def armCall : Raw :=
+  .app (.app (.proj true (.pair (.lam (.lam (.var 1))) .nat)) (.var 1)) (.var 0)
+#guard decide (EventText.replayFields (some [.proof,.index]) armCall =
+  .app (.lam (.var 2)) (.var 0))
+#guard decide (EventText.replayFields (some [.index,.proof]) armCall =
+  EventText.selectMethod armCall)
 
 end
 
@@ -164,7 +176,7 @@ private def blockedArm (opaqueArg : Bool) (src dag rows actual other arm wrong :
   let scope ← EventText.fieldRoles h g
   let selected := g.demandStep h EventText.selectMethod
   guard (selected = g.demandStep h (EventText.replayFields scope))
-  guard (opaqueArg = decide (selected ≠ g.demandStep h EventText.applyFields))
+  guard (opaqueArg = decide (selected ≠ g.demandStep h (EventText.replayFields none)))
 
 private def neutral (src dag rows actual other : String) : Option Unit := do
   compareDemand src dag rows dag actual other
@@ -182,11 +194,6 @@ private def compare : List String → Nat → Nat → IO Unit
     let check := compareSelection src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n")
       (other ++ "\n") (reached ++ "\n") (wrong ++ "\n")
     if check.isNone then throw (IO.userError s!"case observation disagreed in batch {i}")
-    compare tail (i+1) n
-  | src :: dag :: rows :: actual :: other :: "selected" :: arm :: wrong :: tail,i,n => do
-    if (compareArm src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")
-        (arm ++ "\n") (wrong ++ "\n")).isNone then
-      throw (IO.userError s!"handler selection disagreed in batch {i}")
     compare tail (i+1) n
   | src :: dag :: rows :: actual :: other :: kind@"partial" :: arm :: wrong :: tail,i,n
   | src :: dag :: rows :: actual :: other :: kind@"opaque" :: arm :: wrong :: tail,i,n => do

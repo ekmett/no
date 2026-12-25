@@ -11,15 +11,16 @@ const BUDGET: usize = 100_000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Neutral,
-    Selected,
     Opaque,
     Beta,
+    Prefix,
     Pending,
     Partial,
 }
 
 enum Alternative<'a> {
     Handler(Stage, &'a str),
+    Complete(&'a str),
     EagerChild(usize),
     Witness(&'a str),
     ChildIndex(&'a str),
@@ -38,7 +39,7 @@ impl Alternative<'_> {
     fn stage(&self) -> Option<Stage> {
         match self {
             Self::Handler(stage, _) => Some(*stage),
-            Self::EagerChild(_) => Some(Stage::Selected),
+            Self::EagerChild(_) | Self::Complete(_) => Some(Stage::Prefix),
             _ => None,
         }
     }
@@ -140,7 +141,20 @@ fn follow(k: &mut Kernel, result: Id, stage: Stage) -> Result<Vec<Id>, String> {
     assert!(matches!(k.node(arm), Lam(..)));
     let chosen = apply(k, arm, &args);
     let mut stages = vec![chosen];
-    if !matches!(stage, Stage::Selected | Stage::Opaque) {
+    if stage == Stage::Prefix {
+        // Supply only the natural argument to the evaluator. Another
+        // visible lambda keeps the residual body suspended. Restore
+        // constructor fields and generated hypotheses verbatim.
+        let Some((&first, rest)) = args.split_first() else {
+            return Err("expected a natural argument".into());
+        };
+        assert!(!rest.is_empty());
+        assert!(matches!(k.node(arm), Lam(_, b) if matches!(k.node(b), Lam(..))));
+        let call = k.push(App(arm, first));
+        let beta = k.whnf(call)?;
+        assert!(matches!(k.node(beta), Lam(..)));
+        stages.push(apply(k, beta, rest));
+    } else if stage != Stage::Opaque {
         // Count only the lambdas exposed in the selected arm. For a
         // shorter prefix, evaluation can reveal another lambda supplied
         // by a field, but this is not part of the dispatch contract.
@@ -245,13 +259,15 @@ fn early_child(
     original: Id,
     step: &Step,
     which: usize,
-) -> Result<(Id, Id), String> {
-    let [selected] = step.stages.as_slice() else {
-        return Err("expected just the selected method".into());
+) -> Result<(Id, Vec<Id>), String> {
+    let [selected, beta] = step.stages.as_slice() else {
+        return Err("expected a selected method and its first beta".into());
     };
     let (arm, mut args) = spine(k, *selected);
     let (method, fields) = spine(k, step.immediate);
     assert_eq!(fields, args);
+    let (residual, pending) = spine(k, *beta);
+    assert_eq!(pending, args[1..]);
     let fold = spine(k, original).0;
     let child = args
         .iter_mut()
@@ -262,7 +278,10 @@ fn early_child(
     assert_ne!(*child, reduced);
     assert!(k.equal(*child, reduced)?);
     *child = reduced;
-    Ok((apply(k, method, &args), apply(k, arm, &args)))
+    Ok((
+        apply(k, method, &args),
+        vec![apply(k, arm, &args), apply(k, residual, &args[1..])],
+    ))
 }
 
 fn probe(
@@ -300,9 +319,8 @@ fn probe(
         // application need not support inference as an isolated term.
         match stage {
             Stage::Neutral => "neutral\n",
-            Stage::Selected => "selected\n",
             Stage::Opaque => "opaque\n",
-            Stage::Beta | Stage::Pending => "beta\n",
+            Stage::Beta | Stage::Prefix | Stage::Pending => "beta\n",
             Stage::Partial => "partial\n",
         }
         .to_owned()
@@ -345,12 +363,12 @@ fn probe(
     let normal = k.normal(original, ty, true)?.term;
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
     assert!(k.syntax_equal(normal, answer)?);
-    if matches!(stage, Some(Stage::Beta | Stage::Pending)) {
+    if matches!(stage, Some(Stage::Beta | Stage::Prefix | Stage::Pending)) {
         let [_, beta] = step.stages.as_slice() else {
             return Err("missing beta step".into());
         };
         let emitted = graph(&mut k, ty, *beta)?;
-        if stage == Some(Stage::Pending) {
+        if stage != Some(Stage::Beta) {
             assert_ne!(emitted, graph(&mut k, ty, answer)?);
             assert!(k.equal(*beta, answer)?);
         } else {
@@ -375,29 +393,34 @@ fn probe(
                 assert_eq!(claim.replay(&candidate)?, 1);
                 candidate
             }
-            Alternative::Handler(stage, sibling) => {
+            Alternative::Handler(_, sibling) | Alternative::Complete(sibling) => {
                 // Change one choice or one pending operand in another
                 // checked call and follow the same evaluator path.
                 let other = claim.compile_proof(&format!("use = {sibling}."))?;
                 let (alt_ty, alt) = judgment(&mut k, &other)?;
                 k.check_closed(alt, alt_ty, true)?;
-                let wrong = trace_step(&mut k, alt, Some(*stage))?;
+                let wrong = trace_step(&mut k, alt, stage)?;
                 assert_eq!(other, graph(&mut k, alt_ty, wrong.reached)?);
                 wrong_stages = wrong.stages;
-                if *stage == Stage::Beta {
+                if stage == Some(Stage::Beta) {
                     // The alternative beta is also well typed at this goal.
                     let changed = graph(&mut k, alt_ty, wrong_stages[1])?;
                     assert_eq!(claim.replay(&changed)?, 1);
-                } else if *stage == Stage::Pending {
-                    // The caller's extra beta is convertible but too early.
+                } else if stage == Some(Stage::Pending)
+                    || matches!(alternative, Alternative::Complete(_))
+                {
+                    // Consuming the remaining fields or caller's beta
+                    // would yield a convertible but premature result.
                     assert_eq!(claim.replay(&graph(&mut k, ty, normal)?)?, 1);
                     wrong_stages[1] = normal;
+                } else if stage == Some(Stage::Prefix) {
+                    assert!(k.equal(wrong_stages[1], alt)?);
                 }
                 graph(&mut k, alt_ty, wrong.immediate)?
             }
             Alternative::EagerChild(which) => {
                 let (early, chosen) = early_child(&mut k, original, &step, *which)?;
-                wrong_stages.push(chosen);
+                wrong_stages = chosen;
                 graph(&mut k, ty, early)?
             }
             Alternative::Sibling => {
@@ -845,9 +868,73 @@ fn natural_handlers(input: &mut String) -> Result<(), String> {
     Ok(())
 }
 
+fn prefix_handlers(input: &mut String) -> Result<(), String> {
+    use Alternative::{Complete, Handler};
+    use Stage::Prefix;
+
+    // A direct natural arrow supplies a live index even though the
+    // constructor's result is independent of its value.
+    let simple = |ctor: &str| {
+        format!("n x => box_case {{a}} {{0}} ({ctor} n x) <i u => l i u, i u => r i u>")
+    };
+    probe(
+        input,
+        "a : type. l : nat -o a -o a. r : nat -o a -o a.
+         %data box : nat -> type where
+           left : nat -o a -o box 0. right : nat -o a -o box 0.
+         %end.",
+        "nat -o a -o a",
+        &simple("left"),
+        "n x => l n x",
+        &[Complete(&simple("right"))],
+    )?;
+
+    // Only i is consumed. The second natural, erased type, two linear
+    // fields and extra caller application have independent positions.
+    let mixed = |fields: &str| {
+        format!(
+            "n m x y w => packet_case {{a -o a}} {{add n (add 1 1)}} {{m}}
+              (send n m (a -o a) {fields})
+              <i j t u v z => join i j t u v z, blank> w"
+        )
+    };
+    probe(
+        input,
+        "a : type. blank : a -o a.
+         join : pi (1 i : nat) (0 j : nat) (0 t : type). a -o a -o a -o a.
+         %data packet : nat -> nat -> type where
+           send : pi (1 i : nat) (0 j : nat) (0 t : type). a -o a -o packet (add i 2) j.
+           empty : packet 0 0.
+         %end.",
+        "pi (1 n : nat) (0 m : nat). a -o a -o a -o a",
+        &mixed("x y"),
+        "n m x y w => join n m (a -o a) x y w",
+        &[Handler(Prefix, &mixed("y x"))],
+    )?;
+
+    // A type argument specializing an arrow to nat comes first. The
+    // later natural field cannot be substituted across that binder.
+    let typed = |ctor: &str| {
+        format!("n => box_case {{nat}} {{0}} ({ctor} nat n) <t x => l t x, t x => r t x>")
+    };
+    probe(
+        input,
+        "l : pi (0 t : type). t -o nat. r : pi (0 t : type). t -o nat.
+         %data box : nat -> type where
+           left : pi (0 t : type). t -o box 0. right : pi (0 t : type). t -o box 0.
+         %end.",
+        "nat -o nat",
+        &typed("left"),
+        "n => l nat n",
+        &[Handler(Stage::Opaque, &typed("right"))],
+    )?;
+
+    Ok(())
+}
+
 fn handlers(input: &mut String) -> Result<(), String> {
     use Alternative::Handler;
-    use Stage::{Beta, Neutral, Selected};
+    use Stage::{Beta, Neutral, Prefix};
     let simple = "a : type. l : a -o a. r : a -o a.
         %data box : type where left : a -o box. right : a -o box. %end.";
     let choose = |ctor: &str| format!("x => box_case {{a}} ({ctor} x) <y => l y, z => r z>");
@@ -991,8 +1078,8 @@ fn handlers(input: &mut String) -> Result<(), String> {
         &mixed("two", "outer"),
         "n x y w => r y x (outer w)",
         &[
-            Handler(Selected, &mixed("three", "outer")),
-            Handler(Selected, &mixed("two", "other")),
+            Handler(Prefix, &mixed("three", "outer")),
+            Handler(Prefix, &mixed("two", "other")),
         ],
     )?;
 
@@ -1427,6 +1514,7 @@ fn case_steps() -> Result<(), String> {
     constructor_paths(&mut input)?;
     handlers(&mut input)?;
     natural_handlers(&mut input)?;
+    prefix_handlers(&mut input)?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([

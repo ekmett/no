@@ -931,7 +931,7 @@ addresses.
 
 ### Substitution of a natural field
 
-An indexed method can consume a single natural field when the argument
+An indexed method can consume its first field when the argument
 reads as arithmetic in the enclosing lexical scope. For example,
 substituting `add 1 1` for `i` in `p (add i 2)` gives a type convertible
 to `p 4`. The term retains the supplied `add 1 1`. A function call
@@ -957,13 +957,18 @@ still participate in checking.
 [NaturalMethod.lean](NaturalMethod.lean) rules out using a natural
 operand as a type or motive and reconstructs the checked body.
 [MixedContext.lean](MixedContext.lean) lifts that proof transformation
-through the retained caller frames. The result checks in the original
-indexed signature with the same resource run. The theorem concerns
+through the remaining fields and the caller's frames. In an application
+`(i x y => f i y x) n a b`, the observed result is
+`(x y => f n y x) a b`. The scope of `n` shifts across the two binders.
+The terms `a` and `b` stay outside that scope. Induction hypotheses
+also remain pending, with their original indices and grades. The size
+check includes every retained application. The result checks in the
+original indexed signature with the same resource run. The theorem concerns
 the proof and exact LF result, including substitutions that create
 new arithmetic, without asserting that an independent event emitter
 can always annotate the resulting graph.
 
-Indexed methods with several fields, reaching constructors through
+Consuming successive indexed fields, reaching constructors through
 beta or unfolding, and refinement of the full Rust evaluators remain
 open.
 
@@ -2986,7 +2991,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected operator or constructor prefixes. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
-| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta handles one readable natural field and preserves the caller’s remaining frames. | [Handler traces](../tests/bench/method.rs) |
+| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta handles a leading natural field and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

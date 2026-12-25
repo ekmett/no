@@ -219,8 +219,10 @@ When the Core handler exposes a lambda for each field, [field
 replay](formal/HandlerFields.lean) synchronizes raw substitution with
 checked reduction after erasure, preserving any remaining caller
 frames. [Indexed substitution](formal/NaturalMethod.lean) handles
-one arithmetic field at its declared grade, including erased and live
-naturals. Extend it to several fields and to arbitrary object terms.
+a leading arithmetic field at its declared grade, including erased
+and live naturals. Later fields and recursive calls keep their
+checked argument positions. Extend substitution to successive
+natural binders and to arbitrary object terms.
 Follow intervening beta steps and unfolding, support subject-dependent
 motives and mixed type and natural telescopes, and prove evaluator
 refinement.

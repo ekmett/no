@@ -132,9 +132,8 @@ theorem observed_selection {source dag immediate chosen tape record}
   exact ⟨_,_,_,_,_,_,_,src,graph,built,valid,immediate,chosen,path,
     atMethod,forward,reached,typed,out⟩
 
--- The projected method may have further callers. Consume precisely
--- the arguments of this dispatch, before restoring the caller's frames.
--- Every corresponding lambda must be visible before substitution.
+-- The chosen binder prefix must be visible before substitution.
+-- A function supplied as a field cannot introduce the next binder.
 private def strip : Nat → Raw → Option Raw
   | 0,t => some t
   | n+1,.lam t => strip n t
@@ -146,18 +145,6 @@ private theorem strip_exact {n t b} (ok : strip n t = some b) : t = closeLams n 
   | succ n ih =>
     cases t <;> try contradiction
     exact congrArg Raw.lam (ih ok)
-
-private def fieldsBody (method : Raw) : Option Raw := do
-  let (head,args) := spine method
-  guard (!args.isEmpty)
-  let body ← strip args.length (exposePairs head)
-  guard (CoreReduct.fitsFields body args)
-  return body
-
-def applyFields (method : Raw) : Raw :=
-  match fieldsBody method with
-  | none => selectMethod method
-  | some b => instantiate (spine method).2.reverse 0 b
 
 -- A mixed method can specialize an arithmetic field only if its
 -- syntax reads as an index in the caller's actual binder telescope.
@@ -202,33 +189,63 @@ private theorem roles_at {scope n raw} (graph : readGraph h dag = some g)
     obtain ⟨ks,matched,rfl⟩ := roles
     exact ⟨ks,rfl,matched⟩
 
-def permitsFields : Option IndexEvents.Roles → List Raw → Bool
-  | none,_ => true
-  | some ks,[x] => ((parseIndex x).bind (IndexEvents.readIx ks)).isSome
-  | _,_ => false
+-- Split only the arguments of the selected method. Core replay can
+-- consume all fields. Mixed replay can open the first natural binder.
+-- The remaining fields include any synthesized induction hypotheses.
+private def partition (scope : Option IndexEvents.Roles) :
+    List Raw → Option (List Raw × List Raw)
+  | [] => none
+  | x::xs => do
+    match scope with
+    | none => return (x::xs,[])
+    | some ks =>
+      let _ ← (parseIndex x).bind (IndexEvents.readIx ks)
+      return ([x],xs)
 
-private theorem permitted_index {ks xs} (ok : permitsFields (some ks) xs) :
-    ∃ x v, xs = [indexRaw x] ∧ IndexEvents.readIx ks x = some v := by
-  match xs with
-  | [arg] =>
-    obtain ⟨v,hit⟩ := Option.isSome_iff_exists.mp ok
-    obtain ⟨x,raw,read⟩ := Option.bind_eq_some_iff.mp hit
-    exact ⟨x,v,congrArg (fun a => [a]) (parseIndex_iff.mp raw),read⟩
-  | [] | _::_::_ => contradiction
+private theorem partition_ok {scope args front rest}
+    (hit : partition scope args = some (front,rest)) :
+    args = front ++ rest ∧ front ≠ [] ∧
+      match scope with
+      | none => rest = []
+      | some ks => ∃ x v, front = [indexRaw x] ∧ IndexEvents.readIx ks x = some v := by
+  cases args with
+  | nil => contradiction
+  | cons x xs =>
+    cases scope with
+    | none => cases hit; exact ⟨by simp,by simp,rfl⟩
+    | some ks =>
+      simp [partition,Option.bind_eq_some_iff] at hit
+      obtain ⟨⟨_,_,raw,read⟩,rfl,rfl⟩ := hit
+      exact ⟨rfl,by simp,_,_,congrArg (fun t => [t]) (parseIndex_iff.mp raw),read⟩
+
+private def fieldsBody (scope : Option IndexEvents.Roles) (method : Raw) :
+    Option (List Raw × List Raw × Raw) := do
+  let (head,args) := spine method
+  let (front,rest) ← partition scope args
+  let body ← strip front.length (exposePairs head)
+  guard (CoreReduct.fitsFields body front rest)
+  return (front,rest,body)
 
 def replayFields (scope : Option IndexEvents.Roles) (method : Raw) : Raw :=
-  if permitsFields scope (spine method).2 then applyFields method else selectMethod method
+  match fieldsBody scope method with
+  | none => selectMethod method
+  | some (front,rest,b) => apps (instantiate front.reverse 0 b) rest
+
+private theorem pending_context (fs : List Demand) (t : Raw) (args : List Raw) :
+    Demand.plug (fs ++ (args.map Demand.arg).reverse) t = Demand.plug fs (apps t args) := by
+  rw [← Demand.plug_args]
+  simp [Demand.plug]
 
 def BetaReduct (h : Header) (g : Graph) (j : EventProof.Judgment) (op : Operator)
     (middle immediate chosen result : Raw) : Prop :=
-  ∃ n fs method b,
-    let xs := (spine method).2
+  ∃ n fs method b xs rest,
+    (spine method).2 = xs ++ rest ∧
     xs ≠ [] ∧ SelectionSite h g op middle immediate chosen n fs method (closeLams xs.length b) ∧
-    result = closeLams n (Demand.plug fs (instantiate xs.reverse 0 b)) ∧
+    result = closeLams n (Demand.plug fs (apps (instantiate xs.reverse 0 b) rest)) ∧
     match j with
     | .core s _ p _ =>
       let grades := List.replicate s.globals.length Kernel.Grade.many
-      ∃ e u, CoreReduct.Represents s g chosen e ∧
+      rest = [] ∧ ∃ e u, CoreReduct.Represents s g chosen e ∧
         Quantitative.verify s.globals grades s.target.ty e [] = some [] ∧
         CoreReduct.Sync s g b xs [] n fs e (Core.erase u) ∧
         CoreReduct.Erasure [] result (Core.erase u) ∧ Core.Steps (Core.erase e) (Core.erase u) ∧
@@ -238,7 +255,7 @@ def BetaReduct (h : Header) (g : Graph) (j : EventProof.Judgment) (op : Operator
       ∃ ks x v e u, MixedReduct.bodyRoles n [] s.goal = some ks ∧
         xs = [indexRaw x] ∧ IndexEvents.readIx ks x = some v ∧
         MixedReduct.Represents g chosen e ∧ Index.verify s.globals s.goal e ∧
-        MixedReduct.applyIn (MixedReduct.applyIndex v) n fs e = some u ∧
+        MixedReduct.applyIn (MixedReduct.applyIndex v) n (fs ++ (rest.map Demand.arg).reverse) e = some u ∧
         MixedReduct.View [] result u ∧ Index.verify s.globals s.goal u ∧
         run (Index.Proof.flow (Index.signature s.globals) u) = run p.flow
 
@@ -270,24 +287,30 @@ private theorem contract {scope reached middle immediate chosen result op}
   have kinds := roles_at graph built roles exp atSite.not_lam
   have selected : selectMethod method = apps arm (spine method).2 := by
     simp only [selectMethod,pick.complete final]
-  rw [replayFields] at diff ⊢
-  split at diff
-  case isFalse => exact (diff (by rw [selected])).elim
-  rename_i permit
-  rw [if_pos permit]
-  obtain ⟨b,seen⟩ : ∃ b, fieldsBody method = some b := by
-    cases hit : fieldsBody method with
-    | some => exact ⟨_,rfl⟩
-    | none => exact (diff (by rw [applyFields,hit,selected])).elim
+  obtain ⟨xs,rest,b,seen⟩ : ∃ xs rest b, fieldsBody scope method = some (xs,rest,b) := by
+    cases hit : fieldsBody scope method with
+    | some pair => exact ⟨_,_,_,rfl⟩
+    | none => exact (diff (by rw [replayFields,hit,selected])).elim
   have hit := seen
   simp [fieldsBody,guard,Option.bind_eq_some_iff,pick.complete final] at hit
-  obtain ⟨nonempty,binder,_⟩ := hit
+  obtain ⟨xs,rest,parts,b,binder,_,rfl,rfl,rfl⟩ := hit
+  obtain ⟨args,nonempty,permit⟩ := partition_ok parts
   obtain rfl := strip_exact binder
-  rw [applyFields,seen]
-  refine ⟨close_forward (Demand.map_forward ((CoreReduct.beta_parallel _ _).2 _) _) n,?_⟩
-  refine ⟨n,fs,method,b,nonempty,⟨raw,t,call,route,origin,exp,visit,rfl,rfl,rfl,pick,final⟩,rfl,?_⟩
+  have exposed : Demand.plug fs (apps (closeLams xs.length b) (spine method).2) =
+      Demand.plug (fs ++ (rest.map Demand.arg).reverse) (apps (closeLams xs.length b) xs) := by
+    rw [args,pending_context]
+    simp [apps,List.foldl_append]
+  simp only [replayFields,seen]
+  refine ⟨?_,n,fs,method,b,xs,rest,args,nonempty,
+    ⟨raw,t,call,route,origin,exp,visit,rfl,rfl,rfl,pick,final⟩,rfl,?_⟩
+  · rw [exposed,← pending_context fs _ rest]
+    exact close_forward (Demand.map_forward ((CoreReduct.beta_parallel _ _).2 _) _) n
+  rw [exposed] at typed ⊢
   cases j with
   | core =>
+    cases kinds
+    cases permit
+    simp only [List.map_nil,List.reverse_nil,List.append_nil,apps,List.foldl_nil] at typed ⊢
     obtain ⟨e,rep,ok,runs⟩ := typed
     have checked := ok
     unfold Quantitative.verify at checked
@@ -296,17 +319,17 @@ private theorem contract {scope reached middle immediate chosen result op}
     obtain ⟨u,sync,valid,same⟩ := rep.recheck nonempty ok
     obtain ⟨repr,steps⟩ := sync.effect
     have accepted := (congrFun same []).trans ok
-    refine ⟨e,u,rep,ok,sync,repr,steps,accepted,?_⟩
+    refine ⟨trivial,e,u,rep,ok,sync,repr,steps,accepted,?_⟩
     unfold Quantitative.verify at accepted
     rw [if_pos ⟨good.1,good.2.1,valid⟩] at accepted
     exact (reusable accepted).trans ((reusable checked).symm.trans runs)
   | indexed =>
     obtain ⟨ks,rfl,inside⟩ := kinds
     obtain ⟨e,rep,ok,runs⟩ := typed
-    obtain ⟨x,v,arg,read⟩ := permitted_index permit
-    rw [arg] at rep ⊢
+    obtain ⟨x,v,rfl,read⟩ := permit
+    rw [← pending_context fs _ rest]
     obtain ⟨u,whereAt,view,verified,same⟩ := MixedReduct.verified_index graph inside read
-      (body:=b) (fs:=fs) rep ok
+      (body:=b) (fs:=fs ++ (rest.map Demand.arg).reverse) rep ok
     exact ⟨ks,x,v,e,u,inside,rfl,read,rep,ok,whereAt,view,verified,same.trans runs⟩
 
 theorem observed_beta {source dag immediate chosen result tape record}
