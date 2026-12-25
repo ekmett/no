@@ -252,6 +252,31 @@ with tempfile.TemporaryDirectory() as tmp:
         warm, _, _ = replay("2=17 3=11\n2=16 3=13\n2=15\n", 1)
         assert warm[1]["witnesses"] == 1
 
+    # At S=168 the two private factors give (12,14) and (14,12).
+    # Tightening leaves one row, then none. Loosening restores a
+    # witness. The other component still doubles its multiplicity.
+    for guard, values in [("H<X", [11, 13, 14, 13, 11, 13]),
+                          ("X<H", [23, 14, 12, 14, 23, 14])]:
+        source.write_text(f"""
+            %rule p : between 168 168 S -> between 11 100 X ->
+                      between 11 100 Y -> {guard} -> S=X*Y ->
+                      between 11 100 U -> between 11 100 V -> S=U*V -> point S H.
+            %query point _ _.
+        """)
+        warm, _, _ = replay("".join(f"2={v}\n" for v in values), 1)
+        assert [s["witnesses"] for s in warm] == [4, 2, 0, 2, 4, 2]
+        assert warm[1]["searches"] == warm[2]["searches"] == warm[5]["searches"] == 0
+
+    # A fresh traversal may change which coordinate it visits first.
+    # Filtering the original rows in their old order would be wrong.
+    source.write_text("""
+        %rule p : between 0 20 X -> X<H -> between 0 2 Y -> between 0 20 Z ->
+                  S=X+Y+Z -> between 20 20 K -> K=S -> cell S H X Y Z K.
+        %query cell _ _ _ _ _ _.
+    """)
+    warm, _, _ = replay("2=5\n2=2\n2=5\n", 1)
+    assert [s["witnesses"] for s in warm] == [15, 6, 15]
+
     # An unbound choice is an observation too. The left component sometimes
     # has two witnesses per address. H is independent of the address.
     source.write_text("""

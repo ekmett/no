@@ -76,21 +76,30 @@ inductive Narrower (d : Cut p n) (j : Fin n) : Pins → Pins → Prop
       Narrower d j ((i,x)::pins) ((i,y)::pins)
   | trans {a b c} : Narrower d j a b → Narrower d j b c → Narrower d j a c
 
+theorem Narrower.fields {before after} (edit : Narrower d j before after) :
+    before.map Prod.fst ⊆ after.map Prod.fst := by
+  induction edit with
+  | extend added => exact List.map_subset _ added
+  | bound => simp
+  | trans _ _ left right => exact left.trans right
+
 theorem Narrower.restore {before after} (edit : Narrower d j before after)
     {v} (now : Row d j after v) :
-    ∃ w, Row d j before w ∧ w d.wire = v d.wire := by
+    ∃ w, Row d j before w ∧ w d.wire = v d.wire ∧
+      ∀ k ∉ after.map Prod.fst, w k = v k := by
   induction edit generalizing v with
   | extend add =>
-    exact ⟨v,⟨now.1,fun q h => now.2 q (add h)⟩,rfl⟩
-  | trans _ _ left right =>
-    obtain ⟨u,hu,h⟩ := right now
-    obtain ⟨w,hw,k⟩ := left hu
-    exact ⟨w,hw,k.trans h⟩
+    exact ⟨v,⟨now.1,fun q h => now.2 q (add h)⟩,rfl,fun _ _ => rfl⟩
+  | trans _ move left right =>
+    obtain ⟨u,hu,h,eq⟩ := right now
+    obtain ⟨w,hw,k,prev⟩ := left hu
+    exact ⟨w,hw,k.trans h,fun i hi => (prev i (fun mem => hi (move.fields mem))).trans (eq i hi)⟩
   | @bound pins i x y own apart slot bound fresh read =>
     obtain ⟨⟨fits,_,ok,inside⟩,fixed⟩ := now
     obtain ⟨hit,rest⟩ := Pinned.cons.mp fixed
     have same : ∀ k, k ≠ i → replace v i x k = v k := fun k ne => by simp [replace,ne]
-    refine ⟨replace v i x,⟨⟨?_,rfl,?_,?_⟩,Pinned.cons.mpr ⟨by simp [replace],?_⟩⟩,same _ apart⟩
+    refine ⟨replace v i x,⟨⟨?_,rfl,?_,?_⟩,Pinned.cons.mpr ⟨by simp [replace],?_⟩⟩,same _ apart,
+      fun k absent => same k (by rintro rfl; simp at absent)⟩
     · intro k
       by_cases e : k = i
       · subst k; simp [replace,slot,bound]
@@ -117,6 +126,110 @@ theorem Exact.narrow_empty {before after} {empty : Fin 0 → Values}
   obtain ⟨w,h,_⟩ := edit.restore now
   obtain ⟨i,_⟩ := table.complete w h
   exact Fin.elim0 i
+
+-- Replacing a fixed set of pins leaves each stored private coordinate
+-- untouched. A gate needs rechecking only if one of its reads changed.
+def revise (pins : Pins) (now v : Values) : Values :=
+  fun i => if i ∈ pins.map Prod.fst then now i else v i
+
+def passes (gs : List Gate) (pins : Pins) (now v : Values) :=
+  ∀ g ∈ gs, (∃ i ∈ g.reads, revise pins now v i ≠ v i) → g.holds (revise pins now v)
+
+-- Only the ports of the affected gates need to be available. The
+-- separator value, pins, constants and stored columns can supply them.
+theorem passes_reads {gs pins now v} (seen : Values)
+    (read : ∀ g ∈ gs, (∃ i ∈ g.reads, revise pins now v i ≠ v i) →
+      ∀ k ∈ g.reads, seen k = revise pins now v k) :
+    passes gs pins now v ↔
+      ∀ g ∈ gs, (∃ i ∈ g.reads, revise pins now v i ≠ v i) → g.holds seen :=
+  ⟨fun h g hg touch => (congr_gate g (read g hg touch)).mpr (h g hg touch),
+   fun h g hg touch => (congr_gate g (read g hg touch)).mp (h g hg touch)⟩
+
+theorem Exact.filter {before after} (old : Exact (Row d j before) row)
+    (edit : Narrower d j before after) (same : after.map Prod.fst ⊆ before.map Prod.fst)
+    {now : Values} (fixed : Pinned after now)
+    (owned : ∀ i ∈ after.map Prod.fst,
+      (d.owner i = j ∨ i = d.wire) ∧ p.slots[i]? = some none ∧ now i < 2^p.width) :
+    Exact (Row d j after)
+      (fun i : {i // passes (d.part j) after now (row i)} => revise after now (row i.val)) := by
+  constructor
+  · intro i
+    obtain ⟨⟨fits,_,valid,inside⟩,_⟩ := old.sound i.val
+    refine ⟨⟨?_,rfl,?_,?_⟩,?_⟩
+    · intro k
+      by_cases h : k ∈ after.map Prod.fst
+      · obtain ⟨_,slot,bound⟩ := owned k h
+        simp [revise,h,slot,bound]
+      simpa [revise,h] using fits k
+    · intro g hg
+      by_cases touched : ∃ k ∈ g.reads, revise after now (row i.val) k ≠ row i.val k
+      · exact i.property g hg touched
+      exact (congr_gate g (fun k h => Classical.byContradiction
+        (fun ne => touched ⟨k,h,ne⟩))).mpr (valid g hg)
+    · funext k
+      by_cases h : k ∈ after.map Prod.fst
+      · rcases (owned k h).1 with e|e <;> simp [restrict,e]
+      simpa [restrict,revise,h] using congrFun inside k
+    · intro q h
+      simpa [revise,List.mem_map_of_mem h] using fixed q h
+  · intro v current
+    obtain ⟨w,prior,_,unchanged⟩ := edit.restore current
+    obtain ⟨i,rfl⟩ := old.complete w prior
+    have eq : revise after now (row i) = v := by
+      funext k
+      unfold revise
+      split
+      · next h =>
+        obtain ⟨q,member,rfl⟩ := List.mem_map.mp h
+        exact (fixed q member).trans (current.2 q member).symm
+      · exact unchanged k ‹_›
+    refine ⟨⟨i,?_⟩,eq⟩
+    intro g hg _
+    rw [eq]
+    exact current.1.2.2.1 g hg
+  · intro i k equal
+    apply Subtype.ext
+    apply old.unique
+    funext x
+    by_cases h : x ∈ after.map Prod.fst
+    · obtain ⟨q,hq,rfl⟩ := List.mem_map.mp (same h)
+      exact ((old.sound i.val).2 q hq).trans ((old.sound k.val).2 q hq).symm
+    simpa [revise,h] using congrFun equal x
+
+-- With at most one surviving cursor, all complete traversals
+-- agree as lists. No stability of the solver's branching order is needed.
+theorem Exact.order {P : α → Prop} {xs : ι → α} (t : Exact P xs)
+    (single : ∀ i k, (i : ι) = k)
+    {n m} {a : Fin n → α} {b : Fin m → α} (l : Exact P a) (r : Exact P b) :
+    List.ofFn a = List.ofFn b := by
+  have unique {x y} (hx : P x) (hy : P y) : x = y := by
+    obtain ⟨i,rfl⟩ := t.complete x hx
+    obtain ⟨k,rfl⟩ := t.complete y hy
+    rw [single i k]
+  have small {k} {v : Fin k → α} (ok : Exact P v) : k ≤ 1 := by
+    apply Classical.byContradiction
+    intro h
+    have same : (⟨0,by omega⟩ : Fin k) = ⟨1,by omega⟩ :=
+      ok.unique (unique (ok.sound _) (ok.sound _))
+    exact Nat.zero_ne_one (congrArg Fin.val same)
+  cases n with
+  | zero =>
+    cases m with
+    | zero => simp
+    | succ m =>
+      obtain ⟨i,_⟩ := l.complete _ (r.sound 0)
+      exact Fin.elim0 i
+  | succ n =>
+    cases m with
+    | zero =>
+      obtain ⟨i,_⟩ := r.complete _ (l.sound 0)
+      exact Fin.elim0 i
+    | succ m =>
+      have := small l
+      have := small r
+      have eq : m = n := by omega
+      subst m
+      exact congrArg List.ofFn (funext fun i => unique (l.sound i) (r.sound i))
 
 private theorem Row.repin {pins i a x y v}
     (old : Row d j ((i,x)::pins) v)
@@ -429,6 +542,10 @@ theorem enumerate_exact (scope : Scoped p) {pins} {m : Nat}
 
 #print axioms Narrower.restore
 #print axioms Exact.narrow_empty
+#print axioms Narrower.fields
+#print axioms passes_reads
+#print axioms Exact.filter
+#print axioms Exact.order
 #print axioms Exact.fiber
 #print axioms Exact.unaffected
 #print axioms Exact.repin

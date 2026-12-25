@@ -314,7 +314,9 @@ impl Join<'_, '_> {
         let pieces = &mut self.pieces;
         spend(budget, self.answers.entries.len())?;
         let inputs = observe(graph, cut, p, pins, budget)?;
-        let evictions = self.answers.advance(pieces, &inputs, graph, p, budget)?;
+        let evictions = self
+            .answers
+            .advance(pieces, &inputs, graph, cut, p, budget)?;
         let mut stats = Stats {
             components: pieces.len(),
             interval: projection.interval,
@@ -509,6 +511,7 @@ fn observe<'a>(
 enum Change {
     Same,
     Narrower,
+    MorePins,
     Other,
 }
 
@@ -588,7 +591,7 @@ impl Piece {
         }
     }
 
-    fn condition(
+    fn classify(
         &mut self,
         pins: &[Option<Word>],
         graph: &Graph,
@@ -609,10 +612,23 @@ impl Piece {
                     self.change = Change::Other;
                     break;
                 }
-                self.change = Change::Narrower;
+                if old.is_none() {
+                    self.change = Change::MorePins;
+                } else if self.change == Change::Same {
+                    self.change = Change::Narrower;
+                }
             }
         }
-        if self.change != Change::Same {
+        Ok(())
+    }
+
+    fn condition(&mut self, pins: &[Option<Word>]) {
+        if self.change == Change::Narrower {
+            // Only the values of prior pins change. Keep the stored columns.
+            for &(_, local, v) in &self.choices[self.width..] {
+                self.query.nodes[local] = Term::Num(pins[v].unwrap());
+            }
+        } else if self.change != Change::Same {
             self.width = self.choices.len();
             for at in (0..self.width).rev() {
                 let (_, local, v) = self.choices[at];
@@ -623,7 +639,68 @@ impl Piece {
                 }
             }
         }
-        Ok(())
+    }
+
+    // Stable guard positions allow rechecking the complete table in
+    // its old layout. Unknown reads and a second survivor both require
+    // a new traversal. The order of two survivors can depend on the pin.
+    fn filter(
+        &self,
+        pins: &[Option<Word>],
+        graph: &Graph,
+        boundary: (Id, Option<Word>),
+        p: &mut Pool,
+        rows: &mut Rows,
+        work: &mut usize,
+    ) -> Option<()> {
+        let mut survivor = None;
+        let pinned = &self.choices[self.width..];
+        'row: for index in 0..rows.count {
+            let base = index * self.width;
+            *work = work.checked_sub(pinned.len())?;
+            for &(_, local, v) in pinned {
+                if matches!(self.query.nodes[local], Term::Num(old) if pins[v] == Some(old)) {
+                    continue;
+                }
+                for &i in &graph.wires[v].incident {
+                    let r = graph.factors[i].relation;
+                    let mut args = [zero(); 3];
+                    *work = work.checked_sub(r.ports().len())?;
+                    for (&id, x) in r.ports().iter().zip(&mut args) {
+                        *x = if id == boundary.0 {
+                            boundary.1?
+                        } else if let Some(n) = pins[id] {
+                            n
+                        } else if let Source::Constant(n) = graph.wires[id].source {
+                            n
+                        } else {
+                            *work = work.checked_sub(self.width)?;
+                            let column = self.choices[..self.width]
+                                .iter()
+                                .position(|&(_, _, w)| w == id)?;
+                            rows.values[base + column]
+                        };
+                    }
+                    if !r.holds(p, args) {
+                        continue 'row;
+                    }
+                }
+            }
+            if survivor.replace(base).is_some() {
+                return None;
+            }
+        }
+        if let Some(base) = survivor {
+            if rows.count > 1 {
+                *work = work.checked_sub(self.width)?;
+                // Release the wider table before accounting for the survivor.
+                rows.values = rows.values[base..base + self.width].to_vec();
+                rows.count = 1;
+            }
+        } else {
+            *rows = Rows::default();
+        }
+        Some(())
     }
 
     fn solve(
@@ -724,31 +801,51 @@ impl Answers {
         pieces: &mut [Piece],
         pins: &[Option<Word>],
         graph: &Graph,
-        p: &Pool,
+        cut: Id,
+        p: &mut Pool,
         budget: &mut usize,
     ) -> Result<usize, String> {
         let last = self.revision;
         self.revision += 1;
         for piece in pieces.iter_mut() {
-            piece.condition(pins, graph, p, !self.entries.is_empty(), budget)?;
+            piece.classify(pins, graph, p, !self.entries.is_empty(), budget)?;
         }
         // Revalidate every table, including those skipped this time. Under
         // pressure also retire keys untouched in the preceding case. A long
         // ascending scan cannot evict the keys it will use again next time.
         let before = self.entries.len();
-        self.entries.retain(|&(id, _), saved| {
-            // Narrowing can drop witnesses, but cannot create one.
-            let valid = match pieces[id].change {
-                Change::Same => true,
-                Change::Narrower => saved.rows.count == 0,
-                Change::Other => false,
-            };
-            let keep = valid && (!self.full || saved.observed == last);
-            if !keep {
-                self.used -= saved.bytes();
+        let mut paid = Ok(());
+        self.entries.retain(|&(id, key), saved| {
+            let size = saved.bytes();
+            let piece = &pieces[id];
+            let keep = paid.is_ok()
+                && (!self.full || saved.observed == last)
+                && match piece.change {
+                    Change::Same => true,
+                    Change::Narrower if saved.rows.count != 0 => {
+                        // Cap the probe at the cost of instantiating a fresh
+                        // query. The caller's remaining fuel cannot pick a path.
+                        let setup = piece.query.nodes.len();
+                        let mut work = setup;
+                        let kept = Rc::get_mut(&mut saved.rows).and_then(|rows| {
+                            piece.filter(pins, graph, (cut, key), p, rows, &mut work)
+                        });
+                        paid = spend(budget, setup - work);
+                        kept.is_some()
+                    }
+                    Change::MorePins | Change::Narrower => saved.rows.count == 0,
+                    Change::Other => false,
+                };
+            self.used -= size;
+            if keep {
+                self.used += saved.bytes();
             }
             keep
         });
+        paid?;
+        for piece in pieces {
+            piece.condition(pins);
+        }
         self.full = false;
         Ok(before - self.entries.len())
     }

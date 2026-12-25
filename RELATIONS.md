@@ -813,7 +813,7 @@ ends. The alternating row repeats the pair nine times.
 | 238,252 | 14,98 | `X<H` | 75 up to 94 | 303 / 303 | 285 / 285 | 13.69 / 13.71 | 30.09 |
 | 622,631 | 24,126 | `X!=H` | 42 down to 23 | 202 / 202 | 190 / 190 | 12.73 / 12.77 | 25.38 |
 
-Pairs compare `259f366` with tightening. The last two guards invalidate
+Pairs compare `259f366` with `f37777f`. The last two guards invalidate
 the previous exclusions on every change. Peak retained bytes were equal
 in each pair. Times are medians of nine rotating release runs on one
 i9-12900K CPU, including startup and printing. Both versions agreed in
@@ -877,6 +877,41 @@ increased from 216 to 558 and the change in runtime was small. The
 component now stores its row width, which increases the default allowance
 by 16 bytes per component on this build. Using the prior allowance gave
 the same search counts in the table.
+
+### Filtering completed tables
+
+With the same pinned coordinates, tightening a guard can also reuse
+a nonempty table. The solver tests each old row against the changed
+guards using the live pins, the separator value, constants and stored
+private choices. [`Exact.filter`](formal/ComponentRows.lean) proves that
+this yields exactly the new rows, including every private witness.
+At `S=X*Y=168` with both inputs at least 11, changing `X<23` to `X<14`
+keeps `(12,14)` and drops `(14,12)`. Changing back requires a fresh
+search because the dropped witness is possible again.
+
+Filtering can change the **order** relative to a fresh traversal.
+In [the order control](tests/separator.py), `S=X+Y+Z=20`, `X,Z` range
+over 0 through 20, `Y` over 0 through 2 and `X<H`. Reducing `H` from 5
+to 2 leaves six rows. Filtering in place would start with `(X,Y)=(0,0)`
+then `(1,0)`. Fresh search starts with `(0,0)` then `(0,1)`.
+
+[`Exact.order`](formal/ComponentRows.lean) gives equality in order when
+at most one row survives. The solver stops filtering at the second
+survivor or an unavailable operand. Each table's probe can spend at
+most the cost of instantiating its local query. It charges those reads
+against the case budget and solves afresh if the probe cannot finish.
+
+Using the two-product control above, the following pairs compare
+`50f7704` with filtering. Each value is the median of nine rotating
+release runs on one i9-12900K CPU. Peak retained table storage
+was unchanged in each pair.
+
+| a,b | l,u | Guard | H | Searches | Evictions | CPU ms |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| 190,205 | 13,91 | `X<H` | 89 down to 70 | 56 / 37 | 38 / 19 | 5.02 / 3.17 |
+| 254,275 | 9,88 | `H<X` | 10 up to 25 | 212 / 166 | 85 / 39 | 18.02 / 14.43 |
+| 441,453 | 21,108 | `X<=H` | 92,91 alternating | 127 / 118 | 113 / 104 | 7.17 / 6.32 |
+| 238,252 | 14,98 | `X<H` | 75 up to 94 | 303 / 303 | 285 / 285 | 14.30 / 14.49 |
 
 ### Sharing integer coordinates
 
