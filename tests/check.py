@@ -14,11 +14,14 @@ def run(s, *opts, error=False):
     global runs
     runs += 1
     with tempfile.TemporaryDirectory() as d:
-        file=Path(d)/'input.no'
-        file.write_text(s)
+        if isinstance(s, Path):
+            file = s
+        else:
+            file = Path(d)/'input.no'
+            file.write_text(s)
         result=subprocess.run([binary,*opts,file],text=True,cwd=d,
               env={"PATH":"/nonexistent","HOME":d},capture_output=True,timeout=45)
-        assert result.returncode==(2 if error else 0), (s[:120],result.returncode,result.stderr[:400])
+        assert result.returncode==(2 if error else 0), (str(s)[:120],result.returncode,result.stderr[:400])
         return (result.stderr if error else result.stdout).splitlines()
 
 def source(name):
@@ -26,12 +29,12 @@ def source(name):
 
 
 assert run("NO-COLUMNS-1 2 1 1 0 0 7 9 x") == ["NO-COLUMNS-1 1 2"]
-assert run(source("basics")) == [
+assert run(root / "examples" / "basics.no") == [
     "square 12 144", "no_answer", "plus 3 6 9",
     *[f"pick {i} {10*i}" for i in range(1,5)],
-    "total [(of_nat 3), (of_nat 4), (of_nat 5)] 12", "map {nat} {nat} [1, 2, 3] (plus 10) [11, 12, 13]",
+    "Numerics::total [(of_nat 3), (of_nat 4), (of_nat 5)] 12", "map {nat} {nat} [1, 2, 3] (plus 10) [11, 12, 13]",
     *[f"append {{nat}} {[1,2,3][:i]} {[1,2,3][i:]} [1, 2, 3]" for i in range(4)],
-    "fact 10 3628800", "triples 3 4 5", "triples 6 8 10"]
+    "Numerics::fact 10 3628800", "Numerics::triples 3 4 5", "Numerics::triples 6 8 10"]
 # A typed head never gains a second, search-only solution.
 assert run("%use relations. %query all append {nat} [] [] [].") == ["append {nat} [] [] []"]
 assert run("%use relations. %query append [] [] [].") == ["unresolved"]

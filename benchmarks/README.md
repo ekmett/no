@@ -111,18 +111,22 @@ The difference includes all three costs.
 Only the two Fibonacci controls use legacy `%rule` queries. The other
 workloads use typed LF judgments. Successful answers include reconstruction
 and checking in the normal No executable. No timing includes proof export
-or independent replay. The [recursive total](../examples/basics.no)
-sums signed integers. Its displayed list widens nonnegative elements with
+or independent replay. The [recursive total](../examples/Numerics.no)
+sums signed integers. The benchmark reads this module directly. The
+[basics example](../examples/basics.no) imports it, so its answers
+display the qualified names `Numerics::total`, `Numerics::fact` and
+`Numerics::triples`. Both displays widen nonnegative list elements with
 `of_nat`. For `total32`, a warm block uses 12 queries so that fast replies
 can be timed even when the reader receives several lines together. First
 and total still use one query. The [choices query](../examples/choices.no)
 accepts any of the four checked tuples regardless of discovery order.
 
-Check the input hash before comparing older measurements. The driver at
-`cea9108` used untyped rules for `total32` and `choices`, with SHA-256
-prefixes `0ba22464385b` and `7baacfaa0102` respectively. To reproduce
-those workloads, use the driver and examples at that revision with
-`--no` pointing to the release executable under test.
+For comparisons across reports, check the case in the JSON saved by
+`--json`. For example, `config.cases.total32.sha256` identifies the
+program and query, and `config.cases.total32.batch` gives the warm block
+size. Older `total32` and `choices` workloads used search-only rules.
+Use one driver and checkout with `--no` and `--baseline` to run both
+executables on the same source.
 
 Request `--case append32`, `--case reverse32`, `--case revfail32` or
 `--case reverse64` explicitly for larger lists. The failure control asks

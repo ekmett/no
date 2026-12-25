@@ -78,11 +78,11 @@ def corpus(extended=False):
         answer = sequence([3, 2, 1, 0] * 16)
         cases["reverse64"] = Case(lists, f"%query {rev} _.\n", (f"{rev} {answer}",))
 
-    basics = (EXAMPLES / "basics.no").read_text().partition("%query")[0].partition("%rule")[0]
+    numerics = (EXAMPLES / "Numerics.no").read_text()
     nums = list(range(1, 33))
     # Signed bracket elements retain their LF widening in the displayed answer.
     items = ", ".join(f"(of_nat {n})" for n in nums)
-    cases["total32"] = Case(basics, f"%query total {nums} _.\n",
+    cases["total32"] = Case(numerics, f"%query total {nums} _.\n",
                             (f"total [{items}] {sum(nums)}",), 12)
     inverse = (EXAMPLES / "inverse.no").read_text().split("%query")[0]
     cases["square"] = Case(inverse, "%query square _ 144.\n", ("square 12 144",), 256)

@@ -702,16 +702,30 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "Keys::other" in run(no, source)
     compile_proof(source, answer)
     verify(source, replace(answer, "Keys::other", "Keys::secret"), reject=True)
+    numerics = (examples / "Numerics.no").read_text()
+    # Exhausting the recursive relation also checks that the induction
+    # stops at its upper bound, even when the requested result is wrong.
+    source.write_text(numerics + "%query all fact 0 _. %query all fact 5 _. %query fact 5 119.")
+    assert run(no, source).splitlines() == ["fact 0 1", "fact 5 120", "no_answer"]
+    source.write_text(numerics + "%query triples 4 3 5. %query triples 5 12 13.")
+    assert run(no, source).splitlines() == ["no_answer", "no_answer"]
+    tasks = "%query fact 10 _. %query triples _ _ 10."
+    source.write_text(numerics + tasks)
+    assert run(no, source).splitlines() == ["fact 10 3628800", "triples 6 8 10"]
+    graph = compile_proof(source, run(no, "--proof", source))
+    verify(source, run(no, "--proof-graph", source))
+    source.write_text(numerics + "%query fact 9 _. %query triples _ _ 10.")
+    verify(source, graph, reject=True)
+
     # The recursive signed sum also solves for a missing negative input.
-    total = (examples / "basics.no").read_text().partition("%query")[0].partition("%rule")[0]
-    source.write_text(total + "%query total [4,_] 1.")
+    source.write_text(numerics + "%query total [4,_] 1.")
     assert run(no, source).strip() == "total [(of_nat 4), -3] 1"
     claim = run(no, "--proof", source)
     compile_proof(source, claim)
     verify(source, replace(claim, "-3", "-2"), reject=True)
     # Use both pools, including a negative computed by search, a signed
     # zero and values immediately on either side of the one-limb boundary.
-    source.write_text(total + "%query total [4,_] 1. %query total [-0,0] _. "
+    source.write_text(numerics + "%query total [4,_] 1. %query total [-0,0] _. "
                       + f"%query total [{-(2**64-1)}, {2**64}, -1] _. "
                       + f"%query total {list(range(1, 33))} _.")
     graph = compile_proof(source, run(no, "--proof", source))
