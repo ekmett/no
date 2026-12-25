@@ -549,6 +549,16 @@ later : pi (0 x y : int).
     assert classes(complete,*options)==(keys,{
         f"p {arg(x)} {arg(y)} 2":(1,Fraction((1+(x==-4))*(1+(y==-4)),64))
         for x in range(-4,3) for y in range(-4,3)},(0,0))
+    # Both operands of this guard are produced across the two axes.
+    # The local bounds supply a choice. Only real search can certify
+    # the surviving pairs and their original hidden inputs.
+    coupled=complete.replace(". %query"," & lt (int_add x y) (int_mul x y). %query")
+    surviving=sorted(f"p {arg(x)} {arg(y)} 2"
+                     for x in range(-4,3) for y in range(-4,3) if x+y<x*y)
+    assert sorted(run(coupled))==surviving
+    selected,counts,_=classes(coupled,*options)
+    assert sorted(selected)==surviving and all(n==1 for n,_ in counts.values())
+    assert run(coupled,*draw)==selected
     # Seven constructor arguments times both signed square roots.
     # The display hides both the proof argument and the original input.
     duplicate=("p : int -> type. c : pi (0 h : int). "

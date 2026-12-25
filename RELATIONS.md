@@ -1522,6 +1522,16 @@ finite runs. For example, `x = 2y` and `y = x² + 5y − 8` give
 equation with `y = x − y` leaves the branch unresolved. Each
 visited link, class and incident read costs a discovery step.
 
+The same finite choices can support guards involving several
+inputs. Add `x + y < x*y` to the two bounded tests above. Once
+both operands have a known source, their sum and product are
+determined, yet neither belongs to one axis. Discovery holds back
+those definitions and the comparison when intersecting local
+bounds. Each input must still have finite runs from its own
+conditions. All the held goals run in ordinary search. Direct
+ranking requires independent components and still declines this
+query.
+
 Search chooses the fewest surviving values, breaking ties by
 original address. It binds one value through the ordinary choice
 mechanism. All original goals wake and run again. This preserves

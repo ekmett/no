@@ -151,10 +151,34 @@ impl Owner {
     }
 }
 
+// A coupled result is determined by earlier bindings but cannot
+// restrict any one axis here. An unbound input has no binding at all.
+#[derive(Clone, Copy)]
+pub(super) enum Binding {
+    Local(Owner, Form),
+    Coupled,
+}
+
+impl Binding {
+    pub(super) fn local(self) -> Option<(Owner, Form)> {
+        match self {
+            Self::Local(owner, form) => Some((owner, form)),
+            Self::Coupled => None,
+        }
+    }
+
+    fn pair(self, other: Self) -> Option<(Owner, Form, Form)> {
+        let (l, x) = self.local()?;
+        let (r, y) = other.local()?;
+        Some((l.join(r)?, x, y))
+    }
+}
+
 pub(super) struct Components {
     pub pivots: Vec<Id>,
-    pub cells: Vec<Option<(Owner, Form)>>,
-    pub gates: Vec<Owner>,
+    pub cells: Vec<Option<Binding>>,
+    // Only ordinary discovery may leave a coupled gate to search.
+    pub gates: Vec<Option<Owner>>,
 }
 
 // Once every ordinary input has fired, a closed dependency cycle
@@ -166,7 +190,7 @@ pub(super) struct Components {
 fn stalled(
     s: &State,
     coordinates: &[Option<(Id, affine::View)>],
-    cells: &[Option<(Owner, Form)>],
+    cells: &[Option<Binding>],
     pending: &Incidence<'_, Equation>,
     left: &mut usize,
 ) -> Option<Vec<Id>> {
@@ -262,20 +286,23 @@ pub(super) fn expressions(
             (r, v)
         }));
         cells.push(if let Term::Num(n) = t {
-            Some((Owner::Fixed, Form::direct(Coeff::constant(*n))))
+            Some(Binding::Local(
+                Owner::Fixed,
+                Form::direct(Coeff::constant(*n)),
+            ))
         } else {
             None
         });
     }
     let root = |i: Id| coordinates[i].map_or(i, |(r, _)| r);
-    let read = |p: &mut Pool, i: Id, cells: &[Option<(Owner, Form)>]| {
-        let (owner, mut form) = cells[root(i)]?;
-        if let Some((r, v)) = coordinates[i] {
+    let read = |p: &mut Pool, i: Id, cells: &[Option<Binding>]| {
+        let cell = cells[root(i)]?;
+        if let (Binding::Local(owner, form), Some((r, v))) = (cell, coordinates[i]) {
             if i != r {
-                form = form.view(p, v);
+                return Some(Binding::Local(owner, form.view(p, v)));
             }
         }
-        Some((owner, form))
+        Some(cell)
     };
     let mut origins = None;
     let mut trials: BTreeMap<Owner, Option<Word>> = BTreeMap::new();
@@ -322,11 +349,19 @@ pub(super) fn expressions(
             if cells[root].is_some() {
                 continue;
             }
-            let (Some((l, a)), Some((r, b))) = (read(p, x, &cells), read(p, y, &cells)) else {
+            let (Some(l), Some(r)) = (read(p, x, &cells), read(p, y, &cells)) else {
                 continue;
             };
             *left = left.checked_sub(1)?;
-            let owner = l.join(r)?;
+            open -= 1;
+            pending.wake(root);
+            let Some((owner, a, b)) = l.pair(r) else {
+                if matches!(order, Order::Public(..)) {
+                    return None;
+                }
+                cells[root] = Some(Binding::Coupled);
+                continue;
+            };
             let inv = v.inverse(p);
             let (a, b) = (a.raw(p), b.raw(p));
             let f = Form::direct(a.apply(p, e.op, b)?).view(p, inv).raw(p);
@@ -354,9 +389,7 @@ pub(super) fn expressions(
                     policy.store(p, root, f, center)?
                 }
             };
-            cells[root] = Some((owner, result));
-            open -= 1;
-            pending.wake(root);
+            cells[root] = Some(Binding::Local(owner, result));
         }
         if open == 0 {
             break;
@@ -382,19 +415,24 @@ pub(super) fn expressions(
         if !Domain::fits(p, seed.output, limit) {
             return None;
         }
-        cells[r] = Some((Owner::Axis(pivots.len()), seed));
+        cells[r] = Some(Binding::Local(Owner::Axis(pivots.len()), seed));
         open -= 1;
         pivots.push(pivot);
         pending.wake(r);
     }
 
     // Revisit the original ports, including pre-bound outputs,
-    // before any centering. Unknowns and cross-axis reads decline.
+    // before any centering. Check every occurrence, even after a
+    // cross-axis read. An unresolved port must still reject discovery.
     let mut owners = Vec::with_capacity(gates.len());
     for g in gates {
-        let mut owner = Owner::Fixed;
+        let mut owner = Some(Owner::Fixed);
         for &port in g.ports() {
-            owner = owner.join(cells[root(s.get(port))]?.0)?;
+            let cell = cells[root(s.get(port))]?;
+            owner = owner.and_then(|o| o.join(cell.local()?.0));
+        }
+        if owner.is_none() && matches!(order, Order::Public(..)) {
+            return None;
         }
         owners.push(owner);
     }
@@ -404,7 +442,7 @@ pub(super) fn expressions(
         // must never constrain the origin of another axis.
         let mut parts = BTreeMap::new();
         for (id, slot) in cells.iter().enumerate() {
-            let Some((owner, form)) = *slot else {
+            let Some(Binding::Local(owner, form)) = *slot else {
                 continue;
             };
             if coordinates[id].is_some() && trials.contains_key(&owner) {
@@ -418,7 +456,7 @@ pub(super) fn expressions(
             let center = policy.common(p, &part, trials[&owner])?;
             for (id, form) in part {
                 let f = form.raw(p);
-                cells[id] = Some((owner, policy.store(p, id, f, center)?));
+                cells[id] = Some(Binding::Local(owner, policy.store(p, id, f, center)?));
             }
         }
     }

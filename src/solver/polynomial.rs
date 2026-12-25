@@ -297,12 +297,13 @@ fn restrict(
     let mut closed = Restrictions::default();
     for (g, owner) in gates.into_iter().zip(components.gates.iter().copied()) {
         let domain = match owner {
-            Owner::Fixed => &mut closed,
-            Owner::Axis(i) => &mut domains[i],
+            Some(Owner::Fixed) => &mut closed,
+            Some(Owner::Axis(i)) => &mut domains[i],
+            None => continue,
         };
         let mut ports = [Coeff::constant(zero()); 3];
         for (&id, form) in g.ports().iter().zip(&mut ports) {
-            *form = components.cells[s.get(id)]?.1.centered(p);
+            *form = components.cells[s.get(id)]?.local()?.1.centered(p);
         }
         domain.apply(p, g, ports)?;
     }
@@ -347,7 +348,7 @@ pub(in crate::solver) fn suspended(
     let mut best: Option<(Id, RankedRuns)> = None;
     for (id, domain) in components.pivots.into_iter().zip(domains) {
         *left = left.checked_sub(1)?;
-        let origin = components.cells[id]?.1.origin;
+        let origin = components.cells[id]?.local()?.1.origin;
         // Do not split one unresolved branch into many when another
         // independent axis lacks finite support.
         let runs = domain.runs(p, origin)?;
@@ -392,7 +393,7 @@ impl Product {
         let mut profiles = Vec::new();
         let mut size = 1usize;
         for (root, d) in components.pivots.into_iter().zip(domains) {
-            let runs = d.runs(p, components.cells[root]?.1.origin)?;
+            let runs = d.runs(p, components.cells[root]?.local()?.1.origin)?;
             let last = runs.len().checked_sub(1)?;
             size = size.checked_mul(runs.len())?;
             if !query.all {
@@ -412,7 +413,7 @@ impl Product {
                 continue;
             }
             left = left.checked_sub(1)?;
-            let (owner, form) = components.cells[id]?;
+            let (owner, form) = components.cells[id]?.local()?;
             let Owner::Axis(axis) = owner else {
                 fixed.push((id, form.eval(p, zero())));
                 continue;
