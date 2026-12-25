@@ -13,265 +13,271 @@ import ComputedSupport
 import SignedGraph
 import Candidates
 
-private def run : List String → IO UInt32
-  | [] => return 0
-  | plan :: record :: rest => do
-    let src ← IO.FS.readFile plan
-    let input ← IO.FS.readFile record
-    let result := if src.startsWith "NO-TERM-1\n" then
-        if No.TermText.validate src input then some "accept term" else none
-      else if src.startsWith "NO-NAT-1 " then
-        (No.TextRecord.validate src input).map (fun b => s!"accept B={b}")
-      else if No.FindText.validate src input then some "accept counterexample"
-      else none
-    IO.println (result.getD "reject")
-    let status ← run rest
-    return if result.isSome then status else 1
-  | _ => return 2
+private def isFlag (s : String) := s.startsWith "-"
 
-def main (args : List String) : IO UInt32 := do
-  if let ["--spine-plan", source] := args then
-    if let some text := No.Applications.planText (← IO.FS.readFile source) then
-      IO.print text
+private def read (file : String) : IO String := do
+  if file.isEmpty then throw (IO.userError "empty file name")
+  IO.FS.readFile file
+
+private def reject (reason : String) : IO UInt32 := do
+  IO.eprintln reason
+  return 1
+
+private def output (text : Option String) (reason : String)
+    (write : String → IO Unit := IO.println) : IO UInt32 := do
+  let some value := text | reject reason
+  write value
+  return 0
+
+private def verdict (ok : Bool) (success reason : String) :=
+  output (if ok then some success else none) reason
+
+private def checkPair (src input : String) : Option String :=
+  if src.startsWith "NO-TERM-1\n" then
+    if No.TermText.validate src input then some "accept term" else none
+  else if src.startsWith "NO-NAT-1 " then
+    (No.TextRecord.validate src input).map (fun b => s!"accept B={b}")
+  else if No.FindText.validate src input then some "accept counterexample"
+  else none
+
+private def schedule (rest : List String) : IO UInt32 := do
+  let (file,mode) ← match rest with
+    | [file] => pure (file,"local")
+    | [file,"--termination"] => pure (file,"termination")
+    | [file,"--recursive"] => pure (file,"recursive")
+    | [file,"--normalized"] => pure (file,"normalized")
+    | _ => return 2
+  if isFlag file then return 2
+  let text ← read file
+  if mode == "termination" then
+    if let some p := No.Coverage.Schedule.checkTermination text then
+      IO.println s!"accept termination {p.family} on {p.positions}, coverage unchecked"
       return 0
-    IO.eprintln "invalid linear application source or plan"
-    return 1
-  if let ["--spine-values", dag, source] := args then
-    if let some text := No.Applications.valuesText (← IO.FS.readFile dag) (← IO.FS.readFile source) then
-      IO.print text
+    if let some g := No.Coverage.Schedule.Group.checkTermination text then
+      IO.println s!"accept termination group {g.root} {g.members.length} members, coverage unchecked"
       return 0
-    IO.eprintln "rejected linear application assignment"
+    IO.eprintln "rejected structural descent"
     return 1
-  if let ["--link-spine", source, tape, record] := args then
-    if No.Applications.linkText (← IO.FS.readFile source)
-        (← IO.FS.readFile tape) (← IO.FS.readFile record) then
-      IO.println "accept spine link"
+  let report (p : No.Coverage.Schedule.Plan) :=
+    let calls := (p.clauses.map fun r => r.calls.length).sum
+    IO.println s!"accept {mode} schedule {p.family} {(No.Coverage.branches p.axes).length} cases {calls} calls"
+  if mode == "recursive" then
+    if let some g := No.Coverage.Schedule.Group.checkRecursive text then
+      IO.println s!"accept recursive group {g.root} {g.members.length} members"
       return 0
-    IO.eprintln "rejected linear application link"
-    return 1
-  if let ["--event-plan", dag, source] := args then
-    if let some text := No.EventProof.planText (← IO.FS.readFile dag) (← IO.FS.readFile source) then
-      IO.print text
-      return 0
-    IO.eprintln "invalid LF graph, source or event plan"
-    return 1
-  if let ["--event-values", rows, dag, source] := args then
-    if let some text := No.EventProof.valuesText (← IO.FS.readFile rows)
-        (← IO.FS.readFile dag) (← IO.FS.readFile source) then
-      IO.print text
-      return 0
-    IO.eprintln "rejected LF event assignment"
-    return 1
-  if let ["--link-events", dag, source, tape, record] := args then
-    if No.EventProof.linkText (← IO.FS.readFile dag) (← IO.FS.readFile source)
-        (← IO.FS.readFile tape) (← IO.FS.readFile record) then
-      IO.println "accept event link"
-      return 0
-    IO.eprintln "rejected LF event link"
-    return 1
-  if let ["--verify-events", rows, dag, source] := args then
-    if No.IndexEvents.validate (← IO.FS.readFile rows) (← IO.FS.readFile dag)
-        (← IO.FS.readFile source) then
-      IO.println "accept events"
-      return 0
-    IO.eprintln "rejected LF events"
-    return 1
-  if let ["--answer-support", source] := args then
-    match No.AnswerSupport.lines (← IO.FS.readFile source) with
-    | some [] => IO.println "no_answer"
-    | some keys => for key in keys do IO.println key
-    | none =>
-      IO.eprintln "invalid scalar source, missing bound or enumeration too large"
+    let some p := No.Coverage.Schedule.checkOrderedCoverage text
+      | IO.eprintln "rejected coverage or structural descent"; return 1
+    if !No.Coverage.Schedule.recursiveInputs p.toPlan then
+      IO.eprintln "recursive inputs not established"
+      for item in No.Coverage.Schedule.pending p.toPlan do IO.eprintln item
       return 1
+    report p.toPlan
     return 0
-  if let ["--signed-plan", width, source] := args then
-    if let some text := No.SignedText.planText width (← IO.FS.readFile source) then
-      IO.print text
-      return 0
-    IO.eprintln "invalid signed width, relation or plan"
-    return 1
-  if let ["--signed-values", width, source, answer] := args then
-    if let some text := No.SignedText.valuesText width (← IO.FS.readFile source)
-        (← IO.FS.readFile answer) then
-      IO.print text
-      return 0
-    IO.eprintln "rejected signed assignment"
-    return 1
-  if let "--link-signed" :: width :: source :: ring :: record :: rest := args then
-    let file ← IO.FS.readFile source
-    let plan ← IO.FS.readFile ring
-    let values ← IO.FS.readFile record
-    let result ← match rest with
-      | [] => pure (No.SignedText.validate width file plan values)
-      | [graph] => do pure (No.SignedGraph.validate width file plan values (← IO.FS.readFile graph))
-      | _ => pure none
-    if let some text := result then
-      IO.println text
-      return 0
-    IO.eprintln "rejected signed link"
-    return 1
-  if let ["--candidates", file] := args then
-    let s ← IO.FS.readFile file
-    if let some c := (No.Candidates.parse s).bind No.Candidates.select then
-      IO.println s!"attempts={c.attempts} q={c.q} root={c.w}"
-      return 0
-    IO.eprintln "invalid candidate stream or no accepted prime"
-    return 1
-  if let ["--link-ring", graph, source, original, expanded, inputs] := args then
-    if No.Compare.linkText (← IO.FS.readFile graph) (← IO.FS.readFile source)
-        (← IO.FS.readFile original) (← IO.FS.readFile expanded) (← IO.FS.readFile inputs) then
-      IO.println "accept ring link"
-      return 0
-    IO.eprintln "rejected ring link"
-    return 1
-  if let ["--ring-plan", file] := args then
-    if let some s := No.Compare.planText (← IO.FS.readFile file) then
-      IO.print s
-      return 0
-    IO.eprintln "invalid plan or expanded plan exceeds capacity"
-    return 1
-  if let ["--ring-values", file, input] := args then
-    if let some s := No.Compare.recordText (← IO.FS.readFile file) (← IO.FS.readFile input) then
-      IO.print s
-      return 0
-    IO.eprintln "invalid plan, capacity or assignment"
-    return 1
-  if let ["--link-relation", graph, source, plan, inputs] := args then
-    if No.ArithmeticLink.validateText (← IO.FS.readFile graph) (← IO.FS.readFile source)
-        (← IO.FS.readFile plan) (← IO.FS.readFile inputs) then
-      IO.println "accept linked relation"
-      return 0
-    IO.eprintln "rejected relation link"
-    return 1
-  if let ["--link-term", graph, plan, witness] := args then
-    if No.TermLink.validate (← IO.FS.readFile graph) (← IO.FS.readFile plan)
-        (← IO.FS.readFile witness) then
-      IO.println "accept linked term"
-      return 0
-    IO.eprintln "rejected term link"
-    return 1
-  if let ["--chu", file] := args then
-    let some o := No.Chu.Reader.read (← IO.FS.readFile file)
-      | IO.eprintln "unsupported or ill-typed linear arithmetic reader offer"; return 1
+  if let some p := No.Coverage.Schedule.checkText text then
+    if mode == "normalized" then
+      if let some (_,q) := No.Stlc.Hoas.Normalized.recognize p then
+        let scope := if !p.world.isEmpty then "open" else "closed"
+        let grade := if q == .one then "linear" else "ordinary"
+        IO.println s!"accept normalized schedule {p.family} for canonical {scope} {grade} STLC inputs"
+        return 0
+      IO.eprintln "no matching normalized interpretation"
+      return 1
+    if !p.world.isEmpty then
+      IO.eprintln "a nonempty schedule world requires --normalized"
+      return 1
+    report p
+    let calls := (p.clauses.map fun r => r.calls.length).sum
+    let missing := No.Coverage.Schedule.pending p (No.Stlc.Hoas.ScopedPremise.explain p)
+    let total := calls * p.axes.length
+    IO.println s!"{total - missing.length} of {total} recursive inputs inherited"
+    for item in missing do IO.println item
+    return 0
+  IO.eprintln "rejected indexed schedule"
+  return 1
+
+private def linkSigned (args : List String) : IO UInt32 := do
+  let width :: source :: ring :: record :: rest := args | return 2
+  let graph ← match rest with
+    | [] => pure none
+    | [path] => pure (some path)
+    | _ => return 2
+  let file ← read source
+  let plan ← read ring
+  let values ← read record
+  let claim ← match graph with
+    | none => pure (No.SignedText.validate width file plan values)
+    | some path => do pure (No.SignedGraph.validate width file plan values (← read path))
+  output claim "rejected signed link"
+
+private def ruleTree : List String → IO UInt32
+  | [file] => do
+    verdict (No.RuleTree.accept (← read file)) "accept rule tree" "rejected rule tree"
+  | [file,input] => do
+    output (No.RuleTree.Replay.certificate (← read file) input)
+      "invalid rule tree, noncanonical input or fold budget exhausted"
+  | _ => pure 2
+
+-- Handlers match the entire argument list before reading any files.
+-- Status 2 asks the dispatcher to show this command's synopsis.
+private structure Command where
+  flag : String
+  operands : String
+  run : List String → IO UInt32
+
+private def Command.usage (c : Command) := s!"no-lean {c.flag} {c.operands}"
+
+private def positional (flag operands : String) (run : List String → IO UInt32) : Command :=
+  ⟨flag, operands, fun args => if args.any isFlag then pure 2 else run args⟩
+
+private def singleFile (flag operand : String) (check : String → IO UInt32) : Command :=
+  positional flag operand fun
+    | [file] => do check (← read file)
+    | _ => pure 2
+
+private def commands : List Command := [
+  singleFile "--core" "GRAPH" fun graph => do
+    verdict (No.Explicit.acceptText graph) "accept core" "rejected explicit core",
+  singleFile "--chu" "GRAPH" fun graph => do
+    let some o := No.Chu.Reader.read graph
+      | reject "unsupported or ill-typed linear arithmetic reader offer"
     if let some (x,y) := o.difference then
-      IO.eprintln s!"incoherent tensor challenge at ({x}, {y}), left {o.first x y}, right {o.second x y}"
-      return 1
+      return ← reject s!"incoherent tensor challenge at ({x}, {y}), left {o.first x y}, right {o.second x y}"
     IO.println "accept coherent tensor challenge on all naturals"
-    return 0
-  if let ["--core", file] := args then
-    if No.Explicit.acceptText (← IO.FS.readFile file) then
-      IO.println "accept core"
-      return 0
-    IO.eprintln "rejected explicit core"
-    return 1
-  if let ["--rule-tree", file, input] := args then
-    if let some text := No.RuleTree.Replay.certificate (← IO.FS.readFile file) input then
-      IO.println text
-      return 0
-    IO.eprintln "invalid rule tree, noncanonical input or fold budget exhausted"
-    return 1
-  if let ["--rule-tree", file] := args then
-    if No.RuleTree.accept (← IO.FS.readFile file) then
-      IO.println "accept rule tree"
-      return 0
-    IO.eprintln "rejected rule tree"
-    return 1
-  if let "--schedule" :: rest := args then
-    let (file,mode) ← match rest with
-      | [file] => pure (file,"local")
-      | [file,"--termination"] => pure (file,"termination")
-      | [file,"--recursive"] => pure (file,"recursive")
-      | [file,"--normalized"] => pure (file,"normalized")
-      | _ => IO.eprintln "usage: no-lean --schedule PLAN [--termination|--recursive|--normalized]"; return 2
-    let text ← IO.FS.readFile file
-    if mode == "termination" then
-      if let some p := No.Coverage.Schedule.checkTermination text then
-        IO.println s!"accept termination {p.family} on {p.positions}, coverage unchecked"
-        return 0
-      if let some g := No.Coverage.Schedule.Group.checkTermination text then
-        IO.println s!"accept termination group {g.root} {g.members.length} members, coverage unchecked"
-        return 0
-      IO.eprintln "rejected structural descent"
-      return 1
-    let report (p : No.Coverage.Schedule.Plan) :=
-      let calls := (p.clauses.map fun r => r.calls.length).sum
-      IO.println s!"accept {mode} schedule {p.family} {(No.Coverage.branches p.axes).length} cases {calls} calls"
-    if mode == "recursive" then
-      if let some g := No.Coverage.Schedule.Group.checkRecursive text then
-        IO.println s!"accept recursive group {g.root} {g.members.length} members"
-        return 0
-      let some p := No.Coverage.Schedule.checkOrderedCoverage text
-        | IO.eprintln "rejected coverage or structural descent"; return 1
-      if !No.Coverage.Schedule.recursiveInputs p.toPlan then
-        IO.eprintln "recursive inputs not established"
-        for item in No.Coverage.Schedule.pending p.toPlan do IO.eprintln item
-        return 1
-      report p.toPlan
-      return 0
-    if let some p := No.Coverage.Schedule.checkText text then
-      if mode == "normalized" then
-        if let some (_,q) := No.Stlc.Hoas.Normalized.recognize p then
-          let scope := if !p.world.isEmpty then "open" else "closed"
-          let grade := if q == .one then "linear" else "ordinary"
-          IO.println s!"accept normalized schedule {p.family} for canonical {scope} {grade} STLC inputs"
-          return 0
-        IO.eprintln "no matching normalized interpretation"
-        return 1
-      if !p.world.isEmpty then
-        IO.eprintln "a nonempty schedule world requires --normalized"
-        return 1
-      report p
-      let calls := (p.clauses.map fun r => r.calls.length).sum
-      let missing := No.Coverage.Schedule.pending p (No.Stlc.Hoas.ScopedPremise.explain p)
-      let total := calls * p.axes.length
-      IO.println s!"{total - missing.length} of {total} recursive inputs inherited"
-      for item in missing do IO.println item
-      return 0
-    IO.eprintln "rejected indexed schedule"
-    return 1
-  if let ["--output-coverage", file] := args then
-    if let some ms := No.Coverage.decodeOutputs (← IO.FS.readFile file) then
-      if ms.all No.Coverage.validate then
-        IO.println s!"accept output coverage {ms.length} calls"
-        return 0
-    IO.eprintln "rejected output coverage"
-    return 1
-  if let ["--coverage", file] := args then
-    match No.Coverage.decode (← IO.FS.readFile file) with
-    | some m =>
+    return 0,
+  singleFile "--spine-plan" "SOURCE" fun source => do
+    output (No.Applications.planText source) "invalid linear application source or plan" IO.print,
+  positional "--spine-values" "DAG SOURCE" fun args => do
+    let [dag,source] := args | return 2
+    output (No.Applications.valuesText (← read dag) (← read source))
+      "rejected linear application assignment" IO.print,
+  positional "--link-spine" "SOURCE PLAN RECORD" fun args => do
+    let [source,tape,record] := args | return 2
+    verdict (No.Applications.linkText (← read source) (← read tape) (← read record))
+      "accept spine link" "rejected linear application link",
+  positional "--event-plan" "DAG SOURCE" fun args => do
+    let [dag,source] := args | return 2
+    output (No.EventProof.planText (← read dag) (← read source))
+      "invalid LF graph, source or event plan" IO.print,
+  positional "--event-values" "ROWS DAG SOURCE" fun args => do
+    let [rows,dag,source] := args | return 2
+    output (No.EventProof.valuesText (← read rows) (← read dag) (← read source))
+      "rejected LF event assignment" IO.print,
+  positional "--link-events" "DAG SOURCE PLAN RECORD" fun args => do
+    let [dag,source,tape,record] := args | return 2
+    verdict (No.EventProof.linkText (← read dag) (← read source) (← read tape) (← read record))
+      "accept event link" "rejected LF event link",
+  positional "--verify-events" "ROWS DAG SOURCE" fun args => do
+    let [rows,dag,source] := args | return 2
+    verdict (No.IndexEvents.validate (← read rows) (← read dag) (← read source))
+      "accept events" "rejected LF events",
+  singleFile "--answer-support" "SOURCE" fun source => do
+    let some keys := No.AnswerSupport.lines source
+      | reject "invalid scalar source, missing bound or enumeration too large"
+    if keys.isEmpty then IO.println "no_answer"
+    for key in keys do IO.println key
+    return 0,
+  positional "--signed-plan" "BITS SOURCE" fun args => do
+    let [width,source] := args | return 2
+    output (No.SignedText.planText width (← read source)) "invalid signed width, relation or plan" IO.print,
+  positional "--signed-values" "BITS SOURCE ANSWER" fun args => do
+    let [width,source,answer] := args | return 2
+    output (No.SignedText.valuesText width (← read source) (← read answer))
+      "rejected signed assignment" IO.print,
+  positional "--link-signed" "BITS SOURCE RING RECORD [GRAPH]" linkSigned,
+  singleFile "--candidates" "DIGESTS" fun stream => do
+    let some c := (No.Candidates.parse stream).bind No.Candidates.select
+      | reject "invalid candidate stream or no accepted prime"
+    IO.println s!"attempts={c.attempts} q={c.q} root={c.w}"
+    return 0,
+  singleFile "--ring-plan" "PLAN" fun plan => do
+    output (No.Compare.planText plan) "invalid plan or expanded plan exceeds capacity" IO.print,
+  positional "--ring-values" "PLAN RECORD" fun args => do
+    let [file,input] := args | return 2
+    output (No.Compare.recordText (← read file) (← read input))
+      "invalid plan, capacity or assignment" IO.print,
+  positional "--link-ring" "GRAPH SOURCE ORIGINAL EXPANDED RECORD" fun args => do
+    let [graph,source,original,expanded,inputs] := args | return 2
+    verdict (No.Compare.linkText (← read graph) (← read source)
+      (← read original) (← read expanded) (← read inputs))
+      "accept ring link" "rejected ring link",
+  positional "--relation-values" "SOURCE PLAN ANSWER" fun args => do
+    let [source,plan,answer] := args | return 2
+    let values := No.SourceText.relationValues (← read source) (← read plan) (← read answer)
+    output (values.map No.Compare.words) "rejected relation answer",
+  positional "--relation" "SOURCE PLAN RECORD" fun args => do
+    let [source,plan,record] := args | return 2
+    output (No.SourceText.validate (← read source) (← read plan) (← read record)) "rejected relation",
+  positional "--link-relation" "GRAPH SOURCE PLAN RECORD" fun args => do
+    let [graph,source,plan,inputs] := args | return 2
+    verdict (No.ArithmeticLink.validateText (← read graph) (← read source)
+      (← read plan) (← read inputs)) "accept linked relation" "rejected relation link",
+  positional "--link-term" "GRAPH PLAN CODE" fun args => do
+    let [graph,plan,witness] := args | return 2
+    verdict (No.TermLink.validate (← read graph) (← read plan) (← read witness))
+      "accept linked term" "rejected term link",
+  positional "--sudoku" "CLUES GRID" fun args => do
+    let [clues,grid] := args | return 2
+    verdict (No.Sudoku.validate (← read clues) (← read grid)) "accept grid" "rejected grid",
+  positional "--board" "CLUES GRID" fun args => do
+    let [clues,grid] := args | return 2
+    output (No.Board.emit (← read clues) (← read grid)) "rejected grid",
+  singleFile "--coverage" "MATRIX" fun matrix => do
+    if let some m := No.Coverage.decode matrix then
       if No.Coverage.validate m then
         IO.println s!"accept coverage {(No.Coverage.branches m.axes).length} cases"
         return 0
-    | none => pure ()
-    IO.eprintln "rejected coverage matrix"
-    return 1
-  if let ["--board", clues, answer] := args then
-    match No.Board.emit (← IO.FS.readFile clues) (← IO.FS.readFile answer) with
-    | some text => IO.println text; return 0
-    | none => IO.eprintln "rejected grid"; return 1
-  if let ["--sudoku", clues, answer] := args then
-    if No.Sudoku.validate (← IO.FS.readFile clues) (← IO.FS.readFile answer) then
-      IO.println "accept grid"
-      return 0
-    IO.eprintln "rejected grid"
-    return 1
-  if let ["--relation-values", source, plan, answer] := args then
-    if let some values := No.SourceText.relationValues (← IO.FS.readFile source)
-        (← IO.FS.readFile plan) (← IO.FS.readFile answer) then
-      IO.println (No.Compare.words values)
-      return 0
-    IO.eprintln "rejected relation answer"
-    return 1
-  if let ["--relation", source, plan, record] := args then
-    let answer := No.SourceText.validate (← IO.FS.readFile source)
-      (← IO.FS.readFile plan) (← IO.FS.readFile record)
-    match answer with
-    | none => IO.eprintln "rejected relation"; return 1
-    | some text => IO.println text; return 0
-  if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "spine: no-lean --spine-plan SOURCE | no-lean --spine-values DAG SOURCE | no-lean --link-spine SOURCE PLAN RECORD"
-    IO.eprintln "NO-EVENTS-2: no-lean --event-plan DAG SOURCE | no-lean --event-values ROWS DAG SOURCE | no-lean --link-events DAG SOURCE PLAN RECORD"
-    IO.eprintln "signed: no-lean --answer-support SOURCE | no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD [GRAPH]"
-    IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --chu GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT] | no-lean --schedule PLAN [--termination|--recursive|--normalized]"
-    return 2
-  run args
+    reject "rejected coverage matrix",
+  singleFile "--output-coverage" "MATRIX" fun matrix => do
+    if let some ms := No.Coverage.decodeOutputs matrix then
+      if ms.all No.Coverage.validate then
+        IO.println s!"accept output coverage {ms.length} calls"
+        return 0
+    reject "rejected output coverage",
+  positional "--rule-tree" "PLAN [INPUT]" ruleTree,
+  ⟨"--schedule", "PLAN [--termination|--recursive|--normalized]", schedule⟩
+]
+
+private def batchUsage := "no-lean [--] PLAN RECORD [PLAN RECORD ...]"
+
+private def usage (message : String) : IO UInt32 := do
+  IO.eprintln message
+  IO.eprintln "Try no-lean --help for a list of commands."
+  return 2
+
+-- Hold only the short verdicts until all files have been read. A bad
+-- record gets its own verdict, but an I/O error cannot yield a partial batch.
+private def batch (files : List String) : IO UInt32 := do
+  if files.isEmpty || files.length % 2 != 0 then return ← usage s!"usage: {batchUsage}"
+  let results ← collect files #[]
+  for result in results do IO.println (result.getD "reject")
+  return if results.all Option.isSome then 0 else 1
+where
+  collect : List String → Array (Option String) → IO (Array (Option String))
+    | plan :: record :: rest, results => do
+      let result := checkPair (← read plan) (← read record)
+      collect rest (results.push result)
+    | _, results => pure results
+
+private def dispatch (args : List String) : IO UInt32 := do
+  match args with
+  | ["--help"] | ["-h"] =>
+    IO.println s!"usage: {batchUsage}"
+    IO.println "       no-lean -h | --help"
+    for c in commands do IO.println s!"       {c.usage}"
+    IO.println "Use -- before a batch or ./ before a filename beginning with a dash."
+    return 0
+  | "--help" :: _ | "-h" :: _ => usage "usage: no-lean --help"
+  | "--" :: files => batch files
+  | flag :: rest =>
+    if !isFlag flag then
+      if args.any isFlag then return ← usage s!"usage: {batchUsage}"
+      return ← batch args
+    let some cmd := commands.find? (·.flag == flag) | usage s!"unknown option: {flag}"
+    let status ← cmd.run rest
+    if status == 2 then return ← usage s!"usage: {cmd.usage}"
+    return status
+  | [] => usage s!"usage: {batchUsage}"
+
+def main (args : List String) : IO UInt32 := do
+  try dispatch args
+  catch e => reject s!"no-lean: {e}"

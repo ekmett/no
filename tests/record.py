@@ -13,6 +13,40 @@ files = []
 verdicts = []
 
 
+def check_cli(root):
+    def call(*args):
+        return subprocess.run([lean, *args], cwd=root, capture_output=True, text=True, timeout=10)
+
+    for flag in ("-h", "--help"):
+        help_text = call(flag)
+        assert help_text.returncode == 0 and not help_text.stderr
+        assert "--chu" in help_text.stdout and "--schedule" in help_text.stdout
+
+    # Even a readable plan named like an option must not turn a malformed
+    # command into a successful replay. An explicit separator selects files.
+    for name in ("--unknown", "--core"):
+        (root / name).write_text("NO-NAT-1 16\nv\nk 5\neq 0 1\n")
+    (root / "values").write_text("$values 5\n")
+    good = call("--", "--unknown", "values")
+    assert good.returncode == 0 and good.stdout.strip() == "accept B=16" and not good.stderr
+    for args in [(), ("--",), ("--help", "values"), ("--unknown", "values"),
+                 ("--core", "values", "./--unknown", "values"),
+                 ("./--unknown", "values", "--core", "values"),
+                 ("--schedule", "absent", "--bad"), ("--schedule", "--recursive"),
+                 ("--rule-tree", "absent", "red", "extra"),
+                 ("--link-signed", "8", "absent", "plan", "record", "graph", "extra")]:
+        p = call(*args)
+        assert p.returncode == 2 and not p.stdout and p.stderr, (args, p)
+
+    (root / "invalid").write_bytes(b"\xff")
+    for path in ("", "absent", "invalid"):
+        for args in [("--chu", path), ("--rule-tree", path, "red"),
+                     ("./--unknown", "values", "./--unknown", path)]:
+            p = call(*args)
+            assert p.returncode == 1 and not p.stdout and p.stderr, (args, p)
+            assert "uncaught exception" not in p.stderr, p
+
+
 def trial(plan, record, accept, bound=None):
     p, r = (root / f"{len(verdicts)}.{ext}" for ext in ("air", "values"))
     p.write_text(plan)
@@ -32,6 +66,7 @@ def trial(plan, record, accept, bound=None):
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
+    check_cli(root)
     matrix=root/"cases"
     def covered(text, expected):
         matrix.write_text(text)

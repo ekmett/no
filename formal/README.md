@@ -1081,9 +1081,14 @@ Build with `cd formal && lake build no-lean`. Run the resulting
 `.lake/build/bin/no-lean PLAN RECORD` on canonical ASCII files emitted
 by `no --air` and `no --air-witness`. It accepts one or more revisions
 in each record file and prints the public residual exponent on success.
-Additional plan and record pairs can be passed in the same invocation.
-Exit status 0 means all pairs passed, 1 indicates a rejection and 2
-indicates incorrect command syntax.
+Pass several plan and record pairs to check a batch. Use `--` before the
+batch if a filename starts with a dash. For a named command, use a path
+such as `./-plan`. Run `no-lean --help` to list the available commands.
+
+Exit status 0 means success, 1 indicates rejected evidence or a file
+error and 2 indicates incorrect command syntax. A batch prints one
+verdict per pair in order, including any `reject` lines. A file error
+reports the problem on stderr and prints no partial batch.
 
 [Record.lean](Record.lean) proves an equivalence between the executable
 Boolean check and a unique, bounded assignment satisfying every gate
