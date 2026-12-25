@@ -628,6 +628,7 @@ roots = [
   "ProjectionImage",
   "UnitEdge",
   "ResidualWalk",
+  "ResidualBuilder",
   "VariableScale",
   "SparseSupport",
   "WordSplit",

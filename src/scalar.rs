@@ -644,6 +644,71 @@ mod tests {
     }
 
     #[test]
+    fn fresh_results_start_at_their_original_writer() {
+        // The first call can allocate the output before the literal.
+        // The second can share the expression. The final call binds both
+        // head positions to one wire before its definition is visited.
+        for arg in ["_", "(K*K)"] {
+            let source = format!(
+                "%rule shift : X+1=Y -> next X Y.
+                      %rule fixed : square X (X*X).
+                      %rule all : next X Y -> next X Z -> square X X -> triple X Y Z.
+                      %query triple {arg} _ _."
+            );
+            with_graph(&source, |g, pool| {
+                let mut addition = false;
+                let mut square = false;
+                for (id, wire) in g.wires.iter().enumerate() {
+                    let Source::Result(k) = wire.source else {
+                        continue;
+                    };
+                    let Relation::Define(eq) = g.factors[k].relation else {
+                        panic!("expected a defining occurrence")
+                    };
+                    let [x, y, z] = eq.ports;
+                    addition |= eq.op == Op::Add;
+                    square |= eq.op == Op::Mul && x == y;
+                    assert_eq!(z, id);
+                    assert!(![x, y].contains(&id));
+                    assert_eq!(wire.incident.first(), Some(&k));
+                    assert_eq!(
+                        g.factors
+                            .iter()
+                            .position(|f| f.relation.ports().contains(&id)),
+                        Some(k)
+                    );
+                }
+                assert!(addition);
+                if arg != "_" {
+                    assert!(square);
+                }
+                // X*X=X remains a check even if X already has a writer.
+                let input = g.boundary[0];
+                assert!(g.factors.iter().enumerate().any(|(k, factor)| {
+                    matches!(factor.relation, Relation::Define(eq)
+                        if eq.op == Op::Mul && eq.ports == [input; 3])
+                        && !matches!(g.wires[input].source, Source::Result(j) if j == k)
+                }));
+                let choices = g.choices();
+                // Both named results must agree with X+1. Supplying the
+                // right sum alone cannot bypass the pre-bound square.
+                for n in 0..=2 {
+                    let x = if arg == "_" { n } else { n * n };
+                    let values = choices.iter().map(|&id| {
+                        let y = if g.boundary[1..].contains(&id) {
+                            x + 1
+                        } else {
+                            n
+                        };
+                        (id, Word::small(y))
+                    });
+                    assert_eq!(g.reconstruct(pool, values, 16).is_some(), x * x == x);
+                }
+            });
+        }
+    }
+
+    #[test]
     fn narrowing_residue_inputs_only_removes_product_bits() {
         fn exact(x: u64, y: u64) -> u64 {
             let mut z = 0;

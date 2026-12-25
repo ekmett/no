@@ -5067,10 +5067,19 @@ two original equalities before direct search. The optional check must
 preserve every assignment satisfying the original graph. It cannot add
 a witness or change the coordinates that own one.
 
-[ResidualExpansion.lean](ResidualExpansion.lean) derives the producer
-order when each result names its first incident occurrence, that
-occurrence defines it and its destination differs from both inputs.
-These are assumptions on lowering. Picking the latest producer from
+[ResidualBuilder.lean](ResidualBuilder.lean) starts with the empty
+graph and follows the [builder](../src/scalar.rs) after call expansion.
+A fresh ANF temporary follows its operands in the source node vector.
+Wire allocation can use a different order. In `X+1`, the builder can
+allocate the output before the literal. In either order the writer is
+the first factor incident on its output, which differs from both inputs.
+The inputs may coincide. Sharing reuses a wire across calls. A pre-bound
+destination adds an obligation and leaves any earlier writer in place.
+The proof takes expanded edits and the operand order from the front end.
+Case pins leave the original graph intact.
+
+[ResidualExpansion.lean](ResidualExpansion.lean) uses this first occurrence
+to order producers. Picking the latest producer from
 the [pending terms](ResidualBuffer.lean) coalesces both demands on its
 output. A zero pair earns no credit. Only an opaque terminal uses a
 signed coordinate in place of an original wire. The [credit
@@ -6104,6 +6113,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.MaskFold.bounded, spec and monotone](MaskFold.lean) | Folding to smaller powers of two bounds the number of active pairs and preserves all products. Narrowing the inputs can only remove output bits. | [Arithmetic rejection](../RELATIONS.md#rejecting-impossible-arithmetic-branches) |
 | [No.Separator.ProjectionImage.transfer_iff and Conditional.transfer](ProjectionImage.lean) | Forward transfer meets the current target with both ordered interval images and the residue test. A dense product can admit additional congruent residues. | [Forward projection](../src/scalar/projection.rs) |
 | [No.Separator.ProjectionImage.diagonalTransfer_iff and Conditional.diagonalTransfer](ProjectionImage.lean) | Two reads of one wire use the exact diagonal residue image, preserving every legal result in the current target. | [Repeated inputs](../src/scalar.rs) |
+| [No.Separator.Forms.Builder.first_use, posted_first and preserves](ResidualBuilder.lean) | Successful graph construction gives each result a distinct destination and its writer as the first incident factor. With covering bounds, the residual check keeps every original witness. | [Scoped calls and pre-bound destinations](../src/scalar.rs) |
 | [No.Separator.Forms.ordered_of_first_use and expand_ok](ResidualExpansion.lean) | Given fresh producers and exact signed labels, the two compacted rows hold for every original witness. Each active writer earns credit at most once. | [Row expansion](../src/scalar/forms.rs) |
 | [No.Separator.Forms.Projection.disjoint_ok and No.Separator.Forms.capped_work](ResidualComparison.lean) | An interval or divisibility contradiction excludes both equations holding together. Expansion, coordinate reads and comparison share a single component allowance. | [Shared affine forms](../src/scalar/forms.rs) |
 | [No.Separator.Forms.Quotient.certified and preserves](ResidualWalk.lean) | With covering input bounds and ordered producers, the signed walk and row check preserve every original witness. | [Signed coordinates](../src/scalar/quotient.rs) |
