@@ -301,6 +301,52 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(calls.replace("[red,blue]", "[blue,red]"))
     verify(source, graph, reject=True)
 
+    # The callback determines both erased types, even with no rows.
+    # A supplied first argument retains its own name under conversion.
+    typed = """%use relations.
+        idx : type = nat.
+        plus : nat -> nat -> nat -> type.
+        plusI : pi (0 k x : nat). plus k x (add k x).
+        %query map [1,2,3] (plus 10) _.
+        %query map {idx} [] (plus 10) _."""
+    source.write_text(typed)
+    assert run(no, source).splitlines() == [
+        "map {nat} {nat} [1, 2, 3] (plus 10) [11, 12, 13]",
+        "map {idx} {nat} [] (plus 10) []"]
+    verify(source, run(no, "--proof-graph", source))
+    source.write_text(typed.replace("{idx}", "{int}"))
+    run(no, "--proof-graph", source, reject=True)
+    source.write_text(calls.replace("map {nat} {colour}", "map"))
+    compile_proof(source, claims)
+    source.write_text("%use relations. %query append [1] [2] _.")
+    assert run(no, source).strip() == "unresolved"
+
+    # A nested function type can determine a repeated parameter only
+    # when both occurrences and the intervening grade agree.
+    nested = """higher : (nat -> nat) -> type.
+        task : {0 a : type} -> pi (0 f : (a -> a) -> type). type.
+        done : task {A} F.
+        %query task higher."""
+    source.write_text(nested)
+    assert run(no, source).strip() == "task {nat} higher"
+    compile_proof(source, run(no, "--proof", source))
+    for wrong in ("nat -> int", "nat -o nat"):
+        source.write_text(nested.replace("nat -> nat", wrong))
+        run(no, "--proof-graph", source, reject=True)
+
+    # A visible alias may name a private type. Inference cannot expose
+    # the underlying name when only the private spelling is available.
+    (root / "Hidden.no").write_text("secret : type.")
+    (root / "Calls.no").write_text("%import Hidden. key : type = Hidden::secret. "
+                                "named : key -> type. raw : Hidden::secret -> type.")
+    private = "%import Calls. %use relations. %query each [] Calls::"
+    source.write_text(private + "named.")
+    assert run(no, source).strip() == "each {Calls::key} [] Calls::named"
+    verify(source, run(no, "--proof-graph", source))
+    source.write_text(private + "raw.")
+    assert run(no, source).strip() == "unresolved"
+    run(no, "--proof-graph", source, reject=True)
+
     # Imported premises retain their declaration identities across
     # different library opening orders. No prelude rule can prove them.
     (root / "Shifts.no").write_text("""%use relations.
@@ -311,6 +357,15 @@ with tempfile.TemporaryDirectory() as tmp:
     header = "%import Shifts. %open Shifts. "
     uses = "%use relations. %use constraints. "
     tasks = "%query shift [3,4] _. %query each {list nat} [[1,_,3]] (permutation 3)."
+    source.write_text(header + uses + "%query map [1,2,3] (plus 10) _.")
+    assert run(no, source).strip() == "map {nat} {nat} [1, 2, 3] (Shifts::plus 10) [11, 12, 13]"
+    imported = compile_proof(source, run(no, "--proof", source))
+    source.write_text(header + "%use constraints. %use relations. %query map [1,2,3] (plus 10) _.")
+    verify(source, imported)
+    source.write_text("%import Shifts. " + uses + "%query map [1,2,3] (plus 10) _.")
+    verify(source, imported, reject=True)
+    source.write_text(header + uses + tasks.replace("each {list nat}", "each"))
+    verify(source, run(no, "--proof-graph", source))
     source.write_text(header + uses + tasks)
     graph = run(no, "--proof-graph", source)
     verify(source, graph)

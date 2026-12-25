@@ -80,6 +80,24 @@ Supplying the full application avoids that inference.
 Braces identify a supplied implicit parameter. Search-only predicates
 retain their original positional syntax.
 
+A named callback can also determine omitted type arguments. For example,
+
+```
+%use relations.
+plus : nat -> nat -> nat -> type.
+plusI : pi (0 k x : nat). plus k x (add k x).
+%query map [1,2,3] (plus 10) _.
+```
+
+The remaining type of `plus 10` is `nat -> nat -> type`. Matching it
+against the callback domain of `map` fixes both element types, even
+for empty lists. Search returns `map {nat} {nat} [1, 2, 3] (plus 10) [11, 12, 13]`.
+Written type arguments keep their spelling. Inference requires a
+closed match of the remaining products, including grades, with all
+inferred arguments expressible in the caller's scope. The LF checker
+still checks the complete application. Bare numerals alone do not fix
+an element type, so `append [1] [2] _` needs a type such as `{nat}`.
+
 ### Scalar arguments
 
 Direct scalar indices can be bare names. For `one = 1.` and

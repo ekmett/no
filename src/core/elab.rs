@@ -101,6 +101,45 @@ pub(crate) fn result_fields(
         }
         ty = e.k.subst(body, hole)?;
     }
+    match_fields(e, ty, expected, holes)
+}
+
+// Projection allocated these distinct markers at the root of a query.
+// Make only the omitted type parameters flexible for this one comparison.
+// The actual callback telescope must already be closed.
+pub(crate) fn callback_fields(
+    k: &mut Kernel,
+    names: &Scope,
+    goal: Id,
+    actual: Id,
+    markers: impl Iterator<Item = Id>,
+) -> Result<Vec<(Id, Id)>, String> {
+    if !k.fixed_under(actual, 0) {
+        return Ok(Vec::new());
+    }
+    let written = HashSet::new();
+    let mut e = Elab::new(k, &written, &[], None);
+    e.names = Some(names);
+    let mut holes = Vec::new();
+    for marker in markers {
+        e.holes.insert(
+            marker,
+            Hole {
+                depth: 0,
+                solution: None,
+            },
+        );
+        holes.push((marker, marker, TYPE));
+    }
+    match_fields(e, goal, actual, holes)
+}
+
+fn match_fields(
+    mut e: Elab<'_>,
+    ty: Id,
+    expected: Id,
+    holes: Vec<(usize, Id, Id)>,
+) -> Result<Vec<(usize, Id)>, String> {
     if holes.is_empty() || !e.compatible(ty, expected, 0)? {
         return Ok(Vec::new());
     }

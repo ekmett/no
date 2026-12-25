@@ -8,7 +8,7 @@ use super::{
 use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::scope::{visible, Scope};
 use crate::usage::Qty;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // A list shape gives the number of list layers and their leaf.
 // An earlier argument may determine the leaf only after search.
@@ -175,6 +175,7 @@ impl Frame<'_> {
             prefix: HashMap::new(),
             parameters: HashMap::new(),
             erased: HashSet::new(),
+            omitted_types: HashSet::new(),
             conditional: claim.is_some(),
             actual: claim
                 .map(|id| HashMap::from([(root, id)]))
@@ -202,6 +203,7 @@ struct Projection<'a, 'b> {
     prefix: HashMap<Id, Prior>,
     parameters: HashMap<Id, (Id, usize)>,
     erased: HashSet<Id>,
+    omitted_types: HashSet<Id>,
     conditional: bool,
     actual: HashMap<Id, Id>,
     observed: HashMap<(Id, usize), Id>,
@@ -561,6 +563,72 @@ impl Projection<'_, '_> {
         Ok(true)
     }
 
+    // A rigid partial application can expose a function type mentioning
+    // earlier erased parameters. Use the original remaining telescope.
+    // Only holes in the expected type are flexible.
+    fn callback(&mut self, actual: Id, expected: Id) -> Result<(), String> {
+        let mut wanted = BTreeSet::new();
+        let mut prior = BTreeSet::new();
+        crate::elab::any_symbol(self.k, expected, &mut |m| {
+            if self.omitted_types.contains(&m) {
+                wanted.insert(m);
+            } else {
+                prior.insert(m);
+            }
+            false
+        })?;
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        if !self.k.fixed_under(actual, 0) {
+            crate::elab::any_symbol(self.k, actual, &mut |m| {
+                prior.insert(m);
+                false
+            })?;
+        }
+        let mut bindings = Vec::new();
+        for marker in prior {
+            let Some(value) = self.force(marker)? else {
+                return Ok(());
+            };
+            bindings.push((marker, value));
+        }
+        let mark = self.k.mark();
+        let count = wanted.len();
+        let result = (|| {
+            let (actual, goal) = if bindings.is_empty() {
+                (actual, expected)
+            } else {
+                (
+                    crate::elab::instantiate_domain(self.k, actual, &bindings)?,
+                    crate::elab::instantiate_domain(self.k, expected, &bindings)?,
+                )
+            };
+            crate::elab::callback_fields(self.k, self.scope, goal, actual, wanted.into_iter())
+        })();
+        let Ok(fields) = result else {
+            self.k.discard_failed(mark);
+            self.k.tick()?;
+            return Ok(());
+        };
+        if fields.len() != count {
+            return Ok(());
+        }
+        let mut inferred = Vec::new();
+        for (marker, value) in fields {
+            if !self.k.fixed_under(value, 0) {
+                return Ok(());
+            }
+            let Some(field) = self.field(value, 0)? else {
+                return Ok(());
+            };
+            let (slot, i) = self.parameters[&marker];
+            inferred.push((slot, i, field));
+        }
+        self.result.inferred.extend(inferred);
+        Ok(())
+    }
+
     // A checked child with result F actual inhabits F expected only
     // when their indices agree. Descend through common free constructor
     // heads. Flexible applications and unsolved computations stay opaque.
@@ -745,15 +813,20 @@ impl Projection<'_, '_> {
                         }
                     }
                     let ty = head.map(|h| self.k.constant_type(h));
-                    let goal = if slot != root
-                        && head.is_some()
-                        && (!self.erased.is_empty()
-                            || self.signatures.fields[name].implicit.contains(&true))
-                    {
-                        self.domain(expected, lists)?.filter(|&t| {
-                            matches!(self.k.node(t), Node::App(..))
-                                && self.k.rigid_head(t).is_some()
-                        })
+                    let goal = if slot != root && head.is_some() {
+                        let implicit = &self.signatures.fields[name].implicit;
+                        let indices = !self.erased.is_empty() || implicit.contains(&true);
+                        let callback = !self.omitted_types.is_empty() && implicit.len() > count;
+                        if indices || callback {
+                            self.domain(expected, lists)?
+                                .filter(|&t| match self.k.node(t) {
+                                    Node::App(..) => indices && self.k.rigid_head(t).is_some(),
+                                    Node::Pi(..) => callback && !self.k.fixed_under(t, 0),
+                                    _ => false,
+                                })
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     };
@@ -768,7 +841,9 @@ impl Projection<'_, '_> {
             let count = fields.map_or(args.len(), Vec::len);
             if i == count {
                 if let (Some(result), Some(expected)) = (ty, goal) {
-                    if !self.erased.is_empty() {
+                    if matches!(self.k.node(expected), Node::Pi(..)) {
+                        self.callback(result, expected)?;
+                    } else if !self.erased.is_empty() {
                         self.index_equations(result, expected)?;
                     }
                 }
@@ -819,7 +894,9 @@ impl Projection<'_, '_> {
                         && supplied.is_none_or(|x| matches!(self.frame.nodes[x], Term::Free))
                     {
                         let ty = self.k.whnf(domain)?;
-                        if self.k.rigid_head(ty).is_some() {
+                        if ty == TYPE && supplied.is_none() {
+                            self.omitted_types.insert(marker);
+                        } else if self.k.rigid_head(ty).is_some() {
                             self.erased.insert(marker);
                         }
                     }
