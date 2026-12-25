@@ -9,7 +9,7 @@ repo = Path(__file__).resolve().parents[1]
 if sys.argv[2:] == ["--stdin"]:
     cases = sys.stdin.read()
 else:
-    subprocess.run(["lake", "build", "Totality"], cwd=repo/"formal", check=True,
+    subprocess.run(["lake", "build", "Adequacy"], cwd=repo/"formal", check=True,
                    stdout=subprocess.DEVNULL)
     cases = subprocess.check_output(
         ["lake", "env", "lean", "-DwarningAsError=true", "--run", "StlcCases.lean"],
@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as root:
         start, end = original.split("input : tm = ")
         rules = end.split(".",1)[1].split("%synth typed")[0]
         for row in cases.splitlines():
-            expr, ev, pres, result = row.split("\t")
+            expr, typing, ev, pres, result = row.split("\t")
             digit = int(result.removeprefix("ofLit {").removesuffix("}"))
             value = f"(lit {digit})"
             head = start + "input : tm = "+expr+"."+rules
@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory() as root:
             got = subprocess.check_output([no,"--proof",claim],text=True,timeout=15)
             lines = got.splitlines()
             assert len(lines) == 3 and lines[1] == f"result = {ev}.", (row,got)
+            assert lines[0] == f"typed = {typing}.", (row,got)
             assert lines[2] == (f"%check {pres} : pres {{input}} {{lit {digit}}} {{base}} "
                                 f"result typed ({result})."), (row,got)
             proof.write_text(got)

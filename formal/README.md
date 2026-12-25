@@ -145,9 +145,14 @@ occurrence per bound variable, using the exact occurrence count for substituting
 [StlcUsage.lean](StlcUsage.lean) proves that the output typing preserves
 the exact residual across all starting budgets of the linear context.
 `unique` proves determinism of evaluation even on untyped terms.
-These claims assume a supplied evaluation. The proof uses explicit
-de Bruijn syntax and does not establish adequacy of the higher-order
-encoding, world checking or a general totality algorithm.
+These claims assume a supplied evaluation.
+[Hoas.lean](Hoas.lean) relates the term indices to the canonical
+higher-order signature. [Adequacy.lean](Adequacy.lean) reconstructs
+the source typing derivation from the explicit constructor tree and
+proves preservation for this representation, including the linear
+residual. These proofs assume the canonical grammar. The production
+parser, normalization of arbitrary LF expressions, world checking
+and general totality remain separate obligations.
 
 [Six generated inputs](StlcCases.lean) exercise this function against
 both example signatures. [The comparison](../tests/stlc.py) checks the
@@ -367,6 +372,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Coverage.branches_iff and all_cases](CoverageMatrix.lean) | The independent matrix checker covers every simultaneous constructor choice and every assignment satisfying its index constraints. | [Coverage projection](../TWELF.md#input-coverage) |
 | [No.Coverage.sound and head_coverage](Coverage.lean) | A checked index refinement covers all satisfying instances of that symbolic row. Matching STLC derivations have compatible outer heads. | [Direct input coverage](../src/coverage.rs) |
 | [No.Modes.valid_clause and schedule](Modes.lean) | Known inputs and previously observed outputs determine the next call's inputs up to conversion. The pattern model assumes the stated constructor cancellation laws. | [Mode checker](../src/modes.rs) |
+| [No.Stlc.Hoas.run_iff and beta_index](Hoas.lean) | Object evaluation agrees with the canonical LF rules and object substitution corresponds to LF beta reduction. | [Higher-order signature](../examples/stlc.no) |
+| [No.Stlc.Hoas.typed_iff and linear_preservation](Adequacy.lean) | Canonical typing reconstructs a de Bruijn typing. The result retains exactly the same live LF hypotheses. | [Generated syntax and proofs](StlcCases.lean) |
 | [No.Stlc.Hoas.verified](HoasUsage.lean) | Replacing each object variable by an erased term and a linear typing hypothesis preserves the resource trace and residual of the scheduled result. | [Open typing examples](../examples/linear-stlc.no) |
 | [No.Totality.total and No.Stlc.Schedule.complete_linear](Totality.lean) | An interpreter for covered, decreasing rule trees with justified outputs succeeds at sufficient depth. The STLC instance preserves exact linear residuals. | [Typed rule trees](../TWELF.md#totality-of-a-typed-rule-tree) |
 | [No.Stlc.Of.open_iff and open_preservation](StlcUsage.lean) | The open checker consumes exactly the free occurrences. Preservation returns a certificate with the same residual. | [Linear STLC](../examples/linear-stlc.no) |

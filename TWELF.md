@@ -83,8 +83,25 @@ uses proof index `2*i`. The checker still sees exactly `i` younger
 linear hypotheses. The projection proves the same residual theorem
 for this doubled telescope. The [open examples](examples/linear-stlc.no)
 use `hf` under another lambda and keep `hy` for a later premise.
-Erased indices do not contribute to this resource projection. A
-separate adequacy theorem for LF typing and conversion is still needed.
+Erased indices do not contribute to this resource projection.
+
+### Adequacy for the canonical signatures
+
+[Hoas.lean](formal/Hoas.lean) distinguishes object application from LF
+application of the constructors. It shows that LF beta reduction of
+`F V` implements capture-avoiding object substitution, and reflects and
+preserves evaluation on the image of the encoding. [Adequacy.lean](formal/Adequacy.lean)
+proves that the canonical explicit typing trees are precisely the images
+of de Bruijn derivations, with hidden indices represented in the judgment.
+The encoding reflects equality on typed terms. The linear theorem starts
+from a canonical HOAS typing and evaluation, and produces an output typing
+with the very same residual set of LF levels.
+
+These results fix the grammar of constructors and assume canonical forms.
+Relating No's entire LF signature, elaboration and normalization to this
+grammar remains open. The [comparison](tests/stlc.py) generates LF input
+syntax from the Lean encoding, then compares the complete explicit typing,
+evaluation and preservation trees and replays them in No.
 
 ## What runs today
 
