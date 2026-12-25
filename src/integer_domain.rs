@@ -202,7 +202,7 @@ impl Domain {
         self.upper(p, cap);
     }
 
-    fn negated_bounds(&self, p: &mut Pool) -> Self {
+    pub(super) fn negated_bounds(&self, p: &mut Pool) -> Self {
         Self {
             low: self.high.map(|x| negate(p, x)),
             high: self.low.map(|x| negate(p, x)),

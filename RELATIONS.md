@@ -1726,6 +1726,37 @@ equation. The [coverage laws](formal/LateSupply.lean) justify
 the zero test and the chosen finite source coordinates. They do
 not prescribe the internal order of temporary assignments.
 
+### Bounding the work after a finite choice
+
+A quadratic bound can also supply a seed for a higher-degree
+test. For example, `2x(x+2) < 30` limits `x` to seven integers.
+The ordinary solver can compute `y = x³` and check `y < 2` at
+each one. It never needs to invert the cubic.
+
+For a residual beyond the quadratic representation, the
+[interval check](src/solver/magnitude.rs) starts from one
+proposed input and the literal slots. Its first and last legal
+values enclose the seed. The same original-port walk now bounds
+each newly determined slot by signed interval arithmetic. It
+checks the existing limb limit on both endpoints and separately
+on the right-hand side of every equation. A small prebound output
+or a later cancellation cannot excuse a large intermediate.
+
+Each supplying equation leaves all its ports known, so it can
+supply at most one fresh slot. Requiring exactly as many equations
+touching unassigned slots as there are slots to fill excludes
+competing writes, including on branches that fail. A product can
+be inverted here only with a nonzero literal or a nonzero seed.
+The check pays one final visit per equation in addition to the
+queue work. A failed size or ownership check leaves the branch
+unresolved. Success authorizes one ordinary choice and retains
+every guard for replay.
+
+[DirectedBounds.lean](formal/DirectedBounds.lean) checks the
+interval transfers and the final computation bounds.
+[ProducerOwnership.lean](formal/ProducerOwnership.lean) relates
+the count to the distinct supplying equations.
+
 ### Rejecting impossible arithmetic branches
 
 Before splitting a finite domain, plain depth-first search can
