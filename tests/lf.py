@@ -383,24 +383,42 @@ run(f"%check decide : not (lt {wide+1} {wide}).")
 print("Refutation: independent terms, checked search, scope, witness quantity and polarity passed")
 
 law = (examples / "compiler.no").read_text()
-assert "ok run" in run(law)
+assert run(law + """
+tree = bin (bin (num 1) (num 2)) (num 3).
+caller = push 99 empty.
+suffix = push_op 4 (add_op halt).
+%check executeOK tree suffix caller :
+  eq state (observe suffix caller (jit (seal tree))) (ready (push 10 caller)).
+%check executeOK tree (add_op halt) caller :
+  eq state (observe (add_op halt) caller (jit (seal tree))) (ready (push 105 empty)).
+%check executeOK tree (add_op suffix) empty :
+  eq state (observe (add_op suffix) empty (jit (seal tree))) underflow.
+%check refl state underflow : eq state (run (add_op suffix) empty) underflow.
+%check reflects tree (num 6) (compilerOK tree) : same tree (num 6).
+%check preserves (bin (num 20) (num 22)) (bin (num 22) (num 20)) (refl nat 42) :
+  equivalent (plus (lit 20) (lit 22)) (plus (lit 22) (lit 20)).
+%norm observe suffix caller (jit (seal tree)) : state.
+%norm observe (add_op suffix) empty (jit (seal tree)) : state.
+""")[-2:] == ["ok %norm = (ready ((push 10) ((push 99) empty)))", "ok %norm = underflow"]
 run(law.replace("=> x (y (add_op k))", "=> y (x (add_op k))"), "type mismatch")
-run(law.replace("fst (hx (y (add_op k))", "fst (hy (x (add_op k))"), "unavailable at this occurrence")
+run(law.replace("(hy (add_op k) (push m s))", "(hx (add_op k) (push m s))"), "unavailable")
 run(law.replace("x (y (add_op k))", "x (y k)"), "type mismatch")
-run(law.replace("correct 42 sample", "correct 43 sample"), "type mismatch")
-run(law.replace("push_op 20 (push_op 22", "push_op 22 (push_op 20"), "type mismatch")
+run(law.replace("push (add m n) rest", "push (mul m n) rest"), "type mismatch")
+run(law.replace("=> underflow", "=> ready empty", 1), "type mismatch")
+run(law + "bad : correct 43 (lit 42) = literal 42.", "type mismatch")
+run(law + "leak = lift block equivalent code (c => c halt) (x y h => h halt empty).",
+    "type mismatch")
 source = (examples / "machine.no").read_text()
 assert run(source)[-1].endswith("[10, 99]")
 compiler = source.split("%query commute")[0]
 
 
-def certificate(tree):
+def encode(tree):
     if len(tree) == 1:
-        n = tree[0]
-        return n, f"(lit {n})", f"(literal {n})"
-    m, x, hx = certificate(tree[0])
-    n, y, hy = certificate(tree[1])
-    return m + n, f"(plus {x} {y})", f"(sum {m} {n} {x} {y} {hx} {hy})"
+        return f"(num {tree[0]})", tree[0]
+    x, m = encode(tree[0])
+    y, n = encode(tree[1])
+    return f"(bin {x} {y})", m + n
 
 
 def instructions(code):
@@ -410,8 +428,8 @@ def instructions(code):
     return k
 
 
-# Compile with No. Independently derive a simulation term from the input
-# tree, then require its conclusion to mention precisely the emitted code.
+# Pin the proof producer to the code emitted by the list machine and the
+# source result calculated independently. The LF checker checks both folds.
 rng = random.Random(2026)
 trees = [[[wide], [wide]], [[0], [0]], [7]]
 for size in range(2, 10):
@@ -420,21 +438,16 @@ for size in range(2, 10):
         j = rng.randrange(len(leaves) - 1)
         leaves[j:j+2] = [leaves[j:j+2]]
     trees.append(leaves[0])
+queries = []
 for tree in trees:
-    m, block, evidence = certificate(tree)
+    expr, m = encode(tree)
     answer = run(compiler + f"%query commute {tree} [] [] _ _.")
     rest = answer[0].removeprefix(f"commute {tree} [] [] ")
     code, result = rest.rsplit(" ", 1)
-    code = ast.literal_eval(code)
     assert ast.literal_eval(result) == [m]
-    out = f"(push {m} empty)"
-    proof = f"""
-      generated : correct {m} {block} = {evidence}.
-      %check fst (generated halt empty {out}) (done {out}) :
-            exec {instructions(code)} empty {out}.
-    """
-    assert run(law + proof)[-1] == "ok %check"
-print(f"Compiler: {len(trees)} emitted blocks checked, including spills and nontrivial trees")
+    target = instructions(ast.literal_eval(code))
+    queries.append(f"%query compile (compiled {expr} {target} {m}) _.")
+
 producer = (examples / "certify.no").read_text()
 cert_flags = ("--certify", examples / "compiler.no")
 
@@ -445,33 +458,34 @@ def certify(text, reject=None):
 
 checks = certify(producer)
 assert len(checks) == 2
-assert checks[0].endswith(": (agrees (bin (num 20) (num 22)) (push_op 20 (push_op 22 (add_op halt))) 42).")
+assert checks[0].endswith(": (compiled (bin (num 20) (num 22)) (push_op 20 (push_op 22 (add_op halt))) 42).")
 assert run(law + "\n".join(checks))[-2:] == ["ok %check", "ok %check"]
-run(law + checks[0].replace(": (agrees (bin (num 20)", ": (agrees (bin (num 21)"), "type mismatch")
+run(law + checks[0].replace(": (compiled (bin (num 20)", ": (compiled (bin (num 21)"), "type mismatch")
 run(law + checks[0].replace(" 42).", " 52)."), "type mismatch")
 certify(producer.replace("emit F (add_op K) Tail", "emit F K Tail"), "type mismatch")
-certify(producer.replace("evalNum N", "evalNum 0"), "type mismatch")
+certify(producer.replace("emit F (add_op K) Tail N -> emit E",
+                         "emit E (add_op K) Tail N -> emit F"), "type mismatch")
+certify(producer.replace("R = M + N", "R = M * N"), "type mismatch")
 certify(producer.replace("%query compile", "%query all compile"), "single answer")
-certify(producer + "%query compile (agrees (num 5) _ 6) _.", "no ground")
+certify(producer + "%query compile (compiled (num 5) _ 6) _.", "no ground")
 certify("%rule invalid : test nat (-1). %query test _ _.","expected nat, inferred int")
 certify("%rule invalid : test nat [1]. %query test _ _.","ground LF")
 run(producer,"budget", flags=(*cert_flags, "--steps", "1"))
 assert certify("%rule neg : test (not (lt 3 1)) decide. %query test _ _.") == [
     "%check decide : (not (lt 3 1))."]
 
+# An offer for the weaker claim can use the very same reversed pushes.
+swapped, = certify("""
+%rule swap : test (agrees (bin (num 20) (num 22)) (push_op 22 (push_op 20 (add_op halt))) 42)
+                  (offer (refl nat 42) (finish 42 (lit 42) (literal 42))).
+%query test _ _.
+""")
+assert run(law + swapped)[-1] == "ok %check"
 
-def encode(t):
-    if len(t) == 1:
-        return f"(num {t[0]})"
-    return f"(bin {encode(t[0])} {encode(t[1])})"
-
-
-for tree in trees:
-    expr = encode(tree)
-    n = certificate(tree)[0]
-    program = producer.split("%query compile")[0] + f"%query compile (agrees {expr} _ {n}) _."
-    claim, = certify(program)
-    assert run(law + claim)[-1] == "ok %check"
+claims = certify(producer.split("%query compile")[0] + "\n".join(queries))
+assert len(claims) == len(trees)
+assert run(law + "\n".join(claims))[-len(trees):] == ["ok %check"] * len(trees)
+print(f"Compiler: {len(trees)} emitted blocks, caller stacks, underflow and quotient observations checked")
 print("Relational proof terms: checked on emission, replayed and mutation-tested")
 assert run("answer = add 40 2. %check answer : nat.") == ["ok answer", "ok %check"]
 assert run("alpha = nat. id : alpha -o alpha = x => x. %check id 1 : alpha.")[-1] == "ok %check"

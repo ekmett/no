@@ -48,7 +48,9 @@ The LF law establishes equivalence of the predicates. The implementation
 of domain filtering, completeness of search and the CPU execution of the
 propagator remain outside that proof. The independent ground check uses
 the original definition. This is load-time selection of a compiled routine.
-Machine code generation and behavioral reflection remain future work.
+The [stack compiler](LF.md#compiler-experiment) separately checks which
+observations its evaluator preserves. Extending this argument to the
+propagator and generating native code remain open.
 
 ## What can change
 

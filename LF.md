@@ -1120,28 +1120,38 @@ parts of the goal you care about in the query. The output displays the
 entire claim, including any slots the solver filled.
 
 ```sh
-no --certify examples/compiler.no examples/certify.no > claims.no
-cat examples/compiler.no claims.no > replay.no
-no replay.no
+d=$(mktemp -d)
+no --certify examples/compiler.no examples/certify.no > "$d/claims.no"
+cat examples/compiler.no - > "$d/expected.no" <<'EOF'
+%query compiled (bin (num 20) (num 22)) C N.
+%query compiled (bin (bin (num 1) (num 2)) (num 3)) C N.
+EOF
+no-check --verify-proof "$d/claims.no" "$d/expected.no"
 ```
 
 The checker validates the supplied signature and checks every generated
 claim before printing any. This mode requests one ground answer per query.
 A rejected term ends the run with exit status 2. Use the same trusted
-signature when replaying the printed claims.
+signature when replaying the printed claims. The verifier supplies both
+source trees independently and leaves the code and result open.
 
 [The proof producer](examples/certify.no) uses ordinary relational
 clauses. Applications such as `num 20` retain their LF syntax.
 `offer x y` becomes an additive pair. This restricted translation accepts
 numeric literals and applications. Only the signature can introduce
-assumptions. For the first tree it checks the conclusion
+assumptions. The first claim is
 
 ```
-agrees (bin (num 20) (num 22)) (push_op 20 (push_op 22 (add_op halt))) 42
+%check (certificate (bin (num 20) (num 22))) :
+  (compiled (bin (num 20) (num 22)) (push_op 20 (push_op 22 (add_op halt))) 42).
 ```
 
-Unfolding `agrees` gives the additive pair of a source evaluation derivation
-and a machine execution derivation. Both have the same result index.
+`certificate` instantiates a [compiler theorem](#compiler-experiment)
+at the input alone. Conversion compares the emitted code to `compile e halt`
+and the claimed number to `denote e`. The `compiled` claim pairs exact
+instruction equality with `agrees`, which states that the source evaluates
+to that number and the code pushes it on **every** starting stack.
+Swapping the pushes still satisfies `agrees` but fails `compiled`.
 
 ## Refinement and behavioral quotients
 
@@ -1216,35 +1226,52 @@ or a metatheorem for the extended kernel.
 
 ## Compiler experiment
 
-[The relational compiler](examples/machine.no) evaluates expression
-trees, emits stack instructions and runs them with arbitrary trailing code.
-[The LF development](examples/compiler.no) specifies execution of push_op and
-add_op by introduction and inversion rules. Its central family, in mathematical
-notation, is
+[The stack compiler](examples/compiler.no) has two folds over expression
+trees. `denote` evaluates the tree. `compile` emits a block that prepends
+instructions to a caller's code. A separate fold over that code runs
+`push_op`, `add_op` and `halt`. The result is either `ready` with the entire
+stack or `underflow` if an addition lacks two operands. By induction on
+code, `stuck` proves that no later instruction can clear a fault.
+
+The calling convention returns one natural on the caller's stack.
+`compilerOK` proves the following equality for every expression `e`,
+continuation `k` and initial stack `s`.
 
 ```
-correct n c =
-  for every continuation k, initial stack s and result stack r,
-    exec k (push n s) r  <-->  exec (c k) s r
+run (compile e k) s  =  run k (push (denote e) s)
 ```
 
-Here the two directions form an additive pair of linear maps. The proof of
-`sum` composes the hypotheses for both subtrees with the add_op rules. Its
-inverse direction recovers the continuation derivation from one for the
-compiled block. The two maps concern evaluation evidence. Neither uses a
-classical negation principle.
+The induction step runs the left subtree with the right subtree and
+`add_op k` as its continuation. The right subtree starts with the left
+result on the stack. Each hypothesis is used once. The evaluator reduces
+the final addition by conversion. Setting `k` to `halt` gives `finish`.
+For a successful result `r`, `simulation` transports evidence between
+`exec k (push n s) r` and `exec (c k) s r` in either direction given
+`correct n c`. The equality also covers continuations that underflow.
 
-[The tests](tests/lf.py) run the relational compiler, construct LF proof
-terms from the source trees, and check that their types describe the emitted
-instructions and final stacks. Substituting swapped instructions can preserve
-the numeric answer but fails this check. The proof combinators quantify over
-the continuation and stack. The connection to the relational implementation
-is currently tested on concrete inputs. The LF signature supplies the
-machine rules as assumptions.
+For example, evaluating `(1 + 2) + 3` above the caller's 99 leaves 6 on
+top. A continuation that pushes 4 and adds returns the stack `[10, 99]`.
+A continuation that immediately adds returns `[105]`. The same immediate
+addition underflows if the caller started with an empty stack.
+
+Two blocks are `equivalent` when all callers observe equal resulting
+states. `preserves` proves this for any two trees with equal denotations.
+Conversely, `reflects` needs only the observation at `halt` and `empty`.
+Each compiled block then returns a singleton, so reading the top recovers
+the source value. `preserves` justifies lifting compilation through both
+quotients. The resulting `executeOK` proves the same calling convention
+for `observe k s (jit (seal e))`. Instruction traces and costs are outside
+this observation relation.
+
+[The tests](tests/lf.py) compare the [relational compiler](examples/machine.no)
+with the [proof producer](examples/certify.no) on concrete trees.
+[Standalone replay](tests/explicit.py) checks both text and compiled
+proof graphs. The universal theorem covers the No definitions. Each
+relational output requires its own certificate.
 
 The continuation law follows [Bahr and Hutton](https://people.cs.nott.ac.uk/pszgmh/ccc.pdf).
-The longer-term aim is to use it as the respectfulness proof for a compiler
-on code quotiented by observable evaluation, as in [Elkins's talk](https://www.youtube.com/watch?v=ljpE7NOb2Qg&t=1596s).
+For compilation through behavioral quotients see
+[Elkins's talk](https://www.youtube.com/watch?v=ljpE7NOb2Qg&t=1596s).
 
 ## Remaining work
 
@@ -1252,8 +1279,8 @@ on code quotiented by observable evaluation, as in [Elkins's talk](https://www.y
   the proof and refutation interpretation of the multiplicative connectives.
 - Extend the reflection example to open code, effects and divergence.
   Specify the observations preserved by each target.
-- Connect the compiler to a target evaluator with a checked calling convention.
-  There is no native JIT yet.
+- Relate a native backend to the checked stack evaluator. There is no
+  native JIT yet.
 - Arithmetize certificate checking for a general STARK backend. The current
   [backends](PROOFS.md) cover bounded natural arithmetic, arrow and additive
   inhabitation and ordered short synthesis.

@@ -1,66 +1,146 @@
-# Machine specification. Exec takes code, initial stack and final stack.
-stack : type.
-empty : stack.
-push : nat -o stack -o stack.
-code : type.
-halt : code.
-push_op : nat -o code -o code.
-add_op : code -o code.
-exec : code -> stack -> stack -> type.
+%use foundation.
 
-done : pi (0 s : stack). exec halt s s.
-pushI : pi (0 n : nat) (0 k : code) (0 s : stack) (0 r : stack).
-  exec k (push n s) r -o exec (push_op n k) s r.
-pushE : pi (0 n : nat) (0 k : code) (0 s : stack) (0 r : stack).
-  exec (push_op n k) s r -o exec k (push n s) r.
-addI : pi (0 m : nat) (0 n : nat) (0 k : code) (0 s : stack) (0 r : stack).
-  exec k (push (add m n) s) r -o exec (add_op k) (push n (push m s)) r.
-addE : pi (0 m : nat) (0 n : nat) (0 k : code) (0 s : stack) (0 r : stack).
-  exec (add_op k) (push n (push m s)) r -o exec k (push (add m n) s) r.
+# A program runs from left to right. Its result is the whole stack or
+# underflow. Numbers are unrestricted so a fault can discard an operand.
+%data stack : type where
+  empty : stack.
+  push : nat -> stack -o stack.
+%end.
+%data code : type where
+  halt : code.
+  push_op : nat -> code -o code.
+  add_op : code -o code.
+%end.
+%data state : type where
+  ready : stack -o state.
+  underflow : state.
+%end.
 
-# A compiled expression prepends instructions to any continuation.
+pushStep : nat -> state -o state = n u => case u of
+  | ready s => ready (push n s)
+  | underflow => underflow
+end.
+addStep : state -o state = u => case u of
+  | ready s => case s of
+    | empty => underflow
+    | push n t => case t of
+      | empty => underflow
+      | push m rest => ready (push (add m n) rest)
+    end
+  end
+  | underflow => underflow
+end.
+machine : code -o state -o state = c =>
+  code_ind (t => state -o state) c
+    <u => u, <n k next u => next (pushStep n u), k next u => next (addStep u)>>.
+run : code -o stack -o state = c s => machine c (ready s).
+stuck : pi (1 c : code). eq state (machine c underflow) underflow =
+  c => code_ind (t => eq state (machine t underflow) underflow) c
+    <refl state underflow, <n k ih => ih, k ih => ih>>.
+
+# A block prepends instructions to a caller's continuation.
 block : type = code -o code.
-lit : nat -o block = n k => push_op n k.
+lit : nat -> block = n k => push_op n k.
 plus : block -o block -o block = x y k => x (y (add_op k)).
 
-# An additive choice of forward and inverse simulations. Each direction
-# transports one derivation. The state and code indices are erased.
+# Returning n means pushing it on any caller stack, then resuming k.
 correct : nat -> block -> type = n c =>
-  pi (0 k : code) (0 s : stack) (0 r : stack).
-    (exec k (push n s) r -o exec (c k) s r) &
-    (exec (c k) s r -o exec k (push n s) r).
+  pi (0 k : code) (0 s : stack).
+    eq state (run (c k) s) (run k (push n s)).
 
 literal : pi (0 n : nat). correct n (lit n) =
-  n k s r => <pushI n k s r, pushE n k s r>.
+  n k s => refl state (run k (push n s)).
 
-sum : pi (0 m : nat) (0 n : nat) (0 x : block) (0 y : block).
+sum : pi (0 m n : nat) (0 x y : block).
   correct m x -o correct n y -o correct (add m n) (plus x y) =
-  m n x y hx hy k s r =>
-    <h => fst (hx (y (add_op k)) s r)
-                (fst (hy (add_op k) (push m s) r) (addI m n k s r h)),
-     h => addE m n k s r
-                (snd (hy (add_op k) (push m s) r)
-                  (snd (hx (y (add_op k)) s r) h))>.
+  m n x y hx hy k s =>
+    trans state (run (plus x y k) s)
+      (run (y (add_op k)) (push m s)) (run k (push (add m n) s))
+      (hx (y (add_op k)) s) (hy (add_op k) (push m s)).
 
-# A concrete instantiation. The executable compiler uses the same interface.
-sample : block = plus (lit 20) (lit 22).
-certificate : correct 42 sample =
-    sum 20 22 (lit 20) (lit 22) (literal 20) (literal 22).
-run : exec (push_op 20 (push_op 22 (add_op halt))) empty (push 42 empty) =
-    fst (certificate halt empty (push 42 empty)) (done (push 42 empty)).
+%data expr : type where
+  num : nat -> expr.
+  bin : expr -o expr -o expr.
+%end.
+denote : expr -o nat = e =>
+  expr_ind (t => nat) e <n => n, x y => add>.
+compile : expr -o block = e =>
+  expr_ind (t => block) e <lit, x y => plus>.
+compilerOK : pi (1 e : expr). correct (denote e) (compile e) =
+  e => expr_ind (t => correct (denote t) (compile t)) e
+    <n => literal n, x y => sum (denote x) (denote y) (compile x) (compile y)>.
 
-# Specialize the forward simulation to halt and the empty stack.
-finish : pi (0 n : nat) (0 c : block).
-    correct n c -o exec (c halt) empty (push n empty) =
-    n c h => fst (h halt empty (push n empty)) (done (push n empty)).
+# Transport a successful execution in either direction.
+exec : code -> stack -> stack -> type =
+  c s r => eq state (run c s) (ready r).
+simulation : pi (0 n : nat) (0 c : block). correct n c -o
+  pi (0 k : code) (0 s r : stack).
+    (exec k (push n s) r -o exec (c k) s r) &
+    (exec (c k) s r -o exec k (push n s) r) =
+  n c h k s r =>
+    <trans state (run (c k) s) (run k (push n s)) (ready r) (h k s),
+     trans state (run k (push n s)) (run (c k) s) (ready r)
+       (sym state (run (c k) s) (run k (push n s)) (h k s))>.
 
-# Source semantics. The certificate offers either big-step derivation.
-expr : type.
-num : nat -o expr.
-bin : expr -o expr -o expr.
-eval : expr -> nat -> type.
-evalNum : pi (0 n : nat). eval (num n) n.
-evalBin : pi (0 e : expr) (0 f : expr) (0 m : nat) (0 n : nat).
-  eval e m -o eval f n -o eval (bin e f) (add m n).
+finish : pi (0 n : nat) (0 c : block). correct n c -o
+    pi (0 s : stack). exec (c halt) s (push n s) =
+  n c h => h halt.
+
+# A producer instantiates this theorem at a closed input. Conversion
+# compares its claimed code and number with the two independent folds.
 agrees : expr -> code -> nat -> type =
-  e c n => eval e n & exec c empty (push n empty).
+  e c n => eq nat (denote e) n & (pi (0 s : stack). exec c s (push n s)).
+compiled : expr -> code -> nat -> type =
+  e c n => eq code (compile e halt) c & agrees e c n.
+certificate : pi (w e : expr). compiled e (compile e halt) (denote e) =
+  e => <refl code (compile e halt),
+        <refl nat (denote e), finish (denote e) (compile e) (compilerOK e)>>.
+
+# Callers observe the whole resulting state at any continuation and stack.
+equivalent : block -> block -> type = x y =>
+  pi (0 k : code) (0 s : stack).
+    eq state (run (x k) s) (run (y k) s).
+
+# Any two implementations of this convention can replace one another.
+interchange : pi (0 n : nat) (0 x y : block).
+    correct n x -o correct n y -o equivalent x y =
+  n x y hx hy k s =>
+    trans state (run (x k) s) (run k (push n s)) (run (y k) s) (hx k s)
+      (sym state (run (y k) s) (run k (push n s)) (hy k s)).
+
+same : expr -> expr -> type = x y => eq nat (denote x) (denote y).
+preserves : pi (1 x y : expr). same x y -o equivalent (compile x) (compile y) =
+  x y h => interchange (denote y) (compile x) (compile y)
+    (h (n => correct n (compile x)) (compilerOK x)) (compilerOK y).
+
+# Halt on the empty stack distinguishes different source results. The
+# fallback is irrelevant on a compiled block, which returns a singleton.
+drain : stack -o () = s => stack_ind (t => ()) s <unit, n t ih => ih>.
+readTop : nat -> state -o nat = d u => case u of
+  | ready s => case s of
+    | empty => d
+    | push n rest => drain rest nat n
+  end
+  | underflow => d
+end.
+distinguishes : pi (1 x y : expr).
+    eq state (run (compile x halt) empty) (run (compile y halt) empty) -o same x y =
+  x y h => cong state nat (readTop 0)
+    (ready (push (denote x) empty)) (ready (push (denote y) empty))
+    (snd (simulation (denote x) (compile x) (compilerOK x) halt empty (push (denote y) empty))
+      (trans state (run (compile x halt) empty) (run (compile y halt) empty)
+        (ready (push (denote y) empty)) h (compilerOK y halt empty))).
+reflects : pi (1 x y : expr). equivalent (compile x) (compile y) -o same x y =
+  x y h => distinguishes x y (h halt empty).
+
+source = quot expr same.
+target = quot block equivalent.
+seal : expr -o source = classOf expr same.
+jit : source -o target =
+  lift expr same target (e => classOf block equivalent (compile e))
+    (x y h => sound block equivalent (compile x) (compile y) (preserves x y h)).
+observe : code -o stack -o target -o state =
+  k s => lift block equivalent state (c => run (c k) s) (x y h => h k s).
+executeOK : pi (1 e : expr) (0 k : code) (0 s : stack).
+  eq state (observe k s (jit (seal e))) (run k (push (denote e) s)) =
+  e => compilerOK e.

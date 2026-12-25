@@ -1,15 +1,9 @@
-# Relational proof producer for the signature in compiler.no.
-%rule deriveNum : natural N -> derive (num N) N (lit N) (evalNum N) (literal N).
-%rule deriveBin :
-  derive E M X U Hx -> derive F N Y V Hy -> R = M + N ->
-  derive (bin E F) R (plus X Y) (evalBin E F M N U V)
-         (sum M N X Y Hx Hy).
-%rule emitNum : natural N -> emit (num N) K (push_op N K).
+# Produce code and a result. Only the input goes into the proof term.
+%rule emitNum : natural N -> emit (num N) K (push_op N K) N.
 %rule emitBin :
-  emit F (add_op K) Tail -> emit E Tail Code -> emit (bin E F) K Code.
-%rule certificate :
-  derive E N B U H -> emit E halt C ->
-  compile (agrees E C N) (offer U (finish N B H)).
+  emit F (add_op K) Tail N -> emit E Tail Code M -> R = M + N ->
+  emit (bin E F) K Code R.
+%rule claim : emit E halt C N -> compile (compiled E C N) (certificate E).
 
-%query compile (agrees (bin (num 20) (num 22)) _ _) _.
-%query compile (agrees (bin (bin (num 1) (num 2)) (num 3)) _ _) _.
+%query compile (compiled (bin (num 20) (num 22)) _ _) _.
+%query compile (compiled (bin (bin (num 1) (num 2)) (num 3)) _ _) _.
