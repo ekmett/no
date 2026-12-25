@@ -68,7 +68,7 @@ impl Calculation {
     }
 }
 
-fn lower(
+pub(super) fn lower(
     k: &mut Kernel,
     t: Id,
     arity: usize,

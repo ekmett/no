@@ -1,174 +1,351 @@
-//! A positive call to a transparent decision has its own decide branch.
-//! Explicit evidence can also apply through a convertible family name.
-use super::{visible, HashMap, HashSet, Id, Kernel, Node, Program, INT, NAT};
-use crate::frontend::{Arithmetic, Clause};
+//! A direct call keeps its own arithmetic decision. A named proof
+//! matches by conversion of its conclusion, not by predicate spelling.
+use super::{arithmetic, visible, HashMap, Id, Kernel, Node, Program, Term, INT, NAT};
+use crate::frontend::{builtin, Clause};
 use crate::lf::TYPE;
 use crate::number::Word;
+use std::sync::Arc;
 
-// A structural index on the checked LF body, never the flattened guards.
-// Keep comparison direction, connective shape, and the ordered input sorts.
 #[derive(Hash, Eq, PartialEq)]
 enum Part {
-    Sort(Id),
-    Var(usize),
-    Const(Id),
-    Num(Word),
-    Integer(Word),
-    App,
-    Not,
     With,
+    Not,
+    Compare(Id),
 }
 
-struct Signature {
-    key: Vec<Part>,
-    body: Id,
-    covered: bool,
+pub(in crate::frontend) const RAW: &str = "$judgment";
+
+struct Formula {
+    shape: Vec<Part>,
+    operands: Vec<Id>,
 }
 
-// Equal saturated bodies at the same scalar inputs justify reuse of
-// evidence. Recovering the inputs from a conclusion is stronger: each
-// slot needs a path through rigid heads, not just a computed occurrence.
-fn signature(k: &mut Kernel, head: Id, arity: usize) -> Result<Option<Signature>, String> {
+// Prefix order retains every connective and comparison direction.
+// The operator identity fixes the operand sorts. Only the values vary.
+fn parts(k: &mut Kernel, t: Id) -> Result<Option<Formula>, String> {
     let mut key = Vec::new();
-    let mut kind = k.constant_type(head);
-    let mut t = head;
-    for i in 0..arity {
-        let Node::Pi(_, domain, body, _) = k.node(kind) else {
-            return Ok(None);
-        };
-        let sort = k.whnf(domain)?;
-        if !matches!(sort, NAT | INT) {
-            return Ok(None);
-        }
-        key.push(Part::Sort(sort));
-        let x = k.push(Node::Var(i));
-        t = k.push(Node::App(t, x));
-        kind = body;
-    }
-    let root = k.whnf(t)?;
-    if kind != TYPE || !Arithmetic::decision(k, root) {
-        return Ok(None);
-    }
-    let mut todo = vec![(root, true)];
-    let mut retained = vec![false; arity];
-    while let Some((t, rigid)) = todo.pop() {
-        let id = k.whnf(t)?;
+    let mut fields = Vec::new();
+    let mut todo = vec![t];
+    while let Some(term) = todo.pop() {
+        let id = k.whnf(term)?;
         key.push(match k.node(id) {
-            Node::Var(i) if i < arity => {
-                retained[i] |= rigid;
-                Part::Var(i)
-            }
-            Node::Const => Part::Const(id),
-            Node::Num(w) => Part::Num(w),
-            Node::Integer(w) => Part::Integer(w),
             Node::With(a, b) => {
-                todo.extend([(b, rigid), (a, rigid)]);
+                todo.extend([b, a]);
                 Part::With
             }
-            Node::Not(a) => {
-                todo.push((a, rigid));
+            Node::Not(x) => {
+                todo.push(x);
                 Part::Not
             }
-            Node::App(f, x) => {
-                let rigid = rigid && k.rigid_head(id).is_some();
-                todo.extend([(x, rigid), (f, rigid)]);
-                Part::App
+            Node::App(f, y) => {
+                let Node::App(op, x) = k.node(f) else {
+                    return Ok(None);
+                };
+                if !k.comparison_head(op) {
+                    return Ok(None);
+                }
+                fields.extend([x, y]);
+                Part::Compare(op)
             }
             _ => return Ok(None),
         });
     }
-    Ok(Some(Signature {
-        key,
-        body: root,
-        covered: retained.into_iter().all(|b| b),
+    Ok(Some(Formula {
+        shape: key,
+        operands: fields,
     }))
 }
 
-struct Family<'a> {
-    representative: Id,
-    body: Id,
-    members: Vec<&'a str>,
-    covered: bool,
+// Projection trials are rewound. No temporary expression or integer
+// handle escapes this check; compile from the stable declaration later.
+pub(in crate::frontend) fn raw(k: &mut Kernel, t: Id) -> Result<bool, String> {
+    Ok(parts(k, t)?.is_some())
+}
+fn owner(c: &Clause) -> &str {
+    if c.name == RAW {
+        &c.label
+    } else {
+        &c.name
+    }
 }
 
-impl Program {
-    // Each spelling keeps its own decide branch in source order, with
-    // its own weight label. Only named constructors cross this boundary.
-    pub fn admits(&self, name: &str, c: &Clause) -> bool {
-        c.name == name
-            || (!self.decisions.is_empty()
-                && c.constructor
-                    .as_deref()
-                    .is_some_and(|ctor| ctor != "decide")
-                && self
-                    .decisions
-                    .get(name)
-                    .is_some_and(|class| self.decisions.get(&c.name) == Some(class)))
-    }
+pub struct Decision {
+    group: Id,
+    decide: Option<usize>,
+    named: Arc<[usize]>,
+    arity: usize,
+    pub fields: Vec<Id>,
+    nodes: Vec<Term>,
+    setup: Vec<Id>,
+    pub cost: usize,
+}
 
-    // Every registered class includes an explicit proof besides decide.
-    pub fn shared_decision(&self, name: &str) -> bool {
-        self.decisions.contains_key(name)
+impl Decision {
+    fn project(
+        k: &mut Kernel,
+        head: Id,
+        arity: usize,
+        raw: bool,
+    ) -> Result<Option<(Vec<Part>, Self)>, String> {
+        let mut kind = k.constant_type(head);
+        let mut t = head;
+        let mut nodes = vec![Term::Free; arity];
+        let mut setup = Vec::new();
+        if raw {
+            // Raw conclusion slots already follow the declaration's
+            // de Bruijn indices. Its original guards remain in the clause.
+            for _ in 0..arity {
+                k.tick()?;
+                let Node::Pi(_, _, body, _) = k.node(kind) else {
+                    return Ok(None);
+                };
+                kind = body;
+            }
+            t = kind;
+        } else {
+            // Distinct neutral arguments preserve the mapping to the
+            // caller's slots even if the body permutes or omits them.
+            for i in 0..arity {
+                let Node::Pi(_, domain, body, _) = k.node(kind) else {
+                    return Ok(None);
+                };
+                let guard = match k.whnf(domain)? {
+                    NAT => builtin::NATURAL,
+                    INT => "$integer",
+                    _ => return Ok(None),
+                };
+                setup.push(nodes.len());
+                nodes.push(Term::Call(guard.into(), vec![i]));
+                let x = k.push(Node::Var(i));
+                t = k.push(Node::App(t, x));
+                kind = body;
+            }
+            if kind != TYPE {
+                return Ok(None);
+            }
+        }
+        let Some(Formula {
+            shape: key,
+            operands: terms,
+        }) = parts(k, t)?
+        else {
+            return Ok(None);
+        };
+        let mut fields = Vec::new();
+        let mut memo = HashMap::new();
+        for operand in terms {
+            let slot = arithmetic::lower(k, operand, arity, 0, &mut nodes, &mut memo)?
+                .unwrap_or_else(|| {
+                    nodes.push(Term::Pending);
+                    nodes.len() - 1
+                });
+            fields.push(slot);
+        }
+        crate::anf::normalize(&mut nodes, &mut fields, &mut setup);
+        let cost = setup.len()
+            + fields.len()
+            + nodes
+                .iter()
+                .map(|node| match node {
+                    Term::Call(_, args) => 1 + args.len(),
+                    _ => 1,
+                })
+                .sum::<usize>();
+        Ok(Some((
+            key,
+            Self {
+                group: head,
+                decide: None,
+                named: Arc::default(),
+                arity,
+                fields,
+                nodes,
+                setup,
+                cost,
+            },
+        )))
     }
+    pub fn literal(&self, slot: Id, arg: impl FnOnce(usize) -> Option<Word>) -> Option<Word> {
+        if slot < self.arity {
+            return arg(slot);
+        }
+        match self.nodes[slot] {
+            Term::Num(n) | Term::Integer(n) => Some(n),
+            _ => None,
+        }
+    }
+    pub fn instantiate(
+        &self,
+        args: &[Id],
+        heap: &mut Vec<Term>,
+        mut post: impl FnMut(Id),
+    ) -> usize {
+        let off = heap.len();
+        heap.extend(args.iter().copied().map(Term::Link));
+        heap.extend(self.nodes[self.arity..].iter().map(|t| t.shift(off)));
+        for &g in self.setup.iter().rev() {
+            post(g + off);
+        }
+        off
+    }
+}
 
-    pub fn resolve_decisions(&mut self, k: &mut Kernel) -> Result<(), String> {
-        let decisions = self
-            .clauses
-            .iter()
-            .filter(|c| c.constructor.as_deref() == Some("decide"));
-        if decisions.clone().nth(1).is_none() {
-            return Ok(());
-        }
-        let named: HashSet<_> = self
-            .clauses
-            .iter()
-            .filter(|c| {
-                c.constructor
-                    .as_deref()
-                    .is_some_and(|label| label != "decide")
-            })
-            .map(|c| c.name.as_str())
-            .collect();
-        if !decisions.clone().any(|c| named.contains(c.name.as_str())) {
-            return Ok(());
-        }
-        // Compare each member only to its bucket representative.
-        // A rejected or unsupported probe never supplies evidence.
-        let mut groups = HashMap::new();
-        for c in decisions {
-            if !visible(&self.scope, &c.name) {
-                continue;
-            }
-            let id = k.lookup(&c.name)?;
-            let Some(Signature { key, body, covered }) = signature(k, id, c.head.len())? else {
-                continue;
-            };
-            let family = groups.entry(key).or_insert_with(|| Family {
-                representative: id,
-                body,
-                members: Vec::new(),
-                covered,
-            });
-            if k.equal_at(family.body, body, c.head.len())? {
-                family.members.push(c.name.as_str());
-                family.covered &= covered;
-            } else {
-                self.blocked.insert(c.name.clone());
-                family.covered = false;
-            }
-        }
-        for family in groups.into_values() {
-            if family.members.len() < 2 || !family.members.iter().any(|name| named.contains(name)) {
-                continue;
-            }
-            for name in family.members {
-                self.decisions
-                    .insert(name.to_owned(), family.representative);
-                if !family.covered {
-                    self.blocked.insert(name.to_owned());
+// An operand is fixed only when every named alternative supplies
+// that same literal. Learn input constants per owner first so that
+// even a large alias body is inspected once, not once per fact.
+#[derive(Default)]
+struct Fixed(Vec<Option<Word>>);
+
+impl Fixed {
+    fn observe(&mut self, values: impl Iterator<Item = Option<Word>>) {
+        if self.0.is_empty() {
+            self.0.extend(values);
+        } else {
+            for (old, new) in self.0.iter_mut().zip(values) {
+                if *old != new {
+                    *old = None;
                 }
             }
         }
+    }
+}
+
+impl Program {
+    pub fn operands(&self, name: &str, arity: usize, c: &Clause) -> Option<(&Decision, &Decision)> {
+        if self.decisions.is_empty() || !named(c) {
+            return None;
+        }
+        let target = self.decisions.get(name)?;
+        let source = self.decisions.get(owner(c))?;
+        (target.decide.is_some()
+            && target.arity == arity
+            && source.arity == c.head.len()
+            && target.group == source.group)
+            .then_some((target, source))
+    }
+
+    pub fn admits(&self, name: &str, arity: usize, c: &Clause) -> bool {
+        c.name == name && c.head.len() == arity || self.operands(name, arity, c).is_some()
+    }
+
+    // A single shared list contains the named alternatives for this
+    // logical shape. Merge exactly one local decide at its source index.
+    pub fn decision_rules(
+        &self,
+        name: &str,
+        arity: usize,
+    ) -> Option<(usize, impl Iterator<Item = usize> + '_)> {
+        let d = self.decisions.get(name).filter(|d| d.arity == arity)?;
+        let decide = d.decide?;
+        let cost = d
+            .named
+            .len()
+            .saturating_mul(1 + d.fields.len())
+            .saturating_add(arity);
+        let i = d.named.partition_point(|&r| r < decide);
+        let (before, after) = d.named.split_at(i);
+        Some((
+            cost,
+            before
+                .iter()
+                .copied()
+                .chain([decide])
+                .chain(after.iter().copied()),
+        ))
+    }
+
+    pub fn shared_decision(&self, name: &str) -> bool {
+        self.decisions.get(name).is_some_and(|d| d.decide.is_some())
+    }
+
+    pub fn resolve_decisions(&mut self, k: &mut Kernel) -> Result<(), String> {
+        // No constructor can be gained if all calls are decision-only.
+        let eligible = |k: &Kernel, c: &Clause| {
+            let id = k.lookup(owner(c)).ok()?;
+            (c.name == RAW || k.comparison_head(id) || k.definition(id).is_some()).then_some(id)
+        };
+        if !self
+            .clauses
+            .iter()
+            .any(|c| c.constructor.as_deref() == Some("decide"))
+            || !self
+                .clauses
+                .iter()
+                .any(|c| named(c) && eligible(k, c).is_some())
+        {
+            return Ok(());
+        }
+
+        let mut groups = HashMap::new();
+        let mut visited = super::HashSet::new();
+        let mut named_rules = HashMap::<Id, Vec<usize>>::new();
+        let mut inputs = HashMap::<&str, Fixed>::new();
+        for (index, c) in self.clauses.iter().enumerate() {
+            if c.constructor.is_none() || !visible(&self.scope, &c.label) {
+                continue;
+            }
+            let name = owner(c);
+            if visited.insert(name) {
+                let Some(id) = eligible(k, c) else { continue };
+                let Some((key, mut plan)) = Decision::project(k, id, c.head.len(), c.name == RAW)?
+                else {
+                    continue;
+                };
+                plan.group = *groups.entry(key).or_insert(id);
+                self.decisions.insert(name.to_owned(), plan);
+            }
+            let Some(plan) = self.decisions.get_mut(name) else {
+                continue;
+            };
+            if named(c) {
+                named_rules.entry(plan.group).or_default().push(index);
+                for _ in &c.head {
+                    k.tick()?;
+                }
+                inputs
+                    .entry(name)
+                    .or_default()
+                    .observe(c.head.iter().map(|&i| match c.nodes[i] {
+                        Term::Num(w) | Term::Integer(w) => Some(w),
+                        _ => None,
+                    }));
+            } else {
+                plan.decide = Some(index);
+            }
+        }
+        let mut columns = HashMap::<Id, Fixed>::new();
+        for (name, fixed) in inputs {
+            let plan = &self.decisions[name];
+            for _ in &plan.fields {
+                k.tick()?;
+            }
+            columns
+                .entry(plan.group)
+                .or_default()
+                .observe(plan.fields.iter().map(|&i| plan.literal(i, |j| fixed.0[j])));
+        }
+        let lists: HashMap<_, Arc<[usize]>> = named_rules
+            .into_iter()
+            .map(|(id, list)| (id, list.into()))
+            .collect();
+        self.decisions.retain(|_, plan| {
+            let Some(list) = lists.get(&plan.group) else {
+                return false;
+            };
+            // Preserve singleton compilation and census when even one
+            // operand rules out all named proofs in this bucket.
+            if columns[&plan.group].0.iter().zip(&plan.fields).any(
+                |(&x, &i)| matches!((x,plan.literal(i,|_|None)),(Some(a),Some(b)) if !a.same(b)),
+            ) {
+                return false;
+            }
+            plan.named = list.clone();
+            true
+        });
         Ok(())
     }
+}
+
+fn named(c: &Clause) -> bool {
+    c.constructor.as_deref().is_some_and(|n| n != "decide")
 }

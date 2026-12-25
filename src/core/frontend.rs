@@ -338,7 +338,7 @@ pub struct Program {
     subjects: bool,
     predicates: HashMap<String, views::Predicate>,
     blocked: HashSet<String>,
-    decisions: HashMap<String, Id>,
+    decisions: HashMap<String, views::decision::Decision>,
 }
 
 // The common arithmetic fragment of family bodies and constructor
@@ -848,7 +848,22 @@ impl Program {
             t = cod;
         }
         let mark = f.nodes.len();
-        let head = if partial { None } else { f.goal(k, t) };
+        let head = if typed && matches!(k.node(t), Node::Not(_) | Node::With(..)) {
+            if !views::decision::raw(k, t)? {
+                return Ok(false);
+            }
+            // No head symbol: keep the telescope's slots so the checked
+            // conclusion can later project its original operands.
+            let mut fields = Vec::new();
+            for i in (0..f.binders.len()).rev() {
+                fields.push(f.binders[i].unwrap_or_else(|| f.put(Term::Pending)));
+            }
+            Some(f.put(Term::Call(views::decision::RAW.into(), fields)))
+        } else if partial {
+            None
+        } else {
+            f.goal(k, t)
+        };
         let head_id = match head {
             Some(h) => h,
             None if typed => {

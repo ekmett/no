@@ -275,19 +275,12 @@ impl Program {
             for (name, view) in &self.predicates {
                 users.entry(&view.family).or_default().push(name);
             }
-            // Use a star, not a clique, to propagate missing coverage
-            // between spellings sharing the same named proof clauses.
-            let mut first = HashMap::new();
-            for (name, id) in &self.decisions {
-                k.tick()?;
-                if let Some(&other) = first.get(id) {
-                    users.entry(name).or_default().push(other);
-                    users.entry(other).or_default().push(name);
-                } else {
-                    first.insert(id, name.as_str());
-                }
-            }
             for c in &self.clauses {
+                // A decision's named premises are conditional on the
+                // matched operands. Observe them when actually reached.
+                if self.decisions.contains_key(&c.name) || c.name == super::decision::RAW {
+                    continue;
+                }
                 for &g in &c.body {
                     k.tick()?;
                     if let Term::Call(name, _) = &c.nodes[g] {

@@ -70,6 +70,8 @@ pub(crate) mod snapshots {
 #[derive(Clone, Copy)]
 enum Goal {
     Conflict,
+    Conclusion(Id, usize, usize),
+    CompareConclusion([Id; 3]),
     Run(Id),
     Equal(Id, Id),
     Field(FieldConstraint),
@@ -1126,7 +1128,104 @@ impl State {
                 }
             }
         }
+        if let Some((cost, rules)) = program.decision_rules(&name, args.len()) {
+            // Literal clashes are safe before allocating any frames.
+            // Resolve the caller links once, even for repeated operands.
+            let Some((left, _)) = payment else {
+                return Step::Wait;
+            };
+            let Some(rest) = left.checked_sub(cost) else {
+                *left = 0;
+                return Step::Exhausted;
+            };
+            *left = rest;
+            let mut inputs = args.clone();
+            if !self.resolve_operands(&mut inputs, left) {
+                return Step::Exhausted;
+            }
+            let mut alternatives = Vec::new();
+            for rule in rules {
+                let clause = &program.clauses[rule];
+                if let Some((a, b)) = program.operands(&name, args.len(), clause) {
+                    let fits = a.fields.iter().zip(&b.fields).all(|(&x, &y)| {
+                        let given = a.literal(x, |j| match self.heap[inputs[j]] {
+                            Term::Num(n) => Some(n),
+                            _ => None,
+                        });
+                        let expected = b.literal(y, |j| match clause.nodes[clause.head[j]] {
+                            Term::Num(n) | Term::Integer(n) => Some(n),
+                            _ => None,
+                        });
+                        !matches!((given,expected),(Some(g),Some(e)) if !g.same(e))
+                    });
+                    if !fits {
+                        continue;
+                    }
+                }
+                alternatives.push(rule);
+            }
+            return self.branch(program, id, args, alternatives);
+        }
         self.clauses(id, program, name, args, decoded)
+    }
+
+    fn resolve_operands(&self, slots: &mut [Id], left: &mut usize) -> bool {
+        for id in slots {
+            while let Term::Link(next) = self.heap[*id] {
+                if *left == 0 {
+                    return false;
+                }
+                *left -= 1;
+                *id = next;
+            }
+        }
+        true
+    }
+
+    // Only the selected named alternative installs equations. Keep
+    // every original wire available to the caller and proof spine.
+    fn conclusion(
+        &mut self,
+        id: Id,
+        rule: usize,
+        off: usize,
+        program: &Program,
+        left: &mut usize,
+    ) -> Step {
+        let c = &program.clauses[rule];
+        let Term::Call(name, args) = &self.heap[self.get(id)] else {
+            return Step::Wait;
+        };
+        let Some((a, b)) = program.operands(name, args.len(), c) else {
+            return Step::Wait;
+        };
+        let Some(rest) = left.checked_sub(a.cost + b.cost) else {
+            *left = 0;
+            return Step::Exhausted;
+        };
+        *left = rest;
+        let mut input = args.clone();
+        let mut head: Vec<_> = c.head.iter().map(|i| off + i).collect();
+        if !self.resolve_operands(&mut input, left) || !self.resolve_operands(&mut head, left) {
+            return Step::Exhausted;
+        }
+        let l = a.instantiate(&input, &mut self.heap, |i| self.goals.push(Goal::Run(i)));
+        let r = b.instantiate(&head, &mut self.heap, |i| self.goals.push(Goal::Run(i)));
+        let mut pending = false;
+        for (&x, &y) in a.fields.iter().zip(&b.fields).rev() {
+            let (x, y) = (l + x, r + y);
+            if matches!(self.heap[self.get(x)], Term::Pending)
+                || matches!(self.heap[self.get(y)], Term::Pending)
+            {
+                pending = true;
+            } else {
+                self.goals.push(Goal::Equal(x, y));
+            }
+        }
+        if pending {
+            self.goals.push(Goal::CompareConclusion([id, rule, off]));
+        }
+        Step::Done
     }
     fn global(
         &mut self,
@@ -1152,7 +1251,7 @@ impl State {
         let mut found = false;
         let mut alternatives = Vec::new();
         for (rule, clause) in program.clauses.iter().enumerate() {
-            if args.len() != clause.head.len() || !program.admits(&name, clause) {
+            if args.len() != clause.head.len() || clause.name != name {
                 continue;
             }
             found = true;
@@ -1197,6 +1296,15 @@ impl State {
                 args.len()
             ));
         }
+        self.branch(program, id, args, alternatives)
+    }
+    fn branch(
+        &mut self,
+        program: &Program,
+        id: Id,
+        args: Vec<Id>,
+        alternatives: Vec<usize>,
+    ) -> Step {
         if alternatives.is_empty() {
             return Step::Fail;
         }
@@ -1261,6 +1369,14 @@ impl State {
             .extend(c.indices.iter().map(|&(i, n)| (off + i, n)));
         for &g in c.body.iter().rev() {
             self.goals.push(Goal::Run(g + off));
+        }
+        if let Some((prog, rule)) = rule {
+            if let Term::Call(name, actual) = &self.heap[self.get(id)] {
+                if prog.operands(name, actual.len(), c).is_some() {
+                    self.goals.push(Goal::Conclusion(id, rule, off));
+                    return;
+                }
+            }
         }
         for j in (0..args.len()).rev() {
             let head = c.head[j] + off;
@@ -2712,7 +2828,7 @@ fn drive(
     let mut out = String::new();
     let convert = prog.has_views(query);
     let mut unresolved = run.incomplete;
-    let check_callbacks = prog.has_blocked_predicates();
+    let check_coverage = prog.has_blocked_predicates();
     // Offer one complete assignment at the first fixed point. Keep every
     // original choice in paid walks, enumerations and ordered callbacks.
     let mut try_cover = !query.all
@@ -2754,10 +2870,30 @@ fn drive(
             let conversion = convert.then_some((prog, &mut *budget));
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
+                Some(Goal::Conclusion(id, rule, off)) => s.conclusion(id, rule, off, prog, budget),
+                Some(Goal::CompareConclusion(key)) => {
+                    if matches!(output, Output::Assignment(_)) {
+                        Step::Wait
+                    } else {
+                        match prog.compare_conclusion(
+                            output.kernel(),
+                            p,
+                            &s.heap,
+                            &s.indices,
+                            key,
+                            budget,
+                        ) {
+                            Ok(Some(true)) => Step::Done,
+                            Ok(Some(false)) => Step::Fail,
+                            Ok(None) => Step::Wait,
+                            Err(_) if *budget == 0 => Step::Exhausted,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
                 Some(Goal::Run(id)) => {
                     // A callback only acquires its family when call resolves
                     // the prefix. The static premise graph cannot see it.
-                    let applied = check_callbacks && matches!(s.heap[s.get(id)], Term::Apply(..));
                     let step = s.call(
                         id,
                         prog,
@@ -2765,11 +2901,11 @@ fn drive(
                         decoder.is_some(),
                         Some((&mut *budget, convert)),
                     );
-                    if applied
+                    if check_coverage
                         && matches!(s.heap.get(id), Some(Term::Call(name,_)) if prog.blocked(name))
                     {
                         if decoder.is_some() {
-                            return Err("unresolved callback in decoded search".into());
+                            return Err("unresolved premise in decoded search".into());
                         }
                         unresolved = true;
                     }

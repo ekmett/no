@@ -654,13 +654,30 @@ the single decision of `b`, whose weight label remains `b`. This also
 applies when both definitions directly spell the same decision.
 Compound guards and primitive comparisons still check arithmetic.
 
-The index uses the ordered input sorts and the reduced LF expression
-applied to distinct unknowns. LF conversion checks each candidate
-against one representative. This tests whole predicates at the same
-inputs. It does not search for coincidences at different inputs or
-through unrelated predicates. When some input of a shared decision
-is hidden inside a computation, positional matching can miss other
-proofs. Enumeration then reports `unresolved`.
+Search indexes named proofs by the comparison operators and the
+ordered structure of their conjunctions and negations. It compares
+the corresponding operands of the two checked judgments. For example,
+
+```
+a : nat -> type = x => lt x 3.
+b : nat -> type = y => lt 5 y.
+first : lt 5 3.
+second : b 3.
+%query all a _.
+```
+
+The last two answers are both `a 5`. They use `first` and `second`
+respectively. Both conclusions reduce to `lt 5 3`, even though
+`decide` cannot prove that comparison. The explicit assumptions apply
+to positive calls of the named family. An arithmetic guard still checks
+the comparison itself.
+
+The original argument slots stay available to all other constraints.
+A bound can enumerate inputs erased by multiplication by zero.
+A ground input may also match by LF conversion when arithmetic
+projection cannot expose the operands. An unsupported open comparison
+can leave the search `unresolved`. Decoding retains constructor labels
+and positions, including a single `decide` choice per called family.
 
 ### Fibonacci by doubling
 

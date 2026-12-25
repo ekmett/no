@@ -423,10 +423,20 @@ gate : color -> type.
     # A one-clause census would omit the only named answer.
     sig = "a : nat -> type = x => lt x 2. b : nat -> type = a. two : b 5. "
     assert sorted(run(sig + "%query all a _.", "--draw-answers")) == ["a 0","a 1","a 5"]
-    # A computed index can fail to determine the original input.
-    hidden = sig.replace("lt x 2", "lt (mul 0 x) 2") + "%query all a 6."
-    assert run(hidden)[-1] == "unresolved"
-    run(hidden, "--draw-answers", error=True)
+    # A different bound excludes every named fact without enumerating
+    # the large domain. The scalar census can still select directly.
+    many = "p : nat -> type = x => lt x 10000. %query p _."
+    draw = ("--draw-answers", "--seed", "2", "--steps", "64")
+    for prefix in (sig, "fact : lt 5 3. "):
+        assert run(prefix + many, *draw) == run(many, *draw)
+    # A hidden input still belongs to the caller. At a fixed input
+    # the named proof and the decision are two paths to the same key.
+    hidden = sig.replace("lt x 2", "lt (mul 0 x) 2")
+    fixed = hidden + "%query all a 6."
+    assert run(fixed) == ["a 6", "a 6"]
+    assert classes(fixed)[1] == {"a 6": (2, 1)}
+    assert run(hidden + "%query all a _.")[-1] == "unresolved"
+    run(hidden + "%query all a _.", "--draw-answers", error=True)
     # A predicate alias changes the matching tuple, never the proof label.
     # Both spellings see the same order, duplicate and failed address.
     gated = ("color : type. red : color. blue : color. gate : color -> nat -> type. "

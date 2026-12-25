@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 mod arithmetic;
 mod closed;
-mod decision;
+pub(super) mod decision;
 use arithmetic::Calculation;
 
 // Reducibility is a kernel property. A generated eliminator or

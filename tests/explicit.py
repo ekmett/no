@@ -122,17 +122,64 @@ with tempfile.TemporaryDirectory() as tmp:
         assert run(no, "--bits", "0", "--proof", source).strip() == claim
         source.write_text(small + "p : nat -> type = x => small x & lt 0 1. %query p _.")
         verify(source, claim, reject=True)
-    # Multiplying by zero hides the input. A callback can acquire an
-    # incomplete decision family only when its premise runs.
+    # A callback supplies the caller's actual input even when its
+    # reduced type is independent of that input.
     hidden = ("%use relations. a : nat -> type = x => lt (mul 0 x) 0. "
               "b : nat -> type = a. fact : a 5. ")
     source.write_text(hidden + "%query each {nat} [6] b.")
     verify(source, "%check (eachCons {nat} {b} {6} {[]} fact (eachNil {nat} {b})) "
                    ": (each {nat} [6] b).")
-    assert run(no, source).strip() == "unresolved"
-    run(no, "--draw-answers", source, reject=True)
+    assert run(no, source).strip() == "each {nat} [6] b"
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, run(no, "--proof-graph", source))
     source.write_text(hidden + "%query each {nat} [] b.")
     assert run(no, source).strip() == "each {nat} [] b"
+    # Match operands at the same primitive, including a raw conclusion,
+    # a changed coordinate, a different arity and an arithmetic preimage.
+    for declaration, proof in [
+        ("fact : lt 5 3.", "fact"),
+        ("a : nat -> type = x => lt 5 x. fact : a 3.", "fact"),
+        ("a : nat -> nat -> type = x y => lt y x. fact : a 3 5.", "fact"),
+        ("a : nat -> type = x => lt (add x 1) 3. fact : a 4.", "fact"),
+        ("data : type = lt 5 3. fact : data.", "fact"),
+    ]:
+        task = "b : nat -> type = x => lt x 3. " + declaration + " %query b 5."
+        source.write_text(task)
+        claim = run(no, "--proof", source)
+        assert claim.strip() == f"%check {proof} : (b 5)."
+        graph = compile_proof(source, claim)
+        verify(source, run(no, "--proof-graph", source))
+        source.write_text(task.replace("query b 5", "query b 6"))
+        verify(source, graph, reject=True)
+        assert run(no, source).strip() == "no_answer"
+    source.write_text("a : nat -> type = x => lt x 3 & ne 2 x. "
+                      "extra : lt 5 3 & ne 2 5. %query a 5.")
+    compile_proof(source, run(no, "--proof", source))
+    source.write_text("opaque : nat. a : nat -> type = x => lt opaque x. "
+                      "b : nat -> type = a. f : a 5. %query b _.")
+    verify(source, run(no, "--proof-graph", source))
+    # Derive multiplicities from independent checks of every proof
+    # and public coordinate, including a fact with a shifted operand.
+    finite = """a : nat -> type = x => lt x 3.
+        b : nat -> type = y => lt 5 y.
+        shift : nat -> type = z => lt 5 (add z 1).
+        raw : lt 5 3. first : a 5. moved : shift 2. other : lt 4 3.
+        p : nat -> type. use : lt X 8 -o b X -o p X. """
+    source.write_text(finite + "%query p _.")
+    expected = []
+    for proof in ("decide", "raw", "first", "moved", "other"):
+        for x in range(8):
+            cert.write_text(f"%check (use {{{x}}} decide {proof}) : p {x}.")
+            verdict = invoke(checker, "--verify-proof", cert, source)
+            if not verdict.returncode:
+                expected.append(f"p {x}")
+            else:
+                assert verdict.returncode == 2 and (
+                    "type mismatch" in verdict.stderr or "wrong polarity" in verdict.stderr), verdict
+    source.write_text(finite + "%query all p _.")
+    assert sorted(run(no, source).splitlines()) == sorted(expected)
+    assert sorted(run(no, "--draw-answers", source).splitlines()) == sorted(set(expected))
+
     # Imported facts enter the shared decision only when opened. The
     # caller stays visible in both certificates, even for a paid branch.
     (root / "Limits.no").write_text("low : nat -> type = x => lt x 2. high : low 5.")

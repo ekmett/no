@@ -131,6 +131,68 @@ impl Reader<'_> {
 }
 
 impl Program {
+    // A missing scalar projection may become an ordinary closed
+    // conversion after other fields or premises instantiate its inputs.
+    pub fn compare_conclusion(
+        &self,
+        k: &mut Kernel,
+        pool: &Pool,
+        heap: &[Term],
+        indices: &[(Id, HeadIndex)],
+        [id, rule, off]: [Id; 3],
+        left: &mut usize,
+    ) -> Result<Option<bool>, String> {
+        use crate::frontend::Argument;
+        k.isolated(left, |k| {
+            let mut reader = Reader {
+                pool,
+                heap,
+                indices,
+                scope: &self.scope,
+                open: false,
+                memo: HashMap::new(),
+            };
+            let Some(goal) = reader.term(k, id, None, 0)? else {
+                return Ok(None);
+            };
+            if k.check_closed(goal, TYPE, false).is_err() {
+                k.check_budget()?;
+                return Ok(None);
+            }
+            let c = &self.clauses[rule];
+            let mut ty = k.constant_type(k.lookup(&c.label)?);
+            for arg in &c.spine {
+                k.tick()?;
+                let Node::Pi(_, domain, body, _) = k.node(ty) else {
+                    return Ok(None);
+                };
+                if k.fixed_under(body, 0) {
+                    ty = body;
+                    continue;
+                }
+                let value = match *arg {
+                    Argument::Explicit(slot) | Argument::Implicit(slot) => {
+                        let Some(value) = reader.term(k, off + slot, Some(domain), 0)? else {
+                            return Ok(None);
+                        };
+                        if k.check_closed(value, domain, false).is_err() {
+                            k.check_budget()?;
+                            return Ok(None);
+                        }
+                        value
+                    }
+                    // An anonymous premise has no bound occurrences.
+                    Argument::Decide | Argument::Premise(_) => k.symbol("_".into()),
+                };
+                ty = k.subst(body, value)?;
+            }
+            if !k.fixed_under(ty, 0) {
+                return Ok(None);
+            }
+            k.equal(goal, ty).map(Some)
+        })
+    }
+
     // The owner of this trial imports output words before rewind. No
     // reference to the temporary LF term can escape the conversion.
     pub(super) fn closed(
