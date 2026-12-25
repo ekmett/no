@@ -89,7 +89,7 @@ theorem unique_addresses (free : Free ks) (D : Nat) :
   rw [←same] at r
   exact ne (owner_unique free ha hb l r)
 
-private theorem members (size : x.length = D) :
+theorem members (size : x.length = D) :
     x ∈ addresses ks D ↔ 0 < visits x ks := by
   rw [addresses,List.mem_flatMap,visits,List.countP_pos_iff]
   constructor
@@ -225,6 +225,7 @@ theorem total (ok : l.Valid ks) (free : Free ks) (deep : ∀ k ∈ ks, k.length 
 #print axioms Layout.Valid.index
 #print axioms Layout.Valid.selected
 #print axioms unique_addresses
+#print axioms members
 #print axioms resumed
 #print axioms weighted
 #print axioms total

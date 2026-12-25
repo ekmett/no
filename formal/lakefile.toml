@@ -582,6 +582,7 @@ roots = [
   "FrontierSlots",
   "FrontierEdits",
   "StoredWatch",
+  "RetainedDraw",
   "SlotBits",
   "AnswerKey",
   "AnswerDecimal",

@@ -3879,6 +3879,19 @@ an active key without splitting its persistent ancestor. `chosen`
 tracks that ancestor and the actual active slot. The results assume
 representable sizes and sufficient storage for live keys and swaps.
 
+[RetainedDraw.lean](RetainedDraw.lean) handles the local branch of
+[`Frontier::draw`](../src/frontier.rs). A populated prefix uses
+map order within each temporary row. If a live key strictly contains
+the requested prefix, the draw returns that prefix without spending
+a bit. An unavailable prefix falls back to the original root order.
+`relative_row` and `ancestor_draw` check these cases, and `resumed`
+identifies the available cells after a watchdog restart.
+
+For a fixed supported prefix and fresh uniform bits, `conditional`
+counts equal-length strings over just the live cells inside that
+prefix. On a reused or mutated tape the deterministic selection and
+suffix laws still apply. No probability claim about that tape follows.
+
 Under a uniform choice among live cells, `live_mass` counts the tickets
 for any selected outcome. Removing one terminal interval consumes its
 entire width, even if another interval yields the same proof. Splitting

@@ -218,6 +218,12 @@ private def loop (ns : Rows) (s : Tape) : Nat → Option (Location × Tape)
 
 def pick (ns : Rows) (s : Tape) := loop ns s (available s+1)
 
+-- One live key, possibly followed by empty rows, consumes no bit.
+theorem only (zero : seats ns = 0) (s : Tape) : pick (1::ns) s = some ((0,0),s) := by
+  have one : seats (1::ns) = 1 := by rw [seats,zero]
+  rw [pick,loop,attempt,one,BitTape.singleton]
+  rfl
+
 inductive Noise (ns : Rows) : List Bool → Prop where
   | nil : Noise ns []
   | cons {part rest} : Miss (attempt ns) part → Noise ns rest → Noise ns (part ++ rest)
@@ -277,6 +283,7 @@ theorem pick_iff {tail} (valid : s.Valid) :
     rw [available_eq]
     omega
 
+#print axioms only
 #print axioms seat_bound
 #print axioms child_bound
 #print axioms route_ok

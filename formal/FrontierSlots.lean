@@ -212,6 +212,20 @@ theorem Correct.drop (ok : s.Correct) (present : k ∈ s.live) :
   · simp_all
   · split <;> simp_all
 
+-- Repeated insertion appends same-depth keys in their input order.
+theorem appended (s : Store) (xs : Leaves) (d : Nat) :
+    (read (xs.foldl Store.add s).levels d).toList =
+      (read s.levels d).toList ++ xs.filter (fun k => decide (k.length = d)) := by
+  induction xs generalizing s with
+  | nil => simp
+  | cons k xs ih =>
+    rw [List.foldl_cons,ih,List.filter_cons]
+    by_cases level : k.length = d
+    · subst d
+      simp [Store.add,written]
+    · simp [Store.add,written,level]
+
+#print axioms appended
 #print axioms initial
 #print axioms Correct.add
 #print axioms Correct.drop

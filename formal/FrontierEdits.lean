@@ -64,10 +64,10 @@ theorem root_ok : root.Holds [[]] :=
   Holds.add (s:=empty) (ks:=[]) ⟨initial,List.Perm.refl []⟩ (by simp)
 
 -- The ordered lookup reads the last key at or below a boundary.
-private def previous (s : Store) (p : Key) :=
+def previous (s : Store) (p : Key) :=
   (s.live.keys.filter fun a => decide (bytes a ≤ bytes p)).getLast?
 
-private theorem earlier {a b : Key} (order : compare a b = .lt) : bytes a ≤ bytes b := by
+theorem earlier {a b : Key} (order : compare a b = .lt) : bytes a ≤ bytes b := by
   apply Std.le_of_lt
   rw [bytes_lt]
   induction a generalizing b with
@@ -84,13 +84,13 @@ private theorem earlier {a b : Key} (order : compare a b = .lt) : bytes a ≤ by
       · contradiction
       · exact .inr ⟨rfl,ih order⟩
 
-private theorem located (h : s.Holds ks) (got : s.previous p = some k) :
+theorem located (h : s.Holds ks) (got : s.previous p = some k) :
     k ∈ ks ∧ bytes k ≤ bytes p := by
   obtain ⟨prior,eq⟩ := getLast?_eq_some_iff.mp got
   obtain ⟨here,le⟩ := mem_filter.mp (show k ∈ _ by rw [eq];simp)
   exact ⟨h.order.mem_iff.mp here,of_decide_eq_true le⟩
 
-private theorem nearest (h : s.Holds ks) (here : k ∈ ks) (le : bytes k ≤ bytes p) :
+theorem nearest (h : s.Holds ks) (here : k ∈ ks) (le : bytes k ≤ bytes p) :
     ∃ b, s.previous p = some b ∧ bytes k ≤ bytes b := by
   let test := fun a => decide (bytes a ≤ bytes p)
   have inRange : k ∈ s.live.keys.filter test :=
