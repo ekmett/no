@@ -959,6 +959,49 @@ assert sorted(row.split("hit = ")[1] for row in answers) == ["scale 4.", "shift 
 exists=(examples/"choose.no").read_text()
 assert run(exists)[-1].endswith("mk b pb qb")
 run(exists.replace("pb : pred_p b.", "pa : pred_p a."),"unresolved")
+# A motive can depend on its argument and on erased outer parameters.
+# The direct family and its reindexing leave identical resources.
+package = (examples/"fold-package.no").read_text()
+assert run(package, flags=("--proof",)) == run(package, flags=("--proof","--bit-depth","8"))
+digits = (examples/"fold-algebra.no").read_text()
+assert run(digits)[-1] == "ok %norm = 42"
+assert run(digits.replace("observed :", "loop : algebra -> algebra. observed :"))[-1] == "ok %norm = 42"
+run(digits.split("%synth")[0]+"%check decide : observed <zero, append>.",
+    "wrong polarity")
+# Both arms may spend the same linear resource once. Sequential use or
+# a pair that consumes a different resource in each arm is invalid.
+offers = ("resource : type. val : type. l : resource -o val. r : resource -o val. "
+          "accept : val & val -> type. good : pi (0 x : resource). accept <l x, r x>. "
+          "done : type. use : pi (1 p : val & val). accept p -o done. "
+          "%synth build : resource -o done.")
+assert run(offers, flags=("--proof",)) == run(offers, flags=("--proof","--bit-depth","3"))
+run(offers.replace("(1 p", "(w p"), "unresolved")
+run(offers.replace("accept p -o done", "accept p -o resource -o done"), "unresolved")
+run("a : type. b : type. ok : a & b -> type. yes : pi (0 p : a & b). ok p. "
+    "done : type. use : pi (1 p : a & b). ok p -o done. %synth bad : a -o b -o done.",
+    "unresolved")
+# Erasure reaches the whole lambda, including a fresh linear binder.
+# The outer input must still be available for the final live premise.
+capture = ("a : type. b : type. ok : (a -o b) -> type. done : type. "
+           "yes : pi (0 y : b). ok (x => y). "
+           "use : pi (0 f : a -o b). ok f -o b -o done. %synth capture : b -o done.")
+run(capture)
+for grade in ("w", "1"):
+    run(capture.replace("(0 f", f"({grade} f"), "unresolved")
+# A nested application inherits erasure. An unused linear binder in its
+# argument is legal here, while a live use of that function is invalid.
+run("a : type. b : type. box : type. make : (a -o b) -o box. pred : box -> type. "
+    "given : pi (0 y : b). pred (make (x => y)). out : type. "
+    "go : pi (0 t : box). pred t -o b -o out. %synth capture : b -o out.")
+# Counterexamples require a separate refutation for the constructed pair.
+deny = "a : type. b : type. x : a. y : b. p : a & b -> type. "
+claim = "%synth reject : not (pi (w t : a & b). p t)."
+run(deny + "denied : not (p <x,y>). " + claim)
+run(deny + claim, "unresolved")
+# A result which fixes the argument requires no choice of presentation.
+fixed = ("a : type. id : a -o a. out : (a -o a) -> type. "
+         "make : pi (0 f : a -o a). out f. %synth pick : out (y => y).")
+assert run(fixed, flags=("--proof","--bits","-")) == run(fixed, flags=("--proof",))
 # A witness can be a whole elimination spine. The unused box and all
 # eight packings leave the same residual. Only one index admits evidence.
 for args in itertools.product(("a", "b"), repeat=3):

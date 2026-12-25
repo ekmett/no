@@ -736,12 +736,37 @@ requiring `P x`. Even if `pack` takes ordinary arrow arguments, each
 choice of argument can change the index used in the next premise.
 
 Search matches the result of a head against the witness type before
-choosing its arguments. Each application of a head counts as one backward
-step per path, regardless of arity. The decoder chooses the head first,
-then its arguments. A linear witness spends the resources it uses. An
-erased witness leaves them available, and an unrestricted witness cannot
-capture linear assumptions. This rule constructs saturated applications.
-It does not synthesize partial applications, lambdas or pairs as witnesses.
+choosing its arguments. An argument fixed by the result needs no further
+choice. For the remaining [dependent witnesses](src/synth/witness.rs),
+search tries increasing backward depths within its existing bound.
+Applying a head takes one backward step along each path regardless of
+arity. Introducing a lambda or additive pair follows the structure of
+its type. All three rules spend LF fuel.
+
+In [the fold package](examples/fold-package.no) the consumer accepts
+an erased family `p`, a base of type `p 0` and a step from `p 0` to
+`p 1`. The supplied base has type `family (index 0)`. Both `family`
+and `i => family (index i)` leave the same resources. Only the latter
+makes the base and step match the two endpoints.
+
+[The decimal fold](examples/fold-algebra.no) chooses an unrestricted
+algebra. The two arms provide the value at the empty list and the step
+for a digit. The synthesized pair is
+
+```
+<zero, digit rest => append rest digit>
+```
+
+The direct step `append` gives 24 on arguments 2 and 4. The lambda gives
+42, as required by the observations. The example checks three observations
+and runs the chosen algebra on a two-digit input. These finite checks
+leave correctness on arbitrary inputs open.
+
+Both arms of a linear pair start with the same available resources and
+must return the same residual. An unrestricted witness may bind fresh
+linear inputs but cannot capture an outer linear assumption. Erasure
+extends under every binder of an erased witness. Search still uses
+saturated applications and can miss a partial application.
 
 ## Addressing synthesis choices
 

@@ -1,0 +1,26 @@
+# Choose an algebra for a little-endian decimal fold. The observations
+# constrain the base and the step, including the order of its arguments.
+%data digits : type where
+  empty : digits.
+  push : nat -o digits -o digits.
+%end.
+
+algebra : type = nat & (pi (1 digit rest : nat). nat).
+observed : algebra -> type = ops =>
+  not (ne (fst ops) 0) &
+  not (ne (snd ops 4 0) 4) &
+  not (ne (snd ops 2 4) 42).
+
+zero = 0.
+append : nat -o nat -o nat = prefix digit => add (mul prefix 10) digit.
+
+%synth install : pi (0 result : type)
+  (1 use : pi (w ops : algebra). observed ops -> result).
+  result.
+
+read : digits -o nat = xs =>
+  install nat (ops proof => digits_ind (d => nat) xs
+    <fst ops, digit tail acc => snd ops digit acc>).
+
+%check decide : not (ne (read (push 2 (push 4 empty))) 42).
+%norm read (push 2 (push 4 empty)) : nat.

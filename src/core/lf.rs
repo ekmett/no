@@ -516,13 +516,17 @@ impl Kernel {
     pub fn set_interrupt(&mut self, interrupt: &Interrupt) {
         self.interrupt = Some(interrupt.clone());
     }
-    pub fn tick(&mut self) -> Result<(), String> {
+    pub fn check_budget(&self) -> Result<(), String> {
         if self.interrupt.as_ref().is_some_and(Interrupt::cancelled) {
             return Err("LF check cancelled".to_string());
         }
         if self.fuel == 0 {
             return Err("LF step budget exhausted".to_string());
         }
+        Ok(())
+    }
+    pub fn tick(&mut self) -> Result<(), String> {
+        self.check_budget()?;
         self.fuel -= 1;
         Ok(())
     }
@@ -1199,17 +1203,27 @@ impl Kernel {
         domains: &[Id],
         grades: &[Qty],
     ) -> Result<Option<(Id, Residual)>, String> {
+        self.probe_at(raw, expected, domains, grades, true)
+    }
+    // An erased premise also erases its *new* binders. Relaxing the
+    // outer grades alone would still require a fresh linear input.
+    pub fn probe_at(
+        &mut self,
+        raw: Id,
+        expected: Option<Id>,
+        domains: &[Id],
+        grades: &[Qty],
+        live: bool,
+    ) -> Result<Option<(Id, Residual)>, String> {
         let start = self.nodes.len();
         let names = self.names.len();
-        let result = self.try_open(raw, expected, domains, grades);
+        let result = self.try_open(raw, expected, domains, grades, live);
         self.context.clear();
         if result.is_err() || expected.is_some() {
             self.truncate(start);
             self.names.truncate(names);
         }
-        if self.fuel == 0 {
-            return Err("LF step budget exhausted".to_string());
-        }
+        self.check_budget()?;
         Ok(result.ok())
     }
     fn try_open(
@@ -1218,16 +1232,17 @@ impl Kernel {
         expected: Option<Id>,
         domains: &[Id],
         grades: &[Qty],
+        live: bool,
     ) -> Result<(Id, Residual), String> {
         let term = crate::elab::in_context(self, &HashSet::new(), raw, expected, domains)?;
-        let mut env = Residual::new(true);
+        let mut env = Residual::new(live);
         for (i, (&ty, &grade)) in domains.iter().zip(grades).enumerate() {
             self.context.push(Local {
                 ty,
                 grade,
                 name: None,
             });
-            if grade == Qty::One {
+            if live && grade == Qty::One {
                 env.linear.insert(i);
             }
         }
@@ -1631,4 +1646,29 @@ impl Kernel {
             None => text,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn speculative_checks_preserve_phase_and_report_interrupts() {
+    let mut k = Kernel::new(10_000);
+    let ty = k.arrow(NAT, NAT).unwrap();
+    let zero = k.push(Num(crate::number::zero()));
+    let drop = k.lambda("x".into(), zero);
+    assert!(k
+        .probe_at(drop, Some(ty), &[], &[], false)
+        .unwrap()
+        .is_some());
+    assert!(k.probe(drop, Some(ty), &[], &[]).unwrap().is_none());
+    let mut left = 1;
+    k.trial(&mut left, |k| {
+        assert!(k.probe_at(drop, Some(ty), &[], &[], false).is_err());
+        Ok(String::new())
+    })
+    .unwrap();
+    assert_eq!(left, 0);
+    let interrupt = Interrupt::default();
+    k.set_interrupt(&interrupt);
+    interrupt.cancel();
+    assert!(k.probe(drop, Some(ty), &[], &[]).is_err());
 }

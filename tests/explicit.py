@@ -48,9 +48,29 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, cert = root / "problem.no", root / "evidence"
     for name in ("apply", "swap", "tensor", "transpose", "pythagoras", "imports", "contra", "integers",
-                 "vector-sudoku"):
+                 "vector-sudoku", "fold-package", "fold-algebra"):
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
+
+    # A decoded choice may supply a different proof of the observations.
+    # Check that the selected handlers themselves run on the source digits.
+    fold = (examples / "fold-algebra.no").read_text()
+    source.write_text(fold.split("\nread :")[0])
+    decoded = run(no, "--proof", "--bit-depth", "12", source)
+    source.write_text(fold)
+    compile_proof(source, decoded)
+    verify(source, "install = result use => use <zero, append> decide.", reject=True)
+    source.write_text((examples / "fold-package.no").read_text())
+    compile_proof(source, run(no, "--proof", "--bit-depth", "8", source))
+    verify(source, "suspend = family index value step result run => run family value step.", reject=True)
+    # Carry the lambda's free variable under a later binder, with two
+    # other linear variables still live when the witness is selected.
+    source.write_text("a : type. b : type. encode : b -o a -o b. "
+                      "pred : b -> (a -o b) -> type. done : type. "
+                      "go : pi (1 f : a -o b). (pi (0 y : b). pred y f) -o b -o done. "
+                      "%synth capture : pi (1 x z : b). (pi (0 y : b). pred y (w => encode x w)) -o done.")
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, "capture = x z h => go (w => encode z w) h x.", reject=True)
 
     # The checked constructor spines include the shape of each child.
     # Source positions may supply those indices or leave them to search.
