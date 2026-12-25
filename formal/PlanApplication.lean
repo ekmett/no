@@ -72,20 +72,42 @@ private def Operand.port (a : Operand s) := a.arg.1
 -- Check the transitions in declaration order. An ordinary input
 -- contributes an arrow. Every fixed step keeps its actual binder body
 -- and the next request must be exactly the specialized codomain.
-private def origin (s : Scope) : Option Nat → Ix → Bool
-  | none,.lit _ => true
-  | some l,.var i => decide (i = s.indices-l-1)
-  | _,_ => false
+-- The lexical argument is either erased, a literal, a reusable
+-- variable, or a paid linear read. A compound expression never has
+-- skip as its syntactic flow, even if both operands are closed.
+def origin (s : Scope) (q : Kernel.Grade) (x : Ix) : Option Nat → Bool
+  | none => q == .zero || match x.flow s.grades with
+    | .skip => true
+    | _ => false
+  | some l => decide (q = .one ∧ x = .var (s.indices-l-1))
+
+theorem origin_iff {s : Scope} {q : Kernel.Grade} (live : q ≠ .zero) (x : Ix) :
+    origin s q x none = true ↔
+      (∃ n, x = .lit n) ∨ ∃ i, x = .var i ∧ Index.use .index s.grades i 0 = .skip := by
+  cases x with
+  | var i => cases use : Index.use .index s.grades i 0 <;> simp [origin,live,Ix.flow,use]
+  | _ => simp [origin,live,Ix.flow]
+
+private theorem free {s : Scope} {q x} (valid : origin s q x none) :
+    UseCount.Cert (Quantitative.arg q (x.flow s.grades)) ⟨0,0⟩ := by
+  by_cases zero : q = .zero
+  · subst q; exact .erased
+  have skip : x.flow s.grades = .skip := by
+    rcases (origin_iff zero x).mp valid with ⟨n,rfl⟩ | ⟨i,rfl,eq⟩
+    · rfl
+    · exact eq
+  rw [skip]
+  cases q with
+  | zero => contradiction
+  | one => exact .skip
+  | many => exact .many .skip
 
 private def coherent (s : Scope) (goal : Ty) : List Step → Bool
   | [] => decide (Ready s goal)
   | .input a::ts => decide (Ready s a.ty) && coherent s goal ts
-  | .live b x l::ts =>
-    decide (Ready s (.pi .one b) ∧ x.fits s.indices ∧
-      required goal ts = normal (inst b x) ∧ origin s l x) && coherent s goal ts
-  | .erased b x::ts =>
-    decide (Ready s (.pi .zero b) ∧ x.fits s.indices ∧
-      required goal ts = normal (inst b x)) && coherent s goal ts
+  | .atNat q b x l::ts =>
+    decide (Ready s (.pi q b) ∧ x.fits s.indices ∧
+      required goal ts = normal (inst b x) ∧ origin s q x l) && coherent s goal ts
   | .typeArg b x::ts =>
     decide (Ready s (.allTy b) ∧ x.fitsIn s.motives s.types s.indices ∧
       required goal ts = normal (instTy b x)) && coherent s goal ts
@@ -109,7 +131,7 @@ private theorem ready_required {s goal ts} (ok : coherent s goal ts) :
         exact ⟨IndexEvents.weaken_fits tail.1,by simp [normal,weaken,normal_ren,tail.2]⟩
       · rw [arrow,if_neg h]
         exact ⟨Bool.and_eq_true_iff.mpr ⟨arg.1,tail.1⟩,by simp [normal,arg.2,tail.2,arrow,h]⟩
-    | live | erased | typeArg | motiveArg =>
+    | atNat | typeArg | motiveArg =>
       simp only [coherent,Bool.and_eq_true,decide_eq_true_eq] at ok
       exact ok.1.1
 
@@ -164,18 +186,14 @@ private theorem apply_ok {s goal ts e w c js} (args : List (Operand s))
         have step := push_ok x (ready_required rest) fn
         simpa [applyArgs,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm] using
           ih xs rest next reads step
-    | live b x slot =>
+    | atNat q b x slot =>
       simp only [coherent,Bool.and_eq_true,decide_eq_true_eq] at ok
       obtain ⟨⟨ready,fits,next,position⟩,rest⟩ := ok
       cases slot with
       | none =>
-        cases x <;> try contradiction
-        exact ih args rest ds reads (atNat_ok ready fits next fn UseCount.Cert.skip)
+        exact ih args rest ds reads (atNat_ok ready fits next fn (free position))
       | some l =>
-        cases x <;> try contradiction
-        rename_i i
-        have eq : i = s.indices-l-1 := of_decide_eq_true position
-        subst i
+        obtain ⟨rfl,rfl⟩ := of_decide_eq_true position
         cases reads with
         | cons hit tail =>
           have typed := (typed_port (s:=s) hit).1
@@ -183,10 +201,6 @@ private theorem apply_ok {s goal ts e w c js} (args : List (Operand s))
           have step := atNat_ok ready fits next fn typed.2.2
           simpa [applyArgs,Permutation.powerSum,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm]
             using ih args rest ds tail step
-    | erased b x =>
-      simp only [coherent,Bool.and_eq_true,decide_eq_true_eq] at ok
-      obtain ⟨⟨ready,fits,next⟩,rest⟩ := ok
-      exact ih args rest ds reads (atNat_ok ready fits next fn UseCount.Cert.erased)
     | typeArg b x =>
       simp only [coherent,Bool.and_eq_true,decide_eq_true_eq] at ok
       obtain ⟨⟨ready,fits,next⟩,rest⟩ := ok
@@ -499,6 +513,7 @@ def variables (s : Scope) (a : Ty) (ids : List Nat) : Option (Formed s a) :=
           applyArgs,bare]⟩
   else none
 
+#print axioms origin_iff
 #print axioms appendInputs
 #print axioms reusable_iff
 #print axioms prepend_iff

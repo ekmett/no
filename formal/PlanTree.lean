@@ -106,8 +106,7 @@ private def rows {α β : Type} {s : Scope} {Good : α → UseCount.Pair → Pro
 -- scope. An exact constant only competes with a local of its own type.
 private structure Inventory where
   labels : List Label
-  levels : List Nat
-  indices : List Nat
+  variables : Rigid.Variables
   reserved : List Nat
   hidden : Nat
   types : List Ty
@@ -125,7 +124,7 @@ private def Inventory.reserve (inv : Inventory) (slots : List Nat) : Inventory :
   if slots.isEmpty then inv else
     let used := counts inv.labels (slots.map Label.index)
     { inv with
-      levels := inv.levels.filter fun l => !slots.contains l
+      variables := Rigid.reserve inv.variables slots
       reserved := slots ++ inv.reserved
       limit := List.zipWith (·-·) inv.limit used }
 
@@ -134,7 +133,7 @@ private def Inventory.reserve (inv : Inventory) (slots : List Nat) : Inventory :
 private def Inventory.closed (inv : Inventory) (s : Scope) : Inventory :=
   {inv with
     hidden := s.locals.length
-    levels := []
+    variables := Rigid.eligible .many inv.variables
     reserved := s.liveLevels
     sources := {inv.sources with supply := [], localTypes := []}, limit := inv.zero}
 
@@ -172,11 +171,12 @@ private def inventory (s : Scope) (reserved : List Nat := []) (hidden := 0) : In
   let labels := supply.eraseDups
   let active := s.locals.length-hidden
   let types := labels.map Label.ty
-  let levels := s.liveLevels
   let localRoles := s.grades.take (s.objects.length+s.indices+s.types+s.motives)
   let grades := localRoles.filterMap fun | (.proof,q) => some q | _ => none
   let ns := localRoles.filterMap fun | (.index,q) => some q | _ => none
-  let indices := ns.zipIdx.filterMap fun | (.many,i) => some i | _ => none
+  -- A lexical index stays fixed when another operand pays a level.
+  let reusable := ns.zipIdx.filterMap fun | (.many,i) => some (i,none) | _ => none
+  let vars := s.liveLevels.map (fun l => (s.indices-l-1,some l)) ++ reusable
   let globals := assumptions s.objects grades ++ declarations s.globals s.objects.length s.ordinary
   let mut fixed := Array.replicate labels.length []
   let mut generic := []
@@ -189,7 +189,7 @@ private def inventory (s : Scope) (reserved : List Nat := []) (hidden := 0) : In
       if d.leaf then generic := d::generic
     | _ => continue
   let inv : Inventory :=
-    ⟨labels,levels,indices,[],hidden,types,sources (s.locals.take active) globals,counts labels [],
+    ⟨labels,vars,[],hidden,types,sources (s.locals.take active) globals,counts labels [],
       counts labels (supply.take active),
       globals,fixed,generic⟩
   return inv.reserve reserved
@@ -345,7 +345,7 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
   let mut table : Table (Tagged s (Result s goal) Telescope.stamp) := {}
   let mut height := 1
   if nat : goal = .base .nat then
-    for i in inv.indices do
+    for (i,_) in Rigid.eligible .many inv.variables do
       if inside : i < s.indices then
         match valid : Index.use .index s.grades i 0 with
         | .skip =>
@@ -429,7 +429,7 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
       if !full then
         let exact := inv.fixed[j]?.getD []
         let candidates := exact.merge inv.generic (fun x y => x.id ≤ y.id)
-        let found ← select inv.sources candidates goal s.indices inv.levels inv.exposed true
+        let found ← select inv.sources candidates goal inv.variables inv.exposed true
         let (alternatives,h) ← applications inv goal found child false
         table := alternatives
         height := h
@@ -439,11 +439,11 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
           if within reads inv.limit && (!full || reads == inv.limit) then
             table := table.insert reads (eq ▸ direct s a)
       if full && table.isEmpty then
-        let found ← select inv.sources inv.globals goal s.indices inv.levels inv.exposed
+        let found ← select inv.sources inv.globals goal inv.variables inv.exposed
         return ← applications inv goal (found.filter inv.covers) child true
       return (table,height)
     let leaves (goal : Ty) : Work (Offers s goal × Nat) := do
-      let found ← select inv.sources inv.globals goal s.indices inv.levels inv.exposed true
+      let found ← select inv.sources inv.globals goal inv.variables inv.exposed true
       applications inv goal found child full
     if path.contains goal then
       let result ← leaves goal
@@ -522,7 +522,7 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
       return (table,h+1)
     | target =>
       let allHeads := do
-        let found ← select inv.sources inv.globals target s.indices inv.levels inv.exposed
+        let found ← select inv.sources inv.globals target inv.variables inv.exposed
         applications inv target found child full
       -- An unresolved producer need not invalidate a known closed
       -- constant. Prefer the combined alternatives when available.

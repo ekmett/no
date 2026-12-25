@@ -198,35 +198,75 @@ def forced : Option (List Ix) → Option Ix
   | some (.lit n :: xs) => if xs.all (· == .lit n) then some (.lit n) else none
   | _ => none
 
-def choices (depth : Nat) (levels : List Nat) (d : Option (List Ix)) :=
-  let vars := levels.filterMap fun l =>
-    let x := Ix.var (depth-l-1)
-    if d.all (·.contains x) then some (x,some l) else none
+-- Keep the lexical position and its possible linear charge together.
+-- Absence of a charge can mean a reusable variable or a forced numeral.
+abbrev Variables := List (Nat × Option Nat)
+
+def eligible (q : Kernel.Grade) (vs : Variables) : Variables :=
+  match q with
+  | .one => vs
+  | .many => vs.filter (·.2.isNone)
+  | .zero => []
+
+def reserve (vs : Variables) (levels : List Nat) : Variables :=
+  vs.filter fun p => p.2.all fun l => !levels.contains l
+
+theorem reserve_iff {vs : Variables} {j l levels} :
+    (j,l) ∈ reserve vs levels ↔ (j,l) ∈ vs ∧ ∀ k, l = some k → k ∉ levels := by
+  cases l <;> simp [reserve]
+
+def consume (vs : Variables) : Option Nat → Variables
+  | none => vs
+  | some level => reserve vs [level]
+
+-- An unrestricted variable survives every prior choice. Linear
+-- slots must be paid exactly once and never enter a reusable site.
+theorem remaining_iff {vs : Variables} {j l paid q} :
+    (j,l) ∈ eligible q (consume vs paid) ↔
+      (j,l) ∈ vs ∧ (q = .one ∨ q = .many ∧ l = none) ∧ (l = none ∨ l ≠ paid) := by
+  cases q <;> cases paid <;> cases l <;> simp [eligible,consume,reserve] <;> grind
+
+def choices (sources : Variables) (d : Option (List Ix)) :=
+  let vars := sources.filterMap fun (i,l) =>
+    if d.all (·.contains (.var i)) then some (Ix.var i,l) else none
   vars ++ (forced d).toList.map fun x => (x,none)
 
-theorem keeps_level {σ : Nat → Ix} {known : Known} {ts : List Table} {i l depth levels}
+private theorem forced_lit {d x} (hit : forced d = some x) : ∃ n, x = .lit n := by
+  unfold forced at hit
+  split at hit <;> try contradiction
+  split at hit <;> cases hit
+  exact ⟨_,rfl⟩
+
+theorem variable_iff {sources d j l} :
+    (.var j,l) ∈ choices sources d ↔ (j,l) ∈ sources ∧ Allows (.var j) d := by
+  constructor
+  · intro hit
+    rcases List.mem_append.mp hit with live | literal
+    · obtain ⟨⟨k,r⟩,mem,yes⟩ := List.mem_filterMap.mp live
+      dsimp only at yes
+      split at yes <;> try contradiction
+      rename_i ok
+      cases yes
+      exact ⟨mem,by cases d <;> simp_all [Allows]⟩
+    · obtain ⟨x,h,eq⟩ := List.mem_map.mp literal
+      obtain ⟨n,rfl⟩ := forced_lit (Option.mem_toList.mp h)
+      cases eq
+  · rintro ⟨inside,ok⟩
+    apply List.mem_append_left
+    exact List.mem_filterMap.mpr ⟨(j,l),inside,by cases d <;> simp_all [Allows]⟩
+
+theorem keeps_level {σ : Nat → Ix} {known : Known} {ts : List Table} {i j l sources}
     (ext : Extends σ known) (all : ∀ t ∈ ts, Witness σ t)
-    (live : l ∈ levels) (selected : (σ i).normal = .var (depth-l-1)) :
-    (.var (depth-l-1),some l) ∈ choices depth levels (domain known i ts) := by
+    (live : (j,l) ∈ sources) (selected : (σ i).normal = .var j) :
+    (.var j,l) ∈ choices sources (domain known i ts) := by
   have keep := domain_keeps ext all i
   rw [selected] at keep
-  apply List.mem_append_left
-  apply List.mem_filterMap.mpr
-  refine ⟨l,live,?_⟩
-  cases e : domain known i ts <;> simp_all [Allows]
+  exact variable_iff.mpr ⟨live,keep⟩
 
-theorem literal_forced {σ : Nat → Ix} {known : Known} {ts : List Table} {i x depth levels}
+theorem forced_eq {σ : Nat → Ix} {known : Known} {ts : List Table} {i x}
     (ext : Extends σ known) (all : ∀ t ∈ ts, Witness σ t)
-    (hit : (x,none) ∈ choices depth levels (domain known i ts)) :
-    (σ i).normal = x := by
+    (fo : forced (domain known i ts) = some x) : (σ i).normal = x := by
   have keep := domain_keeps ext all i
-  rcases List.mem_append.mp hit with vars | literal
-  · obtain ⟨l,_,eq⟩ := List.mem_filterMap.mp vars
-    dsimp only at eq
-    split at eq <;> cases eq
-  obtain ⟨y,p,eq⟩ := List.mem_map.mp literal
-  cases eq
-  have fo := Option.mem_toList.mp p
   unfold forced at fo
   split at fo
   next n xs dom =>
@@ -240,11 +280,21 @@ theorem literal_forced {σ : Nat → Ix} {known : Known} {ts : List Table} {i x 
     · contradiction
   · contradiction
 
-theorem forced_eq {σ : Nat → Ix} {known : Known} {ts : List Table} {i x}
+theorem literal_forced {σ : Nat → Ix} {known : Known} {ts : List Table} {i n l sources}
     (ext : Extends σ known) (all : ∀ t ∈ ts, Witness σ t)
-    (hit : forced (domain known i ts) = some x) : (σ i).normal = x :=
-  literal_forced (i:=i) (levels:=[]) (depth:=0) ext all (by simp [choices,hit])
+    (hit : (.lit n,l) ∈ choices sources (domain known i ts)) :
+    (σ i).normal = .lit n ∧ l = none := by
+  rcases List.mem_append.mp hit with vars | literal
+  · obtain ⟨⟨j,k⟩,_,eq⟩ := List.mem_filterMap.mp vars
+    dsimp only at eq
+    split at eq <;> cases eq
+  obtain ⟨y,p,eq⟩ := List.mem_map.mp literal
+  cases eq
+  exact ⟨forced_eq ext all (Option.mem_toList.mp p),rfl⟩
 
+#print axioms reserve_iff
+#print axioms remaining_iff
+#print axioms variable_iff
 #print axioms forced_eq
 #print axioms leaf
 #print axioms selected

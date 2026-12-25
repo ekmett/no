@@ -1163,6 +1163,53 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text(families + "f : pi (1 n : nat). p n. %synth use : " + clause)
         run(lean, "--spine-plan", source, reject=True)
 
+    # Reusable naturals may specialize dependent products repeatedly.
+    # Their lexical indices still cross erased binders. The sole
+    # linear natural must remain at the grade-one argument.
+    intro = ("a : type. p : nat -> type. q : nat -> type. "
+             "c : pi (0 h : nat). p h. "
+             "f : pi (w i : nat) (1 j : nat) (w k : nat). p i -o p j -o p k -o a -o q 0. "
+             "%synth use : pi (w u : nat) (0 v : nat) (1 n : nat) (w m : nat). a -o q 0.")
+    def apply_indices(i, j, k):
+        return f"u v n m x => f {i} {j} {k} (c {i}) (c {j}) (c {k}) x"
+
+    plan_for(intro)
+    graph, short, _ = prove("dependent-reuse", apply_indices("u", "n", "u"))
+    choices = {tuple(boundary(apply_indices(i, "n", k))) for i, k in product("um", repeat=2)}
+    assert len(choices) == 4 and tuple(short.read_text().split()) in choices
+
+    # The graph's types and argument positions still agree after
+    # changing u to an erased binder. The only remaining legal
+    # specialization uses m for both unrestricted arguments.
+    plan_for(intro.replace("(w u", "(0 u"))
+    encode(apply_indices("m", "n", "m"))
+    magic, *nodes = graph.splitlines()
+    goal_id = int(nodes[-1].split()[2])
+    assert nodes[goal_id].startswith("pi w ")
+    nodes[goal_id] = nodes[goal_id].replace("pi w ", "pi 0 ")
+    reject_graph("\n".join([magic, *nodes]) + "\n")
+
+    # The declaration uses three natural arguments among a type
+    # parameter and an object. The two free reads spend no rank.
+    plan_for("r : nat -> nat -> nat -> type. "
+             "f : pi (w i : nat) (0 t : type) (1 x : t) (1 j : nat) (w k : nat). r i j k. "
+             "%synth use : pi (w n : nat) (0 a : type) (1 x : a) (0 p : nat -> type) "
+             "(1 j : nat) (0 z : nat) (w k : nat). r n j k.")
+    encode("n a x p j z k => f n a x j k")
+
+    # A unique arithmetic inverse is available at either live grade.
+    plan_for("a : type. r : nat -> nat -> type. "
+             "f : pi (w i j : nat). a -o r (add i j) (add i (mul 2 j)). "
+             "%synth use : a -o r 7 10.")
+    encode("x => f 4 3 x")
+    schema = families + "f : pi (w i j : nat). p i -o p j -o q 0. "
+    plan_for(schema + "%synth use : p 3 -o p 3 -o q 0.")
+    assert boundary("x y => f 3 3 x y") != boundary("x y => f 3 3 y x")
+    source.write_text(schema + "%synth use : p 1 -o p 2 -o q 0.")
+    compile_term("x y => f 1 2 x y")
+    compile_term("x y => f 2 1 y x")
+    run(lean, "--spine-plan", source, reject=True)
+
     # Erased parameters can precede a live index. A nested natural
     # binder can supply its own live argument in an extended scope.
     plan_for("vec : nat -> type -> type. out : nat -> nat -> type -> type. "

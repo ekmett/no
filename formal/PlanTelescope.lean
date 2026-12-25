@@ -27,8 +27,7 @@ abbrev Arg := Port × Proof
 
 inductive Step where
   | input (a : Port)
-  | live (body : Ty) (x : Ix) (level : Option Nat)
-  | erased (body : Ty) (x : Ix)
+  | atNat (q : Kernel.Grade) (body : Ty) (x : Ix) (level : Option Nat)
   | typeArg (body a : Ty)
   | motiveArg (arity : Nat) (body p : Ty)
 
@@ -41,14 +40,13 @@ def inputs : List Step → List Port
 
 def levels : List Step → List Nat
   | [] => []
-  | .live _ _ (some l) :: ts => l :: levels ts
+  | .atNat _ _ _ (some l) :: ts => l :: levels ts
   | _ :: ts => levels ts
 
 def required (goal : Ty) : List Step → Ty
   | [] => goal
   | .input a :: ts => arrow a.grade a.ty (required goal ts)
-  | .live b _ _ :: _ => .pi .one b
-  | .erased b _ :: _ => .pi .zero b
+  | .atNat q b _ _ :: _ => .pi q b
   | .typeArg b _ :: _ => .allTy b
   | .motiveArg k b _ :: _ => .allMotive k b
 
@@ -61,49 +59,43 @@ def applyArgs (goal : Ty) : List Step → List Arg → Proof → Proof
   | [], _, e => e
   | .input _ :: _, [], e => e
   | .input _ :: ts, x :: xs, e => applyArgs goal ts xs (push (required goal ts) e x)
-  | .live b x _ :: ts, xs, e => applyArgs goal ts xs (.atNat .one b e x)
-  | .erased b x :: ts, xs, e => applyArgs goal ts xs (.atNat .zero b e x)
+  | .atNat q b x _ :: ts, xs, e => applyArgs goal ts xs (.atNat q b e x)
   | .typeArg b a :: ts, xs, e => applyArgs goal ts xs (.atTy b a e)
   | .motiveArg k b p :: ts, xs, e => applyArgs goal ts xs (.atMotive k b p e)
 
--- Specializations of one declaration can differ only in an erased
--- argument. Keep every fixed choice in the branch key. An ordinary
--- natural operand has a weakened codomain and remains in the operand list.
+-- Keep each fixed argument in the branch key, including repeated
+-- applications at the same reusable variable. An ordinary natural
+-- has a weakened codomain and stays in the operand list instead.
 inductive Mark where
   | indexVar
   | typeArg (a : Ty)
   | motiveArg (arity : Nat) (p : Ty)
-  | erased (x : Ix)
-  | live (x : Ix)
+  | atNat (q : Kernel.Grade) (x : Ix)
   deriving DecidableEq
 
-private def record (b : Ty) (x : Ix) (acc : List Mark) :=
-  if (IndexEvents.strengthen? b).isSome then acc else .live x :: acc
+private def record (q : Kernel.Grade) (b : Ty) (x : Ix) (acc : List Mark) :=
+  if q != .zero && (IndexEvents.strengthen? b).isSome then acc else .atNat q x :: acc
 
 def stamp : Proof → Nat × List Mark
-  | .app _ _ f _ | .atNat .many _ f _ => stamp f
+  | .app _ _ f _ => stamp f
   | .atTy _ a f =>
     let k := stamp f
     (k.1,.typeArg a :: k.2)
   | .atMotive k _ p f =>
     let key := stamp f
     (key.1,.motiveArg k p :: key.2)
-  | .atNat .zero _ f x =>
+  | .atNat q b f x =>
     let k := stamp f
-    (k.1,.erased x :: k.2)
-  | .atNat .one b f x =>
-    let k := stamp f
-    (k.1,record b x k.2)
+    (k.1,record q b x k.2)
   | .localVar id => (id,[])
   | .natural (.var i) => (i,[.indexVar])
   | _ => (0,[])
 
 private def marks : List Step → List Mark → List Mark
   | [], acc => acc
-  | .live b x _ :: ts, acc => marks ts (record b x acc)
+  | .atNat q b x _ :: ts, acc => marks ts (record q b x acc)
   | .typeArg _ a :: ts, acc => marks ts (.typeArg a :: acc)
   | .motiveArg k _ p :: ts, acc => marks ts (.motiveArg k p :: acc)
-  | .erased _ x :: ts, acc => marks ts (.erased x :: acc)
   | .input _ :: ts, acc => marks ts acc
 
 def tag (id : Nat) (ts : List Step) := (id, marks ts [])
@@ -117,9 +109,8 @@ private def strip : Step → Proof × List Arg → Option (Proof × List Arg)
   | .input _, (.app .many a f x, xs) => some (f,(.shared a,x) :: xs)
   | .input _, (.atNat .one _ f x, xs) => some (f,(.linear (.base .nat),.natural x) :: xs)
   | .input _, (.atNat .many _ f x, xs) => some (f,(.shared (.base .nat),.natural x) :: xs)
-  | .live b x _, (.atNat .one c f y, xs)
-  | .erased b x, (.atNat .zero c f y, xs) =>
-    if b = c ∧ x = y then some (f,xs) else none
+  | .atNat q b x _, (.atNat r c f y, xs) =>
+    if q = r ∧ b = c ∧ x = y then some (f,xs) else none
   | .typeArg b a, (.atTy c d f, xs) =>
     if b = c ∧ a = d then some (f,xs) else none
   | .motiveArg k b p, (.atMotive l c r f, xs) =>
@@ -154,7 +145,7 @@ theorem peel_apply {goal : Ty} {ts : List Step} {args : List Arg} {e : Proof}
       | cons x xs =>
         simp only [inputs,List.length_cons,Nat.succ.injEq] at ok
         rw [peel_cons,applyArgs,ih ok,Option.bind_some,strip_push]
-    | live | erased | typeArg | motiveArg =>
+    | atNat | typeArg | motiveArg =>
       simp only [inputs] at ok
       rw [peel_cons,applyArgs,ih ok]
       simp [strip]
@@ -178,7 +169,7 @@ private theorem apply_marks {goal : Ty} {ts : List Step} {args : List Arg} (e : 
         simp only [inputs,List.length_cons,Nat.succ.injEq] at ok
         rw [applyArgs,ih _ ok,stamp_push]
         rfl
-    | live | erased | typeArg | motiveArg =>
+    | atNat | typeArg | motiveArg =>
       simp only [inputs] at ok
       rw [applyArgs,ih _ ok]
       rfl

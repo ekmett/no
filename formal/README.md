@@ -1152,8 +1152,13 @@ erased natural and type arguments.
 positions from ordinary family premises with no global producer.
 `Rigid.selected` shows that a matched linear address supplies a
 compatible row after mixed substitution and normalization.
-`keeps_level` preserves the corresponding live variable when
-intersecting the rows consistent with a partial assignment.
+`variable_iff` and `keeps_level` retain the lexical variable together
+with its optional linear level when intersecting compatible rows.
+`remaining_iff` characterizes which variables survive a selection.
+Only a charged read removes a level, and a reusable site accepts only
+uncharged candidates. [`origin_iff`](PlanApplication.lean) checks an
+uncharged live specialization against the actual mixed context. It
+must be a literal or a variable whose lexical lookup yields `skip`.
 `literal_forced` proves that an emitted numeral agrees with every such
 witness. The planner follows linked slot numbers before constructing
 the telescope, so search order need not match declaration order.

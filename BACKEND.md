@@ -547,7 +547,7 @@ multiplicity, including grades within those types. A declaration that
 needs an unavailable input cannot contribute a filling. Cycles and
 unresolved parameters can prevent a plan.
 
-A declaration can interleave [dependent linear naturals](#dependent-natural-arguments),
+A declaration can interleave [dependent naturals](#dependent-natural-arguments),
 ordinary inputs and erased arguments. A natural premise can move with
 the ordinary inputs only if dropping its index binder and weakening
 back recovers every later premise and the result.
@@ -655,8 +655,8 @@ operands by **grade and type** together. Even at identical types, a
 linear address cannot discharge a reusable premise. A reusable
 function in scope and a lambda that calls it can give distinct
 openings. Each reconstructs its own proof, including the argument
-grades and lexical positions. A reusable natural operand requires
-an independent codomain so the planner can drop its binder.
+grades and lexical positions. A [dependent reusable natural](#dependent-natural-arguments)
+keeps its original position in the telescope.
 
 #### Sharing sites between locals and constants
 
@@ -835,6 +835,21 @@ linear input before checking the remaining two premises at the chosen
 index. References to `n` in their types have no additional cost in
 linear inputs.
 
+The same natural can occur repeatedly at reusable sites.
+
+```no
+a : type.
+p : nat -> type.
+f : pi (w i j : nat). a -o p (add i j).
+%synth use : pi (w n : nat) (0 z : nat). a -o p (add n n).
+```
+
+For `use = n z x => f n n x.`, the result fixes both arguments at
+`n`. The plan retains both lexical reads across the erased binder
+`z`. Only `x` needs a linear address. A grade-one argument may also
+take a reusable variable. An erased variable cannot supply either
+kind of live argument.
+
 A later premise can also determine the index.
 
 ```no
@@ -889,8 +904,10 @@ all its vertices. Closing the path into a cycle admits every rotation
 under a separate ordinal in the same plan.
 
 A literal forced by the result or by every surviving local match
-takes no linear address. Otherwise the planner considers available
-linear index variables. It never chooses among competing numerals.
+takes no linear address. Other candidates come from the lexical
+variables permitted by the argument grade. Only a linear read removes
+its level from the remaining choices. The planner never chooses among
+competing numerals.
 The full telescope still checks all specialized
 types, and the permutation still checks the original resource ranks.
 Searching, specializing and retrying with newly distinguished indices
