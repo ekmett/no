@@ -561,9 +561,16 @@ structure RowTable where
   keys : Array Row
   group : Row → Array Row
 
+private def sortedKeys (table : Std.HashMap Row (List Row)) :=
+  table.keys.mergeSort (fun x y => decide (x ≤ y))
+
+-- Publication alone can read the distinct keys without allocating
+-- witness cursors for groups it will never need to inspect.
+def groupedKeys (d : Application) (rows : List Row) := sortedKeys (grouped d rows)
+
 def tabulate (d : Application) (rows : List Row) : RowTable :=
   let table := grouped d rows
-  let keys := table.keys.mergeSort (fun x y => decide (x ≤ y))
+  let keys := sortedKeys table
   let buckets := table.map (fun _ entries => entries.toArray)
   ⟨keys.toArray,fun key => buckets[key]?.getD #[]⟩
 
@@ -583,9 +590,18 @@ theorem tabulate_group (d rows key) :
 def index (d : Application) (rows : List Row) (allow : Array Int → Bool) :=
   (tabulate d rows).project allow
 
+theorem index_keys (d rows allow) :
+    (index d rows allow).keys = groupedKeys d rows := by
+  simp only [index,RowTable.project,tabulate,Projection.keys_index]
+  rfl
+
+private theorem index_member (d rows allow key) :
+    key ∈ (index d rows allow).keys ↔ ∃ row ∈ rows, select (display d) row = key := by
+  simp only [index_keys,groupedKeys,sortedKeys,List.mem_mergeSort,grouped,Grouped.mem]
+
 theorem index_order (d : Application) (rows : List Row) (allow) :
     (index d rows allow).keys.Nodup ∧ (index d rows allow).keys.Pairwise (· ≤ ·) := by
-  simp only [index,RowTable.project,tabulate,Projection.keys_index]
+  simp only [index_keys,groupedKeys,sortedKeys]
   refine ⟨(List.mergeSort_perm ..).symm.nodup Std.HashMap.nodup_keys,?_⟩
   apply (List.sorted_mergeSort (le:=fun x y : Row => decide (x ≤ y)) ?_ ?_ _).imp
   · exact fun h => of_decide_eq_true h
@@ -602,12 +618,23 @@ theorem gather_preimages (d : Application) (rows : List Row) (allow) :
   simp only [preimages,grouped,Grouped.lookup]
   apply Grouped.gather _ _ (index_order ..).1
   intro row mem
-  simp only [index,RowTable.project,tabulate,Projection.keys_index,List.mem_mergeSort,grouped,Grouped.mem]
+  rw [index_member]
   exact ⟨row,mem,rfl⟩
 
 theorem index_witness (d : Application) (rows : List Row) (allow) (key) :
     (index d rows allow).witness key = (preimages d rows key).find? (allow ∘ List.toArray) := by
   simp [index,RowTable.project,Projection.index,tabulate_group]
+
+-- With no extra predicate every stored group has a usable witness.
+-- This holds even if several private rows have the same public key.
+theorem index_all (d : Application) (rows : List Row) :
+    let p := index d rows (fun _ => true)
+    p.keys.filter p.accepts = p.keys := by
+  apply List.filter_eq_self.mpr
+  intro key hit
+  rw [Projection.accepts,index_witness,preimages,grouped,Grouped.lookup,List.find?_isSome]
+  obtain ⟨row,inside,eq⟩ := (index_member ..).mp hit
+  exact ⟨row,List.mem_filter.mpr ⟨inside,beq_iff_eq.mpr eq⟩,rfl⟩
 
 theorem index_exact {d : Application} {rows : List Row}
     (exact : ∀ row, row ∈ rows ↔ Statement d.query row.toArray) (allow : Array Int → Bool) :
@@ -615,8 +642,7 @@ theorem index_exact {d : Application} {rows : List Row}
   refine ⟨(index_order ..).1,?_,?_⟩
   · intro key
     rw [List.mem_filter,Projection.accepts,index_witness,preimages,grouped,Grouped.lookup,List.find?_isSome]
-    simp only [index,RowTable.project,tabulate,Projection.keys_index,List.mem_mergeSort,grouped,Grouped.mem,
-      List.mem_filter,beq_iff_eq,Function.comp_apply,exact]
+    simp only [index_member,List.mem_filter,beq_iff_eq,Function.comp_apply,exact]
     grind
   · intro key row hit
     rw [index_witness,preimages,grouped,Grouped.lookup] at hit
@@ -627,7 +653,7 @@ theorem index_exact {d : Application} {rows : List Row}
 theorem index_bound (d : Application) (rows : List Row) (allow) :
     (index d rows allow).size ≤ rows.length := by
   have length : (index d rows allow).size = (grouped d rows).size := by
-    simp [index,RowTable.project,tabulate,Projection.index,Std.HashMap.length_keys]
+    simp [index,RowTable.project,tabulate,sortedKeys,Projection.index,Std.HashMap.length_keys]
   rw [length]
   exact Grouped.size (select (display d)) rows
 
@@ -635,9 +661,15 @@ private theorem index_ok {d rows} (ok : computed d = some rows) (allow : Array I
     Valid d.query (display d) allow (index d rows allow) :=
   index_exact (computed_exact ok).2.2 allow
 
-def support (d : Application) (allow : Array Int → Bool := fun _ => true) : Option Projection :=
+-- Keep one priority rule for publishing keys and reading witnesses.
+-- A public candidate box may still contain rejected keys.
+def supportWith (d : Application) (allow : Array Int → Bool)
+    (candidates : Projection → α) (groups : List Row → α) : Option α :=
   let direct := if d.equations.isEmpty then visible d.query (display d) allow else none
-  direct <|> (computed d).map (fun rows => index d rows allow)
+  direct.map candidates <|> (computed d).map groups
+
+def support (d : Application) (allow : Array Int → Bool := fun _ => true) : Option Projection :=
+  supportWith d allow id (fun rows => index d rows allow)
 
 -- Keep direct ranks wherever the public box fits. The optional
 -- completion predicate cannot choose a different ranking strategy.
@@ -646,12 +678,12 @@ private theorem support_eq (d : Application) (allow) :
       visible d.query (display d) allow
     else (computed d).map (fun rows => index d rows allow) := by
   cases empty : d.equations.isEmpty with
-  | false => simp [support,empty]
+  | false => simp [support,supportWith,empty]
   | true =>
     cases direct : visible d.query (display d) with
     | some p =>
       obtain ⟨_,available,_⟩ := same_ranks direct allow
-      simp [support,empty,available]
+      simp [support,supportWith,empty,available]
     | none =>
       have no : visible d.query (display d) allow = none := by
         cases found : visible d.query (display d) allow with
@@ -659,7 +691,7 @@ private theorem support_eq (d : Application) (allow) :
         | some p =>
           obtain ⟨_,contrary,_⟩ := same_ranks found (fun _ => true)
           exact (Option.noConfusion (direct.symm.trans contrary))
-      simp [support,empty,no]
+      simp [support,supportWith,empty,no]
 
 theorem support_ok {d p allow} (ok : support d allow = some p) :
     Valid d.query (display d) allow p := by
@@ -671,7 +703,7 @@ theorem support_ok {d p allow} (ok : support d allow = some p) :
 
 theorem support_order {d p allow} (ok : support d allow = some p)
     (active : d.equations.isEmpty = false) : p.keys.Pairwise (· ≤ ·) := by
-  simp [support,active] at ok
+  simp [support,supportWith,active] at ok
   obtain ⟨_,_,rfl⟩ := ok
   exact (index_order ..).2
 
@@ -717,6 +749,7 @@ theorem support_relax {d p r f g} (small : support d f = some p)
 
 #print axioms preimages_exact
 #print axioms index_order
+#print axioms index_all
 #print axioms support_ok
 #print axioms support_order
 #print axioms support_relax

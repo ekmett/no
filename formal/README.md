@@ -2424,6 +2424,14 @@ p : nat -> type = z => lt z 4.
 %query all p (X+Y).
 ```
 
+Key listing and witness recovery choose the same plan. A public box
+can still contain rejected candidates, so listing tests each of them.
+With no extra predicate, every group of checked rows has a witness.
+A certified polynomial product also provides a witness at every rank.
+Listing reads those keys directly. [`published_eq`](AnswerOutput.lean)
+proves that the resulting list has exactly the same order as testing
+every key for a witness.
+
 Repeated query variables share a coordinate. Literal arguments are
 fixed before extracting bounds. The enumerator flattens additions
 and subtractions on both sides of a comparison. An equality with two
