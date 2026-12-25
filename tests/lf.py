@@ -961,4 +961,8 @@ run("p : LT 0 1 -> type. %mode p +E. %worlds () (p _). %freeze LT p. %covers p +
     "cannot enumerate built-in arithmetic evidence")
 run("p : nat -> type. %mode p +N. %worlds () (p _). %freeze p. %covers p +N.",
     "cannot split the unbounded nat family")
+linear=(examples/"linear-stlc.no").read_text()
+run(linear.replace("ofApp hf hx","ofApp hf hy",1),"binder hx requires 1, inferred 0")
+run(linear.replace("of y base -o","of y base ->").replace("ofApp hf hx","ofApp hf hy"),
+    "binder hx requires 1, inferred 0")
 print(f"PASS: {runs} isolated runs")

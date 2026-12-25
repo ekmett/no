@@ -77,6 +77,15 @@ evaluation produces the open closure `λx. f x`. Both typings consume
 `uses(body[v/0],i) = uses(body,i+1) + uses(body,0) * uses(v,i)`.
 A linear bound variable contributes one copy of the argument's demand.
 
+[The HOAS resource projection](formal/HoasUsage.lean) puts each
+`x : tm` and `h : of x A` in adjacent lexical slots. Object index `i`
+uses proof index `2*i`. The checker still sees exactly `i` younger
+linear hypotheses. The projection proves the same residual theorem
+for this doubled telescope. The [open examples](examples/linear-stlc.no)
+use `hf` under another lambda and keep `hy` for a later premise.
+Erased indices do not contribute to this resource projection. A
+separate adequacy theorem for LF typing and conversion is still needed.
+
 ## What runs today
 
 [LF resolution](src/relational.rs) carries one substitution across

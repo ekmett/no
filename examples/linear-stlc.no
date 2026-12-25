@@ -53,3 +53,15 @@ presApp : {0 m n v w : tm} -> {0 f : tm -> tm} -> {0 a b : tp} ->
 %synth typed : of input base.
 %synth result : eval input (lit 0).
 %query pres input (lit 0) base result typed _.
+
+# The block for each object variable is an erased term followed by
+# evidence for its type. Use the first hypothesis under a third block
+# and leave the second available to type the final argument.
+openInput : pi (0 f y : tm). of f (arr base base) -o of y base -o
+  of (app (app id (lam (fn x => app f x))) y) base =
+  fn f y hf hy =>
+    ofApp (ofApp (ofLam (fn z hz => hz))
+                 (ofLam (fn x hx => ofApp hf hx))) hy.
+openResult : pi (0 f y : tm). of f (arr base base) -o of y base -o
+  of (app (lam (fn x => app f x)) y) base =
+  fn f y hf hy => ofApp (ofLam (fn x hx => ofApp hf hx)) hy.
