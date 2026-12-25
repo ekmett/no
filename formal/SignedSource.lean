@@ -96,17 +96,18 @@ structure Query where
   args : Array Arg
   atoms : Array Atom
 
--- The statement is independent of addresses, bias and storage width.
 -- Repeated variables identify values, and fixed arguments pin them.
+def Bindings (args : Array Arg) (a : Array Int) :=
+  ∀ pair ∈ args.zip a,
+    (pair.1.natural = true → 0 ≤ pair.2) ∧ a[pair.1.origin]? = some pair.2 ∧
+    (pair.1.value = none ∨ pair.1.value = some pair.2)
+
+-- The statement is independent of addresses, bias and storage width.
 def Statement (q : Query) (a : Array Int) :=
-  q.args.size = a.size ∧
-    (∀ pair ∈ q.args.zip a,
-      (pair.1.natural = true → 0 ≤ pair.2) ∧ a[pair.1.origin]? = some pair.2 ∧
-      (pair.1.value = none ∨ pair.1.value = some pair.2)) ∧
-    ∀ t ∈ q.atoms, t.holds a
+  q.args.size = a.size ∧ Bindings q.args a ∧ ∀ t ∈ q.atoms, t.holds a
 
 instance (q : Query) (a : Array Int) : Decidable (Statement q a) := by
-  unfold Statement
+  unfold Statement Bindings
   infer_instance
 
 def integer (s : String) : Option Int := do
@@ -182,8 +183,15 @@ private def args (nat : Array Bool) (xs : List String) : Option (Array Arg) := d
   guard (tail == ["."])
   return result
 
+-- The body and family are shared by direct and computed queries.
+structure Declaration where
+  name : String
+  sorts : Array Bool
+  atoms : Array Atom
+  fields : List String
+
 -- Only an enumerator can discharge a request for all answers.
-def parse (source : String) (allowAll : Bool := false) : Option Query := do
+def declaration (source : String) (allowAll : Bool := false) : Option Declaration := do
   guard (source.utf8ByteSize ≤ 262144)
   let name :: ":" :: ty := tokens source | failure
   guard (constantName name)
@@ -209,7 +217,11 @@ def parse (source : String) (allowAll : Bool := false) : Option Query := do
   let "." :: "%query" :: goal := rest | failure
   let rel :: tail := if allowAll && goal.head? == some "all" then goal.drop 1 else goal | failure
   guard (name == rel)
-  return ⟨name,← args nat tail,atoms⟩
+  return ⟨name,nat,atoms,tail⟩
+
+def parse (source : String) (allowAll : Bool := false) : Option Query := do
+  let d ← declaration source allowAll
+  return ⟨d.name,← args d.sorts d.fields,d.atoms⟩
 
 def Expr.Scoped (n : Nat) : Expr → Prop
   | .arg i => i < n
@@ -373,8 +385,9 @@ private theorem args_scoped {nat xs as} (ok : args nat xs = some as) :
           obtain ⟨_,_,_,rfl⟩ := step
           exact ⟨valid.push (Origin.here ..),push _⟩
 
-theorem parse_scoped {source allowAll q} (ok : parse source allowAll = some q) : q.Scoped := by
-  unfold parse at ok
+theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll = some d) :
+    ∀ t ∈ d.atoms, t.left.Scoped d.sorts.size ∧ t.right.Scoped d.sorts.size := by
+  unfold declaration at ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   split at ok <;> try contradiction
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -388,12 +401,8 @@ theorem parse_scoped {source allowAll q} (ok : parse source allowAll = some q) :
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨as,parsed,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain rfl := Option.some.inj ok
-  obtain ⟨size,roots⟩ := args_scoped parsed
-  refine ⟨roots,?_⟩
   dsimp only
-  rw [size]
   rw [Std.Range.forIn_eq_forIn_range'] at run
   apply loop run (fun _ state => ∀ t ∈ state.fst,
     t.left.Scoped nat.size ∧ t.right.Scoped nat.size)
@@ -405,6 +414,14 @@ theorem parse_scoped {source allowAll q} (ok : parse source allowAll = some q) :
   split at h <;> simp at h <;> subst out <;>
     exact fun u mem => (Array.mem_push.mp mem).elim (valid u) (fun eq => eq.symm ▸ terms)
 
+theorem parse_scoped {source allowAll q} (ok : parse source allowAll = some q) : q.Scoped := by
+  obtain ⟨d,read,h⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨as,parsed,ok⟩ := Option.bind_eq_some_iff.mp h
+  obtain rfl := Option.some.inj ok
+  obtain ⟨size,roots⟩ := args_scoped parsed
+  exact ⟨roots,by simpa only [size] using declaration_scoped read⟩
+
+#print axioms declaration_scoped
 #print axioms parse_scoped
 
 end No.SignedText

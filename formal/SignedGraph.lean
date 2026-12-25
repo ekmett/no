@@ -111,38 +111,41 @@ def tuple (σ : Symbols) (family : Nat) : List Bool → Raw → Option (Array In
     return a.push (t.erase.eval #[])
   | _,_ => none
 
--- ANF numbers the free arguments consecutively in first-occurrence
--- order, skipping pinned values. A repeated name reuses its first slot.
-def pattern (q : Query) : String := Id.run do
-  let mut names : Std.HashMap Nat Nat := {}
-  let mut result := "query (" ++ q.name
-  for arg in q.args do
-    match arg.value with
-    | some x => result := result ++ " " ++ toString x
-    | none =>
-      let j := names.getD arg.origin names.size
-      names := names.insert arg.origin j
-      result := result ++ " %" ++ toString j
-  return result ++ ")"
+-- An outer of_nat belongs to the caller's pattern and must be visible
+-- in the proof. Interior arithmetic is checked by the input equations.
+private def supplied (σ : Symbols) : List Bool → Raw → Bool
+  | [],_ => true
+  | cast::more,.app f x =>
+    (!cast || match x with
+       | .app coerce _ => symbol σ coerce == some .widen
+       | _ => false) && supplied σ more f
+  | _,_ => false
 
 structure Graph where
   symbols : Symbols
   term : Raw
   family : Nat
   goal : Raw
+  inputs : Array Int
 
 -- Share the ordinary node grammar and canonical first-visit check with
 -- the existing graph readers. One declaration supplies the entire body.
-def decode (q : Query) (text : String) : Option Graph := do
-  let footer :: query :: rows := (← tableBody "NO-LF-1" text 262144).reverse | failure
-  guard (query = pattern q)
+def decode (q : Application) (text : String) : Option Graph := do
+  let back := (← tableBody "NO-LF-1" text 262144).reverse
+  let count := q.args.size - q.arity
+  let inputIds ← ((back.take count).reverse.mapM fun row => do
+    let ["input",i] := row.splitOn " " | failure
+    number i)
+  let footer :: rest := back.drop count | failure
   let ["check",goal,proof] := footer.splitOn " " | failure
+  guard ((rest.take q.rows.length).reverse = q.rows)
+  let rows := rest.drop q.rows.length
   let mut seen : Std.HashSet String := ∅
   let mut nodes : Array Entry := #[]
   let mut order : Array Visit := #[]
   let mut σ : Symbols := ∅
   let mut decl : Option (Nat × Raw) := none
-  let sorts := q.args.map Arg.natural
+  let sorts := q.family.sorts
   for row in rows.reverse do
     guard (nodes.size < 16384 && !seen.contains row)
     seen := seen.insert row
@@ -161,7 +164,7 @@ def decode (q : Query) (text : String) : Option Graph := do
         σ := σ.insert i (.int (← integer value))
         pure (named,[])
       | ["def",name,a,t] => do
-        guard (name = q.name ∧ decl.isNone)
+        guard (name = q.family.name ∧ decl.isNone)
         decl := some (i,← body σ sorts.toList (← get a) (← get t))
         pure (named,[a,t])
       | ["type"] | ["decide"] => do pure (← ordinary fields,[])
@@ -180,18 +183,24 @@ def decode (q : Query) (text : String) : Option Graph := do
     order := order.push ⟨(← refs.mapM number).map (·+1),true⟩
   let a ← number goal
   let t ← number proof
-  guard (postorder order [a+1,t+1])
+  guard (postorder order ([a+1,t+1] ++ inputIds.map (·+1)))
   let .decide := (← nodes[t]?).raw | failure
   let (head,term) ← decl
-  return ⟨σ,term,head,(← nodes[a]?).raw⟩
+  let goal := (← nodes[a]?).raw
+  guard (supplied σ q.casts.toList.reverse goal)
+  let inputs ← inputIds.mapM fun i => do
+    let .int z ← σ[i]? | failure
+    pure z
+  return ⟨σ,term,head,goal,inputs.toArray⟩
 
 def validate (width source ring record text : String) : Option String := do
   let (d,a) ← link width source ring record
-  let g ← decode d.query text
-  let sorts := d.query.args.map Arg.natural
-  guard (formula g.symbols sorts g.term = some d.query.atoms)
-  guard (tuple g.symbols g.family sorts.toList.reverse g.goal = some a)
-  return certificate d.query a
+  let g ← decode d.call text
+  let sorts := d.call.family.sorts
+  guard (formula g.symbols sorts g.term = some d.call.family.atoms)
+  guard (tuple g.symbols g.family sorts.toList.reverse g.goal = some (d.call.shown a))
+  guard (g.inputs = d.call.hidden a)
+  return certificate d a
 
 -- The interpretation below has no source names, origin map or plan
 -- inputs. It looks up the graph variable at its actual lexical depth.
@@ -361,24 +370,28 @@ theorem States.unique {ρ r p q} (a : States σ ρ r p) (b : States σ ρ r q) :
 
 -- The signed relation and the LF body agree independently of the chosen
 -- witness. The ring record still supplies the pins, aliases and bounds.
-def Graph.means (g : Graph) (q : Query) (xs : Array Int) :=
-  States g.symbols (binders (q.args.map Arg.natural) xs) g.term True
+def Graph.means (g : Graph) (q : Application) (xs : Array Int) :=
+  States g.symbols (binders q.family.sorts xs) g.term True
 
 theorem linked {width source ring record text out}
     (ok : validate width source ring record text = some out) :
     ∃ d a g, link width source ring record = some (d,a) ∧
-      decode d.query text = some g ∧ Statement d.query a ∧
-      Applied g.symbols g.family (d.query.args.map Arg.natural).toList.reverse g.goal a ∧
-      (∀ xs : Array Int, d.query.args.size = xs.size →
-        (g.means d.query xs ↔ ∀ t ∈ d.query.atoms, t.holds xs)) ∧
-      g.means d.query a ∧ out = certificate d.query a := by
+      decode d.call text = some g ∧ Statement d.query a ∧ d.call.Realizes a ∧
+      Applied g.symbols g.family d.call.family.sorts.toList.reverse g.goal (d.call.shown a) ∧
+      g.inputs = d.call.hidden a ∧
+      (∀ xs : Array Int, d.call.arity = xs.size →
+        (g.means d.call xs ↔ ∀ t ∈ d.call.family.atoms, t.holds xs)) ∧
+      g.means d.call (d.call.shown a) ∧ out = certificate d a := by
   simp [validate,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨d,a,built,g,read,same,args,rfl⟩ := ok
-  obtain ⟨_,_,_,_,original⟩ := link_build_iff.mp built
+  obtain ⟨d,a,built,g,read,same,args,inputs,rfl⟩ := ok
+  obtain ⟨src,_,_,_,original⟩ := link_build_iff.mp built
   have stmt := (build_ok original).1
-  have law (xs : Array Int) (size : d.query.args.size = xs.size) :
-      g.means d.query xs ↔ ∀ t ∈ d.query.atoms, t.holds xs := by
-    have eq := pointwise (a:=xs) (by simpa using size) same
+  have realized := (Application.realizes_iff (problem_ok src).1).mp
+    (d.source ▸ stmt : Statement d.call.query a)
+  have valid := realized.2.2.1
+  have law (xs : Array Int) (size : d.call.arity = xs.size) :
+      g.means d.call xs ↔ ∀ t ∈ d.call.family.atoms, t.holds xs := by
+    have eq := pointwise (a:=xs) size same
     constructor
     · intro h
       exact Eq.mpr (eq.unique h) trivial
@@ -386,7 +399,7 @@ theorem linked {width source ring record text out}
       unfold Graph.means
       rw [← eq_true h]
       exact eq
-  exact ⟨d,a,g,built,read,stmt,by simpa using applied args,law,(law _ stmt.1).mpr stmt.2.2,rfl⟩
+  exact ⟨d,a,g,built,read,stmt,realized,applied args,inputs,law,(law _ valid.1).mpr valid.2,rfl⟩
 
 #print axioms value
 #print axioms pointwise

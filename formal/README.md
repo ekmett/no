@@ -801,8 +801,19 @@ For a [linear function premise](../BACKEND.md#supplying-a-linear-function),
 `Permutation.bind_iff` factors a body permutation into the local position
 and the remaining assignment in the outer scope. `PlanTree.entered`
 proves exact weight, count and readback for partial captures.
-`PlanTree.binding_iff` gives both directions between complete fillings
-of the abstraction and of its body.
+`PlanTree.binding_iff` and `intro_iff` give both directions between
+complete fillings of an abstraction and of its body, for object and
+natural binders respectively. Entering the natural scope weakens all
+ambient types. Each captured type has to come from that outer context.
+
+[PlanScope.lean](PlanScope.lean) uses one linear rank across both kinds
+of input. `locate_iff` relates it to the same graded lookup as the
+event checker. `address_iff` recovers an address exactly when reading
+that slot reproduces the supplied variable. Only object locals count
+towards the offset of a global declaration. A direct natural argument
+uses `atNat` with the weakened remaining codomain. Other natural
+proofs, including a function returning a natural, use `app` on an
+independent domain.
 
 For [nested additive premises](../BACKEND.md#sharing-captures-in-an-additive-premise),
 [Relative.lean](Relative.lean) encodes the right arm's order relative
@@ -978,15 +989,60 @@ family over `int` and `nat`, then one existential query. The
 [reader](SignedSource.lean) handles flat conjunctions of `lt`, `ne` and
 their atomic negations. Expressions can use `add`, `mul`, `sub`, the
 explicit signed operators and `of_nat` on natural arguments. A negative
-query literal needs parentheses. Repeated variables must have one sort.
+query literal needs parentheses. Direct occurrences of the same variable
+must agree on its sort. Query arguments may also contain parenthesized
+arithmetic in prefix form or with infix `+`, `-` and `*`.
 
 - `--signed-plan BITS SOURCE` generates the final ring plan before search.
-- `--signed-values BITS SOURCE ANSWER` checks the complete answer in
-  source order and produces the ring assignment with both sets of auxiliaries.
+- `--signed-values BITS SOURCE ANSWER` checks the complete tuple and
+  produces the ring assignment with both sets of auxiliaries.
 - `--link-signed BITS SOURCE RING RECORD [GRAPH]` regenerates the plan,
   checks the full or compact record and recovers the source arguments.
   Replay the emitted certificate with `no-check`. The optional graph
   ties this tuple to the actual LF definition and `decide` application.
+
+The `$values` line starts with every displayed argument in order, including
+pins, repeated positions and arithmetic results. Append each variable
+used in arithmetic once in order of first appearance in the entire query.
+Each underscore names a fresh variable. In `%query p A (Y+Z) (sub Z A).`,
+append the values of `A Y Z`. The first and fourth values must agree.
+The link prints the appended values on a separate `%inputs` line.
+
+After the [signed example build](../PROOFS.md#signed-arithmetic), run
+this [computed query](SignedQuery.lean) from the repository root.
+
+```sh
+d=$(mktemp -d)
+k=formal/.lake/build/bin/no-lean
+c=target/release/no-check
+cat > "$d/square.no" <<'EOF'
+square : int -> type = z => lt z 10.
+%query square (int_mul X X).
+EOF
+"$k" --signed-plan 8 "$d/square.no" > "$d/ring"
+for x in 2 -2; do
+    printf '$values 4 %s\n' "$x" > "$d/answer"
+    "$k" --signed-values 8 "$d/square.no" "$d/answer" > "$d/full.$x"
+    "$k" --link-signed 8 "$d/square.no" "$d/ring" "$d/full.$x" > "$d/claim"
+    "$c" --compile-proof "$d/claim" "$d/square.no" > "$d/graph.$x"
+    "$k" --link-signed 8 "$d/square.no" "$d/ring" "$d/full.$x" "$d/graph.$x"
+done
+```
+
+Both `$values 4 2` and `$values 4 -2` produce `%check decide : (square 4).`
+at eight bits. They have different `%inputs` and different compact payloads.
+`SignedText.payload_iff` proves that equal payloads require agreement on
+both parts of the tuple, and conversely.
+
+An [arithmetic input](Calculation.lean) also appearing directly retains
+its declared sort. A positive `int` cannot supply a natural operand.
+For an input supplied only by `%inputs`, a negative number is signed and
+a nonnegative number can supply either sort. Every use checks its own
+domain, even when two results share a calculation. An explicit `of_nat`
+checks its immediate operand for natural sort and nonnegative value.
+A direct `(of_nat X)` alone requires no extra input. Signed `(-0)` in
+the query remains distinguishable from natural `0` in the graph, while
+numeric records write both as `0`.
 
 For a multiple of eight `n` from 8 through 256, set `B = 2^(n−1)` and
 store `x` as `u = x + B`. Every original wire satisfies `0 ≤ u < 2ⁿ`.
@@ -1037,7 +1093,12 @@ side of a comparison must lie in the signed range, including a natural
 after widening and an argument unused in the body. At eight bits
 `not (ne (sub (add x 1) 1) x)` holds over the integers at `x = 127`.
 Its intermediate 128 prevents a record at this width. The same tuple
-has a record at sixteen bits.
+has a record at sixteen bits. `Application.realizes_iff` proves that
+the generated statement is equivalent to satisfying the original family
+on the displayed tuple, respecting pins, aliases and input domains, and
+executing every query expression at the recovered inputs.
+`SignedText.application_iff` combines this equivalence with the width
+criterion, including subexpressions of the query itself.
 
 [SignedSupport.lean](SignedSupport.lean) applies this criterion to
 [bounded answers](#enumerating-bounded-scalar-answers). For a draw
@@ -1085,20 +1146,24 @@ On a natural `x`, `lt x 2` and `int_lt x 2` can give identical integer
 plans. The latter LF definition widens both inputs with `of_nat`.
 The graph check distinguishes them. The query row numbers free
 variables by first occurrence, skipping pins. Repeated occurrences
-reuse that number. The source still fixes the query, including its
-pins and aliases.
+reuse that number. For computed queries the checker regenerates the
+[ordered query definitions](QueryRows.lean) and compares all of them.
+Every `input` row must point to the corresponding recovered signed
+literal. An outer `of_nat` in the pattern requires the same cast in the
+application. The source still fixes the query, including pins and aliases.
 
 `SignedGraph.linked` relates evaluation of the decoded de Bruijn body
 to the source comparisons at every tuple of the declared arity. It
-also proves that the graph applies the family to the recovered tuple
-and that the comparison holds there. This checks agreement for one
+also proves that the graph applies the family to the displayed tuple,
+that the comparison holds there, and that the supplied hidden inputs
+produce those results. This checks agreement for one
 [elaborated graph](../tests/signed.py). Proving that Rust always
 elaborates the same declaration and query remains open.
 
 ### Enumerating bounded scalar answers
 
-`no-lean --answer-support SOURCE` uses the same reader for a single
-`%query` or `%query all`. It prints every satisfying tuple in source
+`no-lean --answer-support SOURCE` uses the direct argument fragment for
+a single `%query` or `%query all`. It prints every satisfying tuple in source
 order, or `no_answer` for the empty set. For example, running it on
 [pythagoras.no](../examples/pythagoras.no) gives `triple 7 24 25` and
 `triple 15 20 25`. No search trace or arithmetic plan is an input.

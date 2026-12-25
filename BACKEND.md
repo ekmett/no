@@ -456,16 +456,19 @@ limit of 256 admits up to 127 under the leading lambdas.
 
 The [indexed planner](formal/PlanTree.lean) follows leading binders
 and additive pairs. Erased binders affect lexical scope and leave
-the linear ranks unchanged. A required type can come from a matching
-local or a table of global declarations. The planner determines each
-declaration's erased arguments by [matching its result](formal/Pattern.lean).
+the linear ranks unchanged. If a linear input matches the demand,
+the planner uses a local read. Otherwise it can introduce a binder,
+form a pair or try the global declarations. It determines a declaration's
+erased arguments by [matching its result](formal/Pattern.lean).
 Declarations with the same multiset of linear premises share one
 argument tree in the first matching declaration's order. Distinct
 trees can share the same linear inputs after their intermediate
 premises are solved. The leaf types must agree with multiplicity,
-including grades within those types. A direct local competing with a
-global, unequal leaf demands, unresolved parameters or cycles can
-prevent a plan. For a linear `nat` premise, dropping its index binder
+including grades within those types. Unequal leaf demands, unresolved
+parameters and cycles can prevent a plan. So can the local preference.
+With one input `x : a`, a constant `c : a` and `k : a -o a -o b`,
+the planner requests two local reads even though `k x c` is valid.
+For a global head's linear `nat` premise, dropping its index binder
 and weakening back must recover every later premise and the result.
 The whole mixed plan shares a work budget of 16,384. If matching
 fixes a parameter at `3`, a graph supplying `add 1 2` can pass LF
@@ -550,7 +553,8 @@ whether the source goal is inhabited.
 
 An indexed premise can require a function. If a matching local is
 available, the planner uses that address. Otherwise it can introduce
-a linear object binder and solve the body in the extended scope.
+a linear object or natural binder and solve the body in the extended
+scope.
 
 ```no
 a : type.
@@ -575,9 +579,27 @@ captured address increases by one and the local gets address zero.
 Thus a captured weight and count `(w,n)` become `(2w+1,n+1)`.
 
 Sibling lambdas discharge their own local independently, even if the
-types coincide. The rule introduces only linear object binders.
-A function premise requiring a fresh natural binder still lies
-outside the indexed planner.
+types coincide.
+
+#### Natural and object addresses
+
+Linear naturals and objects share one list of addresses. A natural
+binder also shifts the natural variables in earlier types. For example,
+
+```no
+a : type.
+p : nat -> type.
+k : {0 n : nat} -> nat -o a -o nat -o p n.
+%synth use : pi (1 i : nat) (0 n : nat) (1 x : a) (1 j : nat). p n.
+```
+
+In `i n x j => k i x j` the three reads have ranks 2, 1 and 0.
+The natural `j` and object `x` are each the nearest variable of their
+own kind. The erased `n` has a natural index but no linear rank.
+[Readback](formal/PlanScope.lean) uses both kind and index to recover
+the address. A direct natural argument records its index and the
+shifted codomain. A computed natural such as `make x` records the
+application producing the value. The two can occur in one graph.
 
 #### Sharing captures in an additive premise
 

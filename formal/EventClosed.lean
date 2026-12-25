@@ -200,7 +200,7 @@ private theorem normal_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (normal a).f
   apply (ty_scope ..).mpr
   rw [← normal_renAll,(ty_scope ..).mp h]
 
-private theorem weaken_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weaken a).fitsIn m u (n+1) := by
+theorem weaken_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weaken a).fitsIn m u (n+1) := by
   apply (ty_scope ..).mpr
   have e := congrArg weaken ((ty_scope ..).mp h)
   simp only [raise,weaken,ren,renAll_comp] at e ⊢

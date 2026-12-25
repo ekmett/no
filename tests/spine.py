@@ -582,8 +582,71 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("x => g 3 x")
     run(lean, "--spine-plan", source, reject=True)
 
-    # Matching result types are insufficient. Multiplicities, nested
-    # grades and overlap with a direct local read also matter.
+    # Linear ranks count both object and natural binders. In the
+    # natural context i is at 3, while j and the object x each have
+    # index zero in their own contexts. The erased n is used separately.
+    mixed = ("a : type. p : nat -> type. "
+             "k : {0 n : nat} -> nat -o a -o nat -o p n. "
+             "%synth use : pi (1 i : nat) (0 n : nat) (0 t : type) "
+             "(1 x : a) (0 m : nat) (0 r : nat -> type) (1 j : nat). p n.")
+    plan_for(mixed)
+    graph, first = encode("i n t x m r j => k i x j")
+    assert first == record("nan", (4, 2, 1))
+    assert encode("i n t x m r j => k j x i")[1] == record("nan", (1, 2, 4))
+    reject_graph(swap_vars(graph, 0, 3))
+    reject_graph(swap_vars(graph, 0, 4))
+    refute(record("nan", (2, 4, 1)), ["add", "eq"])
+    refute(record("nan", (4, 2, 4)), ["add"])
+    prove("scoped", "i n t x m r j => k j x i")
+    plan_for("p : nat -> type. %synth use : pi (0 n : nat) (1 i : nat). nat.")
+    encode("n i => i")
+
+    # The lambda consumes a direct natural in its own scope, while
+    # the sibling consumes a computed natural under the same signature.
+    both = ("a : type. b : type. p : nat -> type. consume : nat -o b. "
+            "make : a -o nat. k : {0 n : nat} -> (nat -o b) -o nat -o p n. "
+            "%synth use : a -o p 3.")
+    body = "x => k (i => consume i) (make x)"
+    plan_for(both)
+    graph, _, _ = prove("mixed-natural", body)
+    dag.write_text(graph)
+    trace = root / "mixed.events"
+    trace.write_text(run(check, "--events", dag, source))
+    run(lean, "--verify-events", trace, dag, source)
+    reject_graph(swap_vars(graph, 0, 1))
+
+    # Capture the object under a new index. Its type still refers to
+    # the earlier erased n under the fresh natural i.
+    plan_for(families + "out : nat -> type. "
+             "step : {0 n : nat} -> p n -o nat -o q n. "
+             "k : {0 n : nat} -> (nat -o q n) -o out n. "
+             "%synth use : pi (0 n : nat) (1 x : p n) (0 a : type) (0 m : nat). out n.")
+    encode("n x a m => k (i => step x i)")
+
+    # A bound natural may also be used at grade zero. A head whose
+    # live operand determines its own result needs more than routing.
+    plan_for("p : nat -> type. f : {0 i : nat} -> nat -o p i. "
+             "%synth use : pi (1 i : nat). p i.")
+    encode("i => f i")
+    source.write_text("p : nat -> type. f : pi (1 i : nat). p i. "
+                      "%synth use : pi (1 i : nat). p i.")
+    compile_term("i => f i")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Prefer a matching linear input to a global declaration. The
+    # policy can miss a legal term that needs the global at one site.
+    identity = families + "f : p 3. %synth use : pi (1 x : p 3). p 3."
+    source.write_text(identity.replace("1 x", "w x"))
+    unused = compile_term("x => f")
+    plan_for(identity)
+    encode("x => x")
+    reject_graph(unused.replace("pi w ", "pi 1 "))
+    source.write_text(families + "f : p 3. k : p 3 -o p 3 -o q 3. %synth use : p 3 -o q 3.")
+    compile_term("x => k x f")
+    run(lean, "--spine-plan", source, reject=True)
+
+    # Matching result types are insufficient. Multiplicities and
+    # grades inside the premises also matter.
     # Four demands for three inputs must fail before a carry can make
     # 1 + 1 + 1 + 4 look like 1 + 2 + 4.
     for clause in [
@@ -591,7 +654,6 @@ with tempfile.TemporaryDirectory() as tmp:
         "k : pi (0 n : nat). p n -> q n. %synth use : p 3 -o q 3.",
         "f : p 3 -o p 4 -o q 3. g : p 4 -o p 4 -o q 3. %synth use : p 3 -o p 4 -o q 3.",
         "f : (p 3 -o p 4) -o q 3. g : (p 3 -> p 4) -o q 3. %synth use : (p 3 -o p 4) -o q 3.",
-        "f : p 3. %synth use : p 3 -o p 3.",
         "k : pi (0 n : nat). q (add n 1) -o q n. %synth use : q 0.",
         "k : pi (0 n : nat). p n -o p n -o p n -o p n -o q n. "
         "%synth use : p 3 -o p 3 -o p 3 -o q 3.",

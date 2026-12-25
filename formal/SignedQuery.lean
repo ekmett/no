@@ -1,0 +1,372 @@
+import QueryRows
+
+/- A scalar application exposes the LF goal arguments first, then the
+   supplied preimage variables in first-occurrence order. The two
+   coordinate sets can overlap. Only direct variables impose aliasing. -/
+namespace No.SignedText
+
+namespace Calc
+
+-- Initial indices are query-local. A source underscore always allocates
+-- a new variable, including when the enclosing arithmetic repeats.
+private structure Names where
+  count : Nat := 0
+  seen : Std.HashMap String Nat := {}
+
+private abbrev Read := StateT Names Option
+
+private def variableAt (s : String) : Read Calc := do
+  guard (s = "_" ∨ (s.front.isUpper && FindText.identifier s))
+  let ns ← get
+  if s ≠ "_" then
+    if let some i := ns.seen[s]? then return .var i
+  set (⟨ns.count+1,if s = "_" then ns.seen else ns.seen.insert s ns.count⟩ : Names)
+  return .var ns.count
+
+private def precedence : String → Nat
+  | "*" => 2
+  | "+" | "-" => 1
+  | _ => 0
+
+-- Prefix add and mul resolve by the known operand sorts. The infix
+-- search operators keep their own names in the public ANF rows.
+private def knownInt : Calc → Bool
+  | .var _ => false
+  | .lit _ n => !n
+  | .widen _ => true
+  | .bin _ force x y => force || x.knownInt || y.knownInt
+
+mutual
+  private def term : Nat → List String → Read (Calc × List String)
+    | 0, _ | _, [] => failure
+    | fuel+1, "(" :: rest => do
+      match rest with
+      | "-" :: digits :: ")" :: tail =>
+        let z ← integer digits
+        guard (z ≥ 0)
+        return (.lit (-z) false,tail)
+      | "of_nat" :: args =>
+        let (x, ")" :: tail) ← term fuel args | failure
+        return (.widen x,tail)
+      | name :: args =>
+        if name ∈ ["add","int_add","mul","int_mul","sub"] then
+          let (x,more) ← term fuel args
+          let (y,")"::tail) ← term fuel more | failure
+          let op := if name == "sub" then Op.sub else if name == "add" || name == "int_add"
+            then Op.add else Op.mul
+          let signed := (name != "add" && name != "mul") || x.knownInt || y.knownInt
+          return (.bin op signed x y,tail)
+        let (x,more) ← term fuel rest
+        let (result,")"::tail) ← infixes fuel 1 x more | failure
+        return (result,tail)
+      | [] => failure
+    | _+1, s :: tail => do
+      if let some z := integer s then return (.lit z true,tail)
+      return (← variableAt s,tail)
+  private def infixes : Nat → Nat → Calc → List String → Read (Calc × List String)
+    | 0,_,_,_ => failure
+    | _+1,_,x,[] => return (x,[])
+    | fuel+1,low,x,s::tail => do
+      let level := precedence s
+      if level < low then return (x,s::tail)
+      let op := if s == "*" then Op.mul else if s == "+" then Op.add else Op.sub
+      let (r,more) ← term fuel tail
+      let (y,rest) ← infixes fuel (level+1) r more
+      infixes fuel low (.bin op false x y) rest
+end
+
+def fields (d : Declaration) : Option (Array Calc × Nat) := do
+  let mut names : Names := {}
+  let mut xs := d.fields.flatMap fun s =>
+    (((s.replace "+" " + ").replace "-" " - ").replace "*" " * ").splitOn " " |>.filter (· != "")
+  let mut result := #[]
+  for _ in d.sorts do
+    let ((x,tail),next) ← term 256 xs names
+    names := next
+    xs := tail
+    result := result.push x
+  guard (xs = ["."])
+  return (result,names.count)
+
+def variables : Calc → List Nat
+  | .var i => [i]
+  | .lit .. => []
+  | .widen t => t.variables
+  | .bin _ _ x y => x.variables ++ y.variables
+
+-- An explicit cast can surround a direct variable, literal or calculation.
+def inner : Calc → Calc
+  | .widen t => t
+  | x => x
+
+def cast : Calc → Bool
+  | .widen _ => true
+  | _ => false
+
+def remap (slots : Array Nat) : Calc → Option Calc
+  | .var i => return .var (← slots[i]?)
+  | .lit z n => some (.lit z n)
+  | .widen x => return .widen (← remap slots x)
+  | .bin op s x y => return .bin op s (← remap slots x) (← remap slots y)
+
+end Calc
+
+structure Equation where
+  output : Nat
+  natural : Bool
+  expr : Calc
+
+-- The graph uses the family telescope. The generated arithmetic query
+-- also includes the erased inputs. A variable used in both places is
+-- pinned to its first direct occurrence.
+structure Application where
+  family : Declaration
+  args : Array Arg
+  equations : List Equation
+  casts : Array Bool
+  rows : List String
+
+namespace Application
+
+def arity (d : Application) := d.family.sorts.size
+def shown (d : Application) (a : Array Int) := a.extract 0 d.arity
+def hidden (d : Application) (a : Array Int) := a.extract d.arity a.size
+
+def base (args : Array Arg) (i : Nat) := (args[i]?.map Arg.natural).getD false
+
+-- A directly bound integer keeps its sort, even when its value is
+-- positive. A purely hidden operand has a sort determined by its sign.
+def native (d : Application) (a : Array Int) (i : Nat) :=
+  match d.args[i]? with
+  | some x => if x.origin < d.arity then x.natural else decide (0 ≤ a[i]?.getD 0)
+  | none => false
+
+-- An equality between signed integers. A cast is computationally
+-- inert but its immediate argument must be nonnegative.
+def rules (args : Array Arg) (e : Equation) : List Atom :=
+  let f := base args
+  ⟨.arg e.output e.natural,e.expr.operand f,false,false,true⟩ ::
+    e.expr.casts.map fun x => ⟨x.operand f,.lit 0 true,false,true,true⟩
+
+def query (d : Application) : Query :=
+  ⟨d.family.name,d.args,d.family.atoms ++ (d.equations.flatMap (rules d.args)).toArray⟩
+
+private def exprFits (n : Nat) : Expr → Bool
+  | .arg i => decide (i < n)
+  | .lit _ => true
+  | .bin _ x y => exprFits n x && exprFits n y
+
+-- Validate the projected references once, before any plan is built.
+private def typed (args : Array Arg) (e : Equation) : Bool :=
+  (e.expr.require e.natural).any fun ids => ids.all (base args)
+
+def ready (d : Application) : Bool :=
+  (d.equations.all (fun e => decide (e.output < d.arity))) &&
+  decide (d.arity ≤ d.args.size) &&
+  (d.args.all fun a => d.args[a.origin]?.any fun b => b.origin == a.origin && b.value == a.value) &&
+  (d.equations.all (typed d.args)) &&
+  (d.query.atoms.all fun t => exprFits d.args.size t.left && exprFits d.args.size t.right)
+
+private def layout (d : Declaration) (fields : Array Calc) (count : Nat) :
+    Option Application := do
+  let mut args : Array Arg := #[]
+  let mut direct : Std.HashMap Nat (Nat × Bool) := {}
+  let mut required : Std.HashSet Nat := ∅
+  let mut used : Std.HashSet Nat := ∅
+  let mut calculations := #[]
+  for (t,n) in fields.zip d.sorts do
+    let j := args.size
+    let needed ← t.require n
+    for i in needed do required := required.insert i
+    match t.inner with
+    | .lit z _ => args := args.push ⟨n,some z,j⟩
+    | .var i =>
+      let domain := t.cast || n
+      let (index,prior) := direct.getD i (j,domain)
+      guard (domain = prior)
+      args := args.push ⟨domain,none,index⟩
+      direct := direct.insert i (index,domain)
+    | .bin .. =>
+      for i in t.variables do used := used.insert i
+      calculations := calculations.push (j,n,t)
+      args := args.push ⟨n,none,j⟩
+    | .widen _ => failure
+  let mut slots := #[]
+  for i in [:count] do
+    if used.contains i then
+      slots := slots.push args.size
+      let (origin,domain) := direct.getD i (args.size,required.contains i)
+      args := args.push ⟨domain,none,origin⟩
+    else
+      let (j,_) ← direct[i]?
+      slots := slots.push j
+  let eqs ← calculations.toList.mapM fun (i,n,t) => do
+    return Equation.mk i n (← t.remap slots)
+  let result := Application.mk d args eqs (fields.map Calc.cast) (queryRows d.name count fields)
+  guard result.ready
+  return result
+
+def parse (source : String) : Option Application := do
+  let d ← declaration source
+  let (fields,n) ← Calc.fields d
+  layout d fields n
+
+private theorem expr_ok {n t} (h : exprFits n t = true) : Expr.Scoped n t := by
+  induction t <;> simp_all [exprFits,Expr.Scoped]
+
+theorem wellScoped {d : Application} (ok : d.ready = true) : d.query.Scoped := by
+  simp only [ready,Bool.and_eq_true,Array.all_eq_true_iff_forall_mem] at ok
+  refine ⟨?_,fun t h => ⟨expr_ok (ok.2 t h).1,expr_ok (ok.2 t h).2⟩⟩
+  intro x hx
+  have hit := ok.1.1.2 x hx
+  simpa [Option.any_eq_true,beq_iff_eq] using hit
+
+-- The graph comparison uses the original fields, before preimage
+-- variables are relocated into the suffix of the record.
+theorem parsed {source d} (ok : parse source = some d) :
+    declaration source = some d.family ∧ d.ready = true ∧
+    ∃ xs count, Calc.fields d.family = some (xs,count) ∧
+      d.rows = queryRows d.family.name count xs ∧ d.casts = xs.map Calc.cast := by
+  simp [parse,Option.bind_eq_some_iff] at ok
+  obtain ⟨family,read,fields,count,initial,built⟩ := ok
+  unfold layout at built
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp built
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨_,guarded,eq⟩ := Option.bind_eq_some_iff.mp rest
+  cases eq
+  exact ⟨read,by simpa [guard] using guarded,fields,count,initial,rfl,rfl⟩
+
+theorem legal {source d} (ok : parse source = some d) :
+    declaration source = some d.family ∧ d.ready = true :=
+  ⟨(parsed ok).1,(parsed ok).2.1⟩
+
+private theorem nonnegative {d : Application} {a : Array Int} (ok : Statement d.query a)
+    {i} (yes : base d.args i = true) : native d a i = true := by
+  unfold base at yes
+  cases hit : d.args[i]? with
+  | none => simp [hit] at yes
+  | some arg =>
+    simp [hit] at yes
+    have bound : i < d.query.args.size := (Array.getElem?_eq_some_iff.mp hit).choose
+    have lt : i < a.size := ok.1 ▸ bound
+    have mem : (arg,a[i]) ∈ d.query.args.zip a := by
+      have inside : i < (d.query.args.zip a).size := by simp; omega
+      have pair := Array.getElem_mem inside
+      rw [Array.getElem_zip] at pair
+      rw [← (Array.getElem?_eq_some_iff.mp hit).choose_spec]
+      exact pair
+    have pos := (ok.2.1 _ mem).1 yes
+    simp [native,hit,yes,lt,pos]
+
+-- All hidden coordinates of an accepted record are interpreted at
+-- their runtime sorts. An expression used twice must pass both demands.
+theorem computed {d : Application} {a : Array Int}
+    (ready : d.ready = true) (stmt : Statement d.query a)
+    (e : Equation) (mem : e ∈ d.equations) :
+    ∃ value n, (shown d a)[e.output]? = some value ∧
+      e.expr.run (d.native a) a = some (value,n) ∧ (e.natural = true → n = true) := by
+  simp only [Application.ready,Bool.and_eq_true,List.all_eq_true,decide_eq_true_eq] at ready
+  have within := ready.1.1.1.1 e mem
+  have count : d.args.size = a.size := stmt.1
+  have length := ready.1.1.1.2
+  have req := ready.1.2 e mem
+  simp only [typed,Option.any_eq_true,List.all_eq_true] at req
+  obtain ⟨ids,pass,natural⟩ := req
+  have valid (t) (hit : t ∈ rules d.args e) : Atom.holds a t :=
+    stmt.2.2 t (Array.mem_append.mpr (.inr (by simp; exact ⟨e,mem,hit⟩)))
+  have eq : a[e.output]?.getD 0 = (e.expr.operand (d.native a)).erase.eval a := by
+    rw [Calc.erase e.expr (d.native a) (base d.args)]
+    simpa [Atom.holds,Atom.left,Atom.right,Operand.erase,Expr.eval] using
+      valid _ (List.mem_cons_self ..)
+  have casts (x) (hit : x ∈ e.expr.casts) : 0 ≤ (x.operand (d.native a)).erase.eval a := by
+    rw [Calc.erase x (d.native a) (base d.args)]
+    simpa [Atom.holds,Atom.left,Atom.right,Operand.erase,Expr.eval] using
+      valid _ (List.mem_cons_of_mem _ (List.mem_map.mpr ⟨x,hit,rfl⟩))
+  obtain ⟨n,value,accept⟩ := (Calc.correct pass (d.native a) a).mpr
+    ⟨fun i h => nonnegative stmt (natural i h),casts⟩
+  refine ⟨_,n,?_,value,accept⟩
+  rw [← eq]
+  have inAnswer : e.output < a.size := by omega
+  simp [shown,Array.getElem?_extract,inAnswer]; omega
+
+-- The source declaration remains scoped over the visible arguments.
+-- Appending hidden inputs cannot affect an occurrence in the body.
+private theorem prefix_eval (a : Array Int) {n e} (ok : Expr.Scoped n e) :
+    Expr.eval (a.extract 0 n) e = Expr.eval a e := by
+  induction e with
+  | arg i =>
+    change i < n at ok
+    simp [Expr.eval,Array.getElem?_extract]
+    split
+    · rfl
+    · rw [Array.getElem?_eq_none (by omega)]
+  | lit => rfl
+  | bin _ _ _ l r => rw [Expr.eval,Expr.eval,l ok.1,r ok.2]
+
+theorem visible {source d a} (read : parse source = some d) (stmt : Statement d.query a) :
+    d.arity = (d.shown a).size ∧ ∀ t ∈ d.family.atoms, Atom.holds (d.shown a) t := by
+  obtain ⟨decl,ready⟩ := legal read
+  simp only [Application.ready,Bool.and_eq_true,decide_eq_true_eq] at ready
+  have len : d.args.size = a.size := stmt.1
+  have enough := ready.1.1.1.2
+  refine ⟨by simp [shown]; omega,?_⟩
+  intro t mem
+  obtain ⟨left,right⟩ := declaration_scoped decl t mem
+  have valid := stmt.2.2 t (Array.mem_append.mpr (.inl mem))
+  unfold Atom.holds shown arity
+  rw [prefix_eval a left,prefix_eval a right]
+  exact valid
+
+-- This relation uses only the original family, explicit argument
+-- bindings and the operational interpretation of query expressions.
+def Realizes (d : Application) (a : Array Int) :=
+  d.args.size = a.size ∧ Bindings d.args a ∧
+  (d.arity = (d.shown a).size ∧ ∀ t ∈ d.family.atoms, t.holds (d.shown a)) ∧
+  ∀ e ∈ d.equations, ∃ value n, (d.shown a)[e.output]? = some value ∧
+    e.expr.run (d.native a) a = some (value,n) ∧ (e.natural = true → n = true)
+
+theorem realizes_iff {source d a} (read : parse source = some d) :
+    Statement d.query a ↔ d.Realizes a := by
+  obtain ⟨decl,ready⟩ := legal read
+  constructor
+  · intro stmt
+    exact ⟨stmt.1,stmt.2.1,visible read stmt,computed ready stmt⟩
+  rintro ⟨size,bindings,⟨_,holds⟩,runs⟩
+  refine ⟨size,bindings,?_⟩
+  intro t mem
+  rcases Array.mem_append.mp mem with prior | generated
+  · obtain ⟨l,r⟩ := declaration_scoped decl t prior
+    have yes := holds t prior
+    unfold Atom.holds shown arity at yes
+    rw [prefix_eval a l,prefix_eval a r] at yes
+    exact yes
+  simp only [List.mem_toArray,List.mem_flatMap] at generated
+  obtain ⟨e,eqn,rule⟩ := generated
+  obtain ⟨z,n,val,hit,sort⟩ := runs e eqn
+  have eq := (Calc.run_value hit).1
+  rcases List.mem_cons.mp rule with rfl | cast
+  · simp [shown,Array.getElem?_extract] at val
+    rw [Calc.erase e.expr (d.native a) (base d.args)] at eq
+    simpa [Atom.holds,Atom.left,Atom.right,Operand.erase,Expr.eval,val.2] using eq
+  · obtain ⟨c,inside,rfl⟩ := List.mem_map.mp cast
+    simp only [Application.ready,Bool.and_eq_true,List.all_eq_true] at ready
+    have req := ready.1.2 e eqn
+    simp only [typed,Option.any_eq_true] at req
+    obtain ⟨_,pass,_⟩ := req
+    rw [eq] at hit
+    have pos := ((Calc.correct pass (d.native a) a).mp ⟨n,hit,sort⟩).2 c inside
+    rw [Calc.erase c (d.native a) (base d.args)] at pos
+    simpa [Atom.holds,Atom.left,Atom.right,Operand.erase,Expr.eval] using pos
+
+theorem rejoin (d : Application) (a : Array Int) : d.shown a ++ d.hidden a = a := by
+  simp [shown,hidden,Array.extract_append_extract,Nat.le_max_right]
+
+#print axioms realizes_iff
+#print axioms rejoin
+#print axioms wellScoped
+#print axioms parsed
+#print axioms computed
+#print axioms visible
+end Application
+end No.SignedText

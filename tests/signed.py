@@ -24,12 +24,12 @@ def values(source, bits, answer, reject=False):
     return run(lean, "--signed-values", bits, source, candidate, reject=reject)
 
 
-def prove(folder, source, bits, name, answer):
+def prove(folder, source, bits, name, answer, inputs=()):
     folder.mkdir()
     plan, full, boundary, nonce, proof, cert = (
         folder / file for file in ("plan", "full", "boundary", "nonce", "proof", "cert"))
     plan.write_text(run(lean, "--signed-plan", bits, source))
-    full.write_text(values(source, bits, answer))
+    full.write_text(values(source, bits, answer + inputs))
     boundary.write_text(run(replay, "--boundary", plan, full))
     root = run(replay, "--commit", plan, boundary, nonce).strip()
     statement = run(replay, "--prove-fri", root, plan, full, nonce, proof).strip()
@@ -37,12 +37,16 @@ def prove(folder, source, bits, name, answer):
     for record in full, boundary:
         run(replay, "--verify-projection", root, plan, record, nonce, statement, proof)
         claim = run(lean, "--link-signed", bits, source, plan, record)
-        assert claim.strip() == f"%check decide : ({name} {' '.join(map(str, answer))}).", claim
+        expected = [f"%check decide : ({name} {' '.join(map(str, answer))})."]
+        if inputs:
+            expected.append(f"%inputs {' '.join(map(str, inputs))}.")
+        assert claim.splitlines() == expected, claim
         cert.write_text(claim)
         for verifier in no, check:
             run(verifier, "--verify-proof", cert, source)
         if record == full:
             graph.write_text(run(check, "--compile-proof", cert, source))
+            run(check, "--verify-proof", graph, source)
         assert run(lean, "--link-signed", bits, source, plan, record, graph) == claim
     return plan, boundary, (root, full, nonce, statement, proof)
 
@@ -153,6 +157,95 @@ with tempfile.TemporaryDirectory() as tmp:
     reject_graph("".join(line for line in original.splitlines(True) if not line.startswith("not ")))
     reject_graph(original + "decide\n")
     assert run(*link) == claim
+
+    # Two witnesses give the same LF answer. Each valid graph must
+    # open only the record carrying its own hidden input.
+    square = "square : int -> type = z => lt z 10. %query square (int_mul X X)."
+    source.write_text(square)
+    positive = prove(work / "positive", source, "8", "square", (4,), (2,))
+    negative = prove(work / "negative", source, "8", "square", (4,), (-2,))
+    assert positive[0].read_bytes() == negative[0].read_bytes()
+    for (ring, compact, (_, full, _, _, _)), wrong in ((positive, "negative"), (negative, "positive")):
+        for record in full, compact:
+            run(lean, "--link-signed", "8", source, ring, record, work / wrong / "graph", reject=True)
+    for bad in [(4,), (4, 3), (4, -2, 2), (5, 2)]:
+        values(source, "8", bad, reject=True)
+
+    # A occurs directly first, but enters arithmetic only after Y and Z.
+    # It still owns the first input and agrees with the direct coordinate.
+    mix = ("mix : nat -> int -> int -> int -> type = a b c d => lt a 6 & ne c 0. "
+           "%query mix A (Y+Z) (sub Z A) (int_add (of_nat A) Y).")
+    source.write_text(mix)
+    folder = work / "mix"
+    answer, inputs = (4, 5, -1, 6), (4, 2, 3)
+    plan, short, _ = prove(folder, source, "8", "mix", answer, inputs)
+    for row in [answer + (2, 3, 4), answer + (4, 3, 2), (3,) + answer[1:] + inputs]:
+        values(source, "8", row, reject=True)
+    link = (lean, "--link-signed", "8", source, plan, short)
+    graph = folder / "graph"
+    original = graph.read_text()
+    rows = original.splitlines(True)
+    first, second, _ = (line for line in rows if line.startswith("input "))
+    reject_graph(original.replace(first + second, second + first))
+    reject_graph(original.replace(first, ""))
+    reject_graph(original + first)
+    reject_graph(original.replace("int 4\n", "num 4\n"))
+    # Swapping the two addends preserves every numeric equation, but
+    # query rows still describe the source computation in operand order.
+    variant.write_text(mix.replace("int_add (of_nat A) Y", "int_add Y (of_nat A)"))
+    reject_graph(run(check, "--compile-proof", folder / "cert", variant))
+
+    # Even a positive value bound directly at int stays signed. It
+    # cannot also supply a natural operand or be narrowed under a cast.
+    source.write_text("split : int -> nat -> type = x y => lt x y. %query split X (X+1).")
+    values(source, "8", (2, 3, 2), reject=True)
+    source.write_text("split : int -> int -> type = x y => lt x y. "
+                      "%query split X (int_add (of_nat X) 1).")
+    values(source, "8", (2, 3, 2), reject=True)
+
+    # A zero factor hides a negative input from the answer. The cast
+    # checks the input itself even though multiplication discards it.
+    zero = "keep : int -> type = z => not (ne z 0). %query keep "
+    source.write_text(zero + "(int_mul (of_nat X) 0).")
+    values(source, "8", (0, 7))
+    values(source, "8", (0, -7), reject=True)
+    source.write_text(zero + "(int_mul X (-0)).")
+    prove(work / "zero", source, "8", "keep", (0,), (-7,))
+    values(source, "8", (0, 128), reject=True)
+    source.write_text(zero + "(-0).")
+    plan, short, _ = prove(work / "pin", source, "8", "keep", (0,))
+    link = (lean, "--link-signed", "8", source, plan, short)
+    graph = work / "pin" / "graph"
+    original = graph.read_text()
+    reject_graph(original.replace("query (keep -0)", "query (keep 0)"))
+
+    # Repeating an expression shares its witness. Two underscores stay
+    # distinct even when they point at the same literal in the graph.
+    duo = "duo : int -> int -> type = a b => not (ne a b). %query duo "
+    source.write_text(duo + "(X+1) (add X 1).")
+    values(source, "8", (2, 2, 1))
+    values(source, "8", (2, 2, 1, 1), reject=True)
+    source.write_text(duo + "(_+1) (_+1).")
+    prove(work / "fresh", source, "8", "duo", (2, 2), (1, 1))
+    values(source, "8", (2, 2, 1), reject=True)
+    source.write_text("one : nat -> type = x => lt x 10. %query one (X+1).")
+    values(source, "8", (1, 0))
+    values(source, "8", (0, -1), reject=True)
+    # An explicit cast needs no separate input unless its operand is
+    # part of an arithmetic query. Both uses here share one natural.
+    pair = "pair : nat -> int -> type = a b => not (ne a b). %query pair "
+    source.write_text(pair + "X (of_nat X).")
+    prove(work / "direct", source, "8", "pair", (3, 3))
+    source.write_text(pair + "(X+1) (of_nat (X+1)).")
+    prove(work / "cast", source, "8", "pair", (3, 3), (2,))
+    values(source, "8", (3, 4, 2), reject=True)
+    # One computed result can feed both sorts. Each occurrence still
+    # checks its own domain, regardless of which argument comes first.
+    for first, second in (("nat", "int"), ("int", "nat")):
+        source.write_text(f"pair : {first} -> {second} -> type = a b => not (ne a b). "
+                          "%query pair (X+1) (add X 1).")
+        prove(work / first, source, "8", "pair", (3, 3), (2,))
+        values(source, "8", (0, 0, -1), reject=True)
 
     source.write_text("same : nat -> int -> type = n i => not (ne (of_nat n) i). %query same _ _.\n")
     values(source, "8", (0, 0))

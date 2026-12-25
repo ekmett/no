@@ -1,4 +1,4 @@
-import SignedSource
+import SignedQuery
 import SignedPlan
 import CompareText
 
@@ -533,7 +533,9 @@ private def slot (k : Nat) : Wire → Option (Option Nat)
 -- These proof fields are erased. They tie the concrete wires and gates
 -- to this query without replaying allocation in either direction.
 structure Problem where
+  call : Application
   query : Query
+  source : query = call.query
   plan : SignedPlan.Plan
   wellFormed : plan.WellFormed
   private nodes : Array Wire
@@ -545,9 +547,10 @@ structure Problem where
 def problem (width source : String) : Option Problem := do
   let bits ← TextRecord.number width
   guard (8 ≤ bits ∧ bits ≤ 256 ∧ bits % 8 = 0)
-  match hs : parse source with
+  match hs : Application.parse source with
   | none => failure
-  | some q =>
+  | some call =>
+    let q := call.query
     let built := allocate q
     let refs := built.1
     let s := built.2
@@ -557,7 +560,8 @@ def problem (width source : String) : Option Problem := do
       let p : SignedPlan.Plan := ⟨bits,slots,s.gates.toList⟩
       if h : p.WellFormed then
         guard (Compare.supported (SignedPlan.compile p))
-        return ⟨q,p,h,s.nodes,refs,parse_scoped hs,⟨s,rfl,rfl,hb,rfl⟩⟩
+        return ⟨call,q,rfl,p,h,s.nodes,refs,Application.wellScoped (Application.legal hs).2,
+          ⟨s,rfl,rfl,hb,rfl⟩⟩
       else failure
 
 def Problem.ring (d : Problem) := Compare.compile (SignedPlan.compile d.plan)
@@ -565,7 +569,7 @@ def Problem.ring (d : Problem) := Compare.compile (SignedPlan.compile d.plan)
 -- Plan construction does not take a witness. Pin the width as well as
 -- the query, and ensure the wire file is understood by the record reader.
 theorem problem_ok {width source d} (ok : problem width source = some d) :
-    parse source = some d.query ∧ TextRecord.number width = some d.plan.width ∧
+    Application.parse source = some d.call ∧ TextRecord.number width = some d.plan.width ∧
     TextRecord.decodePlan (Compare.render d.ring) = some d.ring := by
   simp [problem,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨bits,size,_,h⟩ := ok
@@ -800,12 +804,16 @@ def link (width source ring record : String) : Option (Problem × Array Int) := 
   let a ← recover d full
   return (d,a)
 
-def certificate (q : Query) (a : Array Int) :=
-  "%check decide : (" ++ String.intercalate " " (q.name :: a.toList.map toString) ++ ")."
+def certificate (d : Problem) (a : Array Int) :=
+  let shown := d.call.shown a
+  let claim := "%check decide : (" ++ String.intercalate " " (d.query.name :: shown.toList.map toString) ++ ")."
+  let hidden := d.call.hidden a
+  if hidden.isEmpty then claim
+  else claim ++ "\n%inputs " ++ String.intercalate " " (hidden.toList.map toString) ++ "."
 
 def validate (width source ring record : String) : Option String := do
   let (d,a) ← link width source ring record
-  return certificate d.query a
+  return certificate d a
 
 def Accepted (d : Problem) (a : Array Int) (full : List Nat) : Prop :=
   Statement d.query a ∧ recover d full = some a ∧ check d.ring full = true
@@ -960,6 +968,16 @@ theorem succeeds (d : Problem) (a : Array Int) :
     exact ⟨stmt,fits⟩
   · exact fun h => complete h.1 h.2
 
+-- For a decoded application, the criterion can also be given directly
+-- in terms of executing its expressions on the supplied preimage.
+theorem application_iff {width source d} (ok : problem width source = some d) (a : Array Int) :
+    (build d a).isSome = true ↔ d.call.Realizes a ∧ Fits d.plan.k d.query a := by
+  rw [succeeds]
+  exact and_congr_left fun _ => by
+    rw [d.source]
+    exact Application.realizes_iff (problem_ok ok).1
+
+#print axioms application_iff
 #print axioms complete
 #print axioms succeeds
 
@@ -1006,6 +1024,25 @@ theorem unique {d : Problem} {a b left right x y}
     exact Option.some.inj (h.symm.trans g)
   · rintro rfl
     exact Option.some.inj (lx.symm.trans ry)
+
+-- The display and preimage together determine the checked payload.
+-- In particular, different preimages for one display give different
+-- payloads, even when the application itself is many-to-one.
+theorem payload_iff {d : Problem} {a b left right x y}
+    (first : Accepted d a left) (second : Accepted d b right)
+    (lx : Boundary.reconstruct d.ring x = some left)
+    (ry : Boundary.reconstruct d.ring y = some right) :
+    x = y ↔ d.call.shown a = d.call.shown b ∧ d.call.hidden a = d.call.hidden b := by
+  obtain ⟨full,compact⟩ := unique first second lx ry
+  rw [← compact,← full]
+  constructor
+  · rintro rfl
+    exact ⟨rfl,rfl⟩
+  · rintro ⟨shown,inputs⟩
+    calc
+      a = d.call.shown a ++ d.call.hidden a := (d.call.rejoin a).symm
+      _ = d.call.shown b ++ d.call.hidden b := by rw [shown,inputs]
+      _ = b := d.call.rejoin b
 
 -- The producer computes all wire values, including the nonlinear ones.
 -- A missing argument cannot be silently dropped because recovery must
@@ -1072,17 +1109,17 @@ theorem link_eq (width source ring record : String) :
 theorem text_evidence {width source ring record out}
     (ok : validate width source ring record = some out) :
     ∃ d a full, problem width source = some d ∧
-      parse source = some d.query ∧ TextRecord.number width = some d.plan.width ∧
+      Application.parse source = some d.call ∧ TextRecord.number width = some d.plan.width ∧
       TextRecord.decodePlan ring = some d.ring ∧ Boundary.record d.ring record = some full ∧
       check d.ring full = true ∧ SignedPlan.valid d.plan (full.take (d.plan.slots.count none)) ∧
       recover d full = some a ∧ build d a = some full ∧ Statement d.query a ∧
-      out = certificate d.query a := by
+      d.call.Realizes a ∧ out = certificate d a := by
   simp [validate,Option.bind_eq_some_iff] at ok
   obtain ⟨d,a,pass,rfl⟩ := ok
   obtain ⟨src,wire,full,input,h⟩ := link_iff.mp pass
   obtain ⟨parsed,size,_⟩ := problem_ok src
   exact ⟨d,a,full,src,parsed,size,wire,input,h.2.2,signed_valid h,h.2.1,
-    build_iff.mpr ⟨h.2.2,h.2.1⟩,h.1,rfl⟩
+    build_iff.mpr ⟨h.2.2,h.2.1⟩,h.1,(Application.realizes_iff parsed).mp (d.source ▸ h.1),rfl⟩
 
 #print axioms problem_ok
 #print axioms recovered
@@ -1090,6 +1127,7 @@ theorem text_evidence {width source ring record out}
 #print axioms build_iff
 #print axioms compact_iff
 #print axioms unique
+#print axioms payload_iff
 #print axioms link_build_iff
 #print axioms build_eq
 #print axioms link_eq
