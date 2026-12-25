@@ -278,10 +278,9 @@ impl Program {
             }
             // These slots carry the declaration IDs of operands in the
             // checked LF term. No name resolution takes place here.
-            let mut pending = false;
             for (slot, node) in c.nodes.iter_mut().enumerate() {
                 match node {
-                    Term::Scalar(decl) => {
+                    Term::Scalar(decl, args) if args.is_empty() => {
                         *node =
                             resolve(k, &mut known, *decl)?.map_or(Term::Pending, Value::literal);
                     }
@@ -297,18 +296,22 @@ impl Program {
                     }
                     _ => (),
                 }
-                pending |= matches!(node, Term::Pending);
             }
             for (slot, (_, value, _)) in applications(k, &c.nodes, &c.body, &scope)? {
                 c.indices
                     .push((slot, HeadIndex::Applied(value.map(|v| v.number))));
             }
-            if pending {
+        }
+        self.resolve_visibility(k, visible, dependent)?;
+        self.resolve_views(k)?;
+        self.resolve_operands(k)?;
+        for c in self.clauses.iter_mut().filter(|c| c.constructor.is_some()) {
+            if c.nodes.iter().any(|n| matches!(n, Term::Pending)) {
                 // In particular, an opaque equality cannot become a call
                 // to first-order unification. Other guards remain live.
                 for &goal in &c.body {
                     let rhs = match c.nodes[goal] {
-                        Term::Define(_, rhs) => rhs,
+                        Term::Define(_, rhs) | Term::Calculate(_, rhs) => rhs,
                         _ => goal,
                     };
                     let Term::Call(_, args) = &c.nodes[rhs] else {
@@ -320,8 +323,7 @@ impl Program {
                 }
             }
         }
-        self.resolve_visibility(k, visible, dependent)?;
-        self.resolve_views(k)
+        Ok(())
     }
 }
 

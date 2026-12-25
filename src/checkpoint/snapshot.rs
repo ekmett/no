@@ -46,17 +46,17 @@ fn copied_bytes<T>(xs: &[T]) -> usize {
 fn payload(term: &Term) -> usize {
     match term {
         Term::Call(name, args) => name.len() + copied_bytes(args),
-        Term::Apply(_, args) => copied_bytes(args),
+        Term::Apply(_, args) | Term::Scalar(_, args) => copied_bytes(args),
         Term::Atom(_, name) => name.len(),
         Term::Free
         | Term::Link(_)
         | Term::Num(_)
         | Term::Integer(_)
-        | Term::Scalar(_)
         | Term::Pending
         | Term::Nil(_)
         | Term::Cons(..)
-        | Term::Define(..) => 0,
+        | Term::Define(..)
+        | Term::Calculate(..) => 0,
     }
 }
 

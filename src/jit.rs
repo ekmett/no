@@ -21,13 +21,14 @@ struct Scalars {
 impl Scalars {
     fn operand(&mut self, k: &Kernel, c: &mut Clause, t: Id) -> Option<Id> {
         let Some(op) = Operand::read(k, t) else {
-            c.nodes.push(Term::Pending);
+            let value = Operand::application(k, t, |arg| self.operand(k, c, arg));
+            c.nodes.push(value.unwrap_or(Term::Pending));
             return Some(c.nodes.len() - 1);
         };
         match op {
             Operand::Variable(i) => c.head.get(c.head.len().checked_sub(i + 1)?).copied(),
             Operand::Scalar(id) => {
-                c.nodes.push(Term::Scalar(id));
+                c.nodes.push(Term::Scalar(id, Vec::new()));
                 Some(c.nodes.len() - 1)
             }
             Operand::Literal(n, signed) => {

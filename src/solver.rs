@@ -19,6 +19,7 @@ mod db;
 mod integer_domain;
 mod matching;
 mod occurrence;
+mod operands;
 mod progression;
 mod subjects;
 mod trail;
@@ -72,6 +73,7 @@ enum Goal {
     Conflict,
     Conclusion(Id, usize, usize),
     CompareConclusion([Id; 3]),
+    Number(Id, Id),
     Run(Id),
     Equal(Id, Id),
     Field(FieldConstraint),
@@ -872,6 +874,7 @@ impl State {
     }
     fn primitive(
         &mut self,
+        id: Id,
         f: &str,
         a: &[Id],
         p: &mut Pool,
@@ -991,7 +994,7 @@ impl State {
                 let indices = Candidates::Offsets(zero(), (1..=xs.len()).collect());
                 Some(Step::Enumerate(a[0], indices, Some((a[2], xs))))
             }
-            _ => self.scalar_test(f, a, p),
+            _ => Some(self.guard_step(self.scalar_test(f, a, p)?, id, conversion)),
         }
     }
     // Re-read each arithmetic operand under the current substitution.
@@ -1032,7 +1035,20 @@ impl State {
             .map(|(left, _)| (program, &mut **left));
         let (name, args) = match self.heap[self.get(id)].clone() {
             Term::Pending => return Step::Wait,
-            Term::Define(v, expr) => return self.equal(v, expr, p, conversion),
+            Term::Define(v, expr) => {
+                let step = self.equal(v, expr, p, conversion);
+                return self.guard_step(
+                    step,
+                    id,
+                    payment.and_then(|(left, checked)| checked.then_some((program, left))),
+                );
+            }
+            Term::Calculate(out, call) => {
+                return match conversion {
+                    Some((prog, left)) => self.calculate(out, call, prog, left),
+                    None => Step::Wait,
+                }
+            }
             Term::Call(f, a) => (f, a),
             Term::Apply(var, suffix) => match self.heap[self.get(var)].clone() {
                 Term::Call(f, mut prefix) => {
@@ -1069,7 +1085,7 @@ impl State {
             return self.clauses(id, program, view.family.clone(), args, decoded);
         }
         if name == builtin::NEGATE {
-            return self.decision(id, p);
+            return self.guard_step(self.decision(id, p), id, conversion);
         }
         if name == builtin::INPUT_DOMAIN {
             // A constructor fixes the sort of this computed argument.
@@ -1089,7 +1105,7 @@ impl State {
                 Some(HeadIndex::NatType) => {
                     self.replace(id, Term::Call(builtin::NATURAL.into(), vec![args[1]]));
                     return self
-                        .primitive(builtin::NATURAL, &args[1..], p, conversion)
+                        .primitive(id, builtin::NATURAL, &args[1..], p, conversion)
                         .unwrap();
                 }
                 _ => return Step::Wait,
@@ -1108,7 +1124,7 @@ impl State {
             return Step::Done;
         }
         if program.fused(&name, args.len()) {
-            return self.cells(&args, true, p);
+            return self.guard_step(self.cells(&args, true, p), id, conversion);
         }
         if self.plans.is_none() {
             if let Some(step) = self.global(program.aggregate(&name, args.len()), &args, p, decoded)
@@ -1116,7 +1132,7 @@ impl State {
                 return step;
             }
         }
-        if let Some(out) = self.primitive(&name, &args, p, conversion) {
+        if let Some(out) = self.primitive(id, &name, &args, p, conversion) {
             return out;
         }
         if args.len() == 2 {
@@ -2871,6 +2887,29 @@ fn drive(
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
                 Some(Goal::Conclusion(id, rule, off)) => s.conclusion(id, rule, off, prog, budget),
+                Some(Goal::Number(out, call)) => {
+                    if matches!(output, Output::Assignment(_)) {
+                        Step::Wait
+                    } else {
+                        match prog.read_number(
+                            output.kernel(),
+                            p,
+                            &s.heap,
+                            &s.indices,
+                            call,
+                            budget,
+                        ) {
+                            Ok(Some(n)) => {
+                                s.replace(out, Term::Num(n));
+                                s.changed = true;
+                                Step::Done
+                            }
+                            Ok(None) => Step::Wait,
+                            Err(_) if *budget == 0 => Step::Exhausted,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
                 Some(Goal::CompareConclusion(key)) => {
                     if matches!(output, Output::Assignment(_)) {
                         Step::Wait

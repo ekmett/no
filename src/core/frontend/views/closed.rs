@@ -15,7 +15,35 @@ struct Reader<'a> {
     open: bool,
     memo: HashMap<(Id, Option<Id>), Id>,
 }
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(
+        pool: &'a Pool,
+        heap: &'a [Term],
+        indices: &'a [(Id, HeadIndex)],
+        scope: &'a Scope,
+    ) -> Self {
+        Self {
+            pool,
+            heap,
+            indices,
+            scope,
+            open: false,
+            memo: HashMap::new(),
+        }
+    }
+
+    fn checked(&mut self, k: &mut Kernel, id: Id) -> Result<Option<(Id, Id, Id)>, String> {
+        let Some(term) = self.term(k, id, None, 0)? else {
+            return Ok(None);
+        };
+        let Ok((ty, sort)) = k.infer_definition(term) else {
+            k.check_budget()?;
+            return Ok(None);
+        };
+        let kind = k.whnf(ty)?;
+        Ok((sort == TYPE && k.rigid_head(kind).is_some()).then_some((term, ty, kind)))
+    }
+
     fn term(
         &mut self,
         k: &mut Kernel,
@@ -131,6 +159,30 @@ impl Reader<'_> {
 }
 
 impl Program {
+    // The same checked read as conversion, but the consumer needs an
+    // actual number. An open or opaque result cannot discharge a guard.
+    pub fn read_number(
+        &self,
+        k: &mut Kernel,
+        pool: &mut Pool,
+        heap: &[Term],
+        indices: &[(Id, HeadIndex)],
+        id: Id,
+        left: &mut usize,
+    ) -> Result<Option<crate::number::Word>, String> {
+        k.isolated(left, |k| {
+            let mut reader = Reader::new(pool, heap, indices, &self.scope);
+            let Some((term, _, NAT | INT)) = reader.checked(k, id)? else {
+                return Ok(None);
+            };
+            let value = k.whnf(term)?;
+            let (Node::Num(n) | Node::Integer(n)) = k.node(value) else {
+                return Ok(None);
+            };
+            super::import_number(k, pool, n).map(Some)
+        })
+    }
+
     // A missing scalar projection may become an ordinary closed
     // conversion after other fields or premises instantiate its inputs.
     pub fn compare_conclusion(
@@ -144,14 +196,7 @@ impl Program {
     ) -> Result<Option<bool>, String> {
         use crate::frontend::Argument;
         k.isolated(left, |k| {
-            let mut reader = Reader {
-                pool,
-                heap,
-                indices,
-                scope: &self.scope,
-                open: false,
-                memo: HashMap::new(),
-            };
+            let mut reader = Reader::new(pool, heap, indices, &self.scope);
             let Some(goal) = reader.term(k, id, None, 0)? else {
                 return Ok(None);
             };
@@ -203,25 +248,10 @@ impl Program {
         indices: &[(Id, HeadIndex)],
         [id, other]: [Id; 2],
     ) -> Result<Reduction, String> {
-        let mut reader = Reader {
-            pool: p,
-            heap,
-            indices,
-            scope: &self.scope,
-            open: false,
-            memo: HashMap::new(),
-        };
-        let Some(term) = reader.term(k, id, None, 0)? else {
+        let mut reader = Reader::new(p, heap, indices, &self.scope);
+        let Some((term, ty, kind)) = reader.checked(k, id)? else {
             return Ok(Reduction::Pending);
         };
-        let Ok((ty, sort)) = k.infer_definition(term) else {
-            k.check_budget()?;
-            return Ok(Reduction::Pending);
-        };
-        let kind = k.whnf(ty)?;
-        if sort != TYPE || k.rigid_head(kind).is_none() {
-            return Ok(Reduction::Pending);
-        }
         // A closed comparison needs no branch allocations. If only
         // one side is closed, its rigid fields may still bind the other.
         if let Some(rhs) = reader.term(k, other, Some(kind), 0)? {

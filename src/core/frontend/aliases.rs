@@ -72,6 +72,23 @@ fn operand(k: &mut Kernel, t: Id, depth: usize) -> Result<Id, String> {
             }
         }
         None if k.fixed_under(t, 0) => return Ok(super::computed::numeral(k, t)?.unwrap_or(t)),
+        None => {
+            // A closed child may occur inside an open definition. Resolve
+            // it in this stable arena without substituting into the body.
+            if let Some((head, mut args)) = Operand::open_application(k, t) {
+                if super::computed::signature(k, head, args.len())?.is_some() {
+                    let mut changed = false;
+                    for x in &mut args {
+                        let y = operand(k, *x, depth + 1)?;
+                        changed |= *x != y;
+                        *x = y;
+                    }
+                    if changed {
+                        return Ok(args.into_iter().fold(head, |f, x| k.push(Node::App(f, x))));
+                    }
+                }
+            }
+        }
         _ => (),
     }
     Ok(t)

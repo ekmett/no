@@ -629,6 +629,23 @@ be decidable. An opaque operand can leave a branch unresolved even
 when the other comparison is false. Failure to derive an arbitrary
 proposition supplies no evidence for its negation.
 
+An arithmetic definition can be used before its input is known.
+
+```
+inc = add 1.
+small : nat -> type.
+intro : lt (inc X) 3 -o small X.
+%query all small _.
+```
+
+The answers are `small 0` and `small 1`, just as for `lt (add 1 X) 3`.
+The same input can occur in a list or be fixed by a later premise.
+Search compares computed values while retaining the original inputs
+and their sorts. Equal results can have distinct preimages. If a guard
+needs a number computed by case analysis, search can try the visible
+constructors of a finite enumeration and check each resulting value.
+An opaque or unsupported computation can still leave a branch unresolved.
+
 Inside a decision, search can unfold a transparent predicate applied
 to its scalar arguments, including a predicate with no arguments.
 For `small : nat -> type = x => lt x 2.`, the guard `small x & lt 0 1`

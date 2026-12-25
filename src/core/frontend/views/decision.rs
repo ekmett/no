@@ -1,7 +1,7 @@
 //! A direct call keeps its own arithmetic decision. A named proof
 //! matches by conversion of its conclusion, not by predicate spelling.
 use super::{arithmetic, visible, HashMap, Id, Kernel, Node, Program, Term, INT, NAT};
-use crate::frontend::{builtin, Clause};
+use crate::frontend::Clause;
 use crate::lf::TYPE;
 use crate::number::Word;
 use std::sync::Arc;
@@ -73,10 +73,8 @@ pub struct Decision {
     group: Id,
     decide: Option<usize>,
     named: Arc<[usize]>,
-    arity: usize,
+    template: arithmetic::Template,
     pub fields: Vec<Id>,
-    nodes: Vec<Term>,
-    setup: Vec<Id>,
     pub cost: usize,
 }
 
@@ -89,8 +87,7 @@ impl Decision {
     ) -> Result<Option<(Vec<Part>, Self)>, String> {
         let mut kind = k.constant_type(head);
         let mut t = head;
-        let mut nodes = vec![Term::Free; arity];
-        let mut setup = Vec::new();
+        let mut domains = Vec::new();
         if raw {
             // Raw conclusion slots already follow the declaration's
             // de Bruijn indices. Its original guards remain in the clause.
@@ -109,13 +106,10 @@ impl Decision {
                 let Node::Pi(_, domain, body, _) = k.node(kind) else {
                     return Ok(None);
                 };
-                let guard = match k.whnf(domain)? {
-                    NAT => builtin::NATURAL,
-                    INT => "$integer",
+                match k.whnf(domain)? {
+                    sort @ (NAT | INT) => domains.push(sort),
                     _ => return Ok(None),
-                };
-                setup.push(nodes.len());
-                nodes.push(Term::Call(guard.into(), vec![i]));
+                }
                 let x = k.push(Node::Var(i));
                 t = k.push(Node::App(t, x));
                 kind = body;
@@ -126,67 +120,36 @@ impl Decision {
         }
         let Some(Formula {
             shape: key,
-            operands: terms,
+            operands: mut fields,
         }) = parts(k, t)?
         else {
             return Ok(None);
         };
-        let mut fields = Vec::new();
-        let mut memo = HashMap::new();
-        for operand in terms {
-            let slot = arithmetic::lower(k, operand, arity, 0, &mut nodes, &mut memo)?
-                .unwrap_or_else(|| {
-                    nodes.push(Term::Pending);
-                    nodes.len() - 1
-                });
-            fields.push(slot);
-        }
-        crate::anf::normalize(&mut nodes, &mut fields, &mut setup);
-        let cost = setup.len()
-            + fields.len()
-            + nodes
-                .iter()
-                .map(|node| match node {
-                    Term::Call(_, args) => 1 + args.len(),
-                    _ => 1,
-                })
-                .sum::<usize>();
+        let template = arithmetic::Template::project(k, arity, domains, &mut fields)?;
+        let cost = template.cost() + fields.len();
         Ok(Some((
             key,
             Self {
                 group: head,
                 decide: None,
                 named: Arc::default(),
-                arity,
+                template,
                 fields,
-                nodes,
-                setup,
                 cost,
             },
         )))
     }
     pub fn literal(&self, slot: Id, arg: impl FnOnce(usize) -> Option<Word>) -> Option<Word> {
-        if slot < self.arity {
+        if slot < self.template.arity {
             return arg(slot);
         }
-        match self.nodes[slot] {
+        match self.template.nodes[slot] {
             Term::Num(n) | Term::Integer(n) => Some(n),
             _ => None,
         }
     }
-    pub fn instantiate(
-        &self,
-        args: &[Id],
-        heap: &mut Vec<Term>,
-        mut post: impl FnMut(Id),
-    ) -> usize {
-        let off = heap.len();
-        heap.extend(args.iter().copied().map(Term::Link));
-        heap.extend(self.nodes[self.arity..].iter().map(|t| t.shift(off)));
-        for &g in self.setup.iter().rev() {
-            post(g + off);
-        }
-        off
+    pub fn instantiate(&self, args: &[Id], heap: &mut Vec<Term>, post: impl FnMut(Id)) -> usize {
+        self.template.instantiate(args, heap, post)
     }
 }
 
@@ -218,8 +181,8 @@ impl Program {
         let target = self.decisions.get(name)?;
         let source = self.decisions.get(owner(c))?;
         (target.decide.is_some()
-            && target.arity == arity
-            && source.arity == c.head.len()
+            && target.template.arity == arity
+            && source.template.arity == c.head.len()
             && target.group == source.group)
             .then_some((target, source))
     }
@@ -235,7 +198,10 @@ impl Program {
         name: &str,
         arity: usize,
     ) -> Option<(usize, impl Iterator<Item = usize> + '_)> {
-        let d = self.decisions.get(name).filter(|d| d.arity == arity)?;
+        let d = self
+            .decisions
+            .get(name)
+            .filter(|d| d.template.arity == arity)?;
         let decide = d.decide?;
         let cost = d
             .named

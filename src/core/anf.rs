@@ -99,7 +99,7 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) ->
                 node
             }
             Term::Nil(t) => Term::Nil(t.map(|i| ids[i])),
-            Term::Scalar(id) => Term::Scalar(id),
+            Term::Scalar(id, args) => Term::Scalar(id, args.iter().map(|&i| ids[i]).collect()),
             Term::Atom(..) => node,
             Term::Pending => Term::Pending,
             Term::Cons(t, a, b) => Term::Cons(t.map(|i| ids[i]), ids[a], ids[b]),
@@ -124,7 +124,7 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) ->
                 }
                 Term::Call(name, args)
             }
-            Term::Link(_) | Term::Define(_, _) => unreachable!(),
+            Term::Link(_) | Term::Define(..) | Term::Calculate(..) => unreachable!(),
         };
         ids[old] = nodes.len();
         if is_goal[old] {
@@ -154,12 +154,14 @@ pub(crate) fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
         Term::Free => format!("%{}", id),
         Term::Integer(n) if *n == zero() => "-0".to_owned(),
         Term::Num(n) | Term::Integer(n) => pool.show(*n),
-        Term::Scalar(_) => "<scalar>".into(),
+        Term::Scalar(..) => "<scalar>".into(),
         Term::Atom(_, name) => call(name, &[]),
         Term::Pending => "<unresolved>".into(),
         Term::Nil(_) => "[]".to_string(),
         Term::Cons(_, a, b) => format!("[{} | {}]", term(nodes, *a, pool), term(nodes, *b, pool)),
-        Term::Define(x, rhs) => format!("%{} := {}", x, term(nodes, *rhs, pool)),
+        Term::Define(x, rhs) | Term::Calculate(x, rhs) => {
+            format!("%{} := {}", x, term(nodes, *rhs, pool))
+        }
         Term::Call(f, args) => call(builtin::spelling(f), args),
         Term::Apply(f, args) => call(&format!("%{}", f), args),
         Term::Link(i) => term(nodes, *i, pool),

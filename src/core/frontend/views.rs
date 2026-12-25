@@ -160,6 +160,20 @@ impl Builder<'_> {
     }
 }
 
+fn import_number(
+    k: &mut Kernel,
+    pool: &mut crate::number::Pool,
+    n: crate::number::Word,
+) -> Result<crate::number::Word, String> {
+    if let crate::number::Digits::Pooled(words) = k.pool().digits(n) {
+        for _ in 0..words.len() {
+            k.tick()?;
+        }
+    }
+    k.check_budget()?;
+    Ok(pool.import(k.pool(), n))
+}
+
 impl Program {
     // Borrow the search allowance for one isolated LF trial. No local
     // names, arena IDs or numeric pool offsets may escape.
@@ -177,13 +191,7 @@ impl Program {
             if let Reduction::Structure(shape) = &mut result {
                 for node in &mut shape.nodes {
                     if let Term::Num(word) | Term::Integer(word) = node {
-                        if let crate::number::Digits::Pooled(words) = k.pool().digits(*word) {
-                            let limbs = words.len();
-                            for _ in 0..limbs {
-                                k.tick()?;
-                            }
-                        }
-                        *word = pool.import(k.pool(), *word);
+                        *word = import_number(k, pool, *word)?;
                     }
                 }
             }
@@ -212,6 +220,10 @@ impl Program {
         let mut collect = |nodes: &[Term], goals: &[Id], query: Option<&Query>, data: bool| {
             let mut skip = None;
             for (slot, node) in nodes.iter().enumerate() {
+                if let Term::Scalar(head, args) = node {
+                    used.insert((*head, args.len()));
+                    continue;
+                }
                 let Term::Call(name, args) = node else {
                     continue;
                 };

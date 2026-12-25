@@ -53,9 +53,9 @@ pub enum Term {
     Num(Word),
     // A source integer keeps its sort even when its magnitude is zero.
     Integer(Word),
-    // A checked scalar declaration can be reduced once the projection
-    // trial has ended. Pending obligations have no usable projection.
-    Scalar(Id),
+    // Retain the checked declaration and actual operand slots until
+    // projection has stopped rewinding the number pool.
+    Scalar(Id, Vec<Id>),
     // A named LF field is also a structural value when it is opaque.
     // Keep its declaration until LF projection has finished rewinding.
     Atom(Id, String),
@@ -65,6 +65,9 @@ pub enum Term {
     Call(String, Vec<Id>),
     Apply(Id, Vec<Id>),
     Define(Id, Id),
+    // A decision needs the numeric result even if a free variable
+    // could instead bind directly to the original application.
+    Calculate(Id, Id),
 }
 impl Term {
     // The search heap only needs the value. Source replay checks the
@@ -74,11 +77,12 @@ impl Term {
             Self::Free => Self::Free,
             Self::Nil(t) => Self::Nil(t.map(|i| i + off)),
             Self::Num(v) | Self::Integer(v) => Self::Num(*v),
-            Self::Scalar(id) => Self::Scalar(*id),
+            Self::Scalar(id, args) => Self::Scalar(*id, args.iter().map(|i| i + off).collect()),
             Self::Atom(id, name) => Self::Atom(*id, name.clone()),
             Self::Pending => Self::Pending,
             Self::Link(i) => Self::Link(i + off),
             Self::Define(x, e) => Self::Define(x + off, e + off),
+            Self::Calculate(x, e) => Self::Calculate(x + off, e + off),
             Self::Cons(a, h, t) => Self::Cons(a.map(|i| i + off), h + off, t + off),
             Self::Call(name, args) => {
                 Self::Call(name.clone(), args.iter().map(|i| i + off).collect())
@@ -352,6 +356,30 @@ pub enum Operand<'a> {
     Binary(Id, &'a str, Id, Id),
 }
 impl<'a> Operand<'a> {
+    // Keep the declaration and its actual arguments until the stable
+    // signature can project a neutral body. Closed terms use LF evaluation.
+    fn open_application(k: &Kernel, mut t: Id) -> Option<(Id, Vec<Id>)> {
+        if k.fixed_under(t, 0) {
+            return None;
+        }
+        let mut args = Vec::new();
+        while let Node::App(f, x) = k.node(t) {
+            args.push(x);
+            t = f;
+        }
+        k.definition(t)?;
+        args.reverse();
+        Some((t, args))
+    }
+
+    pub fn application(k: &Kernel, t: Id, mut lower: impl FnMut(Id) -> Option<Id>) -> Option<Term> {
+        let (head, mut args) = Self::open_application(k, t)?;
+        for arg in &mut args {
+            *arg = lower(*arg)?;
+        }
+        Some(Term::Scalar(head, args))
+    }
+
     pub fn read(k: &'a Kernel, t: Id) -> Option<Self> {
         Some(match k.node(t) {
             Node::Var(i) => Self::Variable(i),
@@ -685,11 +713,12 @@ impl Frame<'_> {
 
     fn operand(&mut self, k: &Kernel, t: Id) -> Option<Id> {
         let Some(op) = Operand::read(k, t) else {
-            return Some(self.put(Term::Pending));
+            let value = Operand::application(k, t, |arg| self.operand(k, arg));
+            return Some(self.put(value.unwrap_or(Term::Pending)));
         };
         match op {
             Operand::Variable(i) => self.binders[self.binders.len().checked_sub(i + 1)?],
-            Operand::Scalar(id) => Some(self.put(Term::Scalar(id))),
+            Operand::Scalar(id) => Some(self.put(Term::Scalar(id, Vec::new()))),
             Operand::Literal(n, false) => Some(self.put(Term::Num(n))),
             Operand::Literal(n, true) => Some(self.put(Term::Integer(n))),
             // The LF telescope already supplies the original domain guard.
