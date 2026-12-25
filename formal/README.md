@@ -3736,6 +3736,30 @@ disjointness premise. `table_iff` retains the independent check of
 original rows. The model assumes the ordered map returns the specified
 predecessor and models key membership independently of storage slots.
 
+[PickRoute.lean](PickRoute.lean) inverts [`Frontier::pick`](../src/frontier.rs)
+from a physical level and slot. The first occupied level has one seat
+per leaf plus one seat per pair of deeper proposals, rounding up.
+Drawing an unpaired empty half retries from that first level on the
+remaining tape. `pick_iff` identifies the exact successful prefix,
+including repeated rejected proposals and rejected top-level codes.
+An incomplete tape can stop inside either loop.
+
+[PickTickets.lean](PickTickets.lean) counts equal-length bit strings.
+Fix a prefix of rejected proposals and the number of rejected codes
+in the final top-level selection. With fresh uniform bits, each live
+leaf at depth `j` contributes `2^(D-j)` strings at any sufficient
+depth `D`, times the same code multiplicity. This counts completions
+of a shorter selection. Its unused bits stay on the tape.
+
+[PickLayout.lean](PickLayout.lean) assumes the level rows contain
+exactly the live keys at their physical depths. It recovers the
+specific ordinal of each leaf, including after slot swaps.
+`total` counts all accepted strings and `resumed` identifies their
+live cells after a watchdog restart. The resulting root draw weights
+leaves by live interval width. The later public draw assigns one slot
+per distinct answer. The counting argument makes no freshness claim
+for a random generator, retained prefix or mutated tape.
+
 Under a uniform choice among live cells, `live_mass` counts the tickets
 for any selected outcome. Removing one terminal interval consumes its
 entire width, even if another interval yields the same proof. Splitting

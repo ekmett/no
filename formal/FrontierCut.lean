@@ -104,6 +104,18 @@ private theorem cut_visits (x : Key) (e : Endpoint) (ks : Leaves) :
       · simp only [if_pos h,Nat.add_zero]
       · simp [h,visits,countP_cons,isPrefixOf_iff_prefix,Nat.add_comm]
 
+theorem owner_unique {a} (free : Free ks) (ha : a ∈ ks) (hk : k ∈ ks)
+    (left : a <+: x) (right : k <+: x) : a = k := by
+  let anc := ks.filter (·.isPrefixOf x)
+  have atA : a ∈ anc := mem_filter.mpr ⟨ha,isPrefixOf_iff_prefix.mpr left⟩
+  have atK : k ∈ anc := mem_filter.mpr ⟨hk,isPrefixOf_iff_prefix.mpr right⟩
+  have size : anc.length ≤ 1 := by
+    simpa only [visits,countP_eq_length_filter] using free x
+  have pos := length_pos_of_mem atA
+  obtain ⟨l,same⟩ := length_eq_one_iff.mp (show anc.length = 1 by omega)
+  rw [same,mem_singleton] at atA atK
+  exact atA.trans atK.symm
+
 -- Among the ordered live keys, only the last key at or below the
 -- point can be an ancestor. This justifies the predecessor lookup.
 theorem predecessor (free : Free ks) (here : k ∈ ks) (owner : k <+: p) :
@@ -113,15 +125,8 @@ theorem predecessor (free : Free ks) (here : k ∈ ks) (owner : k <+: p) :
   | inl h => exact h
   | inr h =>
     have both := LivePrefix.convex prefix_rfl owner h le
-    let anc := ks.filter (·.isPrefixOf a)
-    have atA : a ∈ anc := mem_filter.mpr ⟨mem,isPrefixOf_iff_prefix.mpr prefix_rfl⟩
-    have atK : k ∈ anc := mem_filter.mpr ⟨here,isPrefixOf_iff_prefix.mpr both⟩
-    have size : anc.length ≤ 1 := by
-      simpa only [visits,countP_eq_length_filter] using free a
-    have pos := length_pos_of_mem atA
-    obtain ⟨l,same⟩ := length_eq_one_iff.mp (show anc.length = 1 by omega)
-    rw [same,mem_singleton] at atA atK
-    rw [atA,atK];exact Std.le_refl _
+    rw [owner_unique free mem here prefix_rfl both]
+    exact Std.le_refl _
 
 -- The endpoint comparison uses ASCII digits in the ordered map.
 private def byte (b : Bool) : UInt8 := if b then 49 else 48
@@ -285,6 +290,7 @@ theorem owned {α} {e : Observation α} (size : digits e ≤ x.length) :
 #print axioms bytes_lt
 #print axioms bytes_prefix
 #print axioms cutAt_eq
+#print axioms owner_unique
 #print axioms predecessor
 #print axioms removed_le
 #print axioms monotone
