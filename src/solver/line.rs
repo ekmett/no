@@ -10,14 +10,18 @@ use std::collections::BTreeSet;
 // view a fixed sign and digit count describe an interval, even when
 // the legal ranks skip excluded values. Split only across profile
 // changes and probe the first rank of each new profile.
-fn profile_probes(
+pub(super) fn profile_probes(
     runs: &RankedRuns,
-    v: affine::View,
+    v: Mapping,
     input: bool,
     p: &mut Pool,
     probes: &mut BTreeSet<usize>,
     left: &mut usize,
 ) -> Option<()> {
+    let pivot = match v {
+        Mapping::Affine(_) => 0,
+        Mapping::Polynomial(f) => f.turn(runs, p, left)?,
+    };
     let mut profile = |i| {
         *left = left.checked_sub(1)?;
         let mark = p.mark();
@@ -32,12 +36,20 @@ fn profile_probes(
         p.rewind(mark);
         Some((negative, width))
     };
-    let last = runs.len() - 1;
-    let (first, end) = (profile(0)?, profile(last)?);
-    if first == end {
-        return Some(());
+    // Each half is monotone. Start a new observation after a turn,
+    // including a jump across removed ranks straddling the vertex.
+    let mut todo = Vec::new();
+    for (lo, stop) in [(0, pivot), (pivot, runs.len())] {
+        if lo == stop {
+            continue;
+        }
+        let hi = stop - 1;
+        probes.insert(lo);
+        let (first, end) = (profile(lo)?, profile(hi)?);
+        if first != end {
+            todo.push((lo, first, hi, end));
+        }
     }
-    let mut todo = vec![(0, first, last, end)];
     while let Some((lo, a, hi, b)) = todo.pop() {
         if hi == lo + 1 {
             probes.insert(hi);
@@ -149,12 +161,12 @@ impl Product {
             let (root, v, _) = projection.coordinate(p, id);
             let &axis = positions.get(&root)?;
             if id != root {
-                derived.push((id, root, v));
+                derived.push((id, root, Mapping::Affine(v)));
             }
             if !query.all {
                 profile_probes(
                     &axes[axis].runs,
-                    v,
+                    Mapping::Affine(v),
                     inputs.contains(&id),
                     p,
                     &mut profiles[axis],
@@ -234,7 +246,22 @@ impl Product {
         if !within_limits(s.heap.len().checked_add(growth)?, cells) {
             return None;
         }
-        let (envelope, checks) = if query.all {
+        let work = cells
+            .checked_add(s.goals.len())?
+            .checked_add(query.inputs().len())?
+            .checked_add(1)?;
+        Self::finish(axes, derived, profiles, size, work, left)
+    }
+
+    pub(super) fn finish(
+        axes: Vec<Axis>,
+        derived: Vec<(Id, Id, Mapping)>,
+        profiles: Vec<BTreeSet<usize>>,
+        size: usize,
+        work: usize,
+        left: usize,
+    ) -> Option<Self> {
+        let (envelope, checks) = if profiles.is_empty() {
             (Envelope::Full, size)
         } else {
             let mut stride = size;
@@ -256,14 +283,11 @@ impl Product {
             }
             checks = checks.checked_add(usize::from(varying > 1))?;
             if checks >= size {
-                return None;
+                (Envelope::Full, size)
+            } else {
+                (Envelope::Profiles(probes), checks)
             }
-            (Envelope::Profiles(probes), checks)
         };
-        let work = cells
-            .checked_add(s.goals.len())?
-            .checked_add(query.inputs().len())?
-            .checked_add(1)?;
         left.checked_sub(work.checked_mul(checks)?)?;
         Some(Self {
             axes,
@@ -292,9 +316,11 @@ mod tests {
         else {
             return None;
         };
-        let Envelope::Profiles(_) = line.product.envelope else {
+        if matches!(line.product.envelope, Envelope::Corner(_)) {
             return None;
-        };
+        }
+        let full = matches!(line.product.envelope, Envelope::Full);
+        let mut seen = BTreeSet::new();
         let mut count = None;
         let result = line.first(
             &prog,
@@ -317,6 +343,9 @@ mod tests {
                     })
                 })?;
                 fields.reverse();
+                if full {
+                    assert!(seen.insert(fields.clone()));
+                }
                 if fields.first().copied() == reject {
                     return Err("forced probe failure".to_string());
                 }
@@ -329,6 +358,9 @@ mod tests {
             return None;
         }
         let selected = result.unwrap();
+        if full && count.is_some() {
+            assert_eq!(Some(seen.len()), count);
+        }
         assert_eq!(selected.is_some(), count.is_some());
         count.zip(selected)
     }
@@ -434,13 +466,54 @@ mod tests {
     }
 
     #[test]
+    fn curved_observations() {
+        // Every sign is constant. Only x=21 makes the second original
+        // input three digits wide. Check that trial before drawing.
+        let peak = "p : int -> int -> type = x y => lt 11 x & lt x 31 &
+            not (ne y (int_mul x (sub 42 x))). %query p (int_add X 1) (int_add Y 341).";
+        assert_eq!(select(peak, 0, None), Some((19, vec![12, 360])));
+        assert_eq!(select(peak, 0, Some(21)), None);
+        // A gap across a vertex removes both endpoints of the equal
+        // plateau. A nearby unattainable value removes neither.
+        let twin = peak
+            .replace("42 x", "43 x")
+            .replace("31 &", "31 & ne y 462 &");
+        assert_eq!(select(&twin, 9, None), Some((17, vec![23, 460])));
+        assert_eq!(
+            select(&twin.replace("462", "461"), 9, None),
+            Some((19, vec![21, 462]))
+        );
+        // The visible affine pivot must precede the square for the
+        // rank to be an increasing order on the public key.
+        let ordered = "p : int -> int -> type = x y => lt y 16. %query p X (int_mul X X).";
+        assert_eq!(select(ordered, 0, None), Some((7, vec![-3, 9])));
+        assert_eq!(
+            select(
+                "p : int -> int -> type = y x => lt y 16.
+            %query p (int_mul X X) X.",
+                0,
+                None
+            ),
+            None
+        );
+        // A tiny support may require every profile. The helper also
+        // checks that no witness is replayed twice in that case.
+        let pair = "p : int -> type = x => not (ne (int_mul (int_add x x) (int_add x 2)) 0).
+            %query p _.";
+        assert_eq!(select(pair, 1, None), Some((2, vec![0])));
+        assert_eq!(select(pair, 0, Some(0)), None);
+    }
+
+    #[test]
     fn incomplete_affine_coverage() {
         let relation = "p : int -> int -> type = x y =>
             lt -16 x & lt x 16 & not (ne (int_add x y) 0)";
+        let bounded = format!("{relation} & lt (int_add 1 (int_mul x x)) 20. %query p _ _.");
+        assert_eq!(select(&bounded, 0, None), Some((9, vec![-4, 4])));
         for guard in [
             "not (ne (int_add x x) y)", // only the interior zero is legal
             "ne x y",                   // the interior zero is forbidden
-            "lt (int_add 1 (int_mul x x)) 20",
+            "lt (int_mul x (int_mul x x)) 20",
             "not (lt x 0 & lt y 0)",
         ] {
             let source = format!("{relation} & {guard}. %query p _ _.");

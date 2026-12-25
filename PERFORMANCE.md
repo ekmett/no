@@ -1161,6 +1161,35 @@ with `%query all` gave identical output at each seed 0 through 4.
 Medians went from 471 to 447 ms and 16,988 to 5,952 KiB peak RSS.
 Full draws still replay every key.
 
+### One visible root with quadratic guards
+
+The [quadratic draw](RELATIONS.md#quadratic-guards-on-one-root) ranks
+the legal intervals of the first public coordinate. Compare
+`3043410` and the direct ranks in Rust 1.87.0 release on Linux i9-12900K
+CPU 10. Nine alternating batches include projection, any profile
+probes, checking the actual witness through the LF key and rendering.
+Kernel setup and parsing cost another 0.10–0.17 ms for these sources.
+
+| Integer guard | Keys | Prior first µs | Ranked first µs | Prior all ms | Ranked all ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x² < 2²² | 4,095 | 10,607 | 16 | 11.00 | 8.83 |
+| x·(x−3) < 2²² | 4,096 | 64,530 | 33 | 64.65 | 10.76 |
+| 2²⁰ < x² < 2²² | 2,046 | 10,283 | 24 | 10.44 | 6.62 |
+| Two distant bands | 397 | 5,104 | 265 | 5.26 | 4.80 |
+
+Use `p : int -> type` with the guard as a decision and `%query p _.`
+or `%query all p _.` The third row also excludes `x² = 100` and
+`x = 99`, both already outside the band. The last row takes
+`H = 2²⁷⁰ + 1`, `−100·H < x·(x−H) < 100·H`, excluding product zero
+and `x = 1`, and queries `(sub 0 X)` to reconstruct the hidden input.
+
+For the shifted product in row two, medians including startup were
+66.24 and 1.36 ms for one draw, 66.34 and 12.12 ms for the full
+permutation. The distant bands took 6.57 and 6.39 ms for all keys.
+Alternate the binaries at seeds 0 through 4 with
+`/usr/bin/time -f %M no --draw-answers --steps 5000000 --seed N FILE`.
+Each pair produced byte-identical output.
+
 ### Independent affine classes
 
 The [interleaved example](RELATIONS.md#independent-affine-classes)

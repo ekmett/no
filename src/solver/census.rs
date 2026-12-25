@@ -5,6 +5,8 @@ use super::*;
 use crate::lf::Node;
 #[path = "line.rs"]
 mod line;
+#[path = "polynomial.rs"]
+mod polynomial;
 
 impl State {
     fn scalar_goal(&self, g: Id) -> bool {
@@ -251,9 +253,23 @@ enum Envelope {
     Profiles(Vec<Vec<usize>>),
 }
 
+#[derive(Clone, Copy)]
+enum Mapping {
+    Affine(affine::View),
+    Polynomial(polynomial::Form),
+}
+impl Mapping {
+    fn eval(self, p: &mut Pool, root: Word) -> Word {
+        match self {
+            Self::Affine(v) => v.eval(p, root),
+            Self::Polynomial(f) => f.eval(p, root),
+        }
+    }
+}
+
 struct Product {
     axes: Vec<Axis>,
-    derived: Vec<(Id, Id, affine::View)>,
+    derived: Vec<(Id, Id, Mapping)>,
     size: usize,
     envelope: Envelope,
 }
@@ -352,19 +368,37 @@ impl Ranked {
         mut check: impl FnMut(&Pool, &str, &[Node]) -> Result<(T, usize), String>,
     ) -> Result<Option<T>, String> {
         let mut expected = Vec::with_capacity(self.fields.len());
-        if let Envelope::Profiles(axes) = &mut self.product.envelope {
-            let probes = std::mem::take(axes);
-            let admissible = line::check_profiles(&probes, |rank| {
-                let mark = p.mark();
-                let result = self
-                    .row(program, query, p, rank, &mut expected)
-                    .map(|(claim, _)| check(p, &claim, &expected).map(|(_, cost)| cost));
-                p.rewind(mark);
-                result.ok().transpose()
-            })?;
-            if !admissible {
-                return Ok(None);
+        let size = self.size();
+        let full = matches!(self.product.envelope, Envelope::Full);
+        let profiles = match &mut self.product.envelope {
+            Envelope::Profiles(axes) => std::mem::take(axes),
+            _ => Vec::new(),
+        };
+        let mut replay = |rank| {
+            let mark = p.mark();
+            let result = self
+                .row(program, query, p, rank, &mut expected)
+                .map(|(claim, _)| check(p, &claim, &expected));
+            p.rewind(mark);
+            result.ok().transpose()
+        };
+        if full {
+            // For a small support the probes would cost at least one
+            // read per key. Keep those checked keys in rank order and
+            // draw only after every arithmetic and LF check has passed.
+            let mut keys = Vec::new();
+            for i in 0..size {
+                let Some((key, _)) = replay(i)? else {
+                    return Ok(None);
+                };
+                keys.push(key);
             }
+            return Ok(Some(keys.swap_remove(draw(size))));
+        }
+        if !profiles.is_empty()
+            && !line::check_profiles(&profiles, |rank| Ok(replay(rank)?.map(|(_, cost)| cost)))?
+        {
+            return Ok(None);
         }
         let (claim, corner) = self.row(program, query, p, draw(self.size()), &mut expected)?;
         if corner {
@@ -625,7 +659,7 @@ pub(crate) fn census_plan(
             _ => (),
         }
     }
-    let covered = |all: &[Extent]| {
+    let covered = |s: &State, all: &[Extent]| {
         let finite = |i| all[s.get(i)].bounded();
         args.iter().chain(query.inputs()).all(|&i| finite(i))
             && c.spine.iter().all(|a| match *a {
@@ -634,29 +668,34 @@ pub(crate) fn census_plan(
                 Argument::Premise(_) => false,
             })
     };
-    if covered(&all) {
-        if let Some((left, fields)) = remaining {
-            let product = if fields.additive || computed {
-                Product::affine(&s, program, p, &projection, args, query, left)
-            } else {
-                Product::rectangle(&mut s, &facts.bounds, program, p, args, query.all, left)
-            };
-            if let Some(product) = product {
-                let fields = args.iter().map(|&i| s.get(i)).zip(fields.signed).collect();
-                return Census::Ranked(Box::new(Ranked {
-                    state: s,
-                    fields,
-                    product,
-                }));
-            }
+    let bounded = covered(&s, &all);
+    if let Some((left, fields)) = remaining {
+        let product = if facts.equations.iter().any(|e| e.op == Op::Mul) {
+            Product::polynomial(&s, program, p, &projection, &facts, query, left)
+        } else if !bounded {
+            None
+        } else if fields.coupled || computed {
+            Product::affine(&s, program, p, &projection, args, query, left)
+        } else {
+            Product::rectangle(&mut s, &facts.bounds, program, p, args, query.all, left)
+        };
+        if let Some(product) = product {
+            let fields = args.iter().map(|&i| s.get(i)).zip(fields.signed).collect();
+            return Census::Ranked(Box::new(Ranked {
+                state: s,
+                fields,
+                product,
+            }));
         }
+    }
+    if bounded {
         return Census::Exhaust;
     }
     if facts.equations.is_empty() {
         return Census::Decoder;
     }
     Extent::propagate(&mut all, &facts.equations);
-    if covered(&all) {
+    if covered(&s, &all) {
         Census::Exhaust
     } else {
         Census::Decoder

@@ -500,6 +500,18 @@ later : pi (0 x y : int).
     assert traced == classes(bands, *weights, "--cold")
     assert traced[1] == {f"p {origin+x}": (1, Fraction(9 if x==0 else 1,16))
                          for x in (-1, 0, 1, 2, h-2, h-1, h, h+1)}
+    # The first visible coordinate fixes the whole polynomial witness.
+    # Read the two distant bands in numeric order before shuffling.
+    clipped=bands.replace(". %query",f" & ne {term} 0. %query")
+    ordered=[f"p {origin+x}" for x in (-1, 1, 2, h-2, h-1, h+1)]
+    ranks="r : nat -> type = i => lt i 6. %query all r _."
+    draw=["--draw-answers","--seed","13"]
+    assert run(clipped,*draw)==[ordered[int(key.split()[1])] for key in run(ranks,*draw)]
+    nested=("p : int -> type = x => lt (int_mul (int_add x x) (int_add x 2)) 30. "
+            "%query p _.")
+    found=run(nested.replace("query","query all"),*draw)
+    assert set(found)=={f"p {arg(i)}" for i in range(-10,11) if 2*i*(i+2)<30}
+    assert run(nested,*draw)==found[:1]
     # Rewind wide named values even when the same constructor has
     # multiple private witnesses for each result.
     alias=(f"one : int = int_add -1 {2**270+1}. p : int -> type. "

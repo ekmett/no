@@ -1468,7 +1468,7 @@ because then `|Y| ≤ |X*Y|`.
 When the check succeeds, the usual plain `--draw-answers` path uses
 a depth-first walk. Every successful derivation must pass LF replay,
 and the solver must exhaust the stack before drawing from that table.
-Independent scalar fields and products of affine classes can also supply
+Independent scalar fields, affine products and some quadratic guards supply
 [public ranks directly](#complete-permutations-by-rank).
 
 With `--trace-draws`, weights, adaptive scheduling or mutation, the
@@ -1629,11 +1629,12 @@ step. Its application assumes the Rust checker has these replay costs.
 
 For a single draw, the plan reserves the bindings, original goal calls
 and claims for all probes and the selected witness before drawing. If
-coverage fails, the plan exceeds its budget or the replays would save
-no checks, the ordinary walk applies. Each probe goes through the full LF check and
-must return the expected typed key. A failed check aborts the draw.
-After all probes pass, a single random choice selects the rank and
-the solver checks that actual witness before returning its key.
+coverage fails or the plan exceeds its budget, the ordinary walk applies.
+Each probe goes through the full LF check and must return the expected
+typed key. A failed check aborts the draw. When the probes would cost
+at least as many checks as the entire support, the solver checks each
+row once and draws from those checked keys in rank order. Otherwise
+the solver checks the selected witness after all probes pass.
 
 #### Independent affine classes
 
@@ -1673,14 +1674,58 @@ The [phase tests](tests/bench/answer_trace.rs) compare visited sites
 at each phase. Agreement at a single maximum would be insufficient
 without checking independence first.
 
+#### Quadratic guards on one root
+
+A visible affine coordinate can also fix every nonlinear result.
+In this example the first public field orders 19 keys.
+
+```
+p : int -> int -> type = x y =>
+  lt 11 x & lt x 31 & not (ne y (int_mul x (sub 42 x))).
+%query p (int_add X 1) (int_add Y 341).
+```
+
+The [producer pass](src/solver/polynomial.rs) starts at the first
+unpinned public field and follows the signed affine links. Each
+equation with known operands can express its output as
+`a·r² + b·r + c` over this root. The pass wakes consumers when
+their inputs become available. Every hidden argument, arithmetic
+temporary and public slot must have such an expression. The solver
+then checks every original equation and guard, including equations
+whose output already had another producer.
+
+A [quadratic inverse](formal/QuadraticExtension.lean) gives integer
+endpoints and a possible excluded middle interval. A disequality
+excludes at most two roots of a nonconstant polynomial. The solver
+rechecks both rounded candidate endpoints before excluding either.
+It merges all exclusions before counting ranks. Every rank now has
+a unique witness, even if some later displayed values coincide.
+When a square comes first and its input has two possible signs,
+the ordinary search retains those separate witnesses.
+
+The example has `Y = x·(42−x) − 341`. Every sign stays fixed but
+only `x = 21` costs three digits for `Y`. The first draw checks input
+widths and signs on each monotone part of every expression. For a
+nonzero quadratic coefficient, it splits at the first surviving rank
+where `2·a·r+b` is zero or has the sign of `a`. This also covers an
+integer plateau or a vertex in a removed interval.
+
+These exact runs can establish finite plain draws even when ordinary
+search cannot find a finite first choice. For example,
+`lt (int_mul (int_add x x) (int_add x 2)) 30` has the seven integer
+solutions −4 through 2. A request for a proof, traced or weighted
+paths still uses ordinary discovery and can report `unresolved`.
+Unsupported products, higher degrees and coefficients beyond the
+existing arithmetic size limit also keep ordinary discovery.
+
 #### Complete permutations by rank
 
-For `%query all` the same products can replay one full witness per
+For `%query all` the same plans can replay one full witness per
 public rank without building a table of keys. The solver checks that
 the budget covers the entire run before starting. Each emitted rank
-binds every affine coordinate, or each public rectangle digit together
-with the greatest legal value of every independent private field. Every
-public sign and every affine input width occur in the run, so separate
+binds the original coordinates, including any derived values. In a
+rectangle it takes the greatest legal value of each independent private
+field. Every public sign and input width occurs in the run, so separate
 probes are unnecessary. Each replay fills the original slots in one
 disposable heap, checks the ground arithmetic without changing the
 goals and clears the assigned slots before rewinding the number pool.

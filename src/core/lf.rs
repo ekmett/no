@@ -808,8 +808,8 @@ impl Kernel {
     pub(crate) fn comparison_head(&self, id: Id) -> bool {
         id == self.lt || id == self.ne || id == self.int_lt || id == self.int_ne
     }
-    pub(crate) fn additive_head(&self, id: Id) -> bool {
-        id == self.add || id == self.int_add || id == self.int_sub
+    pub(crate) fn polynomial_head(&self, id: Id) -> bool {
+        id == self.add || id == self.mul || self.integer_op(id)
     }
     fn global(&self, name: &str) -> Option<Id> {
         self.globals.get(name).copied().or_else(|| {

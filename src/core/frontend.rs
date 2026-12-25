@@ -136,11 +136,11 @@ pub struct Clause {
     pub nodes: Vec<Term>,
     pub line: usize,
 }
-// The checked declaration controls the admissible replay shapes. An
-// additive expression still requires a separate coverage argument.
+// The checked declaration controls the admissible replay shapes. A
+// polynomial expression still requires a separate coverage argument.
 pub struct ScalarFields {
     pub signed: Vec<bool>,
-    pub additive: bool,
+    pub coupled: bool,
 }
 
 impl Clause {
@@ -148,7 +148,7 @@ impl Clause {
         use crate::lf::{INT, NAT, TYPE};
         // Return whether this operand is a literal. Reject named
         // definitions, opaque leaves and unsupported arithmetic at any depth.
-        fn literal(k: &Kernel, t: Id, additive: &mut bool, pending: &mut Vec<Id>) -> Option<bool> {
+        fn literal(k: &Kernel, t: Id, coupled: &mut bool, pending: &mut Vec<Id>) -> Option<bool> {
             let mut fixed = true;
             pending.push(t);
             while let Some(u) = pending.pop() {
@@ -156,8 +156,8 @@ impl Clause {
                     Operand::Variable(_) => fixed = false,
                     Operand::Literal(..) => (),
                     Operand::Widen(x) => pending.push(x),
-                    Operand::Binary(op, _, x, y) if k.additive_head(op) => {
-                        *additive = true;
+                    Operand::Binary(op, _, x, y) if k.polynomial_head(op) => {
+                        *coupled = true;
                         fixed = false;
                         pending.extend([x, y]);
                     }
@@ -166,19 +166,17 @@ impl Clause {
             }
             Some(fixed)
         }
-        fn guards(k: &Kernel, t: Id, additive: &mut bool) -> Option<()> {
+        fn guards(k: &Kernel, t: Id, coupled: &mut bool) -> Option<()> {
             let mut todo = vec![t];
             let mut operands = Vec::new();
             while let Some(u) = todo.pop() {
                 match Arithmetic::read(k, u)? {
                     Arithmetic::Both(a, b) => todo.extend([a, b]),
                     Arithmetic::Compare(op, x, y) => {
-                        let a = literal(k, x, additive, &mut operands)?;
-                        let b = literal(k, y, additive, &mut operands)?;
-                        if op == "=" {
-                            *additive = true;
-                        } else if a == b {
-                            return None;
+                        let a = literal(k, x, coupled, &mut operands)?;
+                        let b = literal(k, y, coupled, &mut operands)?;
+                        if op == "=" || a == b {
+                            *coupled = true;
                         }
                     }
                     Arithmetic::Negated(_) => return None,
@@ -226,7 +224,7 @@ impl Clause {
             return None;
         }
         let name = self.constructor.as_deref()?;
-        let mut additive = false;
+        let mut coupled = false;
         if name == "decide" {
             let mut t = k.definition(head)?;
             for _ in &self.head {
@@ -235,7 +233,7 @@ impl Clause {
                 };
                 t = rest;
             }
-            guards(k, t, &mut additive)?;
+            guards(k, t, &mut coupled)?;
         } else {
             let constructor = k.lookup(name).ok()?;
             if k.definition(head).is_some() {
@@ -250,7 +248,7 @@ impl Clause {
                     (Argument::Explicit(_), Binder::Named(_))
                     | (Argument::Implicit(_), Binder::Implicit)
                         if scalar(domain) => {}
-                    (Argument::Decide, Binder::Arrow) => guards(k, domain, &mut additive)?,
+                    (Argument::Decide, Binder::Arrow) => guards(k, domain, &mut coupled)?,
                     _ => return None,
                 }
                 ty = body;
@@ -272,7 +270,7 @@ impl Clause {
                 return None;
             }
         }
-        Some(ScalarFields { signed, additive })
+        Some(ScalarFields { signed, coupled })
     }
 }
 
