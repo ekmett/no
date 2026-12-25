@@ -414,6 +414,23 @@ theorem safe_prefix {s : Source} {free work alt} (start : s.start limit = some t
   obtain ⟨_,hit,value⟩ := left.bounds start j seen
   exact ⟨existing left right same start seen,_,done.keeps _ _ hit,value⟩
 
+-- This statement uses only the supplying equations. Other guards
+-- and any still-unassigned fields can remain outside the table.
+theorem Valid.completion {s : Source} (done : Valid eqs limit s.nonzero t result)
+    (start : s.start limit = some t)
+    (left : s.Legal v) (right : s.Legal w) (same : v s.seed = w s.seed)
+    (l : Executed eqs result.writes v) (r : Executed eqs result.writes w) :
+    ∀ i, known result.bounds i = true → v i = w i ∧ Bounded result.bounds v i := by
+  have prior : ∀ j, known t j = true → v j = w j ∧ Bounded result.bounds v j := by
+    intro j seen
+    obtain ⟨_,read,value⟩ := left.bounds start j seen
+    exact ⟨existing left right same start seen,_,done.keeps _ _ read,value⟩
+  intro j hit
+  rcases done.covered j hit with seen|written
+  · exact prior _ seen
+  · obtain ⟨agree,bound,_⟩ := execute done.steps done.issued left.awake l r prior j written
+    exact ⟨agree,bound⟩
+
 theorem completion {s : Source} {free work} (start : s.start limit = some t)
     (ok : certify eqs limit s.nonzero t free js work = some result)
     (left : s.Legal v) (right : s.Legal w) (same : v s.seed = w s.seed)
@@ -421,13 +438,9 @@ theorem completion {s : Source} {free work} (start : s.start limit = some t)
     ∀ i ∈ free, v i = w i ∧ Bounded result.bounds v i := by
   obtain ⟨_,done,all,_⟩ := certified ok
   intro j hit
-  rcases done.covered j (all j hit) with seen|written
-  · obtain ⟨_,read,value⟩ := left.bounds start j seen
-    exact ⟨existing left right same start seen,_,done.keeps _ _ read,value⟩
-  · obtain ⟨agree,bound,_⟩ := safe_prefix start ok done.steps left right same
-      (fun _ _ _ _ pos => l _ (Array.mem_of_getElem? pos))
-      (fun _ _ _ _ pos => r _ (Array.mem_of_getElem? pos)) j written
-    exact ⟨agree,bound⟩
+  exact done.completion start left right same
+    (fun _ _ _ _ pos => l _ (Array.mem_of_getElem? pos))
+    (fun _ _ _ _ pos => r _ (Array.mem_of_getElem? pos)) j (all j hit)
 
 -- X in [-1,5] supplies x=1-X. Keeping x in [-4,2] bounds its cube
 -- by 64. Charging exactly the surviving queue pops leaves one unit.
@@ -458,5 +471,6 @@ theorem completion {s : Source} {free work} (start : s.start limit = some t)
 #print axioms original
 #print axioms rhs_ok
 #print axioms Issued.safe
+#print axioms Valid.completion
 #print axioms certified
 end No.DirectedBounds

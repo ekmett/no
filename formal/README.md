@@ -2883,6 +2883,19 @@ of every right-hand side, including one with an already fixed result.
 The allowance covers indexing, the seed, every queue pop and that
 final pass after the caller’s heap scan.
 
+[ProducerBoundary.lean](ProducerBoundary.lean) allows a bounded
+part of this graph to share one mutable slot and any literals with
+the remaining equations. For `x = 1−X`, the cube of `x` can be checked
+locally while an exterior product `x*y` waits for `x`. The check
+excludes exterior rows that could already assign a slot, including a
+product with a literal zero and an invertible repeated addition.
+`Certificate.interleaving` proves that the exterior must wait until
+the shared slot is assigned. No exterior write can then overwrite a
+covered slot. The original equation positions identify the same
+writers even when a zero product fires early. Agreement on the seed
+and the supplying equations determines the required fields. The
+remaining equations and guards still decide whether a full row survives.
+
 [ProducerOwnership.lean](ProducerOwnership.lean) explains the count
 check. When the number of initially live equations equals the number
 of fresh writes, every legal alternative prefix uses the same writer

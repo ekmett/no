@@ -256,6 +256,7 @@ roots = [
   "ComparisonWindow",
   "ProducerQueue",
   "ProducerOwnership",
+  "ProducerBoundary",
   "StoredColumns",
   "FactorLabels",
   "Incidence",

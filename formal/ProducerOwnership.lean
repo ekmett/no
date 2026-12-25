@@ -127,15 +127,21 @@ private theorem covered {xs ys : List Nat} (nd : xs.Nodup) (sub : xs ⊆ ys) :
     obtain ⟨rest,perm⟩ := ih tail next
     exact ⟨rest,(perm.cons i).trans take.symm⟩
 
+-- The positions may be a selected part of the original graph.
+theorem Writes.covers (steps : Writes eqs known trace) {jobs : List Nat}
+    (included : trace.map Prod.fst ⊆ jobs) (size : jobs.length = trace.length) :
+    (trace.map Prod.fst).Perm jobs := by
+  obtain ⟨rest,perm⟩ := covered steps.sources included
+  have len := perm.length_eq
+  simp only [List.length_append,List.length_map,size] at len
+  have empty : rest = [] := List.eq_nil_of_length_eq_zero (by omega)
+  simpa [empty] using perm
+
 theorem Writes.exact (steps : Writes eqs (fun i => knownB i = true) trace)
     (size : (live eqs knownB).length = trace.length) :
     (trace.map Prod.fst).Perm (live eqs knownB) ∧
       ∀ alt, Writes eqs (fun i => knownB i = true) alt → alt ⊆ trace := by
-  obtain ⟨rest,perm⟩ := covered steps.sources steps.active
-  have len := perm.length_eq
-  simp only [List.length_append,List.length_map,size] at len
-  have empty : rest = [] := List.eq_nil_of_length_eq_zero (by omega)
-  rw [empty,List.append_nil] at perm
+  have perm := steps.covers steps.active size
   refine ⟨perm,fun alt other => steps.follows other ?_⟩
   intro i hit
   obtain ⟨⟨j,k⟩,mem,rfl⟩ := List.mem_map.mp (perm.symm.subset (other.active hit))
