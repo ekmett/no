@@ -177,7 +177,7 @@ theorem onto (valid : s.Valid) : ∀ target : s.Targets, ∃ coins, s.observe co
   fun target => ⟨_,s.observe_lift valid target⟩
 
 omit [DecidableEq F] in
-private theorem additive (n : Nat) (xs : List F) (a b : F → F) (x : F) :
+theorem additive (n : Nat) (xs : List F) (a b : F → F) (x : F) :
     Opening.interpolate n (fun y => a y + b y) xs x =
       Opening.interpolate n a xs x + Opening.interpolate n b xs x := by
   induction xs with

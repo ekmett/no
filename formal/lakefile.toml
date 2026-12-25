@@ -707,6 +707,7 @@ roots = [
   "MerkleBatch",
   "PaddingMask",
   "AdaptiveMask",
+  "MaskedWire",
   "Sudoku",
   "Board",
   "Perm9",

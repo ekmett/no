@@ -7056,6 +7056,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PaddingMask.Schedule.observe_lift and constraints](PaddingMask.lean) | Interpolating a correction that vanishes on active and alignment rows gives a right inverse at fixed outside points. Reserved rows keep both selectors zero. | [Padding diagnostic](../proof/src/field/padding.rs) |
 | [No.PaddingMask.Schedule.simulator, uniform and growth](PaddingMask.lean) | With enough reserved rows, translating independent mask choices preserves the ordered five-column observations. A full domain must grow for a nonempty observation list. | [Observation model](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
 | [No.PaddingMask.Schedule.coupled, inverse and adaptive_uniform](AdaptiveMask.lean) | An observer may choose later points from earlier replies. Equal transcript counts hold when the distinct points on each branch fit in the reserve. | [Adaptive observations](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
+| [No.MaskedWire.bridge and uniform](MaskedWire.lean) | The three masked byte replies give the five masked residual columns. A bounded adaptive observer sees the same joint counts with the public simulator. | [Tape queries](WireOpening.lean) and [adaptive simulation](AdaptiveMask.lean) |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
@@ -7220,7 +7221,25 @@ or the wrong number of weights fails. `Blend.uniform` preserves the
 joint counts when the request list and weights are chosen from the
 view. This says nothing about how a commitment determines the weights.
 
-Both results exclude reused or correlated coins, integer disclosures,
+[MaskedWire.lean](MaskedWire.lean) applies this observation model to
+the three [reverse tape requests](WireOpening.lean). For a valid schedule
+with the plan's ordered selector pairs, `bridge` constructs the active
+rows from one `WireOpening.Fixed` record. Each reply adds the interpolated
+reserve contribution to the byte sum before release. The verifier adds
+the public affine biases and supplies the two selector values. At every
+outside point the five results equal the masked column evaluations.
+One set of reserve cells serves all requests for the table. Reserve and
+alignment rows have zero selectors.
+
+`MaskedWire.uniform` includes the ordered replies alongside the five
+values and the adaptive schedule. The simulator recovers each masked
+reply by subtracting its public bias. The same bound on distinct points
+applies to the whole branch. Revealing either summand separately falls
+outside the theorem.
+
+A protocol still needs to bind the record and reserve to the same
+commitment and authenticate the combined replies. These simulations
+exclude correlated coins, reuse across tables, integer disclosures,
 commitments, authentication paths and further FRI observations. They
 make no claim about the randomness source or the privacy of an actual
 proof.
