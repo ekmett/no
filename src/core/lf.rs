@@ -2,6 +2,9 @@
 //! Conversion unfolds only checked, nonrecursive definitions. The arena stores
 //! terms before reduction so typing and resource checking see the original uses.
 #[cfg(all(test, feature = "bench"))]
+#[path = "../../tests/bench/answer_trace.rs"]
+pub(crate) mod answer_trace;
+#[cfg(all(test, feature = "bench"))]
 #[path = "../../tests/bench/bench_nbe.rs"]
 mod bench_nbe;
 #[path = "core_text.rs"]
@@ -274,6 +277,8 @@ pub struct Kernel {
     // step, before evaluation resumes in the enclosing eliminations.
     #[cfg(all(test, feature = "bench"))]
     observed_case: Option<(Id, Id)>,
+    #[cfg(all(test, feature = "bench"))]
+    answer_trace: Option<Box<answer_trace::Trace>>,
     // Surface application notation, indexed by the declaring family.
     // The explicit checker only receives ordinary Proj and App nodes.
     projections: Vec<(Id, Vec<bool>)>,
@@ -320,6 +325,8 @@ impl Kernel {
         let mut k = Self {
             #[cfg(all(test, feature = "bench"))]
             observed_case: None,
+            #[cfg(all(test, feature = "bench"))]
+            answer_trace: None,
             projections: Vec::new(),
             frozen: Vec::new(),
             worlds: Vec::new(),
@@ -518,6 +525,8 @@ impl Kernel {
         Self {
             #[cfg(all(test, feature = "bench"))]
             observed_case: None,
+            #[cfg(all(test, feature = "bench"))]
+            answer_trace: None,
             projections: self.projections[..m.projections].to_vec(),
             frozen: self.frozen[..m.frozen].to_vec(),
             worlds: self.worlds[..m.worlds].to_vec(),
@@ -690,9 +699,14 @@ impl Kernel {
         }
         Ok(())
     }
+    #[cfg_attr(all(test, feature = "bench"), track_caller)]
     pub fn tick(&mut self) -> Result<(), String> {
         self.check_budget()?;
         self.fuel -= 1;
+        #[cfg(all(test, feature = "bench"))]
+        if let Some(trace) = &mut self.answer_trace {
+            trace.tick(std::panic::Location::caller());
+        }
         Ok(())
     }
     fn truncate(&mut self, len: usize) {
@@ -1011,6 +1025,21 @@ impl Kernel {
         })))
     }
 
+    /// Visit the weak-head form of each argument, rightmost first, and
+    /// return the head. A visitor can read the trial pool without spending
+    /// additional LF fuel. Only owned values can outlive the trial.
+    pub fn visit_arguments(
+        &mut self,
+        mut t: Id,
+        mut visit: impl FnMut(&Pool, Node) -> Result<(), String>,
+    ) -> Result<Id, String> {
+        while let App(f, x) = self.node(t) {
+            let v = self.whnf(x)?;
+            visit(self.pool(), self.node(v))?;
+            t = f;
+        }
+        Ok(t)
+    }
     pub fn whnf(&mut self, t: Id) -> Result<Id, String> {
         self.reduce_head(t, false)
     }

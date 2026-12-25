@@ -540,15 +540,15 @@ mod tests {
             })
             .unwrap();
         assert!(corner.is_none());
-        let values = lf_parse::read_answer(&mut k, q, &cert, |k, mut g| {
+        let values = lf_parse::read_answer(&mut k, q, &cert, |k, g| {
             let mut fields = Vec::new();
-            while let Node::App(f, x) = k.node(g) {
-                let Node::Num(n) = k.node(x) else {
+            k.visit_arguments(g, |_, value| {
+                let Node::Num(n) = value else {
                     panic!("expected a natural")
                 };
                 fields.push(n.index_value().unwrap());
-                g = f;
-            }
+                Ok(())
+            })?;
             fields.reverse();
             Ok(fields)
         })

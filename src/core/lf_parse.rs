@@ -1,6 +1,8 @@
 //! Surface LF. Resolve binders to de Bruijn indices during parsing.
 pub use crate::contra::Contraposition;
 use crate::frontend::{builtin, Program};
+#[cfg(all(test, feature = "bench"))]
+use crate::lf::answer_trace::Phase;
 use crate::lf::{evidence, Binder, Id, Kernel, Node, KIND, TYPE};
 use crate::number::{zero, Word};
 use crate::scope::resolve;
@@ -1827,8 +1829,14 @@ fn query_evidence(
     proof.expect(":")?;
     let claim = proof.expr(k)?;
     proof.expect(".")?;
+    #[cfg(all(test, feature = "bench"))]
+    k.answer_phase(Phase::ClaimElab);
     let goal = proof.elaborate(k, claim, None)?;
+    #[cfg(all(test, feature = "bench"))]
+    k.answer_phase(Phase::ClaimCheck);
     k.check_closed(goal, TYPE, false)?;
+    #[cfg(all(test, feature = "bench"))]
+    k.answer_phase(Phase::Inputs);
     let mut inputs = Vec::new();
     if !q.inputs().is_empty() {
         proof.expect("%inputs")?;
@@ -1850,8 +1858,14 @@ fn query_evidence(
         }
         proof.expect(".")?;
     }
+    #[cfg(all(test, feature = "bench"))]
+    k.answer_phase(Phase::Match);
     q.matches_claim(k, goal, &inputs)?;
+    #[cfg(all(test, feature = "bench"))]
+    k.answer_phase(Phase::ProofElab);
     let term = proof.elaborate(k, v, Some(goal))?;
+    #[cfg(all(test, feature = "bench"))]
+    k.answer_phase(Phase::ProofCheck);
     k.check_closed(term, goal, true)?;
     Ok((goal, term, inputs))
 }
@@ -1888,12 +1902,18 @@ pub fn read_answer<T>(
 ) -> Result<T, String> {
     let mut left = 1_000_000;
     let result = k.isolated(&mut left, |k| {
+        #[cfg(all(test, feature = "bench"))]
+        k.answer_phase(Phase::Parse);
         let mut proof = Parser::new(text)?;
         proof.scope = q.scope.clone();
         let (goal, ..) = query_evidence(&mut proof, k, q)?;
+        #[cfg(all(test, feature = "bench"))]
+        k.answer_phase(Phase::Trailing);
         if !proof.peek().is_empty() {
             return Err("extra answer material".into());
         }
+        #[cfg(all(test, feature = "bench"))]
+        k.answer_phase(Phase::Key);
         read(k, goal)
     });
     if left == 0 {

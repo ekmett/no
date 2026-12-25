@@ -261,23 +261,22 @@ fn run(case: &Case, mode: Mode, pass: Pass) -> (String, Stats) {
             &mut p,
             false,
             Output::Census(&mut |path| {
-                let tuple = crate::lf_parse::read_answer(&mut k, q, path, |k, mut g| {
+                let tuple = crate::lf_parse::read_answer(&mut k, q, path, |k, g| {
                     let mut args = Vec::new();
-                    while let Node::App(f, x) = k.node(g) {
-                        let head = k.whnf(x)?;
-                        let Node::Integer(v) = k.node(head) else {
+                    let head = k.visit_arguments(g, |pool, value| {
+                        let Node::Integer(v) = value else {
                             return Err("unresolved integer".into());
                         };
-                        let text = k.pool().show(v);
-                        args.push(if k.pool().negative(v) {
+                        let text = pool.show(v);
+                        args.push(if pool.negative(v) {
                             format!("({text})")
                         } else {
                             text
                         });
-                        g = f;
-                    }
+                        Ok(())
+                    })?;
                     args.reverse();
-                    Ok(format!("{} {}", k.render(g, 1), args.join(" ")))
+                    Ok(format!("{} {}", k.render(head, 1), args.join(" ")))
                 })?;
                 out.push_str(&tuple);
                 out.push('\n');

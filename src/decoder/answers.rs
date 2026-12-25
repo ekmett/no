@@ -59,19 +59,18 @@ impl PartialOrd for Key {
     }
 }
 
-fn read(k: &mut Kernel, mut goal: Id) -> Result<Key, String> {
+fn read(k: &mut Kernel, goal: Id) -> Result<Key, String> {
     let mut key = Vec::new();
     // The spine visits arguments from right to left. Reverse their limbs
     // too, then restore source order before the LF trial rewinds its pool.
-    while let Node::App(f, x) = k.node(goal) {
-        let v = k.whnf(x)?;
-        let (tag, n) = match k.node(v) {
+    k.visit_arguments(goal, |pool, value| {
+        let (tag, n) = match value {
             Node::Num(n) => (Part::Nat, n),
-            Node::Integer(n) if k.pool().negative(n) => (Part::Negative, n),
+            Node::Integer(n) if pool.negative(n) => (Part::Negative, n),
             Node::Integer(n) => (Part::Nonnegative, n),
             _ => return Err("--draw-answers requires nat or int arguments".into()),
         };
-        match k.pool().digits(n) {
+        match pool.digits(n) {
             Digits::Pooled(xs) => key.extend(xs.iter().rev().copied().map(Part::Limb)),
             Digits::Inline(xs) => key.extend(
                 xs.into_iter()
@@ -82,8 +81,8 @@ fn read(k: &mut Kernel, mut goal: Id) -> Result<Key, String> {
             ),
         }
         key.push(tag);
-        goal = f;
-    }
+        Ok(())
+    })?;
     key.reverse();
     Ok(Key(key.into_boxed_slice()))
 }
