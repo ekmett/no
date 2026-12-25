@@ -16,11 +16,6 @@ private def upper (bits : List Bool) : Endpoint :=
   | [] => none
   | _::rest => some (rest.reverse ++ [true])
 
-private theorem snoc (xs : List Bool) (b : Bool) :
-    number (xs ++ [b]) = 2 * number xs + b.toNat := by
-  rw [number,List.foldl_append]
-  rfl
-
 private theorem lower_ok (bits) :
     places (lower bits) ≤ bits.length ∧ units bits.length (lower bits) = number bits := by
   rw [←List.reverse_reverse bits]
@@ -31,7 +26,7 @@ private theorem lower_ok (bits) :
     cases b
     · have eq : lower (bs.reverse ++ [false]) = lower bs.reverse := by
         simp [lower]
-      rw [eq,at_more ih.1 1,ih.2,snoc]
+      rw [eq,at_more ih.1 1,ih.2,number_snoc]
       simp at ih ⊢; omega
     · simp [lower,places,units]
 
@@ -43,23 +38,10 @@ private theorem upper_ok (bits) :
   | cons b bs ih =>
     rw [List.reverse_cons,List.length_append,List.length_singleton]
     cases b
-    · simp [upper,places,units,snoc]
+    · simp [upper,places,units,number_snoc]
     · have eq : upper (bs.reverse ++ [true]) = upper bs.reverse := by simp [upper]
-      rw [eq,at_more ih.1 1,ih.2,snoc]
+      rw [eq,at_more ih.1 1,ih.2,number_snoc]
       simp at ih ⊢; omega
-
-private theorem leading (b : Bool) (xs) :
-    number (b::xs) = b.toNat * 2^xs.length + number xs := by
-  rw [number,List.foldl_cons,start_value]
-  simp [push]
-
-private theorem padding (n : Nat) :
-    number (List.replicate n false) = 0 ∧ number (List.replicate n true) + 1 = 2^n := by
-  induction n with
-  | zero => simp [number]
-  | succ n ih =>
-    simp only [List.replicate_succ,leading,List.length_replicate,Nat.pow_succ]
-    simp; omega
 
 private def word (emitted : List Bool) (deferred v : Nat) :=
   let bit := decide (2^31 ≤ v)
@@ -69,21 +51,16 @@ private theorem length (emitted deferred v) :
     (word emitted deferred v).length = 32 + emitted.length + deferred := by
   simp [word,encode_length]; omega
 
-private theorem append (as bs) :
-    number (as ++ bs) = number as * 2^bs.length + number bs := by
-  rw [number,List.foldl_append,start_value]
-  rfl
-
 -- Both half cases have one common translation, including all the
 -- middle-half shifts. The local coordinate still advances by one.
 private theorem translated (emitted deferred) {v} (ok : v < 2^32) :
     number (word emitted deferred v) =
       number emitted * 2^(deferred+32) + (2^deferred-1)*2^31 + v := by
-  have pad := padding deferred
+  have pad := number_padding deferred
   have bound : v % 2^31 < 2^31 := Nat.mod_lt v (by decide)
   rw [word]
-  simp only [append,List.length_append,List.length_cons,List.length_replicate,
-    encode_length,decode bound,leading]
+  simp only [number_append,List.length_append,List.length_cons,List.length_replicate,
+    encode_length,decode bound,number_cons]
   by_cases half : 2^31 ≤ v
   · have rem : v % 2^31 = v - 2^31 := by omega
     simp [half,rem,pad.1,Nat.add_assoc]

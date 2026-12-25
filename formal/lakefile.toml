@@ -548,6 +548,8 @@ roots = [
   "BitTape",
   "DyadicExposure",
   "RangeBound",
+  "PathMass",
+  "CallbackMass",
   "LivePrefix",
   "SlotBits",
   "AnswerKey",

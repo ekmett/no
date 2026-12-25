@@ -143,6 +143,11 @@ def encode : Nat → Nat → List Bool
 theorem encode_length (w v) : (encode w v).length = w := by
   induction w generalizing v <;> simp [encode, *]
 
+theorem number_snoc (xs : List Bool) (b : Bool) :
+    number (xs ++ [b]) = 2 * number xs + b.toNat := by
+  rw [number,List.foldl_append]
+  rfl
+
 theorem decode {w v} (small : v < 2^w) : number (encode w v) = v := by
   induction w generalizing v with
   | zero => simp at small; subst v; rfl
@@ -159,10 +164,7 @@ theorem canonical (bits : List Bool) :
   induction bits.reverse with
   | nil => exact ⟨by decide,rfl⟩
   | cons b bs ih =>
-    have n : number (bs.reverse ++ [b]) = 2*number bs.reverse+b.toNat := by
-      rw [number,List.foldl_append]
-      rfl
-    rw [List.reverse_cons,List.length_append,List.length_singleton,n,encode,Nat.pow_succ]
+    rw [List.reverse_cons,List.length_append,List.length_singleton,number_snoc,encode,Nat.pow_succ]
     obtain ⟨bound,same⟩ := ih
     have half : (2*number bs.reverse+b.toNat)/2 = number bs.reverse := by
       cases b <;> simp <;> omega
@@ -347,6 +349,24 @@ theorem start_value (bs : List Bool) (v : Nat) :
     simp only [push]
     grind
 
+theorem number_append (as bs) :
+    number (as ++ bs) = number as * 2^bs.length + number bs := by
+  rw [number,List.foldl_append,start_value]
+  rfl
+
+theorem number_cons (b : Bool) (xs) :
+    number (b::xs) = b.toNat * 2^xs.length + number xs := by
+  rw [number,List.foldl_cons,start_value]
+  simp [push]
+
+theorem number_padding (n : Nat) :
+    number (List.replicate n false) = 0 ∧ number (List.replicate n true) + 1 = 2^n := by
+  induction n with
+  | zero => simp [number]
+  | succ n ih =>
+    simp only [List.replicate_succ,number_cons,List.length_replicate,Nat.pow_succ]
+    simp; omega
+
 -- A partially used word retains exactly its low bits, highest first.
 theorem unread_value (w : UInt64) {i} (fits : i ≤ 64) :
     number (unread w i) = w.toNat % 2^i := by
@@ -455,6 +475,10 @@ theorem equally_many {n value : Nat} (legal : value < n) (retries : Nat) :
       (below_iff valid).mpr ⟨legal,xs,rejected,streamEq⟩⟩
 
 #print axioms discard_ok
+#print axioms number_snoc
+#print axioms number_cons
+#print axioms number_append
+#print axioms number_padding
 #print axioms digit_eq
 #print axioms unread_value
 #print axioms packets_iff

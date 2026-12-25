@@ -129,6 +129,49 @@ theorem totals (ok : closed depth xs) : mass (fun _ => true) xs = 2^depth := by
   have sum := (scanned (beq_iff_eq.mp ok)).2.2.2
   simpa [mass, (arranged.map Path.width).sum_nat] using sum
 
+-- A prefix may omit arbitrarily many intervals in the middle. A
+-- disjoint delivery stays in bounds and never counts an address twice.
+private def fits : Nat → Nat → List (Path α) → Bool
+  | lo,hi,[] => decide (lo ≤ hi)
+  | lo,hi,p::ps => decide (lo ≤ p.lo ∧ p.lo < p.hi) && fits p.hi hi ps
+
+def disjoint (depth : Nat) (xs : List (Path α)) :=
+  fits 0 (2^depth) (ordered xs)
+
+private theorem admitted (done : walk lo xs = some hi) : fits lo hi xs := by
+  induction xs generalizing lo with
+  | nil => cases done; simp [fits]
+  | cons p ps ih =>
+    rw [walk] at done
+    split at done <;> try contradiction
+    next h => simp [fits,h.2,ih done,h.1]
+
+theorem disjoint_of_closed (done : closed depth xs) : disjoint depth xs :=
+  admitted (beq_iff_eq.mp done)
+
+private theorem filled (ok : fits lo hi xs) :
+    lo + (xs.map Path.width).sum ≤ hi ∧
+      (lo + (xs.map Path.width).sum = hi ↔ walk lo xs = some hi) := by
+  induction xs generalizing lo with
+  | nil => simpa [fits,walk] using ok
+  | cons p ps ih =>
+    obtain ⟨bound,tail⟩ := Bool.and_eq_true_iff.mp ok
+    obtain ⟨left,right⟩ : lo ≤ p.lo ∧ p.lo < p.hi := of_decide_eq_true bound
+    obtain ⟨le,iff⟩ := ih tail
+    simp only [List.map_cons,List.sum_cons,Path.width,walk]
+    by_cases start : p.lo = lo
+    · rw [if_pos ⟨start,by omega⟩,←iff]; omega
+    · rw [if_neg (by simp [start])]; simp; omega
+
+theorem balance (ok : disjoint depth xs) :
+    mass (fun _ => true) xs ≤ 2^depth ∧
+      (mass (fun _ => true) xs = 2^depth ↔ closed depth xs = true) := by
+  have exact := filled (xs:=ordered xs) (lo:=0) (hi:=2^depth) ok
+  simpa [mass,closed,(arranged.map Path.width).sum_nat] using exact
+
+#print axioms disjoint_of_closed
+#print axioms balance
+
 theorem reordered (changed : ys.Perm xs) (pick : Option α → Bool) :
     count pick ys = count pick xs ∧ mass pick ys = mass pick xs :=
   ⟨changed.countP_eq _,(changed.map _).sum_nat⟩

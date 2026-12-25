@@ -3585,6 +3585,21 @@ displayed interval width at any sufficient precision with the local
 width divided by `2^(32 + emitted + deferred)`. The premise is a
 nonempty 32-bit local interval and the already emitted bits.
 
+[PathMass.lean](PathMass.lean) models the carry in
+[`Mass::add`](../src/decoder/answers.rs) using a 64-bit word.
+Each addition starts at its own depth. A shallower charge leaves the
+stored finer digits intact. The model proves exact addition on success
+and gives the arithmetic condition for overflow. An error aborts the
+walk, with no claim that the scratch table rolls back.
+
+[CallbackMass.lean](CallbackMass.lean) uses this loop to add each
+terminal width to the total or to a selected class, including failure.
+For disjoint callbacks inside the unit interval, `covered` proves that
+`is_one` succeeds exactly when the endpoints cover the interval.
+A missing address prevents success even if no continuation is known.
+Without disjointness, two copies of the same half pass the numerical
+test. The callback law assumes storage and depth fit on the host.
+
 Under a uniform choice among live cells, `live_mass` counts the tickets
 for any selected outcome. Removing one terminal interval consumes its
 entire width, even if another interval yields the same proof. Splitting
