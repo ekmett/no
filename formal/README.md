@@ -1,11 +1,15 @@
 # Checked specifications
 
-Run `./formal/check.sh` from the repository root with Lean 4.24.0,
-Bash and Python 3. The checker uses the standard library, promotes
-warnings to errors and audits the axioms printed for the principal
-theorems against `propext`, `Classical.choice` and `Quot.sound`.
+Run `./formal/check.sh` from the repository root with Lean 4.24.0 and Bash.
+It builds the `No` library with warnings fatal and checks each specification's
+`#print axioms` reports. [Audit.lean](Audit.lean) also follows the dependencies
+of every declaration in the compiled library, including private definitions
+and unprinted proofs. Only `propext`, `Classical.choice` and `Quot.sound` are allowed.
 
-Run `lake build` in this directory to compile all specifications together.
+Register each new specification in the `No` roots in [lakefile.toml](lakefile.toml)
+and include a `#print axioms` command for its principal result. Reserve
+`*Cases.lean` for standalone test programs. Run `lake build` in this directory
+to compile the library and the executable checker together.
 
 [Kernel.lean](Kernel.lean) models the [eliminator result sorts](../LF.md#eliminator-result-sorts).
 It abstracts over context lookup, substitution, normalization, handler
@@ -55,8 +59,30 @@ evaluators and asks Lean to check the single step before normalization.
 These are equations on the generated products and application flows.
 They assume the supplied operands have the required types and flows,
 with the ordinary rules for application and additive projection.
-Deriving those premises from LF checking, positivity under conversion,
-general subject reduction and refinement of Rust evaluation remain open.
+Deriving those premises from LF checking, general subject reduction
+and refinement of Rust evaluation remain open.
+
+[Positivity.lean](Positivity.lean) proves that forward computation of
+an accepted family kind and constructor preserves acceptance, grades
+and the positions of recursive fields. The declaration order is a
+premise. A transparent body is closed and mentions only earlier globals.
+A previous eliminator has checked constructors whose signatures precede
+it. This matters because an induction step may introduce stored child
+indices absent from the call. Declaration rank is separate from graph
+position. The fresh family and earlier constructors in its block have
+no definition bodies.
+
+The proof allows finite sequences of beta reduction, unfolding,
+projections, case selection, unpacking, double negation, natural sums
+and products and earlier exact-index constructor steps, including under
+binders. An independent field and a direct recursive field cannot reach
+the same reduct. Two accepted signatures with a common reduct agree on
+their recursive positions. Reverse steps and later substitution of the
+family for a type parameter have checked counterexamples. The theorem
+does not establish semantic positivity, termination, confluence or
+coverage of all Rust conversion rules. Eta comparison, cut commuting
+conversions, quotient equations and signed computations remain outside
+this relation.
 
 [Core.lean](Core.lean) gives a separate scoped object judgment. It includes
 impredicative quantification over types, nondependent functions, additive
@@ -889,6 +915,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Eliminators.generated_closed and checked_closed](EliminatorScope.lean) | All three generated types are closed for a closed kind and accepted constructors. | [Graph comparison](../tests/eliminators.py) |
 | [No.Eliminators.serial_parallel and calls_match](EliminatorStep.lean) | Open child indices agree under the two substitution strategies. Each recursive call has the expected instantiated hypothesis type. | [Substitution](../src/core/data.rs) and [NbE](../src/core/nbe.rs) |
 | [No.Eliminators.checked_step](EliminatorUsage.lean) | A saturated constructor step preserves the instantiated result and the exact residual of the projected application flows. | [Open reductions](../tests/eliminators.py) |
+| [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

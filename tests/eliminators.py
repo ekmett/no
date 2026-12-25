@@ -166,6 +166,71 @@ def steps():
     run(tools[0], src, error="type mismatch")
 
 
+def declaration_order():
+    # An earlier module can use exactly the same spelling as a fresh
+    # family. Its transparent alias must continue to refer to the old id.
+    (root / "Older.no").write_text("d : type. prior : type = not d.")
+    bundle("%import Older. %data d : type where put : Older::prior -o d. %end.", "d", [])
+    # Exposing extra products inside a field and reducing an open index
+    # must not change the positions of recursive inputs.
+    aliases = """
+        box : type -> type = a => a -o a.
+        id : nat -> nat = x => x.
+        %data d : nat -> type where
+          nil : d 0.
+          push : pi (0 a : type) (w k : nat). box a -o d (id k) -o d (id (add k 1)).
+        %end.
+    """
+    bundle(aliases, "d", ["0"])
+    # The bound parameter a in the second field can be instantiated at d.
+    # The resulting negative occurrence is outside the declaration check.
+    generic = """%data d : type where
+            pack : pi (0 a : type). (a -> nat) -o d.
+          %end."""
+    bundle(generic, "d", [])
+    # Ordinary conversion can erase a forbidden occurrence or contract
+    # double negation. Freshness cannot be a law of symmetric conversion.
+    probes = [
+        (aliases, "pi (0 a : type) (w k : nat). (a -o a) -o d k -o d (add k 1)", "push"),
+        (generic, "(d -> nat) -o d", "p => pack d p"),
+        ("forget : type -> type = a => nat. %data d : type where c : d. %end.",
+         "forget (not d)", "0"),
+        ("%data d : type where c : d. %end.", "not (not d)", "c"),
+        ("""%data flag : type where yes : flag. no : flag. %end.
+            %data d : nat -> type where seed : d (flag_case {nat} yes <0,1>). %end.""",
+         "d 0", "seed"),
+        # An older induction step introduces the child index stored in
+        # the earlier constructor's metadata, here under erased binders.
+        ("""%data old : nat -> type where
+              leaf : old 0.
+              roll : pi (0 n : nat). old (add n 2) -o old n.
+            %end.
+            algebra : nat & (pi (0 n : nat) (0 x : old (add n 2)). nat -o nat).
+            %data d : nat -> type where
+              mk : pi (0 n : nat) (0 x : old (add n 2)).
+                   d (old_ind (i tree => nat) (roll n x) algebra).
+            %end.""",
+         """pi (0 n : nat) (0 x : old (add n 2)).
+            d (snd algebra n x (old_ind (i tree => nat) x algebra))""", "mk"),
+    ]
+    for declarations, goal, term in probes:
+        src.write_text(f"{declarations} test : {goal} = {term}.")
+        run(tools[0], src)
+        src.write_text(f"{declarations} %synth test : {goal}.")
+        proof.write_text(f"test = {term}.")
+        graph = run(tools[0], "--compile-proof", proof, src)
+        assert run(tools[1], "--compile-proof", proof, src) == graph
+        proof.write_text(graph)
+        for tool in tools:
+            run(tool, "--verify-proof", proof, src)
+    src.write_text("hidden : type = not d. %data d : type where put : hidden -o d. %end. "
+                   "%synth test : nat.")
+    proof.write_text("test = 0.")
+    run(tools[0], src, error="unknown LF name d")
+    for tool in tools:
+        run(tool, "--verify-proof", proof, src, error="unknown LF name d")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     src, proof = root / "input.no", root / "claim.proof"
@@ -211,14 +276,19 @@ with tempfile.TemporaryDirectory() as tmp:
     # A direct recursive input is unavailable for the live argument.
     src.write_text(tree.replace("branch b y i ghost left", "branch b y i ghost l"))
     run(tools[0], src, error="erased variable")
+    declaration_order()
     # The positivity pass must see an occurrence inferred in an implicit
     # position and one inside an index, in both source and replay.
-    for bad in [
+    forbidden = [
         "tag : {0 a : type} -> a -> type. %data d : type where c : d. roll : tag c -o d. %end.",
         "%data d : type -> type where roll : d (not (d nat)) -o d nat. %end.",
         "%data d : type -> type where roll : d (d nat). %end.",
         "wrap : type -> type = x => x. %data d : type where roll : wrap d -o d. %end.",
-    ]:
+        "forget : type -> type = a => nat. %data d : type where put : forget (not d) -o d. %end.",
+        "%data d : type where put : (not (not d)) -o d. %end.",
+        "drop : type -> nat = a => 0. %data d : nat -> type where put : d (drop (d 0)). %end.",
+    ]
+    for bad in forbidden:
         src.write_text(bad + " %synth use : nat.")
         proof.write_text("use = 0.")
         reason = "recursive occurrence must be a direct constructor field"
@@ -227,7 +297,7 @@ with tempfile.TemporaryDirectory() as tmp:
             run(tool, "--verify-proof", proof, src, error=reason)
     signature_count = len(graphs)
     steps()
-    subprocess.run(["lake", "--wfail", "build", "CoreText", "EliminatorUsage"],
+    subprocess.run(["lake", "--wfail", "build", "CoreText", "EliminatorUsage", "Positivity"],
                    cwd=formal, check=True, stdout=subprocess.DEVNULL)
     cases = "".join(f"{name}\n{text}\n" for name, text, _ in graphs)
     results = subprocess.check_output(
@@ -238,5 +308,5 @@ with tempfile.TemporaryDirectory() as tmp:
         assert result == ("accept" if ok else "reject"), (name, ok, result, text)
     signatures = results[:signature_count]
     print(f"Generated eliminators: {signatures.count('accept')} families, "
-          f"{signatures.count('reject')} changed signatures, 4 positivity rejections, "
+          f"{signatures.count('reject')} changed signatures, {len(forbidden)} positivity rejections, "
           f"{len(graphs) - signature_count} reduction comparisons")

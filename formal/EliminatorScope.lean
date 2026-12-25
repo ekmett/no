@@ -7,7 +7,7 @@ open Explicit (Raw)
 
 def Scoped (d : Nat) (t : Raw) := ∀ i, Ref.bound i ∈ refs 0 t → i < d
 
-private theorem refs_step (d i : Nat) (t : Raw) :
+theorem refs_step (d i : Nat) (t : Raw) :
     Ref.bound i ∈ refs (d+1) t ↔ Ref.bound (i+1) ∈ refs d t := by
   induction t generalizing d with
   | var j => simp only [refs]; split <;> split <;> simp <;> omega

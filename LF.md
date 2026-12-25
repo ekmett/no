@@ -235,6 +235,18 @@ be a saturated application of the declared family. The checker permits a
 recursive occurrence as a direct field and rejects nested or negative
 occurrences. The block ends with `%end.`
 
+The check sees the declaration after implicit arguments are inserted,
+including erased indices. It tests that syntax without reducing it.
+Even a field `not (not d)` is rejected in the declaration of `d`, although it reduces
+to `d`. An older transparent definition cannot mention a family introduced
+later. The [forward reduction law](formal/Positivity.lean) shows why
+unfolding those definitions preserves the recursive field positions.
+
+A later application can supply the family as a type argument. For
+example, `pack : pi (0 a : type). (a -> nat) -o d` has no recursive
+field. Applying `pack d` specializes its input to `d -> nat`. This
+creates no induction hypothesis for the input.
+
 ```
 %data expr : type where
   lit : nat -o expr.
