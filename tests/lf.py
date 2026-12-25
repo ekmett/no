@@ -894,11 +894,11 @@ run(law + checks[0].replace(": (compiled (bin (num 20)", ": (compiled (bin (num 
 run(law + checks[0].replace(" 42).", " 52)."), "type mismatch")
 run(law + checks[0].replace("push_op 20 (push_op 22", "push_op 22 (push_op 20"), "type mismatch")
 certify(producer.replace("emit F (add_op K) Tail", "emit F K Tail"), "type mismatch")
-certify(producer.replace("emit F (add_op K) Tail Y U -> emit E",
-                         "emit E (add_op K) Tail Y U -> emit F"), "type mismatch")
+certify(producer.replace("emit F (add_op K) Tail Y U -o emit E",
+                         "emit E (add_op K) Tail Y U -o emit F"), "type mismatch")
 certify(producer.replace("(sequence T U)", "(sequence U T)"), "type mismatch")
 certify(producer.replace("(fetch I)", "(fetch 0)"), "type mismatch")
-certify(producer.replace("R = M + N", "R = M * N"), "type mismatch")
+certify(producer.replace("(add M N)", "(mul M N)"), "type mismatch")
 certify(producer.replace("%query compile", "%query all compile"), "single answer")
 certify(producer + "%query compile (compiled (num 5) _ 6) _.", "no ground")
 certify("%rule invalid : test nat (-1). %query test _ _.","expected nat, inferred int")

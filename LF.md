@@ -1734,11 +1734,19 @@ printed. Each has its own depth limit of 128, counting the term root at
 zero. If either exceeds that limit the command reports
 `certificate too deep` and prints no claims.
 
-[The proof producer](examples/certify.no) uses ordinary relational
-clauses. Applications such as `num 20` retain their LF syntax.
-`offer x y` becomes an additive pair. This restricted translation accepts
-numeric literals and applications. Only the signature can introduce
-assumptions. The first claim is
+[The proof producer](examples/certify.no) defines local syntax for
+trees, instructions, values and read histories. Running `no --proof`
+on it proves that its own `compile` relation produced a goal and a
+proposed proof. Even a producer that reverses the history can prove
+this local judgment.
+
+`--certify` takes the two ground applications and checks them in a
+fresh kernel against the supplied [compiler signature](examples/compiler.no)
+and its imports. No producer declarations or local proofs enter that
+kernel. For example, the local `certificate` builds syntax, while the
+external `certificate` must prove the proposed claim. The translation
+accepts numeric literals and applications, with `offer x y` denoting
+an additive pair. The first claim is
 
 ```
 %check (certificate (bin (num 20) (num 22))) :

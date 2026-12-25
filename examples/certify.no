@@ -1,16 +1,50 @@
-# The producer emits code and a symbolic value and history transformation.
-# Only the input goes into the proof term.
-%rule emitNum : natural N -> emit (num N) K (push_op N K) (constant N) quiet.
-%rule emitVar : natural I -> emit (var I) K (load_op I K) (fetch I) (record I).
-%rule emitBin :
-  emit F (add_op K) Tail Y U -> emit E Tail Code X T ->
-  emit (bin E F) K Code (total X Y) (sequence T U).
-%rule openClaim : emit E halt C X T -> compile (certified E C X T) (certificate E).
+# Local syntax for the compiler's input, code and observations.
+%data expr : type where
+  num : nat -> expr.
+  var : nat -> expr.
+  bin : expr -o expr -o expr.
+%end.
+%data code : type where
+  halt : code.
+  push_op : nat -> code -o code.
+  load_op : nat -> code -o code.
+  add_op : code -o code.
+%end.
+%data reading : type where
+  constant : nat -> reading.
+  fetch : nat -> reading.
+  total : reading -o reading -o reading.
+%end.
+%data effect : type where
+  quiet : effect.
+  record : nat -> effect.
+  sequence : effect -o effect -o effect.
+%end.
 
-# For a closed tree the producer can also supply a single number.
-%rule valueNum : natural N -> closed (constant N) N.
-%rule valueBin : closed X M -> closed Y N -> R = M + N -> closed (total X Y) R.
-%rule claim : emit E halt C X T -> closed X N -> compile (compiled E C N) (certificate E).
+# The external checker interprets these applications in compiler.no.
+goal : type.
+compiled : expr -> code -> nat -> goal.
+certified : expr -> code -> reading -> effect -> goal.
+proposal : type.
+certificate : expr -> proposal.
+
+# Prepend code to K. Record loads in the order the machine executes them.
+emit : expr -> code -> code -> reading -> effect -> type.
+emitNum : emit (num N) K (push_op N K) (constant N) quiet.
+emitVar : emit (var I) K (load_op I K) (fetch I) (record I).
+emitBin :
+  emit F (add_op K) Tail Y U -o emit E Tail Code X T -o
+  emit (bin E F) K Code (total X Y) (sequence T U).
+
+# A closed tree has a numeric value without consulting an environment.
+closed : reading -> nat -> type.
+valueNum : closed (constant N) N.
+valueBin : closed X M -o closed Y N -o closed (total X Y) (add M N).
+
+# Only the input tree goes into the proposed proof term.
+compile : goal -> proposal -> type.
+openClaim : emit E halt C X T -o compile (certified E C X T) (certificate E).
+claim : emit E halt C X T -o closed X N -o compile (compiled E C N) (certificate E).
 
 %query compile (compiled (bin (num 20) (num 22)) _ _) _.
 %query compile (compiled (bin (bin (num 1) (num 2)) (num 3)) _ _) _.

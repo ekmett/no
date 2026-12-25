@@ -888,16 +888,23 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(header + law)
     run(no, source)
 
+    # A local derivation can justify a reversed read history under its
+    # own clauses. The independent compiler theorem must reject it.
+    compiler = examples / "compiler.no"
+    producer = examples / "certify.no"
+    source.write_text(replace(producer.read_text(), "(sequence T U)", "(sequence U T)"))
+    compile_proof(source, run(no, "--proof", source))
+    run(no, "--certify", compiler, source, reject=True)
+
     # Pin the inputs independently of the relational proof producer.
     # Swapping the pushes leaves 42 on the stack but changes the emitted code.
-    compiler = examples / "compiler.no"
     (root / "Caller.no").write_text((examples / "Caller.no").read_text())
     source.write_text(compiler.read_text() + """
         %query compiled (bin (num 20) (num 22)) C N.
         %query compiled (bin (bin (num 1) (num 2)) (num 3)) C N.
         %query certified (bin (var 1) (var 3)) C F H.
     """)
-    claims = run(no, "--certify", compiler, examples / "certify.no")
+    claims = run(no, "--certify", compiler, producer)
     compile_proof(source, claims)
     verify(source, claims.replace("push_op 20 (push_op 22", "push_op 22 (push_op 20"), reject=True)
     verify(source, claims.replace("load_op 1", "load_op 3"), reject=True)
