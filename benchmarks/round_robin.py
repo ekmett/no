@@ -1,5 +1,6 @@
 """Partial single round robins. One date per unordered pair of teams."""
 
+from collections import Counter
 import json
 
 from cases import Case, EXAMPLES
@@ -50,8 +51,26 @@ def valid(pins, games):
     return all(len(teams) == rounds + 1 for teams in played)
 
 
-def calendar(program, pins, possible):
+def calendar(program, pins, possible, *, venue=(), capacity=2):
     prefix = f"calendar {len(pins)} "
+    if venue:
+        # Select game dates from the same triangle the teams use.
+        def game(i, j):
+            return f"G{i}x{j}"
+
+        def bracket(items):
+            return "[" + ", ".join(items) + "]"
+
+        games = bracket(map(bracket, triangle(len(pins) + 1, game)))
+        dates = bracket(game(i, j) for i, j in venue)
+        program += f"""
+venue : fixtures -> type.
+room : atMost {capacity} {dates} -o venue {games}.
+
+hosted : fixtures -> type.
+host : {prefix}Games -o venue Games -o hosted Games.
+"""
+        prefix = "hosted "
     query = "%query " + prefix + json.dumps(pins).replace("null", "_") + ".\n"
 
     def validate(line):
@@ -60,13 +79,41 @@ def calendar(program, pins, possible):
         if not line.startswith(prefix):
             return False
         try:
-            return valid(pins, json.loads(line[len(prefix):]))
+            games = json.loads(line[len(prefix):])
         except ValueError:
             return False
+        if not valid(pins, games):
+            return False
+        loads = Counter(games[i][j-i-1] for i, j in venue)
+        return all(n <= capacity for n in loads.values())
 
     # Give the reader a block of answers for cheap checks and small leagues.
     batch = 8 if len(pins) < 6 or not possible else 1
     return Case(program, query, (), batch=batch, validate=validate)
+
+
+def venue_cases(program):
+    # All cross games are fixed. Book the first division's final round,
+    # leaving four open dates there and five in the second division.
+    pins = divisions(6, 6)
+    rounds = [[] for _ in range(5)]
+    for i, row in enumerate(rotation(6)):
+        for j, date in enumerate(row, i + 1):
+            rounds[date - 1].append((i, j))
+            if date == 5:
+                pins[i][j-i-1] = 11
+
+    # Choose two games per open date from a feasible rotation.
+    # Rotate the choice so different teams visit the venue.
+    left = []
+    for d, pairs in enumerate(rounds[:-1]):
+        left.extend(pairs[(d + k) % len(pairs)] for k in range(2))
+    right = [(i + 6, j + 6) for i, j in rounds[-1][:2]]
+    return {
+        "venue12": calendar(program, pins, True, venue=left + right),
+        "overload12": calendar(program, pins, False, venue=left + [rounds[0][-1]] + right[:1]),
+        "conflict12": calendar(program, pins, False, venue=left + [(6, 7), (6, 8)]),
+    }
 
 
 def cases():
@@ -101,4 +148,5 @@ def cases():
     result["last16"] = calendar(program, [[d if d < 15 else None for d in row]
                                           for row in dates], True)
     result["complete16"] = calendar(program, dates, True)
+    result.update(venue_cases(program))
     return result

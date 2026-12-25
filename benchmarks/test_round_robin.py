@@ -64,19 +64,35 @@ class RoundRobin(unittest.TestCase):
         for line in ("no_answer", "calendar 3 []", "calendar 3 [[1,2,3],[3,2],[true]]",
                      "calendar 3 [[1,2,3],[2,3],[1]]", "calendar 3 ["):
             self.assertFalse(cases["league4"].validate(line))
-        for name in ("division6", "division10", "clash10"):
+        for name in ("division6", "division10", "clash10", "overload12", "conflict12"):
             self.assertTrue(cases[name].validate("no_answer"))
             for line in ("unresolved", "budget_exhausted", ""):
                 self.assertFalse(cases[name].validate(line))
 
-    def test_sixteen(self):
+    def test_venue(self):
+        case = rr.cases()["venue12"]
+        # Fill the two divisions independently. Swapping rounds in the
+        # second preserves every booking and every team's permutation.
+        pins = rr.divisions(6, 6)
+        dates = rr.rotation(6)
+        for swap, fits in [({}, True), ({7: 8, 8: 7}, True), ({7: 11, 11: 7}, False)]:
+            def date(i, j):
+                if i < 6 <= j:
+                    return pins[i][j-i-1]
+                d = 6 + dates[i % 6][j-i-1]
+                return d if i < 6 else swap.get(d, d)
+            games = rr.triangle(12, date)
+            self.assertTrue(rr.valid(pins, games))
+            self.assertEqual(case.validate("hosted " + json.dumps(games)), fits)
+
+    def test_graphs(self):
         no = os.environ.get("NO", ROOT / "target/release/no")
         checker = os.environ.get("NO_CHECK", ROOT / "target/release/no-check")
         cases = rr.cases()
         with TemporaryDirectory() as d:
             source = Path(d) / "games.no"
             proof = Path(d) / "games.graph"
-            for name in ("complete16", "last16", "league16"):
+            for name in ("complete16", "last16", "league16", "venue12"):
                 case = cases[name]
                 source.write_text(case.program + case.query)
                 answer = subprocess.check_output([no, source], text=True, timeout=30)
@@ -97,7 +113,7 @@ class RoundRobin(unittest.TestCase):
             source.write_text(case.program + case.query.replace("%query ", "%query all "))
             answers = subprocess.check_output([no, source], text=True).splitlines()
             self.assertCountEqual(answers, [answer(4, g) for g in seasons(4)])
-            for name in ("division6", "flex6", "division8", "clash10"):
+            for name in ("division6", "flex6", "division8", "clash10", "overload12", "conflict12"):
                 case = cases[name]
                 source.write_text(case.program + case.query)
                 line = subprocess.check_output([no, source], text=True).strip()

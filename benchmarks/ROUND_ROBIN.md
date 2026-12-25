@@ -50,9 +50,9 @@ seasons from disjoint perfect matchings and checks the bookings independently.
 
 ## Opt-in workloads
 
-The [generator](round_robin.py) changes only the query. Each number in a
-case name counts teams. The validator checks every booked game, shape,
-date and round, allowing any completion.
+The [generator](round_robin.py) reuses the calendar program. Each number
+in a case name counts teams. The validator checks the shape, bookings
+and every round, allowing any legal completion.
 
 | Cases | Request |
 | --- | --- |
@@ -107,3 +107,43 @@ All three produce independently verified graphs under the default budget.
 Neither a checking limit nor a search limit establishes impossibility.
 Only `no_answer` on a mathematically impossible request counts as a
 successful negative measurement.
+
+## Sharing a venue
+
+Suppose AB, CD and EF share a venue that can host two games per day.
+Replace the final query in [the six-team example](../examples/round-robin.no)
+with these declarations and query.
+
+```no
+venue : fixtures -> type.
+room : atMost 2 [AB,CD,EF] -o venue [[AB|As],Bs,[CD|Cs],Ds,[EF]].
+
+hosted : fixtures -> type.
+host : calendar 5 Games -o venue Games -o hosted Games.
+
+%query hosted [[1,_,_,_,_],[_,_,_,_],[_,_,_],[_,_],[_]].
+```
+
+The list pattern picks dates directly from the calendar. No pitch names
+are needed. Try booking CD for round 1 as well. Teams E and F must then
+play each other, so all three games would need the venue.
+
+The twelve-team cases book all games between two divisions of six in
+rounds 1–6. They also book the first division's three games in round 11.
+Ten designated games share the venue, with two places per round.
+
+| Case | Why it works or fails |
+| --- | --- |
+| `venue12` | A rotation puts two designated first-division games in each round from 7 to 10. The two second-division games are disjoint and can play in round 11. |
+| `overload12` | Nine first-division games need the venue in rounds 7–10. Only eight places exist. |
+| `conflict12` | Eight first-division games fill rounds 7–10. The other two need round 11 but share a team. |
+
+```sh
+python3 benchmarks/solve.py --case venue12 --case overload12 --case conflict12
+```
+
+For paired timings, both builds must supply `atMost` through
+`%use constraints.` The validator counts designated games by round
+in addition to checking the calendar. The round-robin test verifies
+the `venue12` proof graph with `no-check`. A budget limit leaves the
+result open and appears as a [limited row](README.md#scaling-across-limits).
