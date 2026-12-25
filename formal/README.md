@@ -5619,6 +5619,18 @@ valid domain bounds for the common window. It covers the value
 semantics and packed mask operations. The [Rust projection and
 updates](../src/solver/capacity.rs) remain implementation obligations.
 
+[`Capacity.completion`](Capacity.lean) checks the [first-answer
+proposal](../src/solver/completion.rs) for unbounded naturals. A partial
+assignment leaves a list of distinct roots free. One shared assignment
+gives those roots consecutive successors in scan order and preserves
+every other value. The starting bound must cover all participating pins,
+strict lower bounds and excluded literals. Every guard must name a
+selected root. Under these assumptions the assignment satisfies all
+lists and guards exactly when, in each list, no free root and no fixed
+value occurs more often than its capacity. Repeated reads stay in their
+original positions. The lemma assumes faithful extraction. It does
+not establish LF replay or license an enumeration cutoff.
+
 [CapacityTable.lean](CapacityTable.lean) handles a selected block of
 finite domains. The selected occurrences may be any permutation of
 a sublist of the original reads. Dropping one of two reads of a wire

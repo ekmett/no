@@ -45,19 +45,7 @@ def code (t : List Nat) (x : Nat) := if x ∈ t then t.idxOf x else 64+x
 
 private theorem at_column (one : t.Nodup) (hit : t[j]? = some x) : code t x = j := by
   rw [code,if_pos (List.mem_of_getElem? hit)]
-  induction t generalizing j with
-  | nil => contradiction
-  | cons y ys ih =>
-    cases j with
-    | zero =>
-      cases hit
-      simp
-    | succ j =>
-      change ys[j]? = some x at hit
-      obtain ⟨fresh,tail⟩ := List.nodup_cons.mp one
-      have ne : y ≠ x := fun eq => fresh (eq.symm ▸ List.mem_of_getElem? hit)
-      rw [List.idxOf_cons,beq_eq_false_iff_ne.mpr ne,ih tail hit]
-      rfl
+  exact position one hit
 
 private theorem address (one : t.Nodup) (member : x ∈ t) : t[code t x]? = some x := by
   obtain ⟨j,hit⟩ := List.mem_iff_getElem?.mp member

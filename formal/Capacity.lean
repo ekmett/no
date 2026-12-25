@@ -193,16 +193,16 @@ theorem projected {d : Nat → Domain} {limit : Nat}
 -- Dropping positions weakens every multiplicity constraint. Changing
 -- coordinates must not merge values, including any exterior pins.
 private theorem encode {xs : List Nat} (ok : AtMost k xs) (code : Nat → Nat)
-    (unique : ∀ x y, code x = code y → x = y) :
+    (unique : ∀ x ∈ xs, ∀ y ∈ xs, code x = code y → x = y) :
     AtMost k (xs.map code) := by
   intro z
   by_cases present : z ∈ xs.map code
-  · obtain ⟨x,_,rfl⟩ := List.mem_map.mp present
+  · obtain ⟨x,hx,rfl⟩ := List.mem_map.mp present
     apply Nat.le_trans _ (ok x)
     rw [List.count_eq_countP,List.count_eq_countP,List.countP_map]
     apply List.countP_mono_left
-    intro y _ eq
-    exact beq_iff_eq.mpr (unique y x (beq_iff_eq.mp eq))
+    intro y hy eq
+    exact beq_iff_eq.mpr (unique y hy x hx (beq_iff_eq.mp eq))
   · rw [List.count_eq_zero.mpr present]
     exact Nat.zero_le _
 
@@ -222,7 +222,7 @@ theorem mapped {xs kept selected : List Nat} {rows : Nat → Bits}
   have sub : AtMost k (selected.map v ++ pins) := fun x => by
     rw [List.perm_iff_count.mp ((order.map v).append_right pins) x]
     exact Nat.le_trans (((part.map v).append_right pins).count_le x) (all x)
-  have coded := encode sub code unique
+  have coded := encode sub code (fun x _ y _ => unique x y)
   rw [List.map_append,List.map_map] at coded
   exact ⟨(multiplicities all).1,(multiplicities all).2,survives coded ready cuts⟩
 
@@ -238,6 +238,105 @@ theorem preserve {d : Nat → Domain} {limit : Nat} {xs : List Nat}
   simpa using mapped source group (List.Sublist.refl ids) (.refl _) id
     (fun _ _ h => h) (projected fit admitted) cuts
 
+-- A distinct scan table assigns each original ID its recorded position.
+theorem position {t : List Nat} {j x : Nat} (one : t.Nodup) (hit : t[j]? = some x) :
+    t.idxOf x = j := by
+  induction t generalizing j with
+  | nil => contradiction
+  | cons y ys ih =>
+    cases j with
+    | zero =>
+      cases hit
+      simp
+    | succ j =>
+      change ys[j]? = some x at hit
+      obtain ⟨fresh,tail⟩ := List.nodup_cons.mp one
+      have ne : y ≠ x := fun eq => fresh (eq.symm ▸ List.mem_of_getElem? hit)
+      rw [List.idxOf_cons,beq_eq_false_iff_ne.mpr ne,ih tail hit]
+      rfl
+
+-- The first-answer probe assigns one successor to each distinct
+-- free representative in scan order. The prior is arbitrary there.
+def fresh (roots : List Nat) (high : Nat) (prior : Values) : Values :=
+  fun i => if i ∈ roots then high + 1 + roots.idxOf i else prior i
+
+def fixed (roots : List Nat) (prior : Values) (xs : List Nat) :=
+  (xs.filter fun i => !roots.contains i).map prior
+
+private theorem fresh_group {roots xs : List Nat} {high : Nat} {prior : Values}
+    (once : roots.Nodup) (bound : ∀ x ∈ fixed roots prior xs, x ≤ high) :
+    holds k (xs.map (fresh roots high prior)) ↔
+      AtMost k (xs.filter roots.contains) ∧ AtMost k (fixed roots prior xs) := by
+  let v := fresh roots high prior
+  let ids := xs.filter roots.contains
+  let pins := fixed roots prior xs
+  have partition : (ids.map v ++ pins).Perm (xs.map v) := by
+    have perm := (List.filter_append_perm roots.contains xs).map v
+    rw [List.map_append] at perm
+    have same : (xs.filter fun i => !roots.contains i).map v = pins := by
+      apply List.map_congr_left
+      intro i hit
+      have out : i ∉ roots := by simpa using (List.mem_filter.mp hit).2
+      simp [v,fresh,out]
+    rwa [same] at perm
+  have slot {i} (hit : i ∈ ids) : roots[roots.idxOf i]? = some i := by
+    obtain ⟨j,read⟩ := List.mem_iff_getElem?.mp (List.contains_iff_mem.mp (List.mem_filter.mp hit).2)
+    rwa [position once read]
+  have next (i) (hit : i ∈ ids) : v i = high + 1 + roots.idxOf i :=
+    if_pos (List.contains_iff_mem.mp (List.mem_filter.mp hit).2)
+  rw [holds_iff,show AtMost k (xs.map v) ↔ AtMost k (ids.map v ++ pins) by
+    simp only [AtMost,List.perm_iff_count.mp partition]]
+  refine ⟨multiplicities,?_⟩
+  rintro ⟨free,known⟩ x
+  rw [List.count_append]
+  by_cases small : x ≤ high
+  · have miss : x ∉ ids.map v := by
+      intro hit
+      obtain ⟨i,mem,rfl⟩ := List.mem_map.mp hit
+      have := next i mem
+      omega
+    rw [List.count_eq_zero.mpr miss,Nat.zero_add]
+    exact known x
+  · have miss : x ∉ pins := fun hit => small (bound x hit)
+    rw [List.count_eq_zero.mpr miss,Nat.add_zero]
+    apply encode free v _ x
+    intro a ha b hb eq
+    rw [next a ha,next b hb,Nat.add_left_cancel_iff] at eq
+    exact Option.some.inj ((slot ha).symm.trans (eq.symm ▸ slot hb))
+
+-- A single assignment serves the entire store. Lower bounds are
+-- strict. Either direction of a literal disequality excludes a value.
+theorem completion (roots : List Nat) (high : Nat) (prior : Values)
+    (groups : List (Nat × List Nat)) (lower excluded : List (Nat × Nat))
+    (once : roots.Nodup)
+    (bound : ∀ g ∈ groups, ∀ x ∈ fixed roots prior g.2, x ≤ high)
+    (guards : ∀ a ∈ lower ++ excluded, a.1 ∈ roots ∧ a.2 ≤ high) :
+    let v := fresh roots high prior
+    roots.map v = List.range' (high+1) roots.length ∧
+    (∀ i ∉ roots, v i = prior i) ∧
+    (((∀ g ∈ groups, holds g.1 (g.2.map v)) ∧
+       (∀ a ∈ lower, a.2 < v a.1) ∧ (∀ a ∈ excluded, v a.1 ≠ a.2)) ↔
+      ∀ g ∈ groups, AtMost g.1 (g.2.filter roots.contains) ∧ AtMost g.1 (fixed roots prior g.2)) := by
+  intro v
+  have above (a) (hit : a ∈ lower ++ excluded) : a.2 < v a.1 := by
+    obtain ⟨mem,le⟩ := guards a hit
+    simp only [v,fresh,if_pos mem]
+    omega
+  refine ⟨List.ext_getElem (by simp) ?_,fun i miss => if_neg miss,?_,?_⟩
+  · intro j h _
+    have inside : j < roots.length := by simpa using h
+    simp [v,fresh,List.getElem_mem inside,position once (List.getElem?_eq_getElem inside)]
+  · exact fun ok g h => (fresh_group once (bound g h)).mp (ok.1 g h)
+  · exact fun ok => ⟨fun g h => (fresh_group once (bound g h)).mpr (ok g h),
+      fun a h => above a (List.mem_append_left _ h),
+      fun a h => Ne.symm (Nat.ne_of_lt (above a (List.mem_append_right _ h)))⟩
+
+-- Starting below a participating pin admits a collision at capacity one.
+#guard Id.run do
+  let trial := fun high => [7,4].map (fresh [7] high (fun _ => 1))
+  return !decide (trial 0).Nodup && decide (trial 1).Nodup
+
+#print axioms completion
 #print axioms mapped
 #print axioms holds_iff
 #print axioms one
