@@ -786,9 +786,19 @@ order or reverse both paths when it reverses the inputs. An extra
 path. The comparison includes all the markers at each position, in
 path order. One permutation exchanges entire matching paths, with
 isolated indices as paths of length one. There is no list of all
-combinations. This rule requires an observation for every moving
-edge. Separate cycles and incomplete path covers keep the general
-search when no connected placement applies.
+combinations.
+
+A closed path has a further choice of starting vertex. For instance,
+`f i j l m` and `f j i m l` form two cycles. They can exchange if
+their roles match, and each cycle can turn independently. The planner
+compares cycles using the least rotation of their marker profiles.
+The chosen names remain distinct even when multiple rotations have
+the same profile. A four-cycle with alternating roles can start
+at either of the two positions with the required first role.
+
+Exchanging separate paths or cycles requires evidence for every
+moving edge. Seeing all the names can still leave an edge unknown.
+The general matcher handles those cases within its usual budget.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

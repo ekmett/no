@@ -1049,15 +1049,16 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
   let active := Action.changed o.indices events
   unless active.length == width do return none
   -- Charge one scan of the changed positions. A connected walk
-  -- can try up to one root per position. Disjoint paths only build
+  -- can try up to one root per position. Disjoint components build
   -- and match their two covers, including all isolated positions.
   spend (width * (cost + width))
   let facts := Action.demands events active
-  if width ≤ facts.length + 1 then
+  let linked := Paths.connected source width
+  if linked && width ≤ facts.length + 1 then
     spend ((width - 1) * width * (cost + width))
   -- Reverse the same evidence, retaining each edge's priority.
   let assign := fun (p q : Ty) (needs : Action.Edges) => do
-    let tree := Connection.schedule source needs
+    let tree := Rename.walk linked source needs
     if tree.isNone && source.length == needs.length then
       spend (o.indices.length * (o.indices.length + o.refs.length))
     let some chosen := Rename.planned o.profile o.indices a b needs p q tree | return none

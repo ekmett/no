@@ -249,6 +249,7 @@ roots = [
   "PlanConnection",
   "PlanLayouts",
   "PlanExchange",
+  "PlanSpan",
   "PlanCover",
   "PlanBlocks",
   "PlanPlacement",

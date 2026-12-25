@@ -12,22 +12,43 @@ open OrderCode (Bijective)
 open Blocks (lift get)
 open Cover (graph)
 
-private def follow (es : Edges) : Nat → Nat → List Nat
+private def follow (es : Edges) (root : Nat) : Nat → Nat → List Nat
   | 0, x => [x]
-  | n+1, x => x :: ((es.lookup x).elim [] (follow es n))
+  | n+1, x => x :: ((es.lookup x).filter (· != root)).elim [] (follow es root n)
 
-private def paths (xs : List Nat) (es : Edges) : Blocks.Paths :=
+-- A partial bijection has at most one successor and predecessor
+-- per vertex. Start at an endpoint if possible, or cut a cycle.
+def connected (es : Edges) (width : Nat) : Bool :=
   let targets := es.map Prod.snd
-  (xs.filter fun x => !targets.contains x).map (follow es es.length)
+  let sources := es.map Prod.fst
+  let root := (sources.find? fun i => !targets.contains i).getD (sources.headD 0)
+  (follow es root es.length root).length == width
+
+-- Open paths start at precisely the vertices with no predecessor.
+-- The remaining vertices are cycles. Cut once, then orient by the
+-- role word. We check the resulting partition against every edge.
+private def paths (profile : Nat → List Nat) (xs : List Nat) (es : Edges) :
+    Blocks.Paths := Id.run do
+  let targets := es.map Prod.snd
+  let roots := xs.filter fun x => !targets.contains x
+  let rows : Blocks.Paths := roots.map fun x => ⟨false,follow es x es.length x⟩
+  let mut seen := rows.flatMap Span.names
+  let mut cycles := []
+  for x in xs do
+    if seen.contains x then continue
+    let row := follow es x es.length x
+    seen := row ++ seen
+    cycles := Span.orient profile ⟨true,row⟩ :: cycles
+  return rows ++ cycles.reverse
 
 abbrev Fits (es : Edges) (p q : Ty) :=
   ren (move es) id p = q ∨ ren (move (es.map Prod.swap)) id q = p
 
 private abbrev Covering (xs : List Nat) (es : Edges) (ss : Blocks.Paths) :=
-  xs.Perm ss.flatten ∧ [] ∉ ss ∧ es.Perm (graph ss)
+  xs.Perm (ss.flatMap Span.names) ∧ (∀ r ∈ ss, r.names ≠ []) ∧ es.Perm (graph ss)
 
 private def labels (profile : Nat → List Nat) (ss : Blocks.Paths) :=
-  ss.map (List.map profile)
+  ss.map (Span.label profile)
 
 private def place (profile : Nat → List Nat) (xs : List Nat)
     (ss ls : Blocks.Paths) : Placement :=
@@ -39,9 +60,11 @@ def search (profile : Nat → List Nat) (xs : List Nat) (src needs : Edges) (p q
     Option Placement := do
   guard (src.length = needs.length ∧ Bijective src ∧ Bijective needs)
   let slots := List.range xs.length
-  let ss := paths slots src
-  let ls := paths xs needs
+  let ss := paths (profile ∘ get xs) slots src
+  let ls := paths profile xs needs
   guard (Covering slots src ss ∧ Covering xs needs ls)
+  guard ((∀ l ∈ labels profile (lift ss xs), Span.Minimal l) ∧
+    (∀ l ∈ labels profile ls, Span.Minimal l))
   return if Fits needs p q then place profile xs ss ls else .pinned []
 
 variable {src needs : Edges} {profile : Nat → List Nat} {xs a b ys : List Nat}
@@ -101,22 +124,43 @@ private theorem applied (ok : Action.Valid a b ys) :
     simp only [List.filterMap_cons,ih more,List.map_cons]
     simp [Blocks.get,List.getElem?_eq_getElem hi,List.getElem?_eq_getElem hj]
 
+private abbrev Matches (profile : Nat → List Nat) (ls rows : Blocks.Paths) :=
+  ∃ us, ls.Perm us ∧ Blocks.Turns profile us rows
+
 private theorem lift_iff (ok : Action.Valid a b ys) (perm : xs.Perm ys)
+    (same : xs.map profile = ys.map profile)
     (slots : Covering (List.range xs.length) (edges a b) ss)
-    (names : Covering xs needs ls) :
-    ls.Perm (lift ss ys) ↔ needs.Perm (Action.project (edges a b) ys) := by
+    (names : Covering xs needs ls)
+    (left : ∀ l ∈ labels profile (lift ss xs), Span.Minimal l)
+    (right : ∀ l ∈ labels profile ls, Span.Minimal l) :
+    Matches profile ls (lift ss ys) ↔ needs.Perm (Action.project (edges a b) ys) := by
   have align : (Action.project (edges a b) ys).Perm (graph (lift ss ys)) := by
     rw [applied ok,Blocks.lift,Cover.graph_map]
     exact slots.2.2.map _
   constructor
-  · exact fun h => names.2.2.trans ((Cover.graph_perm h).trans align.symm)
-  · intro same
-    have order := slots.1
-    rw [perm.length_eq] at order
-    have both := (names.1.symm.trans perm).trans (Blocks.lift_perm order)
-    apply Cover.unique names.2.1 _ (both.symm.nodup ((Blocks.lift_perm order).nodup ok.2.2.2.2.2))
-      both (names.2.2.symm.trans (same.trans align))
-    simpa [Blocks.lift] using slots.2.1
+  · rintro ⟨us,reorder,len,both⟩
+    have rotated := Cover.aligned len (fun e hit => (Span.choices_iff.mp (both e hit)).1)
+    exact names.2.2.trans ((Cover.graph_perm reorder).trans (rotated.trans align.symm))
+  · intro order
+    have indices := slots.1
+    rw [perm.length_eq] at indices
+    have rows := (names.1.symm.trans perm).trans (Blocks.lift_perm indices)
+    have live : ∀ r ∈ lift ss ys, r.names ≠ [] := by
+      intro r mem
+      obtain ⟨s,found,rfl⟩ := List.mem_map.mp mem
+      simpa [Span.map] using slots.2.1 s found
+    have uniq := names.1.nodup (perm.symm.nodup ok.2.2.2.2.2)
+    obtain ⟨us,shift,len,all⟩ := Cover.unique names.2.1 live uniq rows
+      (names.2.2.symm.trans (order.trans align))
+    refine ⟨us,shift,len,?_⟩
+    intro x hit
+    obtain ⟨u,v⟩ := x
+    obtain ⟨hu,hv⟩ := List.of_mem_zip hit
+    unfold labels at left
+    rw [Blocks.observed same ss] at left
+    exact Span.choices_of_minimal (all _ hit)
+      (right _ (List.mem_map_of_mem (f:=Span.label profile) (shift.mem_iff.mpr hu)))
+      (left _ (List.mem_map_of_mem hv))
 
 private theorem impossible (profile : Nat → List Nat) (xs ys : List Nat) :
     ¬ Placement.Allowed profile xs (.pinned []) ys := by
@@ -124,32 +168,46 @@ private theorem impossible (profile : Nat → List Nat) (xs ys : List Nat) :
   contradiction
 
 private theorem place_iff (perm : xs.Perm ys) (same : xs.map profile = ys.map profile) :
-    Placement.Allowed profile xs (place profile xs ss ls) ys ↔ ls.Perm (lift ss ys) := by
+    Placement.Allowed profile xs (place profile xs ss ls) ys ↔ Matches profile ls (lift ss ys) := by
   unfold place
   split
   · next ns hit =>
     change Blocks.Allowed profile xs ss (Exchange.move ns ls) ys ↔ _
     have order := Exchange.perm ns ls
-    exact ⟨fun h => order.trans h.2.2,fun h => ⟨perm,same,order.symm.trans h⟩⟩
+    constructor
+    · rintro ⟨_,_,us,arranged,rotations⟩
+      exact ⟨us,order.trans arranged,rotations⟩
+    · rintro ⟨us,arranged,rotations⟩
+      exact ⟨perm,same,us,order.symm.trans arranged,rotations⟩
   · next miss =>
-    refine iff_of_false (impossible profile xs ys) fun order => ?_
+    refine iff_of_false (impossible profile xs ys) ?_
+    rintro ⟨us,order,rotations⟩
     have feasible : (labels profile ls).Perm (labels profile (lift ss xs)) := by
       unfold labels
-      rw [Blocks.observed same ss]
+      rw [Blocks.observed same ss,← (Blocks.rotated rotations).2]
       exact order.map _
     have h := Exchange.align_iff.mpr feasible
     simp [miss] at h
+
+private theorem passed {h : Prop} [Decidable h] {k : Unit → Option Placement}
+    (ok : (guard h >>= k) = some result) : h ∧ k () = some result := by
+  by_cases found : h
+  · exact ⟨found,by simpa [guard,found] using ok⟩
+  · simp [guard,found] at ok; cases ok
 
 theorem allowed_iff (ok : Action.Valid a b ys)
     (built : search profile xs (edges a b) needs p q = some result)
     (perm : xs.Perm ys) (same : xs.map profile = ys.map profile) :
     Placement.Allowed profile xs result ys ↔
       needs ⊆ Action.project (edges a b) ys ∧ Fits (Action.project (edges a b) ys) p q := by
-  simp [search,guard,Option.bind_eq_some_iff] at built
-  obtain ⟨⟨size,_,_,spec⟩,⟨order,covered,arcs,names⟩,rfl⟩ := built
+  unfold search at built
+  obtain ⟨⟨size,_,spec⟩,next⟩ := passed built
+  obtain ⟨⟨slots,names⟩,rest⟩ := passed next
+  obtain ⟨⟨lo,hi⟩,done⟩ := passed rest
+  cases done
   have size' : needs.length = (Action.project (edges a b) ys).length := by
     rw [applied ok,List.length_map,size]
-  have eq := lift_iff (ss := paths (List.range xs.length) (edges a b)) ok perm ⟨order,covered,arcs⟩ names
+  have eq := lift_iff ok perm same slots names lo hi
   split
   · next typed =>
     rw [place_iff perm same,eq]

@@ -508,10 +508,10 @@ Two obligations govern the next implementation steps.
   A renaming between two rigid observations can determine a connected
   path or cycle, even when one observation merges two names. The
   planner preserves its legal rotations and the independent exchanges
-  of the remaining names. Complete observations of disjoint
-  paths let the planner exchange whole paths with the same ordered
-  marker profiles. Disjoint cycles and incomplete observations
-  still need a general treatment.
+  of the remaining names. Complete observations let the planner
+  exchange disjoint components with matching ordered marker profiles
+  and rotate each cycle independently. Incomplete observations
+  across components still need a general treatment.
   Conversion and inference without an independent index observation
   remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces

@@ -2,7 +2,7 @@ import PlanBlocks
 import PlanLayouts
 
 /- A connected observation pins one of a bounded number of layouts.
-   A complete collection of disjoint paths instead exchanges entire
+   A complete collection of paths and cycles instead exchanges entire
    rows of names. Both have the same interface to the order tape. -/
 namespace No.Pattern
 
@@ -29,7 +29,7 @@ abbrev Allowed (profile : Nat → List Nat) (xs : List Nat) (p : Placement) (ys 
   xs.Perm ys ∧ xs.map profile = ys.map profile ∧
     match p with
     | .pinned ps => ∃ q ∈ ps, OrderCode.Placed q ys
-    | .paths ss ls => ls.Perm (Blocks.lift ss ys)
+    | .paths ss ls => ∃ us, ls.Perm us ∧ Blocks.Turns profile us (Blocks.lift ss ys)
 
 def seed (profile : Nat → List Nat) (xs : List Nat) : Placement → List Nat
   | .pinned ps => (OrderCode.pin profile xs (ps.headD [])).getD xs

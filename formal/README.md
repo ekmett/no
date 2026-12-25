@@ -1659,15 +1659,17 @@ preserves the free marker positions. [`Layouts.rankable`](PlanLayouts.lean)
 and [`Symbolic.paired_rank`](PlanOrbit.lean) recover exactly the
 permitted rotation and remaining order.
 
-For disjoint directed paths, [`Cover.unique`](PlanCover.lean)
-reconstructs the path collection up to permutation from the edges
-and the full vertex inventory. This includes isolated names.
-[`Paths.allowed_iff`](PlanPaths.lean) identifies a successful path
-assignment with the observed edges and the typed renaming.
-[`Blocks.rankable`](PlanBlocks.lean) ranks the heads by their
-complete ordered profiles and checks the remaining members of each
-path. [`Placement.run` and `complete`](PlanPlacement.lean) give
-both order representations the same readback law.
+[`Cover.unique`](PlanCover.lean) recovers the directed paths and cycles
+from their edges and full vertex inventory, including isolated names.
+The only freedoms are exchanging whole components and choosing where
+to cut each cycle. [`Span.choices_of_minimal`](PlanSpan.lean) keeps
+every cut with the least ordered sequence of marker profiles.
+[`Paths.allowed_iff`](PlanPaths.lean) checks the typed renaming.
+[`Blocks.rankable`](PlanBlocks.lean) recovers the exchanges from
+each head’s original component, undoes the exchanges and checks
+the remaining rotations in lexical order.
+[`Placement.run` and `complete`](PlanPlacement.lean) give the
+two order representations the same readback law.
 
 [`Capacity.supports_cons`](PlanCapacity.lean) distinguishes a rigid
 occurrence from an observation with a possible producer. At full

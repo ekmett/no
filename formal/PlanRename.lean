@@ -3,7 +3,7 @@ import PlanEvidence
 import PlanPaths
 
 /- A connected set of constraints can enumerate the possible root
-   positions. A complete path cover needs only a permutation of rows.
+   positions. A complete component cover needs only a permutation of rows.
    Both recover the same typed criterion and canonical body. -/
 namespace No.Pattern.Rename
 open Index
@@ -25,8 +25,20 @@ def planned (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) 
   | some tree => some (.pinned (layouts profile names a b p q tree))
   | none => Paths.search profile names (edges a b) needs p q
 
+-- A single root can determine a whole placement only if its slot
+-- component reaches every moving vertex.
+def walk (linked : Bool) (src needs : Edges) :=
+  if linked then schedule src needs else none
+
+private theorem walked {linked src needs t} (hit : walk linked src needs = some t) :
+    schedule src needs = some t := by
+  unfold walk at hit
+  split at hit <;> first | exact hit | contradiction
+
 def search (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty) :=
-  planned profile names a b needs p q (schedule (edges a b) needs)
+  let src := edges a b
+  let linked := Paths.connected src (Connection.vertices src).length
+  planned profile names a b needs p q (walk linked src needs)
 
 variable {needs : Edges} {profile : Nat → List Nat} {names a b ys : List Nat} {p q : Ty}
   {ps : Placement}
@@ -47,8 +59,8 @@ private theorem checked (ok : search profile names a b needs p q = some ps)
     ren (move (Action.project (edges a b) ys)) id p = q ∨
     ren (move (Action.project (edges b a) ys)) id q = p := by
   rw [Action.edges_reverse a b,Action.project_reverse]
-  unfold search at ok
-  cases hit : schedule (edges a b) needs with
+  dsimp only [search] at ok
+  cases hit : walk (Paths.connected (edges a b) (Connection.vertices (edges a b)).length) (edges a b) needs with
   | none =>
     rw [hit,planned] at ok
     exact ((Paths.allowed_iff (valid_at valid order.1) ok order.1 order.2.1).mp order).2
@@ -145,15 +157,15 @@ theorem allowed_iff (found : ∀ e ∈ needs, e ∈ observations p q)
       · rw [Matches,Action.substituted shape.symm,normal_ren,hq,
           Action.edges_reverse,Action.project_reverse] at right
         exact .inr right
-    unfold search at ok
-    cases hit : schedule (edges a b) needs with
+    dsimp only [search] at ok
+    cases hit : walk (Paths.connected (edges a b) (Connection.vertices (edges a b)).length) (edges a b) needs with
     | none =>
       rw [hit,planned] at ok
       exact (Paths.allowed_iff shape ok perm labels).mpr ⟨sub,fit⟩
     | some tree =>
       rw [hit,planned,Option.some.injEq] at ok
       subst ps
-      obtain ⟨pins,mem,placed⟩ := Connection.complete hit (Action.bijective valid)
+      obtain ⟨pins,mem,placed⟩ := Connection.complete (walked hit) (Action.bijective valid)
         shape.2.2.2.2.2 sub
       have coverage := Connection.covered mem
       have can : pins ∈ possible profile names a b tree :=

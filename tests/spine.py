@@ -1051,6 +1051,37 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check_disjoint_paths()
 
+    def check_disjoint_cycles():
+        # The two directed cycles can exchange. Each can also choose
+        # its own starting name, independently of the payload order.
+        base = ("tag : nat -> type. flag : nat -> type. o : type. "
+                "p : nat -> nat -> nat -> nat -> type. "
+                "k : pi (0 f : nat -> nat -> nat -> nat -> type) (0 i j l m : nat). "
+                "tag i -o tag j -o tag l -o tag m -o ")
+        goal = ("f i j l m -o f j i m l -o o. %synth use : pi (0 a b c d : nat). "
+                "tag a -o tag b -o tag c -o tag d -o ")
+        samples = "p a b c d -o p b a d c -o o."
+        start = "a b c d x y u v h q => k "
+        plan_for(base + goal + samples)
+        records = set()
+        for left, right in permutations(("ab", "cd")):
+            for first, second in product((left, left[::-1]), (right, right[::-1])):
+                order = first + second
+                names = " ".join(order)
+                inputs = " ".join("xyuv"["abcd".index(a)] for a in order)
+                for shape, ports in [("abcd", "h q"), ("badc", "q h")]:
+                    body = " ".join("strw"[order.index(a)] for a in shape)
+                    records.add(tuple(boundary(start + f"(s t r w => p {body}) {names} {inputs} {ports}")))
+        assert len(records) == 16
+
+        # The markers force a different cut on the second cycle.
+        plan_for(base + "flag i -o flag l -o " + goal + "flag a -o flag d -o " + samples)
+        encode("a b c d x y u v g j h q => k (s t r w => p s t w r) a b d c x y v u g j h q")
+        source.write_text(base + "flag i -o flag j -o " + goal + "flag a -o flag d -o " + samples)
+        run(lean, "--spine-plan", source, reject=True)
+
+    check_disjoint_cycles()
+
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
     # family observations in a single row inside the generated method.
