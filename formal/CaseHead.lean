@@ -64,7 +64,7 @@ theorem Head.subst {i m n k c t} (h : Head i m n k c t)
     rw [mixed_weaken,weaken,normal_ren] at ih
     exact ih
 
-private theorem select {c cs f i a ks k}
+theorem select {c cs f i a ks k}
     (hit : (c :: cs : List Form)[i]? = some f)
     (read : resolve ks (tupleForm (branch k c) (cs.map (branch k))) .nil = some a) :
     ∃ b, resolve ks (branch k f) .nil = some b ∧ Pick i (cs.length+1) a b := by

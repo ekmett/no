@@ -98,10 +98,35 @@ quotient equation, including under binders. An independent field
 and a direct recursive field cannot reach the same reduct. Two accepted
 signatures with a common reduct agree on their recursive positions.
 Reverse steps and later substitution of the family for a type parameter
-have checked counterexamples. The theorem
-does not establish semantic positivity, termination, confluence or
-coverage of all Rust conversion rules. Eta comparison, cut commuting
-conversions and signed computations remain outside this relation.
+have checked counterexamples. Termination and confluence remain open.
+Eta comparison, cut commuting conversions and signed computations
+remain outside this relation.
+
+[IndexPositive.lean](IndexPositive.lean) follows the same check through
+the indexed type reader. A direct recursive premise can depend on the
+new family at its outer head only. Its arguments and the other fields
+are independent of that family, including type arguments supplied to
+older relations. This matters because those relations can inspect
+propositions without any monotonicity assumption.
+
+[FamilyModel.lean](FamilyModel.lean) uses the natural and proposition
+arguments of `Index.holds` as fiber addresses. A constructor produces an
+address by choosing quantified values, satisfying its object premises
+and evaluating its result indices. Enlarging the recursive relation
+can only add addresses. Each block takes the least fixed point of this
+operation in declaration order. Later blocks preserve the earlier
+operators and leave unrelated interpretations unchanged.
+
+[CaseModel.lean](CaseModel.lean) proves the registered constructors and
+ordinary case operators true at their actual global slots. Every member
+of a fiber comes from a constructor, whose fields supply the arguments
+of the corresponding handler. **For data-only indexed signatures**,
+accepted event rows need no external object assumptions. They cannot
+inhabit `pi (0 a : type). a` or any fiber in a block whose constructors
+all require a recursive child. Other global slots retain explicit
+validity premises. The model interprets object types as propositions
+and forgets proof identity and usage. The theorem does not justify
+elimination into a universe, dependent cases or induction.
 
 [Quotient.lean](Quotient.lean) checks the Leibniz equality definition
 and the four [quotient declarations](../src/core/foundation.no) against
@@ -1857,6 +1882,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Quotient.checked, principal and factors](Quotient.lean) | A lift on a represented class consumes the map and representative once. The respect obligation characterizes maps on classes. | [Quotient controls](../tests/eliminators.py) |
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
+| [No.IndexPositive.monotone, prior_step and realizes](FamilyModel.lean) | The constructor operator is monotone at a fresh indexed family. Taking its least fixed point preserves the meaning of every earlier block. | [Direct occurrence check](IndexPositive.lean) |
+| [No.IndexPositive.linked, impossible and rejects_void](CaseModel.lean) | Constructor and ordinary case slots need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |

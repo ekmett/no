@@ -198,7 +198,16 @@ The result can depend on the enclosing indices and motives.
 projections and sum scrutinees that demand the exposed case.
 Extend this to cases revealed by evaluation of the subject, support
 dependent cases and induction in the event reader, and prove evaluator
-refinement and semantic positivity.
+refinement.
+
+For indexed blocks the [direct occurrence check](formal/IndexPositive.lean)
+implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).
+Taking least fixed points in declaration order validates the constructor
+and ordinary case slots. In [data-only indexed signatures](formal/CaseModel.lean)
+this rules out a witness of the empty object and inhabitants of families
+with no base constructor. Extend semantic validity to unindexed blocks,
+dependent cases and induction. Other declarations still need their own
+interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the
 operand checks and linear residual from a single check of the exposed
