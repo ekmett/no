@@ -82,7 +82,7 @@ private theorem sub_ren (a : Ty) (σ : Nat → Ty) (τ : Nat → Nat) :
   funext i
   cases i <;> rfl
 
-private theorem sub_raise (a : Ty) (σ : Nat → Ty) :
+theorem sub_raise (a : Ty) (σ : Nat → Ty) :
     replaceTy (liftTy σ) (raiseTy a) = raiseTy (replaceTy σ a) := by
   simp only [raiseTy, sub_ren, ren_sub]
   rfl
@@ -102,7 +102,7 @@ private theorem sub_comp (a : Ty) (σ τ : Nat → Ty) :
   | zero => rfl
   | succ i => exact sub_raise (τ i) σ
 
-private theorem sub_inst (b a : Ty) (σ : Nat → Ty) :
+theorem sub_inst (b a : Ty) (σ : Nat → Ty) :
     replaceTy σ (inst b a) = inst (replaceTy (liftTy σ) b) (replaceTy σ a) := by
   simp only [inst, sub_comp]
   congr 1
@@ -113,6 +113,10 @@ private theorem sub_inst (b a : Ty) (σ : Nat → Ty) :
     change σ i = replaceTy (cons (replaceTy σ a) atom) (raiseTy (σ i))
     rw [raiseTy, sub_ren]
     exact (sub_identity (σ i)).symm
+
+theorem inst_raise (a s : Ty) : inst (raiseTy a) s = a := by
+  rw [inst, raiseTy, sub_ren]
+  exact sub_identity a
 
 def either (a b : Ty) := neg (both (neg a) (neg b))
 
@@ -461,9 +465,7 @@ theorem unpack_hide {Γ b c s x h} (e : Has Γ x (neg (inst b s)))
     Has Γ (.unpack (.hide x) h) c ∧ Has Γ (.app h x) c := by
   refine ⟨.openTy (.hide e) k, ?_⟩
   have body := Has.elimTy (s := s) k
-  have eq : inst (raiseTy c) s = c := by
-    rw [inst, raiseTy, sub_ren]
-    exact sub_identity c
+  have eq := inst_raise c s
   change Has Γ h (arr (neg (inst b s)) (inst (raiseTy c) s)) at body
   rw [eq] at body
   exact .app body e

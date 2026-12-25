@@ -110,6 +110,25 @@ each variable zero times and once. Since the operations are coordinatewise,
 two traversals cover the whole context. The checker validates the filled
 declaration independently.
 
+### Multiplicity variables
+
+The parser accepts concrete grades. The [Lean reference](formal/Multiplicity.lean)
+can check families of specializations. In a live expression, `fn x => x`
+works at grades `1` and `w`. Returning an erased input at grade `0` fails.
+
+Let `p` be the grade at which `f` takes its input and `q` the grade for
+`g`. The following table gives the demand on `x`.
+
+| Expression | Demand | Conditions for linear `x` |
+| --- | --- | --- |
+| `g (f x)` | `q * p` | Both grades are `1` |
+| `add (f x) (g x)` | `p + q` | One grade is `1` and the other is `0` |
+| `<f x, g x>` | `join p q` | Both grades are `1` |
+
+The middle example has two incomparable solutions. Solving for omitted
+grades can retain both. Checking a universally quantified grade requires
+the same term to work at every permitted assignment.
+
 ## Conversion and readback
 
 [Conversion](src/nbe.rs) follows Edward Kmett’s

@@ -84,9 +84,11 @@ substitution of terms and types. It includes impredicative quantification
 and small elimination of a hidden type. Its propositional interpretation
 rules out closed inhabitants of `void` and `LT 1 0`. An [indexed
 fragment](formal/README.md#natural-quantification) now covers natural
-products and bounded counterexamples. Next combine arbitrary type and
-term dependencies, account for conversion by normalization and prove
-subject reduction. The [executable quantitative model](formal/Quantitative.lean)
+products and bounded counterexamples.
+[Subject reduction](formal/Preservation.lean) covers the principal
+computation rules in the ungraded object fragment. Next combine arbitrary
+type and term dependencies, account for conversion by normalization and
+extend preservation to resource use and the commuting conversions. The [executable quantitative model](formal/Quantitative.lean)
 derives a usage flow from the evidence and checks the residual.
 [The level correspondence](formal/Lexical.lean) relates its linear slots
 to a model of the stable levels used by the implementation. Next connect

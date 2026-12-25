@@ -55,6 +55,15 @@ decides injectivity in this fragment. Each case exercises conversion,
 inference, explicit instantiation and certificate replay. Run
 `python3 tests/conversion.py target/release/no` after building No.
 
+[Preservation.lean](Preservation.lean) proves subject reduction in the
+ungraded core. It recovers the introduction premises through implicit
+type abstraction, specialization and conversion. Beta, both projections,
+case analysis and both forms of unpacking preserve types under all
+term constructors. After any finite sequence, an accepted certificate
+has an accepted reduct at the same type. This is an existence theorem.
+Cut commuting conversions, termination, resource preservation and
+correspondence to the evaluator remain open.
+
 [Usage.lean](Usage.lean) projects the resource side of a derivation onto
 linear reads, sequencing, additive choice, binders and argument checks.
 Every flow has at least one path. An accepting run removes precisely the
@@ -105,6 +114,16 @@ Every usage path of the contraction body consumes the par offer once.
 Changing the refutation input to linear preserves ungraded typing and
 fails the quantitative check. These certificates model the source terms
 by hand and omit the indexed datatype and case reduction.
+
+[Multiplicity.lean](Multiplicity.lean) distinguishes finding a satisfying
+assignment to grade variables from validating one erased term at every
+assignment. It characterizes all four grades of composition and the
+different constraints imposed by sequential and additive use.
+The finite reference checks `3^k` assignments for `k` grade variables. [The comparison](../tests/multiplicity.py) checks
+all 138 instances of identity, composition, sequential use and additive
+choice against the production checker and replay. Run
+`python3 tests/multiplicity.py target/release/no`. The LF parser still
+takes concrete grades.
 
 ### Natural quantification
 
@@ -311,6 +330,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |
+| [No.Core.preserve and recheck](Preservation.lean) | An ungraded certificate retains its type through finite sequences of principal reductions under all term constructors. | [Object checker](Checker.lean) |
+| [No.Multiplicity.specializes and compose_iff](Multiplicity.lean) | Successful universal checks specialize at every assignment. Composition scales its input grade by the two argument grades. | [Concrete instances](../tests/multiplicity.py) |
 | [No.Levels.same and address](Levels.lean) | Clearing a linear slot and removing its lexical level leave corresponding residuals. | [LF residual](../src/lf.rs) |
 | [No.Levels.accepts_eq and rejects_void](Lexical.lean) | Reinserting erased type binders gives an equivalent checker for the core fragment. | [Generated comparisons](UsageCases.lean) |
 | [No.Quantitative.sound and linear_once](Quantitative.lean) | Accepted evidence has the goal type and balances the computed flow on each path. | [Generated comparisons](UsageCases.lean) |
