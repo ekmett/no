@@ -137,13 +137,17 @@ private theorem resolved {ks f args a} (ok : resolve ks f args = some a) :
     exact ih hit
   | _ => rfl
 
+private theorem read_head {ks f a} (read : readTy ks f = some a) :
+    typeHead (typeSlots ks) f.dataRaw := by
+  simp [readTy,guard,Option.bind_eq_some_iff] at read
+  exact resolved read.2.1
+
 private theorem type_head_exp {h dag g n i x ks a}
     (graph : readGraph h dag = some g) (exp : g.expand n i = some x)
     (ty : typeArg g ks i = some a) : typeHead (typeSlots ks) x := by
   obtain ⟨f,shape,read⟩ := Option.bind_eq_some_iff.mp ty
-  simp [readTy,guard,Option.bind_eq_some_iff] at read
   rw [Graph.expand_type graph shape exp]
-  exact resolved read.2.1
+  exact read_head read
 
 private theorem typeHead_close (n slots t) :
     typeHead slots (closeLams n t) = typeHead (List.replicate n false ++ slots) t := by
@@ -151,14 +155,37 @@ private theorem typeHead_close (n slots t) :
   | zero => rfl
   | succ n ih => rw [closeLams,typeHead,ih,List.replicate_succ',List.append_assoc]; rfl
 
+-- Generated eliminators add a final erased subject to the motive.
+-- This affects the raw cutoff but consumes no natural argument.
+def motiveRoles (dependent : Bool) (width : Nat) : Roles :=
+  (if dependent then [.proof] else []) ++ List.replicate width .index
+
+theorem motive_payload {h dag g n i x ks j width p}
+    (graph : readGraph h dag = some g) (exp : g.expand n i = some x)
+    (arg : motiveArg g ks j i width = some p) :
+    ∃ body t, peelLams g (width + if g.dependent j then 1 else 0) i = some body ∧
+      g.typeForm body = some t ∧
+      x = closeLams (width + if g.dependent j then 1 else 0) t.dataRaw ∧
+      readTy (motiveRoles (g.dependent j) width ++ ks) t = some p := by
+  obtain ⟨body,lams,ty⟩ := motiveArg_iff.mp arg
+  obtain ⟨t,hit,read⟩ := Option.bind_eq_some_iff.mp ty
+  obtain ⟨_,_,expr,rfl⟩ := Graph.expand_peel lams exp
+  rw [Graph.expand_type graph hit expr]
+  have count : (if g.dependent j then width+1 else width) =
+      width + if g.dependent j then 1 else 0 := by cases g.dependent j <;> rfl
+  rw [count] at lams ⊢
+  exact ⟨body,t,lams,hit,rfl,read⟩
+
 private theorem motive_head_exp {h dag g n i x ks j k p}
     (graph : readGraph h dag = some g) (exp : g.expand n i = some x)
     (ty : motiveArg g ks j i k = some p) : typeHead (typeSlots ks) x := by
-  obtain ⟨_,lams,body⟩ := motiveArg_iff.mp ty
-  obtain ⟨_,_,expr,rfl⟩ := Graph.expand_peel lams exp
-  have head := type_head_exp graph expr body
+  obtain ⟨_,_,_,_,rfl,read⟩ := motive_payload graph exp ty
+  have head := read_head read
   rw [typeHead_close]
-  cases dep : g.dependent j <;> simpa [typeSlots,dep,List.map_replicate,List.replicate_succ] using head
+  cases dep : g.dependent j <;>
+    simpa [motiveRoles,typeSlots,dep,List.map_replicate,List.replicate_succ] using head
+
+#print axioms motive_payload
 
 private theorem natural_head {ks x v} (read : readIx ks x = some v) :
     typeHead (typeSlots ks) (indexRaw x) = false := by
@@ -168,24 +195,22 @@ private theorem natural_head {ks x v} (read : readIx ks x = some v) :
     simp [typeHead,typeSlots,indexRaw,read.1]
   | _ => rfl
 
+-- A motive may have explicit lambdas for natural arguments and a
+-- final projected subject. Neither kind binds a type variable here.
+def erasedField (ks : Roles) (x : Raw) := typeHead (typeSlots ks) x
+
+theorem erased_not_index {ks x i} (yes : erasedField ks (indexRaw x)) (read : readIx ks x = some i) :
+    False := Bool.noConfusion (yes.symm.trans (natural_head read))
+
 theorem not_type {h dag g n i ks x v a} (graph : readGraph h dag = some g)
     (exp : g.expand n i = some (indexRaw x)) (read : readIx ks x = some v)
-    (ty : typeArg g ks i = some a) : False := by
-  have incompatible := type_head_exp graph exp ty
-  rw [natural_head read] at incompatible
-  contradiction
+    (ty : typeArg g ks i = some a) : False :=
+  erased_not_index (type_head_exp graph exp ty) read
 
 theorem not_motive {h dag g n i ks x v j k p} (graph : readGraph h dag = some g)
     (exp : g.expand n i = some (indexRaw x)) (read : readIx ks x = some v)
-    (ty : motiveArg g ks j i k = some p) : False := by
-  have incompatible := motive_head_exp graph exp ty
-  rw [natural_head read] at incompatible
-  contradiction
-
--- A bare operand may be a type variable or a motive applied to
--- indices. A lambda still belongs to the explicit motive telescope.
-def bareType (ks : Roles) (x : Raw) : Bool :=
-  typeHead (typeSlots ks) x && (match x with | .lam _ => false | _ => true)
+    (ty : motiveArg g ks j i k = some p) : False :=
+  erased_not_index (motive_head_exp graph exp ty) read
 
 private def Masks (ks : Roles) (slots : List Bool) :=
   ∀ (i : Nat) (k : Kind), ks[i]? = some k → k = .index ∨ k = .proof → slots[i]?.getD false = false
@@ -211,34 +236,19 @@ private theorem View.term_head {ks x e} (view : View ks x e)
   | app _ _ ih _ | atNat _ _ _ ih | atTy _ _ ih | atMotive _ _ ih | convert _ ih => exact ih mask
   | _ => rfl
 
-theorem bare_not_term {ks x e} (yes : bareType ks x) (view : View ks x e) : False := by
+theorem erased_not_term {ks x e} (yes : erasedField ks x) (view : View ks x e) : False := by
   have mask : Masks ks (typeSlots ks) := by
     rintro i k hit (rfl|rfl) <;> simp [typeSlots,hit]
-  exact Bool.noConfusion ((Bool.and_eq_true_iff.mp yes).1.symm.trans (view.term_head mask))
+  exact Bool.noConfusion (yes.symm.trans (view.term_head mask))
 
-theorem bare_not_index {ks x i} (yes : bareType ks (indexRaw x)) (read : readIx ks x = some i) :
-    False := by
-  exact Bool.noConfusion ((Bool.and_eq_true_iff.mp yes).1.symm.trans (natural_head read))
-
-theorem bare_motive {h dag g n i x ks j k p} (_graph : readGraph h dag = some g)
-    (yes : bareType ks x) (exp : g.expand n i = some x) (arg : motiveArg g ks j i k = some p) :
-    k = 0 ∧ g.dependent j = false ∧ typeArg g ks i = some p := by
-  obtain ⟨_,peeled,body⟩ := motiveArg_iff.mp arg
-  obtain ⟨_,_,_,rfl⟩ := Graph.expand_peel peeled exp
-  cases dep : g.dependent j <;> cases k <;> simp [bareType,dep,closeLams] at yes
-  simp [dep,peelLams] at peeled
-  cases peeled
-  simpa [dep] using body
-
-#print axioms bare_not_term
-#print axioms bare_not_index
-#print axioms bare_motive
+#print axioms erased_not_term
+#print axioms erased_not_index
 
 -- Shape and role supply different information. An erased motive can
 -- look like a function, and an ordinary application may return nat.
 -- Only their conjunction justifies object substitution.
 def eligible (env : Layout) (x : Raw) : Bool :=
-  !typeHead (typeSlots env.roles) x && (inferShape env x).knownObject
+  !erasedField env.roles x && (inferShape env x).knownObject
 
 structure ObjectRole (env : Layout) (x : Raw) : Prop where
   proper : ∀ {h dag g} {objects : List Ty} {u}, readGraph h dag = some g →

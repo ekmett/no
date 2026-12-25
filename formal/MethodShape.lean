@@ -318,64 +318,82 @@ private theorem slot_last (k : ErasedKind) (scope : List ErasedKind) :
 
 -- The free slots beyond the declaration remain free. A nested binder
 -- stays at its lexical position. Only the final slot receives a value.
+-- The width of a motive determines which natural indices are protected.
 private structure AtSlot (s : TypeSubst) (scope : List ErasedKind) (a : Ty) : Prop where
   rank : s.slot = scope.count s.sort
-  lifted : ∃ ν, s.arg = renAll ν (· + scope.count .typeVar) (· + scope.count .motive) a
+  lifted : ∀ w, ∃ ν, s.family w = renAll ν (· + scope.count .typeVar) (· + scope.count .motive) a
 
 variable {s : TypeSubst} {scope : List ErasedKind} {a : Ty}
 
 private theorem AtSlot.index (p : AtSlot s scope a) : AtSlot (s.under .index) scope a := by
-  obtain ⟨ν,eq⟩ := p.lifted
-  refine ⟨?_,Nat.succ ∘ ν,?_⟩
+  constructor
   · have h : s.sort.kind ≠ .index := by cases s.sort <;> decide
     simp [TypeSubst.under,Ne.symm h,p.rank]
-  · simp only [TypeSubst.under,Renaming.ty,eq,renAll_comp]
+  · intro w
+    obtain ⟨ν,eq⟩ := p.lifted w
+    refine ⟨liftMany w Nat.succ ∘ ν,?_⟩
+    simp only [TypeSubst.under,Renaming.ty,eq,renAll_comp]
     rfl
 
 private theorem AtSlot.next (p : AtSlot s scope a) (k : ErasedKind) :
     AtSlot (s.under k.kind) (k::scope) a := by
-  obtain ⟨ν,eq⟩ := p.lifted
-  refine ⟨?_,ν,?_⟩
+  constructor
   · cases sort : s.sort <;> cases k <;> simp [TypeSubst.under,p.rank,sort,ErasedKind.kind]
-  · cases k <;> simp [TypeSubst.under,Renaming.ty,eq,renAll_comp,ErasedKind.kind] <;> rfl
+  · intro w
+    obtain ⟨ν,eq⟩ := p.lifted w
+    refine ⟨ν,?_⟩
+    cases k <;> simp [TypeSubst.under,TypeSubst.protect,Renaming.ty,Renaming.insert,
+      eq,renAll_comp,ErasedKind.kind,liftMany_id] <;> rfl
 
-private theorem AtSlot.actual (p : AtSlot s scope a) : shapeAt scope s.arg = shape a := by
-  obtain ⟨ν,eq⟩ := p.lifted
+private theorem AtSlot.actual (p : AtSlot s scope a) (w : Nat) :
+    shapeAt scope (s.family w) = shape a := by
+  obtain ⟨ν,eq⟩ := p.lifted w
   rw [eq]
   exact shape_rename (l:=[]) (r:=scope) (τ:=(· + scope.count .typeVar)) (κ:=(· + scope.count .motive))
     (fun _ => slot_outside _ (by dsimp; omega)) (fun _ => slot_outside _ (by dsimp; omega)) ν a
 
-private theorem AtSlot.lookup (p : AtSlot s scope a) (k : ErasedKind) (i : Nat)
-    (f : Nat → Ty) (head : ∀ i, shapeAt scope (f i) = slot k scope i) :
-    shapeAt scope (s.lookup k i f) =
+private theorem AtSlot.lookup (p : AtSlot s scope a) (k : ErasedKind) (i w : Nat) :
+    (match s.slotAt k i with
+     | none => shapeAt scope (s.family w)
+     | some j => slot k scope j) =
       Shape.fill (shape a) scope.length (slot k (scope ++ [s.sort]) i) := by
   by_cases before : i < scope.count k
   · obtain ⟨n,bnd,hit⟩ := slot_inside k before
-    have name : s.lookup k i f = f i := by
+    have name : s.slotAt k i = some i := by
       by_cases same : s.sort = k <;>
-        simp [TypeSubst.lookup,p.rank,same,Nat.ne_of_lt before,before]
+        simp [TypeSubst.slotAt,p.rank,same,Nat.ne_of_lt before,before]
     have here := hit []
     rw [List.append_nil] at here
-    rw [name,head,here,hit,Shape.fill,if_neg (Nat.ne_of_lt bnd)]
+    simp only [name,here,hit,Shape.fill,if_neg (Nat.ne_of_lt bnd)]
   by_cases same : s.sort = k
   · subst k
     by_cases equal : i = scope.count s.sort
     · subst i
-      rw [slot_last,Shape.fill,if_pos rfl,TypeSubst.lookup,if_pos rfl,p.rank,if_pos rfl,p.actual]
+      simp only [slot_last,Shape.fill,TypeSubst.slotAt,p.rank,if_true,p.actual]
     · have after : (scope ++ [s.sort]).count s.sort ≤ i := by simp; omega
-      rw [slot_outside _ after,TypeSubst.lookup,if_pos rfl,p.rank,if_neg equal,
-        if_neg before,head,slot_outside _ (by omega)]
+      simp only [slot_outside _ after,TypeSubst.slotAt,if_true,p.rank,if_neg equal,if_neg before]
+      rw [slot_outside _ (by omega)]
       rfl
   · have after : (scope ++ [s.sort]).count k ≤ i := by simp [same]; omega
-    rw [slot_outside _ after,TypeSubst.lookup,if_neg same,head,slot_outside _ (by omega)]
+    simp only [slot_outside _ after,TypeSubst.slotAt,if_neg same]
+    rw [slot_outside _ (by omega)]
     rfl
 
 private theorem AtSlot.fill {s scope a} (p : AtSlot s scope a) (b : Ty) :
     shapeAt scope (s.act b) =
       Shape.fill (shape a) scope.length (shapeAt (scope ++ [s.sort]) b) := by
   cases b with
-  | tvar i => exact p.lookup .typeVar i Ty.tvar (fun _ => rfl)
-  | motive i xs => exact p.lookup .motive i (fun j => .motive j xs) (fun _ => rfl)
+  | tvar i =>
+    have hit := p.lookup .typeVar i 0
+    rw [TypeSubst.act,TypeSubst.typeMap]
+    cases pos : s.slotAt .typeVar i <;> rw [pos] at hit <;> exact hit
+  | motive i xs =>
+    have hit := p.lookup .motive i xs.length
+    rw [TypeSubst.act]
+    cases pos : s.slotAt .motive i <;> rw [pos] at hit
+    · simp only [instMany,shape_map]
+      exact hit
+    · exact hit
   | arr _ _ b => exact congrArg Shape.fn (AtSlot.fill p b)
   | pi _ b => exact congrArg Shape.fn (AtSlot.fill p.index b)
   | allTy b => exact congrArg Shape.all (AtSlot.fill (p.next .typeVar) b)
@@ -387,112 +405,25 @@ private theorem AtSlot.fill {s scope a} (p : AtSlot s scope a) (b : Ty) :
 termination_by structural b
 
 theorem shape_fill (k : ErasedKind) (a b : Ty) :
-    shape ((TypeSubst.mk k 0 a).act b) = Shape.fill (shape a) 0 (shapeAt [k] b) := by
-  have atZero : AtSlot ⟨k,0,a⟩ [] a :=
-    ⟨rfl,id,(renAll_id a).symm⟩
+    shape ((TypeSubst.bind k 0 a).act b) = Shape.fill (shape a) 0 (shapeAt [k] b) := by
+  have atZero : AtSlot (TypeSubst.bind k 0 a) [] a := by
+    refine ⟨rfl,fun w => ⟨(· + w),?_⟩⟩
+    exact TypeSubst.atWidth_zero a w
   exact atZero.fill b
-
--- A motive body may still depend on its formal indices. Its shape
--- ignores their names and values, but observes the precise position
--- of each type or motive binder introduced along the way.
-private def TracksMotive (slot : Nat) (arg : Ty) (π : MotiveSub) :=
-  ∀ i n, if i = slot then ∃ ν, π i n = renAll ν id id arg
-    else ∃ xs, π i n = .motive (if i < slot then i else i-1) xs
-
-private theorem TracksMotive.index {slot arg π} (h : TracksMotive slot arg π) :
-    TracksMotive slot (weaken arg) (fun i n => liftFree n (π i n)) := by
-  intro i n
-  have atSlot := h i n
-  by_cases same : i = slot
-  · rw [if_pos same] at atSlot ⊢
-    obtain ⟨ν,eq⟩ := atSlot
-    refine ⟨Core.cons 0 (liftMany n Nat.succ ∘ ν),?_⟩
-    simp only [eq,liftFree,weaken,ren,renAll_comp]
-    rfl
-  · rw [if_neg same] at atSlot ⊢
-    obtain ⟨_,eq⟩ := atSlot
-    dsimp only
-    rw [eq]
-    exact ⟨_,rfl⟩
-
-private theorem TracksMotive.type {slot arg π} (h : TracksMotive slot arg π) :
-    TracksMotive slot (weakenTy arg) (fun i n => weakenTy (π i n)) := by
-  intro i n
-  have atSlot := h i n
-  by_cases same : i = slot
-  · rw [if_pos same] at atSlot ⊢
-    obtain ⟨ν,eq⟩ := atSlot
-    refine ⟨ν,?_⟩
-    simp only [eq,weakenTy,ren,renAll_comp]
-    rfl
-  · rw [if_neg same] at atSlot ⊢
-    obtain ⟨_,eq⟩ := atSlot
-    dsimp only
-    rw [eq]
-    exact ⟨_,rfl⟩
-
-private theorem TracksMotive.motive {slot arg π} (h : TracksMotive slot arg π) :
-    TracksMotive (slot+1) (weakenMotive arg)
-      (Core.cons (motiveId 0) (fun i n => weakenMotive (π i n))) := by
-  rintro (_|i) n
-  · simp [motiveId,Core.cons]
-  have atSlot := h i n
-  by_cases same : i = slot
-  · rw [if_pos same] at atSlot
-    rw [if_pos (congrArg Nat.succ same),Core.cons]
-    obtain ⟨ν,eq⟩ := atSlot
-    refine ⟨ν,?_⟩
-    simp only [eq,weakenMotive,renAll_comp]
-    rfl
-  · rw [if_neg same] at atSlot
-    rw [if_neg (by omega : i+1 ≠ slot+1),Core.cons]
-    obtain ⟨_,eq⟩ := atSlot
-    rw [eq]
-    have next : (if i+1 < slot+1 then i+1 else i+1-1) =
-        (if i < slot then i else i-1) + 1 := by split <;> split <;> omega
-    rw [next]
-    exact ⟨_,rfl⟩
-
-private theorem afterMotive {slot arg π} (scope : List ErasedKind)
-    (h : TracksMotive slot arg π) (b : Ty) :
-    shapeAt scope (motives π b) = shapeAt scope ((TypeSubst.mk .motive slot arg).act b) := by
-  cases b with
-  | tvar => rfl
-  | motive i xs =>
-    rw [motives,instMany,shape_map,TypeSubst.act,TypeSubst.lookup,if_pos rfl]
-    have atSlot := h i xs.length
-    by_cases same : i = slot
-    · rw [if_pos same] at atSlot ⊢
-      obtain ⟨ν,eq⟩ := atSlot
-      rw [eq,shape_rename_index]
-    · rw [if_neg same] at atSlot ⊢
-      obtain ⟨_,eq⟩ := atSlot
-      rw [eq]
-      rfl
-  | arr _ _ b => exact congrArg Shape.fn (afterMotive scope h b)
-  | pi _ b => exact congrArg Shape.fn (afterMotive scope h.index b)
-  | allTy b => exact congrArg Shape.all (afterMotive (.typeVar::scope) h.type b)
-  | allMotive _ b => exact congrArg Shape.all (afterMotive (.motive::scope) h.motive b)
-  | both a b => simp only [motives,TypeSubst.act,shapeAt,afterMotive scope h a,afterMotive scope h b]
-  | _ => rfl
-termination_by structural b
-
-theorem shape_motive (b p : Ty) :
-    shape (instMotive b p) = shapeAt [] ((TypeSubst.mk .motive 0 p).act b) := by
-  apply afterMotive (π:=Core.cons (fun _ => p) motiveId) []
-  rintro (_|i) n
-  · exact ⟨id,(renAll_id p).symm⟩
-  · simp [Core.cons,motiveId]
-
 
 theorem shape_type (b x) :
     shape (instTy b x) = Shape.fill (shape x) 0 (shapeAt [.typeVar] b) := by
   rw [← TypeSubst.type_zero,shape_fill]
 
+-- Natural arguments affect the instantiated family, but they cannot
+-- change its shape. Use the actual constant family in instMotive.
 theorem shape_family (b p) :
     shape (instMotive b p) = Shape.fill (shape p) 0 (shapeAt [.motive] b) := by
-  rw [shape_motive]
-  exact shape_fill .motive p b
+  let s : TypeSubst := ⟨.motive,0,fun _ => p⟩
+  have atZero : AtSlot s [] p := ⟨rfl,fun _ => ⟨id,(renAll_id p).symm⟩⟩
+  have actual := atZero.fill b
+  rw [show s.act b = instMotive b p from TypeSubst.motive_subst _ _] at actual
+  exact actual
 
 #print axioms Shape.merge_comm
 #print axioms Shape.Approximates.trans

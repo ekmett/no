@@ -219,21 +219,19 @@ When the Core handler exposes a lambda for each field, [field
 replay](formal/HandlerFields.lean) synchronizes raw substitution with
 checked reduction after erasure, preserving any remaining caller
 frames. [Mixed methods](formal/MixedMethod.lean) consume successive
-arithmetic, object and erased type fields at their declared grades.
+arithmetic, object, type and motive fields at their declared grades.
 [Object substitution](formal/IndexSupply.lean) lifts any checked
 argument through all four binder roles.
 [Field recognition](formal/ObjectField.lean) follows ordinary
 applications, additive projections and sum cases using the checked
 result shapes of lexical and global slots.
-[Erased substitution](formal/ParameterMethod.lean) recovers the supplied
-type from the checked graph, distinguishing a type slot from a nullary
-motive. [Result shapes](formal/MethodShape.lean) use the
+[Erased substitution](formal/ParameterMethod.lean) recovers each
+type or motive from its original graph and applies it at the
+[declared number of indices](formal/ParameterLaws.lean). [Result shapes](formal/MethodShape.lean) use the
 [actual type or motive argument](formal/ShapeArgument.lean) when
-a result depends on an earlier parameter. Extend substitution to
-motive fields with index binders, follow intervening beta steps
-and unfolding, support subject-dependent
-motives and mixed type and natural telescopes, and prove evaluator
-refinement.
+a result depends on an earlier parameter. Follow intervening beta
+steps and unfolding, support subject-dependent motives and mixed
+type and natural telescopes, and prove evaluator refinement.
 
 The [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).

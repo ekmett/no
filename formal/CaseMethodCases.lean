@@ -102,8 +102,19 @@ private def ident := Proof.lam .one (.localVar 0)
 private def withArgument (width : Nat) :=
   Proof.atMotive width (identityAt (.motive 0 [.lit 0])) nat (.introMotive ident)
 #guard !verify [] nat (call (withArgument 0))
-#guard verify [] nat (call (withArgument 1))
-#guard !through (withArgument 1)
+#guard (EventText.MixedReduct.applyInputs [.parameter] (withArgument 0)).isNone
+#guard through (withArgument 1)
+
+-- For P i j = p (i + 3*j), P 2 3 is p 11. Transposing its arguments
+-- would check a different identity, at p 9.
+private def binary :=
+  Proof.atMotive 2 (identityAt (.motive 0 [.lit 2,.lit 3]))
+    (.pred 7 (.add (.var 1) (.mul (.lit 3) (.var 0)))) (.introMotive ident)
+#guard verify [] (identityAt (.pred 7 (.lit 11))) binary
+#guard match EventText.MixedReduct.applyInputs [.parameter] binary with
+  | some p => verify [] (identityAt (.pred 7 (.lit 11))) p &&
+      !verify [] (identityAt (.pred 7 (.lit 9))) p
+  | none => false
 
 end
 

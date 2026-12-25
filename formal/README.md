@@ -1002,22 +1002,29 @@ natural slot as the head of a type application. Together these checks
 supply `ObjectRole`. The proof still obtains the actual domain, grade
 and argument evidence from the checked application.
 
-[ParameterMethod.lean](ParameterMethod.lean) recovers a bare type
-argument from the checked graph. `ParameterAt` keeps the original form,
-its lexical reading and the application rule. In the indexed calculus
-a type slot and a motive with zero indices both take one type. They
-use separate variable spaces. The latter must have width zero at
-every occurrence in the quantified body. In source declarations a
-bare `type` field uses the type slot. Even for a nullary family, the
-motive of a generated dependent operator still binds the subject.
+[ParameterMethod.lean](ParameterMethod.lean) reads a type or motive
+field at the original application. For a motive of arity `k`,
+`ParameterAt` recovers the `k` natural binders, the optional subject
+binder of a generated operator, the body node and its lexical
+reading. A type slot and a nullary motive have distinct introduction
+and application rules. The generated dependent operator still binds
+its subject when the index list is empty.
 
 [IndexParameter.lean](IndexParameter.lean) specializes the proof
-annotations while preserving its entire linear usage.
-[ParameterSquare.lean](ParameterSquare.lean) commutes this substitution
-with natural, type and motive applications. The motive equation
-protects exactly the declared formal indices.
-[ParameterLaws.lean](ParameterLaws.lean) relates the action at the
-innermost slot to the checker's two instantiation functions.
+annotations without changing linear usage. If `P i j` denotes
+`p (add i (mul 3 j))`, then `P 2 3` specializes to `p 11`, while
+`P 3 2` gives `p 9`. The two arguments must be substituted together
+in source order. [ParameterSquare.lean](ParameterSquare.lean) proves
+that substitution commutes with natural, type and motive applications,
+protecting each motive's own formal indices under nested binders.
+
+The arity check applies to every occurrence in the quantified body.
+The structural substitution also visits internal annotations.
+To keep this action defined at any width, it closes any remaining
+natural binders or weakens across extra positions.
+[ParameterLaws.lean](ParameterLaws.lean) proves that the declared result
+depends only on the argument at the checked width. `motive_at` holds
+for every family agreeing at that width.
 [ParameterCheck.lean](ParameterCheck.lean) proves scope and checking
 for the transformed evidence, including conversions when an ordinary
 arrow acquires a natural domain and normalizes to a product.
@@ -1041,10 +1048,10 @@ The result checks in the original indexed signature with the same
 resource run. This does not imply that the event emitter can
 infer the type of an isolated result after it has lost annotations.
 
-Recognizing a motive argument inside an operand does not consume
-a motive field of the selected method. Consuming such fields with
-index binders and reaching constructors through beta or unfolding
-remain open.
+The observed step substitutes the original raw motive, including
+its binders, into the selected arm. Further normalization of that
+motive and reaching constructors through beta or unfolding remain
+separate questions.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -3488,7 +3495,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
 | [No.EventText.MixedReduct.CheckedView.shape_ok and object_role](ObjectField.lean) | A known object shape excludes natural results. [Checked arguments](ShapeArgument.lean) determine dependent result shapes at the original applications. | [Field and projection probes](../tests/bench/method.rs) |
-| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes recognized natural, object and [erased type fields](ParameterMethod.lean) and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
+| [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes recognized natural, object and [erased type and motive fields](ParameterMethod.lean) and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

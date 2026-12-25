@@ -360,7 +360,7 @@ theorem append_object {f act}
 
 -- A read index carries its precise natural rank. An object keeps its
 -- complete typed operand and the domain recorded by its application.
--- The checked application disambiguates a type and a nullary motive.
+-- A type or motive uses the telescope in its checked application.
 inductive Field where
   | index (i : Ix)
   | object
@@ -370,13 +370,13 @@ def classify (env : Layout) (x : Raw) : Option Field :=
   match (parseIndex x).bind (readIx env.roles) with
   | some i => some (.index i)
   | none =>
-    if bareType env.roles x then some .parameter
+    if erasedField env.roles x then some .parameter
     else if eligible env x then some .object else none
 
 inductive Field.At (env : Layout) : Raw → Field → Prop where
   | index : readIx env.roles termIx = some i → Field.At env (indexRaw termIx) (.index i)
   | object : ObjectRole env operand → Field.At env operand .object
-  | parameter : bareType env.roles operand → Field.At env operand .parameter
+  | parameter : erasedField env.roles operand → Field.At env operand .parameter
 
 theorem classified {arg field} (seen : classify env arg = some field) : Field.At env arg field := by
   unfold classify at seen
@@ -404,7 +404,7 @@ private theorem append_field {x v act f} (graph : readGraph h dag = some g)
   cases hit with
   | index read => exact append_index graph read hot advance
   | object proper => exact append_object graph proper hot advance
-  | parameter bare => exact append_parameter graph bare hot advance
+  | parameter erased => exact append_parameter graph erased hot advance
 
 -- Earlier raw arguments are lifted over the remaining lambda. Removing
 -- that binder cannot substitute into any of those arguments.

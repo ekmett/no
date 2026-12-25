@@ -1030,28 +1030,64 @@ fn prefix_handlers(input: &mut Batch) -> Result<(), String> {
         )?;
     }
 
-    // A positive-arity motive still needs its index lambda. It cannot
-    // be consumed as a bare type before the following object field.
-    let family = |ctor: &str| {
+    // The family argument specializes the next field to either an
+    // object or a natural. An opaque natural call stays pending, and
+    // the final argument always belongs to the caller.
+    for (ty, field, stage) in [
+        ("a", "x", Stage::Pending),
+        ("nat", "x", Stage::Pending),
+        ("nat", "(op x)", Prefix(1)),
+    ] {
+        let family = |ctor: &str| {
+            format!(
+                "x z => box_case {{a -o a}} {{0}} ({ctor} (i => {ty}) {field})
+                 <p y w => l (j => p j) y w, p y w => r (j => p j) y w> z"
+            )
+        };
+        probe(
+            input,
+            "a : type. op : nat -o nat.
+             l : pi (0 p : nat -> type). p 0 -o a -o a.
+             r : pi (0 p : nat -> type). p 0 -o a -o a.
+             %data box : nat -> type where
+               left : pi (0 p : nat -> type). p 0 -o box 0.
+               right : pi (0 p : nat -> type). p 0 -o box 0.
+             %end.",
+            &format!("{ty} -o a -o a"),
+            &family("left"),
+            &format!("x z => l (i => {ty}) {field} z"),
+            stage,
+            &[Handler(&family("right"))],
+        )?;
+    }
+
+    // The diagonal makes swapping or repeating formals type correct.
+    // The raw method still captures the original order, outer motive
+    // and index beneath the remaining type and object binders.
+    let diagonal = |indices: &str| {
         format!(
-            "x => box_case {{a}} {{0}} ({ctor} (i => a) x)
-                <p y => l (j => p j) y, p y => r (j => p j) y>"
+            "m n x z => box_case {{pi (0 t : type). a -o a}} {{n}}
+                (put (i j k => m {indices}) n x)
+                <p v y t w => l (i j k => p i j k) v y t w, blank> a z"
         )
     };
     probe(
         input,
-        "a : type.
-         l : pi (0 p : nat -> type). p 0 -o a.
-         r : pi (0 p : nat -> type). p 0 -o a.
+        "a : type. blank : pi (0 t : type). a -o a.
+         l : pi (0 p : nat -> nat -> nat -> type) (0 v : nat) (1 y : p v v v)
+             (0 t : type). a -o a.
          %data box : nat -> type where
-           left : pi (0 p : nat -> type). p 0 -o box 0.
-           right : pi (0 p : nat -> type). p 0 -o box 0.
+           put : pi (0 p : nat -> nat -> nat -> type) (0 v : nat). p v v v -o box v.
+           skip : box 0.
          %end.",
-        "a -o a",
-        &family("left"),
-        "x => l (i => a) x",
-        Stage::Opaque,
-        &[Handler(&family("right"))],
+        "pi (0 m : nat -> nat -> nat -> nat -> type) (0 n : nat). m n n n n -o a -o a",
+        &diagonal("i j n k"),
+        "m n x z => l (i j k => m i j n k) n x a z",
+        Prefix(3),
+        &[
+            Handler(&diagonal("j i n k")),
+            StopEarly(&diagonal("i i n k")),
+        ],
     )?;
 
     // The supplied type captures both an outer index and a motive.

@@ -24,11 +24,6 @@ private theorem under_cancel {σ : Nat → Ix} {ν : Nat → Nat}
       rw [liftSub,liftMany,Core.liftIndex,lift,ih]
       rfl
 
-theorem liftSub_cancel (k : Nat) (x : Ix) (p : Ty) :
-    mixed (liftSub k (Core.cons x Ix.var)) (liftTy k ∘ Ty.tvar) (liftFree k p) = p :=
-  mixed_ren (ν:=liftMany k Nat.succ) (μ:=id)
-    (under_cancel (σ:=Core.cons x Ix.var) (fun _ => rfl) k) (fun _ => rfl) p
-
 theorem liftTy_cancel (k : Nat) (x p : Ty) :
     mixed (liftSub k Ix.var) (liftTy k ∘ Core.cons x Ty.tvar) (weakenTy p) = p := by
   apply mixed_ren (ν:=id) (μ:=Nat.succ) _ (fun _ => rfl)
@@ -136,13 +131,26 @@ theorem instMany_mixed (σ τ p) (xs : List Ix) :
   rw [ix,ty]
   rfl
 
-#print axioms liftSub_cancel
 #print axioms liftTy_cancel
 #print axioms mixed_comp
 #print axioms instMany_mixed
 
 def liftFamily (σ τ) (p : Nat → Ty) :=
   fun k => mixed (liftSub k σ) (liftTy k ∘ τ) (p k)
+
+theorem liftFamily_cancel (xs : List Ix) (p : Nat → Ty) :
+    liftFamily (extend xs Ix.var) Ty.tvar
+      (fun k => renAll (liftMany k (· + xs.length)) id id (p k)) = p := by
+  funext k
+  exact mixed_ren (ν:=liftMany k (· + xs.length)) (μ:=id)
+    (under_cancel (extend_outer xs Ix.var) k) (fun _ => rfl) (p k)
+
+theorem liftSub_cancel (k : Nat) (x : Ix) (p : Ty) :
+    mixed (liftSub k (Core.cons x Ix.var)) (liftTy k ∘ Ty.tvar) (liftFree k p) = p :=
+  congrFun (liftFamily_cancel [x] (fun _ => p)) k
+
+#print axioms liftFamily_cancel
+#print axioms liftSub_cancel
 
 private theorem liftSub_free (σ : Nat → Ix) (n : Nat) :
     ∀ i, liftSub n (lift σ) (liftMany n Nat.succ i) =

@@ -1,9 +1,8 @@
 import IndexRename
 
-/- A type argument and a zero-index motive both stand for one type.
-   Their variable spaces are distinct. A constant motive ignores its
-   formal parameters, so its substitution lifts across ordinary natural
-   binders but does not depend on the width at an occurrence. -/
+/- Types and motives use separate lexical slots. A motive family
+   supplies its body in a scope with exactly the formal natural
+   indices of the occurrence. -/
 namespace No.Index
 open Kernel (Grade)
 
@@ -18,25 +17,59 @@ def ErasedKind.kind : ErasedKind → Kind
 structure TypeSubst where
   sort : ErasedKind
   slot : Nat
-  arg : Ty
+  family : Nat → Ty
 
 namespace TypeSubst
 
+abbrev arg (s : TypeSubst) := s.family 0
+
+-- A scope may be extended by any sort of binder. Protect all formal
+-- indices at each width when shifting the ambient natural variables.
+def protect (j : Kind) (n : Nat) : Renaming :=
+  fun k => if k = .index then liftMany n (Renaming.insert j k) else Renaming.insert j k
+
 def under (s : TypeSubst) (k : Kind) : TypeSubst :=
-  ⟨s.sort,if k = s.sort.kind then s.slot+1 else s.slot,(Renaming.insert k).ty s.arg⟩
+  ⟨s.sort,if k = s.sort.kind then s.slot+1 else s.slot,fun n => (protect k n).ty (s.family n)⟩
 
 def underMany (s : TypeSubst) (n : Nat) : TypeSubst :=
-  {s with arg := liftTy n s.arg}
+  {s with family := fun k => renAll (liftMany k (· + n)) id id (s.family k)}
 
-def lookup (s : TypeSubst) (sort : ErasedKind) (i : Nat) (f : Nat → Ty) :=
-  if s.sort = sort then
-    if i = s.slot then s.arg else f (if i < s.slot then i else i-1)
-  else f i
+def slotAt (s : TypeSubst) (k : ErasedKind) (i : Nat) : Option Nat :=
+  if s.sort = k then
+    if i = s.slot then none else some (if i < s.slot then i else i-1)
+  else some i
+
+def typeMap (s : TypeSubst) (i : Nat) :=
+  ((slotAt s .typeVar i).map Ty.tvar).getD s.arg
+
+-- The structural action is total on annotations of any width.
+-- Close a residual telescope or weaken across surplus coordinates.
+-- The arity guard fixes the only entry used by the declared result.
+def close : Nat → Ty → Ty
+  | 0,p => p
+  | n+1,p => .pi .zero (close n p)
+
+def atWidth (k : Nat) (p : Ty) (n : Nat) :=
+  if n ≤ k then close (k-n) p else liftTy (n-k) p
+
+def bind (sort : ErasedKind) (width : Nat) (p : Ty) : TypeSubst :=
+  ⟨sort,0,atWidth width p⟩
+
+@[simp] theorem atWidth_self (k p) : atWidth k p k = p := by
+  simp [atWidth,close]
+
+@[simp] theorem atWidth_zero (p n) : atWidth 0 p n = liftTy n p := by
+  cases n with
+  | zero => exact (renAll_id p).symm
+  | succ => rfl
 
 mutual
   def act (s : TypeSubst) : Ty → Ty
-    | .tvar i => s.lookup .typeVar i Ty.tvar
-    | .motive i xs => s.lookup .motive i (fun j => .motive j xs)
+    | .tvar i => s.typeMap i
+    | .motive i xs =>
+      match s.slotAt .motive i with
+      | none => instMany (s.family xs.length) xs
+      | some j => .motive j xs
     | .family p xs => .family p (s.args xs)
     | .arr q a b => .arr q (s.act a) (s.act b)
     | .pi q b => .pi q ((s.under .index).act b)

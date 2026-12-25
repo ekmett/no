@@ -5,20 +5,51 @@ import ParameterLaws
 namespace No.Index.TypeSubst
 
 def Fits (s : TypeSubst) (m u n : Nat) :=
-  s.arg.fitsIn m u n = true ∧ s.slot < (if s.sort = .typeVar then u+1 else m+1)
+  (∀ w, (s.family w).fitsIn m u (n+w)) ∧ s.slot < (if s.sort = .typeVar then u+1 else m+1)
 
 abbrev types (s : TypeSubst) (u : Nat) := if s.sort = .typeVar then u+1 else u
 abbrev motives (s : TypeSubst) (m : Nat) := if s.sort = .motive then m+1 else m
 
 variable {s : TypeSubst} {m u n : Nat}
 
+private theorem close_fits {a : Ty} {d : Nat} (ok : a.fitsIn m u (n+d)) :
+    (close d a).fitsIn m u n := by
+  induction d generalizing n with
+  | zero => exact ok
+  | succ d ih =>
+    rw [show n+(d+1) = n+1+d from by omega] at ok
+    exact ih ok
+
+private theorem liftTy_fits {a : Ty} (ok : a.fitsIn m u n) (d : Nat) :
+    (liftTy d a).fitsIn m u (n+d) := by
+  induction d with
+  | zero => change (renAll id id id a).fitsIn m u n; rwa [renAll_id]
+  | succ d ih =>
+    rw [← Nat.add_assoc]
+    have h := Scope.weaken_fits ih
+    simp only [weaken,ren,liftTy,renAll_comp] at h
+    exact h
+
+theorem Fits.bind {a : Ty} {k : Nat} (ok : a.fitsIn m u (n+k)) (sort : ErasedKind) :
+    (TypeSubst.bind sort k a).Fits m u n := by
+  refine ⟨?_,by cases sort <;> simp [TypeSubst.bind]⟩
+  intro w
+  simp only [TypeSubst.bind,atWidth]
+  split
+  · apply close_fits
+    rwa [show n+w+(k-w) = n+k from by omega]
+  · have hit := liftTy_fits ok (w-k)
+    rwa [show n+k+(w-k) = n+w from by omega] at hit
+
 theorem Fits.under (ok : s.Fits m u n) (k : Kind) :
     (s.under k).Fits (if k = .motive then m+1 else m)
       (if k = .typeVar then u+1 else u) (if k = .index then n+1 else n) := by
   constructor
-  · apply (Scope.ty_scope ..).mpr
-    have eq := congrArg (Renaming.insert k).ty ((Scope.ty_scope ..).mp ok.1)
-    simp only [TypeSubst.under,Renaming.ty,renAll_comp] at eq ⊢
+  · intro w
+    apply (Scope.ty_scope ..).mpr
+    have eq := congrArg (protect k w).ty ((Scope.ty_scope ..).mp (ok.1 w))
+    simp only [TypeSubst.under,Renaming.ty,renAll_comp,Scope.raise_add,protect,
+      ↓reduceIte,liftMany_comp] at eq ⊢
     cases k <;> exact eq
   · have bound := ok.2
     cases sort : s.sort <;> cases k <;>
@@ -26,12 +57,16 @@ theorem Fits.under (ok : s.Fits m u n) (k : Kind) :
 
 theorem Fits.many (ok : s.Fits m u n) (d : Nat) : (s.underMany d).Fits m u (n+d) := by
   induction d with
-  | zero => simpa only [TypeSubst.underMany,liftTy,show (· + 0) = (id : Nat → Nat) by rfl,renAll_id] using ok
+  | zero =>
+    have same : s.underMany 0 = s := by
+      cases s
+      simp only [TypeSubst.underMany,show (· + 0) = (id : Nat → Nat) by rfl,liftMany_id,renAll_id]
+    rwa [same]
   | succ d ih =>
     have same : s.underMany (d+1) = (s.underMany d).under .index := by
       cases s with
       | mk kind slot a => cases kind <;> simp [TypeSubst.underMany,TypeSubst.under,ErasedKind.kind,
-          Renaming.insert,Renaming.ty,liftTy,renAll_comp] <;> rfl
+          protect,Renaming.insert,Renaming.ty,renAll_comp,liftMany_comp] <;> rfl
     rw [same,← Nat.add_assoc]
     exact ih.under .index
 
@@ -41,19 +76,22 @@ mutual
     cases a with
     | tvar i =>
       have bound := ok.2
-      cases sort : s.sort <;> simp [types,Ty.fitsIn,act,lookup,sort] at bound fit ⊢
+      cases sort : s.sort <;> simp [types,Ty.fitsIn,act,typeMap,slotAt,sort] at bound fit ⊢
       · split
-        · exact ok.1
-        · simp only [Ty.fitsIn,decide_eq_true_eq]; split <;> omega
+        · exact ok.1 0
+        · simp only [Option.map_some,Option.getD_some,Ty.fitsIn,decide_eq_true_eq]; split <;> omega
       · exact fit
     | motive i xs =>
       have bound := ok.2
-      cases sort : s.sort <;> simp [motives,Ty.fitsIn,act,lookup,sort] at bound fit ⊢
+      cases sort : s.sort <;> simp [motives,Ty.fitsIn,act,slotAt,sort] at bound fit ⊢
       · exact fit
       · split
-        · exact ok.1
+        · exact Scope.instMany_fits (ok.1 xs.length) fit.2
         · simp only [Ty.fitsIn,Bool.and_eq_true,decide_eq_true_eq]
           refine ⟨?_,List.all_eq_true.mpr fit.2⟩
+          rename_i _ j read
+          split at read <;> try contradiction
+          obtain rfl := Option.some.inj read
           split <;> omega
     | arr _ a b | both a b =>
       obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp fit
@@ -87,7 +125,7 @@ end
 -- any). An inserted argument cannot capture that retained occurrence.
 private structure Retains (s : TypeSubst) (j k : Nat) : Prop where
   bound : s.sort = .motive → j < s.slot
-  safe : s.arg.arityOk j k
+  safe : ∀ w, (s.family w).arityOk j k = true
 
 private theorem Retains.under {j k} (h : Retains s j k) (r : Kind) :
     Retains (s.under r) (if r = .motive then j+1 else j) k := by
@@ -96,32 +134,31 @@ private theorem Retains.under {j k} (h : Retains s j k) (r : Kind) :
     have lt := h.bound hit
     change s.sort = .motive at hit
     cases r <;> simp [TypeSubst.under,hit,ErasedKind.kind] <;> omega
-  · apply arity_rename h.safe
-    cases r <;> simp [Renaming.insert]
+  · intro w
+    apply arity_rename (h.safe w)
+    cases r <;> simp [protect,Renaming.insert]
 
 mutual
   private theorem Retains.ty {s : TypeSubst} {j k} {a : Ty}
       (keep : Retains s j k) (valid : a.arityOk j k) : (s.act a).arityOk j k := by
     cases a with
     | tvar i =>
-      simp only [act,lookup]
-      split
-      · split
-        · exact keep.safe
-        · rfl
+      rw [act,typeMap]
+      cases slotAt s .typeVar i
+      · exact keep.safe 0
       · rfl
     | motive i xs =>
-      simp only [act,lookup]
-      split
-      · rename_i isMotive
-        have lt := keep.bound isMotive
-        split
-        · exact keep.safe
-        · simp only [Ty.arityOk,decide_eq_true_eq] at valid ⊢
+      rw [act]
+      by_cases hit : s.sort = .motive
+      · have lt := keep.bound hit
+        by_cases same : i = s.slot
+        · simp only [slotAt,hit,same,if_true,instMany,map_arity]
+          exact keep.safe _
+        · simp only [slotAt,hit,if_true,if_neg same,Ty.arityOk,decide_eq_true_eq] at valid ⊢
           intro eq
           apply valid
           split at eq <;> omega
-      · exact valid
+      · simpa only [slotAt,if_neg hit] using valid
     | family _ _ => exact keep.args valid
     | pi _ b => exact (keep.under .index).ty (a:=b) valid
     | allTy b => exact (keep.under .typeVar).ty (a:=b) valid
@@ -146,7 +183,11 @@ end
 
 theorem arity (s : TypeSubst) {b : Ty} {k} (h : b.arityOk 0 k) :
     ((s.under .motive).act b).arityOk 0 k := by
-  refine Retains.ty ⟨?_,arity_weakenMotive s.arg k⟩ h
+  refine Retains.ty ⟨?_,?_⟩ h
+  case refine_2 =>
+    intro w
+    simpa [TypeSubst.under,protect,Renaming.ty,Renaming.insert,liftMany_id,weakenMotive] using
+      arity_weakenMotive (s.family w) k
   intro hit
   change s.sort = .motive at hit
   simp [TypeSubst.under,hit,ErasedKind.kind]
