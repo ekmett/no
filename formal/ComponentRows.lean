@@ -1053,3 +1053,245 @@ theorem Exact.firstSplit {P : α → Prop} {row : ι → α} (table : Exact P ro
 #print axioms Exact.across
 #print axioms enumerate_exact
 end No.Separator
+
+/- One private natural with a literal interval, an optional pin and one
+   normalized comparison to each boundary. The five admitted flag patterns
+   are lower or upper (each optionally different), and different alone.
+   We assume these are all the private constraints and the supplied spans
+   already fit the wire width. -/
+namespace No.Separator.PairSupport
+
+structure Span where
+  lo : Nat
+  hi : Nat
+
+def Span.contains (s : Span) (x : Nat) := s.lo ≤ x ∧ x ≤ s.hi
+
+def Span.width (s : Span) := s.hi + 1 - s.lo
+
+-- Decode the quotient and remainder used by the outer loop. A legal
+-- pair supplies its own rank, regardless of the private row counts.
+theorem lifts_exact (s t : Span) :
+    Exact (fun xy : Nat × Nat => s.contains xy.1 ∧ t.contains xy.2)
+      (fun i : Fin (s.width * t.width) =>
+        (s.lo + i.val / t.width, t.lo + i.val % t.width)) := by
+  constructor
+  · intro i
+    have ht : 0 < t.width := by
+      apply Nat.pos_of_ne_zero
+      intro h
+      have := i.isLt
+      simp [h] at this
+    have left := (Nat.div_lt_iff_lt_mul ht).mpr i.isLt
+    have right := Nat.mod_lt i.val ht
+    have atOffset (r : Span) {n : Nat} (h : n < r.width) : r.contains (r.lo + n) := by
+      unfold Span.width at h
+      unfold Span.contains
+      omega
+    exact ⟨atOffset s left, atOffset t right⟩
+  · rintro ⟨a,b⟩ ⟨ha,hb⟩
+    simp only [Span.contains] at ha hb
+    have left : a - s.lo < s.width := by unfold Span.width; omega
+    have right : b - t.lo < t.width := by unfold Span.width; omega
+    refine ⟨⟨b - t.lo + t.width * (a - s.lo),?_⟩,?_⟩
+    · have bound := Nat.mul_le_mul_left t.width left
+      rw [Nat.mul_succ] at bound
+      rw [Nat.mul_comm s.width]
+      omega
+    · simp only [Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt right,
+        Nat.add_mul_div_left _ _ (Nat.zero_lt_of_lt right), Nat.div_eq_of_lt right]
+      exact Prod.ext (by simp; omega) (by simp; omega)
+  · intro i j same
+    simp only [Prod.mk.injEq, Nat.add_left_cancel_iff] at same
+    apply Fin.ext
+    rw [← Nat.mod_add_div i.val t.width, same.1, same.2, Nat.mod_add_div]
+
+inductive Link where
+  | lower (different : Bool)
+  | upper (different : Bool)
+  | different
+
+def Link.holds (a x : Nat) : Link → Prop
+  | .lower d => a ≤ x ∧ (d → x ≠ a)
+  | .upper d => x ≤ a ∧ (d → x ≠ a)
+  | .different => x ≠ a
+
+-- The exclusive stop represents x < 0 without a negative natural.
+private structure Band where
+  first : Nat
+  stop : Nat
+
+private def Band.points (b : Band) := List.range' b.first (b.stop - b.first)
+
+private def Link.clip (a : Nat) (b : Band) : Link → Band
+  | .lower d => {b with first := max b.first (a + d.toNat)}
+  | .upper d => {b with stop := min b.stop (a + 1 - d.toNat)}
+  | .different => b
+
+private def Link.remove (a : Nat) (xs : List Nat) : Link → List Nat
+  | .different => xs.erase a
+  | _ => xs
+
+private theorem Link.keeps (r : Link) (a : Nat) {xs : List Nat} (nd : xs.Nodup) :
+    (r.remove a xs).Nodup := by
+  cases r <;> first | exact nd | exact nd.erase a
+
+private def Link.allowed (a x : Nat) : Link → Prop
+  | .different => x ≠ a
+  | _ => True
+
+private theorem Link.member (r : Link) (a x : Nat) {xs : List Nat} (nd : xs.Nodup) :
+    x ∈ r.remove a xs ↔ x ∈ xs ∧ r.allowed a x := by
+  cases r <;> simp [remove,allowed,nd.mem_erase_iff,and_comm]
+
+private theorem Link.accepts (r : Link) (a x : Nat) (b : Band) :
+    ((r.clip a b).first ≤ x ∧ x < (r.clip a b).stop) ∧ r.allowed a x ↔
+    (b.first ≤ x ∧ x < b.stop) ∧ r.holds a x := by
+  cases r with
+  | different => rfl
+  | lower d | upper d => cases d <;> simp [allowed,clip,holds] <;> omega
+
+structure Unary where
+  span : Span
+  pin : Option Nat
+  left : Link
+  right : Link
+
+namespace Unary
+
+def legal (u : Unary) (a b x : Nat) :=
+  u.span.contains x ∧ (∀ n ∈ u.pin, x = n) ∧ u.left.holds a x ∧ u.right.holds b x
+
+private def initial (u : Unary) : Band :=
+  match u.pin with
+  | none => ⟨u.span.lo,u.span.hi+1⟩
+  | some n => ⟨max u.span.lo n,min (u.span.hi+1) (n+1)⟩
+
+private def interval (u : Unary) (a b : Nat) :=
+  u.right.clip b (u.left.clip a u.initial)
+
+def support (u : Unary) (a b : Nat) :=
+  u.right.remove b (u.left.remove a (u.interval a b).points)
+
+end Unary
+
+open Unary
+
+private theorem in_interval (u : Unary) (a b x : Nat) :
+    x ∈ (u.interval a b).points ↔
+    (u.interval a b).first ≤ x ∧ x < (u.interval a b).stop := by
+  rw [Band.points,List.mem_range'_1]
+  omega
+
+private theorem initial_iff (u : Unary) (x : Nat) :
+    u.initial.first ≤ x ∧ x < u.initial.stop ↔
+    u.span.contains x ∧ ∀ n ∈ u.pin, x = n := by
+  cases h : u.pin <;> simp [initial,h,Span.contains] <;> omega
+
+theorem support_exact (u : Unary) (a b : Nat) :
+    Exact (u.legal a b) (u.support a b).get := by
+  let xs := (u.interval a b).points
+  have nd : xs.Nodup := List.nodup_range'
+  have first := u.left.keeps a nd
+  have second := u.right.keeps b first
+  have valid (x : Nat) : x ∈ u.support a b ↔ u.legal a b x := by
+    rw [support,u.right.member b x first,u.left.member a x nd,in_interval,
+      and_right_comm,interval,
+      u.right.accepts b x _,and_right_comm,
+      u.left.accepts a x _,initial_iff]
+    simp only [legal,and_assoc]
+  refine ⟨fun i => (valid _).mp (List.get_mem _ i),
+    fun x ok => List.mem_iff_get.mp ((valid x).mpr ok),?_⟩
+  intro i j eq
+  have ne := List.pairwise_iff_getElem.mp (List.nodup_iff_pairwise_ne.mp second)
+  apply Fin.ext
+  rcases Nat.lt_trichotomy i.val j.val with h|h|h
+  · exact (ne _ _ i.isLt j.isLt h eq).elim
+  · exact h
+  · exact (ne _ _ j.isLt i.isLt h eq.symm).elim
+
+-- Every boundary choice weakens the interval cut made at this endpoint.
+private def Link.worst (s : Span) : Link → Nat
+  | .lower _ => s.hi
+  | _ => s.lo
+
+private theorem Link.inside (r : Link) {s : Span} {a : Nat} (hit : s.contains a)
+    {inner outer : Band} (low : outer.first ≤ inner.first) (high : inner.stop ≤ outer.stop) :
+    (r.clip a outer).first ≤ (r.clip (r.worst s) inner).first ∧
+    (r.clip (r.worst s) inner).stop ≤ (r.clip a outer).stop := by
+  unfold Span.contains at hit
+  cases r <;> simp only [clip,worst] <;> omega
+
+private theorem Link.unclip (r : Link) (a x : Nat) (b : Band)
+    (hit : (r.clip a b).first ≤ x ∧ x < (r.clip a b).stop) :
+    b.first ≤ x ∧ x < b.stop := by
+  cases r <;> simp only [clip] at hit <;> omega
+
+-- Charge each moving hole separately, even when both land on the same
+-- point. A pin outside this axis's span cannot be removed by it.
+private def Link.holes (s : Span) (pin : Option Nat) : Link → Nat
+  | .different => match pin with
+    | none => 1
+    | some n => if s.lo ≤ n ∧ n ≤ s.hi then 1 else 0
+  | _ => 0
+
+private theorem Link.loss (r : Link) {s : Span} {a : Nat} (hit : s.contains a)
+    {pin : Option Nat} {xs : List Nat} (fixed : a ∈ xs → ∀ n ∈ pin, a = n) :
+    xs.length ≤ (r.remove a xs).length + r.holes s pin := by
+  cases r with
+  | lower | upper => exact Nat.le_refl _
+  | different =>
+    rw [remove,List.length_erase]
+    split
+    · next mem =>
+      have lost : Link.different.holes s pin = 1 := by
+        cases pin with
+        | none => rfl
+        | some n => rw [← fixed mem n rfl]; exact if_pos hit
+      omega
+    · omega
+
+def Unary.estimate (u : Unary) (s t : Span) : Nat :=
+  let w := u.interval (u.left.worst s) (u.right.worst t)
+  w.stop - w.first - (u.left.holes s u.pin + u.right.holes t u.pin)
+
+theorem lower_bound (u : Unary) {s t : Span} {a b : Nat}
+    (left : s.contains a) (right : t.contains b) :
+    u.estimate s t ≤ (u.support a b).length := by
+  have first := u.left.inside left (Nat.le_refl u.initial.first) (Nat.le_refl u.initial.stop)
+  have second := u.right.inside right first.1 first.2
+  have fixed {x : Nat} (hit : x ∈ (u.interval a b).points) : ∀ n ∈ u.pin, x = n := by
+    have bounds := (in_interval u a b x).mp hit
+    exact ((initial_iff u x).mp (u.left.unclip a x _ (u.right.unclip b x _ bounds))).2
+  have loseA := u.left.loss left (fixed (x:=a))
+  have loseB := u.right.loss right (pin:=u.pin)
+    (xs:=u.left.remove a (u.interval a b).points)
+    (fun hit => fixed ((u.left.member a b List.nodup_range').mp hit).1)
+  simp only [estimate,support,interval,Band.points,List.length_range'] at loseA loseB ⊢
+  omega
+
+-- For independent private coordinates the product cursor therefore
+-- represents each legal tuple exactly once at this boundary pair.
+theorem product_exact {n : Nat} (us : Fin n → Unary) (a b : Nat) :
+    Exact (fun xs : Fin n → Nat => ∀ i, (us i).legal a b (xs i))
+      (fun c : Cursor (fun i => ((us i).support a b).length) =>
+        fun i => ((us i).support a b).get (c i)) := by
+  constructor
+  · exact fun c i => (support_exact (us i) a b).sound (c i)
+  · intro xs valid
+    have each := fun i => (support_exact (us i) a b).complete _ (valid i)
+    exact ⟨fun i => Classical.choose (each i),funext fun i => Classical.choose_spec (each i)⟩
+  · exact fun _ _ eq => funext fun i => (support_exact (us i) a b).unique (congrFun eq i)
+
+-- The solver only enters the product loop with positive estimates.
+theorem product_nonempty {n : Nat} (us : Fin n → Unary) {s t : Span} {a b : Nat}
+    (left : s.contains a) (right : t.contains b) (positive : ∀ i, 0 < (us i).estimate s t) :
+    Nonempty (Cursor (fun i => ((us i).support a b).length)) :=
+  (Cursor.nonempty _).mpr fun i => Nat.lt_of_lt_of_le (positive i) (lower_bound _ left right)
+
+#print axioms lifts_exact
+#print axioms support_exact
+#print axioms lower_bound
+#print axioms product_exact
+#print axioms product_nonempty
+end No.Separator.PairSupport

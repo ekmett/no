@@ -311,9 +311,10 @@ pub(super) enum Aim {
     Probe(usize),
 }
 
-pub(super) enum Plan {
+pub(super) enum Plan<T = Candidate> {
     Direct(quotient::Filter),
-    Cut(Candidate),
+    Cut(T),
+    Pair(separator::pair::Pair),
 }
 
 pub(super) struct Candidate {
@@ -327,6 +328,7 @@ pub(super) struct Candidate {
 pub(super) fn reuse_cut(
     graph: &Graph<'_>,
     p: &mut Pool,
+    bits: usize,
     pins: &[usize],
     cases: usize,
     budget: &mut usize,
@@ -352,6 +354,7 @@ pub(super) fn reuse_cut(
         })
         .collect();
     let mut choices = 0;
+    let mut bounded = true;
     let mut any_pins = false;
     let mut least = usize::MAX;
     let mut spans = Vec::new();
@@ -371,6 +374,7 @@ pub(super) fn reuse_cut(
             continue;
         }
         let width = d.window(p).map(|w| w.len());
+        bounded &= matches!(w.source, Source::Choice) && width.is_some_and(|n| n > 1);
         if width != Some(1) && matches!(w.source, Source::Choice) {
             choices += 1;
         }
@@ -393,7 +397,23 @@ pub(super) fn reuse_cut(
     let funded = if any_pins { cases } else { 0 };
     let always_pinned = pins.contains(&cases);
     if candidates.is_empty() && !always_pinned {
-        return Ok(observed.finish(graph, p, &bounds, pins, funded));
+        let plan = observed.finish(graph, p, &bounds, pins, funded);
+        let size = graph.wires.len() + graph.factors.len();
+        // A unary component needs a bound and two boundary edges.
+        // Leave all earlier decisions, including shared-form vetoes, alone.
+        if matches!(plan, Plan::Direct(quotient::Filter::None))
+            && bounded
+            && choices >= 4
+            && graph.factors.len() >= 3 * choices - 4
+            && least.saturating_mul(least) <= size
+        {
+            if let Some(pair) =
+                separator::pair::probe(graph, p, bits, pins, &spans, &bounds, budget)?
+            {
+                return Ok(Plan::Pair(pair));
+            }
+        }
+        return Ok(plan);
     }
     let mut points = vec![None; graph.wires.len()];
     for &(v, n, sample) in &spans {

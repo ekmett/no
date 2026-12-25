@@ -183,6 +183,11 @@ pub fn compile(
                 let stats = plan.enumerate(bindings, cold, &mut budget, |p, cells| {
                     graph.record(p, cells, &mut result)
                 })?;
+                let method = if arg.is_none() && stats.is_direct() {
+                    "direct "
+                } else {
+                    &method
+                };
                 writeln!(report, "{method}{stats}").unwrap();
                 if result.len() == start {
                     result.push_str("no_answer\n");

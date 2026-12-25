@@ -159,6 +159,45 @@ def sweep(holes):
     assert next(alternative, None) is None
 
 
+def paired():
+    # Two bounded ports, an aliased pin and a hidden completion. Only
+    # private columns are independent, and only once both ports are fixed.
+    source.write_text("""
+        %rule r : between 0 1 S -> between 0 2 T ->
+            between 0 5 A -> S<=A -> A!=S -> A!=T ->
+            between 0 7 B -> T<=B -> S!=B ->
+            between 0 6 C -> C!=S -> S!=C -> C!=T -> q S T A B A.
+        %query q _ _ I _ I.
+    """)
+    for cut in (1, 2):
+        assert "separate" in separate(cut, reject=True)
+    rows = [(s, t, a, b, c)
+            for s, t, a, b, c in product(range(2), range(3), range(6), range(8), range(7))
+            if s < a != t and t <= b != s and c not in (s, t)]
+    edits = [(5, 4), (4, 1), (3, 0), (4, 3), (3, 2), (5, 4)]
+    text = "".join(f"{arg}={n}\n" for arg, n in edits)
+    reports, _, records = replay(text, "auto")
+    assert any("outer" in s for s in reports)
+    assert all("outer" not in s for s in reports if not s["witnesses"])
+    stream = iter(records)
+    for (arg, n), report in zip(edits, reports):
+        expected = sorted(r for r in rows if r[2 if arg == 5 else arg-1] == n)
+        assert report["witnesses"] == len(expected)
+        if expected:
+            assert sorted(tuple(map(int, next(stream).split()[1:])) for _ in expected) == expected
+        else:
+            assert next(stream) == "no_answer"
+    assert not list(stream)
+    batch(text + "3=2 5=2\n", cut="auto", reject=True)
+
+    # Wide input boxes can still have empty or almost empty joins.
+    for guards, count in [("X<S -> T<X", 0), ("X<=S -> X<=T", 11), ("X!=S -> X!=T -> X!=X", 0)]:
+        arms = "".join(f"between 0 5000 {x} -> {guards.replace('X', x)} -> " for x in "ABC")
+        source.write_text(f"%rule r : between 0 1 S -> between 0 1 T -> {arms} q S T. %query q _ _.")
+        answers, report = separate("auto")
+        assert len(answers) == count and "outer" not in report
+
+
 def computed_query():
     # K*2 is allocated before J. X occurs both directly and in a sum.
     # Equal visible triples can have different private preimages.
@@ -212,6 +251,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan, answer, cases = (root / name for name in ("case.no", "plan", "answer", "cases"))
     computed_query()
+    paired()
     for holes in (False, True):
         totals = [sum(stage) for stage in zip(*(tiled(8, 4, k, holes) for k in range(32)))]
         print("Missing tiles" if holes else "Dense", *totals)

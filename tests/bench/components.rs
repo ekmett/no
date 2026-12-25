@@ -85,14 +85,10 @@ fn cut(
         g.automatic(pool, 16, cases, &mut budget)?
     };
     assert_eq!(solver.wire(), Some(wire));
-    let mut shared: Vec<_> = solver
-        .join
-        .as_ref()
-        .unwrap()
-        .required
-        .keys()
-        .copied()
-        .collect();
+    let cuts::Plan::Cut(join) = &solver.method else {
+        return Err("component replay requires a single-wire cut".into());
+    };
+    let mut shared: Vec<_> = join.required.keys().copied().collect();
     shared.sort_unstable();
     assert_eq!(shared.is_empty(), cases.is_empty());
     let ids = g.partition_under(wire, |i| shared.contains(&i))?;

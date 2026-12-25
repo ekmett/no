@@ -530,7 +530,8 @@ letting the solver choose between a split and ordinary depth-first search.
 The diagnostic reports `direct`, a one-based query `argument` or a hidden
 `wire` using the plan's zero-based numbering. The choice can change the
 order of records. It preserves their multiplicities. An explicit argument
-still requests that particular cut.
+still requests that particular cut. A two-wire split also reports the
+zero-based original wire ID of its `outer` coordinate.
 
 For a fixed command and inputs, increasing `--steps` preserves a successful
 enumeration, including record order. The graph and supplied arguments
@@ -660,6 +661,58 @@ component allowances across the batch, with at most one attempt per
 declared case. No declared cases means no conditional checks. A missing
 required pin, exhausted allowance, extra call or overflow of checked
 signed 128-bit arithmetic leaves the case to direct search.
+
+When there is no articulation, no pin supplied throughout the batch
+and no shared-form filter, the [planner](src/scalar/pair.rs) can try
+one pair of wires. For example, take `S,T` in `[0,1]` and three private
+choices in `[0,5]`, each different from both. Removing either wire alone
+leaves the choices connected. Fixing both gives five values per choice
+when the two agree and four when they differ. The 378 original records
+took 7,327 steps including planning, compared with 12,909 for the old
+direct plan and 8,156 for two cold cases supplying `S` and cutting `T`.
+
+The probe takes the two narrowest unpinned choices with enough incident
+factors for a bound and one comparison per private wire. Ties use original
+wire IDs. The rectangle of `L` boundary pairs must fit in `G`, the number
+of wires plus factors. Every choice needs a nonsingleton literal interval.
+Each private wire must compare with both boundaries using `<`, `≤` or
+`≠` in either direction. Repeated comparisons combine by conjunction.
+For instance, `S ≤ X` and `X ≠ S` give `S < X`. A private-to-private
+factor, an equation between distinct wires or an unsupported guard
+leaves the case to ordinary search.
+
+For each private wire intersect its interval with its current pin, if
+any. Take the strongest possible lower and upper restrictions over both
+boundary spans, including strict endpoints. Each remaining disequality
+can remove at most one value, even if the two holes coincide. It removes
+none if the pin lies outside that boundary span. This gives a lower
+bound `mᵢ` on the number of choices at **every** pair. All must be positive.
+With `k` private wires of widths `wᵢ`, direct search pays for collecting
+`k+2` choices and at least one driver step per row. This costs at least
+`(k+3) L ∏ mᵢ` steps. Both paths pay for reconstruction separately.
+The split must cost strictly less than that
+lower bound, counting `3G` for ordinary planning, the probe and case
+setup, plus `L (1 + k + ∑ wᵢ)` for the boundary pairs and private columns.
+A pinned case also counts both visits to each binding and pays `k` steps
+to recheck its bound even on decline. A failed initial probe still costs
+up to `G` once per batch.
+For example, with three choices in `[0,5000]` each bounded above by
+both `S` and `T`, only 11 records survive. The probe declines and adds
+19 steps to the original 577.
+
+At each pair the ordinary integer windows give exact private columns.
+The cursor streams their product through original reconstruction.
+No column survives into the next pair. All three projection counters
+count boundary pairs and there are no component DFS searches or cache
+hits. A changed or missing private pin uses its own bound. If that bound
+fails, or a later call pins a boundary, the case uses direct search.
+
+The [PairSupport laws](formal/ComponentRows.lean) prove exact boundary
+ranks, exact private support and the lower bound under every lift. The
+product cursor then represents each legal private tuple once. They assume
+the original factors give precisely those independent normalized
+comparisons, intervals and pins. Graph recognition, machine arithmetic,
+reconstruction and the cost comparison remain implementation obligations.
 
 The original [comparison](src/scalar/planning.rs) used 28 development
 graphs and 38 held-out graphs, varying tile geometry, arithmetic, sharing, hidden

@@ -12,6 +12,8 @@ use std::rc::Rc;
 
 #[path = "guard.rs"]
 mod guard;
+#[path = "pair.rs"]
+pub(super) mod pair;
 
 #[derive(Default)]
 pub struct Stats {
@@ -30,9 +32,15 @@ pub struct Stats {
     witnesses: usize,
 }
 
+impl Stats {
+    pub(crate) fn is_direct(&self) -> bool {
+        self.components == 0
+    }
+}
+
 impl fmt::Display for Stats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.components == 0 {
+        if self.is_direct() {
             return write!(f, "witnesses={}", self.witnesses);
         }
         write!(
@@ -60,8 +68,7 @@ pub struct Plan<'g, 'a> {
     pool: &'g mut Pool,
     graph: &'g Graph<'a>,
     bits: usize,
-    join: Option<Join<'g, 'a>>,
-    filter: quotient::Filter,
+    method: cuts::Plan<Join<'g, 'a>>,
 }
 
 // One entry per shared wire, even for a guard with no consumer.
@@ -184,13 +191,12 @@ impl<'a> Graph<'a> {
         }
         spend(budget, self.wires.len() + self.factors.len())?;
         let parts = self.partition(cut)?;
-        let join = Some(self.join(pool, bits, cut, parts, Shared::new()));
+        let join = self.join(pool, bits, cut, parts, Shared::new());
         Ok(Plan {
             graph: self,
             pool,
             bits,
-            join,
-            filter: quotient::Filter::None,
+            method: cuts::Plan::Cut(join),
         })
     }
 
@@ -248,10 +254,9 @@ impl<'a> Graph<'a> {
             pinned[id] += 1;
         }
         let mark = pool.mark();
-        let choice = cuts::reuse_cut(self, pool, &pinned, cases.len().max(1), budget);
+        let choice = cuts::reuse_cut(self, pool, bits, &pinned, cases.len().max(1), budget);
         pool.rewind(mark);
-        let choice = choice?;
-        let (join, filter) = match choice {
+        let method = match choice? {
             cuts::Plan::Cut(cuts::Candidate { wire, parts, aim }) => {
                 let mut required = Shared::new();
                 if matches!(aim, cuts::Aim::Conditioned) {
@@ -266,23 +271,22 @@ impl<'a> Graph<'a> {
                     cuts::Aim::Join | cuts::Aim::Conditioned => true,
                     cuts::Aim::Probe(limit) => join.cache.verify_width(pool, limit, budget)?,
                 };
-                let join = if !accepted {
+                if accepted {
+                    cuts::Plan::Cut(join)
+                } else {
                     drop(join);
                     pool.rewind(mark);
-                    None
-                } else {
-                    Some(join)
-                };
-                (join, quotient::Filter::None)
+                    cuts::Plan::Direct(quotient::Filter::None)
+                }
             }
-            cuts::Plan::Direct(filter) => (None, filter),
+            cuts::Plan::Direct(filter) => cuts::Plan::Direct(filter),
+            cuts::Plan::Pair(pair) => cuts::Plan::Pair(pair),
         };
         Ok(Plan {
             graph: self,
             pool,
             bits,
-            join,
-            filter,
+            method,
         })
     }
 
@@ -312,17 +316,25 @@ impl<'a> Graph<'a> {
 
 impl Plan<'_, '_> {
     pub(super) fn wire(&self) -> Option<Id> {
-        self.join.as_ref().map(|j| j.cache.scope().2)
+        match &self.method {
+            cuts::Plan::Direct(_) => None,
+            cuts::Plan::Cut(join) => Some(join.cache.scope().2),
+            cuts::Plan::Pair(pair) => Some(pair.wires()[1]),
+        }
     }
 
     pub fn description(&self) -> String {
         let Some(cut) = self.wire() else {
             return "direct ".into();
         };
+        let outer = match &self.method {
+            cuts::Plan::Pair(pair) => format!("outer={} ", pair.wires()[0]),
+            _ => String::new(),
+        };
         if let Some(arg) = self.graph.boundary.iter().position(|&id| id == cut) {
-            format!("separator argument={} ", arg + 1)
+            format!("separator argument={} {outer}", arg + 1)
         } else {
-            format!("separator hidden wire={cut} ")
+            format!("separator hidden wire={cut} {outer}")
         }
     }
 
@@ -331,10 +343,34 @@ impl Plan<'_, '_> {
         bindings: &[(usize, &str)],
         cold: bool,
         budget: &mut usize,
+        mut visit: impl FnMut(&Pool, &[Word]),
+    ) -> Result<Stats, String> {
+        // A pair retains no state across cases. Roll back failed scratch
+        // and rejected pins only until a visitor could have kept a Word.
+        let mark = self.pool.mark();
+        let mut exposed = false;
+        let result = self.run_case(bindings, cold, budget, |p, cells| {
+            exposed = true;
+            visit(p, cells)
+        });
+        if !exposed && matches!(self.method, cuts::Plan::Pair(_)) {
+            self.pool.rewind(mark);
+        }
+        result
+    }
+
+    fn run_case(
+        &mut self,
+        bindings: &[(usize, &str)],
+        cold: bool,
+        budget: &mut usize,
         visit: impl FnMut(&Pool, &[Word]),
     ) -> Result<Stats, String> {
         let graph = self.graph;
-        let cut = self.wire();
+        let cut = match &self.method {
+            cuts::Plan::Cut(join) => Some(join.cache.scope().2),
+            _ => None,
+        };
         spend(
             budget,
             graph.wires.len() + graph.factors.len() + bindings.len(),
@@ -367,34 +403,40 @@ impl Plan<'_, '_> {
                 return Err("duplicate or aliased case argument".into());
             }
         }
-        if self.filter.rejects(self.pool, &pins) {
-            return Ok(Stats::default());
-        }
-        // A missing binding disables the split, even if this plan is
-        // called later with a case outside its original batch.
-        let Some(join) = self
-            .join
-            .as_mut()
-            .filter(|j| j.required.keys().all(|&i| pins[i].is_some()))
-        else {
-            let mut query = graph.query();
-            for (node, n) in query.nodes.iter_mut().zip(pins) {
-                if let Some(value) = n {
-                    *node = Term::Num(value);
+        match &mut self.method {
+            cuts::Plan::Direct(filter) => {
+                if filter.rejects(self.pool, &pins) {
+                    return Ok(Stats::default());
                 }
             }
-            return graph.complete(self.pool, self.bits, &query, budget, visit);
-        };
-        if cold {
-            join.cache.clear();
-            join.answers.clear();
+            cuts::Plan::Pair(pair) => {
+                if pair.accepts(graph, self.pool, &pins, bindings.len(), budget)? {
+                    return pair.solve(graph, self.pool, self.bits, &pins, budget, visit);
+                }
+            }
+            cuts::Plan::Cut(join) if join.required.keys().all(|&i| pins[i].is_some()) => {
+                if cold {
+                    join.cache.clear();
+                    join.answers.clear();
+                }
+                let result = join.solve(self.pool, &pins, cold, budget, visit);
+                if result.is_err() {
+                    join.cache.clear();
+                    join.answers.clear();
+                }
+                return result;
+            }
+            cuts::Plan::Cut(_) => (),
         }
-        let result = join.solve(self.pool, &pins, cold, budget, visit);
-        if result.is_err() {
-            join.cache.clear();
-            join.answers.clear();
+        // A missing required input or an unforecast binding can disable
+        // the split. Keep every actual pin on the ordinary search path.
+        let mut query = graph.query();
+        for (node, n) in query.nodes.iter_mut().zip(pins) {
+            if let Some(value) = n {
+                *node = Term::Num(value);
+            }
         }
-        result
+        graph.complete(self.pool, self.bits, &query, budget, visit)
     }
 }
 
@@ -514,20 +556,7 @@ impl Join<'_, '_> {
                 }
                 visit(p, &cells);
                 stats.witnesses += 1;
-                if !cursor
-                    .iter_mut()
-                    .zip(active.iter())
-                    .rev()
-                    .any(|(at, part)| {
-                        *at += 1;
-                        if *at < part.count {
-                            true
-                        } else {
-                            *at = 0;
-                            false
-                        }
-                    })
-                {
+                if !advance(&mut cursor, active.iter().map(|rows| rows.count)) {
                     break;
                 }
             }
@@ -536,6 +565,22 @@ impl Join<'_, '_> {
         stats.table_peak = stats.table_peak.max(stats.retained);
         Ok(stats)
     }
+}
+
+// Advance in a product of nonempty components. Last varies fastest.
+fn advance(
+    cursor: &mut [usize],
+    counts: impl DoubleEndedIterator<Item = usize> + ExactSizeIterator,
+) -> bool {
+    cursor.iter_mut().zip(counts).rev().any(|(at, count)| {
+        *at += 1;
+        if *at < count {
+            true
+        } else {
+            *at = 0;
+            false
+        }
+    })
 }
 
 // The exact solver sees a guard parameter only through its comparisons.
@@ -1358,8 +1403,7 @@ mod tests {
                 graph: &g,
                 pool: c,
                 bits: 16,
-                join: None,
-                filter: Default::default(),
+                method: super::cuts::Plan::Direct(Default::default()),
             };
             // Interrupt the first solve. The next pin can have the same
             // observed value, but a partial table proves no exclusion.
@@ -1404,7 +1448,10 @@ mod tests {
         let mut pool = kernel.pool().clone();
         let mut plan = graph.separator(&mut pool, 16, 0, &mut 100_000).unwrap();
         // Compare the same complete set of keys without eviction.
-        plan.join.as_mut().unwrap().answers.limit = usize::MAX;
+        let super::cuts::Plan::Cut(join) = &mut plan.method else {
+            unreachable!()
+        };
+        join.answers.limit = usize::MAX;
         let mut run = |pins: &[(usize, &str)]| {
             let mut records = Vec::new();
             let stats = plan
@@ -1529,6 +1576,12 @@ mod tests {
             (true, 1, "between 0 14 S -> X<=S -> Y<=S -> S=0"),
             (true, 30, "between 0 3 S -> X<=S -> Y<=S"),
             (
+                true,
+                50,
+                "between 0 1 S -> between 0 1 T ->
+                between 0 4 X -> X!=S -> X!=T -> between 0 4 Y -> Y!=S -> Y!=T",
+            ),
+            (
                 false,
                 1,
                 "between 31 62 X -> S=X*(62-X) -> S=31*X -> S=Y -> between 961 1115 Y",
@@ -1592,9 +1645,15 @@ mod tests {
             .is_err());
         assert!(prefix > 0);
 
-        let allowance = plan.join.as_ref().unwrap().answers.limit;
+        fn answers<'p>(plan: &'p mut super::Plan) -> &'p mut super::Answers {
+            let super::cuts::Plan::Cut(join) = &mut plan.method else {
+                unreachable!()
+            };
+            &mut join.answers
+        }
+        let allowance = answers(&mut plan).limit;
         for limit in [allowance, allowance / 2, 0] {
-            plan.join.as_mut().unwrap().answers.limit = limit;
+            answers(&mut plan).limit = limit;
             for repeated in [false, true] {
                 let mut actual = Vec::new();
                 let report = plan
@@ -1610,7 +1669,7 @@ mod tests {
                     assert!(report.empty_hits > 0);
                 }
             }
-            plan.join.as_mut().unwrap().answers.clear();
+            answers(&mut plan).clear();
         }
     }
 

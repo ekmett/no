@@ -96,6 +96,124 @@ fn table(g: &Graph<'_>, part: &[usize], pins: &[Option<Word>], piece: &Piece, ro
 }
 
 #[test]
+fn two_boundaries_pay_for_their_projection() {
+    // Neither boundary alone separates. Include hidden choices and
+    // compare planning plus enumeration with bare DFS.
+    let text = "%rule r : between 0 1 S -> between 0 1 T ->
+        between 0 5 A -> A!=S -> A!=T ->
+        between 0 5 B -> B!=S -> B!=T ->
+        between 0 5 C -> C!=S -> C!=T -> q S T. %query q _ _.";
+    let mut k = Kernel::new(100_000);
+    let mut parser = discovery::parser(text).unwrap();
+    parser.run(&mut k, false).unwrap();
+    let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+    assert!(cuts::cuts(&graph, |_| false).is_empty());
+    let mut direct = 100_000;
+    let mut expected = vec![];
+    graph
+        .complete(
+            &mut k.pool().clone(),
+            16,
+            &graph.query(),
+            &mut direct,
+            |_, row| expected.push(unpack(row)),
+        )
+        .unwrap();
+    let mut p = k.pool().clone();
+    let mut auto = 100_000;
+    let mut plan = graph.automatic(&mut p, 16, &[], &mut auto).unwrap();
+    let mut rows = vec![];
+    plan.enumerate(&[], true, &mut auto, |_, row| rows.push(unpack(row)))
+        .unwrap();
+    rows.sort();
+    expected.sort();
+    assert_eq!(rows.len(), 2 * (125 + 64));
+    assert_eq!(rows, expected);
+    assert!(auto > direct, "planning and enumeration must beat bare DFS");
+}
+
+#[test]
+fn wide_pair_preserves_escaped_words_and_late_pins() {
+    let n = |i| format!("1{}{i}", "0".repeat(59));
+    let text = format!(
+        "%rule r : between {lo} {end} S -> between {lo} {end} T ->
+        between {lo} {hi} A -> S<A -> A!=T ->
+        between {lo} {hi} B -> B!=S -> T<B -> q S T A B. %query q _ _ _ _.",
+        lo = n(0),
+        end = n(2),
+        hi = n(7)
+    );
+    let mut k = Kernel::new(100_000);
+    let mut parser = discovery::parser(&text).unwrap();
+    parser.run(&mut k, false).unwrap();
+    let g = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+    let mut p = k.pool().clone();
+    let mark = p.mark();
+    let narrow = g.automatic(&mut p, 128, &[], &mut 1000).unwrap();
+    assert!(narrow.wire().is_none());
+    let mut plan = g.automatic(&mut p, 208, &[], &mut 1000).unwrap();
+    assert!(matches!(plan.method, cuts::Plan::Pair(_)));
+    assert_eq!(plan.pool.mark(), mark);
+    let overflow = "1".to_owned() + &"0".repeat(64);
+    assert!(plan
+        .enumerate(&[(2, &overflow)], false, &mut 1000, |_, _| unreachable!())
+        .is_err());
+    assert_eq!(plan.pool.mark(), mark);
+    let decode = |p: &Pool, row: &[Word]| {
+        g.boundary
+            .iter()
+            .map(|&id| p.show(row[id]))
+            .collect::<Vec<_>>()
+    };
+    let mut left = 100_000;
+    let mut first = vec![];
+    plan.enumerate(&[], false, &mut left, |p, row| first.push(decode(p, row)))
+        .unwrap();
+    let mut expected = vec![];
+    for s in 0..=2 {
+        for t in 0..=2 {
+            for a in (s + 1..=7).filter(|&a| a != t) {
+                for b in (t + 1..=7).filter(|&b| b != s) {
+                    expected.push(vec![n(s), n(t), n(a), n(b)]);
+                }
+            }
+        }
+    }
+    let mut sorted = first.clone();
+    sorted.sort();
+    assert_eq!(sorted, expected);
+    // Interrupt a fresh traversal after the visitor retained its prefix.
+    let mut pool = k.pool().clone();
+    let mut retry = g.automatic(&mut pool, 208, &[], &mut 1000).unwrap();
+    let mut saved = Vec::new();
+    let mut short = 100_000 - left - 1;
+    assert!(retry
+        .enumerate(&[], true, &mut short, |_, row| saved.push(row.to_vec()))
+        .is_err());
+    assert!(!saved.is_empty() && saved.len() < first.len());
+    for arg in [0, 1, 2] {
+        let mut pinned = vec![];
+        retry
+            .enumerate(&[(arg, &n(1))], false, &mut 100_000, |p, row| {
+                pinned.push(decode(p, row))
+            })
+            .unwrap();
+        pinned.sort();
+        assert_eq!(
+            pinned,
+            expected
+                .iter()
+                .filter(|r| r[arg] == n(1))
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+    }
+    for (row, original) in saved.iter().zip(first) {
+        assert_eq!(decode(retry.pool, row), original);
+    }
+}
+
+#[test]
 fn shared_inputs_follow_original_wires() {
     // H connects both arms after S is removed. Supplying H under
     // either alias leaves independent choices and a guard on H alone.
@@ -122,7 +240,9 @@ fn shared_inputs_follow_original_wires() {
     ];
     let mut pool = k.pool().clone();
     let mut plan = g.automatic(&mut pool, BITS, &batch, &mut 100_000).unwrap();
-    let join = plan.join.as_ref().unwrap();
+    let cuts::Plan::Cut(join) = &plan.method else {
+        unreachable!()
+    };
     assert_eq!(plan.wire(), Some(s));
     assert_eq!(join.required.len(), 1);
     assert_eq!(join.required[&h].len(), 2);
