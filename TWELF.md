@@ -632,6 +632,13 @@ of object types instantiates the entire pattern. Repeated parameters
 must receive the same type at every occurrence. The proof recovers
 the parameter values and instantiates the actual fields in order.
 
+The world checker scans the projected fields from the outside in.
+With one grade per ambient type, the scan succeeds exactly when every
+grade and type pair fits and the lookup table contains every local
+object and typing reference. The [segmentation proof](formal/Worlds.lean)
+locates a matching block around each field. Table order and duplicate
+entries do not matter.
+
 The generic `bind` block still matters. Even a pair of alternatives
 covering `base` and every `arr A B` cannot match the fresh type variable
 introduced by `ofLam`. An open schedule requires a generic alternative

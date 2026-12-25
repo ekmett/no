@@ -18,6 +18,19 @@ inductive Extends (w : World) (base : Nat) : Nat → Prop where
   | add (b : Block) : b ∈ w → Extends w base i → b.fits i = true →
       Extends w base (i + b.length)
 
+-- A successful segmentation supplies a matching block around any
+-- chosen field, even when block widths differ or boundaries overlap.
+theorem Extends.covers {w base stop i} (ok : Extends w base stop)
+    (lo : base ≤ i) (hi : i < stop) :
+    ∃ start b, Extends w base start ∧ b ∈ w ∧ b.fits start = true ∧
+      start ≤ i ∧ i < start + b.length := by
+  induction ok with
+  | empty => omega
+  | @add j b mem before fit ih =>
+    by_cases h : i < j
+    · exact ih h
+    · exact ⟨j,b,before,mem,fit,by omega,hi⟩
+
 -- The live table initially contains only the starting position.
 -- A row can extend a prefix by any matching block. Distinct paths
 -- arriving at the same position see the same checked telescope.
@@ -92,6 +105,7 @@ theorem transport {caller callee start mid stopPos}
   | empty => exact prior
   | add b mem _ fit ih => exact .add b mem ih fit
 
+#print axioms Extends.covers
 #print axioms accepts_iff
 #print axioms transport
 end No.Worlds

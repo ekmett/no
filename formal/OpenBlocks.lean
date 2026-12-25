@@ -238,39 +238,93 @@ def binding (b : Schema) (roles : List String) (gs : Grades) (table : List Raw)
     Γ[i]?.any (instanceAt b roles gs table i)⟩
 
 def Admitted (p : Plan) (roles : List String) (gs : Grades) (table : List Raw) (Γ : Context) :=
-  Worlds.accepts (p.world.map fun b => binding b roles gs table Γ) 0 (Γ.length*2) = true ∧
-    ∀ i a, Γ[i]? = some a → ∃ b ∈ p.world, instanceAt b roles gs table i a = true
+  Worlds.accepts (p.world.map fun b => binding b roles gs table Γ) 0 (Γ.length*2) = true
 
-private theorem slot {b : Schema} {i : Nat}
-    (decl : schema roles b = some (q,t)) (actual : gs[i]? = some q)
-    (specialized : matchesType roles t a = true)
-    (available : ∀ x ∈ locals Γ, x ∈ table) (hit : Γ[i]? = some a) :
-    instanceAt b roles gs table i a = true := by
-  have bound := (List.getElem?_eq_some_iff.mp hit).1
-  have localAt (j) (lt : j < 2*Γ.length) : Raw.var j ∈ table :=
-    available _ (List.mem_map.mpr ⟨j,List.mem_range.mpr lt,rfl⟩)
-  have obj := interpret_box (names:=roles) (localAt (object i) (by unfold object; omega))
-  have proof := interpret_box (names:=roles) (localAt (i*2) (by omega))
+-- The evidence field must have both the right grade and the entire
+-- instantiated type. Its two lexical reads retain their own addresses.
+private theorem slot {b : Schema} {i : Nat} {g : Grade}
+    (decl : schema roles b = some (g,t)) (actual : gs[i]? = some q) :
+    instanceAt b roles gs table i a = true ↔
+      q = g ∧ matchesType roles t a = true ∧
+      interpret (symbols roles table) (quoteTm roles table (.var i)) = .var (object i) ∧
+      interpret (symbols roles table) (box roles table (.var (i*2))) = .var (i*2) := by
   obtain ⟨_,_,shape,known⟩ := classified decl
-  simp only [instanceAt,decl,Option.any,decide_eq_true_eq]
-  refine ⟨?_,(field actual).2,(field actual).1,obj,proof⟩
   let value := quoteTm roles table (.var i)
   let σ : Sub := fun j => if j = b.parameters then value else quoteTp roles (recover t a j)
-  have ty : act σ t = quoteTp roles a := by
-    have read := of_decide_eq_true specialized
-    refine Eq.trans (agree ?_) read
+  have ty : act σ t = act (quoteTp roles ∘ recover t a) t := by
+    apply agree
     intro j mem
-    have lt := (known j).mp mem
-    simp [σ,Nat.ne_of_lt lt]
+    simp [σ,Nat.ne_of_lt ((known j).mp mem)]
   have drop : (domains b).drop b.parameters =
-      [(.zero,rigid roles "tm"),(q,ofType roles (.var b.parameters) t)] := by
+      [(.zero,rigid roles "tm"),(g,ofType roles (.var b.parameters) t)] := by
     rw [shape]; simp
   unfold domains at drop
   rw [← List.map_drop] at drop
-  have wanted := congrArg (List.map (fun x => (x.1,act σ x.2))) drop
-  rw [List.map_map] at wanted
-  simp only [List.map_cons,List.map_nil,ofType,rigid,act,ty] at wanted
-  simpa only [σ,if_true] using wanted
+  have fields := congrArg (List.map (fun x => (x.1,act σ x.2))) drop
+  rw [List.map_map] at fields
+  simp only [List.map_cons,List.map_nil,ofType,rigid,act,ty] at fields
+  simp only [instanceAt,decl,Option.any,decide_eq_true_eq,(field actual).1,(field actual).2]
+  change ((b.telescope.drop b.parameters).map ((fun x => (x.1,act σ x.2)) ∘
+      (fun x => (x.grade,x.domain))) = _ ∧ _) ↔ _
+  rw [fields]
+  simp [matchesType,σ,value,ofType,rigid,and_left_comm]
+
+-- Select the field at the outer boundary of block i. All projected
+-- blocks have width two and aligned starts, so the enclosing block
+-- supplied by the general segmentation theorem has exactly that start.
+theorem Admitted.slotAt (ok : Admitted p roles gs table Γ)
+    {i : Nat} (hit : Γ[i]? = some a) :
+    ∃ b ∈ p.world, instanceAt b roles gs table i a = true := by
+  have bound := (List.getElem?_eq_some_iff.mp hit).1
+  have parsed := Worlds.accepts_iff.mp ok
+  obtain ⟨pos,block,_,member,valid,lo,hi⟩ :=
+    parsed.covers (i:=2*(Γ.length-1-i)) (by omega) (by omega)
+  obtain ⟨b,mem,rfl⟩ := List.mem_map.mp member
+  change 2*(Γ.length-1-i) < pos + 2 at hi
+  simp only [binding,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at valid
+  have eq : Γ.length - 1 - pos / 2 = i := by omega
+  rw [eq,hit] at valid
+  exact ⟨b,mem,valid.2⟩
+
+-- The table lookup for an absent reference yields an invalid term.
+-- Inverting it at a local variable therefore recovers actual membership.
+private theorem local_read {i : Nat}
+    (ok : interpret (symbols roles table) (box roles table (.var i)) = .var i) :
+    Raw.var i ∈ table := by
+  simp [interpret,symbols,box] at ok
+  cases index : table[table.idxOf (.var i)]? with
+  | none => simp [index] at ok
+  | some term =>
+    simp [index] at ok
+    exact ok ▸ List.mem_of_getElem? index
+
+theorem Admitted.available (ok : Admitted p roles gs table Γ) :
+    ∀ x ∈ locals Γ, x ∈ table := by
+  intro x mem
+  obtain ⟨j,inRange,rfl⟩ := List.mem_map.mp mem
+  have bound : j / 2 < Γ.length := by have := List.mem_range.mp inRange; omega
+  obtain ⟨b,_,checked⟩ := ok.slotAt (List.getElem?_eq_getElem bound)
+  simp only [instanceAt,Option.any_eq_true,Prod.exists,decide_eq_true_eq] at checked
+  obtain ⟨g,t,_,_,_,_,obj,proof⟩ := checked
+  by_cases even : j / 2 * 2 = j
+  · exact even ▸ local_read proof
+  · have odd : object (j / 2) = j := by unfold object; omega
+    exact odd ▸ local_read obj
+
+-- A surplus grade outside the field tape cannot be observed by the
+-- segmentation test. Matching metadata lengths are the only additional
+-- premise needed for this direction.
+theorem Admitted.allows (ok : Admitted p roles gs table Γ) (size : gs.length = Γ.length) :
+    OpenBlocks.allows p roles gs Γ = true := by
+  refine allows_iff.mpr ⟨size,?_⟩
+  intro i g x grade hit
+  obtain ⟨b,mem,checked⟩ := ok.slotAt hit
+  cases decl : schema roles b with
+  | none => simp [instanceAt,decl] at checked
+  | some pair =>
+    obtain ⟨q,t⟩ := pair
+    obtain ⟨rfl,matched,_⟩ := (slot decl grade).mp checked
+    exact admits_iff.mpr ⟨b,mem,t,decl,(matchesType_iff (classified decl).1).mp matched⟩
 
 theorem shape (scope : allows p roles gs Γ = true) : Fits gs Γ := by
   obtain ⟨size,all⟩ := allows_iff.mp scope
@@ -289,7 +343,12 @@ theorem admitted (scope : allows p roles gs Γ = true)
     obtain ⟨g,hit,_⟩ := (shape scope).atIndex h
     obtain ⟨b,mem,t,decl,accepted⟩ := admits_iff.mp ((allows_iff.mp scope).2 i g a hit h)
     have specialized := (matchesType_iff (classified decl).1).mpr accepted
-    exact ⟨b,mem,slot decl hit specialized available h⟩
+    have bound := (List.getElem?_eq_some_iff.mp h).1
+    have localAt (j) (lt : j < 2*Γ.length) : Raw.var j ∈ table :=
+      available _ (List.mem_map.mpr ⟨j,List.mem_range.mpr lt,rfl⟩)
+    exact ⟨b,mem,(slot decl hit).mpr ⟨rfl,specialized,
+      interpret_box (localAt (object i) (by unfold object; omega)),
+      interpret_box (localAt (i*2) (by omega))⟩⟩
   let bind := fun b => binding b roles gs table Γ
   have steps (n) (le : n ≤ Γ.length) : Worlds.Extends (p.world.map bind) 0 (n*2) := by
     induction n with
@@ -305,7 +364,12 @@ theorem admitted (scope : allows p roles gs Γ = true)
         exact ⟨⟨by omega,by omega⟩,by rw [hit]; exact matchAt⟩
       rw [Nat.succ_mul]
       exact .add (bind b) (List.mem_map_of_mem mem) (ih (by omega)) fits
-  exact ⟨Worlds.accepts_iff.mpr (by rw [Nat.zero_add]; exact steps _ (Nat.le_refl _)),atIx⟩
+  exact Worlds.accepts_iff.mpr (by rw [Nat.zero_add]; exact steps _ (Nat.le_refl _))
+
+theorem admitted_iff (size : gs.length = Γ.length) :
+    Admitted p roles gs table Γ ↔
+      allows p roles gs Γ = true ∧ ∀ x ∈ locals Γ, x ∈ table :=
+  ⟨fun h => ⟨h.allows size,h.available⟩,fun h => admitted h.1 h.2⟩
 
 -- The same parameter occurs in each branch of the type. A mismatch
 -- in the codomain cannot be hidden by choosing the domain first.
@@ -318,6 +382,10 @@ private def same := P.app (.app (rigid roleNames "arr") (.var 0)) (.var 0)
 
 #print axioms shape
 #print axioms admitted
+#print axioms Admitted.slotAt
+#print axioms Admitted.available
+#print axioms Admitted.allows
+#print axioms admitted_iff
 #print axioms generic_iff
 #print axioms matchesType_iff
 #print axioms determined
