@@ -1,110 +1,5 @@
 import MethodSelection
-
-/- Contract an application using the indexed evidence itself. Its
-   annotations can survive a prior substitution even when the raw
-   operand no longer occurs at any node of the source graph. -/
-namespace No.EventText.MixedReduct
-open Index IndexEvents Usage
-open Explicit (Raw)
-
-def betaReady : Proof → Bool
-  | .convert _ p => betaReady p
-  | .app _ d _ y => d != .base .nat || (quotedNatural y).isSome
-  | _ => true
-
--- A derived grade-zero argument can have been normalized. Read the
--- written operand for substitution so that its syntax is preserved.
-def betaProof (ks : Roles) (x : Raw) : Proof → Option Proof
-  | .convert a p => (betaProof ks x p).map (.convert a)
-  | p@(.app _ d _ y) =>
-    if d = .base .nat then do appendIndex some (← quotedNatural y) p
-    else appendObject some p
-  | p@(.atNat ..) => do appendIndex some (← readIx ks (← parseIndex x)) p
-  | p => appendParameter some p
-
-private theorem quoted_view {ks t e v} (input : View ks t e) (hit : quotedNatural e = some v) :
-    ∃ y, t = indexRaw y ∧ readIx ks y = some v ∧ ∀ grades, e.flow grades = v.flow grades := by
-  induction input <;> simp [quotedNatural] at hit
-  case natural read => subst v; exact ⟨_,rfl,read,fun _ => rfl⟩
-  case convert ih =>
-    obtain ⟨y,rfl,read,same⟩ := ih hit
-    exact ⟨y,rfl,read,same⟩
-
-private abbrev Fits (ks : Roles) :=
-  Proof.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index)
-
-theorem beta_view {ks body x e objects grades goal}
-    (ready : betaReady e) (view : View ks (.app (.lam body) x) e)
-    (ok : Index.check objects goal e) (fit : Fits ks e) :
-    ∃ u, betaProof ks x e = some u ∧ View ks (Eliminators.instantiate [x] 0 body) u ∧
-      Index.check objects goal u ∧ Fits ks u ∧ Simulates (e.flow grades) (u.flow grades) := by
-  generalize src : Raw.app (.lam body) x = t at view
-  induction view generalizing goal
-  case natural t => rename_i raw _; cases raw <;> cases src
-  case convert a _ ih =>
-    simp only [Index.check,Fits,Proof.fitsIn,Bool.and_eq_true] at ok fit
-    obtain ⟨u,done,raw,typed,bounds,use⟩ := ih ready ok.2 fit.2 src
-    exact ⟨_,by rw [betaProof,done]; rfl,.convert raw,
-      Bool.and_eq_true_iff.mpr ⟨ok.1,typed⟩,Bool.and_eq_true_iff.mpr ⟨fit.1,bounds⟩,use⟩
-  all_goals cases src
-  case app =>
-    rename_i ks f y q d fn _ operand _
-    simp only [Index.check,Fits,Proof.fitsIn,Bool.and_eq_true] at ok fit
-    by_cases nat : d = .base .nat
-    · subst d
-      have present : (quotedNatural y).isSome := by simpa [betaReady] using ready
-      obtain ⟨v,hit⟩ := Option.isSome_iff_exists.mp present
-      obtain ⟨_,rfl,read,same⟩ := quoted_view operand hit
-      rw [arrow,if_pos rfl] at ok
-      obtain ⟨z,done,raw,typed,bounds,use⟩ :=
-        next_valid (goal:=goal) (tag:=none) (grades:=grades) read fn ok.1 fit.1.2 rfl
-      refine ⟨z,?_,raw,typed,bounds,?_⟩
-      · rw [betaProof,if_pos rfl,hit]
-        exact done
-      · rw [Proof.flow,same]
-        exact use
-    · rw [arrow,if_neg nat] at ok
-      obtain ⟨z,done,raw,typed,bounds,use⟩ :=
-        object_valid (grades:=grades) nat fn operand ok.1 ok.2 fit.1.2 fit.2 fit.1.1
-      exact ⟨z,by rw [betaProof,if_neg nat]; exact done,raw,typed,bounds,use⟩
-  case atNat =>
-    rename_i ks f written u v q b read same fn _
-    simp only [Index.check,Fits,Proof.fitsIn,Bool.and_eq_true,decide_eq_true_eq] at ok fit
-    obtain ⟨rfl,checked⟩ := ok
-    have eq : u.normal = v.normal := same.elim (congrArg Ix.normal) And.right
-    obtain ⟨z,done,raw,typed,bounds,use⟩ := next_valid
-      (goal:=normal (inst b v)) (tag:=some b) (grades:=grades) read fn checked fit.1.2
-      ⟨rfl,(inst_congr rfl eq).symm,fit.1.1⟩
-    refine ⟨z,?_,raw,typed,bounds,?_⟩
-    · rw [betaProof,show parseIndex (indexRaw written) = some written from parseIndex_iff.mpr rfl]
-      simpa only [Option.bind_eq_bind,Option.bind_some,read] using done
-    · rcases same with rfl | ⟨rfl,_⟩
-      · exact use
-      · intro budget residual paid
-        apply use
-        simpa [Proof.flow,Quantitative.arg,run] using paid
-  case atTy =>
-    rename_i ks f a b fn _ _
-    simp only [Index.check,Fits,Proof.fitsIn,Bool.and_eq_true,decide_eq_true_eq] at ok fit
-    obtain ⟨rfl,checked⟩ := ok
-    obtain ⟨z,done,raw,typed,bounds,same⟩ := specialize_at (x:=x) (grades:=grades)
-      (k:=.typeVar) (w:=0) (View.binder fn) checked fit.2 fit.1.1 fit.1.2 rfl
-    rw [TypeSubst.type_zero] at typed
-    exact ⟨z,by simp only [betaProof,appendParameter,Option.bind_some]; exact done,raw,typed,bounds,
-      Simulates.of_eq (congrArg run same)⟩
-  case atMotive =>
-    rename_i ks f k p b fn _ _
-    simp only [Index.check,Fits,Proof.fitsIn,Bool.and_eq_true,decide_eq_true_eq] at ok fit
-    obtain ⟨⟨rfl,width⟩,checked⟩ := ok
-    obtain ⟨z,done,raw,typed,bounds,same⟩ := specialize_at (x:=x) (grades:=grades)
-      (k:=.motive) (View.binder fn) checked fit.2 fit.1.1 fit.1.2 rfl
-    rw [TypeSubst.motive_zero _ width] at typed
-    exact ⟨z,by simp only [betaProof,appendParameter,width,if_true,Option.bind_some]; exact done,
-      raw,typed,bounds,Simulates.of_eq (congrArg run same)⟩
-
-#print axioms beta_view
-
-end No.EventText.MixedReduct
+import HeadMotion
 
 /- A selected handler can put a lambda from one of its fields in
    function position. Contract that newly exposed application where
@@ -116,39 +11,6 @@ open Explicit (Raw)
 open Eliminators (apps instantiate)
 
 namespace MixedReduct
-
--- A substituted type argument need not have a graph node. Here a
--- natural proof must still be readable as an arithmetic expression.
-def resumable (env : Layout) (x : Raw) : Bool :=
-  ((parseIndex x).bind (readIx env.roles)).isSome ||
-    erasedField env.roles x || (stableShape env x).knownObject
-
-private theorem can_beta {env : Layout} {objects : List Ty} {x b e goal}
-    (allowed : resumable env x) (slots : objects.map shape = env.slots)
-    (src : View env.roles (.app (.lam b) x) e) (ok : Index.check objects goal e) :
-    betaReady e := by
-  obtain ⟨ks,slots'⟩ := env
-  obtain rfl : objects.map shape = slots' := slots
-  change View ks (.app (.lam b) x) e at src
-  generalize raw : Raw.app (.lam b) x = t at src
-  induction src generalizing goal
-  case natural => rfl
-  case convert ih => exact ih (Bool.and_eq_true_iff.mp ok).2 allowed raw
-  all_goals cases raw
-  all_goals try rfl
-  case app =>
-    rename_i inner fn arg q d head _ operand _
-    by_cases nat : d = .base .nat
-    · subst d
-      simp only [resumable,Bool.or_eq_true] at allowed
-      rcases allowed with (ix|erased)|obj
-      · obtain ⟨_,hit⟩ := Option.isSome_iff_exists.mp ix
-        obtain ⟨_,parsed,read⟩ := Option.bind_eq_some_iff.mp hit
-        obtain rfl := parseIndex_iff.mp parsed
-        simp [betaReady,View.quoted operand read]
-      · exact (erased_not_term erased operand).elim
-      · exact (Shape.excludes_nat (View.stable operand (Bool.and_eq_true_iff.mp ok).2) obj rfl).elim
-    · simp [betaReady,nat]
 
 def resumeAction (env : Layout) (rest : List Raw) (vs : List Field) (x : Raw) (e : Proof) :=
   ((rest.map Demand.arg).reverse.foldr frame (applyInputs vs) e).bind (betaProof env.roles x)
@@ -186,11 +48,8 @@ theorem verified_resume {s dag g n fs goal objects env xs vs rest b y x e}
   rw [show Demand.plug frames (instantiate xs.reverse 0 b) = .app (.lam y) x from
     (Demand.plug_args _ _).trans exposed] at step
   intro ctx gs ty p slots view check fit
-  obtain ⟨u,done,before,typed,valid,used⟩ := step (grades:=gs) slots view check fit
-  obtain ⟨v,hit,after,typed',valid',paid⟩ :=
-    beta_view (grades:=gs) (can_beta allowed slots before typed) before typed valid
-  exact ⟨v,by rw [resumeAction,done,Option.bind_some]; exact hit,after,typed',valid',
-    Simulates.trans used paid⟩
+  exact follow (step (objects:=ctx) (grades:=gs)) (Motion.beta allowed y ctx gs)
+    slots view check fit
 
 #print axioms verified_resume
 end MixedReduct

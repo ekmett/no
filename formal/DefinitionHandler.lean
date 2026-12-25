@@ -14,18 +14,32 @@ variable {real raw source dag bodySource bodyDag method after : String}
 
 deriving instance DecidableEq for Demand.Focus
 
-structure Activation (d : Declaration real raw source dag bodySource bodyDag)
-    (method after : String) where
+-- Read the immediate dispatch before deciding which reductions
+-- expose the definition, or which new call follows the method.
+structure Dispatch (d : Declaration real raw source dag bodySource bodyDag)
+    (method : String) where
   n : Nat
   site : Demand.Focus
   graph : Graph
   node : Nat
-  next : Window d after (atSite n site selectMethod)
   demanded : d.caller.state.graph.focus d.caller.header = some (n,site)
   original : d.actual.focus d.caller.header = some (n,site)
   parsed : readDefinition d.caller.header d.name d.slot method = some (graph,node)
   payload : graph.expand 256 node = some d.callee.term
   observed : graph.expand 256 graph.root = some (atSite n site)
+
+def dispatch (d : Declaration real raw source dag bodySource bodyDag)
+    (method : String) : Option (Dispatch d method) := do
+  let ⟨(n,site),hit⟩ ← (d.caller.state.graph.focus d.caller.header).attach
+  let ⟨(g,i),parsed⟩ ← (readDefinition d.caller.header d.name d.slot method).attach
+  if ok : d.actual.focus d.caller.header = some (n,site) ∧
+      g.expand 256 i = some d.callee.term ∧ g.expand 256 g.root = some (atSite n site) then
+    return ⟨n,site,g,i,hit,ok.1,parsed,ok.2.1,ok.2.2⟩
+  else failure
+
+structure Activation (d : Declaration real raw source dag bodySource bodyDag)
+    (method after : String) extends Dispatch d method where
+  next : Window d after (atSite n site selectMethod)
   projects : atSite n site ≠ atSite n site selectMethod
   depth : n = next.n
   context : site.frames = frames next.site next.fn next.handlers
@@ -34,16 +48,14 @@ structure Activation (d : Declaration real raw source dag bodySource bodyDag)
 
 def activation (d : Declaration real raw source dag bodySource bodyDag)
     (method after : String) : Option (Activation d method after) := do
-  let ⟨(n,site),hit⟩ ← (d.caller.state.graph.focus d.caller.header).attach
-  let ⟨(g,i),parsed⟩ ← (readDefinition d.caller.header d.name d.slot method).attach
-  let chosen := atSite n site selectMethod
+  let start ← dispatch d method
+  let chosen := atSite start.n start.site selectMethod
   let w ← window d after chosen
-  if ok : d.actual.focus d.caller.header = some (n,site) ∧
-      g.expand 256 i = some d.callee.term ∧ g.expand 256 g.root = some (atSite n site) ∧
-      atSite n site ≠ chosen ∧ n = w.n ∧ site.frames = frames w.site w.fn w.handlers ∧
-      selectMethod site.method = apps (.atom (objectKey d.slot)) (w.front ++ w.rest) then
-    let ⟨original,payload,observed,pick,depth,context,head⟩ := ok
-    return ⟨n,site,g,i,w,hit,original,parsed,payload,observed,pick,depth,context,head⟩
+  if ok : atSite start.n start.site ≠ chosen ∧ start.n = w.n ∧
+      start.site.frames = frames w.site w.fn w.handlers ∧
+      selectMethod start.site.method = apps (.atom (objectKey d.slot)) (w.front ++ w.rest) then
+    let ⟨pick,depth,context,head⟩ := ok
+    return ⟨start,w,pick,depth,context,head⟩
   else failure
 
 end Delta
@@ -57,8 +69,21 @@ namespace Delta
 variable {real raw source dag bodySource bodyDag method after : String}
   {d : Declaration real raw source dag bodySource bodyDag}
 
-def Activation.reached (a : Activation d method after) :=
+def Dispatch.reached (a : Dispatch d method) :=
   closeLams a.n (Demand.plug a.site.frames a.site.reached)
+
+theorem Dispatch.fired (a : Dispatch d method) {tape record}
+    (link : EventProof.linkText dag source tape record = true) :
+    ∃ op j, EventProof.interpret d.caller.header dag = some j ∧
+      Demanded d.caller.header d.caller.state.graph op a.reached (atSite a.n a.site) ∧
+      TypedReduct d.caller.state.graph j (atSite a.n a.site) := by
+  obtain ⟨h,g,j,src,graph,built,_,run⟩ := linked_demand link
+  cases Option.some.inj (src.symm.trans d.caller.parsed)
+  cases Option.some.inj (graph.symm.trans d.caller.model.1)
+  have first : d.caller.state.graph.demandStep d.caller.header =
+      some (a.reached,atSite a.n a.site) := by rw [Graph.demandStep,a.demanded]; rfl
+  obtain ⟨_,op,demand,_,typed⟩ := (run _ _).mp first
+  exact ⟨op,j,built,demand,typed⟩
 
 private theorem Activation.dispatch (a : Activation d method after) {tape record}
     (link : EventProof.linkText dag source tape record = true) :
@@ -67,14 +92,9 @@ private theorem Activation.dispatch (a : Activation d method after) {tape record
       SelectedAt d.caller.header d.caller.state.graph op a.reached
         (atSite a.n a.site) (atSite a.n a.site selectMethod) ∧
       TypedReduct d.caller.state.graph j (atSite a.n a.site selectMethod) := by
-  obtain ⟨h,g,j,src,graph,built,_,run⟩ := linked_demand link
-  cases Option.some.inj (src.symm.trans d.caller.parsed)
-  cases Option.some.inj (graph.symm.trans d.caller.model.1)
-  have first : d.caller.state.graph.demandStep d.caller.header =
-      some (a.reached,atSite a.n a.site) := by rw [Graph.demandStep,a.demanded]; rfl
+  obtain ⟨op,j,built,demand,typed⟩ := a.fired link
   have second : d.caller.state.graph.demandStep d.caller.header selectMethod =
       some (a.reached,atSite a.n a.site selectMethod) := by rw [Graph.demandStep,a.demanded]; rfl
-  obtain ⟨_,op,demand,_,typed⟩ := (run _ _).mp first
   obtain ⟨picked,_,arm⟩ := demand.select d.caller.model.1 typed second a.projects
   exact ⟨op,j,built,demand,picked,arm⟩
 
@@ -105,7 +125,7 @@ theorem session_prior {inner outer : Operator} {key entry}
     | simple => exact old
     | projected => exact projected_prior _ old
 
-private theorem Window.agree {input} (w : Window d after input)
+theorem Target.agree (w : Target d after)
     {first second : Operator} (inner : first.Registered d.caller.header d.caller.state.graph)
     (outer : second.Registered d.caller.header w.graph) (same : first.slot = second.slot) :
     (first.owner.family,first.mode) = (second.owner.family,second.mode) := by
@@ -132,7 +152,7 @@ private theorem Window.agree {input} (w : Window d after input)
       cases same_residual_projection d.caller.model.1 inner.2.1 w.parsed outer.2.1 same
       rfl
 
-private theorem Window.active {input} (w : Window d after input)
+theorem Target.active (w : Target d after)
     {first second : Operator} (inner : first.Registered d.caller.header d.caller.state.graph)
     (outer : second.Registered d.caller.header w.graph) :
     (session d first second).elim (objectKey second.slot) =
@@ -145,13 +165,11 @@ private theorem Window.active {input} (w : Window d after input)
 
 #print axioms session_prior
 
-private theorem act_at {op : Operator} {mid immediate chosen}
-    (pick : SelectedAt d.caller.header d.caller.state.graph op mid immediate chosen)
-    {env : Prefix}
+theorem demanded_at {op : Operator} {mid method : Raw} {env : Prefix}
+    (demand : Demanded d.caller.header d.caller.state.graph op mid method)
     (active : env.elim (objectKey op.slot) = some (op.owner.family,op.mode)) :
-    ∃ exact, CaseReduction env d.caller.term exact immediate ∧
-      Forward env immediate chosen := by
-  obtain ⟨n,fs,t,arm,raw,subject,call,_,origin,exp,visit,rfl,rfl,rfl,selected,_⟩ := pick
+    ∃ exact, CaseReduction env d.caller.term exact method := by
+  obtain ⟨_,_,_,n,fs,_,_,call,_,_,_,origin,exp,rfl,rfl,visit,_⟩ := demand
   have started : Forward env d.caller.term (closeLams n (Demand.plug fs call)) := by
     rw [Option.some.inj (d.caller.expanded.symm.trans exp)]
     exact close_forward (.trans (origin.forward env) (Demand.map_forward (visit.forward env) fs)) n
@@ -159,7 +177,12 @@ private theorem act_at {op : Operator} {mid immediate chosen}
   rw [Operator.fire_eq] at enabled
   obtain ⟨exact,step⟩ := converted_forward active enabled
   obtain ⟨⟨target,left,right⟩,method⟩ := (Demand.reduction step fs).close n
-  refine ⟨_,⟨⟨_,.trans started left,right⟩,method⟩,?_⟩
+  exact ⟨_,⟨_,.trans started left,right⟩,method⟩
+
+private theorem selected_at {op : Operator} {mid immediate chosen}
+    (pick : SelectedAt d.caller.header d.caller.state.graph op mid immediate chosen)
+    (env : Prefix) : Forward env immediate chosen := by
+  obtain ⟨n,fs,t,arm,_,_,_,_,_,_,_,_,rfl,rfl,selected,_⟩ := pick
   apply close_forward
   apply Demand.map_forward
   have fields := Demand.map_forward (selected.forward env) ((spine t).2.map Demand.arg).reverse
@@ -203,7 +226,8 @@ theorem Activation.checked (a : Activation d method after) {tape record bodyTape
       some (op.owner.family,op.mode) := by simp [session]
   have bound : (session d op outer).body (objectKey d.slot) = some d.callee.term := by
     simp [session,Declaration.install]
-  obtain ⟨exact,first,arm⟩ := act_at picked enabled
+  obtain ⟨exact,first⟩ := demanded_at demand enabled
+  have arm := selected_at picked (session d op outer)
   have last := a.next.forward_at bound
   exact ⟨(readDefinition_unique a.parsed).2,op,outer,proof,exact,demand,picked,input,ok,paid,verified,
     reg,principal,enabled,a.next.active demand.1 reg,bound,d.ordered outer,first,arm,last,
@@ -223,6 +247,9 @@ theorem observed_handler {real raw source dag bodySource bodyDag method after ta
   obtain ⟨a,_⟩ := Option.isSome_iff_exists.mp seen
   exact ⟨d,a,a.checked caller body⟩
 
+#print axioms Delta.Dispatch.fired
+#print axioms Delta.Target.active
+#print axioms Delta.demanded_at
 #print axioms Delta.Activation.checked
 #print axioms observed_handler
 end No.EventText

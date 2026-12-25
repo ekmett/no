@@ -238,9 +238,11 @@ reaches a constructor by substituting the caller's fields into a
 separately checked body. When an inner case selects that definition
 as its handler, [the composed step](formal/DefinitionHandler.lean)
 uses one registry for both cases and the same definition after graph
-addresses change. Extend this to longer chains, support subject-dependent
-motives and mixed type and natural telescopes, and prove evaluator
-refinement.
+addresses change. [Weak-head replay](formal/WeakCase.lean) computes
+successive projections, substitutions and unfoldings. Each prefix
+preserves the caller's type and resource run. Extend replay to a
+further data dispatch, support subject-dependent motives and mixed
+type and natural telescopes, and prove evaluator refinement.
 
 The [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).

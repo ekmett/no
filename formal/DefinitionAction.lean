@@ -1,4 +1,4 @@
-import MixedMethod
+import HeadMotion
 
 /- Open a checked definition once at a demanded application. A body
    checked in the global signature is moved under the caller's actual
@@ -62,30 +62,32 @@ private theorem Definition.installed (d : Definition objects slot body e)
       simp [ne,Index.use]
       exact ih.free _
 
-private theorem spine_origin {xs t u} (read : Spine g Γ slot xs t u) (empty : xs = []) :
-    Γ.lookup slot = some t ∧ u = .skip := by
-  cases read with
-  | start hit => exact ⟨hit,rfl⟩
-  | push => simp at empty
+-- A prior substitution may have wrapped the head in checked
+-- conversions. Keep their source annotations at exactly this site.
+def replaceGlobal (ks : Roles) (e : Proof) :=
+  keepConversions (fun _ => some (underRoles ks e))
 
-def replaceGlobal (ks : Roles) (e : Proof) : Proof → Option Proof :=
-  fun _ => some (underRoles ks e)
-
-private theorem Definition.openAt {env : Layout} {ctx gs}
-    (graph : readGraph h dag = some g)
+theorem Definition.openAt {env : Layout} {ctx gs}
     (d : Definition objects slot body e)
     (path : Extension ⟨[],objects,Index.signature objects⟩ ⟨env.roles,ctx,gs⟩) :
-    LocalAction g env (.atom (objectKey slot)) body (replaceGlobal env.roles e) ctx gs := by
-  intro goal p _ rep ok fit
+    Motion env (.atom (objectKey slot)) body (replaceGlobal env.roles e) ctx gs := by
+  unfold replaceGlobal
+  apply Motion.conversions
+  intro goal p _ view ok fit bare
   have ready := d.installed path
   obtain ⟨a,decl,checked⟩ := ready.typed
-  cases rep with
-  | source exp read =>
-    obtain ⟨hit,paid⟩ := spine_origin (from_graph (xs:=[]) graph ready.free read ok fit exp) rfl
-    obtain rfl := Option.some.inj (decl.symm.trans hit)
+  generalize key : Raw.atom (objectKey slot) = t at view
+  cases view
+  case natural => rename_i written _ _; cases written <;> cases key
+  case convert => exact (bare _ _ rfl).elim
+  case global i =>
+    obtain rfl : slot = i := by simp [objectKey] at key; omega
+    obtain rfl := Option.some.inj (decl.symm.trans (of_decide_eq_true ok))
     refine ⟨_,rfl,ready.read,checked,ready.scope,Simulates.of_eq ?_⟩
-    rw [paid]
-    exact ready.unused.run_eq .skip
+    have hit := ready.free 0
+    change _ = run (Index.use .proof gs (env.roles.count .proof+slot) 0)
+    exact ready.unused.run_eq (by rw [hit]; exact .skip)
+  all_goals contradiction
 
 def specializeDefinition (ks : Roles) (e : Proof) (vs : List Field) (rest : List Raw) :=
   (rest.map Demand.arg).reverse.foldr frame (applyFrom (replaceGlobal ks e) vs)
@@ -108,7 +110,7 @@ theorem Definition.consume {env : Layout} {ctx gs b xs vs}
     | cons x xs => exact MixedReduct.active xs active
   have head : LocalAction g env (apps (.atom (objectKey slot)) xs)
       (instantiate xs.reverse 0 b) (applyFrom (replaceGlobal env.roles e) vs) ctx gs :=
-    consume_from graph read (fun _ => active) (d.openAt graph path)
+    consume_from graph read (fun _ => active) (Motion.start graph (d.openAt path))
   rw [show apps (.atom (objectKey slot)) (xs ++ rest) =
         Demand.plug (rest.map Demand.arg).reverse (apps (.atom (objectKey slot)) xs) by
         rw [Demand.plug_args]; simp [apps,List.foldl_append],
@@ -140,6 +142,6 @@ theorem verified_definition {env : Layout} {b xs vs n rest fs t goal}
 
 #print axioms verified_definition
 
-#print axioms Definition.installed
+#print axioms Definition.openAt
 #print axioms Definition.consume
 end No.EventText.MixedReduct

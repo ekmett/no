@@ -55,12 +55,49 @@ private theorem shifted {Γ : List Ty} {slots} (matchSlots : Γ.map shape = slot
     (ν τ κ) : (Γ.map (renAll ν τ κ)).map shape = slots := by
   simp [List.map_map,Function.comp_def,shape_ren,matchSlots]
 
-abbrev LocalAction (g : Graph) (env : Layout) (x y : Raw) (act : Proof → Option Proof)
+abbrev Transform (src : Proof → Prop) (env : Layout) (y : Raw) (act : Proof → Option Proof)
     (objects : List Ty) (grades : Grades) :=
   ∀ {a p}, objects.map shape = env.slots →
-    Evidence g env.roles x p → Index.check objects a p → Scoped env.roles p →
+    src p → Index.check objects a p → Scoped env.roles p →
     ∃ q, act p = some q ∧ View env.roles y q ∧ Index.check objects a q ∧ Scoped env.roles q ∧
       Simulates (p.flow grades) (q.flow grades)
+
+-- Start at an operand backed by the input graph. A following motion
+-- needs only the readback established by the previous transformation.
+abbrev LocalAction (g : Graph) (env : Layout) (x y : Raw) :=
+  Transform (fun p => Evidence g env.roles x p) env y
+
+abbrev Motion (env : Layout) (x y : Raw) := Transform (View env.roles x) env y
+
+def keepConversions (act : Proof → Option Proof) : Proof → Option Proof
+  | .convert a p => (keepConversions act p).map (.convert a)
+  | p => act p
+
+section
+variable {env : Layout} {x y z : Raw} {first next : Proof → Option Proof}
+  {objects : List Ty} {grades : Grades}
+
+theorem Motion.refl (env x objects grades) : Motion env x x some objects grades := by
+  intro a p _ v ok fits
+  exact ⟨p,rfl,v,ok,fits,Simulates.refl _⟩
+
+theorem follow {src : Proof → Prop} (h : Transform src env y first objects grades)
+    (k : Motion env y z next objects grades) :
+    Transform src env z (fun p => (first p).bind next) objects grades := by
+  intro a p slots v ok fits
+  obtain ⟨q,begin,v1,ok1,fit1,used⟩ := h slots v ok fits
+  obtain ⟨r,finish,v2,ok2,fit2,paid⟩ := k slots v1 ok1 fit1
+  exact ⟨_,Option.bind_eq_some_iff.mpr ⟨_,begin,finish⟩,v2,ok2,fit2,Simulates.trans used paid⟩
+
+theorem Motion.start {h dag g} (graph : readGraph h dag = some g)
+    (k : Motion env x y first objects grades) :
+    LocalAction g env x y first objects grades := by
+  intro a p slots v ok fits
+  exact k slots (v.view graph) ok fits
+
+#print axioms follow
+#print axioms Motion.start
+end
 
 abbrev Action (g : Graph) (env : Layout) (x y : Raw) (act : Proof → Option Proof) :=
   ∀ {objects grades}, LocalAction g env x y act objects grades

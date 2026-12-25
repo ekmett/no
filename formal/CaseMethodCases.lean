@@ -1,4 +1,5 @@
 import DefinitionHandler
+import WeakCase
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -247,6 +248,21 @@ private def reject (h : EventText.Header) (observe : String → Bool) : Reader S
   guard (!observe other)
   return other
 
+private def declaredTerms {real raw source dag bodySource bodyDag : String}
+    (d : EventText.Delta.Declaration real raw source dag bodySource bodyDag)
+    (text : String) : Reader (No.Explicit.Raw × No.Explicit.Raw) := do
+  let (g,k) ← liftM (EventText.readDefinition d.caller.header d.name d.slot text)
+  return (← liftM (g.expand 256 g.root),← liftM (g.expand 256 k))
+
+-- The same expanded result can hide two different definitions.
+private def changedDeclaration {real raw source dag bodySource bodyDag : String}
+    (d : EventText.Delta.Declaration real raw source dag bodySource bodyDag)
+    (original changed : String) : Reader No.Explicit.Raw := do
+  let (term,payload) ← declaredTerms d original
+  let (same,other) ← declaredTerms d changed
+  guard (term = same ∧ payload = d.callee.term ∧ payload ≠ other)
+  return term
+
 -- Each changed definition also has a real Rust observation, a linked
 -- body and the same caller. Crossing the two distinguishes equality
 -- of the declaration from merely having the right type.
@@ -284,29 +300,52 @@ private def checkDefinition (selected retained : Bool)
   guard (!seen real raw circular reached)
   let _ ← reject h (seen real raw body)
   let d ← liftM (EventText.Delta.declaration real raw src dag bodySource body)
-  let read (text : String) : Reader (No.Explicit.Raw × No.Explicit.Raw) := do
-    let (g,k) ← liftM (EventText.readDefinition h d.name d.slot text)
-    return (← liftM (g.expand 256 g.root),← liftM (g.expand 256 k))
-  -- The same expanded result can hide two different definitions.
-  let cross (original changed : String) : Reader No.Explicit.Raw := do
-    let (term,payload) ← read original
-    let (same,otherBody) ← read changed
-    guard (term = same ∧ payload = d.callee.term ∧ payload ≠ otherBody)
-    return term
   if let some step := method then
     let some different := otherMethod | failure
-    let term ← cross step different
+    let term ← changedDeclaration d step different
     guard (!observe dag real raw body otherMethod reached)
     let wrong ← graph
-    let (opposite,payload) ← read wrong
+    let (opposite,payload) ← declaredTerms d wrong
     guard (term ≠ opposite ∧ payload = d.callee.term)
     guard (!observe dag real raw body (some wrong) reached)
   if retained then
     let forged ← graph
-    let term ← cross reached forged
+    let term ← changedDeclaration d reached forged
     guard (!seen real raw body forged)
     let dropped ← reject h (seen real raw body)
     guard (h.expandGraph dropped = some term)
+  return ()
+
+-- A supplied higher-order field can itself reduce before unfolding
+-- the definition. Only the original caller and its body are linked.
+private def checkWeak (n : Nat) (h : EventText.Header) (src dag rows : String) : Reader Unit := do
+  guard (n ≤ 256)
+  liftM (checkRows src dag rows)
+  let bodySource ← takeBlock
+  let body ← graph
+  liftM (checkRows bodySource body (← graph))
+  let real ← takeBlock
+  let raw ← graph
+  let method ← graph
+  let steps ← (List.range n).mapM fun _ => do
+    let action ← takeBlock
+    return (action,← graph)
+  let reached ← graph
+  let observe := EventText.observesWeak real raw src dag bodySource body method
+  guard (observe steps reached)
+  -- Swapping adjacent beta residuals preserves the entire label
+  -- sequence and endpoint. Removing one also preserves the endpoint.
+  let first :: x :: y :: tail := steps | failure
+  guard (x.1 = "beta" ∧ x.1 = y.1 ∧ x.2 ≠ y.2 ∧ tail ≠ [])
+  guard (!observe (first :: y :: x :: tail) reached)
+  guard (!observe (first :: y :: tail) reached)
+  let tag := if first.1 == "proj" then "beta" else "proj"
+  guard (!observe ((tag,first.2) :: x :: y :: tail) reached)
+  let forged ← graph
+  let d ← liftM (EventText.Delta.declaration real raw src dag bodySource body)
+  let _ ← changedDeclaration d first.2 forged
+  guard (!observe ((first.1,forged) :: x :: y :: tail) reached)
+  let _ ← reject h (observe steps)
   return ()
 
 private def comparison : Reader Nat := do
@@ -326,6 +365,7 @@ private def comparison : Reader Nat := do
       let changed ← reject h observe
       more changed
   match kind with
+  | "weak" => checkWeak n h src dag rows
   | "delta" | "retained" | "handler" | "handler-retained" =>
     let selected := kind == "handler" || kind == "handler-retained"
     let retained := kind == "retained" || kind == "handler-retained"

@@ -102,7 +102,6 @@ def declaration (real raw source dag bodySource bodyDag : String) :
 
 #print axioms Input.checked
 
-
 variable {d : Declaration real raw source dag bodySource bodyDag}
 
 private theorem lift_fixed {t : Raw} {cut : Nat}
@@ -148,50 +147,75 @@ private def follow : List Demand → Raw → Option Raw
 def frames (site : Demand.Focus) (fn h : Raw) :=
   site.frames ++ [.arg h,.subject fn]
 
-structure Window (d : Declaration real raw source dag bodySource bodyDag) (after : String) (input : Raw := d.caller.term) where
+-- Every later observation must preserve the declaration if it
+-- still occurs. An intermediate graph need not expose a new case.
+structure Residual (d : Declaration real raw source dag bodySource bodyDag) (text : String) where
   graph : Graph
+  node : Option Nat
+  parsed : readResidual d.caller.header d.name d.slot text = some (graph,node)
+  matchesBody : node.all (fun i => graph.expand 256 i == some d.callee.term)
+
+def residual (d : Declaration real raw source dag bodySource bodyDag) (text : String) :
+    Option (Residual d text) := do
+  let ⟨(graph,node),parsed⟩ ← (readResidual d.caller.header d.name d.slot text).attach
+  if same : node.all (fun i => graph.expand 256 i == some d.callee.term) then
+    return ⟨graph,node,parsed,same⟩
+  else failure
+
+-- The destination additionally fixes the complete waiting call and
+-- its lexical environment. Each reduction path supplies its own subject.
+structure Target (d : Declaration real raw source dag bodySource bodyDag) (after : String)
+    extends Residual d after where
   n : Nat
   site : Demand.Focus
   fn : Raw
   handlers : Raw
   env : Layout
-  front : List Raw
-  rest : List Raw
-  body : Raw
-  node : Option Nat
-  parsed : readResidual d.caller.header d.name d.slot after = some (graph,node)
-  matchesBody : node.all (fun i => graph.expand 256 i == some d.callee.term)
+  subject : Raw
   tracked : graph.focus d.caller.header = some (n,site)
   reached : graph.expand 256 graph.root = some (closeLams n (Demand.plug site.frames site.reached))
   layoutAt : bodyLayout n (layout d.caller.state.globals) d.caller.state.goal = some env
+  instanceOf : site.reached = .app (.app fn subject) handlers
+
+def target (d : Declaration real raw source dag bodySource bodyDag) (after : String) :
+    Option (Target d after) := do
+  let dst ← residual d after
+  let ⟨(n,site),tracked⟩ ← (dst.graph.focus d.caller.header).attach
+  match shape : site.reached with
+  | .app (.app fn subject) handlers =>
+    let ⟨env,inside⟩ ← (bodyLayout n (layout d.caller.state.globals) d.caller.state.goal).attach
+    if reached : dst.graph.expand 256 dst.graph.root =
+        some (closeLams n (Demand.plug site.frames site.reached)) then
+      return ⟨dst,n,site,fn,handlers,env,subject,tracked,reached,inside,shape⟩
+    else failure
+  | _ => failure
+
+structure Window (d : Declaration real raw source dag bodySource bodyDag) (after : String)
+    (input : Raw := d.caller.term) extends Target d after where
+  front : List Raw
+  rest : List Raw
+  body : Raw
   before : input = closeLams n (Demand.plug (frames site fn handlers)
       (apps (.atom (objectKey d.slot)) (front ++ rest)))
   defn : d.callee.term = closeLams front.length body
   operands : ∃ vs, Inputs env front vs ∧ Stopped env (outerDepth d.callee.term) front rest
-  instanceOf : site.reached = .app (.app fn (apps (instantiate front.reverse 0 body) rest)) handlers
+  value : subject = apps (instantiate front.reverse 0 body) rest
 
 def window (d : Declaration real raw source dag bodySource bodyDag) (after : String)
     (input : Raw := d.caller.term) : Option (Window d after input) := do
-  let ⟨(graph,node),parsed⟩ ← (readResidual d.caller.header d.name d.slot after).attach
-  let ⟨(n,site),tracked⟩ ← (graph.focus d.caller.header).attach
-  let .app (.app fn _) handlers := site.reached | failure
-  let ⟨env,inside⟩ ← (bodyLayout n (layout d.caller.state.globals) d.caller.state.goal).attach
-  let ctx := frames site fn handlers
-  let call ← follow ctx (← strip n input)
+  let dst ← target d after
+  let ctx := frames dst.site dst.fn dst.handlers
+  let call ← follow ctx (← strip dst.n input)
   let args := (Eliminators.spine call).2
-  let fields := visiblePrefix env (outerDepth d.callee.term) args
+  let fields := visiblePrefix dst.env (outerDepth d.callee.term) args
   let ⟨body,head⟩ ← (strip fields.1.length d.callee.term).attach
   guard (CoreReduct.fitsFields body fields.1 fields.2)
-  if ok : node.all (fun i => graph.expand 256 i == some d.callee.term) ∧
-      graph.expand 256 graph.root = some (closeLams n (Demand.plug site.frames site.reached)) ∧
-      input = closeLams n (Demand.plug ctx (apps (.atom (objectKey d.slot)) args)) ∧
-      site.reached = .app (.app fn (apps (instantiate fields.1.reverse 0 body) fields.2)) handlers then
-    let ⟨matched,reached,before,result⟩ := ok
-    have valid := visiblePrefix_ok env (outerDepth d.callee.term) args
-    return ⟨graph,n,site,fn,handlers,env,fields.1,fields.2,body,node,parsed,matched,
-      tracked,reached,inside,
-      by rw [← show args = fields.1 ++ fields.2 from valid.1]; exact before,
-      strip_exact head,valid.2,result⟩
+  if ok : input = closeLams dst.n (Demand.plug ctx (apps (.atom (objectKey d.slot)) args)) ∧
+      dst.subject = apps (instantiate fields.1.reverse 0 body) fields.2 then
+    have valid := visiblePrefix_ok dst.env (outerDepth d.callee.term) args
+    return ⟨dst,fields.1,fields.2,body,
+      by rw [← show args = fields.1 ++ fields.2 from valid.1]; exact ok.1,
+      strip_exact head,valid.2,ok.2⟩
   else failure
 
 end Delta
@@ -222,14 +246,20 @@ theorem Declaration.ordered (d : Declaration real raw source dag bodySource body
 
 variable {input : Raw}
 
-def Window.result (w : Window d after input) :=
+def Target.result (w : Target d after) :=
   closeLams w.n (Demand.plug w.site.frames w.site.reached)
+
+theorem Target.rebuild (w : Target d after) :
+    w.result = closeLams w.n (Demand.plug (frames w.site w.fn w.handlers) w.subject) := by
+  rw [Target.result,w.instanceOf]
+  simp [frames,Demand.plug,Demand.fill]
+
+def Window.result (w : Window d after input) := w.toTarget.result
 
 theorem Window.rebuild (w : Window d after input) :
     w.result = closeLams w.n (Demand.plug (frames w.site w.fn w.handlers)
       (apps (instantiate w.front.reverse 0 w.body) w.rest)) := by
-  rw [Window.result,w.instanceOf]
-  simp [frames,Demand.plug,Demand.fill]
+  rw [Window.result,w.toTarget.rebuild,w.value]
 
 private theorem through {s a b} (h : Forward s a b) (xs) :
     Forward s (apps a xs) (apps b xs) := by
@@ -256,7 +286,7 @@ theorem Window.forward (w : Window d after input) (op : Operator) :
 
 -- The declaration may move to a different address. Any remaining
 -- occurrence must resolve to the original registered source and body.
-def Preserved (d : Declaration real raw source dag bodySource bodyDag) (w : Window d after input) : Prop :=
+def Preserved (d : Declaration real raw source dag bodySource bodyDag) (w : Residual d after) : Prop :=
   match w.node with
   | none => ∀ j, w.graph.code j ≠ some (.global d.slot)
   | some k =>
@@ -265,7 +295,7 @@ def Preserved (d : Declaration real raw source dag bodySource bodyDag) (w : Wind
     ∃ i, w.graph.code i = some (.global d.slot) ∧ 0 < k ∧ k < i ∧
       ∀ j, w.graph.code j = some (.global d.slot) → j = i
 
-theorem Window.preserved (w : Window d after input) : Preserved d w := by
+theorem Residual.preserved (w : Residual d after) : Preserved d w := by
   have found := w.parsed
   have same := w.matchesBody
   unfold Preserved
@@ -274,7 +304,7 @@ theorem Window.preserved (w : Window d after input) : Preserved d w := by
   · have reg := readDefinition_iff.mpr found
     exact ⟨reg,by simpa using same,(readDefinition_unique reg).2⟩
 
-theorem Window.installed (w : Window d after input) {op : Operator}
+theorem Target.installed (w : Target d after) {op : Operator}
     (reg : op.Registered d.caller.header w.graph) :
     (op.registry d.caller.header).elim (objectKey op.slot) = some (op.owner.family,op.mode) := by
   cases op with
@@ -289,7 +319,7 @@ def VerifiedAt (d : Declaration real raw source dag bodySource bodyDag) (w : Win
     (term : Proof) : Prop :=
   (∃ i, d.actual.code i = some (.global d.slot) ∧ 0 < d.node ∧ d.node < i ∧
     ∀ j, d.actual.code j = some (.global d.slot) → j = i) ∧
-  Preserved d w ∧
+  Preserved d w.toResidual ∧
   MixedReduct.Definition d.caller.state.globals d.slot d.callee.term d.callee.proof.term ∧
   (∃ op : Operator, op.Registered d.caller.header w.graph ∧
     (d.install op).elim (objectKey op.slot) = some (op.owner.family,op.mode) ∧
@@ -347,7 +377,8 @@ theorem observed_definition {real raw source dag bodySource bodyDag after tape r
 #print axioms Delta.Declaration.closed
 #print axioms Delta.Declaration.ordered
 #print axioms Delta.Declaration.checked
-#print axioms Delta.Window.preserved
+#print axioms Delta.Residual.preserved
+#print axioms Delta.Target.installed
 #print axioms Delta.Window.forward
 #print axioms observed_definition
 end No.EventText

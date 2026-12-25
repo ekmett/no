@@ -296,6 +296,8 @@ pub struct Kernel {
     #[cfg(all(test, feature = "bench"))]
     observed_case: Option<data::method::Observation>,
     #[cfg(all(test, feature = "bench"))]
+    observed_motion: Option<Vec<data::method::Motion>>,
+    #[cfg(all(test, feature = "bench"))]
     answer_trace: Option<Box<answer_trace::Trace>>,
     // Surface application notation, indexed by the declaring family.
     // The explicit checker only receives ordinary Proj and App nodes.
@@ -343,6 +345,8 @@ impl Kernel {
         let mut k = Self {
             #[cfg(all(test, feature = "bench"))]
             observed_case: None,
+            #[cfg(all(test, feature = "bench"))]
+            observed_motion: None,
             #[cfg(all(test, feature = "bench"))]
             answer_trace: None,
             projections: Vec::new(),
@@ -543,6 +547,8 @@ impl Kernel {
         Self {
             #[cfg(all(test, feature = "bench"))]
             observed_case: None,
+            #[cfg(all(test, feature = "bench"))]
+            observed_motion: None,
             #[cfg(all(test, feature = "bench"))]
             answer_trace: None,
             projections: self.projections[..m.projections].to_vec(),
@@ -1064,6 +1070,8 @@ impl Kernel {
             pending: bool,
         }
         let mut calls = Vec::new();
+        #[cfg(all(test, feature = "bench"))]
+        let mut following = false;
         'reduce: loop {
             self.tick()?;
             #[cfg(all(test, feature = "bench"))]
@@ -1073,6 +1081,14 @@ impl Kernel {
                 Const => match self.decl(t).body {
                     Some(v) => {
                         t = v;
+                        #[cfg(all(test, feature = "bench"))]
+                        if following {
+                            self.record_motion(
+                                "delta",
+                                t,
+                                calls.iter().rev().map(|c: &Call| c.term),
+                            );
+                        }
                         continue;
                     }
                     None => t,
@@ -1132,6 +1148,14 @@ impl Kernel {
                     self.retain_frame(pending, data::method::Frame::Project(l));
                     if let Pair(x, y) = self.nodes[p] {
                         t = if l { x } else { y };
+                        #[cfg(all(test, feature = "bench"))]
+                        if following {
+                            self.record_motion(
+                                "proj",
+                                t,
+                                calls.iter().rev().map(|c: &Call| c.term),
+                            );
+                        }
                         continue;
                     } else {
                         t
@@ -1157,9 +1181,17 @@ impl Kernel {
                 self.retain_frame(call.pending, data::method::Frame::Apply(a));
                 if let Lam(_, b) = self.nodes[g] {
                     t = self.subst(b, a)?;
+                    #[cfg(all(test, feature = "bench"))]
+                    if following {
+                        self.record_motion("beta", t, calls.iter().rev().map(|c: &Call| c.term));
+                    }
                     continue 'reduce;
                 }
                 if let Some(reduced) = self.data_step(g, a)? {
+                    #[cfg(all(test, feature = "bench"))]
+                    {
+                        following = pending && self.observed_here(reduced);
+                    }
                     t = reduced;
                     continue 'reduce;
                 }

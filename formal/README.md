@@ -869,7 +869,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build DefinitionHandler)
+(cd formal && lake --wfail build WeakCase)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -1109,7 +1109,7 @@ run without requiring annotations for the result.
 This check covers one final definition in an indexed signature. Its
 body can have one leading lambda group and an explicit application
 spine with parenthesized subapplications. If an untouched handler
-still calls `make`, [`Window.preserved`](DefinitionCase.lean) requires
+still calls `make`, [`Residual.preserved`](DefinitionCase.lean) requires
 the reached graph to retain the same definition and earlier body, even
 when their graph addresses change. Replacing it with an opaque constant
 or changing only its body fails even if the expanded result term stays
@@ -1133,7 +1133,41 @@ same family and mode. The reached graph keeps the outer handlers and
 all ambient binders. In one test the two arms share the same
 `make` node. Reversing just the projection still fails, even though
 the selected function would have been the same. Only the original
-caller and the closed definition require event openings. Multiple definitions and longer computations
+caller and the closed definition require event openings.
+
+### Composing weak-head steps
+
+Suppose the selected arm is `n f p q => f n p q`. The first
+[Rust trace](../tests/bench/method.rs) supplies the function `make`
+as a field. Projection exposes the arm, four beta steps supply the
+fields, unfolding exposes the body of `make` and three more beta
+steps reach a constructor. Supplying `j u v => make j v u` instead
+adds three steps and exchanges two independent linear arguments.
+An outer handler captures another linear variable throughout.
+
+[WeakHead.lean](WeakHead.lean) computes a transition from the current
+term and follows only the elimination spine. One transition contracts a
+beta redex, unfolds an earlier registered definition or selects an
+additive component. [HeadMotion.lean](HeadMotion.lean) transports the
+evidence through the remaining applications, projections and scrutinee
+positions, including conversions in intermediate proofs.
+`runSteps_add` and `applySteps_append` permit splitting at any checkpoint.
+`terminal_unique` gives the same terminal trace for any successful bound.
+
+[WeakCase.lean](WeakCase.lean) starts with the checked dispatch.
+It compares each action label and expanded graph to the computed
+state under the original lambdas and caller frames. Every retained
+definition must still have the same body. The comparison ends at the
+registered outer constructor call, before the next case dispatch.
+`observed_weak` preserves the original indexed goal and resource run
+at every checkpoint using just the caller and definition openings.
+
+The comparison accepts 1–256 transitions. Each computed term is
+bounded to 32,768 nodes and depth 256. After substitution a natural
+argument still needs a readable arithmetic expression. A derived
+application can also have an unknown result shape, in which case
+replay stops. The source reader still accepts one explicit definition.
+Sum-branch dispatch and further data contractions within a trace
 remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
@@ -4082,6 +4116,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.observed_resume](CaseResume.lean) | One application exposed by an indexed handler reaches the waiting constructor under the same caller frames, goal and resource run. | [Nested cases](../tests/bench/method.rs) |
 | [No.EventText.observed_definition](DefinitionCase.lean) | Two linked openings agree with the actual declaration and caller graph. Unfolding and applying the checked body reaches a registered constructor with unchanged resource use. | [Definition and alias comparisons](../tests/bench/method.rs) |
 | [No.EventText.observed_handler](DefinitionHandler.lean) | Dispatch, projection and unfolding in one registry take the original caller to the waiting constructor, preserving goal, usage and the definition at every retained occurrence. | [Defined handler comparisons](../tests/bench/method.rs) |
+| [No.EventText.observed_weak](WeakCase.lean) | Every computed prefix checks at the original goal with the same caller frames and resource run. [Transition composition](WeakHead.lean) determines the terminal trace uniquely. | [Weak-head traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |
