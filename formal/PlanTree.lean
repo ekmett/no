@@ -157,7 +157,7 @@ private def inventory (s : Scope) (reserved : List Nat := []) : Inventory := Id.
   let labels := s.supply.eraseDups
   let types := labels.map Label.ty
   let levels := s.liveLevels
-  let globals := declarations s.globals s.objects.length
+  let globals := declarations s.globals s.objects.length s.ordinary
   let mut fixed := Array.replicate labels.length []
   let mut generic := []
   for d in globals.reverse do
@@ -301,6 +301,8 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
     let orders ← reorder head group.domains
     let h : Heads := ⟨head.levels,group.domains,head.terms.reverse,orders⟩
     if ok : accepted s goal h then
+      if !group.rows.isEmpty && h.terms.any (fun term => s.objects.length+s.ordinary ≤ term.id) then
+        modify fun st => {st with observed := true}
       for term in h.terms do
         let hs := Exchange.move (h.orders.getD term.id []) group.heights
         height := max height (term.height hs)
@@ -341,7 +343,12 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
         let found ← select inv.sources inv.globals goal s.indices inv.levels inv.exposed
         return ← applications inv goal (found.filter inv.covers) child true
       return (table,height)
-    guard (!path.contains goal)
+    if path.contains goal then
+      -- A leaf can close this goal without reopening the same search.
+      -- In its absence a recursive application remains unresolved.
+      let leaves ← select inv.sources inv.globals goal s.indices inv.levels inv.exposed true
+      guard (!leaves.isEmpty)
+      return ← applications inv goal leaves child full
     match goal with
     | .arr .one a b =>
       guard (s.locals.length < 256)
@@ -416,7 +423,7 @@ private def body (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
         return ⟨b.slots,b.gates,b.term,b.inputs,b.sound⟩) (fun more => do
         guard (precise < more.levels)
         attempt fuel more.levels)
-  attempt ((← get)+1) s.precise
+  attempt ((← get).remaining+1) s.precise
 
 -- Each alternative must consume the entire scope. Build the two
 -- blocks independently; in particular, neither can borrow a read from
@@ -467,19 +474,56 @@ private def build : Nat → (s : Scope) → (goal : Ty) → (i : Nat) → Work (
 structure Program (h : EventText.Header) where
   declarations : List Ty
   target : Ty
-  source : IndexEvents.profile h = some (declarations,target)
+  expanded : Bool
+  source : IndexEvents.profile h (if expanded then h.projections else []) = some (declarations,target)
   fits : (declarations.map normal).all (Ty.fits 0) && (normal target).fits 0
-  tree : Block (outer (declarations.map normal)) (normal target) 0
+  tree : Block (outer (declarations.map normal) h.objects.length) (normal target) 0
 
-def compile (h : EventText.Header) : Option (Program h) := do
-  match source : IndexEvents.profile h with
-  | none => failure
+private def formals : Args → Option (List Nat)
+  | .nil => some []
+  | .nat (.var i) xs => return i :: (← formals xs)
+  | _ => none
+
+-- A data subject must be an exposed local, with distinct natural
+-- variables as indices. Avoid generating projected signatures for
+-- unrelated inputs, even in the presence of many data blocks.
+private def watch (h : EventText.Header) : List Ty → Bool := Id.run do
+  if h.data.isEmpty then return fun _ => false
+  let mut atoms : Std.HashSet Nat := {}
+  let mut families : Std.HashSet Nat := {}
+  for d in h.data do
+    if !d.params.all (· == .nat) then continue
+    match d.head with
+    | .atom i => atoms := atoms.insert i
+    | .head i => families := families.insert i
+    | _ => continue
+  return fun xs => xs.any fun
+    | .base (.atom i) => atoms.contains i
+    | .family i args => families.contains i && (formals args).any fun js => decide js.Nodup
+    | _ => false
+
+private def attempt (h : EventText.Header) (expanded : Bool) (budget : Budget) :
+    Option (Program h) × Budget :=
+  match source : IndexEvents.profile h (if expanded then h.projections else []) with
+  | none => (none,budget)
   | some (Γ,a) =>
     if ok : (Γ.map normal).all (Ty.fits 0) && (normal a).fits 0 then
-      -- All additive arms spend the same finite planning budget.
-      let tree ← Pattern.run (build 256 (outer (Γ.map normal)) (normal a) 0) 16384
-      return ⟨Γ,a,source,ok,tree⟩
-    else failure
+      let job := build 256 (outer (Γ.map normal) h.objects.length) (normal a) 0
+      let (tree,done) := Pattern.run job budget
+      (tree.map (fun t => ⟨Γ,a,expanded,source,ok,t⟩),done)
+    else (none,budget)
+
+-- The first pass observes possible subjects. If one was in scope,
+-- spend the remaining budget on a combined plan and look for actual
+-- uses of the suffix. Keep the ordinary solution available through
+-- final serialization, since extra choices can exceed the text bound.
+def compile {α : Type} (h : EventText.Header) (finish : Program h → Option α) : Option α := do
+  let (ordinary,first) := attempt h false ⟨16384,watch h,false⟩
+  if first.observed && first.remaining > 0 then
+    let (combined,last) := attempt h true ⟨first.remaining,fun _ => false,false⟩
+    if last.observed then
+      if let some result := combined.bind finish then return result
+  ordinary.bind finish
 
 variable {h : EventText.Header}
 
@@ -495,10 +539,61 @@ theorem Program.case_slot (p : Program h) {d : EventText.DataBlock} (member : d 
     ∃ a, IndexEvents.readTy [] d.caseType = some a ∧ p.declarations[d.caseSlot]? = some a ∧
       (p.declarations.map normal)[d.caseSlot]? = some (normal a) := by
   have source := p.source
-  simp [IndexEvents.profile,Option.bind_eq_some_iff] at source
+  simp [IndexEvents.profile,Option.bind_eq_some_iff,-List.mapM_append] at source
   obtain ⟨done,_⟩ := source
-  obtain ⟨a,read,hit⟩ := EventText.mapped_slot done (h.history.slots d member).caseAt
+  have slot := (h.history.slots d member).caseAt
+  have before := List.getElem?_append_left (List.getElem?_eq_some_iff.mp slot).choose
+    (l₂:=if p.expanded then h.projections else [])
+  obtain ⟨a,read,hit⟩ := EventText.mapped_slot done (before.trans slot)
   exact ⟨d.exactCase,a,read,hit,by simp [hit]⟩
+
+private theorem original_slot {xs : List α} {ys : List β} {f : α → Option β} {i : Nat} {y}
+    (ok : xs.mapM f = some ys) (hit : ys[i]? = some y) :
+    ∃ x, xs[i]? = some x ∧ f x = some y := by
+  induction xs generalizing ys i with
+  | nil => cases ok; simp at hit
+  | cons x xs ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at ok
+    obtain ⟨a,first,_,rest,rfl⟩ := ok
+    cases i with
+    | zero => exact ⟨x,rfl,first.trans hit⟩
+    | succ j => exact ih rest hit
+
+-- Invert a lookup into the checked suffix, without assuming an
+-- operator name or its slot. The projection must come from the exact
+-- generated product of a registered source declaration.
+theorem Program.projection_slot (p : Program h) {j a}
+    (slot : (p.declarations.map normal)[h.objects.length+j]? = some a) :
+    p.expanded ∧ ∃ d ∈ h.data, ∃ m ∈ EventText.indexedModes, ∃ form b,
+      h.projections[j]? = some (d.operatorName m,form) ∧ d.projected m = some form ∧
+      EventText.eraseSubject (Eliminators.generated d.family m) = some form.dataRaw ∧
+      IndexEvents.readTy [] form = some b ∧
+      p.declarations[h.objects.length+j]? = some b ∧ normal b = a := by
+  have source := p.source
+  simp [IndexEvents.profile,Option.bind_eq_some_iff,-List.mapM_append] at source
+  obtain ⟨done,_⟩ := source
+  rw [List.getElem?_map] at slot
+  obtain ⟨b,hit,rfl⟩ := Option.map_eq_some_iff.mp slot
+  obtain ⟨entry,location,read⟩ := original_slot done hit
+  rw [List.getElem?_append_right (by omega),Nat.add_sub_cancel_left] at location
+  split at location
+  · rename_i active
+    obtain ⟨d,mem,m,mode,t,actual,rfl⟩ :=
+      EventText.Header.projection_owner (List.mem_of_getElem? location)
+    exact ⟨active,d,mem,m,mode,t,b,location,actual,EventText.DataBlock.projected_raw actual,read,hit,rfl⟩
+  · simp at location
+
+-- A graph using any projected operator activates exactly this same
+-- suffix. The producer still checks that graph's own declarations.
+theorem Program.model (p : Program h) (active : p.expanded)
+    {dag g j op} (graph : EventText.readGraph h dag = some g) (hit : g.projection j = some op) :
+    IndexEvents.model h g = some ⟨g,p.declarations,p.target⟩ := by
+  have ⟨code,_,large,_⟩ := EventText.read_projection graph hit
+  have seen : g.objects.any (fun i => decide (h.objects.length ≤ i)) = true :=
+    List.any_eq_true.mpr ⟨_,EventText.read_global graph code,decide_eq_true large⟩
+  have source := p.source
+  simp only [active,↓reduceIte] at source
+  simp [IndexEvents.model,EventText.Header.extra,seen,source]
 
 theorem replay {source inputs xs} (p : Program h)
     (ready : prepare (p.plan source) inputs = some xs)
@@ -550,6 +645,8 @@ theorem unique {source left right xs ys} (p : Program h)
 
 #print axioms complete
 #print axioms Program.case_slot
+#print axioms Program.projection_slot
+#print axioms Program.model
 #print axioms replay
 #print axioms unique
 #print axioms transfer

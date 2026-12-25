@@ -88,6 +88,9 @@ private def coherent (s : Scope) (goal : Ty) : List Step → Bool
   | .typeArg b x::ts =>
     decide (Ready s (.allTy b) ∧ x.fitsIn s.motives s.types s.indices ∧
       required goal ts = normal (instTy b x)) && coherent s goal ts
+  | .motiveArg k b p::ts =>
+    decide (Ready s (.allMotive k b) ∧ p.fitsIn s.motives s.types (s.indices+k) ∧
+      b.arityOk 0 k ∧ required goal ts = normal (instMotive b p)) && coherent s goal ts
 
 private theorem ready_required {s goal ts} (ok : coherent s goal ts) :
     Ready s (required goal ts) := by
@@ -105,7 +108,7 @@ private theorem ready_required {s goal ts} (ok : coherent s goal ts) :
         exact ⟨IndexEvents.weaken_fits tail.1,by simp [normal,weaken,normal_ren,tail.2]⟩
       · rw [arrow,if_neg h]
         exact ⟨Bool.and_eq_true_iff.mpr ⟨arg.1,tail.1⟩,by simp [normal,arg.2,tail.2,arrow,h]⟩
-    | live | erased | typeArg =>
+    | live | erased | typeArg | motiveArg =>
       simp only [coherent,Bool.and_eq_true,decide_eq_true_eq] at ok
       exact ok.1.1
 
@@ -187,6 +190,14 @@ private theorem apply_ok {s goal ts e w c js} (args : List (Operand s))
       have step : Result s (required goal ts) (.atTy b x e) ⟨w,c⟩ :=
         ⟨Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨ready.1,fits⟩,fn.1⟩,
           Bool.and_eq_true_iff.mpr ⟨decide_eq_true next,fn.2.1⟩,fn.2.2⟩
+      exact ih args rest ds reads step
+    | motiveArg k b p =>
+      simp only [coherent,Bool.and_eq_true,decide_eq_true_eq] at ok
+      obtain ⟨⟨ready,fits,arity,next⟩,rest⟩ := ok
+      have step : Result s (required goal ts) (.atMotive k b p e) ⟨w,c⟩ :=
+        ⟨Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨ready.1,fits⟩,fn.1⟩,
+          Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨decide_eq_true next,arity⟩,
+            fn.2.1⟩,fn.2.2⟩
       exact ih args rest ds reads step
 
 private theorem sum_eq {a b : List Nat} (p : a.Perm b) : a.sum = b.sum := by
@@ -298,13 +309,37 @@ theorem prepend_iff (labels : List Label) {s : Scope} {a ds e es js} {x : Route 
 
 private def key (d : Head) := tag d.id d.steps
 
+private def beginsMotive : List Step → Bool
+  | .motiveArg .. :: _ => true
+  | _ => false
+
 def accepted (s : Scope) (goal : Ty) (h : Heads) : Bool :=
   ChoiceTape.ordered Head.id h.terms && h.terms.all fun d =>
     decide (levels d.steps = h.levels ∧
       Exchange.move (h.orders.getD d.id []) h.inputs = inputs d.steps ∧
+      (d.id < s.objects.length+s.ordinary ∨ beginsMotive d.steps) ∧
       coherent s goal d.steps ∧
       Index.check s.context (required goal d.steps) (.localVar d.id) ∧
       Usage.run ((Proof.localVar d.id).flow s.grades) [] = some [])
+
+-- The raw generated product retains the subject in the motive kind.
+-- Only after an explicit, subject-independent instantiation does its
+-- projected telescope describe an ordinary source application.
+theorem projected_head {s goal h d} (ok : accepted s goal h)
+    (mem : d ∈ h.terms) (later : s.objects.length+s.ordinary ≤ d.id) :
+    ∃ k b p ts, d.steps = .motiveArg k b p :: ts ∧
+      Index.check s.context (.allMotive k b) (.localVar d.id) ∧
+      p.fitsIn s.motives s.types (s.indices+k) ∧ b.arityOk 0 k ∧
+      required goal ts = normal (instMotive b p) := by
+  have terms := (Bool.and_eq_true_iff.mp ok).2
+  obtain ⟨_,_,allowed,valid,decl,_⟩ := of_decide_eq_true (List.all_eq_true.mp terms _ mem)
+  have first := allowed.resolve_left (Nat.not_lt_of_ge later)
+  unfold beginsMotive at first
+  split at first <;> try contradiction
+  rename_i k b p ts eq
+  rw [eq] at valid decl
+  simp only [coherent,Bool.and_eq_true,decide_eq_true_eq] at valid
+  exact ⟨k,b,p,ts,eq,decl,valid.1.2⟩
 
 private def realize (goal : Ty) (h : Heads) (index : Nat) (args : List Arg) :=
   let d := h.terms[index]?.getD ⟨0,[]⟩
@@ -333,7 +368,7 @@ private theorem realized {s : Scope} {goal h j args used js}
     exact (ChoiceTape.sorted ord).imp fun h => Nat.ne_of_lt h
   have rank : (h.terms.map Head.id).idxOf? d.id = some j :=
     ChoiceTape.rank nd (by simp [hit])
-  obtain ⟨fixed,domains,valid,decl,run⟩ := of_decide_eq_true (List.all_eq_true.mp terms _ mem)
+  obtain ⟨fixed,domains,_,valid,decl,run⟩ := of_decide_eq_true (List.all_eq_true.mp terms _ mem)
   let ns := h.orders.getD d.id []
   have reordered := Exchange.perm ns os
   have back : ranks s h.levels = some js := by
@@ -390,6 +425,7 @@ def invoke {s : Scope} {goal h} (ok : accepted s goal h) (args : Inputs s h.inpu
 #print axioms appendInputs
 #print axioms prepend_iff
 #print axioms ranks_iff
+#print axioms projected_head
 #print axioms invoke
 
 end No.PlanTree

@@ -585,10 +585,43 @@ recovers the original addresses independently.
 
 This rule requires exposed subjects and handlers. It does not search
 for arbitrary intermediate proofs to infer missing parameters.
-The projected `_caseDep` and `_ind` declarations remain available
-through [graph-based checking](#proving-typing-and-linear-usage).
-Their activation and motive arguments are outside this source-only
-rule.
+
+#### Inferring a dependent case motive
+
+```no
+p : nat -> nat -> nat -> type.
+%data point : nat -> nat -> type where
+  origin : point 0 1.
+%end.
+%synth use : pi (0 m a b : nat). point a b -o p m 1 0 -o p m b a.
+```
+
+The producer can supply the following proof.
+
+```no
+use = m a b x h => point_caseDep (i j s => p m j i) {a} {b} x h.
+```
+
+The subject `x` exposes `a` and `b` in declaration order. Abstracting
+both variables in `p m b a` gives `p m j i`, with `m` still referring
+to the outer binder. The motive ignores the erased subject `s`.
+At `origin` it demands `p m 1 0`, exactly the type of `h`. A handler
+can also be a fully applied constant with erased arguments fixed by
+its type, such as `mark m` for `mark : pi (0 m : nat). p m 1 0.`
+
+The source independently generates the projected declarations.
+They can enter a plan only through a checked motive application.
+When both `_case` and `_caseDep` work, the opening can select either
+head while using the same input addresses. The planner spends the
+remaining work budget on this combined search and keeps an ordinary
+plan available if the larger plan cannot be emitted.
+
+This rule abstracts distinct natural variables. Every occurrence of
+each selected variable becomes a formal parameter, including inside
+type arguments. A literal or repeated variable can admit different
+motives with the same instance. The planner leaves such cases to
+[graph-based checking](#proving-typing-and-linear-usage), along with
+`_ind`. The source-only rule does not infer subject-dependent bodies.
 
 #### Sharing sites between locals and constants
 

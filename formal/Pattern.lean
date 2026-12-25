@@ -1,5 +1,6 @@
 import PlanLinear
 import PlanTelescope
+import PlanAbstract
 import Relative
 import PlanScope
 
@@ -367,27 +368,55 @@ private def Scheme.resolved (t : Scheme) (s : Answers) := t.assigned s none
 structure Refine where
   levels : Nat
 
-abbrev Work := OptionT (ExceptT Refine (StateM Nat))
+-- An ordinary pass can notice that a projected signature might add
+-- alternatives. Defer generating that signature until a matching
+-- subject is actually in scope at an application site.
+structure Budget where
+  remaining : Nat
+  watch : List Ty → Bool
+  observed : Bool := false
 
-def run {α : Type} (job : Work α) (budget : Nat) : Option α :=
-  match (job.run.run.run budget).1 with
-  | .ok x => x
-  | .error _ => none
+abbrev Work := OptionT (ExceptT Refine (StateM Budget))
+
+def run {α : Type} (job : Work α) (budget : Budget) : Option α × Budget :=
+  let (result,done) := job.run.run.run budget
+  (result.toOption.join,done)
 
 def spend (cost := 1) : Work Unit := do
-  let n ← get
-  guard (cost ≤ n)
-  set (n-cost)
+  let st ← get
+  guard (cost ≤ st.remaining)
+  set {st with remaining := st.remaining-cost}
 
--- Cache the telescope once per lexical scope. The terminal type can
--- be a parameter supplied by the caller, as in a checked case type.
+-- A higher-order pattern ends in an application of its leading
+-- motive. Only ordinary inputs independent of this motive can tell
+-- us the erased arguments before we know the motive itself.
+private structure Template where
+  arity : Nat
+  body : Ty
+  arguments : List Nat
+  rigid : Scheme
+
+private def template : Ty → Option Template
+  | .allMotive k b => do
+    let sc := parameters b
+    let .motive 0 xs := sc.result | failure
+    guard (xs.length = k)
+    let args ← xs.mapM fun | .var i => some i | _ => none
+    guard (sc.sites.all fun | .live _ => false | _ => true)
+    let domains := sc.domains.filter fun d => d.raw.fitsIn 0 sc.types sc.indices
+    return ⟨k,b,args,{sc with domains}⟩
+  | _ => none
+
+-- Cache both views of the telescope once per lexical scope.
 structure Declaration where
   id : Nat
   type : Ty
+  ordinary : Bool
   private scheme : Scheme
+  private higher : Option Template
 
-def declarations (globals : List Ty) (start : Nat) : List Declaration :=
-  (globals.zipIdx start).map fun (a,i) => ⟨i,a,parameters a⟩
+def declarations (globals : List Ty) (start ordinary : Nat) : List Declaration :=
+  (globals.zipIdx start).map fun (a,i) => ⟨i,a,decide (i < start + ordinary),parameters a,template a⟩
 
 def Declaration.leaf (d : Declaration) := d.scheme.leaf
 
@@ -399,16 +428,19 @@ structure Sources where
   localTypes : List Ty
   producers : Std.HashSet Nat
   private consumers : List (Nat × Scheme)
+  private motives : List Template
 
 def sources (supply : List Ty) (globals : List Declaration) : Sources := Id.run do
   let mut fixed := {}
   let mut consumers := []
+  let mut motives := []
   for d in globals do
+    if let some t := d.higher then motives := t :: motives
     match d.scheme.result with
     | .family key _ => fixed := fixed.insert key
     | .tvar slot => consumers := (slot,d.scheme)::consumers
     | _ => continue
-  return ⟨supply,supply.eraseDups,fixed,consumers⟩
+  return ⟨supply,supply.eraseDups,fixed,consumers,motives⟩
 
 -- Learn only erased slots. Operational indices still pass through
 -- live-level selection and rigid-family support. In particular, a
@@ -475,11 +507,28 @@ private def completeErased (src : Sources) (sc : Scheme) (seed : Answers) :
   for c in choices do unique ← retain ⟨c.assignment,[]⟩ unique
   return unique.reverse.map Partial.assignment
 
+-- The occurrence selects *lexical* variables, in argument order.
+-- Require a genuine pattern: repeated formals could otherwise give
+-- two canonical bodies the same instance.
+private def Template.slots (t : Template) (s : Answers) : Option (List Nat) := do
+  guard (t.rigid.resolved s)
+  let slots ← t.arguments.mapM fun i => do
+    let some (.var j) ← s.indices[i]? | failure
+    return j
+  guard slots.Nodup
+  return slots
+
 -- Pruning a family by its local labels is safe only in the absence
 -- of a producer. A polymorphic consumer may also produce a family:
 -- the same exposed-domain join identifies its possible result types.
 -- A surviving unbound result prevents any such exclusion.
 private def produced (src : Sources) : Work (Option (Std.HashSet Nat)) := do
+  -- An applicable motive can produce a family absent from the
+  -- original rigid labels. Its result is still open in this query.
+  for t in src.motives do
+    spend
+    if (← completeErased src t.rigid t.rigid.empty).any (fun v => (t.slots v).isSome) then
+      return none
   let mut out := src.producers
   for (slot,sc) in src.consumers do
     spend
@@ -568,8 +617,9 @@ private def coupled (f : Factor) :=
 private def joint (known : Rigid.Known) (tables : List Rigid.Table) :
     Work (Option Rigid.Known) := do
   spend (Rigid.Linear.work tables)
-  let some (out,left) := Rigid.Linear.infer known tables (← get) | failure
-  set left
+  let st ← get
+  let some (out,left) := Rigid.Linear.infer known tables st.remaining | failure
+  set {st with remaining := left}
   return out
 
 -- A joint consequence can make a nonlinear equation unary. A unary
@@ -712,11 +762,57 @@ private def search (a goal : Ty) (id depth : Nat) (sites : List Site) (tables : 
       found ← search a goal id depth sites tables allow rest next remaining found
     return found
 
+-- A direct local or saturated global leaf can discharge a handler.
+-- This is only an availability query. Selection still replays the
+-- entire type, checks the leaf and recovers its actual declaration.
+private def available (globals : List Declaration)
+    (exposed : List Nat → List Ty → Bool) (a : Ty) : Work Bool := do
+  if exposed [] [a] then return true
+  if let .both l r := a then
+    unless ← available globals exposed l do return false
+    return ← available globals exposed r
+  for d in globals do
+    spend
+    if !d.ordinary || !d.leaf then continue
+    let sc := d.scheme
+    if sc.sites.any (fun | .live _ => true | _ => false) then continue
+    let some args := matchTy {} sc.result a sc.empty | continue
+    if sc.resolved args then return true
+  return false
+termination_by structural a
+
+-- First abstract the goal, then check all specializations against
+-- the original telescope. In particular, a handler fiber is an
+-- independent constraint on a body inferred from the result.
+private def higher (src : Sources) (globals : List Declaration) (t : Template) (goal : Ty) (id depth : Nat)
+    (exposed : List Nat → List Ty → Bool) (found : List Heads) : Work (List Heads) := do
+  let mut out := found
+  for s in ← completeErased src t.rigid t.rigid.empty do
+    let some slots := t.slots s | continue
+    spend ((dimensions t.body).1 + (dimensions goal).1)
+    let p := abstractMotive slots goal
+    let some a := IndexEvents.specializeMotive t.arity t.body p | continue
+    let (target,steps) ← replay (normal a) t.rigid.sites s depth
+    let ds := Telescope.inputs steps
+    if target != goal then continue
+    if ← ds.allM (available globals exposed) then
+      out ← group [] ds ⟨id,.motiveArg t.arity t.body p :: steps⟩ out
+  return out
+
 def select (src : Sources) (globals : List Declaration) (goal : Ty) (depth : Nat) (levels : List Nat)
     (exposed : List Nat → List Ty → Bool) (leaves := false) : Work (List Heads) := do
+  let state ← get
+  if !leaves && !state.observed && state.watch src.localTypes then
+    set {state with observed := true}
   let mut found := []
   for declaration in globals do
     spend
+    if !leaves then
+      if let some t := declaration.higher then
+        found ← higher src globals t goal declaration.id depth exposed found
+    -- A projected declaration omits one argument from the motive's
+    -- kind. It cannot be used directly as a first-class constant.
+    if !declaration.ordinary then continue
     let schema := declaration.scheme
     if leaves && !schema.leaf then continue
     let some args := matchTy {} schema.result goal schema.empty | continue

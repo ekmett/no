@@ -98,6 +98,9 @@ structure Scope where
   locals : List Ty
   objects : List Ty
   globals : List Ty
+  -- Later slots are projections of generated products. Only a
+  -- checked motive application can use such a slot as a head.
+  ordinary : Nat
   grades : Grades
   motives : Nat
   types : Nat
@@ -107,8 +110,8 @@ structure Scope where
 
 def Scope.context (s : Scope) := s.objects ++ s.globals
 
-def outer (globals : List Ty) (precise := 0) : Scope :=
-  ⟨[],[],globals,signature globals,0,0,0,precise,by
+def outer (globals : List Ty) (ordinary : Nat) (precise := 0) : Scope :=
+  ⟨[],[],globals,ordinary,signature globals,0,0,0,precise,by
     intro j
     have empty : locate (signature globals) j = none := by
       induction globals with
@@ -118,7 +121,7 @@ def outer (globals : List Ty) (precise := 0) : Scope :=
     exact .none⟩
 
 def Scope.obj (s : Scope) (a : Ty) : Scope :=
-  ⟨a::s.locals,a::s.objects,s.globals,(.proof,.one)::s.grades,
+  ⟨a::s.locals,a::s.objects,s.globals,s.ordinary,(.proof,.one)::s.grades,
     s.motives,s.types,s.indices,s.precise,by
     intro j
     cases j with
@@ -165,18 +168,18 @@ private theorem under {s : Scope} {k : Kind} (other : k ≠ .proof)
   · simpa [locate,live] using move j
 
 def Scope.underType (s : Scope) : Scope :=
-  ⟨s.locals.map weakenTy,s.objects.map weakenTy,s.globals.map weakenTy,
+  ⟨s.locals.map weakenTy,s.objects.map weakenTy,s.globals.map weakenTy,s.ordinary,
     (.typeVar,.zero)::s.grades,s.motives,s.types+1,s.indices,s.precise,
     under (s:=s) (k:=.typeVar) (by decide) weakenTy rfl .zero _ (by simp) rfl⟩
 
 def Scope.underMotive (s : Scope) : Scope :=
-  ⟨s.locals.map weakenMotive,s.objects.map weakenMotive,s.globals.map weakenMotive,
+  ⟨s.locals.map weakenMotive,s.objects.map weakenMotive,s.globals.map weakenMotive,s.ordinary,
     (.motive,.zero)::s.grades,s.motives+1,s.types,s.indices,s.precise,
     under (s:=s) (k:=.motive) (by decide) weakenMotive rfl .zero _ (by simp) rfl⟩
 
 def Scope.underIndex (s : Scope) (q : Grade) : Scope :=
   ⟨if q = .one then .base .nat :: s.locals.map weaken else s.locals.map weaken,
-    s.objects.map weaken,s.globals.map weaken,(.index,q)::s.grades,
+    s.objects.map weaken,s.globals.map weaken,s.ordinary,(.index,q)::s.grades,
     s.motives,s.types,s.indices+1,s.precise,
     under (s:=s) (k:=.index) (by decide) weaken rfl q _ (by simp) rfl⟩
 

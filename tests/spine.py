@@ -430,12 +430,72 @@ with tempfile.TemporaryDirectory() as tmp:
              "wrap : a -o box 3 a. %end. %synth use : box 3 a -o (a -o q 5) -o q 5.")
     encode("x h => box_case {q 5} {3} {a} x h")
 
-    # The extra projected slot of a dependent graph is unavailable
-    # from the ordinary declaration, even at the same result type.
+    # At a closed index the constant and identity motive would give
+    # the very same fibers. Distinct-variable abstraction is unavailable.
     plan_for(data + "%synth use : box 3 -o (a -o q 3) -o q 3.")
     encode("x h => box_case {q 3} {3} x h")
     compile_term("x h => box_caseDep (i b => q i) {3} x h")
     run(lean, "--spine-values", dag, source, reject=True)
+
+    # A projected product follows the earlier family's generated slots.
+    # The subject exposes a and b, the handler fixes the reversed fiber,
+    # and m remains an outer variable under both formals.
+    point = ("p : nat -> nat -> nat -> type. %data point : nat -> nat -> type "
+             "where origin : point 0 1. %end. ")
+    indexed = "%synth use : pi (0 m a b : nat). point a b -o "
+    body = "m a b x h => point_caseDep (i j s => p m j i) {a} {b} x h"
+    plan_for(data + point + indexed + "p m 1 0 -o p m b a.")
+    graph, short, _ = prove("projected", body)
+    assert short.read_text() == record("xh", (2, 1), compact=True)
+    reject_graph(swap_arguments(graph, 1, 2))
+    reject_graph(graph.replace("const point_caseDep ", "const point_ind "))
+    plan_for(point + "mark : pi (0 m : nat). p m 1 0. " + indexed + "p m b a.")
+    encode("m a b x => point_caseDep (i j s => p m j i) {a} {b} x (mark m)")
+
+    # The same operator can require two different abstractions in a
+    # single application. Exchanging them preserves every input type.
+    plan_for(point + "result : nat -> nat -> nat -> type. "
+             "join : pi (0 m a b : nat). p m b a -o p m b a -o result m a b. "
+             "%synth use : pi (0 m a b : nat). point a b -o point b a -o "
+             "p m 1 0 -o p m 0 1 -o result m a b.")
+    left = "(point_caseDep (i j s => p m j i) {a} {b} x h)"
+    right = "(point_caseDep (i j s => p m i j) {b} {a} y k)"
+    join = "m a b x y h k => join m a b"
+    assert boundary(f"{join} {left} {right}") != boundary(f"{join} {right} {left}")
+
+    # Both choices are valid at the same subject, handler and goal.
+    # The graph independently determines which declaration it used.
+    plan_for(data + "%synth use : pi (0 n : nat). box n -o (a -o q 9) -o q 9.")
+    ordinary = boundary("n x h => box_case {q 9} {n} x h")
+    projected = boundary("n x h => box_caseDep (i s => q 9) {n} x h")
+    assert ordinary != projected and ordinary[3:] == projected[3:]
+
+    # The generic telescope handles a user-declared motive too. The
+    # declaration has no erased subject binder in its motive argument.
+    plan_for("q : nat -> type. token : nat -> type. "
+             "k : pi (0 p : nat -> type) (0 n : nat). token n -o p n. "
+             "%synth use : pi (0 n : nat). token n -o q n.")
+    encode("n x => k (i => q i) n x")
+    compile_term("n x => k (i => q n) n x")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # The projected type alone would fit here. Its raw declaration
+    # still requires a motive with a final erased subject binder.
+    product_ty = "pi (0 p : nat -> type) (0 n : nat). box n -o (a -o p 3) -o p n"
+    demand = (f"take : pi (0 t : nat). ({product_ty}) -o box t -o q t. "
+              "%synth use : pi (0 t : nat). box t -o q t.")
+    source.write_text(data + demand)
+    term.write_text("use = t x => take t box_caseDep x.")
+    run(check, "--compile-proof", term, source, reject=True)
+    run(lean, "--spine-plan", source, reject=True)
+    plan_for(data + f"legal : {product_ty}. " + demand)
+    encode("t x => take t legal x")
+
+    # No declaration is selected by a guessed ordering of equal
+    # variables. The ordered LF graph is still well typed.
+    source.write_text(point + "%synth use : pi (0 m a : nat). point a a -o p m 1 0 -o p m a a.")
+    compile_term("m a x h => point_caseDep (i j s => p m j i) {a} {a} x h")
+    run(lean, "--spine-plan", source, reject=True)
 
     # Each branch sees the same input. A local matching the result
     # cannot discharge the subject on its own.

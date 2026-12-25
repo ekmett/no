@@ -1,0 +1,114 @@
+import IndexNormal
+
+/- A motive abstracts the supplied ambient naturals in declaration order.
+   The rightmost argument occupies de Bruijn slot zero. Renaming lifts
+   through every inner binder, including types nested in family arguments. -/
+namespace No.Pattern
+open Index
+
+-- Traverse the formals from the inside out. An unselected variable
+-- crosses the entire new telescope and remains an ambient reference.
+private def locate : List Nat → Nat → Nat
+  | [], i => i
+  | j :: js, i => if i = j then 0 else locate js i + 1
+
+def abstractMotive (slots : List Nat) (goal : Ty) : Ty :=
+  ren (locate slots.reverse) id goal
+
+private theorem lookup (js : List Nat) (i : Nat) :
+    extend (js.reverse.map Ix.var) Ix.var (locate js i) = .var i := by
+  induction js with
+  | nil => rfl
+  | cons j js ih =>
+    rw [List.reverse_cons,List.map_append,List.map_singleton,extend_snoc,locate]
+    split
+    · subst_vars; rfl
+    · exact ih
+
+theorem inst_abstractMotive (slots : List Nat) (goal : Ty) :
+    instMany (abstractMotive slots goal) (slots.map Ix.var) = goal := by
+  apply mixed_ren
+  · simpa only [List.reverse_reverse] using lookup slots.reverse
+  · intro i; rfl
+
+-- Replacing a shadowed ambient occurrence with its formal changes a
+-- noncanonical body, even though both specialize to the same goal.
+def canonical (slots : List Nat) (p : Ty) : Prop :=
+  ren (fun i => if i < slots.length then i else locate slots.reverse (i - slots.length)) id p = p
+
+private theorem formal {js : List Nat} (distinct : js.Nodup) {i : Nat} (h : i < js.length) :
+    extend js.reverse id i ∈ js ∧ locate js (extend js.reverse id i) = i := by
+  induction js generalizing i with
+  | nil => contradiction
+  | cons j js ih =>
+    rw [List.reverse_cons,extend_snoc]
+    cases i with
+    | zero => simp [Core.cons,locate]
+    | succ i =>
+      obtain ⟨fresh,rest⟩ := List.nodup_cons.mp distinct
+      obtain ⟨mem,atIx⟩ := ih rest (Nat.lt_of_succ_lt_succ h)
+      have ne : extend js.reverse id i ≠ j := by rintro rfl; exact fresh mem
+      exact ⟨List.mem_cons_of_mem _ mem,by rw [Core.cons,locate,if_neg ne,atIx]⟩
+
+private theorem rebind {slots : List Nat} (distinct : slots.Nodup) (i : Nat) :
+    locate slots.reverse (extend slots id i) =
+      if i < slots.length then i else locate slots.reverse (i - slots.length) := by
+  split
+  · rename_i lt
+    have nd : slots.reverse.Nodup :=
+      List.pairwise_reverse.mpr (List.Pairwise.imp (fun h => Ne.symm h) distinct)
+    simpa only [List.reverse_reverse] using
+      (formal nd (i:=i) (by simpa using lt)).2
+  · rename_i ge
+    have eq := extend_outer slots id (i - slots.length)
+    rw [Nat.sub_add_cancel (Nat.le_of_not_gt ge)] at eq
+    rw [eq]; rfl
+
+theorem abstractMotive_inst {slots : List Nat} (distinct : slots.Nodup) (p : Ty) :
+    abstractMotive slots (instMany p (slots.map Ix.var)) = p ↔ canonical slots p := by
+  let f := locate slots.reverse
+  let g := fun i => if i < slots.length then i else f (i - slots.length)
+  have undo (t : Ty) : mixed Ix.var Ty.tvar t = t := instMany_nil t
+  have square := mixed_square (σ:=extend (slots.map Ix.var) Ix.var) (σ':=Ix.var)
+    (τ:=Ty.tvar) (τ':=Ty.tvar) (ν:=g) (ν':=f) (μ:=id) (μ':=id) (κ:=id)
+    (fun i => by
+      have eq : extend (slots.map Ix.var) Ix.var i = .var (extend slots id i) :=
+        congrFun (extend_map Ix.var slots id).symm i
+      rw [eq,replace,Function.comp_apply]
+      exact congrArg Ix.var (rebind distinct i).symm)
+    (fun _ => rfl) p
+  rw [undo] at square
+  exact iff_of_eq (congrArg (· = p) square.symm)
+
+theorem abstractMotive_eq_iff {slots : List Nat} (distinct : slots.Nodup) (goal p : Ty) :
+    abstractMotive slots goal = p ↔
+      canonical slots p ∧ instMany p (slots.map Ix.var) = goal := by
+  constructor
+  · rintro rfl
+    exact ⟨(abstractMotive_inst distinct _).mp (by rw [inst_abstractMotive]),
+      inst_abstractMotive _ _⟩
+  · rintro ⟨ok,rfl⟩
+    exact (abstractMotive_inst distinct p).mpr ok
+
+-- A nested binder stays local while an unrelated ambient index crosses
+-- both new binders. The first formal is the outer one.
+example : abstractMotive [2,0] (.pi .one (.motive 0 [.var 0,.var 3,.var 1,.var 2])) =
+    .pi .one (.motive 0 [.var 0,.var 2,.var 1,.var 4]) := rfl
+
+-- Copying the ambient variable instead of using the newly bound index
+-- produces the same instance, so testing specialization alone is weak.
+example :
+    let shadow := Ty.pi .one (.ne (.var 0) (.var 3))
+    let localUse := Ty.pi .one (.ne (.var 0) (.var 1))
+    instMany shadow [.var 1] = instMany localUse [.var 1] ∧ ¬ canonical [1] shadow :=
+  ⟨rfl,by intro h; cases h⟩
+
+-- A repeated slot identifies two different formals even without copies.
+example :
+    let p := Ty.ne (.var 0) (.var 1)
+    canonical [0,0] p ∧ abstractMotive [0,0] (instMany p [.var 0,.var 0]) ≠ p :=
+  ⟨rfl,by decide⟩
+
+#print axioms inst_abstractMotive
+#print axioms abstractMotive_eq_iff
+end No.Pattern

@@ -156,6 +156,7 @@ roots = [
   "IntegerRows",
   "PlanLinear",
   "PlanTelescope",
+  "PlanAbstract",
   "Pattern",
   "PlanScope",
   "PlanCounts",

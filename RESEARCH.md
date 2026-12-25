@@ -423,10 +423,13 @@ Two obligations govern the next implementation steps.
   the goal can determine the result type and an exposed subject can
   determine the erased family parameters. The planner uses the
   registered case declaration and requires exposed handler inputs.
-  Both linkers still check every integer equation. This gives exact
-  source reconstruction. Conversion, general handler search and
-  graph-dependent motive projections for `_caseDep` and `_ind` remain
-  open for source-only planning.
+  For [dependent cases](BACKEND.md#inferring-a-dependent-case-motive),
+  distinct natural variables in the subject let the planner abstract
+  the goal and check the handler fibers. Each projected slot comes
+  from a source-generated product and requires a subject-independent
+  motive. Both linkers still check every integer equation. This gives
+  exact source reconstruction. Conversion, general handler search,
+  inference at nonvariable indices and source-only induction remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
   residual column openings to
   [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)

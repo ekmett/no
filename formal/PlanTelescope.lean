@@ -13,6 +13,7 @@ inductive Step where
   | live (body : Ty) (x : Ix) (level : Option Nat)
   | erased (body : Ty) (x : Ix)
   | typeArg (body a : Ty)
+  | motiveArg (arity : Nat) (body p : Ty)
 
 namespace Telescope
 
@@ -32,6 +33,7 @@ def required (goal : Ty) : List Step → Ty
   | .live b _ _ :: _ => .pi .one b
   | .erased b _ :: _ => .pi .zero b
   | .typeArg b _ :: _ => .allTy b
+  | .motiveArg k b _ :: _ => .allMotive k b
 
 def push (tail : Ty) (e : Proof) : Arg → Proof
   | (.base .nat,.natural x) => .atNat .one (weaken tail) e x
@@ -44,12 +46,14 @@ def applyArgs (goal : Ty) : List Step → List Arg → Proof → Proof
   | .live b x _ :: ts, xs, e => applyArgs goal ts xs (.atNat .one b e x)
   | .erased b x :: ts, xs, e => applyArgs goal ts xs (.atNat .zero b e x)
   | .typeArg b a :: ts, xs, e => applyArgs goal ts xs (.atTy b a e)
+  | .motiveArg k b p :: ts, xs, e => applyArgs goal ts xs (.atMotive k b p e)
 
 -- Specializations of one declaration can differ only in an erased
 -- argument. Keep every fixed choice in the branch key. An ordinary
 -- natural operand has a weakened codomain and remains in the operand list.
 inductive Mark where
   | typeArg (a : Ty)
+  | motiveArg (arity : Nat) (p : Ty)
   | erased (x : Ix)
   | live (x : Ix)
   deriving DecidableEq
@@ -62,6 +66,9 @@ def stamp : Proof → Nat × List Mark
   | .atTy _ a f =>
     let k := stamp f
     (k.1,.typeArg a :: k.2)
+  | .atMotive k _ p f =>
+    let key := stamp f
+    (key.1,.motiveArg k p :: key.2)
   | .atNat .zero _ f x =>
     let k := stamp f
     (k.1,.erased x :: k.2)
@@ -75,6 +82,7 @@ private def marks : List Step → List Mark → List Mark
   | [], acc => acc
   | .live b x _ :: ts, acc => marks ts (record b x acc)
   | .typeArg _ a :: ts, acc => marks ts (.typeArg a :: acc)
+  | .motiveArg k _ p :: ts, acc => marks ts (.motiveArg k p :: acc)
   | .erased _ x :: ts, acc => marks ts (.erased x :: acc)
   | .input _ :: ts, acc => marks ts acc
 
@@ -92,6 +100,8 @@ private def strip : Step → Proof × List Arg → Option (Proof × List Arg)
     if b = c ∧ x = y then some (f,xs) else none
   | .typeArg b a, (.atTy c d f, xs) =>
     if b = c ∧ a = d then some (f,xs) else none
+  | .motiveArg k b p, (.atMotive l c r f, xs) =>
+    if k = l ∧ b = c ∧ p = r then some (f,xs) else none
   | _,_ => none
 
 def peel (ts : List Step) (e : Proof) : Option (Proof × List Arg) :=
@@ -122,7 +132,7 @@ theorem peel_apply {goal : Ty} {ts : List Step} {args : List Arg} {e : Proof}
       | cons x xs =>
         simp only [inputs,List.length_cons,Nat.succ.injEq] at ok
         rw [peel_cons,applyArgs,ih ok,Option.bind_some,strip_push]
-    | live | erased | typeArg =>
+    | live | erased | typeArg | motiveArg =>
       simp only [inputs] at ok
       rw [peel_cons,applyArgs,ih ok]
       simp [strip]
@@ -146,7 +156,7 @@ private theorem apply_marks {goal : Ty} {ts : List Step} {args : List Arg} (e : 
         simp only [inputs,List.length_cons,Nat.succ.injEq] at ok
         rw [applyArgs,ih _ ok,stamp_push]
         rfl
-    | live | erased | typeArg =>
+    | live | erased | typeArg | motiveArg =>
       simp only [inputs] at ok
       rw [applyArgs,ih _ ok]
       rfl

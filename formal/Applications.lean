@@ -246,7 +246,8 @@ def openGraph (p : Program source h) (g : EventText.Graph) :
     project c.tape c.inputs c.evidence (reads:=CheckEvents.Reads (g.statement s) [] g.root)
       e.term e.source
   | .mixed c => do
-    let e ← IndexEvents.program ⟨g,c.declarations,c.target⟩
+    let (globals,target) ← IndexEvents.profile h (h.extra g)
+    let e ← IndexEvents.program ⟨g,globals,target⟩
     project (c.plan source) c.tree.inputs c.evidence (reads:=IndexEvents.Reads g [] g.root)
       e.term e.source
 
@@ -279,13 +280,29 @@ theorem sound (p : Program source h) {words xs}
     exact ⟨proof,Index.verifiedIn proof⟩
 end Program
 
-def compile (source : String) (h : EventText.Header) : Option (Program source h) := do
+private structure Emission (source : String) (h : EventText.Header) where
+  program : Program source h
+  text : String
+  rendered : text = Compare.render program.tape
+  decoded : TextRecord.decodePlan text = some program.tape
+
+private def emit {source h} (p : Program source h) : Option (Emission source h) := do
+  guard (p.tape.slots.length ≤ 4096 ∧ p.tape.gates.length ≤ 16384)
+  let text := Compare.render p.tape
+  if ok : TextRecord.decodePlan text = some p.tape then
+    return ⟨p,text,rfl,ok⟩
+  else failure
+
+private def buildTarget (source : String) (h : EventText.Header) : Option (Emission source h) := do
   match parsed : EventText.core h with
   | some s =>
     if simple s.target.ty && s.globals.all simple then
-      return .core s parsed (← compileCore source s)
+      return ← emit (.core s parsed (← compileCore source s))
   | none => pure ()
-  return .mixed (← PlanTree.compile h)
+  PlanTree.compile h (fun p => emit (.mixed p))
+
+def compile (source : String) (h : EventText.Header) : Option (Program source h) :=
+  (buildTarget source h).map Emission.program
 
 structure Target (source : String) where
   header : EventText.Header
@@ -300,14 +317,10 @@ def target (source : String) : Option (Target source) := do
   match parsed : EventText.header source with
   | none => failure
   | some s =>
-    match built : compile source s with
+    match built : buildTarget source s with
     | none => failure
-    | some p =>
-      guard (p.tape.slots.length ≤ 4096 ∧ p.tape.gates.length ≤ 16384)
-      let text := Compare.render p.tape
-      if h : TextRecord.decodePlan text = some p.tape then
-        return ⟨s,p,text,parsed,built,rfl,h⟩
-      else failure
+    | some e =>
+      return ⟨s,e.program,e.text,parsed,by simp [compile,built],e.rendered,e.decoded⟩
 
 def planText (source : String) : Option String := do
   let t ← target source
