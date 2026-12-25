@@ -264,9 +264,11 @@ certificate](formal/SubjectCertificate.lean) links a predicate and
 its opaque methods to the actual declarations and derives the result
 for a variable, a constructor telescope or a closed tree. Method
 validity is an explicit premise. A [computed predicate](formal/SubjectTagProof.lean)
-can select a natural tag by ordinary case on the subject. Extend
-these certificates to computed recursive hypotheses, checked method
-bodies and the independent Core replay.
+selects a natural tag by ordinary case on the subject, including
+each recursive child in an induction method. The selector keeps
+the child's own indices and the hypothesis inherits its grade.
+Extend these certificates to checked method bodies and the
+independent Core replay.
 Other source declarations still need their own interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the

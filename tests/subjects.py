@@ -52,7 +52,7 @@ def signature(mode, grade="1", hidden=False):
       %synth use : """
 
 
-def corrupt(mode, text, dag):
+def mutations(mode, text, dag):
     header, *body, bind = dag.splitlines()
     rows = [line.split() for line in body]
     names = {r[1]: i for i, r in enumerate(rows) if r[0] == "const"}
@@ -64,6 +64,11 @@ def corrupt(mode, text, dag):
         wrong(mode, text, "\n".join([header, *(" ".join(r) for r in rows), bind, ""]))
         row[field] = old
 
+    return rows, names, bind, edit
+
+
+def corrupt(mode, text, dag):
+    rows, names, bind, edit = mutations(mode, text, dag)
     edit(rows[names["flag_" + mode]], -1, "3")       # evaluator arity
     edit(rows[names["yes"]], 4, "1")                 # same index, different tag
     edit(rows[int(rows[names["q"]][2])], 0, "implicit")
@@ -223,6 +228,85 @@ def tags(mode):
     rust("--compile-proof", result, live, reject=True)
 
 
+def tagged_children():
+    # The two children occupy one fiber. Their tags may coincide, but
+    # the hypotheses are still predictions about different subjects.
+    for blue in (14, 23):
+        arms = f"<23,<{blue},j x y => 7>>"
+
+        def at(index, child):
+            return f"q (tree_case {{nat}} {{{index}}} {child} {arms})"
+
+        pre = f"""
+          %data tree : nat -> type where
+            yes : tree 0. no : tree 0.
+            fork : {{0 i : nat}} -> pi (1 x : tree i) (w y : tree i). tree (add i 1).
+          %end.
+          q : nat -> type. ay : q 23. an : q {blue}.
+          combine : pi (0 i : nat) (0 x y : tree i).
+            {at("i", "x")} -o {at("i", "y")} -> q 7.
+          %synth use : """
+        op = f"tree_ind (j b => {at('j', 'b')})"
+        sample("ind", pre + f"pi (0 n : nat) (1 v : tree n). {at('n', 'v')}.",
+               f"n v => {op} {{n}} v <ay,<an,combine>>", f"tags 23 {blue} 7")
+        text = pre + "q 7."
+        call = f"{op} {{1}} (fork {{0}} yes no) <ay,<an,combine>>"
+        dag = sample("ind", text, call, f"tag 7 1=23 yes w={blue} no")
+        sample("ind", text, call.replace("yes no", "no yes"), f"tag 7 1={blue} no w=23 yes")
+        left, right = at("i", "x"), at("i", "y")
+        swapped = text.replace(f"{left} -o {right}", f"{right} -o {left}")
+        wrong("ind", swapped, dag)
+        rust("--compile-proof", f"use = {call}.\n", swapped, reject=True)
+        if blue == 23:
+            # A coincident concrete tag does not justify replacing a
+            # hypothesis about an arbitrary child by a fixed result.
+            wrong("ind", text.replace(left, "q 23", 1), dag)
+            rows, names, _, edit = mutations("ind", text, dag)
+            index = rows[int(rows[names["combine"]][2])]
+            x = rows[int(index[3])]
+            y = rows[int(x[3])]
+            first = rows[int(y[3])]
+            second = rows[int(first[3])]
+            edit(x, 1, "1")
+            edit(y, 1, "w")
+            edit(first, 1, "w")
+            edit(second, 1, "1")
+            # Crossing the first hypothesis shifts the younger child.
+            # Each selector sees a different child at de Bruijn one.
+            for ih, other in ((first, "0"), (second, "2")):
+                family = rows[int(ih[2])]
+                selector = rows[int(family[2])]
+                use = rows[int(selector[1])]
+                assert rows[int(use[2])] == ["var", "1"]
+                edit(use, 2, str(rows.index(["var", other])))
+
+
+def shifted_tag():
+    arms = "<j => 14,n x m y => 29>"
+
+    def at(index, child):
+        return f"p (tree_case {{nat}} {{{index}}} {child} {arms})"
+
+    base = f"""
+      %data tree : nat -> type where
+        seed : pi (0 n : nat). tree n.
+        fork : {{0 i : nat}} -> pi (1 x : tree i) (0 j : nat) (w y : tree (add j 1)).
+          tree (add i j).
+      %end.
+      p : nat -> type. base : pi (0 i : nat). p 14.
+      alg : pi (0 i : nat) (0 x : tree i) (0 j : nat) (0 y : tree (add j 1)).
+        {at("i", "x")} -o {at("add j 1", "y")} -> p 29.
+      %synth use : """
+    op = f"tree_ind (n z => {at('n', 'z')})"
+    sample("ind", base + "pi (0 i : nat) (1 x : tree i) (0 j : nat) (w y : tree (add j 1)). p 29.",
+           f"i x j y => {op} {{add i j}} (fork {{i}} x j y) <base,alg>", "tags 14 29")
+    text = base + "p 29."
+    dag = sample("ind", text, f"{op} {{5}} (fork {{2}} (seed 2) 3 (seed 4)) <base,alg>",
+                 "tag 29 1=14 seed n0=2 w=14 seed n0=4")
+    wrong("ind", text.replace("{add j 1} y", "{i} y"), dag)
+    wrong("ind", text.replace("{0 i : nat} ->", "pi (0 i : nat)."), dag)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     src, cert = Path(tmp) / "source.no", Path(tmp) / "claim"
     for rule in ["caseDep", "ind"]:
@@ -230,6 +314,8 @@ with tempfile.TemporaryDirectory() as tmp:
         other_arities(rule)
         siblings(rule)
         tags(rule)
+    tagged_children()
+    shifted_tag()
 
 cases = "".join(f"{m}\n{source}\n{dag}\n" for m, source, dag, _ in batch)
 answers = subprocess.check_output(

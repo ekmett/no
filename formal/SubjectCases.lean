@@ -32,7 +32,11 @@ private def tag (text dag : String) (m : Eliminators.Rule) : Option String := do
   let r ← Subject.Tag.request s g
   let (ns,v) ← IndexPositive.Subject.read s.d r.subject
   let n := Subject.Tag.compute s.d s.labels (IndexPositive.address ns) v
-  return s!"tag {n}"
+  let .node _ _ fs := v
+  let children ← (IndexPositive.Subject.requests m fs).mapM fun req => do
+    let k := Subject.Tag.compute s.d s.labels req.index req.value
+    return s!"{grade req.grade}={k}" :: (← labels s.d 256 req.value)
+  return String.intercalate " " (s!"tag {n}" :: children.flatten)
 
 private def observe (kind text dag : String) : Option String := do
   let m ← match kind with

@@ -7,22 +7,36 @@ namespace No.EventText.Subject.Tag
 open Eliminators
 open Explicit (Raw)
 
-def eligible (d : DataBlock) (m : Rule) : Bool :=
-  d.family.ctors.all fun c => (children m d.family.id c).isEmpty
-
-def methodType (h : Header) (c : Nat × Raw) (tag : Nat) :=
-  products (telescope c.2).1 (.app (.atom (predicateKey h)) (.num tag))
-
-def signatures (h : Header) (d : DataBlock) (labels : List Nat) :=
-  (d.family.ctors.zip labels).zipIdx.map fun ((c,k),i) =>
-    (methodKey h i,methodType h c k)
-
 def branches (d : DataBlock) (labels : List Nat) :=
   (d.family.ctors.zip labels).map fun (c,k) =>
     closeLams (telescope c.2).1.length (.num k)
 
+def selectorCall (d : DataBlock) (labels : List Nat) (args : List Raw) :=
+  apps (.atom (objectKey d.caseSlot)) ([.nat] ++ args ++ [bundle (branches d labels)])
+
 def select (d : DataBlock) (labels : List Nat) (is : List Raw) (x : Raw) :=
-  apps (.atom (objectKey d.caseSlot)) ([.nat] ++ is ++ [x,bundle (branches d labels)])
+  selectorCall d labels (is ++ [x])
+
+-- An induction hypothesis uses its own child, even when this child
+-- and a different one have the same index. Read its shifted operands
+-- from the generated hypothesis, including all earlier hypotheses.
+def atChild (h : Header) (d : DataBlock) (labels : List Nat) (a : Kernel.Grade × Raw) :=
+  (a.1,Raw.app (.atom (predicateKey h)) (selectorCall d labels (spine a.2).2))
+
+def domains (h : Header) (d : DataBlock) (m : Rule) (labels : List Nat) (c : Nat × Raw) :=
+  let bs := (telescope c.2).1
+  let rows := bs.zipIdx.map (splitField m d.family.id)
+  let ihs := (rows.filterMap Prod.snd).zipIdx.map fun (child,j) =>
+    hypothesis d.params.length bs.length child j
+  rows.map Prod.fst ++ ihs.map (atChild h d labels)
+
+def methodType (h : Header) (d : DataBlock) (m : Rule) (labels : List Nat)
+    (c : Nat × Raw) (tag : Nat) :=
+  products (domains h d m labels c) (.app (.atom (predicateKey h)) (.num tag))
+
+def signatures (h : Header) (d : DataBlock) (m : Rule) (labels : List Nat) :=
+  (d.family.ctors.zip labels).zipIdx.map fun ((c,k),i) =>
+    (methodKey h i,methodType h d m labels c k)
 
 def motive (h : Header) (d : DataBlock) (labels : List Nat) :=
   closeLams (d.params.length+1)
@@ -96,24 +110,31 @@ theorem factors_iff :
 
 #print axioms factors_iff
 
--- Each opaque method supplies precisely the conclusion indexed by its
--- own numeral, after the original constructor premises.
-def MethodsAt (d : DataBlock) (W : World) (labels : List Nat) (Q : Nat → Prop) :=
+-- A method concludes the predicate at its own tag after taking the
+-- requested child hypotheses with their original graded subjects.
+def Method (d : DataBlock) (W : World) (m : Rule) (labels : List Nat)
+    (Q : Nat → Prop) (a : Index.Ty) (k : Nat) (ρ δ μ) :=
+  IndexPositive.Subject.Telescope d.family.id W (member d W) a ρ δ μ fun _ fs =>
+    After (predicate d labels Q) (IndexPositive.Subject.requests m fs) (Q k)
+
+def MethodsAt (d : DataBlock) (W : World) (m : Rule) (labels : List Nat) (Q : Nat → Prop) :=
   ∀ (j : Nat) name f a k, d.ctors[j]? = some (name,f) → IndexEvents.readTy [] f = some a →
-    labels[j]? = some k → ∀ ρ δ μ,
-      IndexPositive.Subject.Telescope d.family.id W (member d W) a ρ δ μ (fun _ _ => Q k)
+    labels[j]? = some k → ∀ ρ δ μ, Method d W m labels Q a k ρ δ μ
 
-theorem eliminate (count : labels.length = d.ctors.length) (arms : MethodsAt d W labels Q) :
-    ∀ i v, member d W i v → Q (compute d labels i v) := by
-  intro i v live
-  obtain ⟨j,name,f,a,ρ,δ,μ,fs,slot,read,rfl,build⟩ := member_iff.mp live
-  obtain ⟨k,entry⟩ := covered count slot
-  rw [compute_node entry]
-  exact build.apply (arms _ _ _ _ _ slot read entry ρ δ μ)
+theorem methods (count : labels.length = d.ctors.length) :
+    MethodsAt d W m labels Q ↔ Methods d W m (predicate d labels Q) := by
+  constructor
+  · intro arms j name f a slot read ρ δ μ
+    obtain ⟨k,hit⟩ := covered count slot
+    simpa only [IndexPositive.Subject.Method,Method,predicate,compute_node hit] using
+      arms j name f a k slot read hit ρ δ μ
+  · intro arms j name f a k slot read hit ρ δ μ
+    simpa only [IndexPositive.Subject.Method,Method,predicate,compute_node hit] using
+      arms j name f a slot read ρ δ μ
 
-theorem methods (count : labels.length = d.ctors.length) (arms : MethodsAt d W labels Q) :
-    Methods d W m (predicate d labels Q) := by
-  exact IndexPositive.Subject.methods_iff.mpr (eliminate count arms)
+theorem eliminate (count : labels.length = d.ctors.length) (arms : MethodsAt d W m labels Q) :
+    ∀ i v, member d W i v → Q (compute d labels i v) :=
+  ((methods count).mp arms).eliminate
 
 theorem paired {α β} {as : List α} {bs : List β} {j : Nat} {a b}
     (ha : as[j]? = some a) (hb : bs[j]? = some b) : (as.zip bs)[j]? = some (a,b) := by
@@ -143,7 +164,7 @@ theorem selected {h : Header} {c xs is}
     rfl
   have method := bundle_projection size pick tag (Forward.refl (p:=installed h.data))
   refine ⟨exact,?_,.trans reduced ?_⟩
-  · simpa only [select,apps,List.foldl_append,List.foldl_cons,List.foldl_nil] using join
+  · simpa only [select,selectorCall,apps,List.foldl_append,List.foldl_cons,List.foldl_nil] using join
   · rw [show arguments .simple d.family.id op c .nat (bundle arms) xs = xs by
       simp [arguments,simple_children]]
     exact .trans (applied method xs) ((CoreReduct.beta_parallel xs (.num k)).2 _)

@@ -230,15 +230,20 @@ The method declarations supply the numbers in constructor order.
 an open goal and [SubjectTagProof.lean](SubjectTagProof.lean) checks the
 one in the witness. A numeral in a goal requires an actual constructor
 at the indicated indices. The proof reduces the generated arm at that
-constructor's fields to the method's declared result. The `factors_iff` theorem characterizes
-when a direct predicate can be expressed using tags. It must give
+constructor's fields to the method's declared result. The `factors_iff`
+theorem characterizes when a direct predicate can be expressed using tags. It must give
 equivalent answers on every two inhabitants carrying the same tag,
 even at different indices.
 
-The selector lives in the erased motive. A constant tag can ignore a
-linear field there. The corresponding live method keeps the field's
-quantity, and the same selector can fail as a live LF term. The tag
-fragment excludes methods requiring recursive induction hypotheses.
+The selector lives in the erased motive. A constant tag can ignore
+a linear field there, and the same selector can fail as a live LF
+term. In induction a recursive child becomes an erased field of the
+method. Its hypothesis receives the child's original grade. The type
+of that hypothesis computes the tag on the child at its own indices.
+`MethodAt.hypothesis` checks both positions and the generated recursive
+call. It recovers the same type under arbitrary earlier hypotheses,
+even when the children have identical indices and tags. The semantic
+rule uses the direct induction telescope with this computed predicate.
 Opaque methods remain explicit semantic premises.
 
 After building `SubjectTagProof`, run

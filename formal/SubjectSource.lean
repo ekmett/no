@@ -204,14 +204,25 @@ structure Heading where
 
 def Heading.atKey (x : Heading) (key : Nat) : Global := ⟨x.name,key,x.ty,x.binders⟩
 
--- A reader of a specialized terminal can consume exactly the
--- remaining goal tokens under the current mixed telescope.
-abbrev Terminal := List String → List String → Option Raw
+-- A computed family application can occur in a binder domain as
+-- well as the conclusion. Both use the same nearest-variable and
+-- visibility checks and return control at the next delimiter.
+abbrev Operand := (String → Option Raw) → (Raw → Bool) → List String → Option (Raw × List String)
+
+private def expression (h : Header) (syms : Symbols) (pred vars : List String)
+    (operand : Operand) (stops xs : List String) : Option (Raw × List String) := do
+  let leaf := resolve syms vars
+  let implicitArg := hidden h pred
+  if let some (t,rest) := operand leaf implicitArg xs then
+    guard (CoreReduct.fitsFields t [])
+    return (t,rest)
+  let (t,_,rest) ← SourceOverlay.readApplication leaf implicitArg stops xs
+  return (t,rest)
 
 -- The suffix has first-order domains, named pi groups, hidden natural
 -- parameters and ordinary arrows. Anonymous domains still occupy a slot.
 def declaration (h : Header) (syms : Symbols) (pred : List String)
-    (tokens : List String) (terminal : Terminal := fun _ _ => none) :
+    (tokens : List String) (operand : Operand := fun _ _ _ => none) :
     Option (Heading × List String) := do
   let name :: ":" :: body := tokens | failure
   guard (LFSyntax.constantName name)
@@ -233,8 +244,7 @@ def declaration (h : Header) (syms : Symbols) (pred : List String)
       let ":" :: src := next.drop names.length | failure
       let (grade,slots) ← binder names
       guard (vars.length + slots.length < 256)
-      let (dom,_,more) ← SourceOverlay.readApplication (resolve syms vars) (hidden h pred)
-        [")","}"] src
+      let (dom,more) ← expression h syms pred vars operand [")","}"] src
       used := used + ((CoreReduct.dimensions dom).1+1) * slots.length
       guard (used < 32768)
       if group then
@@ -252,12 +262,7 @@ def declaration (h : Header) (syms : Symbols) (pred : List String)
         fields := (grade,lift i 0 dom) :: fields
         tags := (if implicitArg then "implicit" else "pi") :: tags
     else
-      if let some out := terminal vars rest then
-        let result := products fields.reverse out
-        guard (CoreReduct.fitsFields result [])
-        return (⟨name,result,tags.reverse⟩,[])
-      let (t,_,next) ← SourceOverlay.readApplication (resolve syms vars) (hidden h pred)
-        ["->","-o","."] rest
+      let (t,next) ← expression h syms pred vars operand ["->","-o","."] rest
       let sep :: tail := next | failure
       if sep == "." then
         let result := products fields.reverse t
@@ -273,20 +278,20 @@ def declaration (h : Header) (syms : Symbols) (pred : List String)
   failure
 
 def methods (h : Header) (d : DataBlock) (syms : Symbols) (pred : List String)
-    (tokens : List String) (terminal : List Global → Terminal := fun _ _ _ => none) :
+    (tokens : List String) (operand : Operand := fun _ _ _ => none) :
     Option (List Global × Heading) := do
   let mut rows := #[]
   let mut rest := tokens
   let mut size := 0
   for i in [:d.ctors.length] do
-    let (x,tail) ← declaration h syms pred rest
+    let (x,tail) ← declaration h syms pred rest operand
     guard (!x.binders.contains "implicit")
     size := size + (CoreReduct.dimensions x.ty).1
     guard (size ≤ 32768)
     rows := rows.push (x.atKey (methodKey h i))
     rest := tail
   let "%synth" :: target := rest | failure
-  let (goal,[]) ← declaration h syms pred target (terminal rows.toList) | failure
+  let (goal,[]) ← declaration h syms pred target operand | failure
   guard (goal.name = h.name ∧ size + (CoreReduct.dimensions goal.ty).1 ≤ 32768)
   return (rows.toList,goal)
 
