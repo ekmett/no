@@ -2,6 +2,7 @@
 use crate::{
     field::{Element, Field},
     plan::{Gate, Plan},
+    tape::Definition,
 };
 use std::thread;
 pub(crate) const RADIX: u64 = 1 << 16;
@@ -167,6 +168,25 @@ impl Plan {
     /// Check one or more full revisions. Only an unchanged complete
     /// read set justifies reusing the exact check of a previous revision.
     pub fn replay(&self, records: &str, audit: Option<usize>) -> Result<String, String> {
+        self.revisions(records, audit, None)
+    }
+
+    /// Independently check every revision, then audit the change of its
+    /// weighted wire evaluation from the preceding checked assignment.
+    pub fn audit_delta(&self, records: &str) -> Result<String, String> {
+        if records.lines().nth(1).is_none() {
+            return Err("delta audit requires at least two revisions".into());
+        }
+        let definitions: Vec<_> = self.definitions().collect();
+        self.revisions(records, None, Some(&definitions))
+    }
+
+    fn revisions(
+        &self,
+        records: &str,
+        audit: Option<usize>,
+        definitions: Option<&[Definition]>,
+    ) -> Result<String, String> {
         if records.is_empty() {
             return Err("missing record".into());
         }
@@ -195,7 +215,7 @@ impl Plan {
                 }
                 Ok(usize::from(hit))
             })?;
-            reports.push(format!(
+            let mut report = format!(
             "checked revision {} q={} root={commitment} attempts={} coeff1={sample} {link} gates={} exact_reused={} chunks={}",
             i + 1,
             field.modulus(),field.attempts,
@@ -205,7 +225,12 @@ impl Plan {
                 .gates
                 .len()
                 .div_ceil(self.gates.len().div_ceil(jobs))
-        ));
+        );
+            if let (Some(steps), Some(old)) = (definitions, &previous) {
+                report.push(' ');
+                report.push_str(&link.audit_delta(old, steps)?);
+            }
+            reports.push(report);
             if let Some(n) = audit {
                 reports.push(format!(
                     "public padding test {}",

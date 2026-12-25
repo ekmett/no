@@ -6,6 +6,24 @@ use sha3::{
     Shake256,
 };
 
+mod delta;
+
+/// The evaluation and its inputs all belong to one selected field.
+pub(crate) struct Link<'a> {
+    field: &'a Field,
+    exact: &'a [Vec<u64>],
+    values: &'a [Element],
+    point: Element,
+    fingerprint: Element,
+    report: String,
+}
+
+impl std::fmt::Display for Link<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.report)
+    }
+}
+
 impl Field {
     // Commit to the physical order, not arena pointers or host endianness.
     fn trace_digest(&self, values: &[Element]) -> [u8; 32] {
@@ -47,12 +65,12 @@ impl Field {
         }
     }
 
-    pub(crate) fn link(
-        &self,
+    pub(crate) fn link<'a>(
+        &'a self,
         root: [u8; 32],
-        exact: &[Vec<u64>],
-        values: &[Element],
-    ) -> Result<String, String> {
+        exact: &'a [Vec<u64>],
+        values: &'a [Element],
+    ) -> Result<Link<'a>, String> {
         if exact.len() != values.len() || values.is_empty() {
             return Err("different column lengths".into());
         }
@@ -95,13 +113,21 @@ impl Field {
         }
         let show = |x| hex(self.canonical(x));
         let digest: String = column.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(format!(
+        let report = format!(
             "column={digest} z={} mle={} scale={} fingerprint={}",
             show(z),
             show(v[0]),
             show(scale),
             show(fingerprint)
-        ))
+        );
+        Ok(Link {
+            field: self,
+            exact,
+            values,
+            point: z,
+            fingerprint,
+            report,
+        })
     }
 }
 

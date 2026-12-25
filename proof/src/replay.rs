@@ -6,6 +6,7 @@ use std::{
 };
 
 const HELP: &str = "no-replay [--audit-padding ROWS] PLAN RECORD
+no-replay --audit-delta PLAN REVISIONS
 no-replay --bounds PLAN [ROOT_BUDGET]
 no-replay --boundary PLAN RECORD
 no-replay --commit PLAN RECORD NEW_NONCE
@@ -145,6 +146,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 Some((pin(root)?, &fs::read(trace).map_err(ioerr)?)),
             )?
         }
+        [op, path, records] if op == "--audit-delta" => plan(path)?.audit_delta(&read(records)?)?,
         [op, rows, path, record] if op == "--audit-padding" => {
             let n = rows.parse().map_err(|_| "expected nonnegative row count")?;
             plan(path)?.replay(&read(record)?, Some(n))?

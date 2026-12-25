@@ -52,6 +52,45 @@ pub struct Boundary {
     pub compact: Vec<u64>,
 }
 
+/// A first-use definition can be followed backwards on two checked
+/// assignments even when a witness product must stay in the proof.
+#[derive(Clone, Copy)]
+pub(crate) struct Definition {
+    pub inputs: [usize; 2],
+    pub output: usize,
+    pub product: bool,
+}
+
+impl Plan {
+    // All gate reads count, including early comparisons. Never treat
+    // a constraint on a preexisting output as a fresh assignment.
+    fn instructions(&self) -> impl Iterator<Item = (&Gate, Option<Definition>)> {
+        let mut seen = vec![false; self.wires.len()];
+        self.gates.iter().map(move |gate| {
+            let definition = match *gate {
+                Gate::Add([x, y, z]) | Gate::Mul([x, y, z])
+                    if self.wires[z].is_none() && !seen[z] && z != x && z != y =>
+                {
+                    Some(Definition {
+                        inputs: [x, y],
+                        output: z,
+                        product: matches!(gate, Gate::Mul(_)),
+                    })
+                }
+                _ => None,
+            };
+            for &id in gate.reads() {
+                seen[id] = true;
+            }
+            (gate, definition)
+        })
+    }
+
+    pub(crate) fn definitions(&self) -> impl Iterator<Item = Definition> + '_ {
+        self.instructions().filter_map(|(_, def)| def)
+    }
+}
+
 impl<'a> Tape<'a> {
     pub fn compile(graph: &'a Plan) -> Result<Self, String> {
         // Reserve NONE as a sentinel. Both checks follow from Plan::parse,
@@ -68,28 +107,14 @@ impl<'a> Tape<'a> {
             graph.wires.len()
         ];
         let mut last = vec![NONE; wires.len()];
-        let mut seen = vec![false; wires.len()];
-        for (i, e) in graph.gates.iter().enumerate() {
-            let ring = e.row().is_some();
-            // A slack plus a constant can determine a query input. Only
-            // dependencies matter, including reads by earlier comparisons.
-            match *e {
-                Gate::Add([x, y, z]) | Gate::Mul([x, y, z])
-                    if graph.wires[z].is_none()
-                        && !seen[z]
-                        && z != x
-                        && z != y
-                        && (matches!(e, Gate::Add(_))
-                            || graph.wires[x].is_some()
-                            || graph.wires[y].is_some()) =>
-                {
-                    wires[z].input = NONE
+        for (i, (e, definition)) in graph.instructions().enumerate() {
+            if let Some(d) = definition {
+                if !d.product || d.inputs.iter().any(|&id| graph.wires[id].is_some()) {
+                    wires[d.output].input = NONE;
                 }
-                _ => (),
             }
-            for &id in e.reads() {
-                seen[id] = true;
-                if ring {
+            if e.row().is_some() {
+                for &id in e.reads() {
                     wires[id].first = wires[id].first.min(i as u16);
                     last[id] = i as u16;
                 }
