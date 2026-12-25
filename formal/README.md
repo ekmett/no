@@ -6258,6 +6258,15 @@ draws, mixing prefixes, folds and query vectors. The first request
 for a mixing index pays for all fifteen coordinates. See the
 [conditional laws and address assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments).
 
+[NativeAddress.lean](NativeAddress.lean) identifies the serialized
+requests made by candidate selection and successful transcript reads.
+`injective` recovers their fields from the request bytes. Fold and path
+requests share a tag. The encoded domain size determines how many
+root and challenge pairs precede the terminal cell. `key_eq` gives a
+natural-number key for each retry group, combining the outside counters
+and grouping the fifteen weights separately. These equalities do not
+identify hidden rows, establish prior fixation or imply a sampling law.
+
 The integer and field passes use different input vectors. Compact replay
 reconstructs every fresh destination, including a product of private
 wires. The affine tape takes the supplied words followed by those
@@ -7245,6 +7254,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.LinkedComplete.trace and complete](LinkedComplete.lean) | A satisfying integer record supplies a valid polynomial trace and all five matching claims. The linked verifier accepts its honest proof under the sampling and format premises. | [Linked verification](NativeProjection.lean) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |
+| [No.NativeAddress.injective, key_eq, candidates and framed](NativeAddress.lean) | Serialized requests distinguish all five retry stages and bind each ordered fold prefix. | [Native transcript](NativeFri.lean) |
 | [No.NativeRetry.extracted and sound](NativeRetry.lean) | Bound the probability that any attempted file passes the linked Lean verifier for a rejected full record, in either layout. | [Executable acceptance event](../SOUNDNESS.md#false-acceptance-by-the-native-lean-verifier) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |

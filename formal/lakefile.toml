@@ -468,6 +468,7 @@ roots = [
   "LinkedComplete",
   "ResidualRun",
   "Retry",
+  "NativeAddress",
   "NativeRetry",
   "Signed",
   "SignedPlan",

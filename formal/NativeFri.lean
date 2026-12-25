@@ -301,6 +301,44 @@ theorem parse_size {header : Public} (ok : parse statement = some header) :
     obtain rfl := Option.some.inj ok
     exact valid
 
+private theorem unhex_length {chars : List Char} {bs : Bytes} (ok : unhex chars = some bs) :
+    chars.length = 2*bs.length := by
+  cases chars with
+  | nil => cases ok; rfl
+  | cons x xs =>
+    cases xs with
+    | nil => contradiction
+    | cons y ys =>
+      rw [unhex] at ok
+      obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨tail,read,done⟩ := Option.bind_eq_some_iff.mp rest
+      cases done
+      simp only [List.length_cons,unhex_length read]
+      omega
+
+private theorem digest_length {str : String} {bs : Bytes} (ok : parseDigest str = some bs) :
+    bs.length = 32 := by
+  unfold parseDigest at ok
+  obtain ⟨_,len,data⟩ := Option.bind_eq_some_iff.mp ok
+  simp [guard] at len
+  have twice := unhex_length data
+  change str.length = 2*bs.length at twice
+  omega
+
+theorem parse_widths {header : Public} (ok : parse statement = some header) :
+    header.table.length = 32 ∧ header.initial.length = 32 := by
+  obtain ⟨⟨used,size,table,initial⟩,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  cases used
+  all_goals
+    obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,tableOk,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨_,initialOk,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain rfl := Option.some.inj ok
+    exact ⟨digest_length tableOk,digest_length initialOk⟩
+
 theorem domain (ok : readChecked hash fuel passed integer statement proof = some r) :
     let n := r.header.size/4
     2 ≤ n ∧ r.header.size = 4*n ∧ 2^(r.header.size.log2-1) = 2*n ∧
@@ -441,6 +479,7 @@ private def sample (tag : String) :=
 #print axioms challenge_first
 #print axioms sources
 #print axioms checked_iff
+#print axioms parse_widths
 #print axioms domain
 #print axioms observed
 end No.NativeFri
