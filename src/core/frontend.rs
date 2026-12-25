@@ -68,12 +68,20 @@ impl Argument {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum HeadIndex {
+    Named(Word),
+    Private,
+}
+
 pub struct Clause {
     pub label: String,
     pub constructor: Option<String>,
     pub spine: Vec<Argument>,
     pub name: String,
     pub head: Vec<Id>,
+    // Sorted closed scalar head occurrences. Preserve their syntax in nodes.
+    pub indices: Vec<(Id, HeadIndex)>,
     pub body: Vec<Id>,
     pub nodes: Vec<Term>,
     pub line: usize,
@@ -393,6 +401,7 @@ impl Program {
             spine,
             name,
             head,
+            indices: Vec::new(),
             body,
             nodes: f.nodes,
             line,

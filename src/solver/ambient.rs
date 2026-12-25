@@ -2,7 +2,6 @@
 //! Each rank denotes one original question tuple. A tuple survives iff
 //! at least one completely grounded clause has a checked LF completion.
 use super::*;
-use crate::lf::Node;
 use crate::{decoder, discovery, lf_parse};
 use std::collections::{BTreeSet, HashMap};
 
@@ -163,36 +162,21 @@ impl<'a> Plan<'a> {
             }
             let mut s = State {
                 heap: heap.clone(),
-                goals: vec![],
-                delayed: vec![],
-                changed: false,
-                calls: vec![],
-                proofs: vec![],
                 reconstruct: true,
+                ..State::default()
             };
             let off = s.heap.len();
             s.enter(c, args, query.root);
             if !c.body.iter().all(|&g| scalar_goal(&s.heap, off + g)) {
                 return Err("unsupported guard".into());
             }
-            // Permit a closed scalar name only as an unconstrained output.
-            // The ordinary solver uses syntactic equality on other heads.
-            for (&h, &arg) in c.head.iter().zip(args) {
-                if let Term::Call(label, xs) = &s.heap[off + h] {
-                    if !xs.is_empty()
-                        || !slots.contains(&arg)
-                        || args.iter().filter(|&&id| id == arg).count() != 1
-                    {
-                        return Err("expected an unconstrained scalar output".into());
-                    }
-                    let decl = k.lookup(label)?;
-                    let v = k.whnf(decl)?;
-                    let n = match k.node(v) {
-                        Node::Num(n) | Node::Integer(n) => n,
-                        _ => return Err("opaque head".into()),
-                    };
-                    s.heap[off + h] = Term::Num(pool.integer(&k.pool().show(n)));
+            // Use exactly the same closed scalar values as ordinary search.
+            for &(slot, index) in &s.indices {
+                if let HeadIndex::Named(n) = index {
+                    s.heap[slot] = Term::Num(n);
                 }
+            }
+            for &h in &c.head {
                 if !matches!(s.heap[off + h], Term::Num(_) | Term::Free) {
                     return Err("non-scalar head".into());
                 }
@@ -512,6 +496,11 @@ fn checked_support() {
     );
     for (text, n) in [
         (WALK, 14),
+        (
+            "p : nat -> nat -> type. one = 1. a : p one 1. %query all p X X.",
+            1,
+        ),
+        ("p : nat -> type. one = 1. a : p one. %query all p 1.", 1),
         (TRIPLE.replace("%query ", "%query all ").as_str(), 2),
         (&wide, 2),
         ("p : int -> type = x => lt 1 x & lt x 2. %query all p _.", 0),
@@ -564,8 +553,6 @@ fn bounded_work_and_errors() {
         "p : nat -> type. a : p 0. c : pi (0 t : nat). p 1. %query p _.",
         "p : nat -> type. c : p 0 -> p 1. %query p _.",
         "p : nat -> type. k : nat. c : lt k 1 -> p 0. %query p _.",
-        "p : nat -> type. one = 1. a : p one. %query p 1.",
-        "p : nat -> nat -> type. one = 1. a : p one 1. %query p X X.",
     ] {
         let (mut k, prog) = parse(text);
         assert!(Plan::new(&prog, &mut k, Cover::Union).is_err());

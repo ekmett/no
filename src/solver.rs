@@ -13,7 +13,7 @@ mod integer_domain;
 mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
-use crate::frontend::{builtin, Argument, Clause, Id, Program, Query, Term};
+use crate::frontend::{builtin, Argument, Clause, HeadIndex, Id, Program, Query, Term};
 use crate::lf::Kernel;
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, Sort};
@@ -51,9 +51,11 @@ enum Goal {
     Equal(Id, Id),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct State {
     heap: Vec<Term>,
+    // Append-only, sorted by the absolute address in this branch.
+    indices: Vec<(Id, HeadIndex)>,
     goals: Vec<Goal>,
     delayed: Vec<Goal>,
     changed: bool,
@@ -186,9 +188,20 @@ impl State {
         }
         false
     }
+    fn head_index(&self, id: Id) -> Option<HeadIndex> {
+        self.indices
+            .binary_search_by_key(&id, |&(i, _)| i)
+            .ok()
+            .map(|j| self.indices[j].1)
+    }
     fn num(&self, i: Id, p: &mut Pool) -> Option<Word> {
-        match &self.heap[self.get(i)] {
+        let id = self.get(i);
+        match &self.heap[id] {
             Term::Num(n) => Some(*n),
+            Term::Call(_, args) if args.is_empty() => match self.head_index(id) {
+                Some(HeadIndex::Named(n)) => Some(n),
+                _ => None,
+            },
             Term::Call(f, a) if f == builtin::REIFY && a.len() == 1 => self.num(a[0], p),
             Term::Call(f, a) if a.len() == 2 => {
                 let f = arithmetic(f, a.len())?;
@@ -280,6 +293,11 @@ impl State {
                 (b, a, left)
             };
             if let Some(n) = w {
+                // Keep a name for ordinary display. Numeric reads and LF
+                // certificate reconstruction still use its checked value.
+                if matches!(&self.heap[t],Term::Call(_,xs) if xs.is_empty()) {
+                    return self.bind(v, t);
+                }
                 self.heap[v] = Term::Num(n);
                 self.changed = true;
                 return Step::Done;
@@ -752,6 +770,8 @@ impl State {
         for t in &c.nodes {
             self.heap.push(t.shift(off));
         }
+        self.indices
+            .extend(c.indices.iter().map(|&(i, n)| (off + i, n)));
         for &g in c.body.iter().rev() {
             self.goals.push(Goal::Run(g + off));
         }
@@ -782,6 +802,9 @@ impl State {
         let Term::Call(f, args) = &self.heap[self.get(id)] else {
             return Err("certificate expects a ground LF application".to_string());
         };
+        if args.is_empty() && matches!(self.head_index(self.get(id)), Some(HeadIndex::Private)) {
+            return Err("opaque index outside the source scope".into());
+        }
         let name = builtin::spelling(f);
         if !name.split("::").all(|x| {
             !x.is_empty()
@@ -860,18 +883,21 @@ impl State {
         Ok(format!("%check {} : {}.\n", proof, goal))
     }
     fn value(&self, id: Id, p: &mut Pool) -> Option<Value<'_>> {
-        if let Some(n) = self.num(id, p) {
-            return Some(Value::Number(n));
-        }
         match &self.heap[self.get(id)] {
             Term::Nil | Term::Cons(_, _) => match self.list(id) {
                 List::Ready(xs) => Some(Value::List(xs)),
                 _ => None,
             },
             Term::Call(f, args) if arithmetic(f, args.len()).is_none() => {
-                Some(Value::Call(f, args))
+                if args.is_empty()
+                    && matches!(self.head_index(self.get(id)), Some(HeadIndex::Private))
+                {
+                    None
+                } else {
+                    Some(Value::Call(f, args))
+                }
             }
-            _ => None,
+            _ => self.num(id, p).map(Value::Number),
         }
     }
 
@@ -1371,11 +1397,8 @@ fn drive(
         State {
             heap,
             goals,
-            delayed: Vec::new(),
-            changed: false,
-            calls: Vec::new(),
-            proofs: Vec::new(),
             reconstruct,
+            ..State::default()
         }
     });
     // A suspended domain owns one snapshot. Branches are instantiated

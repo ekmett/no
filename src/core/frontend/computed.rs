@@ -1,6 +1,6 @@
 //! Computed source arguments require an assignment of the original arithmetic
 //! variables. Replay evaluates every source definition in first-use order.
-use super::{builtin, HashMap, Id, Kernel, Node, Query, Term, Word};
+use super::{builtin, HashMap, HeadIndex, Id, Kernel, Node, Program, Query, Term, Word};
 use crate::anf;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +31,85 @@ fn scalar(k: &mut Kernel, id: Id) -> Result<Option<Value>, String> {
         }),
         _ => None,
     })
+}
+
+fn closed(k: &mut Kernel, decl: Id) -> Result<Option<Value>, String> {
+    if !matches!(
+        k.whnf(k.constant_type(decl))?,
+        crate::lf::NAT | crate::lf::INT
+    ) {
+        return Ok(None);
+    }
+    scalar(k, decl)
+}
+
+impl Program {
+    // Clause projection rewinds temporary integers. Resolve the actual
+    // declaration indices in the completed signature before search clones
+    // its number pool. No private name is looked up on behalf of the caller.
+    pub(crate) fn resolve_heads(
+        &mut self,
+        k: &mut Kernel,
+        scope: &HashMap<String, String>,
+    ) -> Result<(), String> {
+        let visible = |name: &str| !name.contains("::") || scope.contains_key(name);
+        let mut known = HashMap::new();
+        for c in &mut self.clauses {
+            let Some(label) = c.constructor.as_deref() else {
+                continue;
+            };
+            let bare = |&id: &Id| matches!(&c.nodes[id],Term::Call(_,args) if args.is_empty());
+            if !visible(label) || !c.head.iter().any(bare) {
+                continue;
+            }
+            let constructor = k.lookup(label)?;
+            let mut goal = k.constant_type(constructor);
+            while let Node::Pi(_, _, body, _) = k.node(goal) {
+                goal = body;
+            }
+            c.indices.clear();
+            for &slot in c.head.iter().rev() {
+                let Node::App(f, arg) = k.node(goal) else {
+                    return Err("missing checked index".into());
+                };
+                goal = f;
+                let Term::Call(name, args) = &c.nodes[slot] else {
+                    continue;
+                };
+                if !args.is_empty() {
+                    continue;
+                }
+                let decl = match k.node(arg) {
+                    Node::App(cast, x) if cast == k.of_nat => x,
+                    _ => arg,
+                };
+                if !matches!(k.node(decl), Node::Const) || k.spelling(decl) != Some(name.as_str()) {
+                    continue;
+                }
+                let value = match known.entry(decl) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(closed(k, decl)?)
+                    }
+                    std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+                };
+                match (*value, visible(name)) {
+                    (Some(v), true) => c.indices.push((slot, HeadIndex::Named(v.number))),
+                    (Some(v), false) => {
+                        c.nodes[slot] = if v.signed {
+                            Term::Integer(v.number)
+                        } else {
+                            Term::Num(v.number)
+                        }
+                    }
+                    (None, false) => c.indices.push((slot, HeadIndex::Private)),
+                    (None, true) => (),
+                }
+            }
+            c.indices.sort_unstable_by_key(|&(i, _)| i);
+            c.indices.dedup_by_key(|v| v.0);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -94,15 +173,13 @@ impl Query {
     // definitions removes every temporary, even one shared by several uses.
     pub(super) fn resolve_operands(&mut self, k: &mut Kernel) -> Result<(), String> {
         let mut slots = BTreeSet::new();
-        // A primitive comparison also computes directly on a named scalar.
-        // A bare variable here is already in the LF goal and needs no input.
-        if let Term::Call(name, args) = &self.nodes[self.root] {
-            if matches!(name.as_str(), "lt" | "ne" | "int_lt" | "int_ne") {
-                for &arg in args {
-                    let (id, _) = self.operand(arg);
-                    if matches!(self.nodes[id], Term::Call(_, _)) {
-                        slots.insert(id);
-                    }
+        // Direct indices and arithmetic operands use the same scalar
+        // interpretation. A bare query variable already appears in the goal.
+        if let Term::Call(_, args) = &self.nodes[self.root] {
+            for &arg in args {
+                let (id, _) = self.operand(arg);
+                if matches!(self.nodes[id], Term::Call(_, _)) {
+                    slots.insert(id);
                 }
             }
         }
@@ -116,12 +193,13 @@ impl Query {
         for id in slots {
             match &self.nodes[id] {
                 Term::Free => self.computed.inputs.push(id),
-                Term::Call(name, args) if args.is_empty() && k.declared(name) => {
+                Term::Call(name, args) if args.is_empty() => {
                     // Names have passed source scope resolution. An opaque
                     // declaration cannot turn into a witness slot.
-                    let decl = k.lookup(name)?;
-                    if let Some(v) = scalar(k, decl)? {
-                        self.computed.constants.insert(id, (decl, v));
+                    if let Ok(decl) = k.lookup(name) {
+                        if let Some(value) = closed(k, decl)? {
+                            self.computed.constants.insert(id, (decl, value));
+                        }
                     }
                 }
                 _ => (),

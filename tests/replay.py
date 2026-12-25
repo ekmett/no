@@ -115,6 +115,24 @@ with tempfile.TemporaryDirectory() as d:
     for arg in ("z+3","int_add 0 3","int_mul 1 3","3+(sub 4 4)","of_nat 3"):
         verify(named.replace("int ->","nat ->").replace("z+3",arg),"%check a : p 3.",reject=True)
     verify(named.replace("int ->","nat ->").replace("z+3","0+3"),"%check a : p 3.")
+    # Typed nullary names and their values agree in either index position.
+    # A pin, repeated coordinate, or computation may demand that value.
+    for head,query in [("one","1"),("1","one"),("one","X+1")]:
+        alias_source=f"one = 1. p : nat -> type. a : p {head}. %query p ({query})."
+        verify(alias_source,run(alias_source,"--proof"))
+    for head in ("one 1","1 one","one uno","uno one"):
+        alias_source=f"one = 1. uno = add 0 1. p : nat -> nat -> type. a : p {head}. %query p X X."
+        verify(alias_source,run(alias_source,"--proof"))
+    either="one = 1. p : nat -> int -> type. a : p one 1. %query p X (of_nat X)."
+    verify(either,run(either,"--proof"))
+    run(either.replace("(of_nat X)","X"),"--proof",reject=True)
+    verify("z : int = 0. p : nat -> type. a : p 0. %query p z.","%check a : p 0.",reject=True)
+    opaque="x : nat. y : nat. p : nat -> type. a : p x. %query p "
+    verify(opaque+"x.",run(opaque+"x.","--proof"))
+    assert run(opaque+"y.").strip()=="no_answer"
+    applied="f : nat -> nat = n => n. p : nat -> type. a : p (f 1). %query p (f _)."
+    verify(applied,run(applied,"--proof"))
+    assert run("one = 1. %rule a : p one. %query p 1.").strip()=="no_answer"
     collision="pair : nat -> int -> type. zero : pair 0 0. %query pair (X+0) (int_add X 0)."
     words=run(collision,"--proof")
     verify(collision,words)

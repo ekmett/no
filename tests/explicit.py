@@ -120,6 +120,31 @@ with tempfile.TemporaryDirectory() as tmp:
     base.write_text("arg : nat = 7. bad : void = 0.")
     verify(source, linked, reject=True)
 
+    index_source=root/"alias.no"
+    # The indices of a public constructor may reduce through private
+    # definitions. Only a visible name or its checked numeral can escape.
+    base.write_text("hidden : nat = 7.")
+    lib.write_text("%import Base. p : nat -> type. a : p Base::hidden.")
+    query="%import Lib. %open Lib. %query p _."
+    index_source.write_text(query)
+    assert run(no,index_source).strip()=="Lib::p 7"
+    concrete=run(no,"--proof",index_source)
+    assert "Base::" not in concrete
+    closed=compile_proof(index_source,concrete)
+    assert "Base::hidden" in closed
+    verify(index_source,"%check Lib::a : Lib::p Base::hidden.",reject=True)
+    index_source.write_text(query.replace("p _.","p Base::hidden."))
+    verify(index_source,concrete,reject=True)
+    index_source.write_text(query.replace("p _.","p 7."))
+    verify(index_source,run(no,"--proof",index_source))
+    index_source.write_text(query)
+    base.write_text("hidden : nat = add 3 4.")
+    verify(index_source,concrete)
+    verify(index_source,closed,reject=True)
+    base.write_text("hidden : nat.")
+    verify(index_source,concrete,reject=True)
+    assert run(no,index_source).strip()=="unresolved"
+
     # A visible object's type can determine a private erased argument.
     # This never makes the private type or its inhabitants available by name.
     base.write_text("secret : type. value : secret. other : secret.")

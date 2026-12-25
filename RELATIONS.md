@@ -30,6 +30,18 @@ a known factor and find a nonnegative square root. The checker validates
 the result against the declared type. Higher-order LF terms remain
 available for explicit checking.
 
+Direct scalar indices can be bare names. For `one = 1.` and
+`a : p one 1.`, both `%query p 1 1.` and `%query p X X.` can use `a`.
+Search compares closed values in the checked signature. It can display
+a visible name for a free coordinate and supply a numeral in the proof.
+An applied function still matches structurally. An opaque constant
+supplies no numeral.
+
+When a public constructor refers directly to a private constant, only
+its checked type can supply that index. A closed scalar can be returned
+as a numeral. A private opaque index left in the answer makes it
+`unresolved`. The private name remains unavailable to the caller.
+
 Search can unify a query with a constructor even when the input has the
 wrong type. For example a constructor of `q X` with `X : A` cannot
 justify `q 7` for an abstract type `A`. The checker rejects such a result.

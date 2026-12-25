@@ -113,6 +113,15 @@ with tempfile.TemporaryDirectory() as directory:
     weighted=["--weight","a=2","--weight","b=4"]
     paths=run(source,"--draw",*weighted)
     assert Counter(bounded(row)[-1] for row in paths)==Counter({"p alias":1,"p 1":3,"p 2":1})
+    # Two definitions of the same wide signed value must survive projection
+    # rollback and share a key, regardless of constructor order.
+    dealias=(f"x : int = sub 0 (add {2**270} 1). y : int = int_mul -1 (add 1 {2**270}). "
+             f"z : int = sub 0 {2**270}. p : int -> int -> type. "
+             "a : p x y. b : p y x. bad : p x z. %query all p X X.")
+    expect=f"(-{2**270+1})"
+    for opts in ([],["--cold"]):
+        assert len(run(dealias,"--draw",*opts))==2
+        assert run(dealias,"--draw-answers",*opts)==[f"p {expect} {expect}"]
     def classes(src,*args):
         file.write_text(src)
         result=subprocess.run([binary,"--draw-answers","--trace-draws",*args,file],

@@ -193,12 +193,7 @@ fn checked(
 fn state(n: usize) -> State {
     State {
         heap: vec![Term::Free; n],
-        goals: vec![],
-        delayed: vec![],
-        changed: false,
-        calls: vec![],
-        proofs: vec![],
-        reconstruct: false,
+        ..State::default()
     }
 }
 

@@ -118,6 +118,7 @@ impl Cache {
         let cost = 32
             + choice.cost()
             + state.heap.len() * 8
+            + std::mem::size_of_val(state.indices.as_slice()) / size_of::<usize>()
             + state.goals.len() * 3
             + state.delayed.len() * 3
             + state.calls.len() * 2

@@ -1606,7 +1606,11 @@ impl Parser {
                 }
             }
         }
-        self.lower_search(k)
+        self.lower_search(k)?;
+        if self.discovery.is_some() && !self.program.queries.is_empty() {
+            self.program.resolve_heads(k, &self.scope)?;
+        }
+        Ok(())
     }
 }
 
