@@ -155,6 +155,31 @@ with tempfile.TemporaryDirectory() as tmp:
     assert compare(src) == [f"p {argument(x)} 2 {argument(2*x)}"
                             for x in roots if 2*x in roots]
 
+    # y occurs on both sides. Excluding x = 1 permits exact
+    # division. Excluding z = 1 still leaves y free at (x,z) = (1,0).
+    shared = "not (ne (int_mul x y) (int_add y z))"
+    answers = sorted((x, z//(x-1), z) for x, z in product(roots, repeat=2)
+                     if x != 1 and z % (x-1) == 0)
+    src.write_text(f"{bands} & {shared} & ne x 1" + inputs)
+    private = {f"p {argument(x)} {argument(y)} {argument(z)}": [(1-x, y-2, 2-z)]
+               for x, y, z in answers}
+    assert compare(src, private) == list(private)
+    src.write_text(f"{bands} & {shared} & ne z 1" + inputs)
+    run(lean, "--answer-support", src, reject=True)
+
+    # The common coefficient cancels before division. Even when the
+    # residual has no integral solution, both operands must fit.
+    for exponent in (106, 107):
+        c = 10**exponent
+        same = f"(int_mul {c} (int_mul {c} {c}))"
+        src.write_text(f"p : int -> int -> type = x y => {scaled} & ne x 1 & "
+                       f"not (ne (int_add (int_mul (int_mul 2 x) y) {same}) "
+                       f"(int_add (int_add (int_mul 2 y) 1) {same})). %query p _ _.")
+        if exponent == 106:
+            assert run(lean, "--answer-support", src) == ["no_answer"]
+        else:
+            run(lean, "--answer-support", src, reject=True)
+
     # The 5 × 4369 primary candidates use 65,535 cells. Only the
     # origin needs a second writer. An extra compatible equation at
     # that same digit would require one more cell than is available.

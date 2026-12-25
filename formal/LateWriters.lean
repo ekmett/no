@@ -21,42 +21,33 @@ private def fetch (q : Query) (h : Heap) (i : Nat) : Int :=
   | some a => a.value.getD (h a.origin)
   | none => 0
 
--- A zero coefficient cannot license an inversion, even on a candidate
--- which will eventually fail its other guards.
-private abbrev Scale := {f : Target // f.slope ≠ 0}
+-- Read a single remaining source as the indeterminate. Pins and all
+-- previously solved fields are constants. Any other read is unavailable.
+private def field (q : Query) (ids : List Nat) (h : Heap) (i j : Nat) : Option SpanRows.Poly :=
+  if origin q j == some i then some ⟨1,0,0⟩
+  else if known q ids j then some (SpanRows.constant (fetch q h j)) else none
 
-private theorem nonzero_scale {q x f} (ok : target q x = some f) : f.slope ≠ 0 := by
-  simp [target,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,_,_,⟨_,_,nz⟩,rfl⟩ := ok
-  exact nz
+private def lower (q : Query) (ids : List Nat) (h : Heap) (i : Nat) :=
+  SpanRows.lowerBy PolynomialFields.within (field q ids h i)
 
-private def scale (q : Query) (x : Expr) : Option Scale :=
-  match ok : target q x with
-  | none => none
-  | some f => some ⟨f,nonzero_scale ok⟩
+private structure Side where
+  expr : Expr
+  origins : List Nat
+  affine : Bool
 
-private theorem scale_ok {q x f} (ok : scale q x = some f) : target q x = some f.val := by
-  unfold scale at ok
-  split at ok <;> cases ok
-  assumption
+private def side (q : Query) (x : Expr) :=
+  let origins := (reads x).filterMap (origin q)
+  let affine := origins.head?.any fun i =>
+    (lower q [] (fun _ => 0) i x).any fun p => p.y == 0 && p.x != 0
+  Side.mk x origins affine
 
--- Substitute only reads supplied by the preceding schedule. All
--- occurrences of the missing field remain visible to signed lowering.
-private def specializeReads (q : Query) (ids : List Nat) (h : Heap) : Expr → Expr
-  | .arg i => if known q ids i then .lit (fetch q h i) else .arg i
-  | .lit z => .lit z
-  | .bin op l r => .bin op (specializeReads q ids h l) (specializeReads q ids h r)
+private abbrev Equation := Side × Side
 
-private structure Equation where
-  left : Expr
-  right : Expr
-  fixed : Option Scale
-
-private def links (q : Query) :=
-  let steps := (List.range q.atoms.size).flatMap fun i => [Step.mk i false,Step.mk i true]
-  let es := (steps.filterMap (oriented q)).map fun ⟨l,r⟩ => Equation.mk l r (scale q l)
-  -- Preserve every schedule already resolved by constant coefficients.
-  es.filter (·.fixed.isSome) ++ es.filter (·.fixed.isNone)
+-- One entry per original occurrence. Neither orientation nor sharing a
+-- source across both sides can make the same writer count twice.
+private def links (q : Query) : List Equation :=
+  ((List.range q.atoms.size).filterMap fun i => oriented q ⟨i,false⟩).map
+    fun ⟨l,r⟩ => (side q l,side q r)
 
 -- A guard too large for polynomial projection is still an original
 -- source obligation. Check both operands of every guard before deciding
@@ -88,15 +79,11 @@ private theorem observed {a : Array Int} {read tests init out}
 private def readable (q : Query) (ids : List Nat) (t : Atom) :=
   (reads t.left ++ reads t.right).all (known q ids)
 
--- A failed inverse alone proves nothing. First certify that the
--- specialized polynomial is a constant. A different result refutes
--- this branch immediately. Otherwise a fully supplied original test
--- must independently refute it.
-private def conflict (q : Query) (ids : List Nat) (h : Heap) (i : Nat)
-    (x : Expr) (y : Int) : Option Bool := do
-  let p ← PolynomialFields.lowerAt q i x
-  guard (PolynomialFields.within p ∧ p.x = 0 ∧ p.y = 0)
-  if p.bias ≠ y then return true
+-- The equation is constant after substitution. A different result
+-- refutes this branch immediately. Otherwise all fully supplied source
+-- comparisons must still agree.
+private def conflict (q : Query) (ids : List Nat) (h : Heap) (value : Int) : Option Bool := do
+  if value ≠ 0 then return true
   let ok ← (q.atoms.toList.filter (readable q ids)).foldlM (observe (fetch q h)) true
   return !ok
 
@@ -122,27 +109,33 @@ theorem bind_ok {α β} {f : Attempt α} {g : α → Attempt β} {b} :
 theorem finished_ok {α} {f : Attempt α} {x} :
     f.toOption = some x ↔ f = .ok x := by cases f <;> simp [Except.toOption]
 
-private def solve (q : Query) (ids : List Nat) (e : Equation) (i : Nat)
-    (remaining : Nat) (h : Heap) (y : Int) : Attempt (Option Int) := do
-  match e.fixed <|> scale q (specializeReads q ids h e.left) with
-  | some f =>
-    let _ ← requireSome (guard (f.val.origin = i))
-    return f.val.invert y
-  | none =>
-    let bad ← requireSome (conflict q ids h i (specializeReads q ids h e.left) y)
-    if bad then return none else throw (.compatible remaining)
+private inductive Priority where
+  | fixed
+  | dependent
+  | shared
+  deriving BEq
 
 private structure Link where
   origin : Nat
-  right : Expr
-  solve : Nat → Heap → Int → Attempt (Option Int)
+  known : List Nat
+  equation : Equation
+  priority : Priority
 
-private def prepare (q : Query) (ids : List Nat) (e : Equation) : Option Link := do
-  guard ((reads e.right).all (known q ids))
-  let i::is := ((reads e.left).filterMap (origin q)).filter fun j => !(ids.contains j)
-    | none
+private def prepare (ids : List Nat) (e : Equation) : Option Link := do
+  let l := e.1.origins.filter fun j => !(ids.contains j)
+  let r := e.2.origins.filter fun j => !(ids.contains j)
+  let i::is := l ++ r | none
   guard (is.all (· == i))
-  return ⟨i,e.right,solve q ids e i⟩
+  let priority :=
+    if !l.isEmpty && !r.isEmpty then Priority.shared
+    else if (if l.isEmpty then e.2 else e.1).affine then .fixed else .dependent
+  return ⟨i,ids,e,priority⟩
+
+-- Keep the established unilateral writers first in their original order.
+private def candidates (es : List Equation) (ids : List Nat) :=
+  let options := es.filterMap (prepare ids)
+  options.filter (·.priority == .fixed) ++ options.filter (·.priority == .dependent) ++
+    options.filter (·.priority == .shared)
 
 private structure Job where
   first : Link
@@ -150,8 +143,8 @@ private structure Job where
 
 -- An alternative writer must use only the same known inputs and
 -- supply exactly the same original coordinate.
-private def job (q : Query) (es : List Equation) (ids : List Nat) : Option Job := do
-  let first::others := es.filterMap (prepare q ids) | none
+private def job (es : List Equation) (ids : List Nat) : Option Job := do
+  let first::others := candidates es ids | none
   return ⟨first,others.filter (·.origin == first.origin)⟩
 
 private def schedule (q : Query) (es : List Equation) :
@@ -161,12 +154,27 @@ private def schedule (q : Query) (es : List Equation) :
     match fuel with
     | 0 => none
     | k+1 => do
-      let j ← job q es ids
+      let j ← job es ids
       return j :: (← schedule q es k (j.first.origin::ids))
 
+-- Both original operands must lower within bounds before cancellation.
+-- The difference itself costs one subtraction per coefficient.
+private def difference (q : Query) (h : Heap) (e : Link) : Option SpanRows.Poly := do
+  let read := lower q e.known h e.origin
+  let l ← read e.equation.1.expr
+  let r ← read e.equation.2.expr
+  guard (l.y = r.y)
+  return SpanRows.minus l r
+
+private def divide (f : {t : Target // t.slope ≠ 0}) := f.val.invert 0
+
 private def evaluate (q : Query) (h : Heap) (fuel : Nat) (e : Link) : Attempt (Option Int) := do
-  let y ← requireSome (checkedExpr (fetch q h) e.right)
-  e.solve fuel h y
+  let p ← requireSome (difference q h e)
+  if nz : p.x ≠ 0 then
+    return divide ⟨⟨e.origin,p.x,p.bias⟩,nz⟩
+  else
+    let bad ← requireSome (conflict q e.known h p.bias)
+    if bad then return none else throw (.compatible fuel)
 
 private def offer (q : Query) (h : Heap) :
     Nat → Link → List Link → Attempt (Nat × Option Int)
@@ -211,29 +219,28 @@ private theorem fetch_ok (stmt : Statement q v) (old : Agrees v h ids)
       have mem : a.origin ∈ ids := by simpa [known,live] using ok
       simp [fetch,hit,val,old _ mem,read,root]
 
-private theorem specialized (stmt : Statement q v) (old : Agrees v h ids) (x) :
-    (specializeReads q ids h x).eval v = x.eval v := by
-  induction x with
-  | arg i =>
-    rw [specializeReads]
-    split
-    · next ok => exact fetch_ok stmt old ok
-    · rfl
-  | lit => rfl
-  | bin _ _ _ l r => rw [specializeReads,Expr.eval,l,r,Expr.eval]
+private theorem lower_ok {i e p} (stmt : Statement q v) (old : Agrees v h ids)
+    (ok : lower q ids h i e = some p) :
+    SpanCheck.eval p (v[i]?.getD 0) = e.eval v := by
+  apply SpanRows.lowerBy_ok _ ok
+  intro j z hit
+  unfold field at hit
+  split at hit
+  · next root =>
+    cases hit
+    obtain ⟨_,atSlot,atRoot⟩ := read_original (beq_iff_eq.mp root) stmt
+    simp [SpanCheck.eval,QuadraticBounds.term,atSlot,atRoot]
+  split at hit
+  · next ready =>
+    cases hit
+    rw [SpanRows.eval_constant,fetch_ok stmt old ready]
+  · contradiction
 
-private theorem consistent {i x y} (stmt : Statement q v) (old : Agrees v h ids)
-    (same : Expr.eval v x = y) : conflict q ids h i x y ≠ some true := by
+private theorem consistent (stmt : Statement q v) (old : Agrees v h ids) :
+    conflict q ids h 0 ≠ some true := by
   intro done
-  obtain ⟨p,read,rest⟩ := Option.bind_eq_some_iff.mp done
-  obtain ⟨_,guarded,rest⟩ := Option.bind_eq_some_iff.mp rest
-  have flags : PolynomialFields.within p ∧ p.x = 0 ∧ p.y = 0 := by
-    simpa [guard] using guarded
-  have value : p.bias = y := by
-    simpa [SpanCheck.eval,QuadraticBounds.term,flags.2.1,flags.2.2] using
-      (PolynomialFields.lowerAt_ok stmt read).trans same
-  rw [if_neg (show ¬ p.bias ≠ y from fun neq => neq value)] at rest
-  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+  rw [conflict,if_neg (by simp)] at done
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp done
   obtain ⟨ok,checked,no⟩ := Option.bind_eq_some_iff.mp rest
   have valid := observed (a:=v) (fun t mem i used =>
     fetch_ok stmt old (List.all_eq_true.mp (List.mem_filter.mp mem).2 i used)) checked
@@ -241,44 +248,43 @@ private theorem consistent {i x y} (stmt : Statement q v) (old : Agrees v h ids)
     stmt.2.2 _ (Array.mem_toList_iff.mp (List.mem_filter.mp mem).1)⟩
   simp [yes] at no
 
-private theorem prepared {e} (stmt : Statement q v) (old : Agrees v h ids) (scope : q.Scoped)
-    (hit : e ∈ (links q).filterMap (prepare q ids)) :
-    (∀ i ∈ reads e.right, known q ids i = true) ∧
-      ∀ fuel result, e.solve fuel h (e.right.eval v) = .ok result →
-        result = some (v[e.origin]?.getD 0) := by
-  obtain ⟨a,mem,go⟩ := List.mem_filterMap.mp hit
-  have raw := (List.mem_append.mp mem).elim
-    (fun p => (List.mem_filter.mp p).1) (fun p => (List.mem_filter.mp p).1)
-  obtain ⟨⟨l,r⟩,present,rfl⟩ := List.mem_map.mp raw
+private theorem prepared {e fuel result} (stmt : Statement q v) (old : Agrees v h ids)
+    (scope : q.Scoped) (hit : e ∈ candidates (links q) ids)
+    (done : evaluate q h fuel e = .ok result) : result = some (v[e.origin]?.getD 0) := by
+  have option : e ∈ (links q).filterMap (prepare ids) := by
+    simp only [candidates,List.mem_append,List.mem_filter] at hit
+    exact hit.elim (fun h => h.elim And.left And.left) And.left
+  obtain ⟨pair,mem,ready⟩ := List.mem_filterMap.mp option
+  obtain ⟨⟨l,r⟩,present,rfl⟩ := List.mem_map.mp mem
   obtain ⟨_,_,eq⟩ := List.mem_filterMap.mp present
   obtain ⟨_,_,same⟩ := oriented_ok scope stmt eq
-  obtain ⟨_,ready,rest⟩ := Option.bind_eq_some_iff.mp go
-  split at rest <;> try contradiction
-  obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp rest
+  simp only [prepare] at ready
+  split at ready <;> try contradiction
+  obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp ready
   cases found
-  refine ⟨by simpa [guard] using ready,?_⟩
-  intro fuel answer done
-  simp only [solve] at done
-  split at done
-  · next f built =>
-    obtain ⟨_,guarded,ok⟩ := bind_ok.mp done
-    cases ok
-    simp [required,guard] at guarded
-    dsimp only
-    rw [←guarded]
-    change (scale q l <|> scale q (specializeReads q ids h l)) = some f at built
-    cases initial : scale q l with
-    | some s =>
-      simp [initial] at built
-      subst s
-      exact (target_iff stmt.1 stmt.2.1 (scale_ok initial) _).mp same
-    | none =>
-      simp [initial] at built
-      exact (target_iff stmt.1 stmt.2.1 (scale_ok built) _).mp ((specialized stmt old l).trans same)
-  · obtain ⟨flag,bad,done⟩ := bind_ok.mp done
+  obtain ⟨p,checked,rest⟩ := bind_ok.mp done
+  obtain ⟨a,le,checks⟩ := Option.bind_eq_some_iff.mp (required.mp checked)
+  obtain ⟨b,ri,checks⟩ := Option.bind_eq_some_iff.mp checks
+  obtain ⟨_,agree,signed⟩ := Option.bind_eq_some_iff.mp checks
+  have deg : a.y = b.y := by simpa [guard] using agree
+  cases signed
+  have linear := (lower_ok stmt old le).trans (same.trans (lower_ok stmt old ri).symm)
+  simp only [SpanCheck.eval,QuadraticBounds.term,deg] at linear
+  split at rest
+  · next nz =>
+    cases rest
+    rw [divide,Target.invert,ScaledObservation.quotient_iff nz]
+    simp only [SpanRows.minus,Int.sub_mul]
+    omega
+  · next zero =>
+    have sameRoot : a.x = b.x := by simpa [SpanRows.minus,Int.sub_eq_zero] using zero
+    rw [sameRoot] at linear
+    have fixed : (SpanRows.minus a b).bias = 0 := by simp only [SpanRows.minus]; omega
+    obtain ⟨flag,h,closed⟩ := bind_ok.mp rest
     cases flag
     · contradiction
-    · exact False.elim (consistent stmt old ((specialized stmt old l).trans same) (required.mp bad))
+    · rw [fixed] at h
+      exact False.elim (consistent stmt old (required.mp h))
 
 -- A successful visit pays exactly the position of the selected writer.
 private theorem located {q h fuel e es left result}
@@ -300,12 +306,12 @@ private theorem located {q h fuel e es left result}
           exact ⟨n+1,f,by omega,pos,hit⟩
 
 private theorem offered {j fuel left result} (stmt : Statement q v) (old : Agrees v h ids)
-    (scope : q.Scoped) (hit : job q (links q) ids = some j)
+    (scope : q.Scoped) (hit : job (links q) ids = some j)
     (done : offer q h fuel j.first j.more = .ok (left,result)) :
     result = some (v[j.first.origin]?.getD 0) := by
   obtain ⟨_,f,_,pos,found⟩ := located done
   have mem := List.mem_of_getElem? pos
-  have choice : f ∈ (links q).filterMap (prepare q ids) ∧ f.origin = j.first.origin := by
+  have choice : f ∈ candidates (links q) ids ∧ f.origin = j.first.origin := by
     unfold job at hit
     split at hit <;> try contradiction
     next e es eq =>
@@ -315,11 +321,8 @@ private theorem offered {j fuel left result} (stmt : Statement q v) (old : Agree
       · exact ⟨List.mem_cons_self,rfl⟩
       · obtain ⟨inside,slot⟩ := List.mem_filter.mp other
         exact ⟨List.mem_cons_of_mem _ inside,beq_iff_eq.mp slot⟩
-  obtain ⟨ready,valid⟩ := prepared stmt old scope choice.1
-  obtain ⟨y,eval,selected⟩ := bind_ok.mp found
-  rw [←checkedExpr_eq (required.mp eval) (fun i hi => fetch_ok stmt old (ready i hi))] at selected
   rw [←choice.2]
-  exact valid _ _ selected
+  exact prepared stmt old scope choice.1 found
 
 private theorem finished (stmt : Statement q v) (old : Agrees v h ids)
     (ok : (List.range q.args.size).all (known q ids) = true) :

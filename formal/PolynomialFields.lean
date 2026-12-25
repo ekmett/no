@@ -210,13 +210,15 @@ private theorem resolved {q h expr p} (hit : lowerWith (lookup q h) expr = some 
   induction expr generalizing p with
   | lit => rfl
   | arg i =>
-    obtain ⟨a,slot,read⟩ := Option.bind_eq_some_iff.mp (show lookup q h i = some p from hit)
+    simp [lowerWith,lowerBy] at hit
+    obtain ⟨a,slot,read⟩ := Option.bind_eq_some_iff.mp hit
     rw [missing_arg slot]
     cases value : a.value <;> simp [field,value] at read ⊢
     exact Std.HashMap.mem_iff_isSome_getElem?.mpr (Option.isSome_iff_exists.mpr ⟨p,read⟩)
   | bin op x y left right =>
-    rw [lowerWith] at hit
-    obtain ⟨_,l,_,r,_⟩ := by simpa only [Option.bind_eq_bind,Option.bind_eq_some_iff] using hit
+    rw [lowerWith,lowerBy] at hit
+    obtain ⟨_,l,after⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨_,r,_⟩ := Option.bind_eq_some_iff.mp after
     rw [missing_bin,left l,right r,List.nil_append]
 
 private theorem one_target {q h expr t i p} (hit : solve q h expr t = some (i,p)) :

@@ -17,7 +17,7 @@ def minus (p q : Poly) : Poly := ⟨p.x-q.x,p.y-q.y,p.bias-q.bias⟩
 
 -- Reject a product if a cubic or quartic term remains. Large
 -- coefficients change the arithmetic cost, never the number of rows.
-private def times (p q : Poly) : Option Poly := do
+def times (p q : Poly) : Option Poly := do
   guard (p.y*q.y = 0 ∧ p.y*q.x + p.x*q.y = 0)
   return ⟨p.x*q.bias + p.bias*q.x,p.y*q.bias + p.x*q.x + p.bias*q.y,p.bias*q.bias⟩
 
@@ -32,7 +32,7 @@ theorem eval_minus (p q x) : eval (minus p q) x = eval p x - eval q x := by
   simp only [eval,minus,QuadraticBounds.term]
   grind
 
-private theorem eval_times {p q z} (ok : times p q = some z) (x) :
+theorem eval_times {p q z} (ok : times p q = some z) (x) :
     eval z x = eval p x * eval q x := by
   simp [times,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨⟨quartic,cubic⟩,rfl⟩ := ok
@@ -41,33 +41,47 @@ private theorem eval_times {p q z} (ok : times p q = some z) (x) :
   have := congrArg (fun a => a*x*x*x) cubic
   grind
 
+-- Check the coefficients at the leaves and every intermediate,
+-- before a later cancellation can hide an excessive subexpression.
+@[specialize] def lowerBy (accept : Poly → Bool) (read : Nat → Option Poly) : Expr → Option Poly
+  | .lit z => (some (constant z)).filter accept
+  | .arg i => (read i).filter accept
+  | .bin op a b => do
+    let p ← lowerBy accept read a
+    let q ← lowerBy accept read b
+    let out := match op with
+      | .add => some (plus p q)
+      | .mul => times p q
+      | .sub => some (minus p q)
+    out.filter accept
+
+theorem lowerBy_ok {accept read e p x} {vs : Array Int}
+    (valid : ∀ i q, read i = some q → eval q x = vs[i]?.getD 0)
+    (ok : lowerBy accept read e = some p) : eval p x = e.eval vs := by
+  induction e generalizing p with
+  | lit z =>
+    simp [lowerBy,Option.filter] at ok
+    exact ok.2 ▸ eval_constant z x
+  | arg i => exact valid i p (Option.filter_eq_some_iff.mp ok).1
+  | bin op a b left right =>
+    rw [lowerBy] at ok
+    obtain ⟨l,h,tail⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨r,g,tail⟩ := Option.bind_eq_some_iff.mp tail
+    have done := (Option.filter_eq_some_iff.mp tail).1
+    rw [Expr.eval,← left h,← right g]
+    cases op with
+    | add => cases done; exact eval_plus l r x
+    | mul => exact eval_times done x
+    | sub => cases done; exact eval_minus l r x
+
 -- A partial reader lets the same arithmetic operate while some
 -- source coordinates have not yet received an expression.
-def lowerWith (read : Nat → Option Poly) : Expr → Option Poly
-  | .lit z => some (constant z)
-  | .arg i => read i
-  | .bin op a b => do
-    let p ← lowerWith read a
-    let q ← lowerWith read b
-    match op with
-    | .add => return plus p q
-    | .mul => times p q
-    | .sub => return minus p q
+def lowerWith (read : Nat → Option Poly) := lowerBy (fun _ => true) read
 
 theorem lowerWith_ok {read e p x} {vs : Array Int}
     (valid : ∀ i q, read i = some q → eval q x = vs[i]?.getD 0)
-    (ok : lowerWith read e = some p) : eval p x = e.eval vs := by
-  induction e generalizing p with
-  | lit z => cases ok; exact eval_constant z x
-  | arg i => exact valid i p ok
-  | bin op a b left right =>
-    rw [lowerWith] at ok
-    obtain ⟨p,h,q,g,done⟩ := by simpa only [Option.bind_eq_bind,Option.bind_eq_some_iff] using ok
-    rw [Expr.eval,← left h,← right g]
-    cases op with
-    | add => cases done; exact eval_plus p q x
-    | mul => exact eval_times done x
-    | sub => cases done; exact eval_minus p q x
+    (ok : lowerWith read e = some p) : eval p x = e.eval vs :=
+  lowerBy_ok valid ok
 
 private def lower (r : Row) := lowerWith (fun i => r[i]?)
 

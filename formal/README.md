@@ -3038,6 +3038,14 @@ At `x = 0` the right side becomes the constant zero. A different
 can still refute the choice with a source guard such as `x³ ≠ 0`
 whose operands are already known.
 
+A source equality can read the same unknown on both sides. For
+`xy = y + z` the remaining equation is `(x−1)y = z`. The schedule
+charges one writer for that source occurrence. It lowers each operand
+using [the checked polynomial reader](PolynomialRow.lean) before
+subtracting the coefficients. The quadratic terms must cancel. Every
+intermediate coefficient and every original operand evaluated on a
+completed row must fit, including terms that later cancel.
+
 A compatible constant leaves the field undetermined. Another source
 equality with known inputs may supply it. For example, if `xy = z`
 and `(x+1)y = z+2`, the first equation is silent at `x = z = 0`,
