@@ -189,7 +189,7 @@ theorem Retained.generated (saved : Retained p h m)
     (∀ e ∈ pushed, b.index.slot e.1 = e.2) := by
   obtain ⟨_,_,_,_,count,gates⟩ := TextRecord.decoded_layout plan
   have initialShape : a.index.slots.isEmpty ∨ a.index.slots.size = p.slots.length := by
-    obtain ⟨xs,valid,_,rfl⟩ := gate_shape saved plan start
+    obtain ⟨xs,valid,_,_,rfl⟩ := gate_shape saved plan start
     let changes := xs.filter (changed (packed p h).read)
     have sub : (changes.map Prod.fst).Sublist (xs.map Prod.fst) := List.filter_sublist.map _
     simp only [overlay,numeric,edits]

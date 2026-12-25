@@ -4906,6 +4906,15 @@ destination leaves room for the next slot and its requested limb
 growth. These bounds concern logical sizes and the requested growth.
 Allocator capacity can be larger.
 
+`Valid.private_count` counts every private declaration, including a
+generated destination with no supplied token. All declarations still
+have addresses. Only private ones can receive a change. Both cold and
+warm proposals allocate their numeric vectors on the first numeric
+append. `BoundedPrefix.growth` proves that capping a positive growth
+request at the remaining private count always leaves space for that
+append, even in the prefix of a rejected record. Gradual growth can
+cost extra reallocations on dense inputs and late failures.
+
 For every record that passes the exact checks, `Retained.reconstructed`
 agrees with decoding the complete assignment afresh. `Retained.tape`
 recovers its declaration bytes, forward rows and reverse observations

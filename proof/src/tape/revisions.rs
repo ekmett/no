@@ -36,14 +36,17 @@ impl<'a> Words<&'a str> {
     // Tape::compile bounds the number of wires below NONE. A complete
     // input supplies each wire once. Compact definitions write only
     // the omitted results. Empty spelling marks a generated value.
-    fn put(&mut self, count: usize, id: usize, token: &'a str, value: &[u64]) -> usize {
+    fn put(&mut self, tape: &Tape<'_>, id: usize, token: &'a str, value: &[u64]) -> usize {
         if self.slots.is_empty() {
-            self.slots.resize(count, NONE);
+            self.slots.resize(tape.wires.len(), NONE);
         }
         debug_assert_eq!(self.slots[id], NONE);
         let index = self.tokens.len();
         if index == self.tokens.capacity() {
-            let more = index.max(4).min(count - index);
+            // Slots address all declarations. Only private words need
+            // token and limb storage, including generated destinations.
+            let private = tape.wires.len() - tape.literals.len() / value.len();
+            let more = index.max(4).min(private - index);
             self.tokens.reserve_exact(more);
             self.digits.reserve_exact(more * value.len());
         }
@@ -215,14 +218,7 @@ impl RevisionProver<'_> {
     ) -> Result<Proof, String> {
         let graph = self.tape.graph;
         let limbs = graph.bits / 16;
-        // A cold proposal will become the entire retained assignment.
-        // Later proposals grow only as actual replacements arrive.
         let mut edits = Words::default();
-        if self.previous.slots.is_empty() {
-            let count = graph.wires.len() - self.tape.literals.len() / limbs;
-            edits.tokens.reserve_exact(count);
-            edits.digits.reserve_exact(count * limbs);
-        }
         let mut spellings = Vec::new();
         #[cfg(test)]
         tests::stage(&edits, &spellings);
@@ -252,7 +248,7 @@ impl RevisionProver<'_> {
                     return Ok(());
                 }
             }
-            let slot = edits.put(graph.wires.len(), id, token, word);
+            let slot = edits.put(&self.tape, id, token, word);
             #[cfg(test)]
             tests::stage(&edits, &spellings);
             observe(Event::Stage(Stage::Supplied, id, slot));
@@ -287,7 +283,7 @@ impl RevisionProver<'_> {
                     if self.previous.word(id, limbs) == Some(&out[..limbs]) {
                         observe(Event::Gate(i, Visit::Same));
                     } else {
-                        let slot = edits.put(graph.wires.len(), id, "", &out[..limbs]);
+                        let slot = edits.put(&self.tape, id, "", &out[..limbs]);
                         #[cfg(test)]
                         tests::stage(&edits, &spellings);
                         observe(Event::Stage(Stage::Generated, id, slot));

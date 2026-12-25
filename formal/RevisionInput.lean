@@ -89,6 +89,40 @@ private theorem supplied_iff {ws : Slots} :
   · intro h
     exact ⟨(none,i),⟨h,rfl⟩,rfl⟩
 
+-- Count every private declaration, including slots that a compact
+-- record leaves to defining gates. Public literals have a separate bank.
+def privateCount (p : Plan) := p.slots.length - (p.slots.filterMap id).length
+
+theorem Valid.private_count (ok : Valid p.slots.length xs)
+    (only : ∀ i ∈ xs.map Prod.fst, p.slots[i]? = some none) : xs.length ≤ privateCount p := by
+  let ids := xs.map Prod.fst
+  let all := supplied p.slots
+  let used := all.filter (fun i => ids.contains i)
+  have same : ids.Perm used := by
+    apply List.perm_iff_count.mpr
+    have unique : used.Nodup := (supplied_once p.slots).filter _
+    intro i
+    have distinct : ids.Nodup := ok.unique
+    rw [distinct.count,unique.count]
+    by_cases hit : i ∈ ids
+    · have mem : i ∈ all := supplied_iff.mpr (only i hit)
+      simp [used,hit,mem]
+    · simp [used,hit]
+  have split (ws : Slots) (atId : Nat) :
+      ((ws.zipIdx atId).filter fun pair => pair.1.isNone).length +
+        (ws.filterMap id).length = ws.length := by
+    induction ws generalizing atId with
+    | nil => simp
+    | cons w ws ih =>
+      specialize ih (atId + 1)
+      cases w <;> simp [List.zipIdx_cons] <;> omega
+  have len : all.length = privateCount p := by
+    simp only [all,supplied,List.length_map,privateCount]
+    have total := split p.slots 0
+    omega
+  rw [← len, ← List.length_map (as:=xs) Prod.fst, same.length_eq]
+  exact List.length_filter_le ..
+
 private theorem mask_iff {ws : Slots} :
     (Boundary.mask ws ds)[i]? = some none ↔ ws[i]? = some none ∧ i ∉ ds.map Def.z := by
   rw [Boundary.mask,List.getElem?_mapIdx]
@@ -155,7 +189,8 @@ private theorem zip_ids (ids : List Nat) (fields : List String) :
 theorem Session.supplied_prefix {h : Snapshot} {fields : List String} {k : Nat}
     (prior : Session p n h) (width : p.slots.length < 65535)
     (read : suppliedPrefix p n (packed p h).read ds fields k = some xs) :
-    Valid p.slots.length xs ∧ Uniform n xs := by
+    Valid p.slots.length xs ∧ Uniform n xs ∧
+      (∀ i ∈ xs.map Prod.fst, p.slots[i]? = some none) := by
   rw [suppliedPrefix,prior.decode_eq] at read
   obtain ⟨es,decoded,done⟩ := Option.bind_eq_some_iff.mp read
   cases done
@@ -165,11 +200,11 @@ theorem Session.supplied_prefix {h : Snapshot} {fields : List String} {k : Nat}
   let ids := supplied (Boundary.mask p.slots ds)
   have sub : (es.map Prod.fst).Sublist ids :=
     keys.symm ▸ (List.take_sublist k _).trans (zip_ids ids fields)
-  refine ⟨⟨width,?_,?_⟩,fun e hit => (typed e (List.mem_reverse.mp hit)).1.1.1⟩
-  · intro i hit
+  have only (i) (hit : i ∈ es.reverse.map Prod.fst) : p.slots[i]? = some none := by
     rw [List.map_reverse,List.mem_reverse] at hit
-    have slot := (mask_iff.mp (supplied_iff.mp (sub.subset hit))).1
-    exact (List.getElem?_eq_some_iff.mp slot).choose
+    exact (mask_iff.mp (supplied_iff.mp (sub.subset hit))).1
+  refine ⟨⟨width,?_,?_⟩,fun e hit => (typed e (List.mem_reverse.mp hit)).1.1.1,only⟩
+  · exact fun i hit => (List.getElem?_eq_some_iff.mp (only i hit)).choose
   · rw [List.map_reverse]
     exact ((supplied_once _).sublist sub).perm (List.reverse_perm _).symm
 
@@ -460,6 +495,7 @@ theorem gate_reads {g : Gate} {seen : Std.HashSet Nat} {rest : List Gate} {ys}
   rw [(prior.prepared complete).proposed,parts,same j read,← (batch.prepared prior).proposed]
   exact present
 
+#print axioms Valid.private_count
 #print axioms Session.cached_eq
 #print axioms origins
 #print axioms wire_tokens

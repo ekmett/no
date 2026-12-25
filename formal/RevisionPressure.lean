@@ -140,7 +140,7 @@ def proposal (w : Widths) (s : Overlay) :=
   arrays w.borrowed (image s.index) + w.delayed * s.deferred.length
 
 def limit (w : Widths) (p : Plan) :=
-  (2 + max (w.borrowed + 8*(p.width/16)) w.delayed) * p.slots.length
+  2 * p.slots.length + max (w.borrowed + 8*(p.width/16)) w.delayed * privateCount p
 
 theorem bounded (ok : BoundedPrefix p m s) (w : Widths) :
     proposal w s ≤ limit w p := by
@@ -151,10 +151,10 @@ theorem bounded (ok : BoundedPrefix p m s) (w : Widths) :
     (Nat.le_max_left (w.borrowed + 8*(p.width/16)) w.delayed)
   have rest := Nat.mul_le_mul_right s.deferred.length
     (Nat.le_max_right (w.borrowed + 8*(p.width/16)) w.delayed)
-  have together := Nat.mul_le_mul_left high ok.capacity
+  have together := Nat.mul_le_mul_left high ok.changes
   have slots := Nat.mul_le_mul_left 2 ok.proposal.slots
   rw [Nat.mul_add] at together
-  simp only [proposal,arrays,ok.proposal.limbs,size,limit,Nat.add_mul]
+  simp only [proposal,arrays,ok.proposal.limbs,size,limit]
   rw [Nat.mul_comm s.index.entries.size (p.width/16), ← Nat.mul_assoc]
   rw [Nat.add_mul] at nums
   unfold high at together
@@ -181,15 +181,16 @@ theorem temporary (plan : TextRecord.decodePlan source = some p) (mode : Mode) (
     limit w p + w.element * peak (FieldAllocation.allocate p).peak (used p mode) stop < 2^21 := by
   obtain ⟨_,_,_,_,count,gates⟩ := TextRecord.decoded_layout plan
   have limbs := (layout_of_plan plan).bound
-  have stride : 2 + max (w.borrowed + 8*(p.width/16)) w.delayed ≤ 274 := by omega
+  have stride : max (w.borrowed + 8*(p.width/16)) w.delayed ≤ 272 := by omega
+  have room : privateCount p ≤ 4096 := Nat.le_trans (Nat.sub_le ..) count
   have fits : (FieldAllocation.allocate p).peak ≤ p.slots.length :=
     of_decide_eq_true (Bool.and_eq_true_iff.mp
       (Bool.and_eq_true_iff.mp (FieldAllocation.checked plan)).1).1
   have rows := row_bound p mode
   have cells : peak (FieldAllocation.allocate p).peak (used p mode) stop ≤ 16384 + 3*4096 := by
     cases stop <;> simp [peak] <;> omega
-  exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.mul_le_mul stride count)
-    (Nat.mul_le_mul field cells)) (by decide)
+  have bytes := Nat.add_le_add (Nat.mul_le_mul_left 2 count) (Nat.mul_le_mul stride room)
+  exact Nat.lt_of_le_of_lt (Nat.add_le_add bytes (Nat.mul_le_mul field cells)) (by decide)
 
 -- The sparse proposal remains borrowed until a proof returns. Only
 -- afterwards may publication replace a retained slot. The prior here

@@ -97,14 +97,15 @@ theorem tokens_at_start
     exact started
 
 def Represents (p : Plan) (h : Snapshot) (s : Overlay) :=
-  ∃ xs, Valid p.slots.length xs ∧ Uniform (p.width/16) xs ∧ s = overlay p h xs
+  ∃ xs, Valid p.slots.length xs ∧ Uniform (p.width/16) xs ∧
+    (∀ i ∈ xs.map Prod.fst, p.slots[i]? = some none) ∧ s = overlay p h xs
 
 private theorem input_shape (saved : Retained p h m) (bound : p.slots.length < 65535)
     (ok : m.inputPrefix p compact fields k = some s) : Represents p h s := by
   simp only [Memory.inputPrefix,saved.reader,saved.base_eq] at ok
   obtain ⟨batch,read,rfl⟩ := Option.map_eq_some_iff.mp ok
-  obtain ⟨valid,sized⟩ := saved.valid.supplied_prefix bound read
-  exact ⟨batch,valid,sized,initial_eq ..⟩
+  obtain ⟨valid,sized,only⟩ := saved.valid.supplied_prefix bound read
+  exact ⟨batch,valid,sized,only,initial_eq ..⟩
 
 theorem gate_shape (saved : Retained p h m)
     (plan : TextRecord.decodePlan source = some p)
@@ -126,23 +127,42 @@ theorem gate_shape (saved : Retained p h m)
     | false =>
       rw [walk_full] at done
       obtain ⟨same,_⟩ := Option.filter_eq_some_iff.mp done
-      exact ⟨xs,input.valid,(input.prepared saved.valid).sized,(Option.some.inj same).symm⟩
+      exact ⟨xs,input.valid,(input.prepared saved.valid).sized,
+        fun i hit => ((input.coverage i).mp hit).1,(Option.some.inj same).symm⟩
     | true =>
       obtain ⟨ys,_,stage,equal⟩ := compact_prefix (rest := p.gates.drop k)
         saved.valid (layout_of_plan plan) (List.take_sublist k p.gates).subset
         (by rw [List.take_append_drop]; rfl) (Boundary.ordered .opening p)
         (Boundary.private_slot .opening p) input done
-      exact ⟨ys,stage.valid,(stage.prepared saved.valid).sized,equal⟩
+      exact ⟨ys,stage.valid,(stage.prepared saved.valid).sized,
+        fun i hit => ((stage.coverage i).mp hit).1,equal⟩
 
 -- Delayed spellings refer to live old addresses. They never require
--- a numeric slot, and together the two lists fit the declaration count.
+-- a numeric slot. Both kinds of edits target private declarations.
 structure BoundedPrefix (p : Plan) (m : Memory) (s : Overlay) : Prop where
   prior : Within p.slots.length (p.width/16) m
   proposal : Within p.slots.length (p.width/16) (image s.index)
-  capacity : s.index.entries.size + s.deferred.length ≤ p.slots.length
+  changes : s.index.entries.size + s.deferred.length ≤ privateCount p
   unique : (s.deferred.map Prod.fst).Nodup
   live : ∀ e ∈ s.deferred, e.1 < p.slots.length ∧ e.2 ≠ "" ∧
     m.slot e.1 ≠ 65535 ∧ s.index.slot e.1 = 65535
+
+theorem BoundedPrefix.capacity (ok : BoundedPrefix p m s) :
+    s.index.entries.size + s.deferred.length ≤ p.slots.length :=
+  Nat.le_trans ok.changes (Nat.sub_le ..)
+
+-- A nonempty growth request capped by the remaining private count
+-- always includes the needed slot, including the last generated word.
+theorem BoundedPrefix.growth (ok : BoundedPrefix p m s) {i batch : Nat}
+    (appended : i < s.index.entries.size) (more : 0 < batch) :
+    let stop := i + min batch (privateCount p - i)
+    i < stop ∧ stop ≤ privateCount p ∧ 8 * (stop * (p.width/16)) < 2^31 := by
+  intro stop
+  have total := ok.changes
+  have range : i < stop ∧ stop ≤ privateCount p := by unfold stop; omega
+  have width : privateCount p ≤ 4096 := Nat.le_trans (Nat.sub_le ..) ok.prior.declared
+  refine ⟨range.1,range.2,Nat.lt_of_le_of_lt ?_ (by decide : 8*(4096*32) < 2^31)⟩
+  exact Nat.mul_le_mul_left 8 (Nat.mul_le_mul (Nat.le_trans range.2 width) ok.prior.limit)
 
 theorem BoundedPrefix.deferred (ok : BoundedPrefix p m s) : s.deferred.length ≤ p.slots.length :=
   Nat.le_trans (Nat.le_add_left ..) ok.capacity
@@ -166,7 +186,7 @@ private theorem split_size (b : Bank) (xs : Edits) :
 
 private theorem Represents.bounded (state : Represents p h s) (saved : Retained p h m)
     (count : p.slots.length ≤ 4096) (size : p.width/16 ≤ 32) : BoundedPrefix p m s := by
-  obtain ⟨xs,ok,sized,rfl⟩ := state
+  obtain ⟨xs,ok,sized,only,rfl⟩ := state
   refine ⟨saved.exact.symm ▸ saved.valid.retainedWithin count size,?_,?_,?_,?_⟩
   · simp only [overlay,numeric,edits]
     exact ok.within_filter sized count size _
@@ -175,11 +195,9 @@ private theorem Represents.bounded (state : Represents p h s) (saved : Retained 
       List.filter_sublist.map _
     have len := (Index.layout ok.fits (fun _ mem => ok.inside _ (sub.subset mem))
       (ok.unique.sublist sub)).2.1
-    have total := (Index.partition ok.inside ok.unique).length_eq
-    simp only [List.length_append,List.length_map,List.length_range] at total
     simp only [overlay,numeric,edits,List.length_map]
     rw [len]
-    exact Nat.le_trans (split_size b xs) (by omega)
+    exact Nat.le_trans (split_size b xs) (ok.private_count only)
   · simp only [overlay,List.map_map]
     exact ok.unique.sublist (List.filter_sublist.map Prod.fst)
   · intro e mem
@@ -334,6 +352,7 @@ theorem Retained.intake_complete (saved : Retained p h m)
       (inputIds p text).length by omega)]
     rfl
 
+#print axioms BoundedPrefix.growth
 #print axioms Retained.intake
 #print axioms Retained.intake_bounds
 #print axioms Retained.intake_complete

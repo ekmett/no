@@ -18,7 +18,11 @@ fn bank<T>(words: &super::Words<T>) -> Bytes {
 }
 
 pub(super) fn stage(edits: &super::Words<&str>, delayed: &Vec<(usize, &str)>) {
-    pressure::stage(bank(edits) + Bytes::from(delayed));
+    let numeric = bank(edits);
+    if edits.tokens.is_empty() {
+        assert_eq!(numeric, Bytes::default());
+    }
+    pressure::stage(numeric + Bytes::from(delayed));
 }
 
 // Exclude the fixed session/recipe from the per-assignment payload.
@@ -414,8 +418,8 @@ fn histories() -> Result<(String, String), String> {
         [(Reject, "$boundary 4\t4 91"); 2],
         [(Reject, " $boundary 4 4 91"); 2],
     ];
-    let mut input = [String::new(), String::new(), String::new()];
-    let mut expected = [String::new(), String::new(), String::new()];
+    let mut input = [const { String::new() }; 4];
+    let mut expected = [const { String::new() }; 4];
     let mut probe = |j: usize,
                      session: &mut RevisionProver<'_>,
                      i: usize,
@@ -466,9 +470,17 @@ fn histories() -> Result<(String, String), String> {
     {
         probe(2, &mut affine, i, action, text)?;
     }
-    for (buffer, source) in input
-        .iter_mut()
-        .zip([sources[0].as_str(), sources[1].as_str(), only])
+    // A compact root can supply no words. Even then every generated
+    // destination must fit, including one after a growth boundary.
+    let generated = "NO-NAT-1 16\nk 0\nk 1\nv\nv\nv\nv\nv\nadd 0 1 2\nadd 2 1 3\nadd 3 1 4\nadd 4 1 5\nadd 5 1 6\n";
+    let plan = Plan::parse(generated)?;
+    let mut built = plan.prover()?;
+    probe(3, &mut built, 0, Accept, "$boundary")?;
+    probe(3, &mut built, 1, Accept, "$boundary")?;
+    for (buffer, source) in
+        input
+            .iter_mut()
+            .zip([sources[0].as_str(), sources[1].as_str(), only, generated])
     {
         buffer.insert_str(0, &format!("{}\n", buffer.lines().count()));
         buffer.push_str(source);
