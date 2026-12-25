@@ -149,23 +149,27 @@ application, then evaluates the body.
 ```sh
 TWELF_SERVER=/path/to/twelf-server python3 benchmarks/solve.py \
   --compare twelf --case hoas1 --case hoas2 --case hoas4 --case hoasfail4 \
-  --case hoas8 --case hoasfail8 --case hoas16 --case hoasid8 --case hoasid16 \
-  --json evaluation.json
+  --case hoas8 --case hoasfail8 --case hoas16 --case hoasfail16 --case hoas32 \
+  --case hoasid8 --case hoasid16 --case hoasid32 --json evaluation.json
 ```
 
 In `hoasN`, `rotate` maps a selector `f` to one that calls `f b c a` on
 arguments `a b c`. Repeated applications of `twice` perform N rotations
 of the first selector. The three arguments are unary literals 0, 1 and 2,
 so the expected result is the literal N modulo 3. The `hoasidN` controls
-apply identity N times to 1. Both solvers must produce the exact result.
+apply identity N times to 1. At 32 applications, the rotation must return
+`lit (s (s z))` and identity must return `lit (s z)`. A resource limit leaves
+that case unscored and the run exits nonzero. Other completed rows remain
+in the report.
 
 The `hoasfailN` cases require the wrong result, 0. Before timing each
 miss, the driver checks the corresponding open query on that backend.
 A limit on this control leaves the miss unscored. An incorrect
 `no_answer` on the open query is a hard error. Only a successful control
 followed by a verified rejection of 0 counts as a timed miss. To replay the
-positive derivations independently and reject them against the changed
-goals, build `no-check` and run `python3 benchmarks/test_hoas.py`.
+positive derivations through 16 applications independently and reject
+them against the changed goals, build `no-check` and run
+`python3 benchmarks/test_hoas.py`.
 
 ## Optional references
 

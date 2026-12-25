@@ -49,7 +49,7 @@ def hoas_cases():
     literals = ("(lit z)", "(lit (s z))", "(lit (s (s z)))")
     cases = {}
     rotate, identity = "rotate", "id"
-    for n in (1, 2, 4, 8, 16):
+    for n in (1, 2, 4, 8, 16, 32):
         # Applying rotate to f maps (a,b,c) to f(b,c,a). The Church
         # selector first therefore picks argument n modulo three.
         term = f"(apply {rotate} first)"
@@ -59,12 +59,12 @@ def hoas_cases():
             program, f"%query eval {term} _.\n", (f"eval {term} {literals[n % 3]}",),
             batch=4 if n <= 2 else 1, twelf=reference,
         )
-        if n in (4, 8):
+        if n in (4, 8, 16):
             cases[f"hoasfail{n}"] = Case(
                 program, f"%query eval {term} {literals[0]}.\n", ("no_answer",),
                 twelf=reference, control=cases[f"hoas{n}"],
             )
-        if n in (8, 16):
+        if n in (8, 16, 32):
             term = f"(apply {identity} {literals[1]})"
             cases[f"hoasid{n}"] = Case(
                 program, f"%query eval {term} _.\n", (f"eval {term} {literals[1]}",),
