@@ -116,7 +116,7 @@ def Frame.cmp (x y : Frame) :=
   let m := magnitudeOrder x y
   (compare x.tag.rank y.tag.rank).then (if x.tag = .negative then m.swap else m)
 
-private theorem fit (xs : List UInt32) : Limbs.Valid base (xs.map UInt32.toNat) := by
+theorem fit (xs : List UInt32) : Limbs.Valid base (xs.map UInt32.toNat) := by
   intro x mem
   obtain ⟨y,_,rfl⟩ := List.mem_map.mp mem
   exact y.toNat_lt

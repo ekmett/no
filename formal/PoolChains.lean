@@ -183,6 +183,15 @@ private theorem inline_unique {a b : Word} (size : a.length = b.length)
     simp [size]
   simpa [List.map_map,Function.comp_def] using congrArg (List.map Nat.toUInt64) digits
 
+theorem magnitude_unique {a b : Magnitude} (ha : (AnswerKey.Digits.pooled a).Valid)
+    (hb : (AnswerKey.Digits.pooled b).Valid) (same : number a = number b) : a = b := by
+  have digits : a.map UInt32.toNat = b.map UInt32.toNat := by
+    rw [← LimbOrder.order_eq,LimbOrder.canonical (by decide : 0 < AnswerKey.base)
+      (AnswerKey.fit _) (AnswerKey.fit _) ha hb]
+    change compare (number a) (number b) = .eq
+    simp [same]
+  simpa [List.map_map,Function.comp_def] using congrArg (List.map Nat.toUInt32) digits
+
 private theorem entry_unique {a b : Entry} (ha : a.Valid) (hb : b.Valid)
     (same : integer a.limbs a.negative = integer b.limbs b.negative) : a = b := by
   have sign : a.negative = b.negative := by
@@ -194,17 +203,7 @@ private theorem entry_unique {a b : Entry} (ha : a.Valid) (hb : b.Valid)
     rw [sign] at same
     unfold integer at same
     split at same <;> omega
-  have fit (xs : Magnitude) : Limbs.Valid AnswerKey.base (xs.map UInt32.toNat) := by
-    intro i mem
-    obtain ⟨x,_,rfl⟩ := List.mem_map.mp mem
-    exact x.toNat_lt
-  have digits : a.limbs.map UInt32.toNat = b.limbs.map UInt32.toNat := by
-    rw [← LimbOrder.order_eq,LimbOrder.canonical (by decide : 0 < AnswerKey.base)
-      (fit _) (fit _) ha.1 hb.1]
-    change compare (number a.limbs) (number b.limbs) = .eq
-    simp [equal]
-  have limbs : a.limbs = b.limbs := by
-    simpa [List.map_map,Function.comp_def] using congrArg (List.map Nat.toUInt32) digits
+  have limbs := magnitude_unique ha.1 hb.1 equal
   cases a; cases b
   simp_all
 
