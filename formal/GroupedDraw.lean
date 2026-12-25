@@ -197,6 +197,33 @@ theorem retry_cleared {s c keys}
     simp [plan,at_rank read,entry,verdict.1]
   simp [next,finished,select,held,inspect,stage,lt,hit]
 
+-- Across calls the checker may fail repeatedly at the same position.
+-- Each such failure appears as an extra paid inspection. The row
+-- itself remains in the suffix until a definitive response arrives.
+theorem history (d full allow order slots) (calls : List (Fault × Nat)) :
+    let t := tabulate d full
+    let p := plan t allow order (fun _ _ => false)
+    let s := calls.foldl (fun s job => (next (plan t allow order job.1) s job.2).state)
+      (start t.keys.size slots)
+    budget p s + s.events.length + skipped p s = full.length + faults s := by
+  intro t p s
+  let run := fun state (job : Fault × Nat) => (next (plan t allow order job.1) state job.2).state
+  have conserved (initial : State) : Balanced p initial (calls.foldl run initial) := by
+    induction calls generalizing initial with
+    | nil => rfl
+    | cons job tail ih =>
+      rw [List.foldl_cons]
+      exact ((balance (plan t allow order job.1) initial job.2).replan rfl).trans (ih _)
+  have paid := conserved (start t.keys.size slots)
+  have initial : budget p (start t.keys.size slots) = full.length :=
+    (budget_start ..).trans (total d full allow order (fun _ _ => false))
+  unfold Balanced at paid
+  rw [initial] at paid
+  simpa only [start,skipped,faults,List.length_nil,List.map_nil,List.sum_nil,List.countP_nil,
+    Nat.add_zero] using paid
+
+#print axioms history
+
 -- Public sums 0, 1, 2 have one, two and three completions.
 -- The failed checker visit is charged but leaves that very row live.
 #guard Id.run do
@@ -223,6 +250,8 @@ theorem retry_cleared {s c keys}
       hit.state.slots == [0] && budget plain hit.state == 3 do return false
   let last := next plain hit.state 2
   unless last.status == .found ⟨2,0,1⟩ && finished last.state do return false
+  unless faults last.state == 2 && skipped plain last.state == 1 &&
+      last.state.events.length == 7 do return false
   let reverse := plan t allow (fun k j => (t.group k).size-1-j) (fun _ _ => false)
   let early := next reverse init 2
   unless early.status == .found ⟨1,0,0⟩ && early.state.slots == [0] do return false

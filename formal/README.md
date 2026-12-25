@@ -3299,6 +3299,15 @@ answer, exhausted the deck or reported a checker error. For a fixed
 branch layout, `Plan.total_fixed` recovers the product of the public
 rank count and the sum of the branch widths.
 
+The exact `balance` law separates inspections from skipped rows.
+A branch mismatch skips its remaining suffix. A hit skips all work
+left at that rank. A checker fault consumes one inspection while
+leaving the row live. Across any sequence of calls with changing
+checker faults, [the grouped history theorem](GroupedDraw.lean)
+therefore gives
+
+    remaining positions + inspections + skipped rows = original rows + faults
+
 The [comparison](CursorCases.lean) uses decisions from Rust's actual
 row evaluator. It checks calls with multiple inspections against runs
 sliced one row at a time, including overlapping clauses and a failed

@@ -142,18 +142,18 @@ private theorem Cost.trans {s t u a b} (first : Cost s t a) (last : Cost t u b) 
   omega
 
 private theorem charge {s t c} (ok : select s = some (c,t)) :
-    t.pending = some c ∧
+    t.pending = some c ∧ t.events = s.events ∧
       ∀ event pending, Cost s {t with events := event :: t.events,pending} 1 := by
   simp only [select] at ok
   split at ok
   · cases ok
-    exact ⟨by assumption,fun event pending => ⟨by simp,rfl,by simp,by simp,rfl,by simp⟩⟩
+    exact ⟨by assumption,rfl,fun event pending => ⟨by simp,rfl,by simp,by simp,rfl,by simp⟩⟩
   split at ok
   · rename_i slot tail eq
     obtain ⟨⟨rank,deck⟩,picked,rest⟩ := Option.bind_eq_some_iff.mp ok
     cases rest
     have step := (remove_perm picked).1
-    refine ⟨rfl,fun event pending => ⟨by simp,rfl,?_,?_,?_,?_⟩⟩ <;>
+    refine ⟨rfl,rfl,fun event pending => ⟨by simp,rfl,?_,?_,?_,?_⟩⟩ <;>
       simp [eq,← step] <;> omega
   · contradiction
 
@@ -198,7 +198,7 @@ theorem accounted (p : Plan) (s : State) (fuel : Nat) :
     split
     · exact ⟨0,Nat.zero_le _,Cost.zero _,by assumption⟩
     next c t selected =>
-      obtain ⟨pending,paid⟩ := charge selected
+      obtain ⟨pending,_,paid⟩ := charge selected
       cases present : (p.widths c.rank)[c.branch]? with
       | none =>
         simp only [inspect,present]
@@ -312,29 +312,35 @@ private theorem reserved {s t c} (p : Plan) (ok : select s = some (c,t)) :
     simp [budget,‹s.pending = none›,pendingRows,←same,Plan.extent,Nat.add_comm]
   · contradiction
 
-private theorem advance {p} {c : Cursor} {w} (ok : Ready p c.rank)
+private theorem advance {p} {c : Cursor} {w}
     (present : (p.widths c.rank)[c.branch]? = some w) (inside : c.row < w) (skip) :
     let u := following p c w skip
-    pendingRows p u < pendingRows p (some c) ∧ (u = none ∨ 0 < pendingRows p u) := by
+    pendingRows p (some c) = pendingRows p u + (if skip then w - c.row else 1) ∧
+      (Ready p c.rank → u = none ∨ 0 < pendingRows p u) := by
   rw [← Array.getElem?_toList] at present
   obtain ⟨lt,eq⟩ := List.getElem?_eq_some_iff.mp present
   have remaining := List.drop_eq_getElem_cons lt
   rw [eq] at remaining
   unfold following
   split
-  · rename_i active
+  · next active =>
     simp at active
-    simp [pendingRows,remaining]
+    simp [pendingRows,remaining,active.1]
     omega
-  split
-  · next shorter =>
-    have nextPos : c.branch+1 < (p.widths c.rank).toList.length := by simpa using shorter
-    have pos := ok.2 _ (List.getElem_mem nextPos)
-    simp only [Array.getElem_toList] at pos
-    simp [pendingRows,remaining,List.drop_eq_getElem_cons nextPos]
-    omega
-  · simp [pendingRows,remaining]
-    omega
+  next moved =>
+    split
+    · next shorter =>
+      have nextPos : c.branch+1 < (p.widths c.rank).toList.length := by simpa using shorter
+      constructor
+      · cases skip <;> simp [pendingRows,remaining] at moved ⊢ <;> omega
+      · intro ok
+        have pos := ok.2 _ (List.getElem_mem nextPos)
+        simp only [Array.getElem_toList] at pos
+        simp [pendingRows,List.drop_eq_getElem_cons nextPos]
+        omega
+    · next last =>
+      have stop : (p.widths c.rank).toList.length ≤ c.branch+1 := by simpa using last
+      cases skip <;> simp [pendingRows,remaining,List.drop_eq_nil_of_le stop] at moved ⊢ <;> omega
 
 private theorem debit {p s t c w} (ok : Available p s) (selected : select s = some (c,t))
     (present : (p.widths c.rank)[c.branch]? = some w) (inside : c.row < w) (skip events) :
@@ -342,7 +348,10 @@ private theorem debit {p s t c w} (ok : Available p s) (selected : select s = so
     Available p u ∧ budget p u < budget p s ∧ (finished u = false → 0 < budget p u) := by
   have ready := available_after ok selected
   have held := (charge selected).1
-  obtain ⟨less,live⟩ := advance (c:=c) (ready.held c held) present inside skip
+  obtain ⟨spent,progress⟩ := advance (c:=c) present inside skip
+  have less : pendingRows p (following p c w skip) < pendingRows p (some c) := by
+    split at spent <;> omega
+  have live := progress (ready.held c held)
   rw [reserved p selected]
   refine ⟨follow_ready ready held ..,Nat.add_lt_add_left less _,?_⟩
   intro more
@@ -350,6 +359,73 @@ private theorem debit {p s t c w} (ok : Available p s) (selected : select s = so
   · have left : 0 < t.deck.left := by simpa [finished,empty,Nat.pos_iff_ne_zero] using more
     exact Nat.add_pos_left (active ready left) _
   · exact Nat.add_pos_right _ positive
+
+-- Misses consume only the current position. A public mismatch also
+-- discharges the current branch's suffix. A hit discharges every
+-- remaining position of the reserved rank.
+private def skippedAt (p : Plan) : Cursor × Reply → Nat
+  | (c,.mismatch) => ((p.widths c.rank)[c.branch]?.getD 0) - c.row - 1
+  | (c,.hit) => pendingRows p (some c) - 1
+  | _ => 0
+
+def faults (s : State) := s.events.countP (fun e => match e.2 with | .error => true | _ => false)
+
+def skipped (p : Plan) (s : State) := (s.events.map (skippedAt p)).sum
+
+-- Every inspection appears in events. Faults are paid without advancing
+-- the pending position and therefore do not reduce the remaining work.
+def Balanced (p : Plan) (s t : State) :=
+  budget p t + t.events.length + skipped p t + faults s =
+    budget p s + s.events.length + skipped p s + faults t
+
+theorem Balanced.trans {p s t u} (l : Balanced p s t) (r : Balanced p t u) :
+    Balanced p s u := by unfold Balanced at *; omega
+
+private theorem spent {p s t c w} (selected : select s = some (c,t))
+    (present : (p.widths c.rank)[c.branch]? = some w) (inside : c.row < w) :
+    Balanced p s (inspect p c t).state := by
+  obtain ⟨held,history,_⟩ := charge selected
+  have one := (advance (c:=c) present inside false).1
+  have rest := (advance (c:=c) present inside true).1
+  simp only [Bool.false_eq_true,if_false,if_true] at one rest
+  unfold Balanced
+  rw [reserved p selected]
+  have empty : pendingRows p none = 0 := rfl
+  cases verdict : p.inspect c <;>
+    simp [inspect,present,inside,verdict,budget,skipped,skippedAt,faults,history,held,empty] <;>
+    omega
+
+theorem balance (p s fuel) : Balanced p s (next p s fuel).state := by
+  induction fuel generalizing s with
+  | zero => rfl
+  | succ n ih =>
+    rw [next]
+    split
+    · rfl
+    split
+    · rfl
+    next c t selected =>
+      cases present : (p.widths c.rank)[c.branch]? with
+      | none => simp only [inspect,present]; rfl
+      | some w =>
+        by_cases valid : c.row < w
+        · have charged := spent selected present valid
+          cases verdict : p.inspect c <;> simp only [inspect,present,if_pos valid,verdict] at charged ⊢
+          · exact charged.trans (ih _)
+          · exact charged.trans (ih _)
+          · exact charged
+          · exact charged
+        · simp only [inspect,present,if_neg valid]; rfl
+
+theorem Balanced.replan {p q : Plan} {s t} (l : Balanced p s t)
+    (same : q.widths = p.widths) : Balanced q s t := by
+  cases p
+  cases q
+  dsimp only at same
+  cases same
+  exact l
+
+#print axioms balance
 
 theorem paused {p s fuel} (ok : Available p s) (hold : (next p s fuel).status = .pause) :
     finished s = false ∧ (0 < budget p s → fuel < budget p s) := by
