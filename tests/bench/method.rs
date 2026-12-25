@@ -138,6 +138,7 @@ pub(in crate::lf) struct Motion {
     kind: &'static str,
     head: Id,
     args: Vec<Id>,
+    returned: usize,
 }
 
 impl Kernel {
@@ -151,15 +152,23 @@ impl Kernel {
         });
     }
 
-    // Only the reduce_head call which fired this exact method can
-    // observe its head steps. A return through a pending frame closes
-    // the observation before the enclosing call takes another step.
+    // Arm the observer at the exact first dispatch. It can continue
+    // when a suspended projection receives this method's result, up
+    // to the first waiting case.
     pub(in crate::lf) fn observed_here(&self, t: Id) -> bool {
         self.observed_motion.is_some()
             && self
                 .observed_case
                 .as_ref()
                 .is_some_and(|site| site.result == t && site.frames.is_empty())
+    }
+
+    pub(in crate::lf) fn observed_projection(&self) -> bool {
+        self.observed_motion.is_some()
+            && self
+                .observed_case
+                .as_ref()
+                .is_some_and(|site| site.waiting().is_none())
     }
 
     pub(in crate::lf) fn record_motion(
@@ -176,10 +185,13 @@ impl Kernel {
                 x
             })
             .collect();
-        self.observed_motion
-            .as_mut()
-            .unwrap()
-            .push(Motion { kind, head, args });
+        let returned = self.observed_case.as_ref().unwrap().frames.len();
+        self.observed_motion.as_mut().unwrap().push(Motion {
+            kind,
+            head,
+            args,
+            returned,
+        });
     }
 
     pub(in crate::lf) fn retain_frame(&mut self, pending: bool, frame: Frame) {
@@ -1646,6 +1658,7 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
     let ty = "pi (0 n : nat). a -o a -o packet n";
     let direct = format!("({ty}) -o");
     let higher = format!("(({ty}) -o ({ty})) ->");
+    let mut trials = Vec::new();
     for (domain, field, method) in [
         (&direct, "make", "f"),
         (&direct, "(j u v => make j v u)", "f"),
@@ -1662,13 +1675,6 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
         make : {ty}"
         );
         let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a.";
-        let caller = format!("{prefix}. {goal}");
-        let cert = format!("{prefix}. %synth certify : {ty}.");
-        let value = "n p q => send n q p";
-        let mut certificate = modules.statement(&cert, BUDGET)?;
-        let body = certificate.compile_proof(&format!("certify = {value}."))?;
-        assert_eq!(certificate.replay(&body)?, 1);
-        let body_rows = events::run(&modules, &cert, &body, None, BUDGET)?;
         let call = format!(
             "use = i x y w =>
             packet_caseDep (j b => a) {{i}}
@@ -1676,16 +1682,55 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
                 <n f p q => {method} n p q,save>)
               <j p q => l j w (r j p q), j p q => r j w (l j p q)>."
         );
+        trials.push((prefix, goal, call, None));
+    }
+
+    // The same operator is used twice. z completes the inner method,
+    // u is still pending outside the waiting subject. Both have type a.
+    let signature = format!("{prefix} make : {ty}");
+    let goal = "%synth use : pi (0 i : nat). a -o a -o a -o a -o a -o a.";
+    for (pending, result, arm) in [
+        ("", "a -o packet j", "make n (l n p q)"),
+        (
+            "fst ",
+            "(a -o packet j) & (a -o packet j)",
+            "<make n (l n p q),save n (r n p q)>",
+        ),
+    ] {
+        let nested = |arg: &str, outside: &str| {
+            format!(
+                "use = i x y z w u =>
+             packet_caseDep (j b => a -o a) {{i}}
+               ({pending}(packet_caseDep (j b => {result}) {{i}} (send i x y)
+                 <n p q => {arm}, n p q => {arm}>) {arg})
+               <j p q t => l j w (r j (r j p t) q), j p q t => r j w (l j p (r j q t))> {outside}."
+            )
+        };
+        trials.push((
+            signature.clone(),
+            goal,
+            nested("z", "u"),
+            Some(nested("u", "z")),
+        ));
+    }
+    for (prefix, goal, call, crossed) in trials {
+        let caller = format!("{prefix}. {goal}");
+        let cert = format!("{prefix}. %synth certify : {ty}.");
+        let value = "n p q => send n q p";
+        let mut certificate = modules.statement(&cert, BUDGET)?;
+        let body = certificate.compile_proof(&format!("certify = {value}."))?;
+        assert_eq!(certificate.replay(&body)?, 1);
+        let body_rows = events::run(&modules, &cert, &body, None, BUDGET)?;
         let mut shadow = modules.statement(&caller, BUDGET)?;
         let dag = shadow.compile_proof(&call)?;
         assert_eq!(shadow.replay(&dag)?, 1);
         let rows = events::run(&modules, &caller, &dag, None, BUDGET)?;
 
-        let observe = |definition: &str| -> Result<Run, String> {
+        let observe = |definition: &str, call: &str| -> Result<Run, String> {
             let signature = format!("{prefix} = {definition}.");
             let source = format!("{signature} {goal}");
             let mut claim = modules.statement(&source, BUDGET)?;
-            let raw = claim.compile_proof(&call)?;
+            let raw = claim.compile_proof(call)?;
             assert_eq!(claim.replay(&raw)?, 1);
             let mut k = Kernel::new(BUDGET);
             Parser::new(&signature)?.run(&mut k, false)?;
@@ -1696,10 +1741,28 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
             let records = k.observed_motion.take().unwrap();
             assert_eq!(raw, graph(&mut k, goal, first.reached)?);
             let method = graph(&mut k, goal, first.step.method)?;
+            if crossed.is_some() {
+                let mut frames = first.site.frames.as_slice();
+                if let [Frame::Project(_), rest @ ..] = frames {
+                    frames = rest;
+                }
+                let [Frame::Apply(inside), Frame::Subject(op, _), Frame::Apply(outside), ..] =
+                    frames
+                else {
+                    return Err("expected arguments on either side of the subject".into());
+                };
+                assert_eq!(spine(&k, first.site.prefix).0, spine(&k, *op).0);
+                assert_ne!(inside, outside);
+            }
             let mut steps = Vec::new();
             for action in records {
                 let residual = apply(&mut k, action.head, &action.args);
-                let whole = first.site.plug(&mut k, residual);
+                // Returned frames have already taken effect. The
+                // following applications are in the active call stack.
+                let whole = first.site.frames[action.returned..]
+                    .iter()
+                    .skip_while(|f| matches!(f, Frame::Apply(_)))
+                    .fold(residual, |x, f| f.plug(&mut k, x));
                 steps.push((action.kind, graph(&mut k, goal, whole)?));
             }
             // An independent run starting at the method must reach
@@ -1720,11 +1783,15 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
                 reached,
             })
         };
-        let run = observe(value)?;
-        let other = observe("n p q => send n p q")?;
+        let run = observe(value, &call)?;
+        let other = observe("n p q => send n p q", &call)?;
+        let wrong = match &crossed {
+            Some(term) => observe(value, term)?.reached,
+            None => other.reached,
+        };
         let mut original = modules.statement(&run.source, BUDGET)?;
-        assert_eq!(original.replay(&other.reached)?, 1);
-        assert_ne!(run.reached, other.reached);
+        assert_eq!(original.replay(&wrong)?, 1);
+        assert_ne!(run.reached, wrong);
         input.push("weak", run.steps.len(), &caller, &dag, &rows);
         write!(
             input.data,
@@ -1738,7 +1805,7 @@ fn weak_cases(input: &mut Batch, prefix: &str) -> Result<(), String> {
         write!(
             input.data,
             "{}\n{}\n{}\n",
-            run.reached, other.steps[0].1, other.reached
+            run.reached, other.steps[0].1, wrong
         )
         .unwrap();
     }

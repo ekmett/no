@@ -1145,7 +1145,10 @@ impl Kernel {
                 Proj(l, a) => {
                     let p = self.whnf(a)?;
                     #[cfg(all(test, feature = "bench"))]
-                    self.retain_frame(pending, data::method::Frame::Project(l));
+                    {
+                        self.retain_frame(pending, data::method::Frame::Project(l));
+                        following |= pending && self.observed_projection();
+                    }
                     if let Pair(x, y) = self.nodes[p] {
                         t = if l { x } else { y };
                         #[cfg(all(test, feature = "bench"))]

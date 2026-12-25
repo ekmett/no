@@ -359,7 +359,12 @@ private def checkWeak (n : Nat) (h : EventText.Header) (src dag rows : String) :
   let d ← liftM (EventText.Delta.declaration real raw src dag bodySource body)
   let _ ← changedDeclaration d first.2 forged
   guard (!observe ((first.1,forged) :: x :: y :: tail) reached)
-  let _ ← reject h (observe steps)
+  let wrong ← reject h (observe steps)
+  -- Even changing both copies of the endpoint leaves the earlier
+  -- caller intact. An inside argument cannot trade places with one
+  -- outside the waiting subject.
+  let last ← liftM steps.getLast?
+  guard (!observe (steps.dropLast ++ [(last.1,wrong)]) wrong)
   return ()
 
 -- A source-level predicate retains the subject. A legitimate
