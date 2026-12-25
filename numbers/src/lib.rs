@@ -47,6 +47,26 @@ fn magnitude_never_exposes_a_pool_index() {
     assert_eq!(p.residue64(negative), 1);
 }
 
+#[test]
+fn prefix_keeps_the_original_words_and_bucket_heads() {
+    let mut p = Pool::new();
+    let digits = "7".repeat(120);
+    let opposite = format!("-{digits}");
+    let value = p.integer(&digits);
+    let mark = p.mark();
+    // Equal magnitudes share a bucket. A head installed after the
+    // mark must not remain in the independent prefix.
+    let negative = p.integer(&opposite);
+    let mut q = p.prefix(mark);
+    assert!(q.integer(&digits).same(value));
+    let fresh = q.integer("-19");
+    assert!(!q.integer(&opposite).same(fresh));
+    assert_eq!(p.show(negative), opposite);
+    assert_eq!(q.show(fresh), "-19");
+    q.rewind(mark);
+    assert!(q.integer(&digits).same(value));
+}
+
 impl Word {
     /// Construct an unsigned inline value, rejecting reserved pool tags.
     pub fn from_limbs(limbs: [u64; 4]) -> Option<Self> {
@@ -194,6 +214,17 @@ impl Pool {
     pub fn mark(&self) -> usize {
         self.values.len()
     }
+    /// Copy a saved prefix without cloning later limbs. Links between
+    /// interned values point backwards, so only bucket heads need rebuilding.
+    pub fn prefix(&self, mark: usize) -> Self {
+        let values = self.values[..mark].to_vec();
+        let mut buckets = HashMap::with_capacity(mark);
+        for (i, v) in values.iter().enumerate() {
+            buckets.insert(Self::bucket(&v.value), i);
+        }
+        Self { values, buckets }
+    }
+
     // Escaped words belong to the arena that allocated them. Pop the
     // hash-cons chains in reverse insertion order along with that arena.
     pub fn rewind(&mut self, mark: usize) {

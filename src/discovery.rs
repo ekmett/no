@@ -58,11 +58,29 @@ pub fn suggestions(
     hole: usize,
     modules: &Modules,
     stop: &crate::lf::Interrupt,
+    previews: Option<&mut crate::lf_parse::Previews<'_>>,
 ) -> Result<Option<HoleEdits>, String> {
+    let mut parser = parser(src)?;
+    if let Some(cursor) = previews {
+        if let Some(result) = cursor.at(first, &mut parser, |p, k| {
+            p.at = first;
+            suggest(k, p, first, hole)
+        }) {
+            return result;
+        }
+    }
     let mut k = Kernel::new(1_000_000);
     k.set_interrupt(stop);
-    let mut parser = parser(src)?;
     modules.prepare(&mut parser, &mut k)?;
+    suggest(&mut k, &mut parser, first, hole)
+}
+
+fn suggest(
+    k: &mut Kernel,
+    parser: &mut Parser,
+    first: usize,
+    hole: usize,
+) -> Result<Option<HoleEdits>, String> {
     let Some(Incomplete {
         raw,
         ty,
@@ -70,7 +88,7 @@ pub fn suggestions(
         written,
         objects,
         end,
-    }) = parser.incomplete(first, hole, &mut k)?
+    }) = parser.incomplete(first, hole, k)?
     else {
         return Ok(None);
     };
@@ -93,11 +111,11 @@ pub fn suggestions(
         Ok(Some(HoleEdits { terms, end }))
     };
     if markers.len() == 1 {
-        return path(&mut k, None);
+        return path(k, None);
     }
     // Try the first path without spending bits on permutations of
     // independent holes. Decode alternatives if a later goal fails.
-    if let Ok(Some(result)) = path(&mut k, None) {
+    if let Ok(Some(result)) = path(k, None) {
         return Ok(Some(result));
     }
     let mode = crate::decoder::Walk {

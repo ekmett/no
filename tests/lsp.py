@@ -273,6 +273,23 @@ def run():
             assert [e["newText"] for e in edits]==expected,(body,edits)
             assert change(2,[{"range":e["range"],"text":e["newText"]} for e in reversed(edits)])==[]
             close(2)
+    # Several replacements can share a whole data block or a single
+    # declaration. An incomplete definition has only the preceding prefix.
+    batch = ("%data vec : nat -> type -> type where nil : vec 0 A. "
+             "cons : A -o vec N A -o vec (add N 1) A. %end. "
+             "%synth same : A -o A. copy : A -o A = _.")
+    for v,body in [(1,batch),(2,"# 🦀 λ\r\n"+batch)]:
+        ds=open_doc(body) if v==1 else replace(v,body)
+        assert len(ds)==1,ds
+        offers=doc("codeAction",range=span(v-1,0,len(batch)),context={"diagnostics":ds})
+        assert [x["kind"] for x in offers]==["quickfix"]+4*["refactor.rewrite"], offers
+        assert "nil" in offers[1]["title"] and "cons" in offers[2]["title"]
+        assert "explicit" in offers[3]["title"] and "definition" in offers[4]["title"]
+        for item in offers:
+            edit,=item["edit"]["documentChanges"]
+            assert edit["textDocument"]=={**td,"version":v}
+            assert all(e["range"]["start"]["line"]==v-1 for e in edit["edits"])
+    close(2)
     # Replayed lexical prefixes preserve binders and account for moved
     # source locations. Deleting a suffix must discard its entire signature.
     hdr = "u : type. id : u -o u = a => a. "

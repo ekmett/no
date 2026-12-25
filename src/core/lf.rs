@@ -438,6 +438,59 @@ impl Kernel {
             list_ops: self.list_ops,
         }
     }
+    // Equivalent to cloning and rewinding at a checked declaration
+    // boundary. Copy only the prefix that this request may consult.
+    pub(crate) fn fork_at(&self, m: Mark, stop: &Interrupt) -> Self {
+        let decls = self.decls[..m.declarations].to_vec();
+        let mut globals = HashMap::with_capacity(decls.len());
+        let mut constructors = HashMap::new();
+        let mut eliminators = HashMap::new();
+        for d in &decls {
+            globals.insert(d.name.clone(), d.id);
+            if let Some(info) = self.constructors.get(&d.id) {
+                constructors.insert(d.id, info.clone());
+            }
+            if let Some(&arity) = self.eliminators.get(&d.id) {
+                eliminators.insert(d.id, arity);
+            }
+        }
+        Self {
+            projections: self.projections[..m.projections].to_vec(),
+            frozen: self.frozen[..m.frozen].to_vec(),
+            worlds: self.worlds[..m.worlds].to_vec(),
+            blocks: self.blocks[..m.blocks].to_vec(),
+            modes: self.modes[..m.modes].to_vec(),
+            orders: self.orders[..m.orders].to_vec(),
+            void: self.void,
+            one: self.one,
+            constructors,
+            eliminators,
+            nodes: self.nodes[..m.nodes].to_vec(),
+            loose: self.loose[..m.nodes].to_vec(),
+            has_implicits: m.implicit,
+            signed: m.signed,
+            of_nat: self.of_nat,
+            int_add: self.int_add,
+            int_mul: self.int_mul,
+            int_sub: self.int_sub,
+            int_lt: self.int_lt,
+            int_ne: self.int_ne,
+            names: self.names[..m.names].to_vec(),
+            globals,
+            decls,
+            context: Vec::new(),
+            pool: self.pool.prefix(m.values),
+            fuel: m.fuel,
+            interrupt: Some(stop.clone()),
+            add: self.add,
+            mul: self.mul,
+            lt: self.lt,
+            ne: self.ne,
+            quotient: m.quotient,
+            list_ops: m.list_ops,
+        }
+    }
+
     pub(crate) fn rewind(&mut self, m: Mark) {
         self.context.clear();
         self.projections.truncate(m.projections);

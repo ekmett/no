@@ -410,7 +410,9 @@ impl Server {
             "textDocument/completion" => doc.completion(j, p),
             "textDocument/definition" => doc.locations(uri, &self.docs, j, p, false),
             "textDocument/references" => doc.locations(uri, &self.docs, j, p, true),
-            "textDocument/codeAction" => doc.actions(uri, j, p, versioned_edits, stop),
+            "textDocument/codeAction" => doc
+                .actions(uri, j, p, versioned_edits, stop)
+                .ok_or_else(|| (-32800, "Request cancelled".to_string()))?,
             "textDocument/prepareRename" => doc.prepare(j, p),
             "textDocument/rename" => doc
                 .rename_all(uri, &self.docs, j, p, versioned_edits, stop)
@@ -655,6 +657,50 @@ mod tests {
         );
         assert_eq!(s.docs["Main.no"].diagnostics, "[]");
         assert_cold(&s);
+    }
+
+    #[test]
+    fn action_replay_uses_the_published_import_revision_and_current_interrupt() {
+        let mut s = Server::default();
+        let msg=Json::parse(r#"{"textDocument":{"uri":"Main.no"},"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":0}},"context":{"diagnostics":[]}}"#).unwrap();
+        let actions = |s: &Server, stop: &Interrupt| {
+            s.query("textDocument/codeAction", &msg, msg.root, true, stop)
+        };
+        let analysis = Interrupt::default();
+        for (file, text) in [
+            ("Base.no", "u : type. original : u."),
+            (
+                "Lib.no",
+                "%import Base. answer : Base::u. out : type = Base::u.",
+            ),
+            (
+                "Main.no",
+                "%import Lib. %open Lib. %synth f : out. missing : out = _.\n",
+            ),
+        ] {
+            s.update(file.into(), 1, Some(text.into()), &analysis);
+        }
+        analysis.cancel();
+        assert_eq!(actions(&s, &analysis).unwrap_err().0, -32800);
+        let live = Interrupt::default();
+        let original = actions(&s, &live).unwrap();
+        assert!(!original.contains("Base::original"));
+        assert!(original.contains("answer"), "{original}");
+        assert!(original.contains("quickfix"), "{original}");
+        assert_eq!(actions(&s, &live).unwrap(), original);
+        s.update(
+            "Lib.no".into(),
+            2,
+            Some("%import Base. current : Base::u. out : type = Base::u.".into()),
+            &live,
+        );
+        let changed = actions(&s, &live).unwrap();
+        assert!(
+            changed.contains("current") && !changed.contains("answer"),
+            "{changed}"
+        );
+        s.update("Base.no".into(), 2, Some("v : type.".into()), &live);
+        assert_eq!(actions(&s, &live).unwrap(), "[]");
     }
 
     #[test]

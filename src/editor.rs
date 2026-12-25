@@ -5,7 +5,7 @@ use crate::lf::Interrupt;
 #[path = "workspace.rs"]
 mod workspace;
 use crate::lf_parse::{ident, variable, Parser, Token};
-use crate::lf_parse::{Modules, Prefix, Scope};
+use crate::lf_parse::{Modules, Prefix, Previews, Scope};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -62,6 +62,8 @@ fn span(text: &str, starts: &[usize], msg: &Json, id: usize) -> Option<(usize, u
 }
 
 struct Decl {
+    // The containing declaration includes every sibling of a data constructor.
+    owner: (usize, usize),
     name: usize,
     first: usize,
     last: usize,
@@ -447,6 +449,7 @@ impl Analysis {
             if !named {
                 continue;
             }
+            let owner = (first, next - 1);
             for (first, name, last, inferred) in
                 std::iter::once((first, name, next - 1, &parser.inferred)).chain(
                     parser
@@ -500,6 +503,7 @@ impl Analysis {
                     None
                 };
                 doc.decls.push(Decl {
+                    owner,
                     prefix,
                     parameters,
                     name,
@@ -703,9 +707,12 @@ impl Document {
         p: usize,
         versioned: bool,
         stop: &Interrupt,
-    ) -> String {
+    ) -> Option<String> {
+        if stop.cancelled() {
+            return None;
+        }
         let Some((a, b)) = span(&self.text, &self.starts, msg, msg.key(p, "range")) else {
-            return "[]".to_string();
+            return Some("[]".to_string());
         };
         let mut items = Vec::new();
         let filter = msg.list(msg.path(p, &["context", "only"]));
@@ -717,22 +724,26 @@ impl Document {
             }),
             None => true,
         };
+        let mut previews = self.prefix.as_ref().map(|p| p.previews(stop));
         if allows("quickfix") {
             if let Some((first, hole)) = self.hole {
                 let t = &self.tokens[hole];
                 if t.start <= b && self.end(hole) >= a {
-                    if let Some(fix) = self.fill(uri, first, hole, versioned, stop) {
+                    if let Some(fix) = self.fill(uri, first, hole, versioned, stop, &mut previews) {
                         items.push(fix);
                     }
                 }
             }
         }
         if !allows("refactor.rewrite") {
-            return format!("[{}]", items.join(","));
+            return (!stop.cancelled()).then(|| format!("[{}]", items.join(",")));
         }
-        for d in &self.decls {
+        // Earlier marks stay usable after discarding a later candidate.
+        // Visit in reverse, then put the answers back in source order.
+        let begin = items.len();
+        for d in self.decls.iter().rev() {
             if stop.cancelled() {
-                break;
+                return None;
             }
             let i = self.tokens[d.first].start;
             let j = self.end(d.last);
@@ -744,6 +755,24 @@ impl Document {
                 continue;
             };
             let body = signature_body(&self.tokens, colon + 1, d.last);
+            if let Some(term) = &d.suggested {
+                let ty = &self.text[self.tokens[body].start..self.tokens[d.last].start];
+                let replacement = format!("{} : {}{} = {}.", name, d.prefix, ty, term);
+                // Reject pretty-printing or capture mistakes before offering an edit.
+                if self.valid(&mut previews, d.owner.0, &replacement, stop) {
+                    let edit = format!(
+                        r#"{{"range":{},"newText":{}}}"#,
+                        self.range(i, j),
+                        quote(&replacement)
+                    );
+                    let change = self.workspace_edit(uri, &edit, versioned);
+                    items.push(format!(
+                        r#"{{"title":{},"kind":"refactor.rewrite","edit":{}}}"#,
+                        quote(&format!("Insert checked definition of {}", name)),
+                        change
+                    ));
+                }
+            }
             if !d.prefix.is_empty() {
                 let begin = self.tokens[colon + 1].start;
                 let end_of_prefix = if body > colon + 1 {
@@ -769,22 +798,18 @@ impl Document {
                         format!("{} => ", vars.join(" ")),
                     ));
                 }
-                let end = self
-                    .decls
-                    .iter()
-                    .find(|outer| outer.first < d.first && outer.last > d.last)
-                    .map_or(j, |outer| self.end(outer.last));
-                let mut preview = self.text[..end].to_string();
+                let start = self.tokens[d.owner.0].start;
+                let mut preview = self.text[start..self.end(d.owner.1)].to_string();
                 let mut edits = Vec::new();
                 for (at, stop, value) in insertions.iter().rev() {
-                    preview.replace_range(*at..*stop, value);
+                    preview.replace_range(*at - start..*stop - start, value);
                     edits.push(format!(
                         r#"{{"range":{},"newText":{}}}"#,
                         self.range(*at, *stop),
                         quote(value)
                     ));
                 }
-                if self.analyze(preview, stop).diagnostics == "[]" {
+                if self.valid(&mut previews, d.owner.0, &preview, stop) {
                     let change = self.workspace_edit(uri, &edits.join(","), versioned);
                     items.push(format!(
                         r#"{{"title":{},"kind":"refactor.rewrite","edit":{}}}"#,
@@ -793,27 +818,35 @@ impl Document {
                     ));
                 }
             }
-            let Some(term) = &d.suggested else { continue };
-            let ty = &self.text[self.tokens[body].start..self.tokens[d.last].start];
-            let replacement = format!("{} : {}{} = {}.", name, d.prefix, ty, term);
-            // Reject pretty-printing or capture mistakes before offering an edit.
-            let candidate = format!("{}{}", &self.text[..i], replacement);
-            if self.analyze(candidate, stop).diagnostics != "[]" {
-                continue;
-            }
-            let edit = format!(
-                r#"{{"range":{},"newText":{}}}"#,
-                self.range(i, j),
-                quote(&replacement)
-            );
-            let change = self.workspace_edit(uri, &edit, versioned);
-            items.push(format!(
-                r#"{{"title":{},"kind":"refactor.rewrite","edit":{}}}"#,
-                quote(&format!("Insert checked definition of {}", name)),
-                change
-            ));
         }
-        format!("[{}]", items.join(","))
+        items[begin..].reverse();
+        (!stop.cancelled()).then(|| format!("[{}]", items.join(",")))
+    }
+
+    fn valid(
+        &self,
+        previews: &mut Option<Previews<'_>>,
+        first: usize,
+        edit: &str,
+        stop: &Interrupt,
+    ) -> bool {
+        if stop.cancelled() {
+            return false;
+        }
+        if let Some(cursor) = previews {
+            let Ok(mut parser) = crate::discovery::parser(edit) else {
+                return false;
+            };
+            if let Some(ok) = cursor.at(first, &mut parser, |p, k| {
+                p.decl(k).is_ok() && p.at + 1 == p.tokens.len()
+            }) {
+                return ok;
+            }
+        }
+        // A superseded analysis may have taken the reusable prefix.
+        // A declaration following an earlier error has no checked mark.
+        let full = format!("{}{}", &self.text[..self.tokens[first].start], edit);
+        self.analyze(full, stop).diagnostics == "[]"
     }
 }
 
@@ -1037,12 +1070,20 @@ impl Document {
         hole: usize,
         versioned: bool,
         stop: &Interrupt,
+        previews: &mut Option<Previews<'_>>,
     ) -> Option<String> {
-        let result =
-            crate::discovery::suggestions(&self.text, first, hole, &self.modules, stop).ok()??;
+        let result = crate::discovery::suggestions(
+            &self.text,
+            first,
+            hole,
+            &self.modules,
+            stop,
+            previews.as_mut(),
+        )
+        .ok()??;
         let mut edits = Vec::new();
         let mut edited = String::new();
-        let mut start = 0;
+        let mut start = self.tokens[first].start;
         for (i, term) in result.terms {
             let replacement = if term.contains(' ') && self.tokens[i - 1].text != "=" {
                 format!("({})", term)
@@ -1059,7 +1100,7 @@ impl Document {
             ));
         }
         edited.push_str(&self.text[start..result.end]);
-        if self.analyze(edited, stop).diagnostics != "[]" {
+        if !self.valid(previews, first, &edited, stop) {
             return None;
         }
         let edit = edits.join(",");
@@ -1149,3 +1190,7 @@ impl Document {
         format!("[{}]", edits.join(","))
     }
 }
+
+#[cfg(all(test, feature = "bench"))]
+#[path = "../tests/bench/bench_previews.rs"]
+mod bench_previews;

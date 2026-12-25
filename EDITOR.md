@@ -140,6 +140,32 @@ checking even when its exported names and types stay the same. Moving a
 definition updates navigation through the owning buffer. If an import
 failed, moving its declarations also refreshes diagnostic line numbers.
 
+The same boundaries serve a range of [checked edits](#checked-edits).
+A request gets a private copy of the signature through the last boundary
+it needs. It visits candidates in reverse order, rewinding to the start of
+each declaration, and returns the edits in source order. Each candidate
+sees the original imports, available synthesis constants, reserved rule
+names and remaining fuel at its own site. Neither a rejected candidate
+nor an accepted one changes what another can use. Editing a constructor
+checks its entire data block. Filling a hole checks the proposed text
+again at the same boundary.
+
+If no exact boundary is available the server checks the edited prefix
+from source. Cancellation discards the request's trials. Renaming still
+checks all affected documents together. Editor trials cannot supply
+a signature to [standalone proof replay](LF.md#replaying-one-statement-repeatedly).
+
+The [range benchmark](tests/bench/bench_previews.rs) compares both paths
+on one snapshot and requires byte-identical replies. On an i9-12900K with
+Rust 1.91.0, 128 parameter rewrites after 500 definitions took 99.8 ms
+from source and 0.52 ms from the checked prefix. A single rewrite before
+5,000 later definitions took 80 and 41 µs respectively. These are medians
+of nine alternating trials, excluding initial analysis and transport.
+
+```sh
+cargo test --release --locked -p no --bin no --features bench preview_cost -- --ignored --nocapture
+```
+
 After a declaration fails the server rolls back its state and scans for
 the next declaration boundary. Independent definitions still support
 navigation. Diagnostics omit unknown names caused by rejected declarations.

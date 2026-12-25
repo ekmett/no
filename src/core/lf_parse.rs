@@ -65,7 +65,7 @@ pub struct Token {
 // links. Rebuild all cross-declaration links against the current tokens.
 type Member = (usize, usize, Vec<(usize, Id)>);
 struct Checked {
-    search_head: Option<String>,
+    rule: Option<(String, String)>,
     members: Vec<Member>,
     end: usize,
     kernel: crate::lf::Mark,
@@ -77,6 +77,8 @@ struct Checked {
 pub struct Prefix {
     pub kernel: Kernel,
     header: (crate::lf::Mark, usize),
+    start: usize,
+    scope: Scope,
     objects: Vec<Id>,
     declarations: Vec<Checked>,
     cursor: usize,
@@ -93,6 +95,8 @@ impl Prefix {
         modules.prepare(parser, &mut kernel)?;
         Ok(Self {
             header: (kernel.mark(), parser.objects.len()),
+            start: parser.at,
+            scope: parser.scope.clone(),
             kernel,
             objects: Vec::new(),
             declarations: Vec::new(),
@@ -119,8 +123,8 @@ impl Prefix {
     pub fn check(&mut self, parser: &mut Parser) -> Result<String, String> {
         let first = parser.at;
         if let Some(hit) = self.declarations.get(self.cursor) {
-            if let Some(head) = &hit.search_head {
-                parser.rules.insert(parser.tokens[first + 1].text.clone());
+            if let Some((name, head)) = &hit.rule {
+                parser.rules.insert(name.clone());
                 parser.search_heads.insert(head.clone());
             }
             for (t, local) in parser.tokens[first..hit.end].iter_mut().zip(&hit.binders) {
@@ -150,17 +154,18 @@ impl Prefix {
             return Ok(report);
         }
 
-        let search_head = if parser.tokens[first].text == "%rule" {
-            parser
-                .program
-                .clauses
-                .last()
-                .map(|c| builtin::spelling(&c.name).to_owned())
+        let rule = if parser.tokens[first].text == "%rule" {
+            parser.program.clauses.last().map(|c| {
+                (
+                    parser.tokens[first + 1].text.clone(),
+                    builtin::spelling(&c.name).to_owned(),
+                )
+            })
         } else {
             None
         };
         self.declarations.push(Checked {
-            search_head,
+            rule,
             end: parser.at,
             kernel: self.kernel.mark(),
             objects: parser.objects.len(),
@@ -178,6 +183,73 @@ impl Prefix {
     pub fn finish(mut self, parser: &mut Parser) -> Self {
         self.objects = std::mem::take(&mut parser.objects);
         self
+    }
+}
+
+// This cursor is a disposable copy of an editor prefix. It never
+// constructs a verifier-owned statement or extends the live document.
+pub struct Previews<'a> {
+    prefix: &'a Prefix,
+    stop: &'a crate::lf::Interrupt,
+    remaining: usize,
+    kernel: Option<Kernel>,
+    objects: Vec<Id>,
+    rules: Vec<(usize, &'a (String, String))>,
+}
+
+impl Prefix {
+    pub fn previews<'a>(&'a self, stop: &'a crate::lf::Interrupt) -> Previews<'a> {
+        Previews {
+            prefix: self,
+            stop,
+            remaining: self.declarations.len(),
+            kernel: None,
+            objects: Vec::new(),
+            rules: Vec::new(),
+        }
+    }
+}
+
+impl Previews<'_> {
+    /// Run one editor trial strictly before its first token. None means
+    /// the cursor has no exact prefix for it. Trials must return owned
+    /// results; every allocation made by the candidate will be discarded.
+    pub fn at<T>(
+        &mut self,
+        first: usize,
+        parser: &mut Parser,
+        trial: impl FnOnce(&mut Parser, &mut Kernel) -> T,
+    ) -> Option<T> {
+        let p = self.prefix;
+        let n = p.declarations[..self.remaining].partition_point(|d| d.end <= first);
+        let saved = &p.declarations[..n];
+        if first != saved.last().map_or(p.start, |d| d.end) {
+            return None;
+        }
+        let (mark, limit) = saved.last().map_or(p.header, |d| (d.kernel, d.objects));
+        if self.kernel.is_none() {
+            self.kernel = Some(p.kernel.fork_at(mark, self.stop));
+            self.objects.extend_from_slice(&p.objects[..limit]);
+            self.rules = saved
+                .iter()
+                .filter_map(|d| Some((d.end, d.rule.as_ref()?)))
+                .collect();
+        }
+        let kernel = self.kernel.as_mut()?;
+        kernel.rewind(mark);
+        self.remaining = n;
+        parser.scope.clone_from(&p.scope);
+        self.objects.truncate(limit);
+        parser.objects = std::mem::take(&mut self.objects);
+        self.rules
+            .truncate(self.rules.partition_point(|(end, _)| *end <= first));
+        for (_, (name, head)) in &self.rules {
+            parser.rules.insert(name.clone());
+            parser.search_heads.insert(head.clone());
+        }
+        let result = trial(parser, kernel);
+        self.objects = std::mem::take(&mut parser.objects);
+        Some(result)
     }
 }
 
@@ -1895,6 +1967,59 @@ mod tests {
         assert!(source.run(&mut k, false).is_err());
         assert!(!k.declared("injected"));
         assert!(!k.declared("bad"));
+    }
+
+    #[test]
+    fn previews_keep_only_the_original_prefix() {
+        let large = "9".repeat(110);
+        let text = format!(
+            "x : nat = {large}. %rule label : path 1. %use lists. \
+            later = [x]. %use foundation. last = 7."
+        );
+        let mut input = Parser::new(&text).unwrap();
+        let analysis = crate::lf::Interrupt::default();
+        let mut checked = Prefix::prepare(&mut input, &Modules::default(), &analysis).unwrap();
+        let mut starts = Vec::new();
+        while !input.peek().is_empty() {
+            starts.push(input.at);
+            checked.check(&mut input).unwrap();
+        }
+        let prefix = checked.finish(&mut input);
+        analysis.cancel();
+        let request = crate::lf::Interrupt::default();
+        let mut cursor = prefix.previews(&request);
+        let mut trial =
+            |first, text: &str| cursor.at(first, &mut Parser::new(text).unwrap(), |p, k| p.decl(k));
+        // The current request has its own interrupt and can see the
+        // entire prior context, including derived names and pooled words.
+        assert!(
+            trial(starts[5], &format!("%check refl nat x : eq nat x {large}."))
+                .unwrap()
+                .is_ok()
+        );
+        assert!(trial(starts[5], "last = later.").unwrap().is_ok());
+        assert!(trial(starts[5], "%check last : list nat.")
+            .unwrap()
+            .is_err());
+        assert!(trial(starts[3], "%check refl nat x : eq nat x x.")
+            .unwrap()
+            .is_err());
+        assert!(trial(starts[3], "later = [x].").unwrap().is_ok());
+        for edit in ["label = 1.", "path : type.", "later = [x]."] {
+            assert!(trial(starts[2], edit).unwrap().is_err(), "{edit}");
+        }
+        assert!(trial(starts[2], "path = 1.").unwrap().is_err());
+        assert!(trial(starts[1], "label = x.").unwrap().is_ok());
+        // Neither a suffix already discarded nor a partial declaration
+        // is a valid boundary. An interrupt must not clear the live state.
+        assert!(trial(starts[5], "last = 1.").is_none());
+        assert!(trial(starts[0] + 1, "y = 1.").is_none());
+        request.cancel();
+        assert!(trial(starts[0], "%check 1 : nat.")
+            .unwrap()
+            .unwrap_err()
+            .contains("cancelled"));
+        assert!(prefix.kernel.declared("last"));
     }
 
     #[test]
