@@ -612,7 +612,7 @@ private theorem Moves.through {key t u raw fs} (step : Moves F g t u)
           exact same.after _
 
 -- The final two arguments are the subject and the handlers. A selector
--- may expose the original constructor node before the case contracts.
+-- can choose the constructor between any two of its applications.
 private theorem body {d lhs rhs}
     (head : core h = some s) (mem : d ∈ h.data) (done : CaseVisit d.fire lhs rhs) :
     Moves F g lhs rhs := by
@@ -621,10 +621,9 @@ private theorem body {d lhs rhs}
   rcases route with rfl|rfl
   · have sel : Moves F g x (apps (.atom (objectKey (d.first+i))) xs) := by
       intro e k target fuel source checked expanded
-      obtain ⟨_,_,_,raw,src,ok,used⟩ := selected pick source checked expanded
-      exact ⟨_,.source raw src,ok,used⟩
-    have key := pick.refs 0 (CaseFlow.head_ref (slot:=d.first+i)
-      (by simp [Eliminators.spine_apps,spine]) 0)
+      obtain ⟨_,_,_,rep,valid,_,used⟩ := expose pick source checked expanded
+      exact ⟨_,rep,valid,used⟩
+    have key := pick.refs 0
     have lift : Moves F g _ _ := sel.through key path.subject
     simp [apps,List.foldl_append,Demand.plug,Demand.fill] at lift ⊢
     exact @lift
@@ -639,8 +638,7 @@ private theorem body {d lhs rhs}
   have noIs : is = [] := List.eq_nil_of_length_eq_zero (by simpa [empty] using count)
   subst is
   obtain ⟨n,j,v,f,raw,src,subj,handlerTerm,handler,trace⟩ := eliminate call
-  obtain ⟨_,_,_,con,reads,ok,sim⟩ := selected pick src subj raw
-  obtain ⟨_,_,ctor,_,_,args,after⟩ := expose (HeadPath.plain _ _) reads ok con
+  obtain ⟨_,_,ctor,_,_,args,after⟩ := expose pick src subj raw
   have readStart := core_slot head ((h.history.slots _ mem).ctorAt hit) ctor
   have atArm : (c::cs)[i]? = some ty := by
     rw [← ctors,List.getElem?_map,hit]
@@ -659,7 +657,7 @@ private theorem body {d lhs rhs}
   simp only [size,Eliminators.arguments,Eliminators.simple_children,List.map_nil,List.append_nil]
   refine ⟨z,fromGraph,good,before.trans ?_⟩
   exact Simulates.trans (Simulates.of_eq trace.symm)
-    (Simulates.trans (Simulates.after (sim.trans after) _) (Simulates.of_eq runs))
+    (Simulates.trans (Simulates.after after _) (Simulates.of_eq runs))
 
 private theorem lift_step {d e k target fuel n raw t u fs}
     (head : core h = some s)

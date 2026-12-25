@@ -751,8 +751,13 @@ For example, `fst <token_case {a} here, token_case {a} there> h`
 reaches `token_case {a} here h` before selecting the first method of
 `h`. Without the trailing `h` the case remains partial.
 
-[Selection.lean](Selection.lean) relates the selected function prefixes
-and the constructor reached by projecting a demanded subject.
+[Selection.lean](Selection.lean) gives the operator and its constructor
+the same application rule. For example, with `left` and `right` of
+type `a -o box`, the subject `fst <left, right> x` reaches `left x`.
+The checker recovers `left` and the field `x` separately, even if the
+application `left x` has no node in the original graph. The subject
+cursor also serves as the next operator cursor when the subject is
+itself a nested elimination.
 [DemandPath.lean](DemandPath.lean) distinguishes projections consumed
 at pairs from frames that still surround the call. A selection may
 expose another case inside an outer subject. Both the reached call
@@ -760,8 +765,9 @@ and the immediate method keep exactly the remaining frames. An
 unselected sibling stays untouched, even if it shares the same graph
 node.
 
-`CaseVisit` and [SelectionNode.lean](SelectionNode.lean)
-recover the typed constructor occurrence in its original scope.
+`CaseVisit` and [SelectionNode.lean](SelectionNode.lean) recover the
+typed constructor arguments in their original scopes. This includes
+erased type and index arguments supplied before the projection.
 Both children of an additive pair must succeed with the same linear
 residual, so selecting either preserves a successful resource run.
 `linked_demand` derives typing at the original goal for both terms
@@ -2602,7 +2608,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
 | [No.EventText.Header.demanded_iff](CaseDemand.lean) | The syntactic head path identifies exactly the exposed cases beneath applications, projections and sum eliminations. | [Observed demand](../tests/bench/method.rs) |
-| [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected application prefixes. | [Demand routes](DemandSpec.lean) |
+| [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected operator or constructor prefixes. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |

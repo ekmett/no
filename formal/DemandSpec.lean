@@ -68,56 +68,38 @@ theorem fire_iff {op : Operator} {lhs rhs} :
       simpa [DataBlock.family,dataFamily] using CaseFlow.projection pick
     rwa [route] at step
 
--- Selection along the function side preserves every argument,
--- including erased indices. Only the subject can be selected further.
+-- The eliminator and constructor use the same ordered application
+-- path. Either prefix can pass through actual pair selections.
 def Exposes (op : Operator) (before reached rhs : Raw) : Prop :=
-  ∃ xs x y h, HeadPath op.slot before (xs ++ [x,h]) ∧
-    xs.length = op.owner.params.length + 1 ∧ Selection x y ∧
-    reached = .app (.app (apps (.atom (objectKey op.slot)) xs) y) h ∧ op.Principal reached rhs
+  ∃ pre x h slot fields,
+    let subject := apps (.atom (objectKey slot)) fields
+    HeadPath op.slot before (pre ++ [x,h]) ∧ pre.length = op.owner.params.length+1 ∧
+    HeadPath slot x fields ∧
+    reached = .app (.app (apps (.atom (objectKey op.slot)) pre) subject) h ∧
+    op.Principal reached rhs
 
 theorem Exposes.principal {op before reached rhs} (rel : Exposes op before reached rhs) :
     op.Principal reached rhs := by
-  obtain ⟨_,_,_,_,_,_,_,_,step⟩ := rel
+  obtain ⟨_,_,_,_,_,_,_,_,_,step⟩ := rel
   exact step
 
 theorem Exposes.forward {op before reached rhs} (rel : Exposes op before reached rhs)
     (env) : Forward env before reached := by
-  obtain ⟨_,_,_,_,path,_,sel,rfl,_⟩ := rel
+  obtain ⟨_,_,_,_,_,path,_,child,rfl,_⟩ := rel
   have step := path.forward env
   simp only [apps,List.foldl_append,List.foldl_cons,List.foldl_nil] at step
-  exact .trans step (.app (.app .refl (sel.forward env)) .refl)
+  exact .trans step (.app (.app .refl (child.forward env)) .refl)
 
 theorem Exposes.visit {op before reached rhs} (rel : Exposes op before reached rhs) :
     CaseVisit op.fire before reached ∧ CaseVisit op.fire before rhs := by
-  obtain ⟨xs,x,y,h,path,_,sel,rfl,fired⟩ := rel
+  obtain ⟨xs,x,h,slot,fields,path,_,child,rfl,fired⟩ := rel
   have app (z : Raw) : apps (.atom (objectKey op.slot)) (xs ++ [z,h]) =
       .app (.app (apps (.atom (objectKey op.slot)) xs) z) h := by
     simp [apps,List.foldl_append]
   have hit := fire_iff.mpr fired
   rw [← app] at hit
-  exact ⟨⟨_,_,_,_,_,_,path,sel,hit,.inl (app _).symm⟩,⟨_,_,_,_,_,_,path,sel,hit,.inr rfl⟩⟩
-
-theorem Exposes.of_fire {op : Operator} {t xs x h rhs}
-    (path : HeadPath op.slot t (xs ++ [x,h]))
-    (len : xs.length = op.owner.params.length+1)
-    (done : op.fire (.app (.app (apps (.atom (objectKey op.slot)) xs) (exposePairs x)) h) =
-      some rhs) :
-    op.Exposes t (.app (.app (apps (.atom (objectKey op.slot)) xs) (exposePairs x)) h) rhs :=
-  ⟨_,_,_,_,path,len,.reached _,rfl,fire_iff.mp done⟩
-
-theorem Exposes.raw {op before reached rhs} (rel : Exposes op before reached rhs) :
-    ∃ xs x h, HeadPath op.slot before (xs ++ [x,h]) ∧ xs.length = op.owner.params.length+1 ∧
-      reached = .app (.app (apps (.atom (objectKey op.slot)) xs) (exposePairs x)) h ∧
-      op.fire reached = some rhs := by
-  obtain ⟨xs,x,y,h,path,len,sel,rfl,fired⟩ := rel
-  refine ⟨xs,x,h,path,len,?_,fire_iff.mpr fired⟩
-  obtain ⟨_,_,_,_,_,_,_,_,_,_,eq,_⟩ := fired
-  have subject := (Raw.app.inj (Raw.app.inj eq).1).2
-  have final : ∀ side t, y ≠ .proj side t := by
-    intro side t projected
-    have clash := congrArg (fun s => (spine s).1) (projected.symm.trans subject)
-    simp [spine_apps,spine] at clash
-  rw [sel.complete final]
+  exact ⟨⟨_,_,_,_,_,_,_,path,child,hit,.inl (app _).symm⟩,
+    ⟨_,_,_,_,_,_,_,path,child,hit,.inr rfl⟩⟩
 
 end Operator
 
@@ -183,34 +165,39 @@ private theorem not_constructor {s g dag op} (graph : readGraph s dag = some g)
 -- In particular, encountering a projection cannot expose a different
 -- branch while the inner case is still waiting to fire.
 private def Waiting (s : Header) (t : Raw) :=
-  NoConstructor s (exposePairs t) ∧ ∀ a b, exposePairs t ≠ .pair a b
+  (∀ slot xs, HeadPath slot t xs → NoConstructor s (.atom (objectKey slot))) ∧
+    ∀ a b, ¬ Selection t (.pair a b)
 
 private theorem Waiting.pick {s x y} (wait : Waiting s y) (sel : Selection x y) : Waiting s x := by
-  unfold Waiting
-  rw [sel.equal]
-  exact wait
+  refine ⟨?_,fun a b pick => wait.2 a b (sel.residual pick (by simp))⟩
+  intro slot xs path
+  apply wait.1 slot xs
+  cases path with
+  | atom endAt => exact .atom (sel.residual endAt (by simp))
+  | app endAt rest => exact .app (sel.residual endAt (by simp)) rest
 
 private theorem Waiting.app {s f} (wait : Waiting s f) (x : Raw) : Waiting s (.app f x) := by
-  unfold Waiting
-  rw [exposePairs_fixed (by simp)]
-  refine ⟨?_,by simp⟩
-  intro d mem i c slot clash
-  have hit : (spine f).1 = .atom c.1 := clash
-  have fixed : exposePairs f = f := by
-    apply exposePairs_fixed
-    intro side t eq
-    rw [eq] at hit
-    contradiction
-  exact wait.1 d mem i c slot (by rw [fixed,hit])
+  refine ⟨?_,by intro a b pick; cases pick⟩
+  intro slot xs path
+  cases path with
+  | atom sel => cases sel
+  | app sel rest =>
+    cases sel
+    exact wait.1 _ _ rest
 
 private theorem waiting_head {s g dag op t xs} (graph : readGraph s dag = some g)
     (reg : Operator.Registered s g op) (head : HeadPath op.slot t xs) : Waiting s t := by
   induction head with
   | atom sel =>
     apply Waiting.pick _ sel
-    unfold Waiting
-    rw [exposePairs_fixed (by simp)]
-    exact ⟨not_constructor graph reg,by simp⟩
+    refine ⟨?_,by intro a b pick; cases pick⟩
+    intro slot xs path
+    cases path with
+    | atom other =>
+      have fixed {k y} (step : Selection (.atom k) y) : y = .atom k := by cases step; rfl
+      rw [fixed other]
+      exact not_constructor graph reg
+    | app other => cases other
   | app sel _ ih => exact (ih.app _).pick sel
 
 -- A subject frame cannot arise from an ordinary outer elimination.
@@ -245,16 +232,21 @@ private theorem Path.waiting {s g dag src fs t} (origin : Path src fs t)
     cases f with
     | arg x => exact wait.app x
     | proj side =>
-      unfold Waiting
-      rw [fill,exposePairs_proj]
-      split
-      · rename_i hit
-        exact (wait.2 _ _ hit).elim
-      · exact ⟨fun _ _ _ _ _ => by simp [spine],by simp⟩
+      rename_i operand _ _ _
+      have impossible {z} (chosen : Selection (.proj side operand) z)
+          (final : ∀ l x, z ≠ .proj l x) : False := by
+        cases chosen with
+        | same => exact final _ _ rfl
+        | left pair _ | right pair _ => exact wait.2 _ _ pair
+      refine ⟨?_,fun _ _ chosen => impossible chosen (by simp)⟩
+      intro slot xs path
+      cases path with
+      | atom sel | app sel => exact (impossible sel (by simp)).elim
     | cases l r =>
-      unfold Waiting
-      rw [fill,exposePairs_fixed (by simp)]
-      exact ⟨fun _ _ _ _ _ => by simp [spine],by simp⟩
+      refine ⟨?_,by intro a b pick; rw [fill] at pick; cases pick⟩
+      intro slot xs path
+      cases path with
+      | atom sel | app sel => rw [fill] at sel; cases sel
     | subject fn =>
       obtain ⟨op,xs,reg,rfl⟩ := guarded _ (.head _)
       exact (waiting_head graph reg (.plain _ xs)).app _
@@ -277,14 +269,18 @@ private theorem blocked {s g dag op x} (graph : readGraph s dag = some g)
     have same := (Raw.app.inj (Raw.app.inj eq).1).2
     exact (clear _ mem _ _ slot (by simp [same,spine_apps,spine])).elim
 
-theorem Route.waits {s g dag op outer fs a middle b x} (path : Route s g fs)
+theorem Route.waits {s g dag op outer fs a middle b x slot fields} (path : Route s g fs)
     (graph : readGraph s dag = some g)
     (reg : Operator.Registered s g op) (redex : op.Exposes a middle b)
-    (origin : Path x fs a) (waiting : Operator.Registered s g outer) (fn h : Raw) :
-    outer.fire (.app (.app fn (exposePairs x)) h) = none := by
-  obtain ⟨_,_,_,_,head,_⟩ := redex
+    (origin : Path x fs a) (waiting : Operator.Registered s g outer)
+    (child : HeadPath slot x fields) (fn h : Raw) :
+    outer.fire (.app (.app fn (apps (.atom (objectKey slot)) fields)) h) = none := by
+  obtain ⟨_,_,_,_,_,head,_⟩ := redex
   have wait := origin.waiting graph path.operators (waiting_head graph reg head)
-  exact blocked graph waiting wait.1 fn h
+  apply blocked graph waiting _ fn h
+  intro d mem i c pos eq
+  apply wait.1 _ _ child d mem i c pos
+  simpa [spine_apps,spine] using eq
 
 private theorem Path.not_lam {src fs x t} (origin : Path src fs x) (inner : x ≠ .lam t) :
     src ≠ .lam t := by
@@ -295,7 +291,7 @@ private theorem Path.not_lam {src fs x t} (origin : Path src fs x) (inner : x �
   | subject => simp
 
 theorem FiredAt.not_lam {s g x reached y} (step : FiredAt s g x reached y) (t) : x ≠ .lam t := by
-  obtain ⟨_,_,_,_,_,_,_,origin,_,_,_,_,_,_,head,_⟩ := step
+  obtain ⟨_,_,_,_,_,_,_,origin,_,_,_,_,_,_,_,head,_⟩ := step
   have rigid {slot x xs} (path : HeadPath slot x xs) : x ≠ .lam t := by
     cases path with
     | atom sel | app sel => cases sel <;> simp
@@ -304,8 +300,6 @@ theorem FiredAt.not_lam {s g x reached y} (step : FiredAt s g x reached y) (t) :
 end Demand
 
 #print axioms Operator.fire_iff
-#print axioms Operator.Exposes.of_fire
-#print axioms Operator.Exposes.raw
 #print axioms Operator.Exposes.visit
 #print axioms Operator.Exposes.forward
 #print axioms Demand.Route.waits

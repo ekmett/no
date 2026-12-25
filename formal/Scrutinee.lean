@@ -99,8 +99,6 @@ private structure Site where
   handlers : Raw
   outer : List Demand
 
-private def Site.reached (c : Site) :=
-  Raw.app (.app c.fn (exposePairs c.subject)) c.handlers
 private def Site.context (c : Site) := c.outer ++ [.arg c.handlers,.subject c.fn]
 
 -- The initial consecutive arguments are the motive and the declared
@@ -164,10 +162,62 @@ private theorem smaller {g k t j pos fs n c}
   simp at h b
   omega
 
+-- A constructor can also be selected halfway through its application.
+-- Reuse the operator cursor and require the residual frames to be
+-- arguments only, preserving every supplied operand in source order.
+private def arguments? : List Frame → Option (List Raw)
+  | [] => some []
+  | .arg _ x :: fs => (arguments? fs).map (x :: ·)
+  | _ => none
+
+private theorem arguments_iff {fs xs} :
+    arguments? fs = some xs ↔ List.map Frame.forget fs = xs.map arg := by
+  induction fs generalizing xs with
+  | nil => simp [arguments?]
+  | cons f fs ih =>
+    cases f <;> cases xs <;> simp [arguments?,Frame.forget,ih,Option.map_eq_some_iff]
+    exact and_comm
+
+private abbrev View := Option (Nat × Nat × List Frame)
+
+private def atSubject (view : View) : Option (Nat × List Raw) := do
+  let (_,slot,frames) ← view
+  return (slot,← arguments? frames)
+
+private theorem atSubject_ok {g k t slot xs} (seen : atSubject (cursor g k t []) = some (slot,xs)) :
+    HeadPath slot t xs := by
+  simp [atSubject,Option.bind_eq_some_iff] at seen
+  obtain ⟨_,_,_,walk,args,rfl,rfl⟩ := seen
+  have entered := (cursor_ok walk).2
+  rw [arguments_iff.mp args] at entered
+  exact entered.args
+
+private theorem atSubject_complete {g : Graph} {n k t slot xs}
+    (exp : g.expand n k = some t) (ready : HeadPath slot t xs) :
+    atSubject (cursor g k t []) = some (slot,xs) := by
+  obtain ⟨j,stack,_,shape,head⟩ := cursor_head exp ready
+  simp [atSubject,head,arguments_iff.mpr shape]
+
+private def dispatch (fire : Raw → Option Raw) (fn h : Raw) (view : View) :
+    Option (Raw × Raw) := do
+  let (slot,args) ← atSubject view
+  let call := Raw.app (.app fn (apps (.atom (objectKey slot)) args)) h
+  return (call,← fire call)
+
+private theorem dispatch_ok {g op fn k x h z}
+    (done : dispatch op fn h (cursor g k x []) = some z) :
+    ∃ slot xs, HeadPath slot x xs ∧ z.1 = .app (.app fn (apps (.atom (objectKey slot)) xs)) h ∧
+      op z.1 = some z.2 := by
+  obtain ⟨⟨slot,xs⟩,found,result⟩ := Option.bind_eq_some_iff.mp done
+  obtain ⟨_,hit,eq⟩ := Option.bind_eq_some_iff.mp result
+  obtain rfl := Option.some.inj eq
+  exact ⟨slot,xs,atSubject_ok found,rfl,hit⟩
+
 -- Every recursive call enters a proper subterm of the original
 -- expansion. The path needs no independent fuel allowance.
-def seek (s : Header) (g : Graph) (k : Nat) (t : Raw) : Option (Raw × Raw) :=
-  match _walk : cursor g k t [] with
+private def seekAt (s : Header) (g : Graph) (k : Nat) (t : Raw) (view : View)
+    (_source : cursor g k t [] = view) : Option (Raw × Raw) :=
+  match _walk : view with
   | none => none
   | some (j,pos,fs) =>
     match Operator.find s g j pos with
@@ -176,23 +226,30 @@ def seek (s : Header) (g : Graph) (k : Nat) (t : Raw) : Option (Raw × Raw) :=
       match _site : splitCall (op.owner.params.length+1) (.atom (objectKey pos)) fs with
       | none => none
       | some c =>
-        match op.fire c.reached with
-        | some rhs => some (plug c.outer c.reached,plug c.outer rhs)
-        | none => (seek s g c.node c.subject).map (Prod.map (plug c.context) (plug c.context))
+        -- The next cursor is also the constructor test. Reuse it
+        -- when a nested operator itself demands a subject.
+        let next := cursor g c.node c.subject []
+        match dispatch op.fire c.fn c.handlers next with
+        | some result => some (plug c.outer result.1,plug c.outer result.2)
+        | none => (seekAt s g c.node c.subject next rfl).map (Prod.map (plug c.context) (plug c.context))
 termination_by sizeOf t
-decreasing_by exact smaller _walk _site
+decreasing_by exact smaller _source _site
 
-theorem seek_ok {s g k t u} (seen : seek s g k t = some u) :
+def seek (s : Header) (g : Graph) (k : Nat) (t : Raw) :=
+  seekAt s g k t (cursor g k t []) rfl
+
+private theorem seekAt_ok {s g k t view ok u} (seen : seekAt s g k t view ok = some u) :
     FiredAt s g t u.1 u.2 := by
-  fun_induction seek s g k t generalizing u <;> try contradiction
-  case case4 k t j pos fs walk op which c site rhs step =>
+  fun_induction seekAt s g k t view ok generalizing u <;> try contradiction
+  case case4 k t j pos fs walk op which c site next rhs step _ =>
     obtain ⟨valid,rfl⟩ := Operator.found (cursor_ok walk).1 which
     obtain ⟨xs,source,fn,len,straight,ctx,call⟩ := site_path walk site
     obtain rfl := Option.some.inj seen
-    refine ⟨op,c.outer,source,c.reached,rhs,valid,.direct straight,ctx,rfl,rfl,?_⟩
-    rw [Site.reached,fn] at step ⊢
-    exact .of_fire call len step
-  case case5 k t j pos fs walk op which c site step ih =>
+    obtain ⟨pos,args,head,reached,selected⟩ := dispatch_ok step
+    rw [fn] at reached
+    exact ⟨op,c.outer,source,rhs.1,rhs.2,valid,.direct straight,ctx,rfl,rfl,
+      xs,c.subject,c.handlers,pos,args,call,len,head,reached,Operator.fire_iff.mp selected⟩
+  case case5 k t j pos fs walk op which c site next step _ ih =>
     obtain ⟨valid,rfl⟩ := Operator.found (cursor_ok walk).1 which
     obtain ⟨xs,source,fn,len,straight,ctx,call⟩ := site_path walk site
     obtain ⟨⟨middle,endTerm⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp seen
@@ -206,6 +263,9 @@ theorem seek_ok {s g k t u} (seen : seek s g k t = some u) :
       exact (ctx.append call.subject).append before
     · simp [left,plug]
     · simp [right,plug]
+
+theorem seek_ok {s g k t u} (seen : seek s g k t = some u) :
+    FiredAt s g t u.1 u.2 := seekAt_ok seen
 
 private theorem cursor_frame {g k i n t f} (before : Source g n k i f)
     (straight : outer f) :
@@ -310,8 +370,8 @@ private theorem seek_call {s g dag n k op fs xs x h src call}
     let fn := apps (.atom (objectKey op.slot)) xs
     ∃ i fuel, g.expand fuel i = some x ∧
       seek s g k src =
-        match op.fire (.app (.app fn (exposePairs x)) h) with
-        | some rhs => some (plug fs (.app (.app fn (exposePairs x)) h),plug fs rhs)
+        match dispatch op.fire fn h (cursor g i x []) with
+        | some result => some (plug fs result.1,plug fs result.2)
         | none =>
           let fill := plug (fs ++ [.arg h,.subject fn])
           (seek s g i x).map (Prod.map fill fill) := by
@@ -319,10 +379,10 @@ private theorem seek_call {s g dag n k op fs xs x h src call}
   obtain ⟨_,found,owner,action⟩ := find_at graph reg code
   refine ⟨i,fuel,sub,?_⟩
   dsimp only
-  rw [seek]
+  rw [seek,seekAt.eq_def]
   split
   · grind
-  · rename_i j' pos next obs
+  · rename_i j' pos next obs _ _ _
     obtain ⟨rfl,rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (obs.symm.trans walk))
     simp only [found]
     split
@@ -339,15 +399,23 @@ private theorem Route.complete {s g dag op fs a middle b n k src} (route : Route
     seek s g k src = some (plug fs middle,plug fs b) := by
   induction route generalizing n k src with
   | direct straight =>
-    obtain ⟨xs,x,h,path,len,rfl,done⟩ := redex.raw
-    obtain ⟨_,_,_,action⟩ := seek_call graph reg straight len origin path exp
-    rw [action,done]
+    obtain ⟨xs,x,h,slot,fields,path,len,head,rfl,principal⟩ := redex
+    obtain ⟨_,_,sub,action⟩ := seek_call graph reg straight len origin path exp
+    rw [action]
+    simp [dispatch,atSubject_complete sub head,Operator.fire_iff.mpr principal]
   | @subject next xs fs inner h valid len straight path ih =>
     rw [List.append_assoc] at origin
     obtain ⟨_,ctx,inside⟩ := origin.cut
-    obtain ⟨_,head,source⟩ := inside.call
-    obtain ⟨_,_,sub,action⟩ := seek_call graph valid straight len ctx head exp
-    rw [action,path.waits graph reg redex source valid]
+    obtain ⟨x,head,source⟩ := inside.call
+    obtain ⟨i,_,sub,action⟩ := seek_call graph valid straight len ctx head exp
+    have miss (fn h) : dispatch next.fire fn h (cursor g i x []) = none := by
+      cases fired : dispatch next.fire fn h (cursor g i x []) with
+      | none => rfl
+      | some result =>
+        obtain ⟨_,_,selected,reached,step⟩ := dispatch_ok fired
+        rw [reached,path.waits graph reg redex source valid selected] at step
+        contradiction
+    rw [action,miss]
     simp only [ih source sub]
     simp [plug,fill]
 

@@ -1,3 +1,4 @@
+import DemandPath
 import Selection
 import CaseSpine
 import CaseResource
@@ -74,31 +75,6 @@ theorem Edge.retain {charge : Flow → Flow}
   | app | atNat => exact used.after _
   | atTy | atMotive => exact used
 
--- Only a proof argument can contain the demanded operator. The other
--- operand forms are excluded by their actual checked graph views.
-theorem Spine.select {pre : List Raw} (graph : readGraph h dag = some g)
-    (sp : Spine g Γ slot (pre ++ [x,hnd]) r u) (pick : Selection x y)
-    (present : Ref.global (objectKey k) ∈ refs 0 y) :
-    ∃ v, Spine g Γ slot (pre ++ [y,hnd]) r v ∧ Simulates u v := by
-  have hit := pick.refs 0 present
-  have split : pre ++ [x,hnd] = pre ++ [x] ++ [hnd] := (List.append_assoc pre [x] [hnd]).symm
-  rw [split] at sp
-  obtain ⟨_,_,_,before,last,rfl⟩ := sp.pop
-  obtain ⟨_,_,_,initial,subject,rfl⟩ := before.pop
-  cases subject with
-  | app node dom =>
-    obtain ⟨_,selected,used⟩ := node.select graph pick
-    have next := (initial.push (.app selected dom)).push last
-    rw [List.append_assoc] at next
-    exact ⟨_,next,last.retain (used.argument _ _)⟩
-  | atNat exp arg =>
-    obtain ⟨_,ix,_⟩ := Option.bind_eq_some_iff.mp arg
-    exact (expanded_index graph ix exp hit).elim
-  | atTy exp arg =>
-    obtain ⟨_,ty,_⟩ := Option.bind_eq_some_iff.mp arg
-    exact (expanded_type graph ty exp hit).elim
-  | atMotive _ exp arg => exact (expanded_motive graph arg exp hit).elim
-
 theorem head_path {lhs xs}
     (graph : readGraph h dag = some g) (free : Γ.free slot)
     (node : Node g Γ lhs t u) (path : HeadPath slot lhs xs) :
@@ -116,5 +92,132 @@ theorem head_path {lhs xs}
 
 #print axioms head_path
 #print axioms Node.select
-#print axioms Spine.select
+
+
+section
+open Eliminators (apps)
+
+variable {f f' z : Raw}
+
+-- A demanded path starts at an actual checked graph node. Rebuilding
+-- its surrounding syntax requires evidence but no new graph addresses.
+def Moves (g : Graph) (Γ : Context) (x y : Raw) :=
+  ∀ {r u}, Node g Γ x r u → ∃ v, Typed g Γ y r v ∧ Simulates u v
+
+private theorem Moves.same (x : Raw) : Moves g Γ x x := by
+  rintro r u ⟨_,_,_,raw,read,ok,fit,rfl⟩
+  exact ⟨_,⟨_,.source raw read,ok,fit,rfl⟩,Simulates.refl _⟩
+
+private theorem Moves.select (step : Moves g Γ y z)
+    (graph : readGraph h dag = some g) (pick : Selection x y) : Moves g Γ x z := by
+  intro r u node
+  obtain ⟨_,selected,used⟩ := node.select graph pick
+  obtain ⟨_,rebuilt,tail⟩ := step selected
+  exact ⟨_,rebuilt,used.trans tail⟩
+
+-- An unchanged operand retains its original read, grade and scope.
+private theorem Edge.attach {charge : Flow → Flow} (edge : Edge g Γ a x b charge)
+    (typed : Typed g Γ f a u) : Typed g Γ (.app f x) b (charge u) := by
+  obtain ⟨_,src,ok,fit,rfl⟩ := typed
+  cases edge with
+  | app arg dom =>
+    obtain ⟨_,_,_,exp,read,valid,scope,rfl⟩ := arg
+    exact ⟨_,.app src (.source exp read),Bool.and_eq_true_iff.mpr ⟨ok,valid⟩,
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨dom,fit⟩,scope⟩,rfl⟩
+  | atNat exp ix body scope =>
+    exact ⟨_,.atNat src exp ix,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨body,fit⟩,scope⟩,rfl⟩
+  | atTy exp ty body scope =>
+    exact ⟨_,.atTy src exp ty,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨body,scope⟩,fit⟩,rfl⟩
+  | atMotive link exp motive arity body scope =>
+    exact ⟨_,.atMotive src link exp motive,Bool.and_eq_true_iff.mpr
+      ⟨Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,arity⟩,ok⟩,
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨body,scope⟩,fit⟩,rfl⟩
+
+private theorem Moves.arg (graph : readGraph h dag = some g)
+    (step : Moves g Γ f f') (hit : Ref.global (objectKey slot) ∈ refs 0 f) (x : Raw) :
+    Moves g Γ (.app f x) (.app f' x) := by
+  intro r u node
+  obtain ⟨_,_,_,fn,edge,rfl⟩ := node.application graph (List.mem_append_left _ hit)
+  obtain ⟨_,out,used⟩ := step fn
+  exact ⟨_,edge.attach out,edge.retain used⟩
+
+theorem Moves.head {xs} (graph : readGraph h dag = some g)
+    (path : HeadPath slot f xs) : Moves g Γ f (apps (.atom (objectKey slot)) xs) := by
+  induction path with
+  | atom pick => exact Moves.select (Moves.same _) graph pick
+  | app pick prior ih =>
+    rw [apps,List.foldl_append,List.foldl_cons,List.foldl_nil]
+    exact Moves.select (Moves.arg graph ih (prior.refs 0) _) graph pick
+
+-- A subject can change alongside its function. Only the term edge
+-- can contain the operator. The function still pays its charge first.
+private theorem Moves.subject (graph : readGraph h dag = some g)
+    (fn : Moves g Γ f f') (step : Moves g Γ x y)
+    (hit : Ref.global (objectKey slot) ∈ refs 0 x) :
+    Moves g Γ (.app f x) (.app f' y) := by
+  intro r u node
+  obtain ⟨_,_,_,head,edge,rfl⟩ := node.application graph (List.mem_append_right _ hit)
+  obtain ⟨_,next,used⟩ := fn head
+  cases edge with
+  | app arg dom =>
+    obtain ⟨_,src,ok,fit,rfl⟩ := next
+    obtain ⟨_,⟨_,rep,valid,scope,rfl⟩,tail⟩ := step arg
+    exact ⟨_,⟨_,.app src rep,Bool.and_eq_true_iff.mpr ⟨ok,valid⟩,
+      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨dom,fit⟩,scope⟩,rfl⟩,
+      Simulates.trans (used.after _) (tail.argument _ _)⟩
+  | atNat exp arg =>
+    obtain ⟨_,ix,_⟩ := Option.bind_eq_some_iff.mp arg
+    exact (expanded_index graph ix exp hit).elim
+  | atTy exp arg =>
+    obtain ⟨_,ty,_⟩ := Option.bind_eq_some_iff.mp arg
+    exact (expanded_type graph ty exp hit).elim
+  | atMotive _ exp arg => exact (expanded_motive graph arg exp hit).elim
+
+private theorem Moves.frame (graph : readGraph h dag = some g)
+    (step : Moves g Γ x y) (hit : Ref.global (objectKey slot) ∈ refs 0 x) (frame : Demand) :
+    Moves g Γ (frame.fill x) (frame.fill y) := by
+  cases frame with
+  | arg operand => exact Moves.arg graph step hit operand
+  | subject fn => exact Moves.subject graph (Moves.same fn) step hit
+  | proj side =>
+    intro r u node
+    obtain ⟨_,sibling,operand⟩ := Node.project graph node
+    obtain ⟨_,⟨_,src,checked,scope,rfl⟩,used⟩ := step operand
+    cases side
+    · exact ⟨_,⟨_,.snd src,checked,Bool.and_eq_true_iff.mpr ⟨sibling,scope⟩,rfl⟩,used⟩
+    · exact ⟨_,⟨_,.fst src,checked,Bool.and_eq_true_iff.mpr ⟨sibling,scope⟩,rfl⟩,used⟩
+  | cases l r =>
+    rintro target u ⟨fuel,_,_,raw,read,ok,fit,rfl⟩
+    cases fuel with
+    | zero => contradiction
+    | succ n =>
+      obtain ⟨i,sub,j,k,code,left,right⟩ := Demand.expose (.cases l r) hit raw
+      cases read
+      case natural arg => exact (CaseFlow.no_ix graph code (by simp) arg).elim
+      all_goals simp only [code,Option.some.injEq,CheckEvents.Node.cases.injEq,reduceCtorEq] at *
+      case cases ss sl sr eq =>
+        obtain ⟨rfl,rfl,rfl⟩ := eq
+        simp only [Index.check,Bool.and_eq_true] at ok
+        simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true] at fit
+        obtain ⟨_,⟨_,rep,typed,scope,rfl⟩,used⟩ :=
+          step ⟨_,_,_,sub,ss,ok.1.1,fit.1.1.2,rfl⟩
+        refine ⟨_,⟨_,.cases rep (.source left sl) (.source right sr),
+          Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨typed,ok.1.2⟩,ok.2⟩,?_,rfl⟩,used.after _⟩
+        simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true]
+        exact ⟨⟨⟨fit.1.1.1,scope⟩,fit.1.2⟩,fit.2⟩
+
+theorem Moves.through {raw fs} (graph : readGraph h dag = some g)
+    (path : Demand.Path raw fs x) (hit : Ref.global (objectKey slot) ∈ refs 0 x)
+    (step : Moves g Γ x y) : Moves g Γ raw (Demand.plug fs y) := by
+  induction path with
+  | here => exact step
+  | pick sel _ ih => exact Moves.select (ih hit step) graph sel
+  | frame f tail ih => exact Moves.frame graph (ih hit step) (tail.occurs hit) f
+  | subject head tail ih =>
+    exact Moves.subject graph (Moves.head graph head) (ih hit step) (tail.occurs hit)
+
+#print axioms Moves.through
+end
 end No.EventText.MixedReduct

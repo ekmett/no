@@ -181,58 +181,66 @@ fn probe(
     k.check_closed(original, ty, true)?;
     let step = step(&mut k, original)?;
     let raw = step.immediate;
+    let observed = graph(&mut k, ty, step.reached)?;
     let after = graph(&mut k, ty, raw)?;
-    let output_rows = match (step.contextual, alternatives) {
+    let inline = step.contextual
+        && alternatives
+            .iter()
+            .any(|a| matches!(a, Alternative::Normal));
+    let output_rows = if inline {
         // Projection loses the expected type of the inline pair. The
         // original opening must suffice to type this intermediate graph.
-        (true, choices) if choices.iter().any(|a| matches!(a, Alternative::Normal)) => {
-            assert!(claim.replay(&after).is_err());
-            "under\n".to_owned()
-        }
-        (true, _) => events::run(&modules, &source, &after, None, BUDGET)?,
-        _ => "root\n".to_owned(),
-    };
-    // Where the result can be annotated, Rust checks it above. The
-    // demand comparison in Lean takes only the original opening.
-    let output = if step.subjects > 0 || step.projected {
-        "demand\n"
+        assert!(claim.replay(&after).is_err());
+        "under\n".to_owned()
+    } else if step.contextual {
+        events::run(&modules, &source, &after, None, BUDGET)?
     } else {
-        &output_rows
+        "root\n".to_owned()
+    };
+    // Every result alternative is compared at the same reached call,
+    // even when further normalization is itself the negative control.
+    let mut selections = alternatives.iter().filter_map(|a| match a {
+        Alternative::Selection {
+            reached,
+            wrong_call,
+            ..
+        } => Some((reached, wrong_call)),
+        _ => None,
+    });
+    let output = if let Some((reached, wrong_call)) = selections.next() {
+        assert!(selections.all(|pair| pair == (reached, wrong_call)));
+        assert_eq!(observed, claim.compile_proof(&format!("use = {reached}."))?);
+        let wrong = claim.compile_proof(&format!("use = {wrong_call}."))?;
+        assert_eq!(claim.replay(&observed)?, 1);
+        assert_eq!(claim.replay(&wrong)?, 1);
+        assert_ne!(before, observed);
+        assert_ne!(observed, wrong);
+        format!("reached\n\n{observed}\n{wrong}")
+    } else if step.subjects > 0 || step.projected {
+        assert_eq!(before, observed);
+        "demand\n".to_owned()
+    } else {
+        output_rows
     };
     let answer = parser.witness(&mut k, "use", ty, &format!("use = {expected}."))?;
     let normal = k.normal(original, ty, true)?.term;
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
     assert!(k.syntax_equal(normal, answer)?);
     for alternative in alternatives {
-        let mut selection = None;
         let other = match alternative {
             Alternative::Witness(body)
             | Alternative::Selection {
                 wrong_result: body, ..
             } => {
                 // Neutral handlers retain enough information for replay.
-                assert_eq!(after, graph(&mut k, ty, answer)?);
-                assert_eq!(claim.replay(&after)?, 1);
-                let mut witness = |k: &mut Kernel, body: &str| -> Result<String, String> {
-                    let t = parser.witness(k, "use", ty, &format!("use = {body}."))?;
-                    let candidate = graph(k, ty, t)?;
-                    assert_eq!(claim.replay(&candidate)?, 1);
-                    Ok(candidate)
-                };
-                if let Alternative::Selection {
-                    reached,
-                    wrong_call,
-                    ..
-                } = alternative
-                {
-                    let observed = graph(&mut k, ty, step.reached)?;
-                    assert_eq!(observed, witness(&mut k, reached)?);
-                    let wrong = witness(&mut k, wrong_call)?;
-                    assert_ne!(before, observed);
-                    assert_ne!(observed, wrong);
-                    selection = Some(format!("reached\n\n{observed}\n{wrong}"));
+                if !inline {
+                    assert_eq!(after, graph(&mut k, ty, answer)?);
+                    assert_eq!(claim.replay(&after)?, 1);
                 }
-                witness(&mut k, body)?
+                let term = parser.witness(&mut k, "use", ty, &format!("use = {body}."))?;
+                let candidate = graph(&mut k, ty, term)?;
+                assert_eq!(claim.replay(&candidate)?, 1);
+                candidate
             }
             Alternative::Sibling => {
                 // Here the subject and handler are the very same DAG
@@ -281,7 +289,6 @@ fn probe(
             }
         };
         assert_ne!(after, other);
-        let output = selection.as_deref().unwrap_or(output);
         write!(
             input,
             "{source}\n\n{before}\n{rows}\n{after}\n{other}\n{output}\n"
@@ -295,36 +302,72 @@ fn probe(
 // a reducible subject untouched. Each term itself has a checked graph.
 fn blocked_subjects(input: &mut String, token: &str) -> Result<(), String> {
     let signature = format!("{token} h : token & token. g : nat & nat. opaque : token.");
+    blocked(
+        input,
+        &signature,
+        &[
+            (
+                "(nat & nat) -o nat",
+                "token_case {nat} (token_case {token} here h)",
+                None,
+            ),
+            (
+                "nat",
+                "token_case {nat} opaque <token_case {nat} here g, 0>",
+                None,
+            ),
+            (
+                "nat",
+                "token_case {nat} (fst <opaque, token_case {token} here h>) g",
+                None,
+            ),
+            (
+                "(nat & nat) -o nat",
+                "fst <token_case {nat} (token_case {token} here h), token_case {nat} here>",
+                Some("token_case {nat} (token_case {token} here h)"),
+            ),
+            (
+                "nat",
+                "fst <token_case {nat} opaque, token_case {nat} here> g",
+                Some("token_case {nat} opaque g"),
+            ),
+        ],
+    )?;
+    let wrapped = format!(
+        "{token} h : token & token.
+         %data wrapped : type where pack : token -o wrapped. %end.
+         wrap : token -o wrapped. consume : token -o nat."
+    );
+    blocked(
+        input,
+        &wrapped,
+        &[
+            // The chosen function is opaque. A reducible operand cannot
+            // stand in for the constructor on the discarded side.
+            (
+                "nat",
+                "wrapped_case {nat} (fst <wrap, pack> (token_case {token} here h)) consume",
+                None,
+            ),
+            // With no handler, the constructor projection stays suspended.
+            (
+                "(token -o nat) -o nat",
+                "wrapped_case {nat} (snd <wrap, pack> here)",
+                None,
+            ),
+        ],
+    )
+}
+
+fn blocked(
+    input: &mut String,
+    signature: &str,
+    cases: &[(&str, &str, Option<&str>)],
+) -> Result<(), String> {
     let modules = Modules::default();
     let mut k = Kernel::new(BUDGET);
-    Parser::new(&signature)?.run(&mut k, false)?;
-    for (target, term, reduced) in [
-        (
-            "(nat & nat) -o nat",
-            "token_case {nat} (token_case {token} here h)",
-            None,
-        ),
-        (
-            "nat",
-            "token_case {nat} opaque <token_case {nat} here g, 0>",
-            None,
-        ),
-        (
-            "nat",
-            "token_case {nat} (fst <opaque, token_case {token} here h>) g",
-            None,
-        ),
-        (
-            "(nat & nat) -o nat",
-            "fst <token_case {nat} (token_case {token} here h), token_case {nat} here>",
-            Some("token_case {nat} (token_case {token} here h)"),
-        ),
-        (
-            "nat",
-            "fst <token_case {nat} opaque, token_case {nat} here> g",
-            Some("token_case {nat} opaque g"),
-        ),
-    ] {
+    Parser::new(signature)?.run(&mut k, false)?;
+    for &(target, term, reduced) in cases {
         let source = format!("{signature} %synth use : {target}.");
         let mut claim = modules.statement(&source, BUDGET)?;
         let before = claim.compile_proof(&format!("use = {term}."))?;
@@ -368,6 +411,51 @@ fn check_induction_boundary(token: &str) -> Result<(), String> {
         assert!(events::run(&modules, &source, &before, None, BUDGET).is_err());
     }
     Ok(())
+}
+
+fn constructor_paths(input: &mut String) -> Result<(), String> {
+    use Alternative::{Normal, Selection};
+    // The same Core projection occurs twice. Only the constructor
+    // selected inside the scrutinee should lose its pair.
+    let pick = "(fst <left, right>)";
+    let h = format!("(build {pick})");
+    probe(
+        input,
+        "a : type. %data box : type where left : a -o box. right : a -o box. %end.
+         build : (a -o box) -> ((a -o box) & (a -o box)).",
+        "a -o box",
+        &format!("x => box_case {{box}} ({pick} x) {h}"),
+        &format!("x => fst {h} x"),
+        &[Selection {
+            reached: &format!("x => box_case {{box}} (left x) {h}"),
+            wrong_call: &format!("x => box_case {{box}} ({pick} x) (build left)"),
+            wrong_result: "x => fst (build left) x",
+        }],
+    )?;
+    // A partial constructor can hide the grade of its type argument.
+    // Both identities fit, and each consumes the same recursive child.
+    let linear = "branch n (nat -o nat) (u => u)";
+    let reusable = "branch n (nat -> nat) (u => u)";
+    let fold = "tree_ind (i t => tree i)";
+    let algebra = "<leaf, i a field child rec => branch i a field rec>";
+    let call = |head: &str| format!("n x => {fold} {{add n 1}} ({head} x) {algebra}");
+    let result = |head: &str| format!("n x => {head} ({fold} {{n}} x {algebra})");
+    probe(
+        input,
+        "%data tree : nat -> type where leaf : tree 0.
+         branch : pi (0 i : nat) (0 a : type). a -o tree i -o tree (add i 1). %end.",
+        "pi (0 n : nat). tree n -o tree (add n 1)",
+        &call(&format!("fst <{linear}, {reusable}>")),
+        &result(linear),
+        &[
+            Normal,
+            Selection {
+                reached: &call(linear),
+                wrong_call: &call(reusable),
+                wrong_result: &result(reusable),
+            },
+        ],
+    )
 }
 
 fn projection_paths(input: &mut String, token: &str, open: &str) -> Result<(), String> {
@@ -877,6 +965,7 @@ fn case_steps() -> Result<(), String> {
         }],
     )?;
     projection_paths(&mut input, token, open)?;
+    constructor_paths(&mut input)?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([

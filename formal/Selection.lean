@@ -68,67 +68,28 @@ theorem Graph.expand_proj {g : Graph} {n k side x}
   cases node <;> simp [Option.bind_eq_some_iff] at exp
   exact ⟨_,exp.2 ▸ src,exp.1⟩
 
--- The result is a selected subterm of the operand. This bounds the
--- next recursive call even when further projections expose that pair.
-private def selectPair : (t : Raw) → {u : Raw // Selection t u}
-  | .proj side p =>
-    match selectPair p with
-    | ⟨.pair a b,hit⟩ =>
-      match side with
-      | true =>
-        let u := selectPair a
-        ⟨u.val,.left hit u.property⟩
-      | false =>
-        let u := selectPair b
-        ⟨u.val,.right hit u.property⟩
-    | _ => ⟨.proj side p,.same⟩
-  | t => ⟨t,.same⟩
-termination_by t => sizeOf t
-decreasing_by
-  all_goals first | simp; done | have s := hit.size; simp at s ⊢; omega
-
-def exposePairs (t : Raw) : Raw := (selectPair t).val
-
-theorem Selection.reached (t : Raw) : Selection t (exposePairs t) :=
-  (selectPair t).property
-
-theorem exposePairs_proj (side : Bool) (t : Raw) :
-    exposePairs (.proj side t) =
-      match exposePairs t with
-      | .pair a b => exposePairs (if side then a else b)
-      | _ => .proj side t := by
-  unfold exposePairs
-  rw [selectPair]
-  obtain ⟨u,hit⟩ := selectPair t
-  cases u <;> cases side <;> rfl
-
-theorem exposePairs_fixed {t : Raw} (final : ∀ side x, t ≠ .proj side x) :
-    exposePairs t = t := by
-  rw [exposePairs,selectPair.eq_2 t final]
-
-theorem Selection.complete {t u} (step : Selection t u)
-    (final : ∀ side x, u ≠ .proj side x) : exposePairs t = u := by
-  induction step with
-  | same => exact exposePairs_fixed final
+-- A partial selection cannot take a different branch from a path
+-- reaching an exposed head. The unresolved suffix remains a selection.
+theorem Selection.residual {x y z} (chosen : Selection x y) (full : Selection x z)
+    (final : ∀ side a, z ≠ .proj side a) : Selection y z := by
+  induction chosen generalizing z with
+  | same => exact full
   | left _ _ operand arm =>
-    rw [exposePairs_proj,operand (by simp)]
-    exact arm final
+    cases full with
+    | same => exact (final _ _ rfl).elim
+    | left pair next =>
+      have keys := operand pair (by simp)
+      cases keys
+      exact arm next final
   | right _ _ operand arm =>
-    rw [exposePairs_proj,operand (by simp)]
-    exact arm final
+    cases full with
+    | same => exact (final _ _ rfl).elim
+    | right pair next =>
+      have keys := operand pair (by simp)
+      cases keys
+      exact arm next final
 
-theorem Selection.equal {x y} (sel : Selection x y) : exposePairs x = exposePairs y := by
-  induction sel with
-  | same => rfl
-  | left pair _ _ arm =>
-    rw [exposePairs_proj,pair.complete (by simp)]
-    exact arm
-  | right pair _ _ arm =>
-    rw [exposePairs_proj,pair.complete (by simp)]
-    exact arm
-
-#print axioms Selection.reached
-#print axioms Selection.complete
+#print axioms Selection.residual
 #print axioms Selection.forward
 #print axioms Selection.refs
 
@@ -193,23 +154,26 @@ end HeadPath
 -- The same source justifies the reached application and its method.
 -- Either term can then be lifted through the enclosing demand frames.
 def CaseVisit (fire : Raw → Option Raw) (lhs result : Raw) : Prop :=
-  ∃ slot pre x y h rhs, HeadPath slot lhs (pre ++ [x,h]) ∧ Selection x y ∧
-    fire (apps (.atom (objectKey slot)) (pre ++ [y,h])) = some rhs ∧
-    (result = apps (.atom (objectKey slot)) (pre ++ [y,h]) ∨ result = rhs)
+  ∃ slot pre x h ctor xs rhs,
+    let subject := apps (.atom (objectKey ctor)) xs
+    let reached := apps (.atom (objectKey slot)) (pre ++ [subject,h])
+    HeadPath slot lhs (pre ++ [x,h]) ∧ HeadPath ctor x xs ∧
+    fire reached = some rhs ∧ (result = reached ∨ result = rhs)
 
 namespace CaseVisit
 
-theorem direct {s m slot x y}
-    (step : stepBy (List.map indexKey) s m (objectKey slot) x = some y) :
-    CaseVisit (stepBy (List.map indexKey) s m (objectKey slot)) x y := by
-  obtain ⟨_,c,p,h,xs,_,is,_,_,rfl,_⟩ := stepBy_shape step
-  exact ⟨slot,[p] ++ is,_,_,_,_,.plain _ _,.same,step,.inr rfl⟩
+theorem direct {d : DataBlock} {m slot x y}
+    (step : stepBy (List.map indexKey) d.family m (objectKey slot) x = some y) :
+    CaseVisit (stepBy (List.map indexKey) d.family m (objectKey slot)) x y := by
+  obtain ⟨i,c,p,h,xs,_,is,hit,_,rfl,_⟩ := stepBy_shape step
+  obtain ⟨_,_,_,rfl⟩ := actual_slot hit
+  exact ⟨slot,[p] ++ is,_,h,d.first+i,xs,y,.plain _ _,.plain _ _,step,.inr rfl⟩
 
 theorem occurs {s m slot x y}
     (step : CaseVisit (stepBy (List.map indexKey) s m (objectKey slot)) x y)
     (fs : List Demand) (n : Nat) :
     Ref.global (objectKey slot) ∈ refs n (Demand.plug fs x) := by
-  obtain ⟨_,_,_,_,_,_,path,_,checked,_⟩ := step
+  obtain ⟨_,_,_,_,_,_,_,path,_,checked,_⟩ := step
   obtain ⟨_,_,_,_,_,_,_,_,_,eq,_⟩ := stepBy_shape checked
   obtain ⟨rfl,_⟩ := HeadPath.inj eq
   induction fs with
@@ -223,21 +187,23 @@ theorem shape {d : DataBlock} {m slot lhs rhs}
       let c := (objectKey (d.first+i),ty.dataRaw)
       let subject := apps (.atom c.1) xs
       let call := fun x => apps (.atom (objectKey slot)) ([p] ++ is ++ [x,h])
-      HeadPath slot lhs ([p] ++ is ++ [original,h]) ∧ Selection original subject ∧ is.length = d.params.length ∧
+      HeadPath slot lhs ([p] ++ is ++ [original,h]) ∧ HeadPath (d.first+i) original xs ∧
+      is.length = d.params.length ∧
       d.ctors[i]? = some (name,ty) ∧ xs.length = (telescope ty.dataRaw).1.length ∧
       (rhs = call subject ∨ rhs = apps (CaseFlow.choose h i d.ctors.length)
         (arguments m d.family.id (objectKey slot) c p h xs)) := by
-  obtain ⟨_,_,a,b,h,result,path,pick,step,either⟩ := done
+  obtain ⟨_,_,a,h,ctor,fields,result,path,pick,step,either⟩ := done
   obtain ⟨i,c,p,_,xs,method,is,atCtor,fields,eq,count,_,_,selected,out,_⟩ :=
     checked_conversion d.valid_products step
   obtain ⟨name,ty,entry,rfl⟩ := actual_slot atCtor
   obtain ⟨rfl,spineEq⟩ := HeadPath.inj eq
   obtain ⟨rfl,args⟩ := List.append_inj' spineEq rfl
-  obtain ⟨rfl,rfl,_⟩ := (by simpa only [List.cons.injEq] using args)
+  obtain ⟨selection,rfl,_⟩ := (by simpa only [List.cons.injEq] using args)
+  obtain ⟨rfl,rfl⟩ := HeadPath.inj selection
   have branch : method = CaseFlow.choose h i d.ctors.length := by
     simpa [DataBlock.family,dataFamily] using CaseFlow.projection selected
   rw [out,branch] at either
-  exact ⟨i,name,ty,p,h,xs,is,a,path,pick,count.trans d.indexCount,entry,fields,either⟩
+  exact ⟨i,name,ty,p,h,_,is,a,path,pick,count.trans d.indexCount,entry,fields,either⟩
 
 #print axioms occurs
 #print axioms shape
