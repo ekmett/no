@@ -1162,6 +1162,24 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(index_source, graph, reject=True)
     verify(index_source, "%check sixteen : (square 16).", reject=True)
 
+    # Arithmetic inside an application remains part of the checked
+    # source, including when that call feeds a second computation.
+    nested = arithmetic + """
+        offset = sub 2. hit : int -> type. ok : hit (-6).
+        goal : nat -> type. guard : lt (double 1) 3 -o goal 11.
+        %query square (double (4+4)).
+        %query hit (offset (double (add 2 2))).
+        %query goal (X+(double (1+3))).
+    """
+    index_source.write_text(nested)
+    claims = run(no, "--proof", index_source)
+    graph = compile_proof(index_source, claims)
+    verify(index_source, run(no, "--proof-graph", index_source))
+    verify(index_source, replace(claims, "%inputs 3.", "%inputs 4."), reject=True)
+    index_source.write_text(nested.replace("(4+4)", "(4+3)"))
+    verify(index_source, claims, reject=True)
+    verify(index_source, graph, reject=True)
+
     # Even at equal values, an explicit application names its input.
     index_source.write_text("p : nat -> type. ok : p 16. f : nat -> nat = x => 16. %query p (f 8).")
     verify(index_source, "%check ok : p (f 8).")

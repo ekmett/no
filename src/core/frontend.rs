@@ -892,7 +892,7 @@ impl Program {
         };
         let call = f.goal(k, t).ok_or("expected a query goal".to_string())?;
         if matches!(&f.nodes[call], Term::Call(name, _) if k.declared(name)) {
-            f.applied = computed::applications(k, &f.nodes[..call], scope)?;
+            f.applied = computed::applications(k, &f.nodes[..call], &[], scope)?;
         }
         let expansions = f.expansions(k, &mut self.signatures, call, scope, None)?;
         let delayed = expansions.delayed(&f, call, scope);

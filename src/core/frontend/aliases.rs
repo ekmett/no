@@ -1,6 +1,6 @@
 //! Revisit suspended decisions in the completed signature. Unfolding
 //! during clause projection would let temporary numeric handles escape.
-use super::{Arithmetic, Binder, Id, Kernel, Node, Program, Term};
+use super::{Arithmetic, Binder, Id, Kernel, Node, Operand, Program, Term};
 use crate::lf::{INT, MAX_CHECK_DEPTH, NAT, TYPE};
 use crate::lf_parse::Discovery;
 use crate::scope::visible;
@@ -45,9 +45,41 @@ impl Arithmetic<'_> {
     }
 }
 
+fn binary(k: &mut Kernel, t: Id, op: Id, a: Id, b: Id, depth: usize) -> Result<Id, String> {
+    let x = operand(k, a, depth + 1)?;
+    let y = operand(k, b, depth + 1)?;
+    if x == a && y == b {
+        return Ok(t);
+    }
+    let f = k.push(Node::App(op, x));
+    Ok(k.push(Node::App(f, y)))
+}
+
+// The comparison's operands were checked in the declaration. Reduce
+// only a closed expression that had no scalar projection, retaining
+// every primitive operation and binder around it.
+fn operand(k: &mut Kernel, t: Id, depth: usize) -> Result<Id, String> {
+    if depth > MAX_CHECK_DEPTH {
+        return Err("arithmetic operand too deep".into());
+    }
+    k.tick()?;
+    match Operand::read(k, t) {
+        Some(Operand::Binary(op, _, a, b)) => return binary(k, t, op, a, b, depth),
+        Some(Operand::Widen(a)) => {
+            let x = operand(k, a, depth + 1)?;
+            if x != a {
+                return Ok(k.push(Node::App(k.of_nat, x)));
+            }
+        }
+        None if k.fixed_under(t, 0) => return Ok(super::computed::numeral(k, t)?.unwrap_or(t)),
+        _ => (),
+    }
+    Ok(t)
+}
+
 // Follow only references in the checked expression, including when
-// its definition lives in a private dependency. Operands retain their
-// original syntax, and both children of a conjunction remain obligations.
+// its definition lives in a private dependency. Both children of a
+// conjunction remain obligations.
 fn guard(k: &mut Kernel, t: Id, depth: usize) -> Result<Id, String> {
     if depth > MAX_CHECK_DEPTH {
         return Err("arithmetic decision too deep".into());
@@ -74,6 +106,15 @@ fn guard(k: &mut Kernel, t: Id, depth: usize) -> Result<Id, String> {
         Node::Not(a) => {
             let x = guard(k, a, depth + 1)?;
             Ok(if x == a { t } else { k.push(Node::Not(x)) })
+        }
+        Node::App(f, b) => {
+            let Node::App(op, a) = k.node(f) else {
+                return Ok(t);
+            };
+            if !k.comparison_head(op) {
+                return Ok(t);
+            }
+            binary(k, t, op, a, b, depth)
         }
         _ => Ok(t),
     }

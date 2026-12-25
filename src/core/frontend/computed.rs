@@ -21,14 +21,36 @@ impl Value {
         }
     }
 
+    fn widen(self, k: &Kernel) -> Option<Self> {
+        (!self.signed && !k.pool.negative(self.number)).then_some(Self {
+            signed: true,
+            ..self
+        })
+    }
+
+    fn binary(k: &mut Kernel, name: &str, a: Self, b: Self) -> Option<Self> {
+        let op = anf::arithmetic(name, 2)?;
+        Some(Self {
+            number: anf::eval(&mut k.pool, op, a.number, b.number)?,
+            signed: anf::signed_result(name, 2, a.signed || b.signed),
+        })
+    }
+
     pub(super) fn matches(self, k: &mut Kernel, term: Id) -> Result<bool, String> {
         Ok(scalar(k, term)?
             .is_some_and(|actual| actual.number == self.number && (!self.signed || actual.signed)))
     }
 }
 
-fn scalar(k: &mut Kernel, id: Id) -> Result<Option<Value>, String> {
+pub(super) fn numeral(k: &mut Kernel, id: Id) -> Result<Option<Id>, String> {
     let value = k.whnf(id)?;
+    Ok(matches!(k.node(value), Node::Num(_) | Node::Integer(_)).then_some(value))
+}
+
+fn scalar(k: &mut Kernel, id: Id) -> Result<Option<Value>, String> {
+    let Some(value) = numeral(k, id)? else {
+        return Ok(None);
+    };
     Ok(match k.node(value) {
         Node::Num(number) => Some(Value {
             number,
@@ -67,17 +89,98 @@ fn resolve(
 
 pub(super) type Applications = BTreeMap<Id, (Id, Option<Value>, bool)>;
 
+// Only evaluate arithmetic demanded by an applied scalar. Query terms
+// still have source operators. A checked clause already has ANF wires.
+struct Reader<'a> {
+    nodes: &'a [Term],
+    scope: &'a super::Scope,
+    setup: &'a [Id],
+    known: HashMap<Id, Option<Value>>,
+    definitions: HashMap<Id, Id>,
+    memo: HashMap<Id, Option<Value>>,
+    results: Applications,
+}
+
+impl Reader<'_> {
+    fn read(&mut self, k: &mut Kernel, slot: Id, depth: usize) -> Result<Option<Value>, String> {
+        k.tick()?;
+        // Only a checked clause can refer to an ANF temporary. Index its
+        // definitions once, on the first such demand. A genuine input
+        // variable has no defining operation and remains unknown.
+        if matches!(self.nodes[slot], Term::Free) {
+            for &goal in std::mem::take(&mut self.setup) {
+                k.tick()?;
+                if let Term::Define(out, rhs) = self.nodes[goal] {
+                    self.definitions.insert(out, rhs);
+                }
+            }
+        }
+        let slot = self.definitions.get(&slot).copied().unwrap_or(slot);
+        if let Some(&value) = self.memo.get(&slot) {
+            return Ok(value);
+        }
+        if depth > crate::lf::MAX_CHECK_DEPTH {
+            return Err("scalar argument too deep".into());
+        }
+        let value = match &self.nodes[slot] {
+            Term::Num(number) => Some(Value {
+                number: *number,
+                signed: false,
+            }),
+            Term::Integer(number) => Some(Value {
+                number: *number,
+                signed: true,
+            }),
+            Term::Call(f, xs)
+                if xs.is_empty() && k.declared(f) && crate::lf_parse::visible(self.scope, f) =>
+            {
+                resolve(k, &mut self.known, k.lookup(f)?)?
+            }
+            Term::Call(..) if self.results.contains_key(&slot) => self.results[&slot].1,
+            Term::Call(f, xs) => match xs.as_slice() {
+                [x] if f == builtin::REIFY => self.read(k, *x, depth + 1)?,
+                [x] if f == "of_nat" => self.read(k, *x, depth + 1)?.and_then(|v| v.widen(k)),
+                [x, y] => {
+                    let name = match f.as_str() {
+                        "add" => "+",
+                        "mul" => "*",
+                        name => name,
+                    };
+                    if anf::arithmetic(name, 2).is_none() {
+                        return Ok(None);
+                    }
+                    let a = self.read(k, *x, depth + 1)?;
+                    let b = self.read(k, *y, depth + 1)?;
+                    a.zip(b).and_then(|(x, y)| Value::binary(k, name, x, y))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        self.memo.insert(slot, value);
+        Ok(value)
+    }
+}
+
 // A closed scalar application is checked while the source signature is
 // stable. Open arguments, partial calls, and non-scalar results remain
 // ordinary syntax. Never contract a function past a missing argument.
 pub(super) fn applications(
     k: &mut Kernel,
     nodes: &[Term],
+    setup: &[Id],
     scope: &super::Scope,
 ) -> Result<Applications, String> {
     use crate::lf::{INT, NAT};
-    let mut results = Applications::new();
-    let mut known = HashMap::new();
+    let mut reader = Reader {
+        nodes,
+        scope,
+        setup,
+        known: HashMap::new(),
+        definitions: HashMap::new(),
+        memo: HashMap::new(),
+        results: Applications::new(),
+    };
     'calls: for (i, node) in nodes.iter().enumerate() {
         let Term::Call(name, args) = node else {
             continue;
@@ -111,35 +214,14 @@ pub(super) fn applications(
         if !matches!(result, NAT | INT) {
             continue;
         }
-        results.insert(i, (head, None, result == INT));
+        reader.results.insert(i, (head, None, result == INT));
         let mut values = Vec::new();
         for (&arg, domain) in args.iter().zip(domains) {
-            let value = match &nodes[arg] {
-                Term::Num(number) => Value {
-                    number: *number,
-                    signed: false,
-                },
-                Term::Integer(number) => Value {
-                    number: *number,
-                    signed: true,
-                },
-                Term::Call(f, xs)
-                    if xs.is_empty() && k.declared(f) && crate::lf_parse::visible(scope, f) =>
-                {
-                    let Some(v) = resolve(k, &mut known, k.lookup(f)?)? else {
-                        continue 'calls;
-                    };
-                    v
-                }
-                _ => {
-                    let Some(&(_, Some(v), _)) = results.get(&arg) else {
-                        continue 'calls;
-                    };
-                    v
-                }
+            let Some(value) = reader.read(k, arg, 0)? else {
+                continue 'calls;
             };
             values.push(match domain {
-                NAT if !value.signed => Node::Num(value.number),
+                NAT if !value.signed && !k.pool.negative(value.number) => Node::Num(value.number),
                 INT => Node::Integer(value.number),
                 _ => continue 'calls,
             });
@@ -150,10 +232,10 @@ pub(super) fn applications(
             term = k.push(Node::App(term, arg));
         }
         if let Some(value) = scalar(k, term)? {
-            results.insert(i, (head, Some(value), result == INT));
+            reader.results.insert(i, (head, Some(value), result == INT));
         }
     }
-    Ok(results)
+    Ok(reader.results)
 }
 
 impl Program {
@@ -203,7 +285,7 @@ impl Program {
                 }
                 pending |= matches!(node, Term::Pending);
             }
-            for (slot, (_, value, _)) in applications(k, &c.nodes, &scope)? {
+            for (slot, (_, value, _)) in applications(k, &c.nodes, &c.body, &scope)? {
                 c.indices
                     .push((slot, HeadIndex::Applied(value.map(|v| v.number))));
             }
@@ -443,15 +525,14 @@ impl Query {
             let (out, name, args) = self.definition(g)?;
             let read = |arg| -> Result<Value, String> {
                 let (id, cast) = self.operand(arg);
-                let mut v = self
+                let v = self
                     .scalar_operand(id)
                     .or_else(|| values.get(&id).copied())
                     .ok_or("missing or opaque computed operand")?;
                 if cast {
-                    if v.signed || k.pool.negative(v.number) {
-                        return Err("computed of_nat expects a natural".into());
-                    }
-                    v.signed = true;
+                    return v
+                        .widen(k)
+                        .ok_or_else(|| "computed of_nat expects a natural".into());
                 }
                 Ok(v)
             };
@@ -460,13 +541,7 @@ impl Query {
                 [x, y] => {
                     let a = read(*x)?;
                     let b = read(*y)?;
-                    let op = anf::arithmetic(name, 2).ok_or("unknown computed operator")?;
-                    let number = anf::eval(&mut k.pool, op, a.number, b.number)
-                        .ok_or("undefined computed argument")?;
-                    Value {
-                        number,
-                        signed: anf::signed_result(name, 2, a.signed || b.signed),
-                    }
+                    Value::binary(k, name, a, b).ok_or("undefined computed argument")?
                 }
                 _ => return Err("invalid computed operator arity".into()),
             };

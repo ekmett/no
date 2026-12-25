@@ -185,6 +185,12 @@ The checker uses the document budget to reduce a closed call. An open
 call can still match the same syntax in a clause. Comparing it with a
 number alone may leave the query unresolved.
 
+A closed argument can itself contain arithmetic. In `square (double (4+4))`
+replay checks the addition and the application. In a checked comparison
+such as `lt (double 1) 3`, the solver can reduce the closed operand and
+the kernel checks the original comparison. An opaque operand can leave
+the comparison unresolved.
+
 The checked signature resolves names before arithmetic lowering. For
 example, `reify (2=5)` computes 9 when `reify` is a search primitive.
 If the source declares `reify`, a query using that name instead matches

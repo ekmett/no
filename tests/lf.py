@@ -352,6 +352,19 @@ for sort,low,cap in [("nat",0,3),("int",-3,0),("int",2**270,2**270+3)]:
 cast="hi : nat = 2. p : int -> type. c : pi (0 x : int). lt -2 x -> lt x (of_nat hi) -> p x."
 assert run(cast+" %query all p _.")==["p (-1)","p 0","p 1"]
 
+# The same closed calls can sit inside a checked family or a premise.
+definitions = "twice = mul 2. shift = sub 2. "
+guards = ("lt (twice 1) n & ne n (twice 2) & lt n (twice 3) & "
+          "lt (shift 4) (of_nat n)")
+for declaration in (f"p : nat -> type = n => {guards}.",
+                    f"p : nat -> type. ok : pi (0 n : nat). ({guards}) -o p n."):
+    for flags in ((), ("--no-jit",)):
+        assert sorted(run(definitions + declaration + " %query all p _.", flags=flags)) == [
+            "p 3", "p 5"]
+assert run(definitions + "p : nat -> type. ok : p (twice (add 4 4)). %query p 16.") == ["p 16"]
+assert run(definitions + "p : nat -> type. known : p 7. c : nat. "
+           "stuck : lt (twice c) 4 -o p 1. %query all p _.") == ["p 7", "unresolved"]
+
 # An opaque comparison cannot be decided just by unifying its operands.
 # Failing to find evidence for q also gives no evidence for not q.
 opaque = """q : type. unknown : nat. p : nat -> type. ok : p 1.
