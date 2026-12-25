@@ -631,6 +631,7 @@ roots = [
   "WordPool",
   "PoolChains",
   "CandidateMask",
+  "FieldDraw",
   "Limbs",
   "LimbOrder",
   "Borrow",
