@@ -2129,6 +2129,7 @@ pub enum Output<'a> {
     Assignment(&'a mut Visit<'a>),
     Search,
     Checked(&'a mut Kernel),
+    Graph(&'a mut Kernel, &'a mut crate::lf_parse::QueryGraph),
     Proof,
     Certify,
 }
@@ -2175,7 +2176,7 @@ fn drive(
     let mut retained = 0;
     let reconstruct = matches!(
         output,
-        Output::Checked(_) | Output::Proof | Output::Census(_)
+        Output::Checked(_) | Output::Graph(..) | Output::Proof | Output::Census(_)
     );
     let resume = if let Some((d, cache)) = &mut decoder {
         let start = cache.start(prog, p, d);
@@ -2307,8 +2308,14 @@ fn drive(
                         unresolved = true;
                         break None;
                     }
-                    if let Output::Checked(k) = &mut output {
-                        if !s.check_answer(k, query, prog, p)? {
+                    if let Output::Graph(k, g) = &mut output {
+                        if s.check_answer(k, query, prog, p, Some(g))? {
+                            return Ok(String::new());
+                        }
+                        unresolved = true;
+                        break None;
+                    } else if let Output::Checked(k) = &mut output {
+                        if !s.check_answer(k, query, prog, p, None)? {
                             unresolved = true;
                             break None;
                         }

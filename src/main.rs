@@ -37,7 +37,9 @@ fn help() {
     println!("no --schedule FAMILY FILE    Export the indexed rule schedule for Lean");
     println!("no --core NAME FILE    Export an explicit LF definition for Lean");
     println!("no --lsp   Run the language server over stdio");
-    println!("no [--anf | --proof | --witness | --certify SIG.no] [--steps N] FILE");
+    println!(
+        "no [--anf | --proof | --proof-graph | --witness | --certify SIG.no] [--steps N] FILE"
+    );
     println!(
         "--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law."
     );
@@ -142,7 +144,9 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
     let modules = lf_parse::Modules::load(path, raw)?;
     let mut parser = discovery::parser(raw)?;
     let queries = parser.has_queries();
-    let reconstruct = matches!(output, Output::Proof | Output::Decode { proof: true, .. });
+    let graph_mode = matches!(output, Output::ProofGraph);
+    let reconstruct =
+        graph_mode || matches!(output, Output::Proof | Output::Decode { proof: true, .. });
     let diagnostic = matches!(output, Output::Anf | Output::JitProof);
     if !queries && !diagnostic {
         if !jit {
@@ -193,10 +197,29 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
     } else {
         String::new()
     };
+    // A supplied binding can affect later declarations. Compile the full
+    // text in source order in that case. Query-only files can instead share
+    // each checked answer's terms before its temporary arena is rewound.
+    let publish = |imports: lf_parse::CheckedImports<'_>,
+                   text: &str,
+                   graph: Option<lf_parse::QueryGraph>|
+     -> Result<(), String> {
+        if graph_mode {
+            let data = match graph {
+                Some(g) => g.finish(),
+                None => imports.compile_proof(raw, text)?,
+            };
+            lf_parse::replay(&modules, raw, &data, lf_budget)?;
+            print!("{data}");
+        } else {
+            imports.replay(raw, text)?;
+            print!("{text}");
+        }
+        Ok(())
+    };
     if program.queries.is_empty() && !diagnostic {
         if let Some(imports) = replay {
-            imports.replay(raw, &certificates)?;
-            print!("{certificates}");
+            publish(imports, &certificates, None)?;
         }
         return Ok(());
     }
@@ -248,29 +271,43 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         }
         return Ok(());
     }
-    let certify = matches!(output, Output::Proof | Output::Certify(_));
+    let mut graph =
+        (graph_mode && certificates.is_empty()).then(|| lf_parse::QueryGraph::new(&program.scope));
+    let certify = graph_mode || matches!(output, Output::Proof | Output::Certify(_));
     for q in &program.queries {
         if certify && q.all {
             return Err("proof output expects a single answer per query".to_string());
         }
         let mut remaining = budget;
         let typed = q.typed(&kernel);
-        let resolved = if typed && matches!(output, Output::Normal | Output::Proof) {
-            relational::answer(
-                &mut kernel,
-                &objects,
-                &program,
-                q,
-                reconstruct,
-                &mut remaining,
-            )?
-        } else {
-            None
-        };
+        if graph_mode && !typed {
+            return Err("--proof-graph requires typed queries".into());
+        }
+        let resolved =
+            if typed && matches!(output, Output::Normal | Output::Proof | Output::ProofGraph) {
+                relational::answer(
+                    &mut kernel,
+                    &objects,
+                    &program,
+                    q,
+                    reconstruct,
+                    &mut remaining,
+                )?
+            } else {
+                None
+            };
         let answer = if let Some(answer) = resolved {
+            if let Some(g) = &mut graph {
+                g.record_text(&mut kernel, q, &answer)?;
+                continue;
+            }
             answer
         } else {
             let target = match output {
+                Output::ProofGraph => match &mut graph {
+                    Some(g) => solver::Output::Graph(&mut kernel, g),
+                    None => solver::Output::Proof,
+                },
                 Output::Proof => solver::Output::Proof,
                 Output::Certify(_) => solver::Output::Certify,
                 _ if typed => solver::Output::Checked(&mut kernel),
@@ -285,15 +322,18 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
                 &mut remaining,
             )?
         };
-        if certify {
+        if graph.is_some() {
+            if !answer.is_empty() {
+                return Err(answer.trim().to_string());
+            }
+        } else if certify {
             certificates.push_str(&answer);
         } else {
             print!("{}", answer);
         }
     }
     if let Some(imports) = replay {
-        imports.replay(raw, &certificates)?;
-        print!("{}", certificates);
+        publish(imports, &certificates, graph)?;
     }
     if let Output::Certify(path) = output {
         let sig = read(&path)?;

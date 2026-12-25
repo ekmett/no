@@ -28,6 +28,7 @@ pub enum Output {
     Normal,
     Witness,
     Proof,
+    ProofGraph,
     Certify(String),
     Anf,
     JitProof,
@@ -151,6 +152,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
                 Action::Arithmetic(bits, mode)
             }
             "--proof" => program(Output::Proof),
+            "--proof-graph" => program(Output::ProofGraph),
             "--certify" => program(Output::Certify(value()?.into())),
             "--witness" => program(Output::Witness),
             "--anf" => program(Output::Anf),

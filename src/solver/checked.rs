@@ -18,10 +18,12 @@ impl State {
         q: &Query,
         prog: &Program,
         p: &mut Pool,
+        graph: Option<&mut crate::lf_parse::QueryGraph>,
     ) -> Result<bool, String> {
         crate::lf_parse::check_proposal(
             k,
             q,
+            graph,
             |parts| {
                 // Use the ordinary reader for primitive goals and computed
                 // operands that may require casts or explicit assignments.

@@ -52,6 +52,14 @@ class Latency(unittest.TestCase):
             source = Path(tmp) / "reverse.no"
             source.write_text(case.program + case.query)
             solve.observe(binary, source, case, 0, 30)
+            graph = subprocess.check_output([binary, "--proof-graph", source], timeout=30)
+            self.assertTrue(graph.startswith(b"NO-LF-1\n"))
+            cert = Path(tmp) / "reverse.dag"
+            cert.write_bytes(graph)
+            subprocess.run([binary, "--verify-proof", cert, source],
+                           check=True, capture_output=True, timeout=30)
+            self.assertEqual(graph, subprocess.check_output(
+                [binary, "--compile-proof", cert, source], timeout=30))
 
     def test_cli(self):
         binary = os.environ.get("NO", cases.ROOT / "target/release/no")

@@ -1974,17 +1974,21 @@ impl Proposal<'_> {
 pub fn check_proposal(
     k: &mut Kernel,
     q: &crate::frontend::Query,
+    mut graph: Option<&mut QueryGraph>,
     build: impl FnOnce(&mut Proposal<'_>) -> Option<(usize, usize)>,
     text: impl FnOnce() -> Result<Option<String>, String>,
 ) -> Result<bool, String> {
     let mut left = 1_000_000;
-    if q.inputs().is_empty() && !k.signed && try_proposal(k, q, &mut left, build)? {
+    if q.inputs().is_empty()
+        && !k.signed
+        && try_proposal(k, q, &mut left, graph.as_deref_mut(), build)?
+    {
         return Ok(true);
     }
     let Some(cert) = text()? else {
         return Ok(false);
     };
-    read_answer_with_budget(k, q, &cert, left, |_, _| Ok(()))?;
+    read_checked(k, q, &cert, left, graph, |_, _| Ok(()))?;
     Ok(true)
 }
 
@@ -1992,6 +1996,7 @@ fn try_proposal(
     k: &mut Kernel,
     q: &crate::frontend::Query,
     left: &mut usize,
+    graph: Option<&mut QueryGraph>,
     build: impl FnOnce(&mut Proposal<'_>) -> Option<(usize, usize)>,
 ) -> Result<bool, String> {
     let result = k.isolated(left, |k| {
@@ -2012,7 +2017,11 @@ fn try_proposal(
                 .ok_or("invalid proposal root")
         };
         let (goal, term) = (root(goal)?, root(term)?);
-        verify_query(k, q, goal, &mut (), |_, _| Ok(Vec::new()), |_, _| Ok(term))?;
+        let (goal, term, inputs) =
+            verify_query(k, q, goal, &mut (), |_, _| Ok(Vec::new()), |_, _| Ok(term))?;
+        if let Some(g) = graph {
+            g.record(k, q, goal, term, inputs)?;
+        }
         Ok(true)
     });
     if *left == 0 {
@@ -2072,17 +2081,31 @@ pub(crate) fn read_answer_with_budget<T>(
     limit: usize,
     read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
 ) -> Result<(T, usize), String> {
+    read_checked(k, q, text, limit, None, read)
+}
+
+fn read_checked<T>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    limit: usize,
+    graph: Option<&mut QueryGraph>,
+    read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
+) -> Result<(T, usize), String> {
     let mut left = limit;
     let result = k.isolated(&mut left, |k| {
         #[cfg(all(test, feature = "bench"))]
         k.answer_phase(Phase::Parse);
         let mut proof = Parser::new(text)?;
         proof.scope = q.scope.clone();
-        let (goal, ..) = query_evidence(&mut proof, k, q)?;
+        let (goal, term, inputs) = query_evidence(&mut proof, k, q)?;
         #[cfg(all(test, feature = "bench"))]
         k.answer_phase(Phase::Trailing);
         if !proof.peek().is_empty() {
             return Err("extra answer material".into());
+        }
+        if let Some(g) = graph {
+            g.record(k, q, goal, term, inputs)?;
         }
         #[cfg(all(test, feature = "bench"))]
         k.answer_phase(Phase::Key);
@@ -2151,33 +2174,82 @@ impl Certificate<'_> {
             }
         };
         if let Some(g) = &mut self.graph {
-            let goal = g.root(k, goal)?;
-            let evidence = g.root(k, term)?;
-            for decl in q.constants() {
-                g.root(k, decl)?;
-            }
-            let mut roots = Vec::new();
-            for n in inputs {
-                let input = k.push(Node::Integer(n));
-                roots.push(g.root(k, input)?);
-            }
-            for &def in &q.setup {
-                writeln!(
-                    g.text,
-                    "query {}",
-                    crate::anf::term(&q.nodes, def, k.pool())
-                )
-                .unwrap();
-            }
-            let pattern = crate::anf::term(q.pattern(), q.root, k.pool());
-            writeln!(g.text, "query {pattern}\ncheck {goal} {evidence}").unwrap();
-            for root in roots {
-                writeln!(g.text, "input {root}").unwrap();
-            }
+            write_query(g, k, q, goal, term, inputs)?;
         }
         self.total += 1;
         Ok(())
     }
+}
+
+/// A query-only file has one structural numbering across all answer trials.
+/// The resulting bytes still require whole-source replay before publication.
+pub struct QueryGraph(evidence::Graph);
+
+impl QueryGraph {
+    pub fn new(scope: &Scope) -> Self {
+        Self(evidence::Graph::new(scope))
+    }
+
+    fn record(
+        &mut self,
+        k: &mut Kernel,
+        q: &crate::frontend::Query,
+        goal: Id,
+        term: Id,
+        inputs: Vec<Word>,
+    ) -> Result<(), String> {
+        write_query(&mut self.0, k, q, goal, term, inputs)?;
+        self.0.forget_addresses();
+        Ok(())
+    }
+
+    pub fn record_text(
+        &mut self,
+        k: &mut Kernel,
+        q: &crate::frontend::Query,
+        text: &str,
+    ) -> Result<(), String> {
+        read_checked(k, q, text, 1_000_000, Some(self), |_, _| Ok(()))?;
+        Ok(())
+    }
+
+    pub fn finish(self) -> String {
+        self.0.text
+    }
+}
+
+fn write_query(
+    g: &mut evidence::Graph,
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    goal: Id,
+    term: Id,
+    inputs: Vec<Word>,
+) -> Result<(), String> {
+    let goal = g.root(k, goal)?;
+    let evidence = g.root(k, term)?;
+    for decl in q.constants() {
+        g.root(k, decl)?;
+    }
+    let mut roots = Vec::new();
+    for n in inputs {
+        let input = k.push(Node::Integer(n));
+        roots.push(g.root(k, input)?);
+    }
+    for &def in &q.setup {
+        writeln!(
+            g.text,
+            "query {}",
+            crate::anf::term(&q.nodes, def, k.pool())
+        )
+        .unwrap();
+    }
+    let pattern = crate::anf::term(q.pattern(), q.root, k.pool());
+    writeln!(g.text, "query {pattern}\ncheck {goal} {evidence}").unwrap();
+    for root in roots {
+        writeln!(g.text, "input {root}").unwrap();
+    }
+    Ok(())
 }
 
 #[path = "statement.rs"]
@@ -2324,16 +2396,16 @@ mod tests {
         for (n, proof, ok) in [(0, "a", true), (1, "b", false), (0, "b", false)] {
             let text = format!("%check {proof} : p {n}.");
             assert_eq!(check_answer(&mut k, q, &text).is_ok(), ok);
-            let proposal = try_proposal(&mut k, q, &mut 100_000, |g| {
+            let proposal = try_proposal(&mut k, q, &mut 100_000, None, |g| {
                 let p = g.push(Part::Constant("p"))?;
                 let v = g.push(Part::Number(n))?;
                 Some((g.push(Part::App(p, v))?, g.push(Part::Constant(proof))?))
             });
             assert_eq!(proposal == Ok(true), ok);
         }
-        assert!(try_proposal(&mut k, q, &mut 100_000, |_| Some((0, 0))).is_err());
+        assert!(try_proposal(&mut k, q, &mut 100_000, None, |_| Some((0, 0))).is_err());
         let mut fuel = 1;
-        let exhausted = try_proposal(&mut k, q, &mut fuel, |g| {
+        let exhausted = try_proposal(&mut k, q, &mut fuel, None, |g| {
             g.push(Part::Number(0))?;
             None
         });
@@ -2345,7 +2417,7 @@ mod tests {
         let stop = crate::lf::Interrupt::default();
         k.set_interrupt(&stop);
         stop.cancel();
-        assert!(try_proposal(&mut k, q, &mut 100_000, |g| {
+        assert!(try_proposal(&mut k, q, &mut 100_000, None, |g| {
             g.push(Part::Number(0))?;
             None
         })

@@ -1526,6 +1526,24 @@ It checks the decoded terms directly in the kernel, without searching or
 elaborating the proof again. Both `no` and `no-check` accept these commands.
 `--verify-proof` also accepts the original text.
 
+To ask the solver for an explicit graph in one command, run
+
+```sh
+cargo build --release --locked --bin no --bin no-check
+d=$(mktemp -d)
+target/release/no --proof-graph examples/list-sudoku.no > "$d/grid.dag"
+target/release/no-check --verify-proof "$d/grid.dag" examples/list-sudoku.no
+```
+
+For typed queries, `--proof-graph` records checked terms while their
+shared subexpressions are still available. All queries use one graph.
+If earlier synthesized bindings affect later declarations, the solver
+compiles the complete textual evidence in source order. In both cases
+it independently replays the graph against the source and its imports
+before writing any output. The replay allowance covers the whole file.
+`--proof` continues to produce text. A large derivation can fit the
+replay budget in graph form even when its expanded text exceeds it.
+
 Binder names disappear into de Bruijn indices. Renaming `f` and `x` in
 the assignment leaves the graph unchanged. Changing the grade of `x`
 from `1` to `w` in the source invalidates the old graph, even though the

@@ -52,6 +52,31 @@ with tempfile.TemporaryDirectory() as tmp:
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
 
+    # Different roots reuse arena slots when each answer trial rewinds.
+    # Structural sharing must be global to the file, never to an old slot.
+    module = root / "Base.no"
+    module.write_text("p : nat -> type. one : p 1. two : p 2.")
+    imports = "%import Base. %open Base. "
+    goals = "%query p 1. %query Base::p 2. %query p 1."
+    source.write_text(imports + goals)
+    direct = run(no, "--proof-graph", source)
+    assert direct == compile_proof(source, run(no, "--proof", source))
+    assert direct.count("\ncheck ") == 3
+    verify(source, replace(direct, "query ", "query forged "), reject=True)
+    source.write_text(imports + goals + " %query p 3.")
+    run(no, "--proof-graph", source, reject=True)
+    for bad in ("%query all p _.", "%rule qI : q 3. %query q 3."):
+        source.write_text(imports + bad)
+        run(no, "--proof-graph", source, reject=True)
+    # Text can infer a row alias where the directly proposed type uses
+    # the unfolded list family. Each checked graph must round-trip itself.
+    path = examples / "list-sudoku.no"
+    graph = run(no, "--proof-graph", path)
+    assert compile_proof(path, graph) == graph
+    for name in ("imports", "apply", "integers"):
+        path = examples / (name + ".no")
+        assert run(no, "--proof-graph", path) == compile_proof(path, run(no, "--proof", path))
+
     # The exact witness map appears both in the challenge's source
     # fiber and under the cut. A duplicate is legal at grade zero.
     tensor = (examples / "tensor.no").read_text()
@@ -1042,6 +1067,7 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(computed)
     proof=run(no,"--proof",source)
     assignment=compile_proof(source,proof)
+    assert run(no, "--proof-graph", source) == assignment
     verify(source,replace(assignment,"int 2\n","int 3\n"),reject=True)
     verify(source,replace(assignment,"int 2\n","num 2\n"),reject=True)
     verify(source,assignment[:assignment.rindex("input ")],reject=True)

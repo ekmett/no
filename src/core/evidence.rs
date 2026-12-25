@@ -32,6 +32,12 @@ impl Graph {
         self.visited.get(&id).map(|r| r.index)
     }
 
+    // Query trials rewind all temporary kernel IDs. Keep structural
+    // numbering for the next judgment, but forget arena addresses.
+    pub(crate) fn forget_addresses(&mut self) {
+        self.visited.clear();
+    }
+
     pub fn new(scope: &Scope) -> Self {
         Self {
             text: HEADER.into(),
