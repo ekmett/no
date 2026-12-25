@@ -139,9 +139,11 @@ and additive choice. Dependent typing and search still use concrete grades.
 [Stlc.lean](Stlc.lean) models the three evaluation and three
 preservation rules in the [ordinary](../examples/stlc.no) and
 [linear](../examples/linear-stlc.no) examples. Its structurally recursive
-`preserve` computes the output derivation for every closed input typing
+`preserve` computes the output derivation for every input typing in an arbitrary context
 and matching call-by-value evaluation. `total_linear` also preserves one
-occurrence per bound variable, using a closed-value substitution theorem.
+occurrence per bound variable, using the exact occurrence count for substituting an open value.
+[StlcUsage.lean](StlcUsage.lean) proves that the output typing preserves
+the exact residual across all starting budgets of the linear context.
 `unique` proves determinism of evaluation even on untyped terms.
 These claims assume a supplied evaluation. The proof uses explicit
 de Bruijn syntax and does not establish adequacy of the higher-order
@@ -359,8 +361,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |
 | [No.Modes.valid_clause and schedule](Modes.lean) | Known inputs and previously observed outputs determine the next call's inputs up to conversion. The pattern model assumes the stated constructor cancellation laws. | [Mode checker](../src/modes.rs) |
-| [No.Stlc.Of.open_iff and checked_preservation](StlcUsage.lean) | The open checker consumes exactly the free occurrences and the closed preservation transformation returns a checked linear certificate. | [Linear STLC](../examples/linear-stlc.no) |
-| [No.Stlc.total, total_linear and unique](Stlc.lean) | Derivation-directed preservation in the closed STLC model and determinism of evaluation. | [Language semantics](../TWELF.md) |
+| [No.Stlc.Of.open_iff and open_preservation](StlcUsage.lean) | The open checker consumes exactly the free occurrences. Preservation returns a certificate with the same residual. | [Linear STLC](../examples/linear-stlc.no) |
+| [No.Stlc.total, total_linear and unique](Stlc.lean) | Derivation-directed preservation in the STLC model and determinism of evaluation. | [Language semantics](../TWELF.md) |
 | [No.Skew.lookup_iff and capture](Skew.lean) | Skew-tree lookup agrees with a flat environment and quotation increases the index by the number of intervening binders. The model abstracts arena allocation and uses mathematical sizes. | [NbE environments](../src/nbe.rs) |
 | [No.Core.preserve and recheck](Preservation.lean) | An ungraded certificate retains its type through finite sequences of principal reductions under all term constructors. | [Object checker](Checker.lean) |
 | [No.Multiplicity.specializes and compose_iff](Multiplicity.lean) | Successful universal checks specialize at every assignment. Composition scales its input grade by the two argument grades. | [Concrete instances](../tests/multiplicity.py) |

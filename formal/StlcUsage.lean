@@ -164,6 +164,69 @@ theorem checked_preservation {m v a} (e : Eval m v) (d : Of [] m a)
   obtain ⟨out,p,l⟩ := total_linear e d (d.linear_iff.mp checked)
   exact ⟨out,p,out.linear_iff.mpr l⟩
 
+private theorem ext {x y : Env} (len : x.length = y.length)
+    (counts : ∀ i, units x i = units y i) : x = y := by
+  apply List.ext_getElem len
+  intro i hi hj
+  have eq := counts i
+  simp only [units,List.getElem?_eq_getElem hi,List.getElem?_eq_getElem hj] at eq
+  cases hx : x[i] <;> cases hy : y[i] <;> simp_all
+
+-- For any supplied collection of live assumptions, including ones
+-- reserved for later premises, the computed typing returns precisely
+-- the incoming derivation's residual, slot for slot.
+theorem preserve_residual {Γ m v a s r} (e : Eval m v) (d : Of Γ m a)
+    (ok : run (flow (List.replicate Γ.length .one) (translate .one a)
+      (d.cert .one)) s = some r) :
+    run (flow (List.replicate Γ.length .one) (translate .one a)
+      ((preserve e d).val.cert .one)) s = some r := by
+  rw [d.actions_eq] at ok
+  let out := (preserve e d).val
+  have before := balance ok d.path
+  obtain ⟨lin,same⟩ := e.resources (d.necessary ok)
+  obtain ⟨r',after⟩ := out.sufficient lin (s:=s) (fun i => by
+    rw [same i]; have := before i; omega)
+  have eq : r' = r := by
+    refine ext ((Levels.length_run after).trans (Levels.length_run ok).symm) ?_
+    intro i
+    have used := balance after out.path i
+    rw [same i] at used
+    exact Nat.add_left_cancel (used.trans (before i).symm)
+  rw [out.actions_eq,← eq]
+  exact after
+
+theorem open_preservation {Γ m v a s r} (e : Eval m v) (d : Of Γ m a)
+    (ok : verify (Γ.map (translate .one)) (List.replicate Γ.length .one)
+      (translate .one a) (d.cert .one) s = some r) :
+    ∃ out, Pres e d out ∧ verify (Γ.map (translate .one)) (List.replicate Γ.length .one)
+      (translate .one a) (out.cert .one) s = some r := by
+  refine ⟨(preserve e d).val,(preserve e d).property,?_⟩
+  unfold verify at ok ⊢
+  split at ok
+  · rename_i valid
+    rw [if_pos ⟨valid.1,valid.2.1,(preserve e d).val.typed .one⟩]
+    exact preserve_residual e d ok
+  · contradiction
+
+-- (λz.z) (λx.f x) in the context [f : base → base, y : base].
+-- Evaluation uses f and leaves y available to the next premise.
+private def fnType := Tp.arr .base .base
+private def closure := Term.lam (.app (.var 1) (.var 0))
+private def program := Term.app (.lam (.var 0)) closure
+private def typing : Of [fnType,.base] program fnType :=
+  .app (a:=fnType) (.lam (.hyp rfl)) (.lam (.app (.hyp rfl) (.hyp rfl)))
+private def evaluation : Eval program closure := .app .lam .lam .lam
+
+example : verify ([fnType,.base].map (translate .one)) [.one,.one]
+    (translate .one fnType) ((preserve evaluation typing).val.cert .one)
+    [true,true] = some [false,true] := by decide
+
+example : verify ([fnType,.base].map (translate .one)) [.one,.one]
+    (translate .one fnType) ((preserve evaluation typing).val.cert .one)
+    [false,true] = none := by decide
+
+#print axioms open_preservation
+#print axioms preserve_residual
 #print axioms Of.erases
 #print axioms Of.typed
 #print axioms Of.accepted

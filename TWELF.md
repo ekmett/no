@@ -53,9 +53,9 @@ every derivation. In particular, proving preservation conditional on E
 allows the object evaluator to be partial.
 
 [The Lean reference](formal/Stlc.lean) proves this theorem for the
-closed de Bruijn model. The function `preserve` returns the output
+de Bruijn model with a fixed signature and arbitrary typing contexts. The function `preserve` returns the output
 derivation together with the preservation proof, by structural recursion
-on the evaluation. `total_linear` proves that a closed input with one use
+on the evaluation. `total_linear` proves that an input with one use
 of each bound variable retains this property. `unique` establishes
 uniqueness of the value independently of typing. These results depend
 on exactly the constructors of the reference model. A general checker
@@ -64,9 +64,18 @@ justify the representation of binders. [Differential tests](tests/stlc.py)
 compare both LF signatures with the Lean function on six input terms and
 check the output derivation as live evidence.
 [The resource theorem](formal/StlcUsage.lean) connects each de Bruijn
-typing derivation to an explicit quantitative certificate. Its open form
-characterizes success and the residual for arbitrary budgets. Its closed
-form proves that preservation returns accepted evidence for linear input.
+typing derivation to an explicit quantitative certificate. The
+`open_preservation` theorem starts with an arbitrary list of object
+types and an arbitrary live budget. Given evaluation and a successful
+typing check, it produces a typing derivation for the result that returns
+exactly the same residual. The context uses one kind of linear block.
+Arbitrary user-defined worlds remain open.
+
+For `(λz. z) (λx. f x)` in the context `[f : base → base, y : base]`,
+evaluation produces the open closure `λx. f x`. Both typings consume
+`f` and leave `y` live. The proof uses the substitution equation
+`uses(body[v/0],i) = uses(body,i+1) + uses(body,0) * uses(v,i)`.
+A linear bound variable contributes one copy of the argument's demand.
 
 ## What runs today
 
@@ -168,8 +177,8 @@ the erased phase. For a theorem promising computational evidence, recover
 the output and check it again at its asserted grade in the requested
 context. Do not infer this property from the well-formed type of
 `pres E D D'`. [Resource correspondence](formal/Lexical.lean) is
-available for explicit core certificates. The open-world transport and
-coverage proofs remain to be developed.
+available for explicit core certificates. General world transport and coverage
+proofs remain to be developed.
 
 ## Trust boundary
 

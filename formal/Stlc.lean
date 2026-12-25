@@ -2,7 +2,7 @@ import Scope
 
 /- A de Bruijn model of examples/stlc.no. The proof family is indexed by
    derivations, so its output gives both the result typing and the tree
-   made by the three preservation clauses. The model assumes the closed
+   made by the three preservation clauses. The model assumes the fixed
    object signature below. It does not parse or translate LF files. -/
 namespace No.Stlc
 open No.Core
@@ -70,23 +70,23 @@ def Of.replace {Γ t a} (d : Of Γ t a) {Δ : Context} (σ : Nat → Term)
   | .app f x => .app (f.replace σ ok) (x.replace σ ok)
 termination_by structural d
 
-def Of.apply {a b t v} (db : Of [a] t b) (dv : Of [] v a) :
-    Of [] (subst v t) b := by
+def Of.apply {Γ a b t v} (db : Of (a::Γ) t b) (dv : Of Γ v a) :
+    Of Γ (subst v t) b := by
   unfold subst
   apply db.replace
   intro i c h
   cases i with
   | zero => simp at h; subst c; exact dv
-  | succ i => simp at h
+  | succ i => exact .hyp h
 
-inductive Pres : {m v : Term} → {a : Tp} → Eval m v → Of [] m a → Of [] v a → Prop where
+inductive Pres {Γ : Context} : {m v : Term} → {a : Tp} → Eval m v → Of Γ m a → Of Γ v a → Prop where
   | lit : Pres (.lit (n:=n)) .lit .lit
   | lam : Pres .lam (.lam d) (.lam d)
   | app : Pres e1 d1 (.lam db) → Pres e2 d2 dv → Pres e3 (db.apply dv) dw →
       Pres (.app e1 e2 e3) (.app d1 d2) dw
 
-def preserve {m v} (e : Eval m v) {a} (d : Of [] m a) :
-    {out : Of [] v a // Pres e d out} :=
+def preserve {Γ m v} (e : Eval m v) {a} (d : Of Γ m a) :
+    {out : Of Γ v a // Pres e d out} :=
   match e, d with
   | .lit, .lit => ⟨.lit, .lit⟩
   | .lam, .lam d => ⟨.lam d, .lam⟩
@@ -98,7 +98,7 @@ def preserve {m v} (e : Eval m v) {a} (d : Of [] m a) :
       ⟨dw,.app pf pv pw⟩
 termination_by structural e
 
-theorem total {m v a} (e : Eval m v) (d : Of [] m a) :
+theorem total {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
     ∃ out, Pres e d out :=
   ⟨(preserve e d).val,(preserve e d).property⟩
 
@@ -125,82 +125,113 @@ theorem no_use {t : Term} {i} (out : loose t ≤ i) : uses t i = 0 := by
     simp [uses,x out.1,y out.2]
   | _ => rfl
 
-private def Safe (σ : Nat → Term) (d : Nat) :=
-  (∀ j, j < d → σ j = .var j) ∧
-  (∀ j, d ≤ j → (∃ k, d ≤ k ∧ σ j = .var k) ∨ (Linear (σ j) ∧ loose (σ j) = 0))
+abbrev rename (ρ : Nat → Nat) := walk (fun f i => .var (f i)) liftIndex ρ
+abbrev replace (σ : Nat → Term) := walk (fun f i => f i) liftTerm σ
 
-private theorem Safe.lift {σ d} (h : Safe σ d) : Safe (liftTerm σ) (d+1) := by
-  constructor
-  · intro j hj
-    cases j with
-    | zero => rfl
-    | succ j => rw [liftTerm,h.1 j (by omega)]; rfl
-  · intro j hj
-    cases j with
-    | zero => omega
-    | succ j =>
-      rw [liftTerm]
-      rcases h.2 j (by omega) with ⟨k,lt,eq⟩ | ⟨lin,empty⟩
-      · rw [eq]
-        exact .inl ⟨k+1,by omega,rfl⟩
-      · have stable : shift (σ j) = σ j :=
-          rename_fixed (d:=0) (by intro i hi; omega) (by omega)
-        rw [stable]
-        exact .inr ⟨lin,empty⟩
+-- The count at the chosen level is pulled back by a renaming.
+-- With k=0, the chosen level is fresh and has no preimage.
+theorem rename_uses (t : Term) {ρ : Nat → Nat} {i j k : Nat}
+    (h : ∀ n, uses (.var (ρ n)) i = uses (.var n) j * k) :
+    uses (rename ρ t) i = uses t j * k := by
+  induction t generalizing ρ i j with
+  | var n => exact h n
+  | app _ _ x y => simp only [rename,walk,uses,Nat.add_mul] at *; rw [x h,y h]
+  | lam t ih =>
+    apply ih (ρ:=liftIndex ρ) (i:=i+1) (j:=j+1)
+    intro n
+    cases n with
+    | zero => simp [uses,liftIndex]
+    | succ n => simpa [uses,liftIndex] using h n
+  | _ => simp [uses,rename,walk]
 
-private theorem transform {t σ d} (h : Linear t) (ok : Safe σ d) :
-    let body := walk (fun f i => f i) liftTerm σ t
-    Linear body ∧ ∀ i, i < d → uses body i = uses t i := by
-  induction t generalizing σ d with
-  | var j =>
-    change Linear (σ j) ∧ ∀ i, i < d → uses (σ j) i = uses (.var j) i
-    by_cases younger : j < d
-    · rw [ok.1 j younger]
-      exact ⟨trivial,fun _ _ => rfl⟩
-    rcases ok.2 j (by omega) with ⟨k,lt,eq⟩ | ⟨lin,empty⟩
-    · rw [eq]
-      exact ⟨trivial,fun i hi => by simp [uses,show k ≠ i by omega,show j ≠ i by omega]⟩
-    · refine ⟨lin,?_⟩
-      intro i hi
-      rw [no_use (by omega : loose (σ j) ≤ i)]
-      simp [uses,show j ≠ i by omega]
-  | num => exact ⟨trivial,fun _ _ => rfl⟩
-  | app m n x y =>
-    obtain ⟨left,right⟩ := (show Linear m ∧ Linear n from h)
-    obtain ⟨a,ia⟩ := x left ok
-    obtain ⟨b,ib⟩ := y right ok
-    refine ⟨⟨a,b⟩,?_⟩
-    intro i hi
-    simp only [walk,uses,ia i hi,ib i hi]
-  | lam m ih =>
-    obtain ⟨body,one⟩ := (show Linear m ∧ uses m 0 = 1 from h)
-    obtain ⟨valid,counts⟩ := ih body ok.lift
-    exact ⟨⟨valid,(counts 0 (by omega)).trans one⟩,fun i hi => counts (i+1) (by omega)⟩
+theorem fresh_use (t : Term) (ρ : Nat → Nat) :
+    uses (rename (liftIndex ρ) t) 0 = uses t 0 := by
+  simpa using rename_uses t (ρ:=liftIndex ρ) (i:=0) (j:=0) (k:=1)
+    (by intro n; cases n <;> simp [uses,liftIndex])
+
+theorem shifted (t : Term) (i : Nat) : uses (shift t) (i+1) = uses t i := by
+  simpa [shift,rename] using rename_uses t (ρ:=Nat.succ) (i:=i+1) (j:=i) (k:=1)
+    (by simp [uses])
+
+theorem shift_fresh (t : Term) : uses (shift t) 0 = 0 := by
+  simpa [shift,rename] using rename_uses t (ρ:=Nat.succ) (i:=0) (j:=0) (k:=0)
+    (by simp [uses])
+
+-- Count one untouched variable j and add the demand transferred through
+-- variable k. Both are shifted when crossing another lambda.
+theorem replace_uses (t : Term) {σ : Nat → Term} {i j k n : Nat}
+    (h : ∀ x, uses (σ x) i = uses (.var x) j + uses (.var x) k * n) :
+    uses (replace σ t) i = uses t j + uses t k * n := by
+  induction t generalizing σ i j k with
+  | var x => exact h x
+  | app _ _ l r =>
+    simp only [replace,walk,uses,Nat.add_mul] at *
+    rw [l h,r h]; omega
+  | lam t ih =>
+    apply ih (σ:=liftTerm σ) (i:=i+1) (j:=j+1) (k:=k+1)
+    intro x
+    cases x with
+    | zero => simp [uses,liftTerm]
+    | succ x => simpa [uses,liftTerm,shifted] using h x
+  | _ => simp [uses,replace,walk]
+
+theorem substitution_uses (t v : Term) (i : Nat) :
+    uses (subst v t) i = uses t (i+1) + uses t 0 * uses v i := by
+  unfold subst
+  apply replace_uses
+  intro x
+  cases x <;> simp [uses]
+
+theorem renamed_linear {t} (h : Linear t) (ρ : Nat → Nat) : Linear (rename ρ t) := by
+  induction t generalizing ρ with
+  | var | num => trivial
+  | app _ _ l r => exact ⟨l h.1 _,r h.2 _⟩
+  | lam t ih => exact ⟨ih h.1 _, (fresh_use t ρ).trans h.2⟩
   | _ => contradiction
 
-theorem substitution {t v} (body : Linear t) (arg : Linear v) (closed : loose v = 0) :
-    Linear (subst v t) := by
-  apply (transform (d:=0) body _).1
-  constructor
-  · intro i hi; omega
-  · intro j _
-    cases j with
-    | zero => exact .inr ⟨arg,closed⟩
-    | succ i => exact .inl ⟨i,Nat.zero_le _,rfl⟩
+theorem replaced_linear {t σ} (h : Linear t) (ok : ∀ i, Linear (σ i)) :
+    Linear (replace σ t) := by
+  induction t generalizing σ with
+  | var i => exact ok i
+  | num => trivial
+  | app _ _ l r => exact ⟨l h.1 ok,r h.2 ok⟩
+  | lam t ih =>
+    have valid : ∀ i, Linear (liftTerm σ i) := by
+      intro i
+      cases i with
+      | zero => trivial
+      | succ i => exact renamed_linear (ok i) Nat.succ
+    have fresh : uses (replace (liftTerm σ) t) 0 = uses t 0 := by
+      simpa using replace_uses t (σ:=liftTerm σ) (i:=0) (j:=0) (k:=0) (n:=0)
+        (by intro x; cases x <;> simp [liftTerm,uses,shift_fresh])
+    exact ⟨ih h.1 valid,fresh.trans h.2⟩
+  | _ => contradiction
 
-theorem linear {m v a} {e : Eval m v} {d : Of [] m a} {out : Of [] v a}
-    (p : Pres e d out) (h : Linear m) : Linear v := by
-  induction p with
-  | lit | lam => exact h
-  | @app _ _ _ _ _ _ _ _ _ _ _ dv _ _ _ _ _ _ first second third =>
-    have df := first h.1
-    have arg := second h.2
-    exact third (substitution df.1 arg (Nat.eq_zero_of_le_zero (dv.core .one).scoped))
+theorem open_subst {t v} (body : Linear t) (arg : Linear v) : Linear (subst v t) := by
+  unfold subst
+  apply replaced_linear body
+  intro i
+  cases i with
+  | zero => exact arg
+  | succ => trivial
 
-theorem total_linear {m v a} (e : Eval m v) (d : Of [] m a) (h : Linear m) :
+theorem Eval.resources {m v} (e : Eval m v) (h : Linear m) :
+    Linear v ∧ ∀ i, uses v i = uses m i := by
+  induction e with
+  | lit | lam => exact ⟨h,fun _ => rfl⟩
+  | app _ _ _ first second third =>
+    obtain ⟨linF,func⟩ := first h.1
+    obtain ⟨linV,arg⟩ := second h.2
+    obtain ⟨result,counts⟩ := third (open_subst linF.1 linV)
+    refine ⟨result,?_⟩
+    intro i
+    rw [counts,substitution_uses,linF.2,Nat.one_mul,arg,uses,← func]
+    rfl
+
+theorem total_linear {Γ m v a} (e : Eval m v) (d : Of Γ m a) (h : Linear m) :
     ∃ out, Pres e d out ∧ Linear v := by
   obtain ⟨out,p⟩ := total e d
-  exact ⟨out,p,linear p h⟩
+  exact ⟨out,p,(e.resources h).1⟩
 
 -- Determinism concerns the result syntax, independently of typing.
 theorem unique {m v w} (e : Eval m v) (other : Eval m w) : v = w := by
@@ -217,6 +248,7 @@ theorem unique {m v w} (e : Eval m v) (other : Eval m w) : v = w := by
 #print axioms unique
 #print axioms total_linear
 #print axioms total
-#print axioms substitution
-#print axioms linear
+#print axioms substitution_uses
+#print axioms open_subst
+#print axioms Eval.resources
 end No.Stlc
