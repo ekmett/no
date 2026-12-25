@@ -346,9 +346,20 @@ private theorem eval_reads {n : Nat} {b : Array Int} {x : Expr} (ok : x.Scoped n
     have right := hr ok.2 fun i hi => agree i (List.mem_append_right _ hi)
     simp [Expr.eval,left,right]
 
-theorem assemble_statement (scope : q.Scoped) (nonempty : keys q (partition q) ≠ [])
-    (valid : ∀ k ∈ keys q (partition q), Statement (part q (partition q) k) (rows k)) :
-    Statement q (assemble q (partition q) rows) := by
+-- A solver may coarsen the source partition. Only the alias and
+-- operand ownership conditions matter for the assembly proof.
+structure Independent (q : Query) (d : Partition) : Prop where
+  aliases : ∀ {i arg}, q.args[i]? = some arg → d.owner i = d.owner arg.origin
+  ports : ∀ {t i}, t ∈ q.atoms → i ∈ Components.ports q t → d.owner i = d.tag t
+  tags : ∀ t ∈ q.atoms, d.tag t ∈ keys q d
+
+theorem independent (scope : q.Scoped) (nonempty : keys q (partition q) ≠ []) :
+    Independent q (partition q) :=
+  ⟨owner_origin scope,port_owner scope,fun t _ => tag_mem nonempty t⟩
+
+theorem assemble_by {d} (scope : q.Scoped) (isolated : Independent q d)
+    (valid : ∀ k ∈ keys q d, Statement (part q d k) (rows k)) :
+    Statement q (assemble q d rows) := by
   refine ⟨by simp [assemble],?_,?_⟩
   · intro pair mem
     obtain ⟨i,hit⟩ := Array.mem_iff_getElem?.mp mem
@@ -361,20 +372,20 @@ theorem assemble_statement (scope : q.Scoped) (nonempty : keys q (partition q) �
     obtain ⟨_,actual,_⟩ := scope.origin _ (Array.mem_of_getElem? slot)
     refine ⟨sign,?_,literal⟩
     rw [assemble_read valid (Array.getElem?_eq_some_iff.mp actual).choose,
-      ← owner_origin scope slot]
+      ← isolated.aliases slot]
     exact link
   intro t hit
-  have row := valid _ (tag_mem nonempty t)
+  have row := valid _ (isolated.tags t hit)
   have holds := row.2.2 t (Array.mem_filter.mpr ⟨hit,beq_iff_eq.mpr rfl⟩)
   have agree (i : Nat) (read : i ∈ reads t.left ++ reads t.right) (bound : i < q.args.size) :
-      (assemble q (partition q) rows)[i]? = (rows ((partition q).tag t))[i]? := by
+      (assemble q d rows)[i]? = (rows (d.tag t))[i]? := by
     have slot := Array.getElem?_eq_getElem bound
     cases pin : q.args[i].value with
     | none =>
       have live : q.args[i].origin ∈ ports q t := by
         rw [ports_eq]
         exact List.mem_filterMap.mpr ⟨i,read,by simp [origin,slot,free,pin]⟩
-      rw [assemble_read valid bound,owner_origin scope slot,port_owner scope hit live]
+      rw [assemble_read valid bound,isolated.aliases slot,isolated.ports hit live]
     | some z =>
       rw [assemble_read valid bound,fixed_read (valid _ (key_mem bound)) slot pin,
         fixed_read row slot pin]
@@ -382,6 +393,11 @@ theorem assemble_statement (scope : q.Scoped) (nonempty : keys q (partition q) �
   rw [Atom.holds,eval_reads l (fun i hi => agree i (List.mem_append_left _ hi)),
     eval_reads r (fun i hi => agree i (List.mem_append_right _ hi))]
   exact holds
+
+theorem assemble_statement (scope : q.Scoped) (nonempty : keys q (partition q) ≠ [])
+    (valid : ∀ k ∈ keys q (partition q), Statement (part q (partition q) k) (rows k)) :
+    Statement q (assemble q (partition q) rows) :=
+  assemble_by scope (independent scope nonempty) valid
 
 -- Conversely, restricting one accepted assignment to each part and
 -- reading back its own positions reproduces that very assignment.
@@ -400,6 +416,7 @@ theorem assembly_iff (scope : q.Scoped) (nonempty : keys q (partition q) ≠ [])
 
 #print axioms assembly_iff
 #print axioms assemble_read
+#print axioms assemble_by
 #print axioms assemble_statement
 #print axioms keys_nodup
 #print axioms port_owner

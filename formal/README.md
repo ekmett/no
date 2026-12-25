@@ -2692,6 +2692,31 @@ Claim and proof elaboration, checking and repeated-variable conversion
 use supplied visits. Proving their agreement with Rust and extending
 the fixed shape to arbitrary proof terms remain open.
 
+#### Combining independent replay costs
+
+[ReplayBudget.lean](ReplayBudget.lean) separates the ordered replay
+cost into fixed work and a list of charges on original slots.
+A literal may be visited repeatedly at different sites. Each such visit
+depends on one slot. Every hidden input contributes its magnitude width.
+
+Vary one independent class at a time against the same reference row.
+If that row costs `b` and the local maxima cost `m₁, …, mₙ`, the
+joint maximum costs `b + ∑ᵢ (mᵢ − b)`. Every class can keep its
+reference value, so ties contribute zero. `maximum` proves the formula
+and constructs a legal row attaining the maximum. The assembly proof
+requires aliases to share an owner and the unpinned operands of each
+atom to share its assigned class. Fixed arguments retain their values.
+
+[ReplayProbes.lean](ReplayProbes.lean) computes those maxima using
+one-dimensional sign and decimal profiles. `from_roots` requires
+a necessary enclosure of the source rows by the supplied affine views
+and checks the actual probe replays. `admitted` proves that all legal
+rows pass exactly when the joint maximum is strictly below the budget.
+These results use the fixed visit model above. Applying them to other
+evidence requires a corresponding derivation of its charge structure.
+
+#### Ordering and displaying checked answers
+
 [SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
 iterator](../src/decoder/answers.rs) with the sparse rank deck.
 `rank_step` identifies the removed rank and the entire remaining array.
@@ -3361,6 +3386,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ComputedLine.compact, first_rank and published](ComputedLine.lean) | A checked visible pivot fixes hidden inputs. Signed digit profiles suffice under the stated reader correspondence. | [Computed affine line](#one-affine-class-in-source-order) |
 | [No.AnswerPhases.shared, key_trace and key_value](AnswerPhases.lean) | Shared definitions and repeated result uses receive separate charges. Reverse key reads restore every declared argument. | [Source key visits](../src/core/lf.rs) |
 | [No.ComputedReplay.recovered, correspondence and paid_eq](ComputedReplay.lean) | The interpreter checks every input against its source use and preserves the full paid prefix within each profile. | [Answer phases](../tests/bench/answer_trace.rs) |
+| [No.ReplayBudget.additive, reference and maximum](ReplayBudget.lean) | One-class trials against a shared reference determine the exact charge of the assembled source witness. | [Independent replay costs](#combining-independent-replay-costs) |
+| [No.ReplayBudget.from_roots, joint and admitted](ReplayProbes.lean) | Legal-rank probes produce an attaining witness and decide strict budget admission for the fixed reader. | [Original positions](SourceComponents.lean) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
 | [No.AnswerKey.division, decimal_eq and write_eq](AnswerDecimal.lean) | Decimal division preserves each limb and remainder bound. Rendering uses the recovered values and original implicit positions. | [Answer rendering](../src/decoder/answers.rs) |

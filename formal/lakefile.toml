@@ -377,6 +377,8 @@ roots = [
   "ComputedLine",
   "AnswerPhases",
   "ComputedReplay",
+  "ReplayBudget",
+  "ReplayProbes",
   "SwapRemove",
   "BitTape",
   "SlotBits",
