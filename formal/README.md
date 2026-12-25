@@ -134,6 +134,25 @@ demand occurs in the budget. A failed check yields a concrete assignment.
 This result concerns one demand constraint built from addition, scaling
 and additive choice. Dependent typing and search still use concrete grades.
 
+### Preservation of object-language typing
+
+[Stlc.lean](Stlc.lean) models the three evaluation and three
+preservation rules in the [ordinary](../examples/stlc.no) and
+[linear](../examples/linear-stlc.no) examples. Its structurally recursive
+`preserve` computes the output derivation for every closed input typing
+and matching call-by-value evaluation. `total_linear` also preserves one
+occurrence per bound variable, using a closed-value substitution theorem.
+`unique` proves determinism of evaluation even on untyped terms.
+These claims assume a supplied evaluation. The proof uses explicit
+de Bruijn syntax and does not establish adequacy of the higher-order
+encoding, world checking or a general totality algorithm.
+
+[Six generated inputs](StlcCases.lean) exercise this function against
+both example signatures. [The comparison](../tests/stlc.py) checks the
+evaluation and preservation clause trees, replays each certificate and
+checks the result derivation independently as live evidence. Run
+`python3 tests/stlc.py target/release/no`.
+
 ### Natural quantification
 
 [Index.lean](Index.lean) gives natural expressions their own de Bruijn
@@ -339,6 +358,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |
+| [No.Stlc.total, total_linear and unique](Stlc.lean) | Derivation-directed preservation in the closed STLC model and determinism of evaluation. | [Language semantics](../TWELF.md) |
 | [No.Skew.lookup_iff and capture](Skew.lean) | Skew-tree lookup agrees with a flat environment and quotation increases the index by the number of intervening binders. The model abstracts arena allocation and uses mathematical sizes. | [NbE environments](../src/nbe.rs) |
 | [No.Core.preserve and recheck](Preservation.lean) | An ungraded certificate retains its type through finite sequences of principal reductions under all term constructors. | [Object checker](Checker.lean) |
 | [No.Multiplicity.specializes and compose_iff](Multiplicity.lean) | Successful universal checks specialize at every assignment. Composition scales its input grade by the two argument grades. | [Concrete instances](../tests/multiplicity.py) |

@@ -52,6 +52,18 @@ of these checks an instance. Neither checks that the clauses cover
 every derivation. In particular, proving preservation conditional on E
 allows the object evaluator to be partial.
 
+[The Lean reference](formal/Stlc.lean) proves this theorem for the
+closed de Bruijn model. The function `preserve` returns the output
+derivation together with the preservation proof, by structural recursion
+on the evaluation. `total_linear` proves that a closed input with one use
+of each bound variable retains this property. `unique` establishes
+uniqueness of the value independently of typing. These results depend
+on exactly the constructors of the reference model. A general checker
+must recover the same case analysis from a user's LF signature and
+justify the representation of binders. [Differential tests](tests/stlc.py)
+compare both LF signatures with the Lean function on six input terms and
+check the output derivation as live evidence.
+
 ## What runs today
 
 [LF resolution](src/relational.rs) carries one substitution across

@@ -36,6 +36,7 @@ jobs:
           python3 tests/usage.py target/release/no
           python3 tests/conversion.py target/release/no
           python3 tests/multiplicity.py target/release/no
+          python3 tests/stlc.py target/release/no
       - name: Compare the compiled Lean record checker with replay
         run: |
           (cd formal && lake build no-check)

@@ -40,6 +40,16 @@ impl Elab<'_> {
         if let (Num(m), Num(n)) = (self.k.node(x), self.k.node(y)) {
             return Ok(m.same(n));
         }
+        // Under an LF binder the parameter itself is rigid. A constructor
+        // cannot become that local by solving other indices. Without this
+        // clash test, a later failure could recursively try every object
+        // constructor as the typing derivation for a fresh variable.
+        match (self.k.node(x), self.k.node(y)) {
+            (Var(i), Var(j)) => return Ok(i == j),
+            (Var(_), _) if self.k.rigid_head(y).is_some() => return Ok(false),
+            (_, Var(_)) if self.k.rigid_head(x).is_some() => return Ok(false),
+            _ => (),
+        }
         if let (Some(a), Some(b)) = (self.k.rigid_head(x), self.k.rigid_head(y)) {
             if a != b {
                 return Ok(false);
