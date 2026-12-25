@@ -152,6 +152,8 @@ roots = [
   "FusedSweep",
   "SlotSweep",
   "SlotPeak",
+  "FreeList",
+  "FieldAllocation",
   "ExactSweep",
   "PlanSchedule",
   "RecordLimbs",

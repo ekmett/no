@@ -95,6 +95,17 @@ private theorem room {c x before after} (step : reserve c x after = some before)
   rw [eq,keep] at through
   exact (Option.some.inj (Option.some.inj through)).symm
 
+theorem overlap_start {g gs live r} (h : layout g = some r) :
+    overlap (g::gs) 0 live =
+      (fun i => i ∈ g.reads ++ live ∧ i ∈ g.reads ++ gs.flatMap reads) := by
+  funext i
+  simp [overlap,liveAt,reads,h]
+
+theorem overlap_cons {g gs prior k} :
+    overlap (g::gs) (k+1) prior = overlap gs k (reads g ++ prior) := by
+  funext i
+  simp [overlap,liveAt,or_left_comm]
+
 private theorem bound {c o slots j gs seen live k}
     (ok : validate c ((timeline slots j gs seen live).map access) = some o)
     (sub : ∀ i ∈ live, i ∈ seen)
@@ -113,28 +124,24 @@ private theorem bound {c o slots j gs seen live k}
       obtain ⟨after,rest,act⟩ := Option.bind_eq_some_iff.mp ok
       apply room act (owner_size rest)
       intro i uses
-      simp only [overlap,liveAt,List.take_succ_cons,List.take_zero,List.flatMap_cons,List.flatMap_nil,
-        List.append_nil,List.drop_zero] at uses
-      rw [show reads g = g.reads by simp [reads,h]] at uses
+      rw [overlap_start h] at uses
       rcases List.mem_append.mp uses.2 with here|later
       · exact .inl here
       exact .inr (owner rest (extend sub _) _ uses.1 later)
     | succ k =>
+      rw [overlap_cons]
       rw [List.getElem?_cons_succ] at active
       cases h : layout g with
       | none =>
         rw [h] at ok
         have next := ih ok (fun k hk => Std.HashSet.mem_insertMany_of_mem (sub k hk)) active
-        simpa [Fits,overlap,liveAt,reads,h] using next
+        simpa [reads,h] using next
       | some r =>
         rw [h] at ok
         simp only [List.map_cons,validate,List.foldrM_cons] at ok
         obtain ⟨after,rest,act⟩ := Option.bind_eq_some_iff.mp ok
         have next := ih rest (extend sub _) active
-        have same : overlap (g :: gs) (k+1) live = overlap gs k (g.reads ++ live) := by
-          funext i
-          simp [overlap,liveAt,reads,h,or_left_comm]
-        rw [same]; exact next
+        simpa [reads,h] using next
 
 theorem Fits.count {slot peak demand} {xs : List Nat} (fit : Fits slot peak demand)
     (distinct : xs.Nodup) (used : ∀ i ∈ xs, demand i) :
@@ -194,6 +201,129 @@ theorem fits {p c k} (safe : SlotSweep.check p c = true)
   obtain ⟨_,ok,_⟩ := (Option.any_eq_true ..).mp (Bool.and_eq_true_iff.mp safe).2
   exact bound ok (by simp) active
 
+-- An occupied slot was either set by this row, or untouched by all
+-- of its writes. Repeated reads of one wire can set the same slot.
+private theorem written {c : Colors} {xs : List Nat} {close : Nat → Bool}
+    {o : Owners} {k i : Nat}
+    (hit : (xs.foldl (fun a j => a.setIfInBounds (c.slot j)
+      (if close j then none else some j)) o)[k]? = some (some i)) :
+    (c.slot i = k ∧ i ∈ xs ∧ close i = false) ∨
+    (o[k]? = some (some i) ∧ ∀ j ∈ xs, c.slot j ≠ k) := by
+  induction xs generalizing o with
+  | nil => exact .inr ⟨hit,by simp⟩
+  | cons j xs ih =>
+    rw [List.foldl_cons] at hit
+    rcases ih hit with ⟨pos,mem,kept⟩ | ⟨old,apart⟩
+    · exact .inl ⟨pos,List.mem_cons_of_mem _ mem,kept⟩
+    rw [Array.getElem?_setIfInBounds] at old
+    by_cases eq : c.slot j = k
+    · rw [if_pos eq] at old
+      split at old
+      · cases keep : close j <;> simp [keep] at old
+        subst j
+        exact .inl ⟨eq,List.mem_cons_self,keep⟩
+      · contradiction
+    · exact .inr ⟨by simpa [eq] using old,List.forall_mem_cons.mpr ⟨eq,apart⟩⟩
+
+-- At a cut, every remaining owner was read earlier and will be read
+-- again. A comparison changes definition selection but has no reads
+-- in this timeline.
+private def crossing (c : Colors) (prior future : List Nat) (o : Owners) :=
+  ∀ k i, o[k]? = some (some i) → c.slot i = k ∧ i ∈ prior ∧ i ∈ future
+
+private theorem reserve_of_fits {c : Colors} {x : Access} {live future : List Nat}
+    {after : Owners} (size : after.size = c.peak)
+    (prev : crossing c (x.reads ++ live) future after)
+    (release : ∀ i ∈ x.reads, x.close i = false → i ∈ live)
+    (fits : Fits c.slot c.peak (fun i => i ∈ x.reads ++ live ∧ i ∈ x.reads ++ future)) :
+    ∃ before, reserve c x after = some before ∧ crossing c live (x.reads ++ future) before := by
+  have here (i) (hi : i ∈ x.reads) : i ∈ x.reads ++ live ∧ i ∈ x.reads ++ future :=
+    ⟨List.mem_append_left _ hi,List.mem_append_left _ hi⟩
+  have ready (i) (hi : i ∈ x.reads) :
+      (after[c.slot i]? = some none ∨ after[c.slot i]? = some (some i)) ∧
+      ∀ j ∈ x.reads, c.slot i ≠ c.slot j ∨ i = j := by
+    obtain ⟨bound,unique⟩ := fits i (here i hi)
+    refine ⟨?_,fun j hj => if eq : c.slot i = c.slot j then
+      .inr (unique j (here j hj) eq) else .inl eq⟩
+    have lim : c.slot i < after.size := by rwa [size]
+    cases hit : after[c.slot i] with
+    | none => exact .inl (by rw [Array.getElem?_eq_getElem lim,hit])
+    | some j =>
+      have found : after[c.slot i]? = some (some j) := by rw [Array.getElem?_eq_getElem lim,hit]
+      obtain ⟨pos,prior,later⟩ := prev _ _ found
+      have same := unique j ⟨prior,List.mem_append_right _ later⟩ pos.symm
+      exact .inr (same.symm ▸ found)
+  simp only [reserve,guard,List.all_eq_true,Bool.and_eq_true,Bool.or_eq_true,
+    beq_iff_eq,bne_iff_ne,if_pos ready]
+  refine ⟨_,rfl,?_⟩
+  intro k i hit
+  rcases written (c := c) (close := x.close) (xs := x.reads) (o := after) hit with
+    ⟨pos,mem,active⟩ | ⟨old,apart⟩
+  · exact ⟨pos,release _ mem active,List.mem_append_left _ mem⟩
+  obtain ⟨pos,prior,later⟩ := prev _ _ old
+  exact ⟨pos,(List.mem_append.mp prior).resolve_left fun h => apart i h pos,
+    List.mem_append_right _ later⟩
+
+private theorem validate_of_fits {c : Colors} {gs : List Gate} (slots j seen live)
+    (fits : ∀ k, (gs[k]?.bind layout).isSome = true → Fits c.slot c.peak (overlap gs k live)) :
+    ∃ o, validate c ((timeline slots j gs seen live).map access) = some o ∧
+      crossing c live (gs.flatMap reads) o := by
+  induction gs generalizing seen live with
+  | nil =>
+    refine ⟨_,rfl,?_⟩
+    intro k i hit
+    rw [Array.getElem?_replicate] at hit
+    split at hit <;> cases hit
+  | cons g gs ih =>
+    have tail : ∀ k, (gs[k]?.bind layout).isSome = true →
+        Fits c.slot c.peak (overlap gs k (reads g ++ live)) := by
+      intro k active
+      have h := fits (k+1) active
+      rwa [overlap_cons] at h
+    obtain ⟨o,ok,through⟩ := ih (seen.insertMany g.reads) _ tail
+    rw [timeline,List.flatMap_cons]
+    cases h : layout g with
+    | none =>
+      simp [reads,h] at ok through ⊢
+      exact ⟨o,ok,through⟩
+    | some r =>
+      have all := fits 0 (by simp [h])
+      rw [overlap_start h] at all
+      simp [reads,h] at ok through
+      have head := reserve_of_fits
+        (x := access (event j g r (Boundary.select .affine slots seen g)
+          (Boundary.select .opening slots seen g) live))
+        (live := live) (future := gs.flatMap reads) (owner_size ok) through
+      obtain ⟨before,step,cross⟩ := head (by
+        intro i hi keep
+        by_cases missing : i ∈ live
+        · exact missing
+        change i ∈ g.reads at hi
+        simp [access,event,hi,missing] at keep
+        grind) all
+      refine ⟨before,?_,by simpa [reads,h,access,event] using cross⟩
+      simp only [List.map_cons,validate,List.foldrM_cons]
+      unfold validate at ok
+      rw [ok]
+      exact step
+
+-- The checked coloring criterion is also sufficient. At the beginning
+-- the prefix is empty, so no owner can survive the reverse traversal.
+theorem check_of_fits {p : Record.Plan} {c : Colors} (peak : c.peak ≤ p.slots.length)
+    (size : c.slots.size = p.slots.length)
+    (fits : ∀ k, (p.gates[k]?.bind layout).isSome = true →
+      Fits c.slot c.peak (overlap p.gates k [])) :
+    SlotSweep.check p c = true := by
+  obtain ⟨o,valid,cross⟩ := validate_of_fits p.slots.toArray .x ∅ [] fits
+  refine Bool.and_eq_true_iff.mpr ⟨by simp [peak,size],
+    (Option.any_eq_true ..).mpr ⟨o,valid,Array.all_eq_true.mpr ?_⟩⟩
+  intro k hk
+  cases hit : o[k] with
+  | none => rfl
+  | some i =>
+    have bad := (cross k i (by rw [Array.getElem?_eq_getElem hk,hit])).2.1
+    contradiction
+
 theorem minimum {p c w} (claimed : optimal p c w = true) :
     SlotSweep.check p c = true ∧ ∀ d, SlotSweep.check p d = true → c.peak ≤ d.peak := by
   apply least claimed
@@ -214,7 +344,10 @@ theorem run {F : Type} [Lean.Grind.Field F] {p c w d j} {ts : List (Event × F)}
   exact ⟨x.trans y.symm,by simpa only [left,right,Array.size_replicate] using least d other⟩
 
 #print axioms lower
+#print axioms overlap_start
+#print axioms overlap_cons
 #print axioms fits
+#print axioms check_of_fits
 #print axioms minimum
 #print axioms run
 end No.SlotPeak

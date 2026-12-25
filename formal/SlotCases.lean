@@ -1,6 +1,7 @@
 import ForwardSweep
 import SparseSweep
 import ExactAllocation
+import FieldAllocation
 import RecordBytes
 import PlanText
 
@@ -8,6 +9,19 @@ import PlanText
    sweep tests use arbitrary weights and wire values. The storage theorem
    is independent of the validity of either endpoint as a record. -/
 open No No.SlotSweep No.ResidualSweep
+
+-- Rust leaves the u16 sentinel on wires with no arithmetic uses.
+-- Compare the actual slot numbers only on an unpermuted allocation.
+private def sameSlots (p : Record.Plan) (rust : Colors) :=
+  let c := FieldAllocation.allocate p
+  c.peak == rust.peak &&
+    c.slots.map (fun k => if k == c.peak then 65535 else k) == rust.slots
+
+private def sameFirst (p : Record.Plan) (first : Array Nat) : Bool := Id.run do
+  let mut expected := Array.replicate p.slots.length 65535
+  for (row,k) in (FieldAllocation.rows p).zipIdx do
+    for i in row.births do expected := expected.setIfInBounds i k
+  return expected == first
 
 private def exercise (p : Record.Plan) (c : Colors) (first : Array Nat) : Bool := Id.run do
   let gates := p.gates.zipIdx.filter (fun (g,_) => (Wiring.layout g).isSome)
@@ -38,7 +52,7 @@ private def forward (p : Record.Plan) (scratch : Colors) (data xs : List Nat)
     (params : String) (claim : Option SlotPeak.Witness) : Bool := Id.run do
   let some (a :: b :: peak :: slots) := (params.splitOn " ").mapM String.toNat? | return false
   let field := Colors.mk peak slots.toArray
-  if !SlotPeak.optimal p field claim then return false
+  if !sameSlots p field || !SlotPeak.optimal p field claim then return false
   let cast := fun i : Nat => (i : Rat)
   let digest : ForwardSweep.Digest (List Nat) := ⟨[],fun h i => i::h,fun h => h == xs.reverse⟩
   for (mode,count) in [(Mode.expanded,a),(.residual,b)] do
@@ -142,7 +156,7 @@ private def compact (p : Record.Plan) (input : String) : Option (List Nat) := do
 private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes live : String)
     (claim : Option SlotPeak.Witness) : Bool :=
   Id.run do
-    if !SlotPeak.optimal p c claim then return false
+    if !sameSlots p c || !SlotPeak.optimal p c claim then return false
     let some prev := compact p old | return false
     let some now := compact p new | return false
     let some (q :: scratch) := (writes.splitOn " ").mapM String.toNat? | return false
@@ -174,7 +188,7 @@ def main : IO Unit := do
     let some slots := wires.mapM String.toNat? | throw (IO.userError "bad slots")
     let some peak := bound.toNat? | throw (IO.userError "bad peak")
     let c := Colors.mk peak slots.toArray
-    let field := ["accept","reject","suboptimal","invalid_witness"].contains verdict
+    let field := ["accept","renamed","reject","suboptimal","invalid_witness"].contains verdict
     if (field || verdict == "sparse") && !extra.isEmpty then
       throw (IO.userError "unexpected integer witness")
     let body := if field then rest else rest.drop (if verdict == "sparse" then 4 else 1)
@@ -186,7 +200,8 @@ def main : IO Unit := do
       let ok := SlotSweep.check p c
       let accepted := SlotPeak.optimal p c claim
       let correct := match verdict,claim with
-        | "accept",_ => accepted
+        | "accept",_ => accepted && sameSlots p c && sameFirst p first.toArray
+        | "renamed",_ => accepted
         | "reject",_ => !ok
         | "suboptimal",some w => ok && !accepted && SlotPeak.witness p w && w.wires.length < c.peak
         | "invalid_witness",some w => ok && !accepted && !SlotPeak.witness p w

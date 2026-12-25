@@ -128,7 +128,7 @@ fn cases(out: &mut String, src: &str, conflicts: &[(usize, usize)], invalid: &[&
         for slot in renamed.iter_mut().filter(|s| **s != super::NONE) {
             *slot = (peak - 1) as u16 - *slot;
         }
-        emit("accept", peak, &renamed, &claim);
+        emit("renamed", peak, &renamed, &claim);
         emit("suboptimal", peak + 1, &colors, &claim);
         for bad in invalid {
             emit("invalid_witness", peak, &colors, bad);
@@ -542,7 +542,7 @@ fn sparse_cases(out: &mut String) {
 }
 
 #[test]
-#[ignore = "requires lake build ForwardSweep SparseSweep SlotPeak ExactAllocation RecordBytes in formal"]
+#[ignore = "requires lake build ForwardSweep SparseSweep FieldAllocation RecordBytes in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,
@@ -553,6 +553,19 @@ fn check_physical_sweeps() {
         "NO-NAT-1 16\nv\nv\nv\nv\nadd 0 0 1\neq 2 2\nmul 0 3 3\n",
         &[(0, 2), (0, 1), (0, 3)],
         &[],
+    );
+    // Comparison-only reads bracket the arithmetic uses of 0. The
+    // repeated operand opens once. At the third ring row three new
+    // wires arrive together while 3 still owns its slot.
+    let mixed = "NO-NAT-1 16\nv\nv\nv\nv\nv\nv\nv\n\
+        lt 0 1\nadd 0 0 2\nmul 0 2 3\nadd 4 5 6\neq 3 6\nne 3 0\n";
+    cases(&mut input, mixed, &[(0, 2), (3, 4), (4, 6)], &[]);
+    exact_case(
+        &mut input,
+        mixed,
+        "$boundary 1 2 0 2",
+        true,
+        &[(2, 3), (3, 6)],
     );
     // Each ring row touches just one distinct wire. At gate 4 all four
     // intervals overlap. Gate 5 is a comparison inside all four intervals.

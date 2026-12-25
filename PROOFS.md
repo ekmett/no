@@ -1225,8 +1225,11 @@ integer scratch.
 
 The [allocator test](proof/src/tape/slot_tests.rs) sends Rust's actual
 slot indices, peak, first uses and overlap witness to
-[Lean](formal/SlotCases.lean). Every observed Rust allocation in this
-suite matched its lower bound. One plan needs four slots even though
+[Lean](formal/SlotCases.lean). The [field allocator](formal/FieldAllocation.lean)
+uses the same [free list](formal/FreeList.lean) as integer scratch.
+Both reserve all new slots before retiring any old ones. Field lifetimes
+are determined by arithmetic rows alone. The bridge checks every first
+use and slot number as well as the peak. One plan needs four slots even though
 each ring gate mentions a single distinct wire. Permuting those colors
 preserves the certificate. Deliberately adding a fifth slot still
 passes the safety check but loses the minimum claim. The witness is test
@@ -1272,7 +1275,7 @@ in the selected modulus. Cases include slot reuse, repeated operands,
 omitted rows and distinct integer squares with equal projections.
 
 ```sh
-(cd formal && lake build ForwardSweep SparseSweep SlotPeak ExactAllocation RecordBytes)
+(cd formal && lake build ForwardSweep SparseSweep FieldAllocation RecordBytes)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```

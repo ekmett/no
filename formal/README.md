@@ -1559,6 +1559,21 @@ Both the sparse update and column extraction use this fold. The full
 current pass and the shorter previous pass share the same ownership
 proof. The previous buffer tracks only omitted affine destinations.
 
+[FreeList.lean](FreeList.lean) implements one allocator for the field
+and integer passes. It assigns every wire starting at an event before
+retiring any wire at its final observation. The order of first occurrences
+within a row fixes the order of allocation and release. Live and free
+addresses partition the allocated range. Each increase in the peak
+therefore witnesses a simultaneous demand for that many slots.
+
+[FieldAllocation.lean](FieldAllocation.lean) starts each wire on its
+first arithmetic row. A single row can introduce three wires, and a
+repeated operand starts once. A comparison that emits no row advances
+the gate index without changing ownership. For every decoded plan the
+generated slots pass the reverse ownership check and use the minimum
+storage for this row order. The bridge checks the first-use indices,
+unused sentinels and slot vector against Rust.
+
 [SlotPeak.lean](SlotPeak.lean) checks a lower bound separately from the
 safety of a coloring. Each wire in a witness has a ring read on each
 side of the same gate, with both sides inclusive. Every checked coloring
@@ -1630,11 +1645,8 @@ returns an operand's slot once. A word whose last gate has passed
 still occupies its slot until publication, and a later comparison
 can extend its lifetime beyond publication.
 
-Live slots and free slots partition the allocated range at each event.
-With no free slot, the new destination and every old occupant overlap.
-Hence the allocator passes the ownership check and its peak equals the
-maximum number of overlapping lifetimes. The peak is zero exactly when
-the plan has no generated destinations. The proof relates retirement
+The same free-list proof gives exact scratch its minimum size, with
+zero slots exactly when the plan has no generated destinations. The proof relates retirement
 at the final observation to Rust's last gate and publication cursor.
 The Rust test also compares every resulting slot, including the order
 of reuse after several operands retire together.
@@ -1895,7 +1907,9 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ExactSweep.resident](ExactSweep.lean) and [No.ExactPeak.minimum and replay](ExactPeak.lean) | Simultaneously needed reconstructed words bound exact scratch. A matching checked allocation is minimal and preserves both success and rejection. | [Integer allocator tests](../proof/src/tape/slot_tests.rs) |
 | [No.ExactSweep.replay_iff, position and prepared](ExactSweep.lean) | Checked scratch reuse preserves exact integer acceptance and declaration order. Filtering the emitted vector and reserving zero and one gives the same ordered field rows. | [Compact integer replay](../proof/src/tape/boundary.rs) and [prepared projection](../proof/src/opening/prepared.rs) |
 | [No.SlotSweep.refinement, fused_value and fused_eq](SlotSweep.lean) | A checked coloring yields cleared physical adjoints and the correct weighted column. The fused pass covers both layouts and agrees with the two-pass residual opening. | [Allocator comparison](../proof/src/tape/slot_tests.rs) and [Lean driver](SlotCases.lean) |
-| [No.SlotPeak.lower, minimum and run](SlotPeak.lean) | The overlap certificate bounds storage for any assignment respecting these lifetimes. A matching checked coloring uses the smallest physical adjoint array and preserves the opening. | [Field allocator tests](../proof/src/tape/slot_tests.rs) |
+| [No.FreeList.allocated and lower](FreeList.lean) | Simultaneous arrivals precede retirement. The peak equals the largest closed overlap for either pass. | [Slot comparison](SlotCases.lean) |
+| [No.FieldAllocation.arrivals, departures, checked and minimum](FieldAllocation.lean) | The first and last arithmetic reads give a minimum field coloring accepted by the reverse checker. | [Rust allocation](../proof/src/tape.rs) and [checks](../proof/src/tape/slot_tests.rs) |
+| [No.SlotPeak.lower, check_of_fits, minimum and run](SlotPeak.lean) | The overlap certificate bounds storage for any assignment respecting these lifetimes. A matching checked coloring uses the smallest physical adjoint array and preserves the opening. | [Field allocator tests](../proof/src/tape/slot_tests.rs) |
 | [No.Boundary.product_permutation and changed_count](ChangeCount.lean) | Compact product outputs and fresh product events agree up to permutation and count the same integer changes. | [Product suffix](../proof/src/tape/changes.rs) |
 | [No.CurrentSweep.frame, captured and columns](CurrentSweep.lean) | Filling compact inputs at first use and computing affine results in physical slots gives the accepted live reads and the selected column in either layout. | [Current tape](../proof/src/tape.rs) and [live comparison](SlotCases.lean) |
 | [No.SparseSweep.prefix_replay, cursor and checked](SparseSweep.lean) | Checked compact inputs yield the exact old affine prefix and a single log whose reverse consumption clears all adjoints and gives the weighted current column in either layout. | [Scratch and product comparison](../proof/src/tape/slot_tests.rs) |
