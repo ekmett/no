@@ -1954,6 +1954,34 @@ input `−1` without a census of the `2^241 + 1` keys. This path checks
 unbounded integer statements. Arbitrary extra admission predicates,
 machine rank limits and LF replay budgets remain separate obligations.
 
+#### Replay at sign changes
+
+[SignEnvelope.lean](SignEnvelope.lean) assumes the caller provides
+accurate input metadata, an evidence-shape eligibility test and an
+isolated checker returning the typed key and complete charge. For
+each certified region, test its low endpoint and the first nonnegative
+position of every rising argument in range. Coincident positions
+require one check. At any other position, the latest preceding test
+has all the same nonnegative slots and possibly more. This includes
+the private arguments, even when the public signs stay constant.
+
+The replay assumption is explicit. Removing widenings must preserve
+a successful check at the corresponding key and cannot increase the
+charge. Under that assumption `checks_iff` covers every issued row.
+For example, with public `(x,2−x)` and private `x−1`, the most expensive
+sign pattern can occur strictly inside the interval. A fixed shape
+with a base charge and nonnegative widening costs satisfies the
+assumption by `additive`.
+
+Failed preparation means ordinary traversal before drawing. Preparation
+requires the direct certificate, a nonempty count within the rank
+limit and successful checks strictly below the replay budget. It
+excludes `%inputs` because each serialized digit incurs an extra tick.
+`first_rank` checks the selected row through key extraction and agrees
+with the same draw from the sorted answers. This is a conditional
+specification. The Rust reader's eligibility and cost behavior still
+require separate justification.
+
 ### Executable term checker
 
 The same binary accepts `NO-TERM-1` and the corresponding instruction
@@ -2446,6 +2474,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DrawCursor.advance_future](DrawSemantics.lean) and [No.AffineCover.Sampler.checked, first_draw and recovered](AffineCursor.lean) | The affine cursor preserves each remaining displayed answer and recovers the exact source row at a hit. | [Overlapping alternatives](#ranking-one-correlated-group) and [signed openings](ProbeOpening.lean) |
 | [No.AffineCover.Numeric.select_eq and rank_iff](NumericLanes.lean) and [Sampler.computed_order and dense_iff](NumericCursor.lean) | Interleaved affine lanes support numeric rank and selection. Reordering preserves the recovered private row. | [Numeric order](#numeric-order-across-affine-lanes) |
 | [No.SpanCheck.check_iff](SpanCheck.lean), [No.SpanRows.validates_ok](SpanRows.lean) and [No.AffineCover.Dense.issued and source_at](DenseLanes.lean) | A verified formula supplies an original private assignment at every certified answer rank, including the interior of each run. | [Coverage and lookup](#certifying-a-completion-at-every-rank) |
+| [No.SignEnvelope.envelope, checks_iff and first_rank](SignEnvelope.lean) | Testing the sign breakpoints suffices for an eligible monotone checker, including the public key read. | [Replay at sign changes](#replay-at-sign-changes) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |

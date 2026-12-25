@@ -323,9 +323,10 @@ offsets without enumerating their integer ranges. [Reindexing the cursor](formal
 preserves the private witness and puts candidates in numeric tuple order.
 [Checked row formulas](formal/DenseLanes.lean) can certify an original
 private completion for every candidate rank. An endpoint proposal
-must pass every guard on its entire interval. The next step for Rust
-is to validate such a certificate against LF scalar declarations and
-bound the cost of replay before sampling correlated signed fields.
+must pass every guard on its entire interval. A [conditional replay bound](formal/SignEnvelope.lean)
+tests sign changes of public and private fields. Connect the evidence
+shape and charge hypotheses to the actual LF checker before using
+the bound for correlated signed fields in Rust.
 
 Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
 distinguishes a resident object from a verified opening. In
