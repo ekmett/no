@@ -1,0 +1,65 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import cases
+import solve
+
+
+class Latency(unittest.TestCase):
+    def test_cases(self):
+        catalog = cases.corpus()
+        self.assertNotEqual(catalog["fib12"].program, catalog["recursive12"].program)
+        self.assertEqual(catalog["fib12"].answers, catalog["recursive12"].answers)
+        self.assertGreater(len(catalog["choices"].answers), 1)
+
+    def test_integrity(self):
+        # A valid prefix must never give a truncated or failed process a time.
+        case = cases.Case("", "", ("a", "b"))
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "emit.py"
+
+            def observe(source, warmups=0, timeout=5):
+                script.write_text(source)
+                return solve.observe(sys.executable, script, case, warmups, timeout)
+
+            for output in ("a", "b"):
+                self.assertIn("first_ms", observe(f"print('{output}')"))
+            for source in ("print('wrong')", "print('a', end='')", "print('a'); print('b')",
+                           "print('a'); raise SystemExit(2)"):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    observe(source)
+            row = observe("import os; os.write(1, b'a\\nb\\n')", warmups=1)
+            self.assertIsNone(row["warm_ms"])
+            self.assertEqual(row["warm_answers"], 0)
+            with self.assertRaises(TimeoutError):
+                observe("import time; print('a', flush=True); time.sleep(60)", timeout=0.1)
+
+    def test_cli(self):
+        binary = os.environ.get("NO", cases.ROOT / "target/release/no")
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "timings.json"
+            cmd = [sys.executable, str(Path(solve.__file__)), "--no", binary,
+                   "--baseline", binary, "--samples", "2", "--warmups", "1",
+                   "--json", report]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(report.read_text())
+            self.assertIsNone(data["error"])
+            for run in data["backends"].values():
+                self.assertEqual(run["cases"].keys(), cases.corpus().keys())
+                for row in run["cases"].values():
+                    self.assertEqual(len(row["first_ms"]), 2)
+                    self.assertTrue(all(a <= b for a, b in zip(row["first_ms"], row["total_ms"])))
+                    for ms, count in zip(row["warm_ms"], row["warm_answers"]):
+                        self.assertEqual(ms is None, count == 0)
+                        if count:
+                            self.assertGreater(ms, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

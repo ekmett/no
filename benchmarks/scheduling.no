@@ -1,0 +1,14 @@
+%use lists.
+
+# Assign each job to worker 1 or 2 in deadline order. Jobs contain
+# [duration on 1, duration on 2, latest finish]. A and B are elapsed times.
+assign : list (list nat) -> nat -> nat -> list nat -> type.
+ready : assign [] A B [].
+worker1 :
+  lt (add A T) (add D 1) ->
+  assign Jobs (add A T) B Tail ->
+  assign [[T,U,D] | Jobs] A B [1 | Tail].
+worker2 :
+  lt (add B U) (add D 1) ->
+  assign Jobs A (add B U) Tail ->
+  assign [[T,U,D] | Jobs] A B [2 | Tail].

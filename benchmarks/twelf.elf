@@ -1,0 +1,22 @@
+unary : type.
+z : unary.
+s : unary -> unary.
+sequence : type.
+nil : sequence.
+cons : unary -> sequence -> sequence.
+
+app : sequence -> sequence -> sequence -> type.
+app_nil : app nil Ys Ys.
+app_cons : app (cons X Xs) Ys (cons X Zs)
+            <- app Xs Ys Zs.
+
+rev : sequence -> sequence -> type.
+rev_nil : rev nil nil.
+rev_cons : rev (cons X Xs) Zs
+            <- rev Xs Ys
+            <- app Ys (cons X nil) Zs.
+
+prefix : sequence -> sequence -> sequence -> type.
+prefixI : prefix Zs Rs Ys
+           <- app Xs Ys Zs
+           <- rev Xs Rs.

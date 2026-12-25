@@ -1,0 +1,98 @@
+# Solver latency
+
+Start with the time to a correct first answer. Run from the checkout with
+Python 3.10 or later. The default suite uses only the standard library and No.
+
+```sh
+cargo build --locked --release --bin no
+python3 benchmarks/solve.py --json timings.json
+python3 benchmarks/test_solve.py
+```
+
+For a quick check, run
+
+```sh
+python3 benchmarks/solve.py --samples 3 --warmups 1 \
+  --case scalar17 --case backtrack --case fib12 --case total32 --case nonsquare
+```
+
+For a paired comparison, keep both release executables unchanged and select
+an available Linux CPU. Leave the reader a separate CPU if possible.
+
+```sh
+python3 benchmarks/solve.py --no target/release/no --baseline /path/to/earlier/no \
+  --cpu 2 --samples 31 --warmups 3 --json pair.json --markdown pair.md
+```
+
+Both executables see the same inputs. Their order alternates each round.
+Ratios divide the candidate median by the corresponding baseline median.
+A value above one means the candidate took longer. Inspect raw samples for
+outliers and repeat on a quiet machine before attributing a small difference
+to a change. Use separate filenames for independent runs. Set `NO` to test
+an executable outside the default build directory.
+
+## Reading a result
+
+The No driver records wall time with `perf_counter_ns`. Defaults are seven
+measured rounds after two warmups. On Linux, the driver pins each No child
+immediately after launch to the lowest available CPU unless given `--cpu`.
+Startup can begin on the reader's CPU. On other systems omit `--cpu`.
+
+* **First** runs from process launch through the read containing the first
+  complete line. It includes loading the source, LF elaboration, JIT,
+  solving and printing. The OS file cache may already be warm.
+* **Total** extends that same measurement through successful exit.
+* **Warm** measures another process with repeated queries. Parsing and JIT
+  happen once. Each query starts a fresh search with its own budget and heap.
+  The program, kernel and number pool are shared. Each sample times one
+  block after the requested number of warmup blocks, divided by the number
+  of observed answers. This includes rendering and pipe delivery.
+  The cheap cases use blocks of multiple queries to reduce timing noise.
+
+Every output line, including warmups, must be a valid result. An extra or
+missing line, wrong answer, process error, exhausted budget or timeout
+fails the run. The default timeout is 30 seconds per No invocation. If the
+reader receives some measured lines with the last warmup, they still undergo
+validation but only later answers contribute to the interval. A fully
+coalesced block records `null` and suppresses the affected warm median and
+ratio. JSON records the method, version, input and binary hashes, block
+sizes, timed answer counts and individual times in milliseconds.
+
+## Workloads
+
+| Cases | Task |
+| --- | --- |
+| `scalar17`, `list17` | Recover 64 digits of the same Sudoku using scalar or nested list judgments. |
+| `scalar80`, `list80` | Recover only the first digit. |
+| `scalar81`, `list81` | Check the complete supplied board. |
+| `append`, `reverse`, `backtrack` | Append two eight-element lists, reverse one through repeated append, or search for the prefix whose reverse matches seven supplied elements. |
+| `square`, `nonsquare` | Find the natural square root of 144 or establish that 145 has none. |
+| `fib12`, `recursive12` | Compute 144 using the same recurrence. Reversing two disjoint base clauses currently skips the matrix-power optimization. |
+| `total32`, `choices` | Sum 1 through 32 recursively or return any valid first permutation under constraints. |
+
+The Sudoku, list and square queries use ordinary typed LF judgments. Successful
+answers include reconstruction and checking in the normal No executable.
+Fibonacci, total and permutation choices use legacy `%rule` queries.
+No case requests proof export, a cryptographic proof or proof verification.
+
+Request `--case append32`, `--case reverse32`, `--case revfail32` or
+`--case reverse64` explicitly for larger lists. The failure control asks
+whether a non-palindrome reverses to itself. Run the largest case separately
+to expose resource limits. A failed check produces no successful timing.
+
+## Optional references
+
+With [Twelf](twelf.elf) installed, use
+
+```sh
+TWELF_SERVER=/path/to/twelf-server python3 benchmarks/solve.py \
+  --compare twelf --case append --case reverse --case backtrack --json twelf.json
+```
+
+Twelf measures startup, signature loading and a first server reply. Warm
+requests include parsing the query and printing the substitution. See
+[the zkFOL adapter](zkfol/README.md) for its prebuilt environment and
+`--compare zkfol`. Its first time covers opening a query and obtaining an
+answer inside an existing VM. Its warm time covers the first answer on an
+already opened query. Both adapters run separately from the No pairs.
+Consult their JSON metadata before comparing these different boundaries.

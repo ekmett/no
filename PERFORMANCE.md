@@ -1,5 +1,8 @@
 # Arithmetic replay and field transforms
 
+For first-answer latency and paired solver measurements, see the
+[solver benchmarks](benchmarks/README.md).
+
 The choice depends on representation and the number of escaped values.
 For the 254-bit runtime fields in this experiment, reuse the exact words
 when they fit. Replay the arithmetic when reducing large integers dominates.
