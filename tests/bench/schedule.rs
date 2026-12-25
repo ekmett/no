@@ -7,7 +7,13 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 
-fn observed(source: &str, entry: &str) -> Result<(String, String), String> {
+struct Snapshot {
+    frozen: String,
+    plan: String,
+    query: Option<String>,
+}
+
+fn observed(source: &str, entry: &str) -> Result<Snapshot, String> {
     let (parser, mut k) = Modules::default()
         .checked(1_000_000)?
         .projection(source, None)?;
@@ -45,8 +51,18 @@ fn observed(source: &str, entry: &str) -> Result<(String, String), String> {
         graph.root(&mut k, id)?;
     }
 
-    let schedule = coverage::schedule(&mut k, &name)?;
-    Ok((format!("{header}\n\n{}", graph.text), schedule))
+    let query = match parser.program.queries.as_slice() {
+        [q] if q.setup.is_empty() => Some(format!(
+            "query {}",
+            crate::anf::term(q.pattern(), q.root, k.pool())
+        )),
+        _ => None,
+    };
+    Ok(Snapshot {
+        frozen: format!("{header}\n\n{}", graph.text),
+        plan: coverage::schedule(&mut k, &name)?,
+        query,
+    })
 }
 
 fn variants(
@@ -55,10 +71,18 @@ fn variants(
     entry: &str,
     edits: &[(&str, &str)],
 ) -> Result<(), String> {
-    let (base, schedule) = observed(source, entry)?;
+    let Snapshot {
+        frozen: base,
+        plan: schedule,
+        ..
+    } = observed(source, entry)?;
     write!(input, "yes\n{base}\n{schedule}\n").unwrap();
     for &(from, to) in edits {
-        let (actual, typed) = observed(&source.replace(from, to), entry)?;
+        let Snapshot {
+            frozen: actual,
+            plan: typed,
+            ..
+        } = observed(&source.replace(from, to), entry)?;
         assert_ne!(typed, schedule);
         assert_ne!(actual, base);
         write!(input, "yes\n{actual}\n{typed}\nno\n{base}\n{typed}\n").unwrap();
@@ -70,20 +94,22 @@ fn variants(
 #[ignore = "compare checked indexed declarations and schedule rows with Lean"]
 fn checked_schedules() -> Result<(), String> {
     let source = include_str!("../../examples/lamp-echo.no");
+    let explicit = (
+        "echoStep : {0 n : depth} ->",
+        "echoStep : pi (0 n : depth).",
+    );
+    let across = (
+        "{0 t : lamp n} ->\n  pulse x p y ->",
+        "pulse x p y ->\n  {0 t : lamp n} ->",
+    );
     let mut input = String::new();
     variants(
         &mut input,
         source,
         "echo",
         &[
-            (
-                "echoStep : {0 n : depth} ->",
-                "echoStep : pi (0 n : depth).",
-            ),
-            (
-                "{0 t : lamp n} ->\n  pulse x p y ->",
-                "pulse x p y ->\n  {0 t : lamp n} ->",
-            ),
+            explicit,
+            across,
             ("pulse y p t -> echo", "pulse x p t -> echo"),
             ("echo stop green red.", "echo stop green blue."),
             ("echoGreen", "echoMint"),
@@ -126,10 +152,93 @@ fn checked_schedules() -> Result<(), String> {
         .replace("leaf : color ->", "leaf : {w x : color} ->")
         .replace("leaf x", "leaf {x}")
         .replace("leaf y", "leaf {y}");
-    let (original, _) = observed(zip, "zip")?;
-    let (actual, typed) = observed(&hidden, "zip")?;
+    let original = observed(zip, "zip")?.frozen;
+    let Snapshot {
+        frozen: actual,
+        plan: typed,
+        ..
+    } = observed(&hidden, "zip")?;
     write!(input, "yes\n{actual}\n{typed}\nno\n{original}\n{typed}\n").unwrap();
 
+    // The same witness uses neither pulseRed nor pulseGreen. Their
+    // declaration order is visible only in the whole frozen source.
+    let swapped = source.replace(
+        "pulseRed : pulse red stop green.\npulseGreen : pulse green stop blue.",
+        "pulseGreen : pulse green stop blue.\npulseRed : pulse red stop green.",
+    );
+    let gap = source.replace(across.0, across.1);
+    let named = source.replace(explicit.0, explicit.1);
+    let same = source.replace(usual, &format!("{usual}\nechoLater : echo stop red blue."));
+    // This source permits the same concrete result via a wildcard.
+    // Its compiled graph differs only in the original query annotation.
+    let loose = source.replace("(cover (cover green))", "(cover (cover _))");
+    let sources = [source, &swapped, &gap, &named, &same, &loose];
+    let mut cases = Vec::new();
+    for src in sources {
+        let case = observed(src, "echo")?;
+        write!(input, "issue\n{}\n{}\n", case.frozen, case.plan).unwrap();
+        cases.push(case);
+    }
+    let text = lean(&input, false);
+    let proofs: Vec<_> = text.lines().collect();
+    assert_eq!(proofs.len(), sources.len());
+    let mut graphs = Vec::new();
+    for (src, proof) in sources.into_iter().zip(&proofs) {
+        graphs.push(compile(src, proof)?);
+    }
+    let [base, reordered, shifted, visible, duplicate, wildcard] = cases.as_slice() else {
+        unreachable!()
+    };
+    let [dag, swapped_dag, shifted_dag, visible_dag, duplicate_dag, wildcard_dag] =
+        graphs.as_slice()
+    else {
+        unreachable!()
+    };
+    assert_eq!(dag, swapped_dag);
+    assert_ne!(base.frozen, reordered.frozen);
+    assert_ne!(base.query, wildcard.query);
+    assert_eq!(base.frozen, wildcard.frozen);
+    assert_eq!(base.plan, wildcard.plan);
+    let mut replay = String::new();
+    let mut pair = |expect: &str, snapshot: &Snapshot, plan: &str, graph: &str| {
+        let query = snapshot.query.as_ref().unwrap();
+        write!(
+            replay,
+            "{expect}\n{}\n{plan}\n{query}\n\n{graph}\n",
+            snapshot.frozen
+        )
+        .unwrap();
+    };
+    for (case, graph) in cases.iter().zip(&graphs) {
+        pair("yes", case, &case.plan, graph);
+    }
+    pair("no", reordered, &base.plan, dag);
+    for (other, wrong) in [
+        (shifted, shifted_dag),
+        (visible, visible_dag),
+        (wildcard, wildcard_dag),
+    ] {
+        assert_ne!(dag, wrong);
+        pair("no", base, &base.plan, wrong);
+        pair("no", other, &other.plan, dag);
+    }
+    // Both proofs check against the same source and have the same
+    // answer. Only the first eligible clause may occur in the graph.
+    let later = compile(&same, &proofs[0].replace("echoRed", "echoLater"))?;
+    assert_ne!(&later, duplicate_dag);
+    pair("no", duplicate, &duplicate.plan, &later);
+    assert!(lean(&replay, true).is_empty());
+    Ok(())
+}
+
+fn compile(source: &str, proof: &str) -> Result<String, String> {
+    let mut claim = Modules::default().statement(source, 1_000_000)?;
+    let graph = claim.compile_proof(proof)?;
+    assert_eq!(claim.replay(&graph)?, 1);
+    Ok(graph)
+}
+
+fn lean(input: &str, replay: bool) -> String {
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))
         .args([
@@ -140,6 +249,7 @@ fn checked_schedules() -> Result<(), String> {
             "--run",
             "ScheduleSourceCases.lean",
         ])
+        .args(replay.then_some("replay"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -153,8 +263,5 @@ fn checked_schedules() -> Result<(), String> {
     let output = child.wait_with_output().unwrap();
     let proof = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{proof}");
-    let mut claim = Modules::default().statement(source, 1_000_000)?;
-    let graph = claim.compile_proof(&proof)?;
-    assert_eq!(claim.replay(&graph)?, 1);
-    Ok(())
+    proof
 }

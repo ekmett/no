@@ -861,8 +861,20 @@ actual product and application edges, converting each parameter level
 to a de Bruijn index at its use. Thus an intervening premise still takes
 a slot. `Source.first` locates the chosen clause in the source order.
 `Source.certified` ties the printed certificate to the same declarations.
-The law sends the lamp-echo certificate back through Rust graph
-compilation and replay.
+
+[ScheduleReplay.lean](formal/ScheduleReplay.lean) follows the actual
+claim and proof roots of the graph compiled by Rust. The graph uses its
+own addresses. At each recursive premise, `ordered_calls` retains the
+selected rule's position in its family and in the full declaration list.
+It checks the complete telescope at both addresses. `linked` connects
+the resulting execution to the printed certificate and the original
+query annotation supplied by the Rust checker.
+
+Swapping `pulseRed` and `pulseGreen` leaves the example's proof graph
+byte-for-byte unchanged because it uses neither rule. The full declaration
+prefix still detects a stale schedule. Conversely, two eligible rules may
+give the same answer. Both proofs can pass LF replay, but the ordered
+check accepts only the proof using the first eligible rule.
 
 This comparison covers first-order schedules with empty worlds and
 ordinary opaque declarations. It trusts Rust elaboration, freezing,

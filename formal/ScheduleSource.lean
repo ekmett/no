@@ -74,7 +74,7 @@ def resolve (g : Rows) (names : List String) (depth : Nat) : Subject → Option 
 def Constant (g : Rows) (name : String) (i : Nat) :=
   ∃ t, t < i ∧ g[i]? = some s!"const {name} {t}"
 
-private theorem named_ok {g label e} (hit : named g label = some e) :
+theorem named_ok {g label e} (hit : named g label = some e) :
     e.ty < e.slot ∧ g[e.slot]? = some s!"const {label} {e.ty}" := by
   unfold named at hit
   have name : e.label = label := by simpa using List.find?_some hit
@@ -89,7 +89,7 @@ private theorem address_ok {g row i} (ok : address g row = some i) :
 def Edge (g : Rows) (i f x : Nat) :=
   f < i ∧ x < i ∧ g[i]? = some s!"app {f} {x}"
 
-private theorem app_ok {g f x i} (ok : application g f x = some i) : Edge g i f x := by
+theorem app_ok {g f x i} (ok : application g f x = some i) : Edge g i f x := by
   simp [application,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨h,l,r⟩ := ok
   exact ⟨l,r,address_ok h⟩
@@ -101,7 +101,7 @@ inductive Pattern (g : Rows) (ns : List String) (n : Nat) : P → Nat → Prop w
   | app : Pattern g ns n f j → Pattern g ns n x k → Edge g i j k →
       Pattern g ns n (.app f x) i
 
-private theorem pattern_ok {g ns depth p i} (ok : patternAt g ns depth p = some i) :
+theorem pattern_ok {g ns depth p i} (ok : patternAt g ns depth p = some i) :
     Pattern g ns depth p i := by
   induction p generalizing i with
   | var j =>
@@ -223,7 +223,8 @@ theorem Reads.slot {g ns target n t bs} (ok : Reads g ns target n t bs)
 
 def Found (g : Rows) (ns : List String) (label : String) (fields : List Field)
     (target : Subject) :=
-  ∃ i t, t < i ∧ g[i]? = some s!"const {label} {t}" ∧ Reads g ns target 0 t fields
+  ∃ i t, named g label = some ⟨label,i,t⟩ ∧ t < i ∧
+    g[i]? = some s!"const {label} {t}" ∧ Reads g ns target 0 t fields
 
 private def agrees (g : Rows) (ns : List String) (label : String) (fields : List Field)
     (target : Subject) :=
@@ -234,7 +235,8 @@ private theorem found {g ns label fields target} (ok : agrees g ns label fields 
   rw [agrees,Option.any_eq_true] at ok
   obtain ⟨e,hit,body⟩ := ok
   obtain ⟨lt,atSlot⟩ := named_ok hit
-  exact ⟨_,_,lt,atSlot,walked body⟩
+  have name : e.label = label := by simpa using List.find?_some hit
+  exact ⟨_,_,by simpa only [← name] using hit,lt,atSlot,walked body⟩
 
 def parameter (p : Parameter) : Field :=
   ⟨if p.hidden then .hidden else .visible,p.grade,.pattern p.domain⟩
@@ -268,7 +270,7 @@ private theorem mapped {α β} {xs : List α} {ys : List β} {f : α → Option 
 theorem Rule.slot {g d q r} (linked : Rule g d q r)
     {i : Nat} {s} (hit : r.slots[i]? = some s) :
     ∃ b, field d r (s,i) = some b ∧ At g d.names i b := by
-  obtain ⟨fs,read,_,_,_,_,body⟩ := linked
+  obtain ⟨fs,read,_,_,_,_,_,body⟩ := linked
   obtain ⟨b,expected,actual⟩ := mapped read
     (show r.slots.zipIdx[i]? = some (s,i) by simp [hit])
   exact ⟨b,expected,by simpa using body.slot actual⟩
