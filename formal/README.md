@@ -1911,6 +1911,33 @@ The first two admitted keys are `(1,0)` and `(1,2)` with inputs `−1`
 and `1`. `dense_iff` proves that the raw ranks index the sorted admitted
 list at every position exactly when every candidate survives.
 
+#### Certifying a completion at every rank
+
+[DenseLanes.lean](DenseLanes.lean) takes decoded integer queries with
+their visibility masks. For each original branch it probes the two
+endpoints, then tries to interpolate an integer affine function for
+each argument, including hidden ones. [SpanRows.lean](SpanRows.lean)
+checks all aliases, pins, natural ranges, displayed coordinates and
+source comparisons. [SpanCheck.lean](SpanCheck.lean) decides each
+constant, linear or quadratic comparison throughout the interval.
+For example, `(x − 2)² ≠ 0` succeeds at both ends of `[0,4]` but fails
+at two. A nonintegral slope or unsupported product cannot certify a row.
+
+The checker merges the branches that passed. Their keys form a subset
+of the original candidates. Equality of the two distinct key counts
+therefore proves full coverage. Duplicate branches cannot compensate
+for missing keys. A failed proposal can be harmless if another valid
+clause covers its entire range. `issued` recovers the original branch,
+representative and full witness at the sorted answer rank. An
+inconclusive coverage test retains the original private probe. The
+empty deck has its own result.
+
+For the parsed query `p (int_add X 1) (sub 7 X)`, constrain the first
+field to `[−2^240, 2^240]`. The middle rank gives `(0,8)` and hidden
+input `−1` without a census of the `2^241 + 1` keys. This path checks
+unbounded integer statements. Arbitrary extra admission predicates,
+machine rank limits and LF replay budgets remain separate obligations.
+
 ### Executable term checker
 
 The same binary accepts `NO-TERM-1` and the corresponding instruction
@@ -2401,6 +2428,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DrawCursor.next_add, accounted, retry and outcome](DrawCursor.lean) | Global row fuel composes across pauses. A checker error keeps the exact pending cursor and a retry consumes no new slot choice. | [Rust cursor](../src/solver/ambient.rs) and [trace comparison](CursorCases.lean) |
 | [No.DrawCursor.advance_future](DrawSemantics.lean) and [No.AffineCover.Sampler.checked, first_draw and recovered](AffineCursor.lean) | The affine cursor preserves each remaining displayed answer and recovers the exact source row at a hit. | [Overlapping alternatives](#ranking-one-correlated-group) and [signed openings](ProbeOpening.lean) |
 | [No.AffineCover.Numeric.select_eq and rank_iff](NumericLanes.lean) and [Sampler.computed_order and dense_iff](NumericCursor.lean) | Interleaved affine lanes support numeric rank and selection. Reordering preserves the recovered private row. | [Numeric order](#numeric-order-across-affine-lanes) |
+| [No.SpanCheck.check_iff](SpanCheck.lean), [No.SpanRows.validates_ok](SpanRows.lean) and [No.AffineCover.Dense.issued and source_at](DenseLanes.lean) | A verified formula supplies an original private assignment at every certified answer rank, including the interior of each run. | [Coverage and lookup](#certifying-a-completion-at-every-rank) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
