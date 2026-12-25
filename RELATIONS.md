@@ -3022,9 +3022,23 @@ the same seeds should give the same intervals, assignments and evidence.
 Saving steps can let a cached run finish within a smaller watchdog budget.
 The [propagation database](src/db.rs) also reuses work after divergence.
 For permutation groups of at most 64 cells, a cell query reports a bitset
-of the values still possible in this group. It records both the revision
-checked and the last revision in which this bitset changed. A bound edit
-that leaves the bitset unchanged preserves the old change revision.
+of the values still possible in this group. The key is the resolved wire
+and group size. On the first read in a revision, [the projection](src/integer_domain.rs)
+clips the explicit interval to `1..=size` and clears excluded bits in
+one pass. The database keeps just the mask and its checked and changed
+revisions. In `--trace-draws`, `backdated` counts recomputations that
+preserve the old change revision, including identical inputs. First reads
+of new keys and repeated reads within one revision do not count.
+
+In cached decoding, an `all_distinct` list can precede the permutation
+that bounds its cells. The solver registers each wire in order and waits
+until it has collected the bounds to expand the occupied values. Only
+explicit endpoints inside `1..=64` justify dropping exclusions outside
+that range. Other wires sharing the list receive every exclusion. These
+bounded cells already have a finite window or a contradiction before
+the decoder can reach the paid arithmetic fallback. Ordinary depth-first
+search and cold decoding still expand the lists immediately.
+
 A group query reads cells until every unoccupied value has at least two
 supports. At that point no suffix can introduce a hidden single. On
 replay, the same occupied values, the same prefix of cell identities
@@ -3042,6 +3056,9 @@ the skipped groups reappear in another order. A consumer could preserve
 its change revision exactly when this action stays equal. Rust currently
 timestamps the masks.
 
+The Lean projection proves the interval and exclusion calculation,
+including clipping signed bounds to machine indices. It assumes the
+pool's sign, equality and index operations represent the supplied integers.
 The Lean scan updates two 64-bit words. One records which values have
 appeared. The other records unoccupied values with fewer than two
 supports. [The mask invariant](formal/DynamicReplay.lean) gives the same

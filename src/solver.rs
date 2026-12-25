@@ -1358,6 +1358,50 @@ impl State {
 // sparse but visited in heap order, preserving the tie break for decoding.
 type Domains = BTreeMap<Id, Domain>;
 
+enum Collection {
+    Dfs,
+    Direct,
+    Cached,
+}
+
+struct Exclusions {
+    free: Vec<Id>,
+    used: Vec<Word>,
+}
+
+impl Exclusions {
+    // The same occupied list excludes values on every free wire. Copy
+    // it intact for any wire without explicit bounds inside 1..=64.
+    // Then filter once for all remaining wires, before expanding it.
+    fn apply(mut self, bounds: &mut Domains) {
+        self.free.retain(|id| {
+            let d = bounds.get_mut(id).unwrap();
+            if let Some((lo, hi)) = d.endpoints() {
+                if lo.index_value().is_some_and(|x| x >= 1)
+                    && hi.index_value().is_some_and(|x| x <= 64)
+                {
+                    return true;
+                }
+            }
+            d.exclude(&self.used);
+            false
+        });
+        if !self.free.is_empty() {
+            self.used
+                .retain(|v| v.index_value().is_some_and(|x| (1..=64).contains(&x)));
+            for id in self.free {
+                bounds.get_mut(&id).unwrap().exclude(&self.used);
+            }
+        }
+    }
+}
+
+enum Cells<'a> {
+    Permutation(Id),
+    Distinct,
+    Deferred(&'a mut Vec<Exclusions>),
+}
+
 struct Permutation {
     goal: Id,
     free: Vec<Id>,
@@ -1489,7 +1533,7 @@ impl Constraints {
         }
     }
 
-    fn cells(&mut self, s: &State, p: &mut Pool, goal: Id, xs: &[Id], permutation: bool) {
+    fn cells(&mut self, s: &State, p: &mut Pool, xs: &[Id], kind: Cells<'_>) {
         let mut free = Vec::new();
         let mut used = Vec::new();
         for &id in xs {
@@ -1500,33 +1544,46 @@ impl Constraints {
             }
         }
         for &id in &free {
+            // Register each wire in order, including for the writer check
+            // in definition. Only copying the excluded values can wait.
             let d = self.bounds.entry(id).or_default();
-            if permutation {
-                d.lower(p, one());
-                d.upper(p, Word::small(xs.len()));
+            match kind {
+                Cells::Permutation(_) => {
+                    d.lower(p, one());
+                    d.upper(p, Word::small(xs.len()));
+                    d.exclude(&used);
+                }
+                Cells::Distinct => d.exclude(&used),
+                Cells::Deferred(_) => (),
             }
-            d.exclude(&used);
         }
-        if permutation && used.len() + free.len() == xs.len() {
-            // cells() has checked every occupied value against 1..=size.
-            self.groups.push(Permutation {
-                goal,
-                free,
-                used: used.into_iter().map(|v| v.index_value().unwrap()).collect(),
-                size: xs.len(),
-            });
+        match kind {
+            Cells::Permutation(goal) if used.len() + free.len() == xs.len() => {
+                // State::cells checked every occupied value against 1..=size.
+                self.groups.push(Permutation {
+                    goal,
+                    free,
+                    used: used.into_iter().map(|v| v.index_value().unwrap()).collect(),
+                    size: xs.len(),
+                });
+            }
+            Cells::Deferred(batches) if !free.is_empty() && !used.is_empty() => {
+                batches.push(Exclusions { free, used })
+            }
+            _ => (),
         }
     }
 
     fn collect(s: &State, p: &mut Pool, prog: &Program) -> Self {
-        Self::collect_for(s, p, prog, false)
+        Self::collect_for(s, p, prog, Collection::Direct)
     }
 
-    fn collect_for(s: &State, p: &mut Pool, prog: &Program, dfs: bool) -> Self {
+    fn collect_for(s: &State, p: &mut Pool, prog: &Program, mode: Collection) -> Self {
         let mut constraints = Self {
-            products: dfs.then(residues::Shape::default),
+            products: matches!(mode, Collection::Dfs).then(residues::Shape::default),
             ..Self::default()
         };
+        let mut distinct = Vec::new();
         for (at, &job) in s.delayed.iter().enumerate() {
             let Goal::Run(i) = job else { continue };
             let (name, a) = match &s.heap[s.get(i)] {
@@ -1582,14 +1639,27 @@ impl Constraints {
                         }
                     }
                 }
-                ("$cells", xs) => constraints.cells(s, p, i, xs, true),
+                ("$cells", xs) => constraints.cells(s, p, xs, Cells::Permutation(i)),
                 (builtin::ALL_DISTINCT, &[xs]) | (builtin::PERMUTATION, &[_, xs]) => {
                     if let List::Ready(cells) = s.list(xs) {
-                        constraints.cells(s, p, i, &cells, op == builtin::PERMUTATION);
+                        let kind = if op == builtin::PERMUTATION {
+                            Cells::Permutation(i)
+                        } else if matches!(mode, Collection::Cached) {
+                            Cells::Deferred(&mut distinct)
+                        } else {
+                            Cells::Distinct
+                        };
+                        constraints.cells(s, p, &cells, kind);
                     }
                 }
                 _ => (),
             }
+        }
+        // An all_distinct may precede the permutation that bounds its cells.
+        // An explicit window in 1..=64 guarantees a finite decoder choice
+        // (or failure) before reaching the paid arithmetic fallback.
+        for batch in distinct {
+            batch.apply(&mut constraints.bounds);
         }
         constraints
     }
@@ -1675,7 +1745,14 @@ impl State {
         db: Option<&mut db::Db>,
         left: &mut usize,
     ) -> Step {
-        let mut c = Constraints::collect_for(self, p, prog, !decoded);
+        let mode = if !decoded {
+            Collection::Dfs
+        } else if db.is_some() {
+            Collection::Cached
+        } else {
+            Collection::Direct
+        };
+        let mut c = Constraints::collect_for(self, p, prog, mode);
         if c.bounds.values().any(|d| d.empty(p)) {
             return Step::Fail;
         }

@@ -1084,7 +1084,14 @@ later : pi (0 x y : int).
     # Both changed wires are read through repeated ports of a saved clause term.
     nested=("%rule a : bit 0. %rule b : bit 1. "
             "%rule c : bit X -> bit Y -> X != Y -> p (f X Y X Y X). %query all p _.")
-    for src in (program,filtered,duplicated,nested,"%query all nth _ [7,3,8] _.",
+    # The permutations share B and C. The same exclusion batch can
+    # discard 65 for A, but X must still skip it after a restart.
+    groups=("%rule r : "+"all_distinct [1,65,A,X] -> "*8+
+            "permutation 3 [A,B,C] -> permutation 3 [C,B,D] -> "
+            "between 64 66 X -> p A B C D X. %query all p _ _ _ _ _.")
+    assert sorted(run(groups))==sorted(f"p {a} {b} {c} {a} {x}"
+        for a,b,c in itertools.permutations((1,2,3)) if a!=1 for x in (64,66))
+    for src in (program,filtered,duplicated,nested,groups,"%query all nth _ [7,3,8] _.",
                 "%rule pairs : between 1 5 A -> between 1 7 B -> A != B -> p A B. %query all p _ _."):
         for mode in (["--draw"],["--luby","2","--adaptive","--mutate"],["--bit-depth","9"]):
             assert run(src,*mode)==run(src,*mode,"--cold")

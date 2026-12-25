@@ -1,11 +1,12 @@
 //! Incremental hidden-single queries, scoped to a single relational run.
 //! A cell's answer is its domain restricted to the values this group can
 //! observe. Editing a redundant bound leaves the change revision intact.
-use super::{Domain, Domains, Id, Pool, Word};
+#[cfg(test)]
+use super::Word;
+use super::{Domain, Domains, Id, Pool};
 use std::collections::HashMap;
 
 struct Cell {
-    input: Domain,
     allowed: u64,
     verified: usize,
     changed: usize,
@@ -45,38 +46,26 @@ impl Db {
             self.groups.clear();
         }
     }
-    fn cell(&mut self, id: Id, size: usize, domain: &Domain, p: &Pool) -> usize {
+    // Every group in this revision reads the same bounds. The first
+    // observation of (id, size) in a later revision compares masks only.
+    fn cell(&mut self, id: Id, size: usize, domain: &Domain, p: &Pool) -> &Cell {
         let now = self.revision;
-        let key = (id, size);
-        if let Some(old) = self.cells.get_mut(&key) {
-            if old.verified == now || old.input == *domain {
-                old.verified = now;
-                return old.changed;
-            }
-        }
-        let mut allowed = 0;
-        for v in 1..=size {
-            if domain.allows(p, Word::small(v)) {
-                allowed |= flag(v);
-            }
-        }
-        let changed = match self.cells.get(&key) {
-            Some(old) if old.allowed == allowed => {
+        let cell = self.cells.entry((id, size)).or_insert_with(|| Cell {
+            allowed: domain.support_mask(p, size),
+            verified: now,
+            changed: now,
+        });
+        if cell.verified != now {
+            let allowed = domain.support_mask(p, size);
+            if cell.allowed == allowed {
                 self.backdated += 1;
-                old.changed
+            } else {
+                cell.allowed = allowed;
+                cell.changed = now;
             }
-            _ => now,
-        };
-        self.cells.insert(
-            key,
-            Cell {
-                input: domain.clone(),
-                allowed,
-                verified: now,
-                changed,
-            },
-        );
-        changed
+            cell.verified = now;
+        }
+        cell
     }
     pub fn support(
         &mut self,
@@ -102,7 +91,7 @@ impl Db {
                 && free.starts_with(&old.reads)
                 && free[..n].iter().all(|&id| {
                     validated += 1;
-                    self.cell(id, size, &bounds[&id], p) <= since
+                    self.cell(id, size, &bounds[&id], p).changed <= since
                 })
             {
                 self.hits += 1;
@@ -119,10 +108,11 @@ impl Db {
             if pending == 0 {
                 break;
             }
-            if count >= validated {
-                self.cell(id, size, &bounds[&id], p);
-            }
-            let mask = self.cells[&(id, size)].allowed;
+            let mask = if count < validated {
+                self.cells[&(id, size)].allowed
+            } else {
+                self.cell(id, size, &bounds[&id], p).allowed
+            };
             pending &= !(once & mask);
             once |= mask;
             count += 1;
@@ -176,7 +166,8 @@ fn backdate_and_change_dependencies() {
         db.support(7, &[0, 1], &[], 2, &domains, &p),
         Support::Stable
     );
-    assert_eq!((db.hits, db.backdated), (1, 1));
+    // Both masks were rechecked: one redundant edit and one identical input.
+    assert_eq!((db.hits, db.backdated), (1, 2));
     domains.get_mut(&0).unwrap().exclude(&[Word::small(2)]);
     db.advance();
     assert_eq!(
@@ -312,5 +303,103 @@ fn incremental_support_agrees_with_counting() {
             }
             assert_eq!(db.support(7, free, used, 3, &bounds, &p), expected);
         }
+    }
+}
+
+#[test]
+fn shared_masks_backdate_once_per_revision_and_size() {
+    let p = Pool::new();
+    let mut db = Db::default();
+    let mut bounds = Domains::new();
+    let id = 9;
+    bounds
+        .entry(id)
+        .or_default()
+        .exclude(&[Word::small(65); 2048]);
+    let read = |db: &mut Db, size, bounds: &Domains| {
+        db.advance();
+        db.support(1, &[id, id], &[], size, bounds, &p)
+    };
+    assert_eq!(read(&mut db, 64, &bounds), Support::Stable);
+    let first = db.revision;
+    assert_eq!(read(&mut db, 64, &bounds), Support::Stable);
+    assert_eq!(
+        db.support(2, &[id], &[], 64, &bounds, &p),
+        Support::Forced(id, 1)
+    );
+    assert_eq!(db.backdated, 1);
+    assert_eq!(db.cells[&(id, 64)].changed, first);
+
+    // The same wire is observed at two sizes. Losing 64 invalidates
+    // only one observation, even after another group read it first.
+    assert_eq!(read(&mut db, 63, &bounds), Support::Stable);
+    let small = db.revision;
+    bounds.get_mut(&id).unwrap().exclude(&[Word::small(64)]);
+    db.advance();
+    assert_eq!(
+        db.support(2, &[id], &[], 64, &bounds, &p),
+        Support::Forced(id, 1)
+    );
+    assert_eq!(
+        db.support(1, &[id, id], &[], 64, &bounds, &p),
+        Support::Missing
+    );
+    assert_eq!(
+        db.support(1, &[id, id], &[], 63, &bounds, &p),
+        Support::Stable
+    );
+    assert_eq!(db.cells[&(id, 64)].changed, db.revision);
+    assert_eq!(db.cells[&(id, 63)].changed, small);
+}
+
+#[test]
+fn distinct_batch_keeps_holes_on_unbounded_peers() {
+    use super::{builtin, Collection, Constraints, Goal, Program, State, Term};
+    let mut p = Pool::new();
+    let mut s = State::default();
+    let a = s.push(Term::Free);
+    let b = s.push(Term::Free);
+    let other = s.push(Term::Free);
+    let alias = s.push(Term::Link(a));
+    let holes = [
+        p.integer("-1"),
+        Word::small(0),
+        Word::small(1),
+        Word::small(65),
+        p.integer(&"9".repeat(100)),
+    ];
+    let mut xs = vec![alias, other];
+    xs.extend(holes.map(|x| s.push(Term::Num(x))));
+    let xs = s.cons(xs);
+    let ys = s.cons(vec![a, b]);
+    let n = s.push(Term::Num(Word::small(2)));
+    for (op, args) in [
+        (builtin::ALL_DISTINCT, vec![xs]),
+        (builtin::PERMUTATION, vec![n, ys]),
+        ("<", vec![other, n]),
+    ] {
+        let id = s.push(Term::Call(op.into(), args));
+        s.delayed.push(Goal::Run(id));
+    }
+    let program = Program::default();
+    for _ in 0..2 {
+        let cold = Constraints::collect(&s, &mut p, &program);
+        let warm = Constraints::collect_for(&s, &mut p, &program, Collection::Cached);
+        assert!(warm.bounds[&a].extent().2 < cold.bounds[&a].extent().2);
+        assert!(!warm.bounds[&other].bounded_below());
+        assert!(!warm.bounds[&other].allows(&p, holes[0]));
+        for id in [a, b, other] {
+            for v in holes.into_iter().chain([Word::small(2), p.integer("-2")]) {
+                assert_eq!(
+                    warm.bounds[&id].allows(&p, v),
+                    cold.bounds[&id].allows(&p, v)
+                );
+            }
+        }
+        assert_eq!(
+            warm.support(&p, Some(&mut Db::default())),
+            Support::Forced(b, 1)
+        );
+        s.delayed.reverse();
     }
 }

@@ -471,6 +471,28 @@ impl Domain {
             && !self.excluded.contains(&x)
     }
 
+    // Bit v-1 is allows(v) for 1 <= v <= size. A bound outside the
+    // index range clips by sign. Such a hole can never name a bit.
+    pub(super) fn support_mask(&self, p: &Pool, size: usize) -> u64 {
+        debug_assert!((1..=64).contains(&size));
+        let index = |x: Word| {
+            x.index_value()
+                .unwrap_or_else(|| if p.negative(x) { 0 } else { usize::MAX })
+        };
+        let lo = self.low.map_or(1, index).max(1);
+        let hi = self.high.map_or(size, index).min(size);
+        if lo > hi {
+            return 0;
+        }
+        let mut mask = (u64::MAX << (lo - 1)) & (u64::MAX >> (64 - hi));
+        for &x in &self.excluded {
+            if let Some(v) = x.index_value().filter(|v| (lo..=hi).contains(v)) {
+                mask &= !(1u64 << (v - 1));
+            }
+        }
+        mask
+    }
+
     fn window_span(&self, p: &mut Pool) -> Option<(Word, usize)> {
         let low = self
             .low
@@ -586,6 +608,52 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permutation_bits_match_signed_membership() {
+        let mut p = Pool::new();
+        let negative = p.integer(&format!("-{}", "9".repeat(100)));
+        let huge = p.integer(&"9".repeat(100));
+        let wide = Word::from_limbs([1, 1, 0, 0]).unwrap();
+        let limits = [
+            None,
+            Some(negative),
+            Some(zero()),
+            Some(one()),
+            Some(Word::small(2)),
+            Some(Word::small(63)),
+            Some(Word::small(64)),
+            Some(Word::small(65)),
+            Some(Word::small(usize::MAX)),
+            Some(wide),
+            Some(huge),
+        ];
+        for low in limits {
+            for high in limits {
+                let mut d = Domain {
+                    low,
+                    high,
+                    ..Domain::default()
+                };
+                for holes in [
+                    &[][..],
+                    &[negative, zero(), huge, wide, Word::small(63), one(), one()],
+                    &[Word::small(64), Word::small(64)],
+                ] {
+                    d.exclude(holes);
+                    for size in [1, 2, 32, 63, 64] {
+                        let mut expected = 0;
+                        for v in 1..=size {
+                            if d.allows(&p, Word::small(v)) {
+                                expected |= 1u64 << (v - 1);
+                            }
+                        }
+                        assert_eq!(d.support_mask(&p, size), expected);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn band_work_tracks_holes_and_interruption_preserves_the_window() {

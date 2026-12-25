@@ -260,6 +260,126 @@ theorem Stamp.backdate [DecidableEq α] (s : Stamp α) (now : Nat) (x : α)
     (s.update now x).changed = s.changed ↔ s.value = x := by
   simp [update, Nat.ne_of_gt later]
 
+-- Word comparisons and equality in one immutable pool are interpreted
+-- as Int order and equality. Word::small(v) represents v for 1 ≤ v ≤ 64.
+structure Domain where
+  low : Option Int
+  high : Option Int
+  excluded : List Int
+
+namespace Domain
+
+def allows (d : Domain) (v : Nat) :=
+  d.low.all (· ≤ (v : Int)) && d.high.all ((v : Int) ≤ ·) && !d.excluded.contains (v : Int)
+
+def bounds (d : Nat → Domain) : Bounds := fun i => (d i).allows
+
+-- Every shift count must be in range before conversion to a machine index.
+private def shift (n : Int) (_valid : 0 ≤ n ∧ n < 64) := n.toNat
+
+private def clear {lo hi : Int} (lower : 1 ≤ lo) (upper : hi ≤ 64) (word : BitVec 64) (x : Int) :=
+  if h : lo ≤ x ∧ x ≤ hi then word &&& ~~~(1#64 <<< shift (x - 1) (by omega)) else word
+
+private def interval {lo hi : Int} (lower : 1 ≤ lo) (upper : hi ≤ 64) (ok : lo ≤ hi) :=
+  let all := BitVec.allOnes 64
+  (all <<< shift (lo - 1) (by omega)) &&& (all >>> shift (64 - hi) (by omega))
+
+def project (d : Domain) (size : Nat) (fit : size ≤ 64) : BitVec 64 :=
+  let lo := max 1 (d.low.getD 1)
+  let hi := min (size : Int) (d.high.getD size)
+  if empty : lo > hi then 0 else
+  have lower : 1 ≤ lo := by omega
+  have upper : hi ≤ 64 := by omega
+  d.excluded.foldl (clear lower upper) (interval lower upper (by omega))
+
+private theorem clear_iff {lo hi : Int} {j : Nat} (bit : j < 64) (lower : 1 ≤ lo) (upper : hi ≤ 64)
+    (xs : List Int) (w : BitVec 64) (inside : w.getLsbD j → lo ≤ (j : Int) + 1 ∧ (j : Int) + 1 ≤ hi) :
+    (xs.foldl (clear lower upper) w).getLsbD j ↔ w.getLsbD j ∧ (j : Int) + 1 ∉ xs := by
+  induction xs generalizing w with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.foldl_cons, ih]
+    all_goals
+      simp only [clear,shift,List.mem_cons]
+      split <;> simp [bit] at inside ⊢ <;> grind
+
+private theorem interval_iff {lo hi : Int} {j : Nat} (bit : j < 64)
+    (lower : 1 ≤ lo) (upper : hi ≤ 64) (ok : lo ≤ hi) :
+    (interval lower upper ok).getLsbD j ↔ lo ≤ (j : Int) + 1 ∧ (j : Int) + 1 ≤ hi := by
+  simp only [interval,shift,BitVec.getLsbD_and,BitVec.getLsbD_shiftLeft,
+    BitVec.getLsbD_ushiftRight,BitVec.getLsbD_allOnes]
+  simp
+  omega
+
+theorem project_eq {size : Nat} (fit : size ≤ 64) (d : Nat → Domain) (i : Nat) :
+    (d i).project size fit = Tally.pack 64 (masks (bounds d) size i) := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro j bit
+  have packed := Tally.has_pack (v := j+1) (by omega) bit
+  simp only [Tally.has, Nat.add_sub_cancel] at packed
+  rw [packed, Bool.eq_iff_iff, List.contains_iff_mem]
+  have spec : j+1 ∈ masks (bounds d) size i ↔
+      (max 1 ((d i).low.getD 1) ≤ (j : Int) + 1 ∧
+        (j : Int) + 1 ≤ min (size : Int) ((d i).high.getD size)) ∧
+          (j : Int) + 1 ∉ (d i).excluded := by
+    cases h : (d i).low <;> cases k : (d i).high <;>
+      simp [bounds,masks,List.mem_range'_1,allows,h,k] <;> grind
+  rw [spec]
+  simp only [project]
+  split
+  · simp; omega
+  · rw [clear_iff bit, interval_iff bit]
+    exact (interval_iff bit _ _ _).mp
+
+-- Assume index_value succeeds exactly on [0,limit] and negative
+-- detects the sign when it fails. Rust saturates endpoints by sign
+-- and skips holes with no machine index.
+def indexed (d : Domain) (limit : Int) : Domain :=
+  let clamp := fun x => min limit (max 0 x)
+  ⟨d.low.map clamp, d.high.map clamp, d.excluded.filter fun x => 0 ≤ x && x ≤ limit⟩
+
+theorem indexed_eq {size : Nat} (fit : size ≤ 64) (d : Nat → Domain) (i : Nat)
+    {limit : Int} (wide : 64 < limit) :
+    ((d i).indexed limit).project size fit = (d i).project size fit := by
+  rw [project_eq fit (fun j => (d j).indexed limit) i, project_eq fit d]
+  apply congrArg (Tally.pack 64)
+  apply List.filter_congr
+  intro v hv
+  obtain ⟨lo,hi⟩ := List.mem_range'_1.mp hv
+  cases h : (d i).low <;> cases k : (d i).high <;>
+    simp [bounds,indexed,allows,h,k] <;> grind
+
+-- Filtering a shared all_distinct batch preserves membership for
+-- every integer, including values outside the group. Both bounds
+-- must be explicit. No enumeration origin is assumed.
+theorem filter_batch {lo hi : Int} (lower : 1 ≤ lo) (upper : hi ≤ 64)
+    (prior batch : List Int) (x : Int) :
+    (lo ≤ x ∧ x ≤ hi ∧ x ∉ prior ++ (batch.filter fun v => 1 ≤ v && v ≤ 64)) ↔
+    (lo ≤ x ∧ x ≤ hi ∧ x ∉ prior ++ batch) := by
+  simp only [List.mem_append, List.mem_filter, Bool.and_eq_true, decide_eq_true_eq]
+  grind
+
+-- Packing is injective on masks filtered from the same ascending range.
+theorem backdate {size now : Nat} (fit : size ≤ 64) (old new : Nat → Domain) (i : Nat)
+    (s : Stamp (Option Mask)) (prior : s.value = some (masks (bounds old) size i))
+    (later : s.changed < now) :
+    (s.update now (some (masks (bounds new) size i))).changed = s.changed ↔
+      (old i).project size fit = (new i).project size fit := by
+  rw [Stamp.backdate _ _ _ later, prior, Option.some.injEq, project_eq fit old, project_eq fit new]
+  refine ⟨congrArg (Tally.pack 64), ?_⟩
+  intro same
+  apply List.filter_congr
+  intro v hv
+  obtain ⟨lo,hi⟩ := List.mem_range'_1.mp hv
+  have bit := congrArg (fun word => Tally.has word v) same
+  simp [Tally.has_pack lo (show v ≤ 64 by omega), masks, bounds, hv] at bit
+  exact bit
+
+#guard project ⟨some 63, none, [-1,63,65,63]⟩ 64 (by decide) == 1#64 <<< 63
+#guard project ⟨none, some (-1), []⟩ 64 (by decide) == 0
+
+end Domain
+
 -- Cells are shared across goals of the same size. An unobserved cell
 -- starts without a mask, even if it will turn out to allow no values.
 abbrev Bank := Nat → Nat → Stamp (Option Mask)
@@ -509,6 +629,10 @@ private def hit (c : Cache) (b : Bounds) (q : Group) :=
 #guard (forced.step lost [right,left]).result.value == .forced 3 3
 end
 
+#print axioms Domain.project_eq
+#print axioms Domain.indexed_eq
+#print axioms Domain.filter_batch
+#print axioms Domain.backdate
 #print axioms Tally.push_ok
 #print axioms Tally.probe_eq
 #print axioms stable_append
