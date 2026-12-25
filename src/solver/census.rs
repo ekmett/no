@@ -591,7 +591,8 @@ pub(crate) fn census_plan(
     let Term::Call(name, args) = &query.pattern()[query.root] else {
         return Census::Decoder;
     };
-    if program.fused(name, args.len())
+    if program.incomplete_family(name)
+        || program.fused(name, args.len())
         || program.shared_decision(name)
         || query.plans().is_some()
         || !query.inferred_fields().is_empty()

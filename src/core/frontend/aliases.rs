@@ -252,7 +252,10 @@ impl Program {
                 continue;
             }
             let decl = k.lookup(&c.label)?;
-            let ty = k.constant_type(decl);
+            let ty = self
+                .projections
+                .get(c.identity())
+                .map_or_else(|| k.constant_type(decl), |p| p.ty);
             let mut projected = Program::default();
             if constructor == "decide" {
                 let Some(body) = k.definition(decl) else {
@@ -270,7 +273,8 @@ impl Program {
                 }
                 projected.clause(k, reduced, c.line, &c.label, true)?;
             }
-            if let Some(result) = projected.clauses.pop() {
+            if let Some(mut result) = projected.clauses.pop() {
+                result.constructor = c.constructor.clone();
                 *c = result;
                 self.candidates
                     .retain(|candidate| candidate.clause != index);

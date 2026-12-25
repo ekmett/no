@@ -513,6 +513,14 @@ ask : nat -> type. valid : ask 7.
     unused = "%use lists. p : list nat -> type = xs => lt 2 1. hit : p [0]. "
     assert run(unused + "%query all p [1].") == ["p [1]"]
     assert run(unused + "%query all p _.") == ["unresolved"]
+    # Both projections inherit their common source's weight. A
+    # duplicate key has two paths but one distinct answer.
+    same = "p : nat -> type = x => lt x 2. both : p 3 & p 3. %query all p _."
+    for opts in ((), ("--cold",)):
+        answers, counts, rejected = classes(same, "--weight", "p=2", "--weight", "both=3", *opts)
+        assert sorted(answers) == ["p 0", "p 1", "p 3"]
+        assert counts == {"p 0":(1,Fraction(1,8)), "p 1":(1,Fraction(1,8)), "p 3":(2,Fraction(3,4))}
+        assert rejected == (0,0)
     # A positive primitive premise keeps its proof argument. A later
     # assumption can supply the field even if decide rejects that path.
     trust = ("p : nat -> type. extra : lt 2 1 -> p 9. good : p 8. "
@@ -527,12 +535,12 @@ ask : nat -> type. valid : ask 7.
     assert classes(direct)[1] == {"lt 1 3": (2, 1)}
     assert run(trust.replace("lt 2 1 ->", "(lt 2 1 & lt 1 2) ->")) == ["p 9", "p 8"]
     # Double negation reduces to the same checked judgment. The
-    # primitive keeps its decoder label even with an unrelated proof.
+    # primitive keeps its decoder label even with a projected proof.
     both = trust.replace("lt 2 1 ->", "not (not (lt 2 1)) ->")
     for extra in ("", "other : lt 2 1 & ne 0 1. "):
-        assert run(extra + both) == run(trust)
+        assert run(extra + both) == run(extra + trust)
         for flags in (("--weight", "lt=3"), ("--cold", "--weight", "bad=3")):
-            assert classes(extra + both, *flags) == classes(trust, *flags)
+            assert classes(extra + both, *flags) == classes(extra + trust, *flags)
     assert run("bad : lt 2 1. %rule t : lt 2 1 -> p 1. %query p 1.") == ["no_answer"]
     # An application nested in a raw comparison head leaves the
     # original arithmetic choice and both successful intervals intact.
@@ -628,10 +636,13 @@ ask : nat -> type. valid : ask 7.
     # and right can also be used independently, or together.
     product = ("p : nat -> type = x => lt x 2 & ne x 4. "
                "left : lt 1 2. right : ne 1 4. both : p 1. %query all p _.")
-    assert Counter(run(product)) == Counter({"p 0":1,"p 1":5})
+    # Each side has decide, a direct fact and its projection of both.
+    # The canonical decision occupies one of those nine combinations.
+    expected = 3 * 3 + 1  # plus the direct proof both
+    assert Counter(run(product)) == Counter({"p 0":1,"p 1":expected})
     for opts in ((), ("--weight","pair=3"), ("--cold",)):
         _,counts,_ = classes(product,*opts)
-        assert counts["p 0"][0] == 1 and counts["p 1"][0] == 5
+        assert counts["p 0"][0] == 1 and counts["p 1"][0] == expected
     family=("small : nat -> type = x => lt x 2. p : nat -> type = small. "
             "extra : p 1. %query all p _.")
     assert Counter(run(family))==Counter({"p 0":1,"p 1":2})

@@ -786,6 +786,36 @@ the right. Both choices use the weight label `pair`. The same argument
 slots feed both sides. The LF checker checks the pair at the original
 premise with its original grade.
 
+An active declaration of an additive conjunction can also supply
+either component. For example,
+
+```
+p : nat -> type = x => lt x 2.
+both : lt 3 2 & ne 3 4.
+%query all p _.
+```
+
+The answers are `p 0`, `p 1` and `p 3`. The last proof is `fst both`.
+Search follows nested projections left to right and keeps arguments on
+the correct side of each projection. For example, `fst (both key)`
+applies the declaration first, while `(fst both) key` applies its selected
+component. An [application shorthand](LF.md) for the latter elaborates
+to the same proof and adds no choice.
+
+Each selection inherits its declaration's weight. If `both : p 3 & p 3.`,
+`--weight both=3` gives weight 3 to each of `fst both` and `snd both`.
+Both paths count toward the same visible key under `--draw-answers`.
+Search only projects named declarations. A pair assembled during search
+never generates another projection. An opaque operand in a newly
+available branch can still leave an arithmetic decision unresolved.
+
+A type parameter can stand for an entire result. For example,
+`any : pi (0 a : type). a.` can prove `p 3` by `any (p 3)`.
+Such a result can also occur in a projected component. Search can
+still return checked witnesses, but reports incomplete coverage and
+declines a finite arithmetic export. A type parameter in an index
+of a fixed family, as in `tag a`, leaves unrelated families unchanged.
+
 Search never splits a negated conjunction into such choices.
 LF conversion cancels double negation, so a premise `not (not (lt X 2))`
 has the same proof choices and weights as `lt X 2`.

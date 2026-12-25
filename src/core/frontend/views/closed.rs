@@ -319,7 +319,11 @@ impl Program {
                 }
                 return k.equal(goal, ty).map(Some);
             }
-            let mut ty = k.constant_type(k.lookup(&c.label)?);
+            let mut ty = self
+                .projections
+                .get(c.identity())
+                .map(|p| p.ty)
+                .unwrap_or(k.constant_type(k.lookup(&c.label)?));
             for arg in &c.spine {
                 k.tick()?;
                 let Node::Pi(_, domain, body, _) = k.node(ty) else {

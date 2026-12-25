@@ -329,7 +329,7 @@ fn spend(fuel: &mut usize, cost: usize) -> Result<(), String> {
 
 impl<'a> Graph<'a> {
     pub fn lower(program: &'a Program, query: &Query, fuel: usize) -> Result<Self, String> {
-        if program.primitive_proofs(query).is_some() {
+        if program.primitive_proofs(query).is_some() || program.incomplete_query(query) {
             return Err("AIR needs one arithmetic definition without extra rules".into());
         }
         let mut b = Builder {
@@ -586,7 +586,8 @@ impl<'a> Builder<'a> {
         let clause = matching
             .next()
             .ok_or_else(|| format!("unsupported AIR goal {}/{}", name, args.len()))?;
-        if self.program.shared_decision(name)
+        if clause.constructor.is_some() && self.program.incomplete_family(name)
+            || self.program.shared_decision(name)
             || matching.next().is_some()
             || clause.constructor.as_deref().is_some_and(|n| n != "decide")
         {

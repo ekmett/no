@@ -332,7 +332,7 @@ fn exclusive(program: &Program, k: &Kernel, op: Aggregate) -> bool {
             return false;
         };
         if k.lookup(name) != Ok(id)
-            || program.blocked(name)
+            || program.incomplete_family(name)
             || program.clauses.iter().any(|c| {
                 program
                     .predicate(&c.name, c.head.len())
@@ -388,6 +388,7 @@ pub fn specialize(program: &mut Program, k: &mut Kernel, show: bool) -> Result<(
         // Keep expanded evaluation for overloads, extra rules or a large
         // equivalence term. Matching must be optional for program validity.
         if n > 16
+            || program.incomplete_family(&c.name)
             || program.shared_decision(&c.name)
             || program
                 .clauses

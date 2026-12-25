@@ -1020,7 +1020,8 @@ impl Parser {
         }
         for (i, &c) in ctors.iter().enumerate() {
             self.objects.push(c);
-            self.program.register_object(k, c);
+            self.program
+                .register_object(k, c, self.tokens[self.members[i].0].line);
             let full = k.spelling(c).unwrap().to_string();
             self.program.clause(
                 k,
@@ -1320,12 +1321,12 @@ impl Parser {
     ) -> Result<(), String> {
         if self.discovery.is_some() {
             self.objects.push(id);
-            self.program.register_object(k, id);
             if k.project(&mut self.projection, |k| {
                 self.program.clause(k, ty, line, name, true)
             })? {
                 self.qualify(k);
             }
+            self.program.register_object(k, id, line);
         }
         Ok(())
     }
@@ -1840,6 +1841,7 @@ impl Parser {
         self.lower_search(k)?;
         if let Some(discovery) = self.discovery {
             self.program.scope = self.scope.clone();
+            self.program.project_sources(k)?;
             self.program.resolve_aliases(k, discovery)?;
             if !self.program.queries.is_empty() {
                 for query in &mut self.program.queries {

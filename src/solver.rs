@@ -1374,7 +1374,7 @@ impl State {
     }
     fn enter_frame(&mut self, c: &Clause, args: &[Id], id: Id, rule: Option<(&Program, usize)>) {
         if let Some(plans) = self.plans.take() {
-            let Some(plan) = plans.select(&c.label) else {
+            let Some(plan) = plans.select(c.identity()) else {
                 self.goals.push(Goal::Conflict);
                 return;
             };
@@ -1653,11 +1653,22 @@ impl State {
             let r = self.evidence(index, r, p, depth + 1, prog)?;
             return Ok(format!("<{l}, {r}>"));
         }
-        if instance.args.is_empty() {
-            return Ok(instance.name.clone());
-        }
-        let mut s = format!("({}", instance.name);
-        for (i, &arg) in instance.args.iter().enumerate() {
+        let projection = prog.projection(&instance.name);
+        let mut s = projection.map_or(&instance.name, |p| &p.source).clone();
+        let mut steps = projection.into_iter().flat_map(|p| &p.steps).peekable();
+        let mut applied = 0;
+        for i in 0..=instance.args.len() {
+            while let Some(&(_, first)) = steps.next_if(|(at, _)| *at == i) {
+                if i > applied {
+                    s = format!("({s})");
+                }
+                applied = i;
+                let select = if first { "fst" } else { "snd" };
+                s = format!("({select} {s})");
+            }
+            let Some(&arg) = instance.args.get(i) else {
+                break;
+            };
             s.push(' ');
             match arg {
                 Argument::Explicit(x) | Argument::Implicit(x) => {
@@ -1681,7 +1692,9 @@ impl State {
                 Argument::Decide => s.push_str("decide"),
             }
         }
-        s.push(')');
+        if instance.args.len() > applied {
+            s = format!("({s})");
+        }
         Ok(s)
     }
     // Both ranked and searched witnesses must spell every original

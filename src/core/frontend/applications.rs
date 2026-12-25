@@ -59,25 +59,42 @@ impl Signatures {
         }
     }
 
+    fn telescope(k: &mut Kernel, mut ty: Id) -> Result<(Signature, Id), String> {
+        let mut sig = Signature::default();
+        loop {
+            ty = k.whnf(ty)?;
+            let Node::Pi(_, domain, body, binder) = k.node(ty) else {
+                break;
+            };
+            if k.list_ops().is_some() {
+                sig.domains.push(element(k, domain, sig.implicit.len())?);
+            }
+            sig.implicit.push(binder == Binder::Implicit);
+            ty = body;
+        }
+        Ok((sig, ty))
+    }
+
+    pub(super) fn projected_parameters(
+        &mut self,
+        k: &mut Kernel,
+        key: &str,
+        ty: Id,
+    ) -> Result<(), String> {
+        if k.list_ops().is_some() {
+            let (sig, _) = Self::telescope(k, ty)?;
+            self.fields.insert(key.to_owned(), sig);
+        }
+        Ok(())
+    }
+
     pub(super) fn parameters(&mut self, k: &mut Kernel, name: &str) -> Result<&[bool], String> {
         if !self.fields.contains_key(name) {
             let Ok(head) = k.lookup(name) else {
                 return Ok(&[]);
             };
-            let mut ty = k.constant_type(head);
             self.record_head(k, name, head);
-            let mut sig = Signature::default();
-            loop {
-                ty = k.whnf(ty)?;
-                let Node::Pi(_, domain, body, binder) = k.node(ty) else {
-                    break;
-                };
-                if k.list_ops().is_some() {
-                    sig.domains.push(element(k, domain, sig.implicit.len())?);
-                }
-                sig.implicit.push(binder == Binder::Implicit);
-                ty = body;
-            }
+            let (mut sig, ty) = Self::telescope(k, k.constant_type(head))?;
             if k.list_ops().is_some() || sig.implicit.is_empty() && ty == TYPE {
                 sig.natural = ty == NAT;
                 // A type argument may itself be an alias for a list,

@@ -55,6 +55,7 @@ impl Parser {
         }
         let mark = k.mark();
         let clauses = self.program.clauses.len();
+        let offers = self.program.offers.len();
         let objects = self.objects.len();
         let result = (|| {
             if lib.projects() {
@@ -115,6 +116,7 @@ impl Parser {
             });
             self.objects.truncate(objects);
             self.program.clauses.truncate(clauses);
+            self.program.offers.truncate(offers);
             k.discard_failed(mark);
         }
         result

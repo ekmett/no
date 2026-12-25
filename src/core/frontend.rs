@@ -5,6 +5,8 @@ use crate::lf_parse::Scope;
 use crate::number::Word;
 use std::collections::{HashMap, HashSet};
 mod aliases;
+mod projections;
+pub use projections::Projection;
 mod views;
 pub use views::{Reduction, SubjectIndices, View};
 mod applications;
@@ -326,6 +328,8 @@ impl Aggregate {
 
 #[derive(Default)]
 pub struct Program {
+    pub(crate) offers: Vec<(usize, Id, usize)>,
+    projections: HashMap<String, Projection>,
     pub scope: Scope,
     signatures: applications::Signatures,
     pub candidates: Vec<Candidate>,
@@ -344,6 +348,7 @@ pub struct Program {
     subjects: bool,
     predicates: HashMap<String, views::Predicate>,
     blocked: HashSet<String>,
+    open_result: bool,
     decisions: HashMap<String, views::decision::Decision>,
     positive: HashSet<(usize, Id)>,
     head_equations: HashSet<(usize, Id)>,
@@ -788,7 +793,7 @@ impl Program {
 
     // Register only checked signature IDs. Do not reduce a dormant alias
     // or retain a node allocated by the projection trial.
-    pub(crate) fn register_object(&mut self, k: &Kernel, id: Id) {
+    pub(crate) fn register_object(&mut self, k: &Kernel, id: Id, line: usize) {
         let mut ty = k.constant_type(id);
         let mut inspect = false;
         while let Node::Pi(_, dom, body, _) = k.node(ty) {
@@ -796,6 +801,14 @@ impl Program {
                 || matches!(k.node(dom), Node::Const | Node::App(..))
                     && k.rigid_head(dom).is_none();
             ty = body;
+        }
+        if k.rigid_head(ty).is_none()
+            && matches!(
+                k.node(ty),
+                Node::With(..) | Node::Const | Node::App(..) | Node::Not(_) | Node::Var(_)
+            )
+        {
+            self.offers.push((self.clauses.len(), id, line));
         }
         if inspect
             || k.rigid_head(ty).is_none()
@@ -922,29 +935,29 @@ impl Program {
             t = cod;
         }
         let mark = f.nodes.len();
-        let head = if typed && matches!(k.node(t), Node::Not(_) | Node::With(..)) {
-            if !views::decision::raw(k, t)? {
-                return Ok(false);
-            }
-            // No head symbol: keep the telescope's slots so the checked
-            // conclusion can later project its original operands.
+        let logical = typed
+            && match k.node(t) {
+                Node::With(..) | Node::Not(_) => views::decision::raw(k, t)?,
+                Node::App(..) => match k.rigid_head(t) {
+                    Some(head) => k.comparison_head(head),
+                    None => views::decision::raw(k, t)?,
+                },
+                _ => false,
+            };
+        f.named_field = logical;
+        let direct = if partial { None } else { f.goal(k, t) };
+        let head = if direct.is_none() && logical {
+            // A connective or higher-order argument can hide every
+            // first-order coordinate. Project the checked conclusion
+            // from the original binder slots in the stable arena.
+            f.nodes.truncate(mark);
             let mut fields = Vec::new();
             for i in (0..f.binders.len()).rev() {
                 fields.push(f.binders[i].unwrap_or_else(|| f.put(Term::Pending)));
             }
             Some(f.put(Term::Call(views::decision::RAW.into(), fields)))
-        } else if partial {
-            None
         } else {
-            // Classify only the checked result. The premise projections
-            // above and the separate source query keep their own rules.
-            f.named_field = typed
-                && matches!(k.node(t), Node::App(..))
-                && match k.rigid_head(t) {
-                    Some(head) => k.comparison_head(head),
-                    None => views::decision::raw(k, t)?,
-                };
-            f.goal(k, t)
+            direct
         };
         let head_id = match head {
             Some(h) => h,

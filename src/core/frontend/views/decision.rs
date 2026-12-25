@@ -63,7 +63,7 @@ pub(in crate::frontend) fn raw(k: &mut Kernel, t: Id) -> Result<bool, String> {
 }
 fn owner(c: &Clause) -> &str {
     if c.name == RAW {
-        &c.label
+        c.identity()
     } else {
         &c.name
     }
@@ -154,12 +154,12 @@ impl Decision {
         k: &mut Kernel,
         head: Id,
         arity: usize,
-        raw: bool,
+        raw: Option<Id>,
     ) -> Result<Option<(Vec<Part>, Self)>, String> {
-        let mut kind = k.constant_type(head);
+        let mut kind = raw.unwrap_or_else(|| k.constant_type(head));
         let mut t = head;
         let mut domains = Vec::new();
-        if raw {
+        if raw.is_some() {
             // Raw conclusion slots already follow the declaration's
             // de Bruijn indices. Its original guards remain in the clause.
             for _ in 0..arity {
@@ -370,7 +370,11 @@ impl Program {
             }
             let label = c.label.clone();
             let line = c.line;
-            let ty = k.constant_type(k.lookup(&label)?);
+            let ty = self
+                .projections
+                .get(c.identity())
+                .map(|p| p.ty)
+                .unwrap_or(k.constant_type(k.lookup(&label)?));
             let ty = aliases::premises(k, ty)?;
             let mut rest = ty;
             let mut calls = HashMap::new();
@@ -425,7 +429,9 @@ impl Program {
             if !calls.is_empty() {
                 let mut projected = Program::default();
                 projected.project_clause(k, ty, line, &label, true, &calls)?;
-                self.clauses[index] = projected.clauses.pop().ok_or("invalid compound premise")?;
+                let mut replacement = projected.clauses.pop().ok_or("invalid compound premise")?;
+                replacement.constructor = self.clauses[index].constructor.clone();
+                self.clauses[index] = replacement;
             }
         }
         Ok(())
@@ -434,7 +440,9 @@ impl Program {
     fn share_decisions(&mut self, k: &mut Kernel) -> Result<(), String> {
         // No constructor can be gained if all calls are decision-only.
         let eligible = |k: &Kernel, c: &Clause| {
-            let id = k.lookup(owner(c)).ok()?;
+            let id = k
+                .lookup(if c.name == RAW { &c.label } else { &c.name })
+                .ok()?;
             (c.name == RAW || k.comparison_head(id) || k.definition(id).is_some()).then_some(id)
         };
         if !self
@@ -456,7 +464,16 @@ impl Program {
             let name = owner(c);
             if visited.insert(name) {
                 let Some(id) = eligible(k, c) else { continue };
-                let Some((key, mut plan)) = Decision::project(k, id, c.head.len(), c.name == RAW)?
+                let Some((key, mut plan)) = Decision::project(
+                    k,
+                    id,
+                    c.head.len(),
+                    (c.name == RAW).then(|| {
+                        self.projections
+                            .get(c.identity())
+                            .map_or_else(|| k.constant_type(id), |p| p.ty)
+                    }),
+                )?
                 else {
                     continue;
                 };
@@ -527,7 +544,7 @@ impl Program {
         for (op, group) in primitives {
             let name = k.spelling(op).ok_or("missing primitive")?.to_string();
             let (_, mut plan) =
-                Decision::project(k, op, 2, false)?.ok_or("invalid primitive telescope")?;
+                Decision::project(k, op, 2, None)?.ok_or("invalid primitive telescope")?;
             plan.group = group;
             plan.decide = Some(self.clauses.len());
             self.decisions.insert(name.clone(), plan);

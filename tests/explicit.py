@@ -269,24 +269,116 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(premise + pair + "%query all p X X.")
     assert run(no, source).splitlines() == ["p 0 0", "p 1 1", "p 3 3", "p 3 3"]
     assert sorted(run(no, "--draw-answers", source).splitlines()) == ["p 0 0", "p 1 1", "p 3 3"]
-    source.write_text(premise + pair + "pass : lt 3 2 & ne 3 4 = <left,right>. %query p X X.")
-    graph = compile_proof(source, "%check (hit {3} pass) : p 3 3.")
-    assert run(no, "--bits", "01", "--proof-graph", source) == graph
-    for bits, child in (("100", "decide"), ("101", "right")):
-        graph = compile_proof(source, f"%check (hit {{3}} <left, {child}>) : p 3 3.")
-        assert run(no, "--bits", bits, "--proof-graph", source) == graph
+    # Each declared projection is a distinct path. Compare whole proof
+    # graphs to the checked products instead of fixing a decoder prefix.
+    def conjunction_paths(decls, children):
+        source.write_text(decls + "%query p X X.")
+        private = ["pass", *(f"<{l},{r}>" for l in children[0] for r in children[1])]
+        expected = [compile_proof(source,f"%check (hit {{3}} {pf}) : p 3 3.") for pf in private]
+        source.write_text(decls + "%query all p X X.")
+        rows = run(no,"--bit-depth","24",source).splitlines()
+        source.write_text(decls + "%query p X X.")
+        found = [run(no,"--range","--bits",row.split()[0],"--proof-graph",source)
+                 for row in rows if row.endswith(" p 3 3")]
+        assert sorted(found) == sorted(expected)
+    conjunction_paths(premise + pair + "pass : lt 3 2 & ne 3 4 = <left,right>. ",
+                      (["left","fst pass"], ["decide","right","snd pass"]))
+    conjunction_paths(premise + whole, (["fst pass"], ["decide","snd pass"]))
     source.write_text(premise + whole + "%query p X X.")
     graph = compile_proof(source, "%check (hit {3} pass) : p 3 3.")
-    assert run(no, "--bits", "1", "--proof-graph", source) == graph
     source.write_text(premise + whole + "%query all p X X.")
     for flags in ((), ("--no-jit",), ("--draw-answers",),
                   ("--draw-answers", "--trace-draws"),
                   ("--draw-answers", "--trace-draws", "--cold")):
-        assert sorted(run(no, *flags, source).splitlines()) == ["p 0 0", "p 1 1", "p 3 3"]
-    source.write_text(premise + whole.replace("ne 3 4", "ne 3 5") + "%query p X X.")
+        count = 1 if "--draw-answers" in flags else 3
+        assert sorted(run(no, *flags, source).splitlines()) == ["p 0 0", "p 1 1"] + ["p 3 3"] * count
+    changed = premise + whole.replace("ne 3 4", "ne 3 5")
+    source.write_text(changed + "%query p X X.")
     verify(source, graph, reject=True)
-    source.write_text(premise + whole.replace("ne 3 4", "ne 3 5") + "%query all p X X.")
-    assert run(no, source).splitlines() == ["p 0 0", "p 1 1"]
+    verify(source, "%check (hit {3} <fst pass,decide>) : p 3 3.")
+    source.write_text(changed + "%query all p X X.")
+    assert run(no, source).splitlines() == ["p 0 0", "p 1 1", "p 3 3"]
+
+    # Project a checked offer, including mixed and nested results.
+    # The extra proof is outside the arithmetic decision's range.
+    small = "p : nat -> type = x => lt x 2. "
+    offer = small + "both : lt 3 2 & ne 3 4. "
+    source.write_text(offer + "%query p _.")
+    graph = compile_proof(source, "%check (fst both) : p 3.")
+    assert run(no, "--bits", "1", "--proof-graph", source) == graph
+    verify(source, "%check (snd both) : p 3.", reject=True)
+    for flags in (("--air", "16"), ("--air-witness", "16"), ("--separator", "16", "auto")):
+        run(no, *flags, source, reject=True)
+    source.write_text(offer + "%query all p _.")
+    for flags in ((), ("--no-jit",), ("--draw-answers",)):
+        assert sorted(run(no, *flags, source).splitlines()) == ["p 0", "p 1", "p 3"]
+    # A projected function can have arguments on either side of the
+    # projection. The shorthand elaborates to exactly the same graph.
+    source.write_text(small + "gate : type. key : gate. "
+                      "offer : type = (gate -o p 3) & ne 4 5. %apply offer = fst. "
+                      "both : offer. %query p _.")
+    graph = compile_proof(source, "%check (both key) : p 3.")
+    assert graph == compile_proof(source, "%check ((fst both) key) : p 3.")
+    assert run(no, "--bits", "1", "--proof-graph", source) == graph
+    source.write_text(small + "gate : type. key : gate. "
+                      "both : pi (1 x : nat). gate & (p x & gate). "
+                      "q : nat -> type. via : lt X 2 -> q X. %query q 3.")
+    graph = compile_proof(source, "%check (via {3} (fst (snd (both 3)))) : q 3.")
+    assert run(no, "--proof-graph", source) == graph
+    # A transparent arrow exposes the original application itself.
+    source.write_text("token : type. tick : token. pkg : type = token -o lt 3 2. "
+                      "both : pkg. " + small + "%query p 3.")
+    assert run(no, "--proof-graph", source) == compile_proof(source, "%check (both tick) : p 3.")
+    run(no, "--air", "16", source, reject=True)
+    # A projected closed higher-order field can reduce to a scalar.
+    source.write_text(small + "f : (nat -o nat) -> type = g => lt (g 3) 2. "
+                      "both : f (x => x) & ne 0 1. %query p 3.")
+    assert run(no, "--proof-graph", source) == compile_proof(source, "%check (fst both) : p 3.")
+    run(no, "--separator", "16", "auto", source, reject=True)
+    # List signs use the selected telescope, including its own binders.
+    source.write_text("%use lists. p : list int -> type. gate : type. "
+                      "both : gate & (pi (0 xs : list int). p xs). %query p [-0].")
+    verify(source, run(no, "--proof-graph", source))
+    # The fast permutation plan would lose the two diagonal answers.
+    source.write_text("both : ne 1 1 & ne 2 2. pick : nat -> nat -> type = x y => "
+                      "lt 0 x & (lt x 3 & (lt 0 y & (lt y 3 & ne x y))). "
+                      "%query all pick _ _.")
+    for flags in ((), ("--no-jit",), ("--draw-answers",)):
+        assert sorted(run(no, *flags, source).splitlines()) == [
+            "pick 1 1", "pick 1 2", "pick 2 1", "pick 2 2"]
+
+    # An arbitrary result family can supply keys outside the apparent
+    # interval. A checked witness excludes any closed census of just 0,1.
+    for family, result, actual in [
+        ("type", "a", "(p 3)"),
+        ("nat -> type", "a 3", "p"),
+        ("type", "not a", "(not (p 3))"),
+    ]:
+        for extra in ("", " & gate"):
+            decls = small + f"gate : type. any : pi (0 a : {family}). {result}{extra}. "
+            supplied = f"(any {actual})"
+            if extra:
+                supplied = f"(fst {supplied})"
+            source.write_text(decls + "%query p _.")
+            compile_proof(source, f"%check {supplied} : p 3.")
+            for flags in (("--air", "16"), ("--air-witness", "16"), ("--separator", "16", "auto")):
+                run(no, *flags, source, reject=True)
+            source.write_text(decls + "%query all p _.")
+            for flags in ((), ("--no-jit",)):
+                assert run(no, *flags, source).splitlines() == ["p 0", "p 1", "unresolved"]
+            run(no, "--draw-answers", source, reject=True)
+            run(no, "--bit-depth", "16", source, reject=True)
+    # A type index cannot replace the checked result family itself.
+    index = "%use relations. tag : pi (0 a : type). type. both : pi (0 a : type). tag a & tag a. "
+    (root / "Any.no").write_text("gate : type. any : pi (0 a : type). a & gate.")
+    for prefix in ("", index, "%import Any. "):
+        source.write_text(prefix + small + "%query p _.")
+        assert run(no, "--air", "16", source).startswith("NO-NAT-1 ")
+        assert run(no, "--separator", "16", "auto", source).splitlines() == ["$values 0", "$values 1"]
+        source.write_text(prefix + small + "%query all p _.")
+        assert sorted(run(no, "--draw-answers", source).splitlines()) == ["p 0", "p 1"]
+    source.write_text("%import Any. %open Any. " + small + "%query p _.")
+    run(no, "--air", "16", source, reject=True)
 
     # Both comparisons are false at 3. Only the pair of visible
     # assumptions proves it. No scalar export may claim the smaller set.
@@ -394,7 +486,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(no, source).splitlines() == ["Wrapped::p 0 0", "Wrapped::p 1 1"]
     source.write_text(header + "%open Complete. %query p X X.")
     graph = compile_proof(source, "%check (Wrapped::hit {3} Complete::pass) : Wrapped::p 3 3.")
-    assert run(no, "--bits", "1", "--proof-graph", source) == graph
+    assert run(no, "--bits", "01", "--proof-graph", source) == graph
 
     # The private decision must prevent a closed permutation shortcut.
     source.write_text("%use constraints. "
@@ -424,13 +516,24 @@ with tempfile.TemporaryDirectory() as tmp:
         task = neutral_guard + f"hit : {premises} -> p 3. %query p _."
         source.write_text(task)
         graph = compile_proof(source, f"%check (hit {{u}} {proof}) : p 3.")
-        assert run(no, "--bits", "11", "--proof-graph", source) == graph
+        pair = proof.replace("pass", "<fst pass, snd pass>")
+        paired = compile_proof(source, f"%check (hit {{u}} {pair}) : p 3.")
+        # Projecting the right component makes a new left-decision
+        # branch possible. The opaque operand cannot discharge it.
+        verify(source, f"%check (hit {{u}} {pair.replace('fst pass','decide')}) : p 3.", reject=True)
         source.write_text(task.replace("query p", "query all p"))
-        for flags in ((), ("--draw-answers",), ("--draw-answers", "--cold")):
-            assert run(no, *flags, source).splitlines() == ["p 3"]
+        assert run(no, source).splitlines() == ["p 3","p 3","unresolved"]
+        for flags in (("--draw-answers",), ("--draw-answers", "--cold")):
+            run(no, *flags, source, reject=True)
+        addresses = run(no, "--bit-depth", "20", source).splitlines()
+        source.write_text(task)
+        selected = [run(no, "--range", "--bits", row.split()[0], "--proof-graph", source)
+                    for row in addresses if row.endswith(" p 3")]
+        assert sorted(selected) == sorted([graph, paired])
         source.write_text(task.replace("(cost u) 1", "(cost u) 2"))
         verify(source, graph, reject=True)
-        assert run(no, source).strip() == "no_answer"
+        verify(source, paired, reject=True)
+        assert run(no, source).strip() == "unresolved"
     # Numeric guards sharing the same calculation remain arithmetic.
     same = "not (ne (add (cost X) 1) (add (cost X) 1))"
     source.write_text(neutral_guard + f"hit : {test} -> {same} -> pin X -> p 3. %query p _.")

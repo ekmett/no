@@ -90,10 +90,13 @@ pub(crate) fn erased_facts(
     owner: &str,
     field: usize,
 ) -> Result<Option<Vec<usize>>, String> {
-    let Ok(owner) = k.lookup(owner) else {
+    let mut ty = if let Some(selection) = program.projection(owner) {
+        selection.ty
+    } else if let Ok(owner) = k.lookup(owner) {
+        k.constant_type(owner)
+    } else {
         return Ok(None);
     };
-    let mut ty = k.constant_type(owner);
     for _ in 0..field {
         k.tick()?;
         let Pi(_, _, body, _) = k.node(ty) else {
@@ -126,7 +129,7 @@ pub(crate) fn nullary_facts(
     let Some(family) = k.spelling(domain).map(str::to_owned) else {
         return Ok(None);
     };
-    if !q.in_scope(&family) || program.blocked(&family) {
+    if !q.in_scope(&family) || program.incomplete_family(&family) {
         return Ok(None);
     }
     // A higher-order or opaque result might supply another witness.
@@ -146,7 +149,8 @@ pub(crate) fn nullary_facts(
         let Some(label) = c.constructor.as_deref() else {
             return Ok(None);
         };
-        if !q.in_scope(label)
+        if program.projection(label).is_some()
+            || !q.in_scope(label)
             || !c.head.is_empty()
             || !c.spine.is_empty()
             || !c.nodes.is_empty()
@@ -718,8 +722,8 @@ fn route(
     let Term::Call(name, args) = &q.pattern()[q.root] else {
         return Ok(route);
     };
+    route.partial = program.incomplete_family(name);
     if program.blocked(name) {
-        route.partial = true;
         return Ok(route);
     }
     let (canonical, arity) = program.canonical(name, args.len());
@@ -731,7 +735,7 @@ fn route(
             if *left == 0 {
                 return Ok(route);
             }
-            if program.admits(canonical, arity, c) && !plans.prepared(&c.label) {
+            if program.admits(canonical, arity, c) && !plans.prepared(c.identity()) {
                 route.partial = true;
                 break;
             }
@@ -911,6 +915,7 @@ pub fn answer(
             Ok(candidate.unwrap_or_default())
         })?
     };
+    incomplete |= route.partial;
     let (name, arity) = program.canonical(name, args.len());
     if result.is_empty()
         && !program

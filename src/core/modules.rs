@@ -489,6 +489,12 @@ impl Modules {
             p.objects.extend(&unit.interface.objects);
             let offset = p.program.clauses.len();
             p.program.clauses.extend(unit.program.clauses);
+            p.program.offers.extend(
+                unit.program
+                    .offers
+                    .into_iter()
+                    .map(|(i, id, line)| (offset + i, id, line)),
+            );
             for (family, ids) in unit.program.resolution {
                 p.program.resolution.entry(family).or_default().extend(ids);
             }

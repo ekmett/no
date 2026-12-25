@@ -227,8 +227,11 @@ impl Program {
             if c.head.len() != view.arity {
                 continue;
             }
-            let id = k.lookup(label)?;
-            let mut ty = k.constant_type(id);
+            let id = k.lookup(&c.label)?;
+            let mut ty = self
+                .projections
+                .get(c.identity())
+                .map_or_else(|| k.constant_type(id), |p| p.ty);
             let mut first_order = true;
             while let Node::Pi(_, dom, body, _) = k.node(ty) {
                 let domain = k.whnf(dom)?;
@@ -248,7 +251,9 @@ impl Program {
             }
             c.head = view.apply(&c.head, &mut c.nodes);
             c.name = view.family.clone();
-            covered.insert(id);
+            if !self.projections.contains_key(c.identity()) {
+                covered.insert(id);
+            }
         }
         // A visible name can refer to a module whose clauses are not
         // open. Never allocate a tuple for a call that can only suspend.

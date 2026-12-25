@@ -234,7 +234,10 @@ impl Delayed {
                     .is_some_and(|label| label != "decide")
         }) {
             let decl = k.lookup(&clause.label)?;
-            let mut ty = k.constant_type(decl);
+            let mut ty = program
+                .projections
+                .get(clause.identity())
+                .map_or_else(|| k.constant_type(decl), |p| p.ty);
             while let Node::Pi(_, _, body, _) = k.node(ty) {
                 k.tick()?;
                 ty = body;
@@ -263,7 +266,7 @@ impl Delayed {
                     e.insert(branch.map(|q| Arc::new(Alignment::new(&base, q))))
                 }
             };
-            choices.insert(clause.label.clone(), plan.clone());
+            choices.insert(clause.identity().to_owned(), plan.clone());
         }
         self.plans = Some(Arc::new(Plans { choices, pending }));
         Ok(self)
