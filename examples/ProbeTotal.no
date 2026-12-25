@@ -1,0 +1,551 @@
+# Check this proof and its imports with no --steps 2400000 examples/ProbeTotal.no.
+%import Caller.
+%import resumption.
+%import Pulse.
+%import ProbeTrace.
+%import ProbeCost.
+%open Caller.
+%open resumption.
+%open Pulse.
+%open ProbeTrace.
+%open ProbeCost.
+%use foundation.
+
+# An exact finite number of steps, the final checkpoint and the log
+# they produced. The log already in x has length start. The allowance
+# counts only new pulses and may overestimate their actual number.
+complete : pi (0 a : type). generator a -> pulses -> env -> depth -> depth ->
+    sample a -> depth -> depth -> type =
+  a gen send rho r t x start limit => pi (0 test : type).
+    (pi (w n j : depth) (w point : checkpoint a) (w log : visits a).
+      budget n limit ->
+      eq depth (visitCount a log) (plusDepth n start) ->
+      eq (sample a) (iterate (sample a) (u => probe a u gen send rho r t) n x)
+        (recorded j point log) ->
+      eq (sample a) (probe a (recorded j point log) gen send rho r t) (recorded j point log) ->
+      eq (sample a) (openWindow a point r t zero) (recorded j point noVisits) -> test) ->
+    test.
+
+# A caller chooses a new segment before control enters its code.
+# At a closed boundary there is no request to issue.
+terminal : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t limit j : depth) (w point : checkpoint a) (w log : visits a).
+    eq (sample a) (probe a (recorded j point log) gen send rho r t) (recorded j point log) ->
+    eq (sample a) (openWindow a point r t zero) (recorded j point noVisits) ->
+    complete a gen send rho r t (recorded j point log) (visitCount a log) limit =
+  a gen send rho r t limit j point log stable closed test k =>
+    k zero j point log (fromZero limit) (refl depth (visitCount a log))
+      (refl (sample a) (recorded j point log)) stable closed.
+doneAt : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t limit : depth) (w u : state) (w xs : visits a).
+    complete a gen send rho r t (recorded zero (finished u) xs) (visitCount a xs) limit =
+  a gen send rho r t limit u xs =>
+    terminal a gen send rho r t limit zero (finished u) xs
+      (refl (sample a) (recorded zero (finished u) xs))
+      (refl (sample a) (recorded zero (finished u) noVisits)).
+
+extraRoom : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (w x : sample a) (w start limit extra : depth).
+    complete a gen send rho r t x start limit ->
+    complete a gen send rho r t x start (plusDepth extra limit) =
+  a gen send rho r t x start limit extra result test k =>
+    result test (n j point log bound => k n j point log (spare n limit extra bound)).
+
+iterateFirst : pi (0 a : type) (w f : a -o a) (w x : a) (1 n : depth).
+    eq a (iterate a f (tick n) x) (iterate a f n (f x)) =
+  a f x n => byDepth (d => eq a (iterate a f (tick d) x) (iterate a f d (f x)))
+    (refl a (f x))
+    (d ih => cong a a f (iterate a f (tick d) x) (iterate a f d (f x)) ih) n.
+
+# Add the pulse just taken, preserving the number already recorded
+# independently of how many unused pulses remain in the allowance.
+oneMore : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (w x : sample a) (w xs : visits a) (w limit : depth).
+    complete a gen send rho r t (probe a x gen send rho r t) (nextPulse a xs) limit ->
+    complete a gen send rho r t x (visitCount a xs) (tick limit) =
+  a gen send rho r t x xs limit result test k =>
+    result test (n j point log bound count hit =>
+      k (tick n) j point log (more n limit bound)
+        (trans depth (visitCount a log) (plusDepth n (tick (visitCount a xs))) (plusDepth (tick n) (visitCount a xs))
+          (nextPulseOK a xs
+            (d => eq depth (visitCount a log) (plusDepth n d)) count)
+          (tickPlus n (visitCount a xs)))
+        (trans (sample a)
+          (iterate (sample a) (u => probe a u gen send rho r t) (tick n) x)
+          (iterate (sample a) (u => probe a u gen send rho r t) n (probe a x gen send rho r t))
+          (recorded j point log)
+          (iterateFirst (sample a) (u => probe a u gen send rho r t) x n) hit)).
+
+countLeft : pi (w j n : depth) (0 endAt : depth).
+    eq depth (plusDepth n j) endAt -o eq depth (distance j endAt) n =
+  j n endAt stopAt => stopAt (u => eq depth (distance j u) n)
+    (swapDepth n j (u => eq depth (distance j u) n) (distancePlus j n)).
+nextEnd : pi (w j n : depth) (0 endAt : depth).
+    eq depth (plusDepth (tick n) j) endAt -o eq depth (plusDepth n (tick j)) endAt =
+  j n endAt done => trans depth (plusDepth n (tick j)) (plusDepth (tick n) j) endAt
+    (tickPlus n j) done.
+
+# An issued segment can be entered on any machine state and any
+# accumulated log, including after a successful load in an older segment.
+segmentReady : pi (0 a : type). generator a -> pulses -> env ->
+    depth -> depth -> depth -> a -> code -> type =
+  a gen send rho r t d p c => pi (w u : state) (w xs : visits a).
+    complete a gen send rho r t
+      (recorded zero (launch a (q => await) unavailable rho d p c u) xs)
+      (visitCount a xs) (suffixCost t (callerCost a gen r t d p) c).
+readReady : pi (0 a : type). generator a -> pulses -> env ->
+    depth -> depth -> depth -> a -> nat -> code -> stack -> history -> depth -> depth -> type =
+  a gen send rho r t d p i k s h j count => pi (w xs : visits a).
+    complete a gen send rho r t (recorded j (atLoad d p i k s h) xs)
+      (visitCount a xs) (plusDepth count (suffixCost t (callerCost a gen r t d p) k)).
+
+# After a waiting pulse, the same continuation owns the shorter window.
+# On supply the entire suffix runs with a fresh offset.
+readTail : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t d : depth) (w p : a) (w i : nat) (w k : code) (w s : stack) (w h : history)
+    (w j n : depth) (w xs : visits a) (1 g : gate).
+    segmentReady a gen send rho r t d p k ->
+    readReady a gen send rho r t d p i k s h (tick j) n ->
+    complete a gen send rho r t (probeLoad a j g rho d p i k s h xs)
+      (nextPulse a xs) (plusDepth n (suffixCost t (callerCost a gen r t d p) k)) =
+  a gen send rho r t d p i k s h j n xs g next retry =>
+    case g return (v => complete a gen send rho r t (probeLoad a j v rho d p i k s h xs)
+      (nextPulse a xs) (plusDepth n (suffixCost t (callerCost a gen r t d p) k))) of
+    | waiting => sym code
+        (fst (planSuffix a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k)) k
+        (restCode a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k)
+        (c => complete a gen send rho r t
+          (recorded (tick j) (atLoad d p i c s h) (tested xs j h i waiting))
+          (nextPulse a xs) (plusDepth n (suffixCost t (callerCost a gen r t d p) k)))
+        (retry (tested xs j h i waiting))
+    | supplied => extraRoom a gen send rho r t (probeLoad a j supplied rho d p i k s h xs)
+        (nextPulse a xs) (suffixCost t (callerCost a gen r t d p) k) n
+        (next (loadStep rho i (ready s h)) (recordRead a j supplied rho i h xs))
+    end.
+
+readTotal : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t d : depth) (w p : a) (w i : nat) (w k : code) (w s : stack) (w h : history).
+    segmentReady a gen send rho r t d p k ->
+    pi (1 count : depth) (w j : depth). eq depth (plusDepth count j) t ->
+    readReady a gen send rho r t d p i k s h j count =
+  a gen send rho r t d p i k s h next =>
+    byDepth (n => pi (w j : depth). eq depth (plusDepth n j) t ->
+      readReady a gen send rho r t d p i k s h j n)
+    (j done => sym depth j t done (v => readReady a gen send rho r t d p i k s h v zero)
+      (xs => terminal a gen send rho r t (suffixCost t (callerCost a gen r t d p) k)
+        t (atLoad d p i k s h) xs
+        (sym depth (distance t t) zero (distanceEmpty t)
+          (v => eq (sample a) (whenOpen (sample a) v
+            <recorded t (atLoad d p i k s h) xs,
+             withHistory (sample a) h (u => probeLoad a t (send t u i) rho d p i k s u xs)>)
+            (recorded t (atLoad d p i k s h) xs))
+          (refl (sample a) (recorded t (atLoad d p i k s h) xs)))
+        (cong depth (sample a) (v => recorded t (atLoad v p i k s h) noVisits)
+          (plusDepth d zero) d (zeroExtra d))))
+    (n ih j right xs =>
+      oneMore a gen send rho r t (recorded j (atLoad d p i k s h) xs)
+        xs (plusDepth n (suffixCost t (callerCost a gen r t d p) k))
+        (sym depth (distance j t) (tick n) (countLeft j (tick n) t right)
+          (v => complete a gen send rho r t
+            (whenOpen (sample a) v
+              <recorded j (atLoad d p i k s h) xs,
+               withHistory (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs)>)
+            (nextPulse a xs) (plusDepth n (suffixCost t (callerCost a gen r t d p) k)))
+          (sym (sample a)
+            (withHistory (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs))
+            (probeLoad a j (send j h i) rho d p i k s h xs)
+            (historyOK (sample a) h (u => probeLoad a j (send j u i) rho d p i k s u xs))
+            (z => complete a gen send rho r t z (nextPulse a xs)
+              (plusDepth n (suffixCost t (callerCost a gen r t d p) k)))
+            (readTail a gen send rho r t d p i k s h j n xs (send j h i) next
+              (ih (tick j) (nextEnd j n t right)))))).
+
+callerReady : pi (0 a : type). generator a -> pulses -> env -> depth -> depth -> depth -> type =
+  a gen send rho r t d => pi (w p : a) (w u : state) (w xs : visits a).
+    complete a gen send rho r t
+      (recorded zero (runCaller a (q => await) unavailable rho d p u) xs)
+      (visitCount a xs) (callerCost a gen r t d p).
+
+silentLoad : pi (0 a : type) (w rho : env) (w d : depth) (w p : a)
+    (w i : nat) (w k : code) (w s : stack) (w h : history).
+    eq (checkpoint a) (launch a (q => await) unavailable rho d p (load_op i k) (ready s h))
+      (atLoad d p i k s h) =
+  a rho d p i k s h => trans (checkpoint a)
+    (launch a (q => await) unavailable rho d p (load_op i k) (ready s h))
+    (atGate a (q => await) unavailable rho d p k i s h waiting)
+    (atLoad d p i k s h)
+    (loadAt a d p unavailable rho i
+      (planSuffix a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k) s h)
+    (cong code (checkpoint a) (c => atLoad d p i c s h)
+      (fst (planSuffix a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k)) k
+      (restCode a d p unavailable rho (runCaller a (q => await) unavailable rho d p) k)).
+
+reverseCharge : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (w x : sample a) (w start n m : depth).
+    complete a gen send rho r t x start (plusDepth n m) -o
+    complete a gen send rho r t x start (plusDepth m n) =
+  a gen send rho r t x start n m =>
+    swapDepth m n (d => complete a gen send rho r t x start d).
+
+# The instruction induction is independent of stack height. At an
+# underflow a later load consumes no pulse and can leave spare capacity.
+segmentTotal : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t d : depth). callerReady a gen send rho r t d ->
+    pi (w p : a) (1 c : code). segmentReady a gen send rho r t d p c =
+  a gen send rho r t d next p =>
+    byCode (segmentReady a gen send rho r t d p)
+      (next p)
+      (n k ih u => ih (pushStep n u))
+      (i k ih u xs => reverseCharge a gen send rho r t
+        (recorded zero (launch a (q => await) unavailable rho d p (load_op i k) u) xs)
+        (visitCount a xs) t (suffixCost t (callerCost a gen r t d p) k)
+        (onState (v => complete a gen send rho r t
+            (recorded zero (launch a (q => await) unavailable rho d p (load_op i k) v) xs)
+            (visitCount a xs) (plusDepth t (suffixCost t (callerCost a gen r t d p) k))) u
+          <s h => sym (checkpoint a)
+             (launch a (q => await) unavailable rho d p (load_op i k) (ready s h))
+             (atLoad d p i k s h) (silentLoad a rho d p i k s h)
+             (z => complete a gen send rho r t (recorded zero z xs) (visitCount a xs)
+               (plusDepth t (suffixCost t (callerCost a gen r t d p) k)))
+             (readTotal a gen send rho r t d p i k s h ih t zero (zeroExtra t) xs),
+           h => extraRoom a gen send rho r t
+             (recorded zero (launch a (q => await) unavailable rho d p k (underflow h)) xs)
+             (visitCount a xs) (suffixCost t (callerCost a gen r t d p) k) t
+             (ih (underflow h) xs)>))
+      (k ih u => ih (addStep u)).
+
+# At a partially polled command, charge only its remaining pulses.
+# The unobserved tail matters only if the next answer is still silent.
+following : pi (0 a : type). generator a -> depth -> depth -> depth -> command a -> depth =
+  a gen r t d cmd => replyCost a cmd t (callerCost a gen r t d).
+callReady : pi (0 a : type). generator a -> pulses -> env ->
+    depth -> depth -> depth -> a -> stack -> history -> depth -> depth -> type =
+  a gen send rho r t d p s h j count => pi (w xs : visits a).
+    complete a gen send rho r t (recorded j (atCaller (tick d) p s h) xs)
+      (visitCount a xs) (plusDepth count (following a gen r t d (newReplies a gen p count j))).
+
+callTail : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t d : depth) (w p : a) (w s : stack) (w h : history)
+    (w j n : depth) (w xs : visits a) (1 cmd : command a).
+    callerReady a gen send rho r t d ->
+    callReady a gen send rho r t d p s h (tick j) n ->
+    complete a gen send rho r t (probeCaller a j cmd rho d p s h xs)
+      (nextPulse a xs)
+      (plusDepth n (following a gen r t d (commit a cmd (newReplies a gen p n (tick j))))) =
+  a gen send rho r t d p s h j n xs cmd next retry =>
+    byCommand a cmd (c => complete a gen send rho r t (probeCaller a j c rho d p s h xs)
+      (nextPulse a xs)
+      (plusDepth n (following a gen r t d (commit a c (newReplies a gen p n (tick j))))))
+    (sym depth (fst (planCaller a (q => await) unavailable rho d)) d
+      (remaining a (q => await) unavailable rho d)
+      (v => complete a gen send rho r t
+        (recorded (tick j) (atCaller (tick v) p s h) (asked xs j p await))
+        (nextPulse a xs)
+        (plusDepth n (following a gen r t d (newReplies a gen p n (tick j)))))
+      (retry (asked xs j p await)))
+    (doneAt a gen send rho r t (plusDepth n zero) (ready s h) (asked xs j p stop))
+    (c q => sym (checkpoint a)
+      (issuedAt a (u => await) unavailable rho d p (segment c q) (ready s h))
+      (launch a (u => await) unavailable rho d q c (ready s h))
+      (issueSegment a (u => await) unavailable rho d p q c s h)
+      (z => complete a gen send rho r t (recorded zero z (asked xs j p (segment c q)))
+        (nextPulse a xs)
+        (plusDepth n (suffixCost t (callerCost a gen r t d q) c)))
+      (extraRoom a gen send rho r t
+        (recorded zero (launch a (u => await) unavailable rho d q c (ready s h))
+          (asked xs j p (segment c q)))
+        (nextPulse a xs) (suffixCost t (callerCost a gen r t d q) c) n
+        (segmentTotal a gen send rho r t d next q c (ready s h) (asked xs j p (segment c q))))).
+
+callTotal : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t d : depth) (w p : a) (w s : stack) (w h : history).
+    callerReady a gen send rho r t d ->
+    pi (1 count : depth) (w j : depth). eq depth (plusDepth count j) r ->
+    callReady a gen send rho r t d p s h j count =
+  a gen send rho r t d p s h next =>
+    byDepth (n => pi (w j : depth). eq depth (plusDepth n j) r ->
+      callReady a gen send rho r t d p s h j n)
+    (j done => sym depth j r done (v => callReady a gen send rho r t d p s h v zero)
+      (xs => terminal a gen send rho r t zero r (atCaller (tick d) p s h) xs
+        (sym depth (distance r r) zero (distanceEmpty r)
+          (v => eq (sample a) (whenOpen (sample a) v
+             <recorded r (atCaller (tick d) p s h) xs, probeCaller a r (gen r p) rho d p s h xs>)
+            (recorded r (atCaller (tick d) p s h) xs))
+          (refl (sample a) (recorded r (atCaller (tick d) p s h) xs)))
+        (cong depth (sample a) (v => recorded r (atCaller v p s h) noVisits)
+          (plusDepth (tick d) zero) (tick d) (zeroExtra (tick d)))))
+    (n ih j right xs => oneMore a gen send rho r t
+      (recorded j (atCaller (tick d) p s h) xs) xs
+      (plusDepth n (following a gen r t d (newReplies a gen p (tick n) j)))
+      (sym depth (distance j r) (tick n) (countLeft j (tick n) r right)
+        (v => complete a gen send rho r t (whenOpen (sample a) v
+            <recorded j (atCaller (tick d) p s h) xs, probeCaller a j (gen j p) rho d p s h xs>)
+          (nextPulse a xs)
+          (plusDepth n (following a gen r t d (newReplies a gen p (tick n) j))))
+        (callTail a gen send rho r t d p s h j n xs (gen j p) next
+          (ih (tick j) (nextEnd j n r right))))).
+
+# Descend on the command budget even if the reply returns to the
+# current cursor. Each issued segment is bounded by its own code.
+callerTotal : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (1 d : depth). callerReady a gen send rho r t d =
+  a gen send rho r t =>
+    byDepth (callerReady a gen send rho r t)
+      (p u xs => onState (v => complete a gen send rho r t
+         (recorded zero (waitAt a zero p v) xs) (visitCount a xs) zero) u
+        <s h => terminal a gen send rho r t zero zero (atCaller zero p s h) xs
+          (refl (sample a) (recorded zero (atCaller zero p s h) xs))
+          (refl (sample a) (recorded zero (atCaller zero p s h) noVisits)),
+         h => doneAt a gen send rho r t zero (underflow h) xs>)
+      (d ih p u xs => sym depth (fst (planCaller a (q => await) unavailable rho d)) d
+        (remaining a (q => await) unavailable rho d)
+        (n => complete a gen send rho r t (recorded zero (waitAt a (tick n) p u) xs)
+          (visitCount a xs) (callerCost a gen r t (tick d) p))
+        (onState (v => complete a gen send rho r t (recorded zero (waitAt a (tick d) p v) xs)
+          (visitCount a xs) (callerCost a gen r t (tick d) p)) u
+          <s h => callTotal a gen send rho r t d p s h ih r zero (zeroExtra r) xs,
+           h => doneAt a gen send rho r t (callerCost a gen r t (tick d) p) (underflow h) xs>)).
+
+# Turn the actual distance back into a chronological interval.
+distanceEnd : pi (w j limit : depth). budget j limit ->
+    eq depth (plusDepth (distance j limit) j) limit =
+  j limit growth => sym depth (distance j limit) (leftover j limit growth)
+    (distanceBudget j limit growth) (n => eq depth (plusDepth n j) limit)
+    (intervalEnd j limit growth).
+quietCaller : pi (0 a : type) (w rho : env) (1 d : depth)
+    (w p : a) (w s : stack) (w h : history).
+    eq (checkpoint a) (runCaller a (q => await) unavailable rho d p (ready s h))
+      (atCaller d p s h) =
+  a rho d p s h => case d return (n =>
+      eq (checkpoint a) (runCaller a (q => await) unavailable rho n p (ready s h))
+        (atCaller n p s h)) of
+    | zero => refl (checkpoint a) (atCaller zero p s h)
+    | tick n => cong depth (checkpoint a) (k => atCaller (tick k) p s h)
+        (fst (planCaller a (q => await) unavailable rho n)) n
+        (remaining a (q => await) unavailable rho n)
+  end.
+
+# Open an arbitrary checkpoint. No assumption about earlier execution
+# is necessary. Only a pending call or load has an exhausted prefix.
+completeWindow : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth). budget r s -> budget t v ->
+    pi (w extra : depth) (1 prior : checkpoint a).
+    complete a gen send rho s v (openWindow a prior r t extra) zero
+      (windowCost a prior gen r s t v extra) =
+  a gen send rho r s t v replies loads extra prior =>
+    byPoint a prior (x => complete a gen send rho s v (openWindow a x r t extra) zero
+      (windowCost a x gen r s t v extra))
+    (u => sym depth (discardState u zero) zero (ignoreState u zero)
+      (n => complete a gen send rho s v (recorded zero (finished u) noVisits) zero n)
+      (doneAt a gen send rho s v zero u noVisits))
+    (p stk h => sym depth (discardReady stk h (callerCost a gen s v extra p))
+      (callerCost a gen s v extra p) (ignoreReady stk h (callerCost a gen s v extra p))
+      (n => complete a gen send rho s v (recorded zero (atCaller extra p stk h) noVisits) zero n)
+      (quietCaller a rho extra p stk h
+        (z => complete a gen send rho s v (recorded zero z noVisits) zero
+          (callerCost a gen s v extra p))
+        (callerTotal a gen send rho s v extra p (ready stk h) noVisits)))
+    (d p stk h => sym depth (windowCost a (atCaller (tick d) p stk h) gen r s t v extra)
+      (pendingCost a gen r s v extra (tick d) p)
+      (ignoreReady stk h (pendingCost a gen r s v extra (tick d) p))
+      (n => complete a gen send rho s v
+        (openWindow a (atCaller (tick d) p stk h) r t extra) zero n)
+      (callTotal a gen send rho s v (plusDepth d extra) p stk h
+        (callerTotal a gen send rho s v (plusDepth d extra))
+        (distance r s) r (distanceEnd r s replies) noVisits))
+    (d p i k stk h => sym depth (windowCost a (atLoad d p i k stk h) gen r s t v extra)
+      (plusDepth (suffixCost v (callerCost a gen s v (plusDepth d extra) p) k) (distance t v))
+      (ignoreReady stk h
+        (plusDepth (suffixCost v (callerCost a gen s v (plusDepth d extra) p) k) (distance t v)))
+      (n => complete a gen send rho s v
+        (openWindow a (atLoad d p i k stk h) r t extra) zero n)
+      (reverseCharge a gen send rho s v (openWindow a (atLoad d p i k stk h) r t extra) zero
+        (distance t v) (suffixCost v (callerCost a gen s v (plusDepth d extra) p) k)
+        (readTotal a gen send rho s v (plusDepth d extra) p i k stk h
+          (segmentTotal a gen send rho s v (plusDepth d extra)
+            (callerTotal a gen send rho s v (plusDepth d extra)) p k)
+          (distance t v) t (distanceEnd t v loads) noVisits))).
+
+# The witness can be consumed at any result type. Its own measured
+# pulse count supplies the iteration length used by traceAt.
+traceTotal : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra : depth) (w prior : checkpoint a) (0 test : type).
+    (pi (w j : depth) (w point : checkpoint a) (w log : visits a).
+      traceAt a gen send rho r s t v replies loads extra prior log j point ->
+      budget (visitCount a log) (windowCost a prior gen r s t v extra) -> test) -> test =
+  a gen send rho r s t v replies loads extra prior test k =>
+    completeWindow a gen send rho r s t v replies loads extra prior test
+      (n j point log bound count hit stable closed =>
+        k j point log
+          <sym depth (visitCount a log) n
+            (trans depth (visitCount a log) (plusDepth n zero) n count (zeroExtra n))
+            (d => eq (sample a)
+              (iterate (sample a) (x => probe a x gen send rho s v)
+                d (openWindow a prior r t extra)) (recorded j point log)) hit,
+           <stable,closed>>
+          (sym depth (visitCount a log) n
+            (trans depth (visitCount a log) (plusDepth n zero) n count (zeroExtra n))
+            (d => budget d (windowCost a prior gen r s t v extra)) bound)).
+
+ignorePoint : pi (0 a : type) (1 point : checkpoint a) (0 n : depth).
+    eq depth (discardPoint a point n) n =
+  a point n => byPoint a point (z => eq depth (discardPoint a z n) n)
+    (u => ignoreState u n)
+    (p s h => ignoreReady s h n)
+    (d p s h => ignoreReady s h n)
+    (d p i k s h => trans depth (discardCode k depth (discardReady s h n))
+      (discardReady s h n) n (ignoreCode k (discardReady s h n)) (ignoreReady s h n)).
+
+# The witness supplied by totality and an arbitrary accepted log
+# coincide by traceUnique, which does not assume equal lengths.
+sameCount : pi (0 a : type) (w j k : depth) (w x y : checkpoint a) (w xs ys : visits a).
+    eq (sample a) (recorded j x xs) (recorded k y ys) -o
+    eq depth (visitCount a xs) (visitCount a ys) =
+  a j k x y xs ys same =>
+    ignorePoint a x (visitCount a xs) (d => eq depth d (visitCount a ys))
+      (trans depth (discardPoint a x (visitCount a xs)) (discardPoint a y (visitCount a ys))
+        (visitCount a ys)
+        (cong (sample a) depth (v => measured a v (visitCount a))
+          (recorded j x xs) (recorded k y ys) same)
+        (ignorePoint a y (visitCount a ys))).
+
+traceBound : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra : depth) (w prior : checkpoint a)
+    (w log : visits a) (w j : depth) (w point : checkpoint a).
+    traceAt a gen send rho r s t v replies loads extra prior log j point ->
+    budget (visitCount a log) (windowCost a prior gen r s t v extra) =
+  a gen send rho r s t v replies loads extra prior log j point trace =>
+    traceTotal a gen send rho r s t v replies loads extra prior
+      (budget (visitCount a log) (windowCost a prior gen r s t v extra))
+      (k y ys other bound =>
+        sameCount a k j y point ys log
+          (traceUnique a gen send rho r s t v replies loads extra prior
+            ys log k j y point other trace)
+          (n => budget n (windowCost a prior gen r s t v extra)) bound).
+
+# The total callback count also includes value fetches. A log with a
+# forged standalone fetch is a well-formed list but cannot arise from
+# these steps. Carry the inequality through the actual iteration.
+metered : pi (0 a : type). sample a -> type =
+  a x => budget (measured a x (fetchCount a)) (measured a x (visitCount a)).
+paid : pi (0 a : type). visits a -> type =
+  a xs => budget (fetchCount a xs) (visitCount a xs).
+keepMeter : pi (0 a : type) (w j : depth) (w x : checkpoint a) (w xs : visits a).
+    paid a xs -o metered a (recorded j x xs) =
+  a j x xs bound => sym depth (discardPoint a x (fetchCount a xs)) (fetchCount a xs)
+    (ignorePoint a x (fetchCount a xs)) (n => budget n (discardPoint a x (visitCount a xs)))
+    (sym depth (discardPoint a x (visitCount a xs)) (visitCount a xs)
+      (ignorePoint a x (visitCount a xs)) (budget (fetchCount a xs)) bound).
+readMeter : pi (0 a : type) (w j : depth) (w x : checkpoint a) (w xs : visits a).
+    metered a (recorded j x xs) -o paid a xs =
+  a j x xs bound => ignorePoint a x (fetchCount a xs) (n => budget n (visitCount a xs))
+    (ignorePoint a x (visitCount a xs) (budget (discardPoint a x (fetchCount a xs))) bound).
+
+chargeOne : pi (0 a : type) (w xs : visits a). paid a xs -o budget (fetchCount a xs) (nextPulse a xs) =
+  a xs b => sym depth (nextPulse a xs) (tick (visitCount a xs)) (nextPulseOK a xs)
+    (budget (fetchCount a xs)) (moreRoom (fetchCount a xs) (visitCount a xs) b).
+chargeBoth : pi (0 a : type) (w xs : visits a). paid a xs -> budget (nextFetch a xs) (nextPulse a xs) =
+  a xs b => sym depth (nextFetch a xs) (tick (fetchCount a xs)) (nextFetchOK a xs)
+    (u => budget u (nextPulse a xs))
+    (sym depth (nextPulse a xs) (tick (visitCount a xs)) (nextPulseOK a xs)
+      (budget (tick (fetchCount a xs))) (more (fetchCount a xs) (visitCount a xs) b)).
+payLoad : pi (0 a : type) (w j : depth) (w rho : env) (w i : nat)
+    (w h : history) (w xs : visits a) (1 g : gate).
+    paid a xs -> paid a (recordRead a j g rho i h xs) =
+  a j rho i h xs g bound => case g return (v => paid a (recordRead a j v rho i h xs)) of
+    | waiting => chargeOne a xs bound
+    | supplied => chargeBoth a xs bound
+  end.
+meterWhen : pi (0 a : type) (1 n : depth) (w x y : sample a).
+    metered a x -> metered a y -> metered a (whenOpen (sample a) n <x,y>) =
+  a n x y keep step => case n return (i => metered a (whenOpen (sample a) i <x,y>)) of
+    | zero => keep
+    | tick k => step
+  end.
+
+meterStep : pi (0 a : type) (1 x : sample a) (w gen : generator a) (w send : pulses)
+    (w rho : env) (w r t : depth).
+    metered a x -> metered a (probe a x gen send rho r t) =
+  a x => case x return (b v => pi (w gen : generator b) (w send : pulses)
+      (w rho : env) (w r t : depth).
+      metered b v -> metered b (probe b v gen send rho r t)) of
+    | recorded {b} j point xs => gen send rho r t =>
+      byPoint b point (z =>
+        metered b (recorded j z xs) -> metered b (pollOne b z gen send rho r t j xs))
+        (u bound => bound)
+        (p s h bound => bound)
+        (n p s h bound => meterWhen b (distance j r)
+          (recorded j (atCaller (tick n) p s h) xs)
+          (probeCaller b j (gen j p) rho n p s h xs) bound
+          (keepMeter b (afterReply b j (gen j p))
+            (issuedAt b (q => await) unavailable rho n p (gen j p) (ready s h))
+            (asked xs j p (gen j p))
+            (chargeOne b xs
+              (readMeter b j (atCaller (tick n) p s h) xs bound))))
+        (d p i k s h bound => meterWhen b (distance j t)
+          (recorded j (atLoad d p i k s h) xs)
+          (withHistory (sample b) h (u => probeLoad b j (send j u i) rho d p i k s u xs))
+          bound
+          (sym (sample b)
+            (withHistory (sample b) h (u => probeLoad b j (send j u i) rho d p i k s u xs))
+            (probeLoad b j (send j h i) rho d p i k s h xs)
+            (historyOK (sample b) h (u => probeLoad b j (send j u i) rho d p i k s u xs))
+            (metered b)
+            (keepMeter b (afterRead j (send j h i))
+              (atGate b (q => await) unavailable rho d p k i s h (send j h i))
+              (recordRead b j (send j h i) rho i h xs)
+              (payLoad b j rho i h xs (send j h i)
+                (readMeter b j (atLoad d p i k s h) xs bound)))))
+  end.
+
+meterOpen : pi (0 a : type) (w r t extra : depth) (1 prior : checkpoint a).
+    metered a (openWindow a prior r t extra) =
+  a r t extra prior => byPoint a prior (x => metered a (openWindow a x r t extra))
+    (u => keepMeter a zero (finished u) noVisits (fromZero zero))
+    (p s h => keepMeter a zero (atCaller extra p s h) noVisits (fromZero zero))
+    (n p s h => keepMeter a r (atCaller (tick (plusDepth n extra)) p s h)
+      noVisits (fromZero zero))
+    (d p i k s h => keepMeter a t (atLoad (plusDepth d extra) p i k s h)
+      noVisits (fromZero zero)).
+
+meterRun : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r t : depth) (w x : sample a). metered a x ->
+    pi (1 n : depth).
+      metered a (iterate (sample a) (u => probe a u gen send rho r t) n x) =
+  a gen send rho r t x start =>
+    byDepth (n => metered a (iterate (sample a) (u => probe a u gen send rho r t) n x))
+      start
+      (n ih => meterStep a (iterate (sample a) (u => probe a u gen send rho r t) n x)
+        gen send rho r t ih).
+
+fetchBound : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra : depth) (w prior : checkpoint a)
+    (w log : visits a) (w j : depth) (w point : checkpoint a).
+    traceAt a gen send rho r s t v replies loads extra prior log j point ->
+    budget (fetchCount a log) (visitCount a log) =
+  a gen send rho r s t v replies loads extra prior log j point trace =>
+    readMeter a j point log
+      (fst trace (metered a)
+        (meterRun a gen send rho s v (openWindow a prior r t extra)
+          (meterOpen a r t extra prior) (visitCount a log))).
+
+# Applications may pay the tighter pulse bound separately, or use
+# twice that bound when allocating space for all provider callbacks.
+callbackBound : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : env)
+    (w r s t v : depth) (w replies : budget r s) (w loads : budget t v)
+    (w extra : depth) (w prior : checkpoint a)
+    (w log : visits a) (w j : depth) (w point : checkpoint a).
+    traceAt a gen send rho r s t v replies loads extra prior log j point ->
+    budget (callbackCount a log)
+      (plusDepth (windowCost a prior gen r s t v extra) (windowCost a prior gen r s t v extra)) =
+  a gen send rho r s t v replies loads extra prior log j point trace =>
+    sym depth (callbackCount a log) (plusDepth (visitCount a log) (fetchCount a log))
+      (splitCount a log zero zero)
+      (n => budget n
+        (plusDepth (windowCost a prior gen r s t v extra) (windowCost a prior gen r s t v extra)))
+      (twiceBound (visitCount a log) (fetchCount a log) (windowCost a prior gen r s t v extra)
+        (traceBound a gen send rho r s t v replies loads extra prior log j point trace)
+        (fetchBound a gen send rho r s t v replies loads extra prior log j point trace)).

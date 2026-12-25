@@ -2059,12 +2059,40 @@ gives `traceWindow` for any previous checkpoint. Given its `beginAt`
 equality, `traceBounds` uses `scanBounds` to recover that equality at
 the new bounds.
 
+### Bounding the number of provider calls
+
+[ProbeTotal](examples/ProbeTotal.no) constructs a finite accepted log
+for every checkpoint and every increase of the horizons. The witness
+from `traceTotal` includes the offset, checkpoint, log, and a proof
+that its pulse count fits [`windowCost`](examples/ProbeCost.no).
+
+The bound uses the code and command generator. Only a pending request
+pays for the unread interval. A fresh caller pays up to the full reply
+horizon. If its first answer issues a segment, each load in that segment
+pays up to the full read horizon. The calculation continues at the
+segment's successor with one fewer command. It terminates even when the
+successor is the current cursor. It needs neither the log nor a bound
+on the length of an arbitrary segment.
+
+By uniqueness, `traceBound` applies the same bound to the measured
+pulse count of **any** accepted log. A successful read test also calls
+the value provider. `fetchBound` bounds the number of value fetches by
+the pulse count. The `splitCount` law counts every log entry exactly
+once, so `callbackBound` gives twice the pulse allowance as an upper
+bound on the total number of callbacks.
+
 Run `cargo test --release --test resumption` to check these observations.
-Both text and graph replay reject altered histories, replies, offsets,
-probe order and fetch values with the final checkpoint held fixed.
-The log checker runs at the default budget. To check the general proof
-separately, run `no --steps 1600000 examples/ProbeWindow.no`. It used
-about 1.38 million steps including imports.
+The constructed witness reproduces the exact Rust log after an
+interrupted load and a return to the same cursor. Both text and graph
+replay reject altered histories, replies, offsets, probe order and
+fetch values with the final checkpoint held fixed. They also reject a
+zero allowance for a real one-pulse log with every entry unchanged.
+
+The log and cost calculations check at the default budget. Check the
+two general proofs independently with
+`no --steps 1600000 examples/ProbeWindow.no` and
+`no --steps 2400000 examples/ProbeTotal.no`. Including imports, they
+used about 1.38 and 2.07 million steps respectively.
 
 ### Quotients for interrupted execution
 

@@ -140,13 +140,9 @@ fn modules(source: &str) -> Result<Modules, String> {
 }
 
 fn check(source: &str) -> Result<(), String> {
-    check_with(source, 1_000_000)
-}
-
-fn check_with(source: &str, steps: usize) -> Result<(), String> {
     let modules = modules(source)?;
     let mut parser = Parser::new(source)?;
-    let mut kernel = Kernel::new(steps);
+    let mut kernel = Kernel::new(1_000_000);
     modules.prepare(&mut parser, &mut kernel)?;
     parser.run(&mut kernel, false)
 }
@@ -661,15 +657,11 @@ const REVISIT: &str = r#"
 %import Caller.
 %import resumption.
 %import ProbeTrace.
-%import CounterMachine.
 %import Pulse.
-%import PulseResume.
 %open Caller.
 %open resumption.
 %open ProbeTrace.
-%open CounterMachine.
 %open Pulse.
-%open PulseResume.
 %use foundation.
 one = tick zero.
 two = tick one.
@@ -732,7 +724,9 @@ fn unread_pulses_are_local_to_one_request() {
         ],
     );
     let source = format!(
-        "{REVISIT}
+        "%import CounterMachine. %open CounterMachine.
+      %import PulseResume. %open PulseResume.
+      {REVISIT}
       wire = again.
       send = feed.
       initial = ready empty start.
@@ -744,32 +738,85 @@ fn unread_pulses_are_local_to_one_request() {
       %check scanPC rom feed rho one two (nextBudget one) one zero initial :
         eq pause (retryPC rom feed rho one two (nextBudget one) (pausedAt zero zero empty start))
           (reached (ready (push 3 empty) (snoc start 3))).",
-          replay(&pool,3,&windows,false)
+        replay(&pool, 3, &windows, false)
     );
     check(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
 }
 
-// Import the universal proof once. Ordinary log checking only needs
-// ProbeTrace, and stays within the default per-document budget.
+// Import the general proofs once. The ordinary log checks above keep
+// their usual budget. Extract the constructive witness for a resumed
+// load followed by a second visit to the same caller.
 #[test]
-fn single_pulse_preserves_the_window_result() {
+fn totality_reconstructs_the_native_log_and_bounds_its_length() {
     let mut pool = Pool::new();
     let windows = laps(&mut pool, &[(1, 1, 2), (3, 1, 2), (3, 2, 2)]);
-    let source = format!(
-        "%import ProbeWindow. %open ProbeWindow.
+    let calls = &windows[2].probes;
+    let entries = depth(calls.len());
+    let pulses = depth(
+        calls
+            .iter()
+            .filter(|p| !matches!(p, Probe::Fetch(..)))
+            .count(),
+    );
+    let source = |cap: &str| {
+        format!(
+            "%import ProbeWindow. %open ProbeWindow.
+        %import ProbeCost. %open ProbeCost.
+        %import ProbeTotal. %open ProbeTotal.
         {REVISIT}
         wire = again.
         send = feed.
         initial = ready empty start.
         tape = halt.
         {}
-        %check traceBounds depth wire send rho three three one two two two
-          (sameBudget three) (nextBudget one) (sameBudget two) three tape initial
-          saved2 log3 index3 saved3 law2 trace3 :
-          eq (checkpoint depth) (beginAt depth wire send rho three two two three tape initial) saved3.",
-        replay(&pool,3,&windows,false)
-    );
-    check_with(&source, 1_600_000).unwrap();
+        result : eq (checkpoint depth)
+            (beginAt depth wire send rho three two two three tape initial) saved3 =
+          traceBounds depth wire send rho three three one two two two
+            (sameBudget three) (nextBudget one) (sameBudget two) three tape initial
+            saved2 log3 index3 saved3 law2 trace3.
+        witness = traceTotal depth wire send rho three three one two
+          (sameBudget three) (nextBudget one) zero saved2.
+        rebuilt = witness (sample depth) (j x xs valid paid => recorded j x xs).
+        same : eq (sample depth) rebuilt sample3 = refl (sample depth) sample3.
+        pulseLength : eq depth (visitCount depth log3) {pulses} = refl depth {pulses}.
+        fullLength : eq depth (callbackCount depth log3) {entries} = refl depth {entries}.
+        # One unread pulse, then a fresh caller and a fresh load.
+        allowance = plusDepth one (plusDepth three two).
+        allCalls : budget (callbackCount depth log3) (plusDepth allowance allowance) =
+          callbackBound depth wire send rho three three one two (sameBudget three)
+            (nextBudget one) zero saved2 log3 index3 saved3 trace3.
+
+        # Even a checkpoint supplied independently of this provider
+        # must consult only its unread interval. Pulse two says stop.
+        late = atCaller one three empty start.
+        lateLog = traceTotal depth wire send rho two three one one
+          (nextBudget two) (sameBudget one) zero late (sample depth)
+          (j x xs valid paid => recorded j x xs).
+        expected : sample depth = recorded zero (finished initial) (asked noVisits two three stop).
+        agrees : eq (sample depth) lateLog expected = refl (sample depth) expected.
+        cap = {cap}.
+        %query budget (visitCount depth log1) cap.",
+            replay(&pool, 3, &windows, false)
+        )
+    };
+    // The first window contains exactly one unanswered caller pulse.
+    // Lower its bound without altering the checkpoint or any callback.
+    let fresh = source("one");
+    let short = source("zero");
+    let claim = "%check traceBound depth wire send rho zero one zero one
+        (fromZero one) (fromZero one) two saved0 log1 index1 saved1 trace1 :
+        budget (visitCount depth log1) cap.";
+    let imports = modules(&fresh).unwrap();
+    let checked = imports.checked(3_300_000).unwrap();
+    let graph = checked.clone().compile_proof(&fresh, claim).unwrap();
+    for proof in [claim, graph.as_str()] {
+        assert_eq!(checked.clone().replay(&fresh, proof).unwrap(), 1);
+        assert!(checked
+            .clone()
+            .replay(&short, proof)
+            .unwrap_err()
+            .contains("type mismatch"));
+    }
 }
 
 // Keep the same uninstrumented checkpoint for every mutation. A silent

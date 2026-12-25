@@ -21,10 +21,11 @@
 
 # A successful availability test and its value fetch form one pulse.
 # The only iteration bound is the number of pulse callbacks being checked.
-visitCount : pi (0 a : type). visits a -o depth =
-  a log => visits_ind (b xs => depth -> depth) log
-    <b n => n, <b xs d p cmd ih n => ih (tick n),
-      <b xs d h i g ih n => ih (tick n), b xs i x ih => ih>>> zero.
+tally : pi (0 a : type). (depth -> depth) -> (depth -> depth) -> visits a -o depth -> depth =
+  a query value log => visits_ind (b xs => depth -> depth) log
+    <b n => n, <b xs d p cmd ih n => ih (query n),
+      <b xs d h i g ih n => ih (query n), b xs i x ih n => ih (value n)>>>.
+visitCount : pi (0 a : type). visits a -o depth = a log => tally a tick (n => n) log zero.
 # Advancing the cursor removes one pulse from the remaining interval.
 distance : depth -o depth -> depth =
   d => depth_ind (n => depth -> depth) d <endAt => endAt, n next endAt => previous (next endAt)>.
@@ -139,3 +140,60 @@ traceUnique : pi (0 a : type) (w gen : generator a) (w send : pulses) (w rho : e
     uniqueStop (sample a) (x => probe a x gen send rho s v) (openWindow a prior r t extra)
       (recorded i first xs) (recorded j second ys) (visitCount a xs) (visitCount a ys)
       (fst left) (fst (snd left)) (fst right) (fst (snd right)).
+
+# Both the window and cost proofs use the same absolute pulse count.
+distancePlus : pi (1 n : depth) (w m : depth).
+    eq depth (distance n (plusDepth n m)) m =
+  n => byDepth (d => pi (w m : depth). eq depth (distance d (plusDepth d m)) m)
+    (m => refl depth m)
+    (d ih m => tickPlus d m (v => eq depth (previous (distance d v)) m)
+      (cong depth depth previous (distance d (plusDepth d (tick m))) (tick m) (ih (tick m)))) n.
+distanceBudget : pi (w r : depth) (0 s : depth) (w growth : budget r s).
+    eq depth (distance r s) (leftover r s growth) =
+  r s growth => budgetSum r s growth
+    (v => eq depth (distance r v) (leftover r s growth)) (distancePlus r (leftover r s growth)).
+
+distanceEmpty : pi (w n : depth). eq depth (distance n n) zero =
+  n => trans depth (distance n n) (leftover n n (sameBudget n)) zero
+    (distanceBudget n n (sameBudget n)) (emptyInterval n (sameBudget n)).
+
+# A checkpoint may have come from anywhere in the program. Rebuild
+# reusable data from the linear fields when eliminating its shape.
+withCode : pi (1 c : code) (0 p : code -> type).
+    (pi (w v : code). p v) -o p c =
+  c => code_ind (t => pi (0 p : code -> type). (pi (w v : code). p v) -o p t) c
+    <p k => k halt,
+    <n t ih p k => ih (v => p (push_op n v)) (v => k (push_op n v)),
+    <i t ih p k => ih (v => p (load_op i v)) (v => k (load_op i v)),
+     t ih p k => ih (v => p (add_op v)) (v => k (add_op v))>>>.
+
+byPoint : pi (0 a : type) (1 point : checkpoint a) (0 test : checkpoint a -> type).
+    (pi (w u : state). test (finished u)) ->
+    (pi (w p : a) (w s : stack) (w h : history). test (atCaller zero p s h)) ->
+    (pi (w n : depth) (w p : a) (w s : stack) (w h : history).
+      test (atCaller (tick n) p s h)) ->
+    (pi (w d : depth) (w p : a) (w i : nat) (w k : code) (w s : stack) (w h : history).
+      test (atLoad d p i k s h)) ->
+    test point =
+  a point => case point return (b y => pi (0 test : checkpoint b -> type).
+    (pi (w u : state). test (finished u)) ->
+    (pi (w p : b) (w s : stack) (w h : history). test (atCaller zero p s h)) ->
+    (pi (w n : depth) (w p : b) (w s : stack) (w h : history).
+      test (atCaller (tick n) p s h)) ->
+    (pi (w d : depth) (w p : b) (w i : nat) (w k : code) (w s : stack) (w h : history).
+      test (atLoad d p i k s h)) -> test y) of
+    | finished u => test done fresh ask load =>
+      onState (v => test (finished v)) u
+        <s h => done (ready s h), h => done (underflow h)>
+    | atCaller d p s h => test done fresh ask load =>
+      reuseStack s (u => test (atCaller d p u h)) (u =>
+        reuseHistory h (v => test (atCaller d p u v)) (v =>
+          case d return (n => test (atCaller n p u v)) of
+            | zero => fresh p u v
+            | tick n => ask n p u v
+          end))
+    | atLoad d p i k s h => test done fresh ask load =>
+      withCode k (c => test (atLoad d p i c s h)) (c =>
+        reuseStack s (u => test (atLoad d p i c u h)) (u =>
+          reuseHistory h (v => test (atLoad d p i c u v)) (load d p i c u)))
+  end.

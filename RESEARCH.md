@@ -552,8 +552,10 @@ checks each observed pulse, the first unread offset and the checkpoint.
 The [single-pulse law](examples/ProbeWindow.no) proves that each probe
 preserves the result of finishing the remaining scan. This connects
 any accepted log to the uninstrumented window transition, and a chain
-of advances to fresh execution. Next prove that the Rust iterator and
-mutable state produce an accepted log on every advance.
+of advances to fresh execution. The [totality proof](LF.md#bounding-the-number-of-provider-calls)
+constructs a finite accepted log for any checkpoint and bounds the
+pulse and callback counts of all accepted logs. Next prove that the
+Rust iterator and mutable state produce such a log on every advance.
 
 ## Reproduction
 
