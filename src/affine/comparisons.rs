@@ -70,12 +70,12 @@ fn blocked(p: &Pool, d: &Domain) -> bool {
         .is_some_and(|(l, h)| p.less(h, l) || l == h && !d.allows(p, l))
 }
 
+type Gaps = BTreeMap<(Id, Id, bool), Domain>;
+
 impl Forest {
     // Index by the two original representative IDs in ascending
-    // order, distinguishing r − t from r + t. Nothing from this
-    // intersection enters a choice, so release all temporary words.
-    fn gap_conflict(&self, s: &State, p: &mut Pool, start: usize) -> bool {
-        let mark = p.mark();
+    // order, distinguishing r − t from r + t.
+    fn gaps(&self, s: &State, p: &mut Pool, start: usize) -> Gaps {
         let mut gaps = BTreeMap::new();
         for cmp in Comparison::active(s, start) {
             let [mut left, mut right] = cmp.ports.map(|i| self.find(p, i));
@@ -88,13 +88,60 @@ impl Forest {
             }
             cmp.impose(p, left, right, swapped, |key| gaps.entry(key).or_default());
         }
-        let denied = gaps.values().any(|d| blocked(p, d));
-        p.rewind(mark);
-        denied
+        gaps
     }
 }
 
 impl Projection {
+    // Both x+y and x-y occur. Intersect the restrictions on each
+    // original class once. Every pair reads the same starting bounds.
+    fn reduce_pairs(
+        &self,
+        p: &mut Pool,
+        gaps: &Gaps,
+        bounds: &Domains,
+        choice: &mut Option<(Id, Window)>,
+    ) -> Result<(), ()> {
+        let free = Domain::default();
+        let at = |i: Id| {
+            self.roots
+                .get(&i)
+                .or_else(|| bounds.get(&i))
+                .unwrap_or(&free)
+        };
+        let mut projected = Domains::new();
+        for (&(a, b, plus), delta) in gaps {
+            if plus {
+                continue;
+            }
+            let Some(sum) = gaps.get(&(a, b, true)) else {
+                continue;
+            };
+            let negative = delta.negated_bounds(p);
+            for (x, y, difference) in [(a, b, delta), (b, a, &negative)] {
+                projected
+                    .entry(x)
+                    .or_insert_with(|| at(x).clone())
+                    .project_pair(p, at(y), sum, difference);
+            }
+        }
+        if projected.values().any(|d| blocked(p, d)) {
+            return Err(());
+        }
+        if projected.is_empty() {
+            return Ok(());
+        }
+        if let Some((id, w)) = choice {
+            let (root, view) = self.forest.find(p, *id);
+            if let Some(d) = projected.get(&root) {
+                w.restrict(p, view, d)?;
+            }
+        } else if projected.values().any(|d| d.endpoints().is_some()) {
+            *choice = self.refine_domains(p, &projected, None)?;
+        }
+        Ok(())
+    }
+
     // Crossed bounds can reject even when both classes are unbounded.
     // Otherwise keep the selected coordinate and candidate order.
     pub(in crate::solver) fn check_comparisons(
@@ -102,7 +149,8 @@ impl Projection {
         s: &State,
         p: &mut Pool,
         start: usize,
-        choice: Option<&mut (Id, Window)>,
+        bounds: &Domains,
+        choice: &mut Option<(Id, Window)>,
     ) -> Result<(), ()> {
         if self.forest.nodes.len() == self.roots.len() {
             return Ok(());
@@ -110,8 +158,8 @@ impl Projection {
         let mut checked = false;
         let mut focus = None;
         let mut affected = false;
-        // A gap or a sum needs bounds in both directions. Check
-        // endpoint signs before composing any signed offsets.
+        // A single sign needs bounds in both directions. Two signs
+        // can bound a shared root. Check polarity before offsets.
         let mut directions = [[false; 2]; 2];
         for Comparison { ports: [x, y], op } in Comparison::active(s, start) {
             let [a, b] = [x, y].map(|id| self.forest.nodes.get(&id).copied());
@@ -128,7 +176,7 @@ impl Projection {
                 }
             }
             // The suspended pass already propagates same-root tests.
-            let (Some(a), Some(b), Some((chosen, _))) = (a, b, choice.as_deref()) else {
+            let (Some(a), Some(b), Some((chosen, _))) = (a, b, choice.as_ref()) else {
                 continue;
             };
             if !checked {
@@ -158,13 +206,7 @@ impl Projection {
             let (root, _) = *focus.get_or_insert_with(|| self.forest.find(p, *chosen));
             affected |= root == u;
         }
-        if directions.contains(&[true, true])
-            && (checked || s.comparison_frontier())
-            && self.forest.gap_conflict(s, p, start)
-        {
-            return Err(());
-        }
-        if let (Some((root, view)), Some((_, window))) = (focus, choice) {
+        if let (Some((root, view)), Some((_, window))) = (focus, choice.as_mut()) {
             // An existing hole can now coincide with a newly fixed
             // class, even if this branch plans to choose another one.
             if self.roots.values().any(|d| blocked(p, d)) {
@@ -173,6 +215,35 @@ impl Projection {
             if affected {
                 window.restrict(p, view, &self.roots[&root])?;
             }
+        }
+        let paired = directions.iter().all(|s| s.contains(&true));
+        let opposed = directions.contains(&[true, true]);
+        // With just one bound direction of each sign, all inferred
+        // root bounds point the same way. A cut needs an existing
+        // endpoint or an already selected finite window.
+        let constrained = || {
+            choice.is_some()
+                || bounds
+                    .values()
+                    .any(|d| d.bounded_below() || d.bounded_above())
+        };
+        if (opposed || (paired && constrained())) && (checked || s.comparison_frontier()) {
+            let mark = p.mark();
+            let gaps = self.forest.gaps(s, p, start);
+            let result = if gaps.values().any(|d| blocked(p, d)) {
+                Err(())
+            } else if paired {
+                self.reduce_pairs(p, &gaps, bounds, choice)
+            } else {
+                Ok(())
+            };
+            // Only the base of a resulting window can escape the local table.
+            if let Some((_, w)) = choice {
+                p.rewind_keep(mark, &mut w.base);
+            } else {
+                p.rewind(mark);
+            }
+            result?;
         }
         Ok(())
     }

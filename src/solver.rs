@@ -1719,6 +1719,9 @@ impl State {
         if !masks.is_empty() && !self.residue_support(p, masks, &c.equations) {
             return Step::Fail;
         }
+        // Intersect any selected window in place. Hold a newly
+        // discovered one behind every existing suspension rule.
+        let mut alternate = None;
         // Keep every existing decoder edge, even a dead one. When there is
         // no individual finite choice, a whole component may still be finite.
         if !c.equations.is_empty() && (!decoded || best.is_none()) {
@@ -1742,8 +1745,13 @@ impl State {
             // Keep all decoder edges and any opaque structural goals.
             if !decoded && c.groups.is_empty() {
                 if let Some(start) = c.first_comparison {
+                    let target = if best.is_some() {
+                        &mut best
+                    } else {
+                        &mut alternate
+                    };
                     if joined
-                        .check_comparisons(self, p, start, best.as_mut())
+                        .check_comparisons(self, p, start, &c.bounds, target)
                         .is_err()
                     {
                         return Step::Fail;
@@ -1759,17 +1767,24 @@ impl State {
         } else {
             // Try joint propagation only if the direct and affine
             // choices above left the branch without a finite window.
-            match projection
+            let step = match projection
                 .and_then(|views| views.arithmetic_choice(self, p, c.bounds, &c.equations))
             {
                 Err(()) => Step::Fail,
                 Ok(affine::Arithmetic::Choice(id, values)) => Step::Enumerate(id, values, None),
                 Ok(affine::Arithmetic::Suspended(views, limit)) => {
                     if c.equations.is_empty() || !self.scalar_frontier() {
-                        return Step::Wait;
+                        Step::Wait
+                    } else {
+                        census::suspended(self, prog, p, &views, &c.equations, limit, left)
                     }
-                    census::suspended(self, prog, p, &views, &c.equations, limit, left)
                 }
+            };
+            match (step, alternate) {
+                (Step::Wait, Some((id, w))) => {
+                    Step::Enumerate(id, Candidates::Offsets(w.base, w.offsets()), None)
+                }
+                (step, _) => step,
             }
         }
     }

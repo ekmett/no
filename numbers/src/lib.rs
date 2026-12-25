@@ -257,6 +257,36 @@ fn prefix_keeps_the_original_words_and_bucket_heads() {
     assert!(q.integer(&digits).same(value));
 }
 
+#[test]
+fn rewind_keeps_one_live_value_across_slot_reuse() {
+    let digits = "8".repeat(120);
+    let negative = format!("-{digits}");
+    let mut p = Pool::new();
+    let prior = p.integer(&digits);
+    let mark = p.mark();
+    for text in ["0", "42", "-1", &digits, "-9", &negative] {
+        let dropped = p.integer("-17");
+        let mut saved = p.integer(text);
+        let raw = saved;
+        let transient = saved.escaped() && saved.0[0] as usize >= mark;
+        p.integer("-21");
+        p.rewind_keep(mark, &mut saved);
+        assert_eq!(p.mark(), mark + usize::from(transient));
+        assert_eq!(p.show(saved), text);
+        assert!(p.integer(text).same(saved));
+        assert!(p.integer(&digits).same(prior));
+        if transient {
+            assert!(saved.same(dropped));
+            // The former handle now names an unrelated integer.
+            assert!(raw.same(p.integer("-25")));
+        } else {
+            assert!(saved.same(raw));
+        }
+        assert_eq!(p.show(saved), text);
+        p.rewind(mark);
+    }
+}
+
 impl Word {
     /// Construct an unsigned inline value, rejecting reserved pool tags.
     pub fn from_limbs(limbs: [u64; 4]) -> Option<Self> {
@@ -426,6 +456,18 @@ impl Pool {
             }
         }
     }
+
+    /// Rewind scratch arithmetic, keeping one live result. Only a word
+    /// allocated after the mark can change its address.
+    pub fn rewind_keep(&mut self, mark: usize, word: &mut Word) {
+        let i = word.0[0] as usize;
+        let keep = (word.escaped() && i >= mark).then(|| self.values[i].clone());
+        self.rewind(mark);
+        if let Some(old) = keep {
+            *word = self.signed(&old.value, old.negative);
+        }
+    }
+
     // A fingerprint only selects a bucket. Full canonical limb comparison
     // is required, including when a collision was chosen deliberately.
     fn intern(&mut self, digits: &[u32], negative: bool) -> Word {

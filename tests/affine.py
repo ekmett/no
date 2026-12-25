@@ -159,6 +159,44 @@ with tempfile.TemporaryDirectory() as tmp:
                 %query all p _ _."""
     check(opaque, ["unresolved"])
 
+    # The difference is one, so only an odd sum gives integer roots.
+    # Exercise both signs across the pool boundary and replay the LF term.
+    for y in (2, 2**300, -(2**300)):
+        total = number(2*y + 1)
+        joint = f"""coord : int -> int -> type = x y =>
+                      not (lt (int_add y 1) x) & not (lt x (int_add y 1)) &
+                      not (lt (sub {total} y) x) & not (lt x (sub {total} y)).
+                    %query all coord _ _."""
+        key = f"coord {number(y+1)} {number(y)}"
+        check(joint, [key])
+        check(joint.replace(f"sub {total}", f"sub {number(2*y)}"), ["no_answer"])
+        check(joint.replace("=>", f"=> ne y {number(y)} &"), ["no_answer"])
+        text, = run(joint.replace("%query all", "%query"), "--proof")
+        proof.write_text(text + "\n")
+        ground = joint.split("%query")[0] + f"%query {key}."
+        assert run(ground, "--verify-proof", proof) == ["verified 1 LF obligation"]
+    assert run(joint, "--bits", "-") == ["- [0/1, 1/1) unresolved"]
+    check("hidden : int. " + joint.replace("=>", "=> lt hidden x &"), ["unresolved"])
+
+    # Every K changes the projection. Preserve the already selected
+    # coordinate and its original order, including both exclusions.
+    strips = """%rule c : between 0 15 K -> between (-1024) 1023 X ->
+                Z=K-Y -> C=Z+5 -> D=Y+3 -> X<=D -> Y<=X -> X<=C -> Z<=X ->
+                X!=5 -> Y!=3 -> out K X Y. %query all out _ _ _."""
+    expected = [f"out {k} {x} {number(y)}" for k in range(16) for x in range(12)
+                for y in range(-3, 12) if 0 <= x-y <= 3 and k <= x+y <= k+5 and x != 5 and y != 3]
+    assert run(strips, "--steps", "16384") == expected
+
+    # The same 23 points admit two traversal orders. A redundant
+    # quadratic bound already selected Y before paired projection.
+    diamond = """%rule row : A=Y+(-2) -> B=Y+2 -> C=(-4)-Y -> D=4-Y ->
+                  A<=X -> X<=B -> C<=X -> X<=D -> hit X Y. %query all hit _ _."""
+    prior = diamond.replace("-> hit", "-> int_lt (Y*Y) 10 -> hit")
+    points = [(x, y) for x, y in product(range(-3, 4), repeat=2)
+              if abs(x-y) <= 2 and abs(x+y) <= 4]
+    assert run(diamond) == [f"hit {number(x)} {number(y)}" for x, y in points]
+    assert run(prior) == [f"hit {number(x)} {number(y)}" for y, x in points]
+
     # A closed translation either imposes no restriction or contradicts
     # itself. A reflected cycle fixes X exactly when the offset is even.
     for delta in (-2**280-5, 0, 8):

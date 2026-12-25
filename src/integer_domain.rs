@@ -349,6 +349,34 @@ impl Domain {
     pub(super) fn limits(&self) -> (Option<Word>, Option<Word>) {
         (self.low, self.high)
     }
+
+    // x+y in sum and x-y in difference. Intersecting the three
+    // intervals for y gives the necessary and sufficient bounds on x.
+    // Keep exclusions on x. The original tests still check the others.
+    pub(super) fn project_pair(
+        &mut self,
+        p: &mut Pool,
+        peer: &Self,
+        sum: &Self,
+        difference: &Self,
+    ) {
+        let negative = peer.negated_bounds(p);
+        for image in [Self::sum(p, sum, &negative), Self::sum(p, difference, peer)] {
+            if let Some(lo) = image.low {
+                self.lower(p, lo);
+            }
+            if let Some(hi) = image.high {
+                self.upper(p, hi);
+            }
+        }
+        let twice = Self::sum(p, sum, difference);
+        if let Some(lo) = twice.low {
+            self.compare_twice(p, ">=", false, lo);
+        }
+        if let Some(hi) = twice.high {
+            self.compare_twice(p, "<=", false, hi);
+        }
+    }
     // Explicit endpoints only. A missing lower bound carries no fact.
     pub fn endpoints(&self) -> Option<(Word, Word)> {
         Some((self.low?, self.high?))
@@ -459,6 +487,47 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_pair_projection_matches_integer_fibers() {
+        let mut p = Pool::new();
+        let word = |i: i32| p.integer(&i.to_string());
+        let values: Vec<_> = (-9..=9).map(word).collect();
+        let value = |x: i32| values[(x + 9) as usize];
+        let mut intervals = Vec::new();
+        for lo in [None, Some(-2), Some(0), Some(1)] {
+            for hi in [None, Some(-1), Some(0), Some(2)] {
+                let d = Domain {
+                    low: lo.map(value),
+                    high: hi.map(value),
+                    ..Default::default()
+                };
+                if !d.empty(&p) {
+                    intervals.push(d);
+                }
+            }
+        }
+        for y in &intervals {
+            for sum in &intervals {
+                for delta in &intervals {
+                    let mut x = Domain::default();
+                    x.exclude(&[value(1)]);
+                    x.project_pair(&mut p, y, sum, delta);
+                    for a in -3..=3 {
+                        // Each finite endpoint of the remaining y interval
+                        // lies in [-5,5], even with a missing opposite bound.
+                        let supported = a != 1
+                            && (-5..=5).any(|b| {
+                                y.allows(&p, value(b))
+                                    && sum.allows(&p, value(a + b))
+                                    && delta.allows(&p, value(a - b))
+                            });
+                        assert_eq!(x.allows(&p, value(a)), supported);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn mirrored_comparisons_preserve_the_original_offset_sequence() {

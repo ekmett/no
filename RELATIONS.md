@@ -1452,6 +1452,36 @@ possible y values. Against `7a53950`, the first answer drops from
 172,160 to 359 minimum passing steps. All 511 answers take 15,659
 steps, down from 187,460.
 
+#### Joint sum and difference bounds
+
+When the same two roots appear with both signs, they have to agree
+on an integer pair. If `x−y=1` and `x+y=5`, the only answer is
+`x=3, y=2`. Changing the sum to four makes the pair impossible.
+
+Let X and Y be the current intervals and let S and D bound `x+y`
+and `x−y`. At a proposed x, y must lie in all of Y, `S−x` and
+`x−D`. Comparing every lower endpoint with every upper endpoint
+gives the [projection](src/integer_domain.rs) on x
+
+```
+X ∩ (S−Y) ∩ (D+Y) ∩ ((S+D)/2)
+```
+
+Round the half interval inward. To project y, exchange X and Y and
+negate D. [Lean](formal/AffinePair.lean) proves exactness for integer
+intervals, including missing endpoints. The projection retains the
+chosen coordinate’s holes. Other exclusions remain in the original
+tests, so surviving intervals may still contain impossible values.
+
+[Ordinary search](src/affine/comparisons.rs) clips an existing choice
+in its original order. If no coordinate was selected, it tries a new
+finite window only after the existing arithmetic and producer rules
+stall. Decoding keeps its previous addresses. [The moving bounds
+test](tests/affine.py) varies S over 16 shifts, with `0≤x−y≤3`,
+2,048 initial candidates for x, and a hole in each coordinate. The
+same 150 answers in order take 2,724 minimum passing steps instead
+of 427,816 at `51951c3`.
+
 ### Recovering a unique multiple
 
 ```
