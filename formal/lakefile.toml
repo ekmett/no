@@ -325,6 +325,7 @@ roots = [
   "Projection",
   "Replay",
   "DynamicReplay",
+  "DistinctSupport",
   "Bridge",
   "Polynomial",
   "Composition",

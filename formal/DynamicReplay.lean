@@ -203,7 +203,7 @@ def finish (words : Nat → BitVec w) (seen : List Nat) (t : Counts w) : Mask �
       else .missing
     else finish words seen t vs
 
-private theorem finish_eq {a : Observations} {seen vs : List Nat} {t : Counts w}
+theorem finish_eq {a : Observations} {seen vs : List Nat} {t : Counts w}
     (ok : t.correct a seen vs) (bound : ∀ v ∈ vs, 0 < v ∧ v ≤ w)
     (rest : Mask) (incl : rest ⊆ vs) :
     finish (fun i => pack w (a i)) seen t rest = support a seen rest := by

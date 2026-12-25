@@ -5523,6 +5523,35 @@ Rust mask through singleton output intersections and compares it with
 inside the scale loses the product 3 at `X=1`. Reversing the last
 link of `3*(X+1)+1` loses 7 at the same input.
 
+[DistinctSupport.lean](DistinctSupport.lean) interprets a residual
+`allDifferent` group using the original wire IDs and natural values.
+`Complete.select` restricts an assignment to any subset in any order.
+`Complete.hall` proves the necessary counting inequality for a finite
+cover of those domains. At equality every covered value must occur.
+Only then can a value with a single supporting wire force that wire.
+With spare capacity a sole support may go unused.
+
+The [finite-domain check](../src/solver/matching.rs) starts with a
+common base from the explicit lower bounds. `words_eq` and
+`mem_residual` translate signed bounds, holes and occupied values into
+the one-based positions used by [DynamicReplay](DynamicReplay.lean).
+Bit zero denotes the base, including when the base is zero.
+`packed_eq` equates the scan of union and unique bits with `support`
+on the ascending union. `forced` identifies the unique original owner
+and proves the decoded value fits the supplied machine limit.
+
+`injection_safe` preserves every complete assignment. It allows a
+shortage at the 65th exact row, but an earlier unavailable mask makes
+this check decline. The proof assumes a failed matching search has a
+witness accepted by `Frontier.check`. This checks that the new cell and
+one distinct original owner per visited value all have their domains
+inside the visited set. `Frontier.rejects` proves the contradiction
+without relying on the traversal order. Rust stores owner masks and
+does not emit these wire IDs. Establishing the search invariant that
+supplies them remains outside this proof. The assumption is only
+needed for rejecting a branch through matching. The LF proof still
+uses the original [list constructors](../src/core/constraints.no).
+
 [Shared affine forms](../src/scalar/forms.rs) can sometimes rule out
 two original equalities before direct search. The optional check must
 preserve every assignment satisfying the original graph. It cannot add
@@ -6653,6 +6682,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.Wake.run_iff, all_reads and records](IncidentWake.lean) | The incident scans produce a schedule exactly when one exists. Every original factor receives a notification with all ports ready. Replaying the resulting order keeps the same checked records. | [Out-of-order notifications](../src/scalar/columns.rs) |
 | [No.DynamicReplay.Domain.project_eq, indexed_eq, filter_batch and backdate](DynamicReplay.lean) | Clipping signed endpoints and clearing each hole yields the exact packed membership mask. With explicit bounds inside 1 through 64, filtering a shared batch preserves membership for every integer. Equal masks justify keeping the change stamp. | [Domain projection](../src/integer_domain.rs) and [cell stamps](../src/db.rs) |
 | [No.DynamicReplay.Tally.probe_eq](DynamicReplay.lean) | The two bit masks give the same read prefix and action as counting supported values, for every word width that covers the group. | [Hidden singles](../src/db.rs) |
+| [No.DynamicReplay.Distinct.Complete.hall, Frontier.rejects and injection_safe](DistinctSupport.lean) | A deficient subset precludes a complete assignment. Saturated support preserves every legal wire value, assuming a matching refusal has a checked obstruction. | [Finite-domain matching](../src/solver/matching.rs) |
 | [No.DynamicReplay.Cache.step_ok and run_eq](DynamicReplay.lean) | With a shared cell bank, each ordered support query agrees with a cold scan across arbitrary edits. Equal results can retain their change revision with fresh dependencies. | [Permutation support](../RELATIONS.md#reusing-deterministic-work) |
 | [No.incremental](Replay.lean) | Reuse of previously checked gates is valid if every read, including the recorded output, agrees and all other gates are checked. | [Revision checking](../proof/src/record.rs) |
 | [No.TapeRevision.Index.read_build](RevisionIndex.lean), [Valid.overlay](RevisionWords.lean) and [warm](RevisionWarm.lean) | Distinct in-range edits on fewer than 65,535 wires give valid sparse addresses. Spelling-only edits preserve the limb reader. Successful warm publication preserves the prior slot order, even when replacements arrive in another order. | [Revision arena](../proof/src/tape/revisions.rs) |
