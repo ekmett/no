@@ -993,6 +993,39 @@ c : pi (0 x : nat) (0 h : nat). lt x 64 -> lt h 32 -> p x.
 %query all p _.
 ```
 
+### Collecting shared coefficients
+
+The [reverse pass](RELATIONS.md#collecting-signed-coefficients) combines
+demands before visiting a shared producer. In the following experiment
+a signed family exposes `x`, `y` and `t₀` through `tₙ`. Its guards set
+`t₀ = x²+x`, constrain `tₙ+y² < 10`, and define each subsequent
+`t` as either `t+t` or `(t+y)+(t−y)`. Both versions have 14 answers
+at the depths below. The open control uses the latter recurrence,
+`t₀ = x*y+x` and `0 < tₙ`.
+
+| Shape | Depth | Passes | Rows visited | Edge contributions | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Doubled | 32 | 1 | 36 | 35 | 14 |
+| Doubled | 256 | 1 | 260 | 259 | 14 |
+| Diamond | 32 | 3 | 292 | 383 | 14 |
+| Diamond | 256 | 3 | 2,308 | 3,071 | 14 |
+| Open | 32 | 1 | 97 | 128 | Unresolved |
+| Open | 256 | 1 | 769 | 1,024 | Unresolved |
+
+These counts sum over the whole `%query all` search with one underscore
+per argument. A local instrumented build counted a row each time it
+left the ready stack and a contribution on each outgoing edge. Every
+pass visited each row and edge once in these examples. A later assignment
+can trigger a new pass on a smaller graph. Coefficient size and sorting
+also affect cost.
+
+At depth 256 the uninstrumented release build took 49.88 ms for
+doubling and 74.19 ms for the diamond. The open control took 5.01 ms
+at `75ac84c` and 5.72 ms with the coefficient pass. That earlier
+revision suspended on all three shapes. Times include parsing, checking
+and output, with one warmup and nine alternating process runs per build
+(medians, Rust 1.87.0, Linux i9-12900K CPU 11).
+
 ## Signed affine observers
 
 The [experiment](src/affine/observers.rs) feeds the solver's signed

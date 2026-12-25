@@ -232,6 +232,7 @@ roots = [
   "SignedGraph",
   "SignedSupport",
   "ScalarBounds",
+  "QuadraticBounds",
   "Gap",
   "AffineProduct",
   "ProductBounds",

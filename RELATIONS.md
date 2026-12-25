@@ -1048,7 +1048,7 @@ in the original coordinate. The window limit applies to their total
 size. A rank selects its run by cumulative count, then adds the
 offset within that run.
 
-If these bounds still leave the search suspended, a final
+When those choices are exhausted, an
 [interval pass](src/integer_domain/arithmetic.rs) combines sums,
 differences, products and order comparisons. For `X² + Y² < 10`,
 each square has lower bound zero. The sum then gives each square
@@ -1071,6 +1071,35 @@ All choices use original coordinates. Existing decoder choices retain
 their order, and the original equations and guards still check each
 assignment. A missing or excessively wide window can still leave a
 branch unresolved.
+
+### Collecting signed coefficients
+
+`x²+x+y² < 10` and `x*(x+1)+y² < 10` both give 30 ordered pairs.
+For the first expression, enclosing `x²` and `x` separately misses
+the lower bound zero on their sum. The [coefficient pass](src/affine/forms.rs)
+collects one term `a*r²+b*r` per representative plus a constant.
+A product of two signed views of one root contributes directly to
+that term. A product on independent roots stays in the original
+equation graph.
+
+When ordinary interval propagation stalls, consumers send signed
+coefficients to the equations defining their inputs. Within one
+observation, all contributions to a producer add before the reverse
+pass visits it. This is the same update as the [AD tape](formal/FusedSweep.lean)
+on a line in the two coordinates `r` and `r²`. The
+[correspondence](formal/QuadraticBounds.lean) gives equality with
+the field update and proves that adding any signed multiple of a
+satisfied equation preserves the original form. Separate observations
+can retain a shared input as a boundary. Cycles and oversized
+coefficients leave equations available for ordinary checking.
+
+For positive `a`, the identity `(2*a*r+b)² = 4*a*(a*r²+b*r)+b²`
+gives a lower bound on the term and converts its bounds into a
+square interval. Negate the term and reverse the bounds for negative
+`a`. The pass combines the other terms using prefix and suffix sums
+of their intervals. Each term reads the same starting domains. The
+[measurements](PERFORMANCE.md#collecting-shared-coefficients) include
+a case where the remaining search stays open.
 
 ### Rejecting impossible arithmetic branches
 

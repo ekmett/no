@@ -270,6 +270,27 @@ with tempfile.TemporaryDirectory() as tmp:
                     %query all p _ _ _."""
         check(chain, answers("p", ((x,y,z) for x,y,z in product(range(origin-2,origin+3),repeat=3)
                                    if x<=y<z)))
+    # Regrouping a one-root product with its linear term leaves
+    # the same contribution to the interval on the other coordinate.
+    q, r = "(int_mul x x)", "(int_mul y y)"
+    expected = answers("p", ((x,y) for x,y in product(range(-4,5),repeat=2)
+                             if x*x+x+y*y<10))
+    for guard in (f"lt (int_add (int_mul x (int_add x 1)) {r}) 10",
+                  f"lt (int_add (int_add {q} x) {r}) 10",
+                  f"lt (int_add (int_add {q} {r}) x) 10",
+                  f"lt (int_add {q} {r}) (sub 10 x)"):
+        src = f"p : int -> int -> type = x y => {guard}. %query all p _ _."
+        check(src, expected)
+        check(src, expected, "--draw-answers")
+    # Two users share the sum of squares. Accumulate both signed
+    # contributions before projecting the original hidden coordinates.
+    shared = "(int_add (int_mul X X) (int_mul Y Y))"
+    hidden = f"""p : int -> type = z => lt z 5.
+                  %query all p (int_add (int_add {shared} X) (sub {shared} Y))."""
+    totals = [2*(x*x+y*y)+x-y for x,y in product(range(-3,4),repeat=2)
+              if 2*(x*x+y*y)+x-y<5]
+    check(hidden, answers("p", ((n,) for n in totals)))
+    check(hidden, answers("p", ((n,) for n in set(totals))), "--draw-answers")
     # The large intermediate product exceeds a search window. Its
     # endpoints still constrain the preceding scale.
     k = 2**270+3

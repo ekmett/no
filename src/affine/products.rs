@@ -5,6 +5,9 @@
 use super::super::{scalar_op, Goal, Incidence, RankedRuns};
 use super::*;
 
+#[path = "forms.rs"]
+mod forms;
+
 // A translated factor keeps its original slot. Pull each inferred
 // restriction back through the view before it enters the root domain.
 struct Operand {
@@ -69,6 +72,10 @@ impl Product {
         Some((x, y, out))
     }
 }
+
+// Each key is an affine representative. Its closed exclusions stay
+// in root coordinates until ranked_choice restores the original slot.
+type RootCuts = BTreeMap<Id, (Id, Vec<(Word, Word)>)>;
 
 struct Comparison<'a> {
     ports: [Id; 2],
@@ -315,7 +322,10 @@ impl Projection {
             self.comparison_products(s, p, &mut products, &[], equations);
             self.share_products(s, p, &mut products);
         }
-        self.propagate(s, p, &products, equations, &guards)
+        if let Some(choice) = self.propagate(s, p, &products, equations, &guards)? {
+            return Ok(Some(choice));
+        }
+        self.additive_choice(s, p, equations, &guards)
     }
 
     fn propagate(
@@ -473,6 +483,15 @@ impl Projection {
                 .1
                 .push(inv.interval(p, cut));
         }
+        self.ranked_choice(s, p, groups)
+    }
+
+    fn ranked_choice(
+        &self,
+        s: &State,
+        p: &mut Pool,
+        mut groups: RootCuts,
+    ) -> Result<Option<(Id, Candidates)>, ()> {
         if groups.is_empty() {
             return Ok(None);
         }

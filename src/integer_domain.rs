@@ -131,7 +131,7 @@ impl Domain {
             return Ok(());
         };
         let (u, d) = other.discriminant(p, h);
-        let (lo, hi) = Self::centered(p, u, d).ok_or(())?;
+        let (lo, hi) = Self::centered(p, u, d, Word::small(2)).ok_or(())?;
         self.lower(p, lo);
         self.upper(p, hi);
         Ok(())
@@ -143,19 +143,18 @@ impl Domain {
         let low = if other.reflected { self.high } else { self.low }?;
         let (u, mut d) = other.discriminant(p, low);
         p.sub(&mut d, one());
-        let (lo, hi) = Self::centered(p, u, d)?;
+        let (lo, hi) = Self::centered(p, u, d, Word::small(2))?;
         (!p.less(hi, lo)).then_some((lo, hi))
     }
 
-    fn centered(p: &mut Pool, u: Word, d: Word) -> Option<(Word, Word)> {
+    fn centered(p: &mut Pool, u: Word, d: Word, step: Word) -> Option<(Word, Word)> {
         let cap = p.floor_square_root(d)?;
-        let two = Word::small(2);
         let mut hi = u;
         p.add(&mut hi, cap);
-        let upper = p.divide(hi, two).unwrap().0;
+        let upper = p.divide(hi, step).unwrap().0;
         let mut lo = cap;
         p.sub(&mut lo, u);
-        let lower = p.divide(lo, two).unwrap().0;
+        let lower = p.divide(lo, step).unwrap().0;
         Some((negate(p, lower), upper))
     }
 
@@ -380,6 +379,43 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_polynomial_bands_are_exact() {
+        let p = &mut Pool::new();
+        let values: Vec<_> = (-8..=8).map(|x| p.integer(&x.to_string())).collect();
+        let word = |x: i32| values[(x + 8) as usize];
+        // Beyond this range every nonconstant term has magnitude > 4.
+        for a in -3..=3 {
+            for b in -3..=3 {
+                if a == 0 && b == 0 {
+                    continue;
+                }
+                for lo in -4..=4 {
+                    for hi in lo..=4 {
+                        let mut d = Domain::default();
+                        let mut out = Domain::default();
+                        out.lower(p, word(lo));
+                        out.upper(p, word(hi));
+                        let truth: Vec<_> = (-8..=8)
+                            .filter(|&x| (lo..=hi).contains(&(a * x * x + b * x)))
+                            .map(word)
+                            .collect();
+                        match d.restrict_polynomial(p, word(a), word(b), out) {
+                            Err(()) => assert!(truth.is_empty()),
+                            Ok(cut) => {
+                                let runs = d.ranked(p, cut.into_iter().collect()).unwrap();
+                                assert_eq!(runs.len(), truth.len());
+                                for (i, &x) in truth.iter().enumerate() {
+                                    assert!(runs.select(p, i) == x);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Each satisfying assignment survives inversion, including when a
     // bound is absent, crosses zero or excludes zero in its interior.

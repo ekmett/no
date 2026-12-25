@@ -32,6 +32,81 @@ impl Domain {
         self.high = self.high.filter(|&x| limbs(p, x) <= n);
     }
 
+    pub(in crate::solver) fn fits(p: &Pool, n: Word, limit: usize) -> bool {
+        limbs(p, n) <= limit
+    }
+
+    // A term a*x²+b*x is also x*(a*x+b). Keep both this enclosure
+    // and the global extremum implied by (2*a*x+b)² ≥ 0.
+    pub(in crate::solver) fn polynomial(&self, p: &mut Pool, a: Word, b: Word) -> Self {
+        let mut scale = Self::point(b);
+        if a != zero() {
+            let ax = Self::product(p, self, &Self::point(a), None);
+            scale = Self::sum(p, &ax, &scale);
+        }
+        let mut image = Self::product(p, self, &scale, None);
+        if a != zero() {
+            let mut square = b;
+            p.mul(&mut square, b);
+            let mut width = if p.negative(a) { negate(p, a) } else { a };
+            p.mul(&mut width, Word::small(4));
+            let cap = p.divide(square, width).unwrap().0;
+            if p.negative(a) {
+                image.upper(p, cap);
+            } else {
+                let lo = negate(p, cap);
+                image.lower(p, lo);
+            }
+        }
+        image
+    }
+
+    // The upper discriminant gives one enclosing interval, and the
+    // lower one cuts out the interval where the square is too small.
+    pub(in crate::solver) fn restrict_polynomial(
+        &mut self,
+        p: &mut Pool,
+        mut a: Word,
+        mut b: Word,
+        mut target: Self,
+    ) -> Result<Option<(Word, Word)>, ()> {
+        if target.empty(p) {
+            return Err(());
+        }
+        if a == zero() {
+            self.factor(p, &target, &Self::point(b))?;
+            return Ok(None);
+        }
+        if p.negative(a) {
+            a = negate(p, a);
+            b = negate(p, b);
+            target = target.negated_bounds(p);
+        }
+        let center = negate(p, b);
+        let mut step = a;
+        p.mul(&mut step, Word::small(2));
+        let mut square = b;
+        p.mul(&mut square, b);
+        let disc = |p: &mut Pool, mut n: Word| {
+            p.mul(&mut n, a);
+            p.mul(&mut n, Word::small(4));
+            p.add(&mut n, square);
+            n
+        };
+        if let Some(high) = target.high {
+            let d = disc(p, high);
+            let (l, h) = Self::centered(p, center, d, step).ok_or(())?;
+            self.lower(p, l);
+            self.upper(p, h);
+        }
+        let Some(low) = target.low else {
+            return Ok(None);
+        };
+        let mut d = disc(p, low);
+        p.sub(&mut d, one());
+        Ok(Self::centered(p, center, d, step).filter(|&(l, h)| !p.less(h, l)))
+    }
+
     pub(in crate::solver) fn exchange(
         p: &mut Pool,
         op: &str,
@@ -57,7 +132,7 @@ impl Domain {
         [a, b]
     }
 
-    fn sum(p: &mut Pool, x: &Self, y: &Self) -> Self {
+    pub(in crate::solver) fn sum(p: &mut Pool, x: &Self, y: &Self) -> Self {
         let mut add = |x: Option<Word>, y: Option<Word>| {
             let mut z = x?;
             p.add(&mut z, y?);
