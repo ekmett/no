@@ -103,7 +103,7 @@ theorem projected {names first second third d ks s t}
       body,arg,answer,proof_apply]
     rfl
 
-private theorem next_call {p r root ks c cs s tree}
+theorem next_call {p r root ks c cs s tree}
     (trace : Follows p r root ks (c::cs) s tree) :
     ∃ k, tree = .call (request s c.inputs) k ∧ (∀ i ∈ learn c.inputs, i ∈ ks) ∧
       ∀ y, ∃ t, Agree s t ks ∧ act t c.result = y.val ∧

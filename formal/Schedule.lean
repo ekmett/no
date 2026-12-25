@@ -350,17 +350,14 @@ def Covered (p : Plan) (root : Row) :=
     Follows p r root (learn r.inputs) r.calls s b ∧
     Ready (rank p) b ∧ Builds (O := Result p) (fun xs y => Derives p xs y.val) b
 
--- This is a local theorem. Applying it recursively would also require
--- showing that *each call* inhabits the input axes with matching indices.
-theorem covered {eqs s} (ok : accepts p = true) (chosen : Selection p.axes eqs)
-    (sat : Satisfies s eqs) (given : ∀ x ∈ request s p.inputs, Closed x) :
-    Covered p (request s p.inputs) := by
+-- A caller that already has a matching clause can keep its exact
+-- constructor substitution, including the identities of all children.
+theorem selected {t} (ok : accepts p = true) (hr : r ∈ p.clauses)
+    (given : ∀ x ∈ request t r.inputs, Closed x) :
+    ∃ b, Follows p r (request t r.inputs) (learn r.inputs) r.calls t b ∧
+      Ready (rank p) b ∧ Builds (O := Result p) (fun xs y => Derives p xs y.val) b := by
   simp only [accepts,Bool.and_eq_true,List.all_eq_true,decide_eq_true_eq] at ok
-  obtain ⟨⟨⟨_,schema⟩,all⟩,validRules⟩ := ok
-  obtain ⟨row,mem,t,eq⟩ := all_cases all chosen sat
-  obtain ⟨r,hr,rfl⟩ := List.mem_map.mp mem
-  change request t r.inputs = request s p.inputs at eq
-  rw [← eq] at given ⊢
+  obtain ⟨⟨⟨_,schema⟩,_⟩,validRules⟩ := ok
   have rules := validRules r hr
   simp only [valid,Bool.and_eq_true,beq_iff_eq] at rules
   obtain ⟨⟨⟨len,_⟩,calls⟩,output⟩ := rules
@@ -370,11 +367,25 @@ theorem covered {eqs s} (ok : accepts p = true) (chosen : Selection p.axes eqs)
       have result := produces_ok output u args
       rw [target_act u bound,request_eq same] at result
       exact result)
-  refine ⟨r,hr,t,b,rfl,trace,safe,builds trace ?_⟩
+  refine ⟨b,trace,safe,builds trace ?_⟩
   intro u same full premises
   rw [←request_eq same]
   exact .apply hr full premises
 
+-- This is a local theorem. Applying it recursively would also require
+-- showing that *each call* inhabits the input axes with matching indices.
+theorem covered {eqs s} (ok : accepts p = true) (chosen : Selection p.axes eqs)
+    (sat : Satisfies s eqs) (given : ∀ x ∈ request s p.inputs, Closed x) :
+    Covered p (request s p.inputs) := by
+  have all := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).2
+  obtain ⟨row,mem,t,eq⟩ := all_cases all chosen sat
+  obtain ⟨r,hr,rfl⟩ := List.mem_map.mp mem
+  change request t r.inputs = request s p.inputs at eq
+  rw [← eq] at given ⊢
+  obtain ⟨b,trace,safe,post⟩ := selected ok hr given
+  exact ⟨r,hr,t,b,rfl,trace,safe,post⟩
+
+#print axioms selected
 #print axioms invert
 #print axioms covered
 

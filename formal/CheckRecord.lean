@@ -3,7 +3,7 @@ import Applications
 import LinkedText
 import ArithmeticText
 import BoardText
-import Inheritance
+import ScopedPremise
 import RuleReplay
 import CoreText
 import CompareText
@@ -173,7 +173,7 @@ def main (args : List String) : IO UInt32 := do
       let mode := if strict then "recursive" else "local"
       IO.println s!"accept {mode} schedule {p.family} {(No.Coverage.branches p.axes).length} cases {calls} calls"
       if !strict then
-        let missing := No.Coverage.Schedule.pending p
+        let missing := No.Coverage.Schedule.pending p (No.Stlc.Hoas.ScopedPremise.explain p)
         let total := calls * p.axes.length
         IO.println s!"{total - missing.length} of {total} recursive inputs inherited"
         for item in missing do IO.println item

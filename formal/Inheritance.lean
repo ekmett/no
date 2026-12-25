@@ -304,9 +304,11 @@ private def obligation (p : Plan) (r : Clause) (c : Call) (a : Axis) : String :=
       return s!"substitution under grade {gradeName f.grade} with arguments [{grades}]"
   site ++ " (" ++ why.getD "no matching inherited field" ++ ")"
 
-def pending (p : Plan) : List String :=
+def pending (p : Plan) (describe : Clause → Call → Axis → Option String :=
+    fun _ _ _ => none) : List String :=
   p.clauses.flatMap fun r => r.calls.flatMap fun c =>
     p.axes.filterMap fun a =>
-      if inherited p r c a then none else some (obligation p r c a)
+      if inherited p r c a then none
+      else describe r c a <|> some (obligation p r c a)
 
 end No.Coverage.Schedule

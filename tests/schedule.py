@@ -41,6 +41,50 @@ def replace(text, before, after):
     return text.replace(before, after, 1)
 
 
+def canonical(report):
+    assert "index normalization conditional on canonical evaluation" in report, report
+    assert "conditional on canonical typing" in report, report
+
+
+def check_transport(schedule):
+    canonical(validate(schedule))
+    # Reassign every spelling. Constructor membership, slot order and the
+    # common index substitution carry the information needed by the model.
+    labels = schedule.splitlines()[1]
+    names = [f"symbol{i}" for i, _ in enumerate(labels.split()[1:])]
+    canonical(validate(replace(schedule, labels, "symbols " + " ".join(names))))
+
+    first, second, third = [line.split() for line in schedule.splitlines()
+                            if line.startswith("call ")]
+    head = " ".join(third)
+    # Permute the applied index or redirect the inherited evaluation.
+    # These are known arguments. Local coverage alone still passes.
+    call, level, app, fn, value, target, ty, proof, *typing = third
+    for source, argument, evidence in [(value, fn, proof), (fn, second[2], proof),
+                                       (fn, value, second[-2])]:
+        fields = [call, level, app, source, argument, target, ty, evidence, *typing]
+        changed = replace(schedule, head, " ".join(fields))
+        report = validate(changed)
+        assert "conditional on canonical evaluation" not in report, report
+        assert "conditional on canonical typing" not in report, report
+
+    # A wrong typing argument cannot be hidden by a successful eval link.
+    fields = first.copy()
+    fields[-1] = second[-1]
+    wrong = replace(schedule, " ".join(first), " ".join(fields))
+    report = validate(wrong)
+    assert "conditional on canonical evaluation" in report
+    assert "conditional on canonical typing" not in report
+
+    # The actual constructor declaration matters too. Move the evidence
+    # grade without touching any clause or any local index equation.
+    args = [line for line in schedule.splitlines() if line.startswith("arg ")]
+    binder = args[-1].split()
+    binder[2] = "many" if binder[2] == "1" else "1"
+    report = validate(replace(schedule, args[-1], " ".join(binder)))
+    assert "conditional on canonical typing" not in report
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
@@ -49,11 +93,19 @@ with tempfile.TemporaryDirectory() as tmp:
         original = example.read_text()
         schedule = project(example)
         report = validate(schedule)
+        check_transport(schedule)
         grade = "1" if name == "linear-stlc" else "w"
         assert "4 of 6 recursive inputs inherited" in report
         assert "index normalization" in report
         assert f"substitution under grade {grade} with arguments [0,{grade}]" in report
         validate(schedule, recursive=True, reject=True)
+
+        # The same declaration names in a different constructor order
+        # still permit local coverage, but do not justify the model link.
+        permuted = replace(original, "evApp : eval M (lam F) -> eval N V ->",
+                           "evApp : eval N V -> eval M (lam F) ->")
+        source.write_text(replace(permuted, "(evApp e1 e2 e3)", "(evApp e2 e1 e3)"))
+        assert "conditional on" not in validate(project(source))
         inputs, outputs = partial(example)
         for flag, matrix in (("--coverage", inputs), ("--output-coverage", outputs)):
             plan.write_text(matrix)
@@ -76,6 +128,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert partial(source) == (inputs, outputs)
         moved = project(source)
         assert moved != schedule
+        canonical(validate(moved))
+        reordered = replace(interleaved, "{0 m n v w : tm}", "{0 w n m v : tm}")
+        source.write_text(reordered)
+        canonical(validate(project(source)))
         assert f"arguments [0,{grade}]" in validate(moved)
         source.write_text(replace(interleaved, "pi (0 dv", dead + "pi (0 dv"))
         assert partial(source) == (inputs, outputs)

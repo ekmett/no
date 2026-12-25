@@ -124,11 +124,33 @@ clause, `follows` locates the third request in the continuation. Given
 canonical interpretations of the four fields, it identifies `F V` and
 `db v dv` with the term and typing of the interpreter's third input.
 
-The remaining columns carry the result, type and evaluation tree.
-Relating them to the typed input and justifying the interpretations
-of opaque fields are still separate obligations. For instance, the
-closed application `(λx. λh. x) (lit 7) ofLit` yields `lit 7` where a
-typing proof is required. Closedness alone cannot justify this step.
+### Canonical typing fields
+
+A closed application can still be ill typed. For instance,
+`(λx. λh. x) (lit 7) ofLit` returns `lit 7` where a typing proof is
+required. [HoasQuote.lean](formal/HoasQuote.lean) starts from canonical
+terms and typing derivations. It quotes constructors with their implicit
+arguments and puts abstractions in a finite table shared by the calls.
+References to this table occur only in ground substitutions. Reading
+the quotation recovers the exact object syntax and explicit proof.
+
+[HoasTyping.lean](formal/HoasTyping.lean) identifies the three typing
+constructors by their indices, arities and field types. It checks the
+two local arguments of the hypothetical field in order. The first is
+an erased term. The second is evidence for that term at the argument
+type. Its grade agrees with the grade of the hypothetical field.
+The usage trace computed from these declarations coincides with the
+one for the canonical lambda proof. In the linear case successful
+checking of the parent implies exactly one use of the bound evidence.
+
+For the empty preservation world, [HoasPremise.lean](formal/HoasPremise.lean)
+supplies the first two quoted answers to the projected continuation at
+their required result indices. It proves that replacing the two computed
+columns by quotations of their substitutions preserves their meaning.
+The new typing column is canonical at the new term index. The proof
+uses typed inputs, a table containing their required abstractions and,
+for the linear signature, a successful live check of the parent. A
+schedule without those witnesses cannot establish the same conclusion.
 
 ## What runs today
 
@@ -448,15 +470,34 @@ input. Canonical inputs carry matching constructor evidence down all
 direct recursive fields. Other fields remain opaque. This theorem does
 not check the resource use of arbitrary LF proof terms.
 
+### Re-entering the schedule after substitution
+
 The STLC examples inherit `e1`, `d1`, `e2` and `d2` directly.
-The third request still needs two operations. Its evaluation proof
-`e3` is indexed by `F V`, which needs normalization. Its typing proof
-comes from applying `db` to `v` and `dv`. The object is erased in both
-signatures. The proof argument is unrestricted in the ordinary version
-and linear in the other. The [STLC substitution theorem](formal/HoasSchedule.lean)
-requires a canonical interpretation of the four opaque fields. The
-schedule alone does not supply that interpretation, so `--recursive`
-declines both examples and reports these obligations.
+The third request uses two computed fields. Its evaluation proof `e3`
+has source index `F V`. Its typing proof is the application `db v dv`.
+
+[EvalScope.lean](formal/EvalScope.lean) recovers the roles of the
+evaluation constructors from their argument positions, result indices
+and graded recursive fields. The first premise of the application rule
+identifies the lambda constructor. The checker compares the parent
+and all three requests using one assignment of the clause's lexical
+levels. Renaming every symbol preserves the match. Rewiring the function,
+argument or evaluation proof can invalidate it. For a canonical application,
+theorem `transport` computes the substitution under the lambda binder.
+It keeps the same proof `e3` at the resulting source index.
+
+[ScopedPremise.lean](formal/ScopedPremise.lean) checks both axes against
+one role assignment and follows the selected continuation with the two
+answers from the typed STLC interpreter. Given a canonical closed parent
+evaluation and typing, theorem `scheduled` establishes that the normalized
+third row meets the schedule's full input condition. The linear case
+also requires the parent's live resource check.
+
+`no-lean --schedule PLAN` labels these two conclusions as conditional.
+A plan records the clauses and their indices. It does not supply the
+canonical parent judgments or a live resource check. The stronger
+`--recursive` command still requires direct inheritance on every call
+and declines both STLC examples.
 
 ## Totality of a typed rule tree
 
