@@ -642,6 +642,15 @@ fn route(
         return Ok(route);
     }
     k.trial(left, |k| {
+        // One cursor for both direct and alias buckets. A constructor
+        // skipped while looking for an earlier arm can be needed later.
+        // Keep only spellings owned by this program, never trial IDs.
+        let mut clauses = program
+            .clauses
+            .iter()
+            .filter(|c| c.name == *name && c.head.len() == args.len())
+            .peekable();
+        let mut pending = None;
         'families: for key in [Some(family), None] {
             for &id in program.resolution.get(&key).into_iter().flatten() {
                 match role(k, id, family)? {
@@ -657,21 +666,30 @@ fn route(
                 if !coverage {
                     break 'families;
                 }
-                let clauses = || {
-                    program
-                        .clauses
-                        .iter()
-                        .filter(|c| c.name == *name && c.head.len() == args.len())
-                };
-                if clauses().next().is_none()
-                    || (!excluded(k, program, q, args, id, family)
-                        && !clauses().any(|c| {
-                            c.constructor.as_deref() == k.spelling(id)
-                                && c.head
-                                    .iter()
-                                    .chain(&c.body)
-                                    .any(|&i| matches!(c.nodes[i], Term::Pending))
-                        }))
+                // Even excluded arms need a projected family to dispatch.
+                if pending.is_none() && clauses.peek().is_none() {
+                    route.partial = true;
+                    break;
+                }
+                if excluded(k, program, q, args, id, family) {
+                    continue;
+                }
+                let owner = k.spelling(id);
+                let seen = pending.get_or_insert_with(HashSet::new);
+                if !seen.contains(&owner)
+                    && !clauses.by_ref().any(|c| {
+                        if !c
+                            .head
+                            .iter()
+                            .chain(&c.body)
+                            .any(|&i| matches!(c.nodes[i], Term::Pending))
+                        {
+                            return false;
+                        }
+                        let candidate = c.constructor.as_deref();
+                        seen.insert(candidate);
+                        candidate == owner
+                    })
                 {
                     route.partial = true;
                     break;
@@ -825,5 +843,93 @@ fn nested_clash_pays_for_each_inspected_application() -> Result<(), String> {
     let mut enough = 17;
     assert!(clashes(&mut k, Some(a), b, Some(&mut enough))?);
     assert_eq!(enough, 0);
+    Ok(())
+}
+
+#[test]
+fn projected_coverage_tracks_owners_across_buckets_and_retries() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let mut parser = crate::discovery::parser(
+        "p : nat -> type. q : nat -> type.
+         early : (nat -o nat) -> p 0. ok : p 1.
+         unrelated : (nat -o nat) -> q 0. late : (nat -o nat) -> p 2.
+         %query all p 1.",
+    )?;
+    parser.run(&mut k, false)?;
+    let mut program = parser.into_program().0;
+    let query = program.queries.pop().unwrap();
+    let check = |k: &mut Kernel, p: &Program| -> Result<_, String> {
+        let mut left = 10_000;
+        let partial = needs_resolution(k, p, &query, &mut left)?;
+        Ok((partial, 10_000 - left))
+    };
+    let original = check(&mut k, &program)?;
+    assert!(!original.0 && original.1 > 1);
+    // Inactive families do not consume the caller's trial fuel.
+    let q = k.lookup("q")?;
+    program.resolution.remove(&Some(q));
+    program.clauses.retain(|c| c.name != "q");
+    assert_eq!(check(&mut k, &program)?, original);
+
+    // Classify early through the unknown-head bucket. Looking for late
+    // consumes both suspensions, so early must remain available.
+    let family = k.lookup("p")?;
+    let early = k.lookup("early")?;
+    program
+        .resolution
+        .get_mut(&Some(family))
+        .unwrap()
+        .retain(|&id| id != early);
+    program.resolution.entry(None).or_default().push(early);
+    assert_eq!(check(&mut k, &program)?, original);
+    let mut short = original.1 - 1;
+    needs_resolution(&mut k, &program, &query, &mut short)?;
+    assert_eq!(short, 0);
+    assert_eq!(check(&mut k, &program)?, original);
+
+    // A namesake with the wrong family or arity cannot cover this rule.
+    // Neither a different owner nor unused Pending nodes count.
+    let i = program
+        .clauses
+        .iter()
+        .position(|c| c.constructor.as_deref() == Some("early"))
+        .unwrap();
+    program.clauses[i].name = "q".into();
+    assert!(check(&mut k, &program)?.0);
+    program.clauses[i].name = "p".into();
+    let slot = program.clauses[i].head[0];
+    program.clauses[i].head.push(slot);
+    assert!(check(&mut k, &program)?.0);
+    program.clauses[i].head.pop();
+    program.clauses[i].constructor = Some("Other::early".into());
+    assert!(check(&mut k, &program)?.0);
+    program.clauses[i].constructor = Some("early".into());
+    program.clauses[i].body.clear();
+    assert!(check(&mut k, &program)?.0);
+
+    let interrupt = crate::lf::Interrupt::default();
+    k.set_interrupt(&interrupt);
+    interrupt.cancel();
+    assert!(check(&mut k, &program).unwrap_err().contains("cancelled"));
+    Ok(())
+}
+
+#[test]
+fn uncovered_result_alias_only_blocks_complete_coverage() -> Result<(), String> {
+    let direct = "opaque : (nat -o nat) -> p 0.";
+    let alias = "alias : (nat -o nat) -> hidden 0.";
+    for (first, last) in [(direct, alias), (alias, direct)] {
+        let mut k = Kernel::new(100_000);
+        let mut parser = crate::discovery::parser(&format!(
+            "p : nat -> type. hidden : nat -> type = x => p x.
+             ok : p 1. {first} {last} %query p 1."
+        ))?;
+        parser.run(&mut k, false)?;
+        let program = parser.into_program().0;
+        let q = &program.queries[0];
+        let direct = route(&mut k, &program, q, &mut 10_000, false)?;
+        assert!(direct.active && !direct.partial);
+        assert!(needs_resolution(&mut k, &program, q, &mut 10_000)?);
+    }
     Ok(())
 }
