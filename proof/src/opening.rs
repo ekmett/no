@@ -11,6 +11,17 @@ use crate::{
 };
 use std::fmt::Write as _;
 
+mod prepared;
+pub use prepared::PreparedProjection;
+
+fn integer_hasher(graph: &Plan, nonce: &[u8; 32]) -> blake3::Hasher {
+    let mut h = blake3::Hasher::new();
+    h.update(b"No/integer-opening/v1");
+    h.update(&graph.digest());
+    h.update(nonce);
+    h
+}
+
 impl Plan {
     pub fn bounds(&self, t: u64) -> Result<String, String> {
         if t == 0 {
@@ -35,6 +46,19 @@ impl Plan {
         "projection_only width={} B={bits} bad_primes={bad} roots={t} draws={draws} upper={numerator}/{denominator}",
         graph.bits
     ))
+    }
+
+    fn check_words(
+        &self,
+        words: &[Vec<u64>],
+        required: impl Fn(usize) -> bool,
+    ) -> Result<(), String> {
+        for (i, e) in self.gates.iter().enumerate() {
+            if required(i) && !record::exact(e, words) {
+                return Err(e.error());
+            }
+        }
+        Ok(())
     }
 
     /// Check a full assignment and encode only the retained private words.
@@ -87,11 +111,7 @@ impl<'a> Record<'a> {
 
     fn check(&self, required: impl Fn(usize) -> bool) -> Result<(), String> {
         if let Payload::Full(words) = &self.payload {
-            for (i, e) in self.graph.gates.iter().enumerate() {
-                if required(i) && !record::exact(e, words) {
-                    return Err(e.error());
-                }
-            }
+            self.graph.check_words(words, required)?;
         }
         Ok(())
     }
@@ -125,10 +145,7 @@ impl<'a> Record<'a> {
     /// Bind the exact statement, caller-supplied 32-byte nonce and every
     /// integer in declaration order before field selection.
     pub fn root(&self, nonce: &[u8; 32]) -> [u8; 32] {
-        let mut h = blake3::Hasher::new();
-        h.update(b"No/integer-opening/v1");
-        h.update(&self.graph.digest());
-        h.update(nonce);
+        let mut h = integer_hasher(self.graph, nonce);
         self.absorb(&mut h);
         *h.finalize().as_bytes()
     }
@@ -536,6 +553,13 @@ fn ring_rows(plan: &Plan) -> Result<usize, String> {
     }
 }
 
+fn parse_claim(public: &str, bytes: &[u8]) -> Result<Public, String> {
+    if bytes.len() > MAX_PROOF_BYTES {
+        return Err("oversized FRI proof".into());
+    }
+    Public::parse(public)
+}
+
 /// Verify the sampled quotient and FRI openings. To also check the
 /// projection, supply a record and the nonce that opens the pinned root.
 pub fn verify_fri(
@@ -544,10 +568,7 @@ pub fn verify_fri(
     bytes: &[u8],
     opening: Option<(Record<'_>, &[u8; 32])>,
 ) -> Result<String, String> {
-    if bytes.len() > MAX_PROOF_BYTES {
-        return Err("oversized FRI proof".into());
-    }
-    let claim = Public::parse(public)?;
+    let claim = parse_claim(public, bytes)?;
     let kind = if let Some((r, nonce)) = opening {
         let graph = r.graph;
         if r.root(nonce) != root {

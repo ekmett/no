@@ -281,6 +281,22 @@ impl<'a> Tape<'a> {
     /// The plan supplies both the positions and the widths. Never trust a
     /// producer-supplied mask, address or length to choose what is checked.
     pub fn decode_boundary(self, text: &str) -> Result<Boundary<'a>, String> {
+        let compact = self.read_boundary(text)?;
+        Boundary::checked(self, compact, None)
+    }
+
+    /// Emit the expanded declaration order during validation. Discard
+    /// the entire observation if a subsequent check fails.
+    pub fn decode_and_visit(
+        self,
+        text: &str,
+        mut emit: impl FnMut(usize, &[u64]),
+    ) -> Result<(), String> {
+        let compact = self.read_boundary(text)?;
+        Boundary::checked(self, compact, Some(&mut emit)).map(drop)
+    }
+
+    fn read_boundary(&self, text: &str) -> Result<Vec<u64>, String> {
         let mut fields = text.strip_suffix('\n').unwrap_or(text).split(' ');
         if fields.next() != Some("$boundary") {
             return Err("expected $boundary".into());
@@ -297,7 +313,7 @@ impl<'a> Tape<'a> {
         if fields.next().is_some() {
             return Err("extra boundary values".into());
         }
-        Boundary::checked(self, compact)
+        Ok(compact)
     }
 
     fn input<'b>(&'b self, id: usize, compact: &'b [u64]) -> &'b [u64] {
@@ -448,7 +464,8 @@ impl<'a> Tape<'a> {
 
     #[cfg(test)]
     fn expand(&self, compact: &[u64]) -> Result<Vec<Vec<u64>>, String> {
-        Boundary::checked(Self::compile(self.graph)?, compact.to_vec()).map(|b| b.materialize())
+        Boundary::checked(Self::compile(self.graph)?, compact.to_vec(), None)
+            .map(|b| b.materialize())
     }
 }
 

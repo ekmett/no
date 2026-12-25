@@ -84,6 +84,57 @@ derived value until the first could be hashed. With two witness operands,
 there were no affine products to skip and the compact opening cost two
 extra bytes for its header.
 
+## Repeated projection checks
+
+The last six CSV columns measure the [prepared verifier](PROOFS.md#preparing-a-verifier-for-repeated-checks).
+`prepare_ns` times setup through field selection and projection.
+`cold_ns` includes this setup and the first linked verification.
+`warm_ns` times another check of the same statement and proof on an
+already prepared opening. All paths check the proof anew. Warm checks
+reuse field selection as well as the integer work.
+
+With G gates and D replayed definitions, the ordinary compact path
+performs G + 2D exact gate operations. Preparation fuses checking and
+hashing for G exact operations. For full input both methods check G − R
+gates exactly, where R is the active row count. The prepared object
+stores projections of the K distinct wires read by those rows. These
+counts are `prepared_exact_gate_ops` and `projected_words`. Warm calls
+perform no integer checks or projections and still interpolate R rows.
+
+`retained_bytes` measures the object and both owned arrays, excluding
+allocator overhead. On this build the total is 272 + 10R + 32K bytes,
+including two literal values. Setup also uses a two-byte index per wire
+and K temporary words of 8 × (bits / 16) bytes each, in addition to
+ordinary parsing, tape and replay storage. A blocked declaration prefix
+can still keep every derived word live during setup.
+
+```sh
+cargo build --release --locked --manifest-path proof/Cargo.toml --example trace_cost
+taskset -c 4 proof/target/release/examples/trace_cost 7 512 1024
+```
+
+One run on an i9-12900K, rustc 1.91.0 portable release. Times are
+independent medians in milliseconds for 1,024 steps at 512 bits.
+Compare methods within each row. The machine was shared, and changing
+the plan can change the number of prime candidates tested.
+
+| Family | Layout | Input | K | Retained bytes | Direct | Setup | Cold | Warm |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chain | Residual | Full | 2 | 346 | 4.40 | 4.10 | 4.33 | 0.21 |
+| Chain | Residual | Compact | 2 | 346 | 1.76 | 1.34 | 1.56 | 0.20 |
+| Reverse | Residual | Compact | 2 | 346 | 2.19 | 1.24 | 1.42 | 0.16 |
+| NoRows | Residual | Compact | 0 | 272 | 0.69 | 0.36 | 0.54 | 0.14 |
+| Products | Residual | Compact | 2,050 | 76,122 | 24.83 | 5.92 | 20.44 | 17.26 |
+| Chain | Expanded | Compact | 1,026 | 43,354 | 11.55 | 1.49 | 11.09 | 9.49 |
+| Fanout | Expanded | Compact | 2,050 | 76,122 | 36.12 | 10.18 | 28.27 | 19.06 |
+| Fresh | Expanded | Compact | 3,073 | 108,858 | 21.18 | 6.65 | 21.67 | 13.06 |
+
+For the compact chain, exact gate operations fell from 4,097 to 2,049
+during setup. Expanded projection reads fell from 3,074 to 1,026.
+Fresh used almost every address only once and its first check took
+slightly longer. A residual product trace still requires interpolation
+and sampled proof checks across the larger domain.
+
 ## Late 254-bit projection
 
 ```sh

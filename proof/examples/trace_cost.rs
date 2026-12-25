@@ -90,8 +90,8 @@ fn timed<T>(run: impl FnOnce() -> Result<T, String>) -> Result<(T, u128), String
     Ok((value, start.elapsed().as_nanos()))
 }
 
-// All costs start with a parsed public plan. Parse the record anew at
-// each call site so an already-checked boundary never hides verification work.
+// All costs start with a parsed public plan. Only warm verification
+// reuses an opening across calls. All other paths parse the record anew.
 fn measure(shape: Shape, n: usize, bits: usize, reps: usize) -> Result<(), String> {
     let (source, full, wires) = instance(shape, n, bits);
     let plan = Plan::parse(&source)?;
@@ -107,6 +107,8 @@ fn measure(shape: Shape, n: usize, bits: usize, reps: usize) -> Result<(), Strin
         let verify = |input| verify_fri(root, &control.statement, &control.proof, input);
         let mut samples = [Vec::new(), Vec::new()];
         let inputs = [("full", &full), ("compact", &compact)];
+        let prepare = |input| plan.prepare_projection(root, &NONCE, layout, input);
+        let prepared = [prepare(&full)?, prepare(&compact)?];
         for r in 0..=reps {
             for i in [r % 2, 1 - r % 2] {
                 let input = inputs[i].1;
@@ -124,12 +126,20 @@ fn measure(shape: Shape, n: usize, bits: usize, reps: usize) -> Result<(), Strin
                 assert_eq!(proof.proof, control.proof);
                 let (_, linked) = timed(|| verify(Some((plan.record(input)?, &NONCE))))?;
                 let (_, sampled) = timed(|| verify(None))?;
+                let (setup, cold) = timed(|| {
+                    let (fresh, setup) = timed(|| prepare(input))?;
+                    fresh.verify(&control.statement, &control.proof)?;
+                    Ok(setup)
+                })?;
+                let (_, warm) = timed(|| prepared[i].verify(&control.statement, &control.proof))?;
                 if r > 0 {
-                    samples[i].push([bind, prove, linked, sampled]);
+                    samples[i].push([bind, prove, linked, sampled, setup, cold, warm]);
                 }
             }
         }
-        for ((encoding, input), mut times) in inputs.into_iter().zip(samples) {
+        for (((encoding, input), mut times), verifier) in
+            inputs.into_iter().zip(samples).zip(prepared)
+        {
             // Instrumentation and the Horner comparison stay outside timings.
             let stats = plan
                 .record(input)?
@@ -164,11 +174,25 @@ fn measure(shape: Shape, n: usize, bits: usize, reps: usize) -> Result<(), Strin
             for key in STORAGE {
                 print!(",{}", get(key)?);
             }
-            for k in 0..4 {
+            // Every wire reaches a retained arithmetic row or equality,
+            // except NoRows' comparison limit. After removing all definitions,
+            // only the equality operands remain, if present.
+            let distinct = if retained {
+                wires - usize::from(shape == Shape::NoRows)
+            } else {
+                2 * equality
+            };
+            assert_eq!(verifier.projected_words(), distinct);
+            let prepared_exact = if encoding == "compact" {
+                get("events")?
+            } else {
+                exact
+            };
+            for k in 0..7 {
                 times.sort_unstable_by_key(|sample| sample[k]);
                 print!(",{}", times[reps / 2][k]);
             }
-            println!();
+            println!(",{prepared_exact},{distinct},{}", verifier.retained_bytes());
         }
     }
     Ok(())
@@ -198,7 +222,8 @@ fn main() -> Result<(), String> {
     println!(
         "shape,n,bits,layout,encoding,prime_attempts,wires,plan_bytes,opening_bytes,\
               statement_bytes,proof_bytes,active,padded,extended_elements,exact_gate_ops,\
-              word_projections,{},bind_ns,prove_ns,verify_ns,sampled_ns",
+              word_projections,{},bind_ns,prove_ns,verify_ns,sampled_ns,prepare_ns,\
+              cold_ns,warm_ns,prepared_exact_gate_ops,projected_words,retained_bytes",
         STORAGE.join(",")
     );
     for n in sizes {

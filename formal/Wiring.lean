@@ -30,6 +30,36 @@ theorem layout_agrees (gs : List Gate) (w : Nat → F) :
   | nil => rfl
   | cons g gs ih => cases g <;> simp [layout, lower, ih, gather, read]
 
+-- A prepared verifier uses two literal slots and one slot per wire read
+-- by a committed row. No hypothesis is needed about wires read only by
+-- exact checks. The slot values must come from this opening in this field.
+def address (slot : Nat → Nat) : Source → Nat
+  | .zero => 0
+  | .one => 1
+  | .wire i => slot i
+
+def mapCells {A B : Type} (f : A → B) (r : Row A) : Row B :=
+  ⟨f r.x, f r.y, f r.z, f r.add, f r.mul⟩
+
+theorem prepared (gs : List Gate) (slot : Nat → Nat) (w stored : Nat → F)
+    (zero : stored 0 = 0) (one : stored 1 = 1)
+    (bound : ∀ r ∈ gs.filterMap layout, ∀ i,
+      Source.wire i ∈ [r.x,r.y,r.z,r.add,r.mul] → stored (slot i) = w i) :
+    ((gs.filterMap layout).map (mapCells (address slot))).map (mapCells stored) =
+      gs.filterMap (lower w) := by
+  rw [← layout_agrees, List.map_map]
+  apply List.map_congr_left
+  intro r hr
+  have same : ∀ s ∈ [r.x,r.y,r.z,r.add,r.mul], stored (address slot s) = read w s := by
+    intro s hs
+    cases s with
+    | zero => exact zero
+    | one => exact one
+    | wire i => exact bound r hr i hs
+  simp only [Function.comp_apply,mapCells,gather]
+  rw [same r.x (by simp), same r.y (by simp), same r.z (by simp),
+    same r.add (by simp), same r.mul (by simp)]
+
 structure Form (F : Type) where
   bias : F
   coeff : Nat → F
@@ -124,6 +154,7 @@ theorem pull_opening {width n : Nat} {w : Nat → F} {s : F → Source} {xs : Li
   <;> grind
 
 #print axioms layout_agrees
+#print axioms prepared
 #print axioms scatter
 #print axioms transpose
 #print axioms pull_opening

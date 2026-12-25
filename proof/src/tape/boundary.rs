@@ -3,6 +3,8 @@
 //! Retained variables and constants already have durable storage.
 use super::{record, Element, Field, Gate, Layout, Tape, NONE, RADIX};
 
+type Observer<'a> = &'a mut dyn FnMut(usize, &[u64]);
+
 pub(crate) struct Boundary<'a> {
     tape: Tape<'a>,
     compact: Vec<u64>,
@@ -11,7 +13,11 @@ pub(crate) struct Boundary<'a> {
 }
 
 impl<'a> Boundary<'a> {
-    pub(super) fn checked(tape: Tape<'a>, compact: Vec<u64>) -> Result<Self, String> {
+    pub(super) fn checked(
+        tape: Tape<'a>,
+        compact: Vec<u64>,
+        mut observer: Option<Observer<'_>>,
+    ) -> Result<Self, String> {
         if compact.len() != tape.slots * (tape.graph.bits / 16)
             || compact.iter().any(|&v| v >= RADIX)
         {
@@ -25,13 +31,25 @@ impl<'a> Boundary<'a> {
             peak,
         };
         let mut replay = boundary.replay();
+        let mut next = 0;
         for (i, g) in boundary.tape.graph.gates.iter().enumerate() {
             if boundary.tape.definition(i) {
                 replay.define(g)?;
             } else if !record::exact_at(g, |id| replay.word(id)) {
                 return Err(g.error());
             }
+            let Some(emit) = &mut observer else { continue };
+            // Match exact_slots: emit this entire declaration prefix before
+            // the following gate can recycle any of its completed words.
+            while let Some(wire) = boundary.tape.wires.get(next) {
+                if wire.input == NONE && usize::from(wire.first) > i {
+                    break;
+                }
+                emit(next, replay.word(next));
+                next += 1;
+            }
         }
+        debug_assert!(observer.is_none() || next == boundary.tape.wires.len());
         Ok(boundary)
     }
 

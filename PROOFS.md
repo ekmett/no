@@ -756,6 +756,43 @@ and challenge order. A succinct integer opening and a concrete
 Fiat–Shamir reduction remain open. The protocol makes no
 claimed security level or privacy guarantee.
 
+### Preparing a verifier for repeated checks
+
+For several proof checks against one pinned opening, a library caller can
+prepare the integer link once. The [prepared verifier](proof/src/opening/prepared.rs)
+owns its row references and field values. Only the local checks can construct
+it. For any statement of the selected layout the acceptance law is
+
+```text
+plan.prepare_projection(root, nonce, layout, input)?.verify(statement, proof)
+    accepts iff
+verify_fri(root, statement, proof, Some((plan.record(input)?, nonce))) accepts
+```
+
+Both paths hash every bounded word, including unused inputs. Both check
+the same exact obligations for the selected input format. During compact
+validation the verifier emits each available declaration prefix before any
+of its completed words can be overwritten. It saves only the distinct
+words used by active rows. After matching the pinned root it selects the
+field and reduces those words once. The prepared object keeps the projected
+values and five slot numbers per active row. Two reserved slots supply
+literal zero and one.
+
+[Wiring.prepared](formal/Wiring.lean) proves that reading the slots gives
+the same ordered rows, including repeated uses and both selectors. It
+assumes that each referenced slot holds the projection of its wire and
+that the literal slots are correct. The proof does not verify the Rust
+slot allocator or the hash implementation.
+
+Changing the plan bytes, opening, nonce, root or layout requires fresh
+preparation. Every call to `verify` checks the statement, recomputes
+interpolation at its own outside point and checks composition, paths and
+proof length again. [Differential tests](proof/tests/prepared.rs) change
+the table commitment between calls and check rejection before the path
+checks. Preparation reads the entire public opening. [Reusing its
+result](PERFORMANCE.md#repeated-projection-checks) still costs linear work
+in the active rows and gives neither a succinct opening nor privacy.
+
 ## Comparisons as ring equations
 
 The [Lean compiler](formal/Compare.lean) turns a bounded natural plan

@@ -13,5 +13,5 @@ mod plan;
 mod record;
 mod tape;
 
-pub use opening::{verify_fri, Producer, Proof, Record, MAX_PROOF_BYTES};
+pub use opening::{verify_fri, PreparedProjection, Producer, Proof, Record, MAX_PROOF_BYTES};
 pub use plan::{Layout, Plan};
