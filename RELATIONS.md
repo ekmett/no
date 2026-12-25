@@ -326,6 +326,50 @@ gives a unique split and join of satisfying assignments for a well-scoped
 partition. It also proves soundness laws for the projection operations.
 Completeness of the Rust search remains a separate obligation.
 
+### Reusing projections across cases
+
+Leave the shift free in the overlap query, then pin it to several values
+without recompiling the graph.
+
+```sh
+sed 's/%query overlap 3 /%query overlap _ /' examples/overlap.no > sweep.no
+printf '1=3\n1=4\n1=3 5=0\n' > cases
+no --separator 16 2 --cases cases sweep.no
+```
+
+Each nonempty line supplies one case as space-separated `ARG=VALUE`
+bindings. Arguments are one-based free query coordinates other than the
+separator. Each value must fit the selected natural width. Pinning a wire
+twice, including through an alias, is an error. Each line starts with
+fresh bindings. Output follows case order, with one statistics line per
+case. A pin restricts a wire while keeping its place in the record. All
+cases share the step budget. A failed batch prints no partial enumeration.
+
+For each component the solver keeps one checked necessary condition on
+the separator. It traces the original factor indices backwards from a
+narrowed separator or contradiction, then replays those steps using only
+the pins they read. This condition still holds whenever those pins agree.
+Changes elsewhere can make the old condition less precise. The solver
+checks all current pins and factors before accepting a record. It never
+uses a failed or unfinished search to exclude a value. Use `--cold` to
+derive every projection anew.
+
+[Lean](formal/Separator.lean) proves that these conditions compose through
+arithmetic gates and intersection. If a component excludes a value using
+only a subset of the current pins, no checked record in this case can
+contain that value at the separator.
+
+The statistics count projection worklist `visits`, incident edges scanned
+after a change (`reads`), and nontrivial projections used again (`reuses`).
+`changed` counts pins added, altered or removed since the previous case.
+`irrelevant` counts current pins absent from all retained derivations.
+Those pins can still affect the answers. For shifts 0 through 31 in
+order, the complete layouts took 487 visits with reuse and 704 with
+`--cold`. Both made 272 component searches and returned 136 records.
+Cutting instead at argument 7, the reversed lane `w`, took 658 visits
+and 116 component searches with reuse. The same 136 records emerged in
+a different order. A single lane can correspond to several addresses.
+
 ### Sharing integer coordinates
 
 Two unbounded intervals can determine a finite choice together.
@@ -430,6 +474,55 @@ and propagation plan. Switching propagation plans or learning a new
 constraint can change its meaning. In particular, marking a choice path
 finished is local to the current run. It is weaker than proving a nogood
 that survives reorderings.
+
+### Drawing distinct scalar answers
+
+`--draw-answers` is a finite enumeration control for one direct typed
+query with `nat` or `int` arguments. Consider this program.
+
+```
+p : nat -> type.
+alias = 1.
+a : p alias.
+b : pi (0 i : nat). lt i 3 -> p 1.
+c : p 2.
+bad : lt 1 0 -> p 0.
+%query all p _.
+```
+
+With `--weight a=2 --weight b=4`, ordinary `--draw` prints five successful
+paths. The [answer table](src/decoder/answers.rs) checks each
+derivation and reads back the ground LF arguments in source order.
+The key contains their sorts and exact signed values. Unfolding `alias`
+gives 1, and the private parameter `i` contributes no coordinate. The
+table survives loss of search checkpoints. `--trace-draws` reports
+the following totals, with masses written in binary.
+
+| Outcome | Paths | Sum of path widths |
+| --- | ---: | ---: |
+| `p 1` | 4 | 3/4 |
+| `p 2` | 1 | 1/8 |
+| Failure | 1 | 1/8 |
+
+The decoder exhausts its range intervals on a fixed exploration seed.
+Each completed path contributes its exact dyadic width after range
+rounding. The widths of failures and all classes must sum to one.
+Unresolved work, exhausted resources or a rejected certificate abort the
+run before any answer draw. Computed query arguments that need separate
+setup equations are unsupported.
+
+After coverage, `--seed` permutes the keys in a reproducible way. Start
+with the distinct keys in a fixed order. With `k` keys left, draw a
+uniform index by rejection from fair bits and remove the selected key.
+Each conditional probability is `1/k`, independent of derivation count
+and path widths. Here each first choice has probability 1/2 under the
+fair-bit model. `%query all` prints the permutation and `%query` prints
+only the first value. For the latter, `--proof` exports one checked
+derivation of the selected value.
+
+This control stores the whole observed support. Its distribution claim
+covers that finite table. Exhausting a search strategy alone cannot show
+that every LF inhabitant was reachable or certify uniqueness.
 
 ### Reusing deterministic work
 

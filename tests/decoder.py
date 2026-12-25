@@ -91,6 +91,81 @@ with tempfile.TemporaryDirectory() as directory:
     assert run(first,"--bit-depth","1")==["1 [0b0.1, 0b1) pick 1"]
     duplicated="%rule a : p 1. %rule b : p 1. %rule c : p 2. %query all p _."
     assert Counter(bounded(s)[-1] for s in run(duplicated,"--bit-depth","8"))==Counter(["p 1","p 1","p 2"])
+    # Proofs through an alias and through a hidden choice all establish
+    # the same scalar judgment. Path sampling still sees every derivation.
+    clauses=["a : p alias.", "b : pi (0 i : nat). lt i 3 -> p 1.",
+             "c : p 2.", "bad : lt 1 0 -> p 0."]
+    def scalar(clauses):
+        return "p : nat -> type. alias = 1. "+" ".join(clauses)+" %query all p _."
+    source=scalar(clauses)
+    weighted=["--weight","a=2","--weight","b=4"]
+    paths=run(source,"--draw",*weighted)
+    assert Counter(bounded(row)[-1] for row in paths)==Counter({"p alias":1,"p 1":3,"p 2":1})
+    def classes(src,*args):
+        file.write_text(src)
+        result=subprocess.run([binary,"--draw-answers","--trace-draws",*args,file],
+                              timeout=15,text=True,capture_output=True)
+        assert result.returncode==0,result.stderr
+        counts={v:(int(n),endpoint(m)) for n,m,v in re.findall(
+            r"^class paths=(\d+) mass=([01b.]+) (.+)$",result.stderr,re.M)}
+        summary=re.search(r"^support=(\d+) failed=(\d+) failed_mass=([01b.]+)$",result.stderr,re.M)
+        assert summary and int(summary[1])==len(counts),result.stderr
+        assert sum(m for _,m in counts.values())+endpoint(summary[3])==1
+        selected=result.stdout.splitlines()
+        draws=re.findall(r"^probability=1/(\d+) (.+)$",result.stderr,re.M)
+        assert draws==[(str(len(counts)-i),a) for i,a in enumerate(selected) if counts]
+        return selected,counts,(int(summary[2]),endpoint(summary[3]))
+    answers,masses,failed=classes(source,*weighted)
+    assert sorted(answers)==["p 1","p 2"]
+    assert masses=={"p 1":(4,Fraction(3,4)),"p 2":(1,Fraction(1,8))}
+    assert failed==(1,Fraction(1,8))
+    # The same seed permutes the same support, even when masses, path
+    # discovery order and available checkpoints differ.
+    single=source.replace("query all","query")
+    for seed in ("0","3","73"):
+        draw=["--draw-answers","--seed",seed]
+        order=run(source,*draw,*weighted)
+        assert order==run(scalar(reversed(clauses)),*draw,"--cold","--adaptive")
+        assert order==run(scalar(["c : p 2.","a : p 1."]),*draw)
+        assert run(single,*draw)==order[:1]
+        evidence=Path(directory)/"selected.proof"
+        proof,=run(single,*draw,"--proof")
+        evidence.write_text(proof+"\n")
+        concrete=single.replace("%query p _.","%query "+order[0]+".")
+        assert run(concrete,"--verify-proof",evidence)==["verified 1 LF obligation"]
+    # The exact total spans 96 fractional bits even with just four paths.
+    nested=("tail : nat -> type. ta : tail 0. tb : tail 1. "
+            "mid : nat -> type. ma : mid 0. mb : pi (0 n : nat). tail n -> mid n. "
+            "start : nat -> type. sa : start 0. sb : pi (0 n : nat). mid n -> start n. "
+            "%query all start _.")
+    options=[v for name in ("ta","ma","sa") for v in ("--weight",name+"=4294967295")]
+    tiny=Fraction(1,1<<96)
+    assert classes(nested,*options)[1]=={"start 0":(3,1-tiny),"start 1":(1,tiny)}
+    # Compare every class to independent grouping of the original dyadic
+    # paths. Trial-local escaped integers must survive pool rollback by value.
+    base=-(1<<270)
+    wide_pair=(f"p : int -> int -> type. box : pi (0 i : int). "
+               f"lt {base-2} i -> lt i {base+2} -> p (int_add i 1) i. "
+               f"same : p {base+1} {base}. %query all p _ _.")
+    expected={}
+    for _,l,r,v in map(bounded,run(wide_pair,"--draw")):
+        n,m=expected.get(v,(0,0))
+        expected[v]=(n+1,m+r-l)
+    assert set(expected)=={f"p ({v+1}) ({v})" for v in range(base-1,base+2)}
+    assert classes(wide_pair)[1]==expected
+    retry="p : nat -> type. slow : "+"lt 1 2 -> "*300+"p 1. fast : p 2. %query all p _."
+    assert classes(retry,"--steps","1024")[1]=={"p 1":(1,Fraction(1,2)),"p 2":(1,Fraction(1,2))}
+    assert classes(scalar(clauses[-1:]))==(["no_answer"],{},(1,1))
+    # A successful path alone does not suffice to authorize a draw.
+    assert "budget_exhausted" in run(single,"--steps","12","--draw-answers",error=True)
+    partial=scalar(["a : p 1.","b : pi (0 x : nat). p x."])
+    assert "unresolved" in run(partial,"--draw-answers",error=True)
+    bad="t : type. q : t -> type. b : pi (0 x : t). q x. %query all q 7."
+    assert "type mismatch" in run(bad,"--draw-answers",error=True)
+    for invalid in (duplicated,"alpha : type. %synth id : alpha -o alpha.",
+                    "t : type. q : t -> type. a : t. b : q a. %query all q _.",
+                    "p : nat -> type. a : p 2. %query all p (1+1)."):
+        assert "--draw-answers" in run(invalid,"--draw-answers",error=True)
     loop="%rule loop : spin X -> spin X. %rule l : spin X -> p X. %rule r : p 7. %query p _."
     assert run(loop,"--steps","1024")==["budget_exhausted"]
     assert run(loop,"--bit-depth","1","--steps","1024")==["1 [0b0.1, 0b1) p 7"]

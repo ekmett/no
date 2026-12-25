@@ -26,10 +26,11 @@ vim.api.nvim_create_autocmd("FileType", {
 
 Open the entry file and its sibling dependencies in the same server
 session. The server resolves `%import` against open buffers, including
-unsaved changes. It rechecks importing buffers when a dependency changes
-or closes. Qualified and opened uses share a declaration for navigation,
-highlighting and rename. A multi-file rename checks the proposed buffers
-together and preserves local shadowing. The edit covers open files only.
+unsaved changes. Opening, editing or closing a dependency rechecks the
+affected buffers. Qualified and opened uses share a declaration for
+navigation, highlighting and rename. A multi-file rename checks the
+proposed buffers together and preserves local shadowing. The edit covers
+open files only.
 
 ## Inferred parameters
 
@@ -129,13 +130,24 @@ available synthesis constants, number pool and remaining step budget.
 An edit discards the old suffix and rechecks from that boundary. Name
 links and UTF-16 ranges are rebuilt for the current text. A whitespace
 or comment change can move a definition without invalidating its typing.
+
+An edited workspace should give the same answers as a fresh check of the
+open buffers. The server records which buffers it read while resolving
+each import, including transitive imports and missing files. It reuses the
+checked header and local prefix while the header and these inputs have
+the same LF tokens. Changing the body of a private dependency can affect
+checking even when its exported names and types stay the same. Moving a
+definition updates navigation through the owning buffer. If an import
+failed, moving its declarations also refreshes diagnostic line numbers.
+
 After a declaration fails the server rolls back its state and scans for
 the next declaration boundary. Independent definitions still support
 navigation. Diagnostics omit unknown names caused by rejected declarations.
 The editor records at most 64 errors per buffer, and stops on a lexer error
 or exhausted checking budget. Only declarations before the first error
-are reused on the next edit. Buffers with imports are rechecked from their headers. Search clauses are parsed but relational queries are left to
-the CLI. Use trusted source, particularly for large arithmetic and search.
+are reused on the next edit. Search clauses are parsed but relational
+queries are left to the CLI. Use trusted source, particularly for large
+arithmetic and search.
 
 The [protocol tests](tests/lsp.py) use a subprocess with a private working
 directory, exercise both raw and escaped Unicode and apply edits returned

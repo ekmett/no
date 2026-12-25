@@ -9,7 +9,45 @@ use std::fmt::Write;
 pub enum Mode {
     Statement,
     Witness,
-    Separator(usize),
+    Separator {
+        arg: usize,
+        cases: Option<String>,
+        cold: bool,
+    },
+}
+
+// A case conditions an existing query. Coordinates refer to the original
+// boundary, so the graph and the order of the emitted record never change.
+fn pins(p: &mut Pool, line: &str, bits: usize) -> Result<Vec<(usize, Word)>, String> {
+    let mut values = Vec::new();
+    for binding in line.split_whitespace() {
+        let (arg, digits) = binding.split_once('=').ok_or("expected ARG=VALUE")?;
+        if arg.is_empty()
+            || !arg.bytes().all(|x| x.is_ascii_digit())
+            || digits.is_empty()
+            || !digits.bytes().all(|x| x.is_ascii_digit())
+        {
+            return Err("expected decimal ARG=VALUE".into());
+        }
+        let index = arg
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .ok_or("expected one-based case argument")?;
+        let digits = digits.trim_start_matches('0');
+        if digits.len() > bits {
+            return Err("case value too wide".into());
+        }
+        let n = p.integer(if digits.is_empty() { "0" } else { digits });
+        if !p.fits_bits(n, bits) {
+            return Err("case value too wide".into());
+        }
+        values.push((index, n));
+    }
+    if values.is_empty() {
+        return Err("expected a nonempty case".into());
+    }
+    Ok(values)
 }
 
 impl Graph<'_> {
@@ -94,7 +132,9 @@ pub fn compile(
     if !(16..=512).contains(&bits) || bits % 16 != 0 {
         return Err("AIR width must be a multiple of 16 between 16 and 512".to_string());
     }
-    if program.queries.len() != 1 || program.queries[0].all && !matches!(mode, Mode::Separator(_)) {
+    if program.queries.len() != 1
+        || program.queries[0].all && !matches!(mode, Mode::Separator { .. })
+    {
         return Err("AIR expects one existential query".to_string());
     }
     let graph = Graph::lower(program, &program.queries[0], budget)?;
@@ -116,16 +156,33 @@ pub fn compile(
                 Ok(result)
             }
         }
-        Mode::Separator(arg) => {
+        Mode::Separator { arg, cases, cold } => {
             // Publish the census atomically. Incomplete enumeration is an error.
             let mut result = String::new();
-            let stats = graph.separate(pool, bits, arg, budget, |p, cells| {
-                graph.record(p, cells, &mut result)
-            })?;
-            eprintln!("{stats}");
-            if result.is_empty() {
-                result.push_str("no_answer\n");
+            let mut report = String::new();
+            let mut plan = graph.separator(bits, arg, &mut budget)?;
+            let mut run = |bindings: &[(usize, Word)], pool: &mut Pool| -> Result<(), String> {
+                let start = result.len();
+                let stats = plan.enumerate(pool, bindings, cold, &mut budget, |p, cells| {
+                    graph.record(p, cells, &mut result)
+                })?;
+                writeln!(report, "{stats}").unwrap();
+                if result.len() == start {
+                    result.push_str("no_answer\n");
+                }
+                Ok(())
+            };
+            if let Some(text) = cases {
+                if text.is_empty() {
+                    return Err("expected at least one case".into());
+                }
+                for line in text.lines() {
+                    run(&pins(pool, line, bits)?, pool)?;
+                }
+            } else {
+                run(&[], pool)?;
             }
+            eprint!("{report}");
             Ok(result)
         }
     }

@@ -35,6 +35,7 @@ fn run() -> Result<(), String> {
     let mut unique_proof = None;
     let mut signature = None;
     let mut arithmetic = None;
+    let mut cases = None;
     let mut search_air = None;
     let mut checked_export = None;
     let mut reconstruct = false;
@@ -46,11 +47,15 @@ fn run() -> Result<(), String> {
     let mut args = args.into_iter();
     while let Some(s) = args.next() {
         match s.as_str() {
-            "--bits" | "--bit-depth" | "--luby" | "--draw" if mode.is_some() => {
+            "--bits" | "--bit-depth" | "--luby" | "--draw" | "--draw-answers" if mode.is_some() => {
                 return Err("choose one bit search mode".to_string())
             }
             "--cold" => cold = true,
+            "--cases" if cases.is_none() => {
+                cases = Some(args.next().ok_or("expected a case file")?);
+            }
             "--draw" => mode = Some(decoder::Mode::Draw),
+            "--draw-answers" => mode = Some(decoder::Mode::Answers),
             "--adaptive" => adaptive = true,
             "--mutate" => mutate = true,
             "--trace-draws" => log = true,
@@ -132,12 +137,15 @@ fn run() -> Result<(), String> {
                 let mode = match s.as_str() {
                     "--air" => air::Mode::Statement,
                     "--air-witness" => air::Mode::Witness,
-                    _ => air::Mode::Separator(
-                        args.next()
+                    _ => air::Mode::Separator {
+                        arg: args
+                            .next()
                             .and_then(|arg| arg.parse::<usize>().ok())
                             .and_then(|n| n.checked_sub(1))
                             .ok_or("expected a one-based separator argument")?,
-                    ),
+                        cases: None,
+                        cold: false,
+                    },
                 };
                 arithmetic = Some((bits, mode));
             }
@@ -155,7 +163,7 @@ fn run() -> Result<(), String> {
                 println!("no --term-air FILE | no --term-witness CERTIFICATE FILE");
                 println!("no --synth-air FILE | no --synth-trace FILE");
                 println!("no --air BITS FILE | no --air-witness BITS FILE");
-                println!("no --separator BITS ARG FILE    Enumerate bounded records at a one-based query argument");
+                println!("no --separator BITS ARG [--cases PATH [--cold]] FILE");
                 println!("no --bits PREFIX FILE | no --draw FILE | no --bit-depth N FILE");
                 println!("no (--coverage|--output-coverage) FAMILY FILE    Export coverage matrices for Lean");
                 println!("no --core NAME FILE    Export an explicit LF definition for Lean");
@@ -164,8 +172,9 @@ fn run() -> Result<(), String> {
                 println!("--no-jit keeps scalar constraints. --jit-proof prints the checked specialization law.");
                 println!("Read LF signatures, definitions, rules and queries.");
                 println!(
-                    "--draw samples without replacement. --bit-depth N bounds address length."
+                    "--draw samples paths without replacement. --bit-depth N bounds address length."
                 );
+                println!("--draw-answers exhausts finite typed scalar search, then draws distinct answers.");
                 println!(
                     "--range uses 32-bit intervals. --weight NAME=N sets a positive branch weight."
                 );
@@ -211,12 +220,32 @@ fn run() -> Result<(), String> {
         }
     }
     if finite && mode.is_none() {
-        return Err("range decoding requires --bits, --draw, --bit-depth or --luby".to_string());
+        return Err(
+            "range decoding requires --bits, --draw, --draw-answers, --bit-depth or --luby"
+                .to_string(),
+        );
+    }
+    if let Some(file) = cases {
+        let Some((
+            _,
+            air::Mode::Separator {
+                cases,
+                cold: disabled,
+                ..
+            },
+        )) = &mut arithmetic
+        else {
+            return Err("--cases requires --separator".into());
+        };
+        *cases = Some(std::fs::read_to_string(&file).map_err(|_| format!("cannot read {file}"))?);
+        *disabled = std::mem::take(&mut cold);
     }
     if (cold || adaptive || mutate || log || seed.is_some())
         && matches!(mode, None | Some(decoder::Mode::Address(_)))
     {
-        return Err("sampling options require --draw, --luby or --bit-depth".to_string());
+        return Err(
+            "sampling options require --draw, --draw-answers, --luby or --bit-depth".to_string(),
+        );
     }
     let walk = mode.map(|mode| decoder::Walk {
         mode,
@@ -323,7 +352,8 @@ fn run() -> Result<(), String> {
         return Err("proof output requires queries without diagnostic flags".to_string());
     }
     if arithmetic.is_some()
-        && (certify
+        && (walk.is_some()
+            || certify
             || witness
             || show_anf
             || jit_proof
@@ -342,6 +372,9 @@ fn run() -> Result<(), String> {
     let mut parser = discovery::parser(&raw)?;
     if let Some(mode) = &walk {
         if !parser.has_queries() {
+            if matches!(mode.mode, decoder::Mode::Answers) {
+                return Err("--draw-answers requires one typed scalar query".into());
+            }
             let mut k = lf::Kernel::new(1_000_000);
             modules.prepare(&mut parser, &mut k)?;
             let result = discovery::bit_synthesis(&mut parser, &mut k, mode, budget, reconstruct)?;

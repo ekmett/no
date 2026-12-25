@@ -11,16 +11,42 @@ fn sibling(uri: &str, module: &str) -> String {
     format!("{}{}.no", &uri[..start], module)
 }
 
-pub fn resolve(
+fn resolve(
     uri: &str,
     text: &str,
+    stop: &Interrupt,
     mut read: impl FnMut(&str) -> Option<String>,
 ) -> Result<Modules, String> {
     let base = uri.rsplit('/').next().unwrap_or(uri);
     Modules::resolve(base.trim_end_matches(".no"), text, |name| {
+        if stop.cancelled() {
+            return Err("LF check cancelled".into());
+        }
         let file = sibling(uri, name);
         read(&file).ok_or_else(|| format!("Open {}.no to resolve this import", name))
     })
+}
+
+impl Analysis {
+    pub fn resolve(
+        self,
+        uri: &str,
+        mut read: impl FnMut(&str) -> Option<String>,
+        stop: &Interrupt,
+    ) -> Document {
+        self.check(
+            |text, dependencies| {
+                resolve(uri, text, stop, |file| {
+                    // Record even a failed lookup. Opening a missing sibling
+                    // can expose further imports on the next check.
+                    dependencies.push(file.to_owned());
+                    read(file)
+                })
+                .map(Rc::new)
+            },
+            stop,
+        )
+    }
 }
 
 impl Document {
@@ -178,13 +204,14 @@ impl Document {
                 return Err("Resolve diagnostics in affected modules before renaming".to_string());
             }
             let text = changes.get(file).unwrap_or(&d.text);
-            let graph = resolve(file, text, |name| {
+            let graph = resolve(file, text, stop, |name| {
                 changes
                     .get(name)
                     .cloned()
                     .or_else(|| docs.get(name).map(|other| other.text.clone()))
             })?;
-            let check = Self::update(text.clone(), d.version, None, Ok(graph), stop);
+            let check =
+                Analysis::new(text.clone(), d.version).check(|_, _| Ok(Rc::new(graph)), stop);
             if check.diagnostics != "[]" || check.tokens.len() != d.tokens.len() {
                 return Err("Rename would invalidate an affected module".to_string());
             }

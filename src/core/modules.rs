@@ -1,7 +1,7 @@
 //! A module is a sibling .no file. Resolve a snapshot first. Each
 //! fresh kernel (including replay) checks that same snapshot in dependency
 //! order. Certificates supply terms only, never paths or dependencies.
-use super::{ident, Id, Kernel, Parser};
+use super::{ident, Id, Kernel, Parser, Token};
 use crate::frontend::Program;
 use std::collections::{HashMap, HashSet};
 
@@ -11,9 +11,15 @@ struct Header {
     opens: Vec<String>,
 }
 
+impl Token {
+    pub fn is_module_directive(&self) -> bool {
+        matches!(self.text.as_str(), "%import" | "%open")
+    }
+}
+
 fn header(p: &mut Parser) -> Result<Header, String> {
     let mut h = Header::default();
-    while matches!(p.peek(), "%import" | "%open") {
+    while p.tokens[p.at].is_module_directive() {
         let open = p.peek() == "%open";
         p.at += 1;
         let name = p.name()?;

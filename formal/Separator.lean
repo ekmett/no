@@ -190,6 +190,57 @@ theorem project_exclusion (scope : Scoped p)
   obtain ⟨fits,eq,ok,_⟩ := valid j
   exact excluded (eq ▸ safe _ fits ok)
 
+-- A conditional projection records only the gate occurrences and the
+-- original wire assignments used in its replay. Other assignments can
+-- be added, removed or changed when this inference is reused.
+abbrev Pins := List (Nat × Nat)
+
+def Pinned (pins : Pins) (v : Values) :=
+  ∀ q ∈ pins, v q.1 = q.2
+
+def Conditional (p : Plan) (gs : List Gate) (pins : Pins) (i : Nat) (a : Nat → Prop) :=
+  ∀ v, Fits p v → Accept gs v → Pinned pins v → a (v i)
+
+theorem Supports.unconditional {gs i a} (h : Supports p gs i a) :
+    Conditional p gs [] i a := fun v fits ok _ => h v fits ok
+
+theorem Conditional.pin (p : Plan) (i x : Nat) :
+    Conditional p [] [(i,x)] i (· = x) :=
+  fun _ _ _ fixed => fixed (i,x) (by simp)
+
+theorem Conditional.weaken {gs pins i a b} (h : Conditional p gs pins i a)
+    (sound : ∀ x, a x → b x) : Conditional p gs pins i b :=
+  fun v fits ok fixed => sound _ (h v fits ok fixed)
+
+theorem Conditional.reuse {gs hs old now i a} (h : Conditional p gs old i a)
+    (gates : gs ⊆ hs) (pins : old ⊆ now) : Conditional p hs now i a :=
+  fun v fits ok fixed => h v fits (fun g hg => ok g (gates hg))
+    (fun q hq => fixed q (pins hq))
+
+theorem Conditional.meet {gs hs left right i a b}
+    (ha : Conditional p gs left i a) (hb : Conditional p hs right i b) :
+    Conditional p (gs ++ hs) (left ++ right) i (fun x => a x ∧ b x) := by
+  intro v fits ok fixed
+  exact ⟨ha.reuse (by simp) (by simp) v fits ok fixed,
+    hb.reuse (by simp) (by simp) v fits ok fixed⟩
+
+-- The current case need only extend the pins read by this component.
+-- Excluding a cut value then rules out every checked record in that
+-- case, including all completions of unobserved private coordinates.
+theorem pinned_exclusion (scope : Scoped p) {j : Fin n} {used required now test s}
+    (reason : Conditional p used required d.wire test)
+    (gates : used ⊆ d.part j) (pins : required ⊆ now)
+    (excluded : ¬test s) :
+    ¬ ∃ data xs, prepare p data = some xs ∧ check p data = true ∧
+        Pinned now (values xs) ∧ values xs d.wire = s := by
+  rintro ⟨data,xs,ready,ok,fixed,rfl⟩
+  have included : d.part j ⊆ p.gates := by
+    intro g hg
+    have mem : j ∈ List.finRange n := List.mem_iff_getElem.mpr ⟨j.val, by simp, by simp⟩
+    exact d.cover.mem_iff.mp (List.mem_flatMap.mpr ⟨j,mem,hg⟩)
+  obtain ⟨fits,valid⟩ := (checked_iff scope _).mp ⟨data,xs,ready,ok,rfl⟩
+  exact excluded (reason.reuse (fun _ h => included (gates h)) pins _ fits valid fixed)
+
 structure Interval where
   lo : Nat
   hi : Nat
@@ -254,16 +305,31 @@ def Op.project (m : Nat) (a b : Summary) (op : Op) (z : Nat) :=
   (∃ i ∈ a.spans, op.image i b.hull z) ∧
   (∃ j ∈ b.spans, op.image a.hull j z)
 
+private theorem project_at {v m x y z} {op : Op} {a b : Summary}
+    (h : (op.gate x y z).holds v) (left : a.has m (v x)) (right : b.has m (v y)) :
+    op.project m a b (v z) := by
+  obtain ⟨hx,⟨i,im,hi⟩,lx⟩ := left
+  obtain ⟨hy,⟨j,jm,hj⟩,ly⟩ := right
+  exact ⟨image_sound h hx hy, ⟨_,_,lx,ly,residue_sound h m⟩,
+    ⟨i,im,image_sound h hi hy⟩, ⟨j,jm,image_sound h hx hj⟩⟩
+
 theorem project_sound {p gs m x y z} {op : Op} {a b : Summary}
     (gate : ∀ v, Accept gs v → (op.gate x y z).holds v)
     (left : Supports p gs x (a.has m)) (right : Supports p gs y (b.has m)) :
-    Supports p gs z (op.project m a b) := by
-  intro v fits ok
-  have h := gate v ok
-  obtain ⟨hx,⟨i,im,hi⟩,lx⟩ := left v fits ok
-  obtain ⟨hy,⟨j,jm,hj⟩,ly⟩ := right v fits ok
-  exact ⟨image_sound h hx hy, ⟨_,_,lx,ly,residue_sound h m⟩,
-    ⟨i,im,image_sound h hi hy⟩, ⟨j,jm,image_sound h hx hj⟩⟩
+    Supports p gs z (op.project m a b) :=
+  fun v fits ok => project_at (gate v ok) (left v fits ok) (right v fits ok)
+
+-- The same transfer composes reasons. This also covers reversed addition
+-- for subtraction, retaining just the premises of the two operand bounds.
+theorem Conditional.project {gs hs xs ys m x y z} (op : Op) {a b : Summary}
+    (left : Conditional p gs xs x (a.has m)) (right : Conditional p hs ys y (b.has m)) :
+    Conditional p (op.gate x y z :: (gs ++ hs)) (xs ++ ys) z (op.project m a b) := by
+  intro v fits ok fixed
+  apply project_at (v := v) (x := x) (y := y) (ok _ (by simp))
+  · exact left v fits (fun g hg => ok g (by simp [hg]))
+      (fun q hq => fixed q (by simp [hq]))
+  · exact right v fits (fun g hg => ok g (by simp [hg]))
+      (fun q hq => fixed q (by simp [hq]))
 
 -- One addition supports propagation toward any port, including through
 -- an inverse subtraction. No subtraction is silently truncated.
@@ -310,9 +376,16 @@ theorem skipped_tile {stride lane tile base hole : Nat}
 #print axioms Supports.alias
 #print axioms Supports.omit
 #print axioms project_exclusion
+#print axioms Supports.unconditional
+#print axioms Conditional.pin
+#print axioms Conditional.weaken
+#print axioms Conditional.reuse
+#print axioms Conditional.meet
+#print axioms pinned_exclusion
 #print axioms image_sound
 #print axioms residue_sound
 #print axioms project_sound
+#print axioms Conditional.project
 #print axioms project_add
 #print axioms skipped_tile
 end No.Separator

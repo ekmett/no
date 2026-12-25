@@ -473,13 +473,22 @@ def run():
     assert len(edits)==2 and all(e["textDocument"]["version"]==1 for e in edits)
     assert sorted(e["newText"] for patch in edits for e in patch["edits"])==["Lib::identity","identity","identity"]
     request("textDocument/rename",{"textDocument":{"uri":lib},"position":pos(0,0),"newName":"a"},-32602)
-    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":2},"contentChanges":[{"text":"id : type."}]})
+    # An unchanged imported signature can move. The cached uses must
+    # still point at the current document, range and rename version.
+    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":2},"contentChanges":[{"text":"# 🦀\n  id : A -o A = x => x."}]})
     assert message(lib,2)==[]
+    assert at(client,"definition",1,9)==[{"uri":lib,"range":span(1,2,4)}]
+    edits=at(client,"rename",2,4,newName="identity")["documentChanges"]
+    owner,=[patch for patch in edits if patch["textDocument"]["uri"]==lib]
+    assert owner["textDocument"]["version"]==2
+    assert owner["edits"]==[{"range":span(1,2,4),"newText":"identity"}]
+    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":3},"contentChanges":[{"text":"id : type."}]})
+    assert message(lib,3)==[]
     assert message(client,1)
-    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":3},"contentChanges":[{"text":"id : nat -o nat = x => x."}]})
-    assert message(lib,3)==[] and message(client,1)==[]
+    send("textDocument/didChange",{"textDocument":{"uri":lib,"version":4},"contentChanges":[{"text":"id : nat -o nat = x => x."}]})
+    assert message(lib,4)==[] and message(client,1)==[]
     send("textDocument/didClose",{"textDocument":{"uri":lib}})
-    assert message(lib,3)==[] and "Open Lib.no" in message(client,1)[0]["message"]
+    assert message(lib,4)==[] and "Open Lib.no" in message(client,1)[0]["message"]
     send("textDocument/didClose",{"textDocument":{"uri":client}})
     assert message(client,1)==[]
     assert request("shutdown",None) is None

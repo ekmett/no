@@ -1,6 +1,6 @@
 //! Stdio server with ordered analysis and independent input processing. Only open buffers are analyzed. No query runs,
 //! workspace reads, or ordinary CLI text go to the protocol stream.
-use crate::editor::{workspace, Document};
+use crate::editor::{Analysis, Change, Document};
 use crate::json::{quote, Json};
 use crate::lf::Interrupt;
 use std::collections::HashMap;
@@ -298,8 +298,34 @@ impl Server {
         stop: &Interrupt,
     ) -> Vec<String> {
         self.changes.insert(uri, (version, text));
-        if stop.cancelled() {
-            return vec![];
+        self.publish(stop, |s, file| s.source(file).map(|(_, t)| t.to_owned()))
+    }
+
+    fn publish(
+        &mut self,
+        stop: &Interrupt,
+        mut read: impl FnMut(&Self, &str) -> Option<String>,
+    ) -> Vec<String> {
+        // Compare each changed input once against the published snapshot.
+        // A cancelled batch can edit both an importer and a dependency.
+        let mut parsed = HashMap::new();
+        let mut changes = HashMap::new();
+        for (file, (version, source)) in &self.changes {
+            if stop.cancelled() {
+                return vec![];
+            }
+            let old = self.docs.get(file);
+            let change = match source {
+                Some(text) => {
+                    let input = Analysis::new(text.clone(), *version);
+                    let change = old.map_or(Change::Tokens, |d| input.change(d));
+                    parsed.insert(file.as_str(), input);
+                    change
+                }
+                None if old.is_none() => Change::Same,
+                None => Change::Tokens,
+            };
+            changes.insert(file.as_str(), change);
         }
         let mut batch = Vec::new();
         let mut notices = Vec::new();
@@ -307,13 +333,7 @@ impl Server {
         let mut imports: Vec<_> = self
             .docs
             .iter()
-            .filter(|(uri, d)| {
-                !self.changes.contains_key(*uri)
-                    && d.text.contains("%import")
-                    && affected.iter().any(|u| {
-                        u.rsplit_once('/').map(|v| v.0) == uri.rsplit_once('/').map(|v| v.0)
-                    })
-            })
+            .filter(|(uri, d)| !self.changes.contains_key(*uri) && d.invalidated(&changes))
             .map(|(uri, _)| uri.clone())
             .collect();
         affected.sort();
@@ -326,19 +346,16 @@ impl Server {
                 notices.push(diagnostics(&uri, self.changes[&uri].0, "[]"));
                 continue;
             };
-            let graph = workspace::resolve(&uri, text, |name| {
-                self.source(name).map(|(_, s)| s.to_owned())
-            });
+            let changed = self.changes.contains_key(&uri);
+            let mut input = parsed
+                .remove(uri.as_str())
+                .unwrap_or_else(|| Analysis::new(text.to_owned(), v));
             // Only the reusable prefix can move out of the previous snapshot.
             // Losing that cache on cancellation never changes a checked result.
-            let changed = self.changes.contains_key(&uri);
-            let doc = Document::update(
-                text.to_owned(),
-                v,
-                self.docs.get_mut(&uri).filter(|_| changed),
-                graph,
-                stop,
-            );
+            if let Some(old) = self.docs.get_mut(&uri).filter(|_| changed) {
+                input.resume(old, &changes);
+            }
+            let doc = input.resolve(&uri, |file| read(self, file), stop);
             if changed || self.docs[&uri].diagnostics != doc.diagnostics {
                 notices.push(diagnostics(&uri, v, &doc.diagnostics));
             }
@@ -477,6 +494,167 @@ mod tests {
 
     fn input(c: &mut Client, fields: &str) -> Option<Job> {
         c.accept(Json::parse(&format!(r#"{{"jsonrpc":"2.0",{fields}}}"#)).unwrap())
+    }
+
+    #[test]
+    fn unchanged_imports_need_no_reads() {
+        let mut s = Server::default();
+        let stop = Interrupt::default();
+        for (file, text) in [
+            ("Base.no", "x = 1."),
+            ("Lib.no", "%import Base. y = Base::x."),
+            ("Main.no", "%import Lib. %open Lib. v = y."),
+            ("Other.no", "%import Missing. %import Base."),
+        ] {
+            s.update(file.into(), 1, Some(text.into()), &stop);
+        }
+        assert_eq!(s.docs["Main.no"].diagnostics, "[]");
+        assert!(s.docs["Other.no"].diagnostics.contains("Missing.no"));
+
+        // Observe real resolver reads, including failed lookups. The body
+        // may change all the way up to the first declaration.
+        for (file, text) in [
+            ("Unrelated.no", "u = 1."),
+            ("Base.no", "# shifted\n x = 1."),
+            ("Main.no", "%import Lib. %open Lib. w = y. v = w."),
+            ("Main.no", "%import Lib. %open Lib. w = y. v = Lib::y."),
+        ] {
+            let version = s.source(file).map_or(1, |(v, _)| v + 1);
+            s.changes.insert(file.into(), (version, Some(text.into())));
+            let mut reads = vec![];
+            let notices = s.publish(&stop, |s, file| {
+                reads.push(file.to_owned());
+                s.source(file).map(|(_, t)| t.to_owned())
+            });
+            assert!(reads.is_empty(), "{file}: {reads:?}");
+            assert_eq!(notices, vec![diagnostics(file, version, "[]")]);
+        }
+        // Base is mentioned, but the failed resolution of Other never
+        // reached it. Once Missing opens its new closure includes Base.
+        s.changes
+            .insert("Base.no".into(), (3, Some("x = 2.".into())));
+        s.publish(&stop, |s, file| {
+            assert_ne!(file, "Missing.no");
+            s.source(file).map(|(_, t)| t.to_owned())
+        });
+        s.update("Missing.no".into(), 1, Some("".into()), &stop);
+        assert_eq!(s.docs["Other.no"].diagnostics, "[]");
+        s.update("Base.no".into(), 3, None, &stop);
+        for uri in ["Other.no", "Lib.no", "Main.no"] {
+            assert!(s.docs[uri].diagnostics.contains("Open Base.no"), "{uri}");
+        }
+    }
+
+    fn assert_cold(s: &Server) {
+        let mut cold = Server::default();
+        for (uri, d) in &s.docs {
+            cold.changes
+                .insert(uri.clone(), (d.version, Some(d.text.clone())));
+        }
+        let stop = Interrupt::default();
+        cold.publish(&stop, |s, file| s.source(file).map(|(_, t)| t.to_owned()));
+        let position = Json::parse("{}").unwrap();
+        for (uri, d) in &s.docs {
+            let expected = &cold.docs[uri];
+            assert_eq!(d.diagnostics, expected.diagnostics, "{uri}");
+            assert_eq!(d.symbols(), expected.symbols(), "{uri}");
+            assert_eq!(
+                d.completion(&position, position.root),
+                expected.completion(&position, position.root),
+                "{uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn edited_import_closures_agree_with_cold_checks() {
+        let mut s = Server::default();
+        let stop = Interrupt::default();
+        for (file, text, error) in [
+            ("Main.no", "%import Mid. v : nat = Mid::x.", "Open Mid.no"),
+            ("Mid.no", "%import Base. x = Base::n.", "Open Base.no"),
+            ("Base.no", "%import Main.", "import cycle"),
+            ("Base.no", "n = missing.", "Base line 1"),
+            ("Base.no", "# moved\n n = missing.", "Base line 2"),
+            ("Base.no", "n = 1.", ""),
+            ("Base.no", "n : type.", "nat"),
+            ("Base.no", "n = 2.", ""),
+            ("Main.no", "%import Mid. %check decide : lt 1 Mid::x.", ""),
+            ("Base.no", "n = 1.", "wrong polarity"),
+            ("Base.no", "n = 2.", ""),
+            ("Main.no", "%import Mid. v = Base::n.", "Base::n"),
+            ("Main.no", "%import Mid. %open Mid. v = x.", ""),
+            ("Main.no", "%import Mid. v = x.", "unknown LF name x"),
+            ("Mid.no", "x = 3.", "unknown LF name x"),
+            ("Base.no", "n = missing.", "unknown LF name x"),
+            ("Main.no", "%import Mid. v = Mid::x.", ""),
+            ("Base.no", "alpha : type. x : alpha.", ""),
+            (
+                "Main.no",
+                "%import Base. %synth t : Base::alpha.",
+                "unresolved",
+            ),
+            ("Main.no", "%import Base. %open Base. %synth t : alpha.", ""),
+            ("Main.no", "%import Base. %open Base. %synth u : alpha.", ""),
+            ("Base.no", "alpha : type. x : nat.", "unresolved"),
+        ] {
+            let version = s.source(file).map_or(1, |(v, _)| v + 1);
+            s.update(file.into(), version, Some(text.into()), &stop);
+            assert_cold(&s);
+            let actual = &s.docs["Main.no"].diagnostics;
+            assert_eq!(actual == "[]", error.is_empty(), "{text}: {actual}");
+            assert!(actual.contains(error), "{text}: {actual}");
+        }
+    }
+
+    #[test]
+    fn cancelled_import_reads_leave_the_whole_edit_pending() {
+        let mut s = Server::default();
+        let stop = Interrupt::default();
+        s.update("Lib.no".into(), 1, Some("x = 1.".into()), &stop);
+        s.update("First.no".into(), 1, Some("".into()), &stop);
+        s.update(
+            "Main.no".into(),
+            1,
+            Some("%import Lib. y : nat = Lib::x.".into()),
+            &stop,
+        );
+        s.changes.insert(
+            "Lib.no".into(),
+            (2, Some("%import First. %import New. x = New::n.".into())),
+        );
+        let notices = s.publish(&stop, |s, file| {
+            assert!(!stop.cancelled(), "read {file} after cancellation");
+            stop.cancel();
+            s.source(file).map(|(_, t)| t.to_owned())
+        });
+        assert!(stop.cancelled() && notices.is_empty());
+        assert_eq!(s.docs["Lib.no"].version, 1);
+        assert_cold(&s);
+        // The new batch now contains a dirty importer and a dirty
+        // transitive input. No old declarations can be retained in Main.
+        s.changes.insert(
+            "Main.no".into(),
+            (2, Some("%import Lib. y : nat = Lib::x. z = y.".into())),
+        );
+        let notices = s.update(
+            "New.no".into(),
+            1,
+            Some("n : type.".into()),
+            &Interrupt::default(),
+        );
+        assert_eq!(notices.len(), 3);
+        assert_eq!(s.docs["Lib.no"].version, 2);
+        assert_ne!(s.docs["Main.no"].diagnostics, "[]");
+        assert_cold(&s);
+        s.update(
+            "New.no".into(),
+            2,
+            Some("n = 2.".into()),
+            &Interrupt::default(),
+        );
+        assert_eq!(s.docs["Main.no"].diagnostics, "[]");
+        assert_cold(&s);
     }
 
     #[test]

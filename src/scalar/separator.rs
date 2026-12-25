@@ -12,19 +12,33 @@ pub struct Stats {
     interval: usize,
     residues: usize,
     exclusions: usize,
-    deductions: usize,
+    work: projection::Work,
     searches: usize,
     witnesses: usize,
 }
 
 impl fmt::Display for Stats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f,"components={} interval={} residues={} exclusions={} deductions={} searches={} witnesses={}",
-           self.components,self.interval,self.residues,self.exclusions,self.deductions,self.searches,self.witnesses)
+        write!(
+            f,
+            "components={} interval={} residues={} exclusions={} searches={} witnesses={} {}",
+            self.components,
+            self.interval,
+            self.residues,
+            self.exclusions,
+            self.searches,
+            self.witnesses,
+            self.work
+        )
     }
 }
 
-impl Graph<'_> {
+pub struct Plan<'g, 'a> {
+    pieces: Vec<Piece>,
+    cache: projection::Cache<'g, 'a>,
+}
+
+impl<'a> Graph<'a> {
     // Traverse the bipartite graph without the literal and separator
     // vertices. A factor with no remaining ports is a guard on the
     // separator and constants alone. Preserve each occurrence exactly once.
@@ -88,14 +102,12 @@ impl Graph<'_> {
         })
     }
 
-    pub fn separate(
+    pub fn separator(
         &self,
-        p: &mut Pool,
         bits: usize,
         arg: usize,
-        mut budget: usize,
-        mut visit: impl FnMut(&Pool, &[Word]),
-    ) -> Result<Stats, String> {
+        budget: &mut usize,
+    ) -> Result<Plan<'_, 'a>, String> {
         let &cut = self
             .boundary
             .get(arg)
@@ -103,34 +115,94 @@ impl Graph<'_> {
         if matches!(self.wires[cut].source, Source::Constant(_)) {
             return Err("separator must be a variable".into());
         }
-        spend(&mut budget, self.wires.len() + self.factors.len())?;
+        spend(budget, self.wires.len() + self.factors.len())?;
         let parts = self.partition(cut)?;
-        let projection = projection::project(self, p, bits, cut, &parts, &mut budget)?;
-        let (guards, factors) = parts.split_last().unwrap();
-        let mut pieces = factors
+        let (_, factors) = parts.split_last().unwrap();
+        let pieces = factors
             .iter()
             .map(|part| Piece::new(self, part, cut))
             .collect::<Vec<_>>();
+        let cache = projection::Cache::new(self, bits, cut, parts);
+        Ok(Plan { pieces, cache })
+    }
+}
+
+impl Plan<'_, '_> {
+    pub fn enumerate(
+        &mut self,
+        p: &mut Pool,
+        bindings: &[(usize, Word)],
+        cold: bool,
+        budget: &mut usize,
+        visit: impl FnMut(&Pool, &[Word]),
+    ) -> Result<Stats, String> {
+        let (graph, bits, cut) = self.cache.scope();
+        spend(
+            budget,
+            graph.wires.len() + graph.factors.len() + bindings.len(),
+        )?;
+        let mut pins = vec![None; graph.wires.len()];
+        for &(arg, value) in bindings {
+            let &v = graph
+                .boundary
+                .get(arg)
+                .ok_or("case argument out of range")?;
+            if v == cut || !matches!(graph.wires[v].source, Source::Choice) {
+                return Err(
+                    "case argument must be a free coordinate distinct from the separator".into(),
+                );
+            }
+            if p.negative(value) || !p.fits_bits(value, bits) {
+                return Err("case value outside wire range".into());
+            }
+            if pins[v].replace(value).is_some() {
+                return Err("duplicate or aliased case argument".into());
+            }
+        }
+        if cold {
+            self.cache.clear();
+        }
+        let result = self.solve(p, &pins, budget, visit);
+        if result.is_err() {
+            self.cache.clear();
+        }
+        result
+    }
+
+    fn solve(
+        &mut self,
+        p: &mut Pool,
+        pins: &[Option<Word>],
+        budget: &mut usize,
+        mut visit: impl FnMut(&Pool, &[Word]),
+    ) -> Result<Stats, String> {
+        let (graph, bits, cut) = self.cache.scope();
+        let projection = self.cache.project(p, pins, budget)?;
+        let guards = self.cache.guards();
+        let pieces = &mut self.pieces;
+        for piece in pieces.iter_mut() {
+            piece.condition(pins);
+        }
         let mut stats = Stats {
             components: pieces.len(),
             interval: projection.interval,
             residues: projection.residues,
             exclusions: projection.candidates.len(),
-            deductions: projection.steps,
+            work: projection.work,
             searches: 0,
             witnesses: 0,
         };
         'next_value: for &s in &projection.candidates {
-            spend(&mut budget, guards.len())?;
-            if !self.permits(p, guards, s) {
+            spend(budget, guards.len())?;
+            if !graph.permits(p, guards, s) {
                 continue;
             }
-            for piece in &mut pieces {
+            for piece in pieces.iter_mut() {
                 // A disconnected component is independent of the cut.
                 if piece.cut.is_none() && !piece.rows.is_empty() {
                     continue;
                 }
-                piece.solve(p, s, bits, &mut budget)?;
+                piece.solve(p, s, bits, budget)?;
                 stats.searches += 1;
                 if piece.rows.is_empty() {
                     if piece.cut.is_none() {
@@ -142,31 +214,41 @@ impl Graph<'_> {
             let mut cursor = vec![0; pieces.len()];
             let mut values = Vec::new();
             loop {
-                spend(&mut budget, self.wires.len() + self.factors.len())?;
+                spend(budget, graph.wires.len() + graph.factors.len())?;
                 values.clear();
-                if matches!(self.wires[cut].source, Source::Choice) {
+                if matches!(graph.wires[cut].source, Source::Choice) {
                     values.push((cut, s));
                 }
                 for (part, &row) in pieces.iter().zip(&cursor) {
                     values.extend_from_slice(&part.rows[row]);
                 }
-                let cells = self
+                let cells = graph
                     .reconstruct(p, values.iter().copied(), bits)
                     .ok_or("invalid separator join")?;
-                if cells[cut] != s {
+                if cells[cut] != s
+                    || pins
+                        .iter()
+                        .zip(&cells)
+                        .any(|(pin, &v)| pin.is_some_and(|n| n != v))
+                {
                     return Err("separator result mismatch".into());
                 }
                 visit(p, &cells);
                 stats.witnesses += 1;
-                if !cursor.iter_mut().zip(&pieces).rev().any(|(at, part)| {
-                    *at += 1;
-                    if *at < part.rows.len() {
-                        true
-                    } else {
-                        *at = 0;
-                        false
-                    }
-                }) {
+                if !cursor
+                    .iter_mut()
+                    .zip(pieces.iter())
+                    .rev()
+                    .any(|(at, part)| {
+                        *at += 1;
+                        if *at < part.rows.len() {
+                            true
+                        } else {
+                            *at = 0;
+                            false
+                        }
+                    })
+                {
                     break;
                 }
             }
@@ -180,7 +262,7 @@ impl Graph<'_> {
 struct Piece {
     query: Query,
     cut: Option<Id>,
-    choices: Vec<(Id, Id)>,
+    choices: Vec<(usize, Id, Id)>,
     rows: Vec<Vec<(Id, Word)>>,
 }
 
@@ -199,7 +281,7 @@ impl Piece {
                         source => {
                             if v != cut {
                                 if matches!(source, Source::Choice) {
-                                    original.push((all.len(), v));
+                                    original.push((all.len(), id, v));
                                 }
                                 all.push(id);
                             }
@@ -231,6 +313,13 @@ impl Piece {
             rows: Vec::new(),
         }
     }
+    fn condition(&mut self, pins: &[Option<Word>]) {
+        self.rows.clear();
+        for &(_, local, v) in &self.choices {
+            self.query.nodes[local] = pins[v].map_or(Term::Free, Term::Num);
+        }
+    }
+
     fn solve(
         &mut self,
         p: &mut Pool,
@@ -248,11 +337,46 @@ impl Piece {
                 self.rows.push(
                     self.choices
                         .iter()
-                        .map(|&(i, id)| (id, values[i].1))
+                        .map(|&(i, _, id)| (id, values[i].1))
                         .collect(),
                 );
             }
             Ok(ControlFlow::Continue(()))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        discovery,
+        lf::Kernel,
+        scalar::{Graph, Word},
+    };
+
+    #[test]
+    fn unresolved_case_cannot_populate_the_cache() {
+        let text = "%rule r : between 0 3 X -> between 0 3 Y -> S=X -> S=Y -> P*Q=0 -> pair S P. %query pair _ _.";
+        let mut kernel = Kernel::new(100_000);
+        let mut parser = discovery::parser(text).unwrap();
+        parser.run(&mut kernel, false).unwrap();
+        let graph = Graph::lower(&parser.program, &parser.program.queries[0], 1000).unwrap();
+        let mut p = kernel.pool().clone();
+        let mut budget = 100_000;
+        let mut plan = graph.separator(16, 0, &mut budget).unwrap();
+        let mut run = |value| {
+            plan.enumerate(
+                &mut p,
+                &[(1, Word::small(value))],
+                false,
+                &mut budget,
+                |_, _| {},
+            )
+        };
+        assert_eq!(run(1).unwrap().witnesses, 4);
+        assert!(run(0).is_err());
+        let restored = run(1).unwrap();
+        assert_eq!(restored.witnesses, 4);
+        assert_eq!(restored.work.reuses, 0);
     }
 }

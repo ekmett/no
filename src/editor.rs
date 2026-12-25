@@ -3,10 +3,11 @@
 use crate::json::{quote, Json};
 use crate::lf::Interrupt;
 #[path = "workspace.rs"]
-pub mod workspace;
+mod workspace;
 use crate::lf_parse::{ident, variable, Parser, Token};
 use crate::lf_parse::{Modules, Prefix};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 // Called only for a successfully checked signature. A written inferred
 // telescope is replaced by its elaboration in hovers and refactorings.
@@ -73,7 +74,8 @@ pub struct Document {
     prefix: Option<Prefix>,
     pub version: i32,
     pub text: String,
-    modules: Modules,
+    modules: Rc<Modules>,
+    dependencies: Vec<String>,
     imports: HashMap<String, String>,
     body_start: usize,
     starts: Vec<usize>,
@@ -82,6 +84,12 @@ pub struct Document {
     pub diagnostics: String,
     globals: HashSet<usize>,
     hole: Option<(usize, usize)>,
+}
+
+pub enum Change {
+    Same,
+    Lines,
+    Tokens,
 }
 
 impl Document {
@@ -153,30 +161,106 @@ impl Document {
     }
 
     fn analyze(&self, text: String, stop: &Interrupt) -> Self {
-        Self::update(text, self.version, None, Ok(self.modules.clone()), stop)
+        Analysis::new(text, self.version).check(|_, _| Ok(self.modules.clone()), stop)
     }
-    pub fn update(
-        text: String,
-        version: i32,
-        old: Option<&mut Self>,
-        sources: Result<Modules, String>,
-        stop: &Interrupt,
-    ) -> Self {
-        let mut doc = Self {
-            prefix: None,
-            modules: Modules::default(),
-            imports: HashMap::new(),
-            body_start: 0,
-            starts: offsets(&text),
-            text,
-            version,
-            tokens: Vec::new(),
-            decls: Vec::new(),
-            diagnostics: "[]".to_string(),
-            globals: HashSet::new(),
-            hole: None,
+
+    pub fn invalidated(&self, changes: &HashMap<&str, Change>) -> bool {
+        self.dependencies
+            .iter()
+            .any(|uri| match changes.get(uri.as_str()) {
+                Some(Change::Tokens) => true,
+                // Errors from preparing an import can mention its source line.
+                // Successful checks navigate via the current owning document.
+                Some(Change::Lines) => self.prefix.is_none(),
+                _ => false,
+            })
+    }
+}
+
+// Use the same tokens to classify an edit and check the buffer. All
+// changes must be known before validating any checked prefix.
+pub struct Analysis {
+    doc: Document,
+    parser: Result<Parser, String>,
+}
+impl Analysis {
+    pub fn new(text: String, version: i32) -> Self {
+        Self {
+            parser: crate::discovery::parser(&text),
+            doc: Document {
+                prefix: None,
+                modules: Rc::default(),
+                dependencies: Vec::new(),
+                imports: HashMap::new(),
+                body_start: 0,
+                starts: offsets(&text),
+                text,
+                version,
+                tokens: Vec::new(),
+                decls: Vec::new(),
+                diagnostics: "[]".to_string(),
+                globals: HashSet::new(),
+                hole: None,
+            },
+        }
+    }
+
+    pub fn change(&self, old: &Document) -> Change {
+        if self.doc.text == old.text {
+            return Change::Same;
+        }
+        let Ok(new) = &self.parser else {
+            return Change::Tokens;
         };
-        let mut parser = match crate::discovery::parser(&doc.text) {
+        if new.tokens.len() != old.tokens.len() {
+            return Change::Tokens;
+        }
+        let mut change = Change::Same;
+        for (a, b) in new.tokens.iter().zip(&old.tokens) {
+            if a.text != b.text {
+                return Change::Tokens;
+            }
+            if a.line != b.line {
+                change = Change::Lines;
+            }
+        }
+        change
+    }
+
+    pub fn resume(&mut self, prev: &mut Document, changes: &HashMap<&str, Change>) {
+        let Ok(parser) = &mut self.parser else {
+            return;
+        };
+        if prev.invalidated(changes) {
+            return;
+        }
+        let Some(prefix) = prev.prefix.take() else {
+            return;
+        };
+        let shared = parser
+            .tokens
+            .iter()
+            .zip(&prev.tokens)
+            .take_while(|(a, b)| a.text == b.text)
+            .count();
+        // A new directive at the old boundary extends the header.
+        if shared < prev.body_start || parser.tokens[prev.body_start].is_module_directive() {
+            return;
+        }
+        parser.at = prev.body_start;
+        parser.scope.clone_from(&prev.imports);
+        self.doc.modules = prev.modules.clone();
+        self.doc.dependencies.clone_from(&prev.dependencies);
+        self.doc.prefix = Some(prefix.resume(parser, shared));
+    }
+
+    fn check(
+        self,
+        load: impl FnOnce(&str, &mut Vec<String>) -> Result<Rc<Modules>, String>,
+        stop: &Interrupt,
+    ) -> Document {
+        let Self { mut doc, parser } = self;
+        let mut parser = match parser {
             Ok(p) => p,
             Err(e) => {
                 let line = e
@@ -191,33 +275,26 @@ impl Document {
                 return doc;
             }
         };
-        let mut checked = match old {
-            Some(prev)
-                if prev.prefix.is_some()
-                    && prev.body_start == 0
-                    && !doc.text.contains("%import") =>
-            {
-                let shared = parser
-                    .tokens
-                    .iter()
-                    .zip(&prev.tokens)
-                    .take_while(|(a, b)| a.text == b.text)
-                    .count();
-                prev.prefix.take().unwrap().resume(&mut parser, shared)
+        let prepared = match doc.prefix.take() {
+            Some(mut prefix) => {
+                prefix.kernel.set_interrupt(stop);
+                Ok(prefix)
             }
-            _ => Prefix::empty(),
+            None => load(&doc.text, &mut doc.dependencies).and_then(|graph| {
+                doc.modules = graph;
+                Prefix::prepare(&mut parser, &doc.modules, stop)
+            }),
         };
-        checked.kernel.set_interrupt(stop);
-        if let Err(e) = sources.and_then(|graph| {
-            doc.modules = graph;
-            doc.modules.prepare(&mut parser, &mut checked.kernel)
-        }) {
-            let at = parser.at.min(parser.tokens.len() - 1);
-            let t = &parser.tokens[at];
-            doc.problem(t.start, t.start + t.text.len(), &e);
-            doc.tokens = std::mem::take(&mut parser.tokens);
-            return doc;
-        }
+        let mut checked = match prepared {
+            Ok(prefix) => prefix,
+            Err(e) => {
+                let at = parser.at.min(parser.tokens.len() - 1);
+                let t = &parser.tokens[at];
+                doc.problem(t.start, t.start + t.text.len(), &e);
+                doc.tokens = std::mem::take(&mut parser.tokens);
+                return doc;
+            }
+        };
         doc.imports = parser.scope.clone();
         doc.body_start = parser.at;
         let mut globals = HashMap::<String, usize>::new();
@@ -450,6 +527,9 @@ impl Document {
         }
         doc
     }
+}
+
+impl Document {
     pub fn symbols(&self) -> String {
         let mut items = Vec::new();
         for d in &self.decls {

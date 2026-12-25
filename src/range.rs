@@ -108,6 +108,11 @@ impl Range {
         }
     }
 
+    // Either kind of renormalization doubles the local width.
+    pub fn mass(&self) -> (u64, usize) {
+        (self.high - self.low, 32 + self.emitted + self.deferred)
+    }
+
     // Reconstruct the global dyadic endpoints only for display. A middle
     // half shift defers the complement of the next emitted leading bit.
     pub fn bound(&self, bits: &[u8], upper: bool) -> Option<Vec<u8>> {

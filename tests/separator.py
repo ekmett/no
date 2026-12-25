@@ -19,32 +19,52 @@ def run(*args, reject=False):
     return p
 
 
+def stats(line):
+    return {k: int(v) for k, v in (item.split("=", 1) for item in line.split() if "=" in item)}
+
+
 def separate(arg, *, bits=16, reject=False, options=()):
     p = run(no, *options, "--separator", str(bits), str(arg), source, reject=reject)
     if reject:
         return p.stderr
-    stats = dict(item.split("=", 1) for item in p.stderr.split() if "=" in item)
+    report = stats(p.stderr)
     assert p.stdout, p
     rows = [] if p.stdout == "no_answer\n" else p.stdout.splitlines()
     assert all(row.startswith("$values ") for row in rows), p
-    assert int(stats["witnesses"]) == len(rows) == len(set(rows)), p
+    assert report["witnesses"] == len(rows) == len(set(rows)), p
     if rows and lean:
         plan.write_text(run(no, "--air", str(bits), source).stdout)
         answer.write_text(p.stdout)
         run(lean, plan, answer)
-    return rows, {k: int(stats[k]) for k in ("interval", "residues", "exclusions")}
+    return rows, report
 
 
-def tiled(pitch, width, shift, holes, *, origin=0, reverse=False, shared=False):
+def reference(pitch, width, shift, holes, origin=0):
     # Derive the exact reference directly from the original relation.
     # Enumerate even the lane whose reversal determines its partner.
-    assignments = [
+    return [
         (shift, origin + pitch*i + u, i, u, j, v, w)
         for i, j in product(range(4), repeat=2)
-        if not (holes and (i == 2 or j == 1) or shared and i != j)
+        if not (holes and (i == 2 or j == 1))
         for u, v, w in product(range(width), repeat=3)
         if v+w == width-1 and pitch*i+u == pitch*j+w+shift
     ]
+
+
+def compare(rows, assignments):
+    assert len(rows) == len(assignments), (source.read_text(), assignments, rows)
+    assert len(set(rows)) == len(rows) and all(row.startswith("$values ") for row in rows), rows
+    if lean and assignments:
+        # Recover each record from its source-level tuple. This avoids
+        # baking the compiler's order of auxiliary wires into the oracle.
+        records = []
+        for xs in assignments:
+            answer.write_text("$values " + " ".join(map(str, xs)) + "\n")
+            records.append(run(lean, "--relation-values", source, plan, answer).stdout.strip())
+        assert sorted(rows) == sorted(records), (rows, records)
+
+
+def family(pitch, width, shift, holes, origin=0, reverse=False, shared=False):
     guards = [f"not (lt {x} 0) & not (lt {n} {x})"
               for x, n in zip("iujvw", (3, width-1, 3, width-1, width-1))]
     if holes:
@@ -60,21 +80,14 @@ def tiled(pitch, width, shift, holes, *, origin=0, reverse=False, shared=False):
     indices = "I _ I" if shared else "_ _ _"
     source.write_text("meet : " + "nat -> "*7 + "type = k s i u j v w =>\n" +
                       " &\n".join(guards) + f".\n%query meet {shift} _ {indices} _ _.\n")
-    if shared:
-        # Removing S leaves a path through I. This is not a one-variable cut.
-        separate(2, reject=True)
-        return
+
+
+def tiled(pitch, width, shift, holes, *, origin=0, reverse=False):
+    family(pitch, width, shift, holes, origin, reverse)
     bits = 320 if origin.bit_length() > 16 else 16
     rows, counters = separate(2, bits=bits)
-    assert len(rows) == len(assignments), (source.read_text(), assignments, rows)
-    if lean and assignments:
-        # Recover each record from its source-level tuple. This avoids
-        # baking the compiler's order of auxiliary wires into the oracle.
-        records = []
-        for xs in assignments:
-            answer.write_text("$values " + " ".join(map(str, xs)) + "\n")
-            records.append(run(lean, "--relation-values", source, plan, answer).stdout.strip())
-        assert sorted(rows) == sorted(records), (rows, records)
+    assignments = reference(pitch, width, shift, holes, origin)
+    compare(rows, assignments)
     b, m, e = (counters[k] for k in ("interval", "residues", "exclusions"))
     addresses = {row[1] for row in assignments}
     assert b >= m >= e >= len(addresses), (counters, assignments)
@@ -88,17 +101,72 @@ def tiled(pitch, width, shift, holes, *, origin=0, reverse=False, shared=False):
     return b, m, e
 
 
+def batch(text, *, cut=2, cold=False, reject=False):
+    cases.write_text(text)
+    return run(no, "--separator", "16", str(cut), *(["--cold"] if cold else []),
+               "--cases", cases, source, reject=reject)
+
+
+def replay(text, cut):
+    warm, cold = batch(text, cut=cut), batch(text, cut=cut, cold=True)
+    assert warm.stdout == cold.stdout, (warm, cold)
+    cached, fresh = ([stats(line) for line in p.stderr.splitlines()] for p in (warm, cold))
+    assert len(cached) == len(fresh) == len(text.splitlines())
+    assert all(x["witnesses"] == y["witnesses"] for x, y in zip(cached, fresh))
+    assert all(s["reuses"] == 0 for s in fresh)
+    return cached, fresh, warm.stdout.splitlines()
+
+
+def sweep(holes):
+    # Shift changes constrain only the right component. Also change and
+    # drop pins from either side, interleaving successful and empty joins.
+    family(8, 4, "_", holes)
+    pins = [{1: k} for k in range(32)]
+    pins += [{1: 3, 3: i} for i in range(4)] + [{1: 3, 5: j} for j in range(4)]
+    pins += [{1: k} for k in (3, 16, 3)]
+    text = "".join(" ".join(f"{i}={n}" for i, n in pin.items()) + "\n" for pin in pins)
+    cached, fresh, rows = replay(text, 2)
+    # Either S or W separates the same graph. The join order and the
+    # multiplicity at one cut value may change, the witness multiset cannot.
+    lanes, _, by_lane = replay(text, 7)
+    assert sum(s["visits"] for s in cached) < sum(s["visits"] for s in fresh)
+    assert any(s["reuses"] for s in cached)
+    if lean:
+        plan.write_text(run(no, "--air", "16", source).stdout)
+    records = iter(rows)
+    alternative = iter(by_lane)
+    for pin, stat, other in zip(pins, cached, lanes):
+        expected = [row for row in reference(8, 4, pin[1], holes)
+                    if all(row[i-1] == n for i, n in pin.items())]
+        assert stat["witnesses"] == other["witnesses"] == len(expected), (pin, stat, other)
+        if expected:
+            group = [next(records) for _ in expected]
+            assert sorted(group) == sorted(next(alternative) for _ in expected)
+            compare(group, expected)
+        else:
+            assert next(records) == next(alternative) == "no_answer"
+    assert next(records, None) is None
+    assert next(alternative, None) is None
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    source, plan, answer = (root / name for name in ("case.no", "plan", "answer"))
+    source, plan, answer, cases = (root / name for name in ("case.no", "plan", "answer", "cases"))
     for holes in (False, True):
         totals = [sum(stage) for stage in zip(*(tiled(8, 4, k, holes) for k in range(32)))]
         print("Missing tiles" if holes else "Dense", *totals)
+        sweep(holes)
+    batch("", reject=True)
+    for bad in ("", "0=0", "8=2", "2=3", "1=-1", "1=65536", "1=2 1=3"):
+        batch(f"1=3\n{bad}\n", reject=True)
     for pitch, width in [(3, 4), (5, 3), (16, 2)]:
         for k in (0, 1, pitch, 3*pitch):
             tiled(pitch, width, k, True, origin=2**260+17, reverse=True)
     separate(1, reject=True)  # A public constant cannot serve as a choice.
-    tiled(8, 4, 1, False, shared=True)
+    batch("1=1\n", reject=True)  # Constants cannot be pinned.
+    # Removing S leaves a path through I. This is not a one-variable cut.
+    family(8, 4, 1, False, shared=True)
+    separate(2, reject=True)
 
     # Independent private variables instantiated at two calls and a
     # disconnected choice. Each public answer admits two distinct records.
@@ -122,6 +190,44 @@ with tempfile.TemporaryDirectory() as tmp:
     """)
     error = separate(1, bits=512, options=("--steps", "4096"), reject=True)
     assert "unresolved" in error or "budget" in error, error
+
+    # An address supplied by a computed argument is still constrained by
+    # its defining equation. Exactly 0, 1 and 4 are squares in this range.
+    source.write_text("""
+        %rule bothI : between 0 5 X -> S=X -> between 0 5 Y -> S=Y -> both S.
+        %query both (K*K).
+    """)
+    rows, _ = separate(1)
+    assert len(rows) == 3
+
+    # A repeated original coordinate may be pinned through either position
+    # but it cannot carry two different assumptions in a single case.
+    source.write_text("""
+        %rule p : between 0 3 I -> between 0 3 J -> S=I -> S=J -> same S I I J.
+        %query same _ I I _.
+    """)
+    assert batch("2=3\n", cut=1).stdout == batch("3=3\n", cut=1).stdout
+    batch("2=3 3=0\n", cut=1, reject=True)
+
+    # A changed guard in one component can be irrelevant to its projection
+    # while still ruling out witnesses. The final join checks it each time.
+    source.write_text("""
+        %rule g : between 0 3 X -> X < H -> between 0 3 Y -> S=X -> S=Y -> both S H.
+        %query both _ _.
+    """)
+    cached, _, _ = replay("2=20\n2=21\n2=1\n2=0\n", 1)
+    assert [s["witnesses"] for s in cached] == [4, 4, 1, 0]
+    assert cached[1]["reuses"] >= 2
+
+    # Contradicting a shared literal on the left must not poison the
+    # cached explanation on the right when the pin subsequently changes.
+    source.write_text("""
+        %rule t : X=3 -> S=X -> Y=3 -> S=Y -> both S X Y.
+        %query both _ _ _.
+    """)
+    cached, _, rows = replay("2=2\n2=3\n", 1)
+    assert [s["witnesses"] for s in cached] == [0, 1]
+    assert rows == ["no_answer", "$values 3 3 3"]
 
     # The cut can be the last original argument. Even if its two
     # neighbors agree, keep ground constraints and bound hidden wires.

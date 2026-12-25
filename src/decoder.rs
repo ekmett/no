@@ -5,6 +5,7 @@ use crate::frontend::{Program, Query};
 use crate::number::{one, zero, Pool, Word};
 use crate::solver;
 use std::collections::HashMap;
+mod answers;
 #[path = "frontier.rs"]
 mod frontier;
 use frontier::Frontier;
@@ -21,6 +22,7 @@ pub struct Walk {
 }
 pub enum Mode {
     Draw,
+    Answers,
     Luby(usize),
     Address(String),
     Tree(usize),
@@ -280,17 +282,28 @@ pub fn walk(
     if proof && q.all {
         return Err("bit proof expects a single-answer query".to_string());
     }
+    let mut census = if matches!(mode.mode, Mode::Answers) {
+        if !q.setup.is_empty() {
+            return Err("--draw-answers requires a direct scalar query".into());
+        }
+        let kernel = check
+            .take()
+            .ok_or("--draw-answers requires a typed scalar query")?;
+        Some((kernel, answers::Table::default()))
+    } else {
+        None
+    };
     let mut cache = solver::Cache::new(!mode.cold && !matches!(mode.mode, Mode::Address(_)));
     let mut steps = 0;
     let answer = explore(
         mode,
         p,
         budget,
-        q.all,
-        proof.then_some("%check "),
+        q.all || census.is_some(),
+        (proof && census.is_none()).then_some("%check "),
         |d, p, left| {
             let before = *left;
-            let output = if proof {
+            let output = if proof || census.is_some() {
                 solver::Output::Proof
             } else if let Some(k) = check.as_deref_mut() {
                 solver::Output::Checked(k)
@@ -299,7 +312,11 @@ pub fn walk(
             };
             let result = solver::probe(program, q, p, d, &mut cache, left, output);
             steps += before - *left;
-            result
+            let path = result?;
+            if let Some((kernel, table)) = &mut census {
+                table.observe(d, kernel, q, &path, proof)?;
+            }
+            Ok(path)
         },
     );
     if mode.log {
@@ -311,7 +328,15 @@ pub fn walk(
             steps
         );
     }
-    answer
+    if let Some((_, table)) = census {
+        let status = answer?;
+        if !status.is_empty() {
+            return Err(status.trim().into());
+        }
+        table.draw(mode, q.all)
+    } else {
+        answer
+    }
 }
 
 // The solver may retain deterministic states between paths. The frontier
@@ -344,7 +369,10 @@ pub fn explore(
             Ok(d.report(p, &result))
         }
         _ => {
-            let mut seeds = Draw(mode.seed);
+            // For a finite census the seed belongs to the later permutation.
+            // Even a budget failure during enumeration is seed independent.
+            let census = matches!(mode.mode, Mode::Answers);
+            let mut seeds = Draw(if census { 0 } else { mode.seed });
             let mut schedule = Luby::new();
             let mut remaining = 0usize;
             let mut keep = Vec::new();
@@ -358,7 +386,7 @@ pub fn explore(
             let mut shot = 0;
             loop {
                 if frontier.empty() {
-                    if out.is_empty() {
+                    if !census && out.is_empty() {
                         out.push_str("no_answer\n");
                     }
                     return Ok(out);
@@ -460,7 +488,7 @@ pub fn explore(
                 if certificate.is_some_and(|h| answer.starts_with(h)) {
                     return Ok(answer);
                 }
-                if answer != "no_answer\n" {
+                if !census && answer != "no_answer\n" {
                     out.push_str(&d.report(p, &answer));
                     if !all && answer != "unresolved\n" {
                         return Ok(out);

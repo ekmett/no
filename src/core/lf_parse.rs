@@ -67,30 +67,41 @@ struct Checked {
 }
 pub struct Prefix {
     pub kernel: Kernel,
+    header: (crate::lf::Mark, usize),
     objects: Vec<Id>,
     declarations: Vec<Checked>,
     cursor: usize,
     valid: bool,
 }
 impl Prefix {
-    pub fn empty() -> Self {
-        Self {
-            kernel: Kernel::new(1_000_000),
+    pub fn prepare(
+        parser: &mut Parser,
+        modules: &Modules,
+        stop: &crate::lf::Interrupt,
+    ) -> Result<Self, String> {
+        let mut kernel = Kernel::new(1_000_000);
+        kernel.set_interrupt(stop);
+        modules.prepare(parser, &mut kernel)?;
+        Ok(Self {
+            header: (kernel.mark(), parser.objects.len()),
+            kernel,
             objects: Vec::new(),
             declarations: Vec::new(),
             cursor: 0,
             valid: true,
-        }
+        })
     }
     pub fn resume(mut self, parser: &mut Parser, shared: usize) -> Self {
         let n = self.declarations.partition_point(|d| d.end <= shared);
-        if n == 0 {
-            return Self::empty();
-        }
         self.declarations.truncate(n);
-        let last = &self.declarations[n - 1];
-        self.kernel.rewind(last.kernel);
-        self.objects.truncate(last.objects);
+        // Editing the first local declaration keeps the exact imported
+        // signature, opened synthesis objects and remaining step budget.
+        let (mark, objects) = self
+            .declarations
+            .last()
+            .map_or(self.header, |d| (d.kernel, d.objects));
+        self.kernel.rewind(mark);
+        self.objects.truncate(objects);
         parser.objects = std::mem::take(&mut self.objects);
         self.cursor = 0;
         self.valid = true;
@@ -1578,20 +1589,33 @@ fn query_evidence(
 // derivation. Computed query arguments have already been evaluated by
 // the solver. Certificate replay additionally requires a source pattern.
 pub fn check_answer(k: &mut Kernel, q: &crate::frontend::Query, text: &str) -> Result<(), String> {
+    read_answer(k, q, text, |_, _| Ok(()))
+}
+
+/// Read a checked ground claim before trial allocations are reclaimed.
+/// Only owned values may escape, never kernel IDs or pooled words.
+pub fn read_answer<T>(
+    k: &mut Kernel,
+    q: &crate::frontend::Query,
+    text: &str,
+    read: impl FnOnce(&mut Kernel, Id) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut value = None;
     let mut left = 1_000_000;
     let result = k.trial(&mut left, |k| {
         let mut proof = Parser::new(text)?;
         proof.generated = true;
-        query_evidence(&mut proof, k, q)?;
+        let (goal, _) = query_evidence(&mut proof, k, q)?;
         if !proof.peek().is_empty() {
             return Err("extra answer material".into());
         }
+        value = Some(read(k, goal)?);
         Ok(String::new())
     })?;
     if !result.is_empty() {
         return Err("LF answer budget exhausted".into());
     }
-    Ok(())
+    Ok(value.unwrap())
 }
 
 enum Input<'a> {
