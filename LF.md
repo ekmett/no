@@ -1601,9 +1601,12 @@ input. In `x => add x x` the first argument consumes it, so the second
 use fails even if both arguments refer to the same node.
 
 Within one query proof, the kernel can reuse a successful check of a
-closed application against the same type constant in the same live or
-erased phase. This requires an empty context, no linear resources, and
-no growth of the term or number arena during that check. Linear arguments
+closed application against the same closed type constant or application
+in the same live or erased phase. Both node IDs must precede the judgment.
+Every reference points backward, so all their dependencies also belong
+to that fixed prefix. The check requires an empty context, no linear
+resources and an unchanged number pool. Substitution can allocate
+temporary terms. None of those terms can become a key. Linear arguments
 always go through the ordinary checker. The first check pays its full
 cost and every subsequent use still consumes a step and checks for
 cancellation. The kernel discards these results after each judgment.

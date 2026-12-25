@@ -69,6 +69,24 @@ class RoundRobin(unittest.TestCase):
             for line in ("unresolved", "budget_exhausted", ""):
                 self.assertFalse(cases[name].validate(line))
 
+    def test_sixteen(self):
+        no = os.environ.get("NO", ROOT / "target/release/no")
+        checker = os.environ.get("NO_CHECK", ROOT / "target/release/no-check")
+        cases = rr.cases()
+        with TemporaryDirectory() as d:
+            source = Path(d) / "games.no"
+            proof = Path(d) / "games.graph"
+            for name in ("complete16", "last16", "league16"):
+                case = cases[name]
+                source.write_text(case.program + case.query)
+                answer = subprocess.check_output([no, source], text=True, timeout=30)
+                self.assertTrue(case.validate(answer.strip()), name)
+                data = subprocess.check_output([no, "--proof-graph", source], timeout=30)
+                proof.write_bytes(data)
+                subprocess.check_output([checker, "--verify-proof", proof, source], timeout=30)
+                replay = subprocess.check_output([checker, "--compile-proof", proof, source], timeout=30)
+                self.assertEqual(data, replay)
+
     def test_program(self):
         no = os.environ.get("NO", ROOT / "target/release/no")
         checker = os.environ.get("NO_CHECK", ROOT / "target/release/no-check")

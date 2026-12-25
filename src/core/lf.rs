@@ -158,8 +158,9 @@ pub struct Readback {
 }
 
 // Scope successful subjudgments to one closed proof in the current
-// signature. Keys must predate the check; neither the IDs nor the facts
-// can escape to another judgment, trial or source revision.
+// signature. Both roots must predate the judgment. Kernel::push only
+// references earlier nodes, so this also fixes every transitive child.
+// No entry survives a scope change, arena rewind or source revision.
 struct CheckedArguments {
     end: Id,
     verified: HashSet<(Id, Id, bool)>,
@@ -1639,7 +1640,7 @@ impl Kernel {
             return self.check(t, ty, env, ann);
         }
         let live = env.live && q == Qty::Many;
-        // The expected constant and the term belong to this exact
+        // The closed type and the term belong to this exact
         // signature. No binder can change their meaning or their usage.
         if let Annotations::Shared(cache) = ann {
             if self.context.is_empty()
@@ -1648,7 +1649,8 @@ impl Kernel {
                 && ty < cache.end
                 && self.fixed_under(t, 0)
                 && matches!(self.node(t), App(..))
-                && matches!(self.node(ty), Const)
+                && self.fixed_under(ty, 0)
+                && matches!(self.node(ty), Const | App(..))
             {
                 let key = (t, ty, live);
                 if cache.verified.contains(&key) {
@@ -1657,10 +1659,11 @@ impl Kernel {
                     self.tick()?;
                     return Ok(env);
                 }
-                let arena = (self.nodes.len(), self.pool.mark());
+                let pool = self.pool.mark();
                 let rest = self.check(t, ty, Residual::new(live), ann)?;
-                // Avoid caching a reduction that extends either arena.
-                if rest.empty() && arena == (self.nodes.len(), self.pool.mark()) {
+                // The judgment returns only the residual. Scratch terms
+                // from substitution and conversion cannot escape into keys.
+                if rest.empty() && pool == self.pool.mark() {
                     if let Annotations::Shared(cache) = ann {
                         cache.verified.insert(key);
                     }
@@ -2109,6 +2112,43 @@ impl Kernel {
             None => text,
         }
     }
+}
+
+#[test]
+fn closed_dependent_arguments_do_not_retain_scratch_ids() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let mut input = crate::lf_parse::Parser::new("ix : nat -> type. mk : pi (0 n : nat). ix n.")?;
+    input.run(&mut k, false)?;
+    let ix = k.lookup("ix")?;
+    let mk = k.lookup("mk")?;
+    let zero = k.push(Num(Word::small(0)));
+    let one = k.push(Num(Word::small(1)));
+    let term = k.push(App(mk, zero));
+    let goal = k.push(App(ix, zero));
+    let wrong = k.push(App(ix, one));
+    let mut reference = k.clone();
+    k.isolated(&mut 10_000, |k| {
+        let end = k.nodes.len();
+        let mut cache = CheckedArguments {
+            end,
+            verified: HashSet::new(),
+        };
+        let mut ann = Annotations::Shared(&mut cache);
+        let mut check =
+            |k: &mut Kernel, ty| k.argument(term, ty, Qty::Zero, Residual::new(true), &mut ann);
+        check(k, goal)?;
+        let first = k.nodes.len();
+        assert!(first > end); // instantiating the codomain allocated a fresh application
+        check(k, goal)?;
+        assert_eq!(k.nodes.len(), first);
+        assert!(check(k, wrong).is_err());
+        Ok::<_, String>(())
+    })?;
+    assert_eq!(
+        k.declare("later", NAT, None)?,
+        reference.declare("later", NAT, None)?
+    );
+    Ok(())
 }
 
 #[test]

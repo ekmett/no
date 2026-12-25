@@ -74,7 +74,7 @@ def cases():
     program, example = source.split("%query calendar 5 ")
     booked = json.loads(example.strip().removesuffix(".").replace("_", "null"))
     result = {"booked6": calendar(program, booked, True)}
-    for n in (4, 6, 8, 10, 12, 14):
+    for n in (4, 6, 8, 10, 12, 14, 16):
         result[f"league{n}"] = calendar(program, triangle(n, lambda i, j: None), True)
     for m in (3, 4, 5, 7):
         # After all cross games the two divisions must each pair up.
@@ -97,5 +97,8 @@ def cases():
     clash = rotation(10)
     clash[0][0], clash[0][1] = clash[0][1], clash[0][0]
     result["clash10"] = calendar(program, clash, False)
-    result["complete16"] = calendar(program, rotation(16), True)
+    dates = rotation(16)
+    result["last16"] = calendar(program, [[d if d < 15 else None for d in row]
+                                          for row in dates], True)
+    result["complete16"] = calendar(program, dates, True)
     return result

@@ -56,9 +56,9 @@ date and round, allowing any completion.
 
 | Cases | Request |
 | --- | --- |
-| `league4`, `league6`, `league8`, `league10`, `league12`, `league14` | Fill an empty calendar. |
+| `league4`, `league6`, `league8`, `league10`, `league12`, `league14`, `league16` | Fill an empty calendar. |
 | `booked6`, `booked10` | Honour the example bookings or seven scattered commitments. |
-| `last10`, `complete10`, `complete16` | Recover the final round or check a fully supplied rotation. |
+| `last10`, `last16`, `complete10`, `complete16` | Recover the final round or check a fully supplied rotation. |
 | `clash10` | Two games exchange dates. Both opponents are double-booked. |
 | `division6`, `division8`, `division10`, `division14` | Book all games between two equal divisions first. |
 | `flex6`, `flex10`, `flex14` | Release the last round of cross-division bookings. |
@@ -101,8 +101,9 @@ exported graphs that `no-check` verified and recompiled. Exporting text
 hit the LF step limit on both. Even when text verifies, compiling it
 can require more work, as on `league10`.
 
-Run `complete16` separately to probe LF answer checking. In this fully
-booked case the LF answer budget ran out despite all dates being given.
+Compare `league16`, `last16` and `complete16` to separate search from
+answer checking. They start with zero, 112 and 120 booked games.
+All three produce independently verified graphs under the default budget.
 Neither a checking limit nor a search limit establishes impossibility.
 Only `no_answer` on a mathematically impossible request counts as a
 successful negative measurement.
