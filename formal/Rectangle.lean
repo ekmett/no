@@ -164,7 +164,7 @@ theorem witness {pub hidden : Box} {i : Nat} (normal : Sorted (pub ++ hidden))
   exact ⟨_,_,List.getElem?_eq_getElem h,List.getElem?_eq_getElem t,
     append_iff.mpr ⟨_,List.getElem_mem h,_,List.getElem_mem t,rfl⟩⟩
 
-private theorem same_sorted {xs ys : List Key}
+theorem same_sorted {xs ys : List Key}
     (sx : xs.Pairwise (· < ·)) (sy : ys.Pairwise (· < ·))
     (same : ∀ key, key ∈ xs ↔ key ∈ ys) : xs = ys := by
   have once {zs : List Key} (sorted : zs.Pairwise (· < ·)) (k : Key) :
@@ -242,13 +242,13 @@ private theorem rules_ok {cs : List Atom} {ds} (h : cs.mapM rule = some ds)
 private def cut (x : Int) (s : Span) : List Span :=
   [⟨s.low,min (x-1) s.high⟩,⟨max (x+1) s.low,s.high⟩]
 
-private def remaining (holes : List Int) (span : Span) : Axis :=
+def remaining (holes : List Int) (span : Span) : Axis :=
   holes.foldr (fun x runs => RankedRuns.merge (runs.flatMap (cut x))) (RankedRuns.merge [span])
 
 private theorem remaining_ok (holes span) : RankedRuns.Normal (remaining holes span) := by
   cases holes <;> apply RankedRuns.normal
 
-private theorem remaining_mem (holes span x) :
+theorem remaining_mem (holes span x) :
     x ∈ RankedRuns.values (remaining holes span) ↔ span.has x ∧ x ∉ holes := by
   induction holes with
   | nil => simp [remaining,RankedRuns.mem]
@@ -442,7 +442,7 @@ theorem source_witness {q pub hidden i}
 def census (p : AnswerSupport.Projection) :=
   (p.keys.filter p.accepts).mergeSort (fun x y => decide (x ≤ y))
 
-private theorem census_order {q mask p} (checked : AnswerSupport.visible q mask = some p) :
+theorem census_order {q mask p} (checked : AnswerSupport.visible q mask = some p) :
     (census p).Pairwise (· < ·) := by
   have nd : (census p).Nodup :=
     (List.mergeSort_perm ..).symm.nodup

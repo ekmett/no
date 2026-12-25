@@ -331,7 +331,9 @@ tests sign changes of public and private fields. [Ordered replay traces](formal/
 derive the charge comparison for a fixed evidence shape. Across
 [separated runs](formal/RunEnvelope.lean) of one affine row, probing
 the first legal point of each sign change needs only agreement within
-the same sign pattern. The
+the same sign pattern. For a [single affine class](formal/AffineLine.lean),
+the first varying public field determines whether numeric selection
+reads those roots forward or backward. The
 [Rust audit](tests/bench/answer_trace.rs) compares actual tick sites by
 phase. Establish correspondence for all eligible source rows before
 using the bound for correlated signed fields in Rust.

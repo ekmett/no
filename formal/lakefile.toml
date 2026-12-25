@@ -312,6 +312,7 @@ roots = [
   "SignEnvelope",
   "ReplayTrace",
   "RunEnvelope",
+  "AffineLine",
   "CandidateMask",
   "Limbs",
   "Borrow",

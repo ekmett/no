@@ -2096,9 +2096,34 @@ no valid assignment inside it. Different formulas or checker shapes
 need separate coverage.
 
 ```sh
-(cd formal && lake --wfail build RunEnvelope)
+(cd formal && lake --wfail build AffineLine)
 cargo test --locked --release --features bench -p no --lib lf::answer_trace
 ```
+
+#### One affine class in source order
+
+[AffineLine.lean](AffineLine.lean) specializes the signed query to one
+root shared by all free fields, including private ones. It restores
+pins, translates exclusions to the root and checks the entire
+assignment across every remaining run. Each proposed exclusion must
+make the original disequality false. For instance, `2x ≠ 3` removes
+neither one nor two.
+
+The first varying visible field determines the order. For
+`(7,x,y,y)` with `−5 ≤ x ≤ 5` and `x + y = 0`, displaying `(7,y,y)`
+reads the roots in the opposite direction to displaying `(7,x)`.
+The check also excludes `x = 0` and `y = 2`. Both masks retain nine
+keys, and selection agrees at every rank with the sorted independent
+census. The proof includes
+both directions between legal roots and satisfying source assignments.
+
+The first-answer law checks both legal endpoints, one witness per
+reachable sign profile and the selected row. It assumes eligibility,
+no `%inputs`, a count within the caller's limit and the same replay
+decision for legal rows with the same signs. `reader_rank` derives
+the last condition from the fixed-reader correspondence. This
+covers decoded integer formulas. Production extraction of roots,
+guards and evidence shapes still needs its own justification.
 
 ### Executable term checker
 
@@ -2599,6 +2624,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignEnvelope.envelope, checks_iff and first_rank](SignEnvelope.lean) | Testing the sign breakpoints suffices for an eligible monotone checker, including the public key read. | [Replay at sign changes](#replay-at-sign-changes) |
 | [No.ReplayTrace.joined, subtrace and first_rank](ReplayTrace.lean) | Scoped literal replay preserves ordered tick sites under widening. Exact reader correspondence implies sign-monotone charges. | [Measured LF phases](../tests/bench/answer_trace.rs) |
 | [No.RunEnvelope.earliest, representative and replay](RunEnvelope.lean) | Legal-rank search covers every reachable sign pattern for a fixed affine row across gaps. | [Opposing signs](../tests/bench/answer_trace.rs) |
+| [No.AffineLine.compiled, canonical, census and first_rank](AffineLine.lean) | A single affine class uses the first varying visible slope to restore sorted ranks while retaining hidden arguments for replay. | [One affine class](#one-affine-class-in-source-order) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |

@@ -13,7 +13,7 @@ abbrev Row := Array Poly
 
 def values (r : Row) (x : Int) : Array Int := r.map (eval · x)
 
-private def constant (z : Int) : Poly := ⟨0,0,z⟩
+def constant (z : Int) : Poly := ⟨0,0,z⟩
 private def plus (p q : Poly) : Poly := ⟨p.x+q.x,p.y+q.y,p.bias+q.bias⟩
 private def minus (p q : Poly) : Poly := ⟨p.x-q.x,p.y-q.y,p.bias-q.bias⟩
 
@@ -23,7 +23,7 @@ private def times (p q : Poly) : Option Poly := do
   guard (p.y*q.y = 0 ∧ p.y*q.x + p.x*q.y = 0)
   return ⟨p.x*q.bias + p.bias*q.x,p.y*q.bias + p.x*q.x + p.bias*q.y,p.bias*q.bias⟩
 
-private theorem eval_constant (z x) : eval (constant z) x = z := by
+theorem eval_constant (z x) : eval (constant z) x = z := by
   simp [eval,constant,QuadraticBounds.term]
 
 private theorem eval_plus (p q x) : eval (plus p q) x = eval p x + eval q x := by
@@ -69,6 +69,30 @@ private theorem lower_ok {r e p} (ok : lower r e = some p) (x) :
     | add => cases done; exact eval_plus p q x
     | mul => exact eval_times done x
     | sub => cases done; exact eval_minus p q x
+
+-- An affine disequality can remove a single root. Confirm the
+-- proposed point against the two original expressions, so truncating
+-- a nonintegral quotient cannot exclude a satisfying assignment.
+private def forbidden (r : Row) (t : Atom) : Option Int := do
+  guard (!t.less && !t.negated)
+  let p ← lower r t.left
+  let q ← lower r t.right
+  guard (p.y = q.y ∧ p.x ≠ q.x)
+  let x := (q.bias-p.bias)/(p.x-q.x)
+  guard (eval p x = eval q x)
+  return x
+
+def exclusions (q : Query) (r : Row) := q.atoms.toList.filterMap (forbidden r)
+
+theorem exclusions_ok {q r x} (ok : Statement q (values r x)) :
+    x ∉ exclusions q r := by
+  intro mem
+  obtain ⟨t,atom,found⟩ := List.mem_filterMap.mp mem
+  simp [forbidden,guard,Option.bind_eq_some_iff] at found
+  obtain ⟨⟨less,neg⟩,p,left,h,right,_,equal,rfl⟩ := found
+  have valid := ok.2.2 t (Array.mem_toList_iff.mp atom)
+  rw [lower_ok left,lower_ok right] at equal
+  simp [Atom.holds,less,neg,equal] at valid
 
 private def equal (s : Span) (p q : Poly) := check s (minus p q) false true
 
@@ -133,13 +157,13 @@ theorem validates_ok {s q r x} (ok : validates s q r = true) (live : s.has x) :
   simp only [values,Array.getElem_map]
   exact bound_ok hit live
 
-private def view (v : AffineView.View) : Poly :=
+def view (v : AffineView.View) : Poly :=
   ⟨if v.reflected then -1 else 1,0,v.offset⟩
 
-private theorem eval_view (v x) : eval (view v) x = v.eval x := by
+theorem eval_view (v x) : eval (view v) x = v.eval x := by
   cases h : v.reflected <;> simp [eval,view,h,QuadraticBounds.term,AffineView.View.eval] <;> omega
 
-private theorem project (mask : List Bool) (fs : List Poly) (x : Int) :
+theorem project (mask : List Bool) (fs : List Poly) (x : Int) :
     AnswerSupport.select mask (fs.map (eval · x)) =
       (AnswerSupport.select mask fs).map (eval · x) := by
   induction fs generalizing mask with
@@ -216,6 +240,7 @@ theorem through_affine {s left right r} (ok : through s left right = some r) :
     obtain ⟨_,rfl⟩ := head
     rfl
 
+#print axioms exclusions_ok
 #print axioms through_affine
 #print axioms validates_ok
 #print axioms displays_ok
