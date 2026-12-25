@@ -306,13 +306,34 @@ impl<'a> Probes<'a> {
                 let reads = e.ports.map(|id| self.read(s, id));
                 let (target, next) = if let Some((id, a, op, b)) = orient(e, reads) {
                     (id, a.apply(p, op, b))
-                } else if e.op == Op::Mul
-                    && reads[..2]
-                        .iter()
-                        .flatten()
-                        .any(|a| a.scalar() == Some(zero()))
-                {
-                    (e.ports[2], Some(Plane::constant(zero())))
+                } else if e.op == Op::Mul {
+                    let [x, y, z] = e.ports;
+                    let (target, factor) = match reads {
+                        [Some(a), None, _] => (y, a),
+                        [None, Some(b), _] => (x, b),
+                        _ => continue,
+                    };
+                    let Some(d) = factor.scalar() else {
+                        continue;
+                    };
+                    if d == zero() {
+                        (z, Some(Plane::constant(zero())))
+                    } else {
+                        // d * target = n has one integer solution iff d
+                        // divides n. The constant term of a symbolic n
+                        // alone cannot establish nondivisibility.
+                        let Some(n) = reads[2].and_then(Plane::scalar) else {
+                            continue;
+                        };
+                        if !Domain::fits(p, d, self.limit) || !Domain::fits(p, n, self.limit) {
+                            return false;
+                        }
+                        let (q, r) = p.divide(n, d).unwrap();
+                        if r != zero() {
+                            return true;
+                        }
+                        (target, Some(Plane::constant(q)))
+                    }
                 } else {
                     continue;
                 };
@@ -329,5 +350,87 @@ impl<'a> Probes<'a> {
             }
         }
         false
+    }
+}
+
+#[test]
+fn product_with_negative_unknown() {
+    // d*y = n, y < 0. Reuse the probe after conflicts and exhaustion.
+    let mut p = Pool::new();
+    let s = State {
+        heap: vec![
+            Term::Free,
+            Term::Free,
+            Term::Free,
+            Term::Num(zero()),
+            Term::Call("int_lt".into(), vec![1, 3]),
+        ],
+        delayed: vec![Goal::Run(4)],
+        ..State::default()
+    };
+    let equation = Equation {
+        op: Op::Mul,
+        sort: Sort::Int,
+        ports: [0, 1, 2],
+    };
+    let src = Sources {
+        pivots: vec![],
+        cells: vec![],
+    };
+    let mut probes = Probes::new(&s, &[equation], 16, &src, &mut 100).unwrap();
+    let wide = "9".repeat(180);
+    for (d, n, fuel, conflict) in [
+        ("-2", "5", 0, false),
+        ("-2", wide.as_str(), 100, false),
+        ("-2", "5", 100, true),
+        ("-2", "6", 100, false),
+        ("2", "6", 100, true),
+        ("0", "0", 100, false),
+        ("0", "1", 100, true),
+        ("2", "0", 100, true),
+    ] {
+        probes.push(0, Plane::constant(p.integer(d)));
+        probes.push(2, Plane::constant(p.integer(n)));
+        let mark = p.mark();
+        let mut left = fuel;
+        assert_eq!(probes.ask(&s, &mut p, &mut left), conflict, "{d}*y = {n}");
+        assert_eq!(p.mark(), mark);
+    }
+    // A free parameter in either known port can admit a negative y.
+    assert!(!probes.singular(&s, &mut p, 2, one(), 0, &mut 100));
+    assert!(!probes.singular(&s, &mut p, 0, one(), 2, &mut 100));
+}
+
+#[test]
+fn zero_after_exact_division() {
+    use crate::{discovery, solver};
+
+    // At x = 1 the first product forces z = 1. The second then
+    // requires 0 = 1, or leaves w arbitrary when its RHS is z²−1.
+    for (rhs, expected) in [
+        ("(int_mul z z)", "p 0 1 (-1)\n"),
+        ("(sub (int_mul z z) 1)", "unresolved\n"),
+    ] {
+        let source = format!(
+            "p : int -> int -> int -> type = x z w =>
+             lt (int_mul (int_add x x) (int_add x 2)) 30 &
+             not (ne (int_mul z (int_add x 1)) (int_add (int_mul x x) 1)) &
+             not (ne (int_mul w (sub x 1)) {rhs}).
+             %query all p _ _ _."
+        );
+        let mut k = Kernel::new(1_000_000);
+        let mut parser = discovery::parser(&source).unwrap();
+        parser.run(&mut k, false).unwrap();
+        let program = parser.into_program().0;
+        let answer = solver::solve(
+            &program,
+            &program.queries[0],
+            &mut k.pool().clone(),
+            false,
+            solver::Output::Checked(&mut k),
+            &mut 1_000_000,
+        )
+        .unwrap();
+        assert_eq!(answer, expected);
     }
 }
