@@ -1460,9 +1460,17 @@ Planning charges one representative per distinct residual type.
 the family selects and reorders some of the declared indices.
 [`Symbolic.sample_iff`](PlanOrbit.lean) characterizes its unique
 canonical body. `Symbolic.payload_key` recovers the type by applying
-the leading motive to that same selection of the stamped arguments. Two branches
-with identical marker reads and different payloads stay distinct.
-Each opening reconstructs only its selected order.
+the leading motive to that same selection of the stamped arguments.
+Two branches with identical marker reads and different payloads stay
+distinct. Each opening reconstructs only its selected order.
+
+Different selections can share a body when all changed positions
+are independent of its free indices. [`independent_iff`](PlanAbstract.lean)
+equates a single fresh-name test with invariance under every renaming
+of those names. [`Tower.Stable.agree`](PlanStability.lean) lifts this
+test to every permitted lexical order. It compares the rightmost
+occurrence of each slot and includes the slot’s whole marker class
+when that position changes.
 
 [`Capacity.supports_cons`](PlanCapacity.lean) distinguishes a rigid
 occurrence from an observation with a possible producer. At full

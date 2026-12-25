@@ -491,8 +491,10 @@ Two obligations govern the next implementation steps.
   can share observations from one typed input. When unary markers
   expose every index, [one application plan](BACKEND.md#permuting-erased-indices)
   covers whole classes of orders, including overlaps and repeated
-  observations with an available producer. Conversion and inference without an independent
-  index observation remain open.
+  observations with an available producer. Different tuples can share
+  a body when their changing marker classes leave the payload invariant.
+  Conversion and inference without an independent index observation
+  remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
   residual column openings to
   [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)

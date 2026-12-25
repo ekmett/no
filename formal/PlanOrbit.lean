@@ -17,7 +17,7 @@ private def erased : List Nat → Ty → List Step
 
 private def steps (o : Orbit) (goal : Ty) (xs : List Nat) : List Step :=
   let k := xs.length
-  let b := Tower.body o.premises o.selection k goal
+  let b := Tower.body o.premises k goal
   let p := abstractMotive (Tower.arguments o.selection xs) o.payload
   .motiveArg o.selection.length b p :: (erased xs (normal (instMotive b p)) ++ (o.ports xs).map Step.input)
 
@@ -64,7 +64,7 @@ private theorem input_chain {s : Scope} {goal : Ty} (ready : Ready s goal)
 private theorem ports {s : Scope} {o : Orbit} {goal : Ty} {xs : List Nat}
     (bound : ∀ i ∈ xs, i < s.indices) (ready : Ready s goal) (value : Ready s o.payload) :
     let ts := (o.ports xs).map Step.input
-    required goal ts = Tower.chain (arrow .one) o.premises (xs.map Ix.var) o.payload goal ∧
+    required goal ts = Tower.chain (arrow .one) o.premises (xs.map Ix.var) (fun _ => o.payload) goal ∧
       coherent s goal ts ∧ positions ts = [] ∧ levels ts = [] ∧ inputs ts = o.ports xs := by
   apply input_chain ready
   intro a mem
@@ -98,8 +98,9 @@ abbrev Legal (s : Scope) (goal : Ty) (o : Orbit) (ds : List Port) :=
   (∀ j ∈ List.range o.indices.length, j ∈ o.refs.map Prod.snd) ∧
   (∀ r ∈ o.refs, r.2 < o.indices.length) ∧
   o.selection.Nodup ∧ (∀ j ∈ o.selection, j < o.indices.length) ∧
+  o.selection ∈ Tower.samples o.premises ∧ o.Stable ∧
   Ready s goal ∧ Ready s o.payload ∧ Ready s (o.signature goal) ∧
-  (Tower.body o.premises o.selection o.indices.length goal).arityOk 0 o.selection.length ∧
+  (Tower.body o.premises o.indices.length goal).arityOk 0 o.selection.length ∧
   o.id < s.objects.length+s.ordinary ∧
   Index.check s.context (o.signature goal) (.localVar o.id) ∧
   Usage.run ((Proof.localVar o.id).flow s.grades) [] = some [] ∧
@@ -193,19 +194,20 @@ def active (goal : Ty) (o : Orbit) (ds : List Port) (xs : List Nat) : Heads :=
 theorem accepted_order {s : Scope} {goal o ds xs} (legal : Legal s goal o ds)
     (valid : Admissible o xs) :
     accepted s goal (active goal o ds xs) ∧ positions (steps o goal xs) = xs := by
-  obtain ⟨nd,bounds,covered,_,_,slots,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
+  obtain ⟨nd,bounds,covered,_,_,slots,_,stable,ready,value,head,arity,ordinary,decl,run,reorder⟩ := legal
   have order := valid.1
   have bound : ∀ i ∈ xs, i < s.indices := fun i hit => bounds i (order.mem_iff.mpr hit)
+  have agree := fun sel hit => Tower.Stable.agree slots (stable sel hit) nd order valid.2
   unfold Orbit.signature at head decl
   rw [order.length_eq] at head arity decl slots
-  let b := Tower.body o.premises o.selection xs.length goal
+  let b := Tower.body o.premises xs.length goal
   let p := abstractMotive (Tower.arguments o.selection xs) o.payload
   have fit := abstractMotive_fits (Tower.arguments o.selection xs) value.1
     (fun j h => bound j (Tower.arguments_subset o.selection xs h))
   rw [Tower.arguments_length (xs:=xs) slots] at fit
   have start : Ready s (normal (instMotive b p)) :=
     ⟨Index.Scope.normal_fits (Index.Scope.instMotive_fits arity head.1 fit),normal_idem _⟩
-  have specialized := Tower.specialized o.premises o.selection xs value.2 ready.2
+  have specialized := Tower.specialized o.premises o.selection xs value.2 ready.2 agree
   obtain ⟨eq,tail,empty,pins,dsEq⟩ := ports (o:=o) bound ready value
   dsimp only at specialized
   rw [← eq] at specialized

@@ -217,6 +217,7 @@ roots = [
   "PlanMarkers",
   "PlanProfile",
   "PlanTower",
+  "PlanStability",
   "PlanOrder",
   "PlanRelation",
   "Pattern",

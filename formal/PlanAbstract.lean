@@ -123,6 +123,56 @@ theorem abstractMotive_eq_iff {slots : List Nat} (distinct : slots.Nodup) (goal 
   · rintro ⟨ok,rfl⟩
     exact (abstractMotive_inst distinct p).mpr ok
 
+-- Renaming mixed binders transports free variables structurally.
+-- A single fresh name tests independence from all the marked names.
+def forget (names : List Nat) (fresh i : Nat) := if i ∈ names then fresh else i
+
+theorem independent_iff {names : List Nat} {fresh : Nat} (unused : fresh ∉ names) (p : Ty) :
+    ren (forget names fresh) id p = p ↔
+      ∀ f : Nat → Nat, (∀ i, i ∉ names → f i = i) → ren f id p = p := by
+  constructor
+  · intro fixed f same
+    have skip : f ∘ forget names fresh = forget names fresh := by
+      funext i
+      simp only [Function.comp_apply,forget]
+      split
+      · exact same _ unused
+      · next h => exact same _ h
+    calc
+      ren f id p = ren f id (ren (forget names fresh) id p) := congrArg _ fixed.symm
+      _ = ren (forget names fresh) id p := by rw [ren,ren,renAll_comp,skip]; rfl
+      _ = p := fixed
+  · intro all
+    exact all _ fun i h => by simp [forget,h]
+
+private theorem locate_index (xs : List Nat) (i : Nat) :
+    locate xs i = (xs.idxOf? i).getD (i + xs.length) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    by_cases eq : i = x
+    · subst x; simp [locate,List.idxOf?_cons]
+    · rw [locate,if_neg eq,ih,List.idxOf?_cons,if_neg (by simpa using Ne.symm eq)]
+      cases xs.idxOf? i <;> rfl
+
+-- The rightmost occurrence supplies the formal. A name outside the
+-- tuple crosses every binder, so the two arities must agree.
+theorem abstractMotive_agree {xs ys names : List Nat} {fresh : Nat} {p : Ty}
+    (unused : fresh ∉ names) (fixed : ren (forget names fresh) id p = p)
+    (size : xs.length = ys.length)
+    (same : ∀ i, i ∉ names → xs.reverse.idxOf? i = ys.reverse.idxOf? i) :
+    abstractMotive xs p = abstractMotive ys p := by
+  have eq : locate xs.reverse ∘ forget names fresh = locate ys.reverse ∘ forget names fresh := by
+    funext i
+    have outside : forget names fresh i ∉ names := by unfold forget; split <;> assumption
+    simp only [Function.comp_apply,locate_index,List.length_reverse,size,same _ outside]
+  rw [← fixed]
+  unfold abstractMotive ren
+  rw [renAll_comp,renAll_comp,eq]
+
+#print axioms independent_iff
+#print axioms abstractMotive_agree
+
 -- A nested binder stays local while an unrelated ambient index crosses
 -- both new binders. The first formal is the outer one.
 example : abstractMotive [2,0] (.pi .one (.motive 0 [.var 0,.var 3,.var 1,.var 2])) =

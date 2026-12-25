@@ -723,13 +723,12 @@ choice of which occurrence reads which physical input remains
 independent of the index order.
 
 After a leading family binder and erased indices, the premises can
-interleave unary markers and applications of the family to the same
-ordered tuple. For example, `f i j -o tag i -o f i j -o tag j -o o`
+interleave unary markers and applications of the family. For
+example, `f i j -o tag i -o f i j -o tag j -o o`
 uses the same family body twice. Both occurrences need an operand.
 If the family specializes to `nat`, the first marker crosses one new
 binder and the second marker crosses two. They still refer to the
-original `i` and `j`. An occurrence at a different tuple, such as
-`f j i`, retains the general matching rules.
+original `i` and `j`.
 
 The family can take a subset of the marked indices in any declared
 order. Suppose the five indices `i j k l m` receive `b d a c e` and
@@ -738,6 +737,15 @@ To supply `p a b c d e`, use `(s t => p a b c t s)`. The first three
 names stay ambient. Readback uses the declared positions to recover
 the payload and checks the exact body. A repetition such as `f m m`
 alone does not identify a unique abstraction.
+
+Different tuples can still give the same abstraction. Suppose
+`flag i` fixes `i` while the other marked indices can exchange.
+Then `f i j` and `f i m` can share the body `(s t => p s z)` when
+`z` is ambient. The planner checks every name that could occupy
+either changing position. If a candidate payload depends on one
+of those names, the declaration keeps the general matching rules.
+These also apply when different tuples could leave different
+rigid labels for the family operands.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

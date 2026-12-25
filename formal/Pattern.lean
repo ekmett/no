@@ -1,6 +1,6 @@
 import PlanLinear
 import PlanTelescope
-import PlanTower
+import PlanStability
 import PlanProfile
 import PlanRelation
 import Relative
@@ -885,10 +885,13 @@ def Orbit.ports (o : Orbit) (xs : List Nat) :=
   (Tower.domains o.premises (xs.map Ix.var) o.payload).map Port.linear
 
 def Orbit.signature (o : Orbit) (goal : Ty) :=
-  Ty.allMotive o.selection.length (Tower.body o.premises o.selection o.indices.length goal)
+  Ty.allMotive o.selection.length (Tower.body o.premises o.indices.length goal)
 
 def Orbit.profile (o : Orbit) :=
   Markers.profile (Markers.project o.refs o.indices)
+
+abbrev Orbit.Stable (o : Orbit) :=
+  ∀ sel ∈ Tower.samples o.premises, Tower.Stable o.indices o.profile o.selection o.payload sel
 
 structure Heads where
   levels : List Nat
@@ -1097,23 +1100,19 @@ private def slot (k : Nat) : Ix → Option Nat
   | .var i => if i < k then some (k-1-i) else none
   | _ => none
 
-private def fields (k : Nat) : Ty → List Tower.Field × Option (List Ix)
-  | .arr .one (.family key (.nat i .nil)) b =>
-    match slot k i with
-    | some j =>
-      let (rest,args) := fields k b
-      (.marker key j :: rest,args)
-    | none => ([],none)
-  | .arr .one (.motive 0 args) b => (.sample :: (fields k b).1,some args)
-  | _ => ([],none)
+private def fields (k : Nat) : Ty → Option (List Tower.Field)
+  | .arr .one (.family key (.nat i .nil)) b => do
+    return .marker key (← slot k i) :: (← fields k b)
+  | .arr .one (.motive 0 args) b => do
+    return .sample (← args.mapM (slot k)) :: (← fields k b)
+  | _ => some []
 
--- The reconstructed telescope subsequently checks all occurrences
--- against the ordered selection from the first one.
+-- Select an injective observation for readback. All the original
+-- tuples remain in the declaration used for specialization.
 private def premises (k : Nat) : Nat → Ty → Option (List Tower.Field × List Nat)
   | 0,t => do
-    let (ds,some args) := fields k t | failure
-    let selection ← args.mapM (slot k)
-    guard selection.Nodup
+    let ds ← fields k t
+    let selection ← (Tower.samples ds).find? fun order => order.Nodup
     return (ds,selection)
   | n+1,.pi .zero b => premises k n b
   | _,_ => none
@@ -1151,7 +1150,7 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) (k : Nat) :
   unless d.ordinary && 1 < k do return none
   let some (fields,selection) := premises k k b | return none
   let copies := fields.countP fun f => f.reference.isNone
-  unless arity == selection.length && b == Tower.body fields selection k goal do return none
+  unless arity == selection.length && b == Tower.body fields k goal do return none
   let refs := Tower.refs fields
   let keys := (refs.map Prod.fst).eraseDups
   let rigid := rigidFamily src
@@ -1162,10 +1161,11 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) (k : Nat) :
   let (_,others) := Markers.split (keys.filter rigid) src.supply
   if let some xs := seed k refs view offered then
     return some (others.eraseDups.map fun p => ⟨d.id,fields,selection,xs,p⟩)
-  -- A wholly rigid inventory can itself supply the observed type.
-  -- Reserve the same label for each sample, then check the remaining
-  -- classes. Actual copies are still free to exchange on the tape.
+  -- Debiting one rigid label for every occurrence would assume that
+  -- the payloads agree before they have been observed. Different
+  -- tuples can instead leave several distinct labels in the stock.
   unless others.isEmpty && keys.all rigid && stock.length == refs.length + copies do return none
+  unless (Tower.samples fields).all (· == selection) do return none
   let slots := List.range k
   unless slots.all (refs.map Prod.snd).contains do return none
   let expected := slots.map (Markers.profile refs)
@@ -1186,6 +1186,9 @@ private def recognize (src : Sources) (goal : Ty) (d : Declaration) (k : Nat) :
 private def symbolic (src : Sources) (goal : Ty) (d : Declaration) (t : Template)
     (exposed : List Nat → List Ty → Bool) : Work (Option (List Heads)) := do
   let some os ← recognize src goal d t.rigid.indices | return none
+  -- A single varying alternative requires the general inference path
+  -- for this declaration, including all possible anchors.
+  unless os.all (fun o => decide o.Stable) do return none
   let mut out := []
   for o in os do
     let k := o.indices.length

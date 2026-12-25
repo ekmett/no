@@ -627,7 +627,7 @@ with tempfile.TemporaryDirectory() as tmp:
             opening = boundary(start + f"{left} v w {right} z y x")
             assert opening[-14:] == record("nABnCDE", weights, compact=True).split()[1:]
 
-        # Different tuples are genuinely different observations. The
+        # Swapping both observed indices changes the payload. The
         # general matcher preserves both possible family bodies here.
         plan_for("tag : nat -> type. o : type. k : pi (0 f : nat -> nat -> type) (0 i j : nat). "
                  "f i j -o tag i -o f j i -o tag j -o o. "
@@ -874,6 +874,40 @@ with tempfile.TemporaryDirectory() as tmp:
         run(lean, "--spine-plan", source, reject=True)
 
     check_observed_tuple()
+
+    def check_observation_agreement():
+        # Only the flagged slot reaches the payload. All other names
+        # may exchange, including the two at the differing arguments.
+        sig = ("tag : nat -> type. flag : nat -> type. o : type. p : nat -> nat -> type. "
+               "k : pi (0 f : nat -> nat -> type) (0 i j l m n : nat). "
+               "tag i -o tag j -o tag l -o tag m -o tag n -o f i j -o flag i -o f i n -o o. ")
+        plan_for(sig + "%synth use : pi (0 a b c d e z : nat). "
+                 "tag a -o tag b -o tag c -o tag d -o tag e -o flag a -o p a z -o p a z -o o.")
+        start = "a b c d e z x y u v w g h q => k (s t => p s z) "
+        assert len({tuple(boundary(start + args + f" {h} g {q}"))
+                    for args in ["a b c d e x y u v w", "a e d c b x w v u y"]
+                    for h, q in permutations("hq")}) == 4
+        compile_term(start.replace("p s z", "p a z") + "a b c d e x y u v w h g q")
+        run(lean, "--spine-values", dag, source, reject=True)
+
+        # Seeing the same payload at one order is insufficient. In
+        # another order c can reach the changed position. This body
+        # remains canonical at the second observation only.
+        short = sig.replace("m n : nat", "m : nat").replace("tag n -o ", "").replace("f i n", "f i m")
+        plan_for(short + "%synth use : pi (0 a b c d z : nat). "
+                 "tag a -o tag b -o tag c -o tag d -o flag a -o p c z -o p c z -o o.")
+        encode("a b c d z x y u v g h q => k (s t => p c z) a c b d x u y v h g q")
+
+        # Different tuples can leave different rigid labels. Removing
+        # two copies of one payload in advance would lose both terms.
+        plan_for("tag : nat -> type. o : type. k : pi (0 f : nat -> nat -> type) (0 i j : nat). "
+                 "tag i -o f i j -o tag j -o f j i -o o. "
+                 "%synth use : pi (0 a b : nat). tag a -o tag a -o tag b -o tag b -o o.")
+        start = "a b x u y v => k "
+        assert boundary(start + "(i j => tag i) a b x u y v") != \
+            boundary(start + "(i j => tag j) a b x v y u")
+
+    check_observation_agreement()
 
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
