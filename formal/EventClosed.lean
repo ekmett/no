@@ -236,11 +236,8 @@ private theorem natFits {b t : Ty} {x m u n} (ok : specializeNat b x = some t)
   obtain ⟨_,_,rfl⟩ := ok
   exact inst_fits body arg
 
-private theorem typeFits {b t : Ty} {a m u n} (ok : specializeTy b a = some t)
-    (body : b.fitsIn m (u+1) n) (arg : a.fitsIn m u n) : t.fitsIn m u n := by
-  simp [specializeTy,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,rfl⟩ := ok
-  apply rebind_fits
+theorem instTy_fits {b a : Ty} {m u n}
+    (body : b.fitsIn m (u+1) n) (arg : a.fitsIn m u n) : (instTy b a).fitsIn m u n := by
   have eq := mixed_square (σ:=Ix.var) (σ':=Ix.var) (ν:=raise n) (ν':=raise n)
     (μ:=raise (u+1)) (μ':=raise u) (κ:=raise m)
     (τ:=Core.cons a Ty.tvar) (τ':=Core.cons a Ty.tvar) (fun _ => rfl)
@@ -249,6 +246,12 @@ private theorem typeFits {b t : Ty} {a m u n} (ok : specializeTy b a = some t)
         | succ i => rfl) b
   rw [(ty_scope ..).mp body] at eq
   exact (ty_scope ..).mpr eq.symm
+
+private theorem typeFits {b t : Ty} {a m u n} (ok : specializeTy b a = some t)
+    (body : b.fitsIn m (u+1) n) (arg : a.fitsIn m u n) : t.fitsIn m u n := by
+  simp [specializeTy,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,rfl⟩ := ok
+  exact rebind_fits (instTy_fits body arg)
 
 -- A checked binder only observes its replacement at the declared arity.
 -- The other slots are unconstrained and must therefore agree everywhere.
@@ -291,7 +294,7 @@ mutual
   termination_by structural xs
 end
 
-private theorem instMotive_fits {b p : Ty} {m u n k} (ok : b.arityOk 0 k)
+theorem instMotive_fits {b p : Ty} {m u n k} (ok : b.arityOk 0 k)
     (body : b.fitsIn (m+1) u n) (arg : p.fitsIn m u (n+k)) :
     (instMotive b p).fitsIn m u n := by
   let π := Core.cons (fun _ : Nat => p) motiveId
@@ -525,6 +528,8 @@ theorem annotation_iff {h dag s} (hs : statement h dag = some s) :
 #print axioms read_fixed
 #print axioms raw_fixed
 #print axioms globals_fixed
+#print axioms instTy_fits
+#print axioms instMotive_fits
 #print axioms program_of_annotation
 #print axioms annotation_iff
 end No.IndexEvents

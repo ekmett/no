@@ -1,4 +1,4 @@
-import CasePrefix
+import CaseTrack
 
 namespace No.EventText.CasePrefix
 open Index IndexEvents
@@ -9,17 +9,19 @@ inductive Pick : Nat → Nat → Ty → Ty → Prop
   | first : Pick 0 (m+2) (.both a b) a
   | next : Pick i (m+1) b r → Pick (i+1) (m+2) (.both a b) r
 
--- Remaining erased arguments of a simple elimination. At saturation
+-- Remaining erased arguments before the subject. At saturation
 -- the handler chosen by ordinal takes the constructor's exact fields.
 inductive Head (i m n : Nat) : Nat → Ty → Ty → Prop
-  | done : Pick i m hand (ret n c r) → Head i m n 0 c (arrow .one subj (arrow .one hand r))
+  | done : Pick i m hand handler → Method n c handler subj r →
+      Head i m n 0 c (arrow .one subj (arrow .one hand r))
   | ty : Head i m n k (weakenTy c) b → Head i m n (k+1) c (.allTy b)
   | ix : Head i m n k (weaken c) b → Head i m n (k+1) c (.pi .zero b)
+  | motive : Head i m n k (weakenMotive c) b → Head i m n (k+1) c (.allMotive arity b)
 
 open CaseFlow (mixedGrades ren_grades)
 open Eliminators (telescope)
 
-private theorem Pick.map {i m t a} (p : Pick i m t a) (f : Ty → Ty)
+theorem Pick.map {i m t a} (p : Pick i m t a) (f : Ty → Ty)
     (pair : ∀ a b, f (.both a b) = .both (f a) (f b)) : Pick i m (f t) (f a) := by
   induction p with
   | single => exact .single
@@ -42,11 +44,14 @@ theorem Head.subst {i m n k c t} (h : Head i m n k c t)
     (le : n ≤ (mixedGrades c).length) (σ τ) :
     Head i m n k (normal (mixed σ τ c)) (normal (mixed σ τ t)) := by
   induction h generalizing σ τ with
-  | done p =>
+  | done pick meth =>
     rw [mixed_arrow,mixed_arrow]
-    apply Head.done
-    rw [← ret_normal,← ret_mixed σ τ le]
-    exact p.map (normal ∘ mixed σ τ) (fun _ _ => rfl)
+    apply Head.done (pick.map (normal ∘ mixed σ τ) (fun _ _ => rfl))
+    cases meth with
+    | fixed =>
+      simp only [Function.comp_apply,ret_mixed σ τ le,ret_normal]
+      exact .fixed
+    | dependent method result => exact .dependent (method.subst σ τ) (result.subst σ τ)
   | ty h ih =>
     rw [mixed,normal]
     apply Head.ty
@@ -62,6 +67,60 @@ theorem Head.subst {i m n k c t} (h : Head i m n k c t)
     rw [← ren_grades _ Nat.succ id id] at bound
     specialize ih bound (lift σ) (weaken ∘ τ)
     rw [mixed_weaken,weaken,normal_ren] at ih
+    exact ih
+  | motive _ ih =>
+    apply Head.motive
+    have bound := le
+    rw [← ren_grades _ id id Nat.succ] at bound
+    specialize ih bound σ (weakenMotive ∘ τ)
+    rw [mixed_weakenMotive,weakenMotive,normal_renAll] at ih
+    exact ih
+
+private theorem motives_arrow (π q x y) :
+    normal (motives π (arrow q x y)) =
+      arrow q (normal (motives π x)) (normal (motives π y)) := by
+  unfold arrow
+  split
+  · subst x
+    simp [motives,motives_weaken,normal]
+    rw [weaken,normal_ren]
+  · rfl
+
+theorem Head.substMotive {i m n k c t} (h : Head i m n k c t)
+    (le : n ≤ (mixedGrades c).length) (π : MotiveSub) :
+    Head i m n k (normal (motives π c)) (normal (motives π t)) := by
+  induction h generalizing π with
+  | done pick meth =>
+    rw [motives_arrow,motives_arrow]
+    apply Head.done (pick.map (normal ∘ motives π) (fun _ _ => rfl))
+    cases meth with
+    | fixed =>
+      simp only [Function.comp_apply,ret_motives π le,ret_normal]
+      exact .fixed
+    | dependent method result => exact .dependent (method.substMotive π) (result.substMotive π)
+  | ty _ ih =>
+    apply Head.ty
+    rw [← ren_grades _ id Nat.succ id] at le
+    specialize ih le (fun i k => weakenTy (π i k))
+    have eq (c) : motives (fun i k => weakenTy (π i k))
+        (weakenTy c) = weakenTy (motives π c) :=
+      motives_square (by intro i k; rw [liftMany_id]; rfl) c
+    rw [eq,weakenTy,normal_ren] at ih
+    exact ih
+  | ix _ ih =>
+    apply Head.ix
+    rw [← ren_grades _ Nat.succ id id] at le
+    specialize ih le (fun i k => liftFree k (π i k))
+    rw [motives_weaken,weaken,normal_ren] at ih
+    exact ih
+  | motive _ ih =>
+    apply Head.motive
+    rw [← ren_grades _ id id Nat.succ] at le
+    specialize ih le (Core.cons (motiveId 0) (fun i k => weakenMotive (π i k)))
+    have eq (c) : motives (Core.cons (motiveId 0) (fun i k => weakenMotive (π i k)))
+        (weakenMotive c) = weakenMotive (motives π c) :=
+      motives_square (by intro i k; rw [liftMany_id]; rfl) c
+    rw [eq,weakenMotive,normal_renAll] at ih
     exact ih
 
 theorem select_tuple {c cs f i a ks}
@@ -89,7 +148,7 @@ theorem select {c cs f i a ks k}
   have entry : ((c::cs).map (branch k))[i]? = some (branch k f) := by rw [List.getElem?_map,hit]; rfl
   simpa using select_tuple (c:=branch k c) (cs:=cs.map (branch k)) entry read
 
-private theorem not_nat {h} (ps : List Parameter) (hne : h ≠ Form.atom 0) :
+theorem not_nat {h} (ps : List Parameter) (hne : h ≠ Form.atom 0) :
     subject h ps ≠ Form.atom 0 := by
   induction ps generalizing h with
   | nil => exact hne
@@ -117,7 +176,7 @@ private theorem arrows {ks : Roles} {c cs f i a b j subj}
     (by simpa using result) (by simpa using branchOK)
   rw [eq] at selected
   rw [normal,normal]
-  exact .done (by simpa only [ret_normal,normal] using selected.map normal (fun _ _ => rfl))
+  exact .done (by simpa only [ret_normal,normal] using selected.map normal (fun _ _ => rfl)) .fixed
 
 -- The erased parameters shift only the corresponding variable sort.
 -- The constructor resolves in the empty context and is consequently
@@ -172,6 +231,7 @@ theorem registered {d : DataBlock} {i name f c t} (slot : d.ctors[i]? = some (na
   rw [Nat.zero_add] at ref
   exact arrows hit ctor (not_nat d.params hne) ref later
 
+#print axioms Head.substMotive
 #print axioms Head.subst
 #print axioms registered
 

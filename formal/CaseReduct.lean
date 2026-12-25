@@ -1,11 +1,12 @@
-import CaseHead
+import CaseProjectedHead
+import ProjectedStep
 import CaseSpine
 import CoreReduct
 
 namespace No.EventText.MixedReduct
 open Index IndexEvents Usage CasePrefix
 open Explicit (Raw)
-open Eliminators (apps telescope)
+open Eliminators (apps telescope Ref refs)
 open CaseFlow (mixedGrades)
 
 variable {g : Graph} {Γ : Context} {h : Header} {dag : String} {k i m n slot : Nat}
@@ -33,6 +34,12 @@ private theorem edge_one (edge : Edge g Γ (arrow .one a b) x t charge)
   | atTy | atMotive =>
     unfold arrow at h
     split at h <;> contradiction
+
+private theorem chosen_fits (picked : Pick i m a b) (fit : Γ.fits a) : Γ.fits b := by
+  induction picked with
+  | single => exact fit
+  | first => exact (Bool.and_eq_true_iff.mp fit).1
+  | next _ ih => exact ih (Bool.and_eq_true_iff.mp fit).2
 
 private theorem choose {handler : Raw} (picked : Pick i m a b) (fit : Γ.fits a)
     (typed : Typed g Γ handler a v) : Typed g Γ (CaseFlow.choose handler i m) b v := by
@@ -86,7 +93,15 @@ private theorem peel (head : Head i m n (k+1) c a) (edge : Edge g Γ a x t charg
         rw [inst_weaken,result] at h
         exact ⟨h,by intro u; funext r; simp [run,Quantitative.arg]⟩
     · cases head
-  | atMotive => cases head
+  | @atMotive _ _ _ _ _ arity p b _ _ _ _ _ _ =>
+    refine ⟨?_,fun _ => rfl⟩
+    cases head with
+    | motive body =>
+      have bound : n ≤ (mixedGrades (weakenMotive c)).length := by
+        simpa only [weakenMotive,CaseFlow.ren_grades] using le
+      have h := body.substMotive bound (Core.cons (fun _ => p) motiveId)
+      change Head i m n k (normal (instMotive (weakenMotive c) p)) (normal (instMotive b p)) at h
+      rwa [instMotive_weakenMotive,nf] at h
 
 private theorem specialize (sp : Spine g Γ slot xs t u)
     (init : Γ.lookup slot = some (normal a)) (head : Head i m n (xs.length+k) c (normal a))
@@ -108,17 +123,19 @@ private theorem eliminate {subject hnd : Raw}
     (init : Γ.lookup slot = some (normal a))
     (head : Head i m n xs.length c (normal a))
     (le : n ≤ (mixedGrades c).length) (nf : normal c = c) :
-    ∃ t a b, Node g Γ subject t a ∧ Typed g Γ (CaseFlow.choose hnd i m) (ret n c r) b ∧
+    ∃ t d a b, Node g Γ subject t a ∧ Method n c d t r ∧ Γ.fits d ∧
+      Typed g Γ (CaseFlow.choose hnd i m) d b ∧
       run u = run (.seq b a) := by
   rw [show [subject,hnd] = [subject] ++ [hnd] from rfl,← List.append_assoc] at call
   obtain ⟨_,_,_,prev,last,rfl⟩ := call.pop
   obtain ⟨_,_,_,pre,arg,rfl⟩ := prev.pop
   obtain ⟨formed,silent⟩ := specialize (k:=0) pre init head le nf
   cases formed with
-  | done picked =>
+  | done picked method =>
     obtain ⟨rfl,_,a,treated,rfl⟩ := edge_one arg (pre.normalized init)
     obtain ⟨rfl,fit,b,⟨_,_,_,exp,src,typed,scope,rfl⟩,rfl⟩ := edge_one last (prev.normalized init)
-    refine ⟨_,a,_,treated,choose picked fit ⟨_,.source exp src,typed,scope,rfl⟩,?_⟩
+    refine ⟨_,_,a,_,treated,method,chosen_fits picked fit,
+      choose picked fit ⟨_,.source exp src,typed,scope,rfl⟩,?_⟩
     rw [Eliminators.commute]
     funext budget
     simp [run,silent]
@@ -126,8 +143,8 @@ private theorem eliminate {subject hnd : Raw}
 -- Crossing a binder renumbers the global references or weakens their
 -- types. A closed declaration still has its registered type and a
 -- reusable grade, at any offset in the caller's linear budget.
-private def Available (h : Header) (Γ : Context) := ∀ {slot name f},
-  h.objects[slot]? = some (name,f) →
+private def Available (h : Header) (g : Graph) (Γ : Context) := ∀ {slot name f},
+  (h.objects ++ h.extra g)[slot]? = some (name,f) →
   ∃ t, IndexEvents.readTy [] f = some t ∧ Γ.lookup slot = some (normal t) ∧
     Γ.free slot ∧ CaseFlow.grades f = mixedGrades (normal t)
 
@@ -135,13 +152,16 @@ private def initial (s : Statement) : Context :=
   ⟨[],s.globals,Index.signature s.globals⟩
 
 private theorem available {s} (model : IndexEvents.model h g = some s) :
-    Available h (initial s) := by
+    Available h g (initial s) := by
   intro slot name f decl
-  obtain ⟨t,read,hit⟩ := CaseFlow.mixed_read model decl
-  refine ⟨t,read,?_,?_,CaseFlow.mixed_slot model decl hit⟩
+  obtain ⟨t,read,hit⟩ := CaseFlow.profile_read model decl
+  refine ⟨t,read,?_,?_,?_⟩
   · simpa [Context.lookup,initial] using hit
   · intro n
     simpa [initial] using CaseFlow.lookup hit n
+  · rw [CaseFlow.norm_grades]
+    simp [IndexEvents.readTy,guard,Option.bind_eq_some_iff] at read
+    exact (CaseFlow.ix_grades _ read.2.1).1
 
 private def obj (Γ : Context) (q : Kernel.Grade) (a : Ty) : Context :=
   ⟨.proof::Γ.roles,a::Γ.objects,(.proof,q)::Γ.grades⟩
@@ -149,8 +169,8 @@ private def obj (Γ : Context) (q : Kernel.Grade) (a : Ty) : Context :=
 private def enter (Γ : Context) (k : Kind) (q : Kernel.Grade) (f : Ty → Ty) : Context :=
   ⟨k::Γ.roles,Γ.objects.map f,(k,q)::Γ.grades⟩
 
-private theorem Available.obj {Γ : Context} (ok : Available h Γ) (q a) :
-    Available h (obj Γ q a) := by
+private theorem Available.obj {Γ : Context} (ok : Available h g Γ) (q a) :
+    Available h g (obj Γ q a) := by
   intro slot name f decl
   obtain ⟨t,read,hit,free,shape⟩ := ok decl
   refine ⟨t,read,?_,?_,shape⟩
@@ -159,9 +179,9 @@ private theorem Available.obj {Γ : Context} (ok : Available h Γ) (q a) :
     simp [MixedReduct.obj,Nat.succ_add,Index.use]
     exact free _
 
-private theorem Available.enter {Γ : Context} (ok : Available h Γ)
+private theorem Available.enter {Γ : Context} (ok : Available h g Γ)
     (k : Kind) (ne : k ≠ .proof) (q ν τ κ) :
-    Available h (enter Γ k q (renAll ν τ κ)) := by
+    Available h g (enter Γ k q (renAll ν τ κ)) := by
   intro slot name f decl
   obtain ⟨t,read,hit,free,shape⟩ := ok decl
   refine ⟨t,read,?_,?_,shape⟩
@@ -173,30 +193,79 @@ private theorem Available.enter {Γ : Context} (ok : Available h Γ)
     simp [MixedReduct.enter,ne,Index.use]
     exact free _
 
-private theorem at_node {d e rhs fuel}
-    (graph : readGraph h dag = some g) (globals : Available h Γ)
+-- The primitive step records its actual family, graph slot and rule.
+-- Both variants use the same method projection and field replay.
+inductive Fired (h : Header) (g : Graph) (lhs rhs : Raw) : Prop
+  | simple {d : DataBlock} : d ∈ h.data → d.fire lhs = some rhs → Fired h g lhs rhs
+  | projected {i p} : g.projection i = some p → p.mode = .dependent →
+      p.fire lhs = some rhs → Fired h g lhs rhs
+
+private theorem Fired.occurs {lhs rhs} (ok : Fired h g lhs rhs) (fs : List Demand) :
+    ∃ slot, Ref.global (objectKey slot) ∈ refs 0 (Demand.plug fs lhs) := by
+  cases ok with
+  | simple _ done => exact ⟨_,Demand.occurs done fs 0⟩
+  | projected _ _ done => exact ⟨_,Demand.projected_occurs done fs 0⟩
+
+private theorem Available.ordinary {name f} (globals : Available h g Γ)
+    (decl : h.objects[slot]? = some (name,f)) :
+    ∃ t, IndexEvents.readTy [] f = some t ∧ Γ.lookup slot = some (normal t) ∧
+      Γ.free slot ∧ CaseFlow.grades f = mixedGrades (normal t) :=
+  globals ((List.getElem?_append_left (List.getElem?_eq_some_iff.mp decl).choose).trans decl)
+
+private theorem replay_method {e fuel pre j hnd}
+    (graph : readGraph h dag = some g)
     (source : IndexEvents.Reads g Γ.roles k e)
-    (typed : Index.check Γ.objects r e) (fit : Γ.fitsTerm e) (goal : Γ.fits r)
-    (step : CaseAt h g d rhs fuel k) :
-    ∃ v, Typed g Γ rhs r v ∧ run v = run (e.flow Γ.grades) := by
-  obtain ⟨_,op,i,name,ty,p,hnd,xs,is,method,root,count,_,_,_,_,hit,decl,len,picked,eq,_⟩ := step
-  obtain ⟨a,elim,init,idle,_⟩ := globals op
-  obtain ⟨c,ctor,start,free,grades⟩ := globals decl
+    (typed : Index.check Γ.objects r e) (fit : Γ.fitsTerm e)
+    (root : g.expand fuel k = some (apps (.atom (objectKey slot))
+      (pre ++ [apps (.atom (objectKey j)) xs,hnd])))
+    (init : Γ.lookup slot = some (normal a)) (idle : Γ.free slot)
+    (start : Γ.lookup j = some (normal c)) (free : Γ.free j)
+    (le : xs.length ≤ (mixedGrades (normal c)).length)
+    (shape : Head i m xs.length pre.length (normal c) (normal a)) :
+    ∃ v, Typed g Γ (apps (CaseFlow.choose hnd i m) xs) r v ∧
+      run v = run (e.flow Γ.grades) := by
   have call := from_graph graph idle source typed fit root
-  have shape := registered hit ctor elim
-  have arity : ([p] ++ is).length = d.params.length + 1 := by simp [count]
-  rw [← arity,← len] at shape
-  have le : xs.length ≤ (mixedGrades (normal c)).length := by
-    rw [← grades]
-    simp [CaseFlow.grades,len]
-  obtain ⟨_,_,_,⟨_,_,_,exp,read,checked,localFit,rfl⟩,selected,flows⟩ :=
+  obtain ⟨_,_,_,_,⟨_,_,_,exp,read,checked,localFit,rfl⟩,method,scope,selected,flows⟩ :=
     eliminate call init shape le (normal_idem _)
   have fields := from_graph graph free read checked localFit exp
-  have same : method = CaseFlow.choose hnd i d.ctors.length := by
-    simpa [DataBlock.family,dataFamily] using CaseFlow.projection picked
-  rw [eq,same]
-  obtain ⟨v,valid,done⟩ := fields.replay (n:=0) start (call.normalized init) goal le selected
+  obtain ⟨_,v,out,_,valid,done⟩ :=
+    fields.replay (n:=0) start (call.normalized init) le method scope selected
+  rw [out.result] at valid
   exact ⟨v,valid,done.trans flows.symm⟩
+
+private theorem at_node {e lhs rhs fuel}
+    (graph : readGraph h dag = some g) (globals : Available h g Γ)
+    (source : IndexEvents.Reads g Γ.roles k e)
+    (typed : Index.check Γ.objects r e) (fit : Γ.fitsTerm e)
+    (expanded : g.expand fuel k = some lhs) (step : Fired h g lhs rhs) :
+    ∃ v, Typed g Γ rhs r v ∧ run v = run (e.flow Γ.grades) := by
+  cases step with
+  | @simple d mem done =>
+    obtain ⟨_,op,i,name,ty,p,hnd,xs,is,method,root,count,_,_,_,_,hit,decl,len,picked,eq,_⟩ :=
+      Graph.case_at_node mem expanded done
+    obtain ⟨a,elim,init,idle,_⟩ := globals.ordinary op
+    obtain ⟨c,ctor,start,free,grades⟩ := globals.ordinary decl
+    have shape := registered hit ctor elim
+    have arity : ([p] ++ is).length = d.params.length + 1 := by simp [count]
+    have same : method = CaseFlow.choose hnd i d.ctors.length := by
+      simpa [DataBlock.family,dataFamily] using CaseFlow.projection picked
+    rw [eq,same]
+    rw [← arity,← len] at shape
+    exact replay_method graph source typed fit root init idle start free
+      (by rw [← grades]; simp [CaseFlow.grades,len]) shape
+  | @projected j op hit mode done =>
+    obtain ⟨_,_,_,decl,i,name,ty,p,hnd,xs,is,method,root,count,_,_,_,slot,entry,len,picked,eq⟩ :=
+      Graph.projected_at_node graph hit mode expanded done
+    obtain ⟨a,elim,init,idle,_⟩ := globals decl
+    obtain ⟨c,ctor,start,free,grades⟩ := globals.ordinary entry
+    have shape := projected slot (mode ▸ op.checked) ctor elim
+    have arity : ([p] ++ is).length = op.owner.params.length + 1 := by simp [count]
+    have same : method = CaseFlow.choose hnd i op.owner.ctors.length := by
+      simpa [DataBlock.family,dataFamily] using CaseFlow.projection picked
+    rw [eq,same]
+    rw [← arity,← len] at shape
+    exact replay_method graph source typed fit root init idle start free
+      (by rw [← grades]; simp [CaseFlow.grades,len]) shape
 
 attribute [local simp] Context.motives Context.types Context.indices
 
@@ -206,23 +275,24 @@ private theorem under_grade (q : Kernel.Grade) (same : run u = run v) :
 
 -- A successful read fixes the elimination form, including whether an
 -- application is a term, an index, a type, or a motive specialization.
-private theorem through {d e fuel lhs rhs fs}
-    (graph : readGraph h dag = some g) (globals : Available h Γ) (mem : d ∈ h.data)
+private theorem through {e fuel lhs rhs fs}
+    (graph : readGraph h dag = some g) (globals : Available h g Γ)
     (source : IndexEvents.Reads g Γ.roles k e) (typed : Index.check Γ.objects r e)
-    (fit : Γ.fitsTerm e) (goal : Γ.fits r)
-    (expanded : g.expand fuel k = some (Demand.plug fs lhs)) (done : d.fire lhs = some rhs) :
+    (fit : Γ.fitsTerm e)
+    (expanded : g.expand fuel k = some (Demand.plug fs lhs)) (done : Fired h g lhs rhs) :
     ∃ out, Evidence g Γ.roles (Demand.plug fs rhs) out ∧ Index.check Γ.objects r out ∧
       Γ.fitsTerm out ∧ run (out.flow Γ.grades) = run (e.flow Γ.grades) := by
   induction fs generalizing k r e fuel with
   | nil =>
     obtain ⟨_,⟨_,src,checked,scope,rfl⟩,used⟩ :=
-      at_node graph globals source typed fit goal (Graph.case_at_node mem expanded done)
+      at_node graph globals source typed fit expanded done
     exact ⟨_,src,checked,scope,used⟩
   | cons frame fs ih =>
     cases fuel with
     | zero => contradiction
     | succ fuel =>
-      obtain ⟨i,sub,src⟩ := frame.expose (Demand.occurs done fs 0) expanded
+      obtain ⟨slot,hit⟩ := done.occurs fs
+      obtain ⟨i,sub,src⟩ := frame.expose hit expanded
       rw [Demand.plug_cons]
       cases frame with
       | arg x =>
@@ -233,7 +303,7 @@ private theorem through {d e fuel lhs rhs fs}
           obtain ⟨rfl,rfl⟩ := CheckEvents.Node.app.inj (Option.some.inj (code.symm.trans link))
           simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true] at fit
           simp only [Index.check,Bool.and_eq_true] at typed
-          obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.2 fit.1.1 sub
+          obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.2 sub
           exact ⟨_,.atMotive rep code operand sx,
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr typed.1,ok⟩,
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,same⟩
@@ -243,19 +313,19 @@ private theorem through {d e fuel lhs rhs fs}
         case app sf sx eq =>
           obtain ⟨rfl,rfl⟩ := eq
           obtain ⟨out,rep,ok,valid,same⟩ :=
-            ih sf typed.1 fit.1.2 (arrow_fits _ fit.1.1 goal) sub
+            ih sf typed.1 fit.1.2 sub
           refine ⟨_,.app rep (.source operand sx),Bool.and_eq_true_iff.mpr ⟨ok,typed.2⟩,
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨fit.1.1,valid⟩,fit.2⟩,?_⟩
           funext budget; simp [Proof.flow,run,same]
         case atNat sf sx eq =>
           obtain ⟨rfl,rfl⟩ := eq
-          obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.1.2 fit.1.1 sub
+          obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.1.2 sub
           refine ⟨_,.atNat rep operand sx,Bool.and_eq_true_iff.mpr ⟨typed.1,ok⟩,
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨fit.1.1,valid⟩,fit.2⟩,?_⟩
           funext budget; simp [Proof.flow,run,same]
         case atTy sf sx eq =>
           obtain ⟨rfl,rfl⟩ := eq
-          obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.2 fit.1.1 sub
+          obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.2 sub
           exact ⟨_,.atTy rep operand sx,Bool.and_eq_true_iff.mpr ⟨typed.1,ok⟩,
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,same⟩
       | proj side =>
@@ -267,13 +337,11 @@ private theorem through {d e fuel lhs rhs fs}
         all_goals rw [Index.check] at typed
         case fst sp eq =>
           obtain ⟨rfl,rfl⟩ := eq
-          obtain ⟨out,rep,ok,valid,same⟩ := ih sp typed fit.2
-            (Bool.and_eq_true_iff.mpr ⟨goal,fit.1⟩) sub
+          obtain ⟨out,rep,ok,valid,same⟩ := ih sp typed fit.2 sub
           exact ⟨_,.fst rep,ok,Bool.and_eq_true_iff.mpr ⟨fit.1,valid⟩,same⟩
         case snd sp eq =>
           obtain ⟨rfl,rfl⟩ := eq
-          obtain ⟨out,rep,ok,valid,same⟩ := ih sp typed fit.2
-            (Bool.and_eq_true_iff.mpr ⟨fit.1,goal⟩) sub
+          obtain ⟨out,rep,ok,valid,same⟩ := ih sp typed fit.2 sub
           exact ⟨_,.snd rep,ok,Bool.and_eq_true_iff.mpr ⟨fit.1,valid⟩,same⟩
       | cases l r =>
         obtain ⟨j,k,code,left,right⟩ := src
@@ -284,8 +352,7 @@ private theorem through {d e fuel lhs rhs fs}
           obtain ⟨rfl,rfl,rfl⟩ := eq
           simp only [Index.check,Bool.and_eq_true] at typed
           simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true] at fit
-          obtain ⟨out,rep,ok,valid,same⟩ := ih ss typed.1.1 fit.1.1.2
-            (Bool.and_eq_true_iff.mpr fit.1.1.1) sub
+          obtain ⟨out,rep,ok,valid,same⟩ := ih ss typed.1.1 fit.1.1.2 sub
           refine ⟨_,.cases rep (.source left sl) (.source right sr),
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨ok,typed.1.2⟩,typed.2⟩,?_,?_⟩
           · simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true]
@@ -295,15 +362,15 @@ private theorem through {d e fuel lhs rhs fs}
 -- Descend with the actual body and result type of each checked lambda.
 -- Rebuilding uses equality of runs on arbitrary initial budgets, including
 -- the freshly bound linear slot for each grade-one object or index.
-private theorem lift_step {d e fuel lhs rhs fs}
-    (graph : readGraph h dag = some g) (globals : Available h Γ) (mem : d ∈ h.data)
+private theorem lift_step {e fuel lhs rhs fs}
+    (graph : readGraph h dag = some g) (globals : Available h g Γ)
     (source : IndexEvents.Reads g Γ.roles k e) (typed : Index.check Γ.objects r e)
-    (fit : Γ.fitsTerm e) (goal : Γ.fits r)
-    (expanded : g.expand fuel k = some (closeLams n (Demand.plug fs lhs))) (done : d.fire lhs = some rhs) :
+    (fit : Γ.fitsTerm e)
+    (expanded : g.expand fuel k = some (closeLams n (Demand.plug fs lhs))) (done : Fired h g lhs rhs) :
     ∃ out, Evidence g Γ.roles (closeLams n (Demand.plug fs rhs)) out ∧ Index.check Γ.objects r out ∧
       Γ.fitsTerm out ∧ run (out.flow Γ.grades) = run (e.flow Γ.grades) := by
   induction n generalizing Γ k r e fuel with
-  | zero => exact through graph globals mem source typed fit goal expanded done
+  | zero => exact through graph globals source typed fit expanded done
   | succ n ih =>
     cases fuel with
     | zero => contradiction
@@ -315,14 +382,12 @@ private theorem lift_step {d e fuel lhs rhs fs}
       all_goals subst_vars
       all_goals cases r <;> simp [Index.check] at typed
       all_goals simp only [Context.fitsTerm,Proof.fitsIn] at fit
-      all_goals simp only [Context.fits,Ty.fitsIn,Bool.and_eq_true] at goal
       case lam.arr =>
         rename_i body q a b
         obtain ⟨rfl,typed⟩ := typed
         obtain ⟨out,src,yes,valid,used⟩ :=
           ih (globals.obj _ a) body typed
-            (by simpa [Context.fitsTerm,obj] using fit)
-            (by simpa [Context.fits,obj] using goal.2) sub
+            (by simpa [Context.fitsTerm,obj] using fit) sub
         refine ⟨.lam _ out,.lam src,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,yes⟩,
           ?_,under_grade _ used⟩
         simpa [Context.fitsTerm,obj,Proof.fitsIn] using valid
@@ -331,8 +396,7 @@ private theorem lift_step {d e fuel lhs rhs fs}
         obtain ⟨rfl,typed⟩ := typed
         obtain ⟨out,src,yes,valid,used⟩ :=
           ih (globals.enter .index (by decide) _ Nat.succ id id) body typed
-            (by simpa [Context.fitsTerm,enter] using fit)
-            (by simpa [Context.fits,enter] using goal) sub
+            (by simpa [Context.fitsTerm,enter] using fit) sub
         refine ⟨.intro _ out,.intro src,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,yes⟩,
           ?_,under_grade _ used⟩
         simpa [Context.fitsTerm,enter,Proof.fitsIn] using valid
@@ -340,31 +404,29 @@ private theorem lift_step {d e fuel lhs rhs fs}
         rename_i body b
         obtain ⟨out,src,yes,valid,used⟩ :=
           ih (globals.enter .typeVar (by decide) .zero id Nat.succ id) body typed
-            (by simpa [Context.fitsTerm,enter] using fit)
-            (by simpa [Context.fits,enter] using goal) sub
+            (by simpa [Context.fitsTerm,enter] using fit) sub
         refine ⟨.introTy out,.introTy src,yes,?_,used⟩
         simpa [Context.fitsTerm,enter,Proof.fitsIn] using valid
       case introMotive.allMotive =>
         rename_i body arity b
         obtain ⟨out,src,yes,valid,used⟩ :=
           ih (globals.enter .motive (by decide) .zero id id Nat.succ) body typed
-            (by simpa [Context.fitsTerm,enter] using fit)
-            (by simpa [Context.fits,enter] using goal) sub
+            (by simpa [Context.fitsTerm,enter] using fit) sub
         refine ⟨.introMotive out,.introMotive src,yes,?_,used⟩
         simpa [Context.fitsTerm,enter,Proof.fitsIn] using valid
 
-theorem preserve_under {s d e lhs rhs fs}
+theorem preserve_under {s e lhs rhs fs}
     (graph : readGraph h dag = some g)
     (head : IndexEvents.model h g = some s)
-    (mem : d ∈ h.data) (source : IndexEvents.Reads g [] g.root e)
+    (source : IndexEvents.Reads g [] g.root e)
     (ok : Index.verify s.globals s.goal e)
-    (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs lhs))) (done : d.fire lhs = some rhs) :
+    (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs lhs))) (done : Fired h g lhs rhs) :
     ∃ t, Represents g (closeLams n (Demand.plug fs rhs)) t ∧ Index.verify s.globals s.goal t ∧
       run (t.flow (Index.signature s.globals)) = run (e.flow (Index.signature s.globals)) := by
   simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq] at ok
   obtain ⟨⟨⟨scope,fit⟩,typed⟩,used⟩ := ok
   obtain ⟨out,src,valid,fits,equal⟩ :=
-    lift_step graph (available head) mem source typed fit scope.2 expanded done
+    lift_step graph (available head) source typed fit expanded done
   refine ⟨out,src,?_,equal⟩
   simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq]
   exact ⟨⟨⟨scope,fits⟩,valid⟩,(congrFun equal []).trans used⟩
@@ -390,10 +452,10 @@ def TypedReduct (g : Graph) (j : EventProof.Judgment) (rhs : Raw) : Prop :=
     ∃ t, MixedReduct.Represents g rhs t ∧ Index.verify s.globals s.goal t ∧
       run (t.flow (Index.signature s.globals)) = run p.flow
 
-theorem typed_under {h dag g j d n lhs rhs fs} (graph : readGraph h dag = some g)
+private theorem typed_registered {h dag g j n lhs rhs fs} (graph : readGraph h dag = some g)
     (built : EventProof.interpret h dag = some j) (valid : j.valid)
-    (mem : d ∈ h.data) (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs lhs)))
-    (done : d.fire lhs = some rhs) : TypedReduct g j (closeLams n (Demand.plug fs rhs)) := by
+    (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs lhs)))
+    (done : MixedReduct.Fired h g lhs rhs) : TypedReduct g j (closeLams n (Demand.plug fs rhs)) := by
   simp [EventProof.interpret,graph,Option.bind_eq_some_iff] at built
   obtain ⟨_,_,interpreted⟩ := built
   split at interpreted <;> simp [Option.bind_eq_some_iff] at interpreted
@@ -404,10 +466,27 @@ theorem typed_under {h dag g j d n lhs rhs fs} (graph : readGraph h dag = some g
       obtain ⟨_,_,_,rfl⟩ := model
       rfl
     rw [same] at read
-    exact MixedReduct.preserve_under graph model mem read verified expanded done
+    exact MixedReduct.preserve_under graph model read verified expanded done
   · obtain ⟨s,head,p,_,rfl⟩ := interpreted
     obtain ⟨read,verified,_⟩ := valid
-    exact CoreReduct.preserve_under head mem read verified expanded done
+    cases done with
+    | simple mem fired => exact CoreReduct.preserve_under head mem read verified expanded fired
+    | projected hit _ _ => grind [read_projection_indexed]
+
+theorem typed_under {h dag g j d n lhs rhs fs} (graph : readGraph h dag = some g)
+    (built : EventProof.interpret h dag = some j) (valid : j.valid)
+    (mem : d ∈ h.data) (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs lhs)))
+    (done : d.fire lhs = some rhs) : TypedReduct g j (closeLams n (Demand.plug fs rhs)) :=
+  typed_registered graph built valid expanded (.simple mem done)
+
+theorem typed_projected {h dag g j i p n fs lhs rhs}
+    (graph : readGraph h dag = some g) (built : EventProof.interpret h dag = some j) (valid : j.valid)
+    (hit : g.projection i = some p) (mode : p.mode = .dependent)
+    (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs lhs)))
+    (done : p.fire lhs = some rhs) : TypedReduct g j (closeLams n (Demand.plug fs rhs)) :=
+  typed_registered graph built valid expanded (.projected hit mode done)
+
+#print axioms typed_projected
 
 private theorem typed_case {h dag g j d rhs} (graph : readGraph h dag = some g)
     (built : EventProof.interpret h dag = some j) (valid : j.valid)
@@ -445,8 +524,9 @@ theorem witnessed_under {h dag s rows inputs}
     (decoded : IndexEvents.statement h dag = some s)
     (accepted : IndexEvents.witness s rows = some inputs) :
     ∃ p, IndexEvents.program s = some p ∧ Index.verify s.globals s.goal p.term ∧
-      ∀ {d n lhs rhs fs}, d ∈ h.data →
-        s.graph.expand 256 s.graph.root = some (closeLams n (Demand.plug fs lhs)) → d.fire lhs = some rhs →
+      ∀ {n lhs rhs fs},
+        s.graph.expand 256 s.graph.root = some (closeLams n (Demand.plug fs lhs)) →
+        MixedReduct.Fired h s.graph lhs rhs →
         ∃ t, MixedReduct.Represents s.graph (closeLams n (Demand.plug fs rhs)) t ∧ Index.verify s.globals s.goal t ∧
           run (t.flow (Index.signature s.globals)) = run p.flow := by
   obtain ⟨p,built,_⟩ := IndexEvents.canonical_reading decoded accepted
@@ -457,7 +537,7 @@ theorem witnessed_under {h dag s rows inputs}
     obtain ⟨_,_,_,rfl⟩ := model
     rfl
   subst g
-  exact ⟨p,built,verified,fun mem => MixedReduct.preserve_under graph model mem p.source verified⟩
+  exact ⟨p,built,verified,fun exp => MixedReduct.preserve_under graph model p.source verified exp⟩
 
 theorem witnessed_case_reduct {h dag s rows inputs}
     (decoded : IndexEvents.statement h dag = some s)
@@ -473,7 +553,7 @@ theorem witnessed_case_reduct {h dag s rows inputs}
   obtain ⟨rhs,found⟩ := ready.progress
   have step := Graph.case_at mem found
   obtain ⟨_,exp,done⟩ := Option.bind_eq_some_iff.mp found
-  exact ⟨rhs,found,step,under (n:=0) (fs:=[]) mem exp done⟩
+  exact ⟨rhs,found,step,under (n:=0) (fs:=[]) exp (.simple mem done)⟩
 
 #print axioms typed_under
 #print axioms linked_case_reduct

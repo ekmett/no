@@ -1,5 +1,6 @@
 import Chu
 import IndexScope
+import IndexApply
 import Levels
 
 /- Reindex checked negative products. A natural expression may use its
@@ -7,60 +8,13 @@ import Levels
    of the family stays in place, including under further binders. -/
 namespace No.Index
 
-theorem replace_comp (σ τ : Nat → Ix) (x : Ix) :
-    replace τ (replace σ x) = replace (replace τ ∘ σ) x := by
-  induction x <;> simp_all [replace]
+theorem map_comp (σ τ : Nat → Ix) (b : Ty) :
+    map τ (map σ b) = map (replace τ ∘ σ) b :=
+  mixed_comp τ Ty.tvar σ Ty.tvar b
 
-private theorem lift_comp (σ τ : Nat → Ix) :
-    replace (lift τ) ∘ lift σ = lift (replace τ ∘ σ) := by
-  funext i
-  cases i with
-  | zero => rfl
-  | succ i =>
-    simp only [Function.comp_apply,lift,shift,replace_comp]
-    rfl
-
-private theorem type_id : Core.cons (.tvar 0) (weakenTy ∘ Ty.tvar) = Ty.tvar := by
-  funext i
-  cases i <;> rfl
-
-mutual
-  theorem map_comp (σ τ : Nat → Ix) (b : Ty) :
-      map τ (map σ b) = map (replace τ ∘ σ) b := by
-    cases b with
-    | base | tvar => rfl
-    | family p xs => exact congrArg (Ty.family p) (args_map_comp σ τ xs)
-    | lt | ne => simp only [map,mixed,replace_comp]
-    | motive =>
-      have comp : replace τ ∘ replace σ = replace (replace τ ∘ σ) :=
-        funext (replace_comp σ τ)
-      simp only [map,mixed,List.map_map,comp]
-    | pi q b =>
-      change Ty.pi q (map (lift τ) (map (lift σ) b)) = Ty.pi q (map (lift (replace τ ∘ σ)) b)
-      rw [map_comp,lift_comp]
-    | allTy b =>
-      simp only [map,mixed,type_id]
-      exact congrArg Ty.allTy (map_comp σ τ b)
-    | allMotive n b => exact congrArg (Ty.allMotive n) (map_comp σ τ b)
-    | arr _ a b | both a b =>
-      have l := map_comp σ τ a
-      have r := map_comp σ τ b
-      simp only [map,mixed] at l r ⊢
-      rw [l,r]
-    | neg a => exact congrArg Ty.neg (map_comp σ τ a)
-  termination_by structural b
-
-  theorem args_map_comp (σ τ : Nat → Ix) (xs : Args) :
-      (xs.mixed σ Ty.tvar).mixed τ Ty.tvar = xs.mixed (replace τ ∘ σ) Ty.tvar := by
-    cases xs with
-    | nil => rfl
-    | nat x xs => simp only [Args.mixed,replace_comp,args_map_comp σ τ xs]
-    | ty a xs =>
-      have h := map_comp σ τ a
-      simp only [map] at h
-      simp only [Args.mixed,h,args_map_comp σ τ xs]
-  termination_by structural xs
-end
+theorem args_map_comp (σ τ : Nat → Ix) (xs : Args) :
+    (xs.mixed σ Ty.tvar).mixed τ Ty.tvar = xs.mixed (replace τ ∘ σ) Ty.tvar :=
+  args_mixed_comp τ Ty.tvar σ Ty.tvar xs
 
 def Ix.apply (f x : Ix) := replace (Core.cons x Ix.var) f
 

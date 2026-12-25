@@ -1,3 +1,4 @@
+import IndexApply
 import CaseFlow
 
 namespace No.EventText.CasePrefix
@@ -142,14 +143,6 @@ theorem ret_normal (n a r) : normal (ret n a r) = ret n (normal a) (normal r) :=
     · unfold arrow
       split <;> simp only [ret,weaken,ren,ret_ren]
 
-private theorem id_replaces (x : Ix) : x = replace (Ix.var ∘ id) x := by
-  symm
-  induction x <;> simp_all [replace]
-
-theorem mixed_weakenTy (σ τ b) :
-    mixed σ (Core.cons (.tvar 0) (weakenTy ∘ τ)) (weakenTy b) = weakenTy (mixed σ τ b) :=
-  mixed_square (fun i => id_replaces (σ i)) (fun _ => rfl) b
-
 -- A substituted variable or motive may itself become an arrow.
 -- Transport only the prefix present before specialization.
 theorem ret_mixed (σ τ) {n a} (le : n ≤ (mixedGrades a).length) (r) :
@@ -161,8 +154,7 @@ theorem ret_mixed (σ τ) {n a} (le : n ≤ (mixedGrades a).length) (r) :
     all_goals simp only [ret,mixed,ih _ _ le]
     · rw [mixed_weaken]
     · rw [mixed_weakenTy]
-    · congr 2
-      exact mixed_square (fun i => id_replaces (σ i)) (fun _ => rfl) r
+    · rw [mixed_weakenMotive]
 
 theorem ret_motives (π) {n a} (le : n ≤ (mixedGrades a).length) (r) :
     motives π (ret n a r) = ret n (motives π a) (motives π r) := by

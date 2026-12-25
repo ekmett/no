@@ -72,14 +72,19 @@ theorem reduction {env x exact y} (step : CaseReduction env x exact y) (fs : Lis
   obtain ⟨⟨_,a,b⟩,c⟩ := step
   exact ⟨⟨_,map_forward a fs,map_forward b fs⟩,map_forward c fs⟩
 
-theorem occurs {d : DataBlock} {x y} (done : d.fire x = some y) (fs : List Demand) (n : Nat) :
-    Ref.global (objectKey d.caseSlot) ∈ refs n (plug fs x) := by
+theorem step_occurs {s m slot x y}
+    (done : stepBy (List.map indexKey) s m (objectKey slot) x = some y)
+    (fs : List Demand) (n : Nat) : Ref.global (objectKey slot) ∈ refs n (plug fs x) := by
   induction fs with
   | nil =>
     obtain ⟨_,_,_,_,_,_,_,_,_,rfl,_⟩ := stepBy_shape done
     exact CaseFlow.head_ref (by simp [plug,spine_apps,spine]) n
   | cons f _ ih =>
     cases f <;> simp [plug_cons,fill,refs,ih]
+
+theorem occurs {d : DataBlock} {x y} (done : d.fire x = some y) (fs : List Demand) (n : Nat) :
+    Ref.global (objectKey d.caseSlot) ∈ refs n (plug fs x) :=
+  step_occurs done fs n
 
 -- The immediate graph operands stay in place. Only the child selected
 -- for head reduction may be replaced.
@@ -112,27 +117,35 @@ theorem expose {g : Graph} {n k slot t} (f : Demand)
     cases f <;> cases node <;> simp [src,fill,Source,Option.bind_eq_some_iff] at exp ⊢
     all_goals grind
 
-end Demand
-
 -- Split once at the registered saturation arity. The subject must
 -- already be a matching constructor. No beta step or unfolding is
 -- silently performed to expose either the operator or its subject.
+def atArity (n : Nat) (fire : Raw → Option Raw) (spine : Raw × List Demand) : Option Raw := do
+  let (op,fs) := spine
+  let redex := plug (fs.take n).reverse op
+  return plug (fs.drop n).reverse (← fire redex)
+
+theorem atArity_some {n fire t u} (done : atArity n fire (path t []) = some u) :
+    ∃ fs lhs rhs, t = plug fs lhs ∧ u = plug fs rhs ∧ fire lhs = some rhs := by
+  obtain ⟨rhs,step,out⟩ := Option.bind_eq_some_iff.mp done
+  refine ⟨_,_,rhs,?_,(Option.some.inj out).symm,step⟩
+  have back := path_plug t []
+  simp [plug] at back ⊢
+  rw [← List.foldl_append,List.take_append_drop,back]
+
+end Demand
+
 def Header.demandCase (s : Header) (t : Raw) : Option Raw := do
-  let (op,fs) := Demand.path t []
-  let d ← s.findCase op
-  let n := d.params.length + 3
-  let redex := Demand.plug (fs.take n).reverse op
-  return Demand.plug (fs.drop n).reverse (← d.fire redex)
+  let path := Demand.path t []
+  let d ← s.findCase path.1
+  Demand.atArity (d.params.length+3) d.fire path
 
 private theorem Header.demanded {s : Header} {t u} (done : s.demandCase t = some u) :
     ∃ d ∈ s.data, ∃ fs lhs rhs, t = Demand.plug fs lhs ∧ u = Demand.plug fs rhs ∧
       d.fire lhs = some rhs := by
   simp [Header.demandCase,Header.findCase,Option.bind_eq_some_iff] at done
-  obtain ⟨d,hit,rhs,step,rfl⟩ := done
-  refine ⟨d,List.mem_of_find?_eq_some hit,_,_,rhs,?_,rfl,step⟩
-  have back := Demand.path_plug t []
-  simp [Demand.plug] at back ⊢
-  rw [← List.foldl_append,List.take_append_drop,back]
+  obtain ⟨d,hit,step⟩ := done
+  exact ⟨d,List.mem_of_find?_eq_some hit,Demand.atArity_some step⟩
 
 -- Conversely every registered case exposed by such a context is
 -- selected. The arity used to split the path follows from the actual
@@ -148,7 +161,7 @@ theorem Header.demanded_iff {s : Header} {t u} :
     obtain ⟨_,_,_,_,_,_,_,_,_,shape,count,_⟩ := checked_conversion d.valid_products done
     exact ⟨_,shape,by simp [count,d.indexCount]⟩
   obtain ⟨xs,rfl,len⟩ := full
-  simp [Header.demandCase,Demand.path_context,Demand.path_apps,List.append_nil,
+  simp [Header.demandCase,Demand.atArity,Demand.path_context,Demand.path_apps,List.append_nil,
     Demand.path,Header.findCase_eq mem,List.take_left' len,
     List.drop_left' len,List.reverse_reverse,Demand.plug_args,done]
 

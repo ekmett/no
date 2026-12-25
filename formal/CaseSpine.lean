@@ -1,5 +1,5 @@
 import CaseDemand
-import CasePrefix
+import CaseTrack
 
 /- Recover the checked application spine inside a lexical context. An
    edge carries the exact charge of its operand. Replacing the head
@@ -213,10 +213,6 @@ private theorem Spine.depth (sp : Spine g Γ slot xs t u) (init : Γ.lookup slot
 -- The open result is weakened exactly once under the corresponding
 -- binder. Specialization cancels this weakening without capturing any
 -- variable of the enclosing lambda telescope.
-private theorem ret_fit {m u k} (aok : a.fitsIn m u k) (rok : r.fitsIn m u k) :
-    (ret n a r).fitsIn m u k :=
-  transform_fits aok rok (ret n) (fun ν τ κ => ret_ren ν τ κ n a r)
-
 private theorem ret_arr (q a b n r) :
     ret (n+1) (arrow q a b) r = arrow q a (ret n b r) := by
   simp only [arrow]
@@ -242,40 +238,118 @@ private theorem ret_motive (nf : normal r = r) (le : n ≤ (mixedGrades b).lengt
   unfold instMotive at *
   rw [ret_motives _ le,cancel,ret_normal,nf]
 
+variable {p : MotiveBody} {s h : Ty}
+
+private theorem track_nat (h : Track p.underIndex n a b) (x) :
+    Track p n (normal (inst a x)) (normal (inst b x)) := by
+  have moved := h.subst (Core.cons x Ix.var) Ty.tvar
+  have eq : liftFamily (Core.cons x Ix.var) Ty.tvar p.underIndex = p :=
+    funext fun k => liftSub_cancel k x (p k)
+  rw [eq] at moved
+  exact moved
+
+private theorem track_arg {q} (step : Method (n+1) (arrow q a b) h s r)
+    (clean : normal b = b) :
+    ∃ t, h = arrow q a t ∧ Method n b t s r := by
+  cases step with
+  | fixed => exact ⟨_,ret_arr ..,.fixed⟩
+  | dependent taken final =>
+    unfold arrow at *
+    split at taken
+    · rename_i nat
+      subst a
+      cases taken with
+      | ix body =>
+        have lower := track_nat body (.lit 0)
+        rw [inst_weaken,clean] at lower
+        -- The constructor codomain is weakened, so uniqueness forces
+        -- the handler codomain to ignore the same natural binder.
+        refine ⟨_,?_,.dependent lower final⟩
+        rw [if_pos rfl]
+        exact congrArg (Ty.pi q) (body.unique lower.weaken)
+    · rename_i other
+      cases taken with
+      | field body => exact ⟨_,by rw [if_neg other],.dependent body final⟩
+
+private theorem track_ix {q} (step : Method (n+1) (.pi q b) h s r)
+    (nf : normal r = r) (le : n ≤ (mixedGrades b).length) (x : Ix) :
+    ∃ t, h = .pi q t ∧ Method n (normal (inst b x)) (normal (inst t x)) s r := by
+  cases step with
+  | fixed => exact ⟨_,rfl,by rw [ret_nat nf le]; exact .fixed⟩
+  | dependent taken final =>
+    cases taken with
+    | ix body => exact ⟨_,rfl,.dependent (track_nat body x) final⟩
+
+private theorem track_ty (step : Method (n+1) (.allTy b) h s r)
+    (nf : normal r = r) (le : n ≤ (mixedGrades b).length) (x : Ty) :
+    ∃ t, h = .allTy t ∧ Method n (normal (instTy b x)) (normal (instTy t x)) s r := by
+  cases step with
+  | fixed => exact ⟨_,rfl,by rw [ret_ty nf le]; exact .fixed⟩
+  | @dependent p _ _ _ _ _ taken final =>
+    cases taken with
+    | ty body =>
+      have moved := body.subst Ix.var (Core.cons x Ty.tvar)
+      have eq : liftFamily Ix.var (Core.cons x Ty.tvar) (weakenTy ∘ p) = p :=
+        funext fun k => liftTy_cancel k x (p k)
+      rw [eq] at moved
+      exact ⟨_,rfl,.dependent moved final⟩
+
+private theorem track_motive {k} (step : Method (n+1) (.allMotive k b) h s r)
+    (nf : normal r = r) (le : n ≤ (mixedGrades b).length) (arity : b.arityOk 0 k) (x : Ty) :
+    ∃ t, h = .allMotive k t ∧ t.arityOk 0 k ∧
+      Method n (normal (instMotive b x)) (normal (instMotive t x)) s r := by
+  cases step with
+  | fixed =>
+    exact ⟨_,rfl,ret_arity arity (arity_weakenMotive _ _) _,by rw [ret_motive nf le]; exact .fixed⟩
+  | dependent taken final =>
+    cases taken with
+    | motive body =>
+      have moved := body.substMotive (Core.cons (fun _ => x) motiveId)
+      rw [liftMotives_cancel] at moved
+      exact ⟨_,rfl,body.arity arity (fun _ => arity_weakenMotive _ _),.dependent moved final⟩
+
+open Index.Scope
+
+private theorem arrow_right {q} (fit : Γ.fits (arrow q a b)) : Γ.fits b := by
+  unfold arrow at fit
+  split at fit
+  · have body : (weaken b).fitsIn Γ.motives Γ.types (Γ.indices+1) := fit
+    have hit := inst_fits (x:=.lit 0) body rfl
+    rwa [inst_weaken] at hit
+  · exact (Bool.and_eq_true_iff.mp fit).2
+
 private theorem Edge.replay (edge : Edge g Γ a x b charge)
-    (nf : normal r = r) (hr : Γ.fits r) (le : n+1 ≤ (mixedGrades a).length)
-    (head : Typed g Γ f (ret (n+1) a r) v) :
-    Typed g Γ (.app f x) (ret n b r) (charge v) := by
+    (nf : normal r = r) (norm : normal b = b)
+    (le : n+1 ≤ (mixedGrades a).length)
+    (relation : Method (n+1) a h s r) (valid : Γ.fits h)
+    (head : Typed g Γ f h v) :
+    ∃ t, Method n b t s r ∧ Γ.fits t ∧ Typed g Γ (.app f x) t (charge v) := by
   obtain ⟨e,src,ok,fit,rfl⟩ := head
   cases edge with
   | app operand domain =>
-    obtain ⟨_,_,u,exp,read,valid,scope,rfl⟩ := operand
-    rw [ret_arr] at ok
-    exact ⟨_,.app src (.source exp read),Bool.and_eq_true_iff.mpr ⟨ok,valid⟩,
+    obtain ⟨_,_,u,exp,read,checked,scope,rfl⟩ := operand
+    obtain ⟨_,rfl,meth⟩ := track_arg relation norm
+    exact ⟨_,meth,arrow_right valid,_,.app src (.source exp read),Bool.and_eq_true_iff.mpr ⟨ok,checked⟩,
       Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨domain,fit⟩,scope⟩,rfl⟩
   | atNat exp ix body scope =>
     simp [mixedGrades] at le
-    rw [ret] at ok
-    rw [← ret_nat nf le]
-    exact ⟨_,.atNat src exp ix,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
-      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
-        ⟨ret_fit body (weaken_fits hr),fit⟩,scope⟩,rfl⟩
+    obtain ⟨t,rfl,meth⟩ := track_ix relation nf le _
+    exact ⟨_,meth,normal_fits (inst_fits (b:=t) valid scope),_,.atNat src exp ix,
+      Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,Bool.and_eq_true_iff.mpr
+        ⟨Bool.and_eq_true_iff.mpr ⟨valid,fit⟩,scope⟩,rfl⟩
   | atTy exp ty body scope =>
     simp [mixedGrades] at le
-    rw [ret] at ok
-    rw [← ret_ty nf le]
-    exact ⟨_,.atTy src exp ty,Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,
-      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
-        ⟨ret_fit body (weakenTy_fits hr),scope⟩,fit⟩,rfl⟩
+    obtain ⟨t,rfl,meth⟩ := track_ty relation nf le _
+    exact ⟨_,meth,normal_fits (instTy_fits (b:=t) valid scope),_,.atTy src exp ty,
+      Bool.and_eq_true_iff.mpr ⟨decide_eq_true rfl,ok⟩,Bool.and_eq_true_iff.mpr
+        ⟨Bool.and_eq_true_iff.mpr ⟨valid,scope⟩,fit⟩,rfl⟩
   | atMotive link exp motive arity body scope =>
     simp [mixedGrades] at le
-    rw [ret] at ok
-    rw [← ret_motive nf le]
-    exact ⟨_,.atMotive src link exp motive,
+    obtain ⟨t,rfl,arity',meth⟩ := track_motive relation nf le arity _
+    exact ⟨_,meth,normal_fits (instMotive_fits arity' valid scope),_,.atMotive src link exp motive,
       Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
-        ⟨decide_eq_true rfl,ret_arity arity (arity_weakenMotive r _) n⟩,ok⟩,
-      Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
-        ⟨ret_fit body (weakenMotive_fits hr),scope⟩,fit⟩,rfl⟩
+        ⟨decide_eq_true rfl,arity'⟩,ok⟩,Bool.and_eq_true_iff.mpr
+          ⟨Bool.and_eq_true_iff.mpr ⟨valid,scope⟩,fit⟩,rfl⟩
 
 private theorem Edge.prepend (edge : Edge g Γ a x b charge) {w : Flow}
     (same : run w = run (.seq u v)) :
@@ -286,23 +360,26 @@ private theorem Edge.prepend (edge : Edge g Γ a x b charge) {w : Flow}
     funext r
     simp [run,same,Option.bind_assoc]
 
--- Every step consumes one declared field. Specializing the suffix can
--- create further arrows, but only this prefix belongs to the constructor.
-theorem Spine.replay (sp : Spine g Γ slot xs t u) (init : Γ.lookup slot = some c)
-    (nf : normal r = r) (hr : Γ.fits r) (le : xs.length + n ≤ (mixedGrades c).length)
-    (head : Typed g Γ f (ret (xs.length + n) c r) v) :
-    ∃ w, Typed g Γ (apps f xs) (ret n t r) w ∧ run w = run (.seq v u) := by
+-- Every edge reuses the checked operand and grade. The branch relation
+-- identifies the final result only once the constructor is saturated.
+theorem Spine.replay (sp : Spine g Γ slot xs t u) (init : Γ.lookup slot = some (normal c))
+    (nf : normal r = r) (le : xs.length+n ≤ (mixedGrades (normal c)).length)
+    (method : Method (xs.length+n) (normal c) h s r)
+    (valid : Γ.fits h) (head : Typed g Γ f h v) :
+    ∃ d w, Method n t d s r ∧ Γ.fits d ∧ Typed g Γ (apps f xs) d w ∧ run w = run (.seq v u) := by
   induction sp generalizing n with
   | start hit =>
     obtain rfl := Option.some.inj (hit.symm.trans init)
-    exact ⟨v,by simpa [apps] using head,by funext r; simp [run]⟩
+    exact ⟨h,v,by simpa using method,valid,by simpa [apps] using head,by funext r; simp [run]⟩
   | push prev edge ih =>
     rw [apps,List.foldl_append,List.foldl_cons,List.foldl_nil]
     simp only [List.length_append,List.length_singleton,Nat.add_right_comm _ 1 n,
-      Nat.add_assoc] at head le
+      Nat.add_assoc] at method le
     have depth := prev.depth init
-    obtain ⟨_,read,flow⟩ := ih le head
-    exact ⟨_,edge.replay nf hr (by omega) read,edge.prepend flow⟩
+    obtain ⟨_,_,relation,fit,read,flow⟩ := ih le method
+    obtain ⟨_,next,closed,out⟩ :=
+      edge.replay nf ((prev.push edge).normalized init) (by omega) relation fit read
+    exact ⟨_,_,next,closed,out,edge.prepend flow⟩
 
 #print axioms from_graph
 #print axioms Spine.replay

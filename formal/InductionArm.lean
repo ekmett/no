@@ -97,7 +97,7 @@ def methodScope (n : Nat) : Roles := .proof :: (List.replicate n .index ++ [.mot
 
 variable {count : Nat}
 
-private theorem motive_read {x y : List Ix} (ix : x.mapM (readIx ks) = some y) :
+theorem motive_read {x y : List Ix} (ix : x.mapM (readIx ks) = some y) :
     resolve (ks ++ methodScope count) (.motive (count+1+ks.length) x) .nil =
       some (.motive (ks.count .motive) y) := by
   let fields : Roles := ks ++ .proof :: List.replicate count .index
@@ -115,6 +115,53 @@ theorem implication {dom body q named}
       ∃ t, resolve (.proof :: ks) body .nil = some t ∧ .arr q b t = a := by
   simp [resolve,guard,Option.bind_eq_some_iff] at ok
   exact ok.2
+
+theorem table_not_nat {d : DataBlock} {m head first rest}
+    (arms : (d.ctors.map Prod.snd).mapM (projectedArm m head (d.params.length+1) []) = some (first::rest)) :
+    tupleForm first rest ≠ .atom 0 := by
+  cases rest with
+  | cons => simp [tupleForm]
+  | nil =>
+    obtain ⟨c,cs,rows,_⟩ := d.shape
+    rw [rows] at arms
+    obtain ⟨t,one,atF⟩ := mapped_slot arms (i:=0) (o:=c) rfl
+    have notNat : t ≠ .atom 0 := by
+      intro eq
+      rw [eq] at one
+      cases c <;> simp [projectedArm,projectedResult,Option.bind_eq_some_iff] at one
+      obtain ⟨x,_,branch⟩ := one
+      cases x <;> simp [Option.bind_eq_some_iff] at branch
+    cases atF
+    exact notNat
+
+theorem subject_nats (h : Form) (n : Nat) :
+    subject h (List.replicate n .nat) = (boundIndices n).foldl Form.natArg h := by
+  induction n generalizing h with
+  | zero => rfl
+  | succ n ih => simp [List.replicate_succ,subject,ih,boundIndices,List.range_succ]
+
+-- Crossing the two proof binders (subject and handler) leaves each
+-- natural argument in its original position in the motive.
+theorem projected_target {xs} (n : Nat)
+    (read : (boundIndices n).mapM (readIx (List.replicate n .index ++ [.motive])) = some xs) :
+    resolve (.proof :: methodScope n)
+      (.motive (n+2) ((List.range n).reverse.map fun i => Ix.var (i+2))) .nil =
+      some (.motive 0 xs) := by
+  let front : Roles := .proof :: .proof :: List.replicate n .index
+  have eq : .proof :: methodScope n = front ++ [.motive] := by simp [front,methodScope]
+  have len : n+2 = front.length := by simp [front]
+  have count : front.count .motive = 0 := by simp [front,List.count_replicate]
+  have first := ixs_push read .proof
+  simp only [reduceCtorEq,if_false] at first
+  have second := ixs_push first .proof
+  have args : ((List.range n).reverse.map fun i => Ix.var (i+2)) =
+      ((boundIndices n).map shift).map shift := by simp [boundIndices,List.map_map,shift,replace,
+        Function.comp_def]
+  change (((boundIndices n).map shift).map shift).mapM (readIx (.proof :: methodScope n)) =
+    some xs at second
+  rw [eq] at second ⊢
+  simp at second
+  simp [resolve,guard,len,count,args,second]
 
 private theorem apply_hypotheses {x y : List Ix}
     (motive : μ (ks.count .motive) = P) (ready : Ready ks P ρ hs)

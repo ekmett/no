@@ -90,7 +90,7 @@ private theorem core_grades {args t} (f : Form) (ok : f.raw.bind (Explicit.readT
     rfl
   | _ => simp [Form.raw] at hr
 
-private theorem ix_grades {ks t xs} (f : Form)
+theorem ix_grades {ks t xs} (f : Form)
     (ok : IndexEvents.resolve ks f xs = some t) :
     grades f = mixedGrades t ∧ (xs ≠ .nil → mixedGrades t = []) := by
   induction f generalizing ks xs t with
@@ -145,15 +145,18 @@ inductive Reading (h : Header) (g : Graph) (k : Nat) : List Grade → Flow → P
 
 variable {h : Header} {g : Graph} {dag : String} {k i j slot : Nat} {qs : List Grade} {u : Flow}
 
-theorem mixed_read {s name form} (ok : IndexEvents.model h g = some s)
-    (slotAt : h.objects[slot]? = some (name,form)) :
+theorem profile_read {s name form} (ok : IndexEvents.model h g = some s)
+    (slotAt : (h.objects ++ h.extra g)[slot]? = some (name,form)) :
     ∃ b, IndexEvents.readTy [] form = some b ∧ s.globals[slot]? = some (Index.normal b) := by
   simp [IndexEvents.model,IndexEvents.profile,Option.bind_eq_some_iff,-List.mapM_append] at ok
   obtain ⟨ts,_,⟨done,_⟩,rfl⟩ := ok
-  have slotHit : (h.objects ++ h.extra g)[slot]? = some (name,form) :=
-    (List.getElem?_append_left (List.getElem?_eq_some_iff.mp slotAt).choose).trans slotAt
-  obtain ⟨_,read,hit⟩ := mapped_slot done slotHit
+  obtain ⟨_,read,hit⟩ := mapped_slot done slotAt
   exact ⟨_,read,by simp [IndexEvents.Statement.globals,hit]⟩
+
+theorem mixed_read {s name form} (ok : IndexEvents.model h g = some s)
+    (slotAt : h.objects[slot]? = some (name,form)) :
+    ∃ b, IndexEvents.readTy [] form = some b ∧ s.globals[slot]? = some (Index.normal b) :=
+  profile_read ok ((List.getElem?_append_left (List.getElem?_eq_some_iff.mp slotAt).choose).trans slotAt)
 
 theorem mixed_slot {s name form t} (ok : IndexEvents.model h g = some s)
     (slotAt : h.objects[slot]? = some (name,form)) (hit : s.globals[slot]? = some t) :

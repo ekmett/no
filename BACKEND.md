@@ -292,7 +292,11 @@ With no indices, `token_ind (s => token)` takes just the subject lambda.
 The same rule covers any number of natural indices within the graph
 and event bounds. Motives that use the subject and families with type
 parameters remain outside this fragment. Event acceptance checks typing
-and resource use. It gives no equation for evaluating a case or induction.
+and resource use. For an exposed constructor, a separate
+[step theorem](formal/ProjectedOpen.lean) types the immediate result
+of `_caseDep` with the same linear usage. It selects the registered
+handler and passes the original fields to it. The corresponding step
+for recursive induction remains open.
 
 ### Erased motives
 

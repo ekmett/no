@@ -726,6 +726,28 @@ also checks a second link. The tests include a projected inline handler
 whose immediate output cannot be annotated independently and a motive
 replacement that agrees at the chosen index but changes the operand.
 
+[ProjectedStep.lean](ProjectedStep.lean) follows the demanded occurrence
+of a dependent case in the same contexts. It checks the exact slot
+of the generated operator and the constructor of its family.
+[ProjectedOpen.lean](ProjectedOpen.lean) adds that declaration to the
+ordinary registry at its fresh slot and proves that every earlier
+rule survives. A successful input link now supplies both a directed
+reduction after index conversion and a typed result with the same
+linear residual. Replayed rows alone also suffice for typing via
+`witnessed_under`.
+
+[CaseProjectedHead.lean](CaseProjectedHead.lean) assigns the selected
+handler the constructor's fields followed by the motive at its result
+indices. [CaseTrack.lean](CaseTrack.lean) maintains that correspondence
+as the operand spine is replayed. [IndexApply.lean](IndexApply.lean)
+proves that substitution through the motive's formal parameters agrees
+with substitution after applying it. Once the constructor fields run
+out, the subject and method determine the same result. A test exchanges
+two arguments of a binary motive used only on the diagonal. Both terms
+typecheck, but only the original operand agrees with the immediate
+Rust step. Recursive induction still requires constructing and typing
+the additional calls supplied as induction hypotheses.
+
 From the repository root, run the comparison with
 
 ```sh
@@ -2198,6 +2220,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
 | [No.EventText.Header.demanded_iff](CaseDemand.lean) | The syntactic head path identifies exactly the exposed cases beneath applications, projections and sum eliminations. | [Observed demand](../tests/bench/method.rs) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
+| [No.EventText.linked_projected and observed_projected](ProjectedOpen.lean) | A demanded dependent case selects the actual registered method and preserves typing and resource use at its immediate result. | [Dependent case comparisons](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

@@ -42,6 +42,7 @@ struct Step {
     immediate: Id,
     head: Id,
     contextual: bool,
+    projected: bool,
 }
 
 // Opening a lambda is a test operation. Weak-head evaluation of the
@@ -54,15 +55,18 @@ fn step(k: &mut Kernel, t: Id) -> Result<Step, String> {
             immediate: k.push(Lam(name, inside.immediate)),
             head: k.push(Lam(name, inside.head)),
             contextual: true,
+            projected: inside.projected,
         });
     }
     k.observed_case = None;
     let head = k.whnf(t)?;
     let (redex, result) = k.observed_case.take().ok_or("no demanded case")?;
+    let operator = spine(k, redex).0;
     Ok(Step {
         immediate: plug(k, t, redex, result)?,
         head,
         contextual: t != redex,
+        projected: k.constructors.values().any(|c| c.cases[1] == operator),
     })
 }
 
@@ -101,6 +105,13 @@ fn probe(
         }
         (true, _) => events::run(&modules, &source, &after, None, BUDGET)?,
         _ => "root\n".to_owned(),
+    };
+    // Where the result can be annotated, Rust checks it above. The
+    // projected comparison in Lean takes only the original opening.
+    let output = if step.projected {
+        "projected\n"
+    } else {
+        &output_rows
     };
     let answer = parser.witness(&mut k, "use", ty, &format!("use = {expected}."))?;
     let normal = k.normal(original, ty, true)?.term;
@@ -143,7 +154,7 @@ fn probe(
         assert_ne!(after, other);
         write!(
             input,
-            "{source}\n\n{before}\n{rows}\n{after}\n{other}\n{output_rows}\n"
+            "{source}\n\n{before}\n{rows}\n{after}\n{other}\n{output}\n"
         )
         .unwrap();
     }
@@ -151,7 +162,7 @@ fn probe(
 }
 
 #[test]
-#[ignore = "compare ordinary case steps with independent Lean graph judgments"]
+#[ignore = "compare ordinary and dependent case steps with independent Lean graph judgments"]
 fn case_steps() -> Result<(), String> {
     use Alternative::*;
 
@@ -347,6 +358,53 @@ fn case_steps() -> Result<(), String> {
         "n x h => snd (packet_case {p n -o (p n & p n)} {add n 1} (send n) h x)",
         "n x h => snd (fst h n x)",
         &[Witness("n x h => fst (fst h n x)")],
+    )?;
+    // Both open indices convert by folding their closed subexpressions.
+    // The selected arm must receive the original indices, the erased
+    // type and both linear fields in order. All alternatives replay.
+    let indexed = "p : nat -> nat -> type.
+        %data marker : type where mark : marker. %end.
+        %data parcel : nat -> nat -> type where
+            send : pi (0 i j : nat) (0 t : type). t -o t -o parcel (add i 2) (mul j 3).
+            save : pi (0 i j : nat) (0 t : type). t -o t -o parcel (add i 2) (mul j 3).
+        %end.";
+    let arm = "pi (0 i j : nat) (0 t : type). t -o t -o p (add i 2) (mul j 3)";
+    probe(
+        &mut input,
+        indexed,
+        &format!(
+            "pi (0 a : type) (0 n m : nat). a -o a -o (({arm}) & ({arm})) -o p (add n 2) (mul m 3)"
+        ),
+        "a n m x y h => parcel_caseDep (i j ignored => p i j)
+            {add n (add 1 1)} {mul m (add 1 2)} (save n m a x y) h",
+        "a n m x y h => snd h n m a x y",
+        &[
+            Witness("a n m x y h => fst h n m a x y"),
+            Witness("a n m x y h => snd h n m a y x"),
+        ],
+    )?;
+    // The unary result motive captures a binary family. A field
+    // specializes another binary motive on the diagonal, so swapping
+    // its parameters preserves the result and uses but changes the term.
+    probe(
+        &mut input,
+        "%data tagged : nat -> type where
+            tag : pi (0 i : nat) (0 p : nat -> nat -> type). p i i -o tagged i. %end.",
+        "pi (0 q : nat -> nat -> type) (0 n : nat). q n n -o
+            (pi (0 i : nat) (0 p : nat -> nat -> type). p i i -o (q i n & q i n)) -o q n n",
+        "q n x h => fst (tagged_caseDep (i b => q i n & q i n) {n} (tag n (u v => q u v) x) h)",
+        "q n x h => fst (h n (u v => q u v) x)",
+        &[Witness("q n x h => fst (h n (u v => q v u) x)")],
+    )?;
+    // A nullary motive still binds the erased subject. The projected
+    // inline handler has lost its annotation at the observed step.
+    probe(
+        &mut input,
+        "%data token : type where put : nat -o token. stop : token. %end.",
+        "nat -o nat",
+        "x => token_caseDep (ignored => nat) (put x) <u => u, 0>",
+        "x => x",
+        &[Normal],
     )?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))

@@ -1,4 +1,4 @@
-import CaseOpen
+import ProjectedOpen
 
 /- A batch contains the original source, both graphs produced by Rust,
    the original event rows and a second well-formed candidate graph.
@@ -42,6 +42,16 @@ example {source dag rows actual other}
   obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
   exact EventText.observed_under link seen
 
+example {source dag rows actual other}
+    (ok : compareMethod EventText.observesProjected source dag rows actual other = some ()) :
+    ∃ h g j r p rhs, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
+      EventProof.interpret h dag = some j ∧ j.valid ∧ EventText.readGraph h actual = some r ∧
+      r.expand 256 r.root = some rhs ∧ EventText.ProjectedUnder h g p rhs ∧
+      EventText.TypedReduct g j rhs := by
+  simp [compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
+  exact EventText.observed_projected link seen
+
 private def compareUnder (source dag rows actual other output : String) : Option Unit := do
   compareMethod EventText.observesUnder source dag rows actual other
   checkRows source actual output
@@ -71,7 +81,9 @@ def main : IO Unit := do
         compareMethod EventText.observes src dag rows actual other
       else if output = "under" then
         compareMethod EventText.observesUnder src dag rows actual other
+      else if output = "projected" then
+        compareMethod EventText.observesProjected src dag rows actual other
       else compareUnder src dag rows actual other (output ++ "\n")
     if comparison.isNone then
       throw (IO.userError s!"case reduction disagreed in batch {i}")
-  IO.println s!"Checked {batches.length / 6} ordinary case outputs and alternatives"
+  IO.println s!"Checked {batches.length / 6} case outputs and alternatives"

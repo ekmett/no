@@ -170,7 +170,7 @@ private theorem in_apps {j h xs} :
     rw [ih]
     simp [refs,or_assoc]
 
-private theorem actual_slot {d : DataBlock} {i c} (slot : d.family.ctors[i]? = some c) :
+theorem actual_slot {d : DataBlock} {i c} (slot : d.family.ctors[i]? = some c) :
     ∃ name ty, d.ctors[i]? = some (name,ty) ∧ c = (objectKey (d.first+i),ty.dataRaw) := by
   simp only [DataBlock.family,dataFamily,List.getElem?_map,List.getElem?_zipIdx] at slot
   cases e : d.ctors[i]? with
