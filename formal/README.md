@@ -869,7 +869,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build MethodSelection)
+(cd formal && lake --wfail build CaseResume)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -1050,8 +1050,34 @@ infer the type of an isolated result after it has lost annotations.
 
 The observed step substitutes the original raw motive, including
 its binders, into the selected arm. Further normalization of that
-motive and reaching constructors through beta or unfolding remain
-separate questions.
+motive remains a separate question.
+
+### Resuming a waiting case
+
+An inner handler can expose a fresh application in the subject of
+an outer case. Suppose its selected arm is `f y => f y` and the
+constructor fields are `u => left (join x u)` and `w`. Substitution
+gives `(u => left (join x u)) w`. One more beta step reaches
+`left (join x w)`. Exchanging the two linear variables preserves
+usage and type but changes the reached constructor field.
+
+[Scrutinee.lean](Scrutinee.lean) retains the method, reached call
+and ordered frames at the demanded occurrence. `Graph.focus_iff`
+characterizes that occurrence under the original lambda prefix.
+[CaseResume.lean](CaseResume.lean) compares the dispatch, selected
+arm and substitutions at that one position. The next graph must
+expose the waiting outer case at the same prefix, with exactly its
+subject and handler frames removed from the inner path. The comparison
+checks the reached call before the outer case dispatches.
+
+`observed_resume` reconstructs the indexed evidence and the original
+resource run from the input link. The reached graph supplies syntax
+only. The intermediate application can lack the standalone annotations
+required for a fresh event table. Its erased arguments can also lack
+graph addresses, so the observer uses only result shapes independent
+of those arguments. An opaque natural such as `op x` still blocks a
+substitution that needs an arithmetic reading. Longer beta sequences
+and unfolding remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -3661,6 +3687,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
 | [No.EventText.MixedReduct.CheckedView.shape_ok and object_role](ObjectField.lean) | A known object shape excludes natural results. [Checked arguments](ShapeArgument.lean) determine dependent result shapes at the original applications. | [Field and projection probes](../tests/bench/method.rs) |
 | [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes recognized natural, object and [erased type and motive fields](ParameterMethod.lean) and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
+| [No.EventText.observed_resume](CaseResume.lean) | One application exposed by an indexed handler reaches the waiting constructor under the same caller frames, goal and resource run. | [Nested cases](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

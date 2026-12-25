@@ -13,18 +13,24 @@ open Kernel (Grade)
 variable {h : Header} {dag : String} {g : Graph} {ks : Roles} {Γ : Context}
   {t body : Raw} {x v : Ix} {e : Proof} {q : Grade} {a b : Ty}
 
-private theorem Evidence.full {allow} (rep : Evidence g ks t e allow)
+def quotedNatural : Proof → Option Ix
+  | .natural v => some v
+  | .convert _ t => quotedNatural t
+  | _ => none
+
+private theorem View.full (rep : View ks t e)
     (prim : (spine t).1 = .add ∨ (spine t).1 = .mul) :
     2 ≤ (spine t).2.length := by
   induction rep with
-  | source exp => exact Graph.no_partial exp prim
-  | app _ _ ih | atNat _ _ _ ih | derived _ _ ih | atTy _ _ _ ih | atMotive _ _ _ _ ih =>
+  | @natural _ raw _ _ => cases raw <;> simp [indexRaw,spine] at *
+  | convert _ ih => exact ih prim
+  | app _ _ ih _ | atNat _ _ _ ih | atTy _ _ ih | atMotive _ _ ih =>
     have before := ih prim
     simp only [spine,List.length_append,List.length_singleton]
     omega
   | _ => simp [spine] at prim
 
-private theorem Evidence.no_primitive {op z} (rep : Evidence g ks (.app op z) e)
+private theorem View.no_primitive {op z} (rep : View ks (.app op z) e)
     (prim : op = .add ∨ op = .mul) : False := by
   rcases prim with rfl|rfl
   · exact (Nat.not_succ_le_self 1) (rep.full (.inl rfl))
@@ -34,33 +40,35 @@ private theorem index_inj {x y} (same : indexRaw x = indexRaw y) : x = y := by
   have parse (x : Ix) : parseIndex (indexRaw x) = some x := parseIndex_iff.mpr rfl
   exact Option.some.inj ((parse x).symm.trans (same ▸ parse y))
 
-private theorem Evidence.indexProof (graph : readGraph h dag = some g)
-    (src : Evidence g ks (indexRaw x) e) (read : readIx ks x = some v) : e = .natural v := by
+-- A derived operand may retain checked conversions around its
+-- natural proof. The written arithmetic still has a unique reading.
+theorem View.quoted (src : View ks (indexRaw x) e) (read : readIx ks x = some v) :
+    quotedNatural e = some v := by
   generalize eq : indexRaw x = z at src
-  cases src
-  case source exp actual =>
-    subst z
-    cases actual
-    case natural arg =>
-      obtain ⟨a,eq,got⟩ := argument_read graph exp arg
-      obtain rfl := index_inj eq
-      rw [got] at read
-      cases read
-      rfl
-    case var proof code =>
-      obtain ⟨_,rfl,slot⟩ := Graph.index_node exp code
-      cases slot
-      simp [readIx,guard,proof,Option.bind_eq_some_iff] at read
-    all_goals
-      have h := Graph.index_node exp (by assumption)
-      obtain ⟨_,_,bad⟩ := h
-      contradiction
+  induction src
+  case convert ih => exact ih read eq
+  case natural actual =>
+    obtain rfl := index_inj eq
+    exact actual.symm.trans read
+  case localVar hit =>
+    cases x <;> simp [indexRaw] at eq
+    cases eq
+    simp [readIx,guard,hit,Option.bind_eq_some_iff] at read
   all_goals cases x <;> simp [indexRaw] at eq
   all_goals
     obtain ⟨rfl,_⟩ := eq
     first
-    | exact (Evidence.no_primitive (op:=.add) (by assumption) (.inl rfl)).elim
-    | exact (Evidence.no_primitive (op:=.mul) (by assumption) (.inr rfl)).elim
+    | exact (View.no_primitive (op:=.add) (by assumption) (.inl rfl)).elim
+    | exact (View.no_primitive (op:=.mul) (by assumption) (.inr rfl)).elim
+
+private theorem Evidence.indexProof (graph : readGraph h dag = some g)
+    (src : Evidence g ks (indexRaw x) e) (read : readIx ks x = some v) : e = .natural v := by
+  have hit := (src.view graph).quoted read
+  cases e <;> simp [quotedNatural] at hit
+  · rw [hit]
+  · generalize operand : indexRaw x = t at src
+    cases src
+    case source actual => cases actual
 
 -- The body was checked before the field was substituted. Keeping
 -- the original syntax on both sides of this equation matters under
@@ -148,7 +156,7 @@ private def next (v : Ix) (tag : Option Ty) : Proof → Option Proof
   | .convert a p => consume v a p
   | _ => none
 
-private def Target (ks : Roles) (v : Ix) (b goal : Ty) : Option Ty → Prop
+def Target (ks : Roles) (v : Ix) (b goal : Ty) : Option Ty → Prop
   | none => b = weaken goal
   | some a => a = b ∧ goal = normal (inst b v) ∧
       b.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index+1)
@@ -163,7 +171,7 @@ private theorem Target.same {goal tag} (t : Target ks v b goal tag) :
     obtain ⟨_,rfl,_⟩ := t
     rw [normal_idem]
 
-private theorem next_valid {objects grades} {goal tag}
+theorem next_valid {objects grades} {goal tag}
     (read : readIx ks x = some v) (view : View ks (.lam body) e)
     (ok : Index.check objects (.pi q b) e)
     (fit : e.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index))
@@ -222,7 +230,7 @@ private theorem continueAt {objects : List Ty} {grades w act f goal tag}
 
 -- Keep the role carried by the actual application evidence. An object
 -- application at natural domain has a nondependent arrow result.
-private def appendIndex (act : Proof → Option Proof) (v : Ix) : Proof → Option Proof
+def appendIndex (act : Proof → Option Proof) (v : Ix) : Proof → Option Proof
   | .app _ _ f _ => (act f).bind (next v none)
   | .atNat _ b f _ => (act f).bind (next v (some b))
   | _ => none
@@ -318,7 +326,7 @@ private def substituteObject (d : Ty) (arg : Proof) : Proof → Option Proof
   | .convert a p => objectThrough d arg a p
   | _ => none
 
-private theorem object_valid {objects grades} {d goal : Ty} {arg : Proof}
+theorem object_valid {objects grades} {d goal : Ty} {arg : Proof}
     (notNat : d ≠ .base .nat) (view : View ks (.lam body) e) (input : View ks t arg)
     (ok : Index.check objects (.arr q d goal) e) (supplied : Index.check objects d arg)
     (fit : Fit ks e) (argFit : Fit ks arg) (dom : ScopedTy ks d) :
@@ -338,7 +346,7 @@ private theorem object_valid {objects grades} {d goal : Ty} {arg : Proof}
       Proof.supply_fits (e:=p) fit argFit 0,Proof.supply_flow grades _ _ arg⟩
   | _ => contradiction
 
-private def appendObject (act : Proof → Option Proof) : Proof → Option Proof
+def appendObject (act : Proof → Option Proof) : Proof → Option Proof
   | .app _ a f arg => (act f).bind (substituteObject a arg)
   | _ => none
 
@@ -481,12 +489,30 @@ theorem consume_inputs {xs vs}
     intro objects grades goal p slots rep ok fit
     exact append_field (grades:=grades) graph hit hot (ih (.lam body)) slots rep ok fit
 
-private theorem active {body arg : Raw} (xs : List Raw)
+theorem active {body arg : Raw} (xs : List Raw)
     (start : ¬ MethodStep.inert false body) :
     ¬ MethodStep.inert true (Eliminators.apps body (arg::xs)) := by
   induction xs generalizing body arg with
   | nil => exact fun h => start h.1
   | cons x _ ih => exact ih (body:=.app body arg) (arg:=x) (fun h => start h.1)
+
+theorem verified_action {n fs goal objects x y act}
+    (graph : readGraph h dag = some g)
+    (roles : bodyLayout n (layout objects) goal = some env)
+    (hot : ¬ MethodStep.inert true x) (step : Action g env x y act)
+    (src : Represents g (closeLams n (Demand.plug fs x)) e)
+    (ok : Index.verify objects goal e) :
+    ∃ u, applyIn act n fs e = some u ∧
+      View [] (closeLams n (Demand.plug fs y)) u ∧ Index.verify objects goal u ∧
+      run (u.flow (Index.signature objects)) = run (e.flow (Index.signature objects)) := by
+  simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨scope,fits⟩,typed⟩,used⟩ := ok
+  obtain ⟨u,whereAt,view,valid,fit,sim⟩ :=
+    lift_action (gs:=Index.signature objects) graph rfl roles hot step
+      src typed fits
+  refine ⟨u,whereAt,view,?_,sim.run_eq used⟩
+  simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq]
+  exact ⟨⟨⟨scope,fit⟩,valid⟩,sim used⟩
 
 theorem verified_inputs {n fs goal objects xs vs}
     (graph : readGraph h dag = some g)
@@ -499,19 +525,14 @@ theorem verified_inputs {n fs goal objects xs vs}
       View [] (closeLams n (Demand.plug fs (instantiate xs.reverse 0 body))) u ∧
       Index.verify objects goal u ∧
       run (u.flow (Index.signature objects)) = run (e.flow (Index.signature objects)) := by
-  simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq] at ok
-  obtain ⟨⟨⟨scope,fits⟩,typed⟩,used⟩ := ok
   have hot : ¬ MethodStep.inert true (Eliminators.apps (closeLams xs.length body) xs) := by
     cases xs with
     | nil => contradiction
     | cons x xs => exact active xs (by simp [closeLams,MethodStep.inert])
-  obtain ⟨u,whereAt,view,valid,fit,sim⟩ :=
-    lift_action (gs:=Index.signature objects) graph rfl roles hot (consume_inputs graph read body)
-      src typed fits
-  refine ⟨u,whereAt,view,?_,sim.run_eq used⟩
-  simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq]
-  exact ⟨⟨⟨scope,fit⟩,valid⟩,sim used⟩
+  exact verified_action graph roles hot (consume_inputs graph read body) src ok
 
+#print axioms View.quoted
+#print axioms verified_action
 #print axioms append_object
 #print axioms classified
 #print axioms consume_inputs

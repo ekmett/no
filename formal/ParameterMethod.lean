@@ -188,7 +188,7 @@ private theorem specialize_body {objects grades a b t w} {k : ErasedKind}
   rw [specializeBody,Proof.adapt_flow]
   exact Proof.specialize_flow s t e [] grades k
 
-private theorem specialize_at {objects grades a source b w} {k : ErasedKind}
+theorem specialize_at {objects grades a source b w} {k : ErasedKind}
     (read : Binder ks body e) (ok : Index.check objects source e)
     (fit : Fit ks e) (scope : ScopedTy ks source)
     (arg : FamilyFits ks w a) (eq : normal source = quant w k (normal b)) :

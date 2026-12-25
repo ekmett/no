@@ -229,9 +229,13 @@ result shapes of lexical and global slots.
 type or motive from its original graph and applies it at the
 [declared number of indices](formal/ParameterLaws.lean). [Result shapes](formal/MethodShape.lean) use the
 [actual type or motive argument](formal/ShapeArgument.lean) when
-a result depends on an earlier parameter. Follow intervening beta
-steps and unfolding, support subject-dependent motives and mixed
-type and natural telescopes, and prove evaluator refinement.
+a result depends on an earlier parameter.
+[Resuming a waiting case](formal/CaseResume.lean) contracts one
+application exposed by field substitution in an indexed handler.
+The original link checks the constructor reached by the outer
+case. Follow longer reduction chains and unfolding, support
+subject-dependent motives and mixed type and natural telescopes,
+and prove evaluator refinement.
 
 The [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).

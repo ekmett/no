@@ -169,6 +169,7 @@ roots = [
   "ParameterMethod",
   "MixedMethod",
   "MethodSelection",
+  "CaseResume",
   "UseCount",
   "EventTyping",
   "IndexTyping",

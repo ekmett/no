@@ -20,6 +20,8 @@ enum Stage<'a> {
     Neutral,
     Opaque,
     Beta,
+    Resume,
+    Stalled,
     Prefix(usize),
     Pending,
     Partial,
@@ -37,6 +39,8 @@ impl Stage<'_> {
             Self::Opaque => "opaque",
             Self::Beta | Self::Prefix(_) | Self::Pending => "beta",
             Self::Partial => "partial",
+            Self::Resume => "resume",
+            Self::Stalled => "stalled",
         }
     }
 }
@@ -154,7 +158,11 @@ impl Kernel {
 enum Progress {
     Fired,
     Chosen(Id),
-    Substituted { arm: Id, result: Id },
+    Substituted {
+        arm: Id,
+        result: Id,
+        resumed: Option<Id>,
+    },
 }
 
 struct Candidate {
@@ -173,9 +181,16 @@ impl Progress {
         match *self {
             Progress::Fired => (),
             Progress::Chosen(arm) => emit(arm)?,
-            Progress::Substituted { arm, result } => {
+            Progress::Substituted {
+                arm,
+                result,
+                resumed,
+            } => {
                 emit(arm)?;
                 emit(result)?;
+                if let Some(reached) = resumed {
+                    emit(reached)?;
+                }
             }
         }
         Ok(())
@@ -269,6 +284,34 @@ impl Observation {
         if stage == Stage::Pending {
             assert!(self.frames.iter().any(|f| matches!(f, Frame::Apply(_))));
         }
+        if matches!(stage, Stage::Resume | Stage::Stalled) {
+            // Stop immediately after the last visible binder. A function
+            // field can now be the redex demanded by an enclosing case.
+            let (&last, prior) = front.split_last().unwrap();
+            let prefix = apply(k, arm, prior);
+            let partial = k.whnf(prefix)?;
+            let Lam(_, tail) = k.node(partial) else {
+                return Err("expected the last method binder".into());
+            };
+            let body = k.subst(tail, last)?;
+            let App(focus, _) = k.node(body) else {
+                return Err("expected a newly supplied redex".into());
+            };
+            assert!(matches!(k.node(focus), Lam(..)));
+            assert!(k.observed_case.is_none());
+            let result = self.plug(k, body);
+            let next = trace_step(k, result, Stage::Demand)?;
+            let waiting = self.frames.iter().find_map(|frame| match *frame {
+                Frame::Subject(f, h) => Some((f, h)),
+                _ => None,
+            });
+            assert_eq!(waiting, Some((next.site.prefix, next.site.handlers)));
+            return Ok(Progress::Substituted {
+                arm: chosen,
+                result,
+                resumed: Some(next.reached),
+            });
+        }
         let call = apply(k, arm, front);
         let beta = k.whnf(call)?;
         assert!(k.observed_case.is_none());
@@ -283,6 +326,7 @@ impl Observation {
         Ok(Progress::Substituted {
             arm: chosen,
             result: self.plug(k, result),
+            resumed: None,
         })
     }
 }
@@ -297,7 +341,8 @@ impl Trace {
             return Err("expected a substituted prefix".into());
         };
         assert!(n > 1);
-        let Progress::Substituted { arm, result } = self.site.follow(k, Stage::Prefix(n - 1))?
+        let Progress::Substituted { arm, result, .. } =
+            self.site.follow(k, Stage::Prefix(n - 1))?
         else {
             return Err("missing shortened substitution".into());
         };
@@ -401,8 +446,20 @@ fn probe(
     let normal = k.normal(original, ty, true)?.term;
     assert!(k.equal(original, answer)? && k.syntax_equal(raw, answer)?);
     assert!(k.syntax_equal(normal, answer)?);
-    if let Progress::Substituted { result, .. } = trace.step.progress {
+    if let Progress::Substituted {
+        result, resumed, ..
+    } = trace.step.progress
+    {
         let emitted = graph(&mut k, ty, result)?;
+        if let Some(reached) = resumed {
+            // A newly exposed lambda needs the input annotation. Once
+            // the constructor is visible, the reached call replays alone.
+            assert!(claim.replay(&emitted).is_err());
+            let call = graph(&mut k, ty, reached)?;
+            assert_ne!(call, emitted);
+            assert_eq!(claim.replay(&call)?, 1);
+            assert!(k.equal(reached, answer)?);
+        }
         if stage == Stage::Beta {
             assert_eq!(emitted, graph(&mut k, ty, answer)?);
             assert_eq!(claim.replay(&emitted)?, 1);
@@ -1316,6 +1373,133 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
     Ok(())
 }
 
+// The selected method substitutes a higher-order field. Only when the
+// enclosing case demands that function's result is a constructor visible.
+fn resume_cases(input: &mut Batch) -> Result<(), String> {
+    use Alternative::Handler;
+    let signature = "a : type. l : a -o a. r : a -o a.
+       %data box : type where left : a -o box. right : a -o box. %end.
+       %data call : type where
+          invoke : (a -o box) -o a -o call.
+          other : (a -o box) -o a -o call.
+       %end.";
+    let inner = |ctor: &str, side: &str| {
+        format!(
+            "(call_caseDep (q => box) ({ctor} (u => {side} u) x)
+        <f y => f y, f y => f (r y)>)"
+        )
+    };
+    let outer =
+        |ctor: &str, side: &str| format!("x => box_case {{a}} {} <l, r>", inner(ctor, side));
+    probe(
+        input,
+        signature,
+        "a -o a",
+        &outer("invoke", "left"),
+        "x => l x",
+        Stage::Resume,
+        &[
+            Handler(&outer("invoke", "right")),
+            Handler(&outer("other", "left")),
+            Handler(&format!(
+                "x => box_case {{a}} {} <r,l>",
+                inner("invoke", "left")
+            )),
+        ],
+    )?;
+
+    // The supplied lambda captures an older linear argument. Exchanging
+    // that capture with the explicit field preserves the type and grades.
+    let open = |captured: &str, field: &str| {
+        format!(
+            "x w => box_case {{a}} (call_caseDep (q => box)
+         (invoke (u => left (join {captured} u)) {field}) <f y => f y, f y => f (r y)>) <l,r>"
+        )
+    };
+    probe(
+        input,
+        &format!("{signature} join : a -o a -o a."),
+        "a -o a -o a",
+        &open("x", "w"),
+        "x w => l (join x w)",
+        Stage::Resume,
+        &[Handler(&open("w", "x"))],
+    )?;
+
+    // The projection blocks on a neutral result. The reached subject still
+    // changes, but the caller's pending side remains attached verbatim.
+    let projected = |proj: &str| {
+        format!(
+            "x => {proj} (box_case {{a & a}} {} h)",
+            inner("invoke", "left")
+        )
+    };
+    probe(
+        input,
+        &format!("{signature} h : (a -o (a & a)) & (a -o (a & a))."),
+        "a -o a",
+        &projected("fst"),
+        "x => fst (fst h x)",
+        Stage::Resume,
+        &[Handler(&projected("snd"))],
+    )?;
+
+    // The input field supplies a visible argument. After dispatch the
+    // same variable may be passed directly or under an opaque operation.
+    // The latter lacks explicit natural syntax but still runs in LF.
+    for (stage, domain, param, argument, result) in [
+        (Stage::Resume, "nat -o ", "1 x : nat", "y", "x"),
+        (Stage::Stalled, "nat -o ", "1 x : nat", "(op y)", "(op x)"),
+        (
+            Stage::Resume,
+            "pi (0 i : nat). ",
+            "0 x : nat",
+            "(add y 1)",
+            "(add x 1)",
+        ),
+        (Stage::Resume, "pi (0 t : type). ", "0 x : type", "y", "x"),
+    ] {
+        let call = |side: &str| {
+            format!(
+                "x => box_case {{a}} (call_caseDep (q => box)
+             (invoke (u => {side} u) x) <f y => f {argument}, blank>) <l,r>"
+            )
+        };
+        probe(
+            input,
+            &format!(
+                "a : type. op : nat -o nat. l : {domain}a. r : {domain}a.
+                %data box : type where left : {domain}box. right : {domain}box. %end.
+                blank : box.
+                %data call : type where invoke : ({domain}box) -o {domain}call. skip : call. %end."
+            ),
+            &format!("pi ({param}). a"),
+            &call("left"),
+            &format!("x => l {result}"),
+            stage,
+            &[Handler(&call("right"))],
+        )?;
+    }
+
+    // An arm with only one visible lambda does not supply a full Core prefix.
+    let short = |side: &str| {
+        format!(
+            "x => box_case {{a}} (call_case {{box}} (invoke (u => {side} u) x)
+         <f => f, f => f>) <l,r>"
+        )
+    };
+    probe(
+        input,
+        signature,
+        "a -o a",
+        &short("left"),
+        "x => l x",
+        Stage::Partial,
+        &[Handler(&short("right"))],
+    )?;
+    Ok(())
+}
+
 fn handlers(input: &mut Batch) -> Result<(), String> {
     use Alternative::{Handler, StopEarly};
     use Stage::{Beta, Neutral, Prefix};
@@ -1926,6 +2110,7 @@ fn case_steps() -> Result<(), String> {
     projection_paths(&mut input, token, open)?;
     constructor_paths(&mut input)?;
     handlers(&mut input)?;
+    resume_cases(&mut input)?;
     natural_handlers(&mut input)?;
     prefix_handlers(&mut input)?;
     object_handlers(&mut input)?;

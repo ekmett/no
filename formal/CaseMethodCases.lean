@@ -1,4 +1,4 @@
-import MethodSelection
+import CaseResume
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -259,10 +259,10 @@ private def comparison : Reader Nat := do
     return 0
   guard (0 < n)
   let h ← liftM (EventText.header src)
-  let negatives (observe : String → Bool) (more : Reader Unit := pure ()) : Reader Unit := do
+  let negatives (observe : String → Bool) (more : String → Reader Unit := fun _ => pure ()) : Reader Unit := do
     for _ in [:n] do
-      let _ ← reject h observe
-      more
+      let changed ← reject h observe
+      more changed
   match kind with
   | "root" | "under" =>
     let observe := if kind == "root" then EventText.observes else EventText.observesUnder
@@ -289,17 +289,29 @@ private def comparison : Reader Nat := do
     let actual ← graph
     let arm ← graph
     liftM (blockedArm (kind == "opaque") src dag rows actual arm)
-    negatives (EventText.observesDemand src dag dag) do
+    negatives (EventText.observesDemand src dag dag) fun _ => do
       let _ ← reject h (EventText.observesSelection src dag actual)
-  | "beta" =>
+  | "beta" | "resume" | "stalled" =>
     let actual ← graph
     let arm ← graph
     let result ← graph
     liftM (compareBeta src dag rows actual arm result)
-    negatives (EventText.observesDemand src dag dag) do
+    -- A blocked observer still gets the actual reached graph from Rust.
+    -- Require that it expands independently of the failed observation.
+    let reached ← if kind == "beta" then pure none else do
+      let next ← graph
+      let _ ← liftM (h.expandGraph next)
+      guard (EventText.observesResume src dag actual arm result next == (kind == "resume"))
+      pure (some next)
+    negatives (EventText.observesDemand src dag dag) fun changed => do
       let wrong ← reject h (EventText.observesSelection src dag actual)
-      let _ ← reject h (EventText.observesBeta src dag arm)
+      let other ← reject h (EventText.observesBeta src dag arm)
       guard (!EventText.observesBeta src dag wrong result)
+      if let some next := reached then
+        let _ ← reject h (EventText.observesResume src dag actual arm result)
+        guard (!EventText.observesResume src dag actual arm other next)
+        guard (!EventText.observesResume src dag actual wrong result next)
+        guard (!EventText.observesResume src dag changed arm result next)
   | _ => failure
   return n
 

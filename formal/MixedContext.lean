@@ -19,7 +19,7 @@ def bodyLayout : Nat → Layout → Ty → Option Layout
   | n+1,env,.allMotive _ b => bodyLayout n ⟨.motive::env.roles,env.slots⟩ b
   | _,_,_ => none
 
-private def frame (f : Demand) (act : Proof → Option Proof) : Proof → Option Proof :=
+def frame (f : Demand) (act : Proof → Option Proof) : Proof → Option Proof :=
   match f with
   | .arg _ => fun
     | .app q a p x => (act p).map fun t => .app q a t x
@@ -75,7 +75,7 @@ private theorem active (hot : ¬ MethodStep.inert true x) (f : Demand) :
   | proj => exact id
   | cases => exact hot
 
-private theorem beneath (hot : ¬ MethodStep.inert true x) (fs : List Demand) :
+theorem beneath (hot : ¬ MethodStep.inert true x) (fs : List Demand) :
     ¬ MethodStep.inert true (Demand.plug fs x) := by
   induction fs with
   | nil => exact hot
@@ -149,7 +149,7 @@ private theorem Action.wrap (graph : readGraph h dag = some g)
       · simp only [Scoped,Proof.fitsIn,Bool.and_eq_true]
         exact ⟨⟨⟨fit.1.1.1,scope⟩,fit.1.2⟩,fit.2⟩
 
-private theorem Action.frames (graph : readGraph h dag = some g)
+theorem Action.frames (graph : readGraph h dag = some g)
     (hot : ¬ MethodStep.inert true x) (step : Action g env x y act) (fs : List Demand) :
     Action g env (Demand.plug fs x) (Demand.plug fs y) (fs.foldr frame act) := by
   induction fs with

@@ -8,42 +8,50 @@ namespace No.EventText.MixedReduct
 open Index IndexEvents
 open Explicit (Raw)
 
-def inferShape (env : Layout) : Raw → Shape
+def shapeFrom (payload : Raw → Shape) (env : Layout) : Raw → Shape
   | .var i =>
     if env.roles[i]? = some .proof
     then env.slots[(env.roles.take i).count .proof]?.getD .unknown
     else .unknown
   | .atom n =>
     if n % 3 = 2 then env.slots[env.roles.count .proof + n/3]?.getD .unknown else .unknown
-  | .app f x => (inferShape env f).supply (argumentShape x)
-  | .pair a b => .both (inferShape env a) (inferShape env b)
-  | .proj side t => (inferShape env t).arm side
-  | .cases _ l r => Shape.merge (inferShape env l).result (inferShape env r).result
+  | .app f x => (shapeFrom payload env f).supply (payload x)
+  | .pair a b => .both (shapeFrom payload env a) (shapeFrom payload env b)
+  | .proj side t => (shapeFrom payload env t).arm side
+  | .cases _ l r => Shape.merge (shapeFrom payload env l).result (shapeFrom payload env r).result
   | .lam _ => .fn .unknown
   | .inj .. => .object
   | _ => .unknown
 
-private theorem shape_index {ks x v} (slots : List Shape) (read : readIx ks x = some v) :
-    inferShape ⟨ks,slots⟩ (indexRaw x) = .unknown := by
+def inferShape := shapeFrom argumentShape
+
+-- A derived term may no longer have graph addresses for its erased
+-- arguments. Keep exactly the components independent of their shapes.
+def stableShape := shapeFrom fun _ => .unknown
+
+private theorem shape_index {payload ks x v} (slots : List Shape) (read : readIx ks x = some v) :
+    shapeFrom payload ⟨ks,slots⟩ (indexRaw x) = .unknown := by
   cases x with
   | var i =>
     simp [readIx,guard,Option.bind_eq_some_iff] at read
-    simp [indexRaw,inferShape,read.1]
+    simp [indexRaw,shapeFrom,read.1]
   | _ => rfl
 
-theorem CheckedView.shape_ok {h dag g ks t e Γ a} (graph : readGraph h dag = some g)
-    (view : CheckedView g ks t e) (ok : Index.check Γ a e) :
-    (inferShape ⟨ks,Γ.map shape⟩ t).Approximates (shape a) := by
+theorem Readback.shape_ok {checked ks t e Γ a} (payload : Raw → Shape)
+    (typeOK : ∀ {ks x t}, TypePayload checked ks x t → (payload x).Approximates (shape t))
+    (motiveOK : ∀ {ks x k p}, MotivePayload checked ks x k p → (payload x).Approximates (shape p))
+    (view : Readback checked ks t e) (ok : Index.check Γ a e) :
+    (shapeFrom payload ⟨ks,Γ.map shape⟩ t).Approximates (shape a) := by
   induction view generalizing Γ a with
   | localVar hit =>
     simp [Index.check] at ok
-    simp [inferShape,hit,ok]
+    simp [shapeFrom,hit,ok]
     exact Shape.exact_shape _
   | @global _ i =>
     simp [Index.check] at ok
     have tag : objectKey i % 3 = 2 := by unfold objectKey; omega
     have key : objectKey i / 3 = i := by unfold objectKey; omega
-    simp [inferShape,tag,key,ok]
+    simp [shapeFrom,tag,key,ok]
     exact Shape.exact_shape _
   | natural read =>
     rw [shape_index _ read]
@@ -62,15 +70,13 @@ theorem CheckedView.shape_ok {h dag g ks t e Γ a} (graph : readGraph h dag = so
     rw [shape_normal,shape_inst]
     exact Shape.supply_fn (fn c) _
   | atTy _ payload fn =>
-    obtain ⟨_,_,exp,arg⟩ := payload
     simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at ok
-    rw [ok.1,shape_normal,shape_type,inferShape,type_argument_shape graph exp arg]
-    exact Shape.supply_all (fn ok.2) (Shape.exact_shape _)
+    rw [ok.1,shape_normal,shape_type,shapeFrom]
+    exact Shape.supply_all (fn ok.2) (typeOK payload)
   | atMotive _ payload fn =>
-    obtain ⟨_,_,_,exp,arg⟩ := payload
     simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at ok
-    rw [ok.1.1,shape_normal,shape_family,inferShape,motive_argument_shape graph exp arg]
-    exact Shape.supply_all (fn ok.2) (Shape.exact_shape _)
+    rw [ok.1.1,shape_normal,shape_family,shapeFrom]
+    exact Shape.supply_all (fn ok.2) (motiveOK payload)
   | pair _ _ left right =>
     cases a <;> simp [Index.check] at ok
     exact .both (left ok.1) (right ok.2)
@@ -95,6 +101,22 @@ theorem CheckedView.shape_ok {h dag g ks t e Γ a} (graph : readGraph h dag = so
     rw [← shape_normal,← ok.1,shape_normal]
     exact ih ok.2
 
+theorem CheckedView.shape_ok {h dag g ks t e Γ a} (graph : readGraph h dag = some g)
+    (view : CheckedView g ks t e) (ok : Index.check Γ a e) :
+    (inferShape ⟨ks,Γ.map shape⟩ t).Approximates (shape a) := by
+  refine Readback.shape_ok argumentShape ?_ ?_ view ok
+  · rintro _ _ _ ⟨_,_,exp,arg⟩
+    rw [type_argument_shape graph exp arg]
+    exact Shape.exact_shape _
+  · rintro _ _ _ _ ⟨_,_,_,exp,arg⟩
+    rw [motive_argument_shape graph exp arg]
+    exact Shape.exact_shape _
+
+theorem View.stable {ks t e Γ a} (view : View ks t e) (ok : Index.check Γ a e) :
+    (stableShape ⟨ks,Γ.map shape⟩ t).Approximates (shape a) :=
+  Readback.shape_ok _ (fun _ => .unknown) (fun _ => .unknown) view ok
+
+#print axioms View.stable
 #print axioms CheckedView.shape_ok
 
 -- A type can begin with a type variable or a motive. A lambda
@@ -267,6 +289,7 @@ theorem object_role {env x} (yes : eligible env x) : ObjectRole env x := by
   · rintro header dag graph Γ u read rfl view ok
     exact Shape.excludes_nat (CheckedView.shape_ok read view ok) yes.2 rfl
   · rintro _ _ rfl read
+    unfold inferShape at yes
     rw [shape_index _ read] at yes
     exact Bool.noConfusion yes.2
   · intro _ _ _ _ _ _ graph exp ty

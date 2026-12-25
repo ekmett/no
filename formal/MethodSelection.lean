@@ -165,12 +165,12 @@ def fieldLayout (h : Header) (g : Graph) : Option (Option MixedReduct.Layout) :=
     return some (← MixedReduct.bodyLayout (outerDepth before) (MixedReduct.layout s.globals) s.goal)
   else return none
 
-private def LayoutAt (n : Nat) (scope : Option MixedReduct.Layout) : EventProof.Judgment → Prop
+def LayoutAt (n : Nat) (scope : Option MixedReduct.Layout) : EventProof.Judgment → Prop
   | .core .. => scope = none
   | .indexed (s:=s) _ _ =>
       ∃ env, scope = some env ∧ MixedReduct.bodyLayout n (MixedReduct.layout s.globals) s.goal = some env
 
-private theorem layout_at {scope n raw} (graph : readGraph h dag = some g)
+theorem layout_at {scope n raw} (graph : readGraph h dag = some g)
     (built : EventProof.interpret h dag = some j) (roles : fieldLayout h g = some scope)
     (expanded : g.expand 256 g.root = some (closeLams n raw))
     (stop : ∀ a, raw ≠ Raw.lam a) : LayoutAt n scope j := by
@@ -292,6 +292,7 @@ def BetaReduct (h : Header) (g : Graph) (j : EventProof.Judgment) (op : Operator
     | .indexed (s:=s) p _ =>
       ∃ env vs e u, MixedReduct.bodyLayout n (MixedReduct.layout s.globals) s.goal = some env ∧
         MixedReduct.Inputs env xs vs ∧ MixedReduct.Stopped env (outerDepth (closeLams xs.length b)) xs rest ∧
+        replayFields (some env) method = apps (instantiate xs.reverse 0 b) rest ∧
         MixedReduct.Represents g chosen e ∧ Index.verify s.globals s.goal e ∧
         MixedReduct.applyIn (MixedReduct.applyInputs vs) n (fs ++ (rest.map Demand.arg).reverse) e = some u ∧
         MixedReduct.View [] result u ∧ Index.verify s.globals s.goal u ∧
@@ -368,7 +369,8 @@ private theorem contract {scope reached middle immediate chosen result op}
     rw [← pending_context fs _ rest]
     obtain ⟨u,whereAt,view,verified,same⟩ := MixedReduct.verified_inputs graph inside read nonempty
       (body:=b) (fs:=fs ++ (rest.map Demand.arg).reverse) rep ok
-    exact ⟨env,vs,e,u,inside,read,stoppedAfter,rep,ok,whereAt,view,verified,same.trans runs⟩
+    exact ⟨env,vs,e,u,inside,read,stoppedAfter,by rw [replayFields,seen],
+      rep,ok,whereAt,view,verified,same.trans runs⟩
 
 theorem observed_beta {source dag immediate chosen result tape record}
     (link : EventProof.linkText dag source tape record = true)
