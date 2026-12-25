@@ -227,6 +227,29 @@ theorem reconstruct (steps : List (Equation × Bool)) (d : Nat → Domain)
     exact ⟨⟨r,h,rfl⟩,fun i => (Domain.transport ..).mp (allowed i),ok⟩
 
 
+-- Normalize comparisons on two views to one signed difference of
+-- their representatives. Reflection of the left reverses the test.
+theorem View.comparison_delta (f g : View) (r s : Int) :
+    let h := f.inverse.comp g
+    let d := r - (if h.reflected then -s else s) - h.offset
+    f.eval r - g.eval s = if f.reflected then -d else d := by
+  cases hf : f.reflected <;> cases hg : g.reflected <;>
+    simp [inverse,comp,eval,hf,hg] <;> omega
+
+-- Carry the signed difference r - σ*s to a bound on x*(y-t),
+-- where x = g(s), x*y = f(r) and t is the transported slope.
+theorem View.product_delta (f g : View) (neg : Bool) (r s y : Int)
+    (eq : g.eval s * y = f.eval r) :
+    let sign : View := ⟨neg,0⟩
+    let h := (f.comp sign).comp g.inverse
+    let image : View := ⟨f.reflected,h.offset⟩
+    g.eval s * (y + (if h.reflected then 1 else -1)) = image.eval (r - sign.eval s) := by
+  cases hf : f.reflected <;> cases hg : g.reflected <;> cases neg <;>
+    simp [inverse,comp,eval,hf,hg] at eq ⊢ <;> grind
+
+#print axioms View.comparison_delta
+#print axioms View.product_delta
+
 -- When the output is a signed view of a factor, shift the other
 -- factor to make the output constant.
 theorem View.shift_product (f : View) (x y : Int) :

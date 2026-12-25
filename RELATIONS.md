@@ -999,7 +999,7 @@ pairs and `--draw-answers` gives one key. Changing 6 to 0 leaves infinitely
 many pairs. Search reports an unresolved branch.
 
 When ordinary choices and affine refinement leave no finite window,
-the [solver](src/affine.rs) tries inverse bounds on the pending products.
+the [solver](src/affine/products.rs) tries inverse bounds on the pending products.
 For a positive divisor, the upper quotient uses its smallest possible
 value when the numerator is nonnegative and its largest otherwise.
 Negating the numerator gives the lower bound. A negative divisor reverses
@@ -1016,6 +1016,16 @@ square gives a finite interval using the integer square root. If the
 output itself is `t*x+b` for `t = ±1`, shift the other factor first
 using `x*(y-t) = b`. The [affine laws](formal/AffineView.lean) prove
 the shift, the root characterization and the interval enclosure.
+
+The same shift works for comparisons. For example,
+`x*y < x+3` is equivalent to `x*(y−1) < 3`. With `y = x` this
+leaves four possibilities, −1 through 2. For independent factors
+the additional comparison `x < x*y` bounds their shifted product
+away from zero. The solver groups comparisons on the same signed
+difference of representatives, so separate guards can supply the
+two endpoints. It reverses the comparison when the left view
+reflects. The [difference identities](formal/AffineView.lean)
+justify both changes of coordinates.
 
 An interval can be too wide even when only a few values survive.
 For `H = 2^270 + 1`, the inequality `−2H ≤ x*(x−H) ≤ 2H` admits

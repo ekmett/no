@@ -4,9 +4,12 @@
 //! Nothing is written to the heap or checkpoints, so restoring a branch
 //! and collecting again gives exactly the forest of its active equations.
 use super::{
-    one, zero, BTreeMap, Candidates, Domain, Domains, Equation, Id, Incidence, Op, Pool,
-    RankedRuns, State, Term, Window, Word,
+    one, zero, BTreeMap, Candidates, Domain, Domains, Equation, Id, Op, Pool, State, Term, Window,
+    Word,
 };
+
+#[path = "affine/products.rs"]
+mod products;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct View {
@@ -215,32 +218,6 @@ impl Forest {
     }
 }
 
-// A translated factor keeps its original slot. Pull each inferred
-// restriction back through the view before it enters the root domain.
-struct Operand {
-    id: Id,
-    root: Id,
-    view: View,
-    domain: Domain,
-}
-
-impl Operand {
-    // x*y = t*x + b iff x*(y-t) = b, for either unit slope t.
-    fn shift_target(&mut self, p: &mut Pool, x: View, z: View) -> Domain {
-        let inv = x.inverse(p);
-        let target = z.compose(p, inv);
-        let shift = View::translation(if target.reflected {
-            one()
-        } else {
-            negate(p, one())
-        });
-        self.view = shift.compose(p, self.view);
-        let old = std::mem::take(&mut self.domain);
-        self.domain.intersect_image(p, shift, &old);
-        Domain::point(target.offset)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Projection {
     forest: Forest,
@@ -335,27 +312,6 @@ impl Projection {
         }
     }
 
-    // Read an operand in its original coordinates. The root may have
-    // acquired one endpoint or a translated exclusion from another slot.
-    fn operand(&self, s: &State, p: &mut Pool, id: Id) -> Option<Operand> {
-        let (root, view, bounds) = self.coordinate(p, id);
-        let domain = if s.free(id) {
-            let mut local = Domain::default();
-            if let Some(d) = bounds {
-                local.intersect_image(p, view, d);
-            }
-            local
-        } else {
-            Domain::point(s.num(id, p)?)
-        };
-        Some(Operand {
-            id,
-            root,
-            view,
-            domain,
-        })
-    }
-
     // Consider only explicit windows and break ties in source order.
     fn consider(
         p: &mut Pool,
@@ -378,146 +334,6 @@ impl Projection {
             }
         }
         Ok(())
-    }
-
-    // Only a suspended frontier may acquire a new choice here. A wide
-    // intermediate can still yield a short window on another input.
-    pub(super) fn product_choice(
-        mut self,
-        s: &State,
-        p: &mut Pool,
-        bounds: Domains,
-        equations: &[Equation],
-    ) -> Result<Option<(Id, Candidates)>, ()> {
-        let products = equations.iter().filter(|e| e.op == Op::Mul);
-        let mut queue = Incidence::new(products, |id| self.forest.find(p, id).0);
-        for (id, d) in bounds {
-            self.roots.entry(id).or_insert(d);
-        }
-        let mut candidates = std::collections::BTreeSet::new();
-        while let Some(e) = queue.todo.pop() {
-            let [Some(mut x), Some(mut y), Some(z)] = e.ports.map(|id| self.operand(s, p, id))
-            else {
-                continue;
-            };
-            let out = if x.root == z.root {
-                y.shift_target(p, x.view, z.view)
-            } else if y.root == z.root {
-                x.shift_target(p, y.view, z.view)
-            } else {
-                z.domain
-            };
-            for (a, b) in [(&x, &y), (&y, &x)] {
-                if !s.free(a.id) {
-                    continue;
-                }
-                let inv = a.view.inverse(p);
-                let mut hint = Domain::default();
-                if a.root == b.root {
-                    let relative = b.view.compose(p, inv);
-                    if let Some((target, _)) = out.endpoints().filter(|(lo, hi)| lo == hi) {
-                        return Ok(Some((a.id, relative.product_roots(p, &a.domain, target))));
-                    }
-                    hint.quadratic(p, &out, relative)?;
-                } else {
-                    hint.factor(p, &out, &b.domain)?;
-                }
-                if !out.allows(p, zero()) && a.domain.allows(p, zero()) {
-                    hint.exclude(&[zero()]);
-                }
-                let d = self.roots.entry(a.root).or_default();
-                let before = d.progress(p);
-                d.intersect_image(p, inv, &hint);
-                if d.empty(p) {
-                    return Err(());
-                }
-                if before != d.progress(p) {
-                    queue.wake(a.root);
-                }
-                candidates.insert(a.id);
-                if a.root == b.root {
-                    break;
-                }
-            }
-        }
-        let mut best = None;
-        for id in candidates {
-            let local = self.operand(s, p, id).unwrap().domain;
-            Self::consider(p, &mut best, id, &local)?;
-        }
-        if let Some((id, w)) = best {
-            return Ok(Some((id, Candidates::Offsets(w.base, w.offsets()))));
-        }
-        self.sparse_products(s, p, equations)
-    }
-
-    // Only when every enclosing window failed, subtract the intervals
-    // ruled out by lower square bounds. Work in the common root for
-    // intersection, then rank in the same coordinate as affine refinement.
-    fn sparse_products(
-        &self,
-        s: &State,
-        p: &mut Pool,
-        equations: &[Equation],
-    ) -> Result<Option<(Id, Candidates)>, ()> {
-        let mut groups = BTreeMap::new();
-        for e in equations.iter().filter(|e| e.op == Op::Mul) {
-            let [x, y, z] = e.ports;
-            if !s.free(x) || !s.free(y) {
-                continue;
-            }
-            let (root, f, d) = self.coordinate(p, x);
-            if d.and_then(Domain::endpoints).is_none() {
-                continue;
-            }
-            let (r, g) = self.forest.find(p, y);
-            if r != root {
-                continue;
-            }
-            let Some(out) = self.operand(s, p, z) else {
-                continue;
-            };
-            let inv = f.inverse(p);
-            let relative = g.compose(p, inv);
-            let Some(cut) = out.domain.quadratic_gap(p, relative) else {
-                continue;
-            };
-            groups
-                .entry(root)
-                .or_insert_with(|| (root, Vec::new()))
-                .1
-                .push(inv.interval(p, cut));
-        }
-        if groups.is_empty() {
-            return Ok(None);
-        }
-        // A product port can be a translated temporary. Restore the
-        // least original ID before assigning labels, weights and ranks.
-        for &id in self.forest.nodes.keys() {
-            if let Some((first, _)) = groups.get_mut(&self.forest.find(p, id).0) {
-                *first = (*first).min(id);
-            }
-        }
-        let mut best: Option<(Id, RankedRuns)> = None;
-        for (id, mut cuts) in groups.into_values() {
-            let operand = self.operand(s, p, id).unwrap();
-            for cut in &mut cuts {
-                *cut = operand.view.interval(p, *cut);
-            }
-            let Some(runs) = operand.domain.ranked(p, cuts) else {
-                continue;
-            };
-            if runs.len() == 0 {
-                return Err(());
-            }
-            if best
-                .as_ref()
-                .is_none_or(|(slot, prev)| (runs.len(), id) < (prev.len(), *slot))
-            {
-                best = Some((id, runs));
-            }
-        }
-        Ok(best.map(|(id, runs)| (id, Candidates::Runs(runs))))
     }
 
     pub fn refine(

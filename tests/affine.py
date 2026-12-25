@@ -228,6 +228,22 @@ with tempfile.TemporaryDirectory() as tmp:
               lt -1 (int_mul (sub x {h}) (sub x {2*h})).
               %query all p _."""
     check(src, answers("p", [(0,), (h,), (2*h,)]))
+    # Pull both sides through their affine views. These guards all
+    # express x*x - x ≤ 2 on integers, with either orientation.
+    for guard in ("lt (int_mul x x) (int_add x 3)",
+                  "not (lt (int_add x 9) (int_add (int_mul x x) 7))",
+                  "lt (sub 4 x) (sub 7 (int_mul x x))"):
+        src = f"p : int -> type = x => {guard}. %query all p _."
+        check(src, answers("p", ((x,) for x in range(-1, 3))))
+    # Independent factors use the same shift. Neither comparison
+    # bounds a factor alone. Together they give 1 < x*(y-1) < 5.
+    src = """p : int -> int -> type = x y =>
+             lt (int_add x 1) (int_mul x y) & lt (int_mul x y) (int_add x 5).
+             %query all p _ _."""
+    expected = answers("p", ((x,y) for x in range(-4,5) for y in range(-3,6)
+                             if 1 < x*(y-1) < 5))
+    check(src, expected)
+    check(src, expected, "--draw-answers")
     # The large intermediate product exceeds a search window. Its
     # endpoints still constrain the preceding scale.
     k = 2**270+3

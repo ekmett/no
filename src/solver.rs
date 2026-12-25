@@ -1270,20 +1270,20 @@ struct Permutation {
 
 // Preserve original equation ports even when several readers listen
 // on the same affine root. Callers wake a slot only on one-way progress.
-struct Incidence<'a> {
-    todo: Vec<&'a Equation>,
-    readers: std::collections::HashMap<Id, Vec<&'a Equation>>,
+struct Incidence<'a, E> {
+    todo: Vec<&'a E>,
+    readers: std::collections::HashMap<Id, Vec<&'a E>>,
 }
 
-impl<'a> Incidence<'a> {
-    fn new(equations: impl Iterator<Item = &'a Equation>, mut slot: impl FnMut(Id) -> Id) -> Self {
+impl<'a, E> Incidence<'a, E> {
+    fn new(equations: impl Iterator<Item = &'a E>, mut ports: impl FnMut(&E) -> [Id; 3]) -> Self {
         let mut queue = Self {
             todo: vec![],
             readers: Default::default(),
         };
         for e in equations {
-            for id in e.ports {
-                queue.readers.entry(slot(id)).or_default().push(e);
+            for id in ports(e) {
+                queue.readers.entry(id).or_default().push(e);
             }
             queue.todo.push(e);
         }
