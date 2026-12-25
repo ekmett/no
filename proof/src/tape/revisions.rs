@@ -179,9 +179,33 @@ pub(crate) struct Checked<'a> {
     edits: &'a Edits<'a>,
 }
 
+const BATCH_BYTES: usize = 8192;
+
 impl Checked<'_> {
     pub(super) fn word(&self, id: usize) -> Digits<'_> {
         self.session.word(self.edits, id)
+    }
+
+    // Fill each batch with whole words in declaration order. A width
+    // need not divide the buffer length. Only the filled prefix escapes.
+    // Keep the temporary buffer out of the subsequent field work.
+    #[inline(never)]
+    fn emit(&self, mut consume: impl FnMut(&[u8])) {
+        let graph = self.session.tape.graph;
+        let width = graph.bits / 8;
+        let mut buf = [0u8; BATCH_BYTES];
+        let batch = buf.len() / width;
+        for start in (0..graph.wires.len()).step_by(batch) {
+            let count = batch.min(graph.wires.len() - start);
+            let active = &mut buf[..count * width];
+            for (id, out) in (start..).zip(active.chunks_exact_mut(width)) {
+                match self.word(id) {
+                    Digits::Wide(w) => graph.write_word(w, out),
+                    Digits::Narrow(w) => graph.write_word(w, out),
+                }
+            }
+            consume(active);
+        }
     }
 }
 
@@ -418,12 +442,9 @@ impl RevisionProver<'_> {
             session: self,
             edits: &edits,
         };
-        for id in 0..graph.wires.len() {
-            match checked.word(id) {
-                Digits::Wide(w) => graph.absorb_word(&mut hash, w),
-                Digits::Narrow(w) => graph.absorb_word(&mut hash, w),
-            }
-        }
+        checked.emit(|part| {
+            hash.update(part);
+        });
         if *hash.finalize().as_bytes() != pin {
             return Err("integer commitment mismatch".into());
         }

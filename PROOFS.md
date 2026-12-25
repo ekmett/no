@@ -470,7 +470,13 @@ in order and their exact count from the prior and published words.
 A cold call skips nothing. Repeated gates count separately.
 
 Each call hashes every original wire in declaration order, including
-unused inputs. After that commitment matches, both AD tape sweeps
+unused inputs. The revision reader fills an 8 KiB stack buffer with
+whole little-endian words. A six-byte word, for example, fits 1,365
+times with two bytes left. Only the initialized word prefix goes to
+the existing byte stream. No padding separates batches. The buffer
+leaves scope before either field sweep.
+
+After that commitment matches, both AD tape sweeps
 [read the checked words](formal/RevisionTape.lean) directly. The prover
 selects the field, builds the rows and derives fresh weights and
 openings for this proof. Only a successful proof publishes replacement

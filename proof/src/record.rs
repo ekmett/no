@@ -166,13 +166,17 @@ impl Plan {
     pub(crate) fn emit_word<T: Copy + Into<u64>>(&self, word: &[T], emit: impl FnOnce(&[u8])) {
         let mut bytes = [0u8; 64];
         let active = &mut bytes[..self.bits / 8];
+        self.write_word(word, active);
+        emit(active);
+    }
+
+    pub(crate) fn write_word<T: Copy + Into<u64>>(&self, word: &[T], active: &mut [u8]) {
         debug_assert_eq!(word.len() * 2, active.len());
         for (pair, &x) in active.chunks_exact_mut(2).zip(word) {
             let x = x.into();
             debug_assert!(x < RADIX);
             pair.copy_from_slice(&(x as u16).to_le_bytes());
         }
-        emit(active);
     }
     fn freeze(&self, values: &[Vec<u64>], audit: Option<usize>) -> [u8; 32] {
         let mut h = blake3::Hasher::new();

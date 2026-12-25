@@ -6313,7 +6313,9 @@ staged words and deferred edits together, and 896 KiB for the sweeps.
 The Rust comparison observes vector scopes and checks used bytes against
 capacity. It accounts separately for old entries and owned token text.
 The bound excludes spare capacity, the retained session, proof tables,
-stack storage (including conversion scratch) and allocator overhead.
+stack storage and allocator overhead. The stack exclusion covers both
+the conversion scratch and the 8 KiB buffer used to emit complete
+words in declaration order before the field sweeps.
 
 `staged_slot` checks warm proposals split at a whole-word boundary.
 The selected slice agrees with the same slot in the concatenation,

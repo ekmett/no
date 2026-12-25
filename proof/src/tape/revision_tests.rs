@@ -116,10 +116,8 @@ fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String, 
     let width = plan.bits / 16;
     let mut ids = Vec::new();
     let mut values = Vec::new();
-    let mut emitted = Vec::new();
     let mut literals = tape.literals.chunks_exact(width);
     for (id, word) in full.iter().enumerate() {
-        let emit = |bytes: &[u8]| emitted.extend(bytes.iter().map(u8::to_string));
         match view.word(id) {
             Digits::Wide(got) => {
                 assert!(plan.wires[id].is_some());
@@ -127,7 +125,6 @@ fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String, 
                 assert!(std::ptr::eq(got, literals.next().unwrap()));
                 ids.push("l".to_owned());
                 values.push(decimal(got));
-                plan.emit_word(got, emit);
             }
             Digits::Narrow(got) => {
                 assert!(plan.wires[id].is_none());
@@ -149,11 +146,24 @@ fn observe(view: Checked<'_>, f: &Field, text: &str) -> Result<(String, String, 
                 assert!(std::ptr::eq(got, source));
                 ids.push(label);
                 values.push(decimal(got));
-                plan.emit_word(got, emit);
             }
         }
     }
     assert_eq!(literals.len(), 0);
+    let bytes = plan.bits / 8;
+    let whole = super::BATCH_BYTES / bytes * bytes;
+    let mut emitted = Vec::new();
+    view.emit(|block| {
+        let left = full.len() * bytes - emitted.len();
+        assert_eq!(block.len(), whole.min(left));
+        emitted.extend_from_slice(block);
+    });
+    let expected = full
+        .iter()
+        .flatten()
+        .flat_map(|&digit| (digit as u16).to_le_bytes());
+    assert!(emitted.iter().copied().eq(expected));
+    let emitted: Vec<_> = emitted.iter().map(u8::to_string).collect();
     let packed = tape.compact(full)?;
     for layout in [Layout::Expanded, Layout::Residual] {
         let revised = sweeps(tape, layout, f, |id| view.word(id))?;
@@ -695,6 +705,45 @@ fn private_words_fit_the_declared_width() -> Result<(), String> {
             let retry = session.prove(pin, &nonce, layout, &compact)?;
             assert!(retry.proof == actual.proof);
             assert_eq!((session.parsed_words(), session.exact_reused()), (0, 4));
+        }
+    }
+    Ok(())
+}
+
+// The last declaration feeds the first. At six bytes per word the
+// first batch has two spare bytes and the tail contains one whole
+// word. Also exercise a completely full batch with no tail.
+#[test]
+fn declaration_batches_across_publication() -> Result<(), String> {
+    for (bits, count) in [(48, 1366), (512, 128)] {
+        let last = count - 1;
+        let plan = Plan::parse(&format!(
+            "NO-NAT-1 {bits}\nv\nk 1\n{}add 2 1 {last}\nmul {last} 1 0\n",
+            "v\n".repeat(count - 2)
+        ))?;
+        let mut session = plan.prover()?;
+        let input = |x| {
+            let mut text = format!("$boundary {x}");
+            for id in 3..last {
+                write!(text, " {id}").unwrap();
+            }
+            text
+        };
+        let (old, new) = (input(2), input(3));
+        for (i, (outcome, text)) in [
+            (Accept, &old),
+            (Fail, &new),
+            (Accept, &old),
+            (Accept, &new),
+            (Accept, &new),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            attempt(&mut session, outcome, text, i, Layout::Residual)?;
+            if i == 2 || i == 4 {
+                assert_eq!((session.parsed_words(), session.exact_reused()), (0, 2));
+            }
         }
     }
     Ok(())

@@ -443,6 +443,47 @@ The wrong-pin attempt, which ends after exact checking and hashing,
 slowed from 0.588 to 0.652 ms. The short 16-bit chain saved only
 108 bytes in total. Proof work dominates its peak.
 
+### Batching revision bytes
+
+The session reads every wire for each commitment, even when every
+exact check can be reused. The [revision reader](proof/src/tape/revisions.rs)
+now emits whole words through one 8 KiB stack buffer. This scratch
+belongs to the emitting call and leaves scope before the field work.
+The heap measurements above and the initialized vector bound in
+[RevisionPressure](formal/RevisionPressure.lean) exclude stack storage.
+
+The following local measurements compare `7b0b908` with batched
+emission on Linux i9-12900K CPU 11, Rust 1.91.0 release optimization,
+`NO_JOBS=1`. Each entry is the median of five alternating runs of
+seven measured calls after warmup. The target compact assignment,
+nonce (32 bytes equal to 13) and residual proof stayed fixed within
+each comparison. The measured proof includes exact checking, the
+integer commitment, fresh field work and publication.
+
+| 512-bit compact opening | Before (ms) | 8 KiB (ms) |
+| --- | ---: | ---: |
+| Same input | 1.918 | 1.762 |
+| One edited source | 1.909 | 1.787 |
+| Edit cancelled at the first multiply | 1.925 | 1.782 |
+| All sources edited | 2.318 | 2.178 |
+| One edited source, rejected pin | 0.254 | 0.133 |
+| One edited source, seven-wire control | 1.543 | 1.542 |
+
+The large plan has 64 independent chains of 62 increments by one,
+with public constants 1, 0 and 100. The last chain starts with a
+multiply by zero in place of its first increment. Each final result
+must be at most 100. The target has all inputs equal to 2. The prior
+changes the penultimate input, last input or all inputs to 3.
+The single edit reuses 3,969 of 4,032 checks. The seven-wire control
+uses two chains of one step. Each successful edit follows a rejected
+pin for the same target. Statements and proof bytes matched the
+original build and fresh Horner proofs.
+
+The single edit took 1.858 ms with 4 KiB of scratch and 1.767 ms
+with a 16 KiB buffer for large inputs. Doubling the 8 KiB budget
+saved another 0.020 ms in this comparison. The seven-wire control
+shows little benefit from batching.
+
 ## Late 254-bit projection
 
 ```sh
