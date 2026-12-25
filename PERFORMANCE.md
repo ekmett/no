@@ -277,7 +277,7 @@ for the distance assumptions behind this choice.
 ## LF conversion
 
 Run `bash tests/bench_nbe.sh` from the repository root. The benchmark
-attaches a [test module](tests/bench_nbe.rs) to a temporary copy of
+attaches a [test module](tests/bench/bench_nbe.rs) to a temporary copy of
 the kernel, parses and checks each fixture once, then repeatedly compares
 the same two declarations. Each conversion starts with a fresh semantic
 arena. The syntax arena retains capacity but drops temporary nodes.

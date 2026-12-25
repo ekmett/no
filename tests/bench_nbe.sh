@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cp -R src "$dir/"
-cp tests/bench_nbe.rs examples/sudoku.no "$dir/src/"
+cp tests/bench/bench_nbe.rs examples/sudoku.no "$dir/src/"
 printf '\n#[path = "bench_nbe.rs"] mod bench_nbe;\n' >> "$dir/src/lf.rs"
 rustc --test --edition=2021 -O -C overflow-checks=yes "$dir/src/main.rs" -o "$dir/bench"
 "$dir/bench" conversion_cost --nocapture
