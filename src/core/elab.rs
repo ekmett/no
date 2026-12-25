@@ -465,12 +465,17 @@ impl Elab<'_> {
                 }
             }
             Lam(s, b) => Lam(s, self.copy_at(b, under + 1, map)?),
-            Pi(q, a, b, vis) => Pi(
-                q,
-                self.copy_at(a, under, map)?,
-                self.copy_at(b, under + 1, map)?,
-                vis,
-            ),
+            Pi(..) => {
+                // A closed suffix may still be shared. Let copy_at
+                // handle that stop at its actual depth and charge it once.
+                let (out, ()) = self.telescope(
+                    t,
+                    |e, t, n| e.k.fixed_under(t, under + n) || map.avoid == Some(t),
+                    |e, a, n| e.copy_at(a, under + n, map),
+                    |e, b, n| Ok((e.copy_at(b, under + n, map)?, ())),
+                )?;
+                return Ok(out);
+            }
             App(f, x) => {
                 let fun = self.copy_at(f, under, map)?;
                 let arg = self.copy_at(x, under, map)?;
@@ -944,12 +949,23 @@ impl Elab<'_> {
                 self.locals.pop();
                 (lambda, want.unwrap())
             }
-            Pi(q, a, b, vis) => {
-                let (dom, _) = self.term(a, self.parameter_sort(a))?;
-                self.locals.push(dom);
-                let (cod, sort) = self.term(b, self.parameter_sort(b))?;
-                self.locals.pop();
-                (self.k.push(Pi(q, dom, cod, vis)), sort)
+            Pi(..) => {
+                // A product cannot be headed by a free parameter. Only
+                // the terminal codomain can acquire an expected sort.
+                let scope = self.scope.len();
+                let product = self.telescope(
+                    t,
+                    |e, t, _| e.focus == Some(t),
+                    |e, a, _| {
+                        let (dom, _) = e.term(a, e.parameter_sort(a))?;
+                        e.locals.push(dom);
+                        Ok(dom)
+                    },
+                    |e, b, _| e.term(b, e.parameter_sort(b)),
+                );
+                self.locals.truncate(d);
+                self.scope.truncate(scope);
+                product?
             }
             Pair(a, b) => {
                 let (l, r) = match want.map(|x| self.k.node(x)) {
@@ -1063,6 +1079,34 @@ impl Elab<'_> {
             return Ok((v, ty));
         }
         Ok((v, ty))
+    }
+    // Visit each product domain under the preceding fields, keeping the
+    // codomain spine on the heap. Rebuild the telescope inside out.
+    fn telescope<T>(
+        &mut self,
+        mut t: Id,
+        stop: impl Fn(&Self, Id, usize) -> bool,
+        domain: impl Fn(&mut Self, Id, usize) -> Result<Id, String>,
+        tail: impl FnOnce(&mut Self, Id, usize) -> Result<(Id, T), String>,
+    ) -> Result<(Id, T), String> {
+        let mut fields = Vec::new();
+        while let Pi(q, a, b, vis) = self.k.node(t) {
+            // The caller paid for the first product. The tail handles
+            // its own charge, even when a shortcut ends the traversal.
+            if !fields.is_empty() {
+                if stop(self, t, fields.len()) {
+                    break;
+                }
+                self.k.tick()?;
+            }
+            fields.push((q, domain(self, a, fields.len())?, vis));
+            t = b;
+        }
+        let (mut cod, value) = tail(self, t, fields.len())?;
+        while let Some((q, dom, vis)) = fields.pop() {
+            cod = self.k.push(Pi(q, dom, cod, vis));
+        }
+        Ok((cod, value))
     }
     fn parameter_meta(&self, mut t: Id) -> Option<Id> {
         if self.parameters.is_empty() {
@@ -1574,6 +1618,61 @@ pub fn match_block(
     } else {
         Err("context mismatch".into())
     }
+}
+
+#[test]
+fn generalization_crosses_the_whole_telescope() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let name = k.remember_name("field".into());
+    let parameter = k.symbol("A".into());
+    let mut body = parameter;
+    let binders = [
+        (Qty::Zero, Binder::Implicit),
+        (Qty::One, Binder::Arrow),
+        (Qty::Many, Binder::Named(name)),
+    ];
+    let depth = 4096;
+    for i in (0..depth).rev() {
+        let (q, vis) = binders[i % binders.len()];
+        body = k.push(Pi(q, NAT, body, vis));
+    }
+    let (ty, _) = generalize(
+        &mut k,
+        &HashSet::new(),
+        body,
+        &[(parameter, 0)],
+        0,
+        &Scope::default(),
+    )?;
+    let Pi(Qty::Zero, TYPE, mut t, Binder::Implicit) = k.node(ty) else {
+        panic!("missing inferred type parameter");
+    };
+    for i in 0..depth {
+        let Pi(q, NAT, tail, vis) = k.node(t) else {
+            panic!("missing telescope field {i}");
+        };
+        assert!((q, vis) == binders[i % binders.len()]);
+        t = tail;
+    }
+    assert!(matches!(k.node(t), Var(i) if i == depth));
+    Ok(())
+}
+
+#[test]
+fn rejected_telescope_restores_scope_and_charges_every_field() {
+    // Each product, its type domain and the final malformed codomain
+    // cost one visit each. Failure restores the enclosing local.
+    let width = 2048;
+    let mut k = Kernel::new(2 * width + 1);
+    let mut raw = k.push(Decide);
+    for _ in 0..width {
+        raw = k.push(Pi(Qty::Zero, TYPE, raw, Binder::Implicit));
+    }
+    let written = HashSet::new();
+    let mut e = Elab::new(&mut k, &written, &[NAT], None);
+    assert!(e.term(raw, None).unwrap_err().contains("expected type"));
+    assert_eq!(e.locals, [NAT]);
+    assert!(e.k.tick().is_err());
 }
 
 #[test]

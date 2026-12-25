@@ -295,6 +295,15 @@ enum Declaration {
     Await(Binding),
 }
 
+// One entry per local in the current right-associated expression.
+// Named binders acquire their LF names only when the body is complete.
+enum PendingBinder {
+    Lambda,
+    Named(Qty, Id),
+    Implicit(Qty, Id),
+    Arrow(Qty, Id),
+}
+
 pub struct Parser {
     discovery: Option<Discovery>,
     projection: usize,
@@ -825,113 +834,129 @@ impl Parser {
         }
         false
     }
-    fn expr(&mut self, k: &mut Kernel) -> Result<Id, String> {
-        k.tick()?;
-        let lambda = self.lambda_head();
-        if self.search && (self.peek() == "pi" || lambda) {
-            return Err("use a typed declaration for explicit LF binders".to_string());
-        }
-        let implicit = !self.search && self.peek() == "{";
-        if implicit || self.eat("pi") {
-            let mut bs = Vec::new();
-            loop {
-                self.expect(if implicit { "{" } else { "(" })?;
-                let q = if self.eat("0") {
-                    Qty::Zero
-                } else if self.eat("1") {
-                    Qty::One
-                } else if self.peek() == "w" && self.tokens[self.at + 1].text != ":" {
-                    self.at += 1;
-                    Qty::Many
-                } else if !implicit && ident(self.peek()) {
-                    // A named object binder defaults to the grade of ->.
-                    // In (w : nat), w itself is the parameter name.
-                    Qty::Many
-                } else {
-                    return Err("expected quantity 0, 1 or w".to_string());
-                };
-                let first = self.at;
-                let mut names = vec![self.name()?];
-                while ident(self.peek()) {
-                    names.push(self.name()?);
-                }
-                self.expect(":")?;
-                let ty = self.expr(k)?;
-                self.expect(if implicit { "}" } else { ")" })?;
-                // The shared domain was parsed before any sibling was in scope.
-                for (i, name) in names.into_iter().enumerate() {
-                    self.tokens[first + i].local = Some(first + i);
-                    self.locals.push((name, Some(first + i)));
-                    bs.push((q, k.weaken(ty, i)?));
-                }
-                if implicit || self.peek() != "(" {
-                    break;
-                }
-            }
-            self.expect(if implicit { "->" } else { "." })?;
-            if implicit {
-                k.has_implicits = true;
-            }
-            let mut body = self.expr(k)?;
-            while let Some((q, a)) = bs.pop() {
-                let (name, _) = self.locals.pop().unwrap();
-                let binder = if implicit {
-                    Binder::Implicit
-                } else {
-                    Binder::Named(k.remember_name(name))
-                };
-                body = k.push(Node::Pi(q, a, body, binder));
-            }
-            return Ok(body);
-        }
-        if lambda {
-            let base = self.locals.len();
-            loop {
-                let n = self.name()?;
-                self.tokens[self.at - 1].local = Some(self.at - 1);
-                self.locals.push((n, Some(self.at - 1)));
-                if self.eat("=>") {
-                    break;
-                }
-            }
-            let mut body = self.expr(k)?;
-            while self.locals.len() > base {
-                let (name, _) = self.locals.pop().unwrap();
-                body = k.lambda(name, body);
-            }
-            return Ok(body);
-        }
-        let mut a = self.infix(k, 1)?;
-        while self.eat("&") {
-            let b = self.app(k)?;
-            a = k.push(Node::With(a, b));
-        }
-        while !self.search && self.eat("+") {
-            let mut b = self.app(k)?;
-            while self.eat("&") {
-                let c = self.app(k)?;
-                b = k.push(Node::With(b, c));
-            }
-            let l = k.push(Node::Not(a));
-            let r = k.push(Node::Not(b));
-            let w = k.push(Node::With(l, r));
-            a = k.push(Node::Not(w));
-        }
-        if self.peek() == "->" || self.peek() == "-o" {
-            let q = if self.peek() == "-o" {
-                Qty::One
-            } else if a == TYPE {
+    fn parameters(
+        &mut self,
+        k: &mut Kernel,
+        implicit: bool,
+        pending: &mut Vec<PendingBinder>,
+    ) -> Result<(), String> {
+        loop {
+            self.expect(if implicit { "{" } else { "(" })?;
+            let q = if self.eat("0") {
                 Qty::Zero
-            } else {
+            } else if self.eat("1") {
+                Qty::One
+            } else if self.peek() == "w" && self.tokens[self.at + 1].text != ":" {
+                self.at += 1;
                 Qty::Many
+            } else if !implicit && ident(self.peek()) {
+                // A named object binder defaults to the grade of ->.
+                // In (w : nat), w itself is the parameter name.
+                Qty::Many
+            } else {
+                return Err("expected quantity 0, 1 or w".to_string());
             };
-            self.at += 1;
-            self.locals.push((String::new(), None));
-            let b = self.expr(k)?;
-            self.locals.pop();
-            return Ok(k.push(Node::Pi(q, a, b, Binder::Arrow)));
+            let first = self.at;
+            let mut names = vec![self.name()?];
+            while ident(self.peek()) {
+                names.push(self.name()?);
+            }
+            self.expect(":")?;
+            let ty = self.expr(k)?;
+            self.expect(if implicit { "}" } else { ")" })?;
+            // The shared domain was parsed before any sibling was in scope.
+            for (i, name) in names.into_iter().enumerate() {
+                self.tokens[first + i].local = Some(first + i);
+                self.locals.push((name, Some(first + i)));
+                let dom = k.weaken(ty, i)?;
+                pending.push(if implicit {
+                    PendingBinder::Implicit(q, dom)
+                } else {
+                    PendingBinder::Named(q, dom)
+                });
+            }
+            if implicit || self.peek() != "(" {
+                break;
+            }
         }
-        Ok(a)
+        self.expect(if implicit { "->" } else { "." })?;
+        if implicit {
+            k.has_implicits = true;
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, k: &mut Kernel) -> Result<Id, String> {
+        // Each next body or codomain starts a fresh expression. Only
+        // nested domains and subexpressions need another parser frame.
+        let mut pending = Vec::new();
+        let mut body = loop {
+            k.tick()?;
+            let lambda = self.lambda_head();
+            if self.search && (self.peek() == "pi" || lambda) {
+                return Err("use a typed declaration for explicit LF binders".to_string());
+            }
+            let implicit = !self.search && self.peek() == "{";
+            if implicit || self.eat("pi") {
+                self.parameters(k, implicit, &mut pending)?;
+                continue;
+            }
+            if lambda {
+                loop {
+                    let name = self.name()?;
+                    self.tokens[self.at - 1].local = Some(self.at - 1);
+                    self.locals.push((name, Some(self.at - 1)));
+                    pending.push(PendingBinder::Lambda);
+                    if self.eat("=>") {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let mut a = self.infix(k, 1)?;
+            while self.eat("&") {
+                let b = self.app(k)?;
+                a = k.push(Node::With(a, b));
+            }
+            while !self.search && self.eat("+") {
+                let mut b = self.app(k)?;
+                while self.eat("&") {
+                    let c = self.app(k)?;
+                    b = k.push(Node::With(b, c));
+                }
+                let l = k.push(Node::Not(a));
+                let r = k.push(Node::Not(b));
+                let w = k.push(Node::With(l, r));
+                a = k.push(Node::Not(w));
+            }
+            let q = if self.eat("-o") {
+                Qty::One
+            } else if self.eat("->") {
+                if a == TYPE {
+                    Qty::Zero
+                } else {
+                    Qty::Many
+                }
+            } else {
+                break a;
+            };
+            self.locals.push((String::new(), None));
+            pending.push(PendingBinder::Arrow(q, a));
+        };
+        while let Some(prefix) = pending.pop() {
+            let (name, _) = self.locals.pop().unwrap();
+            let (q, dom, binder) = match prefix {
+                PendingBinder::Lambda => {
+                    body = k.lambda(name, body);
+                    continue;
+                }
+                PendingBinder::Named(q, dom) => (q, dom, Binder::Named(k.remember_name(name))),
+                PendingBinder::Implicit(q, dom) => (q, dom, Binder::Implicit),
+                PendingBinder::Arrow(q, dom) => (q, dom, Binder::Arrow),
+            };
+            body = k.push(Node::Pi(q, dom, body, binder));
+        }
+        Ok(body)
     }
     fn data_name(&mut self, k: &mut Kernel, short: &str, ty: Id) -> Result<Id, String> {
         if self.scope.contains_key(short) || self.rules.contains(short) || k.lookup(short).is_ok() {
@@ -2042,6 +2067,34 @@ pub fn compile_proof(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_dependent_telescope() {
+        // The shared domain of a and b consumes one expression. The
+        // implicit field and each arrow move a one more level out.
+        let n = 2048;
+        let src = format!("pi (0 a b : type). {{0 x : a}} -> {}a", "a -o ".repeat(n));
+        let mut parser = Parser::new(&src).unwrap();
+        let mut k = Kernel::new(n + 5);
+        let mut t = parser.expr(&mut k).unwrap();
+        assert!(parser.locals.is_empty() && parser.peek().is_empty());
+        assert!(k.tick().is_err());
+        for level in 0..n + 3 {
+            let Node::Pi(q, dom, body, binder) = k.node(t) else {
+                panic!()
+            };
+            match level {
+                0 | 1 => assert!(matches!(binder, Binder::Named(_)) && dom == TYPE),
+                2 => assert!(binder == Binder::Implicit && q == Qty::Zero),
+                _ => assert!(binder == Binder::Arrow && q == Qty::One),
+            }
+            if level >= 2 {
+                assert!(matches!(k.node(dom), Node::Var(i) if i == level - 1));
+            }
+            t = body;
+        }
+        assert!(matches!(k.node(t), Node::Var(i) if i == n + 2));
+    }
 
     fn propose(produce: Producer) {
         let mut k = Kernel::new(100_000);

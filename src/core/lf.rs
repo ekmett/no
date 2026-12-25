@@ -122,6 +122,24 @@ pub enum Node {
 }
 use Node::*;
 
+impl Node {
+    // Substitution visits fields in syntax order. Only a lambda body
+    // and the codomain of a product cross a binder.
+    fn child(&mut self, index: usize) -> Option<(&mut Id, usize)> {
+        match (self, index) {
+            (Lam(_, b), 0) | (Pi(_, _, b, _), 1) => Some((b, 1)),
+            (Pi(_, a, _, _) | Not(a) | Inj(_, a) | Proj(_, a) | Cases(a, _, _), 0)
+            | (Cases(_, a, _), 1)
+            | (Cases(_, _, a), 2)
+            | (App(a, _) | Pair(a, _) | With(a, _) | Unpack(a, _) | Cut(a, _) | Counter(a, _), 0)
+            | (App(_, a) | Pair(_, a) | With(_, a) | Unpack(_, a) | Cut(_, a) | Counter(_, a), 1) => {
+                Some((a, 0))
+            }
+            _ => None,
+        }
+    }
+}
+
 // Elimination frames encountered from the outside of a stuck application.
 enum Frame<T> {
     Argument(T),
@@ -829,65 +847,49 @@ impl Kernel {
 
     // With a replacement, remove one binder and substitute at depth. With
     // none, weaken all free indices by 'by'. Closed constants stay shared.
-    fn rewrite(&mut self, t: Id, depth: usize, repl: Option<Id>, by: usize) -> Result<Id, String> {
-        if self.fixed_under(t, depth) || (repl.is_none() && by == 0) {
+    fn rewrite(
+        &mut self,
+        mut t: Id,
+        mut depth: usize,
+        repl: Option<Id>,
+        by: usize,
+    ) -> Result<Id, String> {
+        if repl.is_none() && by == 0 {
             return Ok(t);
         }
-        self.tick()?;
-        let n = self.nodes[t];
-        let new = match n {
-            Var(i) if i >= depth => {
-                if let Some(r) = repl {
-                    if i == depth {
-                        return self.rewrite(r, 0, None, depth);
-                    }
-                    Var(i - 1)
-                } else {
-                    Var(i + by)
+        // Store partially rewritten parents on the heap. A substitution
+        // may itself require weakening an operand, but that second walk
+        // has no replacement and cannot trigger another substitution.
+        let mut parents = Vec::new();
+        'visit: loop {
+            if !self.fixed_under(t, depth) {
+                self.tick()?;
+                let mut node = self.node(t);
+                if let Var(i) = node {
+                    t = match repl {
+                        Some(r) if i == depth => self.weaken(r, depth)?,
+                        Some(_) => self.push(Var(i - 1)),
+                        None => self.push(Var(i + by)),
+                    };
+                } else if let Some((first, binders)) = node.child(0) {
+                    t = *first;
+                    parents.push((node, depth, 0));
+                    depth += binders;
+                    continue;
                 }
             }
-            Pi(q, a, b, visibility) => Pi(
-                q,
-                self.rewrite(a, depth, repl, by)?,
-                self.rewrite(b, depth + 1, repl, by)?,
-                visibility,
-            ),
-            Lam(name, b) => Lam(name, self.rewrite(b, depth + 1, repl, by)?),
-            App(f, a) => App(
-                self.rewrite(f, depth, repl, by)?,
-                self.rewrite(a, depth, repl, by)?,
-            ),
-            With(a, b) => With(
-                self.rewrite(a, depth, repl, by)?,
-                self.rewrite(b, depth, repl, by)?,
-            ),
-            Pair(a, b) => Pair(
-                self.rewrite(a, depth, repl, by)?,
-                self.rewrite(b, depth, repl, by)?,
-            ),
-            Unpack(a, b) => Unpack(
-                self.rewrite(a, depth, repl, by)?,
-                self.rewrite(b, depth, repl, by)?,
-            ),
-            Counter(a, b) => Counter(
-                self.rewrite(a, depth, repl, by)?,
-                self.rewrite(b, depth, repl, by)?,
-            ),
-            Cut(a, b) => Cut(
-                self.rewrite(a, depth, repl, by)?,
-                self.rewrite(b, depth, repl, by)?,
-            ),
-            Not(a) => Not(self.rewrite(a, depth, repl, by)?),
-            Inj(l, a) => Inj(l, self.rewrite(a, depth, repl, by)?),
-            Cases(s, l, r) => Cases(
-                self.rewrite(s, depth, repl, by)?,
-                self.rewrite(l, depth, repl, by)?,
-                self.rewrite(r, depth, repl, by)?,
-            ),
-            Proj(l, a) => Proj(l, self.rewrite(a, depth, repl, by)?),
-            _ => return Ok(t),
-        };
-        Ok(self.push(new))
+            while let Some((mut parent, at, i)) = parents.pop() {
+                *parent.child(i).unwrap().0 = t;
+                if let Some((next, binders)) = parent.child(i + 1) {
+                    t = *next;
+                    depth = at + binders;
+                    parents.push((parent, at, i + 1));
+                    continue 'visit;
+                }
+                t = self.push(parent);
+            }
+            return Ok(t);
+        }
     }
     pub fn weaken(&mut self, t: Id, by: usize) -> Result<Id, String> {
         self.rewrite(t, 0, None, by)
@@ -905,24 +907,28 @@ impl Kernel {
         self.subst(t, TYPE).map(Some)
     }
     fn uses_index(&mut self, t: Id, i: usize) -> Result<bool, String> {
-        if self.fixed_under(t, i) {
-            return Ok(false);
+        let mut pending = vec![(t, i)];
+        while let Some((id, depth)) = pending.pop() {
+            if self.fixed_under(id, depth) {
+                continue;
+            }
+            self.tick()?;
+            let mut node = self.node(id);
+            match node {
+                Var(j) if depth == j => return Ok(true),
+                Symbol(_) => return Err("unresolved symbol under a binder".into()),
+                _ => {
+                    let start = pending.len();
+                    let mut i = 0;
+                    while let Some((next, binders)) = node.child(i) {
+                        pending.push((*next, depth + binders));
+                        i += 1;
+                    }
+                    pending[start..].reverse();
+                }
+            }
         }
-        self.tick()?;
-        Ok(match self.node(t) {
-            Var(j) => i == j,
-            Lam(_, b) => self.uses_index(b, i + 1)?,
-            Pi(_, a, b, _) => self.uses_index(a, i)? || self.uses_index(b, i + 1)?,
-            Pair(a, b) | With(a, b) | Cut(a, b) | App(a, b) | Counter(a, b) | Unpack(a, b) => {
-                self.uses_index(a, i)? || self.uses_index(b, i)?
-            }
-            Inj(_, x) | Proj(_, x) | Not(x) => self.uses_index(x, i)?,
-            Cases(s, l, r) => {
-                self.uses_index(s, i)? || self.uses_index(l, i)? || self.uses_index(r, i)?
-            }
-            Symbol(_) => return Err("unresolved symbol under a binder".into()),
-            Const | Kind | Type | Num(_) | Integer(_) | Decide => false,
-        })
+        Ok(false)
     }
 
     // Commute a linear cut into the selected branch. Both the surrounding
@@ -1577,15 +1583,95 @@ impl Kernel {
             Err("expected LF type or kind".to_string())
         }
     }
+    // A product has the sort of its codomain. Open the whole telescope
+    // before inferring that sort, then replay the pending classifications
+    // in the same order as nested calls to infer and classify_with.
+    fn telescope_sort(&mut self, mut t: Id, ann: &mut Annotations) -> Result<Id, String> {
+        let mut pending = Vec::new();
+        let mut sort = loop {
+            let Pi(q, dom, cod, _) = self.node(t) else {
+                unreachable!()
+            };
+            if dom == TYPE {
+                if q != Qty::Zero {
+                    return Err("type parameters must have quantity 0".to_string());
+                }
+            } else if q == Qty::Zero {
+                self.classify_with(dom, ann)?;
+            } else {
+                self.judgment(dom, TYPE, false, ann)?;
+            }
+            self.context.push(Local {
+                ty: dom,
+                grade: Qty::Zero,
+                name: None,
+            });
+            if !matches!(self.node(cod), Pi(..)) || ann.lookup(cod).is_some() {
+                break self.classify_with(cod, ann)?;
+            }
+            pending.push(cod);
+            self.tick()?;
+            t = cod;
+        };
+        for product in pending.into_iter().rev() {
+            self.context.pop();
+            ann.record(product, sort);
+            sort = self.whnf(sort)?;
+        }
+        Ok(sort)
+    }
     fn check(
         &mut self,
-        t: Id,
-        a: Id,
+        mut t: Id,
+        mut a: Id,
         mut env: Residual,
         ann: &mut Annotations,
     ) -> Result<Residual, String> {
-        self.tick()?;
-        let expected = self.whnf(a)?;
+        let base = self.context.len();
+        let mut binders = Vec::new();
+        let body = loop {
+            let expected = match self.tick().and_then(|_| self.whnf(a)) {
+                Ok(ty) => ty,
+                Err(e) => break Err(e),
+            };
+            let (Lam(name, b), Pi(q, dom, cod, _)) = (self.node(t), self.node(expected)) else {
+                break self.check_body(t, a, expected, env, ann);
+            };
+            if env.live && q == Qty::One {
+                env.linear.insert(self.context.len());
+            }
+            self.context.push(Local {
+                ty: dom,
+                grade: q,
+                name: Some(name),
+            });
+            binders.push((t, a, name));
+            t = b;
+            a = cod;
+        };
+        self.context.truncate(base);
+        let rest = body?;
+        // Discharge the innermost binder first, retaining the original
+        // expected type of each lambda for checked readback.
+        for (index, (term, ty, name)) in binders.into_iter().enumerate().rev() {
+            if rest.available(base + index) {
+                return Err(format!(
+                    "binder {} requires 1, inferred 0: unused at scope exit",
+                    self.names[name]
+                ));
+            }
+            ann.record(term, ty);
+        }
+        Ok(rest)
+    }
+    fn check_body(
+        &mut self,
+        t: Id,
+        a: Id,
+        expected: Id,
+        env: Residual,
+        ann: &mut Annotations,
+    ) -> Result<Residual, String> {
         let rest = match (self.nodes[t], self.nodes[expected]) {
             (Inj(left, x), _) => {
                 let (a, b) = self.sum_parts(expected)?;
@@ -1620,27 +1706,6 @@ impl Kernel {
                 let instance = self.subst(cod, x)?;
                 let negative = self.push(Not(instance));
                 self.check(n, negative, rest, ann)
-            }
-            (Lam(name, b), Pi(q, dom, cod, _)) => {
-                let level = self.context.len();
-                self.context.push(Local {
-                    ty: dom,
-                    grade: q,
-                    name: Some(name),
-                });
-                if env.live && q == Qty::One {
-                    env.linear.insert(level);
-                }
-                let body = self.check(b, cod, env, ann);
-                self.context.pop();
-                let rest = body?;
-                if rest.available(level) {
-                    return Err(format!(
-                        "binder {} requires 1, inferred 0: unused at scope exit",
-                        self.names[name]
-                    ));
-                }
-                Ok(rest)
             }
             (Pair(x, y), With(left, right)) => {
                 let rest = self.check(x, left, env.clone(), ann)?;
@@ -1679,6 +1744,44 @@ impl Kernel {
         let (ty, rest) = self.synthesize(t, env, ann)?;
         ann.record(t, ty);
         Ok((ty, rest))
+    }
+    // Descend through function positions, stopping at an ascription.
+    // Consume each argument in source order, just as in a single App
+    // judgment, and record the type of every inferred prefix.
+    fn infer_application(
+        &mut self,
+        mut f: Id,
+        mut x: Id,
+        env: Residual,
+        ann: &mut Annotations,
+    ) -> Result<(Id, Residual), String> {
+        let mut later = Vec::new();
+        while let App(head, arg) = self.node(f) {
+            if ann.lookup(f).is_some() {
+                break;
+            }
+            self.tick()?;
+            later.push((f, x));
+            f = head;
+            x = arg;
+        }
+        let (mut ty, mut rest) = self.infer(f, env, ann)?;
+        loop {
+            ty = self.whnf(ty)?;
+            let Pi(q, dom, cod, _) = self.node(ty) else {
+                return Err(format!(
+                    "application expects a function, found {}",
+                    self.render(ty, 6)
+                ));
+            };
+            rest = self.argument(x, dom, q, rest, ann)?;
+            ty = self.subst(cod, x)?;
+            let Some((prefix, next)) = later.pop() else {
+                return Ok((ty, rest));
+            };
+            ann.record(prefix, ty);
+            x = next;
+        }
     }
     fn synthesize(
         &mut self,
@@ -1722,39 +1825,13 @@ impl Kernel {
                 let a = self.rewrite(local.ty, 0, None, i + 1)?;
                 Ok((a, env))
             }
-            Pi(q, dom, cod, _) => {
-                if dom == TYPE {
-                    if q != Qty::Zero {
-                        return Err("type parameters must have quantity 0".to_string());
-                    }
-                } else if q == Qty::Zero {
-                    self.classify_with(dom, ann)?;
-                } else {
-                    self.judgment(dom, TYPE, false, ann)?;
-                }
-                self.context.push(Local {
-                    ty: dom,
-                    grade: Qty::Zero,
-                    name: None,
-                });
-                let sort = self.classify_with(cod, ann);
-                self.context.pop();
+            Pi(..) => {
+                let base = self.context.len();
+                let sort = self.telescope_sort(t, ann);
+                self.context.truncate(base);
                 Ok((sort?, env))
             }
-            App(f, x) => {
-                let (fty, rest) = self.infer(f, env, ann)?;
-                let ty = self.whnf(fty)?;
-                if let Pi(q, dom, cod, _) = self.nodes[ty] {
-                    let remaining = self.argument(x, dom, q, rest, ann)?;
-                    let result = self.subst(cod, x)?;
-                    Ok((result, remaining))
-                } else {
-                    Err(format!(
-                        "application expects a function, found {}",
-                        self.render(ty, 6)
-                    ))
-                }
-            }
+            App(f, x) => self.infer_application(f, x, env, ann),
             Lam(_, _) => Err("lambda requires an expected pi type".to_string()),
             With(a, b) => {
                 self.judgment(a, TYPE, false, ann)?;
@@ -1872,6 +1949,35 @@ impl Kernel {
             None => text,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn application_across_a_long_telescope() -> Result<(), String> {
+    const DEPTH: usize = 2048;
+    let mut k = Kernel::new(100_000);
+    let f = k.remember_name("f".into());
+    let zero = k.push(Num(Word::small(0)));
+    let mut ty = NAT;
+    let mut captured = k.push(Var(DEPTH));
+    let mut call = k.push(Var(0));
+    for _ in 0..DEPTH {
+        ty = k.push(Pi(Qty::Many, NAT, ty, Binder::Arrow));
+        captured = k.push(Lam(f, captured));
+        call = k.push(App(call, zero));
+    }
+    let goal = k.push(Pi(Qty::One, ty, NAT, Binder::Named(f)));
+    assert_eq!(k.classify(goal)?, TYPE);
+    let unused = k.push(Lam(f, zero));
+    assert!(k.check_closed(unused, goal, true).is_err());
+    assert!(k.context.is_empty());
+    let use_once = k.push(Lam(f, call));
+    k.check_closed(use_once, goal, true)?;
+    let constant = k.subst(captured, zero)?;
+    k.check_closed(constant, ty, true)?;
+    let applied = k.subst(call, constant)?;
+    assert!(k.fixed_under(applied, 0));
+    Ok(())
 }
 
 #[cfg(test)]
