@@ -4286,6 +4286,21 @@ solver or scheduling policy produced them. A pending choice request
 fails replay. The producer is responsible for labeling only completed
 failures as such and for omitting unresolved or suspended attempts.
 
+[EvidenceOrder.lean](EvidenceOrder.lean) follows the whole permutation.
+Removing a live key can move the last key into its position. Its
+original sorted rank and the slot of its first proof stay fixed.
+`Evidence.available` shows that attaching those proofs needs no more
+bits than drawing the key order. `published_order` checks the range
+callbacks and proves that the live choices and unchanged suffix come
+from one public tape. Every key and every original proof slot occurs
+once. Each graph retains the first successful callback for its key,
+including the displayed values and ordered private inputs.
+
+`isolated` constructs a separate single-rank packet to check any one
+delivery independently. That packet plays no part in the permutation.
+`opening` ties a successful signed opening to the same original tuple.
+Width fitness remains a separate check.
+
 The [Rust comparison](../src/decoder/range_law.rs) records successful
 ordinals and the actual weight vectors at `Decoder::select`, including
 checkpoint replay. Only a terminal frontier removal delivers a request
@@ -4299,10 +4314,19 @@ tape with Rust. The shifted square runs with and without checkpoints,
 using uniform, all-one and unequal weights. Exchanging two arrivals for
 the same key preserves the rank but changes the first graph. A shifted
 ordinal or a changed unused public bit must fail the comparison.
-These observations are local to the bench test.
+
+For `%query all`, Rust emits only public names. The bench observer
+records the live choices and looks up each emitted name in the original
+class table. It takes the saved claim at the fixed slot, compiles its
+graph and replays it against the corresponding single query. Lean
+checks every such graph and signed opening against the permutation.
+The ranked scan may use another private completion. The comparison
+requires the same public order and also the same graph when a private
+field has a unique value. A single certificate still cannot establish
+exhaustive enumeration.
 
 ```sh
-(cd formal && lake --wfail build RangeEvidence)
+(cd formal && lake --wfail build EvidenceOrder)
 cargo test --locked --release --features bench -p no --bin no decoder::range_law::compare -- --exact --ignored
 ```
 
@@ -6301,6 +6325,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
 | [No.WeightedTable.GraphEvidence.draw_eq, selected_trace and opened_trace](RangeEvidence.lean) | Checked choice requests fix the terminal intervals. The selected proof keeps its original private address and ordered inputs through the signed opening. | [Range replay and hidden completions](EvidenceDrawCases.lean) |
+| [No.WeightedTable.GraphEvidence.published_order, isolated and opening](EvidenceOrder.lean) | The complete key permutation uses each first proof slot once. Independent replay and a successful opening preserve its graph and original inputs. | [Live permutation comparison](../src/decoder/range_law.rs) |
 | [No.WeightedTable.GraphEvidence.opened, issue_iff and reuse_iff](DrawOpening.lean) | The selected graph fixes the complete signed tuple. Reordering can preserve the key and unused tape while changing the required compact opening. | [Shifted square](EvidenceDrawCases.lean) |
 | [No.SignedCertificate.opened, ranked and linked](SignedCertificate.lean) | At one source, displayed answers can have multiple completions. The complete certificate determines the checked tuple including its hidden input values. | [Checked links](../tests/signed.py) |
 | [No.SignedText.QueryRows.resolve_eq](QueryRows.lean) and [Application.input_order](SignedQuery.lean) | Reverse traversal of shared arithmetic resolves the same ordered source inputs as the query layout. | [Operand resolution](../src/core/frontend/computed.rs) |

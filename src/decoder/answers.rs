@@ -295,6 +295,10 @@ pub(super) fn all(
 
 impl Table {
     pub(super) fn new(proof: bool, log: bool) -> Self {
+        // The range comparison can retain the single-proof payloads
+        // alongside an ordinary all-answers walk.
+        #[cfg(all(test, feature = "bench"))]
+        let proof = proof || super::range_law::retaining();
         Self {
             covered: Mass::default(),
             classes: BTreeMap::new(),
@@ -432,6 +436,15 @@ impl Table {
                 return Ok(Some(evidence.swap_remove(index)));
             }
         } else {
+            #[cfg(all(test, feature = "bench"))]
+            if let Some(saved) = self.evidence {
+                super::range_law::retained(
+                    self.classes
+                        .iter()
+                        .map(|(k, &i)| (render(k, head, program), i)),
+                    saved,
+                );
+            }
             for (left, key) in permutation(self.classes.into_keys().collect(), tape, rng) {
                 emit(left, &key);
             }
@@ -462,6 +475,8 @@ pub(crate) fn remove_rank(
 fn slots(count: usize, mut tape: Tape, mut rng: Draw) -> impl Iterator<Item = (usize, usize)> {
     (1..=count).rev().map(move |n| {
         let slot = tape.below(n, &mut rng);
+        #[cfg(all(test, feature = "bench"))]
+        super::range_law::step(n, slot, &tape);
         if tape.used == tape.bits.len() {
             tape.bits.clear();
             tape.used = 0;

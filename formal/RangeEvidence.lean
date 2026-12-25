@@ -25,12 +25,16 @@ def terminalWatch (cs : Callbacks) := (frames cs).foldlM (fun w e => Watch.commi
 def paid (s : Watch Store) (cs : Callbacks) :=
   s.persistent.live.isEmpty && (collect (fun _ => true) cs).any isOne
 
-def drawRange (d : Application) (traces : List (Trace String)) (t : BitTape.Tape) := do
+def withRange {α : Type} (d : Application) (traces : List (Trace String))
+    (use : Evidence Proof → Option α) := do
   let ts ← traces.mapM (annotate d)
   let cs ← ts.mapM receive
   let s ← terminalWatch cs
   guard (paid s cs && matchesCensus d Proof.assignment (events cs))
-  (evidence d Proof.assignment (events cs)).draw t
+  use (evidence d Proof.assignment (events cs))
+
+def drawRange (d : Application) (traces : List (Trace String)) (t : BitTape.Tape) :=
+  withRange d traces (·.draw t)
 
 variable {d : Application} {traces : List (Trace String)} {ts : List (Trace Proof)}
     {cs : Callbacks} {s : Watch Store} {t u : BitTape.Tape} {p : Proof} {k : AnswerShuffle.Key}
@@ -136,7 +140,7 @@ theorem draw_eq (decoded : traces.mapM (annotate d) = some ts)
     intro e mem
     obtain ⟨i,here⟩ := List.mem_iff_getElem?.mp mem
     exact ((ordered decoded got).2 i e here).2
-  simp only [drawRange,decoded,got,built,draw,back,Option.bind_eq_bind,Option.bind_some,
+  simp only [drawRange,withRange,decoded,got,built,draw,back,Option.bind_eq_bind,Option.bind_some,
     complete_range (d:=d) got ok]
 
 -- A sequence of requests can be supplied in a different order from
@@ -155,7 +159,7 @@ theorem selected_trace {source all} (parsed : Application.parse source all = som
       (publicDeck d Proof.assignment (events cs)).key? rank = some k ∧
       (publicDeck d Proof.assignment (events cs)).witness k = some p.assignment ∧
       d.Realizes p.assignment.toArray ∧ k ++ (d.hidden p.assignment.toArray).toList = p.assignment := by
-  simp [drawRange,guard,Option.bind_eq_some_iff] at hit
+  simp [drawRange,withRange,guard,Option.bind_eq_some_iff] at hit
   obtain ⟨ts,decoded,cs,got,s,built,⟨verified,matched⟩,drawn⟩ := hit
   obtain ⟨other,state,ready⟩ := stored cs
   obtain rfl := Option.some.inj (state.symm.trans built)

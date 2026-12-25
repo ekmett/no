@@ -1,4 +1,4 @@
-import RangeEvidence
+import EvidenceOrder
 import Lean.Data.Json
 
 /- Test-only observations from decoder::range_law::compare. Compare
@@ -22,6 +22,19 @@ private structure Terminal where
   steps : List Choice
   deriving Lean.FromJson
 
+private structure Step where
+  size : Nat
+  live : Nat
+  rank : Nat
+  slot : Nat
+  used : Nat
+  word : Nat
+  left : Nat
+  name : String
+  graph : String
+  claim : String
+  deriving Lean.FromJson
+
 private structure Sample where
   source : String
   claim : String
@@ -33,6 +46,8 @@ private structure Sample where
   used : Nat
   word : Nat
   left : Nat
+  allWords : List Nat
+  order : List Step
   terminals : List Terminal
   deriving Lean.FromJson
 
@@ -70,6 +85,34 @@ private def check (sample : Sample) : Option String := do
   let (_,claim) ← SignedOpening.link "16" sample.source wire raw p.text
   return claim
 
+-- The full run draws from its own copy of the same public stream.
+-- Check all three indices independently: the live slot, initial sorted
+-- rank and fixed first-arrival slot. Each claim gets a fresh opening.
+private def checkOrder (s : Sample) : Option Unit := do
+  let problem ← SignedText.problem "16" s.source
+  let traces ← s.terminals.mapM terminalTrace
+  guard (s.allWords.all (· < 2^64) && s.words == s.allWords.take s.words.length)
+  let tape := BitTape.fromWords (s.allWords.map Nat.toUInt64)
+  let (rows,last) ← permuteRange problem.call traces tape
+  let table ← withRange problem.call traces some
+  let head ← s.order.head?
+  guard (rows.length == s.order.length && table.classes.size == s.size &&
+    head.graph == s.selected && head.claim == s.claim)
+  let mut n := s.size
+  let mut t := tape
+  for r in rows, e in s.order do
+    let (live,u) ← BitTape.below n t
+    guard (e.size == n && live == e.live && u.used == e.used && u.left == e.left &&
+      u.word.toNat == e.word && table.classes.keys[e.rank]? == some r.key &&
+      e.slot == r.slot && e.graph == r.proof.text &&
+      e.name == String.intercalate " " (problem.query.name :: r.key.map DecimalText.signed))
+    let (wire,raw) ← ProbeOpening.write problem r.proof.assignment.toArray
+    let (_,claim) ← SignedOpening.link "16" s.source wire raw r.proof.text
+    guard (claim == e.claim)
+    t := BitTape.discard u
+    n := n - 1
+  guard (n == 0 && last.words.isEmpty && BitTape.stream last == BitTape.stream t)
+
 -- Preserve the weights and consumed bits. Even with equal weights,
 -- the selected ordinal must be the one recorded by the solver.
 private def shifted (sample : Sample) : Option Sample := do
@@ -98,11 +141,30 @@ def main : IO Unit := do
   let mut equal := false
   let mut weighted := false
   let mut changed := false
+  let mut displaced := false
+  let mut fixed := false
   for line in (← (← IO.getStdin).readToEnd).splitOn "\n" do
     if line.isEmpty then continue
     let sample : Sample ← IO.ofExcept (Lean.Json.parse line >>= Lean.fromJson?)
     unless check sample == some sample.claim do
       throw (IO.userError "range replay disagrees with committed Rust callbacks")
+    unless (checkOrder sample).isSome do
+      throw (IO.userError "live permutation lost a proof, key or tape suffix")
+    fixed := fixed || sample.order.any (fun e => e.slot >= e.size)
+    if !displaced then
+      for i in [:sample.order.length] do
+        let some e := sample.order[i]? | continue
+        if e.live == e.rank then continue
+        let some (_,other) := switched {sample with selected := e.graph} | continue
+        let mutate := fun (step : Step) => {sample with order := sample.order.set i step}
+        unless i > 0 && (checkOrder (mutate {e with rank := e.live})).isNone &&
+            (checkOrder (mutate {e with rank := sample.size})).isNone &&
+            (checkOrder (mutate {e with slot := sample.slot})).isNone &&
+            (checkOrder (mutate {e with graph := other})).isNone &&
+            (checkOrder (mutate {e with word := e.word ^^^ 1})).isNone do
+          throw (IO.userError "lost a displaced rank, original proof slot or suffix")
+        displaced := true
+        break
     let some bad := shifted sample | throw (IO.userError "missing nontrivial ordinal")
     unless (check bad).isNone do throw (IO.userError "accepted a shifted ordinal")
     -- Flip an unused bit, leaving every consumed bit unchanged.
@@ -123,6 +185,12 @@ def main : IO Unit := do
           | throw (IO.userError "failed to recover the new first proof")
         unless (check moved).isNone && fresh != sample.claim do
           throw (IO.userError "callback order lost behind an equal-weight key")
+        let some head := moved.order.head? | throw (IO.userError "missing first graph")
+        let revised := {moved with
+          selected := next, claim := fresh
+          order := moved.order.set 0 {head with graph := next,claim := fresh}}
+        unless (checkOrder moved).isNone && (checkOrder revised).isSome do
+          throw (IO.userError "lost the first private choice during permutation")
         changed := true
-  unless uniform && equal && weighted && changed do
-    throw (IO.userError "missing a weighted, uniform or repeated-key control")
+  unless uniform && equal && weighted && changed && displaced && fixed do
+    throw (IO.userError "missing weights, displacement, a fixed slot or a repeated key")

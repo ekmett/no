@@ -607,6 +607,7 @@ roots = [
   "EvidenceDraw",
   "DrawOpening",
   "RangeEvidence",
+  "EvidenceOrder",
   "AnswerDecimal",
   "AnswerDisplay",
   "WordPool",
