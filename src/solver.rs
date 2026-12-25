@@ -109,6 +109,9 @@ impl<'a> ProofIndex<'a> {
     }
 }
 
+// Checked terms and suspended equations share the caller's budget.
+type Conversion<'a> = Option<(&'a Program, &'a mut usize)>;
+
 enum ComparisonError {
     Impossible,
     Exhausted,
@@ -349,7 +352,69 @@ impl State {
         self.changed = true;
         Step::Done
     }
-    fn equal(&mut self, i: Id, j: Id, p: &mut Pool) -> Step {
+    // A free output keeps the original application for display and replay.
+    // Only decompose rigid spines. A transparent call can discard arguments
+    // even when the call on the other side has the very same name.
+    fn equal(&mut self, i: Id, j: Id, p: &mut Pool, conversion: Conversion<'_>) -> Step {
+        use crate::frontend::View;
+        let Some((prog, left)) = conversion else {
+            return self.structural_equal(i, j, p);
+        };
+        let (a, b) = (self.get(i), self.get(j));
+        if matches!(self.heap[a], Term::Pending) || matches!(self.heap[b], Term::Pending) {
+            return Step::Wait;
+        }
+        if a == b {
+            return Step::Done;
+        }
+        let free = self.free(a) || self.free(b);
+        if free {
+            match self.structural_equal(a, b, p) {
+                // An apparent cycle can disappear under reduction.
+                Step::Fail => (),
+                step => return step,
+            }
+        }
+        let mut expand = None;
+        let mut pending = false;
+        for (id, other) in [(a, b), (b, a)] {
+            let Term::Call(name, args) = &self.heap[id] else {
+                continue;
+            };
+            let Some(view) = prog.view(name, args.len()) else {
+                continue;
+            };
+            if self.heap[id] == self.heap[other] {
+                return Step::Done;
+            }
+            match view {
+                // Expose wires before constructing any other term, so the
+                // newly determined variable can keep its source spelling.
+                View::Argument(i) => {
+                    self.goals.push(Goal::Equal(args[*i], other));
+                    return Step::Done;
+                }
+                View::Structure(shape) => expand = Some((shape, id, other)),
+                View::Pending => pending = true,
+            }
+        }
+        if pending {
+            return Step::Wait;
+        }
+        if let Some((shape, id, other)) = expand {
+            let Some(id) = shape.instantiate(id, &mut self.heap, &mut self.indices, left) else {
+                *left = 0;
+                return Step::Exhausted;
+            };
+            self.goals.push(Goal::Equal(id, other));
+            Step::Done
+        } else if free {
+            Step::Fail
+        } else {
+            self.structural_equal(a, b, p)
+        }
+    }
+    fn structural_equal(&mut self, i: Id, j: Id, p: &mut Pool) -> Step {
         let a = self.get(i);
         let b = self.get(j);
         if a == b {
@@ -441,13 +506,20 @@ impl State {
     // argument even when its spelling was committed by the clause head.
     // Only common free constructors admit descent. Already chosen opaque
     // terms retain their syntax until LF conversion checks the answer.
-    fn index_equation(&mut self, a: Id, b: Id, prog: &Program, p: &mut Pool) -> Step {
+    fn index_equation(
+        &mut self,
+        a: Id,
+        b: Id,
+        prog: &Program,
+        p: &mut Pool,
+        conversion: Conversion<'_>,
+    ) -> Step {
         let (a, b) = (self.get(a), self.get(b));
         if a == b {
             return Step::Done;
         }
         if self.free(a) || self.free(b) {
-            return self.equal(a, b, p);
+            return self.equal(a, b, p, conversion);
         }
         if let (Term::Num(x), Term::Num(y)) = (&self.heap[a], &self.heap[b]) {
             return if x.same(*y) { Step::Done } else { Step::Fail };
@@ -709,9 +781,15 @@ impl State {
             _ => None,
         }
     }
-    fn primitive(&mut self, f: &str, a: &[Id], p: &mut Pool) -> Option<Step> {
+    fn primitive(
+        &mut self,
+        f: &str,
+        a: &[Id],
+        p: &mut Pool,
+        conversion: Conversion<'_>,
+    ) -> Option<Step> {
         match (f, a.len()) {
-            ("=", 2) => Some(self.equal(a[0], a[1], p)),
+            ("=", 2) => Some(self.equal(a[0], a[1], p, conversion)),
             (builtin::MOD, 3) => {
                 let (Some(x), Some(m)) = (self.num(a[0], p), self.num(a[1], p)) else {
                     return Some(Step::Wait);
@@ -748,7 +826,7 @@ impl State {
                         return Some(Step::Error("length limit".to_string()));
                     }
                     let xs = self.shape(&[n]);
-                    Some(self.equal(a[0], xs, p))
+                    Some(self.equal(a[0], xs, p, conversion))
                 }
             },
             (builtin::ARRAY, 2) => {
@@ -819,7 +897,7 @@ impl State {
                     if n == 0 || n > xs.len() {
                         return Some(Step::Fail);
                     }
-                    return Some(self.equal(a[2], xs[n - 1], p));
+                    return Some(self.equal(a[2], xs[n - 1], p, conversion));
                 }
                 let indices = Candidates::Offsets(zero(), (1..=xs.len()).collect());
                 Some(Step::Enumerate(a[0], indices, Some((a[2], xs))))
@@ -851,10 +929,18 @@ impl State {
             Err(()) => Step::Wait,
         }
     }
-    fn call(&mut self, id: Id, program: &Program, p: &mut Pool, decoded: bool) -> Step {
+    fn call(
+        &mut self,
+        id: Id,
+        program: &Program,
+        p: &mut Pool,
+        decoded: bool,
+        left: Option<&mut usize>,
+    ) -> Step {
+        let conversion = left.map(|left| (program, left));
         let (name, args) = match self.heap[self.get(id)].clone() {
             Term::Pending => return Step::Wait,
-            Term::Define(v, expr) => return self.equal(v, expr, p),
+            Term::Define(v, expr) => return self.equal(v, expr, p, conversion),
             Term::Call(f, a) => (f, a),
             Term::Apply(var, suffix) => match self.heap[self.get(var)].clone() {
                 Term::Call(f, mut prefix) => {
@@ -888,7 +974,9 @@ impl State {
                 Some(HeadIndex::NatType) if args.len() == 1 => return Step::Fail,
                 Some(HeadIndex::NatType) => {
                     self.replace(id, Term::Call(builtin::NATURAL.into(), vec![args[1]]));
-                    return self.primitive(builtin::NATURAL, &args[1..], p).unwrap();
+                    return self
+                        .primitive(builtin::NATURAL, &args[1..], p, conversion)
+                        .unwrap();
                 }
                 _ => return Step::Wait,
             }
@@ -920,7 +1008,7 @@ impl State {
                 return step;
             }
         }
-        if let Some(out) = self.primitive(&name, &args, p) {
+        if let Some(out) = self.primitive(&name, &args, p, conversion) {
             return out;
         }
         if args.len() == 2 {
@@ -2476,6 +2564,7 @@ fn drive(
         );
     let mut suspended = 0usize;
     let mut out = String::new();
+    let convert = prog.has_views(query);
     let mut unresolved = run.incomplete;
     // Offer one complete assignment at the first fixed point. Keep every
     // original choice in paid walks, enumerations and ordered callbacks.
@@ -2515,15 +2604,24 @@ fn drive(
             }
             *budget -= 1;
             let job = s.goals.pop();
+            let conversion = convert.then_some((prog, &mut *budget));
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
-                Some(Goal::Run(id)) => s.call(id, prog, p, decoder.is_some()),
-                Some(Goal::Equal(a, b)) => s.equal(a, b, p),
-                Some(Goal::Field(FieldConstraint::Index(a, b))) => s.index_equation(a, b, prog, p),
+                Some(Goal::Run(id)) => s.call(
+                    id,
+                    prog,
+                    p,
+                    decoder.is_some(),
+                    convert.then_some(&mut *budget),
+                ),
+                Some(Goal::Equal(a, b)) => s.equal(a, b, p, conversion),
+                Some(Goal::Field(FieldConstraint::Index(a, b))) => {
+                    s.index_equation(a, b, prog, p, conversion)
+                }
                 Some(Goal::Field(FieldConstraint::Element(a, b))) => {
                     match (s.list_type(a, prog), s.list_type(b, prog)) {
                         (Some(x), Some(y)) if x == y => Step::Done,
-                        _ => s.equal(a, b, p),
+                        _ => s.equal(a, b, p, conversion),
                     }
                 }
                 None if !s.delayed.is_empty() => {
@@ -2828,4 +2926,123 @@ fn selected_proofs_keep_the_first_constructor_for_each_goal() {
         assert!(index.get(9).is_none());
     }
     assert_eq!(state.proof_index().get(3).unwrap().name, "delayed");
+}
+
+#[test]
+fn pending_view_resumes_below_the_already_expanded_head() -> Result<(), String> {
+    let mut k = crate::lf::Kernel::new(100_000);
+    let mut parser = crate::discovery::parser(
+        "tm : type. lam : (tm -> tm) -> tm. f : tm -> tm = x => x.
+         id : tm = lam (x => x). p : tm -> type. fact : p (lam f). %query p id.",
+    )?;
+    parser.run(&mut k, false)?;
+    let prog = &parser.program;
+    let q = &prog.queries[0];
+    let mut s = State {
+        heap: q.instantiate().0,
+        reconstruct: true,
+        ..State::default()
+    };
+    let Term::Call(_, args) = &s.heap[q.root] else {
+        unreachable!()
+    };
+    let query = args[0];
+    let c = prog.clauses.iter().find(|c| c.label == "fact").unwrap();
+    let fact = s.heap.len() + c.head[0];
+    s.enter(c, &[query], q.root);
+    s.goals.clear();
+    let mut p = k.pool().clone();
+    let mut short = 0;
+    let size = s.heap.len();
+    assert!(matches!(
+        s.equal(fact, query, &mut p, Some((prog, &mut short))),
+        Step::Exhausted
+    ));
+    assert_eq!(s.heap.len(), size);
+    let mut left = 100;
+    for _ in 0..2 {
+        let mark = Branch::save(&mut s);
+        let mut pair = (fact, query);
+        loop {
+            match s.equal(pair.0, pair.1, &mut p, Some((prog, &mut left))) {
+                Step::Done => {
+                    let Some(Goal::Equal(a, b)) = s.goals.pop() else {
+                        panic!("missing child")
+                    };
+                    pair = (a, b);
+                }
+                Step::Wait => break,
+                _ => panic!("expected a delayed comparison"),
+            }
+        }
+        let retained = (s.heap.len(), s.indices.len(), left);
+        assert!(retained.0 > size);
+        for (a, b) in [pair, (pair.1, pair.0)] {
+            assert!(matches!(
+                s.equal(a, b, &mut p, Some((prog, &mut left))),
+                Step::Wait
+            ));
+            assert_eq!((s.heap.len(), s.indices.len(), left), retained);
+        }
+        mark.restore(&mut s);
+        assert_eq!(s.heap.len(), size);
+    }
+    Ok(())
+}
+
+#[test]
+fn source_typing_selects_conversion_even_without_reconstruction() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let mut parser = crate::discovery::parser(
+        "color : type. red : color. alias : color = red.
+         gate : color -> type. yes : gate alias.
+         %rule raw : plain alias. %query gate red. %query plain red.",
+    )?;
+    parser.run(&mut k, false)?;
+    let prog = &parser.program;
+    let mut pool = k.pool().clone();
+    for (q, result) in prog.queries.iter().zip(["gate red\n", "no_answer\n"]) {
+        assert_eq!(
+            solve(prog, q, &mut pool, false, Output::Search, &mut 1_000)?,
+            result
+        );
+        if q.typed(&k) {
+            assert_eq!(
+                solve(
+                    prog,
+                    q,
+                    &mut pool,
+                    false,
+                    Output::Checked(&mut k),
+                    &mut 1_000
+                )?,
+                result
+            );
+        }
+    }
+    // A fixed nth selection must compare the same way as a deferred
+    // Goal::Equal. Test the primitive directly, independent of syntax.
+    let mut s = State::default();
+    let a = s.push(Term::Call("alias".into(), vec![]));
+    let r = s.push(Term::Call("red".into(), vec![]));
+    let xs = s.cons(vec![a]);
+    let n = s.push(Term::Num(one()));
+    let mut fuel = 100;
+    for node in [
+        Term::Call("=".into(), vec![a, r]),
+        Term::Call(builtin::NTH.into(), vec![n, xs, r]),
+    ] {
+        let id = s.push(node);
+        assert!(matches!(
+            s.call(id, prog, &mut pool, false, Some(&mut fuel)),
+            Step::Done
+        ));
+        while let Some(Goal::Equal(x, y)) = s.goals.pop() {
+            assert!(matches!(
+                s.equal(x, y, &mut pool, Some((prog, &mut fuel))),
+                Step::Done
+            ));
+        }
+    }
+    Ok(())
 }

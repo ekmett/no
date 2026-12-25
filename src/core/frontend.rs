@@ -5,6 +5,8 @@ use crate::lf_parse::Scope;
 use crate::number::Word;
 use std::collections::{HashMap, HashSet};
 mod aliases;
+mod views;
+pub use views::View;
 mod applications;
 pub use applications::Element;
 mod delayed;
@@ -284,6 +286,7 @@ pub enum FieldConstraint {
 }
 
 pub struct Query {
+    checked_head: bool,
     pub bindings: Vec<(String, Id)>,
     pub setup: Vec<Id>,
     pub nodes: Vec<Term>,
@@ -331,6 +334,7 @@ pub struct Program {
     // A transparent conclusion can hide both binders and the result family.
     pub resolution: HashMap<Option<Id>, Vec<Id>>,
     result_families: HashMap<Id, Id>,
+    views: HashMap<String, HashMap<usize, View>>,
 }
 
 // The common arithmetic fragment of family bodies and constructor
@@ -910,6 +914,7 @@ impl Program {
         let mut q = Query::new(f.nodes, setup, root, all);
         q.bindings = bindings;
         if q.typed(k) {
+            q.checked_head = true;
             q.computed.install(&f.applied, &ids);
             q.expand(k, expansions, &ids, &signed)?;
             if let Some(delayed) = delayed {
@@ -944,6 +949,7 @@ impl Query {
         Self {
             nodes,
             pattern: None,
+            checked_head: false,
             lists: Vec::new(),
             fields: Vec::new(),
             delayed: None,

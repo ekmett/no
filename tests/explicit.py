@@ -10,9 +10,13 @@ no, checker = (Path(arg).resolve() for arg in sys.argv[1:])
 examples = Path(__file__).resolve().parents[1] / "examples"
 
 
+def invoke(tool, *args):
+    return subprocess.run([tool, *args], cwd=root, text=True, capture_output=True,
+                          timeout=15, env={"HOME": str(root), "PATH": "/nonexistent"})
+
+
 def run(tool, *args, reject=False):
-    p = subprocess.run([tool, *args], cwd=root, text=True, capture_output=True,
-                       timeout=15, env={"HOME": str(root), "PATH": "/nonexistent"})
+    p = invoke(tool, *args)
     assert p.returncode == (2 if reject else 0), (tool, args, p.stdout[:120], p.stderr[:300])
     if reject:
         assert not p.stdout and p.stderr, (tool, args, p.stdout)
@@ -75,6 +79,38 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(run(no, source).splitlines()) == ["residual (-2) 50", "residual 3 0", "residual 8 50"]
     source.write_text(signature + "%query all chunks {nat} 0 [1] _. %query chunks {nat} 2 [1,2,3] _.")
     assert run(no, source).splitlines() == ["no_answer", "no_answer"]
+
+    # Each scalar tag has exactly one possible derivation. Use the checker
+    # to decide which facts match, independently of either search path.
+    terms = ("red", "blue", "alias", "(f red)", "(f blue)")
+    facts = "".join(f"fact{i} : gate (wrap {term}) {i}. " for i, term in enumerate(terms))
+    claims = [f"%check (select {{{i}}} fact{i}) : tag {i}." for i in range(len(terms))]
+    for body in ("red", "x"):
+        program = ("color : type. red : color. blue : color. alias : color = red. "
+                   f"wrap : color -> color. f : color -> color = x => {body}. "
+                   "gate : color -> nat -> type. tag : nat -> type. " + facts +
+                   "select : gate (wrap (f red)) K -> tag K. ")
+        source.write_text(program + "%query tag _.")
+        expected = []
+        for i, claim in enumerate(claims):
+            cert.write_text(claim)
+            verdict = invoke(checker, "--verify-proof", cert, source)
+            if verdict.returncode == 0:
+                expected.append(f"tag {i}")
+            else:
+                assert verdict.returncode == 2 and "type mismatch" in verdict.stderr, verdict
+        assert expected and len(expected) < len(terms)
+        if body == "red":
+            # Changing the constant function to identity separates the two calls.
+            proof = claims[terms.index("(f blue)")]
+            graph = compile_proof(source, proof)
+            source.write_text(replace(source.read_text(), "x => red", "x => x"))
+            verify(source, proof, reject=True)
+            verify(source, graph, reject=True)
+        source.write_text(program + "%query all tag _.")
+        for flags in ((), ("--draw-answers",)):
+            actual = run(no, *flags, source).splitlines()
+            assert sorted(actual) == sorted(expected), (body, flags, expected, actual)
 
     # Different roots reuse arena slots when each answer trial rewinds.
     # Structural sharing must be global to the file, never to an old slot.

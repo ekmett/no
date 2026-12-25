@@ -72,6 +72,22 @@ The LF checker compares committed arguments by conversion, so a clause
 can retain a visible alias for `zero`. An index used only under a
 constant function remains undetermined unless another equation fixes it.
 
+First-order matching also compares transparent data definitions by
+their checked results. For example, a clause with `paint hot` can
+match `paint red` when `hot : color = red`. Both alternatives keep
+their original decoder addresses. A free output can still display
+`hot`, and a pinned input keeps the spelling written in the query.
+
+Search projects a data definition on distinct symbolic arguments.
+For `diag : color -> color = x => pair x x`, both fields must agree.
+For `erase : color -> color = x => red`, matching `erase X` against
+`erase blue` leaves `X` unconstrained. A later field can determine it.
+Reduction uses the LF document allowance. Comparing a projected structure
+uses search steps for its nodes and fields. A suspended comparison keeps
+those slots until the branch is restored. A child outside first-order
+syntax can remain unresolved while a rigid clash elsewhere still rejects
+the alternative. The original goal and evidence must pass LF replay.
+
 Omission applies at the query head and at fields with a known first-order
 domain. If the domain depends on an earlier argument, search checks
 that argument when it needs to determine the domain's shape. A list

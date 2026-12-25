@@ -174,10 +174,16 @@ fn shifted_templates_and_rewritten_slots_round_trip() {
     for _ in 0..2 {
         let base = s.heap.len();
         s.enter_rule(&prog, 0, &[], 0);
-        assert!(matches!(s.equal(base + 1, base + 2, &mut p), Step::Done));
+        assert!(matches!(
+            s.structural_equal(base + 1, base + 2, &mut p),
+            Step::Done
+        ));
         // Expand each through an indirect link, then at the original slot.
         for i in [6, 7, 4, 5] {
-            assert!(matches!(s.call(base + i, &prog, &mut p, true), Step::Done));
+            assert!(matches!(
+                s.call(base + i, &prog, &mut p, true, None),
+                Step::Done
+            ));
         }
         // The whole snapshot fits in less than the unshared payload alone.
         let payloads = s.heap.iter().map(payload).sum();

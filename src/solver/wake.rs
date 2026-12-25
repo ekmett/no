@@ -296,13 +296,13 @@ mod tests {
         assert!(!parent.conflict(&s, &prog, &mut 1000));
         let saved = Branch::save(&mut s);
         let mut child = parent.clone();
-        s.equal(x, k, &mut p);
+        s.structural_equal(x, k, &mut p);
         assert!(!child.conflict(&s, &prog, &mut 1000));
-        s.equal(y, k, &mut p);
+        s.structural_equal(y, k, &mut p);
         assert!(child.conflict(&s, &prog, &mut 1000));
         saved.restore(&mut s);
         let _sibling = Branch::save(&mut s);
-        s.equal(x, y, &mut p);
+        s.structural_equal(x, y, &mut p);
         assert!(parent.conflict(&s, &prog, &mut 1000));
     }
 
@@ -324,15 +324,15 @@ mod tests {
         let saved = Branch::save(&mut s);
         let mut child = parent.clone();
         let local = s.push(Term::Free);
-        s.equal(x, b, &mut p);
-        s.equal(y, local, &mut p);
+        s.structural_equal(x, b, &mut p);
+        s.structural_equal(y, local, &mut p);
         assert!(!child.conflict(&s, &prog, &mut 1000));
-        s.equal(local, b, &mut p);
+        s.structural_equal(local, b, &mut p);
         assert!(child.conflict(&s, &prog, &mut 1000));
         saved.restore(&mut s);
         assert_eq!(s.push(Term::Num(one())), local);
-        s.equal(x, local, &mut p);
-        s.equal(y, a, &mut p);
+        s.structural_equal(x, local, &mut p);
+        s.structural_equal(y, a, &mut p);
         assert!(!parent.conflict(&s, &prog, &mut 1000));
     }
 

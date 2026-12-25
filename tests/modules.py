@@ -154,6 +154,28 @@ with tempfile.TemporaryDirectory() as path:
     assert run(surface + "%query p _.") == "unresolved\n"
     assert run(surface + "%query p a.") == "Surface::p Surface::a\n"
 
+    # A public child can determine a variable while the underlying
+    # constant stays private. A premise can compare it to another alias.
+    put("Pigment", "color : type. red : color. blue : color.")
+    put("Paint", "%import Pigment. color : type = Pigment::color. "
+        "hot : color = Pigment::red. box : color -> color. ink : color = box hot. "
+        "pick : color -> type. yes : pick ink. "
+        "test : nat -> type. direct : test 0. via : pick (box Pigment::red) -> test 1.")
+    put("Other", "%import Pigment. hot : Pigment::color = Pigment::red.")
+    paint = "%import Paint. %open Paint. %import Other. "
+    found = paint + "%query pick (box X)."
+    assert run(found) == "Paint::pick (Paint::box Paint::hot)\n"
+    assert run(paint + "%query pick (box Other::hot).") == "Paint::pick (Paint::box Other::hot)\n"
+    run(paint + "%query pick (box Pigment::red).", reject="unknown LF name")
+    for flags in [(), ("--draw-answers",)]:
+        assert sorted(run(paint + "%query all test _.", *flags).splitlines()) == ["Paint::test 0", "Paint::test 1"]
+    cert.write_text(run(found, "--proof-graph"))
+    run(found, "--verify-proof", cert)
+    put("Paint", (d / "Paint.no").read_text().replace("hot : color = Pigment::red",
+                                                        "hot : color = Pigment::blue"))
+    run(found, "--verify-proof", cert, reject="mismatched LF evidence graph")
+    assert run(paint + "%query pick (box Other::hot).") == "no_answer\n"
+
     # A public fact can carry a private scalar inside a constructor.
     # Matching the scalar grants no permission to use its private name.
     put("Keys","secret : nat = add 3 4.")

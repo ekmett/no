@@ -81,11 +81,19 @@ impl State {
         {
             return Err("non-scalar head");
         }
+        // The query and every surviving head, guard and equality port
+        // are now numbers or free slots. No LF data reduction is needed.
+        if !args
+            .iter()
+            .all(|&i| matches!(self.heap[self.get(i)], Term::Free | Term::Num(_)))
+        {
+            return Err("non-scalar argument");
+        }
         for _ in args {
             let Some(Goal::Equal(a, b)) = self.goals.pop() else {
                 return Err("unresolved head");
             };
-            match self.equal(a, b, p) {
+            match self.structural_equal(a, b, p) {
                 Step::Done => (),
                 Step::Fail => return Ok(None),
                 _ => return Err("unresolved head"),
@@ -95,7 +103,7 @@ impl State {
             for &id in &c.body {
                 if let Term::Call(op, xs) = &self.heap[off + id] {
                     if op == "=" {
-                        match self.equal(xs[0], xs[1], p) {
+                        match self.structural_equal(xs[0], xs[1], p) {
                             Step::Done => (),
                             Step::Fail => return Ok(None),
                             _ => return Err("incomplete scalar equality"),
@@ -638,7 +646,7 @@ pub(crate) fn census_plan(
             reconstruct: true,
             ..State::default()
         };
-        if matches!(root.call(query.root, program, p, false), Step::Done)
+        if matches!(root.call(query.root, program, p, false, None), Step::Done)
             && root.calls.as_slice() == [(c.line, query.root)]
             && matches!(root.proofs.as_slice(),[x] if x.goal==query.root && Some(&x.name)==c.constructor.as_ref())
         {

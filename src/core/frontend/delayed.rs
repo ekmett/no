@@ -14,6 +14,16 @@ pub struct Plans {
 }
 
 impl Plans {
+    // Several clauses can share an alignment. Inspect each edit set once.
+    pub(super) fn edits(&self) -> impl Iterator<Item = &(Id, Term)> {
+        let mut seen = std::collections::HashSet::new();
+        self.choices
+            .values()
+            .flatten()
+            .filter(move |a| seen.insert(Arc::as_ptr(a)))
+            .flat_map(|a| &a.edits)
+    }
+
     pub fn select(&self, label: &str) -> Option<&Alignment> {
         match self.choices.get(label) {
             Some(choice) => choice.as_deref(),

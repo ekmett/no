@@ -306,7 +306,8 @@ impl Program {
                 }
             }
         }
-        self.resolve_visibility(k, visible, dependent)
+        self.resolve_visibility(k, visible, dependent)?;
+        self.resolve_views(k)
     }
 }
 

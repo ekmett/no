@@ -1,0 +1,231 @@
+//! Compare data definitions by applying each checked head to distinct
+//! neutral arguments. A reduct records which slots it actually uses.
+//! Neither the original spine nor any of its proof obligations changes.
+use super::{HashMap, HashSet, HeadIndex, Id, Kernel, ListIndex, Node, Program, Query, Term};
+use crate::lf::{INT, MAX_CHECK_DEPTH, NAT};
+use crate::scope::{visible, Scope};
+use std::collections::BTreeSet;
+
+pub enum View {
+    Argument(usize),
+    Structure(Structure),
+    Pending,
+}
+
+pub struct Structure {
+    nodes: Vec<Term>,
+    private: Vec<Id>,
+    cost: usize,
+}
+
+impl Structure {
+    // The root is last. Links refer to original arguments, other references
+    // are local offsets. Only the selected branch owns the resulting slots.
+    pub fn instantiate(
+        &self,
+        call: Id,
+        heap: &mut Vec<Term>,
+        indices: &mut Vec<(Id, HeadIndex)>,
+        left: &mut usize,
+    ) -> Option<Id> {
+        *left = left.checked_sub(self.cost)?;
+        let off = heap.len();
+        for node in &self.nodes {
+            let node = match node {
+                Term::Link(i) => {
+                    let Term::Call(_, args) = &heap[call] else {
+                        unreachable!()
+                    };
+                    Term::Link(args[*i])
+                }
+                _ => node.shift(off),
+            };
+            heap.push(node);
+        }
+        indices.extend(self.private.iter().map(|i| (off + i, HeadIndex::Private)));
+        Some(heap.len() - 1)
+    }
+}
+
+#[derive(Default)]
+struct Builder {
+    nodes: Vec<Term>,
+    memo: HashMap<Id, Id>,
+    cost: usize,
+}
+
+impl Builder {
+    // Keep a rigid prefix even when a child lies outside first-order
+    // syntax. A clash elsewhere can still refute this alternative.
+    fn lower(&mut self, k: &mut Kernel, scope: &Scope, t: Id, depth: usize) -> Result<Id, String> {
+        if let Some(&slot) = self.memo.get(&t) {
+            return Ok(slot);
+        }
+        let term = if depth > MAX_CHECK_DEPTH {
+            Term::Pending
+        } else {
+            let value = k.whnf(t)?;
+            // Nested visible calls can witness a fresh variable, even if
+            // their definitions reduce to inaccessible private constants.
+            let mut head = t;
+            while let Node::App(f, _) = k.node(head) {
+                head = f;
+            }
+            let named = depth != 0
+                && k.definition(head).is_some()
+                && k.spelling(head).is_some_and(|s| visible(scope, s));
+            match k.node(value) {
+                Node::Num(n) | Node::Integer(n) => Term::Num(n),
+                _ if named => self.spine(k, scope, t, depth)?,
+                Node::Var(i) => Term::Link(i),
+                _ if k.rigid_head(value).is_some() => self.spine(k, scope, value, depth)?,
+                _ => Term::Pending,
+            }
+        };
+        let slot = self.nodes.len();
+        self.memo.insert(t, slot);
+        self.nodes.push(term);
+        Ok(slot)
+    }
+
+    fn spine(
+        &mut self,
+        k: &mut Kernel,
+        scope: &Scope,
+        mut head: Id,
+        depth: usize,
+    ) -> Result<Term, String> {
+        let mut args = Vec::new();
+        while let Node::App(f, x) = k.node(head) {
+            k.tick()?;
+            args.push(self.lower(k, scope, x, depth + 1)?);
+            head = f;
+        }
+        args.reverse();
+        self.cost += args.len();
+        Ok(match (k.list_ops(), &args[..]) {
+            (Some((nil, _)), &[ty]) if head == nil => Term::Nil(ListIndex::Checked(ty)),
+            (Some((_, cons)), &[ty, x, xs]) if head == cons => {
+                Term::Cons(ListIndex::Checked(ty), x, xs)
+            }
+            _ => match k.spelling(head) {
+                Some(name) if k.lookup(name).ok() == Some(head) => {
+                    Term::Call(name.to_owned(), args)
+                }
+                _ => Term::Pending,
+            },
+        })
+    }
+}
+
+impl Program {
+    pub fn view(&self, name: &str, arity: usize) -> Option<&View> {
+        self.views.get(name)?.get(&arity)
+    }
+
+    pub fn has_views(&self, q: &Query) -> bool {
+        q.checked_head && !self.views.is_empty()
+    }
+
+    // Resolve only actual data occurrences in checked clauses and aligned
+    // queries. Predicate dispatch belongs to the source family, not its body.
+    pub(super) fn resolve_views(&mut self, k: &mut Kernel) -> Result<(), String> {
+        let mut used = BTreeSet::new();
+        let mut collect = |nodes: &[Term], goals: &[Id], query: Option<&Query>| {
+            let mut skip = None;
+            let plans = query.and_then(Query::plans);
+            let edits = plans.iter().flat_map(|p| p.edits()).map(|(i, t)| (*i, t));
+            // A neutral short application can gain implicit arguments only
+            // in a specific alignment. Each actual arity needs its own view.
+            for (slot, node) in nodes.iter().enumerate().chain(edits) {
+                let Term::Call(name, args) = node else {
+                    continue;
+                };
+                if query.is_some_and(|q| q.root == slot) {
+                    continue;
+                }
+                if !k.declared(name) {
+                    continue;
+                }
+                let Ok(head) = k.lookup(name) else { continue };
+                if k.definition(head).is_none() {
+                    continue;
+                }
+                let goals =
+                    skip.get_or_insert_with(|| goals.iter().copied().collect::<HashSet<_>>());
+                if !goals.contains(&slot) {
+                    used.insert((head, args.len()));
+                }
+            }
+        };
+        for q in self.queries.iter().filter(|q| q.checked_head) {
+            collect(q.pattern(), &q.setup, Some(q));
+        }
+        for c in self.clauses.iter().filter(|c| c.constructor.is_some()) {
+            collect(&c.nodes, &c.body, None);
+        }
+        // A definition can only introduce earlier declarations. Visit in
+        // reverse order so each head and arity is compiled at most once.
+        while let Some((head, arity)) = used.pop_last() {
+            if let Some(view) = self.project_view(k, head, arity, &mut used)? {
+                let name = k.spelling(head).unwrap().to_owned();
+                self.views.entry(name).or_default().insert(arity, view);
+            }
+        }
+        Ok(())
+    }
+
+    fn project_view(
+        &mut self,
+        k: &mut Kernel,
+        head: Id,
+        arity: usize,
+        used: &mut BTreeSet<(Id, usize)>,
+    ) -> Result<Option<View>, String> {
+        let mut ty = k.constant_type(head);
+        for _ in 0..arity {
+            let kind = k.whnf(ty)?;
+            let Node::Pi(_, _, rest, _) = k.node(kind) else {
+                return Ok(Some(View::Pending));
+            };
+            ty = rest;
+        }
+        let scalar = matches!(k.whnf(ty)?, NAT | INT);
+        let mut t = head;
+        for i in 0..arity {
+            let x = k.push(Node::Var(i));
+            t = k.push(Node::App(t, x));
+        }
+        let mut b = Builder::default();
+        let root = b.lower(k, &self.scope, t, 0)?;
+        Ok(Some(match b.nodes[root] {
+            Term::Link(i) if i < arity => View::Argument(i),
+            // Computed scalar indices have their own evaluator. A literal
+            // already exposed at neutral inputs needs no inversion.
+            Term::Num(_) if scalar && arity == 0 => return Ok(None),
+            Term::Pending if scalar => return Ok(None),
+            Term::Pending => View::Pending,
+            _ => {
+                let mut private = Vec::new();
+                for (i, node) in b.nodes.iter().enumerate() {
+                    if let Term::Call(f, args) = node {
+                        if visible(&self.scope, f) {
+                            let decl = k.lookup(f)?;
+                            if k.definition(decl).is_some() {
+                                used.insert((decl, args.len()));
+                            }
+                            self.signatures.parameters(k, f)?;
+                        } else {
+                            private.push(i);
+                        }
+                    }
+                }
+                View::Structure(Structure {
+                    private,
+                    cost: b.cost + b.nodes.len(),
+                    nodes: b.nodes,
+                })
+            }
+        }))
+    }
+}

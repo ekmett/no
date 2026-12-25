@@ -515,7 +515,7 @@ impl<'a> Plan<'a> {
             let Goal::Run(id) = g else {
                 return Err("unexpected residual equation".into());
             };
-            match s.call(id, self.program, p, false) {
+            match s.call(id, self.program, p, false, None) {
                 Step::Done => (),
                 Step::Fail => return Ok(None),
                 _ => return Err("incomplete ground membership".into()),

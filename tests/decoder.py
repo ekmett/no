@@ -169,6 +169,46 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
     aliases = ("a : nat = 3. b : nat = add 1 2. p : nat -> type. q : nat -> type. "
                "accept : p a. indirect : p b -> q 1. %query all q _.")
     assert run(aliases) == ["q 1"]
+    # Transparent data fields reduce on either side of a choice without
+    # moving paid addresses. A failed repeated parameter rolls back.
+    named = colors + "alias : color = red. yes : pick red 1. also : pick alias 2. "
+    pinned = named + "%query all pick red _."
+    assert run(pinned) == ["pick red 1", "pick red 2"]
+    assert run(pinned, "--bits", "0") == ["0 [0/2, 1/2) pick red 1"]
+    assert run(pinned, "--bits", "1") == ["1 [1/2, 2/2) pick red 2"]
+    assert run(named + "%query all pick _ _.") == ["pick red 1", "pick alias 2"]
+    pair = (colors + "blue : color. pair : color -> color -> color. "
+            "diag : color -> color = x => pair x x. "
+            "miss : pick (pair blue red) 1. hit : pick (pair blue blue) 2. "
+            "%query all pick (diag X) _.")
+    assert run(pair) == ["pick (diag blue) 2"]
+    assert run(pair, "--draw") == run(pair, "--draw", "--cold")
+    assert run(pair, "--bits", "0") == ["0 [0/2, 1/2) no_answer"]
+    assert run(pair, "--bits", "1") == ["1 [1/2, 2/2) pick (diag blue) 2"]
+    # Erased input stays open until a separate coordinate determines it.
+    ignore = (colors + "blue : color. erase : color -> color = x => red. "
+              "p : color -> color -> type. yes : p (erase blue) red. ")
+    assert run(ignore + "%query p (erase X) _.") == ["unresolved"]
+    assert run(ignore + "%query p (erase X) X.") == ["p (erase red) red"]
+    assert run(ignore.replace("x => red", "x => x") + "%query p (erase X) X.") == ["no_answer"]
+    numeric = ("erase : nat -> nat = x => 0. p : nat -> nat -> type. "
+               "yes : p (erase 2) 1. %query p (erase X) X.")
+    assert run(numeric) == ["p (erase 1) 1"]
+    assert run(numeric, "--proof") == ["%check yes : (p (erase 1) 1)."]
+    assert run("x : nat. y : nat = x. p : nat -> type. yes : p y. %query p x.") == ["p x"]
+    # The same visible alias has two arities after delayed alignment.
+    short = ("box : type. pack : {0 i : nat} -> nat -> box. "
+             "alias : {0 i : nat} -> nat -> box = pack. maker : type = nat -> box. "
+             "p : {0 a : type} -> a -> nat -> type. "
+             "left : p {maker} (pack {3}) 1. right : p {box} (pack {1} 3) 2. ")
+    aligned = short + "%query all p (alias 3) _."
+    assert run(aligned) == ["p {maker} (alias {3}) 1", "p {box} (alias {1} 3) 2"]
+    assert run(aligned, "--draw") == run(aligned, "--draw", "--cold")
+    single = short + "%query p (alias 3) _."
+    graph = run(single, "--bits", "1", "--proof-graph")
+    checked = Path(directory) / "aligned.proof"
+    checked.write_text("\n".join(graph) + "\n")
+    run(single, "--verify-proof", checked)
     # A ground answer beyond the output limit must never be counted as
     # a failed or unresolved branch, including during a finite census.
     nested = "(f " * 128 + "1" + ")" * 128

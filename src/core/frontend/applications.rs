@@ -59,7 +59,7 @@ impl Signatures {
         }
     }
 
-    fn parameters(&mut self, k: &mut Kernel, name: &str) -> Result<&[bool], String> {
+    pub(super) fn parameters(&mut self, k: &mut Kernel, name: &str) -> Result<&[bool], String> {
         if !self.fields.contains_key(name) {
             let Ok(head) = k.lookup(name) else {
                 return Ok(&[]);

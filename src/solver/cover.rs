@@ -594,7 +594,7 @@ fn resource_trial_is_bounded_and_read_only() {
         ] {
             let xs = s.cons(ports);
             let id = s.push(Term::Call(name.into(), vec![k, xs]));
-            assert!(matches!(s.call(id, &prog, &mut p, false), Step::Wait));
+            assert!(matches!(s.call(id, &prog, &mut p, false, None), Step::Wait));
             s.delayed.push(Goal::Run(id));
         }
         let goal = s.push(Term::Call("chain".into(), vec![a, b, d]));
