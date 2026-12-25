@@ -164,15 +164,47 @@ struct Frame {
     nodes: Vec<Term>,
 }
 impl Frame {
-    fn signed_operand(&self, id: Id) -> bool {
-        match &self.nodes[id] {
-            Term::Integer(_) => true,
-            Term::Call(op, args) => {
-                (op == "of_nat" && args.len() == 1)
-                    || crate::anf::signed_arithmetic(op, args.len()).is_some()
+    // Resolve overloaded LF heads while operands still precede their
+    // users. ANF will replace every intermediate by an untyped temporary.
+    // Only arithmetic carries a signed sort through to its parent.
+    fn resolve_arithmetic(&mut self, k: &mut Kernel) -> Result<(), String> {
+        let mut signed = vec![false; self.nodes.len()];
+        for i in 0..self.nodes.len() {
+            let (prior, rest) = self.nodes.split_at_mut(i);
+            let Term::Call(name, args) = &mut rest[0] else {
+                signed[i] = matches!(rest[0], Term::Integer(_));
+                continue;
+            };
+            if name == "of_nat" && args.len() == 1 {
+                signed[i] = true;
+                continue;
             }
-            _ => false,
+            let overload = match (name.as_str(), args.len()) {
+                ("lt", 2) => Some(("lt", "int_lt")),
+                ("ne", 2) => Some(("ne", "int_ne")),
+                ("add", 2) => Some(("+", "int_add")),
+                ("mul", 2) => Some(("*", "int_mul")),
+                _ => None,
+            };
+            if overload.is_none() && crate::anf::arithmetic(name, args.len()).is_none() {
+                continue;
+            }
+            let mut integer = false;
+            for &arg in args.iter() {
+                if let Term::Call(c, xs) = &prior[arg] {
+                    if xs.is_empty() && k.declared(c) {
+                        let ty = k.constant_type(k.lookup(c)?);
+                        signed[arg] = k.whnf(ty)? == crate::lf::INT;
+                    }
+                }
+                integer |= signed[arg];
+            }
+            if let Some((natural, promoted)) = overload {
+                *name = if integer { promoted } else { natural }.to_owned();
+            }
+            signed[i] = crate::anf::signed_result(name, args.len(), integer);
         }
+        Ok(())
     }
     fn put(&mut self, term: Term) -> Id {
         let id = self.nodes.len();
@@ -231,19 +263,6 @@ impl Frame {
                         "::" if args.len() == 2 => {
                             return Some(self.put(Term::Cons(args[0], args[1])))
                         }
-                        "lt" | "ne" | "add" | "mul"
-                            if args.len() == 2
-                                && args.iter().any(|&id| self.signed_operand(id)) =>
-                        {
-                            match s {
-                                "lt" => "int_lt",
-                                "ne" => "int_ne",
-                                "add" => "int_add",
-                                _ => "int_mul",
-                            }
-                        }
-                        "add" if args.len() == 2 => "+",
-                        "mul" if args.len() == 2 => "*",
                         _ => builtin::resolve(k, s),
                     };
                     return Some(self.put(Term::Call(name.to_string(), args)));
@@ -355,6 +374,7 @@ impl Program {
         let Some(head_id) = f.goal(k, t) else {
             return Ok(false);
         };
+        f.resolve_arithmetic(k)?;
         let Term::Call(name, mut head) = f.nodes[head_id].clone() else {
             return Ok(false);
         };
@@ -382,6 +402,7 @@ impl Program {
     pub fn query(&mut self, k: &mut Kernel, t: Id, all: bool) -> Result<(), String> {
         let mut f = Frame::default();
         let call = f.goal(k, t).ok_or("expected a query goal".to_string())?;
+        f.resolve_arithmetic(k)?;
         let mut setup = vec![call];
         let ids = crate::anf::normalize(&mut f.nodes, &mut [], &mut setup);
         let root = setup.pop().ok_or("expected a query goal".to_string())?;
@@ -394,7 +415,7 @@ impl Program {
         }
         let mut q = Query::new(f.nodes, setup, root, all);
         q.bindings = bindings;
-        if !q.setup.is_empty() && q.typed(k) {
+        if q.typed(k) {
             q.resolve_operands(k)?;
         }
         self.queries.push(q);
@@ -447,6 +468,12 @@ impl Query {
         let mut bound = HashMap::new();
         let mut stack = vec![(self.root, goal)];
         while let Some((pattern, value)) = stack.pop() {
+            if let Some(expected) = self.scalar_operand(pattern) {
+                if !expected.matches(k, value)? {
+                    return Err("certificate does not match the source query".into());
+                }
+                continue;
+            }
             let ok = match &self.nodes[pattern] {
                 Term::Free => {
                     if let Some(&prev) = bound.get(&pattern) {
@@ -454,14 +481,6 @@ impl Query {
                     } else {
                         bound.insert(pattern, value);
                         true
-                    }
-                }
-                Term::Num(n) | Term::Integer(n) => {
-                    let wh = k.whnf(value)?;
-                    match k.node(wh) {
-                        Node::Integer(x) => x.same(*n),
-                        Node::Num(x) => matches!(self.nodes[pattern], Term::Num(_)) && x.same(*n),
-                        _ => false,
                     }
                 }
                 Term::Nil => matches!((k.list_ops(),k.node(value)),

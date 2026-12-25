@@ -2,13 +2,20 @@
 //! variables. Replay evaluates every source definition in first-use order.
 use super::{builtin, HashMap, Id, Kernel, Node, Query, Term, Word};
 use crate::anf;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
-struct Value {
+pub(super) struct Value {
     number: Word,
     // A signed LF value cannot narrow back to nat, even if nonnegative.
     signed: bool,
+}
+
+impl Value {
+    pub(super) fn matches(self, k: &mut Kernel, term: Id) -> Result<bool, String> {
+        Ok(scalar(k, term)?
+            .is_some_and(|actual| actual.number == self.number && (!self.signed || actual.signed)))
+    }
 }
 
 fn scalar(k: &mut Kernel, id: Id) -> Result<Option<Value>, String> {
@@ -30,12 +37,12 @@ fn scalar(k: &mut Kernel, id: Id) -> Result<Option<Value>, String> {
 pub(super) struct Operands {
     inputs: Vec<Id>,
     // Query coordinate, source declaration and exact LF value.
-    constants: Vec<(Id, Id, Value)>,
+    constants: BTreeMap<Id, (Id, Value)>,
 }
 
 impl Operands {
     pub(super) fn instantiate(&self, heap: &mut [Term]) {
-        for &(slot, _, v) in &self.constants {
+        for (&slot, &(_, v)) in &self.constants {
             heap[slot] = Term::Num(v.number);
         }
     }
@@ -47,7 +54,24 @@ impl Query {
     }
 
     pub(crate) fn constants(&self) -> impl Iterator<Item = Id> + '_ {
-        self.computed.constants.iter().map(|&(_, decl, _)| decl)
+        self.computed.constants.values().map(|&(decl, _)| decl)
+    }
+
+    // A direct comparison and a nested expression check a closed scalar
+    // against exactly the same source value and sort.
+    pub(super) fn scalar_operand(&self, id: Id) -> Option<Value> {
+        Some(match &self.nodes[id] {
+            Term::Num(number) => Value {
+                number: *number,
+                signed: false,
+            },
+            Term::Integer(number) => Value {
+                number: *number,
+                signed: true,
+            },
+            Term::Call(_, args) if args.is_empty() => self.computed.constants.get(&id)?.1,
+            _ => return None,
+        })
     }
 
     fn definition(&self, goal: Id) -> Result<(Id, &str, &[Id]), String> {
@@ -70,6 +94,18 @@ impl Query {
     // definitions removes every temporary, even one shared by several uses.
     pub(super) fn resolve_operands(&mut self, k: &mut Kernel) -> Result<(), String> {
         let mut slots = BTreeSet::new();
+        // A primitive comparison also computes directly on a named scalar.
+        // A bare variable here is already in the LF goal and needs no input.
+        if let Term::Call(name, args) = &self.nodes[self.root] {
+            if matches!(name.as_str(), "lt" | "ne" | "int_lt" | "int_ne") {
+                for &arg in args {
+                    let (id, _) = self.operand(arg);
+                    if matches!(self.nodes[id], Term::Call(_, _)) {
+                        slots.insert(id);
+                    }
+                }
+            }
+        }
         for &g in self.setup.iter().rev() {
             let (out, _, args) = self.definition(g)?;
             slots.remove(&out);
@@ -85,7 +121,7 @@ impl Query {
                     // declaration cannot turn into a witness slot.
                     let decl = k.lookup(name)?;
                     if let Some(v) = scalar(k, decl)? {
-                        self.computed.constants.push((id, decl, v));
+                        self.computed.constants.insert(id, (decl, v));
                     }
                 }
                 _ => (),
@@ -106,12 +142,7 @@ impl Query {
         if self.setup.is_empty() {
             return Ok(());
         }
-        let mut values: HashMap<_, _> = self
-            .computed
-            .constants
-            .iter()
-            .map(|&(slot, _, value)| (slot, value))
-            .collect();
+        let mut values = HashMap::new();
         for (&id, &number) in self.inputs().iter().zip(inputs) {
             let mut v = Value {
                 number,
@@ -130,19 +161,10 @@ impl Query {
             let (out, name, args) = self.definition(g)?;
             let read = |arg| -> Result<Value, String> {
                 let (id, cast) = self.operand(arg);
-                let mut v = match self.nodes[id] {
-                    Term::Num(number) => Value {
-                        number,
-                        signed: false,
-                    },
-                    Term::Integer(number) => Value {
-                        number,
-                        signed: true,
-                    },
-                    _ => *values
-                        .get(&id)
-                        .ok_or("missing or opaque computed operand")?,
-                };
+                let mut v = self
+                    .scalar_operand(id)
+                    .or_else(|| values.get(&id).copied())
+                    .ok_or("missing or opaque computed operand")?;
                 if cast {
                     if v.signed || k.pool.negative(v.number) {
                         return Err("computed of_nat expects a natural".into());
@@ -161,14 +183,13 @@ impl Query {
                         .ok_or("undefined computed argument")?;
                     Value {
                         number,
-                        signed: a.signed || b.signed || anf::signed_arithmetic(name, 2).is_some(),
+                        signed: anf::signed_result(name, 2, a.signed || b.signed),
                     }
                 }
                 _ => return Err("invalid computed operator arity".into()),
             };
             if let Some(&term) = bound.get(&out) {
-                let actual = scalar(k, term)?.ok_or("expected a scalar computed argument")?;
-                if actual.number != value.number || (value.signed && !actual.signed) {
+                if !value.matches(k, term)? {
                     return Err("computed argument disagrees with the source query or sort".into());
                 }
             }

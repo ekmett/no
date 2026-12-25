@@ -66,7 +66,8 @@ result with the checked LF claim. Here it checks both `2+1 = 3` and
 signature. An opaque constant cannot be assigned by the certificate.
 Explicit signed operations such as `sub` and `int_mul` require an integer
 result even at zero. The literal `-0` also has type `int`. A bare `0` can
-be a natural or widen to an integer with `of_nat`.
+be a natural or widen to an integer with `of_nat`. A comparison such as
+`lt ((z+0)*1) 1` uses `int_lt` when `z : int`, even if `z` reduces to zero.
 
 The checked signature resolves names before arithmetic lowering. For
 example, `reify (2=5)` computes 9 when `reify` is a search primitive.

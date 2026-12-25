@@ -236,6 +236,39 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, "%check a : p 0.")
     verify(source, widened, reject=True)
 
+    # Cross-check inferred comparison heads with the LF elaborator.
+    # Intermediate sorts must survive every operation, in either argument.
+    for cmp, pattern in (("lt", "{} 1"), ("ne", "1 {}")):
+        for ty, op in (("nat", cmp), ("int", "int_" + cmp)):
+            decl = f"domain : type = {ty}. z : domain = 0. "
+            for expression, explicit in (
+                ("z", "z"),
+                ("(z+0)", "(add z 0)"),
+                ("(add ((z+0)*1) 0)", "(add (mul (add z 0) 1) 0)"),
+                ("(reify (((z-0)**1)%2)/1)", "z"),
+                ("(reify (z=0))", "z"),
+            ):
+                goal = f"{cmp} {pattern.format(expression)}"
+                manual = f"%check decide : {cmp} {pattern.format(explicit)}."
+                source.write_text(decl + manual + f" %query {goal}.")
+                assert run(no, source).strip() == f"{op} {pattern.format('0')}"
+                generated = run(no, "--proof", source)
+                compile_proof(source, generated)
+                verify(source, manual)
+                other = cmp if ty == "int" else "int_" + cmp
+                verify(source, f"%check decide : {other} {pattern.format('0')}.", reject=True)
+    source.write_text("z : int = 0. %query lt z 1.")
+    zero = run(no, "--proof", source)
+    linked = compile_proof(source, zero)
+    source.write_text("z : int = sub 1 1. %query lt z 1.")
+    verify(source, zero)
+    verify(source, linked, reject=True)
+    for definition in ("z : int = 1.", "z : int."):
+        source.write_text(definition + " %query lt z 1.")
+        verify(source, zero, reject=True)
+    source.write_text("%query lt ((-0)+0) 1.")
+    compile_proof(source, "%check decide : lt (add (-0) 0) 1.")
+
     # Bind the actual source calculation and the arithmetic input reference.
     # Swapping addition operands preserves this value but changes the graph.
     computed=pair_query+"(X+1) (X*X)."

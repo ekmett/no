@@ -1120,8 +1120,9 @@ binder forms (arrow, named or implicit), grades and the final newline.
 
 The graph also records the bound for `%find`, the forward map for
 `%contra` and the pattern and ground answer for each `%query`. A single
-answer cannot establish `%query all`. As with text replay, queries with
-computed arguments that require auxiliary equations are unsupported.
+answer cannot establish `%query all`. For [computed arguments](RELATIONS.md#checking-computed-arguments),
+the graph records the source calculations and the supplied integer inputs.
+Replay checks these against the original query.
 
 ## Checking an explicit declaration in Lean
 

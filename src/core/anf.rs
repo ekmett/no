@@ -24,6 +24,13 @@ pub fn arithmetic(name: &str, arity: usize) -> Option<&str> {
     }
 }
 
+// Static resolution knows the signed literals, casts and declarations.
+// Replay also has an assignment for each arithmetic variable.
+pub(crate) fn signed_result(name: &str, arity: usize, signed_operand: bool) -> bool {
+    signed_arithmetic(name, arity).is_some()
+        || (signed_operand && arithmetic(name, arity).is_some())
+}
+
 // Exact integer semantics shared by discovery and source-driven replay.
 pub fn eval(p: &mut Pool, name: &str, mut a: Word, b: Word) -> Option<Word> {
     match name {
