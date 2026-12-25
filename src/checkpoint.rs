@@ -13,6 +13,10 @@ fn limit() -> usize {
 }
 
 pub(super) enum Choice {
+    Evidence {
+        wire: Id,
+        rules: Vec<usize>,
+    },
     Constructor {
         wire: Id,
         rules: Vec<usize>,
@@ -32,7 +36,7 @@ impl Choice {
     fn select(&self, prog: &Program, d: &mut Decoder, p: &mut Pool) -> Option<usize> {
         match self {
             Self::Constructor { rules, .. } => d.uniform(rules.len(), p),
-            Self::Clause { rules, .. } => {
+            Self::Clause { rules, .. } | Self::Evidence { rules, .. } => {
                 d.select(rules.len(), p, |i, _| prog.clauses[rules[i]].label.clone())
             }
             Self::Value { values, .. } => d.select(values.len(), p, |i, pool| {
@@ -48,9 +52,16 @@ impl Choice {
     }
     pub(super) fn resume(&self, prog: &Program, p: &mut Pool, state: &mut State, index: usize) {
         match self {
-            Self::Constructor { wire, rules } => {
-                let name = prog.clauses[rules[index]].constructor.as_ref().unwrap();
-                state.assign_constructor(*wire, name)
+            Self::Constructor { wire, rules } | Self::Evidence { wire, rules } => {
+                let rule = rules[index];
+                let clause = &prog.clauses[rule];
+                if matches!(self, Self::Evidence { .. }) {
+                    // Record the same selected proof and source line as
+                    // an ordinary premise. The parent keeps its value slot.
+                    let goal = state.push(super::Term::Call(clause.name.clone(), Vec::new()));
+                    state.enter_rule(prog, rule, &[], goal);
+                }
+                state.assign_constructor(*wire, clause.constructor.as_ref().unwrap())
             }
             Self::Clause { goal, args, rules } => state.enter_rule(prog, rules[index], args, *goal),
             Self::Value {
@@ -66,7 +77,7 @@ impl Choice {
             xs.capacity() * size_of::<T>()
         }
         match self {
-            Self::Constructor { rules, .. } => reserved(rules),
+            Self::Constructor { rules, .. } | Self::Evidence { rules, .. } => reserved(rules),
             Self::Clause { args, rules, .. } => reserved(args) + reserved(rules),
             Self::Value { values, lookup, .. } => {
                 let candidates = match values {
@@ -178,7 +189,8 @@ impl Cache {
     ) -> bool {
         let selected = choice.select(prog, d, p);
         // A singleton subject can only resume deterministically.
-        if matches!(&choice, Choice::Constructor {rules,..} if rules.len()==1) {
+        if matches!(&choice, Choice::Constructor {rules,..} | Choice::Evidence {rules,..} if rules.len()==1)
+        {
             choice.resume(prog, p, state, 0);
             return true;
         }

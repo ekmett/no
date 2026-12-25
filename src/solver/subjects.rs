@@ -1,6 +1,6 @@
 //! A saturated data elimination cannot match a distinct rigid head
 //! without exposing a registered constructor at its subject.
-use super::{Choice, Goal, Id, Kernel, Pool, Program, Query, State, Step, Term};
+use super::{Argument, Choice, Goal, Id, Kernel, Pool, Program, Query, State, Step, Term};
 use crate::frontend::{Reduction, View};
 
 fn pay(left: &mut usize, n: usize) -> Option<()> {
@@ -37,6 +37,47 @@ impl State {
                 _ => return Some(None),
             }
         }
+    }
+
+    // Look through shared representatives only after ordinary search has
+    // failed to ground the evidence. Choosing a value closes every linked
+    // occurrence without editing the caller's proof spine.
+    pub(super) fn split_evidence(
+        &self,
+        k: &mut Kernel,
+        prog: &Program,
+        q: &Query,
+        left: &mut usize,
+    ) -> Option<Step> {
+        for instance in &self.proofs {
+            pay(left, 1)?;
+            for (field, &arg) in instance.args.iter().enumerate() {
+                pay(left, 1)?;
+                let (Argument::Explicit(slot) | Argument::Implicit(slot)) = arg else {
+                    continue;
+                };
+                let wire = self.root(slot, left)?;
+                if matches!(self.heap[wire], Term::Free) {
+                    let mut step = Step::Wait;
+                    let result = k.trial(left, |k| {
+                        if let Some(rules) =
+                            crate::relational::erased_facts(k, prog, q, &instance.name, field)?
+                        {
+                            step = Step::Choose(Choice::Evidence { wire, rules });
+                        }
+                        Ok(String::new())
+                    });
+                    if *left == 0 {
+                        return None;
+                    }
+                    return Some(match result {
+                        Ok(_) => step,
+                        Err(e) => Step::Error(e),
+                    });
+                }
+            }
+        }
+        Some(Step::Wait)
     }
 
     pub(super) fn split_subject(

@@ -46,6 +46,34 @@ inversion gives `q` without trying every remainder. For `d = 1` the
 bounds already fix `r = 0`. The LF checker verifies the original
 comparisons and equation in either case.
 
+### Finite proof arguments
+
+An erased parameter can still be required by the evidence. For example,
+
+```
+token : type. tick : token. tock : token.
+p : nat -> type.
+yes : p 1.
+hidden : pi (0 x : token). p 2.
+%query all p _.
+```
+
+Search returns `p 1` once and `p 2` twice, with proofs `hidden tick`
+and `hidden tock` for the second result. The two proof paths use the
+same labels and weights as a `token -> p 2` premise. `--draw-answers`
+groups them under one key. Another named proof supplies another
+choice even when its definition unfolds to `tick`.
+
+After ordinary unification and premises finish, search can fill a free
+explicit or implicit parameter of quantity zero. It follows links so
+that shared parameters make one choice. An already determined argument
+spends no bits. The domain must reduce to a visible, unindexed rigid
+family whose active declarations are all visible facts taking no
+arguments. The search allowance pays for inspecting the proof spine,
+reducing the domain and scanning the active clauses. Missing facts,
+unsupported constructors and unbounded scalar parameters can leave
+a branch `unresolved`.
+
 ### Implicit arguments in typed queries
 
 Each omitted implicit argument of a first-order application behaves like

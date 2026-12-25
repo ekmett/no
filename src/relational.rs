@@ -80,6 +80,74 @@ fn role(k: &mut Kernel, object: Id, family: Id) -> Result<Role, String> {
     })
 }
 
+// Inspect only a still-free argument on a selected proof spine. Domain
+// reduction and all result-family tests run in the caller's LF trial.
+// Only indices into the active program escape.
+pub(crate) fn erased_facts(
+    k: &mut Kernel,
+    program: &Program,
+    q: &Query,
+    owner: &str,
+    field: usize,
+) -> Result<Option<Vec<usize>>, String> {
+    let Ok(owner) = k.lookup(owner) else {
+        return Ok(None);
+    };
+    let mut ty = k.constant_type(owner);
+    for _ in 0..field {
+        k.tick()?;
+        let Pi(_, _, body, _) = k.node(ty) else {
+            return Ok(None);
+        };
+        ty = body;
+    }
+    let Pi(crate::usage::Qty::Zero, domain, _, Binder::Named(_) | Binder::Implicit) = k.node(ty)
+    else {
+        return Ok(None);
+    };
+    let domain = k.whnf(domain)?;
+    if matches!(domain, crate::lf::NAT | crate::lf::INT)
+        || k.rigid_head(domain) != Some(domain)
+        || k.constant_type(domain) != TYPE
+    {
+        return Ok(None);
+    }
+    let Some(family) = k.spelling(domain).map(str::to_owned) else {
+        return Ok(None);
+    };
+    if !q.in_scope(&family) || program.blocked(&family) {
+        return Ok(None);
+    }
+    // A higher-order or opaque result might supply another witness.
+    for key in [Some(domain), None] {
+        for &id in program.resolution.get(&key).into_iter().flatten() {
+            if !matches!(role(k, id, domain)?, Role::Direct) {
+                return Ok(None);
+            }
+        }
+    }
+    let mut rules = Vec::new();
+    for (i, c) in program.clauses.iter().enumerate() {
+        k.tick()?;
+        if c.name != family {
+            continue;
+        }
+        let Some(label) = c.constructor.as_deref() else {
+            return Ok(None);
+        };
+        if !q.in_scope(label)
+            || !c.head.is_empty()
+            || !c.spine.is_empty()
+            || !c.nodes.is_empty()
+            || !k.equal(k.constant_type(k.lookup(label)?), domain)?
+        {
+            return Ok(None);
+        }
+        rules.push(i);
+    }
+    Ok((!rules.is_empty()).then_some(rules))
+}
+
 fn clause(
     m: &mut Matcher<'_>,
     head: Id,

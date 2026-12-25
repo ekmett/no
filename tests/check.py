@@ -398,6 +398,11 @@ open : pi (0 marker : tag). permutation 3 [A,B,C] -o
   permutation 3 [B,C,D] -o allocate [A,B,C,D] marker.
 """
 request = "%query allocate _ _."
+# Ordinary search can close the erased marker after the cover. Once
+# tag has a recursive constructor, this finite fallback cannot do so.
+assert sorted(run(pending + "%query all allocate _ _.")) == sorted(
+    f"allocate {[a,b,c,a]} yes" for a,b,c in itertools.permutations((1,2,3)))
+pending += "next : tag -> tag. "
 assert run(pending + request) == ["unresolved"]
 later = pending + "ground : allocate [0] yes. " + request
 assert run(later) == ["allocate [0] yes"]

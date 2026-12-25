@@ -3005,6 +3005,18 @@ fn drive(
                         budget,
                     )
                 }
+                None if (reconstruct || certify) && !s.ground(query, p) => {
+                    if trial.is_some() {
+                        break None;
+                    }
+                    match s.split_evidence(output.kernel(), prog, query, budget) {
+                        Some(step) => step,
+                        None => {
+                            *budget = 0;
+                            continue;
+                        }
+                    }
+                }
                 None => {
                     if let Output::Assignment(accept) = &mut output {
                         let Term::Call(_, ids) = &query.nodes[query.root] else {
@@ -3021,10 +3033,6 @@ fn drive(
                         if accept(p, Assignment::Row(&choices), budget)?.is_break() {
                             return Ok(String::new());
                         }
-                        break None;
-                    }
-                    if (reconstruct || certify) && !s.ground(query, p) {
-                        unresolved = true;
                         break None;
                     }
                     if let Output::Graph(k, g) = &mut output {
@@ -3275,7 +3283,7 @@ fn drive(
                 suspended += usize::from(more);
                 more
             }
-            Choice::Clause { rules, .. } => {
+            Choice::Clause { rules, .. } | Choice::Evidence { rules, .. } => {
                 if i == 0 {
                     suspended += rules.len() - 1;
                 }

@@ -154,6 +154,16 @@ with tempfile.TemporaryDirectory() as path:
     assert run(surface + "%query p _.") == "unresolved\n"
     assert run(surface + "%query p a.") == "Surface::p Surface::a\n"
 
+    # A private proof parameter uses the active declarations of its
+    # actual sort. A local fact with the same spelling cannot supply it.
+    put("Tokens", "token : type. tick : token. tock : token.")
+    demand = "p : nat -> type. use : pi (0 t : Tokens::token). p 1. %query p _."
+    assert run("%import Tokens. token : type. tick : token. " + demand) == "unresolved\n"
+    goal = "%import Tokens. %open Tokens. " + demand
+    cert.write_text(run(goal, "--proof", "--bits", "1"))
+    assert cert.read_text().strip() == "%check (use Tokens::tock) : (p 1)."
+    run(goal, "--verify-proof", cert)
+
     # Only opened declarations supply clauses. A public fixed field can
     # still have a private definition, and a local spelling stays separate.
     put("Palette", "color : type. ink : color.")

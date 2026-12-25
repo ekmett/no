@@ -145,6 +145,19 @@ with tempfile.TemporaryDirectory() as tmp:
                     complete = True
             assert complete
 
+    # An erased argument is still part of the checked evidence. Two
+    # parameters unified by a premise must use the same selected fact.
+    tokens = ("token : type. tick : token. tock : token. mark : type = token. "
+              "same : token -> token -> type. refl : same X X. p : nat -> type. ")
+    for decl, body in [("pi (0 x : mark).", "{v}"), ("{0 x : token} ->", "{{{v}}}"),
+                       ("pi (0 x y : token). same x y ->", "{v} {v} (refl {{{v}}})")]:
+        source.write_text(tokens + f"hidden : {decl} p 1. %query p _.")
+        for bits, name in (("0", "tick"), ("1", "tock")):
+            text = f"%check (hidden {body.format(v=name)}) : (p 1).\n"
+            graph = compile_proof(source, text)
+            assert run(no, "--proof", "--bits", bits, source) == text
+            assert run(no, "--proof-graph", "--bits", bits, source) == graph
+
     # Each scalar tag has exactly one possible derivation. Use the checker
     # to decide which facts match, independently of either search path.
     terms = ("red", "blue", "alias", "(f red)", "(f blue)")

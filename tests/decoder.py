@@ -333,6 +333,42 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
         draws=re.findall(r"^probability=1/(\d+) (.+)$",result.stderr,re.M)
         assert draws==[(str(len(counts)-i),a) for i,a in enumerate(selected) if counts]
         return selected,counts,(int(summary[2]),endpoint(summary[3]))
+    # A still-free erased proof argument has the same named choices as
+    # an ordinary premise. A pin discharges it before any fresh split.
+    token = "token : type. tick : token. tock : token. "
+    family = "p : nat -> type. yes : p 1. "
+    hidden = "hidden : pi (0 x : token). p 2. %query all p _."
+    erased = token + family + hidden
+    premise = erased.replace("pi (0 x : token).", "token ->")
+    for opts in [(), ("--weight", "tick=3")]:
+        paths = run(premise, "--draw", *opts)
+        assert paths == run(erased, "--draw", *opts) == run(erased, "--draw", "--cold", *opts)
+    assert run(erased, "--witness") == run(premise, "--witness")
+    pin = "fixed : token -> type. only : fixed tock. "
+    pinned = pin + family + hidden.replace("p 2.", "fixed x -> p 2.")
+    assert run(token + pinned, "--bits", "1") == ["1 [1/2, 2/2) p 2"]
+    shared = "same : token -> token -> type. reflexive : same X X. "
+    two = hidden.replace("x : token", "x y : token")
+    separate = token + family + two
+    linked = token + shared + family + two.replace("p 2.", "same x y -> p 2.")
+    # A new proof name gets its own address even when it unfolds to tick.
+    alias = token + "another : token = tick. " + family + hidden
+    for src, witnesses in [(separate, 4), (linked, 2), (alias, 3)]:
+        keys, counts, failed = classes(src, "--weight", "tick=3")
+        assert sorted(keys) == ["p 1", "p 2"] and failed == (0, 0)
+        assert counts["p 2"] == (witnesses, Fraction(1, 2))
+    complete = run(linked, "--draw")
+    for fuel in (1, 8, 32, 128, 512):
+        rows = run(linked, "--draw", "--steps", str(fuel))
+        if rows[-1] == "budget_exhausted":
+            assert rows[:-1] == complete[:len(rows)-1]
+        else:
+            assert rows == complete
+    assert "budget_exhausted" in run(linked, "--draw-answers", "--steps", "1", error=True)
+    for src in ["token : type. " + family + hidden, token + "more : token -> token. " + family + hidden,
+                erased.replace("x : token", "x : nat"), erased.replace("x : token", "x : token -o token")]:
+        assert run(src) == ["p 1", "unresolved"]
+        assert "unresolved" in run(src, "--draw-answers", error=True)
     # A stuck case facing a rigid head must see a constructor. A named
     # alias gives another spelling, not another constructor position.
     colors = """%data color : type where red : color. blue : color. %end.
