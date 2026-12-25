@@ -246,7 +246,16 @@ structure Compiler (s : EventText.Signature) where
     Quantitative.verify s.globals (List.replicate s.globals.length .many)
       s.target.ty (evidence (values xs)) [] = some []
 
+-- The source-only routing family has no type-level binder or choice
+-- of type argument. Keep those obligations on the exact graph path.
+private def simple : Ty → Bool
+  | .allTy _ => false
+  | .arr a b _ | .both a b => simple a && simple b
+  | .neg a => simple a
+  | _ => true
+
 def compile (source : String) (s : EventText.Signature) : Option (Compiler s) := do
+  guard (simple s.target.ty && s.globals.all simple)
   if empty : s.globals = [] then
     if let some h := Spine.shape s then
       return ⟨Spine.plan source h.problem, Spine.inputs h.problem, Spine.term h.problem, rfl, by

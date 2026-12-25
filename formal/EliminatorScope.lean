@@ -80,6 +80,15 @@ private theorem products_append (xs ys r) :
 private def FieldsOK (f n : Nat) (bs : Telescope) :=
   ∀ b ∈ bs.zipIdx, fieldOK f n b.2 b.1.2 = true
 
+theorem field_scoped {f n i a} (h : fieldOK f n i a = true) : Scoped i a := by
+  unfold fieldOK at h
+  cases e : direct f a with
+  | none => exact (clean_iff.mp (show clean f i a = true by simpa [e] using h)).2
+  | some xs =>
+    obtain ⟨ys,eq,_,free⟩ := saturated e (by simpa [e] using h : indicesOK f n i xs = true)
+    rw [eq]
+    exact (atom _ _).apps (fun y mem => (free y mem).2)
+
 private theorem fields {f n bs} (m d) (ok : FieldsOK f n bs) :
     Domains d ((bs.zipIdx.map (splitField m f)).map Prod.fst) := by
   intro i hi
@@ -87,74 +96,111 @@ private theorem fields {f n bs} (m d) (ok : FieldsOK f n bs) :
   have hit := List.getElem_mem (show i < bs.zipIdx.length by simpa using ib)
   simp only [List.getElem_zipIdx,Nat.zero_add] at hit
   have h : fieldOK f n i bs[i].2 = true := ok _ hit
-  have scope : Scoped i bs[i].2 := by
-    unfold fieldOK at h
-    cases e : direct f bs[i].2 with
-    | none => exact (clean_iff.mp (show clean f i bs[i].2 = true by simpa [e] using h)).2
-    | some xs =>
-      obtain ⟨ys,eq,_,free⟩ := saturated e (by simpa [e] using h : indicesOK f n i xs = true)
-      rw [eq]
-      exact (atom _ _).apps (fun y mem => (free y mem).2)
   have keep (b) : (splitField m f b).1.2 = b.1.2 := by
     unfold splitField
     split <;> rfl
   simp only [List.getElem_map,List.getElem_zipIdx,keep]
-  exact scope.mono (by omega)
+  exact (field_scoped h).mono (by omega)
 
-private theorem hypotheses {f n bs} (m) (ok : FieldsOK f n bs) :
-    let children := (bs.zipIdx.map (splitField m f)).filterMap Prod.snd
-    Domains (n+2+bs.length)
-      (children.zipIdx.map fun (c,j) => hypothesis n bs.length c j) := by
-  intro children j hj
-  have lt : j < children.length := by simpa using hj
-  simp only [List.getElem_map,List.getElem_zipIdx,Nat.zero_add]
-  have mem := List.getElem_mem lt
-  obtain ⟨r,mr,eq⟩ := List.mem_filterMap.mp mem
-  obtain ⟨⟨b,i⟩,bi,rfl⟩ := List.mem_map.mp mr
+-- Closure alone would let a handler mention the current subject or
+-- its indices. Recursive calls must reuse it at different ones.
+private def OnlyMotive (n d : Nat) (t : Raw) :=
+  ∀ i, Ref.bound i ∈ refs d t → i = n+1
+
+private theorem only_scoped {d t} (h : Scoped d t) (n) : OnlyMotive n d t := by
+  intro i m
+  have shift : ∀ k j, Ref.bound j ∈ refs k t → Ref.bound (j+k) ∈ refs 0 t := by
+    intro k
+    induction k with
+    | zero => exact fun _ h => h
+    | succ k ih =>
+      intro j mem
+      rw [show j+(k+1) = (j+1)+k by omega]
+      exact ih _ ((refs_step ..).mp mem)
+  have := h _ (shift _ _ m)
+  omega
+
+private theorem only_apps {n d h xs} (head : OnlyMotive n d h)
+    (args : ∀ x ∈ xs, Scoped d x) : OnlyMotive n d (apps h xs) := by
+  induction xs generalizing h with
+  | nil => exact head
+  | cons x xs ih =>
+    apply ih (h:=.app h x) _ (fun t m => args t (by simp [m]))
+    simpa [OnlyMotive,refs,or_imp,forall_and] using
+      And.intro head (only_scoped (args x (by simp)) n)
+
+private theorem only_products {n d bs r}
+    (domains : ∀ i (h : i < List.length bs), OnlyMotive n (d+i) bs[i].2)
+    (body : OnlyMotive n (d+bs.length) r) : OnlyMotive n d (products bs r) := by
+  induction bs generalizing d with
+  | nil => exact body
+  | cons b bs ih =>
+    have head : OnlyMotive n d b.2 := domains 0 (by simp)
+    have tail : OnlyMotive n (d+1) (products bs r) :=
+      ih (fun i hi => by
+        simpa [Nat.add_assoc,Nat.add_comm 1 i] using domains (i+1) (by simpa using hi))
+        (by simpa [Nat.add_assoc,Nat.add_comm 1 bs.length] using body)
+    change OnlyMotive n d (.pi b.1 b.2 (products bs r))
+    simpa [OnlyMotive,refs,or_imp,forall_and] using And.intro head tail
+
+private theorem only_var (n d : Nat) : OnlyMotive n d (.var (n+1+d)) := by
+  simp [OnlyMotive,refs,show ¬n+1+d < d by omega]
+
+private theorem only_hypotheses {f n bs} (m) (ok : FieldsOK f n bs) :
+    let cs := (bs.zipIdx.map (splitField m f)).filterMap Prod.snd
+    ∀ j (h : j < cs.length), OnlyMotive n (bs.length+j) (hypothesis n bs.length cs[j] j).2 := by
+  intro cs j hj
+  obtain ⟨_,mr,eq⟩ := List.mem_filterMap.mp (List.getElem_mem hj)
+  obtain ⟨⟨⟨q,a⟩,i⟩,bi,rfl⟩ := List.mem_map.mp mr
   have bound : i < bs.length := by simpa using (List.mem_zipIdx bi).2.1
-  obtain ⟨_,_,_,xs,_,_,sp,free⟩ := child_indices (ok _ bi) eq bound j
-  rw [← spine_eq (hypothesis n bs.length children[j] j).2,sp]
-  apply Scoped.apps
-  · exact var_iff.mpr (by omega)
+  obtain ⟨_,_,_,_,_,_,sp,free⟩ := child_indices (ok _ bi) eq bound j
+  rw [← spine_eq (hypothesis n bs.length cs[j] j).2,sp]
+  apply only_apps
+  · simpa [Nat.add_assoc] using only_var n (bs.length+j)
   · intro x hx
     rcases List.mem_append.mp hx with hx | hx
     · obtain ⟨y,ym,rfl⟩ := List.mem_map.mp hx
-      exact (show Scoped (bs.length+j) _ from (free y ym).1.2).mono (by omega)
+      exact (free y ym).1.2
     · obtain rfl := List.mem_singleton.mp hx
       exact var_iff.mpr (by simp only; omega)
 
-theorem scoped_arm {f n c} (m) (ok : ctorOK f n c.2 = true) :
-    Scoped (n+2) (arm m f n c) := by
-  have positive := (direct_only ok).1
-  obtain ⟨xs,eq,_,free⟩ := positive
+private theorem only_arm {f n c} (m) (ok : ctorOK f n c.2 = true) :
+    OnlyMotive n 0 (arm m f n c) := by
+  obtain ⟨xs,eq,_,free⟩ := (direct_only ok).1
   have indices : (spine (telescope c.2).2).2 = xs := by rw [eq,spine_apps]; simp [spine]
   have hs : FieldsOK f n (telescope c.2).1 :=
     (show _ ∧ FieldsOK f n (telescope c.2).1 by
       simpa only [ctorOK,Bool.and_eq_true,FieldsOK,List.all_eq_true] using ok).2
   simp only [arm]
   rw [products_append]
-  apply (fields m _ hs).products
-  simp only [List.length_map,List.length_zipIdx]
-  apply (hypotheses m hs).products
-  simp only [List.length_map,List.length_zipIdx]
-  split
-  · exact var_iff.mpr (by omega)
-  · apply Scoped.app
-    · apply Scoped.apps
-      · exact var_iff.mpr (by omega)
-      · intro x hx
-        obtain ⟨y,ym,rfl⟩ := List.mem_map.mp hx
-        rw [indices] at ym
-        exact (show Scoped _ _ from (independent_lift (free y ym) _).2).mono (by omega)
-    · exact (atom _ _).apps (vars (by omega))
+  apply only_products (fun i hi => only_scoped (fields m 0 hs i hi) n)
+  simp only [List.length_map,List.length_zipIdx,Nat.zero_add]
+  apply only_products
+  · intro j hj
+    simp only [List.getElem_map,List.getElem_zipIdx,Nat.zero_add]
+    exact only_hypotheses m hs j (by simpa using hj)
+  · simp only [List.length_map,List.length_zipIdx]
+    rw [Nat.add_assoc]
+    split
+    · exact only_var _ _
+    · have append (h : Raw) (args : List Raw) (v : Raw) :
+          Raw.app (apps h args) v = apps h (args ++ [v]) := by simp [apps]
+      rw [append]
+      apply only_apps (only_var _ _)
+      intro x hx
+      rcases List.mem_append.mp hx with hx | hx
+      · obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx
+        rw [indices] at hy
+        exact (independent_lift (free y hy) _).2
+      · obtain rfl := List.mem_singleton.mp hx
+        exact (atom _ _).apps (vars (by omega))
 
-private theorem scoped_handlers {s : Family} (m)
-    (ok : ∀ c ∈ s.ctors, ctorOK s.id s.indices.length c.2 = true) :
-    Scoped (s.indices.length+2) (handlers s m) := by
-  have all (xs : List Raw) (h : ∀ x ∈ xs, Scoped (s.indices.length+2) x) :
-      Scoped (s.indices.length+2) (tuple xs) := by
+theorem handler_refs {s : Family} (m) (ok : ∀ c ∈ s.ctors, ctorOK s.id s.indices.length c.2 = true)
+    (i : Nat) (mem : Ref.bound i ∈ refs 0 (handlers s m)) : i = s.indices.length+1 := by
+  have all (xs : List Raw) (h : ∀ x ∈ xs, OnlyMotive s.indices.length 0 x) :
+      OnlyMotive s.indices.length 0 (tuple xs) := by
     induction xs with
-    | nil => exact sort _
+    | nil => simp [OnlyMotive,tuple,refs]
     | cons a xs ih =>
       have left := h a (by simp)
       have right := ih (fun x m => h x (by simp [m]))
@@ -162,11 +208,24 @@ private theorem scoped_handlers {s : Family} (m)
       | nil => exact left
       | cons b bs =>
         simp only [tuple]
-        simpa [Scoped,refs,or_imp,forall_and] using And.intro left right
-  apply all
-  intro a mem
-  obtain ⟨c,hc,rfl⟩ := List.mem_map.mp mem
-  exact scoped_arm m (ok c hc)
+        simpa [OnlyMotive,refs,or_imp,forall_and] using And.intro left right
+  refine all _ ?_ i mem
+  intro a hit
+  obtain ⟨c,hc,rfl⟩ := List.mem_map.mp hit
+  exact only_arm m (ok c hc)
+
+theorem scoped_arm {f n c} (m) (ok : ctorOK f n c.2 = true) :
+    Scoped (n+2) (arm m f n c) := by
+  intro i mem
+  rw [only_arm m ok i mem]
+  omega
+
+private theorem scoped_handlers {s : Family} (m)
+    (ok : ∀ c ∈ s.ctors, ctorOK s.id s.indices.length c.2 = true) :
+    Scoped (s.indices.length+2) (handlers s m) := by
+  intro i mem
+  rw [handler_refs m ok i mem]
+  omega
 
 private theorem erased {s : Family} (kind : Scoped 0 s.kind) (d : Nat) :
     Domains d s.erased := by
@@ -207,6 +266,7 @@ theorem checked_closed {s types} (h : validate s types = true) (m) : Scoped 0 (t
   rw [(generatedTy m).1]
   exact generated_closed fresh.2 ok m
 
+#print axioms handler_refs
 #print axioms scoped_arm
 #print axioms scoped_motive
 #print axioms generated_closed

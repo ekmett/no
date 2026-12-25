@@ -52,6 +52,16 @@ def reject(rows):
     verify(source, rows, reject=True)
 
 
+def outside_fragment(text):
+    # LF accepts this proof. Both event producers must decline it.
+    evidence.write_text(text)
+    dag.write_text(run(checker, "--compile-proof", evidence, source))
+    run(checker, "--verify-proof", dag, source)
+    run(checker, "--events", dag, source, reject=True)
+    if lean:
+        run(lean, "--event-plan", dag, source, reject=True)
+
+
 def change(rows, op, field, replacement):
     lines = rows.splitlines()
     i = next(i for i, line in enumerate(lines) if line.startswith(op + " "))
@@ -209,14 +219,98 @@ with tempfile.TemporaryDirectory() as tmp:
         rows = trace(source, f"deep = {names} => collect {names}.")
         reject(change(rows, "app", 5, lambda row: row[4]))
 
-    # The kernel handles dependent use. A simple event checker must
-    # reject unsupported inputs rather than erasing a dependency.
+    # The same graph variable appears in both a type and a term.
     source.write_text("%synth ident : pi (0 a : type). a -o a.")
-    evidence.write_text("ident = a x => x.")
-    dag.write_text(run(checker, "--compile-proof", evidence, source))
-    run(checker, "--verify-proof", dag, source)
-    run(checker, "--events", dag, source, reject=True)
-    reject(rows)
+    rows = trace(source, "ident = a x => x.")
+    if lean:
+        run(lean, "--spine-plan", source, reject=True)
+    reject(change(rows, "tvar", 4, lambda _: 1))
+    reject(change(rows, "tbind", 5, lambda _: 1))
+    reject(change(rows, "intro", 4, lambda row: row[5]))
+
+    # Specializing a local function consumes f once. The erased
+    # argument b is outside both object binders.
+    source.write_text("%synth use : pi (0 b : type). (pi (0 t : type). t -o t) -o b -o b.")
+    rows = trace(source, "use = b f x => f b x.")
+    reject(change(rows, "inst", 6, lambda _: 0))
+
+    # A live binder survives type abstraction. Its type is weakened
+    # under b, and its consumption still belongs to the original x.
+    source.write_text("%synth keep : pi (0 a : type) (1 x : a) (0 b : type). a.")
+    rows = trace(source, "keep = a x b => x.")
+    reject(change(rows, "var", 4, lambda row: row[2]))
+
+    # A type application under a term binder uses the mixed lexical index.
+    source.write_text("id : pi (0 t : type). t -o t. %synth use : pi (0 a : type). a -o a.")
+    rows = trace(source, "use = a x => id a x.")
+    reject(change(rows, "inst", 5, lambda row: row[3]))
+    reject(change(rows, "inst", 3, lambda row: row[5]))
+    # Redirect each application to the other binder: object as type,
+    # then type as object. Both variable nodes also occur in the goal.
+    header, *graph = dag.read_text().splitlines()
+    for i, row in enumerate(graph):
+        if row.startswith("app "):
+            _, fn, arg = row.split()
+            wrong = {"var 1": "var 0", "var 0": "var 1"}[graph[int(arg)]]
+            bad = graph.copy()
+            bad[i] = f"app {fn} {graph.index(wrong)}"
+            dag.write_text("\n".join([header, *bad]) + "\n")
+            run(checker, "--verify-proof", dag, source, reject=True)
+            run(checker, "--events", dag, source, reject=True)
+            if lean:
+                run(lean, "--event-plan", dag, source, reject=True)
+            reject(rows)
+
+    # One raw variable node can denote different types on opposite
+    # sides of an arrow. The anonymous codomain binder shifts its index.
+    source.write_text("id : pi (0 t : type). t -o t. "
+                      "%synth use : pi (0 x y : type). (x -o y) -o x -o y.")
+    trace(source, "use = x y f z => id (x -o y) f z.")
+    mixed = "%synth use : pi (0 a b : type) (1 f : a -o a -o b) (1 x y : a). b."
+    source.write_text(mixed)
+    grouped = trace(source, "use = a b f x y => f y x.")
+    source.write_text(mixed.replace("a b :", "a : type) (0 b :").replace("x y :", "x : a) (1 y :"))
+    verify(source, grouped)
+
+    # A constant type family ignores its argument. The graph still fixes
+    # each argument, even when erasure and both result types coincide.
+    source.write_text("k : pi (0 a : type). nat. %synth use : pi (0 t u : type). nat & nat.")
+    previous = trace(source, "use = t u => <k t, k u>.")
+    trace(source, "use = t u => <k u, k t>.")
+    reject(previous)
+
+    # The first global atom and a bound variable can have equal internal
+    # indices at different depths. Their row encodings are not interchangeable.
+    source.write_text("k : pi (0 a : type). nat. %synth use : pi (0 t : type). nat.")
+    rows = trace(source, "use = t => k t.")
+    atom = next(line for line in rows.splitlines() if line.startswith("atom "))
+    local = next(line for line in rows.splitlines() if line.startswith("tvar "))
+    reject(rows.replace(atom, "tvar 0 0 0 1 0 0"))
+    reject(rows.replace(local, f"atom {atom.split()[1]} 0 0 0 0 0"))
+
+    # The type argument fits in either graph. Repeating it twice in
+    # the result crosses the 32,768-node limit only in the second case.
+    source.write_text("u : type. b : type. p : pi (0 t : type). b & (t & t). %synth use : b.")
+    ty = "u"
+    for _ in range(12):
+        ty = f"({ty} & {ty})"
+    trace(source, f"use = fst (p {ty}).")
+    outside_fragment(f"use = fst (p ({ty} & {ty})).")
+
+    # Independent depth bound: one product and two chains of 127
+    # arrows give an instantiated type of height 256.
+    arrows = "u -o " * 127
+    source.write_text(f"u : type. p : pi (0 t : type). u & ({arrows}t). %synth use : u.")
+    trace(source, f"use = fst (p ({arrows}u)).")
+    outside_fragment(f"use = fst (p ({arrows}u -o u)).")
+
+    # A constant family still needs a supported type argument.
+    source.write_text("b : type. k : pi (0 t : type). b. %synth use : b.")
+    for unsupported in ("not b", "{1 x : b} -> b", "{w x : b} -> b",
+                        "{0 t : type} -> t -o t", "type -> b"):
+        outside_fragment(f"use = k ({unsupported}).")
+    source.write_text("a : type. %synth ident : pi (0 i : a). a -o a.")
+    outside_fragment("ident = i x => x.")
 
 tools = "Rust and Lean" if lean else "Rust"
-print(f"LF events ({tools}): scoped lookups, graded applications, additive branches and wide resource sets")
+print(f"LF events ({tools}): mixed binders, type substitution, additive branches and wide resource sets")

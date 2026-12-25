@@ -160,6 +160,32 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("a : type. b : type. %synth ids : (a -o a) & (b -o b).")
     prove(source, "ids = <x => x, y => y>.", "scoped")
 
+    # Instantiating an outer parameter below a second quantifier must
+    # preserve its identity. Choosing y gives a different result type
+    # with exactly the same uses and all binders still in scope.
+    source.write_text("pick : pi (0 a b : type). (a & b) -o (a & b). "
+                      "%synth use : pi (0 x y z : type). (x & z) -o (x & z).")
+    prove(source, "use = x y => pick x.", "substitution")
+    header, *graph = dag.read_text().splitlines()
+    app = next(i for i, row in enumerate(graph) if row.startswith("app "))
+    graph[app] = f"app {graph[app].split()[1]} {graph.index('var 0')}"
+    refute("\n".join([header, *graph]) + "\n", "wrong type argument", typing=True)
+
+    # Instantiating at a quantified type and then specializing the
+    # resulting local function both preserve the captured linear inputs.
+    source.write_text("id : pi (0 t : type). t -o t. "
+                      "%synth use : pi (0 a : type). (pi (0 b : type). a -o a) -o a -o a.")
+    prove(source, "use = a f x => id (pi (0 b : type). a -o a) f a x.", "higher")
+    source.write_text("%synth use : pi (0 a : type) (1 x : a) (0 b : type) (1 f : a -o b). b.")
+    prove(source, "use = a x b f => f x.", "weaken")
+
+    # Erasure gives the same term and the same type. The public graph
+    # also binds the erased argument of the constant family.
+    source.write_text("k : pi (0 a : type). nat. %synth use : pi (0 t u : type). nat.")
+    prove(source, "use = t u => k t.", "phantom")
+    compile_term(source, "use = t u => k u.")
+    run(lean, "--link-events", dag, source, plan, short, reject=True)
+
     # Equal-typed global handlers can have identical numeric event addresses.
     # The public plan must still bind the order in this particular graph.
     source.write_text("a : type. b : type. f : a -o b. g : a -o b. %synth use : a + a -o b.")

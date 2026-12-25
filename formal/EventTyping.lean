@@ -22,7 +22,8 @@ private def headTag (bad : Nat) : Ty → Nat
   | .arr _ _ .many => 3
   | .both .. => 4
   | .neg .. => 5
-  | .atom i => 6+i
+  | .allTy _ => 6
+  | .atom i => 7+i
   | _ => bad
 
 def compareTypes (a b : Ty) (s : Tags) : Tags :=
@@ -30,7 +31,7 @@ def compareTypes (a b : Ty) (s : Tags) : Tags :=
   match a,b with
   | .arr x y _, .arr u v _ | .both x y, .both u v =>
     compareTypes y v (compareTypes x u out)
-  | .neg x, .neg u => compareTypes x u out
+  | .neg x, .neg u | .allTy x, .allTy u => compareTypes x u out
   | _,_ => out
 
 theorem equal {a b s} (ok : Agree (compareTypes a b s)) : a = b ∧ Agree s := by
@@ -43,6 +44,9 @@ theorem equal {a b s} (ok : Agree (compareTypes a b s)) : a = b ∧ Agree s := b
   case both.both x y hx hy u v =>
     obtain ⟨rfl,more⟩ := hy ok
     obtain ⟨rfl,tags⟩ := hx more
+    exact ⟨rfl,(insert.mp tags).2⟩
+  case allTy.allTy x hx u =>
+    obtain ⟨rfl,tags⟩ := hx ok
     exact ⟨rfl,(insert.mp tags).2⟩
   case neg.neg x hx u =>
     obtain ⟨rfl,tags⟩ := hx ok
@@ -57,6 +61,12 @@ def demand (Γ : Ctx) (goal : Ty) : Evidence → Tags → Tags
     match Γ[i]? with
     | some a => compareTypes a goal s
     | none => s.insert (0,1)
+  | .introTy t, s =>
+    match goal with
+    | .allTy b => demand (Γ.map raiseTy) b t s
+    | _ => s.insert (0,1)
+  | .elimTy b a f, s =>
+    demand Γ (.allTy b) f (compareTypes (inst b a) goal s)
   | .lam t, s =>
     match goal with
     | .arr a b _ => demand (a::Γ) b t s
@@ -89,6 +99,14 @@ theorem typed {Γ goal e s} (ok : Agree (demand Γ goal e s)) :
     | some t =>
       simp [demand,h] at ok
       simp [Core.check,h,(equal ok).1,(equal ok).2]
+  | introTy t ih =>
+    cases goal <;> simp [demand,insert] at ok
+    exact ih ok
+  | elimTy b a f ih =>
+    simp only [demand] at ok
+    obtain ⟨fn,proof⟩ := ih ok
+    obtain ⟨rfl,rest⟩ := equal proof
+    exact ⟨Bool.and_eq_true_iff.mpr ⟨by simp,fn⟩,rest⟩
   | lam t ih =>
     cases goal <;> simp [demand,insert] at ok
     exact ih ok

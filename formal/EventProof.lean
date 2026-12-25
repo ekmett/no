@@ -12,15 +12,15 @@ import UseCount
 namespace No.EventProof
 open Core Usage CheckEvents Record
 
-private structure Fragment (s : Statement) (depth id : Nat) where
+private structure Fragment (s : Statement) (ctx : Explicit.Ctx) (id : Nat) where
   ty : Ty
   term : Evidence
-  source : CheckEvents.Reads s depth id (erase term)
+  source : CheckEvents.Reads s ctx id term
 
 -- An expected type supplies annotations for introductions. Application
 -- heads, projections and case subjects must synthesize their own type.
-private def annotate (s : Statement) : Nat → (ctx : Ctx) → (id : Nat) → Option Ty →
-    Option (Fragment s ctx.length id)
+private def annotate (s : Statement) : Nat → (ctx : Explicit.Ctx) → (id : Nat) → Option Ty →
+    Option (Fragment s ctx id)
   | 0, _, _, _ => none
   | fuel+1, ctx, id, expected => do
     match h : s.code id with
@@ -29,8 +29,8 @@ private def annotate (s : Statement) : Nat → (ctx : Ctx) → (id : Nat) → Op
       let some (.neg (.both (.neg a) (.neg b))) := expected | failure
       let x ← annotate s fuel ctx i (some (if first then a else b))
       match first with
-      | true => return ⟨either a b, .inl x.term, .inj h x.source⟩
-      | false => return ⟨either a b, .inr x.term, .inj h x.source⟩
+      | true => return ⟨either a b, .inl x.term, .inl h x.source⟩
+      | false => return ⟨either a b, .inr x.term, .inr h x.source⟩
     | some (.cases i j k) =>
       let goal ← expected
       let t ← annotate s fuel ctx i none
@@ -39,20 +39,34 @@ private def annotate (s : Statement) : Nat → (ctx : Ctx) → (id : Nat) → Op
       let r ← annotate s fuel ctx k (some (.arr b goal))
       return ⟨goal, .cases a b t.term l.term r.term, .cases h t.source l.source r.source⟩
     | some (.var i) =>
-      if hi : i < ctx.length then
-        return ⟨ctx[i], .var i, .var h hi⟩
-      else failure
+      match hit : ctx[i]? with
+      | some (some a) => return ⟨a, .var (rank ctx i), .var h hit⟩
+      | _ => failure
     | some (.global i) =>
-      return ⟨← s.globals[i]?, .var (ctx.length+i), .global h⟩
+      let globals := shifted s.globals (Explicit.typeCount ctx)
+      return ⟨← globals[i]?, .var ((ctx.filterMap (fun x => x)).length+i), .global h⟩
     | some (.lam i) =>
-      let some (.arr a b q) := expected | failure
-      let t ← annotate s fuel (a::ctx) i (some b)
-      return ⟨.arr a b q, .lam t.term, .lam h t.source⟩
+      match expected with
+      | some (.arr a b q) =>
+        let t ← annotate s fuel (some a::ctx) i (some b)
+        return ⟨.arr a b q, .lam t.term, .lam h t.source⟩
+      | some (.allTy b) =>
+        let t ← annotate s fuel (Explicit.under ctx) i (some b)
+        return ⟨.allTy b, .introTy t.term, .intro h t.source⟩
+      | _ => failure
     | some (.app i j) =>
       let f ← annotate s fuel ctx i none
-      let .arr a b q := f.ty | failure
-      let x ← annotate s fuel ctx j (some a)
-      return ⟨b, .app q a f.term x.term, .app h f.source x.source⟩
+      match f.ty with
+      | .arr a b q =>
+        let x ← annotate s fuel ctx j (some a)
+        return ⟨b, .app q a f.term x.term, .app h f.source x.source⟩
+      | .allTy b =>
+        match arg : s.argument ctx j with
+        | some a =>
+          guard (fitsInstance b a)
+          return ⟨inst b a, .elimTy b a f.term, .inst h f.source arg⟩
+        | none => failure
+      | _ => failure
     | some (.pair i j) =>
       let (l,r) := match expected with
         | some (.both a b) => (some a,some b)
@@ -64,12 +78,12 @@ private def annotate (s : Statement) : Nat → (ctx : Ctx) → (id : Nat) → Op
       let p ← annotate s fuel ctx i none
       let .both a b := p.ty | failure
       match first with
-      | true => return ⟨a, .fst b p.term, .proj h p.source⟩
-      | false => return ⟨b, .snd a p.term, .proj h p.source⟩
+      | true => return ⟨a, .fst b p.term, .fst h p.source⟩
+      | false => return ⟨b, .snd a p.term, .snd h p.source⟩
 
 structure Program (s : Statement) where
   term : Evidence
-  source : CheckEvents.Reads s 0 s.root (erase term)
+  source : CheckEvents.Reads s [] s.root term
 
 def program (s : Statement) : Option (Program s) := do
   let t ← annotate s 256 [] s.root (some s.goal)
@@ -247,7 +261,7 @@ theorem emitted {dag source tape} (ok : planText dag source = some tape) :
 -- a variable uses a binding address, while the arithmetic record addresses
 -- only the active linear slots, ordered from the nearest binder outwards.
 private def collect (cs : Scope) (uses : UsesList) (double : Bool) (tail : List Nat) :=
-  let slots := keys cs
+  let slots := keys (objects cs)
   let w := uses.foldl (fun n id => n + 2 ^ slots.idxOf id) 0
   w :: uses.length :: (if double then (w+w) :: tail else tail)
 
@@ -260,7 +274,7 @@ private def witness (s : Statement) (rs : List Row) : Option (List Nat) := do
     | .term cs out =>
       match r.rule, out.ty with
       | .lam, .arr _ _ .one => inputs := collect cs out.uses true inputs
-      | .lam, _ | .proj _, _ | .inj _, _ => pure ()
+      | .lam, _ | .proj _, _ | .inj _, _ | .intro, _ | .inst, _ => pure ()
       | _, _ => inputs := collect cs out.uses false inputs
     | .arms cs out => inputs := collect cs out.uses false inputs
     | _ => pure ()
@@ -326,7 +340,7 @@ theorem text_evidence {dag source tape record} (ok : linkText dag source tape re
       TextRecord.decodePlan tape = some (plan dag p) ∧
       Boundary.record (plan dag p) record = some inputs ∧
       Record.check (plan dag p) inputs = true ∧
-      CheckEvents.Reads (g.statement s) 0 g.root (erase p.term) ∧
+      CheckEvents.Reads (g.statement s) [] g.root p.term ∧
       Quantitative.verify s.globals (List.replicate s.globals.length .many) s.target.ty p.term [] =
         some [] ∧ Has s.globals (erase p.term) s.target.ty := by
   simp [linkText, guard, Option.bind_eq_some_iff] at ok

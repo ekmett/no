@@ -1,4 +1,5 @@
 import Footprint
+import Explicit
 
 /- Replay decoded LF events. A logical row can refer only to earlier
    results. The public code graph and the ordered list of opaque object
@@ -15,14 +16,14 @@ structure Binding where
   grade : Grade
   deriving DecidableEq
 
-abbrev Scope := List Binding
+abbrev Bindings := List Binding
 abbrev UsesList := List Nat
 
-def keys : Scope → List Nat
+def keys : Bindings → List Nat
   | [] => []
   | b :: cs => if b.grade = .one then b.id :: keys cs else keys cs
 
-def budget (cs : Scope) (xs : UsesList) : Counts := fun i =>
+def budget (cs : Bindings) (xs : UsesList) : Counts := fun i =>
   match (keys cs)[i]? with
   | some j => if j ∈ xs then 1 else 0
   | none => 0
@@ -33,12 +34,12 @@ def union (left right : UsesList) : Option UsesList :=
 #guard union [9,4] [10,5] == some [10,9,5,4]
 #guard union [9,4] [10,4] == none
 
-@[simp] theorem empty (cs : Scope) : budget cs [] = zero := by
+@[simp] theorem empty (cs : Bindings) : budget cs [] = zero := by
   funext i
   unfold budget zero
   split <;> simp
 
-theorem union_sound {xs ys zs} (cs : Scope) (ok : union xs ys = some zs) :
+theorem union_sound {xs ys zs} (cs : Bindings) (ok : union xs ys = some zs) :
     disjoint (budget cs xs) (budget cs ys) ∧
     budget cs zs = merge (budget cs xs) (budget cs ys) := by
   unfold union at ok
@@ -67,7 +68,7 @@ private theorem single_index {ks : List Nat} (nd : ks.Nodup) {id i j : Nat}
     · subst x; exact fresh (List.mem_of_getElem? left)
     · exact ih rest left right
 
-private theorem index {i : Nat} {b : Binding} {cs : Scope}
+private theorem index {i : Nat} {b : Binding} {cs : Bindings}
     (hit : cs[i]? = some b) (lin : b.grade = .one) :
     (keys cs)[((cs.map Binding.grade).take i).countP Quantitative.linear]? = some b.id := by
   induction cs generalizing i with
@@ -81,7 +82,7 @@ private theorem index {i : Nat} {b : Binding} {cs : Scope}
       · simp [keys, g, Quantitative.linear] at h ⊢; exact h
       · simp [keys, g, Quantitative.linear] at h ⊢; exact h
 
-private theorem read_single {i : Nat} {b : Binding} {cs : Scope} (nd : (keys cs).Nodup)
+private theorem read_single {i : Nat} {b : Binding} {cs : Bindings} (nd : (keys cs).Nodup)
     (hit : cs[i]? = some b) (lin : b.grade = .one) :
     budget cs [b.id] = Footprint.singleton (((cs.map Binding.grade).take i).countP Quantitative.linear) := by
   have pos := index hit lin
@@ -97,7 +98,7 @@ private theorem read_single {i : Nat} {b : Binding} {cs : Scope} (nd : (keys cs)
       have diff : k ≠ b.id := by rintro rfl; exact ne (single_index nd h pos)
       simp [diff]
 
-private theorem drop {cs : Scope} {xs : UsesList} {b : Binding}
+private theorem drop {cs : Bindings} {xs : UsesList} {b : Binding}
     (lin : b.grade = .one) (fresh : b.id ∉ keys cs) :
     lower (budget (b::cs) (b.id :: xs)) = budget cs xs := by
   funext j
@@ -129,74 +130,228 @@ structure Statement where
   atom : Nat → Option Ty
   goal : Ty
   root : Nat
+  typeCode : Nat → Option Explicit.Raw := fun _ => none
 
--- A graph may share syntax across occurrences and across scopes. Every
--- occurrence is interpreted in the context of its own derivation.
-inductive Reads (s : Statement) : Nat → Nat → Term → Prop where
-  | var : s.code k = some (.var i) → i < d → Reads s d k (.var i)
-  | global : s.code k = some (.global i) → Reads s d k (.var (d+i))
-  | lam : s.code k = some (.lam i) → Reads s (d+1) i t → Reads s d k (.lam t)
-  | app : s.code k = some (.app i j) → Reads s d i f → Reads s d j x → Reads s d k (.app f x)
+def Statement.argument (s : Statement) (d : Explicit.Ctx) (k : Nat) : Option Ty :=
+  match s.code k with
+  | some (.var i) => Explicit.readTy d (.var i)
+  | some _ => none
+  | none => do Explicit.readTy d (← s.typeCode k)
+
+-- Type and term binders share the syntax telescope but only objects
+-- have evidence indices. Type arguments are part of the readback even
+-- when erasure would remove the whole application.
+def rank (cs : Explicit.Ctx) (i : Nat) := ((cs.take i).filterMap id).length
+
+inductive Reads (s : Statement) : Explicit.Ctx → Nat → Evidence → Prop where
+  | var : s.code k = some (.var i) → d[i]? = some (some a) → Reads s d k (.var (rank d i))
+  | global : s.code k = some (.global i) → Reads s d k (.var ((d.filterMap id).length+i))
+  | lam : s.code k = some (.lam i) → Reads s (some a::d) i t → Reads s d k (.lam t)
+  | intro : s.code k = some (.lam i) → Reads s (Explicit.under d) i t → Reads s d k (.introTy t)
+  | app : s.code k = some (.app i j) → Reads s d i f → Reads s d j x → Reads s d k (.app q a f x)
+  | inst : s.code k = some (.app i j) → Reads s d i f → s.argument d j = some a →
+      Reads s d k (.elimTy b a f)
   | pair : s.code k = some (.pair i j) → Reads s d i x → Reads s d j y → Reads s d k (.pair x y)
-  | proj : s.code k = some (.proj first i) → Reads s d i p → Reads s d k (.proj first p)
-  | inj : s.code k = some (.inj first i) → Reads s d i p → Reads s d k (.inj first p)
+  | fst : s.code k = some (.proj true i) → Reads s d i p → Reads s d k (.fst b p)
+  | snd : s.code k = some (.proj false i) → Reads s d i p → Reads s d k (.snd a p)
+  | inl : s.code k = some (.inj true i) → Reads s d i p → Reads s d k (.inl p)
+  | inr : s.code k = some (.inj false i) → Reads s d i p → Reads s d k (.inr p)
   | cases : s.code k = some (.cases i j l) → Reads s d i x → Reads s d j f →
-      Reads s d l g → Reads s d k (.cases x f g)
+      Reads s d l g → Reads s d k (.cases a b x f g)
 
-def context (s : Statement) (cs : Scope) := cs.map Binding.ty ++ s.globals
+-- One shared LF variable can denote a type and an object under
+-- different binders. At a fixed occurrence the two roles are disjoint.
+theorem variable_roles {s : Statement} {k i} (node : s.code k = some (.var i))
+    {d : Explicit.Ctx} :
+    (d[i]? = some none → s.argument d k = some (.atom (Explicit.typeCount (d.take i)))) ∧
+    (∀ a, d[i]? = some (some a) → s.argument d k = none ∧
+      Reads s d k (.var (rank d i))) := by
+  constructor
+  · intro hit
+    simp [Statement.argument,node,Explicit.readTy,hit,guard]
+  · intro a hit
+    exact ⟨by simp [Statement.argument,node,Explicit.readTy,hit,guard],.var node hit⟩
+
+-- Type binders retain their event identities, including under two
+-- independent abstractions of the same type.
+abbrev Scope := List (Nat ⊕ Binding)
+
+def objects : Scope → Bindings
+  | [] => []
+  | .inl _ :: cs => objects cs
+  | .inr b :: cs => b :: objects cs
+
+def lexical : Scope → Explicit.Ctx
+  | [] => []
+  | .inl _ :: cs => none :: lexical cs
+  | .inr b :: cs => some b.ty :: lexical cs
+
+def shifted (Γ : Ctx) : Nat → Ctx
+  | 0 => Γ
+  | n+1 => (shifted Γ n).map raiseTy
+
+def context (s : Statement) (cs : Scope) :=
+  (objects cs).map Binding.ty ++ shifted s.globals (Explicit.typeCount (lexical cs))
 def grades (s : Statement) (cs : Scope) :=
-  cs.map Binding.grade ++ List.replicate s.globals.length Grade.many
+  (objects cs).map Binding.grade ++ List.replicate s.globals.length Grade.many
 
--- Proof components are erased. A failed local check cannot install a fact.
+private theorem object_count (cs : Scope) :
+    ((lexical cs).filterMap id).length = (objects cs).length := by
+  induction cs with
+  | nil => rfl
+  | cons x cs ih => cases x <;> simp [lexical,objects,ih]
+
+private theorem position {cs : Scope} {i u} (hit : cs[i]? = some (.inr u)) :
+    (lexical cs)[i]? = some (some u.ty) ∧
+    (objects cs)[rank (lexical cs) i]? = some u := by
+  induction cs generalizing i with
+  | nil => simp at hit
+  | cons x cs ih =>
+    cases i with
+    | zero => simp at hit; subst x; exact ⟨rfl,rfl⟩
+    | succ i =>
+      have h := ih (i:=i) (by simpa using hit)
+      cases x <;> simpa [rank,objects,lexical] using h
+
+private def liftBinding (b : Binding) := { b with ty := raiseTy b.ty }
+
+def under (n : Nat) (cs : Scope) : Scope :=
+  .inl n :: cs.map (Sum.map id liftBinding)
+
+private theorem lifted (cs : Scope) :
+    lexical (cs.map (Sum.map id liftBinding)) = (lexical cs).map (Option.map raiseTy) ∧
+    objects (cs.map (Sum.map id liftBinding)) = (objects cs).map liftBinding := by
+  induction cs with
+  | nil => exact ⟨rfl,rfl⟩
+  | cons b cs ih => cases b <;> simpa [objects,lexical,liftBinding,Sum.map] using ih
+
+private theorem keys_lift (bs : Bindings) : keys (bs.map liftBinding) = keys bs := by
+  induction bs <;> simp_all [keys,liftBinding]
+
+private theorem count_lift (cs : Explicit.Ctx) :
+    Explicit.typeCount (Explicit.under cs) = Explicit.typeCount cs + 1 := by
+  induction cs with
+  | nil => rfl
+  | cons b cs ih =>
+    cases b <;> simp [Explicit.under,Explicit.typeCount] at * <;> omega
+
 structure Fact (s : Statement) (cs : Scope) (code : Nat) (ty : Ty) (xs : UsesList) where
   term : Evidence
-  source : Reads s cs.length code (erase term)
+  source : Reads s (lexical cs) code term
   typed : Core.check (context s cs) ty term = true
-  usage : Uses (Quantitative.flow (grades s cs) ty term) (budget cs xs)
+  usage : Uses (Quantitative.flow (grades s cs) ty term) (budget (objects cs) xs)
 
 variable {s : Statement} {cs : Scope} {k i j : Nat} {x y : UsesList} {a b : Ty}
 
 def variableAt (h : s.code k = some (.var i)) (u : Binding)
-    (atSlot : cs[i]? = some u) (nd : (keys cs).Nodup)
+    (hit : cs[i]? = some (.inr u)) (nd : (keys (objects cs)).Nodup)
     (grade : u.grade ≠ .zero) :
     Fact s cs k u.ty (if u.grade = .one then [u.id] else []) := by
+  obtain ⟨seen,atSlot⟩ := position hit
   have hi := (List.getElem?_eq_some_iff.mp atSlot).choose
-  refine ⟨.var i, .var h hi, ?_, ?_⟩
-  · simp [Core.check, context, List.getElem?_append_left (by simpa using hi :
-      i < (cs.map Binding.ty).length), atSlot]
-  · have hj : i < (cs.map Binding.grade).length := by simpa using hi
-    simp only [Quantitative.flow, Quantitative.lookup, grades,
-      List.getElem?_append_left hj, List.getElem?_map, atSlot, Option.map_some,
+  refine ⟨.var (rank (lexical cs) i), .var h seen, ?_, ?_⟩
+  · simp [Core.check,context,List.getElem?_append_left (by simpa using hi :
+      rank (lexical cs) i < ((objects cs).map Binding.ty).length),atSlot]
+  · have hj : rank (lexical cs) i < ((objects cs).map Binding.grade).length := by simpa using hi
+    simp only [Quantitative.flow,Quantitative.lookup,grades,
+      List.getElem?_append_left hj,List.getElem?_map,atSlot,Option.map_some,
       List.take_append_of_le_length (Nat.le_of_lt hj)]
     cases q : u.grade with
     | zero => contradiction
     | one =>
-      simp only [if_true, read_single nd atSlot q]
+      simp only [if_true,read_single nd atSlot q]
       exact .read
-    | many =>
-      simp
-      exact .skip
+    | many => simp; exact .skip
 
-def globalAt (h : s.code k = some (.global i)) (decl : s.globals[i]? = some a) :
+def globalAt (h : s.code k = some (.global i))
+    (decl : (shifted s.globals (Explicit.typeCount (lexical cs)))[i]? = some a) :
     Fact s cs k a [] := by
+  have len (n : Nat) : (shifted s.globals n).length = s.globals.length := by
+    induction n <;> simp_all [shifted]
   have hi := (List.getElem?_eq_some_iff.mp decl).choose
-  refine ⟨.var (cs.length + i), .global h, ?_, ?_⟩
-  · simp [Core.check, context, List.getElem?_append_right, decl]
-  · simp [Quantitative.flow, Quantitative.lookup, grades, hi]
+  rw [len] at hi
+  refine ⟨_,.global h, ?_, ?_⟩
+  · simp [Core.check,context,object_count,List.getElem?_append_right,decl]
+  · simp [Quantitative.flow,Quantitative.lookup,grades,object_count,hi]
     exact .skip
 
+def abstractTy (src : s.code k = some (.lam i)) (n : Nat)
+    (body : Fact s (under n cs) i b x) : Fact s cs k (.allTy b) x := by
+  have lex : lexical (under n cs) = Explicit.under (lexical cs) := by
+    simp [lexical,under,lifted,Explicit.under]
+  have obj : objects (under n cs) = (objects cs).map liftBinding := by
+    simp [objects,under,lifted]
+  refine ⟨.introTy body.term,.intro src (lex ▸ body.source),?_,?_⟩
+  · have typed := body.typed
+    simpa [Core.check,context,lex,obj,count_lift,shifted,Function.comp_def,liftBinding] using typed
+  · have used := body.usage
+    have usage : budget ((objects cs).map liftBinding) x = budget (objects cs) x := by
+      funext j; simp [budget,keys_lift]
+    simpa [Quantitative.flow,grades,obj,Function.comp_def,liftBinding,usage] using used
+
+-- Count the expanded type before building it. Substitution replaces
+-- each free occurrence of the selected variable with the whole argument.
+-- Raising that argument under further quantifiers preserves its size.
+private def extent (slot : Nat → Nat × Nat) : Ty → Nat × Nat
+  | .atom i => slot i
+  | .arr a b _ | .both a b =>
+    let l := extent slot a
+    let r := extent slot b
+    (l.1+r.1+1,max l.2 r.2+1)
+  | .allTy b =>
+    let t := extent (Core.cons (1,1) slot) b
+    (t.1+1,t.2+1)
+  | .neg b =>
+    let t := extent slot b
+    (t.1+1,t.2+1)
+  | _ => (1,1)
+
+def dimensions := extent fun _ => (1,1)
+
+private theorem size_ren (a : Ty) (σ : Nat → Nat) : dimensions (ren σ a) = dimensions a := by
+  have same : Core.cons (1,1) (fun _ => (1,1)) = (fun _ : Nat => (1,1)) := by
+    funext i; cases i <;> rfl
+  unfold dimensions
+  induction a generalizing σ <;> simp_all [ren,extent]
+
+private theorem size_replace (a : Ty) (σ : Nat → Ty) :
+    dimensions (replaceTy σ a) = extent (dimensions ∘ σ) a := by
+  have same : Core.cons (1,1) (fun _ => (1,1)) = (fun _ : Nat => (1,1)) := by
+    funext i; cases i <;> rfl
+  have lift (f : Nat → Ty) : dimensions ∘ liftTy f = Core.cons (1,1) (dimensions ∘ f) := by
+    funext i
+    cases i with
+    | zero => rfl
+    | succ i => exact size_ren _ _
+  unfold dimensions at *
+  induction a generalizing σ <;> simp_all [replaceTy,extent,Function.comp_def]
+
+def fitsInstance (body arg : Ty) : Bool :=
+  let (n,d) := extent (Core.cons (dimensions arg) (fun _ => (1,1))) body
+  n ≤ 32768 && d ≤ 256
+
+theorem fitsInstance_iff (b a : Ty) : fitsInstance b a = true ↔
+    (dimensions (inst b a)).1 ≤ 32768 ∧ (dimensions (inst b a)).2 ≤ 256 := by
+  have shape : dimensions ∘ Core.cons a Ty.atom = Core.cons (dimensions a) (fun _ => (1,1)) := by
+    funext i; cases i <;> rfl
+  simp [fitsInstance,inst,size_replace,shape]
+
+def instantiate (src : s.code k = some (.app i j)) (f : Fact s cs i (.allTy b) x)
+    (arg : s.argument (lexical cs) j = some a) : Fact s cs k (inst b a) x :=
+  ⟨.elimTy b a f.term,.inst src f.source arg,Bool.and_eq_true_iff.mpr ⟨by simp,f.typed⟩,f.usage⟩
+
 def abstractOne (src : s.code k = some (.lam i)) (id : Nat)
-    (fresh : id ∉ keys cs)
-    (body : Fact s (⟨id,a,.one⟩::cs) i b (id::x)) :
+    (fresh : id ∉ keys (objects cs))
+    (body : Fact s (.inr ⟨id,a,.one⟩::cs) i b (id::x)) :
     Fact s cs k (.arr a b .one) x := by
   refine ⟨.lam body.term, .lam src body.source, body.typed, ?_⟩
   have used := body.usage
-  have use := Uses.bind used (by simp [budget, keys])
-  rw [drop rfl fresh] at use
+  have use := Uses.bind used (by simp [budget, keys,objects])
+  rw [objects,drop rfl fresh] at use
   exact use
 
 def abstractMany (src : s.code k = some (.lam i)) (id : Nat)
-    (body : Fact s (⟨id,a,.many⟩::cs) i b x) :
+    (body : Fact s (.inr ⟨id,a,.many⟩::cs) i b x) :
     Fact s cs k (.arr a b .many) x := by
   refine ⟨.lam body.term, .lam src body.source, body.typed, ?_⟩
   exact body.usage
@@ -206,7 +361,7 @@ def applyOne (src : s.code k = some (.app i j))
     (joined : union x y = some z) : Fact s cs k b z := by
   refine ⟨.app .one a f.term t.term, .app src f.source t.source,
     Bool.and_eq_true_iff.mpr ⟨f.typed,t.typed⟩, ?_⟩
-  obtain ⟨sep, eq⟩ := union_sound cs joined
+  obtain ⟨sep, eq⟩ := union_sound (objects cs) joined
   rw [eq]
   exact .seq f.usage t.usage sep
 
@@ -218,7 +373,7 @@ def applyMany (src : s.code k = some (.app i j))
   have no := t.usage
   rw [empty] at no
   have valid := Uses.seq f.usage (.many no) (fun _ => .inr rfl)
-  rw [show merge (budget cs x) zero = budget cs x from by funext; simp [merge, zero]] at valid
+  rw [show merge (budget (objects cs) x) zero = budget (objects cs) x from by funext; simp [merge, zero]] at valid
   exact valid
 
 def pair (src : s.code k = some (.pair i j))
@@ -229,14 +384,14 @@ def pair (src : s.code k = some (.pair i j))
 def proj (first : Bool) (src : s.code k = some (.proj first i))
     (p : Fact s cs i (.both a b) x) : Fact s cs k (if first then a else b) x :=
   match first with
-  | true => ⟨.fst b p.term, .proj src p.source, p.typed, p.usage⟩
-  | false => ⟨.snd a p.term, .proj src p.source, p.typed, p.usage⟩
+  | true => ⟨.fst b p.term, .fst src p.source, p.typed, p.usage⟩
+  | false => ⟨.snd a p.term, .snd src p.source, p.typed, p.usage⟩
 
 def inject (first : Bool) (src : s.code k = some (.inj first i))
     (p : Fact s cs i (if first then a else b) x) : Fact s cs k (either a b) x := by
   cases first
-  · exact ⟨.inr p.term, .inj src p.source, p.typed, p.usage⟩
-  · exact ⟨.inl p.term, .inj src p.source, p.typed, p.usage⟩
+  · exact ⟨.inr p.term, .inr src p.source, p.typed, p.usage⟩
+  · exact ⟨.inl p.term, .inl src p.source, p.typed, p.usage⟩
 
 -- A pair of checked handlers is a pending elimination, never a term
 -- that can be used on its own. Its footprint is common to both arms.
@@ -256,7 +411,7 @@ def handlers {l c} (src : s.code k = some (.cases i j l))
   intro xs zs subject joined
   refine ⟨.cases a b subject.term left.term right.term, .cases src subject.source left.source right.source,
     Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨subject.typed,left.typed⟩,right.typed⟩, ?_⟩
-  obtain ⟨sep,eq⟩ := union_sound cs joined
+  obtain ⟨sep,eq⟩ := union_sound (objects cs) joined
   rw [eq]
   exact .seq subject.usage (.alt left.usage right.usage) sep
 
@@ -265,7 +420,8 @@ def handlers {l c} (src : s.code k = some (.cases i j l))
    the empty environment and footprint. Auxiliary merge rows can only
    certify a disjoint union; applications check that same relation. -/
 inductive Rule where
-  | atom | arrow | both | sum | bind | use | merge
+  | atom | tvar | all | arrow | both | sum | bind | tbind | use | merge
+  | intro | inst
   | var | global | lam | app | pair | proj (first : Bool)
   | inj (first : Bool) | arms | cases
 
@@ -372,12 +528,12 @@ private def casesRow (db : Table s) (r : Row) (cs : Scope) : Option (Entry s) :=
 private def lambdaRow (db : Table s) (r : Row) (cs : Scope) : Option (Entry s) := do
   let .arr a _ q ← typeAt db r.ty | failure
   let binder : Binding := ⟨r.left,a,q⟩
-  guard ((← envAt db r.left) = binder :: cs)
-  match q, ← termAt db (⟨r.left,a,q⟩ :: cs) r.right with
+  guard ((← envAt db r.left) = .inr binder :: cs)
+  match q, ← termAt db (.inr ⟨r.left,a,q⟩ :: cs) r.right with
   | .one, ⟨i,_,h :: _,body⟩ =>
     let ⟨src⟩ ← ensure (s.code r.code = some (.lam i))
     let ⟨id⟩ ← ensure (h = r.left)
-    let ⟨fresh⟩ ← ensure (r.left ∉ keys cs)
+    let ⟨fresh⟩ ← ensure (r.left ∉ keys (objects cs))
     save db r (abstractOne (a := a) src r.left fresh (id ▸ body))
   | .many, ⟨i,_,_,body⟩ =>
     let ⟨src⟩ ← ensure (s.code r.code = some (.lam i))
@@ -387,16 +543,36 @@ private def lambdaRow (db : Table s) (r : Row) (cs : Scope) : Option (Entry s) :
 def step (s : Statement) (db : Table s) (r : Row) : Option (Entry s) := do
   let cs ← envAt db r.env
   match r.rule with
-  | .atom => return .ty (← s.atom r.code)
+  | .atom =>
+    let .atom i ← s.atom r.code | failure
+    return .ty (.atom (r.left+i))
+  | .tvar => return .ty (.atom r.left)
+  | .all => return .ty (.allTy (← typeAt db r.left))
+  | .tbind =>
+    let .allTy _ ← typeAt db r.ty | failure
+    return .bind (under (db.size+1) cs)
+  | .intro =>
+    guard ((← envAt db r.left) = under r.left cs)
+    let ⟨i,_,_,body⟩ ← termAt db (under r.left cs) r.right
+    let ⟨src⟩ ← ensure (s.code r.code = some (.lam i))
+    save db r (abstractTy src r.left body)
+  | .inst =>
+    let .app _ j ← s.code r.code | failure
+    let ⟨k,.allTy b,_,f⟩ ← termAt db cs r.left | failure
+    let a ← typeAt db r.right
+    let ⟨src⟩ ← ensure (s.code r.code = some (.app k j))
+    let ⟨arg⟩ ← ensure (s.argument (lexical cs) j = some a)
+    guard (fitsInstance b a)
+    save db r (instantiate src f arg)
   | .arrow => return .ty (.arr (← typeAt db r.left) (← typeAt db r.right) (← grade r.ty))
   | .both => return .ty (.both (← typeAt db r.left) (← typeAt db r.right))
   | .sum => return .ty (either (← typeAt db r.left) (← typeAt db r.right))
   | .bind =>
     let .arr a _ q ← typeAt db r.ty | failure
     guard ((← typeAt db r.left) = a ∧ (← grade r.right) = q)
-    return .bind (⟨db.size+1,a,q⟩ :: cs)
+    return .bind (.inr ⟨db.size+1,a,q⟩ :: cs)
   | .use =>
-    let b :: _ ← envAt db r.left | failure
+    let .inr b :: _ ← envAt db r.left | failure
     let xs ← useAt db r.right
     guard (b.grade = .one ∧ ∀ k ∈ xs, k < r.left)
     return .usage (r.left :: xs)
@@ -408,17 +584,17 @@ def step (s : Statement) (db : Table s) (r : Row) : Option (Entry s) := do
   | .var =>
     let .var i ← s.code r.code | failure
     let ⟨src⟩ ← ensure (s.code r.code = some (.var i))
-    let b ← cs[i]?
+    let .inr b ← cs[i]? | failure
     guard (b.id = r.left)
-    let ⟨hit⟩ ← ensure (cs[i]? = some b)
-    let ⟨nd⟩ ← ensure (keys cs).Nodup
+    let ⟨hit⟩ ← ensure (cs[i]? = some (.inr b))
+    let ⟨nd⟩ ← ensure (keys (objects cs)).Nodup
     let ⟨gr⟩ ← ensure (b.grade ≠ .zero)
     save db r (variableAt src b hit nd gr)
   | .global =>
     let .global i ← s.code r.code | failure
     let ⟨src⟩ ← ensure (s.code r.code = some (.global i))
     let a ← typeAt db r.ty
-    let ⟨decl⟩ ← ensure (s.globals[i]? = some a)
+    let ⟨decl⟩ ← ensure ((shifted s.globals (Explicit.typeCount (lexical cs)))[i]? = some a)
     save db r (globalAt (cs := cs) src decl)
   | .lam => lambdaRow db r cs
   | .app => appRow db r cs
@@ -457,7 +633,7 @@ def accept (s : Statement) (rows : List Row) := (run s rows).isSome
 -- No external linear resources are available. Every opaque object
 -- assumption is a many binder in the supplied external signature.
 theorem sound {rows} (h : accept s rows = true) :
-    ∃ e, Reads s 0 s.root (erase e) ∧
+    ∃ e, Reads s [] s.root e ∧
       Quantitative.verify s.globals (List.replicate s.globals.length .many) s.goal e [] =
         some [] ∧ Has s.globals (erase e) s.goal := by
   obtain ⟨out,_⟩ := Option.isSome_iff_exists.mp h
@@ -472,7 +648,7 @@ theorem sound {rows} (h : accept s rows = true) :
   exact pass
 
 theorem closed {rows} (h : accept s rows = true) (pure : s.globals = []) :
-    ∃ e, Reads s 0 s.root (erase e) ∧ Quantitative.closed s.goal e = true := by
+    ∃ e, Reads s [] s.root e ∧ Quantitative.closed s.goal e = true := by
   obtain ⟨e,code,checked,_⟩ := sound h
   rw [pure] at checked
   exact ⟨e,code,decide_eq_true checked⟩
@@ -533,6 +709,8 @@ private def swapRows : List Row :=
 #guard !accept swap (swapRows.set 9 ⟨.var,7,6,3,6,0,0⟩)
 #guard !accept swap (swapRows.set 10 ⟨.proj false,9,6,1,10,0,7⟩)
 
+#print axioms variable_roles
+#print axioms fitsInstance_iff
 #print axioms union_sound
 #print axioms sound
 #print axioms closed

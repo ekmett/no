@@ -156,10 +156,13 @@ of the stable levels used by the implementation. The [eliminator
 reconstruction](formal/Eliminators.lean) checks direct recursion,
 motives, branch indices and the grades of recursive hypotheses on
 explicit signatures. [Closure](formal/EliminatorScope.lean) follows
-from the input scopes. Next justify positivity under conversion and
-prove that each generated reduction preserves typing and graded usage.
-Relate each implementation rule to that judgment and check the trusted
-quotient equations before extending the consistency argument.
+from the input scopes. [One constructor step](formal/EliminatorStep.lean)
+preserves the instantiated result and the [projected linear residual](formal/EliminatorUsage.lean)
+for a saturated application at the constructor's own indices. Next
+derive the argument types and flows from an LF judgment, prove the
+conversion and positivity conditions and relate the evaluators to the
+judgment. Check the trusted quotient equations before extending the
+consistency argument.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
 of `void` are impossible and show that successful checking implies the

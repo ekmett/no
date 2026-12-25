@@ -22,14 +22,18 @@ def run(tool, *args, error=None):
     return p.stdout
 
 
+def products(family, arguments):
+    case = family + "_case {nat}" + "".join(" {" + a + "}" for a in arguments)
+    return f"hold <{case},<{family}_caseDep,{family}_ind>>"
+
+
 def bundle(source, family, arguments):
     # Retain all three constants in one canonical dependency closure.
     # The erased observer infers their product type, including the handlers.
     src.write_text(source)
     run(tools[0], src)
     src.write_text(source + "\nhold : {0 a : type} -> pi (0 x : a). nat. %synth use : nat.")
-    case = family + "_case {nat}" + "".join(" {" + a + "}" for a in arguments)
-    proof.write_text(f"use = hold <{case},<{family}_caseDep,{family}_ind>>.")
+    proof.write_text(f"use = {products(family, arguments)}.")
     data = run(tools[0], "--compile-proof", proof, src)
     assert data.startswith("NO-LF-1\n")
     assert run(tools[1], "--compile-proof", proof, src) == data
@@ -85,6 +89,81 @@ def corrupt(data, family, ctor):
     arg = node(child[1])
     change(arg, 2, child[2])   # index replaced by the child
     change(node(child[2]), 1, "500")  # de Bruijn escape
+
+
+def reduction(family, mode, signature, lhs, rhs, wrong, arguments=()):
+    # Both reducts must type-check and replay as ordinary terms. Equality
+    # of the two functions is a separate claim, tested in each evaluator.
+    for body, equal in [(rhs, True), (wrong, False)]:
+        declarations = f"{signature} lhs : test = {lhs}. rhs : test = {body}.\n"
+        src.write_text(declarations + "%norm lhs : test. %norm rhs : test.")
+        norms = [line for line in run(tools[0], src).splitlines() if line.startswith("ok %norm")]
+        assert len(norms) == 2 and (norms[0] == norms[1]) == equal, norms
+        claim = declarations + "observe : test -> type. good : observe lhs. "
+        error = None if equal else "type mismatch"
+        src.write_text(claim + "%check good : observe rhs.")
+        run(tools[0], src, error=error)
+        src.write_text(claim + "%synth use : observe rhs.")
+        proof.write_text("use = good.")
+        for tool in tools:
+            run(tool, "--verify-proof", proof, src, error=error)
+        # Retain every constructor even when _case omits their names.
+        src.write_text(declarations + "hold : {0 a : type} -> pi (0 x : a). nat. "
+                       "%synth use : test & (test & nat).")
+        proof.write_text(f"use = <lhs,<rhs,{products(family, arguments)}>>.")
+        graph = run(tools[0], "--compile-proof", proof, src)
+        assert graph == run(tools[1], "--compile-proof", proof, src)
+        proof.write_text(graph)
+        for tool in tools:
+            run(tool, "--verify-proof", proof, src)
+        graphs.append((f"{family} {mode}", graph, equal))
+
+
+def steps():
+    one = """%data only : type where just : nat -o only. %end.
+        test : type = nat -o (nat -o nat) -o nat."""
+    reduction("only", "case", one, "x h => only_case {nat} (just x) h",
+              "x h => h x", "x h => add (h x) 1")
+    choices = """%data choice : type where red : choice. green : choice. blue : choice. %end.
+        test : type = (nat & (nat & nat)) -o nat."""
+    reduction("choice", "case", choices, "h => choice_case {nat} green h",
+              "h => fst (snd h)", "h => snd (snd h)")
+    src.write_text(choices + "bad : test = h => choice_ind (x => nat) green h.")
+    run(tools[0], src, error="unavailable")
+    twin = """%data twin : type where seed : twin. fork : twin -o twin -o twin. %end.
+        test : type = twin -o twin -o nat."""
+    reduction("twin", "caseDep", twin + " ops : nat & (twin -o twin -o nat).",
+              "x y => twin_caseDep (z => nat) (fork x y) ops",
+              "x y => snd ops x y", "x y => snd ops y x")
+    def call(x):
+        return f"(twin_ind (z => nat) {x} ops)"
+
+    reduction("twin", "ind", twin + " ops : nat & (pi (0 x y : twin). nat -o nat -o nat).",
+              "x y => twin_ind (z => nat) (fork x y) ops",
+              f"x y => snd ops x y {call('x')} {call('y')}",
+              f"x y => snd ops x y {call('y')} {call('x')}")
+    forest = """%data forest : nat -> type where
+          tip : forest 0.
+          branch : pi (w n : nat) (0 ghost : forest n)
+            (1 left : forest (add n 1)) (w m : nat) (w right : forest (add n m)). forest (add m n).
+        %end.
+        mark : pi (0 i : nat) (0 tree : forest i). type.
+        alg : type = (mark 0 tip) & (pi (w n : nat) (0 g : forest n)
+            (0 l : forest (add n 1)) (w m : nat) (0 r : forest (add n m))
+            (0 ig : mark n g) (1 il : mark (add n 1) l) (w ir : mark (add n m) r).
+            mark (add m n) (branch n g l m r)).
+        ops : alg. other : alg.
+        test : type = pi (w n : nat) (0 g : forest n)
+            (1 l : forest (add n 1)) (w m : nat) (w r : forest (add n m)).
+            mark (add m n) (branch n g l m r)."""
+    lhs = "n g l m r => forest_ind mark (branch n g l m r) ops"
+    rhs = """n g l m r => snd ops n g l m r
+        (forest_ind mark g ops) (forest_ind mark l ops) (forest_ind mark r ops)"""
+    reduction("forest", "ind", forest, lhs, rhs, rhs.replace("r ops)", "r other)"), ["0"])
+    # Supplying the parent's indices on a recursive call is ill typed.
+    src.write_text(forest + " rhs : test = " +
+                   rhs.replace("mark r ops", "mark {add m n} r ops") + ".")
+    run(tools[0], src, error="type mismatch")
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -146,7 +225,9 @@ with tempfile.TemporaryDirectory() as tmp:
         run(tools[0], src, error=reason)
         for tool in tools:
             run(tool, "--verify-proof", proof, src, error=reason)
-    subprocess.run(["lake", "--wfail", "build", "CoreText", "EliminatorScope"],
+    signature_count = len(graphs)
+    steps()
+    subprocess.run(["lake", "--wfail", "build", "CoreText", "EliminatorUsage"],
                    cwd=formal, check=True, stdout=subprocess.DEVNULL)
     cases = "".join(f"{name}\n{text}\n" for name, text, _ in graphs)
     results = subprocess.check_output(
@@ -155,5 +236,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(results) == len(graphs), results
     for result, (name, text, ok) in zip(results, graphs):
         assert result == ("accept" if ok else "reject"), (name, ok, result, text)
-    print(f"Generated eliminators: {results.count('accept')} families, "
-          f"{results.count('reject')} changed signatures and 4 positivity rejections")
+    signatures = results[:signature_count]
+    print(f"Generated eliminators: {signatures.count('accept')} families, "
+          f"{signatures.count('reject')} changed signatures, 4 positivity rejections, "
+          f"{len(graphs) - signature_count} reduction comparisons")

@@ -312,9 +312,16 @@ The [Lean reconstruction](formal/Eliminators.lean) checks the direct
 recursion criterion on explicit constructor signatures. It tracks the
 grade and indices of each hypothesis and proves that the motive ends
 in `type`. [Closure](formal/EliminatorScope.lean) follows from the
-family kind and constructor checks. The [comparison](tests/eliminators.py)
-reads the products exported by both Rust entry points. These results
-concern the generated types. Preservation by evaluator steps remains open.
+family kind and constructor checks.
+
+For one [constructor reduction](formal/EliminatorStep.lean), the selected
+branch has the same instantiated result as the original call. A child
+can change the indices and the subject. The handler tuple's type depends
+only on the motive, so it still applies. The [resource proof](formal/EliminatorUsage.lean)
+preserves the residual after the step for arbitrary argument and handler
+flows. The [comparison](tests/eliminators.py) checks open applications
+against both Rust entry points, including well-typed false equations.
+Deriving these premises from general LF typing and conversion remains open.
 
 ```
 eval : expr -o nat = e =>

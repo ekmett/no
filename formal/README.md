@@ -31,10 +31,32 @@ to compare against the declarations in canonical `NO-LF-1` graphs.
 The [test reader](EliminatorCases.lean) identifies globals by graph
 position and drops product visibility. Both Rust entry points check
 the graph against the source. The Lean laws start at decoded signatures
-with distinct, rigid globals. They cover syntactic direct recursion
-and the shape and scope of the products. LF typing of the declarations,
-positivity under conversion and preservation of typing and linear usage
-by the reduction rules remain open.
+with distinct, rigid globals.
+
+[EliminatorStep.lean](EliminatorStep.lean) checks a single saturated
+application on a known constructor at its actual result indices. The
+handler tuple can refer to the motive but cannot refer to the current
+indices or subject. Its type is therefore unchanged on a recursive call.
+For open fields the proof equates repeated substitution of weakened
+arguments with simultaneous instantiation from the preceding fields.
+It identifies each child call's scrutinee type and induction hypothesis
+at the child's indices. Applying the projected branch to the fields and
+child calls gives exactly the original instantiated conclusion.
+
+[EliminatorUsage.lean](EliminatorUsage.lean) reorders the field flows and
+the selected handler using disjoint linear footprints. The induction
+algebra must run with an empty budget. This follows from the original
+application even when no child is recursive. A successful step preserves
+the exact residual for any starting budget. The comparison includes
+well-typed wrong projections, swapped fields and hypotheses, and a child
+with a different algebra. It compares the open terms with both Rust
+evaluators and asks Lean to check the single step before normalization.
+
+These are equations on the generated products and application flows.
+They assume the supplied operands have the required types and flows,
+with the ordinary rules for application and additive projection.
+Deriving those premises from LF checking, positivity under conversion,
+general subject reduction and refinement of Rust evaluation remain open.
 
 [Core.lean](Core.lean) gives a separate scoped object judgment. It includes
 impredicative quantification over types, nondependent functions, additive
@@ -342,20 +364,31 @@ formal/.lake/build/bin/no-lean --verify-events "$d/rows" "$d/dag" "$p"
 ```
 
 [EventText.lean](EventText.lean) reads opaque type and object declarations
-followed by one `%synth` goal. It supports nondependent `pi`, `->`, `-o`,
-additive `&` and `+`, with `nat` and `int` as opaque atoms. Products bind
-more tightly than sums. The graph expands `A + B` to `not (not A & not B)`.
-Binder groups
-can use `1` or `w`. Definitions, erased binders, shadowing of atomic
-sorts and dependent types are outside this fragment. The graph must
+followed by one `%synth` goal. It supports arrows `->` and `-o`, additive
+`&` and `+`, and explicit `pi` groups. Type binders have grade `0` and
+domain `type`. Object binders have grade `1` or `w`. Products bind more
+tightly than sums. The graph expands `A + B` to `not (not A & not B)`.
+`nat` and `int` are opaque atoms. Definitions, implicit products, object
+dependencies and shadowing of atomic sorts remain outside this fragment.
+The graph must
 match the goal name, binder forms, grades and types of referenced
 constants. The reader limits source and graph to 256 KiB each, the
 signature to 32,768 type nodes after expanding grouped binders, the
 graph to 16,384 nodes and the event stream to 4 MiB and 65,536 rows.
 
-`No.EventText.sound` proves that acceptance supplies evidence whose
-erasure reads back at the `NO-LF-1` root and has the decoded source goal
-type. Quantitative verification from an empty linear context leaves
+`No.CheckEvents.variable_roles` separates type and object occurrences
+of a shared variable. `fitsInstance_iff` proves that checking the size
+and height before substitution agrees with measuring the expanded type.
+The limits are 32,768 nodes and height 256, including repeated uses of
+the same type argument.
+
+`No.EventText.sound` proves that acceptance supplies evidence for the
+decoded source goal. `CheckEvents.Reads` relates the evidence to the
+`NO-LF-1` root, including erased type applications. It uses
+[`Explicit.readTy`](Explicit.lean) to recover the type argument at each
+occurrence in the mixed binder stack. Even a constant type family
+requires the selected argument to match the graph. Quantitative
+verification from an empty linear context leaves
 no residual resources. Opaque object declarations remain unrestricted
 assumptions. The theorem concerns Lean's decoding of all three inputs.
 Equivalence with the Rust parser and event producer remains open.
@@ -374,7 +407,10 @@ regenerated one and checks every integer equation after expanding any
 compact opening.
 
 [EventTyping.lean](EventTyping.lean) derives ordinary typing from
-equalities of constructor tags at each lexical read. [UseCount.lean](UseCount.lean)
+equalities of constructor tags at each lexical read and specialization.
+Type abstraction lifts the surrounding object types. Specialization
+uses [capture-avoiding substitution](Core.lean) under nested quantifiers.
+Both leave linear usage unchanged. [UseCount.lean](UseCount.lean)
 derives the linear footprint from equations for the weighted sum and
 the number of uses. [EventProof.lean](EventProof.lean) combines both
 checks on the same annotated term. A plan can exist even when its type
@@ -385,7 +421,8 @@ generating equations.
 ### Linear applications from the source alone
 
 The [spine commands](../BACKEND.md#linear-applications-from-the-source-alone)
-move the choice of term into the opening. Only the producer needs the
+move the choice of term into the opening for goals without type
+quantification. Only the producer needs the
 LF graph. [ReadMask.lean](ReadMask.lean) characterizes the equations
 for reading one set bit of a mask. [Spine.lean](Spine.lean) identifies
 the set bits with binders of the required type. The specialized plan
@@ -812,6 +849,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
 | [No.Eliminators.direct_only, child_indices and branch_target](Eliminators.lean) | Recursive fields are direct. Each hypothesis retains its child's grade and shifted indices, while the branch concludes at the parent indices. | [Constructor telescopes](../src/core/data.rs) |
 | [No.Eliminators.generated_closed and checked_closed](EliminatorScope.lean) | All three generated types are closed for a closed kind and accepted constructors. | [Graph comparison](../tests/eliminators.py) |
+| [No.Eliminators.serial_parallel and calls_match](EliminatorStep.lean) | Open child indices agree under the two substitution strategies. Each recursive call has the expected instantiated hypothesis type. | [Substitution](../src/core/data.rs) and [NbE](../src/core/nbe.rs) |
+| [No.Eliminators.checked_step](EliminatorUsage.lean) | A saturated constructor step preserves the instantiated result and the exact residual of the projected application flows. | [Open reductions](../tests/eliminators.py) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

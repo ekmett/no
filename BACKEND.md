@@ -59,8 +59,10 @@ The graph supplies the syntax of the proposed term. The event machine
 checks the term itself independently of LF proof-term inference. It
 supports variables, object constants, lambdas, application, additive
 pairs and projections, injections and case analysis. Types include atoms,
-nondependent linear or unrestricted arrows, products `A & B` and sums
-`A + B`. Dependent conversion and erased binders remain outside this fragment.
+nondependent linear or unrestricted arrows, products `A & B`, sums
+`A + B` and erased quantification `pi (0 a : type). T`. A polymorphic
+function can take a quantified type as its argument. Object dependencies
+and erased object binders remain outside this fragment.
 
 Each line after `NO-EVENTS-1` has seven fields.
 
@@ -69,15 +71,18 @@ rule code environment type left right footprint
 ```
 
 `code` is the LF node index plus one. Other addresses refer to earlier
-rows, numbered from one. Zero denotes absence or the empty list. The
+rows, numbered from one. Zero in an address field denotes absence or the empty list. The
 checker executes the rules in a deterministic traversal and consumes each
 canonical row before its result can be used. It rejects missing, altered
 and trailing rows. Both commands charge the ordinary `--steps` budget.
 
 | Rule | What the row establishes |
 | --- | --- |
-| `atom`, `arrow`, `with`, `sum` | An atom's code identifies its declaration. The binary constructors use two type addresses. An arrow carries its grade in the type field, 1 for linear and 2 for unrestricted. |
+| `atom`, `tvar`, `all` | An atom's code identifies its declaration and left gives the ambient type depth. A type variable's left field counts intervening type binders, starting at zero. A quantifier's left field points to its body type. |
+| `arrow`, `with`, `sum` | The binary constructors use two type addresses. An arrow carries its grade in the type field, 1 for linear and 2 for unrestricted. |
 | `bind` | Extend the parent environment with the domain and grade of the expected arrow, recorded in left and right. The row address is the binder identity. |
+| `tbind`, `intro` | Extend the environment with a type variable, lifting the types of outer objects. Check the body in that environment. The abstraction preserves its footprint. |
+| `inst` | Specialize the polymorphic function on the left at the type on the right. Check the argument against the graph and the result by capture-avoiding substitution. Keep the function's footprint. |
 | `var`, `const` | Resolve the code at this use. A variable's left address must be the binder selected by the de Bruijn index in this environment. A linear read consumes its singleton footprint. |
 | `use`, `merge` | A use cell links a linear binder to a tail of smaller binder addresses. Each merge step combines two disjoint ordered lists. Interning cells gives equal sets the same address, independent of consumption order. |
 | `app` | The left premise has arrow type and the right premise has its domain type. Combine disjoint footprints. An unrestricted argument must capture no linear inputs. |
@@ -92,6 +97,13 @@ handlers consume the outer `x` and their own payload. After discharging
 `u` and `v`, the common footprint is just `x`. The final row combines
 it with `s`. Dropping `x` in one arm or reading `s` again in both arms
 fails. The two rows keep the event width fixed for a three-child term.
+
+The graph indexes type and term binders together. In
+`pi (0 a : type) (1 x : a) (0 b : type). a`, the body of
+`a x b => x` reads object `x` at graph index 1. Its type `a` has moved
+under one type binder, while `x` is still the nearest linear resource.
+The same graph index can occur as a type argument in a different scope.
+Only the current environment determines which meaning is valid.
 
 The final row must prove the original goal in an empty local environment
 with an empty footprint. [The tests](tests/events.py) include a term with
@@ -138,14 +150,16 @@ event addresses unchanged. The public graph still fixes their names.
 [EventTyping.lean](formal/EventTyping.lean) compares each variable's or
 global's declared type with the type required at its use. It walks the
 two trees together. An equality gate compares the corresponding tags
-for the atom index, arrow grade, product or negation. The graph expands
+for the atom index, arrow grade, quantifier, product or negation. The graph expands
 `A + B` to `not (not A & not B)`. Repeated pairs of
 tags share one equation after lookup. For example, in a context with
 `x : a` and `y : b` unrestricted, the bodies `x` and `y` both use no
 linear resources. If the goal is `a`, the second plan requires the
 distinct atom indices for `a` and `b` to be equal. Only the first plan
 can pass. The types and addresses are public. Lexical lookup and
-annotation still run on the host.
+annotation still run on the host. So does substitution. A type application
+adds a comparison between its instantiated result and the demanded type.
+Type abstraction and instantiation contribute no new resource equations.
 
 Each footprint carries a weight and a count. The nearest linear binder
 weighs 1, the next 2, and so on. Application adds both numbers. Additive
@@ -178,6 +192,8 @@ reveals the assignment and the integer linker performs full replay.
 ### Linear applications from the source alone
 
 The verifier can build a plan before the prover chooses the term.
+This source-only planner handles the fragment without type quantification.
+Use the [public graph](#proving-typing-and-linear-usage) for polymorphic proofs.
 In this example one application takes two arguments. Another takes
 one argument computed by a second application. Both consume `f`, `p`
 and `x` exactly once. Use the tools and temporary directory above.
