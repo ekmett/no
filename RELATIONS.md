@@ -497,6 +497,34 @@ Aliases such as `p : nat -> type = small.` use the same decision when
 fully applied. Opaque predicates and unsupported higher-order arguments
 can leave a guard unresolved.
 
+### Fibonacci by doubling
+
+[The recurrence example](examples/recurrence.no) supplies a positive
+index and asks for its Fibonacci number. The judgment `adjacent N P X`
+pairs `P = F(N-1)` with `X = F(N)`. The base pair at index 1 is (0, 1).
+Squaring the matrix with rows (P, X) and (X, P + X) gives the entries
+for the next two cases.
+
+| Index | Previous value | Current value |
+| --- | --- | --- |
+| 2N | P² + X² | X(2P + X) |
+| 2N + 1 | X(2P + X) | (P + X)² + X² |
+
+The half-index premises precede recursion so a known positive index
+decreases on each step. Leaving the index free does not give a bounded
+enumeration. The `residues` judgment reduces both entries at every step.
+Each reduction witnesses a natural quotient Q and checks the equality
+to 7919Q + R with R below 7919.
+
+```sh
+no --proof-graph examples/recurrence.no > fib.dag
+no-check --verify-proof fib.dag examples/recurrence.no
+```
+
+The checker verifies all three derivations against the doubling
+constructors. The [tests](tests/check.py) compare their answers with
+a linear recurrence, including the 6,942-bit value at index 10,000.
+
 ### Signed search
 
 An [`int` parameter](LF.md#experimental-signed-integers) can range

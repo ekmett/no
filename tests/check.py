@@ -76,7 +76,23 @@ for i,j in [(0,1),(3,5),(4,4)]:
     assert run(program.replace("N > 1","N > 1 -> N < 6")+"%query foo 6 _.") == ["no_answer"]
 x,y=0,1
 for _ in range(10000):x,y=y,x+y
-assert run(source("recurrence")) == ["fib 12 144","no_answer",f"reduced 10000 {x%7919}",f"fib 10000 {x}"]
+recurrence = source("recurrence")
+prefix, queries = recurrence.split("%query", 1)
+answers = ["fib 12 144", f"reduced 10000 {x%7919}", f"fib 10000 {x}"]
+assert run(recurrence) == answers
+assert run(prefix + "%query fib 12 145. %query fib 0 _. %query reduced 10000 5720.") == [
+    "no_answer"] * 3
+# Cover both parity branches, including changes across powers of two.
+pairs, expected = [], []
+a, b = 0, 1
+for n in range(1, 34):
+    pairs.append(f"%query all adjacent {n} _ _. %query all residues {n} _ _.")
+    expected.extend([f"adjacent {n} {a} {b}", f"residues {n} {a%7919} {b%7919}"])
+    a, b = b, a + b
+assert run(prefix + "\n".join(pairs)) == expected
+# The original guarded search accelerator must agree on both large values.
+legacy = (root / "benchmarks" / "legacy-recurrence.no").read_text()
+assert run(legacy + "%query" + queries) == answers
 print(f"recurrences: 150 answers, 3 guarded exceptions, fib(10000) {x.bit_length()} bits & mod 7919: pass")
 
 

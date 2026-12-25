@@ -18,6 +18,26 @@ class Latency(unittest.TestCase):
         self.assertEqual(catalog["fib12"].answers, catalog["recursive12"].answers)
         self.assertGreater(len(catalog["choices"].answers), 1)
 
+    def test_fibonacci_inputs(self):
+        catalog = cases.corpus(extended=True)
+        binary = os.environ.get("NO", cases.ROOT / "target/release/no")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "fib.no"
+            for name in ("fib12", "recursive12", "doubling12"):
+                case = catalog[name]
+                self.assertEqual(case.answers, ("fib 12 144",))
+                source.write_text(case.program + case.query)
+                solve.observe(binary, source, case, 0, 30)
+
+        # Only the two recursive inputs share the upstream measurement.
+        reference = zkfol.QUERIES["fib12"]
+        self.assertEqual(zkfol.QUERIES["recursive12"], reference)
+        self.assertNotEqual(zkfol.QUERIES.get("doubling12"), reference)
+        timing = dict(first_ns=2, setup_ns=1, warm_ns=1)
+        zkfol._check(reference, [dict(timing, answer=[12, 144])], 1, 0, None)
+        with self.assertRaises(ValueError):
+            zkfol._check(reference, [dict(timing, answer=[11, 144])], 1, 0, None)
+
     def test_integrity(self):
         # A valid prefix must never give a truncated or failed process a time.
         case = cases.Case("", "", ("a", "b"))

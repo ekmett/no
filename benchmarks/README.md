@@ -139,6 +139,34 @@ demonstration with a separate reviewer and [crew dispatch](SCHEDULING.md#crew-di
 [Round-robin calendars](ROUND_ROBIN.md) use the checked permutation library
 to schedule a league with fixed games and test cross-division conflicts.
 
+## Fibonacci controls
+
+`fib12` and `recursive12` retain the original [search clauses](legacy-recurrence.no),
+batch sizes and source hashes. The first uses No's matrix-power optimization.
+The second reverses the base clauses, leaving ordinary recursive search.
+Both still map to the same zkFOL relation.
+
+Three opt-in cases use [typed doubling](../RELATIONS.md#fibonacci-by-doubling).
+They change the algorithm and include LF answer checking. Keep them separate
+from the legacy comparison. The reduced query checks two remainders per step.
+The driver computes the expected answers by linear iteration before timing.
+
+```sh
+python3 benchmarks/solve.py --samples 11 --warmups 2 --case fib12 --case recursive12 \
+  --case doubling12 --case doubling10000 --case reduced10000 --json fibonacci.json
+```
+
+For example, a release build at `2c9bee1` with these inputs on one
+Core i9-12900K logical CPU gave these median wall times in milliseconds.
+
+| Case | First | Warm |
+| --- | ---: | ---: |
+| `fib12` | 0.720 | 0.00146 |
+| `recursive12` | 0.849 | 0.186 |
+| `doubling12` | 0.915 | 0.0283 |
+| `doubling10000` | 3.473 | 2.492 |
+| `reduced10000` | 1.588 | 0.618 |
+
 ## Higher-order evaluation
 
 The [No program](hoas.no) and [Twelf signature](hoas.elf) implement the same

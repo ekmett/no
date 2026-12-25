@@ -1408,6 +1408,17 @@ with tempfile.TemporaryDirectory() as tmp:
     for tool in (checker, no):
         run(tool, "--compile-proof", cert, source, reject=True)
 
+    # The same three witnesses check as text and as a shared graph.
+    recurrence = examples / "recurrence.no"
+    terms = run(no, "--proof", recurrence)
+    graph = compile_proof(recurrence, terms)
+    assert run(no, "--proof-graph", recurrence) == graph
+    for relation in ("fib", "reduced"):
+        source.write_text(replace(recurrence.read_text(),
+                                  f"{relation} 10000 _.", f"{relation} 10000 0."))
+        for data in (terms, graph):
+            verify(source, data, reject=True)
+
     # Build a long path directly in the wire format. No parser recursion
     # is needed to create this input, so its depth is the reader's concern.
     source.write_text("%synth goal : nat.")

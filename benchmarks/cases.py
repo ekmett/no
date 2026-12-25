@@ -78,7 +78,7 @@ def hoas_cases():
 def corpus(extended=False):
     cases = {form + str(n): sudoku(form, n)
              for form in ("scalar", "list") for n in (17, 80, 81)}
-    fib = (EXAMPLES / "recurrence.no").read_text().split("%rule r1")[0]
+    fib = Path(__file__).with_name("legacy-recurrence.no").read_text().partition("%rule r1")[0]
     # Moving the two disjoint base clauses preserves the recurrence but
     # removes the ascending seed pair recognized by src/recurrence.rs.
     first, second, step = fib.split("\n", 2)
@@ -112,6 +112,15 @@ def corpus(extended=False):
         from round_robin import cases as round_robin_cases
         from scheduling import cases as schedule_cases
 
+        # Use a linear reference calculation, independent of LF doubling.
+        a, b = 0, 1
+        for _ in range(10_000):
+            a, b = b, a + b
+        pairs = (EXAMPLES / "recurrence.no").read_text().partition("%query")[0]
+        cases["doubling12"] = Case(pairs, "%query fib 12 _.\n", ("fib 12 144",), 32)
+        cases["doubling10000"] = Case(pairs, "%query fib 10000 _.\n", (f"fib 10000 {a}",))
+        cases["reduced10000"] = Case(pairs, "%query reduced 10000 _.\n",
+                                     (f"reduced 10000 {a % 7919}",), 2)
         cases.update(dispatch_cases())
         cases.update(hoas_cases())
         cases.update(schedule_cases())
