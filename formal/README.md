@@ -747,11 +747,20 @@ moves whole subtrees, including their nested head choices. `undo_move`
 and `move_undo` prove that the two operations are inverse.
 A linear natural premise must pass [strengthening](IndexEvents.lean)
 on every later premise and the result.
-[ChoiceTape.lean](ChoiceTape.lean) checks one ordinal per
-[nontrivial choice](../BACKEND.md#choosing-a-declaration).
-Each entry retains the declaration and its erased arguments.
-`ChoiceTape.exact_iff` characterizes the accepted private words for
-each selection when the public slots are fixed.
+[ChoiceTape.lean](ChoiceTape.lean) checks ordinal ranges. Each
+declaration retains its erased arguments. `ChoiceTape.exact_iff`
+characterizes the accepted private words for each selection when
+the public slots are fixed. `pack_unpack` and `unpack_pack` make a
+sequence of ordinal choices interchangeable with one mixed-radix
+index without listing their Cartesian product.
+
+When [different trees](../BACKEND.md#sharing-inputs-across-different-application-trees)
+need the same multiset of linear leaves, they share one address
+permutation. `PlanTree.choice_iff` proves that the resulting fillings
+are exactly the union of the branch fillings. The selected root's
+declaration identifies its branch on readback. Disjoint root sets
+and the inverse leaf exchange recover that branch's ordinals and
+addresses unambiguously.
 
 [PlanTree.lean](PlanTree.lean) checks every candidate and assigns the
 linear reads. `PlanTree.filled` proves that the selected order preserves

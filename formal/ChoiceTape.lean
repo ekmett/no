@@ -1,29 +1,28 @@
 import PermutationTape
 
-/- A public row lists alternatives in declaration order. Its private
-   ordinal and slack add to the last legal ordinal. A forced choice
-   contributes neither a gate nor a word. -/
+/- Symbolic alternatives require one bounded ordinal per selected row.
+   A forced choice contributes neither a gate nor a word. -/
 namespace No.ChoiceTape
 open Record
 open PermutationTape (payload)
 
-variable {α : Type} {tables : List (List α)} {selected : List α}
+variable {α : Type} {sizes selected : List Nat}
 
-inductive Picks : List (List α) → List α → Prop where
-  | nil : Picks [] []
-  | cons : x ∈ row → Picks rest xs → Picks (row::rest) (x::xs)
+inductive Within : List Nat → List Nat → Prop where
+  | nil : Within [] []
+  | cons : j < n → Within ns js → Within (n::ns) (j::js)
 
-theorem Picks.length_eq (h : Picks tables selected) : selected.length = tables.length := by
+theorem Within.length_eq (h : Within sizes selected) : selected.length = sizes.length := by
   induction h <;> simp_all
 
-theorem Picks.append {a b : List (List α)} {x y : List α}
-    (left : Picks a x) (right : Picks b y) : Picks (a ++ b) (x ++ y) := by
+theorem Within.append {a b x y}
+    (left : Within a x) (right : Within b y) : Within (a ++ b) (x ++ y) := by
   induction left with
   | nil => exact right
   | cons first _ ih => exact .cons first ih
 
-theorem Picks.append_iff {a b : List (List α)} :
-    Picks (a ++ b) selected ↔ ∃ x y, selected = x ++ y ∧ Picks a x ∧ Picks b y := by
+theorem Within.append_iff {a b} :
+    Within (a ++ b) selected ↔ ∃ x y, selected = x ++ y ∧ Within a x ∧ Within b y := by
   constructor
   · intro h
     induction a generalizing selected with
@@ -36,54 +35,59 @@ theorem Picks.append_iff {a b : List (List α)} :
   · rintro ⟨x,y,rfl,l,r⟩
     exact l.append r
 
-structure Block (α : Type) where
-  slots : Slots
-  gates : List Gate
-  choices : Values → List α
-  inputs : List α → Option (List Nat)
+-- The first row supplies the least significant digit. No table of
+-- possible tuples is needed. The empty tuple has exactly one rank.
+def count : List Nat → Nat
+  | [] => 1
+  | n :: ns => n * count ns
 
--- Both words are supplied. The destination is already a literal, so
--- the addition remains a residual check on the field tape.
-def count (rows : List (List α)) := rows.countP fun r => decide (1 < r.length)
+theorem count_append (xs ys : List Nat) : count (xs ++ ys) = count xs * count ys := by
+  induction xs <;> simp_all [count,Nat.mul_assoc]
 
-def required (rows : List (List α)) := 3 * count rows
+def pack : List Nat → List Nat → Nat
+  | n::ns,j::js => j + n * pack ns js
+  | _,_ => 0
 
-variable [DecidableEq α] {b : Block α} {i : Nat}
+def unpack : List Nat → Nat → List Nat
+  | [],_ => []
+  | n::ns,i => i % n :: unpack ns (i / n)
 
-private def emit : List (List α) → Nat → Block α
-  | [],_ | []::_,_ => ⟨[],[],fun _ => [],fun | [] => some [] | _ => none⟩
-  | [x]::rs,i =>
-    let rest := emit rs i
-    { rest with
-      choices := fun v => x :: rest.choices v
-      inputs := fun
-        | y::ys => if x = y then rest.inputs ys else none
-        | [] => none }
-  | (x::y::xs)::rs,i =>
-    let rest := emit rs (i+3)
-    let row := x::y::xs
-    let last := xs.length+1
-    ⟨some last :: none :: none :: rest.slots, .add (i+1) (i+2) i :: rest.gates,
-      fun v => row[v (i+1)]?.getD x :: rest.choices v,
-      fun
-        | [] => none
-        | z::zs => do
-          let j ← row.idxOf? z
-          return j :: (last-j) :: (← rest.inputs zs)⟩
+theorem unpack_pack (h : Within sizes selected) :
+    pack sizes selected < count sizes ∧ unpack sizes (pack sizes selected) = selected := by
+  induction h with
+  | nil => exact ⟨by decide,rfl⟩
+  | @cons j n ns js lt _ ih =>
+    have pos := Nat.zero_lt_of_lt lt
+    constructor
+    · have height := Nat.mul_le_mul_left n ih.1
+      rw [Nat.mul_succ] at height
+      rw [pack,count]
+      omega
+    · simp only [pack,unpack,Nat.add_mul_mod_self_left,Nat.mod_eq_of_lt lt,
+        Nat.add_mul_div_left _ _ pos,Nat.div_eq_of_lt lt,Nat.zero_add,ih.2]
 
-private abbrev valid (row : List α) := row ≠ [] ∧ row.Nodup ∧ row.length < 2^256
+theorem pack_unpack {i} (h : i < count sizes) :
+    Within sizes (unpack sizes i) ∧ pack sizes (unpack sizes i) = i := by
+  induction sizes generalizing i with
+  | nil => exact ⟨.nil,by simp [count] at h; simp [pack,h]⟩
+  | cons n ns ih =>
+    rw [count] at h
+    have pos := Nat.pos_of_mul_pos_right (Nat.zero_lt_of_lt h)
+    rw [Nat.mul_comm] at h
+    obtain ⟨within,packed⟩ := ih ((Nat.div_lt_iff_lt_mul pos).mpr h)
+    rw [unpack]
+    exact ⟨.cons (Nat.mod_lt _ pos) within,by rw [pack,packed,Nat.mod_add_div]⟩
 
 -- The caller provides a stable declaration rank. Adjacent comparisons
 -- suffice to check the order and uniqueness in one pass, even when
 -- structural equality of the selected terms is expensive.
-private def ordered (key : α → Nat) : List α → Bool
+def ordered (key : α → Nat) : List α → Bool
   | [] | [_] => true
   | x::y::xs => key x < key y && ordered key (y::xs)
 
 variable {key : α → Nat}
 
-omit [DecidableEq α] in
-private theorem sorted {row : List α} (ok : ordered key row) :
+theorem sorted {row : List α} (ok : ordered key row) :
     row.Pairwise (fun x y => key x < key y) := by
   induction row with
   | nil => simp
@@ -99,22 +103,8 @@ private theorem sorted {row : List α} (ok : ordered key row) :
       · exact eq.symm ▸ ok.1
       · exact Nat.lt_trans ok.1 ((List.pairwise_cons.mp rest).1 z tail)
 
-def build (key : α → Nat) (tables : List (List α)) (i : Nat) : Option (Block α) := do
-  guard (i + required tables ≤ 4096)
-  guard (tables.all fun row => ordered key row && decide (row ≠ [] ∧ row.length < 2^256))
-  return emit tables i
-
-private theorem built (emitted : build key tables i = some b) :
-    i + 3 * count tables ≤ 4096 ∧ (∀ row ∈ tables, valid row) ∧ b = emit tables i := by
-  simp [build,required,guard,Option.bind_eq_some_iff,List.all_eq_true] at emitted
-  obtain ⟨size,ok,rfl⟩ := emitted
-  refine ⟨size,?_,rfl⟩
-  intro row mem
-  obtain ⟨order,pos,width⟩ := ok row mem
-  exact ⟨pos,(sorted order).imp fun h eq => (Nat.ne_of_lt h) (congrArg key eq),width⟩
-
 -- Duplicate labels would admit two ordinal encodings of one choice.
-private theorem rank {row : List α} {j x} (nd : row.Nodup) (hit : row[j]? = some x) :
+theorem rank [DecidableEq α] {row : List α} {j x} (nd : row.Nodup) (hit : row[j]? = some x) :
     row.idxOf? x = some j := by
   induction row generalizing j with
   | nil => simp at hit
@@ -127,126 +117,159 @@ private theorem rank {row : List α} {j x} (nd : row.Nodup) (hit : row[j]? = som
       have diff : y ≠ x := fun eq => absent (eq ▸ List.mem_of_getElem? h)
       simp [List.idxOf?_cons,diff,ih tail h]
 
+structure Block where
+  slots : Slots
+  gates : List Gate
+  choices : Values → List Nat
+  inputs : List Nat → Option (List Nat)
+
+-- Both words are supplied. The destination is already a literal, so
+-- the addition remains a residual check on the field tape.
+def variableCount (ns : List Nat) := ns.countP fun n => decide (1 < n)
+
+def required (ns : List Nat) := 3 * variableCount ns
+
+variable {b : Block} {i : Nat}
+
+private def emit : List Nat → Nat → Block
+  | [],_ | 0::_,_ => ⟨[],[],fun _ => [],fun | [] => some [] | _ => none⟩
+  | 1::ns,i =>
+    let rest := emit ns i
+    { rest with
+      choices := fun v => 0 :: rest.choices v
+      inputs := fun
+        | 0::js => rest.inputs js
+        | _ => none }
+  | (n+2)::ns,i =>
+    let rest := emit ns (i+3)
+    ⟨some (n+1) :: none :: none :: rest.slots, .add (i+1) (i+2) i :: rest.gates,
+      fun v => v (i+1) :: rest.choices v,
+      fun
+        | [] => none
+        | j::js => do
+          guard (j < n+2)
+          return j :: (n+1-j) :: (← rest.inputs js)⟩
+
+private abbrev valid (n : Nat) := 0 < n ∧ n ≤ 2^256
+
+-- The largest constant is the last legal ordinal, one less than the
+-- cardinality. A single row can therefore encode all 256-bit words.
+def build (sizes : List Nat) (i : Nat) : Option Block := do
+  guard (i + required sizes ≤ 4096)
+  guard (sizes.all fun n => decide (valid n))
+  return emit sizes i
+
+private theorem built (emitted : build sizes i = some b) :
+    i + 3 * variableCount sizes ≤ 4096 ∧ (∀ n ∈ sizes, valid n) ∧ b = emit sizes i := by
+  simp [build,required,guard,Option.bind_eq_some_iff,List.all_eq_true] at emitted
+  obtain ⟨size,ok,rfl⟩ := emitted
+  exact ⟨size,ok,rfl⟩
+
 theorem ordinal_iff {n j slack : Nat} (nonempty : 0 < n) :
     j + slack = n-1 ↔ j < n ∧ slack = n-1-j := by omega
 
-private theorem replay {v : Values} (ok : ∀ row ∈ tables, valid row)
-    (fixed : ∀ j k, (emit tables i).slots[j]? = some (some k) → v (i+j) = k)
-    (pass : Accept (emit tables i).gates v) :
-    Picks tables ((emit tables i).choices v) ∧
-    (emit tables i).inputs ((emit tables i).choices v) = some (payload v i (emit tables i).slots) := by
-  induction tables generalizing i with
+private theorem replay {v : Values} (ok : ∀ n ∈ sizes, valid n)
+    (fixed : ∀ j k, (emit sizes i).slots[j]? = some (some k) → v (i+j) = k)
+    (pass : Accept (emit sizes i).gates v) :
+    Within sizes ((emit sizes i).choices v) ∧
+    (emit sizes i).inputs ((emit sizes i).choices v) = some (payload v i (emit sizes i).slots) := by
+  induction sizes generalizing i with
   | nil => exact ⟨.nil,rfl⟩
-  | cons row rs ih =>
-    obtain ⟨⟨nonempty,nd,_⟩,validTail⟩ := List.forall_mem_cons.mp ok
-    match row with
-    | [] => contradiction
-    | [x] =>
+  | cons n ns ih =>
+    obtain ⟨⟨nonempty,_⟩,validTail⟩ := List.forall_mem_cons.mp ok
+    match n with
+    | 0 => contradiction
+    | 1 =>
       obtain ⟨chosen,canonical⟩ := ih validTail fixed pass
-      exact ⟨.cons (by simp) chosen,by simpa [emit] using canonical⟩
-    | x::y::xs =>
-      have pinned : v i = xs.length+1 := fixed 0 _ rfl
+      exact ⟨.cons (by decide) chosen,by simpa [emit] using canonical⟩
+    | n+2 =>
+      have pinned : v i = n+1 := fixed 0 _ rfl
       have eq : v (i+1) + v (i+2) = v i :=
         pass _ (show Gate.add (i+1) (i+2) i ∈ _ from List.mem_cons_self)
-      obtain ⟨bound,slack⟩ := (ordinal_iff (n:=(x::y::xs).length) (by simp)).mp (eq.trans pinned)
-      change v (i+2) = xs.length+1-v (i+1) at slack
-      have pinTail : ∀ j k, (emit rs (i+3)).slots[j]? = some (some k) → v (i+3+j) = k := by
+      obtain ⟨bound,slack⟩ := (ordinal_iff nonempty).mp (eq.trans pinned)
+      have pinTail : ∀ j k, (emit ns (i+3)).slots[j]? = some (some k) → v (i+3+j) = k := by
         intro j k h
         rw [Nat.add_assoc,Nat.add_comm 3]
         exact fixed (j+3) k h
       obtain ⟨chosen,canonical⟩ := ih validTail pinTail (fun g h => pass g (List.mem_cons_of_mem _ h))
-      have hit := List.getElem?_eq_getElem bound
-      simp only [emit,hit,Option.getD_some]
-      refine ⟨.cons (List.getElem_mem bound) chosen,?_⟩
-      rw [rank nd hit]
-      simp [canonical,slack,payload]
+      refine ⟨.cons bound chosen,?_⟩
+      simp [emit,guard,bound,canonical,slack,payload,Nat.add_assoc]
 
-theorem sound {v : Values} (emitted : build key tables i = some b)
+theorem sound {v : Values} (emitted : build sizes i = some b)
     (fixed : ∀ j k, b.slots[j]? = some (some k) → v (i+j) = k)
-    (ok : Accept b.gates v) : Picks tables (b.choices v) := by
+    (ok : Accept b.gates v) : Within sizes (b.choices v) := by
   obtain ⟨_,validRows,rfl⟩ := built emitted
   exact (replay validRows fixed ok).1
 
-theorem canonical {v : Values} (emitted : build key tables i = some b)
+theorem canonical {v : Values} (emitted : build sizes i = some b)
     (fixed : ∀ j k, b.slots[j]? = some (some k) → v (i+j) = k)
     (ok : Accept b.gates v) : b.inputs (b.choices v) = some (payload v i b.slots) := by
   obtain ⟨_,validRows,rfl⟩ := built emitted
   exact (replay validRows fixed ok).2
 
-
--- An admissible sequence of head choices determines all private words.
--- Every placement of those words gives the same selections.
-private theorem realize (h : Picks tables selected)
-    (ok : ∀ row ∈ tables, valid row) (i : Nat) :
-    let b := emit tables i
+-- Every legal selection determines a canonical sequence of private
+-- words. Any placement of those words gives the same selection.
+private theorem realize (h : Within sizes selected)
+    (ok : ∀ n ∈ sizes, valid n) (i : Nat) :
+    let b := emit sizes i
     ∃ full xs, b.inputs selected = some full ∧ Binds b.slots full xs ∧
       (∀ x ∈ xs, x < 2^256) ∧
       ∀ v, Compare.Stores v i xs → Accept b.gates v ∧ b.choices v = selected := by
   induction h generalizing i with
   | nil => exact ⟨[],[],rfl,.nil,by simp,fun _ _ => ⟨by simp [Accept,emit],rfl⟩⟩
-  | @cons row x rest xs chosen tail ih =>
-    obtain ⟨⟨nonempty,nd,small⟩,validTail⟩ := List.forall_mem_cons.mp ok
-    match row with
-    | [] => contradiction
-    | [y] =>
-      obtain rfl : x = y := by simpa using chosen
+  | @cons j n ns js lt _ ih =>
+    obtain ⟨⟨pos,small⟩,validTail⟩ := List.forall_mem_cons.mp ok
+    match n with
+    | 0 => contradiction
+    | 1 =>
+      obtain rfl : j = 0 := by omega
       obtain ⟨words,cells,encode,layout,ranges,recovered⟩ := ih validTail i
       refine ⟨words,cells,by simp [emit,encode],layout,ranges,?_⟩
       intro v stored
       obtain ⟨pass,read⟩ := recovered v stored
       exact ⟨pass,by simp [emit,read]⟩
-    | y::z::ys =>
-      obtain ⟨j,hit⟩ := List.mem_iff_getElem?.mp chosen
-      have pos := (List.getElem?_eq_some_iff.mp hit).choose
-      simp only [List.length_cons] at pos small
+    | n+2 =>
       obtain ⟨words,cells,encode,layout,ranges,recovered⟩ := ih validTail (i+3)
-      let last := ys.length+1
-      refine ⟨j::(last-j)::words,last::j::(last-j)::cells,?_,
+      refine ⟨j::(n+1-j)::words,(n+1)::j::(n+1-j)::cells,?_,
         .constant (.variableSlot (.variableSlot layout)),?_,?_⟩
-      · simp only [emit]
-        rw [rank nd hit]
-        simp [encode,last]
+      · simp [emit,guard,lt,encode]
       · simp only [List.forall_mem_cons]
-        exact ⟨by unfold last; omega,by omega,by unfold last; omega,ranges⟩
+        exact ⟨by omega,by omega,by omega,ranges⟩
       · intro v stored
         obtain ⟨pin,pick,slack,later⟩ := stored
         obtain ⟨pass,read⟩ := recovered v later
         simp only [emit,Accept,List.forall_mem_cons,Gate.holds] at *
-        exact ⟨⟨by rw [pin,pick,slack]; unfold last; omega,pass⟩,by simp [pick,hit,read]⟩
+        exact ⟨⟨by rw [pin,pick,slack]; omega,pass⟩,by simp [pick,read]⟩
 
-theorem complete (emitted : build key tables i = some b) (h : Picks tables selected) :
+theorem complete (emitted : build sizes i = some b) (h : Within sizes selected) :
     ∃ full xs, b.inputs selected = some full ∧ Binds b.slots full xs ∧
       (∀ x ∈ xs, x < 2^256) ∧
       ∀ v, Compare.Stores v i xs → Accept b.gates v ∧ b.choices v = selected := by
   obtain ⟨_,validRows,rfl⟩ := built emitted
   exact realize h validRows i
 
-private theorem defined (ok : ∀ row ∈ tables, valid row) (i : Nat)
-    {full : List Nat} (encoded : (emit tables i).inputs selected = some full) :
-    Picks tables selected := by
-  induction tables generalizing selected i full with
+private theorem defined {full}
+    (ok : ∀ n ∈ sizes, valid n) (i : Nat)
+    (encoded : (emit sizes i).inputs selected = some full) :
+    Within sizes selected := by
+  induction sizes generalizing selected i full with
   | nil =>
     cases selected with
     | nil => exact .nil
     | cons => contradiction
-  | cons row rs ih =>
-    obtain ⟨⟨nonempty,_⟩,validTail⟩ := List.forall_mem_cons.mp ok
-    match row,selected with
-    | [],_ => contradiction
-    | [_],[] | _::_::_,[] => contradiction
-    | [x],y::ys =>
-      simp only [emit] at encoded
-      split at encoded
-      · subst y; exact .cons (by simp) (ih validTail i encoded)
-      · contradiction
-    | a::b::xs,y::ys =>
-      simp [emit,Option.bind_eq_some_iff] at encoded
-      obtain ⟨j,found,_,tail,_⟩ := encoded
-      have mem := List.isSome_idxOf?.mp (Option.isSome_iff_exists.mpr ⟨j,found⟩)
-      exact .cons mem (ih validTail _ tail)
+  | cons n ns ih =>
+    obtain ⟨⟨pos,_⟩,validTail⟩ := List.forall_mem_cons.mp ok
+    match n,selected with
+    | 0,_ => contradiction
+    | 1,0::js => exact .cons (by decide) (ih validTail i encoded)
+    | 1,(_+1)::_ | 1,[] | _+2,[] => contradiction
+    | n+2,j::js =>
+      simp [emit,guard,Option.bind_eq_some_iff] at encoded
+      obtain ⟨lt,_,tail,_⟩ := encoded
+      exact .cons lt (ih validTail (i+3) tail)
 
-theorem encodable (emitted : build key tables i = some b) :
-    (b.inputs selected).isSome ↔ Picks tables selected := by
+theorem encodable (emitted : build sizes i = some b) :
+    (b.inputs selected).isSome ↔ Within sizes selected := by
   constructor
   · obtain ⟨_,ok,rfl⟩ := built emitted
     intro someWords
@@ -277,7 +300,7 @@ private theorem store {v : Values} {ws full xs}
 
 -- With the public words fixed, the private words accepted for a
 -- selection are exactly those generated by its encoder.
-theorem exact_iff {v : Values} (emitted : build key tables i = some b)
+theorem exact_iff {v : Values} (emitted : build sizes i = some b)
     (fixed : ∀ j k, b.slots[j]? = some (some k) → v (i+j) = k) :
     Accept b.gates v ∧ b.choices v = selected ↔
       b.inputs selected = some (payload v i b.slots) := by
@@ -289,24 +312,23 @@ theorem exact_iff {v : Values} (emitted : build key tables i = some b)
     obtain ⟨_,_,enc,bind,_,recover⟩ := complete emitted choices
     exact recover v (store bind fixed (Option.some.inj (data.symm.trans enc)))
 
-private theorem shape (ok : ∀ row ∈ tables, valid row) (i : Nat) :
-    let b := emit tables i
-    b.slots.length = 3 * count tables ∧ b.gates.length = count tables ∧
+private theorem shape (ok : ∀ n ∈ sizes, valid n) (i : Nat) :
+    let b := emit sizes i
+    b.slots.length = 3 * variableCount sizes ∧ b.gates.length = variableCount sizes ∧
     (∀ x, some x ∈ b.slots → x < 2^256) ∧
     (∀ g ∈ b.gates, ∀ j ∈ g.reads, i ≤ j ∧ j < i+b.slots.length) := by
-  induction tables generalizing i with
-  | nil => simp [emit,count]
-  | cons row rs ih =>
-    obtain ⟨⟨nonempty,_,small⟩,validTail⟩ := List.forall_mem_cons.mp ok
-    match row with
-    | [] => contradiction
-    | [_] => simpa [emit,count,List.countP_cons] using ih validTail i
-    | _::_::xs =>
+  induction sizes generalizing i with
+  | nil => simp [emit,variableCount]
+  | cons n ns ih =>
+    obtain ⟨⟨positive,small⟩,validTail⟩ := List.forall_mem_cons.mp ok
+    match n with
+    | 0 => contradiction
+    | 1 => simpa [emit,variableCount,List.countP_cons] using ih validTail i
+    | n+2 =>
       obtain ⟨slots,gates,width,inside⟩ := ih validTail (i+3)
-      have next : ∀ r : List α, ∀ x y : α,
-          count ((x::y::r)::rs) = count rs + 1 := by
-        simp [count]
-      simp only [emit,next,List.length_cons] at small ⊢
+      have next : variableCount ((n+2)::ns) = variableCount ns + 1 := by
+        simp [variableCount]
+      simp only [emit,next,List.length_cons]
       refine ⟨by omega,by omega,?_,?_⟩
       · intro x member
         simp only [List.mem_cons,Option.some.injEq,reduceCtorEq,false_or] at member
@@ -317,20 +339,20 @@ private theorem shape (ok : ∀ row ∈ tables, valid row) (i : Nat) :
         · have hit := inside _ mem j bound
           omega
 
-theorem cost (emitted : build key tables i = some b) :
-    b.slots.length = 3 * count tables ∧ b.gates.length = count tables := by
+theorem cost (emitted : build sizes i = some b) :
+    b.slots.length = 3 * variableCount sizes ∧ b.gates.length = variableCount sizes := by
   obtain ⟨_,ok,rfl⟩ := built emitted
   have h := shape ok i
   exact ⟨h.1,h.2.1⟩
 
-theorem limits (emitted : build key tables i = some b) :
+theorem limits (emitted : build sizes i = some b) :
     i+b.slots.length ≤ 4096 ∧ b.gates.length ≤ 16384 ∧
       ∀ x, some x ∈ b.slots → x < 2^256 := by
   obtain ⟨room,ok,rfl⟩ := built emitted
   obtain ⟨slots,gates,width,_⟩ := shape ok i
   exact ⟨by omega,by omega,width⟩
 
-theorem local_addresses (emitted : build key tables i = some b) :
+theorem local_addresses (emitted : build sizes i = some b) :
     ∀ g ∈ b.gates, ∀ j ∈ g.reads, i ≤ j ∧ j < i+b.slots.length := by
   obtain ⟨_,ok,rfl⟩ := built emitted
   exact (shape ok i).2.2.2
@@ -351,8 +373,9 @@ def lookup (row : List Nat) (on i : Nat) : Lookup :=
   | x::y::xs =>
     let row := x::y::xs
     if on = 1 then
-      let b := emit [row] i
-      ⟨b.slots,b.gates,fun v => (b.choices v).headD x,fun rank => rank.bind fun j => b.inputs [j]⟩
+      let b := emit [row.length] i
+      ⟨b.slots,b.gates,fun v => row[(b.choices v).headD 0]?.getD x,
+        fun rank => do b.inputs [← row.idxOf? (← rank)]⟩
     else
       let last := xs.length+1
       ⟨[some last,none,none,none],[.mul on i (i+1),.add (i+2) (i+3) (i+1)],
@@ -390,8 +413,10 @@ theorem lookup_exact {row on i} {v : Values} (nd : List.Nodup row)
       obtain ⟨bound,slack⟩ := (ordinal_iff (n:=(x::y::xs).length) (by simp)).mp (eq.trans pinned)
       change v (i+2) = xs.length+1-v (i+1) at slack
       have hit := List.getElem?_eq_getElem bound
-      simp only [lookup,if_true,emit,hit,Option.getD_some,List.headD_cons]
-      simp [unit,rank nd hit,payload,slack,List.getElem_mem bound]
+      simp only [lookup,if_true,emit,List.length_cons,List.headD_cons,hit,Option.getD_some]
+      have mem := List.getElem_mem bound
+      simp only [List.length_cons] at bound
+      simp [unit,rank nd hit,payload,slack,mem,guard,bound]
     · simp only [lookup,if_neg h] at fixed ok ⊢
       have pinned : v i = xs.length+1 := fixed 0 _ rfl
       simp [Accept,Gate.holds,pinned] at ok
@@ -415,16 +440,22 @@ theorem lookup_exact {row on i} {v : Values} (nd : List.Nodup row)
 #print axioms activated
 #print axioms lookup_exact
 
-#guard (build id ([] : List (List Nat)) 4096).isSome
-#guard (build id [[1],[2]] 4096).isSome
-#guard (build id [[1],[]] 0).isNone
-#guard (build id [[1,2,1]] 0).isNone
-#guard (build id [[2,1]] 0).isNone
+#guard (build [] 4096).isSome
+#guard (build [1,1] 4096).isSome
+#guard (build [1,0] 0).isNone
+#guard (build [2^256 + 1] 0).isNone
 #guard
-  let rows := [[1],[2,3]]
-  let i := 4096 - required rows
-  (build id rows i).isSome && (build id rows (i+1)).isNone
+  let ns := [1,2^256,1]
+  let i := 4096 - required ns
+  match build ns i with
+  | none => false
+  | some b =>
+    let max := 2^256 - 1
+    b.inputs [0,max,0] == some [max,0] && (b.inputs [0,max+1,0]).isNone &&
+      (build ns (i+1)).isNone
 
+#print axioms unpack_pack
+#print axioms pack_unpack
 #print axioms ordinal_iff
 #print axioms exact_iff
 #print axioms sound

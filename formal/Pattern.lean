@@ -1,8 +1,8 @@
 import IndexEvents
 
-/- Select a public application tree from a source telescope alone.
-   A leaf is a typed linear read or a finite choice of fully specialized
-   declarations with a common multiset of linear premises. -/
+/- Build a family of applications from a source telescope alone.
+   Heads sharing a multiset of premises use one argument tree. Different
+   trees can still share a permutation of their linear leaves. -/
 namespace No.Pattern
 open Index
 
@@ -152,13 +152,36 @@ abbrev Orders := Std.HashMap Nat (List Nat)
 
 def owner : Proof → Nat
   | .localVar i => i
-  | .atTy _ _ f | .atNat _ _ f _ | .atMotive _ _ f => owner f
+  | .atTy _ _ f | .atNat _ _ f _ | .atMotive _ _ f | .app _ _ f _ => owner f
   | _ => 0
+
+-- A branch is recognized by the declaration at the root of the
+-- supplied application. Its linear inputs occupy the left tree's order.
+structure Branch where
+  first : Std.HashSet Nat
+  order : List Nat
+  left : Nat
+  right : Nat
 
 inductive Tree where
   | port (a : Ty)
   | heads (es : List Proof) (orders : Orders)
   | app (domain : Ty) (fn arg : Tree)
+  | choice (branch : Branch) (left right : Tree)
+
+def demand : Tree → List Ty
+  | .port a => [a]
+  | .heads _ _ => []
+  | .app _ f x => demand f ++ demand x
+  | .choice _ l _ => demand l
+
+-- Each entry is the radix of one ordinal. Independent subtrees do
+-- not require materializing the Cartesian product of their choices.
+def bases : Tree → List Nat
+  | .port _ => []
+  | .heads es _ => [es.length]
+  | .app _ f x => bases f ++ bases x
+  | .choice b _ _ => [b.left + b.right]
 
 -- Erased parameters are initially unknown. A position in the result
 -- determines a value. Every repeated occurrence must agree with it.
@@ -344,8 +367,22 @@ private structure Heads where
   orders : Orders
   height : Nat
 
-private def select (locals globals : List Ty) (goal : Ty) : Work (Option Heads) := do
-  let mut found := none
+-- Preserve declaration order within a group and first occurrence
+-- between groups. Only one argument tree is built per multiset.
+private def group (ds : List Ty) (e : Proof) (height : Nat) : List Heads → Work (List Heads)
+  | [] => pure [⟨ds,[e],{},height⟩]
+  | h::hs => do
+    let order := if ds = h.inputs then some [] else Exchange.align h.inputs ds
+    match order with
+    | some ns =>
+      let orders := if ns.isEmpty then h.orders else h.orders.insert (owner e) ns
+      return ⟨h.inputs,e::h.terms,orders,max height h.height⟩ :: hs
+    | none =>
+      spend
+      return h :: (← group ds e height hs)
+
+private def select (locals globals : List Ty) (goal : Ty) : Work (List Heads) := do
+  let mut found := []
   for a in globals, i in [:globals.length] do
     spend
     let some (pat,s) := parameters a 0 0 | continue
@@ -355,16 +392,24 @@ private def select (locals globals : List Ty) (goal : Ty) : Work (Option Heads) 
     -- Deferred arithmetic equalities must agree after specializing.
     -- PlanTree.valid checks the assembled terms against the full scope.
     if t = ds.foldr (arrow .one) goal then
-      let height := 1+args.indices.size+args.types.size
-      match found with
-      | none => found := some (Heads.mk ds [e] {} height)
-      | some prev =>
-        let mut orders := prev.orders
-        if ds ≠ prev.inputs then
-          let some ns := Exchange.align prev.inputs ds | failure
-          orders := orders.insert (owner e) ns
-        found := some ⟨prev.inputs,e::prev.terms,orders,max height prev.height⟩
+      found ← group ds e (1+args.indices.size+args.types.size) found
   return found
+
+-- A shape-changing choice has one bounded ordinal. Never multiply
+-- unchecked cardinalities. Independent sites outside such choices
+-- continue to use separate words, with no limit on their joint product.
+def boundedProduct : List Nat → Nat → Option Nat
+  | [], m => some m
+  | n::ns, m => do
+    guard (0 < n ∧ n ≤ 2^256 ∧ m*n ≤ 2^256)
+    boundedProduct ns (m*n)
+
+private def choice (head : Heads) (l r : Tree) : Option Tree := do
+  let some order := Exchange.align (demand l) (demand r) | failure
+  let n ← boundedProduct (bases l) 1
+  let m ← boundedProduct (bases r) 1
+  guard (n+m ≤ 2^256)
+  return .choice ⟨Std.HashSet.ofList (head.terms.map owner),order,n,m⟩ l r
 
 private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
     Nat → Work (Tree × Nat)
@@ -374,24 +419,31 @@ private def build (locals globals : List Ty) (path : List Ty) (goal : Ty) :
     guard (!path.contains goal)
     let found ← select locals globals goal
     if locals.contains goal then
-      guard found.isNone
+      guard found.isEmpty
       return (.port goal,1)
-    let some head := found | failure
-    let mut tree := Tree.heads head.terms.reverse head.orders
-    let mut heights := []
-    for a in head.inputs do
-      let (arg,h) ← build locals globals (goal::path) a depth
-      heights := h :: heights
-      tree := .app a tree arg
-    -- Moving a deep child to an earlier argument increases its height
-    -- in a left-associated application. Charge the worst legal order.
-    let hs := heights.reverse
-    let extent := fun xs : List Nat => xs.foldl (fun h x => max h x + 1) head.height
-    let mut height := extent hs
-    for (_,order) in head.orders do
-      height := max height (extent (Exchange.move order hs))
-    guard (height ≤ 256)
-    return (tree,height)
+    let mut result := none
+    for head in found.reverse do
+      let mut tree := Tree.heads head.terms.reverse head.orders
+      let mut heights := []
+      for a in head.inputs do
+        let (arg,h) ← build locals globals (goal::path) a depth
+        heights := h :: heights
+        tree := .app a tree arg
+      -- Moving a deep child to an earlier argument increases its height
+      -- in a left-associated application. Charge the worst legal order.
+      let hs := heights.reverse
+      let extent := fun xs : List Nat => xs.foldl (fun h x => max h x + 1) head.height
+      let mut height := extent hs
+      for (_,order) in head.orders do
+        height := max height (extent (Exchange.move order hs))
+      guard (height ≤ 256)
+      if let some (r,h) := result then
+        let some joined := choice head tree r | failure
+        tree := joined
+        height := max height h
+      result := some (tree,height)
+    let some out := result | failure
+    return out
 
 -- The caller shares this budget across the entire public statement.
 def derive (locals globals : List Ty) (goal : Ty) : StateT Nat Option Tree := do

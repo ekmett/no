@@ -346,10 +346,10 @@ Two obligations govern the next implementation steps.
   with a fixed tree, each additive arm checks its own permutation.
   Grouping reads by type lets one sum per group enforce exact use.
   [Alternative declarations](BACKEND.md#choosing-a-declaration) can
-  share the same linear premises in different orders. Both linkers
-  still check every integer equation. Extend the source-only approach
-  to heads requiring different premise types or multiplicities, then
-  handle conversion and live dependencies in eliminators.
+  reorder their premises. [Different application trees](BACKEND.md#sharing-inputs-across-different-application-trees)
+  can share a permutation when their linear leaves agree with multiplicity.
+  Both linkers still check every integer equation. Extend the source-only
+  approach to conversion and live dependencies in eliminators.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces
   residual column openings to
   [three linear requests](BACKEND.md#three-requests-on-the-integer-opening)

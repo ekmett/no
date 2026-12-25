@@ -2,7 +2,7 @@ import Pattern
 import CompareText
 import ChoiceTape
 
-/- A source fixes a tree of checked head tables and linear ports.
+/- A source fixes a tree of checked head bases and linear ports.
    The opening selects one whole head per table and a typed address
    permutation. Readback recovers both selections from the evidence. -/
 namespace No.PlanTree
@@ -144,15 +144,47 @@ open Pattern
 deriving instance DecidableEq for Core.Evidence
 deriving instance DecidableEq for Index.Proof
 
-def demand : Tree → List Ty
-  | .port a => [a]
-  | .heads _ _ => []
-  | .app _ f x => demand f ++ demand x
+-- Every possible root declaration of this tree must pass the test.
+-- Under an application only the function can supply the root.
+private def roots (p : Nat → Bool) : Tree → Bool
+  | .port _ => false
+  | .heads es _ => es.all fun e => p (owner e)
+  | .app _ f _ => roots p f
+  | .choice _ l r => roots p l && roots p r
 
-def tables : Tree → List (List Proof)
-  | .port _ => []
-  | .heads es _ => [es]
-  | .app _ f x => tables f ++ tables x
+private theorem counted {ns : List Nat} {i} (h : boundedProduct ns 1 = some i) :
+    i = ChoiceTape.count ns := by
+  suffices go : ∀ ys m, boundedProduct ys m = some i → i = m * ChoiceTape.count ys by
+    simpa using go ns 1 h
+  intro ys
+  induction ys with
+  | nil => simp [boundedProduct,ChoiceTape.count]
+  | cons a as ih =>
+    intro m got
+    simp [boundedProduct,guard,Option.bind_eq_some_iff] at got
+    simpa [ChoiceTape.count,Nat.mul_assoc] using ih _ got.2
+
+private theorem matches_iff {supply xs : List Ty} {js} :
+    Permutation.Matches supply xs js ↔
+    js.map (fun j => supply[j]?) = xs.map some := by
+  induction xs generalizing js with
+  | nil =>
+    constructor
+    · intro h; cases h; rfl
+    · simp; rintro rfl; exact .nil
+  | cons x xs ih =>
+    constructor
+    · intro h
+      cases h with
+      | cons hit rest => simp only [List.map_cons,hit,ih.mp rest]
+    · cases js with
+      | nil => simp
+      | cons j js => simp; exact fun hit tail => .cons hit (ih.mpr tail)
+
+private theorem moved {supply xs : List Ty} {js} (order : List Nat)
+    (h : Permutation.Matches supply xs js) :
+    Permutation.Matches supply (Exchange.move order xs) (Exchange.move order js) := by
+  rw [matches_iff,← Exchange.move_map,← Exchange.move_map,matches_iff.mp h]
 
 -- Application nodes visit the shared arguments in the first head's order.
 -- At the head, move whole subderivations into declaration order. The
@@ -162,6 +194,14 @@ private abbrev Arg := Ty × Proof
 private def applyArgs : List Arg → Proof → Proof
   | [], e => e
   | (a,x)::xs, e => applyArgs xs (.app .one a e x)
+
+@[simp] private theorem apply_owner (args : List Arg) (e : Proof) :
+    owner (applyArgs args e) = owner e := by
+  induction args generalizing e with
+  | nil => rfl
+  | cons a xs ih =>
+    obtain ⟨a,x⟩ := a
+    rw [applyArgs,ih,owner]
 
 private def peel : Nat → Proof → List Arg → Option (Proof × List Arg)
   | 0, e, xs => some (e,xs)
@@ -177,29 +217,41 @@ private theorem peel_apply (args : List Arg) (e : Proof) (rest : List Arg) (n : 
     rw [List.length_cons,Nat.succ_add,← Nat.add_succ,applyArgs,ih,peel]
     rfl
 
-private def fillWith : Tree → List Nat → List Proof → List Arg → Proof
+private def fillWith : Tree → List Nat → List Nat → List Arg → Proof
   | .port _,js,_,_ => .localVar (js.headD 0)
-  | .heads _ orders,_,es,args =>
-    let e := es.headD (.localVar 0)
+  | .heads hs orders,_,es,args =>
+    let e := hs[es.headD 0]?.getD (.localVar 0)
     applyArgs (Exchange.move (orders.getD (owner e) []) args) e
   | .app a f x,js,es,args =>
-    let y := fillWith x (js.drop (demand f).length) (es.drop (tables f).length) []
-    fillWith f (js.take (demand f).length) (es.take (tables f).length) ((a,y)::args)
+    let y := fillWith x (js.drop (demand f).length) (es.drop (bases f).length) []
+    fillWith f (js.take (demand f).length) (es.take (bases f).length) ((a,y)::args)
+  | .choice b l r,js,es,_ =>
+    let k := es.headD 0
+    if k < b.left then fillWith l js (ChoiceTape.unpack (bases l) k) []
+    else fillWith r (Exchange.move b.order js) (ChoiceTape.unpack (bases r) (k-b.left)) []
 
-def fill (t : Tree) (js : List Nat) (es : List Proof) := fillWith t js es []
+def fill (t : Tree) (js es : List Nat) := fillWith t js es []
 
 -- Undo exactly the selected order before following nested choices.
 -- A head includes its specialized erased arguments, even when two
 -- heads offer the same type and use the same argument addresses.
-private def positionsWith : Tree → Proof → Nat → Option (List Arg × List Nat × List Proof)
+private def positionsWith : Tree → Proof → Nat → Option (List Arg × List Nat × List Nat)
   | .port _,.localVar i,0 => some ([],[i],[])
-  | .heads _ orders,e,n => do
+  | .heads hs orders,e,n => do
     let (f,args) ← peel n e []
-    return (Exchange.undo (orders.getD (owner f) []) args,[],[f])
+    let j ← hs.idxOf? f
+    return (Exchange.undo (orders.getD (owner f) []) args,[],[j])
   | .app _ f x,e,n => do
     let ((_,y)::args,js,es) ← positionsWith f e (n+1) | failure
     let (_,ks,fs) ← positionsWith x y 0
     return (args,js++ks,es++fs)
+  | .choice b l r,e,0 => do
+    if b.first.contains (owner e) then
+      let (_,js,es) ← positionsWith l e 0
+      return ([],js,[ChoiceTape.pack (bases l) es])
+    else
+      let (_,js,es) ← positionsWith r e 0
+      return ([],Exchange.undo b.order js,[b.left + ChoiceTape.pack (bases r) es])
   | _,_,_ => none
 
 def positions (t : Tree) (e : Proof) := (positionsWith t e 0).map Prod.snd
@@ -210,12 +262,17 @@ private def domains (xs : List Ty) (goal : Ty) := xs.foldr (arrow .one) goal
 -- cannot take pending arguments. All head leaves use no linear resource.
 private def validAt (s : Scope) (goal : Ty) : Tree → List Ty → Bool
   | .port a, args => args.isEmpty && decide (a = goal)
-  | .heads es orders, args => es.all fun e =>
+  | .heads es orders, args => ChoiceTape.ordered owner es && es.all fun e =>
     e.fitsIn s.motives s.types s.indices &&
     Index.check s.context (domains (Exchange.move (orders.getD (owner e) []) args) goal) e &&
     decide (Usage.run (e.flow s.grades) [] = some [])
   | .app a f x, args => a.fitsIn s.motives s.types s.indices &&
     validAt s goal f (a::args) && validAt s a x []
+  | .choice b l r, args => decide (
+    args = [] ∧ validAt s goal l [] = true ∧ validAt s goal r [] = true ∧
+    roots b.first.contains l = true ∧ roots (fun j => !b.first.contains j) r = true ∧
+    Exchange.move b.order (demand l) = demand r ∧
+    boundedProduct (bases l) 1 = some b.left ∧ boundedProduct (bases r) 1 = some b.right)
 
 def valid (s : Scope) (goal : Ty) (t : Tree) := validAt s goal t []
 
@@ -251,12 +308,13 @@ private theorem sum_eq {a b : List Nat} (p : a.Perm b) : a.sum = b.sum := by
 private theorem filledWith {s goal t js es} (args : List (Operand s))
     (ok : validAt s goal t (args.map Operand.ty))
     (reads : Permutation.Matches s.locals (demand t) js)
-    (picks : ChoiceTape.Picks (tables t) es) :
+    (picks : ChoiceTape.Within (bases t) es) :
     let e := fillWith t js es (args.map Operand.arg)
     Result s goal e
       ⟨Permutation.powerSum js + (args.map Operand.weight).sum,
         js.length + (args.map Operand.count).sum⟩ ∧
-    positionsWith t e args.length = some (args.map Operand.arg,js,es) := by
+    positionsWith t e args.length = some (args.map Operand.arg,js,es) ∧
+    ∀ p, roots p t = true → p (owner e) = true := by
   induction t generalizing goal js es args with
   | port a =>
     simp only [validAt,Bool.and_eq_true,List.isEmpty_iff,List.map_eq_nil_iff,
@@ -266,67 +324,160 @@ private theorem filledWith {s goal t js es} (args : List (Operand s))
     cases reads with
     | cons hit rest =>
       cases rest
-      exact ⟨by simpa [fillWith,Permutation.powerSum] using port (s:=s) hit,rfl⟩
+      exact ⟨by simpa [fillWith,Permutation.powerSum] using port (s:=s) hit,rfl,by simp [roots]⟩
   | heads candidates orders =>
     cases reads
     cases picks with
-    | cons mem rest =>
+    | cons inside rest =>
       cases rest
-      have term := List.all_eq_true.mp ok _ mem
+      rename_i j
+      have hit := List.getElem?_eq_getElem inside
+      let e := candidates[j]
+      have mem : e ∈ candidates := List.getElem_mem inside
+      obtain ⟨ord,terms⟩ := Bool.and_eq_true_iff.mp ok
+      have nd : candidates.Nodup :=
+        (ChoiceTape.sorted ord).imp (fun h eq => (Nat.ne_of_lt h) (congrArg owner eq))
+      have rank : candidates.idxOf? e = some j := ChoiceTape.rank nd hit
+      have term := List.all_eq_true.mp terms _ mem
       simp only [Bool.and_eq_true,decide_eq_true_eq] at term
-      rename_i e
       let ns := orders.getD (owner e) []
       have reordered := Exchange.perm ns args
       rw [Exchange.move_map] at term
       have assembled := apply_ok (Exchange.move ns args) (fixed term.1.1 term.1.2 term.2)
-      dsimp only [fillWith,List.headD]
+      simp only [fillWith,List.headD_cons,hit,Option.getD_some]
       rw [Exchange.move_map]
       constructor
       · rw [sum_eq (reordered.map Operand.weight),sum_eq (reordered.map Operand.count)]
         exact assembled
-      · have len : (Exchange.move ns args |>.map Operand.arg).length = args.length := by
+      · refine ⟨?_,fun p h => by rw [apply_owner]; exact List.all_eq_true.mp h _ mem⟩
+        have len : (Exchange.move ns args |>.map Operand.arg).length = args.length := by
           rw [List.length_map,reordered.length_eq]
         have read := peel_apply ((Exchange.move ns args).map Operand.arg) e [] 0
         rw [len,Nat.add_zero,List.append_nil,peel] at read
-        dsimp only [ns] at read
+        dsimp only [ns,e] at read rank
         simp only [positionsWith,read]
-        simp [← Exchange.move_map]
+        simp [← Exchange.move_map,rank]
   | app d f x hf hx =>
     simp only [validAt,Bool.and_eq_true] at ok
     rw [demand,Permutation.Matches.append_iff] at reads
-    rw [tables,ChoiceTape.Picks.append_iff] at picks
+    rw [bases,ChoiceTape.Within.append_iff] at picks
     obtain ⟨left,right,rfl,l,r⟩ := reads
     obtain ⟨lf,rt,rfl,fst,snd⟩ := picks
-    obtain ⟨arg,rightOrigin⟩ := hx (goal:=d) [] ok.2 r snd
+    obtain ⟨arg,rightOrigin,_⟩ := hx (goal:=d) [] ok.2 r snd
     let next : Operand s :=
       ⟨(d,fillWith x right rt []),Permutation.powerSum right,right.length,ok.1.1,arg⟩
-    obtain ⟨fn,leftOrigin⟩ := hf (next::args) ok.1.2 l fst
+    obtain ⟨fn,leftOrigin,source⟩ := hf (next::args) ok.1.2 l fst
     dsimp only [fillWith]
     rw [← l.length_eq,List.take_left,List.drop_left,List.length_append,
         ← fst.length_eq,List.take_left,List.drop_left]
     constructor
     · simpa [next,Permutation.powerSum,Nat.add_assoc] using fn
-    · simp [next] at leftOrigin
+    · refine ⟨?_,source⟩
+      simp [next] at leftOrigin
       simp at rightOrigin
       simp [positionsWith,leftOrigin,rightOrigin]
+  | choice b l r hl hr =>
+    rw [validAt,decide_eq_true_eq] at ok
+    obtain ⟨empty,validL,validR,ownerL,ownerR,order,sizesL,sizesR⟩ := ok
+    have leftCount := counted sizesL
+    have rightCount := counted sizesR
+    have := List.map_eq_nil_iff.mp empty
+    subst args
+    cases picks with
+    | cons inside rest =>
+      cases rest
+      rename_i j
+      dsimp only [fillWith,List.headD,List.map,List.length]
+      split
+      next left =>
+        obtain ⟨range,back⟩ := ChoiceTape.pack_unpack (show j < ChoiceTape.count (bases l) by omega)
+        obtain ⟨result,origin,source⟩ := hl [] validL reads range
+        have tag := source _ ownerL
+        simp only [List.map_nil,List.length_nil] at origin tag source result
+        refine ⟨result,?_,fun p h => source p (Bool.and_eq_true_iff.mp h).1⟩
+        simp only [positionsWith,tag,if_true,origin]
+        simp [back]
+      next right =>
+        have lt : j-b.left < ChoiceTape.count (bases r) := by omega
+        obtain ⟨range,back⟩ := ChoiceTape.pack_unpack lt
+        have mt : Permutation.Matches s.locals (demand r) (Exchange.move b.order js) :=
+          order ▸ moved b.order reads
+        obtain ⟨result,origin,source⟩ := hr [] validR mt range
+        have tag := source _ ownerR
+        simp only [List.map_nil,List.length_nil,Bool.not_eq_true'] at origin tag source result
+        refine ⟨?_,?_,fun p h => source p (Bool.and_eq_true_iff.mp h).2⟩
+        · rw [Permutation.sum_perm (Exchange.perm b.order js),
+            (Exchange.perm b.order js).length_eq]
+          exact result
+        · simp only [positionsWith,tag,Bool.false_eq_true,if_false,origin]
+          simp [back,Nat.add_sub_of_le (Nat.le_of_not_lt right)]
 
 -- Correctness and a left inverse. Different head or address choices
 -- cannot yield the same proof at this tree.
 theorem filled {s goal t js es}
     (ok : valid s goal t) (reads : Permutation.Matches s.locals (demand t) js)
-    (picks : ChoiceTape.Picks (tables t) es) :
+    (picks : ChoiceTape.Within (bases t) es) :
     Result s goal (fill t js es) ⟨Permutation.powerSum js,js.length⟩ ∧
     positions t (fill t js es) = some (js,es) := by
-  obtain ⟨term,hit⟩ := filledWith (s:=s) (t:=t) (goal:=goal) [] ok reads picks
+  obtain ⟨term,hit,_⟩ := filledWith (s:=s) (t:=t) (goal:=goal) [] ok reads picks
   simp at hit
   exact ⟨by simpa [fill] using term, by simp [positions,fill,hit]⟩
+
+-- The shared leaf permutation represents exactly the union of branch
+-- fillings. No choice of heads in a discarded subtree is recorded.
+def Represents (s : Scope) (t : Tree) (e : Proof) :=
+  ∃ js es, Permutation.Assigned s.locals (demand t) js ∧
+    ChoiceTape.Within (bases t) es ∧ e = fill t js es
+
+private theorem assigned_iff {supply xs ys : List Ty} {js order}
+    (ok : Exchange.move order xs = ys) :
+    Permutation.Assigned supply xs js ↔
+      Permutation.Assigned supply ys (Exchange.move order js) := by
+  subst ys
+  have perm := Exchange.perm order js
+  constructor
+  · exact fun h => ⟨moved order h.1,perm.symm.trans h.2⟩
+  · rintro ⟨matched,all⟩
+    rw [matches_iff,← Exchange.move_map,← Exchange.move_map] at matched
+    have same := congrArg (Exchange.undo order) matched
+    simp only [Exchange.undo_move] at same
+    exact ⟨matches_iff.mpr same,perm.trans all⟩
+
+theorem choice_iff {s goal b l r e} (ok : valid s goal (.choice b l r)) :
+    Represents s (.choice b l r) e ↔ Represents s l e ∨ Represents s r e := by
+  rw [valid,validAt,decide_eq_true_eq] at ok
+  obtain ⟨_,_,_,_,_,order,sizesL,sizesR⟩ := ok
+  have leftCount := counted sizesL
+  have rightCount := counted sizesR
+  constructor
+  · rintro ⟨js,es,reads,picks,rfl⟩
+    cases picks with
+    | cons inside rest =>
+      cases rest
+      rename_i j
+      by_cases h : j < b.left
+      · have lt : j < ChoiceTape.count (bases l) := by omega
+        exact .inl ⟨js,_,reads,(ChoiceTape.pack_unpack lt).1,by simp [fill,fillWith,h]⟩
+      · have lt : j-b.left < ChoiceTape.count (bases r) := by omega
+        exact .inr ⟨_,_,(assigned_iff order).mp reads,
+          (ChoiceTape.pack_unpack lt).1,by simp [fill,fillWith,h]⟩
+  · rintro (⟨js,es,reads,picks,rfl⟩|⟨js,es,reads,picks,rfl⟩)
+    · obtain ⟨bound,back⟩ := ChoiceTape.unpack_pack picks
+      have lt : ChoiceTape.pack (bases l) es < b.left := by omega
+      exact ⟨js,[ChoiceTape.pack (bases l) es],reads,.cons (by omega) .nil,
+        by simp [fill,fillWith,lt,back]⟩
+    · obtain ⟨bound,back⟩ := ChoiceTape.unpack_pack picks
+      have inv : Permutation.Assigned s.locals (demand l) (Exchange.undo b.order js) :=
+        (assigned_iff order).mpr (by simpa using reads)
+      exact ⟨_,[b.left + ChoiceTape.pack (bases r) es],inv,.cons (by omega) .nil,
+        by simp [fill,fillWith,back,Nat.not_lt_of_ge (Nat.le_add_right _ _)]⟩
 
 -- Site ordinals and linear addresses use different laws. Adjacent
 -- blocks make the readback order explicit and let all candidate heads
 -- share their arguments, including those containing further choices.
-def assemble {s : Scope} {goal i t} {h : ChoiceTape.Block Proof} {b}
+def assemble {s : Scope} {goal i t} {h : ChoiceTape.Block} {b}
     (ok : valid s goal t)
-    (heads : ChoiceTape.build owner (tables t) i = some h)
+    (heads : ChoiceTape.build (bases t) i = some h)
     (ports : PermutationTape.build s.locals (demand t) (i+h.slots.length) = some b) :
     Block s goal i :=
   ⟨h.slots ++ b.slots,h.gates ++ b.gates,
@@ -348,12 +499,12 @@ def assemble {s : Scope} {goal i t} {h : ChoiceTape.Block Proof} {b}
 
 -- Every legal filling of one planned tree has bounded words. These
 -- cells work in any larger plan at the declared absolute offset.
-theorem complete {s : Scope} {goal i t js es} {h : ChoiceTape.Block Proof} {b}
+theorem complete {s : Scope} {goal i t js es} {h : ChoiceTape.Block} {b}
     (ok : valid s goal t)
-    (heads : ChoiceTape.build owner (tables t) i = some h)
+    (heads : ChoiceTape.build (bases t) i = some h)
     (ports : PermutationTape.build s.locals (demand t) (i+h.slots.length) = some b)
     (reads : Permutation.Assigned s.locals (demand t) js)
-    (picks : ChoiceTape.Picks (tables t) es) :
+    (picks : ChoiceTape.Within (bases t) es) :
     let r := assemble ok heads ports
     ∃ full xs, r.inputs (fill t js es) = some full ∧ Binds r.slots full xs ∧
       (∀ x ∈ xs, x < 2^256) ∧
@@ -375,7 +526,7 @@ private abbrev Work := StateT Nat Option
 private def body (s : Scope) (goal : Ty) (i : Nat) : Work (Block s goal i) := do
   let t ← derive s.locals s.globals goal
   if ok : valid s goal t then
-    match heads : ChoiceTape.build owner (tables t) i with
+    match heads : ChoiceTape.build (bases t) i with
     | none => failure
     | some h =>
       match ports : PermutationTape.build s.locals (demand t) (i+h.slots.length) with
@@ -504,6 +655,7 @@ theorem unique {source left right xs ys} (p : Program h)
     rw [Option.some.inj (first.symm.trans second)]
 
 #print axioms filled
+#print axioms choice_iff
 #print axioms complete
 #print axioms replay
 #print axioms unique

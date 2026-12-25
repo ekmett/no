@@ -393,6 +393,54 @@ with tempfile.TemporaryDirectory() as tmp:
              "%synth use : pi (0 a : type). a -o tag a.")
     assert encode("a x => left a x")[1] != encode("a x => right a x")[1]
 
+    # Two direct heads or two consumers of two constructors. The
+    # constructor tree visits y before x; its ordinal moves those
+    # addresses back to the same two typed ports as the direct tree.
+    alternatives = (families + "d : nat -> type. "
+                    "f : p 1 -o p 2 -o q 3. "
+                    "g : pi (0 n : nat). d n -o q n. "
+                    "direct : p 2 -o p 1 -o q 3. "
+                    "make : p 2 -o p 1 -o d 3. "
+                    "seal : d 3 -o q 3. join : p 1 -o p 2 -o d 3. "
+                    "%synth use : p 1 -o p 2 -o q 3.")
+    plan_for(alternatives)
+    ways = ["f x y", "direct y x"]
+    ways.extend(f"{f} ({arg})" for f, arg in product(("g 3", "seal"), ("make y x", "join x y")))
+    ports = record("ab", (2, 1), compact=True).split()[1:]
+    ranks = set()
+    for body in ways:
+        _, j, slack, *rest = boundary(f"x y => {body}")
+        assert rest == ports and int(j) + int(slack) == len(ways) - 1
+        ranks.add(int(j))
+    assert ranks == set(range(len(ways)))
+    graph, _, _ = prove("shape", "x y => g 3 (make y x)")
+    reject_graph(swap_vars(graph, 0, 1))
+    compile_term("x y => g (add 1 2) (make y x)")
+    run(lean, "--spine-values", dag, source, reject=True)
+    refute(f"$values {len(ways)} 0 " + " ".join(ports) + "\n", ["add"])
+    refute(f"$values 0 {len(ways)-1} " + " ".join(record("ab", (1, 2)).split()[1:])
+           + "\n", ["eq", "eq"])
+
+    # Equal sizes alone cannot discharge a changed leaf type. A
+    # recursive or unresolved arm cannot be ignored during planning.
+    for bad in (alternatives.replace("p 2 -o p 1 -o d", "p 1 -o p 1 -o d"),
+                alternatives.replace("make :", "loop : q 3 -o d 3. make :"),
+                alternatives.replace("seal :", "extra : pi (0 n : nat). d 3 -o q 3. seal :")):
+        source.write_text(bad)
+        run(lean, "--spine-plan", source, reject=True)
+
+    # A single ordinal can select the last of 1+2^128 shapes without
+    # enumerating proofs. The cap affects just such a packed choice.
+    wide = "a : p 1. b : p 1. make : " + "p 1 -o " * 128 + "q 1. %synth use : q 1."
+    flag = "flag : q 1. "
+    plan_for(families + flag + wide)
+    assert boundary("flag") == ["$boundary", "0", str(2**128)]
+    assert boundary("make" + " b" * 128) == ["$boundary", str(2**128), "0"]
+    four = "c : p 1. d : p 1. " + wide
+    source.write_text(families + flag + four)
+    run(lean, "--spine-plan", source, reject=True)
+    plan_for(families + four)
+
     # A selected head can reorder whole subtrees. The two occurrences
     # of p 3 keep their relative positions, including across the nested
     # choice of k or j, and g retains its own erased argument.

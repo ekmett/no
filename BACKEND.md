@@ -459,15 +459,17 @@ and additive pairs. Erased binders affect lexical scope and leave
 the linear ranks unchanged. A required type can come from a matching
 local or a table of global declarations. The planner determines each
 declaration's erased arguments by [matching its result](formal/Pattern.lean).
-The first matching declaration sets the order of the shared linear
-premises. Each alternative must require the same types with the same
-multiplicities, including grades within those types. A direct local
-competing with a global, unequal demands, unresolved parameters or
-cycles can prevent a plan. A linear `nat` premise is independent only
-if dropping its index binder and weakening back recovers every later
-premise and the result. The whole mixed plan shares a work budget of
-16,384. If matching fixes a parameter at `3`, a graph supplying
-`add 1 2` can pass LF conversion but falls outside this plan.
+Declarations with the same multiset of linear premises share one
+argument tree in the first matching declaration's order. Distinct
+trees can share the same linear inputs after their intermediate
+premises are solved. The leaf types must agree with multiplicity,
+including grades within those types. A direct local competing with a
+global, unequal leaf demands, unresolved parameters or cycles can
+prevent a plan. For a linear `nat` premise, dropping its index binder
+and weakening back must recover every later premise and the result.
+The whole mixed plan shares a work budget of 16,384. If matching
+fixes a parameter at `3`, a graph supplying `add 1 2` can pass LF
+conversion but falls outside this plan.
 
 #### Choosing a declaration
 
@@ -507,6 +509,42 @@ Even a goal with no linear inputs can have head choices. For example,
 `x : p 0` and `y : p 0` give two openings for the goal `p 0`.
 The mixed plan requires at least one head choice or linear read to
 produce an integer equation.
+
+#### Sharing inputs across different application trees
+
+Consider two ways to consume the same inputs.
+
+```no
+p : nat -> type.
+q : nat -> type.
+d : nat -> type.
+f : p 1 -o p 2 -o q 3.
+g : pi (0 n : nat). d n -o q n.
+make : p 2 -o p 1 -o d 3.
+%synth use : p 1 -o p 2 -o q 3.
+```
+
+The terms `x y => f x y` and `x y => g 3 (make y x)` use different
+immediate premises. The second tree goes through `d 3` and reverses
+the two leaf types. Both openings list the same addresses in the
+first tree's order. Only the ordinal and slack differ. The two reads
+use four equations, and the choice adds one. The source and opening
+determine the full tree.
+
+Each group of heads with matching premises contributes a range of
+ordinals. Groups follow their first occurrence in the source.
+Independent choices within one group multiply its size. Alternative
+groups add their sizes. The [test](tests/spine.py) adds a second
+direct head, a second consumer of `d 3` and a second producer of `d 3`.
+The six choices (`2 + 2 × 2`) still use five equations.
+
+The opening supplies one ordinal and its slack for the entire choice
+between trees. Within a group, the first head supplies the least
+significant digit. Inactive trees add no private values or gates.
+Planning fails if the combined range exceeds `2^256`. Choices outside
+such a group keep separate ordinals, so their product may be larger.
+This bound limits the encoding, and failure says nothing about
+whether the source goal is inhabited.
 
 #### Choosing among alternatives
 
