@@ -524,7 +524,7 @@ impl<'a> Plan<'a> {
         let root = self.query.root;
         let cert = format!(
             "%check {} : {}.\n",
-            s.evidence(root, p, 0, self.program)?,
+            s.evidence(&s.proof_index(), root, p, 0, self.program)?,
             s.lf_term(root, p, 0, self.program)?
         );
         #[cfg(feature = "bench")]

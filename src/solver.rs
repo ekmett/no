@@ -92,6 +92,20 @@ struct Instance {
     args: Vec<Argument>,
 }
 
+enum ProofIndex<'a> {
+    Single(Option<&'a Instance>),
+    Many(std::collections::HashMap<Id, &'a Instance>),
+}
+
+impl<'a> ProofIndex<'a> {
+    fn get(&self, goal: Id) -> Option<&'a Instance> {
+        match self {
+            Self::Single(instance) => instance.filter(|i| i.goal == goal),
+            Self::Many(index) => index.get(&goal).copied(),
+        }
+    }
+}
+
 enum ComparisonError {
     Impossible,
     Exhausted,
@@ -1165,8 +1179,23 @@ impl State {
         out.push(')');
         Ok(out)
     }
+    // Materialize only at a finished answer. Delayed goals can run in
+    // a different order from their proof positions. Preserve the first
+    // recorded constructor for each goal, just as a forward scan does.
+    fn proof_index(&self) -> ProofIndex<'_> {
+        if self.proofs.len() <= 1 {
+            return ProofIndex::Single(self.proofs.first());
+        }
+        let mut index = std::collections::HashMap::with_capacity(self.proofs.len());
+        for instance in &self.proofs {
+            index.entry(instance.goal).or_insert(instance);
+        }
+        ProofIndex::Many(index)
+    }
+
     fn evidence(
         &self,
+        index: &ProofIndex<'_>,
         id: Id,
         p: &mut Pool,
         depth: usize,
@@ -1182,11 +1211,9 @@ impl State {
                 return Ok("decide".to_string());
             }
         }
-        let instance = self
-            .proofs
-            .iter()
-            .find(|u| u.goal == id)
-            .ok_or("proof requires a typed LF constructor for every premise".to_string())?;
+        let instance = index
+            .get(id)
+            .ok_or("proof requires a typed LF constructor for every premise")?;
         if instance.args.is_empty() {
             return Ok(instance.name.clone());
         }
@@ -1211,7 +1238,7 @@ impl State {
                         s.push_str(&term);
                     }
                 }
-                Argument::Premise(x) => s.push_str(&self.evidence(x, p, depth + 1, prog)?),
+                Argument::Premise(x) => s.push_str(&self.evidence(index, x, p, depth + 1, prog)?),
                 Argument::Decide => s.push_str("decide"),
             }
         }
@@ -1220,8 +1247,14 @@ impl State {
     }
     // Both ranked and searched witnesses must spell every original
     // input in source order, even when several share a representative.
-    fn claim(&self, query: &Query, p: &mut Pool, prog: &Program) -> Result<Option<String>, String> {
-        let proof = self.evidence(query.root, p, 0, prog)?;
+    fn claim(
+        &self,
+        index: &ProofIndex<'_>,
+        query: &Query,
+        p: &mut Pool,
+        prog: &Program,
+    ) -> Result<Option<String>, String> {
+        let proof = self.evidence(index, query.root, p, 0, prog)?;
         let mut cert = format!(
             "%check {} : {}.\n",
             proof,
@@ -2429,7 +2462,7 @@ fn drive(
                             break None;
                         }
                     } else if reconstruct {
-                        let Some(cert) = s.claim(query, p, prog)? else {
+                        let Some(cert) = s.claim(&s.proof_index(), query, p, prog)? else {
                             unresolved = true;
                             break None;
                         };
@@ -2618,4 +2651,20 @@ fn drive(
         out.push_str("no_answer\n");
     }
     Ok(out)
+}
+
+#[test]
+fn selected_proofs_keep_the_first_constructor_for_each_goal() {
+    let mut state = State::default();
+    for (goal, name) in [(7, "first"), (3, "delayed"), (7, "later")] {
+        state.proofs.push(Instance {
+            goal,
+            name: name.into(),
+            args: vec![],
+        });
+        let index = state.proof_index();
+        assert_eq!(index.get(7).unwrap().name, "first");
+        assert!(index.get(9).is_none());
+    }
+    assert_eq!(state.proof_index().get(3).unwrap().name, "delayed");
 }

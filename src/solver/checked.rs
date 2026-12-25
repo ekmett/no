@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 struct Graph<'a, 'b> {
     state: &'a State,
+    index: &'a ProofIndex<'a>,
     prog: &'a Program,
     pool: &'a Pool,
     parts: &'a mut Proposal<'b>,
@@ -22,6 +23,7 @@ impl State {
         p: &mut Pool,
         graph: Option<&mut crate::lf_parse::QueryGraph>,
     ) -> Result<bool, String> {
+        let index = self.proof_index();
         crate::lf_parse::check_proposal(
             k,
             q,
@@ -35,6 +37,7 @@ impl State {
                 }
                 let mut graph = Graph {
                     state: self,
+                    index: &index,
                     prog,
                     pool,
                     parts,
@@ -44,7 +47,7 @@ impl State {
                 let goal = graph.value(q.root, 0, 0, false)?;
                 Some((goal, graph.proof(q.root, 0)?))
             },
-            |p| self.claim(q, p, prog),
+            |p| self.claim(&index, q, p, prog),
         )
     }
 }
@@ -166,7 +169,7 @@ impl Graph<'_, '_> {
                 return self.parts.push(Part::Decide);
             }
         }
-        let instance = self.state.proofs.iter().find(|u| u.goal == id)?;
+        let instance = self.index.get(id)?;
         let mut f = self.constant(&instance.name)?;
         for (i, &arg) in instance.args.iter().enumerate() {
             let x = match arg {
