@@ -471,6 +471,7 @@ roots = [
   "IntegerColumns",
   "IntegerWords",
   "IntegerPool",
+  "IntegerDivide",
   "IntegerCompare",
   "ProductRows",
   "IntegerProduct",
