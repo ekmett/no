@@ -1,12 +1,14 @@
-//! Recover choices only after ordinary windows and signed affine
-//! refinement have both failed. Start with inverse products, then
-//! admit shifted comparisons and finally the mixed system. Each
-//! expansion starts only if its predecessor had no finite choice.
+//! Propagate live arithmetic bounds together when direct and affine
+//! choices have stalled. A symbolic sum may acquire its first endpoint
+//! from another product after the first read of its operands.
 use super::super::{scalar_op, Goal, Incidence, RankedRuns};
 use super::*;
 
 #[path = "forms.rs"]
 mod forms;
+
+// Each key is an affine representative. The final rank uses an original slot.
+type RootCuts = BTreeMap<Id, (Id, Vec<(Word, Word)>)>;
 
 // A translated factor keeps its original slot. Pull each inferred
 // restriction back through the view before it enters the root domain.
@@ -34,13 +36,41 @@ impl Operand {
     }
 }
 
+// A guard contributes fixed endpoints. A difference such as xy − x
+// also reads the current domain of the slot that holds that difference.
+// Store these dependencies in root coordinates, along with the view
+// that transports each value to the coordinates of the product.
+#[derive(Default)]
+struct Restrictions {
+    fixed: Domain,
+    sources: Vec<(Id, View)>,
+}
+
+impl Restrictions {
+    fn include_sources(&mut self, p: &mut Pool, view: View, source: &Self) {
+        for &(root, f) in &source.sources {
+            let link = (root, view.compose(p, f));
+            if self.sources.last() != Some(&link) {
+                self.sources.push(link);
+            }
+        }
+    }
+}
+
+// Multiple descriptions of the same difference share one local
+// intersection. Its address lies beyond the heap and can never be
+// chosen or appear in a witness.
+struct Intersection {
+    root: Id,
+    sources: Vec<(Id, View)>,
+}
+
 struct Product {
     ports: [Id; 3],
     // For a comparison x*y ⋈ t*x + b, the same relation holds
     // between x*(y-t) and b. The original equation remains active.
-    shifted: Option<(bool, Box<Domain>)>,
-    // Other occurrences of the same signed product, in these coordinates.
-    common: Option<Box<Domain>>,
+    shifted: Option<bool>,
+    extra: Option<Box<Restrictions>>,
 }
 
 impl Product {
@@ -53,9 +83,9 @@ impl Product {
         let [a, b, z] = self.ports;
         let mut x = projection.operand(s, p, a)?;
         let mut y = projection.operand(s, p, b)?;
-        let mut out = if let Some((reflected, d)) = &self.shifted {
-            y.shift(p, *reflected);
-            d.as_ref().clone()
+        let mut out = if let Some(reflected) = self.shifted {
+            y.shift(p, reflected);
+            Domain::default()
         } else {
             let z = projection.operand(s, p, z)?;
             if x.root == z.root {
@@ -66,16 +96,17 @@ impl Product {
                 z.domain
             }
         };
-        if let Some(d) = &self.common {
-            out.intersect_image(p, View::translation(zero()), d);
+        if let Some(extra) = &self.extra {
+            out.intersect_image(p, View::translation(zero()), &extra.fixed);
+            for &(root, view) in &extra.sources {
+                if let Some(current) = projection.roots.get(&root) {
+                    out.intersect_image(p, view, current);
+                }
+            }
         }
         Some((x, y, out))
     }
 }
-
-// Each key is an affine representative. Its closed exclusions stay
-// in root coordinates until ranked_choice restores the original slot.
-type RootCuts = BTreeMap<Id, (Id, Vec<(Word, Word)>)>;
 
 struct Comparison<'a> {
     ports: [Id; 2],
@@ -104,17 +135,26 @@ impl<'a> Comparison<'a> {
 }
 
 enum Transfer<'a> {
-    Inverse(&'a Product),
-    Equation(&'a Equation),
+    Product(&'a Product),
+    Sum(&'a Equation),
     Order(&'a Comparison<'a>),
+    Intersect(&'a Intersection),
 }
 impl Transfer<'_> {
-    fn ports(&self) -> &[Id] {
-        match self {
-            Self::Inverse(e) => &e.ports,
-            Self::Equation(e) => &e.ports,
-            Self::Order(e) => &e.ports,
-        }
+    fn ports(&self) -> impl Iterator<Item = Id> + '_ {
+        let (ports, extra): (&[Id], &[(Id, View)]) = match self {
+            Self::Product(e) => (
+                &e.ports,
+                e.extra.as_ref().map_or(&[], |d| d.sources.as_slice()),
+            ),
+            Self::Sum(e) => (&e.ports, &[]),
+            Self::Order(e) => (&e.ports, &[]),
+            Self::Intersect(e) => (&[], &e.sources),
+        };
+        ports
+            .iter()
+            .copied()
+            .chain(extra.iter().map(|&(root, _)| root))
     }
 }
 
@@ -122,6 +162,7 @@ impl Projection {
     // Read an operand in its original coordinates. The root may have
     // acquired one endpoint or a translated exclusion from another slot.
     fn operand(&self, s: &State, p: &mut Pool, id: Id) -> Option<Operand> {
+        debug_assert!(id < s.heap.len());
         let (root, view, bounds) = self.coordinate(p, id);
         let domain = if s.free(id) {
             let mut local = Domain::default();
@@ -150,22 +191,21 @@ impl Projection {
         products: &mut Vec<Product>,
         guards: &[Comparison<'_>],
         sums: &[Equation],
+        intersections: &mut Vec<Intersection>,
     ) {
-        let mut differences = BTreeMap::<_, Domain>::new();
+        let mut differences = BTreeMap::<_, Restrictions>::new();
         for &Comparison { ports: [a, b], op } in guards {
             let left = self.forest.find(p, a);
             let right = self.forest.find(p, b);
             for ((r, f), (t, g), rev) in [(left, right, false), (right, left, true)] {
                 let relative = f.inverse(p).compose(p, g);
-                differences
-                    .entry((r, t, relative.reflected))
-                    .or_default()
-                    .compare(p, op, rev != f.reflected, relative.offset);
+                let d = differences.entry((r, t, relative.reflected)).or_default();
+                d.fixed.compare(p, op, rev != f.reflected, relative.offset);
             }
         }
         // A bounded third term in a+b=c is also a bound on a
         // difference. Use c−a=b, c−b=a, and a−(−b)=c.
-        for e in sums.iter().filter(|e| e.op != Op::Mul) {
+        for e in sums {
             let mut ports = e.ports;
             if e.op == Op::Sub {
                 ports.swap(0, 2);
@@ -175,14 +215,11 @@ impl Projection {
             };
             let neg_b = View::reflection(zero()).compose(p, b.view);
             for (left, right, rview, bound) in [
-                (&c, &a, a.view, &b.domain),
-                (&c, &b, b.view, &a.domain),
-                (&a, &b, neg_b, &c.domain),
+                (&c, &a, a.view, &b),
+                (&c, &b, b.view, &a),
+                (&a, &b, neg_b, &c),
             ] {
-                if !s.free(left.id)
-                    || !s.free(right.id)
-                    || (!bound.bounded_below() && !bound.bounded_above() && bound.allows(p, zero()))
-                {
+                if !s.free(left.id) || !s.free(right.id) {
                     continue;
                 }
                 let x = (left.root, left.view);
@@ -193,10 +230,12 @@ impl Projection {
                         reflected: rev != f.reflected,
                         offset: relative.offset,
                     };
-                    differences
-                        .entry((r, t, relative.reflected))
-                        .or_default()
-                        .intersect_image(p, move_by, bound);
+                    let d = differences.entry((r, t, relative.reflected)).or_default();
+                    if s.free(bound.id) {
+                        d.sources.push((bound.root, move_by.compose(p, bound.view)));
+                    } else {
+                        d.fixed.intersect_image(p, move_by, &bound.domain);
+                    }
                 }
             }
         }
@@ -204,9 +243,6 @@ impl Projection {
             return;
         }
         for i in 0..products.len() {
-            if products[i].shifted.is_some() {
-                continue;
-            }
             let [x, y, z] = products[i].ports;
             if !s.free(z) {
                 continue;
@@ -218,9 +254,17 @@ impl Projection {
                 }
                 let (t, g) = self.forest.find(p, a);
                 for reflected in [false, true] {
-                    let Some(d) = differences.get(&(r, t, reflected)) else {
+                    let Some(d) = differences.get_mut(&(r, t, reflected)) else {
                         continue;
                     };
+                    if d.sources.len() > 1 {
+                        let root = s.heap.len() + intersections.len();
+                        intersections.push(Intersection {
+                            root,
+                            sources: std::mem::take(&mut d.sources),
+                        });
+                        d.sources.push((root, View::translation(zero())));
+                    }
                     // At r = σ*s the output f(r) is h(g(s)), with
                     // h = f ∘ σ ∘ g⁻¹. Away from equality the difference
                     // is transported by the sign of f alone.
@@ -230,19 +274,17 @@ impl Projection {
                     };
                     let inv = g.inverse(p);
                     let h = f.compose(p, sign).compose(p, inv);
-                    let mut out = Domain::default();
-                    out.intersect_image(
-                        p,
-                        View {
-                            reflected: f.reflected,
-                            offset: h.offset,
-                        },
-                        d,
-                    );
+                    let transform = View {
+                        reflected: f.reflected,
+                        offset: h.offset,
+                    };
+                    let mut extra = Box::<Restrictions>::default();
+                    extra.fixed.intersect_image(p, transform, &d.fixed);
+                    extra.include_sources(p, transform, d);
                     products.push(Product {
                         ports: [a, b, z],
-                        shifted: Some((h.reflected, Box::new(out))),
-                        common: None,
+                        shifted: Some(h.reflected),
+                        extra: Some(extra),
                     });
                 }
                 if x == y {
@@ -274,10 +316,22 @@ impl Projection {
                     reflected: sign != orientation,
                     offset: zero(),
                 };
-                products[j]
-                    .common
-                    .get_or_insert_with(Default::default)
-                    .intersect_image(p, change, &d);
+                let (old, new) = products.split_at_mut(i);
+                let shared = old[j].extra.get_or_insert_with(Default::default);
+                shared.fixed.intersect_image(p, change, &d);
+                let other = &new[0];
+                if let Some(extra) = &other.extra {
+                    shared.include_sources(p, change, extra);
+                }
+                let id = other.ports[2];
+                if other.shifted.is_none() && s.free(id) {
+                    let (root, view) = self.forest.find(p, id);
+                    // If the output is one of the factors, shift_target
+                    // already supplied a fixed value in its place.
+                    if root != x.root && root != y.root {
+                        shared.sources.push((root, change.compose(p, view)));
+                    }
+                }
             }
         }
     }
@@ -297,32 +351,31 @@ impl Projection {
             .map(|e| Product {
                 ports: e.ports,
                 shifted: None,
-                common: None,
+                extra: None,
             })
             .collect();
         for (id, d) in bounds {
             self.roots.entry(id).or_insert(d);
         }
-        if !products.is_empty() {
-            if let Some(choice) = self.propagate(s, p, &products, &[], &[])? {
-                return Ok(Some(choice));
-            }
-        }
         let guards = Comparison::collect(s);
-        if !products.is_empty() && !guards.is_empty() {
-            let original = products.len();
-            self.comparison_products(s, p, &mut products, &guards, &[]);
-            if products.len() != original {
-                if let Some(choice) = self.propagate(s, p, &products, &[], &[])? {
-                    return Ok(Some(choice));
-                }
-            }
+        let mut intersections = Vec::new();
+        // A sum with a known port is already represented by the forest.
+        // Keep the original equations for the separate region pass.
+        let sums: Vec<_> = equations
+            .iter()
+            .copied()
+            .filter(|e| e.op != Op::Mul && Forest::edge(s, p, *e).is_none())
+            .collect();
+        if !products.is_empty()
+            && (!guards.is_empty() || !sums.is_empty())
+            && products.iter().any(|e| s.free(e.ports[2]))
+        {
+            self.comparison_products(s, p, &mut products, &guards, &sums, &mut intersections);
         }
-        if !products.is_empty() {
-            self.comparison_products(s, p, &mut products, &[], equations);
+        if products.len() > 1 {
             self.share_products(s, p, &mut products);
         }
-        if let Some(choice) = self.propagate(s, p, &products, equations, &guards)? {
+        if let Some(choice) = self.propagate(s, p, &products, &sums, &guards, &intersections)? {
             return Ok(Some(choice));
         }
         self.additive_choice(s, p, equations, &guards)
@@ -335,32 +388,44 @@ impl Projection {
         products: &[Product],
         equations: &[Equation],
         guards: &[Comparison<'_>],
+        intersections: &[Intersection],
     ) -> Result<Option<(Id, Candidates)>, ()> {
         let rules: Vec<_> = products
             .iter()
-            .map(Transfer::Inverse)
-            .chain(equations.iter().map(Transfer::Equation))
+            .map(Transfer::Product)
+            .chain(equations.iter().map(Transfer::Sum))
             .chain(guards.iter().map(Transfer::Order))
+            .chain(intersections.iter().map(Transfer::Intersect))
             .collect();
-        let mut queue = Incidence::new(rules.iter(), |e| e.ports(), |id| self.forest.find(p, id).0);
+        let mut queue = Incidence::new(&rules, |e| e.ports(), |id| self.forest.find(p, id).0);
         let mut candidates = std::collections::BTreeSet::new();
-        // Only the forward pass can grow an endpoint by repeatedly
-        // multiplying inferred values. Preserve all original bounds.
-        let limit = (!equations.is_empty() || !guards.is_empty()).then(|| {
-            let values =
-                s.heap
-                    .iter()
-                    .filter_map(|t| if let Term::Num(n) = t { Some(*n) } else { None });
-            Domain::limb_limit(p, values, self.roots.values())
-        });
+        // A cycle can narrow a very wide interval one unit at a time.
+        // Limit extra numerical notifications per root by the initial
+        // integer size, independent of the width of the search space.
+        // Exhaustion never removes a value or suppresses a new sign.
+        let values = s
+            .heap
+            .iter()
+            .filter_map(|t| if let Term::Num(n) = t { Some(*n) } else { None });
+        let limit = Domain::limb_limit(p, values, self.roots.values());
+        let mut remaining = BTreeMap::new();
         let mut hints = Vec::with_capacity(3);
-        while let Some(rule) = queue.todo.pop() {
+        while let Some(rule) = queue.pop() {
             let mut record = |a: &Operand, hint: Domain| {
                 if s.free(a.id) {
-                    hints.push((a.id, a.root, a.view, hint));
+                    hints.push((Some(a.id), a.root, a.view, hint));
                 }
             };
             match rule {
+                Transfer::Intersect(group) => {
+                    let mut current = Domain::default();
+                    for &(id, view) in &group.sources {
+                        if let Some(domain) = self.roots.get(&id) {
+                            current.intersect_image(p, view, domain);
+                        }
+                    }
+                    hints.push((None, group.root, View::translation(zero()), current));
+                }
                 Transfer::Order(g) => {
                     let [Some(a), Some(b)] = g.ports.map(|id| self.operand(s, p, id)) else {
                         continue;
@@ -369,7 +434,7 @@ impl Projection {
                     record(&a, left);
                     record(&b, right);
                 }
-                Transfer::Equation(eq) => {
+                Transfer::Sum(eq) => {
                     let mut ids = eq.ports;
                     if eq.op == Op::Sub {
                         ids.swap(0, 2);
@@ -377,26 +442,33 @@ impl Projection {
                     let [Some(a), Some(b), Some(z)] = ids.map(|id| self.operand(s, p, id)) else {
                         continue;
                     };
-                    if eq.op == Op::Mul {
-                        let relative = (a.root == b.root).then(|| {
-                            let inv = a.view.inverse(p);
-                            b.view.compose(p, inv)
-                        });
-                        record(&z, Domain::product(p, &a.domain, &b.domain, relative));
-                    } else {
-                        let [left, right, out] =
-                            Domain::addition(p, &a.domain, &b.domain, &z.domain);
-                        record(&a, left);
-                        record(&b, right);
-                        record(&z, out);
-                    }
+                    let [left, right, out] = Domain::addition(p, &a.domain, &b.domain, &z.domain);
+                    record(&a, left);
+                    record(&b, right);
+                    record(&z, out);
                 }
-                Transfer::Inverse(e) => {
+                Transfer::Product(e) => {
                     let Some((x, y, out)) = e.read(self, s, p) else {
                         continue;
                     };
                     if out.empty(p) {
                         return Err(());
+                    }
+                    if e.shifted.is_none() && s.free(e.ports[2]) {
+                        let z = self.operand(s, p, e.ports[2]).unwrap();
+                        // Invert a terminal quadratic directly. Forming
+                        // its image first can enumerate impossible values
+                        // only to solve each for the same input again.
+                        if z.root != x.root
+                            && z.root != y.root
+                            && (x.root != y.root || queue.shared(z.root))
+                        {
+                            let relative = (x.root == y.root).then(|| {
+                                let inv = x.view.inverse(p);
+                                y.view.compose(p, inv)
+                            });
+                            record(&z, Domain::product(p, &x.domain, &y.domain, relative));
+                        }
                     }
                     for (a, b) in [(&x, &y), (&y, &x)] {
                         if !s.free(a.id) {
@@ -427,20 +499,31 @@ impl Projection {
                 }
             }
             for (id, root, view, mut hint) in hints.drain(..) {
-                if let Some(n) = limit {
-                    hint.limit(p, n);
-                }
                 let d = self.roots.entry(root).or_default();
                 let before = d.progress(p);
-                let inv = view.inverse(p);
-                d.intersect_image(p, inv, &hint);
+                let extent = d.extent();
+                if let Some(slot) = id {
+                    debug_assert!(slot < s.heap.len() && root < s.heap.len());
+                    hint.limit(p, limit);
+                    let inv = view.inverse(p);
+                    d.intersect_image(p, inv, &hint);
+                    candidates.insert(slot);
+                } else {
+                    debug_assert!(root >= s.heap.len());
+                    *d = hint;
+                }
                 if d.empty(p) {
                     return Err(());
                 }
                 if before != d.progress(p) {
                     queue.wake(root);
+                } else if extent != d.extent() {
+                    let credit = remaining.entry(root).or_insert(limit);
+                    if *credit != 0 {
+                        *credit -= 1;
+                        queue.wake(root);
+                    }
                 }
-                candidates.insert(id);
             }
         }
         let mut best = None;

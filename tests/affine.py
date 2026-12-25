@@ -179,6 +179,29 @@ with tempfile.TemporaryDirectory() as tmp:
                                  if x and product_value%x == 0))
         check(src, expected)
         check(src, expected, "--draw-answers")
+    # Only the scaled comparison supplies the upper bound on xy - x.
+    # Its new endpoint must reach the shifted product even across a swap.
+    for factors in ("x y", "y x"):
+        src = f"p : int -> int -> type = x y => lt x (int_mul x y) & " \
+              f"lt (int_mul 2 (sub (int_mul {factors}) x)) 10. %query all p _ _."
+        expected = answers("p", ((x, y) for x in range(-4, 5) for y in range(-3, 6)
+                                 if 0 < x*(y-1) < 5))
+        check(src, expected)
+        check(src, expected, "--draw-answers")
+    # Tightening one positive endpoint can make another window finite
+    # without changing either sign. The two product bounds force y <= 3.
+    # Substituting y = 2 gives a nonintegral x.
+    c, h = 10**6+1, 100007
+    guards = ["lt 1 y", f"lt (int_mul 2 (sub (int_mul x y) x)) {8*c+1}",
+              f"not (ne (int_mul x (int_add y {h})) {2*c*(h+3)})"]
+    for order in (guards, guards[::-1]):
+        src = "p : int -> int -> type = x y => " + " & ".join(order) + ". %query all p _ _."
+        check(src, [f"p {2*c} 3"])
+        check(src, [f"p {2*c} 3"], "--draw-answers")
+    # Both comparisons consume the same square.
+    check("p : int -> type = x => lt (sub (int_mul x x) x) 5 & "
+          "lt (-100) (int_add (int_mul x x) x). %query all p _.",
+          answers("p", ((x,) for x in range(-1, 3))))
     # With both factors on one affine root, their two zeros can be
     # arbitrarily far apart. A repeated root contributes one branch.
     for k, target, roots in ((2**270+1, 0, (0, 2**270+1)), (7, 12, (3, 4)),

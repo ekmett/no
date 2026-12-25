@@ -1301,33 +1301,56 @@ struct Permutation {
 }
 
 // Preserve original equation ports even when several readers listen
-// on the same affine root. Callers wake a slot only on one-way progress.
+// on the same affine root.
 struct Incidence<'a, E> {
-    todo: Vec<&'a E>,
-    readers: std::collections::HashMap<Id, Vec<&'a E>>,
+    rules: &'a [E],
+    todo: Vec<usize>,
+    pending: Vec<bool>,
+    readers: std::collections::HashMap<Id, Vec<usize>>,
 }
 
 impl<'a, E> Incidence<'a, E> {
-    fn new(
-        equations: impl Iterator<Item = &'a E>,
-        ports: impl Fn(&E) -> &[Id],
+    fn new<I: IntoIterator<Item = Id>>(
+        rules: &'a [E],
+        ports: impl Fn(&'a E) -> I,
         mut slot: impl FnMut(Id) -> Id,
     ) -> Self {
-        let mut queue = Self {
-            todo: vec![],
-            readers: Default::default(),
-        };
-        for e in equations {
-            for &id in ports(e) {
-                queue.readers.entry(slot(id)).or_default().push(e);
+        let mut readers = std::collections::HashMap::<Id, Vec<usize>>::new();
+        for (i, e) in rules.iter().enumerate() {
+            for id in ports(e) {
+                let ids = readers.entry(slot(id)).or_default();
+                if ids.last() != Some(&i) {
+                    ids.push(i);
+                }
             }
-            queue.todo.push(e);
         }
-        queue
+        Self {
+            rules,
+            readers,
+            todo: (0..rules.len()).collect(),
+            pending: vec![true; rules.len()],
+        }
     }
 
+    fn pop(&mut self) -> Option<&'a E> {
+        let i = self.todo.pop()?;
+        self.pending[i] = false;
+        Some(&self.rules[i])
+    }
+
+    fn shared(&self, id: Id) -> bool {
+        self.readers[&id].len() > 1
+    }
+
+    // Several ports can tighten together. Keep a single pending visit
+    // per rule, always reading its latest domains when popped.
     fn wake(&mut self, id: Id) {
-        self.todo.extend_from_slice(&self.readers[&id]);
+        for &i in &self.readers[&id] {
+            if !self.pending[i] {
+                self.todo.push(i);
+                self.pending[i] = true;
+            }
+        }
     }
 }
 
@@ -1653,8 +1676,8 @@ impl State {
             self.delayed.clear();
             Step::Done
         } else {
-            // Keep every prior decoder choice, extending only paths
-            // that used to suspend for lack of a finite window.
+            // Try joint propagation only if the direct and affine
+            // choices above left the branch without a finite window.
             match projection
                 .and_then(|joined| joined.arithmetic_choice(self, p, c.bounds, &c.equations))
             {

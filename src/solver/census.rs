@@ -157,8 +157,8 @@ impl Extent {
     // through a shared input. Each endpoint becomes known at most once,
     // so the worklist visits only linearly many incident equations.
     fn propagate(all: &mut [Self], equations: &[Equation]) {
-        let mut queue = Incidence::new(equations.iter(), |e| &e.ports, |id| id);
-        while let Some(&e) = queue.todo.pop() {
+        let mut queue = Incidence::new(equations, |e| e.ports, |id| id);
+        while let Some(&e) = queue.pop() {
             let previous = e.ports.map(|id| all[id]);
             Self::transfer(all, e);
             for (id, old) in e.ports.into_iter().zip(previous) {

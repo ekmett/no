@@ -111,8 +111,11 @@ impl Domain {
         found.map(Some).ok_or(())
     }
 
-    // Retain every tightening, but wake other equations only when
-    // evidence of an endpoint, a sign or a nonzero value first appears.
+    pub(super) fn extent(&self) -> (Option<Word>, Option<Word>, usize) {
+        (self.low, self.high, self.excluded.len())
+    }
+
+    // Each of these facts can become known only once.
     pub(super) fn progress(&self, p: &Pool) -> [bool; 5] {
         [
             self.bounded_below(),

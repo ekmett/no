@@ -345,31 +345,59 @@ with tempfile.TemporaryDirectory() as directory:
         return f"({x})" if x<0 else str(x)
     expected=Counter(f"p {arg(x+1)} {arg(x*y)}"
                      for x in (-2,-1,1,2) for y in range(-3,4) if abs(x*y)<4)
+    def replay_inputs(problem, weight, seed):
+        weights = ("--weight", weight)
+        options = ("--seed", seed, *weights)
+        paths = run(problem, "--draw", *options)
+        assert paths == run(problem, "--draw", "--cold", *options)
+        single = problem.replace("query all", "query")
+        recovered, mass = Counter(), Counter()
+        certificate = Path(directory) / "factor.proof"
+        for bits, left, right, key in map(bounded, paths):
+            claim, inputs = run(single, "--range", "--bits", bits, "--proof", *weights)
+            certificate.write_text(f"{claim}\n{inputs}\n")
+            run(single, "--verify-proof", certificate)
+            x, y = map(int, inputs.removeprefix("%inputs ").removesuffix(".").split())
+            recovered[key, x, y] += 1
+            mass[key] += right-left
+        _, groups, _ = classes(problem, *options)
+        counts = Counter(key for key, _, _ in recovered.elements())
+        assert groups == {key: (count, mass[key]) for key, count in counts.items()}
+        return recovered
+
     # A fixed nonzero product bounds both hidden factors. Replaying
     # each address must recover the original input before translation.
     origin = 2**270 + 3
     product = (f"shift : int = int_add {origin-3} 3. p : int -> type. neg : p -6. pos : p 4. "
                "%query all p (int_mul (sub X shift) Y).")
-    weights = ("--weight", "neg=3")
-    options = ("--seed", "13", *weights)
-    paths = run(product, "--draw", *options)
-    assert paths == run(product, "--draw", "--cold", *options)
-    single = product.replace("query all", "query")
-    recovered, mass = Counter(), Counter()
-    certificate = Path(directory) / "factor.proof"
-    for bits, left, right, key in map(bounded, paths):
-        claim, inputs = run(single, "--range", "--bits", bits, "--proof", *weights)
-        certificate.write_text(f"{claim}\n{inputs}\n")
-        run(single, "--verify-proof", certificate)
-        x, y = map(int, inputs.removeprefix("%inputs ").removesuffix(".").split())
-        recovered[key, x-origin, y] += 1
-        mass[key] += right-left
-    assert recovered == Counter((f"p {arg(x*y)}", x, y)
-                                for x in range(-6, 7) for y in range(-6, 7) if x*y in (-6, 4))
-    _, groups, _ = classes(product, *options)
-    counts = Counter(key for key, _, _ in recovered.elements())
-    assert groups == {key: (count, mass[key]) for key, count in counts.items()}
+    assert replay_inputs(product, "neg=3", "13") == Counter(
+        (f"p {arg(x*y)}", x+origin, y)
+        for x in range(-6, 7) for y in range(-6, 7) if x*y in (-6, 4))
     assert "unresolved" in run(product.replace("pos : p 4", "pos : p 0"), "--draw-answers", error=True)
+
+    # Two live descriptions bound xy-x and the guard excludes zero.
+    # The larger sibling reuses the local intersection's address for
+    # an actual goal after the decoder restores the clause checkpoint.
+    branches = """p : int -> int -> type.
+near : pi (0 x y : int).
+  ne (int_mul x y) x ->
+  lt -2 (int_mul 3 (sub (int_mul x y) x)) ->
+  lt (int_mul 2 (sub (int_mul x y) (int_add x 0))) 10 ->
+  p x y.
+later : pi (0 x y : int).
+  lt (int_add (int_mul x x) (int_mul y y)) 5 ->
+  lt (int_add (int_mul (int_add x 1) (int_add x 1))
+              (int_mul (sub y 1) (sub y 1))) 4 ->
+  p x y.
+%query all p (int_add A 2) (sub 3 B)."""
+    near_pairs = [(x, y) for x in range(-4, 5) for y in range(-3, 6) if 0 < x*(y-1) < 5]
+    later_pairs = [(x, y) for x in range(-2, 3) for y in range(-2, 3)
+              if x*x + y*y < 5 and (x+1)**2 + (y-1)**2 < 4]
+    assert replay_inputs(branches, "near=3", "17") == Counter(
+        (f"p {arg(x)} {arg(y)}", x-2, 3-y) for x, y in near_pairs + later_pairs)
+    unbounded = branches.replace("ne (int_mul x y) x ->", "")
+    assert "unresolved" in run(unbounded, "--draw-answers", error=True)
+
     # Both factors are translated. The sparse choice belongs to the
     # original x coordinate, so its numeric weight travels with it.
     h = 2**270 + 1

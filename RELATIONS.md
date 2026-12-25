@@ -1008,16 +1008,18 @@ both factors have absolute value at most 6. Search recovers eight ordered
 pairs and `--draw-answers` gives one key. Changing 6 to 0 leaves infinitely
 many pairs. Search reports an unresolved branch.
 
-When ordinary choices and affine refinement leave no finite window,
-the [solver](src/affine/products.rs) tries inverse bounds on the pending products.
+When direct and affine choices leave no finite window, the
+[solver](src/affine/products.rs) puts products, sums, differences and
+comparisons on one worklist. A change wakes only the rules that read
+that representative. A queued rule reads the latest bounds once, even
+if several of its operands changed.
+
 For a positive divisor, the upper quotient uses its smallest possible
 value when the numerator is nonnegative and its largest otherwise.
 Negating the numerator gives the lower bound. A negative divisor reverses
 the endpoint roles. The [integer laws](formal/ScalarBounds.lean) justify
 these bounds without a width assumption. A wide intermediate can pass
-bounds to a narrower input. The solver wakes incident products when
-an endpoint, sign or zero exclusion first becomes known. This ensures
-termination of propagation even on a cycle.
+bounds to a narrower input.
 
 When the factors share a representative, write `y = ±(x-u)`. Then
 `x*y = z` holds exactly when `(2*x-u)² = u² ± 4*z`. A fixed product
@@ -1048,9 +1050,8 @@ in the original coordinate. The window limit applies to their total
 size. A rank selects its run by cumulative count, then adds the
 offset within that run.
 
-When those choices are exhausted, an
-[interval pass](src/integer_domain/arithmetic.rs) combines sums,
-differences, products and order comparisons. For `X² + Y² < 10`,
+The same [interval rules](src/integer_domain/arithmetic.rs) work in
+both directions. For `X² + Y² < 10`,
 each square has lower bound zero. The sum then gives each square
 upper bound 9. Search recovers 29 ordered pairs, or seven keys if
 only the sum is displayed. The [extremum law](formal/AffineView.lean)
@@ -1059,18 +1060,29 @@ Two products with the same [roots and zeros](formal/ProductBounds.lean)
 share their bounds up to sign, even when their operands occur in
 opposite orders.
 
-Each representative wakes its incident equations when an endpoint,
-sign or zero exclusion first becomes known. Narrower endpoints are
-retained without requiring propagation to a numerical fixed point.
-To bound growth along repeated squarings, the forward pass discards
-an inferred endpoint wider than twice the largest initial magnitude
-in limbs, allowing at least a pair of inline words. Original bounds
-remain exact. Missing information can leave the branch unresolved.
+For example, `x < xy` gives a lower bound on `x(y−1)`. The upper bound
+from `2(xy−x) < 10` arrives when division restricts the difference.
+The shifted product reads this restriction directly. Several descriptions
+of one difference can share a local intersection. Only original slots
+can supply choices or appear in a witness.
 
-All choices use original coordinates. Existing decoder choices retain
-their order, and the original equations and guards still check each
-assignment. A missing or excessively wide window can still leave a
-branch unresolved.
+New endpoints, signs and zero exclusions always wake their readers.
+For further numerical changes each representative gets up to `L` extra
+notifications per invocation. Here `L` is twice the largest initial
+heap numeral or endpoint size in 32-bit limbs, counting an inline word
+as eight limbs. The same limit caps the size of inferred endpoints.
+This bounds work on cycles that shrink by one unit at a time. The
+original equations check each assignment. A branch without a usable
+window can still return `unresolved`.
+
+Tighter bounds can change the first answer, path probabilities and
+the meaning of a bit address across releases. With `xy = 300` and
+`y² + z² < 6`, the initial choice shrank from 600 values of `x` to four
+values of `y`, removing 596 failed leaves and keeping all 16 answers.
+Exhaustive DFS took 1,216 µs before and 109 µs after. For the two
+inequalities on `xy−x` above it rose from 156 to 216 µs. These are
+medians of nine release runs against `8338778` on an i9-12900K,
+with parsing and LF replay excluded.
 
 ### Collecting signed coefficients
 
