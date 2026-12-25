@@ -20,6 +20,32 @@ cat law.no solution.no >> replay.no
 no replay.no
 ```
 
+## Checked list constraints
+
+`%use constraints.` supplies ordinary LF constructors. With specialization
+enabled, a known list spine can suspend as one `allDifferent` or
+`permutation` goal. The selector starts at the checked declaration and
+follows its premise families through the projected library clauses. An
+extra user clause for any reachable family disables that plan. An
+unrelated declaration with the same spelling in another signature
+selects no plan.
+
+For a closed spine `Xs`, `permutation N Xs` requires `N = length Xs`,
+every element in `1..N` and pairwise distinct entries. `allDifferent Xs`
+requires distinct natural numbers and gives no upper bound. Both tests
+reject aliases of the same free cell and exclude occupied values from
+the other cells. Open lists still use the generating LF clauses. When
+propagation stalls without a finite choice, unfolding exposes scalar
+guards again.
+
+For a successful row the solver runs the original constructors on the
+assigned arguments. The proof contains ordinary premises such as
+`apartCons` and `domainCons`. The independent checker receives no
+propagation rule. Use `--no-jit` to search directly with the constructors.
+The two paths may differ in first answer and branch order, as in the
+scalar example below. The `--jit-proof` equivalence maps apply to
+transparent arithmetic families.
+
 ## What gets checked
 
 1. [Lowering](src/jit.rs) builds an ordinary search clause from the body

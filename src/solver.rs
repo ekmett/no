@@ -20,8 +20,8 @@ mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
 use crate::frontend::{
-    builtin, Argument, Clause, Element, FieldConstraint, HeadIndex, Id, ListIndex, Program, Query,
-    Term,
+    builtin, Aggregate, Argument, Clause, Element, FieldConstraint, HeadIndex, Id, ListIndex,
+    Program, Query, Term,
 };
 use crate::lf::{Decision, Kernel};
 use crate::number::{one, zero, Pool, Word};
@@ -553,25 +553,41 @@ impl State {
         self.goals.push(Goal::Equal(a[1], out));
         Step::Done
     }
-    fn aggregate(&mut self, args: &[Id], permutation: bool, p: &mut Pool) -> Step {
-        let idx = if permutation { 1 } else { 0 };
-        let cells = match self.list(args[idx]) {
-            List::Invalid => return Step::Fail,
-            List::Open => return Step::Wait,
+    // A checked aggregate is a propagator only. Leave open spines and
+    // non-scalar arguments to ordinary clauses, which may generate them.
+    // On success enter the same clauses with the original caller fields:
+    // the inductive evidence is still required, even for a ground row.
+    fn aggregate(&mut self, args: &[Id], checked: bool, p: &mut Pool) -> Option<Step> {
+        let (&xs, size) = args.split_last()?;
+        let cells = match self.list(xs) {
             List::Ready(xs) => xs,
+            _ if checked => return None,
+            List::Invalid => return Some(Step::Fail),
+            List::Open => return Some(Step::Wait),
         };
-        if permutation {
+        if checked
+            && size
+                .iter()
+                .chain(&cells)
+                .any(|&x| !self.free(x) && self.num(x, p).is_none())
+        {
+            return None;
+        }
+        if let &[id] = size {
             let n = Word::small(cells.len());
-            if let Some(size) = self.num(args[0], p) {
+            if let Some(size) = self.num(id, p) {
                 if !size.same(n) {
-                    return Step::Fail;
+                    return Some(Step::Fail);
                 }
             } else {
-                self.assign(args[0], n);
-                return Step::Wait;
+                self.assign(id, n);
+                return Some(Step::Wait);
             }
         }
-        self.cells(&cells, permutation, p)
+        match self.cells(&cells, !size.is_empty(), p) {
+            Step::Done if checked => None,
+            step => Some(step),
+        }
     }
     fn cells(&self, cells: &[Id], permutation: bool, p: &mut Pool) -> Step {
         let mut seen = Vec::new();
@@ -659,8 +675,7 @@ impl State {
                 self.assign(a[2], r);
                 Some(Step::Done)
             }
-            (builtin::ALL_DISTINCT, 1) => Some(self.aggregate(a, false, p)),
-            (builtin::PERMUTATION, 2) => Some(self.aggregate(a, true, p)),
+            (builtin::ALL_DISTINCT, 1) | (builtin::PERMUTATION, 2) => self.aggregate(a, false, p),
             (builtin::COLUMN, 2) => Some(self.transpose(a, 0)),
             (builtin::BOXES, 3) => {
                 let Some(b) = self.index(a[0], p) else {
@@ -845,6 +860,11 @@ impl State {
         if program.fused(&name, args.len()) {
             return self.cells(&args, true, p);
         }
+        if self.plans.is_none() && program.aggregate(&name, args.len()).is_some() {
+            if let Some(step) = self.aggregate(&args, true, p) {
+                return step;
+            }
+        }
         if let Some(out) = self.primitive(&name, &args, p) {
             return out;
         }
@@ -857,6 +877,16 @@ impl State {
                 }
             }
         }
+        self.clauses(id, program, name, args, decoded)
+    }
+    fn clauses(
+        &mut self,
+        id: Id,
+        program: &Program,
+        name: String,
+        args: Vec<Id>,
+        decoded: bool,
+    ) -> Step {
         let mut found = false;
         let mut alternatives = Vec::new();
         for (rule, clause) in program.clauses.iter().enumerate() {
@@ -1404,6 +1434,7 @@ impl Exclusions {
 enum Cells<'a> {
     Permutation(Id),
     Distinct,
+    NaturalDistinct,
     Deferred(&'a mut Vec<Exclusions>),
 }
 
@@ -1558,6 +1589,10 @@ impl Constraints {
                     d.upper(p, Word::small(xs.len()));
                     d.exclude(&used);
                 }
+                Cells::NaturalDistinct => {
+                    d.lower(p, zero());
+                    d.exclude(&used);
+                }
                 Cells::Distinct => d.exclude(&used),
                 Cells::Deferred(_) => (),
             }
@@ -1645,19 +1680,23 @@ impl Constraints {
                     }
                 }
                 ("$cells", xs) => constraints.cells(s, p, xs, Cells::Permutation(i)),
-                (builtin::ALL_DISTINCT, &[xs]) | (builtin::PERMUTATION, &[_, xs]) => {
-                    if let List::Ready(cells) = s.list(xs) {
-                        let kind = if op == builtin::PERMUTATION {
-                            Cells::Permutation(i)
-                        } else if matches!(mode, Collection::Cached) {
+                _ => {
+                    let kind = match (op, a.len()) {
+                        (builtin::PERMUTATION, 2) => Cells::Permutation(i),
+                        (builtin::ALL_DISTINCT, 1) if matches!(mode, Collection::Cached) => {
                             Cells::Deferred(&mut distinct)
-                        } else {
-                            Cells::Distinct
-                        };
+                        }
+                        (builtin::ALL_DISTINCT, 1) => Cells::Distinct,
+                        _ => match prog.aggregate(name, a.len()) {
+                            Some(Aggregate::Permutation) => Cells::Permutation(i),
+                            Some(Aggregate::AllDifferent) => Cells::NaturalDistinct,
+                            None => continue,
+                        },
+                    };
+                    if let List::Ready(cells) = s.list(*a.last().unwrap()) {
                         constraints.cells(s, p, &cells, kind);
                     }
                 }
-                _ => (),
             }
         }
         // An all_distinct may precede the permutation that bounds its cells.
@@ -1913,6 +1952,22 @@ impl State {
             match (step, alternate) {
                 (Step::Wait, Some((id, w))) => {
                     Step::Enumerate(id, Candidates::Offsets(w.base, w.offsets()), None)
+                }
+                // No finite choice. Unfold a checked constraint so a
+                // suspended aggregate cannot hide scalar consequences.
+                // Recursive premises then see a strictly shorter spine.
+                (Step::Wait, None) if !prog.aggregates.is_empty() => {
+                    for (pos, &job) in self.delayed.iter().enumerate() {
+                        let Goal::Run(i) = job else { continue };
+                        let Term::Call(name, args) = &self.heap[self.get(i)] else {
+                            continue;
+                        };
+                        if prog.aggregate(name, args.len()).is_some() {
+                            self.delayed.remove(pos);
+                            return self.clauses(i, prog, name.clone(), args.clone(), decoded);
+                        }
+                    }
+                    Step::Wait
                 }
                 (step, _) => step,
             }

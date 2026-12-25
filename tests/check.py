@@ -432,6 +432,46 @@ assert sorted(fused) == sorted(scalar) == [
     "r 1 2 3 4", "r 2 1 3 4", "r 3 1 2 4", "r 3 2 1 4"]
 for flags, answers in [((), fused), (("--no-jit",), scalar)]:
     assert run(choices.replace("%query all", "%query"), *flags) == answers[:1]
+# A checked aggregate may prune branches. It must still use all caller
+# premises and build the original inductive proof at a surviving leaf.
+globals_lib = """%use constraints.
+guarded : nat -> nat -> nat -> type.
+admit : allDifferent [A,B,C] -o lt B A -o inDomain 1 3 [A,B,C] -o guarded A B C.
+conflict : nat -> nat -> type.
+crossed : allDifferent [A,B] -o lt A B -o lt B A -o conflict A B.
+"""
+queries = """%query all guarded _ _ _.
+%query all permutation _ [1,_,3].
+%query all permutation 2 [1|_].
+%query all conflict _ _.
+"""
+expected = ["guarded 2 1 3", "guarded 3 1 2", "guarded 3 2 1",
+            "permutation 3 [1, 2, 3]", "permutation 2 [1, 2]", "no_answer"]
+assert run(globals_lib + queries) == run(globals_lib + queries, "--no-jit") == expected
+query = "%query guarded 3 1 _. %query permutation 3 [_,2,1]."
+claims = run(globals_lib + query, "--proof")
+assert claims == run(globals_lib + query, "--no-jit", "--proof")
+assert run(globals_lib + "\n".join(claims))[-2:] == ["ok %check", "ok %check"]
+# Repeated free wires and occupied values fail before expanding a proof.
+assert run("%use constraints. %query allDifferent [0,1,A,2,3,A]. "
+           "%query permutation 5 [1,2,_,4,4].", "--steps", "20") == ["no_answer"]*2
+# The hidden 4 propagates to a second list. All assignments survive
+# independently of which variable branches first.
+overlap = """%use constraints.
+pick : nat -> nat -> nat -> nat -> nat -> type.
+choose : permutation 4 [A,B,C,D] -o ne A 4 -o ne B 4 -o ne C 4 -o
+  inDomain 2 4 [E] -o allDifferent [D,E] -o ne E B -o pick A B C D E.
+%query all pick _ _ _ _ _.
+"""
+assert sorted(run(overlap)) == sorted(run(overlap, "--no-jit")) == sorted(
+    f"pick {a} {b} {c} 4 {e}" for a,b,c in itertools.permutations((1,2,3))
+    for e in (2,3) if b != e)
+# Extending a helper invalidates pruning in both transitive callers.
+extension = "%use constraints. extra : apart 1 [1]. %query permutation 2 [1,1]."
+assert run(extension) == run(extension, "--no-jit") == ["permutation 2 [1, 1]"]
+shadow = "%use lists. permutation : nat -> list nat -> type. custom : permutation 2 [7,7]."
+assert run(shadow + "%query permutation 2 [7,7].", "--proof") == [
+    "%check custom : (permutation 2 [7, 7])."]
 ls = source("list-sudoku")
 solved, = run(ls)
 assert solved.startswith("sudoku ")

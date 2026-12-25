@@ -297,12 +297,28 @@ pub struct Query {
     pub(crate) scope: Scope,
     computed: computed::Operands,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Aggregate {
+    AllDifferent,
+    Permutation,
+}
+
+impl Aggregate {
+    pub fn signature(self) -> (&'static str, usize) {
+        match self {
+            Self::AllDifferent => ("allDifferent", 1),
+            Self::Permutation => ("permutation", 2),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Program {
     pub scope: Scope,
     signatures: applications::Signatures,
     pub candidates: Vec<Candidate>,
     pub permutations: HashMap<String, usize>,
+    pub aggregates: Vec<Aggregate>,
     // Half-open range projected by this entry's checked bundle.
     // Imported and user-supplied clauses never enter this range.
     pub constraint_clauses: std::ops::Range<usize>,
@@ -676,6 +692,13 @@ impl Frame<'_> {
     }
 }
 impl Program {
+    pub fn aggregate(&self, name: &str, arity: usize) -> Option<Aggregate> {
+        self.aggregates
+            .iter()
+            .copied()
+            .find(|op| op.signature() == (name, arity))
+    }
+
     pub fn fused(&self, name: &str, n: usize) -> bool {
         self.permutations.get(name) == Some(&n)
     }

@@ -1,9 +1,9 @@
-//! Runtime specialization of transparent arithmetic families. The generic
-//! clause and the LF definition survive compilation. Only search dispatch
-//! changes. The kernel knows lt, ne and &, but no permutation primitive.
+//! Specialize checked list constraints and transparent arithmetic families.
+//! Generic clauses and LF definitions survive compilation. Only search
+//! dispatch changes. The kernel knows lt, ne and &, but no permutation primitive.
 use crate::frontend::{
-    builtin, negated_conjunction, Arithmetic, Candidate, Clause, DecisionPart, Id, Operand,
-    Program, Term, Tree,
+    builtin, negated_conjunction, Aggregate, Argument, Arithmetic, Candidate, Clause, DecisionPart,
+    Id, Operand, Program, Term, Tree,
 };
 use crate::lf::{Kernel, Node, INT, NAT, TYPE};
 use crate::number::Word;
@@ -342,7 +342,54 @@ fn law(c: &Clause, tree: &[Tree], order: &[usize]) -> String {
     format!("%check ({} => <h => {}, h => {}>) :\n  pi (0 {} : nat).\n    ({} -o {}) &\n    ({} -o {}).\n",args,fwd,rev,args,src,target,target,src)
 }
 
+// A user constructor anywhere in the reachable proof rules can change
+// the relation. Follow checked premises, not the ordering or spelling
+// of the library's auxiliary constructors. Decisions are primitive.
+fn exclusive(program: &Program, k: &Kernel, op: Aggregate) -> bool {
+    let mut todo = vec![op.signature().0];
+    let mut seen = BTreeSet::new();
+    while let Some(name) = todo.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        let Some(id) = k.constraint(name) else {
+            return false;
+        };
+        if k.lookup(name) != Ok(id) {
+            return false;
+        }
+        let mut found = false;
+        for (index, clause) in program
+            .clauses
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.name == name)
+        {
+            if !program.constraint_clauses.contains(&index) {
+                return false;
+            }
+            found = true;
+            for &arg in &clause.spine {
+                if let Argument::Premise(i) = arg {
+                    let Term::Call(callee, _) = &clause.nodes[i] else {
+                        return false;
+                    };
+                    todo.push(callee);
+                }
+            }
+        }
+        if !found {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn specialize(program: &mut Program, k: &mut Kernel, show: bool) -> Result<(), String> {
+    program.aggregates = [Aggregate::AllDifferent, Aggregate::Permutation]
+        .into_iter()
+        .filter(|&op| exclusive(program, k, op))
+        .collect();
     for candidate in &program.candidates {
         let c = &program.clauses[candidate.clause];
         let n = c.head.len();
