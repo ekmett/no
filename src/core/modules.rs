@@ -67,15 +67,38 @@ struct Interface {
 pub(super) struct History(Vec<Arc<Interface>>);
 
 // A changed or reordered sibling can move a module's own addresses.
-// An unchanged dependency is stable after the shared prefix only if
-// it too was relocated successfully. A fresh check breaks the chain.
+// A dependency is stable after the shared prefix only if
+// its old addresses have been translated or checked against fresh ones.
 // Stop at the first ambient command in either suffix, since it could
 // affect even a file which does not import the changed module.
 struct Siblings<'a> {
     kernel: &'a Kernel,
     moved: Relocation,
     stable: HashSet<&'a str>,
-    files: HashMap<&'a str, &'a Interface>,
+    files: HashMap<&'a str, (&'a Interface, bool)>,
+}
+
+impl Siblings<'_> {
+    // Retain the actual check, including its costs, scope and objects.
+    // Only clients may use an exact correspondence.
+    fn compare(&mut self, k: &Kernel, name: &str, before: Mark, names: &[String], objects: &[Id]) {
+        let Some(&(prior, true)) = self.files.get(name) else {
+            return;
+        };
+        if prior.names.as_slice() == names
+            && k.backdate(
+                self.kernel,
+                &mut self.moved,
+                (prior.before, prior.after),
+                before,
+                prior.objects.iter().copied(),
+                objects,
+            )
+            .is_some()
+        {
+            self.stable.insert(prior.file.name.as_str());
+        }
+    }
 }
 
 #[derive(Default)]
@@ -105,11 +128,19 @@ impl History {
         };
         if n < self.0.len() && n < next.files.len() {
             let stable: HashSet<_> = common.iter().map(|m| m.file.name.as_str()).collect();
-            let files = self.0[n..]
+            let mut files: HashMap<_, _> = self.0[n..]
                 .iter()
                 .take_while(|m| m.plain)
-                .map(|m| (m.file.name.as_str(), m.as_ref()))
+                .map(|m| (m.file.name.as_str(), (m.as_ref(), false)))
                 .collect();
+            // A fresh leaf has no client for a comparison to help.
+            for file in &next.files[n..] {
+                for dep in &file.header.imports {
+                    if let Some((_, used)) = files.get_mut(dep.as_str()) {
+                        *used = true;
+                    }
+                }
+            }
             start.siblings = Some(Siblings {
                 kernel,
                 moved: Relocation::new(mark),
@@ -286,7 +317,7 @@ impl Modules {
             // arena segment is needed. No discovery program is reusable.
             let scope = bind(&file.header, &checked, k)?;
             let relocated = siblings.as_mut().and_then(|old| {
-                let prior = *old.files.get(name.as_str())?;
+                let (prior, _) = *old.files.get(name.as_str())?;
                 // Only the current direct imports and opens grant visibility.
                 // An old checked body can refer through them to a private
                 // dependency. Its addresses are stable by the same test.
@@ -344,6 +375,9 @@ impl Modules {
                     }
                 }
                 names.sort();
+                if let Some(old) = siblings.as_mut().filter(|_| plain) {
+                    old.compare(k, name, before, &names, &unit.objects);
+                }
                 (Arc::new(names), unit.objects, plain, unit.program)
             };
             if !plain {
@@ -614,6 +648,125 @@ mod tests {
         assert_ne!(moved, old_objects);
         assert_eq!(moved, cold);
         assert!(Arc::ptr_eq(&old.history.0[2].names, &p.history.0[2].names));
+    }
+
+    #[test]
+    fn fresh_exports_can_preserve_a_client_without_reusing_their_charge() {
+        let main = "%import Consumer. %synth use : Consumer::family 3.";
+        let load = |changed| {
+            let n = if changed { 4 } else { 3 };
+            let (header, check) = if changed {
+                (
+                    "%import Extra. %open Extra.",
+                    "%check add Secret::value z : nat.",
+                )
+            } else {
+                ("", "%check Secret::value : nat.")
+            };
+            Modules::resolve("Main", main, |m| {
+                Ok(match m {
+                    "Extra" => format!("z = {}.", "8".repeat(90)),
+                    "Secret" => format!("value = {n}."),
+                    "Bridge" => format!(
+                        "%import Secret. {header} n = 3.
+                   signed : int = -{}. keep : pi (1 x : nat). nat = x => x. {check}",
+                        "9".repeat(90)
+                    ),
+                    "Consumer" => "%import Bridge. %open Bridge. family : nat -> type.
+                    c : family (keep n). %check signed : int."
+                        .into(),
+                    _ => unreachable!(),
+                })
+            })
+            .unwrap()
+        };
+        let old = load(false);
+        let new = load(true);
+        let initial = old.checked(100_000).unwrap();
+        let graph = initial
+            .clone()
+            .compile_proof(main, "use = Consumer::c.")
+            .unwrap();
+        let next = initial.recheck(&new).unwrap();
+        let cold = new.checked(100_000).unwrap();
+        let remaining = |c: &CheckedImports<'_>| {
+            let mut k = c.kernel.clone();
+            std::iter::from_fn(|| k.tick().ok()).count()
+        };
+        assert_eq!(remaining(&next), remaining(&cold));
+        for name in ["Bridge", "Consumer"] {
+            let names = |c: &CheckedImports<'_>| {
+                c.history
+                    .0
+                    .iter()
+                    .find(|m| m.file.name == name)
+                    .unwrap()
+                    .names
+                    .clone()
+            };
+            assert_eq!(
+                Arc::ptr_eq(&names(&initial), &names(&next)),
+                name == "Consumer"
+            );
+        }
+        assert_eq!(
+            next.clone()
+                .compile_proof(main, "use = Consumer::c.")
+                .unwrap(),
+            graph
+        );
+        assert_eq!(next.replay(main, &graph), Ok(1));
+        let boundary = 100_000 - remaining(&cold);
+        for budget in [boundary - 1, boundary, boundary + 1] {
+            let prior = old.checked(budget).unwrap();
+            assert_eq!(
+                prior.recheck(&new).as_ref().map(remaining),
+                new.checked(budget).as_ref().map(remaining)
+            );
+        }
+    }
+
+    #[test]
+    fn identical_alias_addresses_do_not_hide_a_changed_definition() {
+        let main = "%import Consumer. %synth use : Consumer::family 3.";
+        let load = |n: usize, extra: &str| {
+            Modules::resolve("Main", main, |m| {
+                Ok(match m {
+                    "Secret" => format!("value = {n}."),
+                    "Bridge" => "%import Secret. n : nat = Secret::value.".into(),
+                    "Consumer" => format!(
+                        "%import Bridge. family : nat -> type.
+                c : family Bridge::n. {extra}"
+                    ),
+                    _ => unreachable!(),
+                })
+            })
+            .unwrap()
+        };
+        let raw = |c: &CheckedImports<'_>| {
+            let id = c.kernel.lookup("Bridge::n").unwrap();
+            (id, c.kernel.constant_type(id), c.kernel.definition(id))
+        };
+        for guard in ["", "%check c : family 3."] {
+            let old = load(3, guard);
+            let next = load(4, guard);
+            let initial = old.checked(100_000).unwrap();
+            let graph = initial
+                .clone()
+                .compile_proof(main, "use = Consumer::c.")
+                .unwrap();
+            let warm = initial.recheck(&next);
+            let cold = next.checked(100_000);
+            if guard.is_empty() {
+                let warm = warm.unwrap();
+                assert_eq!(raw(&initial), raw(&warm));
+                let error = cold.unwrap().replay(main, &graph).unwrap_err();
+                assert_eq!(warm.replay(main, &graph), Err(error));
+            } else {
+                assert_eq!(warm.err().unwrap(), cold.err().unwrap());
+            }
+            assert_eq!(initial.replay(main, &graph), Ok(1));
+        }
     }
 
     #[test]

@@ -265,9 +265,88 @@ private theorem build_stable (compile : Compile α δ) (shared : Catalog α)
 private def available (catalog : Catalog α) (owner : Id) (names : List Id) :=
   names.all (fun n => !catalog.any (fun x => x.1 == owner && x.2.names.contains n))
 
-private def mapRefs (s : Segment δ ρ) (f : ρ → Option Address) :
+def mapRefs (s : Segment δ ρ) (f : ρ → Option Address) :
     Option (Segment δ Address) := do
   return ⟨s.count,s.code,← s.refs.mapM f,s.names,s.plain⟩
+
+-- The current physical address determines the logical reference. A
+-- committed interval may describe a transitive private dependency.
+private def identify (shared base : Sizes) (spans : List Span) (a : Address) :
+    Option Ref :=
+  let (k,i) := a
+  if i < shared k then some (.external a)
+  else if base k ≤ i then some (.offset (k,i-base k))
+  else do
+    let m ← spans.find? fun s => decide (s.dest k ≤ i ∧ i < s.dest k + s.count k)
+    return .prior m.owner (k,i-m.dest k)
+
+private theorem identify_emit {shared gap count spans r a}
+    (fit : Placed shared (start shared gap) spans)
+    (written : emit shared (start shared gap) count spans true r = some a) :
+    identify shared (start shared gap) spans a = some r := by
+  cases r with
+  | external x | offset x =>
+    obtain ⟨k,i⟩ := x
+    simp [emit] at written
+    obtain ⟨bound,rfl⟩ := written
+    simp [identify,bound,start] <;> omega
+  | prior owner x =>
+    obtain ⟨k,i⟩ := x
+    simp [emit,Span.point,guard,Option.bind_eq_some_iff] at written
+    obtain ⟨m,found,⟨inside,low,high⟩,rfl⟩ := written
+    have mem := List.mem_of_find?_eq_some found
+    have same := List.find?_some found
+    simp at same
+    let contains := fun s : Span =>
+      decide (s.dest k ≤ m.dest k + i ∧ m.dest k + i < s.dest k + s.count k)
+    have seek : (spans.find? contains).isSome :=
+      List.find?_isSome.mpr ⟨m,mem,by simp [contains,inside]⟩
+    obtain ⟨n,hit⟩ := Option.isSome_iff_exists.mp seek
+    have valid := of_decide_eq_true (show contains n by exact List.find?_some hit)
+    have eq : m = n := by
+      rcases fit.targets m mem n (List.mem_of_find?_eq_some hit) k with h|h|h <;>
+        first | assumption | omega
+    subst n
+    dsimp [contains] at hit
+    simp only [identify,if_neg (Nat.not_lt.mpr low), if_neg (Nat.not_le.mpr high),hit,
+      Option.bind_eq_bind,Option.bind_some,Option.pure_def,same,Nat.add_sub_cancel_left]
+
+private theorem recover_refs {shared gap count spans} {xs : List Ref} {raw : List Address}
+    (fit : Placed shared (start shared gap) spans)
+    (written : xs.mapM (emit shared (start shared gap) count spans true) = some raw) :
+    raw.mapM (identify shared (start shared gap) spans) = some xs := by
+  induction xs generalizing raw with
+  | nil => cases written; rfl
+  | cons x xs ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at written
+    obtain ⟨i,j,one,tail,rest,rfl⟩ := written
+    simp [List.mapM_cons,identify_emit fit one,ih rest]
+
+-- The two compilers may have received different source, scope and
+-- private inputs. Compare the export prefixes after translating all
+-- addresses. The post-check suffix and the new charge are left alone.
+theorem backdate {shared left right spans} {prior fresh : Segment δ Ref}
+    {old now : Segment δ Address}
+    (fit : Placed shared (start shared right) spans)
+    (checked : mapRefs prior (emit shared (start shared left) prior.count spans false) =
+      some old)
+    (rechecked : mapRefs fresh (emit shared (start shared right) fresh.count spans true) =
+      some now)
+    (matched : mapRefs old (transfer spans shared (start shared left) old.count
+      (start shared right)) = some now) :
+    prior = fresh := by
+  obtain ⟨c,d,x,n,p⟩ := prior
+  obtain ⟨f,g,y,l,q⟩ := fresh
+  simp [mapRefs,Option.bind_eq_some_iff] at checked rechecked
+  obtain ⟨a,wrote,rfl⟩ := checked
+  obtain ⟨b,actual,rfl⟩ := rechecked
+  simp [mapRefs,Option.bind_eq_some_iff] at matched
+  obtain ⟨_,moved,rfl,rfl,rfl,rfl,rfl⟩ := matched
+  have agree := all_refs fit wrote moved
+  have eq := Option.some.inj ((recover_refs fit agree).symm.trans (recover_refs fit actual))
+  rw [eq]
+
+#print axioms backdate
 
 -- The common semantic catalog includes the prefix and successfully
 -- relocated modules. The sizes still describe only the physical prefix.
@@ -325,7 +404,7 @@ def revise (compile : Compile α δ) (common : Catalog α) (sizes : Sizes)
   | some answer => some answer
   | none => assemble compile common sizes next candidate spans true
 
--- A changed or freshly checked dependency forces a cold check even
+-- A dependency without a verified correspondence forces a cold check even
 -- when every raw address in the saved receipt happens to translate.
 -- No correctness assumption on that receipt is needed in this case.
 theorem recheck_dependency {dep} (used : dep ∈ original.2.header.imports)

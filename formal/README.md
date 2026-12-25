@@ -987,6 +987,14 @@ segment at a fresh destination. `transfer_injective` separates all
 successfully translated addresses, including reordered segments.
 `recheck_dependency` forces fresh checking if any direct dependency
 is missing from the stable catalog, regardless of the saved addresses.
+
+After a fresh check, `backdate` proves that matching the old export
+segment against the new segment after translating every address implies
+equality of their logical references and payloads. This allows different
+sources and imports. It assumes both segments encode the checked
+declarations, including all earlier references. The new check keeps
+its own charges and any syntax after the last declaration.
+
 Under this interface `revise_eq` proves that a successful copy or
 fallback yields the fresh segment and remaining fuel. The proof
 assumes matching meanings in the stable catalog and verified segment

@@ -149,9 +149,23 @@ current imports and opens afresh.
 After that prefix, the checker can also move an unchanged chain or
 diamond of imports. For example, if an edit before `Base` shifts its
 addresses, both of its unchanged clients can move, followed by their
-common importer. Each direct dependency must belong to the prefix or
-have moved successfully in this revision. Checking a dependency afresh
-breaks this chain even when its exported names and types stay the same.
+common importer. Each direct dependency needs a verified correspondence
+with the old revision. The shared prefix and successful moves supply
+these directly.
+
+A fresh check can also restore this correspondence for later importers.
+Suppose `Bridge` imports `Secret`, exports `n = 3.` and checks a fact
+about `Secret` afterwards. An edit to that fact can leave every export
+unchanged. The checker runs the new check in full and retains its actual
+cost, declarations and settings. It compares the syntax through the last
+declaration, including binder names, argument grades, complete integer
+values, declaration roots and editor objects. Only the matching ranges
+can be used by later files. Trailing checks grant no addresses.
+
+If `Bridge` instead exports `n = Secret::value.`, changing `value`
+can leave every address in `Bridge` unchanged. References into earlier
+files must translate through verified ranges even when the old and new
+addresses coincide. Without a match the importer is checked afresh.
 
 Both revisions must contain only ordinary declarations and `%check`
 after the headers from the end of the prefix through the file being

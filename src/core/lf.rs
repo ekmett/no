@@ -100,7 +100,8 @@ pub(crate) enum NaturalOp {
     Mul,
 }
 
-#[derive(Clone, Copy)]
+// Structural equality uses addresses in a single kernel and number pool.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Node {
     Symbol(usize), // untrusted search syntax, excluded from kernel judgments
     Kind,

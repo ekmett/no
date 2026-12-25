@@ -1,7 +1,8 @@
 //! Replay an immutable segment of checked syntax after a new set of
 //! independent, namespaced declarations. No public artifact contains a
 //! segment or can supply its boundaries.
-use super::{Binder, Id, Kernel, Mark, Node};
+use super::{Binder, Declaration, Id, Kernel, Mark, Node};
+use crate::number::{Digits, Word};
 use std::collections::BTreeMap;
 
 // Disjoint checked source intervals, in old arena order even when the
@@ -45,9 +46,170 @@ impl Relocation {
             names: Moves::default(),
         }
     }
+    fn record(&mut self, before: Mark, after: Mark, start: Mark) {
+        self.nodes.record(before.nodes, after.nodes, start.nodes);
+        self.names.record(before.names, after.names, start.names);
+    }
+}
+
+struct Translation<'a> {
+    prior: &'a Relocation,
+    from: Mark,
+    end: Mark,
+    to: Mark,
+}
+
+impl Translation<'_> {
+    fn id(&self, i: Id) -> Option<Id> {
+        self.prior.nodes.shift(
+            i,
+            self.prior.shared.nodes,
+            self.from.nodes,
+            self.end.nodes,
+            self.to.nodes,
+        )
+    }
+
+    // Binder names are arena addresses. De Bruijn indices are local.
+    // Both a relocation and a comparison traverse exactly these fields.
+    #[inline]
+    fn node(
+        &self,
+        n: &mut Node,
+        high: &mut usize,
+        number: impl FnOnce(Word) -> Option<Word>,
+    ) -> Option<()> {
+        match n {
+            Node::Symbol(i) | Node::Lam(i, _) | Node::Pi(_, _, _, Binder::Named(i)) => {
+                *high = (*high).max(*i + 1);
+                *i = self.prior.names.shift(
+                    *i,
+                    self.prior.shared.names,
+                    self.from.names,
+                    self.end.names,
+                    self.to.names,
+                )?;
+            }
+            Node::Num(w) | Node::Integer(w) => *w = number(*w)?,
+            Node::Kind
+            | Node::Type
+            | Node::Const
+            | Node::Var(_)
+            | Node::Decide
+            | Node::Pi(..)
+            | Node::App(..)
+            | Node::With(..)
+            | Node::Pair(..)
+            | Node::Proj(..)
+            | Node::Inj(..)
+            | Node::Cases(..)
+            | Node::Not(_)
+            | Node::Counter(..)
+            | Node::Unpack(..)
+            | Node::Cut(..) => (),
+        }
+        let mut index = 0;
+        while let Some((child, _)) = n.child(index) {
+            *child = self.id(*child)?;
+            index += 1;
+        }
+        Some(())
+    }
+
+    #[inline]
+    fn roots(&self, d: &Declaration) -> Option<(Id, Id, Option<Id>)> {
+        let body = match d.body {
+            Some(i) => Some(self.id(i)?),
+            None => None,
+        };
+        Some((self.id(d.id)?, self.id(d.ty)?, body))
+    }
 }
 
 impl Kernel {
+    // A fresh check may have read a different set of files. It can
+    // certify a range only by matching the entire append-only prefix
+    // through the last declaration. Later checks do not export syntax.
+    pub(crate) fn backdate(
+        &self,
+        old: &Kernel,
+        moved: &mut Relocation,
+        (before, after): (Mark, Mark),
+        start: Mark,
+        objects: impl Iterator<Item = Id>,
+        fresh: &[Id],
+    ) -> Option<()> {
+        if start.implicit != before.implicit
+            || start.signed != before.signed
+            || self.has_implicits != after.implicit
+            || self.signed != after.signed
+        {
+            return None;
+        }
+        let was = &old.decls[before.declarations..after.declarations];
+        let now = &self.decls[start.declarations..];
+        let nodes = was.last().map_or(before.nodes, |d| d.id + 1);
+        let stop = now.last().map_or(start.nodes, |d| d.id + 1);
+        if was.len() != now.len() || nodes - before.nodes != stop - start.nodes {
+            return None;
+        }
+        let mut end = Mark { nodes, ..after };
+        let map = Translation {
+            prior: moved,
+            from: before,
+            end,
+            to: start,
+        };
+        for (a, b) in was.iter().zip(now) {
+            self.check_budget().ok()?;
+            if a.name != b.name || map.roots(a)? != (b.id, b.ty, b.body) {
+                return None;
+            }
+        }
+        let mut high = before.names;
+        for (&a, &b) in old.nodes[before.nodes..nodes]
+            .iter()
+            .zip(&self.nodes[start.nodes..stop])
+        {
+            self.check_budget().ok()?;
+            // Compare signed magnitudes without interning failed candidates.
+            // Only after equality can the new pool's word stand for the old.
+            let mut translated = a;
+            map.node(&mut translated, &mut high, |w| {
+                let (Node::Num(v) | Node::Integer(v)) = b else {
+                    return None;
+                };
+                let equal = match (old.pool.digits(w), self.pool.digits(v)) {
+                    (Digits::Inline(x), Digits::Inline(y)) => x == y,
+                    (Digits::Pooled(x), Digits::Pooled(y)) => {
+                        old.pool.negative(w) == self.pool.negative(v) && x == y
+                    }
+                    _ => false,
+                };
+                equal.then_some(v)
+            })?;
+            if translated != b {
+                return None;
+            }
+        }
+        for (i, name) in old.names[before.names..high].iter().enumerate() {
+            self.check_budget().ok()?;
+            if self.names.get(start.names + i)? != name {
+                return None;
+            }
+        }
+        if !objects
+            .map(|i| map.id(i))
+            .eq(fresh.iter().copied().map(Some))
+        {
+            return None;
+        }
+        self.check_budget().ok()?;
+        end.names = high;
+        moved.record(before, end, start);
+        Some(())
+    }
+
     pub(crate) fn relocate(
         &mut self,
         old: &Kernel,
@@ -65,73 +227,38 @@ impl Kernel {
         {
             return None;
         }
-        let id = |i| {
-            moved.nodes.shift(
-                i,
-                moved.shared.nodes,
-                before.nodes,
-                after.nodes,
-                start.nodes,
-            )
-        };
-        let name = |i| {
-            moved.names.shift(
-                i,
-                moved.shared.names,
-                before.names,
-                after.names,
-                start.names,
-            )
+        let map = Translation {
+            prior: moved,
+            from: before,
+            end: after,
+            to: start,
         };
         let result = (|| {
             self.names
                 .extend_from_slice(&old.names[before.names..after.names]);
+            let mut high = before.names;
             for mut node in old.nodes[before.nodes..after.nodes].iter().copied() {
                 self.check_budget().ok()?;
-                // Binder names are arena addresses. De Bruijn indices are local.
-                match &mut node {
-                    Node::Symbol(i) | Node::Lam(i, _) | Node::Pi(_, _, _, Binder::Named(i)) => {
-                        *i = name(*i)?;
-                    }
-                    Node::Num(n) | Node::Integer(n) => *n = self.pool.import(&old.pool, *n),
-                    Node::Kind
-                    | Node::Type
-                    | Node::Const
-                    | Node::Var(_)
-                    | Node::Decide
-                    | Node::Pi(..)
-                    | Node::App(..)
-                    | Node::With(..)
-                    | Node::Pair(..)
-                    | Node::Proj(..)
-                    | Node::Inj(..)
-                    | Node::Cases(..)
-                    | Node::Not(_)
-                    | Node::Counter(..)
-                    | Node::Unpack(..)
-                    | Node::Cut(..) => (),
-                }
-                let mut index = 0;
-                while let Some((child, _)) = node.child(index) {
-                    *child = id(*child)?;
-                    index += 1;
-                }
+                map.node(&mut node, &mut high, |w| {
+                    Some(self.pool.import(&old.pool, w))
+                })?;
                 self.push(node);
             }
             for prior in &old.decls[before.declarations..after.declarations] {
-                let mut d = prior.clone();
-                d.id = id(d.id)?;
-                d.ty = id(d.ty)?;
-                if let Some(body) = &mut d.body {
-                    *body = id(*body)?;
-                }
+                let (id, ty, body) = map.roots(prior)?;
+                let d = Declaration {
+                    name: prior.name.clone(),
+                    id,
+                    ty,
+                    body,
+                };
                 if self.declared(&d.name) {
                     return None;
                 }
                 self.globals.insert(d.name.clone(), d.id);
                 self.decls.push(d);
             }
-            let moved = objects.map(id).collect::<Option<Vec<_>>>()?;
+            let moved = objects.map(|i| map.id(i)).collect::<Option<Vec<_>>>()?;
             self.has_implicits = after.implicit;
             self.signed = after.signed;
             self.fuel -= cost;
@@ -140,8 +267,7 @@ impl Kernel {
         })();
         // Publish both intervals only after the last cancellation check.
         if result.is_some() {
-            moved.nodes.record(before.nodes, after.nodes, start.nodes);
-            moved.names.record(before.names, after.names, start.names);
+            moved.record(before, after, start);
         } else {
             self.rewind(start);
         }
@@ -153,6 +279,94 @@ impl Kernel {
 mod tests {
     use super::*;
     use crate::{lf::Interrupt, lf_parse::Parser};
+
+    #[test]
+    fn compare_no_further_than_the_last_checked_declaration() {
+        let mut old = Kernel::new(100_000);
+        let shared = old.mark();
+        let exports = format!(
+            "f : pi (1 a : nat). nat. id : nat -> nat = x => x. n = {}.",
+            "9".repeat(90)
+        );
+        Parser::new(&exports).unwrap().run(&mut old, false).unwrap();
+        let exported = old.mark();
+        Parser::new("%check (x => x) : nat -> nat.")
+            .unwrap()
+            .run(&mut old, false)
+            .unwrap();
+        let after = old.mark();
+        assert!(exported.nodes < after.nodes && exported.names < after.names);
+        let stop = Interrupt::default();
+        let mut fresh = old.fork_at(shared, Some(&stop));
+        Parser::new("pad = 3.")
+            .unwrap()
+            .run(&mut fresh, false)
+            .unwrap();
+        let start = fresh.mark();
+        Parser::new(&exports)
+            .unwrap()
+            .run(&mut fresh, false)
+            .unwrap();
+        let matching = fresh.lookup("n").unwrap();
+        let objects = [old.lookup("n").unwrap()];
+        let mut moved = Relocation::new(shared);
+        fresh
+            .backdate(
+                &old,
+                &mut moved,
+                (shared, after),
+                start,
+                objects.into_iter(),
+                &[matching],
+            )
+            .unwrap();
+        assert_eq!(moved.nodes.0[&shared.nodes].0, exported.nodes);
+        assert_eq!(moved.names.0[&shared.names].0, exported.names);
+        // Identical address shapes need not have identical values.
+        // Both large integers occupy the same relative pool index.
+        for changed in [
+            exports.replace('9', "8"),
+            exports.replace("x => x", "y => y"),
+            exports.replace("(1 a", "(1 b"),
+            exports.replace("(1 a", "(0 a"),
+        ] {
+            let mut other = old.fork_at(shared, None);
+            Parser::new(&changed)
+                .unwrap()
+                .run(&mut other, false)
+                .unwrap();
+            let mut rejected = Relocation::new(shared);
+            assert!(
+                other
+                    .backdate(
+                        &old,
+                        &mut rejected,
+                        (shared, after),
+                        shared,
+                        objects.into_iter(),
+                        &objects
+                    )
+                    .is_none(),
+                "{changed}"
+            );
+        }
+        let mut cancelled = Relocation::new(shared);
+        let current = fresh.mark();
+        let last = objects.into_iter().inspect(|_| stop.cancel());
+        assert!(fresh
+            .backdate(
+                &old,
+                &mut cancelled,
+                (shared, after),
+                start,
+                last,
+                &[matching]
+            )
+            .is_none());
+        assert!(stop.cancelled() && cancelled.nodes.0.is_empty() && cancelled.names.0.is_empty());
+        assert_eq!(fresh.mark().fuel, current.fuel);
+        assert_eq!(fresh.pool.mark(), current.values);
+    }
 
     #[test]
     fn cancelled_copy_keeps_only_committed_ranges() {
