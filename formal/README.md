@@ -869,7 +869,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build ProjectedOpen)
+(cd formal && lake --wfail build MethodSelection)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -880,6 +880,15 @@ input. The demand path may enter several nested subjects. The
 subject, handlers and unreduced method, then collects the enclosing
 frames as the evaluator returns. This distinguishes two occurrences
 of a shared term without searching for its identifier afterward.
+A test of a shorter field prefix uses the same recorded method and
+frames. The harness checks that it selected the same arm.
+
+Each observation states which step to check. All negative candidates
+share that input graph and its checked event rows. Lean checks the
+batch counts, expands each candidate under the same header and
+rejects it at the indicated step. A blocked call has no contraction
+and carries no alternative.
+
 ### Selecting the dispatched handler
 
 For `box_case {a} (right x) <y => l y, z => r z>`, dispatch produces

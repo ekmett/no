@@ -1,7 +1,7 @@
 import MethodSelection
 
-/- A batch contains the original source, both graphs produced by Rust,
-   the original event rows and a second well-formed candidate graph.
+/- Each observation shares one source, input graph, event table and
+   immediate result across its nonempty list of negative candidates.
    The source proof suffices for typing. An optional second set of
    rows checks the result independently when it can be annotated. -/
 open No
@@ -96,41 +96,39 @@ private def checkRows (source dag rows : String) : Option Unit := do
   guard (EventProof.linkText dag source plan record)
 
 private def compareMethod (observes : String → String → String → Bool)
-    (source dag rows actual other : String) : Option Unit := do
+    (source dag rows actual : String) : Option Unit := do
   checkRows source dag rows
   guard (observes source dag actual)
-  let _ ← EventText.readGraph (← EventText.header source) other
-  guard (!observes source dag other)
 
 -- The comparison also supplies the premises of the preservation theorem.
-example {source dag rows actual other}
-    (ok : compareMethod EventText.observes source dag rows actual other = some ()) :
+example {source dag rows actual}
+    (ok : compareMethod EventText.observes source dag rows actual = some ()) :
     ∃ h g j r rhs, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
       EventProof.interpret h dag = some j ∧ EventText.readGraph h actual = some r ∧
       r.expand 256 r.root = some rhs ∧ EventText.TypedReduct g j rhs := by
   simp [compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
+  obtain ⟨⟨_,_,_,_,link⟩,seen⟩ := ok
   obtain ⟨_,_,_,_,_,_,src,graph,built,_,_,output,exp,_,_,typed⟩ :=
     EventText.observed_reduct link seen
   exact ⟨_,_,_,_,_,src,graph,built,output,exp,typed⟩
 
 -- Even a projected inline handler beneath lambdas can lose its
 -- expected type. No event rows from the evaluator's result are needed.
-example {source dag rows actual other}
-    (ok : compareMethod EventText.observesUnder source dag rows actual other = some ()) :
+example {source dag rows actual}
+    (ok : compareMethod EventText.observesUnder source dag rows actual = some ()) :
     ∃ h g j r d rhs, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
       EventProof.interpret h dag = some j ∧ j.valid ∧ EventText.readGraph h actual = some r ∧
       r.expand 256 r.root = some rhs ∧ EventText.CaseUnder h g d rhs ∧
       EventText.TypedReduct g j rhs := by
   simp [compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
+  obtain ⟨⟨_,_,_,_,link⟩,seen⟩ := ok
   exact EventText.observed_under link seen
 
-private def compareDemand (source dag rows reached actual other : String) : Option Unit :=
-  compareMethod (fun s g => EventText.observesDemand s g reached) source dag rows actual other
+private def compareDemand (source dag rows reached actual : String) : Option Unit :=
+  compareMethod (fun s g => EventText.observesDemand s g reached) source dag rows actual
 
-example {source dag rows reached actual other}
-    (ok : compareDemand source dag rows reached actual other = some ()) :
+example {source dag rows reached actual}
+    (ok : compareDemand source dag rows reached actual = some ()) :
     ∃ h g j q r p mid rhs, EventText.header source = some h ∧ EventText.readGraph h dag = some g ∧
       EventProof.interpret h dag = some j ∧ j.valid ∧
       EventText.readGraph h reached = some q ∧ q.expand 256 q.root = some mid ∧
@@ -138,29 +136,22 @@ example {source dag rows reached actual other}
       EventText.Demanded h g p mid rhs ∧ EventText.TypedReduct g j mid ∧
       EventText.TypedReduct g j rhs := by
   simp [compareDemand,compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨_,_,_,_,link⟩,seen,_⟩ := ok
+  obtain ⟨⟨_,_,_,_,link⟩,seen⟩ := ok
   exact EventText.observed_demand link seen
 
--- Both alternatives are readable. Changing the reached call alone
--- must fail even when the final result is the one Rust observed.
-private def compareSelection (src dag rows actual other reached wrong : String) : Option Unit := do
-  compareDemand src dag rows reached actual other
-  let _ ← EventText.readGraph (← EventText.header src) wrong
-  guard (!EventText.observesDemand src dag wrong actual)
-
-private def compareUnder (source dag rows actual other output : String) : Option Unit := do
-  compareMethod EventText.observesUnder source dag rows actual other
+private def compareUnder (source dag rows actual output : String) : Option Unit := do
+  compareMethod EventText.observesUnder source dag rows actual
   checkRows source actual output
 
-example {source dag rows actual other output}
-    (ok : compareUnder source dag rows actual other output = some ()) :
+example {source dag rows actual output}
+    (ok : compareUnder source dag rows actual output = some ()) :
     ∃ h g j r k d rhs, EventText.header source = some h ∧
       EventText.readGraph h dag = some g ∧ EventProof.interpret h dag = some j ∧ j.valid ∧
       EventText.readGraph h actual = some r ∧ EventProof.interpret h actual = some k ∧ k.valid ∧
       r.expand 256 r.root = some rhs ∧ EventText.CaseUnder h g d rhs ∧
       EventText.TypedReduct g j rhs ∧ Usage.run k.flow = Usage.run j.flow := by
   simp [compareUnder,compareMethod,checkRows,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨⟨_,_,_,_,link⟩,seen,_⟩,_,_,_,_,checked⟩ := ok
+  obtain ⟨⟨⟨_,_,_,_,link⟩,seen⟩,_,_,_,_,checked⟩ := ok
   exact EventText.compared_under link seen checked
 
 -- A valid input graph may be neutral or lack its final handler.
@@ -173,34 +164,28 @@ private def blocked (src dag rows : String) : Option Unit := do
 
 -- Keep the projected method, the selected arm and its field substitutions
 -- separate. Every alternative must expand as a graph in the same header.
-private def compareArm (src dag rows actual other arm wrong : String) : Option Unit := do
-  compareDemand src dag rows dag actual other
-  let _ ← (← EventText.header src).expandGraph wrong
+private def compareArm (src dag rows actual arm : String) : Option Unit := do
+  compareDemand src dag rows dag actual
   guard (EventText.observesSelection src dag actual arm)
-  guard (!EventText.observesSelection src dag actual wrong)
 
-private def compareBeta (src dag rows actual other arm wrong result alternate : String) :
-    Option Unit := do
-  compareArm src dag rows actual other arm wrong
-  let _ ← (← EventText.header src).expandGraph alternate
+private def compareBeta (src dag rows actual arm result : String) : Option Unit := do
+  compareArm src dag rows actual arm
   guard (EventText.observesBeta src dag arm result)
-  guard (!EventText.observesBeta src dag arm alternate)
-  guard (!EventText.observesBeta src dag wrong result)
 
-example {src dag rows actual other arm wrong result alternate}
-    (ok : compareBeta src dag rows actual other arm wrong result alternate = some ()) :
+example {src dag rows actual arm result}
+    (ok : compareBeta src dag rows actual arm result = some ()) :
     ∃ h g j op mid method x y, EventText.header src = some h ∧ EventText.readGraph h dag = some g ∧
       EventProof.interpret h dag = some j ∧ j.valid ∧ h.expandGraph arm = some x ∧
       h.expandGraph result = some y ∧ EventText.TypedReduct g j x ∧ EventText.BetaReduct h g j op mid method x y := by
   simp [compareBeta,compareArm,compareDemand,compareMethod,checkRows,guard,
     Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨⟨⟨_,_,_,_,link⟩,_⟩,_,_,_,selected,_⟩,_,_,_,beta,_⟩ := ok
+  obtain ⟨⟨⟨⟨_,_,_,_,link⟩,_⟩,selected⟩,beta⟩ := ok
   obtain ⟨h,g,j,op,mid,method,x,y,src,graph,built,valid,_,read,done,_,_,_,_,_,typed,reduced⟩ :=
     EventText.observed_beta link selected beta
   exact ⟨h,g,j,op,mid,method,x,y,src,graph,built,valid,read,done,typed,reduced⟩
 
-private def blockedArm (opaqueArg : Bool) (src dag rows actual other arm wrong : String) : Option Unit := do
-  compareArm src dag rows actual other arm wrong
+private def blockedArm (opaqueArg : Bool) (src dag rows actual arm : String) : Option Unit := do
+  compareArm src dag rows actual arm
   let h ← EventText.header src
   let g ← EventText.readGraph h dag
   let scope ← EventText.fieldLayout h g
@@ -208,52 +193,105 @@ private def blockedArm (opaqueArg : Bool) (src dag rows actual other arm wrong :
   guard (selected = g.demandStep h (EventText.replayFields scope))
   guard (opaqueArg = decide (selected ≠ g.demandStep h (EventText.replayFields none)))
 
-private def neutral (src dag rows actual other : String) : Option Unit := do
-  compareDemand src dag rows dag actual other
+private def neutral (src dag rows actual : String) : Option Unit := do
+  compareDemand src dag rows dag actual
   let h ← EventText.header src
   let g ← EventText.readGraph h dag
   guard (g.demandStep h EventText.selectMethod = g.demandStep h)
 
-private def compare : List String → Nat → Nat → IO Unit
-  | [],i,n => IO.println s!"Checked {i} case comparisons and {n} blocked calls"
-  | src :: dag :: rows :: "blocked" :: tail,i,n => do
-    if (blocked src (dag ++ "\n") (rows ++ "\n")).isNone then
-      throw (IO.userError s!"expected no case step in control {n}")
-    compare tail i (n+1)
-  | src :: dag :: rows :: actual :: other :: "reached" :: reached :: wrong :: tail,i,n => do
-    let check := compareSelection src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n")
-      (other ++ "\n") (reached ++ "\n") (wrong ++ "\n")
-    if check.isNone then throw (IO.userError s!"case observation disagreed in batch {i}")
-    compare tail (i+1) n
-  | src :: dag :: rows :: actual :: other :: kind@"partial" :: arm :: wrong :: tail,i,n
-  | src :: dag :: rows :: actual :: other :: kind@"opaque" :: arm :: wrong :: tail,i,n => do
-    if (blockedArm (kind == "opaque") src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")
-        (arm ++ "\n") (wrong ++ "\n")).isNone then
-      throw (IO.userError s!"blocked handler disagreed in batch {i}")
-    compare tail (i+1) n
-  | src :: dag :: rows :: actual :: other :: "beta" :: arm :: wrong :: result :: alt :: tail,i,n => do
-    if (compareBeta src (dag ++ "\n") (rows ++ "\n") (actual ++ "\n") (other ++ "\n")
-        (arm ++ "\n") (wrong ++ "\n") (result ++ "\n") (alt ++ "\n")).isNone then
-      throw (IO.userError s!"handler substitution disagreed in batch {i}")
-    compare tail (i+1) n
-  | src :: dag :: rows :: actual :: other :: output :: tail,i,n => do
-    let dag := dag ++ "\n"
-    let rows := rows ++ "\n"
-    let actual := actual ++ "\n"
-    let other := other ++ "\n"
-    let comparison := if output = "root" then
-        compareMethod EventText.observes src dag rows actual other
-      else if output = "under" then
-        compareMethod EventText.observesUnder src dag rows actual other
-      else if output = "neutral" then
-        neutral src dag rows actual other
-      else if output = "demand" then
-        compareDemand src dag rows dag actual other
-      else compareUnder src dag rows actual other (output ++ "\n")
-    if comparison.isNone then
-      throw (IO.userError s!"case reduction disagreed in batch {i}")
-    compare tail (i+1) n
-  | _,_,_ => throw (IO.userError "incomplete case comparison")
+-- Each source has one observed result followed by all its negative
+-- candidates. Graphs and event tables end with a single newline.
+private abbrev Reader := StateT (List String) Option
+
+private def takeBlock : Reader String := do
+  let x :: xs ← get | failure
+  set xs
+  return x
+
+private def graph : Reader String := do
+  return (← takeBlock) ++ "\n"
+
+-- Rejection must be due to a different term. A graph that cannot be
+-- expanded against this header is not a negative observation.
+private def reject (h : EventText.Header) (observe : String → Bool) : Reader String := do
+  let other ← graph
+  let _ ← liftM (h.expandGraph other)
+  guard (!observe other)
+  return other
+
+private def comparison : Reader Nat := do
+  let [kind,count] := (← takeBlock).splitOn " " | failure
+  let some n := count.toNat? | failure
+  let src ← takeBlock
+  let dag ← graph
+  let rows ← graph
+  if kind == "blocked" then
+    guard (n = 0)
+    liftM (blocked src dag rows)
+    return 0
+  guard (0 < n)
+  let h ← liftM (EventText.header src)
+  let negatives (observe : String → Bool) (more : Reader Unit := pure ()) : Reader Unit := do
+    for _ in [:n] do
+      let _ ← reject h observe
+      more
+  match kind with
+  | "root" | "under" =>
+    let observe := if kind == "root" then EventText.observes else EventText.observesUnder
+    liftM (compareMethod observe src dag rows (← graph))
+    negatives (observe src dag)
+  | "replay" =>
+    let output ← graph
+    liftM (compareUnder src dag rows (← graph) output)
+    negatives (EventText.observesUnder src dag)
+  | "reached" =>
+    let reached ← graph
+    let wrong ← graph
+    let actual ← graph
+    liftM (compareDemand src dag rows reached actual)
+    let _ ← liftM (h.expandGraph wrong)
+    guard (!EventText.observesDemand src dag wrong actual)
+    negatives (EventText.observesDemand src dag reached)
+  | "demand" | "neutral" =>
+    let actual ← graph
+    if kind == "neutral" then liftM (neutral src dag rows actual)
+    else liftM (compareDemand src dag rows dag actual)
+    negatives (EventText.observesDemand src dag dag)
+  | "partial" | "opaque" =>
+    let actual ← graph
+    let arm ← graph
+    liftM (blockedArm (kind == "opaque") src dag rows actual arm)
+    negatives (EventText.observesDemand src dag dag) do
+      let _ ← reject h (EventText.observesSelection src dag actual)
+  | "beta" =>
+    let actual ← graph
+    let arm ← graph
+    let result ← graph
+    liftM (compareBeta src dag rows actual arm result)
+    negatives (EventText.observesDemand src dag dag) do
+      let wrong ← reject h (EventText.observesSelection src dag actual)
+      let _ ← reject h (EventText.observesBeta src dag arm)
+      guard (!EventText.observesBeta src dag wrong result)
+  | _ => failure
+  return n
+
+private def run (input : String) : IO Unit := do
+  let header :: blocks := input.trim.splitOn "\n\n"
+    | throw (IO.userError "missing method comparisons")
+  let mut groups := 0
+  let mut remaining := blocks
+  let mut checks := 0
+  let mut blocked := 0
+  while !remaining.isEmpty do
+    let some (n,tail) := comparison.run remaining
+      | throw (IO.userError s!"method comparison {remaining.head!} failed after {checks} alternatives")
+    groups := groups + 1
+    remaining := tail
+    if n == 0 then blocked := blocked + 1
+    else checks := checks + n
+  unless checks > 0 && blocked > 0 && header == s!"{groups} {checks} {blocked}" do
+    throw (IO.userError "method comparison counts disagree")
+  IO.println s!"Checked {checks} case comparisons and {blocked} blocked calls"
 
 def main : IO Unit := do
-  compare ((← (← IO.getStdin).readToEnd).trim.splitOn "\n\n") 0 0
+  run (← (← IO.getStdin).readToEnd)
