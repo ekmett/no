@@ -7,6 +7,7 @@ files=(
   Descent.lean Totality.lean RuleTree.lean RuleGround.lean RuleReplay.lean HoasUsage.lean Hoas.lean Adequacy.lean HoasSubstitution.lean HoasSchedule.lean Checker.lean Usage.lean
   Quantitative.lean Modal.lean Chu.lean Levels.lean Lexical.lean Explicit.lean CoreText.lean
   ArithmeticLink.lean ArithmeticText.lean Units.lean Multiplicity.lean GradeSets.lean
+  Eliminators.lean EliminatorScope.lean
   Tracked.lean Preservation.lean GradedSubstitution.lean GradedPreservation.lean GradedCut.lean
   Index.lean Indexed.lean IndexedUsage.lean Find.lean Counterexample.lean
   Postfix.lean Footprint.lean CheckEvents.lean EventText.lean UseCount.lean EventTyping.lean EventProof.lean ReadMask.lean Spine.lean Routing.lean Applications.lean

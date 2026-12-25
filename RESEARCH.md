@@ -150,10 +150,14 @@ the evaluator and cut commuting conversions to the reduction rules.
 
 [The level correspondence](formal/Lexical.lean) relates the linear
 slots in the [quantitative checker](formal/Quantitative.lean) to a model
-of the stable levels used by the implementation. Check positivity,
-the motives of generated eliminators and the trusted quotient equations
-before extending a consistency argument to those features. Relate each
-implementation rule to that judgment.
+of the stable levels used by the implementation. The [eliminator
+reconstruction](formal/Eliminators.lean) checks direct recursion,
+motives, branch indices and the grades of recursive hypotheses on
+explicit signatures. [Closure](formal/EliminatorScope.lean) follows
+from the input scopes. Next justify positivity under conversion and
+prove that each generated reduction preserves typing and graded usage.
+Relate each implementation rule to that judgment and check the trusted
+quotient equations before extending the consistency argument.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
 of `void` are impossible and show that successful checking implies the

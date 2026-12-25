@@ -13,6 +13,29 @@ typing and resource use. It proves the sort boundary for this model.
 Proving consistency and correspondence with the executable checker
 remains open.
 
+[Eliminators.lean](Eliminators.lean) reconstructs all three
+[generated products](../src/core/data.rs) on the mixed de Bruijn syntax
+of [Explicit.lean](Explicit.lean). Each constructor must return the
+saturated family. Every field either omits that family or applies it
+directly to indices free of the family. The check descends under binders
+and into erased arguments. The motive ends in `type` and takes only erased
+arguments. A dependent branch uses the constructor's result indices.
+An induction hypothesis uses its child's indices and inherits its grade.
+The original child is then erased. The proof tracks free references
+through weakening across later fields and earlier hypotheses.
+
+[EliminatorScope.lean](EliminatorScope.lean) derives closure of the three
+products from a closed family kind and the constructor check. Run
+`python3 tests/eliminators.py target/release/no target/release/no-check`
+to compare against the declarations in canonical `NO-LF-1` graphs.
+The [test reader](EliminatorCases.lean) identifies globals by graph
+position and drops product visibility. Both Rust entry points check
+the graph against the source. The Lean laws start at decoded signatures
+with distinct, rigid globals. They cover syntactic direct recursion
+and the shape and scope of the products. LF typing of the declarations,
+positivity under conversion and preservation of typing and linear usage
+by the reduction rules remain open.
+
 [Core.lean](Core.lean) gives a separate scoped object judgment. It includes
 impredicative quantification over types, nondependent functions, additive
 pairs and sums, involutive refutation, counterexamples, unpacking, cut and
@@ -769,6 +792,8 @@ counting argument under explicit oracle and challenge assumptions.
 | --- | --- | --- |
 | [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/core/lf.rs) and [generated products](../src/core/data.rs) |
 | [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
+| [No.Eliminators.direct_only, child_indices and branch_target](Eliminators.lean) | Recursive fields are direct. Each hypothesis retains its child's grade and shifted indices, while the branch concludes at the parent indices. | [Constructor telescopes](../src/core/data.rs) |
+| [No.Eliminators.generated_closed and checked_closed](EliminatorScope.lean) | All three generated types are closed for a closed kind and accepted constructors. | [Graph comparison](../tests/eliminators.py) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

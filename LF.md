@@ -308,6 +308,14 @@ handler tuple once. Substitution and NbE both recurse only on direct
 constructor children. NbE suspends each recursive application until its
 result is demanded.
 
+The [Lean reconstruction](formal/Eliminators.lean) checks the direct
+recursion criterion on explicit constructor signatures. It tracks the
+grade and indices of each hypothesis and proves that the motive ends
+in `type`. [Closure](formal/EliminatorScope.lean) follows from the
+family kind and constructor checks. The [comparison](tests/eliminators.py)
+reads the products exported by both Rust entry points. These results
+concern the generated types. Preservation by evaluator steps remains open.
+
 ```
 eval : expr -o nat = e =>
   expr_ind (t => nat) e

@@ -4,7 +4,9 @@ import Explicit
    are accepted. Bound the expanded size as well as the file size. -/
 namespace No.Explicit
 
-private structure Entry where
+-- The eliminator comparison reuses this reader for ordinary syntax
+-- rows. Its declaration rows assign each global a distinct graph atom.
+structure Entry where
   raw : Raw
   size : Nat
   depth : Nat
@@ -29,7 +31,7 @@ private def two (nodes : Array Entry) (x y : String) (f : Raw → Raw → Raw) :
   let b ← index nodes y
   return ⟨f a.raw b.raw,1+a.size+b.size,1+max a.depth b.depth⟩
 
-private def node (nodes : Array Entry) (atoms : List String) (resolve : String → Nat → Option Nat) : List String → Option Entry
+def node (nodes : Array Entry) (atoms : List String) (resolve : String → Nat → Option Nat) : List String → Option Entry
   | ["type"] => some ⟨.universe,1,1⟩
   | ["nat"] => some ⟨.nat,1,1⟩
   | ["add"] => some ⟨.add,1,1⟩
