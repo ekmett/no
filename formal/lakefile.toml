@@ -54,6 +54,7 @@ roots = [
   "Quantitative",
   "Modal",
   "Chu",
+  "ChuCounter",
   "Levels",
   "Lexical",
   "Explicit",

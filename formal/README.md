@@ -275,6 +275,26 @@ with two distinct refutations. For [dependent lookup](../examples/contra.no),
 injects the counterexample along the same path.
 `no_fixed_witness` shows why a constant family can still require that index.
 
+[ChuCounter.lean](ChuCounter.lean) reindexes these tables along a map
+of indices with a Chu map at each fiber. It proves identity and composition
+for both actions. For [graded challenges](../LF.md#reindexing-a-dependent-challenge),
+the negative carrier at an expression consists of refutations accepted
+by the indexed term, scope and usage checks at that witness. Positive
+clients observe the evidence. `Counter.cut_iff` shows that agreement with
+all proof-valued clients determines the transported index and refutation.
+
+`Index.admissible_iff` characterizes unary arithmetic maps that preserve
+the residual of every accepted argument at a given grade. Linear maps
+must spend their formal slot exactly once. Erased arguments contribute
+no reads and reusable arguments must run with an empty budget.
+`Index.verified_transport` checks the reindexed counter when the target
+family is in scope. `Index.refutes_transport` recovers the refutation
+at the evaluated index. For the client that specializes a positive
+product and forms a cut, `Counter.checked_cut` proves identical residuals
+and states the exact remaining check on the normalized negative fiber.
+The semantic model uses indexed evidence. Rust separately checks the
+generic LF equalities in [tensor.no](../examples/tensor.no).
+
 The same model defines `tensor A B` with positive pairs and negative
 maps from `A` to `dual B`. The map's cut equation lets either action
 evaluate the pairing. `actions_need_cut` gives a Boolean example with

@@ -52,6 +52,29 @@ with tempfile.TemporaryDirectory() as tmp:
         path = examples / (name + ".no")
         compile_proof(path, run(no, "--proof", path))
 
+    # The exact witness map appears both in the challenge's source
+    # fiber and under the cut. A duplicate is legal at grade zero.
+    tensor = (examples / "tensor.no").read_text()
+    earlier = run(no, "--proof", examples / "tensor.no")
+
+    def transport(q, expr):
+        source.write_text(tensor + f"""
+            at : nat -> type.
+            %synth move : not (pi ({q} i : nat). at {expr}) -o not (pi ({q} i : nat). at i).
+            %synth law : pi (0 t : pi ({q} i : nat). at i) (0 i : nat) (0 n : not (at {expr})).
+              eq void (cut t (move (counter i n))) (cut (t {expr}) n).
+        """)
+        grade = "One" if q == 1 else "Zero"
+        return earlier + f"move = reindex{grade} at (i => {expr}). law = cut{grade} at (i => {expr})."
+
+    for q, expr in [(1, "(add i 1)"), (0, "(add i i)")]:
+        term = transport(q, expr)
+        graph = compile_proof(source, term)
+        verify(source, replace(term, expr, "i"), reject=True)
+        transport(q, "(mul i 2)")
+        verify(source, graph, reject=True)
+    verify(source, transport(1, "(add i i)"), reject=True)
+
     # A decoded choice may supply a different proof of the observations.
     # Check that the selected handlers themselves run on the source digits.
     fold = (examples / "fold-algebra.no").read_text()

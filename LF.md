@@ -989,6 +989,36 @@ the discovered 10 and evidence of `not (lt 10 10)` to an observer.
 The eliminator is a primitive rule of the LF kernel. The STARK term
 checker currently handles arrows and additive products.
 
+### Reindexing a dependent challenge
+
+Suppose `t` supplies a proof of `b i` at every natural `i`. A
+counterexample to the family `x => b (f x)` supplies a witness `x`
+and a refutation `n` at `f x`. Move the witness through `f` and keep
+that same refutation. The [tensor example](examples/tensor.no) checks
+this operation and its cut equation at two grades.
+
+```no
+cut t (reindexOne b f (counter x n))  ≡  cut (t (f x)) n
+```
+
+With a linear witness, `reindexOne` consumes `f : nat -o nat`
+once and applies it to `x` once. With an erased witness, `reindexZero`
+can use a map such as `i => add i i`. Both operations spend the
+refutation exactly once. The [replay tests](tests/explicit.py) reject
+duplication in the linear case and substitution of a different fiber.
+These equations concern constructed challenges. A neutral package
+still needs a constructor view for direct observation.
+
+The [Lean model](formal/ChuCounter.lean) covers unary index expressions
+built from natural literals, the input, addition and multiplication.
+It checks the actual counter evidence and preserves the remaining
+linear slots even if evaluating the witness uses several slots.
+Every observation of the transported challenge sees the new index
+and the original refutation. In the syntax-directed indexed checker,
+specializing a product normalizes the resulting fiber. The original
+evidence must also check at that normalized type. A variable declared
+at the raw index `20 + 1` illustrates why this extra check matters.
+
 ## Refutation and the four units
 
 The built-in family `not` is involutive. These [definitions](src/core/units.no) use the
@@ -1942,9 +1972,9 @@ The kernel does not reduce addition on an unknown natural.
 
 ## Remaining work
 
-- Interpret graded tensor challenges and dependent fibers in the
-  [Chu model](formal/Chu.lean). Relate LF proofs of coherence to the
-  semantic cut equations for arbitrary checked terms.
+- Extend [checked counter transport](formal/ChuCounter.lean) beyond
+  arithmetic index maps. Relate LF proofs of coherence to the semantic
+  cut equations for arbitrary checked terms.
 - Relate replay at longer horizons to an implementation that retains the
   interrupted segment, caller cursor and outstanding request.
 - Relate a native backend to the checked stack evaluator. There is no
