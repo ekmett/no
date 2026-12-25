@@ -24,7 +24,7 @@ env:
 jobs:
   lean:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 25 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,7 +139,8 @@ jobs:
           no_proof=(--manifest-path proof/Cargo.toml --lib)
           run_laws no_core lf::data::method::case_steps lf_parse::modules::tests::checked_revision_cases \
             lf_parse::schedule_cases::checked_schedules lf::answer_trace::product_phases
-          run_laws no_cli solver::ambient::cursor_steps decoder::answers::bit_tape
+          run_laws no_cli solver::ambient::cursor_steps decoder::answers::bit_tape \
+            scalar::separator::columns::components::public_children
           run_laws no_proof \
             tape::slot_tests::check_physical_sweeps \
             tape::revisions::tests::compare_arenas \
