@@ -1503,8 +1503,40 @@ and projects the resulting interval back to the factors. A nonzero
 product excludes zero from each factor. A fixed summand transports
 the exclusion through addition and subtraction.
 
+[Quadratic observations](QuadraticRegion.lean) combine all linear and
+square contributions on each representative. For example, bounding
+`x² + x + y²` uses the minimum of `x² + x`, even if the two occurrences
+of `x` are separated by the other square. The [integer extremum](QuadraticWindow.lean)
+uses the two integers bracketing the vertex. Scaling `x²+x` by a large
+positive coefficient still gives a minimum of zero. Prefix and suffix
+intervals bound the other terms in one pass. The discriminant gives
+each root's surviving interval and any open gap.
+
+For [ordered source equalities](OrderedDefinitions.lean), a field can
+be reconstructed from earlier fields. The [reverse pass](QuadraticSweep.lean)
+combines the signed weights of all uses belonging to one observation
+before visiting the producer. `schedule_order` proves that targets are
+visited at most once. `work` counts the dispatched coefficient entries,
+independently of the weight or number of paths through a shared sum.
+Distinct consumers and excessive weights can leave an intermediate
+as a boundary. Nonlinear products of independent roots keep their
+original constraints. Inference may still miss finite bounds.
+
+If the direct box exceeds the budget or lacks an endpoint, the checker
+can rank the remaining inputs and reconstruct ordered outputs from
+left to right. For example, `t₀ = x²+x` and
+`tᵢ₊₁ = (tᵢ + y) + (tᵢ − y)` share each previous value twice. After
+64 steps, `t₆₄ + y² < 10` leaves exactly 14 rows with every `tᵢ = 0`.
+The [test](../tests/answer_support.py) replays all of them.
+
+The ordered fallback checks each intermediate before using it in
+another operation. A magnitude of `10^320` or more rejects the entire
+census, even if an earlier candidate succeeded. This limits growth
+through repeated squaring even for a single row. No value is rounded
+or clipped in the original statement check.
+
 Each independent class, including every hidden input, needs finite
-endpoints after transport. The analysis can still miss a bound.
+endpoints after transport.
 To limit growth under repeated squaring, the analysis forgets derived
 expression endpoints of magnitude at least `10^320`, the product scale
 of two maximum-length literals.
@@ -2185,6 +2217,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
+| [No.QuadraticBounds.project_ok](QuadraticRegion.lean), [hints_ok and work](QuadraticSweep.lean) | Signed coefficient aggregation preserves every satisfying root. Reverse emission is bounded by the original observation and producer entries. | [Quadratic bounds](#enumerating-bounded-scalar-answers) |
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |

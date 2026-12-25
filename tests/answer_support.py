@@ -176,6 +176,54 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(pair.replace("sub 3 Y", "sub 4 Y"))
     run(lean, "--answer-support", src, reject=True)
 
+    # Each independently bounded term uses the sum of *all* signed
+    # occurrences of its root, irrespective of association or scale.
+    for expr, value in [
+        ("(int_add (int_add (int_mul X X) X) (int_mul Y Y))", lambda x, y: x*x+x+y*y),
+        ("(int_add (int_mul X X) (int_add (int_mul Y Y) X))", lambda x, y: x*x+x+y*y),
+        ("(int_add (int_mul 2 (int_mul X X)) (int_add (int_mul 3 (int_mul Y Y)) "
+         "(sub Y (int_mul 3 X))))", lambda x, y: 2*x*x+3*y*y+y-3*x),
+    ]:
+        src.write_text(f"p : int -> type = z => lt z 10. %query p {expr}.")
+        witnesses = {}
+        for x, y in product(range(-4, 5), repeat=2):
+            z = value(x, y)
+            if z < 10:
+                witnesses.setdefault(f"p {argument(z)}", []).append((x, y))
+        compare(src, witnesses)
+    # A cancelled input remains a witness coordinate. The possible
+    # displayed squares alone do not certify finite support.
+    src.write_text("p : int -> type = z => lt z 5. "
+                   "%query p (int_add (sub X X) (int_mul Y Y)).")
+    run(lean, "--answer-support", src, reject=True)
+
+    # A shared producer contributes twice at each step. Over integers
+    # x²+x is nonnegative, so the final bound forces every t to zero.
+    depth = 64
+    names = ["x", "y"] + [f"t{i}" for i in range(depth+1)]
+    equations = ["not (ne (int_add (int_mul x x) x) t0)"]
+    for i in range(depth):
+        equations.append(f"not (ne (int_add (int_add t{i} y) (sub t{i} y)) t{i+1})")
+    equations.append(f"lt (int_add t{depth} (int_mul y y)) 10")
+    src.write_text("p : " + "int -> "*len(names) + "type = " + " ".join(names) +
+                   " => " + " & ".join(equations) + ". %query p" + " _"*len(names) + ".")
+    assert sorted(compare(src)) == sorted(
+        f"p {argument(x)} {argument(y)}" + " 0"*(depth+1)
+        for x, y in product((-1, 0), range(-3, 4)))
+
+    # A short chain of squarings already exceeds the reconstruction
+    # budget. A successful first candidate cannot mask a later failure.
+    names = [f"t{i}" for i in range(18)]
+    squares = [f"not (ne (int_mul {x} {x}) {y})" for x, y in zip(names, names[1:])]
+    for limit in (2, 3):
+        guards = ["lt 0 t0", f"lt t0 {limit}", *squares]
+        src.write_text("p : " + "int -> "*len(names) + "type = " + " ".join(names) +
+                       " => " + " & ".join(guards) + ". %query p" + " _"*len(names) + ".")
+        if limit == 2:
+            assert run(lean, "--answer-support", src) == ["p" + " 1"*len(names)]
+        else:
+            run(lean, "--answer-support", src, reject=True)
+
     # Derive each result from the independent inputs. Both sums share Y.
     # Every increasing pair is attainable by choosing Y = 0.
     for case, expected in [

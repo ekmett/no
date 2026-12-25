@@ -1,5 +1,6 @@
 import AnswerSupport
 import Grouped
+import OrderedDefinitions
 
 /- Enumerate independent representatives, then evaluate the omitted
    expressions. Each distinct displayed key has a single rank and all
@@ -17,18 +18,36 @@ private def outputs (d : Application) : Fields :=
 
 private def inputs (ops : Fields) := ops.map Option.isNone
 
-private def reads (mask : Array Bool) : Expr → Bool
-  | .arg i => mask[i]?.getD false
+private def ready (ops : Fields) (i : Nat) : Expr → Bool
+  | .arg j => decide (j < i) || (ops[j]?.any Option.isNone)
   | .lit _ => true
-  | .bin _ l r => reads mask l && reads mask r
+  | .bin _ l r => ready ops i l && ready ops i r
 
-private def safe (ops : Fields) := ops.all fun x => x.all (fun t => reads (inputs ops) t.erase)
+private def safe (ops : Fields) :=
+  (List.range ops.size).all fun i => (ops[i]?.join).all fun t => ready ops i t.erase
+
+private def step (ops : Fields) (a : Array Int) (i : Nat) :=
+  match ops[i]?.join with
+  | some e => a.setIfInBounds i (e.run a)
+  | none => a
+
+private def execute (ops : Fields) (a : Array Int) (n : Nat) :=
+  (List.range n).foldl (step ops) a
+
+private theorem execute_next (ops : Fields) (a n) :
+    execute ops a (n+1) = step ops (execute ops a n) n := by
+  simp [execute,List.range_succ]
+
+@[simp] private theorem execute_size (ops : Fields) (a n) :
+    (execute ops a n).size = a.size := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [execute_next,step]
+    split <;> simp [ih]
 
 private def rebuild (ops : Fields) (seed : Row) : Row :=
-  let a := seed.toArray
-  seed.mapIdx fun i x => match ops[i]?.join with
-    | some e => e.run a
-    | none => x
+  (execute ops seed.toArray seed.length).toList
 
 private theorem selects {xs ys : Row} (len : xs.length = ys.length) (mask : List Bool) :
     select mask xs = select mask ys ↔
@@ -46,22 +65,34 @@ private theorem selects {xs ys : Row} (len : xs.length = ys.length) (mask : List
     rw [step]
     cases b <;> simp [select,prev]
 
+private theorem input_preserved (ops : Fields) {i : Nat} (keep : (inputs ops)[i]? = some true)
+    (a n) : (execute ops a n)[i]? = a[i]? := by
+  simp [inputs] at keep
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [execute_next,step]
+    by_cases same : n = i
+    · subst n; simp [keep,ih]
+    · split
+      · rw [Array.getElem?_setIfInBounds_ne same,ih]
+      · exact ih
+
 private theorem kept (ops : Fields) (seed : Row) :
     select (inputs ops).toList (rebuild ops seed) = select (inputs ops).toList seed := by
   apply (selects (by simp [rebuild]) _).mpr
   intro i keep
-  simp [inputs] at keep
-  simp [rebuild,keep]
+  simpa only [rebuild,Array.getElem?_toList,List.getElem?_toArray] using
+    input_preserved ops (i:=i) (by simpa using keep) seed.toArray seed.length
 
-private theorem reads_eq {xs ys : Row} {mask : Array Bool} (e : Expr)
-    (known : ∀ i : Nat, mask[i]? = some true → xs[i]? = ys[i]?)
-    (ok : reads mask e = true) : e.eval xs.toArray = e.eval ys.toArray := by
+private theorem reads_eq {xs ys : Array Int} {ops : Fields} {i} (e : Expr)
+    (known : ∀ j : Nat, j < i ∨ (inputs ops)[j]? = some true → xs[j]? = ys[j]?)
+    (ok : ready ops i e = true) : e.eval xs = e.eval ys := by
   induction e with
-  | arg i =>
-    have h : mask[i]? = some true := by
-      cases s : mask[i]? <;> simp [reads,s] at ok ⊢
-      exact ok
-    simp [Expr.eval,known i h]
+  | arg j =>
+    have h : j < i ∨ (inputs ops)[j]? = some true := by
+      simpa [ready,inputs,Option.any_eq_true] using ok
+    simp [Expr.eval,known _ h]
   | lit => rfl
   | bin op x y l r =>
     obtain ⟨u,v⟩ := Bool.and_eq_true_iff.mp ok
@@ -79,35 +110,83 @@ private theorem output_at {d : Application} {a : Array Int} {i : Nat} {e : Opera
   simpa [Atom.holds,Atom.left,Atom.right,Operand.erase,Expr.eval,eq] using
     valid _ (List.mem_cons_self ..)
 
+-- No producer is substituted into another. At the next write, every
+-- independent coordinate and every earlier output has its final value.
+private def fields (d : Application) :=
+  if d.equations.isEmpty then
+    let defs := Definitions.table d.query
+    Array.ofFn fun i : Fin d.args.size => defs[i.val]?
+  else outputs d
+
+private theorem field_at {d : Application} {a : Array Int} {i : Nat} {e : Operand}
+    (stmt : Statement d.query a) (hit : (fields d)[i]? = some (some e)) :
+    a[i]?.getD 0 = e.erase.eval a := by
+  unfold fields at hit
+  split at hit
+  · simp [Array.getElem?_ofFn] at hit
+    exact Definitions.value stmt hit.2
+  · exact output_at stmt hit
+
+@[simp] private theorem fields_size (d : Application) : (fields d).size = d.args.size := by
+  unfold fields
+  split <;> simp [outputs]
+
 private theorem rebuild_ok {d : Application} {seed row : Row}
-    (ready : safe (outputs d) = true) (stmt : Statement d.query row.toArray)
+    (checked : safe (fields d) = true) (stmt : Statement d.query row.toArray)
     (size : seed.length = row.length)
-    (same : select (inputs (outputs d)).toList seed = select (inputs (outputs d)).toList row) :
-    rebuild (outputs d) seed = row := by
+    (same : select (inputs (fields d)).toList seed = select (inputs (fields d)).toList row) :
+    rebuild (fields d) seed = row := by
   have agree := (selects size _).mp same
-  apply List.ext_getElem
-  · simp [rebuild,size]
-  intro i hi hj
-  have lt : i < seed.length := by omega
-  have arity : d.args.size = row.length := by simpa [Application.query] using stmt.1
-  have inBounds : i < (outputs d).size := by simp [outputs,arity,hj]
-  let entry := (outputs d)[i]
-  have hit : (outputs d)[i]? = some entry := Array.getElem?_eq_getElem inBounds
-  simp only [rebuild,List.getElem_mapIdx]
-  cases foundEntry : entry with
-  | none =>
-    rw [foundEntry] at hit
-    have input : (inputs (outputs d))[i]? = some true := by simp [inputs,hit]
-    have eq := agree i (by simpa using input)
-    simpa [hit,lt,hj] using eq
-  | some expr =>
-    rw [foundEntry] at hit
-    have inside := Array.mem_of_getElem? hit
-    have scope := Array.all_eq_true_iff_forall_mem.mp ready _ inside
-    have found := reads_eq (mask:=inputs (outputs d)) expr.erase
-      (fun j h => agree j (by simpa using h)) (by simpa using scope)
-    have actual := output_at stmt hit
-    simpa [hit,Operand.run_eq,found,hj] using actual.symm
+  let a := seed.toArray
+  let b := row.toArray
+  let ops := fields d
+  have len : a.size = b.size := by simp [a,b,size]
+  have count : ops.size = a.size := by
+    have h : d.args.size = row.toArray.size := stmt.1
+    simp [ops,a,h,size]
+  have done (n : Nat) (bound : n ≤ a.size) : ∀ j : Nat,
+      j < n ∨ (inputs ops)[j]? = some true → (execute ops a n)[j]? = b[j]? := by
+    induction n with
+    | zero =>
+      intro j h
+      have keep := h.resolve_left (Nat.not_lt_zero _)
+      simpa [execute,a,b] using agree j (by simpa using keep)
+    | succ n ih =>
+      intro j h
+      have prev := ih (by omega)
+      rw [execute_next,step]
+      by_cases eq : n = j
+      · subst j
+        have lt : n < ops.size := by omega
+        have input := Array.getElem?_eq_getElem (xs:=ops) (i:=n) lt
+        cases found : ops[n] with
+        | none =>
+          have keep : (inputs ops)[n]? = some true := by simp [inputs,input,found]
+          simpa [input,found] using prev _ (Or.inr keep)
+        | some e =>
+          have slot : ops[n]? = some (some e) := by rw [input,found]
+          have ready := List.all_eq_true.mp checked n (List.mem_range.mpr lt)
+          have reads : No.AnswerSupport.ready ops n e.erase = true := by
+            change (ops[n]?.join).all _ = true at ready
+            simpa [slot] using ready
+          have seen := reads_eq e.erase prev reads
+          have actual : b[n]?.getD 0 = e.erase.eval b := field_at stmt slot
+          have ha : n < a.size := by omega
+          have hb : n < b.size := by omega
+          simp [slot,ha,hb,Operand.run_eq,seen]
+          simpa [hb] using actual.symm
+      · have keep : j < n ∨ (inputs ops)[j]? = some true :=
+          h.elim (fun lt => Or.inl (by omega)) Or.inr
+        split
+        · rw [Array.getElem?_setIfInBounds_ne eq,prev _ keep]
+        · exact prev _ keep
+  have correct : execute ops a a.size = b := by
+    apply Array.ext_getElem?
+    intro i
+    by_cases inside : i < a.size
+    · exact done _ (Nat.le_refl _) i (Or.inl inside)
+    · rw [Array.getElem?_eq_none (by simp; omega),Array.getElem?_eq_none (by omega)]
+  simpa [ops,a,b,rebuild] using congrArg Array.toList correct
 
 -- A family comparison can constrain a computed field even when it
 -- supplies no endpoint for the bare field. Substitute the expressions
@@ -138,12 +217,19 @@ private theorem substitute_ok {d : Application} {a} (stmt : Statement d.query a)
   | bin _ _ _ _ l r => simp [substitute,Operand.erase,Expr.eval,l,r]
 
 private def withFields (d : Application) (ops : Fields) : Query :=
-  {d.query with atoms := d.query.atoms ++ d.family.atoms.map (instantiated ops)}
+  if d.equations.isEmpty then d.query
+  else {d.query with atoms := d.query.atoms ++ d.family.atoms.map (instantiated ops)}
 
 def analysis (d : Application) := withFields d (outputs d)
 
+private theorem analysis_fields (d : Application) : withFields d (fields d) = analysis d := by
+  cases h : d.equations.isEmpty <;> simp [analysis,withFields,fields,h]
+
 theorem analysis_iff (d : Application) (a : Array Int) :
     Statement (analysis d) a ↔ Statement d.query a := by
+  rw [analysis,withFields]
+  split
+  · rfl
   constructor
   · intro h
     exact ⟨h.1,h.2.1,fun t mem => h.2.2 t (Array.mem_append.mpr (.inl mem))⟩
@@ -158,28 +244,106 @@ theorem analysis_iff (d : Application) (a : Array Int) :
 
 #print axioms analysis_iff
 
+-- Ordered equalities can repeatedly square a previously computed
+-- value even when the entire input box is a singleton. Bound each
+-- intermediate before passing it to a parent or the next definition.
+-- This check is restricted to reconstruction, and propagates failure
+-- to the whole census. Statement evaluation remains exact.
+private def checkedValue (z : Int) : Option Int :=
+  if z.natAbs < 10^(2 * integerDigits) then some z else none
+
+private theorem checkedValue_eq {x y} (ok : checkedValue x = some y) : x = y := by
+  unfold checkedValue at ok
+  split at ok <;> simp_all
+
+private def checkedOperand (a : Array Int) : Operand → Option Int
+  | .arg i _ => checkedValue (a[i]?.getD 0)
+  | .lit z _ => checkedValue z
+  | .widen x => checkedOperand a x
+  | .bin op _ x y => do checkedValue (op.eval (← checkedOperand a x) (← checkedOperand a y))
+
+private theorem checkedOperand_eq {a e x} (hit : checkedOperand a e = some x) : e.run a = x := by
+  induction e generalizing x with
+  | arg | lit => exact checkedValue_eq hit
+  | widen _ ih => exact ih hit
+  | bin op n l r left right =>
+    rw [checkedOperand] at hit
+    obtain ⟨_,hl,rest⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨_,hr,ok⟩ := Option.bind_eq_some_iff.mp rest
+    rw [Operand.run,left hl,right hr]
+    exact checkedValue_eq ok
+
+private def checkedStep (ops : Fields) (a : Array Int) (i : Nat) : Option (Array Int) := do
+  let some e := ops[i]?.join | return a
+  return a.setIfInBounds i (← checkedOperand a e)
+
+private theorem checkedStep_eq {ops a i b} (ok : checkedStep ops a i = some b) :
+    step ops a i = b := by
+  unfold checkedStep step at *
+  cases h : ops[i]?.join <;> simp [h,Option.bind_eq_some_iff] at ok ⊢
+  · exact ok
+  · obtain ⟨v,h,rfl⟩ := ok
+    rw [checkedOperand_eq h]
+
+private def checkedRow (ops : Fields) (seed : Row) : Option Row := do
+  let a ← (List.range seed.length).foldlM (checkedStep ops) seed.toArray
+  return a.toList
+
+private theorem checkedRow_eq {ops seed row} (ok : checkedRow ops seed = some row) :
+    rebuild ops seed = row := by
+  have run (is : List Nat) (a b) (done : is.foldlM (checkedStep ops) a = some b) :
+      is.foldl (step ops) a = b := by
+    induction is generalizing a with
+    | nil => exact Option.some.inj done
+    | cons i is ih =>
+      rw [List.foldlM_cons] at done
+      obtain ⟨_,hit,rest⟩ := Option.bind_eq_some_iff.mp done
+      rw [List.foldl_cons,checkedStep_eq hit]
+      exact ih _ rest
+  obtain ⟨a,hit,eq⟩ := Option.bind_eq_some_iff.mp ok
+  rw [rebuild,execute,run _ _ _ hit]
+  exact Option.some.inj eq
+
+private def evaluate (direct : Bool) (ops : Fields) (seeds : List Row) :=
+  if direct then seeds.mapM (checkedRow ops) else some (seeds.map (rebuild ops))
+
+private theorem evaluate_eq {direct ops seeds rows} (ok : evaluate direct ops seeds = some rows) :
+    seeds.map (rebuild ops) = rows := by
+  unfold evaluate at ok
+  split at ok
+  · induction seeds generalizing rows with
+    | nil => simpa using ok
+    | cons x xs ih =>
+      simp [List.mapM_cons,Option.bind_eq_some_iff] at ok
+      obtain ⟨_,h,_,rest,rfl⟩ := ok
+      rw [List.map_cons,checkedRow_eq h,ih rest]
+  · exact Option.some.inj ok
+
 -- The budget counts every cell of every candidate row, even though
 -- the box has only one axis for each independent affine class.
 def computed (d : Application) : Option (List Row) := do
-  let ops := outputs d
+  let ops := fields d
   guard (safe ops)
   let seeds ← independent (withFields d ops) (inputs ops).toList
-  return (seeds.map (rebuild ops)).filter fun row => decide (Statement d.query row.toArray)
+  let rows ← evaluate d.equations.isEmpty ops seeds
+  return rows.filter fun row => decide (Statement d.query row.toArray)
 
 theorem computed_exact {d rows} (ok : computed d = some rows) :
     rows.Nodup ∧ d.args.size * rows.length ≤ 65536 ∧
       ∀ row, row ∈ rows ↔ Statement d.query row.toArray := by
-  simp [computed,Option.bind_eq_some_iff,guard] at ok
-  obtain ⟨safe,initial,plan,rfl⟩ := ok
+  simp [computed,analysis_fields,Option.bind_eq_some_iff,guard] at ok
+  obtain ⟨safe,initial,plan,_,done,rfl⟩ := ok
+  rw [← evaluate_eq done]
   obtain ⟨nd,bound,cover⟩ := independent_ok plan
   refine ⟨List.Pairwise.filter _ ?_,?_,fun row => ?_⟩
   · unfold List.Nodup at *
     rw [List.pairwise_map] at nd ⊢
     apply nd.imp
     intro a b ne same
-    exact ne (by simpa [kept] using congrArg (select (inputs (outputs d)).toList) same)
+    exact ne (by simpa [kept] using congrArg (select (inputs (fields d)).toList) same)
   · apply Nat.le_trans (Nat.mul_le_mul_left _ (List.filter_sublist.length_le))
-    simpa using bound
+    have shape : (analysis d).args = d.args := by rw [analysis,withFields]; split <;> rfl
+    simpa [shape] using bound
   · simp only [List.mem_filter,decide_eq_true_eq]
     refine ⟨And.right,fun stmt => ⟨?_,stmt⟩⟩
     obtain ⟨seed,mem,size,same⟩ := cover row ((analysis_iff ..).mpr stmt)
@@ -250,12 +414,34 @@ private theorem index_ok {d rows} (ok : computed d = some rows) (allow : Array I
       by simpa only [Function.comp_apply] using List.find?_some hit,beq_iff_eq.mp eq⟩
 
 def support (d : Application) (allow : Array Int → Bool := fun _ => true) : Option Projection :=
-  if d.equations.isEmpty then visible d.query (display d) allow
-  else (computed d).map (fun rows => index d rows allow)
+  let direct := if d.equations.isEmpty then visible d.query (display d) allow else none
+  direct <|> (computed d).map (fun rows => index d rows allow)
+
+-- Keep direct ranks wherever the public box fits. The optional
+-- completion predicate cannot choose a different ranking strategy.
+private theorem support_eq (d : Application) (allow) :
+    support d allow = if d.equations.isEmpty && (visible d.query (display d)).isSome then
+      visible d.query (display d) allow
+    else (computed d).map (fun rows => index d rows allow) := by
+  cases empty : d.equations.isEmpty with
+  | false => simp [support,empty]
+  | true =>
+    cases direct : visible d.query (display d) with
+    | some p =>
+      obtain ⟨_,available,_⟩ := same_ranks direct allow
+      simp [support,empty,available]
+    | none =>
+      have no : visible d.query (display d) allow = none := by
+        cases found : visible d.query (display d) allow with
+        | none => rfl
+        | some p =>
+          obtain ⟨_,contrary,_⟩ := same_ranks found (fun _ => true)
+          exact (Option.noConfusion (direct.symm.trans contrary))
+      simp [support,empty,no]
 
 theorem support_ok {d p allow} (ok : support d allow = some p) :
     Valid d.query (display d) allow p := by
-  unfold support at ok
+  rw [support_eq] at ok
   split at ok
   · exact visible_ok ok
   · obtain ⟨rows,done,rfl⟩ := Option.map_eq_some_iff.mp ok
@@ -280,7 +466,7 @@ theorem Valid.perm {q mask allow p r} (a : Valid q mask allow p) (b : Valid q ma
 
 theorem support_bound {d p allow} (ok : support d allow = some p) :
     d.args.size * p.size ≤ 65536 := by
-  unfold support at ok
+  rw [support_eq] at ok
   split at ok
   · exact rank_bound ok
   · obtain ⟨rows,done,rfl⟩ := Option.map_eq_some_iff.mp ok
@@ -293,7 +479,7 @@ theorem support_relax {d p r f g} (small : support d f = some p)
     (large : support d g = some r) (includeRows : ∀ a, Statement d.query a → f a = true → g a = true) :
     p.size = r.size ∧ p.key? = r.key? ∧ ∀ key, p.accepts key = true → r.accepts key = true := by
   have valid := support_ok small
-  unfold support at small large
+  rw [support_eq] at small large
   split at small
   · next h =>
     rw [if_pos h] at large

@@ -1,5 +1,6 @@
 import SignedQuery
 import ProductBounds
+import QuadraticSweep
 
 /- Enumerate the decoded scalar statement directly, without consulting
    a search path, a proposed answer or an arithmetic plan. -/
@@ -391,12 +392,15 @@ private def hints (q : Query) (f : Forest) (bound : ScalarBounds.Table) (t : Ato
   let (l,r) := ScalarBounds.targets (.free q) bound t
   [observation q f bound t,direct q f l t.left,direct q f r t.right].filterMap id
 
-private def restrictions (q : Query) (f : Forest) (bound : ScalarBounds.Table) :=
-  (ProductBounds.derive (q.atoms.toList.flatMap (hints q f bound))).foldl insert ∅
+private def restrictions (q : Query) (f : Forest) (axes : ScalarBounds.Axes q)
+    (bound : ScalarBounds.Table) :=
+  let products := ProductBounds.derive (q.atoms.toList.flatMap (hints q f bound))
+  let sums := QuadraticBounds.hints axes (ScalarBounds.atSlot bound)
+  (products ++ sums).foldl insert ∅
 
-private theorem restrictions_ok {q a f} (stmt : Statement q a)
+private theorem restrictions_ok {q a f axes} (stmt : Statement q a)
     (lift : Forest.lift f (read a) = read a) :
-    Permits (restrictions q f (ScalarBounds.infer (.free q) (domain (facts q)))) a := by
+    Permits (restrictions q f axes (ScalarBounds.infer (.free q) (domain (facts q)))) a := by
   have run (xs : List (Nat × Window)) (cuts : Cuts) (init : Permits cuts a)
       (good : ∀ p ∈ xs, p.2.allows (read a p.1)) : Permits (xs.foldl insert cuts) a := by
     induction xs generalizing cuts with
@@ -406,16 +410,18 @@ private theorem restrictions_ok {q a f} (stmt : Statement q a)
       exact ih _ (insert_ok init h) more
   apply run _ _ (noCuts a)
   rintro ⟨i,w⟩ mem
-  refine ProductBounds.derive_ok (a:=read a) ?_ mem
-  intro p h
-  obtain ⟨t,ht,hit⟩ := List.mem_flatMap.mp h
-  have member := Array.mem_toList_iff.mp ht
-  have valid := ScalarBounds.targets_ok (.free q) stmt (allows stmt) member
-  simp [hints] at hit
-  rcases hit with yes | yes | yes
-  · exact observation_ok stmt lift (stmt.2.2 _ member) yes.symm
-  · exact direct_ok stmt lift valid.1 yes.symm
-  · exact direct_ok stmt lift valid.2 yes.symm
+  rcases List.mem_append.mp mem with direct | sum
+  · refine ProductBounds.derive_ok (a:=read a) ?_ direct
+    intro p h
+    obtain ⟨t,ht,hit⟩ := List.mem_flatMap.mp h
+    have member := Array.mem_toList_iff.mp ht
+    have valid := ScalarBounds.targets_ok (.free q) stmt (allows stmt) member
+    simp [hints] at hit
+    rcases hit with yes | yes | yes
+    · exact observation_ok stmt lift (stmt.2.2 _ member) yes.symm
+    · exact direct_ok stmt lift valid.1 yes.symm
+    · exact direct_ok stmt lift valid.2 yes.symm
+  · exact QuadraticBounds.hints_ok axes stmt (ScalarBounds.infer_slot (.free q) stmt (allows stmt)) sum
 
 -- Return the new root interval to the original coordinate before
 -- propagating to other fields in the relation.
@@ -600,8 +606,9 @@ private def layout (q : Query) :=
   let plain := arrange q s f ∅
   if ((roots plain).mapM (box plain)).any (fits q) then plain
   else
-    let cuts := restrictions q f s
-    let stronger := ScalarBounds.infer (dependent q f represents) (refineDomain s f cuts)
+    let axes := dependent q f represents
+    let cuts := restrictions q f axes s
+    let stronger := ScalarBounds.infer axes (refineDomain s f cuts)
     arrange q stronger f cuts
 
 private theorem layout_length (q : Query) : (layout q).length = q.args.size := by
@@ -614,7 +621,7 @@ private theorem layout_ok {q a} (ok : Statement q a) : Complete (layout q) a := 
   simp only [layout]
   split
   · exact arrange_ok ok lift (noCuts a) inside
-  have permitted := restrictions_ok ok lift
+  have permitted := restrictions_ok (axes:=dependent q _ represents) ok lift
   refine arrange_ok ok lift permitted (ScalarBounds.infer_ok _ ok ?_)
   intro arg x mem
   apply bounds_ok
