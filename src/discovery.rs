@@ -162,6 +162,16 @@ pub fn short_problem(input: &mut Parser, k: &mut Kernel, mode: Export) -> Result
         if !input.objects().is_empty() {
             return Err("linear uniqueness requires a constant-free signature".to_string());
         }
+        // Qualified witnesses remain available to LF replay even if the
+        // import was not opened and contributed no discovery objects.
+        for name in input.scope.values() {
+            k.tick()?;
+            if !crate::linear::fresh_atom(k, k.lookup(name)?) {
+                return Err(
+                    "linear uniqueness imports must contain only fresh atomic sorts".into(),
+                );
+            }
+        }
         let input = if let Some(path) = path {
             Some(
                 std::fs::read_to_string(path)

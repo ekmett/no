@@ -309,10 +309,12 @@ no --unique-term examples/exchange.no
 
 For a closed formula built only from fresh atomic sorts and linear arrows,
 [the term checker](src/linear.rs) counts β-normal, η-long inhabitants up
-to renaming, stopping at two. It requires a single synthesis goal, no
-object constants, no built-in natural or void types, and at most 256
-atomic occurrences. It does not assign this interpretation to dependent
-goals or unrestricted functions.
+to renaming, stopping at two. It requires a single synthesis goal and
+at most 256 atomic occurrences. The signature must be free of object
+constants. Direct imports may supply only fresh atomic sorts, even if
+the module is used exclusively through qualified names. Built-in
+numbers, Church units, transparent definitions, dependent goals and
+unrestricted functions fall outside the fragment.
 
 Every arrow on the right introduces a binder. Every atomic goal has to
 be headed by an unused local of that result sort, fully applied to its

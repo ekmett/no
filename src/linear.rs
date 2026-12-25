@@ -2,8 +2,15 @@
 //! Each polarity occurrence in the type is one possible goal or binder.
 //! Every long normal inhabitant must pair each atomic goal with a distinct
 //! in-scope head, then fill that head's arguments from left to right.
-use crate::lf::{Binder, Id, Kernel, Node, TYPE};
+use crate::lf::{Binder, Id, Kernel, Node, INT, NAT, TYPE};
 use crate::usage::Qty;
+
+// Only opaque atomic sorts admit the local-head counting argument.
+// Numeric literals inhabit the two primitive sorts. The Church units
+// and transparent aliases are not rigid constants.
+pub(super) fn fresh_atom(k: &Kernel, ty: Id) -> bool {
+    !matches!(ty, NAT | INT) && k.rigid_head(ty) == Some(ty) && k.constant_type(ty) == TYPE
+}
 
 struct Site {
     atom: Id,
@@ -82,10 +89,7 @@ impl Problem {
             self.sites[idx].children.push(child);
             ty = b;
         }
-        if !matches!(k.node(ty), Node::Const)
-            || k.constant_type(ty) != TYPE
-            || matches!(k.spelling(ty), Some("nat" | "void"))
-        {
+        if !fresh_atom(k, ty) {
             return Err("expected a fresh atomic sort or simple linear arrow".to_string());
         }
         self.sites[idx].atom = ty;

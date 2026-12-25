@@ -1163,6 +1163,35 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, claim, reject=True)
     verify(source, graph, reject=True)
 
+    # Linear counting is valid only for fresh atoms. A qualified import
+    # can supply a witness even when its clauses were never opened.
+    sorts = root / "Sorts.no"
+    sorts.write_text("u : type.")
+    atom = "%import Sorts. %synth n : Sorts::u."
+    source.write_text(atom)
+    empty = run(no, "--unique-term", source)
+    cert.write_text(empty)
+    assert run(no, "--verify-unique-term", cert, source) == "verified empty\n"
+    source.write_text("u : type. %synth n : u -o u.")
+    unique = run(no, "--unique-term", source)
+    cert.write_text(unique)
+    assert run(no, "--verify-unique-term", cert, source) == "verified unique\n"
+    verify(source, "n = x => x.")
+    for declaration, goal, witness, wrong in [
+        ("", "%synth n : int.", "(-1)", empty),
+        ("", "%synth n : ().", "unit", empty),
+        ("", "%synth n : top.", "toTop unit", empty),
+        ("", "%synth n : int -o int.", "x => int_add x 1", unique),
+        ("u : type. here : u.", atom, "Sorts::here", empty),
+        ("u : type = int.", atom, "(-1)", empty),
+    ]:
+        sorts.write_text(declaration)
+        source.write_text(goal)
+        verify(source, f"n = {witness}.")
+        run(no, "--unique-term", source, reject=True)
+        cert.write_text(wrong)
+        run(no, "--verify-unique-term", cert, source, reject=True)
+
     # Binder names and unrelated declarations have no semantic identity.
     identity = "%synth use : pi (1 x : nat). nat."
     source.write_text(identity)
