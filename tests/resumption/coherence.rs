@@ -1,0 +1,300 @@
+//! Compare complete reports from independent cursor and slice runs.
+//! The cursor witness comes from the retained syntax at each load.
+use super::{
+    budget, capture, code, compiler::quote, depth, history_term, modules, replay, stack_term,
+    visits, Probe, Recording, Window,
+};
+use no_runtime::Expr::{Bin, Var};
+use no_runtime::Op::{Add, Load, Push};
+use no_runtime::{
+    Block, Client, Instructions, Limits, Op, Pause, Pool, Reason, Reply, Session, Word,
+};
+use std::fmt::Write;
+
+fn path(pool: &Pool, suffix: &Instructions<'_>) -> String {
+    let mut text = String::new();
+    let mut open = 0;
+    suffix.visit_blocks(|block| match block {
+        Block::Expression(e) => {
+            write!(text, "(pendingExpr {} ", quote(pool, e)).unwrap();
+            open += 1;
+        }
+        Block::Add => {
+            text.push_str("(addLater ");
+            open += 1;
+        }
+        Block::Slice(ops) => write!(text, "(stored {})", code(pool, ops)).unwrap(),
+    });
+    text.push_str(&")".repeat(open));
+    text
+}
+
+fn staged(p: &Pause<'_>) -> String {
+    let s = stack_term(p.pool, p.stack);
+    let h = history_term(p.pool, p.history);
+    match p.reason {
+        Reason::Budget { cursor } => format!("cursorCall zero {} {s} {h}", depth(cursor)),
+        Reason::Caller {
+            cursor, remaining, ..
+        } => format!("cursorCall {} {} {s} {h}", depth(remaining), depth(cursor)),
+        Reason::Stopped => format!("cursorDone (ready {s} {h})"),
+        Reason::Underflow => format!("cursorDone (underflow {h})"),
+        Reason::Load {
+            cursor,
+            remaining,
+            address,
+            suffix,
+            ..
+        } => format!(
+            "cursorLoad {} {} {} {} {s} {h}",
+            depth(remaining),
+            depth(cursor),
+            p.pool.show(address),
+            path(p.pool, suffix)
+        ),
+    }
+}
+
+fn agreement(text: &mut String, pool: &Pool, windows: &[Window], paths: &[String]) -> String {
+    assert_eq!(windows.len(), paths.len());
+    text.push_str(
+        "
+        path0 = beginExpr depth rho zero one tree suffix initial.
+        left0 : reports depth = initially.
+        right0 : reports depth = initially.",
+    );
+    let mut witness = String::from("base");
+    for (k, (window, point)) in windows.iter().zip(paths).enumerate() {
+        let j = k + 1;
+        let (r, s) = (depth(window.old.replies), depth(window.end.replies));
+        let (t, v) = (depth(window.old.reads), depth(window.end.reads));
+        let a = budget(window.old.replies, window.end.replies);
+        let b = budget(window.old.reads, window.end.reads);
+        let delta = depth(window.end.commands - window.old.commands);
+        writeln!(
+            text,
+            "
+          path{j} : cursor depth = {point}.
+          events{j} : visits depth = {}.
+          offset{j} = {}.
+          receipt{j} : receipt depth = logged offset{j} path{j} events{j}.
+          checked{j} : cursorTrace depth wire send rho {r} {s} {t} {v} {a} {b}
+            {delta} path{k} events{j} offset{j} path{j} =
+            <refl (receipt depth) receipt{j}, <refl (receipt depth) receipt{j},
+              refl (receipt depth) (logged offset{j} path{j} noVisits)>>.
+          left{j} = report left{k} (recorded offset{j} (materialize depth path{j}) events{j}).
+          right{j} = report right{k} sample{j}.",
+            visits(pool, &window.probes),
+            depth(window.scanned)
+        )
+        .unwrap();
+        witness = format!(
+            "(step {r} {s} {t} {v} {a} {b} {delta} path{k} saved{k} left{k} right{k}
+            events{j} offset{j} path{j} log{j} index{j} saved{j} {witness} checked{j} trace{j})"
+        );
+    }
+    let n = windows.len();
+    let last = windows.last().unwrap().end;
+    let (s, v) = (depth(last.replies), depth(last.reads));
+    writeln!(
+        text,
+        "
+       scheduleProof : windows depth wire send rho zero zero path0 saved0
+          {s} {v} path{n} saved{n} left{n} right{n} = test base step => {witness}.
+       comparison : reports depth -> type = rs => sameReports depth path{n} saved{n} left{n} rs."
+    )
+    .unwrap();
+    format!(
+        "%check compileAgreement depth wire send rho one tree suffix initial
+       {s} {v} path{n} saved{n} left{n} right{n} scheduleProof : comparison expected."
+    )
+}
+
+fn candidate(pool: &Pool, windows: &[Window]) -> String {
+    let mut text = "(report ".repeat(windows.len());
+    text.push_str("initially");
+    for w in windows {
+        write!(
+            text,
+            " (recorded {} ({}) {}))",
+            depth(w.scanned),
+            w.point,
+            visits(pool, &w.probes)
+        )
+        .unwrap();
+    }
+    text
+}
+
+// Every successful load advances the history. Its new length is the
+// first available pulse for the next load.
+struct Successive {
+    segment: [Op; 7],
+}
+
+impl Client for Successive {
+    fn reply(&self, _: usize, _: usize) -> Option<Reply<'_>> {
+        Some(Reply::Segment(&self.segment, 0))
+    }
+    fn supplied(&self, t: usize, h: &[Word], _: Word) -> bool {
+        t == h.len()
+    }
+    fn read(&self, _: &mut Pool, i: Word) -> Word {
+        i
+    }
+}
+
+#[test]
+fn blocked_cursor_keeps_both_borrowed_tails() {
+    let w = Word::small;
+    let left = Var(w(3));
+    let right = Var(w(1));
+    let source = Bin(&left, &right);
+    let tail = [Load(w(5)), Add];
+    let client = Successive {
+        segment: [
+            Load(w(9)),
+            Push(w(4)),
+            Add,
+            Push(w(2)),
+            Add,
+            Push(w(1)),
+            Add,
+        ],
+    };
+    let mut lhs = Pool::new();
+    let mut rhs = Pool::new();
+    let mut program = Vec::new();
+    source.compile_into(&lhs, &mut program).unwrap();
+    program.extend_from_slice(&tail);
+    let plan = source.prepare(&rhs, &tail, program.len()).unwrap();
+    // The initial limit is smaller than the segment the client will issue.
+    assert!(client.segment.len() > plan.instruction_count());
+    let mut eager = Session::new(&mut lhs, &client, &program, 1, vec![], vec![]);
+    let mut lazy = Session::from_prepared(&mut rhs, &client, plan, 1, vec![], vec![]);
+    let mut original = Vec::new();
+    let mut emitted = Vec::new();
+    let mut paths = Vec::new();
+    let mut missing_tail = None;
+    for reads in [0, 0, 1, 1, 2, 2, 3, 3, 4] {
+        let horizon = Limits {
+            replies: 1,
+            reads,
+            commands: 1,
+        };
+        let a = capture(&mut eager, horizon, &mut original);
+        let b = capture(&mut lazy, horizon, &mut emitted);
+        paths.push(staged(&b));
+        assert!(a.reason == b.reason && a.history == b.history && a.stack == b.stack);
+        assert!(original.last() == emitted.last());
+        match b.reason {
+            Reason::Load {
+                cursor,
+                remaining,
+                address,
+                suffix,
+                ..
+            } => match reads {
+                0 | 1 => {
+                    assert!(suffix.as_slice().is_none());
+                    assert_eq!(suffix.len(), 4 - reads);
+                    assert!(suffix.clone().eq(program[reads + 1..].iter().copied()));
+                }
+                2 => {
+                    assert!(std::ptr::eq(suffix.as_slice().unwrap(), &tail[1..]));
+                    let state = format!(
+                        "atLoad {} {} {} halt {} {}",
+                        depth(remaining),
+                        depth(cursor),
+                        a.pool.show(address),
+                        stack_term(a.pool, a.stack),
+                        history_term(a.pool, a.history)
+                    );
+                    missing_tail = Some((original.len() - 1, state));
+                }
+                3 => assert!(std::ptr::eq(
+                    suffix.as_slice().unwrap(),
+                    &client.segment[1..]
+                )),
+                _ => panic!("all four reads should be ready"),
+            },
+            Reason::Budget { cursor: 0 } => {
+                assert_eq!(reads, 4);
+                assert!(b.history == [w(3), w(1), w(5), w(9)]);
+                assert!(b.stack == [w(9), w(16)]);
+            }
+            _ => panic!("unexpected suspension"),
+        }
+    }
+    let (_, addresses) = eager.into_parts();
+    let (_, delayed) = lazy.into_parts();
+    assert!(addresses == delayed);
+    let direct = Recording {
+        addresses,
+        windows: original,
+    };
+    let mut text = format!(
+        "%import Caller. %open Caller.
+        %import resumption. %open resumption.
+        %import ProbeTrace. %open ProbeTrace.
+        %import CursorCode. %open CursorCode.
+        %import CursorWindow. %open CursorWindow.
+        %use foundation.
+        one = tick zero.
+        past : history -o depth = h => history_ind (v => depth -> depth) h
+          <n => n, t i ih n => ih (tick n)> zero.
+        matches : depth -o depth -> gate = n => depth_ind (t => depth -> gate) n
+          <m => case m of | zero => supplied | tick _ => waiting end,
+           d ih m => case m of | zero => waiting | tick t => ih t end>.
+        send : pulses = t h i => matches t (past h).
+        wire : generator depth = t q => segment {} zero.
+        rho : env = i => i.
+        tree = {}.
+        suffix = {}.
+        tape = {}.
+        exact : eq code (compile tree suffix) tape = refl code tape.
+        initial = ready empty start.
+        {}",
+        code(&lhs, &client.segment),
+        quote(&lhs, &source),
+        code(&lhs, &tail),
+        code(&lhs, &program),
+        replay(&lhs, 1, &direct, false)
+    );
+    let claim = agreement(&mut text, &rhs, &emitted, &paths);
+    let statement = |windows: &[Window]| {
+        format!(
+            "{text}
+        expected : reports depth = {}.
+        %query comparison expected.",
+            candidate(&lhs, windows)
+        )
+    };
+    let good = statement(&direct.windows);
+    let mut altered = direct.windows.clone();
+    let (k, short) = missing_tail.unwrap();
+    altered[k].point = short;
+    let missing = statement(&altered);
+    let mut doubled = direct.windows.clone();
+    let retry = doubled
+        .windows(2)
+        .position(|pair| pair[1].probes.is_empty() && !pair[0].probes.is_empty())
+        .unwrap();
+    let duplicate = doubled[retry].probes.last().unwrap().clone();
+    assert!(matches!(duplicate, Probe::Read(_, _, _, false)));
+    doubled[retry + 1].probes.push(duplicate);
+    let spurious = statement(&doubled);
+    let imports = modules(&good).unwrap();
+    let checked = imports.checked(2_000_000).unwrap();
+    let graph = checked.clone().compile_proof(&good, &claim).unwrap();
+    for proof in [claim.as_str(), graph.as_str()] {
+        assert_eq!(checked.clone().replay(&good, proof).unwrap(), 1);
+        for bad in [&missing, &spurious] {
+            assert!(checked
+                .clone()
+                .replay(bad, proof)
+                .unwrap_err()
+                .contains("type mismatch"));
+        }
+    }
+}

@@ -1,0 +1,192 @@
+%import Caller.
+%import resumption.
+%import ProbeTrace.
+%import ExpressionCost.
+%open Caller.
+%open resumption.
+%open ProbeTrace.
+%open ExpressionCost.
+%use foundation.
+
+# The active path after the current instruction. A left operand has
+# its right sibling and addition pending. A right operand leaves
+# just the addition. Both rest on an original borrowed code slice.
+%data path : type where
+  stored : code -o path.
+  pendingExpr : expr -o path -o path.
+  addLater : path -o path.
+%end.
+flatten : path -o code = rest => path_ind (k => code) rest
+  <c => c, <y t next => compile y next, t next => add_op next>>.
+
+# A suspended load owns its address separately from the remaining
+# path. A retry must leave that path alone until a read succeeds.
+%data cursor : type -> type where
+  cursorDone : state -o cursor A.
+  cursorCall : depth -> A -> stack -o history -o cursor A.
+  cursorLoad : depth -> A -> nat -> path -o stack -o history -o cursor A.
+%end.
+materialize : pi (0 a : type). cursor a -o checkpoint a =
+  a x => case x return (b v => checkpoint b) of
+    | cursorDone u => finished u
+    | cursorCall d q s h => atCaller d q s h
+    | cursorLoad d q i k s h => atLoad d q i (flatten k) s h
+  end.
+borrow : pi (0 a : type). checkpoint a -o cursor a =
+  a x => case x return (b v => cursor b) of
+    | finished u => cursorDone u
+    | atCaller d q s h => cursorCall d q s h
+    | atLoad d q i k s h => cursorLoad d q i (stored k) s h
+  end.
+borrowOK : pi (0 a : type) (1 x : checkpoint a).
+    eq (checkpoint a) (materialize a (borrow a x)) x =
+  a x => byPoint a x (v => eq (checkpoint a) (materialize a (borrow a v)) v)
+    (u => refl (checkpoint a) (finished u))
+    (q s h => refl (checkpoint a) (atCaller zero q s h))
+    (d q s h => refl (checkpoint a) (atCaller (tick d) q s h))
+    (d q i k s h => refl (checkpoint a) (atLoad d q i k s h)).
+
+# A continuation is either saved for a blocked load or entered with
+# the next machine state. Neither choice issues a caller command.
+plan : type -> type = a => path & (state -o cursor a).
+operand : type -> type = a => expr & (plan a -o state -o cursor a).
+basePlan : pi (0 a : type). env -> depth -> a -> code -o plan a =
+  a rho d q c => <stored c, u => borrow a (launch a (v => await) unavailable rho d q c u)>.
+addPlan : pi (0 a : type). plan a -o plan a =
+  a k => <addLater (fst k), u => snd k (addStep u)>.
+expressionPlan : pi (0 a : type). operand a -o plan a -o plan a =
+  a y k => <pendingExpr (fst y) (fst k), snd y k>.
+rightPlan : pi (0 a : type). operand a -o plan a -o plan a =
+  a y k => expressionPlan a y (addPlan a k).
+
+# Descend on the left first. A load parks the stack, history and
+# actual path, without reducing the pending expression to code.
+prepareExpr : pi (0 a : type). depth -> a -> expr -o operand a =
+  a d q e => expr_ind (t => operand a) e
+    <n => <num n, k u => snd k (pushStep n u)>,
+    <i => <var i, k u => case u of
+         | ready s h => cursorLoad d q i (fst k) s h
+         | underflow h => snd k (underflow h)
+       end>,
+     x y left right =>
+       <bin (fst left) (fst right), k => snd left (rightPlan a right k)>>>.
+preparePath : pi (0 a : type). env -> depth -> a -> path -o plan a =
+  a rho d q rest => path_ind (t => plan a) rest
+    <basePlan a rho d q,
+     <y t next => expressionPlan a (prepareExpr a d q y) next,
+      t next => addPlan a next>>.
+
+beginExpr : pi (0 a : type). env -> depth -> a -> expr -o code -o state -o cursor a =
+  a rho d q e suffix => snd (prepareExpr a d q e) (basePlan a rho d q suffix).
+
+agrees : pi (0 a : type). env -> depth -> a -> plan a -> code -> type =
+  a rho d q next c =>
+    eq code (flatten (fst next)) c &
+    (pi (w u : state). eq (checkpoint a) (materialize a (snd next u))
+      (launch a (v => await) unavailable rho d q c u)).
+operandOK : pi (0 a : type). env -> depth -> a -> expr -> type =
+  a rho d q e =>
+    eq expr (fst (prepareExpr a d q e)) e &
+    (pi (w k : plan a) (w c : code). agrees a rho d q k c ->
+       pi (w u : state). eq (checkpoint a)
+         (materialize a (snd (prepareExpr a d q e) k u))
+         (launch a (v => await) unavailable rho d q (compile e c) u)).
+
+baseOK : pi (0 a : type) (w rho : env) (w d : depth) (w q : a) (w c : code).
+    agrees a rho d q (basePlan a rho d q c) c =
+  a rho d q c => <refl code c, u =>
+    borrowOK a (launch a (v => await) unavailable rho d q c u)>.
+addOK : pi (0 a : type) (w rho : env) (w d : depth) (w q : a)
+    (w next : plan a) (w c : code).
+    agrees a rho d q next c -> agrees a rho d q (addPlan a next) (add_op c) =
+  a rho d q next c ok =>
+    <cong code code add_op (flatten (fst next)) c (fst ok), u => snd ok (addStep u)>.
+expressionOK : pi (0 a : type) (w rho : env) (w d : depth) (w q : a)
+    (w y : expr) (w next : plan a) (w c : code).
+    operandOK a rho d q y -> agrees a rho d q next c ->
+    agrees a rho d q (expressionPlan a (prepareExpr a d q y) next) (compile y c) =
+  a rho d q y next c operand cont =>
+    <trans code
+      (compile (fst (prepareExpr a d q y)) (flatten (fst next)))
+      (compile y (flatten (fst next))) (compile y c)
+      (cong expr code (e => compile e (flatten (fst next)))
+        (fst (prepareExpr a d q y)) y (fst operand))
+      (cong code code (compile y) (flatten (fst next)) c (fst cont)),
+     snd operand next c cont>.
+
+parkOK : pi (0 a : type) (w rho : env) (w d : depth) (w q : a) (w i : nat)
+    (w k : plan a) (w c : code). agrees a rho d q k c ->
+    pi (1 u : state). eq (checkpoint a)
+      (materialize a (snd (prepareExpr a d q (var i)) k u))
+      (launch a (v => await) unavailable rho d q (load_op i c) u) =
+  a rho d q i k c ok u => onState (z => eq (checkpoint a)
+      (materialize a (snd (prepareExpr a d q (var i)) k z))
+      (launch a (v => await) unavailable rho d q (load_op i c) z)) u
+    <s h => sym (checkpoint a)
+        (launch a (v => await) unavailable rho d q (load_op i c) (ready s h))
+        (atGate a (v => await) unavailable rho d q c i s h waiting)
+        (loadAt a d q unavailable rho i
+          (planSuffix a d q unavailable rho (runCaller a (v => await) unavailable rho d q) c) s h)
+        (x => eq (checkpoint a) (atLoad d q i (flatten (fst k)) s h) x)
+        (sym code
+          (fst (planSuffix a d q unavailable rho (runCaller a (v => await) unavailable rho d q) c)) c
+          (restCode a d q unavailable rho (runCaller a (v => await) unavailable rho d q) c)
+          (rest => eq (checkpoint a) (atLoad d q i (flatten (fst k)) s h)
+            (atLoad d q i rest s h))
+          (cong code (checkpoint a) (rest => atLoad d q i rest s h) (flatten (fst k)) c (fst ok))),
+     h => snd ok (underflow h)>.
+
+# A held variable records the whole untouched continuation. The
+# induction simultaneously justifies executing each operand and
+# restoring its original syntax when a read blocks farther left.
+prepareExprOK : pi (0 a : type) (w rho : env) (w d : depth) (w q : a) (1 e : expr).
+    operandOK a rho d q e =
+  a rho d q =>
+    byExpr (operandOK a rho d q)
+      (n => <refl expr (num n), k c ok u => snd ok (pushStep n u)>)
+      (i => <refl expr (var i), k c ok u => parkOK a rho d q i k c ok u>)
+      (x y left right =>
+        <trans expr
+            (bin (fst (prepareExpr a d q x)) (fst (prepareExpr a d q y)))
+            (bin x (fst (prepareExpr a d q y))) (bin x y)
+            (cong expr expr (z => bin z (fst (prepareExpr a d q y)))
+              (fst (prepareExpr a d q x)) x (fst left))
+            (cong expr expr (bin x) (fst (prepareExpr a d q y)) y (fst right)),
+         k c ok => snd left (rightPlan a (prepareExpr a d q y) k) (compile y (add_op c))
+           (expressionOK a rho d q y (addPlan a k) (add_op c)
+             right (addOK a rho d q k c ok))>).
+
+compileCursor : pi (0 a : type) (w rho : env) (w d : depth) (w q : a)
+    (w e : expr) (w c : code) (w u : state).
+    eq (checkpoint a) (materialize a (beginExpr a rho d q e c u))
+      (launch a (v => await) unavailable rho d q (compile e c) u) =
+  a rho d q e c => snd (prepareExprOK a rho d q e) (basePlan a rho d q c) c
+    (baseOK a rho d q c).
+
+withExpr : pi (1 e : expr) (0 p : expr -> type).
+    (pi (w v : expr). p v) -o p e =
+  e => expr_ind (t => pi (0 p : expr -> type). (pi (w v : expr). p v) -o p t) e
+    <n p k => k (num n),
+    <i p k => k (var i),
+     x y l r p k => l (u => p (bin u y)) (u => r (v => p (bin u v)) (v => k (bin u v)))>>.
+byPath : pi (0 p : path -> type).
+    (pi (w c : code). p (stored c)) ->
+    (pi (w y : expr) (w rest : path). p rest -> p (pendingExpr y rest)) ->
+    (pi (w rest : path). p rest -> p (addLater rest)) ->
+    pi (1 rest : path). p rest =
+  p base right plus rest =>
+    path_ind (z => inductionAt path p z) rest
+      <c test k => withCode c (u => test (stored u)) (u => k (stored u) (base u)),
+      <y t ih test k => withExpr y (v => test (pendingExpr v t)) (v =>
+        ih (u => test (pendingExpr v u)) (u proof => k (pendingExpr v u) (right v u proof))),
+       t ih test k => ih (u => test (addLater u)) (u proof => k (addLater u) (plus u proof))>>
+      p (u proof => proof).
+
+preparePathOK : pi (0 a : type) (w rho : env) (w d : depth) (w q : a) (1 rest : path).
+    agrees a rho d q (preparePath a rho d q rest) (flatten rest) =
+  a rho d q =>
+    byPath (k => agrees a rho d q (preparePath a rho d q k) (flatten k))
+      (baseOK a rho d q)
+      (y t ih => expressionOK a rho d q y (preparePath a rho d q t) (flatten t)
+        (prepareExprOK a rho d q y) ih)
+      (t => addOK a rho d q (preparePath a rho d q t) (flatten t)).

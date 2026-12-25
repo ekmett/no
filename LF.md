@@ -2173,6 +2173,39 @@ distinct tree, tracking active ancestors raised the time from about
 30 to 84 microseconds. These measurements are observations on this
 host, with no timing thresholds in the tests.
 
+### Resuming a partially emitted expression
+
+`Instructions::visit_blocks` presents a borrowed expression, addition
+or slice at a time, in execution order. A pending subtree appears once
+as a block regardless of its expanded size. The final block is always
+the original remaining slice. At a held load, a left operand still
+has its right sibling and addition pending. A right operand has only
+the addition pending for that parent.
+
+[CursorCode](examples/CursorCode.no) models these blocks directly.
+`compileCursor` proves that running to the first request and expanding
+the saved path gives the same checkpoint as compiling the whole
+expression first. `preparePathOK` covers either saving the path or
+executing it with the supplied state.
+
+[CursorWindow](examples/CursorWindow.no) drives that representation.
+A waiting load keeps the same path. On supply, the driver fetches one
+value, records the address and continues after the load. `pulseOK`
+proves that expanding after a single pulse agrees with taking the pulse
+on expanded code. `cursorWindow` transfers a checked deferred window to
+the ordinary `traceAt` relation. For any common sequence of increasing
+or unchanged horizons under fixed providers, `compileAgreement` gives
+equal reports for the two checked runs. Each report includes the
+complete ordered callback log, unread offset and checkpoint.
+
+The [paired test](tests/resumption/coherence.rs) quotes the actual blocks
+retained by the Rust session. It observes blocked loads inside the
+expression, the original caller tail and a later client segment. Text
+and graph replay both reject inserting a duplicate read probe during
+an unchanged window or dropping a remaining tail instruction, even
+with the final state held fixed. These general laws cover No's two
+drivers. Applying them to Rust requires checking the observed runs.
+
 ### Checking native probe logs
 
 `advance_observed` runs the same transition and reports each provider
@@ -2281,6 +2314,7 @@ The log and cost calculations check at the default budget. The larger
 proof checks include their imports.
 
 ```
+no --steps 1500000 examples/CursorWindow.no
 no --steps 1600000 examples/ProbeWindow.no
 no --steps 1600000 examples/ProbeHistory.no
 no --steps 2400000 examples/ProbeTotal.no

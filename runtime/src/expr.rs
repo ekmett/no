@@ -280,6 +280,14 @@ impl Expr<'_> {
     }
 }
 
+/// One logical block of the remaining program, in execution order.
+#[derive(Clone, Copy)]
+pub enum Block<'a> {
+    Expression(&'a Expr<'a>),
+    Add,
+    Slice(&'a [Op]),
+}
+
 /// The exact unexecuted instructions. Cloning a cursor copies only the
 /// pending expression path. Comparing cursors can visit every remaining op.
 #[derive(Clone)]
@@ -296,6 +304,23 @@ impl<'a> Instructions<'a> {
             tail,
             remaining: tail.len(),
         }
+    }
+
+    /// Inspect the remaining computation without expanding any subtree.
+    /// The final block is the original borrowed slice, possibly empty.
+    pub fn visit_blocks(&self, mut visit: impl FnMut(Block<'a>)) {
+        if let Some(walk) = &self.prefix {
+            if let Some(expr) = walk.current {
+                visit(Block::Expression(expr));
+            }
+            for (_, right) in walk.parents.iter().rev() {
+                if let Some(expr) = *right {
+                    visit(Block::Expression(expr));
+                }
+                visit(Block::Add);
+            }
+        }
+        visit(Block::Slice(self.tail));
     }
 
     /// Return the original borrowed remainder when all expression

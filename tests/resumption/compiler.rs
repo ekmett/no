@@ -2,13 +2,13 @@
 //! compiler checks the instructions issued to the production session.
 use super::{
     capture, check, checkpoint, code, depth, extend_history, history_term, modules, record, replay,
-    stack_term, Example, Probe, Recording, Window, SESSION,
+    stack_term, Example, Recording, Window, SESSION,
 };
 use no_runtime::Expr::{Bin, Num, Var};
 use no_runtime::Op::{Add, Load, Push};
-use no_runtime::{Client, CompileError, Expr, Limits, Op, Pool, Reason, Reply, Session, Word};
+use no_runtime::{CompileError, Expr, Limits, Op, Pool, Reason, Session, Word};
 
-fn quote(pool: &Pool, e: &Expr<'_>) -> String {
+pub(super) fn quote(pool: &Pool, e: &Expr<'_>) -> String {
     match e {
         Num(x) => format!("(num {})", pool.show(*x)),
         Var(i) => format!("(var {})", pool.show(*i)),
@@ -414,92 +414,6 @@ fn interrupted_stack_distinguishes_equal_totals_and_reads() {
     }
 }
 
-// Every successful load advances the history. Its new length is the
-// first available pulse for the next load.
-struct Successive {
-    segment: [Op; 7],
-}
-
-impl Client for Successive {
-    fn reply(&self, _: usize, _: usize) -> Option<Reply<'_>> {
-        Some(Reply::Segment(&self.segment, 0))
-    }
-    fn supplied(&self, t: usize, h: &[Word], _: Word) -> bool {
-        t == h.len()
-    }
-    fn read(&self, _: &mut Pool, i: Word) -> Word {
-        i
-    }
-}
-
-#[test]
-fn blocked_cursor_keeps_both_borrowed_tails() {
-    let w = Word::small;
-    let left = Var(w(3));
-    let right = Var(w(1));
-    let source = Bin(&left, &right);
-    let tail = [Load(w(5)), Add];
-    let client = Successive {
-        segment: [
-            Load(w(9)),
-            Push(w(4)),
-            Add,
-            Push(w(2)),
-            Add,
-            Push(w(1)),
-            Add,
-        ],
-    };
-    let mut lhs = Pool::new();
-    let mut rhs = Pool::new();
-    let mut code = Vec::new();
-    source.compile_into(&lhs, &mut code).unwrap();
-    code.extend_from_slice(&tail);
-    let plan = source.prepare(&rhs, &tail, code.len()).unwrap();
-    // The initial limit is smaller than the segment the client will issue.
-    assert!(client.segment.len() > plan.instruction_count());
-    let mut eager = Session::new(&mut lhs, &client, &code, 1, vec![], vec![]);
-    let mut lazy = Session::from_prepared(&mut rhs, &client, plan, 1, vec![], vec![]);
-    let mut original = Vec::new();
-    let mut emitted = Vec::new();
-    for reads in [0, 0, 1, 1, 2, 2, 3, 3, 4] {
-        let horizon = Limits {
-            replies: 1,
-            reads,
-            commands: 1,
-        };
-        let a = eager
-            .advance_observed(horizon, |e| original.push(Probe::from(e)))
-            .unwrap();
-        let b = lazy
-            .advance_observed(horizon, |e| emitted.push(Probe::from(e)))
-            .unwrap();
-        assert!(a.reason == b.reason && a.history == b.history && a.stack == b.stack);
-        assert!(original == emitted);
-        match b.reason {
-            Reason::Load { suffix, .. } => match reads {
-                0 | 1 => {
-                    assert!(suffix.as_slice().is_none());
-                    assert_eq!(suffix.len(), 4 - reads);
-                    assert!(suffix.clone().eq(code[reads + 1..].iter().copied()));
-                }
-                2 => assert!(std::ptr::eq(suffix.as_slice().unwrap(), &tail[1..])),
-                3 => assert!(std::ptr::eq(
-                    suffix.as_slice().unwrap(),
-                    &client.segment[1..]
-                )),
-                _ => panic!("all four reads should be ready"),
-            },
-            Reason::Budget { cursor: 0 } => {
-                assert_eq!(reads, 4);
-                assert!(b.history == [w(3), w(1), w(5), w(9)]);
-                assert!(b.stack == [w(9), w(16)]);
-            }
-            _ => panic!("unexpected suspension"),
-        }
-    }
-}
-
 #[test]
 fn shared_trees_can_reach_the_machine_word_limit_before_one_fetch() {
     let leaf = Var(Word::small(1));
@@ -527,6 +441,22 @@ fn shared_trees_can_reach_the_machine_word_limit_before_one_fetch() {
             };
             assert_eq!(suffix.len(), usize::MAX - 1);
             assert!(suffix.clone().next() == Some(Load(Word::small(1))));
+
+            // Inspect a machine-word-sized remainder without expanding it.
+            let mut siblings = 0;
+            let mut additions = 0;
+            let mut tails = 0;
+            suffix.visit_blocks(|block| match block {
+                no_runtime::Block::Expression(_) => siblings += 1,
+                no_runtime::Block::Add => additions += 1,
+                no_runtime::Block::Slice(ops) => {
+                    assert!(ops.is_empty());
+                    tails += 1;
+                }
+            });
+            assert_eq!(siblings + 1, plan.expression_peak());
+            assert_eq!(additions, siblings);
+            assert_eq!(tails, 1);
         }
     }
     assert_eq!(

@@ -38,7 +38,7 @@
 //! assert_eq!(done.pool.show(done.stack[0]), "12");
 //! ```
 mod expr;
-pub use expr::{CompileError, Expr, Instructions, Prepared};
+pub use expr::{Block, CompileError, Expr, Instructions, Prepared};
 pub use no_numbers::{Pool, Word};
 
 #[derive(Clone, Copy, PartialEq, Eq)]

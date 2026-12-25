@@ -384,6 +384,9 @@ fn replay(pool: &Pool, cursor: usize, recording: &Recording, source_view: bool) 
     text
 }
 
+#[path = "resumption/coherence.rs"]
+mod coherence;
+
 #[path = "resumption/compiler.rs"]
 mod compiler;
 
