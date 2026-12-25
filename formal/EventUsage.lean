@@ -688,7 +688,7 @@ theorem witness_agrees {h dag s rows inputs}
   rw [empty,CheckEvents.empty] at used
   refine ⟨p,source,typed,used,?_⟩
   intro result annotated
-  simp [program,Option.bind_eq_some_iff] at annotated
+  simp [program,annotation,Option.bind_eq_some_iff] at annotated
   obtain ⟨t,found,ok⟩ := annotated
   split at ok <;> try contradiction
   cases ok
@@ -731,7 +731,8 @@ theorem sound {rows dag source} (ok : validate rows dag source = true) :
   unfold validate at ok
   obtain ⟨inputs,ok⟩ := Option.isSome_iff_exists.mp ok
   simp [Option.bind_eq_some_iff] at ok
-  obtain ⟨h,src,s,stmt,⟨p,built⟩,record⟩ := ok
+  obtain ⟨h,src,s,stmt,⟨t,found⟩,record⟩ := ok
+  obtain ⟨p,built,_⟩ := program_of_annotation stmt found
   exact ⟨h,s,p,src,stmt,built,by simp [record],p.source,replay_verified stmt record built⟩
 
 -- Keeping the independent verification pass would give the same answer
@@ -752,7 +753,9 @@ theorem validate_eq (rows dag source : String) :
   · intro ok
     simp [Option.bind_eq_some_iff] at ok
     obtain ⟨h,src,s,stmt,p,built,⟨_,record⟩,_⟩ := ok
-    simp [validate,src,stmt,built,record]
+    have read := (annotation_iff stmt).mpr (by simp [built])
+    obtain ⟨_,found⟩ := Option.isSome_iff_exists.mp read
+    simp [validate,src,stmt,found,record]
 
 #print axioms sound
 #print axioms validate_eq

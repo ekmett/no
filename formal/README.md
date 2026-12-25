@@ -514,16 +514,22 @@ independent graph annotator. For example, a handler for `p (add 3 4)`
 can check against a demand for `p 7`. The handler equation fixes the
 term even when its synthesized type needs conversion. At the root,
 `witness_agrees` proves that any successful annotation gives the exact
-term obtained from the rows. Together with the annotation's scope checks,
-`replay_verified` recovers the full `Index.verify` judgment. The executable
-therefore omits the second typing and resource check. `validate_eq` proves
-that this preserves the result for all source, graph and event strings.
+term obtained from the rows. `replay_verified` recovers the full
+`Index.verify` judgment. The validator therefore omits the second
+typing and resource check. `validate_eq` proves that this preserves
+the result for all source, graph and event strings.
 Whether successful row replay alone guarantees annotation succeeds remains
 open.
 
 Two substitution laws connect the raw rows to the typed reading.
 [EventClosed.lean](EventClosed.lean) proves that extending a mixed
-telescope preserves the types of opaque global declarations.
+telescope preserves the types of opaque global declarations. For
+scope, lift successor through each kind of binder. The resulting
+renaming fixes a type exactly when every free index refers to an
+available slot of its own kind. `program_of_annotation` proves that
+after statement decoding, successful annotation already supplies
+a scoped program. Event validation can omit the final scope traversal.
+The general `program` entry point still checks arbitrary input contexts.
 [IndexNormal.lean](IndexNormal.lean) proves that normalizing a body
 before natural, type or motive substitution gives the same normal
 result as substituting first. This covers a function domain specializing

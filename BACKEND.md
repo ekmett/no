@@ -130,8 +130,10 @@ limits. Replay establishes typing and resource use for the same term.
 completed term at its normalized row type, with exactly its recorded
 linear footprint. At the root, `No.IndexEvents.witness_agrees` identifies
 that reading with the graph annotator's result whenever annotation
-succeeds. `No.IndexEvents.validate_eq` proves that omitting a second
-typing and usage check preserves the answer for every input.
+succeeds. [The scope proof](formal/EventClosed.lean) derives closure
+of every annotation from the decoded statement and successful traversal.
+`No.IndexEvents.validate_eq` proves that omitting a second check of
+scope, typing and usage preserves the answer for every input.
 Equivalence with Rust's parser, interning and traversal remains open.
 
 ### Natural indices

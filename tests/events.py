@@ -610,6 +610,16 @@ with tempfile.TemporaryDirectory() as tmp:
     trace(source, "use = t u => <k u, k t>.")
     reject(previous)
 
+    # The motive is erased and its result is constant. Its body still
+    # checks the outer natural under a type binder and its own parameter.
+    source.write_text("box : nat -> type -> type. k : pi (0 p : nat -> type). nat. "
+                      "%synth use : pi (0 n : nat) (0 a : type). nat.")
+    rows = trace(source, "use = n a => k (i => box (add n i) a).")
+    graph = dag.read_text()
+    reject_graph(rows, graph.replace("var 2", "var 3"))
+    swap = {"var 1": "var 2", "var 2": "var 1"}
+    reject_graph(rows, "\n".join(swap.get(line, line) for line in graph.split("\n")))
+
     # A global atom and a bound type variable are distinct even where
     # both are in scope and neither contributes a linear use.
     source.write_text("k : pi (0 a : type). nat. %synth use : pi (0 t : type). nat.")

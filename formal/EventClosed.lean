@@ -1,4 +1,5 @@
 import IndexEvents
+import IndexNormal
 
 /- Resolve declarations in an empty mixed telescope. A successful lookup
    always refers to a preceding binder of the right sort. Consequently
@@ -130,7 +131,366 @@ theorem globals_fixed {h dag s} (ok : statement h dag = some s) (ν τ κ : Nat 
   have eq := congrArg (List.map normal) (raw_fixed ok ν τ κ)
   simpa only [Statement.globals,List.map_map,Function.comp_def,normal_renAll] using eq
 
+-- Lift successor under the binders of each kind. This renaming moves
+-- exactly the free slots. Testing whether it fixes a type characterizes
+-- scope and lets the substitution laws handle all three specializations.
+private def raise : Nat → Nat → Nat
+  | 0 => Nat.succ
+  | n+1 => Core.liftIndex (raise n)
+
+private theorem raise_eq (n i : Nat) : raise n i = i ↔ i < n := by
+  induction n generalizing i with
+  | zero => simp [raise]
+  | succ n ih => cases i <;> simp [raise,Core.liftIndex,ih]
+
+private theorem ix_scope (n : Nat) (x : Ix) :
+    x.fits n = true ↔ replace (Ix.var ∘ raise n) x = x := by
+  induction x <;> simp_all [Ix.fits,replace,raise_eq]
+
+mutual
+  private theorem ty_scope (m u n : Nat) (a : Ty) :
+      a.fitsIn m u n = true ↔ renAll (raise n) (raise u) (raise m) a = a := by
+    cases a with
+    | family k xs => simp only [Ty.fitsIn,renAll,args_scope m u n xs,Ty.family.injEq,true_and]
+    | pi q b => simp only [Ty.fitsIn,renAll,ty_scope m u (n+1) b,raise,Ty.pi.injEq,true_and]
+    | allTy b => simp only [Ty.fitsIn,renAll,ty_scope m (u+1) n b,raise,Ty.allTy.injEq]
+    | allMotive b => simp only [Ty.fitsIn,renAll,ty_scope (m+1) u n b,raise,Ty.allMotive.injEq]
+    | arr q a b | both a b => simp [Ty.fitsIn,renAll,ty_scope m u n a,ty_scope m u n b]
+    | neg a => simp only [Ty.fitsIn,renAll,ty_scope m u n a,Ty.neg.injEq]
+    | _ => simp [Ty.fitsIn,renAll,raise_eq,ix_scope]
+  termination_by structural a
+  private theorem args_scope (m u n : Nat) (xs : Args) :
+      xs.fitsIn m u n = true ↔ xs.renAll (raise n) (raise u) (raise m) = xs := by
+    cases xs with
+    | nil => simp [Args.fitsIn,Args.renAll]
+    | nat x xs => simp [Args.fitsIn,Args.renAll,ix_scope,args_scope m u n xs]
+    | ty a xs => simp [Args.fitsIn,Args.renAll,ty_scope m u n a,args_scope m u n xs]
+  termination_by structural xs
+end
+
+private theorem fixes_raise (ks : Roles) (k : Kind) : Fixes ks k (raise (ks.count k)) := by
+  intro i hit
+  apply (raise_eq _ _).mpr
+  induction ks generalizing i with
+  | nil => simp at hit
+  | cons a ks ih =>
+    cases i with
+    | zero => simp at hit; simp [hit]
+    | succ i => simpa [List.count_cons] using ih i (by simpa using hit)
+
+private def within (ks : Roles) := Ty.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index)
+
+private theorem read_scoped {ks f a} (ok : readTy ks f = some a) : within ks a := by
+  simp [readTy,guard,Option.bind_eq_some_iff] at ok
+  exact (ty_scope ..).mpr (resolve_fixed ok.2.1
+    ⟨fixes_raise _ _,fixes_raise _ _,fixes_raise _ _⟩ rfl)
+
+private theorem arg_scoped {g ks k x} (ok : argument g ks k = some x) : x.fits (ks.count .index) := by
+  simp [argument,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,h,_⟩ := ok
+  exact (ix_scope ..).mpr (ix_fixed h (fixes_raise _ _))
+
+private theorem normal_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (normal a).fitsIn m u n := by
+  apply (ty_scope ..).mpr
+  rw [← normal_renAll,(ty_scope ..).mp h]
+
+private theorem weaken_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weaken a).fitsIn m u (n+1) := by
+  apply (ty_scope ..).mpr
+  have e := congrArg weaken ((ty_scope ..).mp h)
+  simp only [raise,weaken,ren,renAll_comp] at e ⊢
+  exact e
+
+private theorem weakenTy_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenTy a).fitsIn m (u+1) n := by
+  apply (ty_scope ..).mpr
+  have e := congrArg weakenTy ((ty_scope ..).mp h)
+  simp only [raise,weakenTy,ren,renAll_comp] at e ⊢
+  exact e
+
+private theorem weakenMotive_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenMotive a).fitsIn (m+1) u n := by
+  apply (ty_scope ..).mpr
+  have e := congrArg weakenMotive ((ty_scope ..).mp h)
+  simp only [raise,weakenMotive,renAll_comp] at e ⊢
+  exact e
+
+private theorem arrow_fits {a b : Ty} {m u n} (q) (ha : a.fitsIn m u n) (hb : b.fitsIn m u n) :
+    (arrow q a b).fitsIn m u n := by
+  rw [arrow]
+  split
+  · exact weaken_fits hb
+  · exact Bool.and_eq_true_iff.mpr ⟨ha,hb⟩
+
+mutual
+  private theorem rebind_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (rebind a).fitsIn m u n := by
+    cases a with
+    | family k xs => exact argsRebind_fits h
+    | pi _ b | allTy b | allMotive b | neg b => exact rebind_fits (a:=b) h
+    | arr q a b =>
+      obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp h
+      exact arrow_fits q (rebind_fits (a:=a) l) (rebind_fits (a:=b) r)
+    | both a b =>
+      obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp h
+      exact Bool.and_eq_true_iff.mpr ⟨rebind_fits (a:=a) l,rebind_fits (a:=b) r⟩
+    | _ => exact h
+  termination_by structural a
+  private theorem argsRebind_fits {xs : Args} {m u n} (h : xs.fitsIn m u n) :
+      (argsRebind xs).fitsIn m u n := by
+    cases xs with
+    | nil => rfl
+    | nat x xs =>
+      obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp h
+      exact Bool.and_eq_true_iff.mpr ⟨l,argsRebind_fits (xs:=xs) r⟩
+    | ty a xs =>
+      obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp h
+      exact Bool.and_eq_true_iff.mpr ⟨rebind_fits (a:=a) l,argsRebind_fits (xs:=xs) r⟩
+  termination_by structural xs
+end
+
+private theorem natFits {b t : Ty} {x m u n} (ok : specializeNat b x = some t)
+    (body : b.fitsIn m u (n+1)) (arg : x.fits n) : t.fitsIn m u n := by
+  simp [specializeNat,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,rfl⟩ := ok
+  have closed := (ty_scope ..).mp body
+  rw [raise] at closed
+  apply (ty_scope ..).mpr
+  rw [← inst_rename,closed,(ix_scope ..).mp arg]
+
+private theorem typeFits {b t : Ty} {a m u n} (ok : specializeTy b a = some t)
+    (body : b.fitsIn m (u+1) n) (arg : a.fitsIn m u n) : t.fitsIn m u n := by
+  simp [specializeTy,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,rfl⟩ := ok
+  apply rebind_fits
+  have eq := mixed_square (σ:=Ix.var) (σ':=Ix.var) (ν:=raise n) (ν':=raise n)
+    (μ:=raise (u+1)) (μ':=raise u) (κ:=raise m)
+    (τ:=Core.cons a Ty.tvar) (τ':=Core.cons a Ty.tvar) (fun _ => rfl)
+    (by intro i; cases i with
+        | zero => exact ((ty_scope ..).mp arg).symm
+        | succ i => rfl) b
+  rw [(ty_scope ..).mp body] at eq
+  exact (ty_scope ..).mpr eq.symm
+
+private theorem motiveFits {b t : Ty} {p m u n} (ok : specializeMotive b p = some t)
+    (body : b.fitsIn (m+1) u n) (arg : p.fitsIn m u (n+1)) : t.fitsIn m u n := by
+  simp [specializeMotive,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,rfl⟩ := ok
+  apply rebind_fits
+  let π := Core.cons p (fun i => Ty.motive i (.var 0))
+  have eq := motives_square (π:=π) (π':=π) (ν:=raise n) (μ:=raise u)
+    (κ:=raise (m+1)) (κ':=raise m) (by
+      intro i
+      cases i with
+      | zero => exact ((ty_scope ..).mp arg).symm
+      | succ i => rfl) b
+  rw [(ty_scope ..).mp body] at eq
+  exact (ty_scope ..).mpr eq.symm
+
+private theorem strengthened {b t : Ty} {m u n} (ok : strengthen? b = some t)
+    (body : b.fitsIn m u (n+1)) : t.fitsIn m u n := by
+  rw [(strengthen_iff ..).mp ok] at body
+  have h := (ty_scope ..).mp body
+  have comm : renAll (raise (n+1)) (raise u) (raise m) (weaken t) =
+      weaken (renAll (raise n) (raise u) (raise m) t) := by
+    simp only [raise,weaken,ren,renAll_comp]
+    rfl
+  rw [comm] at h
+  exact (ty_scope ..).mpr (by simpa only [inst_weaken] using congrArg (fun a => inst a (.lit 0)) h)
+
+private def ScopedTerm (ks : Roles) := Proof.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index)
+
+private theorem value_fits {g ks k t} (ok : value g ks k = some t) :
+    within ks t.ty ∧ ScopedTerm ks t.term := by
+  unfold value at ok
+  split at ok <;> try contradiction
+  all_goals
+    rename_i hit
+    cases ok
+    exact ⟨rfl,arg_scoped hit⟩
+
+-- Report the result and all annotations on the same mixed stack.
+private theorem annotate_fits {g fuel ks Γ i want out} (ok : annotate g fuel ks Γ i want = some out)
+    (ctx : Γ.all (within ks)) (goal : want.all (within ks)) :
+    within ks out.ty ∧ ScopedTerm ks out.term := by
+  induction fuel generalizing ks Γ i want out with
+  | zero => contradiction
+  | succ fuel ih =>
+    rw [annotate] at ok
+    split at ok
+    case h_1 i _ =>
+      split at ok
+      · obtain ⟨_,hit,ret⟩ := Option.bind_eq_some_iff.mp ok; cases ret
+        exact ⟨List.all_eq_true.mp ctx _ (List.mem_of_getElem? hit),rfl⟩
+      · exact value_fits ok
+    case h_2 => exact value_fits ok
+    case h_3 =>
+      obtain ⟨_,hit,ret⟩ := Option.bind_eq_some_iff.mp ok; cases ret
+      exact ⟨List.all_eq_true.mp ctx _ (List.mem_of_getElem? hit),rfl⟩
+    case h_4 =>
+      split at ok <;> try contradiction
+      all_goals
+        obtain ⟨t,child,ret⟩ := Option.bind_eq_some_iff.mp ok
+        cases ret
+        refine ⟨goal,?_⟩
+      · have shift : (Γ.map weakenMotive).all (within (.motive::ks)) := by
+          simp [List.all_map,List.all_eq_true,within]
+          intro a h
+          exact weakenMotive_fits (List.all_eq_true.mp ctx a h)
+        simpa [ScopedTerm,List.count_cons,Proof.fitsIn] using
+          (ih child shift (by simpa [within,Ty.fitsIn,List.count_cons] using goal)).2
+      · have shift : (Γ.map weakenTy).all (within (.typeVar::ks)) := by
+          simp [List.all_map,List.all_eq_true,within]
+          intro a h
+          exact weakenTy_fits (List.all_eq_true.mp ctx a h)
+        simpa [ScopedTerm,List.count_cons,Proof.fitsIn] using
+          (ih child shift (by simpa [within,Ty.fitsIn,List.count_cons] using goal)).2
+      · obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp goal
+        have under := ih child (by simpa [within,List.count_cons,l] using ctx)
+          (by simpa [within,List.count_cons] using r)
+        simpa [ScopedTerm,List.count_cons,Proof.fitsIn] using under.2
+      · have shift : (Γ.map weaken).all (within (.index::ks)) := by
+          simp [List.all_map,List.all_eq_true,within]
+          intro a h
+          exact weaken_fits (List.all_eq_true.mp ctx a h)
+        simpa [ScopedTerm,List.count_cons,Proof.fitsIn] using
+          (ih child shift (by simpa [within,Ty.fitsIn,List.count_cons] using goal)).2
+    case h_5 =>
+      obtain ⟨f,fn,next⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨body,ft⟩ := ih fn ctx rfl
+      split at next <;> try contradiction
+      · rename_i q a b h
+        rw [h] at body
+        obtain ⟨ha,hb⟩ := Bool.and_eq_true_iff.mp body
+        obtain ⟨x,arg,ret⟩ := Option.bind_eq_some_iff.mp next
+        cases ret
+        have xt := (ih arg ctx ha).2
+        exact ⟨hb,Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨normal_fits ha,ft⟩,xt⟩⟩
+      · rename_i b h
+        rw [h] at body
+        split at next <;> try contradiction
+        rename_i p read
+        obtain ⟨_,spec,ret⟩ := Option.bind_eq_some_iff.mp next
+        cases ret
+        obtain ⟨_,_,ty⟩ := motiveArg_iff.mp read
+        obtain ⟨_,_,arg⟩ := Option.bind_eq_some_iff.mp ty
+        have fits := read_scoped arg
+        simp only [within,List.count_cons] at fits
+        simp [within,Ty.fitsIn] at body
+        exact ⟨motiveFits spec body fits,Bool.and_eq_true_iff.mpr
+          ⟨Bool.and_eq_true_iff.mpr ⟨normal_fits body,fits⟩,ft⟩⟩
+      · rename_i b h
+        rw [h] at body
+        split at next <;> try contradiction
+        rename_i a read
+        obtain ⟨_,spec,ret⟩ := Option.bind_eq_some_iff.mp next
+        cases ret
+        obtain ⟨_,_,arg⟩ := Option.bind_eq_some_iff.mp read
+        have fits := read_scoped arg
+        simp [within,Ty.fitsIn] at body
+        exact ⟨typeFits spec body fits,Bool.and_eq_true_iff.mpr
+          ⟨Bool.and_eq_true_iff.mpr ⟨normal_fits body,fits⟩,ft⟩⟩
+      · rename_i q b h
+        rw [h] at body
+        simp [within,Ty.fitsIn] at body
+        split at next
+        · rename_i x read
+          have fits := arg_scoped read
+          have instantiated : ∃ c, specializeNat b x = some c ∧ out.ty = c ∧
+              out.term = .atNat q (normal b) f.term x := by
+            cases x <;> simp [guard,Option.bind_eq_some_iff] at next <;> grind
+          obtain ⟨c,spec,ty,tm⟩ := instantiated
+          rw [ty,tm]
+          exact ⟨natFits spec body fits,Bool.and_eq_true_iff.mpr
+            ⟨Bool.and_eq_true_iff.mpr ⟨normal_fits body,ft⟩,fits⟩⟩
+        · simp [Option.bind_eq_some_iff] at next
+          obtain ⟨_,_,spec,_,arg,rfl⟩ := next
+          exact ⟨strengthened spec body,Bool.and_eq_true_iff.mpr
+            ⟨Bool.and_eq_true_iff.mpr ⟨rfl,ft⟩,(ih arg ctx rfl).2⟩⟩
+    case h_6 =>
+      simp [guard,Option.bind_eq_some_iff] at ok
+      obtain ⟨x,left,y,right,_,rfl⟩ := ok
+      have goals : (pairGoals want).1.all (within ks) ∧ (pairGoals want).2.all (within ks) := by
+        cases want with
+        | none => exact ⟨rfl,rfl⟩
+        | some a =>
+          cases a <;> try exact ⟨rfl,rfl⟩
+          exact Bool.and_eq_true_iff.mp goal
+      obtain ⟨xt,xp⟩ := ih left ctx goals.1
+      obtain ⟨yt,yp⟩ := ih right ctx goals.2
+      exact ⟨Bool.and_eq_true_iff.mpr ⟨xt,yt⟩,Bool.and_eq_true_iff.mpr ⟨xp,yp⟩⟩
+    case h_7 first =>
+      obtain ⟨p,child,next⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨ty,tm⟩ := ih child ctx rfl
+      split at next <;> try contradiction
+      rename_i a b h
+      rw [h] at ty
+      obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp ty
+      split at next <;> cases next
+      · exact ⟨l,Bool.and_eq_true_iff.mpr ⟨normal_fits r,tm⟩⟩
+      · exact ⟨r,Bool.and_eq_true_iff.mpr ⟨normal_fits l,tm⟩⟩
+    case h_8 =>
+      split at ok <;> try contradiction
+      rename_i a b _
+      obtain ⟨x,child,ret⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp goal
+      have tm := (ih child ctx (by split <;> first | exact l | exact r)).2
+      split at ret <;> cases ret <;> exact ⟨goal,tm⟩
+    case h_9 =>
+      obtain ⟨target,h,rest⟩ := Option.bind_eq_some_iff.mp ok
+      cases h
+      obtain ⟨p,subject,next⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨ty,tm⟩ := ih subject ctx rfl
+      split at next <;> try contradiction
+      rename_i a b h
+      rw [h] at ty
+      simp [within,Ty.fitsIn] at ty
+      simp [Option.bind_eq_some_iff] at next
+      obtain ⟨_,l,_,r,rfl⟩ := next
+      have lp := (ih l ctx (arrow_fits .one ty.1 goal)).2
+      have rp := (ih r ctx (arrow_fits .one ty.2 goal)).2
+      refine ⟨goal,?_⟩
+      simp only [ScopedTerm,Proof.fitsIn,Bool.and_eq_true]
+      exact ⟨⟨⟨⟨normal_fits ty.1,normal_fits ty.2⟩,tm⟩,lp⟩,rp⟩
+
+-- The graph's header supplies the initial context and expected type.
+-- Retain the general checks in program for callers with other origins.
+theorem program_of_annotation {h dag s t} (hs : statement h dag = some s)
+    (ready : annotation s = some t) :
+    ∃ p, program s = some p ∧ p.term = t.term := by
+  have ctx : s.declarations.all (within []) := by
+    have eq := raw_fixed hs (raise 0) (raise 0) (raise 0)
+    simp only [within,List.count_nil,List.all_eq_true,ty_scope]
+    intro a ha
+    obtain ⟨i,h⟩ := List.mem_iff_getElem?.mp ha
+    have atIndex := congrArg (fun xs => xs[i]?) eq
+    simpa [h] using atIndex
+  have goal : within [] s.target := by
+    simp [statement,model,profile,Option.bind_eq_some_iff] at hs
+    obtain ⟨_,_,_,_,⟨_,target⟩,rfl⟩ := hs
+    exact read_scoped target
+  have term := (annotate_fits (fuel:=256) ready ctx goal).2
+  have globals : s.globals.all (Ty.fits 0) := by
+    rw [Statement.globals,List.all_map,List.all_eq_true]
+    intro a ha
+    exact normal_fits (List.all_eq_true.mp ctx _ ha)
+  have hfit : s.globals.all (Ty.fits 0) && s.goal.fits 0 && t.term.fits 0 :=
+    Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨globals,normal_fits goal⟩,term⟩
+  refine ⟨⟨t.term,t.source,hfit⟩,?_,rfl⟩
+  simp only [program,ready,Option.bind_eq_bind,Option.bind_some,dif_pos hfit]
+  rfl
+
+theorem annotation_iff {h dag s} (hs : statement h dag = some s) :
+    (annotation s).isSome ↔ (program s).isSome := by
+  constructor
+  · intro ok
+    obtain ⟨_,ht⟩ := Option.isSome_iff_exists.mp ok
+    obtain ⟨_,hp,_⟩ := program_of_annotation hs ht
+    exact Option.isSome_iff_exists.mpr ⟨_,hp⟩
+  · intro ok
+    cases eq : annotation s
+    · simp [program,eq] at ok
+    · rfl
+
 #print axioms read_fixed
 #print axioms raw_fixed
 #print axioms globals_fixed
+#print axioms program_of_annotation
+#print axioms annotation_iff
 end No.IndexEvents

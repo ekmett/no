@@ -311,10 +311,13 @@ structure Program (s : Statement) where
   source : Reads s.graph [] s.graph.root term
   fits : s.globals.all (Ty.fits 0) && s.goal.fits 0 && term.fits 0
 
+-- Bound every specialization before conversion, including arguments
+-- that will later reduce to a single numeral.
+def annotation (s : Statement) :=
+  annotate s.graph 256 [] s.declarations s.graph.root (some s.target)
+
 def program (s : Statement) : Option (Program s) := do
-  -- Use raw types to bound every specialization before conversion,
-  -- including arguments that will later reduce to a single numeral.
-  let t ← annotate s.graph 256 [] s.declarations s.graph.root (some s.target)
+  let t ← annotation s
   if h : s.globals.all (Ty.fits 0) && s.goal.fits 0 && t.term.fits 0 then
     return ⟨t.term,t.source,h⟩
   else failure
@@ -640,12 +643,13 @@ def witness (s : Statement) (rows : String) : Option (List Nat) := do
   guard (last.code = s.graph.root ∧ last.accepts s.target = true ∧ last.uses = [])
   return inputs
 
--- Annotation still checks scope and the expansion bounds. Row replay
--- establishes typing and usage for that same term (EventUsage.lean).
+-- A decoded statement makes a successful annotation well scoped
+-- (EventClosed.lean). Annotation still checks the expansion bounds.
+-- Row replay establishes typing and usage for that same term.
 def validate (rows dag source : String) : Bool :=
   (do
     let s ← statement (← header source) dag
-    let _ ← program s
+    let _ ← annotation s
     witness s rows).isSome
 
 #print axioms motiveArg_iff
