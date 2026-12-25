@@ -2,119 +2,216 @@
 
 *We must no. We will no.*
 
-No is a language for writing relations and checking proofs. Describe
-what counts as a solution, leave an argument blank and ask No to find
-a value that fits. You can save the proof and check it independently.
-
-No's quantitative type system checks how often each bound variable is
-used. Refutations are first-class terms. The [research goal](RESEARCH.md)
-is to build STARK proofs of checked judgments from a shared automatic
-differentiation (AD) tape.
+No is a quantitative logical framework (LF) for relational programming.
+State a judgment, ask No for a derivation and check the evidence
+separately. Types can say which inputs a program must use exactly once.
 
 ## Start here
 
-### Build
+**When can a compiler swap two reads in a sum?** Try it on a
+[stack machine](examples/Caller.no) where every memory cell holds 21.
 
-From the repository root on macOS or Linux, use stable Rust and Cargo.
-For a Linux build with Bazel, see [Rattle](#build-with-rattle).
+From the repository root on macOS or Linux, build with stable Rust and
+Cargo. For a Linux build with Bazel, see [Rattle](#build-with-rattle).
 
 ```sh
 cargo build --release --locked
 no=target/release/no
 check=target/release/no-check
+d=$(mktemp -d)
+
+cat examples/Caller.no - > "$d/reads.no" <<'NO'
+%norm run (i => 21) (compile (twoReads 1 3) halt) empty start : state.
+%norm run (i => 21) (compile (twoReads 3 1) halt) empty start : state.
+NO
+"$no" "$d/reads.no"
 ```
 
-### Run
+Both runs leave 42 on the stack. The final two lines show different
+read histories, `[1, 3]` and `[3, 1]`. A caller who sees the history can
+tell the programs apart.
 
-What number has a square of 144? Save this program as `square.no`.
-
-```
-square : nat -> nat -> type.
-sq : pi (0 x : nat). square x (mul x x).
-%query square _ 144.
-```
-
-The rule `sq` says that for any natural number `x`, its square is
-`x * x`. The `0` marks `x` as an [erased parameter](LF.md#terms-types-and-quantities).
-The query puts `_` where the unknown goes.
+Check the proofs for two choices of observable behavior.
 
 ```sh
-"$no" square.no
+"$no" examples/compiler.no
+"$no" examples/reflection.no
 ```
 
-No prints `square 12 144`. You can also run the relation forward with
-`%query square 12 _.` or try `%query square _ 145.` to see `no_answer`.
+### What can a caller observe?
 
-To save and check the proof for the original query, run
+The [stack compiler](examples/compiler.no#L102-L127) preserves and
+reflects behavior. Source expressions agree when they compute the same
+value and extend the read history identically in every environment.
+Compiled blocks agree when every caller sees the same final machine
+state, including on stack underflow.
+
+How can we recover source behavior from compiled code? Given agreement
+for every caller, choose the empty stack and halt immediately. The
+resulting state exposes both source observations.
+
+```no
+reflects : pi (1 x y : expr). equivalent (compile x) (compile y) -o same x y =
+  x y proof rho h => distinguishes x y rho h (proof rho halt empty h).
+```
+
+Here `pi` quantifies over expressions, `1` marks a linear parameter
+and `-o` a linear arrow. The proof uses its hypothesis once.
+[`swapReads`](examples/compiler.no#L138-L146) uses this result to
+show that exchanging two reads preserves behavior **exactly when the
+addresses coincide**.
+
+### Behavioral reflection
+
+In [reflection.no](examples/reflection.no) expressions are folds over
+literals and addition. Observe just the value, and `20 + 22` and `42`
+belong to the same equivalence class.
+
+```no
+same : expr -> expr -> type = x y => eq nat (eval x) (eval y).
+behavior = quot expr same.
+
+reflect : behavior -o nat =
+  lift expr same nat eval (x y h => h).
+reify : nat -o behavior = n => classOf expr same (num n).
+```
+
+To [lift a function](LF.md#quotients) to the quotient, prove that it
+agrees on related expressions. For `eval`, the hypothesis `h` is exactly
+that proof. Counting literals would give two different answers.
+Reifying the result folds the expression to one literal. No checks
+[`unchanged`](examples/reflection.no#L27-L35), the proof that this
+preserves its class.
+
+The [compiler](examples/reflection.no#L37-L81) in the same file
+targets continuations. Its specification says that running the code
+with any linear continuation agrees with handing it the value directly.
+
+```no
+correct : expr -> type = e =>
+  pi (0 r : type) (0 k : nat -o r).
+    eq r (compile e r k) (k (eval e)).
+```
+
+`compilerOK` proves this by induction for expressions built from the
+two constructors. The [entry point](examples/reflection.no#L108-L119)
+consumes an expression packed with erased evidence of its construction.
+No checks the agreement theorem `executeOK` and the example result, 42.
+
+## Run a preservation proof
+
+What if the unknown in a query is itself a typing derivation?
+[Linear call-by-value](examples/linear-stlc.no) asks No to type and
+evaluate `(λf. f 0) (λx. x)`, then find a proof that the result has
+the original type.
+
+```no
+%synth typed : of input base.
+%synth result : eval input (lit 0).
+%query pres input (lit 0) base result typed _.
+```
+
+The [application case](examples/linear-stlc.no#L37-L45) does substitution
+by function application. In `db v dv`, the body derivation `db` receives
+an [erased](LF.md#terms-types-and-quantities) value `v` of quantity `0`
+and a linear typing proof `dv`.
 
 ```sh
-"$no" --proof square.no > square.proof
-"$check" --verify-proof square.proof square.no
+d=$(mktemp -d)
+src=examples/linear-stlc.no
+"$no" --proof "$src" > "$d/pres.proof"
+cat "$d/pres.proof"
+"$check" --verify-proof "$d/pres.proof" "$src"
 ```
 
-The proof in `square.proof` applies your rule to 12.
+The last judgment fills `_` with `ofLit {0}`, the typing derivation
+for zero. The [standalone checker](src/verify.rs) shares No's LF kernel
+and checks all three obligations against the supplied source without
+running search. This certifies one instance of
+[preservation](TWELF.md#an-executable-preservation-relation).
 
+## Send a refutation backward
+
+No can [derive a refutation map](examples/contra.no) or check one you
+supply. When both fields have the same type, which field should a
+refutation of the result challenge?
+
+```no
+first : alpha & alpha -o alpha = x => fst x.
+%contra handmade = first by n => inl n.
 ```
-%check (sq 12) : (square 12 144).
+
+```sh
+"$no" --proof examples/contra.no
 ```
 
-The standalone checker `no-check` shares No's [logical framework (LF)
-kernel](src/core/lf.rs) and checks the proof without running the solver.
+Try changing `inl n` to `inr n` in [`handmade`](examples/contra.no#L30-L32).
+Both have the required type. Only the left injection satisfies the
+[cut equation](LF.md#structural-contraposition). Challenging the pair
+must give the same contradiction as challenging its first projection.
 
-### Proofs
+## Proofs
 
-Run `./demo.sh` with Bash and Cargo to try larger examples. It builds
-the tools, checks the proofs and prints the directory where it saved
-them. **Use public data.** The experimental proof systems reveal witness
-information.
+How much of a STARK proof table do we need to build for a checked
+judgment? The [research program](RESEARCH.md) uses a shared
+[automatic differentiation tape](proof/src/tape.rs). The arithmetic
+prover runs it forward to reconstruct sums and public scalings, then
+backward to compute column openings. At a shared wire, interpolation
+weights from all its uses add. Products of witness values delimit
+the affine regions and keep their own equations.
 
-With Lean 4.24.0 installed, you can also run the independent checker.
+Run `./demo.sh` with Bash and Cargo. It proves the same triangle
+assignment with two [trace layouts](PROOFS.md#affine-tape-experiment)
+and prints the directory of saved artifacts. The linked verifier still
+processes every integer for a fresh opening. **Use public data.** The
+experimental proofs reveal witness information.
+
+With Lean 4.24.0 installed, add independent checks of the statements.
 
 ```sh
 (cd formal && lake build no-lean)
 NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
 ```
 
-The Lean demo illustrates three different claims.
+What determines the [statement being proved](PROOFS.md)? For
+[exchange](examples/exchange.no), the source alone determines a plan
+for proving that **some term** inhabits the type. Either argument
+order works. For [transpose](examples/transpose.no), the plan depends
+on **the term No found**. Lean checks its dimensions and linear matrix
+use. [Element order](LF.md#element-order-in-transpose) also requires
+the recognized fold and the vector library laws.
 
-- [Exchange](examples/exchange.no) asks whether **some program** can
-  apply a function to two arguments, using each exactly once. The
-  source alone determines the proof plan. Either order works, and the
-  witness reveals which one No chose.
-- [Transpose](examples/transpose.no) checks **the program No found**.
-  The plan depends on its expression graph. Lean checks that the result
-  type exchanges the row and column dimensions and that the program
-  uses its input matrix exactly once. Proving [element order](LF.md#element-order-in-transpose)
-  also requires the recognized fold and the laws of the vector operations.
-- [Signed square](examples/signed-square.no) draws a square from 1, 4
-  and 9. Both 2 and −2 give 4. Lean checks that the compact opening
-  recovers **the root No used**, recorded publicly in `%inputs`.
-
-The arithmetic prover `no-replay` can replay sums from the AD tape,
-leaving fewer rows in the proof table. It runs the tape backward to
-compute the column openings. The [proof guide](PROOFS.md) explains
-what each verifier checks.
+Even identical answers can have
+[different witnesses](PROOFS.md#two-witnesses-for-one-displayed-answer).
+Both 2 and −2 give 4. For a [signed square](examples/signed-square.no)
+the compact opening recovers **which root** No used, recorded publicly
+in `%inputs`.
 
 ## Independent verification
 
-You can supply your own solution. The [triangle query](examples/pythagoras.no)
-asks for a right triangle with hypotenuse 25. After building `no-lean`
-above, give it the sides 7, 24 and 25. Lean reconstructs the arithmetic,
-checks the query and writes a certificate for `no-check`.
+You can supply the answer yourself. The [triangle query](examples/pythagoras.no)
+asks for `triple _ _ 25`. After building `no-lean` above, give it the
+sides 15, 20 and 25.
 
 ```sh
 d=$(mktemp -d)
 lean=formal/.lake/build/bin/no-lean
 src=examples/pythagoras.no
 "$no" --air 16 "$src" > "$d/plan"
-echo '$values 7 24 25' > "$d/sides"
+echo '$values 15 20 25' > "$d/sides"
 "$lean" --relation-values "$src" "$d/plan" "$d/sides" > "$d/record"
 "$lean" --relation "$src" "$d/plan" "$d/record" > "$d/answer"
+cat "$d/answer"
 "$check" --verify-proof "$d/answer" "$src"
 ```
 
-The [source checker](formal/README.md#checking-a-source-relation) also
-handles queries where [different inputs give the same answer](PROOFS.md#two-witnesses-for-one-displayed-answer).
+Lean's [source checker](formal/README.md#checking-a-source-relation)
+reconstructs the arithmetic and checks the plan against the query. The
+result is an LF certificate that `no-check` can replay.
+
+```no
+%check decide : (triple 15 20 25).
+```
 
 ## Build with Rattle
 
