@@ -46,6 +46,15 @@ impl Plan {
 }
 
 impl<'a> Opening<'a> {
+    #[cfg(test)]
+    pub(crate) fn observe(mut self, log: &'a std::cell::RefCell<crate::tape::Reads>) -> Self {
+        let Payload::Compact(pending) = &mut self.payload else {
+            panic!("expected compact input")
+        };
+        pending.observe(log);
+        self
+    }
+
     pub(super) fn decode(self, hash: Option<&mut blake3::Hasher>) -> Result<Record<'a>, String> {
         let graph = self.graph;
         let payload = match self.payload {
@@ -155,7 +164,11 @@ impl<'a> Opening<'a> {
                 pending.checked_rows(
                     f,
                     layout,
-                    |_, w| self.graph.absorb_word(&mut hash, w),
+                    |_id, w| {
+                        self.graph.absorb_word(&mut hash, w);
+                        #[cfg(test)]
+                        pending.hashed(_id, hash.count());
+                    },
                     push,
                 )?;
                 if *hash.finalize().as_bytes() != pin {

@@ -121,13 +121,16 @@ private theorem length_weights (cast : Nat → F) (bytes n : Nat) (c : Nat → F
     induction k generalizing a <;> simp_all [block]
   simp [weights,List.length_flatMap,size,constant_sum]
 
-theorem size (r : Fixed p) (cast : Nat → F) (a : Form F) :
-    (coefficients cast p a).length = r.bytes.length := by
+theorem message_size (r : Fixed p) :
+    r.bytes.length = headerSize + p.slots.length * (p.width / 8) := by
   obtain ⟨len,frame⟩ := framed r
   have width : p.width/8 = 2*r.limbs := by have h := r.width; omega
-  rw [coefficients,List.length_append,List.length_replicate,length_weights,width,frame,
-    List.length_append,len]
+  rw [frame,List.length_append,len,width]
   simp [cells,List.length_flatMap,two_bytes,little_length,constant_sum,(prepare_iff.mp r.ready).1.width]
+
+theorem size (r : Fixed p) (cast : Nat → F) (a : Form F) :
+    (coefficients cast p a).length = r.bytes.length := by
+  rw [coefficients,List.length_append,List.length_replicate,length_weights,message_size]
 
 theorem bytes_dot {q} (r : Fixed p) (e : Air.Encoding F q) (a : Form F) :
     linear e.cast (coefficients e.cast p a) r.bytes =
@@ -429,9 +432,10 @@ theorem disclosed {q k n} (e : Air.Encoding F q) {digest nonce : Bytes} (pin : B
     {log result} (ok : ForwardSweep.openings .residual p exactSlots field data
       e.cast (collect k digest nonce pin) n u rs = some (log,result)) :
     ∃ r : Fixed p, r.planHash = digest ∧ r.nonce = nonce ∧ pin r.bytes ∧
-      Boundary.reconstruct p data = some r.inputs ∧
+      Boundary.reconstruct p data = some r.inputs ∧ check p r.inputs = true ∧
+      log.Nodup ∧ (∀ i, i ∈ log ↔ ExactSweep.used (Boundary.residuals p) i) ∧
       claims e.cast p n rs u (direct e.cast p n rs u r.bytes) = result := by
-  obtain ⟨inputs,xs,decoded,ready,valid,pinned,_,_,opening⟩ :=
+  obtain ⟨inputs,xs,decoded,ready,valid,pinned,unique,used,opening⟩ :=
     ForwardSweep.streamed_opening e _ exactOk fieldOk count roots away ok
   have defs := ((Residual.check_iff .affine ready).mp valid).1
   have side : ∀ g ∈ p.gates, Air.side (values xs) g := by
@@ -442,7 +446,7 @@ theorem disclosed {q k n} (e : Air.Encoding F q) {digest nonce : Bytes} (pin : B
     cases g <;> first | trivial | exact it
   let r : Fixed p := ⟨inputs,xs,k,digest,nonce,hashSize,nonceSize,width,ready,defs,side⟩
   rw [collected] at pinned
-  refine ⟨r,rfl,rfl,pinned,decoded,?_⟩
+  refine ⟨r,rfl,rfl,pinned,decoded,valid,unique,used,?_⟩
   let rows := Residual.table p (e.cast ∘ values xs) n
   have space : (Residual.active (Boundary.residuals p)).length ≤ n := by
     rw [← count,← roots.length,List.length_append]

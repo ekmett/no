@@ -10,6 +10,8 @@ pub(crate) struct Boundary<'a> {
     compact: Vec<u64>,
     slots: Vec<u16>,
     peak: usize,
+    #[cfg(test)]
+    reads: Option<&'a std::cell::RefCell<super::Reads>>,
 }
 
 /// Only the input grammar and supplied limbs have been checked. The
@@ -29,7 +31,38 @@ impl<'a> Pending<'a> {
             compact,
             slots,
             peak,
+            #[cfg(test)]
+            reads: None,
         }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe(&mut self, log: &'a std::cell::RefCell<super::Reads>) {
+        let mut counts = log.borrow_mut();
+        counts.supplied = self.0.compact.len() / (self.0.tape.graph.bits / 16);
+        counts.peak = self.0.peak;
+        counts.slots = self
+            .0
+            .slots
+            .iter()
+            .map(|&i| {
+                if i == NONE {
+                    self.0.peak
+                } else {
+                    usize::from(i)
+                }
+            })
+            .collect();
+        self.0.reads = Some(log);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hashed(&self, id: usize, bytes: u64) {
+        if let Some(log) = self.0.reads {
+            let mut counts = log.borrow_mut();
+            counts.hashed.push(id);
+            counts.hash_bytes = bytes;
+        }
     }
 
     pub fn tape(&self) -> &Tape<'a> {
@@ -73,6 +106,10 @@ impl<'a> Pending<'a> {
                         *owner = id as u16;
                         *value = f.project(replay.word(id));
                         count += 1;
+                        #[cfg(test)]
+                        if let Some(log) = self.0.reads {
+                            log.borrow_mut().projections.push(id);
+                        }
                     }
                     *value
                 }));
@@ -283,7 +320,13 @@ impl Replay<'_> {
     }
     fn step(&mut self, index: usize) -> Result<(), String> {
         let tape = &self.boundary.tape;
-        if let Some((id, out)) = tape.compact_step(index, |id| self.word(id))? {
+        if let Some((id, out)) = tape.compact_step(index, |id| {
+            #[cfg(test)]
+            if let Some(log) = self.boundary.reads {
+                log.borrow_mut().loads.push(id);
+            }
+            self.word(id)
+        })? {
             let start = self.start(id);
             let n = tape.graph.bits / 16;
             self.values[start..start + n].copy_from_slice(&out[..n]);

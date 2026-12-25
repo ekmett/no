@@ -117,3 +117,64 @@ pub(super) fn run() -> Result<(), String> {
     }
     Ok(())
 }
+
+// Count successful verifier calls and the separate disclosed responses
+// on the same bytes, field and challenge. Instrumentation is untimed.
+pub(super) fn reads() -> Result<(), String> {
+    use super::{response, verify_reads, Producer, Public, Trace};
+    let nonce = [77; 32];
+    println!("shape,adds,bits,residual,compact_words,hashed_words,hashed_bytes,literal_loads,supplied_loads,scratch_loads,projections,stream_words,stream_bytes");
+    for shape in ["chain", "sum"] {
+        for count in [16, 256, 1024] {
+            let bits = 512;
+            let p = Plan::parse(&source(shape, count, bits))?;
+            let tape = Tape::compile(&p)?;
+            let compact = format!("$boundary{}", " 1".repeat(tape.supplied()));
+            let root = p.opening(&compact)?.commitment(&nonce)?;
+            let proof = p.opening(&compact)?.prove(
+                root,
+                &nonce,
+                Layout::Residual,
+                Producer::Tape { stats: false },
+            )?;
+            let r = verify_reads(&p, &compact, root, &nonce, &proof)?;
+            let message = p.record(&compact)?.message_bytes(&nonce);
+            assert_eq!(r.hash_bytes, message.len() as u64);
+            let claim = Public::parse(&proof.statement)?;
+            let Trace::Residual(active) = claim.trace else {
+                unreachable!()
+            };
+            let f = Field::select(&root)?;
+            let u = f.outside_point(root, claim.table, claim.size, f.coset_shift(claim.size))?;
+            let mut words = 0;
+            let answer = response(
+                &tape,
+                &f,
+                f.reverse_lagrange(claim.size / 4, active, u),
+                &message,
+                |_, _| words += 1,
+                |_, _| {},
+            )?;
+            answer.check(&f, &proof.proof)?;
+            let mut literal = 0;
+            let mut supplied = 0;
+            let mut scratch = 0;
+            for &id in &r.loads {
+                if p.wires[id].is_some() {
+                    literal += 1
+                } else if r.slots[id] == r.peak {
+                    supplied += 1
+                } else {
+                    scratch += 1
+                }
+            }
+            assert_eq!(active, 1);
+            assert_eq!(r.projections.len(), 1);
+            assert_eq!(words, tape.supplied());
+            assert_eq!(answer.bytes, words * (bits / 8));
+            println!("{shape},{count},{bits},{active},{},{},{},{literal},{supplied},{scratch},{},{words},{}",
+                r.supplied,r.hashed.len(),r.hash_bytes,r.projections.len(),answer.bytes);
+        }
+    }
+    Ok(())
+}

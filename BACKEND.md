@@ -828,13 +828,13 @@ the dense reply. The [independent test](proof/src/field/wire_tests.rs)
 still runs the tape on zero and on every private basis input, including
 nonlinear cuts. It compares every byte coefficient, then checks all
 five values against Horner openings. [Lean](formal/WireCases.lean)
-checks Rust's physical colors, ordered word triples, byte displacements
-and replies on rational lifts of the roots and outside point. The test
+checks Rust's physical colors, ordered word triples, byte displacements,
+projection log and replies on rational lifts of the roots and outside point. The test
 compares modulo the selected prime by cross-multiplication with
 nonzero denominators.
 
 ```sh
-(cd formal && lake build WireStream)
+(cd formal && lake build WireReads)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   field::wire_tests::compare_byte_requests -- --exact --ignored --nocapture
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
@@ -861,6 +861,51 @@ bytes in the last case. The test materializes those vectors only for
 comparison. No request is added to a proof. Authenticating the answers
 and the integer obligations remains
 [open](SOUNDNESS.md#linear-answers-on-the-fixed-bytes).
+
+### What the compact verifier reads
+
+The [pinned verifier](proof/src/opening/fresh.rs) runs exact checks and
+feeds every declaration to the integer commitment, including unused
+inputs. Its field cache projects each distinct wire in the retained rows
+once. A separate [test consumer](proof/src/field/wire_tests.rs) takes
+the coefficient stream and reads a disclosed message by original byte
+address. It loads each addressed byte once for all three data columns.
+These counts describe different operations on the same record.
+
+[WireReads.lean](formal/WireReads.lean) identifies the requested words
+as the supplied inputs used by ring gates plus the reconstructed product
+cuts. This includes live inputs with zero weight. The blocks do not
+overlap. At width `b` the consumer reads `b/8` bytes per requested word,
+after the 85-byte header. The verifier hashes the header and `b/8`
+bytes for **every** declaration. Exact operand loads count repeated
+reads, including comparisons. A fresh definition computes its destination
+instead of reading it.
+
+| 512-bit additions before one equality | Compact words | Exact operand loads | Bytes hashed | Field projections | Words requested | Bytes requested |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 with a literal | 1 | 34 | 1,237 | 1 | 1 | 64 |
+| 1,024 with a literal | 1 | 2,050 | 65,749 | 1 | 1 | 64 |
+| 16 with fresh inputs | 17 | 34 | 2,261 | 1 | 17 | 1,088 |
+| 1,024 with fresh inputs | 1,025 | 2,050 | 131,285 | 1 | 1,025 | 65,600 |
+
+Both shapes end with the same wire on both sides of the equality,
+so its second use hits the cache. The test counts logical loads and
+message bytes. It excludes parsing, proof bytes and machine-level
+memory traffic.
+
+```sh
+cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
+  field::wire_tests::verifier_reads -- --exact --ignored --nocapture
+```
+
+Given a successful compact replay and pin comparison, the verified
+slot assignments, field encoding, domain and outside point,
+`WireReads.disclosed` shows that reading those blocks from the matching
+message gives the same five openings as the forward verifier. It
+requires agreement on every requested byte. The test also changes an
+unused input, a nonce and a late comparison. Each change fails verification
+even when the same addresses were read. The read counts alone give no
+way to authenticate a reply or skip exact replay.
 
 ## Two forward passes
 

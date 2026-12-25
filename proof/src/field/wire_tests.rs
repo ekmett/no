@@ -1,7 +1,10 @@
 //! Compare the streamed functional with dense private basis probes, the
 //! actual commitment input and a Horner proof. All records are public.
 use super::{Element, Field, Public, Trace, ZERO};
-use crate::{tape::Tape, Layout, Plan, Producer, VerificationOrder};
+use crate::{
+    tape::{Reads, Tape},
+    Layout, Plan, Producer, VerificationOrder,
+};
 use std::{
     fmt::Write as _,
     io::Write as _,
@@ -67,6 +70,97 @@ fn expand(
     }
 }
 
+// Keep the observations scoped to one verification call. They are
+// diagnostic, including when a later exact gate rejects the record.
+fn verify_reads(
+    plan: &Plan,
+    compact: &str,
+    root: [u8; 32],
+    nonce: &[u8; 32],
+    proof: &crate::Proof,
+) -> Result<Reads, String> {
+    let log = std::cell::RefCell::new(Reads::default());
+    plan.opening(compact)?.observe(&log).verify_projection(
+        root,
+        nonce,
+        &proof.statement,
+        &proof.proof,
+        VerificationOrder::PinnedStream,
+    )?;
+    let reads = log.into_inner();
+    assert_eq!(reads.supplied, compact.split_whitespace().count() - 1);
+    assert!(reads.hashed.iter().copied().eq(0..plan.wires.len()));
+    let header = crate::opening::integer_hasher(plan, nonce).count();
+    assert_eq!(
+        reads.hash_bytes,
+        header + (reads.hashed.len() * (plan.bits / 8)) as u64
+    );
+    let expected: usize = plan.gates.iter().map(|g| g.reads().len()).sum();
+    assert_eq!(reads.loads.len(), expected - plan.definitions().count());
+    let tape = Tape::compile(plan)?;
+    let mut seen = vec![false; plan.wires.len()];
+    let required = tape
+        .committed(Layout::Residual)
+        .flat_map(|r| r.data.into_iter().flatten())
+        .filter(|&id| !std::mem::replace(&mut seen[id], true));
+    assert!(required.eq(reads.projections.iter().copied()));
+    Ok(reads)
+}
+
+// This response still reads the disclosed message. Each emitted byte
+// feeds all three columns, including zero coefficients. The verifier
+// independently hashes the whole message and checks the arithmetic.
+struct Reply {
+    bias: [Element; 5],
+    values: [Element; 3],
+    bytes: usize,
+}
+
+fn response(
+    tape: &Tape<'_>,
+    f: &Field,
+    weights: impl Iterator<Item = Element>,
+    message: &[u8],
+    mut word: impl FnMut(usize, [Element; 3]),
+    mut byte: impl FnMut(usize, [Element; 3]),
+) -> Result<Reply, String> {
+    let header = crate::opening::integer_hasher(tape.graph, &[0; 32]).count() as usize;
+    let width = tape.graph.bits / 8;
+    let mut bytes = 0;
+    let mut values = [ZERO; 3];
+    let mut seen = vec![false; tape.graph.wires.len()];
+    let (bias, _) = tape.coefficients(Layout::Residual, f, weights, |id, c| {
+        assert!(!std::mem::replace(&mut seen[id], true));
+        word(id, c);
+        expand(f, header + id * width, width, c, |i, weight| {
+            byte(i, weight);
+            let x = f.encode(u128::from(message[i]));
+            bytes += 1;
+            for (v, a) in values.iter_mut().zip(weight) {
+                *v = f.add(*v, f.mul(a, x));
+            }
+        })
+    })?;
+    Ok(Reply {
+        bias,
+        values,
+        bytes,
+    })
+}
+
+impl Reply {
+    fn check(&self, f: &Field, mut proof: &[u8]) -> Result<[Element; 5], String> {
+        let mut claims = self.bias;
+        for (x, v) in claims.iter_mut().zip(self.values) {
+            *x = f.add(*x, v);
+        }
+        for v in claims {
+            assert_eq!(f.read_cell(&mut proof)?, v);
+        }
+        Ok(claims)
+    }
+}
+
 fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Result<(), String> {
     let plan = Plan::parse(source)?;
     let compact = plan.boundary(full)?;
@@ -77,13 +171,8 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
     let proof = plan
         .opening(full)?
         .prove(root, &nonce, Layout::Residual, Producer::Horner)?;
-    plan.opening(&compact)?.verify_projection(
-        root,
-        &nonce,
-        &proof.statement,
-        &proof.proof,
-        VerificationOrder::PinnedStream,
-    )?;
+    let reads = verify_reads(&plan, &compact, root, &nonce, &proof)?;
+    assert_eq!(reads.hash_bytes, bytes.len() as u64);
     let public = Public::parse(&proof.statement)?;
     let Trace::Residual(active) = public.trace else {
         panic!("expected a residual trace")
@@ -97,22 +186,21 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
     // Keep the stream only for the independent coefficient comparisons.
     let mut request = vec![[ZERO; 3]; bytes.len()];
     let mut words = Vec::new();
-    let mut reply = [ZERO; 3];
-    let (bias, _) = tape.coefficients(
-        Layout::Residual,
+    let result = response(
+        &tape,
         &f,
         f.reverse_lagrange(n, active, u),
-        |id, c| {
-            words.push((id, c));
-            expand(&f, header + id * width, width, c, |i, weight| {
-                request[i] = weight;
-                let b = f.encode(u128::from(bytes[i]));
-                for (v, a) in reply.iter_mut().zip(weight) {
-                    *v = f.add(*v, f.mul(a, b));
-                }
-            })
-        },
+        &bytes,
+        |id, c| words.push((id, c)),
+        |i, weight| request[i] = weight,
     )?;
+    let claims = result.check(&f, &proof.proof)?;
+    let Reply {
+        bias,
+        values: reply,
+        bytes: stream_bytes,
+    } = result;
+    assert_eq!(stream_bytes, words.len() * width);
     let mut dense = vec![[ZERO; 3]; bytes.len()];
     let radix = f.encode(256);
     let offsets = basis(
@@ -153,14 +241,6 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
             assert_eq!(evaluate(&changed) != reply, visible);
         }
     }
-    let mut payload = proof.proof.as_slice();
-    let mut claims = bias;
-    for (x, v) in claims.iter_mut().zip(reply) {
-        *x = f.add(*x, v);
-    }
-    for v in claims {
-        assert_eq!(f.read_cell(&mut payload)?, v);
-    }
     if active > 0 {
         assert!(reply.iter().all(|&v| v != ZERO));
     }
@@ -195,6 +275,22 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
     output.push_str("\nwords");
     for (id, [x, y, z]) in words {
         write!(output, " {id} {} {} {}", scalar(x), scalar(y), scalar(z)).unwrap();
+    }
+    write!(
+        output,
+        "\nobserved {} {} {} {} {stream_bytes}",
+        reads.supplied,
+        reads.hashed.len(),
+        reads.hash_bytes,
+        reads.loads.len()
+    )
+    .unwrap();
+    for id in reads.projections {
+        write!(output, " {id}").unwrap();
+    }
+    write!(output, "\nexact {}", reads.peak).unwrap();
+    for slot in reads.slots {
+        write!(output, " {slot}").unwrap();
     }
     writeln!(output, "\n{source}").unwrap();
     Ok(())
@@ -271,6 +367,45 @@ fn zero_weights_still_retire_each_live_input_once() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn speculative_reads_do_not_authorize_a_record() -> Result<(), String> {
+    // Wire 2 enters the commitment but no gate. The final comparison
+    // runs after the hash has seen every declaration.
+    let plan = Plan::parse("NO-NAT-1 16\nv\nv\nv\nv\nadd 0 0 1\neq 1 1\nlt 0 3\n")?;
+    let compact = "$boundary 4 8 5";
+    let nonce = [42; 32];
+    let root = plan.opening(compact)?.commitment(&nonce)?;
+    let proof = plan.opening(compact)?.prove(
+        root,
+        &nonce,
+        Layout::Residual,
+        Producer::Tape { stats: false },
+    )?;
+    let baseline = verify_reads(&plan, compact, root, &nonce, &proof)?;
+    assert!(!baseline.loads.contains(&2));
+    for (line, session) in [
+        ("$boundary 4 9 5", nonce), // unused value changed
+        ("$boundary 4 8 4", nonce), // final comparison false
+        (compact, [43; 32]),
+    ] {
+        let log = std::cell::RefCell::new(Reads::default());
+        let result = plan.opening(line)?.observe(&log).verify_projection(
+            root,
+            &session,
+            &proof.statement,
+            &proof.proof,
+            VerificationOrder::PinnedStream,
+        );
+        assert!(result.is_err());
+        let reads = log.into_inner();
+        assert_eq!(reads.hash_bytes, baseline.hash_bytes);
+        assert_eq!(reads.hashed, baseline.hashed);
+        assert_eq!(reads.projections, baseline.projections);
+        assert_eq!(reads.loads, baseline.loads);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "bench")]
 #[path = "../../bench/coefficients.rs"]
 mod cost;
@@ -282,13 +417,20 @@ fn coefficient_cost() -> Result<(), String> {
     cost::run()
 }
 
+#[cfg(feature = "bench")]
+#[test]
+#[ignore = "measure pinned replay and disclosed request reads"]
+fn verifier_reads() -> Result<(), String> {
+    cost::reads()
+}
+
 #[test]
 fn linear_bytes_match_horner_openings() -> Result<(), String> {
     cases().map(drop)
 }
 
 #[test]
-#[ignore = "requires lake build WireStream in formal"]
+#[ignore = "requires lake build WireReads in formal"]
 fn compare_byte_requests() {
     let data = cases().unwrap();
     let mut child = Command::new("lake")

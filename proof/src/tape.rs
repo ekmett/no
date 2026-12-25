@@ -49,6 +49,18 @@ struct Step<'a> {
     row: Option<Row>,
 }
 
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Reads {
+    pub supplied: usize,
+    pub peak: usize,
+    pub slots: Vec<usize>,
+    pub hashed: Vec<usize>,
+    pub hash_bytes: u64,
+    pub loads: Vec<usize>,
+    pub projections: Vec<usize>,
+}
+
 mod boundary;
 pub(crate) use boundary::{Boundary, Pending};
 mod revisions;

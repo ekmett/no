@@ -44,6 +44,10 @@ private theorem split_outputs (slots j gs seen live) :
         simp only [List.map_cons,same_output eq]
         exact List.Perm.cons d.z ih
 
+theorem affine_hidden {p : Plan} {i} (h : i ∈ (definitions .affine p).map Def.z) :
+    i ∈ (definitions .opening p).map Def.z :=
+  (split_outputs p.slots.toArray .x p.gates ∅ []).subset (List.mem_append_left _ h)
+
 private theorem separate (p : Plan) (j : Extraction.Slot) :
     ((definitions .affine p).map Def.z ++
       ((timeline p.slots.toArray j p.gates ∅ []).filterMap Event.product).map Def.z).Nodup :=
@@ -85,7 +89,7 @@ theorem suffix_map {p : Plan} {xs : List Nat} (h : xs.length = p.slots.length) (
   rw [tapeInputs,List.drop_left,cuts_map (by simp [mask,h]) (by simp [mask,h]),h]
   rfl
 
-private theorem mem_cutOrder (p : Plan) (i : Nat) :
+theorem mem_cutOrder (p : Plan) (i : Nat) :
     i ∈ cutOrder p ↔ i ∈ (definitions .opening p).map Def.z ∧
       i ∉ (definitions .affine p).map Def.z := by
   simp only [cutOrder,List.mem_filter,List.mem_range,marked]

@@ -1,4 +1,4 @@
-import WireStream
+import WireReads
 
 /- The Rust test supplies the actual field, ordered roots, outside point,
    emitted message and observations. Evaluate the public requests on their
@@ -29,14 +29,23 @@ private def triples : List Nat → Option (List (Nat × Nat × Nat × Nat))
 
 private def checkCase (lines : List String) : Option Unit := do
   let field :: input :: metadata :: message :: bias :: reply :: claimsLine ::
-      x :: y :: z :: colors :: wordsLine :: src := lines | failure
+      x :: y :: z :: colors :: wordsLine :: report :: scratch :: src := lines | failure
+  let "observed" :: counts := report.splitOn " " | failure
+  let sent :: hashed :: total :: exactLoads :: touched :: misses ← counts.mapM String.toNat? | failure
+  let "exact" :: locations := scratch.splitOn " " | failure
+  let bound :: ids ← locations.mapM String.toNat? | failure
+  let exactSlots := SlotSweep.Colors.mk bound ids.toArray
   let "slots"::sizes := colors.splitOn " " | failure
   let peak :: slots ← sizes.mapM String.toNat? | failure
   let c := SlotSweep.Colors.mk peak slots.toArray
   let "words"::tokens := wordsLine.splitOn " " | failure
   let visits ← triples (← tokens.mapM String.toNat?)
   let p ← TextRecord.decodePlan (String.intercalate "\n" src)
-  guard (SlotSweep.check p c)
+  guard (SlotSweep.check p c && ExactSweep.validate p exactSlots)
+  let "$boundary" :: wordsIn := input.splitOn " " | failure
+  let compact ← wordsIn.mapM String.toNat?
+  guard (compact.length = sent ∧ (WireReads.wires p) = visits.map Prod.fst)
+  guard (((ExactSweep.events p).flatMap WireReads.operands).length = exactLoads)
   let full ← Boundary.record p input
   guard (Record.check p full)
   let words ← Record.prepare p full
@@ -44,6 +53,13 @@ private def checkCase (lines : List String) : Option Unit := do
   let bytes ← octets message
   guard (header.length = 64)
   guard (bytes = Encoding.message (p.width / 16) (header.take 32) (header.drop 32) words)
+
+  guard (words.length = hashed ∧ bytes.length = total)
+  let seen := WireReads.addresses p
+  guard (seen.length = touched ∧ seen.Nodup)
+  let raw := bytes.toArray
+  let sampled := WireReads.sample p fun i => raw[i]?.getD 0
+  guard (sampled.flatten.length = touched)
 
   let q :: n :: point :: roots ← numbers field | failure
   let used := (Residual.active (Boundary.residuals p)).length
@@ -54,6 +70,12 @@ private def checkCase (lines : List String) : Option Unit := do
   let cast := fun x : Nat => (x : Rat)
   let rs := (roots.take used).map cast
   let u := cast point
+  -- Replay the actual pinned verifier schedule on the same compact
+  -- input, using equality with the observed preimage as a test pin.
+  let pin := collect (p.width / 16) (header.take 32) (header.drop 32) (· == bytes)
+  let (log,result) ← ForwardSweep.openings .residual p exactSlots c compact cast pin n u rs
+  guard (log.reverse = misses)
+  agree q (Extraction.slots.map result) claimsLine
   let data := [Extraction.Slot.x, .y, .z]
   for (j,line) in data.zip [x,y,z] do
     let out ← WireStream.run p c cast n rs u j
@@ -69,6 +91,7 @@ private def checkCase (lines : List String) : Option Unit := do
     let cs := request cast p n rs u j
     guard (cs.length = bytes.length)
     guard (WireStream.respond cast p bytes out.reversed = linear cast cs bytes)
+    guard (WireReads.component p cast sampled out = linear cast cs bytes)
     agree q cs line
   let a := direct cast p n rs u bytes
   agree q (data.map a.get) reply
