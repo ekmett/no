@@ -185,6 +185,7 @@ roots = [
   "CurrentSweep",
   "SparseSweep",
   "CorrectionCheck",
+  "CorrectionRepair",
   "WireOpening",
   "WireStream",
   "WireReads",

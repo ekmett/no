@@ -1829,6 +1829,13 @@ is sufficient, including the empty log. The ordinary contraction handles
 the omitted products. `reuse` proves the weighted result and exhaustion
 of both scratch and notes for a checked current assignment, in one field.
 
+[CorrectionRepair.lean](CorrectionRepair.lean) first rejects duplicate,
+conflicting, decreasing and foreign keys. On a well-formed list it
+retains each line that still predicts its product and reports every
+stale one. The retained list contains every usable subsequence in its
+original order. Its reverse consumption has the same result as a fresh
+sweep, even if every line had to be dropped.
+
 [CurrentSweep.lean](CurrentSweep.lean) exposes the current row from
 physical slots after filling fresh compact inputs and computing any
 affine destination. A consumer sees the same values as a gather from
@@ -2248,6 +2255,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Boundary.product_permutation and changed_count](ChangeCount.lean) | Compact product outputs and fresh product events agree up to permutation and count the same integer changes. | [Product suffix](../proof/src/tape/changes.rs) |
 | [No.CurrentSweep.frame, captured and columns](CurrentSweep.lean) | Filling compact inputs at first use and computing affine results in physical slots gives the accepted live reads and the selected column in either layout. | [Current tape](../proof/src/tape.rs) and [live comparison](SlotCases.lean) |
 | [No.Relabel.sparse](SparseRelabel.lean) | For a checked renaming of the same edit in a common field, the original correction stack suffices for the renamed reverse sweep. | [Pythagorean edit](../proof/bench/destinations.py) and [stale correction control](../proof/bench/destinations.rs) |
+| [No.CorrectionRepair.admitted, greatest and reuse](CorrectionRepair.lean) | An ordered scan keeps the greatest usable subsequence and rejects malformed correction streams before releasing any result. | [Repair checks](../proof/bench/transport.rs) and [slot comparison](SlotCases.lean) |
 | [No.CorrectionCheck.check_iff, keys, discard and reuse](CorrectionCheck.lean) | Matching gate IDs and valid current equations suffice to reuse any retained subset of corrections. | [Validation and regeneration](../PROOFS.md#checking-saved-product-corrections) |
 | [No.SparseSweep.prefix_replay, cursor and checked](SparseSweep.lean) | Checked compact inputs yield the exact old affine prefix and a single log whose reverse consumption clears all adjoints and gives the weighted current column in either layout. | [Scratch and product comparison](../proof/src/tape/slot_tests.rs) |
 | [No.ResidualSweep.streamed_opening](ResidualSweep.lean) | The reverse sweep propagates through omitted definitions without consuming row weights and evaluates the residual column interpolant. | [Live weights](../proof/src/tape.rs) |

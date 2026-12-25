@@ -609,6 +609,20 @@ the reverse pass consume the stack for all five columns in either
 layout. It says nothing about the identity of the earlier assignment.
 Each statement still needs its own acceptance and pin checks.
 
+A separate [repair scan](formal/CorrectionRepair.lean) handles partial
+validity. It checks adjacent keys before pruning any equations. A
+repeated key with identical coefficients is a duplicate, a repeated
+key with different coefficients is a conflict, and a decreasing pair
+is out of order. A key outside the current fresh product schedule also
+fails. No failure releases a partial result.
+
+For valid keys the scan preserves order and records the stale lines.
+Every usable subsequence of the original list is a subsequence of what
+it keeps. In the [test](proof/bench/transport.rs), changing the middle
+sum invalidates a product correction while its square still checks.
+Comparing every sublist on smaller tapes tests the same rule against
+full assignments independently of slot reuse.
+
 The [opt-in experiment](proof/bench/transport.rs) uses the same 512
 groups and a preallocated row buffer. Times below are extra microseconds
 over the ordinary forward pass, with entries in expanded / residual
@@ -632,7 +646,7 @@ bytes of lines. This experiment leaves production caching disabled.
 
 ```sh
 cargo test --release --locked --manifest-path proof/Cargo.toml --lib --features bench \
-  tape::transport::correction_checks -- --exact
+  tape::transport::
 cargo test --release --locked --manifest-path proof/Cargo.toml --lib --features bench \
   tape::transport::correction_cost -- --exact --ignored --nocapture
 ```
@@ -1340,7 +1354,7 @@ in the selected modulus. Cases include slot reuse, repeated operands,
 omitted rows and distinct integer squares with equal projections.
 
 ```sh
-(cd formal && lake build ForwardSweep CorrectionCheck FieldAllocation RecordBytes)
+(cd formal && lake build ForwardSweep CorrectionRepair FieldAllocation RecordBytes)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```

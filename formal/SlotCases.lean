@@ -1,5 +1,5 @@
 import ForwardSweep
-import CorrectionCheck
+import CorrectionRepair
 import ExactAllocation
 import FieldAllocation
 import RecordBytes
@@ -167,11 +167,27 @@ private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes live
     -- An absent correction leaves its current product available.
     -- A malformed entry must fail even if every other entry works.
     let accepts := CorrectionCheck.checkLines p c (Fin.ofNat (pred+1)) now
+    let repair := CorrectionRepair.repair p c (Fin.ofNat (pred+1)) now
     if !accepts [] || !accepts t.notes || !accepts t.notes.tail then return false
+    let .ok ⟨[],[]⟩ := repair [] | return false
+    let .ok clean := repair t.notes | return false
+    if clean.kept.length != t.notes.length || !clean.stale.isEmpty then return false
     if let (i,m) :: rest := t.notes then
-      if accepts ((i,m)::t.notes) || accepts [(p.gates.length,m)] then return false
-      if !rest.isEmpty && accepts t.notes.reverse then return false
-      if accepts [(i,{m with bias := m.bias + 1})] then return false
+      let stale := (i,{m with bias := m.bias + 1})
+      if accepts (stale :: rest) || accepts ((i,m)::t.notes) then return false
+      let .ok fixed := repair (stale :: rest) | return false
+      if fixed.stale.map Prod.fst != [i] || fixed.kept.length != rest.length then return false
+      if !accepts fixed.kept then return false
+      let .error (.duplicate key) := repair [stale,stale] | return false
+      if key != i then return false
+      let .error (.conflict key) := repair [stale,(i,m)] | return false
+      if key != i then return false
+      if accepts [(p.gates.length,m)] then return false
+      let .error (.foreign key) := repair [(p.gates.length,m)] | return false
+      if key != p.gates.length then return false
+      if !rest.isEmpty then
+        if accepts t.notes.reverse then return false
+        let .error (.descending _ _) := repair t.notes.reverse | return false
     let log := t.writes.flatMap fun (i,k,z) => [i,k,z.val]
     let lines := t.notes.flatMap fun (i,m) => [i,m.x.val,m.y.val,m.bias.val]
     let "live" :: fields := live.splitOn " " | return false

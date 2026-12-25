@@ -1,6 +1,6 @@
 //! Opt-in cost comparison. Hold the current opening fixed while the
 //! checked predecessor varies. Every timed result has an independent check.
-use super::{changes::Product, Changes, Element, Field, Gate, Layout, Plan, Tape, ZERO};
+use super::{changes::Product, Changes, Element, Field, Gate, Layout, Plan, Step, Tape, ZERO};
 use crate::{verify_fri, Producer};
 use std::{fmt::Write, time::Instant};
 
@@ -14,6 +14,7 @@ fn input(case: &str, n: usize) -> String {
         line.push_str(match case {
             "sum" => " 8 8",      // same sum, changed product
             "product" => " 0 12", // changed sum, same product and square
+            "middle" if i == n / 2 => " 0 12",
             "first" if i == 0 => " 2 3",
             "last" if i + 1 == n => " 2 3",
             "dense" => " 2 3",
@@ -136,6 +137,31 @@ fn transport_cost() -> Result<(), String> {
     measure(16, true)
 }
 
+// None means no matching fresh product at this occurrence. A false
+// equation can be discarded only after establishing its gate identity.
+fn equation(
+    tape: &Tape<'_>,
+    f: &Field,
+    step: &Step<'_>,
+    live: &[Element],
+    note: &Product,
+) -> Option<bool> {
+    if step.index != note.index || step.affine || !tape.definition(step.index) {
+        return None;
+    }
+    let Gate::Mul([x, y, z]) = *step.gate else {
+        return None;
+    };
+    let value = |id: usize| live[usize::from(tape.wires[id].slot)];
+    let mut predicted = note.offset;
+    for (id, slope) in [x, y].into_iter().zip(note.scales) {
+        if slope != ZERO {
+            predicted = f.add(predicted, f.mul(slope, value(id)));
+        }
+    }
+    Some(predicted == value(z))
+}
+
 // Check a potentially partial log against the checked *current* values.
 // An omitted product remains a normal tape input. This establishes no
 // claim about how the log was produced or which predecessor it used.
@@ -152,20 +178,7 @@ fn checked_rows(
         let Some((note, tail)) = pending.split_first() else {
             return;
         };
-        if step.index != note.index || step.affine || !tape.definition(step.index) {
-            return;
-        }
-        let Gate::Mul([x, y, z]) = *step.gate else {
-            return;
-        };
-        let value = |id: usize| live[usize::from(tape.wires[id].slot)];
-        let mut predicted = note.offset;
-        for (id, slope) in [x, y].into_iter().zip(note.scales) {
-            if slope != ZERO {
-                predicted = f.add(predicted, f.mul(slope, value(id)));
-            }
-        }
-        if predicted == value(z) {
+        if equation(tape, f, step, live, note) == Some(true) {
             pending = tail;
         }
     })?;
@@ -252,14 +265,15 @@ fn correction_checks() -> Result<(), String> {
             std::slice::from_ref(&reverse),
         )?;
         reject(&reversed, &mirrored, &notes[..1]);
-        reject(
-            &affine,
-            &scaled,
-            &[Product {
-                index: 0,
-                scales: [ZERO; 2],
-                offset: f.project(&[8]),
-            }],
+        let scaled_note = [Product {
+            index: 0,
+            scales: [ZERO; 2],
+            offset: f.project(&[8]),
+        }];
+        reject(&affine, &scaled, &scaled_note);
+        assert_eq!(
+            repair(&affine, layout, &f, &scaled, &scaled_note).unwrap_err(),
+            Problem::Foreign(0)
         );
         let reject = |bad: &[Product]| reject(&tape, &current, bad);
         // Gate 4 computes the right value, but is a repeated constraint.
@@ -361,6 +375,217 @@ fn correction_cost() -> Result<(), String> {
                 extra(2)
             );
         }
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+enum Problem {
+    Duplicate(usize),
+    Conflict(usize),
+    OutOfOrder(usize, usize),
+    Foreign(usize),
+    Input(String),
+}
+
+#[derive(Debug)]
+struct Repair {
+    rows: Vec<[Element; 5]>,
+    kept: Vec<Product>,
+    stale: Vec<usize>,
+}
+
+// Check the original order before discarding anything. A stale equation
+// cannot excuse a duplicate key, a conflict, or an order violation.
+fn repair(
+    tape: &Tape<'_>,
+    layout: Layout,
+    f: &Field,
+    current: &[u64],
+    mut pending: &[Product],
+) -> Result<Repair, Problem> {
+    for (left, right) in pending.iter().zip(pending.iter().skip(1)) {
+        if left.index > right.index {
+            return Err(Problem::OutOfOrder(left.index, right.index));
+        }
+        if left.index == right.index {
+            return Err(if left == right {
+                Problem::Duplicate(left.index)
+            } else {
+                Problem::Conflict(left.index)
+            });
+        }
+    }
+    let mut kept = Vec::new();
+    let mut stale = Vec::new();
+    let rows = tape
+        .forward(layout, f, current, |step, live| {
+            let Some((note, tail)) = pending.split_first() else {
+                return;
+            };
+            match equation(tape, f, step, live, note) {
+                None => return,
+                Some(true) => kept.push(Product { ..*note }),
+                Some(false) => stale.push(note.index),
+            }
+            pending = tail;
+        })
+        .map_err(Problem::Input)?
+        .collect();
+    // An unmatched key poisons even a successfully repaired prefix.
+    if let Some(note) = pending.first() {
+        return Err(Problem::Foreign(note.index));
+    }
+    Ok(Repair { rows, kept, stale })
+}
+
+// Independent small oracle. Check full integer cells without consulting
+// tape slots, a forward callback, or the incremental definition mask.
+fn valid_subsequence(plan: &Plan, f: &Field, cells: &[Vec<u64>], notes: &[Product]) -> bool {
+    notes.windows(2).all(|p| p[0].index < p[1].index)
+        && notes.iter().all(|note| {
+            let Some(&Gate::Mul([x, y, z])) = plan.gates.get(note.index) else {
+                return false;
+            };
+            if z == x
+                || z == y
+                || [x, y, z].iter().any(|&i| plan.wires[i].is_some())
+                || plan.gates[..note.index]
+                    .iter()
+                    .any(|gate| gate.reads().contains(&z))
+            {
+                return false;
+            }
+            let [u, v, w] = [x, y, z].map(|i| f.project(&cells[i]));
+            let [a, b] = note.scales;
+            f.sub(w, f.add(f.mul(a, u), f.mul(b, v))) == note.offset
+        })
+}
+
+fn subsequence(notes: &[Product], mask: usize) -> Vec<Product> {
+    notes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| mask & (1 << i) != 0)
+        .map(|(_, entry)| Product { ..*entry })
+        .collect()
+}
+
+// Every product and square changes from (2,3) to (7,9). The log is
+// independent of the choice between expanded and residual rows.
+fn dense_log(tape: &Tape<'_>, n: usize) -> Result<(Field, Changes), String> {
+    let target = input("direct", n);
+    let f = Field::select(&tape.graph.record(&target)?.root(&NONCE))?;
+    let mut changes = Changes::new(checked(tape.graph, &input("dense", n))?);
+    let current = checked(tape.graph, &target)?;
+    changes
+        .rows(tape, Layout::Expanded, &f, &current)?
+        .for_each(drop);
+    assert_eq!(changes.count(), 2 * n);
+    Ok((f, changes))
+}
+
+#[test]
+fn greatest_repair() -> Result<(), String> {
+    let plan = fixture(3, false)?;
+    let tape = Tape::compile(&plan)?;
+    let (f, changes) = dense_log(&tape, 3)?;
+    let notes = changes.notes();
+    let mut overlays = 0;
+    let mut candidates = 0;
+    for endpoint in [
+        input("direct", 3),
+        "$boundary 3 4 3 4 3 4".into(),
+        input("middle", 3),
+        "$boundary 0 12 7 9 8 8".into(),
+    ] {
+        let words = checked(&plan, &endpoint)?;
+        let cells = tape.expand(&words[..tape.supplied() * (plan.bits / 16)])?;
+        for mask in 0..1 << notes.len() {
+            let offered = subsequence(notes, mask);
+            // The union of every valid submask must itself be valid,
+            // and repair must return exactly that union in source order.
+            let mut union = 0;
+            for sub in 0..1 << offered.len() {
+                if valid_subsequence(&plan, &f, &cells, &subsequence(&offered, sub)) {
+                    union |= sub;
+                }
+                candidates += 1;
+            }
+            for layout in [Layout::Expanded, Layout::Residual] {
+                let got = repair(&tape, layout, &f, &words, &offered).unwrap();
+                assert_eq!(got.kept, subsequence(&offered, union));
+                assert!(valid_subsequence(&plan, &f, &cells, &got.kept));
+                assert!(got
+                    .stale
+                    .iter()
+                    .copied()
+                    .eq(subsequence(&offered, !union).iter().map(|p| p.index)));
+                assert!(got.rows.into_iter().eq(tape.rows(layout, &f, &words)?));
+                compare(&tape, layout, &f, &words, &got.kept)?;
+                overlays += 1;
+            }
+        }
+    }
+    println!("{overlays} repairs, {candidates} independent subsequences");
+    Ok(())
+}
+
+#[test]
+fn repair_diagnostics() -> Result<(), String> {
+    let plan = fixture(2, false)?;
+    let tape = Tape::compile(&plan)?;
+    let (f, changes) = dense_log(&tape, 2)?;
+    let first = &changes.notes()[0];
+    let changed = checked(&plan, "$boundary 0 12 7 9")?;
+    let at = |index| Product { index, ..*first };
+    for layout in [Layout::Expanded, Layout::Residual] {
+        let issue = |bad: &[Product]| repair(&tape, layout, &f, &changed, bad).unwrap_err();
+        assert_eq!(issue(&[at(1), at(1)]), Problem::Duplicate(1));
+        let constant = Product {
+            index: 1,
+            scales: [ZERO; 2],
+            offset: f.project(&[144]),
+        };
+        // Only the first equation is stale. Dropping it before checking
+        // the original order would turn this conflict into a valid log.
+        assert_eq!(issue(&[at(1), constant]), Problem::Conflict(1));
+        assert_eq!(issue(&[at(7), at(1)]), Problem::OutOfOrder(7, 1));
+        assert_eq!(issue(&[at(0), at(7), at(7)]), Problem::Duplicate(7));
+        assert_eq!(issue(&[at(1), at(1), at(0)]), Problem::Duplicate(1));
+        for key in [0, 3, 4, 5, usize::MAX] {
+            assert_eq!(issue(&[at(key)]), Problem::Foreign(key));
+        }
+        assert_eq!(issue(&[at(1), at(7), at(10)]), Problem::Foreign(10));
+        let square = &changes.notes()[1];
+        let [a, b] = square.scales;
+        let collapsed = Product {
+            scales: [f.add(a, b), ZERO],
+            ..*square
+        };
+        // Distinct coefficients conflict even on a square where they
+        // describe the same function of the repeated operand.
+        assert_eq!(
+            issue(&[Product { ..*square }, collapsed]),
+            Problem::Conflict(square.index)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn repair_one_middle_product() -> Result<(), String> {
+    let n = 512;
+    let plan = fixture(n, false)?;
+    let tape = Tape::compile(&plan)?;
+    let (f, changes) = dense_log(&tape, n)?;
+    let changed = checked(&plan, &input("middle", n))?;
+    for layout in [Layout::Expanded, Layout::Residual] {
+        let got = repair(&tape, layout, &f, &changed, changes.notes()).unwrap();
+        assert_eq!(got.stale, [changes.notes()[2 * (n / 2)].index]);
+        assert_eq!(got.kept.len(), changes.count() - 1);
+        assert!(got.rows.into_iter().eq(tape.rows(layout, &f, &changed)?));
+        compare(&tape, layout, &f, &changed, &got.kept)?;
     }
     Ok(())
 }
