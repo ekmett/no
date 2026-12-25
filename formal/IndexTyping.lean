@@ -34,6 +34,20 @@ private theorem ix_equal {a b s} : Agree (ix a b s) ↔ a = b ∧ Agree s := by
   induction a generalizing b s <;> cases b <;>
     simp_all [ix,ixTag,EventTyping.insert,and_assoc,and_left_comm]
 
+-- Compare every position in order. A shortened spine must fail even
+-- when every position present in both inputs agrees.
+private def indices : List Ix → List Ix → Tags → Tags
+  | [],[],s => s
+  | x::xs,y::ys,s => indices xs ys (ix x y s)
+  | _,_,s => s.insert (0,1)
+
+theorem indices_equal {xs ys s} :
+    Agree (indices xs ys s) ↔ xs = ys ∧ Agree s := by
+  induction xs generalizing ys s with
+  | nil => cases ys <;> simp [indices,EventTyping.insert]
+  | cons x xs ih =>
+    cases ys <;> simp [indices,ih,ix_equal,EventTyping.insert,and_assoc,and_left_comm]
+
 private def tag (other : Nat) : Ty → Nat
   | .base _ => 2
   | .family .. => 3
@@ -44,7 +58,7 @@ private def tag (other : Nat) : Ty → Nat
   | .allTy _ => 8
   | .neg _ => 9
   | .motive .. => 10
-  | .allMotive _ => 11
+  | .allMotive .. => 11
   | _ => other
 
 private def base (other : Nat) : Core.Ty → Nat
@@ -61,12 +75,13 @@ mutual
     match a,b with
     | .base x,.base y => out.insert (base 0 x,base 1 y)
     | .tvar i,.tvar j => out.insert (i,j)
-    | .motive i x,.motive j y => ix x y (out.insert (i,j))
+    | .motive i xs,.motive j ys => indices xs ys (out.insert (i,j))
     | .family p xs,.family q ys => compareArgs xs ys (out.insert (p,q))
     | .pi p x,.pi q y => compareTypes x y (out.insert (number p,number q))
     | .arr p x u,.arr q y v =>
       compareTypes u v (compareTypes x y (out.insert (number p,number q)))
-    | .allTy x,.allTy y | .allMotive x,.allMotive y | .neg x,.neg y => compareTypes x y out
+    | .allMotive k x,.allMotive l y => compareTypes x y (out.insert (k,l))
+    | .allTy x,.allTy y | .neg x,.neg y => compareTypes x y out
     | .both x u,.both y v => compareTypes u v (compareTypes x y out)
     | _,_ => out
   def compareArgs (xs ys : Args) (s : Tags) : Tags :=
@@ -87,7 +102,7 @@ mutual
       obtain rfl := ok.1
       exact ⟨rfl,ok.2.2⟩
     case motive.motive =>
-      obtain ⟨rfl,t⟩ := ix_equal.mp ok
+      obtain ⟨rfl,t⟩ := indices_equal.mp ok
       obtain ⟨rfl,v⟩ := EventTyping.insert.mp t
       exact ⟨rfl,(EventTyping.insert.mp v).2⟩
     case family.family =>
@@ -111,7 +126,8 @@ mutual
       exact ⟨rfl,(EventTyping.insert.mp t).2⟩
     case allMotive.allMotive =>
       obtain ⟨rfl,t⟩ := equal ok
-      exact ⟨rfl,(EventTyping.insert.mp t).2⟩
+      obtain ⟨rfl,v⟩ := EventTyping.insert.mp t
+      exact ⟨rfl,(EventTyping.insert.mp v).2⟩
     case allTy.allTy =>
       obtain ⟨rfl,t⟩ := equal ok
       exact ⟨rfl,(EventTyping.insert.mp t).2⟩
@@ -160,10 +176,12 @@ def demand (Γ : List Ty) (goal : Ty) : Proof → Tags → Tags
     | _ => s.insert (0,1)
   | .introMotive t,s =>
     match goal with
-    | .allMotive b => demand (Γ.map weakenMotive) b t s
+    | .allMotive _ b => demand (Γ.map weakenMotive) b t s
     | _ => s.insert (0,1)
-  | .atMotive b p f,s =>
-    demand Γ (.allMotive b) f (compareTypes (normal (instMotive b p)) goal s)
+  | .atMotive k b p f,s =>
+    if b.arityOk 0 k then
+      demand Γ (.allMotive k b) f (compareTypes (normal (instMotive b p)) goal s)
+    else s.insert (0,1)
   | .atTy b a f,s =>
     demand Γ (.allTy b) f (compareTypes (normal (instTy b a)) goal s)
   | .atNat q b f x,s =>
@@ -211,7 +229,16 @@ theorem typed {Γ goal e s} (ok : Agree (demand Γ goal e s)) :
   | introTy t ih | introMotive t ih =>
     cases goal <;> simp [demand,EventTyping.insert] at ok
     exact ih ok
-  | atTy b a f ih | atNat _ b f _ ih | atMotive b _ f ih =>
+  | atMotive k b p f ih =>
+    rw [demand] at ok
+    split at ok
+    next shape =>
+      obtain ⟨fn,more⟩ := ih ok
+      obtain ⟨rfl,rest⟩ := equal more
+      exact ⟨Bool.and_eq_true_iff.mpr
+        ⟨Bool.and_eq_true_iff.mpr ⟨by simp,shape⟩,fn⟩,rest⟩
+    · simp [EventTyping.insert] at ok
+  | atTy b a f ih | atNat _ b f _ ih =>
     simp only [demand] at ok
     obtain ⟨fn,more⟩ := ih ok
     obtain ⟨rfl,rest⟩ := equal more
@@ -269,14 +296,22 @@ private def openVec := vec (.add (.var 0) (.lit 1)) (.tvar 0)
 
 -- As in transpose, the erased motive captures the width and element
 -- type. Only its length parameter is replaced under the step binder.
-private def step := Ty.pi .zero (.motive 0 (.add (.var 0) (.lit 1)))
+private def step := Ty.pi .zero (.motive 0 [.add (.var 0) (.lit 1)])
 private def transpose := vec (.var 1) (vec (.var 0) (.tvar 0))
 private def expected := Ty.pi .zero (vec (.var 1) openVec)
-#guard agrees (demand [.allMotive step] expected (.atMotive step transpose (.localVar 0)) ∅)
-#guard !agrees (demand [.allMotive step] expected (.atMotive step (vec (.var 0) openVec) (.localVar 0)) ∅)
-#guard !agrees (compareTypes (.motive 0 (.var 0)) (.motive 1 (.var 0)) ∅)
-#guard !agrees (compareTypes (.motive 0 (.var 0)) (.pred 0 (.var 0)) ∅)
+#guard agrees (demand [.allMotive 1 step] expected (.atMotive 1 step transpose (.localVar 0)) ∅)
+#guard !agrees (demand [.allMotive 1 step] expected (.atMotive 1 step (vec (.var 0) openVec) (.localVar 0)) ∅)
+#guard !agrees (compareTypes (.motive 0 [.var 0]) (.motive 1 [.var 0]) ∅)
+#guard !agrees (compareTypes (.motive 0 [.var 0]) (.pred 0 (.var 0)) ∅)
 
+#guard agrees (compareTypes (.motive 0 []) (.motive 0 []) ∅)
+#guard !agrees (compareTypes (.motive 0 []) (.motive 0 [.lit 0]) ∅)
+#guard !agrees (compareTypes (.motive 0 [.lit 3,.lit 7]) (.motive 0 [.lit 7,.lit 3]) ∅)
+#guard !agrees (compareTypes (.allMotive 0 fiber) (.allMotive 2 fiber) ∅)
+#guard !agrees (demand [.allMotive 2 (.motive 0 [.lit 0])] fiber
+  (.atMotive 2 (.motive 0 [.lit 0]) fiber (.localVar 0)) ∅)
+
+#print axioms indices_equal
 #print axioms args_equal
 #print axioms equal
 #print axioms typed

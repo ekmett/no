@@ -22,6 +22,13 @@ theorem ix_scope (n : Nat) (x : Ix) :
     x.fits n = true ↔ replace (Ix.var ∘ raise n) x = x := by
   induction x <;> simp_all [Ix.fits,replace,raise_eq]
 
+theorem indices_scope (n : Nat) (xs : List Ix) :
+    xs.all (Ix.fits n) = true ↔ xs.map (replace (Ix.var ∘ raise n)) = xs := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih => simp only [List.all_cons,Bool.and_eq_true,ix_scope,List.map_cons,
+      List.cons.injEq,ih]
+
 mutual
   theorem ty_scope (m u n : Nat) (a : Ty) :
       a.fitsIn m u n = true ↔ renAll (raise n) (raise u) (raise m) a = a := by
@@ -29,9 +36,11 @@ mutual
     | family k xs => simp only [Ty.fitsIn,renAll,args_scope m u n xs,Ty.family.injEq,true_and]
     | pi q b => simp only [Ty.fitsIn,renAll,ty_scope m u (n+1) b,raise,Ty.pi.injEq,true_and]
     | allTy b => simp only [Ty.fitsIn,renAll,ty_scope m (u+1) n b,raise,Ty.allTy.injEq]
-    | allMotive b => simp only [Ty.fitsIn,renAll,ty_scope (m+1) u n b,raise,Ty.allMotive.injEq]
+    | allMotive k b => simp only [Ty.fitsIn,renAll,ty_scope (m+1) u n b,raise,Ty.allMotive.injEq,true_and]
     | arr q a b | both a b => simp [Ty.fitsIn,renAll,ty_scope m u n a,ty_scope m u n b]
     | neg a => simp only [Ty.fitsIn,renAll,ty_scope m u n a,Ty.neg.injEq]
+    | motive i xs => simp only [Ty.fitsIn,renAll,Bool.and_eq_true,decide_eq_true_eq,
+        indices_scope,Ty.motive.injEq,raise_eq]
     | _ => simp [Ty.fitsIn,renAll,raise_eq,ix_scope]
   termination_by structural a
   private theorem args_scope (m u n : Nat) (xs : Args) :

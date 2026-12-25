@@ -110,7 +110,9 @@ older relations. This matters because those relations can inspect
 propositions without any monotonicity assumption.
 
 [FamilyModel.lean](FamilyModel.lean) uses the natural and proposition
-arguments of `Index.holds` as fiber addresses. A constructor produces an
+arguments of `Index.holds` as fiber addresses. Nullary declarations
+use the empty address at the key of their base atom. Indexed heads
+have disjoint keys in the same interpretation. A constructor produces an
 address by choosing quantified values, satisfying its object premises
 and evaluating its result indices. Enlarging the recursive relation
 can only add addresses. Each block takes the least fixed point of this
@@ -120,8 +122,9 @@ operators and leave unrelated interpretations unchanged.
 [CaseModel.lean](CaseModel.lean) proves the registered constructors,
 ordinary cases and projected cases and inductions true at their global
 slots. Every member of a fiber comes from a constructor, whose fields
-supply the arguments of the corresponding handler. A unary motive
-receives the exact natural index produced by those fields.
+supply the arguments of the corresponding handler. The motive
+receives the exact list of natural indices produced by those fields,
+in declaration order.
 
 For induction, `Realizes.induction` intersects the recursive family
 with the proposed motive. [InductionArm.lean](InductionArm.lean)
@@ -593,24 +596,27 @@ ordinary case type. `DataBlock.caseProducts` gives its erased result and
 indices, linear subject and linear tuple of handlers.
 
 [CaseProjection.lean](CaseProjection.lean) handles both `_caseDep` and
-`_ind` for families indexed by one natural. The source
-generates the full dependent product and a unary motive product. The
+`_ind` for any telescope of natural indices, including the empty one.
+The source generates the full dependent product and a projected product
+whose motive takes exactly those indices. The
 graph must match both, including constructor order, field grades,
 binder visibility and the subject applied at each result. Only the
 immediate function of a motive application can use that operator.
-The event model appends the generated projections after the original
-globals when the graph reaches one. Ordinary planning retains the
-original source signature.
+Reaching one selects indexed replay, even on a graph with only
+nullary data. The event model then appends the generated projections
+after the original globals. Ordinary planning retains the original
+source signature.
 
 In the induction product the reader also checks each hypothesis
-against its original child. It shifts the child's index across later
+against its original child. It shifts the child's indices across later
 fields and earlier hypotheses. The child binder is erased and its
 hypothesis inherits its grade. The method tuple has unrestricted
 grade. A change to the erased child reference can leave every projected
 type unchanged, so the graph must match the full generated declaration.
 
 [CaseMotive.lean](CaseMotive.lean) proves that a checked `minst` row
-reads the two actual lambda nodes. The lexical subject position occurs
+reads one graph lambda for each declared index and another for the
+erased subject. The lexical subject position occurs
 in no free reference of the decoded type, so substituting any subject
 gives the same result. `linked_projection` recovers the source block,
 the exact generated declaration, the projected type in the interpreter
@@ -1065,8 +1071,12 @@ can omit valid terms.
 
 [Index.lean](Index.lean) gives natural, type and motive variables
 separate de Bruijn stacks. It interprets an opaque family on an ordered
-list of naturals and propositions, and a motive as a predicate on
-naturals. Specializing a quantified type at `vec n a` under
+list of naturals and propositions, and a motive as a predicate on an
+ordered list of naturals. `Ty.arityOk` checks every use of a motive
+against its binder, including uses inside type arguments. `instMany`
+substitutes actual indices simultaneously, with the final argument at
+slot zero. The other slots retain their ambient meaning when the
+formal binders disappear. Specializing a quantified type at `vec n a` under
 another natural binder shifts `n`, while crossing a type binder
 shifts `a`. Weakening and instantiation commute with this interpretation.
 [Indexed.lean](Indexed.lean) checks proof annotations for these
@@ -2095,7 +2105,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Eliminators.Forward.declaration and common_roles](Positivity.lean) | Reducing an accepted declaration preserves the direct recursion check. Two accepted signatures reaching a common reduct agree on field grades and recursive positions. | [Data declarations](../LF.md#data-declarations-and-case-analysis) |
 | [No.EventText.History.ordered and forward](DataOrder.lean) | The registered prefix of any decoded data block satisfies declaration order and preserves constructor grades and recursive positions under forward reduction. | [Event headers](EventText.lean) |
 | [No.IndexPositive.monotone, prior_step and realizes](FamilyModel.lean) | The constructor operator is monotone at a fresh indexed family. Taking its least fixed point preserves the meaning of every earlier block. | [Direct occurrence check](IndexPositive.lean) |
-| [No.IndexPositive.linked, linked_projected, impossible and rejects_void](CaseModel.lean) | Constructors, ordinary cases and unary projections of dependent cases and induction need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
+| [No.IndexPositive.linked, linked_projected, impossible and rejects_void](CaseModel.lean) | Constructors, ordinary cases and projections of dependent cases and induction over natural indices need no additional validity premise. Data-only indexed signatures exclude witnesses for unseeded fibers and the empty object. | [Event proof comparison](../tests/event_proofs.py) |
 | [No.EventText.checked_conversion and matchesCase_sound](CaseConversion.lean) | The caller's open indices and the constructor's indices yield convertible subject and result types in all three eliminators. | [Open reductions](../tests/eliminators.py) |
 | [No.IndexEvents.projected_row and linked_projection](CaseMotive.lean) | Both indexed operators use the source-generated motive product. Substituting another subject in the checked motive body leaves the type unchanged. | [Mixed rows](../tests/events.py) and [source binding](../tests/event_proofs.py) |
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |
@@ -2185,7 +2195,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |
 | [No.Index.substitute_both, instantiate and instantiate_ty](Index.lean) | Substitution acts on the natural and type environments, including under quantifiers and inside ordered family arguments. | [Substitution](../src/core/lf.rs) |
-| [No.Index.substitute_motives and instantiate_motive](Index.lean) | Substitution of a unary motive agrees with interpreting its body as a predicate on naturals, including under other motive binders. | [Erased motives](../BACKEND.md#erased-motives) |
+| [No.Index.substitute_motives and instantiate_motive](Index.lean) | Substitution of a motive agrees with interpreting its body as a predicate on lists of naturals, including under other motive binders. | [Erased motives](../BACKEND.md#erased-motives) |
 | [No.Index.normal_ok and conversion](Index.lean) | Folding closed arithmetic and turning a specialized natural arrow into a natural product preserve the proposition. | [Mixed quantification](#natural-quantification) |
 | [No.Index.verifiedIn, verified and refutes_fiber](IndexedUsage.lean) | Accepted evidence is sound under a valid context for each interpretation of natural, type and motive variables. A checked counterexample refutes its own instance. | [Counterexamples](../examples/refute.no) |
 | [No.Index.least and exhausted](Find.lean) | Successful bounded search returns the least false natural instance. Exhaustion certifies only the scanned range. | [Search comparisons](../tests/indexed.py) |

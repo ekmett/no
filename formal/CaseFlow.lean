@@ -19,7 +19,7 @@ def coreGrades : Core.Ty → List Grade
 
 def mixedGrades : Index.Ty → List Grade
   | .arr q _ b | .pi q b => q :: mixedGrades b
-  | .allTy b | .allMotive b => .zero :: mixedGrades b
+  | .allTy b | .allMotive _ b => .zero :: mixedGrades b
   | _ => []
 
 private theorem core_prefix (b : Core.Ty) (σ : Nat → Core.Ty) :
@@ -107,7 +107,7 @@ private theorem ix_grades {ks t xs} (f : Form)
     cases xs <;> simp [IndexEvents.resolve] at ok
     subst t
     cases i <;> exact ⟨rfl,by simp⟩
-  | all _ b ih | implicitNat b ih | allMotive _ b ih =>
+  | all _ b ih | implicitNat b ih | allMotive _ _ b ih =>
     cases xs <;> simp [IndexEvents.resolve,Option.bind_eq_some_iff] at ok
     all_goals
       obtain ⟨_,body,rfl⟩ := ok
@@ -123,7 +123,11 @@ private theorem ix_grades {ks t xs} (f : Form)
         obtain ⟨_,_,_,_,body,rfl⟩ := ok
         exact ⟨congrArg (q :: ·) (ih body).1,by simp⟩
     | _ => simp [IndexEvents.resolve] at ok
-  | bound | motive | both | neg =>
+  | motive i args =>
+    cases xs <;> simp [IndexEvents.resolve,guard,Option.bind_eq_some_iff] at ok
+    obtain ⟨_,_,_,rfl⟩ := ok
+    simp [grades,Form.dataRaw,telescope_apps (h:=.var i) rfl,mixedGrades]
+  | bound | both | neg =>
     cases xs <;> simp [IndexEvents.resolve,guard,Option.bind_eq_some_iff] at ok
     all_goals grind [grades,Form.dataRaw,telescope,mixedGrades]
 
@@ -202,8 +206,8 @@ inductive Operand (h : Header) (g : Graph) (k : Nat) : Grade → Flow → Bool �
   | coreTy {s a} : core h = some s → (g.statement s).argument [] k = some a →
       Operand h g k .zero .skip false
   | ty {a} : IndexEvents.typeArg g [] k = some a → Operand h g k .zero .skip false
-  | motive {j i p} : g.code j = some (.app i k) →
-      IndexEvents.motiveArg g [] i k = some p → Operand h g k .zero .skip false
+  | motive {j i p arity} : g.code j = some (.app i k) →
+      IndexEvents.motiveArg g [] i k arity = some p → Operand h g k .zero .skip false
 
 -- The last bit of Operand records whether this application inserts
 -- a sequence node. Only type and motive specializations omit it.
@@ -230,8 +234,8 @@ private theorem Reading.app (ok : Reading h g k qs u)
     case natural arg => exact (no_ix graph src (by simp) arg).elim
     case atMotive sf sp link =>
       obtain ⟨rfl,rfl⟩ := CheckEvents.Node.app.inj (Option.some.inj (src.symm.trans link))
-      simp [Index.check] at typed
-      obtain ⟨rfl,tf⟩ := typed
+      simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at typed
+      obtain ⟨⟨rfl,_⟩,tf⟩ := typed
       refine ⟨.zero,_,_,_,false,.mixed head sf tf,?_,.motive src sp,rfl⟩
       · simp only [mixedGrades,norm_grades,List.cons_prefix_cons,Index.instMotive]
         exact ⟨trivial,motive_prefix ..⟩

@@ -106,6 +106,100 @@ def sum_tree(x, depth):
     return x
 
 
+def natural_telescopes(source):
+    # A nullary motive still has an erased subject argument. A recursive
+    # field of this family is a bare atom in the generated algebra.
+    source.write_text("%data token : type where seed : token. wrap : token -o token. %end. "
+                      "%synth use : token -o token.")
+    rows = trace(source, "use = x => token_ind (b => token) x <seed,child ih => wrap ih>.")
+    assert "mref 0 0 0 0 0 0" in rows.splitlines()
+    reject(change(rows, "mall", 5, lambda _: 0))
+    trace(source, "use = x => token_caseDep (b => token) x <seed,wrap>.")
+
+    pair = "%data point : nat -> nat -> type where origin : point 0 1. %end. "
+    source.write_text(pair + "%synth use : {0 i : nat} -> {0 j : nat} -> point i j -o nat -o nat.")
+    rows = trace(source, "use = point_caseDep (i j b => nat).")
+    # The actual eliminator occurrence determines how many lambdas to
+    # consume. Make each malformed graph canonical with no unreachable tail.
+    header, *nodes = dag.read_text().splitlines()
+    op = next(i for i, row in enumerate(nodes) if row.startswith("const point_caseDep "))
+    binding = nodes[-1].rsplit(" ", 1)[0]
+    before = nodes[:op + 1]
+    reject_graph(rows, "\n".join([header, *before, f"{binding} {op}"]) + "\n")
+    for count in (2, 4):
+        chain = before.copy()
+        arg = next(i for i, row in enumerate(nodes) if row.startswith("const nat "))
+        for _ in range(count):
+            chain.append(f"lam {arg}")
+            arg = len(chain) - 1
+        chain.append(f"app {op} {arg}")
+        reject_graph(rows, "\n".join([header, *chain, f"{binding} {len(chain) - 1}"]) + "\n")
+    source.write_text("p : nat -> type. z : p 0. " + pair + "%synth use : p 0.")
+    outside_fragment("use = point_caseDep (i j b => p (point_case {nat} {i} {j} b 0)) {0} {1} origin z.")
+
+    # The first child uses the permuted pair (j,i) and the second uses
+    # (i,k) from a longer telescope. The motive captures a third index m.
+    source.write_text("p : nat -> nat -> nat -> type. origin : pi (0 m : nat). p m 0 1. "
+                      "join : pi (0 m i j k : nat). p m j i -o p m i k -> p m (add k 1) j. "
+                      "%data tree : nat -> nat -> type where start : tree 0 1. "
+                      "fork : pi (0 i j : nat) (1 l : tree j i) (0 k : nat) (w r : tree i k). "
+                      "tree (add k 1) j. %end. %synth use : pi (0 m a b : nat). tree a b -o p m a b.")
+    rows = trace(source, "use = m a b x => tree_ind (i j ignored => p m i j) {a} {b} x "
+                         "<origin m, i j l k r u v => join m i j k u v>.")
+    for wrong in (0, 1, 2, 4):
+        reject(change(rows, "mall", 5, lambda _: wrong))
+    lines = [line.split() for line in rows.splitlines()]
+    # Both variable rows precede the pair. Swapping their two addresses
+    # preserves rank, arity, all indices in scope and every linear read.
+    for row in lines:
+        if row[0] != "mref" or row[3] == "0":
+            continue
+        prior = lines[int(row[3])]
+        x, y = int(prior[5]), int(row[5])
+        if x != y and max(x, y) < int(row[3]) and lines[x][0] == lines[y][0] == "nvar":
+            # A tail alone, or an empty argument after a nonempty
+            # prefix, cannot encode the same application.
+            for field in (3, 5):
+                reject(change(rows, " ".join(row[:4]), field, lambda _: 0))
+            prior[5], row[5] = row[5], prior[5]
+            reject("".join(" ".join(line) + "\n" for line in lines))
+            break
+    else:
+        raise AssertionError("missing recursive index pair")
+
+    # Now swap the two formal indices in the supplied LF motive,
+    # preserving every binder and the outer parameter m.
+    header, *nodes = dag.read_text().splitlines()
+    op = next(i for i, row in enumerate(nodes) if row.startswith("const tree_ind "))
+    body = next(int(row.split()[2]) for row in nodes if row.startswith(f"app {op} "))
+    while nodes[body].startswith("lam "):
+        body = int(nodes[body].split()[1])
+    _, inner, y = nodes[body].split()
+    _, fn, x = nodes[int(inner)].split()
+    assert x != y
+    nodes[int(inner)] = f"app {fn} {y}"
+    nodes[body] = f"app {inner} {x}"
+    dag.write_text("\n".join([header, *nodes]) + "\n")
+    for flag in ("--verify-proof", "--events"):
+        run(checker, flag, dag, source, reject=True)
+    reject(rows)
+
+    source.write_text("%data tri : nat -> nat -> nat -> type where start : tri 0 1 2. "
+                      "turn : pi (0 i j k : nat). tri k i j -o tri i j k. %end. "
+                      "%synth use : pi (0 i j k : nat). tri i j k -o tri i j k.")
+    trace(source, "use = i j k x => tri_ind (u v w ignored => tri u v w) {i} {j} {k} x "
+                  "<start,i j k child ih => turn i j k ih>.")
+
+    # Both graph terms check at p 0. Copying the second argument into
+    # the deeper motive exceeds the event bound before constant folding.
+    source.write_text("p : nat -> type. z : p 0. %data point : nat -> nat -> type where "
+                      f"origin : point 0 {sum_tree('0', 7)}. %end. %synth use : p 0.")
+    def offer(depth):
+        return f"use = point_caseDep (i j b => p (add i {sum_tree('j', depth)})) {{0}} {{0}} origin z."
+    trace(source, offer(6))
+    outside_fragment(offer(7))
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     evidence, dag, table = (root / name for name in ("text", "graph", "events"))
@@ -185,6 +279,8 @@ with tempfile.TemporaryDirectory() as tmp:
                   "| empty => z | seal k y => step k y end.")
     rows = trace(source, "use = n x => box_caseDep (i b => p i) {n} x <z,step>.")
     reject(change(rows, "minst", 5, lambda row: row[3]))
+    # The unary encoding omits the arity. An explicit alias is invalid.
+    reject(change(rows, "mall", 5, lambda _: 2))
     # The subject is erased only in the motive. It is still the live
     # argument to caseDep, so its actual variable read must be charged.
     reject(change(rows, "var", 6, lambda _: 0))
@@ -292,7 +388,9 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(path + "unused : pi (0 x : path 0). path 0. " + goal)
     outside_fragment(term)
 
-    # A motive with a second index needs a different projection.
+    natural_telescopes(source)
+
+    # A type parameter cannot stand for a natural index.
     for name, body in [
         ("fold", "vec_ind (k b y => vec k b) xs <b => nil, b k x tail ih => cons x ih>"),
         ("rebuild", "case xs return (k b y => vec k b) of | nil => nil | cons x rest => cons x rest end"),

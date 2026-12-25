@@ -417,7 +417,7 @@ private def build : Nat → (s : Scope) → (goal : Ty) → (i : Nat) → Work (
       fun pins ok =>
         let cert := child.sound pins ok
         ⟨closeType cert.1,cert.2⟩⟩
-  | n+1,s,.allMotive b,i => do
+  | n+1,s,.allMotive k b,i => do
     let child ← build n s.underMotive b i
     return ⟨child.slots,child.gates,fun v => .introMotive (child.term v),
       fun e => match e with
@@ -425,7 +425,7 @@ private def build : Nat → (s : Scope) → (goal : Ty) → (i : Nat) → Work (
         | _ => none,
       fun pins ok =>
         let cert := child.sound pins ok
-        ⟨closeMotive cert.1,cert.2⟩⟩
+        ⟨closeMotive (k:=k) cert.1,cert.2⟩⟩
   | n+1,s,.pi q b,i => do
     let child ← build n (s.underIndex q) b i
     return ⟨child.slots,child.gates,fun v => .intro q (child.term v),

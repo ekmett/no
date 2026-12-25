@@ -82,11 +82,13 @@ private def formBytes (atoms families : Array String) : Form → Write Unit
     let some label := families[i]? | failure
     emit ("family " ++ label)
   | .bound i => emit s!"type {i}"
-  | .motive i x => do emit s!"motive {i}"; ix x
+  | .motive i [x] => do emit s!"motive {i}"; ix x
+  | .motive .. => failure
   | .all hidden b => do
     emit (if hidden then "implicit-type" else "all-type")
     formBytes atoms families b
-  | .allMotive hidden b => do
+  | .allMotive hidden n b => do
+    guard (n = 1)
     emit (if hidden then "implicit-motive" else "all-motive")
     formBytes atoms families b
   | .implicitNat b => do emit "implicit-nat"; formBytes atoms families b

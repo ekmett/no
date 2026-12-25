@@ -30,14 +30,18 @@ mutual
     cases b with
     | base | tvar => rfl
     | family p xs => exact congrArg (Ty.family p) (args_map_comp σ τ xs)
-    | motive | lt | ne => simp only [map,mixed,replace_comp]
+    | lt | ne => simp only [map,mixed,replace_comp]
+    | motive =>
+      have comp : replace τ ∘ replace σ = replace (replace τ ∘ σ) :=
+        funext (replace_comp σ τ)
+      simp only [map,mixed,List.map_map,comp]
     | pi q b =>
       change Ty.pi q (map (lift τ) (map (lift σ) b)) = Ty.pi q (map (lift (replace τ ∘ σ)) b)
       rw [map_comp,lift_comp]
     | allTy b =>
       simp only [map,mixed,type_id]
       exact congrArg Ty.allTy (map_comp σ τ b)
-    | allMotive b => exact congrArg Ty.allMotive (map_comp σ τ b)
+    | allMotive n b => exact congrArg (Ty.allMotive n) (map_comp σ τ b)
     | arr _ a b | both a b =>
       have l := map_comp σ τ a
       have r := map_comp σ τ b

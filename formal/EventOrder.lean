@@ -58,6 +58,33 @@ private theorem Aligned.index (ok : Aligned xs db)
   cases read
   exact typed
 
+-- Address zero has no prefix or index. The nullary call has one
+-- node, while each nonempty step appends a natural to a prior spine.
+private theorem Aligned.mref (ok : Aligned xs db) {l u args}
+    (prior : xs[r.ty]? = some l) (arg : xs[r.right]? = some u)
+    (accepted : mrefArgs db r = some args) :
+    Dimensions.mref args = Dimensions.join (l.size,l.height) (u.size,u.height) := by
+  by_cases first : r.ty = 0
+  · rw [ok.base (first ▸ prior)]
+    by_cases empty : r.right = 0
+    · have nil : args = [] := by simpa [mrefArgs,first,empty] using accepted.symm
+      rw [nil,ok.base (empty ▸ arg)]
+      rfl
+    · simp [mrefArgs,first,empty,Option.bind_eq_some_iff] at accepted
+      obtain ⟨x,read,rfl⟩ := accepted
+      rw [← List.nil_append [x],Dimensions.mref_snoc,ok.index read arg]
+      rfl
+  simp [mrefArgs,first] at accepted
+  obtain ⟨a,ref,rest⟩ := Option.bind_eq_some_iff.mp accepted
+  cases a with
+  | motive i ys =>
+    have head := ok.ty ref prior
+    rw [Dimensions.motive] at head
+    simp [guard,Option.bind_eq_some_iff] at rest
+    obtain ⟨⟨_,nonempty⟩,x,read,rfl⟩ := rest
+    rw [Dimensions.mref_snoc,if_neg (by simpa using nonempty),head,ok.index read arg]
+  | _ => contradiction
+
 private theorem Aligned.family (ok : Aligned xs db) {g l u}
     (left : xs[r.left]? = some l) (right : xs[r.right]? = some u)
     (h : familyRow g db r = some e) :
@@ -175,10 +202,10 @@ private theorem Aligned.measured (ok : Aligned xs db)
     change (Ix.mul a b).dimensions = (l.size+u.size+1,max l.height u.height+1)
     rw [Dimensions.mul,ok.index h left,ok.index k right]; rfl
   case mref =>
-    simp [inspect,tag,guard,Option.bind_eq_some_iff] at info
-    obtain ⟨u,right,_,rfl⟩ := info
+    simp [inspect,tag,Option.bind_eq_some_iff] at info
+    obtain ⟨l,prior,u,arg,rfl⟩ := info
     obtain ⟨_,h,rfl⟩ := okStep
-    simp [Measures,Dimensions.motive,ok.index h right,Dimensions.next]
+    exact ok.mref prior arg h
   case npi =>
     simp [inspect,tag,guard,Option.bind_eq_some_iff] at info
     obtain ⟨l,left,_,rfl⟩ := info

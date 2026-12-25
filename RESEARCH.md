@@ -197,19 +197,21 @@ The result can depend on the enclosing indices and motives.
 [Elimination contexts](formal/CaseDemand.lean) track applications,
 projections and sum scrutinees that demand the exposed case.
 The [event reader](formal/CaseMotive.lean) checks dependent cases
-and induction for one natural index when the motive ignores the erased
-subject. [Induction hypotheses](formal/InductionArm.lean) retain each
-child's index and original grade. Extend evaluation through cases
-revealed by the subject, support subject-dependent motives and more
-general index telescopes, and prove evaluator refinement.
+and induction for any number of natural indices, including zero, when
+the motive ignores the erased subject.
+[Induction hypotheses](formal/InductionArm.lean) retain each child's
+ordered indices and original grade. Extend evaluation through cases
+revealed by the subject, support subject-dependent motives and mixed
+type and natural telescopes, and prove evaluator refinement.
 
-For indexed blocks the [direct occurrence check](formal/IndexPositive.lean)
+The [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).
 Taking least fixed points in declaration order validates constructors,
-ordinary cases and unary projections of dependent cases and induction. In [data-only indexed signatures](formal/CaseModel.lean)
+ordinary cases and the supported projections of dependent cases and
+induction. In [data-only signatures using indexed replay](formal/CaseModel.lean)
 this rules out a witness of the empty object and inhabitants of families
-with no base constructor. Extend semantic validity to unindexed blocks,
-subject-dependent motives and multiple indices. Other source declarations
+with no base constructor. Extend semantic validity to the independent
+Core replay and subject-dependent motives. Other source declarations
 still need their own interpretation.
 
 The [quotient representative law](formal/Quotient.lean) now derives the

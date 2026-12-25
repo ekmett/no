@@ -1,7 +1,7 @@
 import DataSignature
 import EliminatorStep
 
-/- Project unary dependent cases and induction when the erased subject
+/- Project natural-indexed cases and induction when the erased subject
    is ignored. An induction handler keeps the original child at grade
    zero and receives its hypothesis in the original field grade. -/
 namespace No.EventText
@@ -10,56 +10,81 @@ open Explicit (Raw)
 open Kernel (Grade)
 open Index (Ix)
 
-abbrev Pending := List (Grade × Ix)
+abbrev Pending := List (Grade × List Ix)
 
-def shiftPending (hs : Pending) : Pending := hs.map fun h => (h.1,Index.shift h.2)
+def shiftPending (hs : Pending) : Pending := hs.map fun h => (h.1,h.2.map Index.shift)
 
--- A pending index lives in the current mixed telescope. Crossing a
--- field or an earlier induction hypothesis shifts every such index.
-def projectedResult (k : Nat) (hs : Pending) (x : Ix) : Form :=
+-- The body of each hypothesis and the final result see all earlier
+-- hypotheses. Keep the indices inside each spine in declaration order.
+def projectedResult (k : Nat) (hs : Pending) (xs : List Ix) : Form :=
   match hs with
-  | [] => .motive k x
-  | (q,y) :: rest => .arr false q (.motive k y)
-      (projectedResult (k+1) (shiftPending rest) (Index.shift x))
+  | [] => .motive k xs
+  | (q,ys) :: rest => .arr false q (.motive k ys)
+      (projectedResult (k+1) (shiftPending rest) (xs.map Index.shift))
 termination_by hs.length
 decreasing_by simp [shiftPending]
 
-def recursiveIndex (m : Rule) (head a : Form) : Option (Option Ix) :=
+private def collectNats (head : Form) : Form → List Ix → Option (List Ix)
+  | .natArg a x, xs => collectNats head a (x::xs)
+  | a, xs => if a = head then some xs else none
+
+def natSpine (head a : Form) := collectNats head a []
+
+theorem natSpine_eq {head a xs} (ok : natSpine head a = some xs) :
+    a = xs.foldl Form.natArg head := by
+  suffices ∀ t ys, collectNats head t ys = some xs →
+      ys.foldl Form.natArg t = xs.foldl Form.natArg head from this a [] ok
+  intro t ys read
+  induction t generalizing ys with
+  | natArg a x ih => exact ih (x::ys) read
+  | _ => simp [collectNats] at read; obtain ⟨rfl,rfl⟩ := read; rfl
+
+theorem natSpine_raw {head f a xs} (key : Form.dataRaw head = .atom f)
+    (ok : natSpine head a = some xs) : a.dataRaw = apps (.atom f) (xs.map indexRaw) := by
+  have unfoldArgs (t : Form) (ys : List Ix) :
+      (ys.foldl Form.natArg t).dataRaw = apps t.dataRaw (ys.map indexRaw) := by
+    induction ys generalizing t with
+    | nil => rfl
+    | cons y ys ih => exact ih (.natArg t y)
+  rw [natSpine_eq ok,unfoldArgs,key]
+
+def recursiveIndex (m : Rule) (head a : Form) : Option (Option (List Ix)) :=
   if m = .induction then
     match head.dataRaw with
-    | .atom f =>
-      if (direct f a.dataRaw).isSome then
-        match a with
-        | .natArg h x => if h = head then some (some x) else none
-        | _ => none
-      else some none
+    | .atom f => if (direct f a.dataRaw).isSome then some <$> natSpine head a else some none
     | _ => none
   else some none
 
-theorem recursiveIndex_some {m head a x} (ok : recursiveIndex m head a = some (some x)) :
-    m = .induction ∧ a = .natArg head x := by
+theorem recursiveIndex_some {m head a xs} (ok : recursiveIndex m head a = some (some xs)) :
+    m = .induction ∧ natSpine head a = some xs := by
   unfold recursiveIndex at ok
-  split at ok <;> grind
+  split at ok <;> try simp at ok
+  rename_i mode
+  split at ok <;> try contradiction
+  split at ok <;> simp [Option.map_eq_some_iff] at ok
+  exact ⟨mode,ok⟩
 
 def projectedArm (m : Rule) (head : Form) (k : Nat) (hs : Pending) : Form → Option Form
   | .all _ b => return .all false (← projectedArm m head (k+1) (shiftPending hs) b)
-  | .allMotive _ b => return .allMotive false (← projectedArm m head (k+1) (shiftPending hs) b)
+  | .allMotive _ n b => return .allMotive false n (← projectedArm m head (k+1) (shiftPending hs) b)
   | .implicitNat b => return .arr true .zero (.atom 0) (← projectedArm m head (k+1) (shiftPending hs) b)
   | .arr _ q a b => do
     match ← recursiveIndex m head a with
-    | some x => return .arr true .zero a (← projectedArm m head (k+1) (shiftPending (hs ++ [(q,x)])) b)
+    | some xs => return .arr true .zero a (← projectedArm m head (k+1) (shiftPending (hs ++ [(q,xs)])) b)
     | none => return .arr true q a (← projectedArm m head (k+1) (shiftPending hs) b)
-  | .natArg h i => if h = head then some (projectedResult k hs i) else none
+  | t@(.atom _) | t@(.head _) | t@(.natArg ..) => projectedResult k hs <$> natSpine head t
   | _ => none
 
-def projectedCase (m : Rule) (head arm : Form) (rest : List Form) : Form :=
-  .allMotive false (.implicitNat (.arr true .one (subject head [.nat])
-    (.arr false (handlerGrade m) (tupleForm arm rest) (.motive 3 (.var 2)))))
+def projectedCase (m : Rule) (head : Form) (n : Nat) (arm : Form) (rest : List Form) : Form :=
+  let ps := List.replicate n Parameter.nat
+  let args := (List.range n).reverse.map fun i => Ix.var (i+2)
+  .allMotive false n (implicitParams ps (.arr true .one (subject head ps)
+    (.arr false (handlerGrade m) (tupleForm arm rest) (.motive (n+2) args))))
 
 def DataBlock.projected (d : DataBlock) (m : Rule) : Option Form := do
-  guard (m ≠ .simple ∧ d.params = [.nat])
-  let a :: as ← (d.ctors.map Prod.snd).mapM (projectedArm m d.head 2 []) | failure
-  let t := projectedCase m d.head a as
+  guard (m ≠ .simple ∧ d.params = List.replicate d.params.length .nat)
+  let a :: as ← (d.ctors.map Prod.snd).mapM (projectedArm m d.head (d.params.length+1) []) | failure
+  let t := projectedCase m d.head d.params.length a as
   guard (t.supported && (remaining 256 t 32768).isSome)
   return t
 
@@ -69,8 +94,9 @@ theorem DataBlock.projected_mode {d : DataBlock} {m t} (ok : d.projected m = som
   exact ok.1.1
 
 theorem DataBlock.projected_shape {d : DataBlock} {m t} (ok : d.projected m = some t) :
-    d.params = [.nat] ∧ ∃ a as, (d.ctors.map Prod.snd).mapM (projectedArm m d.head 2 []) =
-      some (a :: as) ∧ t = projectedCase m d.head a as := by
+    d.params = List.replicate d.params.length .nat ∧ ∃ a as,
+      (d.ctors.map Prod.snd).mapM (projectedArm m d.head (d.params.length+1) []) = some (a :: as) ∧
+      t = projectedCase m d.head d.params.length a as := by
   simp [projected,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨⟨_,params⟩,xs,arms,rest⟩ := ok
   cases xs with
@@ -79,21 +105,26 @@ theorem DataBlock.projected_shape {d : DataBlock} {m t} (ok : d.projected m = so
     simp [Option.bind_eq_some_iff] at rest
     exact ⟨params,a,as,by simpa using arms,rest.2.symm⟩
 
--- An IH domain has the outer motive at the head, its natural
--- argument, and a reference to the earlier erased child. An original
--- constructor domain is scoped before that motive and cannot match.
+
+-- An IH concludes at the motive in the outer telescope. Its last
+-- argument is the erased recursive child. A constructor's original
+-- fields are scoped before this motive and cannot mention it.
 private def eraseDomain (k : Nat) (a : Raw) : Raw :=
   match a with
-  | .app (.app (.var j) x) (.var _) => if k = j then .app (.var j) x else a
+  | .app p (.var _) => if (spine p).1 = .var k then p else a
   | _ => a
 
-private theorem domain_fixed {d a} (good : Scoped d a) : eraseDomain (2+d) a = a := by
+private theorem domain_fixed {d a} (n) (good : Scoped d a) :
+    eraseDomain (n+1+d) a = a := by
   unfold eraseDomain
   split
-  · rename_i j x y
+  · rename_i p _
     split
-    · rename_i e
-      have := good j (by simp [refs])
+    · rename_i h
+      have used : Ref.bound (n+1+d) ∈ refs 0 p := by
+        rw [← spine_eq p,refs_apps,h]
+        simp [refs]
+      have := good _ (List.mem_append_left _ used)
       omega
     · rfl
   · rfl
@@ -101,19 +132,24 @@ private theorem domain_fixed {d a} (good : Scoped d a) : eraseDomain (2+d) a = a
 private def eraseAt (k : Nat) : Raw → Option Raw
   | .pi q a b => return .pi q (eraseDomain k a) (← eraseAt (k+1) b)
   | .both l r => return .both (← eraseAt k l) (← eraseAt k r)
-  | .app (.app (.var x) i) _ => if x = k then some (.app (.var x) i) else none
+  | .app p _ => if (spine p).1 = .var k then some p else none
   | _ => none
 
-def eraseArm := eraseAt 2
+def eraseArm (n : Nat) := eraseAt (n+1)
 
--- The projected motive ranges over naturals. Preserve the outer
--- linear subject and the actual grade of the method bundle.
+-- Recover arity from the declared products, independently of the
+-- expected family. The subject and bundle are the last two binders.
 def eraseSubject : Raw → Option Raw
-  | .pi .zero (.pi .zero .nat (.pi .zero h .universe))
-      (.pi .zero .nat (.pi .one s (.pi q hs (.app (.app (.var 3) (.var 2)) (.var 1))))) => do
-    guard (h = s)
-    return .pi .zero (.pi .many .nat .universe)
-      (.pi .zero .nat (.pi .one s (.pi q (← eraseArm hs) (.app (.var 3) (.var 2)))))
+  | .pi .zero m b => do
+    let (ts,r) := telescope b
+    let (q,hs) :: (.one,s) :: rev := ts.reverse | failure
+    let n := rev.length
+    let params := List.replicate n (Grade.zero,Raw.nat)
+    let result := apps (.var (n+2)) (variables n 2)
+    guard (rev.reverse = params ∧ m = products (params ++ [(.zero,s)]) .universe ∧
+      r = .app result (.var 1))
+    return .pi .zero (motiveKind n)
+      (products params (.pi .one s (.pi q (← eraseArm n hs) result)))
   | _ => none
 
 private theorem ix_shift (x : Ix) : indexRaw (Index.shift x) = lift 1 0 (indexRaw x) := by
@@ -123,13 +159,22 @@ private theorem ix_lift (x : Ix) (i j : Nat) :
     lift i 0 (lift j 0 (indexRaw x)) = lift (j+i) 0 (indexRaw x) := by
   induction x <;> simp_all [indexRaw,lift,Nat.add_assoc]
 
+private theorem shifted (xs : List Ix) :
+    (xs.map Index.shift).map indexRaw = (xs.map indexRaw).map (lift 1 0) := by
+  simp [List.map_map,Function.comp_def,ix_shift]
+
+private theorem lifts (xs : List Ix) (i j : Nat) :
+    ((xs.map indexRaw).map (lift j 0)).map (lift i 0) =
+      (xs.map indexRaw).map (lift (j+i) 0) := by
+  simp [List.map_map,Function.comp_def,ix_lift]
+
 -- Match the current mixed indices with the raw children recorded at
 -- their introduction levels. Both lists stay in declaration order.
 private inductive Links (d : Nat) : Pending → List Child → Prop where
   | nil : Links d [] []
-  | cons {q : Grade} {x y : Ix} {i hs cs} :
-      i ≤ d → indexRaw y = lift (d-i) 0 (indexRaw x) → Links d hs cs →
-      Links d ((q,y)::hs) (⟨i,q,[indexRaw x]⟩::cs)
+  | cons {q : Grade} {x y : List Ix} {i hs cs} :
+      i ≤ d → y.map indexRaw = (x.map indexRaw).map (lift (d-i) 0) → Links d hs cs →
+      Links d ((q,y)::hs) (⟨i,q,x.map indexRaw⟩::cs)
 
 private theorem Links.step {d hs cs} (rel : Links d hs cs) :
     Links (d+1) (shiftPending hs) cs := by
@@ -137,47 +182,49 @@ private theorem Links.step {d hs cs} (rel : Links d hs cs) :
   | nil => exact .nil
   | @cons q x y i hs cs le eq rest ih =>
     apply Links.cons (Nat.le_succ_of_le le) _ ih
-    rw [ix_shift,eq,ix_lift,show d-i+1 = d+1-i by omega]
+    rw [shifted,eq,lifts,show d-i+1 = d+1-i by omega]
 
-private theorem Links.push {d hs cs} (rel : Links d hs cs) (q : Grade) (x : Ix) :
-    Links d (hs ++ [(q,x)]) (cs ++ [⟨d,q,[indexRaw x]⟩]) := by
+private theorem Links.push {d hs cs} (rel : Links d hs cs) (q : Grade) (x : List Ix) :
+    Links d (hs ++ [(q,x)]) (cs ++ [⟨d,q,x.map indexRaw⟩]) := by
   induction rel with
-  | nil => exact .cons (Nat.le_refl _) (by simp) .nil
+  | nil => exact .cons (Nat.le_refl _) (by simp [show lift 0 0 = id from funext (lift_zero 0)]) .nil
   | cons le eq _ ih => exact .cons le eq ih
 
-private def conclusion (d j : Nat) (cs : List Child) (xs : List Raw) (v : Raw) :=
-  products (cs.zipIdx j |>.map fun (c,l) => hypothesis 1 d c l)
-    (.app (apps (.var (2+(d+j)+cs.length)) (xs.map (lift cs.length 0))) v)
+private def conclusion (n d j : Nat) (cs : List Child) (xs : List Raw) (v : Raw) :=
+  products (cs.zipIdx j |>.map fun (c,l) => hypothesis n d c l)
+    (.app (apps (.var (n+1+(d+j)+cs.length)) (xs.map (lift cs.length 0))) v)
 
-private theorem conclude {d j : Nat} {hs cs} (rel : Links (d+j) hs cs) (x : Ix) (v : Raw) :
-    eraseAt (2+(d+j)) (conclusion d j cs [indexRaw x] v) =
-      some (projectedResult (2+(d+j)) hs x).dataRaw := by
-  induction cs generalizing hs j x with
+private theorem conclude {d j : Nat} {hs cs} (rel : Links (d+j) hs cs)
+    (n : Nat) (xs : List Ix) (v : Raw) :
+    eraseAt (n+1+(d+j)) (conclusion n d j cs (xs.map indexRaw) v) =
+      some (projectedResult (n+1+(d+j)) hs xs).dataRaw := by
+  induction cs generalizing hs j xs with
   | nil =>
     cases rel
-    simp [projectedResult,conclusion,products,apps,eraseAt,Form.dataRaw]
+    simp [projectedResult,conclusion,products,eraseAt,Form.dataRaw,spine_apps,spine,
+      show lift 0 0 = id from funext (lift_zero 0)]
   | cons c cs ih =>
     cases rel with
     | @cons q y z i hs _ _ eq tail =>
-      have next := ih (j:=j+1) tail.step (Index.shift x)
+      have next := ih (j:=j+1) tail.step (xs.map Index.shift)
       rw [projectedResult,Form.dataRaw,Form.dataRaw]
       simp only [conclusion,List.zipIdx_cons,List.map_cons,List.length_cons,
-        List.map_nil,ix_shift,ix_lift,Nat.add_assoc] at next ⊢
+        shifted,lifts,Nat.add_assoc] at next ⊢
       rw [Nat.add_comm 1 cs.length] at next
       simp only [products,List.foldr_cons] at next ⊢
-      rw [eraseAt,Nat.add_assoc 2 (d+j),Nat.add_assoc d j,next]
-      simp [hypothesis,eraseDomain,apps,eq,Nat.add_assoc]
+      rw [eraseAt,Nat.add_assoc n,Nat.add_assoc 1 (d+j),Nat.add_assoc d j,next]
+      simp [hypothesis,eraseDomain,spine_apps,spine,eq,Nat.add_assoc]
 
-private def rawArm (m : Rule) (f d : Nat) (c : Raw) (cs : List Child) (v : Raw) :=
+private def rawArm (m : Rule) (f n d : Nat) (c : Raw) (cs : List Child) (v : Raw) :=
   let (bs,r) := telescope c
   let rows := (bs.zipIdx d).map (splitField m f)
   products (rows.map Prod.fst)
-    (conclusion (d+bs.length) 0 (cs ++ rows.filterMap Prod.snd) (spine r).2 v)
+    (conclusion n (d+bs.length) 0 (cs ++ rows.filterMap Prod.snd) (spine r).2 v)
 
-private theorem raw_step (m f d q a b cs v) :
-    rawArm m f d (.pi q a b) cs v =
+private theorem raw_step (m f n d q a b cs v) :
+    rawArm m f n d (.pi q a b) cs v =
       let row := splitField m f ((q,a),d)
-      .pi row.1.1 row.1.2 (rawArm m f (d+1) b (cs ++ row.2.toList) v) := by
+      .pi row.1.1 row.1.2 (rawArm m f n (d+1) b (cs ++ row.2.toList) v) := by
   dsimp only [rawArm,telescope,List.zipIdx_cons,List.map_cons,List.filterMap_cons,
     List.length_cons,products,List.foldr_cons]
   rw [show ∀ n, d+(n+1) = d+1+n by omega]
@@ -204,23 +251,25 @@ private theorem unmarked {m f head a} (key : Form.dataRaw head = .atom f)
   apply Classical.byContradiction
   intro bad
   have some : (direct f a.dataRaw).isSome := Option.isSome_iff_ne_none.mpr bad
-  simp [recursiveIndex,h,key,some] at ok
-  split at ok <;> grind
+  simp [recursiveIndex,h,key,some,Option.map_eq_some_iff] at ok
 
-private theorem project_fields {m f d c cs v t hs head}
+private theorem direct_motive (f n : Nat) : direct f (motiveKind n) = none := by
+  cases n <;> simp [motiveKind,List.replicate_succ,products,direct,spine]
+
+private theorem project_fields {m f n d c cs v t hs head}
     (key : Form.dataRaw head = .atom f) (scope : Fields d (Form.dataRaw c))
-    (rel : Links d hs cs) (ok : projectedArm m head (2+d) hs c = some t) :
-    eraseAt (2+d) (rawArm m f d c.dataRaw cs v) = some t.dataRaw := by
+    (rel : Links d hs cs) (ok : projectedArm m head (n+1+d) hs c = some t) :
+    eraseAt (n+1+d) (rawArm m f n d c.dataRaw cs v) = some t.dataRaw := by
   induction c generalizing d cs t hs with
-  | all _ _ ih | allMotive _ _ ih | implicitNat _ ih =>
+  | all _ _ ih | allMotive _ _ _ ih | implicitNat _ ih =>
     simp [projectedArm,Option.bind_eq_some_iff] at ok
     obtain ⟨b,step,rfl⟩ := ok
     simp only [Form.dataRaw] at scope ⊢
     rw [raw_step]
     dsimp only
-    rw [unchanged (by intro _; simp [direct,spine]),eraseAt]
-    simp only [Option.toList_none,List.append_nil,domain_fixed scope.pi.1]
-    rw [Nat.add_assoc 2 d,ih scope.pi.2 rel.step step]
+    rw [unchanged (by intro _; first | exact direct_motive _ _ | simp [direct,spine]),eraseAt]
+    simp only [Option.toList_none,List.append_nil,domain_fixed n scope.pi.1]
+    rw [Nat.add_assoc (n+1) d,ih scope.pi.2 rel.step step]
     rfl
   | arr _ q a b _ ih =>
     simp only [Form.dataRaw] at scope ⊢
@@ -233,48 +282,49 @@ private theorem project_fields {m f d c cs v t hs head}
       simp [Option.bind_eq_some_iff] at ok
       obtain ⟨t,h,rfl⟩ := ok
       rw [unchanged (unmarked key read),eraseAt]
-      simp only [Option.toList_none,List.append_nil,domain_fixed scope.pi.1]
-      rw [Nat.add_assoc 2 d,ih scope.pi.2 rel.step h]
+      simp only [Option.toList_none,List.append_nil,domain_fixed n scope.pi.1]
+      rw [Nat.add_assoc (n+1) d,ih scope.pi.2 rel.step h]
       rfl
     | some x =>
-      obtain ⟨rfl,rfl⟩ := recursiveIndex_some read
+      obtain ⟨rfl,hit⟩ := recursiveIndex_some read
       simp [Option.bind_eq_some_iff] at ok
       obtain ⟨t,h,rfl⟩ := ok
-      have recField : direct f (Form.natArg head x).dataRaw = some [indexRaw x] := by
-        simp [direct,Form.dataRaw,key,spine]
+      have recField : direct f a.dataRaw = some (x.map indexRaw) := by
+        rw [natSpine_raw key hit]
+        simp [direct,spine_apps,spine]
       simp only [splitField,recField]
-
-      rw [eraseAt,domain_fixed scope.pi.1]
+      rw [eraseAt,domain_fixed n scope.pi.1]
       simp only [Option.toList_some]
-      rw [Nat.add_assoc 2 d,ih scope.pi.2 (rel.push q x).step h]
+      rw [Nat.add_assoc (n+1) d,ih scope.pi.2 (rel.push q x).step h]
       rfl
-  | natArg h x =>
-    simp [projectedArm] at ok
-    obtain ⟨rfl,rfl⟩ := ok
-    simp [rawArm,Form.dataRaw,key,telescope,spine,products]
-    exact conclude (j:=0) rel x v
+  | atom | head | natArg =>
+    simp [projectedArm,Option.map_eq_some_iff] at ok
+    obtain ⟨xs,got,rfl⟩ := ok
+    rw [natSpine_raw key got]
+    simp [rawArm,telescope_apps (h:=.atom f) rfl,spine_apps,spine,products]
+    exact conclude (j:=0) rel n xs v
   | _ => simp [projectedArm] at ok
 
-theorem projectedArm_raw {m head f c t} (mode : m ≠ Rule.simple)
-    (key : Form.dataRaw head = .atom f) (valid : ctorOK f 1 (Form.dataRaw c))
-    (ok : projectedArm m head 2 [] c = some t) (slot : Nat) :
-    eraseArm (arm m f 1 (slot,c.dataRaw)) = some t.dataRaw := by
+theorem projectedArm_raw {m head f n c t} (mode : m ≠ Rule.simple)
+    (key : Form.dataRaw head = .atom f) (valid : ctorOK f n (Form.dataRaw c))
+    (ok : projectedArm m head (n+1) [] c = some t) (slot : Nat) :
+    eraseArm n (arm m f n (slot,c.dataRaw)) = some t.dataRaw := by
   have scope : Fields 0 c.dataRaw := by
     intro row mem
     exact field_scoped (List.all_eq_true.mp (Bool.and_eq_true_iff.mp valid).2 row mem)
   let bs := (telescope c.dataRaw).1
   let children := (bs.zipIdx.map (splitField m f)).filterMap Prod.snd
   let v := apps (.atom slot) (variables bs.length children.length)
-  have eq : arm m f 1 (slot,c.dataRaw) = rawArm m f 0 c.dataRaw [] v := by
+  have eq : arm m f n (slot,c.dataRaw) = rawArm m f n 0 c.dataRaw [] v := by
     simp [arm,rawArm,conclusion,products,v,bs,children,mode]
   rw [eq]
   exact project_fields key scope .nil ok
 
-private theorem arm_list {m head f} (mode : m ≠ Rule.simple)
+private theorem arm_list {m head f n} (mode : m ≠ Rule.simple)
     (key : Form.dataRaw head = .atom f) (first : Nat) {cs as : List Form}
-    (valid : ∀ c ∈ cs, ctorOK f 1 c.dataRaw)
-    (ok : cs.mapM (projectedArm m head 2 []) = some as) :
-    ((dataFamily f [.nat] cs first).ctors.map (arm m f 1)).mapM eraseArm =
+    (valid : ∀ c ∈ cs, ctorOK f n c.dataRaw)
+    (ok : cs.mapM (projectedArm m head (n+1) []) = some as) :
+    ((dataFamily f (List.replicate n .nat) cs first).ctors.map (arm m f n)).mapM (eraseArm n) =
       some (as.map Form.dataRaw) := by
   simp only [dataFamily]
   rw [← List.zipIdx_map_fst 0 cs] at ok valid
@@ -290,12 +340,12 @@ private theorem arm_list {m head f} (mode : m ≠ Rule.simple)
     simp only [List.map_cons,List.mapM_cons,projectedArm_raw mode key good h,ih rest t]
     rfl
 
-private theorem erase_tuple {arms : List Raw} {a : Form} {as : List Form}
-    (ok : arms.mapM eraseArm = some ((a::as).map Form.dataRaw)) :
-    eraseArm (tuple arms) = some (tupleForm a as).dataRaw := by
+private theorem erase_tuple {n} {arms : List Raw} {a : Form} {as : List Form}
+    (ok : arms.mapM (eraseArm n) = some ((a::as).map Form.dataRaw)) :
+    eraseArm n (tuple arms) = some (tupleForm a as).dataRaw := by
   have step (x : Raw) (xs : List Raw) (y : Form) (ys : List Form) :
-      (x::xs).mapM eraseArm = some ((y::ys).map Form.dataRaw) ↔
-      eraseArm x = some y.dataRaw ∧ xs.mapM eraseArm = some (ys.map Form.dataRaw) := by
+      (x::xs).mapM (eraseArm n) = some ((y::ys).map Form.dataRaw) ↔
+      eraseArm n x = some y.dataRaw ∧ xs.mapM (eraseArm n) = some (ys.map Form.dataRaw) := by
     simp [List.mapM_cons,Option.bind_eq_some_iff]
   induction as generalizing a arms with
   | nil =>
@@ -319,38 +369,58 @@ private theorem erase_tuple {arms : List Raw} {a : Form} {as : List Form}
         rw [tuple,eraseAt,hx,later]
         rfl
 
+private theorem parse_products (bs : Telescope) (t : Raw) (endTy : telescope t = ([],t)) :
+    telescope (products bs t) = (bs,t) := by
+  induction bs with
+  | nil => exact endTy
+  | cons b bs ih =>
+    change telescope (.pi b.1 b.2 (products bs t)) = _
+    simp [telescope,ih]
+
+private theorem erase_generated {s : Family} {m n hs} (mode : m ≠ Rule.simple)
+    (idx : s.indices = List.replicate n (.many,.nat))
+    (arms : eraseArm n (handlers s m) = some hs) :
+    eraseSubject (generated s m) =
+      some (.pi .zero (motiveKind n)
+        (products (List.replicate n (.zero,.nat))
+          (.pi .one s.subject (.pi (handlerGrade m) hs
+            (apps (.var (n+2)) (variables n 2)))))) := by
+  let params := List.replicate n (Grade.zero,Raw.nat)
+  let value := apps (.var (n+2)) (variables n 2)
+  have op : generated s m =
+      .pi .zero (products (params ++ [(.zero,s.subject)]) .universe)
+        (products (params ++ [(.one,s.subject),(handlerGrade m,handlers s m)])
+          (.app value (.var 1))) := by
+    simp only [generated,motive,motiveArgs,result,if_neg mode,Family.erased,
+      idx,List.length_replicate,List.map_replicate]
+    rfl
+  rw [op,eraseSubject,parse_products _ _ rfl]
+  simp [params,value,arms,guard]
+
 theorem DataBlock.projected_raw {d : DataBlock} {m t} (ok : d.projected m = some t) :
     eraseSubject (generated d.family m) = some t.dataRaw := by
   have mode := projected_mode ok
   obtain ⟨params,a,as,h,rfl⟩ := projected_shape ok
   have key := d.checkedCase.1
-  have idx : d.family.indices = [(.many,.nat)] := by
-    unfold DataBlock.family
-    rw [params]
-    rfl
-  have subj : (subject d.head [.nat]).dataRaw = d.family.subject := by
-    rw [subject,subject,Form.dataRaw,key,Family.subject,idx]
-    rfl
-  have hs : eraseArm (handlers d.family m) = some (tupleForm a as).dataRaw := by
+  have idx := DataBlock.natural_indices params
+  have subj : (subject d.head d.params).dataRaw = d.family.subject := by
+    rw [subject_raw,key,Family.subject,d.indexCount]
+  have hs : eraseArm d.params.length (handlers d.family m) = some (tupleForm a as).dataRaw := by
     unfold handlers
-    rw [idx,List.length_singleton]
+    rw [d.indexCount]
     apply erase_tuple
-    have ctors : d.family.ctors =
-        (dataFamily d.family.id [.nat] (d.ctors.map Prod.snd) d.first).ctors := rfl
+    have ctors : d.family.ctors = (dataFamily d.family.id
+        (List.replicate d.params.length .nat) (d.ctors.map Prod.snd) d.first).ctors := rfl
     rw [ctors]
     apply arm_list mode key d.first _ h
     intro c mem
     obtain ⟨⟨name,c⟩,hit,rfl⟩ := List.mem_map.mp mem
     obtain ⟨i,slot⟩ := List.mem_iff_getElem?.mp hit
-    simpa [params] using (d.constructorAt slot).2
-  have op : generated d.family m =
-      .pi .zero (.pi .zero .nat (.pi .zero d.family.subject .universe))
-        (.pi .zero .nat (.pi .one d.family.subject
-          (.pi (handlerGrade m) (handlers d.family m) (.app (.app (.var 3) (.var 2)) (.var 1))))) := by
-    rw [generated,motive,motiveArgs,if_neg mode,Family.erased,idx,result,if_neg mode]
-    rfl
-  rw [op,eraseSubject]
-  simp [projectedCase,Form.dataRaw,subj,hs,guard,indexRaw]
+    exact (d.constructorAt slot).2
+  rw [erase_generated mode idx hs]
+  dsimp only [projectedCase]
+  rw [Form.dataRaw,← params,d.implicit_raw]
+  simp [Form.dataRaw,Family.erased,idx,subj,variables,List.map_map,Function.comp_def,indexRaw]
 
 #print axioms DataBlock.projected_shape
 #print axioms projectedArm_raw

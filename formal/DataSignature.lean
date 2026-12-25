@@ -15,6 +15,32 @@ def indexRaw : Index.Ix → Raw
   | .add x y => .app (.app .add (indexRaw x)) (indexRaw y)
   | .mul x y => .app (.app .mul (indexRaw x)) (indexRaw y)
 
+-- Motive arguments keep declaration order, including the empty
+-- telescope. No artificial variable is introduced at arity zero.
+def motiveKind (n : Nat) := products (List.replicate n (.many,.nat)) .universe
+
+@[simp] theorem motiveKind_refs (n d : Nat) : refs d (motiveKind n) = [] := by
+  induction n generalizing d with
+  | zero => rfl
+  | succ n ih =>
+    rw [motiveKind,List.replicate_succ]
+    change refs d (.pi .many .nat (motiveKind n)) = _
+    simp [refs,ih]
+
+theorem refs_apps (h : Raw) (xs : List Raw) (d : Nat) :
+    refs d (apps h xs) = refs d h ++ xs.flatMap (refs d) := by
+  induction xs generalizing h with
+  | nil => simp [apps]
+  | cons x xs ih =>
+    change refs d (apps (.app h x) xs) = _
+    simp [ih,refs]
+
+theorem telescope_apps {h : Raw} (base : telescope h = ([],h)) (xs : List Raw) :
+    telescope (apps h xs) = ([],apps h xs) := by
+  induction xs generalizing h with
+  | nil => exact base
+  | cons x xs ih => exact ih (h:=.app h x) rfl
+
 -- Atom keys, indexed family keys, and constructor positions are
 -- independent namespaces. Reusing a numeric key across namespaces
 -- cannot introduce a recursive occurrence.
@@ -24,8 +50,8 @@ def Form.dataRaw : Form → Raw
   | .head k => .atom (3*k+1)
   | .bound i => .var i
   | .all _ b => .pi .zero .universe b.dataRaw
-  | .allMotive _ b => .pi .zero (.pi .many .nat .universe) b.dataRaw
-  | .motive i x => .app (.var i) (indexRaw x)
+  | .allMotive _ n b => .pi .zero (motiveKind n) b.dataRaw
+  | .motive i xs => apps (.var i) (xs.map indexRaw)
   | .implicitNat b => .pi .zero .nat b.dataRaw
   | .natArg t i => .app t.dataRaw (indexRaw i)
   | .tyArg t a => .app t.dataRaw a.dataRaw
@@ -68,7 +94,7 @@ def implicitParams : List Parameter → Form → Form
 -- Existing named and anonymous object fields keep their visibility.
 def branch (k : Nat) : Form → Form
   | .all _ b => .all false (branch (k+1) b)
-  | .allMotive _ b => .allMotive false (branch (k+1) b)
+  | .allMotive _ n b => .allMotive false n (branch (k+1) b)
   | .implicitNat b => .arr true .zero (.atom 0) (branch (k+1) b)
   | .arr named q a b => .arr named q a (branch (k+1) b)
   | _ => .bound k
@@ -135,7 +161,7 @@ private theorem params_closed (ps : List Parameter) :
     change refs d (.pi (parameter p).1 (parameter p).2 (products (ps.map parameter) .universe)) = []
     cases p <;> simp [parameter,refs,ih]
 
-private theorem subject_raw (h : Form) (ps : List Parameter) :
+theorem subject_raw (h : Form) (ps : List Parameter) :
     (subject h ps).dataRaw = apps h.dataRaw (variables ps.length 0) := by
   have succ (n : Nat) : variables (n+1) 0 = .var n :: variables n 0 := by
     simp [variables,List.range_succ]
@@ -157,7 +183,8 @@ private theorem branch_raw (k : Nat) (b : Form) :
       products (telescope b.dataRaw).1 (.var (k+(telescope b.dataRaw).1.length)) := by
   induction b generalizing k with
   | atom i => cases i <;> rfl
-  | all _ _ ih | allMotive _ _ ih | implicitNat _ ih | arr _ _ _ _ _ ih =>
+  | motive i xs => simp [Form.dataRaw,branch,telescope_apps (h:=.var i) rfl,products]
+  | all _ _ ih | allMotive _ _ _ ih | implicitNat _ ih | arr _ _ _ _ _ ih =>
     simp only [branch,Form.dataRaw,telescope,List.length_cons,ih]
     rw [Nat.add_assoc k 1,Nat.add_comm 1]
     rfl
@@ -266,6 +293,16 @@ theorem DataBlock.checkedCase (d : DataBlock) :
 theorem DataBlock.indexCount (d : DataBlock) : d.family.indices.length = d.params.length := by
   simp [DataBlock.family,dataFamily,Family.indices,params_kind]
 
+theorem DataBlock.natural_indices {d : DataBlock} {n : Nat}
+    (shape : d.params = List.replicate n .nat) :
+    d.family.indices = List.replicate n (.many,.nat) := by
+  simp only [DataBlock.family,dataFamily,Family.indices,params_kind]
+  simp [shape,parameter]
+
+theorem DataBlock.implicit_raw (d : DataBlock) (body : Form) :
+    (implicitParams d.params body).dataRaw = products d.family.erased body.dataRaw := by
+  simp only [erased_raw,Family.erased,Family.indices,DataBlock.family,dataFamily,params_kind]
+
 theorem DataBlock.kind (d : DataBlock) :
     clean d.family.id 0 d.family.kind = true ∧ (telescope d.family.kind).2 = .universe := by
   simp [clean,DataBlock.family,dataFamily,params_closed,params_kind]
@@ -294,7 +331,9 @@ theorem Form.not_object (t : Form) (i d : Nat) :
   | atom n => cases n <;> simp [dataRaw,refs,objectKey]; omega
   | head => simp [dataRaw,refs,objectKey]; omega
   | bound => simp only [dataRaw,refs]; split <;> simp
-  | motive => simp only [dataRaw,refs,List.mem_append,not_or,ix_not_object]; split <;> simp
+  | motive =>
+    rw [dataRaw,refs_apps]
+    simp [refs,List.mem_flatMap,ix_not_object]
   | _ => simp_all [dataRaw,refs,ix_not_object]
 
 theorem DataBlock.not_object (d : DataBlock) (i : Nat) : d.family.id ≠ objectKey i := by

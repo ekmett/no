@@ -232,8 +232,8 @@ of `cons`. Even when two parameters have the same domain and the generated
 case type stays unchanged, the plan binds their uses in constructor results.
 
 Constructor fields become explicit handler arguments in declaration
-order. For a family with one natural index, a dependent case may
-return a type that varies with the index. For example, use this source
+order. For a family indexed by naturals, a dependent case may
+return a type that varies with those indices. For example, use this source
 with the [event commands](#fixed-width-events).
 
 ```no
@@ -284,10 +284,15 @@ order after the original fields. The algebra is reusable, so its
 branches cannot capture an outer linear variable. This rule for
 erasing children is specific to the generated induction product.
 
-Both operators require direct application to the two-binder motive.
-Motives that use the subject and families with other index telescopes
-remain outside this fragment. Event acceptance checks typing and
-resource use. It gives no equation for evaluating a case or induction.
+Both operators require direct application to a motive with one lambda
+per natural index in declaration order, followed by the erased subject.
+For example, `point_caseDep (i j s => p m j i)` exchanges two indices
+and captures an outer `m`. At `point a b` the result is `p m b a`.
+With no indices, `token_ind (s => token)` takes just the subject lambda.
+The same rule covers any number of natural indices within the graph
+and event bounds. Motives that use the subject and families with type
+parameters remain outside this fragment. Event acceptance checks typing
+and resource use. It gives no equation for evaluating a case or induction.
 
 ### Erased motives
 
@@ -309,14 +314,15 @@ the input `x` exactly once. The motive consumes nothing.
 
 | Rule | What the row establishes |
 | --- | --- |
-| `mall`, `mbind`, `mintro` | Quantify over an erased unary family, extend the environment and check the body without changing the footprint. |
-| `mref` | Left counts intervening motive binders. Right points to the natural argument. |
-| `minst` | Left identifies the function. Right describes the lambda body under one extra natural binder. Check it against the graph and substitute it at every occurrence of the bound family. |
+| `mall`, `mbind`, `mintro` | Quantify over an erased family, extend the environment and check the body without changing the footprint. The right field of `mall` is zero for unary motives and `n+1` for any other arity `n`. The reader rejects the alternate unary spelling `2`. |
+| `mref` | Left counts intervening motive binders. Right points to the next natural argument. The type field points to the preceding nonempty `mref` for the same binder, or zero at the start. A nullary occurrence has zero in both the right and type fields. |
+| `minst` | Left identifies the function. Right describes the lambda body under the declared number of natural binders. Check it against the graph and substitute all arguments simultaneously at every occurrence of the bound family. |
 
-An ordinary unary motive must be an explicit graph lambda over one
-natural, with a supported object type as its body. The generated
-dependent case above requires its extra subject binder in the graph. A bare family name, a family of
-another kind or general LF conversion remains outside this fragment.
+An ordinary motive in a user declaration still takes one natural,
+with an explicit graph lambda and a supported object type as its body.
+The generated operators above require their extra subject binder in
+the graph. A bare family name, a family of another kind or general LF
+conversion remains outside this fragment.
 The proof establishes typing and linear usage relative to the opaque
 library declarations. Proving that every output cell equals the
 corresponding transposed input cell would require specifications of

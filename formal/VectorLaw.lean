@@ -44,7 +44,7 @@ private def classify (v : Nat) (t : Ty) : Option Role :=
   let a := Ty.tvar 0
   let n := Ix.var 0
   let next := Ix.add n (.lit 1)
-  let P := Ty.motive 0
+  let P := fun x => Ty.motive 0 [x]
   let binary := Ty.arr .one (.tvar 2) (.arr .one (.tvar 1) a)
   let step := Ty.pi .zero (.arr .one a (.arr .one (P n) (P next)))
   let indexed := lengthBody t
@@ -54,7 +54,7 @@ private def classify (v : Nat) (t : Ty) : Option Role :=
           t = .pi .one (.allTy (.arr .many a (V n a))) then some .replicate
   else if indexed = some (.allTy (.allTy (.allTy (.arr .many binary
       (.arr .one (V n (.tvar 2)) (.arr .one (V n (.tvar 1)) (V n a))))))) then some .zipWith
-  else if indexed = some (.allTy (.arr .one (V n a) (.allMotive
+  else if indexed = some (.allTy (.arr .one (V n a) (.allMotive 1
       (.arr .one (P (.lit 0)) (.arr .many step (P n)))))) then some .fold
   else none
 
@@ -104,7 +104,7 @@ private def erase (v : Nat) (roles : List (Option Role)) (width : Nat) :
   | .localVar (i+1),args => do return .prim (← specialize (← roles[i]?.join) args)
   | .natural (.var i),[] => if i = width then some .width else none
   | .intro .zero b,args => erase v roles (width+1) b args
-  | .atTy _ a f,args | .atMotive _ a f,args => do
+  | .atTy _ a f,args | .atMotive 1 _ a f,args => do
     erase v roles width f ((← layer v a)::args)
   | .atNat .zero _ f _,args => erase v roles width f args
   | .atNat _ _ f (.var i),args => do

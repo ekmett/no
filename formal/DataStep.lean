@@ -46,6 +46,9 @@ theorem Graph.expand_lam {g : Graph} {n k b} (exp : g.expand (n+1) k = some (.la
       obtain ⟨t,_,eq⟩ := Option.map_eq_some_iff.mp exp
       cases t with
       | atom j => cases j <;> simp [Form.dataRaw] at eq
+      | motive =>
+        have head := congrArg (fun t => (spine t).1) eq
+        simp [Form.dataRaw,spine_apps,spine] at head
       | _ => simp [Form.dataRaw] at eq
   | some node =>
     cases node <;> simp [src,Option.bind_eq_some_iff] at exp

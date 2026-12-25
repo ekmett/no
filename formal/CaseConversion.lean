@@ -118,7 +118,7 @@ theorem indexKey_type (t : Form) : indexKey t.dataRaw = t.dataRaw := by
     induction t with
     | atom i => cases i <;> simp [Form.dataRaw,spine]
     | natArg _ _ ih | tyArg _ _ ih _ => exact ih
-    | _ => simp [Form.dataRaw,spine]
+    | _ => simp [Form.dataRaw,spine_apps,spine]
   cases h : parseIndex t.dataRaw with
   | none => simp [indexKey,h]
   | some x =>

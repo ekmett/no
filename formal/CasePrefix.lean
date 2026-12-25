@@ -9,7 +9,7 @@ def ret : Nat → Ty → Ty → Ty
   | 0, _, r => r
   | n+1, .pi q b, r => .pi q (ret n b (weaken r))
   | n+1, .allTy b, r => .allTy (ret n b (weakenTy r))
-  | n+1, .allMotive b, r => .allMotive (ret n b (weakenMotive r))
+  | n+1, .allMotive k b, r => .allMotive k (ret n b (weakenMotive r))
   | n+1, .arr q a b, r => .arr q a (ret n b r)
   | _+1, _, r => r
 
@@ -28,6 +28,15 @@ theorem ix_append {ks x y} (ok : readIx ks x = some y) (tail : Roles) :
     obtain ⟨_,x,_,y,rfl⟩ := ok
     exact ⟨_,l x,_,r y,rfl⟩
 
+theorem ixs_append {ks} {xs ys : List Ix} (ok : xs.mapM (readIx ks) = some ys)
+    (tail : Roles) : xs.mapM (readIx (ks ++ tail)) = some ys := by
+  induction xs generalizing ys with
+  | nil => exact ok
+  | cons x xs ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at ok ⊢
+    obtain ⟨_,x,_,tailOK,rfl⟩ := ok
+    exact ⟨_,ix_append x tail,_,ih tailOK,rfl⟩
+
 theorem resolve_append {ks f xs a} (ok : resolve ks f xs = some a) (tail : Roles) :
     resolve (ks ++ tail) f xs = some a := by
   induction f generalizing ks xs a with
@@ -41,7 +50,7 @@ theorem resolve_append {ks f xs a} (ok : resolve ks f xs = some a) (tail : Roles
     first
     | exact ⟨hit,more⟩
     | obtain ⟨_,x,rfl⟩ := more
-      exact ⟨hit,_,ix_append x tail,rfl⟩
+      exact ⟨hit,_,ixs_append x tail,rfl⟩
   | natArg _ _ ih =>
     simp [resolve,Option.bind_eq_some_iff] at ok ⊢
     obtain ⟨_,x,t⟩ := ok
@@ -50,7 +59,7 @@ theorem resolve_append {ks f xs a} (ok : resolve ks f xs = some a) (tail : Roles
     simp [resolve,Option.bind_eq_some_iff] at ok ⊢
     obtain ⟨_,x,t⟩ := ok
     exact ⟨_,arg x,ih t⟩
-  | all _ _ ih | allMotive _ _ ih | implicitNat _ ih | neg _ ih =>
+  | all _ _ ih | allMotive _ _ _ ih | implicitNat _ ih | neg _ ih =>
     cases xs <;> simp [resolve,Option.bind_eq_some_iff] at ok ⊢
     obtain ⟨_,body,rfl⟩ := ok
     exact ⟨_,ih body,rfl⟩
@@ -80,7 +89,7 @@ theorem branch_at {ks tail : Roles} {f : Form} {a b : Ty} {i j : Nat}
     (arm : resolve (ks ++ tail) (branch (ks.length+i) f) .nil = some b) :
     b = ret (Eliminators.telescope f.dataRaw).1.length a (.tvar j) := by
   induction f generalizing ks a b j with
-  | all _ f ih | allMotive _ f ih | implicitNat f ih =>
+  | all _ f ih | allMotive _ _ f ih | implicitNat f ih =>
     simp [branch,resolve,Option.bind_eq_some_iff] at base arm
     obtain ⟨_,body,rfl⟩ := base
     obtain ⟨_,suffix,rfl⟩ := arm
@@ -102,6 +111,9 @@ theorem branch_at {ks tail : Roles} {f : Form} {a b : Ty} {i j : Nat}
       simp only [Form.dataRaw,Eliminators.telescope,List.length_cons,ret,same]
       congr 1
       exact ih body (push_result _ result) (by simpa [Nat.succ_add] using suffix)
+  | motive i xs =>
+    simp only [branch,Form.dataRaw,telescope_apps (h:=.var i) rfl,List.length_nil,ret] at arm ⊢
+    exact Option.some.inj (arm.symm.trans result)
   | atom n =>
     cases n <;> simp only [branch,Form.dataRaw,Eliminators.telescope,List.length_nil,ret] at arm ⊢ <;>
       exact Option.some.inj (arm.symm.trans result)
@@ -154,7 +166,6 @@ theorem ret_mixed (σ τ) {n a} (le : n ≤ (mixedGrades a).length) (r) :
 
 theorem ret_motives (π) {n a} (le : n ≤ (mixedGrades a).length) (r) :
     motives π (ret n a r) = ret n (motives π a) (motives π r) := by
-  have lifted : Core.liftIndex id = id := by funext i; cases i <;> rfl
   induction n generalizing π a r with
   | zero => rfl
   | succ n ih =>
@@ -163,8 +174,29 @@ theorem ret_motives (π) {n a} (le : n ≤ (mixedGrades a).length) (r) :
     · rw [motives_weaken]
     all_goals
       congr 2
-      exact motives_square (by intro i; rw [lifted]; rfl) r
+      exact motives_square (by intro i k; rw [liftMany_id]; rfl) r
 
+-- Replacing only the declared result preserves the arity constraint on
+-- an enclosing motive. Crossing a motive binder shifts the tracked slot.
+theorem ret_arity {a r : Ty} {i k : Nat} (body : a.arityOk i k)
+    (out : r.arityOk i k) (n : Nat) : (ret n a r).arityOk i k := by
+  induction n generalizing a r i with
+  | zero => exact out
+  | succ n ih =>
+    cases a with
+    | pi q b =>
+      exact ih (a:=b) body (arity_rename (κ:=id) out (fun _ h => h) Nat.succ id)
+    | allTy b =>
+      exact ih (a:=b) body (arity_rename (κ:=id) out (fun _ h => h) id Nat.succ)
+    | allMotive arity b =>
+      exact ih (a:=b) (i:=i+1) body
+        (arity_rename (κ:=Nat.succ) out (fun _ h => Nat.succ.inj h) id id)
+    | arr q a b =>
+      obtain ⟨domain,codomain⟩ := Bool.and_eq_true_iff.mp body
+      exact Bool.and_eq_true_iff.mpr ⟨domain,ih codomain out⟩
+    | _ => exact out
+
+#print axioms ret_arity
 #print axioms branch_at
 #print axioms ret_ren
 #print axioms ret_normal

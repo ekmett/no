@@ -52,8 +52,8 @@ inductive Body {g : Graph} (v : Schedule g) (ks : Roles) (Γ : List Ty) (i : Nat
   | lam {a b q x} : Checks v (.proof::ks) (a::Γ) i b x → Body v ks Γ i (.arr q a b) (.lam q x)
   | intro {b q x} : Checks v (.index::ks) (Γ.map weaken) i b x → Body v ks Γ i (.pi q b) (.intro q x)
   | ty {b x} : Checks v (.typeVar::ks) (Γ.map weakenTy) i b x → Body v ks Γ i (.allTy b) (.introTy x)
-  | motive {b x} : Checks v (.motive::ks) (Γ.map weakenMotive) i b x →
-      Body v ks Γ i (.allMotive b) (.introMotive x)
+  | motive {arity b x} : Checks v (.motive::ks) (Γ.map weakenMotive) i b x →
+      Body v ks Γ i (.allMotive arity b) (.introMotive x)
 
 private theorem Schedule.down {fuel node} (src : g.code k = some node)
     (n : v.depth k ≤ fuel+1) (hit : i ∈ nodeChildren node) : v.depth i ≤ fuel :=
@@ -211,8 +211,8 @@ inductive Operand {g : Graph} (v : Schedule g) (ks : Roles) (Γ : List Ty) (i j 
       Operand v ks Γ i j f (.pi q b) c (.atNat q (normal b) f n)
   | atTy : typeArg g ks j = some a → specializeTy b a = some c →
       Operand v ks Γ i j f (.allTy b) c (.atTy (normal b) a f)
-  | atMotive : motiveArg g ks i j = some a → specializeMotive b a = some c →
-      Operand v ks Γ i j f (.allMotive b) c (.atMotive (normal b) a f)
+  | atMotive : motiveArg g ks i j arity = some a → specializeMotive arity b a = some c →
+      Operand v ks Γ i j f (.allMotive arity b) c (.atMotive arity (normal b) a f)
 
 variable {g : Graph} {v : Schedule g} {ks : Roles} {Γ : List Ty} {i j k : Nat}
   {p accept : Ty → Bool} {u l : Bool}

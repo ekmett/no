@@ -21,7 +21,7 @@ structure Header where
   history : History objects data
 
 -- The ordinary operator occupies a source slot. The other modes
--- share the checked projection of a unary natural-indexed motive.
+-- share the checked projection of a natural-indexed motive.
 def indexedModes : List Eliminators.Rule := [.dependent,.induction]
 
 def operatorSuffix : Eliminators.Rule → String
@@ -146,7 +146,7 @@ private def leaf (atoms : List String) (families : Families) (names : Names) :
     if let some (_,role) := names[i]? then
       if role == .motive then
         let (x,after) ← indexAtom names n rest
-        return (.motive i x,after)
+        return (.motive i [x],after)
       guard (role = .typeVar)
       return (.bound i,rest)
     if ← inferred s then
@@ -209,7 +209,7 @@ private def products (atoms : List String) (families : Families) (scope : Names)
     let (b,tail) ← form atoms families scope n rest
     let result := bs.foldl (fun b p => match p with
       | .ty => Form.all false b
-      | .motive => Form.allMotive false b
+      | .motive => Form.allMotive false 1 b
       | .obj q a => Form.arr true q a b) b
     return (result,tail)
   | _, _, _ => failure
@@ -225,7 +225,7 @@ private def form (atoms : List String) (families : Families) (scope : Names) :
       | "nat" :: "}" :: "->" :: tail => some (Index.Kind.index, Form.implicitNat,tail)
       | _ => do
         let (role,_, "->" :: tail) ← erasedDomain "}" fields | failure
-        pure (role, if role = .typeVar then Form.all true else Form.allMotive true,tail)
+        pure (role, if role = .typeVar then Form.all true else Form.allMotive true 1,tail)
     guard (!names.isEmpty && names.length ≤ 256 && names.all FindText.identifier)
     let (b,after) ← form atoms families (names.reverse.map (·,role) ++ scope) n tail
     return (names.foldl (fun v _ => bind v) b,after)
@@ -460,18 +460,17 @@ private def Header.certify (s : Header) (name : String) (raw : Explicit.Raw)
     return ⟨d,m,s.objects.length+i,raw,form,valid.1,valid.2⟩
   else failure
 
--- These intermediate pieces can occur only inside the declaration
--- compared above. They cannot be consumed as an object type or term.
+-- The subject is the final, erased argument of the motive. Count
+-- each preceding natural as the kind is rebuilt from right to left.
 private inductive Piece where
-  | target (domain : Form)
-  | motive (domain : Form)
+  | motive (arity : Nat) (domain : Form)
   | product (raw : Explicit.Raw) (form : Form)
 
 -- Keep the two facts needed across views of a cell. The proof fields
 -- erase when compiled and impose no additional checks on input.
 private inductive Decl where
   | universe
-  | piece (part : Piece)
+  | piece (part : Piece) (ordinary : Option Form)
   | projected (p : Projection)
   | kind (params : List Parameter)
   | pending (f : Form) (params : List Parameter)
@@ -488,8 +487,16 @@ private structure Cell where
   size : Nat := 1
   depth : Nat := 1
 
+-- A variable applied to another variable can denote a unary motive,
+-- or a nullary case motive applied to its erased subject. Preserve the
+-- ordinary interpretation through surrounding products and pairs too.
+private def Cell.ordinary (c : Cell) :=
+  match c.decl with
+  | .piece _ (some f) => Decl.ty f
+  | d => d
+
 private def Cell.form : Cell → Option Form
-  | ⟨.ty t,_,_,_⟩ | ⟨.ambiguous _ t _,_,_,_⟩ => some t
+  | ⟨.ty t,_,_,_⟩ | ⟨.ambiguous _ t _,_,_,_⟩ | ⟨.piece _ (some t),_,_,_⟩ => some t
   | ⟨.code (.var i),_,_,_⟩ => some (.bound i)
   | _ => none
 
@@ -517,38 +524,47 @@ private def constructor (cells : Array Cell) : Nat → Nat → Option Explicit.R
       return .app (← constructor cells n l) (.var j)
     | _ => failure
 
+-- Reconstruct natural spines only inside a generated declaration.
+-- The public type reader keeps ordinary local motives unary.
+private def motiveSpine (cells : Array Cell) : Nat → Nat → List Index.Ix → Option Form
+  | 0,_,_ => none
+  | n+1,i,xs => do
+    match (← child cells i).decl with
+    | .code (.var k) => return .motive k xs
+    | .code (.app l r) | .ambiguous (.app l r) _ _ =>
+      motiveSpine cells n l ((← (← child cells r).index) :: xs)
+    | _ => failure
+
 -- In the projected type only the last, erased subject application
 -- disappears. Preserve its unprojected syntax until declaration check.
 private def part (cells : Array Cell) (c : Cell) : Option (Explicit.Raw × Form) := do
   match c.decl with
-  | .piece (.product raw form) => return (raw,form)
-  | .code (.app i j) =>
-    let some (.motive k x) := (← child cells i).form | failure
-    let p := Form.motive k x
+  | .piece (.product raw form) _ => return (raw,form)
+  | .code (.app i j) | .ambiguous (.app i j) _ _ =>
+    let p ← motiveSpine cells 256 i []
     return (.app p.dataRaw (← constructor cells 256 j),p)
   | _ => failure
 
 private def dependentBinder (cells : Array Cell) (kind q : String) (a b : Cell) :
     Option Piece := do
   match kind,q,a.decl,b.decl with
-  | "arrow","0",.ty t,.universe => return .target t
-  | "pi","0",.ty (.atom 0),.piece (.target t) => return .motive t
+  | "arrow","0",.ty t,.universe => return .motive 0 t
+  | "pi","0",.ty (.atom 0),.piece (.motive n t) _ => return .motive (n+1) t
   | _,_,_,_ =>
     let (body,p) ← part cells b
     let (grade,domain,form) ← match kind,q,a.decl with
-      | "pi","0",.piece (.motive t) => pure (Grade.zero,
-          Explicit.Raw.pi .zero .nat (.pi .zero t.dataRaw .universe),Form.allMotive false p)
-      | "pi","0",.kind [.nat] => pure (.zero,.pi .many .nat .universe,.allMotive false p)
+      | "pi","0",.piece (.motive n t) _ =>
+        let args := List.replicate n (Grade.zero,Explicit.Raw.nat)
+        pure (Grade.zero,Eliminators.products (args ++ [(.zero,t.dataRaw)]) .universe,
+          Form.allMotive false n p)
+      | "pi","0",.kind [.nat] => pure (.zero,motiveKind 1,.allMotive false 1 p)
       | "pi","0",.universe => pure (.zero,.universe,.all false p)
       | "implicit","0",.ty (.atom 0) => pure (.zero,.nat,.implicitNat p)
-      | "pi","0",.ty (.atom 0) => pure (.zero,.nat,.arr true .zero (.atom 0) p)
-      | "pi","0",.ty (.natArg (.head f) x) =>
-        -- Only the generated declaration can introduce an erased
-        -- recursive child. The full product fixes its family and index.
-        let t := Form.natArg (.head f) x
+      | "pi","0",.ty t =>
+        -- A recursive domain can be a bare type or a saturated family.
+        -- Certification checks the exact head, indices and grade.
         pure (.zero,t.dataRaw,.arr true .zero t p)
       | "arrow",_,_ => do
-        -- Both a hypothesis and the algebra consume a motive product.
         let (raw,t) ← part cells a
         let grade ← quantity q
         pure (grade,raw,.arr false grade t p)
@@ -558,6 +574,18 @@ private def dependentBinder (cells : Array Cell) (kind q : String) (a b : Cell) 
         pure (g,t.dataRaw,.arr true g t p)
       | _,_,_ => failure
     return .product (.pi grade domain body) form
+
+private def ordinaryBinder (kind q : String) (a b : Cell) : Option Form := do
+  match kind,q,a.decl with
+  | "pi","0",.kind [.nat] | "implicit","0",.kind [.nat] =>
+    return .allMotive (kind == "implicit") 1 (← b.form)
+  | "pi","0",.universe | "implicit","0",.universe =>
+    return .all (kind == "implicit") (← b.form)
+  | "implicit","0",.ty (.atom 0) => return .implicitNat (← b.form)
+  | "pi","0",.ty (.atom 0) => return .arr true .zero (.atom 0) (← b.form)
+  | _,_,_ =>
+    guard (kind == "arrow" || kind == "pi")
+    return .arr (kind == "pi") (← quantity q) (← a.form) (← b.form)
 
 private def dependentPair (cells : Array Cell) (a b : Cell) : Option Piece := do
   let (l,x) ← part cells a
@@ -585,7 +613,7 @@ private def apply (a b : Cell) (i j : Nat) : Option Decl := do
     -- A variable applied to an index can be an object application in
     -- one scope and an occurrence of a motive in another.
     if let (.code (.var k),some x) := (a.decl,b.index) then
-      return .ambiguous (.app i j) (.motive k x) ⟨i,j,rfl⟩
+      return .ambiguous (.app i j) (.motive k [x]) ⟨i,j,rfl⟩
     return .code (.app i j)
   | _ => failure
 
@@ -597,7 +625,7 @@ private def Header.metadata (s : Header) : Std.HashMap String (List String) := I
     let count := toString b.ctors.length
     for (ctor,i) in b.ctors.zipIdx do
       entries := entries.insert ctor.1 ["constructor",toString i,count]
-    let modes := if b.params == [.nat] then indexedModes else []
+    let modes := if b.params.all (· == .nat) then indexedModes else []
     for mode in Eliminators.Rule.simple :: modes do
       entries := entries.insert (b.operatorName mode) ["eliminator",toString (b.params.length+1)]
   return entries
@@ -613,8 +641,8 @@ private def cell (s : Header) (metadata : Std.HashMap String (List String))
   | "const" :: name :: x :: info =>
     guard (metadata.getD name [] = info)
     let (i,a) ← get x
-    match a.decl with
-    | .piece (.product raw form) =>
+    match a.ordinary with
+    | .piece (.product raw form) _ =>
       return ⟨.projected (← s.certify name raw form),[i],1,1⟩
     | .universe =>
       guard (name ∈ s.atoms)
@@ -642,21 +670,13 @@ private def cell (s : Header) (metadata : Std.HashMap String (List String))
     let (i,a) ← get x
     let (j,b) ← get y
     if let some t := dependentBinder cells kind q a b then
-      return ⟨.piece t,[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
+      return ⟨.piece t (ordinaryBinder kind q a b),[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
     let out ← match kind,q,a.decl,b.decl with
       | "arrow", "w", .ty (.atom 0), .universe => some (Decl.kind [.nat])
       | "arrow", "w", .ty (.atom 0), .kind ps => some (.kind (.nat::ps))
       | "arrow", "0", .universe, .universe => some (.kind [.ty])
       | "arrow", "0", .universe, .kind ps => some (.kind (.ty::ps))
-      | "pi","0",.kind [.nat],_ | "implicit","0",.kind [.nat],_ => do
-        pure (.ty (.allMotive (kind == "implicit") (← b.form)))
-      | "pi","0",.universe,_ | "implicit","0",.universe,_ => do
-        pure (.ty (.all (kind == "implicit") (← b.form)))
-      | "implicit","0",.ty (.atom 0),_ => do pure (.ty (.implicitNat (← b.form)))
-      | "pi","0",.ty (.atom 0),_ => do pure (.ty (.arr true .zero (.atom 0) (← b.form)))
-      | _,_,_,_ => do
-        guard (kind == "arrow" || kind == "pi")
-        pure (.ty (.arr (kind == "pi") (← quantity q) (← a.form) (← b.form)))
+      | _,_,_,_ => do pure (.ty (← ordinaryBinder kind q a b))
     return ⟨out,[i,j],a.size+b.size+1,max a.depth b.depth+1⟩
   | [kind,x,y] =>
     let (i,a) ← get x
@@ -664,7 +684,7 @@ private def cell (s : Header) (metadata : Std.HashMap String (List String))
     let decl ← match kind with
       | "with" =>
         match dependentPair cells a b with
-        | some t => pure (Decl.piece t)
+        | some t => pure (Decl.piece t (do return .both (← a.form) (← b.form)))
         | none => do pure (Decl.ty (.both (← a.form) (← b.form)))
       | "app" => apply a b i j
       | "pair" => do
@@ -732,12 +752,12 @@ private def readCells (s : Header) (text : String) : Option (Array Cell × Nat �
     guard (c.depth ≤ 256 ∧ c.size ≤ 32768)
     match c.decl with
     | .natural .. | .pending .. | .projected .. => indexed := true
-    | .ty f => if f.indexed then indexed := true
+    | .ty f | .piece _ (some f) => if f.indexed then indexed := true
     | _ => pure ()
     cells := cells.push c
   let a ← number goal
   let t ← number term
-  let .ty target := (← cells[a]?).decl | failure
+  let .ty target := (← cells[a]?).ordinary | failure
   guard (← cells[t]?).term
   guard (target = s.target ∧ postorder (cells.map fun c => ⟨c.refs,true⟩) [a+1,t+1])
   return (cells,t,indexed)
@@ -969,7 +989,8 @@ private theorem loop_invariant {α β : Type} {P : β → Prop}
     | yield y => exact ih ok next
 
 private theorem cells_ranked {h dag cells t flag}
-    (ok : readCells h dag = some (cells,t,flag)) : Ranked h cells := by
+    (ok : readCells h dag = some (cells,t,flag)) :
+    Ranked h cells ∧ ∀ c ∈ cells, ∀ p, c.decl = .projected p → flag = true := by
   unfold readCells at ok
   obtain ⟨lines,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   split at ok <;> try contradiction
@@ -983,8 +1004,11 @@ private theorem cells_ranked {h dag cells t flag}
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨rfl,_⟩ := Prod.mk.inj (Option.some.inj ok)
-  apply loop_invariant (P := fun r => Ranked h r.fst) run
+  obtain ⟨rfl,eq⟩ := Prod.mk.inj (Option.some.inj ok)
+  have : ix = flag := congrArg Prod.snd eq
+  subst flag
+  apply loop_invariant (P := fun r =>
+    Ranked h r.fst ∧ ∀ c ∈ r.fst, ∀ p, c.decl = .projected p → r.2.1 = true) run
   · simp [Ranked]
   intro line s out prior step
   obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
@@ -993,10 +1017,16 @@ private theorem cells_ranked {h dag cells t flag}
   have bound : c.depth ≤ 256 := by
     simp [guard] at size
     exact size.1
-  have next := Ranked.push prior (cell_descends hit) bound
+  have next := Ranked.push prior.1 (cell_descends hit) bound
   dsimp only at step
   split at step <;> try split at step
-  all_goals obtain rfl := Option.some.inj step; exact next
+  all_goals
+    obtain rfl := Option.some.inj step
+    refine ⟨next,?_⟩
+    intro a mem p marker
+    rcases Array.mem_push.mp mem with old | fresh
+    · first | rfl | exact prior.2 a old p marker
+    · first | rfl | grind
 
 theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
     ∃ d : Nat → Nat, (∀ i, 0 < d i ∧ d i ≤ 256) ∧
@@ -1004,7 +1034,7 @@ theorem graph_depth {h dag g} (ok : readGraph h dag = some g) :
   obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
   have ready {i c} (hit : atCell cells i = some c) : Descends cells c ∧ c.depth ≤ 256 := by
     obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp hit
-    have ready := cells_ranked parsed c (Array.mem_of_getElem? found)
+    have ready := (cells_ranked parsed).1 c (Array.mem_of_getElem? found)
     exact ⟨ready.1,ready.2.1⟩
   let d (i : Nat) := ((atCell cells i).map Cell.depth).getD 1
   refine ⟨d,?_,?_⟩
@@ -1048,7 +1078,7 @@ theorem read_global {h dag g id k} (ok : readGraph h dag = some g)
 
 -- A projected operator references the exact generated declaration of
 -- a source block. Its slot follows the original source globals and
--- contains the corresponding unary-motive product.
+-- contains the corresponding projected motive product.
 theorem read_projection {s g text i p} (ok : readGraph s text = some g)
     (hit : g.projection i = some p) :
     g.code i = some (.global p.slot) ∧ p.owner ∈ s.data ∧ s.objects.length ≤ p.slot ∧
@@ -1070,10 +1100,22 @@ theorem read_projection {s g text i p} (ok : readGraph s text = some g)
   have inside : c ∈ cells := by
     obtain ⟨_,_,cell⟩ := Option.bind_eq_some_iff.mp whereAt
     exact Array.mem_of_getElem? cell
-  refine ⟨?_,(cells_ranked parsed c inside).2.2 d eq⟩
+  refine ⟨?_,((cells_ranked parsed).1 c inside).2.2 d eq⟩
   change (atCell cells i).bind Cell.code = _
   rw [whereAt,Option.bind_some,Cell.code,eq]
 
+-- A nullary family need not mention indices in its ordinary
+-- declarations. The activated projection itself selects this path.
+theorem read_projection_indexed {s g text i p} (ok : readGraph s text = some g)
+    (hit : g.projection i = some p) : g.indexed = true := by
+  obtain ⟨⟨cells,t,flag⟩,parsed,rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨c,whereAt,more⟩ := Option.bind_eq_some_iff.mp hit
+  split at more <;> try contradiction
+  rename_i d eq
+  obtain ⟨_,_,cell⟩ := Option.bind_eq_some_iff.mp whereAt
+  exact (cells_ranked parsed).2 c (Array.mem_of_getElem? cell) d eq
+
+#print axioms read_projection_indexed
 #print axioms Header.projection_owner
 #print axioms read_projection
 
@@ -1221,9 +1263,13 @@ def inspect (shapes : Array RowInfo) (r : Row) : Option RowInfo := do
     let d : Depth := if r.rule == .tvar then {types := r.left+1} else {naturals := r.left+1}
     return ⟨1,1,d,false⟩
   | .mref =>
-    let t ← shapes[r.right]?
-    guard (t.size > 0)
-    return ⟨t.size+1,t.height+1,{ t.needed with motives := r.left+1 },false⟩
+    -- Address zero is an empty prefix or the absent argument at
+    -- arity zero. Each appended argument creates one application.
+    let prev ← shapes[r.ty]?
+    let x ← shapes[r.right]?
+    return ⟨prev.size+x.size+1,max prev.height x.height+1,
+      ⟨max prev.needed.types x.needed.types, max prev.needed.naturals x.needed.naturals,
+        r.left+1⟩,false⟩
   | .npi | .all | .mall =>
     let t ← shapes[r.left]?
     guard (t.size > 0)
@@ -1259,6 +1305,10 @@ private structure Frame where
   depths : Array Depth := #[{}]
   goal : Nat := 0
 
+-- The original unary encoding has a zero width field. Other arities
+-- use n+1. Reject the second spelling of unary in the framing check.
+def motiveArity (width : Nat) := if width = 0 then 1 else width-1
+
 private def frameStep (frame : Frame) (shapes : Array RowInfo) (r : Row) (shape : RowInfo) :
     Option Frame := do
   let ⟨rows,schedule,shared,pending,depths,goal⟩ := frame
@@ -1281,11 +1331,18 @@ private def frameStep (frame : Frame) (shapes : Array RowInfo) (r : Row) (shape 
     guard (r.code + r.env + r.ty + r.right + r.uses = 0)
     reusable := true
   | .mref =>
-    guard (r.code + r.env + r.ty + r.uses = 0)
-    deps := [r.right]
+    guard (r.code + r.env + r.uses = 0)
+    if r.ty = 0 then
+      if r.right ≠ 0 then deps := [r.right]
+    else
+      let prev ← atRow rows r.ty
+      guard (prev.rule == .mref && prev.left == r.left && prev.right != 0 && r.right != 0)
+      deps := [r.ty,r.right]
     reusable := true
   | .npi | .all | .mall =>
-    guard (r.code + r.env + r.right + r.uses = 0)
+    guard (r.code + r.env + r.uses = 0)
+    if r.rule == .mall then guard (r.right ≠ 2 ∧ motiveArity r.right ≤ 256)
+    else guard (r.right = 0)
     if r.rule != .npi then guard (r.ty = 0)
     deps := [r.left]
     reusable := true
@@ -1337,8 +1394,12 @@ private def frameStep (frame : Frame) (shapes : Array RowInfo) (r : Row) (shape 
     guard (b.code = r.code ∧ b.env = r.env ∧ b.ty = r.ty)
     deps := [r.left,r.right]
   | .inst | .minst =>
-    let inside := if r.rule == .minst then { depth with naturals := depth.naturals+1 }
-      else depth
+    let inside ← if r.rule == .minst then do
+      let fn ← atRow rows r.left
+      let binder ← atRow rows fn.ty
+      guard (binder.rule == .mall)
+      pure { depth with naturals := depth.naturals + motiveArity binder.right }
+    else pure depth
     guard ((← shapes[r.right]?).fits inside)
     deps := [r.left,r.right,r.ty]
   | .app | .napp | .cases =>

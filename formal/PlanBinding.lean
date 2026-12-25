@@ -33,8 +33,8 @@ theorem closeType {s : Scope} {b e} (body : Complete s.underType b e) :
   · simpa [Index.check,Scope.context,Scope.underType] using body.2.1
   · simpa [Proof.flow,Scope.underType] using body.2.2
 
-theorem closeMotive {s : Scope} {b e} (body : Complete s.underMotive b e) :
-    Complete s (.allMotive b) (.introMotive e) := by
+theorem closeMotive {s : Scope} {k b e} (body : Complete s.underMotive b e) :
+    Complete s (.allMotive k b) (.introMotive e) := by
   refine ⟨body.1,?_,?_⟩
   · simpa [Index.check,Scope.context,Scope.underMotive] using body.2.1
   · simpa [Proof.flow,Scope.underMotive] using body.2.2

@@ -35,8 +35,9 @@ def arithmetic : Ix → Option (Option Nat)
 
 mutual
   private def bounded : Ty → Bool
-    | .pi _ b | .allTy b | .allMotive b | .neg b => bounded b
-    | .motive _ x => (arithmetic x).isSome
+    | .pi _ b | .allTy b | .neg b => bounded b
+    | .allMotive k b => b.arityOk 0 k && bounded b
+    | .motive _ xs => xs.all fun x => (arithmetic x).isSome
     | .both x y | .arr _ x y => bounded x && bounded y
     | .family _ args => argsBounded args
     | _ => true
@@ -58,14 +59,21 @@ def atom : Nat → Ty
   | 0 => .base .nat
   | n+1 => .base (.atom (n+1))
 
--- The graph reader can introduce erased recursive child domains in
--- checked induction products. User declarations still exclude them.
+-- Erased object domains come only from the matching recursive
+-- children of a checked induction product, including nullary data.
 def recursiveDomain : Form → Bool
-  | .natArg (.head _) _ => true
+  | .atom (_+2) | .head _ => true
+  | .natArg f _ => recursiveDomain f
   | _ => false
 
+private def naturals : Args → Bool
+  | .nil => true
+  | .nat _ xs => naturals xs
+  | .ty .. => false
+
 private def recursiveType : Ty → Bool
-  | .family _ (.nat _ .nil) => true
+  | .base (.atom (_+2)) => true
+  | .family _ xs => naturals xs
   | _ => false
 
 -- Argument nodes wrap their prefixes in graph order. Reading the spine
@@ -78,10 +86,10 @@ def resolve (ks : Roles) : Form → Args → Option Ty
   | .bound i,.nil => do
     guard (ks[i]? = some .typeVar)
     return .tvar ((ks.take i).count .typeVar)
-  | .motive i x,.nil => do
+  | .motive i xs,.nil => do
     guard (ks[i]? = some .motive)
-    return .motive ((ks.take i).count .motive) (← readIx ks x)
-  | .allMotive _ b,.nil => return .allMotive (← resolve (.motive::ks) b .nil)
+    return .motive ((ks.take i).count .motive) (← xs.mapM (readIx ks))
+  | .allMotive _ k b,.nil => return .allMotive k (← resolve (.motive::ks) b .nil)
   | .all _ b,.nil => return .allTy (← resolve (.typeVar::ks) b .nil)
   | .implicitNat b,.nil => return .pi .zero (← resolve (.index::ks) b .nil)
   | .arr _ q (.atom 0) b,.nil => return .pi q (← resolve (.index::ks) b .nil)
@@ -124,32 +132,32 @@ def argument (g : Graph) (ks : Roles) (id : Nat) : Option Ix := do
 
 def typeArg (g : Graph) (ks : Roles) (id : Nat) := (g.typeForm id).bind (readTy ks)
 
--- The operator occurrence identifies the checked motive telescope.
--- A dependent case also binds the erased subject. Keep that slot in
--- the mixed context so no index, type or motive can resolve to it.
-def motiveArg (g : Graph) (ks : Roles) (i k : Nat) : Option Ty := do
-  let .lam body ← g.code k | failure
-  if g.dependent i then
-    let .lam t ← g.code body | failure
-    typeArg g (.proof :: .index :: ks) t
-  else
-    typeArg g (.index :: ks) body
+-- The original argument is a lambda for each formal index in source
+-- order. Projected eliminators bind a final erased object as well.
+def peelLams (g : Graph) : Nat → Nat → Option Nat
+  | 0,i => some i
+  | n+1,i => do
+    let .lam body ← g.code i | failure
+    peelLams g n body
 
-theorem motiveArg_iff {g ks i k p} : motiveArg g ks i k = some p ↔
-    ∃ body, g.code k = some (.lam body) ∧
-      if g.dependent i then
-        ∃ t, g.code body = some (.lam t) ∧ typeArg g (.proof :: .index :: ks) t = some p
-      else typeArg g (.index :: ks) body = some p := by
-  cases h : g.code k with
-  | none => simp [motiveArg,h]
-  | some t =>
-    cases t <;> simp [motiveArg,h]
-    rename_i body
-    split
-    · cases hb : g.code body with
-      | none => simp
-      | some node => cases node <;> simp
-    · rfl
+theorem peelLams_add (g : Graph) (m n i) :
+    peelLams g (m+n) i = (peelLams g m i).bind (peelLams g n) := by
+  induction m generalizing i with
+  | zero => simp [peelLams]
+  | succ m ih =>
+    rw [Nat.succ_add,peelLams,peelLams]
+    cases h : g.code i with
+    | none => rfl
+    | some node => cases node <;> first | rfl | exact ih _
+
+def motiveArg (g : Graph) (ks : Roles) (i j k : Nat) : Option Ty := do
+  let t ← peelLams g (if g.dependent i then k+1 else k) j
+  typeArg g ((if g.dependent i then [.proof] else []) ++ List.replicate k .index ++ ks) t
+
+theorem motiveArg_iff {g ks i j k p} : motiveArg g ks i j k = some p ↔
+    ∃ t, peelLams g (if g.dependent i then k+1 else k) j = some t ∧
+      typeArg g ((if g.dependent i then [.proof] else []) ++ List.replicate k .index ++ ks) t = some p :=
+  Option.bind_eq_some_iff
 
 inductive Reads (g : Graph) : Roles → Nat → Proof → Prop where
   | var : g.code k = some (.var i) → d[i]? = some .proof →
@@ -167,8 +175,8 @@ inductive Reads (g : Graph) : Roles → Nat → Proof → Prop where
       Reads g d k (.atNat q b f x)
   | atTy : g.code k = some (.app i j) → Reads g d i f → typeArg g d j = some a →
       Reads g d k (.atTy b a f)
-  | atMotive : g.code k = some (.app i j) → Reads g d i f → motiveArg g d i j = some p →
-      Reads g d k (.atMotive b p f)
+  | atMotive : g.code k = some (.app i j) → Reads g d i f → motiveArg g d i j arity = some p →
+      Reads g d k (.atMotive arity b p f)
   | pair : g.code k = some (.pair i j) → Reads g d i x → Reads g d j y →
       Reads g d k (.pair x y)
   | fst : g.code k = some (.proj true i) → Reads g d i p → Reads g d k (.fst b p)
@@ -197,7 +205,7 @@ mutual
     | .arr q a b => arrow q (rebind a) (rebind b)
     | .pi q b => .pi q (rebind b)
     | .allTy b => .allTy (rebind b)
-    | .allMotive b => .allMotive (rebind b)
+    | .allMotive k b => .allMotive k (rebind b)
     | .family p xs => .family p (argsRebind xs)
     | .both a b => .both (rebind a) (rebind b)
     | .neg a => .neg (rebind a)
@@ -220,8 +228,8 @@ def specializeTy (b a : Ty) : Option Ty := do
   guard (bounded t)
   return rebind t
 
-def specializeMotive (b p : Ty) : Option Ty := do
-  guard (fitsMotive b p)
+def specializeMotive (k : Nat) (b p : Ty) : Option Ty := do
+  guard (b.arityOk 0 k && fitsMotive b p)
   let t := instMotive b p
   guard (bounded t)
   return rebind t
@@ -265,9 +273,9 @@ def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Nat) → O
       return ⟨← Γ[j]?, .localVar j, .global h⟩
     | some (.lam i) =>
       match expected with
-      | some (.allMotive b) =>
+      | some (.allMotive arity b) =>
         let t ← annotate g fuel (.motive::ks) (Γ.map weakenMotive) i (some b)
-        return ⟨.allMotive b,.introMotive t.term,.introMotive h t.source⟩
+        return ⟨.allMotive arity b,.introMotive t.term,.introMotive h t.source⟩
       | some (.allTy b) =>
         let t ← annotate g fuel (.typeVar::ks) (Γ.map weakenTy) i (some b)
         return ⟨.allTy b,.introTy t.term,.introTy h t.source⟩
@@ -284,9 +292,9 @@ def annotate (g : Graph) : Nat → (ks : Roles) → List Ty → (id : Nat) → O
       | .arr q a b =>
         let t ← annotate g fuel ks Γ j (some a)
         return ⟨b,.app q (normal a) f.term t.term,.app h f.source t.source⟩
-      | .allMotive b =>
-        match hp : motiveArg g ks i j with
-        | some p => return ⟨← specializeMotive b p,.atMotive (normal b) p f.term,.atMotive h f.source hp⟩
+      | .allMotive arity b =>
+        match hp : motiveArg g ks i j arity with
+        | some p => return ⟨← specializeMotive arity b p,.atMotive arity (normal b) p f.term,.atMotive h f.source hp⟩
         | none => failure
       | .allTy b =>
         match ha : typeArg g ks j with
@@ -415,6 +423,15 @@ def ixAt (db : Table) (i : Nat) : Option Ix := do
   let .ix x ← get db i | failure
   return x
 
+-- Each noninitial argument refers to a previously checked, nonempty
+-- prefix at this same motive rank. Zero is the absent row address.
+def mrefArgs (db : Table) (r : Row) : Option (List Ix) := do
+  if r.ty = 0 then
+    if r.right = 0 then return [] else return [← ixAt db r.right]
+  let .motive i xs ← typeAt db r.ty | failure
+  guard (r.left = i ∧ xs ≠ [])
+  return xs ++ [← ixAt db r.right]
+
 def envAt (db : Table) (i : Nat) : Option Scope := do
   if i = 0 then return []
   let .bind cs ← get db i | failure
@@ -487,7 +504,7 @@ def abstractRow (s : Statement) (db : Table) (r : Row) (cs : Scope) :
     | .lam,.arr q d b => some (q,Kind.proof,some d,b)
     | .nintro,.pi q b => some (q,.index,none,b)
     | .intro,.allTy b => some (.zero,.typeVar,none,b)
-    | .mintro,.allMotive b => some (.zero,.motive,none,b)
+    | .mintro,.allMotive _ b => some (.zero,.motive,none,b)
     | _,_ => none
   let inner := extend r.left q role dom cs
   guard ((← envAt db r.left) = inner)
@@ -519,8 +536,8 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
   | .fiber => familyRow g db r
   | .npi => return .ty (.pi (← grade r.ty) (← typeAt db r.left))
   | .all => return .ty (.allTy (← typeAt db r.left))
-  | .mref => return .ty (.motive r.left (← ixAt db r.right))
-  | .mall => return .ty (.allMotive (← typeAt db r.left))
+  | .mref => return .ty (.motive r.left (← mrefArgs db r))
+  | .mall => return .ty (.allMotive (motiveArity r.right) (← typeAt db r.left))
   | .arrow =>
     let q ← grade r.ty
     let a ← typeAt db r.left
@@ -537,7 +554,7 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     guard (grade r.right = some q)
     return .bind (extend (db.size+1) q .index none cs)
   | .mbind =>
-    let .allMotive _ ← typeAt db r.ty | failure
+    let .allMotive _ _ ← typeAt db r.ty | failure
     return .bind (extend (db.size+1) .zero .motive none cs)
   | .tbind =>
     let .allTy _ ← typeAt db r.ty | failure
@@ -589,11 +606,11 @@ def step (s : Statement) (db : Table) (r : Row) : Option Entry := do
     save db r cs (← specializeNat b x) (← CheckEvents.union f.uses uses)
   | .minst =>
     let f ← termAt db cs r.left
-    let .allMotive b := f.ty | failure
+    let .allMotive arity b := f.ty | failure
     let .app i j ← g.code r.code | failure
     let p ← typeAt db r.right
-    guard (i = f.code ∧ motiveArg g (cs.map Binding.role) i j = some p)
-    save db r cs (← specializeMotive b p) f.uses
+    guard (i = f.code ∧ motiveArg g (cs.map Binding.role) i j arity = some p)
+    save db r cs (← specializeMotive arity b p) f.uses
   | .inst =>
     let f ← termAt db cs r.left
     let .allTy b := f.ty | failure

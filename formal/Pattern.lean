@@ -253,6 +253,11 @@ private def index (d : Depth) (a b : Ix) (s : Answers) : Option Answers := do
     return {s with equations := ⟨0,e,n⟩ :: s.equations}
   | _,_ => guard (a = b); return s
 
+private def indices (d : Depth) : List Ix → List Ix → Answers → Option Answers
+  | [],[],s => some s
+  | x::xs,y::ys,s => do indices d xs ys (← index d x y s)
+  | _,_,_ => none
+
 mutual
   private def matchTy (d : Depth) (a b : Ty) (s : Answers) : Option Answers := do
     match a,b with
@@ -264,9 +269,9 @@ mutual
     | .family p xs,.family q ys =>
       guard (p = q)
       matchArgs d xs ys s
-    | .motive i x,.motive j y =>
+    | .motive i xs,.motive j ys =>
       guard (i = j)
-      index d x y s
+      indices d xs ys s
     | .arr q x y,.arr r u v =>
       guard (q = r)
       matchTy d y v (← matchTy d x u s)
@@ -278,7 +283,9 @@ mutual
       guard (q = r)
       matchTy { d with n := d.n+1 } x y s
     | .allTy x,.allTy y => matchTy { d with t := d.t+1 } x y s
-    | .allMotive x,.allMotive y => matchTy { d with m := d.m+1 } x y s
+    | .allMotive k x,.allMotive l y =>
+      guard (k = l)
+      matchTy { d with m := d.m+1 } x y s
     | .both x y,.both u v => matchTy d y v (← matchTy d x u s)
     | .neg x,.neg y => matchTy d x y s
     | _,_ => guard (a = b); return s
@@ -362,7 +369,7 @@ def spend (cost := 1) : Work Unit := do
 -- inconclusive. Build this index once per scope, preserving local types.
 private def resultFamily : Ty → Option Nat
   | .family p _ => some p
-  | .arr _ _ b | .pi _ b | .allTy b | .allMotive b => resultFamily b
+  | .arr _ _ b | .pi _ b | .allTy b | .allMotive _ b => resultFamily b
   | _ => none
 
 structure Sources where

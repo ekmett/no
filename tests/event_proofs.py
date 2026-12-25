@@ -323,6 +323,33 @@ with tempfile.TemporaryDirectory() as tmp:
     nodes[second] = f"app {first} {arg}"
     refute("\n".join([header, *nodes]) + "\n", "wrong induction hypothesis index", typing=True)
 
+    # The same data-only interpretation contains a nullary token and
+    # a ternary family. The child rotates all three index positions.
+    source.write_text("%data token : type where seed : token. wrap : token -o token. %end. "
+                      "%data tri : nat -> nat -> nat -> type where start : token -o tri 0 1 2. "
+                      "turn : pi (0 i j k : nat). tri k i j -o tri i j k. %end. "
+                      "%synth use : pi (0 i j k : nat). tri i j k -o tri i j k.")
+    prove(source, "use = i j k x => tri_ind (u v w b => tri u v w) {i} {j} {k} x "
+          "<t => start (token_ind (s => token) t <seed,c h => wrap h>),"
+          "i j k child ih => turn i j k ih>.", "nested-induction")
+
+    # The motive captures m and reverses its own arguments. Swapping
+    # just the two instantiations changes the demanded fibers, with
+    # exactly the same usage equations and a valid graph spine.
+    source.write_text("p : nat -> nat -> nat -> type. mark : pi (0 m : nat). p m 1 0. "
+                      "%data point : nat -> nat -> type where origin : point 0 1. %end. "
+                      "%synth use : pi (0 m a b : nat). point a b -o p m b a.")
+    prove(source, "use = m a b x => point_caseDep (i j s => p m j i) {a} {b} x (mark m).",
+          "reverse-indices")
+    header, *nodes = dag.read_text().splitlines()
+    op = next(i for i, row in enumerate(nodes) if row.startswith("const point_caseDep "))
+    fn = next(i for i, row in enumerate(nodes) if row.startswith(f"app {op} "))
+    a, b = nodes.index("var 2"), nodes.index("var 1")
+    first = nodes.index(f"app {fn} {a}")
+    second = nodes.index(f"app {first} {b}")
+    nodes[first], nodes[second] = f"app {fn} {b}", f"app {first} {a}"
+    refute("\n".join([header, *nodes]) + "\n", "reversed case indices", typing=True)
+
     # The motive captures f, x and m. Each must shift under the
     # remaining family, type and natural binders. Both uses of i become k.
     source.write_text("grid : type -> nat -> type. "

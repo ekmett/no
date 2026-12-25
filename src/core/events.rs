@@ -1,5 +1,5 @@
 //! Fixed-width derivations for a mixed telescope of objects, types,
-//! natural indices and unary motives.
+//! natural indices and erased motives.
 //! The checked source supplies the goal and the types of constants. The DAG
 //! supplies syntax only. No LF proof-term checker runs to justify an event.
 //!
@@ -85,7 +85,7 @@ enum Role {
     Motive,
     // Only a generated eliminator can erase its subject in motive
     // applications and its own direct recursive fields in an algebra.
-    CaseMotive(Id),
+    CaseMotive { family: Id, arity: usize },
 }
 
 // A simultaneous map between two telescopes. Keep crosses a binder
@@ -150,13 +150,15 @@ impl<'a> Machine<'a> {
         // expanded shape before subsequent substitutions traverse it.
         let shape = match r.rule {
             "atom" | "tvar" | "nlit" | "nvar" => (1, 1),
-            "all" | "npi" | "mall" | "mref" => {
-                let child = if r.rule == "mref" { r.right } else { r.left };
-                let (n, d) = self.sizes[child];
+            "all" | "npi" | "mall" => {
+                let (n, d) = self.sizes[r.left];
                 (n + 1, d + 1)
             }
-            "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" => {
-                let (n, d) = self.sizes[r.left];
+            "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" | "mref" => {
+                // A motive's left field is its rank. The preceding
+                // argument spine, if any, occupies the type field.
+                let prior = if r.rule == "mref" { r.ty } else { r.left };
+                let (n, d) = self.sizes[prior];
                 let (m, e) = self.sizes[r.right];
                 if r.rule == "sum" {
                     (n + m + 4, d.max(e) + 3)
@@ -235,12 +237,19 @@ impl<'a> Machine<'a> {
             return Ok(a == b);
         }
         let (a, b) = (self.rows[x], self.rows[y]);
-        if a.rule != b.rule || a.ty != b.ty || a.code != b.code {
+        if a.rule != b.rule || a.code != b.code {
+            return Ok(false);
+        }
+        if a.rule == "mref" {
+            return Ok(a.left == b.left
+                && self.equal(a.ty, b.ty)?
+                && self.equal(a.right, b.right)?);
+        }
+        if a.ty != b.ty {
             return Ok(false);
         }
         match a.rule {
-            "all" | "npi" | "mall" => self.equal(a.left, b.left),
-            "mref" => Ok(a.left == b.left && self.equal(a.right, b.right)?),
+            "all" | "npi" | "mall" => Ok(a.right == b.right && self.equal(a.left, b.left)?),
             "arrow" | "with" | "sum" | "fiber" | "nadd" | "nmul" => {
                 Ok(self.equal(a.left, b.left)? && self.equal(a.right, b.right)?)
             }
@@ -323,8 +332,8 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    // Bound motives take exactly one natural. An opaque global family
-    // supplies its own parameter kinds. Both must be fully applied.
+    // Ordinary motives take one natural. A projected eliminator's
+    // checked telescope supplies the indices before its erased subject.
     fn family(&mut self, mut id: Id, scope: &mut Vec<Role>) -> Result<usize, String> {
         let mut args = Vec::new();
         while let Node::App(f, x) = self.k.node(id) {
@@ -336,16 +345,27 @@ impl<'a> Machine<'a> {
             let (role, inner) = lookup(scope, i)?;
             // The spine was collected right to left. Only applications
             // from the generated signature may drop the subject.
-            let arg = match (role, args.as_slice()) {
-                (Role::Motive, [arg]) | (Role::CaseMotive(_), [_, arg]) => *arg,
-                _ => return Err("expected a unary motive application".into()),
+            let indices = match (role, args.as_slice()) {
+                (Role::Motive, single @ [_]) => single,
+                (Role::CaseMotive { arity, .. }, [_, rest @ ..]) if rest.len() == *arity => rest,
+                _ => return Err("expected a saturated motive application".into()),
             };
             let rank = inner
                 .iter()
-                .filter(|r| matches!(r, Role::Motive | Role::CaseMotive(_)))
+                .filter(|r| matches!(r, Role::Motive | Role::CaseMotive { .. }))
                 .count();
-            let index = self.natural(arg, scope)?;
-            return self.share(Row::type_node("mref", rank, index));
+            if indices.is_empty() {
+                return self.share(Row::type_node("mref", rank, 0));
+            }
+            let mut prior = 0;
+            for &argument in indices.iter().rev() {
+                let index = self.natural(argument, scope)?;
+                prior = self.share(Row {
+                    ty: prior,
+                    ..Row::type_node("mref", rank, index)
+                })?;
+            }
+            return Ok(prior);
         }
         if self.k.rigid_head(id) != Some(id) {
             return Err("expected an opaque family".into());
@@ -391,7 +411,7 @@ impl<'a> Machine<'a> {
         let result = self.reify_type(id, scope)?;
         // A generated algebra may contain erased children. Do not let
         // its privileged reading license the same syntax in user types.
-        if !matches!(scope.first(), Some(Role::CaseMotive(_))) && self.k.fixed_under(id, 0) {
+        if !matches!(scope.first(), Some(Role::CaseMotive { .. })) && self.k.fixed_under(id, 0) {
             self.types.insert(id, result);
         }
         Ok(result)
@@ -428,8 +448,9 @@ impl<'a> Machine<'a> {
                     _ => {
                         if q == Qty::Zero
                             && !matches!(
-                                (scope.first(), self.k.node(a), visibility),
-                                (Some(Role::CaseMotive(f)), Node::App(g, _), Binder::Named(_)) if *f == g
+                                (scope.first(), visibility),
+                                (Some(Role::CaseMotive { family, .. }), Binder::Named(_))
+                                    if self.k.rigid_head(a) == Some(*family)
                             )
                         {
                             return Err("unsupported erased object binder".into());
@@ -442,7 +463,7 @@ impl<'a> Machine<'a> {
                 scope.pop();
                 match role {
                     Role::Type => Row::type_node("all", body, 0),
-                    Role::Motive | Role::CaseMotive(_) => Row::type_node("mall", body, 0),
+                    Role::Motive | Role::CaseMotive { .. } => Row::type_node("mall", body, 0),
                     Role::Natural => Self::pi(grade(q), body),
                     Role::Object => Row {
                         ty: grade(q),
@@ -493,15 +514,24 @@ impl<'a> Machine<'a> {
                 Change::Keep if r.left == 0 => break,
                 Change::Remove(arg) if r.left == 0 => {
                     let arg = arg.ok_or("application requires a natural index")?;
+                    // Removed binders are simultaneous arguments. Only
+                    // those present in the target shift this replacement.
                     let mut lift: Changes = changes[pos + 1..]
                         .iter()
+                        .filter(|(_, change)| !matches!(change, Change::Remove(_)))
                         .map(|&(s, _)| (s, Change::Insert))
                         .collect();
                     if role == Role::Motive {
-                        // The supplied lambda's index is innermost. Its
-                        // occurrence argument is already under the crossed
-                        // binders. Lift only the lambda's free variables.
-                        lift.push((Role::Natural, Change::Remove(Some(r.right))));
+                        // The head of the chain is the innermost natural.
+                        // Install all arguments simultaneously in binder
+                        // order, lifting only the motive's free variables.
+                        let start = lift.len();
+                        let mut head = r;
+                        while head.right != 0 {
+                            lift.push((Role::Natural, Change::Remove(Some(head.right))));
+                            head = self.rows[head.ty];
+                        }
+                        lift[start..].reverse();
                     }
                     return self.change(arg, &mut lift);
                 }
@@ -514,6 +544,7 @@ impl<'a> Machine<'a> {
         }
         r.left += crossed;
         if role == Role::Motive {
+            r.ty = self.change(r.ty, changes)?;
             r.right = self.change(r.right, changes)?;
         }
         self.share(r)
@@ -662,21 +693,28 @@ impl<'a> Machine<'a> {
     // fixes its original type. Project just the motive, keeping every
     // constructor field and the actual index at each method result
     // or induction hypothesis. The generated type supplies all grades.
-    fn index_case(&mut self, id: Id) -> Result<usize, String> {
-        let Node::Pi(Qty::Zero, motive, body, _) = self.k.node(self.k.constant_type(id)) else {
+    fn index_case(&mut self, id: Id) -> Result<(usize, usize), String> {
+        let Node::Pi(Qty::Zero, mut motive, body, _) = self.k.node(self.k.constant_type(id)) else {
             return Err("expected a generated case motive".into());
         };
-        let Node::Pi(Qty::Zero, NAT, rest, _) = self.k.node(motive) else {
-            return Err("case motive requires a natural index".into());
+        let mut arity = 0;
+        while let Node::Pi(Qty::Zero, NAT, rest, _) = self.k.node(motive) {
+            self.k.tick()?;
+            arity += 1;
+            motive = rest;
+        }
+        let Node::Pi(Qty::Zero, subject, TYPE, _) = self.k.node(motive) else {
+            return Err("case motive requires natural indices".into());
         };
-        let Node::Pi(Qty::Zero, subject, TYPE, _) = self.k.node(rest) else {
-            return Err("case motive requires just one natural index".into());
-        };
-        let Node::App(family, _) = self.k.node(subject) else {
-            return Err("expected an indexed subject".into());
-        };
-        let ty = self.read_type(body, &mut vec![Role::CaseMotive(family)])?;
-        self.share(Row::type_node("mall", ty, 0))
+        let family = self
+            .k
+            .rigid_head(subject)
+            .ok_or("expected a data subject")?;
+        let ty = self.read_type(body, &mut vec![Role::CaseMotive { family, arity }])?;
+        // Zero means the ordinary unary telescope. Other arities are
+        // explicit, encoded as n+1 so the empty telescope has a code.
+        let count = if arity == 1 { 0 } else { arity + 1 };
+        Ok((self.share(Row::type_node("mall", ty, count))?, arity))
     }
 
     fn is_index_case(&self, id: Id) -> bool {
@@ -685,25 +723,27 @@ impl<'a> Machine<'a> {
             .is_some_and(|t| t.index_cases.contains(&id))
     }
 
-    fn motive(&mut self, id: Id, indexed_case: bool) -> Result<usize, String> {
-        self.k.tick()?;
-        let Node::Lam(_, body) = self.k.node(id) else {
-            return Err("expected a natural-indexed type abstraction".into());
-        };
+    fn motive(&mut self, mut id: Id, case_arity: Option<usize>) -> Result<usize, String> {
         let mut scope = self.scope();
-        scope.push(Role::Natural);
-        if indexed_case {
+        for _ in 0..case_arity.unwrap_or(1) {
             self.k.tick()?;
-            let Node::Lam(_, result) = self.k.node(body) else {
-                return Err("case motive requires an index and a subject".into());
+            let Node::Lam(_, body) = self.k.node(id) else {
+                return Err("expected a natural-indexed type abstraction".into());
+            };
+            scope.push(Role::Natural);
+            id = body;
+        }
+        if case_arity.is_some() {
+            self.k.tick()?;
+            let Node::Lam(_, body) = self.k.node(id) else {
+                return Err("case motive requires a subject".into());
             };
             // Preserve the lexical position of the subject. No object
             // can be read as a type, natural index or motive.
             scope.push(Role::Object);
-            self.read_type(result, &mut scope)
-        } else {
-            self.read_type(body, &mut scope)
+            id = body;
         }
+        self.read_type(id, &mut scope)
     }
 
     fn term(&mut self, id: Id, want: Option<usize>) -> Result<usize, String> {
@@ -782,26 +822,26 @@ impl<'a> Machine<'a> {
             Node::App(f, x) => {
                 // The projected head is available only as the direct
                 // function of its motive application, never as a value.
-                let case = self.is_index_case(f);
-                let left = if case {
+                let (left, case_arity) = if self.is_index_case(f) {
                     self.k.tick()?;
-                    let ty = self.index_case(f)?;
-                    self.step(Row {
+                    let (ty, arity) = self.index_case(f)?;
+                    let head = self.step(Row {
                         rule: "const",
                         code: self.code(f)?,
                         env,
                         ty,
                         ..Row::default()
-                    })?
+                    })?;
+                    (head, Some(arity))
                 } else {
-                    self.term(f, None)?
+                    (self.term(f, None)?, None)
                 };
                 let arrow = self.rows[self.rows[left].ty];
                 if matches!(arrow.rule, "all" | "mall") {
                     let (rule, role, right) = if arrow.rule == "all" {
                         ("inst", Role::Type, self.ty(x)?)
                     } else {
-                        ("minst", Role::Motive, self.motive(x, case)?)
+                        ("minst", Role::Motive, self.motive(x, case_arity)?)
                     };
                     let result =
                         self.change(arrow.left, &mut vec![(role, Change::Remove(Some(right)))])?;

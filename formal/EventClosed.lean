@@ -48,6 +48,15 @@ private theorem ix_fixed {ks x y ν} (ok : readIx ks x = some y)
     obtain ⟨_,left,_,right,rfl⟩ := ok
     simp only [replace,hx left,hy right]
 
+private theorem ixs_fixed {ks xs ys ν} (ok : List.mapM (readIx ks) xs = some ys)
+    (h : Fixes ks .index ν) : ys.map (replace (Ix.var ∘ ν)) = ys := by
+  induction xs generalizing ys with
+  | nil => cases ok; rfl
+  | cons x xs ih =>
+    simp [List.mapM_cons,Option.bind_eq_some_iff] at ok
+    obtain ⟨_,left,_,right,rfl⟩ := ok
+    simp only [List.map_cons,ix_fixed left h,ih right]
+
 -- Family arguments are read in reverse order. The pending suffix must
 -- already be invariant under the same three renamings as the head.
 private theorem resolve_fixed {ks f xs a ν τ κ} (ok : resolve ks f xs = some a)
@@ -71,15 +80,15 @@ private theorem resolve_fixed {ks f xs a ν τ κ} (ok : resolve ks f xs = some 
   | motive i x =>
     cases xs <;> simp [resolve,guard,Option.bind_eq_some_iff] at ok
     obtain ⟨hit,_,rx,rfl⟩ := ok
-    simp only [renAll,scope.mot i hit,ix_fixed rx scope.idx]
+    simp only [renAll,scope.mot i hit,ixs_fixed rx scope.idx]
   | all _ f ih =>
     cases xs <;> simp [resolve,Option.bind_eq_some_iff] at ok
     obtain ⟨_,rb,rfl⟩ := ok
     exact congrArg Ty.allTy (ih rb (scope.push .typeVar) rfl)
-  | allMotive _ f ih =>
+  | allMotive _ k f ih =>
     cases xs <;> simp [resolve,Option.bind_eq_some_iff] at ok
     obtain ⟨_,rb,rfl⟩ := ok
-    exact congrArg Ty.allMotive (ih rb (scope.push .motive) rfl)
+    exact congrArg (Ty.allMotive k) (ih rb (scope.push .motive) rfl)
   | implicitNat f ih =>
     cases xs <;> simp [resolve,Option.bind_eq_some_iff] at ok
     obtain ⟨_,rb,rfl⟩ := ok
@@ -157,15 +166,13 @@ private theorem read_scoped {ks f a} (ok : readTy ks f = some a) : within ks a :
 
 -- The subject binder occupies a graph position but introduces no
 -- variable into any of the three namespaces of the motive body.
-private theorem motive_scoped {g ks i k p} (ok : motiveArg g ks i k = some p) :
-    within (.index :: ks) p := by
+private theorem motive_scoped {g ks i j k p} (ok : motiveArg g ks i j k = some p) :
+    p.fitsIn (ks.count .motive) (ks.count .typeVar) (ks.count .index + k) := by
   obtain ⟨_,_,body⟩ := motiveArg_iff.mp ok
-  split at body
-  · obtain ⟨_,_,ty⟩ := body
-    obtain ⟨_,_,read⟩ := Option.bind_eq_some_iff.mp ty
-    simpa [within,List.count_cons] using read_scoped read
-  · obtain ⟨_,_,read⟩ := Option.bind_eq_some_iff.mp body
-    exact read_scoped read
+  obtain ⟨_,_,read⟩ := Option.bind_eq_some_iff.mp body
+  have hp := read_scoped read
+  cases h : g.dependent i <;>
+    simpa [h,within,List.count_append,List.count_replicate,Nat.add_comm] using hp
 
 private theorem arg_scoped {g ks k x} (ok : argument g ks k = some x) : x.fits (ks.count .index) := by
   simp [argument,guard,Option.bind_eq_some_iff] at ok
@@ -201,7 +208,7 @@ mutual
   private theorem rebind_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (rebind a).fitsIn m u n := by
     cases a with
     | family k xs => exact argsRebind_fits h
-    | pi _ b | allTy b | allMotive b | neg b => exact rebind_fits (a:=b) h
+    | pi _ b | allTy b | allMotive _ b | neg b => exact rebind_fits (a:=b) h
     | arr q a b =>
       obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp h
       exact arrow_fits q (rebind_fits (a:=a) l) (rebind_fits (a:=b) r)
@@ -243,20 +250,71 @@ private theorem typeFits {b t : Ty} {a m u n} (ok : specializeTy b a = some t)
   rw [(ty_scope ..).mp body] at eq
   exact (ty_scope ..).mpr eq.symm
 
-private theorem motiveFits {b t : Ty} {p m u n} (ok : specializeMotive b p = some t)
-    (body : b.fitsIn (m+1) u n) (arg : p.fitsIn m u (n+1)) : t.fitsIn m u n := by
-  simp [specializeMotive,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,rfl⟩ := ok
-  apply rebind_fits
-  let π := Core.cons p (fun i => Ty.motive i (.var 0))
-  have eq := motives_square (π:=π) (π':=π) (ν:=raise n) (μ:=raise u)
+-- A checked binder only observes its replacement at the declared arity.
+-- The other slots are unconstrained and must therefore agree everywhere.
+private def Agree (π π' : MotiveSub) (i k : Nat) :=
+  ∀ j l, (j = i → l = k) → π j l = π' j l
+
+mutual
+  private theorem motives_congr_at {a : Ty} {π π' i k}
+      (ok : a.arityOk i k) (same : Agree π π' i k) : motives π a = motives π' a := by
+    cases a with
+    | motive j xs =>
+      exact congrArg (fun t => instMany t xs) (same j _ (of_decide_eq_true ok))
+    | family p xs => exact congrArg (Ty.family p) (args_congr_at ok same)
+    | pi q b =>
+      apply congrArg (Ty.pi q)
+      exact motives_congr_at (a:=b) ok (fun j l hit => congrArg (liftFree l) (same j l hit))
+    | allTy b =>
+      apply congrArg Ty.allTy
+      exact motives_congr_at (a:=b) ok (fun j l hit => congrArg weakenTy (same j l hit))
+    | allMotive arity b =>
+      apply congrArg (Ty.allMotive arity)
+      apply motives_congr_at (a:=b) (i:=i+1) (k:=k) ok
+      rintro (_|j) l hit
+      · rfl
+      · exact congrArg weakenMotive (same j l fun e => hit (congrArg Nat.succ e))
+    | arr _ a b | both a b =>
+      obtain ⟨left,right⟩ := Bool.and_eq_true_iff.mp ok
+      simp only [motives,motives_congr_at (a:=a) left same,motives_congr_at (a:=b) right same]
+    | neg a => exact congrArg Ty.neg (motives_congr_at (a:=a) ok same)
+    | _ => rfl
+  termination_by structural a
+  private theorem args_congr_at {xs : Args} {π π' i k}
+      (ok : xs.arityOk i k) (same : Agree π π' i k) : xs.motives π = xs.motives π' := by
+    cases xs with
+    | nil => rfl
+    | nat _ xs => exact congrArg (Args.nat _) (args_congr_at (xs:=xs) ok same)
+    | ty a xs =>
+      obtain ⟨left,right⟩ := Bool.and_eq_true_iff.mp ok
+      simp only [Args.motives,motives_congr_at (a:=a) left same,args_congr_at (xs:=xs) right same]
+  termination_by structural xs
+end
+
+private theorem instMotive_fits {b p : Ty} {m u n k} (ok : b.arityOk 0 k)
+    (body : b.fitsIn (m+1) u n) (arg : p.fitsIn m u (n+k)) :
+    (instMotive b p).fitsIn m u n := by
+  let π := Core.cons (fun _ : Nat => p) motiveId
+  let π' := Core.cons (fun l => renAll (liftMany l (raise n)) (raise u) (raise m) p) motiveId
+  have eq := motives_square (π:=π) (π':=π') (ν:=raise n) (μ:=raise u)
     (κ:=raise (m+1)) (κ':=raise m) (by
-      intro i
+      intro i l
       cases i with
-      | zero => exact ((ty_scope ..).mp arg).symm
-      | succ i => rfl) b
+      | zero => rfl
+      | succ i => simp only [raise,Core.liftIndex,Core.cons,motiveId,renAll,boundIndices_rename,π,π']) b
   rw [(ty_scope ..).mp body] at eq
-  exact (ty_scope ..).mpr eq.symm
+  apply (ty_scope ..).mpr
+  exact eq.symm.trans (motives_congr_at ok (by
+    rintro (_|j) l hit
+    · rw [hit rfl]
+      simpa only [raise_add] using (ty_scope ..).mp arg
+    · rfl))
+
+private theorem motiveFits {b t : Ty} {p m u n k} (ok : specializeMotive k b p = some t)
+    (body : b.fitsIn (m+1) u n) (arg : p.fitsIn m u (n+k)) : t.fitsIn m u n := by
+  simp [specializeMotive,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨arity,_⟩,_,rfl⟩ := ok
+  exact rebind_fits (instMotive_fits arity body arg)
 
 private theorem strengthened {b t : Ty} {m u n} (ok : strengthen? b = some t)
     (body : b.fitsIn m u (n+1)) : t.fitsIn m u n := by
@@ -337,14 +395,13 @@ private theorem annotate_fits {g fuel ks Γ i want out} (ok : annotate g fuel ks
         cases ret
         have xt := (ih arg ctx ha).2
         exact ⟨hb,Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨normal_fits ha,ft⟩,xt⟩⟩
-      · rename_i b h
+      · rename_i arity b h
         rw [h] at body
         split at next <;> try contradiction
         rename_i p read
         obtain ⟨_,spec,ret⟩ := Option.bind_eq_some_iff.mp next
         cases ret
         have fits := motive_scoped read
-        simp only [within,List.count_cons] at fits
         simp [within,Ty.fitsIn] at body
         exact ⟨motiveFits spec body fits,Bool.and_eq_true_iff.mpr
           ⟨Bool.and_eq_true_iff.mpr ⟨normal_fits body,fits⟩,ft⟩⟩

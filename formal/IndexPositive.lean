@@ -11,8 +11,9 @@ open Kernel (Grade)
 
 mutual
   def Free (k : Nat) : Ty → Prop
-    | .family j xs => j ≠ k ∧ FreeArgs k xs
-    | .pi _ b | .allTy b | .allMotive b | .neg b => Free k b
+    | .base a => a = .nat ∨ ∃ i, a = .atom i ∧ 3*i ≠ k
+    | .family j xs => 3*j+1 ≠ k ∧ FreeArgs k xs
+    | .pi _ b | .allTy b | .allMotive _ b | .neg b => Free k b
     | .arr _ a b | .both a b => Free k a ∧ Free k b
     | _ => True
   def FreeArgs (k : Nat) : Args → Prop
@@ -22,16 +23,20 @@ mutual
 end
 
 -- The mixed raw signature uses disjoint keys for atoms, families and objects.
-private def key (k : Nat) := 3*k+1
+-- Keep the argument telescope empty for a nullary data declaration,
+-- whose mixed reader representation is a base atom.
+inductive At (k : Nat) : Ty → Args → Prop where
+  | atom {i} : 3*i = k → At k (.base (.atom i)) .nil
+  | family {i xs} : 3*i+1 = k → At k (.family i xs) xs
 
 variable {k : Nat} {ks : Roles} {f : Form} {xs : Args} {a : Ty}
 
 private theorem free_read (hit : resolve ks f xs = some a) (n : Nat)
-    (absent : Ref.global (key k) ∉ refs n f.dataRaw) (tail : FreeArgs k xs) : Free k a := by
+    (absent : Ref.global k ∉ refs n f.dataRaw) (tail : FreeArgs k xs) : Free k a := by
   induction f generalizing n ks xs a with
   | head p =>
     cases hit
-    exact ⟨fun eq => absent (by subst p; simp [key,Form.dataRaw,refs]),tail⟩
+    exact ⟨fun eq => absent (by simp [Form.dataRaw,refs,eq]),tail⟩
   | natArg f x ih =>
     obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp hit
     exact ih rest n (fun h => absent (List.mem_append_left _ h)) tail
@@ -41,7 +46,11 @@ private theorem free_read (hit : resolve ks f xs = some a) (n : Nat)
       ⟨arg read n (fun h => absent (List.mem_append_right _ h)) trivial,tail⟩
   | atom i =>
     cases xs <;> simp [resolve] at hit
-    subst a; cases i <;> trivial
+    subst a
+    cases i with
+    | zero => exact .inl rfl
+    | succ j =>
+      exact .inr ⟨j+1,rfl,fun eq => absent (by simp [Form.dataRaw,refs,eq])⟩
   | bound =>
     cases xs <;> simp [resolve,guard,Option.bind_eq_some_iff] at hit
     obtain ⟨_,rfl⟩ := hit
@@ -50,7 +59,7 @@ private theorem free_read (hit : resolve ks f xs = some a) (n : Nat)
     cases xs <;> simp [resolve,guard,Option.bind_eq_some_iff] at hit
     obtain ⟨_,_,_,rfl⟩ := hit
     trivial
-  | all _ _ ih | allMotive _ _ ih | implicitNat _ ih =>
+  | all _ _ ih | allMotive _ _ _ ih | implicitNat _ ih =>
     cases xs <;> simp [resolve,Option.bind_eq_some_iff] at hit
     obtain ⟨_,read,rfl⟩ := hit
     rw [Free]
@@ -80,18 +89,32 @@ private theorem free_read (hit : resolve ks f xs = some a) (n : Nat)
     exact ih read n absent trivial
 
 private def Direct (k : Nat) (x : Raw) :=
-  (spine x).1 = .atom (key k) ∧ ∀ z ∈ (spine x).2, Ref.global (key k) ∉ refs 0 z
+  (spine x).1 = .atom k ∧ ∀ z ∈ (spine x).2, Ref.global k ∉ refs 0 z
+
+theorem head_at (key : f.dataRaw = .atom k) (hit : resolve ks f xs = some a) :
+    At k a xs := by
+  cases f with
+  | head p => cases hit; exact .family (Raw.atom.inj key)
+  | atom i =>
+    cases xs <;> simp [resolve] at hit
+    subst a
+    cases i with
+    | zero => contradiction
+    | succ => exact .atom (Raw.atom.inj key)
+  | motive i ys =>
+    have eq := congrArg (fun x => (spine x).1) key
+    simp [Form.dataRaw,spine_apps,spine] at eq
+  | _ => contradiction
 
 private theorem direct_read (hit : resolve ks f xs = some a)
     (head : Direct k f.dataRaw) (tail : FreeArgs k xs) :
-    ∃ ys, a = .family k ys ∧ FreeArgs k ys := by
+    ∃ ys, At k a ys ∧ FreeArgs k ys := by
   induction f generalizing xs a with
-  | head p =>
-    cases hit
-    simp [Direct,Form.dataRaw,spine,key] at head
-    obtain rfl : p = k := by omega
-    exact ⟨xs,rfl,tail⟩
-  | atom j => cases j <;> simp [Direct,Form.dataRaw,spine,key] at head; omega
+  | head p => exact ⟨_,head_at (f:=.head p) head.1 hit,tail⟩
+  | atom j =>
+    cases j with
+    | zero => exact False.elim (by simp [Direct,Form.dataRaw,spine] at head)
+    | succ j => exact ⟨_,head_at (f:=.atom (j+1)) head.1 hit,tail⟩
   | natArg f x ih =>
     obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp hit
     exact ih rest ⟨head.1,fun z mem => head.2 z (List.mem_append_left _ mem)⟩ tail
@@ -99,18 +122,19 @@ private theorem direct_read (hit : resolve ks f xs = some a)
     obtain ⟨_,read,rest⟩ := Option.bind_eq_some_iff.mp hit
     exact ih rest ⟨head.1,fun z mem => head.2 z (List.mem_append_left _ mem)⟩
       ⟨free_read read 0 (head.2 x.dataRaw (List.mem_append_right _ (by simp))) trivial,tail⟩
+  | motive => simp [Direct,Form.dataRaw,spine_apps,spine] at head
   | _ => simp [Direct,Form.dataRaw,spine] at head
 
 private def Good (k : Nat) (t : Raw) :=
   Direct k (telescope t).2 ∧ ∀ b ∈ (telescope t).1,
-    Ref.global (key k) ∉ refs 0 b.2 ∨ Direct k b.2
+    Ref.global k ∉ refs 0 b.2 ∨ Direct k b.2
 
-private theorem direct_of_saturated {n d t} (ok : Saturated (key k) n d t) : Direct k t := by
+private theorem direct_of_saturated {n d t} (ok : Saturated k n d t) : Direct k t := by
   obtain ⟨xs,rfl,_,clear⟩ := ok
   simp only [Direct,spine_apps,spine,List.nil_append]
   exact ⟨trivial,fun x mem => (clear x mem).1⟩
 
-private theorem of_ctor {n t} (ok : ctorOK (key k) n t = true) : Good k t := by
+private theorem of_ctor {n t} (ok : ctorOK k n t = true) : Good k t := by
   obtain ⟨result,fields⟩ := direct_only ok
   refine ⟨direct_of_saturated result,?_⟩
   intro b hb
@@ -124,17 +148,17 @@ private theorem Good.rest {q a b} (ok : Good k (.pi q a b)) : Good k b :=
 -- A semantic premise may depend on a recursive fiber only directly.
 -- The arity is that of the declared product, before specialization.
 inductive Positive (k : Nat) : Nat → Ty → Prop where
-  | result {ys} : FreeArgs k ys → Positive k 0 (.family k ys)
+  | result {t ys} : At k t ys → FreeArgs k ys → Positive k 0 t
   | ty : Positive k n b → Positive k (n+1) (.allTy b)
-  | motive : Positive k n b → Positive k (n+1) (.allMotive b)
+  | motive : Positive k n b → Positive k (n+1) (.allMotive arity b)
   | nat : Positive k n b → Positive k (n+1) (.pi q b)
-  | field {dom} : (Free k dom ∨ ∃ ys, dom = .family k ys ∧ FreeArgs k ys) →
+  | field {dom} : (Free k dom ∨ ∃ ys, At k dom ys ∧ FreeArgs k ys) →
       Positive k n b → Positive k (n+1) (.arr q dom b)
 
 private theorem resolve_positive (ok : Good k f.dataRaw) (hit : resolve ks f .nil = some a) :
     Positive k (telescope f.dataRaw).1.length a := by
   induction f generalizing ks a with
-  | all _ _ ih | allMotive _ _ ih | implicitNat _ ih =>
+  | all _ _ ih | allMotive _ _ _ ih | implicitNat _ ih =>
     simp [resolve,Option.bind_eq_some_iff] at hit
     obtain ⟨_,read,rfl⟩ := hit
     first
@@ -153,57 +177,48 @@ private theorem resolve_positive (ok : Good k f.dataRaw) (hit : resolve ks f .ni
       exact poss.imp (fun absent => free_read arg 0 absent trivial)
         (fun direct => direct_read arg direct trivial)
   | atom i =>
-    cases i <;> simp [Good,Direct,Form.dataRaw,telescope,spine,key] at ok
-    omega
+    cases i <;> obtain ⟨_,whereAt,tail⟩ := direct_read hit ok.1 trivial <;> exact .result whereAt tail
+  | motive i xs =>
+    have bad := ok.1.1
+    simp [Form.dataRaw,telescope_apps (h:=Raw.var i) rfl,spine_apps,spine] at bad
   | _ =>
-    obtain ⟨_,rfl,tail⟩ := direct_read hit ok.1 trivial
-    exact .result tail
+    obtain ⟨_,whereAt,tail⟩ := direct_read hit ok.1 trivial
+    exact .result whereAt tail
 
 variable {d old : DataBlock} {i : Nat} {name : String}
 
-theorem family_id (h : d.head = .head k) : d.family.id = 3*k+1 := by
-  have e := d.checkedCase.1
-  rw [h,Form.dataRaw] at e
-  exact (Raw.atom.inj e).symm
-
-theorem positive (head : d.head = .head k) (slot : d.ctors[i]? = some (name,f))
-    (read : readTy [] f = some a) : Positive k (telescope f.dataRaw).1.length a := by
-  have ok := (d.constructorAt slot).2
-  rw [family_id head] at ok
+theorem positive (slot : d.ctors[i]? = some (name,f))
+    (read : readTy [] f = some a) : Positive d.family.id (telescope f.dataRaw).1.length a := by
   simp [readTy,guard,Option.bind_eq_some_iff] at read
-  exact resolve_positive (of_ctor ok) read.2.1
+  exact resolve_positive (of_ctor (d.constructorAt slot).2) read.2.1
 
--- A directed computation of the open signature can change its forms.
--- If the resulting constructor resolves, its semantic premises remain
--- positive. This does not equate the two interpretations.
+-- Directed computation preserves the constructor criterion. Whenever
+-- the resulting form resolves, its semantic premises remain positive.
 theorem positive_forward {os earlier later f'}
-    (hist : History os (earlier ++ d::later)) (head : d.head = .head k)
+    (hist : History os (earlier ++ d::later))
     (slot : d.ctors[i]? = some (name,f))
     (red : Forward (prior earlier d) f.dataRaw f'.dataRaw)
     (read : readTy [] f' = some a) :
-    Positive k (telescope f'.dataRaw).1.length a := by
+    Positive d.family.id (telescope f'.dataRaw).1.length a := by
   have ok := (hist.forward slot .refl red).2.2.1
-  rw [family_id head] at ok
   simp [readTy,guard,Option.bind_eq_some_iff] at read
   exact resolve_positive (of_ctor ok) read.2.1
 
 -- An earlier constructor may refer to many other families. Ordering
 -- excludes precisely the newly installed key, even in nested arguments.
 theorem prior_free {os earlier later} (hist : History os (earlier ++ d::later))
-    (head : d.head = .head k) (mem : old ∈ earlier) (slot : old.ctors[i]? = some (name,f))
-    (read : readTy [] f = some a) : Free k a := by
+    (mem : old ∈ earlier) (slot : old.ctors[i]? = some (name,f))
+    (read : readTy [] f = some a) : Free d.family.id a := by
   obtain ⟨lt,all⟩ := hist.ordered.eliminator (hist.prior_case mem)
   have e := (all _ (List.mem_of_getElem? (old.constructorAt slot).1)).1.fresh lt
-  rw [family_id head] at e
   simp [readTy,guard,Option.bind_eq_some_iff] at read
   exact free_read read.2.1 0 e trivial
 
-theorem distinct {os earlier later j} (hist : History os (earlier ++ d::later))
-    (head : d.head = .head k) (mem : old ∈ earlier) (oldHead : old.head = .head j) : j ≠ k := by
-  intro eq
+theorem distinct {os earlier later} (hist : History os (earlier ++ d::later)) (mem : old ∈ earlier) :
+    old.family.id ≠ d.family.id := by
+  intro same
   have neq := ((List.pairwise_append.mp hist.order).2.2 old mem d (by simp)).2
-  have same : d.family.id = old.family.id := by rw [family_id head,family_id oldHead,eq]
-  exact neq (same.symm ▸ List.mem_cons_self)
+  exact neq (same ▸ List.mem_cons_self)
 
 #print axioms positive
 #print axioms positive_forward

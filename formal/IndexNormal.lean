@@ -33,7 +33,11 @@ mutual
     | base => rfl
     | tvar i => exact ht i
     | family p xs => exact congrArg (Ty.family p) (args_mixed_square hx ht xs)
-    | lt | ne | motive => simp only [mixed,renAll,replace_square hx]
+    | lt | ne => simp only [mixed,renAll,replace_square hx]
+    | motive =>
+      simp only [mixed,renAll,List.map_map]
+      apply congrArg (Ty.motive _)
+      exact List.map_congr_left fun x _ => replace_square hx x
     | pi q b =>
       apply congrArg (Ty.pi q)
       apply mixed_square (lifted hx)
@@ -49,8 +53,8 @@ mutual
       | succ i =>
         simp only [Core.liftIndex,Core.cons,Function.comp_apply,ht,weakenTy,ren,renAll_comp]
         rfl
-    | allMotive b =>
-      apply congrArg Ty.allMotive
+    | allMotive k b =>
+      apply congrArg (Ty.allMotive k)
       apply mixed_square hx
       intro i
       simp only [Function.comp_apply,ht,weakenMotive,renAll_comp]
@@ -95,46 +99,41 @@ theorem inst_rename (ν μ κ b x) :
   instMany_rename ν μ κ b [x]
 
 mutual
-  theorem motives_square {π π' : Nat → Ty} {ν μ κ κ' : Nat → Nat}
-      (h : ∀ i, π' (κ i) = renAll (Core.liftIndex ν) μ κ' (π i)) (a : Ty) :
+  theorem motives_square {π π' : MotiveSub} {ν μ κ κ' : Nat → Nat}
+      (h : ∀ i n, π' (κ i) n = renAll (liftMany n ν) μ κ' (π i n)) (a : Ty) :
       motives π' (renAll ν μ κ a) = renAll ν μ κ' (motives π a) := by
     cases a with
     | base | tvar | lt | ne => rfl
-    | motive i x => rw [renAll,motives,motives,h,inst_rename]
+    | motive i xs => rw [renAll,motives,motives,List.length_map,h,instMany_rename]
     | family p xs => exact congrArg (Ty.family p) (args_motives_square h xs)
     | pi q b =>
       apply congrArg (Ty.pi q)
       apply motives_square
-      intro i
-      simp only [Function.comp_apply,h,liftFree,ren,renAll_comp]
-      have eq : Core.liftIndex Nat.succ ∘ Core.liftIndex ν =
-          Core.liftIndex (Core.liftIndex ν) ∘ Core.liftIndex Nat.succ := by
-        funext j
-        cases j <;> rfl
-      rw [eq]
+      intro i n
+      simp only [h,liftFree,ren,renAll_comp,liftMany_comp]
       rfl
     | allTy b =>
       apply congrArg Ty.allTy
       apply motives_square
-      intro i
-      simp only [Function.comp_apply,h,weakenTy,ren,renAll_comp]
+      intro i n
+      simp only [h,weakenTy,ren,renAll_comp]
       rfl
-    | allMotive b =>
-      apply congrArg Ty.allMotive
+    | allMotive k b =>
+      apply congrArg (Ty.allMotive k)
       apply motives_square
-      intro i
+      intro i n
       cases i with
-      | zero => rfl
+      | zero => simp only [Core.liftIndex,Core.cons,motiveId,renAll,boundIndices_rename]
       | succ i =>
-        simp only [Core.liftIndex,Core.cons,Function.comp_apply,h,weakenMotive,renAll_comp]
+        simp only [Core.liftIndex,Core.cons,h,weakenMotive,renAll_comp]
         rfl
     | arr _ a b | both a b =>
       simp only [motives,renAll,motives_square h a,motives_square h b]
     | neg a => exact congrArg Ty.neg (motives_square h a)
   termination_by structural a
 
-  theorem args_motives_square {π π' : Nat → Ty} {ν μ κ κ' : Nat → Nat}
-      (h : ∀ i, π' (κ i) = renAll (Core.liftIndex ν) μ κ' (π i)) (xs : Args) :
+  theorem args_motives_square {π π' : MotiveSub} {ν μ κ κ' : Nat → Nat}
+      (h : ∀ i n, π' (κ i) n = renAll (liftMany n ν) μ κ' (π i n)) (xs : Args) :
       Args.motives π' (xs.renAll ν μ κ) = (xs.motives π).renAll ν μ κ' := by
     cases xs with
     | nil => rfl
@@ -144,8 +143,8 @@ mutual
 end
 
 theorem motives_weaken (π b) :
-    motives (liftFree ∘ π) (weaken b) = weaken (motives π b) :=
-  motives_square (ν:=Nat.succ) (μ:=id) (κ:=id) (κ':=id) (fun _ => rfl) b
+    motives (fun i n => liftFree n (π i n)) (weaken b) = weaken (motives π b) :=
+  motives_square (ν:=Nat.succ) (μ:=id) (κ:=id) (κ':=id) (fun _ _ => rfl) b
 
 
 -- An index that was folded to a numeral is independent of the
@@ -177,12 +176,16 @@ mutual
     cases a with
     | base | tvar => rfl
     | family p xs => exact congrArg (Ty.family p) (args_normal_mixed h τ xs)
-    | lt | ne | motive => simp only [mixed,normal,Ix.replace_normal h]
+    | lt | ne => simp only [mixed,normal,Ix.replace_normal h]
+    | motive =>
+      simp only [mixed,normal,List.map_map]
+      apply congrArg (Ty.motive _)
+      exact List.map_congr_left fun x _ => Ix.replace_normal h x
     | pi q b => exact congrArg (Ty.pi q) (normal_mixed (lifted_normal h) (weaken ∘ τ) b)
     | allTy b =>
       exact congrArg Ty.allTy
         (normal_mixed h (Core.cons (.tvar 0) (weakenTy ∘ τ)) b)
-    | allMotive b => exact congrArg Ty.allMotive (normal_mixed h (weakenMotive ∘ τ) b)
+    | allMotive k b => exact congrArg (Ty.allMotive k) (normal_mixed h (weakenMotive ∘ τ) b)
     | arr q a b =>
       rw [normal,arrow]
       split
@@ -242,18 +245,19 @@ theorem inst_congr {b c : Ty} {x y : Ix}
   instMany_congr (xs:=[x]) (ys:=[y]) family (by simp [index])
 
 mutual
-  theorem normal_motives (π : Nat → Ty) (a : Ty) :
+  theorem normal_motives (π : MotiveSub) (a : Ty) :
       normal (motives π (normal a)) = normal (motives π a) := by
     cases a with
     | base | tvar => rfl
     | family p xs => exact congrArg (Ty.family p) (args_normal_motives π xs)
     | lt | ne => simp only [motives,normal,Ix.normal_idem]
-    | motive i x => exact normal_inst_arg (π i) x
-    | pi q b => exact congrArg (Ty.pi q) (normal_motives (liftFree ∘ π) b)
-    | allTy b => exact congrArg Ty.allTy (normal_motives (weakenTy ∘ π) b)
-    | allMotive b =>
-      exact congrArg Ty.allMotive
-        (normal_motives (Core.cons (.motive 0 (.var 0)) (weakenMotive ∘ π)) b)
+    | motive i xs =>
+      rw [normal,motives,motives,List.length_map,normal_instMany_args]
+    | pi q b => exact congrArg (Ty.pi q) (normal_motives (fun i n => liftFree n (π i n)) b)
+    | allTy b => exact congrArg Ty.allTy (normal_motives (fun i n => weakenTy (π i n)) b)
+    | allMotive k b =>
+      exact congrArg (Ty.allMotive k)
+        (normal_motives (Core.cons (motiveId 0) (fun i n => weakenMotive (π i n))) b)
     | arr q a b =>
       rw [normal,arrow]
       split
@@ -268,7 +272,7 @@ mutual
     | neg a => exact congrArg Ty.neg (normal_motives π a)
   termination_by structural a
 
-  theorem args_normal_motives (π : Nat → Ty) (xs : Args) :
+  theorem args_normal_motives (π : MotiveSub) (xs : Args) :
       (Args.motives π xs.normal).normal = (Args.motives π xs).normal := by
     cases xs with
     | nil => rfl
@@ -279,7 +283,7 @@ end
 
 theorem normal_instMotive (b p) :
     normal (instMotive (normal b) p) = normal (instMotive b p) :=
-  normal_motives (Core.cons p (fun i => .motive i (.var 0))) b
+  normal_motives (Core.cons (fun _ => p) motiveId) b
 
 -- The first actual is open, so the nested natural binder must shift it.
 -- The second actual occupies the nearer slot and folds independently.

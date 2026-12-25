@@ -20,8 +20,8 @@ inductive Form where
   | atom (n : Nat)
   | bound (i : Nat)
   | all (hidden : Bool) (body : Form)
-  | allMotive (hidden : Bool) (body : Form)
-  | motive (i : Nat) (arg : Index.Ix)
+  | allMotive (hidden : Bool) (arity : Nat) (body : Form)
+  | motive (i : Nat) (xs : List Index.Ix)
   | implicitNat (body : Form)
   | head (key : Nat)
   | natArg (f : Form) (arg : Index.Ix)
@@ -54,7 +54,7 @@ def Form.indexed : Form → Bool
 def Form.supported : Form → Bool
   | .neg (.both (.neg a) (.neg b)) => a.supported && b.supported
   | .neg _ => false
-  | .implicitNat a | .all _ a | .allMotive _ a | .natArg a _ => a.supported
+  | .implicitNat a | .all _ a | .allMotive _ _ a | .natArg a _ => a.supported
   | .tyArg a b | .arr _ _ a b | .both a b => a.supported && b.supported
   | .atom _ | .bound _ | .head _ | .motive .. => true
 
@@ -63,9 +63,9 @@ def Form.lift (byN : Nat) (cut : Nat) : Form → Form
   | .atom n => .atom n
   | .bound i => .bound (if i < cut then i else i+byN)
   | .all h b => .all h (b.lift byN (cut+1))
-  | .allMotive h b => .allMotive h (b.lift byN (cut+1))
-  | .motive i x => .motive (if i < cut then i else i+byN)
-      (Index.replace (fun j => .var (if j < cut then j else j+byN)) x)
+  | .allMotive h n b => .allMotive h n (b.lift byN (cut+1))
+  | .motive i xs => .motive (if i < cut then i else i+byN)
+      (xs.map (Index.replace (fun j => .var (if j < cut then j else j+byN))))
   | .implicitNat b => .implicitNat (b.lift byN (cut+1))
   | .head p => .head p
   | .natArg f x => .natArg (f.lift byN cut)
@@ -91,9 +91,12 @@ def ixBudget : Nat → Index.Ix → Nat → Option Nat
 def remaining : Nat → Form → Nat → Option Nat
   | 0, _, _ | _, _, 0 => none
   | _+1, .atom _, k+1 | _+1, .bound _, k+1 => some k
-  | n+1, .all _ a, k+1 | n+1, .allMotive _ a, k+1
-  | n+1, .implicitNat a, k+1 => remaining n a k
-  | n+1, .motive _ x, k+1 => ixBudget n x k
+  | n+1, .all _ a, k+1 | n+1, .implicitNat a, k+1 => remaining n a k
+  -- Count each argument domain, with one cell for a nullary binder.
+  | n+1, .allMotive _ arity a, k+1 =>
+    if arity ≤ n+1 then remaining n a (k - (arity-1)) else none
+  | n+1, .motive _ xs, k+1 =>
+    if xs.length ≤ n+1 then xs.foldlM (fun m x => ixBudget n x m) k else none
   | _+1, .head _, k+1 => some k
   | n+1, .natArg f x, k+1 => do ixBudget n x (← remaining n f k)
   | n+1, .tyArg f x, k+1 => do remaining n x (← remaining n f k)
@@ -114,6 +117,15 @@ theorem ixBudget_lt {d x n left} (ok : ixBudget d x n = some left) : left < n :=
         obtain ⟨m,l,r⟩ := Option.bind_eq_some_iff.mp ok
         exact Nat.lt_succ_of_le (Nat.le_of_lt (Nat.lt_trans (ih r) (ih l)))
 
+private theorem indices_le {d k left : Nat} {xs : List Index.Ix}
+    (ok : xs.foldlM (fun m x => ixBudget d x m) k = some left) : left ≤ k := by
+  induction xs generalizing k with
+  | nil => cases ok; exact Nat.le_refl _
+  | cons x xs ih =>
+    rw [List.foldlM_cons] at ok
+    obtain ⟨m,h,tail⟩ := Option.bind_eq_some_iff.mp ok
+    exact Nat.le_trans (ih tail) (Nat.le_of_lt (ixBudget_lt h))
+
 theorem remaining_lt {d a n left} (ok : remaining d a n = some left) : left < n := by
   induction d generalizing a n left with
   | zero => cases n <;> cases a <;> contradiction
@@ -124,8 +136,15 @@ theorem remaining_lt {d a n left} (ok : remaining d a n = some left) : left < n 
       apply Nat.lt_succ_of_le
       cases a with
       | atom | bound | head => exact Nat.le_of_eq (Option.some.inj ok).symm
-      | all | allMotive | implicitNat | neg => exact Nat.le_of_lt (ih ok)
-      | motive => exact Nat.le_of_lt (ixBudget_lt ok)
+      | all | implicitNat | neg => exact Nat.le_of_lt (ih ok)
+      | allMotive =>
+        rw [remaining] at ok
+        split at ok <;> try contradiction
+        exact Nat.le_trans (Nat.le_of_lt (ih ok)) (Nat.sub_le ..)
+      | motive =>
+        rw [remaining] at ok
+        split at ok <;> try contradiction
+        exact indices_le ok
       | natArg =>
         obtain ⟨m,l,r⟩ := Option.bind_eq_some_iff.mp ok
         exact Nat.le_of_lt (Nat.lt_trans (ixBudget_lt r) (ih l))

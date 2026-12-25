@@ -15,12 +15,12 @@ mutual
   def Ty.fitsIn (m u n : Nat) : Ty → Bool
     | .base _ => true
     | .tvar i => decide (i < u)
-    | .motive i x => decide (i < m) && x.fits n
+    | .motive i xs => decide (i < m) && xs.all (Ix.fits n)
     | .family _ xs => xs.fitsIn m u n
     | .lt x y | .ne x y => x.fits n && y.fits n
     | .pi _ b => b.fitsIn m u (n+1)
     | .allTy b => b.fitsIn m (u+1) n
-    | .allMotive b => b.fitsIn (m+1) u n
+    | .allMotive _ b => b.fitsIn (m+1) u n
     | .arr _ a b | .both a b => a.fitsIn m u n && b.fitsIn m u n
     | .neg a => a.fitsIn m u n
   def Args.fitsIn (m u n : Nat) : Args → Bool
@@ -40,7 +40,9 @@ def Proof.fitsIn (m u n : Nat) : Proof → Bool
   | .intro _ t => t.fitsIn m u (n+1)
   | .introTy t => t.fitsIn m (u+1) n
   | .introMotive t => t.fitsIn (m+1) u n
-  | .atMotive b p f => b.fitsIn (m+1) u n && p.fitsIn m u (n+1) && f.fitsIn m u n
+  -- The erased family is checked under its whole telescope, even
+  -- when the result ignores the actual argument.
+  | .atMotive k b p f => b.fitsIn (m+1) u n && p.fitsIn m u (n+k) && f.fitsIn m u n
   | .app _ a f x | .cut a f x => a.fitsIn m u n && f.fitsIn m u n && x.fitsIn m u n
   | .atNat _ b f x => b.fitsIn m u (n+1) && f.fitsIn m u n && x.fits n
   | .atTy b a f => b.fitsIn m (u+1) n && a.fitsIn m u n && f.fitsIn m u n
@@ -87,7 +89,7 @@ def Proof.flow (gs : Grades) : Proof → Flow
   | .intro q t => Quantitative.scope q (t.flow ((.index,q)::gs))
   | .introTy t => t.flow ((.typeVar,.zero)::gs)
   | .introMotive t => t.flow ((.motive,.zero)::gs)
-  | .atTy _ _ f | .atMotive _ _ f => f.flow gs
+  | .atTy _ _ f | .atMotive _ _ _ f => f.flow gs
   | .app q _ f x => .seq (f.flow gs) (Quantitative.arg q (x.flow gs))
   | .atNat q _ f x => .seq (f.flow gs) (Quantitative.arg q (x.flow gs))
   | .pair a b => .alt (a.flow gs) (b.flow gs)
@@ -218,13 +220,13 @@ example : verify [] (.pi .one (.base .nat)) (choose (.lit 0)) = false := by deci
 -- Under the step's k binder, the width m remains the next outer index.
 private def vector (n : Ix) (a : Ty) : Ty := .family 0 (.nat n (.ty a .nil))
 private def columns (width : Nat) := vector (.var width) (vector (.var 0) (.tvar 0))
-private def folded := Ty.pi .zero (.arr .one (.motive 0 (.var 0)) (.motive 0 (.add (.var 0) (.lit 1))))
+private def folded := Ty.pi .zero (.arr .one (.motive 0 [.var 0]) (.motive 0 [.add (.var 0) (.lit 1)]))
 example : instMotive folded (columns 1) =
     .pi .zero (.arr .one (columns 1) (vector (.var 1) (vector (.add (.var 0) (.lit 1)) (.tvar 0)))) := rfl
 
-private def identityBody := Ty.pi .zero (.arr .one (.motive 0 (.var 0)) (.motive 0 (.var 0)))
+private def identityBody := Ty.pi .zero (.arr .one (.motive 0 [.var 0]) (.motive 0 [.var 0]))
 private def useMotive (width : Nat) : Proof :=
-  .intro .many (.introTy (.atMotive identityBody (columns width)
+  .intro .many (.introTy (.atMotive 1 identityBody (columns width)
     (.introMotive (.intro .zero (.lam .one (.localVar 0))))))
 private def expected := Ty.pi .many (.allTy (.pi .zero (.arr .one (columns 1) (columns 1))))
 
@@ -233,16 +235,41 @@ example : verify [] expected (useMotive 0) = false := by decide
 
 -- Under its formal slot, the erased motive may refer to the ambient n.
 -- Only the operational occurrence can discharge its linear binder.
-private def erasedMotive (p : Ty) (x : Ix) : Proof :=
-  .intro .one (.atMotive (.base .nat) p (.introMotive (.natural x)))
+private def erasedMotive (k : Nat) (p : Ty) (x : Ix) : Proof :=
+  .intro .one (.atMotive k (.base .nat) p (.introMotive (.natural x)))
 example : verify [] (.pi .one (.base .nat))
-    (erasedMotive (.pred 0 (.var 1)) (.var 0)) = true := by decide
+    (erasedMotive 1 (.pred 0 (.var 1)) (.var 0)) = true := by decide
 example : verify [] (.pi .one (.base .nat))
-    (erasedMotive (.pred 0 (.var 1)) (.lit 0)) = false := by decide
+    (erasedMotive 1 (.pred 0 (.var 1)) (.lit 0)) = false := by decide
 example : verify [] (.pi .one (.base .nat))
-    (erasedMotive (.motive 0 (.var 0)) (.var 0)) = false := by decide
+    (erasedMotive 1 (.motive 0 [.var 0]) (.var 0)) = false := by decide
 example : verify [] (.pi .one (.base .nat))
-    (erasedMotive (.pred 0 (.var 2)) (.var 0)) = false := by decide
+    (erasedMotive 1 (.pred 0 (.var 2)) (.var 0)) = false := by decide
+
+-- The final formal parameter occupies slot zero. Exchanging two
+-- indices changes the instantiated family, even with the same arity.
+private def indexedId (a : Ty) := Ty.arr .one a a
+private def applyId (k : Nat) (xs : List Ix) (p : Ty) : Proof :=
+  .atMotive k (indexedId (.motive 0 xs)) p (.introMotive (.lam .one (.localVar 0)))
+private def cell (x y : Ix) : Ty := .family 0 (.nat x (.nat y .nil))
+
+example : verify [] (indexedId (.family 0 .nil)) (applyId 0 [] (.family 0 .nil)) = true :=
+  by decide
+example : verify [] (indexedId (cell (.lit 2) (.lit 5)))
+    (applyId 2 [.lit 2,.lit 5] (cell (.var 1) (.var 0))) = true := by decide
+example : verify [] (indexedId (cell (.lit 2) (.lit 5)))
+    (applyId 2 [.lit 2,.lit 5] (cell (.var 0) (.var 1))) = false := by decide
+example : verify [] (indexedId (.family 0 .nil))
+    (applyId 2 [.lit 2] (.family 0 .nil)) = false := by decide
+
+-- At arity four a free index starts at four. It still cannot pay
+-- for an omitted live occurrence of the ambient linear variable.
+example : verify [] (.pi .one (.base .nat))
+    (erasedMotive 4 (.pred 0 (.var 4)) (.var 0)) = true := by decide
+example : verify [] (.pi .one (.base .nat))
+    (erasedMotive 4 (.pred 0 (.var 5)) (.var 0)) = false := by decide
+example : verify [] (.pi .one (.base .nat))
+    (erasedMotive 4 (.pred 0 (.var 4)) (.lit 0)) = false := by decide
 
 #print axioms verifiedIn
 #print axioms verify_convert

@@ -298,7 +298,7 @@ mutual
     | family p xs => exact congrArg (Ty.family p) (normal_argsRebind xs)
     | arr q a b => simp only [rebind,normal_arrow,normal_rebind a,normal_rebind b,normal]
     | both a b => simp only [rebind,normal,normal_rebind a,normal_rebind b]
-    | pi _ a | allTy a | allMotive a | neg a => simp only [rebind,normal,normal_rebind a]
+    | pi _ a | allTy a | allMotive _ a | neg a => simp only [rebind,normal,normal_rebind a]
     | _ => rfl
   termination_by structural a
   private theorem normal_argsRebind (xs) : (argsRebind xs).normal = xs.normal := by
@@ -545,11 +545,13 @@ private theorem step_valid (graph : Public s) (good : Good s v db)
       simp [specializeTy,guard,Option.bind_eq_some_iff] at instantiated
       obtain ⟨_,_,rfl⟩ := instantiated
       exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_rebind,normal_instTy],tf⟩
-    | refine saved save ⟨.atMotive (normal b) a f,.atMotive node sf arg,?_,uf,
+    | refine saved save ⟨.atMotive _ (normal b) a f,.atMotive node sf arg,?_,uf,
         Agrees.application node af (.atMotive arg instantiated) flags⟩
       simp [specializeMotive,guard,Option.bind_eq_some_iff] at instantiated
-      obtain ⟨_,_,rfl⟩ := instantiated
-      exact Bool.and_eq_true_iff.mpr ⟨by simp [normal_rebind,normal_instMotive],tf⟩
+      obtain ⟨⟨arity,_⟩,_,rfl⟩ := instantiated
+      refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨?_,?_⟩,tf⟩
+      · simp [normal_rebind,normal_instMotive]
+      · simpa [arity_normal] using arity
   case pair =>
     obtain ⟨_,left,_,right,⟨src,same⟩,save⟩ := next
     obtain ⟨⟨_,sx,tx,ux,ax⟩,mx⟩ := good.term left

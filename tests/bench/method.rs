@@ -280,6 +280,24 @@ fn case_steps() -> Result<(), String> {
         "p n x y h => fst h (j => p j) n x y",
         &[Witness("p n x y h => fst h (j => p n) n x y")],
     )?;
+    // Both indices agree at the constructor and at the neutral subject.
+    // Switching the captured motive to the other coordinate still checks,
+    // but the outer case must retain its exact dependent operand.
+    let field = "(point_caseDep (i j ignore => p j) {n} {n} x y)";
+    probe(
+        &mut input,
+        "%data point : nat -> nat -> type where origin : point 0 0. %end.
+         %data parcel : type where
+            send : pi (0 q : nat -> type) (0 i : nat). q i -o parcel.
+            stop : parcel. %end.",
+        "pi (0 p : nat -> type) (0 n : nat). point n n -o p 0 -o
+            ((pi (0 q : nat -> type) (0 i : nat). q i -o p n) & p n) -o p n",
+        &format!("p n x y h => parcel_case {{p n}} (send (j => p j) n {field}) h"),
+        &format!("p n x y h => fst h (j => p j) n {field}"),
+        &[Witness(
+            "p n x y h => fst h (j => p j) n (point_caseDep (i j ignore => p i) {n} {n} x y)",
+        )],
+    )?;
     // The outer projection remains neutral. The head evaluator returns
     // its input, although it selected a method underneath the application.
     let token = "%data token : type where here : token. there : token. %end.";

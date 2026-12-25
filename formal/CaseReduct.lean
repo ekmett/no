@@ -234,7 +234,8 @@ private theorem through {d e fuel lhs rhs fs}
           simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true] at fit
           simp only [Index.check,Bool.and_eq_true] at typed
           obtain ⟨out,rep,ok,valid,same⟩ := ih sf typed.2 fit.2 fit.1.1 sub
-          exact ⟨_,.atMotive rep code operand sx,Bool.and_eq_true_iff.mpr ⟨typed.1,ok⟩,
+          exact ⟨_,.atMotive rep code operand sx,
+            Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr typed.1,ok⟩,
             Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,valid⟩,same⟩
         all_goals simp [code] at *
         all_goals simp only [Context.fitsTerm,Proof.fitsIn,Bool.and_eq_true] at fit
@@ -344,7 +345,7 @@ private theorem lift_step {d e fuel lhs rhs fs}
         refine ⟨.introTy out,.introTy src,yes,?_,used⟩
         simpa [Context.fitsTerm,enter,Proof.fitsIn] using valid
       case introMotive.allMotive =>
-        rename_i body b
+        rename_i body arity b
         obtain ⟨out,src,yes,valid,used⟩ :=
           ih (globals.enter .motive (by decide) .zero id id Nat.succ) body typed
             (by simpa [Context.fitsTerm,enter] using fit)

@@ -1,6 +1,6 @@
 import Index
 
-/- Explicit checking for natural, type and unary motive quantification.
+/- Explicit checking for natural, type and motive quantification.
    Logical checking tolerates duplicated assumptions in erased arguments.
    Resource use is derived separately from these same annotations. -/
 namespace No.Index
@@ -16,7 +16,7 @@ inductive Proof where
   | intro (q : Grade) (body : Proof)
   | introTy (body : Proof)
   | introMotive (body : Proof)
-  | atMotive (body motive : Ty) (f : Proof)
+  | atMotive (arity : Nat) (body motive : Ty) (f : Proof)
   | atTy (b a : Ty) (f : Proof)
   | atNat (q : Grade) (b : Ty) (f : Proof) (x : Ix)
   | pair (x y : Proof)
@@ -33,6 +33,149 @@ inductive Proof where
   -- The source annotation is checked independently of the expected
   -- target. Both must have exactly the same indexed normal form.
   | convert (source : Ty) (x : Proof)
+
+-- An occurrence of the selected motive must supply its full telescope.
+-- Entering another motive binder shifts the slot. Its own arity is a
+-- separate obligation when it is applied.
+mutual
+  def Ty.arityOk (slot arity : Nat) : Ty → Bool
+    | .motive i xs => decide (i = slot → xs.length = arity)
+    | .family _ xs => xs.arityOk slot arity
+    | .pi _ b | .allTy b | .neg b => b.arityOk slot arity
+    | .allMotive _ b => b.arityOk (slot+1) arity
+    | .arr _ a b | .both a b => a.arityOk slot arity && b.arityOk slot arity
+    | _ => true
+  def Args.arityOk (slot arity : Nat) : Args → Bool
+    | .nil => true
+    | .nat _ xs => xs.arityOk slot arity
+    | .ty a xs => a.arityOk slot arity && xs.arityOk slot arity
+end
+
+mutual
+  theorem arity_renAll (a : Ty) (ν τ κ : Nat → Nat) (j k : Nat) :
+      (renAll ν τ κ a).arityOk j k = true ↔ ∀ i, κ i = j → a.arityOk i k = true := by
+    cases a with
+    | motive i xs =>
+      simp only [renAll,Ty.arityOk,decide_eq_true_eq,List.length_map]
+      exact ⟨fun f l e eq => f (eq.symm ▸ e),fun h e => h i e rfl⟩
+    | family p xs => exact args_arity_renAll xs ν τ κ j k
+    | pi _ b => exact arity_renAll b (Core.liftIndex ν) τ κ j k
+    | allTy b => exact arity_renAll b ν (Core.liftIndex τ) κ j k
+    | neg b => exact arity_renAll b ν τ κ j k
+    | allMotive _ b =>
+      rw [renAll,Ty.arityOk,arity_renAll b]
+      constructor
+      · exact fun h i e => h (i+1) (by simp [Core.liftIndex,e])
+      · rintro h (_|i) eq
+        · contradiction
+        · exact h i (Nat.succ.inj eq)
+    | arr _ a b | both a b =>
+      simp only [renAll,Ty.arityOk,Bool.and_eq_true,arity_renAll a,arity_renAll b,
+        forall_and]
+    | _ => simp [renAll,Ty.arityOk]
+  termination_by structural a
+
+  theorem args_arity_renAll (xs : Args) (ν τ κ : Nat → Nat) (j k : Nat) :
+      (xs.renAll ν τ κ).arityOk j k = true ↔ ∀ i, κ i = j → xs.arityOk i k = true := by
+    cases xs with
+    | nil => simp [Args.renAll,Args.arityOk]
+    | nat _ xs => exact args_arity_renAll xs ν τ κ j k
+    | ty a xs =>
+      simp only [Args.renAll,Args.arityOk,Bool.and_eq_true,arity_renAll a,
+        args_arity_renAll xs,forall_and]
+  termination_by structural xs
+end
+
+theorem arity_rename {a : Ty} {i j k : Nat} {κ : Nat → Nat}
+    (h : a.arityOk i k = true) (pre : ∀ l, κ l = j → l = i) (ν τ : Nat → Nat) :
+    (renAll ν τ κ a).arityOk j k = true :=
+  (arity_renAll ..).mpr fun l eq => (pre l eq).symm ▸ h
+
+theorem arity_weakenMotive (a : Ty) (k : Nat) : (weakenMotive a).arityOk 0 k = true :=
+  (arity_renAll ..).mpr fun _ eq => (Nat.succ_ne_zero _ eq).elim
+
+theorem arity_weaken (a : Ty) (i k : Nat) : (weaken a).arityOk i k = a.arityOk i k := by
+  apply Bool.eq_iff_iff.mpr
+  simp [weaken,ren,arity_renAll]
+
+mutual
+  theorem arity_normal (a : Ty) (i k : Nat) :
+      (normal a).arityOk i k = a.arityOk i k := by
+    cases a with
+    | arr q a b =>
+      rw [normal,Ty.arityOk,← arity_normal a,← arity_normal b]
+      unfold arrow
+      split
+      · rename_i eq
+        simp [eq,Ty.arityOk,arity_weaken]
+      · rfl
+    | pi _ b | allTy b | allMotive _ b | neg b => simp only [normal,Ty.arityOk,arity_normal b]
+    | both a b => simp only [normal,Ty.arityOk,arity_normal a,arity_normal b]
+    | family p xs => exact args_arity_normal xs i k
+    | motive => simp [normal,Ty.arityOk]
+    | _ => rfl
+  termination_by structural a
+
+  theorem args_arity_normal (xs : Args) (i k : Nat) :
+      xs.normal.arityOk i k = xs.arityOk i k := by
+    cases xs with
+    | nil => rfl
+    | nat _ xs => exact args_arity_normal xs i k
+    | ty a xs => simp only [Args.normal,Args.arityOk,arity_normal a,args_arity_normal xs]
+  termination_by structural xs
+end
+
+-- Predicate interpretations are total on lists. At a checked binder
+-- the values outside its specified arity have no semantic effect.
+private def AgreeAt (μ π : Motives) (slot arity : Nat) :=
+  ∀ i xs, (i = slot → xs.length = arity) → μ i xs = π i xs
+
+private theorem AgreeAt.push {μ π i k} (h : AgreeAt μ π i k) (P) :
+    AgreeAt (Core.cons P μ) (Core.cons P π) (i+1) k := by
+  rintro (_|j) xs valid
+  · rfl
+  · exact h j xs (fun eq => valid (congrArg Nat.succ eq))
+
+mutual
+  private theorem arity_holds (a : Ty) {μ π i k} (valid : a.arityOk i k)
+      (same : AgreeAt μ π i k) (v R ρ δ) : holds v R ρ a δ μ ↔ holds v R ρ a δ π := by
+    cases a with
+    | motive j xs =>
+      simp only [Ty.arityOk,decide_eq_true_eq] at valid
+      exact Iff.of_eq (same j _ (by simpa using valid))
+    | family p xs => exact Iff.of_eq (congrArg (R p) (arity_args xs valid same v R ρ δ))
+    | pi _ b | allTy b =>
+      simp only [holds]
+      exact forall_congr' fun _ => arity_holds b valid same ..
+    | allMotive _ b =>
+      simp only [holds]
+      exact forall_congr' fun P => arity_holds b valid (same.push P) ..
+    | arr _ a b | both a b =>
+      obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp valid
+      simp only [holds,arity_holds a l same,arity_holds b r same]
+    | neg a => exact not_congr (arity_holds a valid same ..)
+    | _ => rfl
+  termination_by structural a
+
+  private theorem arity_args (xs : Args) {μ π i k} (valid : xs.arityOk i k)
+      (same : AgreeAt μ π i k) (v R ρ δ) :
+      arguments v R ρ δ μ xs = arguments v R ρ δ π xs := by
+    cases xs with
+    | nil => rfl
+    | nat _ xs => rw [arguments,arguments,arity_args xs valid same]
+    | ty a xs =>
+      obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp valid
+      simp only [arguments,arity_holds a l same,arity_args xs r same]
+  termination_by structural xs
+end
+
+theorem arity_ext {b : Ty} {k} (valid : b.arityOk 0 k) {P Q : List Nat → Prop}
+    (agree : ∀ xs, xs.length = k → (P xs ↔ Q xs)) (v R ρ δ μ) :
+    holds v R ρ b δ (Core.cons P μ) ↔ holds v R ρ b δ (Core.cons Q μ) := by
+  apply arity_holds b valid
+  rintro (_|i) xs ok
+  · exact propext (agree xs (ok rfl))
+  · rfl
 
 -- None is a stuck or nonarithmetic judgment. It cannot justify either
 -- polarity. Both conjuncts must reduce before deciding their conjunction.
@@ -93,9 +236,10 @@ def check (Γ : List Ty) (goal : Ty) : Proof → Bool
     | _ => false
   | .introMotive body =>
     match goal with
-    | .allMotive b => check (Γ.map weakenMotive) b body
+    | .allMotive _ b => check (Γ.map weakenMotive) b body
     | _ => false
-  | .atMotive b p f => decide (goal = normal (instMotive b p)) && check Γ (.allMotive b) f
+  | .atMotive k b p f =>
+    decide (goal = normal (instMotive b p)) && b.arityOk 0 k && check Γ (.allMotive k b) f
   | .atTy b a f => decide (goal = normal (instTy b a)) && check Γ (.allTy b) f
   | .atNat q b f x => decide (goal = normal (inst b x)) && check Γ (.pi q b) f
   | .pair x y =>
@@ -156,7 +300,7 @@ theorem lift_type {v R ρ Γ δ μ} (h : Valid v R ρ Γ δ μ) (P : Prop) :
   obtain ⟨a,ha,rfl⟩ := List.mem_map.mp hb
   exact (weakening_ty v R ρ δ P a μ).mpr (h a ha)
 
-theorem lift_motive {v R ρ Γ δ μ} (h : Valid v R ρ Γ δ μ) (P : Nat → Prop) :
+theorem lift_motive {v R ρ Γ δ μ} (h : Valid v R ρ Γ δ μ) (P : List Nat → Prop) :
     Valid v R ρ (Γ.map weakenMotive) δ (Core.cons P μ) := by
   intro b hb
   obtain ⟨a,ha,rfl⟩ := List.mem_map.mp hb
@@ -216,10 +360,10 @@ theorem soundIn {Γ goal e} (ok : check Γ goal e = true)
     · intro P
       exact ih ok ρ δ _ (lift_motive env P)
     · contradiction
-  | atMotive b p _ ih =>
+  | atMotive _ b p _ ih =>
     simp only [check,Bool.and_eq_true,decide_eq_true_eq] at ok
-    rw [ok.1,normal_ok v R ρ δ _ μ,instantiate_motive]
-    exact ih ok.2 ρ δ μ env (motiveValue v R ρ δ μ p)
+    rw [ok.1.1,normal_ok v R ρ δ _ μ,instantiate_motive]
+    exact ih ok.2 ρ δ μ env (motiveValue v R ρ δ μ (fun _ => p))
   | atTy b a _ ih =>
     simp only [check,Bool.and_eq_true,decide_eq_true_eq] at ok
     rw [ok.1,normal_ok v R ρ δ _ μ,instantiate_ty v R ρ δ b a μ]
@@ -298,6 +442,9 @@ theorem rejects_void (e : Proof) : check [] (.base .void) e = false := by
   | true => exact False.elim (sound h (fun _ => False) (fun _ _ => False) (fun _ => 0)
       (by simp [Valid]) False)
 
+#print axioms arity_renAll
+#print axioms arity_normal
+#print axioms arity_ext
 #print axioms arithmetic_ok
 #print axioms convert_product
 #print axioms arrow_product
