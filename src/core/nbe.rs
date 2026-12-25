@@ -512,6 +512,13 @@ impl<'a> Eval<'a> {
         if a == b {
             return Ok(true);
         }
+        // A shared closed suspension cannot depend on either environment.
+        // An open body can capture distinct arguments even at the same depth.
+        if let (Lazy(x, _), Lazy(y, _)) = (self.vals[a], self.vals[b]) {
+            if x == y && self.k.fixed_under(x, 0) {
+                return Ok(true);
+            }
+        }
         Ok(match (self.force(a)?, self.force(b)?) {
             (Atom(x), Atom(y)) | (Rigid(x), Rigid(y)) => x == y,
             (Nat(x), Nat(y)) | (Integer(x), Integer(y)) => x.same(y),
@@ -710,4 +717,28 @@ fn scoped_ascriptions() {
     assert!(k
         .judgment(first.term, ty, true, &mut Annotations::Recheck(&bad))
         .is_err());
+}
+
+#[test]
+fn shared_argument_under_different_environments() -> Result<(), String> {
+    // Walking this operand alone would consume the entire comparison
+    // budget. Its free variables, if any, decide whether we can skip it.
+    let size = 64;
+    let operand = format!("{}1{}", "add 1 (".repeat(size), ")".repeat(size));
+    let mut k = Kernel::new(100_000);
+    crate::lf_parse::Parser::new(&format!(
+        "p : nat -> type.
+         big : nat = {operand}.
+         plain : type = p big.
+         via : nat -> type = x => p big.
+         scoped : type = via 1.
+         family : pi (0 t : nat -> type). type.
+         uses : nat -> type = x => family (y => p (add x y)).
+         left : type = uses 0. right : type = uses 1."
+    ))?
+    .run(&mut k, false)?;
+    assert!(!k.equal(k.lookup("left")?, k.lookup("right")?)?);
+    k.fuel = size;
+    assert!(k.equal(k.lookup("plain")?, k.lookup("scoped")?)?);
+    Ok(())
 }
