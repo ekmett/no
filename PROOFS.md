@@ -591,6 +591,52 @@ For one first-pair edit, residual proof time was 5.677 ms with two
 sweeps and 5.663 ms fused, close to ordinary replay at 5.641 ms.
 Changing the previous assignment left all proof bytes unchanged.
 
+### Checking saved product corrections
+
+[CorrectionCheck.lean](formal/CorrectionCheck.lean) checks coefficients
+during the current forward pass. The assignment must already pass exact
+validation. Read saved lines in increasing gate order, matching each
+one to a fresh nonlinear product. Check `z = offset + a*x + b*y` in
+the current field, in the current operand order. For a square only
+`a+b` matters. Reversing the operands calls for swapping the slopes
+unless the slopes or the two projected values already agree.
+
+An empty list is valid. Skipping a changed product simply leaves the
+current product word in the ordinary opening calculation. A bad
+equation, a repeated or out-of-order gate, or a gate without an
+eligible product rejects the whole list. Successful validation lets
+the reverse pass consume the stack for all five columns in either
+layout. It says nothing about the identity of the earlier assignment.
+Each statement still needs its own acceptance and pin checks.
+
+The [opt-in experiment](proof/bench/transport.rs) uses the same 512
+groups and a preallocated row buffer. Times below are extra microseconds
+over the ordinary forward pass, with entries in expanded / residual
+order. Each is the median of three runs of 15 paired differences with
+rotating execution order on Linux CPU 18, i9-12900K, Rust 1.91.0 release.
+The preexisting checked words, input cloning and reverse comparisons
+are outside the timed region.
+
+| Edit | Lines checked | Nonzero slopes | Check (µs) | Regenerate (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| First group | 2 | 4 | 0.8 / 1.2 | 12.3 / 15.2 |
+| Last group | 2 | 4 | −0.5 / 1.4 | 65.0 / 62.6 |
+| All, same sums | 1,024 | 1,536 | 53.1 / 59.5 | 312.1 / 316.7 |
+| All, both operands changed | 1,024 | 2,048 | 72.9 / 73.3 | 321.6 / 302.3 |
+
+The two-line differences are near timing noise. Regeneration can need
+the old affine values up through the final changed cut. Checking uses
+only the current values and at most two multiplications per line. The
+dense check still adds work over ordinary replay and holds 106,496
+bytes of lines. This experiment leaves production caching disabled.
+
+```sh
+cargo test --release --locked --manifest-path proof/Cargo.toml --lib --features bench \
+  tape::transport::correction_checks -- --exact
+cargo test --release --locked --manifest-path proof/Cargo.toml --lib --features bench \
+  tape::transport::correction_cost -- --exact --ignored --nocapture
+```
+
 ### Commit, project and verify one revision
 
 After building `no` and the default proof crate, use a new directory for
@@ -1294,7 +1340,7 @@ in the selected modulus. Cases include slot reuse, repeated operands,
 omitted rows and distinct integer squares with equal projections.
 
 ```sh
-(cd formal && lake build ForwardSweep SparseSweep FieldAllocation RecordBytes)
+(cd formal && lake build ForwardSweep CorrectionCheck FieldAllocation RecordBytes)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```

@@ -23,6 +23,19 @@ def record [Mul F] [Sub F] [OfNat F 0] [DecidableEq F] (u v : Nat → F) (d : De
   if d.op = .add ∨ u d.z = v d.z then none
   else some (line (u d.x) (u d.y) (u d.z) (v d.x) (v d.y))
 
+section
+variable [Add F] [Mul F]
+
+-- A correction only has to predict this product in the current
+-- field. Both operand positions participate even for a square.
+abbrev Predicts (v : Nat → F) (d : Def) (m : Line F) :=
+  v d.z = m.bias + m.x*v d.x + m.y*v d.y
+
+def Agrees (v : Nat → F) (notes : Def → Option (Line F)) (t : Event) :=
+  ∀ d, t.product = some d → ∀ m, notes d = some m → Predicts v d m
+
+end
+
 variable [Lean.Grind.Field F]
 
 theorem product [DecidableEq F] {x₀ y₀ z₀ x₁ y₁ z₁ : F}
@@ -125,9 +138,20 @@ theorem outside (d : Def) (m : Line F) (a : Form F) {i} (miss : i ∉ d.gate.rea
     cases op : d.op <;> simp [Def.gate,op,Gate.reads] at miss <;> grind
   simp [move,step,bump,ne.1,ne.2.1,ne.2.2]
 
-variable [DecidableEq F]
+theorem square {v : Nat → F} {d : Def} (same : d.x = d.y) (m : Line F) :
+    Predicts v d m ↔ v d.z = m.bias + (m.x + m.y)*v d.x := by
+  unfold Predicts
+  rw [same]
+  grind
 
-private theorem record_ok {q} (e : Air.Encoding F q) {l r : Values} {d : Def}
+theorem swap {v : Nat → F} {d : Def} {m : Line F} (ok : Predicts v d m) :
+    Predicts v {d with x := d.y, y := d.x} {m with x := m.y, y := m.x} ∧
+    (Predicts v {d with x := d.y, y := d.x} m ↔ (m.x-m.y)*(v d.x-v d.y) = 0) := by
+  unfold Predicts at *
+  dsimp only
+  grind
+
+private theorem record_ok [DecidableEq F] {q} (e : Air.Encoding F q) {l r : Values} {d : Def}
     (old : d.gate.holds l) (current : d.gate.holds r)
     {m} (found : record (e.cast ∘ l) (e.cast ∘ r) d = some m) :
     let v := e.cast ∘ r
@@ -149,31 +173,31 @@ theorem origin {g : Gate} {j row slots seen live d}
   cases h : Boundary.select .affine slots seen g <;> simp [event,h] at hit
   exact (Boundary.selected hit).1
 
-private theorem insert_ok {q width} (e : Air.Encoding F q) {l r : Values}
+private theorem insert_ok {width v notes}
     {t : Event} {g : Gate} (matchesGate : ∀ d : Def, t.product = some d → d.gate = g)
-    (scope : ∀ i ∈ g.reads, i < width) (old : g.holds l) (current : g.holds r) (a : Form F) :
-    let v := e.cast ∘ r
-    let updated := insert (record (e.cast ∘ l) v) t a
+    (scope : ∀ i ∈ g.reads, i < width) (ok : Agrees v notes t) (a : Form F) :
+    let updated := insert notes t a
     eval width v updated = eval width v a ∧ ∀ i ∉ g.reads, updated.coeff i = a.coeff i := by
   dsimp only [insert]
   split
   · simp
   · rename_i d hit
-    rw [← matchesGate d hit] at scope old current ⊢
+    rw [← matchesGate d hit] at scope ⊢
     split
     · simp
     · rename_i m found
-      exact ⟨move_eval scope (record_ok e old current found) a,fun _ h => outside d m a h⟩
+      exact ⟨move_eval scope (ok d hit m found) a,fun _ h => outside d m a h⟩
 
 -- The correction preserves the ordinary current-field value, and cannot
 -- keep an address live past its ordinary retirement. This second invariant
 -- permits recycling a physical slot at exactly the old boundary.
-private theorem balance (mode : Mode) {q width} (e : Air.Encoding F q) {l r : Values}
+private theorem balance (mode : Mode) {q width} (e : Air.Encoding F q) {r : Values} {notes}
     {slots gs seen live j} (lim : ∀ g ∈ gs, ∀ i ∈ g.reads, i < width)
-    (old : Accept gs l) (current : Accept gs r)
+    (valid : ∀ t ∈ timeline slots j gs seen live, Agrees (e.cast ∘ r) notes t)
+    (current : Accept gs r)
     {ts : List (Event × F)} (order : ts.map Prod.fst = timeline slots j gs seen live) :
     let v := e.cast ∘ r
-    let fused := sweep mode width v (record (e.cast ∘ l) v) ts
+    let fused := sweep mode width v notes ts
     let fresh := LiveTape.sweep width v (seed mode) action Prod.snd ts
     eval width v fused = eval width v fresh ∧ eval width v fresh = total mode v ts ∧
     ∀ i ∉ live, fused.coeff i = 0 ∧ fresh.coeff i = 0 := by
@@ -184,17 +208,16 @@ private theorem balance (mode : Mode) {q width} (e : Air.Encoding F q) {l r : Va
     exact ⟨rfl,DeltaSweep.bias _ _ (fun _ => rfl),fun _ _ => ⟨rfl,rfl⟩⟩
   | cons g gs ih =>
     obtain ⟨scope,rest⟩ := List.forall_mem_cons.mp lim
-    obtain ⟨hl,ls⟩ := List.forall_mem_cons.mp old
     obtain ⟨hr,rs⟩ := List.forall_mem_cons.mp current
-    rw [timeline] at order
+    rw [timeline] at order valid
     cases h : layout g with
-    | none => rw [h] at order; exact ih rest ls rs order
+    | none => rw [h] at order valid; exact ih rest valid rs order
     | some row =>
-      rw [h] at order
+      rw [h] at order valid
+      obtain ⟨here,ls⟩ := List.forall_mem_cons.mp valid
       obtain ⟨⟨_,k⟩,tail,rfl,rfl,link⟩ := List.map_eq_cons_iff.mp order
       obtain ⟨same,gathered,cleared⟩ := ih rest ls rs link
       let v := e.cast ∘ r
-      let notes := record (e.cast ∘ l) v
       let t := event j g row (Boundary.select .affine slots seen g)
         (Boundary.select .opening slots seen g) live
       let x := sweep mode width v notes tail
@@ -213,7 +236,7 @@ private theorem balance (mode : Mode) {q width} (e : Air.Encoding F q) {l r : Va
         | _ => trivial
       have keep (a : Form F) : eval width v (t.action.apply width v a) = eval width v a :=
         DeltaSweep.single_eval e a scope hr
-      obtain ⟨value,unchanged⟩ := insert_ok (t:=t) e (fun _ hit => origin hit) scope hl hr
+      obtain ⟨value,unchanged⟩ := insert_ok (t:=t) (fun _ hit => origin hit) scope here
         (step x src k)
       change eval width v (t.action.apply width v z) =
         eval width v (t.action.apply width v (step y src k)) ∧ _
@@ -233,6 +256,43 @@ private theorem balance (mode : Mode) {q width} (e : Air.Encoding F q) {l r : Va
         (DeltaSweep.seed_zero (absent hx) (quiet hx).1 k)),
         release (step y src k) (fun hx => DeltaSweep.seed_zero (absent hx) (quiet hx).2 k)⟩
 
+theorem current_value (mode : Mode) {q plan right ys j ws notes} (e : Air.Encoding F q)
+    (new : prepare plan right = some ys) (ok₁ : check plan right = true)
+    (valid : ∀ t ∈ timeline plan.slots.toArray j plan.gates ∅ [], Agrees (e.cast ∘ values ys) notes t)
+    {ts : List (Event × F)}
+    (pairedRows : pair mode (timeline plan.slots.toArray j plan.gates ∅ []) ws = some ts) :
+    let v := e.cast ∘ values ys
+    let answer := (sweep mode plan.slots.length v notes ts).bias
+    answer = (LiveTape.sweep plan.slots.length v (seed mode) action Prod.snd ts).bias ∧
+    answer = total mode v ts := by
+  obtain ⟨bound,ranges⟩ := prepare_iff.mp new
+  obtain ⟨_,k,_,hy⟩ := check_iff.mp ok₁
+  rw [← bound.unique k] at hy
+  have lim : ∀ g ∈ plan.gates, ∀ i ∈ g.reads, i < plan.slots.length := by
+    rw [← bound.width]
+    exact ranges.2
+  obtain ⟨same,gathered,done⟩ := balance mode e lim valid hy (paired pairedRows)
+  rw [DeltaSweep.bias _ _ (fun i => (done i (by simp)).1)] at same
+  exact ⟨same.trans (DeltaSweep.bias _ _ (fun i => (done i (by simp)).2)),same.trans gathered⟩
+
+variable [DecidableEq F]
+
+theorem generated {q plan left right xs ys} (e : Air.Encoding F q)
+    (old : prepare plan left = some xs) (new : prepare plan right = some ys)
+    (ok₀ : check plan left = true) (ok₁ : check plan right = true) (j : Extraction.Slot) :
+    let u := e.cast ∘ values xs
+    let v := e.cast ∘ values ys
+    ∀ t ∈ timeline plan.slots.toArray j plan.gates ∅ [], Agrees v (record u v) t := by
+  obtain ⟨_,h,_,hx⟩ := check_iff.mp ok₀
+  obtain ⟨_,k,_,hy⟩ := check_iff.mp ok₁
+  rw [← (prepare_iff.mp old).1.unique h] at hx
+  rw [← (prepare_iff.mp new).1.unique k] at hy
+  intro u v t mem d prod m hit
+  obtain ⟨g,hg,_,_,_,_,rfl⟩ := occurrence mem
+  have gate := origin prod
+  rw [← gate] at hg
+  exact record_ok e (hx _ hg) (hy _ hg) hit
+
 theorem value (mode : Mode) {q plan left right xs ys j ws} (e : Air.Encoding F q)
     (old : prepare plan left = some xs) (new : prepare plan right = some ys)
     (ok₀ : check plan left = true) (ok₁ : check plan right = true)
@@ -243,18 +303,7 @@ theorem value (mode : Mode) {q plan left right xs ys j ws} (e : Air.Encoding F q
     let answer := (sweep mode plan.slots.length v (record u v) ts).bias
     answer = (LiveTape.sweep plan.slots.length v (seed mode) action Prod.snd ts).bias ∧
     answer = total mode v ts := by
-  obtain ⟨bx,rx⟩ := prepare_iff.mp old
-  obtain ⟨by',_⟩ := prepare_iff.mp new
-  obtain ⟨_,h,_,hx⟩ := check_iff.mp ok₀
-  obtain ⟨_,k,_,hy⟩ := check_iff.mp ok₁
-  rw [← bx.unique h] at hx
-  rw [← by'.unique k] at hy
-  have lim : ∀ g ∈ plan.gates, ∀ i ∈ g.reads, i < plan.slots.length := by
-    rw [← bx.width]
-    exact rx.2
-  obtain ⟨same,gathered,done⟩ := balance mode e lim hx hy (paired pairedRows)
-  rw [DeltaSweep.bias _ _ (fun i => (done i (by simp)).1)] at same
-  exact ⟨same.trans (DeltaSweep.bias _ _ (fun i => (done i (by simp)).2)),same.trans gathered⟩
+  exact current_value mode e new ok₁ (generated e old new ok₀ ok₁ j) pairedRows
 
 theorem transport {q plan left right xs ys j ws} (e : Air.Encoding F q)
     (old : prepare plan left = some xs) (new : prepare plan right = some ys)
@@ -328,6 +377,10 @@ theorem same {q plan left right xs ys} (e : Air.Encoding F q)
 #print axioms product
 #print axioms move_eval
 #print axioms total_eq
+#print axioms square
+#print axioms swap
+#print axioms current_value
+#print axioms generated
 #print axioms value
 #print axioms transport
 #print axioms selectors

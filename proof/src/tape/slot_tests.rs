@@ -542,7 +542,7 @@ fn sparse_cases(out: &mut String) {
 }
 
 #[test]
-#[ignore = "requires lake build ForwardSweep SparseSweep FieldAllocation RecordBytes in formal"]
+#[ignore = "requires lake build ForwardSweep CorrectionCheck FieldAllocation RecordBytes in formal"]
 fn check_physical_sweeps() {
     let mut input = String::new();
     // The comparison alone occupies no field slot. In the next graph,

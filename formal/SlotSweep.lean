@@ -571,6 +571,20 @@ theorem changes {p c} (safe : check p c = true) (u v : Nat → F)
 
 -- With the same physical coloring, both layouts return their direct
 -- weighted column and leave every adjoint slot free.
+theorem corrected {q p c right ys j ws ts notes}
+    (mode : Mode) (e : Air.Encoding F q) (safe : check p c = true)
+    (new : Record.prepare p right = some ys) (ok₁ : Record.check p right = true)
+    (valid : ∀ t ∈ timeline p.slots.toArray j p.gates ∅ [],
+      FusedSweep.Agrees (e.cast ∘ Record.values ys) notes t)
+    (pairs : FusedSweep.pair mode (timeline p.slots.toArray j p.gates ∅ []) ws = some ts) :
+    let v := e.cast ∘ Record.values ys
+    let done := physical c (.fused mode v notes) p.slots.length ts
+    done.data = Array.replicate c.peak 0 ∧ done.bias = FusedSweep.direct mode p j v ws := by
+  obtain ⟨clear,result⟩ := refine_order
+    (.fused mode (e.cast ∘ Record.values ys) notes) safe (FusedSweep.paired pairs)
+  exact ⟨clear,result.trans ((FusedSweep.current_value mode e new ok₁ valid pairs).2.trans
+    (FusedSweep.total_eq _ pairs))⟩
+
 theorem fused_value [DecidableEq F] {q p c left right xs ys j ws ts}
     (mode : Mode) (e : Air.Encoding F q) (safe : check p c = true)
     (old : Record.prepare p left = some xs) (new : Record.prepare p right = some ys)
@@ -580,12 +594,7 @@ theorem fused_value [DecidableEq F] {q p c left right xs ys j ws ts}
     let v := e.cast ∘ Record.values ys
     let done := physical c (.fused mode v (FusedSweep.record u v)) p.slots.length ts
     done.data = Array.replicate c.peak 0 ∧ done.bias = FusedSweep.direct mode p j v ws := by
-  obtain ⟨clear,result⟩ := refine_order
-    (.fused mode (e.cast ∘ Record.values ys)
-      (FusedSweep.record (e.cast ∘ Record.values xs) (e.cast ∘ Record.values ys)))
-    safe (FusedSweep.paired pairs)
-  exact ⟨clear,result.trans ((FusedSweep.value mode e old new ok₀ ok₁ pairs).2.trans
-    (FusedSweep.total_eq _ pairs))⟩
+  exact corrected mode e safe new ok₁ (FusedSweep.generated e old new ok₀ ok₁ j) pairs
 
 -- A single adjoint array and bias per column suffice. The optimizer
 -- may drop any record whose field output is unchanged.
@@ -630,6 +639,7 @@ theorem streamed_opening {q plan left right xs ys n c} (e : Air.Encoding F q)
 #print axioms refinement
 #print axioms residual
 #print axioms changes
+#print axioms corrected
 #print axioms fused_value
 #print axioms fused_eq
 #print axioms streamed_opening

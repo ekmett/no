@@ -285,12 +285,16 @@ def reverse (c : Colors) (mode : Mode) (width : Nat) (v : Nat → F)
     (place c (access t.1) (pass.apply width t) s,tail))
     (⟨0, Array.replicate c.peak 0⟩,stack)
 
-private theorem pop_here (u v : Nat → F) (i : Nat) (t : Event) {prior : List (Note F)}
+def indexed (lines : Def → Option (FusedSweep.Line F)) (a : Nat × Event) : Option (Note F) :=
+  (a.2.product.bind lines).map (a.1, ·)
+
+omit [Lean.Grind.Field F] [DecidableEq F] in
+private theorem pop_here (lines : Def → Option (FusedSweep.Line F)) (i : Nat) (t : Event) {prior : List (Note F)}
     (earlier : ∀ m ∈ prior, m.1 < i) :
-    pop i ((note u v (i,t)).toList ++ prior) =
-      (t.product.bind (FusedSweep.record u v),prior) := by
-  unfold note
-  cases h : t.product.bind (FusedSweep.record u v) with
+    pop i ((indexed lines (i,t)).toList ++ prior) =
+      (t.product.bind lines,prior) := by
+  unfold indexed
+  cases h : t.product.bind lines with
   | some m => simp [pop]
   | none =>
     cases prior with
@@ -299,20 +303,22 @@ private theorem pop_here (u v : Nat → F) (i : Nat) (t : Event) {prior : List (
       have ne := Nat.ne_of_gt (earlier m List.mem_cons_self)
       simp [pop,ne]
 
-private theorem apply_here (c : Colors) (mode : Mode) (width : Nat) (u v : Nat → F)
+omit [DecidableEq F] in
+private theorem apply_here (c : Colors) (mode : Mode) (width : Nat) (v : Nat → F) (lines : Def → Option (FusedSweep.Line F))
     (t : Event × F) (s : SlotSweep.State F) :
-    let m := t.1.product.bind (FusedSweep.record u v)
+    let m := t.1.product.bind lines
     place c (access t.1) ((Pass.fused mode v (fun _ => m)).apply width t) s =
-      place c (access t.1) ((Pass.fused mode v (FusedSweep.record u v)).apply width t) s := by
+      place c (access t.1) ((Pass.fused mode v lines).apply width t) s := by
   cases h : t.1.product <;> simp [place,Pass.apply,FusedSweep.apply,FusedSweep.insert,h]
 
-theorem cursor (c : Colors) (mode : Mode) (width : Nat) (u v : Nat → F)
+omit [DecidableEq F] in
+theorem consume (c : Colors) (mode : Mode) (width : Nat) (v : Nat → F) (lines : Def → Option (FusedSweep.Line F))
     {ids : List Nat} {ts : List (Event × F)} {prior : List (Note F)}
     (len : ids.length = ts.length) (order : ids.Pairwise (· < ·))
     (early : ∀ i ∈ ids, ∀ m ∈ prior, m.1 < i) :
-    let emitted := (ids.zip (ts.map Prod.fst)).filterMap (note u v)
+    let emitted := (ids.zip (ts.map Prod.fst)).filterMap (indexed lines)
     reverse c mode width v (ids.zip ts) (emitted.reverse ++ prior) =
-      (physical c (.fused mode v (FusedSweep.record u v)) width ts,prior) := by
+      (physical c (.fused mode v lines) width ts,prior) := by
   induction ts generalizing ids prior with
   | nil => simp [reverse,physical]
   | cons t ts ih =>
@@ -321,7 +327,7 @@ theorem cursor (c : Colors) (mode : Mode) (width : Nat) (u v : Nat → F)
     | cons i ids =>
       obtain ⟨lt,rest⟩ := List.pairwise_cons.mp order
       obtain ⟨earlier,later⟩ := List.forall_mem_cons.mp early
-      let m := note u v (i,t.1)
+      let m := indexed lines (i,t.1)
       have new : ∀ j ∈ ids, ∀ n ∈ m.toList ++ prior, n.1 < j := by
         intro j hj n hn
         rcases List.mem_append.mp hn with here|old
@@ -330,24 +336,25 @@ theorem cursor (c : Colors) (mode : Mode) (width : Nat) (u v : Nat → F)
           exact lt _ hj
         exact later _ hj _ old
       have tail := ih (by simpa using len) rest new
-      have map : ((i::ids).zip ((t::ts).map Prod.fst)).filterMap (note u v) =
-          m.toList ++ (ids.zip (ts.map Prod.fst)).filterMap (note u v) := by
+      have map : ((i::ids).zip ((t::ts).map Prod.fst)).filterMap (indexed lines) =
+          m.toList ++ (ids.zip (ts.map Prod.fst)).filterMap (indexed lines) := by
         rw [List.map_cons,List.zip_cons_cons,List.filterMap_cons]
         unfold m
-        cases note u v (i,t.1) <;> rfl
+        cases indexed lines (i,t.1) <;> rfl
       have rev : m.toList.reverse = m.toList := by cases m <;> rfl
       dsimp only
       rw [map,List.reverse_append,rev,List.append_assoc,List.zip_cons_cons]
       unfold reverse physical at tail ⊢
       rw [List.foldr_cons,tail,List.foldr_cons]
       dsimp only
-      rw [pop_here u v i t.1 earlier,apply_here]
+      rw [pop_here lines i t.1 earlier,apply_here]
 
 -- A single change log serves all five columns. Only the choice of
 -- sources and weights depends on the requested column or layout.
-private theorem shared (u v : Nat → F) (slots j gs seen live ids) :
-    (List.zip ids (timeline slots j gs seen live)).filterMap (note u v) =
-    (List.zip ids (timeline slots .x gs seen live)).filterMap (note u v) := by
+omit [Lean.Grind.Field F] [DecidableEq F] in
+theorem shared_lines (lines : Def → Option (FusedSweep.Line F)) (slots j gs seen live ids) :
+    (List.zip ids (timeline slots j gs seen live)).filterMap (indexed lines) =
+    (List.zip ids (timeline slots .x gs seen live)).filterMap (indexed lines) := by
   induction gs generalizing ids seen live with
   | nil => rfl
   | cons g gs ih =>
@@ -360,6 +367,15 @@ private theorem shared (u v : Nat → F) (slots j gs seen live ids) :
       | cons i ids =>
         simp only [List.zip_cons_cons,List.filterMap_cons,ih]
         rfl
+
+theorem cursor (c : Colors) (mode : Mode) (width : Nat) (u v : Nat → F)
+    {ids : List Nat} {ts : List (Event × F)} {prior : List (Note F)}
+    (len : ids.length = ts.length) (order : ids.Pairwise (· < ·))
+    (early : ∀ i ∈ ids, ∀ m ∈ prior, m.1 < i) :
+    let emitted := (ids.zip (ts.map Prod.fst)).filterMap (note u v)
+    reverse c mode width v (ids.zip ts) (emitted.reverse ++ prior) =
+      (physical c (.fused mode v (FusedSweep.record u v)) width ts,prior) := by
+  exact consume c mode width v (FusedSweep.record u v) len order early
 
 theorem checked {p c q scratch prev now xs ys} (e : Air.Encoding F q)
     (safe : SlotSweep.check p c = true)
@@ -389,12 +405,14 @@ theorem checked {p c q scratch prev now xs ys} (e : Air.Encoding F q)
   have done := cursor c mode p.slots.length (e.cast ∘ values xs) (e.cast ∘ values ys)
     (prior := []) len order (by simp)
   dsimp only at done ⊢
-  rw [eq,shared,List.append_nil,← correct.2.2] at done
+  have tagged (u v : Nat → F) : note u v = indexed (FusedSweep.record u v) := rfl
+  rw [eq,tagged,shared_lines,List.append_nil,← tagged,← correct.2.2] at done
   rw [done]
   exact ⟨rfl,SlotSweep.fused_value mode e safe old new ok₀ ok₁ pairs⟩
 
 #print axioms retained
 #print axioms prefix_replay
+#print axioms consume
 #print axioms cursor
 #print axioms checked
 end No.SparseSweep

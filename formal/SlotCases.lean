@@ -1,5 +1,5 @@
 import ForwardSweep
-import SparseSweep
+import CorrectionCheck
 import ExactAllocation
 import FieldAllocation
 import RecordBytes
@@ -164,6 +164,14 @@ private def sparseCase (p : Record.Plan) (c : Colors) (old new writes notes live
     let "notes" :: words := notes.splitOn " " | return false
     let some stored := words.mapM String.toNat? | return false
     let some t := SparseSweep.replay p c (Fin.ofNat (pred+1)) prev now .x | return false
+    -- An absent correction leaves its current product available.
+    -- A malformed entry must fail even if every other entry works.
+    let accepts := CorrectionCheck.checkLines p c (Fin.ofNat (pred+1)) now
+    if !accepts [] || !accepts t.notes || !accepts t.notes.tail then return false
+    if let (i,m) :: rest := t.notes then
+      if accepts ((i,m)::t.notes) || accepts [(p.gates.length,m)] then return false
+      if !rest.isEmpty && accepts t.notes.reverse then return false
+      if accepts [(i,{m with bias := m.bias + 1})] then return false
     let log := t.writes.flatMap fun (i,k,z) => [i,k,z.val]
     let lines := t.notes.flatMap fun (i,m) => [i,m.x.val,m.y.val,m.bias.val]
     let "live" :: fields := live.splitOn " " | return false
