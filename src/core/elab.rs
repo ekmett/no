@@ -29,6 +29,31 @@ struct Rebase<'a> {
     prune: bool,
 }
 
+// A product and a lambda each add one de Bruijn level. Save only
+// their outer data while visiting the body, then rebuild inside out.
+#[derive(Clone, Copy)]
+enum Layer {
+    Product(Qty, Id, Binder),
+    Lambda(usize),
+}
+
+impl Layer {
+    fn open(k: &Kernel, t: Id) -> Option<(Self, Id)> {
+        match k.node(t) {
+            Pi(q, a, b, vis) => Some((Self::Product(q, a, vis), b)),
+            Lam(name, b) => Some((Self::Lambda(name), b)),
+            _ => None,
+        }
+    }
+
+    fn close(self, k: &mut Kernel, body: Id) -> Id {
+        k.push(match self {
+            Self::Product(q, a, vis) => Pi(q, a, body, vis),
+            Self::Lambda(name) => Lam(name, body),
+        })
+    }
+}
+
 pub struct Goal {
     pub ty: Id,
     pub names: Vec<String>,
@@ -337,11 +362,23 @@ impl Elab<'_> {
         }
         Ok(match self.k.node(t) {
             Var(i) => tape.var(d - 1 - i),
-            Lam(_, b) => {
-                let u = self.demand(b, d + 1, fill, tape, measured)?;
-                let (outer, actual) = tape.discharge(u, d);
-                measured.insert(t, actual);
-                outer
+            Lam(_, mut b) => {
+                let mut lambdas = vec![t];
+                while let Lam(_, inner) = self.k.node(b) {
+                    if self.focus == Some(b) {
+                        break;
+                    }
+                    self.k.tick()?;
+                    lambdas.push(b);
+                    b = inner;
+                }
+                let mut u = self.demand(b, d + lambdas.len(), fill, tape, measured)?;
+                while let Some(id) = lambdas.pop() {
+                    let (outer, actual) = tape.discharge(u, d + lambdas.len());
+                    measured.insert(id, actual);
+                    u = outer;
+                }
+                u
             }
             Proj(_, x) | Inj(_, x) => self.demand(x, d, fill, tape, measured)?,
             Pair(x, y) => {
@@ -412,99 +449,119 @@ impl Elab<'_> {
         )
     }
 
-    fn copy_at(&mut self, t: Id, under: usize, map: &Rebase<'_>) -> Result<Id, String> {
-        self.k.tick()?;
-        if Some(t) == map.avoid {
-            return Err("occurs check in implicit argument".to_string());
+    fn copy_at(&mut self, mut t: Id, mut under: usize, map: &Rebase<'_>) -> Result<Id, String> {
+        enum Frame {
+            Bind(Layer),
+            Apply(Id, Id),
         }
-        if self.k.fixed_under(t, under) {
-            return Ok(t);
-        }
-        if map.prune {
-            if let Some(m) = self.flexible(t) {
-                return self.restrict(m, t, under, map);
+        let mut frames = Vec::new();
+        let mut out = loop {
+            self.k.tick()?;
+            if Some(t) == map.avoid {
+                return Err("occurs check in implicit argument".to_string());
             }
-        }
-        if let Some(h) = self.holes.get(&t).copied() {
-            if let Some(v) = h.solution {
-                if map.params.is_empty() {
-                    return self.copy(v, h.depth, map.to + under, map.avoid, map.finish);
-                }
-                let expanded = self.copy(v, h.depth, map.from + under, map.avoid, false)?;
-                return self.copy_at(expanded, under, map);
+            if self.k.fixed_under(t, under) {
+                break t;
             }
-            if map.finish {
-                return Err(format!(
-                    "cannot infer implicit {}. Supply it in braces",
-                    self.k.render(t, 2)
-                ));
-            }
-            if h.depth > map.to {
-                return Err(YOUNGER_HOLE.to_string());
-            }
-            return Ok(t);
-        }
-        let n = match self.k.node(t) {
-            Var(i) if i >= under => {
-                let rel = i - under;
-                if rel >= map.from {
-                    return Err("unbound index in implicit argument".to_string());
-                }
-                if map.from == map.to && map.params.is_empty() {
-                    return Ok(t);
-                }
-                if rel < map.from.saturating_sub(map.to) {
-                    let j = map
-                        .params
-                        .iter()
-                        .position(|&x| x == rel)
-                        .ok_or(CAPTURE.to_string())?;
-                    Var(under + j)
-                } else {
-                    Var(i + map.to + map.params.len() - map.from)
+            if map.prune {
+                if let Some(m) = self.flexible(t) {
+                    break self.restrict(m, t, under, map)?;
                 }
             }
-            Lam(s, b) => Lam(s, self.copy_at(b, under + 1, map)?),
-            Pi(..) => {
-                // A closed suffix may still be shared. Let copy_at
-                // handle that stop at its actual depth and charge it once.
-                let (out, ()) = self.telescope(
-                    t,
-                    |e, t, n| e.k.fixed_under(t, under + n) || map.avoid == Some(t),
-                    |e, a, n| e.copy_at(a, under + n, map),
-                    |e, b, n| Ok((e.copy_at(b, under + n, map)?, ())),
-                )?;
-                return Ok(out);
+            if let Some(h) = self.holes.get(&t).copied() {
+                if let Some(v) = h.solution {
+                    if map.params.is_empty() {
+                        break self.copy(v, h.depth, map.to + under, map.avoid, map.finish)?;
+                    }
+                    t = self.copy(v, h.depth, map.from + under, map.avoid, false)?;
+                    continue;
+                }
+                if map.finish {
+                    return Err(format!(
+                        "cannot infer implicit {}. Supply it in braces",
+                        self.k.render(t, 2)
+                    ));
+                }
+                if h.depth > map.to {
+                    return Err(YOUNGER_HOLE.to_string());
+                }
+                break t;
             }
-            App(f, x) => {
-                let fun = self.copy_at(f, under, map)?;
-                let arg = self.copy_at(x, under, map)?;
-                // Solving a family hole can expose a beta redex in an
-                // inferred argument. Contract the newly filled head before
-                // any subsequent rebase sees its discarded arguments.
-                if let Lam(_, body) = self.k.node(fun) {
-                    if self.flexible(f).is_some() {
-                        return self.k.subst(body, arg);
+            if let Some((mut layer, body)) = Layer::open(self.k, t) {
+                if let Layer::Product(_, a, _) = &mut layer {
+                    *a = self.copy_at(*a, under, map)?;
+                }
+                frames.push(Frame::Bind(layer));
+                under += 1;
+                t = body;
+                continue;
+            }
+            let n = match self.k.node(t) {
+                Var(i) if i >= under => {
+                    let rel = i - under;
+                    if rel >= map.from {
+                        return Err("unbound index in implicit argument".to_string());
+                    }
+                    if map.from == map.to && map.params.is_empty() {
+                        break t;
+                    }
+                    if rel < map.from.saturating_sub(map.to) {
+                        let j = map
+                            .params
+                            .iter()
+                            .position(|&x| x == rel)
+                            .ok_or(CAPTURE.to_string())?;
+                        Var(under + j)
+                    } else {
+                        Var(i + map.to + map.params.len() - map.from)
                     }
                 }
-                App(fun, arg)
-            }
-            With(a, b) => With(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
-            Pair(a, b) => Pair(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
-            Cut(a, b) => Cut(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
-            Unpack(a, b) => Unpack(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
-            Counter(a, b) => Counter(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
-            Inj(l, a) => Inj(l, self.copy_at(a, under, map)?),
-            Cases(s, l, r) => Cases(
-                self.copy_at(s, under, map)?,
-                self.copy_at(l, under, map)?,
-                self.copy_at(r, under, map)?,
-            ),
-            Proj(l, a) => Proj(l, self.copy_at(a, under, map)?),
-            Not(a) => Not(self.copy_at(a, under, map)?),
-            _ => return Ok(t),
+                App(f, x) => {
+                    frames.push(Frame::Apply(f, x));
+                    t = f;
+                    continue;
+                }
+                With(a, b) => With(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+                Pair(a, b) => Pair(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+                Cut(a, b) => Cut(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+                Unpack(a, b) => Unpack(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?),
+                Counter(a, b) => {
+                    Counter(self.copy_at(a, under, map)?, self.copy_at(b, under, map)?)
+                }
+                Inj(l, a) => Inj(l, self.copy_at(a, under, map)?),
+                Cases(s, l, r) => Cases(
+                    self.copy_at(s, under, map)?,
+                    self.copy_at(l, under, map)?,
+                    self.copy_at(r, under, map)?,
+                ),
+                Proj(l, a) => Proj(l, self.copy_at(a, under, map)?),
+                Not(a) => Not(self.copy_at(a, under, map)?),
+                _ => break t,
+            };
+            break self.k.push(n);
         };
-        Ok(self.k.push(n))
+        while let Some(frame) = frames.pop() {
+            match frame {
+                Frame::Bind(layer) => {
+                    under -= 1;
+                    out = layer.close(self.k, out);
+                }
+                Frame::Apply(f, x) => {
+                    let arg = self.copy_at(x, under, map)?;
+                    // A newly filled family can expose a beta redex. Keep
+                    // the original head for the flexibility test, so an
+                    // unrelated lambda keeps its original application.
+                    if let Lam(_, body) = self.k.node(out) {
+                        if self.flexible(f).is_some() {
+                            out = self.k.subst(body, arg)?;
+                            continue;
+                        }
+                    }
+                    out = self.k.push(App(out, arg));
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn normal(&mut self, x: Id, d: usize) -> Result<Id, String> {
@@ -769,20 +826,31 @@ impl Elab<'_> {
         Ok(())
     }
     fn unify(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
-        // An unsolved hole under a binder may later become a closed
-        // term. Defer the equation, never a capture of an actual local.
-        match self.try_unify(l, r, d) {
-            Err(e) if e == YOUNGER_HOLE => {
-                self.pending.push((l, r, d));
-                Ok(())
+        // A solution for a domain or function can constrain the next
+        // equation. Visit children in source order at their own depth.
+        let mut work = Vec::new();
+        let mut next = Some((l, r, d));
+        while let Some((l, r, d)) = next {
+            if l != r && !self.holes.is_empty() {
+                match self.try_unify(l, r, d, &mut work) {
+                    // A younger hole can still become a closed term.
+                    // Defer only the equation that would capture it.
+                    Err(e) if e == YOUNGER_HOLE => self.pending.push((l, r, d)),
+                    result => result?,
+                }
             }
-            result => result,
+            next = work.pop();
         }
+        Ok(())
     }
-    fn try_unify(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
-        if l == r || self.holes.is_empty() {
-            return Ok(());
-        }
+
+    fn try_unify(
+        &mut self,
+        l: Id,
+        r: Id,
+        d: usize,
+        work: &mut Vec<(Id, Id, usize)>,
+    ) -> Result<(), String> {
         // Keep a source-visible name when a closed type solves a bare
         // implicit. Unfolding can expose a private dependency during
         // replay. Later constraints still compare by conversion.
@@ -825,14 +893,19 @@ impl Elab<'_> {
         // Refutation is involutive. Peel matching heads, or invert the
         // known side when a double negative has already reduced there.
         match (self.k.node(a), self.k.node(b)) {
-            (Not(x), Not(y)) => return self.unify(x, y, d),
+            (Not(x), Not(y)) => {
+                work.push((x, y, d));
+                return Ok(());
+            }
             (Not(x), _) if self.holes.contains_key(&x) => {
                 let dual = self.k.push(Not(b));
-                return self.unify(x, dual, d);
+                work.push((x, dual, d));
+                return Ok(());
             }
             (_, Not(y)) if self.holes.contains_key(&y) => {
                 let dual = self.k.push(Not(a));
-                return self.unify(y, dual, d);
+                work.push((y, dual, d));
+                return Ok(());
             }
             _ => (),
         }
@@ -855,10 +928,12 @@ impl Elab<'_> {
                 {
                     if matches!((left, right), (NaturalOp::Add, NaturalOp::Add)) {
                         if self.same_summand(v, t, d)? {
-                            return self.unify(u, s, d);
+                            work.push((u, s, d));
+                            return Ok(());
                         }
                         if self.same_summand(u, s, d)? {
-                            return self.unify(v, t, d);
+                            work.push((v, t, d));
+                            return Ok(());
                         }
                     }
                     // One side may become a numeral after another equation.
@@ -869,22 +944,30 @@ impl Elab<'_> {
                 }
                 if let Some(head) = self.k.rigid_head(a) {
                     if self.k.rigid_head(b) == Some(head) {
-                        self.unify(f, g, d)?;
-                        self.unify(x, y, d)?;
+                        work.push((x, y, d));
+                        work.push((f, g, d));
                     }
                 }
                 Ok(())
             }
             (With(f, x), With(g, y)) | (Pair(f, x), Pair(g, y)) => {
-                self.unify(f, g, d)?;
-                self.unify(x, y, d)
+                work.push((x, y, d));
+                work.push((f, g, d));
+                Ok(())
             }
             (Pi(q, s, x, _), Pi(p, t, y, _)) if q == p => {
-                self.unify(s, t, d)?;
-                self.unify(x, y, d + 1)
+                work.push((x, y, d + 1));
+                work.push((s, t, d));
+                Ok(())
             }
-            (Lam(_, x), Lam(_, y)) => self.unify(x, y, d + 1),
-            (Inj(i, x), Inj(j, y)) if i == j => self.unify(x, y, d),
+            (Lam(_, x), Lam(_, y)) => {
+                work.push((x, y, d + 1));
+                Ok(())
+            }
+            (Inj(i, x), Inj(j, y)) if i == j => {
+                work.push((x, y, d));
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -929,43 +1012,12 @@ impl Elab<'_> {
                 (unit, self.k.one)
             }
             App(_, _) | Var(_) | Const => self.spine(t, want)?,
-            Lam(name, b) => {
-                let Some(Pi(q, a, c, _)) = want.map(|x| self.k.node(x)) else {
-                    return Err("lambda requires an expected pi type".to_string());
-                };
-                self.locals.push(a);
-                let before = self.goal.is_none();
-                if self.focus.is_some() {
-                    self.scope.push((name, q));
-                }
-                let (body, _) = self.term(b, Some(c))?;
-                let lambda = self.k.push(Lam(name, body));
-                if self.focus.is_some() {
-                    self.scope.pop();
-                    if before && self.goal.is_some() {
-                        self.enclosing.push((d, lambda));
-                    }
-                }
-                self.locals.pop();
-                (lambda, want.unwrap())
-            }
-            Pi(..) => {
-                // A product cannot be headed by a free parameter. Only
-                // the terminal codomain can acquire an expected sort.
+            Lam(..) | Pi(..) => {
                 let scope = self.scope.len();
-                let product = self.telescope(
-                    t,
-                    |e, t, _| e.focus == Some(t),
-                    |e, a, _| {
-                        let (dom, _) = e.term(a, e.parameter_sort(a))?;
-                        e.locals.push(dom);
-                        Ok(dom)
-                    },
-                    |e, b, _| e.term(b, e.parameter_sort(b)),
-                );
+                let result = self.telescope(t, expected, want);
                 self.locals.truncate(d);
                 self.scope.truncate(scope);
-                product?
+                return result;
             }
             Pair(a, b) => {
                 let (l, r) = match want.map(|x| self.k.node(x)) {
@@ -1052,7 +1104,18 @@ impl Elab<'_> {
             Integer(_) => (t, INT),
             _ => return Err("invalid LF term".to_string()),
         };
+        self.finish(v, ty, expected, want)
+    }
+
+    fn finish(
+        &mut self,
+        v: Id,
+        ty: Id,
+        expected: Option<Id>,
+        want: Option<Id>,
+    ) -> Result<(Id, Id), String> {
         if let (Some(expected), Some(a)) = (expected, want) {
+            let d = self.locals.len();
             // A consumer can demand an intermediate named offer or an
             // arrow. A hole never chooses a projection on its own.
             let (v, ty) = match self.k.node(a) {
@@ -1080,34 +1143,67 @@ impl Elab<'_> {
         }
         Ok((v, ty))
     }
-    // Visit each product domain under the preceding fields, keeping the
-    // codomain spine on the heap. Rebuild the telescope inside out.
-    fn telescope<T>(
+
+    // Visit each domain under the preceding binders. Compute the
+    // expected type on entry and apply the usual constraints on exit,
+    // with the same budget and scope as an individual term.
+    fn telescope(
         &mut self,
         mut t: Id,
-        stop: impl Fn(&Self, Id, usize) -> bool,
-        domain: impl Fn(&mut Self, Id, usize) -> Result<Id, String>,
-        tail: impl FnOnce(&mut Self, Id, usize) -> Result<(Id, T), String>,
-    ) -> Result<(Id, T), String> {
-        let mut fields = Vec::new();
-        while let Pi(q, a, b, vis) = self.k.node(t) {
-            // The caller paid for the first product. The tail handles
-            // its own charge, even when a shortcut ends the traversal.
-            if !fields.is_empty() {
-                if stop(self, t, fields.len()) {
+        mut expected: Option<Id>,
+        mut want: Option<Id>,
+    ) -> Result<(Id, Id), String> {
+        let mut frames = Vec::new();
+        while let Some((mut layer, body)) = Layer::open(self.k, t) {
+            if !frames.is_empty() {
+                if self.focus == Some(t) {
                     break;
                 }
                 self.k.tick()?;
+                want = match expected {
+                    Some(a) => Some(self.normal(a, self.locals.len())?),
+                    None => None,
+                };
             }
-            fields.push((q, domain(self, a, fields.len())?, vis));
-            t = b;
+            let next = match &mut layer {
+                Layer::Product(_, a, _) => {
+                    *a = self.term(*a, self.parameter_sort(*a))?.0;
+                    self.locals.push(*a);
+                    self.parameter_sort(body)
+                }
+                Layer::Lambda(name) => {
+                    let Some(Pi(q, dom, cod, _)) = want.map(|x| self.k.node(x)) else {
+                        return Err("lambda requires an expected pi type".into());
+                    };
+                    self.locals.push(dom);
+                    if self.focus.is_some() {
+                        self.scope.push((*name, q));
+                    }
+                    Some(cod)
+                }
+            };
+            frames.push((layer, expected, want, self.goal.is_none()));
+            t = body;
+            expected = next;
         }
-        let (mut cod, value) = tail(self, t, fields.len())?;
-        while let Some((q, dom, vis)) = fields.pop() {
-            cod = self.k.push(Pi(q, dom, cod, vis));
+        let (mut v, mut ty) = self.term(t, expected)?;
+        while let Some((layer, expected, want, before)) = frames.pop() {
+            self.locals.pop();
+            v = layer.close(self.k, v);
+            if let Layer::Lambda(_) = layer {
+                ty = want.unwrap();
+                if self.focus.is_some() {
+                    self.scope.pop();
+                    if before && self.goal.is_some() {
+                        self.enclosing.push((self.locals.len(), v));
+                    }
+                }
+            }
+            (v, ty) = self.finish(v, ty, expected, want)?;
         }
-        Ok((cod, value))
+        Ok((v, ty))
     }
+
     fn parameter_meta(&self, mut t: Id) -> Option<Id> {
         if self.parameters.is_empty() {
             return None;

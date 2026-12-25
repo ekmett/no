@@ -172,12 +172,7 @@ impl<'a> Eval<'a> {
         match self.vals[v] {
             Value::Lazy(t, e) => {
                 let value = self.eval(t, e)?;
-                if let Some(r) = &mut self.reify {
-                    if value.requires_expected_type() {
-                        r.origins.insert(v, (t, e));
-                    }
-                }
-                self.vals[v] = value;
+                self.remember(v, value);
             }
             Value::LazyApp(f, x) => {
                 self.k.tick()?;
@@ -187,6 +182,43 @@ impl<'a> Eval<'a> {
         }
         Ok(self.vals[v])
     }
+    // A forced prefix may itself be a check-only value. Keep its
+    // occurrence and environment for the same reasons as a whole term.
+    fn remember(&mut self, v: V, value: Value) {
+        if let Some(r) = &mut self.reify {
+            if value.requires_expected_type() {
+                let Value::Lazy(t, e) = self.vals[v] else {
+                    unreachable!()
+                };
+                r.origins.insert(v, (t, e));
+            }
+        }
+        self.vals[v] = value;
+    }
+
+    // An application immediately forces its function. Descend only
+    // through those prefixes and leave all arguments suspended. A
+    // computed function still uses the ordinary apply rule.
+    fn spine(&mut self, mut f: Id, mut a: Id, e: Env) -> Step<Value> {
+        let mut pending = Vec::new();
+        let mut value = loop {
+            let g = self.delay(f, e);
+            let x = self.delay(a, e);
+            let Node::App(head, arg) = self.k.node(f) else {
+                break self.apply(g, x)?;
+            };
+            pending.push((g, x));
+            self.k.tick()?;
+            f = head;
+            a = arg;
+        };
+        while let Some((g, x)) = pending.pop() {
+            self.remember(g, value);
+            value = self.apply(g, x)?;
+        }
+        Ok(value)
+    }
+
     fn eval(&mut self, t: Id, e: Env) -> Step<Value> {
         self.k.tick()?;
         use Value::*;
@@ -212,11 +244,7 @@ impl<'a> Eval<'a> {
             Node::Integer(n) => Integer(n),
             Node::Lam(n, b) => Lam(n, b, e),
             Node::Pi(q, a, b, vis) => Pi(q, self.delay(a, e), b, e, vis),
-            Node::App(f, a) => {
-                let g = self.delay(f, e);
-                let x = self.delay(a, e);
-                self.apply(g, x)?
-            }
+            Node::App(f, a) => self.spine(f, a, e)?,
             Node::With(a, b) => With(self.delay(a, e), self.delay(b, e)),
             Node::Pair(a, b) => Pair(self.delay(a, e), self.delay(b, e)),
             Node::Unpack(s, h) => {
@@ -495,57 +523,63 @@ impl<'a> Eval<'a> {
         }
     }
 
-    // Open both sides with the same fresh level. Eta comparison never
-    // weakens or substitutes into the syntax of a neutral function.
+    // Compare heads before arguments. Each postponed comparison keeps
+    // its own depth as the two sides can open binders along the way.
     fn equal(&mut self, a: V, b: V, d: usize) -> Step<bool> {
         use Value::*;
-        self.k.tick()?;
-        if a == b {
-            return Ok(true);
-        }
-        // A shared closed suspension cannot depend on either environment.
-        // An open body can capture distinct arguments even at the same depth.
-        if let (Lazy(x, _), Lazy(y, _)) = (self.vals[a], self.vals[b]) {
-            if x == y && self.k.fixed_under(x, 0) {
-                return Ok(true);
+        let mut pending = Vec::new();
+        let mut current = Some((a, b, d));
+        while let Some((a, b, d)) = current {
+            self.k.tick()?;
+            // An open body may capture different arguments even at the
+            // same depth. Only skip shared syntax when closed.
+            let shared = match (self.vals[a], self.vals[b]) {
+                (Lazy(x, _), Lazy(y, _)) => x == y && self.k.fixed_under(x, 0),
+                _ => false,
+            };
+            if a == b || shared {
+                current = pending.pop();
+                continue;
             }
-        }
-        Ok(match (self.force(a)?, self.force(b)?) {
-            (Atom(x), Atom(y)) | (Rigid(x), Rigid(y)) => x == y,
-            (Nat(x), Nat(y)) | (Integer(x), Integer(y)) => x.same(y),
-            (Decide, Decide) => true,
-            (Lam(..) | Arm(..), _) | (_, Lam(..) | Arm(..)) => {
-                let v = self.alloc(Rigid(d));
-                let left = self.apply(a, v)?;
-                let right = self.apply(b, v)?;
-                let x = self.alloc(left);
-                let y = self.alloc(right);
-                self.equal(x, y, d + 1)?
-            }
-            (Pi(q, t, u, e, _), Pi(r, h, i, f, _)) => {
-                if q != r || !self.equal(t, h, d)? {
-                    return Ok(false);
+            current = match (self.force(a)?, self.force(b)?) {
+                (Atom(x), Atom(y)) | (Rigid(x), Rigid(y)) if x == y => pending.pop(),
+                (Nat(x), Nat(y)) | (Integer(x), Integer(y)) if x.same(y) => pending.pop(),
+                (Decide, Decide) => pending.pop(),
+                (Lam(..) | Arm(..), _) | (_, Lam(..) | Arm(..)) => {
+                    let v = self.alloc(Rigid(d));
+                    let left = self.apply(a, v)?;
+                    let right = self.apply(b, v)?;
+                    Some((self.alloc(left), self.alloc(right), d + 1))
                 }
-                let v = self.alloc(Rigid(d));
-                let l = self.cons(v, e);
-                let r = self.cons(v, f);
-                let x = self.delay(u, l);
-                let y = self.delay(i, r);
-                self.equal(x, y, d + 1)?
-            }
-            (Not(x), Not(y)) => self.equal(x, y, d)?,
-            (Proj(p, x), Proj(q, y)) | (Inj(p, x), Inj(q, y)) => p == q && self.equal(x, y, d)?,
-            (App(x, y), App(u, v))
-            | (Pair(x, y), Pair(u, v))
-            | (With(x, y), With(u, v))
-            | (Cut(x, y), Cut(u, v))
-            | (Unpack(x, y), Unpack(u, v))
-            | (Counter(x, y), Counter(u, v)) => self.equal(x, u, d)? && self.equal(y, v, d)?,
-            (Cases(x, y, z), Cases(u, v, w)) => {
-                self.equal(x, u, d)? && self.equal(y, v, d)? && self.equal(z, w, d)?
-            }
-            _ => false,
-        })
+                (Pi(q, t, u, e, _), Pi(r, h, i, f, _)) => {
+                    if q != r || !self.equal(t, h, d)? {
+                        return Ok(false);
+                    }
+                    let v = self.alloc(Rigid(d));
+                    let l = self.cons(v, e);
+                    let r = self.cons(v, f);
+                    Some((self.delay(u, l), self.delay(i, r), d + 1))
+                }
+                (Not(x), Not(y)) => Some((x, y, d)),
+                (Proj(p, x), Proj(q, y)) | (Inj(p, x), Inj(q, y)) if p == q => Some((x, y, d)),
+                (App(x, y), App(u, v))
+                | (Pair(x, y), Pair(u, v))
+                | (With(x, y), With(u, v))
+                | (Cut(x, y), Cut(u, v))
+                | (Unpack(x, y), Unpack(u, v))
+                | (Counter(x, y), Counter(u, v)) => {
+                    pending.push((y, v, d));
+                    Some((x, u, d))
+                }
+                (Cases(x, y, z), Cases(u, v, w)) => {
+                    pending.push((z, w, d));
+                    pending.push((y, v, d));
+                    Some((x, u, d))
+                }
+                _ => return Ok(false),
+            };
+        }
+        Ok(true)
     }
     fn under(&mut self, b: Id, e: Env, d: usize) -> Step<Id> {
         let fresh = self.alloc(Value::Rigid(d));
@@ -648,6 +682,25 @@ pub(super) fn readback(k: &mut Kernel, t: Id, input: HashMap<Id, Option<Id>>) ->
         term,
         ascriptions: ev.reify.unwrap().output,
     })
+}
+
+#[test]
+fn conversion_checks_the_whole_spine() -> Step<()> {
+    use crate::lf_parse::Parser;
+    let mut k = Kernel::new(100_000);
+    let domains = "int -> ".repeat(1024);
+    let args = "0 ".repeat(1024);
+    let src = format!(
+        "f : int -> {domains}int -> int. p : int -> type.
+         v : p (f -1 {args}2). %check v : p (f -1 {args}(of_nat 2))."
+    );
+    Parser::new(&src)?.run(&mut k, false)?;
+    for (first, last) in [("1", "2"), ("-1", "3")] {
+        let altered = format!("%check v : p (f {first} {args}{last}).");
+        let error = Parser::new(&altered)?.run(&mut k, false).unwrap_err();
+        assert!(error.contains("type mismatch"));
+    }
+    Ok(())
 }
 
 #[test]

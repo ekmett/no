@@ -1053,75 +1053,50 @@ impl Kernel {
     // During elaboration, unfold aliases only as far as the first
     // registered family. Ordinary conversion always unfolds through it.
     fn reduce_head(&mut self, mut t: Id, stop: bool) -> Result<Id, String> {
-        loop {
+        // An application suspends its argument while the function is
+        // reduced. Keep the original node to preserve sharing for a
+        // neutral head. A contraction starts the next charged descent.
+        struct Call {
+            term: Id,
+            #[cfg(all(test, feature = "bench"))]
+            pending: bool,
+        }
+        let mut calls = Vec::new();
+        'reduce: loop {
             self.tick()?;
             #[cfg(all(test, feature = "bench"))]
             let pending = self.observed_case.is_none();
-            match self.nodes[t] {
-                Const if stop && self.projections.iter().any(|(id, _)| *id == t) => return Ok(t),
+            let mut g = match self.nodes[t] {
+                Const if stop && self.projections.iter().any(|(id, _)| *id == t) => t,
                 Const => match self.decl(t).body {
-                    Some(v) => t = v,
-                    None => return Ok(t),
+                    Some(v) => {
+                        t = v;
+                        continue;
+                    }
+                    None => t,
                 },
-                App(f, a) => {
-                    let g = self.reduce_head(f, stop)?;
-                    #[cfg(all(test, feature = "bench"))]
-                    self.retain_frame(pending, data::method::Frame::Apply(a));
-                    if let Lam(_, b) = self.nodes[g] {
-                        t = self.subst(b, a)?;
-                        continue;
-                    }
-                    if let Some(reduced) = self.data_step(g, a)? {
-                        t = reduced;
-                        continue;
-                    }
-                    if let Some(reduced) = self.quotient_step(g, a)? {
-                        t = reduced;
-                        continue;
-                    }
-                    if g == self.of_nat {
-                        let v = self.whnf(a)?;
-                        if let Num(n) = self.node(v) {
-                            return Ok(self.push(Integer(n)));
-                        }
-                    }
-                    if let App(op, x) = self.nodes[g] {
-                        if self.integer_op(op) {
-                            let i = self.whnf(x)?;
-                            let j = self.whnf(a)?;
-                            if let (Integer(m), Integer(n)) = (self.node(i), self.node(j)) {
-                                let value = self.calculate(op, m, n);
-                                return Ok(self.push(Integer(value)));
-                            }
-                        }
-                        if op == self.add || op == self.mul {
-                            let i = self.whnf(x)?;
-                            let j = self.whnf(a)?;
-                            if let (Num(mut m), Num(n)) = (self.nodes[i], self.nodes[j]) {
-                                if op == self.add {
-                                    self.pool.add(&mut m, n);
-                                } else {
-                                    self.pool.mul(&mut m, n);
-                                }
-                                return Ok(self.push(Num(m)));
-                            }
-                        }
-                    }
-                    return Ok(if g == f { t } else { self.push(App(g, a)) });
+                App(f, _) => {
+                    calls.push(Call {
+                        term: t,
+                        #[cfg(all(test, feature = "bench"))]
+                        pending,
+                    });
+                    t = f;
+                    continue;
                 }
                 Cut(x, y) => {
                     let a = self.whnf(x)?;
                     let b = self.whnf(y)?;
                     if let Some(z) = self.cut_step(a, b, false)? {
                         t = z;
+                        continue;
                     } else if let Some(z) = self.cut_step(b, a, true)? {
                         t = z;
+                        continue;
+                    } else if a == x && b == y {
+                        t
                     } else {
-                        return Ok(if a == x && b == y {
-                            t
-                        } else {
-                            self.push(Cut(a, b))
-                        });
+                        self.push(Cut(a, b))
                     }
                 }
                 Unpack(s, h) => {
@@ -1129,8 +1104,11 @@ impl Kernel {
                     if let Counter(x, n) = self.nodes[v] {
                         let f = self.push(App(h, x));
                         t = self.push(App(f, n));
+                        continue;
+                    } else if v == s {
+                        t
                     } else {
-                        return Ok(if v == s { t } else { self.push(Unpack(v, h)) });
+                        self.push(Unpack(v, h))
                     }
                 }
                 Cases(s, l, r) => {
@@ -1139,8 +1117,11 @@ impl Kernel {
                     self.retain_frame(pending, data::method::Frame::Cases(l, r));
                     if let Inj(left, x) = self.nodes[v] {
                         t = self.push(App(if left { l } else { r }, x));
+                        continue;
+                    } else if v == s {
+                        t
                     } else {
-                        return Ok(if v == s { t } else { self.push(Cases(v, l, r)) });
+                        self.push(Cases(v, l, r))
                     }
                 }
                 Proj(l, a) => {
@@ -1149,20 +1130,75 @@ impl Kernel {
                     self.retain_frame(pending, data::method::Frame::Project(l));
                     if let Pair(x, y) = self.nodes[p] {
                         t = if l { x } else { y };
+                        continue;
                     } else {
-                        return Ok(t);
+                        t
                     }
                 }
                 Not(a) => {
                     let b = self.whnf(a)?;
                     if let Not(c) = self.nodes[b] {
                         t = c;
+                        continue;
                     } else {
-                        return Ok(t);
+                        t
                     }
                 }
-                _ => return Ok(t),
+                _ => t,
+            };
+            while let Some(call) = calls.pop() {
+                t = call.term;
+                let App(f, a) = self.nodes[t] else {
+                    unreachable!()
+                };
+                #[cfg(all(test, feature = "bench"))]
+                self.retain_frame(call.pending, data::method::Frame::Apply(a));
+                if let Lam(_, b) = self.nodes[g] {
+                    t = self.subst(b, a)?;
+                    continue 'reduce;
+                }
+                if let Some(reduced) = self.data_step(g, a)? {
+                    t = reduced;
+                    continue 'reduce;
+                }
+                if let Some(reduced) = self.quotient_step(g, a)? {
+                    t = reduced;
+                    continue 'reduce;
+                }
+                if g == self.of_nat {
+                    let v = self.whnf(a)?;
+                    if let Num(n) = self.node(v) {
+                        g = self.push(Integer(n));
+                        continue;
+                    }
+                }
+                if let App(op, x) = self.nodes[g] {
+                    if self.integer_op(op) {
+                        let i = self.whnf(x)?;
+                        let j = self.whnf(a)?;
+                        if let (Integer(m), Integer(n)) = (self.node(i), self.node(j)) {
+                            let value = self.calculate(op, m, n);
+                            g = self.push(Integer(value));
+                            continue;
+                        }
+                    }
+                    if op == self.add || op == self.mul {
+                        let i = self.whnf(x)?;
+                        let j = self.whnf(a)?;
+                        if let (Num(mut m), Num(n)) = (self.nodes[i], self.nodes[j]) {
+                            if op == self.add {
+                                self.pool.add(&mut m, n);
+                            } else {
+                                self.pool.mul(&mut m, n);
+                            }
+                            g = self.push(Num(m));
+                            continue;
+                        }
+                    }
+                }
+                g = if g == f { t } else { self.push(App(g, a)) };
             }
+            return Ok(g);
         }
     }
     pub(crate) fn natural_application(&self, t: Id) -> Option<(NaturalOp, Id, Id)> {
@@ -1976,7 +2012,7 @@ fn application_across_a_long_telescope() -> Result<(), String> {
     let constant = k.subst(captured, zero)?;
     k.check_closed(constant, ty, true)?;
     let applied = k.subst(call, constant)?;
-    assert!(k.fixed_under(applied, 0));
+    assert_eq!(k.whnf(applied)?, zero);
     Ok(())
 }
 
