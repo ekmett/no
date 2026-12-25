@@ -1372,6 +1372,21 @@ impl Kernel {
             return Ok(true);
         }
         match (self.node(a), self.node(b)) {
+            // A rigid unary application forces neither its argument nor a
+            // definition. Compare the closed child identities before
+            // allocating a conversion environment. All other forms retain
+            // ordinary reduction, including explicit integer widening.
+            (App(f, x), App(g, y))
+                if f == g
+                    && x == y
+                    && self.fixed_under(x, 0)
+                    && matches!(self.node(f), Const)
+                    && f != self.of_nat
+                    && self.rigid_head(f).is_some() =>
+            {
+                self.tick()?;
+                return Ok(true);
+            }
             (Var(i), Var(j)) => return Ok(i == j),
             (Num(i), Num(j)) | (Integer(i), Integer(j)) => return Ok(i.same(j)),
             (Const, Const) if self.decl(a).body.is_none() && self.decl(b).body.is_none() => {
@@ -2140,6 +2155,51 @@ impl Kernel {
             None => text,
         }
     }
+}
+
+#[test]
+fn rigid_application_comparison_preserves_scopes_and_reduction() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    let ty = k.arrow(NAT, NAT)?;
+    let f = k.declare("f", ty, None)?;
+    let zero = k.push(Num(Word::small(0)));
+    let one = k.push(Num(Word::small(1)));
+    let left = k.push(App(f, zero));
+    let right = k.push(App(f, zero));
+    let other = k.push(App(f, one));
+    assert!(k.equal(left, right)?);
+    assert!(!k.equal(left, other)?);
+    assert!(k.isolated(&mut 0, |k| k.equal(left, right)).is_err());
+
+    // An identical variable occurrence still needs the enclosing scope.
+    let open = k.push(Var(0));
+    let a = k.push(App(f, open));
+    let b = k.push(App(f, open));
+    assert!(k.equal_at(a, b, 0).is_err());
+    assert!(k.equal_at(a, b, 1)?);
+
+    // A closed argument still needs its own typing and resource check.
+    let negative = k.push(Integer(crate::number::zero()));
+    let malformed = k.push(App(f, negative));
+    assert!(k.check_closed(malformed, NAT, true).is_err());
+
+    // Widening and defined heads keep the evaluator and its full charge.
+    let id = k.lambda("x".into(), open);
+    let alias = k.declare("alias", ty, Some(id))?;
+    for head in [k.of_nat, alias] {
+        let a = k.push(App(head, zero));
+        let b = k.push(App(head, zero));
+        let mut actual = 1000;
+        let mut reference = actual;
+        assert!(k.isolated(&mut reference, |k| nbe::convert(k, a, b, 0))?);
+        assert!(k.isolated(&mut actual, |k| k.equal(a, b))?);
+        assert_eq!(actual, reference);
+    }
+    let interrupt = Interrupt::default();
+    k.set_interrupt(&interrupt);
+    interrupt.cancel();
+    assert!(k.equal(left, right).unwrap_err().contains("cancelled"));
+    Ok(())
 }
 
 #[test]

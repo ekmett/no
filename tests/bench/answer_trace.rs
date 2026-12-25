@@ -800,3 +800,18 @@ fn verify_product(mut state: (Kernel, Query), lines: &mut std::str::Lines<'_>) {
         assert_eq!(spare.key, row.trace.key);
     }
 }
+
+#[test]
+fn rigid_application_visits_one_comparison_site() {
+    let mut k = Kernel::new(1000);
+    let arg = k.push(Node::Num(crate::number::zero()));
+    let left = k.push(Node::App(k.lt, arg));
+    let right = k.push(Node::App(k.lt, arg));
+    k.answer_trace = Some(Box::default());
+    k.answer_phase(Parse);
+    k.answer_phase(ProofCheck);
+    assert!(k.equal(left, right).unwrap());
+    let trace = k.answer_trace.take().unwrap();
+    assert_eq!(trace.phases.last().unwrap().1.len(), 1);
+    assert_eq!(trace.left(), k.fuel);
+}
