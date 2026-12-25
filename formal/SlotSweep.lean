@@ -126,19 +126,29 @@ theorem forward {c : Colors} {x before after} (ok : reserve c x after = some bef
 
 -- A repeated address starts just once within a row. Keep the first
 -- occurrence, as in the allocator's forward traversal.
-private def starts (fresh : Nat → Bool) : List Nat → List Nat → List Nat
+def starts (fresh : Nat → Bool) : List Nat → List Nat → List Nat
   | _, [] => []
   | seen, i::is =>
     let tail := starts fresh (i::seen) is
     if fresh i && i ∉ seen then i::tail else tail
 
-private theorem first_read {i : Nat} {fresh seen xs} :
+theorem first_read {i : Nat} {fresh seen xs} :
     i ∈ starts fresh seen xs ↔ i ∈ xs ∧ fresh i ∧ i ∉ seen := by
   induction xs generalizing seen with
   | nil => simp [starts]
   | cons j xs ih =>
     rw [starts]
     split <;> simp_all <;> grind
+
+theorem distinct_starts (fresh : Nat → Bool) (seen xs : List Nat) :
+    (starts fresh seen xs).Nodup := by
+  induction xs generalizing seen with
+  | nil => exact .nil
+  | cons i is ih =>
+    rw [starts]
+    split
+    · exact List.nodup_cons.mpr ⟨by simp [first_read],ih _⟩
+    · exact ih _
 
 def prefill (c : Colors) (x : Access) (fresh : Nat → Bool) (v : Nat → α) (a : Array α) :=
   write c (starts fresh [] x.reads) v a
@@ -385,7 +395,7 @@ private theorem localEvent {g : Gate} {j row slots seen live} (h : layout g = so
     have ok := localStep (j := j) (row := row) (slots := slots) (seen := seen) (live := live)
       (fresh := none) (by simp) s read width v v v weight
     cases hd : Boundary.select .affine slots seen g <;>
-      simpa [LiveTape.Action.apply,t,event,hd,access,DeltaSweep.cross] using ok
+      simpa [LiveTape.Action.apply,LiveTape.Action.transfer,t,event,hd,access,DeltaSweep.cross] using ok
   cases p with
   | ordinary u => exact plain u _ k wire
   | fused mode v notes =>
@@ -498,7 +508,7 @@ theorem refinement {plan c j ws} {ts : List (Event × F)} (p : Pass F)
     (physical c p plan.slots.length ts).bias = (logical p plan.slots.length ts).bias := by
   exact refine_order p safe (DeltaSweep.attached_order attached)
 
-private theorem ordinary (w : Nat → F) (width ts) :
+theorem ordinary (w : Nat → F) (width ts) :
     logical (.ordinary w) width ts = DeltaSweep.base width w ts := by
   induction ts with
   | nil => rfl

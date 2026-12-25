@@ -1,5 +1,5 @@
-//! Tiny disclosed examples of No.WireOpening. Unit probes are affine
-//! inputs to the existing reverse sweep, never candidate integer records.
+//! Compare the streamed functional with dense private basis probes, the
+//! actual commitment input and a Horner proof. All records are public.
 use super::{Element, Field, Public, Trace, ZERO};
 use crate::{tape::Tape, Layout, Plan, Producer, VerificationOrder};
 use std::{
@@ -27,44 +27,44 @@ impl Field {
     }
 }
 
-// Evaluate on zero and on each basis vector of the private tape inputs.
-// This uses only the public plan, field, domain and challenge.
-fn requests(
-    plan: &Plan,
+// Reference extraction by probing zero and every private basis vector.
+// Synthetic tape inputs need not satisfy the integer equations.
+fn basis<I: Iterator<Item = Element>>(
+    tape: &Tape<'_>,
     field: &Field,
-    n: usize,
-    active: usize,
-    u: Element,
-) -> Result<([Element; 5], Vec<[Element; 3]>), String> {
-    let tape = Tape::compile(plan)?;
-    let mut input = vec![0; tape.slots() * (plan.bits / 16)];
-    let probe = |inputs: &[u64]| {
-        tape.open(
-            Layout::Residual,
-            field,
-            inputs,
-            field.reverse_lagrange(n, active, u),
-        )
-        .map(|x| x.0)
+    mut weights: impl FnMut() -> I,
+    mut emit: impl FnMut(usize, [Element; 3]),
+) -> Result<[Element; 5], String> {
+    let mut input = vec![0; tape.slots() * (tape.graph.bits / 16)];
+    let mut probe = |inputs: &[u64]| {
+        tape.open(Layout::Residual, field, inputs, weights())
+            .map(|x| x.0)
     };
     let bias = probe(&input)?;
-    // The header (tag, plan digest and nonce) has zero coefficients.
-    let header = crate::opening::integer_hasher(plan, &[0; 32]).count() as usize;
-    let mut coefficients = vec![[ZERO; 3]; header + plan.wires.len() * (plan.bits / 8)];
-    let radix = field.encode(256);
     for (wire, start) in tape.private_inputs() {
         input[start] = 1;
         let point = probe(&input)?;
         input[start] = 0;
         assert_eq!(point[3..], bias[3..]);
-        let mut coefficient = std::array::from_fn(|j| field.sub(point[j], bias[j]));
-        let base = header + wire * (plan.bits / 8);
-        for c in &mut coefficients[base..base + plan.bits / 8] {
-            *c = coefficient;
-            coefficient = coefficient.map(|x| field.mul(x, radix));
-        }
+        emit(wire, std::array::from_fn(|j| field.sub(point[j], bias[j])));
     }
-    Ok((bias, coefficients))
+    Ok(bias)
+}
+
+// Expand one word at its original little-endian byte positions. A
+// skipped address, including the header, has zero weight by definition.
+fn expand(
+    field: &Field,
+    start: usize,
+    width: usize,
+    mut weight: [Element; 3],
+    mut emit: impl FnMut(usize, [Element; 3]),
+) {
+    let radix = field.encode(256);
+    for i in start..start + width {
+        emit(i, weight);
+        weight = weight.map(|v| field.mul(v, radix));
+    }
 }
 
 fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Result<(), String> {
@@ -91,8 +91,44 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
     let n = public.size / 4;
     let f = Field::select(&root)?;
     let u = f.outside_point(root, public.table, public.size, f.coset_shift(public.size))?;
-    let (bias, request) = requests(&plan, &f, n, active, u)?;
-    assert_eq!(request.len(), bytes.len());
+    let tape = Tape::compile(&plan)?;
+    let header = crate::opening::integer_hasher(&plan, &[0; 32]).count() as usize;
+    let width = plan.bits / 8;
+    // Keep the stream only for the independent coefficient comparisons.
+    let mut request = vec![[ZERO; 3]; bytes.len()];
+    let mut words = Vec::new();
+    let mut reply = [ZERO; 3];
+    let (bias, _) = tape.coefficients(
+        Layout::Residual,
+        &f,
+        f.reverse_lagrange(n, active, u),
+        |id, c| {
+            words.push((id, c));
+            expand(&f, header + id * width, width, c, |i, weight| {
+                request[i] = weight;
+                let b = f.encode(u128::from(bytes[i]));
+                for (v, a) in reply.iter_mut().zip(weight) {
+                    *v = f.add(*v, f.mul(a, b));
+                }
+            })
+        },
+    )?;
+    let mut dense = vec![[ZERO; 3]; bytes.len()];
+    let radix = f.encode(256);
+    let offsets = basis(
+        &tape,
+        &f,
+        || f.reverse_lagrange(n, active, u),
+        |wire, mut coefficient| {
+            let base = header + wire * width;
+            for c in &mut dense[base..base + width] {
+                *c = coefficient;
+                coefficient = coefficient.map(|x| f.mul(x, radix));
+            }
+        },
+    )?;
+    assert_eq!(offsets, bias);
+    assert_eq!(request, dense);
     let evaluate = |message: &[u8]| {
         let mut reply = [ZERO; 3];
         for (cs, b) in request.iter().zip(message) {
@@ -103,7 +139,7 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
         }
         reply
     };
-    let reply = evaluate(&bytes);
+    assert_eq!(reply, evaluate(&bytes));
     if plan.bits == 512 {
         // Swapping low and high bytes affects the independent input
         // and product cut. The omitted sum has no request coefficient
@@ -152,7 +188,15 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
         }
         output.push('\n');
     }
-    writeln!(output, "{source}").unwrap();
+    write!(output, "slots {}", tape.live_slots()).unwrap();
+    for slot in tape.colors() {
+        write!(output, " {slot}").unwrap();
+    }
+    output.push_str("\nwords");
+    for (id, [x, y, z]) in words {
+        write!(output, " {id} {} {} {}", scalar(x), scalar(y), scalar(z)).unwrap();
+    }
+    writeln!(output, "\n{source}").unwrap();
     Ok(())
 }
 
@@ -197,7 +241,45 @@ fn cases() -> Result<String, String> {
         "$values 2",
         [7; 32],
     )?;
+    // Alias at first use, an omitted zero scale and a never-read input.
+    case(
+        &mut s,
+        "NO-NAT-1 16\nv\nv\nv\nv\nk 0\nv\nmul 0 0 1\nmul 2 4 3\nle 3 2\n",
+        "$values 3 9 5 0 11",
+        [19; 32],
+    )?;
     Ok(s)
+}
+
+#[test]
+fn zero_weights_still_retire_each_live_input_once() -> Result<(), String> {
+    // 0 and the product cut 1 start on the same row. The duplicate
+    // read of 0 must be retired once. Wire 5 is comparison-only.
+    let plan = Plan::parse("NO-NAT-1 16\nv\nv\nv\nv\nk 0\nv\nmul 0 0 1\nmul 2 4 3\nle 3 5\n")?;
+    let tape = Tape::compile(&plan)?;
+    let f = Field::select(&[53; 32])?;
+    for layout in [Layout::Residual, Layout::Expanded] {
+        let weights = std::iter::repeat_n(ZERO, tape.committed(layout).count());
+        let mut seen = Vec::new();
+        let (bias, _) = tape.coefficients(layout, &f, weights, |id, c| {
+            assert_eq!(c, [ZERO; 3]);
+            seen.push(id);
+        })?;
+        assert_eq!(bias, [ZERO; 5]);
+        assert_eq!(seen, [2, 0, 1]);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "bench")]
+#[path = "../../bench/coefficients.rs"]
+mod cost;
+
+#[cfg(feature = "bench")]
+#[test]
+#[ignore = "measure word and byte coefficient extraction in release mode"]
+fn coefficient_cost() -> Result<(), String> {
+    cost::run()
 }
 
 #[test]
@@ -206,7 +288,7 @@ fn linear_bytes_match_horner_openings() -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "requires lake build WireOpening in formal"]
+#[ignore = "requires lake build WireStream in formal"]
 fn compare_byte_requests() {
     let data = cases().unwrap();
     let mut child = Command::new("lake")

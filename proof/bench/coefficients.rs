@@ -1,0 +1,119 @@
+//! Fixed field and interpolation point. Exclude compilation and all
+//! transcript work. Check every word against the basis oracle before timing.
+use super::{basis, expand, Field, Layout, Plan, Tape, ZERO};
+use std::{fmt::Write, hint::black_box, time::Instant};
+
+const REPS: usize = 7;
+
+fn source(shape: &str, count: usize, bits: usize) -> String {
+    let mut s = format!("NO-NAT-1 {bits}\nk 3\n");
+    match shape {
+        "chain" | "sum" => {
+            // Both shapes leave one residual equality. The chain adds
+            // a public literal, the sum adds one fresh input each time.
+            s.push_str("v\n");
+            let mut prev = 1;
+            for _ in 0..count {
+                let rhs = if shape == "sum" {
+                    s.push_str("v\n");
+                    prev + 1
+                } else {
+                    0
+                };
+                let next = prev.max(rhs) + 1;
+                writeln!(s, "v\nadd {prev} {rhs} {next}").unwrap();
+                prev = next;
+            }
+            writeln!(s, "eq {prev} {prev}").unwrap();
+        }
+        "scale" | "square" => {
+            for i in 0..count {
+                let (x, y) = (2 * i + 1, 2 * i + 2);
+                if shape == "scale" {
+                    writeln!(s, "v\nv\nmul {x} 0 {y}\neq {y} {y}").unwrap();
+                } else {
+                    writeln!(s, "v\nv\nmul {x} {x} {y}").unwrap();
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+    s
+}
+
+fn measure(f: &Field, shape: &str, count: usize, bits: usize) -> Result<(), String> {
+    let plan = Plan::parse(&source(shape, count, bits))?;
+    let tape = Tape::compile(&plan)?;
+    let active = tape.committed(Layout::Residual).count();
+    let n = active.next_power_of_two().max(2);
+    let u = f.encode(3);
+    let weights = || f.reverse_lagrange(n, active, u);
+    let header = crate::opening::integer_hasher(&plan, &[0; 32]).count() as usize;
+    let width = bits / 8;
+    let mut reference = vec![[ZERO; 3]; plan.wires.len()];
+    let offsets = basis(&tape, f, weights, |id, c| reference[id] = c)?;
+    let mut seen = vec![false; plan.wires.len()];
+    let (actual, cells) = tape.coefficients(Layout::Residual, f, weights(), |id, c| {
+        assert!(!std::mem::replace(&mut seen[id], true));
+        assert_eq!(c, reference[id]);
+    })?;
+    assert_eq!(offsets, actual);
+    assert_eq!(seen.iter().filter(|&&b| b).count(), tape.slots());
+    drop((seen, reference));
+
+    let mut times = [[0u128; REPS]; 3];
+    for rep in 0..=REPS {
+        for i in 0..times.len() {
+            let mode = (i + rep) % times.len();
+            let start = Instant::now();
+            let consume = |id, c| {
+                black_box((id, c));
+            };
+            let bias = match mode {
+                0 => basis(&tape, f, weights, consume)?,
+                1 => {
+                    tape.coefficients(Layout::Residual, f, weights(), consume)?
+                        .0
+                }
+                _ => {
+                    tape.coefficients(Layout::Residual, f, weights(), |id, c| {
+                        expand(f, header + id * width, width, c, consume)
+                    })?
+                    .0
+                }
+            };
+            let ns = start.elapsed().as_nanos();
+            assert_eq!(bias, offsets);
+            if rep != 0 {
+                times[mode][rep - 1] = ns;
+            }
+        }
+    }
+    let [basis, stream, bytes] = times.map(|mut t| {
+        t.sort_unstable();
+        t[REPS / 2]
+    });
+    let dense = (header + plan.wires.len() * width) * 3 * size_of::<super::Element>();
+    let live = (active + cells) * size_of::<super::Element>();
+    println!(
+        "{shape},{count},{bits},{active},{},{live},{dense},{basis},{stream},{bytes}",
+        tape.slots()
+    );
+    Ok(())
+}
+
+pub(super) fn run() -> Result<(), String> {
+    let f = Field::select(&[73; 32])?;
+    println!("shape,operations,bits,active,inputs,reverse_bytes,dense_bytes,basis_ns,stream_ns,expand_ns");
+    for shape in ["chain", "sum"] {
+        for count in [16, 256, 1024] {
+            measure(&f, shape, count, 512)?;
+        }
+    }
+    for shape in ["scale", "square"] {
+        for (count, bits) in [(16, 16), (64, 256), (256, 512)] {
+            measure(&f, shape, count, bits)?;
+        }
+    }
+    Ok(())
+}

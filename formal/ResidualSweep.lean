@@ -80,6 +80,27 @@ private def timelineTR (slots : Array (Option Nat)) (j : Extraction.Slot)
       cases layout g <;> simp [ih]
   exact (go gs seen live #[]).symm
 
+theorem occurrence {slots j gs seen live t}
+    (mem : t ∈ timeline slots j gs seen live) :
+    ∃ g ∈ gs, ∃ row pre prior, layout g = some row ∧
+      t = event j g row (Boundary.select .affine slots pre g)
+        (Boundary.select .opening slots pre g) prior := by
+  induction gs generalizing seen live with
+  | nil => contradiction
+  | cons g gs ih =>
+    rw [timeline] at mem
+    cases h : layout g with
+    | none =>
+      rw [h] at mem
+      obtain ⟨a,m,eq⟩ := ih mem
+      exact ⟨a,List.mem_cons_of_mem _ m,eq⟩
+    | some r =>
+      rw [h] at mem
+      rcases List.mem_cons.mp mem with here|later
+      · exact ⟨g,List.mem_cons_self,r,seen,live,h,here⟩
+      obtain ⟨a,m,eq⟩ := ih later
+      exact ⟨a,List.mem_cons_of_mem _ m,eq⟩
+
 theorem seeds (slots j gs seen live) :
     (timeline slots j gs seen live).filterMap Event.seed =
       ((keep .affine slots gs seen).filterMap layout).map (column j) := by
@@ -225,43 +246,72 @@ def attach : List Event → List F → Option (List (Event × F))
 def source (x : Event × F) := x.1.seed.getD .zero
 def action (x : Event × F) := x.1.action
 
-private theorem attach_ok {width ds prior es} (valid : Ready width ds prior es)
-    (w : Nat → F) (n : Nat) (z : F) (p : F → F) (xs : List F)
-    (rows : xs.map p = (es.filterMap Event.seed).map (Wiring.read w)) :
+-- A weight belongs to a retained source and never to a skipped
+-- definition. Keep the ordered scatter identity independent of values.
+private theorem aligned {width ds prior es} (valid : Ready width ds prior es)
+    (n : Nat) (z : F) (xs : List F) (len : xs.length = (es.filterMap Event.seed).length) :
     ∃ ts, attach es (xs.map (weight n z)) = some ts ∧
       (∀ t ∈ ts, inScope width (source t)) ∧ (∀ t ∈ ts, (action t).Valid ds) ∧
       Releases source action ts prior ∧
+      (∀ a, pull source Prod.snd ts a =
+        pull Prod.snd (weight n z ∘ Prod.fst) (xs.zip (es.filterMap Event.seed)) a) ∧
+      ∀ (w : Nat → F) (p : F → F), xs.map p = (es.filterMap Event.seed).map (Wiring.read w) →
       ∀ a, eval width w (pull source Prod.snd ts a) =
         eval width w a + Opening.barycentric n p xs z := by
   induction valid generalizing xs with
   | nil =>
-    simp at rows
+    simp at len
     subst xs
-    refine ⟨[],rfl, by simp, by simp, trivial, ?_⟩
-    simp [pull, Opening.barycentric] <;> grind
+    refine ⟨[],rfl,by simp,by simp,trivial,fun _ => rfl,?_⟩
+    simp [pull,Opening.barycentric] <;> grind
   | @cons prior e es ok scope read defn tail ih =>
     cases seed : e.seed with
     | none =>
-      simp only [List.filterMap_cons,seed] at rows
-      obtain ⟨ts,eq,scope',ok',rel,pulled⟩ := ih xs rows
+      simp only [List.filterMap_cons,seed] at len
+      obtain ⟨ts,eq,scope',ok',rel,form,pulled⟩ := ih xs len
       refine ⟨(e,0)::ts, by simp [attach,seed,eq],
         List.forall_mem_cons.mpr ⟨scope,scope'⟩, List.forall_mem_cons.mpr ⟨ok,ok'⟩,
-        ⟨read,defn,rel⟩, ?_⟩
-      intro a
-      change eval width w (pull source Prod.snd ts (step a (source (e,(0:F))) 0)) = _
-      simpa [source,seed,step] using pulled a
+        ⟨read,defn,rel⟩, ?_, ?_⟩
+      · simpa [pull,source,seed,step] using form
+      · simpa [pull,source,seed,step] using pulled
     | some s =>
-      simp only [List.filterMap_cons,seed,List.map_cons] at rows
-      obtain ⟨x,xs,rfl,hit,tailRows⟩ := List.map_eq_cons_iff.mp rows
-      obtain ⟨ts,eq,scope',ok',rel,pulled⟩ := ih xs tailRows
-      refine ⟨(e,weight n z x)::ts, by simp [attach,seed,eq],
-        List.forall_mem_cons.mpr ⟨scope,scope'⟩, List.forall_mem_cons.mpr ⟨ok,ok'⟩,
-        ⟨read,defn,rel⟩, ?_⟩
-      intro a
-      change eval width w (pull source Prod.snd ts (step a (e.seed.getD .zero) (weight n z x))) = _
-      rw [pulled, eval_step _ _ _ scope, Opening.barycentric, hit, seed, weight]
-      simp only [Option.getD_some]
-      grind
+      cases xs with
+      | nil => simp [seed] at len
+      | cons x xs =>
+        obtain ⟨ts,eq,scope',ok',rel,form,pulled⟩ := ih xs (by simpa [seed] using len)
+        refine ⟨(e,weight n z x)::ts, by simp [attach,seed,eq],
+          List.forall_mem_cons.mpr ⟨scope,scope'⟩, List.forall_mem_cons.mpr ⟨ok,ok'⟩,
+          ⟨read,defn,rel⟩, ?_, ?_⟩
+        · intro a
+          simpa [pull,source,seed] using form (step a s (weight n z x))
+        · intro w p rows a
+          simp [seed] at rows
+          change eval width w (pull source Prod.snd ts (step a (e.seed.getD .zero) (weight n z x))) = _
+          rw [pulled _ _ rows.2,eval_step _ _ _ scope,Opening.barycentric,rows.1,seed,weight]
+          simp only [Option.getD_some]
+          grind
+
+theorem align {plan : Record.Plan} (j : Extraction.Slot)
+    (scope : ∀ g ∈ plan.gates, ∀ i ∈ g.reads, i < plan.slots.length)
+    {n : Nat} {z : F} {xs : List F}
+    (count : xs.length = (Residual.active (residuals plan)).length) :
+    let es := timeline plan.slots.toArray j plan.gates ∅ []
+    ∃ ts, attach es (xs.map (weight n z)) = some ts ∧
+      (∀ t ∈ ts, inScope plan.slots.length (source t)) ∧
+      (∀ t ∈ ts, (action t).Valid (definitions .affine plan)) ∧
+      Releases source action ts (fun _ => False) ∧
+      ∀ a, pull source Prod.snd ts a =
+        pull (fun t => column j t.2) (fun t => weight n z t.1)
+          (xs.zip (Residual.active (residuals plan))) a := by
+  have valid : Ready plan.slots.length (definitions .affine plan) (fun _ => False)
+      (timeline plan.slots.toArray j plan.gates ∅ []) :=
+    ready j scope (fun _ h => h) (fun _ h => .inr h) (by simp)
+  obtain ⟨ts,eq,fit,acts,release,form,_⟩ := aligned valid n z xs
+    (by simp [seeds,count,residuals,remaining,Residual.active])
+  refine ⟨ts,eq,fit,acts,release,?_⟩
+  intro a
+  rw [form,seeds,List.zip_map_right,pull,pull,List.foldl_map]
+  rfl
 
 theorem pad_zero (p : F → F) (n : Nat) (z : F) (xs ys : List F)
     (empty : ys.map p = List.replicate ys.length 0) :
@@ -323,7 +373,9 @@ theorem streamed_opening {q n : Nat} (e : Air.Encoding F q)
       ((timeline plan.slots.toArray j plan.gates ∅ []).filterMap Event.seed).map (Wiring.read w) := by
     rw [values, seeds]
     simp only [List.map_map, Function.comp_def, supplied, residuals, remaining, Residual.active, w]
-  obtain ⟨ts,attached,ok,acts,done,pull_eq⟩ := attach_ok valid w n z p active agree
+  obtain ⟨ts,attached,ok,acts,done,_,eqn⟩ := aligned valid n z active
+    (by simp [seeds,count,residuals,remaining,Residual.active])
+  have pull_eq := eqn w p agree
   rw [stream, weighted, Streaming.reverse_lagrange _ _ positive sep length roots away]
   rw [show active.foldr (fun x tail => weight n z x :: tail) [] = active.map (weight n z)
       from (List.map_eq_foldr ..).symm, attached]
@@ -340,6 +392,7 @@ theorem streamed_opening {q n : Nat} (e : Air.Encoding F q)
 
 #print axioms timeline_eq
 #print axioms seeds
+#print axioms align
 #print axioms full_columns
 #print axioms streamed_opening
 end No.ResidualSweep

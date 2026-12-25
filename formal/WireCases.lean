@@ -1,4 +1,4 @@
-import WireOpening
+import WireStream
 
 /- The Rust test supplies the actual field, ordered roots, outside point,
    emitted message and observations. Evaluate the public requests on their
@@ -14,16 +14,29 @@ private def octets (s : String) : Option Encoding.Bytes := do
   guard (xs.all (· < 256))
   return xs.map UInt8.ofNat
 
-private def agree (q : Nat) (expected : List Rat) (line : String) : Option Unit := do
-  let actual ← numbers line
+private def compareValues (q : Nat) (expected : List Rat) (actual : List Nat) : Option Unit := do
   guard (actual.length = expected.length)
   for (a,b) in expected.zip actual do
     guard (b < q ∧ a.den % q ≠ 0 ∧ (a.num % (q : Int)).toNat = b * a.den % q)
 
+private def agree (q : Nat) (expected : List Rat) (line : String) : Option Unit := do
+  compareValues q expected (← numbers line)
+
+private def triples : List Nat → Option (List (Nat × Nat × Nat × Nat))
+  | [] => some []
+  | i::x::y::z::xs => ((i,x,y,z)::·) <$> triples xs
+  | _ => none
+
 private def checkCase (lines : List String) : Option Unit := do
   let field :: input :: metadata :: message :: bias :: reply :: claimsLine ::
-      x :: y :: z :: src := lines | failure
+      x :: y :: z :: colors :: wordsLine :: src := lines | failure
+  let "slots"::sizes := colors.splitOn " " | failure
+  let peak :: slots ← sizes.mapM String.toNat? | failure
+  let c := SlotSweep.Colors.mk peak slots.toArray
+  let "words"::tokens := wordsLine.splitOn " " | failure
+  let visits ← triples (← tokens.mapM String.toNat?)
   let p ← TextRecord.decodePlan (String.intercalate "\n" src)
+  guard (SlotSweep.check p c)
   let full ← Boundary.record p input
   guard (Record.check p full)
   let words ← Record.prepare p full
@@ -43,8 +56,19 @@ private def checkCase (lines : List String) : Option Unit := do
   let u := cast point
   let data := [Extraction.Slot.x, .y, .z]
   for (j,line) in data.zip [x,y,z] do
+    let out ← WireStream.run p c cast n rs u j
+    let stream := out.reversed.reverse
+    guard (stream.map Prod.fst = visits.map Prod.fst)
+    guard ((stream.map Prod.fst).Nodup)
+    let observed := visits.map fun (_,a,b,c) =>
+      match j with | .x => a | .y => b | _ => c
+    compareValues q (stream.map Prod.snd) observed
+    let dense := query cast p n rs u j
+    guard (out.state.bias = dense.bias ∧ out.state.data = Array.replicate c.peak 0)
+    guard (coefficients cast p (WireStream.form out) = coefficients cast p dense)
     let cs := request cast p n rs u j
     guard (cs.length = bytes.length)
+    guard (WireStream.respond cast p bytes out.reversed = linear cast cs bytes)
     agree q cs line
   let a := direct cast p n rs u bytes
   agree q (data.map a.get) reply

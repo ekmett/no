@@ -49,12 +49,12 @@ def linear (cast : Nat → F) : List F → Bytes → F
   | c :: cs, b :: bs => c * cast b.toNat + linear cast cs bs
   | _, _ => 0
 
-private theorem zero_cast {q} (e : Air.Encoding F q) : e.cast 0 = 0 := by
+theorem zero_cast {q} (e : Air.Encoding F q) : e.cast 0 = 0 := by
   have h := e.add 0 0
   simp only [Nat.add_zero] at h
   grind
 
-private theorem block_eval {q} (e : Air.Encoding F q) (w : F) (bs tail : Bytes)
+theorem block_eval {q} (e : Air.Encoding F q) (w : F) (bs tail : Bytes)
     (later : List F) :
     linear e.cast (block e.cast bs.length w ++ later) (bs ++ tail) =
       w * e.cast (decode bs) + linear e.cast later tail := by
@@ -106,7 +106,7 @@ private theorem header_zero (cast : Nat → F) (bs tail : Bytes) (later : List F
     rw [List.length_cons,List.replicate_succ,List.cons_append,List.cons_append,linear,ih]
     grind
 
-private theorem framed (r : Fixed p) :
+theorem framed (r : Fixed p) :
     let head := message r.limbs r.planHash r.nonce []
     head.length = headerSize ∧ r.bytes = head ++ cells r.limbs r.words := by
   simp [headerSize,Fixed.bytes,message,cells,r.hashSize,r.nonceSize,Nat.add_assoc]

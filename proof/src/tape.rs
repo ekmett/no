@@ -464,12 +464,29 @@ impl<'a> Tape<'a> {
         layout: Layout,
         f: &Field,
         compact: &[u64],
-        mut weights: impl Iterator<Item = Element>,
-        mut products: &[changes::Product],
+        weights: impl Iterator<Item = Element>,
+        products: &[changes::Product],
     ) -> Result<([Element; 5], usize), String> {
         if compact.len() != self.slots * (self.graph.bits / 16) {
             return Err("wrong tape input count".into());
         }
+        self.pullback(layout, f, weights, products, |id, seed| {
+            (seed != [ZERO; 3]).then(|| f.project(self.input(id, compact)))
+        })
+    }
+
+    /// Retire each live private input exactly once at its first ring
+    /// occurrence, even if several columns read it or its weight is zero.
+    /// A returned value contracts its coefficient into the opening. With
+    /// no values or product corrections, only the public offsets remain.
+    fn pullback(
+        &self,
+        layout: Layout,
+        f: &Field,
+        mut weights: impl Iterator<Item = Element>,
+        mut products: &[changes::Product],
+        mut private: impl FnMut(usize, [Element; 3]) -> Option<Element>,
+    ) -> Result<([Element; 5], usize), String> {
         let accumulate = |target: &mut [Element], seed: [Element; 3], scale| {
             if scale != ZERO {
                 for (a, w) in target.iter_mut().zip(seed) {
@@ -524,13 +541,20 @@ impl<'a> Tape<'a> {
                     accumulate(&mut adj[slot(id)], seed, scale);
                 }
             }
-            for &id in e.reads() {
-                if usize::from(self.wires[id].first) != step.index || adj[slot(id)] == [ZERO; 3] {
+            for (j, &id) in e.reads().iter().enumerate() {
+                let wire = self.wires[id];
+                if wire.input == NONE || !wire.starts(step.index, e.reads(), j) {
                     continue;
                 }
-                let x = f.project(self.input(id, compact));
                 let seed = std::mem::replace(&mut adj[slot(id)], [ZERO; 3]);
-                accumulate(&mut out[..3], seed, x);
+                let value = if self.graph.wires[id].is_some() {
+                    (seed != [ZERO; 3]).then(|| f.project(&self.literals[self.limbs(id)]))
+                } else {
+                    private(id, seed)
+                };
+                if let Some(x) = value {
+                    accumulate(&mut out[..3], seed, x);
+                }
             }
         }
         if weights.next().is_some() {
@@ -540,6 +564,27 @@ impl<'a> Tape<'a> {
             return Err("unused product endpoints".into());
         }
         Ok((out, adj.capacity() * 3))
+    }
+
+    // No assignment or two-endpoint corrections enter a public request.
+    // Emissions are provisional until the weight count has been checked.
+    #[cfg(test)]
+    pub(crate) fn coefficients(
+        &self,
+        layout: Layout,
+        f: &Field,
+        weights: impl Iterator<Item = Element>,
+        mut emit: impl FnMut(usize, [Element; 3]),
+    ) -> Result<([Element; 5], usize), String> {
+        self.pullback(layout, f, weights, &[], |i, seed| {
+            emit(i, seed);
+            None
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn colors(&self) -> impl Iterator<Item = u16> + '_ {
+        self.wires.iter().map(|w| w.slot)
     }
 
     #[cfg(test)]

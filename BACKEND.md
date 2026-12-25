@@ -803,27 +803,63 @@ The verifier can add 6 itself. Only `12x − w` needs a reply. Both uses
 of `a` contribute to the coefficient of `x`. The nonlinear cut `w`
 remains in the request even when compact transmission omits it.
 
-The [Rust control](proof/src/field/wire_tests.rs) runs the live reverse
-sweep on zero and each private basis input, including nonlinear cuts.
-This gives the public offsets and word coefficients without reading the
-assignment. It expands the coefficients to bytes, applies them to the
-actual commitment input and compares the five values with a Horner proof.
-[Lean](formal/WireCases.lean) reconstructs those bytes from the compact
-opening, evaluates the requests on rational lifts of the supplied roots
-and outside point, and checks every coefficient and reply modulo the
-selected prime by cross-multiplication with nonzero denominators.
+The [Rust tape](proof/src/tape.rs) uses the same reverse sweep for two
+consumers. An ordinary opening multiplies each retiring weight by its
+input. The experimental coefficient consumer instead receives a wire
+number and its three accumulated weights. It needs no assignment. The
+public offset still includes literal contributions, and the selector
+values come from the row weights alone.
+
+The callback runs at the first forward use of each private tape input
+read by a ring gate. A repeated operand contributes at every occurrence
+and retires once. A live input with zero weight still has a callback.
+Inputs read only by comparisons, unused inputs and affine destinations
+have implicit zero coefficients. For wire `i`, expansion starts at
+`headerSize + i × (width / 8)` in the original integer message. This
+uses the declaration number even after compaction and slot reuse.
+Consumers can expand one block at a time and discard it. A failed
+sweep invalidates any callbacks already received.
+
+[WireStream.lean](formal/WireStream.lean) proves that the emitted
+coefficients and public offsets equal the three linear requests
+pointwise, with the same emission order in each column. It also proves
+that reading the corresponding byte blocks of a disclosed record gives
+the dense reply. The [independent test](proof/src/field/wire_tests.rs)
+still runs the tape on zero and on every private basis input, including
+nonlinear cuts. It compares every byte coefficient, then checks all
+five values against Horner openings. [Lean](formal/WireCases.lean)
+checks Rust's physical colors, ordered word triples, byte displacements
+and replies on rational lifts of the roots and outside point. The test
+compares modulo the selected prime by cross-multiplication with
+nonzero denominators.
 
 ```sh
-(cd formal && lake build WireOpening)
+(cd formal && lake build WireStream)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   field::wire_tests::compare_byte_requests -- --exact --ignored --nocapture
+cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
+  field::wire_tests::coefficient_cost -- --exact --ignored --nocapture
 ```
 
-This test uses four small residual proofs. It takes one sweep per private
-tape input plus one for the offsets. The three dense request vectors cost
-96 bytes per message byte in Rust. They are never added to a proof.
-The reference evaluator reads the whole message. Authenticating these
-three answers and the integer obligations without that scan is still
+The [benchmark](proof/bench/coefficients.rs) holds one residual equality
+and a 512-bit word width fixed while extending an affine prefix. One
+chain keeps adding a literal. The other adds a fresh private input each
+time. These are seven-run medians on an i9-12900K after warmup. Each
+time includes forming the interpolation weights. Byte expansion includes
+the single sweep. Plan compilation, field selection, reply evaluation
+and proof checks are outside these timings.
+
+| Prefix | Private inputs | Basis probes | One sweep | With byte expansion |
+| --- | ---: | ---: | ---: | ---: |
+| 1,024 literal additions | 1 | 71.7 µs | 37.0 µs | 43.3 µs |
+| 256 private additions | 257 | 7.94 ms | 14.4 µs | 1.40 ms |
+| 1,024 private additions | 1,025 | 113 ms | 42.1 µs | 5.65 ms |
+
+All three use 320 bytes for interpolation prefixes and live adjoints.
+Storing three dense vectors adds 96 bytes per message byte, or 12,603,360
+bytes in the last case. The test materializes those vectors only for
+comparison. No request is added to a proof. Authenticating the answers
+and the integer obligations remains
 [open](SOUNDNESS.md#linear-answers-on-the-fixed-bytes).
 
 ## Two forward passes

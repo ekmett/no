@@ -12,11 +12,15 @@ structure Action where
   defn : Option Def
   retire : Nat → Bool
 
+-- The coefficient observer and concrete opening see the same
+-- accumulated weights immediately before the input retirement.
+def Action.transfer (r : Action) (b : Nat → F) (a : Form F) : Form F :=
+  match r.defn with
+  | none => a
+  | some d => back b d a
+
 def Action.apply (r : Action) (width : Nat) (b : Nat → F) (a : Form F) : Form F :=
-  let pulled := match r.defn with
-    | none => a
-    | some d => back b d a
-  specialize width r.retire b pulled
+  specialize width r.retire b (r.transfer b a)
 
 -- An operation need not have its own evaluation point. In particular a
 -- removed affine row contributes no seed but must propagate its users.
@@ -46,7 +50,7 @@ theorem released {s : ι → Source} {actions : ι → Action} {xs : List ι} {p
   | nil => rfl
   | cons x xs ih =>
     obtain ⟨input, defn, tail⟩ := h
-    simp only [sweep, Action.apply, specialize]
+    simp only [sweep, Action.apply, Action.transfer, specialize]
     by_cases ret : (actions x).retire i
     · rw [if_pos ret]
     rw [if_neg ret]
@@ -78,7 +82,7 @@ theorem apply_eval {q width ds fixed} (e : Air.Encoding F q)
     eval width (e.cast ∘ replay ds b) (r.apply width (e.cast ∘ b) a) =
       eval width (e.cast ∘ replay ds b) a := by
   obtain ⟨agree, ok⟩ := (replay_iff region.order b _).mpr rfl
-  unfold Action.apply
+  unfold Action.apply Action.transfer
   rw [specialize_eval width r.retire (e.cast ∘ b) (e.cast ∘ replay ds b)
     (e.cast ∘ replay ds b) _ (fun i hi => congrArg e.cast (agree i (valid.2 i hi))) (by simp)]
   cases hd : r.defn with

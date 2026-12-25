@@ -54,27 +54,6 @@ structure Rule [Add F] [Mul F] (ds : List Def) (u v : Nat → F) (t : Event) : P
   cut : ∀ d, t.product = some d →
     t.action.defn = none ∧ d.x ∈ t.reads ∧ d.y ∈ t.reads ∧ d.z ∈ t.reads ∧ d.z ∉ ds.map Def.z
 
-theorem occurrence {slots j gs seen live t}
-    (mem : t ∈ timeline slots j gs seen live) :
-    ∃ g ∈ gs, ∃ row pre prior, layout g = some row ∧
-      t = event j g row (Boundary.select .affine slots pre g)
-        (Boundary.select .opening slots pre g) prior := by
-  induction gs generalizing seen live with
-  | nil => contradiction
-  | cons g gs ih =>
-    rw [timeline] at mem
-    cases h : layout g with
-    | none =>
-      rw [h] at mem
-      obtain ⟨a,m,eq⟩ := ih mem
-      exact ⟨a,List.mem_cons_of_mem _ m,eq⟩
-    | some r =>
-      rw [h] at mem
-      rcases List.mem_cons.mp mem with here|later
-      · exact ⟨g,List.mem_cons_self,r,seen,live,h,here⟩
-      obtain ⟨a,m,eq⟩ := ih later
-      exact ⟨a,List.mem_cons_of_mem _ m,eq⟩
-
 section
 variable [Lean.Grind.Field F]
 

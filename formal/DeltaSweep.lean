@@ -73,7 +73,7 @@ theorem single_eval {q width} (e : Air.Encoding F q) {l : Values}
     let u := e.cast ∘ l
     let t := event j g row (Boundary.select .affine slots seen g) fresh live
     eval width u (t.action.apply width u a) = eval width u a := by
-  dsimp only [LiveTape.Action.apply]
+  dsimp only [LiveTape.Action.apply,LiveTape.Action.transfer]
   rw [specialize_eval _ _ _ _ (e.cast ∘ l) _ (fun _ _ => rfl) (fun _ _ => rfl)]
   cases h : Boundary.select .affine slots seen g with
   | none => rfl
@@ -128,7 +128,7 @@ theorem base_released {g : Gate} {slots seen j row live i fresh}
   have h := released (slots := slots) (seen := seen) (j := j) (row := row)
     (fresh := none) (by simp) u u u width a early miss
   cases e : Boundary.select .affine slots seen g <;>
-    simpa [e,LiveTape.Action.apply,event,cross] using h
+    simpa [e,LiveTape.Action.apply,LiveTape.Action.transfer,event,cross] using h
 
 def base (width : Nat) (u : Nat → F) (ts : List (Event × F)) :=
   LiveTape.sweep width u source action Prod.snd ts
