@@ -162,6 +162,39 @@ impl Reader<'_> {
     }
 }
 
+// Ground evaluation and neutral projection must agree on saturation,
+// explicit parameter sorts and independence of the telescope.
+pub(super) fn signature(
+    k: &mut Kernel,
+    head: Id,
+    arity: usize,
+) -> Result<Option<(Vec<Id>, Id)>, String> {
+    use crate::lf::{INT, NAT};
+    let mut ty = k.constant_type(head);
+    let mut domains = Vec::new();
+    for _ in 0..arity {
+        k.tick()?;
+        let kind = k.whnf(ty)?;
+        let Node::Pi(_, dom, rest, binder) = k.node(kind) else {
+            return Ok(None);
+        };
+        if binder == super::Binder::Implicit || !k.fixed_under(rest, 0) {
+            return Ok(None);
+        }
+        let domain = k.whnf(dom)?;
+        if !matches!(domain, NAT | INT) {
+            return Ok(None);
+        }
+        domains.push(domain);
+        ty = rest;
+    }
+    let result = k.whnf(ty)?;
+    if !matches!(result, NAT | INT) {
+        return Ok(None);
+    }
+    Ok(Some((domains, result)))
+}
+
 // A closed scalar application is checked while the source signature is
 // stable. Open arguments, partial calls, and non-scalar results remain
 // ordinary syntax. Never contract a function past a missing argument.
@@ -192,28 +225,9 @@ pub(super) fn applications(
         if k.definition(head).is_none() {
             continue;
         }
-        let mut ty = k.constant_type(head);
-        let mut domains = Vec::new();
-        for _ in args {
-            k.tick()?;
-            let kind = k.whnf(ty)?;
-            let Node::Pi(_, dom, rest, binder) = k.node(kind) else {
-                continue 'calls;
-            };
-            if binder == super::Binder::Implicit || !k.fixed_under(rest, 0) {
-                continue 'calls;
-            }
-            let domain = k.whnf(dom)?;
-            if !matches!(domain, NAT | INT) {
-                continue 'calls;
-            }
-            domains.push(domain);
-            ty = rest;
-        }
-        let result = k.whnf(ty)?;
-        if !matches!(result, NAT | INT) {
+        let Some((domains, result)) = signature(k, head, args.len())? else {
             continue;
-        }
+        };
         reader.results.insert(i, (head, None, result == INT));
         let mut values = Vec::new();
         for (&arg, domain) in args.iter().zip(domains) {

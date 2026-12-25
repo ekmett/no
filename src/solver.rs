@@ -389,6 +389,7 @@ impl State {
                 step => return step,
             }
         }
+        let mut arithmetic = false;
         let mut expand = None;
         let mut pending = false;
         for (id, other) in [(a, b), (b, a)] {
@@ -398,6 +399,9 @@ impl State {
             let Some(view) = prog.view(name, args.len()) else {
                 continue;
             };
+            if matches!(self.head_index(id), Some(HeadIndex::Applied(Some(_)))) {
+                continue;
+            }
             if self.heap[id] == self.heap[other] {
                 return Step::Done;
             }
@@ -408,6 +412,7 @@ impl State {
                     self.goals.push(Goal::Equal(args[*i], other));
                     return Step::Done;
                 }
+                View::Arithmetic(_) => arithmetic = true,
                 View::Structure(shape) => expand = Some((shape, id, other)),
                 View::Pending => pending = true,
             }
@@ -422,11 +427,77 @@ impl State {
             };
             self.goals.push(Goal::Equal(id, other));
             Step::Done
+        } else if arithmetic {
+            self.numeric_equal(a, b, prog, left)
         } else if free {
             Step::Fail
         } else {
             self.structural_equal(a, b, p)
         }
+    }
+    // Replace just this comparison. Its ANF definitions wake on the same
+    // wires, while the original applications remain in the proof spine.
+    fn numeric_equal(&mut self, a: Id, b: Id, prog: &Program, left: &mut usize) -> Step {
+        let mark = (self.heap.len(), self.goals.len());
+        let Some([x, y]) = self.calculations([a, b], prog, left) else {
+            *left = 0;
+            self.heap.truncate(mark.0);
+            self.goals.truncate(mark.1);
+            return Step::Exhausted;
+        };
+        self.goals.push(Goal::Equal(x, y));
+        Step::Done
+    }
+
+    // Traverse child calls before their users. Each input edge is in
+    // the template cost. Pay separately for links introduced by search.
+    fn calculations(
+        &mut self,
+        roots: [Id; 2],
+        prog: &Program,
+        left: &mut usize,
+    ) -> Option<[Id; 2]> {
+        use crate::frontend::View;
+        let mut values = std::collections::HashMap::new();
+        let mut todo = vec![(roots[0], false), (roots[1], false)];
+        while let Some((id, visited)) = todo.pop() {
+            if values.contains_key(&id) {
+                continue;
+            }
+            if let Term::Link(next) = self.heap[id] {
+                if visited {
+                    values.insert(id, values.get(&next).copied().unwrap_or(next));
+                } else {
+                    *left = left.checked_sub(1)?;
+                    todo.push((id, true));
+                    todo.push((next, false));
+                }
+                continue;
+            }
+            let Term::Call(name, args) = &self.heap[id] else {
+                continue;
+            };
+            let Some(View::Arithmetic(calc)) = prog.view(name, args.len()) else {
+                continue;
+            };
+            if matches!(self.head_index(id), Some(HeadIndex::Applied(Some(_)))) {
+                continue;
+            }
+            if !visited {
+                *left = left.checked_sub(calc.cost)?;
+                todo.push((id, true));
+                todo.extend(args.iter().map(|&i| (i, false)));
+            } else {
+                let args: Vec<_> = args
+                    .iter()
+                    .map(|slot| values.get(slot).copied().unwrap_or(*slot))
+                    .collect();
+                let out =
+                    calc.instantiate(&args, &mut self.heap, |g| self.goals.push(Goal::Run(g)));
+                values.insert(id, out);
+            }
+        }
+        Some(roots.map(|i| values.get(&i).copied().unwrap_or(i)))
     }
     fn structural_equal(&mut self, i: Id, j: Id, p: &mut Pool) -> Step {
         let a = self.get(i);
@@ -3058,5 +3129,42 @@ fn source_typing_selects_conversion_even_without_reconstruction() -> Result<(), 
             ));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn numeric_projection_exhaustion_restores_both_sides() -> Result<(), String> {
+    let mut k = crate::lf::Kernel::new(100_000);
+    let mut parser =
+        crate::discovery::parser("f = mul 2. p : nat -> nat -> type. %query p (f X) (f Y).")?;
+    parser.run(&mut k, false)?;
+    let prog = &parser.program;
+    let q = &prog.queries[0];
+    let mut s = State {
+        heap: q.instantiate().0,
+        indices: q.application_indices().to_vec(),
+        ..State::default()
+    };
+    let Term::Call(_, args) = &s.heap[q.root] else {
+        unreachable!()
+    };
+    let (a, b) = (args[0], args[1]);
+    let mut pool = k.pool().clone();
+    let original = s.heap.clone();
+    let mark = Branch::save(&mut s);
+    let mut full = 10_000;
+    assert!(matches!(
+        s.equal(a, b, &mut pool, Some((prog, &mut full))),
+        Step::Done
+    ));
+    assert!(s.heap.len() > original.len() && !s.goals.is_empty());
+    mark.restore(&mut s);
+    let mut short = 10_000 - full - 1;
+    assert!(matches!(
+        s.equal(a, b, &mut pool, Some((prog, &mut short))),
+        Step::Exhausted
+    ));
+    assert!(s.heap == original && s.goals.is_empty());
+    assert_eq!(short, 0);
     Ok(())
 }

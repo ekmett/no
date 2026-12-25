@@ -6,7 +6,11 @@ use crate::lf::{INT, MAX_CHECK_DEPTH, NAT};
 use crate::scope::{visible, Scope};
 use std::collections::BTreeSet;
 
+mod arithmetic;
+use arithmetic::Calculation;
+
 pub enum View {
+    Arithmetic(Calculation),
     Argument(usize),
     Structure(Structure),
     Pending,
@@ -196,6 +200,11 @@ impl Program {
             let x = k.push(Node::Var(i));
             t = k.push(Node::App(t, x));
         }
+        if scalar && arity != 0 {
+            if let Some(calc) = Calculation::project(k, head, t, arity)? {
+                return Ok(Some(View::Arithmetic(calc)));
+            }
+        }
         let mut b = Builder::default();
         let root = b.lower(k, &self.scope, t, 0)?;
         Ok(Some(match b.nodes[root] {
@@ -203,7 +212,6 @@ impl Program {
             // Computed scalar indices have their own evaluator. A literal
             // already exposed at neutral inputs needs no inversion.
             Term::Num(_) if scalar && arity == 0 => return Ok(None),
-            Term::Pending if scalar => return Ok(None),
             Term::Pending => View::Pending,
             _ => {
                 let mut private = Vec::new();

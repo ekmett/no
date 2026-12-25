@@ -279,7 +279,23 @@ for definition in ("double : nat -o nat = x => mul 2 x.", "double = mul 2.",
     for flags in ((), ("--no-jit",)):
         assert run(file + queries, flags=flags) == [
             "square (double 8)", "square (double (double 4))", "no_answer"]
-    assert run(file + "%query square (double X).") == ["unresolved"]
+        assert run(file + "%query square (double X).", flags=flags) == ["square (double 8)"]
+
+# The term used for a shared parameter need not equal the one in a
+# noninjective constructor index. The later field can pin either sign.
+for arguments, query, result in [
+    ("(f 2) (-2)", "(f X) X", "(f (-2)) (-2)"),
+    ("(-2) (f 2)", "X (f X)", "(-2) (f (-2))"),
+    ("16 (-2)", "(f (f X)) X", "(f (f (-2))) (-2)"),
+]:
+    prefix = "f : int -> int = x => int_mul x x. gate : int -> int -> type. "
+    assert run(prefix + f"yes : gate {arguments}. %query gate {query}.") == ["gate " + result]
+
+# Preserve each input's own domain through arithmetic and widening.
+assert run("f = add 1. p : nat -> type. a : p 0. %query p (f X).") == ["no_answer"]
+assert run("f = int_add 1. p : int -> type. a : p 0. %query p (f X).") == ["p (f (-1))"]
+assert run("f : nat -> int = x => int_add 1 (of_nat x). p : int -> type. "
+           "a : p 0. b : p 3. %query all p (f X).") == ["p (f 2)"]
 assert run("p : nat -> type. f = mul 2. a : p (f 8). "
            "%query p 16. %query p (f X). %query p _.") == ["p 16", "p (f 8)", "p (f 8)"]
 assert run("p : nat -> type. f : nat -o nat. a : p (f 8). "

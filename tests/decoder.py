@@ -277,6 +277,21 @@ go : allDifferent [A,B] -o wire A B -o flip C -o plan A B C.
         draws=re.findall(r"^probability=1/(\d+) (.+)$",result.stderr,re.M)
         assert draws==[(str(len(counts)-i),a) for i,a in enumerate(selected) if counts]
         return selected,counts,(int(summary[2]),endpoint(summary[3]))
+    # Different inputs to the zero product remain distinct where the
+    # second field observes them. An unpinned unused argument stays open.
+    zero = "f : nat -> nat = x => mul 0 x. p : nat -> nat -> type. "
+    subset = zero + "yes : lt X 5 -> p (f X) X. %query all p (f 3) _."
+    assert sorted(run(subset)) == [f"p (f 3) {i}" for i in range(5)]
+    assert run(subset, "--draw") == run(subset, "--draw", "--cold")
+    assert sorted(classes(subset)[0]) == [f"p 0 {i}" for i in range(5)]
+    assert run(zero + "yes : p 0 1. %query p (f X) _.") == ["unresolved"]
+    # Each ground proof is retained even when both signs share a key.
+    square = "f : int -> int = x => int_mul x x. p : int -> type. "
+    for result, count in [(0, 1), (4, 2)]:
+        request = square + f"a : p {result}. %query all p (f X)."
+        assert classes(request)[1] == {f"p {result}": (count, 1)}
+        assert run(request, "--draw") == run(request, "--draw", "--cold")
+
     answers,masses,failed=classes(source,*weighted)
     assert sorted(answers)==["p 1","p 2"]
     assert masses=={"p 1":(4,Fraction(3,4)),"p 2":(1,Fraction(1,8))}

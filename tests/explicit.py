@@ -1247,6 +1247,25 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(index_source, nested, reject=True)
     assert run(no, index_source).strip() == "no_answer"
 
+    # Fix the candidate arguments independently of the solver.
+    index_source.write_text("f : nat -> nat = x => mul 0 x. p : nat -> nat -> type. "
+                            "yes : lt X 5 -> p (f X) X. %query p (f 3) _.")
+    for i in range(6):
+        verify(index_source, f"%check (yes {{{i}}} decide) : p (f 3) {i}.", reject=i == 5)
+
+    # A private operation may justify the visible call. The input to
+    # the caller's own calculation must survive both projections.
+    base.write_text("square : int -> int = x => int_mul x x.")
+    lib.write_text("%import Base. f = Base::square. p : int -> int -> type. yes : p 4 (-3).")
+    index_source.write_text("%import Lib. %open Lib. %query p (f (X+1)) X.")
+    claim = run(no, "--proof", index_source)
+    graph = compile_proof(index_source, claim)
+    verify(index_source, run(no, "--proof-graph", index_source))
+    verify(index_source, replace(claim, "%inputs -3.", "%inputs -2."), reject=True)
+    base.write_text("square : int -> int = x => int_add x x.")
+    verify(index_source, graph, reject=True)
+    assert run(no, index_source).strip() == "no_answer"
+
     # Follow the declaration's own predicate references. The user cannot
     # name the private predicate even though the graph binds its definition.
     n = 2**290

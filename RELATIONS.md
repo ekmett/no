@@ -136,8 +136,7 @@ Direct scalar indices can be bare names. For `one = 1.` and
 `a : p one 1.`, both `%query p 1 1.` and `%query p X X.` can use `a`.
 Search compares closed values in the checked signature. It can display
 a visible name for a free coordinate and supply a numeral in the proof.
-An applied function still matches structurally. An opaque constant
-supplies no numeral.
+An opaque constant supplies no numeral.
 
 When a public constructor refers directly to a private constant, only
 its checked type can supply that index. A closed scalar can be returned
@@ -197,9 +196,21 @@ parameters can contribute a number too. For example, with
 matches `sixteen : square 16`. The answer displays the application.
 Replay accepts either that application or its checked value and binds
 the graph to the original query. This also works with `double = mul 2.`
-The checker uses the document budget to reduce a closed call. An open
-call can still match the same syntax in a clause. Comparing it with a
-number alone may leave the query unresolved.
+The checker uses the document budget to reduce a closed call.
+
+When a scalar definition on formal arguments reduces to arithmetic,
+search compares its results through the same equations as an inline
+expression. For example, `square (double X)` can determine `X = 8`.
+Equal results need not imply equal arguments. If `f x` squares a signed
+integer, `p (f 2) (-2)` can satisfy `p (f X) X`. A natural argument
+must still be nonnegative even when widened for a signed operation.
+An erased input must be fixed elsewhere for a ground answer.
+
+The [projection](src/core/frontend/views/arithmetic.rs) retains the
+caller's original slots for display and replay. Search pays for the
+equations when expanding a comparison. Suspended equations reuse those
+slots until backtracking discards the branch. Unsupported operations
+may leave the comparison unresolved.
 
 A closed argument can itself contain arithmetic. In `square (double (4+4))`
 replay checks the addition and the application. In a checked comparison
