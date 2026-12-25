@@ -521,6 +521,7 @@ roots = [
   "AnswerOrder",
   "RankedRuns",
   "RunDifference",
+  "RunOmission",
   "AffineCover",
   "AnswerShuffle",
   "AnswerProbe",

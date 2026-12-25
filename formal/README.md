@@ -4070,6 +4070,15 @@ and [single affine classes](#one-affine-class-in-source-order) use this
 same operation with singleton blockers. A tail-recursive sum computes
 the width even when many holes leave a long list of surviving runs.
 
+[RunOmission.lean](RunOmission.lean) removes positions supplied in
+strictly increasing order. Each position refers to the original
+support. Deleting ranks 0 and 2 from `[3, 4, 9, 10]` leaves `[4, 10]`.
+The scan advances through the spans and omitted ranks once and
+rejects repeated or out-of-range positions. `omitRanks_rank` and
+`omitRanks_select` recover each survivor at its old rank minus the
+number of earlier omissions. The input span count plus the omission
+count bounds output storage and gives the upfront step charge.
+
 [AffineCover.lean](AffineCover.lean) orders offset vectors lexicographically
 and the signed anchors within each vector in increasing order. Splitting
 a compressed interval at gap boundaries preserves every original value.
