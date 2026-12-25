@@ -51,19 +51,27 @@ def copyCost (src dst last : Nat) := if dst = src then 0 else last
 def writeCost (src dst last col : Nat) :=
   copyCost src dst last + if col = last then 0 else 1
 
-def write (data : List α) (src dst last col budget : Nat) : Option (List α × Nat) :=
+-- A refused debit reports the remaining allowance to the cache owner.
+-- No partially rewritten buffer escapes that path.
+private theorem option_bind {β : Type} (p : Except Nat α) (next : α → Except Nat β) :
+    (p >>= next).toOption = (p.toOption.bind fun x => (next x).toOption) := by
+  cases p <;> rfl
+
+def write (data : List α) (src dst last col budget : Nat) : Except Nat (List α × Nat) :=
   let cost := copyCost src dst last
-  if budget < cost then none else
+  if budget < cost then .error budget else
   let moved := if dst = src then data else copyWithin data src dst last
   let left := budget - cost
-  if col = last then some (moved,left)
-  else if left = 0 then none
-  else moved[src+last]?.map fun trailing => (moved.set (dst+col) trailing,left-1)
+  if col = last then .ok (moved,left)
+  else if left = 0 then .error left
+  else match moved[src+last]? with
+    | some trailing => .ok (moved.set (dst+col) trailing,left-1)
+    | none => .error (left-1)
 
 theorem write_ok (read : data.drop src = row ++ tail) (width : row.length = last+1)
     (before : dst ≤ src) (inside : col ≤ last) (budget : Nat) :
     let charge := writeCost src dst last col
-    write data src dst last col budget =
+    (write data src dst last col budget).toOption =
       if charge ≤ budget then
         some (data.take dst ++ Column.remove row col ++ data.drop (dst+last),budget-charge)
       else none := by
@@ -94,7 +102,7 @@ theorem write_ok (read : data.drop src = row ++ tail) (width : row.length = last
       rw [out,List.set_append_left _ _ (by simp [lastSize,prefixSize,strict]),
         List.set_append_right _ _ (by omega),prefixSize,Nat.add_sub_cancel_left]
     change (copyWithin data src dst last).set _ _ = _ at replaced
-    simp only [endSlot,if_false,writeCost,untouched,Option.map_some,replaced,Nat.sub_sub]
+    simp only [endSlot,if_false,writeCost,untouched,replaced,Nat.sub_sub]
     split <;> split <;> try split
     all_goals first | rfl | omega
 
@@ -129,8 +137,8 @@ structure Result (α : Type) where
 abbrev Rows (α : Type) := List (List α)
 
 def scan (last col : Nat) (want : α) :
-    Nat → Nat → Nat → List α → Nat → Option (Result α)
-  | 0,_,k,data,budget => some ⟨data,k,budget⟩
+    Nat → Nat → Nat → List α → Nat → Except Nat (Result α)
+  | 0,_,k,data,budget => .ok ⟨data,k,budget⟩
   | count+1,i,k,data,budget => do
     let src := i*(last+1)
     if data[src+col]? ≠ some want then
@@ -175,10 +183,10 @@ private theorem scan_ok (want : α) (rows : Rows α)
     (budget : Nat) :
     let kept := rows.filterMap (select col want)
     Complete budget (copies last col want i k rows)
-      (scan last col want rows.length i k data budget)
+      (scan last col want rows.length i k data budget).toOption
       (k + kept.length) last (data.take (k*last) ++ kept.flatten) data.length := by
   induction rows generalizing i k data budget with
-  | nil => simp [copies,scan,Complete]
+  | nil => simp [copies,scan,Complete,Except.toOption]
   | cons row rows ih =>
     have width := sized row List.mem_cons_self
     have next (r) (mem : r ∈ rows) := sized r (List.mem_cons_of_mem _ mem)
@@ -193,7 +201,7 @@ private theorem scan_ok (want : α) (rows : Rows α)
       have move := write_ok read width offset inside budget
       have saved := installed read width offset col
       simp only [List.filterMap_cons,select,pass,if_true,List.length_cons,List.flatten_cons,copies,
-        scan,here,ne_eq,not_true_eq_false,if_false,move]
+        scan,here,ne_eq,not_true_eq_false,if_false,option_bind,move]
       split
       · next paid =>
         let fresh := data.take (k*last) ++ Column.remove row col ++ data.drop (k*last+last)
@@ -209,7 +217,7 @@ private theorem scan_ok (want : α) (rows : Rows α)
         rw [prefixEq,size,Nat.add_right_comm k 1,List.append_assoc] at more
         exact Complete.charge paid more
       · next short =>
-        simp only [bind,Option.bind,Complete]
+        simp only [Option.bind,Complete]
         omega
     · simp only [List.filterMap_cons,select,pass,if_false,List.length_cons,copies,
         scan,here,ne_eq,not_false_eq_true,if_true]
@@ -263,12 +271,12 @@ theorem passes_nil (width : Nat) (es : Edits α) : passes width [] es = 0 := by
   | nil => rfl
   | cons p es ih => simp [passes,copies,ih]
 
-def process : Edits α → Nat → Nat → List α → Nat → Option (Result α)
-  | [],width,count,data,budget => some ⟨data.take (count*width),count,budget⟩
-  | _::_,_,0,_,budget => some ⟨[],0,budget⟩
-  | _::_,0,_+1,_,_ => none
+def process : Edits α → Nat → Nat → List α → Nat → Except Nat (Result α)
+  | [],width,count,data,budget => .ok ⟨data.take (count*width),count,budget⟩
+  | _::_,_,0,_,budget => .ok ⟨[],0,budget⟩
+  | _::_,0,_+1,_,budget => .error budget
   | (i,w)::es,last+1,n+1,data,budget => do
-    if budget < n+1 then none else
+    if budget < n+1 then .error budget else
     let pass ← scan last i w (n+1) 0 0 data (budget-(n+1))
     process es last pass.count pass.data pass.left
 
@@ -283,13 +291,13 @@ private theorem publish_charge (rows : Rows α) {budget n} (paid : n ≤ budget)
 
 private theorem processed {width : Nat} {rows : Rows α} {es : Edits α}
     (sized : ∀ r ∈ rows, r.length = width) (ok : Valid width es) (tail : List α) (budget : Nat) :
-    process es width rows.length (rows.flatten ++ tail) budget =
+    (process es width rows.length (rows.flatten ++ tail) budget).toOption =
       publish (reduced rows es) budget (passes width rows es) := by
   induction es generalizing width rows tail budget with
   | nil =>
     have keep : reduced rows [] = rows := by simp [reduced,Column.restrictRow]
     rw [process,passes,keep,publish,← flattened sized,List.take_left]
-    simp
+    simp [Except.toOption]
   | cons p es ih =>
     obtain ⟨i,v⟩ := p
     cases width with
@@ -297,7 +305,7 @@ private theorem processed {width : Nat} {rows : Rows α} {es : Edits α}
     | succ last =>
       obtain ⟨inside,rest⟩ := ok
       cases rows with
-      | nil => simp [process,passes_nil,reduced,publish]
+      | nil => simp [Except.toOption,process,passes_nil,reduced,publish]
       | cons r rs =>
         let rows := r::rs
         let selected := rows.filterMap (select i v)
@@ -306,12 +314,13 @@ private theorem processed {width : Nat} {rows : Rows α} {es : Edits α}
             rows.length + cost + passes last selected es := by simp [passes,cost,selected]
         rw [charge,reduced_cons,List.length_cons,process]
         split
-        · next short => simp [publish,show ¬(rs.length+1+cost+passes last selected es ≤ budget) by omega]
+        · next short => simp [Except.toOption,publish,show ¬(rs.length+1+cost+passes last selected es ≤ budget) by omega]
         next enough =>
+          rw [option_bind]
           have eval := scan_ok (last:=last) (data:=rows.flatten ++ tail) (tail:=tail) v rows
             sized inside 0 0 (by omega) (by simp) (budget-rows.length)
-          cases actual : scan last i v (rs.length+1) 0 0 ((r::rs).flatten ++ tail)
-              (budget-(rs.length+1)) with
+          cases actual : (scan last i v (rs.length+1) 0 0 ((r::rs).flatten ++ tail)
+              (budget-(rs.length+1))).toOption with
           | none =>
             change Complete (budget-(rs.length+1)) cost _ _ _ _ _ at eval
             simp only [rows,List.length_cons] at eval
@@ -328,7 +337,7 @@ private theorem processed {width : Nat} {rows : Rows α} {es : Edits α}
             have size : out.count = selected.length := by simpa [selected] using count
             have full := List.take_append_drop (selected.length * last) out.data
             rw [lead] at full
-            simp only [bind,Option.bind]
+            simp only [Option.bind]
             rw [size,left,← full,ih (shorter sized v) rest,publish_charge _ paid,
               publish_charge _ (by omega)]
             simp only [selected,rows,Nat.add_assoc]
@@ -336,15 +345,18 @@ private theorem processed {width : Nat} {rows : Rows α} {es : Edits α}
 def work (width : Nat) (rows : Rows α) (es : Edits α) :=
   width + passes width rows es
 
-def fix (width count : Nat) (data : List α) (es : Edits α) (budget : Nat) :
-    Option (Result α) :=
-  if width ≤ budget then process es width count data (budget-width) else none
+def attempt (width count : Nat) (data : List α) (es : Edits α) (budget : Nat) :
+    Except Nat (Result α) :=
+  if width ≤ budget then process es width count data (budget-width) else .error budget
+
+def fix (width count : Nat) (data : List α) (es : Edits α) (budget : Nat) :=
+  (attempt width count data es budget).toOption
 
 theorem fix_ok {width : Nat} {rows : Rows α} {es : Edits α}
     (sized : ∀ r ∈ rows, r.length = width) (ok : Valid width es) (tail : List α) (budget : Nat) :
     fix width rows.length (rows.flatten ++ tail) es budget =
       publish (reduced rows es) budget (work width rows es) := by
-  rw [fix,work]
+  rw [fix,attempt,work]
   split
   · next enough =>
     rw [processed sized ok,publish_charge _ enough]
@@ -358,6 +370,78 @@ theorem complete_iff {width : Nat} {rows : Rows α} {es : Edits α}
   rw [fix_ok sized ok,publish]
   split <;> simp_all
 
+-- A failed copy or swap can leave an overwritten prefix in scratch
+-- storage. Its remaining allowance, unlike its data, is still observable.
+def balance : Except Nat (Result α) → Nat
+  | .ok result => result.left
+  | .error left => left
+
+omit [DecidableEq α] in
+private theorem written (data : List α) (src dst last col budget) :
+    (match write data src dst last col budget with
+      | .error left => left
+      | .ok pair => pair.2) ≤ budget := by
+  let left : Except Nat (List α × Nat) → Nat := fun state =>
+    match state with | .error rem => rem | .ok pair => pair.2
+  change left (write data src dst last col budget) ≤ budget
+  simp only [write]
+  by_cases short : budget < copyCost src dst last
+  · rw [if_pos short];exact Nat.le_refl _
+  rw [if_neg short]
+  by_cases final : col = last
+  · rw [if_pos final];exact Nat.sub_le _ _
+  rw [if_neg final]
+  by_cases zero : budget - copyCost src dst last = 0
+  · rw [if_pos zero];exact Nat.sub_le _ _
+  rw [if_neg zero]
+  cases (if dst = src then data else copyWithin data src dst last)[src+last]? <;>
+    exact Nat.le_trans (Nat.sub_le _ _) (Nat.sub_le _ _)
+
+private theorem scanned (data : List α) (want : α) (count i k last col budget) :
+    balance (scan last col want count i k data budget) ≤ budget := by
+  induction count generalizing data i k budget with
+  | zero => exact Nat.le_refl _
+  | succ n ih =>
+    rw [scan]
+    split
+    · exact ih _ _ _ _
+    have bound := written data (i*(last+1)) (k*last) last col budget
+    cases tested : write data (i*(last+1)) (k*last) last col budget with
+    | error left => rw [tested] at bound;exact bound
+    | ok result =>
+      rw [tested] at bound
+      exact Nat.le_trans (ih _ _ _ _) bound
+
+private theorem processed_left (es : Edits α) (width count data budget) :
+    balance (process es width count data budget) ≤ budget := by
+  induction es generalizing width count data budget with
+  | nil => exact Nat.le_refl _
+  | cons p es ih =>
+    obtain ⟨col,x⟩ := p
+    cases count with
+    | zero => cases width <;> exact Nat.le_refl _
+    | succ n =>
+      cases width with
+      | zero => exact Nat.le_refl _
+      | succ last =>
+        rw [process]
+        split
+        · exact Nat.le_refl _
+        have bound := Nat.le_trans (scanned data x (n+1) 0 0 last col (budget-(n+1))) (Nat.sub_le _ _)
+        cases tried : scan last col x (n+1) 0 0 data (budget-(n+1)) with
+        | error left => rw [tried] at bound;exact bound
+        | ok result =>
+          rw [tried] at bound
+          exact Nat.le_trans (ih _ _ _ _) bound
+
+theorem balance_le (width count : Nat) (data : List α) (es budget) :
+    balance (attempt width count data es budget) ≤ budget := by
+  rw [attempt]
+  split
+  · exact Nat.le_trans (processed_left ..) (Nat.sub_le _ _)
+  · exact Nat.le_refl _
+
+#print axioms balance_le
 #print axioms copy_ok
 #print axioms write_ok
 #print axioms reduced_cons

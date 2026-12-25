@@ -546,6 +546,7 @@ roots = [
   "IntegerRoot",
   "WordViews",
   "WordRows",
+  "RowRetention",
   "WordWindow",
   "WordRoots",
   "WordResidue",

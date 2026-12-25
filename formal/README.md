@@ -4283,6 +4283,21 @@ and the [stored column layout](StoredColumns.lean). When reconstructible
 choices leave no columns, the count distinguishes no witness from the
 one surviving empty tuple.
 
+[RowRetention.lean](RowRetention.lean) follows the
+[answer cache](../src/scalar/separator.rs) when the case only adds
+pins and leaves all previously pinned values unchanged. The model
+starts after input observation and piece classification. It takes
+the current setup allowance, exclusive ownership and recent-use
+status of each resident entry. The same compaction traversal reports
+the unspent allowance on failure, even after a partial row copy.
+
+A failed local check retires the entry and charges the work already
+performed. A surviving table with several rows requires an order
+check before reuse. If the enclosing budget cannot pay for a check,
+the caller aborts and clears the cache. The threshold for completing
+all checks is independent of hash iteration order. The balance at
+the first failed debit can depend on that order.
+
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
 32-bit limbs in place in blocks of up to nine decimal digits.
@@ -5196,6 +5211,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.Column.layout_original, restrict_iff and Exact.tighten_fix](ComponentRows.lean) | Removing newly pinned columns in descending order tests their original addresses. After tightening old bounds, this retains exactly the matching witnesses, including a successful empty tuple. | [Adding pins](../RELATIONS.md#cost-of-adding-pins) |
 | [No.Separator.FlatRows.fix_ok and complete_iff](FlatRows.lean) | Overlapping prefix copies and tail writes retain exactly the matching rows at the calculated setup cost. | [Pin compaction](../src/scalar/guard.rs) |
 | [No.WordPool.Rows.compact, columns and empty_columns](WordRows.lean) | Decoding retains each survivor at its original position in the filtered order, including zero-width records. | [Stored choices](../src/scalar/separator.rs) |
+| [No.WordPool.Retention.threshold, insufficient and missed](RowRetention.lean) | Pin additions preserve the exact local debit on failure. A discarded table cannot supply a partial result. | [Case budgets](../src/scalar/separator.rs) |
 | [No.Separator.Exact.fixed_columns](ComponentRows.lean) and [Exact.replay](ComponentTraversal.lean) | The compact layout preserves all unpinned choices. A certified permutation of the surviving cursors then reproduces a completed fresh traversal in order. | [Component reuse](../RELATIONS.md#filtering-completed-tables) |
 | [No.Separator.Producer.layout, Live.poll and replay_ok](ProducerQueue.lean) | A successful producer schedule checks the defining gates and derives the storage layout. An incident scan preserves the pending wake invariant. Every successful full assignment can be reconstructed in any valid dependency order. | [Scalar reconstruction](../src/scalar.rs) |
 | [No.Separator.Stored.Represents.restore, filter and traversal_records](StoredColumns.lean) | Restoring a guard pin retains the original stored columns. Tightening preserves the surviving private tuples. Completed component traversals give exactly one cursor per checked full record in physical slot order. | [Original wire oracle](../src/scalar/columns.rs) |
