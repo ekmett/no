@@ -3803,6 +3803,27 @@ displayed interval width at any sufficient precision with the local
 width divided by `2^(32 + emitted + deferred)`. The premise is a
 nonempty 32-bit local interval and the already emitted bits.
 
+[RangeWindow.lean](RangeWindow.lean) derives that prefix from the
+window of possible completions of the consumed address. Each
+renormalization doubles both local intervals. A half shift emits all
+the bits it has justified. A middle shift defers the complements.
+`normalized` proves that at most 32 shifts suffice. `preserved`
+checks both endpoints at a common precision.
+
+[RangeSelect.lean](RangeSelect.lean) covers uniform cuts and rounded
+weighted cuts with one reserved slot per remaining child. Binary
+search selects a branch exactly when it contains the entire known
+window. If the input ends earlier the decoder retains the unresolved
+window. `append` proves that additional input resumes there, or extends
+the unconsumed suffix of an already resolved choice.
+
+[RangeReplay.lean](RangeReplay.lean) checks a sequence of fanouts,
+weight vectors and claimed ordinals against one address. Over-wide,
+pending and inconsistent requests cannot supply a terminal observation.
+`interval` places the consumed prefix inside the resulting callback
+interval. `published` combines the checked callbacks, persistent
+frontier, mass test and independent check of the original rows.
+
 [PathMass.lean](PathMass.lean) models the carry in
 [`Mass::add`](../src/decoder/answers.rs) using a 64-bit word.
 Each addition starts at its own depth. A shallower charge leaves the
@@ -3917,10 +3938,10 @@ deck and the same keys for every slot transcript. Under independent
 uniform public slots, each remaining key has conditional probability
 `1/k` when `k` remain. The first retained proof may change.
 
-The premises are terminal observations and a supplied
-map from proof payloads to original rows. These results do not
-authenticate evidence bytes, derive the range state from Rust
-choice scheduling or justify treating a timeout as a terminal failure.
+The caller supplies the decoder choices, proof payloads and their
+map to original rows. Replay checks the stated choices against the
+address. It leaves solver scheduling and authentication of the
+evidence bytes separate. A timeout cannot count as terminal failure.
 
 #### Ranking independent scalar fields
 

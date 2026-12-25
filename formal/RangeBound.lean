@@ -72,19 +72,31 @@ def observation {α : Type} (emitted : List Bool) (deferred lo hi : Nat)
     (answer : Option α) : Observation α :=
   ⟨lower (word emitted deferred lo),upper (word emitted deferred (hi-1)),answer⟩
 
+def offset (emitted : List Bool) (deferred : Nat) :=
+  number emitted * 2^(deferred+32) + (2^deferred-1)*2^31
+
+theorem coordinates {α : Type} {lo hi : Nat} (live : lo < hi) (bound : hi ≤ 2^32)
+    (emitted deferred) (answer : Option α) :
+    let d := 32 + emitted.length + deferred
+    let e := observation emitted deferred lo hi answer
+    digits e ≤ d ∧ (aligned d e).lo = offset emitted deferred + lo ∧
+      (aligned d e).hi = offset emitted deferred + hi := by
+  have left := lower_ok (word emitted deferred lo)
+  have right := upper_ok (word emitted deferred (hi-1))
+  rw [length] at left right
+  refine ⟨Nat.max_le.mpr ⟨left.1,right.1⟩,?_⟩
+  simp only [aligned,observation,offset,left.2,right.2,
+    translated emitted deferred (v:=lo) (by omega),
+    translated emitted deferred (v:=hi-1) (by omega)]
+  exact ⟨trivial,by omega⟩
+
 theorem callback {α : Type} {lo hi : Nat} (live : lo < hi) (bound : hi ≤ 2^32)
     (emitted deferred) (answer : Option α) :
     let d := 32 + emitted.length + deferred
     let e := observation emitted deferred lo hi answer
     digits e ≤ d ∧ (aligned d e).width = hi - lo := by
-  have left := lower_ok (word emitted deferred lo)
-  have right := upper_ok (word emitted deferred (hi-1))
-  rw [length] at left right
-  refine ⟨Nat.max_le.mpr ⟨left.1,right.1⟩,?_⟩
-  simp only [aligned,observation,Exposure.Path.width,left.2,right.2,
-    translated emitted deferred (v:=lo) (by omega),
-    translated emitted deferred (v:=hi-1) (by omega)]
-  omega
+  obtain ⟨fit,l,r⟩ := coordinates live bound emitted deferred answer
+  exact ⟨fit,by rw [Exposure.Path.width,l,r]; omega⟩
 
 -- Equality of the callback's width/depth pair and the displayed
 -- interval at any precision sufficient for both of its endpoints.
@@ -104,6 +116,7 @@ theorem mass {α : Type} {lo hi : Nat} (live : lo < hi) (bound : hi ≤ 2^32)
   return root.low == some [] && root.high.isNone &&
     middle.low == some [true,false,true,true] && middle.high == some [true,true,false,true]
 
+#print axioms coordinates
 #print axioms mass
 #print axioms callback
 end No.RangeBound
