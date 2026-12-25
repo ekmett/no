@@ -1607,8 +1607,8 @@ observer refresh, have declined does the solver try the
 [ranked answers](#independent-polynomial-components). Discovery
 starts at the first original address of each class without a producer,
 including private inputs. Every pending goal must be scalar. A positive
-choice also requires a bounded component for each remaining free
-coordinate. The discovery budget pays for heap slots, active guards
+choice requires finite coverage of every remaining free coordinate.
+The discovery budget pays for heap slots, active guards
 and definitions, newly determined results and candidate axes.
 
 A single impossible guard or empty set of local runs rules out the
@@ -1637,8 +1637,8 @@ inputs. Add `x + y < x*y` to the two bounded tests above. Once
 both operands have a known source, their sum and product are
 determined, yet neither belongs to one axis. Discovery holds back
 those definitions and the comparison when intersecting local
-bounds. Each input must still have finite runs from its own
-conditions. All the held goals run in ordinary search. Direct
+bounds. This first check asks for finite runs on every input.
+All the held goals run in ordinary search. Direct
 ranking requires independent components and still declines this
 query.
 
@@ -1690,6 +1690,41 @@ The signed forest still merges only unit-affine views. The
 [observation laws](formal/ScaledObservation.lean) cover transport,
 cancellation, intersection and exact readback. The Rust traversal
 and source extraction are checked separately.
+
+### When finite choices determine the remaining inputs
+
+One bounded coordinate can suffice. Take the earlier bound
+`2x(x+2) < 30` and add `2x = 3y`. For each of the seven values
+of `x` there is at most one `y`. Ordinary inversion accepts
+`(−3,−2)` and `(0,0)`. The five nonintegral cases remain failed
+decoder paths with their original share of the interval.
+
+If neither independent choices nor forced integer scales apply,
+[discovery](src/solver/polynomial.rs) marks the inputs
+with finite runs and follows the original definition ports. A
+mark means that two solutions agreeing on the marked inputs also
+agree at this slot. Both operands determine the result. In the
+other direction a sum or difference and either operand determine
+the other. A doubled input is also determined by its sum. A
+product requires a known nonzero multiplier to run backwards.
+
+For example, let both `x` and `z` have the seven-value bound,
+with `xy + x = z`. A mixed result may have its own independent
+bound. If the first walk stalls, one further pass lets each
+mixed output start a local coordinate and repeats the same test.
+With `x = 0` and `z = 0`, every `y` works. Adding `x ≠ 0` makes
+the inverse usable. For a multiplier `v(r)` on an axis `f(r)`,
+zero is impossible when `f(v⁻¹(0))` has no rank. Thus a
+caller writing `x = 1−X` must exclude `X = 1`.
+
+The walk pays for the incident definitions and their activations.
+Only after every free slot is marked may the solver choose one
+actual input and replay the original goals. This check establishes
+neither a Cartesian ranking nor an empty support. The
+[inverse laws](formal/LateInverse.lean) cover each oriented
+equation. The [coverage laws](formal/LateSupply.lean) justify
+the zero test and the chosen finite source coordinates. They do
+not prescribe the internal order of temporary assignments.
 
 ### Rejecting impossible arithmetic branches
 

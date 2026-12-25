@@ -401,8 +401,7 @@ impl Projection {
         p: &mut Pool,
         bounds: Domains,
         equations: &[Equation],
-        suspended: impl FnOnce(&Self, &mut Pool, usize) -> Result<Option<(Id, Candidates)>, ()>,
-    ) -> Result<Option<(Id, Candidates)>, ()> {
+    ) -> Result<Arithmetic, ()> {
         let mut products: Vec<_> = equations
             .iter()
             .filter(|e| e.op == Op::Mul)
@@ -455,14 +454,14 @@ impl Projection {
             .filter_map(|t| if let Term::Num(n) = t { Some(*n) } else { None });
         let limit = Domain::limb_limit(p, values, self.roots.values());
         let mut remaining = BTreeMap::new();
-        if let Some(choice) = self.drain(s, p, &mut queue, limit, &mut remaining)? {
-            return Ok(Some(choice));
+        if let Some((id, choice)) = self.drain(s, p, &mut queue, limit, &mut remaining)? {
+            return Ok(Arithmetic::Choice(id, choice));
         }
-        if let Some(choice) = self.sparse_products(s, p, &products)? {
-            return Ok(Some(choice));
+        if let Some((id, choice)) = self.sparse_products(s, p, &products)? {
+            return Ok(Arithmetic::Choice(id, choice));
         }
-        if let Some(choice) = self.additive_choice(s, p, equations, &guards)? {
-            return Ok(Some(choice));
+        if let Some((id, choice)) = self.additive_choice(s, p, equations, &guards)? {
+            return Ok(Arithmetic::Choice(id, choice));
         }
         // A scale or sum can supply an endpoint long after the first
         // secant observations. Only an otherwise unresolved frontier
@@ -473,14 +472,14 @@ impl Projection {
                 for root in changed {
                     queue.wake(root);
                 }
-                if let Some(choice) = self.drain(s, p, &mut queue, limit, &mut remaining)? {
-                    return Ok(Some(choice));
+                if let Some((id, choice)) = self.drain(s, p, &mut queue, limit, &mut remaining)? {
+                    return Ok(Arithmetic::Choice(id, choice));
                 }
             }
         }
         // Keep the original signed views and the same coefficient
         // limit. Only the caller knows which waits are scalar goals.
-        suspended(&self, p, limit)
+        Ok(Arithmetic::Suspended(self, limit))
     }
 
     fn drain(

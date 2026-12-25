@@ -183,6 +183,20 @@ pub(super) struct Components {
     pub refute_only: bool,
 }
 
+// A source input may be linked to a later slot. Follow it on its
+// first encounter only. A repeated link has no coordinate of its own.
+fn original(s: &State, mut id: Id, seen: &mut [bool], left: &mut usize) -> Option<Id> {
+    while let Term::Link(next) = s.heap[id] {
+        if seen[id] {
+            break;
+        }
+        *left = left.checked_sub(1)?;
+        seen[id] = true;
+        id = next;
+    }
+    Some(id)
+}
+
 // Once every ordinary input has fired, a closed dependency cycle
 // may still need a starting coordinate. Traverse the remaining reads
 // in original slot order. Process tree starts in reverse so that a
@@ -199,18 +213,8 @@ fn stalled(
     let mut seen = vec![false; coordinates.len()];
     let mut starts = Vec::new();
     let mut todo = Vec::new();
-    // Matching can link an early input to a later slot. Its value
-    // must retain priority over an earlier arithmetic temporary.
-    // Link slots and free roots are disjoint. Visit each only once.
-    'slots: for mut id in 0..coordinates.len() {
-        while let Term::Link(next) = s.heap[id] {
-            if seen[id] {
-                continue 'slots;
-            }
-            *left = left.checked_sub(1)?;
-            seen[id] = true;
-            id = next;
-        }
+    for slot in 0..coordinates.len() {
+        let id = original(s, slot, &mut seen, left)?;
         let Some((root, _)) = coordinates[id] else {
             continue;
         };
@@ -274,7 +278,9 @@ pub(super) fn expressions(
                 facts.bounds.values(),
             ),
         ),
-        Order::Discovery(equations, limit) => (equations, limit),
+        Order::Discovery(equations, limit) | Order::Crossings(equations, limit) => {
+            (equations, limit)
+        }
     };
     // Cache addresses once. A literal keeps its own slot even if a
     // different literal has the same integer value.
@@ -332,7 +338,7 @@ pub(super) fn expressions(
     let live;
     let args = match order {
         Order::Public(args, _) => args,
-        Order::Discovery(_, _) => {
+        Order::Discovery(..) | Order::Crossings(..) => {
             let mut produced = vec![false; coordinates.len()];
             for e in &producers {
                 produced[root(e.ports[2])] = true;
@@ -347,6 +353,30 @@ pub(super) fn expressions(
                 .collect::<Vec<_>>();
             &live
         }
+    };
+    // A separate run after ordinary discovery stalls can give each
+    // mixed output its own local restrictions. Use the first original
+    // slot in its class for the actual pivot, even for a shifted output.
+    let mut first = BTreeMap::new();
+    if matches!(order, Order::Crossings(..)) {
+        let mut seen = vec![false; coordinates.len()];
+        for slot in 0..coordinates.len() {
+            let id = original(s, slot, &mut seen, left)?;
+            if let Some((r, _)) = coordinates[id] {
+                first.entry(r).or_insert(id);
+            }
+        }
+    }
+    let mut seed = |p: &mut Pool, id: Id| {
+        let (_, v) = coordinates[id]?;
+        let inv = v.inverse(p);
+        let form = Form::direct(Coeff([zero(), one(), zero()])).view(p, inv);
+        if !Domain::fits(p, form.output, limit) {
+            return None;
+        }
+        let k = pivots.len();
+        pivots.push(id);
+        Some(Binding::Local(Owner::Axis(k), form))
     };
     let mut cycles = None;
     let mut seeds = args.iter().map(|&i| s.get(i)).filter(|&id| s.free(id));
@@ -364,7 +394,11 @@ pub(super) fn expressions(
             open -= 1;
             pending.wake(root);
             let Some((owner, a, b)) = l.pair(r) else {
-                cells[root] = Some(Binding::Deferred);
+                cells[root] = Some(if let Some(&pivot) = first.get(&root) {
+                    seed(p, pivot)?
+                } else {
+                    Binding::Deferred
+                });
                 continue;
             };
             let inv = v.inverse(p);
@@ -419,15 +453,9 @@ pub(super) fn expressions(
             }
             id
         };
-        let (r, v) = coordinates[pivot]?;
-        let inv = v.inverse(p);
-        let seed = Form::direct(Coeff([zero(), one(), zero()])).view(p, inv);
-        if !Domain::fits(p, seed.output, limit) {
-            return None;
-        }
-        cells[r] = Some(Binding::Local(Owner::Axis(pivots.len()), seed));
+        let r = root(pivot);
+        cells[r] = Some(seed(p, pivot)?);
         open -= 1;
-        pivots.push(pivot);
         pending.wake(r);
     }
 

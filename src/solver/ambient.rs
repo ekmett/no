@@ -141,15 +141,14 @@ impl Bounds<'_> {
                 &self.facts.equations,
             )
             .map_err(|_| "inconsistent affine cover")?;
-            let Ok(Some((slot, Candidates::Runs(runs)))) = projection.arithmetic_choice(
-                self.state,
-                p,
-                self.facts.bounds.clone(),
-                &self.facts.equations,
-                // Measure the existing sparse cover independently of
-                // any subsequent discovery of a new input.
-                |_, _, _| Ok(None),
-            ) else {
+            let Ok(affine::Arithmetic::Choice(slot, Candidates::Runs(runs))) = projection
+                .arithmetic_choice(
+                    self.state,
+                    p,
+                    self.facts.bounds.clone(),
+                    &self.facts.equations,
+                )
+            else {
                 return Err("missing finite cover".into());
             };
             let (r, f, _) = self.projection.coordinate(p, slot);

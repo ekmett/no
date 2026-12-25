@@ -1737,42 +1737,17 @@ impl State {
         } else {
             // Try joint propagation only if the direct and affine
             // choices above left the branch without a finite window.
-            let mut exhausted = false;
-            let mut forced = Vec::new();
-            let result = projection.and_then(|joined| {
-                joined.arithmetic_choice(self, p, c.bounds, &c.equations, |views, p, limit| {
-                    if c.equations.is_empty() || !self.scalar_frontier() {
-                        return Ok(None);
-                    }
-                    let mut choice =
-                        census::suspended(self, prog, p, views, &c.equations, limit, left);
-                    if matches!(choice, Ok(None)) && *left != 0 {
-                        let mark = p.mark();
-                        choice = views
-                            .scaled_assignments(self, p, &c.equations, limit, left)
-                            .map(|bindings| {
-                                forced = bindings;
-                                None
-                            });
-                        if forced.is_empty() {
-                            p.rewind(mark);
-                        }
-                    }
-                    exhausted = *left == 0;
-                    choice
-                })
-            });
-            match result {
-                _ if exhausted => Step::Exhausted,
-                Ok(Some((id, values))) => Step::Enumerate(id, values, None),
-                Ok(None) if forced.is_empty() => Step::Wait,
-                Ok(None) => {
-                    for (slot, value) in forced {
-                        self.assign(slot, value);
-                    }
-                    Step::Done
-                }
+            match projection
+                .and_then(|views| views.arithmetic_choice(self, p, c.bounds, &c.equations))
+            {
                 Err(()) => Step::Fail,
+                Ok(affine::Arithmetic::Choice(id, values)) => Step::Enumerate(id, values, None),
+                Ok(affine::Arithmetic::Suspended(views, limit)) => {
+                    if c.equations.is_empty() || !self.scalar_frontier() {
+                        return Step::Wait;
+                    }
+                    census::suspended(self, prog, p, &views, &c.equations, limit, left)
+                }
             }
         }
     }

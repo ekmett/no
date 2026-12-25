@@ -620,9 +620,26 @@ later : pi (0 x y : int).
     expected_cycle={"p (-12) (-4) (-2)":(1,Fraction(1,4)), "p 6 2 1":(1,Fraction(3,4))}
     assert sorted(run(cycle))==sorted(expected_cycle)
     assert classes(cycle,"--weight","1=3")[1:]==(expected_cycle,(0,0))
+    # Only x has independent bounds. 2x=3y fails at five of the
+    # seven inputs. The surviving x=-3 gets its weight from X=4.
+    dependent=(f"p : int -> int -> int -> type = x y z => {band} & "
+               "not (ne (int_mul 2 x) (int_mul 3 y)) & not (ne z (int_mul x y)). "
+               "%query all p (sub 1 X) (int_add Y 2) _.")
+    assert classes(dependent,"--weight","4=2")[1:]==({
+        "p (-3) (-2) 6":(1,Fraction(1,4)), "p 0 0 0":(1,Fraction(1,8))},
+        (5,Fraction(5,8)))
+    # Here x and z bound the two ends of x*y+x=z. The multiplier
+    # vanishes at hidden X=1, while X=0 remains legal.
+    recover=(f"p : int -> int -> int -> type = x y z => {band} & {band.replace('x','z')} & "
+             "ne x 0 & not (ne (int_add (int_mul x y) x) z). "
+             "%query all p (sub 1 X) (int_add Y 2) (sub 2 Z).")
+    assert sorted(run(recover,*draw))==sorted(
+        f"p {arg(x)} {arg(z//x-1)} {arg(z)}"
+        for x,z in itertools.product(range(-4,3),repeat=2) if x and not z%x)
     # A finite sibling must not turn a genuinely open component
     # or a suspended opaque test into a new decoder choice.
-    for blocked in [cycle.replace("(sub (int_add (int_mul x x) (int_mul 5 y)) 8)","(sub x y)"),
+    for blocked in [recover.replace("ne x 0 & ",""),
+                    cycle.replace("(sub (int_add (int_mul x x) (int_mul 5 y)) 8)","(sub x y)"),
                     complete.replace("lt (int_mul (int_add y y) (int_add y k)) 30","lt 0 y"),
                     "hidden : int. "+complete.replace("30 &","30 & lt hidden x &")]:
         assert run(blocked,"--range","--bits","-")==["- [0b0, 0b1) unresolved"]

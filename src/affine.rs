@@ -11,6 +11,13 @@ use super::{
 #[path = "affine/products.rs"]
 mod products;
 
+// The sparse probe and ordinary search share every choice up to
+// this boundary. Only the solver can inspect the remaining goals.
+pub(super) enum Arithmetic {
+    Choice(Id, Candidates),
+    Suspended(Projection, usize),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct View {
     pub reflected: bool,

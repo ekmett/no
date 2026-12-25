@@ -284,6 +284,7 @@ impl Restrictions {
 enum Order<'a> {
     Public(&'a [Id], &'a Constraints),
     Discovery(&'a [Equation], usize),
+    Crossings(&'a [Equation], usize),
 }
 
 // A single necessary restriction with no ranks refutes the conjunction.
@@ -293,9 +294,14 @@ pub(super) enum Support<T> {
     Finite(T),
 }
 
-struct Restricted {
-    cells: Vec<Option<origins::Binding>>,
-    axes: Vec<Axis>,
+enum Restricted {
+    Empty,
+    Complete {
+        cells: Vec<Option<origins::Binding>>,
+        axes: Vec<Axis>,
+    },
+    // These could seed ordinary search. They never authorize a rank.
+    Partial(Vec<Axis>, bool),
 }
 
 fn restrict(
@@ -306,7 +312,7 @@ fn restrict(
     order: Order<'_>,
     goals: &[Goal],
     left: &mut usize,
-) -> Option<Support<Restricted>> {
+) -> Option<Restricted> {
     let mut gates = Vec::with_capacity(goals.len());
     for &goal in goals {
         *left = left.checked_sub(1)?;
@@ -337,32 +343,44 @@ fn restrict(
         }
         match domain.apply(p, g, ports) {
             Ok(()) => (),
-            Err(GuardError::Impossible) => return Some(Support::Empty),
+            Err(GuardError::Impossible) => return Some(Restricted::Empty),
             Err(GuardError::Unsupported) => incomplete = true,
         }
     }
 
     let mut axes = Vec::new();
+    let mut missing = false;
     for (root, d) in components.pivots.into_iter().zip(domains) {
-        if matches!(order, Order::Discovery(..)) {
+        if !matches!(order, Order::Public(..)) {
             *left = left.checked_sub(1)?;
         }
         let origin = components.cells[root]?.local()?.1.origin;
         let Some(runs) = d.runs(p, origin) else {
             // An unbounded or oversized axis says nothing about other
             // components. Keep looking for a checked empty complement.
-            incomplete = true;
+            missing = true;
             continue;
         };
         if runs.len() == 0 {
-            return Some(Support::Empty);
+            return Some(Restricted::Empty);
         }
         axes.push(Axis { root, runs });
     }
-    (!incomplete).then_some(Support::Finite(Restricted {
+    if incomplete {
+        return None;
+    }
+    if missing {
+        let coupled = matches!(order, Order::Discovery(..))
+            && components
+                .cells
+                .iter()
+                .any(|slot| matches!(slot, Some(origins::Binding::Deferred)));
+        return (!axes.is_empty()).then_some(Restricted::Partial(axes, coupled));
+    }
+    Some(Restricted::Complete {
         cells: components.cells,
         axes,
-    }))
+    })
 }
 
 impl Restrictions {
@@ -375,20 +393,90 @@ impl Restrictions {
     }
 }
 
-// A necessary finite choice leaves all original obligations, including
-// every producer and repeated read, on the ordinary wake path.
-pub(in crate::solver) fn suspended(
+// Certify that two solutions agreeing on these seeds agree at every
+// free slot. Follow the original definitions, not a merged expression.
+// No numeric witness is assigned here. The ordinary wake path must
+// still check exact divisibility, sorts, repeated reads and all guards.
+fn determined(
     s: &State,
+    p: &mut Pool,
+    projection: &affine::Projection,
+    equations: &[Equation],
+    axes: &[Axis],
+    left: &mut usize,
+) -> bool {
+    *left = left.saturating_sub(equations.len() + axes.len());
+    if *left == 0 {
+        return false;
+    }
+    let mut known = vec![false; s.heap.len()];
+    let mut seeds = BTreeMap::new();
+    for a in axes {
+        known[a.root] = true;
+        let (root, pivot, _) = projection.coordinate(p, a.root);
+        seeds.insert(root, (pivot, &a.runs));
+    }
+    // A finite multiplier can still be zero. Transport its zero to
+    // the pivot's original coordinates before checking the runs.
+    let mut nonzero = |id| {
+        if let Term::Num(n) = s.heap[id] {
+            return n != zero();
+        }
+        let (root, view, _) = projection.coordinate(p, id);
+        let Some((pivot, runs)) = seeds.get(&root) else {
+            return false;
+        };
+        let z = view.inverse(p).eval(p, zero());
+        let candidate = pivot.eval(p, z);
+        runs.rank(p, candidate).is_none()
+    };
+    let mut pending = Incidence::new(equations, |e| e.ports, |id| id);
+    while let Some(e) = pending.pop() {
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            return false;
+        }
+        let [x, y, z] = e.ports;
+        let target = match e
+            .ports
+            .map(|id| known[id] || matches!(s.heap[id], Term::Num(_)))
+        {
+            [true, true, false] => z,
+            [true, false, true] if e.op != Op::Mul || nonzero(x) => y,
+            [false, true, true] if e.op != Op::Mul || nonzero(y) => x,
+            [false, false, true] if x == y && e.op == Op::Add => x,
+            _ => continue,
+        };
+        known[target] = true;
+        pending.wake(target);
+    }
+    s.heap
+        .iter()
+        .zip(known)
+        .all(|(t, k)| k || !matches!(t, Term::Free))
+}
+
+fn select(axes: Vec<Axis>) -> Step {
+    let Some(a) = axes.into_iter().min_by_key(|a| (a.runs.len(), a.root)) else {
+        return Step::Wait;
+    };
+    Step::Enumerate(a.root, Candidates::Runs(a.runs), None)
+}
+
+// Keep the priority of complete local restrictions and forced scales
+// before looking for a new choice among only partially bounded axes.
+pub(in crate::solver) fn suspended(
+    s: &mut State,
     program: &Program,
     p: &mut Pool,
     projection: &affine::Projection,
     equations: &[Equation],
     limit: usize,
     left: &mut usize,
-) -> Result<Option<(Id, Candidates)>, ()> {
+) -> Step {
     *left = left.saturating_sub(s.heap.len());
     if *left == 0 {
-        return Ok(None);
+        return Step::Exhausted;
     }
     let support = restrict(
         s,
@@ -399,15 +487,77 @@ pub(in crate::solver) fn suspended(
         &s.delayed,
         left,
     );
-    match support {
-        None => Ok(None),
-        Some(Support::Empty) => Err(()),
-        Some(Support::Finite(r)) => Ok(r
-            .axes
-            .into_iter()
-            .min_by_key(|a| (a.runs.len(), a.root))
-            .map(|a| (a.root, Candidates::Runs(a.runs)))),
+    if *left == 0 {
+        return Step::Exhausted;
     }
+    let partial = match support {
+        Some(Restricted::Empty) => return Step::Fail,
+        Some(Restricted::Complete { axes, .. }) if !axes.is_empty() => return select(axes),
+        Some(Restricted::Partial(axes, coupled)) => Some((axes, coupled)),
+        _ => None,
+    };
+    let mark = p.mark();
+    let forced = projection.scaled_assignments(s, p, equations, limit, left);
+    if *left == 0 {
+        p.rewind(mark);
+        return Step::Exhausted;
+    }
+    match forced {
+        Ok(values) if !values.is_empty() => {
+            for (id, value) in values {
+                s.assign(id, value);
+            }
+            return Step::Done;
+        }
+        Err(()) => {
+            p.rewind(mark);
+            return Step::Fail;
+        }
+        _ => p.rewind(mark),
+    }
+    let Some((axes, coupled)) = partial else {
+        return Step::Wait;
+    };
+    let ready = determined(s, p, projection, equations, &axes, left);
+    p.rewind(mark);
+    if ready {
+        return select(axes);
+    }
+    if *left == 0 {
+        return Step::Exhausted;
+    }
+    if !coupled {
+        return Step::Wait;
+    }
+    // A product such as x*y = z+2 may have masked a finite
+    // restriction on z. Give those outputs their own coordinates
+    // together, then demand the very same agreement proof.
+    *left = left.saturating_sub(s.heap.len());
+    if *left == 0 {
+        return Step::Exhausted;
+    }
+    let alternative = restrict(
+        s,
+        program,
+        p,
+        projection,
+        Order::Crossings(equations, limit),
+        &s.delayed,
+        left,
+    );
+    if *left == 0 {
+        return Step::Exhausted;
+    }
+    if let Some(Restricted::Partial(axes, _) | Restricted::Complete { axes, .. }) = alternative {
+        let ready = determined(s, p, projection, equations, &axes, left);
+        if *left == 0 {
+            return Step::Exhausted;
+        }
+        if ready {
+            return select(axes);
+        }
+    }
+    Step::Wait
 }
 
 impl Product {
@@ -426,7 +576,7 @@ impl Product {
         left = left
             .checked_sub(args.len())?
             .checked_sub(query.inputs().len())?;
-        let Restricted { cells, axes } = match restrict(
+        let (cells, axes) = match restrict(
             s,
             program,
             p,
@@ -435,8 +585,9 @@ impl Product {
             &s.goals,
             &mut left,
         )? {
-            Support::Empty => return Some(Support::Empty),
-            Support::Finite(r) => r,
+            Restricted::Empty => return Some(Support::Empty),
+            Restricted::Complete { cells, axes } => (cells, axes),
+            Restricted::Partial(..) => return None,
         };
         // Roots are already oriented and ordered by first visible occurrence.
         let mut profiles = Vec::new();
