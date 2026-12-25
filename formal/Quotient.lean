@@ -192,6 +192,7 @@ def Operands (σ : Signature) (d : Ids) (c : Call) (goal : Raw) (u f x : Flow) :
 theorem operands {σ : Signature} {d : Ids} {c : Call} {goal u}
     (elim : σ.globals d.elim = some (expected d).elim)
     (intro : σ.globals d.intro = some (expected d).intro)
+    (rigid : σ.env.body d.quot = none)
     (ok : σ.check goal (c.redex d) = some u) :
     ∃ f x, Operands σ d c goal u f x := by
   simp [Call.redex,liftClass,Signature.check_apps elim,Signature.check_apps intro,
@@ -199,7 +200,11 @@ theorem operands {σ : Signature} {d : Ids} {c : Call} {goal u}
     Option.bind_eq_some_iff,Spine.ty,Signature.fit] at ok
   simp [instantiate,Eliminators.read,apps,family,equal] at ok
   obtain ⟨a,ha,r,hr,b,hb,f,hf,h,hh,a',ha',r',hr',x,hx,_,⟨same,rfl⟩,result,rfl⟩ := ok
-  simp [Signature.agrees,aliases] at same
+  -- A transparent function could discard either parameter. Only the
+  -- opaque quotient family lets us recover both from the type match.
+  have fixed : expose σ.env σ.fuel (.atom d.quot) = .atom d.quot := by
+    cases σ.fuel <;> simp [expose,spine,rigid]
+  simp [Signature.agrees,aliases,fixed,contract] at same
   exact ⟨f,x,a,r,b,h,a',r',ha,hr,hb,hf,hh,ha',hr',hx,same.1,same.2,result,rfl⟩
 
 theorem Operands.apply {σ d c goal u f x} (ok : Operands σ d c goal u f x) :
@@ -209,10 +214,30 @@ theorem Operands.apply {σ d c goal u f x} (ok : Operands σ d c goal u f x) :
   exact ⟨Signature.arrow hf (Signature.convert hx same) result,
     (usage d a r b f h a' r' x).symm⟩
 
+-- The live map discharges its own binder and passes its remaining
+-- budget to the representative. The erased proof need not do so.
+theorem Operands.inline_once {σ d c goal u f x t r rest}
+    (ok : Operands σ d c goal u f x) (lam : c.f = .lam t) (live : run u r = some rest) :
+    σ.infer (.app c.f c.x) = none ∧
+    ∃ a b v mid, aliases σ.env σ.fuel c.mapType = .pi .one a b ∧
+      Signature.check {σ with locals := (.one,a)::σ.locals} b t = some v ∧
+      run (.bind v) r = some mid ∧ run x mid = some rest ∧
+      ∀ counts, Path v counts → counts 0 = 1 := by
+  rw [← ok.apply.2,run] at live
+  obtain ⟨mid,first,last⟩ := Option.bind_eq_some_iff.mp live
+  obtain ⟨_,_,_,_,_,_,_,_,_,fn,_⟩ := ok
+  rw [lam] at fn
+  obtain ⟨q,a,b,v,product,body,rfl⟩ := Signature.lambda fn
+  rw [Call.mapType,aliases] at product
+  cases product
+  exact ⟨by rw [lam,Signature.lambda_app],_,_,v,mid,rfl,body,first,last,
+    fun _ path => binder_once first path⟩
+
 -- Typecheck the exposed redex once. The signature and local telescope
 -- come from the surrounding judgment. No operand flows are provided.
 def certify (d : Ids) (s : Products) : Signature.Action := fun σ goal lhs => do
   guard (σ.globals d.elim = some s.elim ∧ σ.globals d.intro = some s.intro ∧
+    σ.env.body d.quot = none ∧
     σ.globals d.quot = some s.formation ∧ σ.globals d.eq = some s.equality ∧
     σ.env.body d.eq = some s.transport)
   let c ← installedCall d s σ.env σ.fuel lhs
@@ -224,8 +249,8 @@ theorem preserve {d s σ goal lhs rhs u} (ok : certify d s σ goal lhs = some (r
       σ.check goal (c.redex d) = some u ∧ ∃ f x, Operands σ d c goal u f x ∧
         σ.checkAt goal c.mapType rhs = some (.seq f x) ∧ run (.seq f x) = run u := by
   simp [certify,installedCall,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨⟨el,con,_⟩,c,⟨⟨rfl,installed⟩,found⟩,typed,rfl⟩ := ok
-  obtain ⟨f,x,args⟩ := operands el con typed
+  obtain ⟨⟨el,con,rigid,_⟩,c,⟨⟨rfl,installed⟩,found⟩,typed,rfl⟩ := ok
+  obtain ⟨f,x,args⟩ := operands el con rigid typed
   exact ⟨by simp [step,installedCall,guard,installed,found],
     .trans (matched found) (.quotient installed),c,found,rfl,typed,f,x,args,args.apply⟩
 
@@ -248,17 +273,19 @@ theorem under_preserves {d s σ goal lhs rhs u}
     obtain ⟨_,forward,c,_,rfl,_,f,x,_,typed,eq⟩ := preserve ok
     exact ⟨forward,c.mapType,.seq f x,by simp [Signature.under,Signature.ascribed,typed],eq⟩
 
-def matchesLift (d : Ids) (s : Products) (σ : Signature) (goal lhs rhs : Raw) : Bool :=
-  (do
-    let (actual,u) ← Signature.under (certify d s) σ goal lhs
-    return decide (actual = rhs ∧ run u [] = some [])) == some true
+-- Keep the immediate application even if its function is a lambda.
+-- A later beta step can erase the evidence of which map was used.
+def checkedLift (d : Ids) (s : Products) (σ : Signature) (goal lhs : Raw) : Option Raw := do
+  let (actual,u) ← Signature.under (certify d s) σ goal lhs
+  guard (run u [] = some [])
+  return actual
 
-theorem matchesLift_sound {d s σ goal lhs rhs} (ok : matchesLift d s σ goal lhs rhs) :
+theorem checkedLift_sound {d s σ goal lhs rhs} (ok : checkedLift d s σ goal lhs = some rhs) :
     Forward σ.env lhs rhs ∧ ∃ product v,
       Signature.under (Signature.ascribed product) σ goal rhs = some (rhs,v) ∧
       run v [] = some [] := by
-  simp [matchesLift,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,checked,rfl,used⟩ := ok
+  simp [checkedLift,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,checked,used,rfl⟩ := ok
   obtain ⟨forward,product,v,right,eq⟩ := under_preserves checked
   exact ⟨forward,product,v,right,by rw [eq]; exact used⟩
 
@@ -314,9 +341,10 @@ end
 #print axioms factors
 #print axioms operands
 #print axioms Operands.apply
+#print axioms Operands.inline_once
 #print axioms preserve
 #print axioms under_preserves
-#print axioms matchesLift_sound
+#print axioms checkedLift_sound
 #print axioms matched
 #print axioms uninstalled
 #print axioms principal

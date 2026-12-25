@@ -9,6 +9,31 @@ import CaseConversion
    before interpreting their application trees as arithmetic. -/
 open No.Explicit No.Eliminators
 
+-- A bare lambda in function position needs the map ascription recovered
+-- by the proof. Rust can present the result of contracting it separately.
+private def beta : Raw → Option Raw
+  | .app (.lam b) x => some (instantiate [x] 0 b)
+  | _ => none
+
+example {d s σ goal lhs mid rhs}
+    (ok : No.Quotient.checkedLift d s σ goal lhs = some mid)
+    (after : No.EventText.underLams beta mid = some rhs) :
+    Forward σ.env lhs mid ∧ Forward σ.env mid rhs ∧
+    (∃ product v, Signature.under (Signature.ascribed product) σ goal mid = some (mid,v) ∧
+      No.Usage.run v [] = some []) ∧
+    ∃ n t, mid = No.EventText.closeLams n t ∧ ∀ env : Signature, env.infer t = none := by
+  obtain ⟨step,typed⟩ := No.Quotient.checkedLift_sound ok
+  obtain ⟨n,t,u,rfl,rfl,hit⟩ := No.EventText.underLams_some after
+  cases t <;> try contradiction
+  rename_i f x
+  cases f <;> try contradiction
+  cases hit
+  refine ⟨step,?_,typed,n,_,rfl,fun env => env.lambda_app ..⟩
+  clear step typed ok after
+  induction n with
+  | zero => exact .beta
+  | succ _ ih => exact .lam ih
+
 private def constant (tag name : String) (ty : Raw) (info : List String)
     (slot : Nat) : Option Raw := do
   match name with
@@ -65,7 +90,7 @@ private def check (title : String) (lines : List String) : Option Bool := do
   let body := fun name => do
     let (i,_,_) ← names[name]?
     defs[i]?
-  if title == "quot lift" then
+  if title == "quot lift" || title == "quot beta" then
     let (e,eq,[_]) ← names["eq"]? | failure
     let (q,kind,[]) ← names["quot"]? | failure
     let (c,intro,["class"]) ← names["classOf"]? | failure
@@ -77,8 +102,10 @@ private def check (title : String) (lines : List String) : Option Bool := do
     guard (target = other)
     let types := names.fold (fun m _ v => m.insert v.1 v.2.1) (∅ : Std.HashMap Nat Raw)
     let σ : Signature := ⟨p,fun i => types[i]?,[],defs.size⟩
-    return No.Quotient.matchesLift ⟨e,q,c,l⟩ ⟨eq,← body "eq",kind,intro,sound,elim⟩
-      σ (expose p defs.size target) (← body "lhs") (← body "rhs")
+    let raw ← No.Quotient.checkedLift ⟨e,q,c,l⟩ ⟨eq,← body "eq",kind,intro,sound,elim⟩
+      σ (expose p defs.size target) (← body "lhs")
+    let result ← if title == "quot beta" then No.EventText.underLams beta raw else some raw
+    return decide (result = (← body "rhs"))
   let (f,kind,[]) ← names[family]? | failure
   let rows ← (List.range ctors.size).mapM fun i => do
     let (c,count) ← ctors[i]?

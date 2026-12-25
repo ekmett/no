@@ -1559,7 +1559,10 @@ recovers all eight operand checks from the exposed redex. It checks
 that the class parameters agree up to transparent aliases and that
 `h` transports between the images under `f`. Only `f` and `x` are live.
 The reduct `f x` checks at the same goal and leaves the same residual
-for every starting budget, including under outer lambdas.
+for every starting budget, including under outer lambdas. An inline
+map gets its product from the type of `lift`. The proof retains this
+product for the immediate application and shows that the map consumes
+its argument exactly once on every live path.
 
 In the separate interpretation by Lean classes, a transport for every
 generating witness exists exactly when `f` factors through a unique map

@@ -117,18 +117,25 @@ even if the products match.
 [RawSpine.lean](RawSpine.lean) checks explicit applications against the
 declared global types and local telescope. The arguments supplied so
 far instantiate each successive domain. Every argument contributes a
-typing check, and its declared grade determines its usage. Comparison
-unfolds transparent aliases to a common type by forward steps.
+typing check, and its declared grade determines its usage. A lambda
+argument checks against the instantiated product and extends the local
+telescope for its body. Type comparison unfolds transparent aliases and
+contracts exposed beta redexes in one traversal. Every successful match
+has forward paths to a common type.
 
 For this fragment, `Quotient.preserve` recovers all operand checks from
 the exposed redex, including agreement of the class parameters and the
 erased transport obligation. It uses the map's checked function type
 to check the immediate reduct at the same goal. `under_preserves` lifts
 that proof and equality of residuals through the surrounding binders.
-The checker accepts global and local heads, natural literals and
-arithmetic applications. It assumes a checked signature. Inline lambda
-arguments, general conversion, the graph parser and the Rust evaluation
-algorithms remain outside this proof.
+`Operands.inline_once` proves that a live inline map uses its parameter
+exactly once on each path. The bare lambda in function position cannot
+synthesize a type. The [comparison](EliminatorCases.lean) checks the
+immediate application with its recovered product and proves the next
+beta step separately. Inline respect proofs and representatives also
+check against their domains. The checker assumes a checked signature.
+General conversion, the graph parser and the Rust evaluation algorithms
+remain outside this proof.
 
 The separate interpretation uses Lean's `Quot` for the relation that
 an edge has a witness. A Leibniz transport gives equality by choosing

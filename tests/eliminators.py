@@ -258,6 +258,18 @@ def quotients():
     change(respects, 2, node(respects[1])[2])  # f in place of h
     change(node(find("test")[3]), 1, "0")
     check("", lhs, wrong, False)
+    # Both lambdas close over earlier binders. First keep the map
+    # neutral so we compare the literal immediate output.
+    check("", "f h n => lift nat rel nat f (x y e => h x y e) (classOf nat rel n)", rhs, True)
+    # The immediate application of an inline lambda loses the product
+    # that was available at lift's fourth argument.
+    src.write_text(signature + "%synth use : test.")
+    proof.write_text("use = f h n => (i => f i) n.")
+    for tool in tools:
+        run(tool, "--verify-proof", proof, src, error="lambda requires an expected pi type")
+    inline = "f h n => lift nat rel nat (i => f i) (x y e => h x y e) (classOf nat rel n)"
+    for expected, equal in [(rhs, True), (wrong, False)]:
+        compare("quot beta", signature, inline, expected, equal, "hold sound")
     # The map itself can be a partially applied linear function.
     mapped = """%use foundation.
         rel : nat -> nat -> type.
@@ -304,6 +316,36 @@ def quotients():
     while codomain[0] in ("pi", "arrow"):
         codomain = node(codomain[3])
     change(codomain, 2, node(codomain[1])[2])
+
+    # The erased and live inputs share syntax. A grade change can
+    # duplicate or drop the binder while its beta result stays identical.
+    shared = """%use foundation. test : type = nat. rel : nat -> nat -> type.
+        op : pi (0 ghost : nat) (1 live : nat). nat.
+        valid : pi (0 x y : nat). rel x y -o eq nat (op x x) (op y y)."""
+    redex = "lift nat rel nat (i => op i i) (x y e => valid x y e) (classOf nat rel 3)"
+    graph = compare("quot beta", shared, redex, "op 3 3", True, "hold sound")
+    find, node, change = mutations(graph, "quot beta")
+    ghost = node(find("op")[2])
+    change(ghost, 1, "1")
+    change(node(ghost[3]), 1, "0")
+    # Replacing the second endpoint in the erased proof changes no live
+    # term. Its body must still be checked against the actual map.
+    applied = node(node(find("lhs")[3])[1])
+    witness = node(applied[2])
+    while witness[0] == "lam":
+        witness = node(witness[1])
+    endpoints = node(witness[1])
+    change(endpoints, 2, node(endpoints[1])[2])
+    for old, new, count in [("0 ghost", "1 ghost", "many"), ("1 live", "0 live", "0")]:
+        src.write_text(shared.replace(old, new) + f" lhs : test = {redex}.")
+        run(tools[0], src, error=f"inferred {count}")
+
+    # The representative can itself require a product to check.
+    higher = """%use foundation. test : type = nat. a : type = nat -o nat.
+        rel : a -> a -> type. evalMap : a -o nat.
+        maps : pi (0 x y : a). rel x y -o eq nat (evalMap x) (evalMap y)."""
+    compare("quot lift", higher, "lift a rel nat evalMap maps (classOf a rel (x => x))",
+            "evalMap (x => x)", True, "hold sound")
 
 
 def declaration_order():

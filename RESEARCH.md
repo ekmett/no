@@ -200,9 +200,10 @@ and semantic positivity.
 
 The [quotient representative law](formal/Quotient.lean) now derives the
 operand checks and linear residual from a single check of the exposed
-redex in the [application fragment](formal/RawSpine.lean). Extend this
-to inline proofs and maps, general conversion and the checked signature
-reader before extending the consistency argument.
+redex in the [application fragment](formal/RawSpine.lean). This includes
+inline maps, respect proofs and representatives. Extend the result to
+general conversion and the checked signature reader before extending
+the consistency argument.
 
 **Exit test.** In a specified empty signature derive that closed inhabitants
 of `void` are impossible and show that successful checking implies the
