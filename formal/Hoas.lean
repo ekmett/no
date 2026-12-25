@@ -121,19 +121,20 @@ theorem under_hypothesis (b : Term) :
   intro i
   cases i <;> simp [liftIndex,object] <;> omega
 
--- The policy addresses object references, not typing or evaluation
--- evidence. Only explicitly licensed objects can evaluate as variables.
-inductive RunAt (allows : Nat → Prop) : Raw → Raw → Prop where
-  | hyp : allows i → RunAt allows (.var i) (.var i)
-  | lit : RunAt allows (literal n) (literal n)
-  | lam : RunAt allows (lambda f) (lambda f)
-  | app : RunAt allows m (lambda f) → RunAt allows n v → RunAt allows (beta f v) w →
-      RunAt allows (applyTm m n) w
+-- A permission grants access to an object address. The route then
+-- determines the result address. Neither address is a typing proof.
+inductive RunTo (σ : Nat → Nat) (allows : Nat → Prop) : Raw → Raw → Prop where
+  | hyp : allows i → RunTo σ allows (.var i) (.var (σ i))
+  | lit : RunTo σ allows (literal n) (literal n)
+  | lam : RunTo σ allows (lambda f) (lambda f)
+  | app : RunTo σ allows m (lambda f) → RunTo σ allows n v → RunTo σ allows (beta f v) w →
+      RunTo σ allows (applyTm m n) w
 
+abbrev RunAt := RunTo id
 abbrev Run := RunAt (fun _ => False)
 
-theorem variable_iff {allows i y} :
-    RunAt allows (.var i) y ↔ allows i ∧ y = .var i := by
+theorem variable_iff {σ allows i y} :
+    RunTo σ allows (.var i) y ↔ allows i ∧ y = .var (σ i) := by
   constructor
   · intro h
     cases h with
@@ -143,16 +144,23 @@ theorem variable_iff {allows i y} :
 
 example (i y) : ¬Run (.var i) y := fun h => (variable_iff.mp h).1
 
-theorem forward {m v allows} (ρ) (e : Eval m v) (ok : e.Licensed (allows ∘ ρ)) :
-    RunAt allows (encode ρ m) (encode ρ v) := by
+theorem forwardTo {dest σ m v allows} (ρ : Nat → Nat) (comm : ∀ i, σ (ρ i) = ρ (dest i))
+    (e : EvalAt dest m v) (ok : e.Licensed (allows ∘ ρ)) :
+    RunTo σ allows (encode ρ m) (encode ρ v) := by
   induction e with
-  | hyp => exact .hyp ok
+  | hyp =>
+    rw [encode,encode,← comm]
+    exact .hyp ok
   | lit => exact .lit
   | lam => exact .lam
   | app _ _ _ f x r =>
     have result := r ok.2.2
     rw [beta_index] at result
     exact .app (f ok.1) (x ok.2.1) result
+
+theorem forward {m v allows} (ρ) (e : Eval m v) (ok : e.Licensed (allows ∘ ρ)) :
+    RunAt allows (encode ρ m) (encode ρ v) :=
+  forwardTo ρ (fun _ => rfl) e ok
 
 private theorem inv_var {ρ m i} (h : encode ρ m = .var i) :
     ∃ j, m = .var j ∧ ρ j = i := by
@@ -170,14 +178,15 @@ private theorem inv_app {ρ m x y} (h : encode ρ m = applyTm x y) :
   cases m <;> simp_all [encode,literal,lambda,applyTm]
   exact ⟨_,_,⟨rfl,rfl⟩,h⟩
 
-theorem backward {i o allows} (ρ) (h : RunAt allows i o) :
+theorem backwardTo {dest σ i o allows} (ρ : Nat → Nat) (comm : ∀ j, σ (ρ j) = ρ (dest j))
+    (h : RunTo σ allows i o) :
     ∀ m, encode ρ m = i →
-      ∃ v, ∃ e : Eval m v, e.Licensed (allows ∘ ρ) ∧ encode ρ v = o := by
+      ∃ v, ∃ e : EvalAt dest m v, e.Licensed (allows ∘ ρ) ∧ encode ρ v = o := by
   induction h with
   | hyp hit =>
     intro m eq
-    obtain ⟨_,rfl,rfl⟩ := inv_var eq
-    exact ⟨_,.hyp,hit,rfl⟩
+    obtain ⟨j,rfl,rfl⟩ := inv_var eq
+    exact ⟨_,.hyp,hit,congrArg Raw.var (comm j).symm⟩
   | lit =>
     intro m eq
     cases inv_literal eq
@@ -195,13 +204,18 @@ theorem backward {i o allows} (ρ) (h : RunAt allows i o) :
     obtain ⟨w,er,validR,result⟩ := r (subst v b) (beta_index b v ρ)
     exact ⟨w,.app ef ex er,⟨validF,validX,validR⟩,result⟩
 
+theorem runTo_iff {ρ dest σ : Nat → Nat} {t raw allows} (comm : ∀ i, σ (ρ i) = ρ (dest i)) :
+    RunTo σ allows (encode ρ t) raw ↔
+      ∃ v, ∃ e : EvalAt dest t v, e.Licensed (allows ∘ ρ) ∧ encode ρ v = raw := by
+  constructor
+  · exact fun h => backwardTo ρ comm h t rfl
+  · rintro ⟨v,e,ok,rfl⟩
+    exact forwardTo ρ comm e ok
+
 theorem runAt_iff {ρ t raw allows} :
     RunAt allows (encode ρ t) raw ↔
-      ∃ v, ∃ e : Eval t v, e.Licensed (allows ∘ ρ) ∧ encode ρ v = raw := by
-  constructor
-  · exact fun h => backward ρ h t rfl
-  · rintro ⟨v,e,ok,rfl⟩
-    exact forward ρ e ok
+      ∃ v, ∃ e : Eval t v, e.Licensed (allows ∘ ρ) ∧ encode ρ v = raw :=
+  runTo_iff (fun _ => rfl)
 
 -- No local rule can occur in a closed, well-typed derivation. The
 -- original correspondence holds even if the observer permits more.
@@ -214,15 +228,23 @@ theorem run_iff {ρ t raw a} (d : Of [] t a) (allows : Nat → Prop := fun _ => 
   · rintro ⟨v,⟨e⟩,h⟩
     exact ⟨v,e,(e.closed d).mono (fun _ h => h.elim),h⟩
 
-theorem deterministic {ρ t v w p q}
-    (h : RunAt p (encode ρ t) v) (g : RunAt q (encode ρ t) w) : v = w := by
-  obtain ⟨m,e,_,rfl⟩ := runAt_iff.mp h
-  obtain ⟨n,f,_,rfl⟩ := runAt_iff.mp g
-  exact congrArg (encode ρ) (Stlc.unique e f)
+theorem deterministic {σ p q x v w}
+    (h : RunTo σ p x v) (g : RunTo σ q x w) : v = w := by
+  induction h generalizing w with
+  | hyp | lit | lam => cases g; rfl
+  | app _ _ _ f n b =>
+    cases g with
+    | app h k t =>
+      have same := f h
+      simp [lambda] at same
+      cases same
+      cases n k
+      exact b t
 
 #print axioms beta_index
 #print axioms under_hypothesis
 #print axioms variable_iff
+#print axioms runTo_iff
 #print axioms runAt_iff
 #print axioms run_iff
 #print axioms deterministic

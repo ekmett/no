@@ -336,6 +336,60 @@ def contextual(original, demand):
     run(no, source, reject=demand == "linear")
 
 
+def local_result(original, demand):
+    # (λz. λb. f (z b)) x evaluates to λb. f (y b) under x ↦ y.
+    # The substituted third typing uses dy. Both live typings use df.
+    grade = "1" if demand == "linear" else "w"
+    block = ("%block step : some {B : tp} block "
+             "{0 x : tm} {w d : of x B} {0 y : tm} {w dy : of y B} "
+             "{w e : eval x y} {w h : pres e d dy}.")
+    text = replace(original, "%worlds (bind) (of _ _).", "")
+    text = replace(text, "%covers pres +E +D -Result.", "")
+    text = replace(text, "%worlds () (eval", block + "\n%worlds (bind | step) (of _ _) (eval")
+    fn = "(z => lam (b => app f (app z b)))"
+    fun_body = "(b => app f (app y b))"
+    result = f"(lam {fun_body})"
+    domain = "(arr base base)"
+    proof = "(z dz => ofLam (b db => ofApp df (ofApp dz db)))"
+    answer = "(b db => ofApp df (ofApp dy db))"
+    statement = (f"pres (evApp (evLam {{{fn}}}) e (evLam {{{fun_body}}})) "
+                 f"(ofApp (ofLam {proof}) dx) (ofLam {answer})")
+    consume = f"""
+        routed : pi (0 f : tm) ({grade} df : of f {domain})
+          (0 x : tm) (w dx : of x {domain}) (0 y : tm) (w dy : of y {domain})
+          (w e : eval x y) (w h : pres e dx dy)
+          (1 k : {statement} -> of {result} {domain} -o of {result} {domain}).
+          of {result} {domain} =
+          f df x dx y dy e h k =>
+            k (presApp {{lam {fn}}} {{x}} {{y}} {{{result}}} {{{fn}}} {{{domain}}} {{{domain}}}
+               {{evLam {{{fn}}}}} {{e}} {{evLam {{{fun_body}}}}}
+               {{ofLam {proof}}} {{dx}} {{{proof}}} {{dy}} {{ofLam {answer}}}
+               (presLam {{{fn}}} {{{domain}}} {{{domain}}} {{{proof}}}) h
+               (presLam {{{fun_body}}} {{base}} {{base}} {{{answer}}}))
+              (ofLam {answer}).
+        """
+    source.write_text(text + consume)
+    schedule = run(no, "--schedule", "pres", source)
+    assert f"open {demand}" in validate(schedule, mode="--normalized")
+    # Raw LF can declare either grade. Different addresses cannot
+    # preserve an observable linear read in the normalized schedule.
+    for g, h in [("1", "1"), ("w", "1"), ("1", "w")]:
+        changed = block.replace("{w d :", f"{{{g} d :").replace("{w dy :", f"{{{h} dy :")
+        source.write_text(replace(text, block, changed))
+        validate(run(no, "--schedule", "pres", source), reject=True, mode="--normalized")
+
+    # Neither a matching type nor an in-scope variable suffices. Alter
+    # each occurrence of the destination separately in the projected plan.
+    lines = schedule.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("world step "))
+    _, _, _, _, out, ev, ih = lines[start + 1:start + 8]
+    for field, old, new in [(out, "v3 v0", "v1 v0"), (ev, "v1 v3", "v1 v1"),
+                            (ih, "v1 v3", "v1 v1"), (ih, "v2 v4", "v2 v2")]:
+        validate(replace(schedule, field, replace(field, old, new)), reject=True, mode="--normalized")
+    source.write_text(text + replace(consume, "{dy}", "{dx}"))
+    run(no, source, reject=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source, plan = root / "case.no", root / "schedule"
@@ -351,6 +405,7 @@ with tempfile.TemporaryDirectory() as tmp:
         mixed_world(original, demand)
         specialized_world(original, demand)
         contextual(original, demand)
+        local_result(original, demand)
         source.write_text(replace(original, "(ofLam d) (ofLam d)", "(ofLam d) (ofLam f)"))
         run(no, "--schedule", "pres", source, reject=True)
         grade = "1" if name == "linear-stlc" else "w"

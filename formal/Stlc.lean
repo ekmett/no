@@ -19,26 +19,33 @@ inductive Of : Context → Term → Tp → Type where
   | lam : Of (a::Γ) t b → Of Γ (.lam t) (.arr a b)
   | app : Of Γ m (.arr a b) → Of Γ n a → Of Γ (.app m n) b
 
--- Eval records the shape of a derivation. A contextual evaluation
--- premise can only relate a variable to itself. The active world
--- determines which of these leaves are licensed.
-inductive Eval : Term → Term → Type where
-  | hyp : Eval (.var i) (.var i)
-  | lit : Eval (.num n) (.num n)
-  | lam : Eval (.lam f) (.lam f)
-  | app : Eval m (.lam f) → Eval n v → Eval (subst v f) w → Eval (.app m n) w
+-- A local leaf records the input variable. Its result is determined by
+-- the chosen destination map. The evaluation policy grants permission
+-- for each such input, independently of the typing of the destinations.
+inductive EvalAt (dest : Nat → Nat) : Term → Term → Type where
+  | hyp : EvalAt dest (.var i) (.var (dest i))
+  | lit : EvalAt dest (.num n) (.num n)
+  | lam : EvalAt dest (.lam f) (.lam f)
+  | app : EvalAt dest m (.lam f) → EvalAt dest n v → EvalAt dest (subst v f) w → EvalAt dest (.app m n) w
 
-def Eval.Licensed (allows : Nat → Prop) {m v} : Eval m v → Prop
+abbrev Eval := EvalAt id
+
+def EvalAt.Licensed {dest} (allows : Nat → Prop) {m v} : EvalAt dest m v → Prop
   | .hyp (i:=i) => allows i
   | .lit | .lam => True
   | .app f x b => f.Licensed allows ∧ x.Licensed allows ∧ b.Licensed allows
 
-theorem Eval.Licensed.mono {p q : Nat → Prop} {m v} {e : Eval m v}
+theorem EvalAt.Licensed.mono {dest} {p q : Nat → Prop} {m v} {e : EvalAt dest m v}
     (ok : e.Licensed p) (incl : ∀ i, p i → q i) : e.Licensed q := by
   induction e with
   | hyp => exact incl _ ok
   | lit | lam => trivial
   | app _ _ _ f x b => exact ⟨f ok.1,x ok.2.1,b ok.2.2⟩
+
+def TypedRoute (Γ : Context) (dest : Nat → Nat) :=
+  ∀ i, Γ[i]? = Γ[dest i]?
+
+theorem TypedRoute.id (Γ) : TypedRoute Γ _root_.id := fun _ => rfl
 
 def translate (q : Kernel.Grade) : Tp → Ty
   | .base => .nat
@@ -95,31 +102,36 @@ def Of.apply {Γ a b t v} (db : Of (a::Γ) t b) (dv : Of Γ v a) :
   | zero => simp at h; subst c; exact dv
   | succ i => exact .hyp h
 
-inductive Pres {Γ : Context} : {m v : Term} → {a : Tp} → Eval m v → Of Γ m a → Of Γ v a → Prop where
-  | hyp {i a} {h : Γ[i]? = some a} : Pres (.hyp (i:=i)) (.hyp h) (.hyp h)
+inductive Pres {Γ : Context} {dest : Nat → Nat} :
+    {m v : Term} → {a : Tp} → EvalAt dest m v → Of Γ m a → Of Γ v a → Prop where
+  | hyp {i a} {h : Γ[i]? = some a} {k : Γ[dest i]? = some a} :
+      Pres (.hyp (i:=i)) (.hyp h) (.hyp k)
   | lit : Pres (.lit (n:=n)) .lit .lit
   | lam : Pres .lam (.lam d) (.lam d)
   | app : Pres e1 d1 (.lam db) → Pres e2 d2 dv → Pres e3 (db.apply dv) dw →
       Pres (.app e1 e2 e3) (.app d1 d2) dw
 
-def preserve {Γ m v} (e : Eval m v) {a} (d : Of Γ m a) :
+def preserveAt {Γ dest m v} (e : EvalAt dest m v) {a} (d : Of Γ m a) (safe : TypedRoute Γ dest) :
     {out : Of Γ v a // Pres e d out} :=
   match e, d with
-  | .hyp, .hyp hit => ⟨.hyp hit,.hyp⟩
+  | .hyp, .hyp hit => ⟨.hyp ((safe _).symm.trans hit),.hyp⟩
   | .lit, .lit => ⟨.lit, .lit⟩
   | .lam, .lam d => ⟨.lam d, .lam⟩
   | .app first second third, .app d1 d2 =>
-    match preserve first d1 with
+    match preserveAt first d1 safe with
     | ⟨.lam db,pf⟩ =>
-      let ⟨dv,pv⟩ := preserve second d2
-      let ⟨dw,pw⟩ := preserve third (db.apply dv)
+      let ⟨dv,pv⟩ := preserveAt second d2 safe
+      let ⟨dw,pw⟩ := preserveAt third (db.apply dv) safe
       ⟨dw,.app pf pv pw⟩
 termination_by structural e
+
+def preserve {Γ m v} (e : Eval m v) {a} (d : Of Γ m a) :=
+  preserveAt e d (TypedRoute.id Γ)
 
 -- Every evaluation subcall sees the original context. For the last
 -- call the preserved typing of the argument discharges the fresh
 -- variable in the function body.
-theorem Eval.scoped {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
+theorem EvalAt.scoped {Γ dest m v a} (e : EvalAt dest m v) (d : Of Γ m a) (safe : TypedRoute Γ dest) :
     e.Licensed (fun i => i < Γ.length) := by
   induction e generalizing Γ a with
   | hyp =>
@@ -129,13 +141,13 @@ theorem Eval.scoped {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
   | app first second _ f x b =>
     cases d with
     | app fn arg =>
-      refine ⟨f fn,x arg,?_⟩
-      cases (preserve first fn).val with
-      | lam body => exact b (body.apply (preserve second arg).val)
+      refine ⟨f fn safe,x arg safe,?_⟩
+      cases (preserveAt first fn safe).val with
+      | lam body => exact b (body.apply (preserveAt second arg safe).val) safe
 
-theorem Eval.closed {m v a} (e : Eval m v) (d : Of [] m a) :
+theorem EvalAt.closed {dest m v a} (e : EvalAt dest m v) (d : Of [] m a) :
     e.Licensed (fun _ => False) :=
-  (e.scoped d).mono (fun _ h => Nat.not_lt_zero _ h)
+  (e.scoped d (by simp [TypedRoute])).mono (fun _ h => Nat.not_lt_zero _ h)
 
 theorem total {Γ m v a} (e : Eval m v) (d : Of Γ m a) :
     ∃ out, Pres e d out :=
@@ -254,18 +266,31 @@ theorem open_subst {t v} (body : Linear t) (arg : Linear v) : Linear (subst v t)
   | zero => exact arg
   | succ => trivial
 
-theorem Eval.resources {m v} (e : Eval m v) (h : Linear m) :
-    Linear v ∧ ∀ i, uses v i = uses m i := by
+theorem EvalAt.linear {dest m v} (e : EvalAt dest m v) (h : Linear m) : Linear v := by
   induction e with
-  | hyp | lit | lam => exact ⟨h,fun _ => rfl⟩
+  | hyp => trivial
+  | lit | lam => exact h
   | app _ _ _ first second third =>
-    obtain ⟨linF,func⟩ := first h.1
-    obtain ⟨linV,arg⟩ := second h.2
-    obtain ⟨result,counts⟩ := third (open_subst linF.1 linV)
-    refine ⟨result,?_⟩
-    intro i
-    rw [counts,substitution_uses,linF.2,Nat.one_mul,arg,uses,← func]
+    exact third (open_subst (first h.1).1 (second h.2))
+
+-- Counts survive at every index whose sole preimage is itself.
+-- Reusable hypotheses may redirect to each other at other indices.
+theorem EvalAt.atIndex {dest m v} (e : EvalAt dest m v) (h : Linear m)
+    (k : Nat) (same : ∀ i, dest i = k ↔ i = k) :
+    uses v k = uses m k := by
+  induction e with
+  | hyp => simp [uses,same]
+  | lit | lam => rfl
+  | app ef ex _ first second third =>
+    have linF := ef.linear h.1
+    have linV := ex.linear h.2
+    rw [third (open_subst linF.1 linV),substitution_uses,linF.2,Nat.one_mul,
+      second h.2,uses,← first h.1]
     rfl
+
+theorem EvalAt.resources {m v} (e : Eval m v) (h : Linear m) :
+    Linear v ∧ ∀ i, uses v i = uses m i :=
+  ⟨e.linear h,fun k => e.atIndex h k (fun _ => Iff.rfl)⟩
 
 theorem total_linear {Γ m v a} (e : Eval m v) (d : Of Γ m a) (h : Linear m) :
     ∃ out, Pres e d out ∧ Linear v := by
@@ -274,7 +299,7 @@ theorem total_linear {Γ m v a} (e : Eval m v) (d : Of Γ m a) (h : Linear m) :
 
 -- Preservation is functional on the two input derivations. This is
 -- stronger than uniqueness of the result term of evaluation.
-theorem Pres.functional {Γ m v a} {e : Eval m v} {d : Of Γ m a}
+theorem Pres.functional {Γ dest m v a} {e : EvalAt dest m v} {d : Of Γ m a}
     {x y : Of Γ v a} (p : Pres e d x) (q : Pres e d y) : x = y := by
   induction p with
   | hyp | lit | lam => cases q; rfl
@@ -286,7 +311,7 @@ theorem Pres.functional {Γ m v a} {e : Eval m v} {d : Of Γ m a}
       exact ih3 b
 
 -- Determinism concerns the result syntax, independently of typing.
-theorem unique {m v w} (e : Eval m v) (other : Eval m w) : v = w := by
+theorem unique {dest m v w} (e : EvalAt dest m v) (other : EvalAt dest m w) : v = w := by
   induction e generalizing w with
   | hyp | lit | lam => cases other; rfl
   | app _ _ _ first second third =>
@@ -296,14 +321,16 @@ theorem unique {m v w} (e : Eval m v) (other : Eval m w) : v = w := by
       cases second b
       exact third c
 
-#print axioms Eval.Licensed.mono
-#print axioms Eval.scoped
-#print axioms Eval.closed
+#print axioms EvalAt.Licensed.mono
+#print axioms EvalAt.scoped
+#print axioms EvalAt.closed
 #print axioms Pres.functional
 #print axioms unique
 #print axioms total_linear
 #print axioms total
 #print axioms substitution_uses
 #print axioms open_subst
-#print axioms Eval.resources
+#print axioms EvalAt.linear
+#print axioms EvalAt.atIndex
+#print axioms EvalAt.resources
 end No.Stlc

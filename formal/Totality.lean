@@ -72,29 +72,35 @@ structure Input where
   m : Term
   v : Term
   a : Tp
-  eval : Eval m v
+  dest : Nat → Nat
+  eval : EvalAt dest m v
   typing : Of ctx m a
+  safe : TypedRoute ctx dest
 
-def goal {Γ m v a} (e : Eval m v) (d : Of Γ m a) : Input := ⟨Γ,m,v,a,e,d⟩
+def goalAt {Γ dest m v a} (e : EvalAt dest m v) (d : Of Γ m a) (safe : TypedRoute Γ dest) :
+    Input := ⟨Γ,m,v,a,dest,e,d,safe⟩
+
+def goal {Γ m v a} (e : Eval m v) (d : Of Γ m a) : Input := goalAt e d (TypedRoute.id Γ)
 abbrev Output (i : Input) := Of i.ctx i.v i.a
 def post (i : Input) (out : Output i) := Pres i.eval i.typing out
 def rank (i : Input) := Descent.size (Descent.shape i.eval)
 
-def clause {Γ m v a} (e : Eval m v) (d : Of Γ m a) : Body Output (goal e d) :=
+def clause {Γ dest m v a} (e : EvalAt dest m v) (d : Of Γ m a) (safe : TypedRoute Γ dest) :
+    Body Output (goalAt e d safe) :=
   match e,d with
-  | .hyp,.hyp hit => .done (.hyp hit)
+  | .hyp,.hyp hit => .done (.hyp ((safe _).symm.trans hit))
   | .lit,.lit => .done .lit
   | .lam,.lam h => .done (.lam h)
   | .app first second third,.app d1 d2 =>
-    .call (goal first d1) fun df =>
+    .call (goalAt first d1 safe) fun df =>
       match df with
-      | .lam db => .call (goal second d2) fun dv =>
-          .call (goal third (db.apply dv)) fun dw => .done dw
+      | .lam db => .call (goalAt second d2 safe) fun dv =>
+          .call (goalAt third (db.apply dv) safe) fun dw => .done dw
 
-def rules (i : Input) : Body Output i := clause i.eval i.typing
+def rules (i : Input) : Body Output i := clause i.eval i.typing i.safe
 
 theorem ready (i : Input) : Ready rank (rules i) := by
-  obtain ⟨Γ,m,v,a,e,d⟩ := i
+  obtain ⟨Γ,m,v,a,dest,e,d,safe⟩ := i
   cases e with
   | hyp | lit | lam => cases d; exact .done
   | app first second third =>
@@ -110,7 +116,7 @@ theorem ready (i : Input) : Ready rank (rules i) := by
         exact .call z (fun _ => .done)
 
 theorem builds (i : Input) : Builds post (rules i) := by
-  obtain ⟨Γ,m,v,a,e,d⟩ := i
+  obtain ⟨Γ,m,v,a,dest,e,d,safe⟩ := i
   cases e with
   | hyp => cases d; exact .done .hyp
   | lit => cases d; exact .done .lit
@@ -130,11 +136,16 @@ theorem complete (i : Input) :
     ∃ out, run rules (rank i + 1) i = some out ∧ Pres i.eval i.typing out :=
   Totality.total ready builds _ i (Nat.lt_succ_self _)
 
+theorem agreesAt {Γ dest m v a} (e : EvalAt dest m v) (d : Of Γ m a) (safe : TypedRoute Γ dest)
+    {fuel} (large : rank (goalAt e d safe) < fuel) :
+    run rules fuel (goalAt e d safe) = some (preserveAt e d safe).val := by
+  obtain ⟨out,h,valid⟩ := Totality.total ready builds fuel (goalAt e d safe) large
+  exact h.trans (congrArg some (Pres.functional valid (preserveAt e d safe).property))
+
 theorem agrees {Γ m v a} (e : Eval m v) (d : Of Γ m a)
     {fuel} (large : rank (goal e d) < fuel) :
-    run rules fuel (goal e d) = some (preserve e d).val := by
-  obtain ⟨out,h,valid⟩ := Totality.total ready builds fuel (goal e d) large
-  exact h.trans (congrArg some (Pres.functional valid (preserve e d).property))
+    run rules fuel (goal e d) = some (preserve e d).val :=
+  agreesAt e d (TypedRoute.id Γ) large
 
 theorem complete_linear {Γ m v a s r} (e : Eval m v) (d : Of Γ m a)
     (ok : Quantitative.verify (Γ.map (translate .one)) (List.replicate Γ.length .one)
@@ -145,6 +156,7 @@ theorem complete_linear {Γ m v a s r} (e : Eval m v) (d : Of Γ m a)
   obtain ⟨out,exec,h⟩ := complete (goal e d)
   exact ⟨out,exec,h,output_checked e d out ok⟩
 
+#print axioms agreesAt
 #print axioms agrees
 #print axioms complete_linear
 #print axioms No.Totality.total

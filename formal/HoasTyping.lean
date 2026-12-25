@@ -170,14 +170,14 @@ theorem canonical_typing (ok : typingAxis p axis roles q = true)
     (table : List Raw) {Γ m a} (d : Of Γ m a) {allow : Nat → Prop}
     (provided : ∀ i b, Γ[i]? = some b → allow i →
       given (box roles table (.var (2*i))) (ofType roles (quoteTm roles table (.var i)) (quoteTp roles b)))
-    (tested : Γ = [] ∨ ∃ v, ∃ e : Eval m v, e.Licensed allow) :
+    (tested : Γ = [] ∨ ∃ dest v, ∃ e : EvalAt dest m v, e.Licensed allow) :
     CanonicalAt p axis given (quoteOf roles table d)
       (ofType roles (quoteTm roles table m) (quoteTp roles a)) := by
   simp only [typingAxis,Bool.and_eq_true,List.any_eq_true] at ok
   obtain ⟨⟨⟨_,lit⟩,lam⟩,app⟩ := ok
   induction d with
   | @hyp Γ i a hit =>
-    rcases tested with rfl | ⟨v,e,scope⟩
+    rcases tested with rfl | ⟨_,v,e,scope⟩
     · simp at hit
     · cases e
       apply CanonicalAt.hyp
@@ -205,12 +205,12 @@ theorem canonical_typing (ok : typingAxis p axis roles q = true)
       exact node
     · contradiction
   | @app Γ m a b n f x l r =>
-    have pair : (Γ = [] ∨ ∃ v, ∃ e : Eval m v, e.Licensed allow) ∧
-                (Γ = [] ∨ ∃ v, ∃ e : Eval n v, e.Licensed allow) := by
-      rcases tested with nil | ⟨v,e,h⟩
+    have pair : (Γ = [] ∨ ∃ dest v, ∃ e : EvalAt dest m v, e.Licensed allow) ∧
+                (Γ = [] ∨ ∃ dest v, ∃ e : EvalAt dest n v, e.Licensed allow) := by
+      rcases tested with nil | ⟨_,v,e,h⟩
       · exact ⟨.inl nil,.inl nil⟩
       · cases e with
-        | app first second _ => exact ⟨.inr ⟨_,first,h.1⟩,.inr ⟨_,second,h.2.1⟩⟩
+        | app first second _ => exact ⟨.inr ⟨_,_,first,h.1⟩,.inr ⟨_,_,second,h.2.1⟩⟩
     obtain ⟨c,mem,checked⟩ := app
     unfold appOK at checked
     split at checked
@@ -233,7 +233,17 @@ theorem canonical_at_eval (ok : typingAxis p axis roles q = true)
     (scope : e.Licensed (fun _ => False)) :
     Canonical p axis (quoteOf roles table d)
       (ofType roles (quoteTm roles table m) (quoteTp roles a)) :=
-  canonical_typing ok table d (allow:=fun _ => False) (by simp) (.inr ⟨_,e,scope⟩)
+  canonical_typing ok table d (allow:=fun _ => False) (by simp) (.inr ⟨_,_,e,scope⟩)
+
+-- A target hypothesis needs no evaluation of its own. Its typing is
+-- supplied by the same local block as the evaluation of the source.
+theorem value_origin {dest m v allow} (e : EvalAt dest m v) (scope : e.Licensed allow) :
+    (∃ s : Eval v v, s.Licensed (fun _ => False)) ∨ ∃ i, allow i ∧ v = .var (dest i) := by
+  induction e with
+  | hyp => exact .inr ⟨_,scope,rfl⟩
+  | lit => exact .inl ⟨.lit,by simp [EvalAt.Licensed]⟩
+  | lam => exact .inl ⟨.lam,by simp [EvalAt.Licensed]⟩
+  | app _ _ _ _ _ ih => exact ih scope.2.2
 
 theorem value_self {m v allow} (e : Eval m v) (scope : e.Licensed allow) :
     ∃ s : Eval v v, s.Licensed allow := by
@@ -330,6 +340,7 @@ theorem spelling (p : Plan) (axis : Axis) (extra names : List String)
 #print axioms spelling
 #print axioms model_valid
 #print axioms canonical_of
+#print axioms value_origin
 #print axioms canonical_typing
 #print axioms canonical_at_eval
 #print axioms compatible

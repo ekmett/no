@@ -132,7 +132,7 @@ theorem nine : ((List.range 3).all fun i => (List.range 3).all fun j =>
 -- Connect the projected indices to the actual derivations of Stlc.lean.
 open No.Stlc
 
-def evalHead {t v} : Eval t v → Nat
+def evalHead {dest t v} : EvalAt dest t v → Nat
   | .hyp => 3
   | .lit => 0
   | .lam => 1
@@ -146,12 +146,12 @@ def typingHead {Γ t a} : Of Γ t a → Nat
 
 -- A local leaf can only match the hypothesis at the same object.
 -- The projected global matrix has exactly the other three cases.
-theorem head_coverage {Γ m v a allow} (e : Eval m v) (d : Of Γ m a)
+theorem head_coverage {Γ dest m v a allow} (e : EvalAt dest m v) (d : Of Γ m a)
     (scope : e.Licensed allow) :
     evalHead e = typingHead d ∧
     ([.symbol (evalHead e),.symbol (typingHead d + 3)] ∈ heads ∨
-     ∃ i, m = .var i ∧ v = .var i ∧ Γ[i]? = some a ∧ allow i) := by
-  cases e <;> cases d <;> simp_all [evalHead,typingHead,heads,Eval.Licensed]
+     ∃ i, m = .var i ∧ v = .var (dest i) ∧ Γ[i]? = some a ∧ allow i) := by
+  cases e <;> cases d <;> simp_all [evalHead,typingHead,heads,EvalAt.Licensed]
 
 -- A repeated pattern variable cannot cover two unrelated input slots.
 example : check [[.var 0,.var 0]] (.matchRow 0 [.var 1]) [.var 1,.var 2] [] =

@@ -57,7 +57,7 @@ de Bruijn model with a fixed signature and arbitrary typing contexts. The functi
 derivation together with the preservation proof, by structural recursion
 on the evaluation. `total_linear` proves that an input with one use
 of each bound variable retains this property. `unique` establishes
-uniqueness of the value independently of typing. These results depend
+uniqueness of the value for a fixed choice of local results, independently of typing. These results depend
 on exactly the constructors of the reference model. A general checker
 must recover the same case analysis from a user's LF signature and
 justify the representation of binders. [Differential tests](tests/stlc.py)
@@ -632,10 +632,10 @@ of object types instantiates the entire pattern. Repeated parameters
 must receive the same type at every occurrence. The proof recovers
 the parameter values and instantiates the actual fields in order.
 
-The world checker scans the projected fields from the outside in.
-With one grade per ambient type, the scan succeeds exactly when every
-grade and type pair fits and the lookup table contains every local
-object and typing reference. The [segmentation proof](formal/Worlds.lean)
+The world checker scans the projected fields in de Bruijn order.
+With one grade and one destination mark per ambient type, the scan
+succeeds exactly when complete blocks cover all fields and the lookup
+table contains every local object and typing reference. The [segmentation proof](formal/Worlds.lean)
 locates a matching block around each field. Table order and duplicate
 entries do not matter.
 
@@ -697,20 +697,53 @@ types. The resulting live typing consumes the one linear slot for `d`
 exactly once. The [source checks](tests/schedule.py) use the evidence
 twice and verify that a second live use of `d` fails at grade `1`.
 
-[`Eval.Licensed`](formal/Stlc.lean) requires permission at every local
+[`EvalAt.Licensed`](formal/Stlc.lean) requires permission at every local
 leaf, including leaves reached only after substitution. Each such leaf
-selects an entire matching four-field block at its own index.
+requires an entire matching block at its own index.
 [`Installed`](formal/Normalized.lean) records the actual instantiated
-telescope, including the target and both occurrences of the typing
-reference. The level calculation projects each block onto its object
+telescope, including the target and both typing references. The level calculation projects each block onto its object
 and typing fields. The two local rule fields are reusable and need no
 linear bits. A bare hypothesis reads its own grade even in the ordinary
 signature, where the premises of an application must be reusable.
 
-The normalized theorem is conditional on a licensed canonical
-evaluation and a successful resource check. A local hypothesis for
-`eval x y` with a different result, a missing preservation field or
-a recursive local rule falls outside this interpretation.
+The same rule can relate two different variables. Both typing fields
+must then be reusable. Replace the `value` block and the world above by
+
+```no
+%block step : some {A : tp} block
+  {0 x : tm} {w dx : of x A} {0 y : tm} {w dy : of y A}
+  {w e : eval x y} {w h : pres e dx dy}.
+%worlds (bind | step) (of _ _) (eval _ _) (pres _ _ _).
+```
+
+[The lexical read law](formal/HoasSubstitution.lean) is exact. Given a
+successful read of `dx`, a read of `dy` leaves the same live levels if
+and only if the addresses coincide or both hypotheses have grade `w`.
+With two distinct linear slots available, each read removes a different
+level. With only one linear slot, just one read changes the budget.
+
+At `A = arr base base`, consider `(λz. λb. f (z b)) x`. The second
+request uses `e` and `h` to return `dy`. The third request types the
+result `λb. f (y b)` after substituting `y` and `dy` in the body.
+[The checked example](formal/Normalized.lean) consumes the same linear
+`f` before and after evaluation and leaves another linear slot live.
+This derivation needs no evaluation of `y`. In contrast, applying
+identity to `x` would demand a further evaluation of `y`, which the
+block does not supply.
+
+The [world checker](formal/OpenBlocks.lean) takes one destination per
+variable in de Bruijn order. The mark `none` grants no evaluation.
+A self-evaluation points to its own slot. A `step` occupies two
+consecutive slots, represented at the innermost end by
+`[none, some 0]` for `y` and `x`. A single segmentation validates all
+these choices. No position can double as the target of one block and
+the source of another. Extending the context under a lambda shifts
+both endpoints and grants no evaluation to the fresh binder.
+
+The theorem requires a licensed canonical evaluation and a successful
+input resource check. Determinism holds for a fixed destination map.
+Arbitrary result expressions, missing preservation fields and recursive
+local rules remain outside this interpretation.
 
 ## Totality of a typed rule tree
 

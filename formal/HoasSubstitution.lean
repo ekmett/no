@@ -189,10 +189,10 @@ theorem LiveAt.ofHead (head : ∀ i, m ≠ .var i) {d : Of Γ m a} (ok : Fits gs
 
 -- A local evaluation has no constructor premises. Its typing proof
 -- reads the actual hypothesis, even in the ordinary signature.
-theorem LiveAt.ofEval (e : Eval m v) {d : Of Γ m a} (ok : Fits gs Γ)
+theorem LiveAt.ofEval {dest} (e : EvalAt dest m v) {d : Of Γ m a} (ok : Fits gs Γ)
     (bound : bits.length ≤ (Levels.keys (layout gs)).length)
     (h : Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest) :
-    LiveAt q gs d bits rest ∨ ∃ i, m = .var i ∧ v = .var i := by
+    LiveAt q gs d bits rest ∨ ∃ i, m = .var i ∧ v = .var (dest i) := by
   cases e with
   | hyp => exact .inr ⟨_,rfl,rfl⟩
   | lit | lam | app => exact .inl (LiveAt.ofHead (by simp) ok bound h)
@@ -204,7 +204,7 @@ theorem LiveAt.isLinear {d : Of Γ m a} (live : LiveAt .one gs d bits rest) : Li
   exact need live.slots d h
 
 theorem LiveAt.transfer {d : Of Γ m a} (out : Of Γ v a)
-    (counts : Linear m → Linear v ∧ ∀ i, uses v i = uses m i)
+    (counts : Linear m → Linear v ∧ ∀ i, gs[i]? = some .one → uses v i = uses m i)
     (free : Independent gs m → Independent gs v)
     (live : LiveAt q gs d bits rest) : LiveAt q gs out bits rest := by
   refine ⟨live.slots,live.bound,fun linear => ?_,fun many =>
@@ -213,12 +213,18 @@ theorem LiveAt.transfer {d : Of Γ m a} (out : Of Γ v a)
   rw [byBits live.bound] at start ⊢
   obtain ⟨_,h,rfl⟩ := Option.map_eq_some_iff.mp start
   obtain ⟨lin,same⟩ := counts (need live.slots d h)
-  rw [transport_usage live.slots d out h lin (congrArg (tally gs) (funext same))]
+  rw [transport_usage live.slots d out h lin (tally_congr same)]
   rfl
+
+theorem LiveAt.preserveAt {dest} {d : Of Γ m a} (e : EvalAt dest m v) (out : Of Γ v a)
+    (fixed : Stable gs dest) (live : LiveAt q gs d bits rest) : LiveAt q gs out bits rest :=
+  live.transfer out
+    (fun h => ⟨e.linear h, fun k hit => e.atIndex h k (fixed k hit)⟩)
+    (fun h => h.eval e fixed)
 
 theorem LiveAt.preserve {d : Of Γ m a} (e : Eval m v) (out : Of Γ v a)
     (live : LiveAt q gs d bits rest) : LiveAt q gs out bits rest :=
-  live.transfer out e.resources (fun h => h.eval e)
+  live.preserveAt e out (Stable.id gs)
 
 -- Both children have the same lexical context. Only levels left by
 -- the function are available to the argument.
@@ -245,20 +251,26 @@ theorem live_children_at (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a)
   | zero => exact ⟨bits,⟨live.slots,live.bound,by simp,by simp⟩,
       ⟨live.slots,live.bound,by simp,by simp⟩⟩
 
-theorem live_third (e₁ : Eval m (.lam f)) (e₂ : Eval n v)
+theorem live_third_at {dest} (fixed : Stable gs dest)
+    (e₁ : EvalAt dest m (.lam f)) (e₂ : EvalAt dest n v)
     (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
     (live : LiveAt q gs (.app d₁ d₂) bits rest) : LiveAt q gs (db.apply dv) bits rest := by
   apply live.transfer
   · intro lin
-    obtain ⟨fn,first⟩ := e₁.resources lin.1
-    obtain ⟨arg,second⟩ := e₂.resources lin.2
-    refine ⟨open_subst fn.1 arg,fun i => ?_⟩
-    rw [substitution_uses,fn.2,Nat.one_mul,second,uses,← first]
+    have fn := e₁.linear lin.1
+    refine ⟨open_subst fn.1 (e₂.linear lin.2),fun i hit => ?_⟩
+    rw [substitution_uses,fn.2,Nat.one_mul,e₂.atIndex lin.2 _ (fixed i hit),
+      uses,← e₁.atIndex lin.1 _ (fixed i hit)]
     rfl
   · intro free i hit
     obtain ⟨l,r⟩ := independent_app.mp free
-    rw [substitution_uses,r.eval e₂ i hit,Nat.mul_zero,Nat.add_zero]
-    exact l.eval e₁ i hit
+    rw [substitution_uses,r.eval e₂ fixed i hit,Nat.mul_zero,Nat.add_zero]
+    exact l.eval e₁ fixed i hit
+
+theorem live_third (e₁ : Eval m (.lam f)) (e₂ : Eval n v)
+    (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
+    (live : LiveAt q gs (.app d₁ d₂) bits rest) : LiveAt q gs (db.apply dv) bits rest :=
+  live_third_at (Stable.id gs) e₁ e₂ d₁ d₂ db dv live
 
 -- Applying a hypothetical derivation itself requires no evaluation
 -- premise. This is the same resource transfer with a lambda and the
@@ -278,7 +290,7 @@ theorem Typed.instantiate_usage {f : Raw} {db v dv : Raw}
   apply LiveAt.exec allowed
   apply start.transfer
   · intro lin
-    refine ⟨open_subst lin.1.1 lin.2,fun i => ?_⟩
+    refine ⟨open_subst lin.1.1 lin.2,fun i _ => ?_⟩
     rw [substitution_uses,lin.1.2,Nat.one_mul]
     rfl
   · intro free i hit
@@ -329,6 +341,57 @@ theorem LiveAt.retained {d : Of Γ m a} (allowed : q ≠ .zero) (live : LiveAt q
     obtain ⟨free,rfl⟩ := live.reusable many
     rw [initial,live_member (Levels.fresh _) key,free i slot,eq_self,and_true]
     rfl
+
+-- A live mark identifies its lexical residual uniquely, including
+-- already spent inputs. Thus the obstruction is visible on actual
+-- addresses as well as on the compact bit budgets of read_iff.
+theorem level_read_iff {i j g h} (scope : Fits gs Γ)
+    (d : Of Γ (.var i) a) (out : Of Γ (.var j) a)
+    (src : gs[i]? = some g) (dst : gs[j]? = some h)
+    (bound : bits.length ≤ (Levels.keys (layout gs)).length)
+    (input : Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest) :
+    Levels.exec (layout gs) (project q (proof out)) (initial gs bits) = some rest ↔
+      i = j ∨ g = .many ∧ h = .many := by
+  rw [byBits bound] at input ⊢
+  obtain ⟨s,pass,rfl⟩ := Option.map_eq_some_iff.mp input
+  rw [← read_iff scope d out src dst pass]
+  constructor
+  · intro h
+    obtain ⟨r,done,same⟩ := Option.map_eq_some_iff.mp h
+    have eq := Levels.injective (Levels.fresh (layout gs))
+      ((Levels.length_run done).trans (Levels.length_run pass).symm)
+      (by rw [Levels.length_run done]; exact bound) same
+    exact eq ▸ done
+  · intro done
+    rw [done]
+    rfl
+
+-- A local result reads a distinct address only when the two
+-- hypotheses are reusable. This applies also to a bare root at grade w.
+theorem readAt {dest : Nat → Nat} {i}
+    (d : Of Γ (.var i) a) (out : Of Γ (.var (dest i)) a)
+    (scope : Fits gs Γ) (fixed : Stable gs dest)
+    (bound : bits.length ≤ (Levels.keys (layout gs)).length)
+    (input : Levels.exec (layout gs) (project q (proof d)) (initial gs bits) = some rest) :
+    Levels.exec (layout gs) (project q (proof out)) (initial gs bits) = some rest := by
+  cases d with
+  | hyp src =>
+    cases out with
+    | hyp dst =>
+      obtain ⟨g,hg,h0⟩ := scope.atIndex src
+      obtain ⟨h,hh,nz⟩ := scope.atIndex dst
+      apply (level_read_iff scope (.hyp src) (.hyp dst) hg hh bound input).mpr
+      by_cases eq : i = dest i
+      · exact .inl eq
+      refine .inr ⟨?_,?_⟩
+      · cases g with
+        | zero => contradiction
+        | one => exact (eq ((fixed _ hg _).mpr rfl).symm).elim
+        | many => rfl
+      · cases h with
+        | zero => contradiction
+        | one => exact (eq ((fixed _ hh _).mp rfl)).elim
+        | many => rfl
 
 -- Changing the grade of the signature leaves the lookup itself
 -- unchanged. It is the local slot grade that controls consumption.
@@ -407,6 +470,10 @@ end OpenExample
 
 #print axioms LiveAt.ofHead
 #print axioms LiveAt.ofEval
+#print axioms readAt
+#print axioms level_read_iff
+#print axioms LiveAt.preserveAt
+#print axioms live_third_at
 #print axioms retained_hyp
 #print axioms LiveAt.preserve
 #print axioms LiveAt.retained

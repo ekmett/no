@@ -79,14 +79,14 @@ open No.Stlc
 
 -- The selected input of pres is the evaluation derivation. Keep only
 -- its direct evaluation subtrees, omitting the other LF indices.
-def shape {m v} : Eval m v → Tree
+def shape {dest m v} : EvalAt dest m v → Tree
   | .hyp (i:=i) => .leaf (i+2)
   | .lit => .leaf 0
   | .lam => .leaf 1
   | .app f x b => .branch (shape f) (.branch (shape x) (shape b))
 
-theorem application {m n f v w} (e1 : Eval m (.lam f)) (e2 : Eval n v)
-    (e3 : Eval (Core.subst v f) w) :
+theorem application {dest m n f v w} (e1 : EvalAt dest m (.lam f)) (e2 : EvalAt dest n v)
+    (e3 : EvalAt dest (Core.subst v f) w) :
     let root := size (shape (.app e1 e2 e3))
     size (shape e1) < root ∧ size (shape e2) < root ∧ size (shape e3) < root := by
   simp only [shape,size]

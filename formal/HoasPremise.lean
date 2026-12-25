@@ -203,12 +203,13 @@ theorem live_children {q : Kernel.Grade} {m n a b}
   subst mid
   exact ⟨left.linear,right.linear⟩
 
-theorem third_from {p axis extra q bits rest} {given : P → P → Prop}
+theorem third_from {p axis extra q bits rest dest} {given : P → P → Prop}
+    (fixed : Stable gs dest)
     (model : typingModel p axis extra = some (roles,q))
     (shape : link roles first second third = some d)
     (known : ∀ i ∈ learn second.inputs, i ∈ observed ks first.result)
     (stable : Agree s t (observed ks first.result))
-    {m n} (e₁ : Eval m (.lam f)) (e₂ : Eval n v)
+    {m n} (e₁ : EvalAt dest m (.lam f)) (e₂ : EvalAt dest n v)
     (d₁ : Of Γ m (.arr a b)) (d₂ : Of Γ n a) (db : Of (a::Γ) f b) (dv : Of Γ v a)
     (live : LiveAt q gs (.app d₁ d₂) bits rest)
     (available : ∀ x ∈ premiseAtoms db dv, x ∈ table)
@@ -235,7 +236,7 @@ theorem third_from {p axis extra q bits rest} {given : P → P → Prop}
   · rw [input,domain]
     exact canonical
   · exact allowed
-  · exact live_third e₁ e₂ d₁ d₂ db dv live
+  · exact live_third_at fixed e₁ e₂ d₁ d₂ db dv live
 
 theorem third_typing_at {p axis extra q bits rest}
     (model : typingModel p axis extra = some (roles,q))
@@ -251,7 +252,7 @@ theorem third_typing_at {p axis extra q bits rest}
     (value : (request s second.inputs)[1]? = some (quoteTm roles table v))
     (arg : act t second.result = quoteOf roles table dv) :
     NormalAt p axis roles table q gs db dv (request t third.inputs) bits rest := by
-  exact third_from model shape known stable e₁ e₂ d₁ d₂ db dv live available fn value arg
+  exact third_from (Stable.id _) model shape known stable e₁ e₂ d₁ d₂ db dv live available fn value arg
     (canonical_at_eval (model_valid model) table e₃ (db.apply dv) scope)
 
 theorem third_typing {p axis extra q}
@@ -268,7 +269,7 @@ theorem third_typing {p axis extra q}
     (arg : act t second.result = quoteOf roles table dv) :
     Normal p axis roles table q db dv (request t third.inputs) := by
   have start : LiveAt q [] (.app d₁ d₂) [] [] := LiveAt.closed live
-  exact third_from model shape known stable e₁ e₂ d₁ d₂ db dv start available fn value arg
+  exact third_from (Stable.id _) model shape known stable e₁ e₂ d₁ d₂ db dv start available fn value arg
     (canonical_of (model_valid model) table (db.apply dv))
 
 open No.Coverage.Schedule (Follows Result target)
@@ -324,7 +325,7 @@ private theorem follows_from {p axis extra q r root tree bits rest}
       Reached p tree t first second third s (quoteOf roles table (.lam db)) (quoteOf roles table dv) := by
   have valid := model_valid model
   obtain ⟨k₁,rfl,_,next₁⟩ := next_call trace
-  let y₁ := result valid (Eval.lam (f:=f)) (by simp [Eval.Licensed]) (.lam db) fn
+  let y₁ := result valid (EvalAt.lam (dest:=id) (f:=f)) (by simp [EvalAt.Licensed]) (.lam db) fn
   obtain ⟨u,fixed,firstHit,trace₂⟩ := next₁ y₁
   obtain ⟨k₂,step₂,known,next₂⟩ := next_call trace₂
   have same : request u second.inputs = request s second.inputs :=
@@ -335,7 +336,7 @@ private theorem follows_from {p axis extra q r root tree bits rest}
   obtain ⟨t,stable,secondHit,trace₃⟩ := next₂ y₂
   obtain ⟨k₃,step₃,_⟩ := next_call trace₃
   exact ⟨t,fun i hi => (stable i (List.mem_append_left _ hi)).trans (fixed i hi),
-    third_from model shape known stable e₁ e₂ d₁ d₂ db dv live available firstHit
+    third_from (Stable.id _) model shape known stable e₁ e₂ d₁ d₂ db dv live available firstHit
       (second_value valid shape arg) secondHit canonical,
     k₁,rfl,y₁,u,k₂,rfl,firstHit,step₂,y₂,k₃,rfl,secondHit,step₃⟩
 

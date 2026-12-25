@@ -91,7 +91,7 @@ def grammar (p : Plan) (a : Axis) (names : Names) (i j : Nat) (k : Args Nat) :=
 
 def closure (f : Term) := Raw.abs (encode (liftIndex object) f)
 
-def quoteEval (names : Names) (table : List Raw) {m v} : Eval m v → P
+def quoteEval (names : Names) (table : List Raw) {dest m v} : EvalAt dest m v → P
   | .hyp (i:=i) => box names table (.evaluation i)
   | .lit (n:=n) => .app (rigid names "evLit") (.symbol (2*n+1))
   | .lam (f:=f) => .app (rigid names "evLam") (box names table (closure f))
@@ -100,8 +100,8 @@ def quoteEval (names : Names) (table : List Raw) {m v} : Eval m v → P
     (branch names ⟨tm m,box names table (closure f),tm n,tm v,tm w,
       quoteEval names table e₁,quoteEval names table e₂,quoteEval names table e₃⟩).1
 
-def atomsEval {m v} : Eval m v → List Raw
-  | .hyp (i:=i) => [.evaluation i,.var (object i)]
+def atomsEval {dest m v} : EvalAt dest m v → List Raw
+  | .hyp (i:=i) => [.evaluation i,.var (object i),.var (object (dest i))]
   | .lit => []
   | .lam (f:=f) => [closure f]
   | .app (m:=m) (f:=f) (n:=n) (v:=v) (w:=w) e₁ e₂ e₃ =>
@@ -121,11 +121,11 @@ private theorem mapped_branch (u : Sub) (x : Args Nat) :
     (act u q.1,act u q.2) = branch names (x.map u) := by
   simp [branch,Args.list,Args.map,application,judgment,rigid,act]
 
-theorem canonicalAt {given : P → P → Prop} {allow : Nat → Prop}
+theorem canonicalAt {dest} {given : P → P → Prop} {allow : Nat → Prop}
     (ok : grammar p a names i j k = true) (table : List Raw) {m v}
-    (e : Eval m v) (scope : e.Licensed allow)
+    (e : EvalAt dest m v) (scope : e.Licensed allow)
     (provided : ∀ i, allow i → given (box names table (.evaluation i))
-      (judgment names (quoteTm names table (.var i)) (quoteTm names table (.var i)))) :
+      (judgment names (quoteTm names table (.var i)) (quoteTm names table (.var (dest i))))) :
     CanonicalAt p a given (quoteEval names table e)
       (judgment names (quoteTm names table m) (quoteTm names table v)) := by
   simp only [grammar,Bool.and_eq_true,decide_eq_true_eq] at ok
@@ -347,7 +347,7 @@ theorem transport {x : Args Nat} (extra : List Raw) (modelOK : d.valid p a = tru
     (site : linked d r c x = true)
     {m n f v w} (e₁ : Eval m (.lam f)) (e₂ : Eval n v) (e₃ : Eval (subst v f) w)
     (scope : e₃.Licensed (fun _ => False)) :
-    let e := Eval.app e₁ e₂ e₃
+    let e := EvalAt.app e₁ e₂ e₃
     let table := atomsEval e ++ extra
     let tm := quoteTm d.labels table
     let s := assign x (values d.labels table e₁ e₂ e₃)
@@ -418,7 +418,7 @@ theorem transport {x : Args Nat} (extra : List Raw) (modelOK : d.valid p a = tru
     Option.getD_some] using canonical valid table e₃ scope
 
 
-theorem closed_eval (names table) {m v} (e : Eval m v) :
+theorem closed_eval (names table) {dest m v} (e : EvalAt dest m v) :
     Coverage.Schedule.Closed (quoteEval names table e) := by
   have tm (m) : Coverage.Schedule.vars (quoteTm names table m) = [] := closed_tm _ _ _
   induction e <;> simp_all [Coverage.Schedule.Closed,quoteEval,branch,Args.list,

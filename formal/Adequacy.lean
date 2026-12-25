@@ -113,11 +113,20 @@ def project (q : Kernel.Grade) : Raw → Levels.Steps
 theorem project_ok {Γ m a} (q) (d : Of Γ m a) : project q (proof d) = evidence q d := by
   induction d <;> simp_all [proof,project,intro,elim,evidence]
 
-theorem preservation {Γ x a p y allows} (typed : Typed Γ x a p) (evaluated : RunAt allows x y) :
+-- The destination comes from the table of object addresses. Its
+-- typing follows from the original context and route, without assuming
+-- a proof for the resulting term.
+theorem preservationTo {Γ x a p y allows} {σ dest : Nat → Nat}
+    (comm : ∀ i, σ (object i) = object (dest i)) (safe : TypedRoute Γ dest)
+    (typed : Typed Γ x a p) (evaluated : RunTo σ allows x y) :
     ∃ out, Typed Γ y a out := by
   obtain ⟨m,d,rfl,rfl⟩ := recover typed
-  obtain ⟨v,e,_,rfl⟩ := runAt_iff.mp evaluated
-  exact ⟨_,represents (preserve e d).val⟩
+  obtain ⟨v,e,_,rfl⟩ := (runTo_iff comm).mp evaluated
+  exact ⟨_,represents (preserveAt e d safe).val⟩
+
+theorem preservation {Γ x a p y allows} (typed : Typed Γ x a p) (evaluated : RunAt allows x y) :
+    ∃ out, Typed Γ y a out :=
+  preservationTo (dest:=id) (σ:=id) (fun _ => rfl) (TypedRoute.id Γ) typed evaluated
 
 theorem linear_preservation {Γ x a p y s r allows} (typed : Typed Γ x a p) (evaluated : RunAt allows x y)
     (fit : List.length s ≤ Γ.length)
@@ -133,6 +142,7 @@ theorem linear_preservation {Γ x a p y s r allows} (typed : Typed Γ x a p) (ev
 #print axioms faithful
 #print axioms typed_iff
 #print axioms project_ok
+#print axioms preservationTo
 #print axioms preservation
 #print axioms linear_preservation
 end No.Stlc.Hoas

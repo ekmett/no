@@ -366,8 +366,10 @@ the occurrence counts of the ambient term onto just its linear slots.
 under any sequence of the admitted grades, given the original typing,
 licensed evaluation and successful input resource check. A local
 evaluation and its preservation hypothesis come from a single
-instantiated block. Only the typing pair contributes lexical levels
-to the usage calculation. See the [mixed example](../TWELF.md#preservation-under-a-repeated-block).
+instantiated block. A block can relate two variables at the same
+type when both typing hypotheses are reusable. One segmentation
+determines the result of every local evaluation. Only the typing pairs
+contribute lexical levels to the usage calculation. See the [mixed example](../TWELF.md#preservation-under-a-repeated-block).
 
 [Transport.lean](Transport.lean) proves a general law for replacing
 request columns without changing their interpretation. If the descent
@@ -1406,8 +1408,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Stlc.Hoas.ScopedPremise.scheduled](ScopedPremise.lean) | With canonical closed evaluation and typing judgments and the linear usage premise when required, the normalized third request meets both input axes. | [Joint re-entry](../TWELF.md#re-entering-the-schedule-after-substitution) |
 | [No.Stlc.Hoas.OpenBlocks.admits_iff and determined](OpenBlocks.lean) | A graded block matches exactly when some object-type substitution instantiates its pattern. Every parameter in the chosen block is then determined. | [Type patterns](../TWELF.md#preservation-under-a-repeated-block) |
 | [No.Stlc.Hoas.Normalized.underBinder and spelling](Normalized.lean) | Every recognized open schedule admits a fresh binder at any type. Changing symbol spellings preserves recognition. | [Schedule checks](../tests/schedule.py) |
-| [No.Stlc.Hoas.OpenBlocks.admitted_iff](OpenBlocks.lean) | With one grade per type, field replay succeeds exactly when every pair fits a block and the table contains each local object and evidence reference. | [Repeated blocks](../TWELF.md#preservation-under-a-repeated-block) |
-| [No.Stlc.Hoas.OpenBlocks.Admitted.local_fields](OpenBlocks.lean) | A local evaluation uses the same variable, typing and erased type substitution in all four fields. | [Local evaluations](../TWELF.md#evaluating-a-local-variable) |
+| [No.Stlc.Hoas.OpenBlocks.admitted_iff](OpenBlocks.lean) | Field replay succeeds exactly when a single segmentation covers the chosen destinations and the table contains each object and typing reference. | [Repeated blocks](../TWELF.md#preservation-under-a-repeated-block) |
+| [No.Stlc.Hoas.OpenBlocks.AdmittedAt.local_fields](OpenBlocks.lean) | Both endpoints, their typing evidence and the preservation hypothesis belong to the same block instance. | [Local evaluations](../TWELF.md#evaluating-a-local-variable) |
 | [No.Stlc.Hoas.Normalized.certified](Normalized.lean) | A matching schedule derives the typed interpreter’s answer on canonical STLC inputs in the declared world and preserves the exact linear residual. | [Normalized schedules](../TWELF.md#normalized-schedules-for-closed-stlc) |
 | [No.Coverage.Schedule.checked_recursive](Inheritance.lean) | For each finite canonical input, a schedule whose recursive requests all inherit fields at their declared indices has an output and a projected derivation. | [Inherited inputs](../TWELF.md#inherited-recursive-inputs) |
 | [No.Coverage.Schedule.checked](ScheduleText.lean) | Each compatible closed input has a matching projected clause with a decreasing, exhaustive continuation and all parameters filled from its inputs and returned evidence. | [Indexed clause schedules](../TWELF.md#indexed-clause-schedules) |
@@ -1415,10 +1417,11 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Coverage.branches_iff and all_cases](CoverageMatrix.lean) | The independent matrix checker covers every simultaneous constructor choice and every assignment satisfying its index constraints. | [Coverage projection](../TWELF.md#input-coverage) |
 | [No.Coverage.sound and head_coverage](Coverage.lean) | A checked index refinement covers all satisfying instances of that symbolic row. Matching STLC derivations have compatible outer heads. | [Direct input coverage](../src/core/coverage.rs) |
 | [No.Modes.valid_clause and schedule](Modes.lean) | Known inputs and previously observed outputs determine the next call's inputs up to conversion. The pattern model assumes the stated constructor cancellation laws. | [Mode checker](../src/core/modes.rs) |
-| [No.Stlc.Hoas.runAt_iff and beta_index](Hoas.lean) | Object evaluation agrees with the licensed LF rules and object substitution corresponds to LF beta reduction. | [Higher-order signature](../examples/stlc.no) |
+| [No.Stlc.Hoas.runTo_iff and beta_index](Hoas.lean) | Object evaluation agrees with the licensed LF rules and object substitution corresponds to LF beta reduction. | [Higher-order signature](../examples/stlc.no) |
 | [No.Stlc.Hoas.linear_iff and many_iff](HoasBudget.lean) | A linear derivation requires single-use binders and enough available slots. An ordinary derivation runs at empty budget exactly when it uses no linear hypothesis. | [Mixed blocks](../TWELF.md#preservation-under-a-repeated-block) |
+| [No.Stlc.Hoas.level_read_iff](HoasSubstitution.lean) | Replacing a successful hypothesis read preserves its residual exactly for the same slot or two reusable slots. | [Local results](../TWELF.md#evaluating-a-local-variable) |
 | [No.Stlc.Hoas.live_children_at and LiveAt.retained](HoasSubstitution.lean) | The argument gets precisely the function's remaining budget. A level survives exactly when it was available and the term did not use it. | [Open application](../TWELF.md#transporting-a-normalized-request) |
-| [No.Stlc.Hoas.proof_apply and live_third](HoasSubstitution.lean) | LF substitution into a hypothetical typing produces the exact canonical proof and preserves the parent's live levels. | [Third premise](../TWELF.md#substitution-in-the-third-request) |
+| [No.Stlc.Hoas.proof_apply and live_third_at](HoasSubstitution.lean) | LF substitution into a hypothetical typing produces the exact canonical proof and preserves the parent's live levels. | [Third premise](../TWELF.md#substitution-in-the-third-request) |
 | [No.Stlc.Hoas.follows and scheduled](HoasSchedule.lean) | With canonical field interpretations, the third request computes the same term and proof as the typed interpreter. | [Indexed schedules](../TWELF.md#indexed-clause-schedules) |
 | [No.Stlc.Hoas.interpret_tm and interpret_of](HoasQuote.lean) | Interpreting quotations with a table containing the required fields recovers the canonical term and proof. | [Canonical typing fields](../TWELF.md#canonical-typing-fields) |
 | [No.Stlc.Hoas.canonical_of and lambda_trace](HoasTyping.lean) | Closed typing quotations have canonical constructor evidence. Projecting the recorded hypothetical field gives the lambda proof's usage trace. | [Typing signatures](../TWELF.md#canonical-typing-fields) |

@@ -197,6 +197,68 @@ theorem transport_usage {b} (ok : Fits gs Γ) (d : Of Γ m a) (out : Of Γ v b)
   rw [same] at finish
   exact start.replay finish live
 
+-- A change of address must fix every linear position, and only that
+-- position may reach it. Reusable evidence is never present in a budget.
+def Stable (gs : Grades) (dest : Nat → Nat) :=
+  ∀ k, gs[k]? = some .one → ∀ i, dest i = k ↔ i = k
+
+theorem Stable.id (gs : Grades) : Stable gs _root_.id := fun _ _ _ => Iff.rfl
+
+theorem tally_congr {x y : Counts} (same : ∀ i, gs[i]? = some .one → x i = y i) :
+    tally gs x = tally gs y := by
+  induction gs generalizing x y with
+  | nil => rfl
+  | cons g gs ih =>
+    have tail := ih (x:=Footprint.lower x) (y:=Footprint.lower y)
+      (fun i h => same (i+1) h)
+    funext j
+    by_cases h : g = .one
+    · have first := same 0 (by simp [h])
+      cases j <;> simp [tally,h,tail,first]
+    · simp [tally,h,tail]
+
+-- Necessity as well as sufficiency. An incoming read that can run
+-- cannot be replaced by a distinct linear read, even when the types
+-- and grades agree and both hypotheses are initially available.
+theorem read_iff {i j q g h} (ok : Fits gs Γ)
+    (left : Of Γ (.var i) a) (right : Of Γ (.var j) a)
+    (src : gs[i]? = some g) (dst : gs[j]? = some h)
+    (pass : run (budgetFlow q gs left) s = some r) :
+    run (budgetFlow q gs right) s = some r ↔ i = j ∨ g = .many ∧ h = .many := by
+  have path {k} (proof : Of Γ (.var k) a) :
+      Path (budgetFlow q gs proof) (tally gs (uses (.var k))) := by
+    cases proof with
+    | hyp hit => exact counts ok (.hyp hit)
+  constructor
+  · intro finish
+    by_cases same : i = j
+    · exact .inl same
+    have nonzero {k : Nat} {g : Grade} (hit : gs[k]? = some g) : g ≠ .zero :=
+      fun e => ok.valid (e ▸ List.mem_of_getElem? hit)
+    have equal (k) (lin : gs[k]? = some .one) :
+        uses (.var i) k = uses (.var j) k := by
+      have before := balance pass (path left) (index gs k)
+      have after := balance finish (path right) (index gs k)
+      rw [tally_at lin] at before after
+      omega
+    have ng := nonzero src
+    have nh := nonzero dst
+    refine .inr ⟨?_,?_⟩
+    · cases g with
+      | many => rfl
+      | zero => contradiction
+      | one => simpa [uses,Ne.symm same] using equal i src
+    · cases h with
+      | many => rfl
+      | zero => contradiction
+      | one => simpa [uses,same] using equal j dst
+  · cases left
+    cases right
+    rintro (rfl | ⟨rfl,rfl⟩)
+    · exact pass
+    · simp [budgetFlow,evidence,compact,lookup,Nat.mul_comm _ 2,(field src).1,run] at pass
+      simpa [budgetFlow,evidence,compact,lookup,Nat.mul_comm _ 2,(field dst).1,run] using pass
+
 -- Reusable constructors check every premise with no linear resources.
 def Independent (gs : Grades) (m : Term) :=
   ∀ i : Nat, gs[i]? = some .one → uses m i = 0
@@ -205,9 +267,13 @@ theorem independent_app {n} :
     Independent gs (.app m n) ↔ Independent gs m ∧ Independent gs n := by
   simp [Independent,uses,forall_and]
 
-theorem Independent.eval (free : Independent gs m) (e : Eval m v) : Independent gs v := by
+theorem Independent.eval {dest} (free : Independent gs m) (e : EvalAt dest m v)
+    (fixed : Stable gs dest) : Independent gs v := by
   induction e with
-  | hyp | lit | lam => exact free
+  | @hyp i =>
+    intro j hit
+    simpa only [uses,fixed j hit] using free j hit
+  | lit | lam => exact free
   | app _ _ _ first second third =>
     obtain ⟨l,r⟩ := independent_app.mp free
     apply third
@@ -257,6 +323,8 @@ theorem many_exec (ok : Fits gs Γ) (d : Of Γ m a) (free : Independent gs m) :
   subst mask
   exact Footprint.Uses.skip.replay used rfl
 
+#print axioms read_iff
+#print axioms tally_congr
 #print axioms linear_iff
 #print axioms tally_at
 #print axioms transport_usage

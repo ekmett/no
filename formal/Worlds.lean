@@ -90,6 +90,20 @@ theorem accepts_iff {w base n} : accepts w base n = true ↔ Extends w base (bas
   rw [accepts,List.contains_iff_mem]
   exact ⟨sound,fun h => by simpa using (complete h).2⟩
 
+-- Shift one whole segmentation behind a newly admitted prefix. Each
+-- block may be reinterpreted at its new position, preserving its width.
+theorem Extends.shift {w w' base stop offset} (ok : Extends w base stop)
+    (initial : Extends w' base (base + offset))
+    (lift : ∀ b ∈ w, ∃ c ∈ w', c.length = b.length ∧
+      ∀ i, b.fits i = true → c.fits (i + offset) = true) :
+    Extends w' base (stop + offset) := by
+  induction ok with
+  | empty => exact initial
+  | add b mem _ fit ih =>
+    obtain ⟨c,h,width,next⟩ := lift b mem
+    rw [Nat.add_right_comm,← width]
+    exact .add c h ih (next _ fit)
+
 -- A call can carry its existing context into an admitting world,
 -- and then extend that prefix by locally matched blocks.
 theorem transport {caller callee start mid stopPos}
@@ -106,6 +120,7 @@ theorem transport {caller callee start mid stopPos}
   | add b mem _ fit ih => exact .add b mem ih fit
 
 #print axioms Extends.covers
+#print axioms Extends.shift
 #print axioms accepts_iff
 #print axioms transport
 end No.Worlds
