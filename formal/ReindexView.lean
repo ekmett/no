@@ -133,39 +133,74 @@ theorem reindex_raw {ks : Roles} {x u : Ix} (arg : readIx ks x = some u)
 #print axioms reindex_slot
 end No.EventText.MixedReduct
 
-/- Read back indexed evidence against raw syntax at erasure. Keep the
-   role of every binder and the written natural operands. Terms have
-   already been checked at their types before forgetting the payload
-   of a type or motive argument. -/
+/- Read back indexed evidence against raw syntax. A checked readback
+   retains the graph source of erased arguments. Substitution can
+   change the raw terms, so its conclusion forgets only those origins
+   and retains the actual roles and natural operands. -/
 namespace No.EventText.MixedReduct
 open Index IndexEvents
 open Explicit (Raw)
 
-inductive View : Roles → Raw → Proof → Prop where
+abbrev TypePayload (checked : Option Graph) (ks : Roles) (x : Raw) (a : Ty) :=
+  match checked with
+  | none => True
+  | some g => ∃ n i, g.expand n i = some x ∧ typeArg g ks i = some a
+
+abbrev MotivePayload (checked : Option Graph) (ks : Roles) (x : Raw) (k : Nat) (p : Ty) :=
+  match checked with
+  | none => True
+  | some g => ∃ n i j, g.expand n i = some x ∧ motiveArg g ks j i k = some p
+
+inductive Readback (checked : Option Graph) : Roles → Raw → Proof → Prop where
   | localVar : ks[i]? = some .proof →
-      View ks (.var i) (.localVar ((ks.take i).count .proof))
-  | global : View ks (.atom (objectKey i)) (.localVar (ks.count .proof+i))
-  | natural : readIx ks x = some u → View ks (indexRaw x) (.natural u)
-  | lam : View (.proof::ks) x e → View ks (.lam x) (.lam q e)
-  | intro : View (.index::ks) x e → View ks (.lam x) (.intro q e)
-  | introTy : View (.typeVar::ks) x e → View ks (.lam x) (.introTy e)
-  | introMotive : View (.motive::ks) x e → View ks (.lam x) (.introMotive e)
-  | app : View ks f e → View ks x v → View ks (.app f x) (.app q a e v)
-  | atNat : View ks f e → readIx ks x = some u → (u = v ∨ q = .zero ∧ u.normal = v.normal) →
-      View ks (.app f (indexRaw x)) (.atNat q b e v)
-  | atTy : View ks f e → View ks (.app f x) (.atTy b a e)
-  | atMotive : View ks f e → View ks (.app f x) (.atMotive k b p e)
-  | pair : View ks x t → View ks y u → View ks (.pair x y) (.pair t u)
-  | fst : View ks x t → View ks (.proj true x) (.fst b t)
-  | snd : View ks x t → View ks (.proj false x) (.snd a t)
-  | inl : View ks x t → View ks (.inj true x) (.inl t)
-  | inr : View ks x t → View ks (.inj false x) (.inr t)
-  | cases : View ks s e → View ks l x → View ks r y →
-      View ks (.cases s l r) (.cases a b e x y)
-  | convert : View ks x e → View ks x (.convert a e)
+      Readback checked ks (.var i) (.localVar ((ks.take i).count .proof))
+  | global : Readback checked ks (.atom (objectKey i)) (.localVar (ks.count .proof+i))
+  | natural : readIx ks x = some u → Readback checked ks (indexRaw x) (.natural u)
+  | lam : Readback checked (.proof::ks) x e → Readback checked ks (.lam x) (.lam q e)
+  | intro : Readback checked (.index::ks) x e → Readback checked ks (.lam x) (.intro q e)
+  | introTy : Readback checked (.typeVar::ks) x e → Readback checked ks (.lam x) (.introTy e)
+  | introMotive : Readback checked (.motive::ks) x e → Readback checked ks (.lam x) (.introMotive e)
+  | app : Readback checked ks f e → Readback checked ks x v → Readback checked ks (.app f x) (.app q a e v)
+  | atNat : Readback checked ks f e → readIx ks x = some u → (u = v ∨ q = .zero ∧ u.normal = v.normal) →
+      Readback checked ks (.app f (indexRaw x)) (.atNat q b e v)
+  | atTy : Readback checked ks f e → TypePayload checked ks x a → Readback checked ks (.app f x) (.atTy b a e)
+  | atMotive : Readback checked ks f e → MotivePayload checked ks x k p →
+      Readback checked ks (.app f x) (.atMotive k b p e)
+  | pair : Readback checked ks x t → Readback checked ks y u → Readback checked ks (.pair x y) (.pair t u)
+  | fst : Readback checked ks x t → Readback checked ks (.proj true x) (.fst b t)
+  | snd : Readback checked ks x t → Readback checked ks (.proj false x) (.snd a t)
+  | inl : Readback checked ks x t → Readback checked ks (.inj true x) (.inl t)
+  | inr : Readback checked ks x t → Readback checked ks (.inj false x) (.inr t)
+  | cases : Readback checked ks s e → Readback checked ks l x → Readback checked ks r y →
+      Readback checked ks (.cases s l r) (.cases a b e x y)
+  | convert : Readback checked ks x e → Readback checked ks x (.convert a e)
+
+abbrev View := Readback none
+abbrev CheckedView (g : Graph) := Readback (some g)
+
+theorem Readback.forget {ks x e c} (v : Readback c ks x e) : View ks x e := by
+  induction v with
+  | localVar hit => exact .localVar hit
+  | global => exact .global
+  | natural read => exact .natural read
+  | lam _ ih => exact .lam ih
+  | intro _ ih => exact .intro ih
+  | introTy _ ih => exact .introTy ih
+  | introMotive _ ih => exact .introMotive ih
+  | app _ _ l r => exact .app l r
+  | atNat _ read eq ih => exact .atNat ih read eq
+  | atTy _ _ ih => exact .atTy ih trivial
+  | atMotive _ _ ih => exact .atMotive ih trivial
+  | pair _ _ l r => exact .pair l r
+  | fst _ ih => exact .fst ih
+  | snd _ ih => exact .snd ih
+  | inl _ ih => exact .inl ih
+  | inr _ ih => exact .inr ih
+  | cases _ _ _ s l r => exact .cases s l r
+  | convert _ ih => exact .convert ih
 
 private theorem source_view {h dag g ks i e n x} (graph : readGraph h dag = some g)
-    (src : IndexEvents.Reads g ks i e) (raw : g.expand n i = some x) : View ks x e := by
+    (src : IndexEvents.Reads g ks i e) (raw : g.expand n i = some x) : CheckedView g ks x e := by
   induction src generalizing n x
   case natural arg =>
     obtain ⟨_,rfl,read⟩ := argument_read graph raw arg
@@ -188,15 +223,18 @@ private theorem source_view {h dag g ks i e n x} (graph : readGraph h dag = some
     obtain ⟨_,f,_,exp,rfl⟩ := raw
     obtain ⟨_,rfl,read⟩ := argument_read graph exp arg
     exact .atNat (ih f) read (.inl rfl)
-  case atTy.succ ih n | atMotive.succ ih n =>
-    obtain ⟨_,f,_,_,rfl⟩ := raw
-    first | exact .atTy (ih f) | exact .atMotive (ih f)
+  case atTy.succ arg ih n =>
+    obtain ⟨_,f,_,operand,rfl⟩ := raw
+    exact .atTy (ih f) ⟨n,_,operand,arg⟩
+  case atMotive.succ arg ih n =>
+    obtain ⟨_,f,_,operand,rfl⟩ := raw
+    exact .atMotive (ih f) ⟨n,_,_,operand,arg⟩
   case cases.succ s l r n =>
     obtain ⟨_,a,_,b,_,c,rfl⟩ := raw
     exact .cases (s a) (l b) (r c)
 
-theorem Evidence.view {h dag g ks x e allow} (graph : readGraph h dag = some g)
-    (rep : Evidence g ks x e allow) : View ks x e := by
+theorem Evidence.checkedView {h dag g ks x e allow} (graph : readGraph h dag = some g)
+    (rep : Evidence g ks x e allow) : CheckedView g ks x e := by
   induction rep with
   | source raw src => exact source_view graph src raw
   | cases _ _ _ s l r => exact .cases s l r
@@ -207,12 +245,16 @@ theorem Evidence.view {h dag g ks x e allow} (graph : readGraph h dag = some g)
   | atNat _ raw arg ih =>
     obtain ⟨_,rfl,read⟩ := argument_read graph raw arg
     exact .atNat ih read (.inl rfl)
-  | atTy _ _ _ ih => exact .atTy ih
-  | atMotive _ _ _ _ ih => exact .atMotive ih
+  | atTy _ raw arg ih => exact .atTy ih ⟨_,_,raw,arg⟩
+  | atMotive _ _ raw arg ih => exact .atMotive ih ⟨_,_,_,raw,arg⟩
   | lam _ ih => exact .lam ih
   | intro _ ih => exact .intro ih
   | introTy _ ih => exact .introTy ih
   | introMotive _ ih => exact .introMotive ih
+
+theorem Evidence.view {h dag g ks x e allow} (graph : readGraph h dag = some g)
+    (rep : Evidence g ks x e allow) : View ks x e :=
+  (rep.checkedView graph).forget
 
 private theorem View.adjust {ks f e} (h : View ks f e) (σ b a) :
     View ks f (Proof.adjust σ b a e) := by
@@ -254,24 +296,24 @@ private theorem View.subst_under {ks x u b e rs}
     exact .natural slot
   all_goals simp only [Eliminators.instantiate,Proof.reindex]
   case lam ih =>
-    apply View.lam
+    apply Readback.lam
     simpa using ih (.proof::before) rfl
   case intro ih =>
-    apply View.intro
+    apply Readback.intro
     simpa [liftSub] using ih (.index::before) rfl
   case introTy ih =>
-    apply View.introTy
+    apply Readback.introTy
     simpa using ih (.typeVar::before) rfl
   case introMotive ih =>
-    apply View.introMotive
+    apply Readback.introMotive
     simpa using ih (.motive::before) rfl
   case atNat eq _ read ih =>
     obtain ⟨_,raw,slot⟩ := reindex_raw arg before read
     rw [raw]
     apply View.adjust
     exact .atNat (ih before rfl) slot (operand eq _)
-  case atTy ih => apply View.adjust; exact .atTy (ih before rfl)
-  case atMotive ih => apply View.adjust; exact .atMotive (ih before rfl)
+  case atTy ih => apply View.adjust; exact .atTy (ih before rfl) trivial
+  case atMotive ih => apply View.adjust; exact .atMotive (ih before rfl) trivial
   case app l r => exact .app (l before rfl) (r before rfl)
   case pair l r => exact .pair (l before rfl) (r before rfl)
   case fst ih => exact .fst (ih before rfl)
@@ -371,23 +413,23 @@ private theorem View.push_under {ks b e rs}
     exact .natural slot
   all_goals simp only [Eliminators.lift,Proof.rename]
   case lam ih =>
-    apply View.lam
+    apply Readback.lam
     simpa only [List.cons_append,List.length_cons,insert_cons] using ih (.proof::before) rfl
   case intro ih =>
-    apply View.intro
+    apply Readback.intro
     simpa only [List.cons_append,List.length_cons,insert_cons] using ih (.index::before) rfl
   case introTy ih =>
-    apply View.introTy
+    apply Readback.introTy
     simpa only [List.cons_append,List.length_cons,insert_cons] using ih (.typeVar::before) rfl
   case introMotive ih =>
-    apply View.introMotive
+    apply Readback.introMotive
     simpa only [List.cons_append,List.length_cons,insert_cons] using ih (.motive::before) rfl
   case atNat eq _ read ih =>
     obtain ⟨_,raw,slot⟩ := inserted_ix before k read
     rw [raw]
     exact .atNat (ih before rfl) slot (operand eq _)
-  case atTy ih => exact .atTy (ih before rfl)
-  case atMotive ih => exact .atMotive (ih before rfl)
+  case atTy ih => exact .atTy (ih before rfl) trivial
+  case atMotive ih => exact .atMotive (ih before rfl) trivial
   case app l r => exact .app (l before rfl) (r before rfl)
   case pair l r => exact .pair (l before rfl) (r before rfl)
   case fst ih => exact .fst (ih before rfl)
@@ -444,7 +486,7 @@ private theorem supply_slot {ks : Roles} {x u i} (before : Roles)
         if_neg (by omega),if_pos short,Eliminators.instantiate,if_pos young]
     have kept : (before ++ ks)[i]? = some .proof := by
       rw [List.getElem?_append_left young,hit]
-    simpa only [List.take_append_of_le_length (Nat.le_of_lt young)] using View.localVar kept
+    simpa only [List.take_append_of_le_length (Nat.le_of_lt young)] using Readback.localVar (checked:=none) kept
   obtain ⟨j,rfl⟩ : ∃ j, i = j + before.length := ⟨i-before.length,by omega⟩
   rw [outer_hit] at hit
   rw [outer_rank,Proof.supply]
@@ -456,7 +498,7 @@ private theorem supply_slot {ks : Roles} {x u i} (before : Roles)
       if_neg (by omega)]
     have kept : (before ++ ks)[j+before.length]? = some .proof := by
       rw [outer_hit]; exact hit
-    have valid := View.localVar kept
+    have valid := Readback.localVar (checked:=none) kept
     rw [outer_rank] at valid
     rw [show (ks.take j).count .proof + 1 + before.count .proof - 1 =
           (ks.take j).count .proof + before.count .proof by omega]
@@ -473,7 +515,7 @@ private theorem View.supply_under {ks x b e rs} (body : View rs b e)
     rename_i i
     simp only [Eliminators.instantiate,Proof.supply,List.count_append,List.count_cons_self]
     rw [if_neg (by omega),if_neg (by omega)]
-    have valid := View.global (ks:=before ++ ks) (i:=i)
+    have valid := Readback.global (checked:=none) (ks:=before ++ ks) (i:=i)
     rw [show before.count .proof + (ks.count .proof + 1) + i - 1 =
           (before ++ ks).count .proof + i by rw [List.count_append]; omega]
     exact valid
@@ -483,23 +525,23 @@ private theorem View.supply_under {ks x b e rs} (body : View rs b e)
     exact .natural slot
   all_goals simp only [Eliminators.instantiate,Proof.supply]
   case lam ih =>
-    apply View.lam
+    apply Readback.lam
     simpa using ih (.proof::before) rfl (arg.cross .proof)
   case intro ih =>
-    apply View.intro
+    apply Readback.intro
     simpa using ih (.index::before) rfl (arg.cross .index)
   case introTy ih =>
-    apply View.introTy
+    apply Readback.introTy
     simpa using ih (.typeVar::before) rfl (arg.cross .typeVar)
   case introMotive ih =>
-    apply View.introMotive
+    apply Readback.introMotive
     simpa using ih (.motive::before) rfl (arg.cross .motive)
   case atNat eq _ read ih =>
     obtain ⟨_,raw,slot⟩ := other_index (by decide) x before read
     rw [raw]
     exact .atNat (ih before rfl arg) slot eq
-  case atTy ih => exact .atTy (ih before rfl arg)
-  case atMotive ih => exact .atMotive (ih before rfl arg)
+  case atTy ih => exact .atTy (ih before rfl arg) trivial
+  case atMotive ih => exact .atMotive (ih before rfl arg) trivial
   case app l r => exact .app (l before rfl arg) (r before rfl arg)
   case pair l r => exact .pair (l before rfl arg) (r before rfl arg)
   case fst ih => exact .fst (ih before rfl arg)
@@ -516,6 +558,8 @@ theorem View.supply {ks x u b e} (arg : View ks x u)
 
 #print axioms View.push
 #print axioms View.supply
+#print axioms Evidence.checkedView
+#print axioms Readback.forget
 #print axioms Evidence.view
 #print axioms View.subst
 

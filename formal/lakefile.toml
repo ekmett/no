@@ -161,6 +161,7 @@ roots = [
   "HandlerFields",
   "ReindexView",
   "MethodShape",
+  "ShapeArgument",
   "MixedContext",
   "ObjectField",
   "ParameterMethod",

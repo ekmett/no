@@ -970,30 +970,29 @@ applies, even when an ordinary arrow normalizes to a natural product.
 roles with the same substitution action on linear footprints as Core.
 Each argument pays its original binder grade. [ReindexView.lean](ReindexView.lean)
 connects substitution on lexical addresses to natural and object
-ranks under intervening binders. Its readback keeps term and
-natural operands and erases type and motive payloads. Their annotations
-still participate in checking.
+ranks under intervening binders. For an untouched operand,
+`CheckedView` retains the graph expansion and lexical reading of each
+type and motive argument. After substitution, `View` retains term and
+natural operands. Erased arguments still participate in checking but
+need no fresh graph addresses.
 
-[MethodShape.lean](MethodShape.lean) projects the checked global
-and lexical types to their result shapes. It preserves natural types,
-function results and the two components of an additive product.
-Renaming, normalization and arithmetic substitution leave that
-information unchanged.
+[MethodShape.lean](MethodShape.lean) records natural types, function
+results and both arms of a product. Within a universal type it also
+records where the result depends on a bound parameter.
+[ShapeArgument.lean](ShapeArgument.lean) proves that the raw argument
+and its checked type or motive give the same shape. Type and motive
+variables have separate ranks in the proof. Their lexical positions
+among the enclosing universals agree with the raw syntax, even when
+a type and a nullary motive have identical binder syntax.
 
-[ObjectField.lean](ObjectField.lean) checks the operand's role.
-For `f : nat -> (nat & (a -o a))`, `(snd (f n)) x` has an object
-result when `a` is an opaque sort. The mirror projection `fst (f n)`
-has natural type but no arithmetic reading, so it stays pending.
-
-Erased parameters leave some result shapes known. For
-`pack : pi (0 t : type). a -o (t & a)`, the shape of
-`snd (pack a x)` depends only on `a` in the caller's scope. The shape
-of `fst (pack a x)` depends on the erased argument `t`, so the
-observer leaves it pending even though this call happens to pass
-`a` for `t`. The two projections behave the same way with
-`p 0 & a` under an erased motive `p`. `shape_type` and
-`shape_motive` prove that any concrete specialization agrees with
-the known parts of the shape, including under nested binders.
+[ObjectField.lean](ObjectField.lean) follows these shapes through
+applications. For `id : pi (0 t : type). t -o t`, the operand
+`id a x` can fill an object field when `a` is an opaque sort.
+In `id nat n`, the result is natural but the application has no
+arithmetic reading, so that field stays pending. The same distinction
+holds for `id (a -o t) f x` as `t` changes. The observer uses the
+argument at the application where it was supplied, including under
+further type and motive binders. It need not evaluate `id`.
 
 The second check excludes type and motive interpretations.
 [GraphOperand.lean](GraphOperand.lean) recovers the exact raw type
@@ -1030,16 +1029,22 @@ still yields `(y => l nat y) (op x)`. The second stops because `op x`
 has no arithmetic reading. In either case, the checked introduction
 determines how to substitute in the original body.
 
-[MixedContext.lean](MixedContext.lean) rebuilds the remaining fields
-and caller frames, retaining pending induction hypotheses at their
-original indices and grades. The size check includes every retained
-application. The result checks in the original indexed signature with
-the same resource run. This does not imply that the event emitter can
+An induction hypothesis can also fill an object field. For the motive
+`i b => tree i`, the [two-child test](../tests/bench/method.rs)
+substitutes both recursive calls after the three constructor fields.
+Each call retains its child index and grade. Evaluating either call
+early produces a convertible term that fails this comparison.
+
+[MixedContext.lean](MixedContext.lean) rebuilds all remaining fields
+and caller frames. The size check includes every retained application.
+The result checks in the original indexed signature with the same
+resource run. This does not imply that the event emitter can
 infer the type of an isolated result after it has lost annotations.
 
-Using the supplied type or motive to resolve a dependent result
-shape, consuming motive fields with index binders and reaching
-constructors through beta or unfolding remain open.
+Recognizing a motive argument inside an operand does not consume
+a motive field of the selected method. Consuming such fields with
+index binders and reaching constructors through beta or unfolding
+remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -3378,7 +3383,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.Graph.demandStep_iff](Scrutinee.lean) | A checked traversal agrees in both directions with registered contractions under lambdas, nested subjects and selected operator or constructor prefixes. | [Demand routes](DemandSpec.lean) |
 | [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.EventText.linked_demand, observed_demand and Demanded.composed](ProjectedOpen.lean) | The input types both the call reached through subject projections and its immediate method. Both preserve the resource run. Each recursive call gets the same algebra at its own child indices. | [Case and induction comparisons](../tests/bench/method.rs) |
-| [No.EventText.MixedReduct.View.shape_ok and object_role](ObjectField.lean) | A known object shape excludes natural results. [Erased specialization](MethodShape.lean) preserves every known component. Exact raw expansion distinguishes terms from shared type and motive syntax. | [Field and projection probes](../tests/bench/method.rs) |
+| [No.EventText.MixedReduct.CheckedView.shape_ok and object_role](ObjectField.lean) | A known object shape excludes natural results. [Checked arguments](ShapeArgument.lean) determine dependent result shapes at the original applications. | [Field and projection probes](../tests/bench/method.rs) |
 | [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes recognized natural, object and [erased type fields](ParameterMethod.lean) and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |

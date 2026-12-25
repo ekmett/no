@@ -1,9 +1,9 @@
-import MethodShape
+import ShapeArgument
 import MixedContext
 
 /- Classify a handler operand in the caller's lexical and global
-   environment. An erased argument can change the result shape at
-   a bound variable. Keep the known parts of the codomain. -/
+   environment. When a result depends on an erased argument, use its
+   checked raw payload at the original application. -/
 namespace No.EventText.MixedReduct
 open Index IndexEvents
 open Explicit (Raw)
@@ -15,7 +15,7 @@ def inferShape (env : Layout) : Raw → Shape
     else .unknown
   | .atom n =>
     if n % 3 = 2 then env.slots[env.roles.count .proof + n/3]?.getD .unknown else .unknown
-  | .app f _ => (inferShape env f).result
+  | .app f x => (inferShape env f).supply (argumentShape x)
   | .pair a b => .both (inferShape env a) (inferShape env b)
   | .proj side t => (inferShape env t).arm side
   | .cases _ l r => Shape.merge (inferShape env l).result (inferShape env r).result
@@ -31,7 +31,8 @@ private theorem shape_index {ks x v} (slots : List Shape) (read : readIx ks x = 
     simp [indexRaw,inferShape,read.1]
   | _ => rfl
 
-theorem View.shape_ok {ks t e Γ a} (view : View ks t e) (ok : Index.check Γ a e) :
+theorem CheckedView.shape_ok {h dag g ks t e Γ a} (graph : readGraph h dag = some g)
+    (view : CheckedView g ks t e) (ok : Index.check Γ a e) :
     (inferShape ⟨ks,Γ.map shape⟩ t).Approximates (shape a) := by
   induction view generalizing Γ a with
   | localVar hit =>
@@ -49,25 +50,27 @@ theorem View.shape_ok {ks t e Γ a} (view : View ks t e) (ok : Index.check Γ a 
     exact .unknown
   | lam | intro | introTy | introMotive =>
     cases a <;> simp [Index.check] at ok
-    all_goals exact .fn .unknown
+    all_goals first | exact .fn .unknown | exact .abstract
   | app _ _ fn _ =>
     simp only [Index.check,Bool.and_eq_true] at ok
     have f := fn ok.1
     rw [shape_arrow] at f
-    exact Shape.result_ok f
+    exact Shape.supply_fn f _
   | atNat _ _ _ fn =>
     simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at ok
     obtain ⟨rfl,c⟩ := ok
     rw [shape_normal,shape_inst]
-    exact Shape.result_ok (fn c)
-  | atTy _ fn =>
+    exact Shape.supply_fn (fn c) _
+  | atTy _ payload fn =>
+    obtain ⟨_,_,exp,arg⟩ := payload
     simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at ok
-    rw [ok.1,shape_normal]
-    exact (Shape.result_ok (fn ok.2)).trans (shape_type ..)
-  | atMotive _ fn =>
+    rw [ok.1,shape_normal,shape_type,inferShape,type_argument_shape graph exp arg]
+    exact Shape.supply_all (fn ok.2) (Shape.exact_shape _)
+  | atMotive _ payload fn =>
+    obtain ⟨_,_,_,exp,arg⟩ := payload
     simp only [Index.check,Bool.and_eq_true,decide_eq_true_eq] at ok
-    rw [ok.1.1,shape_normal]
-    exact (Shape.result_ok (fn ok.2)).trans (shape_motive ..)
+    rw [ok.1.1,shape_normal,shape_family,inferShape,motive_argument_shape graph exp arg]
+    exact Shape.supply_all (fn ok.2) (Shape.exact_shape _)
   | pair _ _ left right =>
     cases a <;> simp [Index.check] at ok
     exact .both (left ok.1) (right ok.2)
@@ -92,7 +95,7 @@ theorem View.shape_ok {ks t e Γ a} (view : View ks t e) (ok : Index.check Γ a 
     rw [← shape_normal,← ok.1,shape_normal]
     exact ih ok.2
 
-#print axioms View.shape_ok
+#print axioms CheckedView.shape_ok
 
 -- A type can begin with a type variable or a motive. A lambda
 -- spelling an erased motive introduces only natural or proof binders.
@@ -205,7 +208,7 @@ private theorem View.term_head {ks x e} (view : View ks x e)
       exact mask _ _ read.1 (.inl rfl)
     | _ => rfl
   | lam _ ih | intro _ ih | introTy _ ih | introMotive _ ih => exact ih (mask.enter _)
-  | app _ _ ih _ | atNat _ _ _ ih | atTy _ ih | atMotive _ ih | convert _ ih => exact ih mask
+  | app _ _ ih _ | atNat _ _ _ ih | atTy _ _ ih | atMotive _ _ ih | convert _ ih => exact ih mask
   | _ => rfl
 
 theorem bare_not_term {ks x e} (yes : bareType ks x) (view : View ks x e) : False := by
@@ -238,7 +241,8 @@ def eligible (env : Layout) (x : Raw) : Bool :=
   !typeHead (typeSlots env.roles) x && (inferShape env x).knownObject
 
 structure ObjectRole (env : Layout) (x : Raw) : Prop where
-  proper : ∀ {objects : List Ty} {u}, objects.map shape = env.slots → View env.roles x u →
+  proper : ∀ {h dag g} {objects : List Ty} {u}, readGraph h dag = some g →
+    objects.map shape = env.slots → CheckedView g env.roles x u →
     Index.check objects (.base .nat) u → False
   index : ∀ {v u}, x = indexRaw v → readIx env.roles v = some u → False
   type : ∀ {h dag g n i a}, readGraph h dag = some g → g.expand n i = some x →
@@ -250,8 +254,8 @@ theorem object_role {env x} (yes : eligible env x) : ObjectRole env x := by
   obtain ⟨roles,slots⟩ := env
   simp only [eligible,Bool.and_eq_true,Bool.not_eq_true'] at yes
   constructor
-  · rintro Γ u rfl view ok
-    exact Shape.excludes_nat (view.shape_ok ok) yes.2 rfl
+  · rintro header dag graph Γ u read rfl view ok
+    exact Shape.excludes_nat (CheckedView.shape_ok read view ok) yes.2 rfl
   · rintro _ _ rfl read
     rw [shape_index _ read] at yes
     exact Bool.noConfusion yes.2
@@ -274,7 +278,7 @@ theorem ObjectRole.application {h dag g env f x e a} {objects : List Ty} (graph 
   | app fn arg =>
     refine ⟨_,_,_,_,rfl,?_,fn,arg⟩
     rintro rfl
-    exact yes.proper clean (arg.view graph) (Bool.and_eq_true_iff.mp ok).2
+    exact yes.proper graph clean (arg.checkedView graph) (Bool.and_eq_true_iff.mp ok).2
   | derived _ read => exact (yes.index rfl read).elim
   | atNat _ exp idx =>
     obtain ⟨_,rfl,read⟩ := argument_read graph exp idx

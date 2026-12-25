@@ -198,6 +198,33 @@ impl Observation {
         self.frames.iter().fold(t, |x, frame| frame.plug(k, x))
     }
 
+    fn candidate(&self, k: &mut Kernel, stage: Stage) -> Result<Candidate, String> {
+        Ok(Candidate {
+            method: self.plug(k, self.result),
+            progress: self.follow(k, stage)?,
+        })
+    }
+
+    // Recursive hypotheses follow the constructor fields. Reduce one
+    // prematurely, then replay the same selected site and caller frames.
+    fn early_child(&self, k: &mut Kernel, stage: Stage, which: usize) -> Result<Candidate, String> {
+        let (method, mut args) = spine(k, self.result);
+        let fields = spine(k, self.value).1.len();
+        let child = args[fields..]
+            .get_mut(which)
+            .ok_or("missing induction hypothesis")?;
+        assert_eq!(spine(k, *child).0, spine(k, self.prefix).0);
+        let reduced = k.whnf(*child)?;
+        assert_ne!(*child, reduced);
+        assert!(k.equal(*child, reduced)?);
+        *child = reduced;
+        let altered = Self {
+            result: apply(k, method, &args),
+            ..self.clone()
+        };
+        altered.candidate(k, stage)
+    }
+
     // Work from the same raw method every time, even for a premature
     // prefix. Nothing in the caller's frames supplies a method field.
     fn follow(&self, k: &mut Kernel, stage: Stage) -> Result<Progress, String> {
@@ -298,10 +325,7 @@ fn trace_step(k: &mut Kernel, mut t: Id, stage: Stage) -> Result<Trace, String> 
     let applied = k.push(App(site.prefix, site.value));
     let call = k.push(App(applied, site.handlers));
     let reached = site.plug(k, call);
-    let step = Candidate {
-        method: site.plug(k, site.result),
-        progress: site.follow(k, stage)?,
-    };
+    let step = site.candidate(k, stage)?;
     Ok(Trace {
         site,
         head,
@@ -325,46 +349,6 @@ fn change_child(k: &mut Kernel, raw: Id, answer: Id) -> Result<Id, String> {
         }
         _ => Err("expected a final induction hypothesis".into()),
     }
-}
-
-// A projection must keep both recursive operands intact. Evaluate just
-// one saturated child to obtain a convertible, premature alternative.
-fn early_child(
-    k: &mut Kernel,
-    original: Id,
-    step: &Candidate,
-    fields: usize,
-    which: usize,
-) -> Result<(Id, Progress), String> {
-    let Progress::Substituted {
-        arm: selected,
-        result: beta,
-    } = step.progress
-    else {
-        return Err("expected a selected method and its field substitutions".into());
-    };
-    let (arm, mut args) = spine(k, selected);
-    let (method, original_args) = spine(k, step.method);
-    assert_eq!(original_args, args);
-    let (residual, pending) = spine(k, beta);
-    assert_eq!(pending, args[fields..]);
-    let fold = spine(k, original).0;
-    let child = args[fields..]
-        .iter_mut()
-        .filter(|id| spine(k, **id).0 == fold)
-        .nth(which)
-        .ok_or("missing induction hypothesis")?;
-    let reduced = k.whnf(*child)?;
-    assert_ne!(*child, reduced);
-    assert!(k.equal(*child, reduced)?);
-    *child = reduced;
-    Ok((
-        apply(k, method, &args),
-        Progress::Substituted {
-            arm: apply(k, arm, &args),
-            result: apply(k, residual, &args[fields..]),
-        },
-    ))
 }
 
 fn probe(
@@ -485,12 +469,9 @@ fn probe(
                 wrong.step.method
             }
             Alternative::EagerChild(which) => {
-                let Stage::Prefix(fields) = stage else {
-                    return Err("missing child fields".into());
-                };
-                let (early, chosen) = early_child(&mut k, original, &trace.step, fields, *which)?;
-                progress = chosen;
-                early
+                let early = trace.site.early_child(&mut k, stage, *which)?;
+                progress = early.progress;
+                early.method
             }
             Alternative::Sibling => {
                 // Here the subject and handler are the very same DAG
@@ -1185,43 +1166,95 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
         )?;
     }
 
-    // Every actual result is a. Accept substitution only when the
-    // declaration already fixes that shape independently of its formals.
-    let mut specialize = |decl: &str, field: &str, stage| {
-        let call = |ctor: &str| {
-            format!("x => box_case {{a}} {{0}} ({ctor} ({field})) <u => l u, u => r u>")
-        };
+    // Instantiation can expose either an object type or nat. No
+    // arithmetic reading exists for a neutral result at nat.
+    // Change only the supplied field in the alternative.
+    let mut specialize = |decl: &str, domain: &str, ty: &str, field: &str, stage| {
+        let call =
+            |value: &str| format!("x => box_case {{a}} {{0}} (put ({value})) <u => l u, empty>");
         probe(
             input,
             &format!(
-                "a : type. {decl}. l : a -o a. r : a -o a.
+                "a : type. {decl}. l : {ty} -o a. change : {ty} -o {ty}. empty : a.
                  %data box : nat -> type where
-                   left : a -o box 0. right : a -o box 0.
+                   put : {ty} -o box 0. skip : box 0.
                  %end."
             ),
-            "a -o a",
-            &call("left"),
+            &format!("{domain} -o a"),
+            &call(field),
             &format!("x => l ({field})"),
             stage,
-            &[Handler(&call("right"))],
+            &[Handler(&call(&format!("change ({field})")))],
         )
     };
-    specialize("id : pi (0 t : type). t -o t", "id a x", Stage::Opaque)?;
-    specialize("pack : pi (0 t : type). t -o a", "pack a x", Stage::Beta)?;
-
-    // Only the first projection depends on the erased type or motive.
-    // The dependence on t survives crossing the second type binder.
-    for (decl, value) in [
-        ("pick : pi (0 t : type) (1 x : a). t & a", "pick a x"),
-        (
-            "pick : pi (0 p : nat -> type) (1 x : a). p 0 & a",
-            "pick (i => a) x",
-        ),
-        ("pick : pi (0 t u : type). u -o (t & a)", "pick a a x"),
-    ] {
-        specialize(decl, &format!("fst ({value})"), Stage::Opaque)?;
-        specialize(decl, &format!("snd ({value})"), Stage::Beta)?;
+    let id = "id : pi (0 t : type). t -o t";
+    specialize(
+        "pack : pi (0 t : type). t -o a",
+        "a",
+        "a",
+        "pack a x",
+        Stage::Beta,
+    )?;
+    for (ty, stage) in [("a", Stage::Beta), ("nat", Stage::Opaque)] {
+        specialize(id, ty, ty, &format!("id {ty} x"), stage)?;
+        specialize(
+            &format!("{id}. f : a -o {ty}"),
+            "a",
+            ty,
+            &format!("id (a -o {ty}) f x"),
+            stage,
+        )?;
+        // The type argument can itself contain another type binder.
+        specialize(
+            id,
+            ty,
+            ty,
+            &format!("id (pi (0 u : type). u -o u) id {ty} x"),
+            stage,
+        )?;
+        // The quantified type itself may take a motive instead.
+        let poly = "pi (0 p : nat -> type). p 0 -o p 0";
+        specialize(
+            &format!("{id}. poly : {poly}"),
+            ty,
+            ty,
+            &format!("id ({poly}) poly (i => {ty}) x"),
+            stage,
+        )?;
+        for (decl, value) in [
+            (
+                "pick : pi (0 t : type) (1 x : a). t & a",
+                format!("pick {ty} x"),
+            ),
+            (
+                "pick : pi (0 p : nat -> type) (1 x : a). p 0 & a",
+                format!("pick (i => {ty}) x"),
+            ),
+        ] {
+            specialize(decl, "a", ty, &format!("fst ({value})"), stage)?;
+            if ty == "nat" {
+                specialize(decl, "a", "a", &format!("snd ({value})"), Stage::Beta)?;
+            }
+        }
     }
+
+    // Read t past the next type binder and a motive. The projections
+    // must still refer to distinct supplied arguments.
+    let nested = "pick : pi (0 t : type) (0 p : nat -> type) (0 u : type). u -o (t & p 0)";
+    specialize(
+        nested,
+        "nat",
+        "a",
+        "fst (pick a (i => nat) nat x)",
+        Stage::Beta,
+    )?;
+    specialize(
+        nested,
+        "nat",
+        "nat",
+        "snd (pick a (i => nat) nat x)",
+        Stage::Opaque,
+    )?;
 
     // Only the right branch supplies a result shape for cases.
     // The second field reuses the left identity lambda on its own.
@@ -1403,8 +1436,8 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
         ],
     )?;
 
-    // The index and both constructors substitute. Their recursive
-    // calls stay pending, even when either can reduce to a leaf.
+    // Both recursive calls have known object types. Substitute them
+    // after the constructor fields, without reducing either child.
     probe(
         input,
         "%data tree : nat -> type where
@@ -1415,7 +1448,7 @@ fn handlers(input: &mut Batch) -> Result<(), String> {
         "tree_ind (i b => tree i) {add 0 1} (fork 0 leaf bud)
           <bud, <leaf, i l r u v => fork i u v>>",
         "fork 0 bud leaf",
-        Stage::Prefix(3),
+        Stage::Prefix(5),
         &[0, 1].map(Alternative::EagerChild),
     )?;
 

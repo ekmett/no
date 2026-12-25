@@ -227,10 +227,11 @@ applications, additive projections and sum cases using the checked
 result shapes of lexical and global slots.
 [Erased substitution](formal/ParameterMethod.lean) recovers the supplied
 type from the checked graph, distinguishing a type slot from a nullary
-motive. [Result shapes](formal/MethodShape.lean) retain the components
-independent of these arguments. Resolve the remaining dependent
-components and extend substitution to motives with index binders.
-Follow intervening beta steps and unfolding, support subject-dependent
+motive. [Result shapes](formal/MethodShape.lean) use the
+[actual type or motive argument](formal/ShapeArgument.lean) when
+a result depends on an earlier parameter. Extend substitution to
+motive fields with index binders, follow intervening beta steps
+and unfolding, support subject-dependent
 motives and mixed type and natural telescopes, and prove evaluator
 refinement.
 

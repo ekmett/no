@@ -46,8 +46,8 @@ private theorem View.specialize_under {ks rs b e} (sort : ErasedKind) (raw : Raw
     rw [moved]
     apply View.adapt
     exact .atNat (ih before rfl _ _) valid eq
-  case atTy ih => apply View.adapt; exact .atTy (ih before rfl _ _)
-  case atMotive ih => apply View.adapt; exact .atMotive (ih before rfl _ _)
+  case atTy ih => apply View.adapt; exact .atTy (ih before rfl _ _) trivial
+  case atMotive ih => apply View.adapt; exact .atMotive (ih before rfl _ _) trivial
   case app l r => exact .app ((l before rfl _ _).adapt _ _) (r before rfl _ _)
   case pair l r => exact .pair (l before rfl _ _) (r before rfl _ _)
   case fst ih => exact .fst (ih before rfl _ _)

@@ -108,11 +108,11 @@ private theorem Action.wrap (graph : readGraph h dag = some g)
       · exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨fit.1.1,scope⟩,fit.2⟩
     case atTy ty sf exp =>
       obtain ⟨_,hit,body,valid,scope,used⟩ := step (grades:=grades) slots sf ok.2 fit.2
-      exact ⟨_,by simp only [frame,hit]; rfl,.atTy body,Bool.and_eq_true_iff.mpr ⟨ok.1,valid⟩,
+      exact ⟨_,by simp only [frame,hit]; rfl,.atTy body trivial,Bool.and_eq_true_iff.mpr ⟨ok.1,valid⟩,
         Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,scope⟩,used⟩
     case atMotive link arg sf exp =>
       obtain ⟨_,hit,body,valid,scope,used⟩ := step (grades:=grades) slots sf ok.2 fit.2
-      exact ⟨_,by simp only [frame,hit]; rfl,.atMotive body,
+      exact ⟨_,by simp only [frame,hit]; rfl,.atMotive body trivial,
         Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ok.1,valid⟩,
         Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr fit.1,scope⟩,used⟩
   | subject z =>
