@@ -442,26 +442,30 @@ theorem source_witness {q pub hidden i}
 def census (p : AnswerSupport.Projection) :=
   (p.keys.filter p.accepts).mergeSort (fun x y => decide (x ≤ y))
 
+private theorem census_order {q mask p} (checked : AnswerSupport.visible q mask = some p) :
+    (census p).Pairwise (· < ·) := by
+  have nd : (census p).Nodup :=
+    (List.mergeSort_perm ..).symm.nodup
+      (List.Pairwise.filter _ (AnswerSupport.visible_exact checked).1)
+  have order : (census p).Pairwise (· ≤ ·) := by
+    apply (List.sorted_mergeSort (le:=fun x y : Key => decide (x ≤ y)) ?_ ?_ _).imp
+    · exact fun h => of_decide_eq_true h
+    · simp only [decide_eq_true_eq]
+      exact fun _ _ _ => List.le_trans
+    · simp only [Bool.or_eq_true,decide_eq_true_eq]
+      exact List.le_total
+  exact (order.and nd).imp (fun h => Std.lt_of_le_of_ne h.1 h.2)
+
 -- Compare the actual independent enumerator whenever its full product
 -- fits. The selector itself needs no bound on the number of private rows.
 theorem census_rank {q pub hidden p}
     (built : compile q = some (pub ++ hidden)) (live : 0 < width hidden)
     (checked : AnswerSupport.visible q (AnswerSupport.prefixMask pub.length hidden.length) = some p) :
     (census p).length = width pub ∧ ∀ i, select pub i = (census p)[i]? := by
-  obtain ⟨distinct,support⟩ := AnswerSupport.visible_exact checked
-  apply source_rank built live
-  · have nd : (census p).Nodup :=
-      (List.mergeSort_perm ..).symm.nodup (List.Pairwise.filter _ distinct)
-    have order : (census p).Pairwise (· ≤ ·) := by
-      apply (List.sorted_mergeSort (le:=fun x y : Key => decide (x ≤ y)) ?_ ?_ _).imp
-      · exact fun h => of_decide_eq_true h
-      · simp only [decide_eq_true_eq]
-        exact fun _ _ _ => List.le_trans
-      · simp only [Bool.or_eq_true,decide_eq_true_eq]
-        exact List.le_total
-    exact (order.and nd).imp (fun h => Std.lt_of_le_of_ne h.1 h.2)
-  · intro x
-    simp only [census,List.mem_mergeSort,support,AnswerSupport.select_prefix,true_and]
+  apply source_rank built live (census_order checked)
+  intro x
+  simp only [census,List.mem_mergeSort,(AnswerSupport.visible_exact checked).2,
+    AnswerSupport.select_prefix,true_and]
 
 #print axioms census_rank
 
@@ -484,4 +488,247 @@ theorem no_completion {q pub hidden}
     (List.range 25).all (fun i => select [x,y] i == (census table)[i]?)
 
 #print axioms no_completion
+
+-- The saturated public spine may contain pins and multiple occurrences
+-- of a heap coordinate. Retain the first occurrence of each free slot,
+-- irrespective of its numerical address. A slot fixed by matching is
+-- a pin at every occurrence. The scalar domains are already combined.
+def coordinates (seen : List Nat) : List Arg → List Nat
+  | [] => []
+  | a::as => if a.value.isSome || a.origin ∈ seen then coordinates seen as
+    else a.origin :: coordinates (a.origin::seen) as
+
+def display (spine : List Arg) (heap : Nat → Int) : Key :=
+  spine.map fun a => a.value.getD (heap a.origin)
+
+private theorem fresh (seen spine) :
+    (coordinates seen spine).Nodup ∧ ∀ i ∈ coordinates seen spine, i ∉ seen := by
+  induction spine generalizing seen with
+  | nil => simp [coordinates]
+  | cons a as ih =>
+    rw [coordinates]
+    split
+    · exact ih seen
+    · rename_i skip
+      obtain ⟨distinct,unused⟩ := ih (a.origin::seen)
+      simp only [Bool.or_eq_true,decide_eq_true_eq,not_or] at skip
+      simp only [List.mem_cons,not_or] at unused
+      refine ⟨List.nodup_cons.mpr ⟨fun mem => (unused _ mem).1 rfl,distinct⟩,?_⟩
+      intro i h
+      rcases List.mem_cons.mp h with rfl | mem
+      · exact skip.2
+      · exact (unused i mem).2
+
+-- Only an unseen free coordinate can decide a lexicographic comparison.
+theorem display_lt (spine : List Arg) (x y : Nat → Int) :
+    display spine x < display spine y ↔
+      (coordinates [] spine).map x < (coordinates [] spine).map y := by
+  suffices ∀ seen, (∀ i ∈ seen, x i = y i) →
+      (display spine x < display spine y ↔
+        (coordinates seen spine).map x < (coordinates seen spine).map y) from
+    this [] (by simp)
+  induction spine with
+  | nil => simp [display,coordinates]
+  | cons a as ih =>
+    intro seen agree
+    rw [coordinates]
+    change a.value.getD (x a.origin) :: display as x <
+      a.value.getD (y a.origin) :: display as y ↔ _
+    cases pin : a.value with
+    | some v => simp [ih seen agree]
+    | none =>
+      by_cases h : a.origin ∈ seen
+      · simp [h,agree _ h,ih seen agree]
+      · simp only [h,decide_false,Bool.false_or,Option.isSome_none,
+          Bool.false_eq_true,if_false,List.map_cons,Option.getD_none,List.cons_lt_cons_iff]
+        have tail (eq : x a.origin = y a.origin) :=
+          ih (a.origin::seen) (List.forall_mem_cons.mpr ⟨eq,agree⟩)
+        exact or_congr_right (and_congr_right tail)
+
+-- The default is outside the assigned slots. fill_ok proves that every
+-- read of an assigned slot returns its corresponding digit.
+private def fill : List Nat → Key → Nat → Int
+  | i::is, x::xs, j => if i = j then x else fill is xs j
+  | _, _, _ => 0
+
+private theorem fill_ok {is : List Nat} {xs : Key} (nd : is.Nodup)
+    (length : xs.length = is.length) : is.map (fill is xs) = xs := by
+  induction is generalizing xs with
+  | nil => simp at length; simp [length]
+  | cons i is ih =>
+    cases xs with
+    | nil => contradiction
+    | cons x xs =>
+      obtain ⟨absent,rest⟩ := List.nodup_cons.mp nd
+      rw [List.map_cons,fill,if_pos rfl, List.cons.injEq]
+      refine ⟨rfl, ?_⟩
+      apply Eq.trans _ (ih rest (by simpa using length))
+      apply List.map_congr_left
+      intro j mem
+      have ne : i ≠ j := fun eq => absent (eq ▸ mem)
+      simp [fill,ne]
+
+def expand (spine : List Arg) (xs : Key) : Key :=
+  display spine (fill (coordinates [] spine) xs)
+
+theorem expand_display (spine : List Arg) (heap : Nat → Int) :
+    expand spine ((coordinates [] spine).map heap) = display spine heap := by
+  unfold expand
+  apply List.le_antisymm <;> rw [← List.not_lt,display_lt,fill_ok (fresh ..).1 (by simp)]
+    <;> exact List.lt_irrefl _
+
+-- Compare every rank with a sorted table of original tuples, including
+-- all repeated positions and intervening pins. The statement restricts
+-- the representative values followed by any private completion.
+theorem original_rank {q pub hidden spine}
+    (built : compile q = some (pub ++ hidden)) (live : 0 < width hidden)
+    (size : (coordinates [] spine).length = pub.length)
+    {table : List Key} (sort : table.Pairwise (· < ·))
+    (support : ∀ key, key ∈ table ↔ ∃ (heap : Nat → Int) (row : Key),
+      Statement q row.toArray ∧ row.take pub.length = (coordinates [] spine).map heap ∧
+      display spine heap = key) :
+    table.length = width pub ∧
+      ∀ i, (select pub i).map (expand spine) = table[i]? := by
+  obtain ⟨normal,_,ok⟩ := compile_ok built
+  have sorted := (List.forall_mem_append.mp normal).1
+  have write {xs} (mem : xs ∈ keys pub) :=
+    fill_ok (fresh [] spine).1 ((shape mem).trans size.symm)
+  have increasing : ((keys pub).map (expand spine)).Pairwise (· < ·) := by
+    rw [List.pairwise_map]
+    apply (ordered sorted).imp_of_mem
+    intro xs ys x y lt
+    rwa [expand,expand,display_lt,write x,write y]
+  have eq : table = (keys pub).map (expand spine) := by
+    apply same_sorted sort increasing
+    intro key
+    rw [support,List.mem_map]
+    constructor
+    · rintro ⟨heap,row,good,eq,rfl⟩
+      exact ⟨_,(visible live _).mpr ⟨row,(ok _).mpr good,eq⟩,expand_display ..⟩
+    · rintro ⟨xs,mem,rfl⟩
+      obtain ⟨row,covered,same⟩ := (visible live _).mp mem
+      exact ⟨fill _ xs,row,(ok _).mp covered,same.trans (write mem).symm,rfl⟩
+  subst table
+  simp [select_eq sorted,length]
+
+#print axioms display_lt
+#print axioms expand_display
+#print axioms original_rank
+
+#guard Id.run do
+  let spine : List Arg := [⟨true,none,9⟩,⟨true,none,0⟩,⟨true,none,0⟩,
+    ⟨true,some 2,5⟩,⟨true,none,9⟩,⟨true,none,0⟩]
+  let pub : Box := [[⟨0,2⟩],[⟨0,0⟩,⟨3,3⟩]]
+  return coordinates [] spine == [9,0] && (List.range 6).all fun i =>
+    let a := Int.ofNat (i / 2)
+    let x := Int.ofNat (3 * (i % 2))
+    (select pub i).map (expand spine) == some [a,x,x,2,a,x]
+
+-- Hide every pin and every repeat after the first visible occurrence.
+-- An earlier hidden occurrence does not consume a public rank digit.
+def firstMask (seen : List Nat) : List Bool → List Arg → List Bool
+  | [], _ | _, [] => []
+  | false::bs, _::as => false :: firstMask seen bs as
+  | true::bs, a::as => if a.value.isSome || a.origin ∈ seen then
+      false :: firstMask seen bs as
+    else true :: firstMask (a.origin::seen) bs as
+
+private theorem selected (seen bs args heap) :
+    AnswerSupport.select bs (display args heap) =
+      display (AnswerSupport.select bs args) heap ∧
+    AnswerSupport.select (firstMask seen bs args) (display args heap) =
+      (coordinates seen (AnswerSupport.select bs args)).map heap := by
+  induction args generalizing bs seen with
+  | nil => simp [display,AnswerSupport.select,coordinates]
+  | cons a as ih =>
+    have yes {α : Type} (x : α) xs ms :
+        AnswerSupport.select (true::ms) (x::xs) = x :: AnswerSupport.select ms xs :=
+      by simp [AnswerSupport.select]
+    have no {α : Type} (x : α) xs ms :
+        AnswerSupport.select (false::ms) (x::xs) = AnswerSupport.select ms xs :=
+      by simp [AnswerSupport.select]
+    have emit : display (a::as) heap = a.value.getD (heap a.origin) :: display as heap := rfl
+    cases bs with
+    | nil => simp [AnswerSupport.select,display,firstMask,coordinates]
+    | cons b bs =>
+      cases b
+      · rw [emit,no,no,firstMask,no]
+        exact ih seen bs
+      · rw [emit,yes,yes,firstMask,coordinates]
+        constructor
+        · exact congrArg (_ :: ·) (ih seen bs).1
+        · split
+          · rw [no]; exact (ih seen bs).2
+          · rw [yes,List.map_cons]
+            rename_i h
+            simp at h
+            simp [h.1,(ih (a.origin::seen) bs).2]
+
+private theorem original {q row} (ok : Statement q row.toArray) :
+    ∃ heap, row = display q.args.toList heap := by
+  refine ⟨fun i => row[i]?.getD 0,List.ext_getElem (by simp [display,ok.1]) ?_⟩
+  intro i h _
+  have lt : i < q.args.size := by simpa [ok.1] using h
+  have pair : (q.args[i],row.toArray[i]) ∈ q.args.zip row.toArray :=
+    Array.mem_of_getElem (i:=i) (h:=by simp; omega) Array.getElem_zip
+  obtain ⟨_,base,pin⟩ := ok.2.1 _ pair
+  dsimp at base pin
+  simp only [List.getElem?_toArray] at base
+  rcases pin with free | fixed
+  · simp [display,free,base]
+  · simp [display,fixed]
+
+-- The two executable projections come from exactly the same source.
+-- Their sorted censuses agree pointwise after reinserting all original
+-- occurrences. This law also holds for coupled, nonrectangular supports.
+theorem original_census {q mask p c}
+    (full : AnswerSupport.visible q mask = some p)
+    (compact : AnswerSupport.visible q (firstMask [] mask q.args.toList) = some c) :
+    census p = (census c).map (expand (AnswerSupport.select mask q.args.toList)) := by
+  let spine := AnswerSupport.select mask q.args.toList
+  have pair {row} (ok : Statement q row.toArray) :
+      ∃ heap, AnswerSupport.select mask row = display spine heap ∧
+        AnswerSupport.select (firstMask [] mask q.args.toList) row =
+          (coordinates [] spine).map heap := by
+    obtain ⟨heap,rfl⟩ := original ok
+    exact ⟨heap,selected ..⟩
+  have mem {a m} (valid : AnswerSupport.visible q m = some a) (xs) :
+      xs ∈ census a ↔ ∃ row, Statement q row.toArray ∧ AnswerSupport.select m row = xs := by
+    simp only [census,List.mem_mergeSort,(AnswerSupport.visible_exact valid).2,true_and]
+  have digits {xs} (h : xs ∈ census c) :
+      ∃ heap, xs = (coordinates [] spine).map heap := by
+    obtain ⟨row,ok,rfl⟩ := (mem compact _).mp h
+    obtain ⟨heap,_,eq⟩ := pair ok
+    exact ⟨heap,eq⟩
+  apply same_sorted (census_order full)
+  · rw [List.pairwise_map]
+    apply (census_order compact).imp_of_mem
+    intro x y hx hy lt
+    obtain ⟨a,rfl⟩ := digits hx
+    obtain ⟨b,rfl⟩ := digits hy
+    rwa [expand_display,expand_display,display_lt]
+  · intro key
+    rw [mem full,List.mem_map]
+    constructor
+    · rintro ⟨row,ok,rfl⟩
+      obtain ⟨heap,shown,eq⟩ := pair ok
+      exact ⟨_,(mem compact _).mpr ⟨row,ok,eq⟩,(expand_display ..).trans shown.symm⟩
+    · rintro ⟨xs,h,rfl⟩
+      obtain ⟨row,ok,rfl⟩ := (mem compact _).mp h
+      obtain ⟨heap,shown,eq⟩ := pair ok
+      exact ⟨row,ok,by rw [eq,expand_display]; exact shown⟩
+
+#print axioms original_census
+
+#guard Id.run do
+  let some q := parse ("p : int -> int -> nat -> int -> int -> type = x y f z t => " ++
+    "lt -2 x & lt y 2 & lt f 5 & lt -3 z & lt z 3 & lt x z. %query p X X 2 _ X.")
+    | return false
+  let shown := [false,true,true,true,true]
+  let kept := firstMask [] shown q.args.toList
+  let some p := AnswerSupport.visible q shown | return false
+  let some c := AnswerSupport.visible q kept | return false
+  return kept == [false,true,false,true,false] && (census p).length == 6 &&
+    census p == (census c).map (expand (AnswerSupport.select shown q.args.toList))
+
 end No.Rectangle

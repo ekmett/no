@@ -139,8 +139,8 @@ pub struct Clause {
 impl Clause {
     // True only for the original LF declarations whose residual checks
     // are conjunctions of variable/literal comparisons. Do not follow
-    // aliases or accept an arbitrary predicate projected to a scalar head.
-    pub fn independent_scalars(&self, k: &Kernel) -> bool {
+    // named definitions or accept arbitrary predicates projected to scalars.
+    pub fn independent_scalars(&self, k: &Kernel, query: &Query) -> bool {
         use crate::lf::{INT, NAT, TYPE};
         fn input(k: &Kernel, t: Id) -> Option<bool> {
             let t = match Operand::read(k, t)? {
@@ -172,12 +172,32 @@ impl Clause {
         // The proof's choice of numeral signs must not switch elaboration
         // modes, including when only a private argument is signed.
         let scalar = |domain| domain == NAT || domain == INT && k.signed;
+        // Use the saturated LF spine in order, including every implicit
+        // occurrence. Query replay compares repeated variables as terms
+        // of one sort. A literal may widen but may never narrow, even -0.
+        let pattern = query.pattern();
+        let Term::Call(name, args) = &pattern[query.root] else {
+            return false;
+        };
+        if name != &self.name || args.len() != self.head.len() {
+            return false;
+        }
+        let mut sorts = HashMap::new();
         let mut kind = k.constant_type(head);
-        for _ in &self.head {
-            kind = match k.node(kind) {
-                Node::Pi(_, domain, rest, _) if scalar(domain) => rest,
-                _ => return false,
+        for &slot in args {
+            let Node::Pi(_, domain, rest, _) = k.node(kind) else {
+                return false;
             };
+            if !scalar(domain) {
+                return false;
+            }
+            match pattern[slot] {
+                Term::Free if *sorts.entry(slot).or_insert(domain) == domain => {}
+                Term::Num(_) => (),
+                Term::Integer(_) if domain == INT => (),
+                _ => return false,
+            }
+            kind = rest;
         }
         if kind != TYPE {
             return false;

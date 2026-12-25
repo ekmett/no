@@ -1328,16 +1328,22 @@ uses [ranked integer runs](src/scalar/projection.rs) to skip excluded
 values within a field. Only the public cardinalities are multiplied.
 
 [Admission](src/solver/census.rs) requires that ordinary root dispatch
-actually enters the unique clause. The query slots must be distinct
-direct variables, including any implicit arguments. The checked
-[LF telescope](src/core/frontend.rs) must have scalar fields, with
-primitive comparisons between one field and a literal. Each original
-variable must have a nonempty, explicit finite window. The compiler
-can therefore account for every guard in the domain of one field.
-The optimization declines aliases in the guards, computed inputs,
-oversized public products and unresolved domains. Proof output,
-tracing, weights, adaptive or mutated search and requests for all
-keys retain their usual traversal.
+actually enters the unique clause. The checked [LF telescope](src/core/frontend.rs)
+must have scalar fields with primitive comparisons between one field
+and a literal. Matching can identify several fields or bind them to a
+numeric pin. The solver checks each newly ground guard before drawing.
+Each free field needs a nonempty, explicit finite window satisfying all
+its occurrences. Computed inputs, named definitions in guards, oversized
+public products and unresolved domains retain the ordinary traversal,
+as do proof output, tracing, weights, adaptive or mutated search and
+requests for all keys.
+
+Each free coordinate contributes a digit at its first public occurrence,
+including any implicit argument. A pin or a repeated occurrence can never
+be the first difference between two keys. For example, if matching gives
+`p {Y} X X 2 Y`, the digits are `Y` then `X`. The complete five arguments
+remain in the checked claim and the returned key. A fully pinned query
+with a legal private completion has one possible key.
 
 Each field's legal values satisfy the same comparisons, so changing
 the assignment preserves the constructor application or decision.
@@ -1345,8 +1351,12 @@ Its LF cost can vary with signs. A negative integer parses directly
 whereas a nonnegative integer requires an extra `of_nat`. The checked
 scalar telescope fixes the elaboration mode. Decimal digits cost no
 LF steps here, and widening adds work during checking, comparison and
-public key extraction. The greatest legal value of every field, after
-excluding holes, therefore gives a joint upper bound on replay cost.
+public key extraction. Repeated source variables need a single declared
+sort. Their equality checks compare literal values directly or evaluate
+both widenings. Numeric pins have a fixed replay cost. A signed literal,
+even `(-0)`, cannot be narrowed to a natural. Taking the greatest legal
+value of every field after excluding holes therefore gives a joint
+upper bound on replay cost.
 
 The solver draws one public rank and assigns each private field its
 greatest legal value. It runs all original goals and checks the selected

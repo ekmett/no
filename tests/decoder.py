@@ -346,6 +346,14 @@ with tempfile.TemporaryDirectory() as directory:
             assert run(rect,*draw,"--trace-draws")==expected
             assert run(rect.replace("query","query all"),*draw)[:1]==expected
             assert run(rect,*draw,"--proof")==run(rect,*draw,"--proof","--trace-draws")
+    # Repetition requires LF equality of both printed occurrences. The
+    # signed zero pin closes a guard, and h is entirely private.
+    alias=("p : int -> int -> int -> type. c : pi (0 y f h : int). "
+           "lt -3 y -> lt y 2 -> ne f 1 -> lt -4 h -> lt h 4 -> "
+           "p y f y. %query p X (-0) X.")
+    for seed in ("1","3"):
+        draw=["--draw-answers","--seed",seed]
+        assert run(alias,*draw,"--steps","64")==run(alias,*draw,"--trace-draws")
     # A successful path alone does not suffice to authorize a draw.
     assert "budget_exhausted" in run(single,"--steps","12","--draw-answers",error=True)
     partial=scalar(["a : p 1.","b : pi (0 x : nat). p x."])

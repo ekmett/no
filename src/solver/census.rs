@@ -182,6 +182,39 @@ impl Extent {
     }
 }
 
+// Rank the first occurrence of each free coordinate. A pin or a copy
+// cannot be the first difference between two original public tuples.
+// Keep the full spine in the heap for LF replay and key extraction.
+#[derive(Default)]
+pub(super) struct Coordinates {
+    slots: Vec<Id>,
+    pub(super) positions: BTreeMap<Id, usize>,
+}
+
+impl Coordinates {
+    pub(super) fn collect(heap: &[Term], slots: impl IntoIterator<Item = Id>) -> Option<Self> {
+        let mut order = Self::default();
+        for id in slots {
+            order.include(heap, id)?;
+        }
+        Some(order)
+    }
+
+    fn include(&mut self, heap: &[Term], id: Id) -> Option<()> {
+        match heap[id] {
+            Term::Num(_) => (),
+            Term::Free => {
+                self.positions.entry(id).or_insert_with(|| {
+                    self.slots.push(id);
+                    self.slots.len() - 1
+                });
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
 // A complete rectangular product has no rejected ranks. Each free
 // coordinate is a direct scalar binder. No arithmetic may compute a
 // premise argument or relate two distinct binders.
@@ -202,63 +235,66 @@ impl Rectangle {
     fn build(
         mut s: State,
         bounds: &Domains,
+        program: &Program,
         p: &mut Pool,
         args: &[Id],
         mut left: usize,
     ) -> Option<Self> {
-        let mut ids = Vec::new();
-        let mut seen = HashSet::new();
-        for &arg in args {
-            left = left.checked_sub(1)?;
-            let id = s.get(arg);
-            if !s.free(id) || !seen.insert(id) {
-                return None;
-            }
-            ids.push(id);
-        }
-        let shown = ids.len();
+        left = left.checked_sub(args.len())?;
+        let mut order = Coordinates::collect(&s.heap, args.iter().map(|&a| s.get(a)))?;
+        let shown = order.slots.len();
         let [instance] = s.proofs.as_slice() else {
             return None;
         };
         for &arg in &instance.args {
             if let Argument::Explicit(local) | Argument::Implicit(local) = arg {
-                let id = s.get(local);
-                if !s.free(id) {
-                    return None;
-                }
-                if seen.insert(id) {
-                    ids.push(id);
-                }
+                order.include(&s.heap, s.get(local))?;
             }
         }
         // Ordinary DFS appends at most one value and one suspension
         // per field along a path. Retain its resource checks.
-        if !within_limits(s.heap.len().checked_add(ids.len())?, ids.len()) {
+        if !within_limits(
+            s.heap.len().checked_add(order.slots.len())?,
+            order.slots.len(),
+        ) {
             return None;
         }
-        let input = |x| seen.contains(&s.get(x));
-        let literal = |x| matches!(s.heap[s.get(x)], Term::Num(_));
-        // Charge each restriction when confirming that the collected
-        // domain accounts for it. A ground sort guard needs only replay.
-        for &goal in &s.goals {
+        // A pin can close an entire comparison. Check it before sampling
+        // a rank. Each remaining guard must restrict one collected axis.
+        for goal in std::mem::take(&mut s.goals) {
             let Goal::Run(i) = goal else { return None };
             let Term::Call(op, xs) = &s.heap[s.get(i)] else {
                 return None;
             };
-            match (scalar_op(op), xs.as_slice()) {
-                ("$integer", [x]) if literal(*x) => continue,
-                (builtin::NATURAL | "$integer", [x]) if input(*x) => (),
-                ("<" | "<=" | "!=", [x, y])
-                    if input(*x) && literal(*y) || input(*y) && literal(*x) => {}
-                (builtin::BETWEEN, [lo, hi, x]) if literal(*lo) && literal(*hi) && input(*x) => (),
-                _ => return None,
+            let input = |x| order.positions.contains_key(&s.get(x));
+            let literal = |x| matches!(s.heap[s.get(x)], Term::Num(_));
+            let ground = xs.iter().copied().all(literal);
+            let supported = match (scalar_op(op), xs.as_slice()) {
+                (builtin::NATURAL | "$integer", [x]) => ground || input(*x),
+                ("<" | "<=" | "!=", [x, y]) => {
+                    ground || input(*x) && literal(*y) || input(*y) && literal(*x)
+                }
+                (builtin::BETWEEN, [lo, hi, x]) => {
+                    ground || literal(*lo) && literal(*hi) && input(*x)
+                }
+                _ => false,
+            };
+            if !supported {
+                return None;
             }
             left = left.checked_sub(1)?;
+            if ground {
+                if !matches!(s.call(i, program, p, false), Step::Done) {
+                    return None;
+                }
+            } else {
+                s.goals.push(goal);
+            }
         }
         let mut axes = Vec::new();
         let mut size = 1usize;
         let mut crossing = false;
-        for id in ids {
+        for id in order.slots {
             left = left.checked_sub(1)?;
             let domain = bounds.get(&id)?;
             let (lo, hi) = domain.endpoints()?;
@@ -409,10 +445,7 @@ pub(crate) fn census_plan(
         && setup.is_empty()
         && query.inputs().is_empty()
         && c.indices.is_empty()
-        && args
-            .iter()
-            .all(|&i| matches!(query.pattern()[i], Term::Free))
-        && direct.is_some_and(|(k, n)| n > 0 && c.independent_scalars(k));
+        && direct.is_some_and(|(k, n)| n > 0 && c.independent_scalars(k, query));
     // Run the same root dispatch as DFS. A declaration whose head is
     // handled by a primitive (for example lt) does not enter its clause.
     let mut remaining = None;
@@ -466,7 +499,7 @@ pub(crate) fn census_plan(
     };
     if covered(&all) {
         if let Some(left) = remaining {
-            if let Some(r) = Rectangle::build(s, &facts.bounds, p, args, left) {
+            if let Some(r) = Rectangle::build(s, &facts.bounds, program, p, args, left) {
                 return Census::Direct(Box::new(r));
             }
         }
@@ -521,6 +554,34 @@ mod tests {
         })
         .unwrap();
         Some((count, values))
+    }
+
+    #[test]
+    fn rank_original_spine() {
+        // The inserted implicit is the first digit despite its late
+        // heap address. X identifies b with d, intersecting their holes.
+        // The constructor repeats both a and d in the public spine.
+        let src = "p : {0 i : nat} -> nat -> nat -> nat -> nat -> nat -> type.
+            c : pi (0 b f d a h : nat). lt a 3 -> lt b 4 -> ne b 1 ->
+                lt d 5 -> ne d 2 -> lt f 4 -> lt h 65535 -> p {a} b d f a d.
+            %query p X X 2 _ _.";
+        for rank in 0..6 {
+            let a = rank / 2;
+            let x = [0, 3][rank % 2];
+            assert_eq!(direct(src, rank), Some((6, vec![a, x, x, 2, a, x])));
+        }
+        // Pins can reach the first occurrence through a later copy.
+        let pinned = |args| direct(&src.replace("2 _ _.", args), 0);
+        assert_eq!(pinned("2 0 0."), Some((1, vec![0, 0, 0, 2, 0, 0])));
+        assert_eq!(pinned("2 0 2."), None);
+        assert_eq!(pinned("(-0) _ _."), None);
+        assert_eq!(
+            direct(
+                "p : nat -> int -> type = x y => lt x 2 & lt y 2. %query p X X.",
+                0
+            ),
+            None
+        );
     }
 
     #[test]

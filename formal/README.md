@@ -1801,9 +1801,17 @@ public product unchanged.
 For a nonempty hidden suffix, `source_witness` completes any public
 rank with the first private tuple. `census_rank` compares each rank
 with the sorted existing visible census whenever both plans fit.
-`no_completion` covers an empty private product. These statements start
-at the decoded scalar query. They leave Rust dispatch, LF elaboration
-and the extraction of the source guards outside the proof.
+`no_completion` covers an empty private product.
+
+For a public spine containing pins and repeated coordinates, `display_lt`
+proves that first occurrences determine the entire tuple order.
+`original_rank` reconstructs the complete key at each numerical rank
+after the domains have been combined on representatives.
+`original_census` compares the two executable visibility masks on the
+same decoded query. Expanding the compact sorted census gives the full
+sorted census even when some earlier occurrences are hidden or the
+constraints couple different coordinates. These proofs leave Rust
+dispatch, LF elaboration and extraction of the source guards open.
 
 #### Ranking one correlated group
 

@@ -344,23 +344,14 @@ impl<'a> Plan<'a> {
         let Term::Call(name, args) = &heap[query.root] else {
             return Err("expected predicate".into());
         };
-        if !query.typed(k)
-            || !setup.is_empty()
-            || args
-                .iter()
-                .any(|&x| !matches!(heap[x], Term::Num(_) | Term::Free))
-        {
+        if !query.typed(k) || !setup.is_empty() {
             return Err("expected direct scalar query".into());
         }
-        // Inserted implicits have fresh heap addresses. Their positions in
-        // the expanded spine determine rank and anchor order, just as for
-        // explicitly supplied arguments. Repeated variables keep one axis.
-        let mut positions = BTreeMap::new();
-        for (i, &slot) in args.iter().enumerate() {
-            if matches!(heap[slot], Term::Free) {
-                positions.entry(slot).or_insert(i);
-            }
-        }
+        // Across multiple clauses, preserve the original query slots
+        // until every branch has contributed its own projected bounds.
+        let positions = census::Coordinates::collect(&heap, args.iter().copied())
+            .ok_or("expected direct scalar query")?
+            .positions;
         let mut pool = k.pool().clone();
         let mut spans = BTreeMap::<Id, Vec<Coordinate>>::new();
         let factored = cover == Cover::Factored;
