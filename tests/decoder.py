@@ -429,6 +429,18 @@ with tempfile.TemporaryDirectory() as directory:
     # same answer, including in the bounded arithmetic witness search.
     sums = "p : nat -> type = n => not (ne n 3). %query all p (X+Y)."
     assert classes(sums) == (["p 3"], {"p 3": (4, 1)}, (0, 0))
+    # Thirty-five private assignments form five public keys. Biasing
+    # traversal changes their mass while the same slots still draw the
+    # same distinct keys. Each class retains its full multiplicity.
+    paired = ("p : nat -> nat -> type = s c => lt s 5 & lt c 5 & not (ne (add s c) 4). "
+              "%query all p (X+Y) (J+K).")
+    even = classes(paired, "--seed", "3")
+    biased = classes(paired, "--weight", "2=3", "--seed", "3")
+    expected = {f"p {s} {4-s}": (s+1)*(5-s) for s in range(5)}
+    assert even[0] == biased[0] and even[1] != biased[1]
+    for _, groups, misses in (even, biased):
+        assert {k: n for k, (n, _) in groups.items()} == expected and misses == (0, 0)
+
     witness, = run(sums.replace("query all", "query"), "--air-witness", "32")
     tag, *values = witness.split()
     assert tag == "$values" and sorted(map(int, values)) in ([0, 3, 3], [1, 2, 3])

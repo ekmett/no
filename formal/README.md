@@ -3446,6 +3446,45 @@ each hit at its original input coordinates. A checker fault retains
 the pending position. Clearing it rechecks that exact row, without
 spending another public choice.
 
+#### Weighted paths and public draws
+
+[Exposure.lean](Exposure.lean) checks completed intervals in a common
+dyadic grid. Endpoints must partition the whole grid after sorting.
+A second delivery of an interval cannot fill a hole of the same size.
+A checked failure occupies its own interval. Pending work contributes
+no completed interval. The checker uses endpoints only. The grid of
+individual cells is a counting specification.
+
+Under a uniform choice among live cells, `live_mass` counts the tickets
+for any selected outcome. Removing one terminal interval consumes its
+entire width, even if another interval yields the same proof. Splitting
+a path into two nonempty intervals with the same payload adds one
+occurrence and preserves its mass.
+
+[WeightedTable.lean](WeightedTable.lean) keeps a callback’s proof
+payload and its complete row, including the private suffix.
+`complete` independently compares the set of these rows with a computed
+or late scalar census. Repeated proofs keep distinct positions. Distinct
+proofs may also project to one original row. For example, the two sums
+`X+Y` and `J+K` constrained to total four give 35 assignments. Their five
+public keys have groups of 5, 8, 9, 8 and 5 occurrences. The comparison
+table keeps every success for cursor replay. The Rust answer table
+stores the counts, mass and optional first proof per public key.
+
+[WeightedDraw.lean](WeightedDraw.lean) connects each terminal address
+to one scheduled cursor and recovers the original witness after a
+checker retry. A permutation of the observations preserves each
+address and class mass. Reweighting can change the addresses and
+masses. Either way, equal row support gives the same sorted public
+deck and the same keys for every slot transcript. Under independent
+uniform public slots, each remaining key has conditional probability
+`1/k` when `k` remain. The first retained proof may change.
+
+The premises are normalized terminal observations and a supplied
+map from proof payloads to original rows. These results do not
+authenticate evidence bytes, derive interval endpoints from the
+Rust scheduler or justify treating a timeout as a terminal failure.
+
 #### Ranking independent scalar fields
 
 [Rectangle.lean](Rectangle.lean) handles independent original fields,
@@ -5165,6 +5204,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.LateChoice.Covered.unique and restored](LateChoice.lean), [target_iff](LateInverse.lean), [rank_zero_iff, admitted and discovered](LateSupply.lean) | A finite projected digit covers each source witness once. Deferred cross-owner obligations remain necessary at replay. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
+| [No.Exposure.remove, live_mass and split_totals](Exposure.lean) | Live cell counts give the remaining path masses. Subdivision preserves mass and adds an occurrence. | [Weighted paths](#weighted-paths-and-public-draws) |
+| [No.WeightedTable.accounts](WeightedTable.lean), [occurrence, reweighted, sampled and retry](WeightedDraw.lean) | After coverage, path multiplicities and proof identity survive grouping. The public slot transcript determines the same distinct keys. | [Decoder comparisons](../tests/decoder.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
 | [No.AnswerShuffle.advance_add, permuted_keys and application_first](AnswerProbe.lean) | Private membership resumes at the same key. A checked hit fixes the first key for every valid continuation of the chosen slots. | [First-answer comparison](../PERFORMANCE.md#probing-the-first-answer) |
 | [No.DrawCursor.next_add, accounted, retry and outcome](DrawCursor.lean) | Global row fuel composes across pauses. A checker error keeps the exact pending cursor and a retry consumes no new slot choice. | [Rust cursor](../src/solver/ambient.rs) and [trace comparison](CursorCases.lean) |
