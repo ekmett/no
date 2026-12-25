@@ -184,6 +184,19 @@ This bounds acceptance **including the possibility of rejection**.
 It does not condition on finding a prime. The number of attempts reported
 by one lucky run cannot replace a prior query budget.
 
+[No.FreshDraw.candidates](formal/FreshDraw.lean) checks this accounting
+for the projection term of the sampled theorem below. It counts equally
+likely random tapes. At each fresh query fix a prepared, rejected record
+and assume each masked index occurs on at most a `1/2^124` fraction of
+the tapes still possible at that history. A trial charges every
+[certifiable](formal/Candidates.lean) modulus that is frequent for that
+record, even if the particular witness would fail. The mask and the
+distinct-modulus count give the local bound. For any event covered by
+these trials, Lean proves
+`2^124 · failing tapes ≤ Q · D · total tapes`, with the same caps Q and D
+on every branch. This ideal law concerns the next index before testing.
+It says nothing about the distribution conditioned on success.
+
 | Example | D | Upper bound for one root |
 | --- | ---: | ---: |
 | 112-bit multiply | 0 | 0 |
@@ -345,13 +358,32 @@ conditional on correct arithmetic and binding, authenticated oracles.
 ```
 
 Use the worst permitted q if accounting before field selection.
-The terms cover selection of a bad characteristic, an exceptional
-outside point, mixing, folding, and the final paths. The Lean results are
-deterministic cardinality and implication theorems. The probability
-composition and its application to the concrete hash transcript still
-need a formal reduction. A prover may retry at several different
-commitment boundaries. The single-interaction expression does not
-account for those retries or give an unconditional security level.
+[FreshDraw.lean](formal/FreshDraw.lean) proves local bounds for the
+remaining terms under conditional bounds on individual answers.
+
+- After excluding frequent characteristics, `outside` bounds eligible
+  heavy points for a fixed linked table by `(n−1)/d` if each point has
+  mass at most `1/d`. The expression above uses `d = q−1−5n`.
+- `weight` and `fold` bound one exceptional choice each, using the
+  current error radius and a column fixed before the draw. The displayed
+  sum uses fifteen weight draws and the fold budget for one transcript.
+- At an eligible point that is not heavy, `paths` bounds acceptance
+  with regular weights, clean folds and authenticated checks. Each
+  ordered sequence must have mass at most `1/m^512` at that history.
+
+`Account.mixed` adds local charges expressed over a common denominator.
+A history can split into branches with different later trials. Each
+branch inherits the same remaining budget. Removing the tapes already
+charged for an exception permits reuse of a response when that same
+exception is ruled out. Stopping early must leave no uncovered failure.
+
+Applying this rule to the verifier still requires a proof that its
+accepting false transcripts are covered by such a tree. In particular,
+justify prior fixation and binding of the record, table and layers,
+the conditional challenge laws after each history, and a budget that
+includes retries at every commitment boundary. The single-interaction
+expression excludes those retries. Neither SHAKE nor the concrete
+Fiat–Shamir transcript has been shown to supply these hypotheses.
 
 The [scalar certificate](formal/Scalar.lean) generalizes the logical
 conclusion to annotated expressions over addition, multiplication,

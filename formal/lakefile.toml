@@ -453,6 +453,7 @@ roots = [
   "Proth",
   "PrimeCheck",
   "Candidates",
+  "FreshDraw",
   "Signed",
   "SignedPlan",
   "SignedTerms",

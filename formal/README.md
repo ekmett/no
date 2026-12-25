@@ -6147,6 +6147,15 @@ The proof passes through the following steps.
    checks and ordered row coverage to obtain modular acceptance, then
    invokes the integer bound for a rejected record.
 
+[FreshDraw.lean](FreshDraw.lean) applies the distinct-characteristic
+bound to adaptive candidate queries. A list of equally likely tapes
+represents one history. `Account.split` partitions that list, `fresh`
+charges a local exception and `stop` requires all surviving tapes to be
+safe. `candidates` assumes a conditional mass bound for the masked
+index at each fresh draw. `Account.mixed` combines local bounds with
+different denominators. See the [stage hypotheses](../SOUNDNESS.md#composing-the-counts)
+for the remaining connection to the verifier.
+
 The default [residual trace](../PROOFS.md#standalone-fri-openings)
 applies this argument on the rows left after removing the first-use
 affine definitions. The exact omitted equations and the original bounds
@@ -7103,6 +7112,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Combined.query_bound](Combined.lean) | Without joint agreement, at most a 2⁻¹³⁴ fraction of query sequences pass under the regularity assumptions. | [Sampled paths](../proof/src/field/fri.rs) |
 | [No.Extraction.stable and outside_count](Extraction.lean) | Each outside challenge recovers the same nearby trace. A wrong prescribed trace allows fewer than n successful outside points. | [Outside checks](../proof/src/field/deep.rs) |
 | [No.SampledTrace.rejected, invalid and triangle](SampledTrace.lean) | Nested cardinality bounds for a decoded record, resolved program and specific puzzle. | [Counting argument](../SOUNDNESS.md#composing-the-counts) |
+| [No.FreshDraw.candidates and Account.mixed](FreshDraw.lean) | Conditional finite bounds for adaptive candidate queries and compositions of local charges on surviving tapes. | [Ideal sampling assumptions](../SOUNDNESS.md#composing-the-counts) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
 | [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |
