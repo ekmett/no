@@ -294,7 +294,9 @@ pub fn covers(k: &mut Kernel, name: &str, dirs: &[Direction]) -> Result<String, 
 // Export the unsplit problem. Each axis contains the entire input
 // constructor signature. The independent checker regenerates all tuples.
 enum Names {
-    Arena,
+    // Replaying an earlier binding as text or a graph can allocate
+    // different syntax nodes. Both paths install the same declarations.
+    Declaration,
     Indexed(HashMap<Id, usize>),
 }
 
@@ -314,7 +316,9 @@ fn encode(
         }
         Const => {
             let id = match names {
-                Names::Arena => t,
+                Names::Declaration => k
+                    .declaration_index(t)
+                    .ok_or("undeclared coverage constant")?,
                 Names::Indexed(ids) => {
                     let next = ids.len();
                     *ids.entry(t).or_insert(next)
@@ -366,7 +370,7 @@ fn line(
     vars: &mut HashMap<Id, usize>,
     out: &mut String,
 ) -> Result<(), String> {
-    row(k, tag, terms, vars, out, &mut Names::Arena, true)
+    row(k, tag, terms, vars, out, &mut Names::Declaration, true)
 }
 
 struct AxisSlots {
@@ -431,7 +435,7 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
     let mut e = Elab::new(k, &written, &[], None);
     let mut out = format!("NO-COVER-1 {} {}\n", m.axes.len(), m.rules.len());
     let goal = e.instance(m.family)?;
-    input_axes(&mut e, &m, &goal, &mut out, &mut Names::Arena)?;
+    input_axes(&mut e, &m, &goal, &mut out, &mut Names::Declaration)?;
     let Matrix { rules, inputs, .. } = m;
     for rule in rules {
         let mut t = e.instance(rule)?.result;

@@ -849,9 +849,11 @@ impl Kernel {
     pub fn node(&self, id: Id) -> Node {
         self.nodes[id]
     }
+    pub(crate) fn declaration_index(&self, id: Id) -> Option<usize> {
+        self.decls.binary_search_by_key(&id, |d| d.id).ok()
+    }
     fn find_decl(&self, id: Id) -> Option<&Declaration> {
-        let pos = self.decls.binary_search_by_key(&id, |d| d.id).ok()?;
-        Some(&self.decls[pos])
+        Some(&self.decls[self.declaration_index(id)?])
     }
     fn decl(&self, id: Id) -> &Declaration {
         self.find_decl(id).expect("missing LF declaration")

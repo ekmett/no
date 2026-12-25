@@ -4,18 +4,34 @@ use crate::{elab, lf, lf_parse};
 
 const RULE_TREE: &str = "--rule-tree";
 const VERIFY_RULE_TREE: &str = "--verify-rule-tree";
-const VERIFY_SCHEDULE: &str = "--verify-schedule";
 const VERIFY: &str = "--verify-proof";
 const COMPILE: &str = "--compile-proof";
 const EVENTS: &str = "--events";
 const VERIFY_EVENTS: &str = "--verify-events";
-pub const USAGE: &str = "((--verify-proof | --compile-proof | --events | --verify-events ROWS) CERTIFICATE | --rule-tree FAMILY | --verify-rule-tree FAMILY PLAN | --verify-schedule FAMILY PLAN [--evidence CERTIFICATE]) [--steps N] FILE";
+pub const USAGE: &str = "((--verify-proof | --compile-proof | --events | --verify-events ROWS) CERTIFICATE | --rule-tree FAMILY | --verify-rule-tree FAMILY PLAN | (--verify-schedule | --verify-coverage | --verify-output-coverage) FAMILY PLAN [--evidence CERTIFICATE]) [--steps N] FILE";
+
+enum Projection {
+    Schedule,
+    Inputs,
+    Outputs,
+}
+
+impl Projection {
+    fn parse(flag: &str) -> Option<Self> {
+        match flag {
+            "--verify-schedule" => Some(Self::Schedule),
+            "--verify-coverage" => Some(Self::Inputs),
+            "--verify-output-coverage" => Some(Self::Outputs),
+            _ => None,
+        }
+    }
+}
 
 pub fn selects(arg: &str) -> bool {
     matches!(
         arg,
-        RULE_TREE | VERIFY_RULE_TREE | VERIFY_SCHEDULE | VERIFY | COMPILE | EVENTS | VERIFY_EVENTS
-    )
+        RULE_TREE | VERIFY_RULE_TREE | VERIFY | COMPILE | EVENTS | VERIFY_EVENTS
+    ) || Projection::parse(arg).is_some()
 }
 
 enum Action<'a> {
@@ -25,7 +41,8 @@ enum Action<'a> {
         rows: Option<&'a str>,
         proof: &'a str,
     },
-    Schedule {
+    Projection {
+        kind: Projection,
         family: &'a str,
         plan: &'a str,
     },
@@ -60,15 +77,15 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                         rows: (flag == VERIFY_EVENTS).then(&mut next).transpose()?,
                         proof: next()?,
                     },
-                    VERIFY_SCHEDULE => Action::Schedule {
-                        family: next()?,
-                        plan: next()?,
-                    },
                     RULE_TREE | VERIFY_RULE_TREE => Action::RuleTree {
                         family: next()?,
                         plan: (flag == VERIFY_RULE_TREE).then(next).transpose()?,
                     },
-                    _ => return Err(USAGE.into()),
+                    _ => Action::Projection {
+                        kind: Projection::parse(flag).ok_or(USAGE)?,
+                        family: next()?,
+                        plan: next()?,
+                    },
                 });
             }
             "--evidence" if evidence.is_none() => evidence = Some(next()?),
@@ -82,7 +99,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let (Some(path), Some(action)) = (source, action) else {
         return Err(USAGE.into());
     };
-    if evidence.is_some() && !matches!(action, Action::Schedule { .. }) {
+    if evidence.is_some() && !matches!(action, Action::Projection { .. }) {
         return Err(USAGE.into());
     }
     let raw = std::fs::read_to_string(path).map_err(|_| format!("cannot read {}", path))?;
@@ -114,13 +131,22 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 budget,
             )?
         }
-        Action::Schedule { family, plan } => {
+        Action::Projection { kind, family, plan } => {
             let text = evidence.map(proof_text).transpose()?;
             let (input, mut k) = modules.checked(budget)?.projection(&raw, text.as_deref())?;
             let relation = input.resolved(family.to_owned())?;
-            let schedule = elab::coverage::schedule(&mut k, &relation)?;
-            verify_projection(plan, &schedule, "schedule")?;
-            "verified schedule projection\n".into()
+            let (label, expected) = match kind {
+                Projection::Schedule => ("schedule", elab::coverage::schedule(&mut k, &relation)?),
+                Projection::Inputs => {
+                    ("input coverage", elab::coverage::export(&mut k, &relation)?)
+                }
+                Projection::Outputs => (
+                    "output coverage",
+                    elab::coverage::outputs(&mut k, &relation)?,
+                ),
+            };
+            verify_projection(plan, &expected, label)?;
+            format!("verified {label} projection\n")
         }
         Action::RuleTree { family, plan } => {
             let mut k = lf::Kernel::new(budget);

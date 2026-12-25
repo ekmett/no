@@ -408,6 +408,99 @@ def local_result(original, demand):
     run(no, source, reject=True)
 
 
+def matrix_binding():
+    # Two identically spelled relations over separate imported signatures.
+    # Only the first uses the transitive dependency.
+    colors = root / "Colors.no"
+    palette = "tone : type. clear : tone. shade : nat -> tone. s : tone -> tone."
+    rules = """r : tone -> tone -> type. %mode r +M -V.
+        base : r X X. step : r X Y -> r (s X) Y.
+        %worlds () (r _ _). %freeze r tone."""
+    (root / "Paint.no").write_text("%import Colors. %open Colors. " + rules)
+    (root / "Ink.no").write_text(palette + rules)
+    entry = "%import Paint. %import Ink."
+    family = "Paint::r"
+    for mode in ("coverage", "output-coverage"):
+        export, verify = "--" + mode, "--verify-" + mode
+        source.write_text(entry)
+        colors.write_text(palette)
+        original = run(no, export, family, source)
+        plan.write_text(original)
+        run(lean, export, plan)
+        args = (verify, family, plan)
+        for tool in {no, checker}:
+            run(tool, source, *args)
+            run(tool, *args, "--steps", "0", source, reject=True)
+            run(tool, *args, "--verify-schedule", family, plan, source, reject=True)
+            run(tool, export, family, *args, source, reject=True)
+            run(tool, *args, "--evidence", plan, source, reject=True)
+            run(tool, verify, "Ink::r", plan, source, reject=True)
+            run(tool, verify, "r", plan, source, reject=True)
+
+        # A smaller problem still passes Lean. It is the wrong problem.
+        if mode == "coverage":
+            choice = next(s for s in original.splitlines() if s.startswith("choice "))
+            pruned = replace(original, "axis 3 ", "axis 2 ")
+            plan.write_text(replace(pruned, choice + "\n", ""))
+        else:
+            plan.write_text("NO-OUTPUT-1 0\n")
+        run(lean, export, plan)
+        run(checker, *args, source, reject=True)
+        plan.write_text(original + "\n")
+        run(checker, *args, source, reject=True)
+        plan.write_text(original)
+
+        # Labels and a field's unprojected sort can change while the
+        # syntactic choices stay identical. Arity and membership matter.
+        for changed, same in [
+            (replace(palette, "clear", "plain"), True),
+            (replace(palette, "nat", "int"), True),
+            (replace(palette, "nat", "nat -> nat"), False),
+            (replace(palette, "clear : tone.", ""), False),
+            (palette + " extra : tone.", False),
+        ]:
+            colors.write_text(changed)
+            assert (run(no, export, family, source) == original) == same
+            run(checker, *args, source, reject=not same)
+
+        # The format also omits the relation name. A renamed signature
+        # with the same constructor positions has the same problem.
+        source.write_text(palette + rules.replace("r ", "renamed "))
+        run(checker, verify, "renamed", plan, source)
+
+        # Regeneration can succeed for a problem whose coverage fails.
+        bad = (replace(rules, "base : r X X.", "") if mode == "coverage" else
+               replace(rules, "step : r X Y -> r (s X) Y.", "step : r X X -> r (s X) X."))
+        source.write_text(palette + bad)
+        plan.write_text(run(no, export, "r", source))
+        run(checker, verify, "r", plan, source)
+        run(lean, export, plan, reject=True)
+
+        # Text and graph replay may allocate different syntax for an
+        # earlier binding. Later constructor identities must agree.
+        source.write_text("a : type. %synth ident : a -o a. " + palette + rules)
+        plan.write_text(run(no, export, "r", source))
+        proof = root / "identity"
+        for flag in ("--proof", "--proof-graph"):
+            proof.write_text(run(no, flag, source))
+            run(checker, verify, "r", plan, "--evidence", proof, source)
+
+        # Freezing signed comparison declarations omits primitive decide.
+        for op in ("int_lt", "int_ne"):
+            prefix = f"lo : int. hi : int. witness : {op} lo hi. %check decide : {op} 0 1."
+            if mode == "coverage":
+                claim = f"r : {op} lo hi -> type. %mode r +X. base : r witness. %worlds () (r _)."
+            else:
+                claim = f"""tone : type. clear : tone. s : tone -> tone.
+                    r : tone -> {op} lo hi -> type. %mode r +X -Y.
+                    base : r clear witness. step : r X Y -> r (s X) Y.
+                    %worlds () (r _ _). %freeze tone."""
+            source.write_text(prefix + claim + f"%freeze {op} r.")
+            for tool, flags in [(no, (export, "r")), (checker, (verify, "r", plan))]:
+                assert "cannot enumerate built-in arithmetic evidence" in run(
+                    tool, *flags, source, reject=True)
+
+
 def source_binding():
     # A source projection commits to the caller's family and lexical roles.
     ack = examples / "ackermann.no"
@@ -435,27 +528,29 @@ def source_binding():
     # Replay every supplied obligation, including the final query, before
     # accepting a plan whose declaration prefix is unchanged.
     stlc = examples / "stlc.no"
-    plan.write_text(run(no, "--schedule", "pres", stlc))
     proof, dag = root / "evidence", root / "evidence.dag"
     proof.write_text(run(no, "--proof", stlc))
     dag.write_text(run(checker, "--compile-proof", proof, stlc))
-    args = ("--verify-schedule", "pres", plan)
-    run(checker, *args, stlc, reject=True)
     source.write_text(replace(stlc.read_text(), "%query pres input (lit 42) base result typed _.",
                               "%query pres (lit 42) (lit 42) base evLit ofLit _."))
-    assert plan.read_text() == run(no, "--schedule", "pres", source)
-    for cert in (proof, dag):
-        run(checker, *args, "--evidence", cert, stlc)
-        run(checker, "--evidence", cert, *args, source, reject=True)
-    run(checker, *args, "--evidence", proof, "--evidence", dag, stlc, reject=True)
+    for mode in ("coverage", "output-coverage", "schedule"):
+        plan.write_text(run(no, "--" + mode, "pres", stlc))
+        args = ("--verify-" + mode, "pres", plan)
+        run(checker, *args, stlc, reject=True)
+        assert plan.read_text() == run(no, "--" + mode, "pres", source)
+        for cert in (proof, dag):
+            run(checker, *args, "--evidence", cert, stlc)
+            run(checker, "--evidence", cert, *args, source, reject=True)
+        run(checker, *args, "--evidence", proof, "--evidence", dag, stlc, reject=True)
     run(checker, "--verify-proof", proof, "--evidence", dag, stlc, reject=True)
 
-    # The closure and grades are part of the projected statement.
+    # The closure and grades are part of the projected schedule.
+    plan.write_text(run(no, "--schedule", "pres", stlc))
     raw = stlc.read_text().split("%synth")[0]
     source.write_text(raw.replace("%worlds () (eval", "%worlds (bind) (eval")
                       .replace("%covers pres +E +D -Result.", ""))
     assert run(no, "--schedule", "pres", source) != plan.read_text()
-    run(checker, *args, source, reject=True)
+    run(checker, "--verify-schedule", "pres", plan, source, reject=True)
 
     # Same constructors, same arities and same input/output sorts. The
     # two relations differ only in their declaration identities.
@@ -1215,6 +1310,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ordered_open()
     typed_blocks()
     source_binding()
+    matrix_binding()
     for name in ("stlc", "linear-stlc"):
         example = examples / (name + ".no")
         original = example.read_text()

@@ -472,14 +472,27 @@ assumes canonical constructor-headed evidence. The first-order
 refining equations and fitting a clause to a case. It also proves the
 STLC head matrix exhaustive in the reference model.
 
-To check the projected problem independently, run
+A supplied matrix needs two checks. Give `no-check` your own LF
+source and imports. It checks the declarations, resolves the requested
+family and compares the regenerated projection byte for byte with the
+matrix. Then `no-lean` checks coverage of that same matrix.
 
 ```sh
 (cd formal && lake build no-lean)
 d=$(mktemp -d)
-target/release/no --coverage pres examples/stlc.no > "$d/input.cases"
+p=examples/stlc.no
+target/release/no --coverage pres "$p" > "$d/input.cases"
+target/release/no --proof "$p" > "$d/proof"
+target/release/no-check --verify-coverage pres "$d/input.cases" --evidence "$d/proof" "$p"
 formal/.lake/build/bin/no-lean --coverage "$d/input.cases"
 ```
+
+Both `no-check` and `no` support `--verify-coverage` and
+`--verify-output-coverage` without discovery. Generated bindings
+such as the `%synth` definitions in [stlc.no](examples/stlc.no) require
+`--evidence`. If supplied, the text or explicit LF graph must replay
+every binding and query. A query alone needs no evidence to regenerate
+the projection.
 
 `NO-COVER-1` records the unsplit inputs, the full constructor choices
 per explicit input, and the rule patterns. Variables in different
@@ -493,11 +506,18 @@ the proposal algorithm finds a certificate whenever one exists.
 The executable limits the product to 4,096 tuples across 16 axes and
 bounds refinement and expansion. Exceeding a bound cannot prove coverage.
 
-The matrix is a statement supplied by the verifier. Regenerate it
-from the intended source. A different constructor list changes the
-statement. The Rust projection of LF declarations, the reader of
-the text format, and adequacy of the constructor fragment remain
-outside this theorem.
+A [pruned matrix](tests/schedule.py) can pass Lean and fail source
+comparison. A faithful projection of an incomplete relation can pass
+comparison and fail Lean. The Lean theorem assumes the decoded matrix.
+The Rust projection, text reader and adequacy of the constructor
+fragment remain outside that theorem.
+
+Standalone input and output matrices now number constants by declaration
+order so text and graph replay agree. **Regenerate older matrices for
+exact comparison.** Success establishes equality of projected problems.
+Adding a constructor to an axis or changing its arity changes the
+choices. Renaming the relation or a constructor, or changing the type
+of an unindexed field, can leave the matrix unchanged.
 
 A matching input head says nothing about the success of its premises.
 For instance, an intentionally looping rule may cover an input and
@@ -510,7 +530,10 @@ Check the recursive result patterns independently.
 
 ```sh
 d=$(mktemp -d)
-target/release/no --output-coverage pres examples/stlc.no > "$d/output.cases"
+p=examples/stlc.no
+target/release/no --output-coverage pres "$p" > "$d/output.cases"
+target/release/no --proof-graph "$p" > "$d/graph"
+target/release/no-check --verify-output-coverage pres "$d/output.cases" --evidence "$d/graph" "$p"
 formal/.lake/build/bin/no-lean --output-coverage "$d/output.cases"
 ```
 
