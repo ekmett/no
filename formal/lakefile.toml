@@ -469,6 +469,7 @@ roots = [
   "PooledClaim",
   "ClaimKey",
   "ClaimVisit",
+  "ClaimElab",
   "Merkle",
   "MerkleBatch",
   "PaddingMask",

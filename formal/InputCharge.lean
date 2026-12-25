@@ -273,8 +273,32 @@ def openWords (d : Application) (text : String) : Option (List Literal × List S
   let (shown,some (")" :: "." :: tail)) := prefixWords true d.arity body | failure
   return (shown,tail)
 
-theorem openWords_size {d text xs tail} (ok : openWords d text = some (xs,tail)) :
-    xs.length = d.arity := by
+private theorem minus {tokens x tail} (ok : takeWord true tokens = some (x,tail)) :
+    x.minus = true ↔ x.value < 0 := by
+  unfold takeWord at ok
+  split at ok <;> split at ok <;> try contradiction
+  all_goals
+    split at ok <;> try contradiction
+    dsimp only at ok
+    split at ok <;> try contradiction
+    cases ok
+    simp [Literal.value] at *
+    split <;> simp_all <;> omega
+
+private theorem prefix_sign (n tokens) :
+    ∀ x ∈ (prefixWords true n tokens).1, x.minus = true ↔ x.value < 0 := by
+  induction n generalizing tokens with
+  | zero => simp [prefixWords]
+  | succ n ih =>
+    rw [prefixWords]
+    cases hit : takeWord true tokens with
+    | none => simp
+    | some p =>
+      obtain ⟨x,tail⟩ := p
+      exact List.forall_mem_cons.mpr ⟨minus hit,ih tail⟩
+
+theorem openWords_valid {d text xs tail} (ok : openWords d text = some (xs,tail)) :
+    xs.length = d.arity ∧ ∀ x ∈ xs, x.minus = true ↔ x.value < 0 := by
   unfold openWords at ok
   split at ok <;> try contradiction
   next family body _ =>
@@ -285,9 +309,14 @@ theorem openWords_size {d text xs tail} (ok : openWords d text = some (xs,tail))
         cases ok
         have bound := prefix_bound true d.arity body
         rw [found] at bound
-        exact bound.2 rfl
+        have signs := prefix_sign d.arity body
+        rw [found] at signs
+        exact ⟨bound.2 rfl,signs⟩
     · simp [same,guard] at ok
       contradiction
+
+theorem openWords_size {d text xs tail} (ok : openWords d text = some (xs,tail)) :
+    xs.length = d.arity := (openWords_valid ok).1
 
 theorem scan_size {n tokens xs labels} (ok : scan n tokens = some (xs,labels)) : xs.size = n := by
   have bound := input_bound n tokens

@@ -8,6 +8,15 @@ open SignedText WordPool ClaimBindings LiteralSpine AnswerPhases
 
 def natural (d : Application) (i : Nat) := d.family.sorts[i]?.getD false
 
+theorem family_domains (d : Application) : (List.range d.arity).map (natural d) = d.family.sorts.toList := by
+  apply List.ext_getElem?
+  intro i
+  by_cases inside : i < d.arity
+  · have lt : i < d.family.sorts.size := inside
+    simp [List.getElem?_range inside,natural,lt]
+  · have out : d.family.sorts.size ≤ i := Nat.le_of_not_gt inside
+    simp [Application.arity,out]
+
 def atSlot (pool : Pool) (d : Application) (ws : Array Word) (i : Nat) :
     Option Head := do
   let w ← ws[i]?
@@ -124,13 +133,8 @@ theorem collect_ok (parsed : Application.parse source all = some d)
     · exact fun c m => ok c (List.mem_reverse.mp m)
     · rw [List.map_reverse,tags,← List.map_reverse]
       simp only [is,List.reverse_reverse]
-      apply List.ext_getElem?
-      intro i
-      by_cases inside : i < d.arity
-      · have lt : i < d.family.sorts.size := inside
-        simp [List.getElem?_range inside,natural,Array.getElem?_eq_getElem lt]
-      · have le : d.family.sorts.size ≤ i := Nat.le_of_not_gt inside
-        simp [Application.arity,le]
+      rw [← family_domains,List.map_map]
+      rfl
     · rw [List.map_reverse,values]
       exact key_value parsed valid
     · intro fuel

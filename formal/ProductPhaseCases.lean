@@ -1,10 +1,9 @@
 import QuadraticAdmission
-import ClaimVisit
+import ClaimElab
 
 /- Generate the checked rows and their local probe schedule. The Rust
    comparison measures the full reader on these exact certificates.
-   Claim elaboration, proof elaboration and proof checking remain
-   external to the measured model. -/
+   Proof elaboration and proof checking are measured by Rust alone. -/
 open No SignedText QuadraticProduct
 open ReplayTrace (Phase)
 
@@ -17,13 +16,14 @@ private def position (d : Application) (c : Deck) (row : Array Int) : Option Nat
   guard (issue d c i == some row)
   return i
 
-private def run (source : String) : IO Unit := do
+private def run (ambient : Bool) (source : String) : IO Unit := do
   let some p := problem "16" source | throw (IO.userError "expected a signed application")
   let d := p.call
   let some c := generate d | throw (IO.userError "could not separate polynomial components")
   let ks := order d
   let n := Rectangle.width (axes d c)
-  let shape := ClaimVisit.shape d ⟨0,1,2,3⟩ ⟨[],[],[],[],fun _ _ _ => []⟩
+  let el := ClaimElab.shape d ⟨0,1⟩ ambient ⟨[],[],[],[],fun _ _ _ => []⟩
+  let shape := ClaimVisit.shape d ⟨0,1,2,3⟩ el
   let some b := AnswerPhases.compile d shape | throw (IO.userError "unsupported reader")
   IO.println (numbers [n,ks.length])
   let mut profiles := #[]
@@ -48,7 +48,7 @@ private def run (source : String) : IO Unit := do
     IO.println (numbers [i,prior,count .parse,count .key])
     IO.println (String.intercalate " " (k.map DecimalText.signed))
     IO.println (numbers visits)
-    for stage in [Phase.claimCheck,.matching] do
+    for stage in [Phase.claimElab,.claimCheck,.matching] do
       IO.println (numbers (ticks.filterMap fun (phase,label) =>
         if phase = stage then some label else none))
     IO.println (numbers indices)
@@ -59,5 +59,8 @@ private def run (source : String) : IO Unit := do
     IO.println (numbers ranks)
 
 def main : IO Unit := do
-  for source in (← (← IO.getStdin).readToEnd).trim.splitOn "\n" do
-    run source
+  for line in (← (← IO.getStdin).readToEnd).trim.splitOn "\n" do
+    match line.splitOn "\t" with
+    | ["true",source] => run true source
+    | ["false",source] => run false source
+    | _ => throw (IO.userError "expected elaboration mode and source")

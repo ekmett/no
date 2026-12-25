@@ -133,15 +133,7 @@ theorem traced (parsed : Application.parse source all = some d)
       run m d.family.sorts.toList xs = some events ∧
       trace (sites (shape d m base)) (code d) vs = events.map (.claimCheck,·) := by
   obtain ⟨xs,hits,sorts,paid⟩ := checked parsed valid live row m base (List.range d.arity) (by simp)
-  have domains : (List.range d.arity).map (natural d) = d.family.sorts.toList := by
-    apply List.ext_getElem?
-    intro i
-    by_cases inside : i < d.arity
-    · have lt : i < d.family.sorts.size := inside
-      simp [List.getElem?_range inside,natural,lt]
-    · have out : d.family.sorts.size ≤ i := Nat.le_of_not_gt inside
-      simp [Application.arity,out]
-  rw [domains] at sorts
+  rw [family_domains] at sorts
   have size := congrArg List.length sorts
   simp only [List.length_map,List.length_reverse,Array.length_toList] at size
   refine ⟨xs,enter m d.arity ++ xs.reverse.flatMap (argument m),hits,?_,?_,?_⟩

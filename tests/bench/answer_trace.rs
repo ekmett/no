@@ -584,8 +584,7 @@ fn pooled_calculation() {
 }
 
 // Lean supplies the actual certificates, observations and local rank
-// offsets. All costs for elaboration and proof checking come from the
-// Rust reader. The comparison does not assign costs to syntax.
+// offsets. The proof phases are still measured only by Rust.
 #[test]
 #[ignore = "compare measured LF trials with the checked product schedule"]
 fn product_phases() -> std::io::Result<()> {
@@ -607,6 +606,9 @@ fn product_phases() -> std::io::Result<()> {
         // Matching the explicit cast on Y first removes that wrapper.
         "p : int -> int -> nat -> int -> type = x a y b =>
         lt -2 x & lt x 2 & lt y 3. %query p X X Y (of_nat Y).",
+        // The same natural telescope with and without signed elaboration.
+        "p : nat -> nat -> type = x y => lt x 2 & lt y 2. %query p _ _.",
+        "p : nat -> nat -> type = x y => lt (of_nat x) 2 & lt y 2. %query p _ _.",
     ]
     .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "));
     let mut child = Command::new("lake")
@@ -622,19 +624,25 @@ fn product_phases() -> std::io::Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    writeln!(child.stdin.take().unwrap(), "{}", sources.join("\n"))?;
+    let trials = sources.each_ref().map(|source| query(source));
+    let mut input = child.stdin.take().unwrap();
+    for ((k, _), source) in trials.iter().zip(sources) {
+        let active = k.has_implicits || k.signed;
+        writeln!(input, "{active}\t{source}")?;
+    }
+    drop(input);
     let reply = child.wait_with_output()?;
     assert!(reply.status.success());
     let text = String::from_utf8(reply.stdout).unwrap();
     let mut lines = text.lines();
-    for source in &sources {
-        verify_product(source, &mut lines);
+    for state in trials {
+        verify_product(state, &mut lines);
     }
     assert!(lines.next().is_none());
     Ok(())
 }
 
-fn verify_product(source: &str, lines: &mut std::str::Lines<'_>) {
+fn verify_product(mut state: (Kernel, Query), lines: &mut std::str::Lines<'_>) {
     fn indices(lines: &mut std::str::Lines<'_>) -> Vec<usize> {
         lines
             .next()
@@ -655,7 +663,6 @@ fn verify_product(source: &str, lines: &mut std::str::Lines<'_>) {
         single: Vec<usize>,
         claim: String,
     }
-    let mut state = query(source);
     let [count, axes]: [usize; 2] = indices(lines).try_into().unwrap();
     assert!(count > 0 && axes > 1);
     let mut rows: Vec<Row> = Vec::new();
@@ -664,7 +671,7 @@ fn verify_product(source: &str, lines: &mut std::str::Lines<'_>) {
         assert_eq!(rank, i);
         let shown = lines.next().unwrap();
         let visits = indices(lines);
-        let phases = [ClaimCheck, Match].map(|phase| (phase, indices(lines)));
+        let phases = [ClaimElab, ClaimCheck, Match].map(|phase| (phase, indices(lines)));
         let single = indices(lines);
         assert_eq!(single.len(), axes);
         assert_eq!(single.iter().sum::<usize>(), rank);

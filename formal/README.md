@@ -2127,6 +2127,19 @@ visible slot. `paid` identifies the exact part of that trace charged
 within any prefix of a trial. This uses the fixed primitive domains
 and closed codomains of the signed family parser.
 
+[ClaimElab.lean](ClaimElab.lean) starts with the actual claim words.
+The visible lexer rejects `-0`, so a minus sign identifies a negative
+cell even after pooling. At an integer domain a nonnegative token
+acquires a cast. Both signs require inspection of the argument type.
+A declared integer enables elaboration. For natural-only declarations
+the kernel mode matters, since an earlier use of signed arithmetic
+or implicit arguments can enable the same work.
+
+`issued` combines word allocation, elaboration and checking of the same
+stack. It derives every visit before the first input digit for this
+closed fragment, assuming the stated primitive registrations, a live
+numeral cache with space for the visible words, and the ambient mode.
+
 [ProbeOpening.lean](ProbeOpening.lean) builds the canonical compact
 file for the exact witness returned by a private probe. A later hit
 at a saved cursor agrees with a fresh search using both allowances.
@@ -3248,8 +3261,7 @@ a nonnegative numeral. The raw input list accepts either spelling.
 `serialized` proves agreement with replay of the generated row.
 `readback` ties every accepted text to its exact affine preimage.
 
-Claim and proof elaboration and proof checking still use supplied
-visits. Proving their agreement with Rust and extending the fixed
+Proof elaboration and proof checking still use supplied visits. Proving their agreement with Rust and extending the fixed
 shape to arbitrary proof terms remain open.
 
 #### Combining independent replay costs
@@ -3320,10 +3332,11 @@ certificate on several small interleaved products. Lean supplies the
 rank, public values, input visits, local offsets, and the sign and
 decimal profiles. The [Rust test](../tests/bench/answer_trace.rs)
 checks the actual isolated reader through key extraction. In addition
-to parser, input and key work, it compares each ordered claim-check
-and matching trace up to renaming the tick sites. It exercises every
-prefix of those traces, including a signed alias alongside a repeated
-natural under an explicit cast. Equal profiles must give the same
+to parser, input and key work, it compares the ordered visits of claim
+elaboration, claim checking and matching up to renaming the tick sites.
+It exercises every prefix of those traces, including both elaboration
+modes for the same natural telescope and signed aliases alongside a
+repeated natural under an explicit cast. Equal profiles must give the same
 ordered visits within each phase.
 
 For each joint row the test compares the multiplicity of every
@@ -4101,6 +4114,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Arithmetic.comparison_eq](IntegerCompare.lean) and [No.FamilyDecision.all_ok](FamilyDecision.lean) | The full conjunction agrees with the family predicates on the displayed tuple under checked operand sorts. | [Closed decision](../src/core/lf.rs) |
 | [No.LiteralSpine.visited](LiteralSpine.lean) and [No.ClaimKey.published](ClaimKey.lean) | Right-to-left weak-head visits preserve the typed public key and withhold it on exhaustion. | [Key extraction](../src/decoder/answers.rs) and [partial visits](../tests/bench/answer_trace.rs) |
 | [No.ClaimVisit.traced and paid](ClaimVisit.lean) | A checked family application gives the same ordered visits as its scoped claim program at every fuel cut. | [Measured claim checks](../tests/bench/answer_trace.rs) |
+| [No.ClaimElab.issued](ClaimElab.lean) | The opened claim and its family domains determine the checked application and its charge through the input boundary. | [Elaboration](../src/core/elab.rs) and [phase costs](../tests/bench/answer_trace.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |
