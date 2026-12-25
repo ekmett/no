@@ -215,22 +215,39 @@ fn symbols(k: &Kernel, ids: HashMap<Id, usize>) -> Result<String, String> {
     Ok(labels.join(" "))
 }
 
-// A fixed first-order block can use the same table as the object
-// constructors. A local sort can be wholly absent from the rule heads.
-// Parameterized and higher-order worlds keep their original projection.
+// Block domains can mention indexed sorts and constructors that occur
+// nowhere in the rules. Include the sorts of those constructors too.
+// Keep the existing smaller projection outside the first-order grammar.
 fn open_signature(k: &Kernel, relation: Id, families: &BTreeSet<Id>) -> Option<BTreeSet<Id>> {
     let blocks = k.schedule_blocks(relation, &[]).ok()?;
     let mut roots = families.clone();
-    for (_, parameters, mut ty) in blocks {
-        if parameters != 0 {
-            return None;
-        }
+    let mut terms = Vec::new();
+    for (_, _, mut ty) in blocks {
         while let Pi(_, domain, body, _) = k.node(ty) {
-            if !matches!(k.node(domain), Const) || k.constant_type(domain) != TYPE {
-                return None;
-            }
-            roots.insert(domain);
+            roots.insert(k.rigid_head(domain)?);
+            terms.push(domain);
             ty = body;
+        }
+    }
+    let mut seen = HashSet::new();
+    while let Some(t) = terms.pop() {
+        if !seen.insert(t) {
+            continue;
+        }
+        match k.node(t) {
+            Var(_) => (),
+            App(f, x) => {
+                terms.push(f);
+                terms.push(x);
+            }
+            Const if t != relation => {
+                let mut ty = k.constant_type(t);
+                while let Pi(_, _, body, _) = k.node(ty) {
+                    ty = body;
+                }
+                roots.insert(if ty == TYPE { t } else { k.rigid_head(ty)? });
+            }
+            _ => return None,
         }
     }
     k.frozen_closure(&roots)

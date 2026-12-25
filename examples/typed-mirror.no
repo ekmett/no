@@ -1,0 +1,34 @@
+# A leaf stores a typing derivation. Its object and type are implicit.
+tp : type.
+base : tp.
+arr : tp -> tp -> tp.
+tm : type.
+lit : tm.
+of : tm -> tp -> type.
+typed : of lit base.
+
+tree : type.
+leaf : {0 x : tm} -> {0 a : tp} -> of x a -o tree.
+node : tree -o tree -o tree.
+
+mirror : tree -> tree -> type.
+%mode mirror +X -Y.
+mirLeaf : {0 x : tm} -> {0 a : tp} -> {0 h : of x a} -> mirror (leaf h) (leaf h).
+mirNode : {0 a b c d : tree} -> mirror a c -> mirror b d ->
+  mirror (node a b) (node d c).
+
+# The type parameter may refer to an older hypothesis. The two copies
+# of A in a shared block must resolve to the same type.
+%block ambient : block {0 a : tp}.
+%block bind : some {A : tp} block {0 x : tm} {1 h : of x A}.
+%block shared : some {A : tp} block {0 x : tm} {w h : of x (arr A A)}.
+%worlds (bind | shared | ambient) (tp) (tm) (of _ _) (tree) (mirror _ _).
+%terminates X (mirror X _).
+%freeze tp tm of tree mirror.
+
+# The relation uses both payloads in erased positions. Using the two
+# trees themselves as live values requires one read of each derivation.
+witness : pi (0 x : tm) (0 d : of x base) (0 y : tm) (0 e : of y (arr base base)).
+  mirror (node (leaf d) (leaf e)) (node (leaf e) (leaf d)) =
+  x d y e => mirNode {(leaf d)} {(leaf e)} {(leaf d)} {(leaf e)}
+    (mirLeaf {x} {base} {d}) (mirLeaf {y} {arr base base} {e}).

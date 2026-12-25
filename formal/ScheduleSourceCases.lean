@@ -65,7 +65,7 @@ private def resourceCase (tag : String) (metadata headers : List String)
   let some r := p.clauses.find? (·.name == "mirNode") | return false
   let s := assignment [mark 0 1,leaf 3,mark 0 1,leaf 3]
   unless decide (request s r.inputs = [a] ∧ act s r.result = b) do return false
-  unless Data.Live.admits ctx p && Data.Live.typed d ctx p.family a b &&
+  unless Data.Live.admits d ctx p && Data.Live.typed d ctx p.family a b &&
       !Data.Live.typed d ctx p.family (mark 5 1) b &&
       live a == live b && (run [false,true,true] a).isNone &&
       live (mark 1 1) == some [1,0] && (live (mark 1 0)).isNone &&
@@ -78,6 +78,48 @@ private def resourceCase (tag : String) (metadata headers : List String)
   | "erased" => return live a == some [1,0] && run [true,false,true] a == some [0]
   | _ => return false
 
+private def bindingCase (tag : String) (metadata headers : List String)
+    (graph plan : String) : Bool := Id.run do
+  let some d := Data.declarationsAt plan | return false
+  let [p] := d.group.members | return false
+  let some bind := p.world.find? (·.name == "bind") | return false
+  let checked := Data.Live.check metadata headers graph plan
+  if tag == "stale-block" then return checked.isNone
+  if tag == "unknown" then
+    return checked.isNone && !Data.Live.supported d bind
+  unless checked.isSome && (Data.check plan).isNone do return false
+  let symbol := Ground.symbol d.names
+  let tp := symbol "tp"
+  let tm := symbol "tm"
+  let base := symbol "base"
+  let arr := fun a b => P.app (.app (symbol "arr") a) b
+  let fn := arr base base
+  let typing := fun i a => P.app (.app (symbol "of") (.var i)) a
+  let leaf := fun i a => P.app (.app (.app (symbol "leaf") (.var (i+1))) a) (.var i)
+  let node := fun x y => P.app (.app (symbol "node") x) y
+  let pair := node (leaf 0 base) (leaf 2 fn)
+  let swapped := node (leaf 2 fn) (leaf 0 base)
+  let ctx : Data.Live.Context := [(.one,typing 1 base),(.zero,tm),
+    (.one,typing 3 fn),(.zero,tm),(.one,typing 5 base),(.zero,tm)]
+  let admits := fun xs => Data.Live.admits d xs p
+  if tag == "bind-reusable" then return !admits ctx
+  unless admits ctx && Data.Live.typed d ctx "mirror" pair swapped &&
+      Data.Live.specialize d ctx 2 bind == some [fn] &&
+      Data.Live.specialize d ctx 4 bind == some [base] &&
+      !Data.Live.typed d ctx "mirror" (leaf 2 base) swapped do return false
+  -- A repeated parameter must match throughout the type pattern.
+  unless admits [(.many,typing 1 fn),(.zero,tm)] &&
+      !admits [(.many,typing 1 (arr base fn)),(.zero,tm)] do return false
+  -- The same well-typed parameter may refer to an older type but
+  -- cannot use one introduced by a later block in the context.
+  let before : Data.Live.Context := [(.one,typing 1 (.var 2)),(.zero,tm),(.zero,tp)]
+  let after : Data.Live.Context := [(.zero,tp),(.one,typing 2 (.var 0)),(.zero,tm)]
+  unless admits before && Data.Live.specialize d before 1 bind == some [.var 2] &&
+      Data.has d.sig (Data.Live.env after) (.var 0) tp && !admits after &&
+      (Data.Live.specialize d after 0 bind).isNone do return false
+  let live := Data.Live.execute d ctx [true,true,true]
+  return live pair == live swapped && live pair == (if tag == "bind" then some [1] else none)
+
 def main (args : List String) : IO Unit := do
   let data ← (← IO.getStdin).readToEnd
   let entries := data.trim.splitOn "\n\n"
@@ -88,10 +130,12 @@ def main (args : List String) : IO Unit := do
     let expect :: header := entries[n*i]!.splitOn "\n" | throw (IO.userError "missing source")
     let graph := entries[n*i+1]! ++ "\n"
     let plan := entries[n*i+2]!
-    if ["linear","reuse","erased","stale","imbalance"].contains expect then
+    let typed := ["bind","bind-many","unknown","bind-reusable","stale-block"].contains expect
+    if typed || ["linear","reuse","erased","stale","imbalance"].contains expect then
       let (metadata,tail) := header.span fun row => !row.startsWith "block "
       let (blocks,_) := tail.span (·.startsWith "block ")
-      unless resourceCase expect metadata blocks graph plan do
+      let test := if typed then bindingCase else resourceCase
+      unless test expect metadata blocks graph plan do
         throw (IO.userError s!"resource case failed at {i} ({expect})")
       continue
     -- This source has the same strict calls as its complete variant.

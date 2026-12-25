@@ -811,8 +811,8 @@ uses of two distinct linear assumptions. A second live read of the same
 assumption fails. Repeating it as an erased label costs nothing.
 
 A single-member schedule can retain its typed signature in a nonempty
-world of fixed blocks. Every block field must have a closed atomic sort
-and all the relevant declarations must be frozen. This includes a sort
+world of first-order blocks. Fields can have indexed sorts, and all
+the relevant declarations must be frozen. This includes a sort
 that occurs only in a block. To see a grade change on the ordinary CLI,
 run the following after building both binaries.
 
@@ -855,6 +855,44 @@ law](tests/bench/schedule.rs) exercises all three grades and rejects
 typed rules that lose or duplicate a sibling's payload. It establishes
 neither coverage of arbitrary local objects nor existence of an open
 execution. The recursive interpreter still requires empty worlds.
+
+### Inferring a block parameter from its fields
+
+[Typed mirror](examples/typed-mirror.no) stores a typing derivation in
+each leaf. Its first-order signature uses the same binding pattern as the
+linear STLC example.
+
+```no
+%block bind : some {A : tp} block {0 x : tm} {1 h : of x A}.
+%block shared : some {A : tp} block {0 x : tm} {w h : of x (arr A A)}.
+```
+
+Each occurrence introduces two fields. The erased parameter `A` comes
+from the typing hypothesis. A shared block admits `arr base base` but
+rejects `arr base (arr base base)`. A type from an older block is legal.
+A type introduced in the current block or later cannot justify that
+occurrence. With two `bind` blocks the typing proofs have separate
+linear slots even if both instantiate `A` to `base`.
+
+[ScheduleBlock.lean](formal/ScheduleBlock.lean) matches the complete row
+of field domains using [the schedule matcher](formal/ScheduleFit.lean).
+Every parameter must occur in that row. `specialize_iff` checks its type
+in the preceding context, assigns the actual local field addresses, and
+reconstructs the telescope with [the same instantiation
+operation](formal/OpenBlocks.lean) used for preservation. `instance_at`
+recovers a complete block around any admitted field. Its parameters are
+unique for the selected schema and start. Other segmentations may exist.
+`older` rules out references to a later field through either route.
+`fixed_iff` recovers the original slice comparison for parameter-free
+atomic blocks.
+
+The [full comparison](tests/bench/schedule.rs) retains the actual graph
+address and grade of every block domain, including the parameter prefix.
+The signature in `no --schedule mirror examples/typed-mirror.no` records
+two erased arguments of `leaf` before its live field. Replacing
+`of x a -o tree` by `of x a -> tree` changes that third grade and
+invalidates the prior plan. Higher-order rules continue to use their
+existing projection.
 
 ### Indexed answers as inputs
 

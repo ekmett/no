@@ -1,68 +1,59 @@
-import ScheduleBalance
+import ScheduleBlock
 import ScheduleSource
-import Worlds
 
-/- Open payloads of a first-order schedule. Fit complete fixed blocks
+/- Open payloads of a first-order schedule. Fit complete blocks
    to the context before inspecting an object. Ambient slots use de
    Bruijn order; declaration and clause slots retain their own levels. -/
 namespace No.Coverage.Schedule.Data.Live
-open Kernel (Grade)
-
-abbrev Context := List (Grade × P)
-
-def fields (b : Schema) : Context :=
-  b.telescope.map fun f => (f.grade,f.domain)
-
-def fixed (d : Checked) (b : Schema) :=
-  b.parameters == 0 && !b.telescope.isEmpty && b.telescope.all fun t =>
-    match t.domain with
-    | .symbol k => (d.sorts.lookup k).any List.isEmpty
-    | _ => false
-
-def blocks (ctx : Context) (bs : List Schema) : Worlds.World :=
-  bs.filterMap fun b =>
-    let xs := fields b
-    if h : 0 < xs.length then
-      some ⟨xs.length,h,fun i => decide ((ctx.reverse.drop i).take xs.length = xs)⟩
-    else none
-
-def admits (ctx : Context) (p : OrderedPlan) :=
-  Worlds.accepts (blocks ctx p.world) 0 ctx.length
-
-theorem admits_iff (ctx : Context) (p : OrderedPlan) :
-    admits ctx p ↔ Worlds.Extends (blocks ctx p.world) 0 ctx.length := by
-  simp [admits,Worlds.accepts_iff]
 
 -- This checker requires just a typed table, with one explicit input.
 -- It makes no appeal to ground coverage of an arbitrary local object.
 def eligible (d : Checked) : Bool :=
   match d.group.members with
   | [p] =>
-    !p.world.isEmpty && p.world.all (fixed d) &&
+    !p.world.isEmpty && p.world.all (supported d) &&
     (d.family p.family).params.length == 1 &&
     matchesInputs d.sig (d.family p.family).params p.toPlan &&
     clauses d.sig d.family d.bindings d.group
   | _ => false
 
--- The independent Rust observation retains the spelling and grade of
--- each field. Resolve schedule indices through its own symbol table.
-private def blockLine (d : Checked) (b : Schema) : Option String := do
-  let terms ← b.telescope.mapM fun t => do
-    let .symbol k := t.domain | failure
-    let grade := match t.grade with
-      | .zero => "0" | .one => "1" | .many => "many"
-    return grade ++ " " ++ (← Source.labelAt d k)
-  return String.intercalate " " ("block" :: b.name :: terms)
+-- The observation retains the label, erased prefix length, field grades
+-- and the actual domain addresses in the frozen declaration graph.
+def fieldTag (q : Kernel.Grade) (slot : Nat) :=
+  let grade := match q with
+    | .zero => "0" | .one => "1" | .many => "many"
+  grade ++ " " ++ toString slot
 
-def worldRows (d : Checked) := (d.group.members.flatMap (·.world)).mapM (blockLine d)
+private def blockLine (g : Source.Rows) (d : Checked) (b : Schema) : Option String := do
+  let terms ← b.telescope.mapM fun t => do
+    return fieldTag t.grade (← Source.patternAt g d.names t.level t.domain)
+  return String.intercalate " " ("block" :: b.name :: toString b.parameters :: terms)
+
+def worldRows (g : Source.Rows) (d : Checked) :=
+  (d.group.members.flatMap (·.world)).mapM (blockLine g d)
+
+theorem block_slot {g d headers p b} (read : worldRows g d = some headers)
+    (member : p ∈ d.group.members) (localBlock : b ∈ p.world)
+    {i : Nat} {t} (pos : b.telescope[i]? = some t) :
+    ∃ j : Nat, ∃ terms : List String, ∃ slot,
+      headers[j]? = some (String.intercalate " " ("block" :: b.name :: toString b.parameters :: terms)) ∧
+      terms[i]? = some (fieldTag t.grade slot) ∧ Source.Pattern g d.names i t.domain slot := by
+  have here : b ∈ d.group.members.flatMap (·.world) := List.mem_flatMap.mpr ⟨p,member,localBlock⟩
+  obtain ⟨j,hit⟩ := List.mem_iff_getElem?.mp here
+  obtain ⟨line,lineAt,header⟩ := EventText.mapped_slot read hit
+  unfold blockLine at lineAt
+  obtain ⟨terms,entries,done⟩ := Option.bind_eq_some_iff.mp lineAt
+  cases done
+  obtain ⟨text,resolve,textAt⟩ := EventText.mapped_slot entries pos
+  simp [Option.bind_eq_some_iff,b.levels i t pos] at resolve
+  obtain ⟨slot,found,rfl⟩ := resolve
+  exact ⟨j,terms,slot,header,textAt,Source.pattern_ok found⟩
 
 def check (metadata headers : List String) (frozen plan : String) : Option Checked := do
   let d ← declarationsAt plan
   let g ← EventText.tableBody "NO-LF-1" frozen 1048576
-  guard (Source.link metadata g d && eligible d && worldRows d == some headers && balancedGroup d)
+  guard (Source.link metadata g d && eligible d && worldRows g d == some headers && balancedGroup d)
   return d
-
-def env (ctx : Context) : Env := fun i => ctx[i]?.map Prod.snd
 
 def typed (d : Checked) (ctx : Context) (f : String) (x y : P) :=
   argumentsAt d.sig (env ctx) (d.family f).params [x] &&
@@ -105,18 +96,18 @@ theorem declared_grade {metadata g d} (aligned : Source.Aligned metadata g d)
 
 theorem linked {metadata headers frozen plan d} (built : check metadata headers frozen plan = some d)
     {ctx p parameters policy x y proof} {bits : Usage.Env} (member : p ∈ d.group.members)
-    (world : admits ctx p) (size : bits.length ≤ (Levels.keys (ctx.map Prod.fst)).length)
+    (world : admits d ctx p) (size : bits.length ≤ (Levels.keys (ctx.map Prod.fst)).length)
     (instanceOK : typed d ctx p.family x y)
     (derivation : Fold.Execution d.group parameters policy p.family [x] y proof) :
     (∃ g, EventText.tableBody "NO-LF-1" frozen 1048576 = some g ∧
-      Source.Aligned metadata g d) ∧ worldRows d = some headers ∧
-    p.world.all (fixed d) ∧ Worlds.Extends (blocks ctx p.world) 0 ctx.length ∧
+      Source.Aligned metadata g d ∧ worldRows g d = some headers) ∧
+    p.world.all (supported d) ∧ Worlds.Extends (blocks d ctx p.world) 0 ctx.length ∧
     argumentsAt d.sig (env ctx) (d.family p.family).params [x] ∧
     has d.sig (env ctx) y (act (assignment [x]) (d.family p.family).result) ∧
     execute d ctx bits x = execute d ctx bits y := by
   simp [check,guard,Option.bind_eq_some_iff] at built
   obtain ⟨d,_,g,read,⟨active,table,auth,balanced⟩,rfl⟩ := built
-  have fixedWorld : p.world.all (fixed d) := by
+  have schemas : p.world.all (supported d) := by
     unfold eligible at table
     split at table
     case h_2 => cases table
@@ -126,10 +117,11 @@ theorem linked {metadata headers frozen plan d} (built : check metadata headers 
       simp only [Bool.and_eq_true] at table
       exact table.1.1.1.2
   obtain ⟨l,r⟩ := Bool.and_eq_true_iff.mp instanceOK
-  exact ⟨⟨g,read,Source.aligned active⟩,auth,fixedWorld,(admits_iff ..).mp world,l,r,
+  exact ⟨⟨g,read,Source.aligned active,auth⟩,schemas,(admits_iff ..).mp world,l,r,
     transport balanced derivation _ _ size⟩
 
 #print axioms admits_iff
+#print axioms block_slot
 #print axioms declared_grade
 #print axioms linked
 end No.Coverage.Schedule.Data.Live

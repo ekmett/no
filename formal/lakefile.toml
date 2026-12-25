@@ -50,6 +50,7 @@ roots = [
   "ScheduleDescent",
   "ScheduleUsage",
   "ScheduleBalance",
+  "ScheduleBlock",
   "ScheduleWorld",
   "HoasUsage",
   "HoasBudget",

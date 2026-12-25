@@ -38,17 +38,12 @@ fn observed(source: &str, entry: &str) -> Result<Snapshot, String> {
             ty = body;
         }
     }
-    for (block, count, mut ty) in k.schedule_blocks(family, &[])? {
-        assert_eq!(count, 0);
-        write!(header, "\nblock {block}").unwrap();
-        while let Node::Pi(q, domain, body, _) = k.node(ty) {
-            write!(header, " {} {}", q.name(), k.spelling(domain).unwrap()).unwrap();
-            roots.insert(domain);
+    let blocks = k.schedule_blocks(family, &[])?;
+    for &(_, _, mut ty) in &blocks {
+        while let Node::Pi(_, domain, body, _) = k.node(ty) {
+            roots.insert(k.rigid_head(domain).ok_or("nonrigid local domain")?);
             ty = body;
         }
-    }
-    for call in calls {
-        call.write(&k, group, &mut header);
     }
     let mut all = k.frozen_closure(&roots).ok_or("unfrozen dependency")?;
     let decls = k.frozen_members(&all)?;
@@ -61,6 +56,20 @@ fn observed(source: &str, entry: &str) -> Result<Snapshot, String> {
             return Err("expected opaque declarations".into());
         }
         graph.root(&mut k, id)?;
+    }
+
+    // Visit the actual binder domains only after the declarations.
+    // A reference in each domain counts that block's earlier fields.
+    for (block, count, mut ty) in blocks {
+        write!(header, "\nblock {block} {count}").unwrap();
+        while let Node::Pi(q, domain, body, _) = k.node(ty) {
+            write!(header, " {} {}", q.name(), graph.root(&mut k, domain)?).unwrap();
+            ty = body;
+        }
+    }
+    let group = k.descent_group(family).unwrap();
+    for call in calls {
+        call.write(&k, group, &mut header);
     }
 
     let query = match parser.program.queries.as_slice() {
@@ -134,6 +143,31 @@ fn resources(input: &mut String) -> Result<(), String> {
     for output in ["(node c c)", "c"] {
         let altered = observed(&rules.replace("(node d c)", output), "mirror")?;
         write!(input, "imbalance\n{}\n{}\n", altered.frozen, altered.plan).unwrap();
+    }
+    let typed = include_str!("../../examples/typed-mirror.no");
+    let applied = observed(typed, "mirror")?;
+    write!(input, "bind\n{}\n{}\n", applied.frozen, applied.plan).unwrap();
+    for (status, change) in [
+        (
+            "bind-many",
+            typed.replace("of x a -o tree", "of x a -> tree"),
+        ),
+        (
+            "unknown",
+            typed.replace("{1 h : of x A}", "{1 h : of x base}"),
+        ),
+        (
+            "bind-reusable",
+            typed.replace("{1 h : of x A}", "{w h : of x A}"),
+        ),
+    ] {
+        let alt = observed(&change, "mirror")?;
+        write!(
+            input,
+            "{status}\n{}\n{}\nstale-block\n{}\n{}\n",
+            alt.frozen, alt.plan, applied.frozen, alt.plan
+        )
+        .unwrap();
     }
     Ok(())
 }

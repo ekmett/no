@@ -1040,6 +1040,56 @@ def live_blocks():
         run(checker, *verify, "--evidence", proof, source, reject=not valid)
 
 
+def typed_blocks():
+    text = (examples / "typed-mirror.no").read_text()
+    verify = ("--verify-schedule", "mirror", plan)
+    source.write_text(text)
+    original = run(no, "--schedule", "mirror", source)
+    validate(original, mode="--recursive", reject=True)
+    run(checker, *verify, source)
+    many = replace(text, "of x a -o tree", "of x a -> tree")
+    source.write_text(many)
+    changed = run(no, "--schedule", "mirror", source)
+    assert changed == replace(original, "bind 2 1 visible", "bind 2 many visible")
+    run(checker, *verify, source, reject=True)
+    plan.write_text(changed)
+    run(checker, *verify, source)
+    source.write_text(text)
+    run(checker, *verify, source, reject=True)
+
+    # Repeated blocks supply distinct variables even at the same type.
+    probe = """
+        swapped : pi (0 x : tm) (1 d : of x base) (0 y : tm) (1 e : of y base).
+          tree = x d y e => node (leaf e) (leaf d).
+    """
+    source.write_text(text + probe)
+    run(no, source)
+    for invalid in (many + probe, text + replace(probe, "leaf e", "leaf d")):
+        source.write_text(invalid)
+        run(no, source, reject=True)
+
+    # Check the kernel matcher independently. A type may be chosen
+    # from an older block, never from inside its own extension.
+    local = "%block local : some {A : tp} block {0 a : tp} {0 x : tm} {1 h : of x A}."
+    missing = "%block absent : some {A : tp} block {0 x : tm} {1 h : of x base}."
+    pair = "(0 a : tp) (0 x : tm) (1 h : of x a)"
+    for extra, world, fields, valid in [
+        ("", "shared", "(0 x : tm) (w h : of x (arr base base))", True),
+        ("", "shared", "(0 x : tm) (w h : of x (arr base (arr base base)))", False),
+        ("", "ambient | bind", pair, True),
+        (local, "local", pair, False),
+        (local, "local", replace(pair, "of x a", "of x base"), True),
+        (missing, "absent", "(0 x : tm) (1 h : of x base)", False),
+    ]:
+        source.write_text(text + f"""
+            {extra}
+            inspect : type.
+            %worlds ({world}) (inspect).
+            use : (pi {fields}. inspect) -> inspect.
+        """)
+        run(no, source, reject=not valid)
+
+
 def constructor_visibility():
     # Both signatures have exactly the same grades and arities. Even an
     # unrestricted field can require braces in the generated certificate.
@@ -1080,6 +1130,7 @@ with tempfile.TemporaryDirectory() as tmp:
     interleaved()
     constructor_visibility()
     live_blocks()
+    typed_blocks()
     source_binding()
     for name in ("stlc", "linear-stlc"):
         example = examples / (name + ".no")
