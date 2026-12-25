@@ -1,7 +1,7 @@
 import Core
 
-/- Decision procedures for the propositional fragment. The allTy binder
-   is opaque to conversion in this fragment, exactly as in Core.Conv. -/
+/- Decision procedures for the propositional fragment. Normalization descends
+   through all object constructors, including erased type quantification. -/
 namespace No.Core
 open Ty
 
@@ -12,6 +12,7 @@ def flip : Ty → Ty
   | a => neg a
 
 def nf : Ty → Ty
+  | allTy b => allTy (nf b)
   | neg a => flip (nf a)
   | arr a b q => arr (nf a) (nf b) q
   | both a b => both (nf a) (nf b)
@@ -19,6 +20,7 @@ def nf : Ty → Ty
 
 theorem nf_ok (a : Ty) : Conv a (nf a) := by
   induction a with
+  | allTy _ i => exact .allCong i
   | arr _ _ _ i j => exact .arrCong i j
   | both _ _ i j => exact .bothCong i j
   | neg a ih =>
@@ -40,6 +42,7 @@ theorem conversion_iff {a b : Ty} : Conv a b ↔ nf a = nf b := by
     | sym _ ih => exact ih.symm
     | trans _ _ i j => exact i.trans j
     | invol => exact flip_twice _
+    | allCong _ i => exact congrArg allTy i
     | negCong _ i => exact congrArg flip i
     | arrCong _ _ i j | bothCong _ _ i j => simp only [nf, i, j]
   · intro eq

@@ -39,6 +39,22 @@ derivable exactly when there exists an accepted certificate erasing
 to it. This covers the ungraded resource judgment only. It gives no
 bound on finding the required annotations.
 
+[Injectivity.lean](Injectivity.lean) characterizes substitution into
+a core type expression. Two instances are convertible exactly when the
+substitutions give convertible types at every free index that occurs,
+including occurrences under erased quantification. A one-argument
+expression therefore reflects conversion precisely when its index occurs.
+The grammar here contains free constructors, binders and involutive
+refutation. A general application of an unknown family lies outside it.
+[The No example](../examples/units.no) gives a first-class counterexample
+to cancelling a constant family.
+
+The [conversion comparison](../tests/conversion.py) checks 114 generated
+families. By `probe_iff`, comparing their applications to `nat` and `void`
+decides injectivity in this fragment. Each case exercises conversion,
+inference, explicit instantiation and certificate replay. Run
+`python3 tests/conversion.py target/release/no` after building No.
+
 [Usage.lean](Usage.lean) projects the resource side of a derivation onto
 linear reads, sequencing, additive choice, binders and argument checks.
 Every flow has at least one path. An accepting run removes precisely the
@@ -292,6 +308,7 @@ counting argument under explicit oracle and challenge assumptions.
 | --- | --- | --- |
 | [No.Kernel.target_sort](Kernel.lean) | A result is an object type or comes from application of a kinded product. | [Checker](../src/lf.rs) and [generated products](../src/data.rs) |
 | [No.Kernel.no_large_elimination](Kernel.lean) | In either phase, no modeled rule other than application can return `type` itself. | [Replay tests](../tests/replay.py) |
+| [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |
 | [No.Levels.same and address](Levels.lean) | Clearing a linear slot and removing its lexical level leave corresponding residuals. | [LF residual](../src/lf.rs) |

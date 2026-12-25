@@ -136,6 +136,7 @@ inductive Conv : Ty → Ty → Prop where
   | sym : Conv a b → Conv b a
   | trans : Conv a b → Conv b c → Conv a c
   | invol : Conv (neg (neg a)) a
+  | allCong : Conv a b → Conv (allTy a) (allTy b)
   | negCong : Conv a b → Conv (neg a) (neg b)
   | bothCong : Conv a c → Conv b d → Conv (both a b) (both c d)
   | arrCong : Conv a c → Conv b d → Conv (arr a b q) (arr c d q)
@@ -225,6 +226,32 @@ private theorem holds_inst (b a : Ty) (v : Nat → Prop) :
   funext i
   cases i <;> rfl
 
+theorem Conv.substitute {a b} (h : Conv a b) (σ) :
+    Conv (replaceTy σ a) (replaceTy σ b) := by
+  induction h generalizing σ with
+  | refl => exact .refl
+  | sym _ i => exact .sym (i σ)
+  | trans _ _ i j => exact .trans (i σ) (j σ)
+  | invol => exact .invol
+  | allCong _ i => exact .allCong (i (liftTy σ))
+  | negCong _ i => exact .negCong (i σ)
+  | bothCong _ _ i j => exact .bothCong (i σ) (j σ)
+  | arrCong _ _ i j => exact .arrCong (i σ) (j σ)
+
+theorem Conv.raise_iff {a b} : Conv (raiseTy a) (raiseTy b) ↔ Conv a b := by
+  constructor
+  · intro h
+    have down := h.substitute (cons nat atom)
+    simp only [raiseTy,sub_ren] at down
+    change Conv (replaceTy atom a) (replaceTy atom b) at down
+    simpa only [sub_identity] using down
+  · intro h
+    have eq : raiseTy = replaceTy (atom ∘ Nat.succ) := by
+      funext t
+      rw [← sub_ren, sub_identity]
+    rw [eq]
+    exact h.substitute _
+
 theorem Has.substTy {Γ t a} (h : Has Γ t a) (σ) :
     Has (Γ.map (replaceTy σ)) t (replaceTy σ a) := by
   induction h generalizing σ with
@@ -244,17 +271,7 @@ theorem Has.substTy {Γ t a} (h : Has Γ t a) (σ) :
   | counter _ _ x n => exact .counter (x σ) (n σ)
   | unpack _ _ s f => exact .unpack (s σ) (f σ)
   | cut _ _ x n => exact .cut (x σ) (n σ)
-  | conv ht eq ih =>
-    apply Has.conv (ih σ)
-    clear ih ht
-    induction eq with
-    | refl => exact .refl
-    | sym _ h => exact .sym h
-    | trans _ _ h j => exact .trans h j
-    | invol => exact .invol
-    | negCong _ h => exact .negCong h
-    | bothCong _ _ h j => exact .bothCong h j
-    | arrCong _ _ h j => exact .arrCong h j
+  | conv _ eq ih => exact .conv (ih σ) (eq.substitute σ)
   | introTy _ ih =>
     apply Has.introTy
     simpa [List.map_map, Function.comp_def, sub_raise] using ih (liftTy σ)
@@ -277,7 +294,7 @@ theorem Has.weakenTy {Γ t a} (h : Has Γ t a) :
   exact h.substTy _
 
 theorem Conv.sound {a b} (h : Conv a b) (v) : holds v a ↔ holds v b := by
-  induction h <;> simp_all [holds]
+  induction h generalizing v <;> simp_all [holds]
 
 theorem Decides.sound {a} (h : Decides a) (v) : holds v a := by
   induction h <;> simp_all [holds] <;> grind
