@@ -225,18 +225,7 @@ impl Coordinates {
 struct Axis {
     root: Id,
     runs: RankedRuns,
-    reverse: bool,
 }
-impl Axis {
-    fn orient(&self, i: usize) -> usize {
-        if self.reverse {
-            self.runs.len() - 1 - i
-        } else {
-            i
-        }
-    }
-}
-
 pub(crate) enum Census {
     Decoder,
     Exhaust,
@@ -279,7 +268,7 @@ impl Product {
         let mut replay = false;
         for axis in self.axes.iter().rev() {
             let n = axis.runs.len();
-            let value = axis.runs.select(p, axis.orient(rank % n));
+            let value = axis.runs.select(p, rank % n);
             rank /= n;
             row.heap[axis.root] = Term::Num(value);
             if matches!(self.envelope, Envelope::Corner(true)) && !replay && p.negative(value) {
@@ -511,7 +500,6 @@ impl Product {
             axes.push(Axis {
                 root: id,
                 runs: window,
-                reverse: false,
             });
         }
         // Field collection already charged for the first assignment.
@@ -653,6 +641,25 @@ pub(crate) fn census_plan(
     let Ok(Some((facts, projection))) = projected else {
         return Census::Decoder;
     };
+    if let Some((left, fields)) = remaining {
+        let product = if fields.coupled || computed {
+            Product::components(&mut s, program, p, &projection, &facts, query, left)
+        } else {
+            Product::rectangle(&mut s, &facts.bounds, program, p, query, proof, left)
+        };
+        if let Some(product) = product {
+            let fields = args.iter().map(|&i| s.get(i)).zip(fields.signed).collect();
+            return Census::Ranked(Box::new(Ranked {
+                state: s,
+                fields,
+                product,
+                fallback_decoder,
+            }));
+        }
+    }
+    if fallback_decoder {
+        return Census::Decoder;
+    }
     let mut all = vec![Extent::default(); s.heap.len()];
     for (id, t) in s.heap.iter().enumerate() {
         match t {
@@ -678,31 +685,7 @@ pub(crate) fn census_plan(
                 Argument::Premise(_) => false,
             })
     };
-    let bounded = covered(&s, &all);
-    if let Some((left, fields)) = remaining {
-        let product = if facts.equations.iter().any(|e| e.op == Op::Mul) {
-            Product::polynomial(&s, program, p, &projection, &facts, query, left)
-        } else if !bounded {
-            None
-        } else if fields.coupled || computed {
-            Product::affine(&s, program, p, &projection, args, query, left)
-        } else {
-            Product::rectangle(&mut s, &facts.bounds, program, p, query, proof, left)
-        };
-        if let Some(product) = product {
-            let fields = args.iter().map(|&i| s.get(i)).zip(fields.signed).collect();
-            return Census::Ranked(Box::new(Ranked {
-                state: s,
-                fields,
-                product,
-                fallback_decoder,
-            }));
-        }
-    }
-    if fallback_decoder {
-        return Census::Decoder;
-    }
-    if bounded {
+    if covered(&s, &all) {
         return Census::Exhaust;
     }
     if facts.equations.is_empty() {

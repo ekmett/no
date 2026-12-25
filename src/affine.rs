@@ -36,6 +36,16 @@ impl View {
             offset,
         }
     }
+    pub(super) fn unit(p: &mut Pool, slope: Word, offset: Word) -> Option<Self> {
+        if slope == one() {
+            Some(Self::translation(offset))
+        } else if p.negative(slope) && slope == negate(p, one()) {
+            Some(Self::reflection(offset))
+        } else {
+            None
+        }
+    }
+
     pub fn eval(self, p: &mut Pool, x: Word) -> Word {
         let mut n = self.offset;
         if self.reflected {

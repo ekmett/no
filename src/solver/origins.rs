@@ -13,13 +13,9 @@ struct Origins {
 }
 
 impl Origins {
-    fn new(s: &State, p: &mut Pool, projection: &affine::Projection, width: usize) -> Option<Self> {
+    fn new(coordinates: &[Option<(Id, affine::View)>], p: &mut Pool, width: usize) -> Option<Self> {
         let mut classes = BTreeMap::new();
-        for (id, t) in s.heap.iter().enumerate() {
-            if !matches!(t, Term::Free) {
-                continue;
-            }
-            let (r, v, _) = projection.coordinate(p, id);
+        for &(r, v) in coordinates.iter().flatten() {
             let z = v.inverse(p).eval(p, zero());
             let (lo, hi) = classes.entry(r).or_insert((z, z));
             if p.less(z, *lo) {
@@ -137,17 +133,42 @@ impl Restrictions {
     }
 }
 
-// Read every wire by its original ID, composing the signed affine
-// offset after looking up its root. Only a producer with both inputs
-// available can determine a further root. Wake its listeners once.
+// Every binding keeps the source of its variation, even after
+// numerical cancellation. Only genuinely closed producers are fixed.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Owner {
+    Fixed,
+    Axis(usize),
+}
+
+impl Owner {
+    fn join(self, other: Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Fixed, x) | (x, Self::Fixed) => Some(x),
+            (x, y) if x == y => Some(x),
+            _ => None,
+        }
+    }
+}
+
+pub(super) struct Components {
+    pub pivots: Vec<Id>,
+    pub cells: Vec<Option<(Owner, Form)>>,
+    pub gates: Vec<Owner>,
+}
+
+// First run the closed producers. Each still unassigned public
+// occurrence starts a new axis only after all previous wakes drain.
+// A later output can share a digit with distant earlier arguments.
 pub(super) fn expressions(
     s: &State,
     p: &mut Pool,
     projection: &affine::Projection,
     facts: &Constraints,
-    pivot: Id,
+    args: &[Id],
+    gates: &[Relation],
     left: &mut usize,
-) -> Option<Vec<Option<Form>>> {
+) -> Option<Components> {
     let limit = Domain::limb_limit(
         p,
         s.heap
@@ -155,78 +176,147 @@ pub(super) fn expressions(
             .filter_map(|t| if let Term::Num(v) = t { Some(*v) } else { None }),
         facts.bounds.values(),
     );
-    let (r, v, _) = projection.coordinate(p, pivot);
-    let inv = v.inverse(p);
-    let seed = Form::direct(Coeff([zero(), one(), zero()])).view(p, inv);
-    if !Domain::fits(p, seed.output, limit) {
-        return None;
-    }
-    let mut known = BTreeMap::from([(r, seed)]);
-    let mut origins = None;
-    let mut trial = None;
-    let read = |p: &mut Pool, i, values: &BTreeMap<Id, Form>| match s.heap[i] {
-        Term::Num(n) => Some(Form::direct(Coeff::constant(n))),
-        Term::Free => {
-            let (r, v, _) = projection.coordinate(p, i);
-            Some(values.get(&r)?.view(p, v))
-        }
-        _ => None,
-    };
-    let mut pending = Incidence::new(
-        &facts.equations,
-        |e| e.ports,
-        |id| projection.coordinate(p, id).0,
-    );
-    while let Some(e) = pending.pop() {
-        *left = left.checked_sub(1)?;
-        let [x, y, z] = e.ports;
-        if !s.free(z) {
-            continue;
-        }
-        let (root, v, _) = projection.coordinate(p, z);
-        if known.contains_key(&root) {
-            continue;
-        }
-        let (Some(a), Some(b)) = (read(p, x, &known), read(p, y, &known)) else {
-            continue;
-        };
-        let inv = v.inverse(p);
-        let (a, b) = (a.raw(p), b.raw(p));
-        let f = Form::direct(a.apply(p, e.op, b)?).view(p, inv).raw(p);
-        let result = if f.fits(p, limit) {
-            Form::direct(f)
+    // Cache addresses once. A literal keeps its own slot even if a
+    // different literal has the same integer value.
+    let mut cells = Vec::with_capacity(s.heap.len());
+    let mut coordinates = Vec::with_capacity(s.heap.len());
+    for (id, t) in s.heap.iter().enumerate() {
+        coordinates.push(matches!(t, Term::Free).then(|| {
+            let (r, v, _) = projection.coordinate(p, id);
+            (r, v)
+        }));
+        cells.push(if let Term::Num(n) = t {
+            Some((Owner::Fixed, Form::direct(Coeff::constant(*n))))
         } else {
-            // Keep a bounded local representation until all common
-            // origin constraints are known. No later step multiplies
-            // an oversized coefficient retained by an earlier producer.
-            if origins.is_none() {
-                origins = Some(Origins::new(s, p, projection, limit)?);
-                if e.op == Op::Mul {
-                    trial = a.linear_zero(p).or_else(|| b.linear_zero(p));
-                }
-            }
-            let policy = origins.as_ref()?;
-            if let Some(form) = trial.and_then(|t| policy.store(p, root, f, t)) {
-                form
-            } else {
-                trial = None;
-                let mut local = policy.space(p);
-                policy.restrict(p, root, f, &mut local)?;
-                let center = local.origin(p)?;
-                policy.store(p, root, f, center)?
-            }
-        };
-        known.insert(root, result);
-        pending.wake(root);
+            None
+        });
     }
+    let root = |i: Id| coordinates[i].map_or(i, |(r, _)| r);
+    let read = |p: &mut Pool, i: Id, cells: &[Option<(Owner, Form)>]| {
+        let (owner, mut form) = cells[root(i)]?;
+        if let Some((r, v)) = coordinates[i] {
+            if i != r {
+                form = form.view(p, v);
+            }
+        }
+        Some((owner, form))
+    };
+    let mut origins = None;
+    let mut trials: BTreeMap<Owner, Option<Word>> = BTreeMap::new();
+    // A rule reading its own output class cannot establish a new
+    // binding. It remains an obligation, as do closed destinations.
+    let producers: Vec<_> = facts
+        .equations
+        .iter()
+        .copied()
+        .filter(|e| {
+            let [x, y, z] = e.ports;
+            coordinates[z].is_some_and(|(r, _)| root(x) != r && root(y) != r)
+        })
+        .collect();
+    let mut pending = Incidence::new(&producers, |e| [e.ports[0], e.ports[1]], root);
+    let mut pivots = Vec::new();
+    let mut public = args.iter().map(|&i| s.get(i)).filter(|&id| s.free(id));
+    loop {
+        while let Some(e) = pending.pop() {
+            let [x, y, z] = e.ports;
+            let (root, v) = coordinates[z]?;
+            if cells[root].is_some() {
+                continue;
+            }
+            let (Some((l, a)), Some((r, b))) = (read(p, x, &cells), read(p, y, &cells)) else {
+                continue;
+            };
+            *left = left.checked_sub(1)?;
+            let owner = l.join(r)?;
+            let inv = v.inverse(p);
+            let (a, b) = (a.raw(p), b.raw(p));
+            let f = Form::direct(a.apply(p, e.op, b)?).view(p, inv).raw(p);
+            let result = if f.fits(p, limit) {
+                Form::direct(f)
+            } else {
+                if origins.is_none() {
+                    origins = Some(Origins::new(&coordinates, p, limit)?);
+                }
+                let policy = origins.as_ref()?;
+                let trial = trials.entry(owner).or_insert_with(|| {
+                    if e.op == Op::Mul {
+                        a.linear_zero(p).or_else(|| b.linear_zero(p))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(form) = trial.and_then(|t| policy.store(p, root, f, t)) {
+                    form
+                } else {
+                    *trial = None;
+                    let mut local = policy.space(p);
+                    policy.restrict(p, root, f, &mut local)?;
+                    let center = local.origin(p)?;
+                    policy.store(p, root, f, center)?
+                }
+            };
+            cells[root] = Some((owner, result));
+            pending.wake(root);
+        }
+        let Some(pivot) = public.find(|&id| cells[root(id)].is_none()) else {
+            break;
+        };
+        let (r, v) = coordinates[pivot]?;
+        let inv = v.inverse(p);
+        let seed = Form::direct(Coeff([zero(), one(), zero()])).view(p, inv);
+        if !Domain::fits(p, seed.output, limit) {
+            return None;
+        }
+        cells[r] = Some((Owner::Axis(pivots.len()), seed));
+        pivots.push(pivot);
+        pending.wake(r);
+    }
+
+    // Revisit the original ports, including pre-bound outputs,
+    // before any centering. Unknowns and cross-axis reads decline.
+    let mut owners = Vec::with_capacity(gates.len());
+    for g in gates {
+        let mut owner = Owner::Fixed;
+        for &port in g.ports() {
+            owner = owner.join(cells[root(s.get(port))]?.0)?;
+        }
+        owners.push(owner);
+    }
+
     if let Some(policy) = origins {
-        let center = policy.common(p, &known, trial)?;
-        for (&id, form) in &mut known {
-            let f = form.raw(p);
-            *form = policy.store(p, id, f, center)?;
+        // Group the affected roots once. An unrelated large shift
+        // must never constrain the origin of another axis.
+        let mut parts = BTreeMap::new();
+        for (id, slot) in cells.iter().enumerate() {
+            let Some((owner, form)) = *slot else {
+                continue;
+            };
+            if coordinates[id].is_some() && trials.contains_key(&owner) {
+                parts
+                    .entry(owner)
+                    .or_insert_with(BTreeMap::new)
+                    .insert(id, form);
+            }
+        }
+        for (owner, part) in parts {
+            let center = policy.common(p, &part, trials[&owner])?;
+            for (id, form) in part {
+                let f = form.raw(p);
+                cells[id] = Some((owner, policy.store(p, id, f, center)?));
+            }
         }
     }
-    Some((0..s.heap.len()).map(|i| read(p, i, &known)).collect())
+    for (id, slot) in coordinates.iter().enumerate() {
+        if slot.is_some() {
+            cells[id] = Some(read(p, id, &cells)?);
+        }
+    }
+    Some(Components {
+        pivots,
+        cells,
+        gates: owners,
+    })
 }
 
 #[cfg(test)]
@@ -267,6 +357,13 @@ mod tests {
         assert!(policy.store(p, 0, f, zero()).is_none());
         let saved = policy.store(p, 2, f, zero()).unwrap();
         assert!(saved.eval(p, m) == over);
+        // Even a slope of one can require an origin. Converting
+        // this view back to an uncentered offset would exceed M.
+        let shifted = policy
+            .store(p, 2, Coeff([over, one(), zero()]), minus)
+            .unwrap();
+        assert!(matches!(shifted.mapping(p), Mapping::Polynomial(_)));
+        assert!(shifted.eval(p, zero()) == over);
         // A very wide domain with a central gap has a first
         // surviving integer even when the width has no usize rank.
         let mut space = policy.space(p);

@@ -1274,6 +1274,47 @@ after parsing on the same 4,096-key example. Startup can obscure
 smaller differences. The one-class first draw took 1.25 and 1.34 ms
 in fresh processes even though the walk itself became faster.
 
+### Independent polynomial components
+
+The [pinned product](RELATIONS.md#independent-polynomial-components)
+has 35 keys. Raising both strict upper limits to 1,024 gives
+65 × 65 keys. These are median milliseconds over seven alternating
+fresh processes with Rust 1.87.0 release on Linux i9-12900K CPU 10.
+Run `no --draw-answers --steps 5000000 --seed N FILE` for seeds
+0 through 6. Use `%query all` for the permutation and `--proof`
+with the single query for evidence.
+
+| Keys | Output | Before (f7f4d3c) | Shared producer queue |
+| ---: | --- | ---: | ---: |
+| 35 | First | 2.13 | 0.99 |
+| 35 | All | 2.21 | 1.36 |
+| 35 | Proof | 2.27 | 1.09 |
+| 4,225 | First | 184.85 | 1.48 |
+| 4,225 | All | 182.18 | 47.62 |
+| 4,225 | Proof | 185.10 | 1.43 |
+
+Outputs agreed byte for byte with each other and with independent
+integer enumeration and rank removal. The proof runs additionally
+checked the four original inputs and replayed the evidence as both
+text and a compiled graph.
+
+Preparation has a separate cost. In seven alternating batches of
+`census_plan` after parsing, 512 independent `(int_add X 1)` fields
+with `−1 < a < 1` per field took 1.38 and 1.20 ms. Allowing four
+values for each of the first three fields gave 1.32 and 1.19 ms.
+Two values for every field overflowed the machine-sized rank on
+both versions. Refusing that product cost 0.76 and 1.29 ms. The
+shared pass now checks the original ports before counting digits.
+Small affine plans can also cost more. The four computed fields
+in the [affine example](RELATIONS.md#independent-affine-classes)
+took 21.9 and 25.9 µs of preparation.
+
+For the same 512 signed fields with `a² < 1` instead, the prior CLI
+enumerated the singleton by search. Its first draw took 551 ms
+against 23 ms with direct ranks in three alternating fresh processes.
+Both runs reported LF budget exhaustion at 768 fields, without
+publishing a partial answer.
+
 ### Computing live mass on demand
 
 The [interval decoder](src/decoder.rs) samples a live prefix using

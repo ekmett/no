@@ -125,6 +125,21 @@ pub enum Relation {
 }
 
 impl Relation {
+    pub(crate) fn guard(name: &str, args: &[Id]) -> Option<Self> {
+        Some(match (name, args) {
+            (builtin::NATURAL, &[x]) => Relation::Domain(Sort::Nat, [x]),
+            ("$integer", &[x]) => Relation::Domain(Sort::Int, [x]),
+            ("int_lt", &[x, y]) => Relation::Less(Sort::Int, [x, y]),
+            ("int_ne", &[x, y]) => Relation::Different(Sort::Int, [x, y]),
+            (builtin::BETWEEN, &[l, h, x]) => Relation::Between([l, h, x]),
+            ("=", &[x, y]) => Relation::Equal([x, y]),
+            ("!=" | builtin::NEQ | "ne", &[x, y]) => Relation::Different(Sort::Nat, [x, y]),
+            ("<" | "lt", &[x, y]) | (">", &[y, x]) => Relation::Less(Sort::Nat, [x, y]),
+            ("<=", &[x, y]) | (">=", &[y, x]) => Relation::AtMost([x, y]),
+            _ => return None,
+        })
+    }
+
     fn holds(self, pool: &mut Pool, [x, y, z]: [Word; 3]) -> bool {
         match self {
             Self::Domain(Sort::Nat, _) => !pool.negative(x),
@@ -146,7 +161,7 @@ impl Relation {
         }
     }
 
-    fn ports(&self) -> &[Id] {
+    pub(crate) fn ports(&self) -> &[Id] {
         match self {
             Self::Domain(_, xs) => xs,
             Self::Between(xs) => xs,
@@ -454,17 +469,8 @@ impl<'a> Builder<'a> {
     }
 
     fn call(&mut self, parent: usize, name: &str, args: &[Id]) -> Result<(), String> {
-        let guard = match (name, args) {
-            (builtin::NATURAL, &[x]) => Relation::Domain(Sort::Nat, [x]),
-            ("$integer", &[x]) => Relation::Domain(Sort::Int, [x]),
-            ("int_lt", &[x, y]) => Relation::Less(Sort::Int, [x, y]),
-            ("int_ne", &[x, y]) => Relation::Different(Sort::Int, [x, y]),
-            (builtin::BETWEEN, &[l, h, x]) => Relation::Between([l, h, x]),
-            ("=", &[x, y]) => Relation::Equal([x, y]),
-            ("!=" | builtin::NEQ | "ne", &[x, y]) => Relation::Different(Sort::Nat, [x, y]),
-            ("<" | "lt", &[x, y]) | (">", &[y, x]) => Relation::Less(Sort::Nat, [x, y]),
-            ("<=", &[x, y]) | (">=", &[y, x]) => Relation::AtMost([x, y]),
-            _ => return self.expand(parent, name, args),
+        let Some(guard) = Relation::guard(name, args) else {
+            return self.expand(parent, name, args);
         };
         self.factor(parent, guard);
         Ok(())

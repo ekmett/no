@@ -528,6 +528,19 @@ later : pi (0 x y : int).
     picked=Path(directory)/"ranked.proof"
     picked.write_text(f"{claim}\n{inputs}\n")
     assert run(translated,"--verify-proof",picked)==["verified 1 LF obligation"]
+    # Two factors depend on a common pin. Each live root has an
+    # exact finite band even though neither has a literal endpoint.
+    independent=("p : int -> int -> int -> type = x y k => "
+                 "lt (int_mul (int_add x x) (int_add x k)) 30 & "
+                 "lt (int_mul (int_add y y) (int_add y k)) 30. "
+                 "%query p (sub 1 X) (int_add Y 2) 2.")
+    ordered=[f"p {arg(x)} {arg(y)} 2" for x in range(-4,3) for y in range(-4,3)]
+    digits=run("r : nat -> type = n => lt n 49. %query all r _.",*draw)
+    keys=run(independent.replace("query","query all"),*draw)
+    assert keys==[ordered[int(d.split()[1])]for d in digits]
+    assert run(independent,*draw)==keys[:1]
+    picked.write_text("\n".join(run(independent,*draw,"--proof"))+"\n")
+    assert run(independent,"--verify-proof",picked)==["verified 1 LF obligation"]
     # Shifting the caller toward or away from the polynomial's
     # natural origin must preserve both signed solutions.
     shift,scale=2**270,2**250+3

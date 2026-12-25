@@ -293,28 +293,7 @@ fn private_corner_for_every_public_sign() {
 // Separability is a property of the original terms, including
 // typed comparisons and the input trailer. Count each visited site
 // in each phase, without assigning costs to LF syntax.
-#[test]
-fn independent_affine_profiles() {
-    let mut state = query(
-        "p : int -> int -> int -> int -> type = a b c d =>
-        lt -3 a & lt a 13 & lt -5 b & lt b 12 &
-        not (ne (int_add a c) 9) & not (ne (sub b d) 4).
-        %query p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V).",
-    );
-    let mut visit = |a: i32, b: i32| {
-        accepted(
-            &mut state,
-            &format!(
-                "%check decide : (p {a} {b} {} {}).\n%inputs {} {} {} {}.",
-                9 - a,
-                b - 4,
-                1 - a,
-                b - 2,
-                6 - a,
-                6 - b
-            ),
-        )
-    };
+fn check_profiles(xs: &[i32], ys: &[i32], mut visit: impl FnMut(i32, i32) -> Trace) {
     let sites = |x: &Trace, y: &Trace| {
         let mut out = Vec::new();
         for t in [x, y] {
@@ -329,15 +308,65 @@ fn independent_affine_profiles() {
         out.sort_unstable();
         out
     };
-    let base = visit(-2, -4);
-    for a in [-2, 0, 1, 9, 11, 12] {
-        let row = visit(a, -4);
-        for b in [-4, 0, 2, 4, 10, 11] {
-            let col = visit(-2, b);
-            let both = visit(a, b);
-            assert_eq!(sites(&base, &both), sites(&row, &col));
+    let base = visit(xs[0], ys[0]);
+    let columns = ys.iter().map(|&y| visit(xs[0], y)).collect::<Vec<_>>();
+    for &x in xs {
+        let row = visit(x, ys[0]);
+        for (&y, col) in ys.iter().zip(&columns) {
+            assert_eq!(sites(&base, &visit(x, y)), sites(&row, col));
         }
     }
+}
+
+#[test]
+fn independent_affine_profiles() {
+    let mut state = query(
+        "p : int -> int -> int -> int -> type = a b c d =>
+        lt -3 a & lt a 13 & lt -5 b & lt b 12 &
+        not (ne (int_add a c) 9) & not (ne (sub b d) 4).
+        %query p (sub 1 X) (int_add Y 2) (int_add U 3) (sub 2 V).",
+    );
+    let visit = |a: i32, b: i32| {
+        accepted(
+            &mut state,
+            &format!(
+                "%check decide : (p {a} {b} {} {}).\n%inputs {} {} {} {}.",
+                9 - a,
+                b - 4,
+                1 - a,
+                b - 2,
+                6 - a,
+                6 - b
+            ),
+        )
+    };
+    check_profiles(&[-2, 0, 1, 9, 11, 12], &[-4, 0, 2, 4, 10, 11], visit);
+}
+
+#[test]
+fn fixed_separator_profiles() {
+    // Both products use the same pinned z. Their signed inputs
+    // change independently, including the two nonlinear results.
+    let mut state = query(
+        "p : int -> int -> int -> int -> int -> type = a b x y z =>
+        not (ne x (int_mul a (sub a z))) & not (ne y (int_mul b (sub b z))) &
+        lt x 8 & lt y 15.
+        %query p (sub 1 A) (int_add B 1) (sub 2 X) (int_add Y 4) 2.",
+    );
+    check_profiles(&[-1, 0, 1, 2, 3], &[-2, -1, 0, 1, 2, 3, 4], |a, b| {
+        let x = a * (a - 2);
+        let y = b * (b - 2);
+        accepted(
+            &mut state,
+            &format!(
+                "%check decide : (p {a} {b} {x} {y} 2).\n%inputs {} {} {} {}.",
+                1 - a,
+                b - 1,
+                2 - x,
+                y - 4
+            ),
+        )
+    });
 }
 
 // The registered inputs are X and Y, in that order. The query shifts

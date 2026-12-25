@@ -1,8 +1,10 @@
-//! Univariate arithmetic over one visible affine pivot. A forward
-//! sweep derives additional wires, then every original definition
-//! and test restricts that same pivot, including shared outputs.
+//! Each independent component has one visible pivot. A common
+//! producer sweep derives its wires before the original definitions
+//! and guards restrict each pivot in its own coordinate system.
 use super::*;
+use crate::scalar::Relation;
 use affine::negate;
+use origins::Owner;
 use std::collections::BTreeSet;
 
 #[path = "origins.rs"]
@@ -127,6 +129,18 @@ impl Form {
         self.centered(p).shift(p, u)
     }
 
+    // Keep a signed affine view when its stored offset is already
+    // exact. Expanding a recentered form at zero could exceed the cap.
+    fn mapping(self, p: &mut Pool) -> Mapping {
+        let [c, slope, a] = self.coefficients.0;
+        if a == zero() && c == zero() && self.origin == zero() {
+            if let Some(v) = affine::View::unit(p, slope, self.output) {
+                return Mapping::Affine(v);
+            }
+        }
+        Mapping::Polynomial(self)
+    }
+
     pub(super) fn eval(self, p: &mut Pool, mut x: Word) -> Word {
         if self.origin != zero() {
             p.sub(&mut x, self.origin);
@@ -176,6 +190,23 @@ impl Restrictions {
     // the right before invoking the integer discriminant inverse.
     fn require(&mut self, p: &mut Pool, op: &str, f: Coeff) -> Option<()> {
         let [c, b, a] = f.0;
+        // Pull an affine unit comparison back through the exact
+        // inverse. This also avoids dividing by ±1 at every guard.
+        if a == zero() {
+            if b == zero() && op == "=" {
+                return (c == zero()).then_some(());
+            }
+            if let Some(view) = affine::View::unit(p, b, c) {
+                let bound = view.inverse(p).eval(p, zero());
+                if op == "=" {
+                    self.bounds.lower(p, bound);
+                    self.bounds.upper(p, bound);
+                } else {
+                    self.bounds.compare(p, op, view.reflected, bound);
+                }
+                return Some(());
+            }
+        }
         let rhs = negate(p, c);
         let mut target = Domain::default();
         if op == "=" || op == "!=" {
@@ -207,9 +238,34 @@ impl Restrictions {
     }
 }
 
+impl Restrictions {
+    fn apply(&mut self, p: &mut Pool, g: Relation, [x, y, z]: [Coeff; 3]) -> Option<()> {
+        let mut compare = |p: &mut Pool, op, left: Coeff, right: Coeff| {
+            let diff = left.apply(p, Op::Sub, right)?;
+            self.require(p, op, diff)
+        };
+        match g {
+            Relation::Define(e) => {
+                let value = x.apply(p, e.op, y)?;
+                compare(p, "=", value, z)
+            }
+            Relation::Domain(Sort::Int, _) => Some(()),
+            Relation::Domain(Sort::Nat, _) => self.require(p, ">=", x),
+            Relation::Equal(_) => compare(p, "=", x, y),
+            Relation::Different(_, _) => compare(p, "!=", x, y),
+            Relation::Less(_, _) => compare(p, "<", x, y),
+            Relation::AtMost(_) => compare(p, "<=", x, y),
+            Relation::Between(_) => {
+                compare(p, "<=", x, z)?;
+                compare(p, "<=", z, y)
+            }
+        }
+    }
+}
+
 impl Product {
-    pub(super) fn polynomial(
-        s: &State,
+    pub(super) fn components(
+        s: &mut State,
         program: &Program,
         p: &mut Pool,
         projection: &affine::Projection,
@@ -223,75 +279,89 @@ impl Product {
         left = left
             .checked_sub(args.len())?
             .checked_sub(query.inputs().len())?;
-        // The first unpinned public slot already orders the whole key.
-        // A visible square with independent, hidden signs is not a pivot.
-        let root = args.iter().map(|&i| s.get(i)).find(|&i| s.free(i))?;
-        let forms = origins::expressions(s, p, projection, facts, root, &mut left)?;
-        let origin = forms[root]?.origin;
-        let read = |p: &mut Pool, id| forms[s.get(id)].map(|f| f.centered(p));
-        let mut domain = Restrictions::default();
+        let mut gates = Vec::with_capacity(s.goals.len());
         for &goal in &s.goals {
             left = left.checked_sub(1)?;
             let Goal::Run(i) = goal else { return None };
-            match &s.heap[s.get(i)] {
+            gates.push(match &s.heap[s.get(i)] {
                 Term::Define(out, expr) => {
-                    let eq = Equation::from_anf(&s.heap, *out, *expr)?;
-                    let [x, y, z] = eq.ports;
-                    let (x, y, z) = (read(p, x)?, read(p, y)?, read(p, z)?);
-                    let f = x.apply(p, eq.op, y)?;
-                    let diff = f.apply(p, Op::Sub, z)?;
-                    domain.require(p, "=", diff)?;
+                    Relation::Define(Equation::from_anf(&s.heap, *out, *expr)?)
                 }
-                Term::Call(name, xs) if !program.fused(name, xs.len()) => {
-                    match (scalar_op(name), xs.as_slice()) {
-                        ("$integer", [_]) => (),
-                        (builtin::NATURAL, [x]) => {
-                            let f = read(p, *x)?;
-                            domain.require(p, ">=", f)?
-                        }
-                        (op @ ("=" | "<" | "<=" | "!="), [x, y]) => {
-                            let (x, y) = (read(p, *x)?, read(p, *y)?);
-                            let diff = x.apply(p, Op::Sub, y)?;
-                            domain.require(p, op, diff)?;
-                        }
-                        (builtin::BETWEEN, [a, b, x]) => {
-                            for (u, v) in [(*a, *x), (*x, *b)] {
-                                let (x, y) = (read(p, u)?, read(p, v)?);
-                                let diff = x.apply(p, Op::Sub, y)?;
-                                domain.require(p, "<=", diff)?;
-                            }
-                        }
-                        _ => return None,
-                    }
-                }
+                Term::Call(f, xs) if !program.fused(f, xs.len()) => Relation::guard(f, xs)?,
                 _ => return None,
+            });
+        }
+        let components = origins::expressions(s, p, projection, facts, args, &gates, &mut left)?;
+        let mut domains: Vec<_> = components
+            .pivots
+            .iter()
+            .map(|_| Restrictions::default())
+            .collect();
+        let mut closed = Restrictions::default();
+        for (g, owner) in gates.into_iter().zip(components.gates) {
+            let domain = match owner {
+                Owner::Fixed => &mut closed,
+                Owner::Axis(i) => &mut domains[i],
+            };
+            let mut ports = [Coeff::constant(zero()); 3];
+            for (&id, form) in g.ports().iter().zip(&mut ports) {
+                *form = components.cells[s.get(id)]?.1.centered(p);
             }
+            domain.apply(p, g, ports)?;
         }
-        // Restrictions were computed on r−origin. Restore r before
-        // selecting public keys or comparing profile transitions.
-        let mut runs = domain.bounds.ranked(p, domain.holes)?;
-        if origin != zero() {
-            runs.translate(p, origin);
+
+        // Roots are already oriented and ordered by first visible
+        // occurrence. Restore each centered interval before ranking.
+        let mut axes = Vec::new();
+        let mut profiles = Vec::new();
+        let mut size = 1usize;
+        for (root, d) in components.pivots.into_iter().zip(domains) {
+            let origin = components.cells[root]?.1.origin;
+            let mut runs = d.bounds.ranked(p, d.holes)?;
+            if origin != zero() {
+                runs.translate(p, origin);
+            }
+            let last = runs.len().checked_sub(1)?;
+            size = size.checked_mul(runs.len())?;
+            if !query.all {
+                profiles.push(if last == 0 {
+                    BTreeSet::new()
+                } else {
+                    BTreeSet::from([0, last])
+                });
+            }
+            axes.push(Axis { root, runs });
         }
-        let size = runs.len();
-        let last = size.checked_sub(1)?;
         let inputs: BTreeSet<_> = query.inputs().iter().map(|&id| s.get(id)).collect();
-        let mut probes = BTreeSet::from([0, last]);
         let mut derived = Vec::new();
-        for (id, term) in s.heap.iter().enumerate() {
-            if !matches!(term, Term::Free) {
+        let mut fixed = Vec::new();
+        for (id, t) in s.heap.iter().enumerate() {
+            if !matches!(t, Term::Free) {
                 continue;
             }
             left = left.checked_sub(1)?;
-            let v = Mapping::Polynomial(forms[id]?);
-            if id != root {
-                derived.push((id, root, v));
+            let (owner, form) = components.cells[id]?;
+            let Owner::Axis(axis) = owner else {
+                fixed.push((id, form.eval(p, zero())));
+                continue;
+            };
+            let lane = &axes[axis];
+            let form = form.mapping(p);
+            if id != lane.root {
+                derived.push((id, lane.root, form));
             }
-            if !query.all {
-                line::profile_probes(&runs, v, inputs.contains(&id), p, &mut probes, &mut left)?;
+            if !query.all && lane.runs.len() > 1 {
+                line::profile_probes(
+                    &lane.runs,
+                    form,
+                    inputs.contains(&id),
+                    p,
+                    &mut profiles[axis],
+                    &mut left,
+                )?;
             }
         }
-        let slots = derived.len() + 1;
+        let slots = axes.len() + derived.len() + fixed.len();
         let heap = s
             .heap
             .len()
@@ -304,18 +374,10 @@ impl Product {
             .checked_add(s.goals.len())?
             .checked_add(query.inputs().len())?
             .checked_add(1)?;
-        let axis = Axis {
-            root,
-            runs,
-            reverse: false,
-        };
-        Self::finish(
-            vec![axis],
-            derived,
-            if query.all { vec![] } else { vec![probes] },
-            size,
-            work,
-            left,
-        )
+        let product = Self::finish(axes, derived, profiles, size, work, left)?;
+        for (id, value) in fixed {
+            s.heap[id] = Term::Num(value);
+        }
+        Some(product)
     }
 }

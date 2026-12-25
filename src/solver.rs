@@ -1378,7 +1378,12 @@ impl<'a, E> Incidence<'a, E> {
     // Several ports can tighten together. Keep a single pending visit
     // per rule, always reading its latest domains when popped.
     fn wake(&mut self, id: Id) {
-        for &i in &self.readers[&id] {
+        // A terminal producer or an independently bound public
+        // coordinate may have no readers in this queue.
+        let Some(readers) = self.readers.get(&id) else {
+            return;
+        };
+        for &i in readers {
             if !self.pending[i] {
                 self.todo.push(i);
                 self.pending[i] = true;

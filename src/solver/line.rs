@@ -1,4 +1,4 @@
-//! Products of independent affine classes of signed witnesses.
+//! Cost envelopes and public ranks of independent scalar components.
 //! Each varying coordinate belongs to exactly one public digit.
 //! The affine forest only supplies views. The actual goal ports
 //! determine whether different classes can be replayed independently.
@@ -106,153 +106,6 @@ pub(super) fn check_profiles(
 }
 
 impl Product {
-    pub(super) fn affine(
-        s: &State,
-        program: &Program,
-        p: &mut Pool,
-        projection: &affine::Projection,
-        args: &[Id],
-        query: &Query,
-        mut left: usize,
-    ) -> Option<Self> {
-        left = left
-            .checked_sub(args.len())?
-            .checked_sub(query.inputs().len())?;
-        let public = Coordinates::collect(&s.heap, args.iter().map(|&i| s.get(i)))?;
-        let mut positions = BTreeMap::new();
-        let mut axes = Vec::new();
-        let mut size = 1usize;
-        // Every digit is oriented by its first public occurrence.
-        // A later copy or reflection cannot break a tie on that digit.
-        for id in public.slots {
-            let (root, v, domain) = projection.coordinate(p, id);
-            if positions.contains_key(&root) {
-                continue;
-            }
-            let runs = domain?.ranked_window(p)?;
-            size = size.checked_mul(runs.len())?;
-            positions.insert(root, axes.len());
-            axes.push(Axis {
-                root,
-                runs,
-                reverse: v.reflected,
-            });
-        }
-        // A completely excluded axis has no rank, even in a full
-        // permutation. Let the census establish the empty answer.
-        if axes.is_empty() || size == 0 {
-            return None;
-        }
-        let inputs: BTreeSet<_> = query.inputs().iter().map(|&i| s.get(i)).collect();
-        let mut profiles = Vec::new();
-        if !query.all {
-            for axis in &axes {
-                profiles.push(BTreeSet::from([0, axis.runs.len() - 1]));
-            }
-        }
-        let mut derived = Vec::new();
-        // Include every intermediate and hidden variable. A root
-        // without a public pivot stays with the ordinary solver.
-        for (id, t) in s.heap.iter().enumerate() {
-            if !matches!(t, Term::Free) {
-                continue;
-            }
-            left = left.checked_sub(1)?;
-            let (root, v, _) = projection.coordinate(p, id);
-            let &axis = positions.get(&root)?;
-            if id != root {
-                derived.push((id, root, Mapping::Affine(v)));
-            }
-            if !query.all {
-                profile_probes(
-                    &axes[axis].runs,
-                    Mapping::Affine(v),
-                    inputs.contains(&id),
-                    p,
-                    &mut profiles[axis],
-                    &mut left,
-                )?;
-            }
-        }
-
-        // Scalar fields and the LF telescope were checked before entry.
-        // Require each active computation, guard and equality to have
-        // a single owner after head matching, independently of bounds.
-        let independent = |p: &mut Pool, xs: &[Id]| -> Option<()> {
-            let mut owner = None;
-            for &i in xs {
-                let id = s.get(i);
-                match s.heap[id] {
-                    Term::Num(_) => (),
-                    Term::Free => {
-                        let root = projection.coordinate(p, id).0;
-                        if *owner.get_or_insert(root) != root {
-                            return None;
-                        }
-                    }
-                    _ => return None,
-                }
-            }
-            Some(())
-        };
-        // Each residual is now univariate and affine. Equalities and
-        // inequalities need both surviving endpoints. A disequality
-        // must also exclude its forbidden point from the runs.
-        let mut definitions = 0;
-        for &goal in &s.goals {
-            left = left.checked_sub(1)?;
-            let Goal::Run(i) = goal else {
-                return None;
-            };
-            let (op, xs) = match &s.heap[s.get(i)] {
-                Term::Define(out, expr) => {
-                    let eq = Equation::from_anf(&s.heap, *out, *expr)?;
-                    if !matches!(eq.op, Op::Add | Op::Sub) {
-                        return None;
-                    }
-                    independent(p, &eq.ports)?;
-                    definitions += 1;
-                    continue;
-                }
-                Term::Call(f, xs) if !program.fused(f, xs.len()) => (scalar_op(f), xs.as_slice()),
-                _ => return None,
-            };
-            independent(p, xs)?;
-            match (op, xs) {
-                (builtin::NATURAL | "$integer", [_]) | (builtin::BETWEEN, [_, _, _]) => (),
-                ("=", [_, _]) => left = left.checked_sub(1)?,
-                ("<" | "<=" | "!=", [a, b]) => {
-                    let (x, y) = if s.free(*a) { (*a, *b) } else { (*b, *a) };
-                    let Term::Num(value) = s.heap[s.get(y)] else {
-                        return None;
-                    };
-                    if op == "!=" && s.free(x) {
-                        let (root, v, _) = projection.coordinate(p, s.get(x));
-                        let excluded = v.inverse(p).eval(p, value);
-                        if axes[*positions.get(&root)?]
-                            .runs
-                            .rank(p, excluded)
-                            .is_some()
-                        {
-                            return None;
-                        }
-                    }
-                }
-                _ => return None,
-            }
-        }
-        let cells = derived.len().checked_add(axes.len())?;
-        let growth = cells.checked_add(definitions)?;
-        if !within_limits(s.heap.len().checked_add(growth)?, cells) {
-            return None;
-        }
-        let work = cells
-            .checked_add(s.goals.len())?
-            .checked_add(query.inputs().len())?
-            .checked_add(1)?;
-        Self::finish(axes, derived, profiles, size, work, left)
-    }
-
     pub(super) fn finish(
         axes: Vec<Axis>,
         derived: Vec<(Id, Id, Mapping)>,
@@ -267,21 +120,19 @@ impl Product {
             let mut stride = size;
             let mut probes = Vec::new();
             let mut checks = 2usize; // the reference and the selected rank
-            let mut varying = 0;
             for (axis, set) in axes.iter().zip(profiles) {
                 stride /= axis.runs.len();
                 let ranks: Vec<_> = set
                     .into_iter()
-                    .map(|i| axis.orient(i) * stride)
+                    .map(|i| i * stride)
                     .filter(|&i| i != 0)
                     .collect();
                 checks = checks.checked_add(ranks.len())?;
                 if !ranks.is_empty() {
-                    varying += 1;
+                    probes.push(ranks);
                 }
-                probes.push(ranks);
             }
-            checks = checks.checked_add(usize::from(varying > 1))?;
+            checks = checks.checked_add(usize::from(probes.len() > 1))?;
             if checks >= size {
                 (Envelope::Full, size)
             } else {
@@ -442,6 +293,36 @@ mod tests {
     }
 
     #[test]
+    fn pinned_components() {
+        // Fixing z leaves two independent products, with signed
+        // hidden inputs and later visible observations on each.
+        let text = "p : int -> int -> int -> int -> int -> type = a b x y z =>
+            not (ne x (int_mul a (sub a z))) & not (ne y (int_mul b (sub b z))) &
+            lt x 8 & lt y 15.
+            %query p (sub 1 A) (int_add B 1) (sub 2 X) (int_add Y 4) 2.";
+        for i in [0, 5, 13, 20, 34] {
+            let a = (i / 7) as i64 - 1;
+            let b = (i % 7) as i64 - 2;
+            assert_eq!(
+                select(text, i, None),
+                Some((35, vec![a, b, a * (a - 2), b * (b - 2), 2]))
+            );
+        }
+        // Even though the extra guard always holds, reading both
+        // components in one arithmetic expression requires search.
+        let coupled = text.replace("lt x 8", "lt x 8 & lt (int_add x y) 16");
+        assert_eq!(select(&coupled, 0, None), None);
+        // A closed producer has no public pivot and its terminal
+        // output has no readers. The private argument is still fixed.
+        let single = "p : int -> int -> type. c : pi (0 x z h : int).
+            lt (int_mul x x) 10 -> not (ne h (int_mul z z)) -> p x z.
+            %query p _ 2.";
+        assert_eq!(select(single, 1, None), Some((7, vec![-2, 2])));
+        let open = single.replace("not (ne h (int_mul z z))", "lt -2 h -> lt h 2");
+        assert_eq!(select(&open, 0, None), None);
+    }
+
+    #[test]
     fn measured_corner() {
         // Independent marginals peak away from the reference.
         let ranks = [vec![3, 6], vec![1, 2]];
@@ -510,12 +391,13 @@ mod tests {
             lt -16 x & lt x 16 & not (ne (int_add x y) 0)";
         let bounded = format!("{relation} & lt (int_add 1 (int_mul x x)) 20. %query p _ _.");
         assert_eq!(select(&bounded, 0, None), Some((9, vec![-4, 4])));
-        for guard in [
-            "not (ne (int_add x x) y)", // only the interior zero is legal
-            "ne x y",                   // the interior zero is forbidden
-            "lt (int_mul x (int_mul x x)) 20",
-            "not (lt x 0 & lt y 0)",
-        ] {
+        // The same exact restriction handles linear equalities and
+        // differences, including an interior singleton or one hole.
+        let same = format!("{relation} & not (ne (int_add x x) y). %query p _ _.");
+        assert_eq!(select(&same, 0, None), Some((1, vec![0, 0])));
+        let distinct = format!("{relation} & ne x y. %query p _ _.");
+        assert_eq!(select(&distinct, 15, None), Some((30, vec![1, -1])));
+        for guard in ["lt (int_mul x (int_mul x x)) 20", "not (lt x 0 & lt y 0)"] {
             let source = format!("{relation} & {guard}. %query p _ _.");
             assert_eq!(select(&source, 0, None), None);
         }

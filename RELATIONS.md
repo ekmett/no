@@ -1468,7 +1468,7 @@ because then `|Y| ≤ |X*Y|`.
 When the check succeeds, the usual plain `--draw-answers` path uses
 a depth-first walk. Every successful derivation must pass LF replay,
 and the solver must exhaust the stack before drawing from that table.
-Independent scalar fields, affine products and some quadratic guards supply
+Independent scalar fields and products of univariate components can supply
 [public ranks directly](#complete-permutations-by-rank).
 
 With `--trace-draws`, weights, adaptive scheduling or mutation, the
@@ -1600,13 +1600,13 @@ first varying public field determines the order, including implicit
 arguments. A reflection reads the surviving root ranks in reverse.
 Every key fixes its entire witness at the unique clause.
 
-The solver checks the original LF declaration and admits primitive
-addition and subtraction, scalar equalities and comparisons with
-literals. It checks every original goal at both surviving endpoints.
-Linear equalities and bounds then hold throughout. Each disequality
-also has to exclude its forbidden point from the ranked runs. Opaque
-premises, pairwise disequalities, nonlinear expressions and independent
-hidden choices cannot use this route.
+The solver checks the original LF declaration and forms the exact
+linear residual of each equality and comparison. A unit coefficient
+needs only a translation or reflection. For example, under `x + y = 0`,
+requiring `x ≠ y` excludes the interior point `x = 0`. Other coefficients
+use signed integer bounds and the [same inverse](#quadratic-guards-on-one-root)
+as quadratic observations. Opaque premises and unfixed private choices
+still require ordinary traversal.
 
 At `x + y = 0`, each of two opposite endpoints can require a single
 widening while zero requires two. The solver checks each [realized sign
@@ -1666,11 +1666,11 @@ field's value. Pins and later occurrences cannot decide the first
 difference. The same [rank decoder](src/solver/census.rs) handles
 independent scalar fields and reflected affine views.
 
-The [affine check](src/solver/line.rs) requires a public occurrence
-for every root. It checks the original ports of each active arithmetic
-definition and guard. Its varying operands must all belong to one
-class. A relation such as `a + b = c` on three separately bounded
-roots still requires search. So does a wholly private affine class.
+The [ownership check](src/solver/origins.rs) requires a public pivot
+for every varying component. It checks the original ports of each
+active arithmetic definition and guard. Its varying operands must all
+belong to the same component. A relation such as `a + b = c` on three
+separately bounded roots still requires search.
 
 For a first draw, the solver checks a reference row at public rank
 zero. It then varies one digit at a time, holding all others fixed.
@@ -1696,8 +1696,8 @@ p : int -> int -> type = x y =>
 %query p (int_add X 1) (int_add Y 341).
 ```
 
-The [producer pass](src/solver/polynomial.rs) starts at the first
-unpinned public field and follows the signed affine links. Each
+The [producer pass](src/solver/origins.rs) starts at the first
+unassigned public field and follows the signed affine links. Each
 equation with known operands can express its output as
 `a·r² + b·r + c` over this root. The pass wakes consumers when
 their inputs become available. Every hidden argument, arithmetic
@@ -1729,6 +1729,41 @@ solutions −4 through 2. Its single witness per key also permits
 discovery and can report `unresolved`.
 Unsupported products, higher degrees and coefficients beyond the
 existing arithmetic size limit also keep ordinary discovery.
+
+#### Independent polynomial components
+
+A pin can separate two products that would otherwise share an input.
+
+```
+p : int -> int -> int -> int -> int -> type = a b x y z =>
+  not (ne x (int_mul a (sub a z))) &
+  not (ne y (int_mul b (sub b z))) & lt x 8 & lt y 15.
+%query p (sub 1 A) (int_add B 1) (sub 2 X) (int_add Y 4) 2.
+```
+
+With `z = 2`, the five values `−1 ≤ a ≤ 3` and seven values
+`−2 ≤ b ≤ 4` give 35 public keys. Each key fixes its original inputs
+`1−a, b−1, 2−x, y−4`. Signs change independently on both sides.
+The same construction handles two independent bounds
+`2x(x+2) < 30` and `2y(y+2) < 30`, giving 49 keys without a
+separate explicit interval on either variable.
+
+One queue processes closed definitions first. Scanning the saturated
+public spine in order, the solver starts a new digit only after all
+producers enabled by earlier digits have run. Every derived slot
+remembers which digit supplied its varying inputs. Literal slots
+retain their original addresses, even for equal numbers. A computed
+constant that still reads a digit retains that dependency.
+
+The solver checks all the original ports, including those of already
+bound outputs, before choosing a common expansion origin separately
+for each component. Adding `lt (int_add x y) 16` above leaves the
+mathematical support unchanged but forces ordinary search because
+the addition reads both digits. An unresolved private root or an
+ambiguous leading square also prevents direct ranking. Admitted
+components share the [same replay checks](src/solver/line.rs), so
+a first draw measures the joint LF maximum without enumerating the
+Cartesian product of profiles.
 
 #### Choosing a quadratic origin
 
