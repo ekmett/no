@@ -82,14 +82,22 @@ private def schedule (rest : List String) : IO UInt32 := do
     if let some g := No.Coverage.Schedule.Group.checkRecursive text then
       IO.println s!"accept recursive group {g.root} {g.members.length} members"
       return 0
-    let some p := No.Coverage.Schedule.checkOrderedCoverage text
+    let single := No.Coverage.Schedule.checkOrderedCoverage text
+    if let some p := single then
+      if No.Coverage.Schedule.recursiveInputs p.toPlan then
+        report p.toPlan
+        return 0
+    -- A typed caller may pass an indexed answer to another premise
+    -- even when that operand is not a field of the caller's input.
+    if No.Coverage.Schedule.Data.hasTable text then
+      if let some d := No.Coverage.Schedule.Data.check text then
+        IO.println s!"accept typed recursive schedule {d.group.root} {d.group.members.length} members"
+        return 0
+    let some p := single
       | IO.eprintln "rejected coverage or structural descent"; return 1
-    if !No.Coverage.Schedule.recursiveInputs p.toPlan then
-      IO.eprintln "recursive inputs not established"
-      for item in No.Coverage.Schedule.pending p.toPlan do IO.eprintln item
-      return 1
-    report p.toPlan
-    return 0
+    IO.eprintln "recursive inputs not established"
+    for item in No.Coverage.Schedule.pending p.toPlan do IO.eprintln item
+    return 1
   if let some p := No.Coverage.Schedule.checkText text then
     if mode == "normalized" then
       if let some (_,q) := No.Stlc.Hoas.Normalized.recognize p then

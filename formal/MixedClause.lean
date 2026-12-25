@@ -73,6 +73,34 @@ private theorem application_act {sig env t xs y} (ok : application sig env t xs 
   · rw [← assignment_act (xs:=xs) (dom:=t.result) (by rwa [len]) s]
     exact has_act out s
 
+-- Keep the declaring clause for variables, and the resolved family
+-- and whole input row for the index of an answer.
+def contract (sig : Signature) (family : String → Telescope) (bindings : Clause → Env) : Contract :=
+  ⟨fun p xs => arguments sig (family p.family).params xs,
+   fun p xs y => Typed sig y (act (assignment xs) (family p.family).result),
+   fun r s i => ∃ a, bindings r i = some a ∧ Typed sig (s i) (act s a)⟩
+
+theorem reentry {sig family bindings g} {q : OrderedPlan} (ok : clauses sig family bindings g)
+    (member : q ∈ g.members) (shape : shapes q.toPlan = true)
+    (inputs : matchesInputs sig (family q.family).params q.toPlan = true) :
+    Reentry q.toPlan (contract sig family bindings) g.dispatch := by
+  simp only [clauses,List.all_eq_true,Bool.and_eq_true] at ok
+  have rules := ok q member
+  constructor
+  · exact input inputs shape
+  · intro r s hr
+    exact (application_act (rules _ hr).1 s).1.mp
+  · intro r c s hr hc _ m found _ _ known
+    change arguments sig (family (g.dispatch.plan m).family).params _ = true
+    rw [Group.resolved_name found]
+    exact (application_act ((rules _ hr).2 c hc) s).1.mpr known
+  · intro r c s hr hc m found typed
+    apply (application_act ((rules _ hr).2 c hc) s).2.mp
+    rw [←Group.resolved_name found]
+    exact typed
+  · intro r s hr
+    exact (application_act (rules _ hr).1 s).2.mpr
+
 -- Follow the schedule in call order. A premise adds bindings only
 -- after its own input row checks and its answer has been inverted.
 theorem inferClause {sig family bindings g} {q : OrderedPlan} {r : Clause} {s : Sub}
@@ -98,5 +126,6 @@ theorem inferClause {sig family bindings g} {q : OrderedPlan} {r : Clause} {s : 
   obtain ⟨params,ready⟩ := List.forall_mem_append.mp known
   exact ⟨params,exit.mpr ready,proofs⟩
 
+#print axioms reentry
 #print axioms inferClause
 end No.Coverage.Schedule.Data

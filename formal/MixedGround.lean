@@ -28,7 +28,7 @@ theorem Trace.typed {f xs y t} (ok : Valid d) (h : Trace d f xs y t)
     obtain ⟨known,value,proofs⟩ := inferClause
         (Q:=fun c => ∀ u, a[c.position]? = some (false,u) →
           Grounded d c.family (request s c.inputs) (act s c.result) u)
-        ok.patterns (ok.coverage q member) member owner inputs (by
+        ok.patterns (ok.coverage member) member owner inputs (by
       intro c hc child
       obtain ⟨u,hit⟩ := placed c hc
       exact ⟨(ih c hc u hit child).1,fun v eq => (ih c hc v eq child).2⟩)
@@ -58,7 +58,7 @@ private theorem ground {f xs y} (ok : Valid d) (proof : Group.Derives d.group f 
   | @apply q r s member owner _ _ ih =>
     obtain ⟨known,value,proofs⟩ := inferClause
       (Q:=fun c => ∃ t, Grounded d c.family (request s c.inputs) (act s c.result) t)
-      ok.patterns (ok.coverage q member) member owner inputs ih
+      ok.patterns (ok.coverage member) member owner inputs ih
     have each (i b) (hit : r.slots[i]? = some b) :
         ∃ arg, Fold.Placed d.group d.parameter q r s i b arg := by
       cases b with
@@ -82,9 +82,11 @@ theorem complete {q xs} (ok : Valid d) (member : q ∈ d.group.members)
     (inputs : arguments d.sig (d.family q.family).params xs) :
     ∃ y t, Typed d.sig y (act (assignment xs) (d.family q.family).result) ∧
       Grounded d q.family xs y t := by
-  have canonical := input (ok.inputs q member) (Group.shaped ok.recursive member) inputs
-  obtain ⟨_,derivation⟩ := Group.complete ok.recursive member canonical
-  obtain ⟨typed,t,done⟩ := ground ok derivation inputs
+  have laws (p) (hp : p ∈ d.group.members) := by
+    obtain ⟨_,shape,inputs⟩ := ok.profiles p hp
+    exact And.intro shape (reentry ok.patterns hp shape inputs)
+  obtain ⟨_,derivation,typed⟩ := Group.solve ok.covered laws (q,xs) member inputs
+  obtain ⟨_,t,done⟩ := ground ok derivation inputs
   exact ⟨_,t,typed,done⟩
 
 -- The printed argument telescope and the result used by ordinary

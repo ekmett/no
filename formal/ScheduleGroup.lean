@@ -12,6 +12,9 @@ def resolve (g : Group) (c : Call) : Option OrderedPlan :=
 
 def dispatch (g : Group) : Callees := ⟨OrderedPlan,g.resolve,OrderedPlan.toPlan⟩
 
+theorem resolved_name {g : Group} {c q} (found : g.dispatch.resolve c = some q) :
+    (g.dispatch.plan q).family = c.family := by simpa using List.find?_some found
+
 def width (g : Group) := (g.members.head?.map fun p => p.positions.length).getD 0
 
 -- Select the measured subrow, preserving the declaration's order of
@@ -96,7 +99,7 @@ inductive Derives (g : Group) : String → Row → P → Prop where
       (∀ c ∈ r.calls, Derives g c.family (request s c.inputs) (act s c.result)) →
       Derives g p.family (request s r.inputs) (act s r.result)
 
-private def covered (g : Group) (p : OrderedPlan) :=
+def covered (g : Group) (p : OrderedPlan) :=
   p.positions.length == g.width && coversBy g.dispatch p.toPlan (g.fits p)
 
 -- For a direct request, check the destination axes at the resolved
@@ -123,13 +126,13 @@ private theorem implied (ok : ∀ p ∈ g.members, g.inherited p = true) (m : Or
 
 private theorem inheritance (ok : ∀ p ∈ g.members, g.inherited p = true)
     (m : OrderedPlan) (mem : m ∈ g.members) :
-    shapes m.toPlan = true ∧ Reentry m.toPlan (fun _ => True) g.dispatch := by
+    shapes m.toPlan = true ∧ Reentry m.toPlan (uniform fun _ => True) g.dispatch := by
   have ready (q) (hq : q ∈ g.members) : shapes q.toPlan = true := by
     have checked := ok q hq
     simp only [inherited,Bool.and_eq_true] at checked
     exact checked.1.1.2
-  refine ⟨ready m mem,fun _ _ _ _ => trivial,?_,fun _ _ _ _ _ => trivial,fun _ _ => trivial⟩
-  intro r c s hr hc parent q found len ground _
+  refine ⟨ready m mem,.direct ?_⟩
+  intro r c s hr hc parent q found len ground
   have calls := coversBy.calls (Bool.and_eq_true_iff.mp (ok _ mem)).2 hr
   have checked : ∀ c ∈ r.calls, ∀ q, g.resolve c = some q →
       directRequest m.toPlan q.toPlan r c = true := by
@@ -151,7 +154,7 @@ theorem shaped (ok : g.recursive = true) (member : p ∈ g.members) :
 
 -- The recursive checker and termination checker resolve the same
 -- callee at each step. Forget the inversion and coverage obligations.
-private theorem ordered_of (ok : ∀ p ∈ g.members, g.covered p = true) :
+theorem ordered_of_coverage (ok : ∀ p ∈ g.members, g.covered p = true) :
     g.ordered = true := by
   apply List.all_eq_true.mpr
   intro p hp
@@ -166,7 +169,7 @@ private theorem ordered_of (ok : ∀ p ∈ g.members, g.covered p = true) :
     (fun _ h => List.mem_append_right _ h)
     (fun _ _ _ _ _ check => (Bool.and_eq_true_iff.mp check).1)⟩
 
-private theorem localOk (valid : ∀ p ∈ g.members, g.covered p = true) (member : p ∈ g.members) :
+theorem coverage (valid : ∀ p ∈ g.members, g.covered p = true) (member : p ∈ g.members) :
     CoverageAt g.dispatch p.toPlan := by
   refine ⟨coversBy.weaken (Bool.and_eq_true_iff.mp (valid p member)).2
     (fun _ _ _ _ _ _ _ => rfl),?_⟩
@@ -180,33 +183,32 @@ theorem recursive_coverage (ok : g.recursive = true) (member : p ∈ g.members) 
     CoverageAt g.dispatch p.toPlan := by
   unfold recursive at ok
   split at ok
-  · exact localOk (List.all_eq_true.mp ok) member
-  · exact localOk (implied (List.all_eq_true.mp ok)) member
+  · exact coverage (List.all_eq_true.mp ok) member
+  · exact coverage (implied (List.all_eq_true.mp ok)) member
 
 theorem folds_ok (ok : g.folds = true) :
     g.recursive = true ∧ ∀ p ∈ g.members, constructorClosed p.toPlan = true ∧
       CoverageAt g.dispatch p.toPlan := by
   obtain ⟨mode,valid⟩ := Bool.and_eq_true_iff.mp ok
   have all := List.all_eq_true.mp (Bool.and_eq_true_iff.mp mode).2
-  exact ⟨by simp [recursive,mode,valid],fun p h => ⟨all p h,localOk (List.all_eq_true.mp valid) h⟩⟩
+  exact ⟨by simp [recursive,mode,valid],fun p h => ⟨all p h,coverage (List.all_eq_true.mp valid) h⟩⟩
 
-private theorem solve {good : P → Prop}
+theorem solve {spec : Contract}
     (valid : ∀ p ∈ g.members, g.covered p = true)
-    (laws : ∀ p ∈ g.members, shapes p.toPlan = true ∧ Reentry p.toPlan good g.dispatch) :
-    ∀ state : Goal, state.1 ∈ g.members → Input state.1.toPlan state.2 →
-      AnswerFor state.1.toPlan good (Derives g state.1.family) state.2 := by
+    (laws : ∀ p ∈ g.members, shapes p.toPlan = true ∧ Reentry p.toPlan spec g.dispatch) :
+    ∀ state : Goal, state.1 ∈ g.members → spec.inputs state.1.toPlan state.2 →
+      AnswerFor state.1.toPlan spec (Derives g state.1.family) state.2 := by
   intro state
-  induction state using (wellFounded (steps (ordered_of valid))).induction
+  induction state using (wellFounded (steps (ordered_of_coverage valid))).induction
   rename_i state ih
   obtain ⟨p,xs⟩ := state
   intro member given
   obtain ⟨shape,law⟩ := laws p member
-  apply law.step (prove:=Derives g) (localOk valid member) shape given
+  apply law.step (prove:=Derives g) (coverage valid member) shape given
   · exact fun _ hr _ full => .apply member hr full
   intro r hr c hc s q found root input
   have hq := List.mem_of_find?_eq_some found
-  have family : (show OrderedPlan from q).family = c.family := by simpa using List.find?_some found
-  rw [←family]
+  rw [←resolved_name found]
   exact ih (q,request s c.inputs) ⟨member,r,hr,c,hc,found,s,rfl,root.symm⟩ hq input
 
 theorem complete (ok : g.recursive = true) (member : p ∈ g.members)
@@ -227,7 +229,7 @@ theorem complete (ok : g.recursive = true) (member : p ∈ g.members)
       have hu := List.mem_of_find?_eq_some found
       have checks := (Bool.and_eq_true_iff.mp (constructed _ hu)).1
       exact ⟨(Bool.and_eq_true_iff.mp checks).1,sig _ _ (same shared hu hq)⟩)
-    obtain ⟨y,h,_⟩ := solve (good := fun x => Form (signature p.toPlan) x 0) valid
+    obtain ⟨y,h,_⟩ := solve (spec := uniform fun x => Form (signature p.toPlan) x 0) valid
       (fun q hq => by rw [sig p q (same shared member hq)]; exact laws q hq) (p,xs) member given
     exact ⟨y,h⟩
   · have inherited := List.all_eq_true.mp ok
@@ -248,7 +250,7 @@ theorem termination_of_recursive {text} (ok : checkRecursive text = some g) :
     split at checks
     · exact List.all_eq_true.mp checks
     · exact implied (List.all_eq_true.mp checks)
-  simp [checkTermination,parsed,guard,ordered_of covered]
+  simp [checkTermination,parsed,guard,ordered_of_coverage covered]
 
 theorem checkedRecursive {text} (ok : checkRecursive text = some g) :
     ∀ p ∈ g.members, ∀ xs, Input p.toPlan xs →
@@ -256,6 +258,7 @@ theorem checkedRecursive {text} (ok : checkRecursive text = some g) :
   simp [checkRecursive,Option.bind_eq_some_iff,guard] at ok
   exact fun _ mem _ given => complete ok.2 mem given
 
+#print axioms solve
 #print axioms checkedTermination
 #print axioms termination_of_recursive
 #print axioms checkedRecursive

@@ -20,10 +20,17 @@ def hasTable (text : String) : Bool :=
   text.utf8ByteSize ≤ 1048576 && (text.trim.splitOn "\n")[2]? == some "signature"
 
 structure Valid (d : Checked) : Prop where
-  recursive : d.group.recursive = true
-  coverage : ∀ q ∈ d.group.members, CoverageAt d.group.dispatch q.toPlan
+  covered : ∀ q ∈ d.group.members, d.group.covered q = true
   patterns : clauses d.sig d.family d.bindings d.group = true
-  inputs : ∀ q ∈ d.group.members, matchesInputs d.sig (d.family q.family).params q.toPlan = true
+  profiles : ∀ q ∈ d.group.members, q.world = [] ∧ shapes q.toPlan = true ∧
+    matchesInputs d.sig (d.family q.family).params q.toPlan = true
+
+theorem Valid.coverage {d : Checked} (ok : Valid d) {q} (member : q ∈ d.group.members) :
+    CoverageAt d.group.dispatch q.toPlan :=
+  Group.coverage ok.covered member
+
+theorem Valid.ordered {d : Checked} (ok : Valid d) : d.group.ordered = true :=
+  Group.ordered_of_coverage ok.covered
 
 private structure Table where
   sorts : List (Nat × List Parameter) := []
@@ -107,9 +114,10 @@ private def attach (g : Group) (lines : List String) : Option Checked := do
   else failure
 
 private def accepted (d : Checked) :=
-  d.group.recursive &&
+  d.group.members.all d.group.covered &&
   clauses d.sig d.family d.bindings d.group &&
-  d.group.members.all fun q => matchesInputs d.sig (d.family q.family).params q.toPlan
+  d.group.members.all fun q => q.world.isEmpty && shapes q.toPlan &&
+    matchesInputs d.sig (d.family q.family).params q.toPlan
 
 def check (text : String) : Option Checked := do
   let g ← Ground.readSchedule text
@@ -145,12 +153,13 @@ theorem projection {text d} (ok : check text = some d) :
   obtain ⟨⟨_,_⟩,_,rest⟩ := Option.bind_eq_some_iff.mp rest
   obtain ⟨_,linked,rest⟩ := Option.bind_eq_some_iff.mp rest
   simp [guard,Option.bind_eq_some_iff,accepted,List.all_eq_true] at rest
-  obtain ⟨⟨recurs,typed,inputs⟩,rfl⟩ := rest
+  obtain ⟨⟨covered,typed,profiles⟩,rfl⟩ := rest
   obtain ⟨rfl,bound⟩ := attached linked
-  exact ⟨⟨read⟩,⟨recurs,fun _ h => Group.recursive_coverage recurs h,typed,inputs⟩,bound⟩
+  exact ⟨⟨read⟩,⟨covered,typed,by simpa only [and_assoc] using profiles⟩,bound⟩
 
 theorem checked {text d} (ok : check text = some d) : Valid d := (projection ok).2.1
 
+#print axioms Valid.ordered
 #print axioms projection
 #print axioms checked
 

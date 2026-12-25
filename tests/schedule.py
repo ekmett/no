@@ -540,6 +540,47 @@ def dependent_replay(paired, left, right):
     run(checker, "--verify-schedule", "left", plan, source)
 
 
+def indexed_answers(group):
+    # The second pulse uses the first answer at the shorter depth.
+    # The two relations exchange the lamp and path positions.
+    lamp = examples / "lamp-echo.no"
+    text = group(lamp, "echo")
+    args = ("(s (s z))", "(step {(s z)} (step {z} stop))",
+            "(cover {(s z)} (cover {z} red))")
+    proof = replay(text, lamp, *args)
+    # Blue and green have the same type here. The intermediate answer
+    # must still agree with both premise proofs.
+    proof.write_text(replace(proof.read_text(), "(cover {z} blue)", "(cover {z} green)"))
+    run(checker, "--verify-schedule", "echo", plan, "--evidence", proof, lamp, reject=True)
+
+    first, second = [s for s in text.splitlines() if s.startswith("call ") and " pulse " in s]
+    _, _, _, depth, original, path = first.split()
+    _, _, _, _, answer, _ = second.split()
+    succ = "c" + str(text.splitlines()[1].split()[1:].index("s"))
+    # Neither the wrong depth nor the wrong sort changes descent.
+    for bad in [replace(second, depth, f"@ {succ} {depth}"), replace(second, answer, path)]:
+        altered = replace(text, second, bad)
+        validate(altered, mode="--termination")
+        validate(altered, mode="--recursive", reject=True)
+        run(lean, "--schedule", plan, "--recursive", *args, reject=True)
+    # Reusing the input is a legal but different schedule. Its typed
+    # witness cannot be used to answer the original LF query.
+    other = replace(text, second, replace(second, answer, original))
+    validate(other, mode="--recursive")
+    proof.write_text(run(lean, "--schedule", plan, "--recursive", *args))
+    run(checker, "--verify-proof", proof, lamp, reject=True)
+    run(checker, "--verify-schedule", "echo", plan, lamp, reject=True)
+    # A result cannot become the argument which justifies its own
+    # premise, even if a different argument still decreases.
+    cycle = replace(text, first, replace(first, original, answer))
+    validate(cycle, mode="--termination", reject=True)
+    validate(cycle, mode="--recursive", reject=True)
+    # This particular query never needs echoGreen, but totality does.
+    source.write_text(replace(lamp.read_text(), "echoGreen : echo stop green red.", ""))
+    run(no, "--proof", source)
+    group(source, "echo", recursive=False)
+
+
 def group_schedules():
     def group(path, family, recursive=True):
         text = run(no, "--schedule", family, path)
@@ -714,6 +755,8 @@ def group_schedules():
     assert set(run(no, source).splitlines()) == {"q z yes", "q z off"}
     source.write_text(replace(tagged, "tag :", "other : {0 n : u} -> mark n. tag :"))
     group(source, "p", recursive=False)
+
+    indexed_answers(group)
 
     # The two input sorts exchange positions across every call. The
     # hidden length belongs to the path. Even a path of the correct

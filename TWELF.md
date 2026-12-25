@@ -588,8 +588,8 @@ input arities and measured positions can differ.
 every constructor its callee can return at the requested indices.
 The enclosing clause then builds an answer of its own result type.
 It may forward an answer directly when the return patterns, instantiated
-types and constructor choices agree. Two rules establish that recursive
-requests are legal.
+types and constructor choices agree. There are three ways to establish
+that recursive requests are legal.
 
 * [Inherited inputs](#inherited-recursive-inputs) take each callee
   argument from a direct field of a caller input. Argument positions
@@ -598,8 +598,11 @@ requests are legal.
   different input arities. All members use the same free, unindexed
   sort for every argument and answer. The callee determines the number
   of arguments. Each one must be a complete tree after substitution.
+* [Typed requests](#indexed-answers-as-inputs) use the frozen first-order
+  signature. A later premise can use an earlier answer at its actual
+  indices, even when the callee takes its arguments in another order.
 
-The [schedule tests](tests/schedule.py) exercise both rules. In one
+The [schedule tests](tests/schedule.py) exercise all three. In one
 group `q n` returns a bit `b` and `p (s n)` wraps it in `tag {(s n)} b`.
 In the reverse direction `q (s n)` matches `tag {n} b` from `p n` and
 returns `flip b`. Adding another constructor for `mark n` leaves descent
@@ -613,10 +616,11 @@ Both calls occur in a clause for `short (s n) r`. The two arguments of
 the same constructor tree that the callee produced, so applying `s` to
 it builds a well-formed argument for the next call.
 
-For each member and each canonical input the theorem gives a result
-and a projected derivation in that member's relation. Removing `oddZ`
-preserves descent but loses coverage even when the entry point is
-`even`. The local and normalized modes accept single relations only.
+The first two rules give a result and a projected derivation for every
+canonical input. The typed rule gives them for every input row that
+checks against the member's telescope. Removing `oddZ` preserves descent
+but loses coverage even when the entry point is `even`. The local and
+normalized modes accept single relations only.
 
 ## Inherited recursive inputs
 
@@ -778,6 +782,38 @@ ground evidence for every legal input row of each checked member.
 answer and proof to the scheduled derivation. The theorem concerns
 the checked projection. Rust independently binds it to the source
 and checks the LF proof, including resource use.
+
+### Indexed answers as inputs
+
+In [lamp echo](examples/lamp-echo.no), `echoStep` calls `pulse x p y`
+and then `pulse y p t`. The callee takes the lamp before the path. Both
+calls descend to the same shorter path `p`. The first call returns a
+lamp at that path's depth, exactly the type required by the second.
+In the example the red lamp becomes blue, then green.
+
+```sh
+d=$(mktemp -d)
+p=examples/lamp-echo.no
+target/release/no --schedule echo "$p" > "$d/plan"
+formal/.lake/build/bin/no-lean --schedule "$d/plan" --recursive
+formal/.lake/build/bin/no-lean --schedule "$d/plan" --recursive \
+  '(s (s z))' '(step {(s z)} (step {z} stop))' \
+  '(cover {(s z)} (cover {z} red))' > "$d/proof"
+target/release/no-check --compile-proof "$d/proof" "$p" > "$d/graph"
+target/release/no-check --verify-schedule echo "$d/plan" --evidence "$d/graph" "$p"
+```
+
+The [induction](formal/Inheritance.lean) preserves each binding's type
+under every substitution agreeing on the observations so far. Extending
+the substitution keeps the earlier request and its matched result fixed.
+The [clause checker](formal/MixedClause.lean) instantiates the next
+callee's telescope with the new request. Changing the hidden depth alone
+can therefore preserve termination while invalidating replay.
+
+This route still requires empty worlds, coverage of every input and
+return case, and structural descent at every call. It proves existence
+for typed inputs. Several answers may satisfy a relation. The executable
+producer uses declaration order and the same fold budget as above.
 
 ### Re-entering the schedule after substitution
 
