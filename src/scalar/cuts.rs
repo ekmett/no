@@ -297,28 +297,6 @@ pub(super) struct Candidate {
     pub aim: Aim,
 }
 
-// The declared outputs may meet at a wire through separate equalities.
-// Preserve every occurrence and omit a writer that itself reads the cut.
-fn writers<'g>(graph: &'g Graph<'_>, wire: Id) -> impl Iterator<Item = Equation> + 'g {
-    graph.wires[wire].incident.iter().filter_map(move |&i| {
-        let f = match graph.factors[i].relation {
-            Relation::Equal([x, y]) => {
-                let v = if wire == x { y } else { x };
-                let Source::Result(f) = graph.wires[v].source else {
-                    return None;
-                };
-                f
-            }
-            Relation::Define(eq) if eq.ports[2] == wire => i,
-            _ => return None,
-        };
-        let Relation::Define(eq) = graph.factors[f].relation else {
-            return None;
-        };
-        (!eq.ports[..2].contains(&wire)).then_some(eq)
-    })
-}
-
 // Use original factor incidence for connectivity. Unit links can
 // put a narrow span on another wire, including a hidden articulation.
 pub(super) fn reuse_cut(
@@ -430,8 +408,8 @@ pub(super) fn reuse_cut(
                 if pins[wire] != 0 {
                     continue;
                 }
-                let Some((sample, n)) =
-                    projection::overlap(p, writers(graph, wire), &bounds, budget)?
+                let cap = if conditioned { 0 } else { limit };
+                let Some((sample, n)) = projection::overlap(p, graph, wire, &bounds, cap, budget)?
                 else {
                     continue;
                 };

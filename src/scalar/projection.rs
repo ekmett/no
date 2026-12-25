@@ -14,9 +14,31 @@ mod difference;
 #[path = "planning.rs"]
 mod planning;
 
+// Counts are diagnostics, never work allowances. Wide sparse cuts
+// retain their exact decimal counts without borrowing the query pool.
+#[derive(Debug)]
+pub(super) enum Cardinality {
+    Small(usize),
+    Large(Box<str>),
+}
+
+impl Default for Cardinality {
+    fn default() -> Self {
+        Self::Small(0)
+    }
+}
+impl std::fmt::Display for Cardinality {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Small(n) => n.fmt(f),
+            Self::Large(n) => f.write_str(n),
+        }
+    }
+}
+
 pub(super) struct Projection {
-    pub interval: usize,
-    pub residues: usize,
+    pub interval: Cardinality,
+    pub residues: Cardinality,
     pub work: Work,
     pub candidates: Vec<Word>,
 }
@@ -49,6 +71,26 @@ impl Span {
     fn within(self, p: &mut Pool, limit: usize) -> bool {
         self.empty(p) || self.width(p).is_some_and(|n| n <= limit)
     }
+    fn tail(self, p: &Pool, mask: u64, len: u32) -> usize {
+        (mask.rotate_right(p.residue64(self.0)) & ((1u64 << len) - 1)).count_ones() as usize
+    }
+    fn residue_count(self, p: &Pool, mask: u64, n: usize) -> usize {
+        n / 64 * mask.count_ones() as usize + self.tail(p, mask, (n % 64) as u32)
+    }
+    fn counts(self, p: &mut Pool, mask: u64) -> (Cardinality, Cardinality) {
+        use Cardinality::*;
+        if let Some(n) = self.width(p) {
+            return (Small(n), Small(self.residue_count(p, mask, n)));
+        }
+        let mut n = self.1;
+        p.sub(&mut n, self.0);
+        p.add(&mut n, one());
+        let mut blocks = p.divide(n, Word::small(64)).unwrap().0;
+        p.mul(&mut blocks, Word::small(mask.count_ones() as usize));
+        p.add(&mut blocks, Word::small(self.tail(p, mask, p.residue64(n))));
+        (Large(p.show(n).into()), Large(p.show(blocks).into()))
+    }
+
     fn mask(self, p: &mut Pool) -> u64 {
         match self.width(p) {
             Some(n) if n < 64 => (u64::MAX >> (64 - n)).rotate_left(p.residue64(self.0)),
@@ -102,15 +144,108 @@ impl Span {
     }
 }
 
+// The declared outputs may meet at a wire through separate equalities.
+// Preserve every occurrence and omit a writer that itself reads the cut.
+fn writers<'g>(graph: &'g Graph<'_>, wire: Id) -> impl Iterator<Item = Equation> + 'g {
+    graph.wires[wire].incident.iter().filter_map(move |&i| {
+        let f = match graph.factors[i].relation {
+            Relation::Equal([x, y]) => {
+                let v = if wire == x { y } else { x };
+                let Source::Result(f) = graph.wires[v].source else {
+                    return None;
+                };
+                f
+            }
+            Relation::Define(eq) if eq.ports[2] == wire => i,
+            _ => return None,
+        };
+        let Relation::Define(eq) = graph.factors[f].relation else {
+            return None;
+        };
+        (!eq.ports[..2].contains(&wire)).then_some(eq)
+    })
+}
+
+// The rectangle is only a superset of valid pairs. Repeated inputs
+// and other constraints can make many of the combinations impossible.
+struct Rectangle {
+    x: Word,
+    xs: usize,
+    y: Word,
+    ys: usize,
+}
+
+fn rectangle(
+    p: &mut Pool,
+    graph: &Graph<'_>,
+    cut: Id,
+    target: Span,
+    bounds: impl Fn(Id) -> Option<Span>,
+    limit: usize,
+    fuel: &mut usize,
+) -> Result<Option<Rectangle>, String> {
+    for eq in writers(graph, cut) {
+        if eq.op != Op::Mul {
+            continue;
+        }
+        let [x, y, _] = eq.ports;
+        let (Some(a), Some(b)) = (bounds(x), bounds(y)) else {
+            continue;
+        };
+        spend(fuel, 4)?;
+        let left = a.factor(p, b, target).unwrap_or(a);
+        let right = b.factor(p, a, target).unwrap_or(b);
+        let (Some(xs), Some(ys)) = (left.width(p), right.width(p)) else {
+            continue;
+        };
+        // Guard both the multiplication and the allocation, even when
+        // the endpoints and the distance between products are enormous.
+        if xs <= limit / ys {
+            return Ok(Some(Rectangle {
+                x: left.0,
+                xs,
+                y: right.0,
+                ys,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+impl Rectangle {
+    fn project(self, p: &mut Pool, summary: &mut Cover, fuel: &mut usize) -> Result<(), String> {
+        let pairs = self.xs * self.ys;
+        spend(fuel, pairs)?;
+        let mut points = Vec::with_capacity(pairs);
+        let mut x = self.x;
+        for _ in 0..self.xs {
+            let mut y = self.y;
+            for _ in 0..self.ys {
+                let z = Op::Mul.eval(p, x, y);
+                points.push(Span(z, z));
+                p.add(&mut y, one());
+            }
+            p.add(&mut x, one());
+        }
+        let values = ordered_union(p, points, fuel)?;
+        spend(fuel, summary.runs.len() + values.len())?;
+        summary.runs = intersect(p, &summary.runs, &values);
+        summary.reduce(p);
+        Ok(())
+    }
+}
+
 // Test interval overlap without allocating a cover or visiting any
 // boundary values. No guessed case value contributes an input span.
 pub(super) fn overlap(
     p: &mut Pool,
-    equations: impl Iterator<Item = Equation>,
+    graph: &Graph<'_>,
+    cut: Id,
     bounds: &[Option<(Word, Word)>],
+    limit: usize,
     fuel: &mut usize,
 ) -> Result<Option<(Word, usize)>, String> {
-    let mut images = equations.filter_map(|eq| {
+    let mut images = writers(graph, cut).filter_map(|eq| {
         let [x, y, _] = eq.ports;
         Some((eq.op, bounds[x]?, bounds[y]?))
     });
@@ -128,7 +263,22 @@ pub(super) fn overlap(
             return Ok(Some((meet.0, 0)));
         }
     }
-    Ok(meet.width(p).map(|n| (meet.0, n)))
+    if let Some(n) = meet.width(p).filter(|&n| n <= limit) {
+        return Ok(Some((meet.0, n)));
+    }
+    if limit == 0 {
+        return Ok(None);
+    }
+    let product = rectangle(
+        p,
+        graph,
+        cut,
+        meet,
+        |v| bounds[v].map(|(lo, hi)| Span(lo, hi)),
+        limit,
+        fuel,
+    )?;
+    Ok(product.map(|r| (meet.0, r.xs * r.ys)))
 }
 
 // Ordered, disjoint runs. Images of ordered runs stay ordered up to a
@@ -169,7 +319,8 @@ fn order(p: &Pool, images: &mut [Span]) -> usize {
 }
 
 fn ordered_union(p: &Pool, mut images: Vec<Span>, fuel: &mut usize) -> Result<Vec<Span>, String> {
-    spend(fuel, order(p, &mut images) + images.len())?;
+    spend(fuel, images.len())?;
+    spend(fuel, order(p, &mut images))?;
     Ok(runs(p, images))
 }
 
@@ -1269,9 +1420,9 @@ impl<'g, 'a> Cache<'g, 'a> {
         })
     }
 
-    // Check the actual projected width before any conversion to a
-    // candidate list. The planner supplies only the target size and
-    // separator. The replay sees the immutable graph and no pins.
+    // Charge either a bounded scan or a bounded product of input
+    // ranges. The planner supplies only a cap and a separator.
+    // The replay sees the immutable graph and no pins.
     pub(super) fn verify_width(
         &mut self,
         p: &mut Pool,
@@ -1279,9 +1430,31 @@ impl<'g, 'a> Cache<'g, 'a> {
         fuel: &mut usize,
     ) -> Result<bool, String> {
         let pins = vec![None; self.graph.wires.len()];
-        let result = self.analyze(p, &pins, fuel, true)?;
+        let mut result = self.analyze(p, &pins, fuel, true)?;
         if !result.summary.hull.within(p, limit) {
-            return Ok(false);
+            // Read the writers again from original factor occurrences.
+            // Each unpinned component has just been replayed from its own
+            // inputs. Private slots keep those bounds across other groups.
+            let bound = |v: Id| {
+                result
+                    .checked
+                    .get(v)
+                    .filter(|c| !c.runs.is_empty())
+                    .map(|c| c.hull)
+            };
+            let Some(product) = rectangle(
+                p,
+                self.graph,
+                self.cut,
+                result.summary.hull,
+                bound,
+                limit,
+                fuel,
+            )?
+            else {
+                return Ok(false);
+            };
+            product.project(p, &mut result.summary, fuel)?;
         }
         self.unconditional = Some((result.summary, result.work));
         Ok(true)
@@ -1299,14 +1472,21 @@ impl<'g, 'a> Cache<'g, 'a> {
             proposal,
             mut work,
         } = self.analyze(p, pins, fuel, false)?;
-        let interval = if summary.hull.empty(p) {
-            0
-        } else {
-            summary.hull.width(p).ok_or("separator interval too wide")?
-        };
-        spend(fuel, interval)?;
         let mut candidates = Vec::new();
-        let residues = summary.scan(p, interval, |v| candidates.push(v));
+        let (interval, residues) = if summary.hull.empty(p) {
+            (Cardinality::Small(0), Cardinality::Small(0))
+        } else if self.unconditional.is_some() && summary.runs.iter().all(|r| r.0 == r.1) {
+            // A later meet only removes points. Count the hull and
+            // residue stage arithmetically, including gaps wider than usize.
+            spend(fuel, summary.runs.len())?;
+            candidates.extend(summary.runs.iter().map(|r| r.0));
+            summary.hull.counts(p, summary.mask)
+        } else {
+            let n = summary.hull.width(p).ok_or("separator interval too wide")?;
+            spend(fuel, n)?;
+            let hits = summary.scan(p, n, |v| candidates.push(v));
+            (Cardinality::Small(n), Cardinality::Small(hits))
+        };
         // Plan from the input and completed measurements only. Each
         // starting budget therefore pays for a prefix of the same work.
         if let Some((group, wire, lo, width, cost)) = proposal {
@@ -1703,8 +1883,13 @@ mod tests {
                     .iter()
                     .all(|&v| projected.candidates.contains(&Word::small(v))));
                 assert!(projected.work.deductions > 0);
-                assert_eq!(projected.interval, 3 * stride + 3);
-                assert!(projected.residues <= projected.interval);
+                let (Cardinality::Small(width), Cardinality::Small(hits)) =
+                    (projected.interval, projected.residues)
+                else {
+                    panic!("small span");
+                };
+                assert_eq!(width, 3 * stride + 3);
+                assert!(hits <= width);
                 if stride <= 8 {
                     assert_eq!(
                         projected

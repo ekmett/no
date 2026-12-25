@@ -555,15 +555,28 @@ in `[0,4]` and `U+V=S` with `U,V` in `[3,7]` leaves `[6,8]`.
 When the first pass finds no narrow separator, the planner intersects
 interval images from directly bounded inputs. It tries a cut when
 the intersection is no wider than the narrowest available choice,
-or has at most one value. Large overlaps stay with direct search.
+or has at most one value. For a wider product it can try the same
+limit on the number of input pairs.
 
 This estimate only requests a [checked projection](src/scalar/projection.rs).
 Before sizing any enumeration the checker derives and replays bounds
-on the original graph with **no case pins**. A wider result sends the
-query back to direct search. The verified cover applies to the whole
-batch. A guard `X<H` can exclude every candidate for `H=0`, but the
+on the original graph with **no case pins**. The checked interval or
+the whole product of the narrowed input intervals must fit the proposed
+limit. Otherwise the solver uses direct search. The verified cover
+applies to the whole batch. A guard `X<H` can exclude every candidate for `H=0`, but the
 next case with `H=5` still has ten private completions. Each revision
 starts from that same cover and rechecks its own conditions.
+
+For example, take `M = 2^200 + 7` and `A*B = S = U*V`, with `A,B` in
+`[M-7,M]`, `U` in `[M-1,M+6]` and `V` in `[M,M+7]`. The common
+interval has `M+1` positions. Its lower endpoint `M*(M-1)` forces
+both `A` and `B` into `[M-1,M]`. The four products leave just two
+candidate values after intersection, with three distinct completions.
+The [sparse projection](formal/SparseSupport.lean) retains sorted
+singleton intervals. The solver counts the enclosing interval and
+residue matches without visiting the gaps. Different pairs may give
+the same value and other factors can still reject it. Requiring
+`T*T=S` leaves only the completion at `M*M`.
 
 If the ordinary graph offers no suitable split, the planner tries
 removing the wires supplied throughout the batch. For example, in

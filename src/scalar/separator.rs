@@ -16,8 +16,8 @@ mod guard;
 #[derive(Default)]
 pub struct Stats {
     components: usize,
-    pub(super) interval: usize,
-    residues: usize,
+    pub(super) interval: projection::Cardinality,
+    residues: projection::Cardinality,
     pub(super) exclusions: usize,
     pub(super) work: projection::Work,
     pub(super) searches: usize,

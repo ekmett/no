@@ -796,6 +796,25 @@ with tempfile.TemporaryDirectory() as tmp:
         rows, info = separate("auto", bits=512)
         assert len(rows) == info["interval"] == count
 
+    # The two feasible products are n*(n-1) and n*n. Their residues
+    # are 42 and 49. A private square sharing both reads removes the
+    # lower product without invalidating either interval estimate.
+    n = (1 << 200) + 7
+    for tied in (False, True):
+        square = f"between {n-7} {n} T -> T*T=S ->" if tied else ""
+        source.write_text(f"""
+            %rule products : {square}
+                between {n-7} {n} A -> between {n-7} {n} B -> A*B=S ->
+                between {n-1} {n+6} U -> between {n} {n+7} V -> S=U*V -> q S.
+            %query q _.
+        """)
+        rows, info = separate("auto", bits=512)
+        assert len(rows) == (1 if tied else 3)
+        if not tied:
+            assert info["interval"] == n+1
+            assert info["residues"] == 2*((n+1)//64)+2
+            assert info["exclusions"] == 2
+
     # An unresolved suffix invalidates the entire batch.
     source.write_text("""
         %rule open : X*Y=0 -> possible X.

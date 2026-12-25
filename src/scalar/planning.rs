@@ -16,9 +16,7 @@ fn width(p: &mut Pool, c: &Cover) -> Option<usize> {
             continue;
         }
         let len = run.width(p)?;
-        let rest = c.mask.rotate_right(p.residue64(run.0)) & ((1u64 << (len % 64)) - 1);
-        n =
-            n.checked_add((len / 64) * c.mask.count_ones() as usize + rest.count_ones() as usize)?;
+        n = n.checked_add(run.residue_count(p, c.mask, len))?;
     }
     Some(n)
 }
@@ -75,7 +73,7 @@ struct Report {
     estimate: Option<usize>,
     fallback: bool,
     work: Work,
-    interval: usize,
+    interval: Cardinality,
     survivors: usize,
     searches: usize,
     steps: usize,
