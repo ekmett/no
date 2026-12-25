@@ -159,9 +159,23 @@ theorem parity (s d x : Int) :
   simp [Projection.point,Domain.unrestricted,neg]
   omega
 
+-- With a single signed comparison, projecting a lower (upper) bound
+-- reads just the matching endpoint of the peer, after reflection.
+theorem single (a b d : Domain) (sum : Bool) (x : Int) :
+    let peer := if sum then neg b else b
+    let s := if sum then d else Domain.unrestricted
+    let delta := if sum then Domain.unrestricted else d
+    (project a b s delta).allows x ↔
+      a.allows x ∧ (∀ l ∈ d.low, ∀ y ∈ peer.low, l+y ≤ x) ∧
+        (∀ h ∈ d.high, ∀ y ∈ peer.high, x ≤ h+y) := by
+  cases sum <;>
+    simp only [project,Domain.intersect_iff,Domain.half_iff,plus_iff] <;>
+    simp [Domain.unrestricted,neg]
+
 #print axioms project_iff
 #print axioms both
 #print axioms original
 #print axioms parity
+#print axioms single
 
 end No.AffineView.Pair

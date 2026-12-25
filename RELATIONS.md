@@ -1414,9 +1414,10 @@ excludes exactly `K/2` when K is even. Signed Euclidean division
 also handles negative odd offsets.
 
 The [comparison pass](src/affine/comparisons.rs) starts at the first
-delayed comparison with two free operands. If no roots merged it
-returns immediately. It checks root identity before computing signed
-views. A contradiction in any class can reject the branch. Otherwise
+delayed comparison with two free operands. A wire outside the forest
+is its own representative with an identity view. The pass checks
+root IDs and reflection signs before computing signed offsets.
+A contradiction in any class can reject the branch. Otherwise
 the solver intersects only its already chosen window, retaining the
 order of the original labels and rebasing existing holes. The next
 branch uses its own links. Decoding keeps even dead addresses and
@@ -1446,11 +1447,10 @@ independent. For `x+k≥y` and `y+k≥x`, the gap `x−y` must lie in
 admissible equal pair remains in its original order.
 
 The [same pass](src/affine/comparisons.rs) also runs on suspended
-numeric goals without a finite choice. It follows parent indices
-and reflection signs before computing offsets and checks for both
-directions of a bound, separately for sums and differences. Only
-then does it assemble a temporary table keyed by the two ordered
-root IDs and the sign. For each original comparison of `f(r)` and
+numeric goals without a finite choice. A conflict on one signed gap
+requires both bound directions. The pass checks them separately for
+sums and differences. Its temporary table uses the two ordered root IDs
+and the sign as the key. For each original comparison of `f(r)` and
 `g(t)`, it applies `f⁻¹` and bounds `r−t` or `r+t` at the offset
 of `f⁻¹ ∘ g`. Swapping ports and reflecting the first port each
 reverse the inequality. An empty interval or an excluded singleton
@@ -1494,6 +1494,22 @@ test](tests/affine.py) varies S over 16 shifts, with `0≤x−y≤3`,
 2,048 initial candidates for x, and a hole in each coordinate. The
 same 150 answers in order take 2,724 minimum passing steps instead
 of 427,816 at `51951c3`.
+
+#### A bound from one comparison
+
+Either S or D can be unrestricted. With just D the projection becomes
+`X ∩ (D+Y)`. With just S it becomes `X ∩ (S−Y)`. For example,
+`y < x` can raise the lower endpoint of a selected X only if Y has
+a known lower endpoint. Reflection swaps which endpoint is needed.
+The solver checks for that fact before computing any offsets for
+this transfer. An enumeration default supplies no bound.
+
+[`Pair.single`](formal/AffinePair.lean) proves both specializations.
+In the [typed example](tests/affine.py), `0≤x<8192`, `8186<y` and
+`y<x` leave only four possible x values before applying holes on
+both coordinates. All six answers take 101 minimum passing steps,
+down from 90,169 at `ee626b7`. The decoder still offers the original
+8,191 choices of x.
 
 ### Recovering a unique multiple
 

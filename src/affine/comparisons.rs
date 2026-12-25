@@ -93,8 +93,22 @@ impl Forest {
 }
 
 impl Projection {
-    // Both x+y and x-y occur. Intersect the restrictions on each
-    // original class once. Every pair reads the same starting bounds.
+    fn available<'a>(&'a self, bounds: &'a Domains, id: Id) -> Option<&'a Domain> {
+        self.roots.get(&id).or_else(|| bounds.get(&id))
+    }
+
+    fn has_bound(&self, bounds: &Domains, id: Id, upper: bool) -> bool {
+        self.available(bounds, id).is_some_and(|d| {
+            if upper {
+                d.bounded_above()
+            } else {
+                d.bounded_below()
+            }
+        })
+    }
+
+    // With one sign use the other wire's explicit bounds on the
+    // chosen class. With both signs also check the doubled roots.
     fn reduce_pairs(
         &self,
         p: &mut Pool,
@@ -103,26 +117,24 @@ impl Projection {
         choice: &mut Option<(Id, Window)>,
     ) -> Result<(), ()> {
         let free = Domain::default();
-        let at = |i: Id| {
-            self.roots
-                .get(&i)
-                .or_else(|| bounds.get(&i))
-                .unwrap_or(&free)
-        };
+        let at = |id| self.available(bounds, id).unwrap_or(&free);
         let mut projected = Domains::new();
-        for (&(a, b, plus), delta) in gaps {
-            if plus {
-                continue;
-            }
-            let Some(sum) = gaps.get(&(a, b, true)) else {
-                continue;
+        let selected = choice.as_ref().map(|(id, _)| self.forest.find(p, *id));
+        for (&(a, b, plus), domain) in gaps {
+            let (delta, sum, both) = match (plus, gaps.get(&(a, b, !plus))) {
+                (true, Some(_)) => continue,
+                (true, None) => (&free, domain, false),
+                (false, Some(sum)) => (domain, sum, true),
+                (false, None) => (domain, &free, false),
             };
             let negative = delta.negated_bounds(p);
             for (x, y, difference) in [(a, b, delta), (b, a, &negative)] {
-                projected
-                    .entry(x)
-                    .or_insert_with(|| at(x).clone())
-                    .project_pair(p, at(y), sum, difference);
+                if both || selected.is_some_and(|(root, _)| root == x) {
+                    projected
+                        .entry(x)
+                        .or_insert_with(|| at(x).clone())
+                        .project_pair(p, at(y), sum, difference);
+                }
             }
         }
         if projected.values().any(|d| blocked(p, d)) {
@@ -131,8 +143,7 @@ impl Projection {
         if projected.is_empty() {
             return Ok(());
         }
-        if let Some((id, w)) = choice {
-            let (root, view) = self.forest.find(p, *id);
+        if let (Some((_, w)), Some((root, view))) = (choice.as_mut(), selected) {
             if let Some(d) = projected.get(&root) {
                 w.restrict(p, view, d)?;
             }
@@ -152,14 +163,17 @@ impl Projection {
         bounds: &Domains,
         choice: &mut Option<(Id, Window)>,
     ) -> Result<(), ()> {
-        if self.forest.nodes.len() == self.roots.len() {
-            return Ok(());
-        }
         let mut checked = false;
-        let mut focus = None;
+        let selected = choice.as_ref().map(|(id, _)| {
+            self.forest
+                .polarity(*id, self.forest.nodes.get(id).copied())
+                .0
+        });
+        let mut transfer = false;
+        let mut changed = false;
         let mut affected = false;
-        // A single sign needs bounds in both directions. Two signs
-        // can bound a shared root. Check polarity before offsets.
+        // A signed gap can pass on an explicit endpoint, meet an
+        // opposite bound, or combine with a sum. Check signs first.
         let mut directions = [[false; 2]; 2];
         for Comparison { ports: [x, y], op } in Comparison::active(s, start) {
             let [a, b] = [x, y].map(|id| self.forest.nodes.get(&id).copied());
@@ -169,14 +183,21 @@ impl Projection {
                 if u != v {
                     if op != "!=" {
                         let flipped = if u < v { f } else { !g };
-                        let upper = matches!(op, "<" | "<=") != flipped;
+                        let less = matches!(op, "<" | "<=");
+                        let upper = less != flipped;
                         directions[usize::from(f != g)][usize::from(upper)] = true;
+                        // x < y transmits y's upper endpoint to x
+                        // and x's lower endpoint to y. Reflection
+                        // swaps the endpoint read at the peer.
+                        transfer = transfer
+                            || (selected == Some(u) && self.has_bound(bounds, v, less != g))
+                            || (selected == Some(v) && self.has_bound(bounds, u, less == f));
                     }
                     continue;
                 }
             }
             // The suspended pass already propagates same-root tests.
-            let (Some(a), Some(b), Some((chosen, _))) = (a, b, choice.as_ref()) else {
+            let (Some(a), Some(b), Some(root)) = (a, b, selected) else {
                 continue;
             };
             if !checked {
@@ -203,16 +224,17 @@ impl Projection {
             if d.empty(p) {
                 return Err(());
             }
-            let (root, _) = *focus.get_or_insert_with(|| self.forest.find(p, *chosen));
+            changed = true;
             affected |= root == u;
         }
-        if let (Some((root, view)), Some((_, window))) = (focus, choice.as_mut()) {
+        if let (true, Some((id, window))) = (changed, choice.as_mut()) {
             // An existing hole can now coincide with a newly fixed
             // class, even if this branch plans to choose another one.
             if self.roots.values().any(|d| blocked(p, d)) {
                 return Err(());
             }
             if affected {
+                let (root, view) = self.forest.find(p, *id);
                 window.restrict(p, view, &self.roots[&root])?;
             }
         }
@@ -227,12 +249,14 @@ impl Projection {
                     .values()
                     .any(|d| d.bounded_below() || d.bounded_above())
         };
-        if (opposed || (paired && constrained())) && (checked || s.comparison_frontier()) {
+        if (transfer || opposed || (paired && constrained()))
+            && (checked || s.comparison_frontier())
+        {
             let mark = p.mark();
             let gaps = self.forest.gaps(s, p, start);
             let result = if gaps.values().any(|d| blocked(p, d)) {
                 Err(())
-            } else if paired {
+            } else if transfer || paired {
                 self.reduce_pairs(p, &gaps, bounds, choice)
             } else {
                 Ok(())

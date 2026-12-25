@@ -1742,20 +1742,21 @@ impl State {
                 return Step::Fail;
             };
             best = choice;
-            // Keep all decoder edges and any opaque structural goals.
-            if !decoded && c.groups.is_empty() {
-                if let Some(start) = c.first_comparison {
-                    let target = if best.is_some() {
-                        &mut best
-                    } else {
-                        &mut alternate
-                    };
-                    if joined
-                        .check_comparisons(self, p, start, &c.bounds, target)
-                        .is_err()
-                    {
-                        return Step::Fail;
-                    }
+        }
+        // Keep all decoder edges and any opaque structural goals.
+        // Without a signed link every original slot is its own root.
+        if !decoded && c.groups.is_empty() {
+            if let (Some(start), Ok(joined)) = (c.first_comparison, &mut projection) {
+                let target = if best.is_some() {
+                    &mut best
+                } else {
+                    &mut alternate
+                };
+                if joined
+                    .check_comparisons(self, p, start, &c.bounds, target)
+                    .is_err()
+                {
+                    return Step::Fail;
                 }
             }
         }

@@ -159,6 +159,29 @@ with tempfile.TemporaryDirectory() as tmp:
                 %query all p _ _."""
     check(opaque, ["unresolved"])
 
+    # A single comparison can clip the chosen X using one known
+    # endpoint of Y. Keep the holes on both original coordinates.
+    ordered = """ordered : int -> int -> type = x y =>
+                 lt (-1) x & lt x 8192 & lt 8186 y & ne x 8189 & ne y 8188 & lt y x.
+                 %query all ordered _ _."""
+    assert run(ordered, "--steps", "512") == [
+        f"ordered {x} {y}" for x in range(8188, 8192) for y in range(8187, x)
+        if x != 8189 and y != 8188
+    ]
+    assert run(ordered, "--bits", "-") == ["- [0/1, 1/1) need_bit 8191"]
+    reflected = """ordered : int -> int -> type = x y =>
+                   lt (-1) x & lt x 8192 & lt 1 y & lt x (sub 6 y).
+                   %query all ordered _ _."""
+    assert run(reflected, "--steps", "512") == [
+        f"ordered {x} {y}" for x in range(4) for y in range(2, 6-x)
+    ]
+
+    # Identity views need neither a spare affine link nor a finite sibling.
+    bare = "%rule bad : X<Y -> Y<=X -> out X Y. %query all out _ _."
+    check(bare, ["no_answer"])
+    check(bare.replace("Y<=X", "X<=Y"), ["unresolved"])
+    check(bare.replace("Y<=X", "between 0 1 X -> int_lt 4 Y"), ["unresolved"])
+
     # The difference is one, so only an odd sum gives integer roots.
     # Exercise both signs across the pool boundary and replay the LF term.
     for y in (2, 2**300, -(2**300)):
