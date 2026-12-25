@@ -1,0 +1,381 @@
+import SlotSweep
+
+/- Exact integer scratch has a different lifetime from field adjoints.
+   A definition can have a late comparison reader or wait behind a later
+   definition in declaration order. Check physical owners at each read,
+   including the observer's reads. No hash or field operations are needed. -/
+namespace No.ExactSweep
+open AffineTape Record Boundary
+open SlotSweep (Colors Owners)
+
+inductive Event where
+  | define (d : Def)
+  | test (g : Gate)
+  | emit (i : Nat)
+
+def Event.definition : Event → Option Def
+  | .define d => some d
+  | _ => none
+
+def Event.residual : Event → Option Gate
+  | .test g => some g
+  | _ => none
+
+def Event.output : Event → Option Nat
+  | .emit i => some i
+  | _ => none
+
+private abbrev Blocked := Std.HashSet Nat
+private def blocked (p : Plan) := Std.HashSet.ofList ((definitions p).map Def.z)
+
+-- The first unavailable definition blocks all later outputs. A gate
+-- can release several previously completed words at once.
+-- Accumulate in forward order to keep the traversal tail-recursive.
+private def schedule : List (Gate × Option Def) → Blocked → List Nat → Array Event → List Event
+  | [], _, pending, acc => acc.toList ++ pending.map Event.emit
+  | (g,d)::rest, waiting, pending, acc =>
+    let ready := match d with
+      | none => waiting
+      | some op => waiting.erase op.z
+    let free := fun i => !(ready.contains i)
+    let act := match d with
+      | none => Event.test g
+      | some op => Event.define op
+    let out := (pending.takeWhile free).map Event.emit
+    schedule rest ready (pending.dropWhile free) (acc.push act ++ out.toArray)
+
+def events (p : Plan) : List Event :=
+  let rows := collectGates p.slots.toArray (fun g d => some (g,d)) p.gates ∅
+  schedule rows (blocked p) (List.range p.slots.length) #[]
+
+private theorem project (rows waiting pending acc) :
+    (schedule rows waiting pending acc).filterMap Event.definition =
+      acc.toList.filterMap Event.definition ++ rows.filterMap Prod.snd ∧
+    (schedule rows waiting pending acc).filterMap Event.residual =
+      acc.toList.filterMap Event.residual ++
+        rows.filterMap (fun r => if r.2.isNone then some r.1 else none) ∧
+    (schedule rows waiting pending acc).filterMap Event.output =
+      acc.toList.filterMap Event.output ++ pending := by
+  have noDefs (xs : List Nat) : (xs.map Event.emit).filterMap Event.definition = [] := by
+    induction xs <;> simp_all [Event.definition]
+  have noTests (xs : List Nat) : (xs.map Event.emit).filterMap Event.residual = [] := by
+    induction xs <;> simp_all [Event.residual]
+  have emits (xs : List Nat) : (xs.map Event.emit).filterMap Event.output = xs := by
+    induction xs <;> simp_all [Event.output]
+  induction rows generalizing waiting pending acc with
+  | nil => simp [schedule,noDefs,noTests,emits]
+  | cons row rest ih =>
+    obtain ⟨g,d⟩ := row
+    cases d <;> simp only [schedule,ih,Array.toList_append,Array.toList_push,
+        List.filterMap_append,noDefs,noTests,emits,List.append_assoc,List.takeWhile_append_dropWhile]
+      <;> simp [Event.definition,Event.residual,Event.output]
+
+theorem traversal (p : Plan) :
+    (events p).filterMap Event.definition = definitions p ∧
+    (events p).filterMap Event.residual = residuals p ∧
+    (events p).filterMap Event.output = List.range p.slots.length := by
+  unfold events
+  dsimp only
+  have h := project (collectGates p.slots.toArray (fun g d => some (g,d)) p.gates ∅)
+    (blocked p) (List.range p.slots.length) #[]
+  simp only [List.filterMap_nil,List.nil_append] at h
+  rw [project_collect, project_collect] at h
+  exact h
+
+-- Retained inputs and literals have durable storage. Only reconstructed
+-- cells use the peak-sized array. Its contents need no initialization
+-- assumption because every load checks the last writer's address.
+private def ready (c : Colors) (o : Owners) (i : Nat) :=
+  c.slot i == c.peak || o[c.slot i]? == some (some i)
+
+private def store (c : Colors) (m : Array α) (i : Nat) (v : α) :=
+  m.setIfInBounds (c.slot i) v
+
+private def claim (s : Colors) (o : Owners) : Event → Option Owners
+  | .test g => if g.reads.all (ready s o) then some o else none
+  | .emit i => if ready s o i then some o else none
+  | .define d => do
+    guard (s.slot d.z < o.size)
+    guard ([d.x,d.y].all fun i =>
+      ready s o i && (s.slot i == s.peak || s.slot i != s.slot d.z))
+    return store s o d.z (some d.z)
+
+def validate (p : Plan) (c : Colors) :=
+  let hidden := blocked p
+  c.peak ≤ p.slots.length && c.slots.size == p.slots.length &&
+    ((List.range p.slots.length).all fun i =>
+      if hidden.contains i then c.slot i < c.peak else c.slot i == c.peak) &&
+    (p.gates.all fun g => g.reads.all fun i => decide (i < p.slots.length)) &&
+    ((events p).foldlM (claim c) (Array.replicate c.peak none)).isSome
+
+private def word (s : Colors) (base : Values) (m : Array Nat) : Values := fun i =>
+  if s.slot i = s.peak then base i else m[s.slot i]?.getD 0
+
+-- A failed gate invalidates the entire observation. Rust may have
+-- already emitted a prefix, which the caller must then discard.
+private def run (s : Colors) (base : Values) (limit : Nat) :
+    List Event → Array Nat → Option (List Nat)
+  | [], _ => some []
+  | .test g :: es, m =>
+    if Record.test (word s base m) g then run s base limit es m else none
+  | .emit i :: es, m =>
+    let v := word s base m i
+    if v < limit then (run s base limit es m).map (v :: ·) else none
+  | .define d :: es, m =>
+    let v := d.result (word s base m)
+    if v < limit then run s base limit es (store s m d.z v) else none
+
+private def Represents (s : Colors) (o : Owners) (m : Array Nat) (base w : Values) :=
+  m.size = o.size ∧ ∀ i, ready s o i → word s base m i = w i
+
+private theorem replace {s : Colors} {base m o w} (h : Represents s o m base w)
+    {z : Nat} (fit : s.slot z < o.size) :
+    Represents s (store s o z (some z)) (store s m z (w z)) base w := by
+  refine ⟨by simp [store,h.1],?_⟩
+  intro i
+  by_cases stored : s.slot z = s.slot i
+  · by_cases hidden : s.slot i ≠ s.peak
+    · simp only [ready,store,Array.getElem?_setIfInBounds,if_pos stored,
+        if_pos fit]
+      simp [hidden]
+      intro eq
+      subst i
+      simp [word,hidden,fit,h.1]
+    · have eq := Classical.byContradiction hidden
+      have ok := h.2 i (by simp [ready,eq])
+      simpa [word,eq] using fun _ => ok
+  · simpa only [word,ready,store,Array.getElem?_setIfInBounds,if_neg stored]
+      using h.2 i
+
+private theorem claim_define {s : Colors} {o d next}
+    (yes : claim s o (.define d) = some next) :
+    s.slot d.z < o.size ∧ ready s o d.x ∧ ready s o d.y ∧
+    next = store s o d.z (some d.z) := by
+  simp [claim,guard,Option.bind_eq_some_iff] at yes
+  grind
+
+private theorem simulate {limit s m o final es base w out}
+    (safe : es.foldlM (claim s) o = some final)
+    (current : Represents s o m base w)
+    (defs : ∀ d ∈ es.filterMap Event.definition, w d.z = d.result w) :
+    run s base limit es m = some out ↔
+      (∀ d ∈ es.filterMap Event.definition, w d.z < limit) ∧
+      Accept (es.filterMap Event.residual) w ∧
+      (∀ i ∈ es.filterMap Event.output, w i < limit) ∧
+      out = (es.filterMap Event.output).map w := by
+  induction es generalizing o m out with
+  | nil => simp [run,Accept,eq_comm]
+  | cons event es ih =>
+    rw [List.foldlM_cons] at safe
+    obtain ⟨next,step,tail⟩ := Option.bind_eq_some_iff.mp safe
+    cases event with
+    | test g =>
+      simp [claim,List.all_eq_true] at step
+      obtain ⟨ready,rfl⟩ := step
+      have gate := congr_gate (v := word s base m) (w := w) g (fun i hi => current.2 i (ready i hi))
+      simp only [List.filterMap_cons,Event.definition,Event.residual,Event.output] at defs ⊢
+      rw [run]
+      have ok := ih (out := out) tail current defs
+      by_cases good : g.holds w <;> simp [test_iff,gate,good,ok,Accept]
+    | emit i =>
+      simp [claim] at step
+      obtain ⟨ready,rfl⟩ := step
+      simp only [List.filterMap_cons,Event.definition,Event.residual,Event.output] at defs ⊢
+      rw [run,current.2 _ ready]
+      simp [Option.map_eq_some_iff,ih tail current defs]
+      grind
+    | define d =>
+      obtain ⟨fit,x,y,rfl⟩ := claim_define step
+      simp only [List.filterMap_cons,Event.definition,Event.residual,Event.output,
+        List.forall_mem_cons] at defs ⊢
+      have value : d.result (word s base m) = w d.z := by
+        rw [defs.1]
+        simp [Def.result,current.2 _ x,current.2 _ y]
+      rw [run,value]
+      simp [ih tail (replace current fit) defs.2]
+      grind
+
+private theorem bind_exists {slots : Slots} {xs : List Nat}
+    (size : xs.length = slots.length)
+    (literals : ∀ i x : Nat, slots[i]? = some (some x) → xs[i]? = some x) :
+    ∃ full, Binds slots full xs := by
+  induction slots generalizing xs with
+  | nil => simp at size; subst xs; exact ⟨[],.nil⟩
+  | cons s ss ih =>
+    cases xs with
+    | nil => simp at size
+    | cons x xs =>
+      obtain ⟨full,bind⟩ := ih (xs := xs) (by simpa using size) fun i => literals (i+1)
+      cases s with
+      | none => exact ⟨x::full,.variableSlot bind⟩
+      | some n =>
+        have h : x = n := Option.some.inj (literals 0 n rfl)
+        subst x
+        exact ⟨full,.constant bind⟩
+
+private theorem index {p : Plan} {i} (hidden : i ∈ (definitions p).map Def.z) :
+    i < p.slots.length := (List.getElem?_eq_some_iff.mp (private_slot p i hidden)).choose
+
+private theorem readback {p : Plan} {payload seed w}
+    (init : Binds (mask p.slots (definitions p)) payload seed)
+    (agree : AffineTape.Boundary (definitions p) (values seed) w) :
+    let xs := (List.range p.slots.length).map w
+    values xs = w ∧ (∃ full, Binds p.slots full xs) ∧ payload = pack p xs := by
+  let xs := (List.range p.slots.length).map w
+  have len : seed.length = p.slots.length := by simpa [mask] using init.width
+  have vals : values xs = w := by
+    funext i
+    by_cases hi : i < p.slots.length
+    · simp [values,xs,List.getElem?_range hi]
+    · have miss : i ∉ (definitions p).map Def.z := fun h => hi (index h)
+      have hs : seed.length ≤ i := by omega
+      have hx : xs.length ≤ i := by simp [xs]; omega
+      simp [values,agree _ miss,List.getElem?_eq_none hx,List.getElem?_eq_none hs]
+  obtain ⟨full,bind⟩ := bind_exists (slots := p.slots) (xs := xs) (by simp [xs]) (by
+    intro i x literal
+    have hi := (List.getElem?_eq_some_iff.mp literal).choose
+    have miss : i ∉ (definitions p).map Def.z := by
+      intro h
+      rw [private_slot p i h] at literal
+      simp at literal
+    have fixed : (mask p.slots (definitions p))[i]? = some (some x) := by
+      simp [mask,literal]
+      exact fun d hd e => (miss (List.mem_map.mpr ⟨d,hd,e⟩)).elim
+    simp [xs,List.getElem?_range hi,agree _ miss,Scalar.constant init fixed])
+  refine ⟨vals,⟨full,bind⟩,?_⟩
+  obtain ⟨prior,b,kept⟩ := seed_exists bind
+  apply inputs_eq init b
+  intro i hi
+  have miss : i ∉ (definitions p).map Def.z := by
+    intro h
+    simp [mask,private_slot p i h] at hi
+    obtain ⟨d,hd,rfl⟩ := List.mem_map.mp h
+    exact hi d hd rfl
+  rw [← kept i miss,vals,agree i miss]
+
+-- The boundary vector fills only permanent input positions. The zero
+-- placeholders in the seed are inaccessible to physical reads.
+def replayExact (p : Plan) (c : Colors) (data : List Nat) : Option (List Nat) := do
+  let seed ← fill (mask p.slots (definitions p)) data
+  run c (values seed) (2^p.width) (events p) (Array.replicate c.peak 0)
+
+private theorem observed {p : Plan} {c data xs}
+    (safe : validate p c = true) :
+    replayExact p c data = some xs ↔
+      ∃ seed, Binds (mask p.slots (definitions p)) data seed ∧
+        let w := replay (definitions p) (values seed)
+        Accept (residuals p) w ∧ (∀ i < p.slots.length, w i < 2^p.width) ∧
+          xs = (List.range p.slots.length).map w := by
+  obtain ⟨final,scheduleOk⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp safe).2
+  simp [replayExact,Option.bind_eq_some_iff,fill_iff]
+  apply exists_congr
+  intro seed
+  apply and_congr_right
+  intro init
+  let w := replay (definitions p) (values seed)
+  obtain ⟨same,defs⟩ := (replay_iff (ordered p) (values seed) w).mpr rfl
+  obtain ⟨decl,checks,outputs⟩ := traversal p
+  have current : Represents c (Array.replicate c.peak none)
+      (Array.replicate c.peak 0) (values seed) w := by
+    refine ⟨by simp,?_⟩
+    intro i present
+    have base : c.slot i = c.peak := by
+      simpa [ready,Array.getElem?_replicate] using present
+    have kept : i ∉ (definitions p).map Def.z := by
+      intro h
+      have shape := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
+        (Bool.and_eq_true_iff.mp safe).1).1).2
+      have bound := List.all_eq_true.mp shape i (List.mem_range.mpr (index h))
+      have here : (blocked p).contains i := by
+        simpa [blocked] using h
+      simp [here,base] at bound
+    simp [word,base,same _ kept]
+  have allDefs : ∀ d ∈ (events p).filterMap Event.definition, w d.z = d.result w := by
+    rw [decl]
+    exact fun d hd => (d.holds w).mp (defs _ (List.mem_map_of_mem hd))
+  rw [simulate scheduleOk current allDefs,decl,checks,outputs]
+  simp only [List.mem_range]
+  exact and_iff_right_of_imp (fun h d hd => h.2.1 _ (index (p := p) (List.mem_map_of_mem hd)))
+
+-- Every successful replay gives the exact declaration-order vector, and
+-- every accepted bounded compact record has the same physical replay.
+theorem replay_iff {p : Plan} {c data xs} (safe : validate p c = true) :
+    replayExact p c data = some xs ↔ ∃ full, reconstruct p data = some full ∧
+      prepare p full = some xs ∧ check p full = true := by
+  rw [observed safe]
+  constructor
+  · rintro ⟨seed,init,rest,fit,rfl⟩
+    let w := replay (definitions p) (values seed)
+    let out := (List.range p.slots.length).map w
+    obtain ⟨agree,valid⟩ := (AffineTape.replay_iff (ordered p) (values seed) w).mpr rfl
+    obtain ⟨vals,⟨full,bind⟩,eq⟩ := readback init agree
+    have rangeOK : InRange p out := by
+      constructor
+      · intro x hx
+        obtain ⟨i,hi,rfl⟩ := List.mem_map.mp hx
+        exact fit i (List.mem_range.mp hi)
+      · have bound := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp safe).1).2
+        rw [bind.width]
+        simpa [List.all_eq_true] using bound
+    have prepared := prepare_iff.mpr ⟨bind,rangeOK⟩
+    have checked : check p full = true := by
+      apply (Residual.check_iff prepared).mpr
+      rw [vals]
+      exact ⟨valid,rest⟩
+    exact ⟨full,(unique_payload prepared checked data).mpr eq,prepared,checked⟩
+  · rintro ⟨full,decoded,prepared,checked⟩
+    obtain ⟨seed,ys,init,b,ran⟩ := reconstructed decoded
+    obtain ⟨bind,range⟩ := prepare_iff.mp prepared
+    rw [b.unique bind] at ran
+    refine ⟨seed,init,?_⟩
+    rw [← ran,← bind.width]
+    refine ⟨(Residual.compact_iff decoded prepared).mp checked,?_,?_⟩
+    · intro i hi
+      simpa [values,hi] using range.1 _ (List.getElem_mem hi)
+    · apply List.ext_getElem
+      · simp
+      · intro i hi _
+        simp [values,hi]
+
+-- PreparedProjection keeps only words read by committed rows. Reserve
+-- addresses zero and one, then number selected wires in declaration order.
+def used (gs : List Gate) (i : Nat) :=
+  gs.any fun g => (Wiring.layout g).isSome && g.reads.contains i
+
+def slot (gs : List Gate) (i : Nat) := ((List.range i).filter (used gs)).length + 2
+
+variable {F : Type} [Lean.Grind.Field F]
+
+def cells (gs : List Gate) (cast : Nat → F) (xs : List Nat) : List F :=
+  0 :: 1 :: ((List.range xs.length).filter (used gs)).map (cast ∘ values xs)
+
+theorem position (cast : Nat → F) {gs xs i} (inside : i < List.length xs) (yes : used gs i) :
+    (cells gs cast xs)[slot gs i]? = some (cast (values xs i)) := by
+  have split : List.range xs.length =
+      List.range (i+1) ++ (List.range (xs.length-(i+1))).map (i+1 + ·) := by
+    rw [← List.range_add, Nat.add_sub_of_le inside]
+  rw [cells,slot,split,List.range_succ]
+  simp [List.filter_append,yes]
+
+theorem prepared {p : Plan} {c data xs} (safe : validate p c = true)
+    (ok : replayExact p c data = some xs)
+    (gs : List Gate) (subset : ∀ g ∈ gs, g ∈ p.gates) (cast : Nat → F) :
+    let stored := fun (i : Nat) => (cells gs cast xs)[i]?.getD 0
+    ((gs.filterMap Wiring.layout).map (Wiring.mapCells (Wiring.address (slot gs)))).map
+      (Wiring.mapCells stored) = gs.filterMap (Air.lower (cast ∘ values xs)) := by
+  obtain ⟨_,_,init,_⟩ := (replay_iff safe).mp ok
+  have scope := (prepare_iff.mp init).2.2
+  refine Wiring.prepared _ _ _ _ rfl rfl ?_
+  intro r hr i hit
+  obtain ⟨g,hg,layout⟩ := List.mem_filterMap.mp hr
+  have read : i ∈ g.reads := by
+    cases g <;> simp [Wiring.layout] at layout
+    all_goals subst r; simp [Gate.reads] at hit ⊢ <;> grind
+  have yes : used gs i := List.any_eq_true.mpr ⟨g,hg,by simp [layout,read]⟩
+  exact congrArg (fun o => o.getD 0) (position cast (scope _ (subset g hg) i read) yes)
+
+#print axioms traversal
+#print axioms replay_iff
+#print axioms position
+#print axioms prepared
+end No.ExactSweep

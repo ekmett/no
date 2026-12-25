@@ -140,7 +140,7 @@ theorem roundtrip {p : Plan} {full xs} (prepared : prepare p full = some xs)
   have inverse := binds_variables bind
   simp [reconstruct,fill_iff.mpr init,ran,eq,inverse]
 
-private theorem inputs_eq {slots xs ys a b} (hx : Binds slots a xs) (hy : Binds slots b ys)
+theorem inputs_eq {slots xs ys a b} (hx : Binds slots a xs) (hy : Binds slots b ys)
     (same : ∀ i : Nat, slots[i]? = some none → values xs i = values ys i) : a = b := by
   induction hx generalizing ys b with
   | nil => cases hy; rfl

@@ -811,11 +811,21 @@ field and reduces those words once. The prepared object keeps the projected
 values and five slot numbers per active row. Two reserved slots supply
 literal zero and one.
 
-[Wiring.prepared](formal/Wiring.lean) proves that reading the slots gives
-the same ordered rows, including repeated uses and both selectors. It
-assumes that each referenced slot holds the projection of its wire and
-that the literal slots are correct. The proof does not verify the Rust
-slot allocator or the hash implementation.
+[ExactSweep.lean](formal/ExactSweep.lean) checks the integer scratch
+schedule for compact inputs. It records the last writer at each address
+and checks ownership on every gate read and declaration-order emission.
+This catches reuse while a late comparison or a blocked emission still
+needs the old word. Given a checked schedule, `replay_iff` proves that
+live replay returns precisely the vector obtained by full reconstruction
+and exact checking. An error after some words have been emitted invalidates
+the entire observation.
+
+For each retained wire, `position` gives its slot as two plus the number
+of retained predecessors. This supplies the address and literal
+hypotheses of [Wiring.prepared](formal/Wiring.lean). `ExactSweep.prepared`
+recovers the ordered rows, including repeated uses and both selectors.
+The proof starts at decoded integers and a supplied projection function.
+The Rust allocator and the hash implementation remain separate.
 
 Changing the plan bytes, opening, nonce, root or layout requires fresh
 preparation. Every call to `verify` checks the statement, recomputes
@@ -1006,11 +1016,12 @@ The [allocator test](proof/src/tape/slot_tests.rs) sends Rust's actual
 slot indices, peak and first uses to [Lean](formal/SlotCases.lean).
 It also tries corrupt schedules, including an overlap between wires
 that never share a row. The theorem certifies each checked assignment.
-The Rust allocator itself and the separate lifetime of integer words
-awaiting declaration-order emission remain outside the proof.
+The same test checks [integer scratch](#preparing-a-verifier-for-repeated-checks)
+independently. It compares the words observed during validation with the
+later declaration-order traversal and with Lean replay.
 
 ```sh
-(cd formal && lake build SlotSweep)
+(cd formal && lake build ExactSweep)
 cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
   tape::slot_tests::check_physical_sweeps -- --exact --ignored --nocapture
 ```

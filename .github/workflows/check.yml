@@ -83,7 +83,7 @@ jobs:
         run: |
           cargo build --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof
           python3 tests/term_air.py target/release/no proof/target/debug/no-proof formal/.lake/build/bin/no-lean
-      - name: Check field slot allocation against Lean
+      - name: Check field and integer slot allocation against Lean
         if: env.FULL == 'true'
         run: |
           cargo test --locked --release --manifest-path proof/Cargo.toml --lib \

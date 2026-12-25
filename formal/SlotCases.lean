@@ -1,4 +1,4 @@
-import SlotSweep
+import ExactSweep
 import PlanText
 
 /- Cross-check the field allocator's actual first reads and colors. The
@@ -24,20 +24,41 @@ private def exercise (p : Record.Plan) (c : Colors) (first : Array Nat) : Bool :
       if actual.data != Array.replicate c.peak 0 then return false
   return true
 
+private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
+    (input words : String) : Bool := Id.run do
+  if !ExactSweep.validate p c then return mode == "reuse"
+  let "$boundary" :: tokens := input.splitOn " " | return false
+  let some data := tokens.mapM String.toNat? | return false
+  let reference := do
+    let full ← Boundary.reconstruct p data
+    guard (Record.check p full)
+    Record.prepare p full
+  let live := ExactSweep.replayExact p c data
+  if live != reference then return false
+  let some xs := live | return mode == "invalid"
+  return mode == "exact" && TextRecord.decodeValues words == some xs
+
 def main : IO Unit := do
   let cases := (← (← IO.getStdin).readToEnd).trim.splitOn "\n\n"
   for (item,n) in cases.zipIdx do
-    let header :: uses :: body := item.splitOn "\n" | throw (IO.userError "missing schedule")
+    let header :: inputs :: rest := item.splitOn "\n" | throw (IO.userError "missing schedule")
     let verdict :: bound :: wires := header.splitOn " " | throw (IO.userError "missing peak")
-    let some p := TextRecord.decodePlan (String.intercalate "\n" body) |
-      throw (IO.userError s!"bad plan in case {n}")
     let some slots := wires.mapM String.toNat? | throw (IO.userError "bad slots")
-    let some first := (uses.splitOn " ").mapM String.toNat? | throw (IO.userError "bad first uses")
     let some peak := bound.toNat? | throw (IO.userError "bad peak")
     let c := Colors.mk peak slots.toArray
-    let ok := SlotSweep.check p c
-    unless verdict == (if ok then "accept" else "reject") do
-      throw (IO.userError s!"unexpected schedule verdict in case {n}")
-    if ok && !exercise p c first.toArray then
-      throw (IO.userError s!"physical sweep mismatch in case {n}")
-  IO.println s!"Checked {cases.length} field schedules and mutations"
+    let field := verdict == "accept" || verdict == "reject"
+    let body := if field then rest else rest.drop 1
+    let some p := TextRecord.decodePlan (String.intercalate "\n" body) |
+      throw (IO.userError s!"bad plan in case {n}")
+    if field then
+      let some first := (inputs.splitOn " ").mapM String.toNat? | throw (IO.userError "bad first uses")
+      let ok := SlotSweep.check p c
+      unless verdict == (if ok then "accept" else "reject") do
+        throw (IO.userError s!"unexpected schedule verdict in case {n}")
+      if ok && !exercise p c first.toArray then
+        throw (IO.userError s!"physical sweep mismatch in case {n}")
+    else
+      let words :: _ := rest | throw (IO.userError "missing output words")
+      unless exactCase verdict p c inputs words do
+        throw (IO.userError s!"integer replay mismatch in case {n}")
+  IO.println s!"Checked {cases.length} field and integer schedules and mutations"
