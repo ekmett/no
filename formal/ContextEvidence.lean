@@ -33,9 +33,17 @@ private theorem read_claim {op r e} (h : readClaim op r = some e) : r = e.claim 
   split at h <;> try contradiction
   next eq => subst op; cases h; rfl
 
+-- Choose the comparison at the three typing domains and at the
+-- final argument only. The declaration roles, binding path and
+-- original preservation claim are always read exactly.
+-- The first argument counts binders crossed from the claim.
+abbrev Test := Nat → Nat → Explicit.Raw → Bool
+
+def literal (g : Rows) : Test := fun _ i t => decide (syntaxAt g i = some t)
+
 -- All three typing domains describe the claim's output. The second
 -- arrow is under two binders. The final live argument is under k alone.
-def domains (x : Located) : Option (Evidence × Nat) := do
+def domainsBy (x : Located) (test : Test) : Option (Evidence × Nat) := do
   let g := x.rows
   let (dom,result) ← children g "pi 1" x.ty
   let (claim,inner) ← children g "arrow w" dom
@@ -47,20 +55,23 @@ def domains (x : Located) : Option (Evidence × Nat) := do
   let label ← x.seen.plan.names[pos]?
   let ofType ← named g label
   let out := e.output ofType.slot
-  guard (syntaxAt g first = some (lift 1 0 out) ∧
-    syntaxAt g second = some (lift 2 0 out) ∧ syntaxAt g result = some (lift 1 0 out))
+  guard (test 1 first (lift 1 0 out) ∧ test 2 second (lift 2 0 out) ∧ test 1 result (lift 1 0 out))
   let b ← lambdaBody g x.term
   let (mid,live) ← children g "app" b
   let (k,_) ← children g "app" mid
   guard (g[k]? = some "var 0")
   return (e,live)
 
-def compare (x : Located) : Option Evidence := do
-  let (e,live) ← domains x
-  guard (syntaxAt x.rows live = some (lift 1 0 e.answer))
+def compareBy (x : Located) (test : Test) : Option Evidence := do
+  let (e,live) ← domainsBy x test
+  guard (test 1 live (lift 1 0 e.answer))
   return e
 
-def Linked (x : Located) (e : Evidence) :=
+def domains (x : Located) := domainsBy x (literal x.rows)
+def compare (x : Located) := compareBy x (literal x.rows)
+
+def Joined (x : Located) (e : Evidence) (domain : Nat → Nat → Explicit.Raw → Prop)
+    (answer : Nat → Explicit.Raw → Prop) :=
   let g := x.rows
   ∃ dom result claim inner first second op, ∃ pos : Nat, ∃ label typing b mid live k witness,
     Edge g "pi 1" x.ty dom result ∧
@@ -68,26 +79,36 @@ def Linked (x : Located) (e : Evidence) :=
     Constant g x.seen.plan.family op ∧ Occurs g claim (e.claim op) ∧
     x.seen.roles[pos]? = some "of" ∧ x.seen.plan.names[pos]? = some label ∧
     Constant g label typing ∧
-    Occurs g first (lift 1 0 (e.output typing)) ∧
-    Occurs g second (lift 2 0 (e.output typing)) ∧
-    Occurs g result (lift 1 0 (e.output typing)) ∧
+    domain 1 first (lift 1 0 (e.output typing)) ∧
+    domain 2 second (lift 2 0 (e.output typing)) ∧
+    domain 1 result (lift 1 0 (e.output typing)) ∧
     b < x.term ∧ g[x.term]? = some s!"lam {b}" ∧
     Edge g "app" b mid live ∧ Edge g "app" mid k witness ∧ g[k]? = some "var 0" ∧
-    ∃ t, Occurs g live t ∧ t = lift 1 0 e.answer ∧
-      refs 0 t = (refs 0 e.answer).map (shift 1)
+    answer live e.answer
 
-theorem compared {x e} (ok : compare x = some e) : Linked x e := by
-  simp [compare,guard,Option.bind_eq_some_iff] at ok
+def Linked (x : Located) (e : Evidence) :=
+  Joined x e (fun _ => Occurs x.rows) fun live a =>
+    ∃ t, Occurs x.rows live t ∧ t = lift 1 0 a ∧ refs 0 t = (refs 0 a).map (shift 1)
+
+theorem comparedBy {x e test domain answer} (ok : compareBy x test = some e)
+    (types : ∀ n i t, test n i t → domain n i t)
+    (liveArg : ∀ i t, test 1 i (lift 1 0 t) → answer i t) :
+    Joined x e domain answer := by
+  simp [compareBy,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨e,live,read,hit,rfl⟩ := ok
-  simp [domains,guard,Option.bind_eq_some_iff] at read
+  simp [domainsBy,guard,Option.bind_eq_some_iff] at read
   obtain ⟨dom,result,a,claim,inner,b,first,second,c,op,name,raw,start,
     evidence,recovered,role,label,index,typ,atType,⟨firstEq,secondEq,returnEq⟩,
     bodyAt,lam,mid,idx,f,k,⟨w,h⟩,kEq,rfl,rfl⟩ := read
   rw [read_claim recovered] at start
   exact ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,edge a,edge b,edge c,
-    ⟨_,named_ok name⟩,observed start,role,index,⟨_,named_ok atType⟩,observed firstEq,
-    observed secondEq,observed returnEq,(body lam).1,(body lam).2,edge f,edge h,kEq,
-    _,observed hit,rfl,Eliminators.refs_lift _ _ _⟩
+    ⟨_,named_ok name⟩,observed start,role,index,⟨_,named_ok atType⟩,types _ _ _ firstEq,
+    types _ _ _ secondEq,types _ _ _ returnEq,(body lam).1,(body lam).2,edge f,edge h,kEq,
+    liveArg _ _ hit⟩
+
+theorem compared {x e} (ok : compare x = some e) : Linked x e := by
+  exact comparedBy ok (fun _ _ _ hit => observed (of_decide_eq_true hit))
+    (fun _ _ hit => ⟨_,observed (of_decide_eq_true hit),rfl,Eliminators.refs_lift _ _ _⟩)
 
 def replay (text name dag : String) : Option (Located × Evidence) := do
   let x ← locate text name dag

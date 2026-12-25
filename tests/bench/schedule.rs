@@ -556,6 +556,52 @@ fn continuations(input: &mut String, open: &str, assignment: &str) -> Result<(),
     Ok(())
 }
 
+// LF typing checks the argument type chosen by k. Independently ask
+// kernel conversion whether that type and the live proof match pres.
+fn continuation(k: &mut super::Kernel) -> Result<(bool, bool), String> {
+    let id = k.lookup("under")?;
+    let mut goal = k.constant_type(id);
+    let mut value = k.definition(id).ok_or("missing context binding")?;
+    let mut depth = 0;
+    while let (Node::Pi(_, ty, result, _), Node::Lam(_, body)) = (k.node(goal), k.node(value)) {
+        if let Node::App(_, live) = k.node(body) {
+            let Node::Pi(_, mut claim, rest, _) = k.node(ty) else {
+                return Err("expected a preservation continuation".into());
+            };
+            let Node::Pi(_, dom, cod, _) = k.node(rest) else {
+                return Err("missing live operand".into());
+            };
+            let mut args = [0; 6];
+            for x in args.iter_mut().rev() {
+                let Node::App(head, a) = k.node(claim) else {
+                    return Err("missing claim index".into());
+                };
+                *x = a;
+                claim = head;
+            }
+            let mut types = true;
+            for (actual, by) in [(dom, 1), (cod, 2), (result, 1)] {
+                let Node::App(of, a) = k.node(actual) else {
+                    return Err("missing object type".into());
+                };
+                let Node::App(_, m) = k.node(of) else {
+                    return Err("missing typed subject".into());
+                };
+                for (x, y) in [(args[1], m), (args[2], a)] {
+                    let shifted = k.weaken(x, by)?;
+                    types &= k.equal_at(shifted, y, depth + by)?;
+                }
+            }
+            let shifted = k.weaken(args[5], 1)?;
+            return Ok((types, k.equal_at(shifted, live, depth + 1)?));
+        }
+        goal = result;
+        value = body;
+        depth += 1;
+    }
+    Err("missing continuation".into())
+}
+
 // A checked LF function need not bind its locals in complete world
 // blocks. Compile every control and compare against the very same plan.
 fn contexts(input: &mut String) -> Result<(), String> {
@@ -577,6 +623,9 @@ fn contexts(input: &mut String) -> Result<(), String> {
             .checked(1_000_000)?
             .projection(source, Some(&graph))?;
         let plan = coverage::schedule(&mut k, "pres")?;
+        let (types, live) = continuation(&mut k)?;
+        assert_eq!(types, tag != "crossed", "{tag}");
+        assert_eq!(live, !matches!(tag, "crossed" | "different"), "{tag}");
         write!(input, "context {tag}\n\n{graph}\n{plan}\n").unwrap();
         Ok(plan)
     };
@@ -612,6 +661,31 @@ fn contexts(input: &mut String) -> Result<(), String> {
         .replace("e h k =>", "e e2 h k =>")
         .replace("{e} {e}", "{e2} {e2}");
     assert_eq!(case("outside", &extra, &crossed)?, expected);
+
+    // A checked identity can be transparent even inside a later
+    // argument. In skip the first d is erased and the second live.
+    let wrappers = local.replace(
+        "%synth under",
+        "
+        through : pi (0 x : tm) (0 a : tp). of x a -o of x a = x a t => t.
+        reuse : pi (0 x : tm) (0 a : tp). of x a -> of x a = x a t => t.
+        skip : pi (0 x : tm) (0 a : tp) (0 z : of x a). of x a -o of x a = x a z t => t.
+        hidden : tp = base.
+        %synth under",
+    );
+    let pass = |term: &str| proof.replace("h h) d.", &format!("h h) {term}."));
+    assert_eq!(
+        case("convert", &wrappers, &pass("(through x base d)"))?,
+        expected
+    );
+    assert_eq!(
+        case("convert", &wrappers, &pass("(skip x base d d)"))?,
+        expected
+    );
+    let shifted = wrappers.replace("of x base -o of x base", "of x hidden -o of x hidden");
+    assert_eq!(case("convert", &shifted, proof)?, expected);
+    let error = compile(&wrappers, &pass("(reuse x base d)")).unwrap_err();
+    assert!(error.contains("inferred many"), "{error}");
 
     // The second preservation field must refer to its own evaluation
     // and typing. Both references to the outer block still type-check.
@@ -682,8 +756,28 @@ fn contexts(input: &mut String) -> Result<(), String> {
     let alternate = typing(&via("(arr base base)"));
     assert_eq!(case("different", &nested, &send(&alternate))?, expected);
 
-    // Both definitions have the very same body. The unchanged address
-    // can be shared through k. Replaying another declaration cannot.
+    // Substitution crosses both binders of ofLam, preserving the
+    // outer evidence d despite the nearer dy and dz.
+    let capture = format!(
+        "{ordinary}
+        keep : pi (0 m : tm). of m base -> of (lam (z => m)) (arr base base) =
+          m v => ofLam (z dz => v).
+        %synth under : pi (0 x : tm) (w d : of x base) (0 y : tm) (w dy : of y base)
+          (1 k : pres (evLam {{(z => x)}}) (ofLam {{base}} {{(z => x)}} {{base}} (z dz => d))
+                   (ofLam {{base}} {{(z => x)}} {{base}} (z dz => d)) ->
+                 of (lam (z => x)) (arr base base) -o of (lam (z => x)) (arr base base)).
+          of (lam (z => x)) (arr base base)."
+    );
+    let send = "under = x d y dy k =>
+          k (presLam {(z => x)} {base} {base} {(z dz => d)}) (keep x d).";
+    let moved = capture.replace("of (lam (z => x))", "of (lam (z => y))");
+    assert_eq!(
+        case("convert", &capture, send)?,
+        case("crossed", &moved, &send.replace("keep x d", "keep y dy"))?
+    );
+
+    // Both definitions have the very same body. They differ in the
+    // exact comparison and agree after unfolding their definitions.
     let literal = format!(
         "{ordinary}
         exactLit : of (lit 42) base = ofLit {{42}}.
@@ -695,11 +789,7 @@ fn contexts(input: &mut String) -> Result<(), String> {
     let value = "under = x d k => k (presLit {42}) exactLit.";
     assert_eq!(
         case("same", &literal, value)?,
-        case(
-            "different",
-            &literal,
-            &value.replace("exactLit", "aliasLit")
-        )?
+        case("convert", &literal, &value.replace("exactLit", "aliasLit"))?
     );
 
     // The step x -> y is inside a distinct binding for f. Its two

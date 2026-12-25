@@ -1413,6 +1413,40 @@ same definition can also fail. This extra check validates the connection
 between the two positions in a supplied graph. Canonical preservation
 and ordinary LF verification keep their separate premises.
 
+### Comparing a continuation after conversion
+
+A definition can change the syntax of a proof without changing what
+it computes. For example, consider these two functions in the linear
+signature.
+
+```no
+through : pi (0 x : tm) (0 a : tp). of x a -o of x a = x a t => t.
+reuse : pi (0 x : tm) (0 a : tp). of x a -> of x a = x a t => t.
+```
+
+For a linear hypothesis `d : of x base`, the live argument
+`through x base d` reduces to `d`. The exact syntax check distinguishes
+them. The [conversion check](formal/ContextConversion.lean) accepts
+them by unfolding `through` and applying its three arguments.
+The expression `reuse x base d` would reduce to the same result, but
+the LF checker rejects the unrestricted use of `d` in the original
+application. Conversion alone says nothing about that usage.
+
+The full comparison runs the [kernel evaluator](src/core/nbe.rs) on
+the actual binding and independently compares the graph terms in Lean.
+For each of the three typing domains and the final live operand,
+`Contextual.converted` supplies two [forward reductions](formal/Positivity.lean)
+to a common term. Both operands must be in scope before reduction.
+[ContextReduction.lean](formal/ContextReduction.lean) opens only closed
+definitions with earlier references in that graph. It substitutes under
+lambdas and retains the complete arguments to every rigid head, so the
+two hidden choices above still disagree.
+
+This sufficient check can decline when the step or expansion bound is
+reached, or when equality needs operations outside beta reduction and
+definition unfolding, such as eta expansion. It leaves source replay,
+resource checks and the public schedule modes unchanged.
+
 ## Totality of a typed rule tree
 
 [Totality.lean](formal/Totality.lean) separates a missing branch, a
