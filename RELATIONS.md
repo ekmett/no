@@ -3240,8 +3240,9 @@ constructor name, local name in synthesis, or decimal value in a finite
 domain. For example, `--weight -1=3` gives the value `-1` weight three
 wherever it occurs. A name applies at every matching choice. Other names have no
 effect. Additive introduction uses `pair-intro`. Projection heads use `fst` and `snd`. In the first command
-the rule weights are 1, 2, 1. The middle rule then splits its half equally,
-so all four results have probability 1/4 under fair input bits. These are
+the constructor weights are 1, 2, 1. The premise of `middle` admits
+20 and 21, so that half splits equally and all four results have
+probability 1/4 under fair input bits. These are
 probabilities of reaching branches. Failure and time limits can affect
 the distribution of returned proofs.
 

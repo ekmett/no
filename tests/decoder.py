@@ -1087,13 +1087,22 @@ later : pi (0 x y : int).
     tied=transpose.replace("zipWith :",duplicate+"zipWith :")
     assert "alternate cons" in run(tied,"--proof","--bits","0")[0]
     assert "zipWith cons" in run(tied,"--proof","--bits","1")[0]
-    # A weighted rule selects the middle half. The next choice splits it.
+    # A weighted constructor selects the middle half. The next choice splits it.
     flags=["--weight","middle=2"]
     four=run(program,*flags,"--bit-depth","2")
     partition(four)
     assert [(b,r-l,t) for b,l,r,t in map(bounded,sorted(four))]==[
         (f"{i:02b}",Fraction(1,4),f"pick {n}") for i,n in enumerate([10,20,21,30])]
     assert run(program,*flags,"--bits","0")==["0 [0b0, 0b1) need_bit 3"]
+    # The same paths in a single-answer query now carry checked evidence.
+    assert sorted(run(program, "--draw-answers", "--seed", "42")) == sorted(run(program))
+    single = program.replace("%query all", "%query")
+    pick_proof = Path(directory) / "pick.proof"
+    for address, _, _, goal in map(bounded, four):
+        claim, = run(single, *flags, "--bits", address, "--proof")
+        assert claim.endswith(f" : ({goal}).")
+        pick_proof.write_text(claim + "\n")
+        assert run(single, "--verify-proof", pick_proof) == ["verified 1 LF obligation"]
     for f in ([],["--weight","x=7","--weight","y=3"]):
         rows=run(nested,"--range",*f,"--bit-depth","12")
         partition(rows)
