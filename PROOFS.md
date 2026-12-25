@@ -1112,9 +1112,10 @@ verify_fri(root, statement, proof, Some((plan.record(input)?, nonce))) accepts
 Both paths hash every bounded word, including unused inputs. Both check
 the same exact obligations for the selected input format. During compact
 validation the verifier emits each available declaration prefix before any
-of its completed words can be overwritten. It saves only the distinct
-words used by active rows. After matching the pinned root it selects the
-field and reduces those words once. The prepared object keeps the projected
+of its completed words can be overwritten. For each distinct wire used
+by active rows it copies the same little-endian block that enters the
+hash. After matching the pinned root it selects the field and reduces
+each saved block once. The prepared object keeps the projected
 values and five slot numbers per active row. Two reserved slots supply
 literal zero and one.
 
@@ -1158,6 +1159,8 @@ hypotheses of [Wiring.prepared](formal/Wiring.lean). `ExactSweep.prepared`
 recovers the ordered rows, including repeated uses and both selectors.
 [PreparedProjection.lean](formal/PreparedProjection.lean) recovers each
 retained word from its original byte offset in the pinned message.
+`active_address` identifies the same block at its packed offset, and
+`storage` relates its size to the emitted 16-bit digits held in 64-bit cells.
 Distinct wires have distinct addresses even when their projections
 agree. `bytes_fold` starts at the compact file and computes both slot
 allocations. For any row consumer chosen after preparation, the

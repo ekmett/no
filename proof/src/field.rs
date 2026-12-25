@@ -183,6 +183,15 @@ impl Field {
             limbs
         }))
     }
+    // The emitter writes one little-endian word. Feed its high block
+    // first, padding only the high end of a partial block with zeros.
+    pub(crate) fn project_bytes(&self, word: &[u8]) -> Element {
+        self.blocks(word.chunks(32).rev().map(|part| {
+            let mut b = [0u8; 32];
+            b[..part.len()].copy_from_slice(part);
+            std::array::from_fn(|i| u64::from_le_bytes(b[i * 8..(i + 1) * 8].try_into().unwrap()))
+        }))
+    }
     pub fn add(&self, a: Element, b: Element) -> Element {
         Element(canonical(plus(a.0, b.0), self.q))
     }

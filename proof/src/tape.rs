@@ -159,6 +159,14 @@ impl Plan {
     }
 }
 
+pub(crate) fn boundary_fields(text: &str) -> Result<std::str::Split<'_, char>, String> {
+    let mut fields = text.strip_suffix('\n').unwrap_or(text).split(' ');
+    if fields.next() != Some("$boundary") {
+        return Err("expected $boundary".into());
+    }
+    Ok(fields)
+}
+
 impl<'a> Tape<'a> {
     pub fn compile(graph: &'a Plan) -> Result<Self, String> {
         Self::compile_with(graph, |_, _| {})
@@ -411,8 +419,7 @@ impl<'a> Tape<'a> {
     /// The plan supplies both the positions and the widths. Never trust a
     /// producer-supplied mask, address or length to choose what is checked.
     pub fn pending(self, text: &str) -> Result<Pending<'a>, String> {
-        let compact = self.read_boundary(text)?;
-        Pending::new(self, compact)
+        self.pending_fields(boundary_fields(text)?)
     }
 
     #[cfg(test)]
@@ -422,6 +429,7 @@ impl<'a> Tape<'a> {
 
     /// Emit the expanded declaration order during validation. Discard
     /// the entire observation if a subsequent check fails.
+    #[cfg(test)]
     pub fn decode_and_visit(
         self,
         text: &str,
@@ -432,25 +440,60 @@ impl<'a> Tape<'a> {
             .map(Boundary::into_recipe)
     }
 
-    fn read_boundary(&self, text: &str) -> Result<Vec<u64>, String> {
-        let n = self.graph.bits / 16;
-        let mut compact = Vec::with_capacity(self.supplied * n);
-        self.boundary_tokens(text, |_, token| {
-            compact.extend(record::digits(token, n)?);
+    // Every parsed plan has a variable. Validate its first word before
+    // reserving the full buffer. Reuse all literals from the tape.
+    pub(crate) fn read_full(graph: &'a Plan, line: &str) -> Result<(Self, Vec<u64>), String> {
+        let n = graph.bits / 16;
+        let mut fields = record::value_fields(line)?.peekable();
+        let mut word = [0; 32];
+        record::parse_digits(fields.peek().ok_or("short record")?, &mut word[..n])?;
+        let mut first = Some(&word[..n]);
+        let tape = Self::compile(graph)?;
+        let mut full = vec![0; graph.wires.len() * n];
+        graph.visit_values(fields, |i, token| {
+            let dst = &mut full[i * n..(i + 1) * n];
+            if graph.wires[i].is_some() {
+                dst.copy_from_slice(&tape.literals[tape.limbs(i)]);
+            } else if let Some(word) = first.take() {
+                dst.copy_from_slice(word);
+            } else {
+                record::parse_digits(token, dst)?;
+            }
             Ok(())
         })?;
-        Ok(compact)
+        Ok((tape, full))
+    }
+
+    pub(crate) fn pending_fields(
+        self,
+        fields: std::str::Split<'_, char>,
+    ) -> Result<Pending<'a>, String> {
+        let n = self.graph.bits / 16;
+        let mut compact = Vec::new();
+        self.visit_boundary(fields, |_, token| {
+            let word = record::digits(token, n)?;
+            if compact.is_empty() {
+                compact.reserve_exact(self.supplied * n);
+            }
+            compact.extend(word);
+            Ok(())
+        })?;
+        Pending::new(self, compact)
     }
 
     fn boundary_tokens<'input>(
         &self,
         text: &'input str,
+        visit: impl FnMut(usize, &'input str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.visit_boundary(boundary_fields(text)?, visit)
+    }
+
+    fn visit_boundary<'input>(
+        &self,
+        mut fields: std::str::Split<'input, char>,
         mut visit: impl FnMut(usize, &'input str) -> Result<(), String>,
     ) -> Result<(), String> {
-        let mut fields = text.strip_suffix('\n').unwrap_or(text).split(' ');
-        if fields.next() != Some("$boundary") {
-            return Err("expected $boundary".into());
-        }
         for id in (0..self.wires.len()).filter(|&i| self.transmitted(i)) {
             let token = fields.next().ok_or("short boundary")?;
             if token.len() > 1 && token.starts_with('0') {

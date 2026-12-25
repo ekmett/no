@@ -77,16 +77,28 @@ pub(crate) fn parallel<T: Sync, U: Send>(
     })
 }
 
+pub(crate) fn value_fields(line: &str) -> Result<std::str::SplitWhitespace<'_>, String> {
+    let mut fields = line.split_whitespace();
+    if fields.next() != Some("$values") {
+        return Err("expected $values".into());
+    }
+    Ok(fields)
+}
+
 impl Plan {
     pub(crate) fn tokens<'a>(
         &'a self,
         line: &'a str,
+        visit: impl FnMut(usize, &'a str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.visit_values(value_fields(line)?, visit)
+    }
+
+    pub(crate) fn visit_values<'a, 'b: 'a>(
+        &'a self,
+        mut fields: impl Iterator<Item = &'b str>,
         mut visit: impl FnMut(usize, &'a str) -> Result<(), String>,
     ) -> Result<(), String> {
-        let mut fields = line.split_whitespace();
-        if fields.next() != Some("$values") {
-            return Err("expected $values".into());
-        }
         for (id, wire) in self.wires.iter().enumerate() {
             let text = match wire {
                 Some(s) => s.as_str(),
@@ -121,9 +133,17 @@ impl Plan {
         words: &[Vec<u64>],
         required: impl Fn(usize) -> bool,
     ) -> Result<(), String> {
+        self.check_at(|id| &words[id], required)
+    }
+
+    pub(crate) fn check_at<'a>(
+        &self,
+        at: impl Fn(usize) -> &'a [u64],
+        required: impl Fn(usize) -> bool,
+    ) -> Result<(), String> {
         for (i, gate) in self.gates.iter().enumerate() {
             if required(i) {
-                check_gate(gate, |id| &words[id])?;
+                check_gate(gate, &at)?;
             }
         }
         Ok(())

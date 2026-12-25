@@ -53,6 +53,11 @@ def ids (m : Mode) (p : Plan) := (List.range p.slots.length).filter (used (chose
 def word (p : Plan) (bytes : Bytes) (i : Nat) :=
   decode ((bytes.drop (WireStream.offset p i)).take (p.width / 8))
 
+-- Keep the original blocks in declaration order. Neither the message
+-- header nor the two projected constants occupy space in this buffer.
+def activeBytes (m : Mode) (p : Plan) (bytes : Bytes) : Bytes :=
+  (ids m p).flatMap fun i => (bytes.drop (WireStream.offset p i)).take (p.width / 8)
+
 structure Stored (F : Type) where
   rows : List (Air.Row Nat)
   projected : List F
@@ -152,6 +157,95 @@ theorem address (r : Bounded p) (cast : Nat → F) {i} (hit : i ∈ ids m p) :
     exact Nat.add_le_add_left step _
   · rw [← word_eq r lt] at value
     exact value
+
+theorem activeBytes_eq (m : Mode) (r : Bounded p) :
+    activeBytes m p r.bytes = cells r.limbs ((ids m p).map (values r.words)) := by
+  rw [activeBytes,cells,List.flatMap_map,List.flatMap_def,List.flatMap_def]
+  congr 1
+  apply List.map_congr_left
+  intro i hit
+  rw [two_bytes,WireStream.displacement r (List.mem_range.mp (List.mem_filter.mp hit).1)]
+
+private theorem cells_size (n : Nat) (xs : List Nat) :
+    (cells n xs).length = xs.length * (2*n) := by
+  induction xs with
+  | nil => simp [cells]
+  | cons x xs ih =>
+    rw [List.length_cons,Nat.succ_mul,Nat.add_comm,← ih,cells,List.flatMap_cons,
+      List.length_append,two_bytes,little_length]
+    rfl
+
+theorem activeBytes_size (m : Mode) (r : Bounded p) :
+    (activeBytes m p r.bytes).length = (ids m p).length * (p.width/8) := by
+  rw [activeBytes_eq,cells_size,List.length_map,show p.width/8 = 2*r.limbs by have := r.width; omega]
+
+private theorem cells_slice (n : Nat) {xs : List Nat} {j x} (atIndex : xs[j]? = some x) :
+    ((cells n xs).drop (j * (2*n))).take (2*n) = little (2*n) x := by
+  obtain ⟨lt,eq⟩ := List.getElem?_eq_some_iff.mp atIndex
+  have len := cells_size n (xs.take j)
+  rw [List.length_take,Nat.min_eq_left (Nat.le_of_lt lt)] at len
+  rw [← List.take_append_drop j xs,cells,List.flatMap_append,← len,cells,List.drop_left,
+    List.drop_eq_getElem_cons lt,eq,List.flatMap_cons,two_bytes]
+  simpa only [little_length] using List.take_left (l₁:=little (2*n) x) (l₂:=cells n (xs.drop (j+1)))
+
+theorem active_address (r : Bounded p) (cast : Nat → F) {i} (hit : i ∈ ids m p) :
+    let j := slot (chosen m p) i
+    let a := (j-2) * (p.width/8)
+    let b := ((activeBytes m p r.bytes).drop a).take (p.width/8)
+    a + p.width/8 ≤ (activeBytes m p r.bytes).length ∧
+      b = (r.bytes.drop (WireStream.offset p i)).take (p.width/8) ∧
+      decode b = word p r.bytes i ∧ decode b = values r.words i ∧
+      (pack m p cast r.bytes).projected[j]? = some (cast (decode b)) := by
+  obtain ⟨rank,_,_,_,value,_⟩ := address r cast hit
+  have bound := List.mem_range.mp (List.mem_filter.mp hit).1
+  have width : p.width/8 = 2*r.limbs := by have := r.width; omega
+  dsimp only
+  constructor
+  · rw [activeBytes_size,← Nat.succ_mul]
+    exact Nat.mul_le_mul_right _ (List.getElem?_eq_some_iff.mp rank).choose
+  have same := cells_slice r.limbs (show ((ids m p).map (values r.words))[_]? =
+    some (values r.words i) by rw [List.getElem?_map,rank]; rfl)
+  rw [word_eq r bound,activeBytes_eq,WireStream.displacement r bound,width,same]
+  rw [WireStream.displacement r bound] at value
+  have decoded := roundtrip (WireStream.byte_bound r bound)
+  exact ⟨rfl,decoded,decoded,value⟩
+
+-- Compare the two payloads for exactly the same K declarations. The
+-- pin and all validation still apply to the complete original message.
+theorem storage {source digest nonce pin cast input} {s : Stored F}
+    (parsed : TextRecord.decodePlan source = some p)
+    (hashSize : List.length digest = 32) (nonceSize : List.length nonce = 32)
+    (ok : prepare m p digest nonce pin cast input = some s) :
+    ∃ r : Bounded p, r.planHash = digest ∧ r.nonce = nonce ∧ input.Valid m r ∧ pin r.bytes ∧
+      s = pack m p cast r.bytes ∧ s.projected = ExactSweep.cells (chosen m p) cast r.words ∧
+      let k := (ids m p).length
+      let bs := activeBytes m p r.bytes
+      bs.length = k * (p.width/8) ∧
+      ∃ ws, ((ids m p).map (values r.words)).mapM (RecordLimbs.digits (p.width/16)) = some ws ∧
+        ws.flatMap RecordLimbs.emit = bs ∧
+        ws.flatten.length * 8 = k * (p.width/16) * 8 ∧ ws.flatten.length * 8 = 4 * bs.length := by
+  obtain ⟨r,h,salt,valid,pinned,rfl⟩ := ((prepare_iff parsed hashSize nonceSize).mp ok).2
+  refine ⟨r,h,salt,valid,pinned,rfl,packed m r cast,?_⟩
+  let xs := (ids m p).map (values r.words)
+  have fit : ∀ x ∈ xs, x < 2^(16*r.limbs) := by
+    intro x hx
+    obtain ⟨i,hit,rfl⟩ := List.mem_map.mp hx
+    rw [Nat.pow_mul]
+    have cap := WireStream.byte_bound r (List.mem_range.mp (List.mem_filter.mp hit).1)
+    rwa [Nat.pow_mul] at cap
+  obtain ⟨ws,got,emitted⟩ := Option.bind_eq_some_iff.mp (RecordLimbs.emitAll_eq fit)
+  have flat : RecordLimbs.Inputs.flat r.limbs xs = some ws.flatten.toArray := by
+    simp [RecordLimbs.Inputs.flat,got]
+  have checked := (RecordLimbs.Inputs.valid_iff r.limbs xs.length _).mpr ⟨xs,rfl,flat⟩
+  have len := beq_iff_eq.mp (Bool.and_eq_true_iff.mp checked).1
+  simp only [List.size_toArray,xs,List.length_map] at len
+  have width := r.width
+  dsimp only
+  rw [activeBytes_size,activeBytes_eq,show p.width/16 = r.limbs by omega,
+    show p.width/8 = 2*r.limbs by omega]
+  refine ⟨rfl,ws,got,Option.some.inj emitted,by rw [len],?_⟩
+  rw [len,Nat.mul_left_comm _ 2]
+  omega
 
 private theorem selected (m : Mode) (p : Plan) : ∀ g ∈ chosen m p, g ∈ p.gates := by
   cases m with
@@ -333,6 +427,10 @@ theorem residual {source digest nonce pin q input} (e : Air.Encoding F q) {s : S
 #print axioms prepare_iff
 #print axioms capacity
 #print axioms address
+#print axioms activeBytes_eq
+#print axioms activeBytes_size
+#print axioms active_address
+#print axioms storage
 #print axioms in_bounds
 #print axioms readback
 #print axioms openings

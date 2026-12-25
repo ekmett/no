@@ -3,7 +3,7 @@
 //! answers enter this path and a matching digest says nothing about
 //! when the supplied pin was fixed.
 use super::{
-    parse_claim, ring_rows, validate_trace, Element, Field, Layout, Plan, Projection, Tape,
+    parse_claim, prepared::Input, validate_trace, Element, Field, Layout, Plan, Projection, Tape,
 };
 use crate::field::ZERO;
 
@@ -43,8 +43,8 @@ impl<'a> PreparedReplies<'a> {
         nonce: &[u8; 32],
         input: &str,
     ) -> Result<Self, String> {
-        ring_rows(plan)?;
-        let tape = Tape::compile(plan)?;
+        let input = Input::parse(plan, input)?;
+        let tape = input.tape();
         let used = tape.committed(Layout::Residual).count();
         let mut slots = vec![0u16; plan.wires.len()];
         let mut count = 0u16;
@@ -52,13 +52,8 @@ impl<'a> PreparedReplies<'a> {
             count = count.checked_add(1).ok_or("too many requested words")?;
             slots[id] = count;
         }
-        let mut blocks = Vec::with_capacity(usize::from(count) * (plan.bits / 8));
-        let tape =
-            tape.checked_projection(root, nonce, Layout::Residual, input, |id, _, block| {
-                if slots[id] != 0 {
-                    blocks.extend_from_slice(block);
-                }
-            })?;
+        let (tape, blocks) =
+            input.checked_projection(root, nonce, Layout::Residual, &slots, usize::from(count))?;
         let field = Field::select(&root)?;
         Ok(Self {
             root,
@@ -105,13 +100,7 @@ impl<'a> PreparedReplies<'a> {
                 let start = usize::from(slot) * width;
                 let block = &self.blocks[start..start + width];
                 bytes += block.len();
-                let value = f.blocks(block.chunks(32).rev().map(|part| {
-                    let mut b = [0u8; 32];
-                    b[..part.len()].copy_from_slice(part);
-                    std::array::from_fn(|i| {
-                        u64::from_le_bytes(b[i * 8..(i + 1) * 8].try_into().unwrap())
-                    })
-                }));
+                let value = f.project_bytes(block);
                 for (a, scale) in values.iter_mut().zip(c) {
                     *a = f.add(*a, f.mul(scale, value));
                 }

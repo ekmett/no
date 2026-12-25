@@ -186,9 +186,40 @@ perform no integer checks or projections and still interpolate R rows.
 `retained_bytes` measures the object and both owned arrays, excluding
 allocator overhead. On this build the total is 272 + 10R + 32K bytes,
 including two literal values. Setup also uses a two-byte index per wire
-and K temporary words of 8 × (bits / 16) bytes each, in addition to
-ordinary parsing, tape and replay storage. A blocked declaration prefix
-can still keep every derived word live during setup.
+and copies K blocks of bits / 8 bytes directly from the integer hash
+input. This is one quarter of the old temporary digit payload. Both
+layouts still hash every declaration and project only after the pin
+matches. A blocked declaration prefix can still keep every derived
+word live during compact replay.
+
+Preparation checks the header before compiling the tape. For full
+records the first supplied value must fit before one flat digit array
+is allocated. The plan limits this array to 4,096 × 32 × 8 bytes.
+A later truncation can cost the entire allocation. Compact input can
+legally have no supplied words, so it needs the tape to decide whether
+a bare `$boundary` is short. Neither parser counts tokens in advance.
+On a 512-bit plan with 4,095 literals, one variable and a self-equality
+per declaration, a bare `$values` allocated only its 12-byte error.
+A bare `$boundary` peaked at 1,081,344 bytes including compiled literals.
+
+A local comparison against `b276f12` used the Chain and Products
+families below with 8 and 1,024 steps, 16 and 512 bits, both layouts
+and both input forms. A counting allocator measured peak live requested
+heap above the parsed plan and input. Independent release runs timed
+preparation and drop with one job, alternating versions over six runs
+of eleven samples each. For 1,024 residual products at 512 bits the
+temporary blocks fell from 524,800 to 131,200 bytes. The prepared object
+still occupied 76,122 bytes.
+
+| Input | Peak bytes before → after | Setup µs before → after | Wrong pin µs before → after |
+| --- | ---: | ---: | ---: |
+| Full | 1,125,706 → 682,906 | 730 → 704 | 566 → 539 |
+| Compact | 822,314 → 424,862 | 544 → 559 | 380 → 386 |
+
+The wrong pin flips one bit of the root. Across all 32 cases the median
+change in setup time was +0.2%, with a largest increase of 3.5%.
+The median change on rejection was −4.4%. These small timing differences
+can vary with machine load.
 
 ```sh
 cargo build --release --locked --manifest-path proof/Cargo.toml --example trace_cost

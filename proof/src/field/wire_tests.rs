@@ -162,6 +162,22 @@ impl Reply {
     }
 }
 
+#[test]
+fn emitted_words_match_digit_projection() -> Result<(), String> {
+    let field = Field::select(&[37; 32])?;
+    for n in 1..=32 {
+        let plan = Plan::parse(&format!("NO-NAT-1 {}\nv\neq 0 0\n", 16 * n))?;
+        let mixed: Vec<u64> = (0..n).map(|i| 0xff01 - i as u64 * 0x0713).collect();
+        for digits in [mixed, vec![0xffff; n], vec![0; n]] {
+            plan.emit_word(&digits, |bytes| {
+                assert_eq!(bytes.len(), digits.len() * 2);
+                assert_eq!(field.project_bytes(bytes), field.project(&digits));
+            });
+        }
+    }
+    Ok(())
+}
+
 // Observe the actual resident arrays. Match each address in a gathered
 // row with its source wire to recover each retained word's displacement.
 fn prepared(

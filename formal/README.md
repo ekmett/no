@@ -5997,6 +5997,10 @@ values in declaration order for subsequent queries. An active wire
 gets one address even if many rows reference it. Zero and one have
 reserved slots. The model reads each retained word at its original
 offset in the same integer message used for the pin comparison.
+`active_address` gives the bounds, bytes, decoded value and projection
+at the corresponding packed offset. For either layout, `storage`
+identifies the packed bytes with the digit emitter's output and proves
+the fourfold payload ratio. It excludes allocator and replay costs.
 `prepare_iff` distinguishes the exact checks on a compact input from
 those on a full assignment in each layout. `in_bounds` covers all five
 addresses in every selected row.
