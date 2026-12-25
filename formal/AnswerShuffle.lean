@@ -151,7 +151,7 @@ private theorem realize {p : Projection} {d : Deck} {ys : List Key}
     exact ⟨i,by rw [len]; exact inside,List.mem_map.mpr ⟨ts,valid,rfl⟩⟩
 
 -- Each candidate order occurs exactly once, with no invalid transcripts.
-theorem all_orders {q mask p} (ok : visible q mask = some p) :
+theorem all_orders {q mask allow p} (ok : visible q mask allow = some p) :
     ((transcripts p.size).map (visit p (start p.size))).Perm ((orders p.keys).map some) := by
   have nd := (visible_exact ok).1
   have init : (start p.size).live.map p.key? = p.keys.map some := by
@@ -250,9 +250,9 @@ private theorem resolved_keys (p : Projection) (d : Deck) (rev ts) :
 
 -- Accepted answers retain the complete checked assignment that
 -- witnesses the projected key, including all the private coordinates.
-theorem checked {q mask p ts key row} (ok : visible q mask = some p)
+theorem checked {q mask allow p ts key row} (ok : visible q mask allow = some p)
     (hit : (key,row) ∈ (run p (resolved p) ts).entries) :
-    SignedText.Statement q row.toArray ∧ select mask row = key := by
+    SignedText.Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key := by
   have aux (d rev) (mem : (key,row) ∈ (scan p (resolved p) d rev ts).entries) :
       (key,row) ∈ rev ∨ p.witness key = some row := by
     clear hit
@@ -302,18 +302,48 @@ theorem same_keys (p : Projection) (check : Probe)
             simp [Projection.accepts,val,emit] at known ⊢
   exact aux _ _
 
-theorem complete {q mask p} (ok : visible q mask = some p) :
+private theorem sampled (p : Projection) (ts : List Nat) :
+    sample p ts = (visit p (start p.size) ts).map (List.filter p.accepts) := by
+  simpa [sample,run] using resolved_keys p (start p.size) [] ts
+
+-- The slot transcript is held fixed. Removing newly admitted keys from
+-- the wider draw recovers the earlier order, even if witnesses differ.
+theorem restrict {p r : Projection} (size : p.size = r.size) (keys : p.key? = r.key?)
+    (keep : ∀ key, p.accepts key = true → r.accepts key = true) (ts : List Nat) :
+    sample p ts = (sample r ts).map (List.filter p.accepts) := by
+  have same (d) : visit p d ts = visit r d ts := by
+    induction ts generalizing d with
+    | nil => simp [visit_nil]
+    | cons i ts ih =>
+      have step : reserve p d i = reserve r d i := by simp only [reserve,keys]
+      rw [visit_step,visit_step,step]
+      simp only [ih]
+  rw [sampled,sampled,size,same]
+  cases visit r (start r.size) ts with
+  | none => rfl
+  | some xs =>
+    simp only [Option.map_some,List.filter_filter]
+    congr 1
+    apply List.filter_congr
+    intro key _
+    cases h : p.accepts key
+    · simp
+    · simp [keep _ h]
+
+#print axioms restrict
+
+theorem complete {q mask allow p} (ok : visible q mask allow = some p) :
     ((transcripts p.size).map (sample p)).Perm
       ((orders p.keys).map fun ys => some (ys.filter p.accepts)) := by
   have eq : sample p = Option.map (List.filter p.accepts) ∘ visit p (start p.size) :=
-    funext fun ts => by simpa [sample,run] using resolved_keys p (start p.size) [] ts
+    funext (sampled p)
   rw [eq]
   simpa [List.map_map,Function.comp_def] using (all_orders ok).map (Option.map (List.filter p.accepts))
 
-theorem exhaustive {q mask p ts} (ok : visible q mask = some p)
+theorem exhaustive {q mask allow p ts} (ok : visible q mask allow = some p)
     (valid : ts ∈ transcripts p.size) :
     ∃ ks, sample p ts = some ks ∧ ks.Nodup ∧
-      ∀ key, key ∈ ks ↔ ∃ row, SignedText.Statement q row.toArray ∧ select mask row = key := by
+      ∀ key, key ∈ ks ↔ ∃ row, SignedText.Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key := by
   have mem := (complete ok).mem_iff.mp (List.mem_map_of_mem valid)
   obtain ⟨ys,order,eq⟩ := List.mem_map.mp mem
   obtain ⟨nd,support⟩ := visible_exact ok
@@ -323,14 +353,14 @@ theorem exhaustive {q mask p ts} (ok : visible q mask = some p)
 def ways (p : Projection) (seen : List Key) :=
   ((transcripts p.size).map (sample p)).countP fun xs => xs.any (seen.isPrefixOf ·)
 
-theorem ways_eq {q mask p} (ok : visible q mask = some p) (seen : List Key) :
+theorem ways_eq {q mask allow p} (ok : visible q mask allow = some p) (seen : List Key) :
     ways p seen = AnswerOrder.ways p.keys p.accepts seen := by
   rw [ways,(complete ok).countP_eq,List.countP_map]
   apply List.countP_congr
   intro order _
   simp [List.isPrefixOf_iff_prefix]
 
-theorem next {q mask p seen rest key} (ok : visible q mask = some p)
+theorem next {q mask allow p seen rest key} (ok : visible q mask allow = some p)
     (valid : (seen ++ rest).Perm (p.keys.filter p.accepts)) (live : key ∈ rest) :
     0 < ways p seen ∧ ways p seen = rest.length * ways p (seen ++ [key]) := by
   rw [ways_eq ok,ways_eq ok]

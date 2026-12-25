@@ -921,6 +921,27 @@ intermediate ranges. If every tuple in the census fits, `sufficient`
 proves that a visible key is accepted exactly when a checked record
 exists for some completion.
 
+At a narrower width use `visible d.query mask (within d)`, where `d`
+is the generated problem. The extra predicate tests each private
+completion before accepting a key. `rank_iff` proves the key survives
+exactly when a record exists. `draw_exact` gives this same set without
+duplicates after a complete sparse shuffle. For every emitted witness,
+`draw_record` gives a full record and its unique compact payload.
+
+For example, take natural numbers `x < 4`, `h < 3` and `h < x`. Hide
+`h` and require that subtracting `(2 − h) × 64` from itself gives zero.
+At eight bits `h = 0` overflows before cancellation. For `x = 1` this
+rules out the only witness. For `x = 2` the search can continue to
+`h = 1`. Both `x = 2` and `x = 3` survive. At sixteen bits all three
+positive keys survive.
+
+When two widths compile the same decoded query, `wider_record` gives
+a new record for every tuple that fit the smaller width. The public
+ranks stay fixed. For the same sequence of shuffle choices, `wider`
+proves that filtering the wider stream to the earlier accepted keys
+recovers their original order. The search can find a different hidden
+witness first. Each width uses its own plan and record.
+
 The [cross-checks](../tests/signed.py) exercise Rust LF elaboration
 and replay. Equivalence of the two source readers remains open.
 
@@ -991,7 +1012,10 @@ whether to keep it. Only classes with a visible member participate in the
 candidate product. A visible reflection determines its hidden representative
 through the inverse view. Membership searches the remaining classes until
 one complete assignment passes every constraint and projects back to the
-requested key. The same cell budget covers both products together.
+requested key. An optional predicate can require an additional property
+of the complete row, such as [fitting one width](#checking-a-signed-relation).
+`same_ranks` shows that changing this predicate preserves every candidate
+rank. The same cell budget covers both products together.
 
 For example, if `x + y = 3`, `h < x`, `x < 4` and `h < 3` on naturals, the
 mask selecting only `y` gives four candidates. Three keys survive. Their

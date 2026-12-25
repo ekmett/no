@@ -600,13 +600,18 @@ def Projection.accepts (p : Projection) (key : List Int) := (p.witness key).isSo
 private def hidden (cs : List Column) (ids : List Nat) :=
   (roots cs).filter fun i => !ids.contains i
 
-private def test (q : Query) (mask : List Bool) (cs : List Column)
+private def test (q : Query) (mask : List Bool) (allow : Array Int → Bool) (cs : List Column)
     (key : List Int) (fixed r : Row) : Option (List Int) := do
   let row := restore cs fun i => fixed[i]?.getD (values r i)
-  guard (select mask row = key ∧ Statement q row.toArray)
+  guard (select mask row = key)
+  guard (allow row.toArray)
+  guard (Statement q row.toArray)
   return row
 
-def visible (q : Query) (mask : List Bool) : Option Projection := do
+-- The admission test applies to each restored row inside the private
+-- search. Rejecting a completion leaves all other completions eligible.
+def visible (q : Query) (mask : List Bool) (allow : Array Int → Bool := fun _ => true) :
+    Option Projection := do
   guard (mask.length = q.args.size)
   let cs := layout q
   let pub := select mask cs
@@ -615,21 +620,29 @@ def visible (q : Query) (mask : List Bool) : Option Projection := do
   let rest ← (hidden cs ids).mapM (box cs)
   guard (fits q (shown ++ rest))
   return ⟨count shown,(restore pub ∘ values) ∘ digits shown,
-    fun key => search rest [] (test q mask cs key (recover pub key))⟩
+    fun key => search rest [] (test q mask allow cs key (recover pub key))⟩
 
-theorem witness_ok {q mask p key row} (ok : visible q mask = some p)
+-- An extra condition cannot change the search budget or public ranks.
+theorem same_ranks {q mask allow p} (ok : visible q mask allow = some p)
+    (other : Array Int → Bool) :
+    ∃ r, visible q mask other = some r ∧ r.size = p.size ∧ r.key? = p.key? := by
+  simp [visible,Option.bind_eq_some_iff,guard] at ok ⊢
+  obtain ⟨len,shown,h,rest,t,fit,rfl⟩ := ok
+  exact ⟨_,⟨len,shown,h,rest,t,fit,rfl⟩,rfl,rfl⟩
+
+theorem witness_ok {q mask allow p key row} (ok : visible q mask allow = some p)
     (hit : p.witness key = some row) :
-    Statement q row.toArray ∧ select mask row = key := by
+    Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key := by
   simp [visible,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨_,_,_,_,_,_,rfl⟩ := ok
   obtain ⟨r,pass⟩ := found hit
   simp [test,guard,Option.bind_eq_some_iff] at pass
   grind
 
-theorem visible_exact {q mask p} (ok : visible q mask = some p) :
+theorem visible_exact {q mask allow p} (ok : visible q mask allow = some p) :
     p.keys.Nodup ∧
       ∀ key, key ∈ p.keys.filter p.accepts ↔
-        ∃ row, Statement q row.toArray ∧ select mask row = key := by
+        ∃ row, Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key := by
   have admitted := ok
   simp [visible,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨_,shown,pubBoxes,rest,hiddenBoxes,_,rfl⟩ := ok
@@ -639,7 +652,7 @@ theorem visible_exact {q mask p} (ok : visible q mask = some p) :
   constructor
   · rintro ⟨_,row,hit⟩
     exact ⟨row,witness_ok admitted hit⟩
-  · rintro ⟨row,valid,rfl⟩
+  · rintro ⟨row,valid,extra,rfl⟩
     obtain ⟨r,lift,allowed⟩ := layout_ok valid
     rw [List.toList_toArray] at lift
     constructor
@@ -664,15 +677,32 @@ theorem visible_exact {q mask p} (ok : visible q mask = some p) :
           rw [same _ (List.mem_filter.mpr ⟨has_root.mpr ⟨c,hc,rfl⟩,by simpa using out⟩)]
           rfl
       dsimp [pub] at sameRow
-      simp [test,guard,sameRow,valid] at no
+      simp [test,guard,sameRow,valid,extra] at no
 
-theorem rank_bound {q mask p} (ok : visible q mask = some p) :
+-- Enlarging the set of admissible completions preserves all prior
+-- accepted keys. The new search may choose a different witness.
+theorem relax {q mask f g p r} (small : visible q mask f = some p)
+    (large : visible q mask g = some r)
+    (includeRows : ∀ a, Statement q a → f a = true → g a = true) :
+    p.size = r.size ∧ p.key? = r.key? ∧ ∀ key, p.accepts key = true → r.accepts key = true := by
+  obtain ⟨other,plan,sz,keys⟩ := same_ranks small g
+  obtain rfl := Option.some.inj (plan.symm.trans large)
+  refine ⟨sz.symm,keys.symm,?_⟩
+  intro key accepted
+  obtain ⟨row,hit⟩ := Option.isSome_iff_exists.mp accepted
+  obtain ⟨stmt,allowed,selected⟩ := witness_ok small hit
+  exact (List.mem_filter.mp (((visible_exact large).2 key).mpr
+    ⟨row,stmt,includeRows _ stmt allowed,selected⟩)).2
+
+#print axioms relax
+
+theorem rank_bound {q mask allow p} (ok : visible q mask allow = some p) :
     q.args.size * p.size ≤ 65536 := by
   simp [visible,Option.bind_eq_some_iff,guard] at ok
   obtain ⟨_,shown,_,rest,_,bound,rfl⟩ := ok
   exact prefix_bound shown rest _ (of_decide_eq_true bound)
 
-theorem rank_unique {q mask p i j key} (ok : visible q mask = some p)
+theorem rank_unique {q mask allow p i j key} (ok : visible q mask allow = some p)
     (a : p.key? i = some key) (b : p.key? j = some key) : i = j := by
   have nd := List.pairwise_iff_getElem.mp (List.nodup_iff_pairwise_ne.mp (visible_exact ok).1)
   rw [Projection.key_eq,List.getElem?_eq_some_iff] at a b
@@ -682,9 +712,9 @@ theorem rank_unique {q mask p i j key} (ok : visible q mask = some p)
     (Nat.le_of_not_gt (fun gt => nd j i hj hi gt (y.trans x.symm)))
     (Nat.le_of_not_gt (fun gt => nd i j hi hj gt (x.trans y.symm)))
 
-theorem rank_exact {q mask p key} (ok : visible q mask = some p) :
+theorem rank_exact {q mask allow p key} (ok : visible q mask allow = some p) :
     (∃ i, p.key? i = some key ∧ p.accepts key = true) ↔
-      ∃ row, Statement q row.toArray ∧ select mask row = key := by
+      ∃ row, Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key := by
   rw [← (visible_exact ok).2 key,List.mem_filter,List.mem_iff_getElem?]
   simp only [Projection.key_eq,exists_and_right]
 
@@ -735,6 +765,7 @@ theorem output {source rows} (ok : lines source = some rows) :
 
 #print axioms perm_of_cover
 #print axioms Projection.key_eq
+#print axioms same_ranks
 #print axioms rank_bound
 #print axioms rank_unique
 #print axioms rank_exact

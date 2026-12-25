@@ -257,12 +257,12 @@ end
 
 -- With one bit per original argument, only visible axes participate
 -- in the permutation. A draw returns an independently checked completion.
-theorem visible_next {q mask p} (ok : AnswerSupport.visible q mask = some p)
+theorem visible_next {q mask allow p} (ok : AnswerSupport.visible q mask allow = some p)
     {seen rest key} (valid : (seen ++ rest).Perm (p.keys.filter p.accepts))
     (live : key ∈ rest) :
     (∃ i, p.key? i = some key ∧ ∀ j, p.key? j = some key → j = i) ∧
     (∃ row, p.witness key = some row ∧ SignedText.Statement q row.toArray ∧
-      AnswerSupport.select mask row = key) ∧
+      allow row.toArray = true ∧ AnswerSupport.select mask row = key) ∧
     0 < ways p.keys p.accepts seen ∧
     ways p.keys p.accepts seen = rest.length * ways p.keys p.accepts (seen ++ [key]) := by
   have mem := valid.mem_iff.mp (List.mem_append_right seen live)
