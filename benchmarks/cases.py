@@ -35,6 +35,24 @@ def sudoku(form, count):
     return Case(program, "%query" + query, (answer,), path=EXAMPLES / source if count == 17 else None)
 
 
+def diagonal_grid():
+    # The row shifts run through every multiple of four within a band
+    # and advance one place between bands. Each row has one forced gap.
+    rows = [[1 + (4*(r % 4) + r//4 + c) % 16 for c in range(16)] for r in range(16)]
+    clues = [[None if r == c else x for c, x in enumerate(row)] for r, row in enumerate(rows)]
+    program = (EXAMPLES / "GridLayout.no").read_text() + """
+%use constraints.
+sudoku : grid -> nat -> type.
+board : blocks B Rows Blocks -o columns Rows Cols -o
+  each {row} Rows (permutation (mul B B)) -o
+  each {row} Cols (permutation (mul B B)) -o
+  each {row} Blocks (permutation (mul B B)) -o
+  sudoku Rows B.
+"""
+    query = f"%query sudoku {clues} 4.\n".replace("None", "_")
+    return Case(program, query, (f"sudoku {rows} 4",))
+
+
 def sequence(numbers):
     tail = "nil"
     for n in reversed(numbers):
@@ -121,6 +139,7 @@ def corpus(extended=False):
         cases["doubling10000"] = Case(pairs, "%query fib 10000 _.\n", (f"fib 10000 {a}",))
         cases["reduced10000"] = Case(pairs, "%query reduced 10000 _.\n",
                                      (f"reduced 10000 {a % 7919}",), 2)
+        cases["grid16"] = diagonal_grid()
         cases.update(dispatch_cases())
         cases.update(hoas_cases())
         cases.update(schedule_cases())

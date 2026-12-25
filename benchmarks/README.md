@@ -130,6 +130,14 @@ hash in `config.cases.square.sha256` and the warm block size in
 Use one driver and checkout with `--no` and `--baseline` to run both
 executables on the same source.
 
+Use `--case grid16` to recover the missing diagonal of a 16×16 grid.
+The driver combines the [typed layout](../examples/GridLayout.no) with
+48 permutation judgments. Each row has one gap, so the expected board
+is unique. Run `python3 benchmarks/test_solve.py Latency.test_grid16`
+to verify the explicit graph and reject it against an altered clue.
+The separate [search clauses](../examples/grids.no) retain the fast
+exhaustive 4×4 decoder control.
+
 Request `--case append32`, `--case reverse32`, `--case revfail32` or
 `--case reverse64` explicitly for larger lists. The failure control asks
 whether a non-palindrome reverses to itself.

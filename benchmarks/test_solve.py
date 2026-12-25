@@ -117,6 +117,30 @@ print('no_answer\\n' * text.count('%query'), end='')
             self.assertIn("first_ms", data["backends"]["no"]["cases"]["hoasfail4"])
             self.assertIn("first_ms", data["backends"]["no"]["cases"]["square"])
 
+    def test_grid16(self):
+        no = os.environ.get("NO", cases.ROOT / "target/release/no")
+        checker = os.environ.get("NO_CHECK", cases.ROOT / "target/release/no-check")
+        case = cases.corpus(extended=True)["grid16"]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "grid.no"
+            proof = Path(tmp) / "grid.dag"
+            source.write_text(case.program + case.query)
+            answer = subprocess.check_output([no, source], text=True, timeout=30)
+            self.assertEqual(answer.splitlines(), list(case.answers))
+            graph = subprocess.check_output([no, "--proof-graph", source], timeout=30)
+            self.assertTrue(graph.startswith(b"NO-LF-1\n"))
+            proof.write_bytes(graph)
+            subprocess.check_output([checker, "--verify-proof", proof, source], timeout=30)
+            replay = subprocess.check_output([checker, "--compile-proof", proof, source], timeout=30)
+            self.assertEqual(replay, graph)
+            # Change one given to duplicate its neighbour.
+            changed = case.query.replace("_, 2, 3", "_, 3, 3", 1)
+            self.assertNotEqual(changed, case.query)
+            source.write_text(case.program + changed)
+            result = subprocess.run([checker, "--verify-proof", proof, source],
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 2)
+
     def test_reverse48(self):
         self.check_reverse(48)
 
