@@ -135,20 +135,6 @@ theorem MethodAt.selected {s : Source} {g j f row fn out}
 #print axioms Source.registered
 #print axioms MethodAt.selected
 
--- A predicate symbol cannot expose new products at the tail.
-private theorem terminal_atom (t : Raw) (key d : Nat) :
-    (telescope (instantiate [.atom key] d t)).2 =
-      instantiate [.atom key] (d + (telescope t).1.length) (telescope t).2 := by
-  induction t generalizing d with
-  | pi q a b _ ih =>
-    simp only [instantiate,telescope,List.length_cons]
-    rw [ih,show d+1+(telescope b).1.length = d+((telescope b).1.length+1) by omega]
-  | var i =>
-    by_cases lt : i < d
-    · simp [instantiate,telescope,lt]
-    · cases e : i-d <;> simp [instantiate,Eliminators.read,telescope,lt,e,lift]
-  | _ => rfl
-
 -- The hypotheses occupy the newest slots. Neither the constructor
 -- arguments nor its result indices can depend on their values.
 private theorem terminal_fields (p k n : Nat) (xs calls is : List Raw)
@@ -212,7 +198,7 @@ theorem MethodAt.terminal {s g j name f row xs} (atRow : MethodAt s g j f row)
     .app (apps (.atom (predicateKey s.h)) (indicesAt c xs)) (apps (.atom c.1) xs)
   rw [sym]
   change instantiate (xs ++ calls).reverse 0 (telescope e.ty).2 = _
-  rw [sig,methodType,terminal_atom,eq]
+  rw [sig,methodType,(predicate_products ..).2,eq]
   change instantiate (xs ++ calls).reverse 0
     (instantiate [.atom (predicateKey s.h)] (s.d.params.length+1+(telescope a).1.length) (telescope a).2) = _
   rw [size,←spine_eq (telescope a).2]

@@ -190,8 +190,8 @@ different subjects even though `yes` and `no` inhabit the same fiber.
 The hypothesis for a child `x` is `q i x`, with the child's own index
 and grade.
 
-[SubjectSource.lean](SubjectSource.lean) uses the ordinary header
-reader through a single data block. A temporary natural goal reserves
+[SubjectSource.lean](SubjectSource.lean) shares the header parser
+through a single data block. A temporary natural goal reserves
 the original binding name. The suffix supplies a predicate, one opaque
 method per constructor in order, and the actual goal. Each method
 must match its full generated branch after substitution of the
@@ -199,6 +199,21 @@ predicate. [SubjectGraph.lean](SubjectGraph.lean) checks earlier type
 addresses, product visibility and generated metadata. The root must
 use exactly those declarations at the indicated subject. The proof
 reduces the generated result to the predicate at that same subject.
+
+The subject reader also accepts a named quantity-zero constructor
+field when its type is the same family at all its natural indices.
+The [header guard](EventText.lean) still excludes erased proof fields
+in ordinary event input, even in an unused constructor. An unrelated
+object type cannot stand in for a direct child.
+
+For such a child, Rust still constructs the recursive argument of
+`_ind`. Its hypothesis has quantity zero as well. `ArmGrades.zero_child`
+locates both positions in the declared method and the application
+at the original child. Neither binder can be read live, even under
+later binders. `erased_runs` proves that replacing that field's flow
+by a blocked read leaves the complete resource runs before and after
+the step unchanged. The semantic rule still requires the child to
+belong to its declared fiber.
 
 For an open subject the conclusion ranges over all constructor trees
 in the fiber. For a fully applied constructor under its own telescope,

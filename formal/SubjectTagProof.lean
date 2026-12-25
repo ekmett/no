@@ -266,6 +266,12 @@ theorem MethodAt.usage {j name f k row} (atRow : MethodAt s g j f k row)
   simp only [domains,List.map_append,List.map_map]
   rfl
 
+theorem MethodAt.grades {j name f k row} (atRow : MethodAt s g j f k row)
+    (hit : s.d.ctors[j]? = some (name,f)) :
+    ArmGrades s.d s.mode (objectKey (s.d.first+j),f.dataRaw) row.symbol.ty :=
+  (atRow.usage hit).2.2.1
+
+#print axioms MethodAt.grades
 #print axioms MethodAt.usage
 
 private theorem child_scope {d : DataBlock} {c m child}

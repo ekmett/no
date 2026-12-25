@@ -155,12 +155,30 @@ private def indexAtom (names : Names) : Nat → List String → Parse (Index.Ix 
       return (.var names.length,rest)
     return (.lit (← literal x),rest)
 
+-- Only a constructor in the subject certificate supplies an owner.
+-- In particular a grade-zero proof is never parsed as an index.
+def fieldAllowed (owner : Option (Form × Nat)) (q : Grade) (a : Form) : Bool :=
+  decide (q ≠ .zero ∨ a = .atom 0) ||
+    owner.any fun (head,n) => (natSpine head a).any fun xs => xs.length == n
+
+theorem ordinary_field (q a) :
+    fieldAllowed none q a ↔ q ≠ .zero ∨ a = .atom 0 := by simp [fieldAllowed]
+
+theorem DataBlock.erased_child {d : DataBlock} {a : Form} (proof : a ≠ .atom 0)
+    (ok : fieldAllowed (some (d.head,d.params.length)) .zero a) :
+    ∃ xs : List Index.Ix, a = xs.foldl Form.natArg d.head ∧ xs.length = d.params.length ∧
+      Eliminators.direct d.family.id a.dataRaw = some (xs.map indexRaw) := by
+  simp [fieldAllowed,proof,Option.any_eq_true] at ok
+  obtain ⟨xs,hit,len⟩ := ok
+  refine ⟨xs,natSpine_eq hit,len,?_⟩
+  simp [natSpine_raw d.checkedCase.1 hit,Eliminators.direct,Eliminators.spine_apps,Eliminators.spine]
+
 mutual
-private def leaf (atoms : List String) (families : Families) (names : Names) :
+private def leaf (owner : Option (Form × Nat)) (atoms : List String) (families : Families) (names : Names) :
     Nat → List String → Parse (Form × List String)
   | 0, _ | _, [] => failure
   | n+1, "(" :: rest => do
-    let (a,")" :: tail) ← form atoms families names n rest | failure
+    let (a,")" :: tail) ← form owner atoms families names n rest | failure
     return (a,tail)
   | n+1, s :: rest => do
     let i := (names.map Prod.fst).idxOf s
@@ -194,14 +212,14 @@ private def leaf (atoms : List String) (families : Families) (names : Names) :
           if let some (.parameter (_+1)) := localHead then failure
           if localHead.isNone && (families.map Prod.fst).contains hd then
             guard (← inferred hd)
-          let (t,more) ← leaf atoms families names n tail
+          let (t,more) ← leaf none atoms families names n tail
           app := .tyArg app t
           tail := more
       return (app,tail)
     guard (s ∈ atoms)
     return (.atom (atoms.idxOf s), rest)
 
-private def products (atoms : List String) (families : Families) (scope : Names) :
+private def products (owner : Option (Form × Nat)) (atoms : List String) (families : Families) (scope : Names) :
     Nat → List (Form → Form) → List String → Parse (Form × List String)
   | 0, _, _ => failure
   | n+1, bs, "(" :: rest => do
@@ -220,27 +238,27 @@ private def products (atoms : List String) (families : Families) (scope : Names)
       if arity > 0 then guard (← unbound scope "nat")
       let locals := names.reverse.map (·,NameRole.parameter arity)
       let args := List.replicate names.length (bindKind false arity)
-      products atoms families (locals ++ scope) n (args ++ bs) tail
+      products owner atoms families (locals ++ scope) n (args ++ bs) tail
     else
-      let (a,")" :: tail) ← form atoms families scope n fields | failure
-      guard (q ≠ .zero ∨ a = .atom 0)
+      let (a,")" :: tail) ← form none atoms families scope n fields | failure
+      guard (fieldAllowed owner q a)
       let role := if a = .atom 0 then NameRole.index else .proof
       let locals := names.reverse.map (·,role)
       let left ← remaining 256 a 32768
       guard (names.length * (32768-left) ≤ 32768)
       let args := (List.range names.length).reverse.map fun k =>
         Form.arr true q (if k = 0 then a else a.lift k 0)
-      products atoms families (locals ++ scope) n (args ++ bs) tail
+      products owner atoms families (locals ++ scope) n (args ++ bs) tail
   | n+1, bs, "." :: rest => do
     guard (!bs.isEmpty)
-    let (b,tail) ← form atoms families scope n rest
+    let (b,tail) ← form owner atoms families scope n rest
     return (bs.foldl (fun a bind => bind a) b,tail)
   | _, _, _ => failure
 
-private def form (atoms : List String) (families : Families) (scope : Names) :
+private def form (owner : Option (Form × Nat)) (atoms : List String) (families : Families) (scope : Names) :
     Nat → List String → Parse (Form × List String)
   | 0, _ => failure
-  | n+1, "pi" :: rest => products atoms families scope n [] rest
+  | n+1, "pi" :: rest => products owner atoms families scope n [] rest
   | n+1, "{" :: "0" :: rest => do
     let names := rest.takeWhile (· != ":")
     let ":" :: fields := rest.drop names.length | failure
@@ -253,15 +271,15 @@ private def form (atoms : List String) (families : Families) (scope : Names) :
         if arity > 0 then guard (← unbound scope "nat")
         pure (NameRole.parameter arity,bindKind true arity,tail)
     guard (!names.isEmpty && names.length ≤ 256 && names.all LFSyntax.identifier)
-    let (b,after) ← form atoms families (names.reverse.map (·,role) ++ scope) n tail
+    let (b,after) ← form owner atoms families (names.reverse.map (·,role) ++ scope) n tail
     return (names.foldl (fun v _ => bind v) b,after)
   | n+1, input => do
-    let product := chain (leaf atoms families scope n) "&" .both
+    let product := chain (leaf owner atoms families scope n) "&" .both
     let (a,more) ← chain product "+" (fun x y => .neg (.both (.neg x) (.neg y))) input
     match more with
     | op :: tail =>
       if op == "->" || op == "-o" then
-        let (b,after) ← form atoms families (("",.proof)::scope) n tail
+        let (b,after) ← form owner atoms families (("",.proof)::scope) n tail
         return (.arr false (if op == "-o" then .one else .many) a b, after)
       return (a,more)
     | [] => failure
@@ -287,16 +305,17 @@ private def leading (input : List String) : Option (List String × List String) 
 -- listed parameter to occur and append unlisted names by first use.
 -- Replay with the complete telescope to obtain actual de Bruijn indices.
 private def signatureForm (atoms : List String) (families : Families)
-    (infer : Bool) (ty : List String) : Option (Form × List String) := do
+    (infer : Bool) (ty : List String) (owner : Option (Form × Nat) := none) :
+    Option (Form × List String) := do
   let (listed,body) ← if infer then leading ty else some ([],ty)
-  let ((a,"." :: tail),found) ← (form atoms families [] 260 body).run
+  let ((a,"." :: tail),found) ← (form owner atoms families [] 260 body).run
     (if infer then some { listed } else none) | failure
   let some d := found | return (a,tail)
   let ordered ← listed.mapM fun x => do return (x,← d.found.lookup x)
   let params := d.found.filter (fun entry => !listed.contains entry.1) ++ ordered
   if params.isEmpty then return (a,tail)
   let _ ← remaining 256 a 32768
-  let ((b,"." :: rest),_) ← (form atoms families params 260 body).run none | failure
+  let ((b,"." :: rest),_) ← (form owner atoms families params 260 body).run none | failure
   let closed := params.foldl (fun body slot =>
     if slot.2 = .index then Form.implicitNat body else Form.all true body) b
   return (closed,rest)
@@ -307,7 +326,7 @@ private def dataBlock (name : String) (head : Form) (params : List Parameter)
   | none => none
   | some t => some {name,head,params,ctors,caseType := t,checked := h}
 
-def header (src : String) : Option Header := do
+private def parseHeader (subject : Bool) (src : String) : Option Header := do
   guard (src.utf8ByteSize ≤ 262144)
   let mut input := LFSyntax.tokens src
   let mut names : Std.HashSet String := ∅
@@ -341,7 +360,8 @@ def header (src : String) : Option Header := do
           let ctor :: ":" :: fields := input | failure
           guard (names.size < 4096 && LFSyntax.constantName ctor && !(names.contains ctor))
           names := names.insert ctor
-          let (t,after) ← signatureForm atoms.reverse families.reverse true fields
+          let owner := if subject then some (head,params.length) else none
+          let (t,after) ← signatureForm atoms.reverse families.reverse true fields owner
           budget ← remaining 256 t budget
           ctors := (ctor,t) :: ctors
           input := after
@@ -361,6 +381,15 @@ def header (src : String) : Option Header := do
       registry := registry.declare name a
       input := tail
   failure
+
+def header (src : String) : Option Header := parseHeader false src
+
+-- Full LF graph certificates admit direct erased children. Their
+-- products and hypotheses retain the original binder visibility.
+def subjectHeader (src : String) : Option Header := parseHeader true src
+
+#print axioms ordinary_field
+#print axioms DataBlock.erased_child
 
 private def checked (a : Form) : Option Checked :=
   match h : a.raw.bind (Explicit.readTy []) with

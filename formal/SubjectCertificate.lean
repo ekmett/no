@@ -7,6 +7,8 @@ import SubjectOpen
 namespace No.EventText.Subject
 open Eliminators
 open Explicit (Raw)
+open Kernel (Grade)
+open Usage (Flow run)
 open IndexPositive (World address)
 open IndexPositive.Subject (member Build charge value)
 
@@ -115,6 +117,181 @@ theorem Aligned.methodAt (h : Aligned s g) {j name f}
   obtain ⟨e,entry,key,ty⟩ := s.method_at slot
   obtain ⟨r,mem,decl,sym⟩ := h.2.2.2.2.2.2 e (List.mem_of_getElem? entry)
   exact ⟨r,mem,e,entry,decl,sym,key,ty⟩
+
+-- A quantity-zero object still has a proof position. No intervening
+-- type, motive, natural or object can make that position readable.
+def Erased (q : Grade) : Prop :=
+  q = .zero ∧
+  (∀ (before after : Index.Grades),
+    (Index.Proof.localVar ((before.map Prod.fst).count .proof)).flow
+      (before ++ (.proof,q) :: after) = .blocked) ∧
+  (∀ (t : Flow) r, run (Quantitative.arg q t) r = some r)
+
+theorem erased : Erased .zero := by
+  refine ⟨rfl,?_,fun _ _ => rfl⟩
+  intro before after
+  suffices ∀ n, Index.use .proof (before ++ (.proof,.zero)::after)
+      ((before.map Prod.fst).count .proof) n = .blocked from this 0
+  induction before with
+  | nil => intro n; rfl
+  | cons x xs ih =>
+    obtain ⟨k,q⟩ := x
+    intro n
+    cases k <;> simp [Index.use,ih]
+
+private theorem same_chain {α} {xs : List α} {a b : α → Flow}
+    (atRow : ∀ x ∈ xs, run (a x) = run (b x)) :
+    run (chain (xs.map a)) = run (chain (xs.map b)) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    funext r
+    simp only [List.map_cons,chain,run,atRow x (by simp),ih (fun y m => atRow y (by simp [m]))]
+
+private theorem zero_at {c : Nat × Raw} {i : Nat} {a}
+    (field : (telescope c.2).1[i]? = some (.zero,a))
+    {r : Row} (old : r ∈ (telescope c.2).1.zipIdx) (pos : r.2 = i) : r.1.1 = .zero := by
+  obtain ⟨⟨q,t⟩,j⟩ := r
+  change j = i at pos
+  subst j
+  have entry : (telescope c.2).1[i]? = some (q,t) := by
+    rw [List.getElem?_eq_getElem (by simpa using (List.mem_zipIdx old).2.1)]
+    simpa using (List.mem_zipIdx old).2.2.symm
+  obtain ⟨rfl,_⟩ := Prod.mk.inj (Option.some.inj (field.symm.trans entry))
+  rfl
+
+-- Replacing the operand by a blocked flow preserves both runs. This
+-- includes every occurrence in a recursive call on that operand.
+theorem erased_runs {c : Nat × Raw} {i : Nat} {a}
+    (field : (telescope c.2).1[i]? = some (.zero,a))
+    (m f) (flows : Nat → Flow) (algebra : Flow) :
+    let blocked := fun j => if j = i then Flow.blocked else flows j
+    run (redexFlow m c blocked algebra) = run (redexFlow m c flows algebra) ∧
+    run (reductFlow m f c blocked algebra) = run (reductFlow m f c flows algebra) := by
+  intro blocked
+  let rows := (telescope c.2).1.zipIdx
+  let keep := fun (fs : Nat → Flow) (r : Row) => fieldFlow fs r (splitField m f r).1
+  have start : run (chain (rows.map (original blocked))) =
+      run (chain (rows.map (original flows))) := by
+    apply same_chain
+    intro r mem
+    by_cases eq : r.2 = i
+    · simp [original,zero_at field mem eq,Quantitative.arg,run]
+    · simp [original,blocked,eq]
+  have rest : run (chain (rows.map (keep blocked))) =
+      run (chain (rows.map (keep flows))) := by
+    apply same_chain
+    intro r mem
+    by_cases eq : r.2 = i
+    · have vanish : (splitField m f r).1.1 = .zero := by
+        unfold splitField; split <;> first | exact zero_at field mem eq | rfl
+      simp [keep,fieldFlow,vanish,Quantitative.arg,run]
+    · simp [keep,fieldFlow,blocked,eq]
+  have calls : run (chain ((children m f c).map (callFlow blocked algebra))) =
+      run (chain ((children m f c).map (callFlow flows algebra))) := by
+    apply same_chain
+    intro child member
+    by_cases eq : child.level = i
+    · obtain ⟨_,row,entry⟩ := List.mem_filterMap.mp member
+      obtain ⟨r,mem,rfl⟩ := List.mem_map.mp row
+      unfold splitField at entry
+      split at entry <;> try contradiction
+      cases entry
+      simp [callFlow,zero_at field mem eq,Quantitative.arg,run]
+    · simp [callFlow,blocked,eq]
+  constructor
+  · funext r
+    simp only [redexFlow,run,show (telescope c.2).1.zipIdx = rows from rfl,start]
+  · change run (.seq algebra (.seq (chain (rows.map (keep blocked))) _)) =
+      run (.seq algebra (.seq (chain (rows.map (keep flows))) _))
+    funext r
+    simp only [run,rest,calls]
+
+-- Both direct and computed predicates use these same generated grades.
+def ArmGrades (d : DataBlock) (mode : Rule) (c : Nat × Raw) (ty : Raw) :=
+  (telescope ty).1.map Prod.fst =
+    (telescope (arm mode d.family.id d.params.length c)).1.map Prod.fst
+
+-- An erased recursive field occupies two erased positions in the
+-- actual induction method. The second remains a real recursive call.
+theorem ArmGrades.zero_child {d : DataBlock} {j : Nat} {name} {f : Form} {ty} {i : Nat} {a is}
+    (agree : ArmGrades d .induction (objectKey (d.first+j),f.dataRaw) ty)
+    (slot : d.ctors[j]? = some (name,f))
+    (field : (telescope f.dataRaw).1[i]? = some (.zero,a))
+    (head : direct d.family.id a = some is) :
+    let c := (objectKey (d.first+j),f.dataRaw)
+    let child := (⟨i,.zero,is⟩ : Child)
+    let grades := (telescope ty).1.map Prod.fst
+    ∃ k, (children .induction d.family.id c)[k]? = some child ∧
+      grades[i]? = some .zero ∧
+      grades[(telescope f.dataRaw).1.length+k]? = some child.grade ∧
+      Erased child.grade ∧
+      (∀ flows handlers r, run (callFlow flows handlers child) r = some r) ∧
+      ∀ xs : List Raw, xs.length = (telescope f.dataRaw).1.length →
+        ∀ op p h, ∃ x, xs[i]? = some x ∧
+          (arguments .induction d.family.id op c p h xs)[xs.length+k]? =
+            some (apps (.atom op) ([p] ++ childArgs xs child ++ [x,h])) := by
+  intro c child grades
+  let bs := (telescope f.dataRaw).1
+  let rows := bs.zipIdx.map (splitField .induction d.family.id)
+  have inside := (List.getElem?_eq_some_iff.mp field).choose
+  have located : rows[i]? = some ((.zero,a),some child) := by
+    simp [rows,bs,List.getElem?_map,List.getElem?_zipIdx,field,splitField,head,child]
+  have mem : child ∈ children .induction d.family.id c :=
+    List.mem_filterMap.mpr ⟨_,List.mem_of_getElem? located,rfl⟩
+  obtain ⟨k,hit⟩ := List.mem_iff_getElem?.mp mem
+  have trace := (branch_target (c:=c) (d.constructorAt slot).2 .induction).1
+  have roles : grades = (rows.map Prod.fst).map Prod.fst ++
+      (((children .induction d.family.id c).zipIdx.map fun (ch,k) =>
+        hypothesis d.params.length bs.length ch k).map Prod.fst) := by
+    unfold grades
+    rw [agree,trace,List.map_append]
+    rfl
+  refine ⟨k,hit,?_,?_,erased,fun _ _ _ => rfl,?_⟩
+  · rw [roles,List.getElem?_append_left (by simpa [rows,bs] using inside)]
+    simp only [List.getElem?_map,located]
+    rfl
+  · rw [roles,List.getElem?_append_right (by simp [rows,bs])]
+    simp only [List.length_map,rows,bs,List.length_zipIdx,Nat.add_sub_cancel_left,
+      List.getElem?_map,List.getElem?_zipIdx,hit]
+    rfl
+  · intro xs arity op p h
+    obtain ⟨x,found⟩ := child_bound arity mem
+    refine ⟨x,found,?_⟩
+    unfold arguments
+    rw [List.getElem?_append_right (by omega),Nat.add_sub_cancel_left,List.getElem?_map,hit]
+    simp [recurse,childArgs,funext (serial_parallel (xs.take child.level).reverse),found]
+
+#print axioms erased
+#print axioms erased_runs
+#print axioms ArmGrades.zero_child
+
+-- A predicate symbol cannot expose new products at the tail.
+theorem predicate_products (t : Raw) (key d : Nat) :
+    (telescope (instantiate [.atom key] d t)).1.map Prod.fst = (telescope t).1.map Prod.fst ∧
+    (telescope (instantiate [.atom key] d t)).2 =
+      instantiate [.atom key] (d + (telescope t).1.length) (telescope t).2 := by
+  induction t generalizing d with
+  | pi q a b _ ih =>
+    simp only [instantiate,telescope,List.length_cons]
+    constructor
+    · exact congrArg (List.cons q) (ih _).1
+    rw [(ih (d+1)).2,show d+1+(telescope b).1.length = d+((telescope b).1.length+1) by omega]
+  | var i =>
+    by_cases lt : i < d
+    · simp [instantiate,telescope,lt]
+    · cases e : i-d <;> simp [instantiate,Eliminators.read,telescope,lt,e,lift]
+  | _ => exact ⟨rfl,rfl⟩
+
+theorem MethodAt.grades {j f row} (h : MethodAt s g j f row) :
+    ArmGrades s.d s.mode (objectKey (s.d.first+j),f.dataRaw) row.symbol.ty := by
+  obtain ⟨_,e,_,_,symbol,_,ty⟩ := h
+  rw [symbol]
+  change ArmGrades _ _ _ e.ty
+  rw [ty]
+  exact (predicate_products ..).1
+
+#print axioms MethodAt.grades
 
 -- Each assumption refers to the actual declaration at that ordinal.
 def Premises (s : Source) (g : Graph) (W : World) (P : IndexPositive.Subject.Fiber) :=

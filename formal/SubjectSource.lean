@@ -149,7 +149,7 @@ structure Window (text : String) (lex : String → List String := LFSyntax.token
   original : lex text = data ++ suffix
   context : String
   visible : LFSyntax.tokens context = data ++ ["%synth",h.name,":","nat","."]
-  parsed : header context = some h
+  parsed : subjectHeader context = some h
 
 def context (text : String) (lex : String → List String := LFSyntax.tokens) :
     Option (Window text lex) := do
@@ -161,7 +161,7 @@ def context (text : String) (lex : String → List String := LFSyntax.tokens) :
   let data := pre ++ ["%end","."]
   let front := data ++ ["%synth",name,":","nat","."]
   let window := String.intercalate " " front
-  let ⟨h,parsed⟩ ← (header window).attach
+  let ⟨h,parsed⟩ ← (subjectHeader window).attach
   if ok : words = data ++ suffix ∧ h.name = name ∧ LFSyntax.tokens window = front then
     return ⟨h,data,suffix,ok.1,window,by rw [ok.2.1]; exact ok.2.2,parsed⟩
   else failure
@@ -335,7 +335,7 @@ theorem source_prefix {text m s} (ok : source text m = some s) :
     s.mode = m ∧ ∃ w : Window text, s.h = w.h ∧
       LFSyntax.tokens text = w.data ++ w.suffix ∧
       LFSyntax.tokens w.context = w.data ++ ["%synth",s.h.name,":","nat","."] ∧
-      header w.context = some s.h := by
+      subjectHeader w.context = some s.h := by
   obtain ⟨w,_,part⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨a,same,mode⟩,_,done⟩ := Option.bind_eq_some_iff.mp part
   cases done
