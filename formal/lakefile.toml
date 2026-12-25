@@ -237,6 +237,7 @@ roots = [
   "Separator",
   "ComponentRows",
   "ComponentTraversal",
+  "ComparisonWindow",
   "ProducerQueue",
   "StoredColumns",
   "FactorLabels",

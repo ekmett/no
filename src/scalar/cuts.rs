@@ -124,35 +124,46 @@ pub(super) fn domain(
     }
     d.lower(p, zero());
     for &i in &graph.wires[v].incident {
-        let r = graph.factors[i].relation;
-        match r {
-            Relation::Between([lo, hi, x]) if v == x => {
-                if let Some(x) = literal(lo) {
-                    d.lower(p, x)
-                }
-                if let Some(x) = literal(hi) {
-                    d.upper(p, x)
-                }
-            }
-            Relation::Less(_, [x, y]) | Relation::AtMost([x, y]) => {
-                let other = if x == v { y } else { x };
-                if let Some(n) = literal(other) {
-                    d.compare(
-                        p,
-                        if matches!(r, Relation::Less(..)) {
-                            "<"
-                        } else {
-                            "<="
-                        },
-                        y == v,
-                        n,
-                    );
-                }
-            }
-            _ => (),
-        }
+        constrain(&mut d, p, v, graph.factors[i].relation, &literal);
     }
     d
+}
+
+// Consult only the supplied fixed ports. A caller checking a moving
+// comparison must not use its old or new mutable bound as evidence.
+pub(super) fn constrain(
+    d: &mut Domain,
+    p: &mut Pool,
+    v: Id,
+    r: Relation,
+    literal: impl Fn(Id) -> Option<Word>,
+) {
+    match r {
+        Relation::Between([lo, hi, x]) if v == x => {
+            if let Some(x) = literal(lo) {
+                d.lower(p, x)
+            }
+            if let Some(x) = literal(hi) {
+                d.upper(p, x)
+            }
+        }
+        Relation::Less(_, [x, y]) | Relation::AtMost([x, y]) => {
+            let other = if x == v { y } else { x };
+            if let Some(n) = literal(other) {
+                d.compare(
+                    p,
+                    if matches!(r, Relation::Less(..)) {
+                        "<"
+                    } else {
+                        "<="
+                    },
+                    y == v,
+                    n,
+                );
+            }
+        }
+        _ => (),
+    }
 }
 
 // Prefer a narrow first choice that can avoid repeated Cartesian work.

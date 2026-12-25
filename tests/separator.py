@@ -320,6 +320,57 @@ with tempfile.TemporaryDirectory() as tmp:
     warm, _, _ = replay("2=60 6=168\n2=60 3=0 6=167\n2=60 3=0 6=168\n", 1)
     assert [s["witnesses"] for s in warm] == [2, 0, 2] and warm[2]["order_hits"]
 
+    # Each exclusion is evaluated at its own tile address. The reflected
+    # view S-U removes a whole tile when H is its base.
+    declaration = (Path(__file__).resolve().parents[1] / "examples" / "overlap.no")
+    overlap = declaration.read_text().split("%query", 1)[0]
+    for sign, formula in [(1, "S+U"), (-1, "S-U")]:
+        source.write_text(overlap + f"""
+            %rule tiles : overlap 0 S I U J V W -> {formula}!=H ->
+                          line S H I U J V W.
+            %query line _ _ _ _ _ _ _.
+        """)
+        holes = [40, 41, 8, 9, 16, 18, 24, 30]
+        warm, _, _ = replay("".join(f"2={h}\n" for h in holes), 1)
+        assert [s["witnesses"] for s in warm] == [
+            sum(8*i + u + sign*u != h for i, u in product(range(4), repeat=2))
+            for h in holes
+        ]
+        assert not warm[1]["searches"]
+
+    # The excluded value passes through an explicit equation X=Y+S.
+    # Moving it onto a reachable factor must restore the previous hole.
+    source.write_text("""
+        %rule section : between 11 120 Y -> between 11 120 Z -> X=Y+S ->
+                        X!=H -> Y*Z=S -> between 168 168 K -> K=S -> cell S H Y Z K.
+        %query cell _ _ _ _ _.
+    """)
+    warm, _, rows = replay("2=50\n2=90\n2=180\n2=182\n2=181\n", 1)
+    assert warm[1]["order_hits"]
+    assert [s["witnesses"] for s in warm] == [2, 2, 1, 1, 2]
+    assert [row.split()[3] for row in rows[4:6]] == ["14", "12"]
+
+    # Jointly moved comparison ports, including a repeated H argument.
+    source.write_text("""
+        %rule joint : between 11 120 Y -> between 11 120 Z -> Y<H -> H<F ->
+                      Y*Z=S -> between 168 168 K -> K=S -> cell S H F Y Z K H.
+        %query cell _ A _ _ _ _ A.
+    """)
+    warm, _, _ = replay("2=60 3=62\n7=40 3=42\n2=40 3=39\n7=15 3=16\n", 1)
+    assert warm[1]["order_hits"]
+    assert [s["witnesses"] for s in warm] == [2, 2, 0, 2]
+
+    # The tighter bound kills every old row just as the new exclusion
+    # admits a different row. Check all guards even after the last drop.
+    for tests in ("Y<H -> Y!=F", "Y!=F -> Y<H"):
+        source.write_text(f"""
+            %rule wake : between 11 120 Y -> between 11 120 Z -> {tests} ->
+                         Y*Z=S -> between 168 168 K -> K=S -> cell S H F Y Z K.
+            %query cell _ _ _ _ _ _.
+        """)
+        _, _, rows = replay("2=15 3=12\n2=14 3=13\n", 1)
+        assert [row.split()[4] for row in rows] == ["14", "12"]
+
     # A fresh traversal may change which coordinate it visits first.
     # Filtering the original rows in their old order would be wrong.
     # Even the small table has more than one row per split value.

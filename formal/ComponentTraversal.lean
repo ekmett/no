@@ -39,7 +39,7 @@ private theorem known_ok {ps v i k} (h : Row d j ps v)
 
 -- A known sum gives a reflection. A known summand gives a translation.
 -- Keep every gate in the final replay, including the aliasing gates.
-private def link (get : Nat → Option Nat) : Gate → Option Equation
+def link (get : Nat → Option Nat) : Gate → Option Equation
   | .eq x y => some ⟨x,y,⟨false,0⟩⟩
   | .add x y z =>
     match get z, get x, get y with
@@ -49,7 +49,7 @@ private def link (get : Nat → Option Nat) : Gate → Option Equation
     | _, _, _ => none
   | _ => none
 
-private theorem link_ok {g e} {v : Values} {get : Nat → Option Nat}
+theorem link_ok {g e} {v : Values} {get : Nat → Option Nat}
     (known : ∀ i k, get i = some k → v i = k)
     (valid : g.holds v) (hit : link get g = some e) :
     e.holds (fun i => v i) := by
@@ -812,6 +812,11 @@ private theorem Narrower.keeps_definition {before after : Pins} {step : Column.S
   induction edit with
   | extend add => exact add old
   | trans _ _ a b => exact b (a old)
+  | checked _ _ _ review =>
+    cases review _ declared with
+    | unchanged fixed => exact fixed q old reads
+    | compare binary _ _ _ =>
+      cases op : step.op <;> simp [Column.Step.gate,Op.gate,op,Gate.reads] at binary
   | bound _ _ _ _ _ bounds =>
     rcases List.mem_cons.mp old with rfl|kept
     · obtain ⟨_,_,facts⟩ := bounds _ declared reads

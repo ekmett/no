@@ -764,8 +764,9 @@ An exhausted **empty** table survives a tighter local query. Adding
 a pin restricts the choices. After clamping, a changed pin can raise a
 lower bound or lower an upper bound if every incident factor permits that
 direction. This includes strict and inclusive comparisons and both ends of
-`between`. Removing a pin, loosening a bound or changing a pin read by
-arithmetic, equality or disequality invalidates the exclusion.
+`between`. Removing a pin or changing a pin read by arithmetic invalidates
+the exclusion. A changed comparison can also qualify through a proof
+for the particular separator key.
 
 For example, if no private row at `S=169` meets `X*Y=S` and `X<13`
 with `X,Y≥11`, none meets `X<12` either. At `X<14` the pair `13,13`
@@ -988,8 +989,9 @@ matching each new pin. Removing the fixed column moves the last active
 column into its slot. Descending column order leaves each upcoming
 test at its original offset, even when several pins arrive together.
 One matching row with no columns left still contributes one witness.
-Relaxing an old bound or retracting a pin can admit new witnesses, so
-either change requires fresh search even when the edit adds other pins.
+Retracting a pin can admit new witnesses and requires fresh search.
+Relaxing an old bound requires a check for newly reachable values,
+even when the same edit adds other pins.
 
 [`Column.layout_original` and `Column.restrict_iff`](formal/ComponentRows.lean)
 connect the moving columns to their original wire IDs and values.
@@ -1052,6 +1054,63 @@ allocation for any one guard, independently of table visitation order.
 It includes this space even on a failed check. Like `retained`, it excludes
 ordinary solver and join workspace, hash table slack and allocator
 overhead. Only the rows and their last-use status remain cached.
+
+#### When a comparison keeps its truth
+
+For a pin change from a to b with a < b, a test `X < H` can change
+only for a ≤ X < b. For `H < X` the interval is a < X ≤ b. Inclusive
+tests swap the two endpoint conventions. For equality or disequality
+only the two values a and b can matter. These sets are the same for
+the reverse change.
+
+The [guard check](src/scalar/guard.rs) rules out those values using
+literal bounds, explicit exclusions and this table's separator key.
+It can follow a named equality or pull the question back through a
+signed unit-affine definition. For example, a forbidden value of
+`S-U` translates to one candidate for U at a given address S. An old
+table alone cannot show that a formerly forbidden candidate is absent.
+The walk follows one chain and spends the existing per-table allowance.
+A cycle, an unsupported expression or an unresolved point can leave
+the check inconclusive. Fresh search then supplies the answer.
+
+When both operands are known, the solver compares the old and new
+truth directly, including jointly moved and repeated pins. A test that
+only tightens still uses the row filter. Every changed comparison must
+be justified, even after the old rows run out. At `Y*Z=168` with
+Y and Z at least 11, `Y<15` and `Y!=12` leave only Y=14. Changing
+the guards to `Y<14` and `Y!=13` removes that row and admits Y=12.
+
+[`Test.window_iff` and `Avoids.link`](formal/ComparisonWindow.lean)
+give the exact disagreement set and its transport through a checked
+affine link. [`Narrower.checked`](formal/ComponentRows.lean) lifts
+the gate-by-gate implication to every possible new witness, including
+the transfers needed for empty tables. Nonempty tables with several
+survivors must still establish the current traversal order.
+
+The table compares the previous guard filter with the key-specific
+comparison checks. Use the [overlap declaration](examples/overlap.no)
+with its last query replaced by the wrapper in the [separator
+tests](tests/separator.py), setting `2=H` in each case. For `S+U!=H`
+increase H from 30 through 79. For `S-U!=H` decrease H from 27
+through 0. For a refusal control, use [choices.no](examples/choices.no)
+with the last query replaced by the following lines.
+
+```
+%rule p : r A B C D -> D=K -> between 1 4 K -> pick D A B C K.
+%query pick _ _ _ _ _.
+```
+
+Repeat `2=1`, `2=2`, `2=3`, `2=4`, `2=3 3=1`, `2=2 3=1` ten
+times. All runs use `--separator 16 1 --cases CASES`. CPU milliseconds
+include startup and output, with medians over 13 rotating Rust 1.91.0
+release runs on Linux i9-12900K CPU 8. Steps are minimum passing
+budgets. Every batch matched `--cold` and peak table storage was unchanged.
+
+| Batch | Searches | Steps | CPU ms |
+|---|---:|---:|---:|
+| Address plus lane | 816 / 33 | 96,294 / 50,887 | 5.59 / 2.59 |
+| Address minus lane | 464 / 101 | 53,733 / 33,162 | 3.39 / 2.11 |
+| Unresolved exclusions | 121 / 121 | 29,436 / 30,356 | 2.16 / 2.28 |
 
 #### Cost of adding pins
 

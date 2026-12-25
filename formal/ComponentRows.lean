@@ -63,6 +63,23 @@ theorem Exact.unaffected {s before after}
   simp only [inputs,List.mem_cons,List.mem_filter,beq_iff_eq]
   grind
 
+-- Replacing a fixed set of pins leaves each stored private coordinate
+-- untouched. A gate needs rechecking only if one of its reads changed.
+def revise (pins : Pins) (now v : Values) : Values :=
+  fun i => if i ∈ pins.map Prod.fst then now i else v i
+
+-- A comparison may depend on two changed pins at once. State its
+-- implication just on the supported values of its two input ports.
+-- Arithmetic gates keep all their old pins.
+inductive GateReview (p : Plan) (gs : List Gate) (before after : Pins)
+    (old : Values) (g : Gate) : Prop
+  | unchanged : (∀ q ∈ before, q.1 ∈ g.reads → q ∈ after) →
+      GateReview p gs before after old g
+  | compare {x y : Nat} {left right : Nat → Prop} :
+      g.reads = [x,y] → Conditional p gs after x left → Conditional p gs after y right →
+      (∀ v : Values, left (v x) → right (v y) → g.holds v → g.holds (revise before old v)) →
+      GateReview p gs before after old g
+
 -- Conditional exclusion at one original separator value. An edit
 -- can add a pin or tighten an inequality at every read of a changed
 -- pin. The two inequalities from a bounded interval obey the same rule.
@@ -74,6 +91,12 @@ inductive Narrower (d : Cut p n) (j : Fin n) : Pins → Pins → Prop
         ((x ≤ y ∧ (g = .le i k ∨ g = .lt i k)) ∨
          (y ≤ x ∧ (g = .le k i ∨ g = .lt k i)))) →
       Narrower d j ((i,x)::pins) ((i,y)::pins)
+  | checked {before after old} : before.map Prod.fst ⊆ after.map Prod.fst →
+      Pinned before old →
+      (∀ q ∈ before, q ∉ after → d.owner q.1 = j ∧ d.wire ≠ q.1 ∧
+        p.slots[q.1]? = some none ∧ q.2 < 2^p.width) →
+      (∀ g ∈ d.part j, GateReview p (d.part j) before after old g) →
+      Narrower d j before after
   | trans {a b c} : Narrower d j a b → Narrower d j b c → Narrower d j a c
 
 theorem Narrower.fields {before after} (edit : Narrower d j before after) :
@@ -81,6 +104,7 @@ theorem Narrower.fields {before after} (edit : Narrower d j before after) :
   induction edit with
   | extend added => exact List.map_subset _ added
   | bound => simp
+  | checked fields _ _ _ => exact fields
   | trans _ _ left right => exact left.trans right
 
 theorem Narrower.restore {before after} (edit : Narrower d j before after)
@@ -94,6 +118,44 @@ theorem Narrower.restore {before after} (edit : Narrower d j before after)
     obtain ⟨u,hu,h,eq⟩ := right now
     obtain ⟨w,hw,k,prev⟩ := left hu
     exact ⟨w,hw,k.trans h,fun i hi => (prev i (fun mem => hi (move.fields mem))).trans (eq i hi)⟩
+  | @checked before after old fields prior owned gates =>
+    obtain ⟨⟨fits,_,ok,inside⟩,fixed⟩ := now
+    let w := revise before old v
+    have hit : Pinned before w := by
+      intro q h
+      simpa [w,revise,List.mem_map_of_mem h] using prior q h
+    have moved {k} (ne : w k ≠ v k) :
+        d.owner k = j ∧ d.wire ≠ k ∧ p.slots[k]? = some none ∧ w k < 2^p.width := by
+      by_cases h : k ∈ before.map Prod.fst
+      · obtain ⟨q,hq,rfl⟩ := List.mem_map.mp h
+        rw [hit q hq]
+        exact owned q hq (fun later => ne ((hit q hq).trans (fixed q later).symm))
+      · exact (ne (by simp [w,revise,h])).elim
+    have boundary : w d.wire = v d.wire := by
+      exact Classical.byContradiction fun bad => (moved bad).2.1 rfl
+    refine ⟨w,⟨⟨?_,rfl,?_,?_⟩,hit⟩,boundary,?_⟩
+    · intro k
+      by_cases h : w k = v k
+      · rw [h]; exact fits k
+      exact ⟨(moved h).2.2.2,fun missing => (missing (moved h).2.2.1).elim⟩
+    · intro g hg
+      cases gates g hg with
+      | unchanged no =>
+        apply (congr_gate g ?_).mpr (ok g hg)
+        intro k read
+        by_cases h : k ∈ before.map Prod.fst
+        · obtain ⟨q,hq,rfl⟩ := List.mem_map.mp h
+          exact (hit q hq).trans (fixed q (no q hq read)).symm
+        · simp [w,revise,h]
+      | compare _ left right restore =>
+        exact restore v (left v fits ok fixed) (right v fits ok fixed) (ok g hg)
+    · funext k
+      by_cases h : w k = v k
+      · simpa [restrict,h] using congrFun inside k
+      simp [restrict,(moved h).1]
+    · intro k outside
+      have fresh : k ∉ before.map Prod.fst := fun h => outside (fields h)
+      simp [w,revise,fresh]
   | @bound pins i x y own apart slot bound fresh read =>
     obtain ⟨⟨fits,_,ok,inside⟩,fixed⟩ := now
     obtain ⟨hit,rest⟩ := Pinned.cons.mp fixed
@@ -126,11 +188,6 @@ theorem Exact.narrow_empty {before after} {empty : Fin 0 → Values}
   obtain ⟨w,h,_⟩ := edit.restore now
   obtain ⟨i,_⟩ := table.complete w h
   exact Fin.elim0 i
-
--- Replacing a fixed set of pins leaves each stored private coordinate
--- untouched. A gate needs rechecking only if one of its reads changed.
-def revise (pins : Pins) (now v : Values) : Values :=
-  fun i => if i ∈ pins.map Prod.fst then now i else v i
 
 def passes (gs : List Gate) (pins : Pins) (now v : Values) :=
   ∀ g ∈ gs, (∃ i ∈ g.reads, revise pins now v i ≠ v i) → g.holds (revise pins now v)

@@ -179,9 +179,17 @@ impl Forest {
     // One known summand, difference, or sum determines the entire map
     // between the other two coordinates. Multiplication must be invertible.
     fn edge(s: &State, p: &mut Pool, equation: Equation) -> Option<(Id, View, Id)> {
+        Self::edge_terms(p, equation, equation.ports.map(|i| &s.heap[i]))
+    }
+
+    fn edge_terms(
+        p: &mut Pool,
+        equation: Equation,
+        [a, b, c]: [&Term; 3],
+    ) -> Option<(Id, View, Id)> {
         use Term::{Free, Num};
         let [x, y, z] = equation.ports;
-        Some(match (equation.op, &s.heap[x], &s.heap[y], &s.heap[z]) {
+        Some(match (equation.op, a, b, c) {
             (Op::Add, Free, Num(k), Free) => (z, View::translation(*k), x),
             (Op::Add, Num(k), Free, Free) => (z, View::translation(*k), y),
             (Op::Add, Free, Free, Num(k)) => (x, View::reflection(*k), y),
@@ -197,7 +205,7 @@ impl Forest {
                         reflected: *k != one(),
                         offset: zero(),
                     },
-                    if s.free(x) { x } else { y },
+                    if matches!(a, Free) { x } else { y },
                 )
             }
             _ => return None,
@@ -239,6 +247,28 @@ impl Forest {
             return Err(());
         }
         Ok(roots)
+    }
+}
+
+impl Equation {
+    // Transport an interval between the two free ports of the same
+    // signed link used by the solver. Keep the original wire labels.
+    pub(crate) fn transport(
+        self,
+        p: &mut Pool,
+        fixed: [Option<Word>; 3],
+        id: Id,
+        span: (Word, Word),
+    ) -> Option<(Id, (Word, Word))> {
+        let terms = fixed.map(|n| n.map_or(Term::Free, Term::Num));
+        let (x, h, y) = Forest::edge_terms(p, self, terms.each_ref())?;
+        if id == x {
+            return Some((y, h.inverse(p).interval(p, span)));
+        }
+        if id == y {
+            return Some((x, h.interval(p, span)));
+        }
+        None
     }
 }
 

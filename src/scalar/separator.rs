@@ -538,6 +538,7 @@ enum Change {
     Same,
     Narrower,
     MorePins,
+    Compare,
     Other,
 }
 
@@ -618,14 +619,13 @@ impl Piece {
                 _ => unreachable!(),
             };
             if old != pins[v] {
-                if !reuse || !guard::narrows(graph, p, v, old, pins[v], budget)? {
-                    self.change = Change::Other;
+                self.change = if reuse {
+                    guard::classify(graph, p, v, old, pins[v], self.change, budget)?
+                } else {
+                    Change::Other
+                };
+                if self.change == Change::Other {
                     break;
-                }
-                if old.is_none() {
-                    self.change = Change::MorePins;
-                } else if self.change == Change::Same {
-                    self.change = Change::Narrower;
                 }
             }
         }
@@ -1050,7 +1050,8 @@ impl Answers {
                 && (!self.full || saved.observed == NonZeroUsize::new(last))
                 && match piece.change {
                     Change::Same => true,
-                    Change::Narrower | Change::MorePins if saved.rows.count != 0 => {
+                    Change::MorePins | Change::Narrower if saved.rows.count == 0 => true,
+                    Change::Narrower | Change::MorePins | Change::Compare => {
                         let kept = Rc::get_mut(&mut saved.rows).is_some_and(|rows| {
                             let check = guard::filter(piece, graph, pins, (cut, key), p, rows);
                             scratch = scratch.max(check.scratch);
@@ -1062,7 +1063,6 @@ impl Answers {
                         }
                         kept
                     }
-                    Change::MorePins | Change::Narrower => saved.rows.count == 0,
                     Change::Other => false,
                 };
             self.used -= size;
