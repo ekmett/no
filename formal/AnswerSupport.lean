@@ -898,6 +898,63 @@ theorem witness_ok {q mask allow p key row} (ok : visible q mask allow = some p)
   simp [test,guard,Option.bind_eq_some_iff] at pass
   grind
 
+-- Read one private rank at a time. The observation fixes every
+-- representative with a visible member, even when the root is hidden.
+structure PrivateRows where
+  size : Nat
+  inspect : List Int → Nat → Option (List Int)
+
+def privateRows (q : Query) (mask : List Bool) (allow : Array Int → Bool) :
+    Option PrivateRows := do
+  guard (mask.length = q.args.size)
+  let cs := layout q
+  let pub := select mask cs
+  let rest ← (hidden cs (roots pub)).mapM (box cs)
+  guard (fits q rest)
+  return ⟨count rest, fun key rank =>
+    test q mask allow cs key (recover pub key) (digits rest rank)⟩
+
+private theorem private_complete {q mask allow rest} {row : List Int}
+    (boxes : (hidden (layout q) (roots (select mask (layout q)))).mapM (box (layout q)) = some rest)
+    (valid : Statement q row.toArray) (extra : allow row.toArray = true) :
+    ∃ s ∈ product rest, test q mask allow (layout q) (select mask row)
+      (recover (select mask (layout q)) (select mask row)) s = some row := by
+  obtain ⟨r,lift,allowed⟩ := layout_ok valid
+  rw [List.toList_toArray] at lift
+  obtain ⟨s,mem,same⟩ := complete boxes allowed
+  let pub := select mask (layout q)
+  have sameRow : restore (layout q) (fun i =>
+      (recover pub (select mask row))[i]?.getD (values s i)) = row := by
+    rw [← lift,← selected]
+    apply List.map_congr_left
+    intro c hc
+    dsimp only
+    rw [recover_ok]
+    split
+    · rfl
+    · rename_i out
+      rw [same _ (List.mem_filter.mpr ⟨has_root.mpr ⟨c,hc,rfl⟩,by simpa using out⟩)]
+      rfl
+  dsimp [pub] at sameRow
+  exact ⟨s,mem,by simp [test,guard,sameRow,valid,extra]⟩
+
+theorem private_exact {q mask allow rows} (ok : privateRows q mask allow = some rows)
+    (key row : List Int) :
+    (∃ i < rows.size, rows.inspect key i = some row) ↔
+      Statement q row.toArray ∧ allow row.toArray = true ∧ select mask row = key := by
+  simp [privateRows,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,rest,boxes,_,rfl⟩ := ok
+  constructor
+  · rintro ⟨i,_,hit⟩
+    simp [test,guard,Option.bind_eq_some_iff] at hit
+    grind
+  · rintro ⟨valid,extra,rfl⟩
+    obtain ⟨s,mem,hit⟩ := private_complete boxes valid extra
+    obtain ⟨i,lt,rfl⟩ := rank_exists mem
+    exact ⟨i,lt,hit⟩
+
+#print axioms private_exact
+
 theorem visible_exact {q mask allow p} (ok : visible q mask allow = some p) :
     p.keys.Nodup ∧
       ∀ key, key ∈ p.keys.filter p.accepts ↔
@@ -917,26 +974,12 @@ theorem visible_exact {q mask allow p} (ok : visible q mask allow = some p) :
     constructor
     · rw [← lift,← selected]
       exact perm.mem_iff.mp (restore_mem pubBoxes allowed)
-    · obtain ⟨s,mem,same⟩ := complete hiddenBoxes allowed
+    · obtain ⟨s,mem,passes⟩ := private_complete hiddenBoxes valid extra
       rw [← Option.isSome_iff_exists,Option.isSome_iff_ne_none]
       intro absent
       have no := missed absent s mem
       rw [List.foldl_nil] at no
-      let pub := select mask (layout q)
-      have sameRow : restore (layout q) (fun i =>
-          (recover pub (select mask row))[i]?.getD (values s i)) = row := by
-        rw [← lift,← selected]
-        apply List.map_congr_left
-        intro c hc
-        dsimp only
-        rw [recover_ok]
-        split
-        · rfl
-        · rename_i out
-          rw [same _ (List.mem_filter.mpr ⟨has_root.mpr ⟨c,hc,rfl⟩,by simpa using out⟩)]
-          rfl
-      dsimp [pub] at sameRow
-      simp [test,guard,sameRow,valid,extra] at no
+      exact absurd (no.symm.trans passes) (by simp)
 
 -- The shuffle needs distinct keys and exact membership. Each
 -- accepted key carries one complete permitted witness.

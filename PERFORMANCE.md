@@ -873,6 +873,63 @@ The nonlinear triangle still explores every pair. Its census finished
 in 482 µs in the affine comparison. Lazy rank filtering remains a test
 control. Production collects the complete checked support before drawing.
 
+### Probing the first answer
+
+The [first-answer experiment](src/solver/first.rs) compares the
+`--draw-answers` path with a lazy permutation of a finite cover of
+the visible tuples. It checks one private assignment per resumption.
+Each affine class uses an existing public coordinate if possible,
+otherwise one private coordinate. Inverse views recover the other
+clause parameters before checking all the original goals. The planner
+also uses [sparse runs](src/scalar/projection.rs) for disjoint intervals,
+holes and the solver's signed product gaps.
+
+```sh
+cargo test --release --locked --bin no --features bench solver::ambient::first
+taskset -c 11 cargo test --release --locked --bin no --features bench first_answer_cost -- --ignored --nocapture
+```
+
+Times in µs include fresh parsing and kernel setup, planning, search,
+validation, answer construction and teardown. **Rows** counts attempted
+clause assignments through the first hit or exhaustion. **LF checks**
+and **LF µs** give census / probe costs from separate instrumented runs.
+The census also reads back each typed key. Runs alternate which method
+goes first over seeds 0 through 30. Values are medians of three such
+medians on Linux, i9-12900K CPU 11, Rust 1.91.0.
+
+| Query | Keys / ranks | Census | Probe | Rows | LF checks | LF µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 witnesses per key | 32 / 32 | 1,508 | 45 | 1 | 512 / 1 | 863 / 2 |
+| Only last private value works | 3 / 3 | 66 | 43 | 8 | 3 / 1 | 7 / 3 |
+| Overlapping constructors | 12 / 12 | 18,243 | 95 | 17 | 416 / 1 | 837 / 3 |
+| 12 private affine links | 12 / 12 | 1,802 | 271 | 15 | 24 / 1 | 556 / 27 |
+| Signed × natural rectangle | 12 / 12 | 85 | 40 | 1 | 12 / 1 | 24 / 2 |
+| Distant signed literals | 2 / 2 | 728 | 75 | 2 | 40 / 1 | 179 / 6 |
+| Product with a wide gap | 6 / 6 | 205 | 82 | 1 | 6 / 1 | 22 / 4 |
+| Mixed witness counts | 3 / 4 | 225 | 60 | 3 | 6 / 1 | 15 / 4 |
+| One viable key | 1 / 24 | 210 | 388 | 625 | 48 / 1 | 95 / 3 |
+| Empty support | 0 / 512 | 28 | 233 | 512 | 0 / 0 | 0 / 0 |
+
+Early hits save repeated LF checks. When just one of 24 candidates
+works, the median draw tries 14 candidates and the 90th percentile
+reaches 961 private rows. An unresolved check leaves the current
+rank pending. A failed private assignment alone cannot reject a key.
+
+For one clause with independent unary bounds and exclusions, a
+nonempty private product supplies a witness at every public rank.
+The test checks each first rank of two such rectangles against the
+census, in numeric tuple order. Rejections can change seed identity.
+With witness counts 2, 1, 0 and 3, each live key comes first on eight
+of the 24 slot transcripts, yet 10 of 31 seeds give different first
+answers when drawing from four candidates instead of three live keys.
+
+This remains a test-only path for direct typed scalar queries. It
+declines unsupported covers. It does not reproduce the command's
+random tape across multiple draws, trace masses or choice of evidence.
+[The Lean probe](formal/AnswerProbe.lean) establishes the prefix and
+resumption laws for a decoded statement. A proof connecting the Rust
+planner and its LF checks to those laws remains open.
+
 ### Collecting checked support
 
 For [bounded scalar decisions](RELATIONS.md#drawing-distinct-scalar-answers),

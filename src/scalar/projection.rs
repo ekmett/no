@@ -185,6 +185,21 @@ impl RankedRuns {
         self.0.last().map_or(0, |&(_, end)| end)
     }
 
+    // Join sparse covers across alternative clauses without expanding
+    // the included runs or visiting the gaps.
+    #[cfg(test)]
+    pub(crate) fn spans(&self, p: &mut Pool) -> Vec<(Word, Word)> {
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(i, &(lo, end))| {
+                let mut hi = lo;
+                p.add(&mut hi, Word::small(end - self.start(i) - 1));
+                (lo, hi)
+            })
+            .collect()
+    }
+
     pub(crate) fn cost(&self) -> usize {
         let words_per_run = size_of::<(Word, usize)>() / size_of::<usize>();
         words_per_run * self.0.len()

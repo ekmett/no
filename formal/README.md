@@ -1553,9 +1553,34 @@ check and finishing with the exact test produces the uninterrupted
 trace when all earlier replies agree with the test. If the replies agree
 only on acceptance, `same_keys` gives the same projected order even when
 the private witnesses differ. A truncated or out-of-range choice sequence
-is invalid. The proof concerns the Lean
-rank and membership functions. It leaves the Rust generator, private
-search cursor and planner correspondence open.
+is invalid.
+
+[AnswerProbe.lean](AnswerProbe.lean) checks private assignments by
+mixed-radix rank. Each inspection recovers every original coordinate,
+including hidden members of visible affine classes. `private_exact`
+characterizes the successful inspections for each key.
+`computed_probe` identifies the permitted rows with the corresponding
+preimages of a computed query when both constructions succeed.
+The private bounds use the instantiated expressions in `analysis`.
+For example, a product of zero and sum of three admit the two input
+pairs (0,3) and (3,0). Either may be required independently while the
+displayed key stays (0,3).
+
+`advance_add` proves that resuming at a saved private offset agrees
+with giving the probe both allowances at once. A rejected assignment
+leaves later private ranks available. Only exhaustion licenses a negative
+reply. `negative_iff` requires enough fuel to reach the end of the
+private range. `first_empty` characterizes an empty draw over a full
+transcript with sufficient fuel. `permuted_keys` allows a different
+permutation of private ranks for each public key. This can change the
+chosen witness and the number of inspections while preserving the
+visible draw order after resumption.
+`first_prefix` proves that a successful prefix fixes the first key
+of every valid completion of the slot transcript and supplies a checked
+witness. For a parsed computed query, `application_first` also recovers
+the original inputs and proves the selected row realizes that query.
+The Lean proof leaves correspondence with Rust's multi-clause planner,
+cursor implementation, LF checker and bit generator open.
 
 For [correlated coordinates](../PERFORMANCE.md#ranking-correlated-coordinates),
 `AnswerOrder.Axis.projected` applies the same count to an original anchor
@@ -2022,6 +2047,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerSupport.computed_exact, preimages_exact and index_order](ComputedSupport.lean) | Independent representatives recover all complete witnesses once, with one lexicographic rank per displayed key. | [Computed argument enumeration](#enumerating-bounded-scalar-answers) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
 | [No.AnswerShuffle.remove_perm, same_keys, exhaustive and next](AnswerShuffle.lean) | Sparse slot removal samples projected keys without replacement under independent uniform slot choices. | [Bounded source support](#enumerating-bounded-scalar-answers) |
+| [No.AnswerShuffle.advance_add, permuted_keys and application_first](AnswerProbe.lean) | Private membership resumes at the same key. A checked hit fixes the first key for every valid continuation of the chosen slots. | [First-answer comparison](../PERFORMANCE.md#probing-the-first-answer) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
 | [No.Lowering.compile_iff](Lowering.lean) | The emitted gate plan and resolved scalar clauses have the same bounded assignments. | [Clause expansion](../src/air.rs) |

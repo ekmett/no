@@ -195,7 +195,11 @@ impl Table {
     }
 
     fn insert(&mut self, k: &mut Kernel, q: &Query, path: &str) -> Result<usize, String> {
+        #[cfg(all(test, feature = "bench"))]
+        let timer = crate::solver::validation();
         let key = crate::lf_parse::read_answer(k, q, path, read)?;
+        #[cfg(all(test, feature = "bench"))]
+        drop(timer);
         let next = self.classes.len();
         let index = *self.classes.entry(key).or_insert_with(|| {
             if let Some(evidence) = &mut self.evidence {

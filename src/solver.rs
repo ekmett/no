@@ -3,6 +3,8 @@ mod affine;
 #[cfg(test)]
 #[path = "solver/ambient.rs"]
 mod ambient;
+#[cfg(all(test, feature = "bench"))]
+pub(crate) use ambient::validation;
 mod census;
 #[path = "checkpoint.rs"]
 mod checkpoint;

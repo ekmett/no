@@ -88,10 +88,10 @@ private def read (p : Projection) (d : Deck) (rev : List Key) : List Nat → Opt
 
 def visit (p : Projection) (d : Deck) := read p d []
 
-private theorem visit_nil (p d) :
+theorem visit_nil (p d) :
     visit p d [] = if d.left = 0 then some [] else none := by simp [visit,read]
 
-private theorem visit_step (p d i ts) :
+theorem visit_step (p d i ts) :
     visit p d (i :: ts) = (do
       let u ← reserve p d i
       return u.key :: (← visit p u.tail ts)) := by
@@ -301,7 +301,7 @@ theorem same_keys (p : Projection) (check : Probe)
             simp [Projection.accepts,val,emit] at known ⊢
   exact aux _ _
 
-private theorem sampled (p : Projection) (ts : List Nat) :
+theorem sampled (p : Projection) (ts : List Nat) :
     sample p ts = (visit p (start p.size) ts).map (List.filter p.accepts) := by
   simpa [sample,run] using resolved_keys p (start p.size) [] ts
 

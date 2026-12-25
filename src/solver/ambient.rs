@@ -73,6 +73,29 @@ impl Product {
 struct Branch {
     template: State,
     hidden: Product,
+    copies: Vec<CopySlot>,
+}
+
+// Both indices are original clause cells. An anchor can be a visible
+// member or the first private member of a signed affine class.
+struct CopySlot {
+    from: Id,
+    inverse: affine::View,
+    to: Id,
+    view: affine::View,
+}
+
+impl CopySlot {
+    fn bind(&self, s: &mut State, p: &mut Pool) -> Result<(), String> {
+        let value = s.num(self.from, p).ok_or("unbound answer anchor")?;
+        let root = self.inverse.eval(p, value);
+        let x = self.view.eval(p, root);
+        if !matches!(s.heap[self.to], Term::Free) {
+            return Err("duplicate private coordinate".into());
+        }
+        s.heap[self.to] = Term::Num(x);
+        Ok(())
+    }
 }
 
 struct Plan<'a> {
@@ -86,50 +109,100 @@ struct Plan<'a> {
 // The finite claim concerns only these projected first-order clauses.
 // Accept neither unresolved extents nor an implicit unsigned default.
 struct Coordinate {
-    span: (Word, Word),
+    spans: Vec<(Word, Word)>,
     root: Option<Id>,
     reflected: bool,
     offset: Word,
 }
 
-fn interval(
-    s: &State,
-    p: &mut Pool,
-    bounds: &Domains,
-    projection: &affine::Projection,
-    slot: Id,
-) -> Result<Option<Coordinate>, String> {
-    let id = s.get(slot);
-    if let Term::Num(n) = s.heap[id] {
-        return Ok(Some(Coordinate {
-            span: (n, n),
-            root: None,
-            reflected: false,
-            offset: n,
-        }));
+struct Bounds<'a> {
+    state: &'a State,
+    facts: &'a Constraints,
+    projection: &'a affine::Projection,
+    factored: bool,
+    sparse: Option<(Id, Vec<(Word, Word)>)>,
+}
+
+fn image(p: &mut Pool, view: affine::View, (lo, hi): (Word, Word)) -> (Word, Word) {
+    let (l, h) = if view.reflected { (hi, lo) } else { (lo, hi) };
+    (view.eval(p, l), view.eval(p, h))
+}
+
+impl Bounds<'_> {
+    // A product may bound a handful of runs without admitting any
+    // enclosing window. The solver selects one original coordinate.
+    // Transport its runs back to the shared root before reusing them.
+    fn sparse(&mut self, p: &mut Pool, root: Id) -> Result<Vec<(Word, Word)>, String> {
+        if self.sparse.is_none() {
+            let projection = affine::Projection::collect(
+                self.state,
+                p,
+                &self.facts.bounds,
+                &self.facts.equations,
+            )
+            .map_err(|_| "inconsistent affine cover")?;
+            let Ok(Some((slot, Candidates::Runs(runs)))) = projection.arithmetic_choice(
+                self.state,
+                p,
+                self.facts.bounds.clone(),
+                &self.facts.equations,
+            ) else {
+                return Err("missing finite cover".into());
+            };
+            let (r, f, _) = self.projection.coordinate(p, slot);
+            let inverse = f.inverse(p);
+            self.sparse = Some((
+                r,
+                runs.spans(p)
+                    .into_iter()
+                    .map(|span| image(p, inverse, span))
+                    .collect(),
+            ));
+        }
+        let (r, spans) = self.sparse.as_ref().unwrap();
+        if *r != root {
+            return Err("missing independent product cover".into());
+        }
+        Ok(spans.clone())
     }
-    let (root, view, domain) = projection.coordinate(p, id);
-    let d = domain
-        .or_else(|| bounds.get(&id))
-        .filter(|d| d.bounded_below())
-        .ok_or("missing lower bound")?;
-    if d.empty(p) {
-        return Ok(None);
+
+    fn coordinate(&mut self, p: &mut Pool, slot: Id) -> Result<Option<Coordinate>, String> {
+        let id = self.state.get(slot);
+        if let Term::Num(n) = self.state.heap[id] {
+            return Ok(Some(Coordinate {
+                spans: vec![(n, n)],
+                root: None,
+                reflected: false,
+                offset: n,
+            }));
+        }
+        let (root, view, domain) = self.projection.coordinate(p, id);
+        let d = domain.or_else(|| self.facts.bounds.get(&id));
+        if d.is_some_and(|d| d.empty(p)) {
+            return Ok(None);
+        }
+        let spans = if self.factored {
+            match d.and_then(|d| d.ranked(p, vec![])) {
+                Some(runs) if runs.len() == 0 => return Ok(None),
+                Some(runs) => runs.spans(p),
+                None => self.sparse(p, root)?,
+            }
+        } else {
+            let d = d
+                .filter(|d| d.bounded_below())
+                .ok_or("missing lower bound")?;
+            let w = d.window(p).ok_or("missing or excessive upper bound")?;
+            let mut end = w.base;
+            p.add(&mut end, Word::small(w.high));
+            vec![(w.base, end)]
+        };
+        Ok(Some(Coordinate {
+            spans: spans.into_iter().map(|span| image(p, view, span)).collect(),
+            root: Some(root),
+            reflected: view.reflected,
+            offset: view.eval(p, zero()),
+        }))
     }
-    let w = d.window(p).ok_or("missing or excessive upper bound")?;
-    let mut end = w.base;
-    p.add(&mut end, Word::small(w.high));
-    let (lo, hi) = if view.reflected {
-        (end, w.base)
-    } else {
-        (w.base, end)
-    };
-    Ok(Some(Coordinate {
-        span: (view.eval(p, lo), view.eval(p, hi)),
-        root: Some(root),
-        reflected: view.reflected,
-        offset: view.eval(p, zero()),
-    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,6 +210,7 @@ enum Cover {
     Hull,
     Union,
     Affine,
+    Factored,
 }
 
 fn axis(p: &mut Pool, slot: Id, spans: Vec<(Word, Word)>, cover: Cover) -> Result<Axis, String> {
@@ -190,7 +264,10 @@ fn coordinates(
             axes.push(axis(
                 p,
                 slot,
-                anchors.iter().map(|a| a.span).collect(),
+                anchors
+                    .iter()
+                    .flat_map(|a| a.spans.iter().copied())
+                    .collect(),
                 cover,
             )?);
             continue;
@@ -211,7 +288,10 @@ fn coordinates(
                     d
                 })
                 .collect();
-            spans.entry(offsets).or_default().push(a.span);
+            spans
+                .entry(offsets)
+                .or_default()
+                .extend_from_slice(&a.spans);
         }
         let mut lanes = spans.into_iter().collect::<Vec<_>>();
         lanes.sort_unstable_by(|(a, _), (b, _)| {
@@ -283,7 +363,8 @@ impl<'a> Plan<'a> {
         }
         let mut pool = k.pool().clone();
         let mut spans = BTreeMap::<Id, Vec<Coordinate>>::new();
-        let linked = cover == Cover::Affine && positions.len() > 1;
+        let factored = cover == Cover::Factored;
+        let linked = factored || cover == Cover::Affine && positions.len() > 1;
         let mut branches = vec![];
         let mut found = false;
         'clause: for c in program
@@ -306,12 +387,30 @@ impl<'a> Plan<'a> {
                 ..State::default()
             };
             let off = s.heap.len();
-            let Some((Constraints { bounds, .. }, projection)) =
+            let Some((facts, projection)) =
                 s.project_clause(program, c, query.root, args, &mut pool, linked)?
             else {
                 continue;
             };
+            let mut range = Bounds {
+                state: &s,
+                facts: &facts,
+                projection: &projection,
+                factored,
+                sparse: None,
+            };
+            let mut anchors = BTreeMap::new();
+            if factored {
+                for &slot in positions.keys() {
+                    let id = s.get(slot);
+                    if s.free(id) {
+                        let (root, view, _) = projection.coordinate(&mut pool, id);
+                        anchors.entry(root).or_insert((id, view));
+                    }
+                }
+            }
             let mut hidden: Vec<Axis> = vec![];
+            let mut copies: Vec<CopySlot> = Vec::new();
             for arg in &c.spine {
                 let (Argument::Explicit(x) | Argument::Implicit(x)) = *arg else {
                     continue;
@@ -320,17 +419,31 @@ impl<'a> Plan<'a> {
                 if !s.free(id)
                     || positions.keys().any(|&slot| s.get(slot) == id)
                     || hidden.iter().any(|a| a.slot == id)
+                    || copies.iter().any(|a| a.to == id)
                 {
                     continue;
                 }
-                let Some(c) = interval(&s, &mut pool, &bounds, &projection, id)? else {
+                if factored {
+                    let (root, view, _) = projection.coordinate(&mut pool, id);
+                    if let Some(&(from, f)) = anchors.get(&root) {
+                        copies.push(CopySlot {
+                            from,
+                            inverse: f.inverse(&mut pool),
+                            to: id,
+                            view,
+                        });
+                        continue;
+                    }
+                    anchors.insert(root, (id, view));
+                }
+                let Some(c) = range.coordinate(&mut pool, id)? else {
                     continue 'clause;
                 };
-                hidden.push(axis(&mut pool, id, vec![c.span], Cover::Union)?);
+                hidden.push(axis(&mut pool, id, c.spans, Cover::Union)?);
             }
             let mut region = vec![];
             for &slot in positions.keys() {
-                let Some(span) = interval(&s, &mut pool, &bounds, &projection, slot)? else {
+                let Some(span) = range.coordinate(&mut pool, slot)? else {
                     continue 'clause;
                 };
                 region.push((slot, span));
@@ -341,6 +454,7 @@ impl<'a> Plan<'a> {
             branches.push(Branch {
                 template: s,
                 hidden: Product::new(hidden)?,
+                copies,
             });
         }
         if !found {
@@ -361,7 +475,7 @@ impl<'a> Plan<'a> {
                         axis(
                             &mut pool,
                             id,
-                            span.into_iter().map(|c| c.span).collect(),
+                            span.into_iter().flat_map(|c| c.spans).collect(),
                             cover,
                         )
                     })
@@ -369,6 +483,11 @@ impl<'a> Plan<'a> {
             )?
         };
         public.axes.sort_unstable_by_key(|a| positions[&a.slot]);
+        // bind consumes the low digit first. Give the first varying
+        // source coordinate the high digit for lexicographic products.
+        if factored {
+            public.axes.reverse();
+        }
         Ok(Self {
             program,
             query,
@@ -387,6 +506,9 @@ impl<'a> Plan<'a> {
         let fits = self.public.bind(&mut s, p, pending.rank);
         if fits {
             assert!(branch.hidden.bind(&mut s, p, pending.row));
+            for copy in &branch.copies {
+                copy.bind(&mut s, p)?;
+            }
         }
         pending.row += 1;
         if !fits || pending.row == branch.hidden.size {
@@ -412,7 +534,11 @@ impl<'a> Plan<'a> {
             s.evidence(root, p, 0, self.program)?,
             s.lf_term(root, p, 0, self.program)?
         );
+        #[cfg(feature = "bench")]
+        let timer = validation();
         lf_parse::check_answer(k, self.query, &cert)?;
+        #[cfg(feature = "bench")]
+        drop(timer);
         Ok(Some(
             s.answer(self.query, p, self.program)
                 .map_err(|_| "missing ground answer")?,
@@ -784,16 +910,20 @@ fn bounded_work_and_errors() {
         let (mut k, prog) = parse(text);
         assert!(Plan::new(&prog, &mut k, Cover::Union).is_err());
         assert!(Plan::new(&prog, &mut k, Cover::Affine).is_err());
+        assert!(Plan::new(&prog, &mut k, Cover::Factored).is_err());
     }
     // A repeated variable crossing sorts may unify numerically while the
     // checked LF claim fails. A retry must see that same pending obligation.
     let (mut k, prog) = parse("p : nat -> int -> nat -> type. c : p 1 1 2. %query p X X _.");
-    let mut plan = Plan::new(&prog, &mut k, Cover::Affine).unwrap();
-    let mut draws = Draws::new(plan.public.size);
-    let mut pick = decoder::indices(1);
-    for _ in 0..2 {
-        assert!(draws.next(&mut plan, &mut k, &mut pick, 1).is_err());
-        assert_eq!(draws.stats.ranks, 1);
+    for cover in [Cover::Affine, Cover::Factored] {
+        let mut plan = Plan::new(&prog, &mut k, cover).unwrap();
+        let mut draws = Draws::new(plan.public.size);
+        let mut pick = decoder::indices(1);
+        for _ in 0..2 {
+            assert!(draws.next(&mut plan, &mut k, &mut pick, 1).is_err());
+            assert_eq!(draws.stats.ranks, 1);
+            assert_eq!(draws.pending.unwrap().row, 0);
+        }
     }
 }
 
@@ -995,3 +1125,10 @@ fn hidden_bounds_follow_incidence_in_any_order() {
         sums.rotate_left(1);
     }
 }
+
+#[cfg(feature = "bench")]
+#[path = "first.rs"]
+mod first;
+
+#[cfg(feature = "bench")]
+pub(crate) use first::validation;

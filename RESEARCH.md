@@ -290,9 +290,13 @@ gives each remaining key the same chance after any feasible prefix,
 given uniform slot choices and exact membership. For a [bounded signed
 plan](formal/SignedSupport.lean), test each private completion at the
 chosen width. If the first witness overflows, another may still justify
-the key. Relate the [experimental Rust sampler](src/solver/ambient.rs)
-to that law, including suspension and resumption inside a membership
-test.
+the key. [Private rank probes](formal/AnswerProbe.lean) preserve a
+pending key across suspensions. A checked hit determines the first
+answer for all completions of the same slot prefix. The
+[Rust experiment](PERFORMANCE.md#probing-the-first-answer) measures
+when probing saves a census. Establish which covers are dense and in
+canonical key order directly from the source, and relate the Rust
+cursor and LF checks to the Lean probe.
 
 Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
 distinguishes a resident object from a verified opening. In

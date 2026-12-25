@@ -239,6 +239,7 @@ roots = [
   "ComputedSupport",
   "AnswerOrder",
   "AnswerShuffle",
+  "AnswerProbe",
   "CandidateMask",
   "Limbs",
   "Borrow",
