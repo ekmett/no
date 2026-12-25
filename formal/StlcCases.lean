@@ -1,4 +1,4 @@
-import Stlc
+import StlcUsage
 
 /- Compare the derivation trees for nested applications of the identity
    and an application of a higher-order function in both LF encodings. -/
@@ -18,6 +18,10 @@ private def output {v} : Of [] v .base → String
 
 private def emit {m v} (source : String) (e : Eval m v) (d : Of [] m .base) : IO Unit := do
   let result := preserve e d
+  for q in [No.Kernel.Grade.one,.many] do
+    unless No.Levels.accepts (translate q .base) (d.cert q) &&
+        No.Levels.accepts (translate q .base) (result.val.cert q) do
+      throw (IO.userError "rejected input or output evidence")
   IO.println (String.intercalate "\t"
     [source,render "ev" e,render "pres" e,output result.val])
 

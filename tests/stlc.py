@@ -9,7 +9,7 @@ repo = Path(__file__).resolve().parents[1]
 if sys.argv[2:] == ["--stdin"]:
     cases = sys.stdin.read()
 else:
-    subprocess.run(["lake", "build", "Stlc"], cwd=repo/"formal", check=True,
+    subprocess.run(["lake", "build", "StlcUsage"], cwd=repo/"formal", check=True,
                    stdout=subprocess.DEVNULL)
     cases = subprocess.check_output(
         ["lake", "env", "lean", "-DwarningAsError=true", "--run", "StlcCases.lean"],

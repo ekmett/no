@@ -63,6 +63,10 @@ must recover the same case analysis from a user's LF signature and
 justify the representation of binders. [Differential tests](tests/stlc.py)
 compare both LF signatures with the Lean function on six input terms and
 check the output derivation as live evidence.
+[The resource theorem](formal/StlcUsage.lean) connects each de Bruijn
+typing derivation to an explicit quantitative certificate. Its open form
+characterizes success and the residual for arbitrary budgets. Its closed
+form proves that preservation returns accepted evidence for linear input.
 
 ## What runs today
 
