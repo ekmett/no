@@ -310,6 +310,38 @@ theorem Ready.pin_key {s ids ps} (ok : Ready s ids) (pins : s.pins = some ps)
   have root := ok.stable p.1 (ok.known ps pins p hit)
   exact (representative ok.stable _ _ _).mpr ⟨root.1,root.2.1⟩
 
+-- Applying a fixed point only narrows an existing representative.
+-- Hence no omitted coordinates need a guessed completion after projection.
+theorem Ready.key {s ids t d} (ok : Ready s ids)
+    (built : project false s ids d = some t) {k} (hit : (t k).isSome) :
+    k ∈ ids ∧ s.forest.root k = k := by
+  cases pins : s.pins with
+  | none => simp [project,pins] at built
+  | some ps =>
+    simp [project,pins,guard,Option.bind_eq_some_iff] at built
+    obtain ⟨test,rfl⟩ := built
+    apply (representative ok.stable false d k).mp
+    generalize init : collect false s.forest d ids = start at hit ⊢
+    have prior : ∀ p ∈ ps, (start (s.forest.root p.1)).isSome := by
+      intro p hp
+      rw [← init]
+      exact ok.pin_key pins p hp d
+    clear init pins test
+    induction ps generalizing start with
+    | nil => exact hit
+    | cons p ps ih =>
+      rw [List.foldl_cons] at hit
+      have h := ih _ hit (by
+        intro q mem
+        simp only [fixAt,narrow]
+        split
+        · rfl
+        · exact prior _ (List.mem_cons_of_mem _ mem))
+      simp only [fixAt,narrow] at h
+      split at h
+      · next eq => rw [eq]; exact prior _ (by simp)
+      · exact h
+
 theorem Ready.permits {s ids} (ok : Ready s ids) (dense d r) :
     (∃ t, project dense s ids d = some t ∧ Permits t r) ↔
       s.forest.cycles r ∧ ∀ i ∈ ids, (d i).allows (s.forest.lift r i) := by
@@ -355,6 +387,7 @@ theorem reconstruct {steps ids} (cover : Covers ids steps) (d : Nat → Domain) 
 #print axioms ready
 #print axioms Ready.equal
 #print axioms Ready.pin_key
+#print axioms Ready.key
 #print axioms Ready.permits
 #print axioms reconstruct
 

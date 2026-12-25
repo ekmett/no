@@ -130,6 +130,64 @@ theorem shape {as : Box} {xs} (h : xs ∈ keys as) : xs.length = as.length := by
     obtain ⟨_,_,_,mem,rfl⟩ := h
     simp [ih mem]
 
+-- Accumulate the high digits without materialising the Cartesian product
+-- or computing a suffix width at every field.
+private def locate : Box → Key → Nat → Option Nat
+  | [], [], n => some n
+  | a::as, x::xs, n => do
+    let d ← RankedRuns.rank a x
+    locate as xs (d + RankedRuns.size a * n)
+  | _, _, _ => none
+
+def rank (as : Box) (xs : Key) := locate as xs 0
+
+private theorem locate_iff {as} (normal : Sorted as) (xs n i) :
+    locate as xs n = some i ↔ ∃ j, (keys as)[j]? = some xs ∧ i = j + width as * n := by
+  induction as generalizing xs n with
+  | nil =>
+    constructor
+    · cases xs
+      · exact fun hit => ⟨0,rfl,by simpa [locate,width] using hit.symm⟩
+      · simp [locate]
+    · rintro ⟨j,hit,rfl⟩
+      cases j
+      · cases hit; simp [locate,width]
+      · contradiction
+  | cons a as ih =>
+    obtain ⟨head,tail⟩ := List.forall_mem_cons.mp normal
+    cases xs with
+    | nil =>
+      refine ⟨by simp [locate],?_⟩
+      rintro ⟨j,hit,_⟩
+      have := shape (List.mem_of_getElem? hit)
+      contradiction
+    | cons x xs =>
+      simp [locate,Option.bind_eq_some_iff,head.rank_iff,RankedRuns.select_eq,ih tail]
+      have digits (d j n : Nat) : j + width as * (d + RankedRuns.size a * n)
+          = j + (keys as).length * d + width (a::as) * n := by
+        rw [length,Nat.mul_add,← Nat.add_assoc,width,Nat.mul_comm (RankedRuns.size a) (width as),
+          Nat.mul_assoc]
+      constructor
+      · rintro ⟨d,hi,j,hj,rfl⟩
+        exact ⟨_,by rw [keys]; exact flat hi hj,digits ..⟩
+      · rintro ⟨k,hk,rfl⟩
+        have mem := List.mem_of_getElem? hk
+        rw [keys,List.mem_flatMap] at mem
+        obtain ⟨v,hv,rest⟩ := mem
+        obtain ⟨ys,hy,eq⟩ := List.mem_map.mp rest
+        cases eq
+        obtain ⟨d,hi⟩ := List.mem_iff_getElem?.mp hv
+        obtain ⟨j,hj⟩ := List.mem_iff_getElem?.mp hy
+        have found : (keys (a::as))[j + (keys as).length*d]? = some (x::xs) := by
+          rw [keys]; exact flat hi hj
+        have same := List.getElem?_inj (List.getElem?_eq_some_iff.mp hk).1 (distinct normal)
+          (hk.trans found.symm)
+        exact ⟨d,hi,j,hj,by rw [same,digits]⟩
+
+theorem rank_iff {as} (normal : Sorted as) (xs i) :
+    rank as xs = some i ↔ select as i = some xs := by
+  simp [rank,locate_iff normal,select_eq normal]
+
 theorem append_iff {as bs : Box} {row} :
     row ∈ keys (as ++ bs) ↔ ∃ x ∈ keys as, ∃ y ∈ keys bs, row = x ++ y := by
   induction as generalizing row with
@@ -196,6 +254,7 @@ theorem canonical {pub hidden : Box} (normal : Sorted pub) (live : 0 < width hid
 #print axioms ordered
 #print axioms distinct
 #print axioms select_eq
+#print axioms rank_iff
 #print axioms witness
 #print axioms canonical
 
@@ -237,12 +296,12 @@ private theorem rules_ok {cs : List Atom} {ds} (h : cs.mapM rule = some ds)
     simp only [List.mem_cons,Prod.mk.injEq]
     grind
 
-private def collect (ds : List Domain) : Option Axis := do
+def collect (ds : List Domain) : Option Axis := do
   let l ← (ds.filterMap Domain.low).max?
   let h ← (ds.filterMap Domain.high).min?
   return RankedRuns.exclude [⟨l,h⟩] (ds.flatMap Domain.excluded)
 
-private theorem collect_ok {ds runs} (h : collect ds = some runs) :
+theorem collect_ok {ds runs} (h : collect ds = some runs) :
     RankedRuns.Normal runs ∧
       ∀ x, x ∈ RankedRuns.values runs ↔ ∀ d ∈ ds, d.allows x := by
   simp [collect,Option.bind_eq_some_iff] at h
@@ -462,57 +521,73 @@ theorem no_completion {q pub hidden}
 -- of a heap coordinate. Retain the first occurrence of each free slot,
 -- irrespective of its numerical address. A slot fixed by matching is
 -- a pin at every occurrence. The scalar domains are already combined.
-def coordinates (seen : List Nat) : List Arg → List Nat
+-- More generally several slots can depend bijectively on a common
+-- coordinate. Keep the actual first slot, even if it reverses the axis.
+def pivots (axis : Nat → Nat) (seen : List Nat) : List Arg → List Nat
   | [] => []
-  | a::as => if a.value.isSome || a.origin ∈ seen then coordinates seen as
-    else a.origin :: coordinates (a.origin::seen) as
+  | a::as => if a.value.isSome || axis a.origin ∈ seen then pivots axis seen as
+    else a.origin :: pivots axis (axis a.origin::seen) as
+
+def coordinates := pivots id
 
 def display (spine : List Arg) (heap : Nat → Int) : Key :=
   spine.map fun a => a.value.getD (heap a.origin)
 
-private theorem fresh (seen spine) :
-    (coordinates seen spine).Nodup ∧ ∀ i ∈ coordinates seen spine, i ∉ seen := by
+theorem fresh_axes (axis seen spine) :
+    ((pivots axis seen spine).map axis).Nodup ∧
+      ∀ i ∈ (pivots axis seen spine).map axis, i ∉ seen := by
   induction spine generalizing seen with
-  | nil => simp [coordinates]
+  | nil => simp [pivots]
   | cons a as ih =>
-    rw [coordinates]
+    rw [pivots]
     split
     · exact ih seen
     · rename_i skip
-      obtain ⟨distinct,unused⟩ := ih (a.origin::seen)
+      obtain ⟨distinct,unused⟩ := ih (axis a.origin::seen)
       simp only [Bool.or_eq_true,decide_eq_true_eq,not_or] at skip
       simp only [List.mem_cons,not_or] at unused
+      rw [List.map_cons]
       refine ⟨List.nodup_cons.mpr ⟨fun mem => (unused _ mem).1 rfl,distinct⟩,?_⟩
       intro i h
       rcases List.mem_cons.mp h with rfl | mem
       · exact skip.2
       · exact (unused i mem).2
 
+private theorem fresh (seen spine) :
+    (coordinates seen spine).Nodup ∧ ∀ i ∈ coordinates seen spine, i ∉ seen := by
+  simpa [coordinates] using fresh_axes id seen spine
+
 -- Only an unseen free coordinate can decide a lexicographic comparison.
-theorem display_lt (spine : List Arg) (x y : Nat → Int) :
+theorem pivot_lt (axis : Nat → Nat) (spine : List Arg) (x y : Nat → Int)
+    (same : Nat → Prop) (agreeAt : ∀ i, x i = y i ↔ same (axis i)) :
     display spine x < display spine y ↔
-      (coordinates [] spine).map x < (coordinates [] spine).map y := by
-  suffices ∀ seen, (∀ i ∈ seen, x i = y i) →
+      (pivots axis [] spine).map x < (pivots axis [] spine).map y := by
+  suffices ∀ seen, (∀ i ∈ seen, same i) →
       (display spine x < display spine y ↔
-        (coordinates seen spine).map x < (coordinates seen spine).map y) from
+        (pivots axis seen spine).map x < (pivots axis seen spine).map y) from
     this [] (by simp)
   induction spine with
-  | nil => simp [display,coordinates]
+  | nil => simp [display,pivots]
   | cons a as ih =>
     intro seen agree
-    rw [coordinates]
+    rw [pivots]
     change a.value.getD (x a.origin) :: display as x <
       a.value.getD (y a.origin) :: display as y ↔ _
     cases pin : a.value with
     | some v => simp [ih seen agree]
     | none =>
-      by_cases h : a.origin ∈ seen
-      · simp [h,agree _ h,ih seen agree]
+      by_cases h : axis a.origin ∈ seen
+      · simp [h,(agreeAt _).mpr (agree _ h),ih seen agree]
       · simp only [h,decide_false,Bool.false_or,Option.isSome_none,
           Bool.false_eq_true,if_false,List.map_cons,Option.getD_none,List.cons_lt_cons_iff]
         have tail (eq : x a.origin = y a.origin) :=
-          ih (a.origin::seen) (List.forall_mem_cons.mpr ⟨eq,agree⟩)
+          ih (axis a.origin::seen) (List.forall_mem_cons.mpr ⟨(agreeAt _).mp eq,agree⟩)
         exact or_congr_right (and_congr_right tail)
+
+theorem display_lt (spine : List Arg) (x y : Nat → Int) :
+    display spine x < display spine y ↔
+      (coordinates [] spine).map x < (coordinates [] spine).map y :=
+  pivot_lt id spine x y (fun i => x i = y i) (fun _ => .rfl)
 
 -- The default is outside the assigned slots. fill_ok proves that every
 -- read of an assigned slot returns its corresponding digit.
@@ -608,7 +683,7 @@ private theorem selected (seen bs args heap) :
     AnswerSupport.select (firstMask seen bs args) (display args heap) =
       (coordinates seen (AnswerSupport.select bs args)).map heap := by
   induction args generalizing bs seen with
-  | nil => simp [display,AnswerSupport.select,coordinates]
+  | nil => simp [display,AnswerSupport.select,coordinates,pivots]
   | cons a as ih =>
     have yes {α : Type} (x : α) xs ms :
         AnswerSupport.select (true::ms) (x::xs) = x :: AnswerSupport.select ms xs :=
@@ -618,12 +693,12 @@ private theorem selected (seen bs args heap) :
       by simp [AnswerSupport.select]
     have emit : display (a::as) heap = a.value.getD (heap a.origin) :: display as heap := rfl
     cases bs with
-    | nil => simp [AnswerSupport.select,display,firstMask,coordinates]
+    | nil => simp [AnswerSupport.select,display,firstMask,coordinates,pivots]
     | cons b bs =>
       cases b
       · rw [emit,no,no,firstMask,no]
         exact ih seen bs
-      · rw [emit,yes,yes,firstMask,coordinates]
+      · rw [emit,yes,yes,firstMask,coordinates,pivots,id_eq]
         constructor
         · exact congrArg (_ :: ·) (ih seen bs).1
         · split
@@ -631,7 +706,7 @@ private theorem selected (seen bs args heap) :
           · rw [yes,List.map_cons]
             rename_i h
             simp at h
-            simp [h.1,(ih (a.origin::seen) bs).2]
+            simp [← show coordinates = pivots id from rfl,h.1,(ih (a.origin::seen) bs).2]
 
 private theorem original {q row} (ok : Statement q row.toArray) :
     ∃ heap, row = display q.args.toList heap := by

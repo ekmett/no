@@ -2367,6 +2367,21 @@ sorted census even when some earlier occurrences are hidden or the
 constraints couple different coordinates. These proofs leave Rust
 dispatch, LF elaboration and extraction of the source guards open.
 
+#### Ranking interleaved affine classes
+
+[AffinePivots.lean](AffinePivots.lean) starts from affine equations,
+per-slot domains and a saturated public spine. Each class needs a public
+pivot and a bounded root window. The first unpinned slot of a class
+determines its place and direction in the mixed-radix order.
+`orientation` proves that reversing a reflected digit on the root runs
+gives the same result as selecting the public integer in ascending order,
+even across gaps. `rank_iff` checks every repeated slot and literal when
+recovering a rank. `canonical` gives the same rank as the sorted set of
+all satisfying public keys. `witness` recovers the requested original
+slots, including private inputs, from that key. These laws assume the
+equations and domains supplied to [projection](AffineProjection.lean).
+They leave source extraction and replay cost separate.
+
 #### Ranking one correlated group
 
 [AffineSampler.lean](AffineSampler.lean) takes alternative scalar queries,
