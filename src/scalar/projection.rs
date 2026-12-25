@@ -51,6 +51,23 @@ impl Span {
             _ => u64::MAX,
         }
     }
+    fn preimage(self, p: &mut Pool, factor: Word) -> Option<Self> {
+        let (mut lo, rem) = p.divide(self.0, factor)?;
+        let hi = p.divide(self.1, factor)?.0;
+        // Euclidean remainders are nonnegative for either divisor sign.
+        // Round the lower endpoint inward before reversing a negative scale.
+        if p.negative(factor) {
+            if rem != zero() {
+                p.sub(&mut lo, one());
+            }
+            Some(Self(hi, lo))
+        } else {
+            if rem != zero() {
+                p.add(&mut lo, one());
+            }
+            Some(Self(lo, hi))
+        }
+    }
     fn image(self, p: &mut Pool, op: Op, y: Span) -> Self {
         // Inputs are clipped to the natural wire range before multiplication.
         let (l, h) = if op == Op::Sub {
@@ -393,6 +410,56 @@ impl Cover {
         self.runs = points;
         Ok(())
     }
+    // A single uninterrupted output span containing the whole
+    // forward hull leaves only residue classes to check.
+    fn contains_hull(&self, p: &Pool, image: Span) -> bool {
+        self.runs.as_slice() == [self.hull] && self.hull.meet(p, image) == image
+    }
+
+    // Multiplication need not be invertible modulo 64. Check every
+    // input residue against its own image, even for a multiple of 64.
+    fn inverse_mask(&self, stride: u32) -> u64 {
+        if self.mask == u64::MAX || self.mask == 0 || stride == 1 {
+            return self.mask;
+        }
+        let mut allowed = 0;
+        for i in 0..64 {
+            if self.mask & (1 << ((i * stride) % 64)) != 0 {
+                allowed |= 1 << i;
+            }
+        }
+        allowed
+    }
+
+    // Pull back each ordered run independently. Exact Euclidean
+    // division never needs a machine-sized end point or stride.
+    fn preimage(&self, p: &mut Pool, factor: Word) -> Option<Self> {
+        if factor == zero() {
+            return None;
+        }
+        if factor == one() {
+            return Some(self.clone());
+        }
+        let mask = self.inverse_mask(p.residue64(factor));
+        if mask == 0 {
+            return Some(Self::empty());
+        }
+        let mut runs = Vec::with_capacity(self.runs.len());
+        for &span in &self.runs {
+            let hit = span.preimage(p, factor)?;
+            if !hit.empty(p) {
+                runs.push(hit);
+            }
+        }
+        if p.negative(factor) {
+            runs.reverse();
+        }
+        let Some(first) = runs.first() else {
+            return Some(Self::empty());
+        };
+        let hull = Span(first.0, runs.last().unwrap().1);
+        Some(Self { hull, mask, runs })
+    }
     fn image(&self, p: &mut Pool, op: Op, y: &Self) -> Self {
         // Project one operand's runs against the other operand's hull
         // in each direction. The true image lies in both unions. This
@@ -467,7 +534,10 @@ fn step(
             ports: [x, y, z],
             ..
         }) => {
-            narrow(z, old[0].image(p, op, &old[1]), p);
+            let forward = old[0].image(p, op, &old[1]);
+            let hull = forward.hull;
+            let mask = forward.mask;
+            narrow(z, forward, p);
             match op {
                 Op::Add => {
                     narrow(x, old[2].image(p, Op::Sub, &old[1]), p);
@@ -477,7 +547,26 @@ fn step(
                     narrow(x, old[2].image(p, Op::Add, &old[1]), p);
                     narrow(y, old[0].image(p, Op::Sub, &old[2]), p);
                 }
-                Op::Mul => (),
+                Op::Mul => {
+                    // When the scale is zero the forward check is the
+                    // only restriction. Both input orders use the same
+                    // old covers, including for aliased source ports.
+                    for (scale, input, id) in [(&old[0], &old[1], y), (&old[1], &old[0], x)] {
+                        let Span(k, hi) = scale.hull;
+                        if k != hi || k == zero() || input.hull.0 == input.hull.1 {
+                            continue;
+                        }
+                        if old[2].contains_hull(p, hull) {
+                            if mask & !old[2].mask != 0 {
+                                let mut bound = input.clone();
+                                bound.mask = old[2].inverse_mask(p.residue64(k));
+                                narrow(id, bound, p);
+                            }
+                        } else if let Some(bound) = old[2].preimage(p, k) {
+                            narrow(id, bound, p);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1236,6 +1325,33 @@ mod tests {
             .candidates
             .into_iter()
             .eq((129..=200).map(Word::small)));
+    }
+
+    #[test]
+    fn scale_preimage_keeps_exact_values_in_either_orientation() {
+        let p = &mut Pool::new();
+        let mut output = Cover {
+            hull: Span(p.integer("-256"), Word::small(273)),
+            mask: 0xb301_5097_48df_99ad,
+            runs: vec![
+                Span(p.integer("-256"), p.integer("-104")),
+                Span(p.integer("-73"), Word::small(79)),
+                Span(Word::small(135), Word::small(273)),
+            ],
+        };
+        output.reduce(p);
+        assert!(output.preimage(p, zero()).is_none());
+        for factor in [-65, -64, -3, -1, 1, 2, 3, 8, 63, 64, 65] {
+            let k = p.integer(&factor.to_string());
+            let input = output.preimage(p, k).unwrap();
+            assert!(input.runs.len() <= output.runs.len());
+            assert!(input.runs.windows(2).all(|w| p.less(w[0].1, w[1].0)));
+            for x in -300..=300 {
+                let n = p.integer(&x.to_string());
+                let product = p.integer(&(factor * x).to_string());
+                assert_eq!(contains(&input, p, n), contains(&output, p, product));
+            }
+        }
     }
 
     #[test]

@@ -537,6 +537,32 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [s["witnesses"] for s in cached] == [6, 6, 3, 3, 6, 6, 6]
     assert cached[1]["hits"] > 0
 
+    # A known nonzero multiplier sends the result cover back to the
+    # input in either order. The wide sum must retain both decompositions.
+    for product_term in ("S*1", "1*S"):
+        source.write_text(f"""
+            %rule f : between 0 1 C -> {product_term}=C ->
+                      between 0 100000 A -> between 0 100000 B ->
+                      between 0 100000 U -> between 0 100000 V ->
+                      A+B=S -> U+V=S -> target S C.
+            %query target _ _.
+        """)
+        rows, report = separate(1, bits=32)
+        assert len(rows) == 5 and report["interval"] == 2
+
+    # A changed scale cannot reuse an inverse justified by a different
+    # pin. Zero imposes no input restriction if its result is admitted.
+    source.write_text("""
+        %rule f : between 0 127 I -> I = S -> between 0 256 Z ->
+                  Z != 64 -> Z = S*K -> answer S K.
+        %query answer _ _.
+    """)
+    scales = (1, 64, 0, 65, 64)
+    cached, _, _ = replay("".join(f"2={k}\n" for k in scales), 1)
+    assert [row["witnesses"] for row in cached] == [
+        sum(s*k <= 256 and s*k != 64 for s in range(128)) for k in scales
+    ]
+
     # Splitting X proves a union of boundary intervals, independent of H.
     # Intervals for distinct X can overlap. Keep both completions there.
     source.write_text("""

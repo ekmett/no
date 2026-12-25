@@ -459,6 +459,13 @@ rotations of the mask per run suffice, regardless of the width. If the
 last run disappears, the same original factors and pins justify rejecting
 the branch before searching its private wires.
 
+If one operand of a multiplication is fixed at a positive value `k`,
+the [inverse transfer](formal/ScaleInverse.lean) admits an input `x`
+exactly when the result cover admits `k*x`. Each run gives at most one
+input run. The mask checks each input residue against its product, which
+also works for even `k`. For `k = 0` only the result needs checking. Both
+operand orders retain the pins that fixed the scale and the result cover.
+
 For the overlap example, the reduced interval runs from 3 through 27.
 Its mask leaves 3, 11, 19 and 27. Across [32 shifts](tests/separator.py)
 the interval, residue and run checks leave 322, 136 and 136 candidates

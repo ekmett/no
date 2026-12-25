@@ -277,6 +277,7 @@ roots = [
   "Applications",
   "Separator",
   "ReducedCover",
+  "ScaleInverse",
   "ComponentRows",
   "FlatRows",
   "ComponentTraversal",
