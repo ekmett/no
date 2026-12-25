@@ -510,8 +510,9 @@ Two obligations govern the next implementation steps.
   planner preserves its legal rotations and the independent exchanges
   of the remaining names. Complete observations let the planner
   exchange disjoint components with matching ordered marker profiles
-  and rotate each cycle independently. Incomplete observations
-  across components still need a general treatment.
+  and rotate each cycle independently. Each observed path can
+  supply missing edges forced at every viable start. Joint
+  constraints that require several paths to agree remain open.
   Conversion and inference without an independent index observation
   remain open.
 - **Projection.** The [reverse pass](formal/WireOpening.lean) reduces

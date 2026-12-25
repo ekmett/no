@@ -1681,6 +1681,14 @@ the remaining rotations in lexical order.
 [`Placement.run` and `complete`](PlanPlacement.lean) give the
 two order representations the same readback law.
 
+[`Connection.probe`](PlanConnection.lean) also covers a partial
+tree. At each start, the pinned names and singleton residual marker
+classes determine some endpoints. [`Forced.extend_iff`](PlanForced.lean)
+proves that a profile-preserving permutation satisfies the original
+observations exactly when the extension succeeds and the permutation
+satisfies the resulting edges. This lets separate trees contribute
+forced edges without enumerating combinations of their starts.
+
 [`Capacity.supports_cons`](PlanCapacity.lean) distinguishes a rigid
 occurrence from an observation with a possible producer. At full
 capacity, `saturated` turns those requirements into a permutation.

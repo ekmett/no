@@ -1,4 +1,4 @@
-import PlanConnection
+import PlanForced
 import PlanEvidence
 import PlanPaths
 
@@ -21,9 +21,12 @@ private def layouts (profile : Nat → List Nat) (names a b : List Nat) (p q : T
     decide (Paths.Fits (attached (edges a b) pins) p q)
 
 def planned (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty) :
-    Option Connection.Tree → Option Placement
-  | some tree => some (.pinned (layouts profile names a b p q tree))
-  | none => Paths.search profile names (edges a b) needs p q
+    Option Connection.Tree → List Connection.Tree → Option Placement
+  | some tree, _ => some (.pinned (layouts profile names a b p q tree))
+  | none, trees =>
+    match Forced.extend profile names (edges a b) needs trees with
+    | some required => Paths.search profile names (edges a b) required p q
+    | none => some (.pinned [])
 
 -- A single root can determine a whole placement only if its slot
 -- component reaches every moving vertex.
@@ -38,7 +41,8 @@ private theorem walked {linked src needs t} (hit : walk linked src needs = some 
 def search (profile : Nat → List Nat) (names a b : List Nat) (needs : Edges) (p q : Ty) :=
   let src := edges a b
   let linked := Paths.connected src (Connection.vertices src).length
-  planned profile names a b needs p q (walk linked src needs)
+  let tree := walk linked src needs
+  planned profile names a b needs p q tree (Forced.groups tree src needs)
 
 variable {needs : Edges} {profile : Nat → List Nat} {names a b ys : List Nat} {p q : Ty}
   {ps : Placement}
@@ -63,7 +67,11 @@ private theorem checked (ok : search profile names a b needs p q = some ps)
   cases hit : walk (Paths.connected (edges a b) (Connection.vertices (edges a b)).length) (edges a b) needs with
   | none =>
     rw [hit,planned] at ok
-    exact ((Paths.allowed_iff (valid_at valid order.1) ok order.1 order.2.1).mp order).2
+    split at ok
+    · exact ((Paths.allowed_iff (valid_at valid order.1) ok order.1 order.2.1).mp order).2
+    · cases ok
+      obtain ⟨_,_,_,mem,_⟩ := order
+      contradiction
   | some tree =>
     rw [hit,planned,Option.some.injEq] at ok
     subst ps
@@ -161,7 +169,11 @@ theorem allowed_iff (found : ∀ e ∈ needs, e ∈ observations p q)
     cases hit : walk (Paths.connected (edges a b) (Connection.vertices (edges a b)).length) (edges a b) needs with
     | none =>
       rw [hit,planned] at ok
-      exact (Paths.allowed_iff shape ok perm labels).mpr ⟨sub,fit⟩
+      have extend := Forced.extend_iff (needs:=needs) (Action.bijective valid)
+        valid.2.2.2.2.2 perm labels
+      obtain ⟨required,done,keep⟩ := extend.mpr sub
+      rw [done] at ok
+      exact (Paths.allowed_iff shape ok perm labels).mpr ⟨keep,fit⟩
     | some tree =>
       rw [hit,planned,Option.some.injEq] at ok
       subst ps

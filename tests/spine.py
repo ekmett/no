@@ -1082,6 +1082,45 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check_disjoint_cycles()
 
+    def check_partial_edges():
+        # The two cycles each omit a closing edge. Its endpoints
+        # agree at every possible start of the observed path.
+        plan_for("tag : nat -> type. p : nat -> nat -> nat -> nat -> type. o : type. "
+                 "k : pi (0 f : nat -> nat -> nat -> nat -> nat -> nat -> type) "
+                 "(0 i j l m n t : nat). tag i -o tag j -o tag l -o tag m -o tag n -o tag t -o "
+                 "f i j l m n t -o f j l i n t m -o o. "
+                 "%synth use : pi (0 a b c d e z : nat). tag a -o tag b -o tag c -o tag d -o "
+                 "tag e -o tag z -o p a b d e -o p b c e z -o o.")
+        start = "a b c d e z x y u v w g h q => k "
+        direct = boundary(start + "(r s t i j l => p r s i j) a b c d e z x y u v w g h q")
+        turned = boundary(start + "(r s t i j l => p t r j l) b c a z d e y u x g v w h q")
+        assert direct != turned
+
+        # The body ignores a pair of endpoints. Their marker
+        # classes identify them without assigning the free pair.
+        plan_for("tag : nat -> type. flag : nat -> type. mark : nat -> type. "
+                 "p : nat -> type. o : type. "
+                 "k : pi (0 f : nat -> nat -> type) (0 i j l m n t : nat). "
+                 "tag i -o tag j -o tag l -o tag m -o tag n -o tag t -o "
+                 "flag j -o mark m -o f i j -o f l m -o o. "
+                 "%synth use : pi (0 a b c d e z : nat). tag a -o tag b -o tag c -o tag d -o "
+                 "tag e -o tag z -o flag b -o mark d -o p a -o p c -o o.")
+        start = "a b c d e z x y u v w g fb md h q => k (s t => p s) "
+        assert boundary(start + "a b c d e z x y u v w g fb md h q") != boundary(
+            start + "c b a d z e u y x v g w fb md q h")
+
+        # The only residual name can be on either side of the
+        # observed edge. Keep both embeddings of this shorter path.
+        plan_for("tag : nat -> type. p : nat -> type. o : type. "
+                 "k : pi (0 f : nat -> nat -> type) (0 i j l : nat). "
+                 "tag i -o tag j -o tag l -o f i j -o f j l -o o. "
+                 "%synth use : pi (0 a b c : nat). tag a -o tag b -o tag c -o p a -o p b -o o.")
+        start = "a b c x y z h q => k "
+        assert boundary(start + "(s t => p s) a b c x y z h q") != boundary(
+            start + "(s t => p t) c a b z x y h q")
+
+    check_partial_edges()
+
     # Two family arguments are separated by an erased index and a
     # linear input. The cell supplies i and t. One link supplies both
     # family observations in a single row inside the generated method.

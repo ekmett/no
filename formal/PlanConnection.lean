@@ -28,25 +28,37 @@ structure Tree where
   root : Nat
   hops : List Hop
 
-private def propose (source needs : Edges) : Option Tree := do
-  let first::_ := needs | failure
-  let width := (vertices source).length
-  -- Every hop consumes a distinct observed edge. If even all of
-  -- them cannot span the vertices, preserve the separate paths.
-  guard (width ≤ needs.length + 1)
+private def grow (needs : Edges) (root limit : Nat) : Tree := Id.run do
   let arcs := needs.flatMap fun e => [Hop.mk e false,Hop.mk e true]
-  let mut known := [first.1]
+  let mut known := [root]
   let mut hops := []
-  for _ in [:width-1] do
-    let some h := arcs.find? fun h => known.contains h.start && !known.contains h.next | failure
+  for _ in [:limit] do
+    let some h := arcs.find? fun h => known.contains h.start && !known.contains h.next | break
     known := h.next :: known
     hops := h :: hops
-  return ⟨first.1,hops.reverse⟩
+  return ⟨root,hops.reverse⟩
+
+abbrev Prepared (needs : Edges) (tree : Tree) :=
+  tree.root ∈ needs.map Prod.fst ∧ ready needs [tree.root] tree.hops
 
 def schedule (source needs : Edges) : Option Tree := do
-  let t ← propose source needs
-  if t.root ∈ needs.map Prod.fst ∧ ready needs [t.root] t.hops ∧
-    t.hops.length + 1 = (vertices source).length then some t else none
+  let first::_ := needs | failure
+  let width := (vertices source).length
+  guard (width ≤ needs.length + 1)
+  let t := grow needs first.1 (width-1)
+  if Prepared needs t ∧ t.hops.length + 1 = width then some t else none
+
+-- If no single root spans the moving names, each component can
+-- still supply consequences valid for every placement of its root.
+def forest (needs : Edges) : List Tree := Id.run do
+  let mut seen := []
+  let mut trees := []
+  for e in needs do
+    if seen.contains e.1 then continue
+    let t := grow needs e.1 needs.length
+    seen := e.1 :: (t.hops.map Hop.next ++ seen)
+    trees := t :: trees
+  return trees.reverse
 
 private def run (source : Edges) : List Hop → Pins → Option Pins
   | [], pins => some pins
@@ -59,14 +71,19 @@ private def run (source : Edges) : List Hop → Pins → Option Pins
 abbrev Covers (source : Edges) (pins : Pins) :=
   Bijective pins ∧ ∀ i ∈ vertices source, i ∈ pins.map Prod.fst
 
+def probes (source : Edges) (tree : Tree) : List Pins :=
+  (vertices source).filterMap fun i => run source tree.hops [(i,tree.root)]
+
 def candidates (source : Edges) (tree : Tree) : List Pins :=
-  (vertices source).filterMap fun i => do
-    let pins ← run source tree.hops [(i,tree.root)]
-    if Covers source pins then some pins else none
+  (probes source tree).filter fun pins => decide (Covers source pins)
+
+theorem probes_size (source : Edges) (tree : Tree) :
+    (probes source tree).length ≤ (vertices source).length :=
+  List.length_filterMap_le ..
 
 theorem size (source : Edges) (tree : Tree) :
     (candidates source tree).length ≤ (vertices source).length :=
-  List.length_filterMap_le ..
+  Nat.le_trans (List.length_filter_le ..) (probes_size source tree)
 
 variable {src needs : Edges} {ys : List Nat} {i j x y : Nat}
 
@@ -148,41 +165,44 @@ private theorem unique_slots {pins : Pins} (seen : (pins.map Prod.snd).Nodup)
     rw [← eq] at hit
     exact fresh (List.mem_map.mpr ⟨_,h,Option.some.inj ((tail _ h).symm.trans hit)⟩)
 
--- If a connected schedule was found, following the true position of
--- its root reconstructs a full layout accepted by the pin filter.
+-- Following even a partial tree from the actual root position
+-- reconstructs every visited name at its own lexical slot.
+theorem probe {tree : Tree} (ok : Prepared needs tree)
+    (slots : Bijective src) (nd : ys.Nodup) (facts : needs ⊆ Action.project src ys) :
+    ∃ pins ∈ probes src tree, Placed pins ys ∧ Bijective pins ∧
+      pins.map Prod.fst ⊆ vertices src ∧ pins.length = tree.hops.length + 1 := by
+  obtain ⟨root,prepared⟩ := ok
+  obtain ⟨⟨x,y⟩,edge,eq⟩ := List.mem_map.mp root
+  change x = tree.root at eq
+  subst x
+  obtain ⟨⟨i,j⟩,found,read⟩ := List.mem_filterMap.mp (facts edge)
+  simp [Option.bind_eq_some_iff] at read
+  have inside : i ∈ vertices src :=
+    Permutation.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨_,found,by simp⟩)
+  obtain ⟨out,step,placed,seen,sub,size⟩ :=
+    follows (pins:=[(i,tree.root)]) slots nd facts prepared (by simp)
+      (by simpa using inside) (by simp [Placed,read.1])
+  have once := unique_slots seen placed
+  exact ⟨out,List.mem_filterMap.mpr ⟨i,inside,step⟩,placed,⟨once,seen⟩,sub,size⟩
+
 theorem complete {tree : Tree} (ok : schedule src needs = some tree)
     (slots : Bijective src) (nd : ys.Nodup) (facts : needs ⊆ Action.project src ys) :
     ∃ pins ∈ candidates src tree, Placed pins ys := by
   unfold schedule at ok
-  obtain ⟨t,_,final⟩ := Option.bind_eq_some_iff.mp ok
+  split at ok <;> try contradiction
+  obtain ⟨_,_,final⟩ := Option.bind_eq_some_iff.mp ok
+  dsimp only at final
   split at final <;> try contradiction
   next valid =>
-    have same := Option.some.inj final
-    subst tree
-    obtain ⟨root,prepared,len⟩ := valid
-    obtain ⟨⟨x,y⟩,edge,eq⟩ := List.mem_map.mp root
-    change x = t.root at eq
-    subst x
-    obtain ⟨⟨i,j⟩,found,read⟩ := List.mem_filterMap.mp (facts edge)
-    simp [Option.bind_eq_some_iff] at read
-    have inside : i ∈ vertices src :=
-      Permutation.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨_,found,by simp⟩)
-    obtain ⟨out,step,placed,seen,sub,size⟩ :=
-      follows (pins:=[(i,t.root)]) slots nd facts prepared (by simp)
-        (by simpa using inside) (by simp [Placed,read.1])
-    have once := unique_slots seen placed
-    have shape := Markers.exact_support once (by simpa [size] using len) sub
-    have covered : Covers src out := ⟨⟨once,seen⟩,shape.symm.subset⟩
-    exact ⟨out,List.mem_filterMap.mpr ⟨i,inside,
-      Option.bind_eq_some_iff.mpr ⟨out,step,if_pos covered⟩⟩,placed⟩
+    cases final
+    obtain ⟨prepared,len⟩ := valid
+    obtain ⟨out,hit,placed,spec,sub,size⟩ := probe prepared slots nd facts
+    have shape := Markers.exact_support spec.1 (by simpa [size] using len) sub
+    have covered : Covers src out := ⟨spec,shape.symm.subset⟩
+    exact ⟨out,List.mem_filter.mpr ⟨hit,decide_eq_true covered⟩,placed⟩
 
 theorem covered {tree : Tree} {pins : Pins} (mem : pins ∈ candidates src tree) :
-    Covers src pins := by
-  obtain ⟨i,_,eq⟩ := List.mem_filterMap.mp mem
-  obtain ⟨ps,_,hit⟩ := Option.bind_eq_some_iff.mp eq
-  split at hit <;> try contradiction
-  cases hit
-  assumption
+    Covers src pins := of_decide_eq_true (List.mem_filter.mp mem).2
 
 -- Check any proposed order on the original typed evidence. Changing
 -- names away from the pin domain leaves the induced renaming unchanged.
@@ -209,6 +229,8 @@ theorem projected {pins : Pins} (cover : Covers src pins) (placed : Placed pins 
   dsimp only
   rw [atSlot i left,atSlot j right]
 
+#print axioms probes_size
+#print axioms probe
 #print axioms size
 #print axioms complete
 #print axioms projected

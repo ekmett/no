@@ -796,9 +796,20 @@ The chosen names remain distinct even when multiple rotations have
 the same profile. A four-cycle with alternating roles can start
 at either of the two positions with the required first role.
 
-Exchanging separate paths or cycles requires evidence for every
-moving edge. Seeing all the names can still leave an edge unknown.
-The general matcher handles those cases within its usual budget.
+The types need not expose every moving edge directly. Suppose the
+declaration has two three-cycles and the observed changes are
+`a → b → c` and `d → e → f`. Each possible start of the first
+path requires `c → a`. The second path likewise forces `f → d`.
+No particular start or component order has to be chosen.
+
+The planner tries each starting slot for an observed component.
+A placement must keep its names distinct and preserve their marker
+profiles. After setting those names aside, a unique remaining name
+of a given profile can also identify an endpoint. Each component
+contributes only edges shared by all its viable placements.
+An orientation with no viable start is impossible. If the evidence
+still leaves a moving edge unresolved, planning falls back to the
+general matcher within the same work budget.
 
 Every index must occur in the markers. A rigid family needs one
 available occurrence per reference after reserving the markers

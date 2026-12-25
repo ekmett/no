@@ -1047,7 +1047,7 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
   spend (o.indices.length * cost)
   let events := Action.observations p q
   let active := Action.changed o.indices events
-  unless active.length == width do return none
+  if active.length > width then return none
   -- Charge one scan of the changed positions. A connected walk
   -- can try up to one root per position. Disjoint components build
   -- and match their two covers, including all isolated positions.
@@ -1059,9 +1059,20 @@ private def paired (src : Sources) (o : Orbit) (others : List Ty) : Work (Option
   -- Reverse the same evidence, retaining each edge's priority.
   let assign := fun (p q : Ty) (needs : Action.Edges) => do
     let tree := Rename.walk linked source needs
-    if tree.isNone && source.length == needs.length then
-      spend (o.indices.length * (o.indices.length + o.refs.length))
-    let some chosen := Rename.planned o.profile o.indices a b needs p q tree | return none
+    if tree.isNone && needs.length < source.length then
+      let scan := needs.length ^ 3
+      if (← get).remaining < scan then return none
+      spend scan
+    let groups := Forced.groups tree source needs
+    if tree.isNone && needs.length ≤ source.length then
+      let n := o.indices.length
+      let roles := n * (n + o.refs.length)
+      -- Each component tries at most one placement per moving slot.
+      -- Charge its positional checks and residual marker classes.
+      let cost := roles + groups.length * width * (roles + width * width)
+      if (← get).remaining < cost then return none
+      spend cost
+    let some chosen := Rename.planned o.profile o.indices a b needs p q tree groups | return none
     if chosen.empty then return some []
     return some [{o with payload := p,change := some ⟨b,q,needs,chosen⟩}]
   let some left ← assign p q facts | return none
