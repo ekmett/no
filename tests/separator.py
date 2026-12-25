@@ -261,6 +261,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert cached[0]["exclusions"] == cached[1]["exclusions"] == len(support)
     assert cached[1]["split_reuses"] > 0
 
+    # A fixed private multiplier projects the other input onto an
+    # arithmetic progression, including its holes. Shifting the result
+    # must preserve the support, and shared products keep every witness.
+    for lo in [0, 12]:
+        source.write_text(f"""
+            %rule stride : between 100 119 X -> between {lo} {lo+7} Z ->
+                X!=111 -> S=7+X*Z -> between 0 4095 K -> S=K -> pair S.
+            %query pair _.
+        """)
+        rows, report = separate(1)
+        expected = [7+x*z for x in range(100, 120) if x != 111 for z in range(lo, lo+8)]
+        assert len(rows) == len(expected)
+        assert report["exclusions"] == len(set(expected)), report
+
     # Reject a disconnected contradiction without stepping across the
     # entire word range. Both manual and planned searches must finish.
     source.write_text("""

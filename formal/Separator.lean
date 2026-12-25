@@ -578,6 +578,54 @@ private theorem project_at {v m x y z} {op : Op} {a b : Summary}
   exact ⟨image_sound h hx hy, ⟨_,_,lx,ly,residue_sound h m⟩,
     ⟨i,im,image_sound h hi hy⟩, ⟨j,jm,image_sound h hx hj⟩⟩
 
+-- Scan the hull once and keep exactly those points that pass both
+-- the disjoint runs and the residue filter. Each survivor is its own run.
+open scoped Classical in
+noncomputable def Summary.points (a : Summary) (m : Nat) : Summary :=
+  let xs := List.range' a.hull.lo (a.hull.hi + 1 - a.hull.lo)
+  { a with spans := (xs.filter (fun x => decide (a.has m x))).map (fun x => ⟨x,x⟩) }
+
+private theorem Summary.point {a : Summary} {m i} :
+    i ∈ (a.points m).spans ↔ ∃ x, a.has m x ∧ i = ⟨x,x⟩ := by
+  simp only [points,List.mem_map,List.mem_filter,List.mem_range'_1,decide_eq_true_eq]
+  constructor
+  · rintro ⟨x,⟨_,ok⟩,rfl⟩
+    exact ⟨x,ok,rfl⟩
+  · rintro ⟨x,ok,rfl⟩
+    obtain ⟨lo,hi⟩ := ok.1
+    exact ⟨x,⟨⟨lo,by omega⟩,ok⟩,rfl⟩
+
+theorem Summary.points_iff (a : Summary) (m x : Nat) :
+    (a.points m).has m x ↔ a.has m x := by
+  constructor
+  · rintro ⟨_,⟨i,member,inside⟩,_⟩
+    obtain ⟨y,ok,rfl⟩ := point.mp member
+    have eq : y = x := Nat.le_antisymm inside.1 inside.2
+    exact eq ▸ ok
+  · intro ok
+    exact ⟨ok.1,⟨_,point.mpr ⟨x,ok,rfl⟩,Nat.le_refl _,Nat.le_refl _⟩,ok.2.2⟩
+
+-- Once one operand is fixed, projection of singleton runs is exact
+-- relative to the other operand's summary. No independence is assumed.
+theorem Summary.fixed_image {a b : Summary} {k m z} (op : Op)
+    (fixed : a.hull = ⟨k,k⟩) (hit : a.has m k) :
+    op.project m a (b.points m) z ↔
+      ∃ x, b.has m x ∧ op.image ⟨k,k⟩ ⟨x,x⟩ z := by
+  constructor
+  · rintro ⟨_,_,_,i,member,image⟩
+    obtain ⟨x,ok,rfl⟩ := point.mp member
+    exact ⟨x,ok,fixed ▸ image⟩
+  · rintro ⟨x,ok,image⟩
+    have hold : (op.gate 0 1 2).holds (values [k,x,z]) := by
+      cases op <;> simp [Op.gate,Gate.holds,values,Op.image,Interval.has] at * <;> omega
+    exact project_at hold hit ((b.points_iff m x).mpr ok)
+
+theorem Summary.fixed_product {a b : Summary} {k m z}
+    (fixed : a.hull = ⟨k,k⟩) (hit : a.has m k) :
+    Op.mul.project m a (b.points m) z ↔ ∃ x, b.has m x ∧ k*x = z := by
+  rw [fixed_image .mul fixed hit]
+  simp [Op.image,Interval.has,Nat.le_antisymm_iff.symm]
+
 theorem project_sound {p gs m x y z} {op : Op} {a b : Summary}
     (gate : ∀ v, Accept gs v → (op.gate x y z).holds v)
     (left : Supports p gs x (a.has m)) (right : Supports p gs y (b.has m)) :
@@ -661,6 +709,9 @@ theorem skipped_tile {stride lane tile base hole : Nat}
 #print axioms Conditional.discharge
 #print axioms image_sound
 #print axioms residue_sound
+#print axioms Summary.points_iff
+#print axioms Summary.fixed_image
+#print axioms Summary.fixed_product
 #print axioms project_sound
 #print axioms Conditional.project
 #print axioms project_add

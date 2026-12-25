@@ -187,6 +187,40 @@ impl Cover {
         let pieces = runs(p, [Span(self.hull.0, left), Span(right, self.hull.1)]);
         self.runs = intersect(p, &self.runs, &pieces);
     }
+    // Walk the hull in order, emitting the intersection of all three
+    // summaries. Count residue matches before exclusions for diagnostics.
+    fn scan(&self, p: &mut Pool, width: usize, mut emit: impl FnMut(Word)) -> usize {
+        let mut residues = 0;
+        let mut run = 0;
+        let mut v = self.hull.0;
+        for _ in 0..width {
+            if self.mask & (1 << p.residue64(v)) != 0 {
+                residues += 1;
+                while run < self.runs.len() && p.less(self.runs[run].1, v) {
+                    run += 1
+                }
+                if run < self.runs.len() && !p.less(v, self.runs[run].0) {
+                    emit(v);
+                }
+            }
+            p.add(&mut v, one());
+        }
+        residues
+    }
+    // With a fixed scale, multiplying singleton runs gives the exact
+    // strided image. Exposing them preserves the input support, even
+    // when the two operands are related elsewhere in the graph.
+    fn points(&mut self, p: &mut Pool, quota: &mut usize, fuel: &mut usize) -> Result<(), String> {
+        let Some(n) = self.hull.width(p).filter(|&n| n > 1 && n <= *quota) else {
+            return Ok(());
+        };
+        *quota -= n;
+        spend(fuel, n + self.runs.len())?;
+        let mut points = Vec::with_capacity(n);
+        self.scan(p, n, |v| points.push(Span(v, v)));
+        self.runs = points;
+        Ok(())
+    }
     fn image(&self, p: &mut Pool, op: Op, y: &Self) -> Self {
         // Project one operand's runs against the other operand's hull
         // in each direction. The true image lies in both unions. This
@@ -504,13 +538,15 @@ impl Replay<'_> {
         &self,
         p: &mut Pool,
         state: &mut [Cover],
-        region: Option<(Id, Span)>,
+        region: Option<(Id, Span, usize)>,
         fuel: &mut usize,
     ) -> Result<(Cover, usize), String> {
         let (graph, _, cut) = self.cache.scope();
         self.part
             .seed(self.cache, p, state, self.proof.requires.iter().copied());
-        if let Some((wire, span)) = region {
+        let mut quota = 0;
+        if let Some((wire, span, points)) = region {
+            quota = points;
             let range = Cover::interval(p, span);
             state[wire].meet(p, &range);
         }
@@ -520,7 +556,22 @@ impl Replay<'_> {
         let conclusion = 'proof: {
             for &i in &self.proof.factors {
                 deductions += 1;
-                for id in step(graph.factors[i].relation, p, state, fuel)? {
+                let r = graph.factors[i].relation;
+                if let Relation::Define(Equation {
+                    op: Op::Mul,
+                    ports: [x, y, _],
+                    ..
+                }) = r
+                {
+                    for (k, v) in [(x, y), (y, x)] {
+                        let Span(lo, hi) = state[k].hull;
+                        // Zero and unit scales already have exact interval images.
+                        if quota > 1 && lo == hi && p.less(one(), lo) {
+                            state[v].points(p, &mut quota, fuel)?;
+                        }
+                    }
+                }
+                for id in step(r, p, state, fuel)? {
                     let d = &state[id];
                     if d.hull.empty(p) {
                         break 'proof d.clone();
@@ -551,6 +602,7 @@ impl Replay<'_> {
         &self,
         p: &mut Pool,
         split: &Split,
+        spans: usize,
         state: &mut [Cover],
         fuel: &mut usize,
     ) -> Result<Option<(Vec<Span>, usize)>, String> {
@@ -567,11 +619,19 @@ impl Replay<'_> {
             return Ok(None);
         }
         let mut images = Vec::new();
+        // Reserving this many spans per branch also bounds the
+        // union before sorting. Use the hull if a branch is larger.
+        let quota = spans / split.parts.len();
         for &piece in &split.parts {
-            let (branch, steps) = replay(p, state, Some((split.wire, piece)), fuel)?;
+            let (branch, steps) = replay(p, state, Some((split.wire, piece, quota)), fuel)?;
             deductions += steps;
             if !branch.hull.empty(p) && branch.mask != 0 && !branch.runs.is_empty() {
-                images.push(branch.hull);
+                if branch.runs.len() <= quota {
+                    spend(fuel, branch.runs.len())?;
+                    images.extend(branch.runs);
+                } else {
+                    images.push(branch.hull);
+                }
             }
         }
         Ok(Some((ordered_union(p, images, fuel)?, deductions)))
@@ -857,21 +917,7 @@ impl<'g, 'a> Cache<'g, 'a> {
         };
         spend(fuel, interval)?;
         let mut candidates = Vec::new();
-        let mut residues = 0;
-        let mut run = 0;
-        let mut v = summary.hull.0;
-        for _ in 0..interval {
-            if summary.mask & (1 << p.residue64(v)) != 0 {
-                residues += 1;
-                while run < summary.runs.len() && p.less(summary.runs[run].1, v) {
-                    run += 1
-                }
-                if run < summary.runs.len() && !p.less(v, summary.runs[run].0) {
-                    candidates.push(v);
-                }
-            }
-            p.add(&mut v, one());
-        }
+        let residues = summary.scan(p, interval, |v| candidates.push(v));
         // Plan from the input and completed measurements only. Each
         // starting budget therefore pays for a prefix of the same work.
         if let Some((group, wire, lo, width, cost)) = proposal {
@@ -882,7 +928,8 @@ impl<'g, 'a> Cache<'g, 'a> {
             // Prefer fixing the private input exactly when all its values
             // fit the replay estimate. A piece needs two words, so cap
             // their storage at the size of the candidate list.
-            let limit = (candidates.len() / 2).min((allowance / cost).saturating_sub(1));
+            let spans = candidates.len() / 2;
+            let limit = spans.min((allowance / cost).saturating_sub(1));
             let branches = if width <= limit {
                 width
             } else {
@@ -900,7 +947,7 @@ impl<'g, 'a> Cache<'g, 'a> {
                 let split = Split::balanced(p, wire, lo, width, branches);
                 let replay = self.replay(group, &part.reason.as_ref().unwrap().proof, pins)?;
                 if let Some((images, deductions)) =
-                    replay.check_split(p, &split, &mut checked, fuel)?
+                    replay.check_split(p, &split, spans, &mut checked, fuel)?
                 {
                     let reason = self.groups[group].reason.as_mut().unwrap();
                     work.deductions += deductions;
@@ -981,9 +1028,13 @@ mod tests {
         assert!(proof.requires == [(k, Word::small(2))]);
         let check = |proof: &Witness, p: &mut Pool, split: &Split, fuel: &mut usize| {
             let mut state = vec![Cover::interval(p, Span(one(), zero())); graph.wires.len()];
-            cache
-                .replay(0, proof, &pins)?
-                .check_split(p, split, &mut state, fuel)
+            cache.replay(0, proof, &pins)?.check_split(
+                p,
+                split,
+                split.parts.len(),
+                &mut state,
+                fuel,
+            )
         };
         let (wire, count) = reason.split.unwrap();
         assert_eq!(wire, x);

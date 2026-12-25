@@ -656,6 +656,65 @@ The independent product paid for a split without excluding any more
 values. With `Y` restricted to 0 through 7, the original expression also
 kept all 64 candidates, taking 2.66 / 2.71 ms before and after.
 
+### Keeping the stride of a product
+
+A private split can make one multiplier constant. If the other operand
+runs from 100 to 119 except for 111, scaling by 12 gives 1,200, 1,212,
+and so on, with a hole at 1,332. The whole span 1,200 through 1,428
+includes many impossible answers.
+
+[Replay](src/scalar/projection.rs) scans a short operand using the same
+residue and exclusion checks as the separator. It exposes each survivor
+as a singleton interval. With `n` boundary candidates and `b` branches,
+each branch can scan at most `floor(n/(2b))` positions across all such
+products. It can contribute that many intervals to the final union,
+using its hull when there are too many. The limit depends on checked
+bounds and candidate count. Scans, transfers and merging consume fuel.
+
+[The projection laws](formal/Separator.lean) show that this expansion
+preserves the operand support. With a fixed scale the projected product
+is exact relative to that support. The original factors can impose
+further constraints. Coincident images still need every private witness.
+
+To repeat the comparison, run
+`no --separator 16 auto --cases CASES INPUT` with these two arms.
+Replace the lowercase bounds by literals. Cases supply the four upper
+bounds, so the planner can choose `S` before learning them.
+
+```
+%rule f : between 0 65535 S ->
+          between x A X -> between y B Z -> S=X*Z ->
+          between u C K -> between v D L -> S=L*K ->
+          cell S A B C D X Z K L.
+%query cell _ _ _ _ _ _ _ _ _.
+```
+
+For each row below write `r` case lines, starting with `i = 0`.
+Line `i` assigns positions 2 through 5 using `2=A 3=B 4=C 5=D`, with
+`A=x+w−1−(⌊i/2⌋ mod 2)`, `B=y+h−1−(i mod 2)`, `C=u+w`, `D=v+h−1`.
+
+| x,y,u,v | w,h,r | Additional condition | Records | Component searches before / after |
+| --- | --- | --- | ---: | ---: |
+| 129,11,129,11 | 11,9,8 | | 722 | 9,495 / 1,345 |
+| 101,9,88,10 | 21,8,5 | Replace `S=X*Z` by `S=X*Z+19` | 104 | 5,283 / 1,380 |
+| 119,0,121,0 | 13,7,6 | | 1,416 | 1,688 / 813 |
+| 110,46,108,47 | 13,19,4 | | 1,026 | 11,395 / 1,635 |
+| 23,9,25,8 | 18,10,4 | | 928 | 2,449 / 1,010 |
+| 230,17,228,18 | 11,9,5 | Insert `X!=235` before `S=X*Z` | 348 | 8,148 / 676 |
+| 300,3,301,3 | 7,7,4 | | 143 | 2,746 / 293 |
+| 0,0,0,0 | 13,10,4 | | 2,967 | 589 / 589 |
+| 1,1,1,1 | 4,4,5 | | 129 | 50 / 50 |
+| 45,15,49,14 | 18,12,5 | Bound `S` by 732 | 0 | 238 / 238 |
+| 50,15,45,15 | 9,12,5 | Bound `S` by 700 | 0 | 0 / 0 |
+
+CPU time includes startup, planning, solving and printing. These are sums
+of median times across nine rotating release runs on one i9-12900K CPU.
+The first seven batches took 253.34 ms at `92fc310` and 57.57 ms with
+singleton images. A direct control with automatic cuts disabled took
+55.95 ms. The last four took 11.63, 11.51 and 32.42 ms respectively.
+All ordered cut outputs matched the baseline, and direct enumeration
+gave the same multisets. The choice of separator is unchanged.
+
 ### Reusing complete component answers
 
 For one fixed graph, width and integer pool, a component's ordered
