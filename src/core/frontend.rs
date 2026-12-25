@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 mod aliases;
 mod applications;
 pub use applications::Element;
+mod delayed;
+pub use delayed::Plans;
 pub mod builtin;
 mod computed;
 pub type Id = usize;
@@ -14,7 +16,7 @@ pub type Id = usize;
 // Native list syntax leaves the element parameter to its context. A
 // checked list carries its actual element type. For constructor patterns
 // retain the complete caller application for readback as well.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum ListIndex {
     Inferred,
     Checked(Id),
@@ -42,7 +44,7 @@ impl ListIndex {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Term {
     Free,
     Link(Id),
@@ -145,6 +147,7 @@ pub struct Query {
     pattern: Option<Vec<Term>>,
     lists: Vec<Id>,
     fields: Vec<(Id, Id)>,
+    delayed: Option<Box<delayed::Delayed>>,
     pub(crate) scope: Scope,
     computed: computed::Operands,
 }
@@ -643,7 +646,8 @@ impl Program {
             ..Frame::default()
         };
         let call = f.goal(k, t).ok_or("expected a query goal".to_string())?;
-        let expansions = f.expansions(k, &mut self.signatures, call, scope)?;
+        let expansions = f.expansions(k, &mut self.signatures, call, scope, None)?;
+        let delayed = expansions.delayed(&f, call, scope);
         let signed = f.resolve_arithmetic(k)?;
         let mut setup = vec![call];
         let ids = crate::anf::normalize(&mut f.nodes, &mut [], &mut setup);
@@ -659,6 +663,9 @@ impl Program {
         q.bindings = bindings;
         if q.typed(k) {
             q.expand(k, expansions, &ids, &signed)?;
+            if let Some(delayed) = delayed {
+                q.delayed = Some(delayed.prepare(k, self, &q, ids, signed)?);
+            }
         }
         self.queries.push(q);
         Ok(())
@@ -690,6 +697,7 @@ impl Query {
             pattern: None,
             lists: Vec::new(),
             fields: Vec::new(),
+            delayed: None,
             scope: Scope::default(),
             setup,
             root,
@@ -740,6 +748,10 @@ impl Query {
         matches!(&self.nodes[self.root],Term::Call(name,_) if k.declared(name))
     }
     pub fn matches_claim(&self, k: &mut Kernel, goal: Id, inputs: &[Word]) -> Result<(), String> {
+        if let Some(delayed) = &self.delayed {
+            let checked = delayed.checked(k, self, goal)?;
+            return checked.matches_claim(k, goal, inputs);
+        }
         let mut bound = HashMap::new();
         let mut stack = vec![(self.root, goal)];
         while let Some((pattern, value)) = stack.pop() {

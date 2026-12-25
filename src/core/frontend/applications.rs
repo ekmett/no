@@ -130,6 +130,8 @@ pub(super) struct Expansions {
     demands: Vec<Demand>,
     lists: Vec<Id>,
     inferred: Vec<(Id, usize, Field)>,
+    pub(super) neutral: Vec<Id>,
+    pub(super) conflict: bool,
 }
 
 impl Frame<'_> {
@@ -139,6 +141,7 @@ impl Frame<'_> {
         signatures: &mut Signatures,
         root: Id,
         scope: &Scope,
+        claim: Option<Id>,
     ) -> Result<Expansions, String> {
         if !matches!(&self.nodes[root], Term::Call(name, _) if k.declared(name)) {
             if !self.braced.is_empty() {
@@ -156,6 +159,11 @@ impl Frame<'_> {
             scope,
             prefix: HashMap::new(),
             parameters: HashMap::new(),
+            conditional: claim.is_some(),
+            actual: claim
+                .map(|id| HashMap::from([(root, id)]))
+                .unwrap_or_default(),
+            observed: HashMap::new(),
             result: Expansions::default(),
         };
         let result = projection.visit(root);
@@ -177,10 +185,41 @@ struct Projection<'a, 'b> {
     scope: &'a Scope,
     prefix: HashMap<Id, Prior>,
     parameters: HashMap<Id, (Id, usize)>,
+    conditional: bool,
+    actual: HashMap<Id, Id>,
+    observed: HashMap<(Id, usize), Id>,
     result: Expansions,
 }
 
 impl Projection<'_, '_> {
+    // Reject a branch only for a known clash. An open result can still
+    // acquire its remaining indices from the ordinary head equations.
+    fn compatible(&mut self, head: Id, count: usize, expected: Id) -> Result<bool, String> {
+        let mut ty = self.k.constant_type(head);
+        for _ in 0..count {
+            let t = self.k.whnf(ty)?;
+            let Node::Pi(_, _, body, _) = self.k.node(t) else {
+                return Ok(false);
+            };
+            let marker = self.k.symbol("_".into());
+            ty = self.k.subst(body, marker)?;
+        }
+        let ty = self.k.whnf(ty)?;
+        if ty == NAT && expected == crate::lf::INT {
+            return Ok(true);
+        }
+        if self.k.fixed_under(ty, 0) && self.k.fixed_under(expected, 0) {
+            return self.k.equal(ty, expected);
+        }
+        if matches!(self.k.node(expected), Node::Pi(..)) && self.k.rigid_head(ty).is_some() {
+            return Ok(false);
+        }
+        if let (Some(a), Some(b)) = (self.k.rigid_head(ty), self.k.rigid_head(expected)) {
+            return Ok(a == b);
+        }
+        Ok(true)
+    }
+
     fn result_fields(
         &mut self,
         head: Id,
@@ -248,6 +287,10 @@ impl Projection<'_, '_> {
         let actual = crate::elab::in_source(self.k, &written, raw, Some(TYPE), self.scope)?;
         self.k.check_closed(actual, TYPE, false)?;
         if !self.k.equal(actual, expected)? {
+            if self.conditional {
+                self.result.conflict = true;
+                return Ok(true);
+            }
             return Err("type mismatch in an erased query argument".into());
         }
         Ok(true)
@@ -318,7 +361,13 @@ impl Projection<'_, '_> {
                     "braced argument at an explicit parameter of {name}"
                 ));
             }
-            let &arg = args.get(pos).ok_or("wrong query arity")?;
+            let Some(&arg) = args.get(pos) else {
+                if self.conditional {
+                    self.result.conflict = true;
+                    return Ok(None);
+                }
+                return Err("wrong query arity".into());
+            };
             expanded.push(Some(arg));
             pos += 1;
         }
@@ -490,11 +539,24 @@ impl Projection<'_, '_> {
         let mut pending = vec![Enter(root, Some(TYPE), 0, root)];
         let mut determined = HashMap::new();
         while let Some(task) = pending.pop() {
+            if self.result.conflict {
+                return Ok(());
+            }
             let (slot, i, ty) = match task {
                 Enter(slot, expected, lists, parent) => {
                     // A named scalar can constrain a selected type just
                     // like a signed literal or a computed expression.
                     let node = &self.frame.nodes[slot];
+                    if self.conditional && matches!(node, Term::Num(_) | Term::Integer(_)) {
+                        if let Some(ty) = self.domain(expected, lists)? {
+                            if !matches!(ty, NAT | crate::lf::INT)
+                                && (ty == TYPE || self.k.rigid_head(ty).is_some())
+                            {
+                                self.result.conflict = true;
+                                return Ok(());
+                            }
+                        }
+                    }
                     let scalar = match node {
                         Term::Integer(_) => true,
                         Term::Call(name, args) => {
@@ -511,7 +573,8 @@ impl Projection<'_, '_> {
                         if let Some(domain) = self.domain(expected, lists)? {
                             let parameter = self.parameters.get(&domain).copied();
                             if parameter.is_some()
-                                || domain == NAT && !matches!(node, Term::Integer(_))
+                                || domain == NAT
+                                    && (self.conditional || !matches!(node, Term::Integer(_)))
                             {
                                 self.result.demands.push(Demand {
                                     parent,
@@ -524,6 +587,18 @@ impl Projection<'_, '_> {
                     let (name, args) = match node {
                         Term::Call(name, args) => (name, args),
                         Term::Cons(_, x, xs) => {
+                            if let (Some(term), Some((_, cons))) =
+                                (self.actual.remove(&slot), self.k.list_ops())
+                            {
+                                if let Node::App(cell, tail) = self.k.node(term) {
+                                    if let Node::App(at, item) = self.k.node(cell) {
+                                        if matches!(self.k.node(at), Node::App(f, _) if f == cons) {
+                                            self.actual.insert(*x, item);
+                                            self.actual.insert(*xs, tail);
+                                        }
+                                    }
+                                }
+                            }
                             // A list's head receives its element domain.
                             // Its tail retains the whole list domain.
                             pending.push(Enter(*xs, expected, lists, parent));
@@ -536,11 +611,44 @@ impl Projection<'_, '_> {
                         }
                         _ => continue,
                     };
+                    if expected.is_some_and(|t| !self.k.fixed_under(t, 0)) {
+                        let fields = self.signatures.parameters(self.k, name)?;
+                        let short = fields.len() > args.len()
+                            && fields.iter().filter(|&&b| !b).count() == args.len();
+                        if (short || fields.len() == args.len() && fields.contains(&true))
+                            && self
+                                .domain(expected, lists)?
+                                .is_some_and(|ty| self.parameters.contains_key(&ty))
+                        {
+                            self.result.neutral.push(slot);
+                            continue;
+                        }
+                    }
                     if let Some(fields) = self.align(slot, name, args, expected, lists)? {
                         self.result.fields.insert(slot, fields);
                     }
                     let head = self.k.lookup(name).ok();
                     let count = self.result.fields.get(&slot).map_or(args.len(), Vec::len);
+                    if let Some(id) = head.filter(|_| self.conditional && slot != root) {
+                        if let Some(goal) = self.domain(expected, lists)? {
+                            if !self.compatible(id, count, goal)? {
+                                self.result.conflict = true;
+                                return Ok(());
+                            }
+                        }
+                    }
+                    if let Some(mut term) = self.actual.remove(&slot) {
+                        let mut spine = Vec::new();
+                        while let Node::App(f, x) = self.k.node(term) {
+                            spine.push(x);
+                            term = f;
+                        }
+                        if Some(term) == head && spine.len() == count {
+                            for (i, x) in spine.into_iter().rev().enumerate() {
+                                self.observed.insert((slot, i), x);
+                            }
+                        }
+                    }
                     if let Some(id) = head.filter(|_| {
                         slot != root && {
                             let fields = &self.signatures.0[name].implicit;
@@ -570,6 +678,10 @@ impl Projection<'_, '_> {
                 continue;
             }
             let supplied = fields.map_or_else(|| Some(args[i]), |xs| xs[i]);
+            let observed = self.observed.remove(&(slot, i));
+            if let (Some(x), Some(value)) = (supplied, observed) {
+                self.actual.insert(x, value);
+            }
             let shape = ty.map(|t| self.shape(t)).transpose()?;
             let Some(Node::Pi(grade, domain, body, _)) = shape.map(|t| self.k.node(t)) else {
                 pending.push(Spine(slot, i + 1, None));
@@ -605,7 +717,13 @@ impl Projection<'_, '_> {
                 } else {
                     let marker = self.k.symbol("_".into());
                     self.parameters.insert(marker, (slot, i));
-                    if let Some(slot) = supplied {
+                    if let Some(value) = observed.filter(|&v| {
+                        domain == TYPE
+                            && self.k.fixed_under(v, 0)
+                            && supplied.is_none_or(|x| matches!(self.frame.nodes[x], Term::Free))
+                    }) {
+                        self.prefix.insert(marker, Prior::Checked(value));
+                    } else if let Some(slot) = supplied {
                         self.prefix.insert(
                             marker,
                             Prior::Suspended {
@@ -744,7 +862,10 @@ impl Program {
         dependent: bool,
     ) -> Result<(), String> {
         let mut sorts = HashMap::new();
-        let fields = self.queries.iter().any(|q| !q.fields.is_empty());
+        let fields = self
+            .queries
+            .iter()
+            .any(|q| !q.fields.is_empty() || q.delayed.is_some());
         for c in self.clauses.iter_mut().filter(|c| c.constructor.is_some()) {
             if k.list_ops().is_some() && !c.spine.is_empty() {
                 if let Some(name) = c.constructor.as_deref().filter(|name| visible(name)) {

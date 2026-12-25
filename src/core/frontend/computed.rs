@@ -80,7 +80,9 @@ impl Program {
             return Err("computed argument requires nat but its arithmetic is signed".into());
         }
         let dependent = self.queries.iter().any(|q| {
-            !q.computed.signed.is_empty() || q.computed.natural.iter().any(|(_, ty)| ty.is_some())
+            q.delayed.is_some()
+                || !q.computed.signed.is_empty()
+                || q.computed.natural.iter().any(|(_, ty)| ty.is_some())
         });
         let mut known = HashMap::new();
         for c in &mut self.clauses {

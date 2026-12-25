@@ -1,0 +1,241 @@
+//! Resolve neutral application domains without branching over arities.
+use super::applications::{Expansions, Signatures};
+use super::{Frame, Id, Kernel, Node, Program, Query, Scope, Term};
+use crate::lf::{MAX_CHECK_DEPTH, TYPE};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+// A short application at a neutral domain can be either a function
+// value or a fully applied constructor with omitted indices. Retain its
+// source coordinates so both selection and replay can resolve the prefix.
+pub struct Plans {
+    choices: HashMap<String, Option<Arc<Alignment>>>,
+    pending: Alignment,
+}
+
+impl Plans {
+    pub fn select(&self, label: &str) -> Option<&Alignment> {
+        match self.choices.get(label) {
+            Some(choice) => choice.as_deref(),
+            None => Some(&self.pending),
+        }
+    }
+}
+
+// Only checked type arguments influence a later field's shape. Retain
+// their declaration identities and the paths to nested occurrences.
+// Unrecognized telescopes use exact arena identity and cannot be merged.
+#[derive(Hash, PartialEq, Eq)]
+enum Prefix {
+    Exact(Id),
+    Call(Id, Vec<Prefix>),
+    Unused,
+}
+
+fn prefix(k: &mut Kernel, term: Id, exact: bool, depth: usize) -> Result<Prefix, String> {
+    k.tick()?;
+    if depth >= MAX_CHECK_DEPTH {
+        return Ok(Prefix::Exact(term));
+    }
+    let mut head = term;
+    let mut args = Vec::new();
+    while let Node::App(f, x) = k.node(head) {
+        head = f;
+        args.push(x);
+    }
+    if args.is_empty() || !matches!(k.node(head), Node::Const) {
+        return Ok(if exact {
+            Prefix::Exact(term)
+        } else {
+            Prefix::Unused
+        });
+    }
+    let mut ty = k.constant_type(head);
+    let mut fields = Vec::new();
+    for x in args.into_iter().rev() {
+        let Node::Pi(_, domain, body, _) = k.node(ty) else {
+            return Ok(Prefix::Exact(term));
+        };
+        fields.push(prefix(k, x, exact || domain == TYPE, depth + 1)?);
+        ty = body;
+    }
+    Ok(Prefix::Call(head, fields))
+}
+
+// Every choice starts from the same heap. Only retain offsets that
+// change with the selected type, including any newly inserted indices.
+pub struct Alignment {
+    len: usize,
+    edits: Vec<(Id, Term)>,
+    pub setup: Vec<Id>,
+    pub fields: Vec<(Id, Id)>,
+}
+
+impl Alignment {
+    fn new(base: &[Term], q: Query) -> Self {
+        let (heap, setup) = q.instantiate();
+        let len = heap.len();
+        let edits = heap
+            .into_iter()
+            .enumerate()
+            .filter(|(i, t)| base.get(*i) != Some(t))
+            .collect();
+        Self {
+            len,
+            edits,
+            setup,
+            fields: q.fields,
+        }
+    }
+
+    pub fn apply(&self, heap: &mut Vec<Term>) {
+        heap.resize(self.len, Term::Free);
+        for (i, node) in &self.edits {
+            heap[*i] = node.clone();
+        }
+    }
+}
+
+pub(super) struct Delayed {
+    frame: Frame<'static>,
+    root: Id,
+    scope: Scope,
+    ids: Vec<Id>,
+    signed: Vec<bool>,
+    slots: Vec<Id>,
+    plans: Option<Arc<Plans>>,
+}
+
+impl Expansions {
+    pub(super) fn delayed(
+        &self,
+        frame: &Frame<'_>,
+        root: Id,
+        scope: &Scope,
+    ) -> Option<Box<Delayed>> {
+        (!self.neutral.is_empty()).then(|| {
+            Box::new(Delayed {
+                frame: Frame {
+                    nodes: frame.nodes.clone(),
+                    braced: frame.braced.clone(),
+                    ..Frame::default()
+                },
+                root,
+                scope: scope.clone(),
+                ids: Vec::new(),
+                signed: Vec::new(),
+                slots: self.neutral.clone(),
+                plans: None,
+            })
+        })
+    }
+}
+
+impl Delayed {
+    fn align(
+        &self,
+        k: &mut Kernel,
+        signatures: &mut Signatures,
+        source: &Query,
+        claim: Id,
+        replay: bool,
+    ) -> Result<Option<Query>, String> {
+        let mut fields =
+            self.frame
+                .expansions(k, signatures, self.root, &self.scope, Some(claim))?;
+        if fields.conflict || replay && !fields.neutral.is_empty() {
+            return Ok(None);
+        }
+        let mut q = Query::new(
+            source.nodes.clone(),
+            source.setup.clone(),
+            source.root,
+            source.all,
+        );
+        let neutral = std::mem::take(&mut fields.neutral);
+        q.expand(k, fields, &self.ids, &self.signed)?;
+        if q.computed.signed.contains(&None) {
+            return Ok(None);
+        }
+        if !neutral.is_empty() {
+            let pattern = q.pattern.get_or_insert_with(|| q.nodes.clone());
+            for slot in neutral {
+                pattern[self.ids[slot]] = Term::Free;
+            }
+            // Other coordinates and guards must still be able to refute
+            // this branch before an undecided shape reaches the result.
+            q.setup.push(pattern.len());
+            pattern.push(Term::Pending);
+        }
+        Ok(Some(q))
+    }
+
+    pub(super) fn prepare(
+        mut self: Box<Self>,
+        k: &mut Kernel,
+        program: &mut Program,
+        source: &Query,
+        ids: Vec<Id>,
+        signed: Vec<bool>,
+    ) -> Result<Box<Self>, String> {
+        self.ids = ids;
+        self.signed = signed;
+        let Term::Call(name, _) = &source.nodes[source.root] else {
+            unreachable!()
+        };
+        let (base, mut setup) = source.instantiate();
+        let mut edits: Vec<_> = self
+            .slots
+            .iter()
+            .map(|&slot| (self.ids[slot], Term::Free))
+            .collect();
+        setup.push(base.len());
+        edits.push((base.len(), Term::Pending));
+        let pending = Alignment {
+            len: base.len() + 1,
+            edits,
+            setup,
+            fields: source.fields.clone(),
+        };
+        let mut choices = HashMap::new();
+        let mut cache = HashMap::new();
+        for clause in program
+            .clauses
+            .iter()
+            .filter(|c| c.name == *name && c.constructor.is_some())
+        {
+            let decl = k.lookup(&clause.label)?;
+            let mut ty = k.constant_type(decl);
+            while let Node::Pi(_, _, body, _) = k.node(ty) {
+                ty = body;
+            }
+            let key = prefix(k, ty, false, 0)?;
+            let plan = match cache.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let branch = self.align(k, &mut program.signatures, source, ty, false)?;
+                    e.insert(branch.map(|q| Arc::new(Alignment::new(&base, q))))
+                }
+            };
+            choices.insert(clause.label.clone(), plan.clone());
+        }
+        self.plans = Some(Arc::new(Plans { choices, pending }));
+        Ok(self)
+    }
+
+    pub(super) fn checked(
+        &self,
+        k: &mut Kernel,
+        source: &Query,
+        goal: Id,
+    ) -> Result<Query, String> {
+        self.align(k, &mut Signatures::default(), source, goal, true)?
+            .ok_or_else(|| "certificate does not determine the query application".into())
+    }
+}
+
+impl Query {
+    pub fn plans(&self) -> Option<Arc<Plans>> {
+        self.delayed.as_ref().and_then(|d| d.plans.clone())
+    }
+}

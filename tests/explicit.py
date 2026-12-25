@@ -276,10 +276,44 @@ with tempfile.TemporaryDirectory() as tmp:
     checked = boxes + "p : pi (0 a : type). a -> type. a : p box (pack {1} 3). "
     source.write_text(checked + "%query p box (pack 3).")
     evidence = run(no, "--proof", source)
-    for prior in ("_", "unknown", "(box 4)", "(pack 1 3)"):
+    source.write_text(checked + "%query p _ (pack 3).")
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, evidence)
+    for prior in ("maker", "unknown", "(box 4)", "(pack 1 3)"):
         source.write_text(checked + f"%query p {prior} (pack 3).")
         assert run(no, source).strip() == "no_answer"
         verify(source, evidence, reject=True)
+    # With a neutral domain the selected clause determines whether the
+    # same written argument is a function prefix or the explicit item.
+    mixed = boxes + ("p : {0 a : type} -> a -> type. left : p {maker} (pack {3}). "
+                     "right : p {box} (pack {1} 3). wrong : p {maker} (pack {4}). ")
+    source.write_text(mixed + "%query all p (pack 3).")
+    assert len(run(no, source).splitlines()) == 2
+    assert run(no, "--draw", source) == run(no, "--draw", "--cold", source)
+    source.write_text(mixed + "%query p (pack 3).")
+    partial = "%check left : p {maker} (pack {3})."
+    full = "%check right : p {box} (pack {1} 3)."
+    compile_proof(source, partial)
+    full_graph = compile_proof(source, full)
+    verify(source, "%check wrong : p {maker} (pack {4}).", reject=True)
+    source.write_text(mixed + "%query p (pack {3}).")
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, full_graph, reject=True)
+    source.write_text(mixed + "%query p (pack {2} 3).")
+    assert run(no, source).strip() == "no_answer"
+    verify(source, full, reject=True)
+    source.write_text(mixed + "%query p pack.")
+    verify(source, partial, reject=True)
+    # The same external shape can contain independent hidden prefixes.
+    source.write_text(boxes + "wrap : {0 a : type} -> a -> box. p : box -> type. "
+                      "one : p (wrap {maker} (pack {3})). two : p (wrap {box} (pack {1} 3)). "
+                      "%query all p (wrap (pack 3)).")
+    assert len(run(no, source).splitlines()) == 2
+    # A quantified object gives no list skeleton. The closed earlier
+    # argument still fixes the omitted parameters of both cons and nil.
+    source.write_text(many + "p : {0 a : type} -> a -> type. "
+                      "z : pi (0 xs : many int). p {many int} xs. %query p (cons 0 nil).")
+    compile_proof(source, run(no, "--proof", source))
     # Inferring a type argument must keep the public alias. Its body
     # remains part of the dependency graph, never a new source name.
     (root / "Cell.no").write_text("box : type. other : type.")

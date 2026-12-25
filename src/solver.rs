@@ -49,6 +49,7 @@ pub(crate) mod snapshots {
 
 #[derive(Clone, Copy)]
 enum Goal {
+    Conflict,
     Run(Id),
     Equal(Id, Id),
     Element(Id, Id),
@@ -56,6 +57,7 @@ enum Goal {
 
 #[derive(Clone, Default)]
 struct State {
+    plans: Option<std::sync::Arc<crate::frontend::Plans>>,
     heap: Vec<Term>,
     // Append-only, sorted by the absolute address in this branch.
     indices: Vec<(Id, HeadIndex)>,
@@ -838,6 +840,22 @@ impl State {
         Step::Fork(forks)
     }
     fn enter(&mut self, c: &Clause, args: &[Id], id: Id) {
+        if let Some(plans) = self.plans.take() {
+            let Some(plan) = plans.select(&c.label) else {
+                self.goals.push(Goal::Conflict);
+                return;
+            };
+            plan.apply(&mut self.heap);
+            self.goals
+                .extend(plan.fields.iter().rev().map(|&(a, b)| Goal::Element(a, b)));
+            let Term::Call(_, args) = &self.heap[id] else {
+                unreachable!()
+            };
+            self.enter(c, &args.clone(), id);
+            self.goals
+                .extend(plan.setup.iter().copied().rev().map(Goal::Run));
+            return;
+        }
         let off = self.heap.len();
         self.calls.push((c.line, id));
         if self.reconstruct {
@@ -1794,6 +1812,15 @@ fn drive(
         None
     };
     let initial = resume.unwrap_or_else(|| {
+        if let Some(plans) = query.plans() {
+            return State {
+                plans: Some(plans),
+                heap: query.instantiate().0,
+                goals: vec![Goal::Run(query.root)],
+                reconstruct,
+                ..State::default()
+            };
+        }
         let (heap, setup) = query.instantiate();
         // Let the selected clause fix its own indices before comparing
         // them by conversion with a caller's erased arguments.
@@ -1861,6 +1888,7 @@ fn drive(
             *budget -= 1;
             let job = s.goals.pop();
             let step = match job {
+                Some(Goal::Conflict) => Step::Fail,
                 Some(Goal::Run(id)) => s.call(id, prog, p, decoder.is_some()),
                 Some(Goal::Equal(a, b)) => s.equal(a, b, p),
                 Some(Goal::Element(a, b)) => match (s.list_type(a, prog), s.list_type(b, prog)) {
