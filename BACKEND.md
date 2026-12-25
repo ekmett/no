@@ -600,6 +600,25 @@ The verifier can add 6 itself. Only `12x − w` needs a reply. Both uses
 of `a` contribute to the coefficient of `x`. The nonlinear cut `w`
 remains in the request even when compact transmission omits it.
 
+The [Rust control](proof/src/field/wire_tests.rs) runs the live reverse
+sweep on zero and each private basis input, including nonlinear cuts.
+This gives the public offsets and word coefficients without reading the
+assignment. It expands the coefficients to bytes, applies them to the
+actual commitment input and compares the five values with a Horner proof.
+[Lean](formal/WireCases.lean) reconstructs those bytes from the compact
+opening, evaluates the requests on rational lifts of the supplied roots
+and outside point, and checks every coefficient and reply modulo the
+selected prime by cross-multiplication with nonzero denominators.
+
+```sh
+(cd formal && lake build WireOpening)
+cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
+  field::wire_tests::compare_byte_requests -- --exact --ignored --nocapture
+```
+
+This test uses four small residual proofs. It takes one sweep per private
+tape input plus one for the offsets. The three dense request vectors cost
+96 bytes per message byte in Rust. They are never added to a proof.
 The reference evaluator reads the whole message. Authenticating these
 three answers and the integer obligations without that scan is still
 [open](SOUNDNESS.md#linear-answers-on-the-fixed-bytes).

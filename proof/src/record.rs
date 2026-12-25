@@ -125,6 +125,12 @@ impl Plan {
         }
     }
     pub(crate) fn absorb_word(&self, h: &mut blake3::Hasher, word: &[u64]) {
+        self.emit_word(word, |bytes| {
+            h.update(bytes);
+        });
+    }
+
+    pub(crate) fn emit_word(&self, word: &[u64], emit: impl FnOnce(&[u8])) {
         let mut bytes = [0u8; 64];
         let active = &mut bytes[..self.bits / 8];
         debug_assert_eq!(word.len() * 2, active.len());
@@ -132,7 +138,7 @@ impl Plan {
             debug_assert!(x < RADIX);
             pair.copy_from_slice(&(x as u16).to_le_bytes());
         }
-        h.update(active);
+        emit(active);
     }
     fn freeze(&self, values: &[Vec<u64>], audit: Option<usize>) -> [u8; 32] {
         let mut h = blake3::Hasher::new();

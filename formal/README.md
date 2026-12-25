@@ -1063,6 +1063,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.glue](Replay.lean) | A cover by valid tiles yields a global assignment if all observations of each wire agree with its owner. | [Public boundaries](../proof/src/comparison/natural/tiles.rs) |
 | [No.project](Replay.lean) | Exact gate satisfaction implies projected satisfaction under operations preserving addition and multiplication. Order and disequality remain exact. | [Runtime field](../proof/src/field.rs) |
 | [No.agrees_on_trace](Mask.lean) | A vanishing-polynomial mask preserves every point where the vanishing factor is zero. | Alternative masking design |
+| [No.PaddingMask.Schedule.observe_lift and constraints](PaddingMask.lean) | Interpolating a correction that vanishes on active and alignment rows gives a right inverse at fixed outside points. Reserved rows keep both selectors zero. | [Padding diagnostic](../proof/src/field/padding.rs) |
+| [No.PaddingMask.Schedule.simulator, uniform and growth](PaddingMask.lean) | With enough reserved rows, translating independent mask choices preserves the ordered five-column observations. A full domain must grow for a nonempty observation list. | [Observation model](../RESEARCH.md#6-state-a-separate-hiding-theorem) |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
@@ -1141,10 +1143,23 @@ digests intact. The proof assumes the same ordered evaluations at each
 layer and common row and digest encoders. Neither byte parsing nor
 generation of the queries is part of this equivalence.
 
-The masking lemma assumes surjectivity. It does not establish that assumption
-for the actual set of STARK queries, prove adaptive transcript hiding or
-cover the digest of the initial integer record. Its vanishing-polynomial
-construction is distinct from reserving random trace rows.
+[PaddingMask.lean](PaddingMask.lean) specializes the translation lemma
+to the reserved rows of the public padding diagnostic. On a domain of
+size `n` with `k` reserved rows, the product of the factors for all
+other roots has degree `n−k`. For `m` distinct fixed outside points
+with `0 < m ≤ k`, multiply that product by a correction of degree at
+most `m−1`. The result still has degree below `n`. Its values on the
+reserved roots realize any targets at the chosen points. The empty
+observation list needs no correction.
+
+The public view contains the whole schedule, including lengths, roots,
+selectors and fixed challenges, followed by ordered five-column samples.
+The simulator receives only that schedule and coins. Uniformity means
+permutation of outputs across a complete enumeration of the independent
+choices for every reserved data cell. The result excludes adaptive
+selection, reused or correlated coins, integer disclosures, commitments,
+authentication paths and further FRI observations. It makes no claim
+about the randomness source or the privacy of an actual proof.
 
 These statements concern abstract values, gate lists and fields. A concrete
 refinement proof would also have to account for parsing, finite word widths,

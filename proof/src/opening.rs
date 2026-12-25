@@ -16,11 +16,17 @@ pub use fresh::{Opening, VerificationOrder};
 mod prepared;
 pub use prepared::PreparedProjection;
 
+fn integer_header(graph: &Plan, nonce: &[u8; 32], mut emit: impl FnMut(&[u8])) {
+    emit(b"No/integer-opening/v1");
+    emit(&graph.digest());
+    emit(nonce);
+}
+
 pub(crate) fn integer_hasher(graph: &Plan, nonce: &[u8; 32]) -> blake3::Hasher {
     let mut h = blake3::Hasher::new();
-    h.update(b"No/integer-opening/v1");
-    h.update(&graph.digest());
-    h.update(nonce);
+    integer_header(graph, nonce, |bytes| {
+        h.update(bytes);
+    });
     h
 }
 
@@ -97,11 +103,21 @@ impl<'a> Record<'a> {
         Ok(())
     }
 
-    fn absorb(&self, h: &mut blake3::Hasher) {
+    fn emit_payload(&self, mut emit: impl FnMut(&[u8])) {
+        let mut word = |w: &[u64]| self.graph.emit_word(w, &mut emit);
         match &self.payload {
-            Payload::Full(words) => self.graph.absorb(h, words),
-            Payload::Compact(b) => b.visit(|word| self.graph.absorb_word(h, word)),
+            Payload::Full(words) => words.iter().for_each(|w| word(w)),
+            Payload::Compact(b) => b.visit(word),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn message_bytes(&self, nonce: &[u8; 32]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut collect = |part: &[u8]| bytes.extend_from_slice(part);
+        integer_header(self.graph, nonce, &mut collect);
+        self.emit_payload(collect);
+        bytes
     }
 
     fn into_tape(self, hash: Option<&mut blake3::Hasher>) -> Result<(Tape<'a>, Vec<u64>), String> {
@@ -121,20 +137,23 @@ impl<'a> Record<'a> {
         }
     }
 
+    fn digest_with_payload(&self, mut h: blake3::Hasher) -> [u8; 32] {
+        self.emit_payload(|bytes| {
+            h.update(bytes);
+        });
+        *h.finalize().as_bytes()
+    }
+
     /// BLAKE3 of the expanded little-endian integer payload alone.
     /// For independent encoding checks, not a statement commitment.
     pub fn payload_digest(&self) -> [u8; 32] {
-        let mut h = blake3::Hasher::new();
-        self.absorb(&mut h);
-        *h.finalize().as_bytes()
+        self.digest_with_payload(blake3::Hasher::new())
     }
 
     /// Bind the exact statement, caller-supplied 32-byte nonce and every
     /// integer in declaration order before field selection.
     pub fn root(&self, nonce: &[u8; 32]) -> [u8; 32] {
-        let mut h = integer_hasher(self.graph, nonce);
-        self.absorb(&mut h);
-        *h.finalize().as_bytes()
+        self.digest_with_payload(integer_hasher(self.graph, nonce))
     }
 }
 

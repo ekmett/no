@@ -103,6 +103,8 @@ jobs:
           cargo build --locked --release --manifest-path proof/Cargo.toml --example check_encoding
           (cd formal && lake build Encoding && lake env lean -DwarningAsError=true --run EncodingCases.lean > "$RUNNER_TEMP/encoding")
           proof/target/release/examples/check_encoding < "$RUNNER_TEMP/encoding"
+          cargo test --locked --release --manifest-path proof/Cargo.toml --lib \
+            field::wire_tests::compare_byte_requests -- --exact --ignored --nocapture
       - name: Compare the Montgomery implementation with Lean
         if: env.FULL == 'true'
         run: |

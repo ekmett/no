@@ -254,6 +254,13 @@ impl<'a> Tape<'a> {
         self.wires[id].input != NONE && self.graph.wires[id].is_none()
     }
 
+    #[cfg(test)]
+    pub(crate) fn private_inputs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        (0..self.wires.len())
+            .filter(|&i| self.retained(i))
+            .map(|i| (i, self.limbs(i).start))
+    }
+
     fn transmitted(&self, id: usize) -> bool {
         self.graph.wires[id].is_none() && !self.generated(id)
     }

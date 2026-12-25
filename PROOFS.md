@@ -676,10 +676,17 @@ using all points. [No.fold_pair](formal/Mask.lean) proves the two-point
 formula over a field where two is invertible. The full audit serves as
 a reference for the sampled component below.
 
-This is a full-data algebra test. It does not hide the record, prove
-the wiring between repeated uses of a variable, mask FRI or certify
-zero knowledge. The diagnostic row count is a test input. A protocol
-needs a bound derived from all information revealed to a verifier.
+[PaddingMask.lean](formal/PaddingMask.lean) models a limited observation
+of this layout. For fixed public challenges and off-domain points, one
+independent random row per distinct point suffices to simulate the
+ordered five-column evaluations with zero active data. The theorem uses
+the full product of uniform field choices. It preserves repeated reads
+and leaves the public selectors unchanged.
+
+The command remains a full-data algebra test. The simulator excludes the
+integer record, digest, public cut values, commitments, authentication
+paths, further FRI layers and adaptive queries. It proves no privacy
+property of the public proof. The diagnostic row count is a test input.
 
 ### Standalone FRI openings
 

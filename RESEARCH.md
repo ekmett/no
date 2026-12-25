@@ -337,13 +337,22 @@ multiple of the trace vanishing polynomial is another design with its own
 degree cost. In either design, opening a whole cut value in public defeats
 hiding of that value. Cache deterministic work separately from fresh masks.
 
-[The masking lemma](formal/Mask.lean) isolates an algebraic requirement.
-For a fixed vector of observed off-domain evaluations, if the map from
-mask coefficients onto observations is surjective, a translation of the
-coefficients matches those observations for any two unmasked vectors.
-The proof assumes this rank condition. Repeating an existing row introduces
-no independent coefficient. Correlated openings and public cut values
-must be considered together.
+[The fixed-observation simulator](formal/PaddingMask.lean) proves the
+surjectivity premise of the [mask translation lemma](formal/Mask.lean)
+for the reserved-row layout. Fix the domain split, field, selectors,
+challenges and an ordered list of off-domain evaluation points
+independently of the private data and coins. Include any shifted or
+opposite locations in that list.
+With at least one reserved row per distinct point, a simulator can put
+zeroes in the active data columns and use fresh independent uniform
+coins for the three data cells of each reserved row. Lean proves equal
+counts for the resulting five-column views under complete finite
+enumeration. Repeated points yield the same value each time.
+
+An exactly full domain has no reserved rows. The theorem then covers an
+empty observation list. Reserving for a nonempty list at that boundary
+at least doubles the padded size. A joint simulator for commitments,
+public links and adaptively selected observations remains open.
 
 **Exit test.** Specify the public observation and simulator, including
 lengths and transcript challenges. Include the exactly-full trace case.

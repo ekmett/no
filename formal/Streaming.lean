@@ -41,7 +41,9 @@ private theorem monic (xs : List F) :
     rw [eq]
     exact (prod.scale a).add (.step 0 (ih.2 x))
 
-private theorem vanishes {xs : List F} {z : F} (h : z ∈ xs) : factors xs z = 0 := by
+theorem factors_degree (xs : List F) : Degree xs.length (factors xs) := (monic xs).1
+
+theorem vanishes {xs : List F} {z : F} (h : z ∈ xs) : factors xs z = 0 := by
   induction xs with
   | nil => cases h
   | cons x xs ih =>

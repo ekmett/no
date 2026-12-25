@@ -322,3 +322,6 @@ fn staged_fft_matches_horner_at_every_point() {
         }
     }
 }
+
+#[cfg(test)]
+mod wire_tests;
