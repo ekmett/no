@@ -102,6 +102,20 @@ impl Plan {
     pub(crate) fn words(&self, line: &str) -> Result<Vec<Vec<u64>>, String> {
         self.cells(line, |_, digits| digits)
     }
+
+    pub(crate) fn check_words(
+        &self,
+        words: &[Vec<u64>],
+        required: impl Fn(usize) -> bool,
+    ) -> Result<(), String> {
+        for (i, gate) in self.gates.iter().enumerate() {
+            if required(i) {
+                check_gate(gate, |id| &words[id])?;
+            }
+        }
+        Ok(())
+    }
+
     // The parser has already validated the digits and the width. Stream
     // at most 64 bytes per wire and never allocate a second full tape.
     pub(crate) fn absorb(&self, h: &mut blake3::Hasher, values: &[Vec<u64>]) {
@@ -162,14 +176,17 @@ pub(crate) fn unchanged(gate: &Gate, same: impl Fn(usize) -> bool) -> bool {
     gate.reads().iter().copied().all(same)
 }
 
+#[cfg(test)]
 pub(crate) fn exact(e: &Gate, words: &[Vec<u64>]) -> bool {
-    exact_at(e, |i| &words[i])
+    check_gate(e, |i| &words[i]).is_ok()
 }
 
-pub(crate) fn exact_at<'a>(e: &Gate, at: impl Fn(usize) -> &'a [u64]) -> bool {
+// Every operand, including the result, has already been supplied or
+// reconstructed. Checking this gate never changes the assignment.
+pub(crate) fn check_gate<'a>(e: &Gate, at: impl Fn(usize) -> &'a [u64]) -> Result<(), String> {
     let a = at(e.reads()[0]);
     let b = at(e.reads()[1]);
-    match *e {
+    let holds = match *e {
         Gate::Eq(_) => a == b,
         Gate::Ne(_) => a != b,
         Gate::Lt(_) => a.iter().rev().lt(b.iter().rev()),
@@ -177,7 +194,8 @@ pub(crate) fn exact_at<'a>(e: &Gate, at: impl Fn(usize) -> &'a [u64]) -> bool {
         Gate::Mul([_, _, z]) | Gate::Add([_, _, z]) => {
             arithmetic(matches!(e, Gate::Mul(_)), a, b).is_some_and(|out| &out[..a.len()] == at(z))
         }
-    }
+    };
+    holds.then_some(()).ok_or_else(|| e.error())
 }
 
 pub(crate) fn residue(e: &Gate, f: &[Element], q: &Field) -> bool {
@@ -232,8 +250,8 @@ impl Plan {
                 let hit = previous
                     .as_ref()
                     .is_some_and(|old| unchanged(e, |j| old[j] == words[j]));
-                if !hit && !exact(e, &words) {
-                    return Err(e.error());
+                if !hit {
+                    check_gate(e, |id| &words[id])?;
                 }
                 if !residue(e, &f, &field) {
                     return Err("field replay disagrees".into());

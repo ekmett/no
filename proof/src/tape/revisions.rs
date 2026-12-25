@@ -1,6 +1,6 @@
 //! Keep the most recent successful assignment for one compiled plan.
 //! No field element, weight or commitment is copied across revisions.
-use super::{record, Field, Gate, Layout, Plan, Tape};
+use super::{record, Field, Layout, Plan, Tape};
 use crate::{
     opening::{full_line, integer_hasher, prove_tape, ring_rows},
     Proof,
@@ -115,13 +115,11 @@ impl RevisionProver<'_> {
                 continue;
             }
             let at = |id| self.word(&edits, id);
-            if boundary && self.tape.definition(i) {
-                // Only an omitted fresh result may be synthesized. If it
-                // recomputes to the old value, later observers can still hit.
-                let ids = gate.reads();
-                let out = record::arithmetic(matches!(gate, Gate::Mul(_)), at(ids[0]), at(ids[1]))
-                    .ok_or("overflow reconstructing wire")?;
-                let id = ids[2];
+            if !boundary {
+                record::check_gate(gate, at)?;
+            } else if let Some((id, out)) = self.tape.compact_step(i, at)? {
+                // A recomputed value can stay equal, so later observers
+                // may still be able to reuse their previous checks.
                 if prior(id).is_none_or(|w| *w.digits != out[..limbs]) {
                     changed[id] = true;
                     edits[id] = Some(Word {
@@ -129,8 +127,6 @@ impl RevisionProver<'_> {
                         digits: out[..limbs].into(),
                     });
                 }
-            } else if !record::exact_at(gate, at) {
-                return Err(gate.error());
             }
         }
 

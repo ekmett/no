@@ -1,7 +1,7 @@
 //! Exact integer replay. In gate order, each reconstructed value stays
 //! available until both its last read and its turn in declaration order.
 //! Retained variables and constants already have durable storage.
-use super::{record, Element, Field, Gate, Layout, Tape, NONE, RADIX};
+use super::{Element, Field, Layout, Tape, NONE, RADIX};
 
 type Observer<'a> = &'a mut dyn FnMut(usize, &[u64]);
 
@@ -32,12 +32,8 @@ impl<'a> Boundary<'a> {
         };
         let mut replay = boundary.replay();
         let mut next = 0;
-        for (i, g) in boundary.tape.graph.gates.iter().enumerate() {
-            if boundary.tape.definition(i) {
-                replay.define(g)?;
-            } else if !record::exact_at(g, |id| replay.word(id)) {
-                return Err(g.error());
-            }
+        for i in 0..boundary.tape.graph.gates.len() {
+            replay.step(i)?;
             let Some(emit) = &mut observer else { continue };
             // Match exact_slots: emit this entire declaration prefix before
             // the following gate can recycle any of its completed words.
@@ -83,9 +79,7 @@ impl<'a> Boundary<'a> {
             if wire.input == NONE {
                 while pending <= usize::from(wire.first) {
                     if self.tape.definition(pending) {
-                        replay
-                            .define(&self.tape.graph.gates[pending])
-                            .expect("validated definition");
+                        replay.step(pending).expect("validated definition");
                     }
                     pending += 1;
                 }
@@ -111,7 +105,7 @@ impl<'a> Boundary<'a> {
         let mut replay = self.replay();
         self.tape.steps(layout).filter_map(move |step| {
             if step.definition {
-                replay.define(step.gate).expect("validated definition");
+                replay.step(step.index).expect("validated definition");
             }
             Some(f.gather(step.row?, |id| f.project(replay.word(id))))
         })
@@ -122,7 +116,7 @@ impl Tape<'_> {
     /// A wire can have a comparison after its final arithmetic use. The
     /// prover's field coloring does not account for such reads, or for a
     /// blocked hash prefix. Compute the integer coloring independently.
-    fn exact_slots(&self) -> (Vec<u16>, usize) {
+    pub(super) fn exact_slots(&self) -> (Vec<u16>, usize) {
         let mut last = vec![NONE; self.wires.len()];
         for (i, g) in self.graph.gates.iter().enumerate() {
             for &id in g.reads() {
@@ -182,17 +176,13 @@ impl Replay<'_> {
             &self.values[first..first + b.tape.graph.bits / 16]
         }
     }
-    fn define(&mut self, g: &Gate) -> Result<(), String> {
-        let ids = g.reads();
-        let out = record::arithmetic(
-            matches!(g, Gate::Mul(_)),
-            self.word(ids[0]),
-            self.word(ids[1]),
-        )
-        .ok_or("overflow reconstructing wire")?;
-        let start = self.start(ids[2]);
-        let n = self.boundary.tape.graph.bits / 16;
-        self.values[start..start + n].copy_from_slice(&out[..n]);
+    fn step(&mut self, index: usize) -> Result<(), String> {
+        let tape = &self.boundary.tape;
+        if let Some((id, out)) = tape.compact_step(index, |id| self.word(id))? {
+            let start = self.start(id);
+            let n = tape.graph.bits / 16;
+            self.values[start..start + n].copy_from_slice(&out[..n]);
+        }
         Ok(())
     }
 }

@@ -99,3 +99,45 @@ fn failure_does_not_publish_a_revision() -> Result<(), String> {
     assert_eq!(session.parsed_words(), 0);
     Ok(())
 }
+
+#[test]
+fn only_missing_results_can_be_reconstructed() -> Result<(), String> {
+    // Declare the final sum first. A comparison before the middle sum
+    // keeps its result supplied, even in the compact encoding.
+    let plan = Plan::parse(
+        "NO-NAT-1 16\nv\nv\nk 257\nv\nv\n\
+        mul 2 3 1\nlt 1 4\nadd 1 3 4\nadd 4 3 0\nle 1 0\n",
+    )?;
+    let nonce = [31; 32];
+    let layout = Layout::Residual;
+    let mut session = plan.prover()?;
+    let valid = "$values 777 771 3 774";
+    let compact = "$boundary 3 774";
+    let pin = plan.record(valid)?.root(&nonce);
+    assert_eq!(plan.boundary(valid)?, compact);
+    let reference = plan.record(valid)?.prove(pin, &nonce, Producer::Horner)?;
+    for (text, supplied, reason) in [
+        (
+            "$values 777 772 3 774",
+            "$values 777 772 3 774",
+            "incorrect mul",
+        ),
+        ("$boundary 3 775", "$values 778 771 3 775", "incorrect add"),
+        ("$boundary 256 0", "$values 0 0 256 0", "overflow"),
+    ] {
+        let proof = session.prove(pin, &nonce, layout, compact)?;
+        assert_eq!(proof.statement, reference.statement);
+        assert_eq!(proof.proof, reference.proof);
+        let bad = plan.record(supplied)?.root(&nonce);
+        let direct = plan
+            .record(text)
+            .and_then(|record| record.prove(bad, &nonce, Producer::Tape { stats: false }));
+        let revised = session.prove(bad, &nonce, layout, text);
+        let error = direct.err().unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(revised.err().unwrap(), error);
+    }
+    session.prove(pin, &nonce, layout, compact)?;
+    assert_eq!(session.exact_reused(), 5);
+    Ok(())
+}

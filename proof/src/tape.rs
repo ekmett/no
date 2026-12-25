@@ -228,13 +228,22 @@ impl<'a> Tape<'a> {
         start..start + n
     }
 
-    fn check(&self, words: &[Vec<u64>]) -> Result<(), String> {
-        for e in &self.graph.gates {
-            if !record::exact(e, words) {
-                return Err(e.error());
-            }
+    // Only a missing first-use destination can be written. Return its
+    // bounded value to the caller, which owns the storage and lifetime.
+    fn compact_step<'w>(
+        &self,
+        index: usize,
+        at: impl Fn(usize) -> &'w [u64],
+    ) -> Result<Option<(usize, [u64; 32])>, String> {
+        let gate = &self.graph.gates[index];
+        if !self.definition(index) {
+            record::check_gate(gate, at)?;
+            return Ok(None);
         }
-        Ok(())
+        let ids = gate.reads();
+        let out = record::arithmetic(matches!(gate, Gate::Mul(_)), at(ids[0]), at(ids[1]))
+            .ok_or("overflow reconstructing wire")?;
+        Ok(Some((ids[2], out)))
     }
 
     /// Every supplied word, including a value we could recompute, must
@@ -252,7 +261,7 @@ impl<'a> Tape<'a> {
                 return Err(format!("wrong tape constant at wire {i}"));
             }
         }
-        self.check(&words)?;
+        self.graph.check_words(&words, |_| true)?;
         let mut compact = Vec::with_capacity(self.slots * (self.graph.bits / 16));
         for (id, word) in words.into_iter().enumerate() {
             if self.retained(id) {
@@ -276,7 +285,7 @@ impl<'a> Tape<'a> {
             id += 1;
             word
         })?;
-        self.check(&words)?;
+        self.graph.check_words(&words, |_| true)?;
         Ok(text)
     }
 

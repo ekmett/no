@@ -48,19 +48,6 @@ impl Plan {
     ))
     }
 
-    fn check_words(
-        &self,
-        words: &[Vec<u64>],
-        required: impl Fn(usize) -> bool,
-    ) -> Result<(), String> {
-        for (i, e) in self.gates.iter().enumerate() {
-            if required(i) && !record::exact(e, words) {
-                return Err(e.error());
-            }
-        }
-        Ok(())
-    }
-
     /// Check a full assignment and encode only the retained private words.
     pub fn boundary(&self, full: &str) -> Result<String, String> {
         Tape::compile(self)?.encode_boundary(full_line(full)?)
