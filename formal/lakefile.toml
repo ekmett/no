@@ -443,6 +443,8 @@ roots = [
   "LateInverse",
   "LateSupply",
   "DirectedBounds",
+  "ReaderIndex",
+  "ZeroProbe",
   "ComputedSupport",
   "AnswerOrder",
   "RankedRuns",

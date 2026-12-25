@@ -2935,6 +2935,21 @@ transports its zero to the pivot and tests whether that rank is absent.
 With `x*y = z+2`, omitting `x ≠ 0` can leave `y` free at
 `x = 0, z = −2`.
 
+[ZeroProbe.lean](ZeroProbe.lean) checks another source of nonzero
+evidence. If `x*y = t−3` and `t ≠ 3`, assuming `x = 0` forces
+`t = 3` even while `y` remains unknown. Changing the guard to
+`y ≠ 3` leaves the assumption open. Only a conflicting assignment
+or a false comparison with every input known can rule it out.
+Overflow and exhaustion supply no evidence.
+
+[ReaderIndex.lean](ReaderIndex.lean) registers each rule once per
+distinct wire in original order. The probe visits newly known wires
+in FIFO order. `budget` bounds one fresh hypothesis by one plus the
+number of port occurrences, after indexing. Repeating a hypothesis
+can reuse its verdict only for the same snapshot. `determined`
+combines this evidence with an existing nonzero test when checking
+an inverse step.
+
 After recheck the complete vector of digits determines the full
 witness. The narrowest axis wins, with the supplied address breaking
 ties. These laws check proposals. They leave discovery of the proposal,
@@ -4613,6 +4628,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PolynomialFields.covers](PolynomialFields.lean), [PolynomialRuns.collect_ok](PolynomialRuns.lean) and [PolynomialSupport.rows_ok](PolynomialSupport.lean) | Intersecting all one-parameter polynomial restrictions gives each original source row exactly once, including computed inputs. | [Scaled products and reflected inputs](../tests/answer_support.py) |
 | [No.PolynomialFields.subscriber_count, wake_count and ready_origin](PolynomialFields.lean) | Filling a source slot releases every occurrence, including aliases. A successful inverse identifies exactly one unresolved operand. | [Competing polynomial definitions](../tests/answer_support.py) |
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
+| [No.Separator.Incidence.posted_eq](ReaderIndex.lean), [No.ZeroProbe.exclude_ok, budget and ask_ok](ZeroProbe.lean) | Each zero probe uses original rule occurrences and supplies nonzero evidence only through a checked contradiction. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.LateChoice.Covered.unique and restored](LateChoice.lean), [target_iff](LateInverse.lean), [rank_zero_iff, admitted and discovered](LateSupply.lean) | A finite projected digit covers each source witness once. Deferred cross-owner obligations remain necessary at replay. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.AffineCover.Plan.rank_iff](AffineCover.lean) and [No.AffineCover.Sampler.projected](AffineSampler.lean) | Merging affine alternatives gives one rank per original candidate. Exact private probes recover supported keys with the same conditional count law. | [Correlated coordinates](#ranking-one-correlated-group) |
 | [No.AnswerSupport.coverage, exact, visible_exact and rank_exact](AnswerSupport.lean) | Enumeration covers exactly the satisfying tuples of the decoded query. Projection retains a key iff some completion satisfies it. | [Scalar draws](../tests/answer_support.py) |
