@@ -3497,9 +3497,23 @@ With `x*y = z+2`, omitting `x ≠ 0` can leave `y` free at
 [ZeroProbe.lean](ZeroProbe.lean) checks another source of nonzero
 evidence. If `x*y = t−3` and `t ≠ 3`, assuming `x = 0` forces
 `t = 3` even while `y` remains unknown. Changing the guard to
-`y ≠ 3` leaves the assumption open. Only a conflicting assignment
-or a false comparison with every input known can rule it out.
-Overflow and exhaustion supply no evidence.
+`y ≠ 3` leaves the assumption open. A zero multiplier fixes the
+product and leaves the other input free.
+
+When `d*y=n` has a known nonzero integer factor and a known integer
+product, [ProbeValues.lean](ProbeValues.lean) checks the Euclidean
+remainder for either sign of `d`. A nonzero remainder refutes the
+hypothesis. An exact quotient supplies `y` on this probe’s trail.
+If either expression still depends on a parameter, the inverse waits.
+For example, `2*y=T+3` has integer solutions despite its odd constant
+term. The model uses magnitude limits for coefficients. Exceeding
+the limit or spending the final work unit supplies no evidence.
+
+For `y=x²`, `2*z=y²+3` and `w*(x+1)=z²`, testing `x=−1` forces
+`z=2` and the impossible equation `0=4`. On the original interval
+`[−4,2]`, the [rank check](ConflictRanks.lean) removes ordinal 3.
+Testing that rank alone leaves six positions for the original search,
+including the even inputs where `2*z=y²+3` will fail.
 
 [ReaderIndex.lean](ReaderIndex.lean) registers each rule once per
 distinct wire in original order. The probe visits newly known wires
@@ -6018,6 +6032,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.DirectedBounds.Exterior.retained_ok, partition and safe](ExteriorWrites.lean) | Multiple local writers can share a verified pivot while remaining equations own distinct destinations. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.PointReplay.checked, Checked.safe and debit](PointReplay.lean) | A checked arithmetic completion at each legal rank bounds all speculative writes in any order, including inverse steps. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
 | [No.DirectedBounds.Writes.exact](ProducerOwnership.lean), [certified, safe_prefix and completion](DirectedBounds.lean) | Every alternative prefix respects the checked orientation, signed bounds and repeated-output checks. | [Signed producer schedules](#checking-signed-arithmetic-through-a-producer-schedule) |
+| [No.ZeroProbe.product_iff, product_ok](ProbeValues.lean) and [run_exhausted](ZeroProbe.lean) | A nonzero scalar factor gives a unique integral inverse or a divisibility conflict. A depleted probe cannot refute an original value. | [Signed product probes](../src/solver/zero.rs) |
 | [No.Separator.Incidence.posted_eq](ReaderIndex.lean), [No.ZeroProbe.exclude_ok, budget and ask_ok](ZeroProbe.lean) | Each zero probe uses original rule occurrences and supplies nonzero evidence only through a checked contradiction. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.ZeroProbe.singular_ok](ZeroProbe.lean), [No.Fiber.certified](FiberRecovery.lean), [No.WriterBounds.Certificate.safe](WriterBounds.lean) | A checked slope determines one input after every feasible zero is ruled out. Original computations remain bounded in the presence of multiple writers. | [Late choices](#late-choices-on-original-coordinates) |
 | [No.Fiber.mark_ok, missing_iff and Proposal.checked](FiberAgreement.lean) | Starting at the original pivot runs, checked visits recover the unique missing input and establish value agreement and bounds at all requested free slots. | [Producer decisions](../src/solver/polynomial.rs) |

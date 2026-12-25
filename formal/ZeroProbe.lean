@@ -152,9 +152,10 @@ def visit (p : Index) (t : Trial) (j : Nat) : Move :=
   | none => .halt false
   | some (.integer _) => .next t
   | some (.factor (.define e _)) =>
-    match derive t.values e with
+    match derive t.values e p.source.limit with
     | .wait => .next t
     | .stop => .halt false
+    | .conflict => .halt true
     | .value k z =>
       if !(Plane.fits p.source.limit z) then .halt false else
       match t.values.get k with
@@ -179,8 +180,14 @@ theorem visit_ok (ok : Satisfies p.source v) (prior : Represents v r t.values) :
     split
     · exact prior
     · rfl
+    · next bad =>
+      have sound := derive_ok (limit:=p.source.limit) prior held
+      rw [bad] at sound
+      exact (show False from sound).elim
     next k z made =>
-      have eq := derive_ok prior held made
+      have eq := derive_ok (limit:=p.source.limit) prior held
+      rw [made] at eq
+      change z.eval r.1 r.2 = v k at eq
       split
       · rfl
       split
@@ -224,6 +231,27 @@ theorem run_ok (ok : Satisfies p.source v) (prior : Represents v r t.values) (cu
       split
       · next h => rw [h] at good; exact good
       next h => rw [h] at good; exact ih good _
+
+-- A paid conflict needs positive leftover credit, independently
+-- of whether the original snapshot has witnesses.
+theorem run_exhausted (p : Index) (work : Nat) (t : Trial) (cursor : Nat)
+    (spent : (run p work t cursor).2 = 0) : (run p work t cursor).1 = false := by
+  induction work generalizing t cursor with
+  | zero => rfl
+  | succ n ih =>
+    rw [run] at spent ⊢
+    cases slot : t.pending[cursor]? with
+    | none => simp [slot] at spent
+    | some pair =>
+      obtain ⟨k,j⟩ := pair
+      by_cases exhausted : n = 0
+      · simp [exhausted]
+      · simp only [slot,if_neg exhausted] at spent ⊢
+        cases action : visit p t j with
+        | halt b => simp [action,exhausted] at spent
+        | next u =>
+          rw [action] at spent
+          exact ih _ _ spent
 
 -- A failed hypothesis refutes the chosen value only. The queue
 -- begins from the original literals each time.
@@ -319,6 +347,7 @@ private theorem Posted.next {u} (prior : Posted p t)
   · cases step; exact prior
   · split at step
     · cases step; exact prior
+    · contradiction
     · contradiction
     next k z found =>
       split at step
@@ -518,6 +547,21 @@ theorem determined {cache : Cache p} {prior : Nat → Bool} {t : DirectedBounds.
   return (exclude (prepare s) 1 3).1 &&
     !(exclude (prepare {s with literals := s.literals.insert 2 0}) 1 3).1
 
+-- A nonintegral inverse needs one paid visit. The negative exact
+-- quotient wakes the natural guard on the previously unknown input.
+-- With one symbolic port either orientation stays unresolved.
+#guard Id.run do
+  let trial (d n : Int) (limit work : Nat) :=
+    let s : Snapshot := ⟨3,2,limit,(∅ : Heap).insert 2 n,
+      #[.factor (.define ⟨.mul,1,0,2⟩ true),.factor (.domain 1)]⟩
+    refutes (prepare s) 0 d work
+  let s : Snapshot := ⟨3,1,8,∅,#[.factor (.define ⟨.mul,0,1,2⟩ true)]⟩
+  let p := prepare s
+  return trial (-2) 5 8 3 == (true,1) && trial (-2) 5 8 2 == (false,0) &&
+    trial (-2) 5 4 3 == (false,1) && !(trial 0 0 8 8).1 &&
+    (trial (-2) 6 8 5).1 && !(trial (-2) (-6) 8 5).1 &&
+    !(singular p 0 2 2 8).1 && !(singular p 2 5 0 8).1
+
 #print axioms excludeLines_ok
 #print axioms lines_budget
 #print axioms diagonal_budget
@@ -529,6 +573,7 @@ theorem determined {cache : Cache p} {prior : Nat → Bool} {t : DirectedBounds.
 #print axioms budget
 #print axioms derive_ok
 #print axioms visit_ok
+#print axioms run_exhausted
 #print axioms refutes_ok
 #print axioms refutes_budget
 #print axioms exclude_ok

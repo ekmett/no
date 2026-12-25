@@ -353,6 +353,27 @@ theorem impossible {requests} (normal : Normalized axes)
   let (.empty,_) := screen s (axes.insert 0 [⟨-2,-2⟩]) [(0,0)] 17 | return false
   return fresh[0]? == some [⟨-3,-3⟩,⟨-1,-1⟩,⟨1,1⟩]
 
+-- y=x², 2z=y²+3, w*(x+1)=z². At original rank 3, x=-1
+-- forces z=2, so the final product must equal both 0 and 4.
+-- Removing this one request leaves the untested even values in the
+-- axis. Testing every rank separately also exposes nonintegral z.
+#guard Id.run do
+  let s : Snapshot := ⟨11,7,4096,Std.HashMap.ofList [(5,3),(7,2),(9,1)],
+    #[.factor (.define ⟨.mul,0,0,1⟩ true),
+      .factor (.define ⟨.mul,1,1,4⟩ true),
+      .factor (.define ⟨.add,4,5,6⟩ true),
+      .factor (.define ⟨.mul,7,2,6⟩ false),
+      .factor (.define ⟨.add,0,9,8⟩ true),
+      .factor (.define ⟨.mul,3,8,10⟩ false),
+      .factor (.define ⟨.mul,2,2,10⟩ true)]⟩
+  let rs : Runs := [⟨-4,2⟩]
+  let axes : Table := Std.HashMap.ofList [(0,rs)]
+  let (.changed fresh,left) := screen s axes [(0,3)] 100 | return false
+  -- Spending the measured work exactly leaves no credit to publish.
+  let (.unresolved,0) := screen s axes [(0,3)] (100-left) | return false
+  return fresh[0]? == some [⟨-4,-2⟩,⟨0,2⟩] &&
+    (scan (prepare s) 0 rs (List.range 7) 200).1 == some [0,2,3,4,6]
+
 #print axioms sorted
 #print axioms requested
 #print axioms debit
