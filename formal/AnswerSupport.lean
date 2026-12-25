@@ -1,5 +1,5 @@
-import SignedSource
-import AffineView
+import SignedQuery
+import ScalarPropagation
 
 /- Enumerate the decoded scalar statement directly, without consulting
    a search path, a proposed answer or an arithmetic plan. -/
@@ -70,7 +70,7 @@ private theorem expand_ok {q a e b s} (ok : Statement q a)
 -- Compare the difference to zero. A single occurrence gives a bound,
 -- two give a translation or reflection when the comparison is equality.
 private inductive Fact where
-  | link (e : Equation)
+  | link (e : AffineView.Equation)
   | limit (i : Nat) (d : Domain)
 
 private def Fact.holds (w : Assignment) : Fact → Prop
@@ -222,13 +222,14 @@ private structure Column where
   view : View
   bounds : Domain
 
-private def column (es : List Fact) (f : Forest) (arg : Arg) : Column :=
+private def column (bound : ScalarBounds.Table) (f : Forest) (arg : Arg) : Column :=
   let v := f.view arg.origin
-  ⟨f.root arg.origin,v,(domain es arg).pull v⟩
+  ⟨f.root arg.origin,v,(ScalarBounds.atSlot bound arg.origin).pull v⟩
 
 private def layout (q : Query) :=
   let es := facts q
-  q.args.toList.map (column es (es.foldl (join q.args.size) start))
+  let bound := ScalarBounds.infer q (domain es)
+  q.args.toList.map (column bound (es.foldl (join q.args.size) start))
 
 private def restore (cs : List Column) (r : Assignment) :=
   cs.map fun c => c.view.eval (r c.root)
@@ -259,7 +260,7 @@ private theorem layout_ok {q a} (ok : Statement q a) :
     apply (Domain.transport ..).mpr
     dsimp [Function.comp,column]
     rw [value y.1 y.2 h]
-    exact allows ok h
+    exact ScalarBounds.infer_ok ok (allows ok) h
 
 private def roots (cs : List Column) :=
   (Std.HashSet.ofList (cs.map Column.root)).toList.mergeSort
@@ -751,17 +752,79 @@ private def argument (x : Int) := if x < 0 then s!"({x})" else toString x
 def render (q : Query) (xs : List Int) :=
   String.intercalate " " (q.name :: xs.map argument)
 
+-- The family telescope is exactly the visible prefix. Project before
+-- drawing, since the private suffix may have many completions.
+def display (d : Application) :=
+  List.replicate d.arity true ++ List.replicate (d.args.size - d.arity) false
+
+private theorem prefix_only (n m : Nat) (xs : List Int) :
+    select (List.replicate n true ++ List.replicate m false) xs = xs.take n := by
+  induction n generalizing xs with
+  | zero =>
+    simp only [List.replicate_zero,List.nil_append,List.take_zero]
+    induction m generalizing xs with
+    | zero => simp [select]
+    | succ i ih =>
+      cases xs with
+      | nil => simp [select]
+      | cons x xs => simpa [select,List.replicate_succ] using ih xs
+  | succ i ih =>
+    cases xs with
+    | nil => simp [select]
+    | cons x xs => simpa [select,List.replicate_succ] using ih xs
+
+theorem display_eq (d : Application) (row : List Int) :
+    select (display d) row = (d.shown row.toArray).toList := by
+  simp [display,prefix_only,Application.shown]
+
+def support (d : Application) (allow : Array Int → Bool := fun _ => true) :=
+  visible d.query (display d) allow
+
+theorem support_exact {source all d allow p} (read : Application.parse source all = some d)
+    (ok : support d allow = some p) :
+    (p.keys.filter p.accepts).Nodup ∧
+      ∀ key, key ∈ p.keys.filter p.accepts ↔
+        ∃ a : Array Int, d.Realizes a ∧ allow a = true ∧ (d.shown a).toList = key := by
+  obtain ⟨nd,mem⟩ := visible_exact ok
+  refine ⟨nd.filter _,fun key => ?_⟩
+  rw [mem]
+  simp only [display_eq,Application.realizes_iff read]
+  exact ⟨fun ⟨row,h⟩ => ⟨row.toArray,h⟩,fun ⟨a,h⟩ => ⟨a.toList,by simpa using h⟩⟩
+
+theorem support_witness {source all d allow p key row} (read : Application.parse source all = some d)
+    (ok : support d allow = some p) (hit : p.witness key = some row) :
+    d.Realizes row.toArray ∧ allow row.toArray = true ∧
+      key ++ (d.hidden row.toArray).toList = row := by
+  obtain ⟨stmt,extra,shown⟩ := witness_ok ok hit
+  refine ⟨(Application.realizes_iff read).mp stmt,extra,?_⟩
+  rw [← shown,display_eq,← Array.toList_append,d.rejoin,List.toList_toArray]
+
 def lines (source : String) : Option (List String) := do
-  let q ← parse source (allowAll := true)
-  let keys ← enumerate q
-  return keys.map (render q)
+  let d ← Application.parse source (allowAll := true)
+  let p ← support d
+  return (p.keys.filter p.accepts).map (render d.query)
 
 theorem output {source rows} (ok : lines source = some rows) :
-    ∃ q, parse source (allowAll := true) = some q ∧
-      ∀ line, line ∈ rows ↔ ∃ xs, Statement q xs.toArray ∧ render q xs = line := by
+    ∃ d p, Application.parse source (allowAll := true) = some d ∧
+      support d = some p ∧ (p.keys.filter p.accepts).Nodup ∧
+      rows = (p.keys.filter p.accepts).map (render d.query) ∧
+      ∀ line, line ∈ rows ↔
+        ∃ a : Array Int, d.Realizes a ∧ render d.query (d.shown a).toList = line := by
   simp [lines,Option.bind_eq_some_iff] at ok
-  obtain ⟨q,parsed,keys,found,rfl⟩ := ok
-  exact ⟨q,parsed,projected found (render q)⟩
+  obtain ⟨d,parsed,p,found,rfl⟩ := ok
+  obtain ⟨nd,mem⟩ := support_exact parsed found
+  refine ⟨d,p,parsed,found,nd,rfl,fun line => ?_⟩
+  rw [List.mem_map]
+  simp only [mem]
+  constructor
+  · rintro ⟨_,⟨a,h,_,rfl⟩,rendered⟩
+    exact ⟨a,h,rendered⟩
+  · rintro ⟨a,h,rendered⟩
+    exact ⟨_,⟨a,h,trivial,rfl⟩,rendered⟩
+
+#print axioms display_eq
+#print axioms support_exact
+#print axioms support_witness
 
 #print axioms perm_of_cover
 #print axioms Projection.key_eq

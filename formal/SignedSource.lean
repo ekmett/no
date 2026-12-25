@@ -19,6 +19,7 @@ inductive Expr where
   | arg (i : Nat)
   | lit (z : Int)
   | bin (op : Op) (l r : Expr)
+  deriving DecidableEq
 
 def Expr.eval (a : Array Int) : Expr → Int
   | .arg i => a[i]?.getD 0
@@ -110,8 +111,10 @@ instance (q : Query) (a : Array Int) : Decidable (Statement q a) := by
   unfold Statement Bindings
   infer_instance
 
+def integerDigits : Nat := 160
+
 def integer (s : String) : Option Int := do
-  guard (s.length ≤ 160)
+  guard (s.length ≤ integerDigits)
   let z ← s.toInt?
   guard (toString z == s)
   return z
@@ -157,32 +160,6 @@ private def atom (vars : List String) (nat : Array Bool) (xs : List String) :
     return (t,after)
   return (t,tail)
 
-private def args (nat : Array Bool) (xs : List String) : Option (Array Arg) := do
-  let mut result := #[]
-  let mut names : Std.HashMap String Nat := {}
-  let mut tail := xs
-  for n in nat do
-    let s :: more := tail | failure
-    tail := more
-    let i := result.size
-    if s == "_" then result := result.push ⟨n,none,i⟩
-    else if s.front.isUpper && identifier s then
-      let j := names[s]?.getD i
-      guard (nat[j]? == some n)
-      result := result.push ⟨n,none,j⟩
-      names := names.insert s j
-    else
-      let mut raw := s
-      if s == "(" then
-        let literal :: ")" :: rest := more | failure
-        raw := literal
-        tail := rest
-      let x ← integer raw
-      guard (x ≥ 0 ∨ (s == "(" && !n))
-      result := result.push ⟨n,some x,i⟩
-  guard (tail == ["."])
-  return result
-
 -- The body and family are shared by direct and computed queries.
 structure Declaration where
   name : String
@@ -218,10 +195,6 @@ def declaration (source : String) (allowAll : Bool := false) : Option Declaratio
   let rel :: tail := if allowAll && goal.head? == some "all" then goal.drop 1 else goal | failure
   guard (name == rel)
   return ⟨name,nat,atoms,tail⟩
-
-def parse (source : String) (allowAll : Bool := false) : Option Query := do
-  let d ← declaration source allowAll
-  return ⟨d.name,← args d.sorts d.fields,d.atoms⟩
 
 def Expr.Scoped (n : Nat) : Expr → Prop
   | .arg i => i < n
@@ -306,85 +279,6 @@ private theorem loop {α β : Type} {xs : List α} {init out : β}
       exact finish ▸ next
     | yield b => exact ih finish next
 
--- Origins are fixed points. The parser's name table refers only to
--- previously emitted unpinned arguments at their canonical coordinates.
-private def Origin (as : Array Arg) (i : Nat) (v : Option Int) : Prop :=
-  ∃ b, as[i]? = some b ∧ b.origin = i ∧ b.value = v
-
-private theorem Origin.push {as i v} (h : Origin as i v) (a : Arg) : Origin (as.push a) i v := by
-  obtain ⟨b,slot,key,pin⟩ := h
-  have inside := (Array.getElem?_eq_some_iff.mp slot).choose
-  exact ⟨b,by rw [Array.getElem?_push,if_neg (Nat.ne_of_lt inside),slot],key,pin⟩
-
-private theorem Origin.here (as : Array Arg) (n v) :
-    Origin (as.push ⟨n,v,as.size⟩) as.size v :=
-  ⟨_,Array.getElem?_push_eq,rfl,rfl⟩
-
-private structure Roots (as : Array Arg) (names : Std.HashMap String Nat) : Prop where
-  args : ∀ a ∈ as, Origin as a.origin a.value
-  names : ∀ (s : String) i, names[s]? = some i → Origin as i none
-
-private theorem Roots.push {as names} (h : Roots as names) {a : Arg}
-    (hit : Origin (as.push a) a.origin a.value) : Roots (as.push a) names := by
-  constructor
-  · intro b hb
-    rcases Array.mem_push.mp hb with old | rfl
-    · exact (h.args _ old).push _
-    · exact hit
-  · intro s i atName
-    exact (h.names s i atName).push _
-
-private theorem Roots.named {as names} (h : Roots as names) (s : String) (n : Bool) :
-    let j := names[s]?.getD as.size
-    Roots (as.push ⟨n,none,j⟩) (names.insert s j) := by
-  intro j
-  have hit : Origin (as.push ⟨n,none,j⟩) j none := by
-    unfold j
-    cases seen : names[s]? with
-    | none => exact Origin.here as n none
-    | some i => exact (h.names s i seen).push _
-  have next := h.push hit
-  refine ⟨next.args,?_⟩
-  intro t i seen
-  rw [Std.HashMap.getElem?_insert] at seen
-  split at seen
-  · exact Option.some.inj seen ▸ hit
-  · exact next.names t i seen
-
-private theorem args_scoped {nat xs as} (ok : args nat xs = some as) :
-    as.size = nat.size ∧ ∀ a ∈ as, Origin as a.origin a.value := by
-  unfold args at ok
-  obtain ⟨⟨names,result,tail⟩,run,finish⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp finish
-  obtain rfl : result = as := Option.some.inj eq
-  rw [← Array.forIn_toList] at run
-  suffices Roots result names ∧ result.size + 0 = nat.size from ⟨this.2,this.1.args⟩
-  apply loop run (fun k state =>
-    Roots state.snd.fst state.fst ∧ state.snd.fst.size + k = nat.size)
-  · exact ⟨⟨by simp,by simp⟩,by simp⟩
-  rintro n ⟨env,seen,rest⟩ k out ⟨valid,size⟩ step
-  dsimp only at valid size step
-  have push (a : Arg) : (seen.push a).size + k = nat.size := by simp; omega
-  cases rest with
-  | nil => contradiction
-  | cons s more =>
-    dsimp only at step
-    split at step
-    · simp at step
-      subst out
-      exact ⟨valid.push (Origin.here ..),push _⟩
-    · split at step
-      · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp step
-        simp at h
-        subst out
-        exact ⟨valid.named s n,push _⟩
-      · split at step
-        all_goals try split at step <;> try contradiction
-        all_goals
-          simp [Option.bind_eq_some_iff] at step
-          obtain ⟨_,_,_,rfl⟩ := step
-          exact ⟨valid.push (Origin.here ..),push _⟩
-
 theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll = some d) :
     ∀ t ∈ d.atoms, t.left.Scoped d.sorts.size ∧ t.right.Scoped d.sorts.size := by
   unfold declaration at ok
@@ -414,14 +308,6 @@ theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll
   split at h <;> simp at h <;> subst out <;>
     exact fun u mem => (Array.mem_push.mp mem).elim (valid u) (fun eq => eq.symm ▸ terms)
 
-theorem parse_scoped {source allowAll q} (ok : parse source allowAll = some q) : q.Scoped := by
-  obtain ⟨d,read,h⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨as,parsed,ok⟩ := Option.bind_eq_some_iff.mp h
-  obtain rfl := Option.some.inj ok
-  obtain ⟨size,roots⟩ := args_scoped parsed
-  exact ⟨roots,by simpa only [size] using declaration_scoped read⟩
-
 #print axioms declaration_scoped
-#print axioms parse_scoped
 
 end No.SignedText

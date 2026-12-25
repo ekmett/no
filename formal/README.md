@@ -1182,11 +1182,22 @@ elaborates the same declaration and query remains open.
 
 ### Enumerating bounded scalar answers
 
-`no-lean --answer-support SOURCE` uses the direct argument fragment for
-a single `%query` or `%query all`. It prints every satisfying tuple in source
-order, or `no_answer` for the empty set. For example, running it on
+`no-lean --answer-support SOURCE` reads one `%query` or `%query all`,
+including [computed arguments](#checking-a-signed-relation). It prints
+each satisfying displayed tuple once in argument order, or `no_answer`
+for the empty set. For example, running it on
 [pythagoras.no](../examples/pythagoras.no) gives `triple 7 24 25` and
 `triple 15 20 25`. No search trace or arithmetic plan is an input.
+
+The natural query below has ten ordered input pairs.
+It prints four lines, one for each of `p 0`, `p 1`, `p 2` and `p 3`.
+The checker can recover a private pair for replay with `%inputs` from
+each key. The command prints only the keys.
+
+```no
+p : nat -> type = z => lt z 4.
+%query all p (X+Y).
+```
 
 Repeated query variables share a coordinate. Literal arguments are
 fixed before extracting bounds. The enumerator flattens additions
@@ -1202,17 +1213,36 @@ bound. Intersecting them leaves one axis with three values. All original
 arguments are restored before checking the full statement, including
 cycles, disequalities and nonlinear constraints.
 
-Each class needs finite endpoints after transport. For example, a cycle
-can force a value without supplying an interval, in which case enumeration
-can still fail. The budget is 65,536 cells, counting the original arity
-times the product of class widths. Each width counts at least one so that
-an empty class cannot mask an excessive independent class. Integer
-arithmetic is exact throughout.
+If some endpoints are missing, [interval propagation](ScalarPropagation.lean)
+visits the comparisons in both directions before affine transport.
+[Forward and inverse bounds](ScalarBounds.lean) handle sums, differences
+and products. A square below ten bounds its input between −3 and 3.
+A bounded integral product bounds each factor when the other cannot
+be zero. An explicit `ne x 0` can establish this even if the interval for
+`x` spans both signs. With no such constraint `X * 0` can have infinitely
+many preimages of a single value.
+
+Each class, including every hidden input, needs finite endpoints after
+transport. Two passes may miss a bound. To limit growth under repeated
+squaring, the analysis forgets derived expression endpoints of magnitude
+at least `10^320`, the product scale of two maximum-length literals.
+The final statement check uses exact integers. The budget is 65,536 cells
+counting the complete tuple length times the product of class widths.
+Each width counts at least one so that an empty class cannot mask an
+excessive independent class. Missing bounds and excess work cause the
+command to reject the source.
 
 [AnswerSupport.lean](AnswerSupport.lean) proves that on success, each
 tuple occurs exactly once if it satisfies `SignedText.Statement` and
-never otherwise. Projecting away private coordinates keeps a key exactly
-when it has some completion. [Tests](../tests/answer_support.py) replay
+never otherwise. `support_exact` proves the projected keys are distinct
+and a key survives exactly when it has a completion. `support_witness`
+recovers the full row by appending the chosen inputs to the displayed key.
+For signed plans, [support_iff and support_record](SignedSupport.lean)
+apply the width test inside the search for a completion. At a wider
+width additional keys may appear before earlier answers. `support_wider`
+proves that filtering the wider stream by the original acceptance test
+recovers exactly the earlier order for the same shuffle choices.
+[Tests](../tests/answer_support.py) replay
 the resulting judgments with `no-check` and compare the projected set
 with weighted [answer draws](../RELATIONS.md#drawing-distinct-scalar-answers).
 In one example 42 completions give 14 keys. The proof concerns the

@@ -205,6 +205,8 @@ roots = [
   "SignedText",
   "SignedGraph",
   "SignedSupport",
+  "ScalarBounds",
+  "ScalarPropagation",
   "AnswerSupport",
   "AnswerOrder",
   "AnswerShuffle",

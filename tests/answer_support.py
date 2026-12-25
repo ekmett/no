@@ -22,15 +22,26 @@ def run(*args, reject=False):
 with tempfile.TemporaryDirectory() as tmp:
     src, draws, proof = (Path(tmp) / name for name in ("source.no", "draws.no", "cert"))
 
-    def compare(source):
+    def compare(source, witnesses=None):
         draws.write_text(source.read_text().replace("%query ", "%query all "))
         keys = run(lean, "--answer-support", draws)
         assert sorted(run(no, "--draw-answers", draws)) == sorted(keys)
-        for key in keys:
-            if key != "no_answer":
-                proof.write_text(f"%check decide : ({key}).\n")
+        if witnesses is None:
+            witnesses = {key: [()] for key in keys if key != "no_answer"}
+        else:
+            assert sorted(keys) == sorted(witnesses)
+            expected = [key for key, rows in witnesses.items() for _ in rows]
+            assert sorted(run(no, draws)) == sorted(expected)
+        for key, rows in witnesses.items():
+            for row in rows:
+                inputs = "%inputs " + " ".join(map(str, row)) + "." if row else ""
+                proof.write_text(f"%check decide : ({key}).\n{inputs}")
                 run(check, "--verify-proof", proof, source)
         return keys
+
+    def record(bits, row, reject=False):
+        proof.write_text("$values " + " ".join(map(str, row)) + "\n")
+        run(lean, "--signed-values", str(bits), src, proof, reject=reject)
 
     assert len(compare(triangle)) == 2
     assert run(lean, "--answer-support", triangle) == run(lean, "--answer-support", draws)
@@ -41,6 +52,54 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(compare(src)) == [f"p {base}", f"p {base+1}"]
     src.write_text("p : int -> type = x => lt 1 x & lt x 2. %query p _.")
     assert compare(src) == ["no_answer"]
+
+    # Four displayed sums have ten ordered completions.
+    src.write_text("p : nat -> type = z => lt z 4. %query p (X+Y).")
+    compare(src, {f"p {z}": [(x, z-x) for x in range(z+1)] for z in range(4)})
+    assert run(lean, "--answer-support", src) == run(lean, "--answer-support", draws)
+    src.write_text("p : nat -> type = z => not (ne z 0). %query p (X+1).")
+    assert compare(src) == ["no_answer"]
+
+    # Both square roots give the same key. Only one fits at eight bits
+    # because 126 - (-2) reaches 128 before cancellation.
+    src.write_text("p : int -> int -> type = x y => not (ne x 4) & not (ne y 0). "
+                   "%query p (int_mul X X) (sub (sub 126 X) (sub 126 X)).")
+    compare(src, {"p 4 0": [(-2,), (2,)]})
+    for bits in (8, 16):
+        record(bits, (4, 0, 2))
+        record(bits, (4, 0, -2), reject=bits == 8)
+    record(16, (4, 0), reject=True)
+
+    # An excluded interior zero bounds the other factor even when the
+    # interval crosses zero. With zero allowed, p 0 0 has infinitely many witnesses.
+    factors = ("p : int -> int -> type = a z => lt -4 a & lt a 4 & ne a 0 & "
+               "lt -5 z & lt z 6. %query p X (int_mul X Y).")
+    src.write_text(factors)
+    show = {n: f"({n})" if n < 0 else str(n) for n in range(-4, 6)}
+    compare(src, {f"p {show[x]} {show[z]}": [(x, z // x)]
+                  for x in range(-3, 4) if x for z in show if z % x == 0})
+    src.write_text(factors.replace("ne a 0 & ", ""))
+    run(lean, "--answer-support", src, reject=True)
+
+    # A shared result has one input, even across different LF sorts.
+    src.write_text("p : nat -> int -> type = a b => lt a 4 & not (ne a b). "
+                   "%query p (X+1) (add X 1).")
+    compare(src, {f"p {z} {z}": [(z-1,)] for z in range(1, 4)})
+    # A occurs first in the query but enters arithmetic after Y and Z.
+    src.write_text("p : nat -> int -> int -> int -> type = a b c d => "
+                   "not (ne a 2) & not (ne b 1) & not (ne c -3) & not (ne d 2). "
+                   "%query p A (int_add Y 1) (sub Z A) (int_add (of_nat A) Y).")
+    compare(src, {"p 2 1 (-3) 2": [(2, 0, -1)]})
+    record(8, (2, 1, -3, 2, 2, 0, -1))
+    record(8, (2, 1, -3, 2, 0, -1, 2), reject=True)
+
+    # A single displayed tuple can still have unbounded or excessive
+    # hidden support. Neither case justifies reporting an empty set.
+    for expression in ("int_mul X 0", "int_add X Y"):
+        src.write_text(f"p : int -> type = z => not (ne z 0). %query p ({expression}).")
+        run(lean, "--answer-support", src, reject=True)
+    src.write_text("p : nat -> type = z => not (ne z 65536). %query p (X+Y).")
+    run(lean, "--answer-support", src, reject=True)
 
     # The transparent version exposes t, the opaque one hides it. Multiple
     # t values project to one key. An extra rule duplicates one such key.

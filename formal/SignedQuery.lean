@@ -206,8 +206,8 @@ private def layout (d : Declaration) (fields : Array Calc) (count : Nat) :
   guard result.ready
   return result
 
-def parse (source : String) : Option Application := do
-  let d ← declaration source
+def parse (source : String) (allowAll : Bool := false) : Option Application := do
+  let d ← declaration source allowAll
   let (fields,n) ← Calc.fields d
   layout d fields n
 
@@ -223,8 +223,8 @@ theorem wellScoped {d : Application} (ok : d.ready = true) : d.query.Scoped := b
 
 -- The graph comparison uses the original fields, before preimage
 -- variables are relocated into the suffix of the record.
-theorem parsed {source d} (ok : parse source = some d) :
-    declaration source = some d.family ∧ d.ready = true ∧
+theorem parsed {source allowAll d} (ok : parse source allowAll = some d) :
+    declaration source allowAll = some d.family ∧ d.ready = true ∧
     ∃ xs count, Calc.fields d.family = some (xs,count) ∧
       d.rows = queryRows d.family.name count xs ∧ d.casts = xs.map Calc.cast := by
   simp [parse,Option.bind_eq_some_iff] at ok
@@ -237,8 +237,8 @@ theorem parsed {source d} (ok : parse source = some d) :
   cases eq
   exact ⟨read,by simpa [guard] using guarded,fields,count,initial,rfl,rfl⟩
 
-theorem legal {source d} (ok : parse source = some d) :
-    declaration source = some d.family ∧ d.ready = true :=
+theorem legal {source allowAll d} (ok : parse source allowAll = some d) :
+    declaration source allowAll = some d.family ∧ d.ready = true :=
   ⟨(parsed ok).1,(parsed ok).2.1⟩
 
 private theorem nonnegative {d : Application} {a : Array Int} (ok : Statement d.query a)
@@ -304,7 +304,7 @@ private theorem prefix_eval (a : Array Int) {n e} (ok : Expr.Scoped n e) :
   | lit => rfl
   | bin _ _ _ l r => rw [Expr.eval,Expr.eval,l ok.1,r ok.2]
 
-theorem visible {source d a} (read : parse source = some d) (stmt : Statement d.query a) :
+theorem visible {source allowAll d a} (read : parse source allowAll = some d) (stmt : Statement d.query a) :
     d.arity = (d.shown a).size ∧ ∀ t ∈ d.family.atoms, Atom.holds (d.shown a) t := by
   obtain ⟨decl,ready⟩ := legal read
   simp only [Application.ready,Bool.and_eq_true,decide_eq_true_eq] at ready
@@ -326,7 +326,7 @@ def Realizes (d : Application) (a : Array Int) :=
   ∀ e ∈ d.equations, ∃ value n, (d.shown a)[e.output]? = some value ∧
     e.expr.run (d.native a) a = some (value,n) ∧ (e.natural = true → n = true)
 
-theorem realizes_iff {source d a} (read : parse source = some d) :
+theorem realizes_iff {source allowAll d a} (read : parse source allowAll = some d) :
     Statement d.query a ↔ d.Realizes a := by
   obtain ⟨decl,ready⟩ := legal read
   constructor
@@ -369,4 +369,15 @@ theorem rejoin (d : Application) (a : Array Int) : d.shown a ++ d.hidden a = a :
 #print axioms computed
 #print axioms visible
 end Application
+
+-- Consumers of the unprojected integer statement use the same argument
+-- reader as the signed plan and the bounded census.
+def parse (source : String) (allowAll : Bool := false) : Option Query :=
+  (Application.parse source allowAll).map Application.query
+
+theorem parse_scoped {source allowAll q} (ok : parse source allowAll = some q) : q.Scoped := by
+  obtain ⟨d,read,rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact Application.wellScoped (Application.legal read).2
+
+#print axioms parse_scoped
 end No.SignedText
