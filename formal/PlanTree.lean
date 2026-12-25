@@ -107,6 +107,7 @@ private def rows {α β : Type} {s : Scope} {Good : α → UseCount.Pair → Pro
 private structure Inventory where
   labels : List Label
   levels : List Nat
+  reserved : List Nat
   types : List Ty
   zero : List Nat
   limit : List Nat
@@ -114,7 +115,23 @@ private structure Inventory where
   fixed : Array (List (Ty × Nat))
   generic : List (Ty × Nat)
 
-private def inventory (s : Scope) : Inventory := Id.run do
+-- The original scope is still required for lexical readback. Remove a
+-- chosen level from the available resources, including under binders,
+-- so a sibling can still look for a computed operand of the same type.
+private def Inventory.reserve (inv : Inventory) (slots : List Nat) : Inventory :=
+  if slots.isEmpty then inv else
+    let used := counts inv.labels (slots.map Label.index)
+    { inv with
+      levels := inv.levels.filter fun l => !slots.contains l
+      reserved := slots ++ inv.reserved
+      limit := List.zipWith (·-·) inv.limit used }
+
+private def Inventory.localClass (inv : Inventory) (a : Ty) : Option Nat := do
+  let first ← inv.types.idxOf? a
+  guard (inv.reserved.isEmpty || (inv.types.zip inv.limit).any fun (b,n) => a == b && n > 0)
+  return first
+
+private def inventory (s : Scope) (reserved : List Nat := []) : Inventory := Id.run do
   let labels := s.supply.eraseDups
   let types := labels.map Label.ty
   let levels := s.liveLevels
@@ -129,7 +146,9 @@ private def inventory (s : Scope) : Inventory := Id.run do
     | .allTy .. | .pi .. =>
       if Pattern.leaf a then generic := (a,i)::generic
     | _ => continue
-  return ⟨labels,levels,types,counts labels [],counts labels s.supply,globals,fixed,generic⟩
+  let inv : Inventory :=
+    ⟨labels,levels,[],types,counts labels [],counts labels s.supply,globals,fixed,generic⟩
+  return inv.reserve reserved
 
 private def within (xs ys : List Nat) :=
   (List.zipWith (fun x y => decide (x ≤ y)) xs ys).all id
@@ -212,7 +231,7 @@ private def reorder (head : Heads) (ds : List Ty) : Work Orders := do
   let mut orders := {}
   for f in head.terms do
     spend
-    let id := owner f
+    let id := f.id
     let declared := Exchange.move (head.orders.getD id []) head.inputs
     if ds != declared then
       let some order := Exchange.align ds declared | failure
@@ -232,7 +251,7 @@ private def schedule {s : Scope} (inv : Inventory) (xs : List (Child s)) (full :
   return some ⟨xs.map Child.domain,xs.map Child.height,← arguments inv inv.zero inv.limit xs⟩
 
 private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List Heads)
-    (solve : Bool → ∀ a, Work (Offers s a × Nat)) (full : Bool) : Work (Offers s goal × Nat) := do
+    (solve : Inventory → Bool → ∀ a, Work (Offers s a × Nat)) (full : Bool) : Work (Offers s goal × Nat) := do
   -- Split the natural class only at levels that a selected head
   -- actually mentions. A declaration outside this search has no effect.
   let requested := heads.foldl
@@ -245,11 +264,11 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
     -- Reserve their singleton classes before distributing the rest.
     let used := counts inv.labels (head.levels.map Label.index)
     unless within used inv.limit do continue
-    let residual := { inv with limit := List.zipWith (·-·) inv.limit used }
+    let residual := inv.reserve head.levels
     let mut children : List (Child s) := []
     for a in head.inputs do
       if ready : Ready s a then
-        let (xs,h) ← solve (full && head.levels.isEmpty && head.inputs.length == 1) a
+        let (xs,h) ← solve residual (full && head.inputs.length == 1) a
         let lo := xs.keys.foldl (List.zipWith min) inv.limit
         let hi := xs.keys.foldl (List.zipWith max) inv.zero
         children := ⟨a,ready,xs,h,lo,hi⟩::children
@@ -257,14 +276,11 @@ private def applications {s : Scope} (inv : Inventory) (goal : Ty) (heads : List
     if children.any (·.offers.isEmpty) then continue
     let some group ← schedule residual children.reverse full | continue
     let orders ← reorder head group.domains
-    let h : Heads := ⟨head.levels,group.domains,head.terms.reverse,orders,head.height⟩
+    let h : Heads := ⟨head.levels,group.domains,head.terms.reverse,orders⟩
     if ok : accepted s goal h then
-      -- A deep child moved earlier increases the height of the spine.
-      let extent := fun xs : List Nat => xs.foldl (fun z x => max z x + 1) h.height
-      if h.orders.size < h.terms.length then
-        height := max height (extent group.heights)
-      for (_,order) in h.orders do
-        height := max height (extent (Exchange.move order group.heights))
+      for term in h.terms do
+        let hs := Exchange.move (h.orders.getD term.id []) group.heights
+        height := max height (term.height hs)
       guard (height ≤ 256)
       for (profile,r) in group.rows.toList do
         table ← insert table (List.zipWith (·+·) used profile) (invoke ok r)
@@ -280,8 +296,8 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
   | 0,_,_,_,_,_ => failure
   | depth+1,s,inv,path,full,goal => do
     spend (dimensions goal).1
-    let child := solve depth s inv (goal::path)
-    if let some j := inv.types.idxOf? goal then
+    let child := fun available => solve depth s available (goal::path)
+    if let some j := inv.localClass goal then
       -- A direct input can compete with a fully specialized head.
       -- The latter may already have consumed dependent indices.
       let mut table : Offers s goal := {}
@@ -296,14 +312,14 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
       for a in inv.labels do
         if eq : a.ty = goal then
           let reads := counts inv.labels [a]
-          if !full || reads == inv.limit then
+          if within reads inv.limit && (!full || reads == inv.limit) then
             table := table.insert reads (eq ▸ direct s a)
       return (table,height)
     guard (!path.contains goal)
     match goal with
     | .arr .one a b =>
       guard (s.locals.length < 256)
-      let (bodies,h) ← solve depth (s.obj a) (inventory (s.obj a)) (goal::path) full b
+      let (bodies,h) ← solve depth (s.obj a) (inventory (s.obj a) inv.reserved) (goal::path) full b
       guard (h < 256)
       let mut table : Offers s (.arr .one a b) := {}
       for t in bodies.values do
@@ -317,7 +333,7 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
       return (table,h+1)
     | .pi .one b =>
       guard (s.locals.length < 256)
-      let (bodies,h) ← solve depth (s.underIndex .one) (inventory (s.underIndex .one))
+      let (bodies,h) ← solve depth (s.underIndex .one) (inventory (s.underIndex .one) inv.reserved)
         ((goal::path).map weaken) full b
       guard (h < 256)
       let mut table : Offers s (.pi .one b) := {}
@@ -332,8 +348,8 @@ private def solve : Nat → (s : Scope) → Inventory → List Ty → Bool →
         else failure
       return (table,h+1)
     | .both a b =>
-      let (l,hl) ← child full a
-      let (r,hr) ← child full b
+      let (l,hl) ← child inv full a
+      let (r,hr) ← child inv full b
       let h := max hl hr
       guard (h < 256)
       let mut table : Offers s (.both a b) := {}

@@ -467,10 +467,10 @@ multiplicity, including grades within those types. A declaration that
 needs an unavailable input cannot contribute a filling. Cycles and
 unresolved parameters can prevent a plan.
 
-A head can start with [dependent linear naturals](#dependent-natural-arguments)
-after its erased parameters. Any natural premise in the remaining
-exchangeable part must be independent. Dropping its index binder and
-weakening back must recover every later premise and the result.
+A declaration can interleave [dependent linear naturals](#dependent-natural-arguments),
+ordinary inputs and erased arguments. A natural premise can move with
+the ordinary inputs only if dropping its index binder and weakening
+back recovers every later premise and the result.
 The whole mixed plan shares a work budget of 16,384. If matching
 fixes a parameter at `3`, a graph supplying `add 1 2` can pass LF
 conversion but falls outside this plan.
@@ -668,10 +668,28 @@ total usage but breaks the dependency. A separate label for the
 selected binder prevents this swap. Other natural inputs can still
 share a permutation.
 
-A declaration can have several consecutive dependent natural
-binders immediately after its erased parameters. A literal fixed by
-the result takes no linear address. An undetermined index ranges
-over linear variables in scope. The planner does not guess literals
+The declaration order can differ even when two heads use exactly the
+same inputs.
+
+```no
+a : type.
+p : nat -> type.
+q : nat -> type.
+f : a -o (pi (1 n : nat). p n -o q n).
+g : pi (1 n : nat). p n -o a -o q n.
+%synth use : pi (1 i : nat) (1 u : a) (1 x : p i). q i.
+```
+
+The openings for `i u x => f u i x` and `i u x => g i x u` share
+the operand and address plans. The [telescope](formal/PlanTelescope.lean)
+records where to apply `i` in each declaration. Only the ordinary
+operands `u` and `x` change places in the shared list. The live input
+`i` is reserved even when an earlier argument also needs a natural.
+An earlier ordinary argument can still use a computation that produces
+a natural from other inputs.
+
+A literal fixed by the result takes no linear address. An
+undetermined index ranges over linear variables in scope. The planner does not guess literals
 from later premises or invert arithmetic. Both specialization and any
 retry to distinguish newly requested indices spend the same planning
 budget. A failed plan leaves the question of inhabitation open.

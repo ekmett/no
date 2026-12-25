@@ -112,6 +112,7 @@ roots = [
   "PermutationTape",
   "ChoiceTape",
   "Relative",
+  "PlanTelescope",
   "Pattern",
   "PlanScope",
   "PlanCounts",

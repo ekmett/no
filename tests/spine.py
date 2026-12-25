@@ -741,6 +741,55 @@ with tempfile.TemporaryDirectory() as tmp:
              f"%synth use : pi (1 j : nat). {tail}q j.")
     assert boundary(f"j {inputs} => f j {reverse}")[3:] == plain[1:]
 
+    # Ordinary arguments can precede the dependent one. The selected
+    # declaration restores its own order without another permutation.
+    ordered = (families + "a : type. f : a -o (pi (1 n : nat). p n -o q n). "
+               "g : pi (1 n : nat). p n -o a -o q n. ")
+    plan_for(ordered + "%synth use : pi (1 i : nat) (1 u : a) (1 x : p i). q i.")
+    graph, first, _ = prove("telescope", "i u x => f u i x")
+    other = boundary("i u x => g i x u")
+    first = first.read_text().split()
+    assert first[:3] != other[:3] and first[3:] == other[3:]
+    reject_graph(swap_arguments(graph, 0, 1))
+    plan_for(ordered + "%synth use : a -o p 3 -o q 3.")
+    encode("u x => f u 3 x")
+
+    # Two live indices with an independent natural between them.
+    # Changing just the second live argument keeps the natural count
+    # but invalidates its uses in the final premise and result.
+    plan_for("p : nat -> type. q : nat -> nat -> type. "
+             "f : pi (1 i : nat). p i -o nat -o (pi (1 j : nat). p j -o q i j). "
+             "%synth use : pi (1 n : nat) (0 z : nat) (1 x : p n) "
+             "(1 m : nat) (1 y : p m) (1 k : nat). q n m.")
+    graph, _ = encode("n z x m y k => f n x k m y")
+    reject_graph(swap_arguments(graph, 2, 3))
+
+    # Type substitution creates a new independent nat binder. It
+    # must not displace the later source slots for i and j.
+    mixed_order = ("a : type. b : type. p : nat -> type. out : type -> nat -> nat -> type. "
+                   "make : b -o nat. f : a -o (pi (0 t : type). t -o "
+                   "(pi (0 i : nat). p i -o (pi (1 j : nat). p j -o out t i j))). ")
+    plan_for(mixed_order + "%synth use : pi (1 n m : nat) (0 i : nat) "
+             "(1 u : a) (1 x : p i) (1 y : p m). out nat i m.")
+    graph, _ = encode("n m i u x y => f u nat n i x m y")
+    reject_graph(swap_arguments(graph, 2, 5))
+
+    # The sole index m is reserved for the later dependent argument.
+    # The earlier natural must come from make, even though both
+    # operands have type nat. An alternative erased expression may
+    # convert to 3 but is absent from the selected telescope.
+    plan_for(mixed_order + "%synth use : pi (1 m : nat) (1 u : a) (1 v : b) "
+             "(1 x : p 3) (1 y : p m). out nat 3 m.")
+    encode("m u v x y => f u nat (make v) 3 x m y")
+    compile_term("m u v x y => f u nat (make v) (add 1 2) x m y")
+    run(lean, "--spine-values", dag, source, reject=True)
+
+    # A reservation also crosses a lambda in a different operand.
+    plan_for(families + "a : type. make : a -o nat. "
+             "f : (a -o nat) -o (pi (1 n : nat). p n -o q n). "
+             "%synth use : pi (1 i : nat) (1 x : p i). q i.")
+    encode("i x => f (a => make a) i x")
+
     # A closed constant does not discharge the linear input.
     identity = families + "f : p 3. %synth use : pi (1 x : p 3). p 3."
     source.write_text(identity.replace("1 x", "w x"))

@@ -1,0 +1,147 @@
+import IndexEvents
+
+/- Follow one declaration in binder order. Ordinary operands may move
+   between shared premise trees. Specializations stay at their original
+   positions, including between two ordinary operands. -/
+namespace No.Pattern
+open Index
+
+abbrev Arg := Ty × Proof
+
+inductive Step where
+  | input (a : Ty)
+  | live (body : Ty) (x : Ix) (level : Option Nat)
+  | erased (body : Ty) (x : Ix)
+  | typeArg (body a : Ty)
+
+namespace Telescope
+
+def inputs : List Step → List Ty
+  | [] => []
+  | .input a :: ts => a :: inputs ts
+  | _ :: ts => inputs ts
+
+def levels : List Step → List Nat
+  | [] => []
+  | .live _ _ (some l) :: ts => l :: levels ts
+  | _ :: ts => levels ts
+
+def required (goal : Ty) : List Step → Ty
+  | [] => goal
+  | .input a :: ts => arrow .one a (required goal ts)
+  | .live b _ _ :: _ => .pi .one b
+  | .erased b _ :: _ => .pi .zero b
+  | .typeArg b _ :: _ => .allTy b
+
+def push (tail : Ty) (e : Proof) : Arg → Proof
+  | (.base .nat,.natural x) => .atNat .one (weaken tail) e x
+  | (a,x) => .app .one a e x
+
+def applyArgs (goal : Ty) : List Step → List Arg → Proof → Proof
+  | [], _, e => e
+  | .input _ :: _, [], e => e
+  | .input _ :: ts, x :: xs, e => applyArgs goal ts xs (push (required goal ts) e x)
+  | .live b x _ :: ts, xs, e => applyArgs goal ts xs (.atNat .one b e x)
+  | .erased b x :: ts, xs, e => applyArgs goal ts xs (.atNat .zero b e x)
+  | .typeArg b a :: ts, xs, e => applyArgs goal ts xs (.atTy b a e)
+
+-- A direct natural operand also uses atNat. Its codomain is an exact
+-- weakening, so it contributes nothing to the dependent head tag.
+private def record (b : Ty) (x : Ix) (acc : List Ix) :=
+  if (IndexEvents.strengthen? b).isSome then acc else x :: acc
+
+def stamp : Proof → Nat × List Ix
+  | .app _ _ f _ | .atTy _ _ f | .atNat .zero _ f _ => stamp f
+  | .atNat .one b f x =>
+    let k := stamp f
+    (k.1,record b x k.2)
+  | .localVar id => (id,[])
+  | _ => (0,[])
+
+private def marks : List Step → List Ix → List Ix
+  | [], acc => acc
+  | .live b x _ :: ts, acc => marks ts (record b x acc)
+  | _ :: ts, acc => marks ts acc
+
+def tag (id : Nat) (ts : List Step) := (id, marks ts [])
+
+@[simp] theorem tag_id (id : Nat) (ts : List Step) : (tag id ts).1 = id := rfl
+
+-- Reading the applications outside in visits the instructions in
+-- reverse. Only ordinary operands return to the shared premise list.
+private def strip : Step → Proof × List Arg → Option (Proof × List Arg)
+  | .input _, (.app .one a f x, xs) => some (f,(a,x) :: xs)
+  | .input _, (.atNat .one _ f x, xs) => some (f,(.base .nat,.natural x) :: xs)
+  | .live b x _, (.atNat .one c f y, xs)
+  | .erased b x, (.atNat .zero c f y, xs) =>
+    if b = c ∧ x = y then some (f,xs) else none
+  | .typeArg b a, (.atTy c d f, xs) =>
+    if b = c ∧ a = d then some (f,xs) else none
+  | _,_ => none
+
+def peel (ts : List Step) (e : Proof) : Option (Proof × List Arg) :=
+  ts.foldrM strip (e,[])
+
+private theorem peel_cons (t : Step) (ts : List Step) (e : Proof) :
+    peel (t :: ts) e = (peel ts e).bind (strip t) := by
+  simp [peel,List.foldrM_cons]
+
+private theorem strip_push (a tail : Ty) (e : Proof) (x : Arg) (xs : List Arg) :
+    strip (.input a) (push tail e x,xs) = some (e,x :: xs) := by
+  unfold push
+  split <;> rfl
+
+theorem peel_apply {goal : Ty} {ts : List Step} {args : List Arg} {e : Proof}
+    (ok : args.length = (inputs ts).length) :
+    peel ts (applyArgs goal ts args e) = some (e,args) := by
+  induction ts generalizing args e with
+  | nil =>
+    simp [inputs] at ok
+    subst args
+    rfl
+  | cons t ts ih =>
+    cases t with
+    | input a =>
+      cases args with
+      | nil => simp [inputs] at ok
+      | cons x xs =>
+        simp only [inputs,List.length_cons,Nat.succ.injEq] at ok
+        rw [peel_cons,applyArgs,ih ok,Option.bind_some,strip_push]
+    | live | erased | typeArg =>
+      simp only [inputs] at ok
+      rw [peel_cons,applyArgs,ih ok]
+      simp [strip]
+
+private theorem stamp_push (tail : Ty) (e : Proof) (x : Arg) :
+    stamp (push tail e x) = stamp e := by
+  unfold push
+  split <;> simp [stamp,record,IndexEvents.strengthen?,inst_weaken]
+
+private theorem apply_marks {goal : Ty} {ts : List Step} {args : List Arg} (e : Proof)
+    (ok : args.length = (inputs ts).length) :
+    stamp (applyArgs goal ts args e) = ((stamp e).1, marks ts (stamp e).2) := by
+  induction ts generalizing args e with
+  | nil => rfl
+  | cons t ts ih =>
+    cases t with
+    | input a =>
+      cases args with
+      | nil => simp [inputs] at ok
+      | cons x xs =>
+        simp only [inputs,List.length_cons,Nat.succ.injEq] at ok
+        rw [applyArgs,ih _ ok,stamp_push]
+        rfl
+    | live | erased | typeArg =>
+      simp only [inputs] at ok
+      rw [applyArgs,ih _ ok]
+      rfl
+
+theorem apply_stamp {goal : Ty} {ts : List Step} {args : List Arg} {id : Nat}
+    (ok : args.length = (inputs ts).length) :
+    stamp (applyArgs goal ts args (.localVar id)) = tag id ts :=
+  apply_marks _ ok
+
+#print axioms peel_apply
+#print axioms apply_stamp
+end Telescope
+end No.Pattern

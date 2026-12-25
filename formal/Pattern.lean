@@ -1,4 +1,4 @@
-import IndexEvents
+import PlanTelescope
 import Relative
 import PlanScope
 
@@ -153,11 +153,6 @@ end Exchange
 -- Each key names a lexical declaration, including its local offset.
 abbrev Orders := Std.HashMap Nat (List Nat)
 
-def owner : Proof → Nat
-  | .localVar i => i
-  | .atTy _ _ f | .atNat _ _ f _ | .atMotive _ _ f | .app _ _ f _ => owner f
-  | _ => 0
-
 -- In the body, group the leaves at the binder's type first. One of
 -- these becomes local address zero. The other leaves refer to captures.
 structure Binding where
@@ -294,45 +289,48 @@ mutual
   termination_by structural xs
 end
 
--- One decomposition before and after specialization. A directly written
--- nat and a type parameter instantiated at nat both introduce an index
--- binder. It is a movable premise only if the entire codomain is a
--- weakening, including any later premises referring to outer indices.
-private def spine : Ty → Option (List Ty × Ty)
-  | .arr .one a b => do
-    let (ds,r) ← spine b
-    return (a::ds,r)
+-- Count from the result back to the head. In particular, an ordinary
+-- natural binder shifts the result's de Bruijn indices even though
+-- that binder itself is absent from the result.
+private inductive Site where
+  | input
+  | live (slot : Nat)
+  | erased (slot : Nat)
+  | typeArg (slot : Nat)
+
+private structure Scheme where
+  result : Ty
+  sites : List Site := []
+  indices : Nat := 0
+  types : Nat := 0
+
+private def parameters : Ty → Option Scheme
+  | .arr .one _ b => do
+    let t ← parameters b
+    return { t with sites := .input :: t.sites }
   | .pi .one b => do
-    let (ds,r) ← spine b
-    return (.base .nat :: (← ds.mapM IndexEvents.strengthen?),← IndexEvents.strengthen? r)
-  | a@(.base _) | a@(.family ..) => some ([],a)
+    let t ← parameters b
+    let site := if (IndexEvents.strengthen? b).isSome then .input else .live t.indices
+    return { t with sites := site :: t.sites, indices := t.indices+1 }
+  | .pi .zero b => do
+    let t ← parameters b
+    return { t with sites := .erased t.indices :: t.sites, indices := t.indices+1 }
+  | .allTy b => do
+    let t ← parameters b
+    return { t with sites := .typeArg t.types :: t.sites, types := t.types+1 }
+  | a@(.base _) | a@(.family ..) => some { result := a }
   | _ => none
 
--- The dependent live prefix is specialized before any argument
--- exchange. Its slots come first in the result's de Bruijn context.
-private def separate : Ty → Nat → Option (Nat × List Ty × Ty)
-  | .pi .one b,k => do
-    if (IndexEvents.strengthen? b).isNone then separate b (k+1)
-    else
-      let (ds,pat) ← spine (.pi .one b)
-      return (k,ds,pat)
-  | a,k => do
-    let (ds,pat) ← spine a
-    return (k,ds,pat)
+private def Scheme.leaf (t : Scheme) := t.sites.all fun | .input => false | _ => true
 
-private def parameters : Ty → Nat → Nat → Option (Nat × List Ty × Ty × Answers)
-  | .allTy b,n,t => parameters b n (t+1)
-  | .pi .zero b,n,t => parameters b (n+1) t
-  | a,n,t => do
-    let (k,ds,pat) ← separate a 0
-    return (k,ds,pat,⟨Array.replicate (k+n) none,Array.replicate t none⟩)
+def leaf (a : Ty) := (parameters a).any Scheme.leaf
 
--- A head is a leaf if specialization alone consumes its entire
--- telescope. A selected live index still contributes its address.
-def leaf (a : Ty) :=
-  match parameters a 0 0 with
-  | some (_,[],_) => true
-  | _ => false
+-- Missing erased arguments cannot be supplied by routing. In contrast,
+-- an unknown live variable has a finite set of candidates in scope.
+private def Scheme.resolved (t : Scheme) (s : Answers) := t.sites.all fun
+  | .typeArg i => s.types[i]?.join.isSome
+  | .erased i => s.indices[i]?.join.isSome
+  | _ => true
 
 -- The budget is outside both failure and refinement. A request for
 -- additional lexical distinctions cannot restore work already spent.
@@ -351,69 +349,6 @@ def spend (cost := 1) : Work Unit := do
   guard (cost ≤ n)
   set (n-cost)
 
--- Replay from the outside in, so we consume the last slot of the
--- appropriate sort at each step. No solution is chosen for an unused
--- parameter, even if its type happens to have a known inhabitant.
-private def specialize (head : Ty) (id : Nat) (s : Answers) : Work (Ty × Proof) := do
-  let mut a := head
-  let mut e := Proof.localVar id
-  let mut s := s
-  -- Each step pays for its inputs before the bounded instantiator runs
-  -- and for the raw expansion before normalization can shrink it.
-  spend (dimensions a).1
-  for _ in [:s.indices.size + s.types.size] do
-    match a with
-    | .pi .zero b =>
-      let some (some x) := s.indices.back? | failure
-      spend x.dimensions.1
-      let some t := IndexEvents.specializeNat b x | failure
-      spend (dimensions t).1
-      a := normal t
-      e := .atNat .zero b e x
-      s := { s with indices := s.indices.pop }
-    | .allTy b =>
-      let some (some x) := s.types.back? | failure
-      spend (dimensions x).1
-      let some t := IndexEvents.specializeTy b x | failure
-      spend (dimensions t).1
-      a := normal t
-      e := .atTy b x e
-      s := { s with types := s.types.pop }
-    | _ => failure
-  return (a,e)
-
--- Group after replaying the erased arguments and the dependent live
--- prefix. At fixed levels each declaration has a single specialization.
--- Store the levels in elimination order, outermost application first.
-structure Heads where
-  levels : List Nat
-  inputs : List Ty
-  terms : List Proof
-  orders : Orders
-  height : Nat
-
--- Preserve declaration order within a group and first occurrence
--- between groups. Only one argument tree is built per multiset.
-private def group (levels : List Nat) (ds : List Ty) (e : Proof) (height : Nat) : List Heads → Work (List Heads)
-  | [] => pure [⟨levels,ds,[e],{},height⟩]
-  | h::hs => do
-    let order := if levels != h.levels then none else
-        if ds = h.inputs then some [] else Exchange.align h.inputs ds
-    match order with
-    | some ns =>
-      let orders := if ns.isEmpty then h.orders else h.orders.insert (owner e) ns
-      return ⟨h.levels,h.inputs,e::h.terms,orders,max height h.height⟩ :: hs
-    | none =>
-      spend
-      return h :: (← group levels ds e height hs)
-
--- A specialization keeps the selected index levels in reverse order,
--- matching the outermost application first on readback.
-private structure Candidate where
-  ty : Ty
-  term : Proof
-  levels : List Nat
-
 -- A known result can force a literal or name a variable. An open
 -- slot ranges over the live binders alone. Never invent numerals or
 -- try to invert arithmetic by searching for a value.
@@ -426,41 +361,101 @@ private def candidates (depth : Nat) (levels : List Nat) :
   | some _ => []
   | none => levels.map fun l => (.var (depth-l-1),some l)
 
-private def specializeLive (depth : Nat) (levels : List Nat)
-    (slots : List (Option Ix)) (a : Ty) (e : Proof) : Work (Array Candidate) := do
-  let mut current : Array Candidate := #[⟨a,e,[]⟩]
-  for expected in slots do
-    let mut next := #[]
-    for c in current do
-      let .pi .one b := c.ty | failure
-      for (x,level) in candidates depth levels expected do
-        spend
-        if level.any c.levels.contains then continue
-        let some t := IndexEvents.specializeNat b x | failure
-        spend (dimensions t).1
-        next := next.push ⟨normal t,.atNat .one b c.term x,level.toList ++ c.levels⟩
-    current := next
-  return current
+structure Head where
+  id : Nat
+  steps : List Step
+
+-- Global applications exchange the ordinary operands only. An earlier
+-- operand can have many more eliminations above it than a later one.
+def Head.height (h : Head) (heights : List Nat) : Nat := Id.run do
+  let mut peak := 1
+  let mut hs := heights
+  for step in h.steps do
+    if let .input _ := step then
+      peak := max peak (hs.headD 0)
+      hs := hs.tail
+    peak := peak+1
+  return peak
+
+structure Heads where
+  levels : List Nat
+  inputs : List Ty
+  terms : List Head
+  orders : Orders
+
+-- The same declaration can be specialized at different live indices.
+-- Group only heads that consume the same levels in the same order.
+private def group (levels : List Nat) (ds : List Ty) (e : Head) : List Heads → Work (List Heads)
+  | [] => pure [⟨levels,ds,[e],{}⟩]
+  | h::hs => do
+    let order := if levels != h.levels then none else
+        if ds = h.inputs then some [] else Exchange.align h.inputs ds
+    match order with
+    | some ns =>
+      let orders := if ns.isEmpty then h.orders else h.orders.insert e.id ns
+      return ⟨h.levels,h.inputs,e::h.terms,orders⟩ :: hs
+    | none =>
+      spend
+      return h :: (← group levels ds e hs)
+
+-- The source site still says 'input' when an earlier type parameter
+-- specializes to nat. In that case drop the new independent index
+-- without changing any of the matcher's original slot numbers.
+private def advance (depth : Nat) (levels : List Nat) (s : Answers)
+    (site : Site) (a : Ty) (rev : List Step) (next : Array (Ty × List Step)) :
+    Work (Array (Ty × List Step)) := do
+  match site,a with
+  | .input,.arr .one t b => return next.push (b,.input t :: rev)
+  | .input,.pi .one b =>
+    let some rest := IndexEvents.strengthen? b | failure
+    return next.push (rest,.input (.base .nat) :: rev)
+  | .live i,.pi .one b =>
+    let mut next := next
+    for (x,level) in candidates depth levels s.indices[i]?.join do
+      spend
+      if level.any (Telescope.levels rev).contains then continue
+      let some t := IndexEvents.specializeNat b x | failure
+      spend (dimensions t).1
+      next := next.push (normal t,.live b x level :: rev)
+    return next
+  | .erased i,.pi .zero b =>
+    let some x := s.indices[i]?.join | failure
+    spend x.dimensions.1
+    let some t := IndexEvents.specializeNat b x | failure
+    spend (dimensions t).1
+    return next.push (normal t,.erased b x :: rev)
+  | .typeArg i,.allTy b =>
+    let some x := s.types[i]?.join | failure
+    spend (dimensions x).1
+    let some t := IndexEvents.specializeTy b x | failure
+    spend (dimensions t).1
+    return next.push (normal t,.typeArg b x :: rev)
+  | _,_ => failure
 
 def select (globals : List (Ty × Nat)) (goal : Ty) (depth : Nat) (levels : List Nat)
     (leaves := false) : Work (List Heads) := do
   let mut found := []
   for (a,i) in globals do
     spend
-    let some (k,ds,pat,s) := parameters a 0 0 | continue
-    if leaves && !ds.isEmpty then continue
-    let some args := matchTy {} pat goal s | continue
-    let erased := args.indices.extract k args.indices.size
-    if leaves && !(erased.all Option.isSome && args.types.all Option.isSome) then continue
-    -- Result matching may leave a live slot open. Its finite domain
-    -- is the set of actual linear index variables in this scope.
-    let slots := (args.indices.toList.take k).reverse
-    let (t,e) ← specialize a i {args with indices := erased}
-    for c in ← specializeLive depth levels slots t e do
-      let some (ds,_) := spine c.ty | failure
+    let some schema := parameters a | continue
+    if leaves && !schema.leaf then continue
+    let empty : Answers := ⟨Array.replicate schema.indices none,Array.replicate schema.types none⟩
+    let some args := matchTy {} schema.result goal empty | continue
+    if !schema.resolved args then
+      if leaves then continue
+      failure
+    spend (dimensions a).1
+    let mut current : Array (Ty × List Step) := #[(a,[])]
+    for site in schema.sites do
+      let mut next := #[]
+      for (t,rev) in current do
+        next ← advance depth levels args site t rev next
+      current := next
+    for (t,rev) in current do
       -- Deferred arithmetic equalities must agree after specialization.
-      if c.ty = ds.foldr (arrow .one) goal then
-        found ← group c.levels ds c.term (1+args.indices.size+args.types.size) found
+      if t = goal then
+        let steps := rev.reverse
+        found ← group (Telescope.levels steps) (Telescope.inputs steps) ⟨i,steps⟩ found
   return found
 
 -- A shape-changing choice has one bounded ordinal. Never multiply
