@@ -18,6 +18,11 @@ pub(super) fn profile_probes(
     probes: &mut BTreeSet<usize>,
     left: &mut usize,
 ) -> Option<()> {
+    // All entries are legal ranks. Once every rank has a replay,
+    // no later field can add a new one, even at a quadratic turn.
+    if probes.len() == runs.len() {
+        return Some(());
+    }
     let pivot = match v {
         Mapping::Affine(_) => 0,
         Mapping::Polynomial(f) => f.turn(runs, p, left)?,
@@ -45,6 +50,9 @@ pub(super) fn profile_probes(
         }
         let hi = stop - 1;
         probes.insert(lo);
+        if lo == hi {
+            continue;
+        }
         let (first, end) = (profile(lo)?, profile(hi)?);
         if first != end {
             todo.push((lo, first, hi, end));
@@ -383,6 +391,14 @@ mod tests {
             %query p _.";
         assert_eq!(select(pair, 1, None), Some((2, vec![0])));
         assert_eq!(select(pair, 0, Some(0)), None);
+
+        // Both ranks of x already have probes. The larger independent
+        // axis keeps the draw on the profile path. Refusing the other
+        // x rank must still stop it before any randomness is consumed.
+        let covered = "p : int -> int -> nat -> type = x y n =>
+            lt -2 x & lt x 1 & not (ne y (int_mul x x)) & lt n 1000. %query p _ _ _.";
+        assert_eq!(select(covered, 0, None), Some((2000, vec![-1, 1, 0])));
+        assert_eq!(select(covered, 0, Some(0)), None);
     }
 
     #[test]
