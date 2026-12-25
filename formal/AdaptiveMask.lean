@@ -155,6 +155,104 @@ theorem adaptive_uniform {B : Type} (valid : s.Valid)
 end No.PaddingMask.Schedule
 
 namespace No.PaddingMask
+-- Opening and sample are indices into the public view, never points
+-- supplied by a second oracle. The opening must precede the sample.
+structure Blend (F : Type) where
+  opening : Nat
+  sample : Nat
+  weights : List F
+
+namespace Blend
+open Extraction
+variable {F : Type} [Lean.Grind.Field F] [DecidableEq F] (q : Blend F)
+
+def points (s : Schedule F) : Option (F × F) := do
+  let u ← s.points[q.opening]?
+  let x ← s.points[q.sample]?
+  guard (q.opening < q.sample ∧ u ≠ x ∧ u^s.n ≠ 1 ∧ x^s.n ≠ 1 ∧
+    q.weights.length = 3 * slots.length)
+  return (u,x)
+
+private def terms (n : Nat) (u x : F) (a b : Air.Row F) :=
+  slots.flatMap fun j =>
+    let v := column (fun _ => b) j x
+    [v,x^n*v,(v - column (fun _ => a) j u) / (x-u)]
+
+private def combine (v : F) (pair : F × F) := v + pair.2 * pair.1
+
+def read (v : Schedule F × List (Air.Row F)) : Option (F × List F × F) := do
+  let (u,x) ← q.points v.1
+  let a ← v.2[q.opening]?
+  let b ← v.2[q.sample]?
+  let base := Air.constraint b / (x^v.1.n-1)
+  let cols := terms v.1.n u x a b
+  return (base,cols,(cols.zip q.weights).foldl combine base)
+
+omit [DecidableEq F] in
+private theorem terms_at (n : Nat) (u x : F) (t : F → Air.Row F) :
+    terms n u x (t u) (t x) = (components n u t (fun j => column t j u)).map (· x) := by
+  rw [components,List.map_flatMap]
+  unfold terms
+  congr 1
+  funext j
+  cases j <;> rfl
+
+omit [DecidableEq F] in
+private theorem sum_at (x : F) (b : F → F) (cols : List (F → F)) (ws : List F) :
+    (((cols.map (· x)).zip ws).foldl combine (b x)) = Batch.sum b (cols.zip ws) x := by
+  induction cols generalizing b ws with
+  | nil => rfl
+  | cons c cols ih =>
+    cases ws with
+    | nil => rfl
+    | cons w ws => exact ih (Batch.mix b c w) ws
+
+-- Mathematical reference using the column functions. The reader above
+-- evaluates these quantities from the two observed rows alone.
+def formula (s : Schedule F) (t : F → Air.Row F) : Option (F × List F × F) := do
+  let (u,x) ← q.points s
+  let cols := components s.n u t (fun j => column t j u)
+  let base := quotient s.n t
+  return (base x,cols.map (· x),Batch.sum base (cols.zip q.weights) x)
+
+theorem read_eq (s : Schedule F) (t : F → Air.Row F) :
+    q.read (s,s.points.map t) = q.formula s t := by
+  unfold read formula
+  dsimp only
+  cases pair : q.points s with
+  | none => rfl
+  | some z =>
+    obtain ⟨u,x⟩ := z
+    simp [points,guard,Option.bind_eq_some_iff] at pair
+    obtain ⟨_,atU,_,atX,_,rfl,rfl⟩ := pair
+    simp only [List.getElem?_map,atU,atX,Option.map_some,Option.bind_eq_bind,
+      Option.bind_some,terms_at]
+    rw [← sum_at]
+    rfl
+
+-- Pointwise processing may select indices, weights and the number of
+-- requests from the transcript itself. It has no other inputs.
+theorem uniform {s : Schedule F} (valid : s.Valid)
+    (ask : Schedule.Observer F) (n : Nat) (data : Schedule.Data F)
+    (allCoins : List s.Coins) (once : allCoins.Nodup) (full : ∀ r, r ∈ allCoins)
+    (choose : Schedule F × List (Air.Row F) → List (Blend F)) :
+    (allCoins.map (fun r =>
+      let v := s.adaptive ask n data r
+      (v,(choose v).map (fun req => req.formula v.1 (s.extend data r))))).Perm
+      (allCoins.map (fun r =>
+        let v := s.adaptiveSim ask n r
+        (v,(choose v).map (·.read v)))) := by
+  have same (r : s.Coins) (req : Blend F) :
+      req.read (s.adaptive ask n data r) =
+        req.formula (s.adaptive ask n data r).1 (s.extend data r) :=
+    req.read_eq _ _
+  simpa only [same] using s.adaptive_uniform ask n data valid allCoins once full
+    (fun v => (v,(choose v).map (·.read v)))
+
+#print axioms read_eq
+#print axioms uniform
+end Blend
+
 section Controls
 
 private def pair : Schedule Rat :=
@@ -204,6 +302,19 @@ private def ask (_ : List Rat) : List (Air.Row Rat) → Option Rat
     | _ => some 6
   (s.adaptiveSim choose 2 (fun _ => 0)).1.points == [3,4] &&
     (s.adaptiveSim choose 2 (fun _ => 1)).1.points == [3,5]
+
+#guard
+  let s : Schedule Rat := ⟨[],[1,-1],[],fun _ => (0,0),[],[3]⟩
+  let c : s.Coins := fun i =>
+    (match i.1 with | .x => 2 | .y => 3 | .z => 4) - i.2.val
+  let v := s.adaptiveSim (fun _ _ => some 4) 2 c
+  let request : Blend Rat := ⟨0,1,(List.range 15).map fun i => ((i+1 : Nat) : Rat)⟩
+  let terms := [-2,-32,-1, -1,-16,-1, 0,0,-1] ++ List.replicate 6 (0 : Rat)
+  request.read v == some (0,terms,-168) &&
+    ({request with sample := 3}).read v == none &&
+    ({request with opening := 1,sample := 2}).read v == none &&
+    ({request with opening := 2,sample := 1}).read v == none &&
+    ({request with weights := request.weights.tail}).read v == none
 
 end Controls
 end No.PaddingMask

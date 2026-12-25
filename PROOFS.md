@@ -773,7 +773,10 @@ and leaves the public selectors unchanged.
 [AdaptiveMask.lean](formal/AdaptiveMask.lean) also allows a bounded
 sequence of points chosen from the earlier evaluations. A new point
 requires a remaining reserved row. A repeated point costs none. The
-observer sees no other function of the coins.
+observer sees no other function of the coins. Given public weights,
+the same two observed rows at distinct points determine the quotient
+and blended composition at the later one, using the earlier row as
+the opening. No unobserved evaluations enter this calculation.
 
 The command remains a full-data algebra test. The simulator excludes the
 integer record, digest, public cut values, commitments, authentication

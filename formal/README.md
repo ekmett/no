@@ -1664,6 +1664,15 @@ when the union of the possible branches exceeds the reserve.
 The simulator simply runs the observer with zero active data and fresh
 independent coins. Only the proof of equivalence uses the private data.
 
+A composition request picks two indices from the view. The earlier
+row supplies the opening at `u`. At the later, distinct point `x`,
+[`Blend.read_eq`](AdaptiveMask.lean) recovers the constraint quotient,
+all fifteen [column terms](Extraction.lean) and their weighted sum
+using just those rows. A request for missing rows, coincident points
+or the wrong number of weights fails. `Blend.uniform` preserves the
+joint counts when the request list and weights are chosen from the
+view. This says nothing about how a commitment determines the weights.
+
 Both results exclude reused or correlated coins, integer disclosures,
 commitments, authentication paths and further FRI observations. They
 make no claim about the randomness source or the privacy of an actual
