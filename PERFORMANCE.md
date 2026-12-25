@@ -1213,6 +1213,31 @@ Alternate the binaries at seeds 0 through 4 with
 `/usr/bin/time -f %M no --draw-answers --steps 5000000 --seed N FILE`.
 Each pair produced byte-identical output.
 
+### Large translations of quadratic observations
+
+For [quadratic origins](RELATIONS.md#choosing-a-quadratic-origin),
+take `T = ±(2ᵏ + 10)` with `k` in 254, 270, 302, and
+`H = 2^(k−13) + 3`. The guard `−1 < H·x·(x+u) < 30` gives
+two roots for each `u` in `2, H, −H`. In one orientation query
+`(int_add X T)` for `x`. In the reciprocal orientation let `x`
+be the second field and query `(int_add X T) X` instead.
+
+With one static basis, the prior representative and the first public
+field each supported just one of the two orientations. Centering at
+the midpoint of all affine zero offsets missed both. The shared
+origin check admitted both orientations at the same coefficient cap.
+For the previously supported orientation, median proof times were
+1.34 ms before the change, 2.07 ms for full interval intersection
+and 1.31 ms with the checked factor-zero trial. The other orientation
+now takes 1.23 ms. These are 54 fresh processes per build and
+orientation using `--draw-answers --proof --seed N`, seeds 0 through 2,
+alternating Rust 1.87.0 release builds on Linux i9-12900K CPU 10.
+
+Ordinary 4,096-key controls can move either way. In the quadratic
+comparison above the shifted product's full permutation took 12.26
+and 12.39 ms on the same two builds. The square with exclusions
+took 14.09 and 13.95 ms. Both used five paired seeds.
+
 ### Independent affine classes
 
 The [interleaved example](RELATIONS.md#independent-affine-classes)

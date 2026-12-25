@@ -1730,6 +1730,43 @@ discovery and can report `unresolved`.
 Unsupported products, higher degrees and coefficients beyond the
 existing arithmetic size limit also keep ordinary discovery.
 
+#### Choosing a quadratic origin
+
+The coefficient limit applies to stored expressions. For example,
+expanding `H·x·(x+H)` in a hidden coordinate `X = x−T` creates
+the constant `H·T·(T+H)`. That constant can exceed the limit even
+when both solutions of `x·(x+H) = 0` are cheap to represent. A
+different declaration can put the large offset in the public field.
+
+The [producer pass](src/solver/origins.rs) starts in the first varying
+public coordinate. For a common integer origin `t`, the coefficients of
+`Q(r) = a·r²+b·r+c` on `r−t` are `Q(t), 2·a·t+b, a`. Each must fit
+the original limit. If the widest initial magnitude takes `w` 32-bit
+limbs, counting the eight inline limbs, the limit is still `2w` limbs.
+An output may also choose a different member of
+its signed affine class. If the members vanish at offsets `z`, the
+constant then has magnitude `|Q(t)−z|`. The pass checks that the
+class span fits the limit, so the intervals allowed by its extreme
+offsets overlap and cover all intermediate choices.
+
+When an expansion exceeds the cap, the solver can try an integral
+zero of either factor. Every producer must fit at the proposed
+origin. Otherwise the solver intersects the exact linear and
+quadratic restrictions on `t` and takes the first surviving integer.
+It uses the same [interval complement](src/scalar/projection.rs)
+as rank selection, even when the number of possible origins exceeds
+a machine word. Until this intersection is known, each producer
+stores its own bounded form. Re-expansion for a single operation
+can require wider temporary arithmetic. With magnitude cap `M`,
+each input coefficient to that operation is at most
+`M³ + M² + 2M` after translation. The result must fit again in
+some bounded representation before another consumer can use it.
+
+The final guard intersection uses the shared coordinate. Translating
+each surviving run start back by `t` preserves its length, public rank
+and original witness. Failure to find a common origin leaves the
+ordinary search available.
+
 #### Complete permutations by rank
 
 For `%query all` the same plans can replay one full witness per

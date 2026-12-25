@@ -528,6 +528,22 @@ later : pi (0 x y : int).
     picked=Path(directory)/"ranked.proof"
     picked.write_text(f"{claim}\n{inputs}\n")
     assert run(translated,"--verify-proof",picked)==["verified 1 LF obligation"]
+    # Shifting the caller toward or away from the polynomial's
+    # natural origin must preserve both signed solutions.
+    shift,scale=2**270,2**250+3
+    product=f"(int_mul (int_mul {scale} x) (int_add x {scale}))"
+    narrow=f"lt -1 {product} & lt {product} 30"
+    forward=f"p : int -> type = x => {narrow}. %query all p (int_add X {shift})."
+    inverse=f"p : int -> int -> type = y x => {narrow}. %query all p (int_add X {shift}) X."
+    assert set(run(forward,*draw))=={f"p {arg(x)}" for x in (-scale,0)}
+    assert set(run(inverse,*draw))=={f"p {x+shift} {arg(x)}" for x in (-scale,0)}
+    # Neither factor has an integral zero. Centering between them
+    # recovers the two roots with 3*x+shift in {-2,1}.
+    f=f"(int_add (int_mul 3 x) {shift})"
+    poly=f"(int_mul (int_mul {scale} {f}) (int_add {f} 3))"
+    centered=(f"p : int -> type = x => lt {-3*scale} {poly} & lt {poly} {5*scale}. "
+              "%query all p _.")
+    assert set(run(centered,*draw))=={f"p {arg((x-shift)//3)}" for x in (-2,1)}
     # Rewind wide named values even when the same constructor has
     # multiple private witnesses for each result.
     alias=(f"one : int = int_add -1 {2**270+1}. p : int -> type. "

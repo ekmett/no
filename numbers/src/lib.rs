@@ -331,6 +331,11 @@ impl Pool {
         self.signed(&value.value, value.negative)
     }
 
+    /// Largest unsigned magnitude in n little-endian 32-bit limbs.
+    pub fn limb_mask(&mut self, n: usize) -> Word {
+        self.signed(&Nat::from_digits(vec![u32::MAX; n]), false)
+    }
+
     pub fn negative(&self, w: Word) -> bool {
         w.escaped() && self.values[w.0[0] as usize].negative
     }

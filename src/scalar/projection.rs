@@ -155,13 +155,13 @@ impl RankedRuns {
         Self::from_ordered(p, spans).ok_or_else(|| "axis too wide".into())
     }
 
-    // Clip and union closed holes before counting their complement.
-    // None means rank overflow. An empty complement has zero ranks.
-    pub(crate) fn excluding(
+    // Clip and union closed holes once. A caller seeking just the
+    // first survivor need not fit the total width in a machine index.
+    fn complement(
         p: &mut Pool,
         (low, high): (Word, Word),
         holes: impl Iterator<Item = (Word, Word)>,
-    ) -> Option<Self> {
+    ) -> Vec<Span> {
         let outer = Span(low, high);
         let mut cuts: Vec<_> = holes.map(|(l, h)| outer.meet(p, Span(l, h))).collect();
         order(p, &mut cuts);
@@ -178,7 +178,32 @@ impl RankedRuns {
         if !p.less(high, start) {
             spans.push(Span(start, high));
         }
+        spans
+    }
+
+    pub(crate) fn first_excluding(
+        p: &mut Pool,
+        bounds: (Word, Word),
+        holes: impl Iterator<Item = (Word, Word)>,
+    ) -> Option<Word> {
+        Self::complement(p, bounds, holes).first().map(|s| s.0)
+    }
+
+    // None means rank overflow. An empty complement has zero ranks.
+    pub(crate) fn excluding(
+        p: &mut Pool,
+        bounds: (Word, Word),
+        holes: impl Iterator<Item = (Word, Word)>,
+    ) -> Option<Self> {
+        let spans = Self::complement(p, bounds, holes);
         Self::from_ordered(p, spans)
+    }
+
+    // Translation preserves each span's length and rank end.
+    pub(crate) fn translate(&mut self, p: &mut Pool, by: Word) {
+        for (lo, _) in self.0.iter_mut() {
+            p.add(lo, by);
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
