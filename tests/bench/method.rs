@@ -1373,6 +1373,122 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
     Ok(())
 }
 
+// A transparent declaration is real LF input. Check that graph in
+// Rust, and separately link the opaque caller and its closed definition.
+fn definition_cases(input: &mut Batch) -> Result<(), String> {
+    struct Checked {
+        source: String,
+        dag: String,
+        body: String,
+        rows: String,
+        reached: String,
+    }
+
+    let modules = Modules::default();
+    let prefix = "a : type.
+        %data packet : nat -> type where
+          send : pi (0 i : nat). a -o a -o packet i.
+          save : pi (0 i : nat). a -o a -o packet i.
+        %end.
+        l : pi (0 i : nat). a -o a -o a.
+        r : pi (0 i : nat). a -o a -o a.";
+    let ty = "pi (0 i : nat). a -o a -o packet i";
+    let goal = "%synth use : pi (0 i : nat). a -o a -o a.";
+    let opaque = format!("{prefix} make : {ty}.");
+    let caller = format!("{opaque} {goal}");
+    let closed = format!("{opaque} %synth certify : {ty}.");
+    let mut certificate = modules.statement(&closed, BUDGET)?;
+    let mut checked_body = |value: &str| -> Result<_, String> {
+        let body = certificate.compile_proof(&format!("certify = {value}."))?;
+        assert_eq!(certificate.replay(&body)?, 1);
+        let rows = events::run(&modules, &closed, &body, None, BUDGET)?;
+        Ok((body, rows))
+    };
+    // This proof checks against the opaque declaration but uses it.
+    let (circular, circular_rows) = checked_body("make")?;
+    for (operator, handlers, value, expected, changed, swapped, wrong_handlers) in [
+        (
+            "packet_case {a}",
+            "<l,r>",
+            "i x y => send i y x",
+            "send i y x",
+            "i x y => send i x y",
+            "send i x y",
+            "<r,l>",
+        ),
+        // An alias takes no beta step. Its caller still selects the
+        // projected motive, and the sibling projection remains suspended.
+        (
+            "packet_caseDep (j b => a)",
+            "(fst <<l,r>,<r,l>>)",
+            "send",
+            "send i x y",
+            "save",
+            "save i x y",
+            "<l,r>",
+        ),
+    ] {
+        let call = |subject: &str, arms: &str| {
+            format!("use = i x y => {operator} {{i}} ({subject}) {arms}.")
+        };
+        let expression = call("make i x y", handlers);
+        let mut shadow = modules.statement(&caller, BUDGET)?;
+        let dag = shadow.compile_proof(&expression)?;
+        assert_eq!(shadow.replay(&dag)?, 1);
+        let rows = events::run(&modules, &caller, &dag, None, BUDGET)?;
+
+        let mut expose = |definition: &str, target: &str| -> Result<Checked, String> {
+            let signature = format!("{prefix} make : {ty} = {definition}.");
+            let source = format!("{signature} {goal}");
+            let mut claim = modules.statement(&source, BUDGET)?;
+            let original = claim.compile_proof(&expression)?;
+            assert_eq!(claim.replay(&original)?, 1);
+            assert!(claim.replay(&dag).is_err());
+            assert!(events::run(&modules, &source, &original, None, BUDGET).is_err());
+
+            let mut k = Kernel::new(BUDGET);
+            Parser::new(&signature)?.run(&mut k, false)?;
+            let (goal, term) = judgment(&mut k, &original)?;
+            k.check_closed(term, goal, true)?;
+            let live = trace_step(&mut k, term, Stage::Demand)?;
+            let reached = graph(&mut k, goal, live.reached)?;
+            assert_eq!(reached, claim.compile_proof(&call(target, handlers))?);
+            assert_eq!(claim.replay(&reached)?, 1);
+            assert_ne!(reached, graph(&mut k, goal, live.step.method)?);
+            let (body, rows) = checked_body(definition)?;
+            Ok(Checked {
+                source,
+                dag: original,
+                body,
+                rows,
+                reached,
+            })
+        };
+        let real = expose(value, expected)?;
+        let other = expose(changed, swapped)?;
+        let mut claim = modules.statement(&real.source, BUDGET)?;
+        assert!(claim.replay(&other.dag).is_err());
+        let sibling = claim.compile_proof(&call(expected, wrong_handlers))?;
+        assert_eq!(claim.replay(&sibling)?, 1);
+        assert_ne!(real.reached, other.reached);
+        assert_ne!(real.reached, sibling);
+        input.push("delta", 2, &caller, &dag, &rows);
+        write!(
+            input.data,
+            "{closed}\n\n{}\n{}\n{}\n\n{}\n{}\n",
+            real.body, real.rows, real.source, real.dag, real.reached
+        )
+        .unwrap();
+        write!(
+            input.data,
+            "{}\n\n{}\n{}\n{}\n{}\n{circular}\n{circular_rows}\n{sibling}\n",
+            other.source, other.dag, other.body, other.rows, other.reached
+        )
+        .unwrap();
+    }
+    Ok(())
+}
+
 // The selected method substitutes a higher-order field. Only when the
 // enclosing case demands that function's result is a constructor visible.
 fn resume_cases(input: &mut Batch) -> Result<(), String> {
@@ -2111,6 +2227,7 @@ fn case_steps() -> Result<(), String> {
     constructor_paths(&mut input)?;
     handlers(&mut input)?;
     resume_cases(&mut input)?;
+    definition_cases(&mut input)?;
     natural_handlers(&mut input)?;
     prefix_handlers(&mut input)?;
     object_handlers(&mut input)?;

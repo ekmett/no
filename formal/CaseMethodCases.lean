@@ -1,4 +1,4 @@
-import CaseResume
+import DefinitionCase
 
 /- Each observation shares one source, input graph, event table and
    immediate result across its nonempty list of negative candidates.
@@ -247,6 +247,39 @@ private def reject (h : EventText.Header) (observe : String → Bool) : Reader S
   guard (!observe other)
   return other
 
+-- Each changed definition also has a real Rust observation, a linked
+-- body and the same caller. Crossing the two distinguishes equality
+-- of the declaration from merely having the right type.
+private def checkDefinition (h : EventText.Header) (src dag rows : String) : Reader Unit := do
+  liftM (checkRows src dag rows)
+  let bodySource ← takeBlock
+  let checkedBody : Reader String := do
+    let body ← graph
+    liftM (checkRows bodySource body (← graph))
+    return body
+  let observe := fun real raw body reached =>
+    EventText.observesDefinition real raw src dag bodySource body reached
+  let body ← checkedBody
+  let real ← takeBlock
+  let raw ← graph
+  let reached ← graph
+  guard (observe real raw body reached)
+  let changed ← takeBlock
+  let alternate ← graph
+  let other ← checkedBody
+  let next ← graph
+  guard (observe changed alternate other next)
+  guard (!observe changed raw body reached)
+  guard (!observe real alternate body reached)
+  guard (!observe real raw other reached)
+  guard (!observe real raw body next)
+  guard (!EventText.observesDefinition real raw src reached bodySource body reached)
+  -- The opaque source alone permits a circular reference.
+  let circular ← checkedBody
+  guard (!observe real raw circular reached)
+  let _ ← reject h (observe real raw body)
+  return ()
+
 private def comparison : Reader Nat := do
   let [kind,count] := (← takeBlock).splitOn " " | failure
   let some n := count.toNat? | failure
@@ -264,6 +297,9 @@ private def comparison : Reader Nat := do
       let changed ← reject h observe
       more changed
   match kind with
+  | "delta" =>
+    guard (n = 2)
+    checkDefinition h src dag rows
   | "root" | "under" =>
     let observe := if kind == "root" then EventText.observes else EventText.observesUnder
     liftM (compareMethod observe src dag rows (← graph))

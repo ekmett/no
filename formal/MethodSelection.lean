@@ -134,12 +134,12 @@ theorem observed_selection {source dag immediate chosen tape record}
 
 -- The chosen binder prefix must be visible before substitution.
 -- A function supplied as a field cannot introduce the next binder.
-private def strip : Nat → Raw → Option Raw
+def strip : Nat → Raw → Option Raw
   | 0,t => some t
   | n+1,.lam t => strip n t
   | _,_ => none
 
-private theorem strip_exact {n t b} (ok : strip n t = some b) : t = closeLams n b := by
+theorem strip_exact {n t b} (ok : strip n t = some b) : t = closeLams n b := by
   induction n generalizing t with
   | zero => exact Option.some.inj ok
   | succ n ih =>
@@ -191,7 +191,7 @@ theorem layout_at {scope n raw} (graph : readGraph h dag = some g)
 -- Stop at the first unknown role or missing binder. In
 -- particular, a lambda supplied by substitution cannot extend the
 -- part of the method recognized at the original site.
-private def visiblePrefix (env : MixedReduct.Layout) : Nat → List Raw → List Raw × List Raw
+def visiblePrefix (env : MixedReduct.Layout) : Nat → List Raw → List Raw × List Raw
   | n+1,x::xs =>
     match MixedReduct.classify env x with
     | none => ([],x::xs)
@@ -205,7 +205,7 @@ private def visiblePrefix (env : MixedReduct.Layout) : Nat → List Raw → List
 def MixedReduct.Stopped (env : MixedReduct.Layout) (n : Nat) (front rest : List Raw) : Prop :=
   ∀ x xs, rest = x::xs → front.length = n ∨ MixedReduct.classify env x = none
 
-private theorem visiblePrefix_ok (env n args) :
+theorem visiblePrefix_ok (env n args) :
     let z := visiblePrefix env n args
     args = z.1 ++ z.2 ∧ ∃ vs, MixedReduct.Inputs env z.1 vs ∧ MixedReduct.Stopped env n z.1 z.2 := by
   induction args generalizing n with

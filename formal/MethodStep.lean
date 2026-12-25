@@ -24,6 +24,7 @@ def inert (binders : Bool) : Raw → Prop
   | .lam t => binders ∧ inert binders t
   | .cases t _ _ => inert binders t
   | .proj .. => False
+  | .atom n => n % 3 ≠ 2
   | _ => True
 
 theorem active (step : MethodStep x y) (binders : Bool := true) : ¬ inert binders x := by
@@ -43,7 +44,8 @@ private theorem args (xs : List Index.Ix) (ok : ∀ b, inert b x) :
 
 private theorem form {binders} (f : Form) : inert binders f.dataRaw := by
   induction f generalizing binders with
-  | atom j => cases j <;> exact True.intro
+  | atom j => cases j <;> simp [Form.dataRaw,inert] <;> omega
+  | head => simp [Form.dataRaw,inert]
   | motive i xs => exact args xs (x:=.var i) (fun _ => True.intro) _
   | _ => simp_all [Form.dataRaw,inert,ix]
 

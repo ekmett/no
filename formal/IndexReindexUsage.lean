@@ -173,14 +173,31 @@ private theorem Agreement.moves {gs ds m} {o : Opening mode} (ok : Agreement gs 
   | counter q x _ ih => cases o <;> exact ((ok.ix x).arg q).seq (ih ok)
   | unpack _ _ _ _ l r | cut _ _ _ l r => cases o <;> exact (l ok).seq (r ok)
 
+-- A movement for every variable of both runtime sorts lifts to any
+-- proof using the same renaming, including beneath mixed binders.
+theorem Proof.rename_flow {gs ds m} (ρ : Renaming)
+    (indices : ∀ i, Moves m (use .index gs i 0) (use .index ds (ρ .index i) 0))
+    (objects : ∀ i, Moves m (use .proof gs i 0) (use .proof ds (ρ .proof i) 0))
+    (x : Proof) : Moves m (x.flow gs) ((x.rename ρ).flow ds) := by
+  have ok : Agreement gs ds (.rename ρ) m := ⟨indices,objects⟩
+  refine ok.moves ?_ x
+  rintro ⟨σ⟩ ks w r i
+  cases w <;> exact use_weaken ks _ r .proof (σ .proof i)
+
 private theorem Proof.push_flow (gs k q) (x : Proof) :
     Moves (Quantitative.Substitution.extend q) (x.flow gs) ((x.push k).flow ((k,q)::gs)) := by
-  have ok : Agreement gs ((k,q)::gs) (.rename (.insert k)) (Quantitative.Substitution.extend q) := by
-    constructor <;> intro i <;> cases k
-    all_goals exact use_weaken gs _ q _ i
-  refine ok.moves ?_ x
-  rintro ⟨ρ⟩ ds w r i
-  cases w <;> exact use_weaken ds _ r .proof (ρ .proof i)
+  refine Proof.rename_flow (.insert k) ?_ ?_ x
+  all_goals intro i; cases k <;> exact use_weaken gs _ q _ i
+
+#print axioms Proof.rename_flow
+
+theorem Proof.push_empty {gs x} (ok : Footprint.Uses (Proof.flow gs x) Footprint.zero) (k q) :
+    Footprint.Uses ((x.push k).flow ((k,q)::gs)) Footprint.zero := by
+  have hit := Proof.push_flow gs k q x ok
+  rw [Action.empty] at hit
+  exact hit (by intro i; exact Nat.zero_le _)
+
+#print axioms Proof.push_empty
 
 private theorem Opening.proof_weaken (o : Opening .substitution) : o.Weakens := by
   intro gs k q i
@@ -251,4 +268,56 @@ theorem Proof.supply_flow (gs : Grades) (q : Grade) (e x : Proof) :
 
 #print axioms Proof.reindex_flow
 #print axioms Proof.supply_flow
+end No.Index
+
+/- A declaration checked in an earlier signature keeps its type, scope,
+   and usage when later unrestricted objects are appended. Its lexical
+   addresses are unchanged, including indices under motive applications. -/
+namespace No.Index
+open Quantitative.Substitution (Moves)
+
+theorem Proof.rename_id (e : Proof) : e.rename (fun _ => id) = e := by
+  have under (k) : Renaming.under (fun _ => id) k = fun _ => id := by
+    funext w i
+    by_cases h : w = k <;> cases i <;> simp [Renaming.under,h,Core.liftIndex]
+  have ty (a) : Renaming.ty (fun _ => id) a = a := renAll_id a
+  have ix (x) : Renaming.ix (fun _ => id) x = x := by
+    change replace (Ix.var ∘ id) x = x
+    induction x <;> simp_all [replace]
+  induction e <;> simp_all only [Proof.rename,id_eq,liftMany_id,renAll_id]
+
+-- Appending declarations can make a formerly blocked read available.
+-- A successful earlier read already names an unrestricted declaration.
+private theorem later_use (globals extra : List Ty) (k i) :
+    Moves (Quantitative.Substitution.extend .many) (use k (signature globals) i 0)
+      (use k (signature (globals ++ extra)) i 0) := by
+  induction globals generalizing i with
+  | nil => intro x impossible; cases impossible
+  | cons h globals ih =>
+    simp only [List.cons_append,signature,List.map_cons,use]
+    split
+    · exact Moves.skip _
+    · exact ih _
+
+theorem verify_append {globals goal e} (ok : verify globals goal e)
+    {extra : List Ty} (fits : extra.all (Ty.fits 0)) :
+    verify (globals ++ extra) goal e := by
+  simp only [verify,List.all_append,Bool.and_eq_true,decide_eq_true_eq] at ok ⊢
+  obtain ⟨⟨⟨⟨closed,target⟩,inScope⟩,typed⟩,paid⟩ := ok
+  refine ⟨⟨⟨⟨⟨closed,fits⟩,target⟩,inScope⟩,?_⟩,?_⟩
+  · have moved := Proof.rename_checked (Δ:=globals ++ extra) (fun _ => id) (by
+      intro i a hit
+      change (globals ++ extra)[i]? = some (renAll id id id a)
+      rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hit).choose,hit]
+      exact congrArg some (renAll_id a).symm) typed
+    rwa [Renaming.ty,renAll_id,Proof.rename_id] at moved
+  · have old : Footprint.Uses (e.flow (signature globals)) Footprint.zero :=
+      (Footprint.exhausts 0 _).mp paid
+    have moved := Proof.rename_flow (fun _ => id) (later_use globals extra .index)
+      (later_use globals extra .proof) e old
+    rw [Proof.rename_id,Quantitative.Substitution.Action.empty] at moved
+    exact (Footprint.exhausts 0 _).mpr (moved fun _ => Nat.zero_le _)
+
+#print axioms Proof.rename_id
+#print axioms verify_append
 end No.Index

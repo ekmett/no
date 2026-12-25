@@ -228,16 +228,16 @@ def appendParameter (act : Proof → Option Proof) : Proof → Option Proof
     else none
   | _ => none
 
-theorem append_parameter {act}
+theorem append_parameter {objects grades} {act}
     (graph : readGraph h dag = some g) (yes : erasedField env.roles x)
-    (hot : ¬ MethodStep.inert false f) (advance : Action g env f (.lam body) act) :
-    Action g env (.app f x) (instantiate [x] 0 body) (appendParameter act) := by
-  intro objects grades goal p slots src ok fit
+    (hot : ¬ MethodStep.inert false f) (advance : LocalAction g env f (.lam body) act objects grades) :
+    LocalAction g env (.app f x) (instantiate [x] 0 body) (appendParameter act) objects grades := by
+  intro goal p slots src ok fit
   cases parameter_at graph yes hot src with
   | type fn _ _ _ =>
     simp only [Index.check,Proof.fitsIn,Bool.and_eq_true,decide_eq_true_eq] at ok fit
     obtain ⟨rfl,ok⟩ := ok
-    obtain ⟨p,hit,view,check,sc,use⟩ := advance (grades:=grades) slots fn ok fit.2
+    obtain ⟨p,hit,view,check,sc,use⟩ := advance slots fn ok fit.2
     obtain ⟨z,done,out,valid,bound,same⟩ := specialize_at (x:=x) (grades:=grades)
       (k:=.typeVar) (w:=0) view.binder check sc fit.1.1 fit.1.2 rfl
     rw [type_zero] at valid
@@ -246,7 +246,7 @@ theorem append_parameter {act}
   | motive fn _ _ _ _ _ _ _ =>
     simp only [Index.check,Proof.fitsIn,Bool.and_eq_true,decide_eq_true_eq] at ok fit
     obtain ⟨⟨rfl,width⟩,ok⟩ := ok
-    obtain ⟨p,hit,view,check,sc,use⟩ := advance (grades:=grades) slots fn ok fit.2
+    obtain ⟨p,hit,view,check,sc,use⟩ := advance slots fn ok fit.2
     obtain ⟨z,done,out,valid,bound,same⟩ := specialize_at (x:=x) (grades:=grades)
       (k:=.motive) view.binder check sc fit.1.1 fit.1.2 rfl
     rw [motive_zero _ width] at valid

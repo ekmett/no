@@ -1,0 +1,134 @@
+import EventText
+
+/- One typed definition and a final synthesis goal. The two opaque
+   headers must agree with the real token stream, including the
+   type of the body goal and the order of all earlier declarations. -/
+namespace No.EventText
+open Explicit (Raw)
+
+structure SourceOverlay where
+  prior : List String
+  typeTokens : List String
+  termTokens : List String
+  goal : List String
+  certificate : String
+
+-- The body goal supplies the length of the declared type. In particular
+-- a dot inside a pi binder does not end the declaration.
+private def locateDefinition (real shadow body : List String) : Option SourceOverlay := do
+  let "%synth" :: certificate :: ":" :: rest := body.dropWhile (· != "%synth") | failure
+  let "." :: ty := rest.reverse | failure
+  let before := shadow.takeWhile (· != "%synth")
+  let goal := shadow.drop before.length
+  let "%synth" :: who :: ":" :: target := goal | failure
+  guard (LFSyntax.constantName who && LFSyntax.constantName certificate)
+  guard (target.length > 1 ∧ target.getLast? = some "." ∧ ty ≠ [])
+  let prior := before.take (before.length - (ty.length+3))
+  guard (prior = [] ∨ prior.getLast? = some ".")
+  let "." :: rhs := (real.takeWhile (· != "%synth")).reverse | failure
+  let tokens := rhs.reverse.drop before.length
+  guard (tokens ≠ [] ∧ "." ∉ tokens ∧ "=" ∉ tokens ∧ "=" ∉ ty ∧ "=" ∉ goal)
+  return ⟨prior,ty.reverse,tokens,goal,certificate⟩
+
+def SourceOverlay.declaration (o : SourceOverlay) (name : String) :=
+  o.prior ++ [name,":"] ++ o.typeTokens
+
+def sourceOverlay (real shadow body name : String) : Option SourceOverlay := do
+  guard (real.utf8ByteSize ≤ 262144 ∧ shadow.utf8ByteSize ≤ 262144 ∧ body.utf8ByteSize ≤ 262144)
+  guard (LFSyntax.constantName name)
+  let r := LFSyntax.tokens real
+  let s := LFSyntax.tokens shadow
+  let b := LFSyntax.tokens body
+  let o ← locateDefinition r s b
+  let d := o.declaration name
+  guard (r = d ++ ["="] ++ o.termTokens ++ ["."] ++ o.goal ∧
+    s = d ++ ["."] ++ o.goal ∧
+    b = d ++ [".","%synth",o.certificate,":"] ++ o.typeTokens ++ ["."] ∧
+    "=" ∉ o.prior)
+  return o
+
+theorem sourceOverlay_exact {real shadow body name o}
+    (ok : sourceOverlay real shadow body name = some o) :
+    let d := o.declaration name
+    LFSyntax.tokens real = d ++ ["="] ++ o.termTokens ++ ["."] ++ o.goal ∧
+    LFSyntax.tokens shadow = d ++ ["."] ++ o.goal ∧
+    LFSyntax.tokens body = d ++ [".","%synth",o.certificate,":"] ++ o.typeTokens ++ ["."] ∧
+    "=" ∉ o.prior := by
+  simp only [sourceOverlay,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,_,_,r,_,_,exact,done⟩ := ok
+  obtain rfl := Option.some.inj done
+  simpa [guard] using exact
+
+namespace SourceOverlay
+
+-- Resolve local names before globals, including the arithmetic heads.
+-- The index is the position in the entire mixed lexical telescope.
+private def token (names locals : List String) (x : String) : Option Raw := do
+  if let some i := locals.idxOf? x then return .var i
+  if x == "add" then return .add
+  if x == "mul" then return .mul
+  if x.front.isDigit then
+    guard (x.length ≤ 78)
+    let n ← x.toNat?
+    guard (n < 2^256 ∧ x = toString n)
+    return .num n
+  return .atom (objectKey (← names.idxOf? x))
+
+-- Parentheses delimit precisely an application used as an argument.
+-- A stack avoids recursion on the size of a malformed token stream.
+private abbrev Part := Raw × Nat
+
+private def attach (current : Option Part) (next : Part) : Option Part := do
+  let some (f,d) := current | return next
+  let depth := max d next.2 + 1
+  guard (depth ≤ 256)
+  return (.app f next.1,depth)
+
+private def application (names locals : List String) (tokens : List String) : Option Part := do
+  let mut stack : List Part := []
+  let mut current : Option Part := none
+  for x in tokens do
+    if x == "(" then
+      let some head := current | failure
+      guard (stack.length < 256)
+      stack := head :: stack
+      current := none
+    else if x == ")" then
+      let head :: rest := stack | failure
+      let some arg := current | failure
+      guard (arg.2 > 1)
+      current := some (← attach (some head) arg)
+      stack := rest
+    else
+      current := some (← attach current (← token names locals x,1))
+  guard stack.isEmpty
+  current
+
+-- This fragment takes one explicit lambda prefix, followed by an
+-- applicative body. Types and linear uses are checked independently.
+def readBody (o : SourceOverlay) (s : Header) : Option Raw := do
+  let names := s.objects.map Prod.fst
+  let vars := o.termTokens.takeWhile (· != "=>")
+  let (binders,spine) ← match o.termTokens.drop vars.length with
+    | [] => pure ([],o.termTokens)
+    | "=>" :: rest => do
+      guard (vars ≠ [] ∧ vars.length < 256 ∧ vars.all LFSyntax.identifier)
+      pure (vars,rest)
+    | _ => failure
+  let (e,depth) ← application names binders.reverse spine
+  guard (binders.length + depth ≤ 256)
+  return binders.foldr (fun _ t => .lam t) e
+
+def «matches» (o : SourceOverlay) (s : Header) (raw : Raw) : Bool :=
+  decide (o.readBody s = some raw)
+
+theorem matches_iff {o : SourceOverlay} {s raw} :
+    o.matches s raw = true ↔ o.readBody s = some raw := decide_eq_true_iff
+
+theorem unique {o : SourceOverlay} {s x y} (a : o.matches s x = true) (b : o.matches s y = true) :
+    x = y := Option.some.inj ((matches_iff.mp a).symm.trans (matches_iff.mp b))
+
+end SourceOverlay
+#print axioms sourceOverlay_exact
+#print axioms SourceOverlay.unique
+end No.EventText

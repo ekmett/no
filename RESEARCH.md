@@ -233,9 +233,11 @@ a result depends on an earlier parameter.
 [Resuming a waiting case](formal/CaseResume.lean) contracts one
 application exposed by field substitution in an indexed handler.
 The original link checks the constructor reached by the outer
-case. Follow longer reduction chains and unfolding, support
-subject-dependent motives and mixed type and natural telescopes,
-and prove evaluator refinement.
+case. [Opening a definition](formal/DefinitionCase.lean) also
+reaches a constructor by substituting the caller's fields into a
+separately checked body. Extend this to chains of definitions and
+intervening reductions, support subject-dependent motives and mixed
+type and natural telescopes, and prove evaluator refinement.
 
 The [direct occurrence check](formal/IndexPositive.lean)
 implies monotonicity in the [proposition-valued model](formal/FamilyModel.lean).

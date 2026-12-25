@@ -650,13 +650,16 @@ private def Header.metadata (s : Header) : Std.HashMap String (List String) := I
       entries := entries.insert (b.operatorName mode) ["eliminator",toString (b.params.length+1)]
   return entries
 
+private abbrev CellReader := Header → Std.HashMap String (List String) →
+  Array Cell → List String → Option Cell
+
 private def cell (s : Header) (metadata : Std.HashMap String (List String))
-    (cells : Array Cell) (line : String) : Option Cell := do
+    (cells : Array Cell) (fields : List String) : Option Cell := do
   let get := fun x => do
     let i ← number x
     let a ← cells[i]?
     pure (i+1,a)
-  match line.splitOn " " with
+  match fields with
   | ["type"] => return { decl := .universe }
   | "const" :: name :: x :: info =>
     guard (metadata.getD name [] = info)
@@ -757,7 +760,8 @@ def Header.extra (s : Header) (g : Graph) : Objects :=
 def Graph.statement (g : Graph) (s : Signature) : Statement :=
   ⟨s.globals,g.code,s.target.ty,g.root,fun i => (g.typeForm i).bind Form.raw⟩
 
-private def readCells (s : Header) (text : String) : Option (Array Cell × Nat × Bool) := do
+private def readCells (s : Header) (text : String) (decode : CellReader := cell) :
+    Option (Array Cell × Nat × Bool) := do
   let footer :: body := (← tableBody "NO-LF-1" text 262144).reverse | failure
   let ["bind",name,goal,term] := footer.splitOn " " | failure
   guard (s.name == name)
@@ -768,7 +772,7 @@ private def readCells (s : Header) (text : String) : Option (Array Cell × Nat �
   for line in body.reverse do
     guard (cells.size < 16384 && !(seen.contains line))
     seen := seen.insert line
-    let c ← cell s metadata cells line
+    let c ← decode s metadata cells (line.splitOn " ")
     guard (c.depth ≤ 256 ∧ c.size ≤ 32768)
     match c.decl with
     | .natural .. | .pending .. | .projected .. => indexed := true
@@ -818,6 +822,89 @@ private def project (cells : Array Cell) (t : Nat) (indexed : Bool) : Graph :=
 
 def readGraph (s : Header) (text : String) : Option Graph :=
   (readCells s text).map fun (cells,t,indexed) => project cells t indexed
+
+-- A definition uses the ordinary constant decoder for its declaration.
+-- The body is an additional declaration edge, never a term child of a
+-- global occurrence. Only the definition-specific entry point can use it.
+private def definitionCell (name : String) (slot : Nat) : CellReader := fun s metadata cells row =>
+  match row with
+  | "def" :: fields => do
+    let [who,ty,body] := fields | failure
+    guard (who = name)
+    let c ← cell s metadata cells ["const",who,ty]
+    let .code (.global k) := c.decl | failure
+    guard (k = slot)
+    let j ← number body
+    guard (← cells[j]?).term
+    return { c with refs := c.refs ++ [j+1] }
+  | "const" :: who :: _ => do
+    guard (who ≠ name)
+    cell s metadata cells row
+  | _ => cell s metadata cells row
+
+private theorem object_iff (c : Cell) (k : Nat) :
+    c.object? = some k ↔ c.code = some (.global k) := by
+  cases hit : c.code with
+  | none => simp [Cell.object?,hit]
+  | some n => cases n <;> simp [Cell.object?,hit]
+
+private def locations (cells : Array Cell) (slot : Nat) :=
+  (List.range cells.size).filter fun i => (cells[i]?.bind Cell.object?) == some slot
+
+private theorem location_iff {cells : Array Cell} {slot i t indexed} :
+    i ∈ locations cells slot ↔ (project cells t indexed).code (i+1) = some (.global slot) := by
+  simp [locations,project,atCell,guard,Option.bind_eq_some_iff,object_iff]
+  intro c hit _
+  exact (Array.getElem?_eq_some_iff.mp hit).choose
+
+-- Exactly one cell must name this global. Both references are accounted
+-- for by postorder. The returned body is a prior, one-based term address.
+def readDefinition (s : Header) (name : String) (slot : Nat) (text : String) :
+    Option (Graph × Nat) := do
+  let (declared,_) ← s.objects[slot]?
+  guard (declared = name ∧ (s.objects.map Prod.fst).count name = 1)
+  let (cells,t,indexed) ← readCells s text (definitionCell name slot)
+  let [i] := locations cells slot | failure
+  let [_,body] := (← cells[i]?).refs | failure
+  guard (0 < body ∧ body ≤ i)
+  return (project cells t indexed,body)
+
+theorem readDefinition_unique {s name slot dag g body}
+    (ok : readDefinition s name slot dag = some (g,body)) :
+    (∃ ty, s.objects[slot]? = some (name,ty)) ∧
+    ∃ i, g.code i = some (.global slot) ∧ 0 < body ∧ body < i ∧
+      ∀ j, g.code j = some (.global slot) → j = i := by
+  simp only [readDefinition,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨who,ty⟩,atSlot,_,same,⟨cells,t,indexed⟩,_,rest⟩ := ok
+  have eq : who = name := by simp [guard] at same; exact same.1
+  subst who
+  refine ⟨⟨ty,atSlot⟩,?_⟩
+  split at rest <;> try contradiction
+  next i one =>
+    obtain ⟨c,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+    split at rest <;> try contradiction
+    next a b refs =>
+      obtain ⟨_,prior,done⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj done)
+      have bounds : 0 < b ∧ b ≤ i := by simpa [guard] using prior
+      refine ⟨i+1,location_iff.mp (by simp [one]),bounds.1,Nat.lt_succ_of_le bounds.2,?_⟩
+      intro j hit
+      cases j with
+      | zero => contradiction
+      | succ j =>
+        have found := location_iff.mpr hit
+        rw [one,List.mem_singleton] at found
+        exact congrArg Nat.succ found
+
+theorem readDefinition_slot {s name slot dag g body}
+    (ok : readDefinition s name slot dag = some (g,body)) :
+    (∃ ty, s.objects[slot]? = some (name,ty)) ∧
+    ∃ i, g.code i = some (.global slot) ∧ 0 < body ∧ body < i := by
+  obtain ⟨declared,i,code,pos,earlier,_⟩ := readDefinition_unique ok
+  exact ⟨declared,i,code,pos,earlier⟩
+
+#print axioms readDefinition_unique
+#print axioms readDefinition_slot
 
 -- Term descent includes the argument of an application even when it
 -- denotes a type or index. A global's declaration is never a subterm.
@@ -1146,11 +1233,7 @@ theorem read_global_iff {h dag g k} (ok : readGraph h dag = some g) :
   obtain ⟨⟨cells,t,indexed⟩,_,rfl⟩ := Option.map_eq_some_iff.mp ok
   change k ∈ cells.toList.filterMap Cell.object? ↔
     ∃ id, (atCell cells id).bind Cell.code = some (.global k)
-  have ref (c : Cell) : c.object? = some k ↔ c.code = some (.global k) := by
-    cases hit : c.code with
-    | none => simp [Cell.object?,hit]
-    | some n => cases n <;> simp [Cell.object?,hit]
-  simp only [List.mem_filterMap,ref,Option.bind_eq_some_iff]
+  simp only [List.mem_filterMap,object_iff,Option.bind_eq_some_iff]
   constructor
   · rintro ⟨c,hc,code⟩
     obtain ⟨i,found⟩ := List.mem_iff_getElem?.mp hc

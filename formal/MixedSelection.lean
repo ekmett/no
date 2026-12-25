@@ -11,11 +11,13 @@ attribute [local simp] Context.motives Context.types Context.indices
 
 variable {h : Header} {dag : String} {g : Graph} {ks : Roles} {e : Proof} {x y : Raw}
 
--- An active term cannot be a variable, pair, injection or an index.
+-- A global is active at a definition site but has no inner frame.
+-- Every other active expression exposes a checked constructor.
 -- Expose the checked frame whether it was constructed during dispatch
 -- or read from an actual node of the original graph.
 theorem Evidence.expose (graph : readGraph h dag = some g)
-    (rep : Evidence g ks x e) (step : ¬ MethodStep.inert false x) : Evidence g ks x e false := by
+    (rep : Evidence g ks x e) (step : ¬ MethodStep.inert false x)
+    (nested : ∀ i, x ≠ .atom i := by simp [closeLams]) : Evidence g ks x e false := by
   cases rep
   case source n k exp read =>
     cases n with
@@ -26,7 +28,10 @@ theorem Evidence.expose (graph : readGraph h dag = some g)
         obtain ⟨_,ix,_⟩ := Option.bind_eq_some_iff.mp arg
         exact (step (MethodStep.erased_inert (ErasedOperand.index_at graph ix exp false))).elim
       all_goals simp [Graph.expand, *, Option.bind_eq_some_iff] at exp
-      case var | global | pair | inl | inr =>
+      case global =>
+        obtain rfl := exp
+        exact (nested _ rfl).elim
+      case var | pair | inl | inr =>
         first | obtain rfl := exp | obtain ⟨_,_,_,_,rfl⟩ := exp | obtain ⟨_,_,rfl⟩ := exp
         exact (step trivial).elim
       case lam src _ =>
@@ -100,7 +105,7 @@ theorem Typed.select {Γ : Context} {a u} (graph : readGraph h dag = some g)
       exact ⟨_,right,Simulates.right _ _⟩
   | frame f step ih =>
     obtain ⟨_,rep,ok,fit,rfl⟩ := typed
-    have view := rep.expose graph ((step.frame f).active false)
+    have view := rep.expose graph ((step.frame f).active false) (by cases f <;> simp [Demand.fill])
     clear rep
     cases f with
     | arg x =>

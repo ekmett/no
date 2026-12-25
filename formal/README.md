@@ -869,7 +869,7 @@ linear footprint, so source and result agree on every budget.
 From the repository root, run the comparison with
 
 ```sh
-(cd formal && lake --wfail build CaseResume)
+(cd formal && lake --wfail build DefinitionCase)
 cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
@@ -1076,8 +1076,41 @@ only. The intermediate application can lack the standalone annotations
 required for a fresh event table. Its erased arguments can also lack
 graph addresses, so the observer uses only result shapes independent
 of those arguments. An opaque natural such as `op x` still blocks a
-substitution that needs an arithmetic reading. Longer beta sequences
-and unfolding remain open.
+substitution that needs an arithmetic reading.
+
+### Opening a definition in a case subject
+
+For a final declaration `make : pi (0 i : nat). a -o a -o packet i =
+i x y => send i y x.`, a case on `make i x y` reaches `send i y x`.
+The [Rust comparison](../tests/bench/method.rs) checks the real LF
+source and its graph and observes the constructor before dispatch.
+Changing the declaration to `send i x y` also typechecks. Keeping the
+first graph while changing just the source or body fails the check.
+
+Ordinary event signatures still require opaque declarations. The
+[definition check](DefinitionCase.lean) uses two linked inputs.
+One checks the original caller with `make` opaque. The other checks
+the body independently at the declared type. [DefinitionSource.lean](DefinitionSource.lean)
+compares all three token streams and reads the body under its actual
+binder names. [EventText.lean](EventText.lean) checks a unique `def`
+node, its declaration and earlier body address. Both its body and
+the root of the real graph must expand to the linked terms.
+The body must be closed and refer only to earlier declarations.
+
+[DefinitionAction.lean](DefinitionAction.lean) moves this proof under
+the caller's mixed binders with an empty linear footprint. The same
+[argument checks](MixedMethod.lean) apply whether a lambda came from
+a definition or a selected handler. A direct alias such as `make =
+send` uses no beta step and retains all its arguments.
+`observed_definition` proves the unfolding and substitutions at the
+demanded subject and recovers the caller's verified goal and resource
+run without requiring annotations for the result.
+
+This check covers one final definition in an indexed signature. Its
+body can have one leading lambda group and an explicit application
+spine with parenthesized subapplications. The reached graph uses the
+ordinary opaque reader. Multiple definitions and longer intervening
+computations remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -3784,6 +3817,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.MixedReduct.CheckedView.shape_ok and object_role](ObjectField.lean) | A known object shape excludes natural results. [Checked arguments](ShapeArgument.lean) determine dependent result shapes at the original applications. | [Field and projection probes](../tests/bench/method.rs) |
 | [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes recognized natural, object and [erased type and motive fields](ParameterMethod.lean) and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.EventText.observed_resume](CaseResume.lean) | One application exposed by an indexed handler reaches the waiting constructor under the same caller frames, goal and resource run. | [Nested cases](../tests/bench/method.rs) |
+| [No.EventText.observed_definition](DefinitionCase.lean) | Two linked openings agree with the actual declaration and caller graph. Unfolding and applying the checked body reaches a registered constructor with unchanged resource use. | [Definition and alias comparisons](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

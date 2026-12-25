@@ -51,14 +51,14 @@ theorem Proof.supply_fits {m u n} {x e : Proof}
 
 -- Introducing an object adds its type to the context, leaving
 -- the old type annotations unchanged.
-private theorem push_obj {Γ a x} (ok : check Γ a x) (b : Ty) :
+theorem push_obj {Γ a x} (ok : check Γ a x) (b : Ty) :
     check (b::Γ) a (x.push .proof) := by
   have h : (Renaming.insert .proof).ty = id := funext renAll_id
   have moved := Proof.rename_checked (Δ:=b::Γ) (.insert .proof)
     (fun i a hit => by rw [h]; exact hit) ok
   rwa [h] at moved
 
-private theorem push_other {Γ a x} (ok : check Γ a x) (k : Kind) (ne : k ≠ .proof) :
+theorem push_other {Γ a x} (ok : check Γ a x) (k : Kind) (ne : k ≠ .proof) :
     let f := (Renaming.insert k).ty
     check (Γ.map f) (f a) (x.push k) := by
   refine Proof.rename_checked (.insert k) ?_ ok

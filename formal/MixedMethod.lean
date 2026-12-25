@@ -209,7 +209,7 @@ variable {env : Layout}
 
 private theorem continueAt {objects : List Ty} {grades w act f goal tag}
     (read : readIx env.roles x = some v) (slots : objects.map shape = env.slots)
-    (advance : Action g env f (.lam body) act) (fn : Evidence g env.roles f e)
+    (advance : LocalAction g env f (.lam body) act objects grades) (fn : Evidence g env.roles f e)
     (ok : Index.check objects (.pi q b) e)
     (fit : e.fitsIn (env.roles.count .motive) (env.roles.count .typeVar) (env.roles.count .index))
     (target : Target env.roles v b goal tag) (same : w = v ∨ q = .zero) :
@@ -217,7 +217,7 @@ private theorem continueAt {objects : List Ty} {grades w act f goal tag}
       Index.check objects goal z ∧
       z.fitsIn (env.roles.count .motive) (env.roles.count .typeVar) (env.roles.count .index) ∧
       Simulates (.seq (e.flow grades) (Quantitative.arg q (Ix.flow grades w))) (z.flow grades) := by
-  obtain ⟨p,hit,view,typed,fits,used⟩ := advance (grades:=grades) slots fn ok fit
+  obtain ⟨p,hit,view,typed,fits,used⟩ := advance slots fn ok fit
   obtain ⟨z,done,out,valid,scope,step⟩ := next_valid (grades:=grades) read view typed fits target
   refine ⟨z,by rw [hit,Option.bind_some]; exact done,out,valid,scope,?_⟩
   have sim : Simulates (.seq (e.flow grades) (Quantitative.arg q (v.flow grades))) (z.flow grades) :=
@@ -235,13 +235,13 @@ def appendIndex (act : Proof → Option Proof) (v : Ix) : Proof → Option Proof
   | .atNat _ b f _ => (act f).bind (next v (some b))
   | _ => none
 
-private theorem append_index {act f}
+private theorem append_index {objects grades} {act f}
     (graph : readGraph h dag = some g) (read : readIx env.roles x = some v)
     (hot : ¬ MethodStep.inert false f)
-    (advance : Action g env f (.lam body) act) :
-    Action g env (.app f (indexRaw x))
-      (instantiate [indexRaw x] 0 body) (appendIndex act v) := by
-  intro objects grades goal p slots rep ok fit
+    (advance : LocalAction g env f (.lam body) act objects grades) :
+    LocalAction g env (.app f (indexRaw x))
+      (instantiate [indexRaw x] 0 body) (appendIndex act v) objects grades := by
+  intro goal p slots rep ok fit
   generalize argEq : indexRaw x = z at rep
   cases rep.expose graph (fun h => hot h.1) with
   | app fn arg =>
@@ -350,17 +350,17 @@ def appendObject (act : Proof → Option Proof) : Proof → Option Proof
   | .app _ a f arg => (act f).bind (substituteObject a arg)
   | _ => none
 
-theorem append_object {f act}
+theorem append_object {objects grades} {f act}
     (graph : readGraph h dag = some g) (role : ObjectRole env t)
     (hot : ¬ MethodStep.inert false f)
-    (advance : Action g env f (.lam body) act) :
-    Action g env (.app f t) (instantiate [t] 0 body) (appendObject act) := by
-  intro objects grades goal p slots rep ok fit
+    (advance : LocalAction g env f (.lam body) act objects grades) :
+    LocalAction g env (.app f t) (instantiate [t] 0 body) (appendObject act) objects grades := by
+  intro goal p slots rep ok fit
   obtain ⟨q,d,head,arg,rfl,proper,fn,operand⟩ := role.application graph slots hot rep ok
   simp only [Index.check,arrow,if_neg proper,Bool.and_eq_true] at ok
   obtain ⟨⟨dom,fit⟩,scope⟩ :=
     (show (_ ∧ _) ∧ _ from by simpa only [Proof.fitsIn,Bool.and_eq_true] using fit)
-  obtain ⟨_,hit,view,typed,inScope,used⟩ := advance (grades:=grades) slots fn ok.1 fit
+  obtain ⟨_,hit,view,typed,inScope,used⟩ := advance slots fn ok.1 fit
   obtain ⟨out,step,raw,valid,sc,sim⟩ :=
     object_valid (grades:=grades) proper view (operand.view graph) typed ok.2 inScope scope dom
   exact ⟨out,by rw [appendObject,hit,Option.bind_some]; exact step,raw,valid,sc,
@@ -405,10 +405,10 @@ private def appendField (act : Proof → Option Proof) : Field → Proof → Opt
   | .object => appendObject act
   | .parameter => appendParameter act
 
-private theorem append_field {x v act f} (graph : readGraph h dag = some g)
+private theorem append_field {objects grades} {x v act f} (graph : readGraph h dag = some g)
     (hit : Field.At env x v) (hot : ¬ MethodStep.inert false f)
-    (advance : Action g env f (.lam body) act) :
-    Action g env (.app f x) (instantiate [x] 0 body) (appendField act v) := by
+    (advance : LocalAction g env f (.lam body) act objects grades) :
+    LocalAction g env (.app f x) (instantiate [x] 0 body) (appendField act v) objects grades := by
   cases hit with
   | index read => exact append_index graph read hot advance
   | object proper => exact append_object graph proper hot advance
@@ -456,7 +456,9 @@ theorem Inputs.prepend {xs vs arg field} (prior : Inputs env xs vs) (hit : Field
   | nil => exact Inputs.push .nil hit
   | push _ arg ih => exact ih.push arg
 
-def applyInputs (vs : List Field) := vs.foldl appendField some
+def applyFrom (f : Proof → Option Proof) (vs : List Field) := vs.foldl appendField f
+
+def applyInputs := applyFrom some
 
 private theorem expose_args {xs : List Raw} (start : ¬ MethodStep.inert false body) :
     ¬ MethodStep.inert false (Eliminators.apps body xs) := by
@@ -470,24 +472,37 @@ private theorem one_more (n : Nat) (b : Raw) :
   | zero => rfl
   | succ _ ih => exact congrArg Raw.lam ih
 
+-- The same argument action applies both after selecting a handler
+-- and after opening a separately checked definition at its head.
+theorem consume_from {objects grades xs vs source f}
+    (graph : readGraph h dag = some g) (read : Inputs env xs vs)
+    (hot : xs ≠ [] → ¬ MethodStep.inert false source)
+    (start : LocalAction g env source (closeLams xs.length body) f objects grades) :
+    LocalAction g env (Eliminators.apps source xs)
+      (instantiate xs.reverse 0 body) (applyFrom f vs) objects grades := by
+  induction read generalizing body with
+  | nil =>
+    rw [List.reverse_nil,← Eliminators.serial_parallel]
+    exact start
+  | @push xs vs x v _ hit ih =>
+    have active := hot (by simp)
+    rw [List.length_append,List.length_singleton,one_more] at start
+    rw [applyFrom,List.foldl_append,List.foldl_cons,List.foldl_nil,List.reverse_append,
+      List.reverse_cons,List.reverse_nil,List.nil_append,List.singleton_append,← insert_newest,
+      Eliminators.apps,List.foldl_append]
+    intro a p slots rep ok fit
+    exact append_field graph hit (expose_args active) (ih (fun _ => active) start) slots rep ok fit
+
 theorem consume_inputs {xs vs}
     (graph : readGraph h dag = some g) (read : Inputs env xs vs) (body : Raw) :
     Action g env (Eliminators.apps (closeLams xs.length body) xs)
       (instantiate xs.reverse 0 body) (applyInputs vs) := by
-  induction read generalizing body with
-  | nil =>
-    intro objects grades goal p slots rep ok fit
-    rw [List.reverse_nil,← Eliminators.serial_parallel]
+  intro objects grades
+  apply consume_from graph read
+  · intro nonempty
+    cases xs <;> simp_all [closeLams,MethodStep.inert]
+  · intro goal p slots rep ok fit
     exact ⟨p,rfl,rep.view graph,ok,fit,Simulates.refl _⟩
-  | @push xs vs x v _ hit ih =>
-    have hot : ¬ MethodStep.inert false (Eliminators.apps (closeLams (xs.length+1) body) xs) :=
-      expose_args (by simp [closeLams,MethodStep.inert])
-    rw [one_more] at hot
-    rw [applyInputs,List.foldl_append,List.foldl_cons,List.foldl_nil,List.reverse_append,
-      List.reverse_cons,List.reverse_nil,List.nil_append,List.singleton_append,← insert_newest,
-      List.length_append,List.length_singleton,one_more,Eliminators.apps,List.foldl_append]
-    intro objects grades goal p slots rep ok fit
-    exact append_field (grades:=grades) graph hit hot (ih (.lam body)) slots rep ok fit
 
 theorem active {body arg : Raw} (xs : List Raw)
     (start : ¬ MethodStep.inert false body) :
@@ -495,6 +510,26 @@ theorem active {body arg : Raw} (xs : List Raw)
   induction xs generalizing body arg with
   | nil => exact fun h => start h.1
   | cons x _ ih => exact ih (body:=.app body arg) (arg:=x) (fun h => start h.1)
+
+theorem verified_local {n fs goal objects x y act}
+    (graph : readGraph h dag = some g)
+    (roles : bodyLayout n (layout objects) goal = some env)
+    (hot : ¬ MethodStep.inert true x) (step : ∀ {ctx gs},
+      Extension ⟨[],objects,Index.signature objects⟩ ⟨env.roles,ctx,gs⟩ →
+      LocalAction g env x y act ctx gs)
+    (src : Represents g (closeLams n (Demand.plug fs x)) e)
+    (ok : Index.verify objects goal e) :
+    ∃ u, applyIn act n fs e = some u ∧
+      View [] (closeLams n (Demand.plug fs y)) u ∧ Index.verify objects goal u ∧
+      run (u.flow (Index.signature objects)) = run (e.flow (Index.signature objects)) := by
+  simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨scope,fits⟩,typed⟩,used⟩ := ok
+  obtain ⟨u,whereAt,view,valid,fit,sim⟩ :=
+    lift_scoped (gs:=Index.signature objects) .here graph rfl roles hot step
+      src typed fits
+  refine ⟨u,whereAt,view,?_,sim.run_eq used⟩
+  simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq]
+  exact ⟨⟨⟨scope,fit⟩,valid⟩,sim used⟩
 
 theorem verified_action {n fs goal objects x y act}
     (graph : readGraph h dag = some g)
@@ -505,14 +540,7 @@ theorem verified_action {n fs goal objects x y act}
     ∃ u, applyIn act n fs e = some u ∧
       View [] (closeLams n (Demand.plug fs y)) u ∧ Index.verify objects goal u ∧
       run (u.flow (Index.signature objects)) = run (e.flow (Index.signature objects)) := by
-  simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq] at ok
-  obtain ⟨⟨⟨scope,fits⟩,typed⟩,used⟩ := ok
-  obtain ⟨u,whereAt,view,valid,fit,sim⟩ :=
-    lift_action (gs:=Index.signature objects) graph rfl roles hot step
-      src typed fits
-  refine ⟨u,whereAt,view,?_,sim.run_eq used⟩
-  simp only [Index.verify,Bool.and_eq_true,decide_eq_true_eq]
-  exact ⟨⟨⟨scope,fit⟩,valid⟩,sim used⟩
+  exact verified_local graph roles hot (fun _ => step) src ok
 
 theorem verified_inputs {n fs goal objects xs vs}
     (graph : readGraph h dag = some g)
@@ -532,7 +560,9 @@ theorem verified_inputs {n fs goal objects xs vs}
   exact verified_action graph roles hot (consume_inputs graph read body) src ok
 
 #print axioms View.quoted
+#print axioms verified_local
 #print axioms verified_action
+#print axioms consume_from
 #print axioms append_object
 #print axioms classified
 #print axioms consume_inputs
