@@ -4351,6 +4351,21 @@ original parent ID to the [listener queue](../src/affine/observers.rs).
 Moving a queue to that parent composes its signed tag with the
 child edge and preserves the registration slots.
 
+[SlotUndo.lean](SlotUndo.lean) and [TrailUndo.lean](TrailUndo.lean)
+check the [test-only reversible observer trial](../src/affine/observers.rs).
+Rollback restores the recipient's old head before the displaced
+child's head, resets the child to an identity root and subtracts its
+saved size from the parent. Newly appended entries pop in reverse
+insertion order, including entries from a rejected relation.
+The saved lengths then recover the earlier pins, pairs and listener
+count.
+
+Registration and relation updates derive their integer-pool growth
+from live tags and the corresponding signed walks. After the caller
+rewinds that pool, both the exact trail and the original signed lookup
+are restored. This includes a mark taken before a slot or word address
+was reused on a sibling branch.
+
 [WordEdges.lean](WordEdges.lean) derives the links from the original
 three [producer ports](ProducerQueue.lean) and their free, numeric
 or other heap entries. For addition and subtraction, any one fixed
@@ -5283,6 +5298,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Links.Tracks.read and sum_bound](WordFind.lean) | A live walk takes at most the floor of the base-two logarithm of the component size. | [Parent traversal](../src/affine.rs) |
 | [No.WordPool.Links.relate_ok](WordRelate.lean) and [execute, rejected and projected](WordForest.lean) | Ordered signed links preserve original IDs through joins and fixed cycles. Accepted forests supply the live projection. | [Affine forest](../src/affine.rs) |
 | [No.WordPool.Links.Slots.walk_ok](ForestSlots.lean) and [relate_ok, projected and wake_ok](ForestJoin.lean) | Indexed links preserve the original representative, reflected offset, component size and listener registration. | [Compact parent array](../src/affine.rs) |
+| [No.WordPool.Links.Slots.detach_ok](SlotUndo.lean) and [Trail.related, link_growth and lookup](TrailUndo.lean) | Reverse-order undo and arena rewind recover the original parent array, reader heads, pairs and lookups. | [Reversible trial](../src/affine/observers.rs) |
 | [No.WordPool.Edges.collect_ok, reconstruct and incidence](WordEdges.lean) | Signed links account for exactly the selected producer equalities. Residual factors still use the original positions. | [Scalar producers](../src/scalar.rs) |
 | [No.WordPool.Review.transport_ok](WordQuestion.lean) and [clip_ok](WordClip.lean) | Signed links transport a live comparison window. Incident restrictions preserve any satisfying peer in that window. | [Guard clipping](../src/scalar/guard.rs) |
 | [No.WordPool.Review.retry, reviewed and at_entry](WordGuard.lean) | A successful exclusion justifies skipping the comparison at this key. The charged trace gives the minimum replay allowance. | [Guard review](../src/scalar/guard.rs) |

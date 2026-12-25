@@ -569,6 +569,8 @@ roots = [
   "WordForest",
   "ForestSlots",
   "ForestJoin",
+  "SlotUndo",
+  "TrailUndo",
   "WordEdges",
   "WordQuestion",
   "WordClip",
