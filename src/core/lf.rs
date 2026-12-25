@@ -1378,6 +1378,25 @@ impl Kernel {
             .find(|(id, _)| *id == h)
             .map(|(id, p)| (*id, p.as_slice())))
     }
+    // Generated eliminators consume the registered motive and indices,
+    // then a subject and handlers. Their shorter prefixes cannot compute.
+    // The quotient eliminator consumes its entire declared telescope.
+    pub(crate) fn partial_eliminator(&self, head: Id, arity: usize) -> bool {
+        if let Some(&prefix) = self.eliminators.get(&head) {
+            return arity < prefix + 2;
+        }
+        if self.quotient.is_some_and(|(lift, _)| lift == head) {
+            let mut ty = self.constant_type(head);
+            for _ in 0..arity {
+                let Pi(_, _, body, _) = self.node(ty) else {
+                    return false;
+                };
+                ty = body;
+            }
+            return matches!(self.node(ty), Pi(..));
+        }
+        false
+    }
     pub fn rigid_head(&self, mut t: Id) -> Option<Id> {
         while let App(f, _) = self.node(t) {
             t = f;

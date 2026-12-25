@@ -9,6 +9,13 @@ use std::collections::BTreeSet;
 mod arithmetic;
 use arithmetic::Calculation;
 
+// Reducibility is a kernel property. A generated eliminator or
+// quotient lift can compute even though it has no defining body.
+// The primitive arithmetic heads already have their own lowering.
+fn reducible(k: &Kernel, head: Id) -> bool {
+    matches!(k.node(head), Node::Const) && k.rigid_head(head).is_none() && !k.polynomial_head(head)
+}
+
 pub enum View {
     Arithmetic(Calculation),
     Argument(usize),
@@ -76,7 +83,7 @@ impl Builder {
                 head = f;
             }
             let named = depth != 0
-                && k.definition(head).is_some()
+                && reducible(k, head)
                 && k.spelling(head).is_some_and(|s| visible(scope, s));
             match k.node(value) {
                 Node::Num(n) | Node::Integer(n) => Term::Num(n),
@@ -152,7 +159,7 @@ impl Program {
                     continue;
                 }
                 let Ok(head) = k.lookup(name) else { continue };
-                if k.definition(head).is_none() {
+                if !reducible(k, head) {
                     continue;
                 }
                 let goals =
@@ -186,6 +193,9 @@ impl Program {
         arity: usize,
         used: &mut BTreeSet<(Id, usize)>,
     ) -> Result<Option<View>, String> {
+        if k.partial_eliminator(head, arity) {
+            return Ok(None);
+        }
         let mut ty = k.constant_type(head);
         for _ in 0..arity {
             let kind = k.whnf(ty)?;
@@ -219,7 +229,7 @@ impl Program {
                     if let Term::Call(f, args) = node {
                         if visible(&self.scope, f) {
                             let decl = k.lookup(f)?;
-                            if k.definition(decl).is_some() {
+                            if reducible(k, decl) {
                                 used.insert((decl, args.len()));
                             }
                             self.signatures.parameters(k, f)?;

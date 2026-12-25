@@ -1553,6 +1553,34 @@ run("f : type = nat -o nat. choose : f + f -o f = d => cases d (x => x) (x => x)
     "%norm (d x => choose d x) : (f + f) -o nat -o nat.")
 run("pkg : type = not (pi (0 i : nat). not (nat & nat)). "
     "out : pkg -o nat & nat = q => unpack q (i n => n). %norm (q => snd (out q)) : pkg -o nat.")
+# A generated eliminator computes without a defining equation. Missing
+# that computation cannot refute a source whose evidence already checks.
+colors = """%data color : type where red : color. blue : color. %end.
+motive : pi (0 x : color). type = x => color.
+methods : color & color = <blue,red>.
+gate : color -> color -> type.
+"""
+for fact, query in [("blue red", "X (color_ind motive X methods)"),
+                    ("X (color_ind motive X methods)", "blue red")]:
+    goal = "gate " + query.replace("X", "blue")
+    source = colors + f"ok : gate {fact}. %query gate {query}."
+    with tempfile.TemporaryDirectory() as d:
+        cert = Path(d) / "answer"
+        cert.write_text(f"%check ok : {goal}.")
+        assert run(source, flags=("--verify-proof", cert)) == ["verified 1 LF obligation"]
+    assert run(source) in ([goal], ["unresolved"])
+    assert run(source, flags=("--bits", "-")) in ([f"- [0/1, 1/1) {goal}"], ["- [0/1, 1/1) unresolved"])
+
+# A supplied motive without the subject and handlers is still data.
+case_prefix = colors.split("gate :")[0] + "gate : (color -o (color & color) -o color) -> type. "
+partial = case_prefix + "ok : gate (color_case {color}). %query gate (color_case {color})."
+assert run(partial) == ["gate (color_case {color})"]
+assert run(partial, flags=("--proof",)) == ["%check ok : (gate (color_case {color}))."]
+# Equal outputs of a saturated eliminator need not imply equal inputs.
+constant = colors.replace("<blue,red>", "<red,red>") + (
+    "ok : gate (color_case {color} red methods) blue. %query gate (color_case {color} X methods) X.")
+assert run(constant) in (["unresolved"], ["gate (color_case {color} blue methods) blue"])
+
 # Reducing the data eliminator projects the originally checked handlers.
 run("%data b : type where off : b. on : b. %end. p : type = nat & nat. "
     "%norm (d => b_case {nat} on (cases d (x => x) (y => y))) : (p + p) -o nat.")
