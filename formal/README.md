@@ -4164,6 +4164,28 @@ reconstruction law retains every unselected row and independent
 obligation. Its [natural factor](Incidence.lean) specialization
 preserves ownership tags and occurrence order for residual factors.
 
+[WordQuestion.lean](WordQuestion.lean) builds a comparison's two
+exceptional points or interval from the old and new live pin words.
+[WordClip.lean](WordClip.lean) intersects that question with incident
+constraints in their recorded order. It uses only permanent literals
+and the current table entry's separator value as fixed operands.
+The order matters when several equalities could supply the next wire.
+
+[WordGuard.lean](WordGuard.lean) follows the selected affine producer
+or equality through the [checked incidence graph](Incidence.lean).
+A completed [review](../src/scalar/guard.rs) charges the degree of
+each visited wire, including repeated visits around cycles. The same
+walk can be replayed with exactly that allowance. A smaller allowance
+stops at a failed debit. These are setup charges, separate from
+arithmetic costs.
+
+For a moved comparison pin with a free peer on a natural component,
+a disjoint result supplies [Avoids](ComparisonWindow.lean) on the
+peer's own component and separator key. Every full row of that entry
+therefore gives the same comparison result. Tightening, inconclusive
+search and exhaustion take separate paths. This check concerns one
+comparison and leaves other edits to their own reviews.
+
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
 32-bit limbs in place in blocks of up to nine decimal digits.
@@ -4979,6 +5001,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Links.Tracks.read and sum_bound](WordFind.lean) | A live walk takes at most the floor of the base-two logarithm of the component size. | [Parent traversal](../src/affine.rs) |
 | [No.WordPool.Links.relate_ok](WordRelate.lean) and [execute, rejected and projected](WordForest.lean) | Ordered signed links preserve original IDs through joins and fixed cycles. Accepted forests supply the live projection. | [Affine forest](../src/affine.rs) |
 | [No.WordPool.Edges.collect_ok, reconstruct and incidence](WordEdges.lean) | Signed links account for exactly the selected producer equalities. Residual factors still use the original positions. | [Scalar producers](../src/scalar.rs) |
+| [No.WordPool.Review.transport_ok](WordQuestion.lean) and [clip_ok](WordClip.lean) | Signed links transport a live comparison window. Incident restrictions preserve any satisfying peer in that window. | [Guard clipping](../src/scalar/guard.rs) |
+| [No.WordPool.Review.retry, reviewed and at_entry](WordGuard.lean) | A successful exclusion justifies skipping the comparison at this key. The charged trace gives the minimum replay allowance. | [Guard review](../src/scalar/guard.rs) |
 | [No.BitTape.below_iff](BitTape.lean) and [draw_iff, unique and publication_count](SlotBits.lean) | Rejection sampling preserves the exact suffix and gives each checked order the same bit-prefix count at fixed retries. | [Word replay](TapeCases.lean) |
 | [No.LivePrefix.choose_iff, positive_decision and fallback_iff](LivePrefix.lean) | Ordered neighbors suffice for exact live-prefix coverage. Positive score tests retain the same choice under the stated rounding conditions. | [Local draws](../src/frontier.rs) |
 | [No.AffineEndpoints.check_iff and reduced_eq](AffineEndpoints.lean) | Affine bounds and equalities need only the two extrema. Disequalities additionally require their forbidden roots to be absent. | [Single affine class](../RELATIONS.md#a-single-affine-class) |
