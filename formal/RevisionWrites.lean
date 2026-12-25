@@ -6,12 +6,11 @@ import RevisionReuse
 namespace No.TapeRevision
 open Record
 
-def numericIds (p : Plan) (h : Snapshot) (xs : Edits) :=
-  let index := proposal p h xs
+def replacements (p : Plan) (index : Index Word) :=
   (List.range p.slots.length).filter fun i => index.slot i != 65535
 
-private def spelling (old : Bank) (e : Nat × Word) : Bool :=
-  e.2.token != "" && (old e.1).any fun w => w.digits == e.2.digits && w.token != e.2.token
+def numericIds (p : Plan) (h : Snapshot) (xs : Edits) :=
+  replacements p (proposal p h xs)
 
 def spellings (before : Bank) (xs : Edits) :=
   (xs.reverse.filter (spelling before)).map Prod.fst
@@ -45,7 +44,7 @@ theorem numericIds_iff (h : Snapshot) (input : Complete p n xs) :
   rw [Option.isNone_iff_eq_none] at mark
   have nonempty : (proposal p h xs).slot i ≠ 65535 ↔ (proposal p h xs).read i ≠ none :=
     not_congr mark.symm
-  rw [numericIds,List.mem_filter,List.mem_range,bne_iff_ne,nonempty,numeric,
+  rw [numericIds,replacements,List.mem_filter,List.mem_range,bne_iff_ne,nonempty,numeric,
     input.valid.lookup,← Option.isSome_iff_ne_none,Option.isSome_iff_exists]
   simp only [Option.filter_eq_some_iff,changed,decide_eq_true_eq]
   exact ⟨And.right,fun hit => ⟨input.valid.inside i
@@ -128,21 +127,6 @@ theorem writes_nodup (h : Snapshot) (input : Complete p n xs) :
 theorem numeric_order (p h xs) : (numericIds p h xs).Sublist (List.range p.slots.length) :=
   List.filter_sublist
 
--- Discarding unchanged generated words affects neither the supplied
--- tokens nor the order of the delayed spelling writes.
-theorem spelling_pending (p h xs) :
-    spellingIds p h (pending (packed p h).read xs) = spellingIds p h xs := by
-  unfold spellingIds spellings
-  rw [pending,List.filter_reverse,List.filter_reverse,List.filter_filter]
-  apply congrArg (fun ys : Edits => ys.reverse.map Prod.fst)
-  apply List.filter_congr
-  intro e _
-  by_cases sent : e.2.token = ""
-  · simp [spelling,sent]
-  · have valid : e.2.token.isEmpty = false :=
-      Bool.eq_false_iff.mpr (fun eq => sent ((empty_token _).mp eq))
-    simp [valid]
-
 theorem spelling_order {text} (h : Snapshot) (read : editsFor p text = some xs) :
     let ds := if RecordText.compact text then Boundary.definitions .opening p else []
     (spellingIds p h xs).Sublist (supplied (Boundary.mask p.slots ds)) := by
@@ -190,37 +174,25 @@ theorem Valid.dense {width : Nat} (ok : Valid width xs) {k : Nat}
     ∃ i w, (Index.build width xs).read i = some w ∧ (Index.build width xs).slot i = k :=
   Index.dense ok.fits ok.inside ok.unique live
 
--- The fused walk's result supplies both publication passes. No
--- reconstruction of its skipped compact definitions is needed.
-def writesTo (p : Plan) (before : Bank) (s : Overlay) :=
-  ((List.range p.slots.length).filter fun i => s.index.slot i != 65535) ++
-    spellings before s.updates
+-- Read the two passes from the completed overlay. No prior bank
+-- or reconstructed dense assignment is needed to identify writes.
+def writesTo (p : Plan) (s : Overlay) :=
+  replacements p s.index ++ s.deferred.reverse.map Prod.fst
 
-def actualIds (p : Plan) (h : Snapshot) := writesTo p (packed p h).read
+theorem deferred_ids (p h xs) :
+    (overlay p h xs).deferred.reverse.map Prod.fst = spellingIds p h xs := by
+  simp [overlay,spellingIds,spellings,List.filter_reverse,List.map_reverse,
+    List.map_map,Function.comp_def,origin]
 
-theorem actualIds_overlay (p h xs) :
-    actualIds p h (overlay p h xs) = numericIds p h xs ++ spellingIds p h xs := by
-  exact congrArg (numericIds p h xs ++ ·) (spelling_pending p h xs)
+theorem writesTo_overlay (p h xs) :
+    writesTo p (overlay p h xs) = numericIds p h xs ++ spellingIds p h xs :=
+  congrArg (numericIds p h xs ++ ·) (deferred_ids p h xs)
 
-theorem actual_spelling (h : Snapshot) (input : Complete p n xs)
-    (mem : i ∈ spellingIds p h xs) :
-    (Index.build p.slots.length (pending (packed p h).read xs)).read i = xs.lookup i := by
-  have sub : ((pending (packed p h).read xs).map Prod.fst).Sublist
-      (xs.map Prod.fst) := List.filter_sublist.map _
-  obtain ⟨w,entry,sent,_⟩ := (spellingIds_iff h input).mp mem
-  rw [Index.read_build input.valid.fits (fun _ h => input.valid.inside _ (sub.subset h))
-    (input.valid.unique.sublist sub),pending,filtered input.valid.unique,entry]
-  have nonempty : w.token.isEmpty = false :=
-    Bool.eq_false_iff.mpr (fun eq => sent ((empty_token _).mp eq))
-  simp [Option.filter,nonempty]
-
-#print axioms actualIds_overlay
-#print axioms actual_spelling
+#print axioms writesTo_overlay
 #print axioms Valid.dense
 #print axioms numericIds_iff_changed
 #print axioms spellingIds_iff_changed
 #print axioms writes_nodup
-#print axioms spelling_pending
 #print axioms spelling_order
 #print axioms writable
 end No.TapeRevision

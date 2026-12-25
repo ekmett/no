@@ -6,21 +6,24 @@ import RevisionSkip
 namespace No.TapeRevision
 open Record RecordLimbs AffineTape
 
+def spelling (old : Bank) (e : Nat × Word) : Bool :=
+  e.2.token != "" && (old e.1).any fun w => w.digits == e.2.digits && w.token != e.2.token
+
 structure Overlay where
-  updates : Edits
+  deferred : List (Nat × String)
   index : Index Word
 
 def overlay (p : Plan) (h : Snapshot) (xs : Edits) : Overlay :=
-  ⟨pending (packed p h).read xs,proposal p h xs⟩
+  ⟨(xs.filter (spelling (packed p h).read)).map origin,proposal p h xs⟩
 
 private def Overlay.add (s : Overlay) (width : Nat) (prior : Bank) (i : Nat) (ds : Words) :=
   let w : Word := ⟨"",ds⟩
   if changed prior (i,w) then
-    Overlay.mk ((i,w)::s.updates) (s.index.put width i w)
+    Overlay.mk s.deferred (s.index.put width i w)
   else s
 
 inductive Event where
-  | reuse | generated | same | checked | failed | overflow
+  | reuse | generated (id slot : Nat) | same | checked | failed | overflow
   deriving DecidableEq, Repr
 
 -- A gate needs only the presence of a warm table and a lookup by
@@ -36,7 +39,7 @@ def reader (p : Plan) (h : Snapshot) : Reader :=
 theorem reader_read (p h) : (reader p h).read = (packed p h).read := rfl
 
 def Reader.initial (r : Reader) (p : Plan) (xs : Edits) : Overlay :=
-  ⟨pending r.read xs,edits p.slots.length r.read xs⟩
+  ⟨(xs.filter (spelling r.read)).map origin,edits p.slots.length r.read xs⟩
 
 theorem initial_eq (p h xs) : (reader p h).initial p xs = overlay p h xs := by
   simp only [Reader.initial,reader,overlay,numeric]
@@ -65,7 +68,7 @@ def visit (p : Plan) (n : Nat) (h : Reader) (s : Overlay) (g : Gate) (choice : O
     | some d =>
       match generate p n h s d with
       | none => (.overflow,none)
-      | some t => (if t.index.slot d.z == 65535 then .same else .generated,some t)
+      | some t => (if t.index.slot d.z == 65535 then .same else .generated d.z (t.index.slot d.z),some t)
 
 theorem visit_plain (p n h s g) :
     (visit p n h s g none).2 = if s.checkOne p n h g then some s else none := by
@@ -92,7 +95,7 @@ private theorem extend (p h xs i out) :
     (overlay p h xs).add p.slots.length (packed p h).read i out =
       overlay p h ((i,⟨"",out⟩)::xs) := by
   cases eq : changed (packed p h).read (i,⟨"",out⟩) <;>
-    simp only [Overlay.add,overlay,numeric,edits,pending,List.filter_cons,eq] <;> rfl
+    simp [Overlay.add,overlay,numeric,edits,Index.build,eq,spelling]
 
 theorem Building.generate_eq (batch : Building p n (d::ds) xs) (prior : Session p n h)
     (layout : Layout p n) (gate : d.gate ∈ p.gates) (order : Ordered (d::ds))

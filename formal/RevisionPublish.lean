@@ -6,18 +6,19 @@ import RevisionWrites
 namespace No.TapeRevision
 open Record RecordLimbs
 
-private def updateAt (n : Nat) (dst : Nat → Nat) (sparse incoming : Index Word)
+private def copyAt (n : Nat) (dst : Nat → Nat) (sparse : Index Word)
     (data : Storage) (i : Nat) : Update :=
-  let target := dst i
-  if sparse.slot i = 65535 then
-    ⟨target,((incoming.read i).map Word.token).getD "",none⟩
-  else
-    let w := data.atSlot n (sparse.slot i)
-    ⟨target,w.token,some w.digits⟩
+  let w := data.atSlot n (sparse.slot i)
+  ⟨dst i,w.token,some w.digits⟩
 
-def transfer (p : Plan) (n : Nat) (h : Snapshot) (xs : Edits) :=
+-- Specification against the complete input. The physical walk below
+-- carries only changed digits and delayed spellings.
+def transfer (p : Plan) (n : Nat) (h : Snapshot) (xs : Edits) (i : Nat) : Update :=
   let staged := proposal p h xs
-  updateAt n (packed p h).slot staged (Index.build p.slots.length xs) (store staged)
+  let dst := (packed p h).slot
+  if staged.slot i = 65535 then
+    ⟨dst i,((xs.lookup i).map Word.token).getD "",none⟩
+  else copyAt n dst staged (store staged) i
 
 def changes (p : Plan) (n : Nat) (h : Snapshot) (xs : Edits) :=
   (numericIds p h xs ++ spellingIds p h xs).map (transfer p n h xs)
@@ -26,7 +27,7 @@ variable {p : Plan} {n i j : Nat} {old xs : Edits} {h : Snapshot} {w z : Word}
 
 private theorem target (p n h xs i) :
     (transfer p n h xs i).slot = (packed p h).slot i := by
-  unfold transfer updateAt
+  unfold transfer
   dsimp only
   split <;> rfl
 
@@ -54,7 +55,13 @@ private theorem numeric_transfer (prior : Session p n h) (input : Complete p n x
     (prior.prepared input).installed.2.1
   refine ⟨v,?_,?_⟩
   · simp [after,requested,get,diff]
-  · simp only [transfer,updateAt,if_neg present,staged h input read]
+  · simp only [transfer,if_neg present,copyAt,staged h input read]
+
+private theorem spelling_slot (h : Snapshot) (input : Complete p n xs)
+    (spelled : i ∈ spellingIds p h xs) : (proposal p h xs).slot i = 65535 := by
+  obtain ⟨v,get,_,u,before,same,_⟩ := (spellingIds_iff h input).mp spelled
+  apply (input.valid.proposal_slot h i).mp
+  simp [numeric,input.valid.lookup,get,changed,contents,before,same,Option.filter]
 
 private theorem token_transfer (prior : Session p n h) (input : Complete p n xs)
     (spelled : i ∈ spellingIds p h xs) :
@@ -64,9 +71,6 @@ private theorem token_transfer (prior : Session p n h) (input : Complete p n xs)
   obtain ⟨v,get,spelling,u,before,same,diff⟩ := (spellingIds_iff h input).mp spelled
   have after : (packed p (some (written p h xs))).read = requested (packed p h).read xs :=
     (prior.prepared input).installed.2.1
-  have absent : (proposal p h xs).slot i = 65535 := by
-    apply (input.valid.proposal_slot h i).mp
-    simp [numeric,input.valid.lookup,get,changed,contents,before,same,Option.filter]
   refine ⟨u,v,before,?_,same,?_⟩
   · rw [after]
     simp only [requested,get]
@@ -74,8 +78,7 @@ private theorem token_transfer (prior : Session p n h) (input : Complete p n xs)
     · next eq =>
       exact False.elim (spelling ((empty_token _).mp eq.2))
     · rfl
-  · simp only [transfer,updateAt,if_pos absent,Index.read_build input.valid.fits
-      input.valid.inside input.valid.unique,get,Option.map_some,Option.getD_some]
+  · simp only [transfer,if_pos (spelling_slot h input spelled),get,Option.map_some,Option.getD_some]
 
 
 private theorem effect (prior : Session p n h) (input : Complete p n xs)
@@ -209,23 +212,34 @@ theorem touches_iff (prior : Session p n (some old)) (input : Complete p n xs)
     refine ⟨_,List.mem_map_of_mem (List.mem_append_left _ changed),target ..,?_⟩
     rw [moved]; rfl
 
--- Use only the sparse result of the chronological pass. In particular,
--- omitted compact definitions are never reconstructed for publication.
+-- Copy replacements in declaration order. Then apply the saved
+-- spelling changes in their original input order, without building
+-- a second slot table or looking up an unchanged word.
 def updates (p : Plan) (n : Nat) (m : Memory) (s : Overlay) :=
-  (writesTo p (m.read n) s).map (updateAt n m.slot s.index
-    (Index.build p.slots.length s.updates) (store s.index))
+  (replacements p s.index).map (copyAt n m.slot s.index (store s.index)) ++
+    s.deferred.reverse.map fun e => Update.mk (m.slot e.1) e.2 none
 
-theorem updates_eq (prior : Session p n h) (input : Complete p n xs) :
+theorem updates_eq (h : Snapshot) (input : Complete p n xs) :
     updates p n (image (packed p h)) (overlay p h xs) = changes p n h xs := by
-  rw [updates,prior.read_image,← actualIds.eq_def,actualIds_overlay,changes]
-  apply List.map_congr_left
-  intro i hit
-  simp only [transfer,updateAt,overlay,show (image (packed p h)).slot = (packed p h).slot from rfl]
-  rcases List.mem_append.mp hit with moved | spelled
-  · rw [if_neg (bne_iff_ne.mp (List.mem_filter.mp moved).2),
-      if_neg (bne_iff_ne.mp (List.mem_filter.mp moved).2)]
-  · rw [actual_spelling h input spelled,
-      Index.read_build input.valid.fits input.valid.inside input.valid.unique]
+  rw [updates,changes,List.map_append,← deferred_ids p h xs,List.map_map]
+  congr 1
+  · apply List.map_congr_left
+    intro i moved
+    have present : (proposal p h xs).slot i ≠ 65535 :=
+      bne_iff_ne.mp (List.mem_filter.mp moved).2
+    simp only [transfer,if_neg present]
+    rfl
+  · apply List.map_congr_left
+    intro e member
+    have spelled : e.1 ∈ spellingIds p h xs := by
+      rw [← deferred_ids]
+      exact List.mem_map_of_mem member
+    have absent := spelling_slot h input spelled
+    obtain ⟨⟨i,w⟩,seen,rfl⟩ := List.mem_map.mp (List.mem_reverse.mp member)
+    have read := at_slot input.valid.unique (List.mem_filter.mp seen).1
+    change (proposal p h xs).slot i = 65535 at absent
+    simp only [Function.comp_apply,origin,transfer,if_pos absent,read]
+    rfl
 
 def installOverlay (p : Plan) (n : Nat) (m : Memory) (s : Overlay) :=
   if m.1.isEmpty then image s.index
@@ -262,7 +276,7 @@ theorem install_eq (prior : Session p n h) (input : Complete p n xs) :
       obtain rfl := no_private (prior.stored old rfl) noVars
       rfl
     · obtain ⟨slots,copied⟩ := scatter_eq prior input
-      rw [updates_eq prior input]
+      rw [updates_eq _ input]
       simp only [image,copied,slots]
 
 def finishStorage (p : Plan) (m : Memory) (output : Option Overlay) (verify : Verify) :=
@@ -277,29 +291,22 @@ def finishStorage (p : Plan) (m : Memory) (output : Option Overlay) (verify : Ve
 
 theorem Session.finish_storage {source : String} (prior : Session p (p.width/16) h)
     (plan : TextRecord.decodePlan source = some p) (text : String) (verify : Verify) :
-    let output := (attempt p h text).output
-    finishStorage p (image (packed p h)) output verify = image (packed p (finish p h output verify)) := by
-  intro output
-  unfold output
+    finishStorage p (image (packed p h)) (attempt p h text).output verify =
+      image (packed p (TapeRevision.step p (p.width/16) h (editsFor p text) verify)) := by
   rw [prior.attempt_eq plan]
   cases read : editsFor p text with
   | none => rfl
   | some xs =>
-    simp only [Option.map_some,Option.filter]
+    simp only [Option.map_some,Option.filter,prior.check_eq (prior.conditions plan read).1,
+      TapeRevision.step,advance]
     split
-    · simp only [finishStorage,finish,staged_eq]
+    · next accepted =>
+      simp only [finishStorage,staged_eq,accepted,Bool.true_and,
+        show (overlay p h xs).index = proposal p h xs from rfl]
       split
       · rw [install_eq prior (edits_complete plan read)]
-        cases h with
-        | some => rfl
-        | none =>
-          have all : pending (packed p none).read xs = xs := by
-            apply List.filter_eq_self.mpr
-            intro e _
-            simp [changed,contents,packed,Index.build,Index.read]
-          simp only [overlay,written,all]
       · rfl
-    · rfl
+    · next failed => simp [finishStorage,failed]
 
 -- State the maximal intervals in terms of before and after only.
 -- Runs follow retained addresses, even when compact allocation and
@@ -330,7 +337,7 @@ theorem write_intervals {a b} (pos : 0 < n)
       have live := (numericIds_iff_changed prior input i).mpr changed
       obtain ⟨_,_,present,_⟩ := writable prior input (List.mem_append_left _ live)
       exact (touches_iff prior input present).mpr changed
-  rw [updates_eq prior input,intervals pos,exactSet]
+  rw [updates_eq _ input,intervals pos,exactSet]
 
 #print axioms write_intervals
 #print axioms in_range

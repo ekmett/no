@@ -134,13 +134,30 @@ private theorem addresses {xs : Edits} (prior : Session p n h) (input : Complete
       exact slot (eq.symm ▸ (input.coverage _).mp (List.mem_map_of_mem mem))
     simp [word,contents,requested,missing]
 
+theorem Session.published (prior : Session p (p.width/16) h)
+    (plan : TextRecord.decodePlan source = some p) (passed : (attempt p h text).output = some t)
+    (verify : Verify)
+    (verified : let data := physical (p.width/16) (packed p h) t.index
+      verify (body p (p.width/16) data) (view p (p.width/16) data) = true) :
+    ∃ xs, editsFor p text = some xs ∧ t = overlay p h xs ∧
+      TapeRevision.step p (p.width/16) h (editsFor p text) verify = some (written p h xs) := by
+  rw [prior.attempt_eq plan] at passed
+  obtain ⟨mapped,valid⟩ := Option.filter_eq_some_iff.mp passed
+  obtain ⟨xs,read,rfl⟩ := Option.map_eq_some_iff.mp mapped
+  have input := edits_complete plan read
+  have checked := (prior.check_eq (prior.prepared input)).symm.trans valid
+  refine ⟨xs,read,rfl,?_⟩
+  rw [read,TapeRevision.step,advance]
+  simp only [overlay] at verified
+  simp [checked,verified]
+
 theorem Session.reuse (prior : Session p (p.width/16) h)
     (plan : TextRecord.decodePlan source = some p) (passed : (attempt p h text).output = some t)
     (verify : Verify)
     (verified : let data := physical (p.width/16) (packed p h) t.index
       verify (body p (p.width/16) data) (view p (p.width/16) data) = true) :
     let trial := attempt p h text
-    let post := finish p h trial.output verify
+    let post := TapeRevision.step p (p.width/16) h (editsFor p text) verify
     let agree := sameReads p (p.width/16) h post
     trial.events.toList.map Event.reused = p.gates.map agree ∧
       trial.events.countP Event.reused = p.gates.countP agree := by
@@ -149,17 +166,9 @@ theorem Session.reuse (prior : Session p (p.width/16) h)
     have totals := congrArg (List.countP id) flags
     exact ⟨flags,by simpa only [List.countP_map,Function.id_comp,Array.countP_toList] using totals⟩
   rw [show trial = attempt p h text from rfl,staged prior plan passed]
-  rw [prior.attempt_eq plan] at passed
-  obtain ⟨mapped,valid⟩ := Option.filter_eq_some_iff.mp passed
-  obtain ⟨xs,read,rfl⟩ := Option.map_eq_some_iff.mp mapped
+  obtain ⟨xs,read,rfl,installed⟩ := prior.published plan passed verify verified
   have input := edits_complete plan read
-  have checked := (prior.check_eq (prior.prepared input)).symm.trans valid
-  have installed : post = some (written p h xs) := by
-    unfold post trial
-    rw [prior.submit_eq plan,read,TapeRevision.step,advance]
-    simp only [overlay] at verified
-    simp [checked,verified]
-  unfold agree
+  unfold agree post
   rw [installed]
   apply List.map_congr_left
   intro g _
@@ -167,5 +176,6 @@ theorem Session.reuse (prior : Session p (p.width/16) h)
   simp only [Overlay.untouched,reader,sameReads,prior.has_slots,overlay,history,Option.isSome_map,
     Bool.and_eq_true,List.all_eq_true,beq_iff_eq,addresses prior input]
 
+#print axioms Session.published
 #print axioms Session.reuse
 end No.TapeRevision

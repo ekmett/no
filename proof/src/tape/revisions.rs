@@ -32,7 +32,7 @@ impl<'a> Words<&'a str> {
     // Tape::compile bounds the number of wires below NONE. A complete
     // input supplies each wire once. Compact definitions write only
     // the omitted results. Empty spelling marks a generated value.
-    fn put(&mut self, count: usize, id: usize, token: &'a str, value: &[u64]) {
+    fn put(&mut self, count: usize, id: usize, token: &'a str, value: &[u64]) -> usize {
         if self.slots.is_empty() {
             self.slots.resize(count, NONE);
         }
@@ -46,6 +46,7 @@ impl<'a> Words<&'a str> {
         self.slots[id] = index as u16;
         self.tokens.push(token);
         self.digits.extend_from_slice(value);
+        index
     }
 
     fn publish(self, prior: &mut Words<Box<str>>, width: usize, observe: &mut impl FnMut(Event)) {
@@ -112,6 +113,7 @@ impl Plan {
 enum Event {
     Parsed(usize),
     Invalid(usize),
+    Stage(Stage, usize, usize),
     Gate(usize, Visit),
     Adopt,
     Copy {
@@ -120,6 +122,15 @@ enum Event {
         dst: std::ops::Range<usize>,
     },
     Spelling(usize),
+}
+
+// Staging can precede a rejection. Only deferred spellings use
+// addresses in the retained bank, independent of proposal order.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Supplied,
+    Deferred,
+    Generated,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -229,10 +240,12 @@ impl RevisionProver<'_> {
                     // The new spelling is valid but all numeric reads
                     // still agree. Defer ownership until publication.
                     spellings.push((i, token));
+                    observe(Event::Stage(Stage::Deferred, id, i));
                     return Ok(());
                 }
             }
-            edits.put(graph.wires.len(), id, token, word);
+            let slot = edits.put(graph.wires.len(), id, token, word);
+            observe(Event::Stage(Stage::Supplied, id, slot));
             Ok(())
         };
         let boundary = input.starts_with("$boundary");
@@ -264,7 +277,8 @@ impl RevisionProver<'_> {
                     if self.previous.word(id, limbs) == Some(&out[..limbs]) {
                         observe(Event::Gate(i, Visit::Same));
                     } else {
-                        edits.put(graph.wires.len(), id, "", &out[..limbs]);
+                        let slot = edits.put(graph.wires.len(), id, "", &out[..limbs]);
+                        observe(Event::Stage(Stage::Generated, id, slot));
                         observe(Event::Gate(i, Visit::Generated));
                     }
                 }

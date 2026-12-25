@@ -1,4 +1,4 @@
-import RevisionIntake
+import RevisionPrefix
 
 /- Read a plan and a sequence of actual full or compact word records.
    Reconstruct omitted outputs from the plan in gate order. -/
@@ -12,7 +12,7 @@ private def address : Option Source → String
 
 private def eventLabel : No.TapeRevision.Event → String
   | .reuse => "r"
-  | .generated => "g"
+  | .generated _ _ => "g"
   | .same => "s"
   | .checked => "c"
   | .failed => "x"
@@ -21,11 +21,40 @@ private def eventLabel : No.TapeRevision.Event → String
 private def writes (p : Plan) (m : Memory) (s : Overlay) : List String :=
   let n := p.width/16
   if m.1.isEmpty then ["adopt"] else
-    (writesTo p (m.read n) s).zipWith (fun i e =>
+    (writesTo p s).zipWith (fun i e =>
       let src := s.index.slot i * n
       let dst := e.slot * n
       if e.digits.isSome then s!"m{i}:{src}..{src+n}:{dst}..{dst+n}"
       else s!"s{e.slot}") (updates p n m s)
+
+-- Record the actual slot immediately after each supplied write.
+-- Each supplied ID occurs once, so an unchanged input has no new slot
+-- and cannot head the spelling queue.
+private structure ProposalTrace where
+  proposal : Overlay
+  events : List String
+
+private def observeWord (m : Memory) (n count : Nat) (e : Nat × Word) (t : ProposalTrace) :=
+  let after := (m.base n).offer count e t.proposal
+  let i := e.1
+  let slot := after.index.slot i
+  let events :=
+    if slot != 65535 then s!"a{i}:{slot}" :: t.events
+    else if after.deferred.head?.map Prod.fst == some i then s!"d{i}:{m.slot i}" :: t.events
+    else t.events
+  ProposalTrace.mk after events
+
+private def observed (m : Memory) (p : Plan) (text : String) :=
+  m.scan p text (observeWord m (p.width/16) p.slots.length) ⟨(m.base (p.width/16)).initial p [],[]⟩
+
+private theorem observed_eq (m p text) :
+    Memory.intake m p text = (observed m p text).map ProposalTrace.proposal := by
+  simp only [Memory.intake,observed,Memory.scan]
+  split
+  · rfl
+  · exact Intake.read_map ((m.base (p.width/16)).offer p.slots.length) ProposalTrace.proposal
+      (observeWord m (p.width/16) p.slots.length) (fun _ _ => rfl) _ _ _ _ _
+      ⟨(m.base (p.width/16)).initial p [],[]⟩
 
 private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
     Option (Snapshot × Memory × String) := do
@@ -39,7 +68,8 @@ private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
   let n := p.width/16
   let before := m.read n
   let ids := List.range p.slots.length
-  let input := m.intake p text
+  let log := observed m p text
+  let input := log.map ProposalTrace.proposal
   let result := input.traverse m p text
   let proposalOk := result.output.isSome
   guard (proposalOk = (status != "reject"))
@@ -55,7 +85,9 @@ private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
   let bank := packed p next
   guard (post.1 == bank.slots && post.2.tokens == (store bank).tokens &&
     post.2.limbs == (store bank).limbs)
-  let parsed := input.parsed before
+  let record := m.recorded p text
+  guard (record.reason == input.reason)
+  let parsed := record.parsed before
   let attempts := match input.reason with
     | .invalid i => parsed.map toString ++ [s!"!{i}"]
     | _ => parsed.map toString
@@ -81,10 +113,15 @@ private def observe (p : Plan) (h : Snapshot) (m : Memory) (line : String) :
     let t := ((post.read n i).map Word.token).getD ""
     if t.isEmpty then "-" else t
   let events := result.events.toList.mapIdx fun i e => eventLabel e ++ toString i
+  let generated := result.events.toList.filterMap fun event =>
+    match event with
+    | .generated i slot => some s!"g{i}:{slot}"
+    | _ => none
   return (next,post,String.intercalate "|"
     [status,locations,declarations,String.intercalate " " slots,String.intercalate " " spelling,
       String.intercalate " " events,String.intercalate " " moved,
-      String.intercalate " " attempts,emitted])
+      String.intercalate " " attempts,emitted,
+      String.intercalate " " (log.state.events.reverse ++ generated)])
 
 def main : IO Unit := do
   let spaces::rest := (← (← IO.getStdin).readToEnd).trim.splitOn "\n"

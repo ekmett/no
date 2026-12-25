@@ -1,6 +1,6 @@
 //! Observe the numeric overlay that supplies both sweeps. The slot
 //! indices below stay local to the Rust and Lean comparisons.
-use super::{Checked, Event, Field, Layout, Plan, RevisionProver, Tape, Visit};
+use super::{Checked, Event, Field, Layout, Plan, RevisionProver, Stage, Tape, Visit};
 use crate::{field::Element, Producer};
 use std::{
     cell::RefCell,
@@ -141,6 +141,9 @@ fn attempt(
     let mut trace = None;
     let mut decoded = Vec::new();
     let mut visits = Vec::new();
+    let mut staged = Vec::new();
+    let mut seen = vec![false; plan.wires.len()];
+    let mut next_slot = 0;
     let mut writes = Vec::new();
     let mut copied = vec![false; before.1.len()];
     let width = plan.bits / 16;
@@ -154,6 +157,29 @@ fn attempt(
             assert!(visits.is_empty() && writes.is_empty());
             assert!(plan.wires[id].is_none());
             decoded.push(format!("!{id}"));
+        }
+        Event::Stage(kind, id, slot) => {
+            assert!(writes.is_empty() && plan.wires[id].is_none());
+            assert!(!seen[id]);
+            seen[id] = true;
+            if kind == Stage::Deferred {
+                assert_eq!(slot, usize::from(before.0[id]));
+            } else {
+                assert_eq!(slot, next_slot);
+                next_slot += 1;
+            }
+            if kind == Stage::Generated {
+                assert_eq!(plan.gates[visits.len()].reads()[2], id);
+            } else {
+                assert!(visits.is_empty());
+                assert_eq!(decoded.last(), Some(&id.to_string()));
+            }
+            let tag = match kind {
+                Stage::Supplied => 'a',
+                Stage::Deferred => 'd',
+                Stage::Generated => 'g',
+            };
+            staged.push(format!("{tag}{id}:{slot}"));
         }
         Event::Gate(i, result) => {
             assert!(writes.is_empty());
@@ -264,12 +290,13 @@ fn attempt(
         assert_eq!(values.join(" "), words);
     }
     Ok(format!(
-        "{status}|{sources}|{words}|{}|{}|{}|{}|{}|{emitted}",
+        "{status}|{sources}|{words}|{}|{}|{}|{}|{}|{emitted}|{}",
         slots.join(" "),
         tokens.join(" "),
         events.join(" "),
         writes.join(" "),
-        decoded.join(" ")
+        decoded.join(" "),
+        staged.join(" ")
     ))
 }
 

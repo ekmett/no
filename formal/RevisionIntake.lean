@@ -1,4 +1,5 @@
-import RevisionPrefix
+import RevisionOffsets
+import RevisionParsed
 
 /- Input is consumed in declaration order. A short, extra or malformed
    field can be discovered after earlier cache hits and decimal reads.
@@ -15,14 +16,14 @@ inductive InputEnd where
   | invalid (id : Nat)
   deriving DecidableEq, Repr
 
-structure Intake where
-  words : Edits
+structure Intake (α : Type) where
+  state : α
   reason : InputEnd
 
 namespace Intake
 
-def read (before : Bank) (n : Nat) (compact : Bool) :
-    List Nat → List String → Edits → Intake
+def read (push : Nat × Word → α → α) (before : Bank) (n : Nat) (compact : Bool) :
+    List Nat → List String → α → Intake α
   | [], [], acc => ⟨acc,.complete⟩
   | [], _::_, acc => ⟨acc,.extra⟩
   | i::_, [], acc => ⟨acc,.short i⟩
@@ -30,18 +31,40 @@ def read (before : Bank) (n : Nat) (compact : Bool) :
     if compact && !shortest t then ⟨acc,.leadingZero i⟩
     else match decodeToken before n (i,t) with
       | none => ⟨acc,.invalid i⟩
-      | some word => read before n compact ids ts (word::acc)
+      | some word => read push before n compact ids ts (push word acc)
 
-def accepted (r : Intake) : Option Edits :=
-  if r.reason = .complete then some r.words else none
+def accepted (r : Intake α) : Option α :=
+  if r.reason = .complete then some r.state else none
 
-def parsed (r : Intake) (before : Bank) :=
-  ((r.words.reverse.map origin).filter fun e => (cachedToken before e).isNone).map Prod.fst
+def parsed (r : Intake Edits) (before : Bank) :=
+  ((r.state.reverse.map origin).filter fun e => (cachedToken before e).isNone).map Prod.fst
+
+def map (f : α → β) (r : Intake α) : Intake β := ⟨f r.state,r.reason⟩
+
+-- The same streaming parser can retain either the full edit list for
+-- the specification or just the sparse proposal for execution.
+theorem read_map (push : Nat × Word → α → α) (project : β → α)
+    (record : Nat × Word → β → β) (step : ∀ e xs, push e (project xs) = project (record e xs))
+    (before n compact ids fields acc) :
+    read push before n compact ids fields (project acc) =
+      (read record before n compact ids fields acc).map project := by
+  induction ids generalizing acc fields with
+  | nil => cases fields <;> rfl
+  | cons i ids ih =>
+    cases fields with
+    | nil => rfl
+    | cons t ts =>
+      rw [read,read]
+      split
+      · rfl
+      cases decoded : decodeToken before n (i,t) with
+      | none => rfl
+      | some w => exact (congrArg (read push before n compact ids ts) (step w acc)).trans (ih _ _)
 
 -- Reordering the two admission guards leaves the accepted batch
 -- unchanged, but reveals which entries were decoded on a failure.
 private theorem acceptance (before n compact ids fields acc) :
-    (read before n compact ids fields acc).accepted =
+    (read List.cons before n compact ids fields acc).accepted =
       if (!compact || fields.all shortest) && fields.length == ids.length then
         ((ids.zip fields).mapM (decodeToken before n)).map (fun xs => xs.reverse ++ acc)
       else none := by
@@ -80,11 +103,11 @@ def Stops (before : Bank) (n : Nat) (compact : Bool) (ids : List Nat)
       cachedToken before (i,t) = none ∧ decodeToken before n (i,t) = none
 
 theorem cut (before n compact ids fields acc) :
-    let r := read before n compact ids fields acc
+    let r := read List.cons before n compact ids fields acc
     ∃ k ys, k ≤ ids.length ∧ k ≤ fields.length ∧
       (∀ e ∈ (ids.zip fields).take k, (compact && !shortest e.2) ≠ true) ∧
       ((ids.zip fields).take k).mapM (decodeToken before n) = some ys ∧
-      r.words = ys.reverse ++ acc ∧ Stops before n compact (ids.drop k) (fields.drop k) r.reason := by
+      r.state = ys.reverse ++ acc ∧ Stops before n compact (ids.drop k) (fields.drop k) r.reason := by
   induction ids generalizing fields acc with
   | nil =>
     cases fields <;> refine ⟨0,[],?_⟩ <;> simp [read,Stops]
@@ -113,7 +136,7 @@ theorem cut (before n compact ids fields acc) :
         · simpa using values
 
 private theorem accepted_tokens (p : Plan) (before n compact ds fields) :
-    (read before n compact (supplied (Boundary.mask p.slots ds)) fields []).accepted =
+    (read List.cons before n compact (supplied (Boundary.mask p.slots ds)) fields []).accepted =
       (do guard (!compact || fields.all shortest)
           cachedBatch p n before ds fields) := by
   let ids := supplied (Boundary.mask p.slots ds)
@@ -130,31 +153,78 @@ private theorem accepted_tokens (p : Plan) (before n compact ds fields) :
 
 end Intake
 
-def Memory.intake (m : Memory) (p : Plan) (text : String) :=
-  let compact := RecordText.compact text
-  let n := p.width/16
-  match RecordText.tokens compact text with
-  | none => Intake.mk [] .framing
-  | some fields => Intake.read (m.read n) n compact (inputIds p text) fields []
+def Memory.base (m : Memory) (n : Nat) : Reader := ⟨!m.1.isEmpty,m.read n⟩
 
--- Only a complete prefix enters a gate. An error still exposes the
--- successful decimal reads, without replacing the committed bank.
-def Intake.traverse (r : Intake) (m : Memory) (p : Plan) (text : String) :=
+-- A fresh word appends immediately. A new spelling with unchanged
+-- digits queues just its declaration and text. A hit leaves no entry.
+def Reader.offer (r : Reader) (count : Nat) (e : Nat × Word) (s : Overlay) :=
+  let old := r.read e.1
+  if old.map Word.digits = some e.2.digits then
+    if e.2.token != "" && old.any (fun w => w.token != e.2.token) then
+      {s with deferred := origin e :: s.deferred}
+    else s
+  else {s with index := s.index.put count e.1 e.2}
+
+theorem Reader.offer_eq (r : Reader) (p : Plan) (e xs) :
+    r.offer p.slots.length e (r.initial p xs) = r.initial p (e::xs) := by
+  obtain ⟨i,w⟩ := e
+  cases previous : r.read i with
+  | none =>
+    simp [offer,initial,spelling,edits,changed,contents,previous,Index.build]
+  | some old =>
+    by_cases same : old.digits = w.digits
+    · by_cases edit : (w.token != "" && old.token != w.token) = true <;>
+        simp [offer,initial,spelling,edits,changed,contents,previous,same,edit]
+    · simp [offer,initial,spelling,edits,changed,contents,previous,same,Index.build]
+
+def Memory.scan (m : Memory) (p : Plan) (text : String)
+    (push : Nat × Word → α → α) (start : α) :=
+  let mode := RecordText.compact text
   let n := p.width/16
-  let base := m.base n
+  match RecordText.tokens mode text with
+  | none => Intake.mk start .framing
+  | some fields => Intake.read push (m.read n) n mode (inputIds p text) fields start
+
+-- Only the specification keeps every supplied word.
+def Memory.recorded (m : Memory) (p : Plan) (text : String) :=
+  m.scan p text List.cons []
+
+def Memory.intake (m : Memory) (p : Plan) (text : String) :=
+  let r := m.base (p.width/16)
+  m.scan p text (r.offer p.slots.length) (r.initial p [])
+
+theorem Memory.intake_eq (m : Memory) (p text) :
+    m.intake p text = (m.recorded p text).map ((m.base (p.width/16)).initial p) := by
+  simp only [intake,recorded,scan]
+  split
+  · rfl
+  · exact Intake.read_map _ _ List.cons (Reader.offer_eq (m.base (p.width/16)) p) _ _ _ _ _ _
+
+def Intake.traverse (r : Intake Overlay) (m : Memory) (p : Plan) (text : String) :=
+  let n := p.width/16
   match r.accepted with
   | none => Trace.mk #[] none
-  | some xs =>
-    walk p n base p.slots.toArray (RecordText.compact text) p.gates ∅ (base.initial p xs) #[]
+  | some stage =>
+    walk p n (m.base n) p.slots.toArray (RecordText.compact text) p.gates ∅ stage #[]
 
-theorem Memory.intake_eq (m p text) :
-    (Memory.intake m p text).traverse m p text = Memory.attempt m p text := by
-  unfold Memory.intake Memory.attempt Reader.attempt fromLine
+def Memory.attempt (m : Memory) (p : Plan) (text : String) :=
+  (m.intake p text).traverse m p text
+
+private theorem Intake.accepted_map (r : Intake α) (f : α → β) :
+    (r.map f).accepted = r.accepted.map f := by
+  simp only [accepted,map]
+  split <;> rfl
+
+theorem Memory.ordinary (m : Memory) (p : Plan) :
+    m.attempt p = (m.base (p.width/16)).attempt p := by
+  funext text
+  rw [attempt,intake_eq,Intake.traverse,Intake.accepted_map]
+  unfold Memory.recorded Memory.scan Reader.attempt fromLine
   dsimp only
   cases fields : RecordText.tokens (RecordText.compact text) text with
   | none => rfl
   | some tokens =>
-    simp only [Intake.traverse,inputIds,Intake.accepted_tokens,runTokens,runGates,
+    simp only [inputIds,Intake.accepted_tokens,runTokens,runGates,
       Option.bind_some,Option.bind_eq_bind,Memory.base,guard]
     cases (!RecordText.compact text || tokens.all shortest) with
     | false => rfl
@@ -162,84 +232,15 @@ theorem Memory.intake_eq (m p text) :
       generalize ds : (if RecordText.compact text then Boundary.definitions .opening p else []) = defs
       cases cachedBatch p (p.width/16) (m.read (p.width/16)) defs tokens <;> rfl
 
-variable {p : Plan} {h : Snapshot} {m : Memory} {text source : String} {tokens : List String}
-
--- Every successful cache hit or numeric decode binds the next original
--- supplied ID. The first unconsumed ID and token determine the stop.
-theorem Retained.intake (saved : Retained p h m)
-    (lexed : RecordText.tokens (RecordText.compact text) text = some tokens) :
-    let r := m.intake p text
-    let mode := RecordText.compact text
-    let ids := inputIds p text
-    let n := p.width/16
-    let before := m.read n
-    ∃ k, k ≤ ids.length ∧ k ≤ tokens.length ∧
-      r.words.reverse.map origin = (ids.zip tokens).take k ∧
-      r.parsed before =
-        (((ids.zip tokens).take k).filter fun e => (cachedToken before e).isNone).map Prod.fst ∧
-      (∀ e ∈ (ids.zip tokens).take k, (mode && !shortest e.2) ≠ true) ∧
-      m.inputPrefix p mode tokens k = some ((m.base n).initial p r.words) ∧
-      Intake.Stops before n mode (ids.drop k) (tokens.drop k) r.reason := by
-  intro r mode ids n before
-  have scanned : r = Intake.read before n mode ids tokens [] := by
-    unfold r Memory.intake
-    simp only [lexed]
-    rfl
-  obtain ⟨k,ys,keys,fields,spelling,read,values,reason⟩ :=
-    Intake.cut before n mode ids tokens []
-  rw [scanned,values,List.append_nil,List.reverse_reverse]
-  have labels : ys.map origin = (ids.zip tokens).take k := by
-    apply saved.valid.decoded_labels
-    rw [← saved.reader]
-    exact read
-  refine ⟨k,keys,fields,labels,?_,spelling,?_,reason⟩
-  · rw [Intake.parsed,values,List.append_nil,List.reverse_reverse,labels]
-  · unfold Memory.inputPrefix suppliedPrefix
-    dsimp only
-    unfold before n ids inputIds at read
-    unfold mode
-    rw [read]
-    rfl
-
-theorem Retained.intake_bounds (saved : Retained p h m)
-    (count : p.slots.length ≤ 4096) (size : p.width/16 ≤ 32) (text : String) :
-    BoundedPrefix p m ((m.base (p.width/16)).initial p (m.intake p text).words) := by
-  cases lexed : RecordText.tokens (RecordText.compact text) text with
-  | none =>
-    apply saved.input_bounds (compact := false) (fields := []) (k := 0) count size
-    simp only [Memory.intake,lexed]
-    rfl
-  | some tokens =>
-    obtain ⟨_,_,_,_,_,_,start,_⟩ := saved.intake lexed
-    exact saved.input_bounds count size start
-
-theorem Memory.intake_rejected (failed : (m.intake p text).reason ≠ .complete)
-    (verify : Verify) : (m.attempt p text).events = #[] ∧ (m.attempt p text).output = none ∧
-      finishStorage p m (m.attempt p text).output verify = m := by
-  rw [← Memory.intake_eq]
-  simp [Intake.traverse,Intake.accepted,failed,finishStorage]
-
-theorem Retained.intake_complete (saved : Retained p h m)
-    (complete : (m.intake p text).reason = .complete) :
-    parsedIds p h text = some ((m.intake p text).parsed (m.read (p.width/16))) := by
-  cases lexed : RecordText.tokens (RecordText.compact text) text with
-  | none => simp [Memory.intake,lexed] at complete
-  | some fields =>
-    obtain ⟨k,ids,words,_,reads,_,_,stop⟩ := saved.intake lexed
-    rw [complete,Intake.Stops] at stop
-    obtain ⟨left,right⟩ := stop
-    have full := List.drop_eq_nil_iff.mp left
-    have ended := List.drop_eq_nil_iff.mp right
-    have all : ((inputIds p text).zip fields).length ≤ k := by simp; omega
-    rw [parsedIds,TapeRevision.parses,lexed,reads,List.take_of_length_le all,saved.reader]
-    simp only [guard,Option.bind_eq_bind,Option.bind_some,if_pos (show fields.length =
-      (inputIds p text).length by omega)]
-    rfl
+theorem Memory.intake_rejected {m : Memory} {p : Plan} {text : String}
+    (failed : (m.intake p text).reason ≠ .complete) (verify : Verify) :
+    (m.attempt p text).events = #[] ∧ (m.attempt p text).output = none ∧
+    finishStorage p m (m.attempt p text).output verify = m := by
+  simp [Memory.attempt,Intake.traverse,Intake.accepted,failed,finishStorage]
 
 #print axioms Intake.cut
+#print axioms Reader.offer_eq
 #print axioms Memory.intake_eq
-#print axioms Retained.intake
-#print axioms Retained.intake_bounds
+#print axioms Memory.ordinary
 #print axioms Memory.intake_rejected
-#print axioms Retained.intake_complete
 end No.TapeRevision

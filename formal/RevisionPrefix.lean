@@ -72,7 +72,7 @@ def Memory.gatePrefix (m : Memory) (p : Plan) (text : String) (k : Nat) :=
 
 theorem gate_end (m p text) :
     Memory.gatePrefix m p text p.gates.length = Memory.attempt m p text := by
-  rw [Memory.gatePrefix,List.take_length]
+  rw [Memory.gatePrefix,List.take_length,Memory.ordinary]
   rfl
 
 -- Whenever the gate walk starts, the whole token prefix is exactly
@@ -134,22 +134,66 @@ private theorem gate_shape (saved : Retained p h m)
         (Boundary.private_slot .opening p) input done
       exact ⟨ys,stage.valid,(stage.prepared saved.valid).sized,equal⟩
 
--- Bound each physical allocation separately. The pending list also
--- contains supplied spellings whose numeric slots are absent.
+-- Delayed spellings refer to live old addresses. They never require
+-- a numeric slot, and together the two lists fit the declaration count.
 structure BoundedPrefix (p : Plan) (m : Memory) (s : Overlay) : Prop where
   prior : Within p.slots.length (p.width/16) m
   proposal : Within p.slots.length (p.width/16) (image s.index)
-  pending : Within p.slots.length (p.width/16) (image (Index.build p.slots.length s.updates))
+  capacity : s.index.entries.size + s.deferred.length ≤ p.slots.length
+  unique : (s.deferred.map Prod.fst).Nodup
+  live : ∀ e ∈ s.deferred, e.1 < p.slots.length ∧ e.2 ≠ "" ∧
+    m.slot e.1 ≠ 65535 ∧ s.index.slot e.1 = 65535
+
+theorem BoundedPrefix.deferred (ok : BoundedPrefix p m s) : s.deferred.length ≤ p.slots.length :=
+  Nat.le_trans (Nat.le_add_left ..) ok.capacity
+
+private theorem delayed {b : Bank} {e : Nat × Word} (spell : spelling b e) :
+    e.2.token ≠ "" ∧ (b e.1).isSome ∧ changed b e = false := by
+  cases old : b e.1 with
+  | none => simp [spelling,old] at spell
+  | some w =>
+    simp [spelling,old,bne_iff_ne] at spell
+    exact ⟨spell.1,rfl,by simp [changed,contents,old,spell.2.1]⟩
+
+private theorem split_size (b : Bank) (xs : Edits) :
+    (xs.filter (changed b)).length + (xs.filter (spelling b)).length ≤ xs.length := by
+  induction xs with
+  | nil => simp
+  | cons e xs ih =>
+    by_cases hit : spelling b e
+    · simp [hit,(delayed hit).2.2]; omega
+    · cases test : changed b e <;> simp [hit,test] <;> omega
 
 private theorem Represents.bounded (state : Represents p h s) (saved : Retained p h m)
     (count : p.slots.length ≤ 4096) (size : p.width/16 ≤ 32) : BoundedPrefix p m s := by
   obtain ⟨xs,ok,sized,rfl⟩ := state
-  rw [saved.exact]
-  refine ⟨saved.valid.retainedWithin count size,?_,?_⟩
+  refine ⟨saved.exact.symm ▸ saved.valid.retainedWithin count size,?_,?_,?_,?_⟩
   · simp only [overlay,numeric,edits]
     exact ok.within_filter sized count size _
-  · simp only [overlay,pending]
-    exact ok.within_filter sized count size _
+  · let b := (packed p h).read
+    have sub : ((xs.filter (changed b)).map Prod.fst).Sublist (xs.map Prod.fst) :=
+      List.filter_sublist.map _
+    have len := (Index.layout ok.fits (fun _ mem => ok.inside _ (sub.subset mem))
+      (ok.unique.sublist sub)).2.1
+    have total := (Index.partition ok.inside ok.unique).length_eq
+    simp only [List.length_append,List.length_map,List.length_range] at total
+    simp only [overlay,numeric,edits,List.length_map]
+    rw [len]
+    exact Nat.le_trans (split_size b xs) (by omega)
+  · simp only [overlay,List.map_map]
+    exact ok.unique.sublist (List.filter_sublist.map Prod.fst)
+  · intro e mem
+    obtain ⟨⟨i,w⟩,chosen,rfl⟩ := List.mem_map.mp mem
+    obtain ⟨entry,spell⟩ := List.mem_filter.mp chosen
+    obtain ⟨sent,old,equal⟩ := delayed spell
+    refine ⟨ok.inside i (List.mem_map_of_mem entry),sent,?_,?_⟩
+    · intro absent
+      change m.slot i = 65535 at absent
+      rw [← saved.reader,Memory.read,if_pos absent] at old
+      contradiction
+    · apply (ok.proposal_slot (p:=p) h i).mp
+      rw [numeric,ok.lookup,at_slot ok.unique entry]
+      simp [Option.filter,equal]
 
 theorem Retained.input_bounds (saved : Retained p h m)
     (count : p.slots.length ≤ 4096) (size : p.width/16 ≤ 32)
@@ -205,11 +249,12 @@ theorem Retained.gate_failure (saved : Retained p h m)
       BoundedPrefix p m s ∧ (m.gatePrefix p text (j+1)) = m.attempt p text ∧
       (e = Event.failed ∨ e = Event.overflow) ∧
       (m.attempt p text).events = (m.gatePrefix p text j).events.push e := by
+  rw [Memory.ordinary] at live failed ⊢
   let base := m.base (p.width/16)
   obtain ⟨start,atGates⟩ := started (base:=base) (p:=p) (text:=text) live
   let run := fun gates =>
     walk p (p.width/16) base p.slots.toArray (RecordText.compact text) gates ∅ start #[]
-  have atEnd : m.attempt p text = run p.gates := atGates p.gates
+  have atEnd : base.attempt p text = run p.gates := atGates p.gates
   have each (i) : m.gatePrefix p text i = run (p.gates.take i) := atGates (p.gates.take i)
   rw [atEnd] at failed
   obtain ⟨before,g,after,e,order,error,ok,_,stop,observed⟩ := walk_failure failed
@@ -228,6 +273,79 @@ theorem Retained.gate_failure (saved : Retained p h m)
     rw [order] at observed
     exact observed
 
+variable {tokens : List String}
+
+-- Every successful cache hit or numeric decode binds the next original
+-- supplied ID. The first unconsumed ID and token determine the stop.
+theorem Retained.intake (saved : Retained p h m)
+    (lexed : RecordText.tokens (RecordText.compact text) text = some tokens) :
+    let r := m.recorded p text
+    let mode := RecordText.compact text
+    let ids := inputIds p text
+    let n := p.width/16
+    let before := m.read n
+    ∃ k, k ≤ ids.length ∧ k ≤ tokens.length ∧
+      r.state.reverse.map origin = (ids.zip tokens).take k ∧
+      r.parsed before =
+        (((ids.zip tokens).take k).filter fun e => (cachedToken before e).isNone).map Prod.fst ∧
+      (∀ e ∈ (ids.zip tokens).take k, (mode && !shortest e.2) ≠ true) ∧
+      m.inputPrefix p mode tokens k = some (m.intake p text).state ∧
+      Intake.Stops before n mode (ids.drop k) (tokens.drop k) (m.intake p text).reason := by
+  intro r mode ids n before
+  have mapped : m.intake p text = r.map ((m.base n).initial p) := Memory.intake_eq ..
+  rw [mapped,Intake.map]
+  have scanned : r = Intake.read List.cons before n mode ids tokens [] := by
+    unfold r Memory.recorded Memory.scan
+    simp only [lexed]
+    rfl
+  obtain ⟨k,ys,keys,fields,spelling,read,values,reason⟩ :=
+    Intake.cut before n mode ids tokens []
+  rw [scanned,values,List.append_nil,List.reverse_reverse]
+  have labels : ys.map origin = (ids.zip tokens).take k := by
+    apply saved.valid.decoded_labels
+    rw [← saved.reader]
+    exact read
+  refine ⟨k,keys,fields,labels,?_,spelling,?_,reason⟩
+  · rw [Intake.parsed,values,List.append_nil,List.reverse_reverse,labels]
+  · unfold Memory.inputPrefix suppliedPrefix
+    dsimp only
+    unfold before n ids inputIds at read
+    unfold mode
+    rw [read]
+    rfl
+
+theorem Retained.intake_bounds (saved : Retained p h m)
+    (count : p.slots.length ≤ 4096) (size : p.width/16 ≤ 32) (text : String) :
+    BoundedPrefix p m (m.intake p text).state := by
+  cases lexed : RecordText.tokens (RecordText.compact text) text with
+  | none =>
+    apply saved.input_bounds (compact := false) (fields := []) (k := 0) count size
+    simp only [Memory.intake,Memory.scan,lexed]
+    rfl
+  | some tokens =>
+    obtain ⟨_,_,_,_,_,_,start,_⟩ := saved.intake lexed
+    exact saved.input_bounds count size start
+
+theorem Retained.intake_complete (saved : Retained p h m)
+    (complete : (m.intake p text).reason = .complete) :
+    parsedIds p h text = some ((m.recorded p text).parsed (m.read (p.width/16))) := by
+  cases lexed : RecordText.tokens (RecordText.compact text) text with
+  | none => simp [Memory.intake,Memory.scan,lexed] at complete
+  | some fields =>
+    obtain ⟨k,ids,words,_,reads,_,_,stop⟩ := saved.intake lexed
+    rw [complete,Intake.Stops] at stop
+    obtain ⟨left,right⟩ := stop
+    have full := List.drop_eq_nil_iff.mp left
+    have ended := List.drop_eq_nil_iff.mp right
+    have all : ((inputIds p text).zip fields).length ≤ k := by simp; omega
+    rw [parsedIds,TapeRevision.parses,lexed,reads,List.take_of_length_le all,saved.reader]
+    simp only [guard,Option.bind_eq_bind,Option.bind_some,if_pos (show fields.length =
+      (inputIds p text).length by omega)]
+    rfl
+
+#print axioms Retained.intake
+#print axioms Retained.intake_bounds
+#print axioms Retained.intake_complete
 #print axioms tokens_at_start
 #print axioms Retained.input_bounds
 #print axioms Retained.gate_bounds

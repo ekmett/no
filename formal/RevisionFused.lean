@@ -37,20 +37,6 @@ def Reader.attempt (base : Reader) (p : Plan) (text : String) : Trace :=
 
 def attempt (p : Plan) (h : Snapshot) := (reader p h).attempt p
 
--- Consume the successful overlay directly. The verifier sees precisely
--- the slots used by the gate traversal, including unused declarations.
-def finish (p : Plan) (h : Snapshot) (output : Option Overlay) (verify : Verify) : Snapshot :=
-  match output with
-  | none => h
-  | some s =>
-    let n := p.width/16
-    let data := physical n (packed p h) s.index
-    if verify (body p n data) (view p n data)
-    then some (match h with
-      | none => s.updates
-      | some old => refreshed p.slots.length old s.updates)
-    else h
-
 variable {p : Plan} {h : Snapshot} {n : Nat} {seen : Std.HashSet Nat}
   {xs ys : Edits} {gs : List Gate} {g : Gate} {d : Def} {ds : List Def}
 
@@ -255,39 +241,6 @@ theorem Session.attempt_eq (prior : Session p (p.width/16) h)
   | none => rfl
   | some fields => exact run_tokens prior plan _ _
 
-theorem Session.submit_eq (prior : Session p (p.width/16) h)
-    (plan : TextRecord.decodePlan source = some p) (text : String) (verify : Verify) :
-    finish p h (attempt p h text).output verify =
-      TapeRevision.step p (p.width/16) h (editsFor p text) verify := by
-  rw [prior.attempt_eq plan]
-  cases hit : editsFor p text with
-  | none => rfl
-  | some xs =>
-    simp only [Option.map_some,Option.filter,prior.check_eq (prior.conditions plan hit).1,
-      TapeRevision.step,advance]
-    split
-    · next ok =>
-      simp only [finish,ok,Bool.true_and]
-      cases h with
-      | some => rfl
-      | none =>
-        have keep : pending (packed p none).read xs = xs := by
-          apply List.filter_eq_self.mpr
-          intro e _
-          simp [changed,contents,packed,Index.build,Index.read]
-        simp only [overlay,written,keep]
-    · next miss => simp [finish,miss]
-
-theorem Session.repeated (prior : Session p (p.width/16) h)
-    (plan : TextRecord.decodePlan source = some p) (trials : List (String × Verify)) :
-    trials.foldl (fun old t => finish p old (attempt p old t.1).output t.2) h =
-      run p (p.width/16) (editsFor p) h trials := by
-  induction trials generalizing h with
-  | nil => rfl
-  | cons t ts ih =>
-    rw [List.foldl_cons,prior.submit_eq plan]
-    exact ih (prior.step (layout_of_plan plan) (fun _ hit => edits_complete plan hit) t.2)
-
 -- A rejection discards the proposal at the first failing gate. Running
 -- only through that gate gives exactly the same trace as the full plan.
 theorem walk_failure {base : Reader} {slots : Array (Option Nat)}
@@ -334,6 +287,4 @@ theorem walk_failure {base : Reader} {slots : Array (Option Nat)}
 
 #print axioms walk_failure
 #print axioms Session.attempt_eq
-#print axioms Session.submit_eq
-#print axioms Session.repeated
 end No.TapeRevision

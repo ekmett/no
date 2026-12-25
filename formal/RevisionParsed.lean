@@ -63,12 +63,12 @@ private theorem parse_filter (accepted : editsFor p text = some xs)
 
 theorem Session.parsed_eq {s : Overlay} (prior : Session p (p.width/16) h)
     (plan : TextRecord.decodePlan source = some p) (passed : (attempt p h text).output = some s) :
-    parsedIds p h text = some ((inputIds p text).filter (actualIds p h s).contains) := by
+    parsedIds p h text = some ((inputIds p text).filter (writesTo p s).contains) := by
   rw [prior.attempt_eq plan] at passed
   obtain ⟨mapped,_⟩ := Option.filter_eq_some_iff.mp passed
   obtain ⟨xs,accepted,rfl⟩ := Option.map_eq_some_iff.mp mapped
   have input := edits_complete plan accepted
-  rw [actualIds_overlay]
+  rw [writesTo_overlay]
   apply parse_filter accepted
   intro i w mem sent
   apply Bool.eq_iff_iff.mpr
@@ -83,7 +83,7 @@ theorem Session.parsed_count {s : Overlay} (prior : Session p (p.width/16) h)
     (verify : Verify)
     (verified : let data := physical (p.width/16) (packed p h) s.index
       verify (body p (p.width/16) data) (view p (p.width/16) data) = true) :
-    let post := finish p h (attempt p h text).output verify
+    let post := TapeRevision.step p (p.width/16) h (editsFor p text) verify
     let before := packed p h
     let after := packed p post
     let changed := fun i => (before.read i).map Word.token != (after.read i).map Word.token
@@ -92,18 +92,12 @@ theorem Session.parsed_count {s : Overlay} (prior : Session p (p.width/16) h)
   intro post before after changed
   suffices order : parsedIds p h text = some ((inputIds p text).filter changed) by
     exact ⟨order,by rw [order,List.countP_eq_length_filter]; rfl⟩
-  rw [prior.attempt_eq plan] at passed
-  obtain ⟨mapped,valid⟩ := Option.filter_eq_some_iff.mp passed
-  obtain ⟨xs,read,rfl⟩ := Option.map_eq_some_iff.mp mapped
+  obtain ⟨xs,read,_,published⟩ := prior.published plan passed verify verified
   have input := edits_complete plan read
-  have prepared := prior.prepared input
-  have checked := (prior.check_eq prepared).symm.trans valid
   have committed : after.read = requested before.read xs := by
     unfold after post
-    rw [prior.submit_eq plan,read,TapeRevision.step,advance]
-    simp only [overlay] at verified
-    simp only [checked,verified,Bool.and_self,↓reduceIte]
-    exact prepared.installed.2.1
+    rw [published]
+    exact (prior.prepared input).installed.2.1
   apply parse_filter read
   intro i w mem sent
   unfold changed

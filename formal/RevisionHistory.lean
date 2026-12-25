@@ -1,5 +1,4 @@
-import RevisionOffsets
-import RevisionParsed
+import RevisionIntake
 
 /- Carry the published slot map, tokens and flat limb array across
    records. A rejected input returns the very same memory. The next
@@ -16,12 +15,6 @@ variable {p : Plan} {h : Snapshot} {m : Memory} {s : Overlay} {source text : Str
 theorem initial_memory (p : Plan) : Retained p none (image (packed p none)) :=
   ⟨empty p _,rfl⟩
 
--- The physical evaluator has no logical edit list. A candidate
--- starts with a reader for exactly the arrays returned last time.
-def Memory.base (m : Memory) (n : Nat) : Reader := ⟨!m.1.isEmpty,m.read n⟩
-
-def Memory.attempt (m : Memory) (p : Plan) := (m.base (p.width/16)).attempt p
-
 def revisions (p : Plan) (m : Memory) (trials : List (String × Verify)) :=
   trials.foldl (fun old trial =>
     finishStorage p old (old.attempt p trial.1).output trial.2) m
@@ -37,7 +30,7 @@ theorem Retained.base_eq (saved : Retained p h m) : m.base (p.width/16) = TapeRe
 -- Include every event and the first failure, even if nothing can
 -- be published and a following attempt must reuse the same state.
 theorem Retained.attempt_eq (saved : Retained p h m) : m.attempt p = attempt p h := by
-  rw [Memory.attempt,saved.base_eq]
+  rw [Memory.ordinary,saved.base_eq]
   rfl
 
 theorem Retained.next (saved : Retained p h m)
@@ -46,7 +39,7 @@ theorem Retained.next (saved : Retained p h m)
       (finishStorage p m (m.attempt p text).output verify) := by
   refine ⟨saved.valid.step (layout_of_plan plan)
     (fun _ read => edits_complete plan read) verify,?_⟩
-  rw [saved.attempt_eq,saved.exact,saved.valid.finish_storage plan,saved.valid.submit_eq plan]
+  rw [saved.attempt_eq,saved.exact,saved.valid.finish_storage plan]
 
 theorem Retained.history (saved : Retained p h m)
     (plan : TextRecord.decodePlan source = some p) (trials : List (String × Verify)) :
@@ -58,7 +51,7 @@ theorem Retained.history (saved : Retained p h m)
 theorem Retained.parses (saved : Retained p h m)
     (plan : TextRecord.decodePlan source = some p) (passed : (m.attempt p text).output = some s) :
     TapeRevision.parses p (m.read (p.width/16)) text =
-      some ((inputIds p text).filter (writesTo p (m.read (p.width/16)) s).contains) := by
+      some ((inputIds p text).filter (writesTo p s).contains) := by
   rw [saved.reader]
   rw [saved.attempt_eq] at passed
   exact saved.valid.parsed_eq plan passed

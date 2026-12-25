@@ -4545,7 +4545,11 @@ table. The total counts repeated gate occurrences separately.
 
 [RevisionWrites.lean](RevisionWrites.lean) separates changed words in
 declaration order from delayed spelling edits in supplied order.
-No destination occurs twice. [RevisionStorage.lean](RevisionStorage.lean)
+A changed word appends to the numeric index as it arrives. An
+equivalent word with a different spelling queues only the original ID
+and text. An identical input adds nothing. The two collections share
+a single bound given by the number of declared wires. No destination
+occurs twice. [RevisionStorage.lean](RevisionStorage.lean)
 models spellings and flat limb storage separately. Every retained slot
 has exactly one original declaration, even when two words have equal
 digits. [RevisionPublish.lean](RevisionPublish.lean) proves that applying
@@ -4599,9 +4603,13 @@ in declaration order. A missing, extra or malformed field can follow
 earlier successful reads. A compact field with a leading zero stops
 before the token cache is consulted, even if a full record cached that
 exact spelling. The comparison preserves the IDs decoded so far and
-identifies a failed decimal conversion separately. `Retained.intake`
-locates the first unconsumed input and recovers the bounded proposal
-just before it. Only a complete record can enter the gate walk.
+identifies a failed decimal conversion separately. `Memory.intake_eq`
+relates the single-pass proposal to an independent list of consumed
+words, including prefixes that end in rejection. In the prefix proof
+`Retained.intake` locates the first unconsumed input and recovers
+the bounded proposal just before it. Only a complete record can
+enter the gate walk. The comparison observes each numeric append and
+deferred spelling, including slots assigned at generated gates.
 
 For `c ≤ 4096` declared wires and `n ≤ 32` limbs per word, one arena
 holds at most `c*n` limbs. Its initialized storage uses eight bytes
@@ -4617,7 +4625,7 @@ for any cast and weights. The comparison uses the same word emitter
 as Rust's declaration stream and checks every byte before publication.
 
 ```sh
-(cd formal && lake --wfail build RevisionIntake)
+(cd formal && lake --wfail build RevisionPrefix)
 cargo test --locked --release --manifest-path proof/Cargo.toml --features bench --lib \
   tape::revisions::tests::compare_arenas -- --exact --ignored --nocapture
 ```
