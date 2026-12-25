@@ -1572,7 +1572,7 @@ Only explicit endpoints and exclusions contribute to the image of a
 [domain](src/integer_domain.rs). A wire carrying only a signed or
 computed tag needs no pullback. Every representative still gets an
 entry so that a reflected cycle can fix it even without a bound.
-For the remaining reads, the forest walk starts with the node already
+For the remaining reads, the forest walk starts with the slot already
 in hand. The original equation ports, choice order and checkpoint
 lifetimes stay unchanged.
 
@@ -1660,3 +1660,60 @@ When every offset changes the trail saves no joins and the listener
 variants register 2,048 reads. Shallow chains also favor ordinary finds
 over relocation. Production keeps cold rebuilding. The trial measures
 one DFS per pool lifetime and makes no claim about decoder checkpoints.
+
+### Compact rebuilding
+
+Production still rebuilds the [forest](src/affine.rs) at each choice.
+The ordered map takes original wire IDs to local slots. Parent walks use
+the slots directly. Decisions, fixed cycles and factor incidence keep
+their original labels. The projection stores no links or pooled offsets
+in checkpoints. Across 16,384 subtractions from −1, the
+[signed word path](numbers/src/lib.rs)
+took about half the previous time cycling through 257 operands and
+about three quarters with all distinct operands, including rewind.
+
+Each remaining equation can introduce at most two endpoints. Bounding
+the final allocation this way kept a 65th node from doubling capacity.
+With about 262,144 coordinates across separate chains, estimated resident
+bytes per 65-node forest fell from 7,505 to 6,661. At nine nodes the
+extra container raised the estimate from 786 to 1,002 bytes. These
+figures include allocator slack and exclude the rest of the solver.
+
+The [whole-search command above](#affine-reuse-during-search) also
+runs two controls. **Full** uses the production builder with the old
+dense read. **Selective** retains matching links as in Defer and uses
+production's selective reads without listener lists. The last three
+columns give elapsed time relative to **Cold**, the current production
+rebuild, for one query including setup and rollback. They compare
+medians of five runs with the same 17 rotating trials per run.
+
+The **Release** column compares end-to-end process CPU time with
+`ea2da18`, which already used selective reads. Build both versions with
+`cargo build --locked --release --bin no`. Use the named
+[`family(shape, size, choices)`](src/affine/search.rs) inputs, keeping
+one rule and repeating the final `%query all` line Q times. Run
+`taskset -c 6 target/release/no case.no` for each build, including
+startup and printing. Percentages are the median of five ratios of
+medians over 13 rotating trials. Both comparisons used Rust 1.91.0
+on Linux i9-12900K CPUs 6 and 11 alternately. Ordered outputs matched.
+
+| Shape | Size | Choices | Q | Release | Cold µs | Full | Selective | Defer |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Balanced | 8 | 1 | 100 | 90.5% | 73 | 99.3% | 100.3% | 105.7% |
+| Balanced | 64 | 32 | 4 | 73.9% | 1,097 | 110.0% | 87.3% | 96.1% |
+| VaryFirst | 64 | 32 | 4 | 74.4% | 1,095 | 109.1% | 89.1% | 97.3% |
+| Chain | 64 | 32 | 4 | 87.4% | 981 | 104.1% | 90.6% | 96.7% |
+| Cycle | 64 | 32 | 4 | 71.4% | 1,146 | 105.4% | 87.0% | 93.0% |
+| Wide | 64 | 32 | 4 | 75.2% | 1,172 | 109.7% | 87.4% | 95.2% |
+| Dynamic | 64 | 32 | 4 | 86.9% | 854 | 101.7% | 112.7% | 139.2% |
+| Constrained | 64 | 32 | 3 | 68.6% | 1,931 | 100.8% | 93.4% | 92.0% |
+| Excluded | 64 | 32 | 3 | 72.4% | 1,919 | 100.1% | 92.4% | 91.7% |
+
+For Balanced at size 64, the profile measured 179 µs of linking and
+23 µs of root reads for Cold. Selective used 38 µs of linking, 21 µs
+of reads and 6 µs of rollback. Dynamic changes every offset, so
+Selective recorded and undid 2,016 links without saving a union.
+Compact rebuilding improves both workloads without depending on
+sibling similarity. The individual `bits`, `signed`, `integers`,
+`basics`, `structured`, `sudoku`, `choices` and `overlap` examples
+ranged from 98.5% to 99.9% of the previous process CPU time.
