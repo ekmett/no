@@ -119,8 +119,10 @@ if [[ -n ${NO_LEAN:-} ]]; then
   "$NO_LEAN" --event-plan "$out/transpose.dag" "$transpose" > "$out/transpose.air"
   "$NO_LEAN" --event-values "$out/transpose.events" "$out/transpose.dag" "$transpose" > "$out/transpose.values"
   prove_compact transpose
-  "$NO_LEAN" --link-events "$out/transpose.dag" "$transpose" "$out/transpose.air" "$out/transpose.boundary"
-  echo "Lean checked this exact term under the vector declarations. Cell order needs separate library laws."
+  for record in values boundary; do
+    "$NO_LEAN" --link-events "$out/transpose.dag" "$transpose" "$out/transpose.air" "$out/transpose.$record"
+  done
+  echo "Both openings check typing and linear use. Cell order also requires the recognized fold and five library laws."
 fi
 
 if ! "$compare"; then exit 0; fi

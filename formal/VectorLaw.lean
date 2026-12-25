@@ -1,4 +1,5 @@
 import EventUsage
+import OpenedProgram
 
 /- Element semantics for an erased application of the abstract vector library.
    A checked type establishes which declarations may occupy the five roles.
@@ -344,6 +345,17 @@ theorem elements (law : Laws ops) (x : Fin n → Fin m → α) :
     rw [law.step,ih,law.zipWith _ _ _ _ _ _ (by simp [rows])]
     apply List.ext_getElem <;> simp [rows,law.cons]
 
+-- The two evidence routes share the same statement and program.
+-- The library laws determine element behavior at every nesting depth.
+private theorem recognized {s : Statement} {t : Proof}
+    (live : (project s t).map normalize = some columns) :
+    ∀ {α : Type u} {ops : Library α}, Laws ops → ∀ {n m} (x : Fin n → Fin m → α),
+      (project s t).bind (run ops m (rows x)) = some (rows fun j i => x i j) := by
+  intro α ops law n m x
+  obtain ⟨e,proj,norm⟩ := Option.map_eq_some_iff.mp live
+  rw [proj,Option.bind_some,← run_normalize law,norm]
+  exact elements law x
+
 -- Recognize the normalized tree, then transport the result back to the
 -- projection of the actual checked program.
 theorem checked {trace dag source} (ok : validate trace dag source = true)
@@ -355,12 +367,30 @@ theorem checked {trace dag source} (ok : validate trace dag source = true)
       ∀ {α : Type u} {ops : Library α}, Laws ops → ∀ {n m} (x : Fin n → Fin m → α),
         (project s p.term).bind (run ops m (rows x)) = some (rows fun j i => x i j) := by
   obtain ⟨h,s,p,src,stmt,built,record,seen,valid⟩ := IndexEvents.sound ok
-  refine ⟨h,s,p,src,stmt,built,record,seen,valid,?_⟩
-  intro α ops law n m x
-  simp [read,src,stmt,built] at live
-  obtain ⟨e,proj,norm⟩ := live
-  rw [proj,Option.bind_some,← run_normalize law, norm]
-  exact elements law x
+  refine ⟨h,s,p,src,stmt,built,record,seen,valid,recognized ?_⟩
+  simpa only [read,src,stmt,built,Option.bind_eq_bind,Option.bind_some] using live
+
+-- The first erased natural in this projection selects the indexed
+-- judgment. The opening supplies all typing and usage obligations.
+theorem opened {dag source tape record}
+    (ok : EventProof.linkText dag source tape record = true)
+    (live : (read dag source).map normalize = some columns) :
+    ∃ h s p, EventText.header source = some h ∧ statement h dag = some s ∧
+      program s = some p ∧ IndexEvents.Reads s.graph [] s.graph.root p.term ∧
+      verify s.globals s.goal p.term = true ∧
+      ∀ {α : Type u} {ops : Library α}, Laws ops → ∀ {n m} (x : Fin n → Fin m → α),
+        (project s p.term).bind (run ops m (rows x)) = some (rows fun j i => x i j) := by
+  obtain ⟨e,observed,norm⟩ := Option.map_eq_some_iff.mp live
+  obtain ⟨h,src,rest⟩ := Option.bind_eq_some_iff.mp observed
+  obtain ⟨s,stmt,rest⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨p,built,proj⟩ := Option.bind_eq_some_iff.mp rest
+  have indexed : h.indexed = true := by
+    unfold project at proj
+    split at proj
+    · exact IndexEvents.erased_goal stmt (by assumption)
+    · contradiction
+  obtain ⟨_,_,_,_,_,_,valid⟩ := EventProof.linked_program ok src stmt built (.inl indexed)
+  exact ⟨h,s,p,src,stmt,built,valid.1,valid.2.1,recognized (by rw [proj,Option.map_some,norm])⟩
 
 #print axioms lengthBody_exact
 #print axioms lists_lawful
@@ -369,4 +399,5 @@ theorem checked {trace dag source} (ok : validate trace dag source = true)
 #print axioms run_normalize
 #print axioms elements
 #print axioms checked
+#print axioms opened
 end No.VectorLaw

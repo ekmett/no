@@ -1525,6 +1525,22 @@ corresponding judgment. In the Core fragment, this includes a syntactic
 `Has` derivation. With an empty global object context,
 `No.EventProof.closed` recovers closed quantitative evidence.
 
+For an indexed header or graph,
+[`No.EventProof.linked_program`](OpenedProgram.lean) recovers the
+exact program used in the linked judgment. The statement, annotation,
+plan, reconstructed input words and verified LF term all belong to
+that same source and graph. A leading erased natural in the resolved
+goal suffices to select this branch.
+
+[`No.VectorLaw.opened`](VectorLaw.lean) applies this result to the
+[vector projection](../LF.md#element-order-in-transpose). The accepted
+full or compact link and recognized fold establish the cell order of
+the original program under the five operations’ list laws. The link
+alone leaves the behavior of the declared operations open.
+[The comparison](../tests/vector_law.py) exercises both openings
+without supplying event paths, including two distinct graphs with the
+same normalized projection.
+
 [EventTyping.lean](EventTyping.lean) and [IndexTyping.lean](IndexTyping.lean)
 derive typing from equalities of constructor tags at each lexical read
 and specialization. The planner retains the core typing judgment when

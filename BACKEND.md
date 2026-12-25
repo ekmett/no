@@ -341,10 +341,13 @@ against its own binder, even in an argument the callee discards. A
 above take an extra subject binder. A bare family name in place of
 the lambda, mixed kinds and general LF conversion remain outside this
 fragment.
+
 The proof establishes typing and linear usage relative to the opaque
-library declarations. Proving that every output cell equals the
-corresponding transposed input cell would require specifications of
-the library operations and a separate correctness argument.
+library declarations. For transpose, [the element law](LF.md#element-order-in-transpose)
+also needs the five library operations to obey their list equations.
+When the projection of the same graph normalizes to the column fold,
+`No.VectorLaw.opened` derives every cell's position from those laws and
+the accepted full or compact event opening. It needs no separate trace.
 
 ### Proving typing and linear usage
 

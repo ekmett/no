@@ -54,12 +54,12 @@ giving 36 choices under one source plan.
 **[Transpose](examples/transpose.no) checks one specific term.**
 The source and `transpose.dag` together determine the plan.
 `no-check` and Lean verify 128 [seven-field events](BACKEND.md#fixed-width-events).
-The compact opening supplies 38 of 41 values. Lean reconstructs the
-rest and checks all 61 equations against the same graph and source.
-This establishes the [indexed type and linear usage](BACKEND.md#erased-motives)
-under the declared vector operations. A [separate Lean theorem](formal/VectorLaw.lean)
-proves [element order](LF.md#element-order-in-transpose) when the graph
-projects to the specified fold and its five operations satisfy their list laws.
+The compact opening supplies 38 of 41 values. Lean checks all 61
+equations against the same graph and source with either opening.
+This establishes the [indexed type and linear usage](BACKEND.md#erased-motives).
+For a graph that projects to the specified fold, [the Lean theorem](formal/VectorLaw.lean)
+derives [element order](LF.md#element-order-in-transpose) from that same
+link under the five operations’ list laws. It needs no separate event trace.
 
 The [research program](RESEARCH.md) explains how these pieces connect,
 which tradeoffs remain open and how to test them. The [proof guide](PROOFS.md)

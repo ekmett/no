@@ -788,8 +788,14 @@ columns, the result satisfies `result[j][i] = x[i][j]`. The proof equates
 the entire result to the list of input columns. This includes `m` empty columns
 for zero rows and an empty result for zero width.
 
-`No.VectorLaw.checked` requires an accepted LF event trace and a projection
-of the same graph. The projection identifies each operation by its complete
+`No.VectorLaw.opened` takes an accepted `--link-events` judgment for
+the source, graph, plan and full or compact opening. The [indexed
+program theorem](formal/OpenedProgram.lean) recovers typing and linear
+usage for the exact program projected from that graph. This route needs
+no separate event trace. `No.VectorLaw.checked` retains the trace-based
+route. Both require the same projection and the same library laws.
+
+The projection identifies each operation by its complete
 indexed type at the vector family in the goal. Ambiguous roles fail. The
 list model forgets lengths but retains the nesting of vector types in
 each type argument and fold motive. For example, the step that builds a
@@ -813,7 +819,10 @@ test for transpose. Other ways to compute it can remain unrecognized.
 [The cross-check](tests/vector_law.py) generates the graph from synthesis
 and repeats the check after renaming and reordering declarations and with
 a linear width. It also checks supplied programs that rebuild the input,
-the result or the empty columns. [The surface test](tests/lf.py) separately
+the result or the empty columns. In the full suite a separate invocation
+receives only the graph, source, plan and opening. Two well-typed programs
+that normalize to the same expression still require their own plans and
+records. [The surface test](tests/lf.py) separately
 interprets the printed suggestion on 64 shapes.
 
 ### Shared unknowns in higher-order judgments
