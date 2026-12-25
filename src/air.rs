@@ -64,6 +64,12 @@ impl Graph<'_> {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "bench"))]
+    pub(crate) fn checked_statement(&self, pool: &Pool, bits: usize) -> Result<String, String> {
+        self.validate(pool, bits)?;
+        Ok(self.statement(pool, bits))
+    }
+
     fn statement(&self, pool: &Pool, bits: usize) -> String {
         let mut out = format!("NO-NAT-1 {bits}\n");
         let mut wires = self.wires().iter().enumerate().peekable();

@@ -1,7 +1,7 @@
 //! Send original discovery occurrences and public local rows to the
 //! independent replay of the checked source. No search choices in Lean.
 use super::*;
-use crate::{air, json::quote};
+use crate::json::quote;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -38,7 +38,7 @@ fn sites(g: &Graph<'_>) -> Vec<Vec<usize>> {
 
 fn capture(
     text: &str,
-    argument: usize,
+    arguments: &[usize],
     cases: &[Vec<(usize, &str)>],
     buffer: &mut String,
 ) -> Result<(), String> {
@@ -50,20 +50,39 @@ fn capture(
         unreachable!()
     };
     let g = Graph::lower(&parser.program, query, 100_000)?;
-    let mut pool = kernel.pool().clone();
-    let plan = air::compile(
-        &parser.program,
-        &mut pool,
-        16,
-        air::Mode::Statement,
-        100_000,
-    )?;
+    let plan = g.checked_statement(kernel.pool(), 16)?;
+    let links: Vec<_> = g.wires.iter().map(|w| &w.incident).collect();
+    let header = format!(
+        r#"{{"source":{},"plan":{},"family":{},"boundary":{:?},"sites":{:?},"links":{:?}"#,
+        quote(text),
+        quote(&plan),
+        quote(name),
+        g.boundary,
+        sites(&g),
+        links
+    );
+    for &argument in arguments {
+        let mut pool = kernel.pool().clone();
+        cut(&g, &mut pool, &header, argument, cases, buffer)?;
+    }
+    Ok(())
+}
+
+fn cut(
+    g: &Graph<'_>,
+    pool: &mut Pool,
+    header: &str,
+    argument: usize,
+    cases: &[Vec<(usize, &str)>],
+    buffer: &mut String,
+) -> Result<(), String> {
+    const LIMIT: usize = 1_000_000;
     let wire = g.boundary[argument];
-    let mut budget = 1_000_000;
+    let mut budget = LIMIT;
     let mut solver = if cases.is_empty() {
-        g.separator(&mut pool, 16, argument, &mut budget)?
+        g.separator(pool, 16, argument, &mut budget)?
     } else {
-        g.automatic(&mut pool, 16, cases, &mut budget)?
+        g.automatic(pool, 16, cases, &mut budget)?
     };
     assert_eq!(solver.wire(), Some(wire));
     let mut shared: Vec<_> = solver
@@ -77,8 +96,6 @@ fn capture(
     shared.sort_unstable();
     assert_eq!(shared.is_empty(), cases.is_empty());
     let ids = g.partition_under(wire, |i| shared.contains(&i))?;
-    let factors = sites(&g);
-    let links: Vec<_> = g.wires.iter().map(|w| &w.incident).collect();
     let variables: Vec<_> = (0..g.wires.len())
         .filter(|&i| !matches!(g.wires[i].source, Source::Constant(_)))
         .collect();
@@ -98,29 +115,40 @@ fn capture(
                 .collect()
         })
         .collect();
-    let header = format!(
-        r#"{{"source":{},"plan":{},"family":{},"index":{},"boundary":{:?},"sites":{:?},"links":{:?},"wire":{},"ids":{:?},"shared":{:?}"#,
-        quote(text),
-        quote(&plan),
-        quote(name),
-        argument,
-        g.boundary,
-        factors,
-        links,
-        wire,
-        ids,
-        shared
-    );
-    let mut rows = Vec::new();
     let empty = [Vec::new()];
     let revisions = if cases.is_empty() { &empty } else { cases };
-    for bindings in revisions {
+    // The shared setup is charged to both runs. Never reset the
+    // allowance across revisions. An empty batch is itself observable.
+    let mut run = |cold| {
+        let mut remaining = budget;
+        let mut batches = Vec::new();
+        let mut reused = false;
+        for bindings in revisions {
+            let mut group = Vec::new();
+            let stat = solver.enumerate(bindings, cold, &mut remaining, |_, cells| {
+                group.push(unpack(cells))
+            })?;
+            assert!(stat.components >= 2);
+            assert_eq!(stat.witnesses, group.len());
+            reused |= stat.work.reuses > 0 || stat.hits > 0;
+            batches.push(group);
+        }
+        if !shared.is_empty() {
+            assert_eq!(reused, !cold);
+            println!("cut={wire} cold={cold} steps={}", LIMIT - remaining);
+        }
+        Ok::<_, String>(batches)
+    };
+    let warm = run(false)?;
+    assert_eq!(warm, run(true)?);
+
+    let mut rows = Vec::new();
+    for (bindings, group) in revisions.iter().zip(warm) {
         let pins: Vec<_> = bindings
             .iter()
             .map(|&(i, n)| [g.boundary[i], n.parse::<usize>().unwrap()])
             .collect();
-        let stat = solver.enumerate(bindings, false, &mut budget, |_, cells| {
-            let full = unpack(cells);
+        for full in group {
             let values: Vec<_> = variables.iter().map(|&i| full[i]).collect();
             let columns: Vec<Vec<_>> = local
                 .iter()
@@ -130,8 +158,7 @@ fn capture(
                 r#"{{"key":{},"pins":{pins:?},"data":{values:?},"columns":{columns:?}}}"#,
                 full[wire]
             ));
-        })?;
-        assert!(stat.components >= 2);
+        }
     }
     assert!(rows.len() > 1);
     if !shared.is_empty() {
@@ -140,7 +167,11 @@ fn capture(
         assert_eq!(fallback.components, 0);
         assert!(fallback.witnesses > 0);
     }
-    writeln!(buffer, r#"{header},"rows":[{}]}}"#, rows.join(",")).unwrap();
+    writeln!(
+        buffer,
+        r#"{header},"index":{argument},"wire":{wire},"ids":{ids:?},"shared":{shared:?},"rows":[{}]}}"#,
+        rows.join(",")
+    ).unwrap();
     Ok(())
 }
 
@@ -150,23 +181,21 @@ fn public_children() -> Result<(), String> {
     let mut buffer = String::new();
     capture(
         include_str!("../../examples/overlap.no"),
-        1,
+        &[1],
         &[],
         &mut buffer,
     )?;
     let source = "pair : nat -> nat -> nat -> type = s t x =>
       lt s 4 & lt t 4 & lt x 4 & not (ne (add s t) 3).
       %query pair (X+Y) (J+(K*2)) X.";
-    for arg in [0, 1] {
-        capture(source, arg, &[], &mut buffer)?;
-    }
+    capture(source, &[0, 1], &[], &mut buffer)?;
     // These bounds refer to different binders before the query aliases them.
     // Keep both occurrences of the strict comparison and one repeated port.
     capture(
         "more : nat -> nat -> nat -> nat -> type = s t x y =>
           not (lt x 0) & not (lt 3 y) & lt s 4 & lt s 4 & lt t 4 & not (ne (add s t) 3).
           %query more (X+X) (J+K) X X.",
-        1,
+        &[1],
         &[],
         &mut buffer,
     )?;
@@ -181,7 +210,7 @@ fn public_children() -> Result<(), String> {
              lt a h & lt u k & ne h 5 & ne s h &
              not (ne (add a b) s) & not (ne (add u v) s) & not (ne s 3).
          %query paired _ P P _ _ _ _.",
-        0,
+        &[0],
         &cases,
         &mut buffer,
     )?;
