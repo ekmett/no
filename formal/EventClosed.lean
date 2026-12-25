@@ -219,7 +219,7 @@ theorem weakenMotive_fits {a : Ty} {m u n} (h : a.fitsIn m u n) : (weakenMotive 
   simp only [raise,weakenMotive,renAll_comp] at e ⊢
   exact e
 
-private theorem arrow_fits {a b : Ty} {m u n} (q) (ha : a.fitsIn m u n) (hb : b.fitsIn m u n) :
+theorem arrow_fits {a b : Ty} {m u n} (q) (ha : a.fitsIn m u n) (hb : b.fitsIn m u n) :
     (arrow q a b).fitsIn m u n := by
   rw [arrow]
   split

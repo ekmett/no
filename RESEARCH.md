@@ -193,10 +193,12 @@ including when the handler is an inline tuple of lambdas. A
 output of one Rust case step on each matching graph.
 [Under lambdas](formal/CaseOpen.lean), the input link alone gives
 typing and resource preservation for the immediate method application.
-The result can depend on the enclosing indices and motives. Extend
-preservation to general evaluation contexts, support dependent cases
-and induction in the event reader, and prove evaluator refinement
-and semantic positivity.
+The result can depend on the enclosing indices and motives.
+[Elimination contexts](formal/CaseDemand.lean) track applications,
+projections and sum scrutinees that demand the exposed case.
+Extend this to cases revealed by evaluation of the subject, support
+dependent cases and induction in the event reader, and prove evaluator
+refinement and semantic positivity.
 
 The [quotient representative law](formal/Quotient.lean) now derives the
 operand checks and linear residual from a single check of the exposed

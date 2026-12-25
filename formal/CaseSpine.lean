@@ -1,3 +1,4 @@
+import CaseDemand
 import CasePrefix
 
 /- Recover the checked application spine inside a lexical context. An
@@ -29,6 +30,8 @@ def Context.free (Γ : Context) (slot : Nat) :=
 -- surrounding lambdas, projections and applications are reconstructed.
 inductive Evidence (g : Graph) : Roles → Raw → Proof → Prop
   | source : g.expand n i = some x → IndexEvents.Reads g ks i e → Evidence g ks x e
+  | cases : Evidence g ks s e → Evidence g ks l x → Evidence g ks r y →
+      Evidence g ks (.cases s l r) (.cases a b e x y)
   | fst : Evidence g ks h e → Evidence g ks (.proj true h) (.fst b e)
   | snd : Evidence g ks h e → Evidence g ks (.proj false h) (.snd a e)
   | app : Evidence g ks f e → Evidence g ks x u → Evidence g ks (.app f x) (.app q a e u)

@@ -270,6 +270,10 @@ struct Declaration {
 
 #[derive(Clone)]
 pub struct Kernel {
+    // The differential test records the first successful constructor
+    // step, before evaluation resumes in the enclosing eliminations.
+    #[cfg(all(test, feature = "bench"))]
+    observed_case: Option<(Id, Id)>,
     // Surface application notation, indexed by the declaring family.
     // The explicit checker only receives ordinary Proj and App nodes.
     projections: Vec<(Id, Vec<bool>)>,
@@ -314,6 +318,8 @@ impl Kernel {
     // remaining declarations before publishing the kernel to a caller.
     pub(crate) fn primitives() -> Self {
         let mut k = Self {
+            #[cfg(all(test, feature = "bench"))]
+            observed_case: None,
             projections: Vec::new(),
             frozen: Vec::new(),
             worlds: Vec::new(),
@@ -510,6 +516,8 @@ impl Kernel {
             }
         }
         Self {
+            #[cfg(all(test, feature = "bench"))]
+            observed_case: None,
             projections: self.projections[..m.projections].to_vec(),
             frozen: self.frozen[..m.frozen].to_vec(),
             worlds: self.worlds[..m.worlds].to_vec(),
@@ -1024,6 +1032,8 @@ impl Kernel {
                         continue;
                     }
                     if let Some(reduced) = self.data_step(g, a)? {
+                        #[cfg(all(test, feature = "bench"))]
+                        self.observed_case.get_or_insert((t, reduced));
                         t = reduced;
                         continue;
                     }

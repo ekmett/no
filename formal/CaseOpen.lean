@@ -8,23 +8,25 @@ open Eliminators Usage
 open Explicit (Raw)
 
 def Graph.stepUnder (g : Graph) (s : Header) :=
-  (g.expand 256 g.root).bind (underLams s.fireCase)
+  (g.expand 256 g.root).bind (underLams s.demandCase)
 
-def observesUnder := observesBy (fun s => underLams s.fireCase)
+def observesUnder := observesBy (fun s => underLams s.demandCase)
 
--- Inside the same outer telescope the registered case selects its exact
--- operands and branch. The conversion and the directed step lift together.
+-- The lambda prefix specifies the body being inspected. Inside that
+-- body only eliminations demanding the head lead to the registered case.
+-- The same frames and sibling terms surround both sides of the step.
 def CaseUnder (s : Header) (g : Graph) (d : DataBlock) (rhs : Raw) : Prop :=
-  d ∈ selected s g ∧ ∃ n t u exact,
-    g.expand 256 g.root = some (closeLams n t) ∧
-    rhs = closeLams n u ∧ d.fire t = some u ∧
+  d ∈ selected s g ∧ ∃ n fs t u exact,
+    g.expand 256 g.root = some (closeLams n (Demand.plug fs t)) ∧
+    rhs = closeLams n (Demand.plug fs u) ∧ d.fire t = some u ∧
     Converted d.family (generated d.family) .simple (objectKey d.caseSlot) t u ∧
-    CaseReduction (installed s.data) (closeLams n t) (closeLams n exact) rhs
+    CaseReduction (installed s.data) (closeLams n (Demand.plug fs t)) (closeLams n (Demand.plug fs exact)) rhs
 
-private theorem head_under {t : Raw} {slot} (hit : (spine t).1 = .atom (objectKey slot))
-    (n depth : Nat) : Ref.global (objectKey slot) ∈ refs depth (closeLams n t) := by
+private theorem head_under {d : DataBlock} {t u} (done : d.fire t = some u)
+    (fs : List Demand) (n depth : Nat) :
+    Ref.global (objectKey d.caseSlot) ∈ refs depth (closeLams n (Demand.plug fs t)) := by
   induction n generalizing depth with
-  | zero => exact CaseFlow.head_ref hit depth
+  | zero => exact Demand.occurs done fs depth
   | succ _ ih => exact ih (depth+1)
 
 theorem linked_under {source dag tape record}
@@ -37,17 +39,14 @@ theorem linked_under {source dag tape record}
   refine ⟨s,g,j,src,graph,built,valid,?_⟩
   intro rhs result
   obtain ⟨_,beforeOK,fired⟩ := Option.bind_eq_some_iff.mp result
-  obtain ⟨n,t,u,rfl,rfl,found⟩ := underLams_some fired
-  obtain ⟨d,hit,done⟩ := Option.bind_eq_some_iff.mp found
-  have mem := List.mem_of_find?_eq_some hit
-  have key : (spine t).1 = .atom (objectKey d.caseSlot) := by
-    simpa using List.find?_some hit
-  obtain ⟨op,atOp⟩ := Graph.origin beforeOK (head_under key n 0)
+  obtain ⟨n,_,_,rfl,rfl,found⟩ := underLams_some fired
+  obtain ⟨d,mem,fs,t,u,rfl,rfl,done⟩ := Header.demanded_iff.mp found
+  obtain ⟨op,atOp⟩ := Graph.origin beforeOK (head_under done fs n 0)
   obtain ⟨sel,_,_,_,_,payload⟩ := reachable d mem op _ atOp
     (by rw [(s.history.slots d mem).caseAt]; rfl)
   obtain ⟨e,step⟩ := converted_forward (case_present s.history.order mem) done
-  exact ⟨payload,d,⟨sel,n,t,u,e,beforeOK,rfl,done,
-    checked_conversion d.valid_products done,step.close n⟩,
+  exact ⟨payload,d,⟨sel,n,fs,t,u,e,beforeOK,rfl,done,
+    checked_conversion d.valid_products done,(Demand.reduction step fs).close n⟩,
     typed_under graph built valid mem beforeOK done⟩
 
 theorem observed_under {source dag after tape record}

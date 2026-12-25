@@ -589,9 +589,23 @@ theorem witnessed_case_flow {s dag stmt rows inputs}
   have step := Graph.case_at mem found
   exact ⟨rhs,found,step,CaseFlow.reduces graph mem (.mixed model read typed) used step⟩
 
+def Header.findCase (s : Header) (op : Raw) :=
+  s.data.find? fun d => decide (op = .atom (objectKey d.caseSlot))
+
+theorem Header.findCase_eq {s : Header} {d} (mem : d ∈ s.data) :
+    s.findCase (.atom (objectKey d.caseSlot)) = some d := by
+  have test : (fun a : DataBlock => decide (Raw.atom (objectKey d.caseSlot) =
+      .atom (objectKey a.caseSlot))) =
+      (fun a => objectKey a.caseSlot == objectKey d.caseSlot) := by
+    funext a
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq,Raw.atom.injEq,beq_iff_eq]
+    exact eq_comm
+  rw [findCase,test]
+  exact case_entry s.history.order mem
+
 def Header.fireCase (s : Header) (call : Raw) : Option Raw := do
-  let op := (Eliminators.spine call).1
-  let d ← s.data.find? fun d => decide (op = .atom (objectKey d.caseSlot))
+  let d ← s.findCase (Eliminators.spine call).1
   d.fire call
 
 -- Compare a separate graph of the evaluator's *immediate* output under
@@ -615,7 +629,7 @@ theorem observed_case {source dag after tape record}
       readGraph s after = some r ∧ r.expand 256 r.root = some rhs ∧
       g.caseStep d = some rhs ∧ CaseAt s g d rhs ∧ CaseFlow.Reduces s g d j.flow rhs := by
   obtain ⟨s,g,j,src,graph,built,_,_,valid,_⟩ := linked_step link
-  simp [observes,observesBy,Header.fireCase,src,graph,Option.bind_eq_some_iff] at seen
+  simp [observes,observesBy,Header.fireCase,Header.findCase,src,graph,Option.bind_eq_some_iff] at seen
   obtain ⟨r,afterOK,rhs,actual,_,expanded,d,hit,reduced⟩ := seen
   have mem := List.mem_of_find?_eq_some hit
   have found : g.caseStep d = some rhs := by simp [Graph.caseStep,expanded,reduced]

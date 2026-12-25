@@ -598,9 +598,10 @@ original fields in order, including erased ones.
 
 `observed_case` connects a linked ordinary case to a second graph of
 its immediate output. Both graphs use the same header. The
-[Rust comparison](../tests/bench/method.rs) sends the output of
-`Kernel::data_step` directly to [Lean](CaseMethodCases.lean), before
-reducing a projection or applying a lambda. A fully normalized value can
+[Rust comparison](../tests/bench/method.rs) observes the first
+`Kernel::data_step` taken by weak-head evaluation and sends the
+immediate term to [Lean](CaseMethodCases.lean), before further
+projection or beta steps. A fully normalized value can
 therefore fail this comparison even when it passes conversion. Neutral
 handlers also allow independent replay of the reduct. An inline pair of
 lambdas can lose its expected type after projection. `observed_reduct`
@@ -609,8 +610,22 @@ using the original graph and the generated handler type. The controls
 include two well-typed alternatives that swap erased arguments or
 change only an arrow grade.
 
-[CaseOpen.lean](CaseOpen.lean) covers the same ordinary case below
-any prefix of checked lambdas. `linked_under` needs only the input link.
+[CaseDemand.lean](CaseDemand.lean) follows a function in an application,
+the pair being projected, or the scrutinee of a sum elimination. These
+frames compose. `Header.demanded_iff` proves that this traversal finds
+exactly the registered ordinary case steps in such contexts, using the
+family arity to separate case arguments from later applications.
+Untouched arguments and branches keep their original evidence. Even
+two occurrences of one graph node may have different evaluation roles.
+
+[CaseOpen.lean](CaseOpen.lean) allows any prefix of checked lambdas
+outside those frames. The harness opens the prefix before it asks Rust
+for weak-head evaluation. The observation hook is compiled only for
+the benchmark test. A neutral projection may return its original
+syntax even after its operand demanded a case, so the harness restores
+the surrounding frames around the observed contraction.
+
+`linked_under` needs only the input link.
 `witnessed_under` starts with checked event rows and the source graph.
 Both derive evidence for the immediate reduct at the original goal.
 The mixed proof weakens the open result under each constructor field,
@@ -632,9 +647,10 @@ cargo test --locked --release -p no --lib --features bench \
   lf::data::method::case_steps -- --exact --ignored --nocapture
 ```
 
-The comparison checks agreement with the Rust output on each supplied
-input. Conversion inside type arguments, preservation under arbitrary
-evaluation contexts and refinement of both Rust evaluators remain open.
+The comparison checks the Rust result on each supplied input. The
+operator and constructor must already be exposed. Discovering a case
+through unfolding, beta reduction or evaluation of its subject, and
+proving refinement of both Rust evaluators in general, remain open.
 
 `NO-EVENTS-2` records the public type in a single `goal` row. The
 [event checker](IndexEvents.lean) resolves each variable against its
@@ -1787,7 +1803,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.linked_step](DataStep.lean) | A saturated root with matching arithmetic index keys converts to an exact registered case and preserves its declared result. | [Linked graph and manifest](EventProof.lean) |
 | [No.EventText.linked_case_flow and witnessed_case_flow](CaseFlow.lean) | The checked graph or row stream supplies the graded field flows and handler for a saturated root case. The reduction preserves the resource run. | [Linked case operands](../tests/event_proofs.py) |
 | [No.EventText.linked_case_reduct and witnessed_case_reduct](CaseReduct.lean) | The immediate method application checks at the original goal with the same linear residual. | [Typed mixed arguments](CaseSpine.lean) |
-| [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs for a registered ordinary case step beneath a lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
+| [No.EventText.Header.demanded_iff](CaseDemand.lean) | The syntactic head path identifies exactly the exposed cases beneath applications, projections and sum eliminations. | [Observed demand](../tests/bench/method.rs) |
+| [No.EventText.linked_under](CaseOpen.lean) and [witnessed_under](CaseReduct.lean) | The input check derives typing and equal resource runs through the enclosing eliminations and lambda prefix. | [Actual Rust method selection](../tests/bench/method.rs) |
 | [No.Core.congruence and injective_iff](Injectivity.lean) | Every core type expression preserves conversion. It reflects conversion in a parameter exactly when that parameter occurs. | [Refutation and units](../examples/units.no) |
 | [No.Core.conversion_iff and arithmetic_iff](Conversion.lean) | Conversion by double-negation normalization and the ground arithmetic procedure decide their declarative rules. | [Object checking](Checker.lean) |
 | [No.Core.check_iff](Checker.lean) | Every valid explicit certificate yields a derivation and every derivation has a certificate. | [Object judgment](Core.lean) |

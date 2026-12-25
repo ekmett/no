@@ -1,3 +1,4 @@
+import CaseDemand
 import CaseFlow
 
 /- A saturated Core case consumes just a result type, its subject and
@@ -19,6 +20,8 @@ inductive At (s : Signature) (g : Graph) : Explicit.Ctx → Raw → Evidence →
       CheckEvents.Reads (g.statement s) cs i e → At s g cs x e
   | lam {a cs t e} : At s g (some a :: cs) t e → At s g cs (.lam t) (.lam e)
   | intro {cs t e} : At s g (under cs) t e → At s g cs (.lam t) (.introTy e)
+  | cases {cs s₀ l r e x y a b} : At s g cs s₀ e → At s g cs l x → At s g cs r y →
+      At s g cs (.cases s₀ l r) (.cases a b e x y)
   | fst {cs h e b} : At s g cs h e → At s g cs (.proj true h) (.fst b e)
   | snd {cs h e a} : At s g cs h e → At s g cs (.proj false h) (.snd a e)
   | app {cs f x e a q u} : At s g cs f e → At s g cs x u →
@@ -484,17 +487,73 @@ private theorem body {d e rhs k target fuel}
   rw [eq,route]
   exact ⟨z,fromGraph,good,runs⟩
 
-private theorem lift_step {d e k target fuel n t u}
+-- An enclosing elimination keeps its operands and their original
+-- evidence. Only its demanded child gets the new derivation.
+private theorem through {d e k target fuel t u fs}
+    (head : core h = some s) (mem : d ∈ h.data)
+    (source : CheckEvents.Reads (g.statement s) F.raw k e)
+    (checked : check F.terms target e = true)
+    (expanded : g.expand fuel k = some (Demand.plug fs t)) (done : d.fire t = some u) :
+    ∃ out, At s g F.raw (Demand.plug fs u) out ∧ check F.terms target out = true ∧
+      run (flow F.grades target out) = run (flow F.grades target e) := by
+  induction fs generalizing k e target fuel with
+  | nil => exact body head mem source checked (Graph.case_at_node mem expanded done)
+  | cons frame fs ih =>
+    cases fuel with
+    | zero => contradiction
+    | succ fuel =>
+      obtain ⟨i,sub,src⟩ := frame.expose (Demand.occurs done fs 0) expanded
+      rw [Demand.plug_cons]
+      cases frame with
+      | arg x =>
+        obtain ⟨j,code,operand⟩ := src
+        cases source <;> simp [Graph.statement,code] at *
+        case app sf sx eq =>
+          obtain ⟨rfl,rfl⟩ := eq
+          simp [check] at checked
+          obtain ⟨out,rep,ok,same⟩ := ih sf checked.1 sub
+          refine ⟨_,.app rep (.source operand sx),Bool.and_eq_true_iff.mpr ⟨ok,checked.2⟩,?_⟩
+          funext r; simp [flow,run,same]
+        case inst sf sa eq =>
+          obtain ⟨rfl,rfl⟩ := eq
+          simp [check] at checked
+          obtain ⟨out,rep,ok,same⟩ := ih sf checked.2 sub
+          exact ⟨_,.inst rep operand sa,Bool.and_eq_true_iff.mpr ⟨decide_eq_true checked.1,ok⟩,same⟩
+      | proj side =>
+        simp only [Demand.Source] at src
+        cases source <;> simp [Graph.statement,src] at *
+        case fst sp eq =>
+          obtain ⟨rfl,rfl⟩ := eq
+          rw [check] at checked
+          obtain ⟨out,rep,ok,same⟩ := ih sp checked sub
+          exact ⟨_,.fst rep,ok,same⟩
+        case snd sp eq =>
+          obtain ⟨rfl,rfl⟩ := eq
+          rw [check] at checked
+          obtain ⟨out,rep,ok,same⟩ := ih sp checked sub
+          exact ⟨_,.snd rep,ok,same⟩
+      | cases l r =>
+        obtain ⟨j,k,code,left,right⟩ := src
+        cases source <;> simp [Graph.statement,code] at *
+        case cases ss sl sr eq =>
+          obtain ⟨rfl,rfl,rfl⟩ := eq
+          simp [check] at checked
+          obtain ⟨out,rep,ok,same⟩ := ih ss checked.1.1 sub
+          refine ⟨_,.cases rep (.source left sl) (.source right sr),
+            Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨ok,checked.1.2⟩,checked.2⟩,?_⟩
+          funext env; simp [flow,run,same]
+
+private theorem lift_step {d e k target fuel n t u fs}
     (head : core h = some s)
     (mem : d ∈ h.data)
     (source : CheckEvents.Reads (g.statement s) F.raw k e)
     (checked : check F.terms target e = true)
-    (expanded : g.expand fuel k = some (closeLams n t))
+    (expanded : g.expand fuel k = some (closeLams n (Demand.plug fs t)))
     (done : d.fire t = some u) :
-    ∃ out, At s g F.raw (closeLams n u) out ∧ check F.terms target out = true ∧
+    ∃ out, At s g F.raw (closeLams n (Demand.plug fs u)) out ∧ check F.terms target out = true ∧
       run (flow F.grades target out) = run (flow F.grades target e) := by
   induction n generalizing k e target fuel F with
-  | zero => exact body head mem source checked (Graph.case_at_node mem expanded done)
+  | zero => exact through head mem source checked expanded done
   | succ n ih =>
     cases fuel with
     | zero => contradiction
@@ -517,15 +576,15 @@ private theorem lift_step {d e k target fuel n t u}
 
 -- The same residual works for every initial budget, even when the
 -- method and its operands use different local linear variables.
-theorem preserve_under {d e n t u}
+theorem preserve_under {d e n t u fs}
     (head : core h = some s)
     (mem : d ∈ h.data)
     (source : CheckEvents.Reads (g.statement s) [] g.root e)
     (ok : Quantitative.verify s.globals (List.replicate s.globals.length .many)
       s.target.ty e [] = some [])
-    (expanded : g.expand 256 g.root = some (closeLams n t))
+    (expanded : g.expand 256 g.root = some (closeLams n (Demand.plug fs t)))
     (done : d.fire t = some u) :
-    ∃ out, Represents s g (closeLams n u) out ∧ Quantitative.verify s.globals
+    ∃ out, Represents s g (closeLams n (Demand.plug fs u)) out ∧ Quantitative.verify s.globals
       (List.replicate s.globals.length .many) s.target.ty out [] = some [] ∧
       run (flow (List.replicate s.globals.length .many) s.target.ty out) =
         run (flow (List.replicate s.globals.length .many) s.target.ty e) := by

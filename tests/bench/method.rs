@@ -1,5 +1,5 @@
-//! Pass the immediate output of Kernel::data_step to the Lean graph
-//! reader, before further beta, projection or arithmetic reductions.
+//! Trace the first data step in the actual weak-head evaluator. Rebuild
+//! its enclosing eliminations and check that precise term in Lean.
 use super::*;
 use crate::lf_parse::{events, Modules, Parser, Scope};
 use std::fmt::Write as _;
@@ -11,6 +11,7 @@ const BUDGET: usize = 100_000;
 enum Alternative<'a> {
     Witness(&'a str),
     Partial,
+    Unchanged,
     Normal,
 }
 
@@ -22,20 +23,47 @@ fn graph(k: &mut Kernel, ty: Id, t: Id) -> Result<String, String> {
     Ok(g.text)
 }
 
-// Keep all the original binders and hence all the original de Bruijn
-// indices. Only the saturated application beneath them takes a step.
-fn step(k: &mut Kernel, t: Id) -> Result<Id, String> {
-    match k.node(t) {
-        Lam(name, body) => {
-            let inside = step(k, body)?;
-            Ok(k.push(Lam(name, inside)))
-        }
-        App(f, h) => {
-            let prefix = k.whnf(f)?;
-            k.data_step(prefix, h)?.ok_or("missing method".into())
-        }
-        _ => Err("expected a saturated case".into()),
+// Rebuild exactly one occurrence, preserving even an identical
+// subterm in an argument or branch outside the demanded path.
+fn plug(k: &mut Kernel, t: Id, redex: Id, result: Id) -> Result<Id, String> {
+    if t == redex {
+        return Ok(result);
     }
+    let frame = match k.node(t) {
+        App(f, x) => App(plug(k, f, redex, result)?, x),
+        Proj(side, p) => Proj(side, plug(k, p, redex, result)?),
+        Cases(s, l, r) => Cases(plug(k, s, redex, result)?, l, r),
+        _ => return Err("observed case outside the original demand path".into()),
+    };
+    Ok(k.push(frame))
+}
+
+struct Step {
+    immediate: Id,
+    head: Id,
+    contextual: bool,
+}
+
+// Opening a lambda is a test operation. Weak-head evaluation of the
+// resulting body decides which contraction is observed. Its final
+// result may discard that work, as with a neutral projection.
+fn step(k: &mut Kernel, t: Id) -> Result<Step, String> {
+    if let Lam(name, body) = k.node(t) {
+        let inside = step(k, body)?;
+        return Ok(Step {
+            immediate: k.push(Lam(name, inside.immediate)),
+            head: k.push(Lam(name, inside.head)),
+            contextual: true,
+        });
+    }
+    k.observed_case = None;
+    let head = k.whnf(t)?;
+    let (redex, result) = k.observed_case.take().ok_or("no demanded case")?;
+    Ok(Step {
+        immediate: plug(k, t, redex, result)?,
+        head,
+        contextual: t != redex,
+    })
 }
 
 fn probe(
@@ -61,16 +89,17 @@ fn probe(
     );
     let (ty, original) = reader.judgment(&mut k)?;
     k.check_closed(original, ty, true)?;
-    let raw = step(&mut k, original)?;
+    let step = step(&mut k, original)?;
+    let raw = step.immediate;
     let after = graph(&mut k, ty, raw)?;
-    let output_rows = match (k.node(original), alternatives) {
+    let output_rows = match (step.contextual, alternatives) {
         // Projection loses the expected type of the inline pair. The
         // original opening must suffice to type this intermediate graph.
-        (Lam(..), [Alternative::Normal]) => {
+        (true, [Alternative::Normal]) => {
             assert!(claim.replay(&after).is_err());
             "under\n".to_owned()
         }
-        (Lam(..), _) => events::run(&modules, &source, &after, None, BUDGET)?,
+        (true, _) => events::run(&modules, &source, &after, None, BUDGET)?,
         _ => "root\n".to_owned(),
     };
     let answer = parser.witness(&mut k, "use", ty, &format!("use = {expected}."))?;
@@ -87,6 +116,13 @@ fn probe(
                 let candidate = graph(&mut k, ty, term)?;
                 assert_eq!(claim.replay(&candidate)?, 1);
                 candidate
+            }
+            Alternative::Unchanged => {
+                // This neutral projection returns the original root
+                // even though its demanded child took a case step.
+                let weak = graph(&mut k, ty, step.head)?;
+                assert_eq!(weak, before);
+                weak
             }
             Alternative::Partial => {
                 let App(prefix, _) = k.node(raw) else {
@@ -243,6 +279,56 @@ fn case_steps() -> Result<(), String> {
         "p n x y h => parcel_case {p n} {add n (add 1 1)} (send (j => p j) n x y) h",
         "p n x y h => fst h (j => p j) n x y",
         &[Witness("p n x y h => fst h (j => p n) n x y")],
+    )?;
+    // The outer projection remains neutral. The head evaluator returns
+    // its input, although it selected a method underneath the application.
+    let token = "%data token : type where here : token. there : token. %end.";
+    probe(
+        &mut input,
+        &format!("{token} h : (nat -o (nat & nat)) & (nat -o (nat & nat))."),
+        "nat -o nat",
+        "x => fst (token_case {nat -o (nat & nat)} here h x)",
+        "x => fst (fst h x)",
+        &[Witness("x => fst (snd h x)"), Unchanged],
+    )?;
+    // A sum elimination demands its scrutinee. Both handlers have the
+    // same type, so a swap passes typing but changes the retained frame.
+    probe(
+        &mut input,
+        &format!("{token} a : type. h : (a -o (a + a)) & (a -o (a + a)). f : a -o a. g : a -o a."),
+        "a -o a",
+        "x => cases (token_case {a -o (a + a)} there h x) f g",
+        "x => cases (snd h x) f g",
+        &[Witness("x => cases (snd h x) g f")],
+    )?;
+    // Both projections read the very same graph node. Only the function
+    // occurrence takes a step. Reducing its argument as well would be
+    // convertible but would no longer describe this one contraction.
+    let pair = "((a -o a) -o a -o a) & (a -o a)";
+    let shared = format!("(token_case {{{pair}}} here h)");
+    probe(
+        &mut input,
+        &format!("{token} a : type. h : ({pair}) & ({pair})."),
+        "a -o a",
+        &format!("x => fst {shared} (snd {shared}) x"),
+        &format!("x => fst (fst h) (snd {shared}) x"),
+        &[
+            Witness(&format!("x => fst {shared} (snd (fst h)) x")),
+            Witness("x => fst (fst h) (snd (fst h)) x"),
+        ],
+    )?;
+    // The method gets the constructor index before the surrounding
+    // application supplies its live field. The projection must survive.
+    let arm = "pi (0 i : nat). p n -o (p n & p n)";
+    probe(
+        &mut input,
+        "%data packet : nat -> type where
+            send : pi (0 i : nat). packet (add i 1).
+            alt : pi (0 i : nat). packet (add i 1). %end. p : nat -> type.",
+        &format!("pi (0 n : nat). p n -o (({arm}) & ({arm})) -o p n"),
+        "n x h => snd (packet_case {p n -o (p n & p n)} {add n 1} (send n) h x)",
+        "n x h => snd (fst h n x)",
+        &[Witness("n x h => fst (fst h n x)")],
     )?;
     let mut child = Command::new("lake")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/formal"))

@@ -123,9 +123,9 @@ private theorem slot_unique {ds : List DataBlock} (order : ds.Pairwise Before) {
       omega
     · exact ih more hx hy
 
-theorem case_present {earlier} (order : List.Pairwise Before earlier)
+theorem case_entry {earlier} (order : List.Pairwise Before earlier)
     {b} (old : b ∈ earlier) :
-    (installed earlier).elim (objectKey b.caseSlot) = some (b.family,.simple) := by
+    earlier.find? (fun d => objectKey d.caseSlot == objectKey b.caseSlot) = some b := by
   let which := fun a : DataBlock => objectKey a.caseSlot == objectKey b.caseSlot
   have found : (earlier.find? which).isSome := List.find?_isSome.mpr ⟨b,old,by simp [which]⟩
   obtain ⟨x,hit⟩ := Option.isSome_iff_exists.mp found
@@ -134,7 +134,12 @@ theorem case_present {earlier} (order : List.Pairwise Before earlier)
     simp [which,objectKey] at same
     omega
   obtain rfl := slot_unique order (List.mem_of_find?_eq_some hit) old key
-  exact congrArg (Option.map (fun b => (b.family,Rule.simple))) hit
+  exact hit
+
+theorem case_present {earlier} (order : List.Pairwise Before earlier)
+    {b} (old : b ∈ earlier) :
+    (installed earlier).elim (objectKey b.caseSlot) = some (b.family,.simple) :=
+  congrArg (Option.map (fun b : DataBlock => (b.family,Rule.simple))) (case_entry order old)
 
 theorem History.prior_case {earlier d later os}
     (hist : History os (earlier ++ d::later)) {b} (old : b ∈ earlier) :
