@@ -427,26 +427,46 @@ The four-by-four Sudoku regression used 133,504 cold solver steps and
 step counts a goal-processing iteration. It excludes copying and memo
 maintenance, so these counts alone cannot establish a wall-time speedup.
 
-The [affine solver](RELATIONS.md#sharing-integer-coordinates) reduces
-dimension by writing each linked variable as `x = ±r + b`. It transports
-bounds and exclusions to the representative `r`. Compare rebuilding
-the forest with retaining reversible links and
-[relocating observers](PERFORMANCE.md#signed-affine-observers) through
-the inverse view at each union.
+How cheaply can we rule out a region of the search space? The
+[affine solver](RELATIONS.md#sharing-integer-coordinates) uses
+union-find to reduce dimension exactly. A link `x = ±r + b` lets us
+transfer bounds and exclusions on `x` to `r` and recover `x` from `r`.
+[Observers](PERFORMANCE.md#signed-affine-observers) must still see
+changes in the coordinates they originally read. Keep the
+[incidence graph](RELATIONS.md#choosing-a-separator) of the original
+wires and constraints alongside the forest. It tells us which parts
+become independent once we fix a shared value.
 
-Keep the [factor graph](RELATIONS.md#choosing-a-separator) on the
-original wires. Trying a few values of a shared coordinate can separate
-independent groups more cheaply than propagating over a joint domain.
-Compare the cost of rejecting a candidate by bounds, residues or a
-split, including planning, search and reconstruction.
-[Finite traversal](formal/ComponentTraversal.lean) proves that completed
-searches give exact local tables. [Joining components](formal/ComponentRows.lean)
-restores live pins and preserves every full witness. Several witnesses
-can still produce the same answer key. Verify Rust's traversal against
-these laws and check [reuse across revisions](RELATIONS.md#reusing-complete-component-answers).
+In [overlap](examples/overlap.no), lane reversal gives `w = 3 − v`.
+Fixing the address `s` separates the two views. Run
+`no --separator 16 2 examples/overlap.no` to search at that boundary.
+Address 8 lies in both address intervals. The second view starts at 3,
+so its lane would have to be `(8 − 3) mod 8 = 5`, outside the range
+0 through 3. The residue check rules it out before we try any tile.
 
-**Exit test.** Compare cold and incremental replay with the same random
-draws. Require identical evidence and live intervals with sufficient fuel.
+[Abstract interpretation](RELATIONS.md#searching-through-a-shared-coordinate)
+gives an upper bound on the set of reachable addresses. Every solution
+survives. The filters can also admit addresses that no pair of tiles
+shares. To exclude an address, one side must rule out every private
+completion under the assumptions it uses. A failed guess or an
+exhausted budget leaves the remaining choices open.
+We can [reuse a deduction](RELATIONS.md#reusing-projections-across-cases)
+while the original constraints and the pins it read still agree.
+To accept an answer we [join](formal/ComponentRows.lean) the
+[local solutions](formal/ComponentTraversal.lean) at a common address
+and check each witness in its original coordinates. Several witnesses
+can give the same answer.
+
+Choosing when to move an individual component to a stronger abstract
+domain remains experimental. Compare the work a tighter bound saves
+on later searches with its cost to derive, maintain and undo. When a
+small boundary separates large components, trying its values directly
+may cost less than propagating stronger bounds across the whole problem.
+
+**Exit test.** Compare cold and incremental replay under a fixed policy.
+With the same random draws and sufficient fuel, require identical
+evidence and live intervals. Across different policies compare complete
+witnesses in the original coordinates and apply the same duplicate rule.
 Measure work along a long common prefix, after divergence with a common
 suffix, and under a changed propagator. Test dynamic read sets separately
 from the current fixed gate inputs. Count skipped computations and bytes
@@ -499,7 +519,12 @@ Two obligations govern the next implementation steps.
   motive. [Induction handlers](BACKEND.md#reusable-operands-and-induction)
   can use fresh linear hypotheses while their shared bundle consumes
   no ambient linear inputs. Both linkers check every integer equation.
-  This gives exact source reconstruction. A [family argument](BACKEND.md#inferring-a-family-argument-from-a-premise)
+  `--link-events` checks the supplied graph against the source.
+  The source-only `--link-spine` establishes inhabitation. The current
+  planner interprets the opening to reconstruct one valid term. A
+  change to the order of alternatives can change that term even
+  when the arithmetic plan stays the same.
+  A [family argument](BACKEND.md#inferring-a-family-argument-from-a-premise)
   can occur between other operands when independent inputs fix its
   formal indices. [Several families](BACKEND.md#checking-interacting-family-arguments)
   can share observations from one typed input. When unary markers
