@@ -188,6 +188,19 @@ theorem rank_iff {as} (normal : Sorted as) (xs i) :
     rank as xs = some i ↔ select as i = some xs := by
   simp [rank,locate_iff normal,select_eq normal]
 
+theorem rank_lt {as xs i} (normal : Sorted as) (hit : rank as xs = some i) : i < width as := by
+  rw [rank_iff normal,select_eq normal] at hit
+  rw [← length]
+  exact (List.getElem?_eq_some_iff.mp hit).choose
+
+theorem rank_cons {a as} (normal : Sorted (a::as)) (x xs i) :
+    rank (a::as) (x::xs) = some i ↔
+      ∃ d j, RankedRuns.rank a x = some d ∧ rank as xs = some j ∧ i = j + width as * d := by
+  have tail := (List.forall_mem_cons.mp normal).2
+  simp only [rank,locate,Option.bind_eq_bind,Option.bind_eq_some_iff,Nat.mul_zero,Nat.add_zero,
+    locate_iff tail]
+  grind
+
 theorem append_iff {as bs : Box} {row} :
     row ∈ keys (as ++ bs) ↔ ∃ x ∈ keys as, ∃ y ∈ keys bs, row = x ++ y := by
   induction as generalizing row with

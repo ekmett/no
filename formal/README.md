@@ -2739,6 +2739,13 @@ rows pass exactly when the joint maximum is strictly below the budget.
 These results use the fixed visit model above. Applying them to other
 evidence requires a corresponding derivation of its charge structure.
 
+[AffineOffsets.lean](AffineOffsets.lean) identifies the public rank
+of the assembled maximum. Start at rank zero and measure each chosen
+root by its rank when only that root changes. The sum fits in the
+product and issues the complete selected assignment, including hidden
+inputs. Orienting each digit by its first public occurrence already
+accounts for reflected roots. A repeated occurrence adds no digit.
+
 #### Ordering and displaying checked answers
 
 [SwapRemove.lean](SwapRemove.lean) compares the [ordinary census
@@ -3413,6 +3420,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.ComputedReplay.recovered, correspondence and paid_eq](ComputedReplay.lean) | The interpreter checks every input against its source use and preserves the full paid prefix within each profile. | [Answer phases](../tests/bench/answer_trace.rs) |
 | [No.ReplayBudget.additive, reference and maximum](ReplayBudget.lean) | One-class trials against a shared reference determine the exact charge of the assembled source witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.ReplayBudget.from_roots, joint and admitted](ReplayProbes.lean) | Legal-rank probes produce an attaining witness and decide strict budget admission for the fixed reader. | [Original positions](SourceComponents.lean) |
+| [No.AffinePivots.sum_rank and No.ComputedPivots.peak_rank](AffineOffsets.lean) | One-root offsets from rank zero add up to the rank of the assembled maximum-cost witness. | [Independent replay costs](#combining-independent-replay-costs) |
 | [No.SwapRemove.rank_step, census and sorted_table](SwapRemove.lean) | Dense removal and sparse replacement give the same selected rank and remaining slot order. | [Census traversal](../src/decoder/answers.rs) |
 | [No.LimbOrder.fixed and canonical](LimbOrder.lean) and [No.AnswerKey.injective, numeric and sorted_table](AnswerKey.lean) | Packed keys retain the sorts and values of every argument. At fixed sorts the table has the numeric tuple order. | [Key comparison](../src/decoder/answers.rs) |
 | [No.AnswerKey.division, decimal_eq and write_eq](AnswerDecimal.lean) | Decimal division preserves each limb and remainder bound. Rendering uses the recovered values and original implicit positions. | [Answer rendering](../src/decoder/answers.rs) |
