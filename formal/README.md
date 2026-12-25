@@ -2043,16 +2043,31 @@ occurrence. A pin test seeks its canonical handle without keeping
 any new allocation. The comparison rejects any wrong length, sign,
 origin value or pin, even when two distinct variables share a value.
 
+[SignedSource.lean](SignedSource.lean) derives the comparison
+domains from the source declaration. The [lexer](LFSyntax.lean)
+keeps a minus sign separate from a following digit. An unsigned
+literal in a family expression is therefore nonnegative. Each
+operand has the declared sort, including inserted widenings.
+Natural addition and multiplication preserve nonnegativity.
+Subtraction in a family body uses signed operands.
+
+[IntegerCompare.lean](IntegerCompare.lean) derives unsigned and
+signed order for live handles. For two negatives the comparison
+reverses magnitude order. [FamilyDecision.lean](FamilyDecision.lean)
+evaluates the closed family using those comparisons and the live
+integer updates. Both sides of every conjunction must be decidable,
+including a comparison following a false result.
+
 [PooledClaim.lean](PooledClaim.lean) loads displayed literals and
 hidden inputs in one pool, checks these bindings, runs the shared
-arithmetic and restores the original pool. For the fixed scalar
-`%check decide` grammar, `trial_eq` derives the decision for any
-decoded submission and digit allowance. The LF adapter still owes
-weak-head normalization of each natural, signed or widened literal
-at its declared sort and an independent judgment of the family
-predicates. `read_eq` combines the funded arithmetic decision with
-the existing phase model and strict whole-trial budget. It does
-not prove LF elaboration or the Rust tick trace.
+arithmetic, evaluates the family and restores the original pool.
+For the fixed scalar `%check decide` grammar, `trial_eq` derives the
+decision for any decoded submission and digit allowance given the
+stated pool space. The LF adapter still owes weak-head normalization
+of each natural, signed or widened literal at its declared sort.
+`read_eq` combines the funded decision with the existing phase
+model and strict whole-trial budget. LF elaboration and the Rust
+tick trace remain separate obligations.
 
 [ProbeOpening.lean](ProbeOpening.lean) builds the canonical compact
 file for the exact witness returned by a private probe. A later hit
@@ -3905,6 +3920,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WordPool.Numeral.token_eq](IntegerInput.lean) and [No.PooledInput.certificate](PooledInput.lean) | Paid decimal words preserve the hidden input order, exact values and previous pool on rewind. | [Input loop](../src/core/lf_parse.rs) and [integer ingestion](../numbers/src/nat.rs) |
 | [No.SharedCalc.PooledSource.trial_ok and certificate](PooledSource.lean) | The ordered input handles feed the original variable IDs and preserve arithmetic status on rewind. | [Computed argument checks](../src/core/frontend/computed.rs) |
 | [No.ClaimBindings.check_iff](ClaimBindings.lean) and [No.PooledClaim.trial_eq and read_eq](PooledClaim.lean) | Live-word checks preserve pins, aliases and the computed answer decision under the stated LF obligations. | [Claim matching](../src/core/frontend.rs) |
+| [No.WordPool.Arithmetic.comparison_eq](IntegerCompare.lean) and [No.FamilyDecision.all_ok](FamilyDecision.lean) | The full conjunction agrees with the family predicates on the displayed tuple under checked operand sorts. | [Closed decision](../src/core/lf.rs) |
 | [No.DecimalText.read_signed, signed_iff and between](DecimalText.lean) and [No.SignedCertificate.readback](SignedCertificate.lean) | All numeric fields of a checked certificate round-trip. Equal endpoint signs and digit counts give the same profile throughout an integer interval. | [Signed words](SignedSource.lean) |
 | [No.ProbeOpening.opened, resumed and write_iff](ProbeOpening.lean) | A successful private probe yields a compact file for its exact witness when the ordered plan fits. Resumption preserves that witness. | [Private orders](../tests/signed_opening.py) |
 | [No.SignedGraph.linked](SignedGraph.lean) | The LF graph uses the recovered tuple and its definition agrees pointwise with the decoded formula. | [Signed declaration graphs](#checking-the-elaborated-signed-definition) |

@@ -240,8 +240,85 @@ structure Query.Scoped (q : Query) : Prop where
   origin : ∀ a ∈ q.args, ∃ b, q.args[a.origin]? = some b ∧ b.origin = a.origin ∧ b.value = a.value
   terms : ∀ t ∈ q.atoms, t.left.Scoped q.args.size ∧ t.right.Scoped q.args.size
 
-private theorem expr_scoped {vars nat fuel xs x tail}
-    (ok : expr vars nat fuel xs = some (x,tail)) : x.erase.Scoped nat.size := by
+-- Static domains for the family evaluator. Natural addition and
+-- multiplication retain natural operands. Subtraction always widens.
+def Operand.Typed (sorts : Array Bool) : Operand → Prop
+  | .arg i n => sorts[i]? = some n
+  | .lit z n => n = true → 0 ≤ z
+  | .widen x => x.Typed sorts ∧ x.natural = true
+  | .bin op n x y => x.Typed sorts ∧ y.Typed sorts ∧
+    x.natural = n ∧ y.natural = n ∧ (n = true → op ≠ .sub)
+
+def Atom.Typed (sorts : Array Bool) (t : Atom) :=
+  t.lhs.Typed sorts ∧ t.rhs.Typed sorts ∧
+    t.lhs.natural = t.natural ∧ t.rhs.natural = t.natural
+
+theorem Operand.Typed.scoped {sorts x} (typed : Operand.Typed sorts x) :
+    x.erase.Scoped sorts.size := by
+  induction x with
+  | arg i n => exact (Array.getElem?_eq_some_iff.mp typed).choose
+  | lit => trivial
+  | widen _ ih => exact ih typed.1
+  | bin _ _ _ _ l r => exact ⟨l typed.1,r typed.2.1⟩
+
+private theorem promoted {sorts x n} (ok : Operand.Typed sorts x)
+    (ifNat : n = true → x.natural = true) :
+    (x.promote n).Typed sorts ∧ (x.promote n).natural = n := by
+  rw [Operand.promote]
+  split
+  · next cast =>
+    obtain ⟨yes,no⟩ := Bool.and_eq_true_iff.mp cast
+    exact ⟨⟨ok,yes⟩,by cases n <;> first | rfl | contradiction⟩
+  · next same =>
+    exact ⟨ok,by cases n <;> simp_all⟩
+
+private theorem binary {sorts x y op n} (l : Operand.Typed sorts x)
+    (r : Operand.Typed sorts y) (legal : n = true → op ≠ .sub)
+    (args : n = true → x.natural = true ∧ y.natural = true) :
+    Operand.Typed sorts (.bin op n (x.promote n) (y.promote n)) := by
+  obtain ⟨tx,lx⟩ := promoted (n:=n) l (fun h => (args h).1)
+  obtain ⟨ty,ly⟩ := promoted (n:=n) r (fun h => (args h).2)
+  exact ⟨tx,ty,lx,ly,legal⟩
+
+private theorem promote_pair {sorts x y n lt neg} (l : Operand.Typed sorts x)
+    (r : Operand.Typed sorts y) (args : n = true → x.natural = true ∧ y.natural = true) :
+    Atom.Typed sorts ⟨x.promote n,y.promote n,n,lt,neg⟩ := by
+  obtain ⟨tx,lx⟩ := promoted (n:=n) l (fun h => (args h).1)
+  obtain ⟨ty,ly⟩ := promoted (n:=n) r (fun h => (args h).2)
+  exact ⟨tx,ty,lx,ly⟩
+
+private def Unsigned (xs : List String) :=
+  ∀ x ∈ xs, ∀ z, integer x = some z → 0 ≤ z
+
+private theorem Unsigned.next {x xs} (ok : Unsigned (x::xs)) : Unsigned xs :=
+  (List.forall_mem_cons.mp ok).2
+
+private theorem Unsigned.drop {xs} (ok : Unsigned xs) (n) : Unsigned (xs.drop n) :=
+  fun x mem => ok x (List.mem_of_mem_drop mem)
+
+-- The source parser consumes its minus as a separate token. This
+-- nonnegativity fact need not hold for an arbitrary raw token list.
+private theorem unsigned (src : String) : Unsigned (tokens src) := by
+  intro x mem z read
+  have separate := unjoined src x mem
+  have spelling := ((integer_iff ..).mp read).1
+  apply Int.le_of_not_gt
+  intro h
+  have neg : z < 0 := by omega
+  rw [spelling,DecimalText.signed,if_pos neg] at separate
+  have first := (DecimalText.decimal z.natAbs).1
+  have long := ((DecimalText.length_iff z.natAbs _).mp (Nat.le_refl _)).1
+  change 0 < (toString z.natAbs).data.length at long
+  cases ds : (toString z.natAbs).data with
+  | nil => simp [ds] at long
+  | cons c cs =>
+    have only := separate c cs (by simp [ds])
+    rw [ds] at first
+    exact Bool.noConfusion (only.symm.trans (first _ List.mem_cons_self))
+
+private theorem expr_typed {vars nat fuel xs x tail}
+    (input : Unsigned xs) (ok : expr vars nat fuel xs = some (x,tail)) :
+    x.Typed nat ∧ Unsigned tail := by
   induction fuel generalizing xs x tail with
   | zero => simp [expr] at ok
   | succ fuel ih =>
@@ -252,54 +329,66 @@ private theorem expr_scoped {vars nat fuel xs x tail}
       by_cases grouped : (op == "(" || op == "-" || vars.contains op || args.head? == some ")") = true
       · rw [if_pos grouped] at ok
         obtain ⟨⟨l,rest⟩,left,finish⟩ := Option.bind_eq_some_iff.mp ok
-        have valid := ih left
+        obtain ⟨typed,valid⟩ := ih input.next left
         split at finish <;> try contradiction
-        grind
+        grind [Unsigned.next]
       simp only [if_neg grouped,pure_bind] at ok
       obtain ⟨⟨l,rest⟩,left,finish⟩ := Option.bind_eq_some_iff.mp ok
-      have hl := ih left
+      obtain ⟨hl,rest_ok⟩ := ih input.next.next left
       dsimp only at finish
       split at finish
       · split at finish <;> simp [guard,Option.bind_eq_some_iff] at finish
-        obtain ⟨_,rfl,_⟩ := finish
-        exact hl
+        obtain ⟨needed,rfl,rfl⟩ := finish
+        exact ⟨⟨hl,needed⟩,rest_ok.next⟩
       · obtain ⟨⟨r,zs⟩,right,h⟩ := Option.bind_eq_some_iff.mp finish
-        have hr := ih right
+        obtain ⟨hr,zs_ok⟩ := ih rest_ok right
         split at h <;> try contradiction
         rename_i pair
-        obtain ⟨rfl,_⟩ := Prod.mk.inj pair
-        split at h <;> simp at h <;> obtain ⟨rfl,_⟩ := h <;>
-          simp only [Operand.erase,Operand.erase_promote,Expr.Scoped] <;> exact ⟨hl,hr⟩
+        obtain ⟨rfl,rfl⟩ := Prod.mk.inj pair
+        split at h <;> simp at h <;> obtain ⟨rfl,rfl⟩ := h <;>
+          refine ⟨binary hl hr ?_ ?_,zs_ok.next⟩ <;> simp
     · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
       cases h
-      exact True.intro
+      exact ⟨by simp [Operand.Typed],input.next.next⟩
     · dsimp only at ok
       split at ok
       · rename_i hit
         simp at ok
-        obtain ⟨rfl,_⟩ := ok
-        exact (Array.getElem?_eq_some_iff.mp hit).choose
+        obtain ⟨rfl,rfl⟩ := ok
+        exact ⟨hit,input.next⟩
       · simp only [pure_bind] at ok
-        obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
+        obtain ⟨z,read,h⟩ := Option.bind_eq_some_iff.mp ok
         cases h
-        exact True.intro
+        exact ⟨fun _ => input _ List.mem_cons_self z read,input.next⟩
 
-private theorem atom_scoped {vars nat xs t tail}
-    (ok : atom vars nat xs = some (t,tail)) : t.left.Scoped nat.size ∧ t.right.Scoped nat.size := by
+private theorem atom_typed {vars nat xs t tail}
+    (input : Unsigned xs) (ok : atom vars nat xs = some (t,tail)) :
+    t.Typed nat ∧ Unsigned tail := by
   unfold atom at ok
   split at ok
   split at ok <;> try contradiction
-  · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
+  · rename_i op more splitWords
+    have start : Unsigned more := by
+      split at splitWords
+      · obtain ⟨_,rfl⟩ := Prod.mk.inj splitWords
+        exact input.next.next.next
+      · obtain ⟨_,rfl⟩ := Prod.mk.inj splitWords
+        exact input.next
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨⟨l,xs⟩,left,h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨⟨r,ys⟩,right,h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨lt,more⟩ := expr_typed start left
+    obtain ⟨rt,later⟩ := expr_typed more right
     dsimp only at h
     split at h
     all_goals try split at h <;> try contradiction
     all_goals
       simp at h
-      obtain ⟨rfl,_⟩ := h
-      simp only [Atom.left,Atom.right,Operand.erase_promote]
-      exact ⟨expr_scoped left,expr_scoped right⟩
+      obtain ⟨rfl,rfl⟩ := h
+      refine ⟨?_,?_⟩
+      · apply promote_pair lt rt
+        exact fun arg => Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp arg).1
+      · first | exact later | exact later.next
 
 -- The loop invariant tracks remaining iterations. A break discharges
 -- its postcondition immediately, a yield spends one element.
@@ -324,18 +413,49 @@ theorem forIn_ok {α β : Type} {xs : List α} {init out : β}
       exact finish ▸ next
     | yield b => exact ih finish next
 
-theorem declaration_info {source allowAll d} (ok : declaration source allowAll = some d) :
-    constantName d.name = true ∧ ∀ t ∈ d.atoms, t.left.Scoped d.sorts.size ∧ t.right.Scoped d.sorts.size := by
+theorem declaration_typed {source allowAll d} (ok : declaration source allowAll = some d) :
+    constantName d.name = true ∧ ∀ t ∈ d.atoms, t.Typed d.sorts := by
+  have initial := unsigned source
   unfold declaration at ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   split at ok <;> try contradiction
   obtain ⟨_,name,ok⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨⟨nat,rest⟩,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨nat,rest⟩,types,ok⟩ := Option.bind_eq_some_iff.mp ok
+  have clean : Unsigned rest := by
+    rw [Std.Range.forIn_eq_forIn_range'] at types
+    apply forIn_ok types (fun _ state => Unsigned state.snd)
+    · grind [Unsigned.next]
+    rintro _ ⟨sorts,ts⟩ _ out valid step
+    dsimp only at step valid
+    split at step <;> try contradiction
+    · obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp step
+      cases eq
+      exact valid.next.next
+    · cases step
+      exact valid
   dsimp only at ok
   split at ok <;> try contradiction
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   split at ok <;> try contradiction
+  rename_i marker
   obtain ⟨⟨atoms,rest⟩,run,ok⟩ := Option.bind_eq_some_iff.mp ok
+  have typed : ∀ t ∈ atoms, t.Typed nat := by
+    rw [Std.Range.forIn_eq_forIn_range'] at run
+    suffices full : (∀ t ∈ atoms, t.Typed nat) ∧ Unsigned rest from full.1
+    apply forIn_ok run (fun _ state => (∀ t ∈ state.fst, t.Typed nat) ∧ Unsigned state.snd)
+    · refine ⟨by simp,?_⟩
+      have dropped := clean.next.next.drop nat.size
+      rw [marker] at dropped
+      exact dropped.next
+    rintro _ ⟨seen,words⟩ _ out ⟨valid,more⟩ step
+    obtain ⟨⟨t,tail⟩,hit,h⟩ := Option.bind_eq_some_iff.mp step
+    obtain ⟨terms,rest⟩ := atom_typed more hit
+    dsimp only at h
+    split at h <;> simp at h <;> subst out
+    all_goals
+      exact ⟨fun u mem => (Array.mem_push.mp mem).elim (valid u) (fun eq => eq.symm ▸ terms),
+        by first | exact rest.next | exact rest⟩
+
   dsimp only at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
@@ -343,21 +463,18 @@ theorem declaration_info {source allowAll d} (ok : declaration source allowAll =
   obtain rfl := Option.some.inj ok
   dsimp only
   refine ⟨by simpa [guard] using name,?_⟩
-  rw [Std.Range.forIn_eq_forIn_range'] at run
-  apply forIn_ok run (fun _ state => ∀ t ∈ state.fst,
-    t.left.Scoped nat.size ∧ t.right.Scoped nat.size)
-  · simp
-  rintro _ ⟨seen,words⟩ _ out valid step
-  obtain ⟨⟨t,tail⟩,hit,h⟩ := Option.bind_eq_some_iff.mp step
-  have terms := atom_scoped hit
-  dsimp only at h
-  split at h <;> simp at h <;> subst out <;>
-    exact fun u mem => (Array.mem_push.mp mem).elim (valid u) (fun eq => eq.symm ▸ terms)
+  exact typed
+
+theorem declaration_info {source allowAll d} (ok : declaration source allowAll = some d) :
+    constantName d.name = true ∧ ∀ t ∈ d.atoms, t.left.Scoped d.sorts.size ∧ t.right.Scoped d.sorts.size := by
+  obtain ⟨name,typed⟩ := declaration_typed ok
+  exact ⟨name,fun t mem => ⟨(typed t mem).1.scoped,(typed t mem).2.1.scoped⟩⟩
 
 theorem declaration_scoped {source allowAll d} (ok : declaration source allowAll = some d) :
     ∀ t ∈ d.atoms, t.left.Scoped d.sorts.size ∧ t.right.Scoped d.sorts.size :=
   (declaration_info ok).2
 
+#print axioms declaration_typed
 #print axioms declaration_info
 #print axioms Operand.run_eq
 #print axioms declaration_scoped
