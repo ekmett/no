@@ -4281,6 +4281,40 @@ disjointness premise. `table_iff` retains the independent check of
 original rows. This law treats keys up to permutation. The storage
 proof below tracks each specific slot.
 
+[RetrySchedule.lean](RetrySchedule.lean) gives a sufficient step bound
+for the [all-path scheduler](../src/decoder.rs). Fix a finite partition
+of the decoder interval into `N` terminal paths, counting failures and
+repeated answers separately. At a common endpoint depth `D`, `resolved`
+shows that every continuation of a `D`-bit prefix stays in the same
+terminal region. Use the actual rounded cuts for mixed radices. A
+shorter bit limit may strand a cell that crosses a boundary.
+
+Each funded probe must reach a live path and either commit it or park
+an interval containing that whole path. `cut` checks every cell, and
+`decreases` counts paths with any active cell. Each round therefore
+takes at most `N` probes, even when a parked interval covers several
+descendants. `retained` recovers every unpaid cell at restart. Selection
+order and the relative widths of the paths do not affect the bound.
+
+Choose `C` to bound the global charge of each probe, including the
+deterministic prefix and the one-step minimum. For a timed-out probe
+both the actual work and the logical effort must be strictly below
+`C`. A checkpoint counts skipped effort against the slice while only
+executed steps consume global fuel. `raised` shows that the last timeout
+cannot lower the pending retry, even when growth within the round has
+reached its ceiling. Restarts double the expired slice, saturating at
+the largest host step count.
+
+If `FIRST * 2^k ≥ C` and the caller can supply at least
+`(k+1) * N * C` representable steps, `progress` bounds the walk by
+`k` restarts and `(k+1) * N` probes. At a normal stop `saturation`
+recovers the original paths up to permutation and the mass of every
+selected outcome. `released` links this to the callback check. The
+result assumes adequate address precision and successful live draws.
+It excludes separate resource limits, unresolved censuses and
+first-success exits. Completeness of LF discovery and enumeration of
+all possible proofs do not follow.
+
 [PickRoute.lean](PickRoute.lean) inverts [`Frontier::pick`](../src/frontier.rs)
 from a physical level and slot. The first occupied level has one seat
 per leaf plus one seat per pair of deeper proposals, rounding up.
