@@ -4244,6 +4244,23 @@ therefore gives the same comparison result. Tightening, inconclusive
 search and exhaustion take separate paths. This check concerns one
 comparison and leaves other edits to their own reviews.
 
+[FlatRows.lean](FlatRows.lean) follows the in-place column removal
+of [Filter::fix](../src/scalar/guard.rs). Newly pinned positions
+are visited in descending order. Each surviving row moves its prefix
+before reading the old final cell. Even with overlap, the destination
+ends before that cell and the next unread row stays intact.
+`fix_ok` gives the exact successful output in original survivor order.
+The minimum allowance includes the initial width, row tests, copied
+cells and tail writes. A short allowance gives no completed output.
+The caller must discard partially overwritten data on failure.
+
+[WordRows.lean](WordRows.lean) decodes only live input cells and
+the pins for their original positions. The unused suffix may be stale.
+The compacted payload agrees with the [logical edits](ComponentRows.lean)
+and the [stored column layout](StoredColumns.lean). When reconstructible
+choices leave no columns, the count distinguishes no witness from the
+one surviving empty tuple.
+
 [IntegerInput.lean](IntegerInput.lean) follows the
 [language integer reader](../numbers/src/nat.rs). It updates
 32-bit limbs in place in blocks of up to nine decimal digits.
@@ -5155,6 +5172,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Separator.Narrower.recovered_guard](ComponentTraversal.lean) | A supported pin edit preserves the selected arithmetic gates before any changed guard is checked. Reading the entry's own separator, current pins and required stored operands therefore gives exactly the same screening decision. | [Filtering completed tables](../RELATIONS.md#filtering-completed-tables) |
 | [No.Separator.ComparisonWindow.Test.window_iff, Avoids.link, Test.both and Test.single](ComparisonWindow.lean) | Equalities can change at two points. Order comparisons can change on a half-open interval. Excluding these values through signed views and testing jointly moved pins supplies the local obligations for [Narrower.checked](ComponentRows.lean). | [When a comparison keeps its truth](../RELATIONS.md#when-a-comparison-keeps-its-truth) |
 | [No.Separator.Column.layout_original, restrict_iff and Exact.tighten_fix](ComponentRows.lean) | Removing newly pinned columns in descending order tests their original addresses. After tightening old bounds, this retains exactly the matching witnesses, including a successful empty tuple. | [Adding pins](../RELATIONS.md#cost-of-adding-pins) |
+| [No.Separator.FlatRows.fix_ok and complete_iff](FlatRows.lean) | Overlapping prefix copies and tail writes retain exactly the matching rows at the calculated setup cost. | [Pin compaction](../src/scalar/guard.rs) |
+| [No.WordPool.Rows.compact, columns and empty_columns](WordRows.lean) | Decoding retains each survivor at its original position in the filtered order, including zero-width records. | [Stored choices](../src/scalar/separator.rs) |
 | [No.Separator.Exact.fixed_columns](ComponentRows.lean) and [Exact.replay](ComponentTraversal.lean) | The compact layout preserves all unpinned choices. A certified permutation of the surviving cursors then reproduces a completed fresh traversal in order. | [Component reuse](../RELATIONS.md#filtering-completed-tables) |
 | [No.Separator.Producer.layout, Live.poll and replay_ok](ProducerQueue.lean) | A successful producer schedule checks the defining gates and derives the storage layout. An incident scan preserves the pending wake invariant. Every successful full assignment can be reconstructed in any valid dependency order. | [Scalar reconstruction](../src/scalar.rs) |
 | [No.Separator.Stored.Represents.restore, filter and traversal_records](StoredColumns.lean) | Restoring a guard pin retains the original stored columns. Tightening preserves the surviving private tuples. Completed component traversals give exactly one cursor per checked full record in physical slot order. | [Original wire oracle](../src/scalar/columns.rs) |

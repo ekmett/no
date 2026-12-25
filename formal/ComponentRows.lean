@@ -258,12 +258,12 @@ theorem Exact.filter {before after} (old : Exact (Row d j before) row)
 -- address always names the original wire.
 namespace Column
 
-def remove (xs : List Nat) (i : Nat) :=
+def remove {α : Type} (xs : List α) (i : Nat) :=
   match xs.getLast? with
   | none => []
   | some tail => xs.dropLast.set i tail
 
-theorem remove_map (xs : List Nat) (v : Values) (i : Nat) :
+theorem remove_map {α β : Type} (xs : List α) (v : α → β) (i : Nat) :
     remove (xs.map v) i = (remove xs i).map v := by
   cases last : xs.getLast? with
   | none => simp [List.getLast?_eq_none_iff.mp last,remove]
@@ -300,7 +300,7 @@ def layout : List Nat → Pins → Option (List Nat × Pins)
     let (keep,pins) ← layout (remove ids i) rest
     return (keep,(k,x)::pins)
 
-def restrictRow : List Nat → Pins → Option (List Nat)
+def restrictRow {α : Type} [DecidableEq α] : List α → List (Nat × α) → Option (List α)
   | xs, [] => some xs
   | xs, (i,x)::rest =>
     if xs[i]? = some x then restrictRow (remove xs i) rest else none
