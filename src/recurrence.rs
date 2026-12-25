@@ -1,7 +1,7 @@
 // Recognize the exact pair of base facts and a guarded order-two additive
 // recurrence. All locals must be fresh and every goal must be accounted for.
 // Calls outside this fragment use ordinary clause resolution.
-use crate::frontend::{Clause, Id, Program, Term};
+use crate::frontend::{builtin, Clause, Id, Program, Term};
 use crate::number::{one, zero, Pool, Word};
 
 fn literal(c: &Clause, id: Id) -> Option<Word> {
@@ -110,7 +110,7 @@ fn recognize(program: &Program, name: &str) -> Option<Recurrence> {
     };
     let (rhs, modulus) = match op.as_str() {
         "=" if a.len() == 2 && a[0] == y => (a[1], None),
-        "mod" if a.len() == 3 && a[2] == y => {
+        builtin::MOD if a.len() == 3 && a[2] == y => {
             let m = literal(c, a[1])?;
             if m.same(zero()) {
                 return None;

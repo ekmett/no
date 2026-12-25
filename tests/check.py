@@ -269,6 +269,18 @@ assert run("%rule go : Y=X+1 -> own X Y. %query own 8 _.","--witness")==["own 8 
 assert run("""%rule go : F X -> Y=X+1 -> F=natural -> test X Y.
 %query test 4 _.
 %query test (-1) _.""")==["test 4 5","no_answer"]
+# Bare callbacks and AIR must use the same LF names as ordinary search.
+assert run("natural : int -> type. neg : natural -1. %rule apply : F X -> go F X. "
+           "%query go natural (-1).") == ["go natural (-1)"]
+assert run("%rule r : between 5 9 X -> go X. between : nat -> nat -> nat -> type = "
+           "x y z => not (ne z 2). %query go _.") == ["go 2"]
+assert "already has a search-only" in run("%rule old : natural 1. natural : nat -> type.", error=True)[0]
+for relation, value in [
+    ("natural : nat -> type = x => not (ne x 2). %query natural _.", 2),
+    ("between : nat -> nat -> nat -> type = x y z => not (ne z 2). %query between 5 9 _.", 2),
+    ("neq : nat -> nat -> type = x y => not (ne x y). %query neq 3 _.", 3),
+]:
+    assert run(relation, "--air-witness", "16") == [f"$values {value}"]
 assert run('%query array [A,B] [[1,2,3],[4,5,6]].')==['array [2, 3] [[1, 2, 3], [4, 5, 6]]']
 assert run('%query array [2,2] [[1,2],[3]].')==['no_answer']
 assert run('%query all_distinct [9,3,9].')==['no_answer']

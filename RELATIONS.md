@@ -67,6 +67,11 @@ signature. An opaque constant cannot be assigned by the certificate.
 Explicit signed operations such as `sub` and `int_mul` require an integer
 result even at zero. A natural can be widened with `of_nat`.
 
+The checked signature resolves names before arithmetic lowering. For
+example, `reify (2=5)` computes 9 when `reify` is a search primitive.
+If the source declares `reify`, a query using that name instead matches
+the LF application. This also applies to bare names passed as callbacks.
+
 Distinct inputs can justify the same ground answer. For `X*0`, an
 explicit value of `X` suffices to check a zero result. If search leaves
 `X` unknown, the branch remains unresolved. Replay never searches for

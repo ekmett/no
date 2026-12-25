@@ -199,26 +199,6 @@ fn program(path: &str, raw: &str, output: Output, jit: bool, budget: usize) -> R
         return Ok(());
     }
 
-    // Built-in list operations and constraint names are fallbacks. Typed
-    // goals must dispatch to their declared constructors, including in
-    // callbacks. lt and ne are the kernel's own arithmetic predicates.
-    for name in [
-        "permutation",
-        "column",
-        "boxes",
-        "all_distinct",
-        "length",
-        "array",
-        "nth",
-        "between",
-        "mod",
-        "label",
-        "neq",
-    ] {
-        if kernel.declared(name) {
-            program.shadowed.insert(name.to_string());
-        }
-    }
     let library = lf_parse::Parser::prelude(prelude::SOURCE, &mut kernel)?;
     for mut clause in library.clauses {
         clause.line = 0;

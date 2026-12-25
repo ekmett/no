@@ -1,7 +1,7 @@
 // Lower arithmetic to a set of local equations in first-use order.
 // This pass works on one clause or query at a time. An expression key uses
 // operand IDs, so two syntactically identical anonymous variables stay fresh.
-use crate::frontend::{Id, Term};
+use crate::frontend::{builtin, Id, Term};
 use crate::number::{one, Pool, Word};
 use std::collections::HashMap;
 
@@ -18,7 +18,8 @@ pub fn signed_arithmetic(name: &str, arity: usize) -> Option<&'static str> {
 
 pub fn arithmetic(name: &str, arity: usize) -> Option<&str> {
     match name {
-        "+" | "-" | "*" | "/" | "%" | "**" | "reify" | "=" => Some(name),
+        builtin::REIFY if arity == 1 => Some(name),
+        "+" | "-" | "*" | "/" | "%" | "**" | "=" if arity == 2 => Some(name),
         _ => signed_arithmetic(name, arity),
     }
 }
@@ -144,7 +145,7 @@ pub(crate) fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
         Term::Nil => "[]".to_string(),
         Term::Cons(a, b) => format!("[{} | {}]", term(nodes, *a, pool), term(nodes, *b, pool)),
         Term::Define(x, rhs) => format!("%{} := {}", x, term(nodes, *rhs, pool)),
-        Term::Call(f, args) => call(f, args),
+        Term::Call(f, args) => call(builtin::spelling(f), args),
         Term::Apply(f, args) => call(&format!("%{}", f), args),
         Term::Link(i) => term(nodes, *i, pool),
     }
@@ -153,7 +154,7 @@ pub(crate) fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
 pub fn dump(program: &crate::frontend::Program, pool: &Pool) {
     for c in &program.clauses {
         let args: Vec<_> = c.head.iter().map(|&a| term(&c.nodes, a, pool)).collect();
-        println!("{} {}", c.name, args.join(" "));
+        println!("{} {}", builtin::spelling(&c.name), args.join(" "));
         if program.fused(&c.name, c.head.len()) {
             println!("  (permutation {})", args.join(" "));
             continue;

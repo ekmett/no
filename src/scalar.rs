@@ -6,7 +6,7 @@ mod projection;
 mod separator;
 
 use crate::anf::signed_arithmetic;
-use crate::frontend::{Clause, Id, Program, Query, Term};
+use crate::frontend::{builtin, Clause, Id, Program, Query, Term};
 use crate::number::{zero, Pool, Word};
 use std::collections::HashMap;
 
@@ -156,9 +156,9 @@ impl Relation {
 
     fn goal(self, nodes: &mut Vec<Term>, mut address: impl FnMut(Id) -> Id) -> Term {
         let name = match self {
-            Self::Domain(Sort::Nat, _) => "natural",
+            Self::Domain(Sort::Nat, _) => builtin::NATURAL,
             Self::Domain(Sort::Int, _) => "$integer",
-            Self::Between(_) => "between",
+            Self::Between(_) => builtin::BETWEEN,
             Self::Equal(_) => "=",
             Self::Different(Sort::Nat, _) => "!=",
             Self::Different(Sort::Int, _) => "int_ne",
@@ -447,13 +447,13 @@ impl<'a> Builder<'a> {
 
     fn call(&mut self, parent: usize, name: &str, args: &[Id]) -> Result<(), String> {
         let guard = match (name, args) {
-            ("natural", &[x]) => Relation::Domain(Sort::Nat, [x]),
+            (builtin::NATURAL, &[x]) => Relation::Domain(Sort::Nat, [x]),
             ("$integer", &[x]) => Relation::Domain(Sort::Int, [x]),
             ("int_lt", &[x, y]) => Relation::Less(Sort::Int, [x, y]),
             ("int_ne", &[x, y]) => Relation::Different(Sort::Int, [x, y]),
-            ("between" | "$between", &[l, h, x]) => Relation::Between([l, h, x]),
+            (builtin::BETWEEN, &[l, h, x]) => Relation::Between([l, h, x]),
             ("=", &[x, y]) => Relation::Equal([x, y]),
-            ("!=" | "neq" | "ne", &[x, y]) => Relation::Different(Sort::Nat, [x, y]),
+            ("!=" | builtin::NEQ | "ne", &[x, y]) => Relation::Different(Sort::Nat, [x, y]),
             ("<" | "lt", &[x, y]) | (">", &[y, x]) => Relation::Less(Sort::Nat, [x, y]),
             ("<=", &[x, y]) | (">=", &[y, x]) => Relation::AtMost([x, y]),
             _ => return self.expand(parent, name, args),

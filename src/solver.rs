@@ -10,7 +10,7 @@ mod integer_domain;
 mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
-use crate::frontend::{Argument, Clause, Id, Program, Query, Term};
+use crate::frontend::{builtin, Argument, Clause, Id, Program, Query, Term};
 use crate::lf::Kernel;
 use crate::number::{one, zero, Pool, Word};
 use crate::scalar::{Equation, Op, Sort};
@@ -115,9 +115,8 @@ impl Candidates {
 
 fn scalar_op(s: &str) -> &str {
     match s {
-        "$between" => "between",
         "lt" | "int_lt" => "<",
-        "ne" | "int_ne" => "!=",
+        "ne" | "int_ne" | builtin::NEQ => "!=",
         _ => s,
     }
 }
@@ -162,7 +161,7 @@ impl State {
     fn num(&self, i: Id, p: &mut Pool) -> Option<Word> {
         match &self.heap[self.get(i)] {
             Term::Num(n) => Some(*n),
-            Term::Call(f, a) if f == "reify" && a.len() == 1 => self.num(a[0], p),
+            Term::Call(f, a) if f == builtin::REIFY && a.len() == 1 => self.num(a[0], p),
             Term::Call(f, a) if a.len() == 2 => {
                 let f = arithmetic(f, a.len())?;
                 let x = self.num(a[0], p);
@@ -463,19 +462,19 @@ impl State {
         let ok = |holds: bool| if holds { Step::Done } else { Step::Fail };
         match (f, a.len()) {
             ("=", 2) => Some(self.equal(a[0], a[1], p)),
-            ("natural" | "$integer", 1) => Some(match self.num(a[0], p) {
+            (builtin::NATURAL | "$integer", 1) => Some(match self.num(a[0], p) {
                 Some(x) => ok(f == "$integer" || !p.negative(x)),
                 None if matches!(self.heap[self.get(a[0])], Term::Nil | Term::Cons(_, _)) => {
                     Step::Fail
                 }
                 None => Step::Wait,
             }),
-            ("label", 1) => Some(if self.num(a[0], p).is_some() {
+            (builtin::LABEL, 1) => Some(if self.num(a[0], p).is_some() {
                 Step::Done
             } else {
                 Step::Wait
             }),
-            ("<" | "<=" | ">" | ">=" | "!=" | "neq", 2) => {
+            ("<" | "<=" | ">" | ">=" | "!=", 2) => {
                 if self.get(a[0]) == self.get(a[1]) {
                     return Some(ok(f == "<=" || f == ">="));
                 }
@@ -490,7 +489,7 @@ impl State {
                     _ => !x.same(y),
                 }))
             }
-            ("between", 3) => {
+            (builtin::BETWEEN, 3) => {
                 let (Some(l), Some(h), Some(x)) =
                     (self.num(a[0], p), self.num(a[1], p), self.num(a[2], p))
                 else {
@@ -498,7 +497,7 @@ impl State {
                 };
                 Some(ok(!p.less(x, l) && !p.less(h, x)))
             }
-            ("mod", 3) => {
+            (builtin::MOD, 3) => {
                 let (Some(x), Some(m)) = (self.num(a[0], p), self.num(a[1], p)) else {
                     return Some(Step::Wait);
                 };
@@ -509,10 +508,10 @@ impl State {
                 self.assign(a[2], r);
                 Some(Step::Done)
             }
-            ("all_distinct", 1) => Some(self.aggregate(a, false, p)),
-            ("permutation", 2) => Some(self.aggregate(a, true, p)),
-            ("column", 2) => Some(self.transpose(a, 0)),
-            ("boxes", 3) => {
+            (builtin::ALL_DISTINCT, 1) => Some(self.aggregate(a, false, p)),
+            (builtin::PERMUTATION, 2) => Some(self.aggregate(a, true, p)),
+            (builtin::COLUMN, 2) => Some(self.transpose(a, 0)),
+            (builtin::BOXES, 3) => {
                 let Some(b) = self.index(a[0], p) else {
                     return Some(Step::Wait);
                 };
@@ -521,7 +520,7 @@ impl State {
                 }
                 Some(self.transpose(&a[1..], b))
             }
-            ("length", 2) => match self.list(a[0]) {
+            (builtin::LENGTH, 2) => match self.list(a[0]) {
                 List::Ready(xs) => {
                     self.assign(a[1], Word::small(xs.len()));
                     Some(Step::Done)
@@ -538,7 +537,7 @@ impl State {
                     Some(self.equal(a[0], xs, p))
                 }
             },
-            ("array", 2) => {
+            (builtin::ARRAY, 2) => {
                 let List::Ready(xs) = self.list(a[0]) else {
                     return Some(Step::Wait);
                 };
@@ -586,14 +585,14 @@ impl State {
                 let end = self.heap.len();
                 for i in start..end {
                     if self.free(i) {
-                        let test = self.push(Term::Call("natural".to_string(), vec![i]));
+                        let test = self.push(Term::Call(builtin::NATURAL.to_string(), vec![i]));
                         self.goals.push(Goal::Run(test));
                     }
                 }
                 self.goals.push(Goal::Equal(value, a[1]));
                 Some(Step::Done)
             }
-            ("nth", 3) => {
+            (builtin::NTH, 3) => {
                 let xs = match self.list(a[1]) {
                     List::Ready(v) => v,
                     List::Open => return Some(Step::Wait),
@@ -645,10 +644,8 @@ impl State {
         if program.fused(&name, args.len()) {
             return self.cells(&args, true, p);
         }
-        if !program.shadowed.contains(&name) {
-            if let Some(out) = self.primitive(&name, &args, p) {
-                return out;
-            }
+        if let Some(out) = self.primitive(&name, &args, p) {
+            return out;
         }
         if args.len() == 2 {
             if let Some(index) = self.index(args[0], p) {
@@ -684,7 +681,11 @@ impl State {
             }
         }
         if !found {
-            return Step::Error(format!("undefined relation {}/{}", name, args.len()));
+            return Step::Error(format!(
+                "undefined relation {}/{}",
+                builtin::spelling(&name),
+                args.len()
+            ));
         }
         if alternatives.is_empty() {
             return Step::Fail;
@@ -753,7 +754,8 @@ impl State {
         let Term::Call(f, args) = &self.heap[self.get(id)] else {
             return Err("certificate expects a ground LF application".to_string());
         };
-        if !f.split("::").all(|x| {
+        let name = builtin::spelling(f);
+        if !name.split("::").all(|x| {
             !x.is_empty()
                 && x.bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == 39)
@@ -761,14 +763,14 @@ impl State {
             return Err("invalid LF constructor".to_string());
         }
         if args.is_empty() {
-            return Ok(f.clone());
+            return Ok(name.to_owned());
         }
-        if f == "offer" && args.len() == 2 {
+        if f == builtin::OFFER && args.len() == 2 {
             let left = self.lf_term(args[0], p, depth + 1)?;
             let right = self.lf_term(args[1], p, depth + 1)?;
             return Ok(format!("<{}, {}>", left, right));
         }
-        let mut out = format!("({}", f);
+        let mut out = format!("({}", name);
         for &arg in args {
             out.push(' ');
             out.push_str(&self.lf_term(arg, p, depth + 1)?);
@@ -871,7 +873,7 @@ impl State {
                 Some(out)
             }
             Term::Call(f, args) if arithmetic(f, args.len()).is_none() => {
-                let mut s = f.clone();
+                let mut s = builtin::spelling(f).to_owned();
                 for &j in args {
                     let a = self.render(j, p, depth + 1)?;
                     s.push(' ');
@@ -999,12 +1001,12 @@ impl Constraints {
                 scalar_op(name)
             };
             match (op, &a[..]) {
-                ("natural", &[v]) if s.free(v) => constraints
+                (builtin::NATURAL, &[v]) if s.free(v) => constraints
                     .bounds
                     .entry(s.get(v))
                     .or_default()
                     .lower(p, zero()),
-                ("between", &[l, h, v]) if s.free(v) => {
+                (builtin::BETWEEN, &[l, h, v]) if s.free(v) => {
                     let domain = constraints.bounds.entry(s.get(v)).or_default();
                     if let Some(n) = s.num(l, p) {
                         domain.lower(p, n);
@@ -1013,7 +1015,7 @@ impl Constraints {
                         domain.upper(p, n);
                     }
                 }
-                ("<" | ">" | "<=" | ">=" | "!=" | "neq", &[x, y]) => {
+                ("<" | ">" | "<=" | ">=" | "!=", &[x, y]) => {
                     let (v, n, rev) = if s.free(x) {
                         (x, y, false)
                     } else {
@@ -1030,9 +1032,9 @@ impl Constraints {
                     }
                 }
                 ("$cells", xs) => constraints.cells(s, p, i, xs, true),
-                ("all_distinct", &[xs]) | ("permutation", &[_, xs]) => {
+                (builtin::ALL_DISTINCT, &[xs]) | (builtin::PERMUTATION, &[_, xs]) => {
                     if let List::Ready(cells) = s.list(xs) {
-                        constraints.cells(s, p, i, &cells, op == "permutation");
+                        constraints.cells(s, p, i, &cells, op == builtin::PERMUTATION);
                     }
                 }
                 _ => (),

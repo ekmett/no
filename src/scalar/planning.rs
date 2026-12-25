@@ -2,7 +2,7 @@
 //! scheduling must preserve the multiset in original witness coordinates.
 use super::*;
 use crate::solver::snapshots;
-use crate::{discovery, lf::Kernel};
+use crate::{discovery, frontend::builtin, lf::Kernel};
 use std::time::Instant;
 
 use crate::scalar::cuts::cuts;
@@ -120,7 +120,7 @@ fn direct(
             query.setup.push(at + 2);
             query
                 .nodes
-                .push(Term::Call("between".into(), vec![at, at + 1, i]));
+                .push(Term::Call(builtin::BETWEEN.into(), vec![at, at + 1, i]));
         }
     }
     graph.complete(p, bits, &query, fuel, |_, cells| rows.push(cells.to_vec()))?;

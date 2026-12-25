@@ -3,6 +3,7 @@
 use crate::lf::{Binder, Kernel, Node};
 use crate::number::Word;
 use std::collections::HashMap;
+pub mod builtin;
 mod computed;
 pub type Id = usize;
 #[derive(Clone)]
@@ -83,8 +84,6 @@ pub struct Query {
 }
 #[derive(Default)]
 pub struct Program {
-    // An LF declaration owns the name even before it has constructors.
-    pub shadowed: std::collections::HashSet<String>,
     pub candidates: Vec<Candidate>,
     pub permutations: HashMap<String, usize>,
     pub clauses: Vec<Clause>,
@@ -242,8 +241,7 @@ impl Frame {
                         }
                         "add" if args.len() == 2 => "+",
                         "mul" if args.len() == 2 => "*",
-
-                        _ => s,
+                        _ => builtin::resolve(k, s),
                     };
                     return Some(self.put(Term::Call(name.to_string(), args)));
                 }
@@ -330,7 +328,7 @@ impl Program {
                     dom
                 };
                 match k.spelling(dom) {
-                    Some("nat") => guards.push(("natural", v)),
+                    Some("nat") => guards.push((builtin::NATURAL, v)),
                     Some("int") => guards.push(("$integer", v)),
                     _ => (),
                 }
@@ -410,7 +408,7 @@ fn lower_casts(nodes: &mut Vec<Term>, goals: &mut Vec<Id>) {
                 let x = args[0];
                 nodes[i] = Term::Link(x);
                 goals.push(nodes.len());
-                nodes.push(Term::Call("natural".to_string(), vec![x]));
+                nodes.push(Term::Call(builtin::NATURAL.to_string(), vec![x]));
             }
         }
     }

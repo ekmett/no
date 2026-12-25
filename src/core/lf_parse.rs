@@ -1,6 +1,6 @@
 //! Surface LF. Resolve binders to de Bruijn indices during parsing.
 pub use crate::contra::Contraposition;
-use crate::frontend::Program;
+use crate::frontend::{builtin, Program};
 use crate::lf::{evidence, Binder, Id, Kernel, Node, KIND, TYPE};
 use crate::number::{zero, Word};
 use crate::usage::Qty;
@@ -143,7 +143,11 @@ impl Prefix {
         }
 
         let search_head = if parser.tokens[first].text == "%rule" {
-            parser.program.clauses.last().map(|c| c.name.clone())
+            parser
+                .program
+                .clauses
+                .last()
+                .map(|c| builtin::spelling(&c.name).to_owned())
         } else {
             None
         };
@@ -169,6 +173,11 @@ impl Prefix {
     }
 }
 
+enum Search {
+    Rule(String),
+    Query { all: bool },
+}
+
 pub struct Parser {
     discovery: Option<Discovery>,
     projection: usize,
@@ -192,6 +201,7 @@ pub struct Parser {
     // Retain declaration results and source lines for in-memory clients.
     pub reports: Vec<(usize, String)>,
     pub certificates: String,
+    pending_search: Vec<(usize, Id, Search)>,
     pub program: Program,
     objects: Vec<Id>,
 }
@@ -341,6 +351,7 @@ impl Parser {
             prelude: false,
             reports: Vec::new(),
             certificates: String::new(),
+            pending_search: Vec::new(),
             program: Program::default(),
             objects: Vec::new(),
         })
@@ -1159,7 +1170,32 @@ impl Parser {
         Ok(())
     }
     pub fn decl(&mut self, k: &mut Kernel) -> Result<String, String> {
-        self.declaration(k, None)
+        let report = self.declaration(k, None)?;
+        self.lower_search(k)?;
+        Ok(report)
+    }
+
+    // Search uses the completed signature. Delay ANF until a later LF
+    // declaration can own a fallback name in either a rule or a query.
+    // Rule heads and LF families are disjoint, so appending search rules
+    // in source order preserves the order of alternatives for every goal.
+    fn lower_search(&mut self, k: &mut Kernel) -> Result<(), String> {
+        for (line, t, form) in self.pending_search.drain(..) {
+            match form {
+                Search::Query { all } => self
+                    .program
+                    .query(k, t, all)
+                    .map_err(|e| format!("query at line {line}: {e}"))?,
+                Search::Rule(name) => {
+                    if !self.program.clause(k, t, line, &name, false)? {
+                        return Err(format!(
+                            "expected a relation in a first-order rule at line {line}"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
     fn declaration(
         &mut self,
@@ -1376,7 +1412,7 @@ impl Parser {
             let t = self.expr(k)?;
             self.search = false;
             self.expect(".")?;
-            self.program.query(k, t, all)?;
+            self.pending_search.push((line, t, Search::Query { all }));
             return Ok("query".to_string());
         }
         if self.eat("%rule") {
@@ -1401,22 +1437,21 @@ impl Parser {
             while let Node::App(f, _) = k.node(head) {
                 head = f;
             }
-            if let Some(s) = k.spelling(head) {
-                if k.declared(s) {
-                    if self.prelude {
-                        return Ok(format!("%rule {}", name));
-                    }
-                    return Err(format!(
-                        "%rule cannot conclude LF name {}. Use a typed constructor or a separate search predicate",
-                        s
-                    ));
+            let head = k
+                .spelling(head)
+                .ok_or("expected a relation in a first-order rule")?;
+            if k.declared(head) {
+                if self.prelude {
+                    return Ok(format!("%rule {}", name));
                 }
+                return Err(format!(
+                    "%rule cannot conclude LF name {}. Use a typed constructor or a separate search predicate",
+                    head
+                ));
             }
-            if !self.program.clause(k, t, line, &name, false)? {
-                return Err("expected a relation in a first-order rule".to_string());
-            }
-            self.search_heads
-                .insert(self.program.clauses.last().unwrap().name.clone());
+            self.search_heads.insert(head.to_owned());
+            self.pending_search
+                .push((line, t, Search::Rule(name.clone())));
             self.rules.insert(name.clone());
             return Ok(format!("%rule {}", name));
         }
@@ -1557,7 +1592,7 @@ impl Parser {
         let verbose = verbose && !self.has_queries();
         while !self.peek().is_empty() {
             let start = self.tokens[self.at].line;
-            match self.decl(k) {
+            match self.declaration(k, None) {
                 Ok(msg) => {
                     if verbose {
                         self.reports.push((start, msg));
@@ -1571,7 +1606,7 @@ impl Parser {
                 }
             }
         }
-        Ok(())
+        self.lower_search(k)
     }
 }
 
@@ -1755,6 +1790,7 @@ fn check_certificate(
             .declaration(&mut k, Some(&mut proof))
             .map_err(|e| format!("replay at line {}: {}", line, e))?;
     }
+    input.lower_search(&mut k)?;
     for q in &input.program.queries {
         if q.all {
             return Err("an answer cannot establish exhaustive enumeration".to_string());

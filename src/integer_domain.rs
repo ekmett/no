@@ -86,7 +86,7 @@ impl Domain {
     }
     pub fn compare(&mut self, p: &mut Pool, op: &str, reversed: bool, mut n: Word) {
         let strict = matches!(op, "<" | ">");
-        if matches!(op, "!=" | "neq") {
+        if op == "!=" {
             self.excluded.push(n);
         } else if matches!(op, "<" | "<=") != reversed {
             if strict {

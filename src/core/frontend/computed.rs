@@ -1,6 +1,6 @@
 //! Computed source arguments require an assignment of the original arithmetic
 //! variables. Replay evaluates every source definition in first-use order.
-use super::{HashMap, Id, Kernel, Node, Query, Term, Word};
+use super::{builtin, HashMap, Id, Kernel, Node, Query, Term, Word};
 use crate::anf;
 use std::collections::BTreeSet;
 
@@ -148,7 +148,7 @@ impl Query {
                 Ok(v)
             };
             let value = match args {
-                [x] if name == "reify" => read(*x)?,
+                [x] if name == builtin::REIFY => read(*x)?,
                 [x, y] => {
                     let a = read(*x)?;
                     let b = read(*y)?;

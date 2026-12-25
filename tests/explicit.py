@@ -176,6 +176,40 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(source, "%check c : pair 3 3.")
     verify(source, diagonal, reject=True)
 
+    # A search primitive only applies when no LF declaration owns its name.
+    # The same syntax once let a constant function pass as the identity.
+    call = "p : nat -> type. a : p 1. %query p (reify 1)."
+    source.write_text(call)
+    primitive = run(no, "--proof", source)
+    graph = compile_proof(source, primitive)
+    declaration = "reify : nat -> nat = x => 0. "
+    for shadowed in (declaration + call, call + " " + declaration):
+        source.write_text(shadowed)
+        assert run(no, source).strip() == "no_answer"
+        run(no, "--proof", source, reject=True)
+        verify(source, primitive, reject=True)
+        verify(source, graph, reject=True)
+    source.write_text(declaration + call.split("%query")[0] + "%check a : p (reify 1).")
+    run(no, source, reject=True)
+
+    # A genuine LF application, a bare function and a scalar definition
+    # must each keep its own meaning, including through opened imports.
+    lib.write_text(declaration)
+    genuine = call.replace("a : p 1", "a : p (reify 1)")
+    for src, answer in (
+        (declaration + genuine, "p (reify 1)"),
+        ("%import Lib. %open Lib. " + genuine, "p (Lib::reify 1)"),
+        ("%import Lib. " + genuine.replace("reify", "Lib::reify"), "p (Lib::reify 1)"),
+        (declaration + "p : (nat -> nat) -> type. a : p reify. %query p reify.", "p reify"),
+        ("reify : nat = 2. p : nat -> type. a : p 3. %query p (reify+1).", "p 3"),
+        ("offer : nat -> nat -> nat. p : nat -> type. a : p (offer 1 2). "
+         "%query p (offer 1 2).", "p (offer 1 2)"),
+        ("natural : int -> type. a : natural -1. %query natural (-1).", "natural (-1)"),
+    ):
+        source.write_text(src)
+        assert run(no, source).strip() == answer
+        compile_proof(source, run(no, "--proof", source))
+
     # Bind the actual source calculation and the arithmetic input reference.
     # Swapping addition operands preserves this value but changes the graph.
     computed=pair_query+"(X+1) (X*X)."
