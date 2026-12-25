@@ -151,12 +151,14 @@ def Proof.assignment (a : Proof) : Key := (a.visible ++ a.inputs).toList
 
 def forget (p : Path Proof) : Path String := ⟨p.lo,p.hi,p.answer.map Proof.text⟩
 
-private def readPath (d : Application) (p : Path String) : Option (Path Proof) := do
-  match p.answer with
-  | none => return ⟨p.lo,p.hi,none⟩
-  | some text =>
+def terminal (d : Application) : Option String → Option (Option Proof)
+  | none => some none
+  | some text => do
     let (v,h) ← SignedGraph.coordinates d text
-    return ⟨p.lo,p.hi,some ⟨text,v,h⟩⟩
+    return some ⟨text,v,h⟩
+
+private def readPath (d : Application) (p : Path String) : Option (Path Proof) := do
+  return ⟨p.lo,p.hi,← terminal d p.answer⟩
 
 def read (d : Application) (paths : List (Path String)) := paths.mapM (readPath d)
 
@@ -178,11 +180,27 @@ theorem read_ok (ok : read d paths = some events) :
     rw [List.map_cons,back,List.forall_mem_cons]
     cases p with
     | mk lo hi answer =>
-      cases answer <;> simp [readPath,Option.bind_eq_some_iff] at step
+      cases answer <;> simp [readPath,terminal,Option.bind_eq_some_iff] at step
       · subst q
         exact ⟨rfl,by simp,valid⟩
-      · obtain ⟨v,h,decoded,rfl⟩ := step
+      · obtain ⟨_,⟨v,h,decoded,rfl⟩,rfl⟩ := step
         exact ⟨rfl,by simpa using decoded,valid⟩
+
+-- A caller that already checked the terminal graphs can assign
+-- their intervals later, without changing the evidence read.
+theorem read_forget (checked : ∀ p ∈ events,
+    terminal d (p.answer.map Proof.text) = some p.answer) :
+    read d (events.map forget) = some events := by
+  unfold read
+  induction events with
+  | nil => rfl
+  | cons p ps ih =>
+    obtain ⟨head,tail⟩ := List.forall_mem_cons.mp checked
+    rw [List.map_cons,List.mapM_cons]
+    have one : readPath d (forget p) = some p := by
+      simp [readPath,forget,head]
+    rw [one,ih tail]
+    rfl
 
 def draw (d : Application) (depth : Nat) (paths : List (Path String)) (t : Tape) := do
   let events ← read d paths

@@ -1,4 +1,4 @@
-import DrawOpening
+import RangeEvidence
 
 /- Compile original claims with no-check. The paths below are explicit
    legal partitions, independent of discovery order and search cost. -/
@@ -22,17 +22,35 @@ private def testShifted (check : String) : IO Unit := do
     "%query square (int_mul (sub X 126) (sub X 126)).\n"
   let some narrow := SignedText.problem "8" src | throw (IO.userError "missing 8-bit plan")
   let some wide := SignedText.problem "16" src | throw (IO.userError "missing 16-bit plan")
-  let paths ← IO.FS.withTempFile fun handle file => do
+  let graphs ← IO.FS.withTempFile fun handle file => do
     handle.putStr src
     handle.flush
     let rows ← (List.range 7).mapM fun (i : Nat) => do
       let x := (i : Int) + 123
       let graph ← compile check file.toString narrow.call ((x-126)*(x-126)) x
-      return (⟨i,i+1,some graph⟩ : Path String)
-    return rows ++ [⟨7,8,none⟩]
+      return some graph
+    return rows ++ [none]
+  -- The requests describe a supplied partition, independent of a
+  -- particular discovery schedule. A private trailing bit is unused.
+  let traces : List (Trace String) := graphs.zipIdx.map fun (answer,i) =>
+    let digits := [i.testBit 2,i.testBit 1,i.testBit 0]
+    (digits ++ [false],digits.map (fun bit => ⟨2,[],bit.toNat⟩),answer)
   let tape : BitTape.Tape := ⟨#[true,false,true],0,0,0,[]⟩
-  let some (k,a,t) := draw narrow.call 3 paths tape | throw (IO.userError "first draw")
-  let some (j,b,u) := draw narrow.call 3 paths.reverse tape | throw (IO.userError "second draw")
+  let pick := fun xs => drawRange narrow.call xs tape
+  let some (k,a,t) := pick traces | throw (IO.userError "first draw")
+  let some (j,b,u) := pick traces.reverse | throw (IO.userError "second draw")
+  let some first := traces[0]? | throw (IO.userError "missing first request")
+  let some second := traces[1]? | throw (IO.userError "missing second request")
+  let changed := traces.set 0 (first.1,[⟨2,[],0⟩,⟨2,[],1⟩,⟨2,[],0⟩],first.2.2)
+  let lost := traces.set 1 (second.1,second.2.1,some b.text)
+  -- Omitting the failure preserves all successful rows. Duplicating
+  -- another path in its place also restores total mass, but leaves a
+  -- hole. Duplicating it after exhaustion covers everything twice at
+  -- that cell. The lost success checks the independent row census.
+  unless (pick changed).isNone && (pick traces.dropLast).isNone &&
+      (pick (traces.set 7 first)).isNone && (pick (traces ++ [first])).isNone &&
+      (pick lost).isNone do
+    throw (IO.userError "accepted an invalid request, partition or private census")
   unless k == [4] && j == k && a.inputs == #[124] && b.inputs == #[128] &&
       BitTape.stream t == [true] && BitTape.stream u == [true] do
     throw (IO.userError "changed key, hidden proof order or tape suffix")

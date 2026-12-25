@@ -4123,6 +4123,24 @@ when their ordered private inputs agree. Width-filtered sampling is a
 separate choice. If the selected proof does not fit but the key survives
 filtering, `alternative_iff` requires a different private completion.
 
+[RangeEvidence.lean](RangeEvidence.lean) starts one step earlier.
+`drawRange` takes terminal addresses, ordered fanouts, weights and
+ordinals, and a graph or completed failure at each position. Replaying
+the requests derives both endpoints. A fold from the root commits each
+terminal to the stored frontier. `complete_range` combines persistent
+exhaustion and exact callback mass with the independent row census.
+`draw_eq` recovers the same graph draw on the derived partition.
+
+`ordered` preserves every arrival position, including failures.
+`selected_trace` connects the selected occurrence to its address,
+consumed and unused private bits, original tuple, proof slot, sorted
+key rank and unused public tape. `opened_trace` checks the signed
+opening of that proof. The addresses, requests, outcomes and arrival
+order are supplied. This proof does not establish that a particular
+solver or scheduling policy produced them. A pending choice request
+fails replay. The producer is responsible for labeling only completed
+failures as such and for omitting unresolved or suspended attempts.
+
 The [signed opening suite](../tests/signed_opening.py) runs the
 [graph test](EvidenceDrawCases.lean). To run it alone after building the
 modules and checker, use
@@ -4133,7 +4151,10 @@ Inputs `-1` and `1` both give key `-1` for `X² - 2`. Substituting one
 legal proof for the other can lose private support while preserving
 both public keys.
 
-The shifted square `(X−126)²` gives key 4 at both 124 and 128. At 16
+The shifted square `(X−126)²` gives key 4 at both 124 and 128. The
+test replays three binary choices for each of seven proofs and a
+terminal failure. It rejects a shifted ordinal, a missing interval,
+overlap, and loss of a private completion behind a repeated key. At 16
 bits each graph opens its own bytes. At 8 bits only 124 fits. When
 128 arrives first, the draw retains its graph and the opening fails,
 even though the filtered deck can supply 124 for the same key.
@@ -6089,6 +6110,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.SignedText.succeeds, roundtrip, compact_iff and unique](SignedText.lean) | A tuple has a record exactly when it satisfies the statement and all intermediate bounds. Its full and compact records are unique. | [Signed examples](../tests/signed.py) |
 | [No.SignedOpening.associated, linked and coordinates](SignedOpening.lean) | The derived destination order preserves the source witness. Two graphs with different hidden inputs cannot match the same compact file. | [Computed-query checks](../tests/signed_opening.py) |
 | [No.OpeningRanks.ranks, matched and numeric](OpeningRanks.lean) | A checked opening selects one eligible preimage at its visible rank. Sorting a complete draw recovers numeric order for computed queries. | [Width comparisons](../tests/signed_opening.py) |
+| [No.WeightedTable.GraphEvidence.draw_eq, selected_trace and opened_trace](RangeEvidence.lean) | Checked choice requests fix the terminal intervals. The selected proof keeps its original private address and ordered inputs through the signed opening. | [Range replay and hidden completions](EvidenceDrawCases.lean) |
 | [No.WeightedTable.GraphEvidence.opened, issue_iff and reuse_iff](DrawOpening.lean) | The selected graph fixes the complete signed tuple. Reordering can preserve the key and unused tape while changing the required compact opening. | [Shifted square](EvidenceDrawCases.lean) |
 | [No.SignedCertificate.opened, ranked and linked](SignedCertificate.lean) | At one source, displayed answers can have multiple completions. The complete certificate determines the checked tuple including its hidden input values. | [Checked links](../tests/signed.py) |
 | [No.SignedText.QueryRows.resolve_eq](QueryRows.lean) and [Application.input_order](SignedQuery.lean) | Reverse traversal of shared arithmetic resolves the same ordered source inputs as the query layout. | [Operand resolution](../src/core/frontend/computed.rs) |

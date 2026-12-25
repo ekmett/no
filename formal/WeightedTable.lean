@@ -41,15 +41,22 @@ private theorem subset_iff {a b} : subset a b = true ↔ a ⊆ b := by
 
 def census (d : Application) := computed d <|> LateChoice.rows d.query
 
-def complete (d : Application) (row : α → Key) (depth : Nat) (xs : List (Path α)) : Bool :=
-  closed depth xs && (census d).any fun base =>
+def matchesCensus (d : Application) (row : α → Key) (xs : List (Path α)) : Bool :=
+  (census d).any fun base =>
     let actual := rows row xs
     subset base actual && subset actual base
 
+theorem matchesCensus_iff : matchesCensus d row xs = true ↔
+    ∃ base, census d = some base ∧ ∀ v, v ∈ rows row xs ↔ v ∈ base := by
+  simp only [matchesCensus,Bool.and_eq_true,Option.any_eq_true,subset_iff,List.subset_def]
+  grind
+
+def complete (d : Application) (row : α → Key) (depth : Nat) (xs : List (Path α)) : Bool :=
+  closed depth xs && matchesCensus d row xs
+
 theorem complete_iff : complete d row depth xs = true ↔ closed depth xs = true ∧
     ∃ base, census d = some base ∧ ∀ v, v ∈ rows row xs ↔ v ∈ base := by
-  simp only [complete,Bool.and_eq_true,Option.any_eq_true,subset_iff,List.subset_def]
-  grind
+  rw [complete,Bool.and_eq_true,matchesCensus_iff]
 
 def Exact (d : Application) (rs : List Key) := ∀ v, v ∈ rs ↔ Statement d.query v.toArray
 

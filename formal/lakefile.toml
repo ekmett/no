@@ -600,6 +600,7 @@ roots = [
   "AnswerKey",
   "EvidenceDraw",
   "DrawOpening",
+  "RangeEvidence",
   "AnswerDecimal",
   "AnswerDisplay",
   "WordPool",

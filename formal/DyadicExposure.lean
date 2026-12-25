@@ -116,7 +116,7 @@ theorem precision_independent (d : Application) (row : α → Key)
       closed (precision xs) (normalize xs) := by
     simpa only [←eq,Nat.add_sub_of_le ready] using scale_closed (precision xs) k (normalize xs)
   simp only [release,WeightedTable.release,WeightedTable.complete,WeightedTable.table,
-    raised,raised_rows]
+    WeightedTable.matchesCensus,raised,raised_rows]
 
 -- Omitting a nonempty tail cannot release a table, even if the omitted
 -- callbacks would all repeat known proofs or report terminal failures.
