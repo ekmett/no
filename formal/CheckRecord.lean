@@ -4,6 +4,7 @@ import BoardText
 import CoverageText
 import CoreText
 import CompareText
+import Candidates
 
 private def run : List String → IO UInt32
   | [] => return 0
@@ -22,6 +23,13 @@ private def run : List String → IO UInt32
   | _ => return 2
 
 def main (args : List String) : IO UInt32 := do
+  if let ["--candidates", file] := args then
+    let s ← IO.FS.readFile file
+    if let some c := (No.Candidates.parse s).bind No.Candidates.select then
+      IO.println s!"attempts={c.attempts} q={c.q} root={c.w}"
+      return 0
+    IO.eprintln "invalid candidate stream or no accepted prime"
+    return 1
   if let ["--link-ring", graph, source, original, expanded, inputs] := args then
     if No.Compare.linkText (← IO.FS.readFile graph) (← IO.FS.readFile source)
         (← IO.FS.readFile original) (← IO.FS.readFile expanded) (← IO.FS.readFile inputs) then
@@ -94,6 +102,6 @@ def main (args : List String) : IO UInt32 := do
     | none => IO.eprintln "rejected relation"; return 1
     | some text => IO.println text; return 0
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --ring-plan PLAN | no-check --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-check --ring-values PLAN RECORD | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --link-relation GRAPH SOURCE PLAN RECORD | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
+    IO.eprintln "usage: no-check PLAN RECORD [PLAN RECORD ...] | no-check --candidates DIGESTS | no-check --ring-plan PLAN | no-check --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-check --ring-values PLAN RECORD | no-check --core GRAPH | no-check --link-term GRAPH PLAN CODE | no-check --link-relation GRAPH SOURCE PLAN RECORD | no-check --relation SOURCE PLAN RECORD | no-check (--sudoku|--board) CLUES GRID | no-check (--coverage|--output-coverage) MATRIX"
     return 2
   run args

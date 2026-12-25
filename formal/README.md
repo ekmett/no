@@ -382,6 +382,33 @@ and [negative tests](../tests/core.py). An opaque proof of existence
 does not disclose the instruction stream. These results do not connect
 serialized Winterfell proof verification to the modeled row equations.
 
+### Checking a candidate stream
+
+`no-check --candidates DIGESTS` reads up to 100,000 SHAKE outputs in
+counter order, one 32-byte value per line written as 64 lowercase hex
+digits in byte order. Each half is a little-endian integer. It returns
+the first successful index (counting from one), the modulus and the
+canonical root of order 2^128. Supply independently generated digests.
+For integration, run
+
+```sh
+python3 tests/late.py target/release/no proof/target/release/no-replay formal/.lake/build/bin/no-check
+```
+
+[Proth.lean](Proth.lean) proves the criterion for these candidates over
+the naturals. [PrimeCheck.lean](PrimeCheck.lean) connects Montgomery
+powering, repeated squaring and the final addition to that criterion.
+It also derives the butterfly root condition for a field satisfying the
+given encoding laws. [Candidates.lean](Candidates.lean) proves that all
+earlier pairs failed and that distinct accepted moduli are large and
+pairwise coprime. `ring_evidence` then supplies these assumptions to the
+comparison-free arithmetic link. [CandidateMask.lean](CandidateMask.lean)
+proves the mask leaves exactly 124 bits and gives an explicit bijection
+between 128-bit first words and pairs of candidate index and four discarded
+bits. These proofs assume the right digest stream. Modeling SHAKE and
+the byte encoding of the transcript and bounding actual retries are
+separate obligations.
+
 ### From scalar clauses to arithmetic gates
 
 [Lowering.lean](Lowering.lean) starts with a resolved clause, after
@@ -510,6 +537,10 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Selector.one_hot](Selector.lean) | Boolean flags and the Boolean idle complement select at most one opcode when small counts embed injectively. | [Opcode flags](../proof/src/search/term.rs) |
 | [No.StackAir.accepted](StackAir.lean) | Selected per-slot field updates enforce stack operations and resource masks. | [Additive stack](Stack.lean) |
 | [No.StackSignals.evidence](StackSignals.lean) | The 12-slot transition equations, boundary conditions and public type assumptions imply an accepted postfix witness. | [Field transitions](../proof/src/search/term.rs) |
+| [No.Proth.prime and radix](Proth.lean) | The candidate criterion implies primality and the exact power-of-two root orders. | [Checking the field](PrimeCheck.lean) |
+| [No.PrimeCheck.accepted and fft_root](PrimeCheck.lean) | The executable candidate test supplies the modular and field root conditions. | [Runtime selection](../proof/src/variable.rs) |
+| [No.CandidateMask.pack_unpack, unpack_pack and same_iff](CandidateMask.lean) | The first 128-bit word splits into a 124-bit candidate index and four discarded bits, with equal indices precisely for equal candidate moduli. | [Transcript experiment](../tests/late.py) |
+| [No.Candidates.first and ring_evidence](Candidates.lean) | The chosen pair is the first success. Distinct accepted moduli supply the size and coprimality hypotheses of the projection bound. | [Differential test](../tests/late.py) |
 | [No.Compare.compile_iff](Compare.lean) | Every prepared satisfying record has exactly one bounded extension satisfying the ring equations. | [Width and mutation tests](../tests/ring.py) |
 | [No.Compare.frequent_evidence](CompareLink.lean) | Under the same sampled-trace conditions for the expanded plan, the original arithmetic LF link succeeds. | [Reconstruction](CompareText.lean) |
 | [No.ArithmeticLink.text_sound and frequent_link](ArithmeticLink.lean) | A successful four-way link supplies a checked ground judgment. The same link follows conditionally from the sampled-trace assumptions. | [Text reader](ArithmeticText.lean) |

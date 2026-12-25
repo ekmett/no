@@ -134,6 +134,22 @@ The first `a ≥ 2` satisfying `a^((q-1)/2) = -1 mod q` wins. This is
 `k < 2^128`. Reducing the exponent to 40 while keeping a 254-bit
 modulus would invalidate that premise and require a different certificate.
 
+[The Lean criterion](formal/Proth.lean) proves why acceptance suffices.
+Every nontrivial divisor inherits a root of exact order 2^128. Its
+distinct powers require at least that many residues. Two such factors
+would make the candidate at least 2^256, contradicting its size.
+[The executable model](formal/PrimeCheck.lean) verifies this condition
+through the Montgomery arithmetic. [Candidate selection](formal/Candidates.lean)
+proves that the reported pair is the first accepted pair of the supplied
+stream. It assumes the external generation of that stream.
+
+[The bit-mask proof](formal/CandidateMask.lean) splits each first word
+into a 124-bit index and four discarded bits. Every combination has a
+unique preimage. The modulus depends injectively on the index alone.
+This accounts for the pre-test cardinality under the stated uniform-word
+assumption. The [integration test](tests/late.py) supplies the entire
+digest stream to the Lean checker and varies all four discarded bits.
+
 The sampler draws **pairs**. Conditional on success, a prime's probability
 is proportional to its count of passing witnesses in that short interval.
 The count need not be exactly half. We can avoid both this distribution

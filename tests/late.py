@@ -7,7 +7,9 @@ import subprocess
 import sys
 import tempfile
 
-no, replay = [Path(arg).resolve() for arg in sys.argv[1:]]
+no, replay = [Path(arg).resolve() for arg in sys.argv[1:3]]
+lean = Path(sys.argv[3]).resolve() if len(sys.argv)==4 else None
+streams=0
 sample = Path(__file__).resolve().parents[1]/"examples"/"pythagoras.no"
 rng = random.Random(0x5151)
 
@@ -24,6 +26,8 @@ def run(path, records, jobs=1, bad=False):
 
 
 def check(row, wires):
+    global streams
+    pairs=[]
     root=bytes.fromhex(row["root"])
     nonce=int(row["attempts"])
     for index in range(nonce):
@@ -31,9 +35,38 @@ def check(row, wires):
         k=(int.from_bytes(data[:16],"little")&((1<<126)-1)) | (1<<125) | 1
         q=(k<<128)+1
         a=int.from_bytes(data[16:],"little")
+        pairs.append(data.hex()+'\n')
         passes=a>=2 and pow(a,(q-1)//2,q)==q-1
         assert passes==(index==nonce-1)
     assert int(row["q"],0)==q and q.bit_length()==254
+    if lean:
+        path=Path(tmp)/"candidates"
+        def validate(text,accept):
+            path.write_text(text)
+            check=subprocess.run([lean,"--candidates",path],capture_output=True,text=True,timeout=30)
+            assert check.returncode==(0 if accept else 1),(check.returncode,check.stderr)
+            if not accept:
+                assert not check.stdout
+            return check.stdout
+        text="".join(pairs)
+        expected=f"attempts={nonce} q={q} root={pow(a,k,q)}\n"
+        assert validate(text,True)==expected
+        if streams==0:
+            assert validate(text+pairs[-1],True)==expected
+            assert validate(pairs[-1]*2,True)==expected.replace(f"attempts={nonce}","attempts=1")
+            validate("".join(pairs[:-1]),False)
+            for invalid in ["", "xx"*32, "0"*63, "0"*65, "0"*64,
+                            k.to_bytes(16,"little").hex()+"01"+"00"*15]:
+                validate(invalid+"\n",False)
+            validate(("0"*64+"\n")*100001,False)
+            # Every choice of the four forgotten bits gives the same modulus.
+            for high in range(8):
+                for low in range(2):
+                    w=(k & ((1<<125)-2)) | (high<<125) | low
+                    candidate=w.to_bytes(16,"little")+a.to_bytes(16,"little")
+                    assert validate(candidate.hex()+"\n",True)==expected.replace(
+                        f"attempts={nonce}","attempts=1")
+        streams+=1
     # Compute the first nonconstant coefficient by the definition of
     # interpolation, independently of the Rust butterfly implementation.
     n=1<<max(1,(len(wires)-1).bit_length())
@@ -279,4 +312,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert size==1<<(n+1).bit_length()
         assert int(row["folds"])==(2*size-3).bit_length()
     assert subprocess.run([replay,"--audit-padding","4097",plan,records],capture_output=True).returncode==1
+if lean:
+    assert streams==28,streams
+    print("Lean selection: 28 first-witness streams, rejection controls, moduli and roots agreed")
 print("Late field: 28 independent prime, Fourier and column-link checks, exact rejection, parallel replay, root binding, trace mutations, projection bounds and linked FRI")
