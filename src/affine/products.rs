@@ -200,13 +200,14 @@ impl Projection {
         intersections: &mut Vec<Intersection>,
     ) -> Differences {
         let mut differences = Differences::new();
-        for &Comparison { ports: [a, b], op } in guards {
+        for guard in guards {
+            let [a, b] = guard.ports;
             let left = self.forest.find(p, a);
             let right = self.forest.find(p, b);
-            for ((r, f), (t, g), rev) in [(left, right, false), (right, left, true)] {
-                let relative = f.inverse(p).compose(p, g);
-                let d = differences.entry((r, t, relative.reflected)).or_default();
-                d.fixed.compare(p, op, rev != f.reflected, relative.offset);
+            for (a, b, rev) in [(left, right, false), (right, left, true)] {
+                guard.impose(p, a, b, rev, |key| {
+                    &mut differences.entry(key).or_default().fixed
+                });
             }
         }
         // A bounded third term in a+b=c is also a bound on a
@@ -231,7 +232,7 @@ impl Projection {
                 let x = (left.root, left.view);
                 let y = (right.root, rview);
                 for ((r, f), (t, g), rev) in [(x, y, false), (y, x, true)] {
-                    let relative = f.inverse(p).compose(p, g);
+                    let relative = f.relative(p, g);
                     let move_by = View {
                         reflected: rev != f.reflected,
                         offset: relative.offset,

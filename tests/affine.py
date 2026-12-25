@@ -119,6 +119,46 @@ with tempfile.TemporaryDirectory() as tmp:
     """
     check(equal_lanes, ["no_answer"], "--steps", "256")
 
+    # Two reversed lane pairs give the same signed gap in opposite
+    # directions. Equality retains every private choice of tile address.
+    aligned = example.read_text().split("%query", 1)[0] + """
+        %rule twin : overlap 0 S I U J V W -> overlap 0 T R P Q M N ->
+            V<=M -> N>=W -> visit V W M N.
+        %query all visit _ _ _ _.
+    """
+    check(aligned, answers("visit", ((v, 3-v, v, 3-v) for v in range(4) for _ in range(16))))
+    check(aligned.replace("N>=W", "N>=W -> W!=N"), ["no_answer"], "--steps", "256")
+
+    # Each negative K makes X−Y both ≥ −K and ≤ K. The last branch
+    # survives, with the same hole and the same first LF certificate.
+    gap = """pair : int -> int -> int -> type = k x y =>
+               lt (-17) k & lt k 1 & lt (-1) x & lt x 512 & lt (-1) y & lt y 1024 &
+               ne x 7 & not (lt (int_add x k) y) & not (lt (int_add y k) x).
+             %query all pair _ _ _."""
+    assert run(gap, "--steps", "32768") == [f"pair 0 {x} {x}" for x in range(512) if x != 7]
+    text, = run(gap.replace("%query all", "%query"), "--proof", "--steps", "2048")
+    proof.write_text(text + "\n")
+    ground = gap.split("%query")[0] + "%query pair 0 0 0."
+    assert run(ground, "--verify-proof", proof) == ["verified 1 LF obligation"]
+
+    # No unrelated finite choice is needed. Replacing a difference
+    # by a sum changes the key even with the same two root IDs.
+    unbounded = """%rule r : A=X+1 -> B=Y+1 -> A<=Y -> B<=X -> out X Y.
+                   %query all out _ _."""
+    check(unbounded, ["no_answer"])
+    check(unbounded.replace("B=Y+1", "B=1-Y"), ["unresolved"])
+    crossed = """%rule r : A=2-X -> B=0-Y -> A<=Y -> B>=X -> out X Y.
+                 %query all out _ _."""
+    check(crossed, ["no_answer"])
+    check(crossed.replace("A=2-X", "A=0-X"), ["unresolved"])
+
+    # An unresolved decoder leaf or an opaque obligation must stay visible.
+    assert run(unbounded, "--bits", "-") == ["- [0/1, 1/1) unresolved"]
+    opaque = """hidden : int. p : int -> int -> type = x y =>
+                lt hidden x & not (lt y (int_add x 1)) & not (lt x (int_add y 1)).
+                %query all p _ _."""
+    check(opaque, ["unresolved"])
+
     # A closed translation either imposes no restriction or contradicts
     # itself. A reflected cycle fixes X exactly when the offset is even.
     for delta in (-2**280-5, 0, 8):

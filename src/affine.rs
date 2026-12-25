@@ -106,6 +106,21 @@ impl View {
         Candidates::Roots(roots)
     }
 
+    // f⁻¹ ∘ g. Subtract the offsets directly so a large negative
+    // intermediate does not have to be interned in the pool.
+    fn relative(self, p: &mut Pool, g: Self) -> Self {
+        let (mut n, d) = if self.reflected {
+            (self.offset, g.offset)
+        } else {
+            (g.offset, self.offset)
+        };
+        p.sub(&mut n, d);
+        Self {
+            reflected: self.reflected != g.reflected,
+            offset: n,
+        }
+    }
+
     // (f ∘ g)(x) = f(g(x)).
     fn compose(self, p: &mut Pool, g: Self) -> Self {
         Self {
@@ -179,11 +194,16 @@ impl Forest {
         (self.slots[root].id, view)
     }
 
-    fn root(&self, mut i: usize) -> usize {
+    fn polarity(&self, id: Id, slot: Option<usize>) -> (Id, bool) {
+        let Some(mut i) = slot else {
+            return (id, false);
+        };
+        let mut reflected = false;
         while self.slots[i].parent != i {
+            reflected ^= self.slots[i].edge.reflected;
             i = self.slots[i].parent;
         }
-        i
+        (self.slots[i].id, reflected)
     }
 
     fn walk(&self, p: &mut Pool, mut i: usize) -> (usize, View) {

@@ -1741,8 +1741,11 @@ impl State {
             best = choice;
             // Keep all decoder edges and any opaque structural goals.
             if !decoded && c.groups.is_empty() {
-                if let (Some(start), Some((id, w))) = (c.first_comparison, &mut best) {
-                    if joined.restrict_choice(self, p, start, *id, w).is_err() {
+                if let Some(start) = c.first_comparison {
+                    if joined
+                        .check_comparisons(self, p, start, best.as_mut())
+                        .is_err()
+                    {
                         return Step::Fail;
                     }
                 }

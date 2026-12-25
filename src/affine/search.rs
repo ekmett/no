@@ -752,12 +752,20 @@ fn moving_comparisons_keep_original_decisions_and_hidden_rows() {
                 Y=K-X -> X<=Y -> X!=Y -> out K.
                 %rule line : between (-4) 4 K -> between (-8) 9 X ->
                 Y=X+K -> Y<X -> X!=(-1) -> out K.
+                %rule cross : between (-4) 4 K -> between (-8) 9 X -> between (-5) 5 Y ->
+                A=K-X -> B=0-Y -> A<=Y -> B>=X -> out K.
                 %query all out _.";
     let mut answers = Vec::new();
     for k in -4..=4 {
         for x in -8..=9 {
             for holds in [x < k - x, x + k < x && x != -1] {
                 if holds {
+                    answers.push(format!("out {}", number(k)));
+                }
+            }
+            // Crossed operands bound the sum of two distinct roots.
+            for y in -5..=5 {
+                if (k..=0).contains(&(x + y)) {
                     answers.push(format!("out {}", number(k)));
                 }
             }

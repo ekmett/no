@@ -1,10 +1,10 @@
 import AffineProjection
 import ScalarBounds
 
-/- Same-root comparisons after the ordinary solver has already selected
-   a finite coordinate. Repeated and reflected ports keep their original
-   meanings. Intersecting the selected stream cannot change the order of
-   surviving assignments. -/
+/- Signed comparisons in ordinary search. Repeated and reflected ports
+   keep their original meanings. A signed gap can refute an unbounded
+   branch. When search has selected a finite coordinate, intersecting
+   its stream preserves the order of surviving assignments. -/
 namespace No.AffineView
 
 -- The exact preimage under doubling uses inward rounding on both
@@ -189,12 +189,156 @@ theorem ordered (f : Forest) (gs : List Comparison) (t : Table)
   simp only [accepts_iff,Domain.image_iff,at_root,Bool.and_eq_true,List.all_eq_true,tests_iff]
   exact and_comm
 
+-- Keep both original ports until their projections are known. Multiple
+-- comparisons can constrain the same signed gap without either coordinate
+-- having a finite domain. The Boolean distinguishes r + s from r - s.
+structure Gap where
+  left : Nat
+  right : Nat
+  sum : Bool
+  deriving DecidableEq
+
+def gapValue (k : Gap) (a : Assignment) : Int :=
+  a k.left - (if k.sum then -a k.right else a k.right)
+
+-- The implementation subtracts once, avoiding a temporary negated
+-- offset in the pool.
+def relative (f g : View) : View :=
+  ⟨f.reflected != g.reflected,
+   if f.reflected then f.offset - g.offset else g.offset - f.offset⟩
+
+theorem relative_eq (f g : View) : relative f g = f.inverse.comp g := by
+  cases sign : f.reflected <;> simp [relative,View.inverse,View.comp,View.eval,sign] <;> omega
+
+def oriented (f : Forest) (i j : Nat) (swapped : Bool) (d : Domain) : Gap × Domain :=
+  let left := f.view i
+  let h := relative left (f.view j)
+  let rev := swapped != left.reflected
+  (⟨f.root i, f.root j, h.reflected⟩, d.pull ⟨rev, if rev then h.offset else -h.offset⟩)
+
+theorem oriented_iff (f : Forest) (i j : Nat) (swapped : Bool) (d : Domain) (r : Assignment) :
+    let g := oriented f i j swapped d
+    let delta := f.lift r i - f.lift r j
+    g.2.allows (gapValue g.1 r) ↔ d.allows (if swapped then -delta else delta) := by
+  simp only [oriented,relative_eq,gapValue,Forest.lift,Domain.transport,View.comparison_delta]
+  apply iff_of_eq
+  congr 1
+  cases swapped <;> cases (f.view i).reflected <;>
+    simp [View.eval] <;> omega
+
+def pair (f : Forest) (c : Comparison) : Gap × Domain :=
+  if f.root c.left ≤ f.root c.right then oriented f c.left c.right false c.difference
+  else oriented f c.right c.left true c.difference
+
+theorem pair_iff (f : Forest) (c : Comparison) (r : Assignment) :
+    (pair f c).2.allows (gapValue (pair f c).1 r) ↔ c.holds (f.lift r) := by
+  unfold pair holds
+  split
+  · exact oriented_iff ..
+  · simpa [Int.neg_sub] using oriented_iff f c.right c.left true c.difference r
+
+def addPair (f : Forest) (t : Gap → Domain) (c : Comparison) : Gap → Domain := fun k =>
+  if (pair f c).1 = k then (t k).intersect (pair f c).2 else t k
+
+-- The keys can be checked independently. Any one crossed interval or
+-- forbidden singleton therefore rejects every assignment at once.
+theorem all_pairs (f : Forest) (cs : List Comparison) (t : Gap → Domain) (r : Assignment) :
+    (∀ k, (cs.foldl (addPair f) t k).allows (gapValue k r)) ↔
+      (∀ k, (t k).allows (gapValue k r)) ∧ ∀ c ∈ cs, c.holds (f.lift r) := by
+  induction cs generalizing t with
+  | nil => simp
+  | cons c cs ih =>
+    rw [List.foldl_cons,ih,List.forall_mem_cons,← and_assoc]
+    refine and_congr ?_ Iff.rfl
+    simp only [addPair,← pair_iff]
+    constructor
+    · intro hit
+      refine ⟨fun k => ?_,?_⟩
+      · specialize hit k
+        split at hit
+        · exact (Domain.intersect_iff ..).mp hit |>.1
+        · exact hit
+      · specialize hit (pair f c).1
+        rw [if_pos rfl,Domain.intersect_iff] at hit
+        exact hit.2
+    · rintro ⟨prior,ok⟩ k
+      split
+      · next same =>
+        subst k
+        exact (Domain.intersect_iff ..).mpr ⟨prior _,ok⟩
+      · exact prior _
+
+-- Search checks just the endpoints and an excluded singleton. It
+-- never needs to enumerate the possible values of a signed gap.
+def blocked (d : Domain) : Bool :=
+  d.low.any fun lo => d.high.any fun hi =>
+    decide (hi < lo) || (lo == hi && d.excluded.contains lo)
+
+theorem conflict (f : Forest) (cs : List Comparison) (k : Gap)
+    (bad : blocked (cs.foldl (addPair f) (fun _ => .unrestricted) k)) :
+    ¬∃ r, ∀ c ∈ cs, c.holds (f.lift r) := by
+  rintro ⟨r,ok⟩
+  have good := (all_pairs f cs (fun _ => .unrestricted) r).mpr ⟨fun _ => Domain.full _,ok⟩ k
+  suffices ∀ (d : Domain) x, d.allows x → blocked d → False from this _ _ good bad
+  rintro ⟨lo,hi,xs⟩ x
+  cases lo <;> cases hi <;> simp [Domain.allows,blocked] <;> grind
+
+-- The inexpensive screen reads only root IDs and reflection parity.
+-- Any blocked key must have received bounds in both directions. A
+-- disequality cannot provide either one.
+def hasBound (d : Domain) (upper : Bool) : Bool :=
+  (if upper then d.high else d.low).isSome
+
+def flipped (f : Forest) (c : Comparison) : Bool :=
+  if f.root c.left ≤ f.root c.right then (f.view c.left).reflected
+  else !(f.view c.right).reflected
+
+theorem bound_pair (f : Forest) (c : Comparison) (up : Bool) :
+    hasBound (pair f c).2 up = hasBound c.difference (up != flipped f c) := by
+  have pull (d : Domain) (v : View) :
+      hasBound (d.pull v) up = hasBound d (up != v.reflected) := by
+    cases up <;> cases sign : v.reflected <;> simp [Domain.pull,hasBound,sign]
+  unfold pair flipped
+  split <;> simp [oriented,pull]
+
+private theorem bound_at (f : Forest) (k : Gap) (cs : List Comparison)
+    (t : Gap → Domain) (up : Bool) :
+    hasBound (cs.foldl (addPair f) t k) up = true ↔ hasBound (t k) up = true ∨
+      ∃ c ∈ cs, (pair f c).1 = k ∧ hasBound c.difference (up != flipped f c) := by
+  have merge (op : Int → Int → Int) (l r : Option Int) :
+      (Option.merge op l r).isSome = (l.isSome || r.isSome) := by cases l <;> cases r <;> rfl
+  have both (l r : Domain) :
+      hasBound (l.intersect r) up = true ↔ hasBound l up = true ∨ hasBound r up = true := by
+    cases up <;> simp [hasBound,Domain.intersect,merge]
+  induction cs generalizing t with
+  | nil => simp
+  | cons c cs ih =>
+    refine (ih (addPair f t c)).trans ?_
+    simp only [List.mem_cons,addPair]
+    split
+    · rw [both,bound_pair]
+      grind
+    · grind
+
+theorem directions (f : Forest) (k : Gap) (cs : List Comparison)
+    (bad : blocked (cs.foldl (addPair f) (fun _ => .unrestricted) k)) (up : Bool) :
+    ∃ c ∈ cs, (pair f c).1 = k ∧ hasBound c.difference (up != flipped f c) := by
+  have bound (d : Domain) (h : blocked d) : hasBound d up := by
+    cases lo : d.low <;> cases hi : d.high <;> cases up <;>
+      simp_all [blocked,hasBound]
+  have hit := (bound_at f k cs (fun _ => .unrestricted) up).mp (bound _ bad)
+  exact hit.resolve_left (by cases up <;> decide)
+
 #print axioms Domain.half_iff
 #print axioms operators
 #print axioms cut_iff
 #print axioms compare_twice
 #print axioms all_roots
 #print axioms ordered
+#print axioms relative_eq
+#print axioms all_pairs
+#print axioms directions
+#print axioms conflict
 
 end Comparison
 end No.AffineView

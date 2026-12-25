@@ -1352,6 +1352,33 @@ took 99%. Times include setup and output, using the median ratio
 of three runs of 13 rotating trials on Linux i9-12900K CPUs 11,
 6 and 11 with Rust 1.91.0.
 
+#### Opposite bounds on a signed gap
+
+Comparisons can also refute a branch while two roots are still
+independent. For `x+k≥y` and `y+k≥x`, the gap `x−y` must lie in
+`[−k,k]`. A negative k rules out all pairs. At zero, every
+admissible equal pair remains in its original order.
+
+The [same pass](src/affine/comparisons.rs) also runs on suspended
+numeric goals without a finite choice. It follows parent indices
+and reflection signs before computing offsets and checks for both
+directions of a bound, separately for sums and differences. Only
+then does it assemble a temporary table keyed by the two ordered
+root IDs and the sign. For each original comparison of `f(r)` and
+`g(t)`, it applies `f⁻¹` and bounds `r−t` or `r+t` at the offset
+of `f⁻¹ ∘ g`. Swapping ports and reflecting the first port each
+reverse the inequality. An empty interval or an excluded singleton
+rejects the branch, even if neither root has a finite domain. The
+solver releases temporary words before continuing the search.
+
+[`Comparison.all_pairs`, `directions` and `conflict`](formal/AffineComparison.lean)
+prove the joint restriction, the need for both directions and the
+rejection rule. [The typed example](tests/affine.py) uses k from
+−16 through zero, 512 possible x values with one hole and 1,024
+possible y values. Against `7a53950`, the first answer drops from
+172,160 to 359 minimum passing steps. All 511 answers take 15,659
+steps, down from 187,460.
+
 ### Recovering a unique multiple
 
 ```
