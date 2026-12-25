@@ -310,8 +310,13 @@ the generated cursor recovers an original private row at each hit.
 Changing the clause order can change that row while leaving the
 visible draw unchanged. The [general cursor law](formal/DrawSemantics.lean)
 specifies exactly what the row evaluator must establish. Relate the
-Rust replies to the LF semantics, and extend direct rank selection to
-correlated groups where all ranks are live and in canonical source order.
+Rust replies to the LF semantics.
+
+[Numeric selection](formal/NumericLanes.lean) interleaves correlated
+offsets without enumerating their integer ranges. [Reindexing the cursor](formal/NumericCursor.lean)
+preserves the private witness and puts candidates in numeric tuple order.
+To use a candidate rank directly as an answer rank, establish from
+the source that every candidate has a permitted completion.
 
 Use a database interface for semantic reads. [Auth](https://github.com/ekmett/auth/blob/50cf909aa2743ac7647074a350593e734a416065/src/auth.ccm#L61-L166)
 distinguishes a resident object from a verified opening. In

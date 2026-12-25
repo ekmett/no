@@ -1856,6 +1856,31 @@ The model starts at decoded integer queries. Extracting alternatives,
 partitioning multiple groups and relating the Rust planner's physical
 rank table to this model remain open.
 
+#### Numeric order across affine lanes
+
+Consider `(x, x−1)` and `(x, x+1)` over `0 ≤ x ≤ 4`. Offset order
+starts with `(0,−1), (1,0)`. Numeric tuple order starts with
+`(0,−1), (0,1)`. A public choice at the same position can therefore
+ask for a different tuple.
+
+[NumericLanes.lean](NumericLanes.lean) counts candidates whose first
+coordinate is below a threshold. Each closed run contributes its width
+clipped at that threshold. Selection bisects the interval from the
+least anchor to one beyond the greatest. Each step scans the runs.
+The step bound depends on the interval width, so translating every
+anchor by a large constant leaves it unchanged. The selector sorts
+only the tuples tied at the chosen coordinate. `select_eq` proves
+agreement with sorting the entire list. The controls include reflected
+coordinates, overlapping branches and a jump to a singleton at `2^270`.
+
+[NumericCursor.lean](NumericCursor.lean) maps between the two ranks
+and retains the original branch and private row. In the example, set
+`x = X²` and require a negative input for the lower offset and a positive
+input for the upper. The raw ranks for zero fail the private check.
+The first two admitted keys are `(1,0)` and `(1,2)` with inputs `−1`
+and `1`. `dense_iff` proves that the raw ranks index the sorted admitted
+list at every position exactly when every candidate survives.
+
 ### Executable term checker
 
 The same binary accepts `NO-TERM-1` and the corresponding instruction
@@ -2345,6 +2370,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.AnswerShuffle.advance_add, permuted_keys and application_first](AnswerProbe.lean) | Private membership resumes at the same key. A checked hit fixes the first key for every valid continuation of the chosen slots. | [First-answer comparison](../PERFORMANCE.md#probing-the-first-answer) |
 | [No.DrawCursor.next_add, accounted, retry and outcome](DrawCursor.lean) | Global row fuel composes across pauses. A checker error keeps the exact pending cursor and a retry consumes no new slot choice. | [Rust cursor](../src/solver/ambient.rs) and [trace comparison](CursorCases.lean) |
 | [No.DrawCursor.advance_future](DrawSemantics.lean) and [No.AffineCover.Sampler.checked, first_draw and recovered](AffineCursor.lean) | The affine cursor preserves each remaining displayed answer and recovers the exact source row at a hit. | [Overlapping alternatives](#ranking-one-correlated-group) and [signed openings](ProbeOpening.lean) |
+| [No.AffineCover.Numeric.select_eq and rank_iff](NumericLanes.lean) and [Sampler.computed_order and dense_iff](NumericCursor.lean) | Interleaved affine lanes support numeric rank and selection. Reordering preserves the recovered private row. | [Numeric order](#numeric-order-across-affine-lanes) |
 | [No.Rectangle.compile_ok, source_witness and census_rank](Rectangle.lean) | Each independent public tuple has its numerical census rank and a private completion whenever every private field is inhabited. | [Independent fields](#ranking-independent-scalar-fields) |
 | [No.AnswerOrder.prefix_count, source and visible_next](AnswerOrder.lean) | Filtering a uniform permutation by exact projected membership gives equal counts for each possible next key. | [Answer support](AnswerSupport.lean) |
 | [No.Projection.no_nat_count](Projection.lean) | At most ⌊(B−1)/253⌋ pairwise coprime divisors of a positive integer below 2^B can each be at least 2^253. | [Prime selection](../proof/src/field.rs) |
