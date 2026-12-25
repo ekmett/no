@@ -5,6 +5,85 @@ For the 254-bit runtime fields in this experiment, reuse the exact words
 when they fit. Replay the arithmetic when reducing large integers dominates.
 [Proof measurements](PROOFS.md#fixed-signature-scaling) include other costs.
 
+## Committed rows and verifier work
+
+The [trace cost harness](proof/examples/trace_cost.rs) times the actual
+late-prime prover and verifier on generated plans. Run it on demand.
+It creates everything in memory and writes CSV to stdout.
+
+```sh
+cargo run --quiet --release --locked --manifest-path proof/Cargo.toml --example trace_cost
+```
+
+Arguments after `--` are an odd repetition count (default 3), wire width
+in bits (default 16, multiples of 16 through 512), then one or more
+lengths (default 8, 64 and 1024, accepted range 1 through 1024). To repeat
+the measurements below on Linux, choose an available CPU.
+
+```sh
+cargo build --release --locked --manifest-path proof/Cargo.toml --example trace_cost
+taskset -c 2 proof/target/release/examples/trace_cost 5 16 8 64 1024
+taskset -c 2 proof/target/release/examples/trace_cost 3 512 1 64 1024
+```
+
+All six families compute the same sequence of multiples of a positive
+input. Each result has an upper-bound check. The final equality supplies
+one ring row except in `NoRows`, which drops it. `Chain` adds the original
+input at every step, reading it twice in the first row. `Reverse` reverses
+the wire declarations while preserving the dependency order. `Fanout`
+multiplies the shared input by public constants. `Fresh` gives each
+multiplication its own input of the same value. `Products` keeps the
+shared input and supplies its multipliers as witnesses, so each product
+remains a nonlinear cut. At 512 bits the input is 10¹⁴⁸ to exercise high limbs.
+
+Each plan uses a fixed public **benchmark** nonce. Full and compact records
+must reconstruct the same root. Within each layout both tape proofs must
+match the Horner statement and proof byte for byte. The program alternates
+the two input orders after a warmup. Each time column is a separate median
+in nanoseconds, starting from a parsed plan.
+
+- `bind_ns` decodes a fresh record and computes the integer commitment.
+- `prove_ns` decodes a fresh record, checks the root, builds the tape proof
+  and runs the producer's self-check.
+- `verify_ns` decodes the record again and verifies the proof with its
+  projection link. `sampled_ns` only checks the sampled proof against the
+  supplied statement and root. Both include field selection. Compare times
+  within a plan since changing the plan can change `prime_attempts`.
+
+The size columns distinguish plan, integer opening, statement and proof.
+`extended_elements` counts the five committed columns after 4× extension.
+`exact_gate_ops` and `word_projections` model verifier work from the observed
+schedule. The full path checks omitted gates and projects each wire once.
+Compact decoding checks all gates. Commitment and row traversal each
+recompute the omitted definitions. Projection then reads two words per
+equality and three per arithmetic row, counting repeated operands. Both
+paths hash every original wire. These counts omit field operations inside
+interpolation, commitments and FRI.
+
+The remaining storage columns come from the [tape statistics](PROOFS.md#affine-tape-experiment).
+A compact verifier keeps the retained limbs, tape and exact index plus
+`exact_words × 8 × (bits / 16)` bytes of live integer scratch.
+`forward_elements` and `adjoint_elements` describe different prover passes.
+These capacities exclude the plan, transient compiler data and other proof
+buffers. They do not estimate peak process memory.
+
+For 1,024 steps on a pinned i9-12900K thread with rustc 1.91.0, portable
+release, the observed medians include decoding the ASCII opening.
+
+| Family | Bits | Layout | Active / padded | Proof bytes | Compact live derived words | Full verify ms | Compact verify ms |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Chain | 16 | Expanded | 1,025 / 2,048 | 528,288 | 2 | 7.26 | 7.42 |
+| Chain | 16 | Residual | 1 / 2 | 1,888 | 2 | 0.60 | 0.60 |
+| Chain | 512 | Residual | 1 / 2 | 1,888 | 2 | 2.94 | 1.15 |
+| Reverse | 512 | Residual | 1 / 2 | 1,888 | 1,024 | 3.30 | 1.51 |
+| Products | 512 | Residual | 1,025 / 2,048 | 528,416 | 0 | 9.08 | 9.49 |
+
+The wide chain's opening fell from 155,726 to 160 bytes. The verifier still
+hashed all 1,026 wires. Reversing declarations forced it to retain every
+derived value until the first could be hashed. With two witness operands,
+there were no affine products to skip and the compact opening cost two
+extra bytes for its header.
+
 ## Late 254-bit projection
 
 ```sh
