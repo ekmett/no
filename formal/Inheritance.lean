@@ -1,0 +1,312 @@
+import ScheduleText
+
+/- Which calls preserve the canonical input fragment? A direct recursive
+   argument must be a field of the corresponding parent constructor at
+   the *requested indices*. Variable-headed applications need a separate
+   normalization or substitution theorem. -/
+namespace No.Coverage.Schedule
+open No.Totality
+
+abbrev Choice := P × P
+
+def direct (p : Plan) (q : Choice) (f : Field) :=
+  f.args.isEmpty && (vars q.1).contains f.level &&
+  (vars f.domain).all (vars q.1).contains && term p.names.length true f.domain
+
+-- A finite constructor tree includes evidence at every direct recursive
+-- field. All the other fields and the terms inside indices are opaque.
+inductive Canonical (p : Plan) (a : Axis) : P → P → Prop where
+  | node {q : Choice} {u : Sub} :
+      q ∈ a.choices →
+      (∀ f ∈ p.fields, direct p q f = true → Canonical p a (u f.level) (act u f.domain)) →
+      Canonical p a (act u q.1) (act u q.2)
+
+def Input (p : Plan) (xs : Row) :=
+  xs.length = p.inputs.length ∧ (∀ x ∈ xs, Closed x) ∧
+    ∀ a ∈ p.axes, Canonical p a (act (assignment xs) a.input) (act (assignment xs) a.domain)
+
+private def support (a : Axis) := a.choices.flatMap fun q => vars q.1
+
+def shapes (p : Plan) :=
+  decide (p.inputs = (List.range p.inputs.length).map P.var) &&
+  decide (List.range p.inputs.length ++ p.axes.flatMap support).Nodup &&
+  p.axes.all fun a =>
+    (vars a.input ++ vars a.domain).all (· < p.inputs.length) &&
+    a.choices.all fun q =>
+      (head q.1).isSome && (vars q.2).all (vars q.1).contains &&
+      decide ((a.choices.find? fun b => head b.1 == head q.1) = some q)
+
+variable {p : Plan} {a : Axis} {r : Clause} {c : Call} {xs : Row} {s : Sub}
+
+private theorem shape_facts (ok : shapes p = true) (ha : a ∈ p.axes) :
+    (∀ i ∈ vars a.input ++ vars a.domain, i < p.inputs.length) ∧
+    ∀ q ∈ a.choices, (head q.1).isSome = true ∧
+      (∀ i ∈ vars q.2, i ∈ vars q.1) ∧
+      (a.choices.find? fun b => head b.1 == head q.1) = some q := by
+  simp only [shapes,Bool.and_eq_true,List.all_eq_true,List.contains_iff,decide_eq_true_eq] at ok
+  obtain ⟨bound,choices⟩ := ok.2 a ha
+  exact ⟨bound,fun q hq => ⟨(choices q hq).1.1,(choices q hq).1.2,(choices q hq).2⟩⟩
+
+private theorem head_fixed {x} (h : (head x).isSome = true) (t : Sub) :
+    head (act t x) = head x := by
+  induction x with
+  | var => contradiction
+  | symbol => rfl
+  | app f _ ih _ => exact ih h
+
+private theorem invert_fields {x} {t : Sub} (eq : act t x = act s x) :
+    Agree s t (vars x) := by
+  induction x with
+  | var i =>
+    intro j h
+    simp [vars] at h
+    subst j
+    exact eq
+  | symbol => simp [Agree,vars]
+  | app f y l r =>
+    simp only [act,P.app.injEq] at eq
+    exact List.forall_mem_append.mpr ⟨l eq.1,r eq.2⟩
+
+private theorem project {q : Choice} {f : Field} (ok : shapes p = true)
+    (ha : a ∈ p.axes) (hq : q ∈ a.choices) (hf : f ∈ p.fields) (field : direct p q f = true)
+    (given : Canonical p a (act s q.1) (act s q.2)) :
+    Canonical p a (s f.level) (act s f.domain) := by
+  have invert {x y} (tree : Canonical p a x y) (eq : x = act s q.1) :
+      Canonical p a (s f.level) (act s f.domain) := by
+    cases tree with
+    | @node v t hv sub =>
+      have choices := (shape_facts ok ha).2
+      have same : head v.1 = head q.1 := by
+        rw [←head_fixed (choices v hv).1 t,eq,head_fixed (choices q hq).1 s]
+      have unique := (choices v hv).2.2
+      rw [same,(choices q hq).2.2] at unique
+      cases unique
+      have fields := invert_fields eq
+      have tree := sub f hf field
+      simp only [direct,Bool.and_eq_true,List.contains_iff,List.all_eq_true] at field
+      rw [fields _ field.1.1.2,agree (x:=f.domain) (fun i hi => fields i (field.1.2 i hi))] at tree
+      exact tree
+  exact invert given rfl
+
+-- Canonical evidence for the separate axes must yield one simultaneous
+-- selection. Constructor variables are fresh for each axis. The input
+-- indices stay fixed when the choice of the next constructor is added.
+private theorem joint {axes : List Axis} {ks : List Nat}
+    (ok : shapes p = true) (member : ∀ a ∈ axes, a ∈ p.axes)
+    (fresh : (ks ++ axes.flatMap support).Nodup)
+    (retained : ∀ i < p.inputs.length, i ∈ ks)
+    (tree : ∀ a ∈ axes, Canonical p a (act s a.input) (act s a.domain)) :
+    ∃ eqs t, Selection axes eqs ∧ Satisfies t eqs ∧ Agree s t ks := by
+  induction axes generalizing ks s with
+  | nil => exact ⟨[],s,.nil,by simp [Satisfies],fun _ _ => rfl⟩
+  | cons a rest ih =>
+    rw [List.flatMap_cons,←List.append_assoc] at fresh
+    have facts := shape_facts ok (member a (by simp))
+    obtain ⟨q,hq,u,value,ty⟩ : ∃ q ∈ a.choices, ∃ u,
+        act s a.input = act u q.1 ∧ act s a.domain = act u q.2 := by
+      have unpack {x y} (h : Canonical p a x y) :
+          ∃ q ∈ a.choices, ∃ u, x = act u q.1 ∧ y = act u q.2 := by
+        cases h with | @node q u hq _ => exact ⟨q,hq,u,rfl,rfl⟩
+      exact unpack (tree a (by simp))
+    let v : Sub := fun i => if i ∈ support a then u i else s i
+    have old : Agree s v ks := by
+      intro i hi
+      have disjoint := (List.nodup_append.mp (List.nodup_append.mp fresh).1).2.2
+      have other : i ∉ support a := fun hx => disjoint i hi i hx rfl
+      simp [v,other]
+    have fixed (b) (hb : b ∈ p.axes) :
+        act v b.input = act s b.input ∧ act v b.domain = act s b.domain := by
+      have bound := (shape_facts ok hb).1
+      exact ⟨agree fun i hi => old i (retained i (bound i (List.mem_append_left _ hi))),
+        agree fun i hi => old i (retained i (bound i (List.mem_append_right _ hi)))⟩
+    have tail (b) (hb : b ∈ rest) : b ∈ p.axes := member b (List.mem_cons_of_mem _ hb)
+    obtain ⟨eqs,t,sel,sat,later⟩ := ih tail fresh
+      (fun i hi => List.mem_append_left _ (retained i hi)) (s:=v) (by
+        intro b hb
+        rw [(fixed b (tail b hb)).1,(fixed b (tail b hb)).2]
+        exact tree b (List.mem_cons_of_mem _ hb))
+    have prior : Agree s t ks := fun i hi =>
+      (later i (List.mem_append_left _ hi)).trans (old i hi)
+    have args : Agree u t (vars q.1) := by
+      intro i hi
+      have hit : i ∈ support a := List.mem_flatMap.mpr ⟨q,hq,hi⟩
+      rw [later i (List.mem_append_right _ hit)]
+      simp [v,hit]
+    refine ⟨_,t,.pick hq sel,?_,prior⟩
+    simp only [Satisfies,List.forall_mem_cons]
+    exact ⟨(agree fun i hi => prior i (retained i (facts.1 i (List.mem_append_right _ hi)))).trans
+      (ty.trans (agree fun i hi => args i ((facts.2 q hq).2.1 i hi)).symm),
+      (agree fun i hi => prior i (retained i (facts.1 i (List.mem_append_left _ hi)))).trans
+        (value.trans (agree args).symm),sat⟩
+
+private theorem local_tree (valid : accepts p = true) (ok : shapes p = true)
+    (given : Input p xs) : Covered p xs := by
+  obtain ⟨len,closed,tree⟩ := given
+  have dims := ok
+  simp only [shapes,Bool.and_eq_true,decide_eq_true_eq] at dims
+  obtain ⟨eqs,t,chosen,sat,keeps⟩ := joint ok (fun a ha => ha) dims.1.2
+    (fun i hi => List.mem_range.mpr hi) tree
+  have exactInput : request t p.inputs = xs := by
+    unfold request
+    rw [dims.1.1]
+    apply List.ext_getElem (by simp [len])
+    intro i _ hi
+    have hit : i ∈ List.range p.inputs.length := List.mem_range.mpr (len ▸ hi)
+    simp [act,keeps _ hit,assignment,hi]
+  rw [← exactInput] at closed ⊢
+  exact covered valid chosen sat closed
+
+def part (xs : Row) (pattern : P) := act (assignment xs) pattern
+
+-- Check the parent and child with a *single* assignment to the fields
+-- of the selected input constructor. Equal proof heads alone do not fix
+-- their indices.
+def fits (a : Axis) (r : Clause) (c : Call) (q : Choice) (f : Field) : Bool :=
+  validate ⟨[part r.inputs a.input,part r.inputs a.domain,
+    part c.inputs a.input,part c.inputs a.domain],[],
+    [[q.1,q.2,.var f.level,f.domain]]⟩
+
+def inherited (p : Plan) (r : Clause) (c : Call) (a : Axis) : Bool :=
+  let parent := head (part r.inputs a.input)
+  a.choices.any fun q => head q.1 == parent &&
+    p.fields.any fun f => direct p q f && fits a r c q f
+
+private theorem through {term : P} (s : Sub) (n : ∀ i ∈ vars term, i < xs.length) :
+    act s (part xs term) = part (request s xs) term := by
+  unfold part
+  rw [compose]
+  apply agree
+  intro i hi
+  have := n i hi
+  simp [assignment,request,this]
+
+theorem inherited_input (ok : shapes p = true) (ha : a ∈ p.axes)
+    (valid : inherited p r c a = true)
+    (len : c.inputs.length = p.inputs.length)
+    (parent : Input p (request s r.inputs)) :
+    Canonical p a (part (request s c.inputs) a.input) (part (request s c.inputs) a.domain) := by
+  obtain ⟨q,hq,field⟩ := List.any_eq_true.mp valid
+  obtain ⟨f,hf,pair⟩ := List.any_eq_true.mp (Bool.and_eq_true_iff.mp field).2
+  obtain ⟨scope,test⟩ := Bool.and_eq_true_iff.mp pair
+  obtain ⟨row,mem,u,matched⟩ := all_cases (s:=s) test .nil (by simp [Satisfies])
+  obtain rfl := List.mem_singleton.mp mem
+  have bound := (shape_facts ok ha).1
+  have root : r.inputs.length = p.inputs.length := by simpa [request] using parent.1
+  have left {ys : Row} (l : ys.length = p.inputs.length) :=
+    through (term:=a.input) (xs:=ys) s (fun i hi => l.symm ▸ bound i (List.mem_append_left _ hi))
+  have right {ys : Row} (l : ys.length = p.inputs.length) :=
+    through (term:=a.domain) (xs:=ys) s (fun i hi => l.symm ▸ bound i (List.mem_append_right _ hi))
+  simp only [List.map_cons,List.map_nil,List.cons.injEq,act,and_true,
+    left root,right root,left len,right len] at matched
+  have tree : Canonical p a (part (request s r.inputs) a.input) (part (request s r.inputs) a.domain) :=
+    parent.2.2 a ha
+  obtain ⟨term,ty,child,target⟩ := matched
+  rw [←term,←ty] at tree
+  rw [←child,←target]
+  exact project ok ha hq hf scope tree
+
+def directCalls (p : Plan) (r : Clause) :=
+  r.calls.all fun c => c.inputs.length == p.inputs.length && p.axes.all (inherited p r c)
+
+def closedRequests (p : Plan) := shapes p && p.clauses.all (directCalls p)
+
+def recursive (p : Plan) := accepts p && closedRequests p
+
+private theorem follow_total {ks cs b} (ok : shapes p = true) (directOk : directCalls p r = true)
+    (given : Input p xs) (root : request s r.inputs = xs)
+    (seen : ∀ i ∈ learn r.inputs, i ∈ ks)
+    (tail : ∀ c ∈ cs, c ∈ r.calls)
+    (trace : Follows p r xs ks cs s b)
+    (safe : Ready (rank p) b)
+    (build : Builds (O := Result p) (fun x y => Derives p x y.val) b)
+    (smaller : ∀ x, rank p x < rank p xs → Input p x → ∃ y : Result p x, Derives p x y.val) :
+    ∃ y : Result p xs, Derives p xs y.val := by
+  induction trace with
+  | done _ _ =>
+    cases build with
+    | done h => exact ⟨_,h⟩
+  | @call ks cs s c k _ closed next hit _ ih =>
+    cases safe with
+    | call descent ready =>
+      cases build with
+      | call valid =>
+        have call := List.all_eq_true.mp directOk c (tail c (by simp))
+        obtain ⟨len,inherit⟩ := Bool.and_eq_true_iff.mp call
+        have length := beq_iff_eq.mp len
+        have child : Input p (request s c.inputs) := by
+          refine ⟨by simpa [request] using length,closed,?_⟩
+          intro a ha
+          apply inherited_input ok ha (List.all_eq_true.mp inherit a ha) length
+          rwa [root]
+        obtain ⟨y,proof⟩ := smaller _ descent child
+        have fixed : Agree s (next y) (learn r.inputs) :=
+          fun i h => (hit y).1 i (seen i h)
+        exact ih y ((request_eq fixed).trans root)
+          (fun i h => List.mem_append_left _ (seen i h))
+          (fun d hd => tail d (List.mem_cons_of_mem _ hd)) (ready y) (valid y proof)
+
+-- Local readiness becomes existence of a derivation when all of the
+-- recursive requests stay within the canonical input fragment.
+theorem complete (ok : recursive p = true) (given : Input p xs) :
+    ∃ y : Result p xs, Derives p xs y.val := by
+  simp only [recursive,closedRequests,Bool.and_eq_true,List.all_eq_true] at ok
+  obtain ⟨localOk,syntaxOk,directOk⟩ := ok
+  induction xs using (measure (rank p)).wf.induction with
+  | h xs ih =>
+    obtain ⟨r,mem,s,b,root,trace,safe,build⟩ := local_tree localOk syntaxOk given
+    exact follow_total syntaxOk (directOk r mem) given root (fun _ h => h)
+      (fun _ h => h) trace safe build ih
+
+theorem checked_recursive {text : String} (localOk : checkText text = some p)
+    (closed : closedRequests p = true) (given : Input p xs) :
+    ∃ y : Result p xs, Derives p xs y.val := by
+  simp [checkText,Option.bind_eq_some_iff,guard] at localOk
+  exact complete (Bool.and_eq_true_iff.mpr ⟨localOk.2,closed⟩) given
+
+#print axioms inherited_input
+#print axioms complete
+#print axioms checked_recursive
+
+-- Explain the remaining proof obligations. Identifying a field applied
+-- to arguments never licenses it as a directly inherited input.
+private def describe (p : Plan) : P → String
+  | .var i => "v" ++ toString i
+  | .symbol i => if i % 2 == 0 then p.names[i / 2]?.getD "?" else toString (i / 2)
+  | .app f x => "(" ++ describe p f ++ " " ++ describe p x ++ ")"
+
+private def gradeName : Kernel.Grade → String
+  | .zero => "0"
+  | .one => "1"
+  | .many => "w"
+
+private def application (p : Plan) (r : Clause) (c : Call) (a : Axis) (q : Choice)
+    (f : Field) : Bool :=
+  let applied := f.args.foldl (fun head arg => P.app head (.var arg.level)) (.var f.level)
+  r.calls.any fun prev =>
+    prev.position < c.position &&
+    validate ⟨[prev.result,target p prev.inputs,part c.inputs a.input,part c.inputs a.domain],
+      [],[[q.1,q.2,applied,f.domain]]⟩
+
+private def obligation (p : Plan) (r : Clause) (c : Call) (a : Axis) : String :=
+  let subject := describe p (part c.inputs a.input)
+  let ty := describe p (part c.inputs a.domain)
+  let site := s!"{r.name} premise {c.position} needs {subject} at {ty}"
+  let origins := head (part r.inputs a.input) :: r.calls.map fun prev => head prev.result
+  let why := a.choices.findSome? fun q => do
+    guard (origins.contains (head q.1))
+    p.fields.findSome? fun f => do
+      guard ((vars q.1).contains f.level)
+      if f.args.isEmpty then
+        guard (fits a r c q f)
+        return "index normalization"
+      guard (application p r c a q f)
+      let grades := String.intercalate "," (f.args.map fun arg => gradeName arg.grade)
+      return s!"substitution under grade {gradeName f.grade} with arguments [{grades}]"
+  site ++ " (" ++ why.getD "no matching inherited field" ++ ")"
+
+def pending (p : Plan) : List String :=
+  p.clauses.flatMap fun r => r.calls.flatMap fun c =>
+    p.axes.filterMap fun a =>
+      if inherited p r c a then none else some (obligation p r c a)
+
+end No.Coverage.Schedule

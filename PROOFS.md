@@ -820,6 +820,14 @@ live replay returns precisely the vector obtained by full reconstruction
 and exact checking. An error after some words have been emitted invalidates
 the entire observation.
 
+The first check and subsequent visits share one gate cursor. Validation
+runs through all remaining gates even after emitting the final word.
+A visit to an immutable checked boundary skips residual tests and stops
+at that word. For any requested output prefix, `visit_prefix` proves that
+skipping those tests preserves scratch ownership and returns the same
+prefix. `visit_all` specializes this to the complete assignment. These
+laws require a successful initial replay.
+
 For each retained wire, `position` gives its slot as two plus the number
 of retained predecessors. This supplies the address and literal
 hypotheses of [Wiring.prepared](formal/Wiring.lean). `ExactSweep.prepared`

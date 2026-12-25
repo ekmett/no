@@ -3,7 +3,7 @@ import Applications
 import LinkedText
 import ArithmeticText
 import BoardText
-import ScheduleText
+import Inheritance
 import RuleReplay
 import CoreText
 import CompareText
@@ -159,10 +159,24 @@ def main (args : List String) : IO UInt32 := do
       return 0
     IO.eprintln "rejected rule tree"
     return 1
-  if let ["--schedule", file] := args then
+  if let "--schedule" :: rest := args then
+    let (file,strict) ← match rest with
+      | [file] => pure (file,false)
+      | [file,"--recursive"] => pure (file,true)
+      | _ => IO.eprintln "usage: no-lean --schedule PLAN [--recursive]"; return 2
     if let some p := No.Coverage.Schedule.checkText (← IO.FS.readFile file) then
       let calls := (p.clauses.map fun r => r.calls.length).sum
-      IO.println s!"accept schedule {p.family} {(No.Coverage.branches p.axes).length} cases {calls} calls"
+      if strict && !No.Coverage.Schedule.closedRequests p then
+        IO.eprintln "recursive inputs not established"
+        for item in No.Coverage.Schedule.pending p do IO.eprintln item
+        return 1
+      let mode := if strict then "recursive" else "local"
+      IO.println s!"accept {mode} schedule {p.family} {(No.Coverage.branches p.axes).length} cases {calls} calls"
+      if !strict then
+        let missing := No.Coverage.Schedule.pending p
+        let total := calls * p.axes.length
+        IO.println s!"{total - missing.length} of {total} recursive inputs inherited"
+        for item in missing do IO.println item
       return 0
     IO.eprintln "rejected indexed schedule"
     return 1
@@ -209,6 +223,6 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "spine: no-lean --spine-plan SOURCE | no-lean --spine-values DAG SOURCE | no-lean --link-spine SOURCE PLAN RECORD"
     IO.eprintln "events: no-lean --event-plan DAG SOURCE | no-lean --event-values ROWS DAG SOURCE | no-lean --link-events DAG SOURCE PLAN RECORD"
     IO.eprintln "signed: no-lean --answer-support SOURCE | no-lean --signed-plan BITS SOURCE | no-lean --signed-values BITS SOURCE ANSWER | no-lean --link-signed BITS SOURCE RING RECORD"
-    IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT] | no-lean --schedule PLAN"
+    IO.eprintln "usage: no-lean --verify-events ROWS DAG SOURCE | no-lean PLAN RECORD [PLAN RECORD ...] | no-lean --candidates DIGESTS | no-lean --ring-plan PLAN | no-lean --link-ring GRAPH SOURCE ORIGINAL EXPANDED RECORD | no-lean --ring-values PLAN RECORD | no-lean --core GRAPH | no-lean --link-term GRAPH PLAN CODE | no-lean --link-relation GRAPH SOURCE PLAN RECORD | no-lean --relation SOURCE PLAN RECORD | no-lean --relation-values SOURCE PLAN ANSWER | no-lean (--sudoku|--board) CLUES GRID | no-lean (--coverage|--output-coverage) MATRIX | no-lean --rule-tree PLAN [INPUT] | no-lean --schedule PLAN [--recursive]"
     return 2
   run args

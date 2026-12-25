@@ -20,9 +20,10 @@ def run(tool, *args, reject=False):
     return p.stdout
 
 
-def validate(text, reject=False):
+def validate(text, reject=False, recursive=False):
     plan.write_text(text)
-    run(lean, "--schedule", plan, reject=reject)
+    flags = ("--recursive",) if recursive else ()
+    return run(lean, "--schedule", plan, *flags, reject=reject)
 
 
 def project(path, reject=False, family="pres"):
@@ -47,6 +48,12 @@ with tempfile.TemporaryDirectory() as tmp:
         example = examples / (name + ".no")
         original = example.read_text()
         schedule = project(example)
+        report = validate(schedule)
+        grade = "1" if name == "linear-stlc" else "w"
+        assert "4 of 6 recursive inputs inherited" in report
+        assert "index normalization" in report
+        assert f"substitution under grade {grade} with arguments [0,{grade}]" in report
+        validate(schedule, recursive=True, reject=True)
         inputs, outputs = partial(example)
         for flag, matrix in (("--coverage", inputs), ("--output-coverage", outputs)):
             plan.write_text(matrix)
@@ -67,7 +74,9 @@ with tempfile.TemporaryDirectory() as tmp:
             "  {0 dw : of w b} ->")
         source.write_text(interleaved)
         assert partial(source) == (inputs, outputs)
-        assert project(source) != schedule
+        moved = project(source)
+        assert moved != schedule
+        assert f"arguments [0,{grade}]" in validate(moved)
         source.write_text(replace(interleaved, "pi (0 dv", dead + "pi (0 dv"))
         assert partial(source) == (inputs, outputs)
         project(source, reject=True)
@@ -106,6 +115,37 @@ with tempfile.TemporaryDirectory() as tmp:
     ]:
         validate(replace(schedule, before, after), reject=True)
 
+    # Exchanging d1 and d2, or e1 and e2, keeps a known, smaller input.
+    # Only the joint match with the parent's declared field type detects
+    # the wrong source index. The LF checker also rejects this change.
+    for pos in (-1, -2, 2):
+        fields = first.split()
+        fields[pos] = second.split()[pos]
+        wrong = replace(schedule, first, " ".join(fields))
+        assert "no matching inherited field" in validate(wrong)
+    source.write_text(replace(base, "pres e1 d1 (ofLam db)", "pres e1 d2 (ofLam db)"))
+    run(no, "--schedule", "pres", source, reject=True)
+
+    # Both axes must project at the same child shape, even though their
+    # outer families coincide. A wrong sibling passes local coverage.
+    zip_source = examples / "tree-zip.no"
+    zipped = project(zip_source, family="zip")
+    assert "accept recursive schedule zip" in validate(zipped, recursive=True)
+    witness = root / "proof"
+    witness.write_text(run(no, "--proof", zip_source))
+    run(no, "--verify-proof", witness, zip_source)
+    left, right = [line for line in zipped.splitlines() if line.startswith("call ")]
+    wrong = replace(zipped, left, " ".join(left.split()[:-1] + right.split()[-1:]))
+    assert "no matching inherited field" in validate(wrong)
+    validate(wrong, recursive=True, reject=True)
+    # A missing field cannot be silently supplied from the input.
+    field = next(line for line in zipped.splitlines() if line.startswith("field "))
+    domain = zipped.split(field + "\n", 1)[1].splitlines()[0]
+    missing = replace(zipped, field + "\n" + domain + "\n", "")
+    validate(missing)
+    validate(missing, recursive=True, reject=True)
+    validate(replace(zipped, field, field.rsplit(" ", 1)[0] + " invalid"), reject=True)
+
     # Numbering is lexical, independent of the kernel arena. Source
     # lookup is still restricted to the importing module's actual scope.
     source.write_text("noise : type. unused : noise.\n" + base)
@@ -113,9 +153,11 @@ with tempfile.TemporaryDirectory() as tmp:
     tree = (examples / "tree-fold.no").read_text().split("%query")[0]
     (root / "Tree.no").write_text(tree)
     source.write_text("%import Tree. %open Tree.")
-    assert project(source, family="fold") == project(source, family="Tree::fold")
+    folded = project(source, family="fold")
+    assert folded == project(source, family="Tree::fold")
+    validate(folded, recursive=True)
     (root / "Thin.no").write_text("%import Tree.")
     source.write_text("%import Thin.")
     run(no, "--schedule", "Tree::fold", source, reject=True)
 
-print("Indexed schedules: binder coverage, dependent returns, lexical scope and descent")
+print("Indexed schedules: binder coverage, indexed returns, descent and inherited inputs")

@@ -23,7 +23,7 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
     let mut e = Elab::new(k, &written, &[], None);
     let goal = e.instance(m.family)?;
     let mut text = format!("NO-COVER-1 {} 0\n", m.axes.len());
-    input_axes(&mut e, &m, &goal, &mut text, &mut names)?;
+    let mut axis = input_axes(&mut e, &m, &goal, &mut text, &mut names)?;
     let target = goal.slots[last].domain;
     let family =
         e.k.rigid_head(target)
@@ -48,6 +48,38 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
             &mut text,
             &mut names,
             true,
+        )?;
+    }
+    // Project exactly the recursive fields of the frozen input constructors.
+    // A hypothetical field keeps its graded telescope. Its local variables
+    // are fresh above the shared variables of all constructor axes.
+    for field in axis.fields {
+        let level = axis.levels[&field.variable];
+        writeln!(text, "field {level} {}", field.grade.name()).unwrap();
+        let mut ty = field.domain;
+        while let Pi(q, dom, body, _) = e.k.node(ty) {
+            let i = axis.levels.len();
+            row(
+                e.k,
+                &format!("arg {i} {}", q.name()),
+                &[dom],
+                &mut axis.levels,
+                &mut text,
+                &mut names,
+                false,
+            )?;
+            let x = e.fresh(m.family, i);
+            axis.levels.insert(x, i);
+            ty = e.k.subst(body, x)?;
+        }
+        row(
+            e.k,
+            "domain",
+            &[ty],
+            &mut axis.levels,
+            &mut text,
+            &mut names,
+            false,
         )?;
     }
     for id in m.rules {
@@ -117,7 +149,7 @@ pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {
         symbols[i] = e.k.spelling(t).ok_or("unnamed coverage constant")?;
     }
     Ok(format!(
-        "NO-SCHEDULE-1 {name} {order}\nsymbols {}\n{text}",
+        "NO-SCHEDULE-2 {name} {order}\nsymbols {}\n{text}",
         symbols.join(" ")
     ))
 }

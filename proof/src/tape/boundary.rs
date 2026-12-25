@@ -16,7 +16,7 @@ impl<'a> Boundary<'a> {
     pub(super) fn checked(
         tape: Tape<'a>,
         compact: Vec<u64>,
-        mut observer: Option<Observer<'_>>,
+        observer: Option<Observer<'_>>,
     ) -> Result<Self, String> {
         if compact.len() != tape.slots * (tape.graph.bits / 16)
             || compact.iter().any(|&v| v >= RADIX)
@@ -30,22 +30,7 @@ impl<'a> Boundary<'a> {
             slots,
             peak,
         };
-        let mut replay = boundary.replay();
-        let mut next = 0;
-        for i in 0..boundary.tape.graph.gates.len() {
-            replay.step(i)?;
-            let Some(emit) = &mut observer else { continue };
-            // Match exact_slots: emit this entire declaration prefix before
-            // the following gate can recycle any of its completed words.
-            while let Some(wire) = boundary.tape.wires.get(next) {
-                if wire.input == NONE && usize::from(wire.first) > i {
-                    break;
-                }
-                emit(next, replay.word(next));
-                next += 1;
-            }
-        }
-        debug_assert!(observer.is_none() || next == boundary.tape.wires.len());
+        boundary.walk::<true>(observer)?;
         Ok(boundary)
     }
 
@@ -70,22 +55,46 @@ impl<'a> Boundary<'a> {
         }
     }
 
-    /// An immutable checked boundary supports arbitrary subsequent nonces.
-    /// Emit without waiting for the final gate, including unused input words.
-    pub fn visit(&self, mut emit: impl FnMut(&[u64])) {
+    // Both walks emit the entire available prefix before the next gate
+    // can recycle a word. Only an already checked boundary can skip tests
+    // and stop once all declarations are emitted.
+    fn walk<const CHECK: bool>(
+        &self,
+        observer: Option<impl FnMut(usize, &[u64])>,
+    ) -> Result<usize, String> {
         let mut replay = self.replay();
         let mut pending = 0;
-        for (id, wire) in self.tape.wires.iter().enumerate() {
-            if wire.input == NONE {
-                while pending <= usize::from(wire.first) {
-                    if self.tape.definition(pending) {
-                        replay.step(pending).expect("validated definition");
+        if let Some(mut emit) = observer {
+            // As in exact_slots, even the leading durable prefix is
+            // released at the first gate. Each blocked declaration then
+            // advances the cursor through its defining gate, if needed.
+            let mut end = self.tape.graph.gates.len().min(1);
+            for (id, wire) in self.tape.wires.iter().enumerate() {
+                if wire.input == NONE {
+                    end = usize::from(wire.first) + 1;
+                }
+                while pending < end {
+                    if CHECK || self.tape.definition(pending) {
+                        replay.step(pending)?;
                     }
                     pending += 1;
                 }
+                emit(id, replay.word(id));
             }
-            emit(replay.word(id));
         }
+        if CHECK {
+            while pending < self.tape.graph.gates.len() {
+                replay.step(pending)?;
+                pending += 1;
+            }
+        }
+        Ok(pending)
+    }
+
+    /// Reuse the checked boundary for a different nonce.
+    pub fn visit(&self, mut emit: impl FnMut(&[u64])) {
+        self.walk::<false>(Some(|_, word: &[u64]| emit(word)))
+            .expect("validated definitions");
     }
 
     /// Materialize only for explicit column export and the Horner control.
@@ -184,5 +193,71 @@ impl Replay<'_> {
             self.values[start..start + n].copy_from_slice(&out[..n]);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tape;
+    use crate::Plan;
+
+    #[test]
+    fn visit_stops_at_the_last_declaration_but_validation_continues() {
+        assert!(Plan::parse("NO-NAT-1 16\nv\n").is_err());
+        let leading = "eq 1 1\n".repeat(16_382);
+        let header = "NO-NAT-1 16\nv\nv\nk 1\n";
+        // Block declaration zero until the penultimate gate, and contrast
+        // with the same definition immediately available at the first gate.
+        for (src, data, visited, values) in [
+            (
+                format!("{header}{leading}add 1 2 0\neq 0 0\n"),
+                "$boundary 3",
+                16_383,
+                vec![4, 3, 1],
+            ),
+            (
+                format!("{header}add 1 2 0\n{leading}eq 0 0\n"),
+                "$boundary 3",
+                1,
+                vec![4, 3, 1],
+            ),
+            (
+                format!("{header}{leading}"),
+                "$boundary 4 3",
+                1,
+                vec![4, 3, 1],
+            ),
+        ] {
+            let plan = Plan::parse(&src).unwrap();
+            let boundary = Tape::compile(&plan).unwrap().decode_boundary(data).unwrap();
+            let mut out = Vec::new();
+            let mut emit = |i: usize, word: &[u64]| {
+                assert_eq!(i, out.len());
+                out.push(word[0]);
+            };
+            assert_eq!(boundary.walk::<false>(Some(&mut emit)), Ok(visited));
+            assert_eq!(out, values);
+            assert_eq!(
+                boundary.walk::<true>(Some(|_, _: &[u64]| ())),
+                Ok(plan.gates.len())
+            );
+        }
+    }
+
+    #[test]
+    fn any_failed_gate_invalidates_the_observation() {
+        for (gates, prefix) in [("lt 1 1\nadd 1 2 0\n", 0), ("add 1 2 0\nlt 1 1\n", 3)] {
+            let plan = Plan::parse(&format!("NO-NAT-1 16\nv\nv\nk 1\n{gates}")).unwrap();
+            let mut count = 0;
+            assert!(Tape::compile(&plan)
+                .unwrap()
+                .decode_and_visit("$boundary 3", |_, _| count += 1)
+                .is_err());
+            assert_eq!(count, prefix);
+            assert!(Tape::compile(&plan)
+                .unwrap()
+                .decode_boundary("$boundary 3")
+                .is_err());
+        }
     }
 }

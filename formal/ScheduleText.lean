@@ -42,16 +42,35 @@ private def readClause (lines : List String) : Option Clause := do
   guard pending.isNone
   return ⟨id,slots.toList,← readTerms inputs,y⟩
 
+private def grade : String → Option Kernel.Grade
+  | "0" => some .zero
+  | "1" => some .one
+  | "many" => some .many
+  | _ => none
+
+private def readField (lines : List String) : Option Field := do
+  let first :: rest := lines | failure
+  let ["field",i,g] := first.splitOn " " | failure
+  let last :: args := rest.reverse | failure
+  let "domain" :: terms := last.splitOn " " | failure
+  let [out] ← readTerms terms | failure
+  let mut binders := []
+  for arg in args do
+    let "arg" :: j :: q :: xs := arg.splitOn " " | failure
+    let [ty] ← readTerms xs | failure
+    binders := Argument.mk (← number j) (← grade q) ty :: binders
+  return ⟨← number i,← grade g,binders,out⟩
+
 -- Variable-headed applications can occur in a request such as db v dv.
 -- Only rigid applications may be decomposed to learn new parameters.
-private def term (count : Nat) (rigid : Bool) : P → Bool
+def term (count : Nat) (rigid : Bool) : P → Bool
   | .symbol i => i % 2 == 1 || i / 2 < count
   | .var _ => true
   | .app f x =>
     let invertible := match f with | .var _ => false | _ => true
     (!rigid || invertible) && term count rigid f && term count rigid x
 
-private def head : P → Option Nat
+def head : P → Option Nat
   | .symbol i => if i % 2 = 0 then some i else none
   | .var _ => none
   | .app f _ => head f
@@ -64,6 +83,19 @@ private def constructors (count : Nat) (ty : P) (qs : List (P × P)) :=
     (head q.1).isSome && head q.2 == head ty &&
     term count true q.1 && term count true q.2 && decide args.Nodup &&
     (vars q.2).all args.contains
+
+private def fieldOK (p : Plan) (f : Field) : Bool :=
+  let locals := f.args.map Argument.level
+  let fields := p.axes.flatMap fun a => a.choices.flatMap fun q => vars q.1
+  let inScope := fun ty (ks : List Nat) => term p.names.length false ty &&
+    (vars ty).all (fun i => i ∈ ks)
+  decide locals.Nodup &&
+  locals.all (fun i => i ≥ p.inputs.length && !fields.contains i) &&
+  p.axes.any fun axis => axis.choices.any fun q =>
+    let earlier := (vars q.1).filter (· < f.level)
+    (vars q.1).contains f.level && head f.domain == head axis.domain &&
+    inScope f.domain (earlier ++ locals) &&
+    f.args.zipIdx.all fun (arg,i) => inScope arg.domain (earlier ++ locals.take i)
 
 private def wellFormed (p : Plan) : Bool :=
   let labels := p.family :: p.names ++ p.clauses.map Clause.name
@@ -79,6 +111,7 @@ private def wellFormed (p : Plan) : Bool :=
     (p.axes.all fun a => (vars a.domain).all (· < p.inputs.length) &&
       constructors count a.domain a.choices) &&
     !p.choices.isEmpty && constructors count p.output p.choices &&
+    decide (p.fields.map Field.level).Nodup && p.fields.all (fieldOK p) &&
     p.clauses.all fun r =>
       r.inputs.all (term count true) && term count true r.result &&
       r.calls.all fun c => c.inputs.all (term count false) && term count true c.result &&
@@ -87,7 +120,7 @@ private def wellFormed (p : Plan) : Bool :=
 def parse (text : String) : Option Plan := do
   guard (text.utf8ByteSize ≤ 1048576)
   let hdr :: symbols :: rows := text.trim.splitOn "\n" | failure
-  let ["NO-SCHEDULE-1",family,pos] := hdr.splitOn " " | failure
+  let ["NO-SCHEDULE-2",family,pos] := hdr.splitOn " " | failure
   let "symbols" :: names := symbols.splitOn " " | failure
   let (axes,tail) := rows.span (fun l => !l.startsWith "output ")
   let input ← decode (String.intercalate "\n" axes)
@@ -101,10 +134,13 @@ def parse (text : String) : Option Plan := do
     let "choice" :: ws := line.splitOn " " | failure
     let [x,ty] ← readTerms ws | failure
     options := (x,ty) :: options
+  let (signatures,rest) := rest.span (fun l => !l.startsWith "clause ")
+  let fields := signatures.splitBy (fun _ l => !l.startsWith "field ")
+  guard (fields.length ≤ 4096)
   let blocks := rest.splitBy (fun l _ => l != "end")
   guard (names.length + blocks.length + choices.length ≤ 4096)
   let plan := Plan.mk family names (← number pos) input.inputs input.axes y
-    options.reverse (← blocks.mapM readClause)
+    options.reverse (← blocks.mapM readClause) (← fields.mapM readField)
   guard (wellFormed plan)
   return plan
 

@@ -329,14 +329,20 @@ fn line(
     row(k, tag, terms, vars, out, &mut Names::Arena, true)
 }
 
+struct AxisSlots {
+    levels: HashMap<Id, usize>,
+    fields: Vec<Slot>,
+}
+
 fn input_axes(
     e: &mut Elab<'_>,
     m: &Matrix,
     goal: &Instance,
     out: &mut String,
     names: &mut Names,
-) -> Result<(), String> {
+) -> Result<AxisSlots, String> {
     let mut vars = HashMap::new();
+    let mut fields = Vec::new();
     let args: Vec<_> = m.inputs.iter().map(|&i| goal.slots[i].variable).collect();
     row(e.k, "inputs", &args, &mut vars, out, names, true)?;
     for (&i, heads) in m.split.iter().zip(&m.axes) {
@@ -361,9 +367,22 @@ fn input_axes(
                 names,
                 true,
             )?;
+            if matches!(names, Names::Indexed(_)) {
+                let family = e.k.rigid_head(head.result);
+                fields.extend(head.slots.into_iter().filter(|field| {
+                    let mut ty = field.domain;
+                    while let Pi(_, _, body, _) = e.k.node(ty) {
+                        ty = body;
+                    }
+                    e.k.rigid_head(ty) == family
+                }));
+            }
         }
     }
-    Ok(())
+    Ok(AxisSlots {
+        levels: vars,
+        fields,
+    })
 }
 
 pub fn export(k: &mut Kernel, name: &str) -> Result<String, String> {

@@ -222,6 +222,16 @@ residual. These proofs assume the canonical grammar. The production
 parser, normalization of arbitrary LF expressions, world checking
 and general totality remain separate obligations.
 
+[HoasSubstitution.lean](HoasSubstitution.lean) proves that applying
+the hypothetical derivation to the object's value and its evidence
+implements substitution in canonical typing proofs. The third recursive
+input inherits the exact linear residual before it is evaluated.
+[HoasSchedule.lean](HoasSchedule.lean) locates this input in a projected
+three-call continuation. The correspondence for its source and typing
+columns assumes canonical interpretations of the four opaque fields
+used to build the applications. The typed interpreter computes all
+three answers with the depth budget supplied by the parent.
+
 [Six generated inputs](StlcCases.lean) exercise this function against
 both example signatures. [The comparison](../tests/stlc.py) checks the
 evaluation and preservation clause trees, replays each certificate and
@@ -753,12 +763,15 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.Descent.terminating and application](Descent.lean) | A strict constructor-subtree check implies well-founded recursive calls for the pattern model. All three STLC preservation premises decrease on evaluation derivations. | [Structural check](../src/core/modes.rs) |
 | [No.Freeze.scan_iff and stable](Freeze.lean) | A successful scan computes the dependency closure. Accepting additional edges within that closure keeps it unchanged. The graph is an input to the theorem. | [Family freezing](../src/core/freeze.rs) |
 | [No.Worlds.accepts_iff and transport](Worlds.lean) | Reachability agrees with segmentation into whole context blocks. Admitting worlds transport a legal prefix. The individual dependent block checks are parameters. | [Regular contexts](../src/core/worlds.rs) |
+| [No.Coverage.Schedule.checked_recursive](Inheritance.lean) | For each finite canonical input, a schedule whose recursive requests all inherit fields at their declared indices has an output and a projected derivation. | [Inherited inputs](../TWELF.md#inherited-recursive-inputs) |
 | [No.Coverage.Schedule.checked](ScheduleText.lean) | Each compatible closed input has a matching projected clause with a decreasing, exhaustive continuation and all parameters filled from its inputs and returned evidence. | [Indexed clause schedules](../TWELF.md#indexed-clause-schedules) |
 | [No.Coverage.output_coverage](CoverageMatrix.lean) | Given a returned constructor at the output type, a matching clause substitution agrees on the previously known columns. | [Projection and tests](../TWELF.md#output-coverage) |
 | [No.Coverage.branches_iff and all_cases](CoverageMatrix.lean) | The independent matrix checker covers every simultaneous constructor choice and every assignment satisfying its index constraints. | [Coverage projection](../TWELF.md#input-coverage) |
 | [No.Coverage.sound and head_coverage](Coverage.lean) | A checked index refinement covers all satisfying instances of that symbolic row. Matching STLC derivations have compatible outer heads. | [Direct input coverage](../src/core/coverage.rs) |
 | [No.Modes.valid_clause and schedule](Modes.lean) | Known inputs and previously observed outputs determine the next call's inputs up to conversion. The pattern model assumes the stated constructor cancellation laws. | [Mode checker](../src/core/modes.rs) |
 | [No.Stlc.Hoas.run_iff and beta_index](Hoas.lean) | Object evaluation agrees with the canonical LF rules and object substitution corresponds to LF beta reduction. | [Higher-order signature](../examples/stlc.no) |
+| [No.Stlc.Hoas.proof_apply and third_residual](HoasSubstitution.lean) | LF substitution into a hypothetical typing produces the exact canonical proof and preserves the parent's live levels. | [Third premise](../TWELF.md#substitution-in-the-third-request) |
+| [No.Stlc.Hoas.follows and scheduled](HoasSchedule.lean) | With canonical field interpretations, the third request computes the same term and proof as the typed interpreter. | [Indexed schedules](../TWELF.md#indexed-clause-schedules) |
 | [No.Stlc.Hoas.typed_iff and linear_preservation](Adequacy.lean) | Canonical typing reconstructs a de Bruijn typing. The result retains exactly the same live LF hypotheses. | [Generated syntax and proofs](StlcCases.lean) |
 | [No.Stlc.Hoas.verified](HoasUsage.lean) | Replacing each object variable by an erased term and a linear typing hypothesis preserves the resource trace and residual of the scheduled result. | [Open typing examples](../examples/linear-stlc.no) |
 | [No.RuleTree.checked](RuleTree.lean) | For every finite input tree of an accepted free signature, the interpreter constructs an output and a derivation from the projected clauses. | [Source verification and projection](../TWELF.md#rule-trees-from-frozen-signatures) |
@@ -852,6 +865,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.LiveTape.released, transpose and live_opening](LiveTape.lean) | With valid actions and releases, the interleaved reverse sweep clears all weights and computes the same opening as interpolation on the original rows. | [Tape opening](../proof/src/opening.rs) |
 | [No.Streaming.reverse_lagrange and streamed_opening](Streaming.lean) | For distinct roots of unity and an outside point, prefix and suffix products supply the Lagrange weights in reverse order. Zero padding enters the suffix while the tape consumes only active rows. | [Weight generation](../proof/src/field/deep.rs) |
 | [No.DeltaSweep.transport and streamed_opening](DeltaSweep.lean) | For two checked records, the previous opening plus the live change gives the current residual interpolant in every column. Both use the same field, roots and outside point. | [Two-endpoint proof producer](../PROOFS.md#producing-a-proof-from-two-checked-records) |
+| [No.ExactSweep.visit_prefix and visit_all](ExactSweep.lean) | After successful replay, skipping checks preserves slot ownership and returns the same words through any requested declaration. | [Checked boundary visits](../proof/src/tape/boundary.rs) |
 | [No.ExactSweep.replay_iff, position and prepared](ExactSweep.lean) | Checked scratch reuse preserves exact integer acceptance and declaration order. Filtering the emitted vector and reserving zero and one gives the same ordered field rows. | [Compact integer replay](../proof/src/tape/boundary.rs) and [prepared projection](../proof/src/opening/prepared.rs) |
 | [No.SlotSweep.refinement and streamed_opening](SlotSweep.lean) | With a checked coloring, a physical array of the declared size gives the logical opening and ends entirely cleared. The same certificate covers both reverse passes and all five residual columns. | [Allocator comparison](../proof/src/tape/slot_tests.rs) and [Lean driver](SlotCases.lean) |
 | [No.ResidualSweep.streamed_opening](ResidualSweep.lean) | The reverse sweep propagates through omitted definitions without consuming row weights and evaluates the residual column interpolant. | [Live weights](../proof/src/tape.rs) |

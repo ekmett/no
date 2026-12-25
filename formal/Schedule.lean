@@ -24,6 +24,19 @@ structure Clause where
   inputs : Row
   result : P
 
+-- A recursive field is identified by the level of its constructor
+-- argument. The argument can itself take graded hypotheses.
+structure Argument where
+  level : Nat
+  grade : Kernel.Grade
+  domain : P
+
+structure Field where
+  level : Nat
+  grade : Kernel.Grade
+  args : List Argument
+  domain : P
+
 structure Plan where
   family : String
   names : List String
@@ -33,6 +46,7 @@ structure Plan where
   output : P
   choices : List (P × P)
   clauses : List Clause
+  fields : List Field
 
 def Clause.params (r : Clause) :=
   r.slots.zipIdx.filterMap fun (b,i) => match b with
@@ -56,7 +70,7 @@ def Filled (s : Sub) (ks : List Nat) := ∀ k ∈ ks, Closed (s k)
 def Agree (s t : Sub) (ks : List Nat) := ∀ k ∈ ks, t k = s k
 def request (s : Sub) (xs : Row) := xs.map (act s)
 
-private theorem agree {s t : Sub} {x : P} (h : Agree s t (vars x)) :
+theorem agree {s t : Sub} {x : P} (h : Agree s t (vars x)) :
     act t x = act s x := by
   induction x with
   | var i => exact h i (by simp [vars])
@@ -69,7 +83,7 @@ private theorem closed {s : Sub} {x : P} :
     Closed (act s x) ↔ Filled s (vars x) := by
   induction x <;> simp_all [Closed,Filled,vars,act] <;> grind
 
-private theorem request_eq {s t xs} (h : Agree s t (learn xs)) :
+theorem request_eq {s t xs} (h : Agree s t (learn xs)) :
     request t xs = request s xs := by
   apply List.map_congr_left
   intro x mem

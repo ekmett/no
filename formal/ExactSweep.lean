@@ -337,6 +337,81 @@ theorem replay_iff {p : Plan} {c data xs} (safe : validate p c = true) :
       · intro i hi _
         simp [values,hi]
 
+-- Visit the first n declarations of a checked record. Skip residual
+-- tests and stop immediately after the last requested emission. The
+-- writes and emissions still follow the original physical schedule.
+private def through : List Event → Nat → List Event
+  | [], _ | _ :: _, 0 => []
+  | .test _ :: es, n+1 => through es (n+1)
+  | .define d :: es, n+1 => .define d :: through es (n+1)
+  | .emit i :: es, n+1 => .emit i :: through es n
+
+private theorem through_safe {c es o last} (safe : es.foldlM (claim c) o = some last) (n) :
+    ∃ final, (through es n).foldlM (claim c) o = some final := by
+  induction es generalizing o n with
+  | nil => exact ⟨o,rfl⟩
+  | cons event es ih =>
+    cases n with
+    | zero => simp [through]
+    | succ n =>
+      rw [List.foldlM_cons] at safe
+      obtain ⟨mid,head,rest⟩ := Option.bind_eq_some_iff.mp safe
+      cases event with
+      | test g =>
+        simp [claim] at head
+        obtain ⟨_,rfl⟩ := head
+        exact ih rest (n+1)
+      | define d | emit i =>
+        rw [through,List.foldlM_cons,head]
+        apply ih rest
+
+private theorem through_run {c base limit es m xs} (ok : run c base limit es m = some xs) (n) :
+    run c base limit (through es n) m = some (xs.take n) := by
+  induction es generalizing m xs n with
+  | nil => simp [run] at ok; simp [through,run,ok]
+  | cons event es ih =>
+    cases n with
+    | zero => simp [through,run]
+    | succ n =>
+      cases event with
+      | test g =>
+        simp [run] at ok
+        exact ih ok.2 (n+1)
+      | define d =>
+        simp [run] at ok
+        simpa [through,run,ok.1] using ih ok.2 (n+1)
+      | emit i =>
+        simp [run,Option.map_eq_some_iff] at ok
+        obtain ⟨fit,tail,more,rfl⟩ := ok
+        simp [through,run,fit,ih more n]
+
+def visit (p : Plan) (c : Colors) (data : List Nat) (n : Nat) : Option (List Nat) := do
+  let seed ← fill (mask p.slots (definitions p)) data
+  run c (values seed) (2^p.width) (through (events p) n) (Array.replicate c.peak 0)
+
+theorem visit_prefix {p c data xs} (safe : validate p c = true)
+    (ok : replayExact p c data = some xs) (n) :
+    ((through (events p) n).foldlM (claim c) (Array.replicate c.peak none)).isSome ∧
+    visit p c data n = some (xs.take n) := by
+  obtain ⟨_,active⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp safe).2
+  refine ⟨Option.isSome_iff_exists.mpr (through_safe active n),?_⟩
+  obtain ⟨seed,init,ran⟩ := Option.bind_eq_some_iff.mp ok
+  simp [visit,init,through_run ran n]
+
+theorem visit_all {p c data xs} (safe : validate p c = true)
+    (ok : replayExact p c data = some xs) :
+    visit p c data p.slots.length = some xs := by
+  obtain ⟨_,_,init,_⟩ := (replay_iff safe).mp ok
+  rw [(visit_prefix safe ok _).2,← (prepare_iff.mp init).1.width,List.take_length]
+
+-- The file reader requires a nonempty gate list. The algebraic law
+-- also covers a plan with only durable words and no gate transitions.
+#guard
+  let p : Plan := ⟨16,[none,some 2],[]⟩
+  let c : Colors := ⟨0,#[0,0]⟩
+  validate p c && replayExact p c [1] == some [1,2] &&
+    visit p c [1] 0 == some [] && visit p c [1] 2 == some [1,2]
+
 -- PreparedProjection keeps only words read by committed rows. Reserve
 -- addresses zero and one, then number selected wires in declaration order.
 def used (gs : List Gate) (i : Nat) :=
@@ -376,6 +451,8 @@ theorem prepared {p : Plan} {c data xs} (safe : validate p c = true)
 
 #print axioms traversal
 #print axioms replay_iff
+#print axioms visit_prefix
+#print axioms visit_all
 #print axioms position
 #print axioms prepared
 end No.ExactSweep

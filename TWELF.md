@@ -103,6 +103,33 @@ grammar remains open. The [comparison](tests/stlc.py) generates LF input
 syntax from the Lean encoding, then compares the complete explicit typing,
 evaluation and preservation trees and replays them in No.
 
+### Substitution in the third request
+
+Two LF applications compute the input proof for the last premise of
+`presApp`. [HoasSubstitution.lean](formal/HoasSubstitution.lean) proves
+that applying `λx. λh. db` to the value and its typing proof yields
+exactly the encoding of `Of.apply`. Moving under one object lambda
+shifts a free proof variable by **two** LF binders. Shifting by one
+would point to the erased term. Before the third evaluation runs, the
+instantiated typing already returns the same live levels as the original
+application. An ambient hypothesis reserved for another premise stays live.
+
+[HoasSchedule.lean](formal/HoasSchedule.lean) links the two computed
+columns of the [projected request](#indexed-clause-schedules) to the
+typed interpreter. The `ofLam` match identifies the body and its
+hypothetical derivation. The next call supplies the value and the returned
+typing. Moving a parameter declaration changes its level, so `link`
+reads all four levels from those calls. For any two answers to that
+clause, `follows` locates the third request in the continuation. Given
+canonical interpretations of the four fields, it identifies `F V` and
+`db v dv` with the term and typing of the interpreter's third input.
+
+The remaining columns carry the result, type and evaluation tree.
+Relating them to the typed input and justifying the interpretations
+of opaque fields are still separate obligations. For instance, the
+closed application `(λx. λh. x) (lit 7) ofLit` yields `lit 7` where a
+typing proof is required. Closedness alone cannot justify this step.
+
 ## What runs today
 
 [LF resolution](src/relational.rs) carries one substitution across
@@ -390,12 +417,46 @@ bindings. At a leaf, one substitution fills all parameter slots and
 instantiates the conclusion and each premise.
 
 The Rust projection supplies the statement. A saved plan alone cannot
-identify the intended source. This check treats constructor fields as
-opaque and abstracts from their usage grades, so ordinary and linear
-typing can have the same schedule. It does not establish that every
-recursive request has canonical LF inputs. In particular, `db v dv`
-still needs the substitution and resource theorem for the typing
-hypothesis. That obligation separates this local check from `%total`.
+identify the intended source. The default command reports **local**
+acceptance. It also shows which recursive inputs need a separate proof.
+
+## Inherited recursive inputs
+
+In [tree-zip.no](examples/tree-zip.no), `zip` takes two trees at the
+same shape index. At a fork it pairs the left children at shape `l`
+and the right children at shape `r`. The local checks alone would allow
+a malformed schedule to pair the left child of one tree with the right
+child of the other. The LF type checker and the recursive schedule check
+both rule out that substitution.
+
+```sh
+d=$(mktemp -d)
+target/release/no --schedule zip examples/tree-zip.no > "$d/zip"
+formal/.lake/build/bin/no-lean --schedule "$d/zip" --recursive
+target/release/no --proof examples/tree-zip.no > "$d/proof"
+target/release/no-check --verify-proof "$d/proof" examples/tree-zip.no
+```
+
+The projected input constructors carry their recursive fields, their
+types and their grades. The checker matches the parent constructor,
+its indices, the child and the requested child indices together.
+[Inheritance.lean](formal/Inheritance.lean) proves that this match
+recovers canonical evidence for the child from the parent's evidence.
+When every recursive input passes, induction on the selected rank
+gives an output and a projected derivation for every canonical finite
+input. Canonical inputs carry matching constructor evidence down all
+direct recursive fields. Other fields remain opaque. This theorem does
+not check the resource use of arbitrary LF proof terms.
+
+The STLC examples inherit `e1`, `d1`, `e2` and `d2` directly.
+The third request still needs two operations. Its evaluation proof
+`e3` is indexed by `F V`, which needs normalization. Its typing proof
+comes from applying `db` to `v` and `dv`. The object is erased in both
+signatures. The proof argument is unrestricted in the ordinary version
+and linear in the other. The [STLC substitution theorem](formal/HoasSchedule.lean)
+requires a canonical interpretation of the four opaque fields. The
+schedule alone does not supply that interpretation, so `--recursive`
+declines both examples and reports these obligations.
 
 ## Totality of a typed rule tree
 

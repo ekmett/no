@@ -36,6 +36,8 @@ private def exactCase (mode : String) (p : Record.Plan) (c : Colors)
   let live := ExactSweep.replayExact p c data
   if live != reference then return false
   let some xs := live | return mode == "invalid"
+  for n in [0,1,xs.length / 2,xs.length,xs.length + 1] do
+    if ExactSweep.visit p c data n != some (xs.take n) then return false
   return mode == "exact" && TextRecord.decodeValues words == some xs
 
 def main : IO Unit := do

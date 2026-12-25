@@ -1,0 +1,29 @@
+# Zip two trees whose indices guarantee the same branching shape.
+shape : type.
+tip : shape.
+fork : shape -> shape -> shape.
+color : type.
+red : color.
+blue : color.
+
+tree : shape -> type.
+leaf : color -> tree tip.
+branch : tree L -> tree R -> tree (fork L R).
+
+pairs : shape -> type.
+cell : color -> color -> pairs tip.
+join : pairs L -> pairs R -> pairs (fork L R).
+
+zip : {0 s : shape} -> tree s -> tree s -> pairs s -> type.
+%mode zip +X +Y -Z.
+zipLeaf : {0 x y : color} -> zip (leaf x) (leaf y) (cell x y).
+zipBranch : {0 l r : shape} -> {0 x u : tree l} -> {0 y v : tree r} ->
+  {0 a : pairs l} -> {0 b : pairs r} ->
+  zip x u a -> zip y v b ->
+  zip (branch x y) (branch u v) (join a b).
+%worlds () (zip _ _ _).
+%terminates X (zip X _ _).
+%freeze shape color tree pairs zip.
+%covers zip +X +Y -Z.
+
+%synth zipped : zip (branch (leaf red) (leaf blue)) (branch (leaf blue) (leaf red)) (join (cell red blue) (cell blue red)).
