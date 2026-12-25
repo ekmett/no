@@ -773,6 +773,36 @@ defaults to one. For this example it reports `B=512` and at most two bad
 primes. See [the argument and its assumptions](SOUNDNESS.md) before
 interpreting this projection-only term.
 
+### Forward widths of exact expressions
+
+`--magnitudes PLAN` reports a conservative exponent `bits` for each wire
+in declaration order. It assumes each supplied input fits the header,
+each first-use definition is evaluated exactly and each earlier literal
+comparison holds. With those premises the natural is below `2^bits`.
+This diagnostic cannot replace `--bounds`, which must also cover false
+assignments.
+
+```sh
+printf '%s\n' 'NO-NAT-1 512' v v v v v 'k 256' v \
+  'mul 0 1 2' 'mul 2 2 3' 'lt 2 5' 'mul 2 2 4' \
+  'le 0 5' 'add 0 2 6' > "$d/widths"
+"$replay" --magnitudes "$d/widths"
+```
+
+Two 512-bit inputs can require 1,024 bits for their product at wire 2.
+For example, `(2^512 − 1)^2` has exactly that width. The affine tape
+retains this product as a `ProductCut`. That alone gives no tighter
+range, so its square at wire 3 gets 2,048 bits. Gate 2 (counting from
+zero) checks the product against 256 with a strict inequality.
+The report adds `limit_bits=8 limit_gate=2` to wire 2 and gives the
+later square at wire 4 just 16 bits. The inclusive check on input 0
+gives 9 bits, so the sum at wire 6 gets 10.
+
+The [forward pass](proof/src/tape/magnitude.rs) tracks exponents without
+constructing the integers. It fails if an exponent exceeds `u32`.
+Replay still rejects any word exceeding the declared width, including
+an omitted product. A large estimate alone never rejects a record.
+
 ### Compact integer openings
 
 An opening can transmit just the inputs needed to reconstruct the integers.

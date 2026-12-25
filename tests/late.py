@@ -340,6 +340,21 @@ with tempfile.TemporaryDirectory() as tmp:
             assert f"upper={t*100000*d}/{2**124}\n" in result
     command("--bounds",plan,"0",error="positive")
 
+    # A retained product alone does not constrain its square. An exact
+    # literal comparison can narrow subsequent uses of that same product.
+    plan.write_text("NO-NAT-1 512\n"+"v\n"*5+"k 256\n"
+                    "mul 0 1 2\nmul 2 2 3\nlt 2 5\nmul 2 2 4\n")
+    lines=command("--magnitudes",plan).splitlines()
+    assert lines[0]=="exact_dag assumes=bounded_inputs,exact_definitions,prior_literal_comparisons"
+    square=(2**512-1)**2
+    assert lines[3]==f"wire=2 source=ProductCut bits={square.bit_length()} limit_bits=8 limit_gate=2"
+    assert lines[4]==f"wire=3 source=ProductCut bits={(square**2).bit_length()}"
+    assert lines[5]==f"wire=4 source=ProductCut bits={(255**2).bit_length()}"
+    records.write_text(f"$boundary {2**512-1} {2**512-1}\n")
+    command("--commit",plan,records,Path(tmp)/"too-wide",error="overflow reconstructing wire")
+    plan.write_text("NO-NAT-1 512\nv\n"+"".join(f"v\nmul {i} {i} {i+1}\n" for i in range(23)))
+    command("--magnitudes",plan,error="magnitude exponent overflow")
+
     plan.write_text("NO-NAT-1 512\nv\nv\nv\nv\nv\nmul 0 1 2\nadd 2 3 4\n")
     vectors=[]
     for size in [1,32,63,64,127,128,129,191,192,253,254,255,256]:

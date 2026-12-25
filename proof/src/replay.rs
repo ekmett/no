@@ -8,6 +8,7 @@ use std::{
 const HELP: &str = "no-replay [--audit-padding ROWS] PLAN RECORD
 no-replay --audit-delta PLAN REVISIONS
 no-replay --bounds PLAN [ROOT_BUDGET]
+no-replay --magnitudes PLAN
 no-replay --boundary PLAN RECORD
 no-replay --commit PLAN RECORD NEW_NONCE
 no-replay --trace PLAN RECORD NONCE
@@ -93,6 +94,30 @@ fn commit(path: &str, input: &str, secret: &str) -> Result<String, String> {
     Ok(blake3::Hash::from_bytes(root).to_hex().to_string())
 }
 
+fn magnitudes(path: &str) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let mut report = String::from(
+        "exact_dag assumes=bounded_inputs,exact_definitions,prior_literal_comparisons",
+    );
+    for (id, wire) in plan(path)?.forward_magnitudes()?.into_iter().enumerate() {
+        write!(
+            report,
+            "\nwire={id} source={:?} bits={}",
+            wire.source, wire.bits
+        )
+        .unwrap();
+        if let Some(limit) = wire.limit {
+            write!(
+                report,
+                " limit_bits={} limit_gate={}",
+                limit.bits, limit.gate
+            )
+            .unwrap();
+        }
+    }
+    Ok(report)
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let report = match args {
         [op] if matches!(op.as_str(), "--help" | "-h") => HELP.to_owned(),
@@ -157,6 +182,7 @@ fn run(args: &[String]) -> Result<(), String> {
             )?
         }
         [op, path, records] if op == "--audit-delta" => plan(path)?.audit_delta(&read(records)?)?,
+        [op, path] if op == "--magnitudes" => magnitudes(path)?,
         [op, rows, path, record] if op == "--audit-padding" => {
             let n = rows.parse().map_err(|_| "expected nonnegative row count")?;
             plan(path)?.replay(&read(record)?, Some(n))?

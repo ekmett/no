@@ -63,6 +63,8 @@ pub(crate) struct Reads {
 }
 
 mod boundary;
+mod magnitude;
+pub use magnitude::{Magnitude, MagnitudeSource, RangeLimit};
 #[cfg(test)]
 pub(crate) mod pressure;
 pub(crate) use boundary::{Boundary, Pending};
@@ -129,6 +131,12 @@ pub(crate) struct Definition {
     pub product: bool,
 }
 
+impl Definition {
+    fn product_cut(self, graph: &Plan) -> bool {
+        self.product && self.inputs.iter().all(|&id| graph.wires[id].is_none())
+    }
+}
+
 impl Plan {
     // All gate reads count, including early comparisons. Never treat
     // a constraint on a preexisting output as a fresh assignment.
@@ -189,12 +197,7 @@ impl<'a> Tape<'a> {
         let mut last = vec![NONE; wires.len()];
         for (i, (e, definition)) in graph.instructions().enumerate() {
             if let Some(d) = definition {
-                wires[d.output].input =
-                    if d.product && d.inputs.iter().all(|&id| graph.wires[id].is_none()) {
-                        CUT
-                    } else {
-                        NONE
-                    };
+                wires[d.output].input = if d.product_cut(graph) { CUT } else { NONE };
             }
             if e.row().is_some() {
                 for &id in e.reads() {

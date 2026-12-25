@@ -18,4 +18,4 @@ pub use opening::{
     MAX_PROOF_BYTES,
 };
 pub use plan::{Layout, Plan};
-pub use tape::RevisionProver;
+pub use tape::{Magnitude, MagnitudeSource, RangeLimit, RevisionProver};
