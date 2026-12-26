@@ -112,15 +112,10 @@ theorem previous {history : List Bytes} (fresh : p.nonce ∉ history)
     (old : ProtectedOverlay.Names prior l g msg k) (n : Nat) :
     (install p P o).hash.b3 msg n = p.hash.b3 msg n := by
   apply ProtectedOverlay.outside
-  rintro ⟨_,a,na,_,_,ta,x,_,sa,va,ha,_⟩
-  obtain ⟨b,nb,_,_,tb,y,_,sb,vb,hb,_⟩ := old
-  have eq := ha.symm.trans hb
-  simp only [ProtectedWire.Shape.message,SaltedMerkle.leaf,
-    List.append_cancel_left_eq] at eq
-  have key := (List.append_inj eq (by simp [SaltedMerkle.id,a.freshSize,b.freshSize])).1
-  have same := (List.append_inj key (a.freshSize.trans b.freshSize.symm)).1
-  rw [← nb,← same,na] at seen
-  exact fresh seen
+  rintro ⟨_,hit⟩
+  have same := ProtectedOverlay.same_nonce (ProtectedOverlay.lookup_iff.mpr hit)
+    (ProtectedOverlay.lookup_iff.mpr old)
+  exact fresh (same.symm ▸ seen)
 
 -- One support works before the witness, nonce, branch and salt choices.
 -- The label component of the ordinary population is ignored. It only

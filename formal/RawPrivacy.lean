@@ -13,7 +13,6 @@ open ProtectedCausal (Tape base)
 open SaltedBatch (Word Schedule Key)
 open SaltedOracle (Oracle)
 open OrdinaryPrivacy (Setup RecordInput Uniform prior)
-noncomputable section
 set_option exponentiation.threshold 520
 
 abbrev Observer (A : Type) := Option Bytes → Program A
@@ -123,6 +122,8 @@ theorem compiled (law : NativeJoint.Xof p.hash) (bounded : Bounded p P obs n)
     {v : Option Bytes} (short : ∀ b, v = some b → b.length ≤ 8*2^20) (o : Oracle) :
     (compile p P obs n v).run o = (v,(obs v).run (Instance.install p P o).hash) := by
   rw [compile,post_run,translated p P law _ _ (bounded v short o)]
+
+noncomputable section
 
 -- The number of possible public files is finite. This bound also
 -- counts all public calls and is unnecessary if a tighter bound on

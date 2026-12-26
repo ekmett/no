@@ -13,13 +13,7 @@ noncomputable section
 private theorem same_key {l g : Nat} {x y msg : Bytes} {i j : Key}
     (left : lookup x l g msg = some i) (right : lookup y l g msg = some j) :
     x = y ∧ i = j := by
-  have same : x = y := by
-    obtain ⟨a,na,_,_,ta,r,_,sa,va,ha,_⟩ := lookup_iff.mp left
-    obtain ⟨b,nb,_,_,tb,t,_,sb,vb,hb,_⟩ := lookup_iff.mp right
-    have eq := ha.symm.trans hb
-    simp only [ProtectedWire.Shape.message,SaltedMerkle.leaf,List.append_cancel_left_eq] at eq
-    have key := (List.append_inj eq (by simp [SaltedMerkle.id,a.freshSize,b.freshSize])).1
-    exact na.symm.trans ((List.append_inj key (a.freshSize.trans b.freshSize.symm)).1.trans nb)
+  have same := ProtectedOverlay.same_nonce left right
   subst y
   exact ⟨rfl,Option.some.inj (left.symm.trans right)⟩
 
