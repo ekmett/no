@@ -182,6 +182,30 @@ private theorem singleton (h : PathTape.Path inv.edges src xs dst) (one : xs.len
     have last (i j : Nat) (p : PathTape.Path inv.edges i [] j) : j = i := by cases p; rfl
     exact ⟨e,mem,rfl,rfl,last _ _ tail⟩
 
+-- Expose both submitted forms in execution order, retaining the
+-- actual typed heads and the full path length for the direct checker.
+theorem Valid.forms {e : Proof} {f : Raw} (ok : Valid inv e f) :
+    (∃ js, PathTape.Path inv.edges inv.start js inv.target ∧
+      0 < js.length ∧ js.length ≤ inv.d.ctors.length ∧
+      e = .lam .one (js.foldl (fun t j => .app .one (stateTy inv.k) (inv.head j) t)
+        (.localVar 0))) ∨
+    ∃ edge ∈ inv.edges, inv.start = edge.src ∧ inv.target = edge.dst ∧
+      e = inv.closedHead edge.label := by
+  obtain ⟨js,short,path,nonempty,size,one,rfl,_⟩ := ok.path
+  cases short with
+  | false =>
+    have fold (ys : List Nat) (t : Proof) : body inv t ys =
+        ys.foldl (fun u j => .app .one (stateTy inv.k) (inv.head j) u) t := by
+      induction ys generalizing t with
+      | nil => rfl
+      | cons j ys ih => exact ih _
+    exact .inl ⟨js,path,List.length_pos_iff.mpr nonempty,size,congrArg (Proof.lam .one) (fold js _)⟩
+  | true =>
+    obtain ⟨edge,mem,rfl,start,stop⟩ := singleton path (one rfl)
+    exact .inr ⟨edge,mem,start,stop,rfl⟩
+
+#print axioms Valid.forms
+
 theorem realize (h : PathTape.Path inv.edges inv.start xs inv.target)
     (nonempty : xs ≠ []) (size : xs.length ≤ inv.d.ctors.length)
     (short : Bool) (allowed : short = true → xs.length = 1) :

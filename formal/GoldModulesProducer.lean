@@ -246,6 +246,18 @@ theorem refined {r : ModuleApplications.RefinedProgram snap t.src}
   rw [front] at ready pass
   exact refined_evidence (frame := ModuleFrame.frame snap) r ready pass
 
+-- Replay the original package with the direct checker. The view and
+-- function come from the exact projected graph.
+theorem direct {r : ModuleApplications.RefinedProgram snap t.src}
+    (front : t.front = .refined r) : RefineClosed.check t.src dag = true := by
+  obtain ⟨g,sites,v,_,f,source,_,package,view,expanded,scope,_,_,_,_,_,_,_,evidence⟩ :=
+    p.refined front
+  let reading : RefineClosed.Reading r.request r.certificate := ⟨g,sites,v,f⟩
+  have valid : reading.Valid dag :=
+    ⟨EventText.Classes.readFoundation_iff.mpr ⟨f,expanded,package⟩,
+      view,expanded,scope,evidence.path.erased⟩
+  exact RefineClosed.accepts source.parsed source.prepared source.inventoried valid evidence.path
+
 -- Inspect the actual root of the graph in addition to the inner caller.
 -- A Church introduction and an identity proof can be chosen separately.
 -- Both choices use the payload reconstructed from this assignment.
@@ -286,6 +298,14 @@ theorem established : Established snap :=
 
 end Projection
 
+theorem projected_direct (ok : valuesText dag snap = some full)
+    (built : target snap = some t) (label : classify t = .refined) :
+    RefineClosed.check t.src dag = true := by
+  obtain ⟨_,_,p⟩ := projected ok
+  cases Option.some.inj (p.built.symm.trans built)
+  obtain ⟨_,front⟩ := (classify_refined t).mp label
+  exact p.direct front
+
 theorem assignment (built : target snap = some t)
     (ok : valuesText dag snap = some full) :
     GoldWire.Assignment t.text.toUTF8 t.text t.tape full.toUTF8 := by
@@ -310,6 +330,7 @@ theorem padded_rate {A B : Type} (src : PaddedSource t.tape t.text)
   (publicPlan built).padded_rate (assignment built) src history before probe prior later
 
 #print axioms projected
+#print axioms projected_direct
 #print axioms assignment
 #print axioms issued
 #print axioms Projection.graph_bytes
@@ -317,6 +338,7 @@ theorem padded_rate {A B : Type} (src : PaddedSource t.tape t.text)
 #print axioms Projection.derived
 #print axioms Projection.classes
 #print axioms Projection.refined
+#print axioms Projection.direct
 #print axioms Projection.introduction
 #print axioms Projection.plain
 #print axioms Projection.padded
@@ -336,6 +358,44 @@ open Encoding (Bytes)
 
 variable {snap : Snapshot} {dag text full : String} {graph : ByteArray}
     {hash : Suite} {mode : Mode} {tape proof : Bytes} {t : Target snap}
+
+-- The writer decodes the same bytes checked by direct replay. This
+-- implication holds before the writer receives a hash suite or tape.
+theorem project_direct (built : target snap = some t)
+    (label : GoldModules.classify t = .refined)
+    (ok : project snap graph = some (text,full)) :
+    ∃ dag, Original graph dag ∧ text = t.text ∧ valuesText dag snap = some full ∧
+      RefineClosed.check t.src dag = true := by
+  obtain ⟨dag,raw,plan,values⟩ := project_iff.mp ok
+  exact ⟨dag,raw,by simpa [planText,built,eq_comm] using plan,values,
+    GoldModules.projected_direct values built label⟩
+
+theorem prepare_direct {fuel : Nat} {job : GoldWriterInput.Job}
+    (built : target snap = some t) (label : GoldModules.classify t = .refined)
+    (ok : prepare hash fuel mode snap graph = .ok job) :
+    ∃ dag full, Original graph dag ∧ valuesText dag snap = some full ∧
+      RefineClosed.check t.src dag = true ∧
+      GoldWriterInput.prepare hash fuel mode t.text.toUTF8 full.toUTF8 = .ok job := by
+  cases made : project snap graph with
+  | none => simp [prepare,made] at ok
+  | some pair =>
+    obtain ⟨text,full⟩ := pair
+    obtain ⟨dag,raw,rfl,values,accepted⟩ := project_direct built label made
+    exact ⟨dag,full,raw,values,accepted,by simpa [prepare,made] using ok⟩
+
+-- Successful issuance under any suite requires a graph
+-- that passes the direct checker.
+theorem issue_direct (built : target snap = some t)
+    (label : GoldModules.classify t = .refined)
+    (ok : issue hash mode snap graph tape = some proof) :
+    ∃ dag full, Original graph dag ∧ valuesText dag snap = some full ∧
+      RefineClosed.check t.src dag = true ∧
+      GoldProducer.issue hash mode t.text.toUTF8 full.toUTF8 tape = some proof := by
+  cases made : prepare hash 256 mode snap graph with
+  | error _ => simp [issue,made,Except.toOption] at ok
+  | ok job =>
+    obtain ⟨dag,full,raw,values,accepted,prepared⟩ := prepare_direct built label made
+    exact ⟨dag,full,raw,values,accepted,by simpa [issue,GoldProducer.issue,made,prepared] using ok⟩
 
 /-- The checked graph already fits the byte reader. Replaying its UTF-8
     bytes invokes the ordinary writer on the exact public plan and values. -/
@@ -401,6 +461,9 @@ theorem observations_eq {A B : Type} (ok : valuesText dag snap = some full)
   exact (GoldModules.publicPlan built).observations_eq
     (fun h => issue_eq ok rendered h .padded) src before probe space
 
+#print axioms project_direct
+#print axioms prepare_direct
+#print axioms issue_direct
 #print axioms prepare_eq
 #print axioms issue_eq
 #print axioms verified

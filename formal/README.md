@@ -1888,6 +1888,11 @@ proves the reduction for both forms. The checker still validates
 unused declarations. It limits graph size and evaluation work but
 allows a chain longer than the number of constructors.
 
+[Projection.direct](GoldModulesProducer.lean) proves that every successful
+projection of a class refinement passes this direct check on the same
+source and graph. [GoldModulesWriter.prepare_direct](GoldModulesProducer.lean)
+ties that result to the bytes supplied to the writer before proof generation.
+
 ### Selecting a defined handler
 
 An inner case can select `make` itself as the method. For a first

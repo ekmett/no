@@ -368,4 +368,128 @@ theorem Legal.dispatch (h : Legal a c n true e) :
 #print axioms Legal.coherent
 #print axioms Legal.calls
 #print axioms Legal.dispatch
+-- Recover the exact head that passed the direct reader, including its
+-- annotations. Constructors and local variables are always inactive.
+private theorem admit_ok {h : Head a c s} {on : Bool} {t : Ty} {e : Proof}
+    {ok : Legal a c s.objects.length on e} (got : admit t e ok = some h) :
+    h.ty = t ∧ h.term = e ∧ h.active = on := by
+  unfold admit at got
+  split at got <;> try contradiction
+  obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp got
+  cases eq
+  exact ⟨rfl,rfl,rfl⟩
+
+private theorem from_calls {i : Inventory a c} {k : Nat} {h : Head a c s}
+    (mem : h ∈ heads i s k) (active : h.active = true) :
+    ∃ j, dispatch i s k j = some h := by
+  unfold heads at mem
+  dsimp only at mem
+  rcases List.mem_append.mp mem with earlier | localHead
+  · rcases List.mem_append.mp earlier with calls | seed
+    · split at calls <;> try contradiction
+      rename_i d found
+      obtain ⟨slot,_,chosen⟩ := List.mem_filterMap.mp calls
+      exact ⟨slot.1,by simpa [dispatch,found] using chosen⟩
+    unfold seeds at seed
+    split at seed <;> try contradiction
+    split at seed <;> try contradiction
+    obtain ⟨_,_,row⟩ := List.mem_flatMap.mp seed
+    obtain ⟨_,_,hit⟩ := List.mem_filterMap.mp row
+    dsimp only at hit
+    split at hit <;> try contradiction
+    obtain ⟨_,_,selected⟩ := Option.bind_eq_some_iff.mp hit
+    simp only [bind_pure] at selected
+    have := (admit_ok selected).2.2
+    simp [active] at this
+  unfold bound at localHead
+  obtain ⟨_,_,hit⟩ := List.mem_filterMap.mp localHead
+  obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp hit
+  split at more <;> try contradiction
+  simp only [bind_pure] at more
+  have := (admit_ok more).2.2
+  simp [active] at this
+
+private noncomputable def application (n k j d : Nat) (dom b : Ty) : Proof :=
+  .app .many dom (.atTy b (.base (.atom k)) (.localVar (n+j))) (.localVar (n+d))
+
+-- Scope affects the two global addresses and the final admission check.
+-- Selection of the method, dictionary and domain stays fixed.
+private theorem dispatch_at {i : Inventory a c} {k j : Nat} {h : Head a c s}
+    (hit : dispatch i s k j = some h) :
+    ∃ dom b d, ∃ ok : Call a c j k d,
+      h.term = application s.objects.length k j d dom b ∧
+      ∀ s' : Scope, dispatch i s' k j =
+        admit h.ty (application s'.objects.length k j d dom b) (.call ok) := by
+  unfold dispatch at hit ⊢
+  obtain ⟨d,found,read⟩ := Option.bind_eq_some_iff.mp hit
+  simp only [found,Option.bind_eq_bind,Option.bind_some]
+  unfold specialize at read ⊢
+  split at read <;> try contradiction
+  rename_i active
+  dsimp only at read
+  obtain ⟨visible,seen,more⟩ := Option.bind_eq_some_iff.mp read
+  obtain ⟨⟨ty,atSlot⟩,slot,step⟩ := Option.bind_eq_some_iff.mp more
+  dsimp only at step
+  split at step <;> try contradiction
+  rename_i domain result
+  obtain ⟨⟨_,enabled⟩,flag,next⟩ := Option.bind_eq_some_iff.mp step
+  split at next <;> try contradiction
+  simp only [bind_pure] at next
+  rename_i dom ret specialized
+  obtain ⟨ty,term,_⟩ := admit_ok next
+  have call : Call a c j k d.slot := by
+    apply h.legal.calls (depth:=s.objects.length)
+    rw [term]
+    exact .call rfl rfl
+  refine ⟨dom,.arr .many domain result,d.slot,call,term,?_⟩
+  intro s'
+  simp only [ty,dif_pos active,seen,slot,flag,Option.bind_eq_bind,Option.bind_some,specialized]
+  rw [← Option.bind_eq_bind,bind_pure]; rfl
+
+-- Active inventory entries came from exactly the same specialization
+-- as the direct reader. The global's slot identifies the query.
+theorem dispatch_of_heads {i : Inventory a c} {k j d : Nat} {h : Head a c s}
+    {dom b : Ty} (mem : h ∈ heads i s k) (enabled : h.active = true)
+    (term : h.term = .app .many dom (.atTy b (.base (.atom k)) (.localVar (s.objects.length+j)))
+      (.localVar (s.objects.length+d))) : dispatch i s k j = some h := by
+  obtain ⟨slot,hit⟩ := from_calls mem enabled
+  obtain ⟨_,_,_,_,shape,_⟩ := dispatch_at hit
+  have same := shape.symm.trans term
+  simp [application] at same
+  rwa [← same.2.1.2]
+
+-- At top level both references are globals. After the caller's
+-- separate type check, they have the zero footprint accepted by admit.
+theorem dispatch_outer {i : Inventory a c} {k j d : Nat} {h : Head a c s}
+    {dom b : Ty} {ts : List Ty} {ordinary : Nat}
+    (hit : dispatch i s k j = some h)
+    (term : h.term = .app .many dom (.atTy b (.base (.atom k)) (.localVar (s.objects.length+j)))
+      (.localVar (s.objects.length+d)))
+    (checked : Result (outer ts ordinary) h.ty
+      (.app .many dom (.atTy b (.base (.atom k)) (.localVar j)) (.localVar d)) ⟨0,0⟩) :
+    ∃ x, dispatch i (outer ts ordinary) k j = some x ∧
+      x.term = .app .many dom (.atTy b (.base (.atom k)) (.localVar j)) (.localVar d) ∧
+      x.ty = h.ty := by
+  obtain ⟨u,v,dict,call,shape,other⟩ := dispatch_at hit
+  have same := shape.symm.trans term
+  simp [application] at same
+  obtain ⟨rfl,rfl,rfl⟩ := same
+  rw [other]
+  simp only [application,outer,Nat.zero_add,List.length_nil] at checked ⊢
+  obtain ⟨fits,verify,_⟩ := checked
+  have slots := verify
+  simp only [Scope.context,Index.check,List.nil_append,Bool.and_eq_true,decide_eq_true_eq] at slots
+  have countedShape : (counted ((Proof.app .many u (.atTy v (.base (.atom k)) (.localVar j))
+      (.localVar dict)).flow (Index.signature ts))).isSome := by
+    simp only [Proof.flow]
+    rw [CaseFlow.lookup slots.1.2,CaseFlow.lookup slots.2]
+    rfl
+  obtain ⟨cert,present⟩ := Option.isSome_iff_exists.mp countedShape
+  unfold admit
+  rw [dif_pos ⟨fits,verify⟩]
+  simp only [present]
+  exact ⟨_,rfl,rfl,rfl⟩
+
+#print axioms dispatch_of_heads
+#print axioms dispatch_outer
 end No.ModuleClassHeads

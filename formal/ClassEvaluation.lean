@@ -154,6 +154,32 @@ private def run (p : Prefix) : Nat → (t : Raw) → Option {u // Forward p t u}
 def reduce (p : Prefix) (fuel : Nat) (t : Raw) : Option Raw :=
   (run p fuel t).map Subtype.val
 
+-- Fuel limits the number of steps. Neither the next redex nor the
+-- stopping test depends on how many steps remain.
+private theorem run_mono {p : Prefix} {fuel more : Nat} {t : Raw} {x}
+    (ok : run p fuel t = some x) (le : fuel ≤ more) : run p more t = some x := by
+  induction fuel generalizing more t with
+  | zero => contradiction
+  | succ n ih =>
+    cases more with
+    | zero => contradiction
+    | succ m =>
+      simp [run,guard,Option.bind_eq_some_iff] at ok ⊢
+      refine ⟨ok.1,?_⟩
+      have hit := ok.2
+      split at hit
+      · simpa only [if_pos ‹terminal p t = true›] using hit
+      · simp only [if_neg ‹¬terminal p t = true›,Option.bind_eq_some_iff] at hit ⊢
+        obtain ⟨first,move,rest,done,result⟩ := hit
+        exact ⟨first,move,rest,ih done (Nat.le_of_succ_le_succ le),result⟩
+
+theorem reduce_mono {p : Prefix} {fuel more : Nat} {t u : Raw}
+    (ok : reduce p fuel t = some u) (le : fuel ≤ more) : reduce p more t = some u := by
+  obtain ⟨x,hit,rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact Option.map_eq_some_iff.mpr ⟨x,run_mono hit le,rfl⟩
+
+#print axioms reduce_mono
+
 theorem forward {p : Prefix} {fuel : Nat} {t u : Raw}
     (ok : reduce p fuel t = some u) : Forward p t u := by
   obtain ⟨x,_,rfl⟩ := Option.map_eq_some_iff.mp ok

@@ -193,14 +193,20 @@ private def choose (dict : Nat) (h : ModuleClassHeads.Head a c (scope c k)) :
 private def headAt (xs : List (Entry a c k dict)) (j : Nat) : Proof :=
   ((xs.find? (·.label == j)).map Entry.term).getD (.localVar 0)
 
-private theorem headAt_valid {xs : List (Entry a c k dict)} {j : Nat}
-    (hit : j ∈ xs.map Entry.label) : Action a c k dict j (headAt xs j) := by
+private theorem headAt_origin {xs : List (Entry a c k dict)} {j : Nat}
+    (hit : j ∈ xs.map Entry.label) :
+    ∃ y ∈ xs, y.label = j ∧ y.term = headAt xs j := by
   obtain ⟨x,mem,rfl⟩ := List.mem_map.mp hit
   obtain ⟨y,atSlot⟩ := Option.isSome_iff_exists.mp
     ((List.find?_isSome (xs:=xs) (p:=fun e => e.label == x.label)).mpr ⟨x,mem,by simp⟩)
   have same : y.label = x.label := by simpa using List.find?_some atSlot
   simp only [headAt,atSlot,Option.map_some,Option.getD_some]
-  rw [← same]
+  exact ⟨y,List.mem_of_find?_eq_some atSlot,same,rfl⟩
+
+private theorem headAt_valid {xs : List (Entry a c k dict)} {j : Nat}
+    (hit : j ∈ xs.map Entry.label) : Action a c k dict j (headAt xs j) := by
+  obtain ⟨y,_,rfl,eq⟩ := headAt_origin hit
+  rw [← eq]
   exact y.action
 
 private structure Row (p : Eliminators.Prefix) (d : DataBlock) (k dict fuel : Nat) where
@@ -234,6 +240,33 @@ theorem fuel_budget (n : Nat) :
     (Nat.mul_div_le 16384 n)⟩
 
 #print axioms fuel_budget
+
+-- Checking an entire inventory spends at least as many calls as a
+-- bounded path. Its successful reductions therefore replay unchanged
+-- with the per-call allowance of any such nonempty path.
+theorem Inventory.reduce (inv : Inventory a c) {e : Edge} (hit : e ∈ inv.edges)
+    {n : Nat} (pos : 0 < n) (size : n ≤ inv.d.ctors.length) :
+    ClassEvaluation.reduce (ClassEvaluation.environment c.registration) (fuelPerAction n)
+      (.app (inv.raw e.label) (state inv.d e.src)) = some (state inv.d e.dst) := by
+  have count (m : Nat) : (pairs m inv.labels).length = m * inv.labels.length := by
+    induction m with
+    | zero => simp [pairs]
+    | succ m ih =>
+      unfold pairs at *
+      simp [List.range_succ,ih,Nat.succ_mul]
+  have len := congrArg List.length inv.keys
+  rw [List.length_map,count] at len
+  have calls : n ≤ inv.edges.length := by
+    rw [len]
+    exact Nat.le_trans size (Nat.le_mul_of_pos_right _ (List.length_pos_iff.mpr inv.active))
+  obtain ⟨fuel,limit,budget,checked⟩ := inv.computed
+  apply ClassEvaluation.reduce_mono (checked e hit)
+  apply Nat.le_min.mpr
+  refine ⟨limit,(Nat.le_div_iff_mul_le pos).mpr ?_⟩
+  rw [Nat.mul_comm]
+  exact Nat.le_trans (Nat.mul_le_mul_right fuel calls) budget
+
+#print axioms Inventory.reduce
 
 variable {src : ModuleSource.Source}
 
@@ -303,6 +336,73 @@ theorem build_ok {q : RefineSource.Request src} {c : Certificate q.assembly.prob
     inv.k = q.atom ∧ inv.d = q.data ∧ inv.start = q.input ∧ inv.target = q.output := by
   obtain ⟨v,_,rfl⟩ := Option.map_eq_some_iff.mp ok
   exact v.property
+
+-- The same filtered list supplies the selected slot and its annotations.
+private theorem headAt_dispatch {i : ModuleClassHeads.Inventory a c} {j : Nat}
+    (hit : j ∈ ((ModuleClassHeads.heads i (scope c k) k).filterMap (choose dict)).map Entry.label) :
+    ∃ h, ModuleClassHeads.dispatch i (scope c k) k j = some h ∧
+      h.term = headAt ((ModuleClassHeads.heads i (scope c k) k).filterMap (choose dict)) j ∧
+      h.ty = .arr .one (stateTy k) (stateTy k) := by
+  obtain ⟨y,origin,rfl,term⟩ := headAt_origin hit
+  obtain ⟨h,member,selected⟩ := List.mem_filterMap.mp origin
+  rw [← term]
+  unfold choose at selected
+  split at selected <;> try contradiction
+  rename_i dom b _ _ _ shape
+  dsimp only at selected
+  split at selected <;> try contradiction
+  rename_i enabled
+  cases selected
+  refine ⟨h,ModuleClassHeads.dispatch_of_heads (dom:=dom) (b:=b) (d:=dict) member enabled.1 ?_,
+    rfl,enabled.2.1⟩
+  dsimp only
+  conv => lhs; rw [shape,enabled.2.2.2.1,enabled.2.2.2.2.1,enabled.2.2.2.2.2]
+  rfl
+
+variable {q : RefineSource.Request src}
+
+theorem Inventory.dispatch {c : Certificate q.assembly.probe} (inv : Inventory q.assembly c)
+    {i : ModuleClassHeads.Inventory q.assembly c} {e : Edge}
+    (built : build q c = some inv) (seen : ModuleClassHeads.inventory q.assembly c = some i)
+    (hit : e ∈ inv.edges) :
+    ∃ h, ModuleClassHeads.dispatch i (scope c inv.k) inv.k e.label = some h ∧
+      h.term = inv.head e.label ∧ h.ty = .arr .one (stateTy inv.k) (stateTy inv.k) := by
+  obtain ⟨v,prepared,rfl⟩ := Option.map_eq_some_iff.mp built
+  unfold prepare at prepared
+  simp only [seen,Option.bind_eq_bind,Option.bind_some,Option.bind_eq_some_iff] at prepared
+  obtain ⟨_,_,dict,_,ok⟩ := prepared
+  have key : e.label ∈ v.val.labels := by
+    have pair : (e.src,e.label) ∈ v.val.edges.map (fun e => (e.src,e.label)) :=
+      List.mem_map_of_mem hit
+    rw [v.val.keys] at pair
+    obtain ⟨_,_,labels⟩ := List.mem_flatMap.mp pair
+    obtain ⟨_,mem,eq⟩ := List.mem_map.mp labels
+    exact (Prod.mk.inj eq).2 ▸ mem
+  split at ok <;> try contradiction
+  obtain ⟨_,_,more⟩ := Option.bind_eq_some_iff.mp ok
+  split at more <;> try contradiction
+  cases more
+  exact headAt_dispatch key
+
+theorem Inventory.closedDispatch {c : Certificate q.assembly.probe} (inv : Inventory q.assembly c)
+    {i : ModuleClassHeads.Inventory q.assembly c} {e : Edge}
+    (built : build q c = some inv) (seen : ModuleClassHeads.inventory q.assembly c = some i)
+    (hit : e ∈ inv.edges) :
+    ∃ h, ModuleClassHeads.dispatch i (outer c) inv.k e.label = some h ∧
+      h.term = inv.closedHead e.label ∧ h.ty = .arr .one (stateTy inv.k) (stateTy inv.k) := by
+  obtain ⟨h,read,term,ty⟩ := inv.dispatch built seen hit
+  obtain ⟨dom,b,shape⟩ := inv.shape hit
+  have lowered : inv.closedHead e.label =
+      .app .many dom (.atTy b (stateTy inv.k) (.localVar e.label)) (.localVar inv.dict) := by
+    simp [closedHead,shape]
+  have valid := inv.closedTyped hit
+  rw [lowered,← ty] at valid
+  rw [lowered,← ty]
+  exact ModuleClassHeads.dispatch_outer (d:=inv.dict) (dom:=dom) (b:=b)
+    read (term.trans shape) valid
+
+#print axioms Inventory.dispatch
+#print axioms Inventory.closedDispatch
 
 #print axioms build
 #print axioms build_ok

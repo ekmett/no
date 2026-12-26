@@ -257,4 +257,125 @@ theorem checked {dag : String} (ok : check src dag = true) :
 #print axioms Witness.forward
 #print axioms Witness.legal
 #print axioms checked
+
+open ModuleClassTransitions (Inventory state outer fuelPerAction)
+variable {inv : Inventory q.assembly c} {i : ModuleClassHeads.Inventory q.assembly c}
+
+private theorem dispatched {s : PlanTree.Scope} {m d : Nat}
+    (shape : ∃ dom b, f = specialized s.objects.length q.atom m d dom b)
+    (hit : ∃ h, ModuleClassHeads.dispatch i s q.atom m = some h ∧ h.term = f ∧
+      h.ty = .arr .one (stateTy q.atom) (stateTy q.atom)) :
+    (authorize q c i s f).isSome ∧ erase s.objects.length f = command q.atom d m := by
+  obtain ⟨dom,b,rfl⟩ := shape
+  obtain ⟨h,found,eq,ty⟩ := hit
+  constructor
+  · simp [specialized,authorize,found,eq,ty]
+  · simp [specialized,erase,stateTy,command]
+
+private theorem run_app {fuel : Nat} {u v : Raw}
+    (prior : (run q c i fuel t).map Subtype.val = some u)
+    (head : (authorize q c i (scope c q.atom) f).isSome)
+    (step : ClassEvaluation.reduce (environment c.registration) fuel (.app (erase 1 f) u) = some v) :
+    (run q c i fuel (.app .one (stateTy q.atom) f t)).map Subtype.val = some v := by
+  obtain ⟨⟨_,ok⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp prior
+  obtain ⟨_,read⟩ := Option.isSome_iff_exists.mp head
+  simp [run,read,hit,step]
+
+private theorem evaluated_lam {t : Proof} (seen : ModuleClassHeads.inventory q.assembly c = some i)
+    (pos : 0 < length t)
+    (result : (run q c i (fuelPerAction (length t)) t).map Subtype.val = some q.y) :
+    (evaluate q c (.lam .one t)).isSome := by
+  obtain ⟨⟨u,ok⟩,hit,eq⟩ := Option.map_eq_some_iff.mp result
+  change u = q.y at eq
+  subst u
+  simp [evaluate,seen,pos,hit]
+
+private theorem evaluated_bare {m d : Nat}
+    (seen : ModuleClassHeads.inventory q.assembly c = some i)
+    (shape : ∃ dom b, f = specialized 0 q.atom m d dom b)
+    (head : (authorize q c i (outer c) f).isSome)
+    (step : ClassEvaluation.reduce (environment c.registration) (fuelPerAction 1)
+      (.app (erase 0 f) q.x) = some q.y) :
+    (evaluate q c f).isSome := by
+  obtain ⟨dom,b,rfl⟩ := shape
+  obtain ⟨_,hit⟩ := Option.isSome_iff_exists.mp head
+  unfold specialized at hit step ⊢
+  simp only [evaluate,seen,Option.bind_eq_bind,Option.bind_some,hit]
+  rw [Option.attach_eq_some _ ⟨q.y,step⟩]
+  simp
+
+-- Keep fuel fixed for the whole path. The checker evaluates the
+-- innermost argument first, just as the path consumes its first edge.
+private theorem run_path {u v : Nat} {js : List Nat} {n : Nat}
+    (path : PathTape.Path inv.edges u js v)
+    (built : ModuleClassTransitions.build q c = some inv)
+    (seen : ModuleClassHeads.inventory q.assembly c = some i)
+    (pos : 0 < n) (size : n ≤ inv.d.ctors.length)
+    (prior : (run q c i (fuelPerAction n) t).map Subtype.val = some (state inv.d u)) :
+    let body := js.foldl (fun x j => Proof.app .one (stateTy inv.k) (inv.head j) x) t
+    length body = length t + js.length ∧
+      (run q c i (fuelPerAction n) body).map Subtype.val = some (state inv.d v) := by
+  induction path generalizing t with
+  | nil => exact ⟨rfl,prior⟩
+  | @cons e rest stop hit _ ih =>
+    have atom := (ModuleClassTransitions.build_ok built).1
+    have ready := inv.dispatch built seen hit
+    obtain ⟨dom,b,shape⟩ := inv.shape hit
+    have step := inv.reduce hit pos size
+    unfold Inventory.raw at step
+    rw [atom] at ready shape step
+    obtain ⟨auth,raw⟩ := dispatched (q:=q) (s:=scope c q.atom)
+      (m:=e.label) (d:=inv.dict) ⟨dom,b,shape⟩ ready
+    change erase 1 (inv.head e.label) = _ at raw
+    rw [← raw] at step
+    have next := run_app prior auth step
+    rw [← atom] at next
+    obtain ⟨len,done⟩ := ih next
+    exact ⟨by simpa [length,Nat.add_assoc,Nat.add_comm,Nat.add_left_comm] using len,done⟩
+
+theorem evaluates {e : Proof} {f : Raw}
+    (built : ModuleClassTransitions.build q c = some inv)
+    (valid : ModuleClassPath.Valid inv e f) :
+    (evaluate q c e).isSome := by
+  obtain ⟨atom,data,start,stop⟩ := ModuleClassTransitions.build_ok built
+  have first : q.x = state inv.d inv.start := by rw [data,start]; rfl
+  have last : q.y = state inv.d inv.target := by rw [data,stop]; rfl
+  obtain ⟨i,seen⟩ : ∃ i, ModuleClassHeads.inventory q.assembly c = some i := ⟨_,rfl⟩
+  rcases valid.forms with ⟨js,path,pos,size,rfl⟩ | ⟨edge,hit,fromEdge,toEdge,rfl⟩
+  · have prior : (run q c i (fuelPerAction js.length) (.localVar 0)).map Subtype.val =
+        some (state inv.d inv.start) := by simp [run,first]
+    obtain ⟨len,done⟩ := run_path path built seen pos size prior
+    simp only [length,Nat.zero_add] at len
+    apply evaluated_lam seen
+    · rwa [len]
+    · rwa [len,last]
+  · have ready := inv.closedDispatch built seen hit
+    obtain ⟨dom,b,shape⟩ := inv.closedShape hit
+    rw [atom] at ready shape
+    have form : ∃ dom b, inv.closedHead edge.label = specialized 0 q.atom edge.label inv.dict dom b :=
+      ⟨dom,b,by simpa [specialized] using shape⟩
+    obtain ⟨auth,raw⟩ := dispatched (q:=q) (s:=outer c) form ready
+    apply evaluated_bare seen form auth
+    change erase 0 (inv.closedHead edge.label) = _ at raw
+    have size : 1 ≤ inv.d.ctors.length := Nat.lt_of_le_of_lt (Nat.zero_le _) inv.first
+    have step := inv.reduce hit (Nat.zero_lt_succ 0) size
+    unfold Inventory.raw at step
+    rw [atom] at step
+    rw [raw,first,last,fromEdge,toEdge]
+    exact step
+
+-- The submitted graph already passed the shared reader and was
+-- projected to this exact caller. Replay it without consulting a plan.
+theorem accepts {dag : String} {r : Reading q c}
+    (parsed : RefineSource.read src = some q)
+    (prepared : ModuleClassDeclarations.prepare q.assembly.probe = some c)
+    (built : ModuleClassTransitions.build q c = some inv)
+    (valid : r.Valid dag)
+    (path : ModuleClassPath.Valid inv r.view.checked.caller.term r.body) :
+    check src dag = true := by
+  obtain ⟨proof,hit⟩ := Option.isSome_iff_exists.mp (evaluates built path)
+  simp [check,parsed,prepared,read_iff.mpr valid,hit]
+
+#print axioms evaluates
+#print axioms accepts
 end No.RefineClosed
