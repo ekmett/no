@@ -10,7 +10,7 @@ import gold
 
 class Gold(unittest.TestCase):
     def measure(self, *, compare=True, batch=False, refuse=False, refuse_padded=False,
-                spine=False, mismatch=False):
+                spine=False, mismatch=False, local=False):
         self.calls = []
         record = b"$values 1 0\n" if spine else b"$values 7 24 625 49 576 625\n"
         plan = b"NO-NAT-1 256\nv\nv\n"
@@ -80,8 +80,14 @@ class Gold(unittest.TestCase):
                 patch.object(gold, "phase", wraps=gold.phase) as phase:
             if spine:
                 args.lean, args.check = "lf", "check"
-                result = gold.measure(args, "dispenser", 256, source, Path(tmp), spine="source")
-                self.assertEqual(result["term"], term.decode().strip())
+                result = gold.measure(args, "dispenser", 256, source, Path(tmp),
+                                      spine="source", local=local)
+                if local:
+                    self.assertEqual(result["source"], str(source))
+                    self.assertEqual(result["term_sha256"], gold.sha256(term).hexdigest())
+                    self.assertNotIn("term", result)
+                else:
+                    self.assertEqual(result["term"], term.decode().strip())
                 self.assertCountEqual(verified, issued)
             else:
                 result = gold.measure(args, "triangle", *gold.cases()["triangle"], Path(tmp))
@@ -123,6 +129,9 @@ class Gold(unittest.TestCase):
                 self.measure(spine=True, compare=compare)
                 self.assertCountEqual([m for m, p, r in self.calls if p == r == "rust"],
                                       ["plain", "padded"] * 2)
+
+    def test_local_spine_replays_without_reporting_caller_text(self):
+        self.measure(spine=True, local=True)
 
     def test_spine_rejects_different_caller_assignment(self):
         with self.assertRaises(ValueError):

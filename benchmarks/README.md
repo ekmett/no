@@ -199,10 +199,55 @@ and requires the graph to reproduce the exact assignment.
 proof, `src-ver` times Lean's `--verify-gold-spine` with just the original
 source and that same proof file. Its verdict concerns existence under the
 experimental assumptions. It leaves the particular caller open.
-JSON includes the verdict, caller, raw timings and SHA-256 hashes.
+For built-in cases JSON includes the verdict, caller, raw timings and SHA-256 hashes.
 A failure stops the run with the command and diagnostic. Unsupported
 display, plan refusal and failed proof sampling do not establish
 uninhabitability. Use public examples only. Proofs can disclose data.
+
+### Benchmark a local LF source
+
+Pass `--spine-source FILE` with `--spine` to measure a public example in
+place, including any sibling imports. Repeat the option or combine it
+with `--case`. Only the selected cases run. Each file's stem must be
+unique among them. Local reports include the path and hashes of the
+entry file, plan, record, graph and caller. They omit the caller text.
+The usual display and replay checks still apply.
+
+This pair of indexed signatures gives `use` a separate linear binder for
+each argument of `f`. All have type `p 0`, so every permutation is legal.
+The 120-argument case uses native padded verification. At 121, padded
+issuance lowers the plan and narrows the internal arithmetic to 128 bits.
+The public plan still has 256-bit words.
+
+```sh
+d=$(mktemp -d)
+python3 - "$d" <<'PY'
+from pathlib import Path
+import sys
+for n in (120, 121):
+    signature = "p 0 -o " * n + "o"
+    (Path(sys.argv[1]) / f"perm{n}.no").write_text(
+        f"p : nat -> type\no : type\nf : {signature}\n%synth use : {signature}\n")
+PY
+python3 benchmarks/gold.py --spine --samples 1 --warmups 0 \
+  --spine-source "$d/perm120.no" --spine-source "$d/perm121.no" \
+  --json "$d/results.json"
+```
+
+For the optional [CUDA helper comparison](../proof/bench/README.md),
+build the driver as described there. From the same shell, export the
+larger input again and check the saved control against its LF source.
+
+```sh
+lean=formal/.lake/build/bin/no-lean
+driver=${CARGO_TARGET_DIR:-proof/target}/release/bench-helpers
+"$lean" --spine-plan "$d/perm121.no" > "$d/perm121.plan" &&
+"$lean" --spine-values "$d/perm121.no" > "$d/perm121.values" &&
+CUDA_VISIBLE_DEVICES=0 "$driver" --early "$d/perm121.plan" "$d/perm121.values" 7 \
+  --save-control "$d/control.gold" &&
+proof/lean/.lake/build/bin/no-lean-projection --verify-gold-spine padded \
+  "$d/perm121.no" "$d/control.gold"
+```
 
 ### Cost of fixing public arguments
 

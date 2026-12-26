@@ -223,7 +223,7 @@ def gold_command(args, lean, action, mode, *files):
     return args.gold, action, mode, *files
 
 
-def readback(args, source, plan, record):
+def readback(args, source, plan, record, *, local=False):
     """Elaborate the displayed caller independently and link it to this exact record."""
     with TemporaryDirectory(dir=plan.parent) as tmp:
         values, term, graph = (Path(tmp) / f for f in ("values", "term", "graph"))
@@ -233,16 +233,21 @@ def readback(args, source, plan, record):
         run(args, args.lean, "--link-spine", source, plan, values, graph)
         if run(args, args.lean, "--spine-values", graph, source) != record:
             raise ValueError(f"{source}: caller produced a different assignment")
-        return dict(term=term.read_text().strip(), graph_sha256=sha256(graph.read_bytes()).hexdigest())
+        result = dict(graph_sha256=sha256(graph.read_bytes()).hexdigest())
+        if local:
+            result["term_sha256"] = sha256(term.read_bytes()).hexdigest()
+        else:
+            result["term"] = term.read_text().strip()
+        return result
 
 
-def measure(args, name, bits, source, work, *, spine=None):
+def measure(args, name, bits, source, work, *, spine=None, local=False):
     if isinstance(source, int):
         description = f"reviewer overtime, {source} workers, generated scalar encoding"
         path = work / "appointments.no"
         path.write_text(schedule(source))
     else:
-        description = str(source.relative_to(ROOT))
+        description = str(source if local else source.relative_to(ROOT))
         path = source
     plan, values, proof = (work / f for f in ("plan", "values", "proof"))
     samples = []
@@ -266,7 +271,7 @@ def measure(args, name, bits, source, work, *, spine=None):
                 raise ValueError(f"{name}: wrong plan width")
             shape = Counter(line.split()[0] for line in public.decode().splitlines()[1:])
             if spine:
-                caller = readback(args, path, plan, record)
+                caller = readback(args, path, plan, record, local=local)
             if args.projection:
                 expanded = lower(args, plan, values, record, ring)
                 # Comparison-only plans support exact replay but have no FRI rows.
@@ -370,7 +375,7 @@ def display(name, result):
         prove, verify, size = (median(t[k] for t in timings)
                                for k in ("prove_ms", "verify_ms", "proof_bytes"))
         source = ""
-        if "term" in result:
+        if "graph_sha256" in result:
             source = (f" {median(t['source_verify_ms'] for t in timings):9.3f}"
                       if "source_verify_ms" in timings[0] else "         -")
         print(f"{name:12} {mode:{width}} {result['bits']:4} {wires:5} {shape.total()-wires:5} "
@@ -396,6 +401,9 @@ def main():
     group.add_argument("--spine", nargs="?", type=Path, metavar="READER",
                        const=ROOT / "proof/lean/.lake/build/bin/no-lean-projection",
                        help="solve LF applications and verify Rust proofs from source in Lean")
+    parser.add_argument("--spine-source", type=Path, action="append", metavar="FILE",
+                        default=argparse.SUPPRESS,
+                        help="benchmark a public LF source in place with --spine (repeatable)")
     parser.add_argument("--check", type=Path, help="existing no-check executable for --spine")
     group.add_argument("--projection", action="store_true",
                         help="compare disclosed exact replay and linked FRI checks")
@@ -415,6 +423,18 @@ def main():
     catalog = applications if args.spine else cases()
     if any(name not in catalog for name in args.case or []):
         parser.error("use --spine for application cases only")
+    selected = dict.fromkeys(args.case or [])
+    for path in getattr(args, "spine_source", []):
+        if not args.spine:
+            parser.error("--spine-source requires --spine")
+        if not path.is_file():
+            parser.error(f"expected a source file: {path}")
+        if path.stem in selected:
+            parser.error(f"duplicate benchmark name: {path.stem}")
+        if args.json and args.json.exists() and args.json.samefile(path):
+            parser.error("--json would overwrite a source file")
+        # Keep this filename and its sibling directory, including through symlinks.
+        selected[path.stem] = path.absolute()
     if (args.replay and not args.projection) or (args.check and not args.spine):
         parser.error("--replay requires --projection and --check requires --spine")
     if args.timeout is None:
@@ -499,8 +519,10 @@ def main():
         report.update(version=5, no_jobs=os.getenv("NO_JOBS"),
                       source_check="Lean --verify-gold-spine after each Rust plan verification")
     with pinned(None if args.cpu is None else {args.cpu}), TemporaryDirectory() as tmp:
-        for name in dict.fromkeys(args.case or catalog):
-            result = measure(args, name, *catalog[name], Path(tmp), spine=args.spine)
+        for name, path in (selected or dict.fromkeys(catalog)).items():
+            bits, source = catalog[name] if path is None else (256, path)
+            result = measure(args, name, bits, source, Path(tmp), spine=args.spine,
+                             local=path is not None)
             report["cases"][name] = result
             display(name, result)
     if args.json:
