@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
+from weighted import weighted
+
 if not __debug__ or len(sys.argv) != 2:
     raise SystemExit("Usage: python3 tests/affine.py NO (without -O)")
 no = Path(sys.argv[1]).resolve()
@@ -807,22 +810,6 @@ pin : nat -> nat -> type = x y => not (lt x 0) & not (lt 11 x) &
 
     # The first solution and its AIR row must satisfy the original
     # ordered factors even when several products feed one measured sum.
-    def weighted(n, target):
-        pairs = [(f"r{i}", f"w{i}") for i in range(n)]
-        args = " ".join(v for pair in pairs for v in pair)
-        bounds = [f"lt 7 {r} & lt 9 {w} & lt {r} 13 & lt {w} 15" for r, w in pairs]
-
-        def sum_tree(terms):
-            if len(terms) == 1:
-                return terms[0]
-            m = len(terms)//2
-            return f"(add {sum_tree(terms[:m])} {sum_tree(terms[m:])})"
-
-        value = sum_tree([f"(mul {r} {w})" for r, w in pairs])
-        return ("cost : " + "nat -> " * (2*n+1) + f"type = {args} total => " +
-                " & ".join(bounds + [f"not (ne {value} total)"]) +
-                f"\n%query cost {args.upper()} {target}\n")
-
     def total(row):
         return sum(r*w for r, w in zip(row[::2], row[1::2]))
 

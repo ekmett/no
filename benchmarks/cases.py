@@ -129,6 +129,7 @@ def corpus(extended=False):
         from reviewer import cases as reviewer_cases
         from round_robin import cases as round_robin_cases
         from scheduling import cases as schedule_cases
+        from weighted import cases as weighted_cases
 
         # Use a linear reference calculation, independent of LF doubling.
         a, b = 0, 1
@@ -145,6 +146,7 @@ def corpus(extended=False):
         cases.update(schedule_cases())
         cases.update(round_robin_cases())
         cases.update(reviewer_cases())
+        cases.update(weighted_cases())
         rev = f"rev {sequence([0, 1, 2, 3] * 16)}"
         answer = sequence([3, 2, 1, 0] * 16)
         cases["reverse64"] = Case(lists, f"%query {rev} _\n", (f"{rev} {answer}",),

@@ -322,6 +322,18 @@ demonstration with a separate reviewer and [crew dispatch](SCHEDULING.md#crew-di
 [Round-robin calendars](ROUND_ROBIN.md) use the checked permutation library
 to schedule a league with fixed games and test cross-division conflicts.
 
+### Rectangular blocks
+
+```sh
+python3 benchmarks/solve.py --case weighted5 --case weighted6 --case weighted8
+```
+
+Each block has 8–12 rows of 10–14 seats. The query fixes the total
+at 120 times the number of blocks. The driver checks each pair of
+dimensions and recomputes the total. In a [paired run](#scaling-across-limits),
+if either solver exhausts its budget, the report keeps the other
+solver’s measurements and omits both speed ratios.
+
 ### Checked grids
 
 Use `--case grid16` to recover the missing diagonal of a 16×16 grid.
