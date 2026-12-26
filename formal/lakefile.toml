@@ -761,6 +761,7 @@ roots = [
   "MaskedMix",
   "MaskedView",
   "MaskSampler",
+  "LateMask",
   "JointOpening",
   "Sudoku",
   "Board",

@@ -7580,6 +7580,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.MaskedMix.honest, extracted, constraints and exceptional](MaskedMix.lean) | Using a fixed mask as the base and weighting the quotient first preserves the degree bound and trace extraction. The ideal weight budget covers sixteen draws. | Prospective [batching](Batch.lean) and [sampled path checks](Combined.lean) |
 | [No.MaskedView.uniform and paired](MaskedView.lean) | Joint simulation of the full mixed vector, adaptive rows, masked tape replies and requested mask values at fixed public challenges. | Prospective [masked batch](MaskedMix.lean) |
 | [No.MaskSampler.exact_space, certified and uniform](MaskSampler.lean) | Sampling 2n independent field coefficients gives every allowed mask vector exactly once across all coefficient strings. The in-place FFT agrees with direct evaluation. | [Joint simulation](MaskedView.lean) |
+| [No.LateMask.realization, factor and selected](LateMask.lean) | For a single honest commitment, bound the statistical error of reducing prior 512-bit coins in the selected field. | [Native selector](NativeProjection.lean) |
 | [No.mask_translation](Mask.lean) | If a fixed linear observation map on masks is onto and all observed vanishing factors are nonzero, a bijection of mask choices makes any two data vectors agree on those observations. | Conditional hiding lemma |
 | [No.Composition.honest_mix, extract and trace_degree](Composition.lean) | Degree below n implies both terms fit below 2n. Two successful weights isolate their varying summand. Fitting both the plain and shifted column on enough nonzero points implies degree below n. | [Row composition](../proof/src/field/composition.rs) |
 | [No.Wiring.layout_agrees, transpose and pull_opening](Wiring.lean) | Scattering the Lagrange weights to shared wires and evaluating the resulting linear form gives the same opening as gathering the column and interpolating. | [Verifier wiring](../proof/src/field/deep.rs) |
@@ -7863,6 +7864,18 @@ length `4n` with constant-first Horner evaluation on the ordered coset.
 The complete list of strings specifies the distribution. A single
 sample evaluates only one string. The proof assumes uniform draws and
 makes no claim about a runtime sampler.
+
+[LateMask.selected](LateMask.lean) compares a public count `K` of
+independent 512-bit coins fixed before selection with uniform field masks.
+For each possible integer preimage, `Joint` requires a fresh independent
+product of the commitment digest and all candidate replies at that digest.
+`realization` constructs a symbolic finite table for this one commitment.
+`factor` proves independence for the actual selector, including refusal.
+On each selected branch of positive mass, every event after deterministic
+processing of the reduced coins differs from its ideal probability by at
+most `K*q/2^512`, with `q < 2^254`. Adaptive searches over commitments,
+adversarial fixation, raw integer disclosures and concrete hash security
+are outside this comparison.
 
 A protocol still needs to bind the record and reserve to the same
 commitment and authenticate the combined replies. These simulations
