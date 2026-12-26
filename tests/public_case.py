@@ -35,6 +35,24 @@ with tempfile.TemporaryDirectory() as tmp:
             assert output == expected + "\n", output
             return output.rstrip("\n")
 
+    def issue(expected, mode="plain"):
+        # The only new file is the proof. Never print a case on failure,
+        # including when a valid assignment targets an occupied path.
+        def snapshot():
+            return {p: p.read_bytes() if p.is_file() else None for p in work.rglob("*")}
+
+        before = snapshot()
+        line = run(cli, "--prove-gold-public", mode, *kind, source, plan, values, proof,
+                   cwd=public, reject=expected is None)
+        after = snapshot()
+        if expected is not None:
+            assert line == expected + "\n", line
+            assert proof not in before and after.pop(proof)
+            if os.name == "posix":
+                assert proof.stat().st_mode & 0o777 == 0o600
+        assert before == after
+        return line.rstrip("\n")
+
     def specialize(pins, *outputs, reject=False):
         case.write_text(pins + "\n")
         return run(cli, "--specialize", *kind, source, plan, case, *outputs, reject=reject)
@@ -78,6 +96,12 @@ with tempfile.TemporaryDirectory() as tmp:
     # same wire, but claims about it do not match this source declaration.
     original = source.read_text()
     publish(None)  # Explicit publication requires a mark.
+    issue(None)
+    # A valid publication can settle every equation. This is an exact
+    # check, with no residual assignment for a proof.
+    source.write_text(original.replace("X X Z", "public X X public Z"))
+    publish("1=5 3=7")
+    issue(None, "padded")
     source.write_text(original.replace("X X Z", "public X public X Z"))
     publish(None)
     source.write_text(original.replace("X X Z", "X public X Z"))
@@ -85,6 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
     specialize("1=5", new, reject=True)
     values.write_text("$values 5 4\n")
     publish(None)  # Well-shaped record with a false comparison.
+    issue(None)
     values.write_text("$values 5 7\n")
     pins = publish("2=5")
     specialize(pins, new, values, projected)
@@ -202,8 +227,9 @@ with tempfile.TemporaryDirectory() as tmp:
         named.unlink()
         private.unlink()
     proof.unlink()
-    run(gold, "prove", "plain", new, projected, proof)
-    verify(published)
+    verify(issue(published))
+    run(gold, "verify", "plain", new, proof)
+    issue(None)
     verify("square=9", reject=True)
     for bad in ("1=2", "2=4", "square=4 square=4", "missing=4"):
         specialize(bad, named, reject=True)
@@ -281,7 +307,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Disclose the square and a negative argument. Neither pin selects the
     # sign of the hidden operand. Both rows specialize to the same plan.
     kind = ["signed", "8"]
-    reader = ["--verify-gold-signed", "padded", "8"]
+    reader = ["--verify-gold-signed", "plain", "8"]
     source.write_text("digit : int -> int -> type = d y => lt 0 d & lt d 10 & lt y d & lt (-4) y\n"
                       "%query digit (X*X) Y\n")
     plan.write_text(run(lean, "--signed-air", "8", source))
@@ -318,8 +344,12 @@ with tempfile.TemporaryDirectory() as tmp:
     run(lean, new, work / "record2", new, work / "record-2")
     specialize("1=4 2=3", check, values, projected, reject=True)
     assert not check.exists() and not projected.exists()
+    verify(issue(pins))
+    proof.unlink()
     values.write_text(values.read_text().rstrip() + " 0\n")
     publish(None)
+    issue(None)
+    reader = ["--verify-gold-signed", "padded", "8"]
     run(gold, "prove", "padded", new, work / "record-2", proof)
     verify(pins)
     for bad in (None, "1=4", "1=9 2=-3", "1=4 2=3"):

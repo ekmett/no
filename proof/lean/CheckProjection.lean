@@ -1,4 +1,4 @@
-import PublicPublish
+import PublicWriter
 import GoldSpineWriter
 import NativeExact
 import NativeRelation
@@ -20,6 +20,9 @@ private def usage :=
   "  CASE uses one-based ARG=VALUE or natural NAME=VALUE. Omit outputs when no equations remain.\n" ++
   "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
   "no-lean-projection --prove-gold-spine (plain|padded) SOURCE DAG NEW_PROOF\n" ++
+  "no-lean-projection --prove-gold-public (plain|padded) natural SOURCE PLAN VALUES NEW_PROOF\n" ++
+  "no-lean-projection --prove-gold-public (plain|padded) signed BITS SOURCE PLAN VALUES NEW_PROOF\n" ++
+  "  Print the --publish line only after storing the proof for the marked case.\n" ++
   "  Experimental proofs can disclose witness data.\n" ++
   "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
   "no-lean-projection --verify-gold-spine (plain|padded) SOURCE PROOF\n" ++
@@ -140,10 +143,15 @@ private def freshPath (path : String) : IO System.FilePath := do
   | .error (.noFileOrDirectory ..) => return parent / name
   | .error e => throw e
 
-private def publish (query : Relation) (plan values : String) : IO UInt32 := do
+private def readPublication (query : Relation) (plan values : String) :
+    IO (ByteArray × GoldVerifierInput.Relation ByteArray × ByteArray) := do
   let original ← readLimited plan GoldWriterInput.planLimit
   let source ← readSource query
   let record ← readLimited values GoldWriterInput.recordLimit
+  return (original, source, record)
+
+private def publish (query : Relation) (plan values : String) : IO UInt32 := do
+  let (original, source, record) ← readPublication query plan values
   let some line := PublicPublish.publish original source record
     | reject "check the source, plan, full assignment and public marks. Named results require bounded natural expressions"
   IO.print line
@@ -195,12 +203,12 @@ private def issue (h : IO.FS.Handle) (job : GoldWriterInput.Job) : IO (Option En
   return none
 
 private def writeGold (mode : GoldProtocol.Mode) (output : String)
-    (prepare : IO (Except String GoldWriterInput.Job)) : IO UInt32 := do
+    (prepare : IO (Except String (Option String × GoldWriterInput.Job))) : IO UInt32 := do
   -- The check avoids an expensive issuance for an existing path. The
   -- exclusive open in writeFresh remains authoritative in case of races.
   if (← (System.FilePath.mk output).symlinkMetadata.toBaseIO).isOk then
     return ← reject "output already exists"
-  let job ← match ← prepare with
+  let (publication, job) ← match ← prepare with
     | .ok j => pure j
     | .error msg => return ← reject msg
   let result ← IO.FS.withFile "/dev/urandom" .read fun h => issue h job
@@ -208,28 +216,41 @@ private def writeGold (mode : GoldProtocol.Mode) (output : String)
   let some bytes := result | reject s!"invalid assignment or {profile} proof generation failed"
   let proof : ByteArray := ⟨bytes.toArray⟩
   writeFresh output proof
-  IO.println s!"wrote experimental {profile} proof, {proof.size} bytes. Proofs can disclose witness data."
+  match publication with
+  | some line => IO.print line
+  | none =>
+    IO.println s!"wrote experimental {profile} proof, {proof.size} bytes. Proofs can disclose witness data."
   return 0
 
 private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) : IO UInt32 :=
   writeGold mode output do
     let publicPlan ← readLimited plan GoldWriterInput.planLimit
     let record ← readLimited values GoldWriterInput.recordLimit
-    pure (GoldWriterInput.prepare hashes 256 mode publicPlan record)
+    pure ((GoldWriterInput.prepare hashes 256 mode publicPlan record).map (none, ·))
 
 private def proveSpine (mode : GoldProtocol.Mode) (source graph output : String) : IO UInt32 :=
   writeGold mode output do
     let input ← readLimited source GoldWriterInput.planLimit
     let dag ← readLimited graph GoldSpineWriter.graphLimit
-    pure (GoldSpineWriter.prepare hashes 256 mode source input dag)
+    pure ((GoldSpineWriter.prepare hashes 256 mode source input dag).map (none, ·))
+
+private def goldMode : String → Option GoldProtocol.Mode
+  | "plain" => some .plain
+  | "padded" => some .padded
+  | _ => none
+
+private def provePublic (profile : String) (query : Relation) (plan values output : String) :
+    IO UInt32 := do
+  let some mode := goldMode profile | reject "expected plain or padded"
+  writeGold mode output do
+    let (original, source, record) ← readPublication query plan values
+    pure ((PublicWriter.prepare hashes 256 mode original source record).map fun (line, job) =>
+      (some line, job))
 
 -- Share the bounded proof stream and rejection policy across all public statements.
 private def verifyGold (profile proof claim : String)
     (prepare : GoldProtocol.Mode → IO (Except String GoldVerifierInput.Read)) : IO UInt32 := do
-  let mode ← match profile with
-    | "plain" => pure GoldProtocol.Mode.plain
-    | "padded" => pure GoldProtocol.Mode.padded
-    | _ => return ← reject "expected plain or padded"
+  let some mode := goldMode profile | reject "expected plain or padded"
   let passed ← match ← prepare mode with
     | .error message => return ← reject message
     | .ok (.done result) => pure result
@@ -284,6 +305,12 @@ def main (args : List String) : IO UInt32 := do
     catch e => reject e.toString
   | ["--prove-gold-spine", "padded", source, graph, output] =>
     try proveSpine .padded source graph output
+    catch e => reject e.toString
+  | ["--prove-gold-public", profile, "natural", source, plan, values, output] =>
+    try provePublic profile (.natural source) plan values output
+    catch e => reject e.toString
+  | ["--prove-gold-public", profile, "signed", width, source, plan, values, output] =>
+    try provePublic profile (.signed width source) plan values output
     catch e => reject e.toString
   | ["--verify-gold", profile, plan, proof] =>
     try checkGold none profile plan proof

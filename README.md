@@ -204,6 +204,11 @@ NO_LEAN=formal/.lake/build/bin/no-lean ./demo.sh
 
 The [Lean Goldilocks tools](proof/lean/README.md#experimental-goldilocks-proofs)
 can produce and verify both `plain` and `padded` proofs.
+The [seating example](examples/seating.lno) uses a
+[marked query](proof/lean/README.md#proving-directly-from-a-marked-query)
+to publish `seats=72`. Six rows of twelve chairs and eight rows of nine
+both work. The proof establishes that a layout fits under the stated
+assumptions. The case gives only the total. Proofs can reveal more.
 
 What determines the [statement being proved](PROOFS.md)? For
 [exchange](examples/exchange.no), the source alone determines a plan

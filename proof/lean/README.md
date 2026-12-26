@@ -243,6 +243,28 @@ and removes both supplied and inferred public values from the record
 before writing either file. The two writes are
 separate. Use the files only after a successful exit.
 
+### Proving directly from a marked query
+
+Use `--prove-gold-public` with the marked source, original plan, full
+assignment and a fresh proof path. The [writer](../../formal/PublicWriter.lean)
+keeps the specialized plan and projected assignment in memory. It makes
+one issuance attempt. Only after the proof file closes successfully
+does it print exactly the `--publish` line. For the example above, run
+
+```sh
+"$k" --prove-gold-public plain natural "$d/marked.no" "$d/plan" "$d/values" \
+  "$d/marked.gold" > "$d/marked.case" &&
+"$k" --verify-gold-relation plain "$d/marked.no" "$d/plan" \
+  --public "$d/marked.case" "$d/marked.gold"
+```
+
+For signed queries replace `natural` with `signed BITS` and verify with
+`--verify-gold-signed MODE BITS` as above. Use the same `plain` or
+`padded` mode at both ends. **Proofs can disclose witness data.**
+Check the exit status before sharing either file. If no equations
+remain, the command refuses issuance. Use `--publish` followed by
+`--specialize` without output paths for an exact check.
+
 ## Pinned exact replay
 
 Pin the root and the original plan independently. Use a full `$values`

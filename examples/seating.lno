@@ -1,0 +1,25 @@
+How many tickets can we sell?
+=============================
+
+A hall fits five to eight rows with nine to twelve chairs per row.
+The box office wants a seat count before the crew chooses the layout.
+
+> seating : nat -> nat -> type
+> seating rows width =
+>   lt 4 rows & lt rows 9 & lt 8 width & lt width 13
+>   where
+>     public seats = mul rows width
+> %query seating Rows Width
+
+Run `no examples/seating.lno` to find a layout. The four inequalities
+bound the two choices. Publishing the computed seat count adds the
+requirement that their product equal the advertised capacity.
+
+A ticket seller with the public files can check the claim by running
+
+    no-lean-projection --verify-gold-relation padded seating.lno seating.plan \
+      --public seating.case seating.gold
+
+Acceptance supports the existence of a layout under the proof system's
+assumptions. The case gives the seat count. It does not identify a
+unique layout, and the proof itself may reveal witness information.
