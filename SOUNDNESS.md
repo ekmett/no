@@ -21,11 +21,17 @@ and omitted definitions exactly. Retained ring gates rely on sampled
 field checks. With `$boundary`, reconstruction also checks every integer
 gate exactly. Both opening formats disclose the assignment.
 
-The [finite ideal experiment](#finite-ideal-experiment-for-every-driver)
-covers adaptive submissions to the native Lean verifier. The experimental
-[linked Goldilocks trial](#linked-goldilocks-trial) has separate bounds
-for one run and adaptive retries under ideal sampling and authentication
-assumptions. Concrete hash security remains open.
+**For `no-gold`, start with [GoldCorrect.raw](formal/GoldCorrect.lean).**
+Fix an unsatisfiable public plan, mode and sampler fuel. In the finite
+ideal stream model, the [bound](#raw-byte-observers) covers the chance
+that the [Lean reader](formal/GoldCRTReader.lean) accepts **any file**
+submitted by a finite adaptive byte observer. It covers `plain`, including
+[multi-prime batches](#plain-proofs-over-several-primes), and `padded`.
+[GoldCorrect.every_observer](formal/GoldCorrect.lean) supplies automatic
+budgets. `GoldCorrect.sound` gives a separate bound for typed programs.
+
+The [native projection experiment](#finite-ideal-experiment-for-every-driver)
+covers adaptive submissions with disclosed integer openings.
 
 ## What has to be fixed
 
@@ -1175,24 +1181,54 @@ sampling laws for scripts using the specified readers on finite ideal
 streams long enough for both samplers. Every branch, including refusals,
 must respect the allowed addresses, geometry, request order and budgets.
 Replaying each submitted file must recover the recorded keys, oracle
-interpretations and answers. Extending this result to arbitrary observers
-of raw bytes, concrete hashes and the Rust verifier remains open.
+interpretations and answers.
 
-**Neither mode guarantees witness privacy.** In the
-[ideal salted-tree model](formal/AdaptiveMerkle.lean), public roots can
-influence the late queries and the late view can influence the early
-checks. [ProtectedWire.Shape.prior](formal/ProtectedWire.lean) covers
-the five roots and serialized row openings for a fixed field and point.
-Opening choices use only rows in the simulated view and precede external
-leaf queries.
+### Raw byte observers
 
-[ProtectedPrefix.checked](formal/ProtectedPrefix.lean) recovers the
-field and outside point from the first three roots of an accepted
-padded file and its public context. `ProtectedPrefix.privacy` includes
-sampler refusals. It assumes independent ideal leaf labels, salts and
-arithmetic randomness, with a public script for each successful branch.
-It leaves the rest of the executable transcript, concrete hash privacy
-and reuse across proofs outside the simulation.
+[GoldCorrect.raw](formal/GoldCorrect.lean) assumes the public plan parses
+and `Record.check` rejects every assignment. It combines the
+[single-packet](formal/GoldRawRate.lean) and [plain batch](formal/GoldCRTRaw.lean)
+results. Positive-cap padded files always fail. The probability that
+any submitted file passes `GoldCRTReader.verify` is at most
+
+```
+Q / 2^134 + (Q·G + 3·Q·(Q−1)/2) / 2^256
+```
+
+* `Q` bounds all BLAKE3 and SHAKE calls, including repeats and the
+  [verification and audit calls](formal/GoldFinish.lean) for each copy.
+  With at most `U` observer calls and `F` files, [GoldCorrect.counted](formal/GoldCorrect.lean)
+  permits `Q = U + F·perSubmission`. At fuel 256, `perSubmission` is
+  [23,212,055](formal/GoldFinishCost.lean) for a single packet. Multiply
+  by `cap + 1` for a [positive-cap plain batch](formal/GoldCRTFinish.lean).
+* `G` bounds the sum of [32-byte windows](formal/GoldRawWindows.lean)
+  across all BLAKE3 inputs. Count `max(0, n − 31)` for each `n`-byte
+  input, including repeats and short reads. SHAKE adds nothing to `G`.
+
+Use worst-case totals across branches, including failed attempts.
+[GoldCorrect.every_observer](formal/GoldCorrect.lean) takes `Q` from the
+finite manifest of the observer and verifier together. It uses `Q` times
+the largest input window count for `G`. These automatic bounds can be
+vacuous. Concrete hash security and equivalence with Rust remain open.
+
+### Padded proof observations
+
+[GoldHonest.honest](formal/GoldHonest.lean) starts from a checked
+compiled assignment after field and outside-point selection. Given
+a supported plan, compatible sizes, consistent roots and correct hash
+output lengths, the Lean model emits an accepted padded file
+exactly when the remaining samplers avoid refusal.
+
+[ProtectedOracle.Instance.experiment](formal/ProtectedOrdinary.lean)
+relates ordinary ideal leaf queries to independent labels under a fresh
+nonce and coherent public streams. [ProtectedPrivacy.jointWith](formal/ProtectedPrivacy.lean)
+compares one frame or refusal with its simulation, including a bounded
+number of adaptive leaf queries after the outcome.
+[jointInterrupted](formal/ProtectedAbort.lean) also covers trees built
+before field or point failure. The simulations
+assume independent salts and arithmetic randomness. They give no guarantee
+for repeated proofs, internal prover observations or concrete hashes, and
+no end-to-end efficiency bound for the simulator. **Use public data.**
 
 ### Plain proofs over several primes
 

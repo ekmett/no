@@ -1,3 +1,4 @@
+import GoldCRTRaw
 import GoldFinalLog
 import GoldCRTTyped
 
@@ -140,6 +141,87 @@ theorem sound (parsed : TextRecord.decodePlan source = some P)
     rw [unsat] at yes
     contradiction
 
+open GoldFinish (Observer)
+open GoldRawRate (error windows maxWindows)
+open GoldRawSound (world)
+
+variable {obs : Observer} {Q G : Nat}
+
+-- The monitor executes verification on every offered file. Use the
+-- batch route only for positive-cap plain streams. Padded verification
+-- refuses a positive cap at the single-packet gate.
+def completed (P : Record.Plan) (m : Mode) (fuel : Nat) (source : String) (obs : Observer) :=
+  if m = .padded ∨ GoldTrial.cap P = 0 then GoldFinish.compile fuel m P source obs
+  else GoldCRTFinish.compile fuel P source obs
+
+def Accepts (source : String) (m : Mode) (fuel : Nat) (obs : Observer) (ω : Tape) :=
+  ∃ b ∈ obs.value (hashes ω), GoldCRTReader.verify (hashes ω) fuel m source b = true
+
+/-- Raw ideal byte observers. Q counts all calls, including verifier
+    and audit reads, G the total number of 32-byte windows on BLAKE3
+    inputs. Neither choices of primes nor typed schedules are premises. -/
+theorem raw (parsed : TextRecord.decodePlan source = some P)
+    (unsat : ∀ xs, Record.check P xs = false)
+    (budget : NativeIdeal.Budget (completed P m fuel source obs) Q)
+    (spent : ∀ ω ∈ world (completed P m fuel source obs) fuel,
+      GoldRawWindows.charge ((completed P m fuel source obs).run (hashes ω)).1 ≤ G) :
+    let tapes := world (completed P m fuel source obs) fuel
+    2^256 * Distance.count tapes (Accepts source m fuel obs) ≤
+      (Q*G + 3*(Q*(Q-1)/2) + Q*2^122) * tapes.length := by
+  have no : ¬∃ xs, Record.check P xs = true := by simp [unsat]
+  unfold completed at *
+  split
+  · rename_i one
+    rw [if_pos one] at budget spent
+    have single : m = .padded ∨ ∀ p, TextRecord.decodePlan source = some p →
+        GoldTrial.cap p = 0 := one.imp_right fun zero p same =>
+      (Option.some.inj (parsed.symm.trans same)) ▸ zero
+    unfold Accepts
+    simp only [GoldCRTReader.raw m single]
+    exact GoldRawRate.unsatisfiable parsed no budget spent
+  · rename_i wide
+    rw [if_neg wide] at budget spent
+    obtain rfl : m = .plain := by cases m <;> simp_all
+    exact GoldCRTRaw.unsatisfiable parsed (Nat.pos_of_ne_zero (fun z => wide (.inr z)))
+      no budget spent
+
+/-- Automatic finite budgets for every fixed observer. -/
+theorem every_observer (parsed : TextRecord.decodePlan source = some P)
+    (unsat : ∀ xs, Record.check P xs = false) (m : Mode) (fuel : Nat) (obs : Observer) :
+    let prog := completed P m fuel source obs
+    let q := (NativeManifest.plan prog).queries
+    let tapes := world prog fuel
+    0 < tapes.length ∧
+    2^256 * Distance.count tapes (Accepts source m fuel obs) ≤
+      error q (q*maxWindows prog) * tapes.length :=
+  ⟨GoldRawSound.live ..,raw parsed unsat (NativeIdeal.automatic _)
+    (fun ω _ => windows _ (NativeIdeal.automatic _) ω)⟩
+
+
+def perSubmission (P : Record.Plan) (m : Mode) (fuel : Nat) :=
+  if m = .padded ∨ GoldTrial.cap P = 0 then GoldFinish.perFile fuel
+  else (GoldTrial.cap P + 1) * GoldFinish.perFile fuel
+
+theorem counted {F : Nat} (parsed : TextRecord.decodePlan source = some P)
+    (calls : NativeIdeal.Budget obs Q)
+    (files : ∀ hash, NativeJoint.Xof hash → (obs.value hash).length ≤ F) :
+    NativeIdeal.Budget (completed P m fuel source obs) (Q + F * perSubmission P m fuel) := by
+  unfold completed perSubmission
+  split
+  · exact GoldFinish.counted parsed calls files
+  · exact GoldCRTFinish.counted parsed calls files
+
+theorem at_256 (parsed : TextRecord.decodePlan source = some P) (m : Mode) :
+    perSubmission P m 256 ≤ 116060275 := by
+  unfold perSubmission
+  split
+  · rw [GoldFinish.runtime]; decide
+  · exact GoldCRTFinish.runtime parsed
+
+#print axioms counted
+#print axioms at_256
+#print axioms raw
+#print axioms every_observer
 #print axioms unsupported
 #print axioms padded_refuses
 #print axioms denominator

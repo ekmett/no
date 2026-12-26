@@ -6449,10 +6449,8 @@ submitted files' declarations, digest traffic and first-order
 descriptors to be present. [GoldRelease.submit](GoldRelease.lean)
 then proves agreement of all typed requests and answers, including
 repeated reads. No equality test on oracle functions is required
-of this interface. A raw observer could expose a stream before
-registering its role. Extending the result to such observers would
-require proving that their first exposures can be assigned the
-same descriptors as the subsequent verifier replay.
+of this interface. The separate raw observer proof below permits
+stream reads without any prior registration.
 
 [GoldZero.sound](GoldZero.lean) removes the candidate receipts for
 the two released profiles. With projection cap zero, the exceptional
@@ -6487,10 +6485,10 @@ nonce, early root, trace root and mask root from a sampled BLAKE3
 input and the journal strictly before its first exposure. This covers
 both profiles and any successful verifier replay for which the public
 wrapper and early FRI context inputs also occur in the raw call list.
-Their order is unrestricted. This is a statement about earlier
-commitments. Full soundness for arbitrary raw observers would also
-require reconstructing the challenge descriptors and scheduling
-their prerequisite reads at first exposure.
+Their order is unrestricted. [GoldPreview.first](GoldPreview.lean)
+can also use the recovered pin to obtain the full SHAKE selection
+before exposing the BLAKE3 input. The observer's return value is
+unchanged.
 
 [GoldOutsideRecovery.from_prefix](GoldOutsideRecovery.lean) reconstructs
 the outside-point request in either profile. It uses the recovered
@@ -6500,6 +6498,49 @@ the same ordered group of distinct streams. Listing one request in
 the native manifest covers all 128 streams, even for a zero-length
 read. The proof assumes the selector has already run and the
 required wrapper preimages are available at the earlier log prefix.
+
+[GoldCorrect.raw](GoldCorrect.lean) bounds acceptance by the actual
+Lean byte verifier [GoldCRTReader.verify](GoldCRTReader.lean) for
+**any finite adaptive byte observer**. Fix a source that decodes to a
+plan for which `Record.check` rejects every assignment. One tape counts
+once if any offered file passes. The fraction of such tapes is at most
+
+```
+Q / 2^134 + (Q*G + 3*Q*(Q−1)/2) / 2^256.
+```
+
+Q bounds all calls in the completed program, including repeats,
+failed attempts, verification and audit. G bounds the sum over
+BLAKE3 calls of `max(input_length − 31, 0)`, the number of contiguous
+32-byte input windows. The bounds must hold across the experiment.
+`GoldCorrect.every_observer` supplies conservative budgets from the
+program's finite manifest. The product world gives every supported
+stream at least 256 random 32-byte blocks, enough for the rejection
+budget and every observable prefix. No typed schedule or replay
+certificate is required from the observer.
+
+The [single-file](GoldFinish.lean) and [batch](GoldCRTFinish.lean)
+programs append verifier and audit calls to every submission. This
+supplies the wrapper inputs, declarations and sampled reads used
+by the proof. For each call position [GoldCell.count](GoldCell.lean)
+fixes the streams outside the first-use group. An outside sampler
+owns all 128 counter streams. The early vector owns all 177 weights.
+On each resulting population, [role coherence](GoldRoleCoherence.lean)
+and [root stability](GoldFreeze.lean) fix a common interpretation for
+every successful completion using that group. [GoldPosition](GoldPosition.lean)
+charges the entire population, including refusals, before summing
+over positions. [GoldRawRate](GoldRawRate.lean) proves that one ordered
+path batch dominates every group cost in the supported dimensions.
+
+[GoldRawSound.sound](GoldRawSound.lean) and
+[GoldCRTRaw.verified](GoldCRTRaw.lean) also apply to satisfiable sources.
+They bound the stronger failure event where an accepted file lacks
+the required interpretation at its committed root. Zero-cap plans
+use the single-packet verifier. A positive cap requires distinct
+certified primes with a shared early root in plain mode. Padded mode
+refuses a positive cap. There is no prime-selection error term.
+These are ideal-stream theorems. Correspondence with Rust and
+security of concrete hash functions remain separate questions.
 
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
@@ -8297,7 +8338,7 @@ All attempts share the digest and first-issue budgets. Only the ideal
 replay keeps the decoded member views. The result gives no privacy
 guarantee.
 
-[GoldCorrect.sound](GoldCorrect.lean) gives a single statement for
+[GoldCorrect.sound](GoldCorrect.lean) gives a typed-budget statement for
 [GoldCRTReader.verify](GoldCRTReader.lean). Fix a decoded plan for which
 `Record.check` rejects every assignment. In the finite ideal experiment
 the event is acceptance of any file offered by a legal typed program.
