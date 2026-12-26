@@ -36,3 +36,7 @@ root = "CombinedPacketCases"
 [[lean_exe]]
 name = "gold-merkle-cases"
 root = "GoldMerkleCases"
+
+[[lean_exe]]
+name = "population-cases"
+root = "PopulationCases"

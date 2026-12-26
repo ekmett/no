@@ -6,7 +6,9 @@ import Fri
 namespace No.Sampling
 open No.Fri
 
-def draws {α : Type} (xs : List α) : Nat → List (List α)
+-- The full Cartesian power is a proof population. Compiled readers
+-- sample individual coordinates without materializing this list.
+noncomputable def draws {α : Type} (xs : List α) : Nat → List (List α)
   | 0 => [[]]
   | k+1 => xs.flatMap fun x => (draws xs k).map (x :: ·)
 

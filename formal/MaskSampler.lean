@@ -101,12 +101,12 @@ theorem distinct_draws (m : Nat) : (Sampling.draws (alphabet p) m).Nodup := by
       obtain ⟨_,_,rfl⟩ := List.mem_map.mp hb
       exact fun eq => ne (List.cons.inj eq).1
 
-def coefficients (n : Nat) : List (Coeff (Residue p) n) :=
+noncomputable def coefficients (n : Nat) : List (Coeff (Residue p) n) :=
   (Sampling.draws (alphabet p) (2*n)).attachWith _ (fun cs => (mem_draws p _ cs).mp)
 
 variable {ys : List (Residue p)}
 
-def vectors (dom : Domain n ys) := (coefficients p n).map (sample dom)
+noncomputable def vectors (dom : Domain n ys) := (coefficients p n).map (sample dom)
 
 theorem exact_space (dom : Domain n ys) :
     (vectors p dom).length = p.q^(2*n) ∧ (vectors p dom).Nodup ∧

@@ -108,7 +108,9 @@ jobs:
         if: env.FULL == 'true'
         run: |
           proof/lean/build.sh
-          (cd proof/lean && lake --wfail build file-replay-cases combined-packet-cases gold-merkle-cases)
+          (cd proof/lean && lake --wfail build file-replay-cases combined-packet-cases gold-merkle-cases population-cases)
+          # Keep the resource limits local to the proof-only import check.
+          (ulimit -v 262144 && timeout 15s proof/lean/.lake/build/bin/population-cases)
           python3 tests/lean_projection.py proof/target/release/no-replay \
             proof/lean/.lake/build/bin/no-lean-projection \
             proof/lean/.lake/build/bin/file-replay-cases target/release/no-check
