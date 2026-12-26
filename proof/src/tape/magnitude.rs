@@ -1,6 +1,8 @@
 //! Forward widths for exact expressions and the first failed equation.
 use super::{record, Gate, Layout, Plan, Tape};
 
+mod honest;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MagnitudeSource {
     /// A public constant.
@@ -137,35 +139,6 @@ impl Plan {
             }
         }
         Ok(bound)
-    }
-
-    // No.HonestWidths.caps starts from facts true of every accepted
-    // assignment, even when the gate appears after an operand's first use.
-    pub(crate) fn honest_widths(&self) -> Result<Vec<u32>, String> {
-        let literals = self.literal_widths()?;
-        let mut widths: Vec<_> = literals
-            .iter()
-            .map(|k| k.map_or(self.bits as u32, |k| k.bits))
-            .collect();
-        for &op in &self.gates {
-            if let Some((x, bits)) = comparison_limit(op, &literals) {
-                widths[x] = widths[x].min(bits);
-            } else if let Gate::Mul([x, y, z]) = op {
-                // A positive literal product bounds both natural factors.
-                // A zero product leaves either factor unrestricted.
-                if let Some(k) = literals[z].filter(|k| k.bits != 0) {
-                    for i in [x, y] {
-                        if literals[i].is_none() {
-                            widths[i] = widths[i].min(k.bits);
-                        }
-                    }
-                }
-            }
-        }
-        for &op in &self.gates {
-            advance(op, &mut widths, &literals)?;
-        }
-        Ok(widths)
     }
 
     /// Scan exact expressions in gate order and return bounds in declaration

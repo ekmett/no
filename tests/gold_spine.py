@@ -33,8 +33,7 @@ def opening(source, body):
     return values
 
 
-def exercise(name, mode, left, right, old, new):
-    source = examples / f"{name}.no"
+def exercise(source, mode, left, right, old, new):
     plan.write_bytes(run(lean, "--spine-plan", source))
 
     # Two valid inhabitants choose different routes on this one plan.
@@ -72,17 +71,29 @@ def exercise(name, mode, left, right, old, new):
     run(projection, "--verify-gold-spine", mode, source, proof, reject=True)
 
 
-for case in [
-    ("exchange", "plain", "f x y => f x y", "f x y => f y x",
-     b"beta", b"beta & beta"),
-    ("route", "padded", "n a x y z => <finish (pack x y) z, finish (pack z y) x>",
-     "n a x y z => <finish (pack y x) z, finish (pack z y) x>",
-     b"out n a & out n a", b"out n a"),
-]:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        plan, term, dag, record, proof = (
-            root / path for path in ("plan", "term", "graph", "values", "proof"))
-        exercise(*case)
+with tempfile.TemporaryDirectory() as public:
+    # The alternatives have independent argument choices. The second
+    # function introduces a shorter possible head, so the plan must
+    # bound conditional routing products to admit the padded profile.
+    pair = Path(public) / "use.no"
+    pair.write_text("""a : type
+b : type
+f : a -o a -o b
+g : a -o b
+%synth use : 1 x y : a. b & b
+""")
+    for case in [
+        (pair, "padded", "x y => <f x y, f x y>", "x y => <f y x, f x y>",
+         b"b & b", b"b"),
+        (examples / "route.no", "plain",
+         "n a x y z => <finish (pack x y) z, finish (pack z y) x>",
+         "n a x y z => <finish (pack y x) z, finish (pack z y) x>",
+         b"out n a & out n a", b"out n a"),
+    ]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan, term, dag, record, proof = (
+                root / path for path in ("plan", "term", "graph", "values", "proof"))
+            exercise(*case)
 
 print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")

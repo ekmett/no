@@ -6,47 +6,13 @@ import PublicPropagate
 namespace No.PublicPropagate
 open Record (Plan)
 
-private theorem insert {i j : Nat} (a : Index) (inside : i < a.size) (reads : List Nat) :
-    let b := reads.foldl (fun a k => a.modify k (j :: ·)) a
-    i < b.size ∧ ∀ t, t ∈ a[i]?.getD [] ∨ (t = j ∧ i ∈ reads) → t ∈ b[i]?.getD [] := by
-  induction reads generalizing a with
-  | nil => simp [inside]
-  | cons k ks ih =>
-    obtain ⟨len,more⟩ := ih (a.modify k (j :: ·)) (by simpa using inside)
-    refine ⟨len, fun t hit => more t ?_⟩
-    rw [Array.getElem?_modify]
-    by_cases eq : k = i
-    · subst k
-      simp only [if_true,Array.getElem?_eq_getElem inside,Option.map_some,Option.getD_some,
-        List.mem_cons] at *
-      grind
-    · simp only [if_neg eq,List.mem_cons] at *
-      grind
-
-private theorem collect {i j : Nat} {g : Gate} (a : Index) (inside : i < a.size)
-    (entries : List (Gate × Nat))
-    (hit : j ∈ a[i]?.getD [] ∨ ((g,j) ∈ entries ∧ i ∈ triggers g)) :
-    j ∈ (entries.foldl (fun a e =>
-      (triggers e.1).foldl (fun b k => b.modify k (e.2 :: ·)) a) a)[i]?.getD [] := by
-  induction entries generalizing a with
-  | nil => simpa using hit
-  | cons e es ih =>
-    obtain ⟨len,more⟩ := insert (j := e.2) a inside (triggers e.1)
-    apply ih _ len
-    rcases hit with h | ⟨h,read⟩
-    · exact .inl (more j (.inl h))
-    rcases List.mem_cons.mp h with rfl | h
-    · exact .inl (more j (.inr ⟨rfl,read⟩))
-    · exact .inr ⟨h,read⟩
-
 variable {P : Plan} {i n j : Nat} {g : Gate} {a : Cells}
 
 -- Indexing is by gate position, including repeated gates and both
 -- occurrences of a repeated operand. Membership suffices for waking.
 theorem indexed (gate : P.gates[j]? = some g) (inside : i < P.slots.length)
     (trigger : i ∈ triggers g) : j ∈ (index P)[i]?.getD [] :=
-  collect (g := g) _ (by simpa using inside) _
-    (.inr ⟨List.mem_zipIdx_iff_getElem?.mpr gate,trigger⟩)
+  GateIndex.indexed gate inside trigger
 
 private theorem unchanged (away : i ∉ triggers g) :
     candidate (a.setIfInBounds i (some n)) g = candidate a g := by

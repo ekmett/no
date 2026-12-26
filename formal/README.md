@@ -2819,7 +2819,7 @@ agreement with the signed linker. For the [Rust compiler](../proof/src/ring.rs),
 use `original d` as the input plan and `middle d full` as its assignment.
 
 On [guards-96](../proof/bench/destinations.py), sizing the ring alone
-takes 56,640 bytes and leaves 883 equations. Transferring the signed
+takes 40,800 bytes and leaves 785 equations. Transferring the signed
 bounds takes 19,072 bytes and leaves 591. The [comparison test](SignedRetainedCases.lean)
 checks the same bytes in Lean and Rust. These counts exclude the recipe
 and expanded assignment. The payload discloses the witness and provides
@@ -7792,6 +7792,35 @@ public offsets and masked replies. Reconstruction enforces bounds and
 omitted equations. Checking the terminal alone leaves residual equations
 unverified. On a comparison-compiled plan these include the constraints
 on the comparison scratch.
+
+[HonestWidths](HonestWidths.lean) bounds each wire in a satisfying
+natural assignment. A bound of `b` bits means the value is below
+`2^b`. Zero bits forces zero. A separate flag records known positivity.
+A literal comparison such as `x < 256` seeds the exact eight-bit bound.
+The [transfer rules](WidthFacts.lean) move widths through equalities,
+orders, sums and products. For `xy = z`, knowing `y > 0` gives `x ≤ z`.
+A positive product implies both factors are positive. A zero product
+alone leaves either distinct factor unrestricted. For a square below
+`2^b`, the operand needs at most `⌈b/2⌉` bits. A disequality with zero
+can supply the missing positivity fact.
+
+The [worklist](WidthFlow.lean) starts with every gate in order.
+Each strict update wakes just the [incidences](GateIndex.lean) of the
+changed wire, including the current gate. The executable traversal
+suspends list tails and shares the index. `HonestWidths.fixed` proves
+that the final table is the least strengthening of the seed closed
+under all the rules. `canonical` proves gate permutations give the
+same facts. `visits` bounds the number of gate visits after seeding
+by `G·(1 + 3·(w+1))` for `G` gates at width `w`. Each variable admits
+at most `w` strict width decreases and one transition to positive.
+The bound counts repeated operands and idle visits.
+
+`HonestWidths.honest` proves that rounding the resulting bounds up to
+whole bytes accommodates every checked record. A candidate may use
+any value fitting those bytes. Affine replay and the first-failure
+proof keep their own bounds. In particular, a one-bit estimate still
+permits a received byte of 255. A zero-width variable does not turn
+a nonlinear product into an affine definition.
 
 [RetainedOpening.lean](RetainedOpening.lean) pulls the five residual
 columns back to a payload of retained variables in declaration order.

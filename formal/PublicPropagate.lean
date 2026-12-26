@@ -1,4 +1,5 @@
 import PublicValues
+import GateIndex
 
 /- Evaluate implications of the public literals before comparison
    lowering. An equality can supply either endpoint. A sum or product
@@ -9,16 +10,13 @@ open Record (Plan)
 open PublicValues (Pins Valid Matches)
 
 abbrev Cells := Array (Option Nat)
-abbrev Index := Array (List Nat)
+abbrev Index := GateIndex.Index
 
 def triggers : Gate → List Nat
   | .eq x y | .add x y _ | .mul x y _ => [x,y]
   | _ => []
 
-def index (P : Plan) : Index :=
-  P.gates.zipIdx.foldl (fun entries pair =>
-    (triggers pair.1).foldl (fun a i => a.modify i (pair.2 :: ·)) entries)
-    (Array.replicate P.slots.length [])
+def index (P : Plan) : Index := GateIndex.build triggers P
 
 def candidate (a : Cells) : Gate → Option (Nat × Nat)
   | .eq x y =>

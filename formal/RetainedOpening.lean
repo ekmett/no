@@ -174,9 +174,16 @@ private def control : Plan :=
   ⟨32,[none,some 3,none,none,none,none,none,some 65535,some 255,some 0],
     [.mul 1 0 2,.add 2 2 3,.add 3 1 4,.mul 4 0 5,.add 6 1 2,.le 0 7,.le 5 8,.le 6 9]⟩
 
+-- Supply a two-byte first input to test little-endian transpose.
+-- The honest analysis now derives a tighter bound for that wire.
+private def wide : Profile control :=
+  let k := fun i : Nat => if i = 6 then 0 else if i = 5 then 1 else 2
+  ⟨AffineWidth.policy control (fun i => 8 * k i),k,
+    fun _ i => by dsimp [k,control]; split <;> first | decide | split <;> decide,fun _ => rfl⟩
+
 #guard !check control [257,771,1542,1545,13,0]
 #guard Id.run do
-  let c := Profile.honest control
+  let c := wide
   let some (inputs,xs) := RetainedRecord.reconstructWith control c [1,1,13] | return false
   let v := values xs
   let allow := c.allow
@@ -192,6 +199,20 @@ private def control : Plan :=
     (q .y).bias == -3 && r .z == [-3,-768,2] &&
     Extraction.slots.map (claims control allow cast 2 [1,-1] 3 reply) ==
       [3090,511,-745,-1,2]
+
+-- In the inferred profile, the second definition forces wire 2
+-- below four. Its positive literal multiplier then bounds wire 0.
+#guard Id.run do
+  let c := Profile.honest control
+  let read := RetainedRecord.reconstructWith control c
+  let some (inputs,xs) := read [1,13] | return false
+  let cast := fun x : Nat => (x : Rat)
+  let reply := direct control c.allow c.bytes cast 2 [1,-1] 3 [1,13]
+  return inputs == [1,3,6,9,13,0] && !check control inputs &&
+    RetainedRecord.widths control c == [1,1,0] && (read [1,1,13]).isNone &&
+    encodeFor control c.allow c.bytes (values xs) == [1,13] &&
+    Extraction.slots.map (claims control c.allow cast 2 [1,-1] 3 reply) ==
+      [18,-1,23,-1,2]
 
 -- Refuse the affine sum at address 4. It now has its own two-byte
 -- block and a consistency row before the product.

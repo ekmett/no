@@ -134,19 +134,21 @@ fn plain_distinct_fields_and_one_root() -> Result<(), String> {
 
 #[test]
 fn wide_product_requires_all_projections() -> Result<(), String> {
-    let source = Plan::parse("NO-NAT-1 512\nv\nv\nmul 0 0 1\neq 1 1\n")?;
-    assert_eq!(source.compile_ring()?.retained()?.divisor_cap()?, 4);
-    let error = gold::prove(&source, Mode::Padded, "$values 3 9").unwrap_err();
+    // Distinct operands can each span the header when the other is zero.
+    let source = Plan::parse("NO-NAT-1 512\nv\nv\nv\nmul 0 1 2\neq 2 2\n")?;
+    let cap = source.compile_ring()?.retained()?.divisor_cap()? as usize;
+    assert!(cap > 0);
+    let error = gold::prove(&source, Mode::Padded, "$values 3 5 15").unwrap_err();
     assert!(error.contains("divisor cap"));
     assert_eq!(gold::verify(&source, Mode::Padded, &[]).unwrap_err(), error);
-    let proof = gold::prove(&source, Mode::Plain, "$values 3 9")?;
+    let proof = gold::prove(&source, Mode::Plain, "$values 3 5 15")?;
     let check = |data: &[u8]| gold::verify(&source, Mode::Plain, data);
     check(&proof)?;
-    let all = frames(&proof, 5);
-    assert!(check(&all[..4].concat()).is_err());
+    let all = frames(&proof, cap + 1);
+    assert!(check(&all[..cap].concat()).is_err());
     assert!(check(&proof[..proof.len() - 1]).is_err());
     assert!(check(&all[0][4..]).is_err());
-    let other = Plan::parse("NO-NAT-1 512\nv\nv\nmul 0 0 1\neq 0 0\n")?;
+    let other = Plan::parse("NO-NAT-1 512\nv\nv\nv\nmul 0 1 2\neq 0 0\n")?;
     assert!(gold::verify(&other, Mode::Plain, &proof).is_err());
     Ok(())
 }

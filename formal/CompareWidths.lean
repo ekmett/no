@@ -266,7 +266,7 @@ private def triangle := Lowering.compile (Triangle.program 256)
   check ring [7,24,625,49,576,625,6,17,23,0,17,16] &&
     (AffinePartition.definitions ring (allow p)).map AffineTape.Def.z == [0,1,5,8] &&
     small == [(6,2),(7,2),(11,1),(12,1),(13,1),(14,1),(15,1),(16,1)] &&
-    (small.map Prod.snd).sum == 10 && (plain.map Prod.snd).sum == 352
+    (small.map Prod.snd).sum == 10 && (plain.map Prod.snd).sum == 10
 
 -- A 10-byte encoding of the checked triangle. A different 10-byte
 -- input is still decodable even though x = 256 exceeds its honest

@@ -113,9 +113,10 @@ theorem exact_iff (read : reconstructWith p c b = some (ins,xs))
 
 -- The strict residual bound permits 253 bits at cap zero. Raising
 -- the literal by one bit crosses that threshold for the same byte.
+-- Both products admit x = 1. A zero target would force x to zero.
 #guard
   let report := fun k : Nat =>
-    let p : Plan := ⟨256,[none,some (2^k),some 0,some 255],[.mul 0 1 2,.le 0 3]⟩
+    let p : Plan := ⟨256,[none,some (2^k),some (2^k),some 255],[.mul 0 1 2,.le 0 3]⟩
     let c := Profile.honest p
     (widths p c,bits p c,cap p c)
   report 244 == ([1],253,0) && report 245 == ([1],254,1)

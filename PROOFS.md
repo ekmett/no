@@ -1491,17 +1491,25 @@ fn triangle(plan_text: &str) -> Result<Vec<u16>, String> {
 The six source bytes store the legs (one byte each) and their squares
 (two bytes each). The ten ring bytes store the same squares and six
 one-byte comparison witnesses. The [compiler](proof/src/ring.rs)
-derives widths before lowering, when both legs have an explicit upper
-bound of 24. Sizing the ring alone with `ring.plan().retained(Derived)?`
-loses those bounds and takes 352 bytes.
-[CompareWidths.lean](formal/CompareWidths.lean) proves that the transferred
-widths fit every satisfying compiled assignment.
+transfers the source bounds through comparison lowering.
+[CompareWidths.lean](formal/CompareWidths.lean) proves they fit every
+satisfying compiled assignment. On this example, sizing the ring alone
+with `ring.plan().retained(Derived)?` also takes ten bytes. Each leg
+plus a nonnegative slack equals 24, so the sum bounds both operands.
 
-The [width pass](formal/HonestWidths.lean) also uses a positive literal
-product. If `mul x y k` has a literal result `k > 0`, each natural factor
-is at most `k`, even at an earlier use. For example, a result of 256
-requires room for the factor 256, so each unconstrained factor gets two
-bytes. A product of zero gives no such bound.
+The [width pass](proof/src/tape/magnitude/honest.rs) tracks an upper bit
+width and known positivity for each wire. Equality transfers both facts.
+A sum bounds each summand. A product bounds a factor when the other
+factor is positive. For example, `mul x y k` with literal `k = 256`
+requires two bytes per unconstrained factor, since either could be 256.
+With `k = 0`, either factor could occupy the full record width.
+Comparisons can supply missing facts later in the plan. Each improvement
+revisits the gates using that wire until no gate can improve any bound.
+
+These [facts](formal/HonestWidths.lean) size satisfying assignments.
+For an arbitrary payload the verifier starts again from the rounded
+byte capacities. The [first-failure bound](formal/FirstFailure.lean)
+still uses only the exact prefix to bound the first false equation.
 
 The verifier derives the [recipe](proof/src/tape/retained.rs) from its
 own source plan. `ring.pack` checks the source assignment and its extension.
@@ -1591,8 +1599,8 @@ randomness source.
 `NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses
 `NO-GOLD-EXPERIMENT-1`.
 
-**Regenerate plain and padded proofs if the positive literal product
-rule changes the retained layout.** The [early commitment](proof/src/field/gold/layout.rs)
+**Regenerate plain and padded proofs if width propagation changes the
+retained layout.** The [early commitment](proof/src/field/gold/layout.rs)
 binds the derived coordinates and widths. Both readers derive one layout
 from the plan, with the existing version tags. A smaller layout can also
 reduce the number of plain packets or make a plan eligible for padding.

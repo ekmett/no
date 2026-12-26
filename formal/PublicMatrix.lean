@@ -702,18 +702,19 @@ theorem compact_compatibility (read : decodeCompact P c h header b = some y)
         y.record.block (coins y s e.cast count))) (InterleavedView.cells (lane y e.cast))) zs :=
   compatibility y s (compact_iff.mp read).1 passed e valid count zs
 
--- A retained two-byte cut at the original address. The decoder accepts
+-- A 16-bit square limits the operand to one byte. The retained
+-- result still takes two bytes at its original address. The decoder accepts
 -- the wrong square as a bounded prior record. Its residual check fails.
 #guard Id.run do
   let P : Record.Plan := ⟨16,[none,some 0,none,none],[.mul 0 0 2,.le 3 1]⟩
   let c := Profile.honest P
   let header := [99,1]
-  let b : Bytes := [3,0,1,2] ++ (List.range 22).flatMap (fun i => little 64 (i + 256))
+  let b : Bytes := [3,1,2] ++ (List.range 22).flatMap (fun i => little 64 (i + 256))
   let read := decodeCompact P c 2 header
   let some w := read b | return false
   return w.record.words == [3,0,513,0] && !Record.check P w.record.inputs &&
     message w == header ++ b && (read b.tail).isNone && (read (b ++ [0])).isNone &&
-    slot w 0 == [3,0] && slot w 6 == [] && slot w 2 == [] && slot w 4 == [1,2] &&
+    slot w 0 == [3] && slot w 6 == [] && slot w 2 == [] && slot w 4 == [1,2] &&
     (w.reserve .x ⟨1,by decide⟩).val == 257 &&
     (w.reserve .y ⟨0,by decide⟩).val == 258 &&
     (w.reserve .z ⟨1,by decide⟩).val == 261 &&

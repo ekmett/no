@@ -6,78 +6,12 @@ import PublicPropagate
 namespace No.PublicPropagate
 open Record (Plan)
 
-private theorem push (xs : List (List Nat)) (i j : Nat) :
-    (xs.modify i (j :: ·)).flatten.length ≤ xs.flatten.length + 1 := by
-  induction xs generalizing i with
-  | nil => cases i <;> simp [List.modify]
-  | cons x xs ih =>
-    cases i with
-    | zero => simp [List.modify]
-    | succ i => simpa [List.modify,Nat.add_assoc] using Nat.add_le_add_left (ih i) x.length
-
-private theorem row (a : Index) (j : Nat) (reads : List Nat) :
-    let b := reads.foldl (fun a i => a.modify i (j :: ·)) a
-    b.size = a.size ∧ b.toList.flatten.length ≤ a.toList.flatten.length + reads.length := by
-  induction reads generalizing a with
-  | nil => simp
-  | cons i is ih =>
-    obtain ⟨size,le⟩ := ih (a.modify i (j :: ·))
-    refine ⟨size.trans Array.size_modify,Nat.le_trans le ?_⟩
-    rw [Array.toList_modify,List.length_cons]
-    have := push a.toList i j
-    omega
-
-private theorem rows (a : Index) (entries : List (Gate × Nat)) :
-    let b := entries.foldl (fun a e =>
-      (triggers e.1).foldl (fun b i => b.modify i (e.2 :: ·)) a) a
-    b.size = a.size ∧ b.toList.flatten.length ≤ a.toList.flatten.length + 2 * entries.length := by
-  induction entries generalizing a with
-  | nil => simp
-  | cons e es ih =>
-    obtain ⟨size,le⟩ := row a e.2 (triggers e.1)
-    obtain ⟨len,bound⟩ := ih ((triggers e.1).foldl (fun b i => b.modify i (e.2 :: ·)) a)
-    refine ⟨len.trans size,Nat.le_trans bound ?_⟩
-    have : (triggers e.1).length ≤ 2 := by cases e.1 <;> simp [triggers]
-    rw [List.length_cons]
-    omega
-
 theorem storage (P : Plan) : (index P).size = P.slots.length ∧
-    (index P).toList.flatten.length ≤ 2 * P.gates.length := by
-  simpa [index] using rows (Array.replicate P.slots.length []) P.gates.zipIdx
+    (index P).toList.flatten.length ≤ 2 * P.gates.length :=
+  GateIndex.storage P (fun g => by cases g <;> simp [triggers])
 
--- Charge the entire incidence list only when a blank wire becomes
--- fixed. Repeated operands retain each copy of their gate index.
-private def reserve : List (List Nat) → List (Option Nat) → Nat
-  | d::ds, x::xs => (if x = none then d.length else 0) + reserve ds xs
-  | _, _ => 0
-
-private theorem reserve_le (ds : List (List Nat)) (xs : List (Option Nat)) :
-    reserve ds xs ≤ ds.flatten.length := by
-  induction ds generalizing xs with
-  | nil => simp [reserve]
-  | cons d ds ih =>
-    cases xs with
-    | nil => simp [reserve]
-    | cons x xs =>
-      simp only [reserve,List.flatten_cons,List.length_append]
-      exact Nat.add_le_add (by split <;> simp) (ih _)
-
-private theorem pay (ds : List (List Nat)) (xs : List (Option Nat)) (i n : Nat)
-    (fresh : xs[i]? = some none) :
-    reserve ds (xs.set i (some n)) + (ds[i]?.getD []).length = reserve ds xs := by
-  induction ds generalizing i xs with
-  | nil => simp [reserve]
-  | cons d ds ih =>
-    cases xs with
-    | nil => simp at fresh
-    | cons x xs =>
-      cases i with
-      | zero =>
-        simp at fresh
-        simp [reserve,fresh,Nat.add_comm]
-      | succ i =>
-        simp at fresh
-        simp [reserve,Nat.add_assoc,ih xs i fresh]
+-- A blank wire can be filled only once.
+private def rank (x : Option Nat) := if x.isNone then 1 else 0
 
 -- Graph of the actual worklist, recording one visit per popped ID.
 -- Filling a cell prepends the original list, with no deduplication.
@@ -131,13 +65,14 @@ theorem trace (bound : Nat) (gates : Array Gate) (dep : Index) (a : Cells) (todo
 
 private theorem charged {bound t : Nat} {gates : Array Gate} {dep : Index} {a : Cells}
     {todo : List Nat} {out : Option Cells} (record : Visits bound gates dep a todo out t) :
-    t ≤ todo.length + reserve dep.toList a.toList := by
+    t ≤ todo.length + GateIndex.reserve rank dep.toList a.toList := by
   induction record with
   | done => omega
   | skip _ _ ih => rw [List.length_cons]; omega
   | overflow => rw [List.length_cons]; omega
   | @write a j rest out t i n _ fresh _ _ ih =>
-    have used := pay dep.toList a.toList i n (by simpa using fresh)
+    have used := GateIndex.pay rank dep.toList a.toList i (f := none) (t := some n)
+      (by simpa using fresh) (by simp [rank])
     rw [Array.getElem?_toList] at used
     rw [List.length_append,Array.toList_setIfInBounds] at ih
     rw [List.length_cons]
@@ -148,7 +83,9 @@ theorem Visits.bound {P : Plan} {t : Nat} {out : Option Cells}
       (List.range P.gates.length) out t) : t ≤ 3 * P.gates.length := by
   have le := charged record
   rw [List.length_range] at le
-  have slots := reserve_le (index P).toList P.slots.toArray.toList
+  have slots := GateIndex.reserve_le rank (index P).toList P.slots.toArray.toList 1
+    (by intro f _; cases f <;> simp [rank])
+  rw [Nat.mul_one] at slots
   have count := (storage P).2
   omega
 

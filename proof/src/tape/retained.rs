@@ -394,9 +394,12 @@ mod tests {
         assert_eq!(ring.pack("$values 256 1 257")?, [0, 1, 1, 0]);
         assert!(layout.reconstruct(&[1, 0, 1, 1]).is_err());
 
-        // A stronger literal comparison still wins, even for a square.
+        // A stronger literal comparison still wins. A square has
+        // an even smaller root bound, including the endpoint 16.
+        let p = Plan::parse("NO-NAT-1 256\nv\nv\nk 256\nlt 0 2\nmul 0 1 2\n")?;
+        assert_eq!(p.honest_widths()?, [8, 9, 9]);
         let p = Plan::parse("NO-NAT-1 256\nv\nk 256\nlt 0 1\nmul 0 0 1\n")?;
-        assert_eq!(p.honest_widths()?, [8, 9]);
+        assert_eq!(p.honest_widths()?, [5, 9]);
         let zero = Plan::parse("NO-NAT-1 256\nv\nv\nk 0\nmul 0 1 2\n")?;
         assert_eq!(zero.honest_widths()?, [256, 256, 0]);
         let unknown = Plan::parse("NO-NAT-1 256\nv\nv\nv\nmul 0 1 2\n")?;
@@ -487,7 +490,7 @@ mod tests {
     #[test]
     fn original_and_ring_triangle_layouts() -> Result<(), String> {
         // Same exported triangle before and after comparison lowering.
-        // The ring plan cannot inherit bounds absent from its own gates.
+        // Reverse propagation recovers the leg bounds from the slack sums.
         let wires = "NO-NAT-1 256\nv\nv\nk 25\nk 1\nk 24\n";
         let products = "mul 2 2 5\nmul 0 0 6\nmul 1 1 7\nadd 6 7 8\neq 8 5\n";
         let original = Plan::parse(&format!(
@@ -506,17 +509,14 @@ mod tests {
         assert_eq!(transported.payload_bytes(), 10);
         assert_eq!(transported.residual_bits(), 18);
         assert_eq!(transported.divisor_cap()?, 0);
-        assert_eq!(ring.retained(Derived)?.residual_bits(), 512);
+        assert_eq!(ring.retained(Derived)?.residual_bits(), 18);
         assert_eq!(original.retained(Derived)?.residual_bits(), 17);
         compare(&transported, &f, &compiled.pack(record)?)?;
         assert_eq!(
             original.retained(Derived)?.pack(record)?,
             [7, 24, 49, 0, 64, 2]
         );
-        for (p, text, expected) in [
-            (&original, record, [160, 6]),
-            (&ring, &extended, [352, 352]),
-        ] {
+        for (p, text, expected) in [(&original, record, [160, 6]), (&ring, &extended, [352, 10])] {
             for (policy, bytes) in [Full, Derived].into_iter().zip(expected) {
                 let layout = p.retained(policy)?;
                 let data = layout.pack(text)?;
