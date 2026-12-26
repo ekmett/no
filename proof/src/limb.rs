@@ -51,6 +51,7 @@ enum Cell {
 
 struct Builder {
     m: usize,
+    bits: usize,
     cells: Vec<Cell>,
     gates: Vec<Gate>,
 }
@@ -58,10 +59,15 @@ struct Builder {
 impl Builder {
     // Counts are computed from the already bounded ring plan. Reject
     // before allocating the digit arrays or any convolution rows.
-    fn new(p: &Plan, bytes: usize) -> Result<Self, String> {
-        let m = p.bits.div_ceil(DIGIT);
-        let private = m * p.wires.iter().filter(|x| x.is_none()).count();
-        let mut slots = POOL + m * p.wires.len() + private + 2 * bytes.div_ceil(31) + 2;
+    fn cost(
+        p: &Plan,
+        bytes: usize,
+        end: usize,
+        m: usize,
+        inputs: usize,
+    ) -> Result<(usize, usize), String> {
+        let private = m * inputs;
+        let mut slots = POOL + m * end + private + 2 * bytes.div_ceil(31) + 2;
         let mut gates = private;
         for g in &p.gates {
             let (space, rows) = match g {
@@ -73,10 +79,18 @@ impl Builder {
             slots += space;
             gates += rows;
         }
+        Ok((slots, gates))
+    }
+
+    fn new(p: &Plan, bytes: usize) -> Result<Self, String> {
+        let mut bits = p.bits;
+        let mut m = bits.div_ceil(DIGIT);
+        let inputs = p.wires.iter().filter(|x| x.is_none()).count();
         // Prefer the full bank. Only slot overflow can omit arithmetic
         // copies of trailing literals. The checked ring and exact source
         // suffix remain whole. Gate::reads includes destinations.
         let mut end = p.wires.len();
+        let (mut slots, mut gates) = Self::cost(p, bytes, end, m, inputs)?;
         if slots > MAX_WIRES && gates <= MAX_GATES {
             end = p
                 .wires
@@ -87,12 +101,26 @@ impl Builder {
                 end = end.max(i + 1);
             }
             slots -= m * (p.wires.len() - end);
+
+            // Only a second slot overflow can change digit geometry.
+            // Include every retained literal as well as free wires.
+            if slots > MAX_WIRES {
+                let widths = p.honest_widths()?;
+                let peak = widths[..end].iter().copied().max().unwrap_or(0) as usize;
+                bits = peak.max(1).next_multiple_of(16).min(p.bits);
+                let narrow = bits.div_ceil(DIGIT);
+                if narrow < m {
+                    m = narrow;
+                    (slots, gates) = Self::cost(p, bytes, end, m, inputs)?;
+                }
+            }
         }
         if slots > MAX_WIRES || gates > MAX_GATES {
             return Err("limb expansion exceeds plan capacity".into());
         }
         let mut builder = Self {
             m,
+            bits,
             cells: Vec::with_capacity(slots),
             gates: Vec::with_capacity(gates),
         };
@@ -134,7 +162,7 @@ impl Builder {
     // Digit cells keep their original physical order. All complements
     // follow them, so no multiplication operand is a destination.
     fn inputs(&mut self, p: &Plan, end: usize) -> Result<(), String> {
-        let top = p.bits - DIGIT * (self.m - 1);
+        let top = self.bits - DIGIT * (self.m - 1);
         for k in [
             0,
             1,
@@ -148,7 +176,7 @@ impl Builder {
         for (i, slot) in p.wires[..end].iter().enumerate() {
             let digits = slot
                 .as_ref()
-                .map(|text| record::digits(text, p.bits / 16))
+                .map(|text| record::digits(text, self.bits / 16))
                 .transpose()?;
             for j in 0..self.m {
                 self.push(match &digits {
@@ -239,6 +267,7 @@ pub(crate) struct Lowered {
 }
 
 pub(crate) struct Encoder {
+    limbs: usize,
     cells: Vec<Cell>,
 }
 
@@ -261,7 +290,10 @@ impl Lowered {
         let plan = Plan::parse(&text)?;
         Ok(Self {
             plan,
-            encoder: Encoder { cells: b.cells },
+            encoder: Encoder {
+                limbs: b.bits / 16,
+                cells: b.cells,
+            },
         })
     }
 }
@@ -277,7 +309,15 @@ impl Encoder {
                     words.push(v);
                     continue;
                 }
-                Cell::Digit(i, j) => word(slice(&source[n * i..n * (i + 1)], j * DIGIT, DIGIT)),
+                Cell::Digit(i, j) => {
+                    // The checked ring keeps its original physical stride.
+                    // Never silently discard a nonzero high limb.
+                    let input = &source[n * i..n * (i + 1)];
+                    if self.limbs < n && j == 0 && input[self.limbs..].iter().any(|&x| x != 0) {
+                        return Err("limb bound exceeded".into());
+                    }
+                    word(slice(input, j * DIGIT, DIGIT))
+                }
                 Cell::Gap(k, x) => {
                     let limit = slice(&words[k], 0, 128);
                     word(

@@ -83,8 +83,10 @@ theorem cost_iff (text : String) (r : Record.Plan) (s g : Nat)
     LimbSuffix.cost text r = some (s,g) ↔
       (∀ op ∈ r.gates, Compare.Ring op) ∧
       (layout text r).slots.length = s ∧ (layout text r).gates.length = g := by
-  have h := LimbSuffix.selected_keeps text r
-  rw [LimbSuffix.cost_selected,fullCost_iff _ _ _ _ (by rw [h.w]; exact size),h.gates]
+  have le := LimbSuffix.effective_width_le text r
+  have pos := LimbSuffix.effective_pos text (r := r) (by unfold count at size; omega)
+  rw [LimbSuffix.cost_selected,fullCost_iff _ _ _ _
+    (by unfold count at *; omega),LimbSuffix.effective_gates]
   rfl
 
 theorem layout_preserved {text : String} {r : Record.Plan}
@@ -93,7 +95,8 @@ theorem layout_preserved {text : String} {r : Record.Plan}
     (fits : (rawLayout text r).slots.length ≤ 4096) :
     layout text r = rawLayout text r := by
   have hit := (fullCost_iff text r _ _ size).mpr ⟨ring,rfl,rfl⟩
-  rw [layout,LimbSuffix.preferred hit fits]
+  have same := LimbSuffix.preferred hit fits
+  rw [layout,LimbSuffix.prefix_preferred (by rw [same]; exact hit) fits,same]
 
 #print axioms layout_preserved
 

@@ -125,3 +125,58 @@ fn literal_tail() -> Result<(), String> {
     assert!(extra.plan.wires.len() >= bare.plan.wires.len() + 512_usize.div_ceil(DIGIT));
     Ok(())
 }
+
+#[test]
+fn narrow_product_bank() -> Result<(), String> {
+    // A positive pinned product bounds both factors, including one
+    // that really needs a second digit. A wide suffix is public only.
+    let product = ones(121);
+    let mut text = format!("NO-NAT-1 256\nk {product}\n");
+    let mut values = String::from("$values");
+    for i in 0..150 {
+        let x = 2 * i + 1;
+        writeln!(text, "v\nv\nmul {x} {} 0", x + 1).unwrap();
+        write!(values, " 1 {product}").unwrap();
+    }
+    let wide = format!("k {}\n", ones(256));
+    let source = format!("{text}{wide}");
+    let p = Plan::parse(&source)?;
+    let ring = p.compile_ring()?;
+    let q = Lowered::build(ring.plan(), source.as_bytes())?;
+    assert_eq!(q.plan.wires[4].as_deref(), Some("2047")); // 128 - 117 bits
+    let mut cells = ring.lift(&values)?;
+    let encoded = q.encoder.encode(p.bits, &cells)?;
+    q.plan.compile_ring()?.pack(&encoded)?;
+
+    // Even a deliberately unchecked word above both digits must fail.
+    cells[2 * (p.bits / 16) - 1] = 1;
+    assert!(q.encoder.encode(p.bits, &cells).is_err());
+
+    // Unconstrained inputs and wide literals inside the prefix matter.
+    for extra in ["v\n".to_owned(), format!("{wide}eq 301 301\n")] {
+        let src = format!("{text}{extra}");
+        assert!(Lowered::build(&Plan::parse(&src)?, src.as_bytes()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn narrow_only_on_slot_overflow() -> Result<(), String> {
+    let small = "NO-NAT-1 256\nk 0\nv\neq 0 1\n";
+    for tail in [String::new(), "k 0\n".repeat(1300)] {
+        let text = format!("{small}{tail}");
+        let q = Lowered::build(&Plan::parse(&text)?, text.as_bytes())?;
+        assert_eq!(q.encoder.limbs, 256 / 16);
+    }
+    let mut text = String::from("NO-NAT-1 256\nk 0\n");
+    for i in 1..=700 {
+        writeln!(text, "v\neq 0 {i}").unwrap();
+    }
+    // Forced zeros still need the minimum physical width.
+    let q = Lowered::build(&Plan::parse(&text)?, text.as_bytes())?;
+    assert_eq!(q.encoder.limbs, 1);
+    // Exceeding the original gate budget precludes narrowing.
+    text.push_str(&"eq 0 1\n".repeat(4100));
+    assert!(Lowered::build(&Plan::parse(&text)?, text.as_bytes()).is_err());
+    Ok(())
+}

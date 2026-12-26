@@ -195,25 +195,34 @@ private theorem scratch_eq {x y : Values} {gs : List Gate} (m : Nat)
     rw [List.flatMap_cons,List.flatMap_cons,ih tail]
     cases g <;> simp [Gate.reads] at here <;> simp [LimbEmit.aux] <;> rw [here.1,here.2.1]
 
+open LimbSuffix (effective)
+
+private theorem effective_size (text : String) {r : Plan} (size : 0 < r.width ∧ r.width ≤ 512) :
+    0 < (effective text r).width ∧ (effective text r).width ≤ 512 :=
+  ⟨LimbSuffix.effective_pos text size.1,Nat.le_trans (LimbSuffix.effective_width_le text r) size.2⟩
+
 theorem layout_scope {r : Plan} (text : String)
     (ring : ∀ g ∈ r.gates, Compare.Ring g)
     (scope : ∀ g ∈ r.gates, ∀ j ∈ g.reads, j < r.slots.length) :
     ∀ g ∈ (layout text r).gates, ∀ i ∈ g.reads, i < (layout text r).slots.length := by
   have h := LimbSuffix.selected_keeps text r
-  exact rawLayout_scope text (by rw [h.gates]; exact ring) (h.scope scope)
+  exact rawLayout_scope text (by rw [LimbSuffix.effective_gates]; exact ring) (h.scope scope)
 
 theorem layout_forward {text : String} {r : Plan} {ins xs : List Nat}
     (bound : text.utf8ByteSize ≤ 262144) (size : 0 < r.width ∧ r.width ≤ 512)
     (ring : ∀ g ∈ r.gates, Compare.Ring g)
     (bind : Binds r.slots ins xs) (fit : Record.InRange r xs) (ok : Accept r.gates (values xs)) :
-    Record.check (layout text r)
-      (inputs r.width ins ++ scratch (count r.width) (values xs) r.gates) = true := by
+    Record.check (layout text r) (inputs (effective text r).width ins ++
+      scratch (count (effective text r).width) (values xs) r.gates) = true := by
   have h := LimbSuffix.selected_keeps text r
-  have short := h.take bind
-  have pass := rawLayout_forward (r := LimbSuffix.selected text r) bound
-    (by rw [h.w]; exact size) (by rw [h.gates]; exact ring) short
-    (h.range bind fit) (h.accept bind fit ok)
-  rw [h.w,h.gates,← scratch_eq _ (h.reads (bind.width ▸ fit.2) bind short)] at pass
+  -- Only a checked prefix justifies the tighter bound on its cells.
+  have prefixOk : Record.check (LimbSuffix.selected text r) ins = true := Record.check_iff.mpr
+    ⟨_,h.take bind,h.range bind fit,h.accept bind fit ok⟩
+  obtain ⟨ys,short,ready,accepted⟩ := Record.check_iff.mp
+    ((LimbSuffix.effective_check text r ins).mp prefixOk)
+  have pass := rawLayout_forward (r := effective text r) bound (effective_size text size)
+    (by rw [LimbSuffix.effective_gates]; exact ring) short ready accepted
+  rw [LimbSuffix.effective_gates,← scratch_eq _ (h.reads (bind.width ▸ fit.2) bind short)] at pass
   exact pass
 
 theorem layout_backward {text : String} {r : Plan} {data : List Nat}
@@ -222,14 +231,16 @@ theorem layout_backward {text : String} {r : Plan} {data : List Nat}
     (literals : ∀ k, some k ∈ r.slots → k < 2^r.width)
     (ok : Record.check (layout text r) data = true) :
     ∃ ins xs, Binds r.slots ins xs ∧ Record.check r ins = true ∧
-      data = inputs r.width ins ++ scratch (count r.width) (values xs) r.gates := by
+      data = inputs (effective text r).width ins ++
+        scratch (count (effective text r).width) (values xs) r.gates := by
   have h := LimbSuffix.selected_keeps text r
-  obtain ⟨ins,ys,short,checked,eq⟩ := rawLayout_backward (r := LimbSuffix.selected text r)
-    (text := text) (by rw [h.w]; exact size) (by rw [h.gates]; exact ring)
-    (h.scope scope) (h.literals literals) ok
+  obtain ⟨ins,ys,short,checked,eq⟩ := rawLayout_backward (r := effective text r)
+    (text := text) (effective_size text size) (by rw [LimbSuffix.effective_gates]; exact ring)
+    (h.scope scope) (LimbSuffix.effective_literals text literals) ok
   obtain ⟨xs,full⟩ := h.extend short
-  refine ⟨ins,xs,full,(h.check_iff scope literals).mpr checked,?_⟩
-  rw [eq,h.w,h.gates,scratch_eq _ (h.reads scope full short)]
+  have prefixOk := (LimbSuffix.effective_check text r ins).mpr checked
+  refine ⟨ins,xs,full,(h.check_iff scope literals).mpr prefixOk,?_⟩
+  rw [eq,LimbSuffix.effective_gates,scratch_eq _ (h.reads scope full short)]
 
 variable {text : String} {p : Plan}
 
@@ -240,10 +251,9 @@ private theorem compiled_ring (p : Plan) :
 private theorem encoded (t : Target text p) {ins full xs : List Nat}
     (expand : Compare.expand p ins = some full)
     (bind : Binds (Compare.compile p).slots full xs) :
-    t.encode ins = some (inputs p.width full ++
-      scratch (count p.width) (values xs) (Compare.compile p).gates) := by
-  simp [Target.encode,expand,Record.fill_iff.mpr bind]
-  rfl
+    t.encode ins = some (inputs (effective text (Compare.compile p)).width full ++
+      scratch (count (effective text (Compare.compile p)).width) (values xs) (Compare.compile p).gates) := by
+  simp [Target.encode,expand,Record.fill_iff.mpr bind,t.chosen]
 
 /-- Every valid source assignment produces a checked physical record. -/
 theorem Target.total (t : Target text p) (_parsed : TextRecord.decodePlan text = some p)

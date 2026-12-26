@@ -1439,7 +1439,16 @@ allows 120 addresses per permutation block and up to `2^248` choices
 per row. At 121 interchangeable addresses each factor can require
 16 bytes. A product of those two input cells can then need 256 bits
 before its equation has been checked. The intended product alone
-cannot bound those inputs. Preparation leaves sampling open.
+cannot bound those inputs.
+
+The single-file example with `f` and the goal both taking 121 linear
+arguments of type `p 0` to a result `o` needs lowering. Even after
+trimming unused trailing literals, the original three-digit layout
+exceeds the slot limit. [Width selection](formal/LimbWidthChoice.lean)
+shows that 128 bits suffice for every checked word in the retained
+ring. The two-digit layout fits and enforces that bound with its own
+equations. The native cap and the checks on incoming bytes stay
+unchanged. Preparation leaves sampling open.
 
 Every published class dispatch plan has a checked assignment, including
 the one choosing ordinal zero throughout. The source-only producer

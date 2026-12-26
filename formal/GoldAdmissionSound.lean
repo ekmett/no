@@ -350,16 +350,24 @@ theorem fits_target (parsed : TextRecord.decodePlan text = some p)
 
 theorem fits_original (parsed : TextRecord.decodePlan text = some p)
     (t : LimbCompiler.Target text p) : fits p := by
-  apply fits_packed (m:=LimbDigits.count p.width) parsed (LimbSuffix.admit_supported t.admitted)
-  · unfold LimbDigits.count
-    omega
-  · -- The front reserves a complement per private digit. Dropping trailing
-    -- fixed literals preserves the count of these reserved cells.
+  -- Every private slot needs at least one digit and one complement.
+  -- Even at the maximum original width this leaves room for the payload.
+  apply fits_packed (m:=2) parsed (LimbSuffix.admit_supported t.admitted)
+  · exact (LimbSuffix.admit_valid t.admitted).2.2
+  · let r := Compare.compile p
+    let q := LimbSuffix.effective text r
+    have pos : 1 ≤ LimbDigits.count q.width :=
+      LimbDigits.positive (LimbSuffix.effective_pos text (LimbSuffix.admit_valid t.admitted).2.1)
     have room := t.lengths.1
     rw [t.built] at room
     simp only [LimbCompiler.layout,LimbCompiler.rawLayout,List.length_append,
-      LimbLayout.front_length,LimbSuffix.selected_count,LimbSuffix.selected_width] at room
-    change (Compare.compile p).slots.count none * LimbDigits.count (Compare.compile p).width ≤ 4096
+      LimbLayout.front_length] at room
+    have count : q.slots.count none = r.slots.count none := LimbSuffix.selected_count text r
+    have one := Nat.mul_le_mul_left (q.slots.count none) pos
+    have two := Nat.mul_le_mul_right (LimbDigits.count q.width)
+      (List.count_le_length (a := none) (l := q.slots))
+    change r.slots.count none * 2 ≤ 4096
+    dsimp only [q,r] at one two count ⊢
     omega
 
 theorem select_lowered (parsed : TextRecord.decodePlan text = some p)
@@ -390,12 +398,13 @@ private theorem lower_of_decoded (parsed : TextRecord.decodePlan text = some p)
   have exactCost := (LimbCompiler.cost_iff text (Compare.compile p) q.slots.length q.gates.length
     ⟨LimbDigits.positive width.1,LimbDigits.count_le width.2⟩).mpr ⟨Compare.ring _ _ _,rfl,rfl⟩
   have admitted : LimbSuffix.admit text (Compare.compile p) = true := by
-    simp only [LimbSuffix.admit,Bool.and_eq_true,decide_eq_true_eq,exactCost,
+    simp only [LimbSuffix.admit,LimbSuffix.accepts,Bool.and_eq_true,decide_eq_true_eq,exactCost,
       Option.any_some,LimbSuffix.supported_compile]
     exact ⟨⟨bytes,width⟩,⟨count,rows⟩,ok⟩
   have room : text.utf8ByteSize ≤ 262144 ∧ 0 < p.width ∧ p.width ≤ 512 ∧
       p.slots.length ≤ 4096 ∧ p.gates.length ≤ 16384 :=
     ⟨bytes,width.1,width.2,slots,gates⟩
+  unfold LimbSuffix.admit LimbSuffix.cost at admitted
   simp only [LimbCompiler.lower,guard,if_pos room,dif_pos admitted]
   exact ⟨_,rfl⟩
 

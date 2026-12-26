@@ -1,4 +1,4 @@
-import LimbPrefix
+import LimbWidthChoice
 import ModuleFrameRound
 
 /- Preserve the original plan text, including whitespace and the final
@@ -65,8 +65,6 @@ def choose (text : String) (r : Record.Plan) : Record.Plan × Option (Nat × Nat
     (q,fullCost text q)
   else (r,sizes)
 
-@[inline] def cost (text : String) (r : Record.Plan) := (choose text r).2
-
 @[inline] def selected (text : String) (r : Record.Plan) := (choose text r).1
 
 theorem selected_keeps (text : String) (r : Record.Plan) :
@@ -82,10 +80,89 @@ theorem selected_width (text : String) (r : Record.Plan) :
 theorem selected_count (text : String) (r : Record.Plan) :
     (selected text r).slots.count none = r.slots.count none := (selected_keeps text r).count
 
-theorem cost_selected (text : String) (r : Record.Plan) :
-    cost text r = fullCost text (selected text r) := by
-  simp only [selected,cost,choose]
+-- Only repeated slot overflow can justify scanning the prefix.
+private def resize (text : String) (q : Record.Plan) (sizes : Option (Nat × Nat)) :
+    Nat × Option (Nat × Nat) :=
+  if sizes.any (fun (s,g) => decide (4096 < s ∧ g ≤ 16384)) then
+    let w := LimbWidthChoice.width q
+    if w < q.width then (w,fullCost text {q with width := w}) else (q.width,sizes)
+  else (q.width,sizes)
+
+-- Share the actual public decision between sizing and emission.
+def resolve (text : String) (r : Record.Plan) : Record.Plan × Option (Nat × Nat) :=
+  let first := choose text r
+  let priced := resize text first.1 first.2
+  ({first.1 with width := priced.1},priced.2)
+
+@[inline] def effective (text : String) (r : Record.Plan) := (resolve text r).1
+@[inline] def cost (text : String) (r : Record.Plan) := (resolve text r).2
+
+private theorem prefix_cost (text : String) (r : Record.Plan) :
+    (choose text r).2 = fullCost text (selected text r) := by
+  simp only [selected,choose]
   split <;> rfl
+
+theorem cost_selected (text : String) (r : Record.Plan) :
+    cost text r = fullCost text (effective text r) := by
+  simp only [effective,cost,resolve,resize]
+  split
+  · split
+    · rfl
+    · exact prefix_cost text r
+  · exact prefix_cost text r
+
+theorem effective_slots (text : String) (r : Record.Plan) :
+    (effective text r).slots = (selected text r).slots := rfl
+
+theorem effective_gates (text : String) (r : Record.Plan) :
+    (effective text r).gates = r.gates := (selected_keeps text r).gates
+
+private theorem cases_width (text : String) (r : Record.Plan) :
+    effective text r = selected text r ∨
+      effective text r = LimbWidthChoice.narrow (selected text r) ∧
+      LimbWidthChoice.width (selected text r) < (selected text r).width := by
+  simp only [effective,resolve,selected,resize]
+  split
+  · split
+    · exact .inr ⟨rfl,by assumption⟩
+    · exact .inl rfl
+  · exact .inl rfl
+
+theorem effective_width_le (text : String) (r : Record.Plan) :
+    (effective text r).width ≤ r.width := by
+  rw [← selected_width text r]
+  rcases cases_width text r with eq | ⟨eq,lt⟩
+  · rw [eq]; exact Nat.le_refl _
+  · rw [eq]; exact (Nat.le_of_lt lt)
+
+theorem effective_pos (text : String) {r : Record.Plan} (pos : 0 < r.width) :
+    0 < (effective text r).width := by
+  rcases cases_width text r with eq | ⟨eq,_⟩
+  · rwa [eq,selected_width]
+  · rw [eq]; exact Nat.lt_of_lt_of_le (by decide : 0 < 16) (LimbWidthChoice.aligned _).1
+
+theorem effective_check (text : String) (r : Record.Plan) (ins : List Nat) :
+    Record.check (selected text r) ins = true ↔ Record.check (effective text r) ins = true := by
+  rcases cases_width text r with eq | ⟨eq,lt⟩
+  · rw [eq]
+  · rw [eq]; exact LimbWidthChoice.check_iff (Nat.le_of_lt lt)
+
+theorem effective_literals (text : String) {r : Record.Plan}
+    (lit : ∀ k, some k ∈ r.slots → k < 2^r.width) :
+    ∀ k, some k ∈ (effective text r).slots → k < 2^(effective text r).width := by
+  rcases cases_width text r with eq | ⟨eq,_⟩
+  · rw [eq]; exact (selected_keeps text r).literals lit
+  · rw [eq]; exact LimbWidthChoice.literals _
+
+theorem prefix_preferred {text : String} {r : Record.Plan} {s g : Nat}
+    (hit : fullCost text (selected text r) = some (s,g)) (small : s ≤ 4096) :
+    effective text r = selected text r := by
+  simp only [effective,resolve,prefix_cost,resize,hit,Option.any_some]
+  rw [if_neg (by simp [Nat.not_lt.mpr small])]
+  rfl
+
+#print axioms effective_check
+#print axioms prefix_preferred
 
 theorem preferred {text : String} {r : Record.Plan} {s g : Nat}
     (hit : fullCost text r = some (s,g)) (small : s ≤ 4096) :
@@ -104,9 +181,11 @@ def supported (r : Record.Plan) : Bool :=
 theorem supported_compile (p : Record.Plan) :
     supported (Compare.compile p) = Compare.supported p := rfl
 
-@[inline] def admit (text : String) (r : Record.Plan) : Bool :=
+@[inline] def accepts (text : String) (r : Record.Plan) (sizes : Option (Nat × Nat)) : Bool :=
   decide (text.utf8ByteSize ≤ 262144 ∧ 0 < r.width ∧ r.width ≤ 512) &&
-    (((cost text r).any fun (s,g) => decide (s ≤ 4096 ∧ g ≤ 16384)) && supported r)
+    ((sizes.any fun (s,g) => decide (s ≤ 4096 ∧ g ≤ 16384)) && supported r)
+
+@[inline] def admit (text : String) (r : Record.Plan) := accepts text r (cost text r)
 
 theorem admit_valid {text r} (ok : admit text r = true) :
     text.utf8ByteSize ≤ 262144 ∧ 0 < r.width ∧ r.width ≤ 512 :=

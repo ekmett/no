@@ -126,8 +126,9 @@ private theorem layout_ring_bits (text : String) (width : p.width ≤ 512)
     (∀ g ∈ q.gates, Compare.Ring g) ∧
     RetainedBound.bits (Compare.compile q) (CompareWidths.profile q) ≤ 241 := by
   have h := LimbSuffix.selected_keeps text p
-  exact rawLayout_ring_bits text (by rw [h.w]; exact width)
-    (by rw [h.gates]; exact ring) (h.scope scope)
+  exact rawLayout_ring_bits (p := LimbSuffix.effective text p) text
+    (Nat.le_trans (LimbSuffix.effective_width_le text p) width)
+    (by rw [LimbSuffix.effective_gates]; exact ring) (h.scope scope)
 
 theorem layout_bits (text : String) (width : p.width ≤ 512)
     (ring : ∀ g ∈ p.gates, Compare.Ring g)

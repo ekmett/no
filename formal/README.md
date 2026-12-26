@@ -4030,9 +4030,17 @@ the digits of each retained slot of `R`. The full bank always takes
 precedence when it fits. Only if the expansion exceeds 4,096 slots
 and fits the gate limit does [LimbPrefix](LimbPrefix.lean) omit digit
 copies of trailing literals beyond the last private slot and every
-gate address, including destinations. The original ring still passes
-all width and scope checks. The input order, gate operands and exact
-public text suffix are unchanged. There is no retry on later failure.
+gate address, including destinations.
+
+If that prefix still exceeds the slot limit, [width selection](LimbWidthChoice.lean)
+takes the maximum of the retained byte capacities in bits and every
+literal bit length. It rounds the common width up to a positive multiple
+of 16 bits. Those capacities bound checked assignments. The emitted
+plan independently enforces the new width on every private word.
+The original ring still passes all width and scope checks. The input
+order, gate operands and exact public text suffix are unchanged.
+There is no retry on later failure.
+
 Each private digit plus its own complement must equal `B − 1`, or
 `2^r − 1` at the top. The [binding proof](LimbLayoutSound.lean)
 recovers the original bounded words, including the comparison witnesses.
