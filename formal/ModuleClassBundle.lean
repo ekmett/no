@@ -109,5 +109,85 @@ def assemble (src : ModuleSource.Source) : Option Assembly := do
   let st ← src.files.foldlM install {}
   finish st src.entry
 
+-- A direct file has no siblings, imports or opens. Use the same token
+-- boundaries as the unary reader, without a second layout scan.
+def isolated (tokens : List String) : ModuleSource.Source :=
+  ⟨[],⟨none,[],[],tokens⟩⟩
+
+-- The order of source providers, class fields and constraints can
+-- all differ. Only the order of equations is canonicalized.
+#guard Id.run do
+  let src := "%data color : type where red : color
+%class action a where
+  step : a -o a
+  seed : a
+%class show a where display : a -o color
+%instance show color where display x = x
+%instance action color where
+  seed = red
+  step x = x
+next : {0 a : type}, [action a, show a]. a ⊸ color
+next a x = display (step x)
+again : [show A, action A]. A ⊸ color = λx => next x
+%synth result : color"
+  let check := fun text => assemble (isolated (LFSyntax.tokens text))
+  let some s := check src | return false
+  -- A single nullary method needs six Form nodes and five names.
+  let atLimit := fun budget used =>
+    Classes.Grouped.classAtIn s.header "" some (LFSyntax.tokens "%class action a where seed : a",budget,used)
+  let some (_,[],0,4096) := atLimit 6 4091 | return false
+  if (atLimit 5 4091).isSome || (atLimit 6 4092).isSome then return false
+  let [first,second] := s.bundle.helpers | return false
+  let [_,provider] := s.providers | return false
+  let [step,seed] := provider.row.inst.fields | return false
+  return s.bundle.classes.map (·.name) == ["action","show"] &&
+    s.providers.map (fun p => (p.row.owner,p.row.inst.carrier)) == [("show","color"),("action","color")] &&
+    step.args == ["x"] && step.body == ["x"] && seed.body == ["red"] &&
+    first.keys == s.bundle.classes.map (·.key) && second.keys == first.keys.reverse &&
+    [("show a].","action a]."),("show a].","show b]."),("show a].","ghost a]."),
+     ("show a].","show a,]."),("show a].","show a]"),("next a x","next x x"),
+     ("again :","step :"),("again :","color_case :"),("again :","result :"),
+     ("display","step"),("seed","red"),("seed","color_ind"),
+     ("%instance show","%class show b where unused : b\n%instance show"),
+     ("seed = red","unknown = red"),("step x = x",""),("show color","show nat"),
+     ("show color","missing color"),("again :","next :"),
+     ("%instance action","%instance show color where display x = x\n%instance action"),
+     ("%class show","bad : [show A]. A -o color = x => display x\n%class show"),
+     ("%synth","%instance show color where display x = x\n%synth"),
+     ("%synth","extra\n%synth"),("result : color","result : color\n%synth other : color")].all
+      fun (a,b) => (check (src.replace a b)).isNone
+
+-- Moving a comma across a bracket boundary preserves the visible
+-- equation, dictionary positions and residual budget.
+#guard Id.run do
+  let src := "%data color : type where red : color
+%class action a where step : a ⊸ a
+%class show a where display : a ⊸ color
+%class trace a where track : a ⊸ a
+%instance action color where step x = x
+%instance show color where display x = x
+%instance trace color where track x = x
+next : {0 a : type}, [action a, show a, trace a]. a ⊸ color
+next a x = display (step (track x))
+again : [show A, action A]. A ⊸ color = λx => display (step x)
+%synth result : color"
+  let check := fun text => assemble (isolated (LFSyntax.tokens text))
+  let probe := fun text => read {} ⟨none,[],[],LFSyntax.tokens text⟩ ([],[])
+  let some s := probe src | return false
+  let same := fun text => Id.run do
+    let some other := probe text | return false
+    let actions := fun (f : File) => f.decls.filterMap fun
+      | .helperRow g => some (g.owners,g.helper.name,g.helper.result,g.helper.rhs.args,g.helper.rhs.body)
+      | _ => none
+    return s.prior.budget == other.prior.budget && decide (actions s = actions other)
+  let split := fun groups => src.replace "[action a, show a, trace a]" groups
+  return same (src.replace "[show A, action A]" "[show A], [action A]") &&
+    ["[action a], [show a, trace a]","[action a, show a], [trace a]",
+     "[action a], [show a], [trace a]"].all (fun groups => same (split groups)) &&
+    ["[], [show a]","[action a], []","[action a], [show a,]","[action a], [show a],",
+     "[action a], [show a, action a]","[action a], [show b]","[action a], [ghost a]",
+     "[action a], {0 b : type}, [show b]","[action a] [show a]"].all
+      fun groups => (check (split groups)).isNone
+
 #print axioms assemble
 end No.EventText.ModuleClassAssembly.Grouped

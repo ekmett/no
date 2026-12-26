@@ -210,20 +210,109 @@ theorem Registered.written {h p d} (ok : Registered src h p d) :
     ∃ u st s f ts w rest, Origin src u st s f ∧ p.unit = u.owner ∧
       Classes.instanceBlock ts = some (w,rest) ∧
       Allowed st.exports u w.owner p.row.owner ∧
-      Allowed st.exports u w.carrier p.row.inst.carrier := by
+      Allowed st.exports u w.carrier p.row.inst.carrier ∧
+      ∃ decl : Classes.ClassDecl, decl.name = p.row.owner ∧
+        ∀ (i : Nat) label, decl.labels[i]? = some label →
+          ∃ rhs item, w.rows.lookup label = some rhs ∧
+            ModuleClassAssembly.field s (qualifier u) rhs = some item ∧
+            p.row.inst.fields[i]? = some item := by
   obtain ⟨u,st,s,f,h,ctx,_,origin,owner,hit⟩ := ok.1.spelling
   rcases ctx with ⟨⟨ts,budget,count⟩,names,classes⟩
   simp only [next] at hit
   split at hit <;> simp [Option.bind_eq_some_iff] at hit
   obtain ⟨_,w,tail,parsed,_,_,decl,_,inst,instanceAt,eq,_⟩ := hit
   simp [Classes.instanceAt,guard,Option.bind_eq_some_iff] at instanceAt
-  obtain ⟨name,carrier,lookup,_,_,_,_,rfl⟩ := instanceAt
+  obtain ⟨name,carrier,lookup,_,_,_,fields,rfl⟩ := instanceAt
   rw [← eq]
-  exact ⟨u,st,s,f,_,w,tail,origin,owner,parsed,resolved origin.2.1 name,resolved origin.2.1 lookup⟩
+  refine ⟨u,st,s,f,_,w,tail,origin,owner,parsed,resolved origin.2.1 name,
+    resolved origin.2.1 lookup,decl,rfl,?_⟩
+  intro i label pos
+  obtain ⟨item,read,slot⟩ := mapped_slot fields pos
+  obtain ⟨rhs,found,checked⟩ := Option.bind_eq_some_iff.mp read
+  exact ⟨rhs,item,found,checked,slot⟩
+
 #print axioms Written.spelling
 #print axioms Registered.written
 #print axioms providers
 #print axioms assembled
+
+def withEmpty (name : String) (tokens : List String) : ModuleSource.Source :=
+  ⟨[⟨some name,[],[],[]⟩],⟨none,[name],[],tokens⟩⟩
+
+private theorem empty_bound (name : String) (valid : LFSyntax.identifier name) :
+    install {} ⟨some name,[],[],[]⟩ = some {exports := [(name,[])]} := by
+  have none : read {} ⟨some name,[],[],[]⟩ ([],[]) = some ⟨{},∅,none,∅,[]⟩ := by
+    simp [read,List.span,List.span.loop,readSegment_empty,Classes.Grouped.collect,guard,Std.Range.forIn_eq_forIn_range']
+    rfl
+  have bind : ModuleAssembly.bind [] ⟨some name,[],[],[]⟩ = some ([],[]) := by rfl
+  simp [install,valid,guard,bind,none,tagged]
+  exact List.eq_nil_iff_forall_not_mem.mpr (by simp)
+
+private theorem names (name : String) (tokens : List String) :
+    ModuleAssembly.bind [(name,[])] ⟨none,[name],[],tokens⟩ = some ([],[]) := by
+  simp [ModuleAssembly.bind,Revision.bindNames,Revision.exposeNames,guard]
+
+theorem empty_assemble (name : String) (tokens : List String) (valid : LFSyntax.identifier name) :
+    assemble (withEmpty name tokens) =
+      (assemble (isolated tokens)).map (fun a => {a with imports := [name]}) := by
+  simp [assemble,withEmpty,isolated,empty_bound name valid]
+  have same : read { exports := [(name,[])] } ⟨none,[name],[],tokens⟩ ([],[]) =
+      read {} ⟨none,[],[],tokens⟩ ([],[]) := rfl
+  have bind : ModuleAssembly.bind [] ⟨none,[],[],tokens⟩ = some ([],[]) := by rfl
+  simp [finish,names,bind,guard,same,Option.map_bind,Function.comp_def]
+  congr 1
+  funext file
+  split
+  · simp [Option.map_bind,Function.comp_def]
+  · rfl
+
+theorem isolated_local {tokens a} (ok : assemble (isolated tokens) = some a) :
+    a.imports = [] ∧ ∀ p ∈ a.providers, p.unit = none := by
+  obtain ⟨imports,_,rows,_,written,ps,_⟩ := assembled ok
+  refine ⟨imports,?_⟩
+  rw [ps]
+  intro p hit
+  obtain ⟨⟨unit,d⟩,mem,entry⟩ := List.mem_filterMap.mp hit
+  obtain ⟨u,st,s,f,origin,owner,_⟩ := written _ mem
+  obtain ⟨before,_,imported|⟨_,_,anon,_⟩⟩ := origin.1
+  · obtain ⟨m,after,order,_⟩ := imported
+    simp [isolated] at order
+  cases d <;> cases entry
+  exact owner.trans anon
+
+open ModuleClassClosed.Grouped (visible Scoped verify visible_iff)
+private theorem local_visible {a : Assembly} {sites g t}
+    (locals : ∀ p ∈ a.providers, p.unit = none) (is : List String) :
+    visible {a with imports := is} g sites t = visible a g sites t := by
+  have same (k n) : ModuleClassClosed.Grouped.Allowed {a with imports := is} sites k n ↔ ModuleClassClosed.Grouped.Allowed a sites k n := by
+    unfold ModuleClassClosed.Grouped.Allowed
+    simp only
+    split
+    · rfl
+    apply and_congr_right
+    intro _
+    apply exists_congr
+    intro p
+    apply and_congr_right
+    intro mem
+    simp [ModuleClassClosed.Grouped.Direct,locals p (List.mem_of_getElem? mem)]
+  apply Bool.eq_iff_iff.mpr
+  rw [visible_iff,visible_iff]
+  simp only [Scoped,same]
+  rfl
+
+theorem empty_equivalent (name : String) (tokens : List String) (valid : LFSyntax.identifier name)
+    (dag : String) :
+    (assemble (withEmpty name tokens)).bind (fun a => verify a dag) =
+      (assemble (isolated tokens)).bind (fun a => verify a dag) := by
+  rw [empty_assemble name tokens valid]
+  cases built : assemble (isolated tokens) with
+  | none => rfl
+  | some a =>
+    simp only [Option.map_some,Option.bind_some,verify,local_visible (isolated_local built).2]
+
+#print axioms isolated_local
+#print axioms empty_equivalent
 end No.EventText.ModuleClassAssembly.Grouped
 
 namespace No.EventText.ModuleClassClosed.Grouped

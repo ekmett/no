@@ -154,11 +154,5 @@ def register (h : Header) (budget : Nat) (decls : List Decl) : Option Bundle := 
   let _ ← ClassDispatch.Catalog.make b.first b.calls b.providers
   return b
 
-def lower (src : Source) (budget : Nat) : Option Bundle := do
-  guard (2 ≤ src.classes.length && !src.instances.isEmpty)
-  register src.header budget (src.classes.map Decl.operation ++
-    src.instances.map Decl.instanceRow ++ src.helpers.map Decl.helperRow)
-
 #print axioms register
-#print axioms lower
 end No.EventText.Classes.Grouped

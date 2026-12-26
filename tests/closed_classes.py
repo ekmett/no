@@ -148,14 +148,15 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # This helper receives action before show, but display is the
     # outer call, so its private eliminator is visited first.
-    grouped = data + """%data text : type where
+    classes = data + """%data text : type where
   warm : text
   cool : text
 %class action a where
   step : a ⊸ a
 %class show a where
   display : a ⊸ text
-%instance action color where
+"""
+    providers = """%instance action color where
   step x = case x of
     red => blue
     blue => red
@@ -163,11 +164,20 @@ with tempfile.TemporaryDirectory() as tmp:
   display x = case x of
     red => warm
     blue => cool
-next : {0 a : type}, [action a, show a]. a ⊸ text
-next a x = display (step x)
-%synth use : text
 """
+    helper = """next : {0 a : type}, [action a, show a]. a ⊸ text
+next a x = display (step x)
+"""
+    result = "%synth use : text\n"
+    grouped = classes + providers + helper + result
     ordered = compile_graph(grouped, "next red")
+
+    # The helper can precede both providers. Adding an empty import
+    # grants no names or evidence and cannot repair a forward reference.
+    (root / "empty.no").write_text("")
+    early = classes + helper + providers + result
+    for text in (early, "%import empty\n" + early):
+        assert compile_graph(text, "next red") == ordered
     reversed_keys = grouped.replace("[action a, show a]", "[show a, action a]")
     backwards = compile_graph(reversed_keys, "next red")
     verify(grouped, backwards, accept=False)
@@ -191,6 +201,10 @@ next a x = display (step x)
     # remains distinct and omitted bodies must still typecheck.
     show_only = compile_graph(grouped, "display red")
     assert "@class::unpack::action" not in show_only
+    forward = early.replace("display (step x)", "later x").replace(
+        result, "later : [action A, show A]. A ⊸ text\nlater x = display (step x)\n" + result)
+    for text in (forward, "%import empty\n" + forward):
+        verify(text, show_only, accept=False)
     verify(grouped.replace("red => blue", "red => warm"), show_only, accept=False)
     verify(grouped.replace("display (step x)", "display red"), show_only, accept=False)
 
@@ -464,6 +478,18 @@ twice : [action A]. A ⊸ A = x => step (step x)
         assert rows.count(f"pair {amber} {red}") == 1
         changed = equality.replace(f"pair {amber} {red}\n", f"pair {red} {red}\n")
         verify(eq_goal.replace("green => amber", "green => red"), changed, accept=False)
+
+    # Normalization commands need no graph rows. Each one must check
+    # against the instance prefix at its own position in the source.
+    calls = eq_goal.replace("%class", flags + "%class").replace(
+        "%synth", "%norm twice red : color\n" + second + "%norm twice high : flag\n%synth")
+    calls += "%norm start : color\n"
+    normed = compile_graph(calls, "refl color amber")
+    verify(calls, normed, literate=True)
+    for old, bad in [("twice red : color", "twice high : flag"),
+                     ("twice high : flag", "twice high : color"),
+                     ("start : color", "missing : color")]:
+        verify(calls.replace(old, bad), normed, accept=False)
 
     predicate = "(f => eq color (f red) amber)"
     target = action + f"%synth use : refine (color -o color) {predicate}\n"

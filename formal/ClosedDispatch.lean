@@ -22,6 +22,7 @@ end No.ModuleApplications
 namespace No.EventText.ClosedDispatch
 set_option autoImplicit false
 open ModuleApplications (usesClasses usesRefinement)
+open ModuleClassAssembly.Grouped (isolated)
 
 -- The loader has either extracted single-file code or assembled the
 -- imported units. No file system operation is part of this choice.
@@ -29,7 +30,7 @@ abbrev Input := String ⊕ ModuleSource.Source
 
 inductive Route where
   | file (code : String)
-  | grouped (req : Classes.Grouped.Request)
+  | unary (code : String) (p : Classes.Probe)
   | definitions (src : ModuleSource.Source)
   | classes (src : ModuleSource.Source)
   | refinement (src : ModuleSource.Source)
@@ -54,9 +55,11 @@ def select : Input → Route
       | .ok entry => foundation ⟨[],entry⟩
       | .error _ => .reject
     else if tokens.contains "%class" then
-      match Classes.Grouped.request code with
-      | some req => .grouped req
-      | none => .file code
+      if code.utf8ByteSize ≤ ModuleSource.maxBytes ∧ !tokens.contains "<invalid>" then
+        match Classes.readTokens tokens with
+        | some p => .unary code p
+        | none => .classes (isolated tokens)
+      else .reject
     else .file code
   | .inr src =>
     if usesRefinement src then foundation src
@@ -80,7 +83,7 @@ theorem checkClasses_prior {src a} (prior : ModuleClassAssembly.assemble src = s
 
 def check (input : Input) : String → Bool :=
   match select input with
-  | .grouped req => fun dag => (Classes.Grouped.verify req dag).isSome
+  | .unary _ p => fun dag => (Classes.checkProbe p dag).isSome
   | .file code => fun dag => (Closed.check code dag).isSome
   | .definitions src => ModuleClosed.check src
   | .classes src => checkClasses src

@@ -1,4 +1,4 @@
-import RefineSource
+import ClassNormSyntax
 
 /- A closed class equality names its carrier and expected constructor.
    Retain the complete left expression for comparison with the graph.
@@ -13,7 +13,7 @@ open RefineSource (Expr expression)
 open Explicit (Raw)
 
 structure Claim where
-  members : List String
+  layout : ClassNorm.Layout
   name : String
   carrier : String
   lhs : Expr
@@ -22,8 +22,10 @@ structure Claim where
   parsed : expression 257 body =
     some (.app (.app (.app (.name "eq") (.name carrier)) lhs) (.name rhs),[";"])
 
+def Claim.members (p : Claim) := p.layout.members
+
 def Claim.tokens (p : Claim) :=
-  ["%use","foundation",";"] ++ p.members ++ ["%synth",p.name,":"] ++ p.body
+  ["%use","foundation",";"] ++ p.layout.tokens (["%synth",p.name,":"] ++ p.body)
 
 def Claim.lower (p : Claim) (src : ModuleSource.Source) : ModuleSource.Source :=
   {src with entry := {src.entry with tokens := p.members ++ ["%synth",p.name,":",p.carrier,";"]}}
@@ -31,10 +33,12 @@ def Claim.lower (p : Claim) (src : ModuleSource.Source) : ModuleSource.Source :=
 private def parse (tokens : List String) : Option Claim := do
   let "%use" :: "foundation" :: ";" :: rest := tokens | failure
   let (members,"%synth" :: name :: ":" :: body) := rest.span (· != "%synth") | failure
+  let (goal,";" :: after) := body.span (· != ";") | failure
+  let body := goal ++ [";"]
   let ⟨(term,[";"]),ok⟩ ← (expression 257 body).attach | failure
   match term with
   | .app (.app (.app (.name "eq") (.name carrier)) lhs) (.name rhs) =>
-    return ⟨members,name,carrier,lhs,rhs,body,ok⟩
+    return ⟨← ClassNorm.layout members after,name,carrier,lhs,rhs,body,ok⟩
   | _ => failure
 
 structure Request (src : ModuleSource.Source) where

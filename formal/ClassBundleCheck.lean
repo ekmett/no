@@ -30,8 +30,7 @@ def Bundle.catalog (b : Bundle) (sites : List BodySite) :=
   ClassDispatch.Catalog.make b.first (b.calls.filter fun a => actual.contains a.1)
     (b.providers.filter fun d => actual.contains d.2)
 
--- In imports, a helper in the class file can precede dictionaries
--- in other files. Match both sides by declaration slot.
+-- Helpers can precede dictionaries. Match both sides by declaration slot.
 def Bundle.ordered (b : Bundle) (sites : List BodySite) :=
   (b.live sites).mergeSort fun x y => decide (x.1 ≤ y.1)
 
@@ -58,21 +57,5 @@ def view (b : Bundle) (g : Graph) (sites : List BodySite) :
         return ⟨s,same,profile,coverage,List.all_eq_true.mp unpack,reached,checked⟩
   failure
 
-structure Request where
-  code : String
-  source : Source
-  budget : Nat
-  loaded : readBudget code = some (source,budget)
-
-def request (code : String) : Option Request := do
-  let ⟨(src,budget),ok⟩ ← (readBudget code).attach
-  return ⟨code,src,budget,ok⟩
-
-def verify (req : Request) (dag : String) : Option Index.Ty := do
-  let b ← lower req.source req.budget
-  let (g,sites) ← readGraph b dag
-  return (← view b g sites).state.goal
-
-#print axioms request
-#print axioms verify
+#print axioms view
 end No.EventText.Classes.Grouped

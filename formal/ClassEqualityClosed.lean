@@ -1,5 +1,4 @@
-import ClassEqualityCaller
-import RefinementSignature
+import ClassNorm
 
 /- Check the caller actually written inside the equality and the
    witness selected by the same graph. The graph cannot supply an
@@ -14,6 +13,10 @@ open Explicit (Raw)
 variable {src : ModuleSource.Source}
 
 structure Reading (q : Request src) (c : Certificate q.assembly.probe) (dag : String) where
+  before : List ClassNorm.Answer
+  after : List ClassNorm.Answer
+  earlier : ClassNorm.Ordered q c [] q.claim.layout.earlier before
+  later : ClassNorm.Batch q q.assembly c q.claim.layout.afterGoal after
   graph : Graph
   sites : List BodySite
   intro : Foundation.Intro
@@ -25,13 +28,14 @@ structure Reading (q : Request src) (c : Certificate q.assembly.probe) (dag : St
   scope : ModuleClassClosed.Scoped q.assembly c.registration graph sites lhs
   viewed : Classes.view c.registration graph sites = some view
   exactTerm : lhs = ModuleClassPath.erase 0 view.checked.caller.term
-  caller : ClassEqualityCaller.Valid q c lhs
+  caller : ClassEqualityCaller.Valid (ClassEqualityCaller.context q) c lhs
   typed : (Foundation.signature c.registration).check q.carrier lhs = some flow
   used : Usage.run flow [] = some []
   computed : ClassEvaluation.reduce (ClassEvaluation.environment c.registration) 256 lhs = some q.rhs
 
 def read (q : Request src) (c : Certificate q.assembly.probe) (dag : String) :
     Option (Reading q c dag) := do
+  let (⟨before,earlier⟩,left) ← ClassNorm.before q c
   let r := c.registration
   let ⟨(g,sites,i),decoded⟩ ← (Classes.readEquality r q.carrier q.rhs dag).attach
   let ⟨lhs,expanded⟩ ← (g.expand 256 g.root).attach
@@ -42,7 +46,9 @@ def read (q : Request src) (c : Certificate q.assembly.probe) (dag : String) :
       let ⟨flow,typed⟩ ← ((Foundation.signature r).check q.carrier lhs).attach
       if pass : Usage.run flow [] = some [] ∧
           ClassEvaluation.reduce (ClassEvaluation.environment r) 256 lhs = some q.rhs then
-        return ⟨g,sites,i,v,lhs,flow,decoded,expanded,ModuleClassClosed.visible_iff.mp scope,
+        let (⟨after,later⟩,_) ← ClassNorm.run q q.assembly c q.claim.layout.afterGoal left
+        return ⟨before,after,earlier,later,g,sites,i,v,lhs,flow,decoded,expanded,
+          ModuleClassClosed.visible_iff.mp scope,
           viewed,ok.1,ClassEqualityCaller.checked ok.2,typed,pass.1,pass.2⟩
   failure
 

@@ -1,6 +1,33 @@
 import ClassEqualityClosed
 import FoundationTyping
 
+namespace No.ClassNorm
+set_option autoImplicit false
+open EventText
+open ModuleClassAssembly (Assembly)
+open ModuleClassDeclarations (Certificate)
+open ClassEqualitySource (Request)
+variable {src : ModuleSource.Source}
+
+-- Both the command and its constructor use this prefix's checked
+-- registration. No later declaration participates in the reduction.
+theorem Result.sound {q : Request src} {a : Assembly} {c : Certificate a.probe} {x y} (r : Result q a c x y) :
+    let σ := Foundation.signature c.registration
+    let ty := (Form.atom r.atom).dataRaw
+    let j := objectKey (r.data.first+r.index)
+    ModuleAssembly.Allowed q.state.exports src.entry x.carrier y.carrier ∧
+      a.probe.header.objects[r.data.first+r.index]? = some (y.constructor,.atom r.atom) ∧
+      Subject.Replay.Has σ r.term ty r.flow ∧ Usage.run r.flow [] = some [] ∧
+      Eliminators.Forward σ.env r.term (.atom j) ∧ σ.globals j = some ty := by
+  have declared := (a.probe.header.history.slots _ r.declared).ctorAt r.slot
+  refine ⟨?_,declared,.spine r.typed,r.used,
+    Foundation.class_forward (ClassEvaluation.forward r.computed),Foundation.source_global c declared⟩
+  rw [r.carrier]
+  exact ModuleAssembly.resolved q.bound r.written
+
+#print axioms Result.sound
+end No.ClassNorm
+
 /- The graph's final bind addresses are the equality type and its
    inhabitant. The caller is checked at the carrier independently. -/
 namespace No.ClassEqualityClosed

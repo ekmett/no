@@ -71,64 +71,7 @@ theorem View.coherent (c : View b g sites) :
 #print axioms View.judgment
 #print axioms View.coherent
 
-structure Certificate (req : Request) (dag : String) where
-  bundle : Bundle
-  graph : Graph
-  sites : List BodySite
-  parsed : read req.code = some req.source
-  registered : lower req.source req.budget = some bundle
-  original : readGraph bundle dag = some (graph,sites)
-  generated : Generated bundle dag graph sites
-  view : View bundle graph sites
-
-theorem certificate {req dag} (ok : (verify req dag).isSome) :
-    Nonempty (Certificate req dag) := by
-  simp only [verify,Option.isSome_iff_exists,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,b,built,⟨g,sites⟩,hit,verified,_,_⟩ := ok
-  exact ⟨⟨b,g,sites,by rw [read,req.loaded]; rfl,built,hit,generated hit,verified⟩⟩
-
-#print axioms certificate
-
 section
-variable {α β : Type}
-
--- The ith emitted row is checked at the exact prefix ending before
--- the ith input. No graph or reachability information enters this step.
-def Ordered (step : State → α → Option State) (get : State → List β)
-    (initial : State) (input : List α) (rows : List β) :=
-  rows.length = input.length ∧ ∀ (i : Nat) x, input[i]? = some x →
-    ∃ before after row, (input.take i).foldlM step initial = some before ∧
-      step before x = some after ∧ get after = row :: get before ∧ rows[i]? = some row
-
-private theorem ordered {step : State → α → Option State} {get : State → List β}
-    (adds : ∀ {s x t}, step s x = some t → ∃ row, get t = row :: get s)
-    {initial final : State} {xs : List α} (built : xs.foldlM step initial = some final) :
-    ∃ rows, get final = rows.reverse ++ get initial ∧ Ordered step get initial xs rows := by
-  induction xs generalizing initial with
-  | nil =>
-    cases built
-    exact ⟨[],rfl,rfl,by simp⟩
-  | cons x xs ih =>
-    obtain ⟨next,hit,last⟩ := Option.bind_eq_some_iff.mp built
-    obtain ⟨row,added⟩ := adds hit
-    obtain ⟨rows,done,len,steps⟩ := ih last
-    refine ⟨row::rows,by simp [done,added],by simp [len],?_⟩
-    rintro (_|i) y pos
-    · cases pos
-      exact ⟨_,_,_,rfl,hit,added,rfl⟩
-    obtain ⟨s,t,e,prior,read,placed,slot⟩ := steps i y pos
-    exact ⟨s,t,e,by simp [List.foldlM_cons,hit,prior],read,placed,slot⟩
-
-private theorem keeps {step : State → α → Option State} {get : State → β}
-    (same : ∀ {s x t}, step s x = some t → get t = get s)
-    {initial final : State} {xs : List α} (built : xs.foldlM step initial = some final) :
-    get final = get initial := by
-  induction xs generalizing initial with
-  | nil => cases built; rfl
-  | cons x xs ih =>
-    obtain ⟨_,head,tail⟩ := Option.bind_eq_some_iff.mp built
-    exact (ih tail).trans (same head)
-
 variable {s t : State} {d : ClassDecl} {p : Provider} {g : Given} {h : Header}
 
 theorem install_ok (ok : install s d = some t) :
@@ -166,61 +109,94 @@ theorem helper_ok (ok : bindHelper s g = some t) :
   obtain ⟨_,_,keys,hit,_,_,e,built,_,_,_,_,rfl⟩ := ok
   exact ⟨⟨keys,e,hit,built,rfl⟩,rfl,rfl⟩
 
-def Registered (src : Source) (budget : Nat) (b : Bundle) :=
-  ∃ start classes instances,
-    prefixRegistry src.header = some start ∧
-    Ordered install State.blocks ⟨start,src.header.families.reverse,∅,{},[],[],[],budget,32768⟩
-      src.classes b.classes ∧
-    src.classes.foldlM install ⟨start,src.header.families.reverse,∅,{},[],[],[],budget,32768⟩ =
-      some classes ∧
-    Ordered (bindInstance src.header) State.evidence classes src.instances b.instances ∧
-    src.instances.foldlM (bindInstance src.header) classes = some instances ∧
-    Ordered bindHelper State.actions instances src.helpers b.helpers ∧
-    classes.blocks.reverse = b.classes ∧ b.first = src.header.objects.length ∧
-    (ClassDispatch.Catalog.make b.first b.calls b.providers).isSome
-
-theorem registered {src : Source} {budget : Nat} {b : Bundle}
-    (ok : lower src budget = some b) : Registered src budget b := by
-  simp only [lower,register,List.foldlM_map,List.foldlM_append,
-    Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
-    Option.some.injEq] at ok
-  obtain ⟨_,_,start,data,last,⟨ds,⟨st,cls,inst⟩,body⟩,cat,built,rfl⟩ := ok
-  obtain ⟨cs,ec,oc⟩ := ordered (get:=State.blocks) (fun hit => by
-    obtain ⟨e,add,_⟩ := (install_ok hit).1
-    exact ⟨e,add⟩) cls
-  obtain ⟨ps,ep,op⟩ := ordered (get:=State.evidence) (fun hit => by
-    obtain ⟨_,_,_,_,_,add⟩ := (instance_ok hit).1
-    exact ⟨_,add⟩) inst
-  obtain ⟨hs,eh,oh⟩ := ordered (get:=State.actions) (fun hit => by
-    obtain ⟨_,_,_,_,add⟩ := (helper_ok hit).1
-    exact ⟨_,add⟩) body
-  have d := keeps (get:=State.evidence) (fun hit => (install_ok hit).2.1) cls
-  have e := keeps (get:=State.actions) (fun hit => (install_ok hit).2.2) cls
-  have f := keeps (get:=State.blocks) (fun hit => (instance_ok hit).2.1) inst
-  have g := keeps (get:=State.actions) (fun hit => (instance_ok hit).2.2) inst
-  have i := keeps (get:=State.blocks) (fun hit => (helper_ok hit).2.1) body
-  have j := keeps (get:=State.evidence) (fun hit => (helper_ok hit).2.2) body
-  refine ⟨start,st,ds,data,?_,cls,?_,inst,?_,?_,rfl,Option.isSome_iff_exists.mpr ⟨cat,built⟩⟩
-  · simpa [finish,i,f,ec] using oc
-  · simpa [finish,j,ep,d] using op
-  · simpa [finish,eh,g,e] using oh
-  · simp [finish,i,f]
-
-theorem Certificate.order {req dag} (c : Certificate req dag) :
-    Registered req.source req.budget c.bundle :=
-  Grouped.registered c.registered
-
-theorem Certificate.origin {req dag} (c : Certificate req dag) :
-    Nonempty (Origin req.code req.source) :=
-  read_source c.parsed
-
-#print axioms Certificate.order
-#print axioms Certificate.origin
 #print axioms install_ok
 #print axioms instance_ok
 #print axioms helper_ok
-#print axioms registered
 end
+
+theorem helper_owners {s g t} (ok : bindHelper s g = some t) :
+    g.owners ≠ [] ∧ g.owners.Nodup ∧
+      ∀ owner ∈ g.owners, ∃ info, s.byName[owner]? = some info := by
+  simp only [bindHelper,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+    Option.some.injEq] at ok
+  obtain ⟨_,_,keys,hit,_,valid,_⟩ := ok
+  have ⟨present,unique⟩ : keys ≠ [] ∧ keys.Nodup := by simpa [guard] using valid
+  constructor
+  · intro empty; simp [empty] at hit; exact present hit
+  constructor
+  · rw [List.Nodup,List.pairwise_iff_getElem]
+    intro i j hi hj lt eq
+    obtain ⟨k,read,first⟩ := mapped_slot hit (List.getElem?_eq_getElem hi)
+    obtain ⟨m,other,second⟩ := mapped_slot hit (List.getElem?_eq_getElem hj)
+    rw [eq] at read
+    cases Option.some.inj (read.symm.trans other)
+    exact (Nat.ne_of_lt lt) (List.getElem?_inj (List.getElem?_eq_some_iff.mp first).choose unique
+      (first.trans second.symm))
+  · intro owner mem
+    obtain ⟨i,pos⟩ := List.mem_iff_getElem?.mp mem
+    obtain ⟨_,read,_⟩ := mapped_slot hit pos
+    obtain ⟨_,found,_⟩ := Option.bind_eq_some_iff.mp read
+    exact ⟨_,found⟩
+#print axioms helper_owners
+
+-- Every declaration appends exactly one row in its own table. A
+-- helper and an instance can exchange source order without sharing a slot.
+private def Adds {α : Type} (before after : List α) :=
+  ∃ row, after = row :: before
+
+private theorem adds {h s next d} (ok : step h s d = some next) :
+    (Adds s.blocks next.blocks ∨ next.blocks = s.blocks) ∧
+    (Adds s.evidence next.evidence ∨ next.evidence = s.evidence) ∧
+    (Adds s.actions next.actions ∨ next.actions = s.actions) := by
+  cases d with
+  | operation =>
+    obtain ⟨⟨row,atRow,_⟩,p,g⟩ := install_ok ok
+    exact ⟨.inl ⟨row,atRow⟩,.inr p,.inr g⟩
+  | instanceRow =>
+    obtain ⟨⟨_,_,_,_,_,atRow⟩,c,g⟩ := instance_ok ok
+    exact ⟨.inr c,.inl ⟨_,atRow⟩,.inr g⟩
+  | helperRow =>
+    obtain ⟨⟨_,_,_,_,atRow⟩,c,p⟩ := helper_ok ok
+    exact ⟨.inr c,.inr p,.inl ⟨_,atRow⟩⟩
+
+private theorem later {α : Type} {h s t} {ds : List Decl} (get : State → List α)
+    (grows : ∀ {s t d}, step h s d = some t → Adds (get s) (get t) ∨ get t = get s)
+    (ok : ds.foldlM (step h) s = some t) :
+    ∀ prior row, get s = row :: prior → (get t).reverse[prior.length]? = some row := by
+  have extension : ∃ tail, get t = tail ++ get s := by
+    induction ds generalizing s with
+    | nil => cases ok; exact ⟨[],rfl⟩
+    | cons d ds ih =>
+      obtain ⟨u,first,rest⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨tail,added⟩ := ih rest
+      rcases grows first with ⟨e,eq⟩ | eq
+      · exact ⟨tail ++ [e],by simp [added,eq]⟩
+      · exact ⟨tail,by rw [added,eq]⟩
+  obtain ⟨tail,eq⟩ := extension
+  intro prior row append
+  simp [eq,append,List.append_assoc]
+
+theorem order {h : Header} {budget ds b} (built : register h budget ds = some b) :
+    b.first = h.objects.length ∧ (ClassDispatch.Catalog.make b.first b.calls b.providers).isSome ∧
+    ∃ r, prefixRegistry h = some r ∧ ∀ (i : Nat) d, ds[i]? = some d →
+      ∃ s t, (ds.take i).foldlM (step h)
+        {registry := r, families := h.families.reverse, budget} = some s ∧ step h s d = some t ∧
+        (∀ row, t.blocks = row :: s.blocks → b.classes[s.blocks.length]? = some row) ∧
+        (∀ row, t.evidence = row :: s.evidence → b.instances[s.evidence.length]? = some row) ∧
+        (∀ row, t.actions = row :: s.actions → b.helpers[s.actions.length]? = some row) := by
+  simp only [register,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,Option.some.injEq] at built
+  obtain ⟨r,origin,_,done,catalog,ok,rfl⟩ := built
+  refine ⟨rfl,Option.isSome_iff_exists.mpr ⟨catalog,ok⟩,r,origin,?_⟩
+  intro i d pos
+  obtain ⟨lt,eq⟩ := List.getElem?_eq_some_iff.mp pos
+  rw [← List.take_append_drop i ds,List.drop_eq_getElem_cons lt,eq,List.foldlM_append] at done
+  obtain ⟨s,prior,rest⟩ := Option.bind_eq_some_iff.mp done
+  obtain ⟨t,current,tail⟩ := Option.bind_eq_some_iff.mp rest
+  exact ⟨_,_,prior,current,later State.blocks (fun hit => (adds hit).1) tail _,
+    later State.evidence (fun hit => (adds hit).2.1) tail _,
+    later State.actions (fun hit => (adds hit).2.2) tail _⟩
+
+#print axioms order
 
 -- Exact de Bruijn indices of the forwarded evidence. Parameter zero
 -- in the written list is the outermost evidence binder.
@@ -320,54 +296,5 @@ theorem View.invoke (v : View b g sites) {catalog n term}
   exact ⟨d,row,rfl,rfl,put,v.site (List.mem_filter.mpr
     ⟨List.mem_append.mpr (.inl (List.mem_append.mpr (.inr (List.mem_map_of_mem row)))),present⟩)⟩
 
-private theorem installed {s t : State} {ds : List ClassDecl} {name : String} {a : ClassSlot}
-    (ok : ds.foldlM install s = some t) (slot : t.byName[name]? = some a) :
-    s.byName[name]? = some a ∨ a.decl ∈ ds ∧ a.decl.name = name ∧ a.block.name = name ∧
-      a.block ∈ t.blocks := by
-  induction ds generalizing s with
-  | nil => cases ok; exact .inl slot
-  | cons d ds ih =>
-    obtain ⟨u,hd,tl⟩ := Option.bind_eq_some_iff.mp ok
-    rcases ih tl with found|⟨mem,rest⟩
-    · obtain ⟨row,added,named,recorded,_⟩ := (install_ok hd).1
-      rw [recorded,Std.HashMap.getElem?_insert] at found
-      split at found
-      · next eq =>
-        cases found
-        obtain ⟨rows,back,_⟩ := ordered (get:=State.blocks) (fun hit => by
-          obtain ⟨e,add,_⟩ := (install_ok hit).1
-          exact ⟨e,add⟩) tl
-        exact .inr ⟨.head _,beq_iff_eq.mp eq,named.trans (beq_iff_eq.mp eq),
-          by simp [back,added]⟩
-      · exact .inl found
-    · exact .inr ⟨.tail _ mem,rest⟩
-
--- Read any such row back at the same ordinal in the written providers.
-theorem Certificate.provider {req dag} (c : Certificate req dag) {i : Nat} {d : Evidence}
-    (row : c.bundle.instances[i]? = some d) :
-    ∃ p, ∃ block : ClassSlot, ∃ e, req.source.instances[i]? = some p ∧
-      block.decl ∈ req.source.classes ∧ block.decl.name = p.owner ∧ block.block.name = p.owner ∧
-      block.block ∈ c.bundle.classes ∧ block.block.key = d.family ∧
-      dictionaryAt block.block.block.head block.block.block.first
-        ⟨req.source.header,p.owner,block.decl.param,block.decl.methods,[],[]⟩ p.inst =
-          some (d.carrier,e) ∧ e.2 = d.body := by
-  obtain ⟨_,_,_,_,_,classes,⟨len,steps⟩,_,_,blocks,_⟩ := c.order
-  have lt : i < req.source.instances.length := len ▸ (List.getElem?_eq_some_iff.mp row).choose
-  obtain ⟨s,t,x,prior,applied,add,slot⟩ := steps i _ (List.getElem?_eq_getElem lt)
-  obtain ⟨a,k,e,atName,term,fields⟩ := (instance_ok applied).1
-  have table := keeps (get:=State.byName) (fun hit => by
-    simp only [bindInstance,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
-      Option.some.injEq] at hit
-    obtain ⟨_,_,_,_,⟨_,_⟩,_,_,_,rfl⟩ := hit
-    rfl) prior
-  rw [table] at atName
-  obtain absent|⟨decl,name,correct,member⟩ := installed classes atName
-  · simp at absent
-  cases Option.some.inj (slot.symm.trans row)
-  cases (List.cons.inj (add.symm.trans fields)).1
-  exact ⟨_,a,e,List.getElem?_eq_getElem lt,decl,name,correct,
-    by rwa [← blocks,List.mem_reverse],rfl,by rw [name] at term; exact term,rfl⟩
-
 #print axioms View.invoke
-#print axioms Certificate.provider
 end No.EventText.Classes.Grouped

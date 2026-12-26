@@ -396,10 +396,7 @@ theorem readInstances_ok {h decl tokens resolve body instances rest inst}
 
 -- The single-file reader uses the identity scope. Both readers consume
 -- complete token blocks from the shared scanner without re-lexing.
-def read (src : String) : Option Probe := do
-  guard (src.utf8ByteSize ≤ 262144)
-  let tokens := LFSyntax.tokens src
-  guard (!tokens.contains "<invalid>")
+def readTokens (tokens : List String) : Option Probe := do
   let (prior,rest) := tokens.span (· != "%class")
   let (members,goal) := rest.span (· != "%synth")
   guard (prior.getLast? == some ";" && goal.head? == some "%synth")
@@ -409,6 +406,12 @@ def read (src : String) : Option Probe := do
   let (instances,[]) ← readInstances h decl tail some some | failure
   guard (!instances.isEmpty)
   return ⟨h,decl.name,decl.param,decl.methods,decl.helpers,instances⟩
+
+def read (src : String) : Option Probe := do
+  guard (src.utf8ByteSize ≤ 262144)
+  let tokens := LFSyntax.tokens src
+  guard (!tokens.contains "<invalid>")
+  readTokens tokens
 
 -- The second instance reverses its labels. Both records must align with
 -- the class, and the carrier must shift under the method's linear binder.
@@ -476,12 +479,6 @@ structure Provider where
   owner : String
   inst : Instance
 
-structure Source where
-  header : Header
-  classes : List ClassDecl
-  helpers : List Given
-  instances : List Provider
-
 -- Each declaration starts at the preceding one's unconsumed suffix
 -- and inherits its remaining type budget.
 -- The counters track remaining Form nodes and occupied declaration
@@ -520,8 +517,6 @@ def classAtIn (h : Header) (pre : String) (resolve : String → Option String)
   guard (used ≤ 4096 ∧ hidden ≤ left)
   return (decl,tail,left - hidden,used)
 
-def classAt (h : Header) := classAtIn h "" some
-
 -- A comma can continue this bracket or start a sibling group in
 -- the same dotted telescope. Both use one carrier and binder budget.
 private def constraints (a : String) (ts : List String) :
@@ -553,232 +548,7 @@ def helperAtIn (h : Header) (resolve : String → Option String) (input : Cursor
   let left ← remaining (255 - owners.length) item.result (input.2.1 - hidden)
   return (⟨owners,item⟩,rest,left,input.2.2 + 1)
 
-def helperAt (h : Header) := helperAtIn h some
-
-def providerAt (h : Header) (classes : List ClassDecl) (w : WrittenInstance) :
-    Option Provider := do
-  let decl ← classes.find? (·.name == w.owner)
-  let inst ← instanceAt h decl some some w
-  return ⟨decl.name,inst⟩
-
-def Source.names (s : Source) :=
-  s.classes.flatMap (fun d => d.name :: d.labels) ++ s.helpers.map (·.helper.name)
-
-def Source.keys (s : Source) := s.instances.map (fun p => (p.owner,p.inst.carrier))
-
--- Use a single pass for global collision checks, even on a file
--- with thousands of distinct names or provider keys.
-private def fresh {α : Type} [BEq α] [Hashable α] (seen : Std.HashSet α) : List α → Bool
-  | [] => true
-  | x :: xs => !seen.contains x && fresh (seen.insert x) xs
-
-private theorem fresh_iff {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
-    (seen : Std.HashSet α) (xs : List α) :
-    fresh seen xs = true ↔ xs.Nodup ∧ ∀ x ∈ xs, x ∉ seen := by
-  induction xs generalizing seen with
-  | nil => simp [fresh]
-  | cons x xs ih =>
-    simp [fresh,ih,List.nodup_cons,Std.HashSet.mem_insert]
-    grind
-
-def Source.Valid (s : Source) (prior : Std.HashSet String) : Prop :=
-  2 ≤ s.classes.length ∧ 0 < s.instances.length ∧
-  prior.size + s.names.length + 3*s.classes.length + s.instances.length ≤ 4096 ∧
-  s.names.Nodup ∧
-  (∀ n ∈ s.names, n ∉ prior) ∧ s.keys.Nodup ∧
-  (∀ g ∈ s.helpers, g.owners ≠ [] ∧ g.owners.Nodup ∧
-    ∀ n ∈ g.owners, n ∈ s.classes.map ClassDecl.name)
-
-private instance (s : Source) (prior : Std.HashSet String) :
-    Decidable (s.Valid prior) := by
-  let owners := Std.HashSet.ofList (s.classes.map ClassDecl.name)
-  apply decidable_of_iff (2 ≤ s.classes.length ∧ 0 < s.instances.length ∧
-    prior.size + s.names.length + 3*s.classes.length + s.instances.length ≤ 4096 ∧
-    fresh prior s.names ∧ fresh ∅ s.keys ∧
-    ∀ g ∈ s.helpers, g.owners ≠ [] ∧ fresh ∅ g.owners ∧ ∀ n ∈ g.owners, n ∈ owners)
-  simp [Source.Valid,fresh_iff,owners,Std.HashSet.mem_ofList,and_assoc]
-
-def readBudget (src : String) : Option (Source × Nat) := do
-  guard (src.utf8ByteSize ≤ 262144)
-  let tokens := LFSyntax.tokens src
-  guard (!tokens.contains "<invalid>")
-  let (prior,rest) := tokens.span (· != "%class")
-  let (members,goal) := rest.span (· != "%synth")
-  guard (prior.getLast? == some ";" && goal.head? == some "%synth")
-  let (h,names,left) ← dataGoal (prior ++ goal)
-  let classes ← collect (classAt h) (·.1.head? == some "%class") (members,left,names.size)
-  let (before,budget,count) := classes.val.2
-  let (written,tail) ← instanceBlocks before
-  -- One generated dictionary per provider, even if unused. Check the
-  -- cumulative cost before resolving or reordering any equations.
-  guard (count + written.length ≤ 4096 ∧ 3 * written.length ≤ budget)
-  let providers ← written.mapM (providerAt h classes.val.1)
-  let helpers ← collect (helperAt h) (!·.1.isEmpty)
-    (tail,budget - 3 * written.length,count + written.length)
-  guard helpers.val.2.1.isEmpty
-  let s := Source.mk h classes.val.1 helpers.val.1 providers
-  guard (s.Valid names)
-  return (s,helpers.val.2.2.1)
-
-def read (src : String) : Option Source := (readBudget src).map Prod.fst
-
--- An accepted program has one contiguous sequence per declaration
--- kind. The ordinary header accounts for the data and final goal.
-structure Origin (src : String) (s : Source) where
-  prior : List String
-  rest : List String
-  members : List String
-  goal : List String
-  names : Std.HashSet String
-  budget : Nat
-  before : List String
-  left : Nat
-  used : Nat
-  written : List WrittenInstance
-  tail : List String
-  finalBudget : Nat
-  finalCount : Nat
-  start : (LFSyntax.tokens src).span (· != "%class") = (prior,rest)
-  split : rest.span (· != "%synth") = (members,goal)
-  header : dataGoal (prior ++ goal) = some (s.header,names,budget)
-  classes : Sequence (classAt s.header) (members,budget,names.size) s.classes (before,left,used)
-  blocks : instanceBlocks before = some (written,tail)
-  providers : written.mapM (providerAt s.header s.classes) = some s.instances
-  helpers : Sequence (helperAt s.header)
-    (tail,left - 3 * written.length,used + written.length) s.helpers ([],finalBudget,finalCount)
-  valid : s.Valid names
-
-theorem read_source {src s} (ok : read src = some s) : Nonempty (Origin src s) := by
-  unfold read at ok
-  obtain ⟨_,loaded,rfl⟩ := Option.map_eq_some_iff.mp ok
-  simp only [readBudget,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
-    Option.some.injEq] at loaded
-  obtain ⟨_,_,_,_,_,_,_,header,cls,_,_,blocks,_,_,_,providers,helpers,_,_,done,_,valid,rfl⟩ := loaded
-  have endOfInput : helpers.val.2.1 = [] := by simpa [guard] using done
-  refine ⟨⟨_,_,_,_,_,_,_,_,_,_,_,helpers.val.2.2.1,helpers.val.2.2.2,
-    rfl,rfl,header,cls.property,blocks,providers,?_,?_⟩⟩
-  · rw [← endOfInput]
-    exact helpers.property
-  · simpa [guard] using valid
-
-theorem read_owners {src s g} (ok : read src = some s) (hit : g ∈ s.helpers) :
-    g.owners ≠ [] ∧ g.owners.Nodup ∧ ∀ n ∈ g.owners, ∃ d ∈ s.classes, d.name = n := by
-  obtain ⟨origin⟩ := read_source ok
-  obtain ⟨_,_,_,_,_,_,owners⟩ := origin.valid
-  simpa only [List.mem_map] using owners g hit
-
-theorem read_unique {src s} (ok : read src = some s) :
-    s.names.Nodup ∧ s.keys.Nodup := by
-  obtain ⟨origin⟩ := read_source ok
-  obtain ⟨_,_,_,names,_,keys,_⟩ := origin.valid
-  exact ⟨names,keys⟩
-
--- Look up a method by the declaration's index, regardless of the
--- written order of equations in this particular instance.
-theorem read_fields {src s p} (ok : read src = some s) (hit : p ∈ s.instances) :
-    ∃ origin : Origin src s, ∃ w ∈ origin.written, ∃ d ∈ s.classes,
-      w.owner = p.owner ∧ d.name = p.owner ∧
-      w.carrier = p.inst.carrier ∧
-      (∃ data ∈ s.header.data, data.name = p.inst.carrier ∧ data.params = []) ∧
-      ∀ (i : Nat) label, d.labels[i]? = some label →
-        ∃ field, w.rows.lookup label = some field ∧ p.inst.fields[i]? = some field := by
-  obtain ⟨origin⟩ := read_source ok
-  obtain ⟨w,member,parsed⟩ := mapped_origin origin.providers hit
-  simp [providerAt,instanceAt,guard,Option.bind_eq_some_iff,List.any_eq_true] at parsed
-  obtain ⟨d,found,_,⟨owner,data,_,_,rows,rfl⟩,rfl⟩ := parsed
-  refine ⟨origin,w,member,d,List.mem_of_find?_eq_some found,owner,rfl,rfl,data,?_⟩
-  intro i label atLabel
-  exact mapped_slot (f:=fun l => w.rows.lookup l) rows atLabel
-
-#print axioms read_source
-#print axioms read_owners
-#print axioms read_unique
-#print axioms read_fields
-
--- The order of source providers, class fields and constraints can
--- all differ. Only the order of equations is canonicalized.
-#guard Id.run do
-  let src := "%data color : type where red : color
-%class action a where
-  step : a -o a
-  seed : a
-%class show a where display : a -o color
-%instance show color where display x = x
-%instance action color where
-  seed = red
-  step x = x
-next : {0 a : type}, [action a, show a]. a ⊸ color
-next a x = display (step x)
-again : [show A, action A]. A ⊸ color = λx => next x
-%synth result : color"
-  let some s := read src | return false
-  -- A single nullary method needs six Form nodes and five names.
-  let atLimit := fun budget used =>
-    classAt s.header (LFSyntax.tokens "%class action a where seed : a",budget,used)
-  let some (_,[],0,4096) := atLimit 6 4091 | return false
-  if (atLimit 5 4091).isSome || (atLimit 6 4092).isSome then return false
-  let [first,second] := s.helpers | return false
-  let [_,provider] := s.instances | return false
-  let [step,seed] := provider.inst.fields | return false
-  return s.classes.map ClassDecl.name == ["action","show"] && s.classes.all (·.helpers.isEmpty) &&
-    s.keys == [("show","color"),("action","color")] &&
-    step.args == ["x"] && step.body == ["x"] && seed.body == ["red"] &&
-    first.owners == ["action","show"] && second.owners == ["show","action"] &&
-    first.helper.name == "next" && second.helper.name == "again" &&
-    first.helper.rhs.args == ["x"] && second.helper.rhs.args == ["x"] &&
-    decide (first.helper.result = .arr false .one (.bound 0) (.atom 2)) &&
-    decide (first.helper.result = second.helper.result) &&
-    [("show a].","action a]."),("show a].","show b]."),("show a].","ghost a]."),
-     ("show a].","show a,]."),("show a].","show a]"),("next a x","next x x"),
-     ("again :","step :"),("again :","color_case :"),("again :","result :"),
-     ("display","step"),("seed","red"),("seed","color_ind"),
-     ("%instance show","%class show b where unused : b\n%instance show"),
-     ("seed = red","unknown = red"),("step x = x",""),("show color","show nat"),
-     ("show color","missing color"),("again :","next :"),
-     ("%instance action","%instance show color where display x = x\n%instance action"),
-     ("%instance show","bad : [show A]. A -o color = x => display x\n%instance show"),
-     ("%synth","%instance show color where display x = x\n%synth"),
-     ("%synth","extra\n%synth"),("result : color","result : color\n%synth other : color")].all
-      fun (a,b) => (read (src.replace a b)).isNone
-
--- Moving a comma across a bracket boundary preserves the visible
--- equation, dictionary positions and residual budget.
-#guard Id.run do
-  let src := "%data color : type where red : color
-%class action a where step : a ⊸ a
-%class show a where display : a ⊸ color
-%class trace a where track : a ⊸ a
-%instance action color where step x = x
-%instance show color where display x = x
-%instance trace color where track x = x
-next : {0 a : type}, [action a, show a, trace a]. a ⊸ color
-next a x = display (step (track x))
-again : [show A, action A]. A ⊸ color = λx => display (step x)
-%synth result : color"
-  let some (s,left) := readBudget src | return false
-  let same := fun text => Id.run do
-    let some (other,rest) := readBudget text | return false
-    return left == rest && s.helpers.length == other.helpers.length &&
-      (s.helpers.zip other.helpers).all fun (x,y) =>
-        x.owners == y.owners && x.helper.name == y.helper.name &&
-        decide (x.helper.result = y.helper.result) &&
-        x.helper.rhs.args == y.helper.rhs.args && x.helper.rhs.body == y.helper.rhs.body
-  let split := fun groups => src.replace "[action a, show a, trace a]" groups
-  return same (src.replace "[show A, action A]" "[show A], [action A]") &&
-    ["[action a], [show a, trace a]","[action a, show a], [trace a]",
-     "[action a], [show a], [trace a]"].all (fun groups => same (split groups)) &&
-    ["[], [show a]","[action a], []","[action a], [show a,]","[action a], [show a],",
-     "[action a], [show a, action a]","[action a], [show b]","[action a], [ghost a]",
-     "[action a], {0 b : type}, [show b]","[action a] [show a]"].all
-      fun groups => (read (split groups)).isNone
-
--- A single class keeps the original reader and its helper position.
-#guard Id.run do
-  let src := "%data color : type where red : color
-%class action a where step : a -o a
-%instance action color where step x = x
-%synth result : color"
-  return (Classes.read src).isSome && (read src).isNone
-
+#print axioms classAtIn
+#print axioms helperAtIn
 end Grouped
 end No.EventText.Classes

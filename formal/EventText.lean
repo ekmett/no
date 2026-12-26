@@ -499,8 +499,10 @@ theorem readSegment_names {subject definitions dataOnly tokens prior qualifier r
 
 #print axioms readSegment_names
 
-theorem readSegment_empty : readSegment false false false [] =
-    some ⟨{},∅,[],[],none⟩ := by
+theorem readSegment_empty {subject definitions dataOnly : Bool} {prior : SignaturePrefix}
+    {qualifier : String} {resolve : String → Option String} :
+    readSegment subject definitions dataOnly [] prior qualifier resolve =
+      some ⟨prior,∅,[],[],none⟩ := by
   unfold readSegment scanSegment
   dsimp only
   rw [Std.Range.forIn_eq_forIn_range']

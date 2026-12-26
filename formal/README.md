@@ -2272,13 +2272,13 @@ inference or general type-indexed elimination.
 The full [action example](../examples/action.no) uses additional LF
 features.
 
-For [several classes in a single file](../LF.md#checking-class-methods-in-a-closed-proof),
-put all classes before the instances and the helpers after them.
+In the [two-class example](../LF.md#checking-class-methods-in-a-closed-proof),
 `[action a, show a]` requests two distinct dictionaries for one type.
+The helper must follow both classes and can precede either instance.
 [Registration](ClassBundleLower.lean) shares the reader’s 32,768 type
 nodes with the generated constructor, case and unpacker types. It
 also limits the combined accessor, instance and helper bodies to
-32,768 nodes. [Certificate.order](ClassBundleSound.lean) ties every
+32,768 nodes. [Grouped.order](ClassBundleSound.lean) ties every
 row to its source prefix, including definitions absent from the graph.
 `provide_ok` locates each dictionary in the helper’s binder list.
 `View.coherent` checks the caller against the [dispatch table](ClassDispatch.lean)
@@ -2287,12 +2287,14 @@ and `View.judgment` gives the same closed judgment through
 limited to ordinary `--verify-closed` goals. Foundation equalities
 and proof plans retain their single-class scope.
 
-For imports, [checkClasses_prior](ClosedDispatch.lean) preserves
-every graph verdict for an existing assembly. When the source needs
-[ordered assembly](ModuleClassBundle.lean), all data declarations
+[unary_prior](ClosedDispatchSound.lean) and
+[checkClasses_prior](ClosedDispatch.lean) preserve the original
+single-class checks. Otherwise files with and without imports share
+[ordered assembly](ModuleClassBundle.lean). All data declarations
 must precede the first class in dependency order. Each subsequent
-class, instance or helper takes its slot where declared. A helper
-can precede an instance and use methods from direct imports.
+class, instance or helper takes its slot where declared.
+[empty_equivalent](ModuleClassBundleSound.lean) proves that adding
+an empty import cannot change the ordered verifier’s result.
 [Scoped.ordered](ModuleClassScopeSound.lean) identifies each dictionary
 argument in the original caller, including under lambdas.
 [Supplied.registered](ModuleClassBundleSound.lean) links it to the
@@ -2318,6 +2320,22 @@ the registered definitions to evaluate the left operand with fuel 256.
 expanded identity at that exact equality by conversion. Exhausting
 the caller or evaluation budget rejects the graph. This adds no
 equality route to the Gold proof commands.
+
+The entry may also contain `%norm term : Carrier` requests on named
+constructors and class calls with concrete arguments. Each request
+needs an already declared class and at least one instance.
+[The layout](ClassNormSyntax.lean) retains every request on its side
+of the goal. Consecutive requests share one checked declaration
+prefix. [Ordered](ClassNorm.lean) records the prefix and answers in
+source order, including duplicates. [Result.sound](ClassEqualityTyping.lean)
+gives the checked type, empty usage and directed reduction to a
+declared constructor. These results remain internal to the checker.
+
+Requests share 16,384 units for constructing and checking callers
+and evaluating them, with at most 256 evaluation steps per request.
+Earlier registrations charge the total size of their declaration
+prefixes and imports against 32,768 units before rebuilding. A failed
+request or exhausted budget rejects the entire graph.
 
 ### Class dispatch from public sources
 

@@ -9,28 +9,54 @@ import ClassEqualityTyping
 namespace No.EventText.ClosedDispatch
 set_option autoImplicit false
 open IndexEvents (Statement Program ClosedJudgment)
+open ModuleClassAssembly.Grouped (isolated)
 
-theorem grouped_origin {input : Input} {req : Classes.Grouped.Request}
-    (route : select input = .grouped req) : input = .inl req.code := by
-  cases input with
-  | inr src => simp [select,foundation] at route; split at route <;> split at route <;> contradiction
-  | inl code =>
-    simp only [select] at route
-    split at route
-    · split at route
-      · unfold foundation at route
-        split at route <;> contradiction
-      · contradiction
-    split at route
-    · split at route
-      · next hit =>
-          cases route
-          simp only [Classes.Grouped.request,Option.bind_eq_bind,Option.bind_eq_some_iff,
-            Option.pure_def,Option.some.injEq] at hit
-          obtain ⟨_,_,rfl⟩ := hit
-          rfl
-      · contradiction
-    · contradiction
+private theorem hasClass {tokens : List String} {p} (ok : Classes.readTokens tokens = some p) :
+    "%class" ∈ tokens := by
+  apply Classical.byContradiction
+  intro miss
+  have rest : ∀ xs ys : List String, "%class" ∉ xs →
+      List.span.loop (· != "%class") xs ys = ((ys.reverse ++ xs),[]) := by
+    intro xs
+    induction xs with
+    | nil => intro; simp [List.span.loop]
+    | cons x xs ih =>
+      intro ys no
+      simp [ne_comm] at no
+      rw [List.span.loop,bne_iff_ne.mpr no.1]
+      simp [ih _ no.2]
+  have none := rest tokens [] miss
+  simp [Classes.readTokens,List.span,none,guard,List.span.loop,Option.bind_eq_some_iff] at ok
+
+theorem unary_prior {code p}
+    (ordinary : (LFSyntax.tokens code).head? ≠ some "%use")
+    (ok : Classes.read code = some p) (dag : String) :
+    check (.inl code) dag = (Classes.checkProbe p dag).isSome := by
+  simp [Classes.read,guard,Option.bind_eq_some_iff] at ok
+  obtain ⟨bound,clean,read⟩ := ok
+  simp [check,select,ordinary,hasClass read,ModuleSource.maxBytes,bound,clean,read]
+
+#print axioms unary_prior
+
+theorem unary_origin {input : Input} {code p}
+    (route : select input = .unary code p) :
+    input = .inl code ∧ Classes.read code = some p := by
+  cases input <;> simp only [select,foundation] at route <;>
+    split at route <;> repeat' first | contradiction | split at route
+  cases route
+  refine ⟨rfl,?_⟩
+  simp_all [Classes.read,guard,ModuleSource.maxBytes]
+
+theorem class_origin {input : Input} {src : ModuleSource.Source}
+    (route : select input = .classes src) :
+    input = .inr src ∨ ∃ code, input = .inl code ∧ Classes.read code = none ∧
+      src = isolated (LFSyntax.tokens code) := by
+  cases input <;> simp only [select,foundation] at route <;>
+    split at route <;> repeat' first | contradiction | split at route
+  · cases route
+    refine .inr ⟨_,rfl,?_,rfl⟩
+    simp_all [Classes.read,guard,ModuleSource.maxBytes]
+  · cases route; exact .inl rfl
 
 -- Keep the graph and the loader result fixed while exposing the same
 -- annotated program in each certificate. For refinement the indexed
@@ -38,9 +64,9 @@ theorem grouped_origin {input : Input} {req : Classes.Grouped.Request}
 -- TypedGraph checks the corresponding enclosing goal and proof.
 inductive Accepted (input : Input) (dag : String) :
     Header → (s : Statement) → Program s → Prop where
-  | grouped {req : Classes.Grouped.Request} (route : select input = .grouped req)
-      (origin : input = .inl req.code) (c : Classes.Grouped.Certificate req dag) :
-      Accepted input dag c.bundle.header c.view.state c.view.checked.caller
+  | unary {code p} (route : select input = .unary code p)
+      (origin : input = .inl code) (c : Classes.Certificate code dag) :
+      Accepted input dag c.registration.header c.verified.state c.verified.checked.caller
   | definitions {code : String} (route : select input = .file code)
       (c : DefinitionChain.Certificate code dag) :
       Accepted input dag c.header c.state c.caller
@@ -93,9 +119,11 @@ theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
   unfold check at ok
   cases route : select input <;> rw [route] at ok
   case reject => contradiction
-  case grouped req =>
-    obtain ⟨c⟩ := Classes.Grouped.certificate ok
-    exact ⟨_,_,_,.grouped route (grouped_origin route) c,c.view.judgment⟩
+  case unary code p =>
+    obtain ⟨origin,read⟩ := unary_origin route
+    obtain ⟨t,pass⟩ := Option.isSome_iff_exists.mp ok
+    obtain ⟨c,input,_⟩ := Classes.probeCertificate pass
+    exact ⟨_,_,_,.unary route origin ⟨c,read.trans (congrArg some input.symm)⟩,c.verified.judgment⟩
   case file code =>
     cases prior : DefinitionChain.check code dag with
     | some t =>
@@ -134,6 +162,7 @@ theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
     obtain ⟨q,c,r,parsed,prepared,read⟩ := ClassEqualityClosed.check_iff.mp ok
     exact ⟨_,_,_,.equality route q c r parsed prepared read r.typing,r.view.judgment⟩
 
-#print axioms grouped_origin
+#print axioms unary_origin
+#print axioms class_origin
 #print axioms sound
 end No.EventText.ClosedDispatch

@@ -16,14 +16,27 @@ open ModuleClassHeads (Inventory Origin OccursAt Specialization)
 open ModuleClassContext (advance request permitted)
 open ModuleClassPath (erase)
 open RefineSource (Expr)
-open ClassEqualitySource (Request)
 open PlanTree (Scope)
 
 variable {src : EventText.ModuleSource.Source}
 
+-- A command and the left side of an equality use the same lexical
+-- authority. The registration and expected result can differ at each
+-- declaration boundary.
+structure Context (src : EventText.ModuleSource.Source) where
+  state : EventText.ModuleClassAssembly.State
+  scope : EventText.ModuleAssembly.Scope
+  bound : EventText.ModuleAssembly.bind state.exports src.entry = some scope
+  assembly : EventText.ModuleClassAssembly.Assembly
+  atom : Nat
+  expr : Expr
+
+def context (q : ClassEqualitySource.Request src) : Context src :=
+  ⟨q.state,q.scope,q.bound,q.assembly,q.atom,q.claim.lhs⟩
+
 -- The lexical name must resolve to the actual slot used by this
 -- graph, including on the left side of every partial application.
-structure Global (q : Request src) (c : Certificate q.assembly.probe)
+structure Global (q : Context src) (c : Certificate q.assembly.probe)
     (vars : List String) (x : String) (key : Nat) : Prop where
   free : vars.idxOf? x = none
   slot : key = objectKey (key / 3)
@@ -32,7 +45,7 @@ structure Global (q : Request src) (c : Certificate q.assembly.probe)
     (c.registration.header.objects.map Prod.fst)[key / 3]? = some label
 
 set_option autoImplicit true in
-inductive Written (q : Request src) (c : Certificate q.assembly.probe) :
+inductive Written (q : Context src) (c : Certificate q.assembly.probe) :
     List String → Expr → Raw → Prop where
   | localVar : vars.idxOf? x = some i → Written q c vars (.name x) (.var i)
   | atom : Global q c vars x k → Written q c vars (.name x) (.atom k)
@@ -42,12 +55,12 @@ inductive Written (q : Request src) (c : Certificate q.assembly.probe) :
       Written q c vars (.app f x) (.app u v)
   | lam : Written q c (x::vars) b t → Written q c vars (.lam x b) (.lam t)
 
-structure Valid (q : Request src) (c : Certificate q.assembly.probe) (lhs : Raw) : Prop where
-  written : Written q c [] q.claim.lhs lhs
+structure Valid (q : Context src) (c : Certificate q.assembly.probe) (lhs : Raw) (active : Bool := true) : Prop where
+  written : Written q c [] q.expr lhs
   evidence : ∃ e, erase 0 e = lhs ∧ Index.verify (c.declarations.map normal) (.base (.atom q.atom)) e ∧
-    ModuleClassContext.Valid q.assembly c (.ready none) 0 true e
+    ModuleClassContext.Valid q.assembly c (.ready none) 0 active e
 
-variable {q : Request src} {c : Certificate q.assembly.probe}
+variable {q : Context src} {c : Certificate q.assembly.probe}
 
 theorem Global.origin {vars x key} (ok : Global q c vars x key) :
     ∃ label, EventText.ModuleAssembly.Allowed q.state.exports src.entry x label ∧
@@ -56,7 +69,7 @@ theorem Global.origin {vars x key} (ok : Global q c vars x key) :
   obtain ⟨label,hit,seen,atSlot⟩ := ok.name
   exact ⟨label,EventText.ModuleAssembly.resolved q.bound hit,seen,atSlot⟩
 
-private def globalName (q : Request src) (c : Certificate q.assembly.probe)
+private def globalName (q : Context src) (c : Certificate q.assembly.probe)
     (vars : List String) (x : String) (key : Nat) : Option (PLift (Global q c vars x key)) := do
   let ⟨n,hit⟩ ← (resolve q.scope (qualifier src.entry) x).attach
   if ok : vars.idxOf? x = none ∧ key = objectKey (key/3) ∧ n ∈ q.assembly.visible ∧
@@ -76,7 +89,7 @@ private def carrier : Raw → Option Nat
 
 -- The carrier only proposes a row. The typed declaration and the
 -- exact erasure of the selected candidate must still agree below.
-private def propose (q : Request src) (c : Certificate q.assembly.probe)
+private def propose (q : Context src) (c : Certificate q.assembly.probe)
     (s : Scope) (vars : List String) (x : String) :
     (t : Raw) → Option {_k : Nat // Written q c vars (.name x) t}
   | .var i => do
@@ -91,7 +104,7 @@ private def propose (q : Request src) (c : Certificate q.assembly.probe)
     return ⟨k,.call (← globalName q c vars x j).down⟩
   | _ => none
 
-private structure Prefix (q : Request src) (c : Certificate q.assembly.probe)
+private structure Prefix (q : Context src) (c : Certificate q.assembly.probe)
     (s : Scope) (vars : List String) (x : Expr) (t : Raw) where
   ty : Ty
   term : Proof
@@ -101,7 +114,7 @@ private structure Prefix (q : Request src) (c : Certificate q.assembly.probe)
   exactTerm : erase s.objects.length term = t
   valid : ModuleClassContext.Valid q.assembly c (.prefixOf origin) s.objects.length active term
 
-private structure Operand (q : Request src) (c : Certificate q.assembly.probe)
+private structure Operand (q : Context src) (c : Certificate q.assembly.probe)
     (s : Scope) (vars : List String) (x : Expr) (t : Raw) (r : ModuleClassContext.Request) where
   term : Proof
   active : Bool
@@ -173,21 +186,27 @@ termination_by depth _ _ => depth * 2 + 1
 decreasing_by all_goals omega
 end
 
-private def replay (q : Request src) (c : Certificate q.assembly.probe) (lhs : Raw) :
-    Option (PLift (Valid q c lhs)) := do
-  let inv ← ModuleClassHeads.inventory q.assembly c
+def replay (q : Context src) (c : Certificate q.assembly.probe)
+    (inv : Inventory q.assembly c) (lhs : Raw) (budget : Nat) :
+    Option ({on : Bool // Valid q c lhs on} × Nat) := do
   let goal := Ty.base (.atom q.atom)
-  let (arg,_) ← (against inv (ModuleClassTransitions.outer c) [] none goal 256 q.claim.lhs lhs).run 16384
-  if ok : arg.active ∧ Index.verify (c.declarations.map normal) goal arg.term then
-    return ⟨arg.written,arg.term,arg.exactTerm,ok.2,ok.1 ▸ arg.valid⟩
+  let (arg,left) ← (against inv (ModuleClassTransitions.outer c) [] none goal 256 q.expr lhs).run budget
+  if ok : Index.verify (c.declarations.map normal) goal arg.term then
+    return (⟨arg.active,arg.written,arg.term,arg.exactTerm,ok,arg.valid⟩,left)
   failure
 
-def check (q : Request src) (c : Certificate q.assembly.probe) (lhs : Raw) : Bool :=
-  (replay q c lhs).isSome
+-- Equality requires dispatch. A normalization request can also ask
+-- for the normal form of a constructor already at the expected type.
+def check (q : ClassEqualitySource.Request src) (c : Certificate q.assembly.probe) (lhs : Raw) : Bool :=
+  (ModuleClassHeads.inventory q.assembly c).any fun inv =>
+    (replay (context q) c inv lhs 16384).any (·.1.val)
 
-theorem checked {lhs : Raw} (ok : check q c lhs = true) : Valid q c lhs := by
-  obtain ⟨e,_⟩ := Option.isSome_iff_exists.mp ok
-  exact e.down
+theorem checked {q : ClassEqualitySource.Request src} {c : Certificate q.assembly.probe} {lhs : Raw}
+    (ok : check q c lhs = true) : Valid (context q) c lhs := by
+  simp only [check,Option.any_eq_true] at ok
+  obtain ⟨_,_,⟨⟨on,h⟩,_⟩,_,yes⟩ := ok
+  change on = true at yes
+  exact yes ▸ h
 
 open ModuleClassContext (Authorized)
 

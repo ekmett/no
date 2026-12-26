@@ -2730,9 +2730,10 @@ and aligned with the other arms. Match every constructor exactly once
 in any order. Name each field and use each linear field exactly once.
 Constructor names resolve in the module that defines the instance.
 
-For several classes in one file, put data declarations first, then
-the classes, their instances, any helpers and the final `%synth`.
-A helper can require distinct classes on one carrier. For example,
+A helper can require distinct classes on one carrier. Declare those
+classes first. The helper can come before, between or after the
+concrete instances. Its body can use earlier helpers. Put the final
+`%synth` after the declarations. For example,
 given `step : a ⊸ a` in `action`, `display : a ⊸ text` in `show`
 and instances for `color`, [this proof](tests/closed_classes.py)
 uses both instances.
@@ -2747,8 +2748,7 @@ Supply `use = next red` as the proof. The order inside the brackets
 fixes the order of the implicit arguments. Changing it requires a
 new graph even when the proof text stays the same.
 
-Across modules, a helper can precede the concrete instances. In
-[the imported example](tests/classes.py), `colors` defines the data,
+In [the imported example](tests/classes.py), `colors` defines the data,
 `ops` defines the classes and `next`, and `moves` and `labels` provide
 the two instances. To use `ops::next colors::red`, import all four
 directly. Importing `catalog`, which imports both providers, gives
@@ -2770,9 +2770,15 @@ uses `--verify-closed`. [A trip from the roof](examples/elevator.lno)
 shows the complete check on a lift where pressing Up then Down can
 change floors.
 
-The full [barrier example](examples/action.no) also contains normalization
-requests and a dependent case. Those features, local `let` bindings and
-nested cases remain outside the closed class reader.
+For this equality check, the entry file can include requests such
+as `%norm twice red : color` before or after the goal. Lean evaluates
+each request using the declarations available at that point. A later
+instance cannot supply an earlier request. The command reports the
+graph verdict only.
+
+The full [barrier example](examples/action.no) also interleaves data
+and instances and uses a dependent case. Those features, local `let`
+bindings and nested cases remain outside the closed class reader.
 
 ### Proving that a class call exists
 
