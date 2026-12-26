@@ -6,9 +6,27 @@ use crate::lf_parse::Modules;
 type Docs = HashMap<String, Document>;
 type Binding = (String, usize);
 
-fn sibling(uri: &str, module: &str) -> String {
-    let start = uri.rfind('/').map_or(0, |i| i + 1);
-    format!("{}{}.no", &uri[..start], module)
+// Resolve sibling buffers relative to the document path. Preserve
+// schemes such as untitled: even when the URI contains no slash.
+fn location(uri: &str) -> (&str, &str) {
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    let start = path
+        .rfind('/')
+        .or_else(|| path.find(':'))
+        .map_or(0, |i| i + 1);
+    path.split_at(start)
+}
+
+fn sibling(uri: &str, module: &str, suffix: &str) -> String {
+    format!("{}{module}.{suffix}", location(uri).0)
+}
+
+fn module_uri(uri: &str, module: &str, docs: &Docs) -> Option<String> {
+    let open = |suffix| {
+        let file = sibling(uri, module, suffix);
+        docs.contains_key(&file).then_some(file)
+    };
+    Modules::choose_module(module, open("no"), open("lno")).ok()?
 }
 
 fn resolve(
@@ -18,15 +36,26 @@ fn resolve(
     stop: &Interrupt,
     mut read: impl FnMut(&str) -> Option<String>,
 ) -> Result<Modules, String> {
-    let base = uri.rsplit('/').next().unwrap_or(uri);
+    let base = location(uri).1;
+    let stem = base
+        .strip_suffix(".no")
+        .or_else(|| base.strip_suffix(".lno"))
+        .unwrap_or(base);
     let empty = Modules::default();
     let prior = previous.map_or(&empty, |d| d.modules.as_ref());
-    prior.revision(base.trim_end_matches(".no"), text, |name| {
-        if stop.cancelled() {
-            return Err("LF check cancelled".into());
-        }
-        let file = sibling(uri, name);
-        read(&file).ok_or_else(|| format!("Open {}.no to resolve this import", name))
+    prior.revision(stem, text, |name| {
+        // Both names are dependencies, including the missing alternative.
+        // Opening a second representation must invalidate the old import.
+        let mut candidate = |suffix| -> Result<_, String> {
+            if stop.cancelled() {
+                return Err("LF check cancelled".into());
+            }
+            let file = sibling(uri, name, suffix);
+            Ok(read(&file).map(|body| (file, body)))
+        };
+        let (file, body) = Modules::choose_module(name, candidate("no")?, candidate("lno")?)?
+            .ok_or_else(|| format!("Open {name}.no or {name}.lno to resolve this import"))?;
+        literate::prepare(&file, body).map_err(|e| format!("{file}: {e}"))
     })
 }
 
@@ -72,7 +101,7 @@ impl Document {
             return Some((uri.to_string(), j));
         }
         let (module, name) = self.external(i)?;
-        let file = sibling(uri, module);
+        let file = module_uri(uri, module, docs)?;
         let owner = docs.get(&file)?;
         let site = owner
             .decls
@@ -194,8 +223,9 @@ impl Document {
         for (file, d) in docs {
             if !changes.contains_key(file)
                 && !d.imports.values().any(|q| {
-                    q.split_once("::")
-                        .is_some_and(|(m, _)| sibling(file, m) == binding.0)
+                    q.split_once("::").is_some_and(|(m, _)| {
+                        module_uri(file, m, docs).as_ref() == Some(&binding.0)
+                    })
                 })
             {
                 continue;
@@ -204,14 +234,14 @@ impl Document {
                 return Err("Resolve diagnostics in affected modules before renaming".to_string());
             }
             let text = changes.get(file).unwrap_or(&d.text);
-            let graph = resolve(file, text, Some(d), stop, |name| {
-                changes
-                    .get(name)
-                    .cloned()
-                    .or_else(|| docs.get(name).map(|other| other.text.clone()))
-            })?;
-            let check = Analysis::new(text.clone(), d.version).check(
-                |_, _| Ok(Rc::new(graph)),
+            let check = Analysis::new(file, text.clone(), d.version).resolve(
+                file,
+                |name| {
+                    changes
+                        .get(name)
+                        .cloned()
+                        .or_else(|| docs.get(name).map(|other| other.text.clone()))
+                },
                 stop,
                 Some(d),
             );

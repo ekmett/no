@@ -317,7 +317,7 @@ impl Server {
             let old = self.docs.get(file);
             let change = match source {
                 Some(text) => {
-                    let input = Analysis::new(text.clone(), *version);
+                    let input = Analysis::new(file, text.clone(), *version);
                     let change = old.map_or(Change::Tokens, |d| input.change(d));
                     parsed.insert(file.as_str(), input);
                     change
@@ -349,7 +349,7 @@ impl Server {
             let changed = self.changes.contains_key(&uri);
             let mut input = parsed
                 .remove(uri.as_str())
-                .unwrap_or_else(|| Analysis::new(text.to_owned(), v));
+                .unwrap_or_else(|| Analysis::new(&uri, text.to_owned(), v));
             // Only the reusable prefix can move out of the previous snapshot.
             // Losing that cache on cancellation never changes a checked result.
             if let Some(old) = self.docs.get_mut(&uri).filter(|_| changed) {
@@ -565,6 +565,45 @@ mod tests {
                 expected.completion(&position, position.root),
                 "{uri}"
             );
+        }
+    }
+
+    #[test]
+    fn literate_imports_track_both_extensions_through_the_closure() {
+        let mut s = Server::default();
+        let stop = Interrupt::default();
+        for (uri, version, text, expected) in [
+            ("base.no", 1, Some("x = 1"), ""),
+            (
+                "lib.lno",
+                1,
+                Some("Prose\n\n> %import base\n> y = base::x"),
+                "",
+            ),
+            ("main.no", 1, Some("%import lib\nv : nat = lib::y"), ""),
+            ("base.lno", 1, Some("> x = 1"), "ambiguous"),
+            ("base.no", 1, None, ""),
+            ("base.lno", 2, Some("\\begin{code}\nx = 1"), "unclosed"),
+            (
+                "base.lno",
+                3,
+                Some("\\begin{code}\nx : type\n\\end{code}"),
+                "nat",
+            ),
+            ("base.lno", 4, Some("> x = 3"), ""),
+            ("base.lno", 5, Some("> %import lib\n> x = 3"), "cycle"),
+            ("base.lno", 5, None, "base.lno"),
+            ("base.no", 2, Some("x = 3"), ""),
+        ] {
+            s.update(uri.into(), version, text.map(str::to_owned), &stop);
+            assert_cold(&s);
+            if let Some(main) = s.docs.get("main.no") {
+                if expected.is_empty() {
+                    assert_eq!(main.diagnostics, "[]");
+                } else {
+                    assert!(main.diagnostics.contains(expected), "{}", main.diagnostics);
+                }
+            }
         }
     }
 

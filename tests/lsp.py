@@ -277,6 +277,90 @@ def local_bindings():
     close(10)
 
 
+def literate():
+    global uri, td
+    previous = uri, td
+    uri = "file:///private/literate.lno?revision=7#test"
+    td = {"uri": uri}
+
+    def apply(version, edits):
+        edits = list(edits)
+        # No edit may touch a marker, a fence or an intervening line.
+        assert all(e["range"]["start"]["line"] == e["range"]["end"]["line"] for e in edits)
+        changes = [{"range": e["range"], "text": e["newText"]} for e in edits]
+        assert change(version, changes) == []
+
+    def action(line, start, stop):
+        item, = doc("codeAction", range=span(line, start, stop), context={"diagnostics": []})
+        patch, = item["edit"]["documentChanges"]
+        assert patch["textDocument"]["uri"] == uri
+        return patch["edits"]
+
+    # The declaration spans two Bird blocks. Hover and refactoring
+    # must preserve the intermediate discussion and both leading >s.
+    text = ("🦀 %import forged\r\n\r\n> alpha : type\r\n> %synth ident :\r\n\r\n"
+            "ident = missing\r\n\r\n>   alpha -o alpha\r\n> use : alpha -o alpha = ident\r\n>")
+    assert open_doc(text) == []
+    assert [s["name"] for s in doc("documentSymbol")] == ["alpha", "ident", "use"]
+    assert doc("completion", position=pos(0, 1)) == []  # Inside a prose surrogate pair.
+    assert doc("completion", position=pos(5, 3)) == []
+    assert doc("completion", position=pos(2, 0)) == []
+    assert any(t["label"] == "ident" for t in doc("completion", position=pos(9, 1)))
+    assert doc("hover", position=pos(5, 2)) is None
+    assert doc("prepareRename", position=pos(5, 0)) is None
+    assert doc("codeAction", range=span(5, 0, 4), context={"diagnostics": []}) == []
+    assert doc("semanticTokens/range", range=span(5, 0, 16))["data"] == []
+    assert doc("semanticTokens/range", range=span(2, 0, 14))["data"][:3] == [2, 2, 5]
+    hover = doc("hover", position=pos(8, 26))["contents"]["value"]
+    assert "ident : alpha -o alpha" in hover and "missing" not in hover, hover
+    assert doc("definition", position=pos(8, 26))[0]["range"] == span(3, 9, 14)
+    edits = action(3, 2, 8)
+    assert len(edits) == 2 and all(e["range"]["start"]["character"] > 0 for e in edits)
+    apply(2, edits)
+    assert doc("definition", position=pos(8, 26))[0]["range"] == span(3, 2, 7)
+    rename, = doc("rename", position=pos(3, 3), newName="copy")["documentChanges"]
+    assert [e["range"] for e in rename["edits"]] == [span(3, 2, 7), span(8, 25, 30)]
+    apply(3, reversed(rename["edits"]))
+    # The first edit spans one Unicode scalar but two UTF-16 units.
+    assert change(4, [{"range": span(0, 0, 2), "text": "🦀🦀\nA second line."}]) == []
+    assert doc("definition", position=pos(9, 26))[0]["range"] == span(4, 2, 6)
+
+    ds = replace(5, "Prose\n\n> copy : A -o A = _")
+    assert ds[0]["range"] == span(2, 18, 19), ds
+    apply(6, action(2, 18, 19))
+    assert doc("documentSymbol")[0]["name"] == "copy"
+    assert replace(7, "Only 🦀 prose\n%import missing") == []
+    assert doc("completion", position=pos(1, 4)) == [] and doc("documentSymbol") == []
+
+    # A LaTeX block keeps its actual columns. Formatting and inferred
+    # binder edits must ignore the prose and both delimiter lines.
+    latex = ("x : void = _\n\\begin{code}\nid : A -o A\nid x = x\n"
+             "a:nat=1\n\\end{code}\n%query missing")
+    assert replace(8, latex) == []
+    assert not doc("completion", position=pos(1, 5))
+    assert not doc("completion", position=pos(5, 2))
+    assert doc("definition", position=pos(3, 7))[0]["range"] == span(3, 3, 4)
+    edits = doc("formatting", options={"tabSize": 2, "insertSpaces": True})
+    assert edits and all(e["range"]["start"]["line"] == 4 for e in edits)
+    apply(9, reversed(edits))
+    apply(10, action(2, 0, 2))
+    assert doc("definition", position=pos(3, 9))[0]["range"] == span(3, 5, 6)
+    ds = change(11, [{"range": span(5, 0, 10), "text": ""}])
+    assert ds and ds[0]["range"]["start"]["line"] == 1, ds
+    assert change(12, [{"range": span(5, 0, 0), "text": "\\end{code}"}]) == []
+    # The heading itself may straddle prose. A rewrite replaces only
+    # written tokens on the two code lines.
+    assert replace(13, "> %synth\n\n🦀 Prose\n\n>   ident : nat -o nat") == []
+    edits = action(0, 2, 8)
+    assert {e["range"]["start"]["line"] for e in edits} == {0, 4}
+    assert all(e["range"]["start"]["character"] >= 2 for e in edits)
+    apply(14, edits)
+    assert doc("documentSymbol")[0]["name"] == "ident"
+    assert change(15, [{"range": span(2, 3, 8), "text": "Still prose"}]) == []
+    close(15)
+    uri, td = previous
+
+
 def run():
     request("workspace/symbol",{},-32002)
     frame(b'{"jsonrpc":"2.0",}')
@@ -356,6 +440,7 @@ def run():
     equations()
     public_bindings()
     local_bindings()
+    literate()
     transpose=(examples/"transpose.no").read_text()
     assert open_doc(transpose)==[]
     row=next(i for i,line in enumerate(transpose.splitlines()) if "%synth" in line)
@@ -745,6 +830,45 @@ def run():
     assert message(client,4)==[]
     send("textDocument/didClose",{"textDocument":{"uri":lib}})
     assert message(lib,3)==[]
+    # A literate provider and an ordinary consumer share the same
+    # stem-based namespace. Both extensions remain dependencies.
+    book = "file:///private/project/lib.lno"
+    provider = "id in prose 🦀\n\n> id : A -o A\n> id x = x"
+    opening(book, provider)
+    assert message(book, 1) == []
+    opening(client, consumer)
+    assert message(client, 1) == []
+    assert at(client, "definition", 2, 9) == [{"uri": book, "range": span(2, 2, 4)}]
+    edits = at(client, "rename", 2, 9, newName="copy")["documentChanges"]
+    owner, = [patch for patch in edits if patch["textDocument"]["uri"] == book]
+    assert owner["edits"] == [{"range": span(i, 2, 4), "newText": "copy"} for i in (2, 3)]
+    assert edited(book, 2, "Another paragraph\n" + provider) == []
+    assert at(client, "definition", 2, 9) == [{"uri": book, "range": span(3, 2, 4)}]
+
+    opening(lib, "id : A -o A = x => x")
+    assert message(lib, 1) == []
+    ambiguous, = message(client, 1)
+    assert "ambiguous" in ambiguous["message"] and "lib.lno" in ambiguous["message"], ambiguous
+    assert at(client, "definition", 2, 9) is None
+    send("textDocument/didClose", {"textDocument": {"uri": book}})
+    assert message(book, 2) == [] and message(client, 1) == []
+    assert at(client, "definition", 2, 9) == [{"uri": lib, "range": span(0, 0, 2)}]
+    send("textDocument/didClose", {"textDocument": {"uri": client}})
+    assert message(client, 1) == []
+
+    # The opposite import direction, including a literate buffer
+    # with a fake directive in prose and a local shadow of id.
+    article = "file:///private/project/main.lno"
+    opening(article, "%import nonexistent\n\n> %import lib\n> %open lib\n"
+                     "> y = lib::id 2\n> z = let id = 3 in id")
+    assert message(article, 1) == []
+    assert at(article, "definition", 4, 11) == [{"uri": lib, "range": span(0, 0, 2)}]
+    patches = at(lib, "rename", 0, 1, newName="newId")["documentChanges"]
+    use, = [p for p in patches if p["textDocument"]["uri"] == article]
+    assert use["edits"] == [{"range": span(4, 6, 13), "newText": "lib::newId"}], use
+    for filename in (article, lib):
+        send("textDocument/didClose", {"textDocument": {"uri": filename}})
+        assert message(filename, 1) == []
     assert request("shutdown",None) is None
     request("textDocument/hover",{},-32600)
     send("exit",None)

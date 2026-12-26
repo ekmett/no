@@ -1,6 +1,6 @@
 # No language server
 
-Configure the client for language ID `no`, file pattern `*.no`, command
+Configure the client for language ID `no`, file patterns `*.no` and `*.lno`, command
 `no` and arguments `["--lsp"]`. Both builds serve the same stdio protocol.
 The process reads unsaved buffers from the editor. It never opens a URI as a
 filesystem path. Exit using the LSP shutdown request and exit notification.
@@ -9,7 +9,7 @@ For example, a Neovim client with the built-in LSP client can start No
 on the current buffer with the following Lua configuration.
 
 ```lua
-vim.filetype.add({ extension = { no = "no" } })
+vim.filetype.add({ extension = { no = "no", lno = "no" } })
 vim.api.nvim_create_autocmd("FileType", {
   pattern = "no",
   callback = function()
@@ -22,11 +22,25 @@ vim.api.nvim_create_autocmd("FileType", {
 })
 ```
 
+## Literate buffers
+
+In a `.lno` buffer, put `>` in the first column of each Bird code line.
+It counts as one space for layout. Separate Bird code from prose with
+a blank line. Alternatively, put ordinary No code between
+`\begin{code}` and `\end{code}` lines starting in column one.
+
+Diagnostics and navigation use the original UTF-16 positions. The
+server offers completion only in code, including immediately after
+a Bird marker. Formatting, renames and checked edits preserve prose,
+markers and LaTeX delimiters, even across a multiline signature.
+
 ## Working across modules
 
 Open the entry file and its sibling dependencies in the same server
 session. The server resolves `%import` against open buffers, including
-unsaved changes. Opening, editing or closing a dependency rechecks the
+unsaved changes. For `%import lib`, open either `lib.no` or `lib.lno`.
+Opening both makes the import ambiguous until one closes.
+Opening, editing or closing a dependency rechecks the
 affected buffers. Qualified and opened uses share a declaration for
 navigation, highlighting and rename. A multi-file rename checks the
 proposed buffers together and preserves local shadowing. The edit covers

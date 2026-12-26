@@ -6,7 +6,9 @@ use crate::lf::Interrupt;
 mod workspace;
 use crate::lf_parse::{ident, variable, Parser, Token};
 use crate::lf_parse::{Modules, Prefix, Previews, Scope};
+use no_core::literate;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 // Called only for a successfully checked signature. A written inferred
@@ -94,10 +96,19 @@ struct Decl {
     parameters: Vec<(usize, String)>,
     prefix: String,
 }
+// The parser sees code at the same byte offsets as the original text.
+// All protocol positions and edits refer to the original document.
+#[derive(Default)]
+struct Literate {
+    source: String,
+    ranges: Vec<Range<usize>>,
+}
+
 pub struct Document {
     prefix: Option<Prefix>,
     pub version: i32,
     pub text: String,
+    literate: Option<Literate>,
     modules: Rc<Modules>,
     dependencies: Vec<String>,
     imports: Scope,
@@ -118,6 +129,19 @@ pub enum Change {
 }
 
 impl Document {
+    fn source(&self) -> &str {
+        self.literate.as_ref().map_or(&self.text, |l| &l.source)
+    }
+    // The end of a code line, including a bare Bird marker, is a
+    // valid insertion point. Prose and delimiter lines have no span.
+    fn code_in(&self, a: usize, b: usize) -> bool {
+        let Some(l) = &self.literate else { return true };
+        let i = l.ranges.partition_point(|r| r.end < a);
+        l.ranges
+            .get(i)
+            .is_some_and(|r| r.start < b || (a == b && r.start == b))
+    }
+
     fn where_at(&self, i: usize) -> (usize, usize) {
         let line = self.starts.partition_point(|&s| s <= i) - 1;
         (line, units(&self.text[self.starts[line]..i]))
@@ -148,6 +172,9 @@ impl Document {
     }
     fn at(&self, msg: &Json, params: usize) -> Option<usize> {
         let i = byte(&self.text, &self.starts, msg, msg.key(params, "position"))?;
+        if !self.code_in(i, i) {
+            return None;
+        }
         // Several layout closures and EOF can share the end of a name.
         // At that position, navigate to the last written token.
         let limit = self.tokens.partition_point(|t| t.start <= i);
@@ -186,8 +213,12 @@ impl Document {
         Some(text)
     }
 
-    fn analyze(&self, text: String, stop: &Interrupt) -> Self {
-        Analysis::new(text, self.version).check(|_, _| Ok(self.modules.clone()), stop, Some(self))
+    fn analyze(&self, uri: &str, text: String, stop: &Interrupt) -> Self {
+        Analysis::new(uri, text, self.version).check(
+            |_, _| Ok(self.modules.clone()),
+            stop,
+            Some(self),
+        )
     }
 
     pub fn invalidated(&self, changes: &HashMap<&str, Change>) -> bool {
@@ -210,9 +241,28 @@ pub struct Analysis {
     parser: Result<Parser, String>,
 }
 impl Analysis {
-    pub fn new(text: String, version: i32) -> Self {
+    pub fn new(uri: &str, text: String, version: i32) -> Self {
+        let mut literate = None;
+        let parser = if literate::is_literate(uri) {
+            match literate::unlit_with_ranges(uri, &text) {
+                Ok((source, ranges)) => {
+                    let parser = crate::discovery::parser(&source);
+                    literate = Some(Literate {
+                        source: source.into_owned(),
+                        ranges,
+                    });
+                    parser
+                }
+                Err(error) => {
+                    literate = Some(Literate::default());
+                    Err(error)
+                }
+            }
+        } else {
+            crate::discovery::parser(&text)
+        };
         Self {
-            parser: crate::discovery::parser(&text),
+            parser,
             doc: Document {
                 prefix: None,
                 modules: Rc::default(),
@@ -220,6 +270,7 @@ impl Analysis {
                 imports: Scope::default(),
                 body_start: 0,
                 starts: offsets(&text),
+                literate,
                 text,
                 version,
                 tokens: Vec::new(),
@@ -300,7 +351,16 @@ impl Analysis {
                 let a = doc.starts.get(line).copied().unwrap_or(0);
                 let b = doc.starts.get(line + 1).copied().unwrap_or(doc.text.len());
                 let width = doc.text[a..b].trim_end_matches(['\r', '\n']).len();
-                doc.problem(a, a + width, &e);
+                let start = doc
+                    .literate
+                    .as_ref()
+                    .and_then(|l| {
+                        l.ranges
+                            .iter()
+                            .find(|r| r.start >= a && r.start <= a + width)
+                    })
+                    .map_or(a, |r| r.start);
+                doc.problem(start, a + width, &e);
                 return doc;
             }
         };
@@ -309,7 +369,11 @@ impl Analysis {
                 prefix.set_interrupt(stop);
                 Ok(prefix)
             }
-            None => load(&doc.text, &mut doc.dependencies).and_then(|graph| {
+            None => load(
+                doc.literate.as_ref().map_or(&doc.text, |l| &l.source),
+                &mut doc.dependencies,
+            )
+            .and_then(|graph| {
                 doc.modules = graph;
                 Prefix::prepare_after(
                     &mut parser,
@@ -531,7 +595,7 @@ impl Analysis {
                 }
                 let detail = if !prefix.is_empty() {
                     let body = signature_body(&parser.tokens, name + 2, stop);
-                    let rhs = doc.text[parser.tokens[body].start..parser.tokens[stop].start]
+                    let rhs = doc.source()[parser.tokens[body].start..parser.tokens[stop].start]
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" ");
@@ -546,7 +610,7 @@ impl Analysis {
                         Err(_) => token.text.clone(),
                     }
                 } else {
-                    doc.text[token.start..parser.tokens[stop].start]
+                    doc.source()[token.start..parser.tokens[stop].start]
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" ")
@@ -679,8 +743,14 @@ impl Document {
         ))
     }
     pub fn completion(&self, msg: &Json, p: usize) -> String {
-        let pos =
-            byte(&self.text, &self.starts, msg, msg.key(p, "position")).unwrap_or(self.text.len());
+        let pos = match byte(&self.text, &self.starts, msg, msg.key(p, "position")) {
+            Some(i) => i,
+            None if self.literate.is_some() => return "[]".into(),
+            None => self.text.len(),
+        };
+        if !self.code_in(pos, pos) {
+            return "[]".into();
+        }
         let mut items = Vec::new();
         for d in &self.decls {
             if self.end(d.last) <= pos {
@@ -776,6 +846,9 @@ impl Document {
         let Some((a, b)) = span(&self.text, &self.starts, msg, msg.key(p, "range")) else {
             return Some("[]".to_string());
         };
+        if !self.code_in(a, b) {
+            return Some("[]".into());
+        }
         let mut items = Vec::new();
         let filter = msg.list(msg.path(p, &["context", "only"]));
         let allows = |kind: &str| match filter {
@@ -818,21 +891,27 @@ impl Document {
             };
             let body = signature_body(&self.tokens, colon + 1, d.last);
             if let Some(term) = &d.suggested {
-                let ty = &self.text[self.tokens[body].start..self.tokens[d.last].start];
                 let marker = if self.tokens[d.first].is_contextual_keyword() {
                     "public "
                 } else {
                     ""
                 };
-                let replacement = format!("{}{} : {}{} = {}", marker, name, d.prefix, ty, term);
-                // Reject pretty-printing or capture mistakes before offering an edit.
-                if self.valid(&mut previews, d.owner.0, &replacement, stop) {
-                    let edit = format!(
-                        r#"{{"range":{},"newText":{}}}"#,
-                        self.range(i, j),
-                        quote(&replacement)
-                    );
-                    let change = self.workspace_edit(uri, &edit, versioned);
+                let edits = if self.literate.is_some()
+                    && self.tokens[d.first].line != self.tokens[d.last].line
+                {
+                    // Keep every line of the signature in place. The type
+                    // can span several Bird lines or separate code blocks.
+                    let header = format!("{marker}{name} : {}", d.prefix);
+                    vec![
+                        (i, self.end(body - 1), header.trim_end().to_owned()),
+                        (j, j, format!(" = {term}")),
+                    ]
+                } else {
+                    let ty = &self.source()[self.tokens[body].start..self.tokens[d.last].start];
+                    vec![(i, j, format!("{marker}{name} : {}{ty} = {term}", d.prefix))]
+                };
+                if let Some(edits) = self.rewrite(&mut previews, d.owner, edits, stop) {
+                    let change = self.workspace_edit(uri, &edits, versioned);
                     items.push(format!(
                         r#"{{"title":{},"kind":"refactor.rewrite","edit":{}}}"#,
                         quote(&format!("Insert checked definition of {}", name)),
@@ -864,26 +943,16 @@ impl Document {
                     // on the right of a split definition.
                     let eq = d.signature_end;
                     if self.tokens[eq].ends_declaration() {
-                        let at = self.end(eq + 1);
+                        let at = self
+                            .end(eq + 1 + usize::from(self.tokens[eq + 1].is_contextual_keyword()));
                         insertions.push((at, at, format!(" {vars}")));
                     } else if self.tokens[eq].text == "=" {
                         let at = self.tokens[eq + 1].start;
                         insertions.push((at, at, format!("{vars} => ")));
                     }
                 }
-                let start = self.tokens[d.owner.0].start;
-                let mut preview = self.text[start..self.end(d.owner.1)].to_string();
-                let mut edits = Vec::new();
-                for (at, stop, value) in insertions.iter().rev() {
-                    preview.replace_range(*at - start..*stop - start, value);
-                    edits.push(format!(
-                        r#"{{"range":{},"newText":{}}}"#,
-                        self.range(*at, *stop),
-                        quote(value)
-                    ));
-                }
-                if self.valid(&mut previews, d.owner.0, &preview, stop) {
-                    let change = self.workspace_edit(uri, &edits.join(","), versioned);
+                if let Some(edits) = self.rewrite(&mut previews, d.owner, insertions, stop) {
+                    let change = self.workspace_edit(uri, &edits, versioned);
                     items.push(format!(
                         r#"{{"title":{},"kind":"refactor.rewrite","edit":{}}}"#,
                         quote(&format!("Make inferred parameters of {} explicit", name)),
@@ -894,6 +963,42 @@ impl Document {
         }
         items[begin..].reverse();
         (!stop.cancelled()).then(|| format!("[{}]", items.join(",")))
+    }
+
+    // Recheck exactly the edits sent to the client. A multi-line
+    // binder prefix in a literate file can contain non-code between
+    // its tokens. Replace only written tokens in that case.
+    fn rewrite(
+        &self,
+        previews: &mut Option<Previews<'_>>,
+        owner: (usize, usize),
+        changes: Vec<(usize, usize, String)>,
+        stop: &Interrupt,
+    ) -> Option<String> {
+        let start = self.tokens[owner.0].start;
+        let mut preview = self.source()[start..self.end(owner.1)].to_string();
+        let mut edits = Vec::new();
+        let mut replace = |a, b, text: &str| {
+            preview.replace_range(a - start..b - start, text);
+            edits.push(format!(
+                r#"{{"range":{},"newText":{}}}"#,
+                self.range(a, b),
+                quote(text)
+            ));
+        };
+        for (a, b, text) in changes.into_iter().rev() {
+            if self.literate.is_some() && self.source()[a..b].contains('\n') {
+                for t in self.tokens[owner.0..=owner.1].iter().rev() {
+                    if a <= t.start && t.end <= b && !t.is_virtual() {
+                        replace(t.start, t.end, if t.start == a { &text } else { "" });
+                    }
+                }
+            } else {
+                replace(a, b, &text);
+            }
+        }
+        self.valid(previews, owner.0, &preview, stop)
+            .then(|| edits.join(","))
     }
 
     fn valid(
@@ -907,7 +1012,18 @@ impl Document {
             return false;
         }
         if let Some(cursor) = previews {
-            let Ok(mut parser) = crate::discovery::parser(edit) else {
+            let indented;
+            let input = if self.literate.is_some() {
+                // Preserve the original layout column, including the
+                // space that stands for a Bird marker.
+                let t = &self.tokens[first];
+                let pad = &self.source()[self.starts[t.line - 1]..t.start];
+                indented = format!("{pad}{edit}");
+                &indented
+            } else {
+                edit
+            };
+            let Ok(mut parser) = crate::discovery::parser(input) else {
                 return false;
             };
             if let Some(ok) = cursor.at(first, &mut parser, |p, k| {
@@ -918,8 +1034,8 @@ impl Document {
         }
         // A superseded analysis may have taken the reusable prefix.
         // A declaration following an earlier error has no checked mark.
-        let full = format!("{}{}", &self.text[..self.tokens[first].start], edit);
-        self.analyze(full, stop).diagnostics == "[]"
+        let full = format!("{}{}", &self.source()[..self.tokens[first].start], edit);
+        self.analyze("", full, stop).diagnostics == "[]"
     }
 }
 
@@ -976,7 +1092,7 @@ impl Document {
             ));
         }
         candidate.push_str(&self.text[last..]);
-        let changed = self.analyze(candidate, stop);
+        let changed = self.analyze(uri, candidate, stop);
         // Rechecking alone misses successful typechecks after accidental
         // variable capture. Every reference must resolve to the same token.
         if changed.diagnostics != "[]"
@@ -1139,7 +1255,7 @@ impl Document {
         previews: &mut Option<Previews<'_>>,
     ) -> Option<String> {
         let result = crate::discovery::suggestions(
-            &self.text,
+            self.source(),
             first,
             hole,
             &self.modules,
@@ -1156,7 +1272,7 @@ impl Document {
             } else {
                 term
             };
-            edited.push_str(&self.text[start..self.tokens[i].start]);
+            edited.push_str(&self.source()[start..self.tokens[i].start]);
             edited.push_str(&replacement);
             start = self.end(i);
             edits.push(format!(
@@ -1165,7 +1281,7 @@ impl Document {
                 quote(&replacement)
             ));
         }
-        edited.push_str(&self.text[start..result.end]);
+        edited.push_str(&self.source()[start..result.end]);
         if !self.valid(previews, first, &edited, stop) {
             return None;
         }
@@ -1228,7 +1344,7 @@ impl Document {
             if gap == space {
                 continue;
             }
-            preview.push_str(&self.text[last..a]);
+            preview.push_str(&self.source()[last..a]);
             preview.push_str(space);
             last = b;
             edits.push(format!(
@@ -1240,7 +1356,7 @@ impl Document {
         if edits.is_empty() {
             return "[]".to_string();
         }
-        preview.push_str(&self.text[last..]);
+        preview.push_str(&self.source()[last..]);
         let Ok(relexed) = Parser::new(&preview) else {
             return "[]".to_string();
         };
