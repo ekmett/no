@@ -1,4 +1,5 @@
 import GoldShared
+import SimulationDemand
 import GoldPaddedReadRate
 import GoldWriterExtension
 
@@ -68,7 +69,7 @@ def Padded (f : RawManifest.Profile before (after src probe))
   ∃ s : Space P, s.support = support ∧ s.blocks = horizon ∧
     let worlds := pool support horizon
     let trials := GoldPaddedRate.population P worlds
-    let sim := SimulationRelease.ideal f.N before (after src probe) src s
+    let sim := SimulationDemand.ideal f.N before (after src probe) src s
     let err := cost prior f 256
     let refuse := price worlds.length (2^20+68)
     ∀ q, Agrees q src.text P → Satisfied q src.text →
@@ -84,15 +85,35 @@ def Padded (f : RawManifest.Profile before (after src probe))
         LateMask.Close 1 err issued sim ∧
         ∀ v ∈ issued, Replayed src probe q v ∧ accepted v = SimulationVerify.emitted v
 
+-- Every view the on-demand simulator reaches also occurs in the table
+-- model, even when the two populations have different lengths.
+private theorem subset {xs ys : List A} (live : 0 < ys.length)
+    (same : ∀ event, ys.length * count xs event = xs.length * count ys event) :
+    xs ⊆ ys := by
+  have eq := same (fun x => x ∉ ys)
+  rw [Distance.count_zero (xs:=ys) (fun _ hit h => h hit),Nat.mul_zero] at eq
+  have zero : count xs (fun x => x ∉ ys) = 0 :=
+    Nat.eq_of_mul_eq_mul_left live (eq.trans (Nat.mul_zero _).symm)
+  rw [← Distance.filter_count] at zero
+  have empty := List.length_eq_zero_iff.mp zero
+  intro x mem
+  apply Classical.byContradiction
+  intro absent
+  apply List.not_mem_nil (a:=x)
+  rw [← empty]
+  exact List.mem_filter.mpr ⟨mem,@decide_eq_true _ (Classical.propDecidable _) absent⟩
+
 theorem padded (fuel : src.fuel = 256)
     (f : RawManifest.Profile before (after src probe)) :
     Eventually (Padded src prior before probe f) := by
   obtain ⟨a,n,ready⟩ := covered
-  obtain ⟨b,m,large⟩ := GoldWriterExtension.extend src prior f
-  refine ⟨a++b,max n m,?_⟩
+  obtain ⟨_,base,_,large⟩ := GoldWriterExtension.privacy src prior f
+  refine ⟨a++base.support,max n base.blocks,?_⟩
   intro s h sub room
-  obtain ⟨t,rfl,rfl,law⟩ := large (fun _ mem => sub (List.mem_append_right _ mem))
+  obtain ⟨t,rfl,rfl,_,ok,_,typed,law⟩ := large (fun _ mem => sub (List.mem_append_right _ mem))
     (Nat.max_le.mp room).2
+  -- Use the writer's exact allocation for the simulator and its replay.
+  have same := SimulationDemand.ideal_eq src t f ok typed.2.1
   obtain ⟨localSpace,shake⟩ := ready (fun _ mem => sub (List.mem_append_left _ mem))
     (Nat.max_le.mp room).1
   refine ⟨t,rfl,rfl,?_⟩
@@ -102,16 +123,17 @@ theorem padded (fuel : src.fuel = 256)
   have vd (hash : NativeFri.Suite) : verify q hash src.fuel .padded src.text =
       GoldCRTReader.verify hash src.fuel .padded src.text := funext fun _ => agree.verify_eq
   have writer := GoldPaddedRate.streamed (s:=t) localSpace shake src fuel checked before probe
-  refine ⟨live,?_,simulated_rate pos writer close,?_⟩
+  refine ⟨SimulationDemand.ideal_live _ src t,?_,
+    simulated_rate pos writer (SimulationDemand.replace live close same),?_⟩
   · intro v hit
     rw [Replayed,← fuel]
     simp only [vd]
-    exact SimulationVerify.simulated src before probe t f hit
+    exact SimulationVerify.simulated src before probe t f (subset live same hit)
 
   intro xs valid issued
-  have same := GoldPaddedRate.count_eq src fuel before probe t xs
+  have counts := GoldPaddedRate.count_eq src fuel before probe t xs
   obtain ⟨issuedLive,_,near⟩ := GoldWriterRelease.production src prior f law valid
-  refine ⟨issuedLive,same.1,?_,near,?_⟩
+  refine ⟨issuedLive,counts.1,?_,SimulationDemand.replace live near same,?_⟩
   · simp only [PaddedVerified,agree.verify_eq]
     exact GoldPaddedRate.bound localSpace shake src fuel valid
   · intro v hit

@@ -10,6 +10,11 @@ noncomputable section
 abbrev Oracle := Key → Word
 abbrev Tape := Salts × Oracle
 
+theorem alphabet_unique (d : Nat) : (List.finRange d).Nodup := by
+  apply List.pairwise_iff_getElem.mpr
+  intro i j hi hj lt
+  simp [Fin.ext_iff,Nat.ne_of_lt lt]
+
 -- Finite independent choices in exactly the order used by
 -- Schedule.independent. No executable constructs these populations.
 section
@@ -65,11 +70,7 @@ private theorem restore {ks : List U} {vs : List Word} (nd : ks.Nodup)
       simp [get,List.idxOf_cons,beq_eq_false_iff_ne.mpr ne]
 
 private theorem once {ks : List U} (nd : ks.Nodup) : (tapes ks).Nodup := by
-  have nodup (d : Nat) : (List.finRange d).Nodup := by
-    apply List.pairwise_iff_getElem.mpr
-    intro i j hi hj lt
-    simp [Fin.ext_iff,Nat.ne_of_lt lt]
-  have alphabet := nodup (2^256)
+  have alphabet := alphabet_unique (2^256)
   rw [tapes]
   have length := drawn
   generalize List.finRange (2^256) = seq at alphabet length ⊢
@@ -111,6 +112,16 @@ variable (s : Schedule) (support : List Key)
 
 noncomputable def backgrounds : List Oracle := tapes support
 
+theorem background_member (o : Oracle) :
+    o ∈ backgrounds support ↔ ∀ k, k ∉ support → o k = 0 := allowed
+
+theorem background_unique (nd : support.Nodup) :
+    (backgrounds support).Nodup := once nd
+
+theorem background_length :
+    (backgrounds support).length = (2^256)^support.length := by
+  rw [backgrounds,tapes,List.length_map,Sampling.total,List.length_finRange]
+
 noncomputable def population : List Tape :=
   s.independent.flatMap fun labels => (backgrounds support).map (labels,·)
 
@@ -132,7 +143,7 @@ private theorem sites_unique : s.sites.Nodup := by
 
 theorem unique (nd : support.Nodup) : (population s support).Nodup := by
   have labels : s.independent.Nodup := once (sites_unique s)
-  have tables : (backgrounds support).Nodup := once nd
+  have tables := background_unique support nd
   apply List.pairwise_flatMap.mpr
   constructor
   · intro t _

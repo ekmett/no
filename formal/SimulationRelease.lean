@@ -49,7 +49,7 @@ variable (d : Setup p P) {n : Nat} (observe : ProtectedPrivacy.Observer A n)
 
 -- An early refusal still invokes the observer on the background.
 -- Only a selected branch consumes salts and the field-dependent tape.
-private def start (labels : SaltedBatch.Salts) (bg : SaltedOracle.Oracle)
+def start (labels : SaltedBatch.Salts) (bg : SaltedOracle.Oracle)
     (roots : SaltedBatch.Schedule.Roots) : Action d A :=
   let bits := roots[0]?.getD 0
   match field p P bits with

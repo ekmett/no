@@ -6515,6 +6515,9 @@ with the existence of checked inputs. For each supported writer the
 [plain](GoldShared.lean) and [padded](GoldSharedPadded.lean) conclusions
 bound failure to produce a file accepted for the query. The padded
 experiment retains both programs’ logs and appends verification.
+It uses [SimulationDemand.run](SimulationDemand.lean) on the writer’s
+allocation. Equality of event probabilities preserves the privacy
+bound, and every simulated view still admits a coherent replay.
 [GoldPaddedRate.streamed](GoldPaddedReadRate.lean) counts the same
 failures among these complete views. `GoldShared.simulated_rate`
 then bounds the chance of no accepted simulated file by the sum of
@@ -8362,6 +8365,22 @@ mass of each branch even when selected fields have different sizes.
 `SimulationRelease.complete` also accepts a separately justified
 budget. The finite populations and the inferred worst-case budget
 are symbolic. The sampler assumes access to the stated ideal draws.
+
+[SimulationDemand.run](SimulationDemand.lean) replaces that background
+table with an independent stream of uniform 256-bit words. The
+[interpreter](SimulationBackground.lean) reads the next word only on
+the first background query for a site, salt and full framed row.
+It reuses that answer for repeated queries. The number of words read
+and entries stored is at most the number of background queries reached,
+including those after refusal. These bounds count words and lookups.
+They do not bound the cost of hashing or comparing each row.
+
+[SimulationCoverage.covered](SimulationCoverage.lean) proves that
+the finite manifest covers every compiled continuation. Neither the
+manifest nor its list of keys enters the sampler. With the same public
+suite and ideal randomness assumptions, `SimulationDemand.ideal_eq`
+gives identical event probabilities for the two simulators and
+`SimulationDemand.complete` transfers the single-release bound.
 
 [GoldPaddedWriter.prove](GoldPaddedWriter.lean) consumes one finite
 random byte tape and returns a v3 frame with the unused suffix. The

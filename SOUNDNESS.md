@@ -1217,8 +1217,9 @@ assignment. The [plain](formal/GoldPlainRate.lean) and
 [padded](formal/GoldPaddedRate.lean) availability bounds apply to
 each checked assignment within the respective writer limits.
 
-For a true query with padded support, the chance that the public
-simulator fails to supply an accepted file is at most the honest
+For a true query with padded support, the chance that the
+[on-demand simulator](formal/SimulationDemand.lean) fails to supply
+an accepted file is at most the honest
 padded failure bound plus the [single-stream privacy error](#one-sequential-byte-stream).
 This [combined estimate](formal/GoldSharedPadded.lean) charges
 verification and audit calls to the continuation. It includes both

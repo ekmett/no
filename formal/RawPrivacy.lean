@@ -299,7 +299,7 @@ theorem observed (d : Setup p P) (history : List Bytes) (fresh : p.nonce ∉ his
     experiment obs _ d (bounded p P obs d.xof) history fresh
   exact ⟨ts,ks,ok,nd,cover,fun w => ⟨(all w).1,(all w).2.1,(all w).2.2.1⟩⟩
 
-private theorem post_queries (f : A → B) {j : Nat} (u : Schedule.Reads A j) :
+theorem post_queries (f : A → B) {j : Nat} (u : Schedule.Reads A j) :
     OrdinaryPrivacy.queries (post f u) = OrdinaryPrivacy.queries u := by
   induction u with
   | done => rfl
