@@ -30,6 +30,13 @@ submitted by a finite adaptive byte observer. It covers `plain`, including
 [GoldCorrect.every_observer](formal/GoldCorrect.lean) supplies automatic
 budgets. `GoldCorrect.sound` gives a separate bound for typed programs.
 
+For [supported natural queries](formal/README.md#checking-a-source-relation),
+[GoldRelation.raw](formal/GoldRelationSound.lean) gives the same bound
+for `--verify-gold-relation` accepting a false bounded query linked to
+the fixed plan. To check a **particular answer**, `--verify-exact-relation`
+[derives the ground judgment](formal/NativeExact.lean) from the disclosed
+integers checked against the pin.
+
 The [native projection experiment](#finite-ideal-experiment-for-every-driver)
 covers adaptive submissions with disclosed integer openings.
 
@@ -1213,22 +1220,46 @@ vacuous. Concrete hash security and equivalence with Rust remain open.
 
 ### Padded proof observations
 
-[GoldHonest.honest](formal/GoldHonest.lean) starts from a checked
-compiled assignment after field and outside-point selection. Given
-a supported plan, compatible sizes, consistent roots and correct hash
-output lengths, the Lean model emits an accepted padded file
-exactly when the remaining samplers avoid refusal.
+[SingleRelease.finite](formal/ReleaseSupport.lean) covers **one** serialized
+`padded` proof or refusal for a decoded, supported zero-cap plan within
+the [row limits](formal/ProtectedSetup.lean). Fix the plan bytes and sampler
+fuel. For every assignment passing `Record.check`, the Lean producer shares
+one finite ideal hash suite with adaptive byte observers before and after
+release. Every emitted proof passes `GoldCRTReader.verify` on that suite.
+[GoldHonest.honest](formal/GoldHonest.lean) characterizes emission after
+field and outside-point selection on a consistent honest branch.
 
-[ProtectedOracle.Instance.experiment](formal/ProtectedOrdinary.lean)
-relates ordinary ideal leaf queries to independent labels under a fresh
-nonce and coherent public streams. [ProtectedPrivacy.jointWith](formal/ProtectedPrivacy.lean)
-compares one frame or refusal with its simulation, including a bounded
-number of adaptive leaf queries after the outcome.
-[jointInterrupted](formal/ProtectedAbort.lean) also covers trees built
-before field or point failure. The simulations
-assume independent salts and arithmetic randomness. They give no guarantee
-for repeated proofs, internal prover observations or concrete hashes, and
-no end-to-end efficiency bound for the simulator. **Use public data.**
+The [continuation](formal/RawPrivacy.lean) sees the first observer's full
+transcript and result plus the proof or refusal. For any event on this
+view and the continuation's own transcript and result, the probability
+differs from the witness-free model by at most
+
+```
+3·2^254 / 2^512 + (Qpre + Qpost + h) / 2^256
+```
+
+[The observer manifests](formal/RawManifest.lean) bound requests before
+and after release by `Qpre` and `Qpost`, including repeats. The independent
+uniform 32-byte nonce may overlap earlier queries or a fixed list of `h`
+prior nonces. The bound includes these cases and all refusals.
+
+The [finite experiment](formal/SingleRelease.lean) fixes the laws for
+uniform ideal streams, independent salts and prover randomness before
+the assignment. Alongside the five protected leaf families, the theorem
+covers a finite set of public stream prefixes sufficient for honest
+issuance and both observers. It derives this set and the observer query
+budgets without further input from the caller.
+
+Fix the assignment, nonce, prover coins, salts and protected leaf table.
+Any coherent completion of the public streams that agrees on those
+finite prefixes preserves the exact proof bytes or refusal and both
+observers' logs and results. This [stability](formal/ReleaseSupport.lean)
+says nothing about internal call traces or running time.
+
+The theorem gives no simulator efficiency bound and covers neither
+repeated releases nor internal prover observations. Concrete hashes,
+randomness sources and equivalence to the full Rust prover remain
+unproved. **Use public data.**
 
 ### Plain proofs over several primes
 

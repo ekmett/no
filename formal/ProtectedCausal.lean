@@ -140,6 +140,36 @@ private theorem staged (first : Nat → Bytes) (n : Word → Site → Bytes)
 
 def rows := stages P node (bits lim r tape) (native p lim nonce r tape) (last p lim nonce r valid tape)
 
+-- The staged payloads depend on the public suite only through the
+-- two selectors. Failure can activate the dummy rows on either side.
+theorem congruent (full : NativeFri.Suite)
+    (first : ∀ b, field {p with hash := full} P b = field p P b)
+    (second : ∀ s b x y, outside {p with hash := full} P s b x y = outside p P s b x y) :
+    rows {p with hash := full} lim nonce r valid tape node =
+      rows p lim nonce r valid tape node := by
+  let q := {p with hash := full}
+  have same : native q lim nonce r tape = native p lim nonce r tape := by
+    funext b a
+    rw [native,native,first]
+    split <;> rfl
+  have later : last q lim nonce r valid tape = last p lim nonce r valid tape := by
+    funext b tr aux a
+    unfold last
+    rw [first]
+    split
+    · rfl
+    · rename_i s _
+      have eq := second s b tr aux
+      split <;> symm <;> split
+      · rfl
+      · rename_i hv u hu; exact (Option.noConfusion (hv.symm.trans (eq.trans hu)))
+      · rename_i u hv hu; exact (Option.noConfusion (hv.symm.trans (eq.trans hu)))
+      · rename_i v hv u hu
+        cases Option.some.inj (hv.symm.trans (eq.trans hu))
+        rfl
+  unfold rows
+  rw [same,later]
+
 theorem causal : SaltedOracle.Causal (base P) rank (rows p lim nonce r valid tape node) :=
   staged node _ _ _
 
@@ -319,6 +349,7 @@ theorem manifest (P : Record.Plan) (extra : List Key) :
   rw [same]
   rfl
 
+#print axioms congruent
 #print axioms available
 #print axioms causal
 #print axioms selected

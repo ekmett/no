@@ -8126,6 +8126,17 @@ all other inputs and output lengths, including the public node calls.
 honest script. At fixed arithmetic draws, data, salt and label tapes,
 the observations, requested indices and protected packets agree.
 
+[PublicSupport.of_width](PublicSupport.lean) reduces agreement on
+bounded stream prefixes to one sufficiently long reply per address.
+The finite list includes every byte string up to the bound for both
+engines. [PublicPrefix.prefix_bound](PublicPrefix.lean) gives a
+single bound for the field selection and the outside-point draw,
+uniform over all 32-byte nonces and prior roots. It includes source
+and compiled plan digests, the paired commitment and up to
+`32 * fuel` output bytes per rejection stream. Failed selections
+and exhausted draws are preserved. The enumeration serves as a
+finiteness proof and grows exponentially in the byte bound.
+
 [ProtectedInputs.lean](ProtectedInputs.lean) proves that the parsed
 source and compiled plan fall outside the salted leaf domain. The pin,
 field selection and outside-point draw also agree, including refusals.
@@ -8205,6 +8216,16 @@ Unallocated coordinates are zero. Each nonce gives the same ordinary
 suite law. Every emitted frame verifies on the suite used for both
 observer logs. The bound concerns one ideal release and makes no
 claim about concrete hashes, prover randomness or repeated releases.
+
+[SingleRelease.finite](ReleaseSupport.lean) also derives a finite
+public support and output width for honest issuance from the source,
+plan and retry fuel. It combines those coordinates with the observer
+manifests before sampling. At fixed prover coins and protected leaf
+table, any coherent completion of the public streams beyond those
+coordinates gives the same two logs, results and optional frame.
+This includes field, outside-point and later sampler failures. The
+argument establishes dependence of the observation on a finite set
+of bytes. It does not enumerate an internal call trace.
 
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row

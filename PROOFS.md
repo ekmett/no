@@ -770,6 +770,18 @@ disclose the full assignment. No field selection, trace or FRI proof is
 needed. Checking the source LF judgment requires a separate source link.
 The library entry point is `plan.opening(input)?.verify_exact(root, &nonce)?`.
 
+For a [supported natural query](formal/README.md#checking-a-source-relation),
+recover the answer from that same pinned opening and replay it against
+the source. The LF certificate alone carries no commitment.
+
+```sh
+cargo build --release --locked --bin no-check
+proof/lean/build.sh
+proof/lean/.lake/build/bin/no-lean-projection --verify-exact-relation \
+  "$root" examples/pythagoras.no "$d/plan" "$d/record" "$d/nonce" > "$d/answer.proof" &&
+  target/release/no-check --verify-proof "$d/answer.proof" examples/pythagoras.no
+```
+
 To reuse public arithmetic across openings, choose supplied variables by
 their original wire IDs. For example, with the query in
 [pythagoras.no](examples/pythagoras.no) changed to `%query triple _ _ _`,
@@ -1504,7 +1516,8 @@ has a solution without receiving a values file? The experimental
 mode chosen by the verifier and the proof. Its claim is that **some
 bounded assignment satisfies the plan**. Either pair of legs, (7, 24)
 or (15, 20), suffices. The Lean reader can also check the link to the
-source query. Checking a particular answer takes a separate step.
+source query. To check a particular answer, use a
+[separately pinned opening](#commit-project-and-verify-one-revision).
 
 **Use public data.** Both modes can disclose witness information.
 From the repository root, try the unmasked `plain` mode.
@@ -1542,8 +1555,10 @@ proof/lean/.lake/build/bin/no-lean-projection --verify-gold-relation plain "$src
 `prove` checks one full `$values` record (up to 1 MiB) and requires a
 fresh output path. To try `padded`, use that mode and a new proof path
 for the prover and both verifiers. The [padded layout](proof/src/field/gold/layout.rs)
-uses random spare rows and polynomial masks. Neither mode provides a
-zero-knowledge guarantee.
+uses random spare rows and polynomial masks. Lean compares adaptive observations
+of [one padded proof or refusal](SOUNDNESS.md#padded-proof-observations)
+with a witness-free model under finite ideal laws. Neither CLI mode
+guarantees zero knowledge.
 
 **Regenerate v1 and v2 padded proofs.** Rust and Lean accept only
 `NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses
