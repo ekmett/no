@@ -7019,6 +7019,35 @@ fixed before the first round. An opening protocol must reveal only
 the combined evaluation. The simulator excludes commitments and
 opening proofs. The public total must already be safe to disclose.
 
+[PublicOpening.lean](PublicOpening.lean) combines the masked tape
+replies with one interleaved sumcheck in the selected field. The public
+block length `2^d` covers both the declaration count and the reserve
+count. Four zero-padded blocks hold the reduced words in declaration
+order and then the three reserve columns in root order. The first block
+uses the batched tape coefficients. The remaining blocks use the reserve
+Lagrange weights scaled by `1`, `a` and `b`. Their single dot product is
+the public combination of the three masked replies. Neither partial sum
+is a message.
+
+`Accept` checks the public layout, five claims, round polynomials on
+the actual challenge path and one authenticated terminal value. It
+takes no integer record or private cells. `complete` covers the honest
+messages for a nonzero lane challenge. `verified` identifies the five
+values with the masked trace for a correct reply. Under conditional
+fresh draws, `sound` bounds acceptance of a wrong triple by
+`(1 + 2(d+3)) / q`, including both block bits and the lane bit. It
+allows refusal at zero without conditioning on success.
+
+The terminal authentication is a substantial open requirement. It must
+bind the original integer message fixed before field selection together
+with the reserve and random lane fixed later in that field. The opening
+must disclose only the combined evaluation. `joint` simulates the
+masked triple, five claims, round functions and terminal value for a
+scheduled point under fixed public challenges, a nonzero lane challenge
+and independent uniform reserve and lane cells. Commitments, opening
+proofs and the remaining STARK transcript are outside that simulation.
+No such opening primitive is implemented by this theorem.
+
 [WireBlocks.lean](WireBlocks.lean) packs the private words requested by
 the residual reverse tape in declaration order. Slot zero is reserved
 for absent words. `placement` identifies each retained slot by its
@@ -7505,6 +7534,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.WireSumcheck.complete, sound and native](WireSumcheck.lean) | A degree-two sumcheck reduces the three byte replies to one authenticated evaluation, with conditional error at most (1 + 2d)/q. Correct replies give the native residual comparison. | [Byte requests](WireOpening.lean) and [residual comparison](NativeProjection.lean) |
 | [No.WireMatrix.address, compatibility and sound](WireMatrix.lean) | A fixed prefix of at most six coordinates converts a single authenticated payload matrix evaluation into the required word evaluation in the selected field. | [Word sumcheck](WireSumcheck.lean) and [column identity](Link.lean) |
 | [No.InterleavedView.uniform, sound and zero_challenge](InterleavedView.lean) | For a fixed nonzero lane challenge, the honest round functions and combined terminal evaluation admit simulation given the public total and weights. Verification separately assumes prior binding. | [Sumcheck](WireSumcheck.lean) |
+| [No.PublicOpening.combined, verified, complete, sound and joint](PublicOpening.lean) | One sumcheck covers both word and reserve contributions. Its public verification predicate assumes authentication of one combined terminal value. | [Masked replies](MaskedWire.lean) and [interleaved sumcheck](InterleavedView.lean) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
 | [No.WireReads.partition, byte_count and block_bytes](WireReads.lean) | A single duplicate-free list of byte ranges covers used supplied inputs and all reconstructed nonlinear cuts. Each block is the original little-endian word. | [Read counts](../BACKEND.md#what-the-compact-verifier-reads) |

@@ -121,7 +121,7 @@ def honest (v w : Vector F) : Nat → Prover F
   | d+1, [] => round v w d
   | d+1, x :: xs => honest (No.interpolate v x) (No.interpolate w x) d xs
 
-private theorem honest_check (v w : Vector F) {auth : Opening F}
+theorem honest_check (v w : Vector F) {auth : Opening F}
     (opens : ∀ path, path.length = d → auth path (evaluate v path))
     (xs : List F) (len : xs.length = d) :
     Check auth (honest v w d) w (dot v w (2^d)) xs := by
