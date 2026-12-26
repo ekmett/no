@@ -530,15 +530,18 @@ private def readRecord (P : Record.Plan) (c : Profile P) (b : Bytes) :
   | none => none
   | some (_,_) => some (.ofRead read)
 
--- The caller supplies the header and public profile independently.
--- This function consumes the body only and checks its entire length.
+-- Both retained layouts use the same exact-length parser. Only the
+-- public number of 64-byte coins and their final scatter differ.
+def readBody (P : Record.Plan) (c : Profile P) (m : Nat) (b : Bytes) :
+    Option (Rows.Witness (.retained P c) × List Coin) :=
+  if b.length = (widths P c).sum + m*64 then
+    let n := (widths P c).sum
+    (readRecord P c (b.take n)).map fun r => (r,readCoins m (b.drop n))
+  else none
+
 def decodeCompact (P : Record.Plan) (c : Profile P) (h : Nat) (header b : Bytes) :
     Option (Witness (.retained P c) h) :=
-  if b.length = compactSize P c h then
-    let n := (widths P c).sum
-    (readRecord P c (b.take n)).map fun r =>
-      fromCoins header r h (readCoins (3*h+2^(depth P h+2)) (b.drop n))
-  else none
+  (readBody P c (3*h+2^(depth P h+2)) b).map fun (r,cs) => fromCoins header r h cs
 
 variable {header b : Bytes} {y : Witness (.retained P c) h}
 
@@ -562,12 +565,12 @@ private theorem record_read {r : Rows.Witness (.retained P c)} :
       obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (read.symm.trans (r.read ok)))
       rfl
 
-theorem exact_length :
-    (decodeCompact P c h header b).isSome ↔ Valid P ∧ b.length = compactSize P c h := by
-  rw [decodeCompact]
+theorem body_length {m} :
+    (readBody P c m b).isSome ↔ Valid P ∧ b.length = (widths P c).sum + m*64 := by
+  rw [readBody]
   split
   · rename_i len
-    have enough : (widths P c).sum ≤ b.length := by rw [len,compactSize]; omega
+    have enough : (widths P c).sum ≤ b.length := by rw [len]; omega
     simp only [Option.isSome_map,len,and_true]
     let payload := b.take (widths P c).sum
     have fit : payload.length = (widths P c).sum := by
@@ -581,28 +584,47 @@ theorem exact_length :
   · rename_i len
     simp [len]
 
+theorem body_iff {m} {r : Rows.Witness (.retained P c)} {cs : List Coin} :
+    readBody P c m b = some (r,cs) ↔
+      Valid P ∧ cs.length = m ∧ encodeFor P c.allow c.bytes (Record.values r.words) ++
+        cs.flatMap (fun t => little 64 t.val) = b := by
+  constructor
+  · intro read
+    obtain ⟨ok,len⟩ := body_length.mp (Option.isSome_iff_exists.mpr ⟨_,read⟩)
+    rw [readBody,if_pos len] at read
+    obtain ⟨u,hit,eq⟩ := Option.map_eq_some_iff.mp read
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj eq
+    obtain ⟨size,rest⟩ := write_coins m (b.drop (widths P c).sum)
+      (by rw [List.length_drop,len,Nat.add_sub_cancel_left])
+    refine ⟨ok,size,?_⟩
+    rw [(record_read.mp hit).2,rest,List.take_append_drop]
+  · rintro ⟨ok,rfl,rfl⟩
+    have hit : readRecord P c (encodeFor P c.allow c.bytes (Record.values r.words)) =
+        some r := record_read.mpr ⟨ok,rfl⟩
+    obtain ⟨first,rest⟩ := pieces (encode_size c (Record.values r.words))
+      (cs.flatMap fun t => little 64 t.val)
+    rw [readBody,if_pos (by
+      simp [encode_size,List.length_flatMap,little_length,List.map_const'])]
+    simp only [first,rest,hit,Option.map_some,read_coins]
+
+theorem exact_length :
+    (decodeCompact P c h header b).isSome ↔ Valid P ∧ b.length = compactSize P c h := by
+  rw [decodeCompact,Option.isSome_map]
+  exact body_length
+
 theorem compact_iff :
     decodeCompact P c h header b = some y ↔
       Valid P ∧ header = y.header ∧ compactBody y = b := by
+  rw [decodeCompact,Option.map_eq_some_iff]
   constructor
-  · intro read
-    obtain ⟨ok,len⟩ := exact_length.mp (Option.isSome_iff_exists.mpr ⟨_,read⟩)
-    rw [decodeCompact,if_pos len] at read
-    obtain ⟨r,hit,rfl⟩ := Option.map_eq_some_iff.mp read
-    have eq := (record_read.mp hit).2
-    obtain ⟨size,rest⟩ := write_coins (3*h+2^(depth P h+2)) (b.drop (widths P c).sum)
-      (by rw [List.length_drop,len,compactSize,Nat.add_sub_cancel_left])
+  · rintro ⟨⟨r,cs⟩,read,rfl⟩
+    obtain ⟨ok,size,body⟩ := body_iff.mp read
     refine ⟨ok,rfl,?_⟩
-    rw [compact_eq,coinList_fromCoins header r h _ size,rest]
-    simp only [fromCoins,eq,List.take_append_drop]
+    rw [compact_eq,coinList_fromCoins header r h cs size]
+    exact body
   · rintro ⟨ok,rfl,rfl⟩
-    have hit : readRecord P c (encodeFor P c.allow c.bytes (Record.values y.record.words)) =
-        some y.record := record_read.mpr ⟨ok,rfl⟩
-    obtain ⟨first,rest⟩ := pieces (encode_size c (Record.values y.record.words))
-      ((coinList y).flatMap fun r => little 64 r.val)
-    have size : (coinList y).length = 3*h+2^(depth P h+2) := coinList_length _
-    rw [decodeCompact,if_pos (compact_length y),compact_eq]
-    simp only [first,rest,hit,Option.map_some,← size,read_coins,fromCoins_coinList]
+    exact ⟨(y.record,coinList y),body_iff.mpr ⟨ok,coinList_length _,(compact_eq y).symm⟩,
+      fromCoins_coinList y⟩
 
 -- Both formats determine the complete typed matrix, with the plan,
 -- profile and reserve count fixed separately by the public statement.

@@ -1049,6 +1049,19 @@ authenticator for the resulting matrix. The unmasked frequency premise
 in [RetainedSound](formal/RetainedSound.lean) does not follow from a
 masked opening. No commitment or hiding implementation is supplied.
 
+[MaskedSound](formal/MaskedSound.lean) proves a separate conditional
+result for the masked verifier. Fix one compact message before selection.
+Within a certified field keep the same oracle, mask and matrix across
+at least `n` distinct outside points. At each point the same claims
+must satisfy [MaskedMix.Heavy](formal/MaskedMix.lean) and pass the
+matrix check more often than its wrong-reply bound on fresh causal
+paths. These points describe alternative runs. Each run separately
+respects the reserve limit. Under terminal binding this gives a full
+modular pass. Above the [projection cap](formal/RetainedBound.lean)
+the source assignment and comparison scratch are exact. A zero cap
+removes the integer projection error only. One accepted transcript
+does not prove either frequency condition.
+
 For the prospective [sixteen-weight composition](formal/MaskedMix.lean),
 [MaskedView.uniform](formal/MaskedView.lean) simulates the mixed vector,
 ordered rows, masked tape replies and opened mask values together.
@@ -1072,6 +1085,14 @@ the public challenges fixed as above, every event in the encoded joint
 view differs from its simulated probability by at most `K*q/2^512`.
 This excludes adaptive searches over commitments and gives no joint
 privacy bound when the same coins are reused across multiple primes.
+
+For a retained record, [SupportFrame.selected_retained](formal/SupportFrame.lean)
+gives the same conditional bound with `K = m + 6h`. Here `m` counts
+positive-width retained positions in the fixed public layout. Each gets
+a fresh lane coin even if its value is zero. All three reserve columns
+and all three corresponding lane prefixes still receive independent
+coins. The selector assumption applies to this exact shorter input.
+The challenges and exclusions above are unchanged.
 
 ## From a linked formula to explicit evidence
 

@@ -55,7 +55,7 @@ def lane (P : Modulus) (p : Record.Plan) (h : Nat) (ys : List (Residue P)) :
 def unpack (p : Record.Plan) (h : Nat) (ys : List (Residue P)) :=
   (reserve s h ys,lane P p h (ys.drop (3*h)))
 
-private theorem project (bs : List Coin) (i : Nat) :
+theorem project (bs : List Coin) (i : Nat) :
     (LateMask.reduce P bs)[i]?.getD 0 = (encoding P).cast (bs[i]?.getD 0).val := by
   rw [LateMask.reduce,List.getElem?_map]
   cases bs[i]? with
@@ -149,9 +149,14 @@ theorem reserves_uniform (valid : s.Valid) (size : s.reserve.length = h) :
     (reserves s h).Nodup ∧ ∀ c, c ∈ reserves s h :=
   enumerate P _ _ (index_bound s size) (index_exact s valid size).1 (index_exact s valid size).2
 
+theorem cells_uniform (P : Modulus) (n : Nat) :
+    let all := (ideal P n).map fun ys (i : Fin n) => ys[i.val]?.getD 0
+    all.Nodup ∧ ∀ R, R ∈ all :=
+  enumerate P n Fin.val Fin.isLt (fun i hi => ⟨⟨i,hi⟩,rfl⟩) (fun _ _ => Fin.ext)
+
 theorem lanes_uniform (P : Modulus) (p : Record.Plan) (h : Nat) :
     (lanes P p h).Nodup ∧ ∀ R, R ∈ lanes P p h :=
-  enumerate P (2^(depth p h+2)) Fin.val Fin.isLt (fun i hi => ⟨⟨i,hi⟩,rfl⟩) (fun _ _ => Fin.ext)
+  cells_uniform P _
 
 private theorem split_draws {A : Type} (as : List A) (i j : Nat) :
     Sampling.draws as (i+j) =
@@ -163,10 +168,13 @@ private theorem split_draws {A : Type} (as : List A) (i j : Nat) :
     simp only [List.map_flatMap,List.flatMap_assoc,List.flatMap_map,List.map_map,
       Function.comp_def,List.cons_append]
 
-theorem ideal_order (p : Record.Plan) (size : s.reserve.length = h) :
-    (ideal P (count p h)).map (unpack s p h) =
-      (reserves s h).flatMap (fun c => (lanes P p h).map (c,·)) := by
-  unfold reserves lanes ideal count
+-- The three reserve columns precede the lane. The public shape
+-- determines how many independent lane draws are read.
+theorem split_order {L : Type} (n : Nat) (read : List (Residue P) → L)
+    (size : s.reserve.length = h) :
+    (ideal P (3*h+n)).map (fun ys => (reserve s h ys,read (ys.drop (3*h)))) =
+      (reserves s h).flatMap (fun c => ((ideal P n).map read).map (c,·)) := by
+  unfold reserves ideal
   rw [split_draws,List.map_flatMap,List.flatMap_map]
   rw [List.flatMap_def,List.flatMap_def]
   apply congrArg List.flatten
@@ -177,21 +185,26 @@ theorem ideal_order (p : Record.Plan) (size : s.reserve.length = h) :
   apply List.map_congr_left
   intro ys _
   have drop : (xs ++ ys).drop (3*h) = ys := by rw [← len,List.drop_left]
-  rw [unpack,drop]
+  rw [drop]
   congr 1
   funext x
   unfold reserve
   rw [List.getElem?_append_left (by rw [len]; exact index_bound s size x)]
+
+theorem ideal_order (p : Record.Plan) (size : s.reserve.length = h) :
+    (ideal P (count p h)).map (unpack s p h) =
+      (reserves s h).flatMap (fun c => (lanes P p h).map (c,·)) :=
+  split_order s _ (lane P p h) size
 
 -- Adding an independent draw preserves the same probability error.
 -- Use counts on the full product rather than summing the error once
 -- for every polynomial mask.
 variable {A C D : Type} {k q : Nat} {us vs : List A}
 
-private def withMask (ms : List C) (obs : C → A → D) (ys : List A) :=
+def withMask (ms : List C) (obs : C → A → D) (ys : List A) :=
   ms.flatMap fun m => ys.map (obs m)
 
-private theorem product (near : Close k q us vs) (ms : List C) (obs : C → A → D) :
+theorem product (near : Close k q us vs) (ms : List C) (obs : C → A → D) :
     Close k q (withMask ms obs us) (withMask ms obs vs) := by
   intro event
   have sum :
@@ -214,7 +227,7 @@ private theorem product (near : Close k q us vs) (ms : List C) (obs : C → A �
   rw [len,len]
   simpa only [Nat.mul_assoc,Nat.mul_comm,Nat.mul_left_comm] using scale
 
-private theorem permute {ws : List A} (near : Close k q us vs) (perm : vs.Perm ws) :
+theorem permute {ws : List A} (near : Close k q us vs) (perm : vs.Perm ws) :
     Close k q us ws := by
   intro event
   have eq : Distance.count vs event = Distance.count ws event := by

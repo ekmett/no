@@ -7231,6 +7231,26 @@ assignment and its exact comparison slacks. A single observed transcript
 does not establish the frequency premise. Authentication, subproof
 and FRI errors, and retries still require separate accounting.
 
+[MaskedSound.lean](MaskedSound.lean) applies the same projection cap
+to a compact message including its reserve and lane coins. Within a
+certified field fix the roots, selector order, authentication key,
+mask and trace oracle. At each of at least `n` distinct outside points
+a single set of five claims must meet both conditions below.
+
+* With the claims and masked reply fixed before the batching draws,
+  the [matrix verifier](MatrixCheck.lean) accepts on more than a
+  `(1 + 2(d+3)) / q` fraction of fresh, causally ordered paths.
+* The sixteen-weight batch satisfies [MaskedMix.Heavy](MaskedMix.lean)
+  for that point and those claims.
+
+Each point describes an alternative execution with its own allowed
+observation list. The reserve budget applies within each execution.
+Under terminal binding to the same prior matrix, `claims` forces the
+actual masked evaluations. Then `active` establishes the residual
+constraints and `pass` covers the whole compiled ring. When the cap
+is zero, `accepted_one` needs one characteristic satisfying these
+frequency conditions. One accepting packet gives no such guarantee.
+
 [WireSplit.lean](WireSplit.lean) specializes the reverse tape at
 known integers indexed by their original declaration numbers.
 A slot can be known through disclosure or a public computation whose
@@ -7792,6 +7812,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PublicOpening.combined, verified, complete, sound and joint](PublicOpening.lean) | One sumcheck covers both word and reserve contributions. Its public verification predicate assumes authentication of one combined terminal value. | [Masked replies](MaskedWire.lean) and [interleaved sumcheck](InterleavedView.lean) |
 | [No.PublicCheck.verify_iff, honest, required and sound](PublicCheck.lean) | The public field checker consumes one coefficient pair per round and requires accepted evidence for the combined terminal value. | [Conditional verifier](PublicOpening.lean) |
 | [No.MatrixCheck.verify_iff, required, complete and sound](MatrixCheck.lean) | Derive the unique matrix evaluation from the terminal scalar and check one token on the extended path. | [Byte matrix](PublicMatrix.lean) and [public packet](PublicCheck.lean) |
+| [No.MaskedSound.claims, active and accepted_one](MaskedSound.lean) | Frequent masked openings and heavy masked batches on one compact message enforce the original assignment and scratch above the public projection cap. | [Matrix check](MatrixCheck.lean), [masked batch](MaskedMix.lean) and [projection bound](RetainedBound.lean) |
 | [No.WireSplit.splitKnown, restored, reply_iff and check](WireSplit.lean) | Specialize the three requests at known wire coordinates and restore the same masked reply. | [Reverse tape](WireOpening.lean) and [public packet](PublicCheck.lean) |
 | [No.PublicClosure.split, fixed_iff, independent and response](PublicClosure.lean) | Reuse public products bound to the same record and retain every private constraint and required word. | [Disclosure consumer](../proof/src/tape/disclosure.rs) |
 | [No.JointOpening.uniform, coefficients and encoded](JointOpening.lean) | Joint simulation of the masked FRI observations and one complete sumcheck path sharing the same reserve cells. | [Masked view](MaskedView.lean) and [public opening](PublicOpening.lean) |
@@ -8073,6 +8094,16 @@ terminal scalar with the scaled evaluation of the prior byte matrix.
 profile, `input_retained` and `selected_retained` use the header, retained
 bytes and coin string directly, with no padding in the selector input.
 
+[SupportFrame.selected_retained](SupportFrame.lean) specializes the
+same conditional comparison to the public support. The selector receives
+the fixed header, retained payload and `K = m + 6h` independent 512-bit
+coins. First come the three reserve columns, then `m` positive-width
+payload positions in declaration order, then the corresponding lane
+positions for X, Y and Z in reserve order. `packed_eq` and
+`witness_packed` invert this placement on matrices with zeroes in the
+unused lane positions. `transmitted_eq` uses the same matrix dimensions
+and scaled terminal evaluation as the full-lane layout.
+
 Under the single-input selector law, every event on a nonempty branch
 differs from its simulated probability by at most `K*q/2^512`. The
 polynomial mask uses independent coefficients drawn after selection.
@@ -8080,6 +8111,15 @@ The outside point, sixteen weights and sumcheck path are fixed, with a
 nonzero lane challenge. The observation excludes frame and commitment
 bytes, authentication evidence and selector replies. This result gives
 no joint guarantee for coins reused across several characteristics.
+
+[SupportBody.read](SupportBody.lean) consumes exactly the retained
+payload and these `K` little-endian 64-byte coins. For a fixed external
+header, `read_iff` characterizes its image by zeroes at unused lane
+positions and exact re-encoding. The key in `count` and `accepted_one`
+fixes the header followed by those physical bytes. The caller must
+bind the public layout and authenticate the matrix scattered from
+that input. The frequency conditions of [MaskedSound](MaskedSound.lean)
+still apply within every counted field.
 
 A protocol still needs to bind the record and reserve to the same
 commitment and authenticate the combined replies. These simulations

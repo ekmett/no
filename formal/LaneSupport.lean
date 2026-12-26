@@ -18,7 +18,8 @@ abbrev Coins (F : Type) (s : Shape d) := Fin s.positions.length → F
 def slot (k : Fin s.positions.length) : Fin (2^d) :=
   ⟨s.positions[k.val],s.inside _ (List.getElem_mem k.isLt)⟩
 
-variable [Lean.Grind.Field F]
+section
+variable [OfNat F 0]
 
 def Supported (M : Cells F d) : Prop := ∀ i, i.val ∉ s.positions → M i = 0
 
@@ -41,7 +42,7 @@ theorem at_slot (R : Coins F s) (k : Fin s.positions.length) :
   rw [extend,dif_pos (show (slot s k).val ∈ s.positions from List.getElem_mem k.isLt)]
   exact congrArg R (Fin.ext pos)
 
-omit [Lean.Grind.Field F] in
+omit [OfNat F 0] in
 theorem slot_iff {i : Fin (2^d)} : i.val ∈ s.positions ↔ ∃ j, slot s j = i := by
   constructor
   · intro h
@@ -61,6 +62,10 @@ theorem range_iff {M : Cells F d} : Supported s M ↔ ∃ R, extend s R = M := b
     · exact (supported s _ i hit).trans (ok i hit).symm
   · rintro ⟨R,rfl⟩
     exact supported s R
+
+end
+
+variable [Lean.Grind.Field F]
 
 def move (M : Cells F d) (x : F) (R : Coins F s) : Coins F s :=
   fun j => (1-x)*M (slot s j) + x*R j
