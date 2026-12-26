@@ -11,7 +11,7 @@
 use super::{evidence, Binder, Id, Kernel, Modules, Node, Parser, Qty, Signature, TYPE};
 use crate::lf::NAT;
 use crate::number::Word;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
 
 const HEADER: &str = "NO-EVENTS-2\n";
@@ -312,10 +312,46 @@ impl<'a> Machine<'a> {
         Ok(inner.iter().filter(|&&r| r == want).count())
     }
 
+    fn operation(&self, part: Id) -> Result<(&'static str, Id), &'static str> {
+        let Node::App(op, x) = self.k.node(part) else {
+            return Err("expected a binary index operation");
+        };
+        if op == self.add {
+            Ok(("nadd", x))
+        } else if op == self.mul {
+            Ok(("nmul", x))
+        } else {
+            Err("unsupported index operation")
+        }
+    }
+
     fn natural(&mut self, id: Id, scope: &[Role]) -> Result<usize, String> {
+        self.index(id, scope, 0, &mut BTreeSet::new())
+    }
+
+    // Walk each occurrence before interning its shape. Two edges to the
+    // same arithmetic subtree still read its linear binders twice.
+    fn index(
+        &mut self,
+        id: Id,
+        scope: &[Role],
+        demand: usize,
+        reads: &mut BTreeSet<usize>,
+    ) -> Result<usize, String> {
         self.k.tick()?;
         let r = match self.k.node(id) {
-            Node::Var(i) => Row::type_node("nvar", Self::rank(scope, i, Role::Natural)?, 0),
+            Node::Var(i) => {
+                let rank = Self::rank(scope, i, Role::Natural)?;
+                if demand != 0 {
+                    let binder = *lookup(&self.stack, i)?.0;
+                    match self.rows[binder].right {
+                        MANY => {}
+                        LINEAR if demand == LINEAR && reads.insert(binder) => {}
+                        _ => return Err("unavailable natural index".into()),
+                    }
+                }
+                Row::type_node("nvar", rank, 0)
+            }
             Node::Num(n) if !self.k.pool.negative(n) && self.k.pool.fits_bits(n, 256) => {
                 let row = self.share(Row {
                     rule: "nlit",
@@ -326,17 +362,12 @@ impl<'a> Machine<'a> {
                 return Ok(row);
             }
             Node::App(part, y) => {
-                let Node::App(op, x) = self.k.node(part) else {
-                    return Err("expected a binary index operation".into());
-                };
-                let rule = if op == self.add {
-                    "nadd"
-                } else if op == self.mul {
-                    "nmul"
-                } else {
-                    return Err("unsupported index operation".into());
-                };
-                Row::type_node(rule, self.natural(x, scope)?, self.natural(y, scope)?)
+                let (rule, x) = self.operation(part)?;
+                Row::type_node(
+                    rule,
+                    self.index(x, scope, demand, reads)?,
+                    self.index(y, scope, demand, reads)?,
+                )
             }
             _ => return Err("unsupported natural index".into()),
         };
@@ -704,19 +735,17 @@ impl<'a> Machine<'a> {
     }
 
     fn argument(&mut self, id: Id, demand: usize) -> Result<usize, String> {
-        let index = self.natural(id, &self.scope())?;
-        // The same index can be erased at one use and linear at another.
-        // Validate its address even when no resource is consumed.
-        let mut binder = 0;
+        let mut reads = BTreeSet::new();
+        let index = self.index(id, &self.scope(), demand, &mut reads)?;
+        let binder = match self.k.node(id) {
+            Node::Var(i) => *lookup(&self.stack, i)?.0,
+            _ => 0,
+        };
+        // Emit after the complete index, oldest first, so the newest
+        // binder heads the canonical usage list.
         let mut uses = 0;
-        if let Node::Var(i) = self.k.node(id) {
-            binder = *lookup(&self.stack, i)?.0;
-            let supplied = self.rows[binder].right;
-            match (demand, supplied) {
-                (0, _) | (_, MANY) => {}
-                (LINEAR, LINEAR) => uses = self.cons(binder, 0)?,
-                _ => return Err("unavailable natural index".into()),
-            }
+        for read in reads {
+            uses = self.cons(read, uses)?;
         }
         self.step(Row {
             rule: "narg",
@@ -887,7 +916,9 @@ impl<'a> Machine<'a> {
                         self.change(arrow.left, &mut vec![(role, Change::Remove(Some(right)))])?;
                     (rule, result, left, right, self.rows[left].uses)
                 } else if arrow.rule == "npi"
-                    && (arrow.ty == 0 || matches!(self.k.node(x), Node::Num(_) | Node::Var(_)))
+                    && (arrow.ty == 0
+                        || matches!(self.k.node(x), Node::Num(_) | Node::Var(_))
+                        || matches!(self.k.node(x), Node::App(part, _) if self.operation(part).is_ok()))
                 {
                     let right = self.argument(x, arrow.ty)?;
                     let arg = self.rows[right].left;

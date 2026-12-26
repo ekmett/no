@@ -457,7 +457,7 @@ def envAt (db : Table) (i : Nat) : Option Scope := do
   let .bind cs ← get db i | failure
   return cs
 
-private def useAt (db : Table) (i : Nat) : Option UsesList := do
+def useAt (db : Table) (i : Nat) : Option UsesList := do
   if i = 0 then return []
   let .usage xs ← get db i | failure
   return xs
@@ -494,21 +494,37 @@ def familyRow (g : Graph) (db : Table) (r : Row) : Option Entry := do
     | .inr a => Args.ty a t) Args.nil
   return .ty (.family key args)
 
+-- The graph uses mixed lexical offsets. Keep one ID per occurrence,
+-- including both edges to a shared subtree. Reusable reads add no ID.
+def indexReads (cs : Scope) : Ix → UsesList → Option UsesList
+  | .lit _, tail => some tail
+  | .var i, tail => do
+    let b ← cs[i]?
+    guard (b.grade ≠ .zero)
+    return if b.grade = .one then b.id :: tail else tail
+  | .add x y, tail | .mul x y, tail => do
+    indexReads cs x (← indexReads cs y tail)
+
+-- The referenced use list is strictly descending. Equality with the
+-- sorted occurrences checks both binder identity and multiplicity.
+def argUses (cs : Scope) (q : Grade) (raw : Ix) : Option UsesList := do
+  if q = .zero then return []
+  let xs ← indexReads cs raw []
+  guard (q = .one ∨ xs = [])
+  guard (xs.length ≤ cs.length)
+  return xs.mergeSort (· ≥ ·)
+
+private def argBinder (cs : Scope) : Ix → Option Nat
+  | .var i => return (← cs[i]?).id
+  | _ => some 0
+
 def argRow (g : Graph) (db : Table) (r : Row) (cs : Scope) : Option Entry := do
   let q ← grade r.ty
   let x ← ixAt db r.left
   guard (argument g (cs.map Binding.role) r.code = some x)
   let uses ← useAt db r.uses
-  match ← g.index r.code with
-  | .lit _ => guard (r.right = 0 ∧ uses = [])
-  | .add .. | .mul .. => guard (q = .zero ∧ r.right = 0 ∧ uses = [])
-  | .var i =>
-    let b ← cs[i]?
-    guard (b.role = .index ∧ r.right = b.id)
-    match q,b.grade with
-    | .zero,_ | _,.many => guard (uses = [])
-    | .one,.one => guard (uses = [b.id])
-    | _,_ => failure
+  let raw ← g.index r.code
+  guard (argBinder cs raw = some r.right ∧ argUses cs q raw = some uses)
   return .arg cs r.code q x uses
 
 def discharge (q : Grade) (id : Nat) (xs : UsesList) : Option UsesList := do
@@ -684,9 +700,27 @@ private def collect (cs : Scope) (xs : UsesList) (double : Bool) (tail : List Na
   let w := xs.foldl (fun n id => n + 2 ^ ks.idxOf id) 0
   w :: xs.length :: (if double then (w+w)::tail else tail)
 
+-- A single narg row can account for a whole binary tree. EventProof
+-- allocates a weight and count per live node in reverse postorder.
+private def indexCells (gs : Grades) : Ix → List Nat → UseCount.Pair × List Nat
+  | .lit _, tail => (⟨0,0⟩,0 :: 0 :: tail)
+  | .var i, tail =>
+    match use .index gs i 0 with
+    | .read j => (⟨2^j,1⟩,2^j :: 1 :: tail)
+    | _ => (⟨0,0⟩,0 :: 0 :: tail)
+  | .add x y, tail | .mul x y, tail =>
+    let (l,tail) := indexCells gs x tail
+    let (r,tail) := indexCells gs y tail
+    let w := l.weight + r.weight
+    let n := l.count + r.count
+    (⟨w,n⟩,w :: n :: tail)
+
 private def emit (r : Row) (e : Entry) (inputs : List Nat) :=
   match e with
-  | .arg cs _ _ _ xs => collect cs xs false inputs
+  | .arg cs _ q x xs =>
+    match q,x with
+    | .zero,_ | _,.lit _ | _,.var _ => collect cs xs false inputs
+    | _,_ => (indexCells (cs.map fun b : Binding => (b.role,b.grade)) x inputs).2
   | .arms cs _ l _ => collect cs l.uses false inputs
   | .term cs out =>
     match r.rule,out.ty with

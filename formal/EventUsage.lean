@@ -58,7 +58,8 @@ private def Valid (s : Statement) (v : Schedule s.graph) (n : Nat) : Entry → P
   | .term cs o => Term s v n cs o.code o.ty o.uses o.accepts ∧ Matches o.ty o.accepts
   | .handler cs o => Handler s v cs o.code o.ty o.uses
   | .arms cs _ l r => Handler s v cs l.code l.ty l.uses ∧ Handler s v cs r.code r.ty l.uses
-  | .arg cs k q x xs => argument s.graph (roles cs) k = some x ∧ Admissible q x ∧
+  | .usage xs => xs.Nodup
+  | .arg cs k q x xs => argument s.graph (roles cs) k = some x ∧
       Uses (Quantitative.arg q (x.flow (grades s cs))) (budget (slots cs) xs)
   | _ => True
 
@@ -374,44 +375,76 @@ private theorem abstract_valid (graph : Public s) (good : Good s v db)
       rw [← context_shift graph id id Nat.succ]
       exact agrees
 
-private theorem arg_valid (fresh : Fresh cs db.size)
+private theorem Good.usage (good : Good s v db) (hit : useAt db i = some xs) :
+    xs.Nodup := by
+  simp [useAt] at hit
+  split at hit
+  · cases hit; exact .nil
+  obtain ⟨entry,read,h⟩ := Option.bind_eq_some_iff.mp hit
+  cases entry <;> try contradiction
+  cases h
+  exact good read
+
+private theorem budget_perm (ks : List Nat) (perm : xs.Perm ys) :
+    budget ks xs = budget ks ys := by
+  funext j
+  unfold budget
+  split <;> simp [perm.mem_iff]
+
+-- Use the readback's sort ranks for the term and the original lexical
+-- binding addresses for the footprint. The accumulator is only a suffix.
+private theorem reads_valid (s : Statement) (fresh : Fresh cs n) {raw x : Ix}
+    (arg : readIx (roles cs) raw = some x) (hits : indexReads cs raw ys = some zs) :
+    ∃ xs, zs = xs ++ ys ∧
+      (xs.Nodup → Uses (x.flow (grades s cs)) (budget (slots cs) xs)) := by
+  induction raw generalizing x ys zs with
+  | lit k =>
+    simp [readIx] at arg
+    simp [indexReads] at hits
+    subst x zs
+    exact ⟨[],rfl,fun _ => by rw [CheckEvents.empty]; exact .skip⟩
+  | var i =>
+    simp [indexReads,guard,Option.bind_eq_some_iff] at hits
+    obtain ⟨b,hit,live,rfl⟩ := hits
+    simp [readIx,guard,roles,hit,Option.bind_eq_some_iff] at arg
+    obtain ⟨role,rfl⟩ := arg
+    have used := local_use s fresh hit live
+    rw [role] at used
+    refine ⟨if b.grade = .one then [b.id] else [],?_,fun _ => used⟩
+    split <;> rfl
+  | add l r ihl ihr | mul l r ihl ihr =>
+    simp [readIx,Option.bind_eq_some_iff] at arg
+    obtain ⟨a,left,b,right,rfl⟩ := arg
+    rw [indexReads] at hits
+    obtain ⟨mid,back,front⟩ := Option.bind_eq_some_iff.mp hits
+    obtain ⟨xs,rfl,ux⟩ := ihl left front
+    obtain ⟨us,rfl,uu⟩ := ihr right back
+    refine ⟨xs ++ us,by simp,fun nd => ?_⟩
+    obtain ⟨nx,nu,_⟩ := List.nodup_append.mp nd
+    rw [← budget_perm _ (List.merge_perm_append (· ≥ ·))]
+    exact joined (ux nx) (uu nu) (by simp [CheckEvents.union,nd])
+
+private theorem arg_valid (good : Good s v db) (fresh : Fresh cs db.size)
     (ok : argRow s.graph db r cs = some e) : Valid s v (db.size+1) e := by
   simp [argRow,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨q,_,x,_,arg,ys,_,raw,node,out⟩ := ok
-  cases raw with
-  | lit v =>
-    simp [Option.bind_eq_some_iff] at out
-    obtain ⟨⟨_,rfl⟩,rfl⟩ := out
-    have eq := arg
-    simp [argument,node,readIx,guard,Option.bind_eq_some_iff] at eq
-    obtain ⟨_,rfl⟩ := eq
-    refine ⟨arg,trivial,?_⟩
-    exact argument_use (by rw [CheckEvents.empty]; exact .skip) (fun _ => rfl)
-  | add _ _ | mul _ _ =>
-    simp [Option.bind_eq_some_iff] at out
-    obtain ⟨⟨rfl,_,rfl⟩,rfl⟩ := out
-    refine ⟨arg,by cases x <;> simp [Admissible],?_⟩
+  obtain ⟨q,_,x,_,arg,ys,read,raw,node,⟨_,uses⟩,rfl⟩ := ok
+  refine ⟨arg,?_⟩
+  simp [argument,node,guard,Option.bind_eq_some_iff] at arg
+  obtain ⟨typed,_⟩ := arg
+  unfold argUses at uses
+  split at uses
+  · subst q
+    cases uses
     rw [CheckEvents.empty]
     exact .erased
-  | var i =>
-    simp [Option.bind_eq_some_iff] at out
-    obtain ⟨b,hit,⟨role,_⟩,more⟩ := out
-    have eq := arg
-    simp [argument,node,readIx,guard,hit,role,arithmetic] at eq
-    subst x
-    split at more <;> simp [Option.bind_eq_some_iff] at more
-    all_goals
-      obtain ⟨rfl,rfl⟩ := more
-      refine ⟨arg,trivial,?_⟩
-    · rw [CheckEvents.empty]; exact .erased
-    · have many : b.grade = .many := by assumption
-      have used := local_use s fresh hit (by simp [many])
-      rw [role,if_neg (show b.grade ≠ .one by simp [many])] at used
-      exact argument_use used (fun _ => rfl)
-    · have lin : b.grade = .one := by assumption
-      have used := local_use s fresh hit (by simp [lin])
-      rw [role,if_pos lin] at used
-      exact used
+  simp [guard,Option.bind_eq_some_iff] at uses
+  obtain ⟨xs,hit,allow,_,rfl⟩ := uses
+  obtain ⟨ys,eq,use⟩ := reads_valid s fresh typed hit
+  simp only [List.append_nil] at eq
+  subst ys
+  have perm := List.mergeSort_perm xs (· ≥ ·)
+  rw [budget_perm _ perm]
+  exact argument_use (use (perm.nodup_iff.mp (good.usage read))) allow
 
 private theorem family_valid (ok : familyRow s.graph db r = some e) :
     Valid s v (db.size+1) e := by
@@ -440,7 +473,7 @@ private theorem step_valid (graph : Public s) (good : Good s v db)
   have fresh := good.env env
   cases rule : r.rule <;> simp [rule,guard,Option.bind_eq_some_iff] at next <;>
     simp only [Ready,rule] at flags
-  case narg => exact arg_valid fresh next
+  case narg => exact arg_valid good fresh next
   case fiber => exact family_valid next
   case intro | mintro | nintro | lam => exact abstract_valid graph good next flags
   case tvar | nvar => subst e; trivial
@@ -456,7 +489,13 @@ private theorem step_valid (graph : Public s) (good : Good s v db)
     rename_i i _
     cases out
     cases i <;> trivial
-  case nlit | use | bind | nbind | tbind | mbind =>
+  case use =>
+    obtain ⟨_,_,out⟩ := next
+    split at out <;> try contradiction
+    simp [Option.bind_eq_some_iff] at out
+    obtain ⟨xs,read,⟨_,lt⟩,rfl⟩ := out
+    exact List.nodup_cons.mpr ⟨fun hit => Nat.lt_irrefl _ (lt _ hit),good.usage read⟩
+  case nlit | bind | nbind | tbind | mbind =>
     obtain ⟨_,_,out⟩ := next
     split at out <;> try contradiction
     simp [Option.bind_eq_some_iff] at out
@@ -527,7 +566,7 @@ private theorem step_valid (graph : Public s) (good : Good s v db)
     split at more <;> try contradiction
     simp [Option.bind_eq_some_iff] at more
     obtain ⟨⟨rfl,rfl,src⟩,_,instantiated,_,join,save⟩ := more
-    obtain ⟨arg,_,used⟩ := good hit
+    obtain ⟨arg,used⟩ := good hit
     refine saved save ⟨.atNat q (normal b) f _,.atNat src sf arg,?_,joined uf used join,
       Agrees.application src af (.atNat arg instantiated) flags⟩
     simp [specializeNat,guard,Option.bind_eq_some_iff] at instantiated

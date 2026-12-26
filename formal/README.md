@@ -3135,6 +3135,12 @@ before receiving any event rows.
 
 The two consumers of the rows share one fold. `--event-values` collects
 the weight and count words, while `--verify-events` keeps only the table.
+For a live `narg`, [replay](IndexEvents.lean) sorts the linear binder
+addresses from the original expression and checks them against the
+strictly descending use list. Each occurrence counts, including shared
+subtrees. The producer emits the weight and count of each live node in
+reverse postorder for the [existing arithmetic gates](EventProof.lean).
+A graph can pass replay and exceed the separate event plan limit.
 `IndexEvents.consume_map` proves that mapping the accumulator commutes
 with replay when it commutes with each write. Erasing the output this
 way preserves success and failure, including rejection at the last row.

@@ -160,10 +160,13 @@ visibility of each binder. Only `x` and `xs` are consumed. Taking
 `n = 0` gives `vec 1 a`. With a bound `n`, the checker compares the
 open expression `add n 1` structurally. It folds closed subexpressions
 of `add` and `mul`. Every literal and intermediate result must fit in
-256 bits. Event rows support these operations in indices and erased
-natural arguments. A live `narg` row still expects a variable or
-literal. The [application planner](#dependent-natural-arguments)
-can also check a live calculation directly from the graph.
+256 bits.
+
+An `narg` row can also carry the [live expression](#dependent-natural-arguments)
+`add (mul i 2) j`. At grade `1` each operand reads its own binder.
+Even `mul i 0` reads `i`. Two edges to the same subtree read it twice,
+so a repeated linear input fails. Grade `w` permits only reusable inputs.
+Grade `0` checks scope and arithmetic with an empty footprint.
 
 Natural domains bind indices with grades `0`, `1` or `w`. A type
 argument can contain free indices. Substituting `vec n a` under a
@@ -178,7 +181,7 @@ of such a nondependent function can itself be a computation.
 | `fiber` | Code identifies the family. Left points to its preceding application, or zero at the first argument. Right points to the next natural or type argument. |
 | `num` | A numeral used as an object has type `nat` and an empty footprint. |
 | `npi`, `nbind`, `nintro` | The product carries the grade and body. Extend the index scope, shift outer types and discharge a linear index exactly once. |
-| `narg` | Check the actual graph argument against its index row and binder. An erased argument still requires an in-scope index. Its footprint is empty. |
+| `narg` | Left gives the exact ordered index tree. Right names the binder for a bare variable and is zero otherwise. The footprint lists all consumed linear binders, newest first. |
 | `napp` | Substitute that index into the function's result type. Merge the function and argument footprints disjointly. |
 
 For `k : 0 n : nat. p n`, both `k 0` and `k 1` have empty footprints.

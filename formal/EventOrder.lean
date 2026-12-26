@@ -149,11 +149,8 @@ private theorem measured_save {cs ys p dim} (ok : save db r cs a ys p = some e) 
 private theorem measured_arg {g cs dim} (ok : argRow g db r cs = some e) :
     Measures dim e := by
   simp [argRow,guard,Option.bind_eq_some_iff] at ok
-  obtain ⟨_,_,_,_,_,_,_,v,_,ok⟩ := ok
-  cases v <;> simp [Option.bind_eq_some_iff] at ok
-  all_goals try obtain ⟨_,rfl⟩ := ok; trivial
-  obtain ⟨b,_,_,ok⟩ := ok
-  split at ok <;> simp [Option.bind_eq_some_iff] at ok <;> obtain ⟨_,rfl⟩ := ok <;> trivial
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl⟩ := ok
+  trivial
 
 private theorem measured_abstract {cs dim} (ok : abstractRow s db r cs = some e) :
     Measures dim e := by

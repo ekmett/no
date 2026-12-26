@@ -174,6 +174,49 @@ def ordinary_motives(source):
     outside_fragment(f"use = k (i j => p (add i {sum_tree('j', 7)}))")
 
 
+def live_arithmetic(source):
+    # Reversing the index order crosses a type binder and a live object.
+    # Only the two natural binders belong to the argument's footprint.
+    index = "(add (mul j 2) i)"
+    source.write_text("p : nat -> type\nq : nat -> type\n"
+                      "seal : (1 k : nat, 0 a : type) -> a -o p k -o q k\n"
+                      f"%synth use : (1 i : nat, 0 a : type, 1 y : a, 1 j : nat, 1 x : p {index}) -> q {index}")
+    rows = trace(source, f"use = i a y j x => seal {index} a y x")
+    events = [r.split() for r in rows.splitlines()]
+    binders = [i for i, r in enumerate(events) if r[0] == "nbind"]
+    arg, = [r for r in events if r[0] == "narg"]
+    last = events[int(arg[6])]
+    first = events[int(last[5])]
+    assert [int(first[4]), int(last[4])] == binders
+    reject(change(rows, "narg", 5, lambda _: last[4]))
+    reject(change(rows, "narg", 6, lambda _: last[5]))
+    reject(change(rows, "nmul", 4, lambda r: r[5]))
+
+    # The same arithmetic DAG occurs at an erased and a live site.
+    # Multiplication by zero still reads i at the latter.
+    source.write_text("p : nat -> type\nf : (0 k : nat, 1 m : nat) -> p k\n"
+                      "%synth use : (1 i : nat, j : nat) -> p (add (mul i 0) j)")
+    expr = "(add (mul i 0) j)"
+    rows = trace(source, f"use = i j => f {expr} {expr}")
+    erased, live = [r.split() for r in rows.splitlines() if r.startswith("narg ")]
+    assert erased[1] == live[1] and erased[6] == "0" != live[6]
+
+    # Redirect both the graph and the matching operand row. Two edges
+    # to one subtree read i twice despite the single shared nadd.
+    source.write_text("a : type\nf : nat -o a\n%synth use : (1 i : nat) -> a")
+    rows = trace(source, "use = i => f (mul (add i 1) 1)")
+    header, *nodes = dag.read_text().splitlines()
+    arg, = [int(r.split()[1]) - 1 for r in rows.splitlines() if r.startswith("narg ")]
+    _, part, _ = nodes[arg].split()
+    nodes[arg] = f"app {part} {nodes[int(part)].split()[2]}"
+    dag.write_text("\n".join([header, *nodes]) + "\n")
+    run(checker, "--verify-proof", dag, source, reject=True)
+    run(checker, "--events", dag, source, reject=True)
+    reject(change(rows, "nmul", 5, lambda r: r[4]))
+    source.write_text("a : type\nf : nat -> a\n%synth use : (i : nat) -> a")
+    trace(source, "use = i => f (mul (add i 1) (add i 1))")
+
+
 def natural_telescopes(source):
     # A nullary motive still has an erased subject argument. A recursive
     # field of this family is a bare atom in the generated algebra.
@@ -457,6 +500,7 @@ with tempfile.TemporaryDirectory() as tmp:
     outside_fragment(term)
 
     natural_telescopes(source)
+    live_arithmetic(source)
     ordinary_motives(source)
 
     # A type parameter cannot stand for a natural index.

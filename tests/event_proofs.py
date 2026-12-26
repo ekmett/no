@@ -455,6 +455,13 @@ with tempfile.TemporaryDirectory() as tmp:
                       "%synth use : (1 n : nat) -> p (add n n)")
     prove(source, "use = n => f (add n n) n", "erased-index")
 
+    # A single live narg contributes distinct arithmetic cells for each
+    # original subexpression, even when the operand order is reversed.
+    source.write_text("p : nat -> type\nq : nat -> type\n"
+                      "seal : (1 k : nat) -> p k -o q k\n"
+                      "%synth use : (1 i j : nat, 1 x : p (add (mul j 2) i)) -> q (add (mul j 2) i)")
+    prove(source, "use = i j x => seal (add (mul j 2) i) x", "live-index")
+
     # An erased application spends no resource, even when n is linear.
     # Two linear applications spend it twice. Both violate exact use.
     for params, body in [("(0 i : nat)", "k n"), ("(1 i j : nat)", "k n n")]:
