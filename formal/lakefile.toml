@@ -1651,6 +1651,7 @@ roots = [
   "SeriesAdaptiveRelease",
   "GoldLFSearchPrivacy",
   "GoldAdmissionStream",
+  "GoldOpenLawRelease",
   "GoldSourceStream",
   "GoldBatchStream",
   "SeriesStream",

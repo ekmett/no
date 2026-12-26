@@ -1511,6 +1511,16 @@ Refusal is included. Failed search, projection or selection leaves
 inhabitation open. This finite ideal result gives no concrete
 zero-knowledge guarantee.
 
+For a varying open-law target, the [prepared-job proof](formal/GoldOpenLawRelease.lean)
+connects both the source-only writer and the supplied-graph writer to
+the same padded plan. [The stream theorem](formal/GoldAdmissionStream.lean)
+gives one simulator before the choice of either request or any reliable
+fragmentation of the reads. It keeps sampling refusals and the verifier
+response, with the same bound as the arithmetic writer. An invalid graph
+fails before sampling. This statement assumes the existing finite ideal
+model and reliable handles. It does not hide the public source, the
+catalogs it determines or data outside the observed proof interface.
+
 ### Raw byte observers
 
 [GoldCorrect.raw](formal/GoldCorrect.lean) assumes a fixed decoded
