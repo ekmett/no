@@ -1157,6 +1157,13 @@ charges first requests across both proofs, including abandoned attempts.
 Outside the charged events, one record explains every passing early
 check for a pin with a linked acceptance.
 
+For retries, sum the early and late budgets for fresh
+[512-path batches](formal/GoldPathDecode.lean). Reusing an identical
+request adds no path charge. For a sum `P` the path term alone is
+`P/2^134`. That gives `2^-94` for `2^40` total or `2^-93` for `2^40` per
+side. Even at zero cap, add the outside-point, weight, fold and Merkle
+terms. The single-trial bound gives no security rating for the CLI.
+
 [GoldLink.sound](formal/GoldLink.lean) applies to the
 [Lean byte verifier](formal/GoldVerifier.lean) for a fixed decoded plan,
 mode and sampler fuel. It bounds the chance that **any** submitted file
