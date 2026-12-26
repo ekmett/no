@@ -1257,6 +1257,7 @@ roots = [
   "GoldPaddedVector",
   "GoldPaddedStart",
   "GoldPaddedStream",
+  "GoldPaddedLimit",
   "GoldPaddedWriter",
   "GoldPaddedCursor",
   "GoldPaddedScope",

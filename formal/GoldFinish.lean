@@ -38,7 +38,7 @@ theorem check_eq (law : NativeJoint.Xof hash) (fuel : Nat) (m : Mode) (source : 
     eval hash (check fuel m source b) = GoldProtocol.readChecked hash fuel m source b := by
   simp only [check,assemble,GoldRouteCalls.eval_bind,GoldRouteCalls.eval_load,GoldRouteCalls.eval_ask,
     GoldRouteCalls.eval_guard,GoldRouteCalls.eval_pure,eval_option,GoldRouteCalls.value law,
-    GoldProtocol.readChecked,GoldProtocol.assemble,Option.bind_eq_bind,Option.bind_some]
+    GoldProtocol.readChecked,GoldProtocol.readWith,GoldProtocol.assemble,Option.bind_eq_bind,Option.bind_some]
   rfl
 
 def replay (fuel : Nat) (m : Mode) (source : String) (proof : Bytes) : Step View := do

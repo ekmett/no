@@ -33,7 +33,7 @@ theorem one_value (law : NativeJoint.Xof hash) (fuel : Nat) (P : Record.Plan)
   simp only [one,GoldFinish.assemble,GoldRouteCalls.eval_bind,GoldRouteCalls.eval_load,
     GoldRouteCalls.eval_ask,GoldRouteCalls.eval_guard,GoldRouteCalls.eval_pure,
     GoldFinish.eval_option,GoldRouteCalls.value law,GoldEarlyCalls.value law,
-    readOne,GoldProtocol.assemble,GoldVerifier.finish,Option.bind_eq_bind,Option.bind_some,Option.bind_assoc]
+    readOne,GoldProtocol.assemble,GoldProtocol.bindPlan,GoldVerifier.finish,Option.bind_eq_bind,Option.bind_some,Option.bind_assoc]
   rfl
 
 def member (fuel : Nat) (P : Record.Plan) (source : String) (b : Bytes) :

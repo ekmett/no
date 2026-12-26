@@ -97,17 +97,22 @@ def Reply.late (r : Reply) := r.1
 def Reply.values (r : Reply) : Option (PaddingMask.Column → PrimeField.Residue r.late.sel.field) :=
   r.2
 
+-- Both checked views use this same row budget and early geometry.
+def paddedRows {α : Type} (p : Record.Plan) (next : Nat → Nat → Nat → Nat → Option α) :
+    Option α := do
+  let h := spares p
+  let count := active p
+  guard (count + h ≤ 32768)
+  next count h (scalarBytes p) (2^depth p .padded)
+
 def route (hash : NativeFri.Suite) (fuel : Nat) (m : Mode) (p : Record.Plan)
     (raw compiled pin nonce : Bytes) (packet : GoldLate.Packet) : Option Reply := do
   match m with
   | .plain =>
     let late ← GoldLate.verify hash fuel raw compiled pin (active p) 0 (payload p) packet
     return ⟨late,none⟩
-  | .padded =>
-    let h := spares p
-    guard (active p + h ≤ 32768)
-    let late ← GoldRotatedLate.verify hash fuel raw compiled pin nonce (active p) h
-      (scalarBytes p) (2^depth p .padded) packet p
+  | .padded => paddedRows p fun count h bytes n => do
+    let late ← GoldRotatedLate.verify hash fuel raw compiled pin nonce count h bytes n packet p
     return ⟨late.late,some late.values⟩
 
 theorem plain {hash fuel p raw compiled pin nonce packet r}
@@ -176,23 +181,36 @@ def Result.late (r : Result) := r.reply.late
 def Result.values (r : Result) := r.reply.values
 def Result.saltNonce (r : Result) := r.mask.map fun _ => r.nonce
 
+def bindPlan {α : Type} (hash : NativeFri.Suite) (m : Mode) (p : Record.Plan)
+    (raw : Bytes) (f : Frame) (next : Bytes → Bytes → Option α) : Option α :=
+  let compiled := NativeProjection.digest hash (Compare.render (ring p))
+  let pin := hash.b3 (preimage m p raw compiled f.nonce f.early) 32
+  next compiled pin
+
+def assembleReply (m : Mode) (p : Record.Plan) (pin : Bytes) (f : Frame) (late : Reply) : Result :=
+  ⟨p,2^depth p m,pin,f.nonce,late,f.early,f.helper,f.mask,f.opening⟩
+
 -- Called only after checking the statement and the frame. The
 -- single-packet and plain CRT readers use the identical late route.
 def assemble (hash : NativeFri.Suite) (fuel : Nat) (m : Mode) (p : Record.Plan)
-    (raw : Bytes) (f : Frame) : Option Result := do
-  let compiled := NativeProjection.digest hash (Compare.render (ring p))
-  let pin := hash.b3 (preimage m p raw compiled f.nonce f.early) 32
-  let result ← route hash fuel m p raw compiled pin f.nonce f.late
-  return ⟨p,2^depth p m,pin,f.nonce,result,f.early,f.helper,f.mask,f.opening⟩
+    (raw : Bytes) (f : Frame) : Option Result :=
+  bindPlan hash m p raw f fun compiled pin => do
+    let late ← route hash fuel m p raw compiled pin f.nonce f.late
+    return assembleReply m p pin f late
 
-def readChecked (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
-    (source : String) (proof : Bytes) : Option Result := do
+def readWith {α : Type} (hash : NativeFri.Suite) (m : Mode)
+    (source : String) (proof : Bytes) (next : Record.Plan → Bytes → Frame → Option α) :
+    Option α := do
   let p ← TextRecord.decodePlan source
   let raw := NativeProjection.digest hash source
   let f ← parse m raw proof
   guard (Compare.supported p && zeroCap p)
   guard (total p m + m.r < 2^18)
-  assemble hash fuel m p raw f
+  next p raw f
+
+def readChecked (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
+    (source : String) (proof : Bytes) : Option Result :=
+  readWith hash m source proof (assemble hash fuel m)
 
 -- Common successful-member relation. This is an intermediate check
 -- only. Standalone verification still demands cap zero. The plain CRT
@@ -295,7 +313,7 @@ theorem linkedMember {hash fuel m source proof r}
   obtain ⟨encoded,_,_,_,_,_,_,_,_,_,_,mode,_⟩ := canonical read
   refine ⟨decoded,supported,bound,rfl,NativeProjection.first chosen,
     f,read,encoded,rfl,verified,ctx,rfl,rfl,rfl,rfl,rfl,?_⟩
-  cases m <;> cases hm : f.mask <;> simp [Mode.saltNonce,Result.saltNonce,hm] at mode ⊢
+  cases m <;> cases hm : f.mask <;> simp [assembleReply,Mode.saltNonce,Result.saltNonce,hm] at mode ⊢
 
 theorem read_member {hash fuel m source proof r}
     (ok : readChecked hash fuel m source proof = some r) :

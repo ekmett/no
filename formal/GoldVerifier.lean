@@ -182,20 +182,62 @@ private theorem finish_eq (hash : NativeFri.Suite) (mode : Mode) (r : Result)
     finish hash mode r keys s = (GoldVerifier.finish hash mode r keys s).map clearPacket := by
   simp [finish,GoldVerifier.finish,GoldMix.readChecked,tables_eq,check_eq,Option.bind_map,Function.comp_def]
 
+-- The context already required the exact early scalar request.
+private def padded (hash : NativeFri.Suite) (fuel : Nat) (source : String) (proof : Bytes) :
+    Option (Result × GoldMix.Spec) :=
+  readWith hash .padded source proof fun p raw f =>
+    bindPlan hash .padded p raw f fun compiled pin =>
+    paddedRows p fun count h bytes n => do
+      let (late,s) ← GoldRotatedLate.withRequest hash fuel raw compiled pin f.nonce
+        count h bytes n f.late p
+      return (assembleReply .padded p pin f ⟨late.late,some late.values⟩,s)
+
+private theorem padded_eq (hash : NativeFri.Suite) (fuel : Nat) (source : String) (proof : Bytes) :
+    padded hash fuel source proof =
+      (GoldProtocol.readChecked hash fuel .padded source proof).bind fun r =>
+        (request .padded r).map (r,·) := by
+  simp only [padded,GoldProtocol.readChecked,readWith,assemble,bindPlan,route,paddedRows,
+    GoldRotatedLate.withRequest_eq,
+    Option.bind_eq_bind,Option.bind_assoc]
+  iterate 6
+    apply Option.bind_congr
+    intro _ _
+  rename_i v _
+  obtain ⟨late,vals⟩ := v
+  simp only [Option.pure_def,Option.bind_some,request,Mode.h,assembleReply,Result.values,Reply.values,
+    Option.bind_map]
+  rw [Option.map_eq_bind]
+  rfl
+
 private def verdict (hash : NativeFri.Suite) (fuel : Nat) (mode : Mode)
     (source : String) (proof : Bytes) : Bool :=
   let checked : Option Packet := do
-    let r ← GoldProtocol.readChecked hash fuel mode source proof
-    let keys ← roots r
-    let s ← request mode r
-    finish hash mode r keys s
+    match mode with
+    | .plain =>
+      let r ← GoldProtocol.readChecked hash fuel .plain source proof
+      let keys ← roots r
+      let s ← request .plain r
+      finish hash .plain r keys s
+    | .padded =>
+      let (r,s) ← padded hash fuel source proof
+      let keys ← roots r
+      finish hash .padded r keys s
   checked.isSome
 
 @[csimp] theorem verify_eq : verify = verdict := by
   funext hash fuel mode source proof
-  simp [verify,verdict,finish_eq,Option.isSome_bind]
+  cases mode with
+  | plain => simp [verify,verdict,finish_eq,Option.isSome_bind]
+  | padded =>
+    simp only [verify,verdict,padded_eq,Option.bind_eq_bind,Option.bind_assoc]
+    cases GoldProtocol.readChecked hash fuel .padded source proof with
+    | none => rfl
+    | some r =>
+      simp only [Option.bind_some]
+      cases hk : roots r <;> cases request .padded r <;> simp [hk,finish_eq]
 
 #print axioms result_eq
+#print axioms padded_eq
 #print axioms verify_eq
 end Verdict
 

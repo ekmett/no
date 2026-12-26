@@ -192,10 +192,10 @@ def drawMessage (pin : Bytes) (t : NativeFri.Transcript p) : Bytes :=
 def nativePrefix (t : NativeFri.Transcript p) (values : Column → Residue p) :=
   threeBytes values ++ rowBytes t.claim ++ t.roots.tail.flatten ++ emit p t.terminal
 
-def context (hash : NativeFri.Suite) (pin : Bytes) (active h bytes earlyRows : Nat)
-    (packet : GoldLate.Packet) (plan : Record.Plan) (s : NativeProjection.Selection)
-    (t : NativeFri.Transcript s.field) (values : Column → Residue s.field) : Option Bytes := do
-  let request ← GoldRequest.deriveScalar plan h s t values
+private abbrev commit (hash : NativeFri.Suite) (pin : Bytes) (active h bytes earlyRows : Nat)
+    (packet : GoldLate.Packet) (s : NativeProjection.Selection)
+    (t : NativeFri.Transcript s.field) (values : Column → Residue s.field)
+    (request : EarlyRows.Statement Column) : Option Bytes := do
   let replies := [Column.x,.y,.z].flatMap fun j => little 32 (request.reply j)
   let d ← digest hash (drawMessage pin t ++ tag "No/gold/late-draw/v3")
   let fields := [active,h,bytes,active+h,earlyRows].flatMap (little 8)
@@ -204,15 +204,23 @@ def context (hash : NativeFri.Suite) (pin : Bytes) (active h bytes earlyRows : N
     emit s.field t.outside ++ emit s.field rot ++ packet.trace ++ packet.mask ++
     packet.initial ++ nativePrefix t values ++ replies ++ d)
 
+def context (hash : NativeFri.Suite) (pin : Bytes) (active h bytes earlyRows : Nat)
+    (packet : GoldLate.Packet) (plan : Record.Plan) (s : NativeProjection.Selection)
+    (t : NativeFri.Transcript s.field) (values : Column → Residue s.field) : Option Bytes := do
+  let request ← GoldRequest.deriveScalar plan h s t values
+  commit hash pin active h bytes earlyRows packet s t values request
+
 theorem context_proof (hash : NativeFri.Suite) (pin : Bytes) (active h bytes earlyRows : Nat)
     (packet : GoldLate.Packet) (plan : Record.Plan) (s : NativeProjection.Selection)
     (t : NativeFri.Transcript s.field) (values : Column → Residue s.field) (other : Bytes) :
     context hash pin active h bytes earlyRows {packet with proof := other} plan s t values =
       context hash pin active h bytes earlyRows packet plan s t values := rfl
 
-def verify (hash : NativeFri.Suite) (fuel : Nat) (sourceDigest compiledDigest pin nonce : Bytes)
-    (active h bytes earlyRows : Nat) (packet : GoldLate.Packet) (plan : Record.Plan) :
-    Option Result := do
+private def inspect {α : Type} (hash : NativeFri.Suite) (fuel : Nat)
+    (sourceDigest compiledDigest pin nonce : Bytes)
+    (active h bytes : Nat) (packet : GoldLate.Packet)
+    (accept : (s : NativeProjection.Selection) → NativeFri.Transcript s.field →
+      (Column → Residue s.field) → Option α) : Option α := do
   guard ([sourceDigest,compiledDigest,pin,nonce,packet.trace,packet.mask,packet.initial].all
     (fun d => d.length == 32))
   guard (active ≤ 16384 ∧ 192 ≤ bytes ∧ bytes+2048 < 2^18 ∧ packet.proof.length ≤ 3*2^20)
@@ -221,12 +229,48 @@ def verify (hash : NativeFri.Suite) (fuel : Nat) (sourceDigest compiledDigest pi
   let s ← NativeProjection.select hash pin
   let table ← binding hash sourceDigest compiledDigest pin active h bytes packet
   let (t,r) ← derive hash fuel s pin nonce table (4*n) h packet
-  let ctx ← context hash pin active h bytes earlyRows packet plan s t r
-  return ⟨⟨s,t,ctx⟩,r⟩
+  accept s t r
+
+def verify (hash : NativeFri.Suite) (fuel : Nat) (sourceDigest compiledDigest pin nonce : Bytes)
+    (active h bytes earlyRows : Nat) (packet : GoldLate.Packet) (plan : Record.Plan) :
+    Option Result :=
+  inspect hash fuel sourceDigest compiledDigest pin nonce active h bytes packet fun s t r => do
+    let ctx ← context hash pin active h bytes earlyRows packet plan s t r
+    return ⟨⟨s,t,ctx⟩,r⟩
+
+-- The rotated context commits to the scalar replies. Keep the
+-- statement that produced them for the subsequent early check.
+def withRequest (hash : NativeFri.Suite) (fuel : Nat) (sourceDigest compiledDigest pin nonce : Bytes)
+    (active h bytes earlyRows : Nat) (packet : GoldLate.Packet) (plan : Record.Plan) :
+    Option (Result × EarlyRows.Statement Column) :=
+  inspect hash fuel sourceDigest compiledDigest pin nonce active h bytes packet fun s t r => do
+    let request ← GoldRequest.deriveScalar plan h s t r
+    let ctx ← commit hash pin active h bytes earlyRows packet s t r request
+    return (⟨⟨s,t,ctx⟩,r⟩,request)
 
 variable {hash : NativeFri.Suite} {fuel active h bytes earlyRows : Nat} {nonce : Bytes}
     {plan : Record.Plan}
     {sourceDigest compiledDigest pin : Bytes} {packet : GoldLate.Packet} {r : Result}
+
+theorem withRequest_eq :
+    withRequest hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan =
+      (verify hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan).bind
+        fun v => (GoldRequest.deriveScalar plan h v.late.sel v.late.transcript v.values).map (v,·) := by
+  simp only [withRequest,verify,inspect,Option.bind_eq_bind,Option.bind_assoc]
+  iterate 6
+    apply Option.bind_congr
+    intro _ _
+  rename_i tr _
+  obtain ⟨t,values⟩ := tr
+  simp only [context,Option.bind_eq_bind,Option.bind_assoc]
+  apply Option.bind_congr
+  intro request generated
+  apply Option.bind_congr
+  intro ctx _
+  simp only [Option.pure_def,Option.bind_some,Result.late,Result.values,
+    GoldLate.Result.sel,GoldLate.Result.transcript,generated,Option.map_some]
+
+#print axioms withRequest_eq
 
 theorem pinned (ok : verify hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan = some r) :
     NativeProjection.select hash pin = some r.late.sel ∧

@@ -33,6 +33,26 @@ def slots (p : Plan) := Boundary.mask p.slots (omitted p)
 def indices (ss : Slots) :=
   (List.range ss.length).filter fun i => ss[i]? == some none
 
+-- Scan the mask once. The output contains only the unpinned positions,
+-- in the same order as the filtered range.
+private def indicesTR (ss : Slots) := go ss 0 [] where
+  go : Slots → Nat → List Nat → List Nat
+    | [],_,acc => acc.reverse
+    | none::rest,i,acc => go rest (i+1) (i::acc)
+    | some _::rest,i,acc => go rest (i+1) acc
+
+@[csimp] private theorem indices_eq : indices = indicesTR := by
+  funext ss
+  have go (xs i acc) : indicesTR.go xs i acc = acc.reverse ++ (indices xs).map (i+·) := by
+    induction xs generalizing i acc with
+    | nil => simp [indicesTR.go,indices]
+    | cons x xs ih =>
+      cases x <;> simp [indicesTR.go,ih,indices,List.range_succ_eq_map,List.filter_map,
+        List.map_map,Function.comp_def,Nat.add_assoc,Nat.add_comm 1]
+  simpa [indicesTR] using (go ss 0 []).symm
+
+#print axioms indices_eq
+
 def ids (p : Plan) := indices (slots p)
 def size (p : Plan) := (ids p).length * (p.width/8)
 def encode (p : Plan) (xs : List Nat) :=

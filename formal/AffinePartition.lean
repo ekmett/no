@@ -139,6 +139,21 @@ def request (p : Plan) (allow : Nat → Bool) (cast : Nat → F) (a : Form F) :=
   pullback p.slots.length (fun i => (p.slots[i]?.join).isSome)
     (fun i => cast (p.slots[i]?.join.getD 0)) (definitions p allow) a
 
+-- Reuse the boundary scan's slot array for both lookups. Out-of-range
+-- reads have the same defaults as on the original list.
+def requestIndexed (p : Plan) (allow : Nat → Bool) (cast : Nat → F) : Form F → Form F :=
+  let slots := p.slots.toArray
+  let ds := (Boundary.scan .affine slots p.gates ∅).filter fun d => allow d.z
+  pullback slots.size (fun i => (slots[i]?.join).isSome)
+    (fun i => cast (slots[i]?.join.getD 0)) ds
+
+@[csimp] theorem request_eq : @request = @requestIndexed := by
+  funext F inst p allow cast a
+  simp only [request,requestIndexed,List.getElem?_toArray,
+    List.size_toArray,definitions,Boundary.definitions]
+
+#print axioms request_eq
+
 theorem support (p : Plan) (allow : Nat → Bool) (cast : Nat → F) (a : Form F) (i : Nat)
     (excluded : (p.slots[i]?.join).isSome ∨ i ∈ (definitions p allow).map Def.z) :
     (request p allow cast a).coeff i = 0 := by

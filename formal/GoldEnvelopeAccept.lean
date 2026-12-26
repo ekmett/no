@@ -81,7 +81,7 @@ theorem accepted {spec : GoldMix.Spec} {pkt : GoldTables.Packet}
   have route : GoldProtocol.route p.hash p.fuel .padded P (raw p) (compiled p P)
       (ProtectedDraws.start p P rs) p.nonce f.late = some r.reply := by
     unfold GoldProtocol.route
-    simp only [guard,if_pos bound,Option.bind_eq_bind]
+    simp only [GoldProtocol.paddedRows,guard,if_pos bound,Option.bind_eq_bind]
     refine Option.bind_eq_some_iff.mpr ⟨(),rfl,?_⟩
     exact Option.bind_eq_some_iff.mpr ⟨_,late,rfl⟩
   refine GoldVerifier.verify_iff.mpr ⟨r,keys p rs,spec,pkt,?_,roots,req,?_,early⟩

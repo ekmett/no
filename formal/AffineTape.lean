@@ -303,6 +303,144 @@ def pullback (width : Nat) (fixed : Nat → Bool) (params : Nat → F)
     (ds : List Def) (a : Form F) : Form F :=
   specialize width fixed params (reversePass params ds a)
 
+-- A definition can read its own destination or use an input twice.
+-- Apply the updates in order, keeping the old destination weight.
+private def accumulate (params : Nat → F) (d : Def) (state : Option (Array F)) :
+    Option (Array F) := do
+  let xs ← state
+  if h : d.x < xs.size ∧ d.y < xs.size ∧ d.z < xs.size then
+    let k := xs[d.z]
+    let cleared := xs.set d.z 0
+    return match d.op with
+    | .add => (cleared.modify d.x (· + k)).modify d.y (· + k)
+    | _ => cleared.modify d.x (· + k * params d.y)
+  else none
+
+-- Retain the incoming form outside the table. Equality thus covers
+-- every natural address, including queries outside the slot range.
+private def restore (a : Form F) (xs : Array F) : Form F :=
+  ⟨a.bias,fun i => match xs[i]? with
+    | some x => x
+    | none => a.coeff i⟩
+
+private theorem modify (a : Form F) (xs : Array F) (k : F) {i : Nat} (hi : i < xs.size) :
+    restore a (xs.modify i (· + k)) = step (restore a xs) (.wire i) k := by
+  unfold restore step
+  congr 1
+  funext j
+  by_cases eq : i = j
+  · subst j
+    simp [Array.getElem_modify,hi,bump]
+  · simp [Array.getElem?_modify,eq,Ne.symm eq,bump]
+
+private theorem accumulate_eq (a : Form F) (params : Nat → F) (d : Def) {xs ys : Array F}
+    (ok : accumulate params d (some xs) = some ys) :
+    restore a ys = back params d (restore a xs) := by
+  simp only [accumulate,Option.bind_eq_bind,Option.bind_some] at ok
+  split at ok
+  · rename_i h
+    have clear : restore a (xs.set d.z 0) =
+        step (restore a xs) (.wire d.z) (-(restore a xs).coeff d.z) := by
+      unfold restore step
+      congr 1
+      funext j
+      by_cases eq : d.z = j
+      · subst j
+        simp [h.2.2,bump]; grind
+      · simp [eq,Ne.symm eq,bump]
+    have old : (restore a xs).coeff d.z = xs[d.z] := by simp [restore,h.2.2]
+    cases op : d.op <;> simp only [op,Option.pure_def,Option.some.injEq] at ok <;> subst ys <;>
+      simp (disch := simp [h]) only [modify,clear,back,op,old]
+  · contradiction
+
+private def collect (width : Nat) (params : Nat → F) (ds : List Def) (a : Form F) :=
+  ds.foldr (accumulate params) (some (Array.ofFn fun i : Fin width => a.coeff i))
+
+private theorem collect_eq (width : Nat) (params : Nat → F) (a : Form F) (ds : List Def)
+    {ys : Array F} (ok : collect width params ds a = some ys) :
+    restore a ys = reversePass params ds a := by
+  induction ds generalizing ys with
+  | nil =>
+    cases ok
+    change restore a (Array.ofFn fun i : Fin width => a.coeff i) = a
+    cases a
+    unfold restore
+    congr 1
+    funext j
+    simp only [Array.getElem?_ofFn]
+    by_cases h : j < width <;> simp [h]
+  | cons d ds ih =>
+    change accumulate params d (collect width params ds a) = some ys at ok
+    cases tail : collect width params ds a with
+    | none => rw [tail] at ok; contradiction
+    | some xs =>
+      rw [tail] at ok
+      rw [accumulate_eq a params d ok,ih tail]
+      rfl
+
+-- The public tape reader admits at most 4096 slots. Bound the array
+-- by that size and fall back to the original fold on an invalid address.
+def indexed (width : Nat) (fixed : Nat → Bool) (params : Nat → F)
+    (ds : List Def) (a : Form F) : Form F :=
+  let table := if width ≤ 4096 && !ds.isEmpty then collect width params ds a else none
+  specialize width fixed params (match table with
+    | some xs => restore a xs
+    | none => reversePass params ds a)
+
+@[csimp] theorem pullback_eq : @pullback = @indexed := by
+  funext F inst width fixed params ds a
+  unfold pullback indexed
+  dsimp only
+  split
+  · rename_i xs hit
+    split at hit
+    · rw [collect_eq width params a ds hit]
+    · contradiction
+  · rfl
+
+-- In-scope definitions never trigger the fallback in the table fold.
+-- The proof needs no ordering, fixed multiplier or distinctness premise.
+private theorem collect_scoped (width : Nat) (params : Nat → F) (a : Form F) (ds : List Def)
+    (room : ∀ d ∈ ds, ∀ j ∈ d.gate.reads, j < width) :
+    ∃ xs, collect width params ds a = some xs ∧ xs.size = width := by
+  induction ds with
+  | nil => exact ⟨_,rfl,Array.size_ofFn ..⟩
+  | cons d ds ih =>
+    obtain ⟨one,tail⟩ := List.forall_mem_cons.mp room
+    obtain ⟨xs,done,size⟩ := ih tail
+    have ok : d.x < xs.size ∧ d.y < xs.size ∧ d.z < xs.size := by
+      cases op : d.op <;> simp [Def.gate,op,Gate.reads,size] at one ⊢ <;> omega
+    change ∃ ys, accumulate params d (collect width params ds a) = some ys ∧ ys.size = width
+    rw [done]
+    simp only [accumulate,Option.bind_eq_bind,Option.bind_some,dif_pos ok]
+    exact ⟨_,rfl,by cases op : d.op <;> simp [size]⟩
+
+private theorem indexed_scoped (width : Nat) (fixed : Nat → Bool) (params : Nat → F)
+    (ds : List Def) (a : Form F) (fits : width ≤ 4096) (live : ds ≠ [])
+    (room : ∀ d ∈ ds, ∀ j ∈ d.gate.reads, j < width) :
+    ∃ xs, collect width params ds a = some xs ∧ xs.size = width ∧
+      indexed width fixed params ds a = specialize width fixed params (restore a xs) := by
+  obtain ⟨xs,hit,size⟩ := collect_scoped width params a ds room
+  exact ⟨xs,hit,size,by simp [indexed,fits,live,hit]⟩
+
+-- Compare the bias and both in-range and external coefficients to
+-- the original fold, including aliased updates and fallback cases.
+#guard Id.run do
+  let a : Form Rat := ⟨7,fun i => (i : Rat) + 2⟩
+  let fixed := fun i => i % 3 == 1
+  let params := fun i : Nat => (i : Rat) + 5
+  let agrees := fun n ds =>
+    let ref := specialize n fixed params (reversePass params ds a)
+    let got := indexed n fixed params ds a
+    got.bias == ref.bias &&
+      [0,1,2,3,n-1,n,n+1,2^128+1].all fun i => got.coeff i == ref.coeff i
+  let ds := [⟨.add,0,0,1⟩,⟨.scaleLeft,1,3,2⟩,⟨.mul,2,1,2⟩,⟨.add,3,3,3⟩]
+  return agrees 0 [] && agrees 4 ds && agrees 4096 ds && agrees 4097 ds &&
+    agrees 3 ds && agrees 4 (⟨.add,2^128+1,0,2⟩ :: ds)
+
+#print axioms indexed_scoped
+#print axioms pullback_eq
+
 theorem pullback_eval {q width ds fixed} (e : Air.Encoding F q)
     (region : Region ds width fixed) (params : Nat → F) (b : Values)
     (literals : ∀ i, fixed i → e.cast (b i) = params i) (a : Form F) :
