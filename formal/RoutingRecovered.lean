@@ -11,6 +11,8 @@ open Explicit (Raw)
 theorem fragment {d : Nat} {e : Core.Evidence} {t : Raw}
     (shape : Recovery.Shape Recovery.additive d e t) : Fragment e := by
   induction shape with
+  | @primitive d e _ h =>
+    cases e <;> simp [Recovery.additive,Recovery.core] at h
   | @bound d e i h _ | @global d e i h _ =>
     cases e <;> simp [Recovery.additive,Recovery.core] at h <;> trivial
   | @lam d e body b head _ ih =>

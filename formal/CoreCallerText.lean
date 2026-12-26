@@ -19,21 +19,23 @@ def IndexedCaller.supportedHeader (h : Header) : Bool :=
   h.data.isEmpty && printable h.target && h.objects.all (printable ∘ Prod.snd)
 
 private structure Scope where
+  indexed : Bool
   globals : Std.HashMap String Nat
   reserved : Std.HashSet String
 
-private def scope (h : Header) : Option Scope := do
+private def scope (indexed : Bool) (h : Header) : Option Scope := do
   guard (LFSyntax.constantName h.name && h.objects.length ≤ 4096)
   let reserved := Std.HashSet.ofList (h.name :: h.atoms ++ h.families.map Prod.fst)
   let mut globals : Std.HashMap String Nat := {}
   for (x,_) in h.objects do
     guard (LFSyntax.constantName x && !reserved.contains x && !globals.contains x)
     globals := globals.insert x (objectKey globals.size)
-  return ⟨globals,reserved⟩
+  return ⟨indexed,globals,reserved⟩
 
 -- Read and write each application mark in function-then-argument order.
 -- The reader does not insert missing arguments or consult a chosen record.
 private structure Input where
+  arithmetic : Bool := false
   left : Nat := 32768
   marks : List Bool := []
 
@@ -63,9 +65,18 @@ private def operand (s : Scope) (locals : List String)
       node (.proj (x == "fst") t) (h+1) tail
     else if let some i := locals.idxOf? x then
       node (.var i) 1 ts
-    else
-      let some k := s.globals[x]? | failure
+    else if let some k := s.globals[x]? then
       node (.atom k) 1 ts
+    else
+      guard s.indexed
+      if x == "add" || x == "mul" then
+        modify fun st => {st with arithmetic := true}
+        node (if x == "add" then .add else .mul) 1 ts
+      else
+        guard (x.utf8ByteSize ≤ 78)
+        let some n := x.toNat? | failure
+        guard (x == toString n && n < 2^256)
+        node (.num n) 1 ts
   | [] => failure
 
 private def expression (s : Scope) : Nat → List String → Bool → List String → Reader Parsed
@@ -164,6 +175,14 @@ private def write (indexed : Bool) (objects : Array (String × Form)) :
         let some (name,a) := objects[k/3]? | failure
         emit name
         pure (some a)
+      | .num i => do
+        guard (indexed && i < 2^256)
+        emit (toString i)
+        pure (some (.atom 0))
+      | .add | .mul => do
+        guard indexed
+        emit (if t = .add then "add" else "mul")
+        pure (some (.arr false .one (.atom 0) (.arr false .one (.atom 0) (.atom 0))))
       | .lam body => do
         let some (_,a,b) := product indexed want | failure
         emit (binder depth)
@@ -208,15 +227,27 @@ private def printTerm (indexed : Bool) (h : Header) (t : Raw) : Option Output :=
   let (_,result) ← program.run {text := h.name}
   return result
 
+-- Only inspect maximal arithmetic expressions, after the caller has
+-- passed both tree bounds. Check every closed intermediate, even
+-- beneath an open operation or a multiplication by zero.
+private def indices : Raw → Bool
+  | t@(.app (.app .add _) _) | t@(.app (.app .mul _) _) =>
+    ((EventText.parseIndex t).bind IndexEvents.arithmetic).isSome
+  | .add | .mul => false
+  | .app f a | .pair f a => indices f && indices a
+  | .lam b | .proj _ b => indices b
+  | _ => true
+
 private def read (indexed : Bool) (h : Header) (out : String) : Option Raw := do
   guard (out.utf8ByteSize ≤ 262144)
   let goal :: "=" :: ts := LFSyntax.tokensWith (LFSyntax.Lexer.marks ++ "<>") out | failure
   guard (goal == h.name)
   guard (if indexed then IndexedCaller.supportedHeader h else CoreCaller.visibleHeader h)
-  let s ← scope h
+  let s ← scope indexed h
   -- One delimiter layer per printed projection in addition to the node.
   let ((t,_,[";"]),st) ← (expression s 512 [] false ts).run {} | failure
   if indexed then
+    if st.arithmetic then guard (indices t)
     let result ← printTerm true h t
     guard (st.marks == result.marks)
   else guard (!st.marks.contains true)
@@ -289,6 +320,17 @@ theorem read_render {h : Header} {t : Raw} {out : String} (hit : render h t = so
   let t ← readProof h "use = n f x => (fst f) {n} x"
   guard (render h t == some "use = X0 X1 X2 => (fst X1) {X0} X2\n")
   guard ((readProof h "use = n f x => (fst f) n x").isNone) : Option Unit).isSome
+
+#guard (do
+  let h ← EventText.header ("p : nat -> type\nf : {0 i : nat}. p i\n" ++
+    "%synth use : 0 n : nat. p (add n 1)")
+  let parse := fun x => readProof h ("use = n => f {" ++ x ++ "}")
+  let large := toString (2^256-1 : Nat)
+  guard ((parse ("add n " ++ large)).isSome)
+  guard (["add","mul n","add n 01","add n " ++ toString (2^256 : Nat),
+    "mul 0 (add " ++ large ++ " 1)","add n (mul 2 " ++ large ++ ")"].all
+      fun x => (parse x).isNone)
+  guard ((readProof h "use = n => f (add n 1)").isNone) : Option Unit).isSome
 
 end IndexedCaller
 end No.LFProducer

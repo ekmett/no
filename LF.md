@@ -2603,7 +2603,11 @@ target/release/no-check --compile-proof "$d/push.term" "$s" | cmp - "$d/push.gra
 
 The caller writes `cons {X0} {X1} X2 X3`. The first two arguments supply
 the length and element type. Braces follow the declaration of `cons`.
-An explicit argument of grade zero stays visible.
+An explicit argument of grade zero stays visible. Natural indices can
+also contain numerals, `add` and `mul`. The printer follows the expression
+in the chosen plan. If the plan stored `2` for a closed subexpression
+`add 1 1`, the caller spells that part as `2`. An equivalent calculation
+can give a different graph that the same record does not open.
 
 You can also start from the source alone. In [route](examples/route.no)
 each half of the pair uses the same three inputs in its own order.

@@ -546,6 +546,31 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("x => k (add 1 2) x")
     run(lean, "--spine-values", dag, source, reject=True)
 
+    # Reopen the chosen tree, including the computed visible index
+    # before a hidden type. Neither order of the two inputs is preferred.
+    plan_for("p : nat -> type -> type\nq : nat -> type -> type\n"
+             "seal : 0 k : nat, {0 b : type}. p k b -o p k b -o q k b\n"
+             "%synth use : 0 i : nat, 0 a : type, 0 j : nat, "
+             "1 x y : p (add (mul i 2) j) a. q (add (mul i 2) j) a")
+    head = "i a j x y => seal (add (mul i 2) j) {a} "
+    choices = [encode(head + order) for order in ("x y", "y x")]
+    for graph, row in choices:
+        readback(row, expected_graph=graph, opaque=True)
+    dag.write_text(choices[0][0])
+    full.write_text(choices[1][1])
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    full.write_text(choices[1][1].rstrip() + " 0")
+    run(lean, "--spine-proof", full, source, reject=True)
+
+    # A closed subtree folded by the plan is printed as stored. The
+    # definitionally equal expanded graph cannot stand in for it.
+    plan_for(families + "seal : {0 k : nat}. p k -o q k\n"
+             "%synth use : 0 i : nat, 1 x : p (add i (add 1 1)). q (add i (add 1 1))")
+    graph, row = encode("i x => seal {add i 2} x")
+    assert readback(opaque=True) == readback(row, expected_graph=graph, opaque=True)
+    compile_term("i x => seal {add i (add 1 1)} x")
+    run(lean, "--spine-values", dag, source, reject=True)
+
     # Instantiating t at nat turns the ordinary argument of k into a
     # nondependent natural input. Its producer still spends x once.
     plan_for("a : type\np : type -> type\nk : (0 t : type) -> t -o p t\n"
@@ -2190,7 +2215,12 @@ with tempfile.TemporaryDirectory() as tmp:
     plan_for(joint + "(1 i : nat, 1 x : p i) -> q i")
     assert boundary("i x => k x (f i)") != boundary("i x => k (f i) x")
     plan_for(joint + "p 3 -o q 3")
-    literals = [boundary(body) for body in ("x => k x (f 3)", "x => k (f 3) x")]
+    calls = [encode(body) for body in ("x => k x (f 3)", "x => k (f 3) x")]
+    literals = []
+    for graph, row in calls:
+        readback(row, expected_graph=graph, opaque=True)
+        full.write_text(row)
+        literals.append(run(replay, "--boundary", plan, full).split())
     assert literals[0] != literals[1]
     full.write_text(run(lean, "--spine-values", source))
     assert run(replay, "--boundary", plan, full).split() in literals

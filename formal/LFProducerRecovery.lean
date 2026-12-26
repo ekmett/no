@@ -15,12 +15,23 @@ namespace Recovery
 
 -- Inspect just the object fragment. In particular, do not erase type
 -- abstractions, instantiations or conversions to obtain a printable term.
+inductive Primitive where
+  | num (n : Nat)
+  | add
+  | mul
+
+def Primitive.raw : Primitive → Raw
+  | .num n => .num n
+  | .add => .add
+  | .mul => .mul
+
 inductive Node (α : Type) where
   | ref (i : Nat)
   | lam (body : α)
   | app (fn arg : α)
   | pair (left right : α)
   | proj (left : Bool) (body : α)
+  | primitive (p : Primitive)
   | unsupported
 
 def core : Core.Evidence → Node Core.Evidence
@@ -60,6 +71,7 @@ def walk {α : Type} (view : α → Node α) : Nat → Nat → Nat → α → Op
       let (b,rest) ← walk view h left d y
       return (.pair a b,rest)
     | .proj side x => (walk view h fuel d x).map fun b => (.proj side b.1,b.2)
+    | .primitive p => some (p.raw,fuel)
     | .unsupported => none
 
 def decode {h : EventText.Header} (v : Values) : Program source h → Option Raw

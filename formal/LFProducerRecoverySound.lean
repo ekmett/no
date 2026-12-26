@@ -18,6 +18,7 @@ inductive Shape {α : Type} (view : α → Node α) : Nat → α → Raw → Pro
       Shape view d e (.var i)
   | global {d e i} (head : view e = .ref i) (slot : d ≤ i) :
       Shape view d e (.atom (EventText.objectKey (i-d)))
+  | primitive {d e p} (head : view e = .primitive p) : Shape view d e p.raw
   | lam {d e body b} (head : view e = .lam body) (inside : Shape view (d+1) body b) :
       Shape view d e (.lam b)
   | app {d e fn arg f x} (head : view e = .app fn arg)
@@ -39,6 +40,9 @@ theorem walk_sound {α : Type} {view : α → Node α}
       rw [walk] at hit
       cases head : view e with
       | unsupported => simp [head] at hit
+      | primitive p =>
+        simp [head] at hit
+        exact hit.1 ▸ .primitive head
       | ref i =>
         by_cases small : i < d
         · simp [head,small] at hit
