@@ -512,6 +512,7 @@ roots = [
   "GoldOpening",
   "GoldSound",
   "GoldSample",
+  "GoldView",
   "GoldRun",
   "LinkedTrial",
   "GoldTrial",

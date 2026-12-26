@@ -7604,6 +7604,27 @@ projection cap the assignment passes the original source check with
 exact comparison scratch. `base_one` specializes the zero-cap result
 to plain rows over Goldilocks itself.
 
+[GoldView.lean](GoldView.lean) couples the two masked views on one
+fixed late schedule beginning at the outside point. Draw `3h`
+independent 512-bit reserve words before selection and append their
+little-endian bytes to the retained payload. `Script.observed` proves
+that the three linear answers on those exact bytes are the first reply
+of the late trace. This same reply determines the five verifier claims
+and the early agreement statement.
+
+The simulator samples the [late view](MaskedView.lean), recovers its
+first reply, then runs the [early simulator](EarlyMixedView.lean) for
+that reply. Early queries may use the visible late view. The public
+weights and schedule are fixed. Free cells are independent uniform
+draws in the early row field. Both polynomial masks are independent
+uniform draws in their respective fields, separate from the reserves.
+`Script.fixed` bounds the joint event error by `3h·q/2^512` from
+reducing the reserve words. `Script.selected` gives the same bound on
+one nonempty selector branch under [the one-input hypothesis](LateMask.lean)
+for the header and body. This covers no Merkle roots, blinding or
+authentication evidence. Reuse across branches, adaptive hashing and
+further conditioning require separate arguments.
+
 [GoldSample.accepted_ideal](GoldRun.lean) obtains the early frequency
 premise from [ordered ideal draws](EarlyRun.lean). At each qualifying
 point the early game uses the actual three requests and the same reply
