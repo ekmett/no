@@ -805,4 +805,55 @@ pin : nat -> nat -> type = x y => not (lt x 0) & not (lt 11 x) &
     for path in run(pin, "--draw", "--seed", "7"):
         assert run(pin, "--range", "--bits", path.split()[0]) == [path]
 
+    # The first solution and its AIR row must satisfy the original
+    # ordered factors even when several products feed one measured sum.
+    def weighted(n, target):
+        pairs = [(f"r{i}", f"w{i}") for i in range(n)]
+        args = " ".join(v for pair in pairs for v in pair)
+        bounds = [f"lt 7 {r} & lt 9 {w} & lt {r} 13 & lt {w} 15" for r, w in pairs]
+
+        def sum_tree(terms):
+            if len(terms) == 1:
+                return terms[0]
+            m = len(terms)//2
+            return f"(add {sum_tree(terms[:m])} {sum_tree(terms[m:])})"
+
+        value = sum_tree([f"(mul {r} {w})" for r, w in pairs])
+        return ("cost : " + "nat -> " * (2*n+1) + f"type = {args} total => " +
+                " & ".join(bounds + [f"not (ne {value} total)"]) +
+                f"\n%query cost {args.upper()} {target}\n")
+
+    def total(row):
+        return sum(r*w for r, w in zip(row[::2], row[1::2]))
+
+    count = 8
+    target = count * 10 * 12
+    query = weighted(count, target)
+    for opts in [(), ("--air-witness", "32")]:
+        answer, = run(query, *opts)
+        head, *fields = answer.split()
+        assert head == ("$values" if opts else "cost")
+        row = list(map(int, fields[:2*count]))
+        assert len(row) == 2*count and total(row) == target
+        assert all(8 <= r <= 12 and 10 <= w <= 14 for r, w in zip(row[::2], row[1::2]))
+        assert int(fields[-1]) == target
+
+    # An interval can contain unattainable sums. Check the exact small
+    # support and retain the dead first address even at the maximum.
+    pairs = list(product(range(8, 13), range(10, 15)))
+    peak = 2 * max(r*w for r, w in pairs)
+    for target in (peak - 12, peak - 1, peak):
+        query = weighted(2, target)
+        expected = answers("cost", ((*a, *b, target) for a, b in product(pairs, repeat=2)
+                                    if total(a+b) == target))
+        check(query.replace("%query", "%query all"), expected)
+        first, = run(query)
+        assert first in expected
+    assert run(query, "--bits", "-")[0].endswith("need_bit 5")
+    assert run(query, "--bits", "0" * 9)[0].endswith(") no_answer")
+    # The maximum requires the upper endpoint of every factor. An
+    # exclusion on one wire survives hull-only propagation.
+    omitted = query.replace("lt 7 r0", "ne r0 12 & lt 7 r0")
+    check(omitted, ["no_answer"])
+
 print("Affine search: translated bounds, exclusions, signed cycles and checkpoint replay")

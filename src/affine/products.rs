@@ -1,7 +1,7 @@
-//! Propagate live arithmetic bounds together when direct and affine
-//! choices have stalled. A symbolic sum may acquire its first endpoint
+//! Propagate live arithmetic bounds across an existing finite choice
+//! or a suspended frontier. A symbolic sum may acquire its first endpoint
 //! from another product after the first read of its operands.
-use super::super::{Incidence, RankedRuns};
+use super::super::{ComparisonError, Constraints, Incidence, RankedRuns};
 use super::comparisons::Comparison;
 use super::*;
 
@@ -161,6 +161,25 @@ impl Transfer<'_> {
             .iter()
             .copied()
             .chain(extra.iter().map(|&(root, _)| root))
+    }
+}
+
+// The optional pass pays for both transfers and reader notifications.
+// Hitting the graph quota just leaves some endpoints unknown. Running
+// out of actual search steps instead propagates to the caller.
+struct Sweep<'a> {
+    quota: usize,
+    left: &'a mut usize,
+}
+
+impl Sweep<'_> {
+    fn pay(&mut self, n: usize) -> bool {
+        if self.quota < n {
+            return false;
+        }
+        self.quota -= n;
+        *self.left = self.left.saturating_sub(n);
+        *self.left != 0
     }
 }
 
@@ -369,16 +388,14 @@ impl Projection {
         slopes.apply(p, &mut self.roots)
     }
 
-    // Only a suspended frontier may acquire a new choice here. A wide
-    // intermediate can still yield a short window on another input.
-    pub fn arithmetic_choice(
-        mut self,
+    fn relations(
+        &mut self,
         s: &State,
         p: &mut Pool,
         bounds: Domains,
         equations: &[Equation],
-    ) -> Result<Arithmetic, ()> {
-        let mut products: Vec<_> = equations
+    ) -> (Vec<Product>, Vec<Equation>) {
+        let products: Vec<_> = equations
             .iter()
             .filter(|e| e.op == Op::Mul)
             .map(|e| Product {
@@ -390,8 +407,6 @@ impl Projection {
         for (id, d) in bounds {
             self.roots.entry(id).or_insert(d);
         }
-        let guards: Vec<_> = Comparison::active(s, 0).collect();
-        let mut intersections = Vec::new();
         // A sum with a known port is already represented by the forest.
         // Keep the original equations for the separate region pass.
         let sums: Vec<_> = equations
@@ -399,6 +414,98 @@ impl Projection {
             .copied()
             .filter(|e| e.op != Op::Mul && Forest::edge(s, p, *e).is_none())
             .collect();
+        (products, sums)
+    }
+
+    // Before first-answer enumeration, shrink only the chosen window.
+    // No projected coordinate or optional transfer enters the address.
+    pub(in crate::solver) fn narrow(
+        mut self,
+        s: &State,
+        p: &mut Pool,
+        c: Constraints,
+        id: Id,
+        w: &mut Window,
+        left: &mut usize,
+    ) -> Result<(), ComparisonError> {
+        let tests = c.first_comparison.map_or(0, |i| s.delayed.len() - i);
+        *left = left
+            .checked_sub(c.equations.len() + c.bounds.len() + tests)
+            .ok_or(ComparisonError::Exhausted)?;
+        // Stay within the ordinary inline seed width. Avoid repeatedly
+        // translating long exclusion lists when a shared root wakes.
+        let limit = Domain::limb_limit(p, std::iter::empty(), std::iter::empty());
+        let small = |n| Domain::fits(p, n, limit / 2);
+        if !small(w.base)
+            || !self.forest.slots.iter().all(|node| small(node.edge.offset))
+            || !c
+                .equations
+                .iter()
+                .flat_map(|e| e.ports)
+                .all(|i| match s.heap[i] {
+                    Term::Free => true,
+                    Term::Num(x) => small(x),
+                    _ => false,
+                })
+        {
+            return Ok(());
+        }
+        let default_low = c.bounds.get(&id).is_some_and(Domain::defaults_to_zero);
+        let (products, sums) = self.relations(s, p, c.bounds, &c.equations);
+        for d in self.roots.values_mut() {
+            d.retain_bounds();
+            d.limit(p, limit / 2);
+        }
+        let guards: Vec<_> = c
+            .first_comparison
+            .into_iter()
+            .flat_map(|i| Comparison::active(s, i))
+            .filter(|g| g.op != "!=")
+            .collect();
+        let rules: Vec<_> = products
+            .iter()
+            .map(Transfer::Product)
+            .chain(sums.iter().map(Transfer::Sum))
+            .chain(guards.iter().map(Transfer::Order))
+            .collect();
+        let mut queue = Incidence::new(&rules, |e| e.ports(), |x| self.forest.find(p, x).0);
+        // A pass plus one notification and revisit per reader for each endpoint.
+        let readers = queue.readers.values().map(Vec::len).sum::<usize>();
+        let quota = rules.len() + 2 * (readers + readers);
+        let mut sweep = Sweep { quota, left };
+        let hit = self.drain(
+            s,
+            p,
+            &mut queue,
+            limit,
+            &mut BTreeMap::new(),
+            Some(&mut sweep),
+        );
+        if *left == 0 {
+            return Err(ComparisonError::Exhausted);
+        }
+        hit.map_err(|_| ComparisonError::Impossible)?;
+        if let (_, view, Some(d)) = self.coordinate(p, id) {
+            // A default lower endpoint is an enumeration convention.
+            if !default_low || d.image_low(p, view).is_some_and(|x| !p.negative(x)) {
+                w.restrict(p, view, d, left)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Only a suspended frontier may acquire a new choice here. A wide
+    // intermediate can still yield a short window on another input.
+    pub fn arithmetic_choice(
+        mut self,
+        s: &State,
+        p: &mut Pool,
+        bounds: Domains,
+        equations: &[Equation],
+    ) -> Result<Arithmetic, ()> {
+        let (mut products, sums) = self.relations(s, p, bounds, equations);
+        let guards: Vec<_> = Comparison::active(s, 0).collect();
+        let mut intersections = Vec::new();
         let differences = if !products.is_empty()
             && (!guards.is_empty() || !sums.is_empty())
             && products.iter().any(|e| s.free(e.ports[2]))
@@ -430,7 +537,7 @@ impl Projection {
             .filter_map(|t| if let Term::Num(n) = t { Some(*n) } else { None });
         let limit = Domain::limb_limit(p, values, self.roots.values());
         let mut remaining = BTreeMap::new();
-        if let Some((id, choice)) = self.drain(s, p, &mut queue, limit, &mut remaining)? {
+        if let Some((id, choice)) = self.drain(s, p, &mut queue, limit, &mut remaining, None)? {
             return Ok(Arithmetic::Choice(id, choice));
         }
         if let Some((id, choice)) = self.sparse_products(s, p, &products)? {
@@ -448,7 +555,9 @@ impl Projection {
                 for root in changed {
                     queue.wake(root);
                 }
-                if let Some((id, choice)) = self.drain(s, p, &mut queue, limit, &mut remaining)? {
+                if let Some((id, choice)) =
+                    self.drain(s, p, &mut queue, limit, &mut remaining, None)?
+                {
                     return Ok(Arithmetic::Choice(id, choice));
                 }
             }
@@ -465,10 +574,14 @@ impl Projection {
         queue: &mut Incidence<'_, Transfer<'_>>,
         limit: usize,
         remaining: &mut BTreeMap<Id, usize>,
+        mut sweep: Option<&mut Sweep>,
     ) -> Result<Option<(Id, Candidates)>, ()> {
         let mut candidates = std::collections::BTreeSet::new();
         let mut hints = Vec::with_capacity(3);
         while let Some(rule) = queue.pop() {
+            if sweep.as_deref_mut().is_some_and(|w| !w.pay(1)) {
+                return Ok(None);
+            }
             match rule {
                 Transfer::Intersect(group) => {
                     let mut current = Domain::default();
@@ -529,6 +642,9 @@ impl Projection {
                             let inv = a.view.inverse(p);
                             let relative = b.view.compose(p, inv);
                             if let Some((target, _)) = out.endpoints().filter(|(lo, hi)| lo == hi) {
+                                if sweep.is_some() {
+                                    return Ok(None);
+                                }
                                 return Ok(Some((
                                     a.id,
                                     relative.product_roots(p, &a.domain, target),
@@ -538,7 +654,7 @@ impl Projection {
                         } else {
                             hint.factor(p, &out, &b.domain)?;
                         }
-                        if !out.allows(p, zero()) && a.domain.allows(p, zero()) {
+                        if sweep.is_none() && !out.allows(p, zero()) && a.domain.allows(p, zero()) {
                             hint.exclude(&[zero()]);
                         }
                         a.record(s, &mut hints, hint);
@@ -556,8 +672,12 @@ impl Projection {
                     debug_assert!(slot < s.heap.len() && root < s.heap.len());
                     hint.limit(p, limit);
                     let inv = view.inverse(p);
-                    d.intersect_image(p, inv, &hint);
-                    candidates.insert(slot);
+                    if sweep.is_some() {
+                        d.intersect_bounds(p, inv, &hint);
+                    } else {
+                        d.intersect_image(p, inv, &hint);
+                        candidates.insert(slot);
+                    }
                 } else {
                     debug_assert!(root >= s.heap.len());
                     *d = hint;
@@ -565,15 +685,23 @@ impl Projection {
                 if d.empty(p) {
                     return Err(());
                 }
-                if before != d.progress(p) {
-                    queue.wake(root);
-                } else if extent != d.extent() {
-                    let credit = remaining.entry(root).or_insert(limit);
-                    if *credit != 0 {
-                        *credit -= 1;
-                        queue.wake(root);
+                if before == d.progress(p) {
+                    if extent == d.extent() {
+                        continue;
                     }
+                    let credit = remaining.entry(root).or_insert(limit);
+                    if *credit == 0 {
+                        continue;
+                    }
+                    *credit -= 1;
                 }
+                if sweep
+                    .as_deref_mut()
+                    .is_some_and(|w| !w.pay(queue.readers.get(&root).map_or(0, Vec::len)))
+                {
+                    return Ok(None);
+                }
+                queue.wake(root);
             }
         }
         let mut best = None;

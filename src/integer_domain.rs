@@ -314,6 +314,12 @@ impl Domain {
             self.high = Some(v);
         }
     }
+    // Drop holes on a temporary hull only. The original window
+    // retains its exact exclusions and still tests every live goal.
+    pub(super) fn retain_bounds(&mut self) {
+        self.excluded.clear();
+    }
+
     pub fn exclude(&mut self, values: &[Word]) {
         self.excluded.extend_from_slice(values);
     }

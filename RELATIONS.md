@@ -2467,6 +2467,29 @@ Ordinary DFS, depth-first answer collection and bounded assignment
 search use this inference after the residue checks below. Range decoding
 skips it to preserve addresses.
 
+### Bounding a sum of products before branching
+
+Suppose eight pairs satisfy `8 ≤ rᵢ ≤ 12`, `10 ≤ wᵢ ≤ 14` and
+`Σ rᵢwᵢ = 960`. Every product lies between 80 and 168. If the first
+four products all equal 80, the remaining four must sum to 640.
+Three products can contribute at most 504, so the fourth must be
+at least 136. That rules out either factor taking its minimum.
+
+When a finite choice is already available, checked first-answer search
+and `--air-witness` can run the [interval worklist](src/affine/products.rs)
+before branching. Sums, products and order tests still read their original
+operands. A change to an affine representative wakes its readers. The
+solver shrinks the chosen window in its own coordinate, preserving its
+exclusions and the order of surviving candidates. All original goals
+still run. Enumeration and `--bits` skip this extra pass.
+
+The pass charges setup, rule visits and reader notifications to
+`--steps`. Its local allowance covers an initial visit per rule plus
+one notification and revisit per reader for each endpoint. At this
+limit search can use the bounds obtained so far. Wide values may leave
+an endpoint unknown. An interval containing the target never suffices
+to establish a solution.
+
 ### Recovering suspended products
 
 ```

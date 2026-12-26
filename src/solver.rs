@@ -2695,7 +2695,7 @@ impl State {
         mut c: Constraints,
         p: &mut Pool,
         (prog, query, report): (&Program, &Query, Option<Id>),
-        (try_cover, complete): (bool, bool),
+        (try_cover, complete, first): (bool, bool, bool),
         cache: Option<&mut Cache>,
         left: &mut usize,
     ) -> Step {
@@ -2902,7 +2902,27 @@ impl State {
                 }
             }
         }
-        if let Some((id, w)) = best {
+        if let Some((id, mut w)) = best {
+            if first
+                && !decoded
+                && !c.equations.is_empty()
+                && (c.may_join || c.first_comparison.is_some())
+            {
+                if let Ok(views) = projection {
+                    let mark = p.mark();
+                    let result = views.narrow(self, p, c, id, &mut w, left);
+                    // Only the chosen wire survives, possibly rebased.
+                    p.rewind_keep(mark, &mut w.base);
+                    match result {
+                        Err(ComparisonError::Exhausted) => {
+                            *left = 0;
+                            return Step::Exhausted;
+                        }
+                        Err(ComparisonError::Impossible) => return Step::Fail,
+                        Ok(()) => {}
+                    }
+                }
+            }
             Step::Enumerate(id, Candidates::Offsets(w.base, w.offsets()), None)
         } else if self.only_unused_definitions() {
             self.delayed.clear();
@@ -3635,7 +3655,7 @@ fn drive(
                         constraints,
                         p,
                         (prog, query, report),
-                        (std::mem::take(&mut try_cover), complete && fresh),
+                        (std::mem::take(&mut try_cover), complete && fresh, propose),
                         decoder.as_mut().map(|(_, cache)| &mut **cache),
                         budget,
                     )
