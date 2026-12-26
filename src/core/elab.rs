@@ -161,7 +161,7 @@ pub(crate) fn callback_fields(
     e.names = Some(names);
     let mut holes = Vec::new();
     for marker in markers {
-        e.holes.insert(
+        e.marker(
             marker,
             Hole {
                 depth: 0,
@@ -334,6 +334,7 @@ struct Elab<'a> {
     written: &'a HashSet<Id>,
     locals: Vec<Id>,
     holes: HashMap<Id, Hole>,
+    external_markers: bool,
     trail: Option<Vec<(Id, Option<Hole>)>>,
     pending: Vec<Deferred>,
     solved: usize,
@@ -352,6 +353,7 @@ impl<'a> Elab<'a> {
             slots: &[],
             locals: locals.to_vec(),
             holes: HashMap::new(),
+            external_markers: false,
             trail: None,
             pending: Vec::new(),
             solved: 0,
@@ -516,6 +518,13 @@ pub fn inspect(
 }
 
 impl Elab<'_> {
+    // A fresh inference hole is always a Symbol. A caller supplying
+    // marker IDs for substitution can also name other syntax.
+    fn marker(&mut self, id: Id, hole: Hole) {
+        self.external_markers = true;
+        self.holes.insert(id, hole);
+    }
+
     fn demand(
         &mut self,
         t: Id,
@@ -673,24 +682,26 @@ impl Elab<'_> {
                     break self.restrict(m, t, under, map)?;
                 }
             }
-            if let Some(h) = self.holes.get(&t).copied() {
-                if let Some(v) = h.solution {
-                    if map.params.is_empty() {
-                        break self.copy(v, h.depth, map.to + under, map.avoid, map.finish)?;
+            if self.external_markers || matches!(self.k.node(t), Symbol(_)) {
+                if let Some(h) = self.holes.get(&t).copied() {
+                    if let Some(v) = h.solution {
+                        if map.params.is_empty() {
+                            break self.copy(v, h.depth, map.to + under, map.avoid, map.finish)?;
+                        }
+                        t = self.copy(v, h.depth, map.from + under, map.avoid, false)?;
+                        continue;
                     }
-                    t = self.copy(v, h.depth, map.from + under, map.avoid, false)?;
-                    continue;
+                    if map.finish {
+                        return Err(format!(
+                            "cannot infer implicit {}. Supply it in braces",
+                            self.k.render(t, 2)
+                        ));
+                    }
+                    if h.depth > map.to {
+                        return Err(YOUNGER_HOLE.to_string());
+                    }
+                    break t;
                 }
-                if map.finish {
-                    return Err(format!(
-                        "cannot infer implicit {}. Supply it in braces",
-                        self.k.render(t, 2)
-                    ));
-                }
-                if h.depth > map.to {
-                    return Err(YOUNGER_HOLE.to_string());
-                }
-                break t;
             }
             if let Some((mut layer, body)) = Layer::open(self.k, t) {
                 if let Layer::Product(_, a, _) = &mut layer {
@@ -1863,7 +1874,7 @@ fn instantiate_at(
     let written = HashSet::new();
     let mut e = Elab::new(k, &written, &[], None);
     for &(marker, value) in values {
-        e.holes.insert(
+        e.marker(
             marker,
             Hole {
                 depth,
@@ -1887,7 +1898,7 @@ pub fn instantiate(
     let written = HashSet::new();
     let d = locals.len();
     let mut e = Elab::new(k, &written, locals, None);
-    e.holes.insert(
+    e.marker(
         marker,
         Hole {
             depth: d,
@@ -1970,7 +1981,7 @@ pub fn generalize(
         if let Some(expansion) = &mut e.expansion {
             expansion.solved.clear();
         }
-        e.holes.insert(
+        e.marker(
             m,
             Hole {
                 depth: d + 1,
@@ -2022,6 +2033,19 @@ pub fn match_block(
     } else {
         Err("context mismatch".into())
     }
+}
+
+#[test]
+fn supplied_markers_match_by_address() -> Result<(), String> {
+    // Only the designated occurrence is a substitution marker, even
+    // when its syntax is not a fresh inference symbol.
+    let mut k = Kernel::new(100);
+    let marker = k.push(Var(0));
+    let other = k.push(Var(0));
+    let domain = k.push(With(marker, other));
+    let result = instantiate_at(&mut k, domain, &[(marker, NAT)], 1)?;
+    assert!(matches!(k.node(result), With(NAT, x) if x == other));
+    Ok(())
 }
 
 #[test]
