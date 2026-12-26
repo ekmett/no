@@ -1410,8 +1410,14 @@ inputs up to `L`. It tries distinct local names when rebuilding the
 tree and fills the inactive positions. Counts alone cannot tell two
 inputs of one type from inputs of different types. The [assignment
 check](LFExactDispatch.lean) must accept the original positions and
-linear addresses. If the proposal fails, exact cover uses the remaining
-budget. The pass can spend at most one eighth of the standard allowance.
+linear addresses.
+
+If the root lacks an entry for `L`, the pass uses the work reserved
+for reconstruction to [check the linear inputs](LFExactHall.lean).
+It counts the most linear addresses each site can cover in a single
+choice. If these maxima sum to less than `L`, the chart has no solution.
+Otherwise a failed proposal leaves the remaining budget for exact
+cover. The pass can spend at most one eighth of the standard allowance.
 Explicit graphs and records bypass search.
 
 A plan alone no longer implies a solution. A completed negative

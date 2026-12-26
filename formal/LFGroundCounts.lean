@@ -114,7 +114,7 @@ private def unused (sites : Nat) (seen : HashSet Nat) (port : List (List Nat)) (
 -- A fresh local can replace the chosen head only when it requests
 -- the very same children in the same order. Otherwise fall back.
 private def reconstruct (ports : Array (List (List Nat))) (table : Array Costs)
-    (limit : Nat) : Option (List Nat) := do
+    (limit : Nat) (root : Option Recipe) : Option (List Nat) := do
   let mut needed := (Array.replicate ports.size none).setIfInBounds 0 (some limit)
   let mut seen : HashSet Nat := ∅
   let mut digits := #[0]
@@ -122,7 +122,7 @@ private def reconstruct (ports : Array (List (List Nat))) (table : Array Costs)
     let some k := ← needed[i]? | do
       digits := digits.push 0
       continue
-    let recipe ← (← table[i]?)[k]?
+    let recipe ← if i == 0 then root else table[i]?.bind (·[k]?)
     let port ← ports[i]?
     let (kids,head) := splitRow ports.size (← port[recipe.choice]?)
     if head.isSome then
@@ -135,9 +135,24 @@ private def reconstruct (ports : Array (List (List Nat))) (table : Array Costs)
       needed := needed.setIfInBounds child (some quota)
   return digits.toList
 
-private def propose (n work : Nat) (ps : Ports) : Work (Option (List Nat)) := do
+private structure Proposal where
+  guess : Option (List Nat)
+  checkFrom : Option Nat := none
+
+-- In the open layout the first port requests the root. All remaining
+-- ports name sites, followed in the address space by the linear inputs.
+-- A missing root recipe only requests a check on this suffix. The
+-- actual certificate must use the original ports, including OFF.
+def localShortage (n : Nat) (ps : Ports) (start : Option Nat) : Bool :=
+  start.any fun i =>
+    ExactCover.obstructed n ps (HashSet.ofList (List.range' i (n-i)))
+
+private def propose (n work : Nat) (ps : Ports) : Work Proposal := do
   -- Reserve the site arrays, both linear traversals and the scan of
-  -- alternatives for unused locals. Combinations are paid separately.
+  -- alternatives for unused locals. If there is no root recipe, the
+  -- latter scan pays for Hall instead. One traversal of the ports
+  -- plus construction and traversal of both ranges costs at most
+  -- work + 4*n. Combinations are paid separately.
   spend (8*work + 4*n)
   let ports := ps.tail.toArray
   let limit := n - ports.size
@@ -146,20 +161,26 @@ private def propose (n work : Nat) (ps : Ports) : Work (Option (List Nat)) := do
     let i := ports.size-1-k
     let best ← costs table limit (ports[i]?.getD [])
     table := table.setIfInBounds i best
-  let result := reconstruct ports table limit
+  let root := table[0]?.bind (·[limit]?)
+  if !table.isEmpty && root.isNone then return ⟨none,some ports.size⟩
+  let result := reconstruct ports table limit root
   if result.isSome then spend (6*work + 4*n)
-  return result
+  return { guess := result }
 
 -- Keep the structural limit independent of the caller's remaining
 -- fuel. Running out of caller fuel leaves zero for exact cover. A
 -- structural cutoff leaves the remainder outside that reservation.
-def attempt (n : Nat) (ps : Ports) (fuel : Nat) : Option (List Nat) × Nat :=
+private def inspect (n : Nat) (ps : Ports) (fuel : Nat) : Proposal × Nat :=
   let work := ExactCover.Dispatch.scan ps
   let quota := min (allowance/8) (64*work + 8*n)
   let budget := min quota fuel
   match (propose n work ps).run budget with
-  | none => (none,fuel-budget)
+  | none => ({ guess := none },fuel-budget)
   | some (result,left) => (result,fuel-budget + min left budget)
+
+def attempt (n : Nat) (ps : Ports) (fuel : Nat) : Option (List Nat) × Nat :=
+  let (p,left) := inspect n ps fuel
+  (p.guess,left)
 
 def accepts (n : Nat) (ps : Ports) (js : List Nat) : Bool :=
   ExactCover.inside n ps && (ExactCover.Dispatch.assign n ps js).isSome
@@ -167,8 +188,9 @@ def accepts (n : Nat) (ps : Ports) (js : List Nat) : Bool :=
 def solve (n : Nat) (layout : Select.Layout) (fuel : Nat) : ExactCover.Result :=
   match layout with
   | [ps] =>
-    let (candidate,left) := attempt n ps fuel
-    match candidate with
+    let (candidate,left) := inspect n ps fuel
+    if localShortage n ps candidate.checkFrom then .absent
+    else match candidate.guess with
     | some js =>
       if accepts n ps js then .found ⟨0,js⟩ else ExactCover.Dispatch.solve n layout left
     | none => ExactCover.Dispatch.solve n layout left
@@ -176,7 +198,7 @@ def solve (n : Nat) (layout : Select.Layout) (fuel : Nat) : ExactCover.Result :=
 
 theorem remaining (n : Nat) (ps : Ports) (fuel : Nat) :
     (attempt n ps fuel).2 ≤ fuel := by
-  unfold attempt
+  unfold attempt inspect
   dsimp only
   split <;> dsimp only <;> omega
 
@@ -186,7 +208,7 @@ theorem remaining (n : Nat) (ps : Ports) (fuel : Nat) :
 theorem attempt_more {n fuel left : Nat} {ps : Ports} {js : Option (List Nat)}
     (old : attempt n ps fuel = (js,left)) (done : js.isSome ∨ 0 < left) (extra : Nat) :
     attempt n ps (fuel+extra) = (js,left+extra) := by
-  unfold attempt at *
+  unfold attempt inspect at *
   dsimp only at old ⊢
   generalize ExactCover.Dispatch.scan ps = w at *
   generalize min (allowance/8) (64*w + 8*n) = lim at *
@@ -194,7 +216,7 @@ theorem attempt_more {n fuel left : Nat} {ps : Ports} {js : Option (List Nat)}
   | none =>
     rw [h] at old
     cases old
-    have pos : 0 < fuel - min lim fuel := done.resolve_left (by decide)
+    have pos : 0 < fuel - min lim fuel := done.resolve_left (by simp)
     rw [show min lim (fuel+extra) = min lim fuel by omega,h]
     dsimp only
     congr 1
@@ -216,6 +238,21 @@ theorem attempt_more {n fuel left : Nat} {ps : Ports} {js : Option (List Nat)}
   let ps : Ports := [[[0]],[[0],[1,4]],[[1],[2,4],[3,5],[2,5]],[[2],[]],[[3],[]]]
   let (some js,_) := attempt 6 ps allowance | return false
   return js == [0,1,3,1,0] && accepts 6 ps js && !accepts 6 ps [0,1,1,1,0]
+
+-- A live head can spend the last resource. With one more
+-- local, each address is still reachable but two compete at a single
+-- site. The full-range bound misses this. Use the actual count-pass
+-- cost to check both sides of the fuel boundary.
+#guard Id.run do
+  let ok : Ports := [[[0]],[[0],[1,2,4]],[[1],[]],[[2],[3]]]
+  let .found _ := solve 5 [ok] allowance | return false
+  let short : Ports := [[[0]],[[0],[1,2,4],[1,2,5]],[[1],[]],[[2],[3]]]
+  let (none,left) := attempt 6 short allowance | return false
+  let paid := allowance-left
+  let .absent := solve 6 [short] paid | return false
+  let .exhausted := solve 6 [short] (paid-1) | return false
+  return !localShortage 5 ok (some 3) && !ExactCover.overfull 6 short &&
+    localShortage 6 short (some 3)
 
 #print axioms solve
 #print axioms remaining

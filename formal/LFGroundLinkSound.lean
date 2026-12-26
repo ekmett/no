@@ -20,10 +20,35 @@ private theorem checked {n : Nat} {ps : ExactCover.Ports} {js : List Nat}
 
 variable {n fuel : Nat} {l : Select.Layout} {p : Select.Pick}
 
+theorem localShortage_sound {ps : ExactCover.Ports} {start : Option Nat}
+    (blocked : localShortage n ps start) : ¬ ∃ p, Select.Valid n [ps] p := by
+  obtain _|i := start
+  · contradiction
+  have test : ExactCover.obstructed n ps (Std.HashSet.ofList (List.range' i (n-i))) := blocked
+  rintro ⟨⟨j,js⟩,ports,rs,atPort,selected,used⟩
+  cases j <;> simp at atPort
+  subst ports
+  exact ExactCover.obstructed_sound test ⟨js,rs,selected,used⟩
+
+-- No viable table loses fuel or changes its choice. This holds even
+-- for a caller too low on fuel to finish the count pass.
+theorem solve_viable {ps : ExactCover.Ports} (possible : ∃ p, Select.Valid n [ps] p) :
+    solve n [ps] fuel =
+      let (guess,left) := attempt n ps fuel
+      match guess with
+      | some js =>
+        if accepts n ps js then .found ⟨0,js⟩ else ExactCover.Dispatch.solve n [ps] left
+      | none => ExactCover.Dispatch.solve n [ps] left := by
+  simp only [solve,attempt]
+  rw [if_neg (fun h => localShortage_sound h possible)]
+  split <;> simp_all only
+
 theorem sound (hit : solve n l fuel = .found p) : Select.Valid n l p := by
   unfold solve at hit
   split at hit
   · dsimp only at hit
+    split at hit
+    · contradiction
     split at hit
     · split at hit
       · cases hit
@@ -38,12 +63,16 @@ theorem absent (hit : solve n l fuel = .absent) :
   split at hit
   · dsimp only at hit
     split at hit
+    · exact localShortage_sound (by assumption)
+    split at hit
     · split at hit
       · contradiction
       · exact ExactCover.Dispatch.absent hit
     · exact ExactCover.Dispatch.absent hit
   · exact ExactCover.Dispatch.absent hit
 
+#print axioms localShortage_sound
+#print axioms solve_viable
 #print axioms sound
 #print axioms absent
 end Counts
