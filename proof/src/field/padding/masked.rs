@@ -10,6 +10,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod frame;
+mod retained;
 mod terminal;
 
 fn horner(f: &Field, coefficients: &[Element], x: Element) -> Element {
@@ -60,8 +61,26 @@ fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(
     let frame = frame::Frame::new(&plan, reserved, &message, &mut coins)?;
     let integer = frame.pin();
     let f = &Field::select(&integer)?;
-    let reserve = frame.reserve(f);
     let rows = tape.rows(Layout::Residual, f, &inputs)?;
+    let matrix = frame.matrix();
+    paired(f, integer, rows, &matrix, |n, point| {
+        let (bias, request) = frame::requests(&tape, f, reserved, n, point)?;
+        let reply = matrix.reply(f, &request);
+        Ok((bias, request, reply))
+    })
+}
+
+type Answers = ([Element; 5], Vec<[Element; 3]>, [Element; 3]);
+
+fn paired(
+    f: &Field,
+    integer: [u8; 32],
+    rows: impl Iterator<Item = [Element; 5]>,
+    matrix: &frame::Matrix<'_>,
+    requests: impl FnOnce(usize, Element) -> Result<Answers, String>,
+) -> Result<(), String> {
+    let reserved = matrix.h;
+    let reserve = matrix.reserve(f);
     let padding = reserve.iter().map(|&[x, y, z]| [x, y, z, ZERO, ZERO]);
     let (mut trace, live) = f.trace_table(rows.chain(padding), 0)?;
     let active = live - reserved;
@@ -98,8 +117,7 @@ fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(
 
     // The verifier computes both public selectors and the affine
     // offsets without reading any private input. Only three sums cross.
-    let (mut openings, request) = frame::requests(&tape, f, reserved, n, point)?;
-    let reply = frame.reply(f, &request);
+    let (mut openings, request, reply) = requests(n, point)?;
     for (x, answer) in openings.iter_mut().zip(reply) {
         *x = f.add(*x, answer);
     }
@@ -108,7 +126,7 @@ fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(
         horner(f, col, point)
     });
     assert_eq!(openings, expected);
-    terminal::audit(f, integer, table, point, &frame.body, &request, reply)?;
+    terminal::audit(f, integer, table, point, matrix.body, &request, reply)?;
 
     // Reuse the honest prover's Q + sum of fifteen terms. Reweight Q
     // by adding (c-1)Q, the identity in MaskedMix.payload.
@@ -189,6 +207,11 @@ fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(
     Ok(())
 }
 
+// no --air 256 tests/fixtures/triangle-locals.no
+const TRIANGLE: &str =
+    "NO-NAT-1 256\nv\nv\nk 25\nk 1\nk 24\nle 3 0\nle 0 4\nle 3 1\nle 1 4\nlt 0 1\n\
+        v\nmul 2 2 5\nv\nmul 0 0 6\nv\nmul 1 1 7\nv\nadd 6 7 8\neq 8 5\n";
+
 #[test]
 fn masked_tape_and_mixed_pairs() -> Result<(), String> {
     // Omitted scale and addition, nonlinear cut, shared wire and both
@@ -207,11 +230,11 @@ fn masked_tape_and_mixed_pairs() -> Result<(), String> {
     let message = graph.record(&compact)?.message_bytes(&nonce);
     let frame = frame::Frame::new(&graph, 2, &message, &mut std::io::repeat(13))?;
     let (n, point) = (8, f.encode(2));
-    let mut reserve = frame.reserve(f);
+    let mut reserve = frame.matrix().reserve(f);
     let reply = issuer.reply_with_reserve(n, point, &reserve)?;
     let (bias, request) = frame::requests(&Tape::compile(&graph)?, f, 2, n, point)?;
     assert_eq!(bias, reply.bias);
-    assert_eq!(frame.reply(f, &request), reply.values);
+    assert_eq!(frame.matrix().reply(f, &request), reply.values);
     assert!(issuer.reply(n, point).is_err());
     reserve[0][0] = f.add(reserve[0][0], f.one);
     let changed = issuer.reply_with_reserve(n, point, &reserve)?;
@@ -227,13 +250,7 @@ fn masked_tape_and_mixed_pairs() -> Result<(), String> {
     // A different pin and a coset wider than 512 opposite pairs.
     audit(plan, record, [74; 32], 254)?;
     // The demo triangle with room for 512 opposite pairs plus the outside point.
-    audit(
-        "NO-NAT-1 256\nv\nv\nk 25\nk 1\nk 24\nle 3 0\nle 0 4\nle 3 1\nle 1 4\nlt 0 1\n\
-        v\nmul 2 2 5\nv\nmul 0 0 6\nv\nmul 1 1 7\nv\nadd 6 7 8\neq 8 5\n",
-        "$values 7 24 625 49 576 625",
-        [55; 32],
-        1025,
-    )?;
+    audit(TRIANGLE, "$values 7 24 625 49 576 625", [55; 32], 1025)?;
     // No residual active rows. All three replies come from the reserve.
     audit("NO-NAT-1 16\nk 1\nv\nadd 0 0 1\n", "$values 2", [81; 32], 3)
 }

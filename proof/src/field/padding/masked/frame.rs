@@ -10,7 +10,7 @@ pub(super) struct Frame {
     span: usize,
 }
 
-fn span(plan: &Plan, h: usize) -> usize {
+pub(super) fn span(plan: &Plan, h: usize) -> usize {
     plan.wires.len().max(h).next_power_of_two()
 }
 
@@ -62,6 +62,24 @@ impl Frame {
         *hash.finalize().as_bytes()
     }
 
+    pub(super) fn matrix(&self) -> Matrix<'_> {
+        Matrix {
+            body: &self.body,
+            h: self.h,
+            span: self.span,
+        }
+    }
+}
+
+// Rectangular view used *after* field selection. Its zero padding need
+// not be present in the physical bytes used to select the field.
+pub(super) struct Matrix<'a> {
+    pub(super) body: &'a [u8],
+    pub(super) h: usize,
+    pub(super) span: usize,
+}
+
+impl Matrix<'_> {
     pub(super) fn reserve(&self, f: &Field) -> Vec<[Element; 3]> {
         (0..self.h)
             .map(|i| {
@@ -128,7 +146,7 @@ fn framed_positions_and_pin() -> Result<(), String> {
     assert_eq!(frame.body.len(), 512 * 4);
     let pin = frame.pin();
     let f = &Field::select(&pin)?;
-    let reserve = frame.reserve(f);
+    let reserve = frame.matrix().reserve(f);
     for (i, pair) in frame.body.chunks_exact(128).enumerate() {
         let mut even = [0u8; 64];
         if i < 3 {
