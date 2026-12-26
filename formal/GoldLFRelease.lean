@@ -167,6 +167,20 @@ theorem issue_direct {snap : EventText.ModuleSnapshot.Snapshot}
   obtain ⟨dag,raw,_,_,accepted⟩ := GoldModulesWriter.project_direct target label projected
   exact ⟨t,target,label,dag,raw,accepted⟩
 
+theorem issue_mixed {snap : EventText.ModuleSnapshot.Snapshot}
+    (built : compile (.modules snap) = some (.mixed,text))
+    (hit : issue hash mode (.modules snap) graph tape = some proof) :
+    ∃ t : ModuleApplications.Target snap, ModuleApplications.target snap = some t ∧
+      GoldModules.classify t = .mixed ∧
+      ∃ dag, Original graph dag ∧ EventText.ClosedDispatch.check (.inr t.src) dag = true := by
+  obtain ⟨t,target,same⟩ := Option.map_eq_some_iff.mp built
+  have label := (Prod.mk.inj same).1
+  obtain ⟨_,_,_,_,_,_,_,projected,_⟩ := issue_origin hit
+  obtain ⟨dag,raw,_,_,accepted⟩ := GoldModulesWriter.project_mixed target label projected
+  exact ⟨t,target,label,dag,raw,accepted⟩
+
+#print axioms issue_mixed
+
 theorem verified (law : NativeJoint.Xof hash)
     (hit : issue hash mode s graph tape = some proof) : read s mode hash proof = true := by
   obtain ⟨_,_,_,r,_,_,built,_,selected,_,_,_,sent⟩ := issue_origin hit

@@ -277,6 +277,7 @@ private def spineClaim : GoldModules.Claim → String
   | .classes => "proof of inhabitation from checked class instances with coherent dispatch"
   | .grouped => "proof of inhabitation from checked class instances with ordered dictionary dispatch"
   | .refined => "proof of an LF function satisfying the checked input/output constraint"
+  | .mixed => "proof that one linear LF function satisfies every listed observation"
 
 private def checkSpine (profile source proof : String) : IO UInt32 :=
   verifyGold profile proof fun mode => do

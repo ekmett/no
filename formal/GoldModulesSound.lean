@@ -5,6 +5,7 @@ import ModuleClassValidity
 import ModuleGroupedEvidence
 import ModuleClassContextSound
 import FoundationSamplesSound
+import MixedPayload
 
 /- The source determines the kind of claim before proof input begins.
    Definitions and classes justify all their declarations. A class
@@ -251,11 +252,35 @@ theorem RefinedAdmissible.action {src : ModuleSource.Source} {q : Request src}
     ModuleClassAssembly.provided q.assembled p (List.mem_of_getElem? provider),
     source.imports ▸ direct⟩
 
+-- Ordered refinements keep the original predicate and the complete
+-- table of checked, typed dispatches. No path or graph is consulted
+-- to construct this public context.
+structure MixedAdmissible (snap : Snapshot) (src : ModuleSource.Source)
+    (q : MixedSource.Request src) (c : ModuleClassDeclarations.Grouped.Certificate q.assembly)
+    (inv : MixedTransitions.Inventory q c) : Prop where
+  resolved : ModuleSnapshot.resolve snap = some src
+  ordered : ModuleSnapshot.Resolved snap src
+  selected : ModuleApplications.usesClasses src = true
+  marked : ModuleApplications.usesRefinement src = true
+  ordinary : ModuleAssembly.assemble src = none
+  route : ModuleApplications.ClassRoute snap src
+  parsed : MixedSource.select src = some (.inr q)
+  prepared : ModuleClassDeclarations.Grouped.prepare q.assembly = some c
+  inventoried : MixedTransitions.prepare q c = some inv
+  heads : MixedHead.Prepared inv.table
+
+theorem mixed_admissible {src : ModuleSource.Source}
+    (resolved : ModuleSnapshot.resolve snap = some src) (r : ModuleApplications.MixedProgram snap src) :
+    MixedAdmissible snap src r.request r.certificate r.inventory :=
+  ⟨resolved,ModuleSnapshot.resolved resolved,r.selected,r.marked,r.ordinary,r.route,
+    r.parsed,r.prepared,r.inventoried,r.heads⟩
+
 def Admitted (t : Target snap) : Prop :=
   match t.front with
   | .ordinary o => Admissible snap t.src o.assembly
   | .classes c => ClassAdmissible snap t.src c.assembly c.certificate
   | .grouped g => GroupedAdmissible snap t.src g.assembly g.certificate
+  | .mixed r => MixedAdmissible snap t.src r.request r.certificate r.inventory
   | .refined r => RefinedAdmissible snap t.src r.request r.certificate r.inventory
 
 theorem admissible (t : Target snap) : Admitted t := by
@@ -264,6 +289,7 @@ theorem admissible (t : Target snap) : Admitted t := by
   | ordinary o => exact ordinary_admissible t.resolved o
   | classes c => exact class_admissible t.resolved c
   | grouped g => exact grouped_admissible t.resolved g
+  | mixed r => exact mixed_admissible t.resolved r
   | refined r => exact refined_admissible t.resolved r
 
 -- Replay the bounded public reader on the canonical plan. These source
@@ -290,7 +316,8 @@ theorem verified {hash fuel proof} (pass : verify hash fuel mode snap proof = tr
 def Supported (snap : Snapshot) : Prop :=
   (∃ src a, Admissible snap src a) ∨ (∃ src a c, ClassAdmissible snap src a c) ∨
   (∃ src a c, GroupedAdmissible snap src a c) ∨
-  (∃ src q c inv, RefinedAdmissible snap src q c inv)
+  (∃ src q c inv, RefinedAdmissible snap src q c inv) ∨
+  ∃ src q c inv, MixedAdmissible snap src q c inv
 
 theorem unsupported (no : ¬Supported snap) (hash : Suite) (fuel : Nat) (mode : Mode) :
     (prepare hash fuel mode snap).toOption = none ∧
@@ -305,7 +332,8 @@ theorem unsupported (no : ¬Supported snap) (hash : Suite) (fuel : Nat) (mode : 
       | ordinary o => exact .inl ⟨_,_,ordinary_admissible t.resolved o⟩
       | classes c => exact .inr (.inl ⟨_,_,_,class_admissible t.resolved c⟩)
       | grouped g => exact .inr (.inr (.inl ⟨_,_,_,grouped_admissible t.resolved g⟩))
-      | refined r => exact .inr (.inr (.inr ⟨_,_,_,_,refined_admissible t.resolved r⟩))
+      | refined r => exact .inr (.inr (.inr (.inl ⟨_,_,_,_,refined_admissible t.resolved r⟩)))
+      | mixed r => exact .inr (.inr (.inr (.inr ⟨_,_,_,_,mixed_admissible t.resolved r⟩)))
   exact ⟨by simp [prepare,plan,ModuleApplications.planText,absent,Except.toOption],fun _ => invalid absent⟩
 
 -- A failed definition cannot be treated as an assumption by selecting
@@ -325,7 +353,7 @@ theorem invalid_definitions {src a} (resolved : ModuleSnapshot.resolve snap = so
       obtain ⟨_,_,_,_,_,_,required⟩ := ordinary_admissible t.resolved o
       exact False.elim (bad (required nonempty))
     | classes c | grouped c => rw [c.ordinary] at assembled; contradiction
-    | refined r => rw [r.ordinary] at assembled; contradiction
+    | refined r | mixed r => rw [r.ordinary] at assembled; contradiction
 
 -- The ordinary claims are distinguished by the definition list.
 -- The derived branch needs no validity assumption for opaque objects.
@@ -337,7 +365,7 @@ def Evidence (a : ModuleAssembly.Assembly) : Claim → Prop
       ∃ e, Index.verify Γ ty e ∧ Usage.run (e.flow (Index.signature Γ)) [] = some [] ∧
         (∀ v R ρ δ μ, IndexPositive.Meaning a.header v R ρ ty δ μ) ∧
         IndexPositive.blocked a.header ty = false
-  | .classes | .grouped | .refined => False
+  | .classes | .grouped | .refined | .mixed => False
 
 -- At least one visible call dispatches on a visible carrier. Other
 -- carriers may be forced by that call's declared argument types.
@@ -507,9 +535,45 @@ theorem RefinedEvidence.bare {src : ModuleSource.Source} {q : Request src}
     obtain ⟨j,rfl⟩ := List.length_eq_one_iff.mp (one rfl)
     exact ⟨j,path,allowed _ List.mem_cons_self,typed,raw⟩
 
+-- The same function must inhabit every presentation of this package.
+-- Keep its ordered providers and the transitions on all observations.
+structure MixedEvidence {src : ModuleSource.Source} (q : MixedSource.Request src)
+    (c : ModuleClassDeclarations.Grouped.Certificate q.assembly)
+    (inv : MixedTransitions.Inventory q c) (e : Index.Proof) (f : Explicit.Raw) : Prop where
+  caller : ModuleGroupedEvidence.Evidence q.assembly c e
+  path : MixedPath.Valid inv e f
+  typed : ∀ i : q.points.Intro, MixedClosed.Typed q i f
+
+theorem mixed_evidence {src : ModuleSource.Source} (r : ModuleApplications.MixedProgram snap src)
+    {frame : String} {words xs : List Nat}
+    (ready : Record.prepare (r.program.plan frame) words = some xs)
+    (checked : Record.check (r.program.plan frame) words = true) :
+    MixedEvidence r.request r.certificate r.inventory (r.program.evidence (Record.values xs))
+      (r.typed.rawF (Record.values xs)) := by
+  have path := r.typed.replay ready checked
+  exact ⟨ModuleGroupedEvidence.evidence r.typed.toProgram ready checked,path,r.heads.typing path⟩
+
+-- A reference in the recovered caller reaches a registered action.
+-- Check every demand position against its original source provider.
+theorem MixedEvidence.dispatch {src : ModuleSource.Source} {q : MixedSource.Request src}
+    {c : ModuleClassDeclarations.Grouped.Certificate q.assembly}
+    {inv : MixedTransitions.Inventory q c} {e f} (ok : MixedEvidence q c inv e f) :
+    ∃ n t row k ds, ModuleGroupedPlan.Occurs 0 e n t ∧ ModuleGroupedPlan.Call q.assembly c n row k ds t ∧
+      Nonempty (Classes.RegisteredEntry q.assembly.bundle.header c.declarations (row.slot,row.body)) ∧
+      ds.length = row.keys.length ∧ ∀ i cls : Nat, row.keys[i]? = some cls →
+        ∃ slot, ds[i]? = some (n+slot) ∧ c.Supplied (q.draft.claim.lower src) cls k slot := by
+  obtain ⟨n,t,row,k,ds,occ,hit⟩ := ok.caller.dispatch
+  obtain ⟨_,_,typed,size,each⟩ := hit.source q.assembled
+  exact ⟨n,t,row,k,ds,occ,hit,typed,size,each⟩
+
+#print axioms MixedEvidence.dispatch
+#print axioms mixed_admissible
+#print axioms mixed_evidence
+
 def Holds (snap : Snapshot) : Claim → Prop
   | .classes => ∃ src a c e contextual, ClassAdmissible snap src a c ∧ ClassEvidence a c e contextual
   | .grouped => ∃ src a c e, GroupedAdmissible snap src a c ∧ ModuleGroupedEvidence.Evidence a c e
+  | .mixed => ∃ src q c inv e f, MixedAdmissible snap src q c inv ∧ MixedEvidence q c inv e f
   | .refined => ∃ src q c inv e f, RefinedAdmissible snap src q c inv ∧ RefinedEvidence q c inv e f
   | claim => ∃ src a, Admissible snap src a ∧ Evidence a claim
 
@@ -544,6 +608,11 @@ theorem Established.claim (ok : Established snap) (built : target snap = some t)
     rw [front] at ready checked
     exact ⟨_,_,_,_,grouped_admissible t.resolved g,
       ModuleGroupedEvidence.evidence (frame := ModuleFrame.frame snap) g.typed ready checked⟩
+  | mixed =>
+    obtain ⟨r,front⟩ := (classify_mixed t).mp label
+    rw [front] at ready checked
+    exact ⟨_,_,_,_,_,_,mixed_admissible t.resolved r,
+      mixed_evidence (frame := ModuleFrame.frame snap) r ready checked⟩
   | refined =>
     obtain ⟨r,front⟩ := (classify_refined t).mp label
     rw [front] at ready checked

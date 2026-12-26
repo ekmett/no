@@ -1403,6 +1403,16 @@ reader requests proof bytes.
   [mixed LF judgments](formal/README.md#typing-the-complete-refinement-package)
   for the goal and the complete package, both with empty final usage.
   The predicate specifies no output for unlisted inputs.
+* **One linear function satisfying every observation.** For an
+  [ordered class refinement](formal/MixedSource.lean), the input and
+  output types can differ. [MixedEvidence](formal/GoldModulesSound.lean)
+  gives one typed caller and a shared nonempty sequence of authorized
+  specializations. Each observation retains its own constructor slots.
+  [Prepared.typing](formal/MixedPayload.lean) derives the LF judgments
+  for the goal and package with empty final usage, including the
+  reductions needed for each equality. [Projection.mixed](formal/GoldModulesProducer.lean)
+  recovers the actual submitted payload. [issue_mixed](formal/GoldLFRelease.lean)
+  implies acceptance by the direct checker for a supplied graph.
 
 [GoldLFAdmission.claim_sound](formal/GoldLFAdmissionSound.lean)
 gives the [raw observer bound](#raw-byte-observers) on accepting any
@@ -1423,15 +1433,18 @@ arithmetic admission and successful sampling.
 [Projection.classes](formal/GoldModulesProducer.lean) and
 [Projection.grouped](formal/GoldModulesProducer.lean) identify the
 term recovered from the assignment with the checked caller in the
-supplied graph. For a refinement, [Projection.introduction](formal/GoldModulesProducer.lean)
+supplied graph. For a single-class endomorphism,
+[Projection.introduction](formal/GoldModulesProducer.lean)
 ties the assignment for this snapshot to the graph's exact function
 and package, including the choice of introduction at each proof leaf.
 It preserves the distinction between a bare method or helper and a
 lambda. The public verdict leaves those choices open.
 
 [refined_route](formal/GoldLFAdmissionSound.lean) shows that a
-successfully compiled class refinement keeps the original plan in
-both modes. These plans already meet the padded limits with cap zero.
+successfully compiled single-class endomorphism refinement keeps the
+original plan in both modes. These plans already meet the padded
+limits with cap zero. Ordered refinements go through the ordinary
+arithmetic admission checks.
 
 For `plain`, the [ordinary application](formal/GoldSpineProducer.lean) and
 [module](formal/GoldModulesProducer.lean) `plain_rate` bounds still

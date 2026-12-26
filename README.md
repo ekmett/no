@@ -53,6 +53,10 @@ twice x = step (step x)
 No infers the state type `A` and supplies the same `action` instance to
 both calls of `step`.
 
+In [Reversing a winch](examples/winch.lno), one class reverses the
+command and another reports the hook’s motion. Testing all three
+settings catches a wiring error that a test in neutral would miss.
+
 Check the proofs for two choices of observable behavior.
 
 ```sh

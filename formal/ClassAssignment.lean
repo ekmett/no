@@ -18,7 +18,7 @@ theorem supported (t : Target snap) :
     (words t).isSome ↔ (∃ c, t.front = .classes c) ∨ (∃ g, t.front = .grouped g) := by
   unfold words
   cases t.front with
-  | ordinary | refined => simp
+  | ordinary | refined | mixed => simp
   | classes c => simp [(ModuleClassPlan.chooses c.built).total]
   | grouped g => simp [(ModuleGroupedPlan.chooses g.built).total]
 

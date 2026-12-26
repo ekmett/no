@@ -249,6 +249,38 @@ theorem grouped_direct {a : ModuleApplications.GroupedProgram snap t.src}
   rw [front] at opened
   exact a.direct opened
 
+-- Both the indexed program and its raw LF payload are recovered
+-- from the original opening, even under an expanded Church package.
+open EventText in
+theorem mixed {m : ModuleApplications.MixedProgram snap t.src} (front : t.front = .mixed m) :
+    ClosedDispatch.check (.inr t.src) dag = true ∧
+    ∃ (r : MixedClosed.Reading m.request m.certificate dag) (xs : List Nat),
+      MixedClosed.read m.request m.certificate dag = some r ∧ MixedClosed.TypedGraph r ∧
+      t.readGraph dag = some r.package.graph ∧
+      Record.prepare t.program.tape words = some xs ∧
+      Record.prepare t.tape words = some (xs ++ [ModuleApplications.size snap,1]) ∧
+      m.program.evidence (Record.values xs) = r.view.checked.caller.term ∧
+      m.typed.rawF (Record.values xs) = r.package.body ∧
+      MixedEvidence m.request m.certificate m.inventory r.view.checked.caller.term r.package.body := by
+  obtain ⟨g,xs,opened,ready,pass,tagged,_,annotated,_⟩ := p.original
+  have raw := opened
+  unfold Target.readGraph at raw
+  rw [front] at raw
+  obtain ⟨r,read,rfl⟩ := m.readGraph_iff.mp raw
+  unfold Target.program at annotated
+  rw [front] at annotated
+  have exact := exactTerm (frame := ModuleFrame.frame snap) (q := m.program)
+    r.view.profile r.view.checked.read annotated
+  have body : m.typed.rawF (Record.values xs) = r.package.body :=
+    (congrArg (ModuleClassPath.erase 0) exact).trans r.same.symm
+  refine ⟨m.direct raw,r,xs,read,r.original,opened,ready,tagged,exact,body,?_⟩
+  rw [← exact,← body]
+  unfold Target.program at ready pass
+  rw [front] at ready pass
+  exact mixed_evidence (frame := ModuleFrame.frame snap) m ready pass
+
+#print axioms mixed
+
 -- The payload of the original refinement package is the erasure of
 -- the checked caller recovered from the submitted assignment.
 open EventText in
@@ -424,6 +456,19 @@ theorem project_direct (built : target snap = some t)
   obtain ⟨dag,raw,plan,values⟩ := project_iff.mp ok
   exact ⟨dag,raw,by simpa [planText,built,eq_comm] using plan,values,
     GoldModules.projected_direct values built label⟩
+
+theorem project_mixed (built : target snap = some t)
+    (label : GoldModules.classify t = .mixed)
+    (ok : project snap graph = some (text,full)) :
+    ∃ dag, Original graph dag ∧ text = t.text ∧ valuesText dag snap = some full ∧
+      EventText.ClosedDispatch.check (.inr t.src) dag = true := by
+  obtain ⟨dag,raw,plan,values⟩ := project_iff.mp ok
+  obtain ⟨_,_,p⟩ := GoldModules.projected values
+  cases Option.some.inj (p.built.symm.trans built)
+  obtain ⟨m,front⟩ := (GoldModules.classify_mixed t).mp label
+  exact ⟨dag,raw,by simpa [planText,built,eq_comm] using plan,values,(p.mixed front).1⟩
+
+#print axioms project_mixed
 
 theorem prepare_direct {fuel : Nat} {job : GoldWriterInput.Job}
     (built : target snap = some t) (label : GoldModules.classify t = .refined)

@@ -2,7 +2,8 @@ import Applications
 import ClosedDispatch
 import ModuleClassPlan
 import ModuleGroupedPlan
-import RefineSource
+import MixedHead
+import MixedPath
 import ModuleDeclarations
 import ModuleFrameRound
 import ModuleTag
@@ -261,11 +262,30 @@ theorem RefinedProgram.endpoints {snap src} (r : RefinedProgram snap src) :
     r.inventory.samples = r.request.samples :=
   ModuleClassTransitions.build_ok r.inventoried
 
+-- A mixed refinement replays an ordered class caller and observes the
+-- same path on every requested input. Record the prior source choice
+-- as well as certification of the literal LF type of every head.
+structure MixedProgram (snap : Snapshot) (src : EventText.ModuleSource.Source)
+    extends ClassScope snap src where
+  marked : usesRefinement src = true
+  request : MixedSource.Request src
+  parsed : MixedSource.select src = some (.inr request)
+  certificate : ModuleClassDeclarations.Grouped.Certificate request.assembly
+  prepared : ModuleClassDeclarations.Grouped.prepare request.assembly = some certificate
+  inventory : MixedTransitions.Inventory request certificate
+  inventoried : MixedTransitions.prepare request certificate = some inventory
+  heads : MixedHead.Prepared inventory.table
+  typed : MixedPath.Program request certificate inventory
+  built : MixedPath.compile request certificate inventory = some typed
+
+abbrev MixedProgram.program {snap src} (m : MixedProgram snap src) := m.typed.q
+
 inductive Front (snap : Snapshot) (src : EventText.ModuleSource.Source) where
   | ordinary (o : Ordinary snap src)
   | classes (c : ClassProgram snap src)
   | refined (r : RefinedProgram snap src)
   | grouped (r : GroupedProgram snap src)
+  | mixed (r : MixedProgram snap src)
 
 variable {snap : Snapshot}
 
@@ -274,6 +294,7 @@ def Front.header : Front snap src → EventText.Header
   | .classes c => c.certificate.registration.header
   | .refined r => r.certificate.registration.header
   | .grouped c => c.assembly.bundle.header
+  | .mixed m => m.request.assembly.bundle.header
 
 def Front.program (f : Front snap src) : Applications.Program (ModuleFrame.frame snap) f.header :=
   match f with
@@ -281,6 +302,7 @@ def Front.program (f : Front snap src) : Applications.Program (ModuleFrame.frame
   | .classes c => .mixed c.program
   | .refined r => .mixed r.program
   | .grouped c => .mixed c.program
+  | .mixed m => .mixed m.program
 
 structure Target (snap : Snapshot) where
   src : EventText.ModuleSource.Source
@@ -343,14 +365,22 @@ private def chooseClass (resolved : EventText.ModuleSnapshot.resolve snap = some
 private def classes (scope : ClassScope snap src)
     (resolved : EventText.ModuleSnapshot.resolve snap = some src) : Option (Target snap) := do
   if marked : usesRefinement src then
-    let ⟨q,parsed⟩ ← (RefineSource.read src).attach
-    let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare q.assembly.probe).attach
-    let ⟨v,won⟩ ← (select snap q c).attach
-    have picked : selectInventory snap q c = some v.inventory :=
-      Option.map_eq_some_iff.mpr ⟨v,won,rfl⟩
-    let r : RefinedProgram snap src := ⟨scope,marked,q,parsed,c,prepared,
-      v.inventory,(selected picked).1,picked,v.typed,v.built⟩
-    return finish resolved (.refined r) v.output
+    let ⟨choice,parsed⟩ ← (MixedSource.select src).attach
+    match choice with
+    | .inl q =>
+      let ⟨c,prepared⟩ ← (ModuleClassDeclarations.prepare q.assembly.probe).attach
+      let ⟨v,won⟩ ← (select snap q c).attach
+      have picked : selectInventory snap q c = some v.inventory :=
+        Option.map_eq_some_iff.mpr ⟨v,won,rfl⟩
+      let r : RefinedProgram snap src :=
+        ⟨scope,marked,q,MixedSource.prior_iff.mp parsed,c,prepared,
+         v.inventory,(selected picked).1,picked,v.typed,v.built⟩
+      return finish resolved (.refined r) v.output
+    | .inr q =>
+      let ⟨c,prepared⟩ ← (ModuleClassDeclarations.Grouped.prepare q.assembly).attach
+      let ⟨inv,ready⟩ ← MixedHead.prepare q c
+      let ⟨p,built⟩ ← (MixedPath.compile q c inv).attach
+      publish resolved (.mixed ⟨scope,marked,q,parsed,c,prepared,inv,ready.1,ready.2,p,built⟩)
   else
     match prior : EventText.ModuleClassAssembly.assemble src with
     | some a =>
@@ -480,7 +510,7 @@ theorem plan_selected {q : Request src} {c : Certificate q.assembly.probe}
     planText snap = (select snap q c).map fun v => v.output.text := by
   rw [planText,target_scope resolved scope]
   unfold classes
-  rw [dif_pos marked,Option.attach_eq_some _ ⟨q,parsed⟩]
+  rw [dif_pos marked,Option.attach_eq_some _ ⟨.inl q,MixedSource.prior_iff.mpr parsed⟩]
   simp only [Option.bind_eq_bind,Option.bind_some]
   rw [Option.attach_eq_some _ ⟨c,prepared⟩]
   simp only [Option.bind_some]
@@ -529,7 +559,7 @@ theorem Target.single (t : Target snap) (single : t.src.entry.imports = []) :
   | ordinary o =>
     obtain ⟨empty,_,no⟩ := o.single single
     exact ⟨empty,no⟩
-  | classes c | refined c | grouped c =>
+  | classes c | refined c | grouped c | mixed c =>
     obtain ⟨empty,header⟩ := c.route.resolve_left (fun ne => ne single)
     exact ⟨empty,no_plan header⟩
 
@@ -721,11 +751,43 @@ theorem RefinedProgram.graph_size (r : RefinedProgram snap src) {dag g}
 #print axioms RefinedProgram.readGraph_iff
 #print axioms RefinedProgram.graph_size
 
+-- Check the package at its original bind row before opening its
+-- caller against the plan. No graph-selected fallback is permitted.
+def MixedProgram.readGraph (m : MixedProgram snap src) (dag : String) : Option EventText.Graph :=
+  (MixedClosed.read m.request m.certificate dag).map (·.package.graph)
+
+theorem MixedProgram.readGraph_iff (m : MixedProgram snap src) {dag g} :
+    m.readGraph dag = some g ↔ ∃ r, MixedClosed.read m.request m.certificate dag = some r ∧
+      r.package.graph = g := Option.map_eq_some_iff
+
+theorem MixedProgram.graph_size (m : MixedProgram snap src) {dag g}
+    (hit : m.readGraph dag = some g) : dag.utf8ByteSize ≤ 262144 := by
+  obtain ⟨r,_,_⟩ := m.readGraph_iff.mp hit
+  obtain ⟨_,_,_,split,_⟩ := r.package.original
+  obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp split
+  exact (TextRecord.framed_iff.mp rows).1
+
+theorem MixedProgram.direct (m : MixedProgram snap src) {dag g}
+    (hit : m.readGraph dag = some g) :
+    EventText.ClosedDispatch.check (.inr src) dag = true := by
+  obtain ⟨r,loaded,_⟩ := m.readGraph_iff.mp hit
+  have claim : RefineSource.hasClaim src = true := by
+    obtain ⟨_,draft,_⟩ := Option.bind_eq_some_iff.mp m.parsed
+    obtain ⟨_,yes,_⟩ := Option.bind_eq_some_iff.mp draft
+    exact Option.isSome_iff_exists.mpr ⟨_,yes⟩
+  simp [EventText.ClosedDispatch.check,EventText.ClosedDispatch.select,
+    EventText.ClosedDispatch.foundation,claim,m.marked,MixedClosed.check,m.parsed,m.prepared,loaded]
+
+#print axioms MixedProgram.readGraph_iff
+#print axioms MixedProgram.direct
+#print axioms MixedProgram.graph_size
+
 def Front.readGraph : Front snap src → String → Option EventText.Graph
   | .ordinary o => o.readGraph
   | .classes c => c.readGraph
   | .refined r => r.readGraph
   | .grouped c => c.readGraph
+  | .mixed m => m.readGraph
 
 abbrev Target.readGraph (t : Target snap) := t.front.readGraph
 
@@ -734,7 +796,7 @@ theorem Target.graph_size (t : Target snap) {dag g} (hit : t.readGraph dag = som
   unfold Target.readGraph at hit
   cases eq : t.front with
   | ordinary o => rw [eq] at hit; exact o.graph_size hit
-  | classes c | refined c | grouped c => rw [eq] at hit; exact c.graph_size hit
+  | classes c | refined c | grouped c | mixed c => rw [eq] at hit; exact c.graph_size hit
 
 def Target.record (t : Target snap) (dag : String) : Option String := do
   let g ← t.readGraph dag

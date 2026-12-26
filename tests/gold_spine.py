@@ -622,6 +622,68 @@ seed a = step start
     run(lean, "--verify-closed", source, dag)
 
 
+def mixed_observations(directory):
+    # A helper and a composition use the same two classes on two
+    # different input states. Only their visible caller choice differs.
+    (directory / "device.no").write_text("""%data dispenser : type where
+  spare : dispenser
+  last : dispenser
+  empty : dispenser
+%data lamp : type where
+  green : lamp
+  amber : lamp
+  red : lamp
+%class feeder a where feed : a ⊸ a
+%class panel a where readLamp : a ⊸ lamp
+afterFeed : {0 a : type}, [feeder a, panel a]. a ⊸ lamp
+afterFeed a x = readLamp (feed x)
+""")
+    (directory / "provider.no").write_text("""%import device
+%open device
+%instance feeder dispenser where
+  feed x = case x of
+    spare => last
+    last => empty
+    empty => empty
+%instance panel dispenser where
+  readLamp x = case x of
+    spare => green
+    last => amber
+    empty => red
+""")
+    (directory / "catalog.no").write_text("%import provider\n")
+    source = directory / "use.no"
+    imports = "%import device\n%import catalog\n%import provider\n%open device\n%use foundation\n"
+    pred = "(f => eq lamp (f last) red & eq lamp (f spare) amber)"
+    claim = f"%synth use : refine (dispenser ⊸ lamp) {pred}\n"
+    source.write_text(imports + claim)
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    case = f"pack (dispenser ⊸ lamp) {pred}"
+    helper = opening(source, f"{case} afterFeed <refl lamp red, refl lamp amber>")
+    # Changing only the erased presentation preserves the route.
+    assert opening(source, "r k => k afterFeed <p h => h, refl lamp amber>") == helper
+    body = opening(source, "r k => k (x => readLamp (feed x)) <p h => h, refl lamp amber>")
+    assert helper != body
+    run(lean, "--verify-closed", source, dag)
+    record.write_bytes(helper)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+
+    # Each equation and the direct provider edge belong to the statement.
+    for changed in (imports + claim.replace("spare) amber", "spare) red"),
+                    imports.replace("%import provider\n", "") + claim):
+        source.write_text(changed)
+        run(lean, "--spine-values", dag, source, reject=True)
+        issue(source, "plain", reject=True)
+        assert not proof.exists()
+    source.write_text(imports + claim)
+    issue(source, "plain")
+    dag.unlink()
+    record.unlink()
+    verify(source, "plain", claim=b"proof that one linear LF function satisfies every listed observation")
+    source.write_text(imports + claim.replace("spare) amber", "spare) red"))
+    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+
 def constrained(directory):
     source = directory / "findAction.no"
     (directory / "colors.no").write_text("""%data color : type where
@@ -1101,6 +1163,12 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     wide_actions(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    mixed_observations(Path(public))
 
 with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

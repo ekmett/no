@@ -37,6 +37,7 @@ inductive Claim where
   | classes
   | refined
   | grouped
+  | mixed
   deriving DecidableEq
 
 def classify {snap : Snapshot} (t : Target snap) : Claim :=
@@ -45,6 +46,7 @@ def classify {snap : Snapshot} (t : Target snap) : Claim :=
   | .classes _ => .classes
   | .refined _ => .refined
   | .grouped _ => .grouped
+  | .mixed _ => .mixed
 
 def prepareClaim (hash : Suite) (fuel : Nat) (mode : Mode) (snap : Snapshot) :
     Except String (Claim × Read) :=
@@ -75,6 +77,11 @@ theorem classify_refined (t : Target snap) :
   cases t.front <;> simp
   split <;> simp
 
+theorem classify_mixed (t : Target snap) :
+    classify t = .mixed ↔ ∃ m, t.front = .mixed m := by
+  unfold classify
+  cases t.front <;> simp <;> split <;> simp
+
 theorem classify_derived (t : Target snap) :
     classify t = .derived ↔ ∃ o, t.front = .ordinary o ∧ o.assembly.defs ≠ [] := by
   unfold classify
@@ -88,22 +95,22 @@ theorem classify_relative (t : Target snap) :
 -- The public source fixes both the class fragment and its stronger
 -- refinement claim before the proof reader is built.
 theorem classify_source (t : Target snap) :
-    (classify t = .classes ∨ classify t = .grouped ∨ classify t = .refined) ↔
+    (classify t = .classes ∨ classify t = .grouped ∨ classify t = .refined ∨ classify t = .mixed) ↔
       ModuleApplications.usesClasses t.src = true := by
-  rw [classify_classes,classify_grouped,classify_refined]
+  rw [classify_classes,classify_grouped,classify_refined,classify_mixed]
   cases t.front with
   | ordinary o => simp [o.selected]
   | classes c | grouped c => simp [c.selected]
-  | refined r => simp [r.selected]
+  | refined r | mixed r => simp [r.selected]
 
 theorem classify_refined_source (t : Target snap) :
-    classify t = .refined ↔ ModuleApplications.usesClasses t.src = true ∧
+    (classify t = .refined ∨ classify t = .mixed) ↔ ModuleApplications.usesClasses t.src = true ∧
       ModuleApplications.usesRefinement t.src = true := by
-  rw [classify_refined]
+  rw [classify_refined,classify_mixed]
   cases t.front with
   | ordinary o => simp [o.selected]
   | classes c | grouped c => simp [c.plain]
-  | refined r => simp [r.selected,r.marked]
+  | refined r | mixed r => simp [r.selected,r.marked]
 
 variable {claim : Claim} {reader : Read}
 
@@ -129,6 +136,7 @@ theorem prepareClaim_verify (ok : prepareClaim hash fuel mode snap = .ok (claim,
 #print axioms classify_grouped
 #print axioms classify_source
 #print axioms classify_refined
+#print axioms classify_mixed
 #print axioms classify_refined_source
 #print axioms classify_derived
 #print axioms classify_relative

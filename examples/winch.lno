@@ -1,0 +1,83 @@
+Reversing a winch
+=================
+
+A winch normally raises its hook on `wind` and lowers it on `unwind`.
+A reversing relay swaps those commands. Neutral must still stop the hook.
+A test in neutral alone would miss a relay wired straight through.
+
+> %use foundation
+>
+> %data selector : type where
+>   neutral : selector
+>   wind : selector
+>   unwind : selector
+>
+> %data motion : type where
+>   stopped : motion
+>   rising : motion
+>   falling : motion
+
+Read the hook motion after the relay has switched the command.
+
+> %class relay a where
+>   invert : a ⊸ a
+>
+> %class monitor a where
+>   readHook : a ⊸ motion
+>
+> reversed : {0 a : type}, [relay a, monitor a]. a ⊸ motion
+> reversed a x = readHook (invert x)
+>
+> %instance relay selector where
+>   invert x = case x of
+>     neutral => neutral
+>     wind => unwind
+>     unwind => wind
+>
+> %instance monitor selector where
+>   readHook x = case x of
+>     neutral => stopped
+>     wind => rising
+>     unwind => falling
+
+All three tests share one linear function. It consumes one selector
+setting and returns a motion.
+
+> %synth test : refine (selector ⊸ motion)
+>   (f => eq motion (f neutral) stopped &
+>         (eq motion (f wind) falling & eq motion (f unwind) rising))
+
+If two settings ever produce the same intermediate value, every
+later reading agrees too. Three different results therefore require
+three distinct values at every step. Counting ordered triples across
+both types gives 6 × 5 × 4 = 120. But the same step acts on all three
+inputs, so each triple contains only selectors or only motions.
+That gives a bound of 6 + 6 = 12 triples.
+
+From the checkout root, check the helper and its expanded body against
+the same observations. Each proof pairs the function with evidence
+for the three readings in order.
+
+    d=$(mktemp -d)
+    s=examples/winch.lno
+    check=target/release/no-check
+    tests='f => eq motion (f neutral) stopped & (eq motion (f wind) falling & eq motion (f unwind) rising)'
+    evidence='<refl motion stopped, <refl motion falling, refl motion rising>>'
+    write_winch_proof() {
+      printf 'test = pack (selector ⊸ motion) (%s) (%s) %s\n' "$tests" "$1" "$evidence"
+    }
+    write_winch_proof reversed > "$d/helper"
+    write_winch_proof 'x => readHook (invert x)' > "$d/expanded"
+    for p in "$d/helper" "$d/expanded"; do
+      "$check" --verify-proof "$p" "$s"
+      "$check" --compile-proof "$p" "$s" > "$p.dag"
+      formal/.lake/build/bin/no-lean --verify-closed "$s" "$p.dag"
+    done
+
+Reading the hook before switching has the right function type.
+It passes the neutral test but reports `rising` for `wind` and
+`falling` for `unwind`.
+The checker rejects this last proof.
+
+    write_winch_proof readHook > "$d/stale"
+    ! "$check" --verify-proof "$d/stale" "$s"

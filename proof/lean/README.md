@@ -517,6 +517,38 @@ failure leaves existence open. A [successful search](../../formal/GoldLFSearchSo
 prepares the writer in either mode. Sampling can still fail. To use
 `padded`, select it at both ends.
 
+### Checking a reversing relay
+
+The [winch](../../examples/winch.lno) must stop in neutral, lower
+its hook on `wind` and raise it on `unwind`. A single function from
+`selector` to `motion` must meet all three observations. The helper
+`reversed` needs both the relay and the monitor. Its expanded body
+uses the same operations directly.
+
+```sh
+d=$(mktemp -d)
+s=examples/winch.lno
+k=proof/lean/.lake/build/bin/no-lean-projection
+tests='f => eq motion (f neutral) stopped & (eq motion (f wind) falling & eq motion (f unwind) rising)'
+evidence='<refl motion stopped, <refl motion falling, refl motion rising>>'
+printf 'test = pack (selector ⊸ motion) (%s) (reversed) %s\n' "$tests" "$evidence" > "$d/helper"
+printf 'test = pack (selector ⊸ motion) (%s) (x => readHook (invert x)) %s\n' "$tests" "$evidence" > "$d/expanded"
+for p in "$d/helper" "$d/expanded"; do
+  target/release/no-check --compile-proof "$p" "$s" > "$p.dag"
+  formal/.lake/build/bin/no-lean --verify-closed "$s" "$p.dag"
+  "$k" --prove-gold-spine plain "$s" "$p.dag" "$p.gold"
+  "$k" --verify-gold-spine plain "$s" "$p.gold"
+done
+```
+
+Look for `proof that one linear LF function satisfies every listed observation`.
+The verifier uses the source and proof alone under the
+[Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone).
+The two callers give different records under the same public plan.
+A supplied graph must pass direct checking and fit that plan.
+Changing an observation changes the statement. Proofs can disclose
+witness data. For another example, see [the dispenser](../../LF.md#reading-the-panel-after-feeding).
+
 ### Natural relation proofs
 
 `--verify-gold` checks existence of an assignment to the public plan.

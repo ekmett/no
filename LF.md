@@ -3014,6 +3014,13 @@ another caller. Both pass `--verify-closed` after compilation with
 `no-check --compile-proof`. Using `readLamp` alone measures the
 supply too early and fails both comparisons.
 
+The [public plan](proof/lean/README.md#checking-a-reversing-relay)
+accepts both the helper and the composition. They give distinct
+records. Changing just the erased evidence from reflexivity to its
+expanded proof leaves the record unchanged. The verdict says that
+one linear function meets both observations. It leaves the choice
+of caller open and specifies no result on `empty`.
+
 ### One function for both barrier positions
 
 Suppose a diagnostic must exercise a barrier and leave it as it found

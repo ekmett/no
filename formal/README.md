@@ -2537,8 +2537,8 @@ against its per-action allowance. This is at most 256 steps and
 must fit a 16,384-step budget split over the larger of the transition
 count and `H` times the number of written equations, including repeats.
 
-Every successfully compiled refinement passes padded writer preflight
-for the public source. [refined_sizes](RefinedAdmission.lean) proves the
+Every successfully compiled single-class endomorphism refinement
+passes padded writer preflight for the public source. [refined_sizes](RefinedAdmission.lean) proves the
 size limits separately from [refined_cap](RefinedAdmission.lean).
 The [slot budget](ModuleClassLimits.lean) bounds the row depth at the
 given horizon. [geometry](SyncWidth.lean) bounds the parallel lanes
@@ -2682,6 +2682,33 @@ The Rust checker has a separate step budget. For deeply nested
 predicates `--verify-proof` can require a larger `--steps` value.
 Even a checked term may exceed the graph depth limit when re-encoded
 by `--compile-proof`.
+
+#### Moving between data types
+
+[MixedTransitions](MixedTransitions.lean) numbers constructors in blocks
+by type. A label identifies a visible operation and carrier, with all
+required dictionaries supplied in order. It has edges only from
+constructors of its domain. [MixedHead](MixedHead.lean) checks the
+actual LF product at each label once. [MixedPath](MixedPath.lean)
+requires the same labels in all observation lanes. A bare head and its
+lambda expansion have distinct openings.
+
+[The length bound](ObservationBound.lean) adds the tuple counts for the
+individual types. With `d` distinct inputs and `k` distinct requested
+outputs capped at `d`, a type of size `n` contributes
+`n^(d-k) × n × (n-1) × … × (n-k+1)`, or zero when `k > n`.
+In [the panel example](../LF.md#reading-the-panel-after-feeding) the
+two inputs need different outputs. Each three-element type contributes
+six ordered pairs, giving a horizon of twelve calls. A transition
+must be defined and evaluate within budget at every constructor of
+its domain. Exceeding a planning or evaluation limit leaves existence
+open. Direct replay of a supplied graph can still succeed.
+
+[The payload proof](MixedPayload.lean) composes the literal LF
+products under both package presentations. Every intermediate step
+consumes the same single argument and preserves the surrounding
+resources. [Projection.mixed](GoldModulesProducer.lean) identifies
+the decoded term and the raw payload at the original graph addresses.
 
 ### Typing the complete refinement package
 
