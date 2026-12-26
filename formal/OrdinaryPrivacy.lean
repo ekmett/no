@@ -390,7 +390,7 @@ open SaltedBatch (Schedule)
 
 -- Collect every possible continuation, not just the path produced by
 -- one default answer. These finite lists need never be constructed.
-def queries : {j : Nat} → Schedule.Reads A j → List Key
+noncomputable def queries : {j : Nat} → Schedule.Reads A j → List Key
   | _, .done _ => []
   | _, .ask k next => k :: (List.ofFn (fun i : Word => i)).flatMap fun i => queries (next i)
 
@@ -407,7 +407,7 @@ theorem extensional {q : Schedule.Reads A n} {a b : Oracle}
     exact List.mem_cons_of_mem _ (List.mem_flatMap.mpr
       ⟨_,List.mem_ofFn.mpr ⟨b k,rfl⟩,hj⟩)
 
-def support :=
+noncomputable def support :=
   queries (observe none) ++ (List.range (8*2^20+1)).flatMap fun len =>
     (ProverBytes.tape len).flatMap fun b => queries (observe (some b))
 

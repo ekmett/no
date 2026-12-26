@@ -50,7 +50,8 @@ def table (P : Record.Plan) (xs : List Word) : Labels :=
   let a := xs.toArray
   fun i => a[offset (trees P).height i (trees P).trees]?.getD 0
 
-def words (P : Record.Plan) := Sampling.draws (List.finRange (2^256)) (trees P).sites.length
+-- The full 256-bit alphabet is a symbolic population only.
+noncomputable def words (P : Record.Plan) := Sampling.draws (List.finRange (2^256)) (trees P).sites.length
 
 theorem tables (P : Record.Plan) : (words P).map (table P) = (trees P).independent := by
   unfold table

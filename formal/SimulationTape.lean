@@ -32,7 +32,8 @@ def decode (t : Tape a) : AdaptiveMerkle.Reference a :=
 
 -- Independent uniform blocks in physical read order. The native field
 -- and thus its alphabet are determined before sampling this suffix.
-def population : List (Tape a) :=
+-- Keep the exhaustive Goldilocks alphabet out of compiled initializers.
+noncomputable def population : List (Tape a) :=
   (MaskSampler.coefficients sel.field a.late.s.n).flatMap fun v =>
     (LateMask.ideal sel.field 3).flatMap fun k =>
       (LateMask.ideal sel.field (3*a.late.s.reserve.length)).flatMap fun d =>

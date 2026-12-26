@@ -23,7 +23,7 @@ structure Profile (pre : Program B) (post : List Entry × B → Option Bytes →
 
 -- Collect every answer of the requested width at each step. This
 -- overapproximates the possible transcripts of any one coherent XOF.
-def histories : Program B → List (List Entry × B)
+noncomputable def histories : Program B → List (List Entry × B)
   | .done x => [([],x)]
   | .ask q k => (ProverBytes.tape q.width).flatMap fun b =>
       (histories (k b)).map fun (rest,x) => (⟨q,b⟩ :: rest,x)
@@ -40,7 +40,7 @@ theorem history (pre : Program B) {h : NativeFri.Suite} (law : Xof h) :
 
 variable (pre : Program B) (post : List Entry × B → Option Bytes → Program A)
 
-def continuations : List (Program A) :=
+noncomputable def continuations : List (Program A) :=
   (histories pre).flatMap fun result => RawPrivacy.visible.map (post result)
 
 theorem reached {h : NativeFri.Suite} (law : Xof h) {v : Option Bytes}

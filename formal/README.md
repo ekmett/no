@@ -8189,6 +8189,23 @@ model covers refusal and bounded adaptive leaf queries. Every emitted
 padded frame passes [GoldCRTReader.verify](GoldCRTReader.lean) with the
 same installed oracle.
 
+[SingleRelease.single](SingleRelease.lean) compares one ordinary padded
+issuance with a witness-free model. Both observations include the
+pre-release log and result, the optional frame, and the continuation’s
+log and result. The continuation may use the entire earlier transcript.
+For `Q` earlier requests, `N` later requests and `h` prior nonces, the
+event probability difference is at most
+`3·2^254/2^512 + (Q+N+h)/2^256`. The nonce is an independent 32-byte
+draw. Reuse, early overlap and every refusal remain in the experiment.
+
+The proof fixes a finite XOF product and prover tapes before the
+checked assignment. It covers all observer reads and the five protected
+leaf families, plus any supplied public addresses and block horizon.
+Unallocated coordinates are zero. Each nonce gives the same ordinary
+suite law. Every emitted frame verifies on the suite used for both
+observer logs. The bound concerns one ideal release and makes no
+claim about concrete hashes, prover randomness or repeated releases.
+
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
 limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the
