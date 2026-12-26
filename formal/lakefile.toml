@@ -679,6 +679,8 @@ roots = [
   "LFProducerNames",
   "LFProducerRecovery",
   "RoutingProposal",
+  "RoutingAllocation",
+  "RoutingDemand",
   "LFProducerBridge",
   "LFRelativeSearch",
   "LFRelativeProof",

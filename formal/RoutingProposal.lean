@@ -8,48 +8,48 @@ namespace No.Routing.Proposal
 set_option autoImplicit false
 open Core
 
-private abbrev Work := StateT Nat Option
+abbrev Work := StateT Nat Option
 
-private def spend (n : Nat) : Work Unit := do
+def spend (n : Nat) : Work Unit := do
   let left ← get
   guard (n ≤ left)
   set (left-n)
 
 -- One coordinate per distinct live type. A lambda either increases
 -- an existing supply or appends a coordinate local to its own body.
-private abbrev Supply := Array (Ty × Nat)
-private abbrev Demand := Array Nat
-private inductive Pick where
+abbrev Supply := Array (Ty × Nat)
+abbrev Demand := Array Nat
+inductive Pick where
   | unrestricted (index : Nat)
   | linear (key : Nat)
   | lam (key : Option Nat) (body : Pick)
   | app (q : Bool) (domain : Ty) (fn arg : Pick)
 
-private abbrev Table := Array (Demand × Pick)
+abbrev Table := Array (Demand × Pick)
 
 -- Keep the first representative in rule order. Child recipes are
 -- shared. The set is for membership only and never chooses an order.
-private structure Acc where
+structure Acc where
   seen : Std.HashSet Demand := ∅
   table : Table := #[]
 
-private def Acc.add (acc : Acc) (d : Demand) (p : Pick) : Acc :=
+def Acc.add (acc : Acc) (d : Demand) (p : Pick) : Acc :=
   let (old,seen) := acc.seen.containsThenInsert d
   ⟨seen,if old then acc.table else acc.table.push (d,p)⟩
 
-private def put (s : Supply) (a : Ty) : Nat × Supply :=
+def put (s : Supply) (a : Ty) : Nat × Supply :=
   match s.findIdx? (·.1 == a) with
   | some i => (i,s.modify i fun b => (a,b.2+1))
   | none => (s.size,s.push (a,1))
 
-private def plus (s : Supply) (x y : Demand) : Option Demand := do
+def plus (s : Supply) (x y : Demand) : Option Demand := do
   let mut out := #[]
   for (_,limit) in s, a in x, b in y do
     guard (a+b ≤ limit)
     out := out.push (a+b)
   return out
 
-private def gather (s : Supply) : {Γ : Scope} → {a : Ty} → Rule Γ a → Work Table
+def gather (s : Supply) : {Γ : Scope} → {a : Ty} → Rule Γ a → Work Table
   | Γ,a,.read lin => do
     spend (s.size+1)
     let empty := Array.replicate s.size 0
@@ -103,9 +103,9 @@ private def gather (s : Supply) : {Γ : Scope} → {a : Ty} → Rule Γ a → Wo
 
 -- A read consumes the nearest remaining binder of its type. A new
 -- linear binder must disappear before the enclosing term resumes.
-private abbrev Tokens := List (Nat × Nat)
+abbrev Tokens := List (Nat × Nat)
 
-private def fill (depth : Nat) (env : Tokens) : Pick → Work (Evidence × Tokens)
+def fill (depth : Nat) (env : Tokens) : Pick → Work (Evidence × Tokens)
   | .unrestricted i => do spend 1; return (.var i,env)
   | .linear key => do
     spend (depth+1)
