@@ -68,6 +68,11 @@ impl Graph<'_, '_> {
         depth: usize,
         argument: impl FnOnce(usize) -> Option<Id>,
     ) -> Option<Id> {
+        // The ordinary reader recovers the unique instance at this call
+        // site. Never turn an inferred dictionary marker into LF evidence.
+        if self.prog.dictionary(name, i) {
+            return None;
+        }
         // A polymorphic list may gain further layers from its type
         // argument. Resolve that argument at this application, never
         // from the numeric contents of a possibly shared list.

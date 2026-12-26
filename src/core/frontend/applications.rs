@@ -2,8 +2,8 @@
 //! declaration determines both where search inserts a fresh index and
 //! where reconstruction must put braces around its value.
 use super::{
-    Binder, FieldConstraint, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node, Program, Query,
-    Site, Term,
+    Binder, Dictionary, FieldConstraint, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node,
+    Program, Query, Site, Term,
 };
 use crate::elab::ResultTelescope;
 use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
@@ -41,6 +41,7 @@ fn element(k: &mut Kernel, mut ty: Id, depth: usize) -> Result<Element, String> 
 #[derive(Default)]
 struct Signature {
     implicit: Vec<bool>,
+    dictionaries: Vec<usize>,
     result_parameter: Option<usize>,
     domains: Vec<Element>,
     value: Element,
@@ -65,11 +66,14 @@ impl Signatures {
         let mut sig = Signature::default();
         loop {
             ty = k.whnf(ty)?;
-            let Node::Pi(_, domain, body, binder) = k.node(ty) else {
+            let Node::Pi(q, domain, body, binder) = k.node(ty) else {
                 break;
             };
             if k.list_ops().is_some() {
                 sig.domains.push(element(k, domain, sig.implicit.len())?);
+            }
+            if binder == Binder::Implicit && q == Qty::Many && k.class_goal(domain)?.is_some() {
+                sig.dictionaries.push(sig.implicit.len());
             }
             sig.implicit.push(binder == Binder::Implicit);
             ty = body;
@@ -86,7 +90,7 @@ impl Signatures {
         key: &str,
         ty: Id,
     ) -> Result<(), String> {
-        if k.list_ops().is_some() {
+        if k.list_ops().is_some() || k.has_classes() {
             let (sig, _) = Self::telescope(k, ty)?;
             self.fields.insert(key.to_owned(), sig);
         }
@@ -162,6 +166,7 @@ impl Field {
 
 #[derive(Default)]
 pub(super) struct Expansions {
+    dictionaries: Vec<(Id, usize, Dictionary<Field>)>,
     fields: BTreeMap<Id, Vec<Option<Id>>>,
     demands: Vec<Demand>,
     lists: Vec<Id>,
@@ -174,6 +179,34 @@ pub(super) struct Expansions {
 }
 
 impl Frame<'_> {
+    // A constructor's dictionary belongs to its earlier carrier field.
+    // Instantiating the clause shifts the reference, never its class ID.
+    pub(super) fn parameter(
+        &mut self,
+        k: &mut Kernel,
+        q: Qty,
+        dom: Id,
+        binder: Binder,
+    ) -> Result<Id, String> {
+        let parameter = if self.checked && binder == Binder::Implicit && q == Qty::Many {
+            if let Some((class, carrier)) = k.class_goal(dom)? {
+                let ty = if matches!(k.node(carrier), Node::Const) {
+                    carrier
+                } else {
+                    k.whnf(carrier)?
+                };
+                self.lower(k, ty).map_or(Term::Pending, |carrier| {
+                    Term::Dictionary(Dictionary::Deferred { class, carrier })
+                })
+            } else {
+                Term::Free
+            }
+        } else {
+            Term::Free
+        };
+        Ok(self.put(parameter))
+    }
+
     // A checked clause has every argument, including inferred ones.
     // Follow only applications beyond the syntactic telescope, using the
     // original LF arguments before ANF has erased their types.
@@ -1083,6 +1116,37 @@ impl Projection<'_, '_> {
                 }
                 continue;
             };
+            if grade == Qty::Many && binder == Binder::Implicit && self.k.has_classes() {
+                if let Some((class, carrier)) = self.k.class_goal(domain)? {
+                    if supplied.is_some() {
+                        return Err(format!(
+                            "cannot supply an explicit dictionary for {}",
+                            self.k.render(class, 1)
+                        ));
+                    }
+                    // A written carrier may itself be a checked abbreviation.
+                    // Force its earlier coordinate, never the dictionary slot.
+                    let carrier = self.force(carrier)?.unwrap_or(carrier);
+                    let value = if let Some(&(owner, field)) = self.parameters.get(&carrier) {
+                        Dictionary::Deferred {
+                            class,
+                            carrier: Field::Prior(owner, field),
+                        }
+                    } else if let Some(id) = self.k.instance(class, carrier, Some(self.scope))? {
+                        Dictionary::Selected(id)
+                    } else if self.conditional {
+                        self.result.conflict = true;
+                        return Ok(());
+                    } else {
+                        return Err(format!(
+                            "no instance for {} {}",
+                            self.k.render(class, 1),
+                            self.k.render(carrier, 4)
+                        ));
+                    };
+                    self.result.dictionaries.push((slot, i, value));
+                }
+            }
             let mut inferred = determined.remove(&(slot, i));
             if let Some(marker) = inferred.filter(|id| self.parameters.contains_key(id)) {
                 if let Some(value) = self.force(marker)? {
@@ -1248,6 +1312,11 @@ impl Query {
                 };
                 *xs = expanded;
             }
+            for (slot, position, evidence) in expansions.dictionaries {
+                let hole = Field::Prior(slot, position).lower(k, ids, &mut pattern);
+                let value = evidence.map(|field| field.lower(k, ids, &mut pattern));
+                pattern[hole] = Term::Dictionary(value);
+            }
             self.pattern = Some(pattern);
         }
         for (fields, make) in [
@@ -1343,6 +1412,35 @@ impl Program {
             .unwrap_or_default()
     }
 
+    pub fn dictionary(&self, name: &str, i: usize) -> bool {
+        self.signatures
+            .fields
+            .get(name)
+            .is_some_and(|sig| sig.dictionaries.binary_search(&i).is_ok())
+    }
+
+    pub fn resolve_dictionary(
+        &self,
+        k: &mut Kernel,
+        class: Id,
+        carrier: &str,
+        left: &mut usize,
+    ) -> Result<Option<Id>, String> {
+        k.isolated(left, |k| {
+            k.tick()?;
+            let Ok(ty) = k.lookup(carrier) else {
+                return Ok(None);
+            };
+            if !visible(&self.scope, carrier)
+                || !matches!(k.node(ty), Node::Const)
+                || k.constant_type(ty) != TYPE
+            {
+                return Ok(None);
+            }
+            k.instance(class, ty, Some(&self.scope))
+        })
+    }
+
     pub fn implicit(&self, name: &str, i: usize) -> bool {
         self.signatures
             .fields
@@ -1366,7 +1464,7 @@ impl Program {
             .iter()
             .any(|q| !q.fields.is_empty() || q.delayed.is_some());
         for c in self.clauses.iter_mut().filter(|c| c.constructor.is_some()) {
-            if k.list_ops().is_some() && !c.spine.is_empty() {
+            if (k.list_ops().is_some() || k.has_classes()) && !c.spine.is_empty() {
                 if let Some(name) = c.constructor.as_deref().filter(|name| visible(name)) {
                     self.signatures.parameters(k, name)?;
                 }

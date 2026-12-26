@@ -110,6 +110,9 @@ impl Builder<'_> {
         }
         let term = if depth > MAX_CHECK_DEPTH {
             Term::Pending
+        } else if k.is_instance(t) {
+            k.tick()?;
+            Term::evidence(k, scope, t)
         } else {
             let value = k.whnf(t)?;
             // Nested visible calls can witness a fresh variable, even if

@@ -288,6 +288,9 @@ impl Program {
                         *node =
                             resolve(k, &mut known, *decl)?.map_or(Term::Pending, Value::literal);
                     }
+                    Term::Atom(decl, _) if k.is_instance(*decl) => {
+                        *node = Term::evidence(k, &scope, *decl);
+                    }
                     Term::Atom(decl, name) => {
                         if let Some(v) = resolve(k, &mut known, *decl)? {
                             if !visible(name) {

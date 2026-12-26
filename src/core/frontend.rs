@@ -48,8 +48,46 @@ impl ListIndex {
     }
 }
 
+// A class argument is never a source variable. Selected IDs name
+// permanent evidence declarations. Deferred carriers are heap slots,
+// and must reach a named type before the same registry can be used.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Dictionary<C = Id> {
+    Selected(Id),
+    Deferred { class: Id, carrier: C },
+}
+
+impl<C> Dictionary<C> {
+    pub fn map(self, slot: impl FnOnce(C) -> Id) -> Dictionary {
+        match self {
+            Self::Selected(id) => Dictionary::Selected(id),
+            Self::Deferred { class, carrier } => Dictionary::Deferred {
+                class,
+                carrier: slot(carrier),
+            },
+        }
+    }
+}
+
+impl Dictionary {
+    // Both conversion and replay have the actual LF application prefix.
+    // Its instantiated domain is authoritative. A deferred carrier is a
+    // heap coordinate, never an LF syntax address.
+    fn at(self, k: &mut Kernel, domain: Id, scope: &Scope) -> Result<Option<Id>, String> {
+        let Some((family, carrier)) = k.class_goal(domain)? else {
+            return Ok(None);
+        };
+        Ok(k.instance(family, carrier, Some(scope))?
+            .filter(|&value| match self {
+                Self::Selected(id) => id == value,
+                Self::Deferred { class, .. } => class == family,
+            }))
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Term {
+    Dictionary(Dictionary),
     Free,
     Link(Id),
     Num(Word),
@@ -72,6 +110,16 @@ pub enum Term {
     Calculate(Id, Id),
 }
 impl Term {
+    // Only a previously checked constant from the caller's scope can
+    // escape a conversion trial as known evidence.
+    fn evidence(k: &Kernel, scope: &Scope, id: Id) -> Self {
+        if k.visible_instance(id, scope) {
+            Self::Dictionary(Dictionary::Selected(id))
+        } else {
+            Self::Pending
+        }
+    }
+
     // The search heap only needs the value. Source replay checks the
     // original sort and the original cast sites before accepting a result.
     pub fn shift(&self, off: usize) -> Term {
@@ -81,6 +129,7 @@ impl Term {
     fn remap(&self, slot: impl Fn(Id) -> Id + Copy) -> Term {
         match self {
             Self::Free => Self::Free,
+            Self::Dictionary(d) => Self::Dictionary(d.map(slot)),
             Self::Nil(t) => Self::Nil(t.map(slot)),
             Self::Num(v) | Self::Integer(v) => Self::Num(*v),
             Self::Scalar(id, args) => Self::Scalar(*id, args.iter().map(|i| slot(*i)).collect()),
@@ -942,9 +991,9 @@ impl Program {
         let mut body = Vec::new();
         let mut guards = Vec::new();
         let mut partial = false;
-        while let Node::Pi(_, dom, cod, visibility) = k.node(t) {
+        while let Node::Pi(q, dom, cod, visibility) = k.node(t) {
             if visibility != Binder::Arrow {
-                let v = f.put(Term::Free);
+                let v = f.parameter(k, q, dom, visibility)?;
                 f.binders.push(Some(v));
                 spine.push(if visibility == Binder::Implicit {
                     Argument::Implicit(v)
@@ -1349,6 +1398,7 @@ impl Query {
                         false
                     }
                 }
+                Term::Dictionary(d) => d.at(k, domain, &self.scope)? == Some(value),
                 Term::Call(name, args) => {
                     // Elaboration inserts of_nat when a declared natural
                     // meets an integer domain, even if a source argument

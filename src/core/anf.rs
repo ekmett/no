@@ -101,6 +101,7 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) ->
             Term::Nil(t) => Term::Nil(t.map(|i| ids[i])),
             Term::Scalar(id, args) => Term::Scalar(id, args.iter().map(|&i| ids[i]).collect()),
             Term::Atom(..) => node,
+            Term::Dictionary(d) => Term::Dictionary(d.map(|i| ids[i])),
             Term::Pending => Term::Pending,
             Term::Cons(t, a, b) => Term::Cons(t.map(|i| ids[i]), ids[a], ids[b]),
             Term::Apply(f, args) => Term::Apply(ids[f], args.iter().map(|i| ids[*i]).collect()),
@@ -141,11 +142,21 @@ pub fn normalize(nodes: &mut Vec<Term>, head: &mut [Id], goals: &mut Vec<Id>) ->
 // Print the compiled template, never a runtime heap or a witness. IDs are
 // local and the same spelling can have different IDs in two clauses.
 pub(crate) fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
+    // The canonical query graph records all coordinates. Diagnostic
+    // output omits the arguments that have no source-level spelling.
+    display(nodes, id, pool, true)
+}
+
+fn display(nodes: &[Term], id: Id, pool: &Pool, graph: bool) -> String {
+    let child = |x| display(nodes, x, pool, graph);
     let call = |name: &str, args: &[Id]| {
         let mut s = format!("({}", name);
         for &a in args {
+            if !graph && matches!(nodes[a], Term::Dictionary(_)) {
+                continue;
+            }
             s.push(' ');
-            s.push_str(&term(nodes, a, pool));
+            s.push_str(&child(a));
         }
         s.push(')');
         s
@@ -157,34 +168,40 @@ pub(crate) fn term(nodes: &[Term], id: Id, pool: &Pool) -> String {
         Term::Scalar(..) => "<scalar>".into(),
         Term::Atom(_, name) => call(name, &[]),
         Term::Pending => "<unresolved>".into(),
+        Term::Dictionary(_) => "<dictionary>".into(),
         Term::Nil(_) => "[]".to_string(),
-        Term::Cons(_, a, b) => format!("[{} | {}]", term(nodes, *a, pool), term(nodes, *b, pool)),
+        Term::Cons(_, a, b) => format!("[{} | {}]", child(*a), child(*b)),
         Term::Define(x, rhs) | Term::Calculate(x, rhs) => {
-            format!("%{} := {}", x, term(nodes, *rhs, pool))
+            format!("%{} := {}", x, child(*rhs))
         }
         Term::Call(f, args) => call(builtin::spelling(f), args),
         Term::Apply(f, args) => call(&format!("%{}", f), args),
-        Term::Link(i) => term(nodes, *i, pool),
+        Term::Link(i) => child(*i),
     }
 }
 
 pub fn dump(program: &crate::frontend::Program, pool: &Pool) {
     for c in &program.clauses {
-        let args: Vec<_> = c.head.iter().map(|&a| term(&c.nodes, a, pool)).collect();
+        let args: Vec<_> = c
+            .head
+            .iter()
+            .filter(|&&a| !matches!(c.nodes[a], Term::Dictionary(_)))
+            .map(|&a| display(&c.nodes, a, pool, false))
+            .collect();
         println!("{} {}", builtin::spelling(&c.name), args.join(" "));
         if program.fused(&c.name, c.head.len()) {
             println!("  (permutation {})", args.join(" "));
             continue;
         }
         for &g in &c.body {
-            println!("  {}", term(&c.nodes, g, pool));
+            println!("  {}", display(&c.nodes, g, pool, false));
         }
     }
     for q in &program.queries {
         println!("{}", if q.all { "%query all" } else { "%query" });
         for &g in &q.setup {
-            println!("  {}", term(&q.nodes, g, pool));
+            println!("  {}", display(&q.nodes, g, pool, false));
         }
-        println!("  {}", term(q.pattern(), q.root, pool));
+        println!("  {}", display(q.pattern(), q.root, pool, false));
     }
 }

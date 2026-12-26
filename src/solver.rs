@@ -31,8 +31,8 @@ mod residues;
 use crate::anf::arithmetic;
 use crate::decoder::Decoder;
 use crate::frontend::{
-    builtin, Aggregate, Argument, Clause, Element, FieldConstraint, HeadIndex, Id, ListIndex,
-    Program, Query, Term,
+    builtin, Aggregate, Argument, Clause, Dictionary, Element, FieldConstraint, HeadIndex, Id,
+    ListIndex, Program, Query, Term,
 };
 use crate::lf::{Decision, Kernel};
 use crate::number::{one, zero, Pool, Word};
@@ -150,6 +150,7 @@ impl From<()> for ComparisonError {
 }
 
 enum Step {
+    Dictionaries(Dictionary, Dictionary),
     Reduce(Id, Id),
     Choose(Choice),
     Done,
@@ -284,6 +285,7 @@ impl State {
     fn children(&self, i: Id, mut visit: impl FnMut(Id)) {
         match &self.heap[i] {
             Term::Link(j) => visit(*j),
+            Term::Dictionary(Dictionary::Deferred { carrier, .. }) => visit(*carrier),
             Term::Cons(index, h, t) => {
                 if let Some(ty) = index.slot() {
                     visit(ty)
@@ -546,11 +548,45 @@ impl State {
         }
         Some(roots.map(|i| values.get(&i).copied().unwrap_or(i)))
     }
+    fn selected(
+        &self,
+        d: Dictionary,
+        prog: &Program,
+        k: &mut Kernel,
+        left: &mut usize,
+    ) -> Result<Option<Id>, String> {
+        match d {
+            Dictionary::Selected(id) => Ok(Some(id)),
+            Dictionary::Deferred { class, mut carrier } => {
+                if !self.resolve_operands(std::slice::from_mut(&mut carrier), left) {
+                    return Ok(None);
+                }
+                match &self.heap[carrier] {
+                    Term::Call(name, args) if args.is_empty() => {
+                        prog.resolve_dictionary(k, class, name, left)
+                    }
+                    _ => Ok(None),
+                }
+            }
+        }
+    }
     fn structural_equal(&mut self, i: Id, j: Id, p: &mut Pool) -> Step {
         let a = self.get(i);
         let b = self.get(j);
         if a == b {
             return Step::Done;
+        }
+        match (&self.heap[a], &self.heap[b]) {
+            (
+                Term::Dictionary(Dictionary::Selected(x)),
+                Term::Dictionary(Dictionary::Selected(y)),
+            ) => {
+                return if x == y { Step::Done } else { Step::Fail };
+            }
+            (Term::Dictionary(x), Term::Dictionary(y)) => return Step::Dictionaries(*x, *y),
+            // A dictionary cannot be an ordinary search variable's value.
+            (Term::Dictionary(_), _) | (_, Term::Dictionary(_)) => return Step::Fail,
+            _ => (),
         }
         let left = self.num(a, p);
         let right = self.num(b, p);
@@ -1590,6 +1626,12 @@ impl State {
             && (prog.implicit(head, i) || self.returned.binary_search(&(id, i)).is_ok())
     }
 
+    // Braces select the next implicit binder. After a class constraint
+    // the reader must infer the rest of that implicit run as well.
+    fn hidden_dictionary(&self, arg: Id, implicit: bool, gap: bool) -> bool {
+        matches!(self.heap[self.get(arg)], Term::Dictionary(_)) || gap && implicit
+    }
+
     fn presentation(&self, id: Id) -> Id {
         let id = self.get(id);
         match self.heap[id] {
@@ -1703,9 +1745,15 @@ impl State {
             ));
         }
         if prog.projection(f).is_some() {
-            // Only checked ordinary arrow premises are admitted here.
             return Self::named_evidence(prog, f, args.len(), |i, s| {
-                s.push_str(&self.lf_term(args[i], p, depth + 1, prog)?);
+                let term = self.lf_term(args[i], p, depth + 1, prog)?;
+                if prog.implicit(f, i) {
+                    s.push('{');
+                    s.push_str(&term);
+                    s.push('}');
+                } else {
+                    s.push_str(&term);
+                }
                 Ok(())
             });
         }
@@ -1735,8 +1783,13 @@ impl State {
         }
         let mut out = format!("({}", name);
         let mut omitted = false;
+        let mut gap = false;
         for (i, &arg) in args.iter().enumerate() {
             let implicit = self.implicit(if shown.is_some() { slot } else { id }, f, i, prog);
+            gap = self.hidden_dictionary(arg, implicit, gap);
+            if gap {
+                continue;
+            }
             // Preserve any actual assignment. Leave an inserted open
             // parameter to the same LF inference as the source.
             if implicit && source.is_some_and(|q| q.inserted_implicit(arg)) && self.free(arg) {
@@ -1909,23 +1962,30 @@ impl State {
         let projection = prog.projection(name);
         let mut s = projection.map_or(name, |p| p.source.as_str()).to_owned();
         let mut steps = projection.into_iter().flat_map(|p| &p.steps).peekable();
-        let mut applied = 0;
+        let mut applied = false;
+        let mut gap = false;
         for i in 0..=arity {
             while let Some(&(_, first)) = steps.next_if(|(at, _)| *at == i) {
-                if i > applied {
+                if applied {
                     s = format!("({s})");
                 }
-                applied = i;
+                applied = false;
+                gap = false;
                 let select = if first { "fst" } else { "snd" };
                 s = format!("({select} {s})");
             }
             if i == arity {
                 break;
             }
+            gap = prog.dictionary(name, i) || gap && prog.implicit(name, i);
+            if gap {
+                continue;
+            }
             s.push(' ');
             field(i, &mut s)?;
+            applied = true;
         }
-        if arity > applied {
+        if applied {
             s = format!("({s})");
         }
         Ok(s)
@@ -2009,6 +2069,9 @@ impl State {
     // Check the whole answer, including arguments outside an LF claim.
     // Sharing and display depth have no bearing on whether a value is closed.
     fn ground(&self, query: &Query, p: &mut Pool) -> bool {
+        self.answer_ground(query, p, &mut Vec::new())
+    }
+    fn answer_ground(&self, query: &Query, p: &mut Pool, deferred: &mut Vec<Dictionary>) -> bool {
         let Term::Call(op, args) = &self.heap[self.get(query.root)] else {
             return false;
         };
@@ -2026,13 +2089,25 @@ impl State {
                 }
             }
         }
-        self.ground_terms(work, p)
+        self.ground_terms(work, p, deferred)
     }
-    fn ground_terms(&self, mut work: Vec<Id>, p: &mut Pool) -> bool {
+    fn ground_terms(
+        &self,
+        mut work: Vec<Id>,
+        p: &mut Pool,
+        deferred: &mut Vec<Dictionary>,
+    ) -> bool {
         let mut seen = HashSet::new();
         while let Some(i) = work.pop() {
             let id = self.get(i);
             if matches!(self.heap[id], Term::Num(_)) || !seen.insert(id) {
+                continue;
+            }
+            if let Term::Dictionary(dict) = self.heap[id] {
+                if let Dictionary::Deferred { carrier, .. } = dict {
+                    work.push(carrier);
+                    deferred.push(dict);
+                }
                 continue;
             }
             match self.value(id, p) {
@@ -2121,11 +2196,17 @@ impl State {
                 }
                 let slot = self.presentation(id);
                 let mut s = builtin::spelling(f).to_owned();
+                let mut gap = false;
                 for (i, &j) in args.iter().enumerate() {
+                    let implicit = self.implicit(slot, f, i, prog);
+                    gap = self.hidden_dictionary(j, implicit, gap);
+                    if gap {
+                        continue;
+                    }
                     let signed = self.integer_list(prog, f, i, j, |k| args.get(k).copied());
                     let a = self.render_value(j, p, depth + 1, prog, signed)?;
                     s.push(' ');
-                    if self.implicit(slot, f, i, prog) {
+                    if implicit {
                         s.push('{');
                         s.push_str(&a);
                         s.push('}');
@@ -3235,7 +3316,7 @@ fn drive(
     let p = &mut *replay.pool;
     let trial = &mut replay.trial;
     loop {
-        let choice = loop {
+        let choice = 'search: loop {
             // Reading a proof into a value needs one heap node per
             // selected instance. Check the whole allocation up front.
             let heap = match s.goals.last() {
@@ -3292,6 +3373,7 @@ fn drive(
             let conversion = convert.then_some((prog, &mut *budget));
             let mut erased = None;
             let mut propose = false;
+            let mut deferred = Vec::new();
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
                 Some(Goal::Unresolved) => {
@@ -3496,7 +3578,7 @@ fn drive(
                         budget,
                     )
                 }
-                None if (reconstruct || certify) && !s.ground(query, p) => {
+                None if (reconstruct || certify) && !s.answer_ground(query, p, &mut deferred) => {
                     if trial.is_some() {
                         break None;
                     }
@@ -3509,6 +3591,17 @@ fn drive(
                     }
                 }
                 None => {
+                    // Evidence carried by a proof may not have participated
+                    // in any comparison. Require a visible instance for it too.
+                    for d in deferred {
+                        let selected = s.selected(d, prog, output.kernel(), budget);
+                        if *budget == 0 {
+                            continue 'search;
+                        }
+                        if selected?.is_none() {
+                            break 'search None;
+                        }
+                    }
                     if let Output::Assignment(AssignmentSearch { visit: accept, .. }) = &mut output
                     {
                         let Term::Call(_, ids) = &query.nodes[query.root] else {
@@ -3565,9 +3658,9 @@ fn drive(
                             if line == 0 {
                                 continue;
                             }
-                            if let Some(fact) =
-                                displayed(s.render(id, p, 0, prog), || s.ground_terms(vec![id], p))?
-                            {
+                            if let Some(fact) = displayed(s.render(id, p, 0, prog), || {
+                                s.ground_terms(vec![id], p, &mut Vec::new())
+                            })? {
                                 out.push_str(&format!("  line {}  {}\n", line, fact));
                             }
                         }
@@ -3696,6 +3789,23 @@ fn drive(
                             }
                             return Err(error);
                         }
+                    }
+                }
+                Step::Dictionaries(a, b) => {
+                    if matches!(output, Output::Assignment(_)) {
+                        unresolved = true;
+                        break None;
+                    }
+                    let k = output.kernel();
+                    let x = s.selected(a, prog, k, budget);
+                    let y = s.selected(b, prog, k, budget);
+                    if *budget == 0 {
+                        continue;
+                    }
+                    match (x?, y?) {
+                        (Some(x), Some(y)) if x == y => (),
+                        (Some(_), Some(_)) => break None,
+                        _ => s.delayed.push(job.expect("blocked dictionary equality")),
                     }
                 }
                 Step::Done => (),

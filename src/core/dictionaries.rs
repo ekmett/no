@@ -150,14 +150,15 @@ impl Elab<'_> {
                 let before = self.solved;
                 self.bind(arg, value, depth)?;
                 self.retry(before)?;
-            } else if arg != value
-                && !matches!((self.k.node(arg),self.k.node(value)),
-                (Var(i),Var(j)) if i == j)
-            {
+            } else if !self.k.equal_at(arg, value, depth)? {
                 return Err(format!(
                     "noncanonical dictionary for {}",
                     self.k.render(goal.class, 1)
                 ));
+            } else if arg != value && self.k.is_instance(value) {
+                // Matching may have unfolded a global to its constructor.
+                // Keep the selected declaration in the final LF graph.
+                self.bind(hole, value, depth)?;
             }
         }
         self.dictionaries.requests.truncate(keep);
@@ -197,6 +198,64 @@ fn forced_argument_still_needs_the_unique_local() -> Result<(), String> {
             let arg = e.copy(hole, 3, 3, None, true)?;
             assert!(matches!(e.k.node(arg), Var(1)));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn forced_global_keeps_its_declaration() -> Result<(), String> {
+    use super::{App, HashSet, Kernel, TYPE};
+    use crate::lf_parse::Parser;
+    let mut k = Kernel::new(200_000);
+    Parser::new(
+        r#"
+        color : type
+        red : color
+        blue : color
+        %class pointed a where
+          point : a
+        %instance pointed color where
+          point = red
+        seen : {0 a : type, w d : pointed a}. a -> type
+        one : {0 a : type, w d : pointed a}, 0 x : a. seen x
+        %check (x => one x) : 0 x : color. seen x
+        "#,
+    )?
+    .run(&mut k, false)?;
+    let class = k.lookup("pointed")?;
+    let carrier = k.lookup("color")?;
+    let dom = k.push(App(class, carrier));
+    let selected = k.canonical_instance(class, carrier)?.unwrap();
+    let expanded = k.whnf(selected)?;
+    assert_ne!(expanded, selected);
+    let written = HashSet::new();
+    let ctor = k.class_constructor(class).unwrap();
+    let at = k.push(App(ctor, carrier));
+    let different = k.push(App(at, k.lookup("blue")?));
+    for arg in [selected, expanded, different] {
+        let mut e = Elab::new(&mut k, &written, &[TYPE], None);
+        let hole = e.fresh(class, 1);
+        e.constrain(hole, arg, 1)?;
+        if arg == different {
+            e.request_dictionary(hole, Qty::Many, dom)?;
+            assert!(e
+                .resolve_dictionaries(0, true)
+                .unwrap_err()
+                .contains("noncanonical"));
+            continue;
+        }
+        let old = e.holes[&hole].solution;
+        assert_eq!(e.solved, 1);
+        let mut m = super::Matcher(e, Vec::new());
+        m.attempt(|m| {
+            m.0.request_dictionary(hole, Qty::Many, dom)?;
+            m.0.resolve_dictionaries(0, true)?;
+            assert_eq!(m.0.copy(hole, 1, 1, None, true)?, selected);
+            assert_eq!(m.0.solved, 1);
+            Ok(None::<()>)
+        })?;
+        assert_eq!(m.0.holes[&hole].solution, old);
+        assert_eq!(m.0.solved, 1);
     }
     Ok(())
 }

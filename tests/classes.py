@@ -15,6 +15,7 @@ def run(text, *args, tool=no, reject=False):
                        env={"PATH": "/nonexistent", "HOME": str(root)}, timeout=15)
     assert p.returncode == (2 if reject else 0), (args, p.stdout[:120], p.stderr, text[-300:])
     if reject:
+        assert not any(x in p.stderr for x in ("@class::", "@instance::", "$dictionary")), p.stderr
         assert p.stderr and not p.stdout, p
     return p.stdout
 
@@ -116,6 +117,50 @@ shadow : color -o color = start => start
     assert run(wrapped).endswith("ok %norm = <blue, (steady red)>\n")
     law = "%synth contrast : eq (tone & beacon) <step start, step start> <blue, steady red>\n"
     compile_proof(wrapped + law, "contrast = refl (tone & beacon) <blue, steady red>")
+
+    # Matching can reduce a method call. Replay still checks the application
+    # written in the source, including the choice of its argument.
+    seen = base.replace("blue", "green") + "seen : color -> type\none : seen green\n"
+    call = seen + "%query seen (step red)\n"
+    answer = "seen (step {color} red)"
+    assert run(call) == answer + "\n"
+    term = run(call, "--proof")
+    assert term == f"%check one : ({answer})\n"
+    graph = compile_proof(call, term)
+    assert run(call, "--proof-graph") == graph
+    assert run(seen + "%query seen (step {color} red)", "--proof") == term
+    assert compile_proof(call, "%check one : seen (step red)") == graph
+    reject_proof(call, "%check one : seen green")
+    reject_proof(call.replace("step x = flip x", "step x = x"), graph)
+    reject_proof(call, "%check one : seen (step {color} {red} red)")
+    assert run(seen + "%query seen (step start)") == "seen (step {color} (start {color}))\n"
+    reverse = seen.replace("seen green", "seen (step red)") + "%query seen X"
+    assert run(reverse) == answer + "\n"
+    assert run(reverse, "--proof") == term
+    assert "@instance::" not in run(reverse, "--anf")
+
+    # A projection can apply the class-constrained constructor before
+    # selecting evidence. Its dictionary stays implicit in both places.
+    projected = base + """seen : {0 a : type}. a -> type
+offers : {0 a : type, w d : action a}. seen {a} start & color
+%query seen {color} X
+"""
+    certificate = run(projected, "--proof")
+    assert certificate == "%check (fst (offers {color})) : (seen {color} (start {color}))\n"
+    compile_proof(projected, certificate)
+
+    # Only the other argument grounds X. An isolated call provides no inverse.
+    for row, goal in (("red green", "X (step X)"), ("green red", "(step X) X")):
+        text = seen + f"both : color -> color -> type\nfound : both {row}\n%query both {goal}"
+        compile_proof(text, run(text, "--proof"))
+    open_call = seen + "%query seen (step _)"
+    assert run(open_call) == "unresolved\n"
+    run(open_call, "--proof", reject=True)
+    run(call.replace(instance, ""), "--proof", reject=True)
+    for args in ("{color} {red} red", "color X red", "{color} {X} red"):
+        supplied = seen + f"%query seen (step {args})"
+        run(supplied, reject=True)
+        reject_proof(supplied, term)
 
     # No global instance is available. Both calls to f and the call to
     # step must reuse d, while the linear input x is consumed just once.

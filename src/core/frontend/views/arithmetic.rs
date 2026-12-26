@@ -313,6 +313,10 @@ fn field_equations(
                         todo.extend([x, xs]);
                     }
                 }
+                Term::Dictionary(crate::frontend::Dictionary::Deferred { carrier, .. }) => {
+                    todo.push(*carrier)
+                }
+                Term::Dictionary(_) => (),
                 Term::Free | Term::Num(_) | Term::Integer(_) | Term::Atom(..) | Term::Pending => (),
             }
         }

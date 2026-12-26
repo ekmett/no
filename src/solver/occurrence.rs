@@ -125,6 +125,7 @@ impl State {
             };
             let term = match &self.heap[id] {
                 Term::Link(_) => continue,
+                Term::Dictionary(d) => Term::Dictionary(d.map(replace)),
                 Term::Call(f, args) => {
                     Term::Call(f.clone(), args.iter().copied().map(replace).collect())
                 }

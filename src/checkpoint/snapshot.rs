@@ -56,6 +56,7 @@ fn payload(term: &Term) -> usize {
         | Term::Nil(_)
         | Term::Cons(..)
         | Term::Define(..)
+        | Term::Dictionary(_)
         | Term::Calculate(..) => 0,
     }
 }

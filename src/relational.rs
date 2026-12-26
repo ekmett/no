@@ -790,9 +790,15 @@ fn claim_text(
     let mut omitted = false;
     for x in args.into_iter().rev() {
         let head = k.whnf(ty)?;
-        let Pi(q, _, body, vis) = k.node(head) else {
+        let Pi(q, dom, body, vis) = k.node(head) else {
             return Err("bad answer spine".into());
         };
+        if vis == Binder::Implicit && k.has_classes() && k.class_goal(dom)?.is_some() {
+            *hidden = true;
+            omitted = true;
+            ty = k.subst(body, x)?;
+            continue;
+        }
         let text = claim_text(k, x, query, hidden, depth)?;
         // Braces always select the next implicit field. After a gap
         // the rest of that run must also be reconstructed by LF.

@@ -157,6 +157,15 @@ impl<'a> Reader<'a, '_> {
             return Ok(Some(out));
         }
         let out = match &self.heap[i] {
+            Term::Dictionary(dictionary) => {
+                let Some(domain) = expected else {
+                    return Ok(None);
+                };
+                let Some(id) = dictionary.at(k, domain, self.scope)? else {
+                    return Ok(None);
+                };
+                id
+            }
             Term::Call(name, args) => {
                 // A private declaration can only enter through a checked
                 // field that already carries its visibility restriction.

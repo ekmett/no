@@ -876,12 +876,15 @@ impl Elab<'_> {
         for i in 0..params.len() {
             sol = self.k.lambda(format!("inferred{}", i), sol);
         }
-        self.solved += 1;
         let hole = self.holes.get_mut(&m).unwrap();
         if let Some(log) = &mut self.trail {
             log.push((m, Some(*hole)));
         }
-        hole.solution = Some(sol);
+        // Canonicalizing an existing solution is a trailed edit, but
+        // only the first assignment can make progress on pending work.
+        if hole.solution.replace(sol).is_none() {
+            self.solved += 1;
+        }
         Ok(())
     }
 
@@ -1266,6 +1269,11 @@ impl Elab<'_> {
                 let unit = self.k.lookup("unit")?;
                 (unit, self.k.one)
             }
+            // A bare projection can return an implicit telescope. Let the
+            // expected type drive the same insertion as for a named head.
+            // The head itself is inferred below with no expectation, so
+            // written arguments and partial projections remain intact.
+            Proj(..) if want.is_some() => self.spine(t, want)?,
             App(_, _) | Var(_) | Const => self.spine(t, want)?,
             Lam(..) | Pi(..) => {
                 let scope = self.scope.len();
@@ -2229,4 +2237,37 @@ fn rejected_matches_still_cost_fuel() {
         assert_eq!(rejected, Ok(None));
         assert!(m.kernel().tick().is_err());
     });
+}
+
+#[test]
+fn expected_result_instantiates_a_projected_implicit_telescope() -> Result<(), String> {
+    use crate::lf_parse::Parser;
+
+    let mut k = Kernel::new(200_000);
+    Parser::new(
+        r#"
+        result : nat -> type
+        dual : ({0 n : nat}. result n) & ({0 a : type}. a -o a)
+        partial = snd dual
+        %check fst dual : result 7
+        %check snd dual : nat -o nat
+        %check snd dual : {0 a : type}. a -o a
+        %check (snd dual) 2 : nat
+        %check (snd dual) {nat} 3 : nat
+        %check partial {nat} 4 : nat
+
+        color : type
+        red : color
+        %class action a where
+          start : a
+        offer : ({w d : action color}. result 9) & color
+        %check fst offer : {w d : action color}. result 9
+        "#,
+    )?
+    .run(&mut k, false)?;
+    assert!(Parser::new("%check fst offer : result 9")?
+        .run(&mut k, false)
+        .is_err());
+    Parser::new("%instance action color where\n  start = red\n%check fst offer : result 9")?
+        .run(&mut k, false)
 }
