@@ -51,6 +51,40 @@ private theorem coeff_ok (x : Residue p) (a b : Nat) (u v : Residue p)
 termination_by a
 decreasing_by exact Nat.mod_lt _ (by omega)
 
+section
+attribute [local instance] Lean.Grind.Ring.intCast
+
+-- Carry signed coefficients through the same Euclidean quotients.
+-- Only the final coefficient needs a residue representative.
+private def whole (a b : Nat) (u v : Int) : Int :=
+  if a = 0 then v
+  else whole (b % a) a (v - (b/a : Nat) * u) u
+termination_by a
+decreasing_by exact Nat.mod_lt _ (by omega)
+
+private theorem whole_eq (a b : Nat) (u v : Int) :
+    coeff p a b u v = (whole a b u v : Residue p) := by
+  rw [coeff,whole]
+  split
+  · rfl
+  · rw [← whole_eq (b%a) a (v - (b/a : Nat) * u) u,
+      Lean.Grind.Ring.intCast_sub,Lean.Grind.Ring.intCast_mul,Lean.Grind.Ring.intCast_natCast]
+termination_by a
+decreasing_by exact Nat.mod_lt _ (by omega)
+
+private def coeffFast (a b : Nat) (u v : Residue p) : Residue p :=
+  whole a b (val p u) (val p v)
+
+@[csimp] private theorem coeff_fast : @coeff = @coeffFast := by
+  funext p a b u v
+  have cast (x : Residue p) : (val p x : Residue p) = x :=
+    Fin.ext (Nat.mod_eq_of_lt (val_lt p x))
+  rw [coeffFast,← whole_eq,Lean.Grind.Ring.intCast_natCast,
+    Lean.Grind.Ring.intCast_natCast,cast,cast]
+
+#print axioms coeff_fast
+end
+
 private def inv (x : Residue p) := coeff p (val p x) p.q 1 0
 
 private theorem inv_zero : inv p 0 = 0 := by

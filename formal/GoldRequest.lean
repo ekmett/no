@@ -42,6 +42,23 @@ private def query (P : Plan) (c : Profile P) {Q : Modulus}
     (fun t => scale * (t.1 / (u-t.1))) rows ⟨0,fun _ => 0⟩
   AffinePartition.request P c.allow (encoding Q).cast form
 
+-- The two selector checks and the three column requests use exactly
+-- the same row weights. Keep the zip before weighting, so a truncated
+-- schedule consumes precisely the original prefix.
+@[inline] private def sharedQuery (P : Plan) (c : Profile P) {Q : Modulus}
+    (s : Schedule (Residue Q)) (u scale : Residue Q) :=
+  let rows := s.active.zip (Residual.active (AffinePartition.residuals P c.allow))
+  let weighted := rows.map fun t => (scale * (t.1 / (u-t.1)),t.2)
+  let pull := AffinePartition.request P c.allow (encoding Q).cast
+  fun j => pull (Wiring.pull (fun t => ResidualSweep.column j t.2)
+    Prod.fst weighted ⟨0,fun _ => 0⟩)
+
+@[csimp] private theorem query_eq : @query = @sharedQuery := by
+  funext P c Q s u scale j
+  simp only [query,sharedQuery,Wiring.pull,List.foldl_map]
+
+#print axioms query_eq
+
 -- Convert each physical byte vector to an array once. The verifier may
 -- read a given byte many times across the sampled cosets.
 private def pack {Q : Modulus} (bytes : Nat) (x y z : List (Residue Q))
