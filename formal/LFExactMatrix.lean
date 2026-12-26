@@ -108,16 +108,20 @@ theorem recover_ok
 
 variable {js : List Nat} {rs : List (List Nat)}
 
+def pack (js : List Nat) (rs : List (List Nat)) (k := 0) : List Row :=
+  (js.zip rs).zipIdx k |>.map fun ((j,reads),i) => ⟨i,j,reads⟩
+
 -- Keep original port and choice ordinals, even for repeated read lists.
 private theorem realize (sel : Select.selected ports js = some rs) (k : Nat) :
-    ∃ ys : List Row, ys.map Row.port = List.range' k ports.length ∧
+    let ys := pack js rs k
+    ys.map Row.port = List.range' k ports.length ∧
       ys.map Row.choice = js ∧ ys.map Row.reads = rs ∧
       ∀ r ∈ ys, ∃ (i : Nat) (p : List (List Nat)),
         r.port = k+i ∧ ports[i]? = some p ∧ p[r.choice]? = some r.reads := by
   induction ports generalizing js rs k with
   | nil =>
     cases js <;> cases sel
-    exact ⟨[],rfl,rfl,rfl,by simp⟩
+    exact ⟨rfl,rfl,rfl,by simp [pack]⟩
   | cons port ports ih =>
     cases js with
     | nil => contradiction
@@ -125,8 +129,10 @@ private theorem realize (sel : Select.selected ports js = some rs) (k : Nat) :
       simp only [Select.selected,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
         Option.some.injEq] at sel
       obtain ⟨reads,cell,tail,rest,rfl⟩ := sel
-      obtain ⟨ys,num,ord,all,mem⟩ := ih rest (k+1)
-      refine ⟨⟨k,j,reads⟩::ys,?_,?_,?_,?_⟩
+      obtain ⟨num,ord,all,mem⟩ := ih rest (k+1)
+      rw [show pack (j::js) (reads::tail) k = ⟨k,j,reads⟩ :: pack js tail (k+1) by
+        simp [pack,List.zipIdx_cons]]
+      refine ⟨?_,?_,?_,?_⟩
       · simp [List.range'_succ,num]
       · simp [ord]
       · simp [all]
@@ -136,13 +142,15 @@ private theorem realize (sel : Select.selected ports js = some rs) (k : Nat) :
         obtain ⟨i,p,addr,lookup,choice⟩ := mem r hit
         exact ⟨i+1,p,by omega,lookup,choice⟩
 
-theorem realize_cover (sel : Select.selected ports js = some rs)
+theorem packed_cover (sel : Select.selected ports js = some rs)
     (used : rs.flatten.Perm (List.range n)) :
-    ∃ xs, Covers n (List.range (n+ports.length)) (matrix ports) xs ∧ recover xs = js := by
-  obtain ⟨ys,ord,indices,reads,mem⟩ := realize sel 0
+    Covers n (List.range (n+ports.length)) (matrix ports) (pack js rs) ∧
+    recover (pack js rs) = js := by
+  let ys := pack js rs
+  obtain ⟨ord,indices,reads,mem⟩ := realize sel 0
   have order : ys.map Row.port = List.range ports.length := by
     simpa [List.range'_eq_map_range] using ord
-  refine ⟨ys,⟨?_,?_⟩,?_⟩
+  refine ⟨⟨?_,?_⟩,?_⟩
   · intro r hit
     obtain ⟨i,p,addr,look,found⟩ := mem r hit
     rw [mem_matrix]
@@ -156,6 +164,11 @@ theorem realize_cover (sel : Select.selected ports js = some rs)
     unfold recover ordered
     rw [List.mergeSort_of_sorted (by simpa using sorted)]
     exact indices
+
+theorem realize_cover (sel : Select.selected ports js = some rs)
+    (used : rs.flatten.Perm (List.range n)) :
+    ∃ xs, Covers n (List.range (n+ports.length)) (matrix ports) xs ∧ recover xs = js :=
+  ⟨_,packed_cover sel used⟩
 
 theorem cover_of_valid (sel : Select.selected ports js = some rs)
     (used : rs.flatten.Perm (List.range n)) :
@@ -189,6 +202,7 @@ theorem valid_iff {layout : Select.Layout} {p : Select.Pick}
 #print axioms recover
 #print axioms mem_matrix
 #print axioms recover_ok
+#print axioms packed_cover
 #print axioms realize_cover
 #print axioms cover_of_valid
 end No.LFRelative.ExactCover

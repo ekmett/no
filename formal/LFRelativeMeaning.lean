@@ -10,10 +10,16 @@ open Usage (Flow)
 set_option autoImplicit false
 variable {src dag : String} {s : Source} {g : Graph} {u : Flow}
 
+theorem Certificate.holdsWith {m : Track} (cert : Certificate src dag s g u)
+    (covered : sortedWith m s.signature s.goal g.term)
+    (M : Model) (valid : Valid M s.decls) (tracked : Actions m M s.decls) : Holds M [] s.goal :=
+  sortedWith_sound rfl rfl (initial s M valid cert.closed)
+    (tracked.initial cert.closed) cert.checked covered
+
 theorem Certificate.holds (cert : Certificate src dag s g u)
     (covered : sorted s.signature s.goal g.term)
     (M : Model) (valid : Valid M s.decls) : Holds M [] s.goal :=
-  sorted_sound rfl rfl (initial s M valid cert.closed) cert.checked covered
+  cert.holdsWith covered M valid (Actions.none _ _)
 
 private theorem identified (checked : verify src dag = true)
     (parsed : parse src = some s) (graph : read s dag = some g) :
@@ -23,6 +29,12 @@ private theorem identified (checked : verify src dag = true)
   obtain rfl := Option.some.inj (cert.decoded.symm.trans graph)
   exact ⟨u,cert⟩
 
+theorem meaningWith {m : Track} (checked : verify src dag = true)
+    (parsed : parse src = some s) (graph : read s dag = some g)
+    (covered : sortedWith m s.signature s.goal g.term)
+    (M : Model) (valid : Valid M s.decls) (actions : Actions m M s.decls) : Holds M [] s.goal :=
+  (identified checked parsed graph).choose_spec.holdsWith covered M valid actions
+
 theorem meaning (checked : verify src dag = true)
     (parsed : parse src = some s) (graph : read s dag = some g)
     (covered : sorted s.signature s.goal g.term)
@@ -30,13 +42,13 @@ theorem meaning (checked : verify src dag = true)
   (identified checked parsed graph).choose_spec.holds covered M valid
 
 /-- A decidable premise for the semantic theorem, after metered checking. -/
-def verifySorted (src dag : String) : Bool :=
+def verifyWith (m : Track) (src dag : String) : Bool :=
   verify src dag && ((parse src).any fun s =>
-    (read s dag).any fun g => sorted s.signature s.goal g.term)
+    (read s dag).any fun g => sortedWith m s.signature s.goal g.term)
 
-theorem relative (ok : verifySorted src dag) :
-    ∃ s g u, Certificate src dag s g u ∧ sorted s.signature s.goal g.term ∧
-      ∀ M, Valid M s.decls → Holds M [] s.goal := by
+theorem relativeWith {m : Track} (ok : verifyWith m src dag) :
+    ∃ s g u, Certificate src dag s g u ∧ sortedWith m s.signature s.goal g.term ∧
+      ∀ M, Valid M s.decls → Actions m M s.decls → Holds M [] s.goal := by
   obtain ⟨checked,covered⟩ := Bool.and_eq_true_iff.mp ok
   cases parsed : parse src with
   | none => rw [parsed] at covered; contradiction
@@ -47,7 +59,15 @@ theorem relative (ok : verifySorted src dag) :
     | some g =>
       rw [graph,Option.any] at covered
       obtain ⟨u,cert⟩ := identified checked parsed graph
-      exact ⟨s,g,u,cert,covered,cert.holds covered⟩
+      exact ⟨s,g,u,cert,covered,cert.holdsWith covered⟩
+
+abbrev verifySorted := verifyWith (fun _ => false)
+
+theorem relative (ok : verifySorted src dag) :
+    ∃ s g u, Certificate src dag s g u ∧ sorted s.signature s.goal g.term ∧
+      ∀ M, Valid M s.decls → Holds M [] s.goal := by
+  obtain ⟨s,g,u,cert,covered,claim⟩ := relativeWith ok
+  exact ⟨s,g,u,cert,covered,fun M valid => claim M valid (Actions.none _ _)⟩
 
 /-- A countermodel excludes a sorted proof even if the source has
     arbitrarily many assumptions. No model existence principle is needed. -/
@@ -66,6 +86,9 @@ theorem no_empty_void (parsed : parse src = some s)
   let M : Model := ⟨fun _ => Empty,fun _ _ => .other,fun _ _ _ => False⟩
   exact countermodel parsed M (by simp [Valid,empty]) (goal.symm ▸ no_void M []) dag
 
+#print axioms Certificate.holdsWith
+#print axioms meaningWith
+#print axioms relativeWith
 #print axioms Certificate.holds
 #print axioms meaning
 #print axioms relative

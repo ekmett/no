@@ -1,5 +1,5 @@
 import LFRelativeTape
-import LFExactSearch
+import LFExactDispatch
 
 /- Search only the layout already selected by the public source.
    The checked encoder for that layout supplies the private words. -/
@@ -19,7 +19,7 @@ namespace Target
 variable {source path : String} (t : Target source path)
 
 def solve (fuel : Nat := allowance) : Except SolveFailure (List Nat) :=
-  match ExactCover.solve t.s.linear (layout t.bs) fuel with
+  match ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel with
   | .absent => .error .absent
   | .exhausted => .error .exhausted
   | .found p =>

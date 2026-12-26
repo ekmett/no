@@ -1348,8 +1348,15 @@ reader requests proof bytes.
   The [claim](formal/GoldRelativeSound.lean) then requires a derivation
   at the decoded goal with empty final usage under those assumptions.
   The verdict leaves the term open. It does not guarantee that a
-  graph fits the separate replay limits. The [model theorem](formal/README.md#what-follows-in-a-model)
-  needs an additional premise, which the public verifier does not test.
+  graph fits the separate replay limits. Under the same observer bound,
+  [`relative_models`](formal/GoldRelativeMeaning.lean) uses one checked
+  record and its decoded term for all choices of tracked declarations.
+  For each choice `m` passing [`uniformSortedWith`](formal/LFRelativeTapeMeaning.lean),
+  the goal holds in every valid model satisfying the
+  [specified actions](formal/README.md#what-follows-in-a-model) of those
+  declarations. If `uniformSorted` holds, no additional action premise
+  is needed. The verifier neither runs these extra checks nor establishes
+  that such a model exists.
 * **Derived.** A nonempty definition list requires the mixed planner.
   [Declaration checking](formal/ModuleDeclarations.lean) accounts for
   every object by generated data followed by definitions in source order.

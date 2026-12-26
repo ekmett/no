@@ -1,6 +1,6 @@
 import LFRelativeSolve
 import LFRelativeTapeSound
-import LFExactSearchSound
+import LFExactDispatchSound
 
 /- The returned words replay the exact selected application. Absence
    concerns this compiled family only. Exhaustion makes no such claim. -/
@@ -19,17 +19,17 @@ structure Chosen (t : Target source path) (p : Pick) (words : List Nat) : Prop w
     t.block.decode (Record.values cells) = p
   caller : ∃ e, instantiatePick t.s t.bs p = some e ∧ t.read words = some e ∧ Solution t e
 
-theorem found (hit : ExactCover.solve t.s.linear (layout t.bs) fuel = .found p) :
+theorem found (hit : ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel = .found p) :
     ∃ ws, t.solve fuel = .ok ws ∧ Chosen t p ws := by
-  have valid := ExactCover.sound hit
+  have valid := ExactCover.Dispatch.sound hit
   obtain ⟨ws,cells,encode,ready,checked,decode⟩ := Select.complete t.built valid
   obtain ⟨e,term,solution⟩ := t.realize valid
   exact ⟨ws,by simp [solve,hit,encode],valid,encode,t.checked.mpr checked,
     ⟨cells,ready,decode⟩,⟨e,term,by simp [read,ready,decode,term],solution⟩⟩
 
 theorem chosen (hit : t.solve fuel = .ok words) :
-    ∃ p, ExactCover.solve t.s.linear (layout t.bs) fuel = .found p ∧ Chosen t p words := by
-  cases search : ExactCover.solve t.s.linear (layout t.bs) fuel with
+    ∃ p, ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel = .found p ∧ Chosen t p words := by
+  cases search : ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel with
   | found p =>
     obtain ⟨_,result,ok⟩ := t.found search
     cases Except.ok.inj (result.symm.trans hit)
@@ -43,9 +43,9 @@ theorem solved (hit : t.solve fuel = .ok words) : Record.check t.tape words = tr
 -- An encoding failure cannot turn a found witness into exhaustion.
 theorem failed_iff {why : SolveFailure} :
     t.solve fuel = .error why ↔
-      ExactCover.solve t.s.linear (layout t.bs) fuel =
+      ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel =
         match why with | .absent => .absent | .exhausted => .exhausted := by
-  cases search : ExactCover.solve t.s.linear (layout t.bs) fuel with
+  cases search : ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel with
   | found p =>
     obtain ⟨_,ok,_⟩ := t.found search
     cases why <;> simp [ok]
@@ -53,7 +53,7 @@ theorem failed_iff {why : SolveFailure} :
 
 theorem absent (hit : t.solve fuel = .error .absent) :
     ¬ ∃ ws, Record.check t.tape ws = true := by
-  have no := ExactCover.absent (show ExactCover.solve t.s.linear (layout t.bs) fuel = .absent
+  have no := ExactCover.Dispatch.absent (show ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel = .absent
     from t.failed_iff.mp hit)
   intro yes
   obtain ⟨_,sol⟩ := t.represented.mp yes
@@ -71,7 +71,7 @@ theorem no_graph (hit : t.solve fuel = .error .absent) (dag : String) :
     exact (t.absent hit ⟨xs,ok⟩).elim
 
 theorem exhausted_iff : t.solve fuel = .error .exhausted ↔
-    ExactCover.solve t.s.linear (layout t.bs) fuel = .exhausted :=
+    ExactCover.Dispatch.solve t.s.linear (layout t.bs) fuel = .exhausted :=
   t.failed_iff
 
 -- Only a completed search decides existence within the compiled fragment.

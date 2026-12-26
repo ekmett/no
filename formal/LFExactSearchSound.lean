@@ -217,13 +217,26 @@ theorem branch_ok {ps : Ports} {fuel out left}
 
 variable {layout : Select.Layout} {base fuel : Nat} {p : Select.Pick}
 
-private theorem found_at (hit : search n layout base fuel = .found p) :
+def Correct (branch : BranchSearch) : Prop :=
+  ∀ {n ps fuel out left}, inside n ps = true →
+    branch n ps fuel = some (out,left) →
+    left ≤ fuel ∧ match out with
+      | some xs => Covers n (List.range (n+ps.length)) (matrix ps) xs
+      | none => ¬ ∃ xs, Covers n (List.range (n+ps.length)) (matrix ps) xs
+
+theorem correct : Correct tryBranch := by
+  intro n ps fuel out left _ hit
+  cases out <;> exact branch_ok hit
+
+variable {branch : BranchSearch} (contract : Correct branch)
+include contract in
+private theorem found_at (hit : searchWith branch n layout base fuel = .found p) :
     ∃ (i : Nat) (ps : Ports) (rs : List (List Nat)), p.branch = base+i ∧ layout[i]? = some ps ∧
       Select.selected ps p.choices = some rs ∧ rs.flatten.Perm (List.range n) := by
   induction layout generalizing base fuel with
   | nil => contradiction
   | cons ps bs ih =>
-    simp only [search] at hit
+    simp only [searchWith] at hit
     split at hit <;> try contradiction
     rename_i guard
     split at hit <;> try contradiction
@@ -231,31 +244,41 @@ private theorem found_at (hit : search n layout base fuel = .found p) :
       cases hit
       have range : ∀ r ∈ ps, ∀ xs ∈ r, ∀ i ∈ xs, i < n := by
         simpa [inside,List.all_eq_true] using (Bool.and_eq_true_iff.mp guard).2
-      obtain ⟨rs,chosen,used⟩ := recover_ok range (branch_ok done).2
+      obtain ⟨rs,chosen,used⟩ := recover_ok range (contract (Bool.and_eq_true_iff.mp guard).2 done).2
       exact ⟨0,ps,rs,rfl,rfl,chosen,used⟩
     · obtain ⟨i,ps,rs,index,slot,pick,used⟩ := ih hit
       exact ⟨i+1,ps,rs,by omega,slot,pick,used⟩
 
-private theorem missed (hit : search n layout base fuel = .absent) :
+include contract in
+private theorem missed (hit : searchWith branch n layout base fuel = .absent) :
     ¬ ∃ p, Select.Valid n layout p := by
   induction layout generalizing base fuel with
   | nil => simp [Select.Valid]
   | cons ps bs ih =>
-    simp only [search] at hit
+    simp only [searchWith] at hit
     split at hit <;> try contradiction
+    rename_i guard
     split at hit <;> try contradiction
     rename_i left done
     rintro ⟨⟨_|i,js⟩,ports,rs,atPort,choice,used⟩
     · cases atPort
-      exact (branch_ok done).2 (cover_of_valid choice used)
+      exact (contract (Bool.and_eq_true_iff.mp guard).2 done).2 (cover_of_valid choice used)
     · exact ih hit ⟨⟨i,js⟩,ports,rs,atPort,choice,used⟩
 
-theorem sound (hit : solve n layout fuel = .found p) : Select.Valid n layout p := by
-  obtain ⟨i,ps,rs,idx,slot,picked,used⟩ := found_at (base:=0) hit
+include contract in
+theorem soundWith (hit : searchWith branch n layout 0 fuel = .found p) : Select.Valid n layout p := by
+  obtain ⟨i,ps,rs,idx,slot,picked,used⟩ := found_at contract (base:=0) hit
   exact ⟨ps,rs,by rwa [idx,Nat.zero_add],picked,used⟩
 
+include contract in
+theorem absentWith (hit : searchWith branch n layout 0 fuel = .absent) :
+    ¬ ∃ p, Select.Valid n layout p := missed contract (base:=0) hit
+
+theorem sound (hit : solve n layout fuel = .found p) : Select.Valid n layout p :=
+  soundWith correct hit
+
 theorem absent (hit : solve n layout fuel = .absent) :
-    ¬ ∃ p, Select.Valid n layout p := missed (base:=0) hit
+    ¬ ∃ p, Select.Valid n layout p := absentWith correct hit
 
 theorem complete (finished : solve n layout fuel ≠ .exhausted) :
     (∃ p, solve n layout fuel = .found p) ↔ ∃ p, Select.Valid n layout p := by
@@ -268,6 +291,9 @@ theorem complete (finished : solve n layout fuel ≠ .exhausted) :
     | found p => exact ⟨p,rfl⟩
 
 #print axioms branch_ok
+#print axioms correct
+#print axioms soundWith
+#print axioms absentWith
 #print axioms sound
 #print axioms absent
 #print axioms complete
@@ -317,7 +343,7 @@ private theorem search_more (extra : Nat) (done : search n layout base fuel ≠ 
   induction layout generalizing fuel base with
   | nil => rfl
   | cons ps bs ih =>
-    simp only [search] at done ⊢
+    simp only [search,searchWith] at done ⊢
     split at done <;> try contradiction
     rename_i pass
     obtain ⟨fits,active⟩ := Bool.and_eq_true_iff.mp pass

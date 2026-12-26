@@ -88,17 +88,22 @@ def initial (n : Nat) (ps : Ports) : Board :=
 def tryBranch (n : Nat) (ps : Ports) (fuel : Nat) : Report :=
   walk n fuel fuel [.split (initial n ps)]
 
-def search (n : Nat) : Select.Layout → Nat → Nat → Result
+abbrev BranchSearch := Nat → Ports → Nat → Report
+
+-- Share the branch order and work allowance across search strategies.
+def searchWith (branch : BranchSearch) (n : Nat) : Select.Layout → Nat → Nat → Result
   | [],_,_ => .absent
   | ps::bs,i,fuel =>
     let cost := setup n ps
     if cost ≤ fuel && inside n ps then
       let budget := fuel-cost
-      match tryBranch n ps budget with
+      match branch n ps budget with
       | none => .exhausted
       | some (some xs,_) => .found ⟨i,recover xs⟩
-      | some (none,left) => search n bs (i+1) left
+      | some (none,left) => searchWith branch n bs (i+1) left
     else .exhausted
+
+def search := searchWith tryBranch
 
 def solve (n : Nat) (layout : Select.Layout) (fuel : Nat := allowance) : Result :=
   search n layout 0 fuel

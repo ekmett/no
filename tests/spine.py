@@ -3000,6 +3000,27 @@ pay : {0 s : station} -> ticket s -o int -o receipt s
     full.write_text("$values\n")
     run(lean, "--spine-proof", full, source, reject=True)
 
+    # Equal totals hide a shortage. Only integer positions can spend
+    # naturals. An entry accepts a linear integer via file, or no
+    # linear input via empty. Every input has at least one option.
+    n = 10
+    amounts = "int -o " * n
+    entries = "entry -o " * (n + 1)
+    base = ("station : type\nentry : type\nreceipt : station -> type\n"
+            "file : int -o entry\nempty : entry\n")
+    short = "short : {0 s : station} -> " + "int -o " * (n - 1) + entries + "receipt s\n"
+    goal = "%synth settle : (0 s : station) -> " + "nat -o " * n + amounts + "receipt s\n"
+    plan_for(base + short + goal)
+    run(lean, "--spine-values", source, reject=True, reason="no permitted relative LF application")
+
+    # All integer positions must now go to widened naturals, leaving
+    # each linear integer for file and one entry for empty.
+    post = "post : {0 s : station} -> " + amounts + entries + "receipt s\n"
+    plan_for(base + short + post + goal)
+    caller = readback(relative=True)
+    assert caller.count("of_nat") == caller.count("file") == n
+    assert caller.count("empty") == 1
+
     # Braces are required on the local function's hidden argument.
     plan_for("r : type\npack : int -o r\n"
              "%synth use : ({1 x : nat} -> nat) -o nat -o r\n")

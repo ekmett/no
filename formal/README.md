@@ -1195,9 +1195,25 @@ integer. For each station and ticket there exists a receipt for that
 station. The model leaves open how `pay` computes it.
 
 With `next : station -o station` and `issue : (0 s : station) -> ticket s`,
-the CLI accepts `issue (next home)` at `ticket (next home)`. The extra
-test excludes this proof. The type of `next` guarantees some output
-but does not identify a particular station for the dependent index.
+the CLI accepts `issue (next home)` at `ticket (next home)`.
+`verifySorted` excludes this proof. The type of `next` guarantees some
+output but does not identify a particular station for the dependent index.
+
+**What must I show about `next`?** In Lean, select its declaration
+with `m`, a Boolean function on zero-based user declaration slots.
+If `verifyWith m src dag` succeeds, [`relativeWith`](LFRelativeMeaning.lean)
+gives inhabitation in any model satisfying both the declarations and
+[`Actions m`](LFRelativeActions.lean).
+For each selected function, the model's designated result must belong
+to the declared output type at every admissible input, including each
+stage of a curried call. For `next`, this means its chosen output on
+each station must itself be a station. No choice of globals supplies
+this premise for an arbitrary local function.
+
+The [examples](LFRelativeActionExamples.lean) give a model where
+`next` returns its input and a countermodel satisfying every other
+premise with no ticket at `next home`. To rule out vacuity for your
+own signature, you still need to exhibit a model satisfying the premises.
 
 An assumption `bad : void` leaves no valid model, making the implication
 vacuous. Even with a model, an [assumed rule](LFRelativeExamples.lean)
@@ -1291,6 +1307,29 @@ linear input exactly once. In [the ledger](../examples/ledger.lno),
 one operand can use both an adjustment and an amount. Alternatives
 with the same ordered list of reads at one position cover the same
 columns. Search can try just one while the plan still distinguishes them.
+
+For [bipartite matching](LFExactMatch.lean), the solver first sets
+aside the linear inputs shared by every choice at a position. If the
+choices are `f x` and `f y` with all three names linear, both consume
+`f`. The solver reserves `f` once and matches the position to `x` or `y`.
+
+Matching applies when each choice has at most one remaining read and
+no choice reads an input twice. A position can stay unmatched if a
+choice has no remaining reads. Earlier matches can move to make room.
+Other branches use the general exact cover search.
+
+For example, suppose the choices for an entry are `empty` and
+`file i` for any linear integer `i`. A natural can fill an integer
+position by widening, but `file (of_nat n)` falls outside the
+[generated calls](#plans-for-relative-lf-proofs). Ten linear naturals
+need at least ten integer positions. Moving a linear integer from one
+of those positions to an entry can free a place for a natural.
+
+The [dispatcher](LFExactDispatch.lean) checks proposed assignments
+against the original alternatives. To rule out a branch, it checks
+[usage bounds](LFExactHall.lean) for all inputs or a proposed subset.
+If a proposal fails its check, exact cover search continues within
+the remaining budget.
 
 The search shares 32,768 × 256 work units across branches, including
 setup and scans of the remaining alternatives. The diagnostic

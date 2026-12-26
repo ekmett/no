@@ -69,7 +69,7 @@ private theorem plain_lift (a : Raw) (n d : Nat) : Plain (lift n d a) = Plain a 
   | var => rw [lift]; split <;> rfl
   | _ => rfl
 
-private theorem plain_remove {x : Raw} (ok : Plain x) (b : Raw) (d : Nat) :
+theorem plain_remove {x : Raw} (ok : Plain x) (b : Raw) (d : Nat) :
     Plain (instantiate [x] d b) = Plain b := by
   cases b with
   | var i =>
@@ -86,7 +86,7 @@ private theorem atomic (ρ : Env M) (a : Raw) (v : Value M) (plain : Plain a) :
     Member M ρ a v ↔ (eval M ρ a []).2 (v []).1 := by
   cases a <;> first | rfl | contradiction
 
-private theorem member_insert (more : Env M) (a : Raw) (v : Value M) (bound : Env M) :
+theorem member_insert (more : Env M) (a : Raw) (v : Value M) (bound : Env M) :
     Member M (bound ++ (more ++ ρ)) (lift more.length bound.length a) v ↔
       Member M (bound ++ ρ) a v := by
   induction a generalizing bound v with
@@ -112,7 +112,7 @@ theorem member_closed (a : Raw) (v : Value M) (ok : Scoped 0 a) :
   have eq := member_lift M [] ρ a v
   rwa [Eliminators.lift_fixed ok.no_bound,List.append_nil] at eq
 
-private theorem member_remove (x b : Raw) (v : Value M) (ok : Plain x) (bound : Env M) :
+theorem member_remove (x b : Raw) (v : Value M) (ok : Plain x) (bound : Env M) :
     Member M (bound ++ ρ) (instantiate [x] bound.length b) v ↔
       Member M (bound ++ eval M ρ x :: ρ) b v := by
   induction b generalizing bound v with
@@ -133,6 +133,9 @@ theorem member_subst (x b : Raw) (v : Value M) (ok : Plain x) :
     Member M ρ (instantiate [x] 0 b) v ↔ Member M (eval M ρ x :: ρ) b v :=
   member_remove M ρ x b v ok []
 
+#print axioms plain_remove
+#print axioms member_insert
+#print axioms member_remove
 #print axioms eval_lift
 #print axioms eval_subst
 #print axioms member_lift
