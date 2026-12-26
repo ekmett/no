@@ -167,7 +167,7 @@ theorem member_ok {d : Data P} {z : Prior}
   rw [← eq,ok.canonical]
   rfl
 
-private theorem success {d : Data P} {z : Prior} (v : Valid hash d z)
+theorem member_success {d : Data P} {z : Prior} (v : Valid hash d z)
     {nonce : Pin} {bs : Draw × Bytes} (made : member hash fuel src z nonce = some bs) :
     bs.1.nonce = nonce ∧ Success hash fuel src d bs.1 := by
   unfold member at made
@@ -252,7 +252,7 @@ private theorem members {d : Data P} {z : Prior} (v : Valid hash d z)
     obtain ⟨a,hit,made⟩ := Option.bind_eq_some_iff.mp made
     obtain ⟨tail,found,done⟩ := Option.bind_eq_some_iff.mp made
     cases done
-    obtain ⟨same,one⟩ := success hash fuel src v hit
+    obtain ⟨same,one⟩ := member_success hash fuel src v hit
     obtain ⟨order,rest⟩ := ih found
     rw [List.map_cons,List.map_cons,same,order,List.forall_mem_cons]
     exact ⟨rfl,one,rest⟩

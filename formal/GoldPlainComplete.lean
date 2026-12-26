@@ -78,7 +78,7 @@ theorem success_of (law : NativeJoint.Xof hash) (a : Draw)
 
 -- Both instances of Reached replay the same deterministic hash input
 -- sequence, including the whole late packet when hashing its context.
-private theorem unique {key raw compiled : Bytes} {s : Selection} {u v x y}
+theorem reached_unique {key raw compiled : Bytes} {s : Selection} {u v x y}
     (a : GoldPlainLate.Reached hash fuel key raw compiled d s u x)
     (b : GoldPlainLate.Reached hash fuel key raw compiled d s v y) :
     u = v ∧ x = y := by
@@ -153,7 +153,7 @@ theorem one (law : NativeJoint.Xof hash) (a : Draw) (drawn : Success hash fuel s
     GoldPlainLate.complete hash fuel (raw hash src) (compiled hash P) key d s law
       (law.size .blake _ _) (law.size .blake _ _) (law.size .blake _ _) chosen ⟨u,ctx,native⟩
   subst s
-  obtain ⟨rfl,rfl⟩ := unique hash fuel d reached native
+  obtain ⟨rfl,rfl⟩ := reached_unique hash fuel d reached native
   obtain ⟨helper,opening,pkt,read,pos,fit,eight,produced⟩ :=
     GoldPlainEarly.complete hash d r.sel r.transcript.outside r.context law away length early
   let e := entry hash src (first hash d) nonce helper packet r opening

@@ -640,6 +640,7 @@ roots = [
   "GoldPlainFrame",
   "GoldPlainComplete",
   "GoldPlainWriter",
+  "GoldPlainStop",
   "GoldPlainReceipt",
   "GoldCRTFiles",
   "GoldCRTTyped",

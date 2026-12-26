@@ -18,7 +18,7 @@ noncomputable section
 variable {p : Prefix} {P : Record.Plan} {sel : Selection} {u : Field sel}
   {r : Roots} {o : Observation sel F E} {parts : Parts}
 
-private theorem exhausted {hash : NativeFri.Suite} (size : ∀ m n, (hash.b3 m n).length = n)
+theorem exhausted {hash : NativeFri.Suite} (size : ∀ m n, (hash.b3 m n).length = n)
     (M : PrimeField.Modulus) (m : Bytes) {n j : Nat} {e : NativeFri.Error}
     (stop : NativeFri.draw hash M m j n = .error e) : e = .exhausted := by
   induction n generalizing j with
@@ -36,7 +36,7 @@ private theorem exhausted {hash : NativeFri.Suite} (size : ∀ m n, (hash.b3 m n
     · contradiction
     · exact ih stop
 
-private theorem map_error {I A B : Type} {xs : List I} {f : I → Except B A} {e : B}
+theorem map_error {I A B : Type} {xs : List I} {f : I → Except B A} {e : B}
     (err : xs.mapM f = .error e) : ∃ i ∈ xs, f i = .error e := by
   induction xs with
   | nil => contradiction
