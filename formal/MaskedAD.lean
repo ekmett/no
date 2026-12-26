@@ -75,7 +75,7 @@ private theorem reserve_eval (e : Air.Encoding F q) (n : Nat) (u : F)
 def samples (x : Witness (.retained P c) h) (j : Column) :=
   (List.ofFn (x.reserve j)).flatMap fun t => little 64 t.val
 
-private theorem samples_length (x : Witness (.retained P c) h) (j : Column) :
+theorem samples_length (x : Witness (.retained P c) h) (j : Column) :
     (samples x j).length = h*64 := by
   simp [samples,List.length_flatMap,little_length,List.map_const']
 
@@ -95,7 +95,7 @@ private theorem sampled (e : Air.Encoding F q) (valid : s.Valid) (count : s.rese
   simp only [List.getElem_map,List.getElem_ofFn]
   exact hit
 
-private theorem split (x : Witness (.retained P c) h) :
+theorem split (x : Witness (.retained P c) h) :
     SupportBody.body x = encodeFor P c.allow c.bytes (Record.values x.record.words) ++
       (samples x .x ++ (samples x .y ++ (samples x .z ++
         (List.ofFn fun k => x.lane (LaneSupport.slot (SupportFrame.shape (.retained P c) h) k)).flatMap
@@ -107,7 +107,7 @@ private theorem split (x : Witness (.retained P c) h) :
   simp only [List.flatMap_append,List.append_assoc,samples]
 
 omit [DecidableEq F] in
-private theorem linear_zero (cast : Nat → F) (n : Nat) (bs : Bytes) :
+theorem linear_zero (cast : Nat → F) (n : Nat) (bs : Bytes) :
     linear cast (List.replicate n 0) bs = 0 := by
   induction n generalizing bs with
   | zero => rfl

@@ -6158,6 +6158,24 @@ bits. These proofs assume the right digest stream. Modeling SHAKE and
 the byte encoding of the transcript and bounding actual retries are
 separate obligations.
 
+[Goldilocks.lean](Goldilocks.lean) fixes the early agreement field
+at `p = 2^64 − 2^32 + 1`. It is separate from the late prime selected
+for arithmetic projection. Lean checks 32 modular steps to obtain
+`w = 7^(2^32 − 1) mod p`, then 31 squarings to verify
+`w^(2^31) = −1 mod p`. The Proth criterion proves primality and the
+exact order `2^32`. The residue encoding supplies a concrete field for
+the FFT proofs. For `j ≤ 31`, `radix j` has order `2^(j+1)`.
+
+[EarlyGeometry.lean](EarlyGeometry.lean) uses the least power of two
+`n` strictly larger than `max(P,231)`. For `P < 2^30`, the fourfold
+domain fits. Its shift `2^32−1` has order three and keeps the coset
+disjoint from the trace roots. Multiplying by the trace generator
+advances the outer domain by four positions and permutes it.
+The inverse FFT gives public columns of degree below `n`, with exact
+current and next values including wraparound. These results hold in
+any field with the specified Goldilocks encoding. They imply no
+challenge distribution or extension-field size.
+
 ### From scalar clauses to arithmetic gates
 
 [Lowering.lean](Lowering.lean) starts with a resolved clause, after
@@ -6215,6 +6233,22 @@ The proof passes through the following steps.
 4. [SampledTrace](SampledTrace.lean) uses the field encoding, exact side
    checks and ordered row coverage to obtain modular acceptance, then
    invokes the integer bound for a rejected record.
+
+[EarlyAgreement](EarlyAgreement.lean) considers a separate sampled
+table with arbitrary columns and equations. Each query uses the same
+authenticated columns at both signs and their rotations. The verifier
+computes the quotients from those readings. One batch tests each column
+and its multiple by Xⁿ, fixing a unique polynomial of degree below n.
+Equations using a rotated row have degree at most 2n−1 and test both
+quotient terms. A local equation may have degree up to 3n−1 and use
+only the unshifted quotient, provided its value is provably independent
+of the rotated row. The `valid` theorem establishes every equation at
+every n-th root of unity. The `fixed` theorem keeps the decoded early
+columns unchanged across later extensions that agree on the committed
+coset. These results assume the table was bound before mixing, regular
+weights and clean folds, and acceptance on more than a 2⁻¹³⁴ fraction
+of the ordered 512-query sequences. They do not authenticate a table
+or establish validity from one observed proof.
 
 [FreshDraw.lean](FreshDraw.lean) applies the distinct-characteristic
 bound to adaptive candidate queries. A list of equally likely tapes
@@ -7432,6 +7466,62 @@ claims at all qualifying outside points to one masked trace with the
 prescribed selector order. The argument assumes terminal binding and
 does not cover transcript generation, retries or privacy.
 
+[BoundedCarry.bytes](BoundedCarry.lean) gives an integer test for
+agreement on one [ordered request](DigitAgreement.lean). For up to
+`2^20` bytes and canonical coefficients modulo `0 < q < 2^254`, split
+the coefficients, `y` and `q` into eight low-first digits of base
+`B = 2^32`. Let `Sⱼ` be the sum of byte times digit `j`. The canonical
+response is `y` exactly when there are a quotient `k < C = 2^28` and
+carries `dⱼ < 2C` with `d₀ = d₈ = C` satisfying
+
+```text
+Sⱼ + dⱼ + C(B−1) = yⱼ + k qⱼ + B dⱼ₊₁   modulo 2^64 − 2^32 + 1.
+```
+
+Both sides are below `3CB`. Each carry stores a difference biased by
+`C`, allowing large equal final carries on the two sides. The relation
+needs seven internal 29-bit carries. It does not require disclosure of
+them, the quotient or the partial sums. Binding the input and proving
+the range checks and sums in a hidden trace are separate obligations.
+
+[GoldTrace.early_iff](GoldTrace.lean) recovers an ordered byte string
+from eight Boolean field cells per byte. Every request reads that same
+table. Its eight running sums start at zero and add the current byte
+times the public coefficient digits at each step.
+[EarlyTrace.batch_iff](EarlyTrace.lean) uses the final sums directly
+in the carry equations. Boolean field constraints enforce the 28-bit
+quotient and the 29-bit biased carries, with both endpoints fixed to
+`C`. For `255n < 2^28` and a late prime `q < 2^254`, these rows exist
+exactly when all claimed responses equal the corresponding late-field
+linear requests on those `n` bytes. Only the table, running sums and
+auxiliary bits serve as witnesses. The equivalence checks all rows.
+Sampled acceptance, prior binding and hiding require separate proofs.
+
+[CarryBits.check_iff](CarryBits.lean) places those auxiliary bits in
+231 slots per answer. The first 28 hold the quotient. Seven consecutive
+29-bit blocks hold the internal carries. Every block starts with its
+low bit. The eight public linear corrections reuse the same slots and
+put the two fixed endpoints into their constants. Packing preserves the
+original running sums in both directions.
+
+[GoldOpening.lean](GoldOpening.lean) takes the retained bytes followed
+by the X, Y and Z reserve columns, in order. Each of the `3h` reserve
+entries occupies 64 little-endian bytes. The proof discards exactly the
+zero-weight tail of the older request. No odd-lane coins or sumcheck
+path enter this opening. Even a false record has a unique interpretation
+at the prescribed length for a valid plan.
+
+[GoldSound.answers_iff](GoldSound.lean) identifies the three agreement
+checks with the actual masked replies at each outside point. `honest`
+constructs one early table from a checked source record and arbitrary
+reserve bytes. The same table serves every selected field. `accepted`
+recovers the original `Record.check` and exact comparison scratch above
+the retained projection cap. Within each qualifying field the recomputed
+claims must satisfy [MaskedMix.Heavy](MaskedMix.lean) at enough distinct
+points with the same mask and oracle. `authenticated` separately requires
+that the early proof verifier bind a key, plan, header, nonce and reserve
+count to one table and enforce the Goldilocks rows on that table.
+
 [WordOpening.lean](WordOpening.lean) uses the same degree-four
 checker with one field coordinate per coin. For `P` payload bytes and
 `K` coins the depth now covers `8P+K` positions. The three reserve
@@ -8012,6 +8102,8 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PublicOpening.combined, verified, complete, sound and joint](PublicOpening.lean) | One sumcheck covers both word and reserve contributions. Its public verification predicate assumes authentication of one combined terminal value. | [Masked replies](MaskedWire.lean) and [interleaved sumcheck](InterleavedView.lean) |
 | [No.PublicCheck.verify_iff, honest, required and sound](PublicCheck.lean) | The public field checker consumes one coefficient pair per round and requires accepted evidence for the combined terminal value. | [Conditional verifier](PublicOpening.lean) |
 | [No.MatrixCheck.verify_iff, required, complete and sound](MatrixCheck.lean) | Derive the unique matrix evaluation from the terminal scalar and check one token on the extended path. | [Byte matrix](PublicMatrix.lean) and [public packet](PublicCheck.lean) |
+| [No.GoldOpening.shape, canonical and reply](GoldOpening.lean) | A fixed payload and three reserve columns supply exactly the masked byte requests. | [Masked arithmetic](MaskedAD.lean) |
+| [No.GoldSound.honest, accepted and authenticated](GoldSound.lean) | Above the projection cap, agreement and masked trace frequency force the source assignment and scratch. | [Early equations](EarlyTrace.lean) and [masked constraints](MaskedSound.lean) |
 | [No.MaskedSound.claims, active and accepted_one](MaskedSound.lean) | Frequent masked openings and heavy masked batches on one compact message enforce the original assignment and scratch above the public projection cap. | [Matrix check](MatrixCheck.lean), [masked batch](MaskedMix.lean) and [projection bound](RetainedBound.lean) |
 | [No.WireSplit.splitKnown, restored, reply_iff and check](WireSplit.lean) | Specialize the three requests at known wire coordinates and restore the same masked reply. | [Reverse tape](WireOpening.lean) and [public packet](PublicCheck.lean) |
 | [No.PublicClosure.split, fixed_iff, independent and response](PublicClosure.lean) | Reuse public products bound to the same record and retain every private constraint and required word. | [Disclosure consumer](../proof/src/tape/disclosure.rs) |

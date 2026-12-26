@@ -1083,6 +1083,19 @@ the source assignment and comparison scratch are exact. A zero cap
 removes the integer projection error only. One accepted transcript
 does not prove either frequency condition.
 
+[GoldSound](formal/GoldSound.lean) gives an alternative arithmetic
+argument using one [Goldilocks table](formal/EarlyTrace.lean) fixed
+before field selection. Its [input](formal/GoldOpening.lean) contains
+the retained bytes and three reserve columns. For body length `m`
+with `255m < 2^28`, the bit, running-sum, quotient and carry equations
+are equivalent to the three masked replies in the selected field.
+Together with the masked batch frequency condition they give the same
+source and scratch conclusion above the retained projection cap.
+For the 256-bit triangle with 1,025 reserve rows, `m = 196,810` and
+the cap is zero. The result still requires the early proof to enforce
+the equations on one bound input. It proves no hiding, sampling error
+for that proof, or correspondence to a released verifier.
+
 For the prospective [sixteen-weight composition](formal/MaskedMix.lean),
 [MaskedView.uniform](formal/MaskedView.lean) simulates the mixed vector,
 ordered rows, masked tape replies and opened mask values together.
