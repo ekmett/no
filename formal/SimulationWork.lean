@@ -29,54 +29,52 @@ private theorem powers (g : K) (n : Nat) (v : K) (a : Array K) :
   | zero => rfl
   | succ n ih => rw [FastExtend.powers,ih,Array.size_push]; omega
 
--- Sum the output lengths of the non-leaf butterfly calls. The
--- native transform builds its own table of powers at each call.
-def native : Nat → K → (Nat → K) → Nat × Nat
-  | 0,_,_ => (0,0)
-  | k+1,g,v =>
-    let a := native k (g*g) (fun i => v (2*i))
-    let b := native k (g*g) (fun i => v (2*i+1))
-    (a.1 + b.1 + (FastExtend.transform (k+1) g v).size,
-     a.2 + b.2 + (FastExtend.powers g (2^k) 1 #[]).size)
+-- Both transforms share a level plan. For each non-leaf call, count
+-- its actual output cells and its single array of scaled odd terms.
+def butterflies {V : Type} (run : FastExtend.Plan K → Nat → Nat → Array V) :
+    FastExtend.Plan K → Nat → Nat → Nat × Nat
+  | .leaf,_,_ => (0,0)
+  | .stage n w child,i,d =>
+    let a := butterflies run child i (2*d)
+    let b := butterflies run child (i+d) (2*d)
+    (a.1 + b.1 + (run (.stage n w child) i d).size, a.2 + b.2 + n)
 
-theorem native_exact (k : Nat) (g : K) (v : Nat → K) :
-    (FastExtend.transform k g v).size = 2^k ∧ (native k g v).1 = k*2^k ∧
-      2*(native k g v).2 = k*2^k := by
-  induction k generalizing g v with
-  | zero => exact ⟨rfl,rfl,rfl⟩
+def twiddles : FastExtend.Plan K → Nat
+  | .leaf => 0
+  | .stage _ w rest => w.size + twiddles rest
+
+private theorem work {V : Type} (run : FastExtend.Plan K → Nat → Nat → Array V)
+    (size : ∀ k g i d, (run (FastExtend.plan k g) i d).size = 2^k)
+    (k : Nat) (g : K) (i d : Nat) :
+    let plan := FastExtend.plan k g
+    (run plan i d).size = 2^k ∧ (butterflies run plan i d).1 = k*2^k ∧
+      2*(butterflies run plan i d).2 = k*2^k ∧ twiddles plan + 1 = 2^k := by
+  induction k generalizing g i d with
+  | zero => exact ⟨size ..,rfl,rfl,rfl⟩
   | succ k ih =>
-    obtain ⟨_,a,b⟩ := ih (g*g) (fun i => v (2*i))
-    obtain ⟨_,c,d⟩ := ih (g*g) (fun i => v (2*i+1))
-    simp only [native,FastExtend.transform,Array.size_ofFn,powers,Array.size_empty,
+    obtain ⟨_,a,b,w⟩ := ih (g*g) i (2*d)
+    obtain ⟨_,c,e,_⟩ := ih (g*g) (i+d) (2*d)
+    have len := size (k+1) g i d
+    rw [FastExtend.plan] at len
+    simp only [FastExtend.plan,butterflies,len,twiddles,powers,Array.size_empty,
       Nat.succ_mul k,Nat.pow_succ,← Nat.mul_assoc,true_and]
     omega
 
--- In the cubic kernel both children share the same plan. Its
--- per-call scratch array holds the scaled odd terms.
-def cubic (v : Nat → E) : GoldExtend.Plan → Nat → Nat → Nat × Nat
-  | .leaf,_,_ => (0,0)
-  | .stage n w child,i,d =>
-    let a := cubic v child i (2*d)
-    let b := cubic v child (i+d) (2*d)
-    (a.1 + b.1 + (GoldExtend.transform v (.stage n w child) i d).size,
-     a.2 + b.2 + n)
+def native (k : Nat) (g : K) (v : Nat → K) :=
+  butterflies (FastExtend.run (fun x z => z*x) (·+·) (·-·) v) (FastExtend.plan k g) 0 1
 
-def twiddles : GoldExtend.Plan → Nat
-  | .leaf => 0
-  | .stage _ w rest => w.size + twiddles rest
+theorem native_exact (k : Nat) (g : K) (v : Nat → K) :
+    (FastExtend.transform k g v).size = 2^k ∧ (native k g v).1 = k*2^k ∧
+      2*(native k g v).2 = k*2^k ∧ twiddles (FastExtend.plan k g) + 1 = 2^k :=
+  work _ (FastExtend.run_size (fun x z => z*x) (·+·) (·-·) v) k g 0 1
+
+def cubic (v : Nat → E) := butterflies (GoldExtend.transform v)
 
 theorem cubic_exact (k : Nat) (g : F) (v : Nat → E) (i d : Nat) :
     let plan := GoldExtend.plan k g
     (GoldExtend.transform v plan i d).size = 2^k ∧ (cubic v plan i d).1 = k*2^k ∧
-      2*(cubic v plan i d).2 = k*2^k ∧ twiddles plan + 1 = 2^k := by
-  induction k generalizing g i d with
-  | zero => exact ⟨rfl,rfl,rfl,rfl⟩
-  | succ k ih =>
-    obtain ⟨_,a,b,w⟩ := ih (g*g) i (2*d)
-    obtain ⟨_,c,e,_⟩ := ih (g*g) (i+d) (2*d)
-    simp only [GoldExtend.plan,GoldExtend.transform,cubic,twiddles,Array.size_ofFn,powers,
-      Array.size_empty,Nat.succ_mul k,Nat.pow_succ,← Nat.mul_assoc,true_and]
-    omega
+      2*(cubic v plan i d).2 = k*2^k ∧ twiddles plan + 1 = 2^k :=
+  work _ (GoldExtend.transform_size v) k g i d
 
 section Index
 variable {A V : Type} [BEq A] [Hashable A] (key : K → A) (g : K) (a : Array V) (zero : V)
@@ -114,9 +112,10 @@ theorem masks (t : SimulationTape.Tape (script lim ok)) :
       2*(native (l+2) g v.read).2 = (l+2)*i.late.size ∧
       (cubic w.read plan 0 1).1 = (gold P+2)*i.early.size ∧
       2*(cubic w.read plan 0 1).2 = (gold P+2)*i.early.size ∧
-      twiddles plan + 1 = i.early.size := by
+      twiddles plan + 1 = i.early.size ∧
+      twiddles (FastExtend.plan (l+2) g) + 1 = i.late.size := by
   intro i l k g v cs w plan
-  obtain ⟨a,b,c⟩ := native_exact (l+2) g v.read
+  obtain ⟨a,b,c,weights⟩ := native_exact (l+2) g v.read
   obtain ⟨d,e,f,h⟩ := cubic_exact (k+2) (Goldilocks.radix (k+1)) w.read 0 1
   change i.late.size = 2^(l+2) at a
   change i.early.size = 2^(k+2) at d
@@ -124,7 +123,7 @@ theorem masks (t : SimulationTape.Tape (script lim ok)) :
   have left : 2^l = L P := GoldLateAccept.rows_eq lim.native
   have right : 2^k = N P := by rw [← eq]
   rw [a,d,eq]
-  exact ⟨by rw [Nat.pow_add,left,Nat.mul_comm],by rw [Nat.pow_add,right,Nat.mul_comm],b,c,e,f,h⟩
+  exact ⟨by rw [Nat.pow_add,left,Nat.mul_comm],by rw [Nat.pow_add,right,Nat.mul_comm],b,c,e,f,h,weights⟩
 
 section Commitments
 variable {K : Type}

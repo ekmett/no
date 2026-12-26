@@ -51,47 +51,14 @@ private theorem minusE_eq (x y : E) : minusE x y = x-y := by
   change (⟨x.c0-y.c0,x.c1-y.c1,x.c2-y.c2⟩ : E) = _
   simp only [Lean.Grind.Ring.sub_eq_add_neg]; rfl
 
--- Build just one table of powers per level. Both strided calls
--- use the same child transform.
-inductive Plan where
-  | leaf
-  | stage (n : Nat) (weights : Array F) (child : Plan)
+abbrev Plan := FastExtend.Plan F
+abbrev plan := FastExtend.plan (F:=F)
 
-def plan : Nat → F → Plan
-  | 0, _ => .leaf
-  | k+1, g => .stage (2^k) (powers g (2^k) 1 #[]) (plan k (g*g))
+def transform (v : Nat → E) (p : Plan) (i d : Nat) : Array E :=
+  FastExtend.run scale plusE minusE v p i d
 
-def transform (v : Nat → E) : Plan → Nat → Nat → Array E
-  | .leaf, i, _ => #[v i]
-  | .stage n weights child, i, stride =>
-      let even := transform v child i (2*stride)
-      let odd := transform v child (i+stride) (2*stride)
-      let terms := Array.ofFn fun j : Fin n =>
-        scale (odd[j.val]?.getD 0) (weights[j.val]?.getD 0)
-      Array.ofFn fun r : Fin (n*2) =>
-        let j := r.val % n
-        let a := even[j]?.getD 0
-        let b := terms[j]?.getD 0
-        if r.val < n then plusE a b else minusE a b
-
-private theorem transform_eq (v : Nat → E) (k : Nat) (g : F) (a d : Nat)
-    {i : Nat} (hi : i < 2^k) :
-    (transform v (plan k g) a d)[i]?.getD 0 =
-      FFT.fft k (embed g) (fun r => v (a+d*r)) i := by
-  induction k generalizing g a d i with
-  | zero =>
-    have : i = 0 := by simpa using hi
-    simp [this,plan,transform,FFT.fft]
-  | succ k ih =>
-    have hj := Nat.mod_lt i (Nat.two_pow_pos k)
-    rw [plan,transform,Array.getElem?_ofFn,← Nat.pow_succ,dif_pos hi,Option.getD_some,FFT.fft]
-    have even (r : Nat) : a+d*(2*r) = a+2*d*r := by rw [← Nat.mul_assoc,Nat.mul_comm d]
-    have odd (r : Nat) : a+d*(2*r+1) = a+d+2*d*r := by
-      rw [Nat.mul_succ,← Nat.mul_assoc,Nat.mul_comm d 2]; omega
-    have sc (x : E) (z : F) : scale x z = embed z*x := by
-      rw [show embed z*x = x*embed z by grind,GoldCubic.mul_base]; rfl
-    simp only [Array.getElem?_ofFn,dif_pos hj,Option.getD_some,ih _ _ _ hj,
-      power _ hj,sc,plusE_eq,minusE_eq,GoldCubic.embed_pow,GoldCubic.embed_mul,even,odd]
+theorem transform_size (v : Nat → E) (k : Nat) (g : F) (i d : Nat) :
+    (transform v (plan k g) i d).size = 2^k := FastExtend.run_size ..
 
 theorem embed_inv (a : F) : embed a⁻¹ = (embed a)⁻¹ := by
   by_cases z : a = 0
@@ -125,7 +92,11 @@ def table (P : Nat) (v : Nat → E) : Array E :=
 
 private theorem run (v : Nat → E) (k : Nat) (g : F) {i : Nat} (hi : i < 2^k) :
     (transform v (plan k g) 0 1)[i]?.getD 0 = FFT.fft k (embed g) v i := by
-  simpa only [Nat.one_mul,Nat.zero_add] using transform_eq v k g 0 1 hi
+  have sc (x : E) (z : F) : scale x z = embed z*x := by
+    rw [show embed z*x = x*embed z by grind,GoldCubic.mul_base]; rfl
+  simpa only [transform,plan,Nat.one_mul,Nat.zero_add] using
+    FastExtend.run_eq embed scale plusE minusE sc plusE_eq minusE_eq
+      GoldCubic.embed_pow GoldCubic.embed_mul v k g 0 1 hi
 
 -- Forward transform alone for tapes already in coefficient order.
 def forward (k : Nat) (g : F) (v : Nat → E) : Array E :=
@@ -133,7 +104,7 @@ def forward (k : Nat) (g : F) (v : Nat → E) : Array E :=
 
 theorem forward_size (k : Nat) (g : F) (v : Nat → E) :
     (forward (k+1) g v).size = 2^(k+1) := by
-  rw [forward,plan,transform,Array.size_ofFn,Nat.pow_succ]
+  rw [forward,transform_size]
 
 theorem forward_eq (k : Nat) (g : F) (v : Nat → E) {i : Nat} (hi : i < 2^k) :
     (forward k g v)[i]?.getD 0 = FFT.fft k (embed g) v i :=
@@ -155,6 +126,12 @@ theorem lookup {P i : Nat} (v : Nat → E) (fit : depth P ≤ 30)
       Lean.Grind.Field.div_eq_mul_inv,Lean.Grind.Semiring.mul_assoc]
     rfl
   · rw [if_neg hj,if_neg hj]
+
+-- Compare the shared traversal directly against the recursive equations.
+#guard
+  let g := Goldilocks.radix 3
+  let v := fun i => encoding.cast (i*i + 5*i + 17)
+  FastExtend.transform 4 g v == Array.ofFn (fun i : Fin 16 => FFT.fft 4 g v i)
 
 -- Compare all four cosets of a mixed-coordinate cubic column.
 #guard

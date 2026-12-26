@@ -38,16 +38,14 @@ private theorem eval_eq (xs : List F) (z : F) :
 
 private theorem coefficient (k : Nat) (w : F) (v : Nat → F) {i : Nat} (hi : i < 2^k) :
     (coefficients k w v)[i]?.getD 0 = FFT.coefficients k w⁻¹ v i := by
-  have length : (FastExtend.transform k w⁻¹ v).size = 2^k := by
-    cases k <;> simp [FastExtend.transform]
   rw [coefficients,Array.getElem?_map,FFT.coefficients,← FastExtend.transform_eq _ _ _ hi,
     FastExtend.count,Lean.Grind.Field.div_eq_mul_inv]
-  simp [hi,length]
+  simp [hi,FastExtend.transform_size]
 
 theorem evaluate_eq (k : Nat) (w : F) (v : Nat → F) (z : F) :
     evaluate (coefficients k w v) z = FFT.polynomial k w⁻¹ v z := by
   have length : (coefficients k w v).toList.length = 2^k := by
-    cases k <;> simp [coefficients,FastExtend.transform]
+    simp [coefficients,FastExtend.transform_size]
   rw [evaluate,eval_eq,length,FFT.polynomial,FFT.evaluation,FFT.evaluation]
   apply FFT.sum_congr
   intro i hi

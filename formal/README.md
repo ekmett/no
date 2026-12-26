@@ -8712,8 +8712,12 @@ constructing messages or computing hashes.
 [SimulationWork.branch](SimulationWork.lean) counts a selected
 execution with the existing vector folds. The two mixed mask
 transforms produce at most 1,179,648 table entries and 23,199,744
-butterfly output cells. The two FRI plays use at most 35 challenge
-invocations and 2,359,288 commitment leaf calls. Including native
+butterfly output cells. Both transforms use the same
+[strided traversal](FastExtend.lean). For a transform of length
+`N = 2^k`, [SimulationWork.masks](SimulationWork.lean) counts
+`N - 1` twiddle factors across all levels and `k * N / 2` scaled odd
+terms, each reused in two outputs. The two FRI plays use at most 35
+challenge invocations and 2,359,288 commitment leaf calls. Including native
 replay gives at most 1,310,714 fold pair evaluations. The initial
 five root reductions and missing sibling subtrees have the separate
 `SimulationStep.parents` and `batch_work` bounds. Scalar opening paths

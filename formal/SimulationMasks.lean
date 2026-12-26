@@ -90,7 +90,7 @@ theorem prepare_eq (t : SimulationTape.Tape (script lim ok)) :
   let a := script lim ok
   have v := FastMask.vector a.late.cosets.domain t.native (native P sel t.native.val)
     (Profile.domain (ProtectedPrivacy.run p lim ok) lim.native)
-    (native_eq lim ok t.native) (by rw [native,FastExtend.transform,Array.size_ofFn])
+    (native_eq lim ok t.native) (by rw [native,FastExtend.transform_size])
   let cs := ProtectedTape.coefficients a t.early
   have e := FastMask.vector (ProtectedRandom.domain a) cs (cubic (EarlyGeometry.depth a.w) cs.val)
     (early_domain lim ok) (cubic_eq ((EarlyGeometry.fits _).mpr a.room) cs)
