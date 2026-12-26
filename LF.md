@@ -2180,9 +2180,21 @@ The linear argument `x` is still used exactly once. With `red : color`
 and an instance for `color`, a proof can use `twice red` or `x => twice x`.
 
 The helper fragment supports one implicit type and its class constraint.
-A helper body can apply a method or an earlier helper to local arguments
-when the callee’s final result type mentions the carrier. For example,
-`step : a -o a` qualifies, but `sink : a -> color -o color` does not.
+A call to a method or an earlier helper can infer the carrier from the
+expected result, as in `twice start`. An argument whose type is already
+known can also determine the carrier. For example, add the method
+`sink : a -> color -o color` to `action` and define this helper.
+
+```no
+relay : {0 a : type, w d : action a}. a -> color -o color = a d x => sink x
+```
+
+Here `x : a` determines the carrier of `sink`. With `high : flag` and
+instances for both types, `relay high red` uses the `flag` instance and
+produces the same graph as `relay {flag} high red`. Replacing `sink x`
+with `sink start` leaves the carrier unresolved because `start` itself
+needs an expected type.
+
 Imports, local `let` bindings and the case analysis and equality goal in
 [the barrier example](examples/action.no) fall outside this fragment.
 

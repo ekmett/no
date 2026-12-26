@@ -179,6 +179,7 @@ theorem Certificate.invoke (c : Certificate src dag) {n m key d}
     ∃ i helper entry inst dict,
       c.input.helpers[i]? = some helper ∧
       helperEntry c.input c.registration.unpack (helper,i) = some entry ∧
+      Inferred c.input c.registration.unpack (helper,i) entry ∧
       Forwarded c.registration (m-n,entry.2) ∧
       (∃ site ∈ c.sites, c.Named site helper.name ∧
         Nonempty (Body c.verified.state (m-n,entry.2) site)) ∧
@@ -207,16 +208,9 @@ theorem Certificate.invoke (c : Certificate src dag) {n m key d}
   have row := reg.recorded (.inr slot)
   rw [show k = site.slot from body.slot] at row
   have named := c.named member row
-  have label : entry.1.1 = h.name := by
-    unfold helperEntry at built
-    obtain ⟨⟨_,_,xs⟩,_,more⟩ := Option.bind_eq_some_iff.mp built
-    cases xs with
-    | cons => contradiction
-    | nil =>
-      obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp more
-      cases eq; rfl
+  obtain ⟨label,inferred⟩ := helperEntry_ok built
   rw [label] at named
-  refine ⟨i,h,entry,inst,dict,List.mem_zipIdx_iff_getElem?.mp idx,built,?_,
+  refine ⟨i,h,entry,inst,dict,List.mem_zipIdx_iff_getElem?.mp idx,built,inferred,?_,
     ⟨site,member,named,?_⟩,mem,carrier,decl,present⟩
   · simpa using given
   · simpa using Nonempty.intro body

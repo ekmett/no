@@ -210,6 +210,52 @@ with tempfile.TemporaryDirectory() as tmp:
     bad = f"bad : {hidden} color -o color = a d => sink start\n"
     verify(sink + bad + tail, applied, accept=False)
 
+    # The result is color, but high selects the flag dictionary. Changing
+    # even an unused field of that dictionary invalidates the old graph.
+    relay = f"relay : {hidden} a -> color -o color = a d x => sink x\n"
+    relayed = sink + relay + tail
+    through = compile_graph(relayed, "relay high red")
+    assert through.count("\ndef @instance::") == 1
+    assert compile_graph(relayed, "relay {flag} high red") == through
+    other = relayed.replace("start = red", "start = blue")
+    assert compile_graph(other, "relay high red") == through
+    changed = relayed.replace("start = high", "start = low")
+    assert compile_graph(changed, "relay high red") != through
+    verify(changed, through, accept=False)
+    via = f"via : {hidden} a -> color -o color = a d x => relay x\n"
+    compile_graph(sink + relay + via + tail, "via high red")
+
+    # An unused helper must still resolve its calls and respect grades.
+    verify(relayed, applied)
+    for domain in ("a -o", "color ->"):
+        verify(sink + relay.replace("a ->", domain) + tail, applied, accept=False)
+    stepped = relay.replace("sink x", "sink (step x)")
+    nested = compile_graph(sink + stepped + tail, "relay high red")
+    shadow = stepped.replace("x", "start")
+    assert compile_graph(sink + shadow + tail, "relay high red") == nested
+    verify(sink + stepped.replace("step x", "step start") + tail, applied, accept=False)
+    local = f"relay : {hidden} (a -> a) -> color -o color = a d k => sink (k start)\n"
+    compile_graph(sink + local + tail, "relay {flag} (x => x) red")
+
+    # Either carrier argument can determine the type of start. A local
+    # in the fixed color position of wipe provides no such information.
+    extra = sink + ("  combine : a -> a -> color -o color\n"
+                    "  wipe : color -> a -> color -o color\n")
+    equations = body + "  combine x z y = y\n  wipe x z y = y\n"
+    rest = tail.replace(body, equations)
+    unused = compile_graph(extra + rest, "sink high red")
+    for expr in ("combine x start", "combine start x"):
+        helper = relay.replace("sink x", expr)
+        compile_graph(extra + helper + rest, "relay high red")
+        verify(extra + helper + rest, unused)
+    partial = f"relay : {hidden} a -> color -o color = a d => combine start\n"
+    compile_graph(extra + partial + rest, "relay high red")
+    wipe = f"relay : {hidden} color -> a -> color -o color = a d x y => wipe x y\n"
+    compile_graph(extra + wipe + rest, "relay red high red")
+    for helper in (relay.replace("sink x", "combine start start"),
+                   f"bad : {hidden} color -> color -o color = a d x => wipe x start\n"):
+        verify(extra + helper + rest, unused, accept=False)
+
     # Rust expands the let away. A matching graph alone cannot make
     # unsupported helper syntax part of the closed reader.
     source.write_text(direct.replace("step (step x)", "let y = step x in step y"))

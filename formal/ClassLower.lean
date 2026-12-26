@@ -95,42 +95,167 @@ def accessors (src : Probe) (unpack : Nat) : List Entry :=
   src.methods.zipIdx.map fun ((name,ty),i) =>
     ((name,methodTy head ty),getter unpack src.methods.length i)
 
--- The expected result must determine the carrier, even after supplying
--- any number of visible arguments. A use solely in the domain is not
--- enough. Track the carrier through the ordinary, mixed telescope.
-private def mentions (n : Nat) : Form → Bool
-  | .bound i => i == n
-  | .arr _ _ a b => mentions n a || mentions (n+1) b
-  | .both a b => mentions n a || mentions n b
+namespace Helper
+open Index (Ty)
+
+-- Decode each source signature in its own mixed telescope. Every use
+-- of the carrier must point past exactly the intervening proof binders.
+-- The resulting types share a single type variable, even under arrows.
+def signature (form : Form) : Option Ty := do
+  guard (ordinary form)
+  IndexEvents.readTy [.typeVar] form
+
+def mentions : Ty → Bool
+  | .tvar 0 => true
+  | .arr _ a b | .both a b => mentions a || mentions b
   | _ => false
 
-private def rigid (n : Nat) : Form → Bool
-  | .arr _ _ _ b => rigid (n+1) b
-  | t => mentions n t
+-- Peel just the visible lambdas, retaining any unconsumed arrows.
+def telescope : Nat → Ty → List Ty → Option (List Ty × Ty)
+  | 0,t,locals => some (locals,t)
+  | n+1,.arr _ a b,locals => telescope n b (a::locals)
+  | _,_,_ => none
+
+-- The flag says whether this expression synthesizes without its
+-- expected type. A pending operand needs a carrier in its domain.
+-- It cannot itself determine the function's missing carrier. Leave
+-- that question open for later operands and the residual result.
+inductive Infers (first : Nat) (scope : Array (String × Form)) (locals : List Ty) :
+    Raw → Ty → Bool → Prop where
+  | arg : locals[i]? = some t → Infers first scope locals (.var i) t true
+  | call : scope[i]? = some (label,form) → signature form = some t →
+      Infers first scope locals
+        (.app (.app (.atom (objectKey (first+i))) (.var (locals.length+1))) (.var locals.length))
+        t false
+  | app : Infers first scope locals f (.arr q a b) known →
+      Infers first scope locals x a ready → (ready || mentions a) = true →
+      Infers first scope locals (.app f x) b (known || (ready && mentions a))
+
+-- Trace an independent synthesis to an ordinary binder. The trace
+-- can cross to an operand only at a matching carrier-bearing domain.
+inductive FromLocal (first : Nat) (scope : Array (String × Form)) (locals : List Ty) :
+    Raw → Ty → Prop where
+  | arg : locals[i]? = some t → FromLocal first scope locals (.var i) t
+  | head : FromLocal first scope locals f (.arr q a b) →
+      FromLocal first scope locals (.app f x) b
+  | operand : Infers first scope locals f (.arr q a b) known → mentions a = true →
+      FromLocal first scope locals x a → FromLocal first scope locals (.app f x) b
+
+theorem Infers.origin {first scope locals e t known}
+    (h : Infers first scope locals e t known) (independent : known = true) :
+    FromLocal first scope locals e t := by
+  induction h with
+  | arg slot => exact .arg slot
+  | call => contradiction
+  | app fn _ _ left right =>
+    rcases Bool.or_eq_true_iff.mp independent with head | arg
+    · exact .head (left head)
+    obtain ⟨ready,aligned⟩ := Bool.and_eq_true_iff.mp arg
+    exact .operand fn aligned (right ready)
+
+private structure Result (first : Nat) (scope : Array (String × Form)) (locals : List Ty)
+    (e : Raw) where
+  ty : Ty
+  known : Bool
+  checked : Infers first scope locals e ty known
+
+private def infer (first : Nat) (scope : Array (String × Form)) (locals : List Ty) :
+    (e : Raw) → Option (Result first scope locals e)
+  | .var i => do
+    match h : locals[i]? with
+    | some t => return ⟨t,true,.arg h⟩
+    | none => failure
+  | .app (.app (.atom key) (.var c)) (.var d) => do
+    let i := key/3 - first
+    if h : key = objectKey (first+i) ∧ c = locals.length+1 ∧ d = locals.length then
+      match slot : scope[i]? with
+      | some (_,form) =>
+        match read : signature form with
+        | some t => return ⟨t,false,by rw [h.1,h.2.1,h.2.2]; exact .call slot read⟩
+        | none => failure
+      | none => failure
+    else failure
+  | .app f x => do
+    let u ← infer first scope locals f
+    match shape : u.ty with
+    | .arr _ a b =>
+      let v ← infer first scope locals x
+      if ok : v.ty = a ∧ (v.known || mentions a) = true then
+        return ⟨b,u.known || (v.known && mentions a),
+          .app (shape ▸ u.checked) (ok.1 ▸ v.checked) ok.2⟩
+      else failure
+    | _ => failure
+  | _ => none
+
+def Determined (first : Nat) (scope : Array (String × Form)) (h : Helper) (e : Raw) : Prop :=
+  ∃ ty locals target known, signature h.result = some ty ∧
+    telescope (h.rhs.args.length-2) ty [] = some (locals,target) ∧
+    Infers first scope locals e target known ∧
+    ((known = true ∧ FromLocal first scope locals e target) ∨ mentions target = true)
+
+private def determine (first : Nat) (scope : Array (String × Form)) (h : Helper) (e : Raw) :
+    Option (PLift (Determined first scope h e)) := do
+  match read : signature h.result with
+  | none => failure
+  | some ty =>
+    match binders : telescope (h.rhs.args.length-2) ty [] with
+    | none => failure
+    | some (locals,target) =>
+      let r ← infer first scope locals e
+      if ok : r.ty = target ∧ (r.known || mentions target) = true then
+        have checked : Infers first scope locals e target r.known := ok.1 ▸ r.checked
+        return ⟨ty,locals,target,r.known,read,binders,checked,
+          (Bool.or_eq_true_iff.mp ok.2).imp_left fun k => ⟨k,checked.origin k⟩⟩
+      else failure
+
+end Helper
 
 -- Resolve an ordinary argument before a method with the same spelling.
 -- The two hidden binders stay in the lexical telescope but cannot be
 -- supplied directly as operands. Only prior constrained globals are
 -- available through the unique local dictionary.
-private def resolve (args : List String) (scope : Std.HashMap String (Form × Nat))
+private def resolve (args : List String) (scope : Std.HashMap String Nat)
     (first : Nat) (x : String) : Option Raw := do
   let depth := args.length - 2
   if let some i := args.idxOf? x then
     guard (i < depth)
     return .var i
-  let (ty,i) ← scope[x]?
-  guard (ordinary ty && rigid 0 ty)
+  let i ← scope[x]?
   return .app (.app (.atom (objectKey (first+i))) (.var (depth+1))) (.var depth)
 
+def helperScope (src : Probe) (i : Nat) :=
+  src.methods ++ (src.helpers.take i).map fun h => (h.name,h.result)
+
+private def helperBody (scope : List (String × Form)) (first : Nat) (h : Helper) : Option Raw := do
+  let names := Std.HashMap.ofList (scope.map Prod.fst).zipIdx
+  let call := resolve h.rhs.args.reverse names first
+  let (body,depth,[]) ← SourceOverlay.readApplication call (fun _ => false) [] h.rhs.body | failure
+  guard (depth + h.rhs.args.length ≤ 256)
+  return body
+
 def helperEntry (src : Probe) (unpack : Nat) (p : Helper × Nat) : Option Entry := do
-  let prior := (src.helpers.take p.2).map fun h => (h.name,h.result)
-  let args := p.1.rhs.args
-  let scope := Std.HashMap.ofList ((src.methods ++ prior).zipIdx.map fun ((x,ty),i) => (x,ty,i))
-  let call := resolve args.reverse scope (unpack+1)
-  let (body,depth,[]) ← SourceOverlay.readApplication call (fun _ => false) [] p.1.rhs.body | failure
-  guard (depth + args.length ≤ 256)
+  let scope := helperScope src p.2
+  let body ← helperBody scope (unpack+1) p.1
+  let _ ← Helper.determine (unpack+1) scope.toArray p.1 body
   let ty := methodTy (.head src.header.families.length) p.1.result
-  return ((p.1.name,ty),args.foldr (fun _ t => .lam t) body)
+  return ((p.1.name,ty),p.1.rhs.args.foldr (fun _ t => .lam t) body)
+
+def Inferred (src : Probe) (unpack : Nat) (p : Helper × Nat) (e : Entry) : Prop :=
+  ∃ body, helperBody (helperScope src p.2) (unpack+1) p.1 = some body ∧
+    Helper.Determined (unpack+1) (helperScope src p.2).toArray p.1 body ∧
+    e.2 = p.1.rhs.args.foldr (fun _ t => .lam t) body
+
+theorem helperEntry_ok {src unpack p e} (built : helperEntry src unpack p = some e) :
+    e.1 = (p.1.name,methodTy (.head src.header.families.length) p.1.result) ∧
+    Inferred src unpack p e := by
+  unfold helperEntry at built
+  obtain ⟨body,read,more⟩ := Option.bind_eq_some_iff.mp built
+  obtain ⟨valid,_,eq⟩ := Option.bind_eq_some_iff.mp more
+  cases eq
+  exact ⟨rfl,body,read,valid.down,rfl⟩
+
+#print axioms Helper.Infers.origin
+#print axioms helperEntry_ok
 
 def dictionary (src : Probe) (inst : Instance) : Option (Nat × Entry) := do
   let carrier ← src.header.atoms.idxOf? inst.carrier
