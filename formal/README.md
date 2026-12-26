@@ -1370,6 +1370,31 @@ conservative 256 KiB text budget.
 The [Gold writer](GoldLFSearch.lean) uses the solved record directly,
 so it needs neither printable text nor a serialized graph.
 
+#### A necessary condition for ordinary search
+
+[OrdinarySupport.necessary](LFOrdinarySupport.lean) concerns a separate
+search policy. Consider the remaining independent, quantity-one premises
+of an outer rule that must finish with no linear inputs left. Erase
+indices to rigid families and number the available linear locals.
+Each premise gets two optional roles, one for a function and one for an
+atom. Ignoring their correlation may admit impossible combinations.
+Every completion in the modeled grammar still gives a cover. Thus a
+[Hall obstruction](LFExactHall.lean) can rule out a suffix. Identical
+[roles](LFOrdinaryCap.lean) need at most as many copies as eligible inputs.
+
+The distinction between short and recursive applications matters.
+A short probe may widen a natural result to an integer. Backward
+application requires the exact result family. For example,
+`of_nat (f (g x))` can consume three linear inputs in LF, but a short
+probe for `int` cannot nest those two natural functions. Hidden or
+binary producers that might match block the test.
+
+Lean proves the implication from the modeled search steps and
+`Usage.run`. Applying it to Rust requires correct head classification,
+coverage of every search alternative, residual numbering and a correct
+matching decision. The proof does not establish those implementation
+properties or rule out other LF proofs.
+
 ### LF events against a source signature
 
 To check the [seven-field events](../BACKEND.md#fixed-width-events) against

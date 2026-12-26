@@ -1181,6 +1181,32 @@ all two-argument calls to it. An unconstrained `a` might itself be a
 function. Search still probes those calls in order. Inspecting a
 telescope costs steps, so the minimum `--steps` budget can change.
 
+### Retrying linear premises
+
+When a retry finds a different set of unused inputs, ordinary search
+can check whether the remaining arguments could consume them all.
+In [the ledger](examples/ledger.lno), ordinary search cannot
+use four natural amounts and four adjustments in just three integer
+arguments. Each short call can
+apply one adjustment to one amount and widen its result to an integer.
+
+The check applies to independent linear premises of an outer rule.
+It forgets indices and lets each argument use a function and an input
+independently. This admits extra combinations, so a failed matching
+rules out the branch. A successful matching leaves the actual choices
+to the usual search and checker. Uncertain cases, including relevant
+hidden arguments or further nested linear calls, keep the usual search.
+
+The check spends `--steps` and can change the minimum budget in either
+direction. Its own allowance comes from work already spent on ordinary
+search. Running out of that allowance skips the check. Addressed search
+with `--bits` never runs it, so the same choices keep their addresses.
+
+[The formal statement](formal/README.md#a-necessary-condition-for-ordinary-search)
+covers the modeled search steps and explains the assumptions about Rust.
+Run `python3 benchmarks/synthesis.py --case pairs` to measure synthesis
+through independent graph verification.
+
 ### Choosing a synthesis depth
 
 `no --synth-depth N` allows up to `N` backward steps per path in each

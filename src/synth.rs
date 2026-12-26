@@ -11,6 +11,7 @@ use std::rc::Rc;
 #[cfg(test)]
 mod depth_tests;
 mod driver;
+mod ports;
 mod witness;
 
 pub struct Suggestion {
@@ -280,6 +281,9 @@ struct Boundary {
 
 #[derive(Default)]
 struct Limits {
+    support: Option<ports::Support>,
+    credit: ports::Credit,
+    globals: ports::Globals,
     watch: bool,
     deeper: bool,
     boundary: Vec<Boundary>,
@@ -332,6 +336,7 @@ pub fn search(
                         ..Limits::default()
                     },
                 };
+                s.limits.credit = ports::Credit::new(s.k);
                 let Some(raw) = s.solve(ty, true, true, height)? else {
                     more = s.truncated()?;
                     return Ok(None);

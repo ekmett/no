@@ -372,6 +372,48 @@ impl Search<'_> {
         Step::Solve(ty, depth.is_some(), false, depth.unwrap_or(0))
     }
 
+    // Only an ordinary outer rule, after a failed linear continuation.
+    // The stack must contain just introductions and the same rule's
+    // retries. A witness, a nested goal or a pair retains its own cursor.
+    fn impossible(&mut self, stack: &mut Vec<Frame>, arg: &ArgumentGoal) -> Result<bool, String> {
+        if self.address.is_some()
+            || self.trace.is_some()
+            || arg.plan.depth.is_none()
+            || self.request.limit != 0
+            || self.request.exact.is_some()
+            || !self.request.skip.is_empty()
+        {
+            return Ok(false);
+        }
+        if let Some(bound) = &self.limits.support {
+            if bound.applies(&arg.plan) {
+                return bound.impossible(self.k, &mut self.limits.credit, &arg.plan);
+            }
+        }
+        let mut frames = stack
+            .iter()
+            .enumerate()
+            .skip_while(|(_, f)| matches!(f, Frame::Close(_)));
+        let Some((outer, Frame::Next(_))) = frames.next() else {
+            return Ok(false);
+        };
+        let mut first = None;
+        for (_, frame) in frames {
+            let Frame::Retry(previous, _) = frame else {
+                return Ok(false);
+            };
+            first.get_or_insert(previous);
+        }
+        let first = &first.unwrap_or(arg).plan;
+        let bound = super::ports::Support::new(self, first)?;
+        let impossible = bound.impossible(self.k, &mut self.limits.credit, first)?;
+        self.limits.support = Some(bound);
+        if impossible {
+            stack.truncate(outer + 1);
+        }
+        Ok(impossible)
+    }
+
     fn finish(&mut self, goal: Id, term: Id) -> Result<Step, String> {
         Ok(Step::Return(
             Target::Proof(goal).probe(self, term)?.map(|_| term),
@@ -464,8 +506,23 @@ impl Search<'_> {
                     return Ok(failed);
                 };
                 if arg.retry {
+                    // A first competing residual establishes actual
+                    // contention. With no second choice, spend nothing.
+                    if request.skip.len() == 1 && self.impossible(stack, &arg)? {
+                        return Ok(failed);
+                    }
                     let mut next = arg.plan.clone();
                     self.supply(&mut next, term, &rest)?;
+                    if !request.skip.is_empty() {
+                        if let Some(bound) = &self.limits.support {
+                            if bound.applies(&next)
+                                && bound.impossible(self.k, &mut self.limits.credit, &next)?
+                            {
+                                request.skip.push(rest);
+                                return Ok(self.argument(stack, arg, request));
+                            }
+                        }
+                    }
                     request.skip.push(rest);
                     let step = Step::Apply(next, arg.goal);
                     stack.push(Frame::Retry(arg, request));

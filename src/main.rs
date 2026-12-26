@@ -10,6 +10,7 @@ mod jit;
 mod json;
 mod linear;
 mod lsp;
+mod matching;
 mod prelude;
 mod range;
 mod recurrence;

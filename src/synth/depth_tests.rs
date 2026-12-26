@@ -203,3 +203,29 @@ fn short_indexed_premises_keep_widening_and_void() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn linear_retry_fuel_is_monotone() -> Result<(), String> {
+    // fm consumes the b needed by finish. The alternative fr leaves a
+    // shared suffix of independent a ports. Its feasibility work used to
+    // depend on the residual fuel, so one extra tick could lose a proof.
+    let suffix = "a -o ".repeat(8);
+    let text = format!(
+        "a : type\nb : type\nc : type\nz : type\nout : type\n\
+        fm : b -o c\nfr : z -o c\nfinish : c -o b -o {suffix}out\n\
+        %synth go : b -o z -o {suffix}out"
+    );
+    let depth = Depth::default();
+    let (answer, used) = ordinary(&text, depth, crate::DEFAULT_STEPS)?;
+    assert!(answer.contains("finish (fr "));
+    for left in [used - 1, used, used + 1, used + 2, 2 * used] {
+        let (term, cost) = ordinary(&text, depth, left)?;
+        if left <= used {
+            assert_eq!(term, "budget_exhausted\n");
+        } else {
+            assert_eq!(term, answer);
+            assert_eq!(cost, used);
+        }
+    }
+    Ok(())
+}

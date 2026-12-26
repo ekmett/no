@@ -1,63 +1,13 @@
 //! Matching and support for finite natural domains of capacity one.
 //! A successful matching supplies no assignments or LF evidence.
 use super::{capacity, coordinates, db::Support, Domains, Id, Pool, Word};
+use crate::matching::Matching;
 
-// Check the proposed Hall witness against the original domains. Count
-// every wire whose whole domain lies inside the cut, independent of
-// which owners the matching search visited. A tie proves nothing.
 fn shortage(rows: &[u64], seen: u64) -> Option<Support> {
-    let confined = rows.iter().filter(|&&bits| bits & !seen == 0).count();
-    (confined > seen.count_ones() as usize).then_some(Support::Missing)
-}
-
-struct Matching {
-    owners: [u64; 64],
-    used: u64,
+    crate::matching::shortage(rows, seen).then_some(Support::Missing)
 }
 
 impl Matching {
-    // Is there a matching covering every wire? Each occupied value
-    // remembers its owner's entire domain. On a successful augmenting
-    // path, reassign those owners as the recursion unwinds. Failure
-    // leaves the matching unchanged: all visited values are occupied,
-    // and their owners plus the new wire can only use those values.
-    fn find(rows: &[u64]) -> Result<Self, u64> {
-        fn augment(bits: u64, owners: &mut [u64; 64], used: &mut u64, seen: &mut u64) -> bool {
-            let vacant = bits & !*used;
-            if vacant != 0 {
-                let i = vacant.trailing_zeros() as usize;
-                owners[i] = bits;
-                *used |= 1 << i;
-                return true;
-            }
-            // Each descent visits a fresh value. Even on a long chain
-            // an insertion takes at most 64 descents across all retries.
-            while bits & !*seen != 0 {
-                let i = (bits & !*seen).trailing_zeros() as usize;
-                *seen |= 1 << i;
-                if augment(owners[i], owners, used, seen) {
-                    owners[i] = bits;
-                    return true;
-                }
-            }
-            false
-        }
-
-        let mut owners = [0; 64];
-        let mut used = 0;
-        for &bits in rows {
-            // Defer wide rows. Even if all other rows have already
-            // been placed, at least one of their values will be vacant.
-            let mut seen = 0;
-            if (bits.count_ones() as usize) < rows.len()
-                && !augment(bits, &mut owners, &mut used, &mut seen)
-            {
-                return Err(seen);
-            }
-        }
-        Ok(Self { owners, used })
-    }
-
     // Direct each matched value to the domain of its owner. A path to
     // a vacancy can release the starting value. Otherwise the reached
     // values suggest a tight cut. Verify every such proposal against

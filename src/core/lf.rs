@@ -972,6 +972,9 @@ impl Kernel {
     pub fn set_interrupt(&mut self, interrupt: &Interrupt) {
         self.interrupt = Some(interrupt.clone());
     }
+    pub fn remaining_steps(&self) -> usize {
+        self.fuel
+    }
     pub fn check_budget(&self) -> Result<(), String> {
         if self.interrupt.as_ref().is_some_and(Interrupt::cancelled) {
             return Err("LF check cancelled".to_string());

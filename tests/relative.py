@@ -16,6 +16,7 @@ def run(tool, *args, reject=False):
     assert p.returncode == (error if reject else 0), (p, source.read_bytes()[:500])
     if reject:
         assert p.stderr and not p.stdout, p
+        return p.stderr
     return p.stdout
 
 
@@ -78,6 +79,77 @@ elim : {0 n : idx} -> token n -o (0 p : idx -> type) -> int -o p n
         verify(text, graph)
         widened.add("\nconst of_nat " in graph)
     assert widened == {False, True}
+
+    # One forced argument and two interchangeable linear arguments.
+    # The addresses must still recover both checked callers. Ordinary
+    # search may choose either one without consulting the decoder.
+    for need, given in (("int", "nat"), ("void", "void")):
+        text = (f"a : type\nb : type\npost : {need} -o a -o a -o b\n"
+                f"%synth use : {given} -o a -o a -o b\n")
+        expected = {compile_graph(text, "v x y => post v " + order) for order in ("x y", "y x")}
+        assert len(expected) == 2
+        shallow = ("--synth-depth", "1")
+        assert "unresolved" in run(no, "--synth-depth", "0", "--proof-graph", source, reject=True)
+        assert "budget" in run(no, "--steps", "64", "--proof-graph", source, reject=True)
+        assert "budget_exhausted" in run(no, *shallow, "--steps", "64", "--bits", "-", source)
+        assert "need_bit" in run(no, *shallow, "--bits", "-", source)
+        assert "depth_exhausted" in run(no, *shallow, "--bit-depth", "0", source)
+        listed = run(no, *shallow, "--bit-depth", "1", source).splitlines()
+        assert {line.split()[0] for line in listed} == {"0", "1"}
+        reached = set()
+        for line in listed:
+            address, caller = line.split()[0], line.partition(") ")[2]
+            graph = run(no, *shallow, "--bits", address, "--proof-graph", source)
+            term.write_text(caller)
+            assert run(check, "--compile-proof", term, source) == graph
+            term.unlink()
+            reached.add(graph)
+        assert reached == expected
+        for flags in ((), shallow, (*shallow, "--bit-depth", "1")):
+            assert run(no, *flags, "--proof-graph", source) in expected
+
+    # A nested operand needs full search. Ordinary search may finish
+    # with a short application, but the addressed path pays for it.
+    text = ("a : type\nb : type\nc : type\nreceipt : type\n"
+            "inner : a -o b\nouter : b -o c\npost : c -o a -o a -o receipt\n"
+            "%synth use : a -o a -o a -o receipt\n")
+    source.write_text(text)
+    assert "unresolved" in run(no, "--synth-depth", "1", "--proof-graph", source, reject=True)
+    verify(text, run(no, "--synth-depth", "2", "--proof-graph", source))
+    assert "unresolved" in run(no, "--synth-depth", "2", "--bits", "-", source)
+    verify(text, run(no, "--synth-depth", "3", "--bit-depth", "4", "--proof-graph", source))
+
+    # A single integer argument can consume both functions as well
+    # as the natural input when a declared conversion wraps the call.
+    text = ("a : type\nb : type\nup : nat -o int\npost : a -o int -o a -o b\n"
+            "%synth use : a -o a -o (nat -o nat) -o (nat -o nat) -o nat -o b\n")
+    source.write_text(text)
+    verify(text, run(no, "--proof-graph", source))
+
+    # Picking a rare input to make a box starves a later premise.
+    # Reserve all rare inputs for the final premises.
+    n = 4
+    scarce = ("key : type\nticket : key -> type\nreceipt : key -> type\n"
+              "plain : type\nrare : type\nbox : type\n"
+              "wrap : rare -o box\npack : plain -o box\n"
+              "post : {0 k : key} -> ticket k -o " + "box -o " * n + "rare -o " * n + "receipt k\n"
+              "%synth use : (0 k : key) -> ticket k -o " + "plain -o " * n + "rare -o " * n + "receipt k\n")
+
+    # Each successful operand here consumes a function and an amount.
+    # subtotal has space for only four of the five pairs.
+    n = 5
+    ledger = ("ledger : type\nsubtotal : " + "int -o " * (n - 1) + "ledger\n"
+              "post : " + "int -o " * n + "ledger\n"
+              "%synth use : " + "(nat -o nat) -o " * n + "nat -o " * n + "ledger\n")
+    for text in (scarce, ledger):
+        source.write_text(text)
+        assert "unresolved" in run(no, "--synth-depth", "0", "--proof-graph", source, reject=True)
+        for flags in ((), ("--synth-depth", "1")):
+            graph = run(no, *flags, "--proof-graph", source)
+            verify(text, graph)
+            term.write_text(run(no, *flags, "--proof", source))
+            assert run(check, "--compile-proof", term, source) == graph
+            term.unlink()
 
     # Void must carry its canonical body. Test an otherwise valid
     # graph for an opaque sort and a body with the wrong grade.

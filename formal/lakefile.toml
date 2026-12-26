@@ -1402,6 +1402,8 @@ roots = [
   "GoldLFAdmissionSound",
   "LFExactSearchSound",
   "LFExactDispatchSound",
+  "LFOrdinarySupport",
+  "LFOrdinaryCap",
   "LFRelativeSolveSound",
   "LFRelativeSearchSound",
   "LFRelativeArity",

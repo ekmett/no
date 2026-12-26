@@ -1,0 +1,328 @@
+//! Necessary resource conditions for independent ordinary premises.
+//! Erase indices to rigid families and admit a free choice everywhere.
+//! Failure to classify any possible producer leaves ordinary search alone.
+use super::{Argument, Binder, Id, Kernel, Plan, Premise, Qty, Search, INT, NAT, TYPE};
+use crate::lf::Node::{App, Pi};
+use crate::matching::{assign, Work};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+struct Rows {
+    // Store only family identities. The same support serves every
+    // occurrence, including goals at different concrete indices.
+    suffix: Vec<Id>,
+    choices: HashMap<Id, [Vec<usize>; 2]>,
+}
+
+pub(super) struct Support {
+    needs: Rc<[Premise]>,
+    rows: Option<Rows>,
+}
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Atom,
+    Arrow(Id),
+    Other,
+}
+
+#[derive(Clone, Copy)]
+struct Head {
+    result: Id,
+    shape: Shape,
+    linear: Option<usize>,
+}
+
+fn family(k: &Kernel, mut ty: Id, work: &mut Work) -> Option<Id> {
+    while let App(f, _) = k.node(ty) {
+        work.take(1)?;
+        ty = f;
+    }
+    k.rigid_head(ty)
+}
+
+fn accepts(goal: Id, result: Id) -> bool {
+    goal == result || (goal == INT && result == NAT)
+}
+
+impl Head {
+    fn add(
+        k: &Kernel,
+        work: &mut Work,
+        heads: &mut Vec<Self>,
+        ty: Id,
+        linear: Option<usize>,
+    ) -> Option<()> {
+        work.take(1)?;
+        let mut result = ty;
+        while let Pi(_, _, tail, _) = k.node(result) {
+            work.take(1)?;
+            result = tail;
+        }
+        if result == TYPE {
+            return Some(());
+        }
+        // No unknown conclusion: transparent names, flexible types,
+        // additive offers and negative hypotheses could supply more terms.
+        let result = family(k, result, work)?;
+        let shape = match k.node(ty) {
+            Pi(Qty::One, domain, body, Binder::Arrow) if !matches!(k.node(body), Pi(..)) => {
+                family(k, domain, work).map_or(Shape::Other, Shape::Arrow)
+            }
+            Pi(..) => Shape::Other,
+            _ => Shape::Atom,
+        };
+        // An unrestricted unary loop on this family can be erased:
+        // deleting the head preserves the family and every linear use.
+        if linear.is_none() && matches!(shape, Shape::Arrow(d) if d == result) {
+            return Some(());
+        }
+        heads.push(Self {
+            result,
+            shape,
+            linear,
+        });
+        Some(())
+    }
+}
+
+// Split each possible term into at most one linear function and one
+// linear atom, ignoring their correlation. A real term still fits.
+fn options(heads: &[Head], goal: Id, work: &mut Work) -> Option<[Vec<usize>; 2]> {
+    let mut functions = Vec::new();
+    let mut atoms = Vec::new();
+    let mut domains = HashSet::new();
+    for h in heads {
+        work.take(1)?;
+        if !accepts(goal, h.result) {
+            continue;
+        }
+        match h.shape {
+            Shape::Atom => (),
+            Shape::Other => return None,
+            Shape::Arrow(domain) => {
+                functions.extend(h.linear);
+                domains.insert((domain, h.result == goal));
+            }
+        }
+    }
+    for h in heads {
+        work.take(1)?;
+        let nested = |exact| {
+            domains.contains(&(h.result, exact))
+                || (h.result == NAT && domains.contains(&(INT, exact)))
+        };
+        match h.shape {
+            Shape::Atom => {
+                if accepts(goal, h.result) || nested(true) || nested(false) {
+                    atoms.extend(h.linear);
+                }
+            }
+            // Backward application can nest an arbitrary proof.
+            // Widening is special: elab::premises demands equality,
+            // so nat at int is short only. A single explicit arrow
+            // must take a bare atom there. Keep hidden producers out.
+            Shape::Arrow(_) if nested(true) => return None,
+            Shape::Other if nested(true) || nested(false) => return None,
+            _ => (),
+        }
+    }
+    Some([functions, atoms])
+}
+
+// Only complete classifications of the fixed object list survive to
+// another head of this search. Locals and substitutions are per rule.
+#[derive(Default)]
+pub(super) struct Globals(Option<Vec<Head>>);
+
+fn prepare(
+    k: &Kernel,
+    domains: &[Id],
+    objects: &[Id],
+    globals: &mut Globals,
+    plan: &Plan,
+    work: &mut Work,
+) -> Option<Rows> {
+    if k.has_classes() {
+        return None;
+    }
+    let mut heads = Vec::new();
+    for (i, &grade) in plan.available.iter().enumerate() {
+        work.take(1)?;
+        if grade != Qty::Zero {
+            Head::add(
+                k,
+                work,
+                &mut heads,
+                domains[i],
+                (grade == Qty::One).then_some(i),
+            )?;
+        }
+    }
+    if globals.0.is_none() {
+        let mut fixed = Vec::new();
+        for &id in objects {
+            Head::add(k, work, &mut fixed, k.constant_type(id), None)?;
+        }
+        globals.0 = Some(fixed);
+    }
+    let fixed = globals.0.as_ref()?;
+    work.take(fixed.len())?;
+    heads.extend_from_slice(fixed);
+    let mut choices = HashMap::new();
+    let mut suffix = Vec::new();
+    for p in &plan.needs[plan.next..] {
+        work.take(1)?;
+        if p.grade != Qty::One || !matches!(p.argument, Argument::Search) {
+            return None;
+        }
+        let goal = family(k, p.domain, work)?;
+        suffix.push(goal);
+        if let std::collections::hash_map::Entry::Vacant(entry) = choices.entry(goal) {
+            entry.insert(options(&heads, goal, work)?);
+        }
+    }
+    Some(Rows { suffix, choices })
+}
+
+// Only prior ordinary work funds this optimization. Budget spent on
+// pruning cannot earn fresh credit for further pruning.
+#[derive(Default)]
+pub(super) struct Credit {
+    initial: usize,
+    spent: usize,
+}
+
+impl Credit {
+    pub(super) fn new(k: &Kernel) -> Self {
+        Self {
+            initial: k.remaining_steps(),
+            spent: 0,
+        }
+    }
+
+    fn attempt<T>(
+        &mut self,
+        k: &mut Kernel,
+        run: impl FnOnce(&Kernel, &mut Work) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        let left = k.remaining_steps();
+        let ordinary = self.initial.saturating_sub(left).saturating_sub(self.spent);
+        let credit = ordinary.saturating_sub(self.spent);
+        let mut work = Work::new(credit, left);
+        let result = run(k, &mut work);
+        let cost = if work.exhausted() { left } else { work.spent() };
+        for _ in 0..cost {
+            k.tick()?;
+        }
+        k.check_budget()?;
+        self.spent += cost;
+        Ok(result)
+    }
+}
+
+impl Support {
+    pub(super) fn new(s: &mut Search<'_>, plan: &Plan) -> Result<Self, String> {
+        let rows = s.limits.credit.attempt(s.k, |k, work| {
+            prepare(
+                k,
+                &s.domains,
+                s.source.objects,
+                &mut s.limits.globals,
+                plan,
+                work,
+            )
+        })?;
+        Ok(Self {
+            needs: plan.needs.clone(),
+            rows,
+        })
+    }
+
+    pub(super) fn applies(&self, plan: &Plan) -> bool {
+        Rc::ptr_eq(&self.needs, &plan.needs)
+    }
+
+    pub(super) fn impossible(
+        &self,
+        k: &mut Kernel,
+        credit: &mut Credit,
+        plan: &Plan,
+    ) -> Result<bool, String> {
+        let Some(rows) = &self.rows else {
+            return Ok(false);
+        };
+        Ok(credit.attempt(k, |_, work| blocked(plan, rows, work))? == Some(true))
+    }
+}
+
+// Restrict the table to the actual residual before asking for a cover.
+// Each selected footprint takes exactly those lexical slots, so a real
+// completion supplies a cover. A timeout never certifies a missing cover.
+fn blocked(plan: &Plan, rows: &Rows, work: &mut Work) -> Option<bool> {
+    work.take(plan.available.len())?;
+    let mut linear = 0;
+    let ids = plan
+        .available
+        .iter()
+        .map(|q| {
+            let i = linear;
+            linear += usize::from(*q == Qty::One);
+            (*q == Qty::One).then_some(i)
+        })
+        .collect::<Vec<_>>();
+    let start = rows
+        .suffix
+        .len()
+        .checked_sub(plan.needs.len() - plan.next)?;
+    let tail = &rows.suffix[start..];
+    work.take(tail.len())?;
+    let mut counts = HashMap::new();
+    for p in tail {
+        let count = counts.entry(*p).or_insert(0usize);
+        *count += 1;
+    }
+    let mut roles = Vec::new();
+    let mut columns = 0;
+    let mut covered = vec![false; linear];
+    let families = counts.len();
+    // First-occurrence order fixes the matching walk and its step cost.
+    for p in tail {
+        let Some(count) = counts.remove(p) else {
+            continue;
+        };
+        for levels in rows.choices.get(p)? {
+            work.take(levels.len())?;
+            let choices = levels
+                .iter()
+                .filter_map(|&level| ids[level])
+                .collect::<Vec<_>>();
+            // Equal roles have identical edges. They can accommodate at
+            // most one copy per distinct resource, and may be unused.
+            let copies = count.min(choices.len());
+            // If this role can host every resource on its own list,
+            // assign each one here unless another such role already did.
+            if copies == choices.len() {
+                work.take(copies)?;
+                for &i in &choices {
+                    covered[i] = true;
+                }
+            }
+            columns += copies;
+            roles.push((copies, choices));
+        }
+    }
+    if columns < linear {
+        return Some(true);
+    }
+    if families <= 1 || covered.iter().all(|x| *x) {
+        return Some(false);
+    }
+    let slices = roles
+        .iter()
+        .flat_map(|(n, row)| std::iter::repeat_n(row.as_slice(), *n))
+        .collect::<Vec<_>>();
+    Some(!assign(linear, &slices, work)?)
+}
