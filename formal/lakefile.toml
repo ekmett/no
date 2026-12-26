@@ -563,6 +563,7 @@ roots = [
   "LinkedRetry",
   "GoldRetry",
   "GoldCRT",
+  "GoldCRTPlain",
   "FreshExact",
   "LinkedDraw",
   "Candidates",

@@ -182,8 +182,9 @@ def Agrees (P : Record.Plan) (header : Bytes) (first : GoldSample.First E) :
   | .plain, h => GoldRetry.Agrees enc (mode .plain) P 0 GoldRate.N h header first
   | .padded, h => ReserveRetry.Agrees enc (mode .padded) P (GoldRequest.spares P) GoldRate.N h header first
 
-theorem initial (proper : NativeMerkle.Proper hash)
-    (safe : MerklePrefix.Safe hist) (logged : Coverage proper fuel source pre hist log v)
+theorem initial_of_calls (proper : NativeMerkle.Proper hash)
+    (safe : MerklePrefix.Safe hist) (roots : GoldTables.Logged v.keys pre hist v.packet)
+    (early : EarlyCalls hash log pre v.keys v.packet v.run.late.context m.r v.spec)
     (fit : Fit m P) (root : v.frame.early = v.run.early)
     (nonce : v.run.saltNonce = m.saltNonce v.frame.nonce)
     (keys : GoldVerifier.roots v.run = some v.keys)
@@ -194,7 +195,7 @@ theorem initial (proper : NativeMerkle.Proper hash)
       (oracle m P fit pre v.frame) v.spec 177 := by
   have widthEq : GoldMix.width m.r v.spec = width m P := by rw [GoldMix.width,len]; rfl
   have fits : EarlyGeometry.depth (GoldMix.width m.r v.spec) ≤ 30 := by rw [widthEq]; exact fit
-  have proof := GoldPaths.early proper safe logged.earlyRoots earlyRead logged.early fits
+  have proof := GoldPaths.early proper safe roots earlyRead early fits
     (by rw [widthEq])
   have eq : first (GoldMix.width m.r v.spec) fits pre v.keys = oracle m P fit pre v.frame := by
     obtain ⟨same,salt⟩ := root_eq keys
@@ -206,6 +207,18 @@ theorem initial (proper : NativeMerkle.Proper hash)
     rfl
   rw [eq,len] at proof
   exact proof
+
+theorem initial (proper : NativeMerkle.Proper hash)
+    (safe : MerklePrefix.Safe hist) (logged : Coverage proper fuel source pre hist log v)
+    (fit : Fit m P) (root : v.frame.early = v.run.early)
+    (nonce : v.run.saltNonce = m.saltNonce v.frame.nonce)
+    (keys : GoldVerifier.roots v.run = some v.keys)
+    (earlyRead : GoldMix.readChecked hash.b3 m.r v.spec v.run.late.context
+      v.keys v.run.opening = some v.packet)
+    (len : v.spec.bytes = GoldSample.bytes P (stored m)) :
+    GoldRetry.EarlyFor enc (mode m) (GoldSample.bytes P (stored m)) log
+      (oracle m P fit pre v.frame) v.spec 177 :=
+  initial_of_calls proper safe logged.earlyRoots logged.early fit root nonce keys earlyRead len
 
 theorem accepted (proper : NativeMerkle.Proper hash)
     (parsed : TextRecord.decodePlan source = some P)

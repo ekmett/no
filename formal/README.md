@@ -7937,7 +7937,7 @@ Binding roots to oracles, matching concrete transcript addresses to
 these requests and realizing the conditional laws remain separate.
 
 [GoldCRT.sound](GoldCRT.lean) lets the verifier require several
-distinct certified primes for one plain early pin. The arithmetic
+distinct certified primes for one early pin and a fixed profile. The arithmetic
 threshold is more than the public cap, or a nonempty list with
 product at least `2^B`. Here B is the smaller of the retained
 residual and expanded first-failure bit bounds. The count test
@@ -7950,6 +7950,21 @@ pass the two linked checks for the same eight prior columns. The
 cache budget has no candidate requests, so set A to zero in the
 retry formula. Count all other first issues across every prime and
 attempt. The result concerns ideal soundness only.
+
+[GoldCRTPlain.sound](GoldCRTPlain.lean) specializes this argument to
+the unblinded v1 bytes. The early equations are `.masked 0` with
+177 weights and zero reserve. A batch concatenates LE32 lengths
+and raw packets, with the same source and unsalted early root.
+The per-packet nonce may vary. A repeated selector pin forces the
+same characteristic. The field list comes from the verified packets.
+Its entries must be distinct and its nonempty product must reach
+the threshold. Exactly `cap + 1` packets suffice if distinct.
+
+This batch is a relation on bytes. The current single-file verifier
+also requires cap zero, as proved in `legacy`. The batch bound includes
+Merkle failures and assumes coverage of the outside, weight, fold
+and path requests under the first-issue laws across all attempts.
+It gives no privacy guarantee.
 
 [ReserveRetry.sound](ReserveRetry.lean) uses the same eight budgets
 for the scalar reserve. Replace the outside denominator by
