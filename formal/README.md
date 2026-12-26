@@ -7786,6 +7786,34 @@ queries. For at most `a` such queries, the event error is bounded by
 selection law and a nonempty branch for a probability interpretation.
 The proof makes no claim for a concrete hash or reuse of these tapes.
 
+[ProtectedSelection.Protocol.joint](ProtectedSelection.lean) also allows the field
+and outside point to depend on the commitment roots. The field selector
+receives the bits root. The point selector receives the selected field
+and the bits, trace and auxiliary roots. [ProtectedLabels.lean](ProtectedLabels.lean)
+proves that changing later occupied labels cannot affect these choices.
+[ProtectedStages.lean](ProtectedStages.lean) expresses the bit rows in terms of the
+original words and early free cells. Native row bytes need the selected
+field and fresh late cells and mask, but no outside point.
+
+[SaltedBranch.lean](SaltedBranch.lean) fixes all salts before the first
+commitment and conditions on one independent ideal label tape.
+[ProtectedBranch.lean](ProtectedBranch.lean) proves both conditional populations
+nonempty and bounds their event error. The [mixture](DependentMixture.lean)
+weights label tapes equally even when the fields have different sizes.
+For one checked record and at most `a` external leaf queries the
+unconditional error is at most `3·2^254/2^512 + a/2^256`. The public
+challenge tables may be fixed or sampled independently. No uniformity
+of the resulting field or point is needed. Failures remain visible.
+
+[ProtectedPrefix.checked](ProtectedPrefix.lean) replays both choices from the three
+root words of every successful padded [reader](GoldProtocol.lean) frame.
+It uses the v3 preimage, paired binding and all four rotation guards.
+`privacy` requires a public script satisfying the arithmetic and
+disclosure conditions at every successful field and point. It concerns
+the ideal occupied-label experiment. The prefix correspondence does
+not certify the remaining wire transcript or identify a concrete hash
+with independent ideal labels.
+
 [GoldView.lean](GoldView.lean) couples the two masked views on one
 fixed late schedule beginning at the outside point. Draw `3h`
 independent 512-bit reserve words before selection and append their
