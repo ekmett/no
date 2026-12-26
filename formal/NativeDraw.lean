@@ -54,12 +54,11 @@ theorem pair_inverse {bs : Bytes} (len : bs.length = 32) :
 private def discard (p : Word × Word) :=
   16*p.2.val + (CandidateMask.unpack p.1).2.val
 
-theorem candidate {pin : PriorFixation.Pin} {i : PriorFixation.Counter}
+theorem slot {pin : PriorFixation.Pin} {i : PriorFixation.Counter}
     (size : ∀ ω ∈ s, ((hashes ω).shake (Address.candidate pin i).bytes 32).length = 32)
     (raw : Fresh s (fun ω => (hashes ω).shake (Address.candidate pin i).bytes 32) (256^32))
-    {p : Record.Plan} {n : Nat} (inputs xs : List Nat) :
-    (Retry.Query.candidate (p:=p) (n:=n) inputs xs).law s
-      (fun ω => NativeRetry.pair ((hashes ω).shake (PriorFixation.projection pin i) 32)) := by
+    : Fresh s (fun ω => (CandidateMask.unpack
+        (NativeRetry.pair ((hashes ω).shake (PriorFixation.projection pin i) 32)).1).1) (2^124) := by
   let read := fun ω => NativeRetry.pair ((hashes ω).shake (Address.candidate pin i).bytes 32)
   have law : Fresh s read (256^32) := by
     apply transfer (f:=NativeRetry.pair) raw
@@ -84,6 +83,14 @@ theorem candidate {pin : PriorFixation.Pin} {i : PriorFixation.Counter}
     have same := Prod.ext low (Fin.ext (by omega :
       (CandidateMask.unpack (read u).1).2.val = (CandidateMask.unpack (read v).1).2.val))
     simpa only [CandidateMask.pack_unpack] using congrArg CandidateMask.pack same
+
+theorem candidate {pin : PriorFixation.Pin} {i : PriorFixation.Counter}
+    (size : ∀ ω ∈ s, ((hashes ω).shake (Address.candidate pin i).bytes 32).length = 32)
+    (raw : Fresh s (fun ω => (hashes ω).shake (Address.candidate pin i).bytes 32) (256^32))
+    {p : Record.Plan} {n : Nat} (inputs xs : List Nat) :
+    (Retry.Query.candidate (p:=p) (n:=n) inputs xs).law s
+      (fun ω => NativeRetry.pair ((hashes ω).shake (PriorFixation.projection pin i) 32)) :=
+  slot size raw
 
 -- The assignment is determined by the earlier log, even for a
 -- candidate which fails its Proth test or is never used.

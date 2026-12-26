@@ -113,7 +113,7 @@ private theorem scope (x : Tape) (outside : Support) :
   (Scoped.start hashes (pool support horizon)).branch (List.nil_subset _) _
     (fun _ _ same => GoldJournal.observed same) _
 
-private theorem aggregate {T : Type} {s : List Tape} {bad : Tape → Prop} {N K : Nat}
+theorem aggregate {T : Type} {s : List Tape} {bad : Tape → Prop} {N K : Nat}
     (f : Tape → T) (empty : T)
     (bound : ∀ x ∈ s, bad x →
       N * Distance.count (part s f (f x)) bad ≤ K * (part s f (f x)).length) :

@@ -463,21 +463,26 @@ private theorem none_before {h : Suite} {root : Bytes}
     · exact ⟨k,a,eq ▸ read,test⟩
     exact ih failed (by omega) (by omega)
 
-theorem no_candidate {h : Suite} (length : ∀ msg, (h.shake msg 32).length = 32) :
-    selection r h = none ↔ ∀ i < 100000,
-      ∃ k a, candidate h (pin h r) i = some (k,a) ∧ PrimeCheck.test k a = none := by
+theorem no_candidate_pin (root : Bytes) {h : Suite} (length : ∀ msg, (h.shake msg 32).length = 32) :
+    select h root = none ↔ ∀ i < limit,
+      ∃ k a, candidate h root i = some (k,a) ∧ PrimeCheck.test k a = none := by
   constructor
   · intro fail i lt
     exact none_before length (start:=0) (fuel:=limit) fail (Nat.zero_le _) lt
   intro all
-  cases eq : selection r h with
+  cases eq : select h root with
   | none => rfl
   | some sel =>
-    obtain ⟨lt,read,_⟩ := first (show select h (pin h r) = some sel from eq)
+    obtain ⟨lt,read,_⟩ := first (show select h root = some sel from eq)
     obtain ⟨k,a,ans,test⟩ := all sel.counter lt
     obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (ans.symm.trans read))
     rw [sel.passed] at test
     contradiction
+
+theorem no_candidate {h : Suite} (length : ∀ msg, (h.shake msg 32).length = 32) :
+    selection r h = none ↔ ∀ i < 100000,
+      ∃ k a, candidate h (pin h r) i = some (k,a) ∧ PrimeCheck.test k a = none :=
+  no_candidate_pin (pin h r) length
 
 def Conditional (book : Producer r m) (suite : Ω → Suite) (pool : List Ω) :=
   ∀ s, let branch := part pool (fun ω => selection r (suite ω)) (some s)

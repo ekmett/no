@@ -52,7 +52,7 @@ private theorem initial (s sep : String) :
   · exact ⟨_,[],rfl,⟨[],by simp⟩⟩
   · exact aux _ _ _ _ (.inl ⟨rfl,rfl⟩)
 
-private theorem plan_start {s : String} {P : Record.Plan}
+theorem plan_start {s : String} {P : Record.Plan}
     (parsed : TextRecord.decodePlan s = some P) : "NO-NAT-1".data <+: s.data := by
   obtain ⟨a,as',form,pre⟩ := initial s "\n"
   have first : TextRecord.lines s <+: s.splitOn "\n" := by
