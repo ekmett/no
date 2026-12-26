@@ -1,12 +1,12 @@
-//! Offside rule for LF declarations, constructors, case arms and local definitions.
+//! Offside rule for LF declarations, member blocks, case arms and local definitions.
 //! Work on the lexer's real tokens, keeping source addresses untouched.
 use super::{search_symbol, AtomOp, Token};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Separator {
     Declaration,
-    Constructor,
-    Data,
+    Member,
+    Members,
     Arm,
     Case,
     Open,
@@ -18,8 +18,8 @@ impl Separator {
     pub(super) fn description(self) -> &'static str {
         match self {
             Self::Declaration => "end of declaration",
-            Self::Constructor => "end of constructor",
-            Self::Data => "end of data declaration",
+            Self::Member => "end of member",
+            Self::Members => "end of declaration block",
             Self::Arm => "next case arm",
             Self::Case => "end of case",
             Self::Open => "start of local declarations",
@@ -32,7 +32,7 @@ impl Separator {
 #[derive(Clone, Copy, PartialEq)]
 enum Block {
     File,
-    Data,
+    Members,
     Arms,
     Group(u8),
     Let,
@@ -51,7 +51,7 @@ struct Frame {
 enum Header {
     #[default]
     Ordinary,
-    Data,
+    Members,
     Search,
     Mode,
     Termination,
@@ -74,11 +74,11 @@ pub(super) struct Layout {
 fn insert(tokens: &mut Vec<Token>, separator: Separator) {
     let text = match separator {
         Separator::Case => "end",
-        Separator::Data => "%end",
+        Separator::Members => "%end",
         Separator::Arm => "|",
         Separator::Open => "%locals",
         Separator::Close => "%done",
-        Separator::Constructor | Separator::Declaration | Separator::Local => ".",
+        Separator::Member | Separator::Declaration | Separator::Local => ".",
     };
     let last = tokens.last().unwrap();
     tokens.push(Token {
@@ -101,9 +101,9 @@ impl Layout {
     fn close(&mut self, tokens: &mut Vec<Token>) {
         match self.stack.pop().unwrap().block {
             Block::Arms => insert(tokens, Separator::Case),
-            Block::Data => {
-                insert(tokens, Separator::Constructor);
-                insert(tokens, Separator::Data);
+            Block::Members => {
+                insert(tokens, Separator::Member);
+                insert(tokens, Separator::Members);
             }
             Block::Let | Block::Where => {
                 insert(tokens, Separator::Local);
@@ -148,7 +148,7 @@ impl Layout {
         }
         // An in closes the innermost let including any trailing case
         // or where, without crossing an enclosing delimiter.
-        if text == "in" && matches!(self.header, Header::Ordinary | Header::Data) {
+        if text == "in" && matches!(self.header, Header::Ordinary | Header::Members) {
             while matches!(self.stack.last().unwrap().block, Block::Arms | Block::Where) {
                 self.close(tokens);
             }
@@ -181,7 +181,7 @@ impl Layout {
                     match frame.block {
                         Block::Arms => Separator::Arm,
                         Block::File => Separator::Declaration,
-                        Block::Data => Separator::Constructor,
+                        Block::Members => Separator::Member,
                         Block::Let | Block::Where => Separator::Local,
                         Block::Group(_) => unreachable!(),
                     },
@@ -206,7 +206,7 @@ impl Layout {
         if first {
             self.query = (text == "%query").then_some(QueryPart::First);
             self.header = match text {
-                "%data" => Header::Data,
+                "%data" | "%class" | "%instance" => Header::Members,
                 "%mode" | "%covers" => Header::Mode,
                 "%terminates" => Header::Termination,
                 "%rule" | "%query" => Header::Search,
@@ -233,10 +233,10 @@ impl Layout {
         ) {
             match text {
                 "where"
-                    if self.header == Header::Data
+                    if self.header == Header::Members
                         && self.stack.last().unwrap().block == Block::File =>
                 {
-                    self.pending = Some(Block::Data);
+                    self.pending = Some(Block::Members);
                     self.header = Header::Ordinary;
                     return;
                 }
@@ -433,6 +433,55 @@ mod tests {
             same : r X X X"#;
         Parser::new(src)?.run(&mut Kernel::new(100_000), false)?;
         Ok(())
+    }
+
+    #[test]
+    fn method_blocks_keep_their_own_scopes() -> Result<(), String> {
+        let src = r#"
+            %data color : type where
+              red : color
+              blue : color
+            %class action a where
+              start : a
+              step : a -o a
+            %instance action color where
+              step x = case x of
+                red => blue
+                blue => red
+              start = seed
+                where seed = let x = red in x
+            %check step start : color"#;
+        let mut p = Parser::new(src)?;
+        let mut k = Kernel::new(200_000);
+        p.decl(&mut k)?;
+        p.decl(&mut k)?;
+        let param = p.tokens.iter().position(|t| t.text == "a").unwrap();
+        assert!(p
+            .tokens
+            .iter()
+            .filter(|t| t.text == "a")
+            .all(|t| t.local == Some(param)));
+        assert_eq!(p.members.len(), 2);
+        p.decl(&mut k)?;
+        assert_eq!(p.members.len(), 2);
+        assert_eq!(p.peek(), "%check");
+        p.decl(&mut k)?;
+        Ok(())
+    }
+
+    #[test]
+    fn methods_require_signatures_and_anonymous_instance_equations() {
+        for (src, expected) in [
+            ("%class action a where", "at least one method"),
+            ("%class action a where\n  first = 1", "expected ':'"),
+            ("%instance chosen : action nat where\n  first = 1", "without a name"),
+            ("%class action a where\n  step : a -> a\n%instance action nat where\n  step x x = x", "duplicate equation argument"),
+        ] {
+            let error = Parser::new(src)
+                .and_then(|mut p| p.run(&mut Kernel::new(100_000), false))
+                .unwrap_err();
+            assert!(error.contains(expected), "{src}: {error}");
+        }
     }
 
     #[test]

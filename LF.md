@@ -10,10 +10,11 @@ Indent continuation lines further. A `#` starts a line comment. Blank
 lines and comments do not affect layout. Tab stops are eight columns
 apart. End of file closes the last declaration.
 
-After `where` in a `%data` declaration or `of` in a `case`, indent the
-[first constructor or arm](#data-declarations-and-case-analysis) beyond
-the enclosing declaration or arm. Align the rest with the first. Moving
-left of that column closes the block. Parentheses, brackets, braces
+Indent the [constructors or case arms](#data-declarations-and-case-analysis)
+after `%data … where` or `case … of` beyond the enclosing declaration or
+arm. The same rule applies to [methods](#type-classes) after `%class … where`
+and `%instance … where`. Align the rest of the block with its first item.
+Moving left of that column closes the block. Parentheses, brackets, braces
 and additive pairs suspend the surrounding layout until the closing
 delimiter. A nested `case` still has its own arm layout.
 
@@ -66,6 +67,8 @@ The total is 42.
 | `%use lists` | Load the checked polymorphic list declaration and enable bracket notation in LF terms |
 | `%use constraints` | Open lists and the [checked global constraints](RELATIONS.md#global-constraints-on-lists) for natural numbers |
 | `%use foundation` | Load the bundled equality, refinement and quotient interface |
+| `%class action a where` | Declare [methods](#type-classes) for a type parameter `a` |
+| `%instance action color where` | Implement the methods of `action` for `color` |
 | `%check t : A` | Check an explicit term |
 | `%norm t : A` | Check a term and read back its normal form |
 | `%find h through n : A` | Search for and check a natural counterexample |
@@ -912,6 +915,74 @@ equation. Multiplication by zero cannot determine its other operand.
 Signed operations and general higher-order equations still require
 independent constraints or explicit arguments. See also
 [implicit arguments in typed queries](RELATIONS.md#implicit-arguments-in-typed-queries).
+
+## Type classes
+
+A barrier toggles between two positions. A signal cycles through three
+colors. Both have a starting state and a way to take one step. A class
+lets us write the programs that use these operations once.
+
+```no
+%class action a where
+  start : a
+  step : a -o a
+
+advance : {0 a : type}, {w d : action a}. a =
+  a d => step start
+twice : {0 a : type}, {w d : action a}. a -o a =
+  a d x => step (step x)
+```
+
+The erased argument `a` is the state type. The constraint
+`{w d : action a}` gives the function evidence `d` that `a` supports the
+methods. No passes `d` to `start` and `step` automatically.
+The quantity `w` allows reuse. In `twice`, both calls to `step` use
+the same evidence while the linear state `x` is consumed exactly once.
+
+```no
+%data color : type where
+  red : color
+  green : color
+  amber : color
+
+%instance action color where
+  start = red
+  step c = case c of
+    red => green
+    green => amber
+    amber => red
+
+%norm advance : color
+%norm twice red : color
+```
+
+The expected type `color` supplies the missing state type in `advance`.
+The signal starts at `red`, so the first result is `green`. In `twice red`,
+the argument already determines the state type. The second result is
+`amber`.
+
+A bare definition `next = advance` leaves the state type unknown. Write
+`next : color = advance` to fix it. No resolves method calls during
+elaboration and checks the resulting LF term with the usual type and
+usage rules.
+
+Declare one method signature per line. The method names enter scope
+like other LF declarations. An instance supplies exactly one equation
+per method, in any order. Give the class and a closed, named type in
+the instance head. Instances themselves have no names.
+
+Each class has at most one instance per type. For example, after
+`lamp : type = color`, `%norm advance : lamp` still gives `green`.
+A second instance for `action lamp` would be a duplicate. To give
+the same data a different behavior, wrap it in a distinct
+single-constructor `%data` type.
+
+Run `no examples/action.no` for the [full example](examples/action.no).
+There `%norm advance : barrier` gives `raised`. The proof `barrierLaw`
+checks both starting positions and shows that two steps always restore
+the barrier. The class signature alone cannot guarantee this law.
+The final `%synth` produces a [replayable proof](#replaying-compiled-lf-evidence)
+that two steps from `red` end at `amber`.
 
 ## Higher-order patterns
 

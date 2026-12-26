@@ -3,12 +3,15 @@
 //! A hole is an opaque symbol during conversion. The kernel rejects symbols.
 #[path = "coverage.rs"]
 pub mod coverage;
+#[path = "dictionaries.rs"]
+mod dictionaries;
 #[path = "local_defs.rs"]
 mod local_defs;
 use crate::lf::{Binder, Id, Kernel, NaturalOp, Node::*, INT, KIND, NAT, TYPE};
 use crate::number::{zero, Word};
 use crate::scope::{visible, Scope};
 use crate::usage::{Qty, Tape, Use};
+use dictionaries::Dictionaries;
 use local_defs::Expansion;
 pub use local_defs::{LocalDef, Locals};
 use std::collections::{HashMap, HashSet};
@@ -318,6 +321,7 @@ impl Matcher<'_> {
 }
 
 struct Elab<'a> {
+    dictionaries: Dictionaries,
     expansion: Option<Box<Expansion<'a>>>,
     names: Option<&'a Scope>,
     focus: Option<Id>,
@@ -341,6 +345,7 @@ impl<'a> Elab<'a> {
         Self {
             k,
             written,
+            dictionaries: Dictionaries::default(),
             expansion: None,
             names: None,
             focus,
@@ -407,6 +412,7 @@ pub(crate) fn in_bindings(
 impl Elab<'_> {
     fn elaborate(mut self, term: Id, expected: Option<Id>) -> Result<(Id, Option<Id>), String> {
         let (v, ty) = self.term(term, expected)?;
+        self.resolve_dictionaries(0, true)?;
         self.validate_locals(&[])?;
         // Only a typed local family can expose a lambda without an
         // expected type. Its proposed kind must be rechecked at the
@@ -435,6 +441,7 @@ pub fn filled(
     e.slots = slots;
     e.use_bindings(bindings);
     let (v, _) = e.term(t, Some(ty))?;
+    e.resolve_dictionaries(0, true)?;
     e.validate_locals(&[])?;
     let term = e.copy(v, 0, 0, None, true)?;
     e.k.check_closed(term, ty, true)
@@ -455,6 +462,7 @@ pub fn inspect(
     e.slots = slots;
     e.use_bindings(bindings);
     let (term, _) = e.term(t, Some(ty))?;
+    e.resolve_dictionaries(0, true)?;
     let mut g = e
         .goal
         .take()
@@ -968,8 +976,12 @@ impl Elab<'_> {
     // Collect information from matching spines. The kernel subsequently
     // decides conversion, including arithmetic that was stuck on a hole.
     fn constrain(&mut self, l: Id, r: Id, d: usize) -> Result<(), String> {
-        let mut before = self.solved;
+        let before = self.solved;
         self.unify(l, r, d)?;
+        self.retry(before)
+    }
+
+    fn retry(&mut self, mut before: usize) -> Result<(), String> {
         // A later argument or expected type can fix a flexible head,
         // even when its original arguments were outside the pattern fragment.
         // Revisit the equation at the depth where its indices were valid.
@@ -1246,7 +1258,9 @@ impl Elab<'_> {
             App(_, _) | Var(_) | Const => self.spine(t, want)?,
             Lam(..) | Pi(..) => {
                 let scope = self.scope.len();
+                let outer = self.dictionaries.current;
                 let result = self.telescope(t, expected, want);
+                self.dictionaries.current = outer;
                 self.locals.truncate(d);
                 self.scope.truncate(scope);
                 return result;
@@ -1385,6 +1399,7 @@ impl Elab<'_> {
         mut expected: Option<Id>,
         mut want: Option<Id>,
     ) -> Result<(Id, Id), String> {
+        let first = self.dictionaries.pending();
         let mut frames = Vec::new();
         while let Some((mut layer, body)) = Layer::open(self.k, t) {
             if !frames.is_empty() {
@@ -1398,16 +1413,16 @@ impl Elab<'_> {
                 };
             }
             let next = match &mut layer {
-                Layer::Product(_, a, _) => {
+                Layer::Product(q, a, vis) => {
                     *a = self.term(*a, self.parameter_sort(*a))?.0;
-                    self.locals.push(*a);
+                    self.enter(*q, *a, *vis)?;
                     self.parameter_sort(body)
                 }
                 Layer::Lambda(name) => {
-                    let Some(Pi(q, dom, cod, _)) = want.map(|x| self.k.node(x)) else {
+                    let Some(Pi(q, dom, cod, vis)) = want.map(|x| self.k.node(x)) else {
                         return Err("lambda requires an expected pi type".into());
                     };
-                    self.locals.push(dom);
+                    self.enter(q, dom, vis)?;
                     if self.focus.is_some() {
                         self.scope.push((*name, q));
                     }
@@ -1419,6 +1434,9 @@ impl Elab<'_> {
             expected = next;
         }
         let (mut v, mut ty) = self.term(t, expected)?;
+        // A later argument may substitute this lambda in a dependent
+        // type. Resolve determined evidence before it leaves this scope.
+        self.resolve_dictionaries(first, false)?;
         while let Some((layer, expected, want, before)) = frames.pop() {
             self.locals.pop();
             v = layer.close(self.k, v);
@@ -1670,10 +1688,15 @@ impl Elab<'_> {
                     return Err("braced argument supplied to an explicit parameter".to_string())
                 }
                 Some((a, written)) if !implicit || written => {
+                    self.reject_dictionary(q, dom)?;
                     args.pop();
                     self.term(a, Some(dom))?.0
                 }
-                _ => self.fresh(head, pos),
+                _ => {
+                    let hole = self.fresh(head, pos);
+                    self.request_dictionary(hole, q, dom)?;
+                    hole
+                }
             };
             if let (true, Lam(_, body)) = (local, self.k.node(f)) {
                 // Type-family lambdas cannot be ascribed at object type.
@@ -1899,6 +1922,7 @@ pub fn generalize(
     }
     let expected = e.parameter_sort(raw);
     let (t, _) = e.term(raw, expected)?;
+    e.resolve_dictionaries(0, true)?;
     let mut pending = Vec::new();
     for &(m, token) in free {
         let ty = e.parameters[&m];

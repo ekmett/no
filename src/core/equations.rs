@@ -33,6 +33,10 @@ impl Parser {
         }
         self.tokens[self.at].local = Some(site);
         self.at += 1;
+        self.equation_args().map(Some)
+    }
+
+    pub(super) fn equation_args(&mut self) -> Result<Range<usize>, String> {
         let first = self.at;
         let mut names = HashSet::new();
         while self.peek() != "=" {
@@ -44,7 +48,7 @@ impl Parser {
         }
         let end = self.at;
         self.expect("=")?;
-        Ok(Some(first..end))
+        Ok(first..end)
     }
 
     pub(super) fn rhs(

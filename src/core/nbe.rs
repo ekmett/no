@@ -729,6 +729,7 @@ pub(super) fn readback(k: &mut Kernel, t: Id, input: HashMap<Id, Option<Id>>) ->
     Ok(Readback {
         term,
         ascriptions: ev.reify.unwrap().output,
+        dictionaries: HashSet::new(),
     })
 }
 
@@ -823,21 +824,21 @@ fn scoped_ascriptions() {
         .iter()
         .map(|(&x, &a)| (x, Some(a)))
         .collect();
-    let second = readback(&mut k, first.term, hints).unwrap();
+    let mut second = readback(&mut k, first.term, hints).unwrap();
     assert_eq!(k.render_normal(&first, 128), k.render_normal(&second, 128));
     k.judgment(
         second.term,
         ty,
         true,
-        &mut Annotations::Recheck(&second.ascriptions),
+        &mut Annotations::Recheck(&mut second),
     )
     .unwrap();
     // Dropping a required type or proposing an unrelated one must fail.
     assert!(k.check_closed(first.term, ty, true).is_err());
-    let mut bad = first.ascriptions;
-    *bad.values_mut().next().unwrap() = super::NAT;
+    let mut bad = first;
+    *bad.ascriptions.values_mut().next().unwrap() = super::NAT;
     assert!(k
-        .judgment(first.term, ty, true, &mut Annotations::Recheck(&bad))
+        .judgment(bad.term, ty, true, &mut Annotations::Recheck(&mut bad))
         .is_err());
 }
 

@@ -7,6 +7,10 @@ pub(crate) mod answer_trace;
 #[cfg(all(test, feature = "bench"))]
 #[path = "../../tests/bench/bench_nbe.rs"]
 mod bench_nbe;
+#[path = "classes.rs"]
+mod classes;
+#[path = "coherence.rs"]
+mod coherence;
 #[path = "core_text.rs"]
 mod core_text;
 #[path = "data.rs"]
@@ -157,6 +161,8 @@ enum Frame<T> {
 pub struct Readback {
     term: Id,
     ascriptions: HashMap<Id, Id>,
+    // Checked application sites whose implicit argument is class evidence.
+    dictionaries: HashSet<Id>,
 }
 
 struct Pretty<'a> {
@@ -266,7 +272,7 @@ enum Annotations<'a> {
     None,
     Shared(&'a mut CheckedArguments),
     Record(&'a mut HashMap<Id, Option<Id>>),
-    Recheck(&'a HashMap<Id, Id>),
+    Recheck(&'a mut Readback),
 }
 
 impl Annotations<'_> {
@@ -282,7 +288,7 @@ impl Annotations<'_> {
     }
     fn lookup(&self, t: Id) -> Option<Id> {
         match self {
-            Self::Recheck(types) => types.get(&t).copied(),
+            Self::Recheck(nf) => nf.ascriptions.get(&t).copied(),
             _ => None,
         }
     }
@@ -324,6 +330,8 @@ impl Residual {
 #[derive(Clone)]
 struct Local {
     ty: Id,
+    // Eligibility survives type checking in an erased phase.
+    given: bool,
     grade: Qty,
     name: Option<usize>,
 }
@@ -395,6 +403,8 @@ struct Bundle {
 pub(crate) struct Mark {
     declarations: usize,
     projections: usize,
+    classes: usize,
+    instances: usize,
     frozen: usize,
     worlds: usize,
     blocks: usize,
@@ -447,6 +457,9 @@ pub struct Kernel {
     // Surface application notation, indexed by the declaring family.
     // The explicit checker only receives ordinary Proj and App nodes.
     projections: Vec<(Id, Vec<bool>)>,
+    classes: Vec<classes::Class>,
+    instances: Vec<classes::Instance>,
+    by_carrier: HashMap<(Id, Id), usize>,
     frozen: Vec<(Id, HashSet<Id>)>,
     worlds: Vec<worlds::World>,
     blocks: Vec<worlds::Block>,
@@ -495,6 +508,9 @@ impl Kernel {
             #[cfg(all(test, feature = "bench"))]
             answer_trace: None,
             projections: Vec::new(),
+            classes: Vec::new(),
+            instances: Vec::new(),
+            by_carrier: HashMap::new(),
             frozen: Vec::new(),
             worlds: Vec::new(),
             blocks: Vec::new(),
@@ -656,6 +672,8 @@ impl Kernel {
         Mark {
             declarations: self.decls.len(),
             projections: self.projections.len(),
+            classes: self.classes.len(),
+            instances: self.instances.len(),
             frozen: self.frozen.len(),
             worlds: self.worlds.len(),
             blocks: self.blocks.len(),
@@ -697,6 +715,13 @@ impl Kernel {
             #[cfg(all(test, feature = "bench"))]
             answer_trace: None,
             projections: self.projections[..m.projections].to_vec(),
+            classes: self.classes[..m.classes].to_vec(),
+            instances: self.instances[..m.instances].to_vec(),
+            by_carrier: self.instances[..m.instances]
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (d.key(), i))
+                .collect(),
             frozen: self.frozen[..m.frozen].to_vec(),
             worlds: self.worlds[..m.worlds].to_vec(),
             blocks: self.blocks[..m.blocks].to_vec(),
@@ -737,6 +762,10 @@ impl Kernel {
     pub(crate) fn rewind(&mut self, m: Mark) {
         self.context.clear();
         self.projections.truncate(m.projections);
+        self.classes.truncate(m.classes);
+        for instance in self.instances.drain(m.instances..) {
+            self.by_carrier.remove(&instance.key());
+        }
         self.frozen.truncate(m.frozen);
         self.worlds.truncate(m.worlds);
         self.blocks.truncate(m.blocks);
@@ -1049,6 +1078,7 @@ impl Kernel {
         }
         if value.is_none() {
             self.check_frozen(name, ty)?;
+            self.check_class_postulate(ty)?;
         }
         if !self.modes.is_empty() || !self.worlds.is_empty() {
             self.inspect_clause(ty, |k, clause| {
@@ -1619,13 +1649,8 @@ impl Kernel {
     pub fn normal(&mut self, t: Id, ty: Id, live: bool) -> Result<Readback, String> {
         let mut types = HashMap::new();
         self.judgment(t, ty, live, &mut Annotations::Record(&mut types))?;
-        let out = nbe::readback(self, t, types)?;
-        self.judgment(
-            out.term,
-            ty,
-            live,
-            &mut Annotations::Recheck(&out.ascriptions),
-        )?;
+        let mut out = nbe::readback(self, t, types)?;
+        self.judgment(out.term, ty, live, &mut Annotations::Recheck(&mut out))?;
         if !self.syntax_equal(t, out.term)? {
             return Err("normal form disagrees with substitution".to_string());
         }
@@ -1855,6 +1880,7 @@ impl Kernel {
         for (i, (&ty, &grade)) in domains.iter().zip(grades).enumerate() {
             self.context.push(Local {
                 ty,
+                given: false,
                 grade,
                 name: None,
             });
@@ -1925,7 +1951,7 @@ impl Kernel {
                 }
                 let before = self.fuel;
                 let arena = (self.nodes.len(), self.pool.mark());
-                let rest = self.check(t, ty, Residual::new(live), ann)?;
+                let rest = self.check_target::<true>(t, ty, Residual::new(live), ann)?;
                 if rest.empty() && arena == (self.nodes.len(), self.pool.mark()) {
                     if let Annotations::Shared(cache) = ann {
                         cache.lambdas.insert(key, before - self.fuel);
@@ -1942,7 +1968,7 @@ impl Kernel {
                 }
                 let pool = self.pool.mark();
                 let live = env.live && q != Qty::Zero;
-                let checked = self.check(t, ty, Residual::new(live), ann)?;
+                let checked = self.check_target::<true>(t, ty, Residual::new(live), ann)?;
                 if checked.empty() && pool == self.pool.mark() {
                     if let Annotations::Shared(cache) = ann {
                         cache.verified.insert(key);
@@ -1952,10 +1978,10 @@ impl Kernel {
             }
         }
         if q == Qty::One {
-            return self.check(t, ty, env, ann);
+            return self.check_target::<true>(t, ty, env, ann);
         }
         let live = env.live && q == Qty::Many;
-        self.check(t, ty, Residual::new(live), ann)?;
+        self.check_target::<true>(t, ty, Residual::new(live), ann)?;
         Ok(env)
     }
 
@@ -2026,12 +2052,31 @@ impl Kernel {
         ty: Option<Id>,
         erased: bool,
     ) -> Result<Id, String> {
+        self.check_local_with_givens(domains, value, ty, erased, &[])
+    }
+
+    pub(crate) fn check_local_with_givens(
+        &mut self,
+        domains: &[Id],
+        value: Id,
+        ty: Option<Id>,
+        erased: bool,
+        given_levels: &[usize],
+    ) -> Result<Id, String> {
         let base = self.context.len();
         self.context.extend(domains.iter().map(|&ty| Local {
             ty,
+            given: false,
             grade: Qty::Many,
             name: None,
         }));
+        for &level in given_levels {
+            let Some(local) = self.context[base..].get_mut(level) else {
+                self.context.truncate(base);
+                return Err("invalid local class binder".into());
+            };
+            local.given = true;
+        }
         let result = match ty {
             // A substituted family domain can contain a beta redex even
             // though its original signature was well formed.
@@ -2080,13 +2125,20 @@ impl Kernel {
     fn telescope_sort(&mut self, mut t: Id, ann: &mut Annotations) -> Result<Id, String> {
         let mut pending = Vec::new();
         let mut sort = loop {
-            let Pi(q, dom, cod, _) = self.node(t) else {
+            let Pi(q, dom, cod, binder) = self.node(t) else {
                 unreachable!()
             };
             if dom == TYPE {
                 if q != Qty::Zero {
                     return Err("type parameters must have quantity 0".to_string());
                 }
+            } else if let Some((_, carrier)) = self.class_application(dom) {
+                if q != Qty::Many || binder != Binder::Implicit {
+                    return Err(
+                        "a class constraint requires an implicit unrestricted binder".into(),
+                    );
+                }
+                self.judgment(carrier, TYPE, false, ann)?;
             } else if q == Qty::Zero {
                 self.classify_with(dom, ann)?;
             } else {
@@ -2094,6 +2146,7 @@ impl Kernel {
             }
             self.context.push(Local {
                 ty: dom,
+                given: q == Qty::Many && binder == Binder::Implicit,
                 grade: Qty::Zero,
                 name: None,
             });
@@ -2113,6 +2166,16 @@ impl Kernel {
     }
     fn check(
         &mut self,
+        t: Id,
+        a: Id,
+        env: Residual,
+        ann: &mut Annotations,
+    ) -> Result<Residual, String> {
+        self.check_target::<false>(t, a, env, ann)
+    }
+
+    fn check_target<const ARGUMENT: bool>(
+        &mut self,
         mut t: Id,
         mut a: Id,
         mut env: Residual,
@@ -2125,14 +2188,22 @@ impl Kernel {
                 Ok(ty) => ty,
                 Err(e) => break Err(e),
             };
-            let (Lam(name, b), Pi(q, dom, cod, _)) = (self.node(t), self.node(expected)) else {
-                break self.check_body(t, a, expected, env, ann);
+            let (Lam(name, b), Pi(q, dom, cod, binder)) = (self.node(t), self.node(expected))
+            else {
+                let checked = self.check_body(t, a, expected, env, ann);
+                // Reuse the checked argument's weak head. A lambda
+                // introduction means the argument was a function.
+                if ARGUMENT && self.has_classes() && binders.is_empty() && checked.is_ok() {
+                    break self.coherent(t, expected).and(checked);
+                }
+                break checked;
             };
             if env.live && q == Qty::One {
                 env.linear.insert(self.context.len());
             }
             self.context.push(Local {
                 ty: dom,
+                given: q == Qty::Many && binder == Binder::Implicit,
                 grade: q,
                 name: Some(name),
             });
@@ -2245,6 +2316,7 @@ impl Kernel {
     // judgment, and record the type of every inferred prefix.
     fn infer_application(
         &mut self,
+        t: Id,
         mut f: Id,
         mut x: Id,
         env: Residual,
@@ -2263,13 +2335,21 @@ impl Kernel {
         let (mut ty, mut rest) = self.infer(f, env, ann)?;
         loop {
             ty = self.whnf(ty)?;
-            let Pi(q, dom, cod, _) = self.node(ty) else {
+            let Pi(q, dom, cod, binder) = self.node(ty) else {
                 return Err(format!(
                     "application expects a function, found {}",
                     self.render(ty, 6)
                 ));
             };
             rest = self.argument(x, dom, q, rest, ann)?;
+            // A neutral function can itself be a bound variable. Remember
+            // its hidden dictionaries while the actual domain is available.
+            if let Annotations::Recheck(nf) = ann {
+                if binder == Binder::Implicit && self.class_application(dom).is_some() {
+                    nf.dictionaries
+                        .insert(later.last().map_or(t, |&(prefix, _)| prefix));
+                }
+            }
             ty = match ann {
                 Annotations::Shared(c) if !c.tree_cost => {
                     self.rewrite_in(cod, 0, Some(x), 0, &mut c.parents)?
@@ -2298,6 +2378,9 @@ impl Kernel {
             Symbol(_) => Err("search term outside a rule or query".to_string()),
             Kind => Err("invalid kind".to_string()),
             Type => Ok((KIND, env)),
+            Const if self.class_methods(t).is_some() => {
+                Err("a class is only available as a constraint".into())
+            }
             Const => Ok((self.decl(t).ty, env)),
             Num(n) if self.pool.negative(n) => Err("negative natural literal".into()),
             Num(_) => Ok((NAT, env)),
@@ -2331,7 +2414,7 @@ impl Kernel {
                 self.context.truncate(base);
                 Ok((sort?, env))
             }
-            App(f, x) => self.infer_application(f, x, env, ann),
+            App(f, x) => self.infer_application(t, f, x, env, ann),
             Lam(_, _) => Err("lambda requires an expected pi type".to_string()),
             With(a, b) => {
                 self.judgment(a, TYPE, false, ann)?;
@@ -2463,27 +2546,30 @@ impl Kernel {
 
     // Reinsert braces when the function's own signature marks this
     // argument implicit, including functions bound by a telescope.
-    fn implicit_argument(&self, mut f: Id, domains: &[Id], d: usize) -> bool {
+    fn implicit_domain(&self, mut f: Id, domains: &[Id], d: usize) -> Option<Id> {
         let mut n = 0;
         while let App(g, _) = self.node(f) {
             if n >= d {
-                return false;
+                return None;
             }
             n += 1;
             f = g;
         }
         let mut ty = match self.node(f) {
             Var(i) if i < domains.len() => domains[domains.len() - 1 - i],
-            Const => self.constant_type(f),
-            _ => return false,
+            Const => self.find_decl(f)?.ty,
+            _ => return None,
         };
         for _ in 0..n {
             let Pi(_, _, body, _) = self.node(ty) else {
-                return false;
+                return None;
             };
             ty = body;
         }
-        matches!(self.node(ty), Pi(_, _, _, Binder::Implicit))
+        match self.node(ty) {
+            Pi(_, domain, _, Binder::Implicit) => Some(domain),
+            _ => None,
+        }
     }
 
     // Render a type relative to the names of its outer implicit binders.
@@ -2556,9 +2642,16 @@ impl Kernel {
                 }
             }
             App(f, x) => {
+                if let Some(name) = self.neutral_method(t) {
+                    return name;
+                }
                 let head = self.pretty_at(f, env, d - 1);
+                let implicit = self.implicit_domain(f, &env.domains, d);
+                if implicit.is_some_and(|a| self.class_application(a).is_some()) {
+                    return head;
+                }
                 let arg = self.pretty_at(x, env, d - 1);
-                if self.implicit_argument(f, &env.domains, d) {
+                if implicit.is_some() {
                     format!("({head} {{{arg}}})")
                 } else {
                     format!("({head} {arg})")
@@ -2586,17 +2679,20 @@ impl Kernel {
         }
     }
     pub fn render_normal(&self, nf: &Readback, d: usize) -> String {
-        if nf.ascriptions.is_empty() {
+        if nf.ascriptions.is_empty() && nf.dictionaries.is_empty() {
             self.render(nf.term, d)
         } else {
-            self.render_at(nf.term, d, Some(&nf.ascriptions))
+            self.render_at(nf.term, d, Some(nf))
         }
     }
-    fn render_at(&self, t: Id, d: usize, types: Option<&HashMap<Id, Id>>) -> String {
+    fn render_at(&self, t: Id, d: usize, types: Option<&Readback>) -> String {
         if d == 0 {
             return "...".to_string();
         }
         let sub = |i| self.render_at(i, d - 1, types);
+        if let Some(name) = self.neutral_method(t) {
+            return name;
+        }
         let text = match self.nodes[t] {
             Decide => "decide".to_string(),
             Unpack(s, h) => format!("unpack ({}) ({})", sub(s), sub(h)),
@@ -2607,6 +2703,20 @@ impl Kernel {
             Const => self.spelling(t).unwrap().to_string(),
             Num(n) | Integer(n) => self.pool.show(n),
             Var(i) => format!("#{}", i),
+            App(f, _)
+                if types.is_some_and(|nf| nf.dictionaries.contains(&t))
+                    || self.has_classes()
+                        && self
+                            .implicit_domain(f, &[], d)
+                            .is_some_and(|a| self.class_application(a).is_some()) =>
+            {
+                match self.node(f) {
+                    App(head, carrier) if self.implicit_domain(head, &[], d) == Some(TYPE) => {
+                        format!("({} {{{}}})", sub(head), sub(carrier))
+                    }
+                    _ => sub(f),
+                }
+            }
             App(f, x) => format!("({} {})", sub(f), sub(x)),
             Pi(_, _, _, Binder::Named(_) | Binder::Implicit) if types.is_none() => {
                 format!("({})", self.telescope(t, d, None))
@@ -2636,7 +2746,7 @@ impl Kernel {
             Proj(l, a) => format!("{} {}", if l { "fst" } else { "snd" }, sub(a)),
             Cut(x, y) => format!("cut {} {}", sub(x), sub(y)),
         };
-        match types.and_then(|types| types.get(&t)) {
+        match types.and_then(|nf| nf.ascriptions.get(&t)) {
             Some(&ty) => format!("({text} : {})", sub(ty)),
             None => text,
         }

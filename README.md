@@ -41,6 +41,11 @@ twice in the answer? The file explains the choice between a seat and
 a refund. [Literate No](LF.md#literate-source-files) accepts Bird-style
 `>` lines and LaTeX code blocks.
 
+Run `"$no" examples/action.no` to try [type classes](LF.md#type-classes).
+The same `twice` program takes two steps on a barrier or a traffic signal.
+The [example](examples/action.no) proves that the barrier returns to its
+starting position and shows why the signal doesn't.
+
 Check the proofs for two choices of observable behavior.
 
 ```sh

@@ -88,10 +88,20 @@ impl Kernel {
         f
     }
     pub(crate) fn close_data(&mut self, family: Id, ctors: &[Id]) -> Result<(), String> {
+        let name = self.spelling(family).unwrap().to_string();
+        self.close_data_named(family, ctors, &name).map(|_| ())
+    }
+
+    // Compiler-generated families keep their eliminators private.
+    pub(crate) fn close_data_named(
+        &mut self,
+        family: Id,
+        ctors: &[Id],
+        name: &str,
+    ) -> Result<[Id; 3], String> {
         if ctors.is_empty() {
             return Err("expected at least one constructor".to_string());
         }
-        let name = self.spelling(family).unwrap().to_string();
         let (indices, sort) = telescope(self, self.constant_type(family));
         if sort != TYPE {
             return Err("data family must end in type".to_string());
@@ -218,7 +228,7 @@ impl Kernel {
             );
         }
         self.has_implicits = true;
-        Ok(())
+        Ok(cases)
     }
 
     pub(super) fn case_method(&self, head: Id, ctor: Id, arity: usize) -> Option<Method> {

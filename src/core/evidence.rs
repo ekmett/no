@@ -90,11 +90,40 @@ impl Depth {
     }
 }
 
+// A compound term inherits its most restricted child. Only ordinary
+// private indices can become visible by the forced-argument check.
+// Class internals may occur inside a checked declaration's definition.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Access {
+    Visible,
+    Private,
+    Internal,
+}
+
+fn access(k: &Kernel, scope: &Scope, id: Id) -> Result<Access, String> {
+    let name = k.spelling(id).ok_or("unnamed LF constant")?;
+    if k.is_instance(id) {
+        return Ok(if k.visible_instance(id, scope) {
+            Access::Visible
+        } else {
+            Access::Internal
+        });
+    }
+    if name.starts_with("@class::") {
+        return Ok(Access::Internal);
+    }
+    Ok(if graph_visible(scope, name)? {
+        Access::Visible
+    } else {
+        Access::Private
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Ref {
     index: usize,
     depth: Depth,
-    hidden: bool,
+    access: Access,
     uses: super::Uses,
 }
 
@@ -174,7 +203,7 @@ impl Graph {
             args.push(x);
             head = f;
         }
-        if self.visited[&head].hidden || !matches!(k.node(head), Const) {
+        if self.visited[&head].access != Access::Visible || !matches!(k.node(head), Const) {
             return Ok(false);
         }
         let mut ty = k.constant_type(head);
@@ -185,7 +214,7 @@ impl Graph {
                 return Ok(false);
             };
             let arg = self.visited[&x];
-            if arg.hidden {
+            if arg.access != Access::Visible {
                 if q != Qty::Zero || visibility != Binder::Implicit {
                     return Ok(false);
                 }
@@ -220,11 +249,11 @@ impl Graph {
                 // A later %use can expose a formerly private dependency.
                 // Keep its graph address and the spelling at first use.
                 // Revisit only hidden expressions in a changed scope.
-                if !old.hidden || old.uses == k.uses {
+                if old.access == Access::Visible || old.uses == k.uses {
                     continue;
                 }
                 if matches!(k.node(t), Const) {
-                    old.hidden = !graph_visible(&self.scope, k.spelling(t).unwrap())?;
+                    old.access = access(k, &self.scope, t)?;
                     old.uses = k.uses;
                     continue;
                 }
@@ -252,18 +281,17 @@ impl Graph {
             };
             let mut ds = [Depth::LEAF; 3];
             let arity = children.len();
-            let mut hidden = false;
+            let mut visibility = Access::Visible;
             for (i, id) in children.into_iter().enumerate() {
                 let r = self.visited[&id];
                 ds[i] = r.depth;
-                hidden |= r.hidden;
+                visibility = visibility.max(r.access);
                 write!(line, " {}", r.index).unwrap();
             }
             let depth = if matches!(k.node(t), Const) {
                 // Referencing a public declaration does not give its caller
                 // direct access to names imported privately by its module.
-                let name = k.spelling(t).unwrap();
-                hidden = !graph_visible(&self.scope, name)?;
+                visibility = access(k, &self.scope, t)?;
                 for d in &ds[..arity] {
                     d.ordinary()?;
                 }
@@ -282,8 +310,11 @@ impl Graph {
             } else {
                 Depth::node(k.node(t), &ds[..arity])?
             };
-            if hidden && matches!(k.node(t), App(_, x) if !self.visited[&x].hidden) {
-                hidden = !self.forced(k, t)?;
+            if visibility == Access::Private
+                && matches!(k.node(t), App(_, x) if self.visited[&x].access == Access::Visible)
+                && self.forced(k, t)?
+            {
+                visibility = Access::Visible;
             }
             let index = if let Some(&i) = self.shared.get(&line) {
                 i
@@ -298,16 +329,17 @@ impl Graph {
                 Ref {
                     index,
                     depth,
-                    hidden,
+                    access: visibility,
                     uses: k.uses,
                 },
             );
         }
         let r = self.visited[&root];
-        if r.hidden {
-            return Err("explicit term names a private import".into());
+        match r.access {
+            Access::Visible => Ok(r.index),
+            Access::Private => Err("explicit term names a private import".into()),
+            Access::Internal => Err("explicit term names private class evidence".into()),
         }
-        Ok(r.index)
     }
 }
 

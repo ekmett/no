@@ -1,0 +1,178 @@
+"""Anonymous class evidence checked against the verifier's source."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+if not __debug__ or len(sys.argv) != 3:
+    raise SystemExit("Usage: python3 tests/classes.py NO NO_CHECK (without -O)")
+no, checker = (Path(arg).resolve() for arg in sys.argv[1:])
+
+
+def run(text, *args, tool=no, reject=False):
+    source.write_text(text)
+    p = subprocess.run([tool, *args, source], cwd=root, text=True, capture_output=True,
+                       env={"PATH": "/nonexistent", "HOME": str(root)}, timeout=15)
+    assert p.returncode == (2 if reject else 0), (args, p.stdout[:120], p.stderr, text[-300:])
+    if reject:
+        assert p.stderr and not p.stdout, p
+    return p.stdout
+
+
+def compile_proof(text, term):
+    proof.write_text(term)
+    graph = run(text, "--compile-proof", proof, tool=checker)
+    assert graph.startswith("NO-LF-1\n")
+    for evidence in (term, graph):
+        proof.write_text(evidence)
+        for tool in (checker, no):
+            assert run(text, "--verify-proof", proof, tool=tool).startswith("verified 1 ")
+            assert run(text, "--compile-proof", proof, tool=tool) == graph
+    return graph
+
+
+def reject_proof(text, evidence):
+    proof.write_text(evidence)
+    for tool in (checker, no):
+        for option in ("--verify-proof", "--compile-proof"):
+            run(text, option, proof, tool=tool, reject=True)
+
+
+def inline_body(graph, name):
+    header, *rows, final = graph.splitlines()
+    assert header == "NO-LF-1" and final.startswith("bind ")
+    # The sample uses one binding. Rebuild its dependency closure in
+    # canonical postorder, replacing exactly one definition by its body.
+    out, seen = [], {}
+    def visit(n):
+        if n in seen:
+            return seen[n]
+        words = rows[int(n)].split()
+        op = words[0]
+        if op == "def" and words[1] == name:
+            return visit(words[3])
+        edges = {"const": [2], "def": [2, 3], "type": [], "var": [],
+                 "lam": [1], "fst": [1], "snd": [1], "app": [1, 2], "pair": [1, 2],
+                 "with": [1, 2], "pi": [2, 3], "arrow": [2, 3], "implicit": [2, 3]}
+        for i in edges[op]:
+            words[i] = visit(words[i])
+        seen[n] = str(len(out))
+        out.append(" ".join(words))
+        return seen[n]
+    kind, label, ty, body = final.split()
+    binding = " ".join((kind, label, visit(ty), visit(body)))
+    return "\n".join([header, *out, binding, ""])
+
+
+signature = """%use foundation
+%data color : type where
+  red : color
+  blue : color
+flip : color -o color
+flip x = case x of
+  red => blue
+  blue => red
+%class action a where
+  start : a
+  step : a -o a
+"""
+
+instance = """%instance action color where
+  step x = flip x
+  start = red
+"""
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source, proof = root / "action.no", root / "proof"
+    base = signature + instance
+    methods = """tone : type = color
+%check start : tone
+%check step : color -o color
+%check step start : color
+advance : {0 a : type}, {w d : action a}. a = a d => step start
+twice : {0 a : type}, {w d : action a}. a -o a = a d x => step (step x)
+shadow : color -o color = start => start
+%norm start : tone
+%norm advance : color
+%norm twice red : color
+%norm shadow blue : color
+"""
+    report = run(base + methods)
+    assert [line for line in report.splitlines() if line.startswith("ok %norm")] == [
+        "ok %norm = red", "ok %norm = blue", "ok %norm = red", "ok %norm = blue"]
+    assert "@class::" not in report and "@instance::" not in report
+
+    # Equal method types do not identify different classes. Both local
+    # dictionaries must be available when projecting the two branches.
+    separate = base + """%class other a where
+  initial : a
+  next : a -o a
+%instance other color where
+  initial = blue
+  next x = x
+both : {0 a : type}, {w d : action a}, {w e : other a}. a & a = a d e => <start, initial>
+%norm both : color & color
+"""
+    assert run(separate).endswith("ok %norm = <red, blue>\n")
+    run(base + "bad = start", reject=True)
+    run(base + "bad : action color", reject=True)
+    run(base + "bad : color = start {color} {<blue, x => x>}", reject=True)
+    run(base + "bad : {0 a : type}, {w d e : action a}. a = a d e => start", reject=True)
+
+    # The type of the obligation itself uses anonymous evidence.
+    goal = "%synth observed : eq color (step start) blue\n"
+    text = run(base + goal, "--proof")
+    assert "@class::" not in text and "@instance::" not in text
+    graph = compile_proof(base + goal, text)
+    assert run(base + goal, "--proof-graph") == graph
+    reordered = signature + "%instance action color where\n  start = red\n  step = y => flip y\n"
+    assert compile_proof(reordered + goal, text) == graph
+    reject_proof(base.replace("start = red", "start = blue") + goal, text)
+
+    # Same result on every color, but a different checked method body.
+    changed = base.replace("step x = flip x", "step x = flip (flip (flip x))")
+    assert compile_proof(changed + goal, text) != graph
+    reject_proof(changed + goal, graph)
+
+    # Inlining a public definition is legitimate. Inlining the canonical
+    # dictionary would name the private constructor at a use site.
+    use = base + "via : color = start\n%synth result : color\n"
+    alias = compile_proof(use, "result = via")
+    direct = compile_proof(use, "result = start")
+    assert inline_body(alias, "via") == direct
+    dictionary, = (row.split()[1] for row in direct.splitlines() if row.startswith("def @instance::"))
+    reject_proof(use, inline_body(direct, dictionary))
+    reject_proof(use, f"result = start {{color}} {{{dictionary}}}")
+    reject_proof(use.replace("start = red", "start = blue"), direct)
+
+    # An explicit lambda may rely on the global instance at its own depth.
+    compile_proof(base + "%synth apply : color -o color", "apply = x => step x")
+
+    # A class method stuck on a given remains a public projection.
+    # Include an odd-sized tree, an additive field, and a singleton.
+    (root / "effects.no").write_text("""%class action a where
+  initial : a
+  next : a -o a
+  pair : a & a
+%class sole a where
+  set : a
+both : {0 a : type, w d : action a, w e : sole a}. a & a
+both a d e = <next initial, set>
+""")
+    reported = run("""%import effects
+%norm (a d e => effects::both) : {0 a : type, w d : effects::action a, w e : effects::sole a}. a & a
+%norm (a d => fst effects::pair) : {0 a : type, w d : effects::action a}. a
+""")
+    assert "<(effects::next effects::initial), effects::set>" in reported
+    assert "fst effects::pair" in reported
+    assert "@class::" not in reported and "@instance::" not in reported
+    # A bound higher-order function can be applied to concrete evidence
+    # even when the function itself stays neutral.
+    reported = run(base + """%norm (a d => start) : {0 a : type, w d : action a}. a
+%norm (f => f) : ({0 a : type, w d : action a}. a) -o color
+""")
+    assert "=> start)" in reported
+    assert "@class::" not in reported and "@instance::" not in reported
+
+print("Class methods, implicit evidence, source-bound graph replay and rejection passed")

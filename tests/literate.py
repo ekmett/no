@@ -78,6 +78,40 @@ The expression continues below.
     for tool in (no, check):
         run(tool, "--verify-proof", cert, entry, reject=True)
 
+    # The literate provider contributes only a dictionary. No open
+    # is needed, and its private carrier alias is not a client name.
+    base.write_text("color : type\nred : color\nblue : color\n"
+                    "%class action a where\n  start : a\n  step : a -o a\n")
+    helper = root / "tones.no"
+    helper.write_text("%import base\nhue : type = base::color\nfirst : hue = base::red\n")
+    source.write_text("Palette\n\n> %import base\n> %import tones\n"
+                      "> %instance base::action tones::hue where\n"
+                      ">   start = tones::first\n>   step x = x\n")
+    direct = "%import example\n%import base\n"
+    goal = "%synth pick : base::color\n"
+    entry.write_text(direct + goal)
+    cert.write_text("pick = base::step base::red\n")
+    graph = run(check, "--compile-proof", cert, entry)
+    entry.write_text("%import base\n%open base\n%import example\n" + goal)
+    cert.write_text("pick = step red\n")
+    assert run(check, "--compile-proof", cert, entry) == graph
+    (root / "names.no").write_text("step : nat\n")
+    entry.write_text(direct + "%import names\n%open base\n%open names\n" + goal)
+    assert "ambiguous open name step" in run(check, "--verify-proof", cert, entry, reject=True)
+    entry.write_text(direct + "%open example\n" + goal)
+    cert.write_text("pick = tones::first\n")
+    run(check, "--verify-proof", cert, entry, reject=True)
+    cert.write_text(graph)
+    run(check, "--verify-proof", cert, entry)
+    helper.write_text(helper.read_text().replace("base::red", "base::blue"))
+    for tool in (no, check):
+        run(tool, "--verify-proof", cert, entry, reject=True)
+    # A second provider cannot shadow the first, even via an alias.
+    (root / "other.no").write_text("%import base\n%instance base::action base::color where\n"
+                                   "  start = base::red\n  step x = x\n")
+    entry.write_text(direct + "%import other\n" + goal)
+    assert "duplicate instance" in run(check, "--verify-proof", cert, entry, reject=True)
+
     # Raw clues also keep their data format regardless of the suffix.
     source.write_text("0" * 81)
     cert.write_text(run(no, "--unique", source))

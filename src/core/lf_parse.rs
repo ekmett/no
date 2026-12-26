@@ -12,10 +12,14 @@ use crate::usage::Qty;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
+#[path = "class_declaration.rs"]
+mod class_declaration;
 #[path = "equations.rs"]
 mod equations;
 #[path = "events.rs"]
 pub mod events;
+#[path = "instance_declaration.rs"]
+mod instance_declaration;
 #[path = "layout.rs"]
 mod layout;
 #[path = "library.rs"]
@@ -118,6 +122,7 @@ type Member = (usize, usize, Vec<(usize, Id)>);
 struct Checked {
     rule: Option<(String, String)>,
     members: Vec<Member>,
+    method_family: Option<Id>,
     end: usize,
     kernel: crate::lf::Mark,
     objects: usize,
@@ -214,6 +219,7 @@ impl Prefix {
             parser.at = hit.end;
             parser.inferred = hit.inferred.clone();
             parser.members = hit.members.clone();
+            parser.method_family = hit.method_family;
             self.cursor += 1;
             return Ok(hit.report.clone());
         }
@@ -257,6 +263,7 @@ impl Prefix {
             report: report.clone(),
             inferred: parser.inferred.clone(),
             members: parser.members.clone(),
+            method_family: parser.method_family,
         });
         self.cursor += 1;
         Ok(report)
@@ -376,6 +383,7 @@ pub struct Parser {
     discovery: Option<Discovery>,
     projection: usize,
     pub members: Vec<Member>,
+    pub method_family: Option<Id>,
     prefix: String,
     free: Option<Vec<(Id, usize)>>,
     pub inferred: Vec<(usize, Id)>,
@@ -680,6 +688,7 @@ impl Parser {
             discovery: None,
             projection: 0,
             members: Vec::new(),
+            method_family: None,
             prefix: String::new(),
             free: None,
             inferred: Vec::new(),
@@ -741,7 +750,7 @@ impl Parser {
             let expected = match t {
                 "." => "end of declaration".into(),
                 "end" => "end of case".into(),
-                "%end" => "end of data declaration".into(),
+                "%end" => "end of declaration block".into(),
                 _ => format!("'{t}'"),
             };
             Err(format!(
@@ -1287,6 +1296,63 @@ impl Parser {
         }
         Ok(id)
     }
+    // A class method signature is open in the class parameter. An
+    // instance method equation has the usual argument and local scopes.
+    fn methods(
+        &mut self,
+        k: &mut Kernel,
+        mut parse: impl FnMut(&mut Self, &mut Kernel) -> Result<Id, String>,
+    ) -> Result<Vec<(usize, Id)>, String> {
+        self.expect("where")?;
+        if self.tokens[self.at].is_virtual() || self.peek().is_empty() {
+            return Err("expected at least one method".into());
+        }
+        let mut methods = Vec::new();
+        while !self.eat("%end") {
+            let site = self.at;
+            self.constant_name()?;
+            let term = parse(self, k)?;
+            self.expect(".")?;
+            self.members.push((site, self.at - 1, Vec::new()));
+            methods.push((site, term));
+        }
+        self.expect(".")?;
+        Ok(methods)
+    }
+    fn class(&mut self, k: &mut Kernel) -> Result<String, String> {
+        let site = self.at;
+        self.constant_name()?;
+        let param = self.at;
+        let name = self.name()?;
+        if name == "_" {
+            return Err("expected a named class parameter".into());
+        }
+        self.tokens[param].local = Some(param);
+        let depth = self.locals.len();
+        self.locals.push((name, Some(param)));
+        let methods = self.methods(k, |p, k| {
+            p.expect(":")?;
+            p.expr(k)
+        });
+        self.locals.truncate(depth);
+        self.lower_class(k, site, param, methods?)
+    }
+    fn instance(&mut self, k: &mut Kernel) -> Result<String, String> {
+        let site = self.at;
+        if self.tokens.get(site + 1).is_some_and(|t| t.text == ":") {
+            return Err(
+                "expected %instance followed by a class application, without a name".into(),
+            );
+        }
+        // Instance heads are closed. Do not generalize free names as in a signature.
+        let raw = self.expr(k)?;
+        let ty = self.elaborate(k, raw, Some(TYPE))?;
+        let methods = self.methods(k, |p, k| {
+            let args = p.equation_args()?;
+            p.rhs(k, args, false)
+        })?;
+        self.lower_instance(k, site, ty, methods)
+    }
     fn data(&mut self, k: &mut Kernel) -> Result<String, String> {
         let name = self.constant_name()?;
         self.expect(":")?;
@@ -1569,7 +1635,10 @@ impl Parser {
                 if simple {
                     return Err("expected a simple signature and one %synth".to_string());
                 }
-                if !matches!(self.peek(), "%data" | "%use" | "%check") {
+                if !matches!(
+                    self.peek(),
+                    "%data" | "%use" | "%check" | "%class" | "%instance"
+                ) {
                     return Err("bit search expects one query or a single final %synth".to_string());
                 }
             }
@@ -1740,6 +1809,7 @@ impl Parser {
         self.bindings.clear();
         self.inferred.clear();
         self.members.clear();
+        self.method_family = None;
         let line = self.tokens[self.at].line;
         let first = self.at;
         if self.tokens[first].public_marker {
@@ -1935,6 +2005,12 @@ impl Parser {
 
     fn declaration_body(&mut self, k: &mut Kernel, first: usize) -> Result<String, String> {
         let line = self.tokens[self.at].line;
+        if self.eat("%class") {
+            return self.class(k);
+        }
+        if self.eat("%instance") {
+            return self.instance(k);
+        }
         if self.eat("%data") {
             return self.data(k);
         }

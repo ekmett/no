@@ -386,6 +386,9 @@ impl Modules {
                 unit.prefix = format!("{}::", name);
                 unit.at = file.start;
                 unit.scope = scope;
+                // Later declarations in this file can use its own instances.
+                // A client gets a fresh scope from its direct imports below.
+                Arc::make_mut(&mut unit.scope).include(name);
                 let mut names = Vec::new();
                 let mut plain = true;
                 while !unit.peek().is_empty() {
@@ -393,10 +396,10 @@ impl Modules {
                     match unit.peek() {
                         "%check" => (),
                         "%use" | "%data" | "%mode" | "%terminates" | "%block" | "%worlds"
-                        | "%apply" | "%freeze" | "%covers" => plain = false,
+                        | "%apply" | "%freeze" | "%covers" | "%class" | "%instance" => plain = false,
                         token if ident(token) => (),
                         _ => return Err(format!(
-                            "{} line {}: imported files accept LF declarations, %use, modes, orders, context schemas and %check",
+                            "{} line {}: imported files accept LF declarations, classes, instances, %use, modes, orders, context schemas and %check",
                             name, line
                         )),
                     }
@@ -546,11 +549,12 @@ impl Modules {
 }
 
 fn bind(h: &Header, checked: &HashMap<String, Exports>, k: &mut Kernel) -> Result<Scope, String> {
-    let mut scope = HashMap::new();
+    let mut scope = crate::scope::Symbols::default();
     for name in &h.imports {
         let unit = checked
             .get(name)
             .ok_or_else(|| format!("unresolved import {}", name))?;
+        scope.include(name);
         for short in unit.interface.names.iter() {
             let full = format!("{}::{}", name, short);
             scope.insert(full.clone(), full);
@@ -636,6 +640,99 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    const ACTION: &str = "color : type\nred : color\nblue : color\n\
+        %class action a where\n  start : a\n  step : a -o a";
+
+    fn palette(entry: &str, start: &str, body: &str) -> Modules {
+        Modules::resolve("main", entry, |name| {
+            Ok(match name {
+                "defs" => ACTION.into(),
+                "palette" => format!(
+                    "%import defs\n%instance defs::action defs::color where\n  start = defs::{start}\n  step x = x\n\
+                      %check defs::step defs::red : defs::color"
+                ),
+                "view" => "%import defs\n%import palette\nitem : defs::color = defs::start".into(),
+                "other" => body.into(),
+                "facade" => "%import other".into(),
+                _ => unreachable!(),
+            })
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn instance_visibility_is_rebound_even_on_a_shared_import_history() -> Result<(), String> {
+        let indirect = "%import defs\n%import view\n%synth get : defs::color";
+        let direct = "%import defs\n%import view\n%import palette\n%synth get : defs::color";
+        let source = palette(indirect, "red", "");
+        let imports = source.checked(100_000)?;
+        let term = "get = defs::step defs::red";
+        // The exported object may depend on an instance whose provider
+        // is private. It does not re-export that instance for lookup.
+        let mut entry = imports.clone().statement(indirect)?;
+        entry.replay("get = view::item")?;
+        assert!(entry.replay(term).is_err());
+
+        let exposed = palette(direct, "red", "");
+        let visible = imports.recheck(&exposed)?;
+        assert!(Arc::ptr_eq(&visible.history.0[2], &imports.history.0[2]));
+        assert!(visible.history.0[1].names.is_empty());
+        assert_eq!(visible.scope.len(), imports.scope.len());
+        let graph = visible.clone().compile_proof(direct, term)?;
+        assert_eq!(
+            graph,
+            exposed.checked(100_000)?.compile_proof(direct, term)?
+        );
+        assert_eq!(visible.clone().replay(direct, &graph), Ok(1));
+        let hidden = visible.recheck(&source)?;
+        assert!(hidden.clone().replay(indirect, term).is_err());
+        assert!(hidden.replay(indirect, &graph).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_an_instance_invalidates_clients_and_conflicts_fail_closed() -> Result<(), String> {
+        let entry = "%import defs\n%import palette\n%import view\n%synth get : defs::color";
+        let original = palette(entry, "red", "");
+        let checked = original.checked(100_000)?;
+        let term = "get = view::item";
+        let old = checked.clone().compile_proof(entry, term)?;
+        let edited = palette(entry, "blue", "");
+        let warm = checked.recheck(&edited)?;
+        let current = warm.clone().compile_proof(entry, term)?;
+        assert_ne!(old, current);
+        assert_eq!(
+            current,
+            edited.checked(100_000)?.compile_proof(entry, term)?
+        );
+        assert!(warm.replay(entry, &old).is_err());
+
+        // Even a change to a method type must invalidate a cached
+        // provider. Check the enclosing signature again from scratch.
+        let changed = original.revision("main", entry, |name| {
+            let file = original.files.iter().find(|f| f.name == name).unwrap();
+            Ok(file.text.replace("step : a -o a", "step : a -o nat"))
+        })?;
+        let cold = changed.checked(100_000).err().unwrap();
+        assert_eq!(checked.recheck(&changed).err(), Some(cold));
+
+        // Neither instance is directly imported by the entry. The
+        // second carrier is a transparent alias. No lookup is requested.
+        let duplicate = "%import defs\nhue : type = defs::color\n\
+            %instance defs::action hue where\n  start = defs::blue\n  step x = x";
+        for source in [
+            "%import view\n%import facade",
+            "%import facade\n%import view",
+        ] {
+            let conflict = palette(source, "red", duplicate);
+            let cold = conflict.checked(100_000).err().unwrap();
+            assert!(cold.contains("duplicate instance"), "{cold}");
+            assert_eq!(checked.recheck(&conflict).err(), Some(cold));
+        }
+        assert_eq!(checked.replay(entry, &old), Ok(1));
+        Ok(())
     }
 
     #[test]

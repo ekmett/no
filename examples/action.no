@@ -1,0 +1,49 @@
+%use foundation
+
+# An action has a starting state and consumes one state per step.
+%class action a where
+  start : a
+  step : a -o a
+
+advance : {0 a : type}, {w d : action a}. a =
+  a d => step start
+twice : {0 a : type}, {w d : action a}. a -o a =
+  a d x => step (step x)
+
+%data barrier : type where
+  lowered : barrier
+  raised : barrier
+
+%instance action barrier where
+  start = lowered
+  step b = case b of
+    lowered => raised
+    raised => lowered
+
+%data color : type where
+  red : color
+  green : color
+  amber : color
+
+%instance action color where
+  start = red
+  step c = case c of
+    red => green
+    green => amber
+    amber => red
+
+# The expected result selects the instance.
+%norm advance : barrier
+%norm advance : color
+
+# Two steps restore the barrier, whichever way it started.
+restored : 0 b : barrier. type = b => eq barrier (twice b) b
+barrierLaw : 1 b : barrier. restored b =
+  b => case b return restored of
+    lowered => refl barrier lowered
+    raised => refl barrier raised
+
+# Two steps from red leave the signal at amber.
+%norm twice lowered : barrier
+%norm twice red : color
+%synth signalLaw : eq color (twice red) amber

@@ -103,6 +103,7 @@ impl Locals {
 }
 
 struct Check {
+    givens: Option<usize>,
     name: Option<Id>,
     domains: Vec<Id>,
     value: Id,
@@ -176,6 +177,7 @@ impl<'a> Elab<'a> {
             e.values.insert((def.key, depth), (term, ty));
             e.checks.push(Check {
                 name: Some(def.key),
+                givens: self.dictionaries.current,
                 domains: self.locals.clone(),
                 value,
                 // Keep the signature when an inferred alias returns a
@@ -229,6 +231,7 @@ impl<'a> Elab<'a> {
     pub(super) fn family_argument(&mut self, value: Id, ty: Id) {
         self.expansion.as_mut().unwrap().checks.push(Check {
             name: None,
+            givens: self.dictionaries.current,
             domains: self.locals.clone(),
             value,
             ty: Some(ty),
@@ -322,9 +325,10 @@ impl<'a> Elab<'a> {
                     .map(|a| self.copy(a, d, d + params.len(), None, true))
                     .transpose()?;
             }
+            let givens = self.dictionaries.levels(check.givens, params.len());
             let checked = self
                 .k
-                .check_local(&domains, value, ty, check.name.is_none())
+                .check_local_with_givens(&domains, value, ty, check.name.is_none(), &givens)
                 .map_err(|e| match check.name {
                     Some(name) => format!("local definition {}: {e}", self.k.render(name, 1)),
                     None => e,

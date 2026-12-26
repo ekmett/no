@@ -48,6 +48,7 @@ impl Kernel {
         }
         self.context.extend(locals.iter().map(|&ty| Local {
             ty,
+            given: false,
             grade: Qty::Zero,
             name: None,
         }));
