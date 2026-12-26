@@ -13,11 +13,10 @@ open NativeWorld (Tape hashes pool)
 open GoldProtocol (Mode)
 open NativeFri (Suite)
 open GoldFinish (Observer)
-open GoldRawRate (error maxWindows)
-open GoldRawSound (world)
+open GoldRawRate (error)
 open Distance (count)
 
-variable {snap : Snapshot} {t : Target snap} {mode : Mode} {obs : Observer} {ω : Tape}
+variable {snap : Snapshot} {t : Target snap} {mode : Mode} {obs : Observer}
 
 theorem read_eq (built : target snap = some t)
     (mode : Mode) (hash : Suite) (proof : Bytes) :
@@ -97,50 +96,22 @@ theorem Established.inhabited (ok : Established snap) : InhabitedSource snap := 
   exact ⟨t.src,t.assembly,admissible t,GoldSpine.evidence valid⟩
 
 def monitor (snap : Snapshot) (mode : Mode) (obs : Observer) :=
-  match target snap with
-  | none => obs
-  | some t => GoldCorrect.completed t.tape mode 256 t.text obs
+  GoldSpine.monitorPlan (plan snap) mode obs
 
 def Accepts (snap : Snapshot) (mode : Mode) (obs : Observer) (ω : Tape) :=
   ∃ b ∈ obs.value (hashes ω), read snap mode (hashes ω) b = true
 
-private theorem rejected (built : target snap = some t)
-    (bad : Accepts snap mode obs ω ∧ ¬Established snap) :
-    GoldCorrect.Accepts t.text mode 256 obs ω ∧ ∀ xs, Record.check t.tape xs = false := by
-  obtain ⟨⟨b,sent,pass⟩,no⟩ := bad
-  rw [read,verify_eq built] at pass
-  exact ⟨⟨b,sent,pass⟩,fun xs => Bool.eq_false_iff.mpr fun yes =>
-    no ((established_iff built).mpr ⟨xs,yes⟩)⟩
-
 theorem sound (snap : Snapshot) (mode : Mode) (obs : Observer) :
-    let prog := monitor snap mode obs
-    let q := (NativeManifest.plan prog).queries
-    let tapes := world prog 256
-    0 < tapes.length ∧
-    2^256 * count tapes (fun ω => Accepts snap mode obs ω ∧ ¬Established snap) ≤
-      error q (q*maxWindows prog) * tapes.length := by
-  refine ⟨GoldRawSound.live ..,?_⟩
-  cases built : target snap with
-  | none =>
-    rw [Distance.count_zero,Nat.mul_zero]
-    · exact Nat.zero_le _
-    rintro _ _ ⟨⟨b,_,pass⟩,_⟩
-    rw [read,invalid built] at pass
-    contradiction
-  | some t =>
-    rw [show monitor snap mode obs = GoldCorrect.completed t.tape mode 256 t.text obs by
-      rw [monitor,built]]
-    exact GoldRelation.transfer (rejected built) fun no =>
-      (GoldCorrect.every_observer t.decoded no mode 256 obs).2
+    GoldSpine.ObserverBound (monitor snap mode obs)
+      (fun ω => Accepts snap mode obs ω ∧ ¬Established snap) := by
+  refine GoldSpine.soundPlan (plan snap) mode obs (read snap mode) (fun pass => verify_iff.mp pass) ?_
+  intro text chosen
+  obtain ⟨t,built,rfl⟩ := plan_iff.mp chosen
+  exact ⟨_,t.decoded,(established_iff built).mpr⟩
 
 theorem inhabitation (snap : Snapshot) (mode : Mode) (obs : Observer)
     (empty : ¬InhabitedSource snap) :
-    let prog := monitor snap mode obs
-    let q := (NativeManifest.plan prog).queries
-    let tapes := world prog 256
-    0 < tapes.length ∧
-    2^256 * count tapes (Accepts snap mode obs) ≤
-      error q (q*maxWindows prog) * tapes.length := by
+    GoldSpine.ObserverBound (monitor snap mode obs) (Accepts snap mode obs) := by
   have no : ¬Established snap := fun yes => empty yes.inhabited
   simpa only [no,not_false_eq_true,and_true] using sound snap mode obs
 
@@ -154,14 +125,10 @@ theorem wire {s : NativeRaw.Support} {h Q G : Nat}
       GoldRawWindows.charge ((GoldCorrect.completed t.tape mode 256 t.text obs).run (hashes ω)).1 ≤ G) :
     2^256 * count (pool s h) (fun ω => Accepts snap mode obs ω ∧ ¬InhabitedSource snap) ≤
       error Q G * (pool s h).length := by
-  apply Nat.le_trans _ (law Q G budget spent)
-  apply Nat.mul_le_mul_left
-  apply Distance.mono
+  refine Nat.le_trans (Nat.mul_le_mul_left _ (Distance.mono ?_)) (law Q G budget spent)
   rintro ω _ ⟨⟨b,sent,ok⟩,no⟩
   refine ⟨b,sent,none,(read_eq built mode (hashes ω) b) ▸ ok,?_⟩
-  rintro ⟨_|_,decode,yes⟩
-  · exact no ((established_iff built).mpr yes).inhabited
-  · contradiction
+  exact fun yes => no ((established_iff built).mpr (GoldSpine.unlinked_assignment yes)).inhabited
 
 #print axioms read_eq
 #print axioms established_iff

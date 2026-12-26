@@ -116,54 +116,66 @@ theorem every_observer (parsed : TextRecord.decodePlan text = some P) (m : Mode)
   ⟨GoldRawSound.live ..,GoldRelation.transfer (rejected parsed) fun no =>
     (GoldCorrect.every_observer parsed no m fuel obs).2⟩
 
--- The monitor charges the same calls as the arithmetic reader. If
--- source compilation fails, the reader rejects before asking for bytes.
-def monitor (input : ByteArray) (mode : Mode) (obs : Observer) (path : String := "") :=
-  match plan input path with
-  | none => obs
+-- Successful compilation fixes one public text. Both readers reject
+-- before requesting proof bytes if no such text exists.
+def monitorPlan (compiled : Option String) (mode : Mode) (obs : Observer) :=
+  (compiled.bind fun text => (TextRecord.decodePlan text).map fun p =>
+    GoldCorrect.completed p mode 256 text obs).getD obs
+
+-- The raw observer estimate at the public reader's fixed fuel.
+abbrev ObserverBound (prog : Observer) (event : Tape → Prop) :=
+  let q := (NativeManifest.plan prog).queries
+  let tapes := world prog 256
+  0 < tapes.length ∧ 2^256 * count tapes event ≤ error q (q*maxWindows prog) * tapes.length
+
+theorem soundPlan (compiled : Option String) (mode : Mode) (obs : Observer)
+    (reader : Suite → Bytes → Bool) {claim : Prop}
+    (replay : ∀ {h b}, reader h b = true →
+      ∃ text, compiled = some text ∧ GoldCRTReader.verify h 256 mode text b = true)
+    (valid : ∀ {text}, compiled = some text → ∃ p, TextRecord.decodePlan text = some p ∧
+      ((∃ words, Record.check p words = true) → claim)) :
+    ObserverBound (monitorPlan compiled mode obs) (fun ω =>
+      (∃ b ∈ obs.value (hashes ω), reader (hashes ω) b = true) ∧ ¬claim) := by
+  refine ⟨GoldRawSound.live ..,?_⟩
+  cases chosen : compiled with
+  | none =>
+    have denied : ∀ h b, reader h b ≠ true := fun _ _ pass => by simpa [chosen] using replay pass
+    simp [denied,Distance.count_zero]
   | some text =>
-    match TextRecord.decodePlan text with
-    | none => obs
-    | some p => GoldCorrect.completed p mode 256 text obs
+    obtain ⟨p,parsed,establish⟩ := valid chosen
+    rw [show monitorPlan (some text) mode obs = GoldCorrect.completed p mode 256 text obs by
+      simp [monitorPlan,parsed]]
+    refine GoldRelation.transfer ?_ fun no => (GoldCorrect.every_observer parsed no mode 256 obs).2
+    rintro w ⟨⟨b,sent,pass⟩,no⟩
+    have ok := replay pass
+    simp only [chosen,Option.some.injEq,exists_eq_left'] at ok
+    exact ⟨⟨b,sent,ok⟩,fun xs => Bool.eq_false_iff.mpr fun yes => no (establish ⟨xs,yes⟩)⟩
+
+def monitor (input : ByteArray) (mode : Mode) (obs : Observer) (path : String := "") :=
+  monitorPlan (plan input path) mode obs
 
 def Accepts (input : ByteArray) (mode : Mode) (obs : Observer) (path : String) (ω : Tape) :=
   ∃ b ∈ obs.value (hashes ω), read input mode (hashes ω) b path = true
 
 theorem sound (input : ByteArray) (mode : Mode) (obs : Observer) (path : String := "") :
-    let prog := monitor input mode obs path
-    let q := (NativeManifest.plan prog).queries
-    let tapes := world prog 256
-    0 < tapes.length ∧
-    2^256 * count tapes (fun ω => Accepts input mode obs path ω ∧ ¬Established input path) ≤
-      error q (q*maxWindows prog) * tapes.length := by
-  refine ⟨GoldRawSound.live ..,?_⟩
-  cases chosen : plan input path with
-  | none =>
-    rw [Distance.count_zero,Nat.mul_zero]
-    · exact Nat.zero_le _
-    rintro _ _ ⟨⟨b,_,pass⟩,_⟩
-    obtain ⟨_,yes,_⟩ := verify_iff.mp pass
-    rw [chosen] at yes
-    contradiction
-  | some t =>
-    obtain ⟨_,_,p,_,rfl⟩ := plan_iff.mp chosen
-    rw [show monitor input mode obs path = GoldCorrect.completed p.program.tape mode 256 p.text obs by
-      simp only [monitor,chosen,p.decoded]]
-    apply Nat.le_trans _ (every_observer p.decoded mode 256 obs).2
-    apply Nat.mul_le_mul_left
-    apply Distance.mono
-    exact fun _ _ ⟨⟨b,sent,ok⟩,bad⟩ => ⟨b,sent,input,path,chosen,ok,bad⟩
+    ObserverBound (monitor input mode obs path)
+      (fun ω => Accepts input mode obs path ω ∧ ¬Established input path) := by
+  refine soundPlan (plan input path) mode obs (fun h b => read input mode h b path)
+    (fun pass => verify_iff.mp pass) ?_
+  intro text chosen
+  obtain ⟨_,bounded,t,built,rfl⟩ := plan_iff.mp chosen
+  exact ⟨_,t.decoded,(established_iff bounded built).mpr⟩
 
 theorem inhabitation (input : ByteArray) (mode : Mode) (obs : Observer) {path : String}
     (empty : ¬InhabitedSource input path) :
-    let prog := monitor input mode obs path
-    let q := (NativeManifest.plan prog).queries
-    let tapes := world prog 256
-    0 < tapes.length ∧
-    2^256 * count tapes (Accepts input mode obs path) ≤
-      error q (q*maxWindows prog) * tapes.length := by
+    ObserverBound (monitor input mode obs path) (Accepts input mode obs path) := by
   have no : ¬Established input path := fun yes => empty yes.inhabited
   simpa only [no,not_false_eq_true,and_true] using sound input mode obs path
+
+theorem unlinked_assignment (ok : GoldWire.TrueClaim text P none) : ∃ xs, Record.check P xs = true := by
+  obtain ⟨_|_,decoded,checked⟩ := ok
+  · exact checked
+  · contradiction
 
 -- Reuse a shared population with an existing producer and observer,
 -- preserving its call and window budgets for this exact target.
@@ -174,22 +186,20 @@ theorem wire {s : NativeRaw.Support} {h Q G : Nat}
     (spent : ∀ ω ∈ pool s h,
       GoldRawWindows.charge ((GoldCorrect.completed P mode 256 text obs).run (hashes ω)).1 ≤ G) :
     2^256 * count (pool s h) (FalseFile text mode 256 obs) ≤ error Q G * (pool s h).length := by
-  apply Nat.le_trans _ (law Q G budget spent)
-  apply Nat.mul_le_mul_left
-  apply Distance.mono
+  refine Nat.le_trans (Nat.mul_le_mul_left _ (Distance.mono ?_)) (law Q G budget spent)
   rintro ω _ ⟨b,sent,src,path,reader,pass,no⟩
   obtain ⟨_,bounded,t,built,rfl⟩ := plan_iff.mp reader
   cases Option.some.inj (parsed.symm.trans t.decoded)
   refine ⟨b,sent,none,(read_eq bounded built mode (hashes ω) b) ▸ pass,?_⟩
-  rintro ⟨_|_,decode,ok⟩
-  · exact no ((established_iff bounded built).mpr ok)
-  · contradiction
+  exact fun yes => no ((established_iff bounded built).mpr (unlinked_assignment yes))
 
 #print axioms evidence
 #print axioms Established.inhabited
 #print axioms rejected
 #print axioms raw_on
 #print axioms every_observer
+#print axioms soundPlan
+#print axioms unlinked_assignment
 #print axioms sound
 #print axioms inhabitation
 #print axioms wire
