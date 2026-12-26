@@ -377,6 +377,7 @@ roots = [
   "DecimalText",
   "RecordInputs",
   "RecordBytes",
+  "Utf8",
   "Ascii",
   "BoundaryWriter",
   "ExactPeak",
