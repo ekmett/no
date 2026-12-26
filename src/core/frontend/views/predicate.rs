@@ -4,12 +4,13 @@ use super::{
     Term, INT, NAT,
 };
 
-// An alias of a rigid family retains each input at least once. Links name
-// caller slots, never fresh variables. Fixed fields are closed atoms.
+// Fields point into one postorder template. Links name the caller's
+// slots, so two occurrences never introduce independent variables.
 pub struct Predicate {
     pub family: String,
     arity: usize,
-    fields: Vec<Term>,
+    nodes: Vec<Term>,
+    fields: Vec<Id>,
     pub cost: usize,
 }
 
@@ -21,16 +22,18 @@ enum Dispatch {
 
 impl Predicate {
     pub fn apply(&self, args: &[Id], nodes: &mut Vec<Term>) -> Vec<Id> {
-        self.fields
-            .iter()
-            .map(|field| match field {
+        let mut slots = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let slot = match node {
                 Term::Link(i) => args[*i],
                 _ => {
-                    nodes.push(field.clone());
+                    nodes.push(node.remap(|i| slots[i]));
                     nodes.len() - 1
                 }
-            })
-            .collect()
+            };
+            slots.push(slot);
+        }
+        self.fields.iter().map(|&i| slots[i]).collect()
     }
 
     // Reconstruct only the caller fields needed to observe a delayed
@@ -44,12 +47,12 @@ impl Predicate {
         mut goal: Id,
     ) -> Result<Option<Id>, String> {
         let mut inputs = vec![None; self.arity];
-        for field in self.fields.iter().rev() {
+        for &field in self.fields.iter().rev() {
             k.tick()?;
             let Node::App(head, arg) = k.node(goal) else {
                 return Ok(None);
             };
-            if let Term::Link(i) = field {
+            if let Term::Link(i) = &self.nodes[field] {
                 if inputs[*i].is_none() || k.fixed_under(arg, 0) {
                     inputs[*i] = Some(arg);
                 }
@@ -77,8 +80,8 @@ impl Predicate {
     }
 
     // Saturate with distinct neutral inputs. Type checking has already
-    // validated the domains. Exclude dependent or functional fields and
-    // any expression that needs inversion to recover a caller's input.
+    // validated the domains. Do not assume a nested function is injective:
+    // the ordinary data views decide its head equations after substitution.
     pub(in crate::frontend) fn forwards(
         k: &mut Kernel,
         scope: &Scope,
@@ -123,24 +126,27 @@ impl Predicate {
             return Ok(Dispatch::Incomplete(family));
         }
         let mut b = Builder::default();
-        let root = b.lower(k, scope, normalized, 0)?;
-        let Term::Call(_, args) = &b.nodes[root] else {
+        b.lower(k, scope, normalized, 0)?;
+        let Some(Term::Call(_, fields)) = b.nodes.pop() else {
             return Ok(Dispatch::Incomplete(family));
         };
         let mut retained = vec![false; arity];
         let mut simple = true;
         let mut ty = k.constant_type(target);
-        for &slot in args {
+        for _ in &fields {
             let Node::Pi(_, domain, body, _) = k.node(ty) else {
                 simple = false;
                 break;
             };
             domains.push(domain);
             ty = body;
-            match &b.nodes[slot] {
+        }
+        for node in &b.nodes {
+            k.tick()?;
+            match node {
                 Term::Link(i) if *i < arity => retained[*i] = true,
-                Term::Num(_) => (),
-                Term::Call(f, xs) if xs.is_empty() && visible(scope, f) => (),
+                Term::Num(_) | Term::Nil(_) | Term::Cons(..) => (),
+                Term::Call(f, _) if visible(scope, f) => (),
                 _ => simple = false,
             }
         }
@@ -151,15 +157,15 @@ impl Predicate {
         if !simple || ty != crate::lf::TYPE || !retained.iter().all(|x| *x) {
             return Ok(Dispatch::Incomplete(family));
         }
-        let fields: Vec<_> = args.iter().map(|&slot| b.nodes[slot].clone()).collect();
         Ok(Dispatch::Forward(Self {
             family,
             arity,
-            cost: fields.len()
-                + fields
+            cost: b.cost
+                + b.nodes
                     .iter()
-                    .filter(|t| !matches!(t, Term::Link(_)))
+                    .filter(|n| !matches!(n, Term::Link(_)))
                     .count(),
+            nodes: b.nodes,
             fields,
         }))
     }
@@ -200,12 +206,13 @@ impl Program {
             match Predicate::project(k, &self.scope, id)? {
                 Dispatch::Unchanged => (),
                 Dispatch::Forward(view) => {
-                    for field in &view.fields {
-                        if let Term::Call(f, _) = field {
+                    for field in &view.nodes {
+                        if let Term::Call(f, args) = field {
                             let decl = k.lookup(f)?;
                             if reducible(k, decl) {
-                                used.insert((decl, 0));
+                                used.insert((decl, args.len()));
                             }
+                            self.signatures.parameters(k, f)?;
                         }
                     }
                     self.predicates.insert(name, view);

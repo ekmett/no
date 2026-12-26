@@ -75,21 +75,25 @@ impl Term {
     // The search heap only needs the value. Source replay checks the
     // original sort and the original cast sites before accepting a result.
     pub fn shift(&self, off: usize) -> Term {
+        self.remap(|i| i + off)
+    }
+
+    fn remap(&self, slot: impl Fn(Id) -> Id + Copy) -> Term {
         match self {
             Self::Free => Self::Free,
-            Self::Nil(t) => Self::Nil(t.map(|i| i + off)),
+            Self::Nil(t) => Self::Nil(t.map(slot)),
             Self::Num(v) | Self::Integer(v) => Self::Num(*v),
-            Self::Scalar(id, args) => Self::Scalar(*id, args.iter().map(|i| i + off).collect()),
+            Self::Scalar(id, args) => Self::Scalar(*id, args.iter().map(|i| slot(*i)).collect()),
             Self::Atom(id, name) => Self::Atom(*id, name.clone()),
             Self::Pending => Self::Pending,
-            Self::Link(i) => Self::Link(i + off),
-            Self::Define(x, e) => Self::Define(x + off, e + off),
-            Self::Calculate(x, e) => Self::Calculate(x + off, e + off),
-            Self::Cons(a, h, t) => Self::Cons(a.map(|i| i + off), h + off, t + off),
+            Self::Link(i) => Self::Link(slot(*i)),
+            Self::Define(x, e) => Self::Define(slot(*x), slot(*e)),
+            Self::Calculate(x, e) => Self::Calculate(slot(*x), slot(*e)),
+            Self::Cons(a, h, t) => Self::Cons(a.map(slot), slot(*h), slot(*t)),
             Self::Call(name, args) => {
-                Self::Call(name.clone(), args.iter().map(|i| i + off).collect())
+                Self::Call(name.clone(), args.iter().map(|i| slot(*i)).collect())
             }
-            Self::Apply(f, args) => Self::Apply(f + off, args.iter().map(|i| i + off).collect()),
+            Self::Apply(f, args) => Self::Apply(slot(*f), args.iter().map(|i| slot(*i)).collect()),
         }
     }
 }

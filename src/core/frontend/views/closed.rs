@@ -1,4 +1,4 @@
-//! Only a blocked comparison asks the kernel to expose a fully supplied
+//! Only a blocked comparison asks the kernel to expose a checked
 //! application. Rebuild it from the current branch, never from a previous
 //! assignment or an unchecked source suggestion.
 use super::{Builder, Reduction, Structure};
@@ -11,6 +11,7 @@ pub use indices::SubjectIndices;
 
 enum Source<'a, 'b> {
     Search(&'a Pool),
+    Open(&'a Pool, Vec<Id>, Vec<Id>),
     Pattern(HashMap<Id, Id>),
     Claim(&'a mut crate::frontend::computed::Bindings<'b>),
 }
@@ -103,6 +104,29 @@ impl<'a> Reader<'a, '_> {
         Ok((sort == TYPE && k.rigid_head(kind).is_some()).then_some((term, ty, kind)))
     }
 
+    // A known input can select a branch before its remaining wires
+    // close. Check the whole application at arbitrary values for those
+    // wires. Return the link from each local to its original wire.
+    fn open_term(mut self, k: &mut Kernel, id: Id) -> Result<Option<(Id, Vec<Id>)>, String> {
+        let Source::Search(pool) = self.source else {
+            unreachable!()
+        };
+        self.source = Source::Open(pool, Vec::new(), Vec::new());
+        let Some(term) = self.term(k, id, None, 0)? else {
+            return Ok(None);
+        };
+        let Source::Open(_, mut domains, wires) = self.source else {
+            unreachable!()
+        };
+        // Var(0) is innermost. The local domains are closed.
+        domains.reverse();
+        if wires.is_empty() || k.check_local(&domains, term, None, false).is_err() {
+            k.check_budget()?;
+            return Ok(None);
+        }
+        Ok(Some((term, wires)))
+    }
+
     fn term(
         &mut self,
         k: &mut Kernel,
@@ -154,6 +178,12 @@ impl<'a> Reader<'a, '_> {
                         k.subst(rest, x)?
                     };
                 }
+                if depth == 0 && matches!(self.source, Source::Open(..)) {
+                    let kind = k.whnf(ty)?;
+                    if k.rigid_head(kind).is_none() {
+                        return Ok(None);
+                    }
+                }
                 if expected == Some(INT) && k.whnf(ty)? == NAT {
                     k.push(Node::App(k.of_nat, term))
                 } else {
@@ -161,7 +191,7 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             Term::Num(n) | Term::Integer(n) => {
-                let value = if let Source::Search(pool) = self.source {
+                let value = if let Source::Search(pool) | Source::Open(pool, ..) = self.source {
                     if let Digits::Pooled(words) = pool.digits(*n) {
                         for _ in words {
                             k.tick()?;
@@ -214,6 +244,14 @@ impl<'a> Reader<'a, '_> {
                 let supplied = match &mut self.source {
                     Source::Claim(b) => b.get(k, i, expected)?,
                     Source::Search(_) => None,
+                    Source::Open(_, domains, wires) => {
+                        let Some(dom) = expected.filter(|&d| k.fixed_under(d, 0)) else {
+                            return Ok(None);
+                        };
+                        domains.push(dom);
+                        wires.push(i);
+                        Some(k.push(Node::Var(wires.len() - 1)))
+                    }
                     Source::Pattern(_) => Some(self.neutral(k, i)),
                 };
                 let Some(term) = supplied else {
@@ -438,6 +476,50 @@ impl Program {
         })
     }
 
+    // The same coverage test as for a statically known eliminator
+    // applies to an eliminator revealed by the current assignments.
+    pub fn selected_subject(
+        &self,
+        k: &mut Kernel,
+        pool: &Pool,
+        heap: &[Term],
+        indices: &[(Id, HeadIndex)],
+        id: Id,
+        left: &mut usize,
+    ) -> Result<Option<(Id, Id)>, String> {
+        k.isolated(left, |k| {
+            let reader = Reader::new(pool, heap, indices, &self.scope);
+            let Some((term, wires)) = reader.open_term(k, id)? else {
+                return Ok(None);
+            };
+            let value = k.whnf(term)?;
+            Ok(k.data_subject(value)?.map(|(elim, i)| (wires[i], elim)))
+        })
+    }
+
+    fn partial(&self, k: &mut Kernel, reader: Reader, id: Id) -> Result<Reduction, String> {
+        let Some((term, wires)) = reader.open_term(k, id)? else {
+            return Ok(Reduction::Pending);
+        };
+        let Some(mut shape) = self.closed_value(k, term, 0)? else {
+            return Ok(Reduction::Pending);
+        };
+        for node in &mut shape.nodes {
+            k.tick()?;
+            match node {
+                Term::Link(i) => *i = wires[*i],
+                // Preserve the original equation for a later retry
+                // if a child cannot yet be lowered.
+                Term::Pending => return Ok(Reduction::Pending),
+                _ => (),
+            }
+        }
+        Ok(match shape.nodes.last() {
+            Some(Term::Link(i)) => Reduction::Argument(*i),
+            _ => Reduction::Structure(shape),
+        })
+    }
+
     // The owner of this trial imports output words before rewind. No
     // reference to the temporary LF term can escape the conversion.
     pub(super) fn closed(
@@ -450,7 +532,11 @@ impl Program {
     ) -> Result<Reduction, String> {
         let mut reader = Reader::new(p, heap, indices, &self.scope);
         let Some((term, ty, kind)) = reader.checked(k, id)? else {
-            return Ok(Reduction::Pending);
+            return if reader.open {
+                self.partial(k, reader, id)
+            } else {
+                Ok(Reduction::Pending)
+            };
         };
         // A closed comparison needs no branch allocations. If only
         // one side is closed, its rigid fields may still bind the other.
@@ -535,7 +621,7 @@ fn comparison_borrows_only_search_steps() -> Result<(), String> {
             let outcome = match result {
                 Reduction::Compared(v) => Some(v),
                 Reduction::Pending => None,
-                Reduction::Structure(_) => panic!("not a pattern"),
+                Reduction::Structure(_) | Reduction::Argument(_) => panic!("not a pattern"),
             };
             assert_eq!(outcome, expected);
             let cost = 10_000 - left;
@@ -551,5 +637,39 @@ fn comparison_borrows_only_search_steps() -> Result<(), String> {
         Ok::<_, String>(())
     })?;
     assert_eq!(document, 1);
+    Ok(())
+}
+
+#[test]
+fn partial_reduction_charges_and_rewinds() -> Result<(), String> {
+    let mut k = Kernel::new(10_000);
+    let mut parser = crate::lf_parse::Parser::new(
+        "%data color : type where
+          red : color
+          blue : color\n\
+        paint : color -> color -> color = x y => case x of
+          red => red
+          blue => y",
+    )?;
+    parser.run(&mut k, false)?;
+    let prog = parser.into_program().0;
+    let mut pool = k.pool().clone();
+    let heap = [
+        Term::Call("blue".into(), vec![]),
+        Term::Free,
+        Term::Call("paint".into(), vec![0, 1]),
+    ];
+    let mark = k.push(Node::Num(crate::number::zero()));
+    let mut left = 10_000;
+    assert!(matches!(
+        prog.expose(&mut k, &mut pool, &heap, &[], [2, 0], &mut left)?,
+        Reduction::Argument(1)
+    ));
+    let mut short = 10_000 - left - 1;
+    assert!(prog
+        .expose(&mut k, &mut pool, &heap, &[], [2, 0], &mut short)
+        .is_err());
+    assert_eq!(short, 0);
+    assert_eq!(k.push(Node::Num(crate::number::zero())), mark + 1);
     Ok(())
 }

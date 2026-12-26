@@ -3494,15 +3494,31 @@ fn drive(
                 Step::Reduce(id, other) => {
                     use crate::frontend::Reduction;
                     let mark = p.mark();
-                    match prog.expose(output.kernel(), p, &s.heap, &s.indices, [id, other], budget)
-                    {
+                    let mut target = other;
+                    let mut result =
+                        prog.expose(output.kernel(), p, &s.heap, &s.indices, [id, other], budget);
+                    // A neutral on one side does not prevent reduction
+                    // on the other side of the equation.
+                    if matches!(result, Ok(Reduction::Pending)) && prog.deferred(&s.heap[other]) {
+                        target = id;
+                        result = prog.expose(
+                            output.kernel(),
+                            p,
+                            &s.heap,
+                            &s.indices,
+                            [other, id],
+                            budget,
+                        );
+                    }
+                    match result {
                         Ok(Reduction::Compared(true)) => (),
                         Ok(Reduction::Compared(false)) => break None,
+                        Ok(Reduction::Argument(arg)) => s.goals.push(Goal::Equal(arg, target)),
                         Ok(Reduction::Structure(shape)) => {
                             if let Some(value) =
-                                shape.instantiate(id, &mut s.heap, &mut s.indices, budget)
+                                shape.instantiate_at(None, &mut s.heap, &mut s.indices, budget)
                             {
-                                s.goals.push(Goal::Equal(value, other));
+                                s.goals.push(Goal::Equal(value, target));
                             } else {
                                 p.rewind(mark);
                                 *budget = 0;

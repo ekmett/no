@@ -31,6 +31,7 @@ fn structural(k: &Kernel, mut head: Id) -> bool {
 pub enum Reduction {
     Pending,
     Compared(bool),
+    Argument(Id),
     Structure(Structure),
 }
 
@@ -49,8 +50,8 @@ pub struct Structure {
 }
 
 impl Structure {
-    // The root is last. Links refer to original arguments, other references
-    // are local offsets. Only the selected branch owns the resulting slots.
+    // Static links refer to original arguments. Shapes exposed on
+    // a branch already refer to the branch's wires. The root is last.
     pub fn instantiate(
         &self,
         call: Id,
@@ -58,11 +59,22 @@ impl Structure {
         indices: &mut Vec<(Id, HeadIndex)>,
         left: &mut usize,
     ) -> Option<Id> {
+        self.instantiate_at(Some(call), heap, indices, left)
+    }
+
+    pub fn instantiate_at(
+        &self,
+        call: Option<Id>,
+        heap: &mut Vec<Term>,
+        indices: &mut Vec<(Id, HeadIndex)>,
+        left: &mut usize,
+    ) -> Option<Id> {
         *left = left.checked_sub(self.cost)?;
         let off = heap.len();
         for node in &self.nodes {
-            let node = match node {
-                Term::Link(i) => {
+            let node = match (node, call) {
+                (Term::Link(i), None) => Term::Link(*i),
+                (Term::Link(i), Some(call)) => {
                     let Term::Call(_, args) = &heap[call] else {
                         unreachable!()
                     };
@@ -119,7 +131,7 @@ impl Builder<'_> {
                 _ if structural(k, value) => self.spine(k, scope, value, depth)?,
                 _ => {
                     if depth == 0 && self.registered.is_none() {
-                        self.subject = k.data_subject(value);
+                        self.subject = k.data_subject(value)?;
                     }
                     Term::Pending
                 }
@@ -203,6 +215,11 @@ impl Program {
 
     pub fn view(&self, name: &str, arity: usize) -> Option<&View> {
         self.views.get(name)?.get(&arity)
+    }
+
+    pub fn deferred(&self, term: &Term) -> bool {
+        matches!(term, Term::Call(name,args)
+            if matches!(self.view(name,args.len()), Some(View::Subject { .. } | View::Pending)))
     }
 
     pub fn has_subjects(&self) -> bool {
@@ -295,14 +312,80 @@ impl Program {
         // A definition can only introduce earlier declarations. Visit in
         // reverse order so each head and arity is compiled at most once.
         let mut data_results = HashSet::new();
+        let mut nested = HashSet::new();
         while let Some((head, arity)) = used.pop_last() {
-            if let Some(view) = self.project_view(k, head, arity, &mut used, &mut data_results)? {
+            // A partial eliminator is still a value. Only its later,
+            // saturated application may need a reduction view.
+            let partial = k.partial_eliminator(head, arity);
+            let view = if partial {
+                None
+            } else {
+                self.project_view(k, head, arity, &mut used, &mut data_results)?
+            };
+            if partial || matches!(view, Some(View::Subject { .. } | View::Pending)) {
+                self.nested_views(k, (head, arity), &mut used, &mut nested)?;
+            }
+            if let Some(view) = view {
                 let name = k.spelling(head).unwrap().to_owned();
                 self.subjects |= matches!(view, View::Subject { .. });
                 self.views.entry(name).or_default().insert(arity, view);
             }
         }
         self.resolve_operands(k, &data_results)
+    }
+
+    // The neutral projection stops at a blocked case. Its handlers
+    // may later expose data applications that never occur in a clause
+    // or query. Walk only reachable checked bodies, including shared
+    // handlers. An operator passed as a value can also be saturated
+    // by a callback, so register both arities before search.
+    fn nested_views(
+        &mut self,
+        k: &mut Kernel,
+        root: (Id, usize),
+        used: &mut BTreeSet<(Id, usize)>,
+        seen: &mut HashSet<(Id, usize)>,
+    ) -> Result<(), String> {
+        let mut todo = vec![root];
+        while let Some((id, arity)) = todo.pop() {
+            k.tick()?;
+            if !seen.insert((id, arity)) {
+                continue;
+            }
+            match k.node(id) {
+                Node::App(f, x) => {
+                    todo.push((f, arity + 1));
+                    todo.push((x, 0));
+                }
+                Node::Const => {
+                    if let Some(body) = k.definition(id) {
+                        todo.push((body, 0));
+                    }
+                    let Some(name) = k.spelling(id) else { continue };
+                    if !visible(&self.scope, name) || k.lookup(name) != Ok(id) {
+                        continue;
+                    }
+                    let name = name.to_owned();
+                    let full = self.signatures.parameters(k, &name)?.len();
+                    if reducible(k, id) {
+                        if id != root.0 {
+                            used.insert((id, arity));
+                        }
+                        if full > arity && self.view(&name, full).is_none() {
+                            used.insert((id, full));
+                        }
+                    }
+                }
+                mut node => {
+                    let mut i = 0;
+                    while let Some((child, _)) = node.child(i) {
+                        todo.push((*child, 0));
+                        i += 1;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn project_view(
@@ -313,9 +396,6 @@ impl Program {
         used: &mut BTreeSet<(Id, usize)>,
         data_results: &mut HashSet<(Id, usize)>,
     ) -> Result<Option<View>, String> {
-        if k.partial_eliminator(head, arity) {
-            return Ok(None);
-        }
         let mut ty = k.constant_type(head);
         let mut domains = Vec::new();
         let mut independent = true;

@@ -1628,6 +1628,101 @@ assert run(late + "%query test (swap X)") == ["test (swap blue)"]
 assert run(late + "join : pin X -> ask (swap X)\n%query all ask _") == [
     "ask (swap red)", "ask (swap blue)"]
 
+# A delayed case can reveal a wire, a rigid context or another case
+# before every input closes. Keep the selected caller and paid path.
+select_color = late + """paint : color -> color -> color = x y => case x of
+  red => blue
+  blue => y
+"""
+for body in ("test (paint X Y) -> pin X", "pin X -> test (paint X Y)"):
+    program = select_color + f"join : {body} -> ask Y\n%query ask _"
+    direct = program.replace("test (paint X Y)", "test (swap X) -> test Y")
+    assert run(program) == run(program, flags=("--no-jit",)) == ["ask red"]
+    for bit, result in (("0", "no_answer"), ("1", "ask red")):
+        mode = ("--bits", bit)
+        expected = f"{bit} [{bit}/2, {int(bit)+1}/2) {result}"
+        assert run(program, flags=mode) == run(direct, flags=mode) == [expected]
+    with tempfile.TemporaryDirectory() as d:
+        cert = Path(d) / "answer"
+        for flag in ("--proof", "--proof-graph"):
+            cert.write_text("\n".join(run(program, flags=("--bits", "1", flag))) + "\n")
+            assert run(program, flags=("--verify-proof", cert)) == ["verified 1 LF obligation"]
+
+for expr in ("swap (paint blue X)", "paint (swap red) (swap (paint blue X))"):
+    assert run(select_color + f"%query all test ({expr})") == [f"test ({expr.replace('X', 'blue')})"]
+inner = select_color.replace("blue => y", "blue => swap y")
+assert run(inner + "%query all test (paint blue X)") == ["test (paint blue blue)"]
+# A neutral opponent must not force constructor selection. It can
+# itself be the witness for the wire returned by the other side.
+neutral = select_color.replace("yes : test red", "u : color")
+assert run(neutral + "ok : test (swap u)\n%query test (paint blue X)") == [
+    "test (paint blue (swap u))"]
+opposite = neutral + "ok : test (paint blue X)\n%query test (swap u)"
+assert run(opposite) == ["test (swap u)"]
+with tempfile.TemporaryDirectory() as d:
+    cert = Path(d) / "answer"
+    cert.write_text("\n".join(run(opposite, flags=("--proof-graph",))) + "\n")
+    assert run(opposite, flags=("--verify-proof", cert)) == ["verified 1 LF obligation"]
+assert run(inner.replace("yes : test red", "u : color\nyes : test (swap u)") +
+           "%query test (paint blue X)") == ["unresolved"]
+
+# The repeated field fails after a tentative binding. The blue
+# branch must recover the original unbound wire.
+rollback = late.replace("yes : test red", "pair : color -> color -> color\nyes : test (pair red blue)") + """
+paint : color -> color -> color = x y => case x of
+  red => pair y y
+  blue => pair y blue
+join : test (paint X Y) -> pin X -> ask Y
+%query all ask _"""
+assert run(rollback) == run(rollback, flags=("--no-jit",)) == ["ask red"]
+assert run(rollback, flags=("--draw",)) == run(rollback, flags=("--draw", "--cold"))
+
+payload = late + """%data box : type where
+  pack : color -> box
+peek : box -> color = x => case x of
+  pack y => y
+%query test (peek (pack X))"""
+assert run(payload) == ["test (peek (pack red))"]
+
+hidden = late.replace("yes : test red", "wrap : {0 y : color} -> color\nyes : test (wrap {red})") + """
+show : color -> {0 y : color} -> color = x y => case x of
+  red => red
+  blue => wrap {y}
+"""
+for args in ("blue", "blue {_}", "blue {X}"):
+    assert run(hidden + f"%query test (show {args})") == ["test (show blue {red})"]
+
+# A selected handler may first apply a nested operator under a rigid
+# constructor. An unrelated declaration using that operator at full
+# arity must not affect the answer or the paid constructor address.
+wrapped = colors.split("gate :")[0] + """
+swap : color -> color = x => color_ind motive x methods
+%data switch : type where
+  off : switch
+  on : switch
+%data bundle : type where
+  wrap : color -> color -> bundle
+test : bundle -> type
+yes : test (wrap red red)
+"""
+for domain, binder, op, arg, known in (
+        ("", "", "swap x", "", "swap X"),
+        ("(color -> color) -> ", "f ", "f x", "swap ", "swap X"),
+        ("(color -o (color & color) -o color) -> ", "f ", "f x methods",
+         "(color_case {color}) ", "color_case {color} X methods")):
+    make = wrapped + f"""make : switch -> {domain}color -> color -> bundle = z {binder}x y => case z of
+  off => wrap ({op}) y
+  on => wrap y ({op})
+"""
+    query = f"%query test (make off {arg}X Y)"
+    answer = f"test (make off {arg}blue red)"
+    extra = f"see : color -> type\nknown : see ({known})\n"
+    for flags, expected in [((), answer), (("--no-jit",), answer),
+                            (("--bits", "0"), "0 [0/2, 1/2) no_answer"),
+                            (("--bits", "1"), f"1 [1/2, 2/2) {answer}")]:
+        assert run(make + query, flags=flags) == run(make + extra + query, flags=flags) == [expected]
+    assert run(make + query, flags=("--draw",)) == run(make + query, flags=("--draw", "--cold"))
+
 # The same selected constructor must fit the case and every other field.
 shade = """%data shade : nat -> type where
   red : shade 0

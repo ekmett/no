@@ -991,6 +991,59 @@ use : lt X 8 -o b X -o p X
         source.write_text(views + "%query " + ("gate red" if query == "take" else "take") + " _")
         verify(source, text, reject=True)
         verify(source, graph, reject=True)
+    # Substitute into the whole predicate tuple while retaining the
+    # caller's spelling and the constructor's declaration identity.
+    colors = """%data color : type where
+  red : color
+  blue : color
+swap : color -> color = x => case x of
+  red => blue
+  blue => red
+test : color -> type
+yes : test red
+alias : color -> type = x => test (swap x)
+"""
+    for flags in [(), ("--no-jit",)]:
+        source.write_text(colors + "%query alias blue")
+        text = run(no, *flags, "--proof", source)
+        assert text.strip() == "%check yes : (alias blue)"
+        graph = compile_proof(source, text)
+        assert graph == run(no, *flags, "--proof-graph", source)
+        source.write_text(colors + "%query test (swap blue)")
+        verify(source, text, reject=True)
+        verify(source, graph, reject=True)
+        source.write_text(colors + "%query all alias _")
+        assert run(no, *flags, source).splitlines() == ["alias blue"]
+        source.write_text(colors + "via : alias red\n%query test blue")
+        text = run(no, *flags, "--proof", source)
+        assert text.strip() == "%check via : (test blue)"
+        compile_proof(source, text)
+
+    # The first clause binds Y through wrap and then contradicts the
+    # repeated occurrence. The next clause needs a different binding.
+    nested = colors + """wrap : color -> color
+path : color -> color -> color -> type
+rev : color -> color -> type = x y => path (wrap y) (swap x) y
+miss : path (wrap blue) red red
+hit : path (wrap red) red red
+%query rev _ _
+"""
+    source.write_text(nested)
+    for flags in [(), ("--no-jit",)]:
+        assert run(no, *flags, source).strip() == "rev blue red"
+        assert run(no, *flags, "--bits", "0", source).strip().endswith(" no_answer")
+        text = run(no, *flags, "--proof", source)
+        assert text.strip() == "%check hit : (rev blue red)"
+        assert run(no, *flags, "--proof-graph", source) == compile_proof(source, text)
+    # Imported names remain visible even when their clauses are inactive.
+    (root / "Colors.no").write_text(colors)
+    query = "%query Colors::alias Colors::blue"
+    source.write_text("%import Colors\n" + query)
+    assert run(no, source).strip() == "unresolved"
+    source.write_text("%import Colors\n%open Colors\n" + query)
+    assert run(no, "--proof", source).strip() == "%check Colors::yes : (Colors::alias Colors::blue)"
+    compile_proof(source, run(no, "--proof", source))
+
     # Sealed constraints reject closed contradictions before spending bits.
     source.write_text("%use constraints\nclean : list nat -> type = allDifferent\n"
                       "%query clean [1,1]")

@@ -254,8 +254,21 @@ impl State {
                 _ => continue,
             };
             for (term, target) in demands.into_iter().flatten() {
-                let Some((wire, elim)) = self.demand(prog, term, left)? else {
-                    continue;
+                let (wire, elim) = if let Some(found) = self.demand(prog, term, left)? {
+                    found
+                } else {
+                    // A selected branch can now demand a different
+                    // wire. The same coverage and target checks apply.
+                    let id = self.root(term, left)?;
+                    if !prog.deferred(&self.heap[id]) {
+                        continue;
+                    }
+                    match prog.selected_subject(k, p, &self.heap, &self.indices, id, left) {
+                        Ok(Some(found)) => found,
+                        Ok(None) => continue,
+                        Err(_) if *left == 0 => return None,
+                        Err(e) => return Some(Step::Error(e)),
+                    }
                 };
                 if let Some(target) = target {
                     let target = self.root(target, left)?;

@@ -239,20 +239,23 @@ impl Kernel {
         (self.eliminators.get(&head) == Some(&params.len())).then_some((head, params))
     }
 
-    // A case can proceed only by inspecting the subject at this
-    // registered prefix. Keep only a directly demanded wire.
-    pub(crate) fn data_subject(&self, term: Id) -> Option<(Id, usize)> {
-        let App(g, _) = self.node(term) else {
-            return None;
-        };
-        let App(prefix, subject) = self.node(g) else {
-            return None;
-        };
-        let Var(slot) = self.node(subject) else {
-            return None;
-        };
-        let (head, _) = self.eliminator_prefix(prefix)?;
-        Some((head, slot))
+    // Follow only the subjects of saturated, registered eliminators.
+    // Reducing an outer case can expose a second case whose subject
+    // becomes a wire only after choosing the first branch.
+    pub(crate) fn data_subject(&mut self, mut term: Id) -> Result<Option<(Id, usize)>, String> {
+        while let App(g, _) = self.node(term) {
+            let App(prefix, subject) = self.node(g) else {
+                break;
+            };
+            let Some((head, _)) = self.eliminator_prefix(prefix) else {
+                break;
+            };
+            term = self.whnf(subject)?;
+            if let Var(slot) = self.node(term) {
+                return Ok(Some((head, slot)));
+            }
+        }
+        Ok(None)
     }
 
     pub fn nullary_method(&self, head: Id, name: &str) -> Option<(usize, usize)> {
