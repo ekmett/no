@@ -1024,10 +1024,18 @@ The [Goldilocks agreement proof](proof/src/field/gold/agreement.rs)
 used by [`no-gold`](#experimental-assignment-proofs-with-no-gold)
 commits to eight bit columns before prime selection. These encode the
 retained payload and, in `padded` mode, three 64-byte reserve keys.
-The late proof determines three requests. The prover then commits to the carry and
-running-sum columns and any early composition mask before drawing the
-weights. The verifier checks sampled rows at both signs and their
-rotations against the FRI values. Only the prover checks every row.
+The late proof determines three requests. The prover then commits to
+the carry and running-sum columns and any early composition mask before
+drawing the early weights. The verifier checks sampled rows at both
+signs and their rotations against the FRI values.
+
+In `padded` mode each row of five [Merkle trees](proof/src/field/merkle.rs)
+gets a fresh 32-byte salt. The first tree holds the input bits. Two late
+trees hold the trace and the auxiliary table combining the mask with the
+rotated columns. The last two trees hold the early helpers and early mask.
+The public nonce, stage and role distinguish the trees. Each opened row
+carries its salt once, even for repeated queries. FRI layer trees keep
+their existing encoding.
 
 The [quartic packet audit](proof/src/field/padding/masked/retained/prefix/rounds.rs)
 uses one logical position per retained bit and one per projected coin.
@@ -1515,8 +1523,9 @@ target/release/no --air-witness 256 "$src" > "$d/values"
 ```
 
 Check the same file with the [independent Lean reader](proof/lean/README.md#experimental-goldilocks-proofs).
-It derives the public requests from the plan and late proof, then checks
-the Goldilocks proof through the end of the file.
+[GoldVerifier.verify](formal/GoldVerifier.lean) derives the public
+requests from the plan and late proof, then checks the Goldilocks proof
+through the end of the file.
 
 ```sh
 proof/lean/build.sh
@@ -1529,9 +1538,9 @@ and both verifiers. The [padded layout](proof/src/field/gold/layout.rs)
 uses random spare rows and polynomial masks. Neither mode provides a
 zero-knowledge guarantee.
 
-**Regenerate older padded proofs.** Both readers require
-`NO-GOLD-EXPERIMENT-2` for `padded`. There is no fallback to v1.
-Existing `plain` files keep the `NO-GOLD-EXPERIMENT-1` format.
+**Regenerate v1 and v2 padded proofs.** Rust and Lean accept only
+`NO-GOLD-EXPERIMENT-3` for `padded`. The `plain` format remains
+`NO-GOLD-EXPERIMENT-1`.
 
 The [implementation](proof/src/field/gold/protocol.rs) lowers
 comparisons and requires a zero retained divisor cap and at most `2^18`

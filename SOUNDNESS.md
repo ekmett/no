@@ -1102,6 +1102,12 @@ fixes the following order.
    composition mask before the early weights. The original bit columns
    stay fixed.
 
+In v3 the [late transcript](formal/GoldRotatedLate.lean) binds the trace
+and auxiliary roots, claims, folds, terminal value and corrected replies
+before the early weights. The early helper and mask roots also enter
+that draw. The verifier checks the [salted openings](formal/SaltedMerkle.lean)
+against the roots. The draw omits the opening salts and sibling paths.
+
 In `padded` mode a public scale `λ` separates the [two cosets](formal/TwoCoset.lean)
 used for trace and reserve samples. The outside point must avoid both.
 Alongside the five trace claims at `u`, the late batch checks three
@@ -1122,6 +1128,11 @@ of qualifying primes exceeds the retained projection cap.
 At zero cap one qualifying prime suffices. Qualification requires frequent
 success at enough distinct outside points across alternative runs.
 One successful file cannot establish those frequencies.
+
+[GoldCRT.sound](formal/GoldCRT.lean) treats a separate ideal experiment
+where distinct certified primes check the same assignment under one
+plain input root. Their product must cover the residual bound. The CLI
+uses one prime per proof. Independent proofs can use different assignments.
 
 [GoldTrial.sound](formal/GoldTrial.lean) and
 [ReserveTrial.sound](formal/ReserveTrial.lean) bound false acceptance in
@@ -1152,22 +1163,34 @@ mode and sampler fuel. It bounds the chance that **any** submitted file
 passes without the canonical frame, recomputed pin, first passing prime
 and common assignment above. It adds the
 [Merkle history bound](#field-tables-fixed-by-earlier-merkle-queries)
-to the retry bound on the same population of tapes.
+to the retry bound on the same population of tapes. This assumes 32-byte
+digests and shared histories covering the root declarations, Merkle
+reads and [challenge requests](formal/GoldIssued.lean), including the
+[rotated openings](formal/GoldRotation.lean) in padded mode.
 
-The theorem requires 32-byte digests and coverage of the verifier’s root
-declarations, Merkle reads and [challenge requests](formal/GoldIssued.lean)
-in shared histories. This includes the [rotated openings](formal/GoldRotation.lean)
-and nine extra batching weights for `padded`. The budgets and conditional
-laws must cover all attempts, including rejected ones. Deriving these
-histories and laws for the actual hashes and proving equivalence with
-Rust remain open.
+[GoldReaders.sound](formal/GoldReaders.lean) derives the histories and
+sampling laws for scripts using the specified readers on finite ideal
+streams long enough for both samplers. Every branch, including refusals,
+must respect the allowed addresses, geometry, request order and budgets.
+Replaying each submitted file must recover the recorded keys, oracle
+interpretations and answers. Extending this result to arbitrary observers
+of raw bytes, concrete hashes and the Rust verifier remains open.
 
-[ScalarView.Script.selected](formal/ScalarView.lean) joins the padded
-late observation to the [early simulation](formal/EarlyMixedView.lean)
-for the same replies. It assumes a checked record, fixed schedule and
-weights, independent masking and the stated selection law for one
-input. It excludes Merkle evidence, adaptive transcript hashing and
-conditioning on retries. Both modes may disclose witness data.
+**Neither mode guarantees witness privacy.** In the
+[ideal salted-tree model](formal/AdaptiveMerkle.lean), public roots can
+influence the late queries and the late view can influence the early
+checks. [ProtectedWire.Shape.prior](formal/ProtectedWire.lean) covers
+the five roots and serialized row openings for a fixed field and point.
+Opening choices use only rows in the simulated view and precede external
+leaf queries.
+
+[ProtectedPrefix.checked](formal/ProtectedPrefix.lean) recovers the
+field and outside point from the first three roots of an accepted
+padded file and its public context. `ProtectedPrefix.privacy` includes
+sampler refusals. It assumes independent ideal leaf labels, salts and
+arithmetic randomness, with a public script for each successful branch.
+It leaves the rest of the executable transcript, concrete hash privacy
+and reuse across proofs outside the simulation.
 
 ### Earlier matrix opening experiment
 
