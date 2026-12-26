@@ -57,6 +57,28 @@ def quotientWeight (hash : NativeFri.Suite) (fuel : Nat) (t : NativeFri.Transcri
 
 -- CheckedPaths.compose already includes one copy of Q. Adjust by (c-1)Q
 -- and add the authenticated mask, exactly as in MaskedMix.payload.
+private def combined (t : NativeFri.Transcript p) (c x : Residue p)
+    (row : Air.Row (Residue p)) :=
+  let n := t.header.size / 4
+  let q := Air.constraint row / (x^n-1)
+  CheckedPaths.compose n t.outside t.claimAt t.weights x row + (c-1)*q
+
+-- All five columns use the same power and denominator at a given row.
+-- Compute the quotient once as well. The rewrite holds even at a pole.
+private def shared (t : NativeFri.Transcript p) (c x : Residue p)
+    (row : Air.Row (Residue p)) :=
+  let xn := x^(t.header.size / 4)
+  let inv := (x-t.outside)⁻¹
+  let q := Air.constraint row / (xn-1)
+  let terms := Extraction.slots.flatMap fun j =>
+    let v := Extraction.column (fun _ => row) j x
+    [v, xn*v, (v-t.claimAt j)*inv]
+  (terms.zip t.weights).foldl (fun acc p => acc + p.2*p.1) q + (c-1)*q
+
+@[csimp] private theorem combined_eq : @combined = @shared := by
+  funext p t c x row
+  simp only [combined,shared,CheckedPaths.compose,Lean.Grind.Field.div_eq_mul_inv]
+
 def check (t : NativeFri.Transcript p) (h : Nat) (c : Residue p)
     (layers : CheckedPaths.Openings (Residue p))
     (rows : CheckedPaths.Rows (Air.Row (Residue p))) (mask : CheckedPaths.Rows (Residue p)) :=
@@ -68,9 +90,7 @@ def check (t : NativeFri.Transcript p) (h : Nat) (c : Residue p)
     match CheckedPaths.cell i layers, rows.lookup i, mask.lookup i with
     | some value, some row, some m =>
       let x := t.shift * t.g^i
-      let q := Air.constraint row / (x^n-1)
-      let mix := CheckedPaths.compose n t.outside t.claimAt t.weights x row
-      decide ((h = 0 → m = 0) ∧ value = m + (mix + (c-1)*q))
+      decide ((h = 0 → m = 0) ∧ value = m + combined t c x row)
     | _, _, _ => false
 
 def valid (hash : NativeFri.Suite) (fuel : Nat) (pin : Bytes) (h : Nat)
@@ -158,6 +178,7 @@ theorem pinned (ok : verify hash fuel sourceDigest compiledDigest pin active h b
     NativeProjection.select hash pin = some r.sel ∧ packet.context hash pin = some r.context :=
   ⟨(sources ok).1,(sources ok).2.1⟩
 
+#print axioms combined_eq
 #print axioms header
 #print axioms sources
 #print axioms pinned

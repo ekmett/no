@@ -82,6 +82,22 @@ def added (n h : Nat) (z : Residue p) (r : Column → Residue p) (w : Weights p)
     d*((v-r j)/(x-z)) + e*(x^n*v) + f*(x^(2*n-h)*v)
   a.1 + term .x + term .y + term .z
 
+-- Hoist both powers and the reciprocal out of the three coordinates.
+private def shared (n h : Nat) (z : Residue p) (r : Column → Residue p) (w : Weights p)
+    (x : Residue p) (a : Aux p) :=
+  let xn := x^n
+  let high := x^(2*n-h)
+  let inv := (x-z)⁻¹
+  let term := fun j =>
+    let (d,e,f) := w j
+    let v := a.2 j
+    d*((v-r j)*inv) + e*(xn*v) + f*(high*v)
+  a.1 + term .x + term .y + term .z
+
+@[csimp] private theorem added_eq : @added = @shared := by
+  funext p n h z r w x a
+  simp only [added,shared,Lean.Grind.Field.div_eq_mul_inv]
+
 -- The old check already authenticates the quotient plus fifteen terms.
 -- Fold the nine rotated terms into its additive mask at each opened row.
 def adjust (t : NativeFri.Transcript p) (h : Nat) (z : Residue p)
@@ -272,6 +288,7 @@ theorem native_transcript {s : NativeProjection.Selection} {size : Nat} {table :
   obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp digestRead
   exact ⟨point,Option.some.inj eq,mix,_,_,_,_,_,_,_,read,claim,ds,rfl,term,weights,folds,draws,tested⟩
 
+#print axioms added_eq
 #print axioms context_proof
 #print axioms pinned
 #print axioms native_transcript

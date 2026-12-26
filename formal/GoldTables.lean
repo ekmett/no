@@ -74,8 +74,18 @@ def Packet.atRow (p : Packet) (P : Nat) (r : Roots) (mix : Mix) (i : Nat) : Opti
   let m ← p.cell r i
   return mix i (point P i) first last nextFirst nextLast m
 
+-- Sampling is still with replacement. Repeated signed indices perform
+-- the same pure comparison against the same authenticated cells.
+private def every (ids : List Nat) (test : Nat → Bool) := ids.all test
+
+private def once (ids : List Nat) (test : Nat → Bool) := (ordered ids).all test
+
+@[csimp] private theorem every_eq : every = once := by
+  funext ids test
+  exact Bool.eq_iff_iff.mpr (by simp only [every,once,List.all_eq_true,mem_ordered])
+
 def Packet.check (p : Packet) (P : Nat) (r : Roots) (mix : Mix) : Bool :=
-  (paired (depth P+1) p.fri.draws).all fun i =>
+  every (paired (depth P+1) p.fri.draws) fun i =>
     (p.atRow P r mix i).any fun value => decide (p.fri.mixed.lookup i = some value)
 
 def composition (mix : Eval) (g : E) (first : E → First) (last : E → Last)
@@ -212,6 +222,7 @@ theorem checked (fit : depth P ≤ 30) {mix : Mix} {eval : Eval}
   obtain ⟨⟨_,read⟩,seen⟩ := observed fit valid safe calls ok
   exact GoldFri.checked valid safe calls.issued calls.friCalls read (composed fit agree seen pass)
 
+#print axioms every_eq
 #print axioms observed
 #print axioms composed
 #print axioms checked
