@@ -1044,6 +1044,60 @@ hit : path (wrap red) red red
     assert run(no, "--proof", source).strip() == "%check Colors::yes : (Colors::alias Colors::blue)"
     compile_proof(source, run(no, "--proof", source))
 
+    # Matching forgets the second field, but source replay never does.
+    # Both labels occur once when the field is supplied. An open query
+    # can still use the written fact without claiming complete coverage.
+    erased = colors + "keep : color -> color -> type = x y => test x\nvia : keep red blue\n"
+    for flags in [(), ("--no-jit",)]:
+        source.write_text(erased + "%query keep _ red")
+        for bit, name in [("0", "yes"), ("1", "via")]:
+            proof = run(no, *flags, "--bits", bit, "--proof", source)
+            assert proof.strip() == f"%check {name} : (keep red red)"
+            graph = compile_proof(source, proof)
+            assert run(no, *flags, "--bits", bit, "--proof-graph", source) == graph
+            verify(source, replace(proof, "keep red red", "keep red blue"), reject=True)
+        source.write_text(erased + "%query all keep red _")
+        assert run(no, *flags, source).splitlines() == ["keep red blue", "unresolved"]
+        run(no, *flags, "--bits", "-", source, reject=True)
+        source.write_text(erased + "wrap : color -> color\n%query all keep X (wrap X)")
+        assert run(no, *flags, source).splitlines() == ["keep red (wrap red)"] * 2
+
+    # A pin can arrive before or after the erased premise. Resolve
+    # against the same projected family after the pin in either order.
+    pins = "pin : color -> type\nr : pin red\nb : pin blue\nask : color -> type\n"
+    pins += "copy : color -> color -> type = x y => keep x y\n"
+    for calls, width in [("keep red x", 1), ("copy red x -> keep red x", 2)]:
+        for flags in [(), ("--no-jit",)]:
+            paths = []
+            for premises in [f"pin x -> {calls}", f"{calls} -> pin x"]:
+                rule = f"get : {{0 x : color}} -> {premises} -> ask x\n"
+                source.write_text(erased + pins + rule + "%query all ask _")
+                want = [f"ask {c}" for c in ("red", "blue") for _ in range(2**width)]
+                assert run(no, *flags, source).splitlines() == want
+                walk = run(no, *flags, "--draw", source)
+                assert run(no, *flags, "--draw", "--cold", source) == walk
+                paths.append(walk)
+                source.write_text(erased + pins + rule + "%query ask _")
+                for bit, answer in [("0", "red"), ("1", "blue")]:
+                    opts = (*flags, "--bits", bit + "1"*width)
+                    proof = run(no, *opts, "--proof", source)
+                    assert proof.strip().endswith(f": (ask {answer})")
+                    assert compile_proof(source, proof) == run(no, *opts, "--proof-graph", source)
+            assert paths[0] == paths[1]
+
+    # No later pin. The original written proof remains available, but
+    # the decoder cannot silently ignore the still-open preimage.
+    unpinned = "get : {0 x : color} -> keep red x -> ask x\n"
+    source.write_text(erased + pins + unpinned + "%query all ask _")
+    assert run(no, source).splitlines() == ["ask blue", "unresolved"]
+    run(no, "--bits", "-", source, reject=True)
+
+    # A legacy rule cannot erase a missing LF domain check, even if
+    # an intervening LF constructor makes the erased call.
+    for call in ["keep red 7", "ask 7", "copy red 7"]:
+        source.write_text(erased + pins + unpinned + f"%rule untyped : {call} -> out 1\n%query out _")
+        assert run(no, source).strip() == "unresolved"
+
     # Sealed constraints reject closed contradictions before spending bits.
     source.write_text("%use constraints\nclean : list nat -> type = allDifferent\n"
                       "%query clean [1,1]")
@@ -1427,6 +1481,61 @@ schedule : each Rows (permutation 12) -o roster Rows
     verify(source, graph)
     source.write_text(task.replace("[1, 2,", "[2, 2,", 1))
     verify(source, graph, reject=True)
+
+    # A case can expose a polynomial only after a later premise pins
+    # its subject. The first branch has no natural preimage.
+    branch = """%data side : type where
+  left : side
+  right : side
+pin : side -> type
+first : pin left
+next : pin right
+"""
+    wide = 2**180 + 7
+    calc = branch + f"""calc : side -> nat -> nat = s y => case s of
+  left => add y (mul {wide} 2)
+  right => mul y 2
+test : nat -> type
+yes : test 9
+ask : nat -> type
+"""
+    for flags in [(), ("--no-jit",)]:
+        for premise in ("test (add (calc S X) 1) -> pin S", "pin S -> test (add (calc S X) 1)",
+                        "test (add (calc right X) 1)"):
+            source.write_text(calc + f"join : {premise} -> ask X\n%query ask X")
+            assert run(no, *flags, source).strip() == "ask 4"
+            compile_proof(source, run(no, *flags, "--proof", source))
+    source.write_text(calc.replace("test 9", f"test {2*wide+5}") +
+                      "join : test (calc left X) -> ask X\n%query ask X")
+    assert run(no, source).strip() == "ask 5"
+    compile_proof(source, run(no, "--proof", source))
+    verify(source, "%check (join {4} yes) : ask 4", reject=True)
+
+    signed = branch + """calc : side -> int -> int = s y => case s of
+  left => int_mul y y
+  right => sub 2 y
+test : int -> type
+yes : test 9
+ask : int -> type
+"""
+    for side, answers in (("left", {"ask (-3)", "ask 3"}), ("right", {"ask (-7)"})):
+        goal = signed + f"join : test (calc {side} X) -> ask X\n"
+        source.write_text(goal + "%query all ask X")
+        assert set(run(no, source).splitlines()) == answers
+        source.write_text(goal + "%query ask X")
+        compile_proof(source, run(no, "--proof", source))
+
+    # Ordinary equality still admits a checked neutral at numeric type.
+    source.write_text(branch + """pick : side -> nat -> nat = s y => case s of
+  left => y
+  right => add y 2
+unknown : nat
+test : nat -> type
+found : test unknown
+%query test (pick left X)
+""")
+    assert run(no, source).strip() == "test (pick left unknown)"
+    compile_proof(source, run(no, "--proof", source))
 
     # Import an argument computed in the search pool and return a new
     # wide field from the LF trial. Each sibling needs its own number.

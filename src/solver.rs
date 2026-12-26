@@ -1060,20 +1060,58 @@ impl State {
             Err(()) => Step::Wait,
         }
     }
+    // A declared alias may erase an argument entirely. The reduced tuple
+    // then says nothing about that input. Follow the actual heap links,
+    // including fields of constructors, after each intervening binding.
+    fn supplied(
+        &self,
+        mut work: Vec<Id>,
+        forwarded: impl Iterator<Item = Id>,
+        left: &mut usize,
+    ) -> bool {
+        let mut seen = HashSet::new();
+        for mut i in forwarded {
+            while seen.insert(i) {
+                let Some(rest) = left.checked_sub(1) else {
+                    return false;
+                };
+                *left = rest;
+                let Term::Link(next) = self.heap[i] else {
+                    break;
+                };
+                i = next;
+            }
+        }
+        while let Some(i) = work.pop() {
+            let Some(rest) = left.checked_sub(1) else {
+                return false;
+            };
+            *left = rest;
+            if !seen.insert(i) {
+                continue;
+            }
+            if matches!(self.heap[i], Term::Free | Term::Pending) {
+                return false;
+            }
+            self.children(i, |child| work.push(child));
+        }
+        true
+    }
+
     fn call(
         &mut self,
         goal: Goal,
         program: &Program,
         p: &mut Pool,
         decoded: bool,
-        mut payment: Option<(&mut usize, bool)>,
+        mut payment: Option<(&mut usize, &Query)>,
     ) -> Step {
         let (Goal::Run(id) | Goal::Prove(id) | Goal::Operand(id)) = goal else {
             unreachable!()
         };
         let conversion = payment
             .as_mut()
-            .filter(|(_, convert)| *convert)
+            .filter(|(_, query)| program.has_views(query))
             .map(|(left, _)| (program, &mut **left));
         let (name, args) = match self.heap[self.get(id)].clone() {
             Term::Pending => return Step::Wait,
@@ -1082,7 +1120,9 @@ impl State {
                 return self.guard_step(
                     step,
                     id,
-                    payment.and_then(|(left, checked)| checked.then_some((program, left))),
+                    payment.and_then(|(left, query)| {
+                        program.has_views(query).then_some((program, left))
+                    }),
                 );
             }
             Term::Calculate(out, call) => {
@@ -1107,7 +1147,7 @@ impl State {
             _ => return Step::Error("expected a relation or an equation".to_string()),
         };
         if let Some(view) = program.predicate(&name, args.len()) {
-            let Some((left, _)) = payment else {
+            let Some((left, query)) = payment else {
                 return Step::Wait;
             };
             let Some(rest) = left.checked_sub(view.cost) else {
@@ -1115,6 +1155,19 @@ impl State {
                 return Step::Exhausted;
             };
             *left = rest;
+            if !view.can_forward(query, |erased| {
+                self.supplied(
+                    erased.iter().map(|i| args[*i]).collect(),
+                    view.forwarded(&args),
+                    left,
+                )
+            }) {
+                return if *left == 0 {
+                    Step::Exhausted
+                } else {
+                    Step::Wait
+                };
+            }
             // Share the source wires and keep the original call for evidence.
             let args = view.apply(&args, &mut self.heap);
             // A transient tuple cannot suspend. Keep the sealed constraint's
@@ -1428,7 +1481,7 @@ impl State {
             };
             let view = rule.and_then(|(p, _)| p.predicate(name, args.len()));
             let mut args = args.clone();
-            if let Some(view) = view {
+            if let Some(view) = view.filter(|_| c.name != *name) {
                 args = view.apply(&args, &mut self.heap);
             }
             self.enter_frame(c, &args, id, rule);
@@ -2220,6 +2273,9 @@ struct Constraints {
     // Suffix containing the free/free tests. Resolved wires remain
     // local to this collection and never enter a suspended state.
     first_comparison: Option<usize>,
+    // Only used at this fixed point. A decoder must refuse an open
+    // preimage, but only after all other goals have had a chance to bind.
+    erased: Option<(usize, Id)>,
 }
 
 impl Constraints {
@@ -2396,7 +2452,16 @@ impl Constraints {
                                 constraints.capacity(s, a, p);
                                 continue;
                             }
-                            None => continue,
+                            None => {
+                                if constraints.erased.is_none()
+                                    && prog.predicate(name, a.len()).is_some_and(|v| {
+                                        v.fallback(!matches!(mode, Collection::Dfs))
+                                    })
+                                {
+                                    constraints.erased = Some((at, i));
+                                }
+                                continue;
+                            }
                         },
                     };
                     if let List::Ready(cells) = s.list(*a.last().unwrap()) {
@@ -2490,23 +2555,15 @@ impl State {
 
     fn choose(
         &mut self,
+        mut c: Constraints,
         p: &mut Pool,
-        prog: &Program,
-        query: &Query,
+        (prog, query): (&Program, &Query),
         (try_cover, complete): (bool, bool),
         cache: Option<&mut Cache>,
         left: &mut usize,
     ) -> Step {
         let decoded = cache.is_some();
         let db = cache.and_then(|c| c.db.as_mut());
-        let mode = if !decoded {
-            Collection::Dfs
-        } else if db.is_some() {
-            Collection::Cached
-        } else {
-            Collection::Direct
-        };
-        let mut c = Constraints::collect_for(self, p, prog, mode);
         if c.bounds.values().any(|d| d.empty(p)) {
             return Step::Fail;
         }
@@ -3180,6 +3237,7 @@ fn drive(
                 job = None;
             }
             let conversion = convert.then_some((prog, &mut *budget));
+            let mut erased = None;
             let step = match job {
                 Some(Goal::Conflict) => Step::Fail,
                 Some(Goal::Unresolved) => {
@@ -3271,7 +3329,7 @@ fn drive(
                                 s.changed = true;
                                 Step::Done
                             }
-                            Ok(None) => Step::Wait,
+                            Ok(None) => Step::Reduce(call, out),
                             Err(_) if *budget == 0 => Step::Exhausted,
                             Err(e) => return Err(e),
                         }
@@ -3331,7 +3389,7 @@ fn drive(
                         prog,
                         p,
                         decoder.is_some(),
-                        Some((&mut *budget, convert)),
+                        Some((&mut *budget, query)),
                     );
                     if check_coverage
                         && matches!(s.heap.get(id), Some(Term::Call(name,_)) if prog.blocked(name))
@@ -3366,10 +3424,17 @@ fn drive(
                     if trial.is_some() {
                         break None;
                     }
+                    let mode = match &decoder {
+                        None => Collection::Dfs,
+                        Some((_, cache)) if cache.db.is_some() => Collection::Cached,
+                        _ => Collection::Direct,
+                    };
+                    let constraints = Constraints::collect_for(&s, p, prog, mode);
+                    erased = constraints.erased;
                     s.choose(
+                        constraints,
                         p,
-                        prog,
-                        query,
+                        (prog, query),
                         (
                             std::mem::take(&mut try_cover),
                             complete && !std::mem::take(&mut retry),
@@ -3471,6 +3536,22 @@ fn drive(
                 } else {
                     step
                 };
+            // No pin, subject split or arithmetic choice can determine
+            // the erased field. Only same-spelling clauses can supply it.
+            let step = match (step, erased) {
+                (Step::Wait, Some((pos, id))) => {
+                    if decoder.is_some() {
+                        return Err("unresolved predicate preimage in decoded search".into());
+                    }
+                    let Term::Call(name, args) = &s.heap[s.get(id)] else {
+                        unreachable!()
+                    };
+                    unresolved = true;
+                    s.delayed.remove(pos);
+                    s.clauses(id, prog, name.clone(), args.clone(), false)
+                }
+                (step, _) => step,
+            };
             if early
                 && trial.is_none()
                 && s.changed
@@ -3495,11 +3576,23 @@ fn drive(
                     use crate::frontend::Reduction;
                     let mark = p.mark();
                     let mut target = other;
-                    let mut result =
-                        prog.expose(output.kernel(), p, &s.heap, &s.indices, [id, other], budget);
+                    // Number and FieldValue own a fresh output placeholder.
+                    // Only equality has an opposing LF term to reduce.
+                    let number = matches!(job, Some(Goal::Number(..) | Goal::FieldValue(..)));
+                    let mut result = prog.expose_at(
+                        output.kernel(),
+                        p,
+                        &s.heap,
+                        &s.indices,
+                        (id, (!number).then_some(other)),
+                        budget,
+                    );
                     // A neutral on one side does not prevent reduction
                     // on the other side of the equation.
-                    if matches!(result, Ok(Reduction::Pending)) && prog.deferred(&s.heap[other]) {
+                    if !number
+                        && matches!(result, Ok(Reduction::Pending))
+                        && prog.deferred(&s.heap[other])
+                    {
                         target = id;
                         result = prog.expose(
                             output.kernel(),
@@ -3511,6 +3604,21 @@ fn drive(
                         );
                     }
                     match result {
+                        Ok(Reduction::Arithmetic(calc, wires)) => {
+                            let Some(left) = budget.checked_sub(calc.cost) else {
+                                p.rewind(mark);
+                                *budget = 0;
+                                continue;
+                            };
+                            *budget = left;
+                            let value = calc
+                                .instantiate(&wires, &mut s.heap, |g| s.goals.push(Goal::Run(g)));
+                            if number {
+                                s.link(target, value);
+                            } else {
+                                s.goals.push(Goal::Equal(value, target));
+                            }
+                        }
                         Ok(Reduction::Compared(true)) => (),
                         Ok(Reduction::Compared(false)) => break None,
                         Ok(Reduction::Argument(arg)) => s.goals.push(Goal::Equal(arg, target)),
@@ -3835,7 +3943,7 @@ fn predicate_forwarding_charges_fields_before_allocation() -> Result<(), String>
                 program,
                 &mut pool,
                 false,
-                Some((&mut left, true)),
+                Some((&mut left, q)),
             );
             assert!(matches!(
                 (index, step),
@@ -3908,7 +4016,7 @@ fn source_typing_selects_conversion_even_without_reconstruction() -> Result<(), 
                 prog,
                 &mut pool,
                 false,
-                Some((&mut fuel, true))
+                Some((&mut fuel, &prog.queries[0]))
             ),
             Step::Done
         ));

@@ -747,7 +747,15 @@ impl Frame<'_> {
             return self.lower(k, t);
         }
         let Some(op) = op else {
-            let value = Operand::application(k, t, |arg| self.operand(k, arg));
+            // A scalar definition may inspect a data argument. Preserve
+            // its constructor spine for the checked branch-local read.
+            let value = Operand::application(k, t, |arg| {
+                if k.rigid_head(arg).is_some() {
+                    self.lower(k, arg)
+                } else {
+                    self.operand(k, arg)
+                }
+            });
             return Some(self.put(value.unwrap_or(Term::Pending)));
         };
         match op {

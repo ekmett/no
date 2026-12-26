@@ -78,7 +78,7 @@ impl Template {
 }
 
 pub struct Calculation {
-    template: Template,
+    pub(super) template: Template,
     result: Id,
     pub cost: usize,
 }

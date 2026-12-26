@@ -32,6 +32,7 @@ pub enum Reduction {
     Pending,
     Compared(bool),
     Argument(Id),
+    Arithmetic(Calculation, Vec<Id>),
     Structure(Structure),
 }
 
@@ -196,16 +197,33 @@ impl Program {
         pool: &mut crate::number::Pool,
         heap: &[Term],
         indices: &[(Id, HeadIndex)],
-        pair: [Id; 2],
+        [id, other]: [Id; 2],
+        left: &mut usize,
+    ) -> Result<Reduction, String> {
+        self.expose_at(k, pool, heap, indices, (id, Some(other)), left)
+    }
+
+    // A blocked numeric producer has no opposing term. Its result
+    // slot is private to the current branch.
+    pub fn expose_at(
+        &self,
+        k: &mut Kernel,
+        pool: &mut crate::number::Pool,
+        heap: &[Term],
+        indices: &[(Id, HeadIndex)],
+        pair: (Id, Option<Id>),
         left: &mut usize,
     ) -> Result<Reduction, String> {
         k.isolated(left, |k| {
             let mut result = self.closed(k, pool, heap, indices, pair)?;
-            if let Reduction::Structure(shape) = &mut result {
-                for node in &mut shape.nodes {
-                    if let Term::Num(word) | Term::Integer(word) = node {
-                        *word = import_number(k, pool, *word)?;
-                    }
+            let nodes: &mut [Term] = match &mut result {
+                Reduction::Structure(shape) => &mut shape.nodes,
+                Reduction::Arithmetic(calc, _) => &mut calc.template.nodes,
+                _ => &mut [],
+            };
+            for node in nodes {
+                if let Term::Num(word) | Term::Integer(word) = node {
+                    *word = import_number(k, pool, *word)?;
                 }
             }
             k.check_budget()?;

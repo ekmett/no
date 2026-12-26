@@ -11,6 +11,10 @@ pub struct Predicate {
     arity: usize,
     nodes: Vec<Term>,
     fields: Vec<Id>,
+    // Only the caller can supply erased coordinates. While they are
+    // open, keep the original clauses available under this spelling.
+    erased: Vec<usize>,
+    written: bool,
     pub cost: usize,
 }
 
@@ -34,6 +38,29 @@ impl Predicate {
             slots.push(slot);
         }
         self.fields.iter().map(|&i| slots[i]).collect()
+    }
+
+    // Only a checked LF call can discard supplied fields. Legacy rules
+    // have no evidence that a value belongs to the omitted domain.
+    pub fn can_forward(
+        &self,
+        query: &super::Query,
+        supplied: impl FnOnce(&[usize]) -> bool,
+    ) -> bool {
+        self.erased.is_empty() || query.checked_head && supplied(&self.erased)
+    }
+
+    pub fn fallback(&self, decoded: bool) -> bool {
+        !self.erased.is_empty() && (decoded || self.written)
+    }
+
+    // A repeated caller variable may be present in an erased input
+    // and a forwarded field. Count bare links only, never invert a call.
+    pub fn forwarded<'a>(&'a self, args: &'a [Id]) -> impl Iterator<Item = Id> + 'a {
+        self.fields.iter().filter_map(|&i| match self.nodes[i] {
+            Term::Link(j) => Some(args[j]),
+            _ => None,
+        })
     }
 
     // Reconstruct only the caller fields needed to observe a delayed
@@ -82,6 +109,8 @@ impl Predicate {
     // Saturate with distinct neutral inputs. Type checking has already
     // validated the domains. Do not assume a nested function is injective:
     // the ordinary data views decide its head equations after substitution.
+    // Leave the written clause and the separately projected result in
+    // place when dispatch depends on the caller's erased coordinates.
     pub(in crate::frontend) fn forwards(
         k: &mut Kernel,
         scope: &Scope,
@@ -89,7 +118,7 @@ impl Predicate {
     ) -> Result<bool, String> {
         Ok(matches!(
             Self::project(k, scope, head)?,
-            Dispatch::Forward(_)
+            Dispatch::Forward(view) if view.erased.is_empty()
         ))
     }
 
@@ -154,19 +183,27 @@ impl Predicate {
             let domain = k.whnf(domain)?;
             simple &= k.fixed_under(domain, 0) && !matches!(k.node(domain), Node::Pi(..));
         }
-        if !simple || ty != crate::lf::TYPE || !retained.iter().all(|x| *x) {
+        if !simple || ty != crate::lf::TYPE {
             return Ok(Dispatch::Incomplete(family));
         }
+        let erased: Vec<_> = retained
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, used)| (!used).then_some(i))
+            .collect();
         Ok(Dispatch::Forward(Self {
             family,
             arity,
             cost: b.cost
+                + erased.len()
                 + b.nodes
                     .iter()
                     .filter(|n| !matches!(n, Term::Link(_)))
                     .count(),
             nodes: b.nodes,
             fields,
+            erased,
+            written: false,
         }))
     }
 }
@@ -257,7 +294,7 @@ impl Program {
             let view = self
                 .predicates
                 .get(&c.name)
-                .filter(|v| c.head.len() == v.arity);
+                .filter(|v| v.erased.is_empty() && c.head.len() == v.arity);
             // An expanded whole application can already have its final
             // family. Proper projections never cover their parent.
             if view.is_none() && !selection.is_some_and(|p| p.steps.is_empty()) {
@@ -298,6 +335,7 @@ impl Program {
             active.insert((c.name.as_str(), c.head.len()));
         }
         self.predicates.retain(|name, view| {
+            view.written = !view.erased.is_empty() && active.contains(&(name.as_str(), view.arity));
             let available = active.contains(&(view.family.as_str(), view.width()));
             if !available {
                 self.blocked.insert(name.clone());

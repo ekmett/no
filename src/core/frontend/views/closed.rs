@@ -11,9 +11,16 @@ pub use indices::SubjectIndices;
 
 enum Source<'a, 'b> {
     Search(&'a Pool),
-    Open(&'a Pool, Vec<Id>, Vec<Id>),
+    Open(&'a Pool, Inputs),
     Pattern(HashMap<Id, Id>),
     Claim(&'a mut crate::frontend::computed::Bindings<'b>),
+}
+
+#[derive(Default)]
+struct Inputs {
+    scalar: bool,
+    wires: Vec<Id>,
+    domains: Vec<Id>,
 }
 
 struct Reader<'a, 'b> {
@@ -107,24 +114,26 @@ impl<'a> Reader<'a, '_> {
     // A known input can select a branch before its remaining wires
     // close. Check the whole application at arbitrary values for those
     // wires. Return the link from each local to its original wire.
-    fn open_term(mut self, k: &mut Kernel, id: Id) -> Result<Option<(Id, Vec<Id>)>, String> {
+    fn open_term(mut self, k: &mut Kernel, id: Id) -> Result<Option<(Id, Inputs)>, String> {
         let Source::Search(pool) = self.source else {
             unreachable!()
         };
-        self.source = Source::Open(pool, Vec::new(), Vec::new());
+        self.source = Source::Open(pool, Inputs::default());
         let Some(term) = self.term(k, id, None, 0)? else {
             return Ok(None);
         };
-        let Source::Open(_, mut domains, wires) = self.source else {
+        let Source::Open(_, mut inputs) = self.source else {
             unreachable!()
         };
         // Var(0) is innermost. The local domains are closed.
-        domains.reverse();
-        if wires.is_empty() || k.check_local(&domains, term, None, false).is_err() {
+        inputs.domains.reverse();
+        if inputs.wires.is_empty() || k.check_local(&inputs.domains, term, None, false).is_err() {
             k.check_budget()?;
             return Ok(None);
         }
-        Ok(Some((term, wires)))
+        // Arithmetic templates number their guards in wire order.
+        inputs.domains.reverse();
+        Ok(Some((term, inputs)))
     }
 
     fn term(
@@ -178,8 +187,9 @@ impl<'a> Reader<'a, '_> {
                         k.subst(rest, x)?
                     };
                 }
-                if depth == 0 && matches!(self.source, Source::Open(..)) {
+                if let (0, Source::Open(_, inputs)) = (depth, &mut self.source) {
                     let kind = k.whnf(ty)?;
+                    inputs.scalar = matches!(kind, NAT | INT);
                     if k.rigid_head(kind).is_none() {
                         return Ok(None);
                     }
@@ -244,13 +254,13 @@ impl<'a> Reader<'a, '_> {
                 let supplied = match &mut self.source {
                     Source::Claim(b) => b.get(k, i, expected)?,
                     Source::Search(_) => None,
-                    Source::Open(_, domains, wires) => {
+                    Source::Open(_, inputs) => {
                         let Some(dom) = expected.filter(|&d| k.fixed_under(d, 0)) else {
                             return Ok(None);
                         };
-                        domains.push(dom);
-                        wires.push(i);
-                        Some(k.push(Node::Var(wires.len() - 1)))
+                        inputs.domains.push(dom);
+                        inputs.wires.push(i);
+                        Some(k.push(Node::Var(inputs.wires.len() - 1)))
                     }
                     Source::Pattern(_) => Some(self.neutral(k, i)),
                 };
@@ -489,7 +499,7 @@ impl Program {
     ) -> Result<Option<(Id, Id)>, String> {
         k.isolated(left, |k| {
             let reader = Reader::new(pool, heap, indices, &self.scope);
-            let Some((term, wires)) = reader.open_term(k, id)? else {
+            let Some((term, Inputs { wires, .. })) = reader.open_term(k, id)? else {
                 return Ok(None);
             };
             let value = k.whnf(term)?;
@@ -497,17 +507,40 @@ impl Program {
         })
     }
 
-    fn partial(&self, k: &mut Kernel, reader: Reader, id: Id) -> Result<Reduction, String> {
-        let Some((term, wires)) = reader.open_term(k, id)? else {
+    fn partial(
+        &self,
+        k: &mut Kernel,
+        reader: Reader,
+        id: Id,
+        number: bool,
+    ) -> Result<Reduction, String> {
+        let Some((term, inputs)) = reader.open_term(k, id)? else {
             return Ok(Reduction::Pending);
         };
-        let Some(mut shape) = self.closed_value(k, term, 0)? else {
-            return Ok(Reduction::Pending);
+        // A scalar operand needs the original sort guards even when
+        // the selected arm returns one of its inputs unchanged.
+        let shape = if number {
+            None
+        } else {
+            self.closed_value(k, term, 0)?
+        };
+        let Some(mut shape) = shape else {
+            if !inputs.scalar {
+                return Ok(Reduction::Pending);
+            }
+            // A selected arm may expose arithmetic instead of a data
+            // constructor. Reuse the same typed ANF as a static view.
+            return Ok(
+                match super::Calculation::project(k, term, inputs.domains)? {
+                    Some(calc) => Reduction::Arithmetic(calc, inputs.wires),
+                    None => Reduction::Pending,
+                },
+            );
         };
         for node in &mut shape.nodes {
             k.tick()?;
             match node {
-                Term::Link(i) => *i = wires[*i],
+                Term::Link(i) => *i = inputs.wires[*i],
                 // Preserve the original equation for a later retry
                 // if a child cannot yet be lowered.
                 Term::Pending => return Ok(Reduction::Pending),
@@ -528,12 +561,15 @@ impl Program {
         p: &Pool,
         heap: &[Term],
         indices: &[(Id, HeadIndex)],
-        [id, other]: [Id; 2],
+        (id, other): (Id, Option<Id>),
     ) -> Result<Reduction, String> {
         let mut reader = Reader::new(p, heap, indices, &self.scope);
+        let Some(other) = other else {
+            return self.partial(k, reader, id, true);
+        };
         let Some((term, ty, kind)) = reader.checked(k, id)? else {
             return if reader.open {
-                self.partial(k, reader, id)
+                self.partial(k, reader, id, false)
             } else {
                 Ok(Reduction::Pending)
             };
@@ -621,7 +657,9 @@ fn comparison_borrows_only_search_steps() -> Result<(), String> {
             let outcome = match result {
                 Reduction::Compared(v) => Some(v),
                 Reduction::Pending => None,
-                Reduction::Structure(_) | Reduction::Argument(_) => panic!("not a pattern"),
+                Reduction::Structure(_) | Reduction::Argument(_) | Reduction::Arithmetic(..) => {
+                    panic!("not a pattern")
+                }
             };
             assert_eq!(outcome, expected);
             let cost = 10_000 - left;
@@ -649,7 +687,10 @@ fn partial_reduction_charges_and_rewinds() -> Result<(), String> {
           blue : color\n\
         paint : color -> color -> color = x y => case x of
           red => red
-          blue => y",
+          blue => y\n\
+        calc : color -> nat -> nat = x y => case x of
+          red => y
+          blue => mul y y",
     )?;
     parser.run(&mut k, false)?;
     let prog = parser.into_program().0;
@@ -668,6 +709,18 @@ fn partial_reduction_charges_and_rewinds() -> Result<(), String> {
     let mut short = 10_000 - left - 1;
     assert!(prog
         .expose(&mut k, &mut pool, &heap, &[], [2, 0], &mut short)
+        .is_err());
+    assert_eq!(short, 0);
+    let mut numeric = heap;
+    numeric[2] = Term::Call("calc".into(), vec![0, 1]);
+    let mut left = 10_000;
+    assert!(matches!(
+        prog.expose_at(&mut k, &mut pool, &numeric, &[], (2, None), &mut left)?,
+        Reduction::Arithmetic(_, wires) if wires == [1]
+    ));
+    let mut short = 10_000 - left - 1;
+    assert!(prog
+        .expose_at(&mut k, &mut pool, &numeric, &[], (2, None), &mut short)
         .is_err());
     assert_eq!(short, 0);
     assert_eq!(k.push(Node::Num(crate::number::zero())), mark + 1);
