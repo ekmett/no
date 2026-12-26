@@ -127,7 +127,7 @@ impl<'a> Reader<'a, '_> {
         };
         // Var(0) is innermost. The local domains are closed.
         inputs.domains.reverse();
-        if inputs.wires.is_empty() || k.check_local(&inputs.domains, term, None, false).is_err() {
+        if inputs.wires.is_empty() || k.check_local(&inputs.domains, term, None).is_err() {
             k.check_budget()?;
             return Ok(None);
         }

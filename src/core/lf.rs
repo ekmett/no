@@ -120,6 +120,13 @@ pub enum Binder {
     Implicit,
 }
 
+// The domain of a beta-opened argument is checked under its original
+// binder. A named transparent definition never has that privilege.
+pub(crate) enum LocalCheck {
+    Definition(Option<Id>),
+    Argument(Qty, Binder, Id),
+}
+
 pub(crate) enum NaturalOp {
     Add,
     Mul,
@@ -2314,9 +2321,8 @@ impl Kernel {
         domains: &[Id],
         value: Id,
         ty: Option<Id>,
-        erased: bool,
     ) -> Result<Id, String> {
-        self.check_local_with_givens(domains, value, ty, erased, &[])
+        self.check_local_with_givens(domains, value, LocalCheck::Definition(ty), &[])
     }
 
     fn mark_givens(&mut self, base: usize, levels: &[usize]) -> Result<(), String> {
@@ -2334,8 +2340,7 @@ impl Kernel {
         &mut self,
         domains: &[Id],
         value: Id,
-        ty: Option<Id>,
-        erased: bool,
+        kind: LocalCheck,
         given_levels: &[usize],
     ) -> Result<Id, String> {
         let base = self.context.len();
@@ -2346,21 +2351,35 @@ impl Kernel {
             name: None,
         }));
         self.mark_givens(base, given_levels)?;
-        let result = match ty {
+        let result = match kind {
             // A substituted family domain can contain a beta redex even
             // though its original signature was well formed.
-            Some(dom) if erased => self
-                .inferred_sort(dom, &mut Annotations::None)
-                .and_then(|_| self.check_closed(value, dom, false))
-                .map(|_| dom),
-            Some(ty) => self
+            LocalCheck::Argument(q, vis, dom) => self.family_operand(value, q, vis, dom),
+            LocalCheck::Definition(Some(ty)) => self
                 .classify(ty)
                 .and_then(|sort| self.check_closed(value, ty, sort == TYPE))
                 .map(|_| ty),
-            None => self.infer_definition(value).map(|(ty, _)| ty),
+            LocalCheck::Definition(None) => self.infer_definition(value).map(|(ty, _)| ty),
         };
         self.context.truncate(base);
         result
+    }
+
+    // Beta opening removes an application from the final term.
+    // Its operand still needs the ordinary argument check, including
+    // coherence for a class domain even if the body ignored it.
+    fn family_operand(&mut self, value: Id, q: Qty, vis: Binder, dom: Id) -> Result<Id, String> {
+        let ann = &mut Annotations::None;
+        if let Some((_, carrier)) = self.class_application(dom) {
+            self.check_constraint(q, vis, carrier, ann)?;
+        } else {
+            self.inferred_sort(dom, ann)?;
+        }
+        let rest = self.check_target::<true>(value, dom, Residual::new(false), ann)?;
+        if !rest.empty() {
+            return Err("remaining linear assumptions".into());
+        }
+        Ok(dom)
     }
 
     pub fn infer_definition(&mut self, t: Id) -> Result<(Id, Id), String> {
@@ -2388,6 +2407,19 @@ impl Kernel {
             Err("expected LF type or kind".to_string())
         }
     }
+    fn check_constraint(
+        &mut self,
+        q: Qty,
+        binder: Binder,
+        carrier: Id,
+        ann: &mut Annotations,
+    ) -> Result<(), String> {
+        if q != Qty::Many || binder != Binder::Implicit {
+            return Err("write a class constraint in brackets, for example [action A]".into());
+        }
+        self.judgment(carrier, TYPE, false, ann)
+    }
+
     // A product has the sort of its codomain. Open the whole telescope
     // before inferring that sort, then replay the pending classifications
     // in the same order as nested calls to infer and classify_with.
@@ -2402,12 +2434,7 @@ impl Kernel {
                     return Err("type parameters must have quantity 0".to_string());
                 }
             } else if let Some((_, carrier)) = self.class_application(dom) {
-                if q != Qty::Many || binder != Binder::Implicit {
-                    return Err(
-                        "write a class constraint in brackets, for example [action A]".into(),
-                    );
-                }
-                self.judgment(carrier, TYPE, false, ann)?;
+                self.check_constraint(q, binder, carrier, ann)?;
             } else if q == Qty::Zero {
                 self.classify_with(dom, ann)?;
             } else {

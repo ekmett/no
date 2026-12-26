@@ -49,7 +49,7 @@ impl Kernel {
 mod tests {
     use super::*;
     use crate::{
-        lf::{Binder, Qty, TYPE},
+        lf::{Binder, LocalCheck, Qty, TYPE},
         lf_parse::Parser,
     };
 
@@ -79,6 +79,23 @@ mod tests {
         let at = k.push(App(ctor, carrier));
         let other = k.push(App(at, k.lookup("blue")?));
         k.check_closed(other, class, true)?;
+        let check = |q, b| LocalCheck::Argument(q, b, class);
+        k.check_local_with_givens(&[], selected, check(Qty::Many, Binder::Implicit), &[])?;
+        assert!(k
+            .check_local_with_givens(&[], other, check(Qty::Many, Binder::Implicit), &[])
+            .unwrap_err()
+            .contains("canonical"));
+        assert!(k
+            .check_local_with_givens(&[], selected, check(Qty::Zero, Binder::Implicit), &[])
+            .is_err());
+        let invalid = k.push(Pi(Qty::Many, class, carrier, Binder::Arrow));
+        let formed = k.classify(invalid).unwrap_err();
+        let opened = k
+            .check_local_with_givens(&[carrier], selected, check(Qty::Many, Binder::Arrow), &[])
+            .unwrap_err();
+        assert_eq!(formed, opened);
+        assert!(k.context.is_empty());
+        assert!(k.check_local(&[], selected, Some(class)).is_err());
         let also = k.declare("also", TYPE, Some(carrier))?;
         let start = k.push(App(method, also));
         let arrow = k.push(Pi(Qty::Many, class, carrier, Binder::Arrow));
@@ -137,10 +154,13 @@ mod tests {
             .contains("canonical"));
         // Having only domain types during a provisional check cannot
         // promote an ordinary binder to an implicit given.
-        assert!(k
-            .check_local(&[TYPE, class], call, Some(result), false)
-            .is_err());
-        k.check_local_with_givens(&[TYPE, class], call, Some(result), false, &[1])?;
+        assert!(k.check_local(&[TYPE, class], call, Some(result)).is_err());
+        k.check_local_with_givens(
+            &[TYPE, class],
+            call,
+            LocalCheck::Definition(Some(result)),
+            &[1],
+        )?;
 
         Ok(())
     }

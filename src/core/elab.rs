@@ -425,6 +425,7 @@ struct Application {
 
 struct Operand {
     grade: Qty,
+    binder: Binder,
     domain: Id,
     body: Id,
 }
@@ -2299,7 +2300,7 @@ impl<'a> Elab<'a> {
     // once, threading its actual codomain through every substitution.
     fn adapt(
         &mut self,
-        call: &Application,
+        mut call: Application,
         ty: Id,
         mut want: Id,
         src: usize,
@@ -2322,7 +2323,7 @@ impl<'a> Elab<'a> {
             self.enter(q, dom, vis)?;
             want = self.k.whnf(body)?;
         }
-        let mut f = self.shift_local(call.f, dst)?;
+        call.f = self.shift_local(call.f, dst)?;
         let depth = base + dst;
         let mut actual = self.copy(ty, base, depth, None, false)?;
         let mut arguments = ordinary.into_iter();
@@ -2341,13 +2342,21 @@ impl<'a> Elab<'a> {
                 self.constrain(dom, expected, depth)?;
                 self.k.push(Var(index))
             };
-            f = self.k.push(App(f, x));
-            if self.focus.is_some() {
-                self.weights.insert(f, q);
-            }
-            actual = self.k.subst(body, x)?;
+            // A local type family can be a lambda. Use the same
+            // checked beta opening as for a written application.
+            actual = self.attach(
+                &mut call,
+                Operand {
+                    grade: q,
+                    binder: vis,
+                    domain: dom,
+                    body,
+                },
+                x,
+            )?;
         }
         self.constrain(actual, want, depth)?;
+        let mut f = call.f;
         for name in names.into_iter().rev() {
             f = self.k.bind(name, f);
         }
@@ -2383,7 +2392,7 @@ impl<'a> Elab<'a> {
                 {
                     if let Some((src, dst)) = self.eta_prefix(t, goal)? {
                         let outer = self.dictionaries.current;
-                        let adapted = self.adapt(&call, t, goal, src, dst);
+                        let adapted = self.adapt(call, t, goal, src, dst);
                         self.dictionaries.current = outer;
                         self.locals.truncate(d);
                         return Ok(Step::Introduced((adapted?, goal)));
@@ -2414,6 +2423,7 @@ impl<'a> Elab<'a> {
             call.pos += 1;
             let operand = Operand {
                 grade: q,
+                binder: vis,
                 domain: dom,
                 body: cod,
             };
@@ -2446,7 +2456,7 @@ impl<'a> Elab<'a> {
         if let (true, Lam(_, body)) = (call.local, self.k.node(call.f)) {
             // Type-family lambdas cannot be ascribed at object type.
             // Validate the argument even if the body ignores it.
-            self.family_argument(x, arg.domain);
+            self.family_argument(x, arg.grade, arg.binder, arg.domain);
             call.f = if matches!(self.k.node(x), Lam(..)) {
                 // Preserve the origin of this argument so copying
                 // contracts only applications it puts in head position.
@@ -3177,6 +3187,35 @@ fn expected_result_instantiates_a_projected_implicit_telescope() -> Result<(), S
         .is_err());
     Parser::new("%instance action color where\n  start = red\n%check fst offer : result 9")?
         .run(&mut k, false)
+}
+
+#[test]
+fn local_family_constraints_survive_beta_opening() -> Result<(), String> {
+    use crate::lf_parse::{compile_proof, Modules};
+
+    let modules = Modules::default();
+    let check = |instance: &str, body: &str, use_at: &str| {
+        let src = format!(
+            "color : type\nred : color\nlabel : color -> type\nticket : label red\n\
+             %class action a where\n  step : a ⊸ a\n{instance}\
+             alias : type =\n  let f : 0 x : color, [action color]. type\n      f x = label {body}\n      g : 0 x : color. type\n      g = {use_at}\n  in g red\n\
+             %synth claim : alias"
+        );
+        compile_proof(&modules, &src, "claim = ticket", 100_000)
+    };
+    let instance = "%instance action color where\n  step x = x\n";
+    for body in ["x", "(step x)"] {
+        assert_eq!(
+            check(instance, body, "f")?,
+            check(instance, body, "x => f x")?
+        );
+        assert!(check(instance, body, "x => f x {red}").is_err());
+    }
+    // A discarded argument still has to come from a visible instance.
+    for call in ["f", "x => f x"] {
+        assert!(check("", "x", call).unwrap_err().contains("no instance"));
+    }
+    Ok(())
 }
 
 #[test]

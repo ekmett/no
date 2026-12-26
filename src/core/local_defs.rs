@@ -1,7 +1,7 @@
 //! Transparent aliases live only during source elaboration. A fresh
 //! symbol identifies each declaration, even under name shadowing.
 use super::{Elab, HashMap, HashSet, Id, Kernel, Qty, Resume, Step, TYPE};
-use crate::lf::Node::*;
+use crate::lf::{Binder, LocalCheck, Node::*};
 
 pub struct LocalDef {
     pub key: Id,
@@ -113,7 +113,7 @@ struct Check {
     name: Option<Id>,
     domains: Vec<Id>,
     value: Id,
-    ty: Option<Id>,
+    kind: LocalCheck,
 }
 
 pub(super) struct Expansion<'a> {
@@ -218,11 +218,11 @@ impl<'a> Elab<'a> {
             value,
             // Keep the signature when an inferred alias returns a
             // local family lambda. Ordinary values synthesize afresh.
-            ty: if matches!(self.k.node(value), Lam(..)) {
+            kind: LocalCheck::Definition(if matches!(self.k.node(value), Lam(..)) {
                 Some(ty)
             } else {
                 annotation
-            },
+            }),
         });
         Ok(())
     }
@@ -263,13 +263,13 @@ impl<'a> Elab<'a> {
         Ok(result)
     }
 
-    pub(super) fn family_argument(&mut self, value: Id, ty: Id) {
+    pub(super) fn family_argument(&mut self, value: Id, q: Qty, vis: Binder, ty: Id) {
         self.expansion.as_mut().unwrap().checks.push(Check {
             name: None,
             givens: self.dictionaries.current,
             domains: self.locals.clone(),
             value,
-            ty: Some(ty),
+            kind: LocalCheck::Argument(q, vis, ty),
         });
     }
 
@@ -354,7 +354,7 @@ impl<'a> Elab<'a> {
             let mut domains: Vec<_> = params.iter().map(|&(_, t)| t).collect();
             let d = check.domains.len();
             let mut value = check.value;
-            let mut ty = check.ty;
+            let mut kind = check.kind;
             if self.holes.is_empty() {
                 domains.extend(check.domains);
             } else {
@@ -362,14 +362,14 @@ impl<'a> Elab<'a> {
                     domains.push(self.copy(t, i, i + params.len(), None, true)?);
                 }
                 value = self.copy(value, d, d + params.len(), None, true)?;
-                ty = ty
-                    .map(|a| self.copy(a, d, d + params.len(), None, true))
-                    .transpose()?;
+                if let LocalCheck::Definition(Some(a)) | LocalCheck::Argument(_, _, a) = &mut kind {
+                    *a = self.copy(*a, d, d + params.len(), None, true)?;
+                }
             }
             let givens = self.dictionaries.levels(check.givens, params.len());
             let checked = self
                 .k
-                .check_local_with_givens(&domains, value, ty, check.name.is_none(), &givens)
+                .check_local_with_givens(&domains, value, kind, &givens)
                 .map_err(|e| match check.name {
                     Some(name) => format!("local definition {}: {e}", self.k.render(name, 1)),
                     None => e,
