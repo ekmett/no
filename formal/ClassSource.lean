@@ -14,11 +14,17 @@ structure Instance where
   carrier : String
   fields : List Field
 
+structure Helper where
+  name : String
+  result : Form
+  rhs : Field
+
 structure Probe where
   header : Header
   name : String
   param : String
   methods : List (String × Form)
+  helpers : List Helper
   instances : List Instance
 
 -- A class block fixes the order of the fields. An instance may supply
@@ -52,7 +58,50 @@ private def equation (tokens : List String) : Option (Field × List String) := d
   guard (!body.isEmpty && !body.contains "=")
   return (⟨args,body⟩,rest)
 
--- Strip only the class and instance blocks before reading the ordinary
+-- One erased carrier followed immediately by its unrestricted class
+-- constraint. A comma inside the braces shares them. A comma between
+-- two braced groups needs a period after the second group.
+private def constrained (owner : String) (tokens : List String) :
+    Option (String × String × List String) := do
+  let "{" :: "0" :: a :: ":" :: "type" :: more := tokens | failure
+  let (period,tail) ← match more with
+    | "," :: tail | "}" :: "->" :: "{" :: tail => pure (false,tail)
+    | "}" :: "," :: "{" :: tail => pure (true,tail)
+    | _ => failure
+  let "w" :: d :: ":" :: cls :: ty :: "}" :: stop :: result := tail | failure
+  guard (LFSyntax.identifier a && LFSyntax.identifier d && a != "_" && d != "_" &&
+    a != d && a != owner && cls == owner && ty == a && (stop == "." || (!period && stop == "->")))
+  return (a,d,result)
+
+-- Beyond the two hidden binders the helper fragment uses ordinary
+-- object arrows and additive products. No further implicit arguments
+-- are inserted, and every visible lambda binds a proof variable.
+def ordinary : Form → Bool
+  | .bound _ | .atom (_+2) => true
+  | .arr _ .one a b | .arr _ .many a b | .both a b => ordinary a && ordinary b
+  | _ => false
+
+private def helper (h : Header) (owner name : String) (tokens : List String) :
+    Option (Helper × List String) := do
+  let (a,d,result) ← constrained owner tokens
+  let (sig,more) := result.span (fun x => x != ";" && x != "=")
+  guard (!sig.contains d)
+  let (ty,[]) ← classField h a (sig ++ [";"]) | failure
+  guard (ordinary ty)
+  let (rhs,after) ← match more with
+    | "=" :: ts => do
+      let (args,"=>" :: rest) := ts.span LFSyntax.identifier | failure
+      let (body,";" :: tail) := rest.span (· != ";") | failure
+      pure (Field.mk args body,tail)
+    | ";" :: who :: ts => do
+      guard (who == name)
+      equation ts
+    | _ => failure
+  guard (2 ≤ rhs.args.length ∧ rhs.args.length < 256 ∧ rhs.args.Nodup ∧
+    "_" ∉ rhs.args ∧ !rhs.body.isEmpty)
+  return (⟨name,ty,rhs⟩,after)
+
+-- Strip the class, helper and instance blocks before reading the ordinary
 -- data declarations and final synthesis goal. There is no re-lexing.
 def read (src : String) : Option Probe := do
   guard (src.utf8ByteSize ≤ 262144)
@@ -70,9 +119,19 @@ def read (src : String) : Option Probe := do
   for (label,ty) in methods do
     guard (label ≠ name ∧ label ∉ names)
     budget ← remaining 256 ty budget
+  let mut helpers := []
+  let mut used := (names.insert name).insertMany (methods.map Prod.fst)
+  let mut input := tail
+  for _ in [:4096] do
+    let who :: ":" :: more := input | break
+    guard (used.size < 4096 && LFSyntax.constantName who && !used.contains who)
+    let (item,after) ← helper h name who more
+    budget ← remaining 256 item.result budget
+    helpers := item :: helpers
+    used := used.insert who
+    input := after
   let mut instances := []
   let mut seen : Std.HashSet String := ∅
-  let mut input := tail
   for _ in [:4096] do
     if input.isEmpty then break
     let "%instance" :: owner :: carrier :: "where" :: more := input | failure
@@ -85,7 +144,7 @@ def read (src : String) : Option Probe := do
     seen := seen.insert carrier
     input := after
   guard (input.isEmpty && !instances.isEmpty)
-  return ⟨h,name,param,methods,instances.reverse⟩
+  return ⟨h,name,param,methods,helpers.reverse,instances.reverse⟩
 
 -- The second instance reverses its labels. Both records must align with
 -- the class, and the carrier must shift under the method's linear binder.

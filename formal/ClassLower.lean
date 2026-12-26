@@ -13,6 +13,7 @@ structure Registration where
   block : DataBlock
   unpack : Nat
   methods : List (Nat × Raw)
+  helpers : List (Nat × Raw)
   instances : List (Nat × Nat × Raw)
 
 def ctorTy (head fields : Form) : Form :=
@@ -87,16 +88,49 @@ def instanceBody (src : Probe) (carrier : Nat) (fields : List Field) : Option Ra
 
 abbrev Entry := (String × Form) × Raw
 
--- Compute every path against the complete class, before numbering
--- only the accessor declarations that occur in the graph.
-def accessors (src : Probe) (selected : List String) (unpack : Nat) : List Entry :=
+-- All slots are determined by the source. An unused helper can still
+-- depend on a method that has no row in the caller's graph.
+def accessors (src : Probe) (unpack : Nat) : List Entry :=
   let head := Form.head src.header.families.length
-  let names := Std.HashSet.ofList selected
-  let n := src.methods.length
-  src.methods.zipIdx.filterMap fun ((name,ty),i) =>
-    if names.contains name then
-      some ((name,methodTy head ty),getter unpack n i)
-    else none
+  src.methods.zipIdx.map fun ((name,ty),i) =>
+    ((name,methodTy head ty),getter unpack src.methods.length i)
+
+-- The expected result must determine the carrier, even after supplying
+-- any number of visible arguments. A use solely in the domain is not
+-- enough. Track the carrier through the ordinary, mixed telescope.
+private def mentions (n : Nat) : Form → Bool
+  | .bound i => i == n
+  | .arr _ _ a b => mentions n a || mentions (n+1) b
+  | .both a b => mentions n a || mentions n b
+  | _ => false
+
+private def rigid (n : Nat) : Form → Bool
+  | .arr _ _ _ b => rigid (n+1) b
+  | t => mentions n t
+
+-- Resolve an ordinary argument before a method with the same spelling.
+-- The two hidden binders stay in the lexical telescope but cannot be
+-- supplied directly as operands. Only prior constrained globals are
+-- available through the unique local dictionary.
+private def resolve (args : List String) (scope : Std.HashMap String (Form × Nat))
+    (first : Nat) (x : String) : Option Raw := do
+  let depth := args.length - 2
+  if let some i := args.idxOf? x then
+    guard (i < depth)
+    return .var i
+  let (ty,i) ← scope[x]?
+  guard (ordinary ty && rigid 0 ty)
+  return .app (.app (.atom (objectKey (first+i))) (.var (depth+1))) (.var depth)
+
+def helperEntry (src : Probe) (unpack : Nat) (p : Helper × Nat) : Option Entry := do
+  let prior := (src.helpers.take p.2).map fun h => (h.name,h.result)
+  let args := p.1.rhs.args
+  let scope := Std.HashMap.ofList ((src.methods ++ prior).zipIdx.map fun ((x,ty),i) => (x,ty,i))
+  let call := resolve args.reverse scope (unpack+1)
+  let (body,depth,[]) ← SourceOverlay.readApplication call (fun _ => false) [] p.1.rhs.body | failure
+  guard (depth + args.length ≤ 256)
+  let ty := methodTy (.head src.header.families.length) p.1.result
+  return ((p.1.name,ty),args.foldr (fun _ t => .lam t) body)
 
 def dictionary (src : Probe) (inst : Instance) : Option (Nat × Entry) := do
   let carrier ← src.header.atoms.idxOf? inst.carrier
@@ -114,25 +148,27 @@ def declarations (src : Probe) (fields : Form) (methods : List Entry)
     (methods.map Prod.fst ++ dicts.map (fun d => d.2.1))
 
 private def assemble (src : Probe) (r : Registry) (d : DataBlock) (fields : Form)
-    (selected : List String) (dicts : List (Nat × Entry)) : Registration :=
+    (helpers : List Entry) (dicts : List (Nat × Entry)) : Registration :=
   let unpack := src.header.objects.length + 2
-  let methods := accessors src selected unpack
-  let next := extend r (declarations src fields methods dicts)
+  let methods := accessors src unpack
+  let next := extend r (declarations src fields (methods ++ helpers) dicts)
   let header : Header :=
     ⟨src.header.atoms,src.header.families ++ [(src.name,[.ty])],next.objects.reverse,
       src.header.name,src.header.target,next.blocks.reverse,next.history⟩
   ⟨header,d,unpack,
     (methods.zipIdx (unpack+1)).map fun (m,i) => (i,m.2),
-    (dicts.zipIdx (unpack+1+methods.length)).map fun (m,i) => (m.1,i,m.2.2)⟩
+    (helpers.zipIdx (unpack+1+methods.length)).map fun (m,i) => (i,m.2),
+    (dicts.zipIdx (unpack+1+methods.length+helpers.length)).map fun (m,i) => (m.1,i,m.2.2)⟩
 
-def lower (src : Probe) (selected : List String) : Option Registration := do
+def lower (src : Probe) : Option Registration := do
   let fields ← bundle Form.both (src.methods.map Prod.snd)
   let d ← makeBlock src fields
   let start ← prefixRegistry src.header
   let r ← start.install d
+  let helpers ← src.helpers.zipIdx.mapM (helperEntry src (src.header.objects.length+2))
   let dicts ← src.instances.mapM (dictionary src)
   guard (!dicts.isEmpty)
-  return assemble src r d fields selected dicts
+  return assemble src r d fields helpers dicts
 
 private theorem makeBlock_ok {src : Probe} {fields : Form} {d : DataBlock}
     (built : makeBlock src fields = some d) :
@@ -163,10 +199,10 @@ private theorem extend_ok (r : Registry) (os : Objects) :
   | cons p os ih =>
     simpa [extend,Registry.declare,List.append_assoc] using ih (r.declare p.1 p.2)
 
--- The graph selects which accessor declarations it uses. It supplies
--- neither the payload layout nor the body of any accessor or instance.
-structure Lowered (src : Probe) (selected : List String) (r : Registration)
-    (fields : Form) (dicts : List (Nat × Entry)) : Prop where
+-- The graph supplies neither the payload layout nor the definitions.
+structure Lowered (src : Probe) (r : Registration)
+    (fields : Form) (helpers : List Entry) (dicts : List (Nat × Entry)) : Prop where
+  functions : src.helpers.zipIdx.mapM (helperEntry src r.unpack) = some helpers
   layout : bundle Form.both (src.methods.map Prod.snd) = some fields
   instances : src.instances.mapM (dictionary src) = some dicts
   name : r.block.name = "@class::elim::" ++ src.name
@@ -181,28 +217,31 @@ structure Lowered (src : Probe) (selected : List String) (r : Registration)
   goal : r.header.name = src.header.name ∧ r.header.target = src.header.target
   entries : r.header.objects =
     src.header.objects ++ r.block.ctors ++ [(r.block.name ++ "_case",r.block.caseType)] ++
-      declarations src fields (accessors src selected r.unpack) dicts
+      declarations src fields (accessors src r.unpack ++ helpers) dicts
   getters : r.methods =
-    ((accessors src selected r.unpack).zipIdx (r.unpack+1)).map fun (m,i) => (i,m.2)
+    ((accessors src r.unpack).zipIdx (r.unpack+1)).map fun (m,i) => (i,m.2)
+  helpersAt : r.helpers =
+    (helpers.zipIdx (r.unpack+1+r.methods.length)).map fun (m,i) => (i,m.2)
   terms : r.instances =
-    (dicts.zipIdx (r.unpack+1+r.methods.length)).map fun (m,i) => (m.1,i,m.2.2)
+    (dicts.zipIdx (r.unpack+1+r.methods.length+r.helpers.length)).map fun (m,i) => (m.1,i,m.2.2)
 
-theorem lowered {src : Probe} {selected : List String} {r : Registration}
-    (ok : lower src selected = some r) :
-    ∃ fields dicts, Lowered src selected r fields dicts := by
+theorem lowered {src : Probe} {r : Registration}
+    (ok : lower src = some r) :
+    ∃ fields helpers dicts, Lowered src r fields helpers dicts := by
   simp only [lower,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
     Option.some.injEq] at ok
-  obtain ⟨fields,layout,d,built,start,prior,reg,installed,dicts,terms,_,_,rfl⟩ := ok
+  obtain ⟨fields,layout,d,built,start,prior,reg,installed,helpers,checked,dicts,terms,_,_,rfl⟩ := ok
   obtain ⟨name,head,ps,ctor,first⟩ := makeBlock_ok built
   have prev : start.objects.reverse = src.header.objects := by
     simp [prefixRegistry,guard,Option.bind_eq_some_iff] at prior
     exact prior.2
   have index : d.first = start.objects.length := by rw [first,←prev,List.length_reverse]
   obtain ⟨objects,mem⟩ := installed_block installed index
-  refine ⟨fields,dicts,layout,terms,name,head,ps,ctor,first,?_,?_,rfl,rfl,⟨rfl,rfl⟩,?_,rfl,?_⟩
+  refine ⟨fields,helpers,dicts,checked,layout,terms,name,head,ps,ctor,first,?_,?_,rfl,rfl,⟨rfl,rfl⟩,?_,rfl,?_,?_⟩
   · simpa only [assemble,(extend_ok _ _).2] using mem
   · exact congrArg (· + 2) first.symm
   · simp only [assemble,(extend_ok _ _).1,objects,prev]
+  · simp only [assemble,List.length_map,List.length_zipIdx]
   · simp only [assemble,List.length_map,List.length_zipIdx]
 
 -- Once the private unpacker exposes the tuple, the projection reduces
@@ -245,20 +284,16 @@ theorem project_bundle {values : List Raw} {payload field t : Raw} {i : Nat}
       have got := right hb member (.trans (.proj exposed) .right)
       rwa [List.length_drop] at got
 
-theorem accessor_iff {src : Probe} {selected : List String} {slot : Nat} {e : Entry} :
-    e ∈ accessors src selected slot ↔
-    ∃ name ty i, src.methods[i]? = some (name,ty) ∧ name ∈ selected ∧
+theorem accessor_iff {src : Probe} {slot : Nat} {e : Entry} :
+    e ∈ accessors src slot ↔
+    ∃ name ty i, src.methods[i]? = some (name,ty) ∧
       e = ((name,methodTy (.head src.header.families.length) ty),getter slot src.methods.length i) := by
   constructor
   · intro hit
-    obtain ⟨⟨⟨name,ty⟩,i⟩,read,entry⟩ := List.mem_filterMap.mp hit
-    refine ⟨name,ty,i,List.mem_zipIdx_iff_getElem?.mp read,?_⟩
-    simp at entry
-    exact ⟨entry.1,entry.2.symm⟩
-  · rintro ⟨name,ty,i,read,mem,rfl⟩
-    apply List.mem_filterMap.mpr
-    refine ⟨((name,ty),i),List.mem_zipIdx_iff_getElem?.mpr read,?_⟩
-    simp [mem]
+    obtain ⟨⟨⟨name,ty⟩,i⟩,read,entry⟩ := List.mem_map.mp hit
+    exact ⟨name,ty,i,List.mem_zipIdx_iff_getElem?.mp read,entry.symm⟩
+  · rintro ⟨name,ty,i,read,rfl⟩
+    exact List.mem_map.mpr ⟨((name,ty),i),List.mem_zipIdx_iff_getElem?.mpr read,rfl⟩
 
 private theorem width {α β : Type} {xs : List α} {ys : List β} {f : α → Option β}
     (ok : xs.mapM f = some ys) : ys.length = xs.length := by

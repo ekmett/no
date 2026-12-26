@@ -32,12 +32,13 @@ private def registry (r : Registration) : Option GraphTable := do
   let d := r.block
   let [(_, .all true (.arr false .one fields _))] := d.ctors | failure
   guard (d.params = [.ty])
-  let methods := Std.HashSet.ofList (r.methods.map Prod.fst)
+  let functions := (r.methods ++ r.helpers).map Prod.fst
+  let constrained := Std.HashSet.ofList functions
   let mut table ← Subject.types r.header
   let mut slots : Std.HashMap String Nat := ∅
   for ((name,f),i) in r.header.objects.zipIdx do
-    let tags ← if methods.contains i then do
-        -- Only the generated dictionary parameter is implicit w.
+    let tags ← if constrained.contains i then do
+        -- The dictionary parameter on methods and helpers is implicit w.
         let .all true (.arr true .many _ _) := f | failure
         pure (["implicit","implicit"] ++ (Subject.visibility f).drop 2)
       else pure (Subject.visibility f)
@@ -46,7 +47,7 @@ private def registry (r : Registration) : Option GraphTable := do
   let elim := d.operatorName .dependent
   table ← Subject.insert table elim (operator r fields)
   let metadata := r.header.metadata.insert elim ["eliminator",toString (d.params.length+1)]
-  let defs := r.unpack :: r.methods.map Prod.fst ++ r.instances.map (·.2.1)
+  let defs := r.unpack :: functions ++ r.instances.map (·.2.1)
   return ⟨table,metadata,slots,.ofList defs,elim,r.unpack⟩
 
 private structure State where
@@ -183,10 +184,29 @@ instance (r rows g fields name op kind unpack ty body) :
   unfold GeneratedAt
   infer_instance
 
-def Generated (r : Registration) (dag : String) (g : Graph) : Prop :=
+-- Match every reached definition site to its original row. The class
+-- signatures use source order even when the graph interleaves methods,
+-- helpers and evidence for different carriers.
+def DefinitionAt (r : Registration) (rows : RawRows) (site : BodySite) :=
+  ∃ name ty, ∃ kind : Nat, r.header.objects[site.slot]? = some (name,ty) ∧
+    rows.source[site.node-1]? = some s!"def {name} {kind} {site.body-1}"
+
+private def inspectSite (r : Registration) (rows : RawRows) (site : BodySite) :
+    Option (PLift (DefinitionAt r rows site)) := do
+  match src : r.header.objects[site.slot]? with
+  | none => failure
+  | some (name,ty) =>
+    let ["def",_,k,_] := (← rows.source[site.node-1]?).splitOn " " | failure
+    let kind ← number k
+    if eq : rows.source[site.node-1]? = some s!"def {name} {kind} {site.body-1}" then
+      return ⟨name,ty,kind,src,eq⟩
+    failure
+
+def Generated (r : Registration) (dag : String) (g : Graph) (sites : List BodySite) : Prop :=
   ∃ rows fields ctor name op kind unpack ty body,
     rawRows r dag = some rows ∧
     (∃ a t, Subject.split dag = some (rows.source.toList,["bind",r.header.name,a,t])) ∧
+    (∀ site ∈ sites, DefinitionAt r rows site) ∧
     r.block.params = [.ty] ∧
     r.block.ctors = [(ctor,ctorTy r.block.head fields)] ∧
     GeneratedAt r rows g fields name op kind unpack ty body
@@ -214,6 +234,7 @@ def readGraph (r : Registration) (dag : String) : Option (Graph × List BodySite
   let rows ← slice p.state ((p.term+1) :: roots)
   let g ← termGraph r.header rows roots (p.term+1)
   let _ ← inspectGenerated r p g
+  guard (p.state.sites.reverse.all fun site => (inspectSite r p.raw site).isSome)
   return (g,p.state.sites.reverse)
 
 private theorem parsed_split {r dag p} (ok : parseRows r dag = some p) :
@@ -227,13 +248,18 @@ private theorem parsed_split {r dag p} (ok : parseRows r dag = some p) :
   exact ⟨a,t,by simpa using splitAt.trans (congrArg some fields)⟩
 
 theorem generated {r dag g sites} (ok : readGraph r dag = some (g,sites)) :
-    Generated r dag g := by
+    Generated r dag g sites := by
   simp only [readGraph,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
-  obtain ⟨p,parsed,_,_,_,_,valid,_,done⟩ := ok
+  obtain ⟨p,parsed,_,_,_,_,valid,_,_,checked,done⟩ := ok
   cases done
   obtain ⟨fields,ctor,name,op,kind,unpack,ty,body,exact⟩ := valid.down
-  exact ⟨p.raw,fields,ctor,name,op,kind,unpack,ty,body,by simp [rawRows,parsed],
-    parsed_split parsed,exact⟩
+  refine ⟨p.raw,fields,ctor,name,op,kind,unpack,ty,body,by simp [rawRows,parsed],
+    parsed_split parsed,?_,exact⟩
+  intro site hit
+  have tested := (List.all_eq_true.mp (by simpa [guard,Option.isSome_iff_ne_none] using checked :
+    p.state.sites.reverse.all (fun e => (inspectSite r p.raw e).isSome) = true)) site hit
+  obtain ⟨out,_⟩ := Option.isSome_iff_exists.mp tested
+  exact out.down
 
 #print axioms generated
 end No.EventText.Classes

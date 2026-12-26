@@ -2131,16 +2131,32 @@ Exchanging the two instance equations preserves the graph. Changing
 `foreground = black` to `foreground = white` invalidates it, even though
 the proof text still checks.
 
-Use one file with data declarations first, one class, instances on
-those parameterless data types and a final `%synth` goal. The proof
-must use at least one instance. Lean checks every instance in the
-source, even those omitted from the graph. For each instance the proof
-uses, the graph must match all its methods.
+Use one file with data declarations first, one class, optional helpers,
+instances on parameterless data types and a final `%synth` goal.
+The proof must reach at least one class method, directly or through
+a helper. Lean checks all helpers and instances, including those omitted
+from the graph. For each instance the proof uses, the graph must match
+all its methods.
 
-A method can return a constructor or pass its argument through, as in
-`step x = x`. The [barrier example](examples/action.no) also uses a library,
-generic helpers, case analysis and an equality goal that calls a helper.
-These fall outside this closed class check.
+For a class `action a` with methods `start : a` and `step : a -o a`, these
+helpers can appear between the class and its instances.
+
+```no
+twice : {0 a : type, w d : action a}. a -o a
+twice a d x = step (step x)
+advance : {0 a : type, w d : action a}. a = a d => twice start
+```
+
+The `w` binder lets both calls to `step` use the same dictionary.
+The linear argument `x` is still used exactly once. With `red : color`
+and an instance for `color`, a proof can use `twice red` or `x => twice x`.
+
+The helper fragment supports one implicit type and its class constraint.
+A helper body can apply a method or an earlier helper to local arguments
+when the callee’s final result type mentions the carrier. For example,
+`step : a -o a` qualifies, but `sink : a -> color -o color` does not.
+Imports, local `let` bindings and the case analysis and equality goal in
+[the barrier example](examples/action.no) fall outside this fragment.
 
 ## Producing certificates
 

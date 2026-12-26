@@ -156,6 +156,67 @@ with tempfile.TemporaryDirectory() as tmp:
 %synth use : color & color
 """, "<hold begin, finish>")
 
+    # The same unrestricted dictionary serves both calls to step.
+    hidden = "{0 a : type, w d : action a}."
+    twice = f"twice : {hidden} a -o a\ntwice a d x = step (step x)\n"
+    advance = f"advance : {hidden} a = a d => twice start\n"
+    helpers = prefix + twice + advance + second + instance
+    direct = helpers + "%synth use : color\n"
+    call = compile_graph(direct, "twice red")
+    assert compile_graph(direct, "twice {color} red") == call
+    compile_graph(helpers + use_step, "x => twice x")
+    compile_graph(helpers + "%synth use : color & (flag -o flag)\n", "<advance, x => twice x>")
+
+    # A local argument can shadow a method without selecting it.
+    shadow = direct.replace("a d x = step (step x)", "a d start = step (step start)")
+    assert compile_graph(shadow, "twice red") == call
+    for spelling in ("{0 a : type}, {w d : action a}.", "{0 a : type} -> {w d : action a} ->"):
+        verify(direct.replace(hidden, spelling), call)
+    once = direct.replace("step (step x)", "step x")
+    changed = compile_graph(once, "twice red")
+    verify(once, call, accept=False)
+    verify(direct, changed, accept=False)
+    for name in ("twice", "step", dictionary):
+        verify(direct, inline_body(call, name), accept=False)
+
+    # This graph calls step directly. The unreferenced helpers still
+    # need valid types, resource usage and evidence in source order.
+    unused = helpers + use_step
+    verify(unused, one)
+    for old, bad in [
+        ("step (step x)", "step start"),
+        ("twice start", "red"),
+        ("step (step x)", "step {a} {d} x"),
+        ("step (step x)", "twice x"),
+        ("w d : action", "1 d : action"),
+        (twice + advance, advance + twice),
+    ]:
+        verify(unused.replace(old, bad), one, accept=False)
+
+    # The caller can name the carrier of start. Its fixed result alone
+    # cannot select a dictionary inside an unused helper.
+    fixed = prefix.replace("start : a", "start : color")
+    tail = second.replace("high", "red") + instance + "%synth use : color\n"
+    explicit = compile_graph(fixed + tail, "start {flag}")
+    bad = f"bad : {hidden} color = a d => start\n"
+    verify(fixed + bad + tail, explicit, accept=False)
+
+    # A concrete operand determines the carrier of sink. In the partial
+    # application sink start, neither method determines the carrier.
+    sink = prefix + "  sink : a -> color -o color\n"
+    body = "  sink x y = y\n"
+    tail = second + body + instance + body + "%synth use : color\n"
+    applied = compile_graph(sink + tail, "sink high red")
+    bad = f"bad : {hidden} color -o color = a d => sink start\n"
+    verify(sink + bad + tail, applied, accept=False)
+
+    # Rust expands the let away. A matching graph alone cannot make
+    # unsupported helper syntax part of the closed reader.
+    source.write_text(direct.replace("step (step x)", "let y = step x in step y"))
+    graph.write_text(call)
+    run(checker, "--verify-proof", graph, source)
+    run(lean, "--verify-closed", source, graph, accept=False)
+
     # A case expression is legal in a Rust-checked instance, outside
     # the closed reader's current grammar for method bodies.
     swap = "step x = case x of\n    red => blue\n    blue => red"

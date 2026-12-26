@@ -1736,8 +1736,8 @@ trusted quotient primitives remain outside this check.
 ### Checking anonymous class evidence
 
 `--verify-closed SOURCE DAG` also accepts a data prefix, one unary
-`%class`, one or more anonymous `%instance` blocks for distinct named
-nullary data types and a final `%synth` goal over the prefix.
+`%class`, optional helpers, anonymous `%instance` blocks for distinct
+named nullary data types and a final `%synth` goal over the prefix.
 [ClassSource](ClassSource.lean) matches each equation by label.
 [ClassLower](ClassLower.lean) registers the nominal family, its
 single constructor and a balanced additive bundle in class order.
@@ -1746,27 +1746,38 @@ and may bind arguments to the left of `=`.
 
 [ClassGraph](ClassGraph.lean) checks the original `NO-LF-1` rows,
 including the type-indexed dependent eliminator and the exact private
-unpacker. The caller cannot use the private eliminator. Only reached
-accessors and instances need definition rows. Each reached instance
-includes its entire bundle, so checking `x => step x` still rejects a
-changed `start` in that dictionary. For an unused instance the checker
-indexes the source body separately, without adding a row to the caller.
+unpacker. The caller cannot use the private eliminator. At least one
+method and instance must be reached. Only reached accessors, helpers
+and instances need definition rows. Each reached instance includes its
+entire bundle, so checking `x => step x` still rejects a changed `start`
+in that dictionary. The checker indexes unused bodies separately,
+without adding a row to the caller.
 [Checked.definition](ClassCertificate.lean) recovers a typed body with
-checked usage in the strict prefix for every registered accessor and
-instance. The [comparison tests](../tests/closed_classes.py) cover unused
-instances and a proof selecting two carriers.
+checked usage in the strict prefix for every registered accessor,
+helper and instance.
 
-[ClassCheck](ClassCheck.lean) requires each method application to supply
-the concrete carrier and its registered evidence slot. `Selected.unique`
-identifies that slot even under different numbers of binders. The
-accessors and instances pass the indexed type and usage checker in
-their strict prefixes. [ClassMeaning](ClassMeaning.lean) derives the
+A generic helper has one erased type parameter and one unrestricted
+dictionary for that parameter. Write an inline lambda or an adjacent
+named equation. Its application tree can use visible arguments, methods
+and earlier helpers. Local arguments take precedence. The final result
+of each implicitly selected function must mention the carrier even
+after consuming all visible arrows. This excludes calls that would
+require inference from the arguments alone.
+
+[ClassCheck](ClassCheck.lean) requires each closed call to supply
+the concrete carrier and its registered evidence slot. `Selects.unique`
+identifies that slot across methods, helpers and binder depths.
+[Certificate.invoke](ClassCertificate.lean) links a call to the original
+helper row and concrete instance body. Inside the helper, `Forwarded`
+requires the same local carrier and dictionary at every class call.
+The [comparison tests](../tests/closed_classes.py) exercise both forms
+of evidence. [ClassMeaning](ClassMeaning.lean) derives the
 unpacker's meaning from the constructor image at that same type index.
 [Closed.sound](ClassCertificate.lean) recovers the source and graph
 certificate, empty residual usage and validity of the checked goal in
 the ordered model for either reader.
 
-The class fragment excludes local dictionary parameters, aliases,
+The class fragment excludes multiple constraints, aliases,
 imports and case expressions in method bodies. It checks elaborated
 evidence without proving inference or general type-indexed elimination.
 The full [action example](../examples/action.no) uses additional LF
