@@ -466,6 +466,7 @@ roots = [
   "NativeFri",
   "CausalFri",
   "LinkedComplete",
+  "FriSize",
   "NativeHeader",
   "ResidualRun",
   "Retry",

@@ -6262,13 +6262,26 @@ and mixing queries and fills in the scalar root afterward. With matching
 text encodings, the stated capacity and digest lengths, successful field
 selection, shift and sampling, `NativeProjection.verify` accepts the proof.
 
+[FriSize.lean](FriSize.lean) counts the bytes emitted by `HonestFri.write`
+for the current unmasked native format. Each distinct parent accounts
+for at most two children including the absent siblings. With 512 draws,
+each level therefore adds at most 1,024 blocks or the level width,
+whichever is smaller. At extension size 2^17 the scalar batches cost
+at most 37,884 blocks, the five-column batch 12,288 and the prefix 21.
+That totals 1,606,176 bytes. A parsed `NO-NAT-1` plan has at most 16,384
+gates, so either layout fits in 15 folds and 1,311,232 bytes. Both
+bounds fit the 2 MiB limit in the [Rust](../proof/src/opening.rs) and
+[Lean](../proof/lean/CheckProjection.lean) drivers.
+
 [NativeHeader.lean](NativeHeader.lean) constructs the missing text
 and shift. The canonical statement uses decimal counts, lowercase
 hexadecimal roots and literal colons. Both statement formats roundtrip
 through the native parser. The shift search examines more distinct
 field elements than the degree of its exclusion polynomial, so one
-candidate succeeds. `complete` supplies the shift and statement to the
-linked verifier and retains the field and challenge sampling conditions.
+candidate succeeds. `complete` supplies the shift and statement, derives
+the trace capacity from plan parsing and proves that the accepted proof
+fits the file limit. Field selection and challenge sampling remain
+explicit conditions.
 
 The default [residual trace](../PROOFS.md#standalone-fri-openings)
 applies this argument on the rows left after removing the first-use
@@ -7349,6 +7362,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeFri.sources, domain and observed](NativeFri.lean) | Derive the FRI transcript and query indices from the statement, integer root and proof, then authenticate the opened maps. | [FRI verifier](../proof/src/field/fri.rs) |
 | [No.CausalFri.prepare, replay and complete](CausalFri.lean) | One honest strategy commits each layer before drawing its challenge. Successful native sampling yields accepted proof bytes. | [Transcript order](../proof/src/field/fri.rs) |
 | [No.LinkedComplete.trace and complete](LinkedComplete.lean) | A satisfying integer record supplies a valid polynomial trace and all five matching claims. The linked verifier accepts its honest proof under the sampling and format premises. | [Linked verification](NativeProjection.lean) |
+| [No.FriSize.write_limit and layout](FriSize.lean) | All honest unmasked native proofs with 512 draws fit the byte cap. The plan decoder also bounds both padded trace layouts. | [Proof file limit](../proof/lean/CheckProjection.lean) |
 | [No.NativeHeader.parse_render, shift_exists and complete](NativeHeader.lean) | The linked completeness proof constructs a parseable statement and obtains a valid shift from the native search. | [Statement parser](NativeFri.lean) |
 | [No.ResidualRun.fixed, prepared, table, compiled and triangle](ResidualRun.lean) | One-run bound on the public residual gate list, including comparison compilation and the triangle judgment. | [Residual verifier](../SOUNDNESS.md#one-residual-layout-oracle-interaction) |
 | [No.Retry.coverage, counts, sound and residual](Retry.lean) | Adaptive search can reuse the same typed answers and choose a complete transcript after all replies. Each fresh address consumes its own stage budget. | [Retry assumptions](../SOUNDNESS.md#adaptive-retries-across-commitments) |

@@ -1,4 +1,4 @@
-import LinkedComplete
+import FriSize
 import DecimalText
 /- Render the two native FRI statement forms, prove literal colon
    splitting and field decoding, and discharge the finite shift search. -/
@@ -199,20 +199,16 @@ private theorem digest_size (width : ∀ msg, (hash.b3 msg 32).length = 32) (msg
   rw [if_pos (width msg)]
   exact width msg
 
-private theorem root_size {A : Type} (width : ∀ msg, (hash.b3 msg 32).length = 32)
-    (M : Modulus) (n k : Nat) (emit : A → Bytes) (row : Nat → A) (i h : Nat) :
-    (Merkle.root (digests hash M n k emit) (Merkle.Batch.segment row i h)).length = 32 := by
-  induction h generalizing i with
-  | zero =>
-    rw [Merkle.Batch.segment,Merkle.root,digests]
+private theorem sized {A : Type} (width : ∀ msg, (hash.b3 msg 32).length = 32)
+    (M : Modulus) (n k : Nat) (emit : A → Bytes) :
+    HonestFri.Sized (digests hash M n k emit) := by
+  constructor
+  · intro i x
+    simp only [digests]
     exact digest_size width _
-  | succ h ih =>
-    rw [Merkle.Batch.segment,Merkle.root]
-    have node (l r : Bytes) (a : l.length = 32) (b : r.length = 32) :
-        ((digests hash M n k emit).node l r).length = 32 := by
-      simp only [digests,a,b,and_self,if_true]
-      exact digest_size width _
-    exact node _ _ (ih _) (ih _)
+  · intro l r a b
+    simp only [digests,a,b,and_self,if_true]
+    exact digest_size width _
 
 theorem header_text (r : WireOpening.Bounded p) (z : Field s) (a : Field s → Air.Row (Field s))
     (v : Field s → Field s) (fits : used m p ≤ size (used m p)) (cap : size (used m p) ≤ 2^15)
@@ -241,7 +237,7 @@ theorem header_text (r : WireOpening.Bounded p) (z : Field s) (a : Field s → A
       exact ⟨fits,rfl⟩
   · let h := LinkedComplete.hashes hash s m r
     let raw := HonestFri.root h.trace (HonestFri.atIndex (generator s k) z a) (rounds k+1)
-    have len : raw.length = 32 := root_size width _ _ _ _ _ 0 _
+    have len : raw.length = 32 := FriSize.node_width (sized width _ _ _ _) _ 0 _
     change (h.wrap raw).length = 32
     unfold h LinkedComplete.hashes CausalFri.hashes commitments
     dsimp only
@@ -249,7 +245,7 @@ theorem header_text (r : WireOpening.Bounded p) (z : Field s) (a : Field s → A
     · exact len
     · rw [if_pos len]
       exact digest_size width _
-  · exact root_size width _ _ _ _ _ 0 _
+  · exact FriSize.node_width (sized width _ _ _ _) _ 0 _
 
 -- Specialize LinkedComplete.complete to the actual shift search and
 -- canonical statement text. Sampling and its finite budgets remain
@@ -260,7 +256,6 @@ theorem complete {r : WireOpening.Bounded p} {fuel : Nat} {source opening : Stri
     (digestEq : r.planHash = NativeProjection.digest hash source)
     (activePlan : (ForwardSweep.active .expanded p).isEmpty = false)
     (ok : Record.check p r.inputs = true)
-    (fits : used m p ≤ size (used m p)) (cap : size (used m p) ≤ 2^15)
     (width : ∀ msg, (hash.b3 msg 32).length = 32)
     (selected : select hash (pin hash r) = some s) :
     let k := used m p
@@ -287,7 +282,10 @@ theorem complete {r : WireOpening.Bounded p} {fuel : Nat} {source opening : Stri
                     some draws ∧
                 let ids := CheckedPaths.picked (rounds k) draws
                 let proof := HonestFri.write (CausalFri.emit s.field) h ids g z u a t
+                proof.length ≤ 1311232 ∧ proof.length ≤ 2*1024*1024 ∧
                 verify hash fuel source opening r.nonce (pin hash r) m text proof = true := by
+  obtain ⟨fits,small,depth⟩ := FriSize.layout parsed m
+  have cap : size (used m p) ≤ 2^15 := by omega
   obtain ⟨a,trace,works⟩ := LinkedComplete.complete (fuel := fuel)
     parsed spelling digestEq activePlan ok fits cap width selected
   have lo : 2 ≤ size (used m p) := Nat.le_max_left _ _
@@ -296,7 +294,21 @@ theorem complete {r : WireOpening.Bounded p} {fuel : Nat} {source opening : Stri
   intro before u weights out mixOk
   obtain ⟨v,blend,plan,yes⟩ := works z shift u weights out mixOk
   have text := header_text r z a v fits cap width
-  exact ⟨v,blend,plan,text,fun t final => yes _ t final text⟩
+  refine ⟨v,blend,plan,text,?_⟩
+  intro t final ran stream
+  obtain ⟨draws,len,decoded,accepted⟩ := yes _ t final text ran stream
+  have limit : (HonestFri.betas t).length ≤ 15 := by
+    rw [(CausalFri.replay ran).1]
+    exact depth
+  let ids := CheckedPaths.picked (rounds (used m p)) draws
+  let h := LinkedComplete.hashes hash s m r
+  have scalars (j) : HonestFri.Sized (h.scalar j) := sized width _ _ _ _
+  have table : HonestFri.Sized h.trace := sized width _ _ _ _
+  have cells (x : Field s) : (CausalFri.emit s.field x).length = 32 := little_length _ _
+  have count : ids.length = 512 := by simp [ids,CheckedPaths.picked,len]
+  have total := Nat.le_trans (FriSize.write_size scalars table cells count
+    (generator s (used m p)) z u a t) (FriSize.file_ceiling limit)
+  exact ⟨draws,len,decoded,total,Nat.le_trans total (by decide),accepted⟩
 
 #print axioms parse_render
 #print axioms shift_exists
