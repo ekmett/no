@@ -313,7 +313,14 @@ Unopened transport premises remain opaque assumptions. A direct Core
 result still needs term-dependent codomains and their substitution law.
 Extend LF transport to richer terms and to heads supplied by a variable,
 where declaration order need not decrease.
-Other source declarations still need their own interpretation.
+For an indexed [definition opening](formal/DefinitionPrefix.lean),
+the annotated body now checks in the declaration prefix strictly
+before its own slot, with unchanged resource flow.
+[Closed replay](formal/DefinitionMeaning.lean) uses that fact to
+rule out the expansion of `void` with one final definition over
+generated data declarations. Other opaque objects still need an
+interpretation. The semantic rule admits successive prefix checks.
+The source link currently authenticates one final definition.
 
 The [quotient representative law](formal/Quotient.lean) now starts from
 a definition in a [source-authenticated graph](formal/EliminatorGraph.lean).

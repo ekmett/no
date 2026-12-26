@@ -1,3 +1,4 @@
+import DefinitionMeaning
 import CaseChain
 import MethodContinuation
 
@@ -266,6 +267,31 @@ private def declaredTerms {real raw source dag bodySource bodyDag : String}
     (text : String) : Reader (No.Explicit.Raw × No.Explicit.Raw) := do
   let (g,k) ← liftM (EventText.readDefinition d.caller.header d.name d.slot text)
   return (← liftM (g.expand 256 g.root),← liftM (g.expand 256 k))
+
+-- Check every opaque body first, including the circular one. Only the
+-- matching body can discharge the declaration, and only a prefix free
+-- of other object assumptions permits the closed conclusion.
+private def closedDefinition (src dag rows : String) (closed : Bool) : Reader Unit := do
+  let real ← takeBlock
+  let raw ← graph
+  let bodySource ← takeBlock
+  let tape ← liftM (EventProof.planText dag src)
+  let record ← liftM (EventProof.valuesText rows dag src)
+  guard (EventProof.linkText dag src tape record)
+  for matchesBody in [true,false,false] do
+    let body ← graph
+    let steps ← graph
+    let bodyTape ← liftM (EventProof.planText body bodySource)
+    let values ← liftM (EventProof.valuesText steps body bodySource)
+    guard (EventProof.linkText body bodySource bodyTape values)
+    let read := EventText.Delta.declaration real raw src dag bodySource body
+    guard (read.isSome == matchesBody)
+    if let some d := read then
+      guard (IndexPositive.dataBefore d.caller.header d.slot == closed)
+      guard (decide (d.caller.state.goal = .allTy (.tvar 0)) == !closed)
+    let result := EventText.Delta.checkClosed real raw src dag bodySource body
+      tape record bodyTape values
+    guard (result.isSome == (matchesBody && closed))
 
 -- The same expanded result can hide two different definitions.
 private def changedDeclaration {real raw source dag bodySource bodyDag : String}
@@ -650,6 +676,10 @@ private def comparison : Reader Nat := do
       let changed ← reject h observe
       more changed
   match kind with
+  | "defined" | "postulate" =>
+    let closed := kind == "defined"
+    guard (n = if closed then 2 else 3)
+    closedDefinition src dag rows closed
   | "weak" => checkWeak n h src dag rows
   | "chain" => checkChain n src dag rows
   | "delta" | "retained" | "handler" | "handler-retained" =>

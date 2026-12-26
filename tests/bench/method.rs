@@ -1466,6 +1466,54 @@ fn object_handlers(input: &mut Batch) -> Result<(), String> {
     Ok(())
 }
 
+// All three bodies replay in the opaque context. The source binds one
+// of them. An extra postulate lets a caller reach the empty type, and
+// must exclude that otherwise valid linked example from closed mode.
+fn closed_definition(input: &mut Batch) -> Result<(), String> {
+    let modules = Modules::default();
+    let ty = "(0 i : nat) -> packet i -o packet i";
+    let empty = "(0 a : type) -> a";
+    let postulate = format!("explode : packet 0 -o ({empty})\n");
+    for (tag, rejected, extra, target, call) in [
+        ("defined", 2, "", "packet 0", "use = make 0 seed"),
+        (
+            "postulate",
+            3,
+            postulate.as_str(),
+            empty,
+            "use = explode (make 0 seed)",
+        ),
+    ] {
+        let prefix = format!(
+            "%data packet : nat -> type where
+              seed : packet 0
+              send : (0 i : nat) -> packet i -o packet i\n\
+            {extra}make : {ty}"
+        );
+        let goal = format!("%synth use : {target}");
+        let shadow = format!("{prefix}\n{goal}");
+        let mut caller = modules.statement(&shadow, BUDGET)?;
+        let dag = caller.compile_proof(call)?;
+        let rows = events::run(&modules, &shadow, &dag, None, BUDGET)?;
+        input.push(tag, rejected, &shadow, &dag, &rows);
+
+        let real = format!("{prefix} = i x => send i x\n{goal}");
+        let mut claim = modules.statement(&real, BUDGET)?;
+        let raw = claim.compile_proof(call)?;
+        assert_eq!(claim.replay(&raw)?, 1);
+        let source = format!("{prefix}\n%synth certify : {ty}");
+        write!(input.data, "{real}\n\n{raw}\n{source}\n\n").unwrap();
+        let mut body = modules.statement(&source, BUDGET)?;
+        for rhs in ["i x => send i x", "i x => x", "make"] {
+            let graph = body.compile_proof(&format!("certify = {rhs}"))?;
+            assert_eq!(body.replay(&graph)?, 1);
+            let rows = events::run(&modules, &source, &graph, None, BUDGET)?;
+            write!(input.data, "{graph}\n{rows}\n").unwrap();
+        }
+    }
+    Ok(())
+}
+
 // A transparent declaration is real LF input. Check that graph in
 // Rust, and separately link the opaque caller and its closed definition.
 fn definition_cases(input: &mut Batch) -> Result<(), String> {
@@ -3289,6 +3337,7 @@ fn case_steps() -> Result<(), String> {
     handlers(&mut input)?;
     resume_cases(&mut input)?;
     definition_cases(&mut input)?;
+    closed_definition(&mut input)?;
     named_cases(&mut input)?;
     named_definition(&mut input)?;
     direct_definition(&mut input)?;

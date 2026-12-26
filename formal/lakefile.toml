@@ -233,6 +233,8 @@ roots = [
   "DefinitionSource",
   "DefinitionAction",
   "DefinitionCase",
+  "DefinitionPrefix",
+  "DefinitionMeaning",
   "DefinitionHandler",
   "WeakHead",
   "WeakCase",

@@ -1635,6 +1635,29 @@ requires a unique `def` node with an earlier body address. Both its body and
 the root of the real graph must expand to the linked terms.
 The body must be closed and refer only to earlier declarations.
 
+The opaque body signature still contains `make`. By itself it would
+accept `make` as evidence for its own type.
+[DefinitionPrefix.lean](DefinitionPrefix.lean) proves that the linked
+body passes `Index.verify` with the signature cut off **before** that
+slot. It uses the actual global references in the raw term and the
+roles of the enclosing binders. The annotated proof and usage flow
+stay unchanged, including inside erased arguments and conversions.
+
+[DefinitionMeaning.lean](DefinitionMeaning.lean) interprets any
+sequence of such prefix checks in declaration order. Generated data
+entries and the supported projections have their existing least-model
+interpretation. Every other earlier object needs either evidence
+verified in its own prefix or an explicit interpretation.
+`Delta.checkClosed` handles one final source definition and requires
+every earlier object to be generated. It checks both graph openings
+and returns the normalized caller goal. `Delta.checked` supplies its
+meaning and rules out unseeded targets. `Delta.reject_void` excludes
+`(0 a : type) -> a`, the expansion of `void`. The
+[Rust comparison](../tests/bench/method.rs) adds a postulate that
+allows that very goal in the ordinary caller. The closed check
+rejects the extra assumption. This result covers indexed event
+readback, with no quotient primitives or arbitrary imports.
+
 [DefinitionAction.lean](DefinitionAction.lean) moves this proof under
 the caller's mixed binders with an empty linear footprint. The same
 [argument checks](MixedMethod.lean) apply whether a lambda came from
@@ -9229,6 +9252,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.EventText.MixedReduct.CheckedView.shape_ok and object_role](ObjectField.lean) | A known object shape excludes natural results. [Checked arguments](ShapeArgument.lean) determine dependent result shapes at the original applications. | [Field and projection probes](../tests/bench/method.rs) |
 | [No.EventText.observed_selection and observed_beta](MethodSelection.lean) | The original link checks the selected handler with unchanged operands and resource run. Core handles a visible lambda for each field. Indexed beta consumes recognized natural, object and [erased type and motive fields](ParameterMethod.lean) and retains later arguments and caller frames. | [Handler traces](../tests/bench/method.rs) |
 | [No.EventText.observed_resume](CaseResume.lean) | One application exposed by an indexed handler reaches the waiting constructor under the same caller frames, goal and resource run. | [Nested cases](../tests/bench/method.rs) |
+| [No.EventText.MixedReduct.Readback.verify_before](DefinitionPrefix.lean) and [No.EventText.Delta.checked, reject_void](DefinitionMeaning.lean) | Earlier references preserve the same indexed proof and flow in the shorter signature. A linked final definition over generated data cannot establish the empty type. | [Opaque and closed callers](CaseMethodCases.lean) |
 | [No.EventText.observed_definition](DefinitionCase.lean) | Two linked openings agree with the actual declaration and caller graph. Unfolding and applying the checked body reaches a registered constructor with unchanged resource use. | [Definition and alias comparisons](../tests/bench/method.rs) |
 | [No.EventText.observed_handler](DefinitionHandler.lean) | Dispatch, projection and unfolding in one registry take the original caller to the waiting constructor, preserving goal, usage and the definition at every retained occurrence. | [Defined handler comparisons](../tests/bench/method.rs) |
 | [No.EventText.observed_chain](CaseChain.lean) | A later dispatch resumes at the exact computed caller with the same checked definition, goal and usage. | [Repeated calls](../tests/bench/method.rs) |

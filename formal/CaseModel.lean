@@ -401,13 +401,13 @@ theorem Realizes.empty (ok : Realizes W ds) (mem : d ∈ ds)
 private def covers (d : DataBlock) (j : Nat) : Bool :=
   decide (d.first ≤ j ∧ j ≤ d.caseSlot)
 
-def dataOnly (h : Header) : Bool :=
-  (List.range h.objects.length).all fun j => h.data.any fun d => covers d j
+def dataBefore (h : Header) (stop : Nat) : Bool :=
+  (List.range stop).all fun j => h.data.any fun d => covers d j
 
-theorem covered (all : dataOnly h) (v R ρ δ μ) : Remaining h s v R ρ δ μ := by
-  intro j a bound _ external
-  exfalso
-  apply external
+def dataOnly (h : Header) : Bool := dataBefore h h.objects.length
+
+theorem generated_before {j stop : Nat} (all : dataBefore h stop) (bound : j < stop) :
+    Generated h j := by
   obtain ⟨d,mem,region⟩ := List.any_eq_true.mp (List.all_eq_true.mp all j (List.mem_range.mpr bound))
   have region := of_decide_eq_true region
   refine ⟨d,mem,?_⟩
@@ -419,8 +419,18 @@ theorem covered (all : dataOnly h) (v R ρ δ μ) : Remaining h s v R ρ δ μ :
       ⟨_,_,List.getElem?_eq_getElem lt⟩
     exact .inr ⟨j-d.first,name,f,hit,by omega⟩
 
+theorem covered (all : dataOnly h) (v R ρ δ μ) : Remaining h s v R ρ δ μ :=
+  fun _ _ bound _ external => (external (generated_before all bound)).elim
+
 def blocked (h : Header) (t : Ty) :=
   h.data.any fun d => atKey d.family.id t && unseeded d
+
+theorem no_blocked {t : Ty} (empty : blocked h t) : ¬ Meaning h v R ρ t δ μ := by
+  intro truth
+  obtain ⟨d,mem,cond⟩ := List.any_eq_true.mp empty
+  obtain ⟨head,unfounded⟩ := Bool.and_eq_true_iff.mp cond
+  obtain ⟨_,atHead⟩ := atKey_at head
+  exact (realizes h.history _).empty mem unfounded _ ((atHead.meaning ..).mp truth)
 
 theorem data_witness {dag rows inputs} (decoded : IndexEvents.statement h dag = some s)
     (all : dataOnly h) (accepted : IndexEvents.witness s rows = some inputs)
@@ -435,11 +445,7 @@ theorem impossible {dag} (decoded : IndexEvents.statement h dag = some s)
   | some inputs =>
     have valid := data_witness decoded all accepted (fun _ => False) (fun _ _ => True)
       (fun _ => 0) (fun _ => False) noMotives
-    obtain ⟨d,mem,cond⟩ := List.any_eq_true.mp empty
-    obtain ⟨head,blocked⟩ := Bool.and_eq_true_iff.mp cond
-    obtain ⟨_,atHead⟩ := atKey_at head
-    have member := (atHead.meaning ..).mp valid
-    exact ((realizes h.history _).empty mem blocked _ member).elim
+    exact (no_blocked empty valid).elim
 
 theorem rejects_void {dag} (decoded : IndexEvents.statement h dag = some s)
     (all : dataOnly h) (goal : s.goal = .allTy (.tvar 0)) (rows : String) :
