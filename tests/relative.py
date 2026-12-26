@@ -466,11 +466,38 @@ high : tag
             term.write_text("use = x => finish seed\n")
             run(check, "--compile-proof", term, source, reject=True)
 
-    # Keep the graph-only plan when the existing compiler accepts it.
+    # The same seven local functions fit in a balanced tree even if
+    # the chain lies beyond the public chart's height.
+    tree = ("a : type\nb : type\nseed : a\nback : b -o a\nfinish : b -o void\n"
+            "%synth use : " + "(a -o a -o b) -o " * 7 + "void\n")
+    outer = "f g h i j k m => finish "
+    bounded_call(tree, outer + "(f (back (g (back (i seed seed)) (back (j seed seed)))) "
+                 "(back (h (back (k seed seed)) (back (m seed seed)))))")
+    chain = "m seed seed"
+    for name in "kjihgf":
+        chain = f"{name} (back ({chain})) seed"
+    bounded_call(tree, outer + f"({chain})", height=15)
+
+    # The same public plan checks the supplied order and a caller
+    # selected from source. Each record must recover its exact graph.
     legacy = "a : type\nb : type\njoin : a -o a -o b\n%synth use : a -o a -o b\n"
-    compile_graph(legacy, "x y => join y x")
-    assert run(lean, "--spine-values", dag, source).startswith("$values ")
-    assert "requires a supplied LF graph" in run(lean, "--spine-values", source, reject=True)
+    source.write_text(legacy)
+    plan.write_text(run(lean, "--spine-plan", source))
+    callers = {}
+    for order in ("y x", "x y"):
+        graph = compile_graph(legacy, "x y => join " + order)
+        values = run(lean, "--spine-values", dag, source)
+        assert values.startswith("$values ")
+        term.write_text(values)
+        run(lean, "--link-spine", source, plan, term, dag)
+        term.write_text(run(lean, "--spine-proof", term, source))
+        assert run(check, "--compile-proof", term, source) == graph
+        callers[values] = graph
+    assert len(callers) == 2
+    solved = run(lean, "--spine-values", source)
+    term.write_text(run(lean, "--spine-proof", source))
+    assert run(check, "--compile-proof", term, source) == callers[solved]
+    assert run(lean, "--spine-plan", source) == plan.read_text()
 
     # Invalid declarations and exhausted formation checks cannot certify absence.
     # Repeated applications stay inside the source size limit, while

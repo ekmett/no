@@ -30,8 +30,9 @@ theorem refuted_iff :
     unfold solve
     split
     · split <;> simp_all [Option.any_eq_true]
-    · simp_all
-    all_goals simp only [Except.mapError]; split <;> simp_all
+    · split
+      · simp_all
+      · simp only [Except.mapError]; split <;> simp_all
   simp only [iff,pending_iff]
   grind
 
@@ -61,21 +62,19 @@ theorem solve_eq :
     unfold LFRelativeSearch.solve
     split <;> split <;> simp_all [Except.mapError,Failure.erase]
   · rename_i a hit
-    have old : LFRelativeSearch.lookup path source = .error .legacy := by
-      rw [LFRelativeSearch.lookup,select,hit]
-      rfl
-    unfold LFRelativeSearch.solve
-    split <;> simp_all [Except.mapError,Failure.erase]
-  · rename_i t hit
-    have ok : select path source = some (LFRelativeSearch.Target.relative t).selection := by
-      rw [select,hit]; rfl
-    rw [← LFRelativeSearch.solve_at ok]
-    cases LFRelativeSearch.solve path source <;> rfl
-  · rename_i t hit
-    have ok : select path source = some (LFRelativeSearch.Target.ground t).selection := by
-      rw [select,hit]; rfl
-    rw [← LFRelativeSearch.solve_at ok]
-    cases LFRelativeSearch.solve path source <;> rfl
+    split
+    · rename_i off
+      have old : LFRelativeSearch.lookup path source = .error .legacy := by
+        simp [LFRelativeSearch.lookup,select,hit,Except.toOption,off]
+      unfold LFRelativeSearch.solve
+      split <;> simp_all [Except.mapError,Failure.erase]
+    · rename_i t found
+      have ok : select path source = some t.selection := by
+        rw [select,hit,← LFRelativeSearch.available_iff.mp found]
+        rfl
+      dsimp only
+      rw [← LFRelativeSearch.solve_at ok]
+      cases LFRelativeSearch.solve path source <;> rfl
 
 theorem values_eq :
     (values path source).mapError (Failure.erase .unsupported) =
@@ -110,7 +109,8 @@ theorem ground {t : LFRelative.Ground.Target source path} (closed : t.closed)
       values path source = .ok s.text ∧
       proof path source = (LFRelativeProof.fromRecord path source s.text).mapError .original := by
   obtain ⟨words,hit⟩ := t.solved_some closed
-  let s : LFRelativeSearch.Solution path source := ⟨.ground t,selected,words,hit⟩
+  let s : LFRelativeSearch.Solution path source := ⟨.ground t,selected,words,by
+    rw [LFRelativeSearch.Target.solve,hit]; rfl⟩
   exact ⟨s,rfl,answers s⟩
 
 -- Neither source-only command turns an assignment failure into an LF
@@ -127,25 +127,37 @@ theorem search_verdict (reason : LFRelativeSearch.Failure) (recognized : reason 
     cases showResult : s.t.display s.words <;>
       simp [LFRelativeProof.showWords,showResult,Except.mapError,Except.map]
 
--- Conditional on completion, the selected assignment problem exactly
--- determines whether the values command succeeds. Display is separate.
+-- Only exact search can decide feasibility. In particular, missing
+-- the legacy projection says nothing about other assignments.
 theorem decided {t : LFRelativeSearch.Target source path}
     (selected : select path source = some t.selection)
-    (done : t.solve ≠ .error .exhausted) :
+    (done : t.solve ≠ .error (.search .exhausted))
+    (eligible : t.solve ≠ .error .legacy) (projected : t.solve ≠ .error .proposal) :
     (∃ text, values path source = .ok text) ↔ ∃ ws, Record.check t.tape ws = true := by
   cases hit : t.solve with
   | ok words =>
     let s : LFRelativeSearch.Solution path source := ⟨t,selected,words,hit⟩
     exact iff_of_true ⟨_,(answers s).1⟩ ⟨_,s.checked⟩
   | error reason =>
-    cases reason with
-    | exhausted => exact (done hit).elim
-    | absent =>
-      have supported : t.failure .absent ≠ .unsupported := by cases t <;> simp [LFRelativeSearch.Target.failure]
-      have nonlegacy : t.failure .absent ≠ .legacy := by cases t <;> simp [LFRelativeSearch.Target.failure]
-      have failed := (search_verdict (path:=path) (source:=source) _ supported).1.mpr
-        ((LFRelativeSearch.failure_iff nonlegacy supported).mpr ⟨t,selected,_,hit,rfl⟩)
-      exact iff_of_false (by simp [failed]) (t.absent hit).1
+    have no : ¬ ∃ text, values path source = .ok text := by
+      have miss : LFRelativeSearch.solve path source = .error reason := by
+        rw [LFRelativeSearch.solve_at selected]
+        unfold LFRelativeSearch.answer
+        split <;> simp_all
+      rintro ⟨text,sent⟩
+      have h := values_eq (path:=path) (source:=source)
+      rw [sent,miss] at h
+      cases h
+    apply iff_of_false no
+    rcases LFRelativeSearch.Target.refusal hit with
+      ⟨u,rfl,why,fail,rfl⟩ | ⟨u,rfl,⟨fail,rfl⟩|⟨_,rfl⟩⟩ | rfl | rfl
+    · cases why with
+      | absent => exact u.absent fail
+      | exhausted => contradiction
+    · exact u.absent fail
+    · contradiction
+    · contradiction
+    · contradiction
 
 #print axioms search_verdict
 #print axioms decided

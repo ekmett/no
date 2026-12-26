@@ -13,12 +13,14 @@ no, check, lean, gold, projection = (Path(arg).resolve() for arg in sys.argv[1:]
 examples = Path(__file__).resolve().parents[1] / "examples"
 
 
-def run(tool, *args, reject=False):
+def run(tool, *args, reject=False, reason=None):
     p = subprocess.run([tool, *args], cwd=root, env={"PATH": ""}, stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=120, umask=0 if args[0] == "--prove-gold-spine" else -1)
     assert p.returncode == (1 if reject else 0), (args, p.stdout[:120], p.stderr[:300])
     if reject:
         assert p.stderr and not p.stdout, args
+    if reason is not None:
+        assert reason in p.stderr, (args, p.stderr[:300])
     return p.stdout
 
 
@@ -731,6 +733,60 @@ finish : bundle -o void
     verify(source, "padded")
 
 
+def legacy_choice(directory):
+    # The first operand consumes the local input. Either global can
+    # fill the reusable position. Both graphs keep the original plan.
+    source = directory / "post.no"
+    source.write_text("a : type\nb : type\nc : type\nx : b\ny : b\n"
+                      "use : a -o b -> c\n%synth post : a -o c\n")
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    options = {opening(source, "v => use v " + name) for name in ("x", "y")}
+    assert len(options) == 2 and run(lean, "--spine-values", source) in options
+    record.unlink()
+    plan.unlink()
+    dag.write_bytes(dag.read_bytes()[:-1])
+    issue(source, "plain", reject=True)
+    dag.unlink()
+    assert not list(root.iterdir())
+    status = run(projection, "--prove-gold-spine", "plain", source, proof)
+    assert b"$values" not in status and b"NO-LF-1" not in status
+    plan.write_bytes(public)
+    verify(source, "plain")
+    refuse("plain", "other.no", source.read_bytes() + b"# different source\n")
+
+    # The old rank can encode this choice even when the auxiliary
+    # search cannot fit an alternative per seed at every position.
+    proof.unlink()
+    source.write_text("a : type\nb : type\n" +
+                      "".join(f"seed{i} : a\n" for i in range(128)) +
+                      "fill : " + "a -o " * 24 + "b\n%synth post : b\n")
+    public = run(lean, "--spine-plan", source)
+    run(projection, "--prove-gold-spine", "plain", source, proof,
+        reject=True, reason=b"Supply an LF graph")
+    assert not proof.exists()
+    run(lean, "--spine-proof", source, reject=True, reason=b"Supply a checked record")
+    plan.write_bytes(public)
+    opening(source, "fill " + " ".join(f"seed{i}" for i in range(24)))
+    term.write_bytes(run(lean, "--spine-proof", record, source))
+    assert run(check, "--compile-proof", term, source) == dag.read_bytes()
+    for path in (term, record, plan):
+        path.unlink()
+    issue(source, "plain")
+    dag.unlink()
+    plan.write_bytes(public)
+    verify(source, "plain")
+
+    # A proposal with a local head still opens the original exchange
+    # plan. Verify the proof with both independent readers.
+    proof.unlink()
+    source = examples / "exchange.no"
+    public = run(lean, "--spine-plan", source)
+    run(projection, "--prove-gold-spine", "padded", source, proof)
+    plan.write_bytes(public)
+    verify(source, "padded")
+
+
 def wide_choice(directory):
     # Eight choices at each of 85 positions give 2^255 drawings,
     # plus one blank. The rank and its complement need padded lowering.
@@ -860,6 +916,12 @@ with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as t
     plan, term, dag, record, proof = (
         root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
     ground_choice(Path(public))
+
+with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    legacy_choice(Path(public))
 
 with tempfile.TemporaryDirectory() as public, tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

@@ -176,14 +176,14 @@ def horizon (p : Spec) (rs : List Rule) (level : Heights) (frameSize : Nat) : Op
 -- Two alternatives share both child sites. At height two the linear
 -- leaf occurs at three sites, so the last read needs a scratch slot.
 #guard Id.run do
-  let p : Spec := ⟨[],[0],0,20⟩
+  let p : Spec := ⟨[],[⟨[],0⟩],0,20⟩
   let args : List (Kernel.Grade × Nat) := [(.one,0),(.one,0)]
   let rs : List Rule := [⟨20,[],0⟩,⟨3,args,0⟩,⟨4,args,0⟩]
   let level := fun _ => 1
   return horizon p rs level (4096-25) == some 2 &&
     horizon p rs level (4096-24) == some 1 &&
     horizon p rs level (4096-9) == none &&
-    horizon {p with locals := List.replicate 254 0} rs level 0 == some 1
+    horizon {p with locals := List.replicate 254 ⟨[],0⟩} rs level 0 == some 1
 
 #print axioms horizon
 end No.LFRelative.Ground.Open

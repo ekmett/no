@@ -137,7 +137,7 @@ def encode(body, query="use"):
     return graph, values
 
 
-def readback(values=None, *, relative=False):
+def readback(values=None, *, relative=False, expected_graph=None):
     # Compile exactly what Lean printed, including the goal name.
     # Verify the resulting graph and recover the complete assignment.
     if values is None:
@@ -155,6 +155,8 @@ def readback(values=None, *, relative=False):
         term.write_text(text)
         rebuilt.write_text(run(check, "--compile-proof", term, source))
         term.unlink()
+        if expected_graph is not None:
+            assert rebuilt.read_text() == expected_graph
         run(check, "--verify-proof", rebuilt, source)
         run(lean, "--verify-relative" if relative else "--verify-closed", source, rebuilt)
         assert run(lean, "--spine-values", rebuilt, source) == values
@@ -3079,14 +3081,148 @@ finish : bundle -o void
     term.write_text("use = x y => finish (put {show x} (show y) x y)")
     run(check, "--compile-proof", term, source, reject=True)
 
-    # On an overlap the original routing plan still carries its
-    # untagged source words.
+    # An overlapping source keeps the original untagged plan. Recover
+    # both orders, including the one the producer did not choose.
+    source = root / "legacy.no"
     plan_for("a : type\nb : type\nf : a -o a -o b\n%synth use : a -o a -o b\n")
-    graph, values = encode("x y => f x y")
-    dag.write_text(graph)
+    orders = {}
+    for order in ("x y", "y x"):
+        graph, row = encode("x y => f " + order)
+        rank_layout(row)
+        readback(row, relative=True, expected_graph=graph)
+        orders[row] = graph
+    assert len(orders) == 2
+    solved = run(lean, "--spine-values", source)
+    readback(relative=True, expected_graph=orders[solved])
+
+    # The transmitter and receiver of each channel must both be unique.
+    # Enumerate pairings independently, using one ordinary four-input
+    # connect call. Addition modulo four has no such permutation.
+    ids = range(4)
+    for channel in (lambda i, j: i ^ j, lambda i, j: (i + j) % 4):
+        header = "".join(f"{kind}{i} : type\n" for kind in ("tx", "rx", "ch") for i in ids)
+        rules = "".join(f"tune{i}{j} : tx{i} -o rx{j} -o ch{channel(i, j)}\n"
+                        for i, j in product(ids, repeat=2))
+        plan_for(header + "online : type\n" + rules +
+                 "connect : ch0 -o ch1 -o ch2 -o ch3 -o online\n"
+                 "%synth switchboard : tx0 -o tx1 -o tx2 -o tx3 -o rx0 -o rx1 -o rx2 -o rx3 -o online\n")
+        public = plan.read_bytes()
+        callers = {}
+        for receivers in permutations(ids):
+            args = {channel(i, j): f"(tune{i}{j} x{i} y{j})" for i, j in enumerate(receivers)}
+            if len(args) != len(ids):
+                continue
+            body = "x0 x1 x2 x3 y0 y1 y2 y3 => connect " + " ".join(args[i] for i in ids)
+            graph, row = encode(body, "switchboard")
+            assert row not in callers
+            callers[row] = graph
+        if not callers:
+            # A missed proposal gives no absence verdict on the old plan.
+            run(lean, "--spine-values", source, reject=True, reason="Supply an LF graph")
+            run(lean, "--spine-proof", source, reject=True, reason="Supply a checked record")
+            continue
+        solved = run(lean, "--spine-values", source)
+        rank_layout(solved)
+        text = readback(relative=True, expected_graph=callers[solved])
+        assert readback(solved, relative=True) == text
+        other = next(row for row in callers if row != solved)
+        readback(other, relative=True, expected_graph=callers[other])
+        full.write_text(other)
+        dag.write_text(callers[solved])
+        run(lean, "--link-spine", source, plan, full, dag, reject=True)
+        reject_graph(swap_arguments(callers[solved], 0, 1))
+        full.write_text("$values\n")
+        run(lean, "--spine-proof", full, source, reject=True)
+        assert run(lean, "--spine-plan", source).encode() == public
+
+    # The deeper term passes independent LF replay but cannot project
+    # to this bounded application plan. A supplied caller stays exact.
+    plan_for("a : type\nb : type\nc : type\nd : type\ne : type\nf : type\n"
+             "ab : a -o b\nbc : b -o c\ncd : c -o d\nde : d -o e\n"
+             "long : e -o f\nshort : a -o f\n%synth act : a -o f\n")
+    graph, row = encode("x => short x", "act")
+    rank_layout(row)
+    readback(row, relative=True, expected_graph=graph)
+    compile_term("x => long (de (cd (bc (ab x))))", "act")
     run(lean, "--verify-relative", source, dag)
-    rank_layout(values)
-    run(lean, "--spine-values", source, reject=True)
+    run(lean, "--spine-values", dag, source, reject=True)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+    # A constant shortcut cannot spend x. The same deeper graph is
+    # still legal LF, so the miss must be scoped to this producer.
+    plan_for(source.read_text().replace("short : a -o f", "short : f"))
+    run(lean, "--verify-relative", source, dag)
+    run(lean, "--spine-values", dag, source, reject=True)
+    run(lean, "--spine-values", source, reject=True, reason="Supply an LF graph")
+
+    # A source-only proposal for exchange must project to one of the
+    # two existing ranks. Either supplied ordering stays authoritative.
+    source = Path(__file__).resolve().parents[1] / "examples" / "exchange.no"
+    plan.write_text(run(lean, "--spine-plan", source))
+    orders = {}
+    for order, weights in (("x y", (2, 1)), ("y x", (1, 2))):
+        graph, row = encode("f x y => f " + order, "exchange")
+        assert row == record("aa", weights)
+        readback(row, relative=True, expected_graph=graph)
+        orders[row] = graph
+    solved = run(lean, "--spine-values", source)
+    readback(relative=True, expected_graph=orders[solved])
+    full.write_text("$values\n")
     run(lean, "--spine-proof", full, source, reject=True)
+
+    # Both functions are linear even though their arguments are closed.
+    source = root / "local.no"
+    header = "a : type\nb : type\nseed : a\nfinish : b -o b -o void\n"
+    fn = "(a -o a -o b) -o "
+    two = header + "%synth use : " + fn * 2 + "void\n"
+    plan_for(two)
+    orders = {}
+    for left, right in permutations("fg"):
+        graph, row = encode(f"f g => finish ({left} seed seed) ({right} seed seed)")
+        readback(row, relative=True, expected_graph=graph)
+        orders[row] = graph
+    assert len(orders) == 2
+    solved = run(lean, "--spine-values", source)
+    readback(relative=True, expected_graph=orders[solved])
+    dag.write_text(orders[solved])
+    full.write_text(next(row for row in orders if row != solved))
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+    # Obtain a real shared subgraph by allowing both heads to be
+    # reusable. Restoring linear grades must reject the repeated call.
+    source.write_text(two.replace(fn, "(a -o a -o b) -> "))
+    repeated = compile_term("f g => finish (f seed seed) (f seed seed)")
+    source.write_text(two)
+    reject_graph(repeated.replace("arrow w ", "arrow 1 "))
+    run(lean, "--verify-relative", source, dag, reject=True, reason="invalid linear usage")
+
+    plan_for(header + "%synth use : " + fn + "void\n")
+    for command in ("--spine-values", "--spine-proof"):
+        run(lean, command, source, reject=True, reason="through height")
+    term.write_text("use = f => finish (f seed seed) (f seed seed)")
+    run(check, "--compile-proof", term, source, reject=True)
+
+    # An erased call may repeat f and x, including x under a reusable
+    # parameter. The live call must use seed there and spend x once.
+    plan_for("a : type\nb : type\nseed : a\nknown : b\n"
+             "finish : {0 ghost : b} -> b -> b -o void\n"
+             "%synth use : ({0 ghost : a} -> {w note : a} -> a -o b) -o a -o void\n")
+    distinguish_callers("f x => finish {f {x} {x} x} known (f {x} {seed} x)",
+                        "f x => finish {known} known (f {seed} {seed} x)")
+    readback(relative=True)
+    for args in ("{f {x} {x} x} known known", "{known} known (f {x} {x} seed)",
+                 "{known} (f {seed} {seed} seed) (f {x} {seed} x)"):
+        term.write_text("use = f x => finish " + args)
+        run(check, "--compile-proof", term, source, reject=True)
+
+    # This indexed source has a valid older plan and a working graph
+    # link but lies outside the relative reader's source grammar.
+    source = root / "indexed.no"
+    plan_for("p : nat -> type\nq : nat -> type\nseed : p 1\nblank : q 1\n"
+             "draw : p 1 -o q 1\n%synth tag : q 1\n")
+    graph, _ = encode("draw seed", "tag")
+    dag.write_text(graph)
+    run(lean, "--link-spine", source, plan, full, dag)
+    run(lean, "--spine-proof", full, source, reject=True, reason="unsupported")
 
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

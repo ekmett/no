@@ -2410,6 +2410,83 @@ consume the same input twice. The [height in the diagnostic](formal/README.md#li
 bounds the trees the plan covers. A deeper proof can fall outside a
 plan, and search budget exhaustion leaves even this plan undecided.
 
+#### Reusing an ordinary application plan
+
+Drop the format argument from the archive example. The ordinary planner
+already handles this goal. Lean can still propose a caller from the
+source alone and project it onto that same plan.
+
+```sh
+d=$(mktemp -d)
+s="$d/readings.no"
+lean=formal/.lake/build/bin/no-lean
+cat > "$s" <<'NO'
+reading : type
+report : type
+archive : type
+audit : reading -o reading -o report
+store : report -o archive
+%synth log : reading -o reading -o archive
+NO
+"$lean" --spine-plan "$s" > "$d/plan"
+"$lean" --spine-values "$s" > "$d/values"
+"$lean" --spine-proof "$d/values" "$s" > "$d/caller"
+target/release/no-check --compile-proof "$d/caller" "$s" > "$d/graph"
+"$lean" --spine-values "$d/graph" "$s" > "$d/projected"
+cmp "$d/values" "$d/projected"
+"$lean" --link-spine "$s" "$d/plan" "$d/values" "$d/graph"
+```
+
+The two records compare equal and the last command prints
+`accept spine link`. The [producer](formal/LFProducerBridge.lean)
+tries one caller. If the plan cannot represent it, another caller may
+still work. Supply its graph to `--spine-values DAG SOURCE`. A supplied
+graph or record is checked as given, without a search for a replacement.
+
+Record display can work even when source-only search cannot propose
+a caller.
+
+#### Calling a linear function
+
+In [exchange](examples/exchange.no), the caller receives a function
+`f` and two arguments `x` and `y`. Each of the three inputs must be
+used once. The ordinary application plan permits both `f x y` and
+`f y x`. Keep that single plan and inspect the source solver's choice.
+
+```sh
+d=$(mktemp -d)
+lean=formal/.lake/build/bin/no-lean
+s=examples/exchange.no
+"$lean" --spine-plan "$s" > "$d/plan"
+"$lean" --spine-values "$s" > "$d/chosen"
+"$lean" --spine-proof "$d/chosen" "$s"
+"$lean" --link-spine "$s" "$d/plan" "$d/chosen"
+for bit in 0 1; do
+  target/release/no --proof-graph --bits "$bit" "$s" > "$d/g$bit"
+  "$lean" --spine-values "$d/g$bit" "$s" > "$d/v$bit"
+  "$lean" --spine-proof "$d/v$bit" "$s"
+  "$lean" --link-spine "$s" "$d/plan" "$d/v$bit" "$d/g$bit"
+done
+```
+
+The two supplied graphs give `X0 X2 X1` and `X0 X1 X2` under the
+same three lambdas. Both records link to the plan. Try replacing
+`"$d/g0"` with `"$d/g1"` when linking `"$d/v0"`. That link fails
+because the graph fixes the exact argument order.
+
+The [rule-tree planner](formal/README.md#linear-inputs-in-rule-trees)
+can also call a local function when the ordinary and symbolic planners
+both decline. In the [two-reading example](#requiring-both-readings),
+remove the declaration of `audit` and replace the goal with
+
+```no
+%synth log : (reading -o reading -o report) -o reading -o reading -o archive
+```
+
+Now the caller supplies the audit function. One solution is
+`log = X0 X1 X2 => store daily (X0 X2 X1)`. The plan checks the use
+of `X0` as well as the two readings.
+
 ### Checking a closed chain of definitions
 
 `no-lean --verify-closed SOURCE DAG` checks one final `%synth` goal and

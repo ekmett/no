@@ -6,17 +6,26 @@ set_option autoImplicit false
 open Explicit (Raw)
 open Kernel (Grade)
 
+-- A goal input is a linear resource. An atomic input is the case
+-- with no arguments. Each argument has its own declared grade.
+structure Domain where
+  args : List (Grade × Nat)
+  out : Nat
+  deriving DecidableEq
+
+def Domain.rule (d : Domain) (head : Nat) : Rule := ⟨head,d.args,d.out⟩
+
 -- Original global keys lie below cut. The outer binders are indexed
 -- from the innermost outward, like the linear slots in Usage.run.
 structure Spec where
   rules : List Rule
-  locals : List Nat
+  locals : List Domain
   goal : Nat
   cut : Nat
 
 -- Each nominal family has three contexts. A live child uses its
 -- binder grade. Erasure suppresses the whole argument and a reusable
--- context forbids a linear leaf except within an erased argument.
+-- context forbids a linear head except within an erased argument.
 def key (mode : Grade) (k : Nat) : Nat :=
   3*k + match mode with | .one => 0 | .zero => 1 | .many => 2
 

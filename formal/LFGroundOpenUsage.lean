@@ -30,6 +30,40 @@ private theorem relabel_apps (cut : Nat) (head : Raw) (ts : List Raw) :
 
 variable {p : Spec} {h k : Nat} {m : Grade} {t : Raw} {xs : List Nat}
 
+-- Start the flow at the head, before the first operand. A live local
+-- contributes its own slot even when it has several arguments.
+private theorem paid_head {r : Rule} (inside : ∀ f ∈ p.rules, f.head < p.cut)
+    (mem : r ∈ product p) (out : r.out = key m k) :
+    ∃ u bs, Head p (relabel p.cut (.atom r.head)) u bs k ∧
+      reads m u = some (charge p.cut r.out r.head) ∧
+      r.needs = bs.map (fun b => key (descend m b.1) b.2) := by
+  rcases mem_product.mp mem with ⟨q,f,decl,rfl⟩ | ⟨i,d,q,slot,live,rfl⟩
+  · obtain ⟨rfl,rfl⟩ := key_eq.mp out
+    have low := Nat.not_le.mpr (inside _ decl)
+    refine ⟨.skip,f.args,?_,?_,(specialized_args q f).2⟩
+    · simpa [specialize,relabel,low] using Head.global decl
+    · cases q <;> simp [reads,arg,footprint,specialize,charge_key,low]
+  · obtain ⟨rfl,rfl⟩ := key_eq.mp out
+    refine ⟨.read i,d.args,?_,?_,(specialized_args q _).2⟩
+    · simpa [specialize,Domain.rule,relabel] using Head.var slot
+    · cases q <;> simp_all [reads,arg,footprint,specialize,Domain.rule,charge_key]
+
+private theorem Head.paid {u : Flow} {bs : List (Grade × Nat)}
+    (head : Head p t u bs k) (inside : ∀ r ∈ p.rules, r.head < p.cut)
+    (read : reads m u = some xs) :
+    ∃ r, specialize m r ∈ product p ∧ r.out = k ∧ r.args = bs ∧
+      relabel p.cut (.atom r.head) = t ∧ charge p.cut (key m k) r.head = xs := by
+  cases head with
+  | @global f decl =>
+    have low := Nat.not_le.mpr (inside _ decl)
+    refine ⟨f,mem_product.mpr (.inl ⟨m,f,decl,rfl⟩),rfl,rfl,by simp [relabel,low],?_⟩
+    cases m <;> cases read <;> simp [charge_key,low]
+  | @var i d slot =>
+    have live : m ≠ .many := by rintro rfl; contradiction
+    refine ⟨d.rule (p.cut+i),mem_product.mpr (.inr ⟨i,d,m,slot,live,rfl⟩),rfl,rfl,?_,?_⟩
+    · simp [Domain.rule,relabel]
+    · cases m <;> cases read <;> simp [Domain.rule,charge_key]
+
 -- Keep the prefix flow of a partially consumed application. At the
 -- end the reads are exactly the prefix followed by all child charges.
 theorem paid_calls (inside : ∀ r ∈ p.rules, r.head < p.cut)
@@ -44,20 +78,10 @@ theorem paid_calls (inside : ∀ r ∈ p.rules, r.head < p.cut)
       ∃ w, CallArgs p bs (ts.map (relabel p.cut)) u w ∧ reads q w = some (pre ++ js))
     ?_ ?_ ?_ paid m k rfl
   · intro r d ts js mem args ih q n eq
-    rcases mem_product.mp mem with ⟨a,f,decl,rfl⟩ | ⟨j,i,a,slot,live,rfl⟩
-    · obtain ⟨rfl,rfl⟩ := key_eq.mp eq
-      have lt := inside _ decl
-      have init : reads a .skip = some [] := by cases a <;> rfl
-      obtain ⟨w,typed,usage⟩ := ih a f.args (by simp [Rule.needs,specialize,Function.comp_def])
-        .skip [] init
-      simp only [specialize,charge_key,Nat.not_le.mpr lt,false_and,if_false,
-        relabel_apps,relabel]
-      exact ⟨w,.global decl typed,usage⟩
-    · obtain ⟨rfl,rfl⟩ := key_eq.mp eq
-      cases args
-      simp only [apps,List.foldl_nil,relabel,Nat.le_add_right,if_true,Nat.add_sub_cancel_left,charge_key]
-      refine ⟨_,.var slot,?_⟩
-      cases a <;> simp_all [reads,arg,footprint]
+    obtain ⟨u,bs,head,start,needs⟩ := paid_head inside mem eq
+    obtain ⟨w,typed,usage⟩ := ih q bs needs _ _ start
+    rw [relabel_apps]
+    exact ⟨w,.apply head typed,usage⟩
   · intro d q bs eq u pre start
     cases bs with
     | nil => exact ⟨_,.nil,by simpa using start⟩
@@ -93,6 +117,23 @@ theorem replay {s : Source} (ok : extract s = some p)
     return Usage.run f [] == some []
   return run x erased == some true && run x x == some false &&
     run (.atom 5) erased == some false
+
+-- For g {f x} (f x) the first subtree is erased. In the live subtree
+-- the function consumes its slot before the argument consumes its own.
+#guard Id.run do
+  let src := "a : type\n%synth go : (a -o a) -o ({0 e : a} -> a -o a) -o a -o a\n"
+  let some s := parse src | return false
+  let some p := extract s | return false
+  let x : Raw := .atom p.cut
+  let f : Raw := .atom (p.cut+2)
+  let fx : Raw := .app f x
+  let run := fun y => do
+    let t := apps (.atom (p.cut+1)) [fx,y]
+    let u ← s.signature.check s.goal (close p t)
+    let .bind (.bind (.bind body)) := u | failure
+    return (← footprint body,Usage.run u [] == some [])
+  return run fx == some ([1,2,0],true) && run x == some ([1,0],false) &&
+    run (.app f fx) == some ([1,2,2,0],false)
 
 #print axioms paid_calls
 #print axioms replay
@@ -161,34 +202,18 @@ theorem calls_paid {u : Flow} (inside : ∀ r ∈ p.rules, r.head < p.cut)
       ∃ front rest es, reads m u = some front ∧ xs = front ++ rest ∧
         PaidArgs (product p) p.cut h (bs.map (fun b => key (descend m b.1) b.2)) es rest ∧
         es.map (relabel p.cut) = ts)
-    ?_ ?_ ?_ ?_ call m xs h flow fits
-  · intro i j slot q ys d read room
-    cases d with
-    | zero => simp [callHeight] at room
-    | succ d =>
-      have allow : q ≠ .many := by rintro rfl; contradiction
-      let row : Rule := ⟨p.cut+i,[],key q j⟩
-      have mem : row ∈ product p := mem_product.mpr (.inr ⟨i,j,q,slot,allow,rfl⟩)
-      have cost : ys = charge p.cut row.out row.head ++ [] := by
-        cases q <;> simp_all [reads,arg,footprint,row,charge_key]
-      rw [cost]
-      exact ⟨_,.node mem .nil,by simp [apps,row,relabel]⟩
-  · intro r ts v mem args ih q ys d read room
+    ?_ ?_ ?_ call m xs h flow fits
+  · intro term init bs k ts v head args ih q ys d read room
     obtain ⟨d,rfl⟩ := Nat.exists_eq_succ_of_ne_zero (show d ≠ 0 by
       rintro rfl
       have pos (a : Raw) : 0 < callHeight a := by cases a <;> simp [callHeight] <;> omega
       exact Nat.not_lt_of_ge room (pos _))
     obtain ⟨front,rest,es,start,eq,typed,done⟩ :=
       ih q ys d read ((app_height _ _ _).mp room).2
-    have initial : front = [] := by cases q <;> cases start <;> rfl
-    subst front ys
-    have row : specialize q r ∈ product p :=
-      mem_product.mpr (.inl ⟨q,r,mem,rfl⟩)
+    obtain ⟨r,row,rfl,rfl,back,rfl⟩ := head.paid inside start
     rw [← (specialized_args q r).2] at typed
-    have result := Paid.node row typed
-    have low := inside r mem
-    simp only [specialize,charge_key,Nat.not_le.mpr low,false_and,if_false] at result
-    exact ⟨_,result,by simp [relabel_apps,relabel,done,Nat.not_le.mpr low]⟩
+    subst ys
+    exact ⟨_,.node row typed,by simp [specialize,relabel_apps,back,done]⟩
   · intro u q ys d read _
     exact ⟨ys,[],[],read,by simp,.nil,rfl⟩
   · intro q k x v bs ts u w _ _ hd tl m ys d read room

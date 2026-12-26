@@ -1396,6 +1396,11 @@ gives the [raw observer bound](#raw-byte-observers) on accepting any
 submission for a false LF claim. The bound uses the effective plan.
 On the producer side, [origin](formal/GoldLFRelease.lean) retains the
 original graph projection before any limb conversion.
+For an ordinary plan, [`bridge_meaning`](formal/GoldLFSearchSound.lean)
+ties a successful source-only proposal to checked words for that
+same program. The verifier keeps its original Core or mixed claim.
+The [source writer's `origin`](formal/GoldLFSearchSound.lean) relates
+those words to the actual encoding selected by Gold admission.
 [Projection.classes](formal/GoldModulesProducer.lean) identifies the
 term recovered from the assignment with the checked caller in the
 supplied graph. For a refinement, [Projection.introduction](formal/GoldModulesProducer.lean)

@@ -17,7 +17,17 @@ def specialize (q : Grade) (r : Rule) : Rule :=
 def product (p : Spec) : List Rule :=
   (p.rules.flatMap fun r => [specialize .one r,specialize .zero r,specialize .many r]) ++
   (p.locals.zipIdx.flatMap fun a =>
-    [⟨p.cut+a.2,[],key .one a.1⟩,⟨p.cut+a.2,[],key .zero a.1⟩])
+    let r := a.1.rule (p.cut+a.2)
+    [specialize .one r,specialize .zero r])
+
+-- The earlier atomic case has the same synthetic slot numbers,
+-- order and charged alternatives, including repeated input types.
+theorem atomic_product (rs : List Rule) (ks : List Nat) (g cut : Nat) :
+    product ⟨rs,ks.map (fun k => ⟨[],k⟩),g,cut⟩ =
+      (rs.flatMap fun r => [specialize .one r,specialize .zero r,specialize .many r]) ++
+      (ks.zipIdx.flatMap fun a => [⟨cut+a.2,[],key .one a.1⟩,⟨cut+a.2,[],key .zero a.1⟩]) := by
+  simp only [product,List.zipIdx_map,List.flatMap_map]
+  rfl
 
 @[simp] theorem key_eq {q r : Grade} {k j : Nat} :
     key q k = key r j ↔ q = r ∧ k = j := by
@@ -32,7 +42,7 @@ theorem charge_key (cut : Nat) (q : Grade) (k head : Nat) :
 
 theorem mem_product {r : Rule} {p : Spec} :
     r ∈ product p ↔ (∃ q s, s ∈ p.rules ∧ r = specialize q s) ∨
-      ∃ j k q, p.locals[j]? = some k ∧ q ≠ .many ∧ r = ⟨p.cut+j,[],key q k⟩ := by
+      ∃ j, ∃ d : Domain, ∃ q, p.locals[j]? = some d ∧ q ≠ .many ∧ r = specialize q (d.rule (p.cut+j)) := by
   simp only [product,List.mem_append,List.mem_flatMap,List.mem_cons,List.not_mem_nil,or_false]
   apply or_congr
   · constructor
@@ -72,12 +82,15 @@ theorem specialized_args (q : Grade) (r : Rule) :
 
 private theorem inherited {p : Spec} {r : Rule} (mem : r ∈ product p)
     (off : r.out % 3 ≠ 0) : ∀ i ∈ r.needs, i % 3 ≠ 0 := by
-  rcases mem_product.mp mem with ⟨q,a,_,rfl⟩|⟨_,_,_,_,_,rfl⟩
-  · rw [(specialized_args q a).2]
-    intro i hit
-    obtain ⟨⟨g,k⟩,_,rfl⟩ := List.mem_map.mp hit
-    cases q <;> cases g <;> simp [key,descend,specialize,Nat.add_mod] at off ⊢
-  · simp [Rule.needs]
+  have : ∃ q a, r = specialize q a := by
+    rcases mem_product.mp mem with ⟨q,a,_,rfl⟩|⟨j,d,q,_,_,rfl⟩
+    · exact ⟨q,a,rfl⟩
+    · exact ⟨q,d.rule (p.cut+j),rfl⟩
+  obtain ⟨q,a,rfl⟩ := this
+  rw [(specialized_args q a).2]
+  intro i hit
+  obtain ⟨⟨g,k⟩,_,rfl⟩ := List.mem_map.mp hit
+  cases q <;> cases g <;> simp [key,descend,specialize,Nat.add_mod] at off ⊢
 
 theorem Paid.quiet {p : Spec} {q : Grade}
     (proof : Paid (product p) p.cut (key q k) h t xs) (off : q ≠ .one) :
@@ -102,7 +115,7 @@ theorem Paid.quiet {p : Spec} {q : Grade}
 -- still mention a local. The converse nesting also stays erased.
 #guard Id.run do
   let r : Rule := ⟨8,[(.one,3),(.zero,3),(.many,3)],5⟩
-  let p : Spec := ⟨[r],[3,3],5,9⟩
+  let p : Spec := ⟨[r],[⟨[],3⟩,⟨[],3⟩],5,9⟩
   let rs := product p
   return (specialize .one r).needs == [key .one 3,key .zero 3,key .many 3] &&
     (specialize .many r).needs == [key .many 3,key .zero 3,key .many 3] &&
@@ -111,6 +124,18 @@ theorem Paid.quiet {p : Spec} {q : Grade}
     rs.contains ⟨10,[],key .zero 3⟩ && !rs.contains ⟨10,[],key .many 3⟩ &&
     charge 9 (key .one 3) 10 == [1] && charge 9 (key .zero 3) 10 == []
 
+-- A live function consumes its own input as well as requiring
+-- the listed subtrees. Its erased copy requests only erased trees.
+#guard Id.run do
+  let d : Domain := ⟨[(.one,3),(.zero,4),(.many,3)],4⟩
+  let p : Spec := ⟨[],[d],4,5⟩
+  let [live,ignored] := product p | return false
+  return live.head == 5 && charge p.cut live.out live.head == [0] &&
+    live.needs == [key .one 3,key .zero 4,key .many 3] &&
+    ignored.head == 5 && charge p.cut ignored.out ignored.head == [] &&
+    ignored.needs == [key .zero 3,key .zero 4,key .zero 3]
+
+#print axioms atomic_product
 #print axioms product
 #print axioms mem_product
 #print axioms key_eq

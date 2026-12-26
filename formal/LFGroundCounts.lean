@@ -8,7 +8,7 @@ set_option autoImplicit false
 open ExactCover (Ports)
 open Std (HashMap HashSet)
 
--- Minimum number of active nodes for a given count of live leaves.
+-- Minimum number of active nodes for a given count of linear uses.
 -- The quotas are the chosen children's counts in reverse order.
 private structure Recipe where
   cost : Nat
@@ -72,9 +72,13 @@ private def combine (limit : Nat) (a b : Costs) : Work Costs := do
         sums := keep sums (i+j) ⟨x.cost+y.cost,x.choice,j::x.quotas⟩
   return sums
 
--- Addresses below the site count request children. A local leaf
--- requests a single address above the sites. Skip each site's OFF
--- alternative until reconstruction.
+-- A live local head adds one trailing charge after its ordered child
+-- addresses. Under erasure it has no charge, just like a global.
+private def splitRow (sites : Nat) (row : List Nat) : List Nat × Option Nat :=
+  match row.getLast? with
+  | some i => if i ≥ sites then (row.dropLast,some i) else (row,none)
+  | none => ([],none)
+
 private def costs (table : Array Costs) (limit : Nat) (port : List (List Nat)) :
     Work Costs := do
   let mut best : Costs := ∅
@@ -85,8 +89,12 @@ private def costs (table : Array Costs) (limit : Nat) (port : List (List Nat)) :
       if i ≥ table.size then
         best := keep best 1 ⟨1,j,[]⟩
         continue
-    let mut acc : Costs := (∅ : Costs).insert 0 ⟨1,j,[]⟩
-    for child in row do
+    let (kids,head) := splitRow table.size row
+    -- The singleton path above keeps its original cost. Reserve the
+    -- additional prefix comparisons for charged applications only.
+    if head.isSome then spend (4 * row.length)
+    let mut acc : Costs := (∅ : Costs).insert (if head.isSome then 1 else 0) ⟨1,j,[]⟩
+    for child in kids do
       acc ← combine limit acc (table[child]?.getD ∅)
       if acc.isEmpty then break
     spend (3 * acc.size)
@@ -94,17 +102,17 @@ private def costs (table : Array Costs) (limit : Nat) (port : List (List Nat)) :
       best := keep best k v
   return best
 
-private def unused (sites : Nat) (seen : HashSet Nat) (port : List (List Nat)) :
+private def unused (sites : Nat) (seen : HashSet Nat) (port : List (List Nat)) (kids : List Nat) :
     Option (Nat × Nat) := do
   let mut j := 0
   for row in port.tail do
     j := j + 1
-    if let [i] := row then
-      if i ≥ sites && !seen.contains i then return (j,i)
+    let (other,some i) := splitRow sites row | continue
+    if !seen.contains i && other == kids then return (j,i)
   failure
 
--- Choose distinct local leaves in declaration order where possible.
--- A wrong distribution across families simply fails to propose.
+-- A fresh local can replace the chosen head only when it requests
+-- the very same children in the same order. Otherwise fall back.
 private def reconstruct (ports : Array (List (List Nat))) (table : Array Costs)
     (limit : Nat) : Option (List Nat) := do
   let mut needed := (Array.replicate ports.size none).setIfInBounds 0 (some limit)
@@ -116,15 +124,15 @@ private def reconstruct (ports : Array (List (List Nat))) (table : Array Costs)
       continue
     let recipe ← (← table[i]?)[k]?
     let port ← ports[i]?
-    if k == 1 && recipe.quotas.isEmpty then
-      let (j,localId) ← unused ports.size seen port
+    let (kids,head) := splitRow ports.size (← port[recipe.choice]?)
+    if head.isSome then
+      let (j,localId) ← unused ports.size seen port kids
       digits := digits.push j
       seen := seen.insert localId
     else
       digits := digits.push recipe.choice
-      let row ← port[recipe.choice]?
-      for child in row, quota in recipe.quotas.reverse do
-        needed := needed.setIfInBounds child (some quota)
+    for child in kids, quota in recipe.quotas.reverse do
+      needed := needed.setIfInBounds child (some quota)
   return digits.toList
 
 private def propose (n work : Nat) (ps : Ports) : Work (Option (List Nat)) := do
@@ -201,6 +209,13 @@ theorem attempt_more {n fuel left : Nat} {ps : Ports} {js : Option (List Nat)}
     dsimp only
     congr 1
     omega
+
+-- Two live function applications with a shared local choice. The
+-- second must switch heads without changing its selected child.
+#guard Id.run do
+  let ps : Ports := [[[0]],[[0],[1,4]],[[1],[2,4],[3,5],[2,5]],[[2],[]],[[3],[]]]
+  let (some js,_) := attempt 6 ps allowance | return false
+  return js == [0,1,3,1,0] && accepts 6 ps js && !accepts 6 ps [0,1,1,1,0]
 
 #print axioms solve
 #print axioms remaining

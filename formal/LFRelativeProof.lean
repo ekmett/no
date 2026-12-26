@@ -10,6 +10,7 @@ variable {source path : String}
 def display : Target source path → List Nat → Option String
   | .relative t => t.display
   | .ground t => t.display
+  | .bridge old p _ => LFProducer.display old p
 
 def render (t : Target source path) (words : List Nat) : Option String :=
   if Record.check t.tape words then t.display words else none
@@ -21,11 +22,14 @@ set_option autoImplicit false
 
 inductive Failure where
   | source (reason : LFRelativeSearch.Failure)
+  | unavailable
   | invalid
   | display
 
 def Failure.message : Failure → String
-  | .source .legacy => "LF proof readback is unsupported for this application plan"
+  | .source .legacy => "LF proof search is unsupported for this application plan"
+  | .unavailable => "LF proof readback is unsupported for this application plan"
+  | .source .proposal => "search did not find a caller for this plan. Supply a checked record."
   | .source reason => reason.message
   | .invalid => "invalid relative LF application record"
   | .display => "checked relative LF caller cannot be displayed within the supported syntax or limits"
@@ -43,6 +47,7 @@ def fromSource (path source : String) : Except Failure String :=
 -- refusal for an application plan that requires a graph.
 def prepare (path source : String) : Except Failure (String → Except Failure String) :=
   match LFRelativeSearch.lookup path source with
+  | .error .legacy => .error .unavailable
   | .error reason => .error (.source reason)
   | .ok t => .ok fun record => do
     let some words := Boundary.record t.tape record | throw .invalid

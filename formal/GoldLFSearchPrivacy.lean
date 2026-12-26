@@ -205,9 +205,13 @@ theorem ready_iff (h : Suite) :
       rw [bad h] at ok
       contradiction
 
--- A successful search already fixes a native padded route. In
--- particular no separate graph or admission witness is needed.
-theorem source_case (ok : (prepare input none).isSome) :
+-- The two compiler families that guarantee native admission retain
+-- their stronger preparation guarantee.
+def NativeInput : Source → Prop
+  | .modules _ => True
+  | .file path raw => ∀ src, GoldSpine.Original raw src → Applications.target src path = none
+
+theorem source_case (prior : NativeInput input) (ok : (prepare input none).isSome) :
     ∃ d : Case, d.source = input ∧ Case.fromSource input = some d ∧
       d.route.lowered = false ∧ (d.claim = .refined ∨ d.claim = .relative) := by
   suffices ∃ d : Case, d.source = input ∧ d.route.lowered = false ∧
@@ -236,23 +240,55 @@ theorem source_case (ok : (prepare input none).isSome) :
           GoldRelative.plan_iff.mpr ⟨_,GoldSpine.decode_iff.mp decoded,_,s.selected,rfl⟩
         have built : GoldLFAdmission.compile (.file path raw) = some (.relative,s.t.text) := by
           rw [GoldLFAdmission.compile,plan,Option.map_some]
-        obtain ⟨r,selected,native⟩ := GoldLFSearch.file_admitted s.t .padded
+        obtain ⟨r,selected,native⟩ := GoldLFSearch.file_admitted s.t s.selected
+          (prior src (GoldSpine.decode_iff.mp decoded)) .padded
         exact ⟨⟨_,_,_,built,r,selected⟩,rfl,native,.inr rfl⟩
 
-theorem search_iff (h : Suite) : (prepare input none).isSome ↔
-    ∃ j, GoldLFSearch.writer h .padded input = .ok j := by
+-- Source solving and padded admission are independent for ordinary
+-- application plans. A deterministic refusal by either stage is
+-- outside the requests admitted to a mixed policy.
+theorem search_iff (h : Suite) :
+    (prepare input none).isSome ∧ (Case.fromSource input).isSome ↔
+      ∃ j, GoldLFSearch.writer h .padded input = .ok j := by
   constructor
-  · intro ok
-    obtain ⟨d,rfl,_⟩ := source_case ok
+  · rintro ⟨ok,available⟩
+    obtain ⟨d,hit⟩ := Option.isSome_iff_exists.mp available
+    have same : d.source = input := by
+      unfold Case.fromSource at hit
+      obtain ⟨⟨⟨_,_⟩,_⟩,_,next⟩ := Option.bind_eq_some_iff.mp hit
+      obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp next
+      cases done
+      rfl
+    subst input
     exact (ready_iff d h).mp ok
   · rintro ⟨j,ready⟩
-    cases miss : prepare input none with
-    | some => rfl
+    cases found : prepare input none with
     | none =>
-      obtain ⟨reason,fail⟩ := (early miss).1
+      obtain ⟨reason,fail⟩ := (early found).1
       have no : GoldLFSearch.writer h .padded input = .error reason := fail h
       rw [no] at ready
       contradiction
+    | some result =>
+      obtain ⟨text,full⟩ := result
+      obtain ⟨⟨claim,built⟩,_,writer⟩ := projected found
+      refine ⟨rfl,?_⟩
+      cases selected : GoldAdmission.select .padded text with
+      | none =>
+        obtain ⟨_,decoded,_⟩ := (GoldLFAdmission.source built).2
+        have bound := (GoldWire.canonical decoded).1
+        have actual := (writer h).symm.trans ready
+        simp [GoldAdmission.prepareWriter,GoldVerifierInput.decode_iff.mpr bound,
+          GoldAdmission.routeBytes,selected] at actual
+      | some r =>
+        let d : Case := ⟨input,claim,text,built,r,selected⟩
+        exact Option.isSome_iff_exists.mpr ⟨d,d.roundtrip⟩
+
+theorem native_search_iff (h : Suite) (prior : NativeInput input) :
+    (prepare input none).isSome ↔ ∃ j, GoldLFSearch.writer h .padded input = .ok j := by
+  rw [← search_iff]
+  refine ⟨fun ok => ⟨ok,?_⟩,And.left⟩
+  obtain ⟨d,_,built,_⟩ := source_case prior ok
+  exact Option.isSome_iff_exists.mpr ⟨d,built⟩
 
 private theorem usable :
     (link c).ready (pack c.source req) ↔ (prepare c.source req).isSome := by
@@ -428,6 +464,7 @@ end
 #print axioms ready_iff
 #print axioms source_case
 #print axioms search_iff
+#print axioms native_search_iff
 #print axioms strategy_same
 #print axioms all_graphs
 #print axioms graphs_iff

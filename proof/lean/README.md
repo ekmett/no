@@ -168,9 +168,15 @@ reader reports `inhabitation relative to the declared globals`. See
 for graph generation and separate graph attribution.
 
 The relative verdict alone does not imply that search is available.
-Ordinary plans such as [exchange](../../examples/exchange.no) still require
-a supplied graph. If the ordinary planner finds no plan, the
-[relative solver](../../formal/README.md#searching-a-relative-lf-plan)
+For an [ordinary application plan](../../LF.md#reusing-an-ordinary-application-plan),
+the writer can try one rule-tree caller against that original plan. A
+failed projection leaves the graph form available. For
+[exchange](../../LF.md#calling-a-linear-function), either form uses the
+original plan and checks the function and both arguments.
+[Gold admission](#which-plan-does-the-verifier-use) is separate from
+search. It can require limb conversion in padded mode or refuse a plan
+even when `--spine-values` succeeds. If the ordinary planner finds no
+plan, the [relative solver](../../formal/README.md#searching-a-relative-lf-plan)
 tries the symbolic plan first.
 
 If both planners decline, the [ground planner](../../formal/LFGroundTape.lean)

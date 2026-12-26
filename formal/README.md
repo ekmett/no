@@ -1371,10 +1371,15 @@ verification is redundant for existence here.
 #### Linear inputs in rule trees
 
 A [goal with linear parameters](../LF.md#requiring-both-readings)
-can use those parameters as leaves. The same [rule grammar](LFGroundOpenRules.lean)
-applies to their types. Each goal binder must have grade one.
+can take an atomic input or a [first-order function](../LF.md#calling-a-linear-function).
+Each outer binder has grade one. A local function takes any number
+of nondependent atomic arguments, each with its own grade and
+visibility. It must be fully applied. The [rule grammar](LFGroundOpenRules.lean)
+allows neither passing a function as an operand nor partial application.
+
 The [planner](LFGroundProduct.lean) distinguishes live, erased and
-reusable contexts. A live leaf charges its linear input. Erasing an
+reusable contexts. A live call charges the function input itself and
+accounts for each argument at its own grade. Erasing an
 argument suppresses all charges within it. A reusable argument can
 mention a linear input only under erasure. The [input addresses](LFGroundCharges.lean)
 follow the activation addresses. [Replay](LFGroundOpenUsage.lean)
@@ -1420,9 +1425,22 @@ promise exact readback of callers taller than the plan.
 The [receipt example](../LF.md#one-plan-for-both-receipt-proofs) can
 start from the source alone. `--spine-values SOURCE` prints one full
 `$values` record. The [search](LFRelativeSearch.lean) uses the same
-public selection as a graph link. If the ordinary planner already
-selected a plan, as for [exchange](../examples/exchange.no), the
-writer still requires a graph.
+public selection as a graph link.
+
+For an [ordinary plan](../LF.md#reusing-an-ordinary-application-plan),
+the [producer](LFProducerBridge.lean) can propose one caller using the
+closed or linear-input rule grammar. It translates the
+[declaration names](LFProducerNames.lean), builds a bounded graph in
+memory and projects it through the original program. It accepts only
+if the original assignment [decodes](LFProducerRecovery.lean) to that
+same caller and passes LF checking and usage. A failed proposal leaves
+other callers open.
+
+For an explicit record only the source preflight and the record’s own
+checks are needed. [Readback](LFProducerRecoverySound.lean) handles
+object variables, lambdas and applications. It can recover a use of a
+local function such as the first argument of
+[exchange](../examples/exchange.no) without constructing a rule tree.
 
 For each application branch the [solver](LFExactSearch.lean) treats the choices
 as an exact cover. Each alternative covers its argument position and
@@ -1480,8 +1498,9 @@ weaker than [excluding every graph](#when-no-relative-proof-can-check).
 searching. [Target.renderedCaller](LFRelativeReadbackSound.lean)
 shows that Lean reads back the exact decoded term, including erased
 choices, implicit arguments, lambdas and `of_nat`. Binder names follow
-lexical depth. For a fixed plan, identical output implies identical
-assignment words. The original spelling and graph sharing may differ.
+lexical depth. On a fixed symbolic or ground plan, identical output
+implies identical assignment words. The original spelling and graph
+sharing may differ.
 
 The [arity check](LFRelativeArity.lean) covers a trailing implicit
 binder where the caller expects an explicit function. For the

@@ -23,11 +23,14 @@ def solve (path source : String) :
   | .error pending =>
     if pending.any (fun p => LFRelative.Horn.refute p.s) then .error .refuted
     else .error (.original .unsupported)
-  | .ok (.legacy _) => .error (.original .legacy)
-  | .ok (.relative t) =>
-    (LFRelativeSearch.answer (.relative t) (by rw [select,inspected]; rfl)).mapError .original
-  | .ok (.ground t) =>
-    (LFRelativeSearch.answer (.ground t) (by rw [select,inspected]; rfl)).mapError .original
+  | .ok a =>
+    match found : LFRelativeSearch.available a with
+    | none => .error (.original .legacy)
+    | some t =>
+      have chosen : select path source = some t.selection := by
+        rw [select,inspected,← LFRelativeSearch.available_iff.mp found]
+        rfl
+      (LFRelativeSearch.answer t chosen).mapError .original
 
 def values (path source : String) : Except (Failure LFRelativeSearch.Failure) String :=
   (solve path source).map Solution.text
