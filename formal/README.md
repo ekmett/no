@@ -6559,6 +6559,34 @@ from an accepted signed declaration. The natural source case retains
 the explicit size check. `GoldWire.too_long` proves that an oversized
 source fails at the reader boundary.
 
+For [linear applications](#linear-applications-from-the-source-alone),
+[GoldSpine.plan_text](GoldSpine.lean) recovers exactly `--spine-plan`
+from the UTF-8 source. [GoldSpine.read_eq](GoldSpineSound.lean)
+identifies the source-only verdict with `GoldWire.read` on those
+plan bytes. Fix the source, mode and observer before sampling.
+`GoldSpine.sound` bounds acceptance without `Established`, which
+requires a checked assignment to the compiled tape and
+[Program.Valid](Applications.lean) for the evidence it reconstructs.
+
+`Established.inhabited` states the judgment using just the parsed
+header. Core treats globals as unrestricted and checks
+`Quantitative.verify` with empty initial and final linear contexts.
+`Core.Has` types the erasure. The mixed branch normalizes the selected
+declarations and goal, including any chosen projections. It gives
+`Index.verify`, `Index.holds` under every `Index.Valid` interpretation
+and an empty final usage state. Neither judgment establishes
+consistency of the signature or identifies a prover’s graph.
+
+[GoldSpine.projected](GoldSpineProducer.lean) links a successful
+graph projection to the exact writer assignment. With coherent XOF
+replies, `issued` proves that every proof the writer returns for
+these inputs passes the source-only reader. `Projection.plain` and
+`Projection.padded` give sufficient draw conditions for issuance on
+admitted plans. The
+[availability bounds](../SOUNDNESS.md#lf-inhabitation-from-the-source-alone)
+include refusals and apply separately to each successful projection
+on a common ideal pool. They leave planner completeness open.
+
 [PublicGold.correct](PublicGold.lean) starts from the original plan,
 a natural or signed source and an explicit case file. The case can
 contain displayed arguments and, for a natural query, named local

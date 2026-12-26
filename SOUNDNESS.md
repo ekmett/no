@@ -1267,6 +1267,32 @@ refusals without conditioning on success. It excludes private files,
 timing, repeated attempts and concrete hash or operating-system
 guarantees.
 
+### LF inhabitation from the source alone
+
+For `--verify-gold-spine (plain|padded) SOURCE PROOF`, fix the source
+bytes, mode and observer before sampling the ideal oracle. The
+[reader](formal/GoldSpine.lean) derives exactly the plan produced by
+`--spine-plan`. It takes no plan, graph or assignment from the prover.
+If the source fails to compile, verification fails before the reader
+requests proof bytes.
+
+[GoldSpine.inhabitation](formal/GoldSpineSound.lean) gives the
+[raw observer bound](#raw-byte-observers) on any accepted submission
+when the parsed goal has no inhabitant under its signature. The
+declarations are assumptions. For Core the conclusion requires a
+quantitatively checked term whose erasure has the target type.
+For mixed binders it requires checked indexed evidence, empty final
+usage and truth in every valid interpretation of the selected profile.
+Acceptance establishes no identity with a particular term or graph.
+
+For each successful `--spine-values` projection within the writer's
+limits, [`plain_rate` and `padded_rate`](formal/GoldSpineProducer.lean)
+bound failure to deliver an accepted proof, including refusal.
+A failed search or projection leaves inhabitation open. For padded
+proofs one simulator works across all such graphs for the fixed
+source, observer and nonce history. This finite ideal result gives
+no concrete zero-knowledge guarantee.
+
 ### Raw byte observers
 
 [GoldCorrect.raw](formal/GoldCorrect.lean) assumes the public plan parses

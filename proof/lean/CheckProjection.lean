@@ -1,4 +1,5 @@
 import PublicPublish
+import GoldSpine
 import NativeExact
 import NativeRelation
 import RuntimeHash
@@ -20,6 +21,7 @@ private def usage :=
   "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
   "  Experimental proofs can disclose witness data.\n" ++
   "no-lean-projection --verify-gold (plain|padded) PLAN PROOF\n" ++
+  "no-lean-projection --verify-gold-spine (plain|padded) SOURCE PROOF\n" ++
   "no-lean-projection --verify-gold-relation (plain|padded) SOURCE PLAN [--public CASE] PROOF\n" ++
   "no-lean-projection --verify-gold-signed (plain|padded) BITS SOURCE PLAN [--public CASE] PROOF"
 
@@ -199,33 +201,41 @@ private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) :
   IO.println s!"wrote experimental {profile} proof, {proof.size} bytes. Proofs can disclose witness data."
   return 0
 
--- The plan and mode come from the caller. There is no assignment,
--- expected root, transmitted lookup table or supplied challenge stream.
-private def checkGold (relation : Option Relation) (profile plan proof : String)
-    (publicCase : Option String := none) : IO UInt32 := do
+-- Share the bounded proof stream and rejection policy across all public statements.
+private def verifyGold (profile proof claim : String)
+    (prepare : GoldProtocol.Mode → IO (Except String GoldVerifierInput.Read)) : IO UInt32 := do
   let mode ← match profile with
     | "plain" => pure GoldProtocol.Mode.plain
     | "padded" => pure GoldProtocol.Mode.padded
     | _ => return ← reject "expected plain or padded"
-  let publicPlan ← readLimited plan GoldWriterInput.planLimit
-  let source ← relation.mapM readSource
-  let request ← match publicCase with
-    | none => pure (GoldVerifierInput.prepare hashes 256 mode publicPlan source)
-    | some path => do
-      let some query := source | return ← reject "public inputs require a source query"
-      let claims ← readLimited path GoldWriterInput.planLimit
-      pure (PublicStatement.prepare hashes 256 mode publicPlan query claims)
-  let passed ← match request with
+  let passed ← match ← prepare mode with
     | .error message => return ← reject message
     | .ok (.done result) => pure result
     | .ok reader => IO.FS.withFile proof .read fun h => stream h reader
   unless passed do return ← reject "experimental Goldilocks proof failed"
+  IO.println s!"accepted experimental {profile} {claim} under hash binding and sampling assumptions"
+  return 0
+
+private def checkGold (relation : Option Relation) (profile plan proof : String)
+    (publicCase : Option String := none) : IO UInt32 :=
   let claim := if publicCase.isSome then
       "proof that some assignment satisfies the bounded source query with the supplied public inputs"
     else if relation.isSome then "proof that some assignment satisfies the bounded source query"
     else "assignment existence proof"
-  IO.println s!"accepted experimental {profile} {claim} under hash binding and sampling assumptions"
-  return 0
+  verifyGold profile proof claim fun mode => do
+    let publicPlan ← readLimited plan GoldWriterInput.planLimit
+    let source ← relation.mapM readSource
+    match publicCase with
+      | none => pure (GoldVerifierInput.prepare hashes 256 mode publicPlan source)
+      | some path => do
+        let some query := source | pure (.error "public inputs require a source query")
+        let claims ← readLimited path GoldWriterInput.planLimit
+        pure (PublicStatement.prepare hashes 256 mode publicPlan query claims)
+
+private def checkSpine (profile source proof : String) : IO UInt32 :=
+  verifyGold profile proof "proof of inhabitation relative to the declared globals" fun mode => do
+    let input ← readLimited source GoldWriterInput.planLimit
+    pure (GoldSpine.prepare hashes 256 mode input)
 
 def main (args : List String) : IO UInt32 := do
   match args with
@@ -249,6 +259,9 @@ def main (args : List String) : IO UInt32 := do
     catch e => reject e.toString
   | ["--verify-gold", profile, plan, proof] =>
     try checkGold none profile plan proof
+    catch e => reject e.toString
+  | ["--verify-gold-spine", profile, source, proof] =>
+    try checkSpine profile source proof
     catch e => reject e.toString
   | ["--verify-gold-relation", profile, source, plan, proof] =>
     try checkGold (some (.natural source)) profile plan proof

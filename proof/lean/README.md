@@ -53,7 +53,7 @@ faithfully. It does not verify the OS entropy source or filesystem I/O.
 The [test harness](GoldMerkleCases.lean) compares plain Lean and Rust
 proofs byte for byte with a test-only nonce tape.
 
-To verify a proof, supply the exact public plan used by the Lean producer or
+For plan verification, supply the exact public plan used by the Lean producer or
 [`no-gold prove`](../../PROOFS.md#experimental-assignment-proofs-with-no-gold).
 Choose the command for the mode you expect. The verifier needs only
 the mode, plan and proof file.
@@ -79,14 +79,31 @@ consecutive 32-byte candidates for each selected-prime challenge.
 Exhaustion aborts the attempt, including during the separate search
 over at most 128 outside points.
 
-All three Goldilocks verification commands use the same
-[byte reader](../../formal/GoldVerifierInput.lean). Its `verify_iff`
-theorem relates the result on raw files to the plan verifier or the
-selected source verifier, including the signed width. `verified`
-establishes the input bounds and source agreement on success. The CLI
+All Goldilocks verification commands use the same
+[packet reader](../../formal/GoldVerifierInput.lean). For plan files
+and unmarked queries, its `verify_iff` theorem relates the result on raw
+files to the plan verifier or the selected source verifier, including
+the signed width. `verified` establishes the input bounds and source
+agreement on success. The CLI
 streams one checked CRT member at a time and probes for EOF after the
 last member. This assumes file reads supply the requested bytes or
 stop at EOF.
+
+For a supported `%synth` application goal, check the original source
+(UTF-8, at most 256 KiB) directly with
+[`--verify-gold-spine`](../../formal/GoldSpine.lean).
+
+```sh
+"$k" --verify-gold-spine plain "$source" "$proof"
+```
+
+Lean regenerates the [application plan](../../formal/Applications.lean)
+from the source. `GoldSpine.verify_eq` relates this command to checking
+that plan, including the zero-cap requirement for `padded`. Under the
+[Gold assumptions](../../SOUNDNESS.md), acceptance establishes that some
+well-typed term meets the goal and its linear usage requirements, assuming
+the declared globals. See [the route example](../../BACKEND.md#linear-applications-from-the-source-alone)
+for proof generation and separate graph attribution.
 
 `--verify-gold` checks existence of an assignment to the public plan.
 To check the [transparent natural query](../../formal/README.md#checking-a-source-relation)

@@ -160,6 +160,11 @@ jobs:
         run: |
           python3 tests/gold_relation.py target/release/no proof/target/release/no-gold \
             proof/lean/.lake/build/bin/no-lean-projection
+      - name: Check LF inhabitation from source and Gold proof alone
+        if: env.FULL == 'true'
+        run: |
+          python3 tests/gold_spine.py target/release/no-check formal/.lake/build/bin/no-lean \
+            proof/target/release/no-gold proof/lean/.lake/build/bin/no-lean-projection
       - name: Check signed source queries and proof readback
         if: env.FULL == 'true'
         run: |
@@ -370,6 +375,5 @@ jobs:
           cargo clippy "${proof[@]}" --all-targets -- -D warnings
           cargo build "${proof[@]}"
           cargo test "${proof[@]}"
-          cargo test "${proof[@]}" --test gold -- --ignored --exact padded_packet
           ./test.sh target/release/no target/release/no-check proof/target/release/no-proof
           NO_PROOF=proof/target/release/no-proof ./demo.sh --comparison

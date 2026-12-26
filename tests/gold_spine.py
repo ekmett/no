@@ -1,0 +1,88 @@
+"""Check LF inhabitation from a source and Gold proof alone."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+if not __debug__ or len(sys.argv) != 5:
+    raise SystemExit("Usage: gold_spine.py NO_CHECK NO_LEAN NO_GOLD NO_LEAN_PROJECTION")
+
+check, lean, gold, projection = (Path(arg).resolve() for arg in sys.argv[1:])
+examples = Path(__file__).resolve().parents[1] / "examples"
+
+
+def run(tool, *args, reject=False):
+    p = subprocess.run([tool, *args], cwd=root, env={"PATH": ""}, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=120)
+    assert p.returncode == (1 if reject else 0), (args, p.stdout[:120], p.stderr[:300])
+    if reject:
+        assert p.stderr and not p.stdout, args
+    return p.stdout
+
+
+def opening(source, body):
+    term.write_text(f"{source.stem} = {body}\n")
+    dag.write_bytes(run(check, "--compile-proof", term, source))
+    term.unlink()
+    run(check, "--verify-proof", dag, source)
+    values = run(lean, "--spine-values", dag, source)
+    assert values.startswith(b"$values ")
+    record.write_bytes(values)
+    run(lean, "--link-spine", source, plan, record, dag)
+    return values
+
+
+def exercise(name, mode, left, right, old, new):
+    source = examples / f"{name}.no"
+    plan.write_bytes(run(lean, "--spine-plan", source))
+
+    # Two valid inhabitants choose different routes on this one plan.
+    # Linking to a specific graph checks more than bare inhabitation.
+    first = opening(source, left)
+    second = opening(source, right)
+    assert first != second
+    record.write_bytes(first)
+    run(lean, "--link-spine", source, plan, record, dag, reject=True)
+    dag.unlink()
+    run(lean, "--link-spine", source, plan, record)
+
+    # Pay for just one proof. Discard every private file and even the
+    # public plan before asking Lean to reconstruct it from the source.
+    run(gold, "prove", mode, plan, record, proof)
+    record.unlink()
+    run(gold, "verify", mode, plan, proof)
+    plan.unlink()
+    assert list(root.iterdir()) == [proof]
+    status = run(projection, "--verify-gold-spine", mode, source, proof)
+    assert b"inhabitation" in status, status
+    assert b"$values" not in status and b"NO-LF-1" not in status, status
+    other = "plain" if mode == "padded" else "padded"
+    run(projection, "--verify-gold-spine", other, source, proof, reject=True)
+
+    # Change only the result type, keeping a supported LF obligation.
+    original = source.read_bytes().rstrip()
+    assert original.endswith(old)
+    changed = root / "changed.no"
+    changed.write_bytes(original.removesuffix(old) + new + b"\n")
+    run(lean, "--spine-plan", changed)
+    run(projection, "--verify-gold-spine", mode, changed, proof, reject=True)
+    changed.unlink()
+    proof.write_bytes(proof.read_bytes()[:-1])
+    run(projection, "--verify-gold-spine", mode, source, proof, reject=True)
+
+
+for case in [
+    ("exchange", "plain", "f x y => f x y", "f x y => f y x",
+     b"beta", b"beta & beta"),
+    ("route", "padded", "n a x y z => <finish (pack x y) z, finish (pack z y) x>",
+     "n a x y z => <finish (pack y x) z, finish (pack z y) x>",
+     b"out n a & out n a", b"out n a"),
+]:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        plan, term, dag, record, proof = (
+            root / path for path in ("plan", "term", "graph", "values", "proof"))
+        exercise(*case)
+
+print("Lean verified Core and indexed LF inhabitation from source and Gold proof alone")
