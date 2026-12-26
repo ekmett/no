@@ -45,71 +45,165 @@ private def coherent (r : Registration) (n : Nat) :
   | .snd _ x => return ⟨.snd (← coherent r n x).down⟩
   | _ => none
 
--- The generated definitions have an LF expression fixed by the source.
--- Recover the term on that very edge, then check its type and resource
--- flow in the strict declaration prefix.
-structure Body (s : Statement) (entry : Nat × Raw) (site : BodySite) where
+-- An unreferenced instance has no declaration edge in the caller.
+-- Index its source expression separately for the same bounded term
+-- reader. Resolve objects by their existing slots, sharing references.
+-- Positions in TermRow syntax are zero-based, graph roots one-based.
+private structure Rows where
+  terms : Array TermRow := #[]
+  shared : Std.HashMap (Option Nat × List String) Nat := ∅
+
+private abbrev Build := StateT Rows Option
+
+private def emit (row : TermRow) : Build Nat := do
+  let key ← match row with
+    | .object k => pure (some k,[])
+    | .syntaxRow tokens => pure (none,tokens)
+    | .omitted => failure
+  if let some n := (← get).shared[key]? then return n
+  let n := (← get).terms.size
+  guard (n < 16384)
+  modify fun st => ⟨st.terms.push row,st.shared.insert key n⟩
+  return n
+
+private def typeAtom (name : String) : Build Nat := do
+  let kind ← emit (.syntaxRow ["type"])
+  emit (.syntaxRow ["const",name,toString kind])
+
+private def primitive (name : String) : Build Nat := do
+  let n := toString (← typeAtom "nat")
+  let step ← emit (.syntaxRow ["arrow","1",n,n])
+  let ty ← emit (.syntaxRow ["arrow","1",n,toString step])
+  emit (.syntaxRow ["const",name,toString ty])
+
+private def indexBody (h : Header) : Nat → Raw → Build Nat
+  | 0,_ => failure
+  | _+1,.atom key => do
+    let k := key / 3
+    if key = objectKey k then return ← emit (.object k)
+    guard (key = k * 3)
+    let some name := h.atoms[k]? | failure
+    typeAtom name
+  | _+1,.var j => emit (.syntaxRow ["var",toString j])
+  | _+1,.num n => emit (.syntaxRow ["num",toString n])
+  | _+1,.add => primitive "add"
+  | _+1,.mul => primitive "mul"
+  | n+1,.lam x => do
+    let i ← indexBody h n x
+    emit (.syntaxRow ["lam",toString i])
+  | n+1,.app f x => do
+    let i ← indexBody h n f
+    let j ← indexBody h n x
+    emit (.syntaxRow ["app",toString i,toString j])
+  | n+1,.pair x y => do
+    let i ← indexBody h n x
+    let j ← indexBody h n y
+    emit (.syntaxRow ["pair",toString i,toString j])
+  | _,_ => failure
+
+def sourceGraph (h : Header) (raw : Raw) : Option Graph := do
+  let (root,table) ← (indexBody h 256 raw).run {}
+  termGraph h table.terms [] (root+1)
+
+-- Use exactly the same verification for source and graph occurrences.
+-- The expansion check makes the temporary indexing untrusted.
+structure Definition (s : Statement) (entry : Nat × Raw) (g : Graph) (atNode : Nat) where
   target : Ty
-  term : Fragment s.graph [] site.body
+  term : Fragment g [] atNode
+  raw : g.expand 256 atNode = some entry.2
+  declared : s.declarations[entry.1]? = some target
+  annotated : annotate g 256 [] [] (s.declarations.take entry.1) atNode (some target) = some term
+  verified : Index.verify (s.globals.take entry.1) (normal target) term.term
+
+private def definition (s : Statement) (entry : Nat × Raw) (g : Graph) (atNode : Nat) :
+    Option (Definition s entry g atNode) := do
+  if raw : g.expand 256 atNode = some entry.2 then
+    match h : s.declarations[entry.1]? with
+    | none => failure
+    | some target =>
+      match ht : annotate g 256 [] [] (s.declarations.take entry.1) atNode (some target) with
+      | none => failure
+      | some term =>
+        if valid : Index.verify (s.globals.take entry.1) (normal target) term.term then
+          return ⟨target,term,raw,h,ht,valid⟩
+  failure
+
+structure Body (s : Statement) (entry : Nat × Raw) (site : BodySite)
+    extends Definition s entry s.graph site.body where
   slot : entry.1 = site.slot
   edge : 0 < site.body ∧ site.body < site.node
   bound : s.graph.code site.node = some (.global entry.1)
-  raw : s.graph.expand 256 site.body = some entry.2
-  declared : s.declarations[entry.1]? = some target
-  annotated : annotate s.graph 256 [] [] (s.declarations.take entry.1) site.body (some target) = some term
-  verified : Index.verify (s.globals.take entry.1) (normal target) term.term
 
 private def body (s : Statement) (entry : Nat × Raw) (site : BodySite) :
     Option (Body s entry site) := do
   if found : entry.1 = site.slot ∧ 0 < site.body ∧ site.body < site.node then
-    if edge : s.graph.code site.node = some (.global entry.1) ∧
-        s.graph.expand 256 site.body = some entry.2 then
-      match h : s.declarations[entry.1]? with
-      | none => failure
-      | some target =>
-        match ht : annotate s.graph 256 [] [] (s.declarations.take entry.1) site.body (some target) with
-        | none => failure
-        | some term =>
-          if valid : Index.verify (s.globals.take entry.1) (normal target) term.term then
-            return ⟨target,term,found.1,found.2,edge.1,edge.2,h,ht,valid⟩
+    if edge : s.graph.code site.node = some (.global entry.1) then
+      return ⟨← definition s entry s.graph site.body,found.1,found.2,edge⟩
   failure
+
+structure Unused (r : Registration) (s : Statement) (entry : Nat × Raw) where
+  graph : Graph
+  indexed : sourceGraph r.header entry.2 = some graph
+  checked : Definition s entry graph graph.root
+
+private def unused (r : Registration) (s : Statement) (entry : Nat × Raw) :
+    Option (Unused r s entry) := do
+  match indexed : sourceGraph r.header entry.2 with
+  | none => failure
+  | some g => return ⟨g,indexed,← definition s entry g g.root⟩
 
 def Registration.entries (r : Registration) := r.methods ++ r.instances.map Prod.snd
 
--- The prefix consists of data declarations, including the generated
--- dictionary constructor. The unpacker is its own derived rule. Every
--- remaining slot needs a definition on the original graph.
+-- Presence is determined by actual declaration sites. Keep all source
+-- slots, including gaps, in the typing context. Only a reached instance
+-- can be selected as evidence in the caller.
+def Registration.reached (r : Registration) (sites : List BodySite) : Registration :=
+  let live := Std.HashSet.ofList (sites.map BodySite.slot)
+  { r with instances := r.instances.filter (fun e => live.contains e.2.1) }
+
+def Registration.omitted (r : Registration) (sites : List BodySite) : List (Nat × Raw) :=
+  let live := Std.HashSet.ofList (sites.map BodySite.slot)
+  r.instances.filterMap fun e => if live.contains e.2.1 then none else some e.2
+
+-- All reached accessor and instance definitions require original sites.
+-- Only unreferenced instances may use the separate source check.
 structure Checked (r : Registration) (s : Statement) (sites : List BodySite) where
   caller : Program s
   read : program s = some caller
   verified : Index.verify s.globals s.goal caller.term
-  canonical : Coherent r 0 caller.term
+  canonical : Coherent (r.reached sites) 0 caller.term
   methods : r.methods ≠ []
   keys : (r.instances.map Prod.fst).Nodup
   leading : dataBefore r.header r.unpack
   order : r.entries.map Prod.fst = List.range' (r.unpack+1) r.entries.length
   extent : r.unpack + 1 + r.entries.length = r.header.objects.length
-  count : r.entries.length = sites.length
-  bodies : ∀ e ∈ r.entries.zip (DefinitionChain.ordered sites), Nonempty (Body s e.1 e.2)
+  count : (r.reached sites).entries.length = sites.length
+  bodies : ∀ e ∈ (r.reached sites).entries.zip (DefinitionChain.ordered sites), Nonempty (Body s e.1 e.2)
+  others : ∀ e ∈ r.omitted sites, Nonempty (Unused r s e)
 
 private def checkViews (r : Registration) (s : Statement) (sites : List BodySite) :
     Option (Checked r s sites) := do
+  let live := r.reached sites
   if shape : r.methods ≠ [] ∧ (r.instances.map Prod.fst).Nodup ∧ dataBefore r.header r.unpack then
     if order : r.entries.map Prod.fst = List.range' (r.unpack+1) r.entries.length ∧
         r.unpack + 1 + r.entries.length = r.header.objects.length ∧
-        r.entries.length = sites.length then
-      let entries := r.entries.zip (DefinitionChain.ordered sites)
+        live.entries.length = sites.length then
+      let entries := live.entries.zip (DefinitionChain.ordered sites)
       if bodies : entries.all (fun e => (body s e.1 e.2).isSome) then
-        match parsed : program s with
-        | none => failure
-        | some caller =>
-          let selected ← coherent r 0 caller.term
-          if valid : Index.verify s.globals s.goal caller.term then
-            return ⟨caller,parsed,valid,selected.down,shape.1,shape.2.1,shape.2.2,order.1,
-              order.2.1,order.2.2,
-              fun e mem => by
-                obtain ⟨w,_⟩ := Option.isSome_iff_exists.mp (List.all_eq_true.mp bodies e mem)
-                exact ⟨w⟩⟩
+        if others : (r.omitted sites).all (fun e => (unused r s e).isSome) then
+          match parsed : program s with
+          | none => failure
+          | some caller =>
+            let selected ← coherent live 0 caller.term
+            if valid : Index.verify s.globals s.goal caller.term then
+              return ⟨caller,parsed,valid,selected.down,shape.1,shape.2.1,shape.2.2,order.1,
+                order.2.1,order.2.2,
+                fun e mem => by
+                  obtain ⟨w,_⟩ := Option.isSome_iff_exists.mp (List.all_eq_true.mp bodies e mem)
+                  exact ⟨w⟩,
+                fun e mem => by
+                  obtain ⟨w,_⟩ := Option.isSome_iff_exists.mp (List.all_eq_true.mp others e mem)
+                  exact ⟨w⟩⟩
   failure
 
 -- Filtering on reachable declaration names is safe only for method

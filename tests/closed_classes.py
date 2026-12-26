@@ -99,20 +99,42 @@ with tempfile.TemporaryDirectory() as tmp:
     dictionary, = (row.split()[1] for row in rows if row.startswith("def @instance::"))
     verify(program, inline_body(both, dictionary), accept=False)
 
+    flags = "%data flag : type where\n  high : flag\n  low : flag\n"
+    second = "%instance action flag where\n  start = high\n  step b = b\n"
+
     # Only step occurs in the proof. Its instance still contains start.
-    partial = data + methods + instance + "%synth use : color -o color\n"
+    prefix = data + flags + methods
+    use_step = "%synth use : color -o color\n"
+    partial = prefix + instance + use_step
     one = compile_graph(partial, "x => step x")
     assert "\ndef step " in one and "\ndef start " not in one
     verify(partial.replace("start = red", "start = blue"), one, accept=False, literate=True)
+
+    # An unrelated instance may appear on either side of the one in use.
+    # The graph stays the same, but every source equation must still check.
+    before = prefix + second + instance + use_step
+    after = prefix + instance + second + use_step
+    for text in (before, after, after.replace("start = high", "start = low")):
+        assert compile_graph(text, "x => step x") == one
+    for field, bad in [
+        ("start = high", "start = red"),   # wrong carrier
+        ("step b = b", "step b = high"),   # discards a linear argument
+        ("step b = b", "step b = step b"),  # no evidence for this instance yet
+        ("step b = b", "start = low"),
+        ("  start = high\n", ""),
+    ]:
+        for text in (before, after):
+            verify(text.replace(field, bad), one, accept=False)
+    verify(before.replace(second, second + second), one, accept=False)
+    verify(after.replace("start = red", "start = blue"), one, accept=False)
+    verify(before, inline_body(one, dictionary), accept=False)
 
     for invalid in (data + methods + instance + instance + goal,
                     program.replace("step x = x", "start = blue")):
         verify(invalid, both, accept=False)
 
     # The same method selects two distinct instances in a single proof.
-    flags = "%data flag : type where\n  high : flag\n  low : flag\n"
-    second = "%instance action flag where\n  start = high\n  step b = b\n"
-    multi = data + flags + methods + instance + second + "%synth use : color & flag\n"
+    multi = prefix + instance + second + "%synth use : color & flag\n"
     pair = compile_graph(multi, "<start, start>")
     assert pair.count("\ndef @instance::") == 2
     verify(multi.replace("start = high", "start = low"), pair, accept=False)

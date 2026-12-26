@@ -2113,10 +2113,14 @@ the proof text still checks.
 
 Use one file with data declarations first, one class, instances on
 those parameterless data types and a final `%synth` goal. The proof
-must use the instances. A method can return a constructor or pass its
-argument through, as in `step x = x`. The [barrier example](examples/action.no)
-also uses a library, generic helpers, case analysis and an equality
-goal that calls a helper. These fall outside this closed class check.
+must use at least one instance. Lean checks every instance in the
+source, even those omitted from the graph. For each instance the proof
+uses, the graph must match all its methods.
+
+A method can return a constructor or pass its argument through, as in
+`step x = x`. The [barrier example](examples/action.no) also uses a library,
+generic helpers, case analysis and an equality goal that calls a helper.
+These fall outside this closed class check.
 
 ## Producing certificates
 

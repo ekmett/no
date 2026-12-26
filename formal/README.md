@@ -1746,11 +1746,15 @@ and may bind arguments to the left of `=`.
 
 [ClassGraph](ClassGraph.lean) checks the original `NO-LF-1` rows,
 including the type-indexed dependent eliminator and the exact private
-unpacker. The caller cannot use the private eliminator. Every instance
-must occur in the graph, with all its fields. Only reached accessors
-need definition rows. For example, checking `x => step x` still rejects
-a changed `start` in the same dictionary. The [comparison tests](../tests/closed_classes.py)
-also select two carriers in the same proof.
+unpacker. The caller cannot use the private eliminator. Only reached
+accessors and instances need definition rows. Each reached instance
+includes its entire bundle, so checking `x => step x` still rejects a
+changed `start` in that dictionary. For an unused instance the checker
+indexes the source body separately, without adding a row to the caller.
+[Checked.definition](ClassCertificate.lean) recovers a typed body with
+checked usage in the strict prefix for every registered accessor and
+instance. The [comparison tests](../tests/closed_classes.py) cover unused
+instances and a proof selecting two carriers.
 
 [ClassCheck](ClassCheck.lean) requires each method application to supply
 the concrete carrier and its registered evidence slot. `Selected.unique`

@@ -26,9 +26,9 @@ theorem Selected.registered {n m c d : Nat} (hit : Selected r n m c d) :
   obtain ⟨_,_,rows,_⟩ := List.lookup_eq_some_iff.mp found
   exact ⟨j,e,by simp [rows],rfl⟩
 
-theorem Checked.declared (c : Checked r s sites) {e} (mem : e ∈ r.entries) :
+theorem Checked.declared (c : Checked r s sites) {e} (mem : e ∈ (r.reached sites).entries) :
     ∃ k ∈ sites, Nonempty (Body s e k) := by
-  have len : r.entries.length = (DefinitionChain.ordered sites).length := by
+  have len : (r.reached sites).entries.length = (DefinitionChain.ordered sites).length := by
     simpa [DefinitionChain.ordered] using c.count
   rw [← List.map_fst_zip (Nat.le_of_eq len)] at mem
   obtain ⟨⟨_,k⟩,hit,rfl⟩ := List.mem_map.mp mem
@@ -36,6 +36,27 @@ theorem Checked.declared (c : Checked r s sites) {e} (mem : e ∈ r.entries) :
   have h := List.mem_map_of_mem (f:=Prod.snd) hit
   rw [List.map_snd_zip (Nat.le_of_eq len.symm)] at h
   exact (List.mergeSort_perm sites _).mem_iff.mp h
+
+-- Reordering the live entries never permits an omitted declaration
+-- to escape the source check. There is a typed body at every slot.
+theorem Checked.definition (c : Checked r s sites) {e} (mem : e ∈ r.entries) :
+    ∃ g i, Nonempty (Definition s e g i) := by
+  by_cases live : e ∈ (r.reached sites).entries
+  · obtain ⟨k,_,⟨b⟩⟩ := c.declared live
+    exact ⟨s.graph,k.body,⟨b.toDefinition⟩⟩
+  have missed : e ∈ r.omitted sites := by
+    rcases List.mem_append.mp mem with earlier | later
+    · exact False.elim (live (List.mem_append_left _ earlier))
+    obtain ⟨d,hit,rfl⟩ := List.mem_map.mp later
+    apply List.mem_filterMap.mpr
+    refine ⟨d,hit,?_⟩
+    split
+    · rename_i present
+      exact False.elim (live (List.mem_append_right _ (List.mem_map_of_mem
+        (List.mem_filter.mpr ⟨hit,present⟩))))
+    · rfl
+  obtain ⟨b⟩ := c.others e missed
+  exact ⟨b.graph,b.graph.root,⟨b.checked⟩⟩
 
 theorem View.meaning (c : View r g sites) (v R ρ δ μ) :
     Meaning r.header v R ρ c.state.goal δ μ := by
@@ -52,11 +73,12 @@ theorem View.meaning (c : View r g sites) (v R ρ δ μ) :
     have size := c.checked.extent
     exact ⟨j - (r.unpack+1),by omega,by simp; omega⟩
   obtain ⟨e,found,rfl⟩ := List.mem_map.mp mem
-  obtain ⟨_,_,⟨b⟩⟩ := c.checked.declared found
+  obtain ⟨_,_,⟨b⟩⟩ := c.checked.definition found
   obtain rfl : a = normal b.target := Option.some.inj (slot.symm.trans (by
     simp [Statement.globals,b.declared]))
   exact .inl ⟨_,b.verified⟩
 
+#print axioms Checked.definition
 #print axioms View.meaning
 
 structure Certificate (src dag : String) where
@@ -98,7 +120,7 @@ private theorem origin {α β : Type} {xs : List α} {ys : List β} {f : α → 
 -- absent from the graph. The evidence in the caller selects the body
 -- of the equation at that position in the matching source instance.
 theorem Certificate.dispatch (c : Certificate src dag) {n m key d}
-    (hit : Selected c.registration n m key d) :
+    (hit : Selected (c.registration.reached c.sites) n m key d) :
     ∃ i method inst f field payload,
       c.input.methods[i]? = some method ∧
       method.1 ∈ c.names ∧ inst ∈ c.input.instances ∧
@@ -117,12 +139,14 @@ theorem Certificate.dispatch (c : Certificate src dag) {n m key d}
   have getterSite := c.verified.checked.declared (List.mem_append_left _ method)
   have instanceSite := c.verified.checked.declared
     (List.mem_append_right _ (List.mem_map_of_mem (f:=Prod.snd) stored))
+  change (k,u) ∈ c.registration.methods at method
+  have registered : (key,j,t) ∈ c.registration.instances := (List.mem_filter.mp stored).1
   rw [reg.getters] at method
   obtain ⟨⟨entry,slot⟩,atGetter,eq⟩ := List.mem_map.mp method
   obtain ⟨name,ty,i,read,selected,rfl⟩ := accessor_iff.mp (List.fst_mem_of_mem_zipIdx atGetter)
   cases eq
-  rw [reg.terms] at stored
-  obtain ⟨⟨⟨carrier,e⟩,pos⟩,atInstance,eq⟩ := List.mem_map.mp stored
+  rw [reg.terms] at registered
+  obtain ⟨⟨⟨carrier,e⟩,pos⟩,atInstance,eq⟩ := List.mem_map.mp registered
   cases eq
   obtain ⟨inst,mem,decl⟩ := origin reg.instances (List.fst_mem_of_mem_zipIdx atInstance)
   obtain ⟨same,_,f,field,payload,chosen,body,built,reduce⟩ := dictionary_method decl read
@@ -134,7 +158,7 @@ theorem Certificate.dispatch (c : Certificate src dag) {n m key d}
 
 theorem checked (ok : check src dag = some t) :
     ∃ c : Certificate src dag, c.verified.state.goal = t ∧
-      Coherent c.registration 0 c.verified.checked.caller.term ∧
+      Coherent (c.registration.reached c.sites) 0 c.verified.checked.caller.term ∧
       Usage.run c.verified.checked.caller.flow [] = some [] ∧
       (∀ v R ρ δ μ, Meaning c.registration.header v R ρ t δ μ) ∧
       blocked c.registration.header t = false := by
