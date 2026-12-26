@@ -1,6 +1,6 @@
 import GoldAdmission
 import PublicAdmission
-import GoldLFAdmission
+import GoldLFSearch
 import ModuleFiles
 import NativeExact
 import NativeRelation
@@ -22,7 +22,8 @@ private def usage :=
   "no-lean-projection --specialize signed BITS SOURCE PLAN CASE [NEW_PLAN [VALUES NEW_VALUES]]\n" ++
   "  CASE uses one-based ARG=VALUE or natural NAME=VALUE. Omit outputs when no equations remain.\n" ++
   "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
-  "no-lean-projection --prove-gold-spine (plain|padded) SOURCE DAG NEW_PROOF\n" ++
+  "no-lean-projection --prove-gold-spine (plain|padded) SOURCE [DAG] NEW_PROOF\n" ++
+  "  Omit DAG to search a supported class-function refinement.\n" ++
   "no-lean-projection --prove-gold-public (plain|padded) natural SOURCE PLAN VALUES NEW_PROOF\n" ++
   "no-lean-projection --prove-gold-public (plain|padded) signed BITS SOURCE PLAN VALUES NEW_PROOF\n" ++
   "  Print the --publish line only after storing the proof for the marked case.\n" ++
@@ -179,7 +180,8 @@ private def specializeCase (query : Relation) (plan claims : String) (outputs : 
   return 0
 
 private def writeGold (mode : GoldProtocol.Mode) (output : String)
-    (prepare : IO (Except String (Option String × GoldWriterInput.Job))) : IO UInt32 := do
+    (prepare : IO (Except String (Option String × GoldWriterInput.Job)))
+    (failure : Option String := none) : IO UInt32 := do
   -- The check avoids an expensive issuance for an existing path. The
   -- exclusive open in writeFresh remains authoritative in case of races.
   if (← (System.FilePath.mk output).symlinkMetadata.toBaseIO).isOk then
@@ -192,7 +194,8 @@ private def writeGold (mode : GoldProtocol.Mode) (output : String)
     | .error () => throw (IO.userError "short entropy read")
     | .ok result => pure result
   let profile := match mode with | .plain => "plain" | .padded => "padded"
-  let some bytes := result | reject s!"invalid assignment or {profile} proof generation failed"
+  let some bytes := result
+    | reject (failure.getD s!"invalid assignment or {profile} proof generation failed")
   let proof : ByteArray := ⟨bytes.toArray⟩
   writeFresh output proof
   match publication with
@@ -222,6 +225,12 @@ private def goldMode : String → Option GoldProtocol.Mode
   | "plain" => some .plain
   | "padded" => some .padded
   | _ => none
+
+private def solveSpine (profile source output : String) : IO UInt32 := do
+  let some mode := goldMode profile | reject "expected plain or padded"
+  writeGold mode output (failure := some s!"experimental {profile} proof generation failed") do
+    let input ← spineSource source
+    pure ((GoldLFSearch.writer hashes mode input).map (none, ·))
 
 private def provePublic (profile : String) (query : Relation) (plan values output : String) :
     IO UInt32 := do
@@ -299,6 +308,9 @@ def main (args : List String) : IO UInt32 := do
     catch e => reject e.toString
   | ["--prove-gold-spine", "padded", source, graph, output] =>
     try proveSpine .padded source graph output
+    catch e => reject e.toString
+  | ["--prove-gold-spine", profile, source, output] =>
+    try solveSpine profile source output
     catch e => reject e.toString
   | ["--prove-gold-public", profile, "natural", source, plan, values, output] =>
     try provePublic profile (.natural source) plan values output

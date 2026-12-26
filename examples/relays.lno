@@ -1,0 +1,61 @@
+One pulse, two clocks
+=====================
+
+A relay sends each pulse to both clocks. Clock A has three marks and
+clock B has five. Both start at zero. How many pulses will put each
+clock one mark before zero?
+
+> %use foundation
+>
+> %data mark : type where
+>   a0 : mark
+>   a1 : mark
+>   a2 : mark
+>   b0 : mark
+>   b1 : mark
+>   b2 : mark
+>   b3 : mark
+>   b4 : mark
+
+Each pulse advances one mark on the same clock.
+
+> %class clock a where
+>   pulse : a -o a
+>
+> %instance clock mark where
+>   pulse x = case x of
+>     a0 => a1
+>     a1 => a2
+>     a2 => a0
+>     b0 => b1
+>     b1 => b2
+>     b2 => b3
+>     b3 => b4
+>     b4 => b0
+
+The two equations share one linear function `f`. The checked solver
+must find a single nonempty sequence of pulses that satisfies both.
+
+> %synth relays : refine (mark -o mark)
+>   (f => eq mark (f a0) a2 & eq mark (f b0) b4)
+
+One more pulse would bring both clocks back to zero. That first
+happens after 15 pulses, the least common multiple of 3 and 5.
+So the shortest solution takes **14 pulses**.
+
+Run the checked solver and verify its proof from the checkout root.
+
+```sh
+d=$(mktemp -d)
+s=examples/relays.lno
+k=proof/lean/.lake/build/bin/no-lean-projection
+"$k" --prove-gold-spine plain "$s" "$d/proof"
+"$k" --verify-gold-spine plain "$s" "$d/proof"
+```
+
+To inspect the assignment separately, run
+`formal/.lake/build/bin/no-lean --spine-values "$s" > "$d/values"`.
+
+Under the experimental Gold assumptions, verification establishes that
+a function exists for these two inputs. The minimum follows from the
+cycle lengths. Proofs can disclose witness data.

@@ -133,11 +133,12 @@ that any fragmentation gives the in-memory verdict when I/O succeeds.
 
 ### LF proofs from public sources
 
-For a supported `%synth` application goal, give the prover the original
-source and a `NO-LF-1` graph from `no-check --compile-proof` (UTF-8,
-at most 256 KiB each). The [writer](../../formal/GoldLFAdmission.lean)
-checks the graph against the source and derives the plan and assignment
-in memory. Only the proof is written. Use a new output path.
+For a supported `%synth` application goal, the [writer](../../formal/GoldLFAdmission.lean)
+checks a supplied `NO-LF-1` graph against the original source (UTF-8,
+at most 256 KiB each). It derives the plan and assignment in memory.
+Only [class-function refinements](#checking-one-function-on-several-inputs)
+support omitting the graph to search from the source. A supplied graph
+that fails checking always causes rejection. Use a new proof path.
 
 ```sh
 "$k" --prove-gold-spine plain "$source" "$graph" "$proof"
@@ -307,8 +308,8 @@ call must use a visible linear method or a visible helper that refers
 to a method, possibly through earlier helpers.
 
 With `n` constructors the plan allows one to `n` calls, including
-repeats. Each helper counts as one call. A successful search can
-still yield a graph outside this fragment or exceed the
+repeats. Each helper counts as one call. The ordinary `no` solver can
+still return a graph outside this fragment or exceed the
 [planner's limits](../../formal/README.md#class-functions-on-finite-data).
 
 **Compatibility.** Regenerate plans, assignments and proofs that
@@ -346,33 +347,57 @@ twice : {0 a : type, w d : action a}. a -o a =
 %synth restore : refine (barrier -o barrier)
   (f => eq barrier (f lowered) lowered & eq barrier (f raised) raised)
 NO
-target/release/no --proof-graph "$d/restore.no" > "$d/restore.dag"
-target/release/no-check --verify-proof "$d/restore.dag" "$d/restore.no"
-formal/.lake/build/bin/no-lean --verify-closed "$d/restore.no" "$d/restore.dag"
-"$k" --prove-gold-spine plain "$d/restore.no" "$d/restore.dag" "$d/restore.gold"
+lean=formal/.lake/build/bin/no-lean
+"$k" --prove-gold-spine plain "$d/restore.no" "$d/restore.gold"
 "$k" --verify-gold-spine plain "$d/restore.no" "$d/restore.gold"
 ```
 
-`--verify-closed` evaluates the function in the graph at **both** inputs.
-`--verify-gold-spine` uses the chosen mode, source and proof. Under the
-[Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone)
-it establishes that some nonempty chain of eligible calls satisfies
-both equations. Verification leaves open which chain was used.
+Without a graph, `--prove-gold-spine MODE SOURCE NEW_PROOF` searches
+for a shortest **nonempty** chain satisfying all observations. Each
+specialized method or helper call costs one. Lean picks `twice` over
+`x => step (step x)` even though the helper body also takes two steps.
+
+Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+verification establishes that some nonempty chain meets both equations.
+It leaves the chain and its length open.
 **Proofs can disclose witness data**, even in `padded` mode.
 
-The example uses the [default synthesis depth](../../LF.md#choosing-a-synthesis-depth)
-of four. Search can also find an ordinary LF term outside the supported
-fragment. To choose the chain yourself, replace the `--proof-graph` line
-with these commands.
+To inspect the assignment separately, `--spine-values SOURCE` runs the
+[same search](../../formal/README.md#searching-for-a-class-function)
+and prints a full `$values` record. Check it against the source plan.
 
 ```sh
-echo 'restore = b k => k twice <refl barrier lowered, refl barrier raised>' > "$d/term"
-target/release/no-check --compile-proof "$d/term" "$d/restore.no" > "$d/restore.dag"
+"$lean" --spine-plan "$d/restore.no" > "$d/plan"
+"$lean" --spine-values "$d/restore.no" > "$d/values"
+"$lean" --link-spine "$d/restore.no" "$d/plan" "$d/values"
 ```
 
-Try replacing `twice` in the proof with `(x => step (step x))`. This
-changes the assignment under the same public plan. Use a fresh proof
-path for each run.
+To check a particular function, supply its graph. Here the direct
+checker evaluates the function at **both** inputs. The writer uses
+the two calls as supplied, even though `twice` is shorter.
+
+```sh
+echo 'restore = b k => k (x => step (step x)) <refl barrier lowered, refl barrier raised>' > "$d/term"
+target/release/no-check --compile-proof "$d/term" "$d/restore.no" > "$d/restore.dag"
+target/release/no-check --verify-proof "$d/restore.dag" "$d/restore.no"
+"$lean" --verify-closed "$d/restore.no" "$d/restore.dag"
+"$k" --prove-gold-spine plain "$d/restore.no" "$d/restore.dag" "$d/written.gold"
+"$k" --verify-gold-spine plain "$d/restore.no" "$d/written.gold"
+```
+
+Try removing the two lines defining `twice` and running
+`target/release/no --proof "$d/restore.no"`. The
+[ordinary solver](../../LF.md#choosing-a-synthesis-depth) can return
+the identity `x => x`. This solves the LF goal but makes no class call.
+If you supply that identity graph from `--proof-graph`, both
+`--spine-values DAG SOURCE` and the writer reject it without searching.
+Omit the graph and Lean finds two calls to `step`.
+
+If you also change `lowered => raised` to `lowered => lowered`,
+every call leaves the barrier lowered. The diagnostic
+`no permitted nonempty class-function path matches the observations`
+rules out all nonempty chains of the admitted calls, even beyond the
+plan's length bound. Other LF terms remain possible.
 
 With `n` constructors and `d` distinct starting positions, the planner
 first allows up to `n^d` calls. The barrier plan allows four, and
@@ -380,14 +405,14 @@ first allows up to `n^d` calls. The barrier plan allows four, and
 uses [distinct requested outputs](../../formal/README.md#class-functions-on-finite-data)
 to try a tighter bound. The source alone determines the plan. If any
 nonempty chain works in the compiled table, one fits the chosen bound.
-The writer checks the exact chain supplied. The direct checker can
-accept longer chains within its own budgets.
+The direct checker can accept longer chains within its own budgets.
 
 The bound cannot exceed 4,096 calls. The entire plan must fit
 4,096 slots, 16,384 gates and 256 KiB. Repeated observations still
-count toward evaluation work. A refusal leaves existence open.
-Successfully compiled refinements pass padded writer preflight.
-To use that mode, select `padded` at both ends.
+count toward evaluation work. An unsupported source or a planning
+failure leaves existence open. A [successful search](../../formal/GoldLFSearchSound.lean)
+prepares the writer in either mode. Sampling can still fail. To use
+`padded`, select it at both ends.
 
 ### Natural relation proofs
 

@@ -357,6 +357,11 @@ spare : {0 a : type, w d : action a}. a = a d => start
     source.write_text(imports + goal)
     public = run(lean, "--spine-plan", source)
     plan.write_bytes(public)
+    # The ordinary class goal has a plan and supports explicit graphs.
+    # Search without a graph is restricted to function observations.
+    run(lean, "--spine-values", source, reject=True)
+    run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+    assert not proof.exists()
     compile_graph(source, "x => x")
     run(lean, "--spine-values", dag, source, reject=True)
     issue(source, "plain", reject=True)
@@ -607,6 +612,35 @@ twice : {0 a : type, w d : motion a}. a -o a = a d x => toggle (toggle x)
     verify(source, "plain", claim=b"proof of an LF function satisfying the checked input/output constraint")
     source.write_text(text.replace("(f raised) raised", "(f raised) lowered"))
     assert run(lean, "--spine-plan", source) != public
+    run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
+
+    # Reset merges both inputs. The empty path would satisfy the
+    # first goal, but every nonempty path sends raised to lowered.
+    proof.unlink()
+    reset = text.replace("lowered => raised", "lowered => lowered")
+    conflict = text.replace("(f raised) raised", "(f lowered) raised")
+    for impossible in (reset, conflict):
+        source.write_text(impossible)
+        run(lean, "--spine-plan", source)
+        run(lean, "--spine-values", source, reject=True)
+        run(projection, "--prove-gold-spine", "plain", source, proof, reject=True)
+        assert not proof.exists()
+
+    # The partial goal needs a single observation. A supplied identity
+    # still fails projection even though search can solve this source.
+    source.write_text(reset.replace(" & eq gate (f raised) raised", ""))
+    compile_graph(source, "b k => k (x => x) (p h => h)")
+    run(lean, "--spine-values", dag, source, reject=True)
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    dag.unlink()
+    assert not list(root.iterdir())
+    status = run(projection, "--prove-gold-spine", "plain", source, proof)
+    assert b"$values" not in status and b"NO-LF-1" not in status, status
+    plan.write_bytes(run(lean, "--spine-plan", source))
+    claim = b"proof of an LF function satisfying the checked input/output constraint"
+    verify(source, "plain", claim=claim)
+    source.write_text(text)
     run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
 
 

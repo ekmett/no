@@ -1729,8 +1729,9 @@ For [marked queries](proof/lean/README.md#proving-directly-from-a-marked-query),
 the source, original plan and public case determine the residual plan
 first. That plan determines admission and packet count. When specialization
 leaves no equations, use the direct check. For an LF spine the original
-source or module snapshot determines the plan, and the graph supplies
-the writer's assignment.
+source or module snapshot determines the plan. A supplied graph fixes
+the assignment. For [class-function refinements](proof/lean/README.md#checking-one-function-on-several-inputs),
+the writer can also search for an assignment from the source alone.
 
 This extension preserves existing `plain` and zero-cap `padded` proofs
 on unchanged plans. Both tools must support the new admission step for

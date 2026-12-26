@@ -1,3 +1,4 @@
+import FreshFrontier
 import PathShortening
 
 /- A word must work for every pair. Run it on the tuple of distinct
@@ -5,6 +6,7 @@ import PathShortening
    all samples at once. The compiler never constructs this graph. -/
 namespace No.ObservationHorizon
 open UnitFlow (Edge)
+open FreshFrontier (shorter)
 open PathTape (Path)
 set_option autoImplicit false
 
@@ -110,10 +112,10 @@ private theorem vertex {n d} {xs : List Nat} :
     | nil => simp [tuples]
     | cons x xs => simp [tuples,ih]; grind
 
-private def productStep (step : Nat → Nat → Nat) (xs : List Nat) (a : Nat) :=
+def productStep (step : Nat → Nat → Nat) (xs : List Nat) (a : Nat) :=
   xs.map fun x => step x a
 
-private theorem product_run (step : Nat → Nat → Nat) (ss actions : List Nat) :
+theorem product_run (step : Nat → Nat → Nat) (ss actions : List Nat) :
     actions.foldl (productStep step) ss = ss.map (actions.foldl step ·) := by
   induction actions generalizing ss with
   | nil => simp
@@ -151,21 +153,6 @@ theorem positive (ne : obs ≠ []) (valid : ∀ p ∈ obs, p.1 < n) : 0 < horizo
 
 #print axioms lower
 #print axioms positive
-
-private theorem shorter {xs ys : List Nat} (nd : xs.Nodup) (sub : xs ⊆ ys) :
-    xs.length ≤ ys.length := by
-  induction xs generalizing ys with
-  | nil => simp
-  | cons x xs ih =>
-    obtain ⟨here,later⟩ := List.cons_subset.mp sub
-    obtain ⟨fresh,tail⟩ := List.nodup_cons.mp nd
-    have small : xs ⊆ ys.erase x := fun z hit =>
-      (List.mem_erase_of_ne (by rintro rfl; contradiction : z ≠ x)).mpr (later hit)
-    have step := ih tail small
-    rw [List.length_erase_of_mem here] at step
-    have := List.length_pos_of_mem here
-    simp only [List.length_cons]
-    omega
 
 private theorem input_le (n : Nat) {obs larger : Samples} (sub : obs ⊆ larger) :
     (inputs n obs).length ≤ larger.length := by
@@ -364,32 +351,58 @@ private theorem includeTuple (pool xs : List Nat) (k : Nat)
     refine List.mem_flatMap.mpr ⟨x,here,List.mem_map.mpr ⟨xs,ih _ tail ?_,rfl⟩⟩
     exact fun z h => (List.mem_erase_of_ne (by rintro rfl; contradiction : z ≠ x)).mpr (later h)
 
-private def pool (n p k : Nat) :=
+def pool (n p k : Nat) :=
   (tuples n p).flatMap fun xs => (injectiveTuples (List.range n) k).map (xs ++ ·)
 
 private theorem pool_size (n p k : Nat) :
     (pool n p k).length = n^p * falling n k := by
   simp [pool,List.length_flatMap,List.map_const',List.sum_replicate_nat,countTuples,cardinal]
 
--- Split the input coordinates into extras and one representative of
--- each image. This partition is used only to count possible prefixes.
-private theorem partition (f : Nat → Nat) (ss : List Nat) :
-    ∃ rest reps : List Nat, (rest ++ reps).Perm ss ∧ (reps.map f).Nodup ∧
-      ∀ y, y ∈ reps.map f ↔ y ∈ ss.map f := by
+-- Keep one representative per requested image. The set belongs only
+-- to this initial partition, never to a state in the search frontier.
+private def place (f : Nat → Nat) (x : Nat) (p : List Nat × List Nat × Std.HashSet Nat) :=
+  let y := f x
+  if p.2.2.contains y then (x::p.1,p.2) else (p.1,x::p.2.1,p.2.2.insert y)
+
+def separate (f : Nat → Nat) (ss : List Nat) : List Nat × List Nat :=
+  let p := ss.foldr (place f) ([],[],∅)
+  (p.1,p.2.1)
+
+private theorem placed (f : Nat → Nat) (ss : List Nat) :
+    let (rest,reps,seen) := ss.foldr (place f) ([],[],∅)
+    (rest ++ reps).Perm ss ∧ (reps.map f).Nodup ∧
+      (∀ y, y ∈ reps.map f ↔ y ∈ ss.map f) ∧ (∀ y, y ∈ seen ↔ y ∈ reps.map f) := by
   induction ss with
-  | nil => exact ⟨[],[],.refl _,by simp,by simp⟩
+  | nil => simp
   | cons x xs ih =>
-    obtain ⟨rest,reps,perm,nd,image⟩ := ih
-    by_cases seen : f x ∈ reps.map f
-    · refine ⟨x::rest,reps,.cons x perm,nd,?_⟩
+    rw [List.foldr_cons]
+    generalize hx : List.foldr (place f) ([],[],∅) xs = p at *
+    obtain ⟨rest,reps,seen⟩ := p
+    obtain ⟨perm,nd,image,keys⟩ := ih
+    simp only [place,← Std.HashSet.mem_iff_contains,keys]
+    split
+    · rename_i old
+      refine ⟨.cons x perm,nd,?_,keys⟩
       intro y
       simp only [List.map_cons,List.mem_cons]
       rw [← image]
-      exact ⟨Or.inr,fun h => h.elim (fun eq => eq.symm ▸ seen) id⟩
-    · refine ⟨rest,x::reps,?_,List.nodup_cons.mpr ⟨seen,nd⟩,?_⟩
-      · exact List.perm_middle.trans (.cons x perm)
+      exact ⟨Or.inr,fun h => h.elim (fun eq => eq.symm ▸ old) id⟩
+    · rename_i fresh
+      refine ⟨List.perm_middle.trans (.cons x perm),List.nodup_cons.mpr ⟨fresh,nd⟩,?_,?_⟩
+      · simp [image]
       · intro y
-        simp [image]
+        simp [keys,eq_comm (a:=f x)]
+
+theorem separate_ok {f : Nat → Nat} {ss rest reps : List Nat}
+    (eq : separate f ss = (rest,reps)) :
+    (rest ++ reps).Perm ss ∧ (reps.map f).Nodup ∧
+      ∀ y, y ∈ reps.map f ↔ y ∈ ss.map f := by
+  have h := placed f ss
+  unfold separate at eq
+  generalize hx : List.foldr (place f) ([],[],∅) ss = p at *
+  obtain ⟨a,b,c⟩ := p
+  cases eq
+  exact ⟨h.1,h.2.1,h.2.2.1⟩
 
 private theorem representative_count {f : Nat → Nat} {reps : List Nat}
     (valid : ∀ p ∈ obs, p.1 < n) (exactResult : ∀ p ∈ obs, f p.1 = p.2)
@@ -418,43 +431,66 @@ private theorem distinct_prefix (f : Nat → Nat → Nat) (reps u v : List Nat)
     (fun x y ne (eq : x = y) => ne (by rw [eq]))
   simpa only [List.map_map,Function.comp_def,List.foldl_append] using nd
 
+-- The executable search checks this predicate directly. The list
+-- witnessing its cardinality stays in the proof.
+def Admissible (n p k : Nat) (xs : List Nat) : Prop :=
+  xs.length = p+k ∧ (∀ x ∈ xs, x < n) ∧ (xs.drop p).Nodup
+
+theorem Admissible.member {p k : Nat} {xs : List Nat} (h : Admissible n p k xs) :
+    xs ∈ pool n p k := by
+  obtain ⟨len,small,nd⟩ := h
+  refine List.mem_flatMap.mpr ⟨xs.take p,vertex.mpr ⟨by simp [len],?_⟩,
+    List.mem_map.mpr ⟨xs.drop p,includeTuple _ _ k (by simp [len]) nd ?_,List.take_append_drop ..⟩⟩
+  · exact fun x hx => small x (List.mem_of_mem_take hx)
+  · exact fun x hx => List.mem_range.mpr (small x (List.mem_of_mem_drop hx))
+
+theorem pool_tight {rest reps : List Nat} {f : Nat → Nat}
+    (valid : ∀ p ∈ obs, p.1 < n) (exactResult : ∀ p ∈ obs, f p.1 = p.2)
+    (parts : separate f (inputs n obs) = (rest,reps)) :
+    (pool n rest.length reps.length).length = tight n obs := by
+  obtain ⟨perm,nd,image⟩ := separate_ok parts
+  have count := representative_count valid exactResult nd image
+  simp only [tight]
+  rw [pool_size,← count,← perm.length_eq,List.length_append,
+    Nat.min_eq_right (Nat.le_add_left ..),Nat.add_sub_cancel]
+
+theorem prefix_ok {u v rest reps : List Nat} {step : Nat → Nat → Nat}
+    (closed : ∀ i, i < n → ∀ a ∈ u, step i a < n)
+    (small : ∀ x ∈ rest ++ reps, x < n)
+    (nd : (reps.map ((u++v).foldl step ·)).Nodup) :
+    Admissible n rest.length reps.length (u.foldl (productStep step) (rest++reps)) := by
+  have bounded : ∀ i, i < n → u.foldl step i < n := by
+    clear nd
+    induction u with
+    | nil => exact fun _ hi => hi
+    | cons a u ih =>
+      intro i hi
+      exact ih (fun j hj x hx => closed j hj x (List.mem_cons_of_mem _ hx)) _
+        (closed i hi a List.mem_cons_self)
+  rw [product_run]
+  refine ⟨by simp,?_,?_⟩
+  · intro x hx
+    obtain ⟨i,hi,rfl⟩ := List.mem_map.mp hx
+    exact bounded i (small _ hi)
+  · rw [List.map_append,List.drop_left' (List.length_map _)]
+    exact distinct_prefix step reps u v nd
+
 theorem simultaneous_tight (step : Nat → Nat → Nat)
     (closed : ∀ i, i < n → ∀ a ∈ actions, step i a < n)
     (valid : ∀ p ∈ obs, p.1 < n)
     (positive : actions ≠ []) (exactResult : ∀ p ∈ obs, actions.foldl step p.1 = p.2) :
     ∃ ys, ys.Sublist actions ∧ ys ≠ [] ∧ ys.length ≤ tight n obs ∧
       ys.head? = actions.head? ∧ ∀ p ∈ obs, ys.foldl step p.1 = p.2 := by
-  obtain ⟨rest,reps,perm,nd,image⟩ := partition (actions.foldl step ·) (inputs n obs)
-  have count := representative_count valid exactResult nd image
+  generalize layout : separate (actions.foldl step ·) (inputs n obs) = parts
+  obtain ⟨rest,reps⟩ := parts
+  obtain ⟨perm,nd,_⟩ := separate_ok layout
   let vertices := pool n rest.length reps.length
-  have card : vertices.length = tight n obs := by
-    unfold vertices
-    simp only [tight]
-    rw [pool_size,← count,← perm.length_eq,List.length_append,
-      Nat.min_eq_right (Nat.le_add_left ..),Nat.add_sub_cancel]
+  have card : vertices.length = tight n obs := pool_tight valid exactResult layout
   have inside (u v : List Nat) (eq : actions = u ++ v) :
       u.foldl (productStep step) (rest++reps) ∈ vertices := by
-    have bounded : ∀ i, i < n → u.foldl step i < n := by
-      have sub : u ⊆ actions := eq.symm ▸ List.subset_append_left _ _
-      clear eq
-      induction u with
-      | nil => exact fun _ hi => hi
-      | cons a u ih =>
-        obtain ⟨here,later⟩ := List.cons_subset.mp sub
-        exact fun i hi => ih later _ (closed i hi a here)
-    have below (x) (mem : x ∈ rest ++ reps) :=
-      bounded x (mem_inputs.mp (perm.subset mem)).1
-    rw [product_run,List.map_append]
-    refine List.mem_flatMap.mpr ⟨rest.map (u.foldl step ·),vertex.mpr ⟨List.length_map _,?_⟩,
-      List.mem_map.mpr ⟨reps.map (u.foldl step ·),
-        includeTuple _ _ _ (List.length_map _) (distinct_prefix step reps u v ?_) ?_,rfl⟩⟩
-    · intro x hit
-      obtain ⟨j,hj,rfl⟩ := List.mem_map.mp hit
-      exact below j (List.mem_append_left _ hj)
-    · rwa [← eq]
-    · intro x hit
-      obtain ⟨j,hj,rfl⟩ := List.mem_map.mp hit
-      exact List.mem_range.mpr (below j (List.mem_append_right _ hj))
+    have sub : u ⊆ actions := eq.symm ▸ List.subset_append_left _ _
+    exact Admissible.member (prefix_ok (v:=v) (fun i hi a ha => closed i hi a (sub ha))
+      (fun _ h => (mem_inputs.mp (perm.subset h)).1) (by rwa [← eq]))
   have start : rest++reps ∈ vertices := inside [] actions rfl
   obtain ⟨ys,sub,ne,len,first,same⟩ := shortenAlong _ start positive inside
   rw [product_run,product_run] at same
@@ -473,6 +509,10 @@ theorem simultaneous (step : Nat → Nat → Nat)
   obtain ⟨ys,sub,ne,len,first,all⟩ := simultaneous_tight step closed valid positive exactResult
   exact ⟨ys,sub,ne,Nat.le_trans len (tight_le ..),first,all⟩
 
+#print axioms separate_ok
+#print axioms Admissible.member
+#print axioms pool_tight
+#print axioms prefix_ok
 #print axioms simultaneous_tight
 #print axioms simultaneous
 

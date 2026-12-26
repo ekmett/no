@@ -5,7 +5,7 @@ import ModuleFiles
 import ModuleClassClosed
 import SubjectTagSource
 import Applications
-import ModuleApplications
+import RefinedSourceSolve
 import Literate
 import LinkedText
 import ArithmeticText
@@ -344,6 +344,22 @@ private def optionalGraph : List String → Option (Option String)
   | [path] => some (some path)
   | _ => none
 
+-- A supplied graph must project the actual caller, even when a
+-- different caller would satisfy the same observations.
+private def spineValues : List String → IO UInt32
+  | [source] => do
+    let .inr snap ← No.EventText.ModuleFiles.readSpine source
+      | return ← reject No.RefinedSourceSolve.Failure.unsupported.message
+    match No.RefinedSourceSolve.solve snap with
+    | .error reason => reject reason.message
+    | .ok s => IO.print s.text; return 0
+  | [dag,source] => do
+    let values := match ← No.EventText.ModuleFiles.readSpine source with
+      | .inl raw => fun text => No.Applications.valuesFile text source raw
+      | .inr snap => fun text => No.ModuleApplications.valuesText text snap
+    output (values (← read dag)) "rejected linear application assignment" IO.print
+  | _ => pure 2
+
 private def linkSpine (args : List String) : IO UInt32 := do
   let source :: tape :: record :: rest := args | return 2
   let some graph := optionalGraph rest | return 2
@@ -425,12 +441,7 @@ private def commands : List Command := [
       | .inl raw => No.Applications.planFile source raw
       | .inr snap => No.ModuleApplications.planText snap
     output plan "invalid linear application source or plan" IO.print,
-  positional "--spine-values" "DAG SOURCE" fun args => do
-    let [dag,source] := args | return 2
-    let values := match ← No.EventText.ModuleFiles.readSpine source with
-      | .inl raw => fun text => No.Applications.valuesFile text source raw
-      | .inr snap => fun text => No.ModuleApplications.valuesText text snap
-    output (values (← read dag)) "rejected linear application assignment" IO.print,
+  positional "--spine-values" "[DAG] SOURCE" spineValues,
   positional "--link-spine" "SOURCE PLAN RECORD [DAG]" linkSpine,
   positional "--inspect-subject" "DAG SOURCE" fun args => do
     let [dag,source] := args | return 2
@@ -561,6 +572,7 @@ private def dispatch (args : List String) : IO UInt32 := do
     IO.println s!"usage: {batchUsage}"
     IO.println "       no-lean -h | --help"
     for c in commands do IO.println s!"       {c.usage}"
+    IO.println "Without a DAG, --spine-values searches only admitted class-function refinements."
     IO.println "SOURCE paths and batch %find sources ending in .lno use literate No."
     IO.println "Use -- before a batch or ./ before a filename beginning with a dash."
     return 0

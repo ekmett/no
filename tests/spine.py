@@ -1,6 +1,6 @@
 """The source fixes a typing problem. Each opening chooses a quantitative derivation."""
 from itertools import accumulate, permutations, product
-from math import comb
+from math import comb, lcm
 from pathlib import Path
 import subprocess
 import sys
@@ -2661,6 +2661,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for left, right, x, y in ((low, high, "lowered", "raised"),
                               (high, low, "raised", "lowered")):
         ask(x, y)
+        run(lean, "--spine-values", source, reject=True)
         for single in left + right:
             refute(single)
         for a, b in product(left, right):
@@ -2675,15 +2676,16 @@ with tempfile.TemporaryDirectory() as tmp:
     # tree follows the left association of the public observations.
     source = root / "restore.no"
 
-    def wheel(states, inputs, *, idle=False, outputs=None):
+    def wheel(states, inputs, *, idle=False, outputs=None, rings=None):
         lines = ["%use foundation", "%data dial : type where"]
         lines.extend(f"  {x} : dial" for x in states)
         lines.extend(["%class motion a where", "  turn : a -o a"])
         if idle:
             lines.append("  rest : a -o a")
         lines.extend(["%instance motion dial where", "  turn x = case x of"])
-        for a, b in zip(states, states[1:] + states[:1], strict=True):
-            lines.append(f"    {a} => {b}")
+        for ring in rings or (states,):
+            for a, b in zip(ring, ring[1:] + ring[:1], strict=True):
+                lines.append(f"    {a} => {b}")
         if idle:
             lines.append("  rest x = x")
         pairs = zip(inputs, inputs if outputs is None else outputs, strict=True)
@@ -2691,11 +2693,12 @@ with tempfile.TemporaryDirectory() as tmp:
         lines.append(f"%synth restore : refine (dial -o dial) (f => {tests})")
         return "\n".join(lines) + "\n"
 
-    def rotation(inputs, turns):
+    def rotation(inputs, turns, outputs=None):
         body = "turn (" * turns + "x" + ")" * turns
-        tests = " & ".join(f"eq dial (f {x}) {x}" for x in inputs)
-        evidence = f"refl dial {inputs[0]}"
-        for x in inputs[1:]:
+        outputs = inputs if outputs is None else outputs
+        tests = " & ".join(f"eq dial (f {a}) {b}" for a, b in zip(inputs, outputs, strict=True))
+        evidence = f"refl dial {outputs[0]}"
+        for x in outputs[1:]:
             evidence = f"<{evidence}, refl dial {x}>"
         return f"pack (dial -o dial) (f => {tests}) (x => {body}) ({evidence})"
 
@@ -2713,7 +2716,9 @@ with tempfile.TemporaryDirectory() as tmp:
     project_rotation(wheel(compass, repeated), rotation(repeated, len(compass)))
     graph, values = project_rotation(wheel(compass, compass), rotation(compass, len(compass)))
     crossed = (compass[1], compass[0], *compass[2:])
+    assert run(lean, "--spine-values", source) == values
     plan_for(wheel(compass, compass, outputs=crossed))
+    run(lean, "--spine-values", source, reject=True)
     reject_graph(graph)
     run(lean, "--verify-closed", source, dag, reject=True)
     refute(values)
@@ -2741,5 +2746,19 @@ with tempfile.TemporaryDirectory() as tmp:
     run(check, "--verify-proof", dag, source)
     run(lean, "--verify-closed", source, dag)
     run(lean, "--spine-plan", source, reject=True)
+
+    # The same action drives disjoint cycles of length 3 and 5.
+    # The last position on both takes 14 turns. Returning to both
+    # starting positions takes 15 because the path must be nonempty.
+    rings = (("a0", "a1", "a2"), ("b0", "b1", "b2", "b3", "b4"))
+    inputs = tuple(r[0] for r in rings)
+    period = lcm(*(len(r) for r in rings))
+    for steps in (period - 1, period):
+        outputs = tuple(r[steps % len(r)] for r in rings)
+        text = wheel(rings[0] + rings[1], inputs, outputs=outputs, rings=rings)
+        _, manual = project_rotation(text, rotation(inputs, steps, outputs))
+        for path in (dag, full, plan):
+            path.unlink()
+        assert run(lean, "--spine-values", source) == manual
 
 print("Application proofs: routing, projections, grades, additive usage and bounded plans")

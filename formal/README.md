@@ -1950,6 +1950,62 @@ projection of a class refinement passes this direct check on the same
 source and graph. [GoldModulesWriter.prepare_direct](GoldModulesProducer.lean)
 ties that result to the bytes supplied to the writer before proof generation.
 
+#### Searching for a class function
+
+For an admitted class-function refinement, `--spine-values SOURCE`
+prints a full `$values` assignment. [Search](ModuleClassSearch.lean)
+uses one sequence of permitted calls for all observations. It finds
+a shortest **nonempty** sequence, counting a helper as one call.
+A one-call answer uses the bare function. Longer answers use a lambda.
+[Assignment replay](RefinedAssignment.lean) recovers that precise
+caller from the emitted words.
+
+Run this example from the repository root after building `no-check`
+and `no-lean`. The helper reaches `amber` in one call. The supplied
+graph instead applies `step` twice.
+
+```sh
+d=$(mktemp -d)
+lean=formal/.lake/build/bin/no-lean
+cat > "$d/find.no" <<'NO'
+%use foundation
+%data color : type where
+  red : color
+  green : color
+  amber : color
+%class action a where
+  step : a -o a
+twice : {0 a : type, w d : action a}. a -o a =
+  a d x => step (step x)
+%instance action color where
+  step c = case c of
+    red => green
+    green => amber
+    amber => red
+%synth findAction : refine (color -o color) (f => eq color (f red) amber)
+NO
+"$lean" --spine-plan "$d/find.no" > "$d/plan"
+"$lean" --spine-values "$d/find.no" > "$d/short"
+"$lean" --link-spine "$d/find.no" "$d/plan" "$d/short"
+cat > "$d/term" <<'NO'
+findAction = pack (color -o color) (f => eq color (f red) amber)
+  (x => step (step x)) (refl color amber)
+NO
+target/release/no-check --compile-proof "$d/term" "$d/find.no" > "$d/dag"
+"$lean" --spine-values "$d/dag" "$d/find.no" > "$d/written"
+"$lean" --link-spine "$d/find.no" "$d/plan" "$d/written" "$d/dag"
+```
+
+Both links print `accept spine link`. The same plan accepts both
+assignments. The four-file link also checks the caller, so replacing
+`"$d/written"` with `"$d/short"` in the last command fails. With a DAG,
+`--spine-values` checks that graph and rejects a bad one without searching.
+
+[The search result](RefinedSourceSolveSound.lean) distinguishes
+an unsupported source from an admitted plan with no permitted path.
+The latter rules out every nonempty sequence of the available actions,
+even beyond the plan horizon. It leaves other LF proofs open.
+
 ### Typing the complete refinement package
 
 [RefineClosed.typed](RefinementTyping.lean) reads the goal and term
@@ -2326,7 +2382,7 @@ uses indexed library functions and two additive arms. A compact
 opening reveals the binder order in each arm.
 
 [`Applications.readback`](Applications.lean) starts with successful
-`--spine-values`. The producer annotates the supplied graph using
+`--spine-values DAG SOURCE`. The producer annotates the supplied graph using
 `EventProof.program` for Core or `IndexEvents.program` for mixed binders.
 It projects that evidence into the chosen plan and checks that the
 opening reconstructs the same evidence. The theorem gives the graph

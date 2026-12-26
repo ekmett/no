@@ -1,3 +1,4 @@
+import CharSplit
 import FriSize
 import DecimalText
 /- Render the two native FRI statement forms, prove literal colon
@@ -6,154 +7,13 @@ import DecimalText
 namespace No.NativeHeader
 open Encoding NativeFri NativeProjection LinkedComplete PrimeField
 
-private abbrev width := String.utf8ByteSize.go
-private def pos (xs : List Char) : String.Pos := ⟨width xs⟩
-
-private theorem append (xs ys : List Char) : width (xs ++ ys) = width xs + width ys := by
-  induction xs with
-  | nil => simp [width,String.utf8ByteSize.go]
-  | cons c cs ih =>
-    unfold width at *
-    rw [List.cons_append,String.utf8ByteSize.go,String.utf8ByteSize.go,ih]
-    omega
-
-private theorem head (c : Char) (cs : List Char) : width (c::cs) = c.utf8Size + width cs := by
-  rw [width,String.utf8ByteSize.go]
-  omega
-
-private theorem step (xs : List Char) (c : Char) : pos (xs ++ [c]) = pos xs + c := by
-  simp [pos,append,head,String.Pos.addChar_eq,show width [] = 0 from rfl]
-
-private theorem skip {xs ys : List Char} {i j : String.Pos}
-    (eq : j.byteIdx = i.byteIdx + width xs) (stop : String.Pos) :
-    String.extract.go₁ (xs ++ ys) i j stop = String.extract.go₂ ys j stop ∧
-    String.utf8GetAux (xs ++ ys) i j = String.utf8GetAux ys j j := by
-  induction xs generalizing i with
-  | nil =>
-    have same : i = j := String.Pos.ext eq.symm
-    subst i
-    cases ys <;> simp [String.extract.go₁,String.extract.go₂]
-  | cons c cs ih =>
-    rw [head] at eq
-    have := c.utf8Size_pos
-    have ne : i ≠ j := by intro e; subst i; omega
-    rw [List.cons_append,String.extract.go₁,String.utf8GetAux,if_neg ne,if_neg ne]
-    apply ih
-    rw [String.Pos.addChar_eq]
-    simp only
-    omega
-
-private theorem collect {xs ys : List Char} {i j : String.Pos}
-    (eq : j.byteIdx = i.byteIdx + width xs) :
-    String.extract.go₂ (xs ++ ys) i j = xs := by
-  induction xs generalizing i with
-  | nil =>
-    have same : i = j := String.Pos.ext eq.symm
-    subst i
-    cases ys <;> simp [String.extract.go₂]
-  | cons c cs ih =>
-    rw [head] at eq
-    have := c.utf8Size_pos
-    have ne : i ≠ j := by intro e; subst i; omega
-    rw [List.cons_append,String.extract.go₂,if_neg ne]
-    congr 1
-    apply ih
-    rw [String.Pos.addChar_eq]
-    simp only
-    omega
-
-private theorem extract (pre xs rest : List Char) :
-    (String.mk (pre ++ (xs ++ rest))).extract (pos pre) (pos (pre ++ xs)) = String.mk xs := by
-  rw [String.extract]
-  split
-  · rename_i short
-    simp only [pos,append] at short
-    cases xs with
-    | nil => rfl
-    | cons x xs => rw [head] at short; have := x.utf8Size_pos; omega
-  · rw [(skip (xs := pre) (by simp [pos]) _).1,collect (by simp [pos,append])]
-
-private theorem reads (pre : List Char) (x : Char) (xs : List Char) :
-    let s := String.mk (pre ++ x::xs)
-    s.atEnd (pos pre) = false ∧ s.get (pos pre) = x ∧
-      s.next (pos pre) = pos (pre ++ [x]) := by
-  have eq : (String.mk (pre ++ x::xs)).get (pos pre) = x := by
-    change String.utf8GetAux _ 0 _ = _
-    rw [(skip (xs := pre) (by simp [pos]) 0).2,String.utf8GetAux,if_pos rfl]
-  refine ⟨?_,eq,by simp only [String.next,eq,step]⟩
-  simp only [String.atEnd,String.utf8ByteSize,pos,decide_eq_false_iff_not]
-  change ¬width (pre ++ x::xs) ≤ width pre
-  rw [append,head]
-  have := x.utf8Size_pos
-  omega
-
-private theorem scan (s : String) (pre xs rest : List Char) (b : String.Pos) (acc : List String)
-    (eq : s = String.mk (pre ++ (xs ++ rest))) (clean : ':' ∉ xs) :
-    s.splitOnAux ":" b (pos pre) 0 acc =
-      s.splitOnAux ":" b (pos (pre ++ xs)) 0 acc := by
-  induction xs generalizing pre with
-  | nil => simp
-  | cons x xs ih =>
-    have ne : ':' ≠ x := fun eq => clean (List.mem_cons.mpr (.inl eq))
-    have ok : ':' ∉ xs := fun mem => clean (List.mem_cons_of_mem _ mem)
-    obtain ⟨more,get,next⟩ := reads pre x (xs ++ rest)
-    subst s
-    rw [List.cons_append,String.splitOnAux,more,if_neg (by decide),get,
-      show ":".get 0 = ':' from rfl,if_neg (by simpa using Ne.symm ne),
-      show pos pre - 0 = pos pre from rfl,next]
-    simpa using ih (pre ++ [x]) (by simp) ok
-
-private def join : List String → List Char
-  | [] => []
-  | [x] => x.data
-  | x::y::xs => x.data ++ ':' :: join (y::xs)
-
-private theorem split_aux (x : String) (xs : List String) (pre : List Char) (acc : List String)
-    (clean : ∀ y ∈ x::xs, ':' ∉ y.data) :
-    (String.mk (pre ++ join (x::xs))).splitOnAux ":" (pos pre) (pos pre) 0 acc =
-      acc.reverse ++ x::xs := by
-  induction xs generalizing x pre acc with
-  | nil =>
-    rw [join]
-    have skip := scan (String.mk (pre ++ x.data)) pre x.data [] (pos pre) acc (by simp)
-      (clean x (by simp))
-    rw [skip,String.splitOnAux,if_pos (show (String.mk (pre ++ x.data)).atEnd (pos (pre ++ x.data)) = true from decide_eq_true
-      (Nat.le_refl _))]
-    have last := extract pre x.data []
-    simp only [List.append_nil] at last
-    rw [last,List.reverse_cons]
-  | cons y ys ih =>
-    obtain ⟨here,tail⟩ := List.forall_mem_cons.mp clean
-    rw [join,scan _ pre x.data (':'::join (y::ys)) (pos pre) acc rfl here]
-    obtain ⟨more,get,next⟩ := reads (pre ++ x.data) ':' (join (y::ys))
-    rw [← List.append_assoc,String.splitOnAux,more,if_neg (by decide),get,
-      if_pos (by decide : (':' == ":".get 0) = true),next,if_pos (by decide : ":".atEnd (":".next 0) = true)]
-    have back : pos (pre ++ x.data ++ [':']) - ":".next 0 = pos (pre ++ x.data) := by
-      rw [step,String.Pos.addChar_eq,String.Pos.sub_eq]
-      exact String.Pos.ext (Nat.add_sub_cancel _ 1)
-    rw [back,List.append_assoc,extract]
-    simpa [List.append_assoc] using ih y (pre ++ x.data ++ [':']) (x::acc) tail
-
-private theorem split_join {xs : List String} (ne : xs ≠ [])
-    (clean : ∀ x ∈ xs, ':' ∉ x.data) : (String.mk (join xs)).splitOn ":" = xs := by
-  cases xs with
-  | nil => contradiction
-  | cons x xs =>
-    rw [String.splitOn,if_neg (by decide)]
-    exact split_aux x xs [] [] clean
-
-def render (h : Public) := String.mk (join (tokens h))
+def render (h : Public) := String.mk (CharSplit.join ':' (tokens h))
 
 -- The plain Goldilocks reader uses String.intercalate on five tokens.
 theorem intercalate (size : Nat) (table initial : Bytes) :
     let h : Public := ⟨none,size,table,initial⟩
     String.intercalate ":" (tokens h) = render h := by
-  have five (a b c d e : String) :
-      String.intercalate ":" [a,b,c,d,e] = String.mk (join [a,b,c,d,e]) := by
-    change a ++ ":" ++ b ++ ":" ++ c ++ ":" ++ d ++ ":" ++ e = _
-    apply String.ext
-    simp [join]
-  exact five _ _ _ _ _
+  exact CharSplit.intercalate ':' _
 
 theorem parse_render {h : Public}
     (size : 8 ≤ h.size ∧ h.size ≤ 2^17 ∧ 2^h.size.log2 = h.size)
@@ -161,7 +21,7 @@ theorem parse_render {h : Public}
     (table : h.table.length = 32) (initial : h.initial.length = 32) :
     parse (render h) = some h := by
   have ne : tokens h ≠ [] := by unfold tokens; split <;> simp
-  have split := split_join ne (clean_tokens h (fun n => (DecimalText.punctuation n).1 ':' rfl))
+  have split := CharSplit.split_join ':' ne (clean_tokens h (fun n => (DecimalText.punctuation n).1 ':' rfl))
   refine parse_tokens split (fun n small => ⟨?_,DecimalText.read_nat n⟩) size count table initial
   exact (DecimalText.length_iff n 6).mpr ⟨by decide,by omega⟩
 

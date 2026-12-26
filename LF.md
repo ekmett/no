@@ -2430,8 +2430,10 @@ it. Choose one routine before learning the starting position. Bind
 The package contains one live function. It consumes its argument once.
 Both mentions of `f` are in the erased predicate. Each side of `&` checks
 the same function on a different input. If `step` toggles the barrier,
-both `twice` and `x => step (step x)` work. Try the
-[runnable example](proof/lean/README.md#checking-one-function-on-several-inputs).
+both `twice` and `x => step (step x)` work. The
+[Lean search](proof/lean/README.md#checking-one-function-on-several-inputs)
+chooses `twice`. It minimizes the number of calls in a nonempty chain,
+counting each helper once per use.
 
 Why insist on the same function? Imagine a controller with just two
 commands. `close` always lowers the barrier and `release` always raises it.

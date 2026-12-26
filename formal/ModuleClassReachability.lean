@@ -17,7 +17,7 @@ open PathTape (Path)
 
 variable {a : Assembly} {c : Certificate a.probe} {inv : Inventory a c}
 
-private theorem labels_used {i j : Nat} {xs : List Nat} (path : Path inv.edges i xs j) :
+theorem labels_used {i j : Nat} {xs : List Nat} (path : Path inv.edges i xs j) :
     xs ⊆ inv.labels := by
   induction path with
   | nil => simp
