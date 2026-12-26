@@ -90,7 +90,7 @@ open Classical
 def restrict (n : Nat) (v : E → E) : E → E :=
   fun x => if x ∈ domain n then v x else 0
 
-private def run (hash : Hash) (n : Nat) (context : Bytes) (v : E → E) : Option Output := do
+def run (hash : Hash) (n : Nat) (context : Bytes) (v : E → E) : Option Output := do
   let d := n.log2+1
   guard (context.length = 32 ∧ 256 ≤ n ∧ n ≤ 2^30 ∧ 2^n.log2 = n)
   if fit : Composition.Fits (domain n) (2^d-1) v then

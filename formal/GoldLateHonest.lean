@@ -48,7 +48,7 @@ section Agreement
 variable {F : Type} [Lean.Grind.Field F]
 
 omit [Lean.Grind.Field F] in
-private theorem segment_eq {u v : Nat → F} {j k : Nat}
+theorem segment_eq {u v : Nat → F} {j k : Nat}
     (same : ∀ i, j ≤ i → i < j+2^k → u i = v i) :
     Merkle.Batch.segment u j k = Merkle.Batch.segment v j k := by
   induction k generalizing j with

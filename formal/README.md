@@ -7832,7 +7832,29 @@ The last `6n` elements form adjacent triples for the cubic coefficients.
 The [index map](ProtectedIndices.lean) covers every free cell exactly
 once. Decoding the resulting tape gives a permutation of the joint
 coin and mask population. Extra elements after this prefix do not
-affect the result. This statement starts with uniform field elements.
+affect the result.
+
+[GoldLateCoins.perm](GoldLateCoins.lean) starts with the late prover’s
+`2n` composition-mask coefficients, then `h` coefficients each for
+`R_X`, `R_Y` and `R_Z`. Evaluating `Z·R` on the reserve rows is a
+bijection onto the free values used by the simulation. The same
+polynomials give the auxiliary coset evaluations and outside claims.
+
+[ProverBytes.Draw.two_stops](ProverBytes.lean) counts finite independent
+byte tapes by the exact numbers of words consumed. Goldilocks accepts
+one eight-byte encoding per value. Clearing two high bits gives four
+32-byte encodings per canonical late value. At each successful pair
+of stopping times, every ordered field tuple occurs equally often and
+the unread suffix stays independent.
+
+[ProtectedBytes.prior](ProtectedBytes.lean) gives the salt and bit
+population before field selection. `full` resumes the same handle for
+helpers and cubic coefficients. `native_draws` uses a separate handle
+for each selected field’s distribution. `keys_nonce` accounts for the
+three 64-byte keys followed by the 32-byte nonce. These ideal byte
+laws give no guarantee about the OS source or I/O success. A late
+stopping time may depend on the selected modulus. Use its law within
+that branch, preserving the original field-selection probabilities.
 
 [AdaptiveScaled.lean](AdaptiveScaled.lean) allows the 25 late weights to
 depend on the outside openings `X(u), R(u)`. A query rule may then use
@@ -7916,6 +7938,27 @@ context. Dummy paths keep the arithmetic simulation total on sampler
 failure. Only successful draws identify the wire indices, so a
 renderer must preserve the failure outcome.
 
+[FriVector](FriVector.lean) computes both sets of FRI layers directly
+from arrays of evaluations in coset order. It pairs opposite entries,
+commits the current array before the draw and squares the generator
+and shift for the next round. On fitted mixed vectors, `late_eq` and
+`native_eq` recover the late tape, transcript and scalar batches.
+`early_eq` compares all early layers on their domains and `early_stream`
+covers their serialized bytes. These equalities preserve sampler
+failures and all 512 ordered queries. With N input cells the retained
+nonterminal arrays contain 2N−4 cells. This count excludes the terminal,
+Merkle data and temporary storage. The results concern the typed ideal
+model and assume the supplied vectors satisfy the stated degree bounds.
+
+[FriEnvelope.render_eq](FriEnvelope.lean) specializes this calculation
+to the ideal padded frame. The direct inputs are public roots, an
+outside opening, both mixed arrays and the five protected batches.
+For the stated geometry and degree hypotheses the array computation
+returns the same optional frame bytes. It also yields the same query
+tapes used to select the protected rows. This result assumes those
+typed inputs are available and does not bound the cost of sampling
+them or justify a concrete implementation of the ideal hash.
+
 [ProtectedPrivacy.joint](ProtectedPrivacy.lean) specializes the ideal
 experiment to one padded frame or an explicit failure. The
 [setup](ProtectedSetup.lean) builds the schedules from the public plan,
@@ -7933,6 +7976,32 @@ model. The public suite, parent oracle and background replies are fixed.
 The result does not assert equality in law with the native RNG or
 privacy of a concrete hash implementation.
 
+[SimulationStep.prepare](SimulationStep.lean) describes the witness-free
+sampler for the serialized frame or failure. It reads ideal leaf labels,
+computes five roots and runs the public field and point selection. A
+rejection returns no frame. Otherwise the selected field determines
+the alphabet for a [second tape](SimulationTape.lean). The sampler
+computes the arithmetic view with zero private inputs, reads only
+the requested rows and salts, and reconstructs missing subtrees from
+the ideal labels.
+
+`SimulationStep.model_perm` proves equality in distribution with
+`ProtectedPrivacy.model`, including refusals. The list of all tapes
+and the common denominator for different field sizes are used only to
+state the law. One draw does not enumerate either population.
+
+[SimulationCost.lean](SimulationCost.lean) counts the random inputs and
+protected-tree operations. For native trace length `L`, early length
+`N` and `h` spare native rows, the five trees have `S = 8L + 12N`
+leaves. The initial reduction uses `S` independent 256-bit labels and
+`S−5` parent calls. A selected branch takes `S` independent salts,
+`2L + 3 + 3h` uniform native elements, one Goldilocks element per free
+cell and `6N` more for the cubic mask. At most 7,168 distinct row
+payloads are requested. Ordered addresses plus the leaves covered by
+missing siblings total at most `S`. These are counts in the ideal field
+and label model. The arithmetic and FRI functions retain their formal
+specifications. No concrete RNG or end-to-end runtime bound is assumed.
+
 [ProtectedPrivacy.jointWith](ProtectedPrivacy.lean) lets the observer
 choose up to `n` protected-leaf queries after receiving the frame or
 failure. Each query may depend on all previous replies. Equal serialized
@@ -7949,6 +8018,34 @@ depend on the witness but must be independent of the salt tape. The
 same event bound applies. These results concern queries after the
 release or failure. They do not model direct access to the prover's
 internal calls, arbitrary interruptions during a script or repeated runs.
+
+[ProtectedCongruence.lean](ProtectedCongruence.lean) proves that
+changing replies only in the salted leaf domain preserves the native
+weights and late commitment inputs. For the same parsed plan, public
+roots, arithmetic view and opened packets,
+[Agrees.bytes](ProtectedViewSuite.lean) gives identical serialized
+output or failure in both suites. This equality requires agreement on
+all other inputs and output lengths, including the public node calls.
+[Agrees.output](GoldOutputSuite.lean) carries the equality through the
+honest script. At fixed arithmetic draws, data, salt and label tapes,
+the observations, requested indices and protected packets agree.
+
+[ProtectedInputs.lean](ProtectedInputs.lean) proves that the parsed
+source and compiled plan fall outside the salted leaf domain. The pin,
+field selection and outside-point draw also agree, including refusals.
+[ProtectedOracle.lean](ProtectedOracle.lean) derives all five roots
+from ordinary leaf queries in stage order. The native field header is
+part of each native leaf key. Parent calls stay on the public suite.
+
+For a supported zero-cap plan, [Instance.experiment](ProtectedOrdinary.lean)
+fixes a checked assignment, the prover's draws and a 32-byte nonce
+absent from the supplied history. The finite support covers every
+possible occupied leaf and any listed extra queries. Sampling independent
+labels at occupied sites gives exactly the same joint distribution of
+the frame or refusal and the entire finite leaf oracle as ordinary
+queries. Every emitted frame verifies under the corresponding suite.
+This uses coherent public XOF replies of the requested lengths. Nonce
+freshness is a premise, and the equality concerns the ideal oracle.
 
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
