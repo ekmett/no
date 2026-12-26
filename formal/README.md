@@ -6250,6 +6250,16 @@ weights and clean folds, and acceptance on more than a 2⁻¹³⁴ fraction
 of the ordered 512-query sequences. They do not authenticate a table
 or establish validity from one observed proof.
 
+[EarlyRun](EarlyRun.lean) counts exceptional weights and folds in
+the same check. Each weight and fold challenge has conditional point
+mass at most 1/N. N is separate from the field characteristic. The
+prover fixes each layer before its challenge. The final 512 queries
+are uniform ordered draws with replacement. With m weights, acceptance
+above `(m*(lost n + 1) + 2*n)/N + 2⁻¹³⁴` forces the same fixed early
+columns and valid equations. Here `lost n = 2*⌊2n/6⌋`. Count two
+weights per column, two per rotated equation and one per local
+equation. Authentication, hash sampling and retry costs are separate.
+
 [FreshDraw.lean](FreshDraw.lean) applies the distinct-characteristic
 bound to adaptive candidate queries. A list of equally likely tapes
 represents one history. `Account.split` partitions that list, `fresh`
@@ -6361,6 +6371,17 @@ XOF response. This requires a valid degree-bounded trace, the domain
 certificate, matching public inputs, successful sampling and the
 requested output lengths. The strategy exists by polynomial division
 and choice. Rust prover equivalence remains separate.
+
+[EarlyComplete](EarlyComplete.lean) applies the same folding argument
+to the early table. Assume valid degree-below-n columns on the trace
+subgroup and their evaluations on the fourfold coset. For every choice
+of batching coefficients, dividing each numerator by Xⁿ−1 gives the
+required quotient degree on that coset. The resulting mixture has
+degree at most 2n−1. It admits an ordered folding strategy and a
+transcript passing both signs of every query for every fold challenge
+sequence of the prescribed length. `gold` uses the Goldilocks coset and
+its row rotation from [EarlyGeometry](EarlyGeometry.lean). This proves
+algebraic completeness, with no serialization or commitment claim.
 
 [LinkedComplete.lean](LinkedComplete.lean) starts from a bounded record
 that satisfies the integer plan. The full opening and the compact
@@ -7504,6 +7525,38 @@ low bit. The eight public linear corrections reuse the same slots and
 put the two fixed endpoints into their constants. Packing preserves the
 original running sums in both directions.
 
+[EarlyRows.extract](EarlyRows.lean) shares eight byte-bit columns and
+adds one packed bit column and eight cyclic accumulators per answer.
+The public digit and correction weights vanish past their respective
+lengths. The first row contributes the bias once. Wrapping back to
+zero checks the eight final equations. All residuals have degree below
+`2n`. Under [the sampled extraction conditions](EarlyAgreement.lean),
+the eight fixed prior oracles determine one byte string for every
+answer. The converse `honest` interpolates a valid low-degree trace
+from true answers with the same early columns.
+
+[EarlyMasked.honest](EarlyMasked.lean) frees the suffix of each
+column independently. For a payload of `P` bytes, byte bits stop at
+`P`, auxiliary bits at 231 and sums at `max(P,231)`. With reserve
+`r`, the table uses the least power of two strictly above
+`max(P,231) + r`. Local Boolean tests have degree below `3n` and
+ignore the successor. Rotated steps have degree below `2n` and
+mask both accumulator reads. `extract` recovers the same byte and
+answer conditions. Arbitrary suffix values alone give no hiding
+guarantee.
+
+[EarlyView.honest512](EarlyView.lean) samples every free cell
+independently and uniformly in the column field. A reserve of at least
+2048 rows suffices for 512 queries, each returning all columns at
+`x, −x, gx, −gx` in order, including repetitions. A simulator fills
+active cells with zero and samples fresh free cells. The two joint
+lists of queries and replies have identical multiplicities. An observer
+can use the earlier replies and fixed public inputs to choose the next
+query. This covers no additional FRI disclosure, commitment or opening
+evidence, and gives no guarantee for requests derived from such data.
+The proof requires uniform masks in the field of those evaluations.
+It supplies no sampler or extension-field implementation.
+
 [GoldOpening.lean](GoldOpening.lean) takes the retained bytes followed
 by the X, Y and Z reserve columns, in order. Each of the `3h` reserve
 entries occupies 64 little-endian bytes. The proof discards exactly the
@@ -7521,6 +7574,26 @@ claims must satisfy [MaskedMix.Heavy](MaskedMix.lean) at enough distinct
 points with the same mask and oracle. `authenticated` separately requires
 that the early proof verifier bind a key, plan, header, nonce and reserve
 count to one table and enforce the Goldilocks rows on that table.
+
+[GoldSample.accepted](GoldSample.lean) works with [plain](EarlyRows.lean)
+or [masked](EarlyMasked.lean) rows for bodies of at most `2^20` bytes.
+Fix the early field of Goldilocks characteristic, the mode, its public
+domain and the eight input oracles before varying the late field or
+outside point. The three carry columns and 24 running sums may depend
+on the request. `coherent` recovers one common byte string. Above the
+projection cap the assignment passes the original source check with
+exact comparison scratch. `base_one` specializes the zero-cap result
+to plain rows over Goldilocks itself.
+
+[GoldSample.accepted_ideal](GoldRun.lean) obtains the early frequency
+premise from [ordered ideal draws](EarlyRun.lean). At each qualifying
+point the early game uses the actual three requests and the same reply
+as the late masked batch. For early domain size `n` and `m` actual
+weights, the required acceptance rate is strictly greater than
+`(m*(lost n + 1) + 2*n)/N + 2⁻¹³⁴`. The conditional challenge point
+mass must be at most `1/N`. Using an extension field permits larger
+`N` when justified by the sampling law. The late frequency, commitment
+binding and transcript assumptions remain separate.
 
 [WordOpening.lean](WordOpening.lean) uses the same degree-four
 checker with one field coordinate per coin. For `P` payload bytes and

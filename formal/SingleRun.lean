@@ -108,7 +108,7 @@ def Folds (q : Nat) (finish : List Ω → Transcript F → Prop) :
       Fresh s read q ∧
       Reveal read (fun h a => Folds q (fun t f => finish t (.step v a f)) l ys h) s
 
-private theorem folds {xs : List F} {l : Nat} (size : xs.length = 2^l)
+theorem folds {xs : List F} {l : Nat} (size : xs.length = 2^l)
     (odd : (2:F) ≠ 0) (pos : 0 < q) (scale : b.N ≤ b.field*q)
     {finish : List Ω → Transcript F → Prop} (game : Folds q finish l xs s)
     (done : ∀ h f, finish h f → bound f = xs.length-1 →

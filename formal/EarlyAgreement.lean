@@ -96,7 +96,7 @@ theorem joint (arity : pairs.length = 2*n) (odd : (2:F) ≠ 0) (heavy : HeavyFor
   exact Classical.byContradiction fun far =>
     Nat.not_lt_of_ge (Combined.query_bound odd clean reg far ok checked) many
 
-private theorem rotate {k : Nat} (deg : Degree k p) (g : F) :
+theorem rotate {k : Nat} (deg : Degree k p) (g : F) :
     Degree k (fun x => p (g*x)) := by
   induction deg with
   | constant => exact .constant _

@@ -1096,6 +1096,18 @@ the cap is zero. The result still requires the early proof to enforce
 the equations on one bound input. It proves no hiding, sampling error
 for that proof, or correspondence to a released verifier.
 
+[GoldSample](formal/GoldSample.lean) derives the early equations from
+[plain](formal/EarlyRows.lean) or [masked](formal/EarlyMasked.lean)
+sampled rows for up to `2^20` bytes. The [ideal-draw version](formal/GoldRun.lean)
+uses the actual early weight count and conditional challenge mass.
+The early field may be an extension of Goldilocks. Its public layout
+and eight input oracles are fixed across all late fields and requests. The arithmetic
+trace and its carry columns can vary with the request. Each qualifying
+outside point needs the early and late frequency conditions on the same
+masked reply. These hypotheses concern fixed oracles and alternative
+runs. Authenticating those oracles, bounding the probability of errors
+in a single transcript and proving privacy remain separate obligations.
+
 For the prospective [sixteen-weight composition](formal/MaskedMix.lean),
 [MaskedView.uniform](formal/MaskedView.lean) simulates the mixed vector,
 ordered rows, masked tape replies and opened mask values together.

@@ -35,23 +35,32 @@ private theorem factor {n : Nat} {v : F → F} {rs : List F} (deg : Degree n v)
 
 variable {n : Nat} {rs xs : List F} {a : F → Air.Row F} {u : F}
 
-theorem quotient_degree (deg : Air.TraceDegree a n) (roots : Roots n rs)
-    (valid : Air.Valid (rs.map a)) (dom : Domain n xs) :
-    Fits xs (2*n-1) (quotient n a) := by
-  obtain ⟨p,hp,num⟩ := factor (Air.numerator_degree deg) roots.distinct
-    (fun x hx => valid _ (List.mem_map.mpr ⟨x,hx,rfl⟩))
+-- Divide any bounded numerator vanishing on the trace subgroup.
+-- The same argument covers both the native and early table equations.
+theorem divide {d : Nat} {v : F → F} (deg : Degree d v) (roots : Roots n rs)
+    (zero : ∀ x ∈ rs, v x = 0) (dom : Domain n xs) :
+    Fits xs (d-n) (fun x => v x / (x^n-1)) := by
+  obtain ⟨p,hp,num⟩ := factor deg roots.distinct zero
   obtain ⟨r,hr,den⟩ := factor ((power n).sub (const n (1 : F))) roots.distinct
     (fun x hx => by rw [roots.roots x hx]; grind)
   rw [roots.length] at hp hr
   rw [Nat.sub_self] at hr
   cases hr with
   | constant c =>
-    refine ⟨_,(hp.scale (1/c)).weaken (by omega),?_⟩
+    refine ⟨_,hp.scale (1/c),?_⟩
     intro x hx
     have ne := dom.coset x hx
-    rw [quotient,num]
+    dsimp only
+    rw [num]
     have := den x
     grind
+
+theorem quotient_degree (deg : Air.TraceDegree a n) (roots : Roots n rs)
+    (valid : Air.Valid (rs.map a)) (dom : Domain n xs) :
+    Fits xs (2*n-1) (quotient n a) := by
+  obtain ⟨p,hp,eq⟩ := divide (Air.numerator_degree deg) roots
+    (fun x hx => valid _ (List.mem_map.mpr ⟨x,hx,rfl⟩)) dom
+  exact ⟨p,hp.weaken (by omega),eq⟩
 
 def claims (a : F → Air.Row F) (u : F) := fun j => column a j u
 
@@ -75,7 +84,7 @@ private theorem parts_degree (deg : Air.TraceDegree a n) (dom : Domain n xs)
   have := outside x hx
   grind
 
-private theorem mix_degree {d : Nat} {base : F → F} {ws : List (Batch.Col F × F)}
+theorem mix_degree {d : Nat} {base : F → F} {ws : List (Batch.Col F × F)}
     (first : Fits xs d base) (rest : ∀ v ∈ ws.map Prod.fst, Fits xs d v) :
     Fits xs d (Batch.sum base ws) := by
   induction ws generalizing base with
@@ -99,7 +108,7 @@ def betas : Transcript F → List F
   | .constant _ => []
   | .step _ beta t => beta :: betas t
 
-private theorem chain {v : F → F} {bs} (rounds : Fri.Rounds v bs) :
+theorem chain {v : F → F} {bs} (rounds : Fri.Rounds v bs) :
     ∃ t, values t = v ∧ betas t = bs ∧ ∀ x, x ≠ 0 → accepts t x := by
   induction rounds with
   | last c => exact ⟨.constant c,rfl,rfl,fun _ _ => trivial⟩
@@ -425,6 +434,7 @@ theorem complete {k : Nat} (rows : n = 2*2^k) (odd : (2 : F) ≠ 0)
   rw [snd] at ok
   exact ok
 
+#print axioms divide
 #print axioms quotient_degree
 #print axioms composition
 #print axioms transcript

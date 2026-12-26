@@ -196,6 +196,24 @@ theorem fold {read : Ω → F} {xs : List F} {q d r : Nat} (v : F → F)
 -- Each ordered query sequence has mass at most 1/m^512. Subsequent
 -- coalescing or stricter checks may discard more sequences.
 set_option exponentiation.threshold 520 in
+omit [Lean.Grind.Field F] in
+theorem paths_le {pairs : List F} {read : Ω → List F}
+    (ok : F → Bool) (pos : 0 < pairs.length)
+    (few : 2^134 * ((Sampling.draws pairs 512).filter (fun v => v.all ok)).length ≤
+      pairs.length^512)
+    (law : Fresh s read (pairs.length^512)) :
+    2^134 * count s (fun ω => read ω ∈ Sampling.draws pairs 512 ∧
+      (read ω).all ok = true) ≤ s.length := by
+  let passing := (Sampling.draws pairs 512).filter (fun v => v.all ok)
+  have mass := cover law passing
+  simp only [passing,List.mem_filter] at mass
+  apply Nat.le_of_mul_le_mul_left _ (Nat.pow_pos (n:=512) pos)
+  rw [Nat.mul_left_comm]
+  apply Nat.le_trans (Nat.mul_le_mul_left _ mass)
+  rw [← Nat.mul_assoc]
+  exact Nat.mul_le_mul_right _ few
+
+set_option exponentiation.threshold 520 in
 theorem paths {n : Nat} {pairs : List F} {t : F → Row F} {u : F} {claim : Slot → F}
     {ws : List (Batch.Col F × F)} {folds : Sampling.Transcript F} {read : Ω → List F}
     (light : ¬Heavy n pairs t u claim) (pos : 0 < pairs.length)
@@ -208,20 +226,13 @@ theorem paths {n : Nat} {pairs : List F} {t : F → Row F} {u : F} {claim : Slot
     (law : Fresh s read (pairs.length^512)) :
     2^134 * count s (fun ω => read ω ∈ Sampling.draws pairs 512 ∧
       (read ω).all ok = true) ≤ s.length := by
-  let passing := (Sampling.draws pairs 512).filter (fun v => v.all ok)
-  have few : 2^134 * passing.length ≤ pairs.length^512 :=
-    Nat.le_of_not_gt fun many => light ⟨ws,folds,ok,columns,rate,weights,clean,checked,many⟩
-  have mass := cover law passing
-  simp only [passing,List.mem_filter] at mass
-  apply Nat.le_of_mul_le_mul_left _ (Nat.pow_pos (n:=512) pos)
-  rw [Nat.mul_left_comm]
-  apply Nat.le_trans (Nat.mul_le_mul_left _ mass)
-  rw [← Nat.mul_assoc]
-  exact Nat.mul_le_mul_right _ few
+  exact paths_le ok pos
+    (Nat.le_of_not_gt fun many => light ⟨ws,folds,ok,columns,rate,weights,clean,checked,many⟩) law
 
 #print axioms outside
 #print axioms weight
 #print axioms fold
+#print axioms paths_le
 #print axioms paths
 #print axioms Account.bound
 #print axioms Account.reuse

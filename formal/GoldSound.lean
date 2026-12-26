@@ -10,10 +10,11 @@ open PrimeField Record RetainedRecord PaddingMask
 open WireOpening (Reply)
 open PublicMatrix (Witness coins)
 open GoldOpening (size request read)
-open Goldilocks (F)
 open MaskedSound (layout Correct)
 
-abbrev encode : Air.Encoding F BoundedCarry.gold := Goldilocks.encoding
+abbrev encode := Goldilocks.encoding
+
+variable {F : Type} [Lean.Grind.Field F] {base : Air.Encoding F Goldilocks.p}
 
 variable {v : Nat → F} {P : Plan} {c : Profile P} {h : Nat} {header b : Encoding.Bytes}
   {x : Witness (.retained P c) h}
@@ -27,26 +28,27 @@ def weights (P : Plan) (c : Profile P) (h : Nat) (sel : NativeProjection.Selecti
 -- Private witnesses include the eight accumulators per column and
 -- the bit-decomposed quotient and biased carries. The three public
 -- responses already include the matching reserve contributions.
-def Answers (P : Plan) (c : Profile P) (h : Nat) (v : Nat → F)
+def Answers (base : Air.Encoding F Goldilocks.p) (P : Plan) (c : Profile P) (h : Nat) (v : Nat → F)
     (sel : NativeProjection.Selection) (s : Schedule (Residue sel.field))
     (u : Residue sel.field) (a : Reply (Residue sel.field)) :=
-  ∃ w, EarlyTrace.Valid encode (size P c h) v sel.field (weights P c h sel s u)
+  ∃ w, EarlyTrace.Valid base (size P c h) v sel.field (weights P c h sel s u)
     (fun j => a.get (MaskedAD.slot j)) w
 
-def Evidence (P : Plan) (c : Profile P) (h : Nat) (v : Nat → F)
+def Evidence (base : Air.Encoding F Goldilocks.p) (P : Plan) (c : Profile P) (h : Nat) (v : Nat → F)
     (sel : NativeProjection.Selection) (s : Schedule (Residue sel.field))
     (u : Residue sel.field) (claim : Extraction.Slot → Residue sel.field) :=
-  ∃ a, Answers P c h v sel s u a ∧
+  ∃ a, Answers base P c h v sel s u a ∧
     claim = Rows.claims (encoding sel.field).cast (.retained P c) s.n s.active u a
 
-def Runs (P : Plan) (h : Nat) (v : Nat → F) (sel : NativeProjection.Selection) :=
+def Runs (base : Air.Encoding F Goldilocks.p) (P : Plan) (h : Nat) (v : Nat → F)
+    (sel : NativeProjection.Selection) :=
   MaskedSound.Trials (layout P) h sel
-    (Evidence (Compare.compile P) (CompareWidths.profile P) h v sel)
+    (Evidence base (Compare.compile P) (CompareWidths.profile P) h v sel)
 
-theorem answers_iff (hit : read P c h header b = some x) (bits : GoldTrace.Reads encode b v)
+theorem answers_iff (hit : read P c h header b = some x) (bits : GoldTrace.Reads base b v)
     (small : 255*size P c h < 2^28) (valid : s.Valid) (count : s.reserve.length = h)
     (away : u^s.n ≠ 1) :
-    Answers P c h v sel s u a ↔
+    Answers base P c h v sel s u a ↔
       a = MaskedWire.respond s x.record (encoding sel.field).cast
         (coins x s (encoding sel.field).cast count) u := by
   let e := encoding sel.field
@@ -57,7 +59,7 @@ theorem answers_iff (hit : read P c h header b = some x) (bits : GoldTrace.Reads
   have eq (j : Column) :
       WireOpening.linear e.cast (weights P c h sel s u j) b = y.get (MaskedAD.slot j) :=
     GoldOpening.reply hit e valid count away j
-  rw [Answers,EarlyTrace.batch_iff encode _ v (weights P c h sel s u) _ limit small
+  rw [Answers,EarlyTrace.batch_iff base _ v (weights P c h sel s u) _ limit small
     (fun j => (GoldOpening.shape P c count e.cast u j).1)]
   constructor
   · rintro ⟨other,size',reads,same⟩
@@ -71,7 +73,7 @@ theorem answers_iff (hit : read P c h header b = some x) (bits : GoldTrace.Reads
 -- Build the early record before seeing any late field. For every
 -- compatible layout the actual five masked columns have witnesses
 -- for all three range-enforced agreement checks.
-theorem honest {inputs : List Nat} {reserve : Encoding.Bytes}
+theorem honest (base : Air.Encoding F Goldilocks.p) {inputs : List Nat} {reserve : Encoding.Bytes}
     (ok : Valid P) (yes : check P inputs = true) (header : Encoding.Bytes)
     (len : reserve.length = 3*h*64)
     (small : 255*size (Compare.compile P) (CompareWidths.profile P) h < 2^28) :
@@ -80,20 +82,21 @@ theorem honest {inputs : List Nat} {reserve : Encoding.Bytes}
     ∃ full xs x v, Compare.expand P inputs = some full ∧ prepare ring full = some xs ∧
       read ring c h header (GoldOpening.pack P xs reserve) = some x ∧
       x.record.inputs = full ∧ x.record.words = xs ∧
-      GoldTrace.Reads encode (GoldOpening.pack P xs reserve) v ∧
-      GoldTrace.Early encode (size ring c h) v ∧
+      GoldTrace.Reads base (GoldOpening.pack P xs reserve) v ∧
+      GoldTrace.Early base (size ring c h) v ∧
       ∀ (sel : NativeProjection.Selection) (s : Schedule (Residue sel.field)), s.Valid →
         s.active.map s.selectors = MaskedWire.selectors (layout P) →
         ∀ count : s.reserve.length = h,
           let masks := coins x s (encoding sel.field).cast count
           ∃ data : Schedule.Data (Residue sel.field),
             Air.Valid (s.roots.map (s.extend data masks)) ∧
-            ∀ u, u^s.n ≠ 1 → Evidence ring c h v sel s u (HonestFri.claims (s.extend data masks) u) := by
+            ∀ u, u^s.n ≠ 1 →
+              Evidence base ring c h v sel s u (HonestFri.claims (s.extend data masks) u) := by
   intro ring c
   obtain ⟨full,xs,x,expanded,ready,hit,ins,words⟩ := GoldOpening.honest ok yes header len
   let b := GoldOpening.pack P xs reserve
-  let v := encode.cast ∘ PayloadBits.bits b
-  have bits : GoldTrace.Reads encode b v := fun _ _ => rfl
+  let v := base.cast ∘ PayloadBits.bits b
+  have bits : GoldTrace.Reads base b v := fun _ _ => rfl
   refine ⟨full,xs,x,v,expanded,ready,hit,ins,words,bits,?_,?_⟩
   · rw [← GoldOpening.length hit]
     exact bits.early
@@ -120,9 +123,9 @@ variable {w : Witness (layout P) h}
 
 theorem pass (ok : Valid P)
     (hit : read (Compare.compile P) (CompareWidths.profile P) h header b = some w)
-    (bits : GoldTrace.Reads encode b v)
+    (bits : GoldTrace.Reads base b v)
     (small : 255*size (Compare.compile P) (CompareWidths.profile P) h < 2^28)
-    (runs : Runs P h v sel) :
+    (runs : Runs base P h v sel) :
     Bridge.Pass (Compare.compile P).gates (values w.record.words)
       (fun i => values w.record.words i % sel.field.q) sel.field.q := by
   apply MaskedSound.pass_of_active (w:=w) (sel:=sel) ok (GoldOpening.retained hit)
@@ -133,8 +136,8 @@ theorem pass (ok : Valid P)
 -- Each qualifying characteristic has at least one successful early
 -- proof. It therefore supplies the Boolean constraints on the shared
 -- table without a separate assumption of byte membership.
-theorem early (runs : Runs P h v sel) :
-    GoldTrace.Early encode (size (Compare.compile P) (CompareWidths.profile P) h) v := by
+theorem early (runs : Runs base P h v sel) :
+    GoldTrace.Early base (size (Compare.compile P) (CompareWidths.profile P) h) v := by
   obtain ⟨s,_,us,_,_,_,_,_,_,_,_,many,_,all⟩ := runs
   cases us with
   | nil =>
@@ -145,17 +148,17 @@ theorem early (runs : Runs P h v sel) :
     obtain ⟨_,⟨_,⟨_,trace⟩,_⟩,_⟩ := all u List.mem_cons_self
     exact trace.1
 
-def FrequentAt (P : Plan) (h : Nat) (v : Nat → F) (q : Nat) :=
-  ∃ sel : NativeProjection.Selection, sel.field.q = q ∧ Runs P h v sel
+def FrequentAt (base : Air.Encoding F Goldilocks.p) (P : Plan) (h : Nat) (v : Nat → F) (q : Nat) :=
+  ∃ sel : NativeProjection.Selection, sel.field.q = q ∧ Runs base P h v sel
 
 variable {qs : List Nat}
 
 theorem count (ok : Valid P)
     (hit : read (Compare.compile P) (CompareWidths.profile P) h header b = some w)
-    (bits : GoldTrace.Reads encode b v)
+    (bits : GoldTrace.Reads base b v)
     (small : 255*size (Compare.compile P) (CompareWidths.profile P) h < 2^28)
     (bad : ¬Correct w) (distinct : qs.Nodup)
-    (runs : ∀ q ∈ qs, FrequentAt P h v q) :
+    (runs : ∀ q ∈ qs, FrequentAt base P h v q) :
     qs.length ≤ RetainedBound.cap (Compare.compile P) (CompareWidths.profile P) := by
   apply RetainedSound.count_of_pass ok (GoldOpening.retained hit) bad distinct
   · intro q hq
@@ -167,8 +170,9 @@ theorem count (ok : Valid P)
 
 -- The decoded bytes are unique by GoldTrace.Reads.unique. No
 -- assignment, comparison scratch or masked reply is supplied here.
-def Source (P : Plan) (h : Nat) (header : Encoding.Bytes) (v : Nat → F) :=
-  ∃ b w, GoldTrace.Reads encode b v ∧
+def Source (base : Air.Encoding F Goldilocks.p) (P : Plan) (h : Nat)
+    (header : Encoding.Bytes) (v : Nat → F) :=
+  ∃ b w, GoldTrace.Reads base b v ∧
     read (Compare.compile P) (CompareWidths.profile P) h header b = some w ∧
     check P (w.record.inputs.take (P.slots.count none)) = true ∧
     w.record.inputs.drop (P.slots.count none) =
@@ -176,9 +180,9 @@ def Source (P : Plan) (h : Nat) (header : Encoding.Bytes) (v : Nat → F) :=
 
 theorem accepted (ok : Valid P) (header : Encoding.Bytes)
     (small : 255*size (Compare.compile P) (CompareWidths.profile P) h < 2^28)
-    (distinct : qs.Nodup) (runs : ∀ q ∈ qs, FrequentAt P h v q)
+    (distinct : qs.Nodup) (runs : ∀ q ∈ qs, FrequentAt base P h v q)
     (many : RetainedBound.cap (Compare.compile P) (CompareWidths.profile P) < qs.length) :
-    Source P h header v := by
+    Source base P h header v := by
   obtain ⟨q,hq⟩ := List.exists_mem_of_ne_nil qs
     (show qs ≠ [] from fun eq => Nat.not_lt_zero _ (eq ▸ many))
   obtain ⟨sel,_,first⟩ := runs q hq
@@ -191,9 +195,9 @@ theorem accepted (ok : Valid P) (header : Encoding.Bytes)
 theorem accepted_one (ok : Valid P) (header : Encoding.Bytes)
     (small : 255*size (Compare.compile P) (CompareWidths.profile P) h < 2^28)
     (zero : RetainedBound.cap (Compare.compile P) (CompareWidths.profile P) = 0)
-    (runs : Runs P h v sel) : Source P h header v :=
+    (runs : Runs base P h v sel) : Source base P h header v :=
   accepted (qs:=[sel.field.q]) ok header small (by simp)
-    (by simpa using (show FrequentAt P h v sel.field.q from ⟨sel,rfl,runs⟩)) (by simp [zero])
+    (by simpa using (show FrequentAt base P h v sel.field.q from ⟨sel,rfl,runs⟩)) (by simp [zero])
 
 section Authentication
 variable {K : Type} {key : K} {nonce : Encoding.Bytes}
@@ -206,10 +210,10 @@ abbrev Verifier (K : Type) :=
     ∀ sel : NativeProjection.Selection,
       Schedule (Residue sel.field) → Residue sel.field → Reply (Residue sel.field) → Prop
 
-def Binding (verify : Verifier K) (key : K) (P : Plan) (h : Nat)
+def Binding (base : Air.Encoding F Goldilocks.p) (verify : Verifier K) (key : K) (P : Plan) (h : Nat)
     (header nonce : Encoding.Bytes) (v : Nat → F) :=
   ∀ sel s u a, verify key P h header nonce sel s u a →
-    Answers (Compare.compile P) (CompareWidths.profile P) h v sel s u a
+    Answers base (Compare.compile P) (CompareWidths.profile P) h v sel s u a
 
 def Trials (verify : Verifier K) (key : K) (P : Plan) (h : Nat)
     (header nonce : Encoding.Bytes) (sel : NativeProjection.Selection) :=
@@ -219,8 +223,8 @@ def Trials (verify : Verifier K) (key : K) (P : Plan) (h : Nat)
 
 variable {verify : Verifier K}
 
-theorem transfer (bound : Binding verify key P h header nonce v)
-    (runs : Trials verify key P h header nonce sel) : Runs P h v sel := by
+theorem transfer (bound : Binding base verify key P h header nonce v)
+    (runs : Trials verify key P h header nonce sel) : Runs base P h v sel := by
   obtain ⟨s,pairs,us,M,t,valid,n,order,arity,dom,sep,many,away,all⟩ := runs
   refine ⟨s,pairs,us,M,t,valid,n,order,arity,dom,sep,many,away,?_⟩
   intro u hu
@@ -229,12 +233,12 @@ theorem transfer (bound : Binding verify key P h header nonce v)
 
 theorem authenticated (ok : Valid P)
     (small : 255*size (Compare.compile P) (CompareWidths.profile P) h < 2^28)
-    (bound : Binding verify key P h header nonce v)
+    (bound : Binding base verify key P h header nonce v)
     (distinct : qs.Nodup)
     (runs : ∀ q ∈ qs, ∃ sel : NativeProjection.Selection,
       sel.field.q = q ∧ Trials verify key P h header nonce sel)
     (many : RetainedBound.cap (Compare.compile P) (CompareWidths.profile P) < qs.length) :
-    Source P h header v := by
+    Source base P h header v := by
   apply accepted ok header small distinct _ many
   intro q hq
   obtain ⟨sel,rfl,trial⟩ := runs q hq

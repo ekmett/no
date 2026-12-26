@@ -4,7 +4,7 @@ import Std
    and the argument that the record is bound before it runs are separate. -/
 namespace No.Projection
 
-private def product : List Nat → Nat
+def product : List Nat → Nat
   | [] => 1
   | x :: xs => x * product xs
 
@@ -16,7 +16,7 @@ private theorem coprime_prod {x : Nat} {qs : List Nat}
     rw [product]
     exact (h q (by simp)).mul_right (ih fun y hy => h y (by simp [hy]))
 
-private theorem prod_dvd {qs : List Nat} {n : Nat}
+theorem prod_dvd {qs : List Nat} {n : Nat}
     (sep : qs.Pairwise Nat.Coprime) (bad : ∀ q ∈ qs, q ∣ n) : product qs ∣ n := by
   induction qs with
   | nil => simp [product]
@@ -26,7 +26,7 @@ private theorem prod_dvd {qs : List Nat} {n : Nat}
     exact (coprime_prod away).mul_dvd_of_dvd_of_dvd
       (bad q (by simp)) (ih tail (fun y hy => bad y (by simp [hy])))
 
-private theorem prod_lower {qs : List Nat} {b : Nat}
+theorem prod_lower {qs : List Nat} {b : Nat}
     (large : ∀ q ∈ qs, 2 ^ b ≤ q) : 2 ^ (b * qs.length) ≤ product qs := by
   induction qs with
   | nil => simp [product]

@@ -14,7 +14,7 @@ inductive Strategy (F : Type) [Lean.Grind.Field F] : Nat → (F → F) → Type 
       (fold : ∀ b x, x ≠ 0 → Fri.pair b x (v x) (v (-x)) = next b (x*x))
       (more : ∀ b, Strategy F r (next b)) : Strategy F (r+1) v
 
-private theorem strategy (odd : (2 : F) ≠ 0) {r : Nat} {v : F → F}
+theorem strategy (odd : (2 : F) ≠ 0) {r : Nat} {v : F → F}
     (deg : Degree (2^r-1) v) : Nonempty (Strategy F r v) := by
   induction r generalizing v with
   | zero => cases deg; exact ⟨.last _⟩
