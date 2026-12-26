@@ -1982,11 +1982,14 @@ impl Kernel {
         ann: &mut Annotations,
     ) -> Result<Residual, String> {
         if let Annotations::Shared(cache) = ann {
-            // Under a lambda the context is nonempty, so this check
-            // never changes the set of shared application judgments.
+            // A closed lambda at a closed product cannot read outer
+            // variables. Moving its check under binders only shifts local
+            // levels together. Class coherence, however, searches ambient
+            // givens and charges for that search. Entering the lambda keeps
+            // shared application judgments disabled throughout its body.
             if matches!(self.nodes[t], Lam(..))
                 && matches!(self.nodes[ty], Pi(..))
-                && self.context.is_empty()
+                && (self.context.is_empty() || !self.has_classes())
                 && env.empty()
                 && q != Qty::One
                 && t < cache.end
@@ -2910,6 +2913,79 @@ fn repeated_lambdas_preserve_usage_and_budget() -> Result<(), String> {
         .unwrap()
         .contains("cancelled"));
     assert!(cache.lambdas.contains_key(&(discard, linear, false)));
+    Ok(())
+}
+
+#[test]
+fn closed_lambda_reuse_preserves_nested_offsets_and_costs() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let unary = k.push(Pi(Qty::Many, NAT, NAT, Binder::Arrow));
+    let binary = k.push(Pi(Qty::One, NAT, unary, Binder::Arrow));
+    let ty = k.push(Pi(Qty::Many, binary, NAT, Binder::Arrow));
+    let use_function = k.declare("use_function", ty, None)?;
+    let x = k.push(Var(1));
+    let inner = k.lambda("ignore".into(), x);
+    let closed = k.lambda("take".into(), inner);
+    let call = k.push(App(use_function, closed));
+    // The same closed lambda consumes its own linear input at different
+    // offsets, including across the first 64 levels of the context.
+    let left = k.lambda("ambient".into(), call);
+    let (mut right, mut domain) = (left, unary);
+    for _ in 0..65 {
+        right = k.lambda("ambient".into(), right);
+        domain = k.push(Pi(Qty::Many, NAT, domain, Binder::Arrow));
+    }
+    let pair = k.push(Pair(left, right));
+    let goal = k.push(With(unary, domain));
+    let mut spare = 1000;
+    k.isolated(&mut spare, |k| k.check_closed(pair, goal, true))?;
+    for fuel in 0..=1000 - spare + 1 {
+        let mut reference = fuel;
+        let expected = k.isolated(&mut reference, |k| k.check_closed(pair, goal, true));
+        for tree_cost in [true, false] {
+            let mut actual = fuel;
+            let result = k.isolated(&mut actual, |k| k.check_proof(pair, goal, tree_cost));
+            assert_eq!((&result, actual), (&expected, reference));
+        }
+    }
+    for classes in [false, true] {
+        if classes {
+            crate::lf_parse::Parser::new("%class action a where\n  start : a")?
+                .run(&mut k, false)?;
+        }
+        let mut cache = CheckedArguments {
+            end: k.nodes.len(),
+            ..Default::default()
+        };
+        k.judgment(pair, goal, true, &mut Annotations::Shared(&mut cache))?;
+        assert_eq!(
+            cache.lambdas.contains_key(&(closed, binary, true)),
+            !classes
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn open_lambda_cannot_reuse_another_context() -> Result<(), String> {
+    let mut k = Kernel::new(100_000);
+    let unary = k.push(Pi(Qty::Many, NAT, NAT, Binder::Arrow));
+    let erased = k.push(Pi(Qty::Zero, NAT, NAT, Binder::Arrow));
+    let ty = k.push(Pi(Qty::Many, unary, NAT, Binder::Arrow));
+    let use_function = k.declare("use_function", ty, None)?;
+    let x = k.push(Var(1));
+    let open = k.lambda("ignore".into(), x);
+    let call = k.push(App(use_function, open));
+    let scope = k.lambda("ambient".into(), call);
+    let pair = k.push(Pair(scope, scope));
+    let goal = k.push(With(unary, erased));
+    k.check_closed(scope, unary, true)?;
+    for tree_cost in [true, false] {
+        assert!(k
+            .check_proof(pair, goal, tree_cost)
+            .unwrap_err()
+            .contains("erased variable"));
+    }
     Ok(())
 }
 

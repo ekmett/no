@@ -2020,14 +2020,18 @@ for cancellation. The kernel drops the table after each judgment.
 This rule applies to explicit evidence graphs and in-memory graph
 proposals. Textual proof checking retains its original accounting.
 
-Higher-order derivations can repeat a closed lambda at the same product
-type. In one judgment the kernel can reuse a successful check when the
-lambda, expected type and live or erased phase are identical. Both terms
-must predate the check. This requires an empty context, no available
-linear resources, an erased or unrestricted argument, and no growth of
-either arena. Each reuse checks cancellation and pays the full original
-cost. If fuel is short the kernel repeats the check to preserve the failure
-point. Instrumented traces still observe every visit.
+Higher-order derivations can repeat a closed lambda at a closed product
+type. Within one judgment the kernel can reuse a successful check at the
+same term, type and live or erased phase. Both terms must predate the
+check. The argument must be erased or unrestricted, with no available
+linear resources and no growth of either arena. With no class declarations,
+reuse also works under binders because neither term refers to the surrounding
+context. With classes the context must be empty, since checking dictionary
+coherence can inspect surrounding givens.
+
+Each reuse checks cancellation and pays the full original cost. If fuel
+is short the kernel repeats the check to preserve the failure point.
+Instrumented traces still observe every visit.
 
 The [reader](src/core/evidence.rs) requires references to earlier nodes.
 The syntax depth limit is 256, counting global references as leaves.
