@@ -115,6 +115,38 @@ the checkout revision and toolchain versions when comparing builds.
 `--projection` can be combined with this option. Its `--lean` argument
 still names the separate `no-lean` plan checker.
 
+### Cost of fixing public arguments
+
+Run [disclosure.py](disclosure.py) on POSIX to compare each original
+assignment with projections of that same record. The benchmark fixes
+the first 12 or all 24 worker dates in `review24`, and just the shared
+address in `overlap256`. The inputs are public examples. Fixing fewer
+arguments gives no guarantee that the others stay hidden.
+
+```sh
+proof/lean/build.sh
+python3 benchmarks/disclosure.py --json disclosure.json
+```
+
+Use `--case overlap256` or `--case review24` to limit the run.
+`--no`, `--gold` and `--lean-gold PATH` select existing binaries.
+Solving and exporting the original plan and record happen once outside
+timing. Rows give median wall and child CPU milliseconds including
+startup, with fresh proofs each round.
+
+* `prep` times [specialization and assignment projection](../proof/lean/README.md#fixing-public-arguments).
+  `publish` measures the whole interval through Rust proof generation.
+* `rust-vfy` checks the prepared plan and proof. `total` measures the
+  interval from the start of preparation through this check.
+* `lean-src` separately checks the original source, plan and proof
+  with any public claims. By default it checks the first measured
+  proof in each row. Use `--source-checks N` up to `--samples N`.
+
+The cap is the verified plain packet count minus one. Positive caps
+exclude padded proofs. `values` counts fields in the actual prover
+record. JSON includes raw timings, byte sizes and SHA-256 hashes of the
+tools, inputs and proofs. Neither reader receives the assignment.
+
 ### Compare the two-stage projection cost
 
 On POSIX, build the Lean checker first. Use `--lean` and `--replay`
