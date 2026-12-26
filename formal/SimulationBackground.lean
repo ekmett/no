@@ -78,6 +78,63 @@ private theorem size (m : Cache) (a : Address) (w : Word) (miss : m[a]? = none) 
     (m.insert a w).size = m.size + 1 := by
   rw [Std.HashMap.size_insert,if_neg (by simp [← Std.HashMap.isSome_getElem?_iff_mem,miss])]
 
+-- A draw is required only at the first occurrence of a key on the
+-- adaptive path. The oracle fixes both its answer and the continuation.
+open Classical in
+def Agrees (draw : Nat → Word) (o : Oracle) :
+    {n : Nat} → Schedule.Reads A n → List Key → Prop
+  | _, .done _, _ => True
+  | _, .ask k next, seen =>
+    (k ∉ seen → draw seen.length = o k) ∧
+    Agrees draw o (next (o k)) (if k ∈ seen then seen else k::seen)
+
+private theorem visit_agrees (q : Schedule.Reads A n) (draw : Nat → Word) (o : Oracle)
+    (m : Cache) (i : Nat) (seen : List Key)
+    (len : m.size = seen.length)
+    (hit : ∀ k ∈ seen, m[address k]? = some (o k))
+    (miss : ∀ k ∉ seen, m[address k]? = none)
+    (ok : Agrees draw o q seen) :
+    (visit draw q m i).value = q.run o := by
+  induction q generalizing m i seen with
+  | done => rfl
+  | ask k next ih =>
+    rw [visit_ask,Schedule.Reads.run]
+    obtain ⟨new,tail⟩ := ok
+    by_cases used : k ∈ seen
+    · rw [hit k used]
+      rw [if_pos used] at tail
+      exact ih _ _ _ _ len hit miss tail
+    · have absent := miss k used
+      rw [if_neg used] at tail
+      rw [absent]
+      simp only [len,new used]
+      apply ih _ _ _ _ _ _ _ tail
+      · rw [size _ _ _ absent,len,List.length_cons]
+      · intro j hj
+        rcases List.mem_cons.mp hj with rfl | h
+        · simp
+        · have ne : address k ≠ address j := fun eq => used ((injective.mp eq).symm ▸ h)
+          simpa [Std.HashMap.getElem?_insert,ne] using hit j h
+      · intro j hj
+        have ne : address k ≠ address j := fun eq =>
+          hj (List.mem_cons.mpr (.inl (injective.mp eq).symm))
+        simpa [Std.HashMap.getElem?_insert,ne] using miss j (fun h => hj (List.mem_cons_of_mem k h))
+
+theorem run_agrees (q : Schedule.Reads A n) (draw : Nat → Word) (o : Oracle)
+    (ok : Agrees draw o q []) : run q draw = q.run o :=
+  visit_agrees q draw o {} 0 [] (by simp) (by simp) (by simp) ok
+
+theorem run_const (q : Schedule.Reads A n) (w : Word) :
+    run q (fun _ => w) = q.run (fun _ => w) := by
+  apply run_agrees
+  generalize ([] : List Key) = seen
+  induction q generalizing seen with
+  | done => trivial
+  | ask k next ih => exact ⟨fun _ => rfl,ih _ _⟩
+
+#print axioms run_agrees
+#print axioms run_const
+
 private theorem cost (draw : Nat → Word) (q : Schedule.Reads A n) (m : Cache) (i : Nat)
     (used : m.size ≤ i) :
     let out := visit draw q m i
