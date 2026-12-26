@@ -2,20 +2,51 @@
 //! There are no query openings or succinct verification in this audit.
 use super::{canonical, mont, Element, Field, ZERO};
 
-impl Field {
-    pub(super) fn challenge(&self, h: &blake3::Hasher) -> Element {
+// NO-FRI-4 and NO-FRI-5 keep the original unbounded field sampler.
+// Gold uses the Lean driver's fuel separately for every challenge.
+#[derive(Clone, Copy)]
+pub(super) enum Sampler {
+    Legacy,
+    #[cfg(any(test, feature = "experimental-gold"))]
+    Gold,
+}
+
+impl Sampler {
+    pub(super) fn draw(self, f: &Field, h: &blake3::Hasher) -> Result<Element, String> {
         let mut stream = h.finalize_xof();
-        loop {
+        self.sample(f, || {
             let mut bytes = [0; 32];
             stream.fill(&mut bytes);
-            bytes[31] &= 0x3f;
-            let limbs = std::array::from_fn(|i| {
-                u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap())
-            });
-            if canonical(limbs, self.q) == limbs {
-                return Element(mont(limbs, self.r2, self.q));
-            }
+            bytes
+        })
+    }
+
+    fn sample(self, f: &Field, next: impl FnMut() -> [u8; 32]) -> Result<Element, String> {
+        let mut words = std::iter::repeat_with(next);
+        let decode = |word| f.candidate(word);
+        match self {
+            Self::Legacy => words.find_map(decode),
+            #[cfg(any(test, feature = "experimental-gold"))]
+            Self::Gold => words.take(256).find_map(decode),
         }
+        .ok_or_else(|| "native field challenge exhausted".into())
+    }
+}
+
+impl Field {
+    // NativeFri.draw reads the low 254 bits of each consecutive
+    // little-endian word and rejects values at or above the modulus.
+    pub(super) fn candidate(&self, mut bytes: [u8; 32]) -> Option<Element> {
+        bytes[31] &= 0x3f;
+        let limbs = std::array::from_fn(|i| {
+            u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap())
+        });
+        (canonical(limbs, self.q) == limbs).then(|| Element(mont(limbs, self.r2, self.q)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn challenge(&self, h: &blake3::Hasher) -> Element {
+        Sampler::Legacy.draw(self, h).unwrap()
     }
 
     // Given f(x), f(-x), evaluate even(x²)+beta*odd(x²).
@@ -81,7 +112,7 @@ impl Field {
                     h.finalize().to_hex()
                 ));
             }
-            let beta = self.challenge(&h);
+            let beta = Sampler::Legacy.draw(self, &h)?;
             for limb in self.canonical(beta) {
                 h.update(&limb.to_le_bytes());
             }
@@ -126,4 +157,35 @@ fn folds_follow_squared_cosets_and_reject_changed_values() {
     assert!(f
         .audit_folds([42; 32], root, evals, coeff, f.encode(7), 9)
         .is_err());
+}
+
+#[test]
+fn gold_fuel_applies_to_each_field_challenge() {
+    let f = Field::select(&[73; 32]).unwrap();
+    let mut rejected = [0; 32];
+    for (slot, limb) in rejected.chunks_exact_mut(8).zip(f.q) {
+        slot.copy_from_slice(&limb.to_le_bytes());
+    }
+    // q is the first rejected value. Masking the high two bits of
+    // this next word must recover q-1, the largest canonical scalar.
+    let mut accepted = f.bytes(f.sub(ZERO, f.one));
+    accepted[31] |= 0xc0;
+    let trial = |sampler: Sampler, rejects: usize| {
+        let mut read = 0;
+        let result = sampler.sample(&f, || {
+            read += 1;
+            if read <= rejects {
+                rejected
+            } else {
+                accepted
+            }
+        });
+        (read, result)
+    };
+    assert_eq!(trial(Sampler::Gold, 255), (256, Ok(f.sub(ZERO, f.one))));
+    let (read, failure) = trial(Sampler::Gold, 256);
+    assert_eq!(read, 256);
+    assert_eq!(failure.unwrap_err(), "native field challenge exhausted");
+    assert_eq!(trial(Sampler::Legacy, 256), (257, Ok(f.sub(ZERO, f.one))));
+    assert_eq!(trial(Sampler::Gold, 0), (1, Ok(f.sub(ZERO, f.one))));
 }

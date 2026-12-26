@@ -122,9 +122,12 @@ impl Rotation {
             h.update(&f.bytes(value));
         }
         opening.table = h.finalize();
-        let weights = std::array::from_fn(|j| {
-            std::array::from_fn(|k| f.challenge(h.clone().update(&[j as u8, k as u8])))
-        });
+        let mut weights = [[ZERO; 3]; 3];
+        for (j, row) in weights.iter_mut().enumerate() {
+            for (k, value) in row.iter_mut().enumerate() {
+                *value = super::Sampler::Gold.draw(f, h.clone().update(&[j as u8, k as u8]))?;
+            }
+        }
         Ok(Self { r, at, weights })
     }
 

@@ -2,7 +2,7 @@
 //! and returns a *request* that still needs an early agreement proof.
 //! No wire format, privacy guarantee or frequency claim.
 use super::{horner, Element, Field, RATE, ZERO};
-use crate::field::{fri::Statement, padding::Blend, Public, Table, Trace};
+use crate::field::{fold::Sampler, fri::Statement, padding::Blend, Public, Table, Trace};
 use blake3::{Hash, Hasher};
 use std::collections::BTreeMap;
 
@@ -64,7 +64,7 @@ pub(super) struct Opening {
 }
 
 impl Opening {
-    fn quotient_weight(&self, f: &Field) -> Element {
+    fn quotient_weight(&self, f: &Field) -> Result<Element, String> {
         let mut first = Hasher::new();
         first.update(b"No/audit/masked-quotient/v1");
         first.update(self.table.as_bytes());
@@ -72,7 +72,7 @@ impl Opening {
         for value in self.claim {
             first.update(&f.bytes(value));
         }
-        f.challenge(&first)
+        Sampler::Gold.draw(f, &first)
     }
 }
 
@@ -130,6 +130,7 @@ impl Shape {
 
     fn statement(&self, shift: Element, opening: &Opening, initial: Hash) -> Statement {
         Statement {
+            sampler: Sampler::Gold,
             integer: self.integer,
             shift,
             openings: opening.claim,
@@ -210,7 +211,7 @@ impl Shape {
         let tree = Tree::build_with(f, trace, trace_salts);
         let (trace, mask) = (tree.root(), masks.root());
         let table = self.binding(trace, mask);
-        let point = f.outside_point(self.integer, table, size, shift)?;
+        let point = f.outside_point(Sampler::Gold, self.integer, table, size, shift)?;
         let claim = direct.map(|col| horner(f, &col, point));
         let mut opening = Opening {
             table,
@@ -228,8 +229,15 @@ impl Shape {
             None
         };
         // Add M + (c-1)Q to the native Q + fifteen terms.
-        let adjustment = f.sub(opening.quotient_weight(f), f.one);
-        let mix = f.mix_parameters(self.integer, opening.table, size, shift, claim);
+        let adjustment = f.sub(opening.quotient_weight(f)?, f.one);
+        let mix = f.mix_parameters(
+            Sampler::Gold,
+            self.integer,
+            opening.table,
+            size,
+            shift,
+            claim,
+        )?;
         let mut quotient = Vec::new();
         let mut values = Blend {
             field: f,
@@ -310,7 +318,7 @@ impl Shape {
         let n = size / 4;
         let shift = f.coset_shift(size);
         let table = self.binding(packet.trace, packet.mask);
-        let point = f.outside_point(self.integer, table, size, shift)?;
+        let point = f.outside_point(Sampler::Gold, self.integer, table, size, shift)?;
         let mut input = packet.proof.as_slice();
         let mut r = [ZERO; 3];
         if W == 4 {
@@ -343,8 +351,15 @@ impl Shape {
         }
 
         // Use the same native quotient and fifteen terms at both signs.
-        let adjustment = f.sub(opening.quotient_weight(f), f.one);
-        let mix = f.mix_parameters(self.integer, opening.table, size, shift, claim);
+        let adjustment = f.sub(opening.quotient_weight(f)?, f.one);
+        let mix = f.mix_parameters(
+            Sampler::Gold,
+            self.integer,
+            opening.table,
+            size,
+            shift,
+            claim,
+        )?;
         let mut at = domain.ordered_points(size, shift);
         let mut denominators = Vec::with_capacity(cells.len());
         let mut extra = Vec::new();
@@ -402,7 +417,7 @@ fn unrelated_low_degree_layer() -> Result<(), String> {
     let blind = f.tree([vec![ZERO; size]]);
     let (trace, mask) = (rows.root(), blind.root());
     let table = shape.binding(trace, mask);
-    let point = f.outside_point(integer, table, size, shift)?;
+    let point = f.outside_point(Sampler::Gold, integer, table, size, shift)?;
     let opening = Opening {
         table,
         point,

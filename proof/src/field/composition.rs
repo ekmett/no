@@ -1,6 +1,6 @@
 //! Batch the quotient and five trace columns at the common degree bound.
 //! The table commitment precedes all fifteen independent mixing challenges.
-use super::{fri::Statement, Element, Field, ZERO};
+use super::{fold::Sampler, fri::Statement, Element, Field, ZERO};
 use std::collections::BTreeMap;
 
 pub(super) struct Mix {
@@ -13,12 +13,13 @@ pub(super) struct Mix {
 impl Field {
     pub(super) fn mix_parameters(
         &self,
+        sampler: Sampler,
         integer: [u8; 32],
         table: blake3::Hash,
         size: usize,
         shift: Element,
         openings: [Element; 5],
-    ) -> Mix {
+    ) -> Result<Mix, String> {
         let mut h = blake3::Hasher::new();
         h.update(b"No/quotient/mix/v2");
         h.update(&integer);
@@ -33,7 +34,7 @@ impl Field {
         }
         let mut weights = [[ZERO; 3]; 5];
         for (i, a) in weights.iter_mut().flatten().enumerate() {
-            *a = self.challenge(h.clone().update(&[i as u8]));
+            *a = sampler.draw(self, h.clone().update(&[i as u8]))?;
         }
         // On a 4n point coset X^n cycles through four values.
         let mut fourth = self.root;
@@ -47,12 +48,12 @@ impl Field {
             value
         });
         let inverse = powers.map(|v| self.inverse(self.sub(v, self.one)));
-        Mix {
+        Ok(Mix {
             openings,
             weights,
             powers,
             inverse,
-        }
+        })
     }
 
     pub(super) fn compose_row(
@@ -96,13 +97,15 @@ impl Field {
             return Err("Merkle authentication failed".into());
         }
         let mix = self.mix_parameters(
+            statement.sampler,
             statement.integer,
             statement.public.table,
             statement.public.size,
             statement.shift,
             statement.openings,
-        );
+        )?;
         let z = self.outside_point(
+            statement.sampler,
             statement.integer,
             statement.public.table,
             statement.public.size,
@@ -139,6 +142,7 @@ fn authentic_but_unrelated_column() {
     let tree = f.tree(table);
     let evals = vec![ZERO; size];
     let statement = Statement {
+        sampler: Sampler::Legacy,
         integer,
         openings: [f.one, f.one, f.encode(2), f.one, ZERO],
         shift: f.coset_shift(size),
@@ -168,14 +172,19 @@ fn four_denominators_match_direct_coset_evaluation() {
     let n = size / 4;
     let shift = f.coset_shift(size);
     let root_hash = blake3::hash(b"rows");
-    let z = f.outside_point(integer, root_hash, size, shift).unwrap();
-    let mix = f.mix_parameters(
-        integer,
-        root_hash,
-        size,
-        shift,
-        [z, f.one, f.encode(3), f.one, f.encode(5)],
-    );
+    let z = f
+        .outside_point(Sampler::Legacy, integer, root_hash, size, shift)
+        .unwrap();
+    let mix = f
+        .mix_parameters(
+            Sampler::Legacy,
+            integer,
+            root_hash,
+            size,
+            shift,
+            [z, f.one, f.encode(3), f.one, f.encode(5)],
+        )
+        .unwrap();
     let mut root = f.root;
     for _ in size.ilog2()..128 {
         root = f.mul(root, root);
@@ -225,13 +234,13 @@ fn product_cut_preserves_the_constraint_quotient() -> Result<(), String> {
         let mut extended = table.clone();
         f.extend(&mut extended, shift)?;
         let tree = f.tree(extended);
-        let point = f.outside_point(integer, tree.root(), size, shift)?;
+        let point = f.outside_point(Sampler::Legacy, integer, tree.root(), size, shift)?;
         let eval = |col: &[Element], t| col.iter().rev().fold(ZERO, |v, &c| f.add(c, f.mul(t, v)));
         let openings = table.map(|mut col| {
             f.fft(&mut col, true);
             eval(&col, point)
         });
-        let mix = f.mix_parameters(integer, tree.root(), size, shift, openings);
+        let mix = f.mix_parameters(Sampler::Legacy, integer, tree.root(), size, shift, openings)?;
         let mut cut = Vec::new();
         let mut rest = Vec::new();
         let mut full = Vec::new();

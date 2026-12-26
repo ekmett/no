@@ -1566,6 +1566,11 @@ every attempt. Neither CLI mode guarantees zero knowledge.
 `NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses
 `NO-GOLD-EXPERIMENT-1`.
 
+Each [selected-prime challenge](proof/src/field/fold.rs) in a Goldilocks
+proof has a fresh budget of 256 draws in Rust and Lean. Both reject on
+exhaustion. An older Rust proof that needed a later draw now fails this
+check. Successful draws within the budget give the same transcript bytes.
+
 #### How many packets does a proof need?
 
 Both readers derive the [retained divisor cap](proof/src/tape/retained.rs)

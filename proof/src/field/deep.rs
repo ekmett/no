@@ -2,7 +2,7 @@
 //! The reference prover evaluates coefficients. The tape prover transposes
 //! interpolation through the affine definitions. The full-opening verifier
 //! always interpolates the original committed wires.
-use super::{Element, Field, ZERO};
+use super::{fold::Sampler, Element, Field, ZERO};
 #[cfg(test)]
 use crate::plan::Gate;
 use crate::plan::Row;
@@ -31,6 +31,7 @@ impl Field {
 
     pub(super) fn outside_point(
         &self,
+        sampler: Sampler,
         integer: [u8; 32],
         table: blake3::Hash,
         size: usize,
@@ -47,7 +48,7 @@ impl Field {
         h.update(table.as_bytes());
         let shifted = self.pow(shift, size as u128);
         for counter in 0u32..128 {
-            let z = self.challenge(h.clone().update(&counter.to_le_bytes()));
+            let z = sampler.draw(self, h.clone().update(&counter.to_le_bytes()))?;
             if z != ZERO
                 && self.pow(z, (size / 4) as u128) != self.one
                 && self.pow(z, size as u128) != shifted

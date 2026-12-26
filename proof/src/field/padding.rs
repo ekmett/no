@@ -1,6 +1,6 @@
 //! Runtime-field trace extension, composition and padding. The disclosed
 //! diagnostic uses full records. The experimental packet verifies samples.
-use super::{canonical, mont, Element, Field, Public, Table, Trace, ZERO};
+use super::{fold::Sampler, Element, Field, Public, Table, Trace, ZERO};
 use crate::plan::{Gate, Row};
 use std::io::Read;
 
@@ -83,12 +83,8 @@ impl Field {
         loop {
             let mut bytes = [0u8; 32];
             rng.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-            bytes[31] &= 0x3f;
-            let limbs = std::array::from_fn(|i| {
-                u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap())
-            });
-            if canonical(limbs, self.q) == limbs {
-                return Ok(Element(mont(limbs, self.r2, self.q)));
+            if let Some(value) = self.candidate(bytes) {
+                return Ok(value);
             }
         }
     }
@@ -240,7 +236,7 @@ impl Field {
         };
         let tree = self.tree(table);
         let table_root = trace.commitment(integer_root, tree.root());
-        let point = self.outside_point(integer_root, table_root, size, shift)?;
+        let point = self.outside_point(Sampler::Legacy, integer_root, table_root, size, shift)?;
         let openings = match open {
             Some(replay) => replay(point)?,
             None => coeff.unwrap().map(|v| {
@@ -249,7 +245,14 @@ impl Field {
                     .fold(ZERO, |acc, &c| self.add(self.mul(acc, point), c))
             }),
         };
-        let mix = self.mix_parameters(integer_root, table_root, size, shift, openings);
+        let mix = self.mix_parameters(
+            Sampler::Legacy,
+            integer_root,
+            table_root,
+            size,
+            shift,
+            openings,
+        )?;
         let job = Blend {
             field: self,
             size,
@@ -284,6 +287,7 @@ impl Field {
         };
         let initial = self.tree([blended]);
         let statement = super::fri::Statement {
+            sampler: Sampler::Legacy,
             integer: integer_root,
             openings,
             public: Public {

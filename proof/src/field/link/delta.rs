@@ -143,6 +143,7 @@ mod tests {
 
     #[test]
     fn product_on_four_roots_keeps_its_off_domain_quotient() {
+        use crate::field::fold::Sampler::Legacy;
         let root = [42; 32];
         let f = Field::select(&root).unwrap();
         let mut x = [ZERO, ZERO, ZERO, f.one];
@@ -157,8 +158,10 @@ mod tests {
         let size = 16;
         let shift = f.coset_shift(size);
         let table = blake3::hash(b"four roots");
-        let z = f.outside_point(root, table, size, shift).unwrap();
-        let mix = f.mix_parameters(root, table, size, shift, [ZERO; 5]);
+        let z = f.outside_point(Legacy, root, table, size, shift).unwrap();
+        let mix = f
+            .mix_parameters(Legacy, root, table, size, shift, [ZERO; 5])
+            .unwrap();
         for (i, t) in f.points(size, shift).enumerate() {
             let a = f.pow(t, 3);
             let c = product

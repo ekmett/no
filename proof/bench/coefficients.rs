@@ -1,6 +1,7 @@
 //! Coefficient construction at a fixed field and point, then complete
 //! residual verification including the proof-dependent outside point.
 use super::{basis, expand, Field, Layout, Plan, Tape, ZERO};
+use crate::field::fold::Sampler;
 use std::{fmt::Write, hint::black_box, time::Instant};
 
 const REPS: usize = 7;
@@ -149,7 +150,13 @@ pub(super) fn reads() -> Result<(), String> {
                 unreachable!()
             };
             let f = Field::select(&root)?;
-            let u = f.outside_point(root, claim.table, claim.size, f.coset_shift(claim.size))?;
+            let u = f.outside_point(
+                Sampler::Legacy,
+                root,
+                claim.table,
+                claim.size,
+                f.coset_shift(claim.size),
+            )?;
             let mut words = 0;
             let answer = response(
                 &tape,
@@ -215,7 +222,13 @@ pub(super) fn resident() -> Result<(), String> {
             assert_eq!(active, if shape == "cut" { 2 } else { 1 });
             let n = claim.size / 4;
             let f = Field::select(&root)?;
-            let u = f.outside_point(root, claim.table, claim.size, f.coset_shift(claim.size))?;
+            let u = f.outside_point(
+                Sampler::Legacy,
+                root,
+                claim.table,
+                claim.size,
+                f.coset_shift(claim.size),
+            )?;
             let prepare = || p.prepare_projection(root, &nonce, layout, &line);
             let collect = || PreparedReplies::new(&p, root, &nonce, &line);
             let forward = prepare()?;

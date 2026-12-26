@@ -2,6 +2,7 @@
 //! Batch openings use one transcript and a fixed number of draws.
 //! The first layer is bound to the five arithmetic columns by composition.
 use super::{
+    fold::Sampler,
     merkle::{take, Tree},
     Element, Field, ZERO,
 };
@@ -109,6 +110,7 @@ impl Public {
 // A power-of-two degree bound (exclusive) halves exactly at every round.
 #[derive(Clone, Copy)]
 pub(super) struct Statement {
+    pub sampler: Sampler,
     pub public: Public,
     pub integer: [u8; 32],
     pub openings: [Element; 5],
@@ -185,13 +187,14 @@ impl Field {
             *value = self.read_cell(&mut input)?;
         }
         let claim = Statement {
+            sampler: Sampler::Legacy,
             openings,
             integer,
             public,
             shift: self.coset_shift(size),
         };
         if let Some(query) = expected {
-            let z = self.outside_point(integer, public.table, size, claim.shift)?;
+            let z = self.outside_point(claim.sampler, integer, public.table, size, claim.shift)?;
             if query.evaluate(self, size / 4, z)? != openings {
                 return Err("out-of-domain opening disagrees with committed rows".into());
             }
@@ -205,10 +208,10 @@ impl Field {
         Ok(())
     }
 
-    fn draw_fold(&self, h: &mut Hasher) -> Element {
-        let beta = self.challenge(h);
+    fn draw_fold(&self, sampler: Sampler, h: &mut Hasher) -> Result<Element, String> {
+        let beta = sampler.draw(self, h)?;
         h.update(&self.bytes(beta));
-        beta
+        Ok(beta)
     }
 
     // Return the completed draw state to the caller. Only the salted
@@ -234,7 +237,7 @@ impl Field {
         // The initial root is already in the public statement. Only
         // subsequent nonterminal roots travel in the proof itself.
         let terminal = loop {
-            let beta = self.draw_fold(&mut h);
+            let beta = self.draw_fold(statement.sampler, &mut h)?;
             let next = self.fold_evals(layer.evals(), beta, inv_shift);
             layers.push(layer);
             if next.len() == 2 {
@@ -277,7 +280,7 @@ impl Field {
                 h.update(&bytes);
                 Hash::from_bytes(bytes)
             };
-            rounds.push((n, root, self.draw_fold(&mut h)));
+            rounds.push((n, root, self.draw_fold(statement.sampler, &mut h)?));
             n /= 2;
         }
         let terminal = self.read_cell(input)?;
@@ -350,6 +353,7 @@ fn separate_verifier_and_canonical_openings() {
         }
         f.fft(&mut data, false);
         let statement = Statement {
+            sampler: Sampler::Legacy,
             integer,
             openings: [ZERO; 5],
             public: Public {

@@ -53,7 +53,10 @@ requires exactly `C + 1` v1 packets with one shared early root and
 distinct certified primes. Each packet includes its public nonce,
 selected-prime proof and Goldilocks proof. The driver rejects plans
 above 256 KiB, packets above 8 MiB, trailing bytes and exhausted field
-draws.
+draws. For Goldilocks proofs, Lean and Rust both allow up to 256
+consecutive 32-byte candidates for each selected-prime challenge.
+Exhaustion aborts the attempt, including during the separate search
+over at most 128 outside points.
 
 `--verify-gold` checks existence of an assignment to the public plan.
 To check the [transparent natural query](../../formal/README.md#checking-a-source-relation)
@@ -184,7 +187,8 @@ checks every integer gate exactly. This public check discloses the assignment.
 An invalid input or failed check returns a nonzero status. The nonce must
 be 32 bytes and the proof may be at most 2 MiB. This driver allows up to
 256 draws per field challenge. Exhaustion rejects, even if a longer stream
-would have succeeded. The Rust sampler has no corresponding inner limit.
+would have succeeded. The standalone Rust `NO-FRI-4` and `NO-FRI-5`
+commands keep their original unbounded inner sampler.
 
 ## Runtime boundary
 

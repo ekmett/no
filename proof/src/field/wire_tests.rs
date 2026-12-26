@@ -1,6 +1,6 @@
 //! Compare the streamed functional with dense private basis probes, the
 //! actual commitment input and a Horner proof. All records are public.
-use super::{Element, Field, Public, Trace, ZERO};
+use super::{fold::Sampler, Element, Field, Public, Trace, ZERO};
 use crate::{
     opening::PreparedReplies,
     tape::{Reads, Tape},
@@ -255,7 +255,13 @@ fn case(output: &mut String, source: &str, full: &str, nonce: [u8; 32]) -> Resul
     };
     let n = public.size / 4;
     let f = Field::select(&root)?;
-    let u = f.outside_point(root, public.table, public.size, f.coset_shift(public.size))?;
+    let u = f.outside_point(
+        Sampler::Legacy,
+        root,
+        public.table,
+        public.size,
+        f.coset_shift(public.size),
+    )?;
     let tape = Tape::compile(&plan)?;
     let header = crate::opening::integer_hasher(&plan, &[0; 32]).count() as usize;
     let width = plan.bits / 8;
