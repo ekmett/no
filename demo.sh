@@ -107,7 +107,11 @@ echo "Both layouts checked against the same compact opening. This is public repl
 
 if "$gold"; then
   echo "Optional assignment proofs for the same public triangle plan"
-  echo "The claim is that some bounded solution exists. Both modes can reveal witness data."
+  if [[ -n ${NO_LEAN_PROJECTION:-} ]]; then
+    echo "The pinned compact opening gave this LF answer for $source"
+    cat "$out/pinned.proof"
+  fi
+  echo "Each Gold file claims that a bounded solution exists. Both modes can reveal witness data."
   if [[ -z ${NO_GOLD:-} ]]; then
     cargo build --release --locked --manifest-path proof/Cargo.toml --features experimental-gold --bin no-gold
     NO_GOLD=${CARGO_TARGET_DIR:-proof/target}/release/no-gold
@@ -117,8 +121,8 @@ if "$gold"; then
     "$NO_GOLD" prove "$mode" "$out/triangle.air" "$out/first.values" "$file"
     "$NO_GOLD" verify "$mode" "$out/triangle.air" "$file"
     if [[ -n ${NO_LEAN_PROJECTION:-} ]]; then
-      echo "Checking the $mode assignment proof in Lean"
-      "$NO_LEAN_PROJECTION" --verify-gold "$mode" "$out/triangle.air" "$file"
+      echo "Checking the $mode proof against the original query in Lean"
+      "$NO_LEAN_PROJECTION" --verify-gold-relation "$mode" "$source" "$out/triangle.air" "$file"
     fi
   done
 fi

@@ -175,8 +175,9 @@ compact opening and processes every integer.
 in `plain` and `padded` modes. The `no-gold` verifier needs only the mode,
 public plan and proof. Under the [binding and sampling assumptions](SOUNDNESS.md#linked-goldilocks-trial),
 acceptance supports the existence of a bounded solution. Either (7, 24)
-or (15, 20) suffices. Checking a particular answer or the original LF
-judgment takes a separate step.
+or (15, 20) suffices. Set [`NO_LEAN_PROJECTION`](#independent-verification)
+to check both proofs against the [original query](examples/pythagoras.no).
+The pinned compact opening identifies the exact LF answer.
 
 **Use public data.** The demo prints the assignment and both modes can
 reveal witness information. The [proof benchmark](benchmarks/README.md#experimental-goldilocks-proof-costs)
