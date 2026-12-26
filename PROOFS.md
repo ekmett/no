@@ -1555,10 +1555,12 @@ proof/lean/.lake/build/bin/no-lean-projection --verify-gold-relation plain "$src
 `prove` checks one full `$values` record (up to 1 MiB) and requires a
 fresh output path. To try `padded`, use that mode and a new proof path
 for the prover and both verifiers. The [padded layout](proof/src/field/gold/layout.rs)
-uses random spare rows and polynomial masks. Lean compares adaptive observations
-of [one padded proof or refusal](SOUNDNESS.md#padded-proof-observations)
-with a witness-free model under finite ideal laws. Neither CLI mode
-guarantees zero knowledge.
+uses random spare rows and polynomial masks. Lean compares adaptive
+observations of [one padded proof or refusal](SOUNDNESS.md#padded-proof-observations)
+with a witness-free model under finite ideal laws. The
+[batch theorem](formal/BatchRelease.lean) covers a fixed list of checked
+assignments on one plan, with fresh draws and the same ideal oracle for
+every attempt. Neither CLI mode guarantees zero knowledge.
 
 **Regenerate v1 and v2 padded proofs.** Rust and Lean accept only
 `NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses

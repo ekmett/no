@@ -8186,6 +8186,18 @@ suite. Short reads, repeated reads and adaptive choices therefore share
 one table. The comparison includes the zero extension beyond the finite
 manifest and block horizon. It does not model a concrete hash.
 
+[ProtectedOverlay.lookup](ProtectedOverlay.lean) decodes the actual
+tag, nonce, tree header, index, salt and payload. Native headers keep
+all 32 bytes of the modulus. Decoding does not test primality. The
+[raw observer compiler](RawPrivacy.lean) therefore works on arbitrary
+byte requests, including headers for uncertified moduli. On a closed
+manifest, [routing](ProtectedRouting.lean) can exchange only a subset
+of the framed streams. [ProtectedResponses.observations](ProtectedResponses.lean)
+proves that using all syntactic addresses or just the certified ones
+gives the same joint distribution of the honest output or refusal
+and any observation of the entire suite. The comparison fixes the
+public nonce, checked input and producer coins.
+
 [ProtectedNonce.replay_bound](ProtectedNonce.lean) fixes an adaptive
 byte program and its earlier oracle history before drawing a fresh
 uniform 32-byte nonce. For `h` prior nonces and `q` earlier BLAKE3
@@ -8245,6 +8257,41 @@ coordinates gives the same two logs, results and optional frame.
 This includes field, outside-point and later sampler failures. The
 argument establishes dependence of the observation on a finite set
 of bytes. It does not enumerate an internal call trace.
+
+[BatchRelease.batch](BatchRelease.lean) handles a fixed number `r` of
+padded attempts on one supported zero-cap plan. Each attempt may use
+a different checked assignment, fixed before any draws. One adaptive
+program runs first. A second receives its full trace and result and
+the ordered list of optional frames, including every refusal. Both
+programs and all writers share one ideal oracle. The observation
+includes both traces, both results and the frame list.
+
+For at most `Q` earlier calls, `N` later calls and `h` prior nonces,
+the event probability difference from the [witness-free
+model](BatchModel.lean) is at most
+`3r·2^254/2^512 + (r(Q+N+h) + r(r−1)/2)/2^256`.
+[BatchManifest.plan](BatchManifest.lean) derives the call bounds from
+the programs. [BatchNonce.budget](BatchNonce.lean) charges each
+independent 32-byte nonce draw against earlier calls, the prior list
+and earlier draws in this batch. [BatchRows.conditional](BatchStep.lean)
+replaces one attempt at a time with the other tables fixed. This
+charges the full later call budget for each replacement.
+
+The real writers use independent private tapes and salts. Even if a
+nonce repeats, all uses of it see the same table, the oracle keeps
+its uniform law and [every emitted frame verifies](BatchRows.lean).
+The prior list only enters the nonce bound. The theorem does not
+condition on successful attempts or cover adaptively chosen witnesses.
+
+[BatchAdaptive.adaptive](BatchAdaptive.lean) lets the observer request
+the next attempt, read the oracle or stop after any reply or release.
+A refusal consumes a position and the observer may continue. The
+transcript records each call and each requested outcome in order.
+Trying to exceed the cap ends the interaction without a final result.
+The bound uses the cap `r` and counts every oracle read after the
+prelude against `N`, including reads between attempts. Both the
+actual interaction and its witness-free model are projections of the
+corresponding batch experiments with fixed assignments.
 
 [SimulationRelease.run](SimulationRelease.lean) takes the public
 prefix, both programs, a query budget, ideal leaf labels and a

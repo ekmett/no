@@ -48,7 +48,7 @@ theorem reached {h : NativeFri.Suite} (law : Xof h) {v : Option Bytes}
     post (pre.run h) v ∈ continuations pre post :=
   List.mem_flatMap.mpr ⟨_,history pre law,List.mem_map.mpr ⟨_,RawPrivacy.visible_mem short,rfl⟩⟩
 
-private theorem extend {p : Program A} {s t : Support} {q w r u : Nat}
+theorem extend {p : Program A} {s t : Support} {q w r u : Nat}
     (fits : Fits p s q w) (incl : s ⊆ t) (queries : q ≤ r) (blocks : w ≤ u) :
     Fits p t r u := by
   refine ⟨NativeManifest.extend fits.1 incl,fun h law => ?_⟩
@@ -56,13 +56,13 @@ private theorem extend {p : Program A} {s t : Support} {q w r u : Nat}
   exact ⟨Nat.le_trans len queries,fun e mem => ⟨incl (all e mem).1,
     Nat.le_trans (all e mem).2 (Nat.mul_le_mul_right 32 blocks)⟩⟩
 
-private structure Envelope (ps : List (Program A)) where
+structure Envelope (ps : List (Program A)) where
   support : Support
   queries : Nat
   blocks : Nat
   covered : ∀ p ∈ ps, Fits p support queries blocks
 
-private def merge : (ps : List (Program A)) → Envelope ps
+def merge : (ps : List (Program A)) → Envelope ps
   | [] => ⟨[],0,0,by simp⟩
   | p::ps =>
     let x := NativeManifest.plan p

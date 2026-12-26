@@ -1256,10 +1256,24 @@ finite prefixes preserves the exact proof bytes or refusal and both
 observers' logs and results. This [stability](formal/ReleaseSupport.lean)
 says nothing about internal call traces or running time.
 
-The theorem gives no simulator efficiency bound and covers neither
-repeated releases nor internal prover observations. Concrete hashes,
-randomness sources and equivalence to the full Rust prover remain
-unproved. **Use public data.**
+[BatchRelease.batch](formal/BatchRelease.lean) extends this finite
+experiment to `r` attempts on the same plan. Fix the list of checked
+assignments before sampling. They may differ or repeat. All attempts
+share the observers' oracle and use independent nonce, salt and prover
+draws. The continuation sees every proof and refusal in order. The
+corresponding event bound is
+
+```
+3r·2^254 / 2^512 + (r·(Qpre + Qpost + h) + r·(r−1)/2) / 2^256
+```
+
+[The nonce bound](formal/BatchNonce.lean) charges collisions even for
+failed attempts. The [real writers](formal/BatchRows.lean) agree on
+the table at any repeated nonce. Every emitted proof verifies.
+
+These theorems give no simulator efficiency bound and exclude internal
+prover observations. Concrete hashes, randomness sources and equivalence
+to the full Rust prover remain unproved. **Use public data.**
 
 ### Plain proofs over several primes
 

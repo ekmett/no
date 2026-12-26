@@ -48,6 +48,32 @@ private def adapt (p : Shape) (bg : Oracle) :
 def wrap (p : Shape) (bg : Oracle) (obs : ProtectedPrivacy.Observer A n) : ProtectedPrivacy.Observer A n :=
   fun v => adapt p bg (obs v) (Nat.le_refl _)
 
+-- Convert a payload oracle back to a complete framed oracle.
+-- An invalid header keeps its original background reply.
+def framed (p : Shape) (bg o : Oracle) : Oracle := fun k =>
+  if header p k.site.1 <+: k.row then o (strip p k) else bg k
+
+theorem wrap_run (p : Shape) (bg o : Oracle) (obs : ProtectedPrivacy.Observer A n)
+    (v : Option Bytes) : (wrap p bg obs v).run o = (obs v).run (framed p bg o) := by
+  suffices ∀ {i j : Nat} (q : Schedule.Reads A i) (le : i ≤ j),
+      (adapt p bg q le).run o = q.run (framed p bg o) from this (obs v) (Nat.le_refl _)
+  intro i j q
+  induction q generalizing j with
+  | done => intro; rw [adapt]; rfl
+  | ask k next ih =>
+    cases j with
+    | zero => omega
+    | succ j =>
+      intro le
+      rw [Schedule.Reads.run,adapt]
+      split
+      · rename_i h
+        rw [Schedule.Reads.run,framed,if_pos h]
+        exact ih _ _
+      · rename_i h
+        rw [framed,if_neg h]
+        exact ih _ _
+
 variable (p : Shape) (bg : Oracle) (obs : ProtectedPrivacy.Observer A n)
   (pick : p.base.Choice) (salts labels : Salts) (node : Parents)
   (v : Option Bytes) (row rowsFramed : SaltedBatch.Rows)
@@ -79,27 +105,15 @@ theorem real :
     (obs v).run (p.base.real ⟨salts,labels,bg,node⟩ rowsFramed salts) =
       (wrap p bg obs v).run ((p.base.select pick).real
         ⟨salts,labels,shift p bg,node⟩ row salts) := by
-  suffices ∀ {i j : Nat} (q : Schedule.Reads A i) (le : i ≤ j),
-      q.run (p.base.real ⟨salts,labels,bg,node⟩ rowsFramed salts) =
-        (adapt p bg q le).run ((p.base.select pick).real
-          ⟨salts,labels,shift p bg,node⟩ row salts) from this (obs v) (Nat.le_refl _)
-  intro i j q
-  induction q generalizing j with
-  | done => intro; rw [adapt]; rfl
-  | ask k next ih =>
-    cases j with
-    | zero => omega
-    | succ j =>
-      intro le
-      rw [Schedule.Reads.run,adapt]
-      split
-      next valid =>
-        rw [hit p bg pick salts labels node row rowsFramed agree k valid,Schedule.Reads.run]
-        exact ih _ _
-      next invalid =>
-        rw [miss p bg salts labels node row rowsFramed agree k invalid]
-        exact ih _ _
+  rw [wrap_run]
+  apply congrArg (fun o => (obs v).run o)
+  funext k
+  rw [framed]
+  split
+  · exact hit p bg pick salts labels node row rowsFramed agree k (by assumption)
+  · exact miss p bg salts labels node row rowsFramed agree k (by assumption)
 
+#print axioms wrap_run
 #print axioms frame_at
 #print axioms real
 end

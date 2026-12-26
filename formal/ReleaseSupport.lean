@@ -56,22 +56,67 @@ private theorem issue (h : Written p full d.plan.limits)
     exact h yes _ _ _ _ _
   · rfl
 
+private theorem same_rows
+    (first : ∀ b, field {p with hash := full} P b = field p P b)
+    (second : ∀ s b x y, outside {p with hash := full} P s b x y = outside p P s b x y)
+    (node : parents {p with hash := full} = parents p) :
+    (prior e w t salt).rows = (prior d w t salt).rows := by
+  unfold Instance.rows
+  rw [node]
+  exact ProtectedCausal.congruent p d.plan.limits d.nonce w.r (prior d w t salt).valid
+    t (parents p) full first second
+
 private theorem produce (h : Written p full d.plan.limits)
     (first : ∀ b, field {p with hash := full} P b = field p P b)
     (second : ∀ s b x y, outside {p with hash := full} P s b x y = outside p P s b x y)
     (node : parents {p with hash := full} = parents p) (o : Oracle) :
     (prior e w t salt).ordinary o = (prior d w t salt).ordinary o := by
-  have row : (prior e w t salt).rows = (prior d w t salt).rows := by
-    unfold Instance.rows
-    rw [node]
-    exact ProtectedCausal.congruent p d.plan.limits d.nonce w.r (prior d w t salt).valid
-      t (parents p) full first second
   have equal : (prior e w t salt).labels o = (prior d w t salt).labels o := by
     unfold Instance.labels
-    rw [row]
+    rw [same_rows d e w t salt first second node]
     rfl
   rw [Instance.ordinary,equal]
   exact issue d e w t salt h first second node _ o
+
+-- Changing other protected leaf tables leaves the producer unchanged
+-- when its own table is fixed. Parent hashes, selection and refusal
+-- all use the same public replies.
+theorem protected_parents (same : ProtectedSuite.Agrees p.hash full) :
+    parents {p with hash := full} = parents p := by
+  funext tag left right
+  let tail := (p.nonce ++ [tag.stage.toUInt8,tag.purpose.toUInt8]) ++ (word left ++ word right)
+  have equal := same.tagged "No/gold/salted-node/v3"
+    (by unfold ProtectedSuite.Reserved; decide) tail 32
+  unfold tail at equal
+  rw [← List.append_assoc] at equal
+  exact congrArg (fun b => (⟨decode b % 2^256,Nat.mod_lt _ (Nat.two_pow_pos _)⟩ : Word)) equal
+
+theorem protected_eq (same : ProtectedSuite.Agrees p.hash full)
+    (r : RecordInput P) (a : Tape P) (u : Salts) (o : Oracle) :
+    (prior e r a u).ordinary o = (prior d r a u).ordinary o :=
+  produce d e r a u (fun ok => same.output d.plan.parsed _ ok)
+    (same.field d.plan.parsed) (same.outside d.plan.parsed) (protected_parents same) o
+
+theorem protected_uniform (same : ProtectedSuite.Agrees p.hash full) (ts : List (Tape P))
+    (balance : OrdinaryPrivacy.Uniform d ts) : OrdinaryPrivacy.Uniform e ts := by
+  refine ⟨balance.1,?_⟩
+  intro labels mem sel hit u ok
+  simp only [OrdinaryPrivacy.select,OrdinaryPrivacy.atRoots,protected_parents same,
+    same.field d.plan.parsed] at hit
+  exact balance.2 labels mem sel hit u ok
+
+theorem protected_covers (same : ProtectedSuite.Agrees p.hash full)
+    (r : RecordInput P) (ts : List (Tape P)) (ks : List SaltedBatch.Key)
+    (covered : OrdinaryPrivacy.Covers d r ts ks) : OrdinaryPrivacy.Covers e r ts ks := by
+  intro a ha u hu
+  rw [same_rows d e r a u (same.field d.plan.parsed) (same.outside d.plan.parsed)
+    (protected_parents same)]
+  exact covered a ha u hu
+
+#print axioms protected_parents
+#print axioms protected_eq
+#print axioms protected_uniform
+#print axioms protected_covers
 
 variable (c : Source P)
 

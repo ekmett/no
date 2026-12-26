@@ -79,25 +79,33 @@ theorem member (w : World) :
   cases w
   simp [pool,List.mem_flatMap,List.mem_map]
 
-theorem stable (cover : d.Covers) {w : World} (mem : w ∈ d.pool s fuel) :
-    d.swap w ∈ d.pool s fuel := by
-  obtain ⟨x,y⟩ := (d.member s fuel w).mp mem
+-- A partial swap acts on the same ambient product. Only the
+-- support of the modified coordinates has to shrink.
+private theorem stable_on (cover : d.Covers) {ambient : Support} (inc : d.support ⊆ ambient)
+    {w : World} (mem : w ∈ ({d with support := ambient} : Manifest).pool s fuel) :
+    d.swap w ∈ ({d with support := ambient} : Manifest).pool s fuel := by
+  let all := {d with support := ambient}
+  obtain ⟨x,y⟩ := (all.member s fuel w).mp mem
   have valid := (NativeWorld.pool_member.mp x)
   obtain ⟨sites,off⟩ := (SaltedOracle.member s d.leaves _).mp y
-  apply (d.member s fuel _).mpr
+  apply (all.member s fuel _).mpr
   refine ⟨NativeWorld.pool_member.mpr ?_,(SaltedOracle.member _ _ _).mpr ⟨sites,?_⟩⟩
   · intro a absent
     cases hit : d.atBlock a with
     | none => simp only [swap,hit,valid a absent]
     | some k =>
       obtain ⟨m,rfl,inside,_⟩ := d.key_inside hit
-      exact (absent (NativeWorld.key_iff.mpr ⟨inside,by omega⟩)).elim
+      exact (absent (NativeWorld.key_iff.mpr ⟨inc inside,by omega⟩)).elim
   · intro k absent
     have miss : ¬∃ a, d.atBlock a = some k := by
       rintro ⟨a,hit⟩
       obtain ⟨m,_,inside,found⟩ := d.key_inside hit
       exact absent (cover _ _ found inside)
     simp only [swap,dif_neg miss,off k absent]
+
+theorem stable (cover : d.Covers) {w : World} (mem : w ∈ d.pool s fuel) :
+    d.swap w ∈ d.pool s fuel :=
+  stable_on d s fuel cover (List.Subset.refl _) mem
 
 theorem distinct (nd : d.leaves.Nodup) : (d.pool s fuel).Nodup := by
   apply List.pairwise_flatMap.mpr
@@ -111,17 +119,46 @@ theorem distinct (nd : d.leaves.Nodup) : (d.pool s fuel).Nodup := by
     obtain ⟨_,_,rfl⟩ := List.mem_map.mp hy
     exact fun eq => ne (Prod.mk.inj eq).1
 
-theorem perm (cover : d.Covers) (nd : d.leaves.Nodup) :
-    ((d.pool s fuel).map d.swap).Perm (d.pool s fuel) := by
+theorem perm_on (cover : d.Covers) (nd : d.leaves.Nodup)
+    {ambient : Support} (inc : d.support ⊆ ambient) :
+    let all := {d with support := ambient}
+    ((all.pool s fuel).map d.swap).Perm (all.pool s fuel) := by
+  intro all
   apply AnswerSupport.perm_of_cover
   · apply List.pairwise_map.mpr
-    apply (d.distinct s fuel nd).imp
+    apply (all.distinct s fuel nd).imp
     intro a b ne eq
     exact ne (by simpa only [twice] using congrArg d.swap eq)
   · exact List.length_map ..
   intro w hit
   obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hit
-  exact d.stable s fuel cover hx
+  exact d.stable_on s fuel cover inc hx
+
+theorem perm (cover : d.Covers) (nd : d.leaves.Nodup) :
+    ((d.pool s fuel).map d.swap).Perm (d.pool s fuel) :=
+  perm_on d s fuel cover nd (List.Subset.refl _)
+
+theorem unchanged (w : World) {k : Key}
+    (absent : ∀ m, lookup d.nonce d.l d.g m = some k → (.blake,m) ∉ d.support) :
+    (d.swap w).2.2 k = w.2.2 k := by
+  have miss : ¬ ∃ a, d.atBlock a = some k := by
+    rintro ⟨a,hit⟩
+    obtain ⟨m,_,present,found⟩ := d.key_inside hit
+    exact absent m found present
+  simp only [swap,dif_neg miss]
+
+theorem untouched (w : World) {m : Bytes} (absent : (.blake,m) ∉ d.support) (n : Nat) :
+    (NativeWorld.hashes (d.swap w).1).b3 m n = (NativeWorld.hashes w.1).b3 m n := by
+  change NativeJoint.stream _ .blake m n = NativeJoint.stream _ .blake m n
+  have room : n ≤ (n+1)*32 := by omega
+  rw [NativeWorld.read _ _ _ room,NativeWorld.read _ _ _ room]
+  apply congrArg (List.take n)
+  unfold NativeWorld.blocks
+  rw [List.flatMap_def,List.flatMap_def]
+  apply congrArg List.flatten
+  apply List.map_congr_left
+  intro i _
+  cases i <;> simp only [swap,atBlock,if_neg absent]
 
 def installed (w : World) : NativeFri.Suite :=
   ProtectedOverlay.install (NativeWorld.hashes w.1) d.nonce d.l d.g w.2.2
