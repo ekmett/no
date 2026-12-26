@@ -7073,6 +7073,27 @@ premises. The verifier must supply a trusted terminal authenticator and
 public key. The packet carries evidence only. This module defines no
 authenticator, byte format, challenge generator or verification command.
 
+[JointOpening.uniform](JointOpening.lean) covers the same sumcheck path
+together with the complete [masked FRI view](MaskedView.lean).
+The first scheduled point is `u`. The trace and the sumcheck data
+use the same reserve cells. For each reserve assignment and polynomial
+mask, the interleaved lane must still be uniform. The simulator uses
+the first masked reply from the simulated trace to produce all five
+claims, every round polynomial and the single combined terminal scalar.
+
+Fix the field, `u`, the sixteen mixing weights and the sumcheck draws
+in order, first `a,b`, then the nonzero lane challenge `x`, then `d+2`
+coordinates. Trace requests may depend on the mixed vector and earlier
+rows within the reserve limit. They cannot depend on private coins or
+intermediate sumcheck messages. `coefficients` samples the real mask
+and simulated mixed vector with `2n` independent field coefficients.
+`encoded` preserves the joint counts with the two coefficients per
+round from `PublicCheck.encode` and the combined terminal value.
+Deterministic public folds preserve the distribution equality. It
+excludes lane reuse across paths, separate partial sums, integer
+disclosures, commitments, authentication paths and any proof of
+the terminal evaluation.
+
 [WireBlocks.lean](WireBlocks.lean) packs the private words requested by
 the residual reverse tape in declaration order. Slot zero is reserved
 for absent words. `placement` identifies each retained slot by its
@@ -7561,6 +7582,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.InterleavedView.uniform, sound and zero_challenge](InterleavedView.lean) | For a fixed nonzero lane challenge, the honest round functions and combined terminal evaluation admit simulation given the public total and weights. Verification separately assumes prior binding. | [Sumcheck](WireSumcheck.lean) |
 | [No.PublicOpening.combined, verified, complete, sound and joint](PublicOpening.lean) | One sumcheck covers both word and reserve contributions. Its public verification predicate assumes authentication of one combined terminal value. | [Masked replies](MaskedWire.lean) and [interleaved sumcheck](InterleavedView.lean) |
 | [No.PublicCheck.verify_iff, honest, required and sound](PublicCheck.lean) | The public field checker consumes one coefficient pair per round and requires accepted evidence for the combined terminal value. | [Conditional verifier](PublicOpening.lean) |
+| [No.JointOpening.uniform, coefficients and encoded](JointOpening.lean) | Joint simulation of the masked FRI observations and one complete sumcheck path sharing the same reserve cells. | [Masked view](MaskedView.lean) and [public opening](PublicOpening.lean) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
 | [No.WireReads.partition, byte_count and block_bytes](WireReads.lean) | A single duplicate-free list of byte ranges covers used supplied inputs and all reconstructed nonlinear cuts. Each block is the original little-endian word. | [Read counts](../BACKEND.md#what-the-compact-verifier-reads) |

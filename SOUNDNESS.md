@@ -985,8 +985,14 @@ For the prospective [sixteen-weight composition](formal/MaskedMix.lean),
 ordered rows, masked tape replies and opened mask values together.
 It fixes the public field, outside point and weights, uses sufficient
 reserve rows and samples an independent uniform low-degree mask.
-This covers neither commitment bytes nor authentication paths and
-gives no privacy guarantee for the current verifier.
+[JointOpening.uniform](formal/JointOpening.lean) adds one sumcheck path
+using the same reserve cells and first masked reply. Fix the batching
+scalars, a nonzero lane challenge and the remaining coordinates.
+The independent lane must be uniform for each reserve and mask choice.
+The joint view includes the five claims, all round polynomials and one
+combined terminal scalar. It excludes commitments, authentication paths
+and the proof of the terminal evaluation. These results give no privacy
+guarantee for the current verifier.
 
 ## From a linked formula to explicit evidence
 

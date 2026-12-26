@@ -760,6 +760,7 @@ roots = [
   "MaskedMix",
   "MaskedView",
   "MaskSampler",
+  "JointOpening",
   "Sudoku",
   "Board",
   "Perm9",
