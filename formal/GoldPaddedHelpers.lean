@@ -23,39 +23,9 @@ variable {P : Record.Plan} {sel : Selection} {u : Field sel}
     (p : Prefix) (lim : Limits P) (ok : Chosen P sel u) (w : RecordInput P)
     (valid : RetainedRecord.Valid P) {keys : List LateMask.Coin}
 
-include valid in
-private theorem answers (len : keys.length = 3) :
-    let a := script lim ok
-    GoldPlainCarry.Answers (GoldView.body w.r keys) (a.plan (a.reply w.r keys)).s := by
-  intro a
-  let k := a.late.layout
-  have hit := ScalarView.answers (sel:=sel) w.r valid a.late.s a.late.b a.late.u
-    k.valid k.hit k.away keys len
-  have short : sel.field.q < 2^254 := (PrimeCheck.range (PrimeCheck.test_iff.mp sel.passed).1).2.1
-  refine ⟨hit.1,by rw [hit.1]; exact a.limit,
-    Nat.lt_trans (by decide) sel.field.prime.1,short,fun _ _ _ => DigitRequests.coeff_lt _ _ _,?_⟩
-  intro j
-  let cs := ScalarSound.weights P sel a.late.s a.late.b a.late.u j
-  have size : cs.length = (GoldView.body w.r keys).length := by
-    rw [hit.1]; exact ScalarOpening.length _ _ _ _ _ _ j
-  exact (DigitRequests.linear sel.field _ cs size).trans
-    (congrArg (PrimeField.val sel.field) (hit.2 j))
-
 theorem honest (len : keys.length = 3) :
-    (script lim ok).Honest w.r keys (witness p lim ok w valid keys) := by
-  let a := script lim ok
-  let s := (a.plan (a.reply w.r keys)).s
-  have good := answers lim ok w valid len
-  intro draw
-  refine ⟨?_,good.padded 2048 (EarlyView.pad s.bytes 2048 draw)
-    ((EarlyGeometry.fits _).mpr a.room)⟩
-  intro j
-  apply congrArg (FFT.polynomial _ _)
-  funext i
-  simp only [witness,GoldPlainCarry.rows,GoldPlainCarry.input,EarlyMasked.fill,EarlyMasked.count,
-    EarlyRows.table,good.len]
-  split <;> rfl
-
+    (script lim ok).Honest w.r keys (witness p lim ok w valid keys) :=
+  (ProtectedPrivacy.run p lim ok).c.honest w.r valid len
 
 open GoldPaddedPrior (width depth_eq payload)
 open ProtectedPrefix (gold)

@@ -19,7 +19,7 @@ variable {q : Nat}
 
 -- Tail recursion on the unread suffix. The size test touches at most
 -- one word. Computing the length of the whole tape is unnecessary.
-private def loop (d : Draw q) (k : Nat) (tape : Bytes) (acc : List (Fin q)) :
+def loop (d : Draw q) (k : Nat) (tape : Bytes) (acc : List (Fin q)) :
     Option (List (Fin q) × Bytes) :=
   match k with
   | 0 => some (acc.reverse,tape)
@@ -40,7 +40,7 @@ decreasing_by all_goals
 
 def scan (d : Draw q) (k : Nat) (tape : Bytes) := loop d k tape []
 
-private def whole (w : Nat) : Draw (256^w) where
+def whole (w : Nat) : Draw (256^w) where
   width := w
   span := 256^w
   copies := 1
@@ -322,6 +322,65 @@ theorem early_append {xs : List F} (hit : early P tape = some (xs,rest)) (extra 
   (scan d 1 (data ++ [41,42])).map (fun (xs,tail) => (xs.map Fin.val,tail)) ==
     some ([7],[41,42]) && (scan d 1 data.dropLast).isNone
 
+-- Cut off just the unused suffix. The consumed bytes retain every
+-- rejection, so replaying them stops at exactly the same word.
+private theorem stop_strip {d : Draw q} {m k : Nat} {xs : List (Fin q)}
+    (hit : d.stop m k tape = some (xs,rest)) :
+    ∃ used, tape = used ++ rest ∧ d.stop m k used = some (xs,[]) := by
+  induction m generalizing k tape xs with
+  | zero =>
+    cases k with
+    | zero => cases hit; exact ⟨[],rfl,rfl⟩
+    | succ => contradiction
+  | succ m ih =>
+    cases k with
+    | zero => contradiction
+    | succ k =>
+      rw [Draw.stop] at hit
+      split at hit <;> try contradiction
+      rename_i room
+      have len : (tape.take d.width).length = d.width := by
+        rw [List.length_take,Nat.min_eq_left room]
+      have rebuild (us : Bytes) (eq : tape.drop d.width = us ++ rest) :
+          tape = (tape.take d.width ++ us) ++ rest := by
+        rw [List.append_assoc,← eq,List.take_append_drop]
+      have fits (us : Bytes) : d.width ≤ (tape.take d.width ++ us).length := by
+        rw [List.length_append,len]; omega
+      dsimp only at hit
+      split at hit
+      · rename_i skip
+        obtain ⟨us,eq,replay⟩ := ih hit
+        refine ⟨_,rebuild us eq,?_⟩
+        rw [Draw.stop,if_pos (fits us)]
+        simp only [List.take_left' len,List.drop_left' len,skip,replay]
+      · rename_i _ read
+        obtain ⟨⟨ys,_⟩,got,eq⟩ := Option.map_eq_some_iff.mp hit
+        cases eq
+        obtain ⟨us,eq,replay⟩ := ih got
+        refine ⟨tape.take d.width ++ us,by rw [List.append_assoc,← eq,List.take_append_drop],?_⟩
+        rw [Draw.stop,if_pos (fits us)]
+        simp only [List.take_left' len,List.drop_left' len,read,replay,Option.map_some]
+
+theorem prior_strip {result : Prior} (hit : prior P tape = some (result,rest)) :
+    ∃ used, tape = used ++ rest ∧ prior P used = some (result,[]) := by
+  obtain ⟨len,salts,body,m,n,same,eq,got⟩ := prior_iff.mp hit
+  obtain ⟨us,prefixEq,replay⟩ := stop_strip got
+  refine ⟨encode 64 result.keys ++ (result.nonce.val ++ (encode 32 salts ++ us)),?_,
+    prior_iff.mpr ⟨len,salts,us,m,n,same,rfl,replay⟩⟩
+  simp only [eq,prefixEq,List.append_assoc]
+
+theorem native_strip {sel : Selection} {xs : List (Field sel)}
+    (hit : native P sel tape = some (xs,rest)) :
+    ∃ used, tape = used ++ rest ∧ native P sel used = some (xs,[]) := by
+  obtain ⟨m,ok⟩ := native_iff.mp hit
+  obtain ⟨us,eq,replay⟩ := stop_strip ok
+  exact ⟨us,eq,native_iff.mpr ⟨m,replay⟩⟩
+
+theorem early_strip {xs : List F} (hit : early P tape = some (xs,rest)) :
+    ∃ used, tape = used ++ rest ∧ early P used = some (xs,[]) := by
+  obtain ⟨m,ok⟩ := early_iff.mp hit
+  obtain ⟨us,eq,replay⟩ := stop_strip ok
+  exact ⟨us,eq,early_iff.mpr ⟨m,replay⟩⟩
 #print axioms scan_iff
 #print axioms prior_iff
 #print axioms native_iff

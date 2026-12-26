@@ -58,13 +58,13 @@ private def atRow (z : Array F) (i : Nat) := z[i]?.getD 0
 private theorem digit_eq (b : Bytes) (s : Spec) (a : GoldRate.Axis) {i : Nat} (hi : i < 231) :
     atRow (digits b s a) i = GoldPlainCarry.packed b s a i := by
   have h : 1 + (i-28)/29 < 8 := by omega
-  simp only [atRow,digits,GoldPlainCarry.packed,CarryBits.unpack,EarlyTrace.carryWitness,
+  simp only [atRow,digits,GoldPlainCarry.packed,CarryRows.packed,CarryBits.unpack,EarlyTrace.carryWitness,
     Array.getElem?_ofFn,dif_pos hi,dif_pos h,Option.getD_some]
 
 private theorem atRow_eq (b : Bytes) (s : Spec) (a : GoldRate.Axis) :
     atRow (digits b s a) = fun i => GoldPlainCarry.cells b s i (.late a) := by
   funext i
-  simp only [GoldPlainCarry.cells,EarlyMasked.fill,EarlyMasked.count,GoldPlainCarry.rows,EarlyRows.table]
+  simp only [GoldPlainCarry.cells,EarlyMasked.fill,EarlyMasked.count,GoldPlainCarry.rows,CarryRows.rows,EarlyRows.table]
   by_cases hi : i < 231
   · simp [hi,digit_eq _ _ _ hi]
   · simp [atRow,digits,hi]
@@ -84,14 +84,14 @@ private theorem sums_eq (b : Bytes) (s : Spec) (a : GoldRate.Axis) (j : Fin 8) :
   rw [scan_eq _ _ f (EarlyRows.start ..)]
   · funext i
     simp only [atRow,Array.getElem?_ofFn,GoldPlainCarry.cells,EarlyMasked.fill,
-      EarlyMasked.count,GoldPlainCarry.rows,EarlyRows.table]
+      EarlyMasked.count,GoldPlainCarry.rows,CarryRows.rows,EarlyRows.table]
     by_cases hi : i < max s.bytes 231 <;> simp [hi,f]
   intro i _
   apply EarlyRows.next encoding s (GoldPlainCarry.input b) (GoldPlainCarry.packed b s) a j i _ _ _ rfl
   · intro _ k
     have idx : (8*i+k.val)/8 = i := by omega
     have rem : (8*i+k.val)%8 = k.val := by omega
-    simp [GoldPlainCarry.input,PayloadBits.bits,idx,rem,DigitRequests.byte]
+    simp [GoldPlainCarry.input,CarryRows.input,PayloadBits.bits,idx,rem,DigitRequests.byte]
   · intro hi
     exact digit_eq _ _ _ hi
 

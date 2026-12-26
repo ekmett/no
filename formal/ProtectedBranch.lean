@@ -1,5 +1,6 @@
 import SaltedBranch
 import AdaptiveMerkle
+import CarryRows
 
 /- A single public field and outside point, at fixed ideal leaf labels.
    The bit helper witness is built from the same three reserve words used
@@ -58,13 +59,32 @@ variable (r : Rows.Witness (MaskedSound.layout P)) (valid : RetainedRecord.Valid
 def data := (MaskedWire.bridge c.p.late.s c.p.late.layout.valid c.p.order r
   (encoding sel.field)).choose
 
+-- The public plan, three reserve words and retained record determine
+-- the entire active table. Padding is read separately from the tape.
 def witness (bs : List LateMask.Coin) : Data F :=
-  if len : bs.length = 3 then (c.p.witness r c.rand valid bs len).choose else fun _ _ => 0
+  let _ := valid  -- Keep the checked-plan argument for callers.
+  CarryRows.rows c.p.base (GoldView.body r bs) (c.p.plan (c.p.reply r bs)).s
 
 theorem honest {bs : List LateMask.Coin} (len : bs.length = 3) :
     c.p.Honest r bs (c.witness r valid bs) := by
-  rw [witness,dif_pos len]
-  exact (c.p.witness r c.rand valid bs len).choose_spec
+  let a := c.p
+  let s := (a.plan (a.reply r bs)).s
+  have hit := ScalarView.answers (sel:=sel) r valid a.late.s a.late.b a.late.u
+    a.late.layout.valid a.late.layout.hit a.late.layout.away bs len
+  have good : CarryRows.Answers (GoldView.body r bs) s := by
+    have short := (PrimeCheck.range (PrimeCheck.test_iff.mp sel.passed).1).2.1
+    refine ⟨hit.1,by rw [hit.1]; exact a.limit,
+      Nat.lt_trans (by decide) sel.field.prime.1,short,fun _ _ _ => DigitRequests.coeff_lt _ _ _,?_⟩
+    intro j
+    let cs := ScalarSound.weights P sel a.late.s a.late.b a.late.u j
+    have size : cs.length = (GoldView.body r bs).length := by
+      rw [hit.1]; exact ScalarOpening.length _ _ _ _ _ _ j
+    exact (DigitRequests.linear sel.field _ cs size).trans
+      (congrArg (PrimeField.val sel.field) (hit.2 j))
+  intro draw
+  let pad := EarlyView.pad s.bytes a.reserve draw
+  exact ⟨fun j => CarryRows.bit a.base _ s good.len _ _ pad j,
+    good.padded a.base a.reserve pad ((EarlyGeometry.fits _).mpr a.room)⟩
 
 theorem represents (checked : Record.check (Compare.compile P) r.inputs = true) :
     c.p.Represents r (c.data r) := by
@@ -109,6 +129,7 @@ theorem law (checked : Record.check (Compare.compile P) r.inputs = true) :
 
 end Config
 end
+#print axioms Config.honest
 #print axioms Config.live
 #print axioms Config.law
 end No.ProtectedBranch

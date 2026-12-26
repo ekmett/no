@@ -130,11 +130,8 @@ private theorem bit_value (b : Bytes) (s : GoldMix.Spec) (len : b.length = s.byt
       (fun i j => EarlyView.pad s.bytes 2048 draw i (.bit j)) j x =
       EarlyView.read encoding s.bytes 2048 (GoldPlainCarry.rows b s) draw x (.bit j) := by
   intro k
-  simp only [EarlyView.read,EarlyRows.interpolate,EarlyMasked.first,EarlyMasked.fill,EarlyMasked.count,
-    GoldPlainCarry.rows,EarlyRows.table,GoldPlainCarry.input,len]
-  apply congrArg (fun v => FFT.polynomial (depth k) (EarlyGeometry.h encoding k) v x)
-  funext i
-  split <;> simp [*]
+  exact congrFun (CarryRows.bit encoding b s len (depth k) (EarlyGeometry.h encoding k)
+    (EarlyView.pad s.bytes 2048 draw) j).symm x
 
 theorem bits_row (len : keys.length = 3) (size : pads.length = ProtectedBytes.firstCount P)
     (native : List (Field sel)) (tail : List F) (valid : RetainedRecord.Valid P)
