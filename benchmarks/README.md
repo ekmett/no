@@ -85,6 +85,34 @@ describe wires and gates before comparison lowering. The report gives
 medians over five runs after one warmup, and JSON retains the individual
 samples. Select cases with `--case` or change `--samples` and `--warmups`.
 
+### Compare the two-stage projection cost
+
+On POSIX, build the Lean checker first. Use `--lean` and `--replay`
+to select existing executables. The default builds `no-replay` in
+release mode and uses `formal/.lake/build/bin/no-lean`.
+
+```sh
+(cd formal && lake build no-lean)
+python3 benchmarks/gold.py --projection --samples 9 --json comparison.json
+```
+
+The ring row uses `--ring-plan` and `--ring-values` on the exact Gold
+inputs. Lean checks the original and expanded records once outside
+proof timing. Each sample runs a fresh `--commit`, the default residual
+`--prove-fri` and `--verify-projection` on that full ring record. The
+last step checks one projection with a disclosed witness. Gold verifies
+every required packet using the source plan and proof alone. The two
+checks provide different guarantees.
+
+The harness sets `NO_JOBS=1`, reverses the proof order each round and
+reports median wall and child CPU milliseconds including CLI startup.
+CPU time is user plus system time from `RUSAGE_CHILDREN`. Total takes
+the median of the paired commit and prove sums. Gold combines those
+operations. Side bytes count the expanded values file, nonce file,
+hex root and statement arguments, excluding public plans and shell
+syntax. JSON includes samples, side lengths, hashes and ratios of Gold
+to ring medians for total, verification and proof-file size.
+
 ## Scaling across limits
 
 You can mix larger cases and controls in a single comparison.
