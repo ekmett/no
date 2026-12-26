@@ -1,6 +1,6 @@
 import GoldAdmission
 import PublicAdmission
-import GoldLFSearch
+import GoldSpineDispatch
 import ModuleFiles
 import NativeExact
 import NativeRelation
@@ -23,7 +23,7 @@ private def usage :=
   "  CASE uses one-based ARG=VALUE or natural NAME=VALUE. Omit outputs when no equations remain.\n" ++
   "no-lean-projection --prove-gold (plain|padded) PLAN VALUES NEW_PROOF\n" ++
   "no-lean-projection --prove-gold-spine (plain|padded) SOURCE [DAG] NEW_PROOF\n" ++
-  "  Omit DAG for a supported relative LF application, class dispatch or refinement.\n" ++
+  "  Omit DAG for supported LF search, dispatch, refinement or open equations.\n" ++
   "no-lean-projection --prove-gold-public (plain|padded) natural SOURCE PLAN VALUES NEW_PROOF\n" ++
   "no-lean-projection --prove-gold-public (plain|padded) signed BITS SOURCE PLAN VALUES NEW_PROOF\n" ++
   "  Print the --publish line only after storing the proof for the marked case.\n" ++
@@ -210,16 +210,17 @@ private def proveGold (mode : GoldProtocol.Mode) (plan values output : String) :
     let record ← readLimited values GoldWriterInput.recordLimit
     pure ((GoldAdmission.prepareWriter hashes 256 mode publicPlan record).map (none, ·))
 
-private def spineSource (source : String) : IO GoldLFAdmission.Source := do
+private def spineSource (source : String) : IO GoldSpineDispatch.Route := do
   match ← EventText.ModuleFiles.readSpine source with
-  | .inl raw => return .file source raw.toUTF8
-  | .inr snap => return .modules snap
+  | .inl raw => return GoldSpineDispatch.choose (.file source raw.toUTF8)
+  | .inr snap => return GoldSpineDispatch.choose (.modules snap)
 
 private def proveSpine (mode : GoldProtocol.Mode) (source graph output : String) : IO UInt32 :=
   writeGold mode output do
     let input ← spineSource source
+    if let .direct := input then return .error OpenLawRoute.determined
     let dag ← readLimited graph GoldWriterInput.planLimit
-    pure ((GoldLFAdmission.writer hashes 256 mode input dag).map (none, ·))
+    return (input.writer hashes mode (some dag)).map (input.notice mode, ·)
 
 private def goldMode : String → Option GoldProtocol.Mode
   | "plain" => some .plain
@@ -230,7 +231,7 @@ private def solveSpine (profile source output : String) : IO UInt32 := do
   let some mode := goldMode profile | reject "expected plain or padded"
   writeGold mode output (failure := some s!"experimental {profile} proof generation failed") do
     let input ← spineSource source
-    pure ((GoldLFSearch.writer hashes mode input).map (none, ·))
+    return (input.writer hashes mode none).map (input.notice mode, ·)
 
 private def provePublic (profile : String) (query : Relation) (plan values output : String) :
     IO UInt32 := do
@@ -271,7 +272,7 @@ private def checkGold (relation : Option Relation) (profile plan proof : String)
         pure (PublicAdmission.prepare hashes 256 mode publicPlan query claims)
     return prepared.map (claim, ·)
 
-private def spineClaim : GoldModules.Claim → String
+private def moduleClaim : GoldModules.Claim → String
   | .relative => "proof of inhabitation relative to the declared globals"
   | .derived => "proof of inhabitation from checked data and definitions"
   | .classes => "proof of inhabitation from checked class instances with coherent dispatch"
@@ -279,10 +280,14 @@ private def spineClaim : GoldModules.Claim → String
   | .refined => "proof of an LF function satisfying the checked input/output constraint"
   | .mixed => "proof that one linear LF function satisfies every listed observation"
 
+private def spineClaim : GoldSpineDispatch.Claim → String
+  | .existing c => moduleClaim c
+  | .openLaws => GoldOpenLaw.claim
+
 private def checkSpine (profile source proof : String) : IO UInt32 :=
   verifyGold profile proof fun mode => do
     let input ← spineSource source
-    return (GoldLFAdmission.prepare hashes 256 mode input).map fun (claim,reader) =>
+    return (input.prepare hashes mode).map fun (claim,reader) =>
       (spineClaim claim,reader)
 
 def main (args : List String) : IO UInt32 := do

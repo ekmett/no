@@ -2359,6 +2359,35 @@ service and every equation together. With all branches fixed the source
 already determines the caller. This is an LF derivation. Graph admission,
 bounded evaluator success and an arithmetic encoding are separate checks.
 
+#### Arithmetic choices for open equations
+
+When the [existing module compiler](ModuleApplications.lean) finds no
+target, [selection](OpenLawRoute.lean) can use a single-file service
+with the equations above. For each free result component, the
+[bounded search](OpenLawBranches.lean) constructs a nonempty ordered
+catalog of distinct neutral terms. Each term must pass the same open
+typing and usage checks as a fixed branch. Argument order matters even
+when the argument types coincide. Failure to construct a catalog gives
+no conclusion about other LF terms.
+
+[Assembly](OpenLawPlan.lean) combines siblings independently. Its size
+and depth checks cover every combination without constructing their
+Cartesian product. Fixed components and one-element catalogs cost no
+private words. Each remaining component gets one [choice row](ChoiceTape.lean)
+with a bounded ordinal and its complement. The [inverse](OpenLawTapeSound.lean)
+recovers the exact caller from every accepted record and the exact
+record from that caller. The [source frame](OpenLawRouteSound.lean)
+fixes the catalog order and the complete source including the entry
+stem, literate prose, aliases and suffix laws.
+
+Every catalog has a first term, so compilation itself supplies a
+certified caller even when other choices remain. A service with only
+one possible combination is returned directly. For a varying service,
+[Gold admission](GoldOpenLawAdmission.lean) preserves this tape in both
+modes. Each row is bounded by the shared work allowance, regardless of
+the number of full callers. An explicit graph must pass the original
+checks and project to one of the represented callers.
+
 ### Checking anonymous class evidence
 
 `--verify-closed SOURCE DAG` also accepts a data prefix, one unary

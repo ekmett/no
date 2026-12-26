@@ -89,7 +89,7 @@ theorem Solution.record (s : Solution snap) :
 
 theorem Solution.linked (s : Solution snap) :
     ModuleApplications.linkText snap s.t.text s.text = true := by
-  simp [ModuleApplications.linkText,s.compiled,guard,s.record,s.checked]
+  simp [ModuleApplications.linkText,ModuleApplications.Target.link,s.compiled,guard,s.record,s.checked]
 
 -- A supplied graph must still project to precisely these words.
 theorem Solution.graph_iff (s : Solution snap) (dag : String) :

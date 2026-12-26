@@ -12,7 +12,7 @@ variable {snap : Snapshot} {t : Target snap}
 -- The same refinement search, including its negative outcome.
 theorem refined (built : target snap = some t) {r} (front : t.front = .refined r) :
     solve snap = (RefinedSourceSolve.solve snap).map ofRefined := by
-  rw [solve,RefinedSourceSolve.solve,Option.attach_eq_some _ ⟨t,built⟩]
+  rw [solve_at built,solveAt,RefinedSourceSolve.solve,Option.attach_eq_some _ ⟨t,built⟩]
   have absent : ClassAssignment.words t = none := by simp [ClassAssignment.words,front]
   simp only
   rw [Option.attach_eq_none_iff.mpr absent]
@@ -26,8 +26,7 @@ theorem preserved (s : RefinedSourceSolve.Solution snap) :
 
 theorem assigned (built : target snap = some t) {ws} (hit : ClassAssignment.words t = some ws) :
     solve snap = .ok ⟨t,built,ws,.inl hit⟩ := by
-  rw [solve,Option.attach_eq_some _ ⟨t,built⟩]
-  simp only
+  rw [solve_at built,solveAt]
   rw [Option.attach_eq_some _ ⟨ws,hit⟩]
 
 theorem dispatch (built : target snap = some t)
@@ -40,9 +39,8 @@ theorem mixed (built : target snap = some t) {m} (front : t.front = .mixed m) :
     solve snap = match (MixedAssignment.solve m).attach with
       | none => .error .unreachable
       | some ⟨ws,ok⟩ => .ok ⟨t,built,ws,.inr (.inr ⟨m,front,ok⟩)⟩ := by
-  rw [solve,Option.attach_eq_some _ ⟨t,built⟩]
+  rw [solve_at built,solveAt]
   have absent : ClassAssignment.words t = none := by simp [ClassAssignment.words,front]
-  simp only
   rw [Option.attach_eq_none_iff.mpr absent]
   simp only
   split
@@ -91,7 +89,7 @@ theorem Solution.record (s : Solution snap) :
 
 theorem Solution.linked (s : Solution snap) :
     ModuleApplications.linkText snap s.t.text s.text = true := by
-  simp [ModuleApplications.linkText,s.compiled,guard,s.record,s.checked]
+  simp [ModuleApplications.linkText,ModuleApplications.Target.link,s.compiled,guard,s.record,s.checked]
 
 -- A supplied graph must still project to precisely these words.
 theorem Solution.graph_iff (s : Solution snap) (dag : String) :
@@ -142,7 +140,7 @@ theorem prior_unreachable (no : ∀ t, target snap = some t → ∀ m, t.front �
     | some pair =>
       obtain ⟨t,built⟩ := pair
       rw [RefinedSourceSolve.solve,Option.attach_eq_some _ ⟨t,built⟩]
-      simp only
+      simp only [solveAt]
       cases (ClassAssignment.words t).attach with
       | some => simp
       | none =>

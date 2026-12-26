@@ -38,8 +38,10 @@ continuation lines and leave off trailing periods.
 For a [literate example](examples/ticket.lno), run
 `"$no" --proof examples/ticket.lno`. Why does one linear ticket appear
 twice in the answer? The file explains the choice between a seat and
-a refund. [Literate No](LF.md#literate-source-files) accepts Bird-style
-`>` lines and LaTeX code blocks.
+a refund. In [the meter example](examples/drift.lno), the log has a
+required order but the difference can use either sign convention.
+[Literate No](LF.md#literate-source-files) accepts Bird-style `>` lines
+and LaTeX code blocks.
 
 Run `"$no" examples/action.no` to try [type classes](LF.md#type-classes).
 The [example](examples/action.no) proves that two steps restore a barrier

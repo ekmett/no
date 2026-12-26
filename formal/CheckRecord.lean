@@ -1,3 +1,4 @@
+import OpenLawCaller
 import LFRelative
 import EventProof
 import ClosedDispatch
@@ -349,6 +350,21 @@ private def writeSpine {ε : Type} (message : ε → String) : Except ε String 
   | .error reason => reject (message reason)
   | .ok text => do IO.print text; return 0
 
+-- Select once from the public snapshot. The callback receives the
+-- original target, including the evidence that it was selected.
+private def moduleSpine (snap : No.EventText.ModuleSnapshot.Snapshot) (miss : String)
+    (ordinary : ∀ t, No.ModuleApplications.target snap = some t → IO UInt32)
+    (laws : No.OpenLawRoute.Selected snap → IO UInt32) : IO UInt32 :=
+  match hit : No.OpenLawRoute.dispatch snap with
+  | none => reject miss
+  | some (.ordinary t) => ordinary t (No.OpenLawRoute.dispatch_ordinary_iff.mp hit)
+  | some (.laws v) => laws v
+
+private def lawValues {snap} (v : No.OpenLawRoute.Selected snap)
+    (dag : Option String) : IO UInt32 := do
+  if v.target.isNone then return ← reject No.OpenLawRoute.determined
+  output (v.values (← dag.mapM read)) "rejected linear application assignment" IO.print
+
 -- A supplied graph must project the actual caller, even when a
 -- different caller would satisfy the same observations.
 private def spineValues : List String → IO UInt32
@@ -358,13 +374,18 @@ private def spineValues : List String → IO UInt32
       writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeSearch.Failure.message)
         (No.LFRelativeDiagnostic.values source raw)
     | .inr snap =>
-      writeSpine No.RefinedSourceSolve.Failure.message
-        ((No.ModuleSearch.solve snap).map No.ModuleSearch.Solution.text)
+      moduleSpine snap No.RefinedSourceSolve.Failure.unsupported.message
+        (fun t built => writeSpine No.RefinedSourceSolve.Failure.message
+          ((No.ModuleSearch.solveAt t built).map No.ModuleSearch.Solution.text))
+        (fun v => lawValues v none)
   | [dag,source] => do
-    let values := match ← No.EventText.ModuleFiles.readSpine source with
-      | .inl raw => fun text => No.LFRelativeRoute.valuesFile text source raw
-      | .inr snap => fun text => No.ModuleApplications.valuesText text snap
-    output (values (← read dag)) "rejected linear application assignment" IO.print
+    let miss := "rejected linear application assignment"
+    match ← No.EventText.ModuleFiles.readSpine source with
+    | .inl raw => output (No.LFRelativeRoute.valuesFile (← read dag) source raw) miss IO.print
+    | .inr snap =>
+      moduleSpine snap miss
+        (fun t _ => do output (t.record (← read dag)) miss IO.print)
+        (fun v => lawValues v (some dag))
   | _ => pure 2
 
 private def spineProof (args : List String) : IO UInt32 := do
@@ -386,19 +407,31 @@ private def spineProof (args : List String) : IO UInt32 := do
       | .ok showRecord => writeSpine No.LFRelativeProof.Failure.message (showRecord (← load file))
   | .inr snap =>
     let write := writeSpine No.ModuleProof.Failure.message
-    match record with
-    | none => write (No.ModuleProof.fromSource snap)
-    | some file => write (No.ModuleProof.fromRecord snap (← load file))
+    moduleSpine snap (No.ModuleProof.Failure.source .unsupported).message
+      (fun t built => do
+        match record with
+        | none => write (No.ModuleProof.fromSolution (No.ModuleSearch.solveAt t built))
+        | some file => write (No.ModuleProof.fromRecordAt t (← load file)))
+      (fun v => do
+        match record with
+        | none => output v.showSource "unsupported LF caller display" IO.print
+        | some file =>
+          if v.target.isNone then return ← reject No.OpenLawRoute.determined
+          output (v.showRecord (← load file)) "invalid record or unsupported LF caller display" IO.print)
 
 private def linkSpine (args : List String) : IO UInt32 := do
   let source :: tape :: record :: rest := args | return 2
   let some graph := optionalGraph rest | return 2
-  let link : String → String → Option String → Bool :=
-    match ← No.EventText.ModuleFiles.readSpine source with
-    | .inl raw => fun plan values dag => No.LFRelativeRoute.linkFile source raw plan values dag
-    | .inr snap => fun plan values dag => No.ModuleApplications.linkText snap plan values dag
-  let ok := link (← read tape) (← read record) (← graph.mapM read)
-  verdict ok "accept spine link" "rejected linear application link"
+  let miss := "rejected linear application link"
+  let verify := fun (link : String → String → Option String → Bool) => do
+    let ok := link (← read tape) (← read record) (← graph.mapM read)
+    verdict ok "accept spine link" miss
+  match ← No.EventText.ModuleFiles.readSpine source with
+  | .inl raw => verify fun p r g => No.LFRelativeRoute.linkFile source raw p r g
+  | .inr snap =>
+    moduleSpine snap miss
+      (fun t _ => verify fun p r g => t.link p r g == some true)
+      (fun v => if v.target.isNone then reject No.OpenLawRoute.determined else verify v.link)
 
 private def linkSigned (args : List String) : IO UInt32 := do
   let width :: source :: ring :: record :: rest := args | return 2
@@ -474,10 +507,13 @@ private def commands : List Command := [
     return 0,
   positional "--spine-plan" "SOURCE" fun args => do
     let [source] := args | return 2
-    let plan := match ← No.EventText.ModuleFiles.readSpine source with
-      | .inl raw => No.LFRelativeRoute.planFile source raw
-      | .inr snap => No.ModuleApplications.planText snap
-    output plan "invalid linear application source or plan" IO.print,
+    let miss := "invalid linear application source or plan"
+    match ← No.EventText.ModuleFiles.readSpine source with
+    | .inl raw => output (No.LFRelativeRoute.planFile source raw) miss IO.print
+    | .inr snap =>
+      moduleSpine snap miss
+        (fun t _ => do IO.print t.text; return 0)
+        (fun v => output (v.target.map (·.text)) No.OpenLawRoute.determined IO.print),
   positional "--spine-values" "[DAG] SOURCE" spineValues,
   positional "--spine-proof" "[RECORD] SOURCE" spineProof,
   positional "--link-spine" "SOURCE PLAN RECORD [DAG]" linkSpine,
@@ -611,7 +647,7 @@ private def dispatch (args : List String) : IO UInt32 := do
     IO.println "       no-lean -h | --help"
     for c in commands do IO.println s!"       {c.usage}"
     IO.println "--verify-relative assumes the opaque declarations in SOURCE."
-    IO.println "Without a DAG, --spine-values solves admitted relative LF, class dispatch and refinement plans."
+    IO.println "Without a DAG, --spine-values solves admitted LF, class and refinement plans with choices."
     IO.println "--spine-proof prints supported callers for these plans, with or without a record."
     IO.println "SOURCE paths and batch %find sources ending in .lno use literate No."
     IO.println "Use -- before a batch or ./ before a filename beginning with a dash."

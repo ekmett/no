@@ -196,6 +196,57 @@ def verified (s : Service q) (a : Raw) : Work (List {t : Raw // s.Branch a t}) :
     checked := (⟨t.raw,proof⟩ : {x : Raw // s.Branch a x}) :: checked
   return checked.reverse
 
+-- Retained terms are paid for by the existing replay charge.
+-- Use the loop invariant directly without another pass at runtime.
+private theorem accumulated {α : Type} (fuel : Nat) {used spent : Nat}
+    {f : Term → List α → Work (ForInStep (List α))} {ts : Array Term} {ys : List α}
+    (ok : ((forIn ts [] f).run fuel).run used = some (ys,spent))
+    (step : ∀ t xs n out m, ((f t xs).run fuel).run n = some (out,m) →
+      xs.length ≤ n → xs.length ≤ fuel →
+        ∃ zs, out = .yield zs ∧ zs.length ≤ m ∧ zs.length ≤ fuel) :
+    ys.length ≤ fuel := by
+  rw [← Array.forIn_toList] at ok
+  suffices applyAll : ∀ (items : List Term) (xs : List α) (n : Nat),
+      ((forIn items xs f).run fuel).run n = some (ys,spent) →
+      xs.length ≤ n → xs.length ≤ fuel → ys.length ≤ fuel from
+    applyAll ts.toList [] used ok (Nat.zero_le _) (Nat.zero_le _)
+  intro items
+  induction items with
+  | nil => intro xs n hit _ le; cases hit; exact le
+  | cons t ts ih =>
+    intro xs n hit count le
+    rw [List.forIn_cons,ReaderT.run_bind,StateT.run_bind] at hit
+    obtain ⟨⟨out,m⟩,pass,tail⟩ := Option.bind_eq_some_iff.mp hit
+    obtain ⟨zs,rfl,bound,small⟩ := step t xs n out m pass count le
+    exact ih zs m tail bound small
+
+private theorem verified_bound {s : Service q} {a fuel terms used}
+    (hit : ((verified s a).run fuel).run 0 = some (terms,used)) :
+    terms.length ≤ fuel := by
+  unfold verified at hit
+  split at hit <;> try contradiction
+  simp only [ReaderT.run_bind,StateT.run_bind,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
+  obtain ⟨⟨ctx,_⟩,_,⟨root,_⟩,_,⟨ts,n⟩,_,⟨ys,spent⟩,ok,eq⟩ := hit
+  cases eq
+  rw [List.length_reverse]
+  apply accumulated fuel ok
+  intro t xs n out m pass count le
+  dsimp only at pass
+  split at pass
+  · cases pass; exact ⟨_,rfl,count,le⟩
+  simp [spend,guard,ReaderT.run_bind,StateT.run_bind,Option.bind_eq_bind,Option.bind_eq_some_iff] at pass
+  obtain ⟨_,_,current,_,_,limit,_,_,budget,_,_,update,_,_,valid,done⟩ := pass
+  cases current
+  cases limit
+  split at budget <;> try contradiction
+  cases budget
+  cases update
+  split at valid <;> try contradiction
+  cases valid
+  split at done <;> cases done
+  · exact ⟨_,rfl,by simp; omega,by simp; omega⟩
+  · exact ⟨_,rfl,by omega,le⟩
+
 end Branches
 
 variable {q : Request}
@@ -218,6 +269,15 @@ theorem catalog_left {s : Service q} {a : Raw} {fuel left : Nat} {c : Catalog s 
   split at hit <;> cases hit
   exact Nat.sub_le ..
 
+theorem catalog_bounded {s : Service q} {a : Raw} {fuel left : Nat} {c : Catalog s a}
+    (ok : catalog s a fuel = some (c,left)) : c.terms.length ≤ fuel := by
+  unfold catalog at ok
+  obtain ⟨⟨_,_⟩,hit,ok⟩ := Option.bind_eq_some_iff.mp ok
+  dsimp only at ok
+  split at ok <;> cases ok
+  simpa using Branches.verified_bound hit
+
+#print axioms catalog_bounded
 #print axioms catalog
 #print axioms catalog_left
 end No.OpenLaw

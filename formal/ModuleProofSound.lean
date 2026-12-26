@@ -37,7 +37,7 @@ private theorem refined {r} (h : t.front = .refined r) (ws : List Nat) :
 -- On a refinement the two command forms print the original LF text.
 theorem refined_source {r} (built : target snap = some t) (h : t.front = .refined r) :
     fromSource snap = .ok out ↔ RefinedProof.fromSource snap = .ok out := by
-  rw [fromSource,ModuleSearch.refined built h,RefinedProof.fromSource]
+  rw [fromSource,fromSolution.eq_def,ModuleSearch.refined built h,RefinedProof.fromSource]
   cases RefinedSourceSolve.solve snap with
   | error why => simp [Except.map]
   | ok s =>
@@ -47,13 +47,13 @@ theorem refined_source {r} (built : target snap = some t) (h : t.front = .refine
 theorem refined_record {r} (built : target snap = some t) (h : t.front = .refined r) :
     fromRecord snap record = .ok out ↔ RefinedProof.fromRecord snap record = .ok out := by
   rw [RefinedProof.fromRecord_iff built h]
-  simp only [fromRecord,built,h]
+  simp only [fromRecord,fromRecordAt,built,h]
   cases Boundary.record t.tape record <;> simp [printed,refined h]
 
 theorem fromRecord_iff (built : target snap = some t) (h : Dispatch t) :
     fromRecord snap record = .ok out ↔
       ∃ ws, Boundary.record t.tape record = some ws ∧ ClassReadback.render t ws = some out := by
-  simp only [fromRecord,built]
+  simp only [fromRecord,fromRecordAt,built]
   split
   · rename_i ordinary
     rcases h with ⟨_,f⟩|⟨_,f⟩ <;> rw [f] at ordinary <;> contradiction
@@ -61,7 +61,7 @@ theorem fromRecord_iff (built : target snap = some t) (h : Dispatch t) :
 
 theorem source_record (s : ModuleSearch.Solution snap) (h : Dispatch s.t) :
     fromSource snap = fromRecord snap s.text := by
-  simp only [fromSource,s.chosen,fromRecord,s.compiled,s.record]
+  simp only [fromSource,fromSolution,s.chosen,fromRecord,fromRecordAt,s.compiled,s.record]
   split
   · rename_i ordinary
     rcases h with ⟨_,f⟩|⟨_,f⟩ <;> rw [f] at ordinary <;> contradiction
@@ -80,7 +80,7 @@ theorem exact_record (built : target snap = some t) (h : Dispatch t)
   obtain ⟨ws,read,shown⟩ := (fromRecord_iff built h).mp hit
   obtain ⟨e,term,caller⟩ := ClassReadback.exact_caller shown
   refine ⟨?_,ws,e,read,term,caller,?_⟩
-  · simp [linkText,built,guard,read,ClassReadback.checked shown]
+  · simp [linkText,Target.link,built,guard,read,ClassReadback.checked shown]
   intro dag
   rw [ModuleApplications.graph_iff]
   simp [built,read]
@@ -88,7 +88,7 @@ theorem exact_record (built : target snap = some t) (h : Dispatch t)
 theorem same_record {other} (built : target snap = some t)
     (same : Boundary.record t.tape record = Boundary.record t.tape other) :
     fromRecord snap record = fromRecord snap other := by
-  simp only [fromRecord,built,same]
+  simp only [fromRecord,fromRecordAt,built,same]
 
 theorem exact_source (built : target snap = some t) (h : Dispatch t)
     (hit : fromSource snap = .ok out) :
@@ -163,14 +163,14 @@ theorem mixed_record {m} (built : target snap = some t) (h : t.front = .mixed m)
       rw [h] at f
       contradiction
     rfl
-  simp only [fromRecord,built,h] at hit
+  simp only [fromRecord,fromRecordAt,built,h] at hit
   cases read : Boundary.record t.tape record with
   | none => simp [read] at hit
   | some ws =>
     have shown : ClassReadback.render t ws = some out := by
       simpa [read,printed,render_eq] using hit
     obtain ⟨xs,e,ready,term,caller⟩ := ClassReadback.mixed h shown
-    exact ⟨by simp [linkText,built,guard,read,ClassReadback.checked shown],
+    exact ⟨by simp [linkText,Target.link,built,guard,read,ClassReadback.checked shown],
       ws,xs,e,rfl,ready,term,caller⟩
 
 -- Only a source-only request carries a shortest-path guarantee.
@@ -180,12 +180,12 @@ theorem mixed_source {m} (built : target snap = some t) (h : t.front = .mixed m)
       ClassReadback.Displayed t m ws out (MixedPath.typed m.inventory js (js.length == 1)) ∧
       ∀ ys, m.inventory.Reaches ys → js.length ≤ ys.length := by
   cases found : ModuleSearch.solve snap with
-  | error why => simp [fromSource,found] at hit
+  | error why => simp [fromSource,fromSolution,found] at hit
   | ok s =>
     cases Option.some.inj (s.compiled.symm.trans built)
     obtain ⟨js,exactly,least⟩ := s.mixed h
     have entry : fromRecord snap s.text = .ok out := by
-      simpa [fromSource,found,fromRecord,s.compiled,h,s.record] using hit
+      simpa [fromSource,fromSolution,found,fromRecord,fromRecordAt,s.compiled,h,s.record] using hit
     obtain ⟨_,ws,xs,e,read,ready,body,caller⟩ := mixed_record built h entry
     cases Option.some.inj (s.record.symm.trans read)
     obtain ⟨ys,recorded,_,same,_⟩ := exactly.cells

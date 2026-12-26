@@ -978,18 +978,27 @@ def Target.record (t : Target snap) (dag : String) : Option String := do
 def valuesText (dag : String) (snap : Snapshot) : Option String := do
   (← target snap).record dag
 
+def Target.link (t : Target snap) (tape record : String) (dag : Option String) :
+    Option Bool := do
+  guard (tape = t.text)
+  let inputs ← Boundary.record t.tape record
+  match dag with
+  | none => return Record.check t.tape inputs
+  | some text =>
+    let g ← t.readGraph text
+    let projected ← t.program.openGraph g
+    return decide (inputs = projected.words)
+
 def linkText (snap : Snapshot) (tape record : String) (dag : Option String := none) : Bool :=
-  let result : Option Bool := do
-    let t ← target snap
-    guard (tape = t.text)
-    let inputs ← Boundary.record t.tape record
-    match dag with
-    | none => return Record.check t.tape inputs
-    | some text =>
-      let g ← t.readGraph text
-      let projected ← t.program.openGraph g
-      return decide (inputs = projected.words)
-  result == some true
+  ((target snap).bind fun t => t.link tape record dag) == some true
+
+theorem link_at {t : Target snap} (built : target snap = some t)
+    (tape record : String) (dag : Option String) :
+    linkText snap tape record dag = (t.link tape record dag == some true) := by
+  rw [linkText,built]
+  rfl
+
+#print axioms link_at
 
 -- Full and compact texts agree precisely at the reconstructed input
 -- vector. The graph itself does not participate in selecting the plan.
@@ -999,7 +1008,7 @@ theorem graph_iff {tape record dag} :
       ∃ g, t.readGraph dag = some g ∧
         ∃ o, t.program.openGraph g = some o ∧
           Boundary.record t.tape record = some o.words := by
-  simp [linkText,guard,Option.bind_eq_some_iff]
+  simp [linkText,Target.link,guard,Option.bind_eq_some_iff]
   constructor
   · rintro ⟨t,built,eq,_,read,g,graph,o,projected,rfl⟩
     exact ⟨t,built,eq,g,graph,o,projected,read⟩
@@ -1022,7 +1031,7 @@ theorem graph_readback {tape record dag}
   exact ⟨t,g,o.words,o.xs,built,rfl,graph,read,
     by rw [t.tagged]; exact ModuleTag.prepared t.valid o.ready,
     o.ready,t.program.annotation projected,o.origin,t.program.sound o.ready o.checked,
-    by simp [linkText,built,guard,read,checked]⟩
+    by simp [linkText,Target.link,built,guard,read,checked]⟩
 
 theorem graph_record {dag full} (ok : valuesText dag snap = some full) :
     ∃ t : Target snap, ∃ words, target snap = some t ∧
@@ -1048,7 +1057,7 @@ theorem text_evidence {tape record} (ok : linkText snap tape record none = true)
       Boundary.record t.tape record = some words ∧
       prepare t.tape words = some (xs ++ [size snap,1]) ∧
       Record.check t.tape words = true ∧ t.program.Valid (values xs) := by
-  simp [linkText,guard,Option.bind_eq_some_iff] at ok
+  simp [linkText,Target.link,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,built,rfl,words,read,checked⟩ := ok
   obtain ⟨xs,ready,valid⟩ := t.sound checked
   exact ⟨t,words,xs,built,rfl,read,
@@ -1075,7 +1084,7 @@ theorem frequent_link {tape record p inputs xs qs}
     intro g _
     cases g <;> simp [Bridge.exponent]
   have checked := Residual.frequent ready exactDefs sep large passes (by omega)
-  simp [linkText,ht,opening,checked,guard]
+  simp [linkText,Target.link,ht,opening,checked,guard]
 
 #print axioms target
 #print axioms Ordinary.single

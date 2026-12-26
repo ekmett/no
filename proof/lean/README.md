@@ -169,7 +169,7 @@ In `--prove-gold-spine MODE SOURCE NEW_PROOF` the writer searches for
 one satisfying assignment. It can work even if `--spine-proof` cannot
 print that caller. Both forms support `plain` and `padded`.
 
-The [verifier](../../formal/GoldLFAdmission.lean) regenerates the original
+The [verifier](../../formal/GoldSpineDispatch.lean) regenerates the original
 `--spine-plan` from the source and applies the same [selection rules](#which-plan-does-the-verifier-use).
 The `--spine-values` output remains an assignment to the original plan.
 Under the [Gold assumptions](../../SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
@@ -260,6 +260,33 @@ target/release/no-check --compile-proof "$d/term" "$d/use.no" > "$d/graph"
 Verification establishes existence under the same Gold assumptions.
 It takes the public sources and proof alone and leaves the choice of
 term open.
+
+### One caller satisfying open equations
+
+In [drift.lno](../../examples/drift.lno) the meter must log the readings
+in the specified order. Either sign convention is allowed for the
+difference. After building the tools, run from the checkout root.
+
+```sh
+d=$(mktemp -d)
+s=examples/drift.lno
+k=proof/lean/.lake/build/bin/no-lean-projection
+"$k" --prove-gold-spine padded "$s" "$d/meter.gold"
+"$k" --verify-gold-spine padded "$s" "$d/meter.gold"
+```
+
+Supply a checked graph between the source and the new proof path to
+select its exact caller. Verification takes the original source and the
+packet alone. Its claim is that **some LF caller satisfies all supported
+equations**. The public compiler already constructs one by choosing the
+first checked term for each free component. Acceptance does not identify
+a caller or establish the prover's knowledge, prior use or commitment
+to one. Use public inputs only. Experimental proofs can disclose data.
+
+If no private choice remains, as in [ticket.lno](../../examples/ticket.lno),
+the two Gold commands decline the request. Use
+`formal/.lake/build/bin/no-lean --spine-proof examples/ticket.lno`
+to display the public caller.
 
 ### Checked class dispatch
 

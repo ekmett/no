@@ -1305,10 +1305,9 @@ guarantees.
 ### LF inhabitation from the source alone
 
 For `--verify-gold-spine (plain|padded) SOURCE PROOF`, fix the public
-source, mode and observer before sampling the ideal oracle. Both the
-[single-file reader](formal/GoldRelative.lean) and the
-[snapshot reader](formal/GoldModules.lean) derive the plan produced by
-`--spine-plan`. [GoldLFAdmission](formal/GoldLFAdmission.lean) then selects
+source, mode and observer before sampling the ideal oracle. The
+[shared dispatch](formal/GoldSpineDispatch.lean) derives the plan produced by
+`--spine-plan` from the file or snapshot. [GoldAdmission](formal/GoldAdmission.lean) selects
 the effective plan for that mode. No prover-supplied graph or assignment
 enters verification. Compilation or selection failure stops the reader
 before it requests proof bytes.
@@ -1321,6 +1320,25 @@ roles, stems, syntax tags and exact texts including literate prose.
 The packed word count and [module tag](formal/ModuleTag.lean) distinguish
 this plan from every ordinary LF plan. The [plan limits](formal/PlanText.lean)
 of 262,144 bytes, 4,096 slots and 16,384 gates apply after tagging.
+
+For open service equations, the [source route](formal/OpenLawRouteSound.lean)
+requires a single file and an absent earlier module target. The final
+frame marker is 7 for ordinary text or 8 for literate text. The frame
+recovers the original file, including its stem and complete declaration
+sequence. Each [accepted record](formal/OpenLawTapeSound.lean) yields
+one well-typed caller satisfying every supported law under the original
+open arguments. Unobserved branches can vary independently. The writer
+can also project a supplied graph after the full clear checks.
+
+Every catalog is nonempty. Taking its first term in each component
+already constructs a caller from the public source. With no choices the
+result is public and no Gold job is prepared. Otherwise
+[the admission proof](formal/GoldOpenLawAdmission.lean) gives cap zero
+and writer preparation in both modes for the first assignment and
+each successfully projected graph. Sampling may still refuse.
+[The verdict](formal/GoldSpineDispatchSound.lean) asserts only existence,
+without identifying a caller or proving knowledge, previous use or
+prior commitment. Experimental proofs can disclose data.
 
 The [snapshot compiler](formal/ModuleApplications.lean) selects the
 class route when the entry or a resolved sibling contains a `%class`

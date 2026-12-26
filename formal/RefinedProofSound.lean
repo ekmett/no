@@ -48,7 +48,7 @@ theorem fromRecord_iff (built : target snap = some t) (front : t.front = .refine
 
 theorem linked_iff (built : target snap = some t) (front : t.front = .refined r) :
     (∃ output, fromRecord snap record = .ok output) ↔ linkText snap t.text record = true := by
-  simp [fromRecord_iff built front,linkText,built,guard,Option.bind_eq_some_iff]
+  simp [fromRecord_iff built front,linkText,Target.link,built,guard,Option.bind_eq_some_iff]
   constructor
   · rintro ⟨_,words,read,printed⟩
     exact ⟨words,read,checked printed⟩

@@ -2747,8 +2747,31 @@ explicit binders, natural variables or numerals for indices, and
 applications and projections for the open equations. The caller may
 also use pairs and lambdas. Every declaration must check, even if
 the graph omits it. Imports, object postulates and arbitrary proof
-definitions are outside this fragment. This checks the supplied graph
-directly through `--verify-closed`. It does not generate a spine plan.
+definitions are outside this fragment.
+
+When each equation fixes a result component on the original arguments,
+Lean can also assemble a caller from the source. Try the two examples.
+
+```sh
+lean=formal/.lake/build/bin/no-lean
+"$lean" --spine-proof examples/ticket.lno
+s=examples/drift.lno
+"$lean" --spine-plan "$s" > "$d/meter.plan"
+"$lean" --spine-values "$s" > "$d/meter.values"
+"$lean" --spine-proof "$d/meter.values" "$s"
+```
+
+Both ticket components are fixed, so Lean prints a public caller and
+declines to issue a private choice record. In [the meter](examples/drift.lno)
+the equation fixes the log order. Two orders remain for the difference.
+Supply either graph with `--spine-values DAG SOURCE` to select its exact
+caller. A record for the other order fails `--link-spine` with that graph.
+
+Compilation already constructs an inhabitant. For each free component,
+bounded search tries local variables, projections and applications under
+the original binders. Each component must use every linear input exactly
+once. The search can miss other legal callers, including ones needing
+a fresh lambda as an operand. A failed search leaves the question open.
 
 ### Checking a closed proof across modules
 

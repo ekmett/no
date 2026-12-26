@@ -1,0 +1,31 @@
+Which way did the reading change?
+=================================
+
+A meter takes two readings. It can log them in time order or report
+their difference. One consumer chooses a service with `fst` or `snd`.
+
+> %use foundation
+>
+> reading : type
+> logbook : type
+> difference : type
+> meter : type = (reading ⊸ reading ⊸ logbook) & (reading ⊸ reading ⊸ difference)
+
+The caller supplies the latest reading first. The log must put the start
+first. The difference can follow either sign convention.
+
+> %synth sample : 1 d : meter, 1 stop start : reading. logbook & difference
+>
+> chronological : 0 d : meter, 0 x y : reading.
+>   eq logbook (fst (sample d x y)) (fst d y x) =
+>     d x y => refl logbook (fst d y x)
+
+These callers agree on the log and reverse the order of the arguments
+to the second service.
+
+    sample = d x y => <fst d y x, snd d x y>
+    sample = d x y => <fst d y x, snd d y x>
+
+Run `formal/.lake/build/bin/no-lean --spine-proof examples/drift.lno`
+to see a caller. The plan already supplies one. A record selects the
+order for the difference. The equation checks only the log.

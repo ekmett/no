@@ -24,19 +24,26 @@ def Solution.text (s : Solution snap) := Compare.words s.words ++ "\n"
 def ofRefined (s : RefinedSourceSolve.Solution snap) : Solution snap :=
   ⟨s.t,s.compiled,s.words,.inr (.inl ⟨s.r,s.front,s.solved⟩)⟩
 
+def solveAt (t : Target snap) (built : target snap = some t) : Except Failure (Solution snap) :=
+  match (ClassAssignment.words t).attach with
+  | some ⟨ws,ok⟩ => .ok ⟨t,built,ws,.inl ok⟩
+  | none =>
+    match front : t.front with
+    | .mixed m =>
+      match (MixedAssignment.solve m).attach with
+      | none => .error .unreachable
+      | some ⟨ws,ok⟩ => .ok ⟨t,built,ws,.inr (.inr ⟨m,front,ok⟩)⟩
+    | _ => (RefinedSourceSolve.solveAt t built).map ofRefined
+
 def solve (snap : Snapshot) : Except Failure (Solution snap) :=
   match (target snap).attach with
   | none => .error .unsupported
-  | some ⟨t,built⟩ =>
-    match (ClassAssignment.words t).attach with
-    | some ⟨ws,ok⟩ => .ok ⟨t,built,ws,.inl ok⟩
-    | none =>
-      match front : t.front with
-      | .mixed m =>
-        match (MixedAssignment.solve m).attach with
-        | none => .error .unreachable
-        | some ⟨ws,ok⟩ => .ok ⟨t,built,ws,.inr (.inr ⟨m,front,ok⟩)⟩
-      | _ => (RefinedSourceSolve.solveAt t built).map ofRefined
+  | some ⟨t,built⟩ => solveAt t built
 
+theorem solve_at {t : Target snap} (built : target snap = some t) :
+    solve snap = solveAt t built := by
+  rw [solve,Option.attach_eq_some _ ⟨t,built⟩]
+
+#print axioms solve_at
 #print axioms solve
 end No.ModuleSearch

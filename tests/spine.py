@@ -2792,6 +2792,79 @@ with tempfile.TemporaryDirectory() as tmp:
     full.write_text(values.rstrip() + " 0\n")
     run(lean, "--spine-proof", full, source, reject=True)
 
+    # A complete set of open equations yields a public caller only.
+    source = route.with_name("ticket.lno")
+    term.write_text(run(lean, "--spine-proof", source))
+    dag.write_text(run(check, "--compile-proof", term, source))
+    run(lean, "--verify-closed", source, dag)
+    for args in [("--spine-plan",), ("--spine-values",), ("--spine-values", dag),
+                 ("--spine-proof", full)]:
+        run(lean, *args, source, reject=True, reason="no private choice")
+
+    # The log order is compulsory. Both sign choices round-trip through
+    # the same plan with different full and compact records.
+    source = route.with_name("drift.lno")
+    article = source.read_text()
+    plan.write_text(run(lean, "--spine-plan", source))
+    choices = [encode(f"d x y => <fst d y x, snd d {order}>", "sample")
+               for order in ("x y", "y x")]
+    assert choices[0][1] != choices[1][1]
+    for i, (graph, row) in enumerate(choices):
+        readback(row, expected_graph=graph)
+        dag.write_text(graph)
+        full.write_text(choices[1-i][1])
+        run(lean, "--link-spine", source, plan, full, dag, reject=True)
+    assert readback() == readback(run(lean, "--spine-values", source))
+    full.write_text(choices[0][1])
+    dag.write_text(choices[0][0])
+    # The same filename and one bind graph cannot hide a changed law.
+    source = root / "drift.lno"
+    source.write_text(article.replace("(fst d y x)", "(fst d x y)"))
+    assert run(lean, "--spine-plan", source) != plan.read_text()
+    run(lean, "--verify-closed", source, dag, reject=True)
+    run(lean, "--spine-values", dag, source, reject=True)
+    run(lean, "--link-spine", source, plan, full, reject=True)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
+    # A dependent projection retains the index under a type alias.
+    source = root / "branch.no"
+    plan_for("""%use foundation
+ticket : nat -> type
+seat : nat -> type
+desk : type = (0 n : nat. ticket n -o seat n) & (0 j : nat. ticket j -o seat j)
+%synth use : 0 i : nat, 1 f : desk, 1 x : ticket i. seat i & seat i
+first : 0 i : nat, 0 f : desk, 0 x : ticket i.
+  eq (seat i) (fst (use i f x)) (fst f i x) = n h u => refl (seat n) (fst h n u)
+""")
+    for side in ("fst", "snd"):
+        graph, row = encode(f"i f x => <fst f i x, {side} f i x>")
+        readback(row, expected_graph=graph)
+
+    # A recursive operand may run before its sibling spends a token.
+    # Both concrete addresses remain eligible in either argument order.
+    for ty, nested in [("a -o token -o a", "f (f u {x}) {y}"),
+                       ("token -o a -o a", "f {x} (f {y} u)")]:
+        first = nested.format(x="v", y="w")
+        plan_for(f"""%use foundation
+a : type
+token : type
+%synth use : f : ({ty}), 1 u : a, 1 v w : token. a & a
+tip : 0 f : ({ty}), 0 u : a, 0 v w : token.
+  eq a (fst (use f u v w)) ({first}) = f u v w => refl a ({first})
+""")
+        second = nested.format(x="w", y="v")
+        orders = [encode(f"f u v w => <{first}, {body}>") for body in (first, second)]
+        assert orders[0][1] != orders[1][1]
+        readback(orders[1][1], expected_graph=orders[1][0])
+    # A cycle with no seed cannot fill the unobserved component.
+    source.write_text("""%use foundation
+a : type
+b : type
+%synth use : f : (b -o b), 1 x : a. a & b
+tip : 0 f : (b -o b), 0 x : a. eq a (fst (use f x)) x = f x => refl a x
+""")
+    run(lean, "--spine-plan", source, reject=True)
+
     # Only step is available. Compute its positive paths from red
     # independently of the planner. Returning to red takes all three
     # steps in the first system. In the second, amber is unreachable.

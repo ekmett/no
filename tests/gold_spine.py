@@ -1248,6 +1248,62 @@ def wide_choice(directory):
     refuse("padded", "changed.no", changed.encode())
 
 
+def open_laws(source):
+    # The meter's public log fixes the first argument order only.
+    claim = b"proof that some LF caller satisfies all supported equations"
+    public = run(lean, "--spine-plan", source)
+    plan.write_bytes(public)
+    x = opening(source, "d x y => <fst d y x, snd d x y>", name="sample")
+    y = opening(source, "d x y => <fst d y x, snd d y x>", name="sample")
+    assert x != y and run(lean, "--spine-values", source) in (x, y)
+    record.unlink()
+    plan.unlink()
+
+    # A valid graph for the opposite law cannot trigger another source
+    # choice. The same name and types leave only the equation changed.
+    original = source.read_bytes()
+    changed = original.replace(b"(fst d y x)", b"(fst d x y)")
+    assert changed != original and len(changed) == len(original)
+    other = root / source.name
+    other.write_bytes(changed)
+    compile_graph(other, "d x y => <fst d x y, snd d y x>", name="sample")
+    issue(source, "plain", reject=True)
+    assert not proof.exists()
+    other.unlink()
+    dag.unlink()
+
+    # One private request from each interface, checked by both readers.
+    for mode in ("plain", "padded"):
+        graph = ()
+        if mode == "padded":
+            compile_graph(source, "d x y => <fst d y x, snd d y x>", name="sample")
+            graph = (dag,)
+        status = run(projection, "--prove-gold-spine", mode, source, *graph, proof)
+        assert claim in status and b"Proofs can disclose" in status, status
+        assert all(tag not in status for tag in (b"$values", b"NO-LF-1", b"sample =", b"snd d"))
+        if graph:
+            dag.unlink()
+        plan.write_bytes(public)
+        verify(source, mode, claim=claim)
+        refuse(mode, source.name, changed)
+        proof.unlink()
+
+    # Both services in this other example are determined by their laws.
+    fixed = examples / "ticket.lno"
+    run(projection, "--prove-gold-spine", "plain", fixed, proof,
+        reject=True, reason=b"no private choice")
+    run(projection, "--verify-gold-spine", "plain", fixed, proof,
+        reject=True, reason=b"no private choice")
+    assert not proof.exists()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    plan, term, dag, record, proof = (
+        root / path for path in ("plan", "term", "graph.lno", "values", "proof.lno"))
+    open_laws(examples / "drift.lno")
+
+
 with tempfile.TemporaryDirectory() as public:
     # The alternatives have independent argument choices. The second
     # function introduces a shorter possible head, so the plan must
