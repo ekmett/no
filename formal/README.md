@@ -2337,6 +2337,28 @@ share 32,768 nodes. Each side can use up to 256 evaluation steps,
 including the endpoint check, with 16,384 steps across all equations.
 An exhausted check yields no certificate.
 
+For equations that project one result of a service applied to all its
+original variables, [source observations](OpenLawObservation.lean)
+can fix that branch before a caller is chosen. The right-hand side and its
+`refl` argument must give the same local expression. The checker tests
+it again at the original binder grades. An erased equation alone could
+otherwise hide a duplicated ticket.
+
+The [transport proof](OpenLawTransport.lean) declares the service type
+first. Installing its body preserves the same globals and every earlier
+definition. Strict lookup at zero unfolding fuel therefore keeps the
+typing and usage derivations. Applying the service to its original
+variables [recovers its open body](OpenLawPath.lean).
+
+[`Constraints.matches_iff`](OpenLawNeed.lean) characterizes the exact
+projection requirements of every law in source order. Conflicting
+requirements on one branch fail. An unconstrained sibling still needs
+a checked body using the same linear resources.
+[`Constraints.assemble`](OpenLawAssembly.lean) proves the resulting
+service and every equation together. With all branches fixed the source
+already determines the caller. This is an LF derivation. Graph admission,
+bounded evaluator success and an arithmetic encoding are separate checks.
+
 ### Checking anonymous class evidence
 
 `--verify-closed SOURCE DAG` also accepts a data prefix, one unary

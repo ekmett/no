@@ -39,9 +39,22 @@ private def charge (σ : Signature) (t : Raw) (left : Nat) : Option Nat := do
 def Proved (σ : Signature) (a : Claim) :=
   ∃ domains, Proven σ keys (a.equation domains)
 
-private def verify (σ : Signature) (a : Claim) (budget : Budget) :
-    Option {_b : Budget // Proved σ a} := do
-  let ⟨(bs,left),domains,len,_⟩ ← expandDomains σ.env a.bs budget.nodes
+-- The telescope and all three operands are checked before evaluation.
+-- Keeping this phase separate allows checked declarations to precede
+-- the choice of their definition.
+structure Prepared (σ : Signature) (a : Claim) where
+  domains : Eliminators.Telescope
+  remaining : Nat
+  expanded : ∀ goal, Forward σ.env (Eliminators.products a.bs goal)
+    (Eliminators.products domains goal)
+  length : domains.length = a.bs.length
+  carrier : ∃ u, ((a.equation domains).locals σ).check .universe a.carrier = some u
+  lhs : ∃ u, Subject.Replay.Has ((a.equation domains).locals σ) a.lhs a.carrier u
+  rhs : ∃ u, Subject.Replay.Has ((a.equation domains).locals σ) a.rhs a.carrier u
+  proof : ∃ u, Subject.Replay.Has ((a.equation domains).locals σ) a.witness a.carrier u
+
+def prepare (σ : Signature) (a : Claim) (nodes : Nat) : Option (Prepared σ a) := do
+  let ⟨(bs,left),domains,len,_⟩ ← expandDomains σ.env a.bs nodes
   let law := a.equation bs
   let s := law.locals σ
   let left ← charge s law.lhs left
@@ -51,12 +64,17 @@ private def verify (σ : Signature) (a : Claim) (budget : Budget) :
   let ⟨_,lhs⟩ ← (Subject.Replay.check s law.carrier law.lhs).attach
   let ⟨_,rhs⟩ ← (Subject.Replay.check s law.carrier law.rhs).attach
   let ⟨_,proof⟩ ← (Subject.Replay.check s law.carrier law.witness).attach
-  let ⟨x,hx⟩ ← (ClassEvaluation.reach σ.env (min 256 budget.steps) law.lhs law.witness).attach
-  let ⟨y,hy⟩ ← (ClassEvaluation.reach σ.env (min 256 (budget.steps-x)) law.rhs law.witness).attach
-  if ok : σ.globals keys.refl = some (Foundation.reflTy keys) ∧ ∀ b ∈ bs, b.1 = .zero then
-    return ⟨⟨left,budget.steps-x-y⟩,bs,ok.1,ok.2,domains,len,⟨_,carrier⟩,
-      ⟨_,Subject.Replay.checked lhs⟩,⟨_,Subject.Replay.checked rhs⟩,⟨_,Subject.Replay.checked proof⟩,
-      (ClassEvaluation.reached hx).1,(ClassEvaluation.reached hy).1⟩
+  return ⟨bs,left,domains,len,⟨_,carrier⟩,⟨_,Subject.Replay.checked lhs⟩,
+    ⟨_,Subject.Replay.checked rhs⟩,⟨_,Subject.Replay.checked proof⟩⟩
+
+private def verify (σ : Signature) (a : Claim) (budget : Budget) :
+    Option {_b : Budget // Proved σ a} := do
+  let h ← prepare σ a budget.nodes
+  let ⟨x,hx⟩ ← (ClassEvaluation.reach σ.env (min 256 budget.steps) a.lhs a.witness).attach
+  let ⟨y,hy⟩ ← (ClassEvaluation.reach σ.env (min 256 (budget.steps-x)) a.rhs a.witness).attach
+  if ok : σ.globals keys.refl = some (Foundation.reflTy keys) ∧ ∀ b ∈ h.domains, b.1 = .zero then
+    return ⟨⟨h.remaining,budget.steps-x-y⟩,h.domains,ok.1,ok.2,h.expanded,h.length,
+      h.carrier,h.lhs,h.rhs,h.proof,(ClassEvaluation.reached hx).1,(ClassEvaluation.reached hy).1⟩
   failure
 
 def run (σ : Signature) (laws : List Claim) (start : Budget) :=
@@ -79,7 +97,7 @@ def Installed (h : Header) (σ : Signature) (a : Alias) :=
     ((a.key % 3 = 0 ∧ a.arity = 0 ∧ h.atoms[a.key/3]? = some a.name) ∨
      (a.key % 3 = 1 ∧ h.families[a.key/3]? = some (a.name,List.replicate a.arity .nat)))
 
-private def registered (h : Header) (σ : Signature) (xs : List Alias) :
+def registered (h : Header) (σ : Signature) (xs : List Alias) :
     Option (PLift (∀ a ∈ xs, Installed h σ a)) :=
   let atoms := h.atoms.toArray
   let families := h.families.toArray
@@ -131,6 +149,7 @@ def check (src : ModuleSource.Source) (dag : String) :=
   | none => false
   | some q => (read q dag).isSome
 
+#print axioms prepare
 #print axioms all_proved
 #print axioms read
 end No.OpenLaw
