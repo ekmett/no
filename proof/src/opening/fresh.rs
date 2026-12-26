@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     field::{Element, Table},
-    tape::Pending,
+    tape::{Pending, PublicEvaluation},
 };
 
 /// A parsed, unvalidated input. Each operation consumes it. Compact
@@ -45,6 +45,18 @@ impl Plan {
     }
 }
 
+impl PublicEvaluation<'_> {
+    /// Accept exactly when [Opening::verify_exact] succeeds for this plan
+    /// and the supplied public coordinates agree. Compare all derived public
+    /// words too, so a full assignment cannot substitute a different cut.
+    /// Both input forms still disclose the complete assignment.
+    pub fn verify_exact(&self, pin: [u8; 32], nonce: &[u8; 32], input: &str) -> Result<(), String> {
+        self.plan()
+            .opening(input)?
+            .verify_pinned(pin, nonce, Some(self))
+    }
+}
+
 impl<'a> Opening<'a> {
     #[cfg(test)]
     pub(crate) fn observe(mut self, log: &'a std::cell::RefCell<crate::tape::Reads>) -> Self {
@@ -57,16 +69,23 @@ impl<'a> Opening<'a> {
 
     pub(super) fn decode(self, hash: Option<&mut blake3::Hasher>) -> Result<Record<'a>, String> {
         let graph = self.graph;
+        self.decode_with(hash.map(|h| move |_, word: &[u64]| graph.absorb_word(h, word)))
+    }
+
+    fn decode_with(self, visit: Option<impl FnMut(usize, &[u64])>) -> Result<Record<'a>, String> {
+        let graph = self.graph;
         let payload = match self.payload {
             Payload::Full(words) => {
-                if let Some(h) = hash {
-                    graph.absorb(h, &words);
+                if let Some(mut visit) = visit {
+                    for (id, word) in words.iter().enumerate() {
+                        visit(id, word);
+                    }
                 }
                 Payload::Full(words)
             }
-            Payload::Compact(pending) => Payload::Compact(match hash {
+            Payload::Compact(pending) => Payload::Compact(match visit {
                 None => pending.validate(None)?,
-                Some(h) => pending.validate(Some(&mut |_, w| graph.absorb_word(h, w)))?,
+                Some(mut visit) => pending.validate(Some(&mut visit))?,
             }),
         };
         Ok(Record { graph, payload })
@@ -91,13 +110,41 @@ impl<'a> Opening<'a> {
     /// Verify one disclosed assignment against an independently pinned
     /// integer commitment. Check every gate without selecting a field.
     pub fn verify_exact(self, pin: [u8; 32], nonce: &[u8; 32]) -> Result<(), String> {
-        let (record, actual) = self.record_and_commitment(nonce)?;
-        if actual != pin {
+        self.verify_pinned(pin, nonce, None)
+    }
+
+    fn verify_pinned(
+        self,
+        pin: [u8; 32],
+        nonce: &[u8; 32],
+        public: Option<&PublicEvaluation<'_>>,
+    ) -> Result<(), String> {
+        let graph = self.graph;
+        let mut hash = integer_hasher(graph, nonce);
+        let mut agrees = true;
+        let record = self.decode_with(Some(|id, word: &[u64]| {
+            graph.absorb_word(&mut hash, word);
+            if let Some(expected) = public.and_then(|p| p.word(id)) {
+                agrees &= expected == word;
+            }
+        }))?;
+        if hash.finalize().as_bytes() != &pin {
             return Err("integer commitment mismatch".into());
         }
+        if !agrees {
+            return Err("public word mismatch".into());
+        }
         // Compact decoding already checked every gate while hashing.
-        // Record::check visits only full assignments.
-        record.check(|_| true)
+        // A public gate on a full record has now been checked on the
+        // exact same operands, including its original destination.
+        record.check(|i| {
+            public.is_none_or(|p| {
+                graph.gates[i]
+                    .reads()
+                    .iter()
+                    .any(|&id| p.word(id).is_none())
+            })
+        })
     }
 
     /// Collect nonlinear cuts as checked words enter the hash.

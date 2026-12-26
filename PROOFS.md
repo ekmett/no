@@ -768,6 +768,27 @@ disclose the full assignment. No field selection, trace or FRI proof is
 needed. Checking the source LF judgment requires a separate source link.
 The library entry point is `plan.opening(input)?.verify_exact(root, &nonce)?`.
 
+To reuse public arithmetic across openings, choose supplied variables by
+their original wire IDs. For example, with the query in
+[pythagoras.no](examples/pythagoras.no) changed to `%query triple _ _ _.`,
+wire 2 is the hypotenuse.
+
+```rust
+let disclosure = plan.disclosure(&[2])?;
+let public = disclosure.check(&["25"])?;
+public.verify_exact(root, &nonce, input)?;
+```
+
+`check` evaluates only the public gates. The final call accepts exactly
+when ordinary pinned verification succeeds and the selected inputs agree.
+It compares every public word, including the computed square 625, during
+hashing. Full openings then need only the remaining gates. Compact openings
+still check every gate. For either pair of legs (7, 24) or (15, 20),
+[the reverse tape](proof/src/tape/disclosure.rs) can fold the hypotenuse
+and its square into the public offsets, leaving four of six retained words
+in `residual_coefficients` requests. The four trace rows and proof size
+are unchanged. Both opening forms still reveal all words.
+
 `--trace` derives the prime and emits `NO-TRACE-1`, the root, modulus and
 wire count, followed by one 64-digit lowercase hexadecimal residue per
 line. The verifier recomputes the exact encoding, checks the entire

@@ -63,6 +63,8 @@ pub(crate) struct Reads {
 }
 
 mod boundary;
+mod disclosure;
+pub use disclosure::{Disclosure, GateDisclosure, PublicEvaluation};
 mod magnitude;
 pub use magnitude::{Magnitude, MagnitudeSource, RangeLimit};
 #[cfg(test)]
