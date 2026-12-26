@@ -2823,7 +2823,8 @@ guard : lt (double 1) 3 -o goal 11
 
     # A public argument domain can literally determine the hidden type of
     # a public method result. Only that occurrence may use the private name.
-    (root / "colors.no").write_text("hue : type\nshade : type\nred : hue\nblue : hue\nsecret : nat")
+    (root / "colors.no").write_text(
+        "hue : type\nshade : type\ntone : type = hue\nred : hue\nblue : hue\nsecret : nat")
     (root / "tints.no").write_text("""%class tint a where
   start : a
 tag : type -> type
@@ -2831,6 +2832,8 @@ pack : {0 a : type} -> tag a
 extra : {0 a b : type} -> tag a
 palette : type -> type -> type
 blend : {0 a b : type} -> palette b a
+repeat : {0 a : type} -> palette a a
+nested : {0 a : type} -> palette a (palette a a)
 badge : nat -> type
 stamp : {0 i : nat} -> badge i
 """)
@@ -2847,6 +2850,12 @@ result : type
 take : colors::hue -> result
 read : tints::tag colors::hue -> result
 mix : tints::palette colors::hue colors::shade -> result
+pl : tints::palette colors::tone tone -> result
+lp : tints::palette tone colors::tone -> result
+lh : tints::palette tone colors::hue -> result
+hl : tints::palette colors::hue tone -> result
+pp : tints::palette colors::tone colors::tone -> result
+deep : tints::palette colors::tone (tints::palette colors::tone tone) -> result
 token : tints::badge colors::secret -> result
 both : colors::hue -> tone -> result
 literal : colors::hue
@@ -2882,6 +2891,41 @@ same : {0 a : type} -> a -> a -> result
         verify(source, text, reject=True)
         verify(source, forged, reject=True)
     verify(source, correct)
+
+    # A later occurrence of the same hole supplies a public spelling.
+    # A different hole with a convertible type cannot supply it.
+    for method, fn in (("pl", "repeat"), ("lp", "repeat"), ("lh", "repeat"), ("deep", "nested")):
+        prefix = f"goal = board::{method} "
+        inferred = compile_proof(source, prefix + f"tints::{fn}")
+        assert compile_proof(source, prefix + f"(tints::{fn} {{board::tone}})") == inferred
+    for term in ("board::pl tints::blend", "board::pp tints::repeat"):
+        verify(source, "goal = " + term)
+        run(checker, "--compile-proof", cert, source, reject=True)
+
+    # Keep an already forced literal. A transparent private alias alone
+    # still does not authorize that same literal in an explicit graph.
+    literal = compile_proof(source, "goal = board::hl tints::repeat")
+    source.write_text("%import colors\n" + host)
+    rhs = "(tints::repeat {colors::hue})"
+    assert compile_proof(source, "goal = board::hl " + rhs) == literal
+    invisible = compile_proof(source, "goal = board::pl " + rhs)
+    source.write_text(host)
+    verify(source, invisible, reject=True)
+
+    # A definition uses the same inference rule. Regenerate a graph
+    # compiled with the old private spelling and bind its new closure.
+    definition = host.replace("%synth", "helper : board::result = board::pl tints::repeat\n%synth")
+    source.write_text("%import colors\n" + definition.replace("tints::repeat", rhs))
+    old = compile_proof(source, "goal = helper")
+    source.write_text(definition)
+    verify(source, old, reject=True)
+    renewed = compile_proof(source, "goal = helper")
+    source.write_text(definition.replace("tints::repeat", "(tints::repeat {board::tone})"))
+    verify(source, renewed)
+    board = root / "board.no"
+    board.write_text(board.read_text().replace("tone : type = colors::hue", "tone : type = colors::tone"))
+    verify(source, "goal = helper")
+    verify(source, renewed, reject=True)
 
     # Opening a new definition must not change the meaning of a bare
     # graph name while leaving the graph acceptable. Qualified imports

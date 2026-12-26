@@ -82,11 +82,24 @@ impl Kernel {
         binder: usize,
         accept: impl Fn(&Kernel, Id) -> bool,
     ) -> Result<Option<Id>, String> {
+        self.rigid_pairs(pattern, actual, |k, p, a| {
+            matches!(k.node(p), Var(i) if i == binder) && accept(k, a)
+        })
+    }
+
+    // Present each matched position before considering its descendants.
+    // Stop on the first requested position, or visit the whole equation.
+    pub(crate) fn rigid_pairs(
+        &mut self,
+        pattern: Id,
+        actual: Id,
+        mut accept: impl FnMut(&Kernel, Id, Id) -> bool,
+    ) -> Result<Option<Id>, String> {
         let mut pending = Vec::new();
         let mut next = Some((pattern, actual));
         while let Some((mut p, mut a)) = next {
             self.tick()?;
-            if matches!(self.node(p), Var(i) if i == binder) && accept(self, a) {
+            if accept(self, p, a) {
                 return Ok(Some(a));
             }
             let mark = pending.len();

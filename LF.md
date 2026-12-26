@@ -1974,6 +1974,19 @@ binder needs at least one occurrence where the domain names that exact
 constant. Unfolding a type alias or substituting an earlier argument
 cannot supply a missing occurrence. The permission ends at this use.
 
+When one implicit type occurs repeatedly in a result such as
+`pair a a`, the expected type can supply more than one spelling.
+If the first is a private abbreviation, No can use a public alias at
+another occurrence of the same parameter. Both must resolve to the
+same declaration. An already visible or literally forced type stays
+unchanged. Another parameter cannot supply the alias.
+
+This choice also applies inside definitions. If an older graph records
+a definition that inferred the private spelling instead, regenerate
+it with `no-check --compile-proof` from the text evidence and the
+original source. The new graph records the inferred public alias
+and its dependencies.
+
 Identical syntax shares a node. The kernel checks each occurrence in
 context. In `x => <x,x>` the two alternatives start with the same linear
 input. In `x => add x x` the first argument consumes it, so the second
