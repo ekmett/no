@@ -153,7 +153,7 @@ theorem verified {out : Output B A} (hit : out ∈ actual c s r pre k inputs) :
 
 -- The simulator runs the same online caller with a sequence of
 -- optional frames that takes no assignment input.
-private theorem replay (h : Suite) (first : Prelude B)
+theorem replay (h : Suite) (first : Prelude B)
     (p : Observer A) (es : List Event) (fs : List (Option Bytes)) :
     (BatchAdaptive.compile p fs).value h =
       play h first p es (fs.map fun f _ => f) := by

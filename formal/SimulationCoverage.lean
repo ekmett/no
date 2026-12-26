@@ -28,7 +28,7 @@ private theorem listed {m : Encoding.Bytes} {width : Nat}
     rw [group] at atEnd
     cases a <;> first | contradiction | exact known.2 _ atEnd _ inside
 
-private theorem asks {q : Request} {k : Key}
+theorem asks {q : Request} {k : Key}
     (manifest : (ProtectedXof.Manifest.mk p.nonce (height P) (gold P) support ks).Covers)
     (known : Listed support q) (hit : RawPrivacy.key p P q = some k) : k ∈ ks := by
   rcases q with ⟨e,m,n⟩
@@ -42,7 +42,7 @@ private theorem asks {q : Request} {k : Key}
     rw [if_neg empty] at same
     exact manifest m k same (listed known)
 
-private theorem width (law : NativeJoint.Xof p.hash) {q : Request} {k : Key}
+theorem width (law : NativeJoint.Xof p.hash) {q : Request} {k : Key}
     (hit : RawPrivacy.key p P q = some k) (w : Word) :
     (RawPrivacy.answer p q w).length = q.width := by
   let o : SaltedOracle.Oracle := fun _ => w
@@ -94,6 +94,8 @@ theorem covered {c : Source P} {s : Space P} {i : Index} {a k}
   rw [nonce]
   exact fun m j h => (cover m j h).mp
 
+#print axioms asks
+#print axioms width
 #print axioms translates
 #print axioms covered
 end No.SimulationCoverage

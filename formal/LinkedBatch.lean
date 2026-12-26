@@ -323,7 +323,7 @@ def Recorded (r : Nat) (h : Suite) (out : View B A) :=
   files.length ≤ r ∧ ∃ result, out.2.2 = some (files.map (accepts c h),result) ∧
     (result = none → files.length = r)
 
-private theorem recorded {h : Suite} (xof : NativeJoint.Xof h) (pre : Program B)
+theorem recorded {h : Suite} (xof : NativeJoint.Xof h) (pre : Program B)
     (caller : Caller B A) (actions : List (Act B)) :
     let first := pre.run h
     let out := execute pre (strategy c actions.length caller) h actions
@@ -488,10 +488,11 @@ variable (r : Nat) (pre : Program B) (caller : Caller B A) (old : List Bytes)
 
 -- The shared support and horizon precede the choice of policy.
 -- Larger finite products keep their own exact suite populations.
-theorem bounded (first : ∃ v, c.ready v)
+theorem bounded_allocated (first : ∃ v, c.ready v)
     (f : BatchManifest.Profile r pre (BatchAdaptive.post (strategy c r caller))) :
     GoldShared.Eventually (fun support horizon =>
       ∃ s : Space c.P, s.support = support ∧ s.blocks = horizon ∧
+        SingleRelease.Allocated c.src.val s f.support f.W ∧
         BatchRelease.Logs f s ∧ BatchRelease.Stable c.src.val s ∧
         Privacy c s r pre caller (margin r f.Q f.N old.length)) := by
   obtain ⟨L,stable⟩ := SingleRelease.threshold c.src.val
@@ -502,7 +503,10 @@ theorem bounded (first : ∃ v, c.ready v)
   obtain ⟨s,raw,len,valid,fixed⟩ := GoldWriterExtension.enlarge ok same covered sub room
   have logs := (BatchRelease.combine old f valid (fun _ mem => List.mem_append_left _ mem)
     (Nat.le_max_left ..)).1
-  refine ⟨s,raw,len,logs,?_,transfer c first (fun _ pass =>
+  have alloc : SingleRelease.Allocated c.src.val s f.support f.W :=
+    ⟨fun _ mem => valid.addresses (List.mem_append_left _ mem),
+      Nat.le_trans (Nat.le_max_left ..) valid.widths,valid.table,valid.balance,valid.included⟩
+  refine ⟨s,raw,len,alloc,logs,?_,transfer c first (fun _ pass =>
     GoldWriterBatch.production old f valid fixed pass)⟩
   intro p other source fuel d e eq
   have width : L ≤ 32*s.blocks := by
@@ -510,6 +514,18 @@ theorem bounded (first : ∃ v, c.ready v)
     omega
   exact stable p other source fuel d e (PublicSupport.of_width d.xof e.xof width
     (fun g m hit => eq g m (valid.addresses (List.mem_append_right _ hit))))
+
+theorem bounded (first : ∃ v, c.ready v)
+    (f : BatchManifest.Profile r pre (BatchAdaptive.post (strategy c r caller))) :
+    GoldShared.Eventually (fun support horizon =>
+      ∃ s : Space c.P, s.support = support ∧ s.blocks = horizon ∧
+        BatchRelease.Logs f s ∧ BatchRelease.Stable c.src.val s ∧
+        Privacy c s r pre caller (margin r f.Q f.N old.length)) := by
+  obtain ⟨names,width,all⟩ := bounded_allocated c r pre caller old first f
+  refine ⟨names,width,?_⟩
+  intro support horizon sub room
+  obtain ⟨s,raw,blocks,_,rest⟩ := all sub room
+  exact ⟨s,raw,blocks,rest⟩
 
 theorem adaptive (first : ∃ v, c.ready v) :
     let f := BatchManifest.plan r pre (BatchAdaptive.post (strategy c r caller))
@@ -573,23 +589,28 @@ theorem counted {n : Nat} (client : Client A) (fs : List (Option Bytes))
       rw [Nat.succ_mul]
       omega
 
+-- Preserve the plan's support and width while charging the caller
+-- and each possible invocation of the physical reader.
+def priced {Q N : Nat} (early : NativeIdeal.Budget pre Q)
+    (later : ∀ h, NativeJoint.Xof h → Calls (caller (pre.run h)) r N) :
+    BatchManifest.Profile r pre (BatchAdaptive.post (strategy c r caller)) :=
+  let f := BatchManifest.plan r pre (BatchAdaptive.post (strategy c r caller))
+  ⟨f.support,Q,f.W,N+r*GoldFinish.perFile 256,
+    ⟨f.before.1,fun h xof => ⟨early h xof,(f.before.2 h xof).2⟩⟩,by
+      intro h xof fs len short
+      have seen := f.after h xof fs len short
+      refine ⟨seen.1,fun g law => ⟨?_,(seen.2 g law).2⟩⟩
+      have cost := counted c (caller (pre.run h)) fs [] (by rw [len]; exact later h xof) g law
+      rw [len] at cost
+      exact cost⟩
+
 theorem audited (first : ∃ v, c.ready v) {Q N : Nat}
     (early : NativeIdeal.Budget pre Q)
     (later : ∀ h, NativeJoint.Xof h → Calls (caller (pre.run h)) r N) :
     GoldShared.Eventually (fun support horizon =>
       ∃ s : Space c.P, s.support = support ∧ s.blocks = horizon ∧
         Privacy c s r pre caller (margin r Q (N + r*GoldFinish.perFile 256) old.length)) := by
-  let f := BatchManifest.plan r pre (BatchAdaptive.post (strategy c r caller))
-  let priced : BatchManifest.Profile r pre (BatchAdaptive.post (strategy c r caller)) :=
-    ⟨f.support,Q,f.W,N+r*GoldFinish.perFile 256,
-      ⟨f.before.1,fun h xof => ⟨early h xof,(f.before.2 h xof).2⟩⟩,by
-        intro h xof fs len short
-        have seen := f.after h xof fs len short
-        refine ⟨seen.1,fun g law => ⟨?_,(seen.2 g law).2⟩⟩
-        have cost := counted c (caller (pre.run h)) fs [] (by rw [len]; exact later h xof) g law
-        rw [len] at cost
-        exact cost⟩
-  obtain ⟨names,width,all⟩ := bounded c r pre caller old first priced
+  obtain ⟨names,width,all⟩ := bounded c r pre caller old first (priced c r pre caller early later)
   refine ⟨names,width,?_⟩
   intro support horizon sub room
   obtain ⟨s,raw,blocks,_,_,law⟩ := all sub room
@@ -602,6 +623,7 @@ theorem audited (first : ∃ v, c.ready v) {Q N : Nat}
 #print axioms honest
 #print axioms simulated
 #print axioms margin_eq
+#print axioms bounded_allocated
 #print axioms bounded
 #print axioms adaptive
 #print axioms counted

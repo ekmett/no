@@ -22,7 +22,7 @@ set_option exponentiation.threshold 520
 
 variable {P : Record.Plan} {A B : Type}
 
-private theorem block {A X D : Type} {n m : Nat} {xs : List X}
+theorem block {A X D : Type} {n m : Nat} {xs : List X}
     {read : Bytes → D} {decode : X → D}
     (perm : ((tape n).map read).Perm (xs.map decode)) (k : D → Bytes → A) :
     ((tape (n + m)).map fun b => k (read (b.take n)) (b.drop n)).Perm
@@ -56,7 +56,7 @@ variable (c : Source P) (budget L : Nat) (before : Program B)
 private def worlds (P : Record.Plan) (budget : Nat) : List SimulationDemand.World :=
   (words P).flatMap fun ls => (SimulationBackground.seeds budget).map (ls,·)
 
-private def trial (a : Action c A) :=
+def trial (a : Action c A) :=
   (words P).flatMap fun salt =>
     (tape (need P L)).map fun bs => finish a (table P salt) bs
 
@@ -101,18 +101,18 @@ private theorem live_words (P : Record.Plan) : 0 < (words P).length := by
   rw [words,Sampling.total,List.length_finRange]
   exact Nat.pow_pos (Nat.two_pow_pos _)
 
-private theorem trial_length (a : Action c A) :
+theorem trial_length (a : Action c A) :
     (trial c L a).length = (words P).length * (tape (need P L)).length := by
   simp only [trial,List.length_flatMap,List.length_map,List.map_const',List.sum_replicate_nat]
 
-private theorem live_trial (a : Action c A) : 0 < (trial c L a).length := by
+theorem live_trial (a : Action c A) : 0 < (trial c L a).length := by
   rw [trial_length,ProverBytes.size]
   exact Nat.mul_pos (live_words P) (Nat.pow_pos (by decide))
 
 -- Only a selected continuation can exhaust its two field scans.
 -- Map an actual shortage to the supplied fallback, without conditioning
 -- either side on emission or on a particular stopping time.
-private theorem action (range : L ≤ 512) (a : Action c A) :
+theorem action (range : L ≤ 512) (a : Action c A) :
     Close 1 (2*overhead L) (trial c L a) a.law := by
   cases a with
   | done result =>
@@ -132,7 +132,7 @@ private theorem action (range : L ≤ 512) (a : Action c A) :
       | some t => send (table P salt) t)
     simpa only [List.map_map,Function.comp_def,finish] using lifted
 
-private theorem mix {X I : Type} (is : List I) (f g : I → List X) {n e : Nat}
+theorem mix {X I : Type} (is : List I) (f g : I → List X) {n e : Nat}
     (live : 0 < (DependentMixture.mix is g).length)
     (pos : ∀ i, 0 < (f i).length) (len : ∀ i, (f i).length = n)
     (close : ∀ i, Close 1 e (f i) (g i)) :

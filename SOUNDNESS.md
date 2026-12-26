@@ -1614,6 +1614,25 @@ Twice the displayed bound compares two policies including ordered logs,
 optional files and verdicts. Changing the statement or concealing its
 public data is outside the claim.
 
+[SimulationBatchPrivacy.adaptive](formal/SimulationBatchPrivacy.lean)
+compares those same visible events with one byte simulator for all
+allowed policies. On a sufficiently large common finite ideal suite,
+the simulator takes an independent uniform tape. It
+[prepares all slots](formal/SimulationBatchBytes.lean) up to the
+attempt cap and draws background answers on demand. At scan allowance
+`L = 256`, the two simulator scans per slot add `2r/2^256` to the
+writer bound, giving
+
+```
+3r·2^254 / 2^512 + r·(Qpre + 2·Qpost + h + (r−1) + 5) / 2^256
+```
+
+This also bounds the chance that the simulator's verdicts disagree
+with the pattern of emitted files. A refusal paired with a false
+verdict counts as agreement. The comparison includes early stops
+and refusals without conditioning on success. The two-policy bound
+above is unchanged.
+
 For one release, [SimulationRun.observation](formal/SimulationRun.lean)
 shows that erasing the counters returns exactly the observation of
 [SimulationBytes.run](formal/SimulationBytes.lean) on the same inputs.

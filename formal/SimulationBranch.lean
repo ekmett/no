@@ -70,7 +70,7 @@ private theorem localize_subset (s : Schedule) (salts labels : Salts)
         exact List.mem_flatMap.mpr ⟨w,h,ih _ _ m⟩
 
 -- Both renderers use the same row addresses, packets and framing.
-private def disclosure (p : Prefix) (labels : Salts)
+def disclosure (p : Prefix) (labels : Salts)
     {sel : Selection} (roots : Roots) (salt : Salts)
     (pass : SimulationVector.Pass P sel)
     (o : ScalarView.Script.Observation sel Goldilocks.F GoldCubic.E) :

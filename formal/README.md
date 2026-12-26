@@ -9312,9 +9312,39 @@ traffic in `N`. With at most `M` other calls after the prelude,
 `N = M + r·23,212,055`. The same bound covers any simulated rejection
 of an emitted file. Twice the bound compares two allowed policies.
 These statements include unsuccessful attempts. They assume independent
-uniform writer tapes and ideal XOFs. The batch simulator is a probability
-model. The result excludes private inputs, changing statements, timing,
-operating-system failures and concrete hash security.
+uniform writer tapes and ideal XOFs.
+
+[SimulationBatchBytes.replay](SimulationBatchBytes.lean) runs the
+adaptive byte simulator with a supplied public suite. For effective
+plan `P`, fix the attempt cap `r`, scan allowance `L`, prelude budget
+`Q` and later budget `N` including verification. The tape uses
+
+```
+r * SimulationSlotBytes.size P L + 32 * (Q + N) bytes
+```
+
+It prepares all `r` [slots](SimulationSlotBytes.lean) before the
+prelude, even if the caller stops early. Each has its own nonce,
+optional frame and local answers. Refusal consumes one slot without
+shifting later nonce offsets. The background draws a word only on
+the first request for a key. When nonces repeat, the
+[first matching slot](SimulationBatchProduct.lean) supplies the
+answer even on a local miss. [stamp_inj](SimulationBatchRun.lean)
+separates background keys by slot. [work](SimulationBatchRun.lean)
+bounds fresh words by background requests and those requests by
+`Q + N`.
+
+[distribution_close](SimulationBatchBytes.lean) preserves the law
+of independent slot blocks and the shared background. [exact](SimulationBatchCoverage.lean)
+justifies lazy replies across the prelude, caller and verifier.
+For `L ≤ 512`, [close](SimulationBatchPrivacy.lean) charges at most
+`2r/2^L` additional event error for the two field scans per slot.
+[simulated](SimulationBatchBytes.lean) recovers a coherent replay of
+each view, including early stops and refusals. See the
+[adaptive bound](../SOUNDNESS.md#repeated-attempts-on-one-plan)
+for the comparison with real policies. This covers public observations
+on one fixed statement. It excludes caller computation, total runtime,
+peak memory, operating-system failures and concrete hash security.
 
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
