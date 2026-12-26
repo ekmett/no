@@ -16,10 +16,16 @@ open GoldProtocol (Mode)
 def Original (input : ByteArray) (source : String) :=
   GoldVerifierInput.Bounded input source ∧ source.toUTF8 = input
 
+def decode (input : ByteArray) : Option String := do
+  let text ← GoldVerifierInput.decode input
+  guard (text.toUTF8 = input)
+  return text
+
+theorem decode_iff {input text} : decode input = some text ↔ Original input text := by
+  simp [decode,guard,Option.bind_eq_some_iff,GoldVerifierInput.decode_iff,Original]
+
 def plan (input : ByteArray) (path : String := "") : Option String := do
-  let source ← GoldVerifierInput.decode input
-  guard (source.toUTF8 = input)
-  Applications.planFile path source
+  Applications.planFile path (← decode input)
 
 def prepare (hash : Suite) (fuel : Nat) (mode : Mode) (input : ByteArray)
     (path : String := "") : Except String Read :=
@@ -47,8 +53,7 @@ theorem bounded_source (t : Target source path) : Original source.toUTF8 source 
 theorem plan_iff : plan input path = some text ↔
     ∃ src, Original input src ∧ ∃ result : Target src path,
       target src path = some result ∧ text = result.text := by
-  simp [plan,guard,Applications.planFile,Applications.planText,Option.bind_eq_some_iff,
-    GoldVerifierInput.decode_iff,Original]
+  simp [plan,Applications.planFile,Applications.planText,Option.bind_eq_some_iff,decode_iff]
   grind
 
 theorem public_words (hit : plan input path = some text) :
@@ -61,7 +66,7 @@ theorem public_words (hit : plan input path = some text) :
 
 theorem plan_text (source : String) (path : String := "") :
     plan source.toUTF8 path = Applications.planText source path := by
-  unfold plan
+  unfold plan decode
   by_cases limit : source.toUTF8.size ≤ GoldWriterInput.planLimit
   · rw [GoldVerifierInput.decode_iff.mpr ⟨limit,Utf8.roundtrip source⟩]
     simp [Applications.planFile,guard]

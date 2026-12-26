@@ -1,4 +1,5 @@
 import GoldSpineSound
+import GoldSpineWriter
 
 /- A successful graph projection fixes the original assignment and the
    exact writer input before the hash suite and random tape are chosen.
@@ -28,7 +29,7 @@ structure Projection (dag full : String) (t : Target source path) (words : List 
 
 theorem projected (ok : valuesText dag source path = some full) :
     ∃ t : Target source path, ∃ words, Projection dag full t words := by
-  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  simp [valuesText,Target.record,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,built,g,graph,o,opened,read,rfl⟩ := ok
   have fit := (GoldWire.canonical t.decoded).1
   exact ⟨t,o.words,built,plan_iff.mpr ⟨source,bounded_source t,t,built,rfl⟩,
@@ -246,3 +247,100 @@ end
 #print axioms plain_rate
 #print axioms padded_rate
 end No.GoldSpine
+
+namespace No.GoldSpineWriter
+open Applications (Target target valuesText planText)
+open GoldSpine (Original Projection)
+open NativeFri (Suite)
+open GoldProtocol (Mode)
+open Encoding (Bytes)
+
+variable {path source dag text full : String} {input graph : ByteArray}
+    {hash : Suite} {mode : Mode} {tape proof : Bytes} {t : Target source path}
+
+private theorem graph_bytes {h g} (hit : EventText.readGraph h dag = some g) :
+    Original dag.toUTF8 dag := by
+  obtain ⟨_,cells,_⟩ := Option.map_eq_some_iff.mp hit
+  obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp cells
+  exact ⟨⟨by rw [String.size_toUTF8]; exact (TextRecord.framed_iff.mp rows).1,
+    Utf8.roundtrip dag⟩,rfl⟩
+
+/-- Both size bounds and exact UTF-8 round trips follow from the checked
+    projection. Preparation needs no new premise about the private input. -/
+theorem prepare_eq (ok : valuesText dag source path = some full)
+    (rendered : planText source path = some text)
+    (hash : Suite) (fuel : Nat) (mode : Mode) :
+    prepare hash fuel mode path source.toUTF8 dag.toUTF8 =
+      GoldWriterInput.prepare hash fuel mode text.toUTF8 full.toUTF8 := by
+  obtain ⟨t,_,p⟩ := GoldSpine.projected ok
+  obtain ⟨_,_,opened,_⟩ := p.original
+  rw [prepare,project_iff.mpr
+    ⟨source,dag,GoldSpine.bounded_source t,graph_bytes opened,rendered,ok⟩]
+
+/-- Every tape, even a short or refusing one, produces exactly the
+    result of preparing the canonical plan and full assignment files. -/
+theorem issue_eq (ok : valuesText dag source path = some full)
+    (rendered : planText source path = some text)
+    (hash : Suite) (mode : Mode) (tape : Bytes) :
+    issue hash mode path source.toUTF8 dag.toUTF8 tape =
+      GoldProducer.issue hash mode text.toUTF8 full.toUTF8 tape := by
+  rw [issue,prepare_eq ok rendered]
+  rfl
+
+/-- The public reader receives only source and proof. Attribution to the
+    exact checked graph is an internal guarantee of an honest issuance. -/
+theorem verified (law : NativeJoint.Xof hash)
+    (hit : issue hash mode path input graph tape = some proof) :
+    GoldSpine.read input mode hash proof path = true ∧
+    ∃ source dag, Original input source ∧ Original graph dag ∧
+      ∃ t : Target source path, ∃ full words, Projection dag full t words ∧
+        valuesText dag source path = some full ∧
+        GoldProducer.issue hash mode t.text.toUTF8 full.toUTF8 tape = some proof := by
+  cases made : project path input graph with
+  | none => simp [issue,prepare,made,Except.toOption] at hit
+  | some pair =>
+    obtain ⟨text,full⟩ := pair
+    obtain ⟨source,dag,original,raw,plan,ok⟩ := project_iff.mp made
+    obtain ⟨t,words,p⟩ := GoldSpine.projected ok
+    rw [← original.2,← raw.2,issue_eq ok plan] at hit
+    refine ⟨?_,source,dag,original,raw,t,full,words,p,ok,?_⟩
+    · rw [← original.2]
+      exact GoldSpine.issued ok plan law hit
+    · simp [planText,p.built] at plan
+      rw [plan]
+      exact hit
+
+theorem delivered_iff (ok : valuesText dag source path = some full)
+    (built : target source path = some t) (mode : Mode) (hash : Suite) (tape : Bytes) :
+    (∃ proof, issue hash mode path source.toUTF8 dag.toUTF8 tape = some proof ∧
+      GoldSpine.read source.toUTF8 mode hash proof path = true) ↔
+      GoldSpine.Delivered path source.toUTF8 t.text.toUTF8 full.toUTF8 mode hash tape := by
+  have rendered : planText source path = some t.text := by simp [planText,built]
+  simp only [issue_eq ok rendered,GoldSpine.Delivered]
+
+/-- The padded observer sees the same population, including refusals,
+    adaptive query logs and source-only verdicts, as in GoldSpine.padded_rate. -/
+theorem observations_eq {A B : Type} (ok : valuesText dag source path = some full)
+    (built : target source path = some t) (src : GoldShared.PaddedSource t.program.tape t.text)
+    (before : NativeCalls.Program B)
+    (probe : List NativeCalls.Entry × B → RawPrivacy.Observer A)
+    (space : SingleRelease.Space t.program.tape) :
+    ((GoldPaddedRate.population t.program.tape space.suites).map fun z =>
+      let h := NativeWorld.hashes z.1
+      let first := before.run h
+      let out := issue h .padded path source.toUTF8 dag.toUTF8 z.2
+      let result := (SimulationVerify.after src.val probe first out).run h
+      (first,out,result.1,result.2.1,
+        (out.map (fun b => GoldSpine.read source.toUTF8 .padded h b path)).getD false)) =
+    GoldWire.observations src.val before probe t.text.toUTF8 full.toUTF8 none space := by
+  have rendered : planText source path = some t.text := by simp [planText,built]
+  simp only [GoldWire.observations,issue_eq ok rendered,
+    GoldSpine.read_eq (GoldSpine.bounded_source t) built]
+  rfl
+
+#print axioms prepare_eq
+#print axioms issue_eq
+#print axioms verified
+#print axioms delivered_iff
+#print axioms observations_eq
+end No.GoldSpineWriter

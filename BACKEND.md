@@ -460,32 +460,34 @@ Use the tools and temporary directory above.
 
 ```sh
 p=examples/route.no
-"$lean" --spine-plan "$p" > "$d/plan"
 echo 'route = n a x y z => <finish (pack x y) z, finish (pack z y) x>' > "$d/term"
 "$check" --compile-proof "$d/term" "$p" > "$d/graph"
 "$check" --verify-proof "$d/graph" "$p"
-"$lean" --spine-values "$d/graph" "$p" > "$d/values"
 ```
 
-To prove inhabitation, give the plan and values to the prover. The
-verifier only needs the mode, the original source and the proof.
+Give the prover the source and the compiled graph. Lean derives the
+plan and assignment in memory. The verifier only needs the mode, the
+original source and the proof.
 
 ```sh
 proof/lean/build.sh
 k=proof/lean/.lake/build/bin/no-lean-projection
-"$k" --prove-gold plain "$d/plan" "$d/values" "$d/route.gold"
+"$k" --prove-gold-spine plain "$p" "$d/graph" "$d/route.gold"
 "$k" --verify-gold-spine plain "$p" "$d/route.gold"
 ```
 
 The verifier rebuilds the plan for `route` from the exact source bytes.
-Under the [Gold assumptions](SOUNDNESS.md), success establishes that
-some term meets the goal and its linear usage requirements, assuming
-the declarations of `pack` and `finish`. It does not identify the term
-or authenticate the graph. Experimental proofs can disclose witness data.
+Under the [Gold assumptions](SOUNDNESS.md#lf-inhabitation-from-the-source-alone),
+success establishes that some term meets the goal and its linear usage
+requirements, assuming the declarations of `pack` and `finish`. It does
+not identify the term or authenticate the graph. Experimental proofs
+can disclose witness data.
 
-To check a disclosed opening, continue with the same plan and values.
+For a disclosed opening, export the plan and assignment explicitly.
 
 ```sh
+"$lean" --spine-plan "$p" > "$d/plan"
+"$lean" --spine-values "$d/graph" "$p" > "$d/values"
 "$replay" --boundary "$d/plan" "$d/values" > "$d/open"
 root=$("$replay" --commit "$d/plan" "$d/open" "$d/spine.nonce")
 claim=$("$replay" --prove-fri --stats "$root" "$d/plan" "$d/open" "$d/spine.nonce" "$d/spine.proof")

@@ -1,4 +1,5 @@
 """Check LF inhabitation from a source and Gold proof alone."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,7 +15,7 @@ examples = Path(__file__).resolve().parents[1] / "examples"
 
 def run(tool, *args, reject=False):
     p = subprocess.run([tool, *args], cwd=root, env={"PATH": ""}, stdin=subprocess.DEVNULL,
-                       capture_output=True, timeout=120)
+                       capture_output=True, timeout=120, umask=0 if args[0] == "--prove-gold-spine" else -1)
     assert p.returncode == (1 if reject else 0), (args, p.stdout[:120], p.stderr[:300])
     if reject:
         assert p.stderr and not p.stdout, args
@@ -33,6 +34,82 @@ def opening(source, body):
     return values
 
 
+def issue(source, mode, *, reject=False):
+    status = run(projection, "--prove-gold-spine", mode, source, dag, proof, reject=reject)
+    assert b"$values" not in status and b"NO-LF-1" not in status, status
+
+
+def refusals(source):
+    # Only the source is literate. The graph stays raw even as graph.lno.
+    graph = dag.read_bytes()
+    assert b"var 1\n" in graph
+    limit = 256 * 1024
+    for bad in (b"\xff" + graph[1:], graph[:-1], graph.ljust(limit + 1),
+                graph.replace(b"var 1\n", b"var 0\n", 1),
+                b"\\begin{code}\n" + graph + b"\\end{code}\n"):
+        dag.write_bytes(bad)
+        issue(source, "plain", reject=True)
+        assert not proof.exists() and not proof.is_symlink()
+    dag.write_bytes(graph)
+
+    other = root / "other.lno"
+    original = source.read_bytes()
+    # A checked declaration after the goal is valid LF but outside the
+    # supported projection. The same graph still passes ordinary replay.
+    other.write_bytes(original + b">%check 0 : nat\n")
+    run(check, "--verify-proof", dag, other)
+    run(lean, "--spine-plan", other, reject=True)
+    issue(other, "plain", reject=True)
+    assert not proof.exists()
+    for bad in (b"\xff" + original[1:], original.ljust(limit + 1), original.replace(b"\n\n", b"\n")):
+        other.write_bytes(bad)
+        issue(other, "padded", reject=True)
+        assert not proof.exists() and not proof.is_symlink()
+    # Conversely, the LF goal below has a plan. Its eta-short witness
+    # typechecks, but the selected spine needs the second lambda.
+    other.write_text(">a : type\n>%synth use : 1 f : a -o a, 1 x : a. a\n")
+    term.write_text("use = f => f\n")
+    dag.write_bytes(run(check, "--compile-proof", term, other))
+    term.unlink()
+    run(check, "--verify-proof", dag, other)
+    run(lean, "--spine-plan", other)
+    run(lean, "--spine-values", dag, other, reject=True)
+    issue(other, "plain", reject=True)
+    assert not proof.exists()
+    dag.write_bytes(graph)
+    other.unlink()
+
+    proof.write_bytes(b"occupied")
+    issue(source, "padded", reject=True)
+    assert proof.read_bytes() == b"occupied"
+    proof.unlink()
+    if os.name == "posix":
+        proof.symlink_to("absent")
+        issue(source, "plain", reject=True)
+        assert proof.is_symlink() and not proof.exists()
+        proof.unlink()
+
+
+def refuse(mode, name, data):
+    changed = root / name
+    changed.write_bytes(data)
+    run(lean, "--spine-plan", changed)  # Still a supported LF obligation.
+    run(projection, "--verify-gold-spine", mode, changed, proof, reject=True)
+    changed.unlink()
+
+
+def verify(source, mode):
+    run(gold, "verify", mode, plan, proof)
+    plan.unlink()
+    assert list(root.iterdir()) == [proof]
+    status = run(projection, "--verify-gold-spine", mode, source, proof)
+    assert b"inhabitation" in status, status
+    assert b"$values" not in status and b"NO-LF-1" not in status, status
+    if source.suffix == ".lno":
+        # The writer must bind the original prose even on equal-length edits.
+        refuse(mode, "edit.lno", source.read_bytes().replace(b"Two", b"Any"))
+
+
 def exercise(source, mode, left, right, old, new):
     plan.write_bytes(run(lean, "--spine-plan", source))
 
@@ -43,39 +120,43 @@ def exercise(source, mode, left, right, old, new):
     assert first != second
     record.write_bytes(first)
     run(lean, "--link-spine", source, plan, record, dag, reject=True)
-    dag.unlink()
     run(lean, "--link-spine", source, plan, record)
-
-    # Pay for just one proof. Discard every private file and even the
-    # public plan before asking Lean to reconstruct it from the source.
-    run(gold, "prove", mode, plan, record, proof)
     record.unlink()
-    run(gold, "verify", mode, plan, proof)
+    public = plan.read_bytes()
     plan.unlink()
-    assert list(root.iterdir()) == [proof]
-    status = run(projection, "--verify-gold-spine", mode, source, proof)
-    assert b"inhabitation" in status, status
-    assert b"$values" not in status and b"NO-LF-1" not in status, status
+
+    # Lean issues from the second graph, with no plan or values file.
+    if source.suffix == ".lno":
+        refusals(source)
+    assert list(root.iterdir()) == [dag]
+    issue(source, "plain")
+    assert set(root.iterdir()) == {dag, proof}
+    if os.name == "posix":
+        assert proof.stat().st_mode & 0o777 == 0o600
+    dag.unlink()
+    plan.write_bytes(public)
+    verify(source, "plain")
+
+    # Keep a direct Rust writer check for the padded profile, using
+    # the first inhabitant of the same literate obligation.
+    if mode == "padded":
+        proof.unlink()
+        plan.write_bytes(public)
+        record.write_bytes(first)
+        run(gold, "prove", mode, plan, record, proof)
+        record.unlink()
+        verify(source, mode)
     other = "plain" if mode == "padded" else "padded"
     run(projection, "--verify-gold-spine", other, source, proof, reject=True)
 
-    def refuse(name, data):
-        changed = root / name
-        changed.write_bytes(data)
-        run(lean, "--spine-plan", changed)  # Still a supported LF obligation.
-        run(projection, "--verify-gold-spine", mode, changed, proof, reject=True)
-        changed.unlink()
-
     original = source.read_bytes()
     assert original.rstrip().endswith(old)
-    refuse("changed" + source.suffix, original.rstrip().removesuffix(old) + new + b"\n")
+    refuse(mode, "changed" + source.suffix, original.rstrip().removesuffix(old) + new + b"\n")
     if source.suffix == ".lno":
-        # The original spelling is public, including prose. Neither an
-        # equal-length edit nor the exact unlit text may reuse this proof.
-        refuse("edit.lno", original.replace(b"Two", b"Any"))
+        # Even the exact unlit text cannot reuse the literate proof.
         masked = b"\n".join(b" " + row[1:] if row.startswith(b">") else b" " * len(row)
                             for row in original.split(b"\n"))
-        refuse("masked.no", masked)
+        refuse(mode, "masked.no", masked)
         bad = root / "bad.lno"
         for data in (original.replace(b"\n\n", b"\n"), b"\xff" + original[1:]):
             bad.write_bytes(data)

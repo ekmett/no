@@ -389,13 +389,16 @@ def planText (source : String) (path : String := "") : Option String := do
   let t ← target source path
   return t.text
 
-def valuesText (dag source : String) (path : String := "") : Option String := do
-  let t ← target source path
+-- Share the checked graph projection with clients which also need the plan.
+def Target.record {source path : String} (t : Target source path) (dag : String) : Option String := do
   let g ← EventText.readGraph t.header dag
   let result ← t.program.openGraph g
   let record := Compare.words result.words ++ "\n"
   guard (Boundary.record t.program.tape record = some result.words)
   return record
+
+def valuesText (dag source : String) (path : String := "") : Option String := do
+  (← target source path).record dag
 
 def linkText (source tape record : String) (dag : Option String := none)
     (path : String := "") : Bool :=
@@ -450,7 +453,7 @@ theorem graph_record {source dag full} (ok : valuesText dag source path = some f
       Boundary.record t.program.tape full = some words ∧
       ∀ record, linkText source t.text record (some dag) path = true ↔
         Boundary.record t.program.tape record = some words := by
-  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  simp [valuesText,Target.record,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,built,g,graph,o,projected,read,rfl⟩ := ok
   refine ⟨t,o.words,built,read,fun record => ?_⟩
   rw [graph_iff]
@@ -465,7 +468,7 @@ theorem readback {source dag record} (ok : valuesText dag source path = some rec
       prepare t.program.tape words = some xs ∧
       t.program.Reads g (values xs) ∧ t.program.Valid (values xs) ∧
       linkText source t.text record none path = true := by
-  simp [valuesText,guard,Option.bind_eq_some_iff] at ok
+  simp [valuesText,Target.record,guard,Option.bind_eq_some_iff] at ok
   obtain ⟨t,ht,g,graph,result,_,read,rfl⟩ := ok
   exact ⟨t,g,result.words,result.xs,ht,graph,read,result.ready,result.origin,
     t.program.sound result.ready result.checked,by simp [linkText,ht,read,result.checked,guard]⟩
