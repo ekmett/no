@@ -99,17 +99,17 @@ variable {m : GoldProtocol.Mode} {P : Record.Plan} {source : String} {fuel : Nat
 
 theorem selection (valid : Xof hash)
     (parsed : TextRecord.decodePlan source = some P)
-    (read : GoldLink.Decoded hash fuel m source proof v) :
+    (read : GoldLink.General hash fuel m source proof v) :
     NativeProjection.select hash (GoldOrigin.frame m v).integer.val = some v.run.late.sel := by
   have len : v.run.pin.length = 32 := by
-    rw [(GoldLink.properties parsed read).1]
+    rw [(GoldLink.facts parsed read).1]
     exact valid.size .blake _ _
-  have selected := (GoldProtocol.pinned (GoldReplay.routed parsed read)).1
+  have selected := (GoldProtocol.pinned (GoldReplay.routedGeneral parsed read)).1
   simpa only [GoldOrigin.frame,NativeMerkle.pin,dif_pos len] using selected
 
 theorem first (valid : Correct m P ω (obs.run (hashes ω)).1)
     (parsed : TextRecord.decodePlan source = some P)
-    (read : GoldLink.Decoded (hashes ω) fuel m source proof v)
+    (read : GoldLink.General (hashes ω) fuel m source proof v)
     (seen : Wrappers m P source ω v (obs.run (hashes ω)).1)
     {id : GoldTyped.Request m P} (hit : id ∈ GoldZero.requests parsed read)
     {before after : List Entry} {e : Entry}

@@ -294,7 +294,7 @@ theorem logged {es : List Entry} (seen : Wrappers m P source ω v es) :
 
 def Correct (m : Mode) (P : Record.Plan) (ω : Tape) (es : List Entry) :=
   ∀ (source : String) fuel proof v, ∀ parsed : TextRecord.decodePlan source = some P,
-    ∀ read : GoldLink.Decoded (hashes ω) fuel m source proof v,
+    ∀ read : GoldLink.General (hashes ω) fuel m source proof v,
     Wrappers m P source ω v es →
     ∀ id ∈ GoldZero.requests parsed read, ∀ (before : List Entry) (e : Entry) after,
       es = before ++ e::after → ¬Asked before (key e.query) → e.query.engine = .blake →

@@ -99,7 +99,7 @@ def early : History → NativeCalls.Program Unit
   | .digest msg _ :: es => .ask ⟨.blake,msg,32⟩ fun _ => early es
 
 theorem early_eq (v : View) {m fuel source proof}
-    (read : GoldLink.Decoded hash fuel m source proof v) (proper : Proper hash) :
+    (read : GoldLink.General hash fuel m source proof v) (proper : Proper hash) :
     ((early (GoldTableHistory.calls v.packet)).run hash).1 =
       (GoldTableHistory.calls v.packet).filterMap convert := by
   have issued := GoldTableHistory.emitted read.2.2.2.2
@@ -131,7 +131,7 @@ theorem digest_calls (proper : Proper hash) (m : Mode) (v : View) :
     fun ds => declarations ds id,List.nil_append]
 
 theorem audit_eq (proper : Proper hash) {m fuel source proof v}
-    (read : GoldLink.Decoded hash fuel m source proof v) :
+    (read : GoldLink.General hash fuel m source proof v) :
     ((audit m v).run hash).1 = (GoldRelease.traffic proper m v).filterMap convert := by
   rw [audit,NativeCalls.Program.run_bind,NativeBatchCalls.simulation proper]
   dsimp only

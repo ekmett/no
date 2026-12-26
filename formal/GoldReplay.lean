@@ -49,14 +49,19 @@ def Routed (hash : NativeFri.Suite) (fuel : Nat) (m : Mode) (P : Record.Plan)
   GoldProtocol.route hash fuel m P (raw hash source) (compiled hash P) v.run.pin v.frame.nonce
     v.frame.late = some v.run.reply
 
-theorem routed (parsed : TextRecord.decodePlan source = some P)
-    (read : GoldLink.Decoded hash fuel m source proof v) :
+theorem routedGeneral (parsed : TextRecord.decodePlan source = some P)
+    (read : GoldLink.General hash fuel m source proof v) :
     Routed hash fuel m P source v := by
   obtain ⟨frame,check,_⟩ := read
-  obtain ⟨plan,_,_,_,_,_,f,found,_,_,call,_⟩ := GoldProtocol.linked check
+  obtain ⟨plan,_,_,_,_,f,found,_,_,call,_⟩ := GoldProtocol.linkedMember check
   obtain rfl := Option.some.inj (found.symm.trans frame)
   obtain rfl := Option.some.inj (parsed.symm.trans plan)
   exact call
+
+theorem routed (parsed : TextRecord.decodePlan source = some P)
+    (read : GoldLink.Decoded hash fuel m source proof v) :
+    Routed hash fuel m P source v :=
+  routedGeneral parsed read.general
 
 theorem plainRoom (P : Record.Plan) :
     GoldRequest.active P + 0 ≤ NativeProjection.size (GoldRequest.active P + 0) :=

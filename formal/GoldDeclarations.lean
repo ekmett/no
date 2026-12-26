@@ -24,9 +24,9 @@ private theorem Block.append (h : Block root b) (s : Bytes) : Block root (b ++ s
 private theorem at_end (s : Bytes) (r : Pin) : Block r (s ++ r.val) :=
   ⟨s,[],(List.append_nil _).symm⟩
 
-private theorem first_eq (read : Decoded hash fuel m source proof v) :
+private theorem first_eq (read : General hash fuel m source proof v) :
     v.keys.first = pin v.frame.early := by
-  obtain ⟨_,_,_,_,_,_,f,found,_,_,_,_,h,_⟩ := GoldProtocol.linked read.2.1
+  obtain ⟨_,_,_,_,_,f,found,_,_,_,_,h,_⟩ := GoldProtocol.linkedMember read.2.1
   obtain rfl := Option.some.inj (found.symm.trans read.1)
   rw [(root_eq read.2.2.1).1, h]
 
@@ -78,7 +78,7 @@ private theorem late_chain {M : PrimeField.Modulus}
     · exact .inr rest
 
 private theorem late_shape (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     let r := v.run.late
     r.transcript.betas.length = r.transcript.roots.length ∧
     (∀ d ∈ r.transcript.roots, d.length = 32) ∧
@@ -86,7 +86,7 @@ private theorem late_shape (parsed : TextRecord.decodePlan source = some P)
       GoldTyped.late hash fuel P source v m =
         GoldLateRegistry.requests (params m P) fuel v.run.pin r
           (GoldLateRegistry.frame v.frame.late r extra) messages ws := by
-  have call := GoldReplay.routed parsed read
+  have call := GoldReplay.routedGeneral parsed read
   cases m with
   | plain =>
     have verified := (GoldProtocol.plain call).1
@@ -108,7 +108,7 @@ private theorem late_shape (parsed : TextRecord.decodePlan source = some P)
     simp only [GoldTyped.late,GoldLateRegistry.padded,bind,draw,hit]
     exact ⟨_,_,_,rfl⟩
 
-private theorem early_path (read : Decoded hash fuel m source proof v)
+private theorem early_path (read : General hash fuel m source proof v)
     (hit : root ∈ v.packet.fri.commitments.map Prod.fst) :
     ∃ d ∈ GoldEarlyRegistry.requests (params m P) hash v.keys v.packet v.run.late.context m.r v.spec,
       root ∈ windows (GoldEarlyRole.message d) := by
@@ -118,7 +118,7 @@ private theorem early_path (read : Decoded hash fuel m source proof v)
   exact ((early_chain _ _ (.inr hit)).append _).window
 
 private theorem late_path (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) {d : Bytes}
+    (read : General hash fuel m source proof v) {d : Bytes}
     (hit : d ∈ v.run.late.transcript.roots) :
     ∃ a ∈ GoldTyped.late hash fuel P source v m, pin d ∈ windows a.msg := by
   obtain ⟨aligned,width,_,_,_,eq⟩ := late_shape parsed read
@@ -130,7 +130,7 @@ private theorem late_path (parsed : TextRecord.decodePlan source = some P)
     simpa [NativeMerkle.pin,width d hit] using hit
   exact ((late_chain _ _ (.inr inside)).append _).window
 
-private theorem parts (read : Decoded hash fuel m source proof v)
+private theorem parts (read : General hash fuel m source proof v)
     (proper : NativeMerkle.Proper hash)
     (hit : Event.declare root ∈ GoldRelease.traffic proper m v) :
     Event.declare root ∈ GoldLate.declarations v.frame.late v.run.late ∨
@@ -154,7 +154,7 @@ private theorem parts (read : Decoded hash fuel m source proof v)
     cases bad
 
 theorem declarations (ω : Tape) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded (hashes ω) fuel m source proof v) {es : List NativeCalls.Entry}
+    (read : General (hashes ω) fuel m source proof v) {es : List NativeCalls.Entry}
     (wrappers : GoldRaw.Wrappers m P source ω v es)
     (issued : ∀ id ∈ GoldZero.requests parsed read, ∃ k ∈ GoldTyped.inputs id, Asked es k)
     (hit : Event.declare root ∈ GoldRelease.traffic (NativeJoint.proper xof ω) m v) :
@@ -237,7 +237,7 @@ private theorem fold_root {p : LinkedRetry.Parameters} {s : NativeProjection.Sel
 
 open GoldLateRegistry in
 private theorem late_root (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) {d : Descriptor (params m P)}
+    (read : General hash fuel m source proof v) {d : Descriptor (params m P)}
     (mem : d ∈ GoldTyped.late hash fuel P source v m) (key : root ∈ roots d) :
     root ∈ [pin v.frame.late.trace,pin v.frame.late.mask] ∨ root ∈ windows d.msg := by
   obtain ⟨_,width,extra,msgs,ws,eq⟩ := late_shape parsed read
@@ -262,7 +262,7 @@ private theorem late_root (parsed : TextRecord.decodePlan source = some P)
 
 open GoldEarlyRegistry GoldEarlyRole in
 private theorem early_root {hist : History}
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (logged : Published hist hash v.run.late.context v.keys)
     {d : Descriptor (params m P)}
     (mem : d ∈ requests (params m P) hash v.keys v.packet v.run.late.context m.r v.spec)
@@ -301,7 +301,7 @@ private theorem early_root {hist : History}
     · exact .inr ⟨root,((early_chain _ _ (.inr layers)).append _).window,.root⟩
 
 theorem declared_before {hist : History} {id : GoldTyped.Request m P}
-    (parsed : TextRecord.decodePlan source = some P) (read : Decoded hash fuel m source proof v)
+    (parsed : TextRecord.decodePlan source = some P) (read : General hash fuel m source proof v)
     (proper : NativeMerkle.Proper hash) (logged : GoldPriorBytes.Logged proper m P source v hist)
     (req : id ∈ GoldZero.requests parsed read) (hit : (.blake,b) ∈ GoldTyped.inputs id)
     (r : Pin) (mem : r ∈ GoldTyped.roots id) :

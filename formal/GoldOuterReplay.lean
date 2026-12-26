@@ -51,7 +51,7 @@ private theorem bytes {x : Bytes} (ok : x.length = 32) : (pin x).val = x := by
   simp [pin,ok]
 
 theorem selected (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     (selector proper m P source v.frame).bytes = preimageFor hash m P source v.frame ∧
     digest proper (selector proper m P source v.frame).bytes = pin v.run.pin := by
   obtain ⟨_,_,_,nonce,early,_⟩ := canonical read.1
@@ -59,7 +59,7 @@ theorem selected (proper : Proper hash) (parsed : TextRecord.decodePlan source =
     cases m <;>
       simp only [selector,Role.bytes,Role.kind,Kind.prefix,Role.body,cat,endWith,bytes nonce,
         bytes early,metadata,preimageFor,preimage,List.append_assoc] <;> rfl
-  have h := (properties parsed read).1
+  have h := (facts parsed read).1
   refine ⟨same,?_⟩
   rw [same,h]
   exact Subtype.ext (bytes (proper _)).symm
@@ -86,9 +86,9 @@ private def binding (hash : NativeFri.Suite) (m : Mode) (P : Record.Plan) (src :
     (total P m) v.frame.late
 
 private theorem bound (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     binding hash m P source v = some (base hash m P source v) := by
-  have call := routed parsed read
+  have call := routedGeneral parsed read
   cases m with
   | plain => exact (GoldLate.header (plain call).1).2.1
   | padded =>
@@ -97,14 +97,14 @@ private theorem bound (parsed : TextRecord.decodePlan source = some P)
     exact ok
 
 private theorem sizes (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     v.run.pin.length = 32 ∧ v.frame.late.trace.length = 32 ∧
     v.frame.late.mask.length = 32 ∧ v.frame.late.initial.length = 32 := by
   obtain ⟨_,_,_,_,_,ht,hm,hi,_⟩ := canonical read.1
-  exact ⟨by rw [(properties parsed read).1]; exact proper _,ht,hm,hi⟩
+  exact ⟨by rw [(facts parsed read).1]; exact proper _,ht,hm,hi⟩
 
 theorem paired (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     (digest proper (pair proper m P source v).bytes).val = base hash m P source v := by
   obtain ⟨ni,nt,nm,_⟩ := sizes proper parsed read
   have h := bound parsed read
@@ -127,14 +127,14 @@ def packet (v : View) : Role :=
     (pin v.frame.late.initial) v.frame.late.proof
 
 theorem plain_context (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel .plain source proof v) :
+    (read : General hash fuel .plain source proof v) :
     (digest proper (packet v).bytes).val = v.run.late.context := by
   obtain ⟨ni,nt,nm,na⟩ := sizes proper parsed read
   let p := v.frame.late
   let msg := Kind.packet.prefix ++ v.run.pin ++ p.trace ++ p.mask ++ p.initial ++
     little 8 p.proof.length ++ p.proof
   have call : checked hash msg = some v.run.late.context :=
-    (GoldLate.sources (GoldProtocol.plain (routed parsed read)).1).2.1
+    (GoldLate.sources (GoldProtocol.plain (routedGeneral parsed read)).1).2.1
   rw [got proper,Option.some.injEq] at call
   rw [← call]
   simp only [packet,Role.bytes,Role.kind,Role.body,cat,bytes ni,bytes nt,bytes nm,
@@ -198,10 +198,10 @@ private theorem layer_count {p : PrimeField.Modulus} (t : NativeFri.Transcript p
   simp
 
 theorem rotated_columns (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel .padded source proof v) :
+    (read : General hash fuel .padded source proof v) :
     (digest proper (columns hash P source v).bytes).val = v.run.late.transcript.header.table ∧
     (draw v).Valid := by
-  obtain ⟨_,_,_,table,bind,ok⟩ := GoldRotatedLate.sources (GoldReplay.padded (routed parsed read))
+  obtain ⟨_,_,_,table,bind,ok⟩ := GoldRotatedLate.sources (GoldReplay.padded (routedGeneral parsed read))
   have same := Option.some.inj (bind.symm.trans (bound parsed read))
   subst table
   obtain ⟨head,_⟩ := GoldRotatedLate.derived ok
@@ -229,7 +229,7 @@ private theorem fold {p : PrimeField.Modulus} (xs : List (Bytes × PrimeField.Re
   | cons x xs ih => rw [List.foldl_cons,ih,List.flatMap_cons]; simp only [List.append_assoc]
 
 theorem draw_bytes (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel .padded source proof v) :
+    (read : General hash fuel .padded source proof v) :
     (draw v).bytes =
       GoldRotatedLate.drawMessage v.run.pin v.run.late.transcript ++ tag "No/gold/late-draw/v3" := by
   have len : v.run.late.transcript.header.table.length = 32 := by
@@ -245,15 +245,15 @@ theorem draw_bytes (proper : Proper hash) (parsed : TextRecord.decodePlan source
   rfl
 
 theorem padded_context (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel .padded source proof v) :
+    (read : General hash fuel .padded source proof v) :
     (digest proper (context P v (digest proper (draw v).bytes)).bytes).val =
       v.run.late.context := by
   obtain ⟨ni,nt,nm,na⟩ := sizes proper parsed read
-  have call := routed parsed read
+  have call := routedGeneral parsed read
   have checkedLate := GoldReplay.padded call
   obtain ⟨values,_,has⟩ := GoldProtocol.padded call
   have request := read.2.2.2.1
-  have plan := Option.some.inj ((GoldProtocol.linked read.2.1).1.symm.trans parsed)
+  have plan := Option.some.inj ((GoldProtocol.linkedMember read.2.1).1.symm.trans parsed)
   unfold GoldVerifier.request at request
   rw [show v.run.values = _ from has,plan] at request
   have ctx := (GoldRotatedLate.pinned checkedLate).2
@@ -279,7 +279,7 @@ def last (proper : Proper hash) (m : Mode) (P : Record.Plan) (v : View) : Role :
   | .padded => context P v (digest proper (draw v).bytes)
 
 theorem late_context (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     (digest proper (last proper m P v).bytes).val = v.run.late.context := by
   cases m
   · exact plain_context proper parsed read
@@ -301,7 +301,7 @@ theorem count (proper : Proper hash) (m : Mode) (P : Record.Plan) (src : String)
   cases m <;> rfl
 
 theorem valid (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     ∀ r ∈ calls proper m P source v, r.Valid := by
   cases m with
   | plain =>
@@ -312,7 +312,7 @@ theorem valid (proper : Proper hash) (parsed : TextRecord.decodePlan source = so
     exact h
 
 theorem issued (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     {msg : Bytes} {key : Pin} (hit : Event.digest msg key ∈ events proper m P source v) :
     GoldRoleSeparation.Issued .outer msg ∧ digest proper msg = key ∧
     ∃ r ∈ calls proper m P source v, GoldOuterRole.read msg = some r := by

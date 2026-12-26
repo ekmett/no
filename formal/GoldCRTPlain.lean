@@ -35,6 +35,15 @@ structure Member (hash : NativeFri.Suite) (fuel : Nat) (P : Record.Plan)
   opening : GoldMix.readChecked hash.b3 0 v.spec v.run.late.context
     v.keys v.run.opening = some v.packet
 
+theorem Member.general (ok : Member hash fuel P source proof v) :
+    GoldLink.General hash fuel .plain source proof v := by
+  refine ⟨ok.frame,?_,ok.keys,ok.request,ok.opening⟩
+  refine Option.bind_eq_some_iff.mpr ⟨P,ok.parsed,?_⟩
+  refine Option.bind_eq_some_iff.mpr ⟨v.frame,ok.frame,?_⟩
+  refine Option.bind_eq_some_iff.mpr ⟨(),by simp [guard,ok.supported],?_⟩
+  refine Option.bind_eq_some_iff.mpr ⟨(),by simp [guard,ok.small],?_⟩
+  exact Option.bind_eq_some_iff.mpr ⟨v.run.reply,ok.late,congrArg some ok.assembled.symm⟩
+
 -- The individual verifier still enforces cap zero.
 theorem legacy (parsed : TextRecord.decodePlan source = some P) :
     GoldVerifier.verify hash fuel .plain source proof = true ↔

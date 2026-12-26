@@ -97,6 +97,18 @@ def Decoded (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
   GoldVerifier.request m v.run = some v.spec ∧
   GoldMix.readChecked hash.b3 m.r v.spec v.run.late.context v.keys v.run.opening = some v.packet
 
+def General (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
+    (source : String) (proof : Bytes) (v : View) :=
+  GoldProtocol.parse m (NativeProjection.digest hash source) proof = some v.frame ∧
+  GoldProtocol.readMember hash fuel m source proof = some v.run ∧
+  GoldVerifier.roots v.run = some v.keys ∧
+  GoldVerifier.request m v.run = some v.spec ∧
+  GoldMix.readChecked hash.b3 m.r v.spec v.run.late.context v.keys v.run.opening = some v.packet
+
+theorem Decoded.general (read : Decoded hash fuel m source proof v) :
+    General hash fuel m source proof v :=
+  ⟨read.1,(GoldProtocol.read_member read.2.1).1,read.2.2⟩
+
 theorem decoded (passed : GoldVerifier.verify hash fuel m source proof = true) :
     ∃ v, Decoded hash fuel m source proof v := by
   obtain ⟨run,keys,st,pkt,h,k,r,_,early⟩ := GoldVerifier.verify_iff.mp passed
@@ -157,13 +169,13 @@ def preimageFor (hash : NativeFri.Suite) (m : Mode) (P : Record.Plan) (source : 
   preimage m P (NativeProjection.digest hash source)
     (NativeProjection.digest hash (Compare.render (GoldRequest.ring P))) frame.nonce frame.early
 
-theorem properties (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+theorem facts (parsed : TextRecord.decodePlan source = some P)
+    (read : General hash fuel m source proof v) :
     v.run.pin = hash.b3 (preimageFor hash m P source v.frame) 32 ∧
     GoldSample.bytes P (stored m) ≤ 2^20 ∧ width m P < 2^30 ∧ Fit m P ∧
-    GoldTrial.cap P = 0 ∧ 0 < outsideSize (params m P).late (params m P).exclusions := by
+    0 < outsideSize (params m P).late (params m P).exclusions := by
   obtain ⟨found,checked,_⟩ := read
-  obtain ⟨plan,_,cap,limit,_,_,f,hit,_,pin,lateOk,_⟩ := linked checked
+  obtain ⟨plan,_,limit,_,_,f,hit,_,pin,lateOk,_⟩ := linkedMember checked
   obtain rfl : P = v.run.plan := Option.some.inj (parsed.symm.trans plan)
   have same := Option.some.inj (hit.symm.trans found)
   subst f
@@ -171,7 +183,7 @@ theorem properties (parsed : TextRecord.decodePlan source = some P)
   have room : width m v.run.plan < 2^30 := by
     simp only [width,GoldSample.Mode.width,EarlyMasked.width]
     omega
-  refine ⟨pin,by omega,room,(EarlyGeometry.fits _).mpr room,eq_of_beq cap,?_⟩
+  refine ⟨pin,by omega,room,(EarlyGeometry.fits _).mpr room,?_⟩
   cases m with
   | plain =>
     have verified := (GoldProtocol.plain lateOk).1
@@ -189,6 +201,18 @@ theorem properties (parsed : TextRecord.decodePlan source = some P)
     rw [GoldRotation.row_count]
     unfold outsideSize GoldRotation.used
     omega
+
+theorem properties (parsed : TextRecord.decodePlan source = some P)
+    (read : Decoded hash fuel m source proof v) :
+    v.run.pin = hash.b3 (preimageFor hash m P source v.frame) 32 ∧
+    GoldSample.bytes P (stored m) ≤ 2^20 ∧ width m P < 2^30 ∧ Fit m P ∧
+    GoldTrial.cap P = 0 ∧ 0 < outsideSize (params m P).late (params m P).exclusions := by
+  obtain ⟨pin,limit,room,fit,space⟩ := facts parsed read.general
+  have mem := GoldProtocol.read_member read.2.1
+  have same := Option.some.inj (parsed.symm.trans (linkedMember mem.1).1)
+  refine ⟨pin,limit,room,fit,?_,space⟩
+  rw [same]
+  exact eq_of_beq mem.2
 
 def Accepted (P : Record.Plan) (first : GoldSample.First E) : (m : Mode) → Log m P → Prop
   | .plain, h => GoldRetry.Accepted enc (mode .plain) P 0 GoldRate.N h first

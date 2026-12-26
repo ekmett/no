@@ -24,7 +24,7 @@ structure Visit (prog : Program A) (parsed : TextRecord.decodePlan source = some
     (fuel i : Nat) (ω : Tape) (id : Request m P) (k : Key) (pre : List Entry) where
   file : Bytes
   view : View
-  read : Decoded (hashes ω) fuel m source file view
+  read : General (hashes ω) fuel m source file view
   logged : GoldPriorBytes.Logged (NativeJoint.proper xof ω) m P source view (full prog ω)
   wanted : id ∈ GoldZero.requests parsed read
   member : k ∈ inputs id
@@ -119,9 +119,9 @@ theorem position (prog : Program A) (parsed : TextRecord.decodePlan source = som
     subst g
     rw [all] at apart unused
     have valid := GoldRawRole.valid (NativeJoint.proper xof w) parsed one.read one.wanted
-    have bounds := (properties parsed one.read).2.2.2.2
+    have bounds := (facts parsed one.read).2.2.2.2
     apply Nat.le_trans _ (single (reserved b (GoldRawWindows.history w pre)) fit room blind
-      (available covers one) unused valid bounds.1 bounds.2)
+      (available covers one) unused valid (after_selection parsed one.read one.wanted) bounds)
     apply Nat.mul_le_mul_left
     apply Distance.mono
     rintro u um ⟨d',k',pre',⟨two⟩,bad⟩
@@ -173,7 +173,7 @@ private theorem earliest {es : List Entry} (hit : ∃ k ∈ group, GoldRaw.Asked
 theorem clean {Q : Nat} {proof : Bytes} {v : View}
     (budget : NativeIdeal.Budget prog Q) (safe : MerklePrefix.Safe (full prog ω))
     (none : ¬ SomeRisk prog parsed fuel m Q ω)
-    (read : Decoded (hashes ω) fuel m source proof v)
+    (read : General (hashes ω) fuel m source proof v)
     (seen : GoldRaw.Wrappers m P source ω v (prog.run (hashes ω)).1)
     (request : id ∈ GoldZero.requests parsed read)
     (hit : ∃ k ∈ inputs id, GoldRaw.Asked (prog.run (hashes ω)).1 k) :

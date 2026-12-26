@@ -23,13 +23,13 @@ def family (k : Key) : Support :=
   | .shake => [k]
 
 theorem valid (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read) :
+    (read : General hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read) :
     GoldTyped.Valid fuel id := by
   rw [GoldZero.requests,List.mem_append,List.mem_cons] at actual
   rcases actual with (rfl | late) | early
   · exact GoldOutsideRegistry.valid proper parsed read
   · obtain ⟨d,hit,rfl⟩ := List.mem_map.mp late
-    have route := GoldReplay.routed parsed read
+    have route := GoldReplay.routedGeneral parsed read
     cases m with
     | plain =>
       exact (GoldLateRegistry.plain_ready (p:=params .plain P)
@@ -53,7 +53,7 @@ private theorem not_outside {p : PrimeField.Modulus} {pin b : Bytes}
     contradiction
 
 private theorem family_eq (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read)
+    (read : General hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read)
     (hit : k ∈ inputs id) : k.1 = .blake ∧ family k = inputs id := by
   rw [GoldZero.requests,List.mem_append,List.mem_cons] at actual
   rcases actual with (rfl | late) | early
@@ -63,7 +63,7 @@ private theorem family_eq (proper : Proper hash) (parsed : TextRecord.decodePlan
     exact ⟨rfl,by simp [family,name,inputs]⟩
   · obtain ⟨d,mem,rfl⟩ := List.mem_map.mp late
     obtain rfl : k = (.blake,d.msg) := List.mem_singleton.mp hit
-    have route := GoldReplay.routed parsed read
+    have route := GoldReplay.routedGeneral parsed read
     have lone : GoldOutsideRecovery.group d.msg = none := by
       cases m with
       | plain => exact not_outside (GoldLateRoles.plain (GoldProtocol.plain route).1 d mem)
@@ -85,12 +85,12 @@ private theorem family_eq (proper : Proper hash) (parsed : TextRecord.decodePlan
     exact ⟨rfl,by simp [family,lone]⟩
 
 theorem same (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read)
+    (read : General hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read)
     (hit : k ∈ inputs id) : family k = inputs id :=
   (family_eq proper parsed read actual hit).2
 
 theorem blake (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read)
+    (read : General hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read)
     (hit : k ∈ inputs id) : k.1 = .blake :=
   (family_eq proper parsed read actual hit).1
 
@@ -113,7 +113,7 @@ private theorem listed {msg : Bytes} {n : Nat} {support : Support}
 
 theorem support {support : Support} {q : NativeCalls.Request}
     (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read)
+    (read : General hash fuel m source proof v) (actual : id ∈ GoldZero.requests parsed read)
     (available : NativeLift.Listed support q) (hit : key q ∈ inputs id) :
     inputs id ⊆ support := by
   obtain ⟨engine,eq⟩ := family_eq proper parsed read actual hit

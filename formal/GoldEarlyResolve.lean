@@ -99,7 +99,7 @@ def Same (b : Bytes) (hash alt : NativeFri.Suite) :=
   ∀ msg, msg ≠ b → ∀ n, hash.b3 msg n = alt.b3 msg n
 
 private theorem plain_pair (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel .plain source proof v)
+    (read : General hash fuel .plain source proof v)
     (early : GoldRoleSeparation.Issued .early b) (same : Same b hash alt) :
     plainPair P (frame .plain v) (GoldOuterReplay.publicSource proper source)
       (GoldOuterReplay.publicPlan proper P) alt = v.run.late.transcript.header.table := by
@@ -137,17 +137,17 @@ private theorem outside_agrees (sel : Selection) {root : Bytes} {head : NativeFr
       show GoldRoleSeparation.tag "No/trace/open/v1" ≠ GoldRoleSeparation.tag "No/gold/rotated-columns/v3" by decide]
 
 private theorem plain_spec (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel .plain source proof v)
+    (read : General hash fuel .plain source proof v)
     (selector : load pre (pin v.run.pin) = some (GoldOuterReplay.selector proper .plain P source v.frame))
     (early : GoldRoleSeparation.Issued .early b) (same : Same b hash alt) :
     plain P fuel (frame .plain v) v.run.late.sel pre v.frame.late.proof alt = some v.spec := by
-  obtain ⟨late,none⟩ := GoldProtocol.plain (GoldReplay.routed parsed read)
+  obtain ⟨late,none⟩ := GoldProtocol.plain (GoldReplay.routedGeneral parsed read)
   obtain ⟨_,_,_,_,_,derived⟩ := GoldLate.sources late
   obtain ⟨len,_,_,shift,_,out,_,_,_,_,_,_,_,row,_⟩ := NativeFri.sources derived
   have pair := plain_pair proper parsed read early same
   have size := GoldLate.header_size late
   have request := read.2.2.2.1
-  have plan := Option.some.inj ((GoldProtocol.linked read.2.1).1.symm.trans parsed)
+  have plan := Option.some.inj ((GoldProtocol.linkedMember read.2.1).1.symm.trans parsed)
   unfold GoldVerifier.request at request
   rw [show v.run.values = _ from none,plan] at request
   unfold plain
@@ -213,7 +213,7 @@ private theorem read_padded {M : PrimeField.Modulus} (fit : M.q ≤ 256^32)
   exact Option.bind_eq_some_iff.mpr ⟨_,third,rfl⟩
 
 private theorem padded_spec (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel .padded source proof v) :
+    (read : General hash fuel .padded source proof v) :
     let t := v.run.late.transcript
     let r := GoldReplay.rotated v
     let fields := [GoldRequest.active P,GoldRequest.spares P,GoldRequest.scalarBytes P,
@@ -227,18 +227,18 @@ private theorem padded_spec (parsed : TextRecord.decodePlan source = some P)
     t r.values (fields ++ little 32 v.run.late.sel.field.q) (by simp [fields,little_length]) _,?_⟩
   dsimp only
   rw [reduced]
-  obtain ⟨values,_,has⟩ := GoldProtocol.padded (GoldReplay.routed parsed read)
+  obtain ⟨values,_,has⟩ := GoldProtocol.padded (GoldReplay.routedGeneral parsed read)
   have request := read.2.2.2.1
-  have plan := Option.some.inj ((GoldProtocol.linked read.2.1).1.symm.trans parsed)
+  have plan := Option.some.inj ((GoldProtocol.linkedMember read.2.1).1.symm.trans parsed)
   unfold GoldVerifier.request at request
   rw [show v.run.values = _ from has,plan] at request
   unfold r GoldReplay.rotated
   rw [show v.run.values = _ from has]
   exact request
 
-private theorem keys (read : Decoded hash fuel m source proof v) :
+private theorem keys (read : General hash fuel m source proof v) :
     roots m (frame m v) (seed v.run.late.context v.keys) = v.keys := by
-  obtain ⟨_,_,_,_,_,_,f,parsed,_,_,_,_,first,_,_,_,_,salt⟩ := GoldProtocol.linked read.2.1
+  obtain ⟨_,_,_,_,_,f,parsed,_,_,_,_,first,_,_,_,_,salt⟩ := GoldProtocol.linkedMember read.2.1
   obtain rfl : f = v.frame := Option.some.inj (parsed.symm.trans read.1)
   obtain ⟨head,mode⟩ := root_eq read.2.2.1
   have nonce := (GoldProtocol.canonical read.1).2.2.2.1
@@ -248,7 +248,7 @@ private theorem keys (read : Decoded hash fuel m source proof v) :
     ← mode,← head]
 
 private theorem loaded (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (logged : GoldPriorBytes.Logged proper m P source v hist)
     (requested : d ∈ requests (params m P) hash v.keys v.packet v.run.late.context m.r v.spec)
     (prior : ∀ key ∈ GoldReferences.watch (message d), GoldOrigin.Access hist pre key) :
@@ -285,7 +285,7 @@ private theorem via_context {o : Frame} {sel : Selection} {late : Pin} {i t m a 
   unfold spec; rw [eq]; rfl
 
 theorem reconstructed (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (logged : GoldPriorBytes.Logged proper m P source v hist)
     (requested : d ∈ requests (params m P) hash v.keys v.packet v.run.late.context m.r v.spec)
     (prior : ∀ key ∈ GoldReferences.watch (message d), GoldOrigin.Access hist pre key)
@@ -303,7 +303,7 @@ theorem reconstructed (proper : Proper hash) (parsed : TextRecord.decodePlan sou
     rw [via_context last]
     exact padded_spec parsed read
 
-private theorem restore_eq {role : Role} (read : Decoded hash fuel m source proof v)
+private theorem restore_eq {role : Role} (read : General hash fuel m source proof v)
     (name : GoldEarlyRole.parse (message d) = some role)
     {fit : EarlyGeometry.depth (GoldMix.width m.r v.spec) ≤ 30}
     (resolved : GoldEarlyRole.resolve
@@ -340,7 +340,7 @@ private theorem restore_eq {role : Role} (read : Decoded hash fuel m source proo
       rw [ws];exact resolved)
 
 theorem recovered (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (logged : GoldPriorBytes.Logged proper m P source v hist)
     (requested : d ∈ requests (params m P) hash v.keys v.packet v.run.late.context m.r v.spec)
     (prior : ∀ key ∈ GoldReferences.watch (message d), GoldOrigin.Access hist pre key)
@@ -367,23 +367,23 @@ theorem recovered (proper : Proper hash) (parsed : TextRecord.decodePlan source 
     exact back
 
 theorem geometry (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (requested : d ∈ requests (params m P) hash v.keys v.packet v.run.late.context m.r v.spec) :
     Geometry d := by
   apply GoldEarlyRegistry.geometry read.2.2.2.2 _ _ requested
-  have plan := Option.some.inj ((GoldProtocol.linked read.2.1).1.symm.trans parsed)
+  have plan := Option.some.inj ((GoldProtocol.linkedMember read.2.1).1.symm.trans parsed)
   have request := read.2.2.2.1
   unfold GoldVerifier.request at request
   rw [plan] at request
   have bytes : v.spec.bytes = GoldSample.bytes P (stored m) := by
     cases m with
     | plain =>
-      obtain ⟨_,none⟩ := GoldProtocol.plain (GoldReplay.routed parsed read)
+      obtain ⟨_,none⟩ := GoldProtocol.plain (GoldReplay.routedGeneral parsed read)
       rw [show v.run.values = _ from none] at request
       obtain ⟨_,_,_,eq⟩ := (GoldRequest.derive_iff ..).mp request
       rw [eq]; rfl
     | padded =>
-      obtain ⟨_,_,has⟩ := GoldProtocol.padded (GoldReplay.routed parsed read)
+      obtain ⟨_,_,has⟩ := GoldProtocol.padded (GoldReplay.routedGeneral parsed read)
       rw [show v.run.values = _ from has] at request
       obtain ⟨_,_,_,eq⟩ := (GoldRequest.deriveScalar_iff ..).mp request
       rw [eq]; rfl
@@ -394,7 +394,7 @@ theorem geometry (parsed : TextRecord.decodePlan source = some P)
 -- including the 177 coefficient replies used by an early path request.
 theorem matching {proof' : Bytes} {v' : View} {hist' : History} {e : Descriptor (params m P)}
     (proper : Proper hash) (proper' : Proper alt) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) (read' : Decoded alt fuel m source proof' v')
+    (read : General hash fuel m source proof v) (read' : General alt fuel m source proof' v')
     (logged : GoldPriorBytes.Logged proper m P source v hist)
     (logged' : GoldPriorBytes.Logged proper' m P source v' hist')
     (requested : d ∈ requests (params m P) hash v.keys v.packet v.run.late.context m.r v.spec)

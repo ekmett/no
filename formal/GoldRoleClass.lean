@@ -41,7 +41,7 @@ private theorem after_outside {M : PrimeField.Modulus} {t : NativeFri.Transcript
 
 theorem classify {hash : NativeFri.Suite} (proper : Proper hash)
     (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (req : i ∈ GoldZero.requests parsed read) (mem : k ∈ inputs i) :
     k.1 = .blake ∧ issued k.2 = side i := by
   rw [GoldZero.requests,List.mem_append,List.mem_cons] at req
@@ -53,7 +53,7 @@ theorem classify {hash : NativeFri.Suite} (proper : Proper hash)
     have hit : k = (.blake,d.msg) := List.mem_singleton.mp mem
     subst k
     refine ⟨rfl,?_⟩
-    have call := GoldReplay.routed parsed read
+    have call := GoldReplay.routedGeneral parsed read
     cases m with
     | plain => exact after_outside (GoldLateRoles.plain (GoldProtocol.plain call).1 d hd)
     | padded =>
@@ -79,8 +79,8 @@ theorem classify {hash : NativeFri.Suite} (proper : Proper hash)
 -- of the newly exposed BLAKE3 stream.
 theorem common (proper : Proper (hashes x)) (proper' : Proper (hashes y))
     (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded (hashes x) fuel m source proof v)
-    (read' : Decoded (hashes y) fuel m source other w)
+    (read : General (hashes x) fuel m source proof v)
+    (read' : General (hashes y) fuel m source other w)
     (log : GoldPriorBytes.Logged proper m P source v histX)
     (log' : GoldPriorBytes.Logged proper' m P source w histY)
     (ri : i ∈ GoldZero.requests parsed read) (rj : j ∈ GoldZero.requests parsed read')

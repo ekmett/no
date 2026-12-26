@@ -69,9 +69,9 @@ theorem scale_rate {hits n d : Nat} (pos : 0 < p.den)
 
 theorem late_size {hash : NativeFri.Suite} {v : View}
     (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     (params m P).late ≤ 2^15 := by
-  have called := GoldReplay.routed parsed read
+  have called := GoldReplay.routedGeneral parsed read
   cases m with
   | plain =>
     have check := (GoldProtocol.plain called).1
@@ -100,10 +100,10 @@ theorem sound (parsed : TextRecord.decodePlan source = some P)
   by_cases existsBad : ∃ ω ∈ tapes, FalseAccept parsed m fuel obs ω
   · obtain ⟨ω,_,b,_,pass,_⟩ := existsBad
     obtain ⟨v,read⟩ := decoded pass
-    obtain ⟨_,_,_,fit,_,enough⟩ := properties parsed read
+    obtain ⟨_,_,_,fit,enough⟩ := facts parsed read.general
     have pos : 0 < (params m P).den :=
       Nat.mul_pos (Nat.two_pow_pos _) (Nat.mul_pos enough (by exact (by decide : 0 < GoldRate.N)))
-    exact scale_rate pos (step (late_size parsed read) (Nat.pow_le_pow_right (by decide) fit)
+    exact scale_rate pos (step (late_size parsed read.general) (Nat.pow_le_pow_right (by decide) fit)
       rfl (by cases m <;> simp)) (GoldRawSound.sound parsed budget spent)
   rw [Distance.count_zero (fun ω mem h => existsBad ⟨ω,mem,h⟩),Nat.mul_zero]
   exact Nat.zero_le _

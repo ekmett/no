@@ -51,7 +51,7 @@ variable {m : Mode} {P : Record.Plan} {source : String} {fuel : Nat} {proof : By
 abbrev full (prog : Program A) (ω : Tape) := history ω (prog.run (hashes ω)).1
 
 theorem stable (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded (hashes ω) fuel m source proof v)
+    (read : General (hashes ω) fuel m source proof v)
     (logged : GoldPriorBytes.Logged (NativeJoint.proper xof ω) m P source v (full prog ω))
     (actual : id ∈ GoldZero.requests parsed read) (hit : (.blake,b) ∈ inputs id)
     (safe : Safe (full prog ω))

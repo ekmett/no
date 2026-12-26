@@ -147,12 +147,12 @@ private theorem parsed_table {M : PrimeField.Modulus} {t : NativeFri.Transcript 
   | extra => exact .inr ⟨_,ok.1,rfl⟩
 
 theorem parsed_late (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     {d : GoldLateRegistry.Descriptor (params m P)}
     (requested : d ∈ GoldTyped.late hash fuel P source v m) :
     ∃ a, GoldLateRoles.parse d.msg = some a ∧
       (a.table = v.run.late.transcript.header.table ∨ a.table = base hash m P source v) := by
-  have call := GoldReplay.routed parsed read
+  have call := GoldReplay.routedGeneral parsed read
   cases m with
   | plain =>
     obtain ⟨a,name,ref⟩ := parsed_table (GoldLateRoles.plain (GoldProtocol.plain call).1 d requested)
@@ -169,7 +169,7 @@ theorem parsed_late (parsed : TextRecord.decodePlan source = some P)
     exact key
 
 private theorem outside_name (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (stream : (.blake,b) ∈ GoldOutsideRegistry.inputs (GoldOutsideRegistry.point parsed read)) :
     ∃ a, GoldLateRoles.parse b = some a ∧ a.table = base hash m P source v := by
   obtain ⟨_,⟨_,_,name⟩,_⟩ := GoldLateRoles.outside_public proper parsed read stream
@@ -177,7 +177,7 @@ private theorem outside_name (proper : Proper hash) (parsed : TextRecord.decodeP
   cases m <;> rfl
 
 open GoldEarlyRole in
-theorem early_name (read : Decoded hash fuel m source proof v)
+theorem early_name (read : General hash fuel m source proof v)
     (published : Published hist hash v.run.late.context v.keys)
     {d : GoldEarlyRegistry.Descriptor (params m P)}
     (requested : d ∈ GoldEarlyRegistry.requests (params m P) hash v.keys v.packet
@@ -205,7 +205,7 @@ theorem early_name (read : Decoded hash fuel m source proof v)
 
 open GoldTyped in
 theorem from_prefix (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (logged : Logged proper m P source v hist)
     {id : Request m P} (request : id ∈ GoldZero.requests parsed read)
     (stream : (.blake,b) ∈ inputs id)
@@ -251,7 +251,7 @@ def Resolved (cmd : Plan m P) (z : List LinkedRetry.Stage) (ω : Tape) :=
   let final := history watch ω cmd z []
   ∀ (source : String) (fuel : Nat) (proof : Bytes) (v : View),
     ∀ parsed : TextRecord.decodePlan source = some P,
-    ∀ read : Decoded (hashes ω) fuel m source proof v,
+    ∀ read : General (hashes ω) fuel m source proof v,
     Logged (NativeJoint.proper xof ω) m P source v final →
     ∀ id ∈ GoldZero.requests parsed read, ∀ b, (.blake,b) ∈ inputs id →
     ∀ group pre, (group,pre) ∈ issues watch ω cmd [] → (.blake,b) ∈ inputs group →

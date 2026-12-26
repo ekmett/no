@@ -107,15 +107,15 @@ theorem extra_ok (linked : GoldOuterLinks.Linked proper .padded P source fuel pr
   rw [← h,List.drop_left]
 
 theorem size_ok (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     size m P = v.run.late.transcript.header.size :=
   (point parsed read).data.height.symm
 
 theorem g_ok (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     g m P v.run.late.sel = v.run.late.transcript.g := by
   rw [g,size_ok parsed read]
-  have call := GoldReplay.routed parsed read
+  have call := GoldReplay.routedGeneral parsed read
   cases m with
   | plain =>
     obtain ⟨_,_,_,_,_,derived⟩ := GoldLate.sources (GoldProtocol.plain call).1
@@ -128,7 +128,7 @@ theorem g_ok (parsed : TextRecord.decodePlan source = some P)
     exact gen.symm
 
 theorem shift_ok (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     shift m P v.run.late.sel = v.run.late.transcript.shift := by
   have align : NativeFri.cosetShift v.run.late.sel.field v.run.late.transcript.header.size =
       some v.run.late.transcript.shift := (point parsed read).data.aligned
@@ -136,29 +136,29 @@ theorem shift_ok (parsed : TextRecord.decodePlan source = some P)
   rfl
 
 theorem integer_ok (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     (frame m v).integer.val = v.run.pin := by
   apply pin_val
-  rw [(properties parsed read).1]
+  rw [(facts parsed read).1]
   exact proper _
 
 theorem inputs_ok (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     inputs m P (frame m v) v.run.late.sel (GoldOuterReplay.base hash m P source v) =
       GoldOutsideRegistry.inputs (point parsed read) := by
   rw [inputs,integer_ok proper parsed read,head,size_ok parsed read,shift_ok parsed read]
   cases m <;> rfl
 
 theorem value_ok (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     value fuel m P (frame m v) v.run.late.sel (GoldOuterReplay.base hash m P source v)
       (NativeJoint.stream hash) = some v.run.late.transcript.outside := by
   rw [value,integer_ok proper parsed read,head,size_ok parsed read,shift_ok parsed read]
-  have ok := GoldReplay.outside (log:=[]) (GoldReplay.routed parsed read)
+  have ok := GoldReplay.outside (log:=[]) (GoldReplay.routedGeneral parsed read)
   cases m <;> exact congrArg Except.toOption ok
 
 theorem observed (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     let f := frame m v
     let s := v.run.late.sel
     let B := GoldOuterReplay.base hash m P source v
@@ -179,7 +179,7 @@ theorem group_of_valid {d : Descriptor m P} (ok : GoldOutsideRegistry.Valid fuel
   exact ⟨eq,⟨i,hi,name⟩,by rw [group,name]; rfl⟩
 
 theorem group_ok (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) {engine msg}
+    (read : General hash fuel m source proof v) {engine msg}
     (hit : (engine,msg) ∈ GoldOutsideRegistry.inputs (point parsed read)) :
     group msg = some (GoldOutsideRegistry.inputs (point parsed read)) :=
   (group_of_valid (GoldOutsideRegistry.valid proper parsed read) hit).2.2
@@ -280,7 +280,7 @@ noncomputable def resolve (fuel : Nat) (m : Mode) (P : Record.Plan) (pre : Histo
   request fuel m P (← GoldOrigin.resolve pre msg) s msg
 
 theorem ready (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     Ready m P v.run.late.sel := by
   let d := point parsed read
   unfold Ready
@@ -298,7 +298,7 @@ private theorem data_eq {s : Selection} (x y : GoldOutsideRegistry.Data m P s)
   rfl
 
 theorem request_ok (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) {engine msg}
+    (read : General hash fuel m source proof v) {engine msg}
     (hit : (engine,msg) ∈ GoldOutsideRegistry.inputs (point parsed read)) :
     request fuel m P (frame m v) v.run.late.sel msg = some (point parsed read) := by
   obtain ⟨_,⟨i,_,name⟩,_⟩ := group_of_valid (GoldOutsideRegistry.valid proper parsed read) hit
@@ -318,7 +318,7 @@ theorem request_ok (proper : Proper hash) (parsed : TextRecord.decodePlan source
     (pin_val nt) (pin_val nm) (size_ok parsed read) rfl (g_ok parsed read) (shift_ok parsed read)
 
 theorem resolve_ok (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) {msg}
+    (read : General hash fuel m source proof v) {msg}
     (hit : (.blake,msg) ∈ GoldOutsideRegistry.inputs (point parsed read))
     (found : GoldOrigin.resolve pre msg = some (frame m v)) :
     resolve fuel m P pre v.run.late.sel msg = some (point parsed read) := by
@@ -326,7 +326,7 @@ theorem resolve_ok (proper : Proper hash) (parsed : TextRecord.decodePlan source
   exact request_ok proper parsed read hit
 
 theorem from_prefix (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (logged : GoldPriorBytes.Logged proper m P source v hist) {msg}
     (hit : (.blake,msg) ∈ GoldOutsideRegistry.inputs (point parsed read))
     (prior : ∀ key ∈ watch msg, Access hist pre key) :
@@ -401,7 +401,7 @@ theorem listed {support xs : Support} {msg : Bytes} {n : Nat}
   exact available.2 (.outside sc 0) List.mem_cons_self _ hit
 
 theorem full_support (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) {engine msg n} {support : Support}
+    (read : General hash fuel m source proof v) {engine msg n} {support : Support}
     (hit : (engine,msg) ∈ GoldOutsideRegistry.inputs (point parsed read))
     (available : NativeLift.Listed support ⟨engine,msg,n⟩) :
     GoldOutsideRegistry.inputs (point parsed read) ⊆ support := by

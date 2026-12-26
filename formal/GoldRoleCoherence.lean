@@ -20,7 +20,7 @@ variable {m : Mode} {P : Record.Plan} {source : String}
 
 private theorem context {hash : NativeFri.Suite}
     {d : GoldLateRegistry.Descriptor (params m P)} (proper : Proper hash)
-    (parsed : TextRecord.decodePlan source = some P) (read : Decoded hash fuel m source proof v)
+    (parsed : TextRecord.decodePlan source = some P) (read : General hash fuel m source proof v)
     (log : GoldPriorBytes.Logged proper m P source v histX)
     (mem : d ∈ GoldTyped.late hash fuel P source v m)
     (access : ∀ key ∈ watch d.msg, Access histX pre key) :
@@ -40,7 +40,7 @@ private theorem context {hash : NativeFri.Suite}
 
 private theorem restore {hash alt : NativeFri.Suite}
     {d : GoldLateRegistry.Descriptor (params m P)} (proper : Proper hash)
-    (parsed : TextRecord.decodePlan source = some P) (read : Decoded hash fuel m source proof v)
+    (parsed : TextRecord.decodePlan source = some P) (read : General hash fuel m source proof v)
     (log : GoldPriorBytes.Logged proper m P source v histX)
     (mem : d ∈ GoldTyped.late hash fuel P source v m)
     (access : ∀ key ∈ watch d.msg, Access histX pre key)
@@ -52,8 +52,8 @@ private theorem restore {hash alt : NativeFri.Suite}
 variable {x y : Tape}
     (proper : Proper (hashes x)) (proper' : Proper (hashes y))
     (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded (hashes x) fuel m source proof v)
-    (read' : Decoded (hashes y) fuel m source other w)
+    (read : General (hashes x) fuel m source proof v)
+    (read' : General (hashes y) fuel m source other w)
     (log : GoldPriorBytes.Logged proper m P source v histX)
     (log' : GoldPriorBytes.Logged proper' m P source w histY)
 include proper proper' parsed read read' log log'

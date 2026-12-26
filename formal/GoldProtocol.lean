@@ -194,6 +194,18 @@ def readChecked (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
   guard (total p m + m.r < 2^18)
   assemble hash fuel m p raw f
 
+-- Common successful-member relation. This is an intermediate check
+-- only. Standalone verification still demands cap zero. The plain CRT
+-- reader enforces the threshold over the complete shared-root batch.
+def readMember (hash : NativeFri.Suite) (fuel : Nat) (m : Mode)
+    (source : String) (proof : Bytes) : Option Result := do
+  let p ← TextRecord.decodePlan source
+  let raw := NativeProjection.digest hash source
+  let f ← parse m raw proof
+  guard (Compare.supported p)
+  guard (total p m + m.r < 2^18)
+  assemble hash fuel m p raw f
+
 def emit (m : Mode) (raw : Bytes) (f : Frame) :=
   header m raw ++ f.nonce ++ f.early ++ f.late.trace ++ f.late.mask ++
     f.late.initial ++ little 4 f.late.proof.length ++ f.late.proof ++
@@ -259,12 +271,12 @@ theorem canonical {m : Mode} {raw proof : Bytes} {f : Frame}
 
 -- This identifies the selected field and the precise bytes handed to
 -- the early checker. It makes no claim about an unverified opening.
-theorem linked {hash fuel m source proof r}
-    (ok : readChecked hash fuel m source proof = some r) :
+theorem linkedMember {hash fuel m source proof r}
+    (ok : readMember hash fuel m source proof = some r) :
     let raw := NativeProjection.digest hash source
     let compiled := NativeProjection.digest hash (Compare.render (ring r.plan))
     TextRecord.decodePlan source = some r.plan ∧ Compare.supported r.plan = true ∧
-    zeroCap r.plan = true ∧ total r.plan m + m.r < 2^18 ∧ r.n = 2^depth r.plan m ∧
+    total r.plan m + m.r < 2^18 ∧ r.n = 2^depth r.plan m ∧
     NativeProjection.First hash r.pin r.late.sel ∧
     ∃ f, parse m raw proof = some f ∧ proof = emit m raw f ∧
       r.pin = hash.b3 (preimage m r.plan raw compiled f.nonce f.early) 32 ∧
@@ -281,9 +293,41 @@ theorem linked {hash fuel m source proof r}
   simp [guard] at supported bound
   obtain ⟨chosen,ctx⟩ := pinned verified
   obtain ⟨encoded,_,_,_,_,_,_,_,_,_,_,mode,_⟩ := canonical read
-  refine ⟨decoded,supported.1,supported.2,bound,rfl,NativeProjection.first chosen,
+  refine ⟨decoded,supported,bound,rfl,NativeProjection.first chosen,
     f,read,encoded,rfl,verified,ctx,rfl,rfl,rfl,rfl,rfl,?_⟩
   cases m <;> cases hm : f.mask <;> simp [Mode.saltNonce,Result.saltNonce,hm] at mode ⊢
+
+theorem read_member {hash fuel m source proof r}
+    (ok : readChecked hash fuel m source proof = some r) :
+    readMember hash fuel m source proof = some r ∧ zeroCap r.plan = true := by
+  obtain ⟨p,decoded,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨f,read,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,supported,ok⟩ := Option.bind_eq_some_iff.mp ok
+  simp [guard] at supported
+  refine ⟨Option.bind_eq_some_iff.mpr ⟨p,decoded,
+    Option.bind_eq_some_iff.mpr ⟨f,read,
+      Option.bind_eq_some_iff.mpr ⟨(),by simp [guard,supported.1],ok⟩⟩⟩,?_⟩
+  obtain ⟨_,_,result⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp result
+  cases done
+  exact supported.2
+
+theorem linked {hash fuel m source proof r}
+    (ok : readChecked hash fuel m source proof = some r) :
+    let raw := NativeProjection.digest hash source
+    let compiled := NativeProjection.digest hash (Compare.render (ring r.plan))
+    TextRecord.decodePlan source = some r.plan ∧ Compare.supported r.plan = true ∧
+    zeroCap r.plan = true ∧ total r.plan m + m.r < 2^18 ∧ r.n = 2^depth r.plan m ∧
+    NativeProjection.First hash r.pin r.late.sel ∧
+    ∃ f, parse m raw proof = some f ∧ proof = emit m raw f ∧
+      r.pin = hash.b3 (preimage m r.plan raw compiled f.nonce f.early) 32 ∧
+      route hash fuel m r.plan raw compiled r.pin f.nonce f.late = some r.reply ∧
+      replyContext hash r.plan r.pin f.late r.reply = some r.late.context ∧
+      f.early = r.early ∧ f.helper = r.helper ∧ f.mask = r.mask ∧ f.opening = r.opening ∧
+      r.nonce = f.nonce ∧ r.saltNonce = m.saltNonce f.nonce := by
+  have member := read_member ok
+  obtain ⟨p,supported,rest⟩ := linkedMember member.1
+  exact ⟨p,supported,member.2,rest⟩
 
 -- Byte-level completeness for the outer envelope, independent of
 -- transcript derivation and of the two arithmetic validity checks.

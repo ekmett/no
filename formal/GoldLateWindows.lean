@@ -64,7 +64,7 @@ variable {hash : NativeFri.Suite} {source : String} {proof : Bytes} {v : GoldLin
 
 theorem outside_public (proper : NativeMerkle.Proper hash)
     (parsed : TextRecord.decodePlan source = some P)
-    (read : GoldLink.Decoded hash fuel m source proof v) {engine msg}
+    (read : GoldLink.General hash fuel m source proof v) {engine msg}
     (hit : (engine,msg) ∈ GoldOutsideRegistry.inputs (GoldOutsideRegistry.point parsed read)) :
     let t := v.run.late.transcript
     let sc := match m with

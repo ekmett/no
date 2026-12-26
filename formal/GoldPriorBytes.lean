@@ -29,12 +29,12 @@ private theorem table_ref {M : PrimeField.Modulus} {t : NativeFri.Transcript M}
   | extra => exact .inr ⟨_,ok.1,mem⟩
 
 theorem late_ref (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     {d : GoldLateRegistry.Descriptor (params m P)}
     (requested : d ∈ GoldTyped.late hash fuel P source v m) :
     pin v.run.late.transcript.header.table ∈ watch d.msg ∨
       pin (base hash m P source v) ∈ watch d.msg := by
-  have call := GoldReplay.routed parsed read
+  have call := GoldReplay.routedGeneral parsed read
   cases m with
   | plain =>
     rcases table_ref (GoldLateRoles.plain (GoldProtocol.plain call).1 d requested) with
@@ -52,7 +52,7 @@ theorem late_ref (parsed : TextRecord.decodePlan source = some P)
       exact seen
 
 open GoldEarlyRole in
-theorem early_ref (read : Decoded hash fuel m source proof v)
+theorem early_ref (read : General hash fuel m source proof v)
     (published : Published hist hash v.run.late.context v.keys)
     {d : GoldEarlyRegistry.Descriptor (params m P)}
     (requested : d ∈ GoldEarlyRegistry.requests (params m P) hash v.keys v.packet
@@ -90,7 +90,7 @@ def Reach (hist : History) (v : View) (b : Bytes) :=
     Depends watch hist origin (pin v.frame.late.mask)
 
 theorem reachable (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (logged : Logged proper m P source v hist)
     {id : Request m P} (request : id ∈ GoldZero.requests parsed read)
     (stream : (.blake,b) ∈ inputs id) :
@@ -134,7 +134,7 @@ def Prior (cmd : Plan m P) (z : List LinkedRetry.Stage) (ω : Tape)
       GoldPublication.find pre root = some msg
 
 theorem earlier (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded (hashes ω) fuel m source proof v)
+    (read : General (hashes ω) fuel m source proof v)
     (logged : Logged (NativeJoint.proper xof ω) m P source v (history watch ω cmd z []))
     (ok : Available watch cmd ω z)
     {id : Request m P} (request : id ∈ GoldZero.requests parsed read)

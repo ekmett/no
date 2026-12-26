@@ -16,7 +16,7 @@ open GoldProtocol (Mode)
 variable {P : Record.Plan} {m : Mode} {source : String} {proof : Bytes}
   {obs : Observer} {fuel Q G : Nat} {ω : Tape} {v : View}
 
-private theorem actual (read : Decoded (hashes ω) fuel m source proof v)
+private theorem actual (read : General (hashes ω) fuel m source proof v)
     {b : Bytes} {d : MerklePrefix.Pin}
     (hit : Event.digest b d ∈ GoldRelease.traffic (NativeJoint.proper xof ω) m v) :
     d = NativeJoint.digest xof b ω := by
@@ -42,19 +42,28 @@ private theorem actual (read : Decoded (hashes ω) fuel m source proof v)
     have len : ((hashes ω).b3 b 32).length = 32 := (xof ω).size .blake _ _
     simp [NativeMerkle.pin,len,NativeJoint.digest,NativeMerkle.digest]
 
-theorem traffic (parsed : TextRecord.decodePlan source = some P) (obs : Observer) (ω : Tape)
-    (proof : Bytes) (sent : proof ∈ obs.value (hashes ω)) (v : View)
-    (read : Decoded (hashes ω) fuel m source proof v) :
-    GoldRelease.traffic (NativeJoint.proper xof ω) m v ⊆
-      full (compile fuel m P source obs) ω := by
+theorem traffic_of_calls (parsed : TextRecord.decodePlan source = some P)
+    (read : General (hashes ω) fuel m source proof v) {es : List NativeCalls.Entry}
+    (completed : GoldRaw.Wrappers m P source ω v es ∧
+      (∀ id ∈ GoldZero.requests parsed read, ∃ k ∈ GoldTyped.inputs id, GoldRaw.Asked es k) ∧
+      (∀ b d, Event.digest b d ∈ GoldRelease.traffic (NativeJoint.proper xof ω) m v →
+        GoldRaw.Asked es (.blake,b))) :
+    GoldRelease.traffic (NativeJoint.proper xof ω) m v ⊆ GoldRawWindows.history ω es := by
   intro e hit
   cases e with
   | digest b d =>
     rw [actual read hit]
-    exact GoldRawWindows.digest ((GoldFinish.completed parsed obs ω sent read).2.2 b d hit)
+    exact GoldRawWindows.digest (completed.2.2 b d hit)
   | declare d =>
-    obtain ⟨b,asked,window⟩ := GoldFinish.declared parsed obs ω sent read hit
+    obtain ⟨b,asked,window⟩ := GoldDeclarations.declarations ω parsed read completed.1 completed.2.1 hit
     exact GoldRawWindows.declared asked window
+
+theorem traffic (parsed : TextRecord.decodePlan source = some P) (obs : Observer) (ω : Tape)
+    (proof : Bytes) (sent : proof ∈ obs.value (hashes ω)) (v : View)
+    (read : Decoded (hashes ω) fuel m source proof v) :
+    GoldRelease.traffic (NativeJoint.proper xof ω) m v ⊆
+      full (compile fuel m P source obs) ω :=
+  traffic_of_calls parsed read.general (GoldFinish.completed parsed obs ω sent read)
 
 def FalseAccept (parsed : TextRecord.decodePlan source = some P) (m : Mode)
     (fuel : Nat) (obs : Observer) (ω : Tape) :=
@@ -79,7 +88,7 @@ theorem failure (parsed : TextRecord.decodePlan source = some P)
   apply GoldFinalLog.sound parsed safe (traffic parsed obs ω) _ sent pass
   intro file submitted v read id requested a present hit
   obtain ⟨wrappers,called,_⟩ := GoldFinish.completed parsed obs ω submitted read
-  exact clean budget safe none read wrappers requested (called _ requested) ⟨a,present,hit⟩
+  exact clean budget safe none read.general wrappers requested (called _ requested) ⟨a,present,hit⟩
 
 noncomputable def world (prog : Observer) (fuel : Nat) :=
   let plan := NativeManifest.plan prog
@@ -95,14 +104,17 @@ def Bound (parsed : TextRecord.decodePlan source = some P)
   2^256 * p.den * Distance.count tapes (FalseAccept parsed m fuel obs) ≤
     (p.den * (Q*G + 3*(Q*(Q-1)/2)) + 2^256 * (Q * GoldCharge.rate p)) * tapes.length
 
--- Q counts all calls, G counts 32-byte windows on BLAKE3 inputs.
--- Repetition is allowed. The monitor pays for a group only once.
-theorem sound (parsed : TextRecord.decodePlan source = some P)
-    (budget : NativeIdeal.Budget (compile fuel m P source obs) Q)
-    (spent : ∀ ω ∈ world (compile fuel m P source obs) fuel,
-      GoldRawWindows.charge ((compile fuel m P source obs).run (hashes ω)).1 ≤ G) :
-    Bound parsed m fuel obs Q G := by
-  let prog := compile fuel m P source obs
+-- Both verification formats reduce their file event to exactly the
+-- same two exceptional cases on the completed byte program.
+theorem account (parsed : TextRecord.decodePlan source = some P)
+    (m : Mode) (fuel : Nat) (prog : Observer) (bad : Tape → Prop)
+    (budget : NativeIdeal.Budget prog Q)
+    (spent : ∀ ω ∈ world prog fuel, GoldRawWindows.charge (prog.run (hashes ω)).1 ≤ G)
+    (failure : ∀ ω, bad ω → ¬MerklePrefix.Safe (full prog ω) ∨ SomeRisk prog parsed fuel m Q ω) :
+    let p := params m P
+    let tapes := world prog fuel
+    2^256 * p.den * Distance.count tapes bad ≤
+      (p.den * (Q*G + 3*(Q*(Q-1)/2)) + 2^256 * (Q * GoldCharge.rate p)) * tapes.length := by
   let plan := NativeManifest.plan prog
   let horizon := max (max 256 fuel) plan.blocks
   let tapes := world prog fuel
@@ -113,10 +125,9 @@ theorem sound (parsed : TextRecord.decodePlan source = some P)
   have groups := GoldPosition.total prog parsed m Q fit room plan.covered.1
   have cover := Distance.union tapes (P:=fun ω => ¬MerklePrefix.Safe (full prog ω))
     (Q:=SomeRisk prog parsed fuel m Q)
-  unfold Bound
   intro p population
   apply Nat.le_trans (Nat.mul_le_mul_left _ (Nat.le_trans
-    (Distance.mono (fun _ _ => failure parsed budget)) cover))
+    (Distance.mono (fun ω _ => failure ω)) cover))
   rw [Nat.mul_add,Nat.add_mul]
   apply Nat.add_le_add
   · rw [Nat.mul_comm (2^256),Nat.mul_assoc,Nat.mul_assoc]
@@ -124,6 +135,17 @@ theorem sound (parsed : TextRecord.decodePlan source = some P)
   · rw [Nat.mul_assoc,Nat.mul_assoc]
     exact Nat.mul_le_mul_left _ groups
 
+-- Q counts all calls, G counts 32-byte windows on BLAKE3 inputs.
+-- Repetition is allowed. The monitor pays for a group only once.
+theorem sound (parsed : TextRecord.decodePlan source = some P)
+    (budget : NativeIdeal.Budget (compile fuel m P source obs) Q)
+    (spent : ∀ ω ∈ world (compile fuel m P source obs) fuel,
+      GoldRawWindows.charge ((compile fuel m P source obs).run (hashes ω)).1 ≤ G) :
+    Bound parsed m fuel obs Q G :=
+  account parsed m fuel _ _ budget spent (fun _ => failure parsed budget)
+
+#print axioms traffic_of_calls
+#print axioms account
 #print axioms traffic
 #print axioms failure
 #print axioms live

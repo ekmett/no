@@ -295,7 +295,7 @@ def Supplied (parsed : TextRecord.decodePlan source = some P)
     (cmd : Plan m P) (fuel : Nat) (z : List Stage) (ω : Tape) :=
   ∀ b ∈ offers ω cmd, ∀ v, ∀ read : GoldLink.Decoded (hashes ω) fuel m source b v,
     GoldRelease.traffic (NativeJoint.proper xof ω) m v ⊆ history watch ω cmd z [] ∧
-    GoldZero.requests parsed read ⊆ registered (registry m P) ω (script (rules m P) cmd z)
+    GoldZero.requests parsed read.general ⊆ registered (registry m P) ω (script (rules m P) cmd z)
 
 theorem supplied (parsed : TextRecord.decodePlan source = some P)
     (ok : Available watch cmd ω z → Supplied watch parsed cmd fuel z ω)

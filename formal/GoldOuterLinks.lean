@@ -23,7 +23,7 @@ variable {hash : NativeFri.Suite} {proper : Proper hash} {m : Mode} {P : Record.
 structure Linked (proper : Proper hash) (m : Mode) (P : Record.Plan) (source : String)
     (fuel : Nat) (proof : Bytes) (v : View) (watch : Watch) (hist : History) : Prop where
   parsed : TextRecord.decodePlan source = some P
-  decoded : Decoded hash fuel m source proof v
+  decoded : General hash fuel m source proof v
   covers : Covers watch
   logged : events proper m P source v ⊆ hist
 

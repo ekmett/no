@@ -14,17 +14,17 @@ variable {P : Record.Plan} {m : Mode} {source : String} {hash : NativeFri.Suite}
   {v : View} {proof : Bytes} {fuel : Nat}
 
 def requests (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) : List (Request m P) :=
+    (read : General hash fuel m source proof v) : List (Request m P) :=
   (Request.outside (GoldOutsideRegistry.point parsed read) ::
     (GoldTyped.late hash fuel P source v m).map Request.late) ++
   (GoldEarlyRegistry.requests (params m P) hash v.keys v.packet v.run.late.context
     m.r v.spec).map Request.early
 
 theorem serves (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (proper : NativeMerkle.Proper hash) (tree : Tree) :
-    ∀ a ∈ (GoldReplay.layers proper tree (properties parsed read).2.2.2.1
-      (GoldReplay.routed parsed read) []).draws,
+    ∀ a ∈ (GoldReplay.layers proper tree (facts parsed read).2.2.2.1
+      (GoldReplay.routedGeneral parsed read) []).draws,
       ∃ id ∈ requests parsed read,
         a ∈ added id tree (observe (fun _ : Unit => hash) (inputs id) ()) := by
   intro a hit
@@ -36,7 +36,7 @@ theorem serves (parsed : TextRecord.decodePlan source = some P)
       List.mem_append.mp (by rw [List.take_append_drop]; exact h)
     rcases split main with point | afterPoint
     · exact ⟨_,.inl (.inl rfl),GoldOutsideRegistry.cover proper tree parsed read point⟩
-    obtain ⟨d,mem,issued⟩ := late_covered proper tree _ (GoldReplay.routed parsed read) a afterPoint
+    obtain ⟨d,mem,issued⟩ := late_covered proper tree _ (GoldReplay.routedGeneral parsed read) a afterPoint
     exact ⟨.late d,.inl (.inr (List.mem_map_of_mem mem)),issued⟩
   obtain ⟨d,mem,issued⟩ := GoldEarlyRegistry.covered read.2.2.2.2 a last
   exact ⟨.early d,.inr (List.mem_map_of_mem mem),issued⟩
@@ -46,7 +46,7 @@ def Registered (parsed : TextRecord.decodePlan source = some P)
   let route := script (rules m P) cmd z
   ∀ b ∈ offers ω cmd, ∀ v, ∀ read : Decoded (hashes ω) fuel m source b v,
     GoldRelease.traffic (NativeJoint.proper xof ω) m v ⊆ events (registry m P) ω route [] ∧
-    requests parsed read ⊆ registered (registry m P) ω route
+    requests parsed read.general ⊆ registered (registry m P) ω route
 
 variable {cmd : Plan m P} {z : List Stage} {ω : Tape}
   {horizon D R : Nat} {support : Support}
@@ -69,7 +69,7 @@ theorem covered (parsed : TextRecord.decodePlan source = some P)
     exact (show h.tree = _ from old.1).symm ▸ traffic
   have drawn : GoldAgenda.Recorded (log h) (GoldReplay.layers proper h.tree fit call []).draws := by
     intro a hit
-    obtain ⟨id,needed,ev⟩ := serves parsed read proper h.tree a hit
+    obtain ⟨id,needed,ev⟩ := serves parsed read.general proper h.tree a hit
     exact recorded h.cache a (old.2.2.2 id (all needed) ev)
   obtain ⟨_,roots,early,late⟩ := GoldReplay.layers_issued proper fit call [] read.2.2.2.2 roots drawn
   exact ⟨GoldTableHistory.prefixes h.tree, roots,early,late⟩

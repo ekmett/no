@@ -140,7 +140,7 @@ private theorem outside_eq (same : Agree alt hash msg)
   · rfl
 
 private theorem names
-    (read : GoldLink.Decoded hash fuel m source proof v) :
+    (read : GoldLink.General hash fuel m source proof v) :
     (GoldOrigin.frame m v).trace.val = v.frame.late.trace ∧
     (GoldOrigin.frame m v).mask.val = v.frame.late.mask ∧
     (GoldOrigin.frame m v).nonce.val = v.frame.nonce := by
@@ -222,7 +222,7 @@ private theorem extra_fields
     change alt.b3 bs 32 = _
     rw [same bs ne]
     obtain ⟨digest,_,_,bind,H,_⟩ := GoldLateAgenda.padded_sources (p:=params .padded P)
-      (hist:=[]) (GoldReplay.padded (GoldReplay.routed linked.parsed linked.decoded))
+      (hist:=[]) (GoldReplay.padded (GoldReplay.routedGeneral linked.parsed linked.decoded))
     unfold bs preimage GoldOuterReplay.base GoldReplay.rotatedHead
     simp only [bind,Option.getD_some]
     exact H
@@ -272,7 +272,7 @@ private theorem schedule (linked : GoldOuterLinks.Linked proper m P source fuel 
       (∀ bs ∈ msgs, GoldLateRoles.Parsed v.run.pin t (rotationData B v m) (.weight .late) bs) ∧
       GoldTyped.late hash fuel P source v m =
         GoldLateRegistry.requests (params m P) fuel v.run.pin v.run.late (expected P v m) msgs ws := by
-  have call := GoldReplay.routed linked.parsed linked.decoded
+  have call := GoldReplay.routedGeneral linked.parsed linked.decoded
   cases m with
   | plain =>
     have ok := (GoldProtocol.plain call).1

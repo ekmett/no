@@ -6,11 +6,22 @@ import GoldFinalCost
    the successful replay. Invalid files still pay for all reached work. -/
 namespace No.GoldFinish
 open GoldRouteCalls (cost step skip test cap)
-open GoldLink (Decoded View)
+open GoldLink (General View)
 open GoldProtocol (Mode)
 open Encoding (Bytes)
 variable {hash : NativeFri.Suite} {m : Mode} {P : Record.Plan}
     {source : String} {fuel : Nat} {b : Bytes} {v : View}
+
+theorem assembling (law : NativeJoint.Xof hash) (fuel : Nat) (m : Mode)
+    (p : Record.Plan) (raw : Bytes) (frame : GoldProtocol.Frame) :
+    cost hash (assemble fuel m p raw frame) ≤ cap fuel + 2 := by
+  unfold assemble
+  refine step (n:=1) (m:=cap fuel+1) (Nat.le_refl _) (by omega) ?_
+  intro compiled _
+  refine step (n:=1) (m:=cap fuel) (Nat.le_refl _) (by omega) ?_
+  intro pin _
+  exact step (GoldRouteCalls.budget fuel m p raw compiled pin frame.nonce frame.late hash law)
+    (m:=0) (Nat.le_refl _) (fun _ _ => Nat.zero_le _)
 
 private theorem before (law : NativeJoint.Xof hash) :
     cost hash (check fuel m source b) ≤ cap fuel + 3 := by
@@ -25,12 +36,7 @@ private theorem before (law : NativeJoint.Xof hash) :
   intro _
   apply test
   intro _
-  refine step (n:=1) (m:=cap fuel+1) (Nat.le_refl _) (by omega) ?_
-  intro compiled _
-  refine step (n:=1) (m:=cap fuel) (Nat.le_refl _) (by omega) ?_
-  intro pin _
-  exact step (GoldRouteCalls.budget fuel m p raw compiled pin frame.nonce frame.late hash law)
-    (m:=0) (Nat.le_refl _) (fun _ _ => Nat.zero_le _)
+  exact assembling law ..
 
 theorem reading (law : NativeJoint.Xof hash) :
     cost hash (replay fuel m source b) ≤ cap fuel + 4 + GoldEarlyCalls.limit := by
@@ -69,7 +75,7 @@ private theorem length_early (p : LinkedRetry.Parameters) (state : Bytes) (g z :
 
 private theorem messages (proper : NativeMerkle.Proper hash)
     (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source b v) (base ctx : Bytes) :
+    (read : General hash fuel m source b v) (base ctx : Bytes) :
     (GoldFinalAudit.messages m P v base ctx).length ≤ 76 := by
   have extra (msg : Bytes) : (GoldLateAgenda.extra msg).length = 9 := by
     simp [GoldLateAgenda.extra]
@@ -167,7 +173,7 @@ def perFile (fuel : Nat) := cap fuel + 4 + GoldEarlyCalls.limit + extra
 
 theorem audit (proper : NativeMerkle.Proper hash)
     (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source b v) :
+    (read : General hash fuel m source b v) :
     (GoldFinalAudit.entries proper m P source v).length ≤ extra := by
   rw [GoldFinalAudit.count,GoldFinalMerkle.digest_calls,List.length_append]
   obtain ⟨late,_⟩ := GoldFinalMerkle.late_cost proper parsed read
@@ -194,8 +200,8 @@ theorem verify_budget (parsed : TextRecord.decodePlan source = some P)
     have read := GoldReplay.replay_iff.mp ok
     simp only [NativeCalls.Program.run_bind,
       show ∀ x : Bool, (pure x : NativeCalls.Program _).run hash = ([],x) from fun _ => rfl,
-      List.append_nil,GoldFinalAudit.run (fun msg => law.size .blake msg 32) parsed read]
-    exact audit _ parsed read
+      List.append_nil,GoldFinalAudit.run (fun msg => law.size .blake msg 32) parsed read.general]
+    exact audit _ parsed read.general
 
 theorem counted {obs : Observer} {Q F : Nat}
     (parsed : TextRecord.decodePlan source = some P)

@@ -57,7 +57,7 @@ def targets (proper : Proper hash) (m : Mode) (P : Record.Plan) (src : String) (
     [(last proper m P v).bytes,fri v]
 
 private theorem rotated_eq (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel .padded source proof v) :
+    (read : General hash fuel .padded source proof v) :
     rotation v (base hash .padded P source v) = (columns hash P source v).bytes := by
   have len : (base hash .padded P source v).length = 32 := by
     rw [← paired proper parsed read]
@@ -70,7 +70,7 @@ private theorem pure_eq {X : Type} (hash : NativeFri.Suite) (x : X) :
     (pure x : Program X).run hash = ([],x) := rfl
 
 theorem run_headers (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     (headers m P source v).run hash =
       ((targets proper m P source v).map (entry hash),
         (base hash m P source v,GoldMix.context hash.b3 v.run.late.context v.keys)) := by
@@ -185,7 +185,7 @@ private theorem early_msg {d : GoldEarlyRegistry.Descriptor (params m P)}
   · exact ⟨_,List.mem_cons_of_mem _ (List.mem_append_right _ List.mem_cons_self),List.mem_cons_self⟩
 
 theorem descriptor (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v)
+    (read : General hash fuel m source proof v)
     (id : GoldTyped.Request m P) (hit : id ∈ GoldZero.requests parsed read) :
     ∃ b ∈ messages m P v (base hash m P source v) (GoldMix.context hash.b3 v.run.late.context v.keys),
       (NativeJoint.Engine.blake,b) ∈ GoldTyped.inputs id := by
@@ -222,7 +222,7 @@ noncomputable def entries (proper : Proper hash) (m : Mode) (P : Record.Plan) (s
     (entry hash) ++ (GoldRelease.traffic proper m v).filterMap NativeBatchCalls.convert)
 
 theorem run (proper : Proper hash) (parsed : TextRecord.decodePlan source = some P)
-    (read : Decoded hash fuel m source proof v) :
+    (read : General hash fuel m source proof v) :
     ((program m P source v).run hash).1 = entries proper m P source v := by
   simp only [program,Program.run_bind,run_headers proper parsed read,run_query,
     GoldFinalMerkle.audit_eq proper read,entries]
@@ -237,7 +237,7 @@ theorem count (proper : Proper hash) (m : Mode) (P : Record.Plan) (src : String)
   cases m <;> rfl
 
 theorem complete (parsed : TextRecord.decodePlan source = some P) (ω : Tape)
-    (read : Decoded (hashes ω) fuel m source proof v) {es : List Entry}
+    (read : General (hashes ω) fuel m source proof v) {es : List Entry}
     (sub : entries (NativeJoint.proper xof ω) m P source v ⊆ es) :
     GoldRaw.Wrappers m P source ω v es ∧
     (∀ id ∈ GoldZero.requests parsed read, ∃ k ∈ GoldTyped.inputs id, GoldRaw.Asked es k) ∧

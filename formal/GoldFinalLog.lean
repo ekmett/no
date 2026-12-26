@@ -43,7 +43,7 @@ theorem batch_eq (read : Decoded (hashes ω) fuel m source b v) :
     rfl
 
 theorem safe (clean : ∀ b ∈ files, ∀ v,
-    ∀ read : Decoded (hashes ω) fuel m source b v, ∀ id ∈ GoldZero.requests parsed read,
+    ∀ read : Decoded (hashes ω) fuel m source b v, ∀ id ∈ GoldZero.requests parsed read.general,
     ∀ a ∈ GoldTyped.added id tree (observe hashes (GoldTyped.inputs id) ω), ¬a.bad) :
     LinkedRetry.Safe (log parsed m fuel ω files tree) := by
   apply GoldAgenda.clean
@@ -56,7 +56,7 @@ theorem safe (clean : ∀ b ∈ files, ∀ v,
   | some result =>
     have read := GoldReplay.replay_iff.mp ok
     rw [batch_eq parsed read] at seen
-    obtain ⟨id,req,issued⟩ := GoldZero.serves parsed read (proper xof ω) tree a seen
+    obtain ⟨id,req,issued⟩ := GoldZero.serves parsed read.general (proper xof ω) tree a seen
     exact clean file sent result read id req a issued
 
 theorem linked (sent : b ∈ files)
@@ -83,7 +83,7 @@ theorem sound (roots : MerklePrefix.Safe tree)
     (traffic : ∀ b ∈ files, ∀ v, Decoded (hashes ω) fuel m source b v →
       GoldRelease.traffic (proper xof ω) m v ⊆ tree)
     (clean : ∀ b ∈ files, ∀ v,
-      ∀ read : Decoded (hashes ω) fuel m source b v, ∀ id ∈ GoldZero.requests parsed read,
+      ∀ read : Decoded (hashes ω) fuel m source b v, ∀ id ∈ GoldZero.requests parsed read.general,
       ∀ a ∈ GoldTyped.added id tree (observe hashes (GoldTyped.inputs id) ω), ¬a.bad)
     (sent : b ∈ files) (pass : GoldVerifier.verify (hashes ω) fuel m source b = true) :
     Meaning (hashes ω) fuel source b tree (log parsed m fuel ω files tree) :=

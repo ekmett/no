@@ -87,10 +87,10 @@ private theorem height {n : Nat} (low : 8 ≤ n) (high : n ≤ 2^17) : n.log2 �
 theorem late_cost {fuel : Nat} {m : GoldProtocol.Mode} {P : Record.Plan} {source : String}
     {b : Bytes} {v : GoldLink.View}
     (parsed : TextRecord.decodePlan source = some P)
-    (read : GoldLink.Decoded hash fuel m source b v) :
+    (read : GoldLink.General hash fuel m source b v) :
     (digests proper m v).length ≤ 2^20 ∧
     (v.run.late.transcript.roots.zip v.run.late.transcript.betas).length ≤ 16 := by
-  have call := GoldReplay.routed parsed read
+  have call := GoldReplay.routedGeneral parsed read
   cases m with
   | plain =>
     rw [List.length_zip]
@@ -119,7 +119,7 @@ theorem late_cost {fuel : Nat} {m : GoldProtocol.Mode} {P : Record.Plan} {source
 theorem late_traffic {fuel : Nat} {m : GoldProtocol.Mode} {P : Record.Plan} {source : String}
     {b : Bytes} {v : GoldLink.View}
     (parsed : TextRecord.decodePlan source = some P)
-    (read : GoldLink.Decoded hash fuel m source b v) :
+    (read : GoldLink.General hash fuel m source b v) :
     (digests proper m v).length ≤ 2^20 :=
   (late_cost proper parsed read).1
 
