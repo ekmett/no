@@ -34,7 +34,7 @@ theorem merkle (role : Sampler m) (agree : Agree x y .blake m 0)
     {msg : Bytes} (h : Issued .merkle msg) (n : Nat) : x.b3 msg n = y.b3 msg n :=
   fixed role agree h (by decide) (by decide) n
 
-private theorem public_digest {s : String} {Q : Record.Plan}
+theorem public_digest {s : String} {Q : Record.Plan}
     (ok : TextRecord.decodePlan s = some Q) (role : Sampler m)
     (agree : Agree x y .blake m 0) :
     NativeProjection.digest x s = NativeProjection.digest y s := by
@@ -162,12 +162,12 @@ theorem initial (d : Data P) (sel : Selection) (key : Bytes) (role : Sampler m)
     GoldPlainLate.initial x key d sel = GoldPlainLate.initial y key d sel := by
   simp only [GoldPlainLate.initial,scheme _ _ _ _ role agree]
 
-private def checked32 (h : Suite) (msg : Bytes) : Option Bytes := do
+def checked32 (h : Suite) (msg : Bytes) : Option Bytes := do
   let bs := h.b3 msg 32
   guard (bs.length = 32)
   return bs
 
-private theorem wrapper (t : String) (mem : tag t ∈ tags .outer)
+theorem wrapper (t : String) (mem : tag t ∈ tags .outer)
     (framed : ∀ n, GoldRoleSeparation.Framing .outer (tag t) n) (suffix : Bytes)
     (role : Sampler m) (agree : Agree x y .blake m 0) :
     checked32 x (tag t ++ suffix) = checked32 y (tag t ++ suffix) := by

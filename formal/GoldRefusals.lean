@@ -71,7 +71,7 @@ def WeightStop (p : Prefix) (P : Record.Plan) (sel : Selection) (u : Field sel)
     ∃ ws, mix = .ok ws ∧ (more = none ∨
       ∃ ys, more = some ys ∧ ProtectedWeights.quotient p P sel u a d = none)
 
-private theorem weights_or_stop (size : ∀ m n, (p.hash.b3 m n).length = n)
+theorem weights_or_stop (size : ∀ m n, (p.hash.b3 m n).length = n)
     {base d : Bytes} {a : AdaptiveScaled.Head (Field sel)}
     (hb : binding p P (start p P r) (word (r[1]?.getD 0)) (word (r[2]?.getD 0)) = some base)
     (hd : table p P sel u r a = some d) :

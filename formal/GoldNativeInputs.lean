@@ -113,7 +113,7 @@ theorem quotient_eq (d : Data P) (s : Selection) (u : Field s) (ws : List (Field
   congrArg Except.toOption (challenge agree s.field (input:=quotient d s t u)
     (by rw [quotient_size ht]; exact ne))
 
-private theorem folds {q : Modulus} {h : HonestFri.Hashes (Residue q)}
+theorem folds {q : Modulus} {h : HonestFri.Hashes (Residue q)}
     (sized : ∀ k, HonestFri.Sized (h.scalar k)) {n i : Nat} {g z : Residue q}
     {msg : Bytes} {a : Array (Residue q)}
     (hit : (foldInputs (hashes x) 256 h n g z msg a)[i]? = some m) :

@@ -155,6 +155,29 @@ theorem wire (late early : List Nat)
   rw [packets_eq p P sel salts rows late early nonce lim,
     ProtectedWire.Shape.wire _ _ _ _ _ _ (consistent p P sel salts rows nonce lim proper)]
 
+-- The same parent operation and salted leaf digests determine
+-- all five roots, independently of reads on other hash inputs.
+theorem hashes_eq {p q : Prefix} (node : parents p = parents q)
+    (leaf : ∀ t hdr i salt data, p.hash.b3 (SaltedMerkle.leaf p.nonce t hdr i salt data) 32 =
+      q.hash.b3 (SaltedMerkle.leaf q.nonce t hdr i salt data) 32) :
+    bits p = bits q ∧ root p = root q := by
+  have same (z : Salts) (u : Tree) (f : Nat → Bytes) (mod height : Nat) :
+      reduce p z u f mod height = reduce q z u f mod height := by
+    have eq : label p mod height z u f = label q mod height z u f := by
+      funext i
+      unfold label
+      split
+      · unfold digest
+        rw [leaf]
+      · rfl
+    unfold reduce
+    rw [eq,node]
+  constructor
+  · funext _ _ _
+    exact same ..
+  · funext _ _ _ _ _
+    exact same ..
+
 private theorem reduce_congr {q h : Nat} {row other : Nat → Bytes}
     (same : ∀ i, i < 2^h → row i = other i) :
     reduce p salts t row q h = reduce p salts t other q h := by

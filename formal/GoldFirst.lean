@@ -200,7 +200,7 @@ def rotated (hash : Suite) (fuel : Nat) (sel : Selection) (root : Bytes)
   guard ((u / scale)^head.size ≠ shift^head.size)
   return u
 
-private theorem divided {F : Type} [Lean.Grind.Field F] {r : Ω → F} {den : Nat}
+theorem divided {F : Type} [Lean.Grind.Field F] {r : Ω → F} {den : Nat}
     (fresh : FreshDraw.Fresh s r den) {scale : F} (nz : scale ≠ 0) :
     FreshDraw.Fresh s (fun ω => r ω / scale) den := by
   intro x

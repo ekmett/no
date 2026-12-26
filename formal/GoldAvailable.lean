@@ -43,7 +43,7 @@ private theorem bind_live {A B : Type} {x : Option A} {f : A → Option B}
   obtain ⟨a,rfl⟩ := live
   exact next a
 
-private theorem bound_live (size : NativeMerkle.Proper p.hash) (P : Record.Plan)
+theorem bound_live (size : NativeMerkle.Proper p.hash) (P : Record.Plan)
     (pin trace aux : Bytes) : ∃ d, binding p P pin trace aux = some d := by
   unfold binding GoldRotatedLate.binding
   refine bind_live (hashed size _) fun _ => ?_

@@ -65,7 +65,7 @@ theorem foldInputs_length (hash : Suite) (fuel : Nat) {p : Modulus}
     · exact Nat.zero_le _
     · exact ih _ _ _ _
 
-private theorem play (law : NativeJoint.Xof hash) (fuel : Nat) {p : Modulus}
+theorem fold_inputs_or_exhausted (law : NativeJoint.Xof hash) (fuel : Nat) {p : Modulus}
     (h : HonestFri.Hashes (Residue p)) (j : Nat) (g z : Residue p) (m : Bytes)
     (a : Array (Residue p)) :
     (∃ t last, FriVector.play h (fun x => (NativeFri.challenge hash fuel p x).toOption)
@@ -124,7 +124,7 @@ private theorem fold_stop (law : NativeJoint.Xof hash)
   let z := shift P sel
   let claim := d.trace sel u
   let V := mixed d sel table u ws c
-  rcases play law fuel (scheme hash sel.field key table l) (l+1) (gen sel P) z
+  rcases fold_inputs_or_exhausted law fuel (scheme hash sel.field key table l) (l+1) (gen sel P) z
       (NativeFri.start sel.field key (header table l) z claim)
       (FriVector.tabulate (l+1) (gen sel P) z V) with ⟨t,last,played,depth⟩ | hit
   · obtain ⟨words,read,count⟩ := CausalFri.query_words (m:=512)

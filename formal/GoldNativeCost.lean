@@ -164,7 +164,7 @@ private theorem cover (x : Tape) (stop : GoldLocal.Native src d b x) :
       ⟨p,t,fixed,u,point,ws,c,mix,draw,?_⟩,.exhausted,bad⟩
     exact List.getElem?_eq_some_iff.mpr ⟨hi,eq⟩
 
-private theorem union {A B : Type} (xs : List A) (f : B → A → Prop)
+theorem union {A B : Type} (xs : List A) (f : B → A → Prop)
     (each : ∀ i, 2^256 * count xs (f i) ≤ xs.length) (ks : List B) :
     2^256 * count xs (fun x => ∃ i ∈ ks, f i x) ≤ ks.length * xs.length := by
   induction ks with

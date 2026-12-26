@@ -37,7 +37,7 @@ def Cubic (src : Source P) (d : Data P) (b : Pin) (x : Tape) :=
     ∃ u ctx, GoldPlainLate.Reached h 256 key (GoldPlain.raw h src) (GoldPlain.compiled h P) d sel u ctx ∧
       GoldPlain.CubicStop h d sel u ctx
 
-private theorem charge {A : Type} {K : Nat}
+theorem charge {A : Type} {K : Nat}
     (reach : Tape → A → Prop) (stop : Tape → A → Prop) (reads : A → Bytes → Prop)
     (unique : ∀ {x a b}, reach x a → reach x b → a = b)
     (stable : ∀ {x y a m}, reach x a → reads a m →
@@ -144,26 +144,20 @@ theorem field (R : Tape → Selection → Bytes → Prop)
 open NativeRefusal (pointMessage)
 open GoldLateHonest (header)
 
-private theorem point (d : Data P) (a : Selection) (p t : Bytes) (s : List Tape)
-    (hp : p.length = 32) (ht : t.length = 32)
+theorem pointLaw (a : Selection) (p t : Bytes) (N : Nat) (z : LinkedComplete.Field a)
+    (s : List Tape) (hp : p.length = 32) (ht : t.length = 32)
+    (sized : NativeOwnership.Size N)
     (blind : ∀ i < 128, Blind hashes (pool support horizon) s .blake
-      (pointMessage a.field p (header t (height P)) (shift P a) ++ little 4 i) 0) :
-    2^256 * count s (fun x => ∃ e, NativeFri.outsidePoint (hashes x) 256 a.field p
-      (header t (height P)) (shift P a) = .error e) ≤ 3*s.length := by
+      (pointMessage a.field p ⟨none,N,t,[]⟩ z ++ little 4 i) 0) :
+    let head : NativeFri.Public := ⟨none,N,t,[]⟩
+    (2^256 * count s (fun x => ∃ e,
+      NativeFri.outsidePoint (hashes x) 256 a.field p head z = .error e) ≤ 3*s.length) ∧
+    NativeRefusal.Counters hashes 256 a.field
+      (pointMessage a.field p head z) (N/4) z (List.range' 0 128) s := by
   -- The outside address reads only size and table, so every completion
   -- of the still absent initial root gives the same counter loop.
-  let head := {header t (height P) with initial := t}
-  let z := shift P a
+  let head : NativeFri.Public := ⟨none,N,t,t⟩
   let msg := pointMessage a.field p head z
-  have sized : NativeOwnership.Size head.size := by
-    obtain ⟨lo,hi,_⟩ := GoldPlainLate.shape d a
-    have low := Nat.pow_le_pow_right (by decide : 0 < 2) lo
-    have high := Nat.pow_le_pow_right (by decide : 0 < 2) hi
-    unfold NativeOwnership.Size
-    change 8 ≤ 4*2^height P ∧ 4*2^height P ≤ 2^17 ∧ 2^(4*2^height P).log2 = 4*2^height P
-    rw [show 4*2^height P = 2^(height P+2) by rw [Nat.pow_succ,Nat.pow_succ]; omega,
-      Nat.log2_two_pow,Nat.pow_succ,Nat.pow_succ]
-    omega
   have parsed := NativeHeader.parse_render (h:=head) sized (fun _ h => nomatch h) ht ht
   have ok : NativeOwnership.Admitted (.outside (NativeAddress.scope p head z) 0) :=
     ⟨⟨⟨hp,little_length ..,little_length ..,Nat.lt_of_le_of_lt sized.2.1 (by decide),ht⟩,by decide⟩,sized⟩
@@ -171,7 +165,8 @@ private theorem point (d : Data P) (a : Selection) (p t : Bytes) (s : List Tape)
       NativeJoint.blocks (.outside (NativeAddress.scope p head z) 0) := by
     rw [← List.range_eq_range']
     rfl
-  apply NativeRefusal.runtime a.passed parsed z
+  suffices law : NativeRefusal.Counters hashes 256 a.field msg (N/4) z (List.range' 0 128) s from
+    ⟨NativeRefusal.runtime a.passed parsed z law,law⟩
   apply GoldFirstDecode.counters (NativeWorld.laws_of_le support space.blocks)
   · rw [eq]
     exact NativeOwnership.nodup ok.1
@@ -182,6 +177,24 @@ private theorem point (d : Data P) (a : Selection) (p t : Bytes) (s : List Tape)
       (NativeRefusal.request_length parsed hp z i)) (by decide)),
       by rw [(NativeOwnership.blake_iff ok).mpr seen]; rfl,
       blind i (by simpa using List.mem_range'.mp hi)⟩
+
+private theorem point (d : Data P) (a : Selection) (p t : Bytes) (s : List Tape)
+    (hp : p.length = 32) (ht : t.length = 32)
+    (blind : ∀ i < 128, Blind hashes (pool support horizon) s .blake
+      (pointMessage a.field p (header t (height P)) (shift P a) ++ little 4 i) 0) :
+    2^256 * count s (fun x => ∃ e, NativeFri.outsidePoint (hashes x) 256 a.field p
+      (header t (height P)) (shift P a) = .error e) ≤ 3*s.length := by
+  let head := header t (height P)
+  have sized : NativeOwnership.Size head.size := by
+    obtain ⟨lo,hi,_⟩ := GoldPlainLate.shape d a
+    have low := Nat.pow_le_pow_right (by decide : 0 < 2) lo
+    have high := Nat.pow_le_pow_right (by decide : 0 < 2) hi
+    unfold NativeOwnership.Size
+    change 8 ≤ 4*2^height P ∧ 4*2^height P ≤ 2^17 ∧ 2^(4*2^height P).log2 = 4*2^height P
+    rw [show 4*2^height P = 2^(height P+2) by rw [Nat.pow_succ,Nat.pow_succ]; omega,
+      Nat.log2_two_pow,Nat.pow_succ,Nat.pow_succ]
+    omega
+  exact (pointLaw space a p t _ _ s hp ht sized blind).1
 
 theorem outside (d : Data P) (R : Tape → Selection → Bytes → Bytes → Prop)
     (unique : ∀ {x a b p q t v}, R x a p t → R x b q v → a = b ∧ p = q ∧ t = v)
