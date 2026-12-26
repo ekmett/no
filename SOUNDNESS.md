@@ -1294,15 +1294,13 @@ Include [verification and audit](formal/GoldFinishCost.lean) calls in
 `Qpost`. The corresponding bound also limits the joint probability
 that the simulator emits a file and the reader rejects it.
 
-#### Repeated attempts with typed ideal draws
+#### Repeated attempts on one plan
 
 [BatchRelease.batch](formal/BatchRelease.lean) uses the typed prover
-draws of `SingleRelease` for `r` attempts on the same plan. The
-sequential byte allowance above applies to the single-attempt
-theorem. Fix the list of checked
-assignments before sampling. They may differ or repeat. All attempts
-share the observers' oracle and use independent nonce, salt and prover
-draws. The continuation sees every proof and refusal in order. The
+draws of `SingleRelease` for `r` attempts on the same plan. Fix the list
+of checked assignments before sampling. They may differ or repeat.
+All attempts share the observers' oracle and use independent nonce,
+salt and prover draws. The continuation sees every proof and refusal in order. The
 corresponding event bound is
 
 ```
@@ -1329,6 +1327,19 @@ choice is hidden from the observer. The corresponding bound is
 between attempts both for possible earlier nonce exposure and for
 observations after a release. It charges each nonce against all other
 attempts, including those that would refuse.
+
+[GoldWriterBatch.adaptive](formal/GoldWriterBatch.lean) allows the
+same history-dependent policy. The writer receives an independent
+uniform byte tape of length `GoldPaddedStream.limit P` per attempt.
+On the shared finite ideal suite, the event bound becomes
+
+```
+3r·2^254 / 2^512 + r·(Qpre + 2·Qpost + h + (r−1) + 3) / 2^256
+```
+
+The extra `3r/2^256` covers scan exhaustion. The same caller may read,
+request an attempt or stop. A refusal consumes an attempt and remains
+visible. Every emitted proof verifies on the suite answering the reads.
 
 These theorems give no simulator efficiency bound and exclude internal
 prover observations. Concrete hashes, randomness sources and equivalence

@@ -31,7 +31,7 @@ open BatchAdaptive (map_mix)
 open DependentMixture (positive)
 open LateMask (Close)
 
-private theorem origin {I X : Type} {is : List I} {xs : I → List X} {y : X}
+theorem origin {I X : Type} {is : List I} {xs : I → List X} {y : X}
     (hit : y ∈ mix is xs) : ∃ i ∈ is, y ∈ xs i := by
   obtain ⟨i,hi,h⟩ := List.mem_flatMap.mp hit
   obtain ⟨_,hy,h⟩ := List.mem_flatten.mp h
@@ -41,7 +41,7 @@ private theorem origin {I X : Type} {is : List I} {xs : I → List X} {y : X}
 def rows (r : Nat) (xs : Bytes → List (Writer P)) :=
   product ((List.range r).map fun _ => mix nonces xs)
 
-private theorem picked {I X : Type} {is : List I} {vs : List X} {zs : List X}
+theorem picked {I X : Type} {is : List I} {vs : List X} {zs : List X}
     (hit : vs ∈ product (is.map fun _ => zs)) :
     vs.length = is.length ∧ ∀ v ∈ vs, v ∈ zs := by
   induction BatchHybrid.mem.mp hit with

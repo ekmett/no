@@ -1574,9 +1574,12 @@ The [batch theorem](formal/BatchRelease.lean) uses fresh typed ideal
 draws for a fixed list of checked assignments on one plan. All attempts
 share the same ideal oracle. A [separate bound](formal/BatchPolicyBound.lean)
 also permits stopping, interleaving oracle reads and privately choosing
-the next checked assignment from public history. These results do not
-establish zero knowledge for either CLI mode or certify its randomness
-source.
+the next checked assignment from public history. For that interaction,
+[GoldWriterBatch.adaptive](formal/GoldWriterBatch.lean) uses an independent
+uniform finite byte tape per writer attempt. With an attempt cap of `r`,
+scan exhaustion adds at most `3r/2^256` to the event bound. These results
+do not establish zero knowledge for either CLI mode or certify its
+randomness source.
 
 **Regenerate v1 and v2 padded proofs.** Rust and Lean accept only
 `NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses

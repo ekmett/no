@@ -8409,6 +8409,24 @@ shared suite even when table sizes vary by nonce.
 the entire observation. `GoldWriterRelease.audit` includes verifier
 and audit traffic in the later call budget.
 
+[GoldWriterBatch.adaptive](GoldWriterBatch.lean) extends the
+history-dependent policy theorem to the streaming v3 writer.
+Each of at most `r` attempts uses an independent uniform tape of
+length `GoldPaddedStream.limit P`. One finite ideal suite serves
+all attempts and observer calls. With the same `Q`, `N` and `h` as in
+`BatchPolicy.adaptive`, the event difference from the policy-independent
+model is at most `3r·2^254/2^512 + r·(Q+2N+h+(r−1)+3)/2^256`.
+
+[The one-attempt bound](GoldBatchAction.lean) applies at each public
+history before the [next tape](GoldBatchRun.lean) is read. The
+[projection](GoldBatchProjection.lean) preserves the ordered seeds
+jointly with the oracle, including repeated nonces. This lets the
+[alignment proof](GoldBatchAlign.lean) use that same oracle for each
+writer. `GoldWriterBatch.same_caller` runs the observer unchanged with
+simulated outcomes. Refusals remain visible and consume a position.
+`GoldWriterBatch.verified` proves every actual receipt verifies on
+the suite that answered all the observer’s reads.
+
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
 limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the
