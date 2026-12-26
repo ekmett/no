@@ -86,7 +86,7 @@ fn requests(
     body: &[u8],
     n: usize,
     point: Element,
-    binding: (&[u8], [u8; 32], blake3::Hash),
+    check: impl FnOnce(&crate::RetainedOpening, &[Element], [Element; 3]) -> Result<(), String>,
 ) -> Result<Answers, String> {
     let active = layout.ring_rows().count();
     let live = active + matrix.h;
@@ -116,13 +116,21 @@ fn requests(
         }
     }
     assert_eq!(direct, matrix.reply(f, &request));
-    let (context, integer, table) = binding;
-    let start = || prefix::Check::new(f, integer, table, point, &opening, reserve, direct);
-    prefix::audit(start, context, integer, body)?;
+    check(&opening, reserve, direct)?;
     Ok((opening.bias(), request, direct))
 }
 
 fn audit(source: &Plan, values: &str, lower: bool, h: usize) -> Result<(), String> {
+    run(source, values, lower, h, None)
+}
+
+fn run(
+    source: &Plan,
+    values: &str,
+    lower: bool,
+    h: usize,
+    fixture: Option<&mut String>,
+) -> Result<(), String> {
     if !(1..=4096).contains(&h) {
         return Err("invalid audit reserve".into());
     }
@@ -166,7 +174,23 @@ fn audit(source: &Plan, values: &str, lower: bool, h: usize) -> Result<(), Strin
             &body,
             n,
             point,
-            (&context, integer, table),
+            |opening, reserve, reply| {
+                let start =
+                    || prefix::Check::new(f, integer, table, point, opening, reserve, reply);
+                let proof = prefix::audit(start, &context, integer, &body)?;
+                if let Some(out) = fixture {
+                    *out = prefix::parity::fixture(
+                        start,
+                        &body,
+                        &proof,
+                        integer,
+                        table,
+                        (n, point),
+                        reply,
+                    )?;
+                }
+                Ok(())
+            },
         )
     })
 }

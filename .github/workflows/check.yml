@@ -166,6 +166,7 @@ jobs:
             scalar::separator::columns::components::public_children solver::cover::incidence::layouts \
             solver::census::polynomial::singular::comparison::retry_ranks
           run_laws no_proof \
+            field::padding::masked::retained::prefix::parity::combined_packet \
             ring::tests::compare_lean \
             tape::slot_tests::check_physical_sweeps \
             tape::revisions::tests::compare_arenas \

@@ -805,6 +805,7 @@ roots = [
   "PayloadBits",
   "CombinedCheck",
   "CombinedPacket",
+  "CombinedPacketBytes",
   "RoundMask",
   "RoundTransfer",
   "JointRounds",

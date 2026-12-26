@@ -7099,8 +7099,14 @@ accepted under its own key at the final `d` coordinates.
 `ordered` uses a common issuer across tapes, with each chunk fixed
 before its challenge. Honest coefficients exist for every legal round.
 `quadratic` proves agreement with the earlier two-coefficient replay.
-These are field-level results. Scalar byte parsing, challenge generation
-and the terminal authenticator remain separate obligations.
+[CombinedPacketBytes.lean](CombinedPacketBytes.lean) proves that the
+scalar reader accepts exactly this sequence in canonical 32-byte
+little-endian cells, with no trailer and a separate token. The internal
+[quartic fixture](CombinedPacketCases.lean) checks a Rust triangle
+packet against Lean's independently computed weights, round evaluations
+and disclosed terminal. It checks the supplied prime candidate and takes
+the transcript challenges as inputs. It does not reproduce hash draws
+or authenticate a hidden matrix.
 
 [RoundMask.lean](RoundMask.lean) adds a separate mask to these nonlinear
 rounds. Each coordinate gets an independent degree-at-most-`D` polynomial

@@ -8,6 +8,8 @@ use super::{
 use crate::RetainedOpening;
 use blake3::{Hash, Hasher};
 
+pub(super) mod parity;
+
 pub(super) struct Check<'a> {
     f: &'a Field,
     h: Hasher,
@@ -261,7 +263,7 @@ pub(super) fn audit<'a>(
     context: &[u8],
     integer: [u8; 32],
     body: &[u8],
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     let prover = start();
     let v = prover.cells(body)?;
     let proof = prover.prove(v);
@@ -270,7 +272,8 @@ pub(super) fn audit<'a>(
     let (f, bits) = (verifier.f, verifier.bits);
     verifier.replay(&proof, Some(&body), |bytes, path, y| {
         pin(context, bytes) == integer && disclosed(f, bits, bytes, path) == y
-    })
+    })?;
+    Ok(proof)
 }
 
 // Pin a test matrix of unrestricted scalars directly before selecting q.
