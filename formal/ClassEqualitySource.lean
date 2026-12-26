@@ -42,6 +42,22 @@ private def parse (tokens : List String) : Option Claim := do
     return ⟨← ClassNorm.layout members after,name,carrier,lhs,rhs,body,ok⟩
   | _ => failure
 
+def Claim.names (p : Claim) := p.layout.laws.flatMap fun l => [l.motive,l.name]
+
+def Claim.Fresh (p : Claim) (s : Scope) (a : Assembly) : Prop :=
+  p.names = [] ∨
+    (p.names.length + a.probe.header.objects.length + a.probe.methods.length +
+      a.probe.helpers.length + a.probe.instances.length + 3 ≤ 4096 ∧
+    p.names.Nodup ∧ ∀ x ∈ p.names, x ∉ p.name :: (Foundation.reserved ++ a.visible ++ s.2.map Prod.snd))
+
+private instance (p : Claim) (s : Scope) (a : Assembly) : Decidable (p.Fresh s a) := by
+  let reserved := Std.HashSet.ofList (p.name :: (Foundation.reserved ++ a.visible ++ s.2.map Prod.snd))
+  apply decidable_of_iff (p.names = [] ∨
+    (p.names.length + a.probe.header.objects.length + a.probe.methods.length +
+      a.probe.helpers.length + a.probe.instances.length + 3 ≤ 4096 ∧
+      p.names.Nodup ∧ ∀ x ∈ p.names, x ∉ reserved))
+  simp [reserved,Claim.Fresh,Std.HashSet.mem_ofList]
+
 structure Request (src : ModuleSource.Source) where
   claim : Claim
   written : src.entry.tokens = claim.tokens
@@ -52,6 +68,7 @@ structure Request (src : ModuleSource.Source) where
   assembly : Assembly
   assembled : ClassUnary.finish state (claim.lower src).entry = some assembly
   authority : RefineSource.Library src claim.members claim.name scope assembly
+  fresh : claim.Fresh scope assembly
   atom : Nat
   data : DataBlock
   declared : data ∈ assembly.probe.header.data
@@ -77,7 +94,7 @@ def read (src : ModuleSource.Source) : Option (Request src) := do
   if written : src.entry.tokens = p.tokens then
     let ⟨st,loaded,a,assembled⟩ ← ClassUnary.assemble (p.lower src)
     let ⟨s,bound⟩ ← (bind st.exports src.entry).attach
-    if auth : RefineSource.Library src p.members p.name s a then
+    if auth : RefineSource.Library src p.members p.name s a ∧ p.Fresh s a then
       let h := a.probe.header
       let lookup := resolve s (qualifier src.entry)
       let name ← lookup p.carrier
@@ -89,7 +106,7 @@ def read (src : ModuleSource.Source) : Option (Request src) := do
           h.name = p.name ∧ h.target = .atom i then
         if names : lookup p.carrier = some d.name ∧ d.name ∈ a.visible ∧
             y ∈ a.visible ∧ d.ctors[j]? = some (y,.atom i) then
-          return ⟨p,written,st,loaded,s,bound,a,assembled,auth,i,d,List.mem_of_find?_eq_some member,
+          return ⟨p,written,st,loaded,s,bound,a,assembled,auth.1,auth.2,i,d,List.mem_of_find?_eq_some member,
             valid.1,valid.2.1,valid.2.2.1,valid.2.2.2,names.1,names.2.1,y,j,out,
             names.2.2.1,names.2.2.2⟩
   failure

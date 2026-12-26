@@ -93,7 +93,7 @@ def parse (owner : Option String) (code : String) : Except String Unit :=
   if code.utf8ByteSize > maxBytes then .error "source too large"
   else if owner.any (!LFSyntax.identifier ·) then .error "invalid module name"
   else do
-    let lines ← (LFSyntax.Layout.pieces code.data).mapM tokens
+    let lines ← (LFSyntax.Layout.pieces code.data (ordinary := true)).mapM tokens
     let words := lines.flatten
     if !boundaries words then .error "invalid LF token boundary"
     else
@@ -224,6 +224,37 @@ theorem parsed {owner code f} (ok : parse owner code = .ok f) :
   exact ⟨rfl,direct (by assumption)⟩
 
 #print axioms parsed
+
+-- A terminal case closes at the next declaration without closing a
+-- member block. Continuations never create a sibling separator.
+#guard (parse none "barrierLaw : 1 b : barrier. restored b =
+  b => case b return restored of
+    lowered => refl barrier lowered
+    raised => refl barrier raised
+%norm twice lowered : barrier").toOption.map Unit.tokens ==
+  some ["barrierLaw",":","1","b",":","barrier",".","restored","b","=","b","=>","case","b",
+    "return","restored","of","<arms>","lowered","=>","refl","barrier","lowered","<arm>",
+    "raised","=>","refl","barrier","raised","<endcase>",";","%norm","twice","lowered",":","barrier",";"]
+#guard (parse none "f : (t
+  -> t) = λof x =>
+    case of return
+    m::of of # family
+  m::red =>
+    x
+  m::blue => of").toOption.map Unit.tokens ==
+  some ["f",":","(","t","->","t",")","=","λ","of","x","=>","case","of","return","m::of","of",
+    "<arms>","m::red","=>","x","<arm>","m::blue","=>","of","<endcase>",";"]
+#guard Id.run do
+  let read := fun s => (parse none s).toOption.map Unit.tokens
+  let head := "f x = case x of"
+  let first := head ++ "\n    red => blue"
+  let second := "blue => red"
+  let good := read (first ++ "\n    " ++ second)
+  return good.any (·.contains "<arm>") && (read head).isNone &&
+    (read (first ++ "\n   " ++ second)).isNone &&
+    [" ", "\n     ", " <arm> "].all (fun gap => read (first ++ gap ++ second) != good) &&
+    read "of return = return of of\n  return of" ==
+      some ["of","return","=","return","of","of","return","of",";"]
 
 -- A qualified reference is an exact physical spelling. Prose, spaces,
 -- comments and continuations may not join separate pieces of a name.

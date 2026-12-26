@@ -4,7 +4,7 @@ import ClosedDerivation
 import ModuleClosedSound
 import ModuleClassClosedSound
 import RefinementTyping
-import ClassEqualityTyping
+import ClassLawTyping
 
 namespace No.EventText.ClosedDispatch
 set_option autoImplicit false
@@ -109,7 +109,7 @@ inductive Accepted (input : Input) (dag : String) :
       (r : ClassEqualityClosed.Reading q c dag) (parsed : ClassEqualitySource.read src = some q)
       (prepared : ModuleClassDeclarations.prepare q.assembly.probe = some c)
       (read : ClassEqualityClosed.read q c dag = some r)
-      (typed : ClassEqualityClosed.TypedGraph r) :
+      (laws : ClassLaw.Typed q c) (typed : ClassEqualityClosed.TypedGraph r) :
       Accepted input dag c.registration.header r.view.state r.view.checked.caller
 
 -- This starts at the pure boundary reached by --verify-closed, after
@@ -160,7 +160,7 @@ theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
       (RefineClosed.Reading.typing valid action) obs,r.view.judgment⟩
   case equality =>
     obtain ⟨q,c,r,parsed,prepared,read⟩ := ClassEqualityClosed.check_iff.mp ok
-    exact ⟨_,_,_,.equality route q c r parsed prepared read r.typing,r.view.judgment⟩
+    exact ⟨_,_,_,.equality route q c r parsed prepared read (ClassLaw.typed r) r.typing,r.view.judgment⟩
 
 #print axioms unary_origin
 #print axioms class_origin

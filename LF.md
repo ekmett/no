@@ -2781,9 +2781,27 @@ graph verdict only.
 
 The equality reader allows data declarations after the class and
 between instances. Declare each carrier before its instance. A
-normalization request can use only earlier instances. The dependent
-case in the full [barrier example](examples/action.no), local `let`
-bindings and nested cases remain outside this check.
+normalization request can use only earlier instances.
+
+In [the full example](examples/action.no), the graph proves
+`signalLaw` about the colors. Lean also checks the separate
+`barrierLaw` in the source. It verifies that `twice` returns each
+barrier state to itself and checks the corresponding case proof.
+
+```sh
+s=examples/action.no
+d=$(mktemp -d)
+target/release/no "$s" --proof-graph > "$d/signal.dag"
+formal/.lake/build/bin/no-lean --verify-closed "$s" "$d/signal.dag"
+```
+
+For this [dependent case](formal/README.md#checking-a-closed-class-equality),
+put the erased predicate and its linear proof together after the class
+declarations and instances, before the goal. Match every constructor
+of a finite enumeration once, in any order. Each arm can use
+reflexivity at its own constructor, such as `refl barrier lowered`,
+or an identity proof such as `p x => x`. Local `let` bindings and
+nested cases remain outside this check.
 
 ### Proving that a class call exists
 

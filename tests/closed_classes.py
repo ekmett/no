@@ -458,6 +458,69 @@ next a x = display (step x)
     proof.write_text("roofTrip = refl floor roof\n")
     run(checker, "--verify-proof", proof, lift, accept=False)
 
+    # The graph records the color claim. The unused barrier proof and
+    # every normalization request must also check in the original file.
+    barriers = Path(__file__).resolve().parents[1] / "examples" / "action.no"
+    proof.write_text("signalLaw = refl color amber\n")
+    graph.write_text(run(checker, "--compile-proof", proof, barriers))
+    run(checker, "--verify-proof", graph, barriers)
+    run(lean, "--verify-closed", barriers, graph)
+
+    # The three constructors and the helper are absent from the final
+    # graph. A false last branch still invalidates the whole source.
+    laws = """%use foundation
+%data shade : type where
+  red : shade
+  green : shade
+  blue : shade
+%data flag : type where
+  high : flag
+%class motion a where
+  step : a ⊸ a
+once : [motion A]. A ⊸ A
+once x = step x
+%instance motion shade where
+  step x = case x of
+    red => red
+    green => green
+    blue => blue
+%instance motion flag where
+  step x = x
+fixed : 0 b : shade. type = b => eq shade (once b) b
+still : 1 x : shade. fixed x =
+  x => case x return fixed of
+    green => p z => z
+    red => refl shade red
+    blue => refl shade blue
+%norm step blue : shade
+steady : 0 b : flag. type = b => eq flag (step b) b
+single : 1 x : flag. steady x =
+  x => case x return steady of
+    high => refl flag high
+%synth use : eq flag (step high) high
+"""
+    checked_laws = compile_graph(laws, "refl flag high")
+    assert "def once " not in checked_laws and "const shade " not in checked_laws
+    for change in ("blue => green", "green => red"):
+        label = change.split()[0]
+        verify(laws.replace(f"{label} => {label}", change), checked_laws, accept=False)
+    verify(laws.replace("once b", "step b"), checked_laws)
+
+    # The same declaration and evaluation allowance covers all laws.
+    declarations, tail = laws.split("fixed :")
+    law = "fixed :" + tail.split("%norm")[0]
+    goal_law = "%synth use : eq flag (step high) high\n"
+
+    def many(count):
+        return declarations + "".join(
+            law.replace("fixed", f"fixed{i}").replace("still", f"still{i}") for i in range(count)
+        ) + goal_law
+
+    verify(many(4), checked_laws)
+    source.write_text(many(128))
+    run(checker, "--verify-proof", graph, source)
+    run(lean, "--verify-closed", source, graph, accept=False)
+
     # Direct verification follows the supplied function through the
     # cycle, including paths longer than the number of constructors.
     action = """%use foundation
@@ -610,5 +673,37 @@ twice : [action A]. A ⊸ A = x => step (step x)
     body = "step (" * 29 + "x" + ")" * 29
     compile_graph(observed, f"b k => k (x => {body}) <p x => x, <q y => y, r z => z>>")
     run(lean, "--spine-values", graph, source, accept=False)
+
+    # A source-only law can shadow start with its bound value. Its
+    # branches still refer to the same constructors in either order.
+    fixed = "%use foundation\n" + data + methods + instance + """\
+fixed : 0 arg : color. type = start => eq color (step start) start
+law : 1 i : color. fixed i =
+  value => case value return fixed of
+    blue => refl color blue
+    red => p h => h
+%synth use : eq color (step red) red
+"""
+    law = compile_graph(fixed, "refl color red")
+    arms = "    blue => refl color blue\n    red => p h => h"
+    verify(fixed.replace(arms, "\n".join(reversed(arms.splitlines()))), law)
+    for original, bad in [
+        ("start => eq color (step start) start", "step => eq color (step step) step"),
+        ("value", "refl"),
+        ("fixed", "step"),
+        ("refl color blue", "refl color red"),
+        ("red => p", "blue => p"),
+        ("    red => p h => h\n", ""),
+        ("blue\n    red =>", "blue red =>"),
+        ("blue\n    red =>", "blue\n       red =>"),
+        ("%synth", "garbage\n%synth"),
+    ]:
+        verify(fixed.replace(original, bad), law, accept=False)
+
+    # The source boundary cannot discard even an unused postulate.
+    source.write_text(fixed.replace("%synth", "unused : type\n%synth"))
+    graph.write_text(law)
+    run(checker, "--verify-proof", graph, source)
+    run(lean, "--verify-closed", source, graph, accept=False)
 
 print("Closed classes passed method order, implicit evidence and instance replay checks")

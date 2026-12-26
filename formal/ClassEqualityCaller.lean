@@ -55,9 +55,10 @@ inductive Written (q : Context src) (c : Certificate q.assembly.probe) :
       Written q c vars (.app f x) (.app u v)
   | lam : Written q c (x::vars) b t → Written q c vars (.lam x b) (.lam t)
 
-structure Valid (q : Context src) (c : Certificate q.assembly.probe) (lhs : Raw) (active : Bool := true) : Prop where
+structure Valid (q : Context src) (c : Certificate q.assembly.probe) (lhs : Raw)
+    (active : Bool := true) (goal : Ty := .base (.atom q.atom)) : Prop where
   written : Written q c [] q.expr lhs
-  evidence : ∃ e, erase 0 e = lhs ∧ Index.verify (c.declarations.map normal) (.base (.atom q.atom)) e ∧
+  evidence : ∃ e, erase 0 e = lhs ∧ Index.verify (c.declarations.map normal) goal e ∧
     ModuleClassContext.Valid q.assembly c (.ready none) 0 active e
 
 variable {q : Context src} {c : Certificate q.assembly.probe}
@@ -187,9 +188,9 @@ decreasing_by all_goals omega
 end
 
 def replay (q : Context src) (c : Certificate q.assembly.probe)
-    (inv : Inventory q.assembly c) (lhs : Raw) (budget : Nat) :
-    Option ({on : Bool // Valid q c lhs on} × Nat) := do
-  let goal := Ty.base (.atom q.atom)
+    (inv : Inventory q.assembly c) (lhs : Raw) (budget : Nat)
+    (goal : Ty := .base (.atom q.atom)) :
+    Option ({on : Bool // Valid q c lhs on goal} × Nat) := do
   let (arg,left) ← (against inv (ModuleClassTransitions.outer c) [] none goal 256 q.expr lhs).run budget
   if ok : Index.verify (c.declarations.map normal) goal arg.term then
     return (⟨arg.active,arg.written,arg.term,arg.exactTerm,ok,arg.valid⟩,left)
@@ -207,6 +208,25 @@ theorem checked {q : ClassEqualitySource.Request src} {c : Certificate q.assembl
   obtain ⟨_,_,⟨⟨on,h⟩,_⟩,_,yes⟩ := ok
   change on = true at yes
   exact yes ▸ h
+
+-- The candidate still has to pass both replay and raw checking.
+def build (q : ClassEqualitySource.Request src) {a : EventText.ModuleClassAssembly.Assembly}
+    {c : Certificate a.probe} (inv : Inventory a c) : Nat → Nat → Expr → Option (Raw × Index.Ty)
+  | 0,_,_ => none
+  | _+1,k,.name x => do
+    let name ← resolve q.scope (qualifier src.entry) x
+    let j ← (c.registration.header.objects.map Prod.fst).idxOf? name
+    if j < c.registration.block.first then
+      let (_, .atom t) ← c.registration.header.objects[j]? | failure
+      return (.atom (objectKey j),.base (.atom t))
+    let h ← ModuleClassHeads.dispatch inv (ModuleClassTransitions.outer c) k j
+    return (ModuleClassPath.erase 0 h.term,h.ty)
+  | n+1,k,.app f x => do
+    let (fn,.arr _ (.base (.atom dom)) cod) ← build q inv n k f | failure
+    let (arg,ty) ← build q inv n dom x
+    guard (ty = .base (.atom dom))
+    return (.app fn arg,cod)
+  | _,_,_ => none
 
 open ModuleClassContext (Authorized)
 
@@ -235,7 +255,7 @@ private theorem selected {n depth m k d : Nat} {e : Proof} {mark : Bool}
     | right inner => exact right inner
   | lam _ body => cases occ with | lam inner => exact body inner
 
-theorem Valid.dispatch {lhs : Raw} (ok : Valid q c lhs) :
+theorem Valid.dispatch {lhs : Raw} {goal : Ty} (ok : Valid q c lhs true goal) :
     ∃ e, erase 0 e = lhs ∧ Authorized q.assembly c 0 false e ∧
       (∃ n m k d, OccursAt 0 e n m k d ∧ ModuleClassHeads.Call q.assembly c m k d) ∧
       ∀ {n m k d}, OccursAt 0 e n m k d → Specialization q.assembly c m k d := by

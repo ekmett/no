@@ -2269,8 +2269,8 @@ constructor order and checks the resulting dictionary even for an
 unused instance. The class fragment excludes aliases, nested cases
 and dependent motives. It checks elaborated evidence without proving
 inference or general type-indexed elimination.
-The full [action example](../examples/action.no) uses additional LF
-features.
+The [equality reader](#checking-a-closed-class-equality) also checks
+a restricted dependent case in the entry file.
 
 In the [two-class example](../LF.md#checking-class-methods-in-a-closed-proof),
 `[action a, show a]` requests two distinct dictionaries for one type.
@@ -2342,8 +2342,22 @@ source order, including duplicates. [Result.sound](ClassEqualityTyping.lean)
 gives the checked type, empty usage and directed reduction to a
 declared constructor. These results remain internal to the checker.
 
-Requests share 16,384 units for constructing and checking callers
-and evaluating them, with at most 256 evaluation steps per request.
+The entry may end its declarations with [pairs of definitions](ClassLawSyntax.lean)
+like `restored` and `barrierLaw` in [action.no](../examples/action.no).
+The predicate has an erased argument `x` and body `eq A (f x) x`.
+The [function](ClassLawAction.lean) must be a closed specialization
+of a visible class method or helper, possibly applied to concrete
+arguments, with type `A ⊸ A`. The proof takes a linear argument
+and performs a dependent case on it. [Resolved.arm](ClassLawSource.lean)
+matches each written arm to a distinct constructor of the nullary
+enum. [Checked.typed](ClassLawTyping.lean) types the predicate and
+the proof with their usage flows after checking `f` on every constructor.
+Each pair uses a local signature extension. Neither definition can
+supply evidence to another pair or to the final graph.
+
+Normalization requests and these laws share 16,384 units for building,
+checking and evaluating their calls. Each request or constructor
+evaluation gets at most 256 steps.
 Earlier registrations charge the total size of their declaration
 prefixes and imports against 32,768 units before rebuilding. A failed
 request or exhausted budget rejects the entire graph.

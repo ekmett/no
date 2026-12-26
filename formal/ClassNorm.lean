@@ -1,5 +1,4 @@
-import ClassEqualityCaller
-import RefinementSignature
+import ClassLawAction
 
 /- Source-only checking of concrete enum applications. The expected
    carrier selects each head. The selected declaration supplies the
@@ -23,24 +22,6 @@ def context (a : Assembly) (k : Nat) (cmd : Command) : ClassEqualityCaller.Conte
   ⟨q.state,q.scope,q.bound,a,k,cmd.term⟩
 
 private def lookup (x : String) := resolve q.scope (qualifier src.entry) x
-
--- The candidate still has to pass both replay and raw checking.
-private def propose : Nat → Nat → Expr → Option (Raw × Index.Ty)
-  | 0,_,_ => none
-  | _+1,k,.name x => do
-    let name ← lookup q x
-    let j ← (c.registration.header.objects.map Prod.fst).idxOf? name
-    if j < c.registration.block.first then
-      let (_, .atom t) ← c.registration.header.objects[j]? | failure
-      return (.atom (objectKey j),.base (.atom t))
-    let h ← ModuleClassHeads.dispatch inv (ModuleClassTransitions.outer c) k j
-    return (ModuleClassPath.erase 0 h.term,h.ty)
-  | n+1,k,.app f x => do
-    let (fn,.arr _ (.base (.atom dom)) cod) ← propose n k f | failure
-    let (arg,ty) ← propose n dom x
-    guard (ty = .base (.atom dom))
-    return (.app fn arg,cod)
-  | _,_,_ => none
 
 structure Answer where
   carrier : String
@@ -79,7 +60,7 @@ def evaluate (cmd : Command) (budget : Nat) :
   let ⟨d,mem⟩ ← (h.data.find? (·.name == label)).attach
   if ok : d.head = .atom k ∧ h.atoms[k]? = some d.name ∧
       lookup q cmd.carrier = some d.name ∧ d.name ∈ a.visible then
-    let (t,_) ← propose q inv 256 k cmd.term
+    let (t,_) ← ClassEqualityCaller.build q inv 256 k cmd.term
     let (⟨on,valid⟩,left) ← ClassEqualityCaller.replay (context q a k cmd) c inv t (budget-charge)
     let ⟨u,typed⟩ ← ((Foundation.signature c.registration).check (Form.atom k).dataRaw t).attach
     if closed : Usage.run u [] = some [] then
@@ -127,11 +108,17 @@ def prior (members : List String) (carrier : String) : ModuleSource.Source :=
 
 inductive Ordered (final : Certificate q.assembly.probe) :
     List String → List Group → List Answer → Prop
-  | last {past ys} : Batch q q.assembly final q.claim.layout.last.commands ys →
+  | last {past ys} : ClassLaw.All q final q.claim.layout.last.laws →
+      Batch q q.assembly final q.claim.layout.last.commands ys →
       Ordered final past [] ys
+  | laws {past : List String} {g : Group} {gs : List Group} {ys rest} :
+      g.laws.isEmpty = false → ClassLaw.All q final g.laws →
+      Batch q q.assembly final g.commands ys →
+      Ordered final (past ++ g.declarations) gs rest →
+      Ordered final past (g::gs) (ys ++ rest)
   | step {past : List String} {g : Group} {gs : List Group} {x xs ys rest}
       {a : Assembly} (c : Certificate a.probe) :
-      g.commands = x :: xs →
+      g.laws.isEmpty = true → g.commands = x :: xs →
       ClassUnary.finish q.state (prior q (past ++ g.declarations) x.carrier).entry = some a →
       RefineSource.Library src (past ++ g.declarations) q.claim.name q.scope a →
       Batch q a c g.commands ys →
@@ -145,21 +132,30 @@ private def stages (final : Certificate q.assembly.probe) (imports : Nat) :
     (past : List String) → (groups : List Group) → Nat → Nat →
       Option ({ys // Ordered q final past groups ys} × Nat)
   | _,[],_,work => do
+    let ⟨work,laws⟩ ← ClassLaw.check q final q.claim.layout.last.laws work
     let (⟨ys,valid⟩,left) ← run q q.assembly final q.claim.layout.last.commands work
-    return (⟨ys,.last valid⟩,left)
+    return (⟨ys,.last laws valid⟩,left)
   | past,g::gs,allowed,work => do
-    let ⟨(x::_),eq⟩ ← (some g.commands).attach | failure
-    let charge := imports + past.length + g.declarations.length + 1
-    guard (charge ≤ allowed)
-    let members := past ++ g.declarations
-    let unit := prior q members x.carrier
-    let ⟨a,assembled⟩ ← (ClassUnary.finish q.state unit.entry).attach
-    if auth : RefineSource.Library src members q.claim.name q.scope a then
-      let c ← ModuleClassDeclarations.prepare a.probe
-      let (⟨ys,valid⟩,left) ← run q a c g.commands work
-      let (⟨zs,next⟩,done) ← stages final imports members gs (allowed-charge) left
-      return (⟨ys ++ zs,.step c (Option.some.inj eq) assembled auth valid next⟩,done)
-    failure
+    if empty : g.laws.isEmpty then
+      let ⟨(x::_),eq⟩ ← (some g.commands).attach | failure
+      let charge := imports + past.length + g.declarations.length + 1
+      guard (charge ≤ allowed)
+      let members := past ++ g.declarations
+      let unit := prior q members x.carrier
+      let ⟨a,assembled⟩ ← (ClassUnary.finish q.state unit.entry).attach
+      if auth : RefineSource.Library src members q.claim.name q.scope a then
+        let c ← ModuleClassDeclarations.prepare a.probe
+        let (⟨ys,valid⟩,left) ← run q a c g.commands work
+        let (⟨zs,next⟩,done) ← stages final imports members gs (allowed-charge) left
+        return (⟨ys ++ zs,.step c empty (Option.some.inj eq) assembled auth valid next⟩,done)
+      failure
+    else
+      -- Layout.stable ensures all ordinary declarations precede
+      -- the first law. The remaining groups share the final frame.
+      let ⟨work,laws⟩ ← ClassLaw.check q final g.laws work
+      let (⟨ys,valid⟩,left) ← run q q.assembly final g.commands work
+      let (⟨zs,next⟩,done) ← stages final imports (past ++ g.declarations) gs allowed left
+      return (⟨ys ++ zs,.laws (Bool.eq_false_iff.mpr empty) laws valid next⟩,done)
 
 def before (final : Certificate q.assembly.probe) :
     Option ({ys // Ordered q final [] q.claim.layout.earlier ys} × Nat) :=
@@ -174,10 +170,23 @@ theorem Ordered.length {q : Request src} {final : Certificate q.assembly.probe} 
     (ok : Ordered q final past gs ys) :
     ys.length = (gs.flatMap Group.commands).length + q.claim.layout.last.commands.length := by
   induction ok with
-  | last tail => simpa using tail.length
-  | step _ _ _ _ calls _ ih =>
+  | last _ tail => simpa using tail.length
+  | step _ _ _ _ _ calls _ ih | laws _ _ calls _ ih =>
     simp only [List.length_append,List.flatMap_cons,calls.length,ih,Nat.add_assoc]
 
+theorem Ordered.all {q : Request src} {final : Certificate q.assembly.probe} {past gs ys}
+    (ok : Ordered q final past gs ys) :
+    ClassLaw.All q final ((gs ++ [q.claim.layout.last]).flatMap Group.laws) := by
+  induction ok with
+  | last laws _ => simpa using laws
+  | step _ empty _ _ _ _ _ ih =>
+    simp only [List.isEmpty_iff] at empty
+    simpa only [List.cons_append,List.flatMap_cons,empty,List.nil_append] using ih
+  | laws _ laws _ _ ih =>
+    rw [List.cons_append,List.flatMap_cons]
+    exact List.forall_mem_append.mpr ⟨laws,ih⟩
+
+#print axioms Ordered.all
 #print axioms Batch.length
 #print axioms Ordered.length
 #print axioms evaluate

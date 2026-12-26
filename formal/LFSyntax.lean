@@ -264,11 +264,12 @@ def advance (column : Nat) (c : Char) :=
 def indent (cs : List Char) (start := 0) :=
   (cs.takeWhile space).foldl advance start
 
--- Recognize only a terminal case over one name in an instance equation.
+-- Recognize only a terminal case over one name in an equation.
 -- The head can span continued lines. In particular, "case of of" uses
 -- the first "of" as the subject and the second as a layout keyword.
 inductive FieldHead where
   | lhs | rhs | subject | keyword | pending | other
+  | lambda | binders | motive | motiveEnd | colon | item | qualifiedEnd
 
 private def fieldToken : FieldHead → String → FieldHead
   | .lhs, "=" => .rhs
@@ -277,6 +278,22 @@ private def fieldToken : FieldHead → String → FieldHead
   | .subject, x => if identifier x then .keyword else .other
   | .keyword, "of" => .pending
   | _, _ => .other
+
+-- Ordinary equations may start with a lambda group and may name
+-- a return family. Look for contextual keywords only after their
+-- operands. ModuleSource checks the adjacency of qualified names.
+private def declarationToken : FieldHead → String → FieldHead
+  | .rhs, "case" => .subject
+  | .rhs, "λ" => .lambda
+  | .binders, "=>" => .rhs
+  | .rhs, x | .lambda, x | .binders, x => if identifier x then .binders else .other
+  | .keyword, "return" => .motive
+  | .motive, x => if identifier x then .motiveEnd else .other
+  | .motiveEnd, ":" => .colon
+  | .colon, ":" => .item
+  | .item, x => if identifier x then .qualifiedEnd else .other
+  | .motiveEnd, "of" | .qualifiedEnd, "of" => .pending
+  | head, token => fieldToken head token
 
 inductive Block where
   | plain
@@ -306,15 +323,20 @@ private def depth (n : Nat) (cs : List Char) :=
 
 private def field (st : State) (col : Nat) (head : FieldHead) (cs : List Char) : State :=
   let ts := scan cs "" [] false (marks ++ "<>")
+  -- Instance fields always start to the right of the top column.
+  let consume := if col == st.top then declarationToken else fieldToken
   { st with
-    block := .field col (ts.foldl fieldToken head), rev := .line cs :: st.rev,
-    depth := groupDepth 0 ts }
+    block := .field col (ts.foldl consume head), rev := .line cs :: st.rev,
+    depth := groupDepth st.depth ts }
 
 def finish (st : State) : List Piece :=
   match st.block with
   | .field _ .pending => [.line []]
-  | .branches .. => .stop :: .close :: .stop :: .endCase :: st.rev
-  | .ctors _ | .field .. => .stop :: .close :: .stop :: st.rev
+  | .branches k _ =>
+    let done := .stop :: .endCase :: st.rev
+    if k == st.top then done else .stop :: .close :: done
+  | .field k _ => if k == st.top then .stop :: st.rev else .stop :: .close :: .stop :: st.rev
+  | .ctors _ => .stop :: .close :: .stop :: st.rev
   | _ => .stop :: st.rev
 
 -- Constructors and methods share the layout introduced by "where".
@@ -346,23 +368,27 @@ private def header (st : State) (typed instances : Bool) (col : Nat) (cs : List 
     tail := tail.tail
   return { st with block := .header seenColon instances, rev := .line cs :: st.rev, depth := depth st.depth cs }
 
-def start (col : Nat) (cs : List Char) (rev : List Piece) : Option State :=
+def start (col : Nat) (cs : List Char) (rev : List Piece) (ordinary := false) : Option State :=
   if "%data".data.isPrefixOf cs then header ⟨col,.header false false,rev,0⟩ false false col cs
   else if "%class".data.isPrefixOf cs || "%instance".data.isPrefixOf cs then
     let instances := "%instance".data.isPrefixOf cs
     header ⟨col,.header true instances,rev,0⟩ true instances col cs
+  else if ordinary && cs.head? != some '%' then some (field ⟨col,.plain,rev,0⟩ col .lhs cs)
   else some ⟨col,.plain,.line cs :: rev,depth 0 cs⟩
 
-def step (prior : Option State) (cs : List Char) : Option (Option State) := do
+def step (prior : Option State) (cs : List Char) (ordinary := false) : Option (Option State) := do
   let body := cs.dropWhile space
   if body.isEmpty || body.head? == some '#' then return prior
   let col := indent cs
-  let some st := prior | return some (← start col body [])
+  let some st := prior | return some (← start col body [] ordinary)
   -- A new directive cannot be an operand inside a group.
   if body.head? != some '%' && st.depth > 0 then
+    -- A continued signature can end and introduce its body here.
+    if let .field k head := st.block then
+      if k == st.top then return some (field st k head body)
     return some { st with rev := .line body :: st.rev, depth := depth st.depth body }
   guard (st.top ≤ col)
-  if st.top = col then return some (← start col body (finish st))
+  if st.top = col then return some (← start col body (finish st) ordinary)
   match st.block with
   | .plain => return some { st with rev := .line body :: st.rev, depth := depth 0 body }
   | .header typed instances => return some (← header st typed instances col body)
@@ -391,8 +417,10 @@ def step (prior : Option State) (cs : List Char) : Option (Option State) := do
     let rev := if k = col then .stop :: st.rev else st.rev
     return some { st with rev := .line body :: rev, depth := depth 0 body }
 
-def pieces (cs : List Char) : List Piece :=
-  match (lines cs).foldlM step none with
+-- Module declarations opt into terminal case layout. Plain LF text,
+-- including single-line rendered answers, retains its line boundaries.
+def pieces (cs : List Char) (ordinary := false) : List Piece :=
+  match (lines cs).foldlM (fun st line => step st line ordinary) none with
   | some (some st) => (finish st).reverse
   | some none => []
   | none => [.line []]
