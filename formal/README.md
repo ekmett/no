@@ -8101,8 +8101,15 @@ and label model. The arithmetic and FRI functions retain their formal
 specifications. No concrete RNG or end-to-end runtime bound is assumed.
 
 [SimulationBranch.one](SimulationBranch.lean) implements a selected
-branch on one finite tape. It uses [SimulationDrive](SimulationDrive.lean)
-to take both mixed arrays directly from the independent masks.
+branch on one finite tape. [SimulationMasks.prepare](SimulationMasks.lean)
+transforms the independent native and cubic coefficient blocks into
+two arrays. The vector folds use these arrays directly. Adaptive reads
+share a [field-point index](FastMask.lean) for each array. Repeated
+points give the same entry and off-domain points give zero. The
+[reserve index](FastReserve.lean) addresses the column-major native
+tape by its first occurrence of each spare root.
+`prepare_eq` identifies both arrays and both lookup functions with the
+original tape decoder and [SimulationDrive](SimulationDrive.lean) inputs.
 [SimulationVector](SimulationVector.lean) runs the native and early
 vector folds and retains the challenges, row indices and frame data.
 The same indices select both the serialized rows and the ideal leaf
@@ -8116,6 +8123,14 @@ symbolic population with `OrdinaryPrivacy.branchModel`. One branch
 does not enumerate that population or select an off-domain polynomial
 extension. These results assume the ideal inputs and public setup.
 They give no concrete entropy, privacy or running-time guarantee.
+
+[SimulationLate](SimulationLate.lean) evaluates the outside claims
+and reconstructs both late cosets using shared polynomial transforms.
+[SimulationRows](SimulationRows.lean) extends each of the 35 early
+columns once, uses the verifier's cached public tables, and recovers
+the two mask values for each draw. The pointwise proofs preserve the
+four-row order, including duplicates and cyclic rotations, even when
+the script uses fallback draws on refusal.
 
 [ProtectedPrivacy.jointWith](ProtectedPrivacy.lean) lets the observer
 choose up to `n` protected-leaf queries after receiving the frame or

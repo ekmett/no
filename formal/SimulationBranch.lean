@@ -1,6 +1,6 @@
 import SimulationStep
 import OrdinaryPrivacy
-import SimulationDrive
+import SimulationMasks
 
 /- A public per-tape continuation. Both Merkle rows and the adaptive
    leaf oracle use the exact addresses chosen by the vector folds. An
@@ -19,9 +19,8 @@ variable {P : Record.Plan} {p : Prefix} (d : OrdinaryPrivacy.Setup p P)
   (labels : Salts) (bg : SaltedOracle.Oracle) {sel : Selection}
   {u : Field sel} (ok : Chosen P sel u)
 
-def disclose (roots : Roots) (salt : Salts)
-    (x : AdaptiveMerkle.Reference (script d.plan.limits ok)) : A :=
-  let i := SimulationDrive.inputs d.plan.limits ok x
+private def discloseWith (roots : Roots) (salt : Salts)
+    (x : AdaptiveMerkle.Reference (script d.plan.limits ok)) (i : FriEnvelope.Input sel) : A :=
   let pass := SimulationVector.drive p P sel u roots i
   let o := SimulationDrive.sample d.plan.limits ok x pass
   let ids := pass.ids P sel
@@ -34,10 +33,22 @@ def disclose (roots : Roots) (salt : Salts)
   let oracle := batch.ideal ⟨salt,labels,FramedReads.shift shape bg,parents p⟩ read
   (FramedReads.wrap shape bg observe frame).run oracle
 
+def disclose (roots : Roots) (salt : Salts)
+    (x : AdaptiveMerkle.Reference (script d.plan.limits ok)) : A :=
+  discloseWith d observe labels bg ok roots salt x (SimulationDrive.inputs d.plan.limits ok x)
+
 def one (roots : Roots) (salt : List Word)
     (t : SimulationTape.Tape (script d.plan.limits ok)) : A :=
-  disclose d observe labels bg ok roots (table P salt)
-    (SimulationTape.decode (script d.plan.limits ok) t)
+  let (x,i) := SimulationMasks.prepare p d.plan.limits ok t
+  discloseWith d observe labels bg ok roots (table P salt) x i
+
+theorem one_eq (roots : Roots) (salt : List Word)
+    (t : SimulationTape.Tape (script d.plan.limits ok)) :
+    one d observe labels bg ok roots salt t =
+      disclose d observe labels bg ok roots (table P salt)
+        (SimulationTape.decode (script d.plan.limits ok) t) := by
+  rw [one,SimulationMasks.prepare_eq]
+  rfl
 
 noncomputable def law := (words P).flatMap fun salt =>
   (SimulationTape.population (script d.plan.limits ok)).map
@@ -55,7 +66,7 @@ theorem disclose_eq (salt : Salts) (x : AdaptiveMerkle.Reference (script d.plan.
         (ScalarView.Script.read c.codec o) (c.see roots) o := by
   dsimp only
   rw [ProtectedPrivacy.simulatedWith p d.plan.limits ok]
-  unfold disclose
+  unfold disclose discloseWith
   dsimp only
   simp only [SimulationDrive.emit_eq,SimulationDrive.ids_eq,SimulationDrive.sample_eq,
     ScalarView.Script.readWith_eq]
@@ -88,8 +99,10 @@ theorem branch_perm :
   apply List.Perm.of_eq
   apply List.map_congr_left
   intro t _
+  rw [one_eq]
   exact disclose_eq d observe labels bg ok (table P salt) (SimulationTape.decode a t)
 
+#print axioms one_eq
 #print axioms disclose_eq
 #print axioms branch_perm
 end No.SimulationBranch

@@ -1,4 +1,6 @@
 import SimulationVector
+import SimulationRows
+import SimulationLate
 
 /- A simulated branch fixes the claim and both mixed vectors before
    running FRI. Its subsequent reads use the resulting streams, including
@@ -17,9 +19,8 @@ variable {P : Record.Plan} (p : Prefix) (lim : Limits P)
     (roots : Roots) (x : AdaptiveMerkle.Reference (script lim ok))
 
 def inputs : FriEnvelope.Input sel :=
-  let a := script lim ok
   let (V,k,d,m,_) := x
-  let claims := a.late.observed (fun _ _ => 0) k d
+  let claims := SimulationLate.claims lim ok k d
   ⟨AdaptiveScaled.head claims,
     FriVector.tabulate (height P+1) (generator sel (GoldRequest.active P+2049))
       ((layout P).shift sel) V.val,
@@ -28,6 +29,7 @@ def inputs : FriEnvelope.Input sel :=
 theorem input_eq :
     inputs lim ok x = FriEnvelope.input P sel (SimulationStep.observation p lim ok roots x) := by
   rcases x with ⟨V,k,d,m,c⟩
+  simp only [inputs,SimulationLate.claims_eq]
   rfl
 
 -- No scalar-claim premise or private assignment is required. Both
@@ -55,15 +57,12 @@ theorem degrees :
 def sample (pass : Pass P sel) : Observation sel F E :=
   let a := script lim ok
   let (V,k,d,m,c) := x
-  let xs := MaskedView.samples (generator sel (GoldRequest.active P+2049))
-    ((layout P).shift sel) (height P+1) pass.late.ids
-  let v := ReserveView.observe a.late.s a.late.b a.late.u a.late.scale xs (fun _ _ => 0) k d
+  let v := SimulationLate.observe lim ok k d pass.late.ids
   let ws := pass.nativeWeights.getD ⟨List.replicate 25 0,List.length_replicate⟩
   let batch := {a.late with weights := ws.val, width := ws.property}
   let late := batch.release v V.val
-  let early := {a.plan (a.recover late) with weights := pass.goldWeights.getD []}
-  let ask := ProtectedDraws.ask a.base (GoldSample.bytes P 1) a.reserve pass.early.ids
-  a.attach late (early.simulate (fun _ => ask) a.steps m c)
+  a.attach late (SimulationRows.early lim ok (a.recover late)
+    (pass.goldWeights.getD []) pass.early.ids m c)
 
 theorem sample_eq :
     sample lim ok x (drive p P sel u roots (inputs lim ok x)) =
@@ -73,7 +72,9 @@ theorem sample_eq :
   rcases x with ⟨V,k,d,m,c⟩
   unfold sample
   dsimp only
-  rw [late_eq p P sel u roots _ lim.native ok.nz hl,
+  rw [SimulationRows.early_eq _ _ _ _ _ (ProtectedDraws.Stream.count _)]
+  dsimp only
+  rw [SimulationLate.observe_eq,late_eq p P sel u roots _ lim.native ok.nz hl,
     early_eq p P sel u roots _ lim.native ok.nz hl he,
     weights_eq p P sel u roots _ lim.native ok.nz hl]
   rfl

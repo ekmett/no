@@ -134,7 +134,7 @@ private theorem add_mask (xs : List (E × E)) (m : E) :
     rw [List.foldl_cons,List.foldl_cons,ih,ih (0 + x.2*x.1)]
     grind
 
-private theorem next (w : Nat) (fit : depth w ≤ 30) (i : Nat) :
+theorem next (w : Nat) (fit : depth w ≤ 30) (i : Nat) :
     goldPoint w (GoldMerkle.rotate (depth w) i) =
       EarlyGeometry.g encoding w * goldPoint w i := by
   have inj {a b : F} (eq : embed a = embed b) : a = b := congrArg GoldCubic.E.c0 eq
@@ -142,7 +142,7 @@ private theorem next (w : Nat) (fit : depth w ≤ 30) (i : Nat) :
   rw [ProtectedBatch.embedded,GoldMerkle.next w fit,← GoldCubic.embed_mul,ProtectedBatch.embedded]
   simp only [EarlyGeometry.g,EarlyGeometry.outer,enc,GoldCubic.encoding,GoldCubic.embed_pow]
 
-private theorem on_grid {w : Nat} (fit : depth w ≤ 30) (i : Nat)
+theorem on_grid {w : Nat} (fit : depth w ≤ 30) (i : Nat)
     (hi : i < 2^(depth w+2)) : goldPoint w i ∈ EarlyRows.points encoding w := by
   have total : 2*(2*2^depth w) = 2^(depth w+2) := by rw [Nat.pow_succ',Nat.pow_succ']
   rw [EarlyRows.points,EarlyGeometry.pairs,← Coset.opposite _ (EarlyGeometry.half encoding w fit),total]

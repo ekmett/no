@@ -127,6 +127,18 @@ private theorem run (v : Nat → E) (k : Nat) (g : F) {i : Nat} (hi : i < 2^k) :
     (transform v (plan k g) 0 1)[i]?.getD 0 = FFT.fft k (embed g) v i := by
   simpa only [Nat.one_mul,Nat.zero_add] using transform_eq v k g 0 1 hi
 
+-- Forward transform alone for tapes already in coefficient order.
+def forward (k : Nat) (g : F) (v : Nat → E) : Array E :=
+  transform v (plan k g) 0 1
+
+theorem forward_size (k : Nat) (g : F) (v : Nat → E) :
+    (forward (k+1) g v).size = 2^(k+1) := by
+  rw [forward,plan,transform,Array.size_ofFn,Nat.pow_succ]
+
+theorem forward_eq (k : Nat) (g : F) (v : Nat → E) {i : Nat} (hi : i < 2^k) :
+    (forward k g v)[i]?.getD 0 = FFT.fft k (embed g) v i :=
+  run v k g hi
+
 theorem lookup {P i : Nat} (v : Nat → E) (fit : depth P ≤ 30)
     (hi : i < 2^(depth P+2)) :
     (table P v)[i]?.getD 0 = FFT.polynomial (depth P) (h enc P) v (point P i) := by
@@ -149,5 +161,7 @@ theorem lookup {P i : Nat} (v : Nat → E) (fit : depth P ≤ 30)
   let v := fun i => GoldCubic.ofTriple (i*i,2^64-i,i*65537+3)
   table 0 v == FastExtend.table (depth 0) (h enc 0) (outer enc 0) (shift enc) v
 
+#print axioms forward_size
+#print axioms forward_eq
 #print axioms lookup
 end No.GoldExtend
