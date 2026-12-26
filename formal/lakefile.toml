@@ -678,6 +678,7 @@ roots = [
   "NativeDriver",
   "NativeManifest",
   "NativeIdeal",
+  "NativeCost",
   "Limbs",
   "LimbOrder",
   "Borrow",

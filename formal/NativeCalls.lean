@@ -508,6 +508,151 @@ theorem declarations {raw : PriorFixation.History} {tree : MerklePrefix.History}
       ∀ d ∈ t.roots, Declared e.tree d :=
   declarations_at read order (fun _ _ _ _ _ _ => coveredCalls _ _ _ _ _)
 
+-- Bounds count actual interpreter requests, including those on failed
+-- branches. A request for a longer XOF prefix is another call.
+private theorem scan_count (hash : Suite) (pin : Bytes) (fuel i : Nat) :
+    ((scan pin fuel i).run hash).1.length ≤ fuel := by
+  induction fuel generalizing i with
+  | zero => exact Nat.le_refl _
+  | succ fuel ih =>
+    rw [scan,Program.run]
+    dsimp only
+    apply Nat.succ_le_succ
+    split
+    · exact Nat.zero_le _
+    · split
+      · exact Nat.zero_le _
+      · exact ih _
+
+theorem selector_count (hash : Suite) (pin : Bytes) :
+    ((selector pin).run hash).1.length ≤ NativeProjection.limit :=
+  scan_count ..
+
+private def cost (hash : Suite) (p : Read A) := (p.run.run hash).1.length
+
+private theorem bind_cost {p : Read A} {f : A → Read B} {n k : Nat}
+    (first : cost hash p ≤ n)
+    (next : ∀ x, eval hash p = .ok x → cost hash (f x) ≤ k) :
+    cost hash (p >>= f) ≤ n+k := by
+  change ((p.run >>= ExceptT.bindCont f).run hash).1.length ≤ _
+  rw [Program.run_bind,List.length_append]
+  apply Nat.add_le_add first
+  cases answer : (p.run.run hash).2 with
+  | error => exact Nat.zero_le _
+  | ok x => exact next x answer
+
+private theorem require_cost {o : Option A} {f : A → Read B} {k : Nat}
+    (next : ∀ x, o = some x → cost hash (f x) ≤ k) :
+    cost hash (require o >>= f) ≤ k := by
+  cases o with
+  | none => exact Nat.zero_le _
+  | some x => exact next x rfl
+
+private theorem blocks_count (hash : Suite) (p : Modulus) (msg : Bytes) (offset fuel : Nat) :
+    cost hash (blocksAt p msg offset fuel) ≤ fuel := by
+  induction fuel generalizing offset with
+  | zero => exact Nat.le_refl _
+  | succ fuel ih =>
+    rw [blocksAt,Nat.add_comm fuel]
+    apply bind_cost (n:=1)
+    · exact Nat.le_refl _
+    intro bs _
+    dsimp only
+    split
+    · exact Nat.zero_le _
+    · exact ih _
+
+private theorem point_count (hash : Suite) (fuel : Nat) (p : Modulus) (pin : Bytes)
+    (head : Public) (z : Residue p) (js : List Nat) :
+    cost hash (point fuel p pin head z js) ≤ js.length * fuel := by
+  induction js with
+  | nil => exact Nat.zero_le _
+  | cons i js ih =>
+    rw [point,List.length_cons,Nat.succ_mul,Nat.add_comm]
+    apply bind_cost (blocks_count ..)
+    intro u _
+    split
+    · exact Nat.zero_le _
+    · exact ih
+
+private theorem weight_count (hash : Suite) (fuel : Nat) (p : Modulus)
+    (sc : NativeAddress.Scope) (claim : Bytes) (js : List Nat) :
+    cost hash (weights fuel p sc claim js) ≤ js.length * fuel := by
+  induction js with
+  | nil => exact Nat.zero_le _
+  | cons i js ih =>
+    rw [weights,List.length_cons,Nat.succ_mul,Nat.add_comm]
+    apply bind_cost (blocks_count ..)
+    intro x _
+    exact bind_cost (k:=0) ih (fun _ _ => Nat.le_refl _)
+
+private theorem fold_count (hash : Suite) (fuel : Nat) (p : Modulus)
+    (msg : Bytes) (rs : List Bytes) :
+    cost hash (rounds fuel p msg rs) ≤ rs.length * fuel := by
+  induction rs generalizing msg with
+  | nil => exact Nat.zero_le _
+  | cons d rs ih =>
+    rw [rounds,List.length_cons,Nat.succ_mul,Nat.add_comm]
+    apply bind_cost (blocks_count ..)
+    intro beta _
+    apply bind_cost (k:=0) (ih _)
+    rintro ⟨_,_⟩ _
+    exact Nat.le_refl _
+
+private theorem pure_cost (x : A) (f : A → Read B) :
+    cost hash (pure x >>= f) = cost hash (f x) := rfl
+
+-- The public header limits the extension even when the supplied file
+-- would later fail to link to the plan. Count each outside counter,
+-- each of the fifteen coefficients and each fold up to the fuel cap.
+theorem transcript_count (hash : Suite) (fuel : Nat) (pass : PrimeCheck.test k a = some w)
+    (pin : Bytes) (text : String) (proof : Bytes) :
+    ((transcript fuel pass pin text proof).run.run hash).1.length ≤
+      128*fuel + (15*fuel + (16*fuel + 1)) := by
+  change cost hash (transcript ..) ≤ _
+  unfold transcript
+  dsimp only
+  split
+  · exact Nat.zero_le _
+  rw [pure_cost]
+  apply require_cost
+  intro head parsed
+  have hi := (parse_size parsed).2.1
+  have low := (parse_size parsed).1
+  have depth : head.size.log2 ≤ 17 := by
+    apply Nat.le_of_not_gt
+    intro lt
+    have := (Nat.le_log2 (by omega : head.size ≠ 0)).mp (show 18 ≤ head.size.log2 by omega)
+    omega
+  apply require_cost
+  intro z _
+  split
+  · exact Nat.zero_le _
+  rw [pure_cost]
+  apply require_cost
+  rintro ⟨claim,b⟩ _
+  apply require_cost
+  rintro ⟨rs,tail⟩ sized
+  have count : (head.initial::rs).length ≤ 16 := by
+    rw [List.length_cons,NativeMerkle.many_length sized]
+    omega
+  apply require_cost
+  rintro ⟨terminal,_⟩ _
+  apply bind_cost (point_count ..)
+  intro u _
+  apply bind_cost (weight_count ..)
+  intro ws _
+  apply bind_cost (Nat.le_trans (fold_count ..) (Nat.mul_le_mul_right fuel count))
+  rintro ⟨betas,msg⟩ _
+  apply bind_cost (n:=1) (k:=0)
+  · exact Nat.le_refl _
+  intro bytes _
+  apply require_cost
+  intro draws _
+  exact Nat.le_refl _
+
+#print axioms selector_count
+#print axioms transcript_count
 #print axioms Program.run_bind
 #print axioms Program.play_run
 #print axioms Program.complete

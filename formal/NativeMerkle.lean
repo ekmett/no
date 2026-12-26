@@ -284,7 +284,7 @@ private theorem layers_read {F : Type} {cell : BatchBytes.Reader F} {ids c pairs
     obtain ⟨eq,last⟩ := ih parsed
     exact ⟨by rw [schedule,eq],last⟩
 
-private theorem many_length {F : Type} {read : BatchBytes.Reader F} {n b xs tail}
+theorem many_length {F : Type} {read : BatchBytes.Reader F} {n b xs tail}
     (ok : BatchBytes.many read n b = some (xs,tail)) : xs.length = n := by
   induction n generalizing b xs with
   | zero =>

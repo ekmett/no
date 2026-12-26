@@ -861,6 +861,38 @@ give a vacuous bound. The ideal-table proof derives the sampling and
 history premises. Concrete hash security and equivalence with Rust
 remain separate.
 
+### Explicit call budget at fuel 256
+
+[No.NativeCost.file_count](formal/NativeCost.lean) bounds every run
+of the instrumented Lean verifier, including rejected files. At the
+[driver's fuel limit](proof/lean/CheckProjection.lean) of 256, the
+bound is **927,139 byte requests per file** under the 32-byte digest
+interface. The components are
+
+| Operation | Maximum requests |
+| --- | ---: |
+| Plan digest and integer pin | 2 |
+| Candidate scan, including failures | 100,000 |
+| 128 outside counters, 15 weights, 16 folds | 40,704 |
+| Terminal query vector | 1 |
+| Scalar Merkle layers | 524,288 |
+| Trace Merkle batch including wrapper | 262,144 |
+
+A longer XOF prefix counts as another request. The Merkle terms use
+full binary tree bounds at the statement parser's size limit because
+authentication precedes the layout check. This is a call count. It
+gives no bound on elapsed time or total response bytes.
+
+Let U and S bound observer requests and submissions on every branch.
+`Certified` checks both outcomes of a submission and every possible
+reply of the requested length. `byteCallCap U S = U + 927139 S`.
+`driver_rate` proves that in the finite ideal experiment each of the
+two false-acceptance probabilities is at most `byteCallCap U S / 2^105`
+for either layout. With one submission and up to 121,436 additional
+observer calls the cap is strictly below `2^20`, hence each probability
+is **less than `2^-85`** by `below`. This estimate includes all retries
+within those budgets. It does not predict concrete hash security.
+
 ### Consequences for arithmetic evidence
 
 [No.ResidualRun.compiled](formal/ResidualRun.lean) covers a decoded,

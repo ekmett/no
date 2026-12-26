@@ -6450,6 +6450,12 @@ false-answer bounds in the resulting nonempty finite ideal experiment.
 [ideal-world theorem](../SOUNDNESS.md#finite-ideal-experiment-for-every-driver)
 uses no external log or sampling hypotheses.
 
+[NativeCost.file_count](NativeCost.lean) bounds the number of actual
+hash requests made by the Lean file program, including on rejected
+inputs. `Certified` bounds observer requests and submissions on every
+branch. `budget` converts these limits into the byte-call cap used by
+`NativeIdeal`. See the [explicit ideal rates](../SOUNDNESS.md#explicit-call-budget-at-fuel-256).
+
 [NativeRelation.lean](NativeRelation.lean) links the public opening to
 one transparent natural-number family and one query accepted by
 [SourceText](SourceText.lean). It checks the public wire annotations
@@ -7615,6 +7621,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeReplay.verify_iff, coverage, sound and relation](NativeReplay.lean) | Replay recovers the original verdict and establishes read coverage on completed accepting checks. | [Replay theorem](../SOUNDNESS.md#completed-native-file-checks) |
 | [No.NativeDriver.execute, completed, sound and relation](NativeDriver.lean) | All actual submissions of an adaptive driver replay in the same normalized history, including failed checks. | [Driver theorem](../SOUNDNESS.md#adaptive-file-submissions) |
 | [No.NativeIdeal.every_program, sound, relation and driver](NativeIdeal.lean) | One finite ideal table covers all possible observer requests and verifier retries for a fixed program. | [Prior bounds](NativeManifest.lean) |
+| [No.NativeCost.budget, driver_rate and below](NativeCost.lean) | The file program at fuel 256 issues at most 927,139 byte calls. A certified adaptive driver gets explicit bounds for both false-acceptance events. | [Prior byte budget](../SOUNDNESS.md#explicit-call-budget-at-fuel-256) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |
 | [No.Montgomery.four_limbs, multiply and block_step](Montgomery.lean) | Low-limb cancellation, canonical reduction, encoded products and raw-block projection, including unreduced blocks below 2²⁵⁶. | [Field operations](../proof/src/field.rs) |
