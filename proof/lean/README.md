@@ -608,6 +608,74 @@ Check the exit status before sharing either file. If no equations
 remain, the command refuses issuance. Use `--publish` followed by
 `--specialize` without output paths for an exact check.
 
+### A receipt and five seating blocks
+
+The [purchase](../../examples/purchase.no) asks for a function that
+spends one ticket and returns a receipt for the same station. It
+assumes the declared operations, including `pay`. The
+[seating query](../../examples/seat-blocks.no) asks whether five
+rectangular blocks can total 600 seats. It permits zero dimensions.
+
+#### Issue and verify two real proofs
+
+Run from the checkout root after the [build](#checking-integer-openings-and-native-projections-in-lean)
+above. The LF writer searches for a caller. For seating, supply five
+positive pairs of dimensions followed by the intermediate values in
+plan order. The block sizes are 100, 120, 120, 100 and 160. This uses
+`--air` to compile the query and works even if a separate search for
+dimensions exhausts its budget.
+
+```sh
+k=proof/lean/.lake/build/bin/no-lean-projection
+d=$(mktemp -d)
+s=examples/purchase.no
+q=examples/seat-blocks.no
+target/release/no --air 512 "$q" > "$d/seats.plan"
+
+"$k" --prove-gold-spine padded "$s" "$d/purchase.gold" &&
+  "$k" --verify-gold-spine padded "$s" "$d/purchase.gold"
+
+printf '%s\n' '$values 10 10 8 15 5 24 4 25 8 20 100 120 220 120 100 220 160 380 600' > "$d/seats.values"
+"$k" --prove-gold padded "$d/seats.plan" "$d/seats.values" "$d/seats.gold" &&
+  "$k" --verify-gold-relation padded "$q" "$d/seats.plan" "$d/seats.gold"
+```
+
+Under the [proof assumptions](../../SOUNDNESS.md), the first verifier
+establishes inhabitation relative to the declarations. It leaves open
+whether the caller uses `credit` or widens `coins`. The second verifier
+establishes that some bounded assignment satisfies the seating query.
+It needs only the source, plan and proof. **Proofs can disclose witness
+data.** Use public examples.
+
+#### Run the optional simulator
+
+The [sample](SeriesSample.lean) takes only the two public sources and
+the seating plan. To run it independently, use a fresh directory after
+the same build.
+
+```sh
+(cd proof/lean && lake --wfail build series-sample)
+d=$(mktemp -d)
+target/release/no --air 512 examples/seat-blocks.no > "$d/seats.plan"
+proof/lean/.lake/build/bin/series-sample examples/purchase.no \
+  examples/seat-blocks.no "$d/seats.plan"
+```
+
+The caller requests the receipt first. On approval it checks that a
+longer reply to an earlier oracle query preserves the original prefix,
+then requests the seating proof. Expect model decisions `[true, true]`.
+A second run forces a first refusal and stops before releasing the
+seating frame.
+
+The sample uses fixed test bytes and a zero background stream. Its
+frames and simulated oracle replies stay in memory. These decisions
+establish neither claim and supply no files for external verification.
+[SeriesSample.audited](SeriesSample.lean) compares transcript distributions
+under the [ideal model](../../SOUNDNESS.md#different-statements-on-one-suite).
+It assumes a sufficiently large finite ideal oracle, independent uniform
+tapes and eligible inputs fixed before the first query. The deterministic
+run gives no estimate of that bound or privacy guarantee for real files.
+
 ## Pinned exact replay
 
 Pin the root and the original plan independently. Use a full `$values`

@@ -2224,30 +2224,21 @@ the operations used by a proof. Lean checks the supplied term against
 the named `%synth` goal, including its linear use of arguments. It checks
 each declaration's type but takes the declaration itself as given.
 
-Assume `pay` consumes one ticket and an integer and returns a receipt
-for the same station. The station `s` has grade `0`. It is erased but
-still determines which ticket and receipt types must match. Run from
+In [purchase.no](examples/purchase.no), `pay` consumes one ticket and an
+integer and returns a receipt for the same station. The station `s` has
+grade `0`. It is erased but still determines which ticket and receipt
+types must match. Run from
 the repository root after [building the checker](formal/README.md#checked-specifications).
 
 ```sh
 d=$(mktemp -d)
-cat > "$d/use.no" <<'NO'
-station : type
-ticket : station -> type
-receipt : station -> type
-home : station
-pass : ticket home
-coins : nat
-credit : int
-pay : {0 s : station} -> ticket s -o int -o receipt s
-%synth purchase : (0 s : station) -> ticket s -o receipt s
-NO
+s=examples/purchase.no
 lean=formal/.lake/build/bin/no-lean
-target/release/no --proof-graph "$d/use.no" > "$d/ordinary"
-"$lean" --verify-relative "$d/use.no" "$d/ordinary"
+target/release/no --proof-graph "$s" > "$d/ordinary"
+"$lean" --verify-relative "$s" "$d/ordinary"
 for bit in 0 1; do
-  target/release/no --proof-graph --bits "$bit" "$d/use.no" > "$d/$bit"
-  "$lean" --verify-relative "$d/use.no" "$d/$bit"
+  target/release/no --proof-graph --bits "$bit" "$s" > "$d/$bit"
+  "$lean" --verify-relative "$s" "$d/$bit"
   grep -E '^const (coins|credit|of_nat) ' "$d/$bit"
 done
 ```
@@ -2258,12 +2249,18 @@ directly. The other widens `coins` with `of_nat : nat -o int`.
 The graph records this application even when `--proof` prints just
 `coins` at that position. Lean needs no search address.
 
-These graphs omit `pass`. Change its declaration to `pass : ticket station`
-and rerun the Lean check. Even this unused declaration fails because
-`ticket` expects a station such as `home` and `station` is the type itself.
+These graphs omit `pass`. Try changing its declaration in a separate file.
+Expect rejection even though the proof never uses it. The argument of
+`ticket` must be a station such as `home`, while `station` is the type itself.
+
+```sh
+bad="$d/ill-typed.no"
+sed 's/^pass : ticket home$/pass : ticket station/' "$s" > "$bad"
+"$lean" --verify-relative "$bad" "$d/ordinary"
+```
 
 [`--verify-closed`](#checking-a-closed-chain-of-definitions) rejects
-this source because `pay` and the values are opaque.
+the original purchase example because `pay` and the values are opaque.
 The [relative checker](formal/README.md#lf-proofs-relative-to-declarations)
 accepts one file of explicit declarations and one final `%synth`.
 Imports, user definitions, data blocks and classes are outside this
@@ -2271,14 +2268,13 @@ fragment.
 
 #### One plan for both receipt proofs
 
-Continue with the original `use.no` from the
+Continue with `examples/purchase.no` in `$s` from the
 [preceding example](#checking-a-proof-relative-to-declarations).
 Lean can choose an argument for `pay` directly from this source.
 Print one solution as LF text, then save its arithmetic record
 and check it against the public plan.
 
 ```sh
-s="$d/use.no"
 "$lean" --spine-proof "$s"
 "$lean" --spine-plan "$s" > "$d/plan"
 "$lean" --spine-values "$s" > "$d/values"
@@ -2319,11 +2315,21 @@ relative to the declarations. It leaves the choice of argument open.
 The [search](formal/README.md#searching-a-relative-lf-plan) covers
 only the alternatives in the compiled plan.
 
-Even an erased choice can distinguish two records. Replace `pay` and
-the goal with `redeem : (0 p : station -> type) -> p home -o receipt home`
-and `%synth use : receipt home`. Both `redeem ticket pass` and
-`redeem (i => ticket i) pass` work because either family applied to
-`home` gives `ticket home`. The records preserve the two expressions.
+For two padded proofs and a separate ideal-model simulation, see
+[a receipt and five seating blocks](proof/lean/README.md#a-receipt-and-five-seating-blocks).
+
+Even an erased choice can distinguish two records. Give `redeem` an
+explicit family argument in a new source.
+
+```sh
+redeem="$d/redeem.no"
+sed 's/^pay :.*/redeem : 0 p : station -> type. p home -o receipt home/
+     s/^%synth .*/%synth use : receipt home/' "$s" > "$redeem"
+```
+
+Both `redeem ticket pass` and `redeem (i => ticket i) pass` work because
+either family applied to `home` gives `ticket home`. The records preserve
+the two expressions.
 
 #### Recovering a nested caller
 

@@ -40,3 +40,7 @@ root = "GoldMerkleCases"
 [[lean_exe]]
 name = "population-cases"
 root = "PopulationCases"
+
+[[lean_exe]]
+name = "series-sample"
+root = "SeriesSample"

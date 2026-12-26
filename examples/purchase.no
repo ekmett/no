@@ -1,0 +1,11 @@
+# Pay with credit or with coins widened to an integer.
+station : type
+ticket : station -> type
+receipt : station -> type
+home : station
+pass : ticket home
+coins : nat
+credit : int
+pay : {0 s : station}. ticket s -o int -o receipt s
+
+%synth purchase : 0 s : station. ticket s -o receipt s

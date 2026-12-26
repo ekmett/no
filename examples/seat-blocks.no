@@ -1,0 +1,7 @@
+# Each pair gives the row count and seats per row of one block.
+seats : nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> nat -> type =
+  a b c d e f g h i j total =>
+    not (ne (add (add (mul a b) (mul c d))
+                 (add (add (mul e f) (mul g h)) (mul i j))) total)
+
+%query seats A B C D E F G H I J 600
