@@ -6454,6 +6454,53 @@ registering its role. Extending the result to such observers would
 require proving that their first exposures can be assigned the
 same descriptors as the subsequent verifier replay.
 
+[GoldZero.sound](GoldZero.lean) removes the candidate receipts for
+the two released profiles. With projection cap zero, the exceptional
+set of certified characteristics is empty for a false record. The
+verifier still checks the actual selector and the first successful
+counter. SHAKE calls can be ordinary observations. Coverage of the
+other requests is needed only on safe digest histories.
+
+[GoldWatch.sound](GoldWatch.lean) reserves roots and digest references
+before exposing each stream group. The instrumented program emits
+the same files. On safe histories, [GoldPublication](GoldPublication.lean)
+locates any eventually logged preimage of a reserved value strictly
+before that group, even through a chain of digest references.
+[GoldReferences.sound](GoldReferences.lean) combines the early,
+late and wrapper parsers. With D BLAKE3 inputs, R explicit declarations
+and H roots referenced by the typed requests, the declaration budget
+is at most `R + H + 5*D`. The proof still requires matching typed
+requests once those preimages are available.
+
+[GoldRaw.every_program](GoldRaw.lean) handles any finite adaptive
+byte observer in the ideal product world. Internally it reserves
+the first 32 bytes even for a short request. The observer receives
+the exact requested prefix and preserves its return value. With Q
+calls, except on a fraction at most
+
+```
+(5*Q² + 3*Q*(Q−1)/2) / 2^256,
+```
+
+[GoldOrigin.resolve](GoldOrigin.lean) recovers the mode, selector pin,
+nonce, early root, trace root and mask root from a sampled BLAKE3
+input and the journal strictly before its first exposure. This covers
+both profiles and any successful verifier replay for which the public
+wrapper and early FRI context inputs also occur in the raw call list.
+Their order is unrestricted. This is a statement about earlier
+commitments. Full soundness for arbitrary raw observers would also
+require reconstructing the challenge descriptors and scheduling
+their prerequisite reads at first exposure.
+
+[GoldOutsideRecovery.from_prefix](GoldOutsideRecovery.lean) reconstructs
+the outside-point request in either profile. It uses the recovered
+frame, the full selector result including its counter and witness,
+and any one of the 128 serialized counter inputs. Each input names
+the same ordered group of distinct streams. Listing one request in
+the native manifest covers all 128 streams, even for a zero-length
+read. The proof assumes the selector has already run and the
+required wrapper preimages are available at the earlier log prefix.
+
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
 coalesced fold and composition checks with every original path, including
@@ -8249,6 +8296,17 @@ and request descriptors for each accepted batch against one journal.
 All attempts share the digest and first-issue budgets. Only the ideal
 replay keeps the decoded member views. The result gives no privacy
 guarantee.
+
+[GoldCorrect.sound](GoldCorrect.lean) gives a single statement for
+[GoldCRTReader.verify](GoldCRTReader.lean). Fix a decoded plan for which
+`Record.check` rejects every assignment. In the finite ideal experiment
+the event is acceptance of any file offered by a legal typed program.
+The bound adds the Merkle charge to the outside-point, weight, fold and
+path charges across both layers. With zero cap, registration is needed
+only on safe digest histories. At positive cap, plain batches require
+registration across all attempts with no candidate budget, and padded
+verification always rejects. The result assumes the stated stream
+support, horizon and budgets.
 
 [ReserveRetry.sound](ReserveRetry.lean) uses the same eight budgets
 for the scalar reserve. Replace the outside denominator by

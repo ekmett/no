@@ -353,11 +353,11 @@ theorem cost_bound {k : Nat} (limit : ∀ b, (watch b).length ≤ k)
 
 -- This bound applies without any conditions on final submissions.
 -- It is the very same Merkle term already included by sound.
-theorem unavailable (fit : fuel ≤ horizon) (room : 256 ≤ horizon)
+theorem unsafe_history (fit : fuel ≤ horizon) (room : 256 ≤ horizon)
     (raw : ∀ ω ∈ pool support horizon, Raw fuel support ω cmd [] D R z)
     (limit : ∀ ω ∈ pool support horizon, cost watch ω cmd ≤ G) :
     let tapes := pool support horizon
-    2^256 * Distance.count tapes (fun ω => ¬Available watch cmd ω z) ≤
+    2^256 * Distance.count tapes (fun ω => ¬MerklePrefix.Safe (history watch ω cmd z [])) ≤
       (D*(R+G) + 3*(D*(D-1)/2)) * tapes.length := by
   intro tapes
   let prog := program (monitor watch cmd) z
@@ -373,11 +373,21 @@ theorem unavailable (fit : fuel ≤ horizon) (room : 256 ≤ horizon)
   apply Nat.mul_le_mul_left
   apply Distance.mono
   intro a mem bad safe
-  apply bad
-  apply available
   have eq : (state prog a).tree = history watch a cmd z [] :=
     (persistent _ (x:=start _) (known a mem).2).1
+  apply bad
   rw [← eq]; exact safe
+
+theorem unavailable (fit : fuel ≤ horizon) (room : 256 ≤ horizon)
+    (raw : ∀ ω ∈ pool support horizon, Raw fuel support ω cmd [] D R z)
+    (limit : ∀ ω ∈ pool support horizon, cost watch ω cmd ≤ G) :
+    let tapes := pool support horizon
+    2^256 * Distance.count tapes (fun ω => ¬Available watch cmd ω z) ≤
+      (D*(R+G) + 3*(D*(D-1)/2)) * tapes.length := by
+  intro tapes
+  apply Nat.le_trans _ (unsafe_history watch fit room raw limit)
+  apply Nat.mul_le_mul_left
+  exact Distance.mono fun _ _ bad safe => bad (available watch safe)
 
 #print axioms ready
 #print axioms guarded
@@ -388,5 +398,6 @@ theorem unavailable (fit : fuel ≤ horizon) (room : 256 ≤ horizon)
 #print axioms same_requests
 #print axioms sound
 #print axioms cost_bound
+#print axioms unsafe_history
 #print axioms unavailable
 end No.GoldWatch

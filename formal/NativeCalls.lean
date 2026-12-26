@@ -159,7 +159,7 @@ private def fetch (msg : Bytes) (n : Nat) : Read Bytes :=
     eval hash (fetch msg n) =
       (if (hash.b3 msg n).length = n then .ok (hash.b3 msg n) else .error .badLength) := rfl
 
-private def blocksAt (p : Modulus) (msg : Bytes) (offset : Nat) :
+def blocksAt (p : Modulus) (msg : Bytes) (offset : Nat) :
     Nat → Read (Residue p)
   | 0 => throw .exhausted
   | fuel+1 => do
@@ -168,7 +168,7 @@ private def blocksAt (p : Modulus) (msg : Bytes) (offset : Nat) :
     if x < p.q then return (encoding p).cast x
     blocksAt p msg (offset+32) fuel
 
-@[simp] private theorem blocks_eq (hash : Suite) (p : Modulus) (msg : Bytes)
+@[simp] theorem blocks_eq (hash : Suite) (p : Modulus) (msg : Bytes)
     (offset fuel : Nat) :
     eval hash (blocksAt p msg offset fuel) = draw hash p msg offset fuel := by
   induction fuel generalizing offset with
@@ -180,7 +180,7 @@ private def blocksAt (p : Modulus) (msg : Bytes) (offset : Nat) :
     dsimp only
     split <;> first | rfl | exact ih _
 
-private def point (fuel : Nat) (p : Modulus) (pin : Bytes)
+def point (fuel : Nat) (p : Modulus) (pin : Bytes)
     (header : Public) (z : Residue p) : List Nat → Read (Residue p)
   | [] => throw .outsideExhausted
   | j::js => do
@@ -197,7 +197,7 @@ private def loop (hash : Suite) (fuel : Nat) (p : Modulus) (pin : Bytes)
     if u ≠ 0 ∧ u^(header.size/4) ≠ 1 ∧ u^header.size ≠ z^header.size then return u
   throw .outsideExhausted
 
-@[simp] private theorem point_eq (hash : Suite) (fuel : Nat) (p : Modulus) (pin : Bytes)
+@[simp] theorem point_eq (hash : Suite) (fuel : Nat) (p : Modulus) (pin : Bytes)
     (header : Public) (z : Residue p) :
     eval hash (point fuel p pin header z (List.range' 0 128)) =
       outsidePoint hash fuel p pin header z := by
@@ -224,7 +224,7 @@ private def loop (hash : Suite) (fuel : Nat) (p : Modulus) (pin : Bytes)
       · rfl
       · exact ih
 
-private def weights (fuel : Nat) (p : Modulus) (sc : NativeAddress.Scope) (claim : Bytes) :
+def weights (fuel : Nat) (p : Modulus) (sc : NativeAddress.Scope) (claim : Bytes) :
     List Nat → Read (List (Residue p))
   | [] => pure []
   | i::is => do
@@ -232,7 +232,7 @@ private def weights (fuel : Nat) (p : Modulus) (sc : NativeAddress.Scope) (claim
     let xs ← weights fuel p sc claim is
     return x::xs
 
-@[simp] private theorem weights_eq (hash : Suite) (fuel : Nat) (p : Modulus)
+@[simp] theorem weights_eq (hash : Suite) (fuel : Nat) (p : Modulus)
     (pin : Bytes) (head : Public) (z : Residue p) (c : Air.Row (Residue p)) :
     eval hash (weights fuel p (NativeAddress.scope pin head z) (NativeAddress.row c) (List.range 15)) =
       mix hash fuel p pin head z c := by
@@ -247,7 +247,7 @@ private def weights (fuel : Nat) (p : Modulus) (sc : NativeAddress.Scope) (claim
     simp only [eval_bind,blocks_eq,ih,eval_pure]
     rfl
 
-private def rounds (fuel : Nat) (p : Modulus) (msg : Bytes) :
+def rounds (fuel : Nat) (p : Modulus) (msg : Bytes) :
     List Bytes → Read (List (Residue p) × Bytes)
   | [] => pure ([],msg)
   | root::roots => do
@@ -255,7 +255,7 @@ private def rounds (fuel : Nat) (p : Modulus) (msg : Bytes) :
     let (rest,final) ← rounds fuel p (msg ++ root ++ NativeAddress.cell beta) roots
     return (beta::rest,final)
 
-@[simp] private theorem rounds_eq (hash : Suite) (fuel : Nat) (p : Modulus)
+@[simp] theorem rounds_eq (hash : Suite) (fuel : Nat) (p : Modulus)
     (msg : Bytes) (roots : List Bytes) :
     eval hash (rounds fuel p msg roots) = folds hash fuel p msg roots := by
   induction roots generalizing msg with
@@ -548,7 +548,7 @@ private theorem require_cost {o : Option A} {f : A → Read B} {k : Nat}
   | none => exact Nat.zero_le _
   | some x => exact next x rfl
 
-private theorem blocks_count (hash : Suite) (p : Modulus) (msg : Bytes) (offset fuel : Nat) :
+theorem blocks_count (hash : Suite) (p : Modulus) (msg : Bytes) (offset fuel : Nat) :
     cost hash (blocksAt p msg offset fuel) ≤ fuel := by
   induction fuel generalizing offset with
   | zero => exact Nat.le_refl _
@@ -562,7 +562,7 @@ private theorem blocks_count (hash : Suite) (p : Modulus) (msg : Bytes) (offset 
     · exact Nat.zero_le _
     · exact ih _
 
-private theorem point_count (hash : Suite) (fuel : Nat) (p : Modulus) (pin : Bytes)
+theorem point_count (hash : Suite) (fuel : Nat) (p : Modulus) (pin : Bytes)
     (head : Public) (z : Residue p) (js : List Nat) :
     cost hash (point fuel p pin head z js) ≤ js.length * fuel := by
   induction js with
@@ -575,7 +575,7 @@ private theorem point_count (hash : Suite) (fuel : Nat) (p : Modulus) (pin : Byt
     · exact Nat.zero_le _
     · exact ih
 
-private theorem weight_count (hash : Suite) (fuel : Nat) (p : Modulus)
+theorem weight_count (hash : Suite) (fuel : Nat) (p : Modulus)
     (sc : NativeAddress.Scope) (claim : Bytes) (js : List Nat) :
     cost hash (weights fuel p sc claim js) ≤ js.length * fuel := by
   induction js with
@@ -586,7 +586,7 @@ private theorem weight_count (hash : Suite) (fuel : Nat) (p : Modulus)
     intro x _
     exact bind_cost (k:=0) ih (fun _ _ => Nat.le_refl _)
 
-private theorem fold_count (hash : Suite) (fuel : Nat) (p : Modulus)
+theorem fold_count (hash : Suite) (fuel : Nat) (p : Modulus)
     (msg : Bytes) (rs : List Bytes) :
     cost hash (rounds fuel p msg rs) ≤ rs.length * fuel := by
   induction rs generalizing msg with
