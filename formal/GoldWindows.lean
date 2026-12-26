@@ -4,7 +4,7 @@ import GoldTrace
    reverse inverse products once per coset, using one field inverse. -/
 namespace No.GoldWindows
 
-private def fill {A : Type} (step : Nat → A → A) : Nat → Nat → A → Array A → Array A
+def fill {A : Type} (step : Nat → A → A) : Nat → Nat → A → Array A → Array A
   | 0, _, _, a => a
   | n+1, i, x, a => fill step n (i+1) (step i x) (a.push x)
 

@@ -3127,7 +3127,12 @@ cap zero. [LimbCap](LimbCap.lean) proves this for any decoded source
 and successful lowering. Each multiplication reads bounded factors
 from literals or complement-constrained cells. [LimbWidth](LimbWidth.lean)
 bounds the retained replay cost by 241 bits, including byte rounding.
-The packet format, late-prime AD tape and verifier limits are unchanged.
+For a decoded positive-cap input, [select_positive_iff](GoldAdmissionSound.lean)
+proves that padded admission succeeds exactly when comparison expansion
+is supported and the rendered limb plan decodes to the same layout.
+These conditions imply the padded size limits for both plans and the
+zero cap of the effective plan. The packet format, late-prime AD tape
+and verifier limits are unchanged.
 
 For unmarked natural and signed queries the reader checks the original
 plan against the source before admission. For a marked query
@@ -9088,6 +9093,30 @@ collision costs, XOF internals and observer computation. Request
 and reply sizes also matter. Execution uses a supplied numeric
 budget and does not construct the symbolic manifest or suite product.
 
+[SimulationRun.run_bound](SimulationRun.lean) combines the setup and
+challenge bounds with counts for one run on supplied byte blocks.
+A setup refusal skips both [field scans](SimulationResources.lean).
+If a scan runs out of bytes, the meter retains its partial count.
+After both scans succeed, it counts row computations even if a later
+check prevents packet emission.
+
+The counters separate [mask transforms](SimulationTransform.lean),
+the [late claim and sampled rows](SimulationLateWork.lean), weighted
+columns, reserve visits, [early extensions](SimulationEarly.lean) and
+[selector tables](SimulationTables.lean). They include FRI attempts,
+replay and openings. The observer still runs on refusal. Under the
+XOF law and the observer profile, [observed](SimulationRun.lean)
+also bounds [requests and reply bytes](SimulationObserver.lean) in
+both logs, including repeated protected lookups.
+
+Erasing the counters gives exactly [SimulationBytes.run](SimulationBytes.lean)
+on the same inputs. [distribution](SimulationRun.lean) gives a bounded
+run for every observation in the [byte distribution](SimulationByteLaw.lean),
+including refusals. [verdict](SimulationRun.lean) ties the reader's
+answer to the same suite as the continuation. The counters are private
+proof instrumentation. They count selected operations and leave out
+other work, including some digests and arithmetic within a cell.
+
 [SimulationBytes.approximates](SimulationByteLaw.lean) bounds the
 difference in event probabilities from the ideal conditional draws
 by `2/2^L` for `L ≤ 512`. [SimulationBytes.production](SimulationBytePrivacy.lean)
@@ -9103,6 +9132,24 @@ transfers the shared experiment's acceptance estimate on the same
 support and horizon, including signed and unsigned claims and all
 refusals. These laws assume independent uniform bytes and ideal
 streams. They imply no privacy guarantee for a concrete hash or RNG.
+
+[GoldAdmissionBytes.release](GoldAdmissionBytes.lean) lifts that
+one-attempt comparison to the actual writer and reader in a
+[linked case](LinkedBatch.lean). Apply it to `c.source.link` for
+[arithmetic files](GoldAdmissionBatch.lean) or `c.link` for
+[marked disclosures](GoldAdmissionAdaptive.lean) and
+[LF graphs](GoldLFAdaptive.lean). Each link relates a checked original
+input to its effective assignment before sampling. Tape lengths and
+the refusal bound use the effective plan even after lowering.
+
+The theorem fixes one allocation for every eligible input. It compares
+the [outer observations](GoldProjection.lean) with the finite byte
+distribution on that allocation, retaining the public data and plan,
+both logs, the probe result, the optional proof and the verdict.
+A refusal still invokes the probe and reports false. Every simulator
+view has a bounded run and a replay of the continuation and outer
+reader on a common suite. The bound on emitting a rejected proof is
+separate from the bound on all false verdicts, which includes refusals.
 
 [GoldPaddedWriter.prove](GoldPaddedWriter.lean) consumes one finite
 random byte tape and returns a v3 frame with the unused suffix. The

@@ -10,7 +10,7 @@ open EarlyGeometry (depth h shift outer)
 open GoldMerkle (enc point)
 open FastExtend (powers power)
 
-@[inline] private def scale (x : E) (t : F) : E := ⟨x.c0*t,x.c1*t,x.c2*t⟩
+@[inline] def scale (x : E) (t : F) : E := ⟨x.c0*t,x.c1*t,x.c2*t⟩
 
 -- A sum of two canonical residues needs at most one subtraction.
 -- Use the same bound to compute differences directly.
@@ -37,10 +37,10 @@ private theorem minus_eq (x y : Fin p) : minus x y = x-y := by
   · rw [Nat.mod_eq_sub_mod (by omega),Nat.mod_eq_of_lt (by omega)]; dsimp; omega
   · rw [Nat.mod_eq_of_lt (by omega)]; dsimp; omega
 
-@[inline] private def plusE (x y : E) : E :=
+@[inline] def plusE (x y : E) : E :=
   ⟨plus x.c0 y.c0, plus x.c1 y.c1, plus x.c2 y.c2⟩
 
-@[inline] private def minusE (x y : E) : E :=
+@[inline] def minusE (x y : E) : E :=
   ⟨minus x.c0 y.c0, minus x.c1 y.c1, minus x.c2 y.c2⟩
 
 private theorem plusE_eq (x y : E) : plusE x y = x+y := by

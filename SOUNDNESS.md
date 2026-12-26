@@ -1514,6 +1514,24 @@ linked unmarked queries. It charges verification and audit to the
 later budget. The refusal bound uses [GoldPaddedRate](formal/GoldPaddedRate.lean)
 on the effective plan. Successful delivery still depends on the draws.
 
+[GoldAdmissionBytes.release](formal/GoldAdmissionBytes.lean) compares
+one padded attempt with the executable byte simulator. Fix the public
+statement and observer programs first. On each sufficiently large
+finite ideal XOF allocation, one simulator distribution covers every
+eligible original record or LF graph, including cases lowered to digits.
+The view includes the fixed public data and effective plan, both query
+logs, the probe result, the optional proof and the outer reader's
+verdict. Refusal leaves the proof absent and the verdict false.
+
+With independent uniform byte tapes the event bound is
+`3·2^254 / 2^512 + (Qpre + Qpost + h + 5) / 2^256`.
+Here `Qpost` includes the reader allowance. Two simulator scans add
+`2/2^256` to the streaming writer bound. The same error bounds the
+joint event that the simulator emits a proof and the reader rejects
+it. Bounding all false verdicts adds the writer's refusal bound.
+The theorem requires successful admission and a checked input. It
+excludes the direct public check with no proof file.
+
 #### Repeated attempts on one plan
 
 [BatchRelease.batch](formal/BatchRelease.lean) uses the typed prover
@@ -1596,15 +1614,21 @@ Twice the displayed bound compares two policies including ordered logs,
 optional files and verdicts. Changing the statement or concealing its
 public data is outside the claim.
 
-For a single release, the executable [byte simulator](formal/SimulationBytes.lean)
-has a proved tape allowance, [access bounds](formal/SimulationByteRun.lean)
-and separate [setup](formal/SimulationSetup.lean) and [continuation](formal/SimulationContinuation.lean)
-costs. Its [finite sampling error](formal/SimulationBytePrivacy.lean)
-is additional to the ideal simulation bound. These results exclude
-the observer's own computation and give no end-to-end running time
-for an adaptive batch. Internal prover observations, concrete hash
-security, OS randomness and equivalence to the full Rust prover
-remain outside the claim. **Use public data.**
+For one release, [SimulationRun.observation](formal/SimulationRun.lean)
+shows that erasing the counters returns exactly the observation of
+[SimulationBytes.run](formal/SimulationBytes.lean) on the same inputs.
+For a fixed observer profile, every observation in the
+[byte distribution](formal/SimulationByteLaw.lean) has a bounded run,
+including refusals. The accounting adds no probability error.
+The [finite sampling error](formal/SimulationBytePrivacy.lean)
+relative to ideal draws still applies.
+
+These [resource bounds](formal/SimulationRun.lean) cover selected work
+and observer traffic. They exclude the observer's own computation
+and give no end-to-end running time for an adaptive batch. Internal
+prover observations, concrete hash security, OS randomness and
+equivalence to the full Rust prover remain outside the claim.
+**Use public data.**
 
 ### Plain proofs over several primes
 
