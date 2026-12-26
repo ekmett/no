@@ -172,13 +172,19 @@ private def output (text : Option String) (reason : String)
 private def verdict (ok : Bool) (success reason : String) :=
   output (if ok then some success else none) reason
 
-private def checkPair (src input : String) : Option String :=
-  if src.startsWith "NO-TERM-1\n" then
+-- A raw plan keeps its own grammar under any filename. In a literate
+-- source either header might be prose, so check the plan itself before
+-- choosing its record reader. The record never selects the grammar.
+private def checkPair (path src input : String) : Option String :=
+  let lit := path.endsWith ".lno"
+  if src.startsWith "NO-TERM-1\n" && (!lit || (No.TermText.signature src).isSome) then
     if No.TermText.validate src input then some "accept term" else none
-  else if src.startsWith "NO-NAT-1 " then
+  else if src.startsWith "NO-NAT-1 " && (!lit || (No.TextRecord.decodePlan src).isSome) then
     (No.TextRecord.validate src input).map (fun b => s!"accept B={b}")
-  else if No.FindText.validate src input then some "accept counterexample"
-  else none
+  else do
+    let code ← (No.Literate.source path src).toOption
+    guard (No.FindText.validate code input)
+    return "accept counterexample"
 
 private def shortfall (mode : String) (e : No.Coverage.Schedule.Fold.Shortfall) : IO UInt32 := do
   let resource := match e.resource with
@@ -486,7 +492,7 @@ private def batch (files : List String) : IO UInt32 := do
 where
   collect : List String → Array (Option String) → IO (Array (Option String))
     | plan :: record :: rest, results => do
-      let result := checkPair (← read plan) (← read record)
+      let result := checkPair plan (← read plan) (← read record)
       collect rest (results.push result)
     | _, results => pure results
 
@@ -496,7 +502,7 @@ private def dispatch (args : List String) : IO UInt32 := do
     IO.println s!"usage: {batchUsage}"
     IO.println "       no-lean -h | --help"
     for c in commands do IO.println s!"       {c.usage}"
-    IO.println "SOURCE paths ending in .lno use literate No."
+    IO.println "SOURCE paths and batch %find sources ending in .lno use literate No."
     IO.println "Use -- before a batch or ./ before a filename beginning with a dash."
     return 0
   | "--help" :: _ | "-h" :: _ => usage "usage: no-lean --help"
