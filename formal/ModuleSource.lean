@@ -22,8 +22,8 @@ def maxFiles := 4096
 -- The shared scanner has already decided every token boundary, including
 -- comments and punctuation. Retain the physical line to check adjacency
 -- before accepting a single qualified name.
-private def tokens (piece : LFSyntax.Layout.Piece) : Except String (List String) := do
-  let words := LFSyntax.Layout.read LFSyntax.Lexer.marks piece
+private def tokens (marks : String) (piece : LFSyntax.Layout.Piece) : Except String (List String) := do
+  let words := LFSyntax.Layout.read marks piece
   if words == ["<invalid>"] then throw "invalid LF line"
   let .line cs := piece | return words
   let mut chars := cs
@@ -89,16 +89,24 @@ private def boundaries : List String → Bool
       (!b.startsWith "%" || a == ";") && boundaries (b::rest)
   | _ => true
 
-def parse (owner : Option String) (code : String) : Except String Unit :=
+private def parseWith (marks : String) (owner : Option String) (code : String) : Except String Unit :=
   if code.utf8ByteSize > maxBytes then .error "source too large"
   else if owner.any (!LFSyntax.identifier ·) then .error "invalid module name"
   else do
-    let lines ← (LFSyntax.Layout.pieces code.data (ordinary := true)).mapM tokens
+    let lines ← (LFSyntax.Layout.pieces code.data (ordinary := true)).mapM (tokens marks)
     let words := lines.flatten
     if !boundaries words then .error "invalid LF token boundary"
     else
       let (imports, opens, body) ← header words
       return ⟨owner,imports,opens,body⟩
+
+def parse (owner : Option String) (code : String) : Except String Unit :=
+  parseWith LFSyntax.Lexer.marks owner code
+
+-- Proof terms can contain additive pairs. Keep angle brackets out of
+-- the ordinary module grammar and use the same physical name checks.
+def parseProof (owner : Option String) (code : String) : Except String Unit :=
+  parseWith (LFSyntax.Lexer.marks ++ "<>") owner code
 
 def read (owner : Option String) (path text : String) : Except String Unit := do
   if text.utf8ByteSize > maxBytes then throw "source too large"
@@ -218,7 +226,7 @@ theorem Ordered.perm {stem entry files src} (h : Ordered stem entry files src) :
 
 theorem parsed {owner code f} (ok : parse owner code = .ok f) :
     f.owner = owner ∧ f.imports.Nodup ∧ f.opens.Nodup ∧ f.opens ⊆ f.imports := by
-  simp only [parse,Bind.bind,Except.bind,Pure.pure,Except.pure] at ok
+  simp only [parse,parseWith,Bind.bind,Except.bind,Pure.pure,Except.pure] at ok
   repeat' first | contradiction | split at ok
   cases ok
   exact ⟨rfl,direct (by assumption)⟩

@@ -4,7 +4,7 @@ import ClosedDispatch
 import ModuleFiles
 import SubjectTagSource
 import LFRelativeDiagnostic
-import RefinedProof
+import ModuleProof
 import ModuleSearch
 import Literate
 import LinkedText
@@ -385,10 +385,10 @@ private def spineProof (args : List String) : IO UInt32 := do
       | .error reason => reject reason.message
       | .ok showRecord => writeSpine No.LFRelativeProof.Failure.message (showRecord (← load file))
   | .inr snap =>
-    let write := writeSpine No.RefinedProof.Failure.message
+    let write := writeSpine No.ModuleProof.Failure.message
     match record with
-    | none => write (No.RefinedProof.fromSource snap)
-    | some file => write (No.RefinedProof.fromRecord snap (← load file))
+    | none => write (No.ModuleProof.fromSource snap)
+    | some file => write (No.ModuleProof.fromRecord snap (← load file))
 
 private def linkSpine (args : List String) : IO UInt32 := do
   let source :: tape :: record :: rest := args | return 2
@@ -612,7 +612,7 @@ private def dispatch (args : List String) : IO UInt32 := do
     for c in commands do IO.println s!"       {c.usage}"
     IO.println "--verify-relative assumes the opaque declarations in SOURCE."
     IO.println "Without a DAG, --spine-values solves admitted relative LF, class dispatch and refinement plans."
-    IO.println "--spine-proof supports relative LF and refinements, with or without a record."
+    IO.println "--spine-proof prints supported callers for these plans, with or without a record."
     IO.println "SOURCE paths and batch %find sources ending in .lno use literate No."
     IO.println "Use -- before a batch or ./ before a filename beginning with a dash."
     return 0

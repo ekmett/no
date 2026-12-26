@@ -328,8 +328,19 @@ formal/.lake/build/bin/no-lean --spine-values "$s"
 ```
 
 A published class dispatch plan already has such an assignment.
-Gold admission and sampling can still fail. Among class goals,
-`--spine-proof` currently prints callers only for function refinements.
+Gold admission and sampling can still fail. To inspect the caller
+you supplied, read its record back before proving.
+
+```sh
+lean=formal/.lake/build/bin/no-lean
+"$lean" --spine-values "$d/afterFeed.dag" "$s" > "$d/after.values"
+"$lean" --spine-proof "$d/after.values" "$s"
+```
+
+This prints `inspect = X0 => afterFeed {dispenser} X0`. Omitting the
+record displays the source-only choice. These commands use no proof
+bytes. A caller can exceed the display budget and still have a valid
+assignment.
 
 ### Checking a class function on one input
 

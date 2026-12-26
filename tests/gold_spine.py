@@ -445,6 +445,15 @@ spare : [action A]. A = start
         run(projection, "--verify-gold-spine", "plain", source, proof, reject=True)
 
 
+def read_caller(source):
+    shown = run(lean, "--spine-proof", record, source)
+    assert b"@" not in shown
+    term.write_bytes(shown)
+    assert run(check, "--compile-proof", term, source) == dag.read_bytes()
+    term.unlink()
+    return shown
+
+
 def contextual_dispatch(directory):
     # Both providers are direct. Only paint and ops import shades.
     source = directory / "use.no"
@@ -484,6 +493,10 @@ def contextual_dispatch(directory):
     second = opening(source, "x => ops::emit x (ops::echo flags::high)")
     assert first != second
     run(lean, "--verify-closed", source, dag)
+    # Only the public parent carrier can be printed here. The child
+    # must recover its private type from that exact second operand.
+    shown = read_caller(source)
+    assert b"flags::flag" in shown and b"shades::" not in shown
     record.write_bytes(first)
     run(lean, "--link-spine", source, plan, record, dag, reject=True)
 
@@ -491,6 +504,7 @@ def contextual_dispatch(directory):
     # direct import authorizes the inner call.
     source.write_text(caller + goal)
     run(lean, "--spine-plan", source, reject=True)
+    run(lean, "--spine-proof", record, source, reject=True)
     run(lean, "--spine-values", dag, source, reject=True)
     issue(source, "plain", reject=True)
     assert not proof.exists()
@@ -558,6 +572,7 @@ seed a = step start
     source.write_text(text)
     plan.write_bytes(run(lean, "--spine-plan", source))
     opening(source, "ops::seed")
+    assert b"ops::flag" in read_caller(source)
     source.write_text(text.replace("%import steps\n", ""))
     run(lean, "--spine-plan", source)
     run(lean, "--spine-values", dag, source, reject=True)
@@ -566,6 +581,7 @@ seed a = step start
     plan.write_bytes(run(lean, "--spine-plan", source))
     run(lean, "--spine-values", dag, source, reject=True)
     opening(source, "ops::seed")
+    assert b"ops::flag" in read_caller(source)
 
     # A single constraint can also return a type other than its carrier.
     # A transitive import brings the implementation into the snapshot,

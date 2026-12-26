@@ -18,33 +18,41 @@ structure Applied (c : Catalog) (n k : Nat) (f : Action) where
   contract : c.functions f.slot = some f.contract
   active : ModuleClassHeads.active term = true
 
--- The consumed prefix is proof-only. Keep the original shifted slots
--- for the result, without retracing the term or rebuilding the list.
-private def supply {c : Catalog} {n k : Nat} {f : Action} {ds : List Nat}
-    (contract : c.functions f.slot = some f.contract)
-    (slots : ClassDispatch.expected c n [k] f.contract.demands = some ds)
+structure Spine (m k : Nat) (ds : List Nat) where
+  ty : Ty
+  term : Proof
+  trace : ClassDispatch.trace term = some (m,[k],ds)
+  active : ModuleClassHeads.active term = true
+
+-- Track the consumed prefix only in the proof.
+private def supply {m k : Nat} {ds : List Nat}
     (rest : List Nat) (ty : Ty) (term : Proof)
-    (spine : ∃ done, done ++ rest = ds ∧ ClassDispatch.Applied (n+f.slot) [k] done term)
-    (active : ModuleClassHeads.active term = true) : Option (Applied c n k f) :=
+    (spine : ∃ done, done ++ rest = ds ∧ ClassDispatch.Applied m [k] done term)
+    (active : ModuleClassHeads.active term = true) : Option (Spine m k ds) :=
   match rest with
-  | [] => some ⟨ty,term,ds,ClassDispatch.trace_iff.mpr (by
+  | [] => some ⟨ty,term,ClassDispatch.trace_iff.mpr (by
       obtain ⟨done,order,h⟩ := spine
-      simpa [← order] using h),slots,contract,active⟩
+      simpa [← order] using h),active⟩
   | d :: tail => do
     let .arr .many dom ret := ty | failure
-    supply contract slots tail ret (.app .many dom term (.localVar d)) (by
+    supply tail ret (.app .many dom term (.localVar d)) (by
       obtain ⟨done,order,h⟩ := spine
       exact ⟨done ++ [d],by simpa using order,.evidence h⟩)
       (by simp [ModuleClassHeads.active,active])
+
+-- Both the function slot and the dictionary slots already include the local offset.
+def instantiate (m k : Nat) (ds : List Nat) (body : Ty) : Option (Spine m k ds) :=
+  let a := Ty.base (.atom k)
+  supply ds (Index.normal (Index.instTy body a))
+    (.atTy body a (.localVar m)) ⟨[],rfl,.carrier .head⟩ rfl
 
 def specialize (c : Catalog) (n k : Nat) (f : Action) (decl : Ty) :
     Option (Applied c n k f) := do
   let .allTy body := decl | failure
   if contract : c.functions f.slot = some f.contract then
     let ⟨ds,slots⟩ ← (ClassDispatch.expected c n [k] f.contract.demands).attach
-    let a := Ty.base (.atom k)
-    supply contract slots ds (Index.normal (Index.instTy body a))
-      (.atTy body a (.localVar (n+f.slot))) ⟨[],rfl,.carrier .head⟩ rfl
+    let x ← instantiate (n+f.slot) k ds body
+    return ⟨x.ty,x.term,ds,x.trace,slots,contract,x.active⟩
   else failure
 
 #print axioms specialize

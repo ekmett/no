@@ -2477,6 +2477,7 @@ with tempfile.TemporaryDirectory() as tmp:
     first, left = encode("<foreground, background>", "swatch")
     second, right = encode("<background, foreground>", "swatch")
     assert first != second and left != right
+    assert readback(left, expected_graph=first) != readback(right, expected_graph=second)
     dag.write_text(second)
     run(lean, "--link-spine", source, plan, full, dag)
     dag.write_text(first)
@@ -2520,7 +2521,24 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("f => f high low")
     run(lean, "--spine-values", dag, source, reject=True)
 
-    run(lean, "--spine-proof", source, reject=True)
+    readback(left)
+    readback(right)
+
+    # Bare and applied class heads keep their exact caller and hidden
+    # evidence order. Source-only readback uses the same full record.
+    source = route.with_name("dispenser.lno")
+    plan.write_text(run(lean, "--spine-plan", source))
+    callers = set()
+    for body in ("readLamp", "afterFeed", "x => readLamp x", "x => afterFeed x"):
+        graph, values = encode(body, "inspect")
+        shown = readback(values, expected_graph=graph)
+        assert "{dispenser}" in shown and "@" not in shown
+        callers.add(shown)
+    assert len(callers) == 4
+    values = run(lean, "--spine-values", source)
+    assert readback() == readback(values)
+    full.write_text(values.rstrip() + " 0\n")
+    run(lean, "--spine-proof", full, source, reject=True)
 
     # Only step is available. Compute its positive paths from red
     # independently of the planner. Returning to red takes all three

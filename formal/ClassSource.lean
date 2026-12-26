@@ -269,8 +269,8 @@ def readClass (h : Header) (tokens : List String) (pre : String)
   let slots := methods.map fun (label,ty) => (pre ++ label,ty)
   return (⟨pre ++ name,param,labels,slots,helpers.rev.reverse,helpers.used.toList⟩,left,input)
 
-private theorem readClass_checked {h tokens pre resolve body budget decl left tail}
-    (ok : readClass h tokens pre resolve body budget = some (decl,left,tail)) :
+private theorem readClass_checked {h tokens pre resolve body budget decl left tail withHelpers}
+    (ok : readClass h tokens pre resolve body budget withHelpers = some (decl,left,tail)) :
     decl.methods.map Prod.fst = decl.labels.map (pre ++ ·) ∧
     (decl.methods.map Prod.fst ++ decl.helpers.map Helper.name).Nodup ∧
     (∀ x ∈ decl.names, LFSyntax.constantName x = true) ∧
@@ -549,6 +549,42 @@ def helperAtIn (h : Header) (resolve : String → Option String) (input : Cursor
   let left ← remaining (255 - owners.length) item.result (input.2.1 - hidden)
   return (⟨owners,item⟩,rest,left,input.2.2 + 1)
 
+theorem classAtIn_names {h pre resolve input d rest}
+    (ok : classAtIn h pre resolve input = some (d,rest)) :
+    ∀ x ∈ d.names, LFSyntax.constantName x = true := by
+  simp only [classAtIn,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def] at ok
+  obtain ⟨⟨_,_,_⟩,read,_,_,_,_,eq⟩ := ok
+  cases eq
+  exact (readClass_checked read).2.2.1
+
+private theorem helper_name {h name a written count resolve result more item tail}
+    (ok : helperBody h name a written count resolve result more = some (item,tail)) :
+    item.name = name := by
+  simp only [helperBody,Option.bind_eq_bind] at ok
+  repeat' first
+    | rw [Option.bind_eq_some_iff] at ok
+      obtain ⟨_,_,ok⟩ := ok
+    | split at ok
+    | contradiction
+    | cases ok; rfl
+
+theorem helperAtIn_name {h resolve input d rest}
+    (ok : helperAtIn h resolve input = some (d,rest)) :
+    LFSyntax.constantName d.helper.name = true := by
+  unfold helperAtIn at ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  split at ok <;> try contradiction
+  obtain ⟨_,name,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  simp only [Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def] at ok
+  obtain ⟨_,_,_,_,⟨_,_⟩,body,_,_,_,_,eq⟩ := ok
+  cases eq
+  simpa [helper_name body] using (show LFSyntax.constantName _ = true by simpa [guard] using name)
+
+#print axioms classAtIn_names
+#print axioms helperAtIn_name
 #print axioms classAtIn
 #print axioms helperAtIn
 end Grouped

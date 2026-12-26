@@ -2427,6 +2427,22 @@ claim and checks arithmetic admission separately in each mode.
 `refined_ready_iff` retains the stronger preparation guarantee for
 reachable class-function refinements.
 
+#### Reading class callers
+
+`--spine-proof [RECORD] SOURCE` reads the given full or compact
+record, or uses the same assignment as `--spine-values SOURCE`.
+[Name resolution](ClassReadNamesSound.lean) ties printed labels to
+their original slots in the entry scope. Imported names keep their
+qualifiers. [Readback](ClassReadback.lean) prints visible carriers
+in braces and can recover a private carrier only when a public
+operand fixes it. Dictionaries stay anonymous.
+
+Lean reads the emitted text again and checks the resulting indexed
+term and the exact input words. [The command laws](ModuleProofSound.lean)
+connect those words to the selected plan and any linked graph.
+The display limits are depth 256 and 256 KiB. A display failure
+leaves the checked assignment intact.
+
 ### Class functions on finite data
 
 In the [color example](../proof/lean/README.md#checking-a-class-function-on-one-input),

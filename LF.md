@@ -2825,8 +2825,15 @@ fit the same plan. The second caller supplies the feeder and panel
 dictionaries in that order. Give the [writer](proof/lean/README.md#checked-class-dispatch)
 a graph to use a particular caller. Without one, it takes the first
 choice at each decision in the plan. `--spine-values SOURCE` prints
-that assignment. Verification establishes that a permitted caller exists. It leaves open whether the panel measures the supply
-before or after feeding a ticket.
+that assignment. Verification establishes that a permitted caller
+exists. It leaves open whether the panel measures the supply before or
+after feeding a ticket.
+
+To see the assignment as LF, run `--spine-proof SOURCE` or pass a
+full or compact record before the source. For the second caller above,
+Lean prints `inspect = X0 => afterFeed {dispenser} X0`. The braces
+supply the carrier. The two instances remain implicit. A record from
+the bare `afterFeed` instead prints `inspect = afterFeed {dispenser}`.
 
 For a source handled by the single-class reader, `--spine-plan` first
 tries calls whose carrier is visible and fixed by their final result. If this
