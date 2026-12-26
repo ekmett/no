@@ -287,6 +287,13 @@ packed : take 1 tools::pack
 indirect : nat -> type = n => shades::hue
 use : 0 n : nat. indirect n -> type
 via : use 1 shades::red
+tone : type = shades::hue
+named : type = shades::hue
+first : tools::pair shades::hue (tools::pair shades::shade tone) -> type
+last : tools::pair tone (tools::pair shades::shade shades::hue) -> type
+early : first tools::pack
+late : last tools::pack
+specific : last (tools::pack {named})
 """)
     header = "%import contracts\n%import paint\n%import tools\n%import board\n%open board\n"
     # The entry's unrelated type of the same short name cannot take its place.
@@ -304,5 +311,20 @@ via : use 1 shades::red
     reject_proof(query, "%check board::hit : board::show (contracts::start {shades::hue})")
     for call in ("board::show (contracts::start {X})", "board::use 1 contracts::start"):
         run(header + "%query " + call, "--proof", reject=True)
+
+    # Repeated fields can name the same type privately and through a
+    # public alias in either order. Restore the caller's spelling on the
+    # first branch only. The next clause already supplied a visible name.
+    discovered(header + "%query board::first tools::pack", "board::early", "board::first tools::pack")
+    goal = "board::last tools::pack"
+    query = header + "%query " + goal
+    inferred = discovered(query, "board::late", goal)
+    answers = run(header + "%query all " + goal).splitlines()
+    assert len(answers) == 2, answers
+    assert compile_proof(query, "%check board::late : " + answers[0]) == inferred
+    specific = "board::last (tools::pack {board::named})"
+    assert compile_proof(query, "%check board::specific : " + answers[1]) == compile_proof(
+        query, "%check board::specific : " + specific)
+    assert run(header + "%query board::last (tools::pack {X})").strip() == answers[1]
 
 print("Class methods, implicit evidence, source-bound graph replay and rejection passed")

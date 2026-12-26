@@ -674,6 +674,34 @@ impl State {
         }
         Step::Done
     }
+    // Only the inserted occurrence can change presentation. In particular,
+    // never redirect a source variable, a clause slot or a written index.
+    fn inferred_type<'a>(
+        &'a self,
+        query: &Query,
+        slot: Id,
+        field: Id,
+    ) -> Option<(&'a str, &'a str)> {
+        if !self.reconstruct
+            || self.indices.is_empty()
+            || !matches!(self.heap[slot], Term::Link(_))
+            || !query.inserted_implicit(slot)
+            || field < query.nodes.len()
+        {
+            return None;
+        }
+        let bound = self.get(slot);
+        let (Term::Call(name, xs), Term::Call(hidden, ys)) = (&self.heap[field], &self.heap[bound])
+        else {
+            return None;
+        };
+        (xs.is_empty()
+            && ys.is_empty()
+            && matches!(self.head_index(bound), Some(HeadIndex::Private))
+            && query.pattern().get(field) == Some(&self.heap[field]))
+        .then_some((name, hidden))
+    }
+
     // An erased index can be determined by the checked domain of an
     // argument even when its spelling was committed by the clause head.
     // Only common free constructors admit descent. Already chosen opaque
@@ -3377,6 +3405,18 @@ fn drive(
                 }
                 s.goals.push(saved);
                 job = None;
+            }
+            if let Some(Goal::Field(FieldConstraint::Element(a, b))) = job {
+                if let Some((name, hidden)) = s.inferred_type(query, a, b) {
+                    let same = prog.represents_type(output.kernel(), name, hidden, budget);
+                    if *budget == 0 {
+                        continue;
+                    }
+                    if same? {
+                        s.link(a, b);
+                        continue;
+                    }
+                }
             }
             let conversion = convert.then_some((prog, &mut *budget));
             let mut erased = None;

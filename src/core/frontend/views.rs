@@ -238,6 +238,40 @@ impl Program {
         self.views.get(name)?.get(&arity)
     }
 
+    // The caller inferred a visible spelling, but an imported clause
+    // matched the slot first. The private operand may itself be an
+    // abbreviation: use its checked nullary view, never private lookup.
+    pub fn represents_type(
+        &self,
+        k: &mut Kernel,
+        public: &str,
+        private: &str,
+        left: &mut usize,
+    ) -> Result<bool, String> {
+        if !visible(&self.scope, public) || visible(&self.scope, private) {
+            return Ok(false);
+        }
+        let identity = match self.view(private, 0) {
+            None => private,
+            Some(View::Structure(s)) => match s.nodes.as_slice() {
+                [Term::Call(name, args)] if args.is_empty() => name,
+                _ => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        k.isolated(left, |k| {
+            k.tick()?;
+            let Ok(head) = k.lookup(public) else {
+                return Ok(false);
+            };
+            if k.constant_type(head) != crate::lf::TYPE {
+                return Ok(false);
+            }
+            let ty = k.whnf(head)?;
+            Ok(k.rigid_head(ty) == Some(ty) && k.declaration_is(ty, identity))
+        })
+    }
+
     pub fn deferred(&self, term: &Term) -> bool {
         matches!(term, Term::Call(name,args)
             if matches!(self.view(name,args.len()), Some(View::Subject { .. } | View::Pending)))
