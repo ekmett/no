@@ -29,7 +29,9 @@ env:
 jobs:
   lean:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 25 || 15 }}
+    # Cold or foundational rebuilds can exceed the six-minute warm target.
+    # Full runs also build the native drivers and run the independent laws.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 45 || 30 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,24 +95,55 @@ jobs:
           ) &
           rust=$!
           status=0
-          (cd formal && lake -f "$config" --wfail build) || status=$?
-          echo "lean_seconds=$SECONDS" >> "$GITHUB_OUTPUT"
+          set -o pipefail
+          log="$RUNNER_TEMP/lean-build.log"
+          (cd formal && lake -f "$config" --wfail build) 2>&1 | tee "$log" || status=$?
+          lean_seconds=$SECONDS
+          echo "lean_seconds=$lean_seconds" >> "$GITHUB_OUTPUT"
           wait "$rust" || status=$?
+          # Only Lake decides validity. Counts describe the work done on this runner.
+          awk -v lake="$lean_seconds" -v total="$SECONDS" '
+            /\] Fetched [[:alnum:]_]+$/ { fetched++ }
+            /\] Built [[:alnum:]_]+ \(/ { built++ }
+            END {
+              printf "Lake took %ds and the combined build took %ds. ", lake, total
+              printf "Lean modules fetched %d, rebuilt %d.\n", fetched, built
+            }
+          ' "$log" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Check supplied LF witnesses and compare full and compact openings
-        run: >-
-          python3 tests/compare_checkers.py target/release/no target/release/no-check
-          formal/.lake/build/bin/no-lean proof/target/release/no-replay
-      - name: Audit transitive axioms for every specification
+        run: |
+          python3 tests/compare_checkers.py target/release/no target/release/no-check \
+            formal/.lake/build/bin/no-lean proof/target/release/no-replay &
+          comparisons=$!
+          status=0
+          # The comparisons use only the default tools. Limit the concurrent build.
+          if [[ "$FULL" == true ]]; then
+            cargo build --jobs 2 --locked --release --manifest-path proof/Cargo.toml \
+              --features experimental-gold --bin no-gold || status=$?
+          fi
+          wait "$comparisons" || status=$?
+          exit "$status"
+      - name: Audit transitive axioms and prepare the comparison prover
         if: env.FULL == 'true'
-        run: ./formal/check.sh
-      - name: Check native projection proofs with the compiled Lean verifier
+        run: |
+          ./formal/check.sh &
+          audit=$!
+          status=0
+          cargo build --jobs 2 --locked --manifest-path proof/Cargo.toml \
+            --features comparison --bin no-proof || status=$?
+          wait "$audit" || status=$?
+          exit "$status"
+      - name: Build optimized Lean proof drivers and check native startup
         if: env.FULL == 'true'
         run: |
           proof/lean/build.sh
           (cd proof/lean && lake --wfail build file-replay-cases combined-packet-cases gold-merkle-cases population-cases)
           # Keep the resource limits local to the proof-only import check.
           (ulimit -v 262144 && timeout 15s proof/lean/.lake/build/bin/population-cases)
+      - name: Check native projection proofs with the compiled Lean verifier
+        if: env.FULL == 'true'
+        run: |
           python3 tests/lean_projection.py proof/target/release/no-replay \
             proof/lean/.lake/build/bin/no-lean-projection \
             proof/lean/.lake/build/bin/file-replay-cases target/release/no-check
@@ -125,10 +158,11 @@ jobs:
       - name: Check bounded source queries against Goldilocks proofs
         if: env.FULL == 'true'
         run: |
-          cargo build --locked --release --manifest-path proof/Cargo.toml \
-            --features experimental-gold --bin no-gold
           python3 tests/gold_relation.py target/release/no proof/target/release/no-gold \
             proof/lean/.lake/build/bin/no-lean-projection
+      - name: Check signed source queries and proof readback
+        if: env.FULL == 'true'
+        run: |
           python3 tests/signed_projection.py formal/.lake/build/bin/no-lean \
             proof/target/release/no-replay proof/target/release/no-gold \
             proof/lean/.lake/build/bin/no-lean-projection target/release/no-check
@@ -157,7 +191,6 @@ jobs:
       - name: Check the same exported witnesses with Lean and the comparison prover
         if: env.FULL == 'true'
         run: |
-          cargo build --locked --manifest-path proof/Cargo.toml --features comparison --bin no-proof
           python3 tests/term_air.py target/release/no proof/target/debug/no-proof formal/.lake/build/bin/no-lean
       - name: Check solver, replay and cross-language laws
         if: env.FULL == 'true'
@@ -216,7 +249,8 @@ jobs:
         if: env.FULL == 'true' && github.ref == 'refs/heads/main' && steps.modules.outcome == 'success' && steps.modules.outputs.cache-hit != 'true'
         working-directory: formal
         run: LAKE_ARTIFACT_CACHE=true LAKE_CACHE_DIR="$RUNNER_TEMP/lean-modules" lake --wfail build No
-      # Refresh after a cold start or a build over the six-minute goal.
+      # Refresh after 210s of Lake work, leaving room in the six-minute
+      # goal for setup, comparisons and further incremental edits.
       # Fast pushes share a checkpoint. No PR or cancelled run publishes.
       - name: Stage incremental modules from a successful main push
         id: checkpoint
@@ -224,7 +258,7 @@ jobs:
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           steps.modules.outcome == 'success' && steps.modules.outputs.cache-hit != 'true' &&
           steps.modules.outputs.cache-matched-key != steps.snapshot.outputs.quick &&
-          (steps.modules.outputs.cache-matched-key == '' || steps.build.outputs.lean_seconds >= 360)
+          (steps.modules.outputs.cache-matched-key == '' || steps.build.outputs.lean_seconds >= 210)
         continue-on-error: true
         run: python3 .github/lean-snapshot.py
       - name: Save the Lean module snapshot
