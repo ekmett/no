@@ -16,7 +16,7 @@ use std::{fs::File, io::Read};
 fn magic(mode: Mode) -> &'static [u8] {
     match mode {
         Mode::Plain => b"NO-GOLD-EXPERIMENT-1",
-        Mode::Padded => b"NO-GOLD-EXPERIMENT-2",
+        Mode::Padded => b"NO-GOLD-EXPERIMENT-3",
     }
 }
 
@@ -74,7 +74,7 @@ fn root(input: &mut &[u8]) -> Result<Hash, String> {
     Ok(Hash::from_bytes(take(input)?))
 }
 
-fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32], Proof), String> {
+pub(super) fn decode(source: &Plan, mode: Mode, bytes: &[u8]) -> Result<([u8; 32], Proof), String> {
     if bytes.len() > MAX_PROOF_BYTES {
         return Err("oversized experimental proof".into());
     }
@@ -209,10 +209,16 @@ fn certificate_limits() {
     let fri = |depth, cell| (2..=depth).map(|d| 32 + batch(d, k, cell)).sum::<usize>();
     // Native FRI's first root is in the envelope, leaving one 32-byte
     // terminal in its place. Gold FRI includes its own root and terminal.
-    let late = 8 * 32 + fri(17, 32) + batch(17, k, 5 * 32) + batch(17, k, 4 * 32);
-    let early =
-        fri(20, 24) + 24 + batch(20, 2 * k, 8 * 8) + batch(20, 2 * k, 27 * 8) + batch(20, k, 24);
+    let late = 8 * 32 + fri(17, 32) + batch(17, k, 32 + 5 * 32) + batch(17, k, 32 + 4 * 32);
+    let early = fri(20, 24)
+        + 24
+        + batch(20, 2 * k, 32 + 8 * 8)
+        + batch(20, 2 * k, 32 + 27 * 8)
+        + batch(20, k, 32 + 24);
     let framing = magic(Mode::Padded).len() + 1 + 8 * 32 + 4;
+    assert_eq!(late, 2392000);
+    assert_eq!(early, 4923096);
+    assert_eq!(framing + late + early, 7315377);
     assert!(late <= MAX_LATE_BYTES);
     assert!(framing + late + early <= MAX_PROOF_BYTES);
 }

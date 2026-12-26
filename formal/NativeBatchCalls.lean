@@ -77,11 +77,12 @@ theorem batch_spec (valid : Proper hash) (f : Format A) (kind : Kind) (ids : Lis
   · rw [batch,Program.value_bind]
     simp only [Program.value,Program.run,exactRun,MerkleCalls.erase]
     apply Bool.eq_iff_iff.mpr
-    simp
+    simp [Format.hashes, Format.schema_height]
   · intro checked included width declared
-    apply MerkleCalls.calls valid width declared _ (of_decide_eq_true checked)
+    apply MerkleCalls.calls (f:=f.schema) valid width declared _ (of_decide_eq_true checked)
     intro e mem
-    obtain ⟨msg,rfl⟩ := (MerkleCalls.program f kind ids p).emitted oracle _ mem
+    change e ∈ ((MerkleCalls.program f.schema kind ids p).run oracle).1 at mem
+    obtain ⟨msg,rfl⟩ := (MerkleCalls.program f.schema kind ids p).emitted oracle _ mem
     apply included
     rw [batch,Program.run_bind,exactRun]
     exact List.mem_append_left _ (List.mem_filterMap.mpr ⟨_,mem,rfl⟩)

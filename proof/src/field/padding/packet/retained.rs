@@ -10,7 +10,7 @@ fn profile(instance: &Instance<'_>, pin: [u8; 32]) -> Shape {
     let digest = Hasher::new()
         .update(match instance.mode {
             Mode::Plain => b"No/gold/late-profile/v1",
-            Mode::Padded => b"No/gold/late-profile/v2",
+            Mode::Padded => b"No/gold/late-profile/v3",
         })
         .update(&instance.source.digest())
         .update(&instance.ring.digest())
@@ -24,11 +24,69 @@ fn profile(instance: &Instance<'_>, pin: [u8; 32]) -> Shape {
     }
 }
 
+pub(in crate::field) struct Bound {
+    pub(in crate::field) request: Request,
+    pub(in crate::field) context: [u8; 32],
+}
+
+// The masked observations and commitment roots determine every input
+// here. Late authentication salts and paths never select early openings.
+fn bind(
+    instance: &Instance<'_>,
+    pin: [u8; 32],
+    f: &Field,
+    packet: &Packet,
+    opening: super::Opening,
+    mut draw: Hasher,
+) -> Result<Bound, String> {
+    let request = request(f, instance, opening.point, opening.claim)?;
+    if instance.mode == Mode::Plain {
+        return Ok(Bound {
+            request,
+            context: packet.context(pin),
+        });
+    }
+    let size = 4 * instance.late;
+    let lambda = super::rotated::rotation(f, size, f.coset_shift(size))?;
+    let mut h = Hasher::new();
+    h.update(b"No/gold/late-commitment/v3");
+    h.update(&pin);
+    for x in [
+        instance.active,
+        instance.reserved(),
+        instance.bytes,
+        instance.late,
+        instance.n,
+    ] {
+        h.update(&(x as u64).to_le_bytes());
+    }
+    for limb in request.q {
+        h.update(&limb.to_le_bytes());
+    }
+    h.update(&f.bytes(opening.point));
+    h.update(&f.bytes(lambda));
+    h.update(packet.trace.as_bytes());
+    h.update(packet.mask.as_bytes());
+    h.update(packet.initial.as_bytes());
+    // 8 openings, log2(size)-2 subsequent roots, terminal.
+    let len = (size.ilog2() as usize + 7) * 32;
+    h.update(packet.proof.get(..len).ok_or("truncated late commitment")?);
+    for limb in request.y.into_iter().flatten() {
+        h.update(&limb.to_le_bytes());
+    }
+    h.update(draw.update(b"No/gold/late-draw/v3").finalize().as_bytes());
+    Ok(Bound {
+        request,
+        context: *h.finalize().as_bytes(),
+    })
+}
+
 pub(in crate::field) fn prove(
     instance: &Instance<'_>,
     pin: [u8; 32],
     body: &[u8],
-) -> Result<(Packet, Request), String> {
+    salts: [super::Salts; 2],
+) -> Result<(Packet, Bound), String> {
     if body.len() != instance.bytes {
         return Err("wrong Goldilocks payload length".into());
     }
@@ -53,8 +111,8 @@ pub(in crate::field) fn prove(
             col[instance.active] = f.project_bytes(key);
         }
     }
-    let (packet, opening) = profile(instance, pin).produce(f, table)?;
-    let query = request(f, instance, opening.point, opening.claim)?;
+    let (packet, opening, draw) = profile(instance, pin).produce(f, table, salts)?;
+    let query = bind(instance, pin, f, &packet, opening, draw)?;
     Ok((packet, query))
 }
 
@@ -62,19 +120,44 @@ pub(in crate::field) fn verify(
     instance: &Instance<'_>,
     pin: [u8; 32],
     packet: &Packet,
-) -> Result<Request, String> {
+    tags: [super::Tag; 2],
+) -> Result<Bound, String> {
     let f = &Field::select(&pin)?;
-    let opening = profile(instance, pin).check(f, packet)?;
-    request(f, instance, opening.point, opening.claim)
+    let (opening, draw) = profile(instance, pin).check(f, packet, tags)?;
+    bind(instance, pin, f, packet, opening, draw)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{prove, verify, Packet};
+    use super::super::{Packet, Salts};
     use super::{profile, Field, Instance, Mode, ZERO};
     use crate::field::padding::masked::TRIANGLE;
     use crate::Plan;
     use std::io::Read;
+
+    fn prove(
+        instance: &Instance<'_>,
+        pin: [u8; 32],
+        body: &[u8],
+    ) -> Result<(Packet, super::Request), String> {
+        let [a, b] = instance.native_tags([9; 32]);
+        let mut rng = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
+        let n = 4 * instance.late;
+        let (packet, bound) = super::prove(
+            instance,
+            pin,
+            body,
+            [Salts::draw(a, n, &mut rng)?, Salts::draw(b, n, &mut rng)?],
+        )?;
+        Ok((packet, bound.request))
+    }
+    fn verify(
+        instance: &Instance<'_>,
+        pin: [u8; 32],
+        packet: &Packet,
+    ) -> Result<super::Request, String> {
+        Ok(super::verify(instance, pin, packet, instance.native_tags([9; 32]))?.request)
+    }
 
     fn triangle(mode: Mode) -> Result<(Plan, Vec<u8>), String> {
         let p = Plan::parse(TRIANGLE)?;
@@ -118,10 +201,11 @@ mod tests {
                 let (again, _) = prove(&instance, pin, &body)?;
                 assert_eq!(packet.trace == again.trace, mode == Mode::Plain);
                 assert_eq!(packet.mask == again.mask, mode == Mode::Plain);
-                assert_eq!(
-                    packet.context(pin) == again.context(pin),
-                    mode == Mode::Plain
-                );
+                let context = |p: &Packet| {
+                    super::verify(&instance, pin, p, instance.native_tags([9; 32]))
+                        .map(|result| result.context)
+                };
+                assert_eq!(context(&packet)? == context(&again)?, mode == Mode::Plain);
             }
         }
         Ok(())
@@ -135,7 +219,6 @@ mod tests {
         let ring = plan.compile_ring()?;
         let instance = Instance::new(&plan, &ring, mode)?;
         let (mut packet, _) = prove(&instance, pin, &body)?;
-        let context = packet.context(pin);
         // Same compiled gates and dimensions, different public source.
         let changed = Plan::parse(&TRIANGLE.replace("k 25", "k 025"))?;
         assert!(verify(
@@ -147,7 +230,6 @@ mod tests {
         assert!(verify(&instance, [30; 32], &packet).is_err());
         assert!(verify(&Instance::new(&plan, &ring, Mode::Plain)?, pin, &packet).is_err());
         let reject = |bad: &Packet| {
-            assert_ne!(bad.context(pin), context);
             assert!(verify(&instance, pin, bad).is_err());
         };
         let invalid = blake3::hash(b"different commitment");
@@ -206,7 +288,7 @@ mod tests {
         let shape = profile(&instance, pin);
         let f = &Field::select(&pin)?;
         let trace = std::array::from_fn(|_| vec![ZERO; shape.size() / 4]);
-        let (packet, _) = shape.produce(f, trace)?;
+        let (packet, _, _) = shape.produce(f, trace, Default::default())?;
         assert_eq!(
             verify(&instance, pin, &packet).err().as_deref(),
             Some("selector mismatch")

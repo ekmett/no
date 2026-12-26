@@ -284,7 +284,7 @@ impl Field {
             },
             shift,
         };
-        let (mut proof, indices) = self.prove_fri(statement, initial)?;
+        let (mut proof, indices, _) = self.prove_fri(statement, initial)?;
         tree.open(indices, &mut proof);
         let certificate = Certificate {
             report: format!("{report} fri_bytes={}", proof.len()),

@@ -41,6 +41,29 @@ fn reject(line: Vec<u8>) {
     assert_eq!(result.stderr, b"rejected Goldilocks batch\n");
 }
 
+// The variable-length FRI batches precede the salted Gold rows.
+// Have the receiver locate the first disclosed salt, without assuming
+// a particular number of distinct draws or sibling hashes.
+fn first_salt(source: &Plan, bytes: &[u8]) -> Result<usize, String> {
+    use super::{bias, fri, Instance, Mix};
+    let ring = source.compile_ring()?;
+    let mode = gold::Mode::Padded;
+    let shape = Instance::new(source, &ring, mode)?;
+    let (nonce, proof) = gold::decode(source, mode, bytes)?;
+    let pin = shape.pin(nonce, proof.early);
+    let bound = super::packet::verify(&shape, pin, &proof.late, shape.native_tags(nonce))?;
+    let mix = Mix::new(
+        shape.n,
+        bound.context,
+        proof.helper,
+        proof.mask,
+        bias(&bound.request),
+    )?;
+    let mut rows = proof.opening.as_slice();
+    fri::verify(mix.context, shape.n, &mut rows)?;
+    Ok(bytes.len() - rows.len())
+}
+
 #[test]
 #[ignore = "requires the Lean gold-merkle-cases checker"]
 fn authenticated_batches() -> Result<(), String> {
@@ -62,9 +85,9 @@ fn authenticated_batches() -> Result<(), String> {
     assert_eq!(out.stdout, b"verified 2 batches\n");
 
     reject(packet(TRIANGLE, gold::Mode::Padded, &proof));
-    proof.push(0);
+    proof.extend([0; 8]);
     reject(packet(TRIANGLE, mode, &proof));
-    proof.pop();
+    proof.truncate(proof.len() - 8);
 
     // Same lowered plan, different source. Rewriting even the header's
     // source digest must fail when the verifier reconstructs the pin.
@@ -77,12 +100,25 @@ fn authenticated_batches() -> Result<(), String> {
     proof[offset..offset + 32].copy_from_slice(&Plan::parse(&changed)?.digest());
     reject(packet(&changed, mode, &proof));
 
-    // A padded proof cannot downgrade to v1, even with the correct mode.
     let version = b"NO-GOLD-EXPERIMENT-".len();
-    assert_eq!(masked[version], b'2');
-    masked[version] = b'1';
+    assert_eq!(proof[version], b'1');
+    assert_eq!(masked[version], b'3');
+    for &old in b"12" {
+        masked[version] = old;
+        reject(packet(TRIANGLE, padded, &masked));
+    }
+    masked[version] = b'3';
+
+    // Changing only a disclosed salt must invalidate the opening in
+    // both readers, even though the claims and challenges are unchanged.
+    let salt = first_salt(&source, &masked)?;
+    masked[salt] ^= 1;
+    assert_eq!(
+        gold::verify(&source, padded, &masked).unwrap_err(),
+        "Goldilocks Merkle authentication failed"
+    );
     reject(packet(TRIANGLE, padded, &masked));
-    masked[version] = b'2';
+    masked[salt] ^= 1;
 
     // The three scalar-reserve claims precede the native FRI packet.
     // Change one claim, then one byte of the final mask opening.

@@ -8,11 +8,11 @@ open NativeMerkle (Proper Calls points trace scalar LogLayers transcript)
 
 noncomputable def rows (hist : History) (packet : Packet) (r : Result) :=
   let t := r.transcript
-  points hist (trace r.sel.passed t.header.size.log2) .raw packet.trace t.g t.shift
+  points hist (trace r.sel.passed t.header.size.log2).schema .raw packet.trace t.g t.shift
 
 noncomputable def mask (hist : History) (packet : Packet) (r : Result) :=
   let t := r.transcript
-  points hist (scalar r.sel.passed t.header.size.log2) .raw packet.mask t.g t.shift
+  points hist (scalar r.sel.passed t.header.size.log2).schema .raw packet.mask t.g t.shift
 
 variable {hash : NativeFri.Suite} {fuel active h bytes : Nat} {hist : History}
     {sourceDigest compiledDigest pin : Bytes} {packet : Packet} {r : Result}
@@ -29,8 +29,8 @@ def Logged (valid : Proper hash) (hist : History) (packet : Packet) (r : Result)
       (BatchBytes.readBatch (BatchBytes.readCell p.q (encoding p).cast) (k+1) signs) tail =
         some blind →
     LogLayers r.sel.passed valid hist t.ids opened.layers ∧
-    Calls valid hist (trace r.sel.passed t.header.size.log2) .raw packet.trace signs opened.table ∧
-    Calls valid hist (scalar r.sel.passed t.header.size.log2) .raw packet.mask signs blind
+    Calls valid hist (trace r.sel.passed t.header.size.log2).schema .raw packet.trace signs opened.table ∧
+    Calls valid hist (scalar r.sel.passed t.header.size.log2).schema .raw packet.mask signs blind
 
 -- Both prior tables are fixed when their respective roots are declared.
 theorem stable {pre : History} (later : History)
@@ -89,17 +89,17 @@ theorem verify_paths_of_logged
   have maskHeight : (scalar r.sel.passed r.transcript.header.size.log2).height =
       opened.layers.rounds+1 := (Nat.min_eq_left high).trans size.symm
   have traceMatch := NativeMerkle.calls_match (g:=r.transcript.g) (s:=r.transcript.shift)
-    safe (by rw [traceHeight,Nat.pow_succ']; exact sep)
-    (by rw [traceHeight]; exact paired_range _ _) tableCalls (by
+    safe (by rw [Format.schema_height,traceHeight,Nat.pow_succ']; exact sep)
+    (by rw [Format.schema_height,traceHeight]; exact paired_range _ _) tableCalls (by
       unfold BatchBytes.Proof.raw at table
       rw [NativeMerkle.trace_eq (passed:=r.sel.passed) proper high power.symm] at table
-      rw [traceHeight]
+      rw [Format.schema_height,traceHeight]
       simpa [Kind.wrap] using table)
   have maskMatch := NativeMerkle.calls_match (g:=r.transcript.g) (s:=r.transcript.shift)
-    safe (by rw [maskHeight,Nat.pow_succ']; exact sep)
-    (by rw [maskHeight]; exact paired_range _ _) maskCalls (by
+    safe (by rw [Format.schema_height,maskHeight,Nat.pow_succ']; exact sep)
+    (by rw [Format.schema_height,maskHeight]; exact paired_range _ _) maskCalls (by
       rw [size,NativeMerkle.scalar_eq (passed:=r.sel.passed) proper high] at blindRoot
-      rw [maskHeight,size]
+      rw [Format.schema_height,maskHeight,size]
       simpa [Kind.wrap] using blindRoot)
   obtain ⟨rate,weights,paths⟩ := checked (a:=rows hist packet r) (M:=mask hist packet r) auth
     (by rw [BatchBytes.depth_eq]; exact traceMatch)

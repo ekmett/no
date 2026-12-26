@@ -28,7 +28,7 @@ theorem agree {P : Nat} (fit : depth P ≤ 30) (s : Spec) (ws : List E)
   exact GoldCompress.agree fit s ws i hi
 
 def seed (late : Bytes) (r : Roots) :=
-  "No/gold/agreement/v1".toUTF8.data.toList ++ late ++ r.last.val ++
+  (if r.mask.isSome then "No/gold/agreement/v3" else "No/gold/agreement/v1").toUTF8.data.toList ++ late ++ r.last.val ++
     match r.mask with | none => [0] | some m => 1::m.val
 
 def context (hash : GoldFri.Hash) (late : Bytes) (r : Roots) :=
@@ -123,8 +123,8 @@ def readChecked (hash : GoldFri.Hash) (reserve : Nat) (s : Spec)
   return pkt
 
 noncomputable def committed (P : Nat) (fit : depth P ≤ 30) (pre : Prefixes) (r : Roots) :=
-  table (GoldMerkle.fixed GoldMerkle.early P fit pre.first r.first)
-    (GoldMerkle.fixed GoldMerkle.late P fit pre.last r.last)
+  table (GoldTables.fixed r.saltNonce .bits GoldMerkle.early P fit pre.first r.first)
+    (GoldTables.fixed r.saltNonce .helper GoldMerkle.late P fit pre.last r.last)
 
 variable {pre : Prefixes} {r : Roots} {pkt : Packet} {late proof : Bytes}
   {suite : NativeFri.Suite} {log : MerklePrefix.History} {s : Spec} {reserve : Nat}

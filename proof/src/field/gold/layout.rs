@@ -1,6 +1,7 @@
 //! Reconstruct both domains from the source and the caller's mode.
 //! The proof carries no sizes, reserve counts or rotation parameters.
 use super::{cyclic::HELP, root, SHIFT};
+use crate::field::merkle::Tag;
 use crate::{field::fri::DRAWS, plan::MAX_GATES, Plan, Retained, RingPlan};
 use blake3::{Hash, Hasher};
 
@@ -10,7 +11,7 @@ use blake3::{Hash, Hasher};
 pub enum Mode {
     /// Version 1, no reserve rows, free random cells or additive masks.
     Plain = 0,
-    /// Version 2, one prior key per column and a rotated late reserve.
+    /// Version 3, one prior key per column and a rotated late reserve.
     Padded = 1,
 }
 
@@ -53,7 +54,7 @@ pub(in crate::field) struct Instance<'a> {
     pub(in crate::field) active: usize,
     pub(in crate::field) late: usize,
     pub(in crate::field) bytes: usize,
-    pub(super) n: usize,
+    pub(in crate::field) n: usize,
 }
 
 impl<'a> Instance<'a> {
@@ -84,11 +85,28 @@ impl<'a> Instance<'a> {
         }
     }
 
+    pub(in crate::field) fn native_tags(&self, nonce: [u8; 32]) -> [Tag; 2] {
+        match self.mode {
+            Mode::Plain => Default::default(),
+            Mode::Padded => [Tag::named(nonce, 1, 0), Tag::named(nonce, 1, 1)],
+        }
+    }
+    pub(super) fn gold_tags(&self, nonce: [u8; 32]) -> [Tag; 3] {
+        match self.mode {
+            Mode::Plain => Default::default(),
+            Mode::Padded => [
+                Tag::named(nonce, 0, 0),
+                Tag::named(nonce, 2, 0),
+                Tag::named(nonce, 2, 1),
+            ],
+        }
+    }
+
     pub(super) fn pin(&self, nonce: [u8; 32], early: Hash) -> [u8; 32] {
         let mut context = Hasher::new();
         context.update(match self.mode {
             Mode::Plain => b"No/gold/early-masked/v1",
-            Mode::Padded => b"No/gold/early-masked/v2",
+            Mode::Padded => b"No/gold/early-masked/v3",
         });
         context.update(&self.source.digest());
         context.update(&self.ring.digest());

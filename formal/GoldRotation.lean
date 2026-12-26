@@ -11,8 +11,8 @@ open GoldTrial (rows)
 open NativeProjection (size)
 open GoldRotatedLate (Result)
 
-variable {hash : NativeFri.Suite} {fuel : Nat} {raw compiled pin : Bytes}
-  {P : Record.Plan} {nbytes : Nat} {packet : GoldLate.Packet} {res : Result}
+variable {hash : NativeFri.Suite} {fuel : Nat} {raw compiled pin nonce : Bytes}
+  {P : Record.Plan} {nbytes nrows : Nat} {packet : GoldLate.Packet} {res : Result}
 
 abbrev used (P : Record.Plan) := active P + 2049
 
@@ -31,8 +31,8 @@ structure Geometry (P : Record.Plan) (r : Result) : Prop where
       x ≠ r.late.transcript.outside / r.scale
 
 theorem geometry
-    (ok : GoldRotatedLate.verify hash fuel raw compiled pin (active P) (spares P) nbytes packet =
-      some res) : Geometry P res := by
+    (ok : GoldRotatedLate.verify hash fuel raw compiled pin nonce (active P) (spares P)
+      nbytes nrows packet P = some res) : Geometry P res := by
   obtain ⟨len,_,cap,_⟩ := GoldRotatedLate.sources ok
   obtain ⟨draws,nz,off,nonzero,point,gen,rotation⟩ := GoldRotatedLate.parameters ok
   rw [len] at off point
@@ -77,7 +77,7 @@ abbrev experiment (P : Record.Plan) (first : GoldSample.First GoldCubic.E) :=
   ReserveTrial.experiment (Ω:=Unit) GoldMerkle.enc reserveMode P (spares P) first GoldRate.N 177
 
 noncomputable def table (P : Record.Plan) (first : GoldSample.First GoldCubic.E)
-    (hist : MerklePrefix.History) (packet : GoldLate.Packet) (res : Result)
+    (hist : MerklePrefix.History) (nonce : Bytes) (packet : GoldLate.Packet) (res : Result)
     (geo : Geometry P res) :
     Late (experiment P first) (rows P (spares P)) res.late.sel := by
   have room := Nat.le_of_eq (GoldRequest.spares_spec P).2.symm
@@ -85,7 +85,7 @@ noncomputable def table (P : Record.Plan) (first : GoldSample.First GoldCubic.E)
   exact {
     sched := schedule P (spares P) res.late.sel
     aux := ReserveTrial.Aux.mk (GoldRequest.firstRoot P (spares P) res.late.sel)
-      res.scale (GoldRotatedLate.rotated hist packet res)
+      res.scale (GoldRotatedLate.rotated hist nonce packet res)
     ready := ⟨geo.nz,(GoldRequest.scalar_layout P res.late.sel).2⟩
     size := layout.2.2.1
     valid := layout.1
@@ -96,18 +96,18 @@ noncomputable def table (P : Record.Plan) (first : GoldSample.First GoldCubic.E)
     dom := geo.shape.domain
     depth := res.late.transcript.header.size.log2-1
     radix := geo.shape.radix
-    mask := GoldRotatedLate.mask hist packet res
-    table := GoldRotatedLate.rows hist packet res }
+    mask := GoldRotatedLate.mask hist nonce packet res
+    table := GoldRotatedLate.rows hist nonce packet res }
 
 variable {p : Parameters} {log : History p} {hist : MerklePrefix.History}
 
 def Calls (hash : NativeFri.Suite) (fuel : Nat) (log : History p)
-    (hist : MerklePrefix.History) (P : Record.Plan) (raw compiled pin : Bytes)
+    (hist : MerklePrefix.History) (nonce : Bytes) (P : Record.Plan) (raw compiled pin : Bytes)
     (packet : GoldLate.Packet) (res : Result) :=
   let t := res.late.transcript
-  let mask := GoldRotatedLate.mask hist packet res
-  let row := GoldRotatedLate.rows hist packet res
-  let U := GoldRotatedLate.rotated hist packet res
+  let mask := GoldRotatedLate.mask hist nonce packet res
+  let row := GoldRotatedLate.rows hist nonce packet res
+  let U := GoldRotatedLate.rotated hist nonce packet res
   let cols := ScaledMix.columns p.late (spares P) t.outside res.scale row U t.claimAt res.values
   ∀ digest w c,
     GoldRotatedLate.binding hash raw compiled pin (active P) (spares P) (GoldRequest.scalarBytes P)
@@ -120,15 +120,16 @@ def Calls (hash : NativeFri.Suite) (fuel : Nat) (log : History p)
       (NativeMerkle.transcript res.late.sel.passed hist t) (starts res.late)
 
 theorem checked (proper : NativeMerkle.Proper hash) (safe : MerklePrefix.Safe hist)
-    (ok : GoldRotatedLate.verify hash fuel raw compiled pin (active P) (spares P)
-      (GoldRequest.scalarBytes P) packet = some res)
-    (logged : GoldRotatedLate.Logged proper hist packet res)
-    (same : p.late = rows P (spares P)) (calls : Calls hash fuel log hist P raw compiled pin packet res) :
+    (ok : GoldRotatedLate.verify hash fuel raw compiled pin nonce (active P) (spares P)
+      (GoldRequest.scalarBytes P) (2^GoldProtocol.depth P .padded) packet P = some res)
+    (logged : GoldRotatedLate.Logged proper hist nonce packet res)
+    (same : p.late = rows P (spares P))
+    (calls : Calls hash fuel log hist nonce P raw compiled pin packet res) :
     let t := res.late.transcript
     LinkedRetry.Checked log .late (GoldPaths.pairs p.late res.late)
-      (GoldRotatedLate.mask hist packet res)
+      (GoldRotatedLate.mask hist nonce packet res)
       (ScaledMix.columns p.late (spares P) t.outside res.scale
-        (GoldRotatedLate.rows hist packet res) (GoldRotatedLate.rotated hist packet res)
+        (GoldRotatedLate.rows hist nonce packet res) (GoldRotatedLate.rotated hist nonce packet res)
         t.claimAt res.values) := by
   have geo := (geometry ok).shape
   obtain ⟨_,digest,w,c,bind,extra,_,weight,ws,cols,weights,rate,pass⟩ :=

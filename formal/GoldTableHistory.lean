@@ -59,15 +59,35 @@ private theorem Digests.append {xs ys : History} (x : Digests digest xs) (y : Di
   intro e h
   exact (List.mem_append.mp h).elim (x e) (y e)
 
+private theorem collected (reader : BatchBytes.Reader A) (schema : Schema A)
+    (hash : Bytes → Pin) (root : Pin) (ids : List Nat) (input : Bytes) :
+    Digests hash (MerkleCalls.receive reader schema hash root ids input).1 := by
+  unfold MerkleCalls.receive
+  split
+  · simp [Digests]
+  · exact MerkleCalls.Program.emitted _ hash
+
 private theorem receive (c : GoldMerkle.Code A) (k : Nat) (fit : k ≤ 32)
     (hash : Bytes → Pin) (root : Pin) (ids : List Nat) (input : Bytes) :
     Digests hash (GoldMerkle.receive c k fit hash root ids input).1 := by
   unfold GoldMerkle.receive
   split
   · simp [Digests]
-  split
-  · simp [Digests]
-  · exact MerkleCalls.Program.emitted _ hash
+  · exact collected _ _ _ _ _ _
+
+-- The input to each leaf hash still includes its tree identity and
+-- salt. Projection forgets those bytes only in the returned rows.
+private theorem received (nonce : Option Bytes) (tree : SaltedMerkle.Tree) (f : Format A)
+    (reader : BatchBytes.Reader A) (hash : Bytes → Pin) (root : Pin)
+    (ids : List Nat) (input : Bytes) :
+    Digests hash (SaltedMerkle.receive nonce tree f reader hash root ids input).1 := by
+  cases nonce with
+  | none => exact collected reader f.schema hash root ids input
+  | some n =>
+    rw [SaltedMerkle.receive]
+    split
+    · exact collected (SaltedMerkle.read reader) (SaltedMerkle.format n tree f) hash root ids input
+    · simp [Digests]
 
 private theorem batches {ids : List Nat} {terminal : GoldCubic.E} {ls : List GoldFri.Layer}
     {b : Bytes} {r : GoldFri.Read}
@@ -91,16 +111,17 @@ variable {hash : GoldFri.Hash} {n : Nat} {context proof tail : Bytes}
 
 private def answer (hash : GoldFri.Hash) (m : Bytes) := NativeMerkle.pin (hash m 32)
 
-private theorem table {c : GoldMerkle.Code A} {k : Nat} {ids : List Nat}
+private theorem table {nonce : Option Bytes} {tree : SaltedMerkle.Tree}
+    {c : GoldMerkle.Code A} {k : Nat} {ids : List Nat}
     {root : Pin} {op : Opening A}
-    (ok : GoldTables.table hash c k root ids proof = some (op,tail)) :
+    (ok : GoldTables.table hash nonce tree c k root ids proof = some (op,tail)) :
     Digests (answer hash) op.calls := by
   unfold GoldTables.table at ok
   split at ok <;> try contradiction
   rename_i fit
   obtain ⟨⟨rows,rest⟩,_,done⟩ := Option.bind_eq_some_iff.mp ok
   cases done
-  exact receive c _ fit (answer hash) root ids proof
+  exact received nonce tree (c.format _ fit) c.read (answer hash) root ids proof
 
 private theorem replay (ok : GoldTables.readChecked hash n context keys proof = some p) :
     Digests (answer hash) (calls p) := by
@@ -213,6 +234,14 @@ theorem stable {F : Type} [Lean.Grind.Field F] {prior : History} {root : Pin}
   have pin : NativeMerkle.pin root.val = root := by simp [NativeMerkle.pin,root.property]
   exact NativeMerkle.stable (b:=root.val) (by rwa [pin]) later _ _ _ _
 
+theorem stable_table {prior : History} {root : Pin}
+    (decl : Declared prior hist root) (nonce : Option Bytes) (tree : SaltedMerkle.Tree)
+    (c : GoldMerkle.Code A) (P : Nat) (fit : EarlyGeometry.depth P ≤ 30) :
+    GoldTables.fixed nonce tree c P fit hist root =
+      GoldTables.fixed nonce tree c P fit prior root := by
+  obtain ⟨⟨later,rfl⟩,mem⟩ := decl
+  exact GoldTables.stable mem later nonce tree c P fit
+
 theorem folds {pre : Nat → History} {ls : List GoldFri.Layer}
     (issued : GoldFri.Issued pre hist ls) (terminal g shift : GoldCubic.E) :
     GoldFri.transcript (prefixes hist).folds terminal ls g shift =
@@ -237,11 +266,11 @@ theorem unchanged {pre : Prefixes} (inc : Logged keys pre hist p)
     GoldFri.transcript (prefixes hist).folds p.fri.terminal p.fri.commitments =
       GoldFri.transcript pre.folds p.fri.terminal p.fri.commitments := by
   refine ⟨?_,?_,by funext g shift; exact folds inc.issued _ g shift⟩
-  · simp only [GoldMix.committed,GoldMerkle.fixed,prefixes,stable inc.first,stable inc.last]
+  · simp only [GoldMix.committed,prefixes,stable_table inc.first,stable_table inc.last]
   · unfold maskAt
     cases eq : keys.mask with
     | none => rfl
-    | some root => exact stable (inc.mask root eq) _ _ _ _ _
+    | some root => exact stable_table (inc.mask root eq) _ _ _ _ _
 
 #print axioms emitted
 #print axioms logged

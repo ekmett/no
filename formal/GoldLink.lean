@@ -18,12 +18,17 @@ abbrev params (m : Mode) (P : Record.Plan) : Parameters :=
 abbrev Log (m : Mode) (P : Record.Plan) := History (params m P)
 abbrev Fit (m : Mode) (P : Record.Plan) := EarlyGeometry.depth (width m P) ≤ 30
 
--- Use the profile, the prefix at the declaration of the first root
--- and the actual root bytes from the public proof frame.
+-- The authenticated table uses the frame nonce and bits tag only in
+-- padded mode. In both modes it is fixed at the first declaration.
+noncomputable def prior (m : Mode) (P : Record.Plan) (fit : Fit m P)
+    (hist : MerklePrefix.History) (f : Frame) : GoldSample.First E :=
+  fun i x => GoldCubic.embed
+    (GoldTables.fixed (m.saltNonce f.nonce) .bits GoldMerkle.early (width m P) fit
+      hist (NativeMerkle.pin f.early) x i)
+
 noncomputable def oracle (m : Mode) (P : Record.Plan) (fit : Fit m P)
     (pre : GoldTables.Prefixes) (f : Frame) : GoldSample.First E :=
-  fun i x => GoldCubic.embed
-    (GoldMerkle.fixed GoldMerkle.early (width m P) fit pre.first (NativeMerkle.pin f.early) x i)
+  prior m P fit pre.first f
 
 abbrev exp (m : Mode) (P : Record.Plan) (first : GoldSample.First E) :=
   match m with
@@ -62,7 +67,7 @@ theorem length (P : Record.Plan) (m : Mode) :
 
 theorem root_eq {run : Result} {keys : GoldTables.Roots}
     (ok : GoldVerifier.roots run = some keys) :
-    keys.first = NativeMerkle.pin run.early := by
+    keys.first = NativeMerkle.pin run.early ∧ keys.saltNonce = run.saltNonce := by
   obtain ⟨p,hp,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   change (if fit : run.early.length = 32 then some (⟨run.early,fit⟩ : MerklePrefix.Pin)
@@ -112,12 +117,12 @@ def LateIssued (proper : NativeMerkle.Proper hash) (fuel : Nat) (source : String
   | .padded =>
     ∀ values, v.run.values = some values →
       let r : GoldRotatedLate.Result := ⟨v.run.late,values⟩
-      GoldRotatedLate.Logged proper hist v.frame.late r ∧
-      GoldRotation.Calls hash fuel log hist P (NativeProjection.digest hash source)
+      GoldRotatedLate.Logged proper hist v.frame.nonce v.frame.late r ∧
+      GoldRotation.Calls hash fuel log hist v.frame.nonce P (NativeProjection.digest hash source)
         (NativeProjection.digest hash (Compare.render (GoldRequest.ring P)))
         v.run.pin v.frame.late r ∧
       ∀ geo : GoldRotation.Geometry P r,
-        Seen log (.outside (GoldRotation.table P first hist v.frame.late r geo))
+        Seen log (.outside (GoldRotation.table P first hist v.frame.nonce v.frame.late r geo))
           v.run.late.transcript.outside
 
 structure Coverage (proper : NativeMerkle.Proper hash) (fuel : Nat) (source : String)
@@ -180,6 +185,7 @@ def Agrees (P : Record.Plan) (header : Bytes) (first : GoldSample.First E) :
 theorem initial (proper : NativeMerkle.Proper hash)
     (safe : MerklePrefix.Safe hist) (logged : Coverage proper fuel source pre hist log v)
     (fit : Fit m P) (root : v.frame.early = v.run.early)
+    (nonce : v.run.saltNonce = m.saltNonce v.frame.nonce)
     (keys : GoldVerifier.roots v.run = some v.keys)
     (earlyRead : GoldMix.readChecked hash.b3 m.r v.spec v.run.late.context
       v.keys v.run.opening = some v.packet)
@@ -191,9 +197,10 @@ theorem initial (proper : NativeMerkle.Proper hash)
   have proof := GoldPaths.early proper safe logged.earlyRoots earlyRead logged.early fits
     (by rw [widthEq])
   have eq : first (GoldMix.width m.r v.spec) fits pre v.keys = oracle m P fit pre v.frame := by
-    have same : v.keys.first = NativeMerkle.pin v.frame.early := by rw [root]; exact root_eq keys
-    unfold first oracle
-    rw [same]
+    obtain ⟨same,salt⟩ := root_eq keys
+    rw [← root] at same
+    unfold first oracle prior
+    rw [same,salt,nonce]
     generalize GoldMix.width m.r v.spec = w at widthEq fits ⊢
     subst w
     rfl
@@ -207,7 +214,7 @@ theorem accepted (proper : NativeMerkle.Proper hash)
     (fit : Fit m P) :
     Accepted P (oracle m P fit pre v.frame) m log := by
   obtain ⟨found,checked,keys,request,earlyRead⟩ := read
-  obtain ⟨plan,_,_,_,_,chosen,f,hit,_,pin,lateOk,_,root,_⟩ := linked checked
+  obtain ⟨plan,_,_,_,_,chosen,f,hit,_,pin,lateOk,_,root,_,_,_,_,nonce⟩ := linked checked
   obtain rfl : P = v.run.plan := Option.some.inj (parsed.symm.trans plan)
   have same := Option.some.inj (hit.symm.trans found)
   subst f
@@ -219,7 +226,7 @@ theorem accepted (proper : NativeMerkle.Proper hash)
     have eq := NativeRetry.first_pair drew
     exact ⟨_,logged.candidates fit drew.counter (Nat.le_refl _),
       congrArg Prod.fst eq,congrArg Prod.snd eq⟩
-  have start := initial proper safe logged fit root keys earlyRead
+  have start := initial proper safe logged fit root nonce keys earlyRead
   have issued := logged.late fit
   unfold GoldVerifier.request at request
   cases m with
@@ -242,7 +249,7 @@ theorem accepted (proper : NativeMerkle.Proper hash)
     obtain ⟨loggedRoots,calls,point⟩ := issued vals someValues
     let res : GoldRotatedLate.Result := ⟨v.run.late,vals⟩
     have geo := GoldRotation.geometry lateRead
-    let L := GoldRotation.table v.run.plan A hist v.frame.late res geo
+    let L := GoldRotation.table v.run.plan A hist v.frame.nonce v.frame.late res geo
     let msg : ReserveTrial.Reply v.run.late.sel := ⟨v.run.late.transcript.claimAt,vals,reply⟩
     have early := start (by rw [spec]; rfl)
     rw [spec] at early
@@ -256,22 +263,13 @@ theorem accepted (proper : NativeMerkle.Proper hash)
 
 -- After a declaration the rest of the history cannot change the first
 -- oracle. Express the conclusion without choosing any log cut.
-noncomputable def prior (m : Mode) (P : Record.Plan) (fit : Fit m P)
-    (hist : MerklePrefix.History) (f : Frame) : GoldSample.First E :=
-  fun i x => GoldCubic.embed
-    (GoldMerkle.fixed GoldMerkle.early (width m P) fit hist (NativeMerkle.pin f.early) x i)
-
 theorem unchanged (fit : Fit m P) (root : v.keys.first = NativeMerkle.pin v.frame.early)
     (logged : GoldTables.Logged v.keys pre hist v.packet) :
     prior m P fit hist v.frame = oracle m P fit pre v.frame := by
   obtain ⟨⟨later,rfl⟩,decl⟩ := logged.first
-  have pin : NativeMerkle.pin v.keys.first.val = v.keys.first := by
-    have len := v.keys.first.property
-    simp [NativeMerkle.pin,len]
-  rw [← pin] at decl
   funext i x
-  simp only [prior,oracle,GoldMerkle.fixed,GoldMerkle.oracle,← root]
-  rw [NativeMerkle.stable decl later]
+  simp only [oracle,prior,← root]
+  rw [GoldTables.stable decl later]
 
 def Covered (proper : NativeMerkle.Proper hash) (fuel : Nat)
     (source : String) (proof : Bytes) (hist : MerklePrefix.History) (log : Log m P) :=
@@ -299,7 +297,7 @@ theorem coherent (proper : NativeMerkle.Proper hash)
   have same := Option.some.inj (parsedFrame.symm.trans read.1)
   subst f
   refine ⟨v,fit,read,Option.some.inj (plan.symm.trans parsed),canonical,pin,selected,?_⟩
-  rw [unchanged fit (by rw [early]; exact root_eq read.2.2.1) logged.earlyRoots]
+  rw [unchanged fit (by rw [early]; exact (root_eq read.2.2.1).1) logged.earlyRoots]
   cases m with
   | plain => exact GoldRetry.coherent (RetainedRecord.valid parsed) _ limit room safe evidence
   | padded => exact ReserveRetry.coherent (RetainedRecord.valid parsed) _ limit room safe evidence

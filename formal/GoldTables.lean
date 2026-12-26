@@ -1,11 +1,12 @@
 import GoldFri
+import SaltedMerkle
 
 /- The Rust agreement proof stream consists of the FRI prefix, the two
    base-field tables and an optional cubic mask batch, with exact EOF.
    The mix context and the roots are public inputs to this stage. -/
 namespace No.GoldTables
 open Encoding MerklePrefix GoldMerkle Merkle.Batch
-open CheckedPaths (Rows Matches)
+open CheckedPaths (Matches)
 open Goldilocks (F)
 open GoldCubic (E)
 open EarlyGeometry (depth)
@@ -19,10 +20,11 @@ structure Roots where
   first : Pin
   last : Pin
   mask : Option Pin
+  saltNonce : Option Bytes := none
 
 structure Opening (A : Type) where
   calls : History
-  rows : Rows A
+  rows : CheckedPaths.Rows A
 
 structure Packet where
   fri : GoldFri.Packet
@@ -30,30 +32,31 @@ structure Packet where
   last : Opening Last
   mask : Opening E
 
-def table {A : Type} (hash : GoldFri.Hash) (c : Code A) (k : Nat)
+def table {A : Type} (hash : GoldFri.Hash) (nonce : Option Bytes) (tree : SaltedMerkle.Tree)
+    (c : Code A) (k : Nat)
     (root : Pin) (ids : List Nat) (input : Bytes) : Option (Opening A × Bytes) := do
   if fit : k+2 ≤ 32 then
     let digest := fun m => NativeMerkle.pin (hash m 32)
-    let (calls,check) := receive c (k+2) fit digest root ids input
+    let (calls,check) := SaltedMerkle.receive nonce tree (c.format (k+2) fit) c.read digest root ids input
     let (rows,rest) ← check
     return (⟨calls,rows⟩,rest)
   else failure
 
-def blind (hash : GoldFri.Hash) (k : Nat) (mask : Option Pin)
+def blind (hash : GoldFri.Hash) (nonce : Option Bytes) (k : Nat) (mask : Option Pin)
     (ids : List Nat) (input : Bytes) : Option (Opening E × Bytes) :=
   match mask with
   | none => some (⟨[],[]⟩,input)
-  | some root => table hash cubic k root ids input
+  | some root => table hash nonce .mask cubic k root ids input
 
 def readChecked (hash : GoldFri.Hash) (n : Nat) (context : Bytes) (r : Roots)
     (proof : Bytes) : Option Packet := do
   let (fri,rest) ← GoldFri.readChecked hash n context proof
   let k := n.log2
   let ids := indices k fri.draws
-  let (first,rest) ← table hash early k r.first ids rest
-  let (last,rest) ← table hash late k r.last ids rest
-  let (mask,rest) ← blind hash k r.mask (paired (k+1) fri.draws) rest
-  guard rest.isEmpty
+  let (first,rest) ← table hash r.saltNonce .bits early k r.first ids rest
+  let (last,rest) ← table hash r.saltNonce .helper late k r.last ids rest
+  let (mask,rest) ← blind hash r.saltNonce k r.mask (paired (k+1) fri.draws) rest
+  guard (rest.isEmpty && r.mask.isSome == r.saltNonce.isSome)
   return ⟨fri,first,last,mask⟩
 
 -- The mixer gets only authenticated cells and the public point. Fail
@@ -101,13 +104,25 @@ structure Logged (r : Roots) (pre : Prefixes) (log : History) (p : Packet) : Pro
 variable {suite : NativeFri.Suite} {log : History} {P : Nat} {r : Roots}
   {p : Packet} {pre : Prefixes} {context proof : Bytes}
 
-private theorem matched {A : Type} {c : Code A} {ids : List Nat} {opening : Opening A}
+noncomputable def fixed {A : Type} (nonce : Option Bytes) (tree : SaltedMerkle.Tree)
+    (c : Code A) (P : Nat) (fit : depth P ≤ 30) (pre : History) (root : Pin) :=
+  SaltedMerkle.fixed nonce tree (c.format (depth P+2) (Nat.add_le_add_right fit 2))
+    pre root (EarlyGeometry.outer enc P) (EarlyGeometry.shift enc)
+
+theorem stable {A : Type} {pre : History} {root : Pin} (decl : Event.declare root ∈ pre)
+    (later : History) (nonce : Option Bytes) (tree : SaltedMerkle.Tree)
+    (c : Code A) (P : Nat) (fit : depth P ≤ 30) :
+    fixed nonce tree c P fit (later ++ pre) root = fixed nonce tree c P fit pre root :=
+  SaltedMerkle.stable decl later nonce tree _ _ _
+
+private theorem matched {A : Type} {nonce : Option Bytes} {tree : SaltedMerkle.Tree}
+     {c : Code A} {ids : List Nat} {opening : Opening A}
     {input rest : Bytes} {root : Pin} {prior : History}
     (fit : depth P ≤ 30) (valid : NativeMerkle.Proper suite)
     (safe : Safe log) (decl : Declared prior log root)
     (logged : opening.calls ⊆ log) (range : InRange (depth P+2) ids)
-    (ok : table suite.b3 c (depth P) root ids input = some (opening,rest)) :
-    Matches ids opening.rows (fun i => fixed c P fit prior root (point P i)) := by
+    (ok : table suite.b3 nonce tree c (depth P) root ids input = some (opening,rest)) :
+    Matches ids opening.rows (fun i => fixed nonce tree c P fit prior root (point P i)) := by
   obtain ⟨⟨later,rfl⟩,decl⟩ := decl
   have eq : (fun m => NativeMerkle.pin (suite.b3 m 32)) = NativeMerkle.digest valid := by
     funext m
@@ -115,20 +130,20 @@ private theorem matched {A : Type} {c : Code A} {ids : List Nat} {opening : Open
   rw [table, dif_pos (Nat.add_le_add_right fit 2), eq] at ok
   obtain ⟨⟨rows,tail⟩,hit,done⟩ := Option.bind_eq_some_iff.mp ok
   cases done
-  exact authenticated valid safe decl (GoldMerkle.distinct P fit) range logged hit
+  exact SaltedMerkle.authenticated (f:=c.format _ (Nat.add_le_add_right fit 2)) valid safe decl (GoldMerkle.distinct P fit) range logged hit
 
 noncomputable def maskAt (P : Nat) (fit : depth P ≤ 30) (pre : Prefixes)
     (r : Roots) : E → E :=
   match r.mask with
   | none => fun _ => 0
-  | some root => fixed cubic P fit pre.mask root
+  | some root => fixed r.saltNonce .mask cubic P fit pre.mask root
 
 structure Observed (P : Nat) (fit : depth P ≤ 30) (pre : Prefixes)
     (r : Roots) (p : Packet) : Prop where
   first : Matches (indices (depth P) p.fri.draws) p.first.rows
-    (fun i => fixed early P fit pre.first r.first (point P i))
+    (fun i => fixed r.saltNonce .bits early P fit pre.first r.first (point P i))
   last : Matches (indices (depth P) p.fri.draws) p.last.rows
-    (fun i => fixed late P fit pre.last r.last (point P i))
+    (fun i => fixed r.saltNonce .helper late P fit pre.last r.last (point P i))
   mask : ∀ i ∈ paired (depth P+1) p.fri.draws,
     p.cell r i =
       some (maskAt P fit pre r (point P i))
@@ -159,8 +174,8 @@ theorem observed (fit : depth P ≤ 30) (valid : NativeMerkle.Proper suite)
 
 noncomputable def evaluation (P : Nat) (fit : depth P ≤ 30) (pre : Prefixes)
     (r : Roots) (eval : Eval) : E → E :=
-  composition eval (EarlyGeometry.g enc P) (fixed early P fit pre.first r.first)
-    (fixed late P fit pre.last r.last) (maskAt P fit pre r)
+  composition eval (EarlyGeometry.g enc P) (fixed r.saltNonce .bits early P fit pre.first r.first)
+    (fixed r.saltNonce .helper late P fit pre.last r.last) (maskAt P fit pre r)
 
 theorem composed (fit : depth P ≤ 30) {mix : Mix} {eval : Eval}
     (agree : ∀ i < 2^(depth P + 2), mix i (point P i) = eval (point P i))

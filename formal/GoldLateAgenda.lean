@@ -61,11 +61,11 @@ noncomputable def plain (p : Parameters) (hash : Suite) (fuel : Nat)
       (cols.zip (c :: t.weights))
 
 noncomputable def padded (p : Parameters) (hash : Suite) (fuel : Nat)
-    (hist : MerklePrefix.History) (P : Record.Plan) (raw compiled pin : Bytes)
+    (hist : MerklePrefix.History) (nonce : Bytes) (P : Record.Plan) (raw compiled pin : Bytes)
     (packet : GoldLate.Packet) (res : GoldRotatedLate.Result) :=
   let t := res.late.transcript
   let cols := ScaledMix.columns p.late (spares P) t.outside res.scale
-    (GoldRotatedLate.rows hist packet res) (GoldRotatedLate.rotated hist packet res)
+    (GoldRotatedLate.rows hist nonce packet res) (GoldRotatedLate.rotated hist nonce packet res)
     t.claimAt res.values
   match GoldRotatedLate.binding hash raw compiled pin (active P) (spares P) (scalarBytes P) packet with
   | none => []
@@ -74,12 +74,12 @@ noncomputable def padded (p : Parameters) (hash : Suite) (fuel : Nat)
     match GoldRotatedLate.extraWeights hash fuel res.late.sel.field msg,
         GoldLate.quotientWeight hash fuel t with
     | some w, some c => issue p hist pin res.late (common pin t ++ extra msg)
-        (GoldRotatedLate.mask hist packet res)
+        (GoldRotatedLate.mask hist nonce packet res)
         (cols.zip (c :: (t.weights ++ GoldRotatedLate.coefficients w)))
     | _, _ => []
 
 variable {p : Parameters} {hash : Suite} {fuel : Nat} {log : History p}
-  {hist : MerklePrefix.History} {pin raw compiled : Bytes} {packet : GoldLate.Packet}
+  {hist : MerklePrefix.History} {pin raw compiled nonce : Bytes} {packet : GoldLate.Packet}
   {P : Record.Plan}
 
 theorem plain_recorded {res : GoldLate.Result}
@@ -90,8 +90,8 @@ theorem plain_recorded {res : GoldLate.Result}
   exact calls logged
 
 theorem padded_recorded {res : GoldRotatedLate.Result}
-    (logged : Recorded log (padded p hash fuel hist P raw compiled pin packet res)) :
-    GoldRotation.Calls hash fuel log hist P raw compiled pin packet res := by
+    (logged : Recorded log (padded p hash fuel hist nonce P raw compiled pin packet res)) :
+    GoldRotation.Calls hash fuel log hist nonce P raw compiled pin packet res := by
   intro digest w c bind draw hit
   simp only [padded,bind,draw,hit] at logged
   exact calls logged
@@ -270,9 +270,9 @@ theorem plain_sources {res : GoldLate.Result} {active h bytes : Nat}
   rw [List.length_zip,MaskedMix.width,← arity draw]
   rfl
 
-theorem padded_sources {res : GoldRotatedLate.Result}
-    (ok : GoldRotatedLate.verify hash fuel raw compiled pin (active P) (spares P)
-      (scalarBytes P) packet = some res) :
+theorem padded_sources {earlyRows : Nat} {res : GoldRotatedLate.Result}
+    (ok : GoldRotatedLate.verify hash fuel raw compiled pin nonce (active P) (spares P)
+      (scalarBytes P) earlyRows packet P = some res) :
     let t := res.late.transcript
     ∃ digest c w,
       let msg := GoldRotatedLate.message digest t.outside res.scale t.claim res.values
@@ -283,11 +283,11 @@ theorem padded_sources {res : GoldRotatedLate.Result}
       GoldRotatedLate.extraWeights hash fuel res.late.sel.field msg = some w ∧
       GoldLate.quotientWeight hash fuel t = some c ∧
       Reads hash fuel pin t msgs (c::(t.weights ++ GoldRotatedLate.coefficients w)) ∧
-      (padded p hash fuel hist P raw compiled pin packet res).map Draw.key =
+      (padded p hash fuel hist nonce P raw compiled pin packet res).map Draw.key =
         (msgs ++ (seeds pin t).1 ++ [last pin t]).map key := by
   obtain ⟨_,_,_,table,bind,derive⟩ := GoldRotatedLate.sources ok
   have size := (GoldRotatedLate.derived derive).1
-  obtain ⟨_,digest,mix,_,_,w,_,_,_,extras,fold,query,valid⟩ :=
+  obtain ⟨_,digest,mix,_,_,_,_,_,w,_,_,_,_,_,_,extras,fold,query,valid⟩ :=
     GoldRotatedLate.native_transcript derive
   unfold GoldRotatedLate.valid at valid
   obtain ⟨c,first,_⟩ := Option.bind_eq_some_iff.mp valid

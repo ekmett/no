@@ -184,17 +184,13 @@ theorem cubic_bytes (x : E) :
 def receive (c : Code A) (h : Nat) (fit : h ≤ 32) (hash : Bytes → Pin) (root : Pin)
     (ids : List Nat) (input : Bytes) : History × Option (Rows A × Bytes) :=
   if c.width = 0 then ([],none) else
-  match BatchBytes.readBatch c.read h ids input with
-  | none => ([],none)
-  | some (batch,rest) =>
-    let result := MerkleCalls.collect (c.format h fit) hash .raw ids batch
-    (result.1, if result.2 = some root.val then some (batch.index ids,rest) else none)
+  MerkleCalls.receive c.read (c.format h fit).schema hash root ids input
 
 variable {G : Type} [Lean.Grind.Field G] {suite : NativeFri.Suite}
 
 noncomputable def oracle (c : Code A) (h : Nat) (fit : h ≤ 32)
     (pre : History) (root : Pin) (g s : G) :=
-  NativeMerkle.points pre (c.format h fit) .raw root.val g s
+  NativeMerkle.points pre (c.format h fit).schema .raw root.val g s
 
 -- Histories have the latest event first. Only the prechallenge suffix
 -- enters oracle, regardless of how many other trials precede this read.
@@ -210,22 +206,7 @@ theorem authenticated {c : Code A} {h : Nat} {fit : h ≤ 32} {root : Pin}
   split at ok <;> try contradiction
   rename_i width
   rw [if_neg width] at calls
-  split at ok <;> try contradiction
-  rename_i batch rest read
-  rw [read] at calls
-  dsimp only at ok calls
-  split at ok <;> try contradiction
-  rename_i passed
-  obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj ok)
-  have pin : NativeMerkle.pin root.val = root := by
-    simp [NativeMerkle.pin,root.property]
-  have declared : Event.declare (NativeMerkle.pin root.val) ∈ pre := by rwa [pin]
-  rw [MerkleCalls.erase] at passed
-  have logged := MerkleCalls.calls valid root.property (List.mem_append_right later declared)
-    calls passed
-  have hit := NativeMerkle.calls_match (g:=g) (s:=s) safe sep range logged passed
-  rw [NativeMerkle.stable declared later] at hit
-  exact hit
+  exact MerkleCalls.authenticated valid safe decl sep range calls ok
 
 -- Logarithm k refers to the trace length n. Table queries read both
 -- signs in the fourfold domain and the corresponding next rows. The

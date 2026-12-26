@@ -51,8 +51,9 @@ fn paired(
         reserved,
         profile: packet::Profile::Audit,
     };
-    let (packet, direct) = shape.produce(f, trace)?;
-    let checked = shape.check(f, &packet)?;
+    let (packet, direct, draw) = shape.produce(f, trace, Default::default())?;
+    let (checked, seen) = shape.check(f, &packet, Default::default())?;
+    assert_eq!(draw.finalize(), seen.finalize());
     assert_eq!(checked, direct);
     let (point, table) = (checked.point, checked.table);
     let (mut openings, request, reply) = requests(n, point, table)?;

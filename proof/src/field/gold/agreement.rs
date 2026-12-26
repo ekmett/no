@@ -8,11 +8,11 @@ use super::{
     domain::Domain,
     fri,
     layout::{Instance, Mode},
-    merkle::{read_rows, Tree},
+    merkle::{read_with, Tree},
     request::{bits, build, check},
     root, E, G, SHIFT,
 };
-use crate::field::{fri::paired, padding::packet};
+use crate::field::{fri::paired, merkle::Salts, padding::packet};
 use blake3::{Hash, Hasher};
 use std::{collections::BTreeSet, io::Read};
 use winterfell::math::{ExtensionOf, FieldElement};
@@ -46,7 +46,11 @@ impl Mix {
         bias: Bias,
     ) -> Result<Self, String> {
         let mut h = Hasher::new();
-        h.update(b"No/gold/agreement/v1");
+        h.update(if mask.is_some() {
+            b"No/gold/agreement/v3"
+        } else {
+            b"No/gold/agreement/v1"
+        });
         h.update(&late);
         h.update(helper.as_bytes());
         h.update(&[mask.is_some() as u8]);
@@ -123,6 +127,21 @@ pub(super) fn prove(shape: &Instance<'_>, nonce: [u8; 32], body: &[u8]) -> Resul
     } else {
         None
     };
+    // Allocate the entire independent tape before committing any root.
+    let [first_salts, trace_salts, aux_salts, last_salts, mask_salts] =
+        if let Some(rng) = rng.as_mut() {
+            let [bits, helpers, mask] = shape.gold_tags(nonce);
+            let [trace, aux] = shape.native_tags(nonce);
+            [
+                Salts::draw(bits, 4 * n, rng)?,
+                Salts::draw(trace, 4 * shape.late, rng)?,
+                Salts::draw(aux, 4 * shape.late, rng)?,
+                Salts::draw(helpers, 4 * n, rng)?,
+                Salts::draw(mask, 4 * n, rng)?,
+            ]
+        } else {
+            Default::default()
+        };
     let mut bits: Vec<[G; 8]> = body.iter().map(|&x| bits(x.into())).collect();
     bits.resize(n, [G::ZERO; 8]);
     if let Some(rng) = rng.as_mut() {
@@ -130,12 +149,14 @@ pub(super) fn prove(shape: &Instance<'_>, nonce: [u8; 32], body: &[u8]) -> Resul
             *x = fresh(rng)?;
         }
     }
-    let first = Tree::<G, 8>::new(std::array::from_fn(|i| {
-        domain.extend(bits.iter().map(|row| row[i]).collect())
-    }))?;
+    let first = Tree::<G, 8>::with_salts(
+        std::array::from_fn(|i| domain.extend(bits.iter().map(|row| row[i]).collect())),
+        first_salts,
+    )?;
     let early = first.root();
     let pin = shape.pin(nonce, early);
-    let (late, p) = packet::prove(shape, pin, body)?;
+    let (late, bound) = packet::prove(shape, pin, body, [trace_salts, aux_salts])?;
+    let p = bound.request;
     let private = build(body, &p);
     check(&p, &bits[..shape.bytes], &private).ok_or("invalid local early witness")?;
 
@@ -155,19 +176,22 @@ pub(super) fn prove(shape: &Instance<'_>, nonce: [u8; 32], body: &[u8]) -> Resul
     if n == 256 {
         super::cyclic::off_grid(&trace, &p);
     }
-    let last = Tree::<G, 27>::new(std::array::from_fn(|j| {
-        domain.extend(
-            (0..n)
-                .map(|i| {
-                    if j < 3 {
-                        trace.helper[i][j]
-                    } else {
-                        trace.sums[i].as_flattened()[j - 3]
-                    }
-                })
-                .collect(),
-        )
-    }))?;
+    let last = Tree::<G, 27>::with_salts(
+        std::array::from_fn(|j| {
+            domain.extend(
+                (0..n)
+                    .map(|i| {
+                        if j < 3 {
+                            trace.helper[i][j]
+                        } else {
+                            trace.sums[i].as_flattened()[j - 3]
+                        }
+                    })
+                    .collect(),
+            )
+        }),
+        last_salts,
+    )?;
     drop(trace);
     drop(bits);
     drop(pads);
@@ -177,12 +201,15 @@ pub(super) fn prove(shape: &Instance<'_>, nonce: [u8; 32], body: &[u8]) -> Resul
         for _ in 0..2 * n {
             coefficients.push(E::new(fresh(rng)?, fresh(rng)?, fresh(rng)?));
         }
-        Some(Tree::<E, 1>::new([domain.mask(coefficients)])?)
+        Some(Tree::<E, 1>::with_salts(
+            [domain.mask(coefficients)],
+            mask_salts,
+        )?)
     } else {
         None
     };
     let mask = blind.as_ref().map(|tree| tree.root());
-    let mix = Mix::new(n, late.context(pin), helper, mask, bias(&p))?;
+    let mix = Mix::new(n, bound.context, helper, mask, bias(&p))?;
     let mut mixed = vec![E::ZERO; 4 * n];
     let row = |i| join(first.row(i), last.row(i));
     // Visit each coset in rotation order. Reuse the previously read
@@ -224,23 +251,19 @@ pub(super) fn verify(shape: &Instance<'_>, nonce: [u8; 32], proof: &Proof) -> Re
     }
     let n = shape.n;
     let pin = shape.pin(nonce, proof.early);
-    let p = packet::verify(shape, pin, &proof.late)?;
-    let mix = Mix::new(
-        n,
-        proof.late.context(pin),
-        proof.helper,
-        proof.mask,
-        bias(&p),
-    )?;
+    let bound = packet::verify(shape, pin, &proof.late, shape.native_tags(nonce))?;
+    let p = bound.request;
+    let [bits, helpers, mask] = shape.gold_tags(nonce);
+    let mix = Mix::new(n, bound.context, proof.helper, proof.mask, bias(&p))?;
     let mut input = &proof.opening[..];
     let fri = fri::verify(mix.context, n, &mut input)?;
     let signs = paired(&fri.draws, 4 * n);
     let indices = rotations(&signs, 4 * n);
-    let first = read_rows::<G, 8>(4 * n, proof.early, indices.clone(), &mut input)?;
-    let last = read_rows::<G, 27>(4 * n, proof.helper, indices, &mut input)?;
+    let first = read_with::<G, 8>(4 * n, proof.early, indices.clone(), &mut input, bits)?;
+    let last = read_with::<G, 27>(4 * n, proof.helper, indices, &mut input, helpers)?;
     let blind = proof
         .mask
-        .map(|root| read_rows::<E, 1>(4 * n, root, signs.clone(), &mut input))
+        .map(|root| read_with::<E, 1>(4 * n, root, signs.clone(), &mut input, mask))
         .transpose()?;
     if !input.is_empty() {
         return Err("trailing agreement bytes".into());

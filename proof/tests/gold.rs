@@ -111,12 +111,12 @@ fn canonical_versions_and_layouts() -> Result<(), String> {
     ];
     for (text, values) in cases {
         let source = Plan::parse(text)?;
-        for (mode, version) in [(Mode::Plain, b'1'), (Mode::Padded, b'2')] {
+        for (mode, version) in [(Mode::Plain, b'1'), (Mode::Padded, b'3')] {
             let mut packet = gold::prove(&source, mode, values)?;
             gold::verify(&source, mode, &packet)?;
             let index = b"NO-GOLD-EXPERIMENT-".len();
             assert_eq!(packet[index], version);
-            packet[index] = if version == b'1' { b'2' } else { b'1' };
+            packet[index] = if version == b'1' { b'3' } else { b'1' };
             let error = gold::verify(&source, mode, &packet).unwrap_err();
             assert!(error.contains("version"));
         }

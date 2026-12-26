@@ -448,6 +448,7 @@ roots = [
   "MerklePrefix",
   "NativeMerkle",
   "MerkleCalls",
+  "SaltedMerkle",
   "GoldMerkle",
   "GoldFri",
   "GoldTables",

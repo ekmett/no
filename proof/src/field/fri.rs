@@ -197,7 +197,7 @@ impl Field {
             }
         }
         let domain = self.query_domain(size);
-        let cells = self.verify_layers(claim, &domain, &mut input)?;
+        let (cells, _) = self.verify_layers(claim, &domain, &mut input)?;
         self.verify_composition(claim, &domain, &cells, &mut input)?;
         if !input.is_empty() {
             return Err("trailing FRI proof bytes".into());
@@ -211,11 +211,13 @@ impl Field {
         beta
     }
 
+    // Return the completed draw state to the caller. Only the salted
+    // protocol uses it to bind the late and early transcripts together.
     pub(super) fn prove_fri<'a>(
         &'a self,
         statement: Statement,
         mut layer: Tree<'a, 1>,
-    ) -> Result<(Vec<u8>, BTreeSet<usize>), String> {
+    ) -> Result<(Vec<u8>, BTreeSet<usize>, Hasher), String> {
         let mut h = statement.start(self)?;
         if layer.evals().len() != statement.public.size {
             return Err("wrong FRI length".into());
@@ -254,7 +256,7 @@ impl Field {
             let indices = paired(&picked, layer.evals().len());
             layer.open(indices, &mut proof);
         }
-        Ok((proof, paired(&picked, statement.public.size)))
+        Ok((proof, paired(&picked, statement.public.size), h))
     }
 
     // The only inputs are the public statement, the field and proof bytes.
@@ -263,7 +265,7 @@ impl Field {
         statement: Statement,
         domain: &super::deep::QueryDomain<'_>,
         input: &mut &[u8],
-    ) -> Result<BTreeMap<usize, [Element; 1]>, String> {
+    ) -> Result<(BTreeMap<usize, [Element; 1]>, Hasher), String> {
         let mut h = statement.start(self)?;
         let mut rounds = Vec::new();
         let mut n = statement.public.size;
@@ -315,7 +317,7 @@ impl Field {
         if expected.values().any(|x| *x != terminal) {
             return Err("incorrect FRI endpoint".into());
         }
-        Ok(first)
+        Ok((first, h))
     }
     #[cfg(test)]
     fn verify_fri(&self, statement: Statement, mut input: &[u8]) -> Result<(), String> {
@@ -324,7 +326,7 @@ impl Field {
                 return Err("changed trace opening".into());
             }
         }
-        self.verify_layers(
+        let _ = self.verify_layers(
             statement,
             &self.query_domain(statement.public.size),
             &mut input,
@@ -358,7 +360,7 @@ fn separate_verifier_and_canonical_openings() {
             },
             shift,
         };
-        let (mut proof, _) = f.prove_fri(statement, f.tree([data.clone()])).unwrap();
+        let (mut proof, _, _) = f.prove_fri(statement, f.tree([data.clone()])).unwrap();
         f.verify_fri(statement, &proof).unwrap();
         for pos in [0, proof.len() / 2, proof.len() - 1] {
             proof[pos] ^= 1;

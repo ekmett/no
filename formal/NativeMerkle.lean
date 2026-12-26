@@ -44,11 +44,11 @@ theorem framing {A : Type} (valid : Proper hash)
     (sz : f.limbs = 16) (emit : A → Bytes)
     (cells : ∀ x, emit x = Encoding.cells 16 (f.repr x)) :
     digests hash p (2^f.height) f.width emit = f.hashes (digest valid) := by
-  rw [digests,Format.hashes]
+  rw [digests,Format.hashes,Schema.hashes]
   congr 1
   · funext pair
     obtain ⟨i,x⟩ := pair
-    dsimp only
+    dsimp only [Format.schema]
     rw [cells,Format.leaf,eq,sz,nativeHeader]
     simp only [List.append_assoc]
     exact digest_eq valid _
@@ -142,7 +142,7 @@ private theorem first_cut {h : History} {r} (decl : Event.declare r ∈ h) :
 -- Lift an indexed table to an oracle on all field points. Away from
 -- the coset, both the verifier and the path proof ignore this value.
 noncomputable def points {F A : Type} [Lean.Grind.Field F] (hist : History)
-    (f : Format A) (layout : Kind) (b : Bytes) (g s : F) (x : F) : A :=
+    (f : Schema A) (layout : Kind) (b : Bytes) (g s : F) (x : F) : A :=
   if existsAt : ∃ i < 2^f.height, s*g^i = x then
     table f (first (pin b) hist) layout (pin b) existsAt.choose
   else f.zero
@@ -151,7 +151,7 @@ noncomputable def points {F A : Type} [Lean.Grind.Field F] (hist : History)
 -- their authentication paths are logged before this batch is verified.
 theorem stable {F A : Type} [Lean.Grind.Field F] {pre : History}
     {b : Bytes} (decl : Event.declare (pin b) ∈ pre) (later : History)
-    (f : Format A) (layout : Kind) (g s : F) :
+    (f : Schema A) (layout : Kind) (g s : F) :
     points (later ++ pre) f layout b g s = points pre f layout b g s := by
   have same : first (pin b) (later ++ pre) = first (pin b) pre := by
     induction later with
@@ -162,7 +162,7 @@ theorem stable {F A : Type} [Lean.Grind.Field F] {pre : History}
   simp only [points,same]
 
 private theorem at_point {F A : Type} [Lean.Grind.Field F] {hist : History}
-    {f : Format A} {layout b} {g s : F} {i : Nat}
+    {f : Schema A} {layout b} {g s : F} {i : Nat}
     (sep : (Coset.points (2^f.height) g s).Nodup) (lt : i < 2^f.height) :
     points hist f layout b g s (s*g^i) =
       table f (first (pin b) hist) layout (pin b) i := by
@@ -180,7 +180,7 @@ private theorem at_point {F A : Type} [Lean.Grind.Field F] {hist : History}
     · exact False.elim (diff _ _ lt small r eq.symm)
   rw [points,dif_pos ex,same]
 
-def Calls {A : Type} (valid : Proper hash) (hist : History) (f : Format A)
+def Calls {A : Type} (valid : Proper hash) (hist : History) (f : Schema A)
     (layout : Kind) (b : Bytes) (ids : List Nat) (p : BatchBytes.Batch A) :=
   b.length = 32 ∧ Event.declare (pin b) ∈ hist ∧
   Recorded f hist (digest valid) ids p.rows p.path ∧
@@ -188,7 +188,7 @@ def Calls {A : Type} (valid : Proper hash) (hist : History) (f : Format A)
     layout.recorded hist (digest valid) d
 
 theorem calls_match {F A : Type} [Lean.Grind.Field F] {hist : History}
-    {f : Format A} {layout b ids} {g s : F} {valid : Proper hash} {p : BatchBytes.Batch A}
+    {f : Schema A} {layout b ids} {g s : F} {valid : Proper hash} {p : BatchBytes.Batch A}
     (safe : Safe hist) (sep : (Coset.points (2^f.height) g s).Nodup)
     (range : InRange f.height ids) (calls : Calls valid hist f layout b ids p)
     (ok : (p.root (f.hashes (digest valid)) f.height ids).map (layout.wrap (digest valid)) =
@@ -219,7 +219,7 @@ noncomputable def transcript (pass : PrimeCheck.test k a = some w) (hist : Histo
 
 noncomputable def rows (pass : PrimeCheck.test k a = some w) (hist : History)
     (r : Transcript (checked pass)) (integer : Bytes) :=
-  points hist (trace pass r.header.size.log2) (kind integer r.header) r.header.table r.g r.shift
+  points hist (trace pass r.header.size.log2).schema (kind integer r.header) r.header.table r.g r.shift
 
 def schedule {F : Type} : BatchBytes.Layers F → List (Bytes × F)
   | .last _ => []
@@ -229,7 +229,7 @@ def terminal {F : Type} : BatchBytes.Layers F → F
   | .last c => c
   | .step _ _ _ tail => terminal tail
 
-private theorem sizes {F : Type} (ls : BatchBytes.Layers F) (ids : List Nat) :
+theorem sizes {F : Type} (ls : BatchBytes.Layers F) (ids : List Nat) :
     (schedule ls).length = ls.rounds ∧ depth (ls.openings ids) = ls.rounds := by
   induction ls <;> simp_all [schedule,BatchBytes.Layers.rounds,BatchBytes.Layers.openings,depth]
 
@@ -260,17 +260,17 @@ theorem auth {integer header ids} {g s : R passed} {ls : BatchBytes.Layers (R pa
       have height : (scalar passed (tail.rounds+2)).height = tail.rounds+2 :=
         Nat.min_eq_left small
       apply calls_match safe _ _ calls.1
-      · rw [height]
+      · rw [Format.schema_height,height]
         rw [scalar_eq (passed:=passed) valid small] at ok
         simpa [Kind.wrap] using congrArg (Option.map (Kind.raw.wrap (digest valid))) ok.1
-      · rw [height,Nat.pow_succ']
+      · rw [Format.schema_height,height,Nat.pow_succ']
         exact Coset.distinct cert (checked_odd passed) nz
-      · rw [height]
+      · rw [Format.schema_height,height]
         exact paired_range _ _
     · rw [Nat.pow_succ'] at cert
       exact ih (by omega) (Coset.squared_certificate cert) (by grind) calls.2 ok.2
 
-private theorem layers_read {F : Type} {cell : BatchBytes.Reader F} {ids c pairs b ls rest}
+theorem layers_read {F : Type} {cell : BatchBytes.Reader F} {ids c pairs b ls rest}
     (read : BatchBytes.readLayers cell ids c pairs b = some (ls,rest)) :
     schedule ls = pairs ∧ terminal ls = c := by
   induction pairs generalizing b ls with
@@ -439,11 +439,11 @@ theorem observed (ok : readChecked hash fuel passed integer statement proof = so
     apply calls_match safe _ _ tableCalls
     · unfold BatchBytes.Proof.raw at raw
       rw [trace_eq valid high power.symm,wrap_eq valid width parsed,size] at raw
-      rw [height,size]
+      rw [Format.schema_height,height,size]
       exact raw
-    · rw [height,Nat.pow_succ']
+    · rw [Format.schema_height,height,Nat.pow_succ']
       exact Coset.distinct c (checked_odd passed) nz
-    · rw [height]
+    · rw [Format.schema_height,height]
       exact paired_range _ _
   · have eq : decoded.claimAt = r.claimAt := by
       funext j

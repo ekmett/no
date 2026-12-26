@@ -16,7 +16,7 @@ def roots (r : Result) : Option GoldTables.Roots := do
   let mask ← match r.mask with
     | none => pure none
     | some b => some <$> digest b
-  return ⟨first,last,mask⟩
+  return ⟨first,last,mask,r.saltNonce⟩
 
 def request (m : Mode) (r : Result) :=
   match m, r.values with

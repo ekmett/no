@@ -158,7 +158,7 @@ theorem fold (z : Residue sel.field) (t : Oracle m r sel)
       exact Coset.distinct (Coset.squared_certificate cert) t.odd (by grind)
     · have := Nat.two_pow_pos k
       omega
-  let v := NativeMerkle.points tree (NativeMerkle.scalar sel.passed (k+2)) .raw d g shift
+  let v := NativeMerkle.points tree (NativeMerkle.scalar sel.passed (k+2)).schema .raw d g shift
   apply dominates (NativeCharge.fold (passed:=sel.passed) t pairs v (2^k-1) geometry raw prime valid)
   rintro ω _ ⟨e,eq,bad⟩
   cases hit : challenge (hash ω) fuel sel.field (Address.fri sc c prior (.root d)).bytes with

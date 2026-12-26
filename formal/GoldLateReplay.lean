@@ -14,7 +14,7 @@ variable {hash : NativeFri.Suite} {hist : History} {packet : GoldLate.Packet}
 
 namespace GoldLateReplay
 
-def batch {A : Type} (proper : Proper hash) (fmt : Format A) (ids : List Nat)
+def batch {A : Type} (proper : Proper hash) (fmt : Schema A) (ids : List Nat)
     (opening : BatchBytes.Batch A) : History :=
   (MerkleCalls.collect fmt (NativeMerkle.digest proper) .raw ids opening).1
 
@@ -26,7 +26,7 @@ def layers (proper : Proper hash) (s : NativeProjection.Selection) (ids : List N
       layers proper s ids tail
 
 def collect {A : Type} (proper : Proper hash) (packet : GoldLate.Packet) (r : GoldLate.Result)
-    (proof : Bytes) (read : BatchBytes.Reader A) (fmt : Format A) : History :=
+    (proof : Bytes) (read : BatchBytes.Reader A) (fmt : Schema A) : History :=
   let t := r.transcript
   let p := r.sel.field
   match BatchBytes.proof p.q (encoding p).cast packet.initial t.betas t.ids proof with
@@ -61,19 +61,32 @@ namespace GoldRotatedLate
 def declarations (packet : GoldLate.Packet) (r : Result) : History :=
   GoldLate.declarations packet r.late
 
-def digests (proper : Proper hash) (packet : GoldLate.Packet) (r : Result) : History :=
-  match readThree r.late.sel.field packet.proof with
-  | none => []
-  | some (_,proof) => GoldLateReplay.collect proper packet r.late proof (readAux r.late.sel.field)
-      (auxiliary r.late.sel r.late.transcript.header.size.log2)
+def transmitted (packet : GoldLate.Packet) (r : Result) : Option (Opened r.late.sel.field) := do
+  let t := r.late.transcript
+  let p := r.late.sel.field
+  let (_,proof) ← readThree p packet.proof
+  let (_,b) ← BatchBytes.readRow p.q (encoding p).cast proof
+  let (_,d) ← BatchBytes.many BatchBytes.block (t.header.size.log2-1-1) b
+  let (_,tail) ← BatchBytes.readCell p.q (encoding p).cast d
+  openings t tail
 
-def events (proper : Proper hash) (packet : GoldLate.Packet) (r : Result) :=
-  declarations packet r ++ digests proper packet r
+def digests (proper : Proper hash) (nonce : Bytes) (packet : GoldLate.Packet) (r : Result) : History :=
+  match transmitted packet r with
+  | none => []
+  | some opened =>
+    let t := r.late.transcript
+    let signs := paired opened.layers.rounds t.ids
+    GoldLateReplay.layers proper r.late.sel t.ids opened.layers ++
+      (GoldLateReplay.batch proper (traceSchema nonce r.late.sel t.header.size.log2) signs opened.table ++
+       GoldLateReplay.batch proper (auxSchema nonce r.late.sel t.header.size.log2) signs opened.blind)
+
+def events (proper : Proper hash) (nonce : Bytes) (packet : GoldLate.Packet) (r : Result) :=
+  declarations packet r ++ digests proper nonce packet r
 end GoldRotatedLate
 
 namespace GoldLateReplay
 
-theorem batch_calls {A : Type} {proper : Proper hash} {fmt : Format A} {ids : List Nat}
+theorem batch_calls {A : Type} {proper : Proper hash} {fmt : Schema A} {ids : List Nat}
     {opening : BatchBytes.Batch A} {d : Bytes}
     (decl : d.length = 32 ∧ Event.declare (NativeMerkle.pin d) ∈ hist)
     (seen : batch proper fmt ids opening ⊆ hist)
@@ -104,7 +117,7 @@ private theorem layer_calls {proper : Proper hash} {s : NativeProjection.Selecti
     rw [BatchBytes.Layers.authenticate,Bool.and_eq_true,decide_eq_true_eq,
       NativeMerkle.scalar_eq (passed:=s.passed) proper small] at verified
     refine ⟨batch_calls decl.1 seen.1 ?_,ih (by omega) decl.2 seen.2 verified.2⟩
-    rw [show (NativeMerkle.scalar s.passed (tail.rounds+2)).height = tail.rounds+2 from
+    rw [Format.schema_height,show (NativeMerkle.scalar s.passed (tail.rounds+2)).height = tail.rounds+2 from
       Nat.min_eq_left small]
     exact verified.1
 
@@ -122,7 +135,7 @@ private theorem widths {n b ds tail}
 
 private theorem replay {A : Type} {r : GoldLate.Result} {proper : Proper hash}
     {proof tail : Bytes} {opened : BatchBytes.Proof (Residue r.sel.field)}
-    {read : BatchBytes.Reader A} {fmt : Format A} {aux : BatchBytes.Batch A}
+    {read : BatchBytes.Reader A} {fmt : Schema A} {aux : BatchBytes.Batch A}
     (seen : GoldLate.declarations packet r ++ collect proper packet r proof read fmt ⊆ hist)
     (parsed : BatchBytes.proof r.sel.field.q (encoding r.sel.field).cast packet.initial
       r.transcript.betas r.transcript.ids proof = some (opened,tail))
@@ -159,7 +172,7 @@ private theorem replay {A : Type} {r : GoldLate.Result} {proper : Proper hash}
     exact fun _ hit => foldDecl _ (List.of_mem_zip hit).1
   · unfold BatchBytes.Proof.raw at table
     rw [NativeMerkle.trace_eq (passed:=r.sel.passed) proper small power.symm] at table
-    rw [show (NativeMerkle.trace r.sel.passed r.transcript.header.size.log2).height =
+    rw [Format.schema_height,show (NativeMerkle.trace r.sel.passed r.transcript.header.size.log2).height =
       opened.layers.rounds+1 from (Nat.min_eq_left small).trans size.symm]
     exact table
 
@@ -207,10 +220,10 @@ theorem logged_of_replay
   intro tailRead
   obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (read.symm.trans parsed))
   obtain rfl := Option.some.inj (tailRead.symm.trans parsedMask)
-  apply GoldLateReplay.replay (r:=r) (fmt:=NativeMerkle.scalar r.sel.passed
-    r.transcript.header.size.log2) seen parsed parsedMask width steps high power size layers table
+  apply GoldLateReplay.replay (r:=r) (fmt:=(NativeMerkle.scalar r.sel.passed
+    r.transcript.header.size.log2).schema) seen parsed parsedMask width steps high power size layers table
   rw [size,NativeMerkle.scalar_eq (passed:=r.sel.passed) proper high] at blindRoot
-  rw [show (NativeMerkle.scalar r.sel.passed r.transcript.header.size.log2).height =
+  rw [Format.schema_height,show (NativeMerkle.scalar r.sel.passed r.transcript.header.size.log2).height =
       r.transcript.header.size.log2 from Nat.min_eq_left high]
   exact blindRoot
 
@@ -219,15 +232,15 @@ end GoldLate
 
 namespace GoldRotatedLate
 
-variable {r : Result}
+variable {r : Result} {nonce : Bytes} {earlyRows : Nat} {plan : Record.Plan}
 
 theorem logged_of_replay
-    (ok : verify hash fuel sourceDigest compiledDigest pin active h bytes packet = some r)
-    (proper : Proper hash) (seen : events proper packet r ⊆ hist) :
-    Logged proper hist packet r := by
+    (ok : verify hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan = some r)
+    (proper : Proper hash) (seen : events proper nonce packet r ⊆ hist) :
+    Logged proper hist nonce packet r := by
   obtain ⟨_,_,_,_,_,hit⟩ := sources ok
-  obtain ⟨_,initial,_,_,_,_,_,_,_,proof,_,read,_,_,pre,tested⟩ := derived hit
-  obtain ⟨lo,hi,power,_⟩ := domain ok
+  obtain ⟨_,initial,_,_,_,_,_,_,_,proof,tail,_,read,_,_,pre,tested⟩ := derived hit
+  obtain ⟨lo,hi,_,_⟩ := domain ok
   have low : 3 ≤ r.late.transcript.header.size.log2 := (Nat.le_log2 (by omega)).mpr lo
   have high : r.late.transcript.header.size.log2 ≤ 17 := by
     apply Nat.le_of_not_gt
@@ -235,44 +248,50 @@ theorem logged_of_replay
     have := (Nat.le_log2 (by omega : r.late.transcript.header.size ≠ 0)).mp
       (show 18 ≤ r.late.transcript.header.size.log2 by omega)
     omega
-  obtain ⟨_,_,_,_,claim,blocks,roots,term,same⟩ := pre
-  have width : ∀ d ∈ packet.trace :: packet.mask :: r.late.transcript.roots, d.length = 32 := by
-    unfold verify at ok
-    obtain ⟨_,sizes,_⟩ := Option.bind_eq_some_iff.mp ok
-    simp [guard] at sizes
-    rw [roots,initial,List.forall_mem_cons,List.forall_mem_cons,List.forall_mem_cons]
-    exact ⟨by grind,by grind,by grind,GoldLateReplay.widths blocks⟩
   unfold valid at tested
   obtain ⟨_,_,tested⟩ := Option.bind_eq_some_iff.mp tested
-  obtain ⟨⟨opened,tail⟩,parsed,tested⟩ := Option.bind_eq_some_iff.mp tested
-  obtain ⟨batch,parsedMask,tested⟩ := Option.bind_eq_some_iff.mp tested
+  obtain ⟨opened,parsed,tested⟩ := Option.bind_eq_some_iff.mp tested
   obtain ⟨_,layers,tested⟩ := Option.bind_eq_some_iff.mp tested
   obtain ⟨_,table,tested⟩ := Option.bind_eq_some_iff.mp tested
   obtain ⟨_,blindRoot,_⟩ := Option.bind_eq_some_iff.mp tested
   simp [guard] at layers table blindRoot
-  have prefixRead := parsed
-  rw [← initial] at prefixRead
-  have count : r.late.transcript.roots.length = r.late.transcript.header.size.log2-1 := by
-    rw [roots,List.length_cons,NativeMerkle.many_length blocks]
-    omega
-  obtain ⟨_,steps,_,len⟩ := NativeMerkle.agree_cells (passed:=r.late.sel.passed)
-    (r:=r.late.transcript) same count claim blocks roots term prefixRead
-  have size : opened.layers.rounds+1 = r.late.transcript.header.size.log2 := by omega
-  simp only [events,declarations,digests,read] at seen
-  intro bytes decoded rest maskBatch prefixRead' parsed'
-  obtain ⟨_,rfl⟩ := Prod.mk.inj (Option.some.inj (prefixRead'.symm.trans read))
-  dsimp only
-  intro tailRead
-  obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj (parsed'.symm.trans parsed))
-  obtain rfl := Option.some.inj (tailRead.symm.trans parsedMask)
-  apply GoldLateReplay.replay (r:=r.late) (fmt:=auxiliary r.late.sel
-    r.late.transcript.header.size.log2) seen parsed parsedMask width steps high power size layers table
-  have auxEq := auxiliary_eq r.late.sel proper high
-  rw [power] at auxEq
-  rw [auxEq] at blindRoot
-  rw [show (auxiliary r.late.sel r.late.transcript.header.size.log2).height =
-      decoded.layers.rounds+1 from (Nat.min_eq_left high).trans size.symm]
-  exact blindRoot
+  obtain ⟨steps,_,size⟩ := schedule pre parsed low
+  have transmitted_eq (b rest x) (rd : readThree r.late.sel.field packet.proof = some (r.values,b))
+      (src : Prefix r.late.transcript b rest) (parse : openings r.late.transcript rest = some x) :
+      transmitted packet r = some x := by
+    obtain ⟨_,_,_,claim,blocks,_,term,_⟩ := src
+    simp only [transmitted,rd,claim,blocks,term,Option.bind_eq_bind,Option.bind_some,parse]
+  have body := transmitted_eq proof tail opened read pre parsed
+  have width : ∀ d ∈ packet.trace :: packet.mask :: r.late.transcript.roots, d.length = 32 := by
+    unfold verify at ok
+    obtain ⟨_,sizes,_⟩ := Option.bind_eq_some_iff.mp ok
+    simp [guard] at sizes
+    obtain ⟨_,_,_,_,blocks,roots,_⟩ := pre
+    rw [roots,initial,List.forall_mem_cons,List.forall_mem_cons,List.forall_mem_cons]
+    exact ⟨by grind,by grind,by grind,GoldLateReplay.widths blocks⟩
+  intro b rest x rd src parse
+  obtain rfl := Option.some.inj ((transmitted_eq b rest x rd src parse).symm.trans body)
+  simp only [events,declarations,digests,body] at seen
+  obtain ⟨roots,events⟩ := GoldLateReplay.split seen
+  have decl : ∀ d ∈ packet.trace :: packet.mask :: r.late.transcript.roots,
+      d.length = 32 ∧ Event.declare (NativeMerkle.pin d) ∈ hist :=
+    fun d hit => ⟨width d hit,roots (List.mem_map.mpr ⟨d,hit,rfl⟩)⟩
+  rw [List.forall_mem_cons,List.forall_mem_cons] at decl
+  obtain ⟨traceDecl,maskDecl,foldDecl⟩ := decl
+  obtain ⟨folds,extra⟩ := GoldLateReplay.split events
+  obtain ⟨trace,blind⟩ := GoldLateReplay.split extra
+  refine ⟨GoldLateReplay.layer_calls (by omega) ?_ folds layers,
+    GoldLateReplay.batch_calls traceDecl trace ?_,GoldLateReplay.batch_calls maskDecl blind ?_⟩
+  · rw [steps]
+    exact fun _ mem => foldDecl _ (List.of_mem_zip mem).1
+  · rw [size,trace_eq r.late.sel proper high] at table
+    rw [show (traceSchema nonce r.late.sel r.late.transcript.header.size.log2).height =
+      r.late.transcript.header.size.log2 from Nat.min_eq_left high]
+    exact table
+  · rw [size,auxiliary_eq r.late.sel proper high] at blindRoot
+    rw [show (auxSchema nonce r.late.sel r.late.transcript.header.size.log2).height =
+      r.late.transcript.header.size.log2 from Nat.min_eq_left high]
+    exact blindRoot
 
 #print axioms logged_of_replay
 end GoldRotatedLate
@@ -288,7 +307,7 @@ namespace GoldLateReplay
 def Raw (proper : Proper hash) (events : History) :=
   ∀ e ∈ events, ∃ msg, e = Event.digest msg (NativeMerkle.digest proper msg)
 
-private theorem batch_raw {A : Type} (proper : Proper hash) (f : Format A)
+private theorem batch_raw {A : Type} (proper : Proper hash) (f : Schema A)
     (ids : List Nat) (b : BatchBytes.Batch A) : Raw proper (batch proper f ids b) :=
   (MerkleCalls.program f .raw ids b).emitted _
 
@@ -304,7 +323,7 @@ private theorem layers_raw (proper : Proper hash) (s : NativeProjection.Selectio
   | step _ _ _ _ ih => exact (batch_raw _ _ _ _).append ih
 
 theorem collect_raw {A : Type} (proper : Proper hash) (packet : GoldLate.Packet)
-    (r : GoldLate.Result) (proof : Bytes) (read : BatchBytes.Reader A) (fmt : Format A) :
+    (r : GoldLate.Result) (proof : Bytes) (read : BatchBytes.Reader A) (fmt : Schema A) :
     Raw proper (collect proper packet r proof read fmt) := by
   unfold collect
   dsimp only
@@ -320,13 +339,14 @@ theorem GoldLate.digests_raw (proper : Proper hash) (packet : GoldLate.Packet)
     (r : GoldLate.Result) : GoldLateReplay.Raw proper (GoldLate.digests proper packet r) :=
   GoldLateReplay.collect_raw _ _ _ _ _ _
 
-theorem GoldRotatedLate.digests_raw (proper : Proper hash) (packet : GoldLate.Packet)
+theorem GoldRotatedLate.digests_raw (proper : Proper hash) (nonce : Bytes) (packet : GoldLate.Packet)
     (r : GoldRotatedLate.Result) :
-    GoldLateReplay.Raw proper (GoldRotatedLate.digests proper packet r) := by
+    GoldLateReplay.Raw proper (GoldRotatedLate.digests proper nonce packet r) := by
   unfold GoldRotatedLate.digests
   split
   · simp [GoldLateReplay.Raw]
-  · exact GoldLateReplay.collect_raw _ _ _ _ _ _
+  · exact (GoldLateReplay.layers_raw _ _ _ _).append
+      ((GoldLateReplay.batch_raw _ _ _ _).append (GoldLateReplay.batch_raw _ _ _ _))
 
 #print axioms GoldLate.digests_raw
 #print axioms GoldRotatedLate.digests_raw

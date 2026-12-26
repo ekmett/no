@@ -280,15 +280,15 @@ theorem v1 {r : GoldLate.Result}
   obtain ⟨_,_,_,shift,_,point,_⟩ := NativeFri.sources derive
   exact ⟨NativeProjection.first selected,(GoldLate.header pass).2.1,from_group shift point⟩
 
--- Before the rotation check v2 uses the paired commitment B. The
+-- Before the rotation check v3 uses the paired commitment B. The
 -- replacement digest covering all eight openings is not available yet.
 def base (r : GoldRotatedLate.Result) (table : Bytes) : Public :=
   let t := r.late.transcript
   ⟨none,t.header.size,table,t.header.initial⟩
 
-theorem v2 {r : GoldRotatedLate.Result}
-    (pass : GoldRotatedLate.verify hash fuel sourceDigest compiledDigest root active h bytes packet =
-      some r) :
+theorem v3 {r : GoldRotatedLate.Result} {nonce : Bytes} {earlyRows : Nat} {plan : Record.Plan}
+    (pass : GoldRotatedLate.verify hash fuel sourceDigest compiledDigest root nonce
+      active h bytes earlyRows packet plan = some r) :
     let t := r.late.transcript
     First hash root r.late.sel ∧ ∃ table,
       GoldRotatedLate.binding hash sourceDigest compiledDigest root active h bytes packet = some table ∧
@@ -316,5 +316,5 @@ theorem v2 {r : GoldRotatedLate.Result}
 #print axioms outside_law
 #print axioms rotated_law
 #print axioms v1
-#print axioms v2
+#print axioms v3
 end No.GoldFirst

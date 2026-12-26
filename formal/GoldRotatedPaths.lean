@@ -94,27 +94,39 @@ theorem checked {layers : Openings (Residue p)}
   · rw [sum]
     exact paths
 
-variable {hash : NativeFri.Suite} {fuel active bytes : Nat}
+variable {hash : NativeFri.Suite} {fuel active bytes earlyRows : Nat} {nonce : Bytes} {plan : Record.Plan}
     {pin table sourceDigest compiledDigest : Bytes} {packet : GoldLate.Packet}
 
-def Fixed (hash : NativeFri.Suite) (pin : Bytes) (packet : GoldLate.Packet)
+def Prefix (tr : NativeFri.Transcript p) (proof tail : Bytes) :=
+  ∃ b d ds, BatchBytes.readRow p.q (encoding p).cast proof = some (tr.claim,b) ∧
+    BatchBytes.many BatchBytes.block (tr.header.size.log2-1-1) b = some (ds,d) ∧
+    tr.roots = tr.header.initial :: ds ∧
+    BatchBytes.readCell p.q (encoding p).cast d = some (tr.terminal,tail) ∧
+    tr.betas.length = tr.roots.length
+
+-- Authentication covers the salt and payload together. Only then
+-- discard the first component before checking the field equations.
+theorem payload {A : Type} {b : BatchBytes.Batch (SaltedMerkle.Row A)} {ids : List Nat}
+    {f : Nat → SaltedMerkle.Row A} (hit : Matches ids (b.index ids) f) :
+    Matches ids (openedRows b ids) (fun i => (f i).2) :=
+  fun i hi => lookup (hit i hi) (fun _ v => v.2)
+
+def Fixed (hash : NativeFri.Suite) (pin nonce : Bytes) (packet : GoldLate.Packet)
     (t : NativeFri.Transcript p) (r : Column → Residue p)
     (folds : Sampling.Transcript (Residue p))
     (a : Residue p → Air.Row (Residue p)) (M : Batch.Col (Residue p))
     (U : Column → Batch.Col (Residue p)) :=
   let commit := NativeFri.commitments hash p pin t.header
-  ∀ proof opened tail blind,
+  ∃ traceSalt auxSalt : Nat → MerklePrefix.Pin, ∀ proof tail opened,
     readThree p packet.proof = some (r,proof) →
-    BatchBytes.proof p.q (encoding p).cast packet.initial t.betas t.ids proof =
-      some (opened,tail) →
+    Prefix t proof tail → openings t tail = some opened →
     let k := opened.layers.rounds
     let signs := paired k t.ids
-    BatchBytes.exactRead (BatchBytes.readBatch (readAux p) (k+1) signs) tail =
-        some blind →
     BatchBytes.Fixed commit.scalar t.ids t.g t.shift folds opened.layers ∧
-      GoldLate.BoundAt opened.table commit.trace (k+1) signs packet.trace (fun i => a (t.shift*t.g^i)) ∧
-      GoldLate.BoundAt blind (NativeFri.digests hash p t.header.size 4 auxBytes) (k+1) signs
-        packet.mask (fun i => aux M U (t.shift*t.g^i))
+      GoldLate.BoundAt opened.table (traceDigests hash nonce p (k+1)) (k+1) signs packet.trace
+        (fun i => (traceSalt i,a (t.shift*t.g^i))) ∧
+      GoldLate.BoundAt opened.blind (auxDigests hash nonce p (k+1)) (k+1) signs packet.mask
+        (fun i => (auxSalt i,aux M U (t.shift*t.g^i)))
 
 def Checked (t : NativeFri.Transcript p) (h : Nat) (rot : Residue p)
     (r : Column → Residue p) (w : Weights p) (c : Residue p)
@@ -126,36 +138,37 @@ def Checked (t : NativeFri.Transcript p) (h : Nat) (rot : Residue p)
     ws.map Prod.snd = c :: (t.weights ++ coefficients w) ∧ Sampling.bound folds = 2*n-1 ∧
     ∀ i ∈ t.ids, Combined.Checked folds (Batch.sum M ws) (t.shift*t.g^i)
 
-theorem valid_paths {proof}
-    (fixed : Fixed hash pin packet t r folds a M U)
+theorem valid_paths {proof tail}
+    (fixed : Fixed hash pin nonce packet t r folds a M U)
     (cert : t.g^(2*(t.header.size/4)) = -1)
     (range : ∀ i ∈ t.ids, i < 2*(t.header.size/4))
     (read : readThree p packet.proof = some (r,proof))
-    (ok : valid hash fuel pin h packet t r w (t.outside/rot) proof = some ()) :
+    (pre : Prefix t proof tail)
+    (ok : valid hash fuel pin nonce h packet t r w (t.outside/rot) tail = some ()) :
     ∃ c, GoldLate.quotientWeight hash fuel t = some c ∧ Checked t h rot r w c folds a M U := by
   unfold valid at ok
   obtain ⟨c,weight,ok⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨⟨opened,tail⟩,parsed,ok⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨blind,parsedMask,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨opened,parsed,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,auth,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,rows,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,mask,ok⟩ := Option.bind_eq_some_iff.mp ok
   simp [guard] at auth rows mask ok
-  obtain ⟨prior,trace,bound⟩ := fixed proof opened tail blind read parsed parsedMask
+  obtain ⟨_,_,given⟩ := fixed
+  obtain ⟨prior,trace,bound⟩ := given proof tail opened read pre parsed
   refine ⟨c,weight,checked (prior.auth auth) ?_ ?_ cert range ok⟩
   · rw [BatchBytes.depth_eq]
-    exact trace.matches rows
+    exact payload (trace.matches rows)
   · rw [BatchBytes.depth_eq]
-    exact bound.matches mask
+    exact payload (bound.matches mask)
 
 variable {result : Result}
 
 theorem sources
-    (ok : verify hash fuel sourceDigest compiledDigest pin active h bytes packet = some result) :
+    (ok : verify hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan = some result) :
     let n := NativeProjection.size (active+2049)
     active+h = n ∧ 2049 ≤ h ∧ n ≤ 2^15 ∧ ∃ table,
       binding hash sourceDigest compiledDigest pin active h bytes packet = some table ∧
-      derive hash fuel result.late.sel pin table (4*n) h packet =
+      derive hash fuel result.late.sel pin nonce table (4*n) h packet =
         some (result.late.transcript,result.values) := by
   unfold verify at ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -173,19 +186,12 @@ theorem sources
 variable {sel : NativeProjection.Selection}
     {tr : NativeFri.Transcript sel.field} {claims : Column → Residue sel.field}
 
-def Prefix (tr : NativeFri.Transcript p) (proof : Bytes) :=
-  ∃ b d e ds, BatchBytes.readRow p.q (encoding p).cast proof = some (tr.claim,b) ∧
-    BatchBytes.many BatchBytes.block (tr.header.size.log2-1-1) b = some (ds,d) ∧
-    tr.roots = tr.header.initial :: ds ∧
-    BatchBytes.readCell p.q (encoding p).cast d = some (tr.terminal,e) ∧
-    tr.betas.length = tr.roots.length
-
 private theorem of_some {A B : Type} {v : Except A B} {b : B}
     (hit : v.toOption = some b) : v = .ok b := by
   cases v <;> simp_all [Except.toOption]
 
 theorem derived
-    (ok : derive hash fuel sel pin table (4*n) h packet = some (tr,claims)) :
+    (ok : derive hash fuel sel pin nonce table (4*n) h packet = some (tr,claims)) :
     let l := rotation sel (4*n) tr.shift
     tr.header.size = 4*n ∧ tr.header.initial = packet.initial ∧
       tr.g = radix sel.passed ((4*n).log2-1) ∧
@@ -194,10 +200,10 @@ theorem derived
         .ok tr.outside ∧
       tr.shift ≠ 0 ∧ tr.ids.length = 512 ∧
       l ≠ 0 ∧ (tr.outside/l)^(4*n) ≠ tr.shift^(4*n) ∧
-      ∃ proof w, readThree sel.field packet.proof = some (claims,proof) ∧
+      ∃ proof tail w, readThree sel.field packet.proof = some (claims,proof) ∧
         extraWeights hash fuel sel.field (message table tr.outside l tr.claim claims) = some w ∧
         NativeFri.mix hash fuel sel.field pin tr.header tr.shift tr.claim = .ok tr.weights ∧
-        Prefix tr proof ∧ valid hash fuel pin h packet tr claims w (tr.outside/l) proof = some () := by
+        Prefix tr proof tail ∧ valid hash fuel pin nonce h packet tr claims w (tr.outside/l) tail = some () := by
   unfold derive at ok
   obtain ⟨shift,shiftRead,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,nz,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -216,24 +222,24 @@ theorem derived
   cases ok
   simp [guard] at nz extra
   have length := NativeMerkle.many_length (BatchBytes.exact_iff.mp draws)
-  refine ⟨rfl,rfl,rfl,shiftRead,of_some out,nz,?_,extra.1,extra.2.2.2,proof,w,
+  refine ⟨rfl,rfl,rfl,shiftRead,of_some out,nz,?_,extra.1,extra.2.2.2,proof,_,w,
     read,weights,of_some mix,?_,tested⟩
   · simp only [NativeFri.Transcript.ids,picked,List.length_map,length]
-  · exact ⟨_,_,_,_,claim,roots,rfl,terminal,NativeMerkle.fold_length (of_some folds)⟩
+  · exact ⟨_,_,_,claim,roots,rfl,terminal,NativeMerkle.fold_length (of_some folds)⟩
 
 def Result.scale (result : Result) :=
   let t := result.late.transcript
   rotation result.late.sel t.header.size t.shift
 
 theorem header_size
-    (ok : verify hash fuel sourceDigest compiledDigest pin active h bytes packet = some result) :
+    (ok : verify hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan = some result) :
     result.late.transcript.header.size = 4*(active+h) := by
   obtain ⟨size,_,_,_,_,read⟩ := sources ok
   rw [size]
   exact (derived read).1
 
 theorem parameters
-    (ok : verify hash fuel sourceDigest compiledDigest pin active h bytes packet = some result) :
+    (ok : verify hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan = some result) :
     let t := result.late.transcript
     let n := active+h
     t.ids.length = 512 ∧ t.shift ≠ 0 ∧ t.shift^(4*n) ≠ 1 ∧
@@ -273,7 +279,7 @@ theorem parameters
       (Nat.le_log2 (by omega)).mpr (by omega)
     split <;> congr 1 <;> omega
 
-theorem domain (ok : verify hash fuel sourceDigest compiledDigest pin active h bytes packet = some result) :
+theorem domain (ok : verify hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan = some result) :
     let t := result.late.transcript
     let n := t.header.size/4
     8 ≤ t.header.size ∧ t.header.size ≤ 2^17 ∧ 2^t.header.size.log2 = t.header.size ∧
@@ -313,16 +319,95 @@ theorem verify_paths
     {row : Residue result.late.sel.field → Air.Row (Residue result.late.sel.field)}
     {mask : Batch.Col (Residue result.late.sel.field)}
     {table : Column → Batch.Col (Residue result.late.sel.field)}
-    (ok : verify hash fuel sourceDigest compiledDigest pin active h bytes packet = some result)
-    (fixed : Fixed hash pin packet result.late.transcript result.values f row mask table) :
+    (ok : verify hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan = some result)
+    (fixed : Fixed hash pin nonce packet result.late.transcript result.values f row mask table) :
     Verdict hash fuel sourceDigest compiledDigest pin active h bytes packet result f row mask table := by
   obtain ⟨_,_,_,_,bind,hit⟩ := sources ok
-  obtain ⟨sz,_,_,_,_,_,_,_,_,_,w,read,extra,mix,_,checks⟩ := derived hit
+  obtain ⟨sz,_,_,_,_,_,_,_,_,_,_,w,read,extra,mix,pre,checks⟩ := derived hit
   obtain ⟨_,_,_,_,cert,range⟩ := domain ok
-  obtain ⟨c,weight,paths⟩ := valid_paths fixed cert range read checks
+  obtain ⟨c,weight,paths⟩ := valid_paths fixed cert range read pre checks
   dsimp only [Verdict,Result.scale]
   rw [sz]
   exact ⟨NativeProjection.first (pinned ok).1,_,w,c,bind,extra,mix,weight,paths⟩
+
+
+-- Re-encoding the native prefix excludes exactly the authentication
+-- batches. Canonical field encoding makes this equality byte-for-byte.
+private theorem read_cell {q : Modulus} {x : Residue q} {b tail : Bytes}
+    (fit : q.q ≤ 256^32) (hit : BatchBytes.readCell q.q (encoding q).cast b = some (x,tail)) :
+    b = little 32 (val q x) ++ tail := by
+  obtain ⟨k,lt,rfl,eq⟩ := (BatchBytes.cell_iff fit).mp hit
+  rw [val_cast,Nat.mod_eq_of_lt lt,eq]
+
+private theorem read_three {b tail : Bytes}
+    (fit : p.q ≤ 256^32) (ok : readThree p b = some (r,tail)) :
+    b = threeBytes r ++ tail := by
+  obtain ⟨⟨_,_⟩,x,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨_,_⟩,y,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨_,_⟩,z,ok⟩ := Option.bind_eq_some_iff.mp ok
+  cases ok
+  rw [read_cell fit x,read_cell fit y,read_cell fit z]
+  simp only [threeBytes,List.flatMap_cons,List.flatMap_nil,List.append_nil,List.append_assoc]
+  rfl
+
+private theorem read_row {b tail : Bytes} {row : Air.Row (Residue p)}
+    (fit : p.q ≤ 256^32)
+    (ok : BatchBytes.readRow p.q (encoding p).cast b = some (row,tail)) :
+    b = rowBytes row ++ tail := by
+  obtain ⟨⟨_,_⟩,x,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨_,_⟩,y,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨_,_⟩,z,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨_,_⟩,add,ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨_,_⟩,mul,ok⟩ := Option.bind_eq_some_iff.mp ok
+  cases ok
+  rw [read_cell fit x,read_cell fit y,read_cell fit z,read_cell fit add,read_cell fit mul]
+  simp only [rowBytes,BatchBytes.rowBytes,List.flatMap_cons,List.flatMap_nil,List.append_nil,
+    List.append_assoc]
+  rfl
+
+private theorem blocks {b tail : Bytes} {ds : List Bytes}
+    (ok : BatchBytes.many BatchBytes.block n b = some (ds,tail)) :
+    b = ds.flatten ++ tail ∧ ds.flatten.length = 32*n := by
+  induction n generalizing b ds tail with
+  | zero => cases ok; simp
+  | succ n ih =>
+    obtain ⟨⟨_,_⟩,one,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨⟨_,_⟩,rest,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨len,head⟩ := BatchBytes.block_iff.mp one
+    obtain ⟨eq,count⟩ := ih rest
+    cases ok
+    simp [List.flatten_cons,head,eq,len,count,Nat.mul_succ,Nat.add_comm]
+
+theorem native_prefix
+    (ok : verify hash fuel sourceDigest compiledDigest pin nonce active h bytes earlyRows packet plan =
+      some result) :
+    let t := result.late.transcript
+    let pre := nativePrefix t result.values
+    pre.length = (t.header.size.log2+7)*32 ∧
+      ∃ tail opened, packet.proof = pre ++ tail ∧ openings t tail = some opened := by
+  obtain ⟨_,_,_,_,_,hit⟩ := sources ok
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,tail,_,read,_,_,pre,tested⟩ := derived hit
+  obtain ⟨_,_,_,claim,roots,head,terminal,_⟩ := pre
+  obtain ⟨_,_,tested⟩ := Option.bind_eq_some_iff.mp tested
+  obtain ⟨opened,parsed,_⟩ := Option.bind_eq_some_iff.mp tested
+  have fit := Nat.le_of_lt (NativeMerkle.codec result.late.sel.passed).fits
+  obtain ⟨parts,count⟩ := blocks roots
+  have lo := (domain ok).1
+  have low : 3 ≤ result.late.transcript.header.size.log2 := (Nat.le_log2 (by omega)).mpr lo
+  intro t bytes
+  refine ⟨?_,tail,opened,?_,parsed⟩
+  · dsimp only [bytes,nativePrefix,t]
+    rw [head]
+    simp only [List.tail_cons,List.length_append,count,threeBytes,rowBytes,BatchBytes.rowBytes,
+      List.flatMap_cons,List.flatMap_nil,List.length_nil]
+    change 32 + (32 + (32 + 0)) + (32 + (32 + (32 + (32 + (32 + 0))))) +
+      32 * (result.late.transcript.header.size.log2-1-1) + 32 = _
+    omega
+  · rw [read_three fit read,read_row fit claim,parts,read_cell fit terminal]
+    dsimp only [bytes,nativePrefix,t]
+    rw [head]
+    simp only [List.tail_cons,List.append_assoc]
+    rfl
 
 #print axioms checked
 #print axioms sources
@@ -330,4 +415,5 @@ theorem verify_paths
 #print axioms parameters
 #print axioms domain
 #print axioms verify_paths
+#print axioms native_prefix
 end No.GoldRotatedLate

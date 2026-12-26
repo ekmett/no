@@ -46,8 +46,8 @@ def compiled (hash : NativeFri.Suite) (P : Record.Plan) :=
 
 def Routed (hash : NativeFri.Suite) (fuel : Nat) (m : Mode) (P : Record.Plan)
     (source : String) (v : View) :=
-  GoldProtocol.route hash fuel m P (raw hash source) (compiled hash P) v.run.pin v.frame.late =
-    some v.run.reply
+  GoldProtocol.route hash fuel m P (raw hash source) (compiled hash P) v.run.pin v.frame.nonce
+    v.frame.late = some v.run.reply
 
 theorem routed (parsed : TextRecord.decodePlan source = some P)
     (read : GoldLink.Decoded hash fuel m source proof v) :
@@ -66,9 +66,9 @@ def rotated (v : View) : GoldRotatedLate.Result :=
   ⟨v.run.late,v.run.values.getD (fun _ => 0)⟩
 
 theorem padded (call : Routed hash fuel .padded P source v) :
-    GoldRotatedLate.verify hash fuel (raw hash source) (compiled hash P) v.run.pin
+    GoldRotatedLate.verify hash fuel (raw hash source) (compiled hash P) v.run.pin v.frame.nonce
       (GoldRequest.active P) (GoldRequest.spares P) (GoldRequest.scalarBytes P)
-      v.frame.late = some (rotated v) := by
+      (2^GoldProtocol.depth P .padded) v.frame.late P = some (rotated v) := by
   obtain ⟨values,hit,eq⟩ := GoldProtocol.padded call
   rw [rotated,show v.run.values = _ from eq]
   exact hit
@@ -114,11 +114,11 @@ noncomputable def late (proper : NativeMerkle.Proper hash) (fuel : Nat) (source 
       GoldLateAgenda.plain _ hash fuel hist v.run.pin v.frame.late v.run.late⟩
   | .padded, call =>
     let geo := GoldRotation.geometry (padded call)
-    let L := GoldRotation.table P first hist v.frame.late (rotated v) geo
+    let L := GoldRotation.table P first hist v.frame.nonce v.frame.late (rotated v) geo
     let t := v.run.late.transcript
-    ⟨GoldRotatedLate.events proper v.frame.late (rotated v),
+    ⟨GoldRotatedLate.events proper v.frame.nonce v.frame.late (rotated v),
       GoldFirst.point _ L v.run.pin (rotatedHead hash P source v) t.shift t.outside ::
-      GoldLateAgenda.padded _ hash fuel hist P (raw hash source) (compiled hash P)
+      GoldLateAgenda.padded _ hash fuel hist v.frame.nonce P (raw hash source) (compiled hash P)
         v.run.pin v.frame.late (rotated v)⟩
 
 theorem late_issued (proper : NativeMerkle.Proper hash) (first : GoldSample.First GoldCubic.E)

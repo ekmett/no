@@ -6,6 +6,7 @@ use crate::field::{fri::Statement, padding::Blend, Public, Table, Trace};
 use blake3::{Hash, Hasher};
 use std::collections::BTreeMap;
 
+use crate::field::merkle::{recover_with, Salts, Tag, Tree};
 mod rotated;
 #[cfg(feature = "comparison")]
 use crate::field::gold::layout::Mode;
@@ -26,8 +27,7 @@ pub(in crate::field) struct Packet {
 
 #[cfg(feature = "comparison")]
 impl Packet {
-    // Freeze all late messages, including both Merkle batches, before
-    // sampling any early agreement weights.
+    // Version 1 plain retains the original complete-packet context.
     pub(in crate::field) fn context(&self, pin: [u8; 32]) -> [u8; 32] {
         *Hasher::new()
             .update(b"No/gold/late-packet/v1")
@@ -80,18 +80,23 @@ fn batch<const W: usize>(
     f: &Field,
     size: usize,
     root: Hash,
+    tag: Tag,
     cells: &BTreeMap<usize, [Element; 1]>,
     input: &mut &[u8],
 ) -> Result<BTreeMap<usize, [Element; W]>, String> {
     let mut rows = BTreeMap::new();
+    let mut salts = Salts::disclosed(tag);
     for &i in cells.keys() {
+        salts.read(input)?;
         let mut row = [ZERO; W];
         for x in &mut row {
             *x = f.read_cell(input)?;
         }
         rows.insert(i, row);
     }
-    f.authenticate(size, root, &rows, input)?;
+    if recover_with(f, size, &rows, input, &salts)? != root {
+        return Err("Merkle authentication failed".into());
+    }
     Ok(rows)
 }
 
@@ -107,7 +112,7 @@ impl Shape {
             Profile::Agreement(profile, mode) => {
                 h.update(match mode {
                     Mode::Plain => b"No/gold/masked-pair/v1",
-                    Mode::Padded => b"No/gold/masked-pair/v2",
+                    Mode::Padded => b"No/gold/masked-pair/v3",
                 });
                 h.update(profile.as_bytes());
             }
@@ -146,11 +151,16 @@ impl Shape {
         }
     }
 
-    pub(super) fn produce(&self, f: &Field, trace: Table) -> Result<(Packet, Opening), String> {
+    pub(super) fn produce(
+        &self,
+        f: &Field,
+        trace: Table,
+        salts: [Salts; 2],
+    ) -> Result<(Packet, Opening, Hasher), String> {
         if self.rotated() {
-            self.produce_with::<4>(f, trace)
+            self.produce_with::<4>(f, trace, salts)
         } else {
-            self.produce_with::<1>(f, trace)
+            self.produce_with::<1>(f, trace, salts)
         }
     }
 
@@ -159,7 +169,8 @@ impl Shape {
         &self,
         f: &Field,
         mut trace: Table,
-    ) -> Result<(Packet, Opening), String> {
+        [trace_salts, aux_salts]: [Salts; 2],
+    ) -> Result<(Packet, Opening, Hasher), String> {
         let size = self.size();
         let n = size / 4;
         if trace.iter().any(|col| col.len() != n) {
@@ -193,11 +204,11 @@ impl Shape {
         let check = horner(f, &mask, shift);
         f.extend_coefficients(&mut mask, shift);
         aux[0] = mask.into_iter().step_by(2).collect();
-        let masks = f.tree(aux);
+        let masks = Tree::build_with(f, aux, aux_salts);
         debug_assert_eq!(masks.row(0)[0], check);
         let mut direct = trace.clone();
         f.extend(&mut trace, shift)?;
-        let tree = f.tree(trace);
+        let tree = Tree::build_with(f, trace, trace_salts);
         let (trace, mask) = (tree.root(), masks.root());
         let table = self.binding(trace, mask);
         let point = f.outside_point(self.integer, table, size, shift)?;
@@ -261,7 +272,7 @@ impl Shape {
         }
         let initial = f.tree([values]);
         let statement = self.statement(shift, &opening, initial.root());
-        let (native, indices) = f.prove_fri(statement, initial)?;
+        let (native, indices, draw) = f.prove_fri(statement, initial)?;
         proof.extend(native);
         if let Some(rotation) = rotation {
             rotation.reduce(f, self, &mut opening);
@@ -276,18 +287,29 @@ impl Shape {
                 proof,
             },
             opening,
+            draw,
         ))
     }
 
-    pub(super) fn check(&self, f: &Field, packet: &Packet) -> Result<Opening, String> {
+    pub(super) fn check(
+        &self,
+        f: &Field,
+        packet: &Packet,
+        tags: [Tag; 2],
+    ) -> Result<(Opening, Hasher), String> {
         if self.rotated() {
-            self.check_with::<4>(f, packet)
+            self.check_with::<4>(f, packet, tags)
         } else {
-            self.check_with::<1>(f, packet)
+            self.check_with::<1>(f, packet, tags)
         }
     }
 
-    fn check_with<const W: usize>(&self, f: &Field, packet: &Packet) -> Result<Opening, String> {
+    fn check_with<const W: usize>(
+        &self,
+        f: &Field,
+        packet: &Packet,
+        tags: [Tag; 2],
+    ) -> Result<(Opening, Hasher), String> {
         let size = self.size();
         let n = size / 4;
         let shift = f.coset_shift(size);
@@ -317,9 +339,9 @@ impl Shape {
         };
         let statement = self.statement(shift, &opening, packet.initial);
         let domain = f.query_domain(size);
-        let cells = f.verify_layers(statement, &domain, &mut input)?;
-        let rows = batch::<5>(f, size, packet.trace, &cells, &mut input)?;
-        let blind = batch::<W>(f, size, packet.mask, &cells, &mut input)?;
+        let (cells, draw) = f.verify_layers(statement, &domain, &mut input)?;
+        let rows = batch::<5>(f, size, packet.trace, tags[0], &cells, &mut input)?;
+        let blind = batch::<W>(f, size, packet.mask, tags[1], &cells, &mut input)?;
         if !input.is_empty() {
             return Err("trailing masked proof bytes".into());
         }
@@ -363,7 +385,7 @@ impl Shape {
         if let Some(rotation) = rotation {
             rotation.reduce(f, self, &mut opening);
         }
-        Ok(opening)
+        Ok((opening, draw))
     }
 }
 
@@ -394,7 +416,7 @@ fn unrelated_low_degree_layer() -> Result<(), String> {
     // polynomial is unrelated to the weighted arithmetic columns.
     let layer = f.tree([vec![ZERO; size]]);
     let initial = layer.root();
-    let (mut proof, indices) = f.prove_fri(shape.statement(shift, &opening, initial), layer)?;
+    let (mut proof, indices, _) = f.prove_fri(shape.statement(shift, &opening, initial), layer)?;
     rows.open(indices.clone(), &mut proof);
     blind.open(indices, &mut proof);
     let packet = Packet {
@@ -404,7 +426,7 @@ fn unrelated_low_degree_layer() -> Result<(), String> {
         proof,
     };
     assert_eq!(
-        shape.check(f, &packet).unwrap_err(),
+        shape.check(f, &packet, Default::default()).unwrap_err(),
         "masked composition mismatch"
     );
     Ok(())

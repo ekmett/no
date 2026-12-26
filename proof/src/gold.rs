@@ -13,7 +13,7 @@ no-gold verify MODE PLAN PROOF
 Experimental sampled proof of existence of a satisfying NO-NAT-1 assignment.
 PLAN is the exact public plan. VALUES is one full $values record.
 Choose MODE independently for verification, plain or padded.
-Plain uses v1 with no masking. Padded uses v2 with three reserve keys.
+Plain uses v1 with no masking. Padded uses v3 with salted rows and three reserve keys.
 Both modes may disclose witness data. No zero-knowledge guarantee.
 Requires comparison lowering, a zero retained divisor cap and at most 2^18
 early rows. Assumes binding hashes and the challenge, agreement and FRI

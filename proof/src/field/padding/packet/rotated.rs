@@ -116,7 +116,7 @@ impl Rotation {
             return Err("outside point in auxiliary coset".into());
         }
         let mut h = Hasher::new();
-        h.update(b"No/gold/rotated-columns/v2");
+        h.update(b"No/gold/rotated-columns/v3");
         h.update(opening.table.as_bytes());
         for value in [u, lambda].into_iter().chain(opening.claim).chain(r) {
             h.update(&f.bytes(value));

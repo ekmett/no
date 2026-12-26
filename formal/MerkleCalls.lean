@@ -38,12 +38,12 @@ private def read (msg : Bytes) : Program Bytes := .ask msg fun d => .done d.val
 abbrev Shape (A : Type) := Merkle.Opening (Nat × A) Bytes
 def symbolic (A : Type) : Digests A (Shape A) := ⟨.cell,.branch⟩
 
-def evaluate (f : Format A) : Shape A → Program Bytes
+def evaluate (f : Schema A) : Shape A → Program Bytes
   | .closed d => .done d
   | .cell (i,x) => read (f.leaf i x)
   | .branch left right =>
     (evaluate f left).bind fun x => (evaluate f right).bind fun y =>
-      if x.length = 32 ∧ y.length = 32 then read (parent x y) else .done []
+      if x.length = 32 ∧ y.length = 32 then read (node f.nodeTag x y) else .done []
 
 def wrap (kind : Kind) (raw : Bytes) : Program Bytes :=
   match kind with
@@ -54,7 +54,7 @@ def wrap (kind : Kind) (raw : Bytes) : Program Bytes :=
 -- Supplied path digests are opaque. A failed structural check has
 -- no opening to evaluate. If recovery leaves a suffix, the receiver
 -- discards the root without issuing the residual wrapper request.
-def program (f : Format A) (kind : Kind) (ids : List Nat) (p : BatchBytes.Batch A) :
+def program (f : Schema A) (kind : Kind) (ids : List Nat) (p : BatchBytes.Batch A) :
     Program (Option Bytes) :=
   match recover (symbolic A) f.height ids p.rows (p.path.map .closed) with
   | none => .done none
@@ -65,18 +65,18 @@ def program (f : Format A) (kind : Kind) (ids : List Nat) (p : BatchBytes.Batch 
 
 -- The output records are chronological. The joint journal stores
 -- newest first. Only a matching digest reply can answer a request.
-def collect (f : Format A) (hash : Bytes → Pin) (kind : Kind)
+def collect (f : Schema A) (hash : Bytes → Pin) (kind : Kind)
     (ids : List Nat) (p : BatchBytes.Batch A) : History × Option Bytes :=
   (program f kind ids p).run hash
 
-theorem eval_eq (f : Format A) (hash : Bytes → Pin) (shape : Shape A) :
+theorem eval_eq (f : Schema A) (hash : Bytes → Pin) (shape : Shape A) :
     ((evaluate f shape).run hash).2 = Merkle.digest (f.hashes hash) shape := by
   induction shape with
   | closed => rfl
   | cell x => cases x; rfl
   | branch left right l r =>
     simp only [evaluate,Program.sequence,l,r,Merkle.digest]
-    simp only [Format.hashes]
+    simp only [Schema.hashes]
     split <;> rfl
 
 theorem wrap_eq (kind : Kind) (hash : Bytes → Pin) (raw : Bytes) :
@@ -85,7 +85,7 @@ theorem wrap_eq (kind : Kind) (hash : Bytes → Pin) (raw : Bytes) :
   | raw => rfl
   | residual => simp only [wrap,Kind.wrap]; split <;> rfl
 
-private theorem route_eq (f : Format A) (hash : Bytes → Pin)
+private theorem route_eq (f : Schema A) (hash : Bytes → Pin)
     (ids : List Nat) (p : BatchBytes.Batch A) :
     recover (f.hashes hash) f.height ids p.rows p.path =
       (recover (symbolic A) f.height ids p.rows (p.path.map .closed)).map
@@ -94,7 +94,7 @@ private theorem route_eq (f : Format A) (hash : Bytes → Pin)
     (fun _ _ => rfl) (fun _ => rfl) f.height ids p.rows (p.path.map .closed)
   simpa [List.map_map,Function.comp_def,Merkle.digest] using eq
 
-theorem erase (f : Format A) (hash : Bytes → Pin) (kind : Kind)
+theorem erase (f : Schema A) (hash : Bytes → Pin) (kind : Kind)
     (ids : List Nat) (p : BatchBytes.Batch A) :
     (collect f hash kind ids p).2 =
       (p.root (f.hashes hash) f.height ids).map (kind.wrap hash) := by
@@ -107,21 +107,21 @@ theorem erase (f : Format A) (hash : Bytes → Pin) (kind : Kind)
     | nil => simp only [Program.sequence,eval_eq,wrap_eq,List.isEmpty_nil,if_true]; rfl
     | cons _ _ => rw [Program.sequence]; rfl
 
-variable {f : Format A} {hist : History} {hash : Bytes → Pin}
+variable {f : Schema A} {hist : History} {hash : Bytes → Pin}
   {ids : List Nat} {p : BatchBytes.Batch A} {kind : Kind} {b : Bytes}
 
-private def Covered (f : Format A) (hash : Bytes → Pin) (hist : History) (shape : Shape A) :=
+private def Covered (f : Schema A) (hash : Bytes → Pin) (hist : History) (shape : Shape A) :=
   (Merkle.digest (f.hashes hash) shape).length = 32 ∧ ((evaluate f shape).run hash).1 ⊆ hist
 
 private theorem children {x y : Shape A} (ok : Covered f hash hist (.branch x y)) :
     let a := Merkle.digest (f.hashes hash) x
     let b := Merkle.digest (f.hashes hash) y
-    (a.length = 32 ∧ b.length = 32 ∧ Event.digest (parent a b) (hash (parent a b)) ∈ hist) ∧
+    (a.length = 32 ∧ b.length = 32 ∧ Event.digest (node f.nodeTag a b) (hash (node f.nodeTag a b)) ∈ hist) ∧
     Covered f hash hist x ∧ Covered f hash hist y := by
   intro a b
   obtain ⟨len,reads⟩ := ok
   have width : a.length = 32 ∧ b.length = 32 := by
-    change (if a.length = 32 ∧ b.length = 32 then (hash (parent a b)).val else []).length = 32 at len
+    change (if a.length = 32 ∧ b.length = 32 then (hash (node f.nodeTag a b)).val else []).length = 32 at len
     split at len
     · assumption
     · contradiction
@@ -138,7 +138,7 @@ private theorem batch {shape : Shape A}
     Recorded f hist hash ids p.rows p.path := by
   have recorded := logged_map (g:=f.hashes hash) (f:=Merkle.digest (f.hashes hash))
     (N:=fun a b => a.length = 32 ∧ b.length = 32 ∧
-      Event.digest (parent a b) (hash (parent a b)) ∈ hist)
+      Event.digest (node f.nodeTag a b) (hash (node f.nodeTag a b)) ∈ hist)
     (L:=fun i x => Event.digest (f.leaf i x) (hash (f.leaf i x)) ∈ hist)
     (P:=Covered f hash hist) (h:=symbolic A) (fun _ _ => rfl)
     (fun _ _ h => (children h).1) (fun _ _ h => (children h).2)
@@ -194,6 +194,49 @@ theorem calls {suite : NativeFri.Suite} (valid : NativeMerkle.Proper suite)
       (kind.wrap (NativeMerkle.digest valid)) = some b) :
     NativeMerkle.Calls valid hist f kind b ids p :=
   ⟨width,declared,recorded width included checked⟩
+
+section
+open CheckedPaths
+variable {G : Type} [Lean.Grind.Field G] {suite : NativeFri.Suite}
+
+-- The verifier supplies a set of addresses. readBatch sorts, removes
+-- duplicates and consumes only the corresponding rows and sibling path.
+-- The first component records the actual receiver hash calls.
+def receive (reader : BatchBytes.Reader A) (f : Schema A) (hash : Bytes → Pin) (root : Pin)
+    (ids : List Nat) (input : Bytes) : History × Option (Rows A × Bytes) :=
+  match BatchBytes.readBatch reader f.height ids input with
+  | none => ([],none)
+  | some (batch,rest) =>
+    let result := MerkleCalls.collect f hash .raw ids batch
+    (result.1, if result.2 = some root.val then some (batch.index ids,rest) else none)
+
+theorem authenticated {reader : BatchBytes.Reader A} {f : Schema A} {root : Pin}
+    {ids : List Nat} {input tail : Bytes} {rows : Rows A} {g s : G}
+    {pre later : History} (valid : NativeMerkle.Proper suite)
+    (safe : Safe (later ++ pre)) (decl : Event.declare root ∈ pre)
+    (sep : (Coset.points (2^f.height) g s).Nodup) (range : InRange f.height ids)
+    (calls : (receive reader f (NativeMerkle.digest valid) root ids input).1 ⊆ later ++ pre)
+    (ok : (receive reader f (NativeMerkle.digest valid) root ids input).2 = some (rows,tail)) :
+    Matches ids rows (fun i => NativeMerkle.points pre f .raw root.val g s (s*g^i)) := by
+  unfold receive at ok calls
+  split at ok <;> try contradiction
+  rename_i batch rest read
+  rw [read] at calls
+  dsimp only at ok calls
+  split at ok <;> try contradiction
+  rename_i passed
+  obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj ok)
+  have pin : NativeMerkle.pin root.val = root := by
+    simp [NativeMerkle.pin,root.property]
+  have declared : Event.declare (NativeMerkle.pin root.val) ∈ pre := by rwa [pin]
+  rw [MerkleCalls.erase] at passed
+  have logged := MerkleCalls.calls valid root.property (List.mem_append_right later declared)
+    calls passed
+  have hit := NativeMerkle.calls_match (g:=g) (s:=s) safe sep range logged passed
+  rw [NativeMerkle.stable declared later] at hit
+  exact hit
+
+end
 
 theorem collected (width : b.length = 32) (ok : (collect f hash kind ids p).2 = some b) :
     let log := (collect f hash kind ids p).1
@@ -322,7 +365,7 @@ private def sample : Format (Fin 17) where
   let kind := Kind.residual d ⟨1,by decide⟩
   let sibling := List.replicate 32 (1 : UInt8)
   let input : BatchBytes.Batch (Fin 17) := ⟨[7],[sibling]⟩
-  let run := collect sample hash kind [1,1] input
+  let run := collect sample.schema hash kind [1,1] input
   let messages := fun log : History => log.filterMap fun e => match e with
     | .digest m _ => some m
     | .declare _ => none
@@ -330,12 +373,12 @@ private def sample : Format (Fin 17) where
   messages run.1 == [sample.leaf 1 7,parent sibling d.val,residual d ⟨1,by decide⟩ d] &&
     run.2 == some d.val && request.replay run.1.reverse == some run.2 &&
     (request.replay run.1.tail).isNone && (request.replay run.1.dropLast).isNone &&
-    messages (collect sample hash .raw [1,0,1] ⟨[3,7],[]⟩).1 ==
+    messages (collect sample.schema hash .raw [1,0,1] ⟨[3,7],[]⟩).1 ==
       [sample.leaf 0 3,sample.leaf 1 7,parent d.val d.val] &&
-    (collect sample hash kind [2] input).1.isEmpty &&
-    (collect sample hash kind [1] ⟨[7],[]⟩).2.isNone &&
-    (collect sample hash kind [1] ⟨[7],[sibling,sibling]⟩).2.isNone &&
-    messages (collect sample hash kind [1] ⟨[7],[[]]⟩).1 == [sample.leaf 1 7]
+    (collect sample.schema hash kind [2] input).1.isEmpty &&
+    (collect sample.schema hash kind [1] ⟨[7],[]⟩).2.isNone &&
+    (collect sample.schema hash kind [1] ⟨[7],[sibling,sibling]⟩).2.isNone &&
+    messages (collect sample.schema hash kind [1] ⟨[7],[[]]⟩).1 == [sample.leaf 1 7]
 
 #print axioms erase
 #print axioms collected
@@ -348,7 +391,7 @@ private def sample : Format (Fin 17) where
 
 -- A symbolic branch issues at most one request after both children.
 -- Invalid digest widths suppress this last request.
-private theorem branch_count (f : Format A) (hash : Bytes → Pin) (x y : Shape A) :
+private theorem branch_count (f : Schema A) (hash : Bytes → Pin) (x y : Shape A) :
     ((evaluate f (.branch x y)).run hash).1.length ≤
       ((evaluate f x).run hash).1.length + ((evaluate f y).run hash).1.length + 1 := by
   simp only [evaluate,Program.sequence,List.length_append]
@@ -356,7 +399,7 @@ private theorem branch_count (f : Format A) (hash : Bytes → Pin) (x y : Shape 
 
 -- Even for rejected inputs, structural failure costs no requests,
 -- recovered openings fit a full binary tree, and wrapping costs at most one.
-theorem count (f : Format A) (hash : Bytes → Pin) (kind : Kind)
+theorem count (f : Schema A) (hash : Bytes → Pin) (kind : Kind)
     (ids : List Nat) (p : BatchBytes.Batch A) :
     (collect f hash kind ids p).1.length ≤ 2^(f.height+1) := by
   unfold collect program

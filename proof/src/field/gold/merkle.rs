@@ -1,6 +1,6 @@
 //! Canonical base and cubic row encodings for the shared Merkle tree.
 use super::G;
-use crate::field::merkle::{recover, Codec, RowTree};
+use crate::field::merkle::{recover_with, Codec, RowTree, Salts, Tag};
 use blake3::Hash;
 use std::collections::{BTreeMap, BTreeSet};
 use winterfell::math::FieldElement;
@@ -27,11 +27,14 @@ pub(in crate::field) type Tree<T, const W: usize> = RowTree<Gold, T, W>;
 
 impl<T: FieldElement<BaseField = G>, const W: usize> Tree<T, W> {
     pub(in crate::field) fn new(columns: [Vec<T>; W]) -> Result<Self, String> {
+        Self::with_salts(columns, Salts::default())
+    }
+    pub(super) fn with_salts(columns: [Vec<T>; W], salts: Salts) -> Result<Self, String> {
         let size = columns.first().ok_or("empty Goldilocks table")?.len();
         if !size.is_power_of_two() || columns.iter().any(|c| c.len() != size) {
             return Err("invalid Goldilocks table dimensions".into());
         }
-        Ok(Self::build(Gold, columns))
+        Ok(Self::build_with(Gold, columns, salts))
     }
 }
 
@@ -50,18 +53,30 @@ pub(in crate::field) fn read_rows<T: FieldElement<BaseField = G>, const W: usize
     indices: BTreeSet<usize>,
     input: &mut &[u8],
 ) -> Result<BTreeMap<usize, [T; W]>, String> {
+    read_with(size, root, indices, input, Tag::default())
+}
+
+pub(super) fn read_with<T: FieldElement<BaseField = G>, const W: usize>(
+    size: usize,
+    root: Hash,
+    indices: BTreeSet<usize>,
+    input: &mut &[u8],
+    tag: Tag,
+) -> Result<BTreeMap<usize, [T; W]>, String> {
     if W == 0 {
         return Err("empty Goldilocks table".into());
     }
+    let mut salts = Salts::disclosed(tag);
     let mut rows = BTreeMap::new();
     for i in indices {
+        salts.read(input)?;
         let mut row = [T::ZERO; W];
         for x in &mut row {
             *x = read(input)?;
         }
         rows.insert(i, row);
     }
-    if recover(Gold, size, &rows, input)? != root {
+    if recover_with(Gold, size, &rows, input, &salts)? != root {
         return Err("Goldilocks Merkle authentication failed".into());
     }
     Ok(rows)

@@ -51,9 +51,34 @@ theorem Format.unique_leaf {f : Format A} {i : Nat} {x y : A}
   apply cells_injective ((f.arity x).trans (f.arity y).symm) (fits _) (fits _)
   simpa only [Format.leaf,List.append_cancel_left_eq] using eq
 
-def Format.hashes (f : Format A) (hash : Bytes → Pin) : Digests A Bytes :=
+-- Authentication requires an injective leaf encoding at each index.
+-- The node preimage must end in its two child digests, independently
+-- of any tree-specific domain tag.
+structure Schema (A : Type) where
+  height : Nat
+  leaf : Nat → A → Bytes
+  unique_leaf : ∀ {i x y}, leaf i x = leaf i y → x = y
+  nodeTag : Bytes
+  zero : A
+
+def Format.schema (f : Format A) : Schema A where
+  height := f.height
+  leaf := f.leaf
+  unique_leaf := Format.unique_leaf
+  nodeTag := "No/merkle/node/v1".toUTF8.data.toList
+  zero := f.zero
+
+theorem Format.schema_height (f : Format A) : f.schema.height = f.height := rfl
+
+instance : Coe (Format A) (Schema A) := ⟨Format.schema⟩
+
+def node (tag x y : Bytes) := tag ++ (x ++ y)
+
+def Schema.hashes (f : Schema A) (hash : Bytes → Pin) : Digests A Bytes :=
   ⟨fun p => (hash (f.leaf p.1 p.2)).val, fun x y =>
-    if x.length = 32 ∧ y.length = 32 then (hash (parent x y)).val else []⟩
+    if x.length = 32 ∧ y.length = 32 then (hash (node f.nodeTag x y)).val else []⟩
+
+abbrev Format.hashes (f : Format A) := f.schema.hashes
 
 -- The cell codec is shared with the byte reader. Keep conversion
 -- between field elements and canonical unsigned residues explicit.
@@ -132,11 +157,10 @@ private noncomputable def targets : Event → List Pin
   | .declare p => [p]
   | .digest m d => [d, lastBlock m, lastBlock (m.take (m.length - 32))]
 
-private theorem children (l r d : Pin) :
-    l ∈ targets (.digest (parent l.val r.val) d) ∧
-    r ∈ targets (.digest (parent l.val r.val) d) := by
-  let tag := "No/merkle/node/v1".toUTF8.data.toList
-  have eq : parent l.val r.val = (tag ++ l.val) ++ r.val := (List.append_assoc ..).symm
+private theorem children (tag : Bytes) (l r d : Pin) :
+    l ∈ targets (.digest (node tag l.val r.val) d) ∧
+    r ∈ targets (.digest (node tag l.val r.val) d) := by
+  have eq : node tag l.val r.val = (tag ++ l.val) ++ r.val := (List.append_assoc ..).symm
   rw [eq]
   have cut : ((tag ++ l.val) ++ r.val).length - 32 = (tag ++ l.val).length := by
     simp [r.property]; omega
@@ -303,27 +327,27 @@ def Committed (h : History) (kind : Kind) (root raw : Pin) :=
 
 -- The only nodes reachable in this relation are those joined to the
 -- fixed root by actual queried messages. No demands on unopened siblings.
-private def Reach (pre : History) (kind : Kind) (root : Pin) :
+private def Reach (tag : Bytes) (pre : History) (kind : Kind) (root : Pin) :
     Nat → Nat → Bytes → Prop
   | 0, _, b => ∃ raw, Committed pre kind root raw ∧ b = raw.val
-  | n+1, i, b => ∃ l r p : Pin, Reach pre kind root n (i/2) p.val ∧
-      Event.digest (parent l.val r.val) p ∈ pre ∧
+  | n+1, i, b => ∃ l r p : Pin, Reach tag pre kind root n (i/2) p.val ∧
+      Event.digest (node tag l.val r.val) p ∈ pre ∧
       b = if i % 2 = 0 then l.val else r.val
 
-private def Opened (f : Format A) (pre : History) (kind : Kind) (root : Pin)
+private def Opened (f : Schema A) (pre : History) (kind : Kind) (root : Pin)
     (i : Nat) (x : A) :=
-  ∃ d : Pin, Reach pre kind root f.height i d.val ∧ Event.digest (f.leaf i x) d ∈ pre
+  ∃ d : Pin, Reach f.nodeTag pre kind root f.height i d.val ∧ Event.digest (f.leaf i x) d ∈ pre
 
 -- Classical completion at declaration time. The hash of this completed
 -- vector need not be the declared root.
-noncomputable def table (f : Format A) (pre : History) (kind : Kind) (root : Pin) (i : Nat) :=
+noncomputable def table (f : Schema A) (pre : History) (kind : Kind) (root : Pin) (i : Nat) :=
   if h : ∃ x, Opened f pre kind root i x then h.choose else f.zero
 
 variable {pre later : History} {kind : Kind} {root raw : Pin}
 
-private theorem reachable_unique
+private theorem reachable_unique {tag : Bytes}
     (unique : ∀ {m n d}, Event.digest m d ∈ pre → Event.digest n d ∈ pre → m = n)
-    {n i x y} (a : Reach pre kind root n i x) (b : Reach pre kind root n i y) : x = y := by
+    {n i x y} (a : Reach tag pre kind root n i x) (b : Reach tag pre kind root n i y) : x = y := by
   induction n generalizing i x y with
   | zero =>
     obtain ⟨r,ha,rfl⟩ := a
@@ -342,7 +366,7 @@ private theorem reachable_unique
       (l.property.trans l'.property.symm)
     rw [left,right]
 
-private theorem at_table {f : Format A} {i x}
+private theorem at_table {f : Schema A} {i x}
     (safe : Safe h) (cut : h = later ++ pre) (found : Opened f pre kind root i x) :
     table f pre kind root i = x := by
   have unique {m n d} (a : Event.digest m d ∈ pre) (b : Event.digest n d ∈ pre) : m = n :=
@@ -353,28 +377,28 @@ private theorem at_table {f : Format A} {i x}
   obtain ⟨d',b,hb⟩ := found
   have same : d = d' := Subtype.ext (reachable_unique unique a b)
   subst d'
-  exact Format.unique_leaf (unique ha hb)
+  exact f.unique_leaf (unique ha hb)
 
 -- Logging covers only the requested indexed leaves and the ordered
 -- child pairs actually hashed by the receiver. Path digests are opaque
 -- 32-byte blocks. An unconsumed suffix can contain arbitrary values.
-def Recorded (f : Format A) (h : History) (hash : Bytes → Pin)
+def Recorded (f : Schema A) (h : History) (hash : Bytes → Pin)
     (ids : List Nat) (rows : List A) (path : List Bytes) :=
   Logged (f.hashes hash)
     (fun i x => Event.digest (f.leaf i x) (hash (f.leaf i x)) ∈ h)
     (fun x y => x.length = 32 ∧ y.length = 32 ∧
-      Event.digest (parent x y) (hash (parent x y)) ∈ h)
+      Event.digest (node f.nodeTag x y) (hash (node f.nodeTag x y)) ∈ h)
     f.height ids rows path
 
 /-- Any accepted batch agrees with the same function of the root,
     public parameters and history as of the declaration. No later
     challenges or queries enter the definition of this table. -/
-theorem authenticated {f : Format A} {hash : Bytes → Pin} {ids rows path tail}
+theorem authenticated {f : Schema A} {hash : Bytes → Pin} {ids rows path tail}
     (safe : Safe h) (cut : h = later ++ pre) (declared : Event.declare root ∈ pre)
     (commit : Committed h kind root raw) (logged : Recorded f h hash ids rows path)
     (accepted : recover (f.hashes hash) f.height ids rows path = some (raw.val,tail)) :
     CheckedPaths.Matches ids ((ordered ids).zip rows) (table f pre kind root) := by
-  let inv := fun n i b => Reach pre kind root n i b ∧
+  let inv := fun n i b => Reach f.nodeTag pre kind root n i b ∧
     ∀ p : Pin, b = p.val → Required pre p
   have need : Required pre root := ⟨_,declared,List.mem_cons_self⟩
   have top : inv 0 0 raw.val := by
@@ -392,15 +416,15 @@ theorem authenticated {f : Format A} {hash : Bytes → Pin} {ids rows path tail}
   intro i hit
   have step (n i : Nat) (x y : Bytes)
       (seen : x.length = 32 ∧ y.length = 32 ∧
-        Event.digest (parent x y) (hash (parent x y)) ∈ h)
+        Event.digest (node f.nodeTag x y) (hash (node f.nodeTag x y)) ∈ h)
       (ok : inv n i ((f.hashes hash).node x y)) :
       inv (n+1) (2*i) x ∧ inv (n+1) (2*i+1) y := by
-    simp only [Format.hashes,seen.1,seen.2.1,and_self,if_true] at ok
+    simp only [Schema.hashes,seen.1,seen.2.1,and_self,if_true] at ok
     let l : Pin := ⟨x,seen.1⟩
     let r : Pin := ⟨y,seen.2.1⟩
-    let d := hash (parent x y)
+    let d := hash (node f.nodeTag x y)
     have early := safe.prior cut (ok.2 d rfl) seen.2.2
-    obtain ⟨left,right⟩ := children l r d
+    obtain ⟨left,right⟩ := children f.nodeTag l r d
     constructor
     · refine ⟨⟨l,r,d,by simpa using ok.1,early,by simp [l]⟩,fun p eq => ?_⟩
       have same : l = p := Subtype.ext eq
@@ -429,7 +453,7 @@ def Kind.recorded (kind : Kind) (h : History) (hash : Bytes → Pin) (b : Bytes)
     let m := MerklePrefix.residual p a ⟨b,fit⟩
     Event.digest m (hash m) ∈ h
 
-theorem batch {f : Format A} {hash : Bytes → Pin} {ids} {p : BatchBytes.Batch A}
+theorem batch {f : Schema A} {hash : Bytes → Pin} {ids} {p : BatchBytes.Batch A}
     (safe : Safe h) (cut : h = later ++ pre) (declared : Event.declare root ∈ pre)
     (logged : Recorded f h hash ids p.rows p.path)
     (wrapped : ∀ b, p.root (f.hashes hash) f.height ids = some b → kind.recorded h hash b)

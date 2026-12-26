@@ -20,7 +20,7 @@ variable {p : Parameters} {log : History p} {hash : NativeFri.Suite}
 -- depend on a helper, a mask, a late field or a chosen outside point.
 noncomputable def first (w : Nat) (fit : EarlyGeometry.depth w ≤ 30)
     (pre : Prefixes) (r : Roots) : GoldSample.First E :=
-  fun i x => embed (GoldMerkle.fixed GoldMerkle.early w fit pre.first r.first x i)
+  fun i x => embed (GoldTables.fixed r.saltNonce .bits GoldMerkle.early w fit pre.first r.first x i)
 
 def EarlyCalls (hash : NativeFri.Suite) (log : History p) (pre : Prefixes)
     (r : Roots) (pkt : Packet) (ctx : Bytes) (reserve : Nat) (st : GoldMix.Spec) :=
