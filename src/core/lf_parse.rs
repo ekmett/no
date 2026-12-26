@@ -119,6 +119,19 @@ impl Token {
 // Reuse only the checked LF signature, search objects, and raw binder
 // links. Rebuild all cross-declaration links against the current tokens.
 type Member = (usize, usize, Vec<(usize, Id)>);
+
+/// Editor metadata for a successful imported declaration. Its LF addresses
+/// are relative to the kernel borrowed for this notification.
+pub struct ImportedDecl {
+    pub print_scope: crate::lf::PrintScope,
+    pub end: usize,
+    pub members: Vec<Member>,
+    pub method_family: Option<Id>,
+    pub inferred: Vec<(usize, Id)>,
+}
+
+pub type ImportObserver<'a> = dyn FnMut(&str, &Kernel, Parser, Vec<ImportedDecl>) + 'a;
+
 struct Checked {
     rule: Option<(String, String)>,
     members: Vec<Member>,
@@ -167,7 +180,30 @@ impl Prefix {
         stop: &crate::lf::Interrupt,
         previous: Option<&Self>,
     ) -> Result<Self, String> {
-        let (kernel, history) = modules.editor(parser, stop, previous)?;
+        Self::prepare_imports(parser, modules, stop, previous, None)
+    }
+
+    /// Visit each freshly checked module before leaving its lexical scope.
+    /// The parser owns the annotated tokens and starts at the module body.
+    /// Reused and relocated imports are silent. No editor data is read back.
+    pub fn prepare_observed(
+        parser: &mut Parser,
+        modules: &Modules,
+        stop: &crate::lf::Interrupt,
+        previous: Option<&Self>,
+        observe: &mut ImportObserver<'_>,
+    ) -> Result<Self, String> {
+        Self::prepare_imports(parser, modules, stop, previous, Some(observe))
+    }
+
+    fn prepare_imports(
+        parser: &mut Parser,
+        modules: &Modules,
+        stop: &crate::lf::Interrupt,
+        previous: Option<&Self>,
+        observe: Option<&mut ImportObserver<'_>>,
+    ) -> Result<Self, String> {
+        let (kernel, history) = modules.editor(parser, stop, previous, observe)?;
         Ok(Self {
             history,
             discovery: parser.discovery.is_some(),

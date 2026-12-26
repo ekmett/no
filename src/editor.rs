@@ -1,16 +1,16 @@
 //! One immutable editor snapshot. Byte offsets stay internal to the lexer.
 //! LSP uses zero-based UTF-16 positions, even for non-BMP text in strings.
 use crate::json::{quote, Json};
-use crate::lf::Interrupt;
+use crate::lf::{Interrupt, Kernel};
 #[path = "workspace.rs"]
 mod workspace;
 use crate::lf_parse::{ident, variable, Parser, Token};
-use crate::lf_parse::{Modules, Prefix, Previews, Scope};
+use crate::lf_parse::{ImportedDecl, Modules, Prefix, Previews, Scope};
 use no_core::literate;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
-pub(crate) use workspace::{Source, UriIndex};
+pub(crate) use workspace::{invalidated, Source, UriIndex};
 
 // Called only for a successfully checked signature. A written inferred
 // telescope is replaced by its elaboration in hovers and refactorings.
@@ -135,7 +135,8 @@ pub struct Document {
     pub version: Option<i32>,
     pub text: String,
     literate: Option<Literate>,
-    modules: Rc<Modules>,
+    // Only navigation indexes omit the standalone module graph.
+    modules: Option<Rc<Modules>>,
     // Invalidation tracks both suffixes. Only selected sources can
     // contribute declarations to the workspace.
     pub dependencies: Vec<String>,
@@ -246,11 +247,15 @@ impl Document {
     }
 
     fn analyze(&self, uri: &str, text: String, stop: &Interrupt) -> Self {
-        Analysis::new(uri, text, self.version).check(
-            |_, _, _| Ok(self.modules.clone()),
-            stop,
-            Some(self),
-        )
+        Analysis::new(uri, text, self.version).check(stop, |doc, parser| {
+            doc.modules = self.modules.clone();
+            let modules = doc.modules.as_deref().ok_or("Expected a checked entry")?;
+            Prefix::prepare_after(parser, modules, stop, self.prefix.as_ref())
+        })
+    }
+
+    pub fn is_index(&self) -> bool {
+        self.modules.is_none()
     }
 
     pub fn invalidated(&self, changes: &HashMap<&str, Change>) -> bool {
@@ -260,7 +265,7 @@ impl Document {
                 Some(Change::Tokens) => true,
                 // Errors from preparing an import can mention its source line.
                 // Successful checks navigate via the current owning document.
-                Some(Change::Lines) => self.prefix.is_none(),
+                Some(Change::Lines) => self.prefix.is_none() && !self.is_index(),
                 _ => false,
             })
     }
@@ -272,33 +277,33 @@ pub struct Analysis {
     doc: Document,
     parser: Result<Parser, String>,
 }
-impl Analysis {
-    pub fn new(uri: &str, text: String, version: impl Into<Option<i32>>) -> Self {
-        let mut literate = None;
+enum Pass<'a> {
+    Entry(&'a mut Prefix),
+    Import(&'a str, &'a Kernel, std::vec::IntoIter<ImportedDecl>),
+}
+
+impl Document {
+    fn blank(uri: &str, text: String, version: Option<i32>) -> (Self, Result<(), String>) {
         let key = crate::file_uri::normalize(uri);
-        let parser = if literate::is_literate(&key) {
-            match literate::unlit_with_ranges(&key, &text) {
-                Ok((source, ranges)) => {
-                    let parser = crate::discovery::parser(&source);
-                    literate = Some(Literate {
-                        source: source.into_owned(),
-                        ranges,
-                    });
-                    parser
+        let mut status = Ok(());
+        let literate = if literate::is_literate(&key) {
+            Some(match literate::unlit_with_ranges(&key, &text) {
+                Ok((source, ranges)) => Literate {
+                    source: source.into_owned(),
+                    ranges,
+                },
+                Err(e) => {
+                    status = Err(e);
+                    Literate::default()
                 }
-                Err(error) => {
-                    literate = Some(Literate::default());
-                    Err(error)
-                }
-            }
+            })
         } else {
-            crate::discovery::parser(&text)
+            None
         };
-        Self {
-            parser,
-            doc: Document {
+        (
+            Self {
                 prefix: None,
-                modules: Rc::default(),
+                modules: Some(Rc::default()),
                 dependencies: Vec::new(),
                 resolved: Vec::new(),
                 imports: Scope::default(),
@@ -306,7 +311,7 @@ impl Analysis {
                 starts: offsets(&text),
                 literate,
                 text,
-                version: version.into(),
+                version,
                 tokens: Vec::new(),
                 decls: Vec::new(),
                 diagnostics: "[]".to_string(),
@@ -315,7 +320,16 @@ impl Analysis {
                 method_families: HashMap::new(),
                 hole: None,
             },
-        }
+            status,
+        )
+    }
+}
+
+impl Analysis {
+    pub fn new(uri: &str, text: String, version: impl Into<Option<i32>>) -> Self {
+        let (doc, valid) = Document::blank(uri, text, version.into());
+        let parser = valid.and_then(|_| crate::discovery::parser(doc.source()));
+        Self { parser, doc }
     }
 
     pub fn change(&self, old: &Document) -> Change {
@@ -370,9 +384,8 @@ impl Analysis {
 
     fn check(
         self,
-        load: impl FnOnce(&str, &mut Vec<String>, &mut Vec<String>) -> Result<Rc<Modules>, String>,
         stop: &Interrupt,
-        previous: Option<&Document>,
+        prepare: impl FnOnce(&mut Document, &mut Parser) -> Result<Prefix, String>,
     ) -> Document {
         let Self { mut doc, parser } = self;
         let mut parser = match parser {
@@ -405,20 +418,7 @@ impl Analysis {
                 prefix.set_interrupt(stop);
                 Ok(prefix)
             }
-            None => load(
-                doc.literate.as_ref().map_or(&doc.text, |l| &l.source),
-                &mut doc.dependencies,
-                &mut doc.resolved,
-            )
-            .and_then(|graph| {
-                doc.modules = graph;
-                Prefix::prepare_after(
-                    &mut parser,
-                    &doc.modules,
-                    stop,
-                    previous.and_then(|d| d.prefix.as_ref()),
-                )
-            }),
+            None => prepare(&mut doc, &mut parser),
         };
         let mut checked = match prepared {
             Ok(prefix) => prefix,
@@ -429,6 +429,23 @@ impl Analysis {
                 doc.tokens = std::mem::take(&mut parser.tokens);
                 return doc;
             }
+        };
+        let mut doc = Self::index(doc, &mut parser, Pass::Entry(&mut checked), stop);
+        doc.prefix = Some(checked.finish(&mut parser));
+        doc
+    }
+
+    // Use the same source links and declaration rendering for an editor
+    // entry and for declarations just checked under their module prefix.
+    fn index(
+        mut doc: Document,
+        parser: &mut Parser,
+        mut pass: Pass<'_>,
+        stop: &Interrupt,
+    ) -> Document {
+        let module = match pass {
+            Pass::Entry(_) => None,
+            Pass::Import(name, ..) => Some(name),
         };
         doc.imports = parser.scope.clone();
         doc.body_start = parser.at;
@@ -441,8 +458,17 @@ impl Analysis {
         // are parsed, but never run while the user is typing.
         while parser.at + 1 < parser.tokens.len() && !stop.cancelled() {
             let first = parser.at;
-            let result = checked.check(&mut parser);
-            let k = checked.kernel();
+            let (result, k, print) = match &mut pass {
+                Pass::Entry(checked) => (checked.check(parser), checked.kernel(), None),
+                Pass::Import(name, k, decls) => {
+                    let decl = decls.next().expect("one record per checked declaration");
+                    parser.at = decl.end;
+                    parser.members = decl.members;
+                    parser.method_family = decl.method_family;
+                    parser.inferred = decl.inferred;
+                    (Ok(String::new()), *k, Some((*name, decl.print_scope)))
+                }
+            };
             let next = parser.at;
             let head = first + usize::from(parser.tokens[first].is_contextual_keyword());
             let tag = parser.tokens[head].text.clone();
@@ -475,7 +501,10 @@ impl Analysis {
             if let Some(id) = parser.method_family {
                 if let (Some(class), Some(fields)) = (k.spelling(id), k.class_methods(id)) {
                     let methods = Rc::new(Methods {
-                        module: class.split_once("::").map(|(m, _)| m.to_owned()),
+                        module: class
+                            .split_once("::")
+                            .filter(|(name, _)| Some(*name) != module)
+                            .map(|(m, _)| m.to_owned()),
                         names: fields.iter().map(|(name, _)| name.clone()).collect(),
                     });
                     for &(site, _, _) in &parser.members {
@@ -648,7 +677,8 @@ impl Analysis {
                                     && t.text == "where"))
                     })
                     .unwrap_or(last);
-                let (prefix, domains) = k.inferred_prefix(
+                let (prefix, domains) = k.inferred_prefix_in(
+                    print,
                     inferred
                         .iter()
                         .map(|&(site, ty)| (parser.tokens[site].text.as_str(), ty)),
@@ -671,11 +701,18 @@ impl Analysis {
                         .join(" ");
                     format!("{} : {}{}", token.text, prefix, rhs)
                 } else if stop == name + 1 {
-                    match k.lookup(&token.text) {
+                    let full;
+                    let name = if let Some(module) = module {
+                        full = format!("{module}::{}", token.text);
+                        &full
+                    } else {
+                        &token.text
+                    };
+                    match k.lookup(name) {
                         Ok(id) => format!(
                             "{} : {}",
                             token.text,
-                            k.pretty(k.constant_type(id), &mut Vec::new(), 64)
+                            k.pretty_in(print, k.constant_type(id), &mut Vec::new(), 64)
                         ),
                         Err(_) => token.text.clone(),
                     }
@@ -723,7 +760,6 @@ impl Analysis {
                 }
             }
         }
-        doc.prefix = Some(checked.finish(&mut parser));
         doc.tokens = std::mem::take(&mut parser.tokens);
         for (i, msg) in failures {
             doc.problem(doc.tokens[i].start, doc.end(i), &msg);
@@ -1361,7 +1397,7 @@ impl Document {
             self.source(),
             first,
             hole,
-            &self.modules,
+            self.modules.as_deref()?,
             stop,
             previews.as_mut(),
         )

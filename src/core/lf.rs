@@ -165,6 +165,27 @@ pub struct Readback {
     dictionaries: HashSet<Id>,
 }
 
+/// Visibility at a checked declaration, before later declarations can
+/// shadow binder names or change the set of open library aliases.
+#[derive(Clone, Copy)]
+pub struct PrintScope {
+    end: usize,
+    uses: Uses,
+}
+
+type Module<'a> = Option<(&'a str, PrintScope)>;
+
+fn local_name<'a>(name: &'a str, module: Module<'_>) -> &'a str {
+    if let Some((owner, _)) = module {
+        if let Some((prefix, short)) = name.split_once("::") {
+            if prefix == owner && !short.contains("::") {
+                return short;
+            }
+        }
+    }
+    name
+}
+
 struct Pretty<'a> {
     names: &'a mut Vec<String>,
     domains: Vec<Id>,
@@ -972,14 +993,25 @@ impl Kernel {
     fn decl(&self, id: Id) -> &Declaration {
         self.find_decl(id).expect("missing LF declaration")
     }
+    pub fn print_scope(&self) -> PrintScope {
+        PrintScope {
+            end: self.nodes.len(),
+            uses: self.uses,
+        }
+    }
+
     pub fn spelling(&self, id: Id) -> Option<&str> {
+        self.spelling_at(id, self.print_scope())
+    }
+
+    fn spelling_at(&self, id: Id, scope: PrintScope) -> Option<&str> {
         match self.nodes[id] {
             Symbol(i) => Some(&self.names[i]),
             Const => {
                 let name = &self.find_decl(id)?.name;
                 if name.starts_with('@') {
                     if let Some((_, short)) = name.split_once("::") {
-                        if self.global(short) == Some(id) {
+                        if self.global_at(short, scope) == Some(id) {
                             return Some(short);
                         }
                     }
@@ -1015,12 +1047,20 @@ impl Kernel {
         id == self.add || id == self.mul || self.integer_op(id)
     }
     fn global(&self, name: &str) -> Option<Id> {
-        self.globals.get(name).copied().or_else(|| {
-            self.bundles
-                .iter()
-                .filter(|b| self.uses.active(b.library))
-                .find_map(|b| b.aliases.get(name).copied())
-        })
+        self.global_at(name, self.print_scope())
+    }
+
+    fn global_at(&self, name: &str, scope: PrintScope) -> Option<Id> {
+        self.globals
+            .get(name)
+            .copied()
+            .filter(|&id| id < scope.end)
+            .or_else(|| {
+                self.bundles
+                    .iter()
+                    .filter(|b| scope.uses.active(b.library))
+                    .find_map(|b| b.aliases.get(name).copied())
+            })
     }
     pub fn declared(&self, name: &str) -> bool {
         self.global(name).is_some() || self.blocks.iter().any(|b| b.name == name)
@@ -2497,8 +2537,14 @@ impl Kernel {
         }
     }
 
-    fn fresh_name(&self, mut name: String, names: &[String]) -> String {
-        while names.contains(&name) || self.global(&name).is_some() {
+    fn fresh_name(&self, mut name: String, names: &[String], module: Module<'_>) -> String {
+        let scope = module.map_or_else(|| self.print_scope(), |(_, scope)| scope);
+        while names.contains(&name)
+            || self.global_at(&name, scope).is_some()
+            || module.is_some_and(|(owner, _)| {
+                self.global_at(&format!("{owner}::{name}"), scope).is_some()
+            })
+        {
             name.push('\'');
         }
         name
@@ -2514,7 +2560,13 @@ impl Kernel {
 
     // Stop at an ordinary arrow. Render a shared
     // domain in the scope preceding the first name in its group.
-    fn telescope(&self, mut t: Id, mut d: usize, mut names: Option<&mut Pretty>) -> String {
+    fn telescope(
+        &self,
+        mut t: Id,
+        mut d: usize,
+        mut names: Option<&mut Pretty>,
+        module: Module<'_>,
+    ) -> String {
         let (start, level) = names
             .as_ref()
             .map_or((0, 0), |v| (v.names.len(), v.domains.len()));
@@ -2534,13 +2586,13 @@ impl Kernel {
                         Binder::Named(i) => self.binder_name(i).to_owned(),
                         _ => format!("x{}", ns.names.len()),
                     };
-                    self.fresh_name(label, ns.names)
+                    self.fresh_name(label, ns.names, module)
                 }
                 None => "_".to_owned(),
             };
             groups.append(self, (q, a, implicit), &name, d, || match &mut names {
-                Some(ns) => self.pretty_at(a, ns, d),
-                None => self.render_at(a, d, None),
+                Some(ns) => self.pretty_at(a, ns, d, module),
+                None => self.render_at(a, d, None, module),
             });
             if let Some(ns) = &mut names {
                 ns.names.push(name);
@@ -2550,12 +2602,12 @@ impl Kernel {
         }
         let body = match names {
             Some(ns) => {
-                let body = self.pretty_at(t, ns, d);
+                let body = self.pretty_at(t, ns, d, module);
                 ns.domains.truncate(level);
                 ns.names.truncate(start);
                 body
             }
-            None => self.render(t, d),
+            None => self.render_at(t, d, None, module),
         };
         format!("{}. {body}", groups.finish())
     }
@@ -2590,6 +2642,16 @@ impl Kernel {
 
     // Render a type relative to the names of its outer implicit binders.
     pub fn pretty(&self, t: Id, names: &mut Vec<String>, d: usize) -> String {
+        self.pretty_in(None, t, names, d)
+    }
+
+    pub fn pretty_in(
+        &self,
+        module: Module<'_>,
+        t: Id,
+        names: &mut Vec<String>,
+        d: usize,
+    ) -> String {
         let mut env = Pretty {
             names,
             domains: Vec::new(),
@@ -2600,9 +2662,9 @@ impl Kernel {
                 Pi(_, _, _, Binder::Named(_) | Binder::Implicit)
             )
         {
-            self.telescope(t, d, Some(&mut env))
+            self.telescope(t, d, Some(&mut env), module)
         } else {
-            self.pretty_at(t, &mut env, d)
+            self.pretty_at(t, &mut env, d, module)
         }
     }
 
@@ -2610,6 +2672,15 @@ impl Kernel {
     // later domains. The caller supplies the original signature body.
     pub fn inferred_prefix<'a>(
         &self,
+        fields: impl Iterator<Item = (&'a str, Id)>,
+        d: usize,
+    ) -> (String, Vec<String>) {
+        self.inferred_prefix_in(None, fields, d)
+    }
+
+    pub fn inferred_prefix_in<'a>(
+        &self,
+        module: Module<'_>,
         fields: impl Iterator<Item = (&'a str, Id)>,
         d: usize,
     ) -> (String, Vec<String>) {
@@ -2621,7 +2692,7 @@ impl Kernel {
         let mut descriptions = Vec::new();
         for (name, ty) in fields {
             let domain = groups.append(self, (Qty::Zero, ty, true), name, d, || {
-                self.pretty_at(ty, &mut env, d)
+                self.pretty_at(ty, &mut env, d, module)
             });
             descriptions.push(domain.to_owned());
             env.names.push(name.to_owned());
@@ -2634,20 +2705,20 @@ impl Kernel {
         (prefix, descriptions)
     }
 
-    fn pretty_at(&self, t: Id, env: &mut Pretty, d: usize) -> String {
+    fn pretty_at(&self, t: Id, env: &mut Pretty, d: usize, module: Module<'_>) -> String {
         if d == 0 {
             return "...".to_string();
         }
         match self.node(t) {
             Var(i) if i < env.names.len() => env.names[env.names.len() - 1 - i].clone(),
             Pi(_, _, _, Binder::Named(_) | Binder::Implicit) => {
-                format!("({})", self.telescope(t, d, Some(env)))
+                format!("({})", self.telescope(t, d, Some(env), module))
             }
             Pi(q, a, b, Binder::Arrow) => {
-                let domain = self.pretty_at(a, env, d - 1);
+                let domain = self.pretty_at(a, env, d - 1, module);
                 env.names.push(String::new());
                 env.domains.push(a);
-                let cod = self.pretty_at(b, env, d - 1);
+                let cod = self.pretty_at(b, env, d - 1, module);
                 env.names.pop();
                 env.domains.pop();
                 if q == Qty::Zero && a != TYPE {
@@ -2659,27 +2730,27 @@ impl Kernel {
             }
             App(f, x) => {
                 if let Some(name) = self.neutral_method(t) {
-                    return name;
+                    return local_name(&name, module).to_owned();
                 }
-                let head = self.pretty_at(f, env, d - 1);
+                let head = self.pretty_at(f, env, d - 1, module);
                 let implicit = self.implicit_domain(f, &env.domains, d);
                 if implicit.is_some_and(|a| self.class_application(a).is_some()) {
                     return head;
                 }
-                let arg = self.pretty_at(x, env, d - 1);
+                let arg = self.pretty_at(x, env, d - 1, module);
                 if implicit.is_some() {
                     format!("({head} {{{arg}}})")
                 } else {
                     format!("({head} {arg})")
                 }
             }
-            Not(x) => format!("not ({})", self.pretty_at(x, env, d - 1)),
+            Not(x) => format!("not ({})", self.pretty_at(x, env, d - 1, module)),
             With(l, r) => format!(
                 "({} & {})",
-                self.pretty_at(l, env, d - 1),
-                self.pretty_at(r, env, d - 1)
+                self.pretty_at(l, env, d - 1, module),
+                self.pretty_at(r, env, d - 1, module)
             ),
-            _ => self.render(t, d),
+            _ => self.render_at(t, d, None, module),
         }
     }
     pub fn render(&self, t: Id, d: usize) -> String {
@@ -2689,25 +2760,25 @@ impl Kernel {
                 Pi(_, _, _, Binder::Named(_) | Binder::Implicit)
             )
         {
-            self.telescope(t, d, None)
+            self.telescope(t, d, None, None)
         } else {
-            self.render_at(t, d, None)
+            self.render_at(t, d, None, None)
         }
     }
     pub fn render_normal(&self, nf: &Readback, d: usize) -> String {
         if nf.ascriptions.is_empty() && nf.dictionaries.is_empty() {
             self.render(nf.term, d)
         } else {
-            self.render_at(nf.term, d, Some(nf))
+            self.render_at(nf.term, d, Some(nf), None)
         }
     }
-    fn render_at(&self, t: Id, d: usize, types: Option<&Readback>) -> String {
+    fn render_at(&self, t: Id, d: usize, types: Option<&Readback>, module: Module<'_>) -> String {
         if d == 0 {
             return "...".to_string();
         }
-        let sub = |i| self.render_at(i, d - 1, types);
+        let sub = |i| self.render_at(i, d - 1, types, module);
         if let Some(name) = self.neutral_method(t) {
-            return name;
+            return local_name(&name, module).to_owned();
         }
         let text = match self.nodes[t] {
             Decide => "decide".to_string(),
@@ -2716,7 +2787,10 @@ impl Kernel {
             Type => "type".to_string(),
             Symbol(i) => self.names[i].clone(),
             Kind => "kind".to_string(),
-            Const => self.spelling(t).unwrap().to_string(),
+            Const => {
+                let scope = module.map_or_else(|| self.print_scope(), |(_, scope)| scope);
+                local_name(self.spelling_at(t, scope).unwrap(), module).to_owned()
+            }
             Num(n) | Integer(n) => self.pool.show(n),
             Var(i) => format!("#{}", i),
             App(f, _)
@@ -2735,7 +2809,7 @@ impl Kernel {
             }
             App(f, x) => format!("({} {})", sub(f), sub(x)),
             Pi(_, _, _, Binder::Named(_) | Binder::Implicit) if types.is_none() => {
-                format!("({})", self.telescope(t, d, None))
+                format!("({})", self.telescope(t, d, None, module))
             }
             Pi(Qty::Zero, a, b, Binder::Arrow) if a != TYPE => {
                 format!("(0 _ : {}. {})", sub(a), sub(b))
@@ -3185,5 +3259,73 @@ fn nested_signature_rollback() -> Result<(), String> {
             assert!(!k.declared(old));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn imported_signatures_keep_their_declaration_scope() -> Result<(), String> {
+    use crate::lf_parse::{Modules, Parser};
+    let unit = "%import other\nitem : type\nx0 : item\n\
+        route : late : item. item -> other::item\n\
+        vec : nat -> type\np : 0 n : nat. vec n -> vec n -> type\nboth : p N V W";
+    let check = |source: &str| -> Result<Kernel, String> {
+        let modules = Modules::resolve("entry", source, |name| match name {
+            "box" => Ok(unit.into()),
+            "other" => Ok("item : type".into()),
+            _ => unreachable!(),
+        })?;
+        let mut parser = Parser::new(source)?;
+        let mut k = Kernel::new(100_000);
+        modules.prepare(&mut parser, &mut k)?;
+        parser.run(&mut k, false)?;
+        Ok(k)
+    };
+    let standalone = check(unit)?;
+    let mut imported = check("%import box")?;
+    let origin = Some(("box", imported.print_scope()));
+    // The observer renders these signatures after more names have appeared.
+    imported.declare("box::late", imported.lookup("box::item")?, None)?;
+    for name in ["route", "both"] {
+        let ty = standalone.constant_type(standalone.lookup(name)?);
+        let other = imported.constant_type(imported.lookup(&format!("box::{name}"))?);
+        let display = standalone.pretty(ty, &mut Vec::new(), 64);
+        assert_eq!(
+            imported.pretty_in(origin, other, &mut Vec::new(), 64),
+            display
+        );
+        if name == "route" {
+            assert_eq!(display, "late : item. (item -> other::item)");
+        } else {
+            assert!(display.starts_with("{0 x0' : nat, "), "{display}");
+        }
+    }
+    let ty = imported.constant_type(imported.lookup("box::both")?);
+    let Pi(_, n, body, _) = imported.node(ty) else {
+        unreachable!()
+    };
+    let Pi(_, v, _, _) = imported.node(body) else {
+        unreachable!()
+    };
+    let (prefix, domains) =
+        imported.inferred_prefix_in(origin, [("N", n), ("V", v)].into_iter(), 64);
+    assert_eq!(prefix, "{0 N : nat, 0 V : (vec N)}. ");
+    assert_eq!(domains, ["nat", "(vec N)"]);
+    Ok(())
+}
+
+#[test]
+fn only_local_names_shorten_and_library_visibility_is_historical() -> Result<(), String> {
+    use crate::lf_parse::Parser;
+    let mut k = Kernel::new(100_000);
+    let before = Some(("box", k.print_scope()));
+    for name in ["other::x", "box::other::x", "@class::box::x", "boxcar::x"] {
+        assert_eq!(local_name(name, before), name);
+    }
+    Parser::new("%use foundation")?.run(&mut k, false)?;
+    let open = Some(("box", k.print_scope()));
+    let eq = k.lookup("eq")?;
+    k.close_libraries();
+    assert_eq!(k.pretty_in(open, eq, &mut Vec::new(), 12), "eq");
+    assert_eq!(k.pretty(eq, &mut Vec::new(), 12), "@foundation::eq");
     Ok(())
 }

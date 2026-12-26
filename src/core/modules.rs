@@ -57,6 +57,36 @@ struct File {
     start: usize,
 }
 
+impl File {
+    // The verifier and CLI instantiate this loop with an empty callback.
+    fn declarations(
+        &self,
+        unit: &mut Parser,
+        k: &mut Kernel,
+        mut record: impl FnMut(&mut Parser, &Kernel),
+    ) -> Result<bool, String> {
+        let name = &self.name;
+        let mut plain = true;
+        while !unit.peek().is_empty() {
+            let line = unit.tokens[unit.at].line;
+            match unit.peek() {
+                "%check" => (),
+                "%use" | "%data" | "%mode" | "%terminates" | "%block" | "%worlds"
+                | "%apply" | "%freeze" | "%covers" | "%class" | "%instance" => plain = false,
+                token if ident(token) => (),
+                _ => return Err(format!(
+                    "{} line {}: imported files accept LF declarations, classes, instances, %use, modes, orders, context schemas and %check",
+                    name, line
+                )),
+            }
+            unit.decl(k)
+                .map_err(|e| format!("{} line {}: {}", name, line, e))?;
+            record(unit, k);
+        }
+        Ok(plain)
+    }
+}
+
 // Visibility is direct, but arena addresses, modes and termination
 // orders depend on the whole checked prefix, including private imports.
 struct Interface {
@@ -332,6 +362,7 @@ impl Modules {
         discovery: Option<super::Discovery>,
         start: Start<'_>,
         checkpoint: fn(&Kernel, usize) -> Mark,
+        mut observe: Option<&mut super::ImportObserver<'_>>,
     ) -> Result<Loaded, String> {
         let Start {
             mut history,
@@ -385,30 +416,27 @@ impl Modules {
                 unit.discovery = discovery;
                 unit.prefix = format!("{}::", name);
                 unit.at = file.start;
+                let mut snapshot = observe
+                    .as_deref_mut()
+                    .map(|emit| (emit, scope.clone(), Vec::new()));
                 unit.scope = scope;
                 // Later declarations in this file can use its own instances.
                 // A client gets a fresh scope from its direct imports below.
                 Arc::make_mut(&mut unit.scope).include(name);
                 let mut names = Vec::new();
-                let mut plain = true;
-                while !unit.peek().is_empty() {
-                    let line = unit.tokens[unit.at].line;
-                    match unit.peek() {
-                        "%check" => (),
-                        "%use" | "%data" | "%mode" | "%terminates" | "%block" | "%worlds"
-                        | "%apply" | "%freeze" | "%covers" | "%class" | "%instance" => plain = false,
-                        token if ident(token) => (),
-                        _ => return Err(format!(
-                            "{} line {}: imported files accept LF declarations, classes, instances, %use, modes, orders, context schemas and %check",
-                            name, line
-                        )),
-                    }
-                    unit.decl(k)
-                        .map_err(|e| format!("{} line {}: {}", name, line, e))?;
-                }
-                // Keep the checked constants and their reductions. The direct
-                // imports of the next file do not open this file's bundles.
-                k.close_libraries();
+                let plain = if let Some((_, _, declarations)) = &mut snapshot {
+                    file.declarations(&mut unit, k, |unit, k| {
+                        declarations.push(super::ImportedDecl {
+                            print_scope: k.print_scope(),
+                            end: unit.at,
+                            members: std::mem::take(&mut unit.members),
+                            method_family: unit.method_family.take(),
+                            inferred: std::mem::take(&mut unit.inferred),
+                        });
+                    })?
+                } else {
+                    file.declarations(&mut unit, k, |_, _| {})?
+                };
                 projection += unit.projection;
                 for (key, value) in unit.scope.iter() {
                     if !key.contains("::") && value.starts_with(&unit.prefix) {
@@ -419,7 +447,22 @@ impl Modules {
                 if let Some(old) = siblings.as_mut().filter(|_| plain) {
                     old.compare(k, name, before, &names, &unit.objects);
                 }
-                (Arc::new(names), unit.objects, plain, unit.program)
+                let (objects, program) = if let Some((emit, imports, declarations)) = snapshot {
+                    let loaded = (
+                        std::mem::take(&mut unit.objects),
+                        std::mem::take(&mut unit.program),
+                    );
+                    unit.at = file.start;
+                    unit.scope = imports;
+                    emit(name, k, unit, declarations);
+                    loaded
+                } else {
+                    (unit.objects, unit.program)
+                };
+                // Keep the checked constants and their reductions. The direct
+                // imports of the next file do not open this file's bundles.
+                k.close_libraries();
+                (Arc::new(names), objects, plain, program)
             };
             if !plain {
                 siblings = None;
@@ -452,7 +495,7 @@ impl Modules {
         history: Start<'_>,
         budget: usize,
     ) -> Result<CheckedImports<'_>, String> {
-        let checked = self.check(&mut kernel, None, history, Kernel::replay_mark)?;
+        let checked = self.check(&mut kernel, None, history, Kernel::replay_mark, None)?;
         let scope = bind(&self.entry, &checked.by_name, &mut kernel)?;
         Ok(CheckedImports {
             source: self,
@@ -470,6 +513,7 @@ impl Modules {
         p: &mut Parser,
         stop: &Interrupt,
         previous: Option<&super::Prefix>,
+        observe: Option<&mut super::ImportObserver<'_>>,
     ) -> Result<(Kernel, History), String> {
         if stop.cancelled() {
             return Err("LF check cancelled".into());
@@ -482,7 +526,7 @@ impl Modules {
                 k.set_interrupt(stop);
                 (k, Start::default())
             });
-        let checked = self.check(&mut kernel, p.discovery, history, |k, _| k.mark())?;
+        let checked = self.check(&mut kernel, p.discovery, history, |k, _| k.mark(), observe)?;
         self.check_header(p)?;
         p.scope = bind(&self.entry, &checked.by_name, &mut kernel)?;
         for name in &self.entry.opens {
@@ -522,7 +566,7 @@ impl Modules {
     }
 
     fn install(&self, p: &mut Parser, k: &mut Kernel) -> Result<Loaded, String> {
-        let mut loaded = self.check(k, p.discovery, Start::default(), Kernel::replay_mark)?;
+        let mut loaded = self.check(k, p.discovery, Start::default(), Kernel::replay_mark, None)?;
         self.check_header(p)?;
         p.scope = bind(&self.entry, &loaded.by_name, k)?;
         for name in &self.entry.opens {
@@ -660,6 +704,110 @@ mod tests {
             })
         })
         .unwrap()
+    }
+
+    #[test]
+    fn observing_fresh_imports_preserves_the_editor_charge() -> Result<(), String> {
+        let entry = "%import defs\n%import view\n%open view\n%check item : defs::color";
+        let graph = palette(entry, "red", "");
+        let mut seen = Vec::new();
+        let mut observe =
+            |name: &str, k: &Kernel, parser: Parser, ds: Vec<super::super::ImportedDecl>| {
+                seen.push((name.to_owned(), ds.len()));
+                assert_eq!(ds.last().unwrap().end + 1, parser.tokens.len());
+                let family = k.lookup("defs::action").unwrap();
+                match name {
+                    "defs" => {
+                        assert_eq!(parser.at, 0);
+                        assert_eq!(ds[3].members.len(), 2);
+                        assert!(!parser.scope.contains_key("color"));
+                    }
+                    "palette" => {
+                        assert_eq!(parser.tokens[parser.at].text, "%instance");
+                        assert_eq!(ds[0].method_family, Some(family));
+                        assert_eq!(ds[0].members.len(), 2);
+                        assert_eq!(ds[1].method_family, None);
+                    }
+                    "view" => {
+                        assert!(parser.scope.contains_key("defs::color"));
+                        assert!(!parser.scope.contains_key("item"));
+                    }
+                    _ => unreachable!(),
+                }
+            };
+        let charge = |watch: Option<&mut super::super::ImportObserver<'_>>| {
+            let mut spent = 0;
+            let mut k = Kernel::new(1_000_000);
+            k.project(&mut spent, |k| {
+                graph.check(
+                    k,
+                    discovery(entry).discovery,
+                    Start::default(),
+                    |k, _| k.mark(),
+                    watch,
+                )
+            })?;
+            Ok::<_, String>(spent)
+        };
+        let cold = charge(None)?;
+        assert!(cold > 0);
+        assert_eq!(charge(Some(&mut observe))?, cold);
+        assert_eq!(
+            seen,
+            [
+                ("defs".into(), 4),
+                ("palette".into(), 2),
+                ("view".into(), 1)
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn editor_observer_skips_reuse_relocation_and_failed_units() -> Result<(), String> {
+        use crate::lf_parse::Prefix;
+        let entry = "%import left\n%import right\n%check right::item : nat";
+        let files = |edit: &str| {
+            Modules::resolve("main", entry, |name| {
+                Ok(match name {
+                    "base" => "value = 7".into(),
+                    "left" => format!("%import base\nitem = base::value\n{edit}"),
+                    "right" => "%import base\nid : A -o A = x => x\nitem = id base::value".into(),
+                    _ => unreachable!(),
+                })
+            })
+        };
+        let mut seen = Vec::new();
+        let mut run = |graph: &Modules, prior: Option<&Prefix>| {
+            seen.clear();
+            let p = Prefix::prepare_observed(
+                &mut discovery(entry),
+                graph,
+                &Interrupt::default(),
+                prior,
+                &mut |name, _, _, ds| {
+                    if name == "right" {
+                        assert_eq!(ds[0].inferred.len(), 1);
+                    }
+                    seen.push(name.to_owned());
+                },
+            );
+            (p, seen.clone())
+        };
+        let old = files("")?;
+        let (cold, visits) = run(&old, None);
+        let cold = cold?;
+        assert_eq!(visits, ["base", "left", "right"]);
+        let (warm, visits) = run(&old, Some(&cold));
+        let warm = warm?;
+        assert!(visits.is_empty());
+        let (new, visits) = run(&files("extra = 8")?, Some(&warm));
+        new?;
+        assert_eq!(visits, ["left"]);
+        let (bad, visits) = run(&files("extra = missing")?, Some(&warm));
+        assert!(bad.is_err());
+        assert!(visits.is_empty());
+        Ok(())
     }
 
     #[test]

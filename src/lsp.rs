@@ -360,6 +360,23 @@ impl Server {
             }
             return Err((-32601, "Method not found".into()));
         };
+        let checked;
+        let doc = if doc.is_index()
+            && matches!(
+                method,
+                "textDocument/codeAction"
+                    | "textDocument/rename"
+                    | "textDocument/formatting"
+                    | "textDocument/rangeFormatting"
+            ) {
+            checked = self.check_index(uri, doc, stop);
+            if stop.cancelled() {
+                return Err((-32800, "Request cancelled".into()));
+            }
+            &checked
+        } else {
+            doc
+        };
         Ok(match method {
             "textDocument/documentSymbol" => doc.symbols(),
             "textDocument/hover" => doc

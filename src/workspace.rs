@@ -7,6 +7,35 @@ use crate::lf_parse::Modules;
 type Docs = HashMap<String, Document>;
 type Binding<'a> = (&'a str, usize);
 
+// A checked entry records its entire resolution closure. Navigation-only
+// documents record direct edges, so propagate stale imports through those
+// edges before reusing any index in an otherwise unchanged parent.
+pub(crate) fn invalidated(docs: &Docs, changes: &HashMap<&str, Change>) -> HashSet<String> {
+    let mut stale = HashSet::new();
+    if changes.is_empty() {
+        return stale;
+    }
+    let mut parents = HashMap::<&str, Vec<&str>>::new();
+    let mut work = Vec::new();
+    for (uri, doc) in docs {
+        if doc.invalidated(changes) {
+            work.push(file_uri::normalize(uri));
+        }
+        if doc.is_index() {
+            for dep in &doc.resolved {
+                parents.entry(dep).or_default().push(uri);
+            }
+        }
+    }
+    while let Some(uri) = work.pop() {
+        if let Some(importers) = parents.remove(uri.as_str()) {
+            work.extend(importers.into_iter().map(str::to_owned));
+        }
+        stale.insert(uri);
+    }
+    stale
+}
+
 // Compare file URIs by path, but return the client's original spelling for
 // all locations and edits. Two open aliases have no unique owner.
 pub(crate) struct UriIndex<'a>(HashMap<String, Option<&'a str>>);
@@ -68,12 +97,18 @@ pub(crate) enum Source {
     Disk(crate::file_uri::Body),
 }
 
+struct Selected {
+    uri: String,
+    disk: Option<Rc<str>>,
+}
+
 fn resolve(
     uri: &str,
     text: &str,
     previous: Option<&Document>,
     stop: &Interrupt,
     resolved: &mut Vec<String>,
+    mut selected: Option<&mut HashMap<String, Selected>>,
     mut read: impl FnMut(&str) -> Result<Option<Source>, String>,
 ) -> Result<Modules, String> {
     let local = file_uri::path(uri);
@@ -86,7 +121,9 @@ fn resolve(
         .or_else(|| base.strip_suffix(".lno"))
         .unwrap_or(base);
     let empty = Modules::default();
-    let prior = previous.map_or(&empty, |d| d.modules.as_ref());
+    let prior = previous
+        .and_then(|d| d.modules.as_deref())
+        .unwrap_or(&empty);
     prior.revision(stem, text, |name| {
         // Both names are dependencies, including the missing alternative.
         // Opening a second representation must invalidate the old import.
@@ -105,10 +142,22 @@ fn resolve(
                     format!("Open {name}.no or {name}.lno to resolve this import")
                 }
             })?;
-        let body = match body {
-            Source::Text(text) => text,
-            Source::Disk(cached) => cached.read(&file)?.to_string(),
+        let (body, disk) = match body {
+            Source::Text(text) => (text, None),
+            Source::Disk(cached) => {
+                let raw = cached.read(&file)?;
+                (raw.to_string(), Some(raw))
+            }
         };
+        if let Some(files) = &mut selected {
+            files.insert(
+                name.to_owned(),
+                Selected {
+                    uri: file.clone(),
+                    disk,
+                },
+            );
+        }
         resolved.push(file.clone());
         literate::prepare(&file, body).map_err(|e| format!("{file}: {e}"))
     })
@@ -118,23 +167,91 @@ impl Analysis {
     pub fn resolve(
         self,
         uri: &str,
-        mut read: impl FnMut(&str) -> Result<Option<Source>, String>,
+        read: impl FnMut(&str) -> Result<Option<Source>, String>,
         stop: &Interrupt,
         previous: Option<&Document>,
     ) -> Document {
-        self.check(
-            |text, dependencies, resolved| {
-                resolve(uri, text, previous, stop, resolved, |file| {
-                    // Record even a failed lookup. Opening a missing sibling
+        self.with_imports(uri, read, stop, previous, None)
+    }
+
+    pub fn resolve_recording(
+        self,
+        uri: &str,
+        read: impl FnMut(&str) -> Result<Option<Source>, String>,
+        stop: &Interrupt,
+        previous: Option<&Document>,
+        index: &mut Docs,
+    ) -> Document {
+        self.with_imports(uri, read, stop, previous, Some(index))
+    }
+
+    fn with_imports(
+        self,
+        uri: &str,
+        mut read: impl FnMut(&str) -> Result<Option<Source>, String>,
+        stop: &Interrupt,
+        previous: Option<&Document>,
+        index: Option<&mut Docs>,
+    ) -> Document {
+        self.check(stop, |doc, parser| {
+            let mut files = HashMap::new();
+            let modules = resolve(
+                uri,
+                doc.literate.as_ref().map_or(&doc.text, |l| &l.source),
+                previous,
+                stop,
+                &mut doc.resolved,
+                index.as_ref().map(|_| &mut files),
+                |file| {
+                    // Record even failed lookups. Opening a missing sibling
                     // can expose further imports on the next check.
-                    dependencies.push(file.to_owned());
+                    doc.dependencies.push(file.to_owned());
                     read(file)
-                })
-                .map(Rc::new)
-            },
-            stop,
-            previous,
-        )
+                },
+            )?;
+            let modules = doc.modules.insert(Rc::new(modules));
+            let prior = previous.and_then(|d| d.prefix.as_ref());
+            // Entirely open or already indexed closures need no observations.
+            let Some(index) = index.filter(|docs| {
+                files
+                    .values()
+                    .any(|f| f.disk.is_some() && !docs.contains_key(&f.uri))
+            }) else {
+                return Prefix::prepare_after(parser, modules, stop, prior);
+            };
+            Prefix::prepare_observed(
+                parser,
+                modules,
+                stop,
+                prior,
+                &mut |name, kernel, mut unit, decls| {
+                    let file = &files[name];
+                    let Some(text) = &file.disk else { return };
+                    if index.contains_key(&file.uri) || stop.cancelled() {
+                        return;
+                    }
+                    let (mut doc, valid) = Document::blank(&file.uri, text.to_string(), None);
+                    if valid.is_err() {
+                        return;
+                    }
+                    doc.modules = None;
+                    // Entry documents track the entire import closure.
+                    // Indexes retain only direct edges, even in a long chain.
+                    for header in unit.tokens[..unit.at].windows(2) {
+                        if header[0].text == "%import" {
+                            let dep = &header[1].text;
+                            doc.resolved.push(files[dep].uri.clone());
+                            for ext in ["no", "lno"] {
+                                doc.dependencies.push(sibling(&file.uri, dep, ext));
+                            }
+                        }
+                    }
+                    let pass = Pass::Import(name, kernel, decls.into_iter());
+                    let indexed = Self::index(doc, &mut unit, pass, stop);
+                    index.insert(file.uri.clone(), indexed);
+                },
+            )
+        })
     }
 }
 
@@ -288,6 +405,7 @@ impl Document {
         }
         let new = rename_name(j, p)?;
         let mut changes = HashMap::new();
+        let mut edited_keys = Vec::new();
         let mut patches = Vec::new();
         for (file, d) in docs {
             if stop.cancelled() {
@@ -317,7 +435,9 @@ impl Document {
             if edits.is_empty() {
                 continue;
             }
-            index.get(&file_uri::normalize(file))?;
+            let file_key = file_uri::normalize(file);
+            index.get(&file_key)?;
+            edited_keys.push(file_key);
             edited.push_str(&d.text[cursor..]);
             changes.insert(file.clone(), edited);
             let edits = edits.join(",");
@@ -327,10 +447,17 @@ impl Document {
                 format!(r#"{}:[{}]"#, quote(file), edits)
             });
         }
-        // Recheck even importers that mention no renamed token. A new
-        // short name could mask a formerly inferred parameter there.
+        // Check the whole affected closure, even importers with no edit.
+        // A new short name can change a binding in a dependency.
+        let affected = invalidated(
+            docs,
+            &edited_keys
+                .iter()
+                .map(|file| (file.as_str(), Change::Tokens))
+                .collect(),
+        );
         for (file, d) in docs {
-            if !changes.contains_key(file) && !d.dependencies.contains(&key) {
+            if !changes.contains_key(file) && !affected.contains(&file_uri::normalize(file)) {
                 continue;
             }
             if d.diagnostics != "[]" {

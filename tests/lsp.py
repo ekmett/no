@@ -436,6 +436,49 @@ def literate():
     uri, td = previous
 
 
+def disk_overlay():
+    # Opening an unchanged dependency preserves its bindings. Moving its
+    # literate source changes only the positions and the version in edits.
+    root = Path(cwd) / "overlay"
+    root.mkdir()
+    api, lib, main = ((root / name).as_uri() for name in ("api.no", "lib.lno", "main.no"))
+    (root / "api.no").write_text("%class action a where\n  step : a -o a\n")
+    text = ("step in prose 🦀\n\n> %import api\n> color : type\n> step : color -o color\n"
+            "> %instance api::action color where\n>   step x = step x\n> id : A -o A\n> id x = x\n"
+            "> hue : color -> type\n> witness : hue C\n")
+    (root / "lib.lno").write_text(text)
+    opening(main, "%import lib\n%import api\n%open lib\ncall : color -o color\ncall f = id (api::step f)\n")
+    assert message(main, 1) == []
+
+    def check(row, version):
+        assert at(lib, "hover", row, 5)["contents"]["value"] == "api::step : a -o a"
+        assert at(lib, "hover", row, 14)["contents"]["value"] == "step : color -o color"
+        assert at(lib, "hover", row+4, 16)["contents"]["value"] == "C : color (inferred, quantity 0)"
+        assert at(main, "hover", 4, 10)["contents"]["value"] == "lib::id : {0 A : type}. A -o A"
+        refs = at(main, "references", 4, 20, context={"includeDeclaration": True})
+        sites = {api: span(1, 2, 6), lib: span(row, 4, 8), main: span(4, 13, 22)}
+        assert len(refs) == 3 and {r["uri"]: r["range"] for r in refs} == sites, refs
+        patches = at(lib, "rename", row, 5, newName="advance")["documentChanges"]
+        local, = [p for p in patches if p["textDocument"]["uri"] == lib]
+        assert local["textDocument"]["version"] == version
+        assert local["edits"] == [{"range": sites[lib], "newText": "advance"}]
+        # Renaming id to f would capture its use in the importer.
+        request("textDocument/rename", {"textDocument": {"uri": lib},
+                 "position": pos(row+1, 3), "newName": "f"}, -32602)
+
+    check(6, None)
+    opening(lib, text)
+    assert message(lib, 1) == []
+    check(6, 1)
+    assert edited(lib, 2, "More prose\n" + text) == []
+    check(7, 2)
+    send("textDocument/didClose", {"textDocument": {"uri": lib}})
+    assert message(lib, 2) == []
+    check(6, None)
+    send("textDocument/didClose", {"textDocument": {"uri": main}})
+    assert message(main, 1) == []
+
+
 def opening(path,text):
     send("textDocument/didOpen",{"textDocument":{"uri":path,"version":1,"languageId":"no","text":text}})
 
@@ -687,6 +730,7 @@ def run():
     public_bindings()
     classes()
     local_bindings()
+    disk_overlay()
     literate()
     transpose=(examples/"transpose.no").read_text()
     assert open_doc(transpose)==[]

@@ -59,9 +59,13 @@ send a notification. Saving the entry file forces a refresh even if
 file timestamps did not change.
 
 Navigation, references, workspace symbols and rename cover open
-documents and their loaded dependencies. A multi-file rename checks
-the proposed documents together and preserves local shadowing. The
-server returns edits for the client to apply and never writes to disk.
+documents and their loaded dependencies. For a closed file, the server
+can reuse navigation data from the import check. It checks the file
+independently when you open it or request a checked edit.
+
+A multi-file rename rechecks the proposed edits and all affected
+importers, including indirect ones, to preserve local shadowing.
+The server returns edits for the client to apply and never writes to disk.
 
 ## Inferred parameters
 

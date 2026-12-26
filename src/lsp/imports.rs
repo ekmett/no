@@ -1,7 +1,7 @@
 //! A batch reads only siblings requested by the LF resolver. The same
 //! body (including a failed lookup) is used throughout the transaction.
 use super::{diagnostics, Analysis, Change, HashMap, HashSet, Interrupt, Server};
-use crate::editor::{Source, UriIndex};
+use crate::editor::{invalidated, Document, Source, UriIndex};
 use crate::file_uri::{self, normalize, Body, Stamp};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -31,6 +31,22 @@ impl Server {
                 .get(uri)
                 .and_then(|d| Some((d.version?, d.text.as_str()))),
         }
+    }
+
+    // Rebuild a full checking context only for operations that need it.
+    // Use exactly the snapshot that supplied the binding locations.
+    pub(super) fn check_index(&self, uri: &str, doc: &Document, stop: &Interrupt) -> Document {
+        let names = UriIndex::new(self.docs.keys().map(String::as_str));
+        Analysis::new(uri, doc.text.clone(), None).resolve(
+            uri,
+            |key| {
+                Ok(names
+                    .get(key)?
+                    .map(|file| Source::Text(self.docs[file].text.clone())))
+            },
+            stop,
+            None,
+        )
     }
 
     pub(super) fn update(
@@ -151,6 +167,8 @@ impl Server {
 
         // Only a selected sibling gets a document. Both possible
         // extensions remain watched even when the import is ambiguous.
+        let stale = invalidated(&self.docs, &changes);
+        let mut indexed = HashMap::<String, Document>::new();
         let mut batch = HashMap::new();
         let mut watched = HashSet::new();
         let mut reachable: HashSet<_> = open.iter().cloned().collect();
@@ -173,35 +191,49 @@ impl Server {
             let changed = edited
                 || old.is_none_or(|d| d.version != version)
                 || version.is_none() && changes.contains_key(uri.as_str());
-            if changed || old.is_some_and(|d| d.invalidated(&changes)) {
-                let mut input = parsed
-                    .remove(uri.as_str())
-                    .unwrap_or_else(|| Analysis::new(&uri, text.to_owned(), version));
-                // A prefix is only an optimization. Cancellation can cost
-                // a cache hit but must not publish a partial document graph.
-                if let Some(old) = self.docs.get_mut(&uri).filter(|_| changed) {
-                    input.resume(old, &changes);
-                }
+            if changed || stale.contains(&normalize(&uri)) {
+                // Open documents always receive an independent editor check.
+                // A successful import check can also supply locations and
+                // scopes for a closed sibling. Failures follow the ordinary
+                // diagnostic path, including after a formerly valid import.
+                let doc = if let Some(doc) = indexed
+                    .remove(&uri)
+                    .filter(|doc| version.is_none() && doc.is_index())
+                {
+                    doc
+                } else {
+                    let mut input = parsed
+                        .remove(uri.as_str())
+                        .unwrap_or_else(|| Analysis::new(&uri, text.to_owned(), version));
+                    // A prefix is only an optimization. Cancellation can cost
+                    // a cache hit but must not publish a partial document graph.
+                    if let Some(old) = self.docs.get_mut(&uri).filter(|_| changed) {
+                        input.resume(old, &changes);
+                    }
+                    let old = self.docs.get(&uri);
+                    input.resolve_recording(
+                        &uri,
+                        |key| {
+                            if let Some(file) = overlays.get(key)? {
+                                return Ok(read(self, file).map(Source::Text));
+                            }
+                            if !local {
+                                return Ok(None);
+                            }
+                            disk.entry(key.to_owned())
+                                .or_insert_with(|| File {
+                                    stamp: file_uri::stamp(key),
+                                    body: Body::default(),
+                                })
+                                .source()
+                        },
+                        stop,
+                        old,
+                        &mut indexed,
+                    )
+                };
                 let old = self.docs.get(&uri);
-                let doc = input.resolve(
-                    &uri,
-                    |key| {
-                        if let Some(file) = overlays.get(key)? {
-                            return Ok(read(self, file).map(Source::Text));
-                        }
-                        if !local {
-                            return Ok(None);
-                        }
-                        disk.entry(key.to_owned())
-                            .or_insert_with(|| File {
-                                stamp: file_uri::stamp(key),
-                                body: Body::default(),
-                            })
-                            .source()
-                    },
-                    stop,
-                    old,
-                );
+
                 if edited
                     || old
                         .filter(|d| d.version.is_some() == version.is_some())
@@ -248,6 +280,55 @@ impl Server {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn import_indexes_follow_transitive_changes() {
+        let dir = std::env::temp_dir().join(format!("no-lsp-index-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let uri = |name| file_uri::name(&dir.join(name)).unwrap();
+        let entry = uri("entry.no");
+        let top = uri("top.no");
+        let middle = uri("middle.no");
+        let leaf = uri("leaf.no");
+        let source = "%import middle\nid : nat -o nat = x => x\nn = id middle::n";
+        fs::write(dir.join("leaf.no"), "n = 1").unwrap();
+        fs::write(dir.join("middle.no"), "%import leaf\nn = leaf::n").unwrap();
+        fs::write(dir.join("top.no"), source).unwrap();
+        let live = Interrupt::default();
+        let mut s = Server::default();
+        s.update(
+            entry.clone(),
+            1,
+            Some("%import top\nx = top::n".into()),
+            &live,
+        );
+        assert_eq!(s.docs[&entry].diagnostics, "[]");
+        for key in [&top, &middle, &leaf] {
+            assert!(s.docs[key].is_index(), "{key}");
+        }
+        assert!(!s.docs[&top].dependencies.contains(&leaf));
+
+        // A checked edit must use the published snapshot, even if the
+        // next refresh will discover a change on disk.
+        fs::write(dir.join("leaf.no"), "n : type").unwrap();
+        let full = s.check_index(&top, &s.docs[&top], &live);
+        assert!(!full.is_index());
+        assert_eq!(full.diagnostics, "[]");
+        assert_eq!(full.symbols(), s.docs[&top].symbols());
+        s.refresh(&live, false);
+        assert!(!s.docs[&top].is_index());
+        assert!(s.docs[&top].diagnostics.contains("type mismatch"));
+        assert!(s.docs[&entry].diagnostics.contains("type mismatch"));
+
+        fs::write(dir.join("leaf.no"), "n = 2").unwrap();
+        s.refresh(&live, false);
+        assert_eq!(s.docs[&entry].diagnostics, "[]");
+        assert_eq!(s.docs[&top].diagnostics, "[]");
+        s.update(top.clone(), 3, Some(source.into()), &live);
+        assert_eq!(s.docs[&top].version, Some(3));
+        assert!(!s.docs[&top].is_index());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn refresh_publishes_one_consistent_disk_revision() {
