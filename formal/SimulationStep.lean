@@ -46,9 +46,12 @@ theorem offset_eq (h : SaltedBatch.Tag → Nat) (a : SaltedBatch.Site)
     · rw [ih,List.length_map,List.length_range]
 
 -- The same offsets address independent label and opened-salt tapes.
-def table (P : Record.Plan) (xs : List Word) : Labels :=
+-- Inline the producer so each partial application captures the schedule
+-- and array once, before the individual site lookups.
+@[macro_inline] def table (P : Record.Plan) (xs : List Word) : Labels :=
+  let s := trees P
   let a := xs.toArray
-  fun i => a[offset (trees P).height i (trees P).trees]?.getD 0
+  fun i => a[offset s.height i s.trees]?.getD 0
 
 def words (P : Record.Plan) := Sampling.draws (List.finRange (2^256)) (trees P).sites.length
 

@@ -32,11 +32,16 @@ private theorem index {k : Nat} (h : k < 3) : (axis (lane k)).val = k := by
   have : k = 0 ∨ k = 1 ∨ k = 2 := by omega
   rcases this with rfl|rfl|rfl <;> rfl
 
-def offset (p : ScalarView.Script P sel F E) (j : EarlyRows.Column Column) (i : Nat) :=
-  match j with
-  | .bit b => 8*(i-body P) + b.val
-  | .late c => bits p + 3*(i-231) + (axis c).val
-  | .acc c b => bits p + helpers p + 24*(i-max (body P) 231) + 8*(axis c).val + b.val
+-- Capture the public block boundaries once when the address function
+-- is applied to a script, before reading individual cells.
+@[macro_inline] def offset (p : ScalarView.Script P sel F E) : EarlyRows.Column Column → Nat → Nat :=
+  let b := body P
+  let k := bits p
+  let l := helpers p
+  fun j i => match j with
+    | .bit t => 8*(i-b) + t.val
+    | .late c => k + 3*(i-231) + (axis c).val
+    | .acc c t => k + l + 24*(i-max b 231) + 8*(axis c).val + t.val
 
 def address (x : Cell p) := offset p x.1 x.2.val
 

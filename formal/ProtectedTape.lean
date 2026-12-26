@@ -21,6 +21,39 @@ def read (xs : List F) : p.Draws × p.Masks :=
   (fun j i => xs[offset p j i.val.val]?.getD 0,
     MaskSampler.sample (ProtectedRandom.domain p) (coefficients p xs))
 
+-- The same row-major tape with constant-time indexing. The returned
+-- draw function and all cubic coefficients share one array.
+def inputs (xs : List F) : p.Draws × MaskSampler.Coeff E (n p) :=
+  let a := xs.toArray
+  let address := offset p
+  let base := free p
+  let cubic (i : Fin (2*n p)) : E :=
+    let k := base + 3*i.val
+    ⟨a[k]?.getD 0, a[k+1]?.getD 0, a[k+2]?.getD 0⟩
+  (fun j i => a[address j i.val.val]?.getD 0,
+    ⟨List.ofFn cubic,List.length_ofFn⟩)
+
+theorem inputs_eq (xs : List F) : inputs p xs = ((read p xs).1,coefficients p xs) := by
+  unfold read inputs
+  apply Prod.ext
+  · funext j i
+    simp only [List.getElem?_toArray]
+  · apply Subtype.ext
+    apply congrArg List.ofFn
+    funext i
+    simp only [coefficient,position,List.getElem?_toArray]
+    simp only [show (0 : Fin 3).val = 0 from rfl,show (1 : Fin 3).val = 1 from rfl,
+      show (2 : Fin 3).val = 2 from rfl,Nat.add_zero]
+
+private def indexed (xs : List F) : p.Draws × p.Masks :=
+  let (rows,cs) := inputs p xs
+  (rows,MaskSampler.sample (ProtectedRandom.domain p) cs)
+
+@[csimp] theorem read_eq : @read = @indexed := by
+  funext P sel p xs
+  rw [indexed,inputs_eq]
+  rfl
+
 theorem read_append {xs : List F} (len : xs.length = count p) (tail : List F) :
     read p (xs ++ tail) = read p xs := by
   have atIndex (i : Nat) (inside : i < count p) :
@@ -85,6 +118,8 @@ theorem uniform :
     exact List.mem_flatMap.mpr ⟨x.1,(ProtectedRandom.draws p).full _,
       List.mem_map.mpr ⟨x.2,(ProtectedRandom.draws p).all _,rfl⟩⟩
 
+#print axioms inputs_eq
+#print axioms read_eq
 #print axioms read_append
 #print axioms injective_read
 #print axioms count_eq
