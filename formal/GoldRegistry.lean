@@ -62,7 +62,7 @@ def Ordered (ω : Tape) : Script I → Tree → Prop
 
 variable {ω : Tape} {prog : Script I} {x : State p} {tree : Tree}
 
-private theorem grows (keys : Support) (a : Reply) (tree : Tree) :
+theorem grows (keys : Support) (a : Reply) (tree : Tree) :
     ∃ later, extend a keys tree = later ++ tree := by
   induction keys generalizing tree with
   | nil => exact ⟨[],rfl⟩

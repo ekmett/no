@@ -1,4 +1,5 @@
 import GoldMix
+import GoldMerkleRoles
 
 /- Merkle events required by an accepted Goldilocks table replay.
    This list is a membership test against the enclosing history. It
@@ -50,7 +51,7 @@ theorem logged (inc : events keys p ⊆ hist) : Logged keys (prefixes hist) hist
       (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_append_right _ mem))))
 
 private def Digests (hash : Bytes → Pin) (es : History) :=
-  ∀ e ∈ es, ∃ m, e = Event.digest m (hash m)
+  ∀ e ∈ es, ∃ m, e = Event.digest m (hash m) ∧ GoldRoleSeparation.Issued .merkle m
 
 variable {A : Type} {digest : Bytes → Pin}
 
@@ -61,11 +62,15 @@ private theorem Digests.append {xs ys : History} (x : Digests digest xs) (y : Di
 
 private theorem collected (reader : BatchBytes.Reader A) (schema : Schema A)
     (hash : Bytes → Pin) (root : Pin) (ids : List Nat) (input : Bytes) :
-    Digests hash (MerkleCalls.receive reader schema hash root ids input).1 := by
+    GoldMerkleRoles.Framed schema → Digests hash (MerkleCalls.receive reader schema hash root ids input).1 := by
+  intro framed
   unfold MerkleCalls.receive
   split
   · simp [Digests]
-  · exact MerkleCalls.Program.emitted _ hash
+  · rename_i batch rest _
+    intro e mem
+    obtain ⟨m,rfl⟩ := (MerkleCalls.program schema .raw ids batch).emitted hash e mem
+    exact ⟨m,rfl,GoldMerkleRoles.tagged framed hash ids batch mem⟩
 
 private theorem receive (c : GoldMerkle.Code A) (k : Nat) (fit : k ≤ 32)
     (hash : Bytes → Pin) (root : Pin) (ids : List Nat) (input : Bytes) :
@@ -73,20 +78,21 @@ private theorem receive (c : GoldMerkle.Code A) (k : Nat) (fit : k ≤ 32)
   unfold GoldMerkle.receive
   split
   · simp [Digests]
-  · exact collected _ _ _ _ _ _
+  · exact collected _ _ _ _ _ _ (GoldMerkleRoles.gold c k fit)
 
 -- The input to each leaf hash still includes its tree identity and
 -- salt. Projection forgets those bytes only in the returned rows.
 private theorem received (nonce : Option Bytes) (tree : SaltedMerkle.Tree) (f : Format A)
     (reader : BatchBytes.Reader A) (hash : Bytes → Pin) (root : Pin)
     (ids : List Nat) (input : Bytes) :
-    Digests hash (SaltedMerkle.receive nonce tree f reader hash root ids input).1 := by
+    GoldMerkleRoles.Framed f.schema → Digests hash (SaltedMerkle.receive nonce tree f reader hash root ids input).1 := by
+  intro framed
   cases nonce with
-  | none => exact collected reader f.schema hash root ids input
+  | none => exact collected reader f.schema hash root ids input framed
   | some n =>
     rw [SaltedMerkle.receive]
     split
-    · exact collected (SaltedMerkle.read reader) (SaltedMerkle.format n tree f) hash root ids input
+    · exact collected (SaltedMerkle.read reader) _ hash root ids input (GoldMerkleRoles.salted n tree f)
     · simp [Digests]
 
 private theorem batches {ids : List Nat} {terminal : GoldCubic.E} {ls : List GoldFri.Layer}
@@ -121,7 +127,7 @@ private theorem table {nonce : Option Bytes} {tree : SaltedMerkle.Tree}
   rename_i fit
   obtain ⟨⟨rows,rest⟩,_,done⟩ := Option.bind_eq_some_iff.mp ok
   cases done
-  exact received nonce tree (c.format _ fit) c.read (answer hash) root ids proof
+  exact received nonce tree (c.format _ fit) c.read (answer hash) root ids proof (GoldMerkleRoles.gold c _ fit)
 
 private theorem replay (ok : GoldTables.readChecked hash n context keys proof = some p) :
     Digests (answer hash) (calls p) := by
@@ -143,13 +149,25 @@ variable {s : GoldMix.Spec} {reserve : Nat} {late : Bytes}
 
 -- No declaration can be synthesized by reading an authentication path.
 -- Each event records the pin derived from the corresponding hash call.
-theorem emitted (ok : GoldMix.readChecked hash reserve s late keys proof = some p) :
-    ∀ e ∈ calls p, ∃ msg, e = Event.digest msg (NativeMerkle.pin (hash msg 32)) := by
+private theorem parsed (ok : GoldMix.readChecked hash reserve s late keys proof = some p) :
+    Digests (answer hash) (calls p) := by
   obtain ⟨⟨_,_⟩,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨pkt,read,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_,_,done⟩ := Option.bind_eq_some_iff.mp ok
   cases done
   exact replay read
+
+theorem emitted (ok : GoldMix.readChecked hash reserve s late keys proof = some p) :
+    ∀ e ∈ calls p, ∃ msg, e = Event.digest msg (NativeMerkle.pin (hash msg 32)) := by
+  intro e mem
+  obtain ⟨msg,eq,_⟩ := parsed ok e mem
+  exact ⟨msg,eq⟩
+
+theorem tagged (ok : GoldMix.readChecked hash reserve s late keys proof = some p) :
+    GoldMerkleRoles.Tagged (calls p) := by
+  intro m d mem
+  obtain ⟨msg,eq,role⟩ := parsed ok _ mem
+  exact (Event.digest.inj eq).1.symm ▸ role
 
 -- Equivalently, supply just the raw inputs to BLAKE3 and the root
 -- declarations. The enclosing history may already contain a repeated read.
@@ -273,6 +291,7 @@ theorem unchanged {pre : Prefixes} (inc : Logged keys pre hist p)
     | some root => exact stable_table (inc.mask root eq) _ _ _ _ _
 
 #print axioms emitted
+#print axioms tagged
 #print axioms logged
 #print axioms logged_of_raw
 #print axioms raw_iff

@@ -6400,6 +6400,39 @@ preserves the draw. Successful replay supplies valid geometry and
 lists the three declarations. A schedule must still fix the
 descriptor and declare those roots before the group is revealed.
 
+[GoldOuterRole.injective](GoldOuterRole.lean) distinguishes eleven
+public wrapper formats by their serialized bytes. Widths and coordinate
+metadata are compared as encoded. [GoldOuterReplay](GoldOuterReplay.lean)
+matches five wrapper digests to plain v1 and seven to padded v3.
+The public source and compiled plan digests are inputs to this count.
+The late context covers the full late proof in v1. In v3 it uses the
+scalar prefix, replies and the digest of the final draw message.
+
+[GoldOuterLinks.Linked.resolve](GoldOuterLinks.lean) recovers a typed
+wrapper from the history preceding a monitored reference. It assumes
+safe digest history and logged wrapper calls. A monitor can reserve
+up to five direct references per wrapper. The partial inverse here
+is a mathematical definition. All of its references are among the
+contiguous 32-byte windows of the input.
+
+[GoldLateParsed.lean](GoldLateParsed.lean) recovers each late
+descriptor's stage from its message bytes in both accepted profiles.
+For native weights, folds and paths, the [parser](GoldLateRoles.lean)
+recovers the integer pin, modulus, shift, domain size, table digest and
+claim. The fold prefix contains one complete root and challenge pair
+per prior round. A final 32-byte word denotes a terminal scalar only
+after the last round.
+
+[GoldLateReferences.lean](GoldLateReferences.lean) selects at most two
+32-byte digest windows per message. In the padded profile, every
+outside counter references the paired binding and the integer pin.
+The nine auxiliary draws reference just the paired binding. After
+absorption of the eight claims the common weights, folds and paths
+reference the resulting digest and the pin. The quotient draw references
+only the resulting digest. [GoldLateWindows.lean](GoldLateWindows.lean)
+proves these lists agree with the parsed fields. Ordering the digest
+publications before the corresponding reads remains a separate condition.
+
 [GoldTyped.sound](GoldTyped.lean) derives the journal lookup check
 for a typed adversarial program. The program declares roots, opens
 groups of streams and emits files. Its declarations and request

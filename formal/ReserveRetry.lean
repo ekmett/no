@@ -47,7 +47,7 @@ def Accepted (e : Air.Encoding F Goldilocks.p) (mode : Mode) (P : Record.Plan) (
   ∃ (m : Nat) (sel : Selection),
     let E := experiment (Ω:=Unit) e mode P h first N m
     ∃ (L : Late E (rows P h) sel) (u : FieldOf sel) (msg : E.Reply sel),
-      LinkedRetry.Selected log E sel ∧ Seen log (.outside L) u ∧ Eligible L u ∧
+      LinkedRetry.Allowed log E sel ∧ Seen log (.outside L) u ∧ Eligible L u ∧
       agrees P sel L.sched u msg ∧
       LinkedRetry.Checked log .late L.pairs L.mask (Columns L u msg) ∧
       Early e mode P h N log first sel L.sched L.aux.root u msg.answer m
@@ -59,7 +59,7 @@ theorem source (ok : RetainedRecord.Valid P) (header : Encoding.Bytes)
   obtain ⟨m,sel,L,u,msg,chosen,point,eligible,eq,late,early⟩ := game
   apply Classical.byContradiction
   intro bad
-  exact safe.excludes (msg:=msg) (scarce ok header limit room bad) chosen point eligible late
+  exact safe.excludes_allowed (msg:=msg) (scarce ok header limit room bad) chosen point eligible late
     ⟨sampled safe early,eq⟩
 
 def Agrees (e : Air.Encoding F Goldilocks.p) (mode : Mode) (P : Record.Plan) (h N : Nat)

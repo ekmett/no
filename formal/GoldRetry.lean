@@ -68,7 +68,7 @@ def AcceptedWith (e : Air.Encoding F Goldilocks.p) (mode : Mode) (P : Record.Pla
 
 def Accepted (e : Air.Encoding F Goldilocks.p) (mode : Mode) (P : Record.Plan) (h N : Nat)
     (log : History (params mode P h N)) (first : First F) :=
-  AcceptedWith e mode P h N log first (LinkedRetry.Selected log)
+  AcceptedWith e mode P h N log first (LinkedRetry.Allowed log)
 
 theorem source (ok : RetainedRecord.Valid P) (header : Encoding.Bytes) (limit : bytes P h ≤ 2^20)
     (room : mode.width (bytes P h) < 2^30) (safe : Safe log)
@@ -77,7 +77,7 @@ theorem source (ok : RetainedRecord.Valid P) (header : Encoding.Bytes) (limit : 
   obtain ⟨m,sel,L,u,msg,chosen,point,eligible,eq,late,early⟩ := game
   apply Classical.byContradiction
   intro bad
-  exact safe.excludes (msg:=msg) (scarce ok header limit room bad) chosen point eligible late
+  exact safe.excludes_allowed (msg:=msg) (scarce ok header limit room bad) chosen point eligible late
     ⟨msg.2,sampled safe early,eq⟩
 
 -- One witness answers every passing early check for this pin, even

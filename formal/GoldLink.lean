@@ -125,6 +125,17 @@ def LateIssued (proper : NativeMerkle.Proper hash) (fuel : Nat) (source : String
         Seen log (.outside (GoldRotation.table P first hist v.frame.nonce v.frame.late r geo))
           v.run.late.transcript.outside
 
+-- Both released profiles check that the projection cap vanishes.
+-- The concrete selector is still checked by readChecked. Its SHAKE
+-- inputs do not need typed entries in the soundness experiment.
+structure AfterSelection (proper : NativeMerkle.Proper hash) (fuel : Nat) (source : String)
+    (pre : GoldTables.Prefixes) (hist : MerklePrefix.History)
+    (log : Log m P) (v : View) : Prop where
+  earlyRoots : GoldTables.Logged v.keys pre hist v.packet
+  early : EarlyCalls hash log pre v.keys v.packet v.run.late.context m.r v.spec
+  late : ∀ fit : Fit m P,
+    LateIssued proper fuel source m P hist log v (oracle m P fit pre v.frame)
+
 structure Coverage (proper : NativeMerkle.Proper hash) (fuel : Nat) (source : String)
     (pre : GoldTables.Prefixes) (hist : MerklePrefix.History)
     (log : Log m P) (v : View) : Prop where
@@ -135,6 +146,12 @@ structure Coverage (proper : NativeMerkle.Proper hash) (fuel : Nat) (source : St
       (NativeRetry.pair (hash.shake (PriorFixation.projection (NativeMerkle.pin v.run.pin) i) 32))
   late : ∀ fit : Fit m P,
     LateIssued proper fuel source m P hist log v (oracle m P fit pre v.frame)
+
+theorem Coverage.after {proper : NativeMerkle.Proper hash}
+    (c : Coverage proper fuel source pre hist log v) :
+    AfterSelection proper fuel source pre hist log v :=
+  ⟨c.earlyRoots,c.early,c.late⟩
+
 def preimageFor (hash : NativeFri.Suite) (m : Mode) (P : Record.Plan) (source : String)
     (frame : Frame) :=
   preimage m P (NativeProjection.digest hash source)
@@ -220,26 +237,21 @@ theorem initial (proper : NativeMerkle.Proper hash)
       (oracle m P fit pre v.frame) v.spec 177 :=
   initial_of_calls proper safe logged.earlyRoots logged.early fit root nonce keys earlyRead len
 
-theorem accepted (proper : NativeMerkle.Proper hash)
+theorem accepted_after (proper : NativeMerkle.Proper hash)
     (parsed : TextRecord.decodePlan source = some P)
     (read : Decoded hash fuel m source proof v)
-    (safe : MerklePrefix.Safe hist) (logged : Coverage proper fuel source pre hist log v)
+    (safe : MerklePrefix.Safe hist) (logged : AfterSelection proper fuel source pre hist log v)
     (fit : Fit m P) :
     Accepted P (oracle m P fit pre v.frame) m log := by
+  have zero := (properties parsed read).2.2.2.2.1
   obtain ⟨found,checked,keys,request,earlyRead⟩ := read
   obtain ⟨plan,_,_,_,_,chosen,f,hit,_,pin,lateOk,_,root,_,_,_,_,nonce⟩ := linked checked
   obtain rfl : P = v.run.plan := Option.some.inj (parsed.symm.trans plan)
   have same := Option.some.inj (hit.symm.trans found)
   subst f
   let A := oracle m v.run.plan fit pre v.frame
-  have selected : Selected log (exp m v.run.plan A) v.run.late.sel := by
-    have len : v.run.pin.length = 32 := by rw [pin]; exact proper _
-    have drew : NativeProjection.First hash (NativeMerkle.pin v.run.pin).val v.run.late.sel := by
-      simpa [NativeMerkle.pin,len] using chosen
-    have eq := NativeRetry.first_pair drew
-    exact ⟨_,logged.candidates fit drew.counter (Nat.le_refl _),
-      congrArg Prod.fst eq,congrArg Prod.snd eq⟩
-  have start := initial proper safe logged fit root nonce keys earlyRead
+  have selected : Allowed log (exp m v.run.plan A) v.run.late.sel := .inl zero
+  have start := initial_of_calls proper safe logged.earlyRoots logged.early fit root nonce keys earlyRead
   have issued := logged.late fit
   unfold GoldVerifier.request at request
   cases m with
@@ -274,6 +286,14 @@ theorem accepted (proper : NativeMerkle.Proper hash)
     rw [L.reserve]
     exact GoldRotation.checked proper safe lateRead loggedRoots rfl calls
 
+theorem accepted (proper : NativeMerkle.Proper hash)
+    (parsed : TextRecord.decodePlan source = some P)
+    (read : Decoded hash fuel m source proof v)
+    (safe : MerklePrefix.Safe hist) (logged : Coverage proper fuel source pre hist log v)
+    (fit : Fit m P) :
+    Accepted P (oracle m P fit pre v.frame) m log :=
+  accepted_after proper parsed read safe logged.after fit
+
 -- After a declaration the rest of the history cannot change the first
 -- oracle. Express the conclusion without choosing any log cut.
 theorem unchanged (fit : Fit m P) (root : v.keys.first = NativeMerkle.pin v.frame.early)
@@ -296,16 +316,27 @@ def Meaning (hash : NativeFri.Suite) (fuel : Nat) (source : String) (proof : Byt
     NativeProjection.First hash v.run.pin v.run.late.sel ∧
     Agrees P (preimageFor hash m P source v.frame) (prior m P fit hist v.frame) m log
 
-theorem coherent (proper : NativeMerkle.Proper hash)
+def Linked (proper : NativeMerkle.Proper hash) (fuel : Nat)
+    (source : String) (proof : Bytes) (hist : MerklePrefix.History) (log : Log m P) :=
+  ∀ v, Decoded hash fuel m source proof v → ∃ pre, AfterSelection proper fuel source pre hist log v
+
+theorem Covered.linked {proper : NativeMerkle.Proper hash}
+    (c : Covered proper fuel source proof hist log) :
+    Linked proper fuel source proof hist log := by
+  intro v read
+  obtain ⟨pre,all⟩ := c v read
+  exact ⟨pre,all.after⟩
+
+theorem coherent_after (proper : NativeMerkle.Proper hash)
     (parsed : TextRecord.decodePlan source = some P)
     (rootsSafe : MerklePrefix.Safe hist) (safe : Safe log)
-    (coverage : Covered proper fuel source proof hist log)
+    (coverage : Linked proper fuel source proof hist log)
     (passed : GoldVerifier.verify hash fuel m source proof = true) :
     Meaning hash fuel source proof hist log := by
   obtain ⟨v,read⟩ := decoded passed
   obtain ⟨pre,logged⟩ := coverage v read
   obtain ⟨pin,limit,room,fit,_⟩ := properties parsed read
-  have evidence := accepted proper parsed read rootsSafe logged fit
+  have evidence := accepted_after proper parsed read rootsSafe logged fit
   obtain ⟨plan,_,_,_,_,selected,f,parsedFrame,canonical,_,_,_,early,_⟩ := linked read.2.1
   have same := Option.some.inj (parsedFrame.symm.trans read.1)
   subst f
@@ -315,15 +346,23 @@ theorem coherent (proper : NativeMerkle.Proper hash)
   | plain => exact GoldRetry.coherent (RetainedRecord.valid parsed) _ limit room safe evidence
   | padded => exact ReserveRetry.coherent (RetainedRecord.valid parsed) _ limit room safe evidence
 
+theorem coherent (proper : NativeMerkle.Proper hash)
+    (parsed : TextRecord.decodePlan source = some P)
+    (rootsSafe : MerklePrefix.Safe hist) (safe : Safe log)
+    (coverage : Covered proper fuel source proof hist log)
+    (passed : GoldVerifier.verify hash fuel m source proof = true) :
+    Meaning hash fuel source proof hist log :=
+  coherent_after proper parsed rootsSafe safe coverage.linked passed
+
 -- First-issuance laws hold on the full population, including rejected
 -- attempts. A tape can submit many files. We charge it only once.
-theorem sound {Ω : Type} {suite : Ω → NativeFri.Suite} {files : Ω → List Bytes}
+theorem sound_after {Ω : Type} {suite : Ω → NativeFri.Suite} {files : Ω → List Bytes}
     {tapes : List Ω} {z : List Stage} {result : Ω → Log m P}
     {digests : Ω → MerklePrefix.History} {D R : Nat}
     (proper : ∀ ω, NativeMerkle.Proper (suite ω))
     (parsed : TextRecord.decodePlan source = some P)
-    (coverage : ∀ ω ∈ tapes, ∀ b ∈ files ω,
-      Covered (proper ω) fuel source b (digests ω) (result ω))
+    (coverage : ∀ ω ∈ tapes, MerklePrefix.Safe (digests ω) → ∀ b ∈ files ω,
+      Linked (proper ω) fuel source b (digests ω) (result ω))
     (roots : MerklePrefix.Run (fun msg ω => NativeMerkle.digest (proper ω) msg)
       digests tapes [] D R)
     (search : Search z tapes result) :
@@ -353,10 +392,30 @@ theorem sound {Ω : Type} {suite : Ω → NativeFri.Suite} {files : Ω → List 
       apply Classical.or_iff_not_imp_left.mpr
       intro ok
       exact fun safe => wrong
-        (coherent _ parsed (Classical.byContradiction ok) safe (coverage t mem file submitted) pass)
+        (coherent_after _ parsed (Classical.byContradiction ok) safe (coverage t mem (Classical.byContradiction ok) file submitted) pass)
   · rw [Distance.count_zero (fun ω mem hit => live ⟨ω,mem,hit⟩),Nat.mul_zero]
     exact Nat.zero_le _
 
+theorem sound {Ω : Type} {suite : Ω → NativeFri.Suite} {files : Ω → List Bytes}
+    {tapes : List Ω} {z : List Stage} {result : Ω → Log m P}
+    {digests : Ω → MerklePrefix.History} {D R : Nat}
+    (proper : ∀ ω, NativeMerkle.Proper (suite ω))
+    (parsed : TextRecord.decodePlan source = some P)
+    (coverage : ∀ ω ∈ tapes, ∀ b ∈ files ω,
+      Covered (proper ω) fuel source b (digests ω) (result ω))
+    (roots : MerklePrefix.Run (fun msg ω => NativeMerkle.digest (proper ω) msg)
+      digests tapes [] D R)
+    (search : Search z tapes result) :
+    let p := params m P
+    let bad := fun ω => ∃ b ∈ files ω, GoldVerifier.verify (suite ω) fuel m source b = true ∧
+      ¬Meaning (suite ω) fuel source b (digests ω) (result ω)
+    2^256 * p.den * Distance.count tapes bad ≤
+      (p.den * (D*R + 3*(D*(D-1)/2)) + 2^256 * LinkedRetry.total p z) * tapes.length :=
+  sound_after proper parsed (fun w hw _ b hb => (coverage w hw b hb).linked) roots search
+
+#print axioms accepted_after
+#print axioms coherent_after
+#print axioms sound_after
 #print axioms decoded
 #print axioms properties
 #print axioms initial

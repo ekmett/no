@@ -363,20 +363,43 @@ theorem Safe.ordinary {E : Experiment Unit} {sel : Selection}
   have eq : candidate pair.1 = sel.field.q := congrArg PrimeCheck.modulus k
   exact fun often => safe.read seen ⟨scarce,eq.symm ▸ often⟩
 
+-- A zero projection cap rules out a frequent characteristic for
+-- *every* certified choice. The selector's distribution is irrelevant.
+def Allowed (h : History p) (E : Experiment Unit) (sel : Selection) :=
+  p.cap = 0 ∨ Selected h E sel
+
+theorem Safe.ordinary_of_allowed {E : Experiment Unit} {sel : Selection}
+    (safe : Safe h) (scarce : Scarce E p.cap) (chosen : Allowed h E sel) :
+    ¬Frequent E sel.field.q := by
+  rcases chosen with zero | selected
+  · intro frequent
+    have few := scarce [sel.field.q] (by simp) (by simpa using frequent)
+    simp [zero] at few
+  · exact safe.ordinary scarce selected
+
+theorem Safe.excludes_allowed {E : Experiment Unit} {sel : Selection}
+    {L : Late E p.late sel} {u : FieldOf sel} {msg : E.Reply sel}
+    (safe : Safe h) (scarce : Scarce E p.cap) (chosen : Allowed h E sel)
+    (point : Seen h (.outside L) u) (ok : Eligible L u)
+    (late : Checked h .late L.pairs L.mask (Columns L u msg)) :
+    ¬ E.evidence sel L.sched L.aux u msg := by
+  intro early
+  exact safe.read point ⟨safe.ordinary_of_allowed scarce chosen,ok,msg,early,
+    safe.heavy (i:=.late) L.arity (Nat.lt_of_lt_of_le (by decide : 0 < 2) L.dom.size) late⟩
+
 theorem Safe.excludes {E : Experiment Unit} {sel : Selection}
     {L : Late E p.late sel} {u : FieldOf sel} {msg : E.Reply sel}
     (safe : Safe h) (scarce : Scarce E p.cap) (chosen : Selected h E sel)
     (point : Seen h (.outside L) u) (ok : Eligible L u)
     (late : Checked h .late L.pairs L.mask (Columns L u msg)) :
-    ¬ E.evidence sel L.sched L.aux u msg := by
-  intro early
-  exact safe.read point ⟨safe.ordinary scarce chosen,ok,msg,early,
-    safe.heavy (i:=.late) L.arity (Nat.lt_of_lt_of_le (by decide : 0 < 2) L.dom.size) late⟩
+    ¬ E.evidence sel L.sched L.aux u msg :=
+  safe.excludes_allowed scarce (.inr chosen) point ok late
 
 #print axioms charge
 #print axioms counts
 #print axioms total_eq
 #print axioms unsafe_bound
 #print axioms Safe.heavy
+#print axioms Safe.excludes_allowed
 #print axioms Safe.excludes
 end No.LinkedRetry
