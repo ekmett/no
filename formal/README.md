@@ -6393,6 +6393,15 @@ the read and answer conditions for each original entry. The deterministic
 history alone cannot establish the conditional sampling laws required
 for a `NativeJoint.Execution` across tapes.
 
+[NativeWorld.laws](NativeWorld.lean) constructs a nonempty finite model
+of [NativeRaw.Laws](NativeRaw.lean) for any fixed finite input list and
+fuel. Each distinct engine and message gets `max fuel 64` independent
+32-byte blocks. Repeated reads share prefixes. Later blocks and all
+unsupported streams are zero. A filter may see every other stream and
+all earlier blocks of this one. The full 2,048-byte path law applies
+before revealing any part of that stream. This symbolic product makes
+no claim about concrete hash implementations.
+
 [NativeReplay.lean](NativeReplay.lean) runs the instrumented file
 program using only replies in a joint journal. Missing calls or an
 absent FRI group return `none`. Completed checks return `some false` or
@@ -7514,6 +7523,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeHistory.selection, derive, play and sound](NativeHistory.lean) | Earlier raw replies determine the prerequisite results on each branch, including refusals. | [Grouped raw laws](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals) |
 | [No.NativeJoint.projections, repeat_read, counts and sound](NativeJoint.lean) | One chronological execution supplies the three histories, preserves repeated prefixes and charges each message once. | [Shared oracle history](../SOUNDNESS.md#one-chronological-oracle-history) |
 | [No.NativeNormalize.run, served and bounds](NativeNormalize.lean) | Expand chronological requests, including repeats and refusals, with explicit issue limits and exact erasure. | [Shared oracle history](../SOUNDNESS.md#one-chronological-oracle-history) |
+| [No.NativeWorld.live, independent, joint and laws](NativeWorld.lean) | A finite product of 256-bit words supplies conditional block and whole-path sampling laws. | [Raw stream laws](NativeRaw.lean) |
 | [No.NativeCalls.select_eq, derive_eq, groups and declarations](NativeCalls.lean) | Replay exact selector and FRI requests, retaining failed reads and repeated XOF prefixes. | [Native transcript](NativeFri.lean) |
 | [No.NativeFile.erase and coverage](NativeFile.lean) | Instrumentation preserves the local verifier result and recovers the candidate, challenge and Merkle read premises for accepted files. | [Batch call interpreter](NativeBatchCalls.lean) |
 | [No.NativeRelation.accepted, compact, rejected and sound](NativeRelation.lean) | Recover the displayed grounded scalar claim. A false answer implies a false full record in the native experiment. | [Source semantics](Source.lean) and [LF evidence](Certification.lean) |
