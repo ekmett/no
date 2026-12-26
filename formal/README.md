@@ -7128,6 +7128,22 @@ definitions. The authenticator must bind every value it accepts at
 the requested coordinates to the evaluation of that matrix. This
 evaluation alone proves none of the frame or range obligations.
 
+[WireSplit.lean](WireSplit.lean) specializes the reverse tape at
+known integers indexed by their original declaration numbers.
+A slot can be known through disclosure or a public computation whose
+result agrees with that slot in the same fixed record. The supplied
+input adapter alone leaves all private product cuts in the request.
+Repeated reads accumulate before substitution and literals keep their
+original bias. The private reader handles only unknown slots with
+nonzero coefficients. The reserve terms stay in the masked reply.
+
+Adding back the public contributions recovers the original masked
+reply and preserves both checker verdicts on the same packet and path.
+A protocol must separately bind every disclosed value, including
+repeated entries, and check any derived results against that record.
+The identity leaves all constraints, frame dimensions and mask
+requirements unchanged and makes no privacy claim.
+
 [JointOpening.uniform](JointOpening.lean) covers the same sumcheck path
 together with the complete [masked FRI view](MaskedView.lean).
 The first scheduled point is `u`. The trace and the sumcheck data
@@ -7649,6 +7665,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.PublicOpening.combined, verified, complete, sound and joint](PublicOpening.lean) | One sumcheck covers both word and reserve contributions. Its public verification predicate assumes authentication of one combined terminal value. | [Masked replies](MaskedWire.lean) and [interleaved sumcheck](InterleavedView.lean) |
 | [No.PublicCheck.verify_iff, honest, required and sound](PublicCheck.lean) | The public field checker consumes one coefficient pair per round and requires accepted evidence for the combined terminal value. | [Conditional verifier](PublicOpening.lean) |
 | [No.MatrixCheck.verify_iff, required, complete and sound](MatrixCheck.lean) | Derive the unique matrix evaluation from the terminal scalar and check one token on the extended path. | [Byte matrix](PublicMatrix.lean) and [public packet](PublicCheck.lean) |
+| [No.WireSplit.splitKnown, restored, reply_iff and check](WireSplit.lean) | Specialize the three requests at known wire coordinates and restore the same masked reply. | [Reverse tape](WireOpening.lean) and [public packet](PublicCheck.lean) |
 | [No.JointOpening.uniform, coefficients and encoded](JointOpening.lean) | Joint simulation of the masked FRI observations and one complete sumcheck path sharing the same reserve cells. | [Masked view](MaskedView.lean) and [public opening](PublicOpening.lean) |
 | [No.WireStream.basis, coefficients and provenance](WireStream.lean) | A checked physical reverse pass emits the exact affine offsets and private coefficients. Every active private input retires once by logical address, including aliased inputs and product cuts. | [Word coefficient comparison](../proof/src/field/wire_tests.rs) |
 | [No.WireStream.displacement and bytes](WireStream.lean) | The original declaration index locates the little-endian block. Evaluating only emitted blocks gives the dense reply on a disclosed record. | [Bridge](WireCases.lean) and [construction cost](../proof/bench/coefficients.rs) |
