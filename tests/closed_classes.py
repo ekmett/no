@@ -420,6 +420,16 @@ next a x = display (step x)
     ]:
         verify(spare.replace(old, bad), both, accept=False)
 
+    # Both methods have the same type. At the roof, the order of
+    # button presses changes the result of the closed computation.
+    lift = Path(__file__).resolve().parents[1] / "examples" / "elevator.lno"
+    proof.write_text("roofTrip = refl floor middle\n")
+    graph.write_text(run(checker, "--compile-proof", proof, lift))
+    run(checker, "--verify-proof", graph, lift)
+    run(lean, "--verify-closed", lift, graph)
+    proof.write_text("roofTrip = refl floor roof\n")
+    run(checker, "--verify-proof", proof, lift, accept=False)
+
     # Direct verification follows the supplied function through the
     # cycle, including paths longer than the number of constructors.
     action = """%use foundation

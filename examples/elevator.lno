@@ -1,0 +1,46 @@
+A trip from the roof
+====================
+
+The buttons on this lift stop at the top and bottom floors.
+Does pressing Up and then Down always return us to our floor?
+
+> %use foundation
+>
+> %data floor : type where
+>   lobby : floor
+>   middle : floor
+>   roof : floor
+>
+> %class elevator a where
+>   up : a ⊸ a
+>   down : a ⊸ a
+>
+> trip : [elevator A]. A ⊸ A
+> trip x = down (up x)
+>
+> %instance elevator floor where
+>   up x = case x of
+>     lobby => middle
+>     middle => roof
+>     roof => roof
+>   down x = case x of
+>     lobby => lobby
+>     middle => lobby
+>     roof => middle
+
+From the roof, Up leaves the lift where it is. Down takes it to the
+middle floor. No checks this calculation by proving an equality.
+
+> %synth roofTrip : eq floor (trip roof) middle
+
+Insert `> %norm trip roof : floor` directly above the final `%synth`
+line to see No print `ok %norm = middle`. The equality makes that
+result part of the claim checked against the original source.
+
+From the checkout root, with the release tools built, run
+
+    d=$(mktemp -d)
+    s=examples/elevator.lno
+    target/release/no --proof-graph "$s" > "$d/trip.dag"
+    target/release/no-check --verify-proof "$d/trip.dag" "$s"
+    formal/.lake/build/bin/no-lean --verify-closed "$s" "$d/trip.dag"

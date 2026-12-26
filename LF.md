@@ -2766,7 +2766,9 @@ For a three-color cycle, Lean checks that the supplied graph uses
 `amber`. The witness can be `refl color amber` or `p x => x`. Replacing
 `twice red` with `step (step red)` requires a graph for that expression.
 This [direct equality check](formal/README.md#checking-a-closed-class-equality)
-uses `--verify-closed`.
+uses `--verify-closed`. [A trip from the roof](examples/elevator.lno)
+shows the complete check on a lift where pressing Up then Down can
+change floors.
 
 The full [barrier example](examples/action.no) also contains normalization
 requests and a dependent case. Those features, local `let` bindings and
