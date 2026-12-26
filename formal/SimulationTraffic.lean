@@ -54,6 +54,12 @@ def fee (w : Nat → Nat) (h : Suite) (p : Step A) := charge w (p.run.run h).1
 
 variable (w : Nat → Nat) (h : Suite)
 
+theorem fee_read (p : Read A) :
+    fee w h (GoldRouteCalls.read p) = charge w (p.run.run h).1 := by
+  change charge w ((p.run >>= _).run h).1 = _
+  rw [Program.run_bind,append]
+  exact Nat.add_zero _
+
 theorem step {p : Step A} {k : A → Step B} {a b z : Nat}
     (start : fee w h p ≤ a) (total : a+b ≤ z)
     (next : ∀ x, eval h p = some x → fee w h (k x) ≤ b) :
@@ -65,7 +71,7 @@ theorem step {p : Step A} {k : A → Step B} {a b z : Nat}
   | none => exact Nat.zero_le _
   | some x => exact next x found
 
-private theorem extend {p : Read A} {k : A → Read B} {a b : Nat}
+theorem extend {p : Read A} {k : A → Read B} {a b : Nat}
     (start : charge w (p.run.run h).1 ≤ a)
     (next : ∀ x, charge w ((k x).run.run h).1 ≤ b) :
     charge w (((p >>= k).run).run h).1 ≤ a+b := by
@@ -127,8 +133,7 @@ theorem points (fuel : Nat) (p : Modulus) (pin : Bytes) (header : NativeFri.Publ
       split
       · exact Nat.zero_le _
       · exact ih
-  change charge w (((NativeCalls.point fuel p pin header z js).run >>= _).run h).1 ≤ _
-  rw [Program.run_bind,append]
+  rw [fee_read]
   exact scan js
 
 theorem selector (pin : Bytes) :

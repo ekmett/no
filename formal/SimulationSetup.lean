@@ -208,22 +208,36 @@ variable {A B : Type} (c : Source P) (h : Suite) (nonce : Bytes)
     (n : Nat) (before : Program B) (after : List Entry × B → RawPrivacy.Observer A)
     (ls : Salts) (bg : Nat → Word)
 
+-- Expose precisely the successful continuation, without recomputing
+-- any public state in order to observe its costs.
+def withSetup {X : Type} (p : Prefix) (P : Record.Plan) (ls : Salts)
+    (stop : Unit → X)
+    (go : Roots → (s : Selection) → (u : Field s) → ProtectedSetup.Chosen P s u → X) :
+    Usage × X :=
+  let reduced := reductions (parents p) ls P
+  let rs := reduced.map Prod.fst
+  let out := execute p P rs (reduced.map Prod.snd).sum
+  (out.1,match ok : out.2 with
+    | none => stop ()
+    | some ⟨s,u⟩ => go rs s u (qualifies ok))
+
+theorem setup_bound {X : Type} (p : Prefix) (lim : ProtectedSetup.Limits P)
+    (ls : Salts) (stop : Unit → X)
+    (go : Roots → (s : Selection) → (u : Field s) → ProtectedSetup.Chosen P s u → X) :
+    let t := (withSetup p P ls stop go).1
+    t.calls ≤ callsBound P p.fuel ∧ t.bytes ≤ bytesBound P p.fuel :=
+  bounds p P _ _ (SimulationStep.parents lim _ ls)
+
 def action : Usage × Action c (Observation B A) :=
   let p := setup c h nonce
   let first := before.run h
   let observe := RawPrivacy.compile p P (after first) n
   let reply := fun reads => (first,SimulationBackground.run reads bg)
   let fallback := fun _ : Unit => reply (observe none)
-  let reduced := reductions (parents p) ls P
-  let rs := reduced.map Prod.fst
-  let out := execute p P rs (reduced.map Prod.snd).sum
-  (out.1,match ok : out.2 with
-    | none => .done (fallback ())
-    | some ⟨s,u⟩ =>
-      let valid := qualifies ok
-      .draw ⟨s,u,valid⟩ fallback fun salt t =>
-        reply (SimulationBranch.requestsAt p (NativeMerkle.pin nonce).property c.limits
-          observe ls valid rs salt t))
+  withSetup p P ls (fun _ => .done (fallback ())) fun rs s u valid =>
+    .draw ⟨s,u,valid⟩ fallback fun salt t =>
+      reply (SimulationBranch.requestsAt p (NativeMerkle.pin nonce).property c.limits
+        observe ls valid rs salt t)
 
 theorem action_bound :
     let t := (action c h nonce n before after ls bg).1

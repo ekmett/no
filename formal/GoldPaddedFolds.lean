@@ -154,7 +154,7 @@ private theorem packet_eq (t : Layers (Field sel)) (seed : Bytes)
   have drawn : GoldLateHonest.query p.hash (start p P roots) before = some words := by
     rw [← fold] at hit
     exact hit
-  simp only [native,betas,same,openings_eq]
+  simp only [native,nativeBody,betas,same,openings_eq]
   rw [drawn]
   rfl
 

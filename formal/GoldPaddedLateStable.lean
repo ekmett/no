@@ -145,7 +145,7 @@ private theorem phase (rs : SaltedBatch.Schedule.Roots)
       GoldPaddedFolds.phase (ctx src prior y) P sel u rs a d := by
   rw [GoldPaddedFolds.phase_eq,GoldPaddedFolds.phase_eq]
   simp only [FriEnvelope.lateTape,FriEnvelope.nativeAfter,pin]
-  simp only [ctx,GoldPaddedWriter.context,FriVector.native,
+  simp only [ctx,GoldPaddedWriter.context,FriVector.native,FriVector.nativeBody,
     GoldPlainStable.scheme _ _ _ _ (.inr role) same,query role same,mix role same,
     tape_eq sel role same]
 

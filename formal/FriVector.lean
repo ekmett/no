@@ -405,19 +405,29 @@ variable {sel : Selection} {l : Nat} {g s : Residue sel.field}
   (tape : GoldLateHonest.Tape sel.field (l+1)) (u : Residue sel.field)
   (weights : List (Residue sel.field))
 
-def native (hash : NativeFri.Suite) (pin table : Bytes)
+-- Replay the folded vectors once. Both interpreters read the path
+-- block from this transcript before serializing the scalar openings.
+def nativeBody (hash : NativeFri.Suite) (pin table : Bytes)
     (claim : Air.Row (Residue sel.field)) (tape : GoldLateHonest.Tape sel.field (l+1))
     (u : Residue sel.field) (weights : List (Residue sel.field))
     (g s : Residue sel.field) (a : Array (Residue sel.field)) :
-    NativeFri.Transcript sel.field × Bytes :=
+    NativeFri.Transcript sel.field × (Unit → Bytes) :=
   let p := sel.field
   let h := GoldLateHonest.scheme hash p pin table l
   let t := replay g s a tape.betas
   let rs := t.roots h
   let head := {GoldLateHonest.header table l with initial := rs.head?.getD []}
   let before : NativeFri.Transcript p := ⟨head,claim,g,s,u,weights,rs,tape.betas,t.final,[]⟩
+  (before,fun _ => HonestFri.batches (CausalFri.emit p) (t.scalar h tape.ids))
+
+def native (hash : NativeFri.Suite) (pin table : Bytes)
+    (claim : Air.Row (Residue sel.field)) (tape : GoldLateHonest.Tape sel.field (l+1))
+    (u : Residue sel.field) (weights : List (Residue sel.field))
+    (g s : Residue sel.field) (a : Array (Residue sel.field)) :
+    NativeFri.Transcript sel.field × Bytes :=
+  let (before,body) := nativeBody (sel:=sel) hash pin table claim tape u weights g s a
   let transcript := {before with draws := (GoldLateHonest.query hash pin before).getD []}
-  (transcript,HonestFri.batches (CausalFri.emit p) (t.scalar h tape.ids))
+  (transcript,body ())
 
 theorem native_eq (cert : g^(2*2^l) = -1) (nz : s ≠ 0)
     (fit : Composition.Fits (CausalFri.extension (2^l) g s) (2^(l+1)-1) v) :
@@ -437,7 +447,7 @@ theorem native_eq (cert : g^(2*2^l) = -1) (nz : s ≠ 0)
     | constant => rw [eq] at len; contradiction
     | step => rfl
   unfold h t at first
-  simp only [native,late_layers (sel:=sel) tape cert nz fit,roots,first,scalar,final]
+  simp only [native,nativeBody,late_layers (sel:=sel) tape cert nz fit,roots,first,scalar,final]
   rfl
 end Native
 

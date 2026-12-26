@@ -71,9 +71,8 @@ private theorem localize_subset (s : Schedule) (salts labels : Salts)
 
 private def disclosure (p : Prefix) (lim : Limits P) (labels : Salts)
     {sel : Selection} {u : Field sel} (ok : Chosen P sel u) (roots : Roots) (salt : Salts)
-    (x : AdaptiveMerkle.Reference (script lim ok)) (i : FriEnvelope.Input sel) :
+    (x : AdaptiveMerkle.Reference (script lim ok)) (pass : SimulationVector.Pass P sel) :
     Schedule × SaltedBatch.Rows × Option Encoding.Bytes :=
-  let pass := SimulationVector.drive p P sel u roots i
   let o := SimulationDrive.sample lim ok x pass
   let ids := pass.ids P sel
   let batch := (trees P).select (ProtectedBatch.choice (height P) (gold P) ids.1 ids.2)
@@ -85,7 +84,8 @@ private def disclosure (p : Prefix) (lim : Limits P) (labels : Salts)
 
 private def discloseWith (roots : Roots) (salt : Salts)
     (x : AdaptiveMerkle.Reference (script d.plan.limits ok)) (i : FriEnvelope.Input sel) : A :=
-  let (batch,read,frame) := disclosure p d.plan.limits labels ok roots salt x i
+  let pass := SimulationVector.drive p P sel u roots i
+  let (batch,read,frame) := disclosure p d.plan.limits labels ok roots salt x pass
   let shape := OrdinaryPrivacy.shape d sel
   let oracle := batch.ideal ⟨salt,labels,FramedReads.shift shape bg,parents p⟩ read
   (FramedReads.wrap shape bg observe frame).run oracle
@@ -99,6 +99,17 @@ def one (roots : Roots) (salt : List Word)
   let (x,i) := SimulationMasks.prepare p d.plan.limits ok t
   discloseWith d observe labels bg ok roots (table P salt) x i
 
+-- Render the rows and observer requests from one completed pass.
+-- The ordinary and metered interpreters share this continuation.
+def render (p : Prefix) (nonce : p.nonce.length = 32) (lim : Limits P)
+    (observe : ProtectedPrivacy.Observer A n) (labels : Salts)
+    {sel : Selection} {u : Field sel} (ok : Chosen P sel u) (roots : Roots) (salt : Salts)
+    (x : AdaptiveMerkle.Reference (script lim ok)) (pass : SimulationVector.Pass P sel) :
+    Schedule.Reads A n :=
+  let (batch,read,frame) := disclosure p lim labels ok roots salt x pass
+  localize batch salt labels (FramedReads.frame (GoldEnvelope.geometry p sel nonce lim) read)
+    (observe frame) (Nat.le_refl _)
+
 -- The background oracle is absent here. Local answers depend only on
 -- the sampled tape, the opened salts and the fixed labels.
 def requestsAt (p : Prefix) (nonce : p.nonce.length = 32) (lim : Limits P)
@@ -106,9 +117,7 @@ def requestsAt (p : Prefix) (nonce : p.nonce.length = 32) (lim : Limits P)
     {sel : Selection} {u : Field sel} (ok : Chosen P sel u) (roots : Roots) (salt : Salts)
     (t : SimulationTape.Tape (script lim ok)) : Schedule.Reads A n :=
   let (x,i) := SimulationMasks.prepare p lim ok t
-  let (batch,read,frame) := disclosure p lim labels ok roots salt x i
-  localize batch salt labels (FramedReads.frame (GoldEnvelope.geometry p sel nonce lim) read)
-    (observe frame) (Nat.le_refl _)
+  render p nonce lim observe labels ok roots salt x (SimulationVector.drive p P sel u roots i)
 
 def requests (roots : Roots) (salt : List Word)
     (t : SimulationTape.Tape (script d.plan.limits ok)) : Schedule.Reads A n :=
@@ -169,7 +178,7 @@ theorem requestsAt_congr (p : Prefix) (nonce : p.nonce.length = 32) (lim : Limit
             ∀ a, batch.live a → batch.shown a → left a = right a) :
     requestsAt p nonce lim observe labels ok roots left t =
       requestsAt p nonce lim observe labels ok roots right t := by
-  unfold requestsAt disclosure
+  unfold requestsAt render disclosure
   dsimp only at same ⊢
   rw [packets_congr labels _ _ _ _ same]
   exact localize_congr labels _ _ same _ _
@@ -177,7 +186,7 @@ theorem requestsAt_congr (p : Prefix) (nonce : p.nonce.length = 32) (lim : Limit
 theorem requests_run (roots : Roots) (salt : List Word)
     (t : SimulationTape.Tape (script d.plan.limits ok)) :
     (requests d observe labels ok roots salt t).run bg = one d observe labels bg ok roots salt t := by
-  simp only [requests,requestsAt,one,discloseWith,FramedReads.wrap_run,FramedReads.ideal]
+  simp only [requests,requestsAt,render,one,discloseWith,FramedReads.wrap_run,FramedReads.ideal]
   exact localize_run bg _ _ _ (parents p) _ _ _
 
 private theorem requestsAt_facts (p : Prefix) (nonce : p.nonce.length = 32) (lim : Limits P)
@@ -187,7 +196,7 @@ private theorem requestsAt_facts (p : Prefix) (nonce : p.nonce.length = 32) (lim
     let q := requestsAt p nonce lim observe labels ok roots salt t
     ∃ v : Option Encoding.Bytes, (∀ b, v = some b → b.length ≤ 8*2^20) ∧
       queries q ⊆ queries (observe v) ∧ ∀ bg, ∃ o, q.run bg = (observe v).run o := by
-  simp only [requestsAt,SimulationMasks.prepare_eq]
+  simp only [requestsAt,render,SimulationMasks.prepare_eq]
   refine ⟨_,?_,localize_subset _ _ _ _ _ _,fun bg => ⟨_,localize_run bg _ _ _ (parents p) _ _ _⟩⟩
   intro b issued
   simp only [disclosure,SimulationDrive.emit_eq] at issued

@@ -8575,6 +8575,24 @@ supported sizes. This excludes message construction, the observers
 and the later arithmetic and FRI stages. The counters are internal
 measurements and do not enter the observer’s transcript.
 
+[SimulationContinuation.run](SimulationContinuation.lean) feeds that
+setup into a [measured arithmetic pass](SimulationChallenges.lean).
+Its second counter covers adaptive challenges and path blocks. Both
+counters are private. Discarding them gives exactly the observation
+of `SimulationBytes.run` for any supplied suite and tapes. A setup
+refusal or field-tape shortage consumes no continuation draws. A
+failed weight scan still pays for the independent folds that run.
+
+The [native weights](SimulationWeights.lean) include the second read
+of 15 ordinary weights. Together with the [FRI folds](SimulationFolds.lean)
+this allows at most 56 native rejection scans, 22 requests of 2,048
+bytes including the second native path block, and one 8,192-byte
+request for all 177 Goldilocks weights. At fuel 256 the continuation
+therefore makes at most 14,359 such calls requesting at most
+59,002,880 output bytes. This excludes deterministic framing,
+context and Merkle digests, observer traffic and the cost of
+constructing messages or computing hashes.
+
 [SimulationWork.branch](SimulationWork.lean) counts a selected
 execution with the existing vector folds. The two mixed mask
 transforms produce at most 1,179,648 table entries and 23,199,744
