@@ -10,6 +10,7 @@ default-run = "no-replay"
 bench = []
 lean-hash = []
 comparison = ["dep:winterfell"]
+experimental-gold = ["comparison"]
 
 [dependencies]
 blake3 = { version = "=1.8.9", default-features = false }
@@ -24,6 +25,11 @@ path = "src/replay.rs"
 name = "no-proof"
 path = "src/main.rs"
 required-features = ["comparison"]
+
+[[bin]]
+name = "no-gold"
+path = "src/gold.rs"
+required-features = ["experimental-gold"]
 
 [[example]]
 name = "butterfly"

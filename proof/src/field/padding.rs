@@ -4,8 +4,8 @@ use super::{canonical, mont, Element, Field, Public, Table, Trace, ZERO};
 use crate::plan::{Gate, Row};
 use std::io::Read;
 
-#[cfg(test)]
-mod masked;
+#[cfg(any(test, feature = "experimental-gold"))]
+pub(crate) mod masked;
 
 pub(super) const RATE: usize = 4;
 

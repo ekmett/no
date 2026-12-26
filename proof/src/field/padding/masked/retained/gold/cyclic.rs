@@ -1,54 +1,17 @@
 //! EarlyMasked over the same retained requests. Eight early, three
 //! helper and 24 accumulator columns. The off-domain check below is
 //! exhaustive on a small domain, with no FRI or sampling.
-use super::{bits, Columns, FieldElement, Late, Public, B, C, G};
+use super::{Columns, FieldElement, Late, Public, B, C, G};
+use crate::field::gold::{root, SHIFT};
 use winterfell::math::fft;
+pub(super) mod agreement;
+mod domain;
 
 const HELP: usize = 28 + 7 * 29;
 type Row = [G; 35];
 type Params = [G; 37];
 type Bias = [G; 24];
 type Rules = [G; 59];
-
-// Arbitrary reproducible free cells for this arithmetic test.
-fn pads(r: usize, seed: &[u8]) -> impl FnMut() -> G {
-    let mut stream = blake3::Hasher::new().update(seed).finalize_xof();
-    move || {
-        if r == 0 {
-            return G::ZERO;
-        }
-        let mut b = [0; 8];
-        stream.fill(&mut b);
-        G::new(u64::from_le_bytes(b))
-    }
-}
-
-pub(super) fn early(body: &[u8], context: &[u8], r: usize) -> (Vec<[G; 8]>, [u8; 32]) {
-    assert!(body.len() <= 1 << 20);
-    let n = (body.len().max(HELP) + r + 1).next_power_of_two();
-    assert!(n <= 1 << 30);
-    let mut cells = Vec::with_capacity(n);
-    cells.extend(body.iter().map(|&x| bits(u64::from(x))));
-    let mut pad = pads(r, b"gold-test/early");
-    cells.resize_with(n, || std::array::from_fn(|_| pad()));
-
-    // Test digest of evaluation rows on the original roots, including
-    // every inactive cell. This is not an authenticated coset opening.
-    let mut h = blake3::Hasher::new();
-    h.update(b"No/audit/gold-cyclic/v1");
-    h.update(context);
-    for x in [body.len(), r, n, 4 * n, 8, 27, HELP] {
-        h.update(&(x as u64).to_le_bytes());
-    }
-    for row in &cells {
-        let mut bytes = [0; 64];
-        for (out, x) in bytes.chunks_exact_mut(8).zip(row) {
-            out.copy_from_slice(&x.as_int().to_le_bytes());
-        }
-        h.update(&bytes);
-    }
-    (cells, *h.finalize().as_bytes())
-}
 
 fn bias(p: &Public) -> Bias {
     std::array::from_fn(|k| {
@@ -111,12 +74,11 @@ struct Trace<'a> {
 }
 
 impl<'a> Trace<'a> {
-    fn pack(early: &'a [[G; 8]], p: &Public, late: Late, r: usize, seed: &[u8]) -> Self {
+    fn pack(early: &'a [[G; 8]], p: &Public, late: Late, mut pad: impl FnMut() -> G) -> Self {
         let n = early.len();
         let bytes = p.coeff.len();
         let live = bytes.max(HELP);
-        assert!(live + r < n);
-        let mut pad = pads(r, seed);
+        assert!(live < n);
         let mut helper = Vec::with_capacity(n);
         for i in 0..HELP {
             helper.push(late.end.each_ref().map(|t| {
@@ -190,6 +152,7 @@ fn twiddles(root: G, n: usize) -> Vec<G> {
     w
 }
 
+#[cfg(test)]
 fn extend<const W: usize>(
     inverse: &[G],
     outer: &[G],
@@ -206,7 +169,7 @@ fn extend<const W: usize>(
         let mut shift = G::ONE;
         for x in &mut col[..n] {
             *x *= shift;
-            shift *= G::new(B - 1);
+            shift *= SHIFT;
         }
         col[n..].fill(G::ZERO);
         fft::evaluate_poly(&mut col, outer);
@@ -217,10 +180,11 @@ fn extend<const W: usize>(
     table
 }
 
+#[cfg(test)]
 fn off_grid(t: &Trace, p: &Public) {
     let n = t.early.len();
     let size = 4 * n;
-    let omega = G::new(1753635133440165772).exp((1u64 << 32) / size as u64);
+    let omega = root(size);
     assert_eq!(omega.exp((size / 2) as u64), -G::ONE);
     let inverse = twiddles(omega.exp(4).inv(), n);
     let outer = twiddles(omega, size);
@@ -228,7 +192,7 @@ fn off_grid(t: &Trace, p: &Public) {
     let public = extend(&inverse, &outer, |i| params(p, n, i));
     let mut quotients = Vec::with_capacity(size);
     let b = bias(p);
-    let mut x = G::new(B - 1);
+    let mut x = SHIFT;
     for i in 0..size {
         let next = (i + 4) % size;
         assert_eq!(public[i][4], public[next][3]);
@@ -244,18 +208,5 @@ fn off_grid(t: &Trace, p: &Public) {
         fft::interpolate_poly(&mut col, &inv);
         let bound = if j < 11 { 2 * n } else { n };
         assert!(col[bound..].iter().all(|&x| x == G::ZERO));
-    }
-}
-
-pub(super) fn audit(early: &[[G; 8]], p: &Public, late: Late, r: usize, seed: &[u8]) {
-    let n = early.len();
-    let start = std::time::Instant::now();
-    let trace = Trace::pack(early, p, late, r, seed);
-    let build = start.elapsed();
-    let start = std::time::Instant::now();
-    assert!(trace.valid(p));
-    eprintln!("n={n} r={r} pack={build:?} cyclic={:?}", start.elapsed());
-    if n <= 256 {
-        off_grid(&trace, p);
     }
 }

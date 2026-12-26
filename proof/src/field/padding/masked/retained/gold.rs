@@ -1,11 +1,22 @@
-//! Full-row arithmetic control for GoldOpening, GoldTrace and EarlyTrace.
-//! All witness cells stay local. This creates no proof or public verifier.
-use super::{super::horner, frame, header, Element, Field, Plan, Retained, TRIANGLE, ZERO};
-use crate::field::Trace;
+//! Internal sampled agreement test over the same requests as the late proof.
+//! The full-row arithmetic check below stays local to the prover.
+#[cfg(test)]
+use super::TRIANGLE;
+#[cfg(test)]
+use crate::Plan;
+use crate::{
+    field::{Element, Field},
+    Retained,
+};
+
+#[cfg(test)]
 use std::time::Instant;
-use winterfell::math::{fields::f64::BaseElement as G, FieldElement, StarkField};
+#[cfg(test)]
+use winterfell::math::StarkField;
+use winterfell::math::{fields::f64::BaseElement as G, FieldElement};
 
 mod cyclic;
+pub(in crate::field) use cyclic::agreement::{prove, verify, Proof};
 
 const B: u64 = 1 << 32;
 const C: u64 = 1 << 28;
@@ -165,102 +176,55 @@ fn check(p: &Public, early: &[[G; 8]], late: &Late) -> Option<()> {
     Some(())
 }
 
-// Compute all five claims by coefficient interpolation from the full
-// rows, independently of the public reverse request.
-fn claims(
-    f: &Field,
-    integer: [u8; 32],
-    plan: &Plan,
-    l: &Retained<'_>,
-    h: usize,
-    body: &[u8],
-) -> Result<(Element, [Element; 5], blake3::Hash), String> {
-    let (payload, coins) = body.split_at(l.payload_bytes());
-    let words = l.reconstruct(payload)?;
-    let width = l.limbs();
-    let rows = l.ring_rows().map(|i| {
-        f.trace_row(plan.gates[i], |id| {
-            f.project_digits(&words[id * width..(id + 1) * width])
-        })
-        .unwrap()
-    });
-    let reserve = (0..h).map(|i| {
-        let mut row = [ZERO; 5];
-        for (j, x) in row[..3].iter_mut().enumerate() {
-            let start = 64 * (j * h + i);
-            *x = f.project_bytes(&coins[start..start + 64]);
-        }
-        row
-    });
-    let (mut table, live) = f.trace_table(rows.chain(reserve), 0)?;
-    let size = 4 * table[0].len();
-    let shift = f.coset_shift(size);
-    let mut direct = table.clone();
-    f.extend(&mut table, shift)?;
-    let root = Trace::Residual(live).commitment(integer, f.tree(table).root());
-    let x = f.outside_point(integer, root, size, shift)?;
-    let claim = direct.each_mut().map(|col| {
-        f.fft(col, true);
-        horner(f, col, x)
-    });
-    Ok((x, claim, root))
+#[cfg(test)]
+fn round_trip(plan: &Plan, h: usize, r: usize, body: &[u8]) -> Result<(usize, usize), String> {
+    let nonce = [55; 32];
+    let t = std::time::Instant::now();
+    let proof: Proof = prove(plan, h, r, nonce, body)?;
+    let prover = t.elapsed();
+    let t = std::time::Instant::now();
+    verify(plan, h, r, nonce, &proof)?;
+    eprintln!("prover={prover:?} verifier={:?}", t.elapsed());
+    Ok((
+        proof.late.proof.len() + 96,
+        proof.opening.len() + 64 + 32 * usize::from(proof.mask.is_some()),
+    ))
 }
 
+#[cfg(test)]
 fn audit(source: &str, values: &str, h: usize, r: usize) -> Result<(), String> {
-    let p = Plan::parse(source)?;
-    let ring = p.compile_ring()?;
-    let layout = ring.retained()?;
-    let span = frame::span(ring.plan(), h);
-    let mut context = b"No/audit/gold-opening/v1".to_vec();
-    context.extend(header(&p, ring.plan(), &layout, h, span));
-    let mut body = ring.pack(values)?;
-    let mut reader = blake3::Hasher::new()
-        .update(b"disclosed reserve control")
-        .finalize_xof();
-    body.resize(layout.payload_bytes() + 192 * h, 0);
-    reader.fill(&mut body[layout.payload_bytes()..]);
-    let n = body.len();
-    let begin = Instant::now();
-    let (early, integer) = cyclic::early(&body, &context, r);
-    let early_time = begin.elapsed();
-    let begin = Instant::now();
-    let f = &Field::select(&integer)?;
-    let (x, claim, root) = claims(f, integer, ring.plan(), &layout, h, &body)?;
-    let native_time = begin.elapsed();
-    let begin = Instant::now();
-    let request = request(f, &layout, h, x, claim)?;
-    assert_eq!(request.coeff.len(), layout.payload_bytes() + 192 * h);
-    let request_time = begin.elapsed();
-    let begin = Instant::now();
-    let mut binding = blake3::Hasher::new();
-    binding.update(b"No/audit/gold-late/v1");
-    binding.update(&integer);
-    binding.update(root.as_bytes());
-    binding.update(&f.bytes(x));
-    for a in claim {
-        binding.update(&f.bytes(a));
+    let plan = Plan::parse(source)?;
+    let mut body = plan.compile_ring()?.pack(values)?;
+    let bytes = body.len();
+    body.resize(bytes + 192 * h, 0);
+    if h != 0 {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(&mut body[bytes..]))
+            .map_err(|e| e.to_string())?;
     }
-    let seed = binding.finalize();
-    let late = build(&body, &request);
-    let late_time = begin.elapsed();
-    let begin = Instant::now();
-    assert_eq!(check(&request, &early[..n], &late), Some(()));
-    let elapsed = begin.elapsed();
-    let bytes: Vec<_> = early[..n]
-        .iter()
-        .map(|row| u8::try_from(value(row).unwrap().as_int()).unwrap())
-        .collect();
-    assert_eq!(bytes, body);
-    cyclic::audit(&early, &request, late, r, seed.as_bytes());
-    eprintln!("payload={} h={h} bytes={n} early={early_time:?} native={native_time:?} request={request_time:?} build={late_time:?} check={elapsed:?}",layout.payload_bytes());
+    let start = Instant::now();
+    let (native, early) = round_trip(&plan, h, r, &body)?;
+    eprintln!(
+        "bytes={} h={h} r={r} native={native} agreement={early} total={:?}",
+        body.len(),
+        start.elapsed()
+    );
     Ok(())
+}
+
+#[test]
+#[ignore = "large 35-column agreement control"]
+fn large_agreement() -> Result<(), String> {
+    audit(TRIANGLE, "$values 7 24 625 49 576 625", 1025, 2048)
 }
 
 #[test]
 fn full_rows() -> Result<(), String> {
     assert_eq!(G::MODULUS, u64::MAX - (1 << 32) + 2);
-    audit(TRIANGLE, "$values 7 24 625 49 576 625", 1025, 2048)?;
-    audit(TRIANGLE, "$values 15 20 625 225 400 625", 1025, 2048)?;
+    audit(TRIANGLE, "$values 7 24 625 49 576 625", 0, 0)?;
+    audit(TRIANGLE, "$values 7 24 625 49 576 625", 2, 24)?;
+    audit(TRIANGLE, "$values 15 20 625 225 400 625", 0, 0)?;
     // (2^256 - 1)^2 has a nonzero low limb and all high bits set.
     let x = no_numbers::decimal_limbs(vec![u32::MAX; 8]);
     let mut square = vec![u32::MAX; 16];

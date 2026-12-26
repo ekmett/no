@@ -1,11 +1,21 @@
-//! Local controls for MaskedWire and MaskedMix. The disclosed audits
+//! MaskedWire and MaskedMix. The disclosed audits
 //! also exercise the late packet independently of any early verifier.
 use super::{Element, Field, ZERO};
+#[cfg(test)]
 use crate::{opening::PreparedReplies, tape::Tape, Layout, Plan};
 
+#[cfg(test)]
 mod frame;
 pub(in crate::field) mod packet;
+#[cfg(feature = "experimental-gold")]
+pub mod protocol;
+#[cfg(not(test))]
+mod retained {
+    pub(in crate::field) mod gold;
+}
+#[cfg(test)]
 mod retained;
+#[cfg(test)]
 mod terminal;
 
 fn horner(f: &Field, coefficients: &[Element], x: Element) -> Element {
@@ -15,6 +25,7 @@ fn horner(f: &Field, coefficients: &[Element], x: Element) -> Element {
         .fold(ZERO, |v, &a| f.add(f.mul(v, x), a))
 }
 
+#[cfg(test)]
 fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(), String> {
     let plan = Plan::parse(source)?;
     let record = plan.record(full)?;
@@ -34,8 +45,10 @@ fn audit(source: &str, full: &str, nonce: [u8; 32], reserved: usize) -> Result<(
     })
 }
 
+#[cfg(test)]
 type Answers = ([Element; 5], Vec<[Element; 3]>, [Element; 3]);
 
+#[cfg(test)]
 fn paired(
     f: &Field,
     integer: [u8; 32],
@@ -73,6 +86,7 @@ fn paired(
 }
 
 // no --air 256 tests/fixtures/triangle-locals.no
+#[cfg(test)]
 const TRIANGLE: &str =
     "NO-NAT-1 256\nv\nv\nk 25\nk 1\nk 24\nle 3 0\nle 0 4\nle 3 1\nle 1 4\nlt 0 1\n\
         v\nmul 2 2 5\nv\nmul 0 0 6\nv\nmul 1 1 7\nv\nadd 6 7 8\neq 8 5\n";

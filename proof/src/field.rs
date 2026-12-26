@@ -14,12 +14,12 @@ mod deep;
 pub(crate) use deep::Projection;
 mod fold;
 mod fri;
-#[cfg(all(test, feature = "comparison"))]
+#[cfg(any(feature = "experimental-gold", all(test, feature = "comparison")))]
 mod gold;
 pub(crate) use fri::{Public, Trace};
 mod link;
 mod merkle;
-mod padding;
+pub(crate) mod padding;
 pub(crate) use padding::{Extended, HORNER};
 pub(crate) type Table = [Vec<Element>; 5];
 type Limbs = [u64; 4];

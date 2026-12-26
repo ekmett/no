@@ -288,11 +288,13 @@ jobs:
       - name: Test the language, editor and standalone checker
         if: env.FULL != 'true'
         run: ./test.sh target/release/no target/release/no-check
-      - name: Build and test the comparison backend
+      - name: Build and test the comparison and experimental Goldilocks backends
         if: env.FULL == 'true'
         run: |
-          cargo clippy --locked --release --manifest-path proof/Cargo.toml --features comparison --all-targets -- -D warnings
-          cargo build --locked --release --manifest-path proof/Cargo.toml --features comparison
-          cargo test --locked --release --manifest-path proof/Cargo.toml --features comparison
+          proof=(--locked --release --manifest-path proof/Cargo.toml --features experimental-gold)
+          cargo clippy "${proof[@]}" --all-targets -- -D warnings
+          cargo build "${proof[@]}"
+          cargo test "${proof[@]}"
+          cargo test "${proof[@]}" --test gold -- --ignored --exact padded_packet
           ./test.sh target/release/no target/release/no-check proof/target/release/no-proof
-          ./demo.sh --comparison
+          NO_PROOF=proof/target/release/no-proof ./demo.sh --comparison
