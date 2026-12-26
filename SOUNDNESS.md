@@ -4,21 +4,37 @@
 assignment before drawing the characteristic. If that assignment violates
 an integer equation, how often can *all* its reductions hold?
 
-[Full replay](proof/src/record.rs) already checks the integer equations,
-including every recorded output, or reuses the same check on unchanged
-inputs. A bad residue test cannot cause it to accept a failed integer
-equation. The bound below is for replacing those exact ring checks in a
-future verifier. It does not give a security level for No, LF or a STARK.
+## What each verifier checks
 
-For the checked result across adaptive file submissions, see the
-[finite ideal experiment](#finite-ideal-experiment-for-every-driver).
+Pin the root independently and, for either FRI check, also pin the
+statement. The [`no-replay` commands](proof/src/replay.rs) check different
+claims. Linking the plan to an LF source judgment is a separate step.
+
+| Command | What acceptance establishes |
+| --- | --- |
+| `--verify-exact` | The disclosed opening matches the pin and satisfies every bounded integer gate. |
+| `--verify-fri` | The sampled composition, folds and terminal value pass. The pin seeds the transcript. The command reads no plan or integer opening. |
+| `--verify-projection` | The FRI checks pass, the opening matches the pin and all five outside evaluations agree with the projected plan rows. |
+
+For linked projection with `$values`, the verifier checks side comparisons
+and omitted definitions exactly. Retained ring gates rely on sampled
+field checks. With `$boundary`, reconstruction also checks every integer
+gate exactly. Both opening formats disclose the assignment.
+
+The [finite ideal experiment](#finite-ideal-experiment-for-every-driver)
+covers adaptive submissions to the native Lean verifier. Its retry bound
+does not extend to the [masked trial](#retained-masked-openings), which
+still needs prior fixation and authenticated openings. The ideal model
+leaves concrete hash security open.
 
 ## What has to be fixed
 
 1. The verifier fixes the version, plan bytes, wiring, constants, widths,
    public inputs, relation and limits. The prover commits to a canonical,
    in-range vector of integers, including intermediate outputs, branch
-   selectors and any integer slack. There must be one value per wire.
+   selectors and any integer slack. A typed reconstruction rule can fix
+   omitted values if the public plan and committed inputs uniquely
+   determine every bounded wire.
 2. Derive a prime `q` from that commitment. Reject if sampling exhausts its
    budget. Prove that the trace checked over this field is the reduction
    of the committed integers in the prescribed order.
@@ -174,8 +190,8 @@ for a column linked on every read, including outputs. In particular,
 More than `D(B)` pairwise coprime characteristics above the lower bound
 that pass on the same record force the integer equations to hold. For
 512-bit multiplication five suffice under these premises. This is an
-alternative theorem. The runtime currently performs a single projection
-and keeps the exact checks.
+alternative theorem. Linked projection uses one characteristic and the
+[checks above](#what-each-verifier-checks).
 
 [Air.lean](formal/Air.lean) composes that result with the five-column
 trace. With n rows and each column of degree at most n−1, the expression
@@ -1016,6 +1032,8 @@ initial commitment. Either opening format discloses the entire witness.
 A private protocol also needs hiding openings, a masked trace and a
 simulation argument for the joint transcript.
 
+### Retained masked openings
+
 [RetainedRecord.reconstructWith_iff](formal/RetainedRecord.lean) gives
 a mathematical payload for a fixed public [width policy](formal/AffineWidth.lean).
 Retained variables appear in original slot order. The full profile uses
@@ -1035,12 +1053,15 @@ steps and defines no released proof format.
 
 [OpeningRows](formal/OpeningRows.lean) uses the same public affine
 partition for residual rows, selector order and the three masked requests.
-The [compact body](formal/PublicMatrix.lean) appends `3h + 4L` independent
-64-byte coins to the retained bytes in the honest experiment, with `h`
-reserve rows and `L` the least power of two covering the declaration
-count and `h`. Every correctly sized body for a valid plan determines
-a bounded record and coin values. Public zero padding places the retained
-bytes back at their original declaration indices in the matrix.
+The earlier [dense frame](formal/PublicMatrix.lean) uses `3h` reserve
+coins and `4L` odd-lane coins. Each coin is an independent 64-byte draw.
+Here `h` counts reserve rows and `L` is the least power of two covering
+both the declaration count and `h`. The
+[retained audit](proof/src/field/padding/masked/retained.rs) keeps all
+three reserve columns. It supplies fresh odd-lane coins only for
+positive-width retained slots and the three reserve prefixes. The
+[public layout](formal/SupportFrame.lean) fixes those positions before
+field selection, even for words whose value is zero.
 
 [MatrixCheck](formal/MatrixCheck.lean) checks one combined terminal
 in the selected field. Its bound assumes a key binding the plan, profile,
@@ -1086,13 +1107,37 @@ view differs from its simulated probability by at most `K*q/2^512`.
 This excludes adaptive searches over commitments and gives no joint
 privacy bound when the same coins are reused across multiple primes.
 
-For a retained record, [SupportFrame.selected_retained](formal/SupportFrame.lean)
-gives the same conditional bound with `K = m + 6h`. Here `m` counts
-positive-width retained positions in the fixed public layout. Each gets
-a fresh lane coin even if its value is zero. All three reserve columns
-and all three corresponding lane prefixes still receive independent
-coins. The selector assumption applies to this exact shorter input.
-The challenges and exclusions above are unchanged.
+[SupportFrame.selected_retained](formal/SupportFrame.lean) gives the
+same conditional bound for the shorter frame with `K = m + 6h`, where
+`m` counts positive-width retained slots. The selector assumption must
+hold for that exact input.
+
+### Checking the masked rounds
+
+[WordOpening](formal/WordOpening.lean) uses one coordinate per retained
+bit and one field element per suffix coin. Authentication must still bind
+the [weighted evaluation](formal/WordWeights.lean) to the prefix bits
+and every byte of each coin on the requested path. With fresh draws and
+causal round messages, an acceptance rate above the error bound forces
+a Boolean prefix and the three correct masked replies. Recovering the
+same integer prefix across fields also requires a prior bounded encoding
+linked to those bits.
+
+The [packet reader](formal/CombinedPacketBytes.lean) checks four field
+scalars per quartic round and one terminal matrix scalar. The
+[masked audit](proof/src/field/padding/masked/retained/prefix/rounds.rs)
+draws four fresh mask scalars per round after field selection and fixes
+the whole tape before batching. It appends one terminal correction
+scalar. [RoundTransfer](formal/RoundTransfer.lean) requires a separate
+opening of that correction on the same path against one fixed tape.
+The audit discloses both the frame and the tape.
+
+[JointRounds](formal/JointRounds.lean) simulates the masked coefficients
+and both terminal scalars jointly with a prior view on one fixed path. The
+prior view must leave the last supported lane unused and its weight
+must be nonzero. The selected-field result assumes the joint sampling
+law and independent uniform round masks. It excludes commitments and
+opening evidence. Privacy across adaptive retries remains open.
 
 ## From a linked formula to explicit evidence
 
