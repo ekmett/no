@@ -1141,6 +1141,8 @@ roots = [
   "GoldEndToEnd",
   "GoldValues",
   "GoldProducer",
+  "GoldTransport",
+  "GoldBytes",
   "SimulationBackground",
   "SimulationCoverage",
   "SimulationDemand",

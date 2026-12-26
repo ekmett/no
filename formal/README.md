@@ -6524,6 +6524,29 @@ then bounds the chance of no accepted simulated file by the sum of
 the honest failure bound and the privacy error. The result includes
 refusals. It does not estimate the runtime of sampling the ideal world.
 
+[GoldWire.correct](GoldBytes.lean) transfers these bounds to the
+[writer input steps](GoldWriterInput.lean) and [byte reader](GoldVerifierInput.lean).
+For each mode the false-acceptance event includes plan-only checks
+and both query formats. `GoldWire.bounded` also accepts explicit query
+budgets. The proof transports each submitted packet or complete CRT
+stream to a byte array. [GoldWire.replay](GoldTransport.lean) preserves
+the ordered observation list, including every refusal and the verifier
+decision, on the same padded product.
+
+[GoldValues.encoded](GoldValues.lean) gives every checked assignment a
+full UTF-8 `$values` line. The header and final LF take eight bytes.
+At most 4,096 input cells use at most 155 decimal digits each, plus
+one space. The resulting 638,984-byte upper bound fits the 1 MiB
+limit. Any other accepted spelling of those cells gives the same
+[writer job](GoldProducer.lean). Signed assignments use the natural
+cells of the signed plan.
+
+Decoding the plan establishes its 256 KiB input bound. A linked source
+file has its own 256 KiB limit. `GoldWire.signed` derives that limit
+from an accepted signed declaration. The natural source case retains
+the explicit size check. `GoldWire.too_long` proves that an oversized
+source fails at the reader boundary.
+
 [GoldCorrect.raw](GoldCorrect.lean) bounds acceptance by the actual
 Lean byte verifier [GoldCRTReader.verify](GoldCRTReader.lean) for
 **any finite adaptive byte observer**. Fix a source that decodes to a

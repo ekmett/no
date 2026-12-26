@@ -1225,6 +1225,14 @@ This [combined estimate](formal/GoldSharedPadded.lean) charges
 verification and audit calls to the continuation. It includes both
 refusals and rejected files and keeps the prime selector term symbolic.
 
+[GoldWire.correct](formal/GoldBytes.lean) carries these results through
+the Lean byte interfaces, including the full assignment parser and proof
+transport. A checked assignment always has a [canonical record](formal/GoldValues.lean)
+of at most 638,984 bytes, within the 1 MiB limit. Linked verification
+also requires the public source file to fit 256 KiB. The result covers
+the pure read transitions. It assumes that file operations supply the
+requested bytes or report end of file faithfully.
+
 ### Raw byte observers
 
 [GoldCorrect.raw](formal/GoldCorrect.lean) assumes the public plan parses
