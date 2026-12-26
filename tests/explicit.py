@@ -1075,6 +1075,61 @@ below x y bound = lt total bound
         source.write_text(views + "%query " + ("gate red" if query == "take" else "take") + " _")
         verify(source, text, reject=True)
         verify(source, graph, reject=True)
+    # A concrete operand determines the explicit index even when each
+    # rule accepts every item at its own index. Keep the failed interval.
+    items = """%data key : type where
+  first : key
+  last : key
+%data item : key -> type where
+  a : item first
+  b : item last
+"""
+    for grade in ("0 ", "1 ", ""):
+        direct = items + f"""pick : ({grade}k : key) -> item k -> type
+left : (0 x : item first) -> pick first x
+right : (0 x : item last) -> pick last x
+"""
+        source.write_text(direct + "%query pick _ b")
+        assert run(no, source).strip() == "pick last b"
+        assert run(no, "--bits", "0", source).strip() == "0 [0/2, 1/2) no_answer"
+        graph = compile_proof(source, "%check (right b) : pick last b")
+        assert run(no, "--bits", "1", "--proof-graph", source) == graph
+        source.write_text(direct + "%query pick _ a")
+        verify(source, graph, reject=True)
+    agree = items + """agree : (0 k : key) -> item k -> item k -> type
+intro : (0 k : key, 0 x y : item k) -> agree k x y
+"""
+    for inputs, answer in [("a b", "no_answer"), ("b b", "agree last b b"), ("_ b", "unresolved")]:
+        source.write_text(agree + "%query agree K " + inputs)
+        assert run(no, source).strip() == answer
+
+    # Reading a public operand cannot disclose an unimported index.
+    (root / "labels.no").write_text("%data label : type where\n  hidden : label\n  other : label\n")
+    declarations = """%import labels
+item : labels::label -> type
+sample : item labels::hidden
+pick : (0 k : labels::label) -> item k -> type
+"""
+    objects = root / "objects.no"
+    objects.write_text(declarations + "intro : (0 k : labels::label, 0 x : item k) -> pick k x\n")
+    private = "%import objects\n%open objects\n%query pick _ sample"
+    source.write_text("%import labels\n" + private)
+    graph = compile_proof(source, run(no, "--proof", source))
+    source.write_text(private)
+    assert run(no, source).strip() == "unresolved"
+    verify(source, graph, reject=True)
+
+    # A public spelling can be selected by the clause. Compare both
+    # private indices by conversion without exporting either one.
+    objects.write_text(declarations + """blocked : labels::label = labels::other
+visible : labels::label = labels::hidden
+wrong : {0 x : item blocked} -> pick blocked x
+right : pick visible sample
+""")
+    assert run(no, "--bits", "0", source).strip().endswith(" no_answer")
+    assert run(no, source).strip() == "objects::pick objects::visible objects::sample"
+    compile_proof(source, run(no, "--proof", source))
+
     # Applying a function-valued case result does not move its subject.
     # No other case in the first query can register a subject for it.
     higher = """%data color : type where
@@ -1331,6 +1386,42 @@ alias : color -> type = x => test (swap x)
         text = run(no, *flags, "--proof", source)
         assert text.strip() == "%check via : (test blue)"
         compile_proof(source, text)
+
+    # Both spellings use the checked dependent telescope. Match the
+    # hidden field and the item at its index through the reordered call.
+    indexed = items + """flip : key -> key = k => case k of
+  first => last
+  last => first
+assess : (0 k : key) -> item k -> key -> type
+choice : key -> {0 k : key} -> item k -> type = v k x => assess k x (flip v)
+one : assess first a last
+two : choice last {last} b
+"""
+    for flags in [(), ("--no-jit",)]:
+        source.write_text(indexed + "%query all choice _ _")
+        assert run(no, *flags, source).splitlines() == ["choice first {first} a", "choice last {last} b"]
+        source.write_text(indexed + "%query choice _ _")
+        assert run(no, *flags, "--draw", source) == run(no, *flags, "--draw", "--cold", source)
+        for bits in ("01", "10"):
+            assert run(no, *flags, "--bits", bits, source).strip().endswith(" no_answer")
+        for bits, proof in [("00", "one : choice first {first} a"), ("11", "two : choice last {last} b")]:
+            graph = compile_proof(source, "%check " + proof)
+            assert run(no, *flags, "--bits", bits, "--proof-graph", source) == graph
+        source.write_text(indexed + "%query assess _ _ _")
+        verify(source, graph, reject=True)
+        graph = compile_proof(source, "%check two : assess last b (flip last)")
+        assert run(no, *flags, "--bits", "1", "--proof-graph", source) == graph
+
+    # A dependent input may disappear even if it occurs in a nested call.
+    # Keep both cases incomplete until the caller's domain can be checked.
+    prefix = items + """mark : key -> type
+yes : mark last
+forget : (0 k : key) -> item k -> key = k x => last
+"""
+    for body in ("mark k", "mark (forget k x)"):
+        source.write_text(prefix + f"via : (0 k : key) -> item k -> type = k x => {body}\n%query via _ b")
+        assert run(no, source).strip() == "unresolved"
+        compile_proof(source, "%check yes : via last b")
 
     # The first clause binds Y through wrap and then contradicts the
     # repeated occurrence. The next clause needs a different binding.

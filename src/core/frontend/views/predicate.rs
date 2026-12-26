@@ -179,11 +179,32 @@ impl Predicate {
                 _ => simple = false,
             }
         }
-        for domain in domains {
+        // The checked definition relates the two telescopes after
+        // substitution. A rigid family keeps its head when indices
+        // change. A type variable could instead expose a function.
+        let mut dependent = HashSet::new();
+        for (i, domain) in domains.into_iter().enumerate() {
             let domain = k.whnf(domain)?;
-            simple &= k.fixed_under(domain, 0) && !matches!(k.node(domain), Node::Pi(..));
+            if k.fixed_under(domain, 0) {
+                simple &= !matches!(k.node(domain), Node::Pi(..));
+            } else {
+                simple &= k.rigid_head(domain).is_some();
+                if i < arity {
+                    dependent.insert(i);
+                }
+            }
         }
-        if !simple || ty != crate::lf::TYPE {
+        // Each dependent source argument must reach a whole target
+        // field. An occurrence inside a call may disappear on reduction.
+        if !dependent.is_empty() {
+            for &field in &fields {
+                k.tick()?;
+                if let Term::Link(i) = b.nodes[field] {
+                    dependent.remove(&i);
+                }
+            }
+        }
+        if !simple || !dependent.is_empty() || ty != crate::lf::TYPE {
             return Ok(Dispatch::Incomplete(family));
         }
         let erased: Vec<_> = retained

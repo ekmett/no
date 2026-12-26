@@ -2,7 +2,7 @@
 //! original wire. Only the branch owns the bindings and the retry.
 use super::{Reader, Source, Structure};
 use crate::frontend::{
-    HashMap, HeadIndex, Id, Kernel, ListIndex, Node, Program, Query, Site, Term, View,
+    DomainCheck, HashMap, HeadIndex, Id, Kernel, ListIndex, Node, Program, Query, Site, Term, View,
 };
 use crate::lf::{INT, NAT, TYPE};
 use crate::number::Pool;
@@ -306,7 +306,10 @@ impl Program {
     ) -> Result<Option<bool>, String> {
         k.isolated(left, |k| {
             let mut reader = Reader::new(p, heap, indices, &self.scope);
-            let sites = &query.domains[check];
+            let requirement = &query.domains[check];
+            let sites = match requirement {
+                DomainCheck::Shared(sites) | DomainCheck::Operands(sites) => sites,
+            };
             let Some(domains) = site_domains(k, &mut reader, sites)? else {
                 return Ok(None);
             };
@@ -316,7 +319,16 @@ impl Program {
                     k.check_budget()?;
                     return Ok(None);
                 }
-                if let Some(old) = observed.insert(site.variable, ty) {
+                let other = match requirement {
+                    DomainCheck::Shared(_) => observed.insert(site.variable, ty),
+                    DomainCheck::Operands(_) => {
+                        let Some((_, actual, _)) = reader.checked(k, site.variable)? else {
+                            return Ok(None);
+                        };
+                        Some(actual)
+                    }
+                };
+                if let Some(old) = other {
                     if !k.equal(old, ty)? {
                         let a = k.whnf(old)?;
                         let b = k.whnf(ty)?;

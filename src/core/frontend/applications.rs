@@ -2,8 +2,8 @@
 //! declaration determines both where search inserts a fresh index and
 //! where reconstruction must put braces around its value.
 use super::{
-    Binder, Dictionary, FieldConstraint, Frame, HashMap, HashSet, HeadIndex, Id, Kernel, Node,
-    Program, Query, Site, Term,
+    Binder, Dictionary, DomainCheck, FieldConstraint, Frame, HashMap, HashSet, HeadIndex, Id,
+    Kernel, Node, Program, Query, Site, Term,
 };
 use crate::elab::ResultTelescope;
 use crate::lf::{MAX_CHECK_DEPTH, NAT, TYPE};
@@ -204,6 +204,7 @@ pub(super) struct Expansions {
     inferred: Vec<(Id, usize, Field)>,
     indices: Vec<(Id, usize, Field)>,
     domains: Vec<Site>,
+    operands: Vec<Site>,
     returned: Vec<(Id, usize)>,
     pub(super) neutral: Vec<Id>,
     pub(super) conflict: bool,
@@ -300,7 +301,7 @@ impl Frame<'_> {
             scope,
             prefix: HashMap::new(),
             parameters: HashMap::new(),
-            erased: HashSet::new(),
+            open_indices: HashSet::new(),
             omitted_types: HashSet::new(),
             conditional: claim.is_some(),
             actual: claim
@@ -328,7 +329,7 @@ struct Projection<'a, 'b> {
     scope: &'a Scope,
     prefix: HashMap<Id, Prior>,
     parameters: HashMap<Id, (Id, usize)>,
-    erased: HashSet<Id>,
+    open_indices: HashSet<Id>,
     omitted_types: HashSet<Id>,
     conditional: bool,
     actual: HashMap<Id, Id>,
@@ -768,7 +769,7 @@ impl Projection<'_, '_> {
     // Keep caller coordinates and visible names, even when unfolding
     // a name would expose a private constant in its defining module.
     fn record_index(&mut self, marker: Id, value: Id) -> Result<bool, String> {
-        if !self.erased.contains(&marker) {
+        if !self.open_indices.contains(&marker) {
             return Ok(false);
         }
         let Some(field) = self.field(value, 0)? else {
@@ -871,7 +872,8 @@ impl Projection<'_, '_> {
                 .into_iter()
                 .find(|(m, t)| self.prefix.contains_key(m) && !self.k.fixed_under(*t, 0))
             {
-                if crate::elab::any_symbol(self.k, term, &mut |id| self.erased.contains(&id))? {
+                if crate::elab::any_symbol(self.k, term, &mut |id| self.open_indices.contains(&id))?
+                {
                     if let Some(resolved) = self.force(key)? {
                         pairs.push((resolved, term));
                     }
@@ -1090,7 +1092,7 @@ impl Projection<'_, '_> {
                     let goal = if slot != root && head.is_some() {
                         let sig = &self.signatures.fields[name];
                         let implicit = &sig.implicit;
-                        let indices = !self.erased.is_empty()
+                        let indices = !self.open_indices.is_empty()
                             || implicit.contains(&true)
                             || sig.result_parameter.is_some() && implicit.len() == count;
                         let callback = !self.omitted_types.is_empty() && implicit.len() > count;
@@ -1107,6 +1109,25 @@ impl Projection<'_, '_> {
                     } else {
                         None
                     };
+                    // A visible operand can constrain a caller index via a
+                    // private name or computation. Preserve its occurrence
+                    // for conversion once the branch has selected the index.
+                    if let Some(domain) = goal.filter(|&t| {
+                        !self.open_indices.is_empty()
+                            && !self.k.fixed_under(t, 0)
+                            && matches!(self.k.node(t), Node::App(..))
+                    }) {
+                        if crate::elab::any_symbol(self.k, domain, &mut |id| {
+                            self.open_indices.contains(&id)
+                        })? {
+                            self.result.operands.push(Site {
+                                variable: slot,
+                                parent,
+                                position: pos,
+                                layers: lists,
+                            });
+                        }
+                    }
                     (slot, 0, ty, goal, suffix)
                 }
                 Spine(slot, i, ty, goal, suffix) => (slot, i, ty, goal, suffix),
@@ -1169,7 +1190,7 @@ impl Projection<'_, '_> {
                 if let (Some(result), Some(expected)) = (ty, goal) {
                     if matches!(self.k.node(expected), Node::Pi(..)) {
                         self.callback(result, expected)?;
-                    } else if !self.erased.is_empty() {
+                    } else if !self.open_indices.is_empty() {
                         self.index_equations(result, expected)?;
                     }
                 }
@@ -1283,15 +1304,19 @@ impl Projection<'_, '_> {
                 } else {
                     let marker = self.k.symbol("_".into());
                     self.parameters.insert(marker, (slot, i));
-                    if binder == Binder::Implicit
-                        && grade == Qty::Zero
-                        && supplied.is_none_or(|x| matches!(self.frame.nodes[x], Term::Free))
+                    // A later operand can constrain a written variable at
+                    // any grade. Omission still requires an erased implicit
+                    // binder. Never solve a supplied type by this rule.
+                    let omitted =
+                        supplied.is_none() && binder == Binder::Implicit && grade == Qty::Zero;
+                    if omitted
+                        || supplied.is_some_and(|x| matches!(self.frame.nodes[x], Term::Free))
                     {
                         let ty = self.k.whnf(domain)?;
-                        if ty == TYPE && supplied.is_none() {
+                        if omitted && ty == TYPE {
                             self.omitted_types.insert(marker);
                         } else if self.k.rigid_head(ty).is_some() {
-                            self.erased.insert(marker);
+                            self.open_indices.insert(marker);
                         }
                     }
                     if let Some(value) = observed.filter(|&v| {
@@ -1434,8 +1459,19 @@ impl Query {
             if check? {
                 self.fields
                     .push(FieldConstraint::Domain(self.domains.len()));
-                self.domains.push(sites);
+                self.domains.push(DomainCheck::Shared(sites));
             }
+        }
+        if !expansions.operands.is_empty() {
+            let mut sites = expansions.operands;
+            for site in &mut sites {
+                site.parent = ids[site.parent];
+                site.variable = ids[site.variable];
+            }
+            sites.sort_unstable_by_key(|site| (site.parent, site.position));
+            self.fields
+                .push(FieldConstraint::Domain(self.domains.len()));
+            self.domains.push(DomainCheck::Operands(sites));
         }
         // An arithmetic parent became a temporary, so its own context
         // determines the sort. Promoted comparisons now accept integers.

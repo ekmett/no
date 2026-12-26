@@ -347,12 +347,17 @@ impl Clause {
 pub enum FieldConstraint {
     // Element sorts use the list and scalar comparison path.
     Element(Id, Id),
-    // An erased LF coordinate forced by two matching family applications.
+    // An LF coordinate forced by two matching family applications.
     Index(Id, Id),
     Domain(usize),
 }
 
-// One occurrence of a shared source variable, in an aligned LF spine.
+enum DomainCheck {
+    Shared(Vec<Site>),
+    Operands(Vec<Site>),
+}
+
+// One occurrence of a source variable or operand in an aligned LF spine.
 struct Site {
     variable: Id,
     parent: Id,
@@ -380,7 +385,7 @@ pub struct Query {
     forced: Vec<(Id, Box<ForcedType>)>,
     lists: Vec<Id>,
     fields: Vec<FieldConstraint>,
-    domains: Vec<Vec<Site>>,
+    domains: Vec<DomainCheck>,
     delayed: Option<Box<delayed::Delayed>>,
     pub(crate) scope: Scope,
     computed: computed::Operands,

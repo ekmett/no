@@ -111,8 +111,9 @@ with `branch {tip} {tip}`. A complete positional argument list also
 works, as in `branch tip tip (leaf red) (leaf blue)`. A named explicit
 parameter still needs an argument at quantity zero.
 
-The declared result of a nested constructor can force an erased
-index even when the chosen rule accepts any inhabitant of its domain.
+The declared result of a nested constructor can force a written
+variable or an omitted erased index, even when the chosen rule
+accepts any inhabitant of its domain.
 For example, `stop : path zero` supplies the omitted index in
 `step stop` when `step : {0 n : length}. path n -> path (more n)`.
 Search records the equation at that occurrence, and carries it through
@@ -120,6 +121,13 @@ later choices. It descends only through matching free constructors.
 The LF checker compares committed arguments by conversion, so a clause
 can retain a visible alias for `zero`. An index used only under a
 constant function remains undetermined unless another equation fixes it.
+
+For example, if `b : item last` and `pick : (0 k : key) -> item k -> type`,
+then `%query pick _ b` requires `k = last`. When a rule chooses an
+index first, search compares the selected domain with the operand’s
+type by LF conversion. An incompatible choice fails at its original
+decoder address. An index supplied by a private declaration still
+needs a visible spelling to appear in the answer.
 
 A repeated query variable must have one LF type. When its type depends
 on a selected argument, search reads the aligned declaration at each
@@ -290,9 +298,14 @@ Evidence uses the original query and the actual constructor. A checked
 predicate called from a `%rule` uses the same list, while legacy data
 comparison stays structural. Search-only rules cannot define LF aliases.
 
-This works for first-order, nondependent parameters when each input
-survives as a whole field and additional fields are numerals or visible
-constants. A forwarded call pays for each field and each new constant
+Both signatures may have first-order arguments whose types depend on
+earlier inputs. For example, `via : {0 k : key} -> item k -> type = k x =>
+pick k x` shares the clauses of `pick`. Each dependent domain must
+reduce to a rigid family such as `item k`. Each dependent argument
+of the alias must survive as a whole field in the reduced call.
+An argument used only inside another call could disappear on reduction.
+
+A forwarded call pays for each field and each new constant
 slot. A closed call can use a sealed constraint to reject a contradiction.
 Success still needs the original clauses. Extending a helper through an
 alias disables any specialization that relies on its original rules.
