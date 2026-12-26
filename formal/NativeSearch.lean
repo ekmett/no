@@ -15,9 +15,12 @@ def Fixed {A : Type} (s : List Ω) (read : Ω → A) := ∃ a, ∀ ω ∈ s, rea
 
 -- Selection, including a possible refusal, is prior information on a
 -- field branch. State is unique at a fixed scope and selected field.
+def Aligned (sc : Scope) (sel : Selection) :=
+  scope sc.pin ⟨none,sc.size,sc.table,[]⟩ (startShift sel sc) = sc
+
 def AtScope (s : List Ω) (hashes : Ω → Suite) (sc : Scope) (law : Selection → Prop) :=
   Fixed s (fun ω => select (hashes ω) sc.pin) ∧
-    ∀ sel, (∀ ω ∈ s, select (hashes ω) sc.pin = some sel) → law sel
+    ∀ sel, (∀ ω ∈ s, select (hashes ω) sc.pin = some sel) → Aligned sc sel → law sel
 
 def outsideFixed (s : List Ω) (hashes : Ω → Suite) (fuel : Nat) (sc : Scope) (sel : Selection) :=
   Fixed s (fun ω => outsideReply (hashes ω) fuel sc (startShift sel sc))
@@ -68,7 +71,7 @@ private theorem at_scope {law : Selection → Prop} {cost : Nat}
   by_cases hit : ∃ ω ∈ s, Nonempty (State m p (hashes ω) pre sc)
   · obtain ⟨w,mem,⟨x⟩⟩ := hit
     have selected (ω) (h : ω ∈ s) := (same ω h).trans ((same w mem).symm.trans x.selected)
-    apply restrict (localRate _ x (raw _ selected))
+    apply restrict (localRate _ x (raw _ selected x.scopeOk))
     intro ω h
     let y : State m p (hashes ω) pre sc := {x with selected := selected ω h}
     rw [use_eq y]
@@ -189,18 +192,21 @@ theorem replay {a c : Address} (va : a.Valid) (vc : c.Valid) (key : a.key = c.ke
 -- The log contains first exposures, newest first, even on refusal.
 -- Extra splits admit side information; each next draw must still satisfy
 -- the raw law at the resulting history. A repeat uses a previous key.
-def Play (m : Mode) (p : Record.Plan) (hashes : Ω → Suite) (fuel : Nat)
+def PlayWith (law : List Ω → Address → Prop) (hashes : Ω → Suite)
     (result : Ω → List Event) : Nat → List Event → Retry.Limits → List Ω → Prop
   | 0, h, _, s => ∀ ω ∈ s, result ω = h
   | k+1, h, z, s =>
     (∀ ω ∈ s, result ω = h) ∨
-    (∃ l r, s.Perm (l ++ r) ∧ Play m p hashes fuel result k h z l ∧
-      Play m p hashes fuel result k h z r) ∨
-    (∃ a : Address, a.Valid ∧ Present h a ∧ Play m p hashes fuel result k h z s) ∨
+    (∃ l r, s.Perm (l ++ r) ∧ PlayWith law hashes result k h z l ∧
+      PlayWith law hashes result k h z r) ∨
+    (∃ a : Address, a.Valid ∧ Present h a ∧ PlayWith law hashes result k h z s) ∨
     ∃ e : Event, e.addr.Valid ∧ ¬Present h e.addr ∧
-      ∃ left : Retry.Limits, z = left.add e.addr.stage ∧ Law m p hashes fuel s e.addr ∧
+      ∃ left : Retry.Limits, z = left.add e.addr.stage ∧ law s e.addr ∧
         SingleRun.Reveal (fun ω => reply (hashes ω) e.addr)
-          (fun t _ => Play m p hashes fuel result k (e::h) left t) s
+          (fun t _ => PlayWith law hashes result k (e::h) left t) s
+
+abbrev Play (m : Mode) (p : Record.Plan) (hashes : Ω → Suite) (fuel : Nat) :=
+  PlayWith (Law m p hashes fuel) hashes
 
 def Search (m : Mode) (p : Record.Plan) (hashes : Ω → Suite) (fuel : Nat)
     (result : Ω → List Event) (z : Retry.Limits) (s : List Ω) :=
@@ -257,7 +263,7 @@ private theorem debit (e : Event) (h : List Event) (j : Retry.Stage) (left : Ret
   generalize e.addr.stage = k
   cases k <;> cases j <;> simp [Retry.Limits.limit,Retry.Limits.add] <;> omega
 
-private theorem reached {α : Type} {read : Ω → α} {next : List Ω → α → Prop}
+theorem reached {α : Type} {read : Ω → α} {next : List Ω → α → Prop}
     (tree : SingleRun.Reveal read next s) {ω : Ω} (mem : ω ∈ s) :
     ∃ t, ω ∈ t ∧ next t (read ω) := by
   induction tree with

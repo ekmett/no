@@ -123,6 +123,21 @@ def draw (hash : Suite) (p : Modulus) (msg : Bytes) (offset : Nat) :
 def challenge (hash : Suite) (fuel : Nat) (p : Modulus) (msg : Bytes) :=
   draw hash p msg 0 fuel
 
+-- Replaying one XOF input preserves successes and all refusal cases.
+theorem challenge_eq {hash alt : Suite} {msg : Bytes}
+    (same : ∀ n, hash.b3 msg n = alt.b3 msg n) (fuel : Nat) (p : Modulus) :
+    challenge hash fuel p msg = challenge alt fuel p msg := by
+  have requests (n : Nat) : request hash msg n = request alt msg n := by
+    unfold request
+    rw [same]
+  suffices ∀ offset, draw hash p msg offset fuel = draw alt p msg offset fuel from this 0
+  induction fuel with
+  | zero => intro; rfl
+  | succ k ih =>
+    intro offset
+    rw [draw,draw,requests]
+    simp only [ih]
+
 -- The outer 128 attempts belong to the protocol. The inner field
 -- sampler's fuel is a local resource bound and exhaustion stops both.
 def outsidePoint (hash : Suite) (fuel : Nat) (p : Modulus) (integer : Bytes)
@@ -477,6 +492,7 @@ private def sample (tag : String) :=
   (CheckedPaths.picked 12) == some [513,1541]
 
 #print axioms challenge_first
+#print axioms challenge_eq
 #print axioms sources
 #print axioms checked_iff
 #print axioms parse_widths

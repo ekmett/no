@@ -6326,6 +6326,12 @@ file to an exceptional issued reply on safe commitment histories.
 `sound` combines these counts with both fixation terms for the
 [executable verifier](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals).
 
+[NativeHistory.lean](NativeHistory.lean) derives constancy of earlier
+selection, outside and mixing results from the grouped request order
+and earlier replies. The raw law for each new group omits those
+constancy hypotheses. Inconsistent field scopes cannot produce a typed
+entry, and identical streams preserve sampler refusals.
+
 [NativeRelation.lean](NativeRelation.lean) links the public opening to
 one transparent natural-number family and one query accepted by
 [SourceText](SourceText.lean). It checks the public wire annotations
@@ -7352,6 +7358,7 @@ counting argument under explicit oracle and challenge assumptions.
 | [No.NativeDraw.prior_law, native_law and path_charge](NativeDraw.lean) | Raw XOF response laws imply the candidate and path laws for the retry cache. | [Native addresses](NativeAddress.lean) |
 | [No.NativeExposure.stable, later and sound](NativeExposure.lean) | Recover the linked verifier’s typed answers from the history at first exposure of each grouped address. | [Cache construction](../SOUNDNESS.md#deriving-cache-entries-from-grouped-requests) |
 | [No.NativeSearch.charge, counts, witness and sound](NativeSearch.lean) | Bound false acceptance across attempts from raw conditional laws. Refusals consume a fresh address and repeats use the existing reply. | [Grouped search](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals) |
+| [No.NativeHistory.selection, derive, play and sound](NativeHistory.lean) | Earlier raw replies determine the prerequisite results on each branch, including refusals. | [Grouped raw laws](../SOUNDNESS.md#adaptive-search-with-raw-replies-and-refusals) |
 | [No.NativeRelation.accepted, compact, rejected and sound](NativeRelation.lean) | Recover the displayed grounded scalar claim. A false answer implies a false full record in the native experiment. | [Source semantics](Source.lean) and [LF evidence](Certification.lean) |
 | [No.Coset.distinct, extension and clean](Coset.lean) | A certified half-power and noncolliding shift provide distinct extension points and the required opposite-pair order at every fold. The nonexceptional challenges remain a premise. | [Domain construction](../proof/src/field/deep.rs) |
 | [No.Coset.indexed_iff](Coset.lean) | Reducing the original query index modulo each current half length implements the repeated-squaring path, including changes of sign. | [Physical pair indices](../proof/src/field/fri.rs) |

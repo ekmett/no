@@ -680,9 +680,22 @@ entry but still spends the unit. On safe commitment histories,
 At each fresh group the assumptions concern raw SHAKE256 answers,
 reached 256-bit BLAKE3 blocks and the 2,048 bytes of the terminal
 query. They apply before observing whether sampling succeeds.
-Earlier selection, outside and mixing results must be fixed where
-used, including possible refusals. The proof derives the local
-exceptional rates and composes them without a `Retry.Search` premise.
+The proof derives the local exceptional rates and composes them
+without a `Retry.Search` premise.
+
+[No.NativeHistory.sound](formal/NativeHistory.lean) derives the earlier
+results needed by this calculation from the order and grouped replies.
+If any tape at a field request selects a prime, the earlier counters
+through its first success have identical answers on the whole branch.
+The executable selector therefore returns that same choice everywhere.
+If no tape succeeds, every selection returns `none`.
+
+Likewise the earlier outside and mixing groups fix all indexed streams
+used by later requests. Replaying those streams preserves rejection and
+exhaustion as well as successful answers. A field or shift that disagrees
+with the serialized scope gives no usable typed entry. The raw laws are
+required on the whole current branch for an aligned selection. The
+argument never restricts the denominator to tapes that won a retry.
 
 The integer and Merkle histories must use the same tapes and hash
 interfaces as the search. The grouped schedule must agree with the

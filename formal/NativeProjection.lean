@@ -74,6 +74,30 @@ theorem first {hash pin s} (ok : select hash pin = some s) : First hash pin s :=
   obtain ⟨_,hi,eq,prior⟩ := searched ok
   exact ⟨hi,eq,fun j lt => prior j (Nat.zero_le j) lt⟩
 
+-- A successful scan reads exactly the prefix through its winning
+-- counter. Changing the unqueried suffix cannot change the result.
+private theorem search_eq {draw other fuel i s}
+    (ok : search draw fuel i = some s)
+    (same : ∀ j, i ≤ j → j ≤ s.counter → draw j = other j) :
+    search other fuel i = some s := by
+  induction fuel generalizing i with
+  | zero => contradiction
+  | succ n ih =>
+    have here := same i (Nat.le_refl _) (searched ok).1
+    rw [search] at ok ⊢
+    rw [← here]
+    split at ok
+    · contradiction
+    split at ok
+    · exact ok
+    · exact ih ok (fun j lo => same j (by omega))
+
+theorem select_eq {hash alt : Suite} {pin : Bytes} {s : Selection}
+    (ok : select hash pin = some s)
+    (same : ∀ j ≤ s.counter, candidate hash pin j = candidate alt pin j) :
+    select alt pin = some s :=
+  search_eq ok fun j _ => same j
+
 def tag (m : Mode) (used : Nat) : Option Nat :=
   match m with
   | .expanded => none
@@ -289,6 +313,7 @@ theorem table {r : WireOpening.Bounded p}
   · rw [Coset.length,rad]
 
 #print axioms first
+#print axioms select_eq
 #print axioms accepted
 #print axioms First.request
 #print axioms prior
