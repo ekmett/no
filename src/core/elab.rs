@@ -453,11 +453,19 @@ impl Application {
 // Only an operand can supply a signed name. An expected result
 // can expose a path to that name under more rigid applications, but
 // the path itself is never a substitution.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Origin {
+    // Opening an inner synonym can fill a gap, but must not displace
+    // a name already selected from another occurrence of the index.
+    Alias,
+    Derived,
+    Declared,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Widen {
-    Declared(Id),
-    Derived(Id),
-    Nested { ty: Id, sibling: bool },
+    Leaf(Id, Origin),
+    Nested { ty: Id, source: Option<Origin> },
 }
 
 impl Widen {
@@ -465,35 +473,63 @@ impl Widen {
         match k.node(a) {
             // A sibling may supply a closed subtree. An expectation
             // can only pass on a path containing an older hole.
-            App(..) => match (sibling, k.fixed_under(a, 0)) {
-                (Some(_), true) => Some(Self::Nested {
-                    ty: a,
-                    sibling: true,
-                }),
-                (None, false) => Some(Self::Nested {
-                    ty: a,
-                    sibling: false,
-                }),
-                _ => None,
-            },
-            Const if k.constant_type(a) == TYPE => Some(if sibling?.direct {
-                Self::Declared(a)
-            } else {
-                Self::Derived(a)
+            App(..) if sibling.is_some() == k.fixed_under(a, 0) => Some(Self::Nested {
+                ty: a,
+                source: sibling.map(Sibling::nested),
             }),
+            Const if k.constant_type(a) == TYPE => Some(Self::Leaf(a, sibling?.origin)),
             Var(i) => {
-                let names = sibling?.names;
+                let sibling = sibling?;
+                let names = sibling.names;
                 names
                     .get(names.len().checked_sub(i + 1)?)?
-                    .map(Self::Derived)
+                    .map(|ty| Self::Leaf(ty, sibling.nested()))
             }
             _ => None,
         }
     }
 
+    // A name may stand for a subtree. Preserve its spelling only
+    // at a signed leaf, even if a computation returned the name.
+    fn named(
+        k: &mut Kernel,
+        name: Id,
+        leaf: Origin,
+        subtree: Origin,
+    ) -> Result<Option<Self>, String> {
+        let ty = k.whnf(name)?;
+        Ok(if ty == INT {
+            Some(Self::Leaf(name, leaf))
+        } else if matches!(k.node(ty), App(..)) {
+            Some(Self::Nested {
+                ty,
+                source: Some(subtree),
+            })
+        } else {
+            None
+        })
+    }
+
+    fn resolve(self, k: &mut Kernel) -> Result<Option<Self>, String> {
+        match self {
+            Self::Leaf(name, origin) => Self::named(k, name, origin, Origin::Alias),
+            Self::Nested {
+                ty,
+                source: Some(origin),
+            } => {
+                let name = k.type_head(ty)?;
+                if matches!(k.node(name), Const) && k.constant_type(name) == TYPE {
+                    return Self::named(k, name, Origin::Alias, origin);
+                }
+                Ok(Some(self))
+            }
+            _ => Ok(Some(self)),
+        }
+    }
+
     fn carrier(self) -> Option<Id> {
         match self {
-            Self::Declared(ty) | Self::Derived(ty) => Some(ty),
+            Self::Leaf(ty, _) => Some(ty),
             Self::Nested { .. } => None,
         }
     }
@@ -516,10 +552,20 @@ impl Hints {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Sibling<'a> {
     names: &'a [Option<Id>],
-    direct: bool,
+    origin: Origin,
+}
+
+impl Sibling<'_> {
+    fn closed(origin: Origin) -> Self {
+        Self { names: &[], origin }
+    }
+
+    fn nested(self) -> Origin {
+        self.origin.min(Origin::Derived)
+    }
 }
 
 struct Operand {
@@ -2495,14 +2541,28 @@ impl<'a> Elab<'a> {
             let actual = self.k.whnf(actual)?;
             self.k.rigid_pairs(pattern, actual, |k, p, a| {
                 let hole = self.holes.get(&p).is_some_and(|h| h.solution.is_none());
-                if hole || matches!(k.node(p), App(..)) && self.widen.contains_key(&a) {
+                // The root is already in weak head form. Below a matched
+                // head only a closed sibling may expose another field.
+                let inner = supplied.is_some()
+                    && a != actual
+                    && !k.fixed_under(p, 0)
+                    && k.fixed_under(a, 0)
+                    && matches!(k.node(a), Const | App(..));
+                if hole || matches!(k.node(p), App(..)) && (inner || self.widen.contains_key(&a)) {
                     sites.push((p, a, hole));
                 }
                 false
             })?;
             for (p, a, hole) in sites.drain(..) {
                 let Some(paths) = self.widen.get(&a) else {
-                    if let Some(hint) = Widen::index(self.k, a, supplied) {
+                    if !hole {
+                        // A compound result may meet the abbreviation inside
+                        // a rigid field before reaching a parameter.
+                        let ty = self.k.whnf(a)?;
+                        if ty != a && matches!(self.k.node(ty), App(..)) {
+                            pending.push_back((p, ty, Some(Sibling::closed(Origin::Alias))));
+                        }
+                    } else if let Some(hint) = Widen::index(self.k, a, supplied) {
                         pairs.push((p, hint));
                     }
                     continue;
@@ -2513,19 +2573,17 @@ impl<'a> Elab<'a> {
                     }
                     if hole {
                         pairs.push((p, hint));
-                    } else if let Widen::Nested { ty, sibling } = hint {
-                        pending.push_back((p, ty, sibling.then(Sibling::default)));
+                    } else if let Widen::Nested { ty, source } = hint {
+                        pending.push_back((p, ty, source.map(Sibling::closed)));
                     }
                 }
             }
             next = pending.pop_front();
         }
         for (hole, hint) in pairs {
-            if let Some(ty) = hint.carrier() {
-                if self.k.whnf(ty)? != INT {
-                    continue;
-                }
-            }
+            let Some(hint) = hint.resolve(self.k)? else {
+                continue;
+            };
             let paths = self.widen.entry(hole).or_insert_with(|| Hints::new(hint));
             match (paths.first, hint) {
                 (Widen::Nested { .. }, Widen::Nested { .. })
@@ -2533,9 +2591,8 @@ impl<'a> Elab<'a> {
                 {
                     paths.rest.push(hint);
                 }
-                // Preserve the first directly declared name, including aliases.
-                (Widen::Nested { .. }, Widen::Declared(_) | Widen::Derived(_))
-                | (Widen::Derived(_), Widen::Declared(_)) => {
+                (Widen::Nested { .. }, Widen::Leaf(..)) => *paths = Hints::new(hint),
+                (Widen::Leaf(_, old), Widen::Leaf(_, new)) if old < new => {
                     *paths = Hints::new(hint);
                 }
                 _ => {}
@@ -2592,7 +2649,11 @@ impl<'a> Elab<'a> {
         }
         let supplied = Sibling {
             names: &args,
-            direct,
+            origin: if direct {
+                Origin::Declared
+            } else {
+                Origin::Derived
+            },
         };
         self.integer_indices(domain, ty, Some(supplied))
     }
@@ -2799,22 +2860,13 @@ impl<'a> Elab<'a> {
         }
         if arg.domain == TYPE && self.k.fixed_under(x, 0) {
             let hint = match self.k.node(x) {
-                // Unfold a type synonym for a compound index but keep
-                // the written name if it denotes the signed leaf.
-                Const if x == INT => Some(Widen::Derived(x)),
+                Const if x == INT => Some(Widen::Leaf(x, Origin::Derived)),
                 Const if self.k.rigid_head(x).is_none() => {
-                    let ty = self.k.whnf(x)?;
-                    if ty == INT {
-                        Some(Widen::Derived(x))
-                    } else if matches!(self.k.node(ty), App(..)) {
-                        Some(Widen::Nested { ty, sibling: true })
-                    } else {
-                        None
-                    }
+                    Widen::named(self.k, x, Origin::Derived, Origin::Derived)?
                 }
                 App(..) => Some(Widen::Nested {
                     ty: x,
-                    sibling: true,
+                    source: Some(Origin::Derived),
                 }),
                 _ => None,
             };

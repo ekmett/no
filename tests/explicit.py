@@ -2110,6 +2110,27 @@ place : permutation 2 Xs -o tasks Xs""")
     verify(source, "result = fixed {int} (put n) i", reject=True)
     verify(source, "result = take {int} (put (put {nat} n)) i", reject=True)
 
+    # An inner synonym can expose a whole rigid subtree. Keep the
+    # original carrier, and preserve a name returned by computation.
+    source.write_text(tags + box + "s : type = int\nbs : type = box s\n"
+                      "same : type -> type = a => a\nduo : type -> type -> type\n"
+                      "dup : {0 a : type} -> a -o duo a a\n"
+                      "twice : {0 a : type} -> a -o box (box a)\n"
+                      "take : {0 a : type} -> a -o nat\n%synth result : nat")
+    for carrier in ("box bs", "box (box (same s))"):
+        call = f"result = take {{{carrier}}}"
+        assert compile_proof(source, call + " (put (put n))") == compile_proof(
+            source, call + " (put {box s} (put {s} (of_nat n)))")
+    assert compile_proof(source, "result = take {box bs} (twice n)") == compile_proof(
+        source, "result = take {box bs} (twice {s} (of_nat n))")
+    verify(source, "result = take {box bs} (put (put {nat} n))", reject=True)
+    # A recovered path cannot displace the previous spelling at
+    # another occurrence of the same index.
+    for indices in ("bs (box int)", "(box int) bs"):
+        call = f"result = take {{duo {indices}}}"
+        assert compile_proof(source, call + " (dup (put n))") == compile_proof(
+            source, call + " (dup {box int} (put {int} (of_nat n)))")
+
     source.write_text(tags + box + boxed.replace("tag a -o", "{0 w : tag a} ->")
                       + "%synth result : nat")
     assert compile_proof(source, "result = take (put (put n)) {i}") == compile_proof(

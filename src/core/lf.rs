@@ -556,6 +556,12 @@ struct Declaration {
     body: Option<Id>,
 }
 
+enum HeadStop {
+    Normal,
+    Projection,
+    Name,
+}
+
 // Rigid heads still differ operationally. Constructors can enable
 // elimination, and a widening can compute on a natural literal.
 enum Rigid {
@@ -1478,11 +1484,14 @@ impl Kernel {
         Ok(t)
     }
     pub fn whnf(&mut self, t: Id) -> Result<Id, String> {
-        self.reduce_head(t, false)
+        self.reduce_head(t, HeadStop::Normal)
     }
-    // During elaboration, unfold aliases only as far as the first
-    // registered family. Ordinary conversion always unfolds through it.
-    fn reduce_head(&mut self, mut t: Id, stop: bool) -> Result<Id, String> {
+    // A computed type may return a named carrier. Preserve that spelling
+    // only when no arguments remain to be applied to the name.
+    pub(crate) fn type_head(&mut self, t: Id) -> Result<Id, String> {
+        self.reduce_head(t, HeadStop::Name)
+    }
+    fn reduce_head(&mut self, mut t: Id, stop: HeadStop) -> Result<Id, String> {
         // An application suspends its argument while the function is
         // reduced. Keep the original node to preserve sharing for a
         // neutral head. A contraction starts the next charged descent.
@@ -1499,7 +1508,13 @@ impl Kernel {
             #[cfg(all(test, feature = "bench"))]
             let pending = self.observed_case.is_none();
             let mut g = match self.nodes[t] {
-                Const if stop && self.projections.iter().any(|(id, _)| *id == t) => t,
+                Const if matches!(stop, HeadStop::Name) && calls.is_empty() => t,
+                Const
+                    if matches!(stop, HeadStop::Projection)
+                        && self.projections.iter().any(|(id, _)| *id == t) =>
+                {
+                    t
+                }
                 Const => match self.decl(t).body {
                     Some(v) => {
                         t = v;
@@ -1711,11 +1726,13 @@ impl Kernel {
         self.has_implicits = true;
         Ok(())
     }
+    // During elaboration, unfold aliases only as far as the first
+    // registered family. Ordinary conversion always unfolds through it.
     pub fn application_path(&mut self, ty: Id) -> Result<Option<(Id, &[bool])>, String> {
         if self.projections.is_empty() {
             return Ok(None);
         }
-        let mut h = self.reduce_head(ty, true)?;
+        let mut h = self.reduce_head(ty, HeadStop::Projection)?;
         while let App(f, _) = self.node(h) {
             h = f;
         }
