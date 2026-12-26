@@ -881,6 +881,7 @@ roots = [
   "AdaptiveMerkle",
   "MaskSampler",
   "LateMask",
+  "DependentMixture",
   "JointOpening",
   "SupportOpening",
   "FrameView",
