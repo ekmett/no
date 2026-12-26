@@ -6348,6 +6348,20 @@ involves function-valued oracles and is an ideal hypothesis.
 The experiment still needs a supported schedule and the conditional
 sampler laws for its decoders.
 
+[GoldFirst.lean](GoldFirst.lean) records every SHAKE candidate through
+the first successful counter, including earlier failed tests. The
+outside-point key names all 128 possible rejection-sampler streams.
+Both versions derive the point from the paired commitment. Padded
+mode then rejects a hit on the rotated coset without another draw.
+
+[GoldFirstDecode.lean](GoldFirstDecode.lean) supplies the journal
+decoders for these first issues. The conditional byte laws apply
+before any success test. Exhaustion and geometric refusals stay in
+the population. On the successful branch, the outside denominator
+is at least `2^253 − 1 − 5n` in plain mode and `2^253 − 1 − 9n` after
+the extra padded-mode exclusion. The verifier verdict is never a
+sampling condition.
+
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
 coalesced fold and composition checks with every original path, including
