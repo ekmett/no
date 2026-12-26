@@ -30,7 +30,7 @@ include role same
 
 -- These tags separate the native stream even before parsing its
 -- length. In particular a path seed is still covered on refusal.
-private theorem preserve (t : String)
+theorem preserve (t : String)
     (safe : ∀ a ∈ tags .early, ¬ tag t <+: a ∧ ¬ a <+: tag t)
     {msg : Bytes} (starts : tag t <+: msg) (n : Nat) : x.b3 msg n = y.b3 msg n := by
   apply same .blake msg n
@@ -40,10 +40,10 @@ private theorem preserve (t : String)
   obtain ⟨a,ha,pre,_⟩ := role
   exact (List.prefix_or_prefix_of_prefix starts pre).elim (safe a ha).1 (safe a ha).2
 
-private theorem fixed : ProtectedSuite.Agrees.FixedFRI y x :=
+theorem fixed : ProtectedSuite.Agrees.FixedFRI y x :=
   fun _ => preserve role same "No/fri/radix2/half/v4" (by unfold tags; decide)
 
-private theorem outside (p : Modulus) (fuel : Nat) (pin : Bytes)
+theorem outside (p : Modulus) (fuel : Nat) (pin : Bytes)
     (head : NativeFri.Public) (z : Residue p) :
     NativeFri.outsidePoint x fuel p pin head z = NativeFri.outsidePoint y fuel p pin head z := by
   rw [← NativeCalls.point_eq,← NativeCalls.point_eq]
@@ -68,7 +68,7 @@ private theorem outside (p : Modulus) (fuel : Nat) (pin : Bytes)
     · rfl
     · exact ih
 
-private theorem mix (p : Modulus) (fuel : Nat) (pin : Bytes)
+theorem mix (p : Modulus) (fuel : Nat) (pin : Bytes)
     (head : NativeFri.Public) (z : Residue p) (claim : Air.Row (Residue p)) :
     NativeFri.mix x fuel p pin head z claim = NativeFri.mix y fuel p pin head z claim := by
   unfold NativeFri.mix
@@ -80,7 +80,7 @@ private theorem mix (p : Modulus) (fuel : Nat) (pin : Bytes)
   simp only [List.append_assoc]
   exact List.prefix_append _ _
 
-private theorem quotient {p : Modulus} (fuel : Nat) (t : NativeFri.Transcript p) :
+theorem quotient {p : Modulus} (fuel : Nat) (t : NativeFri.Transcript p) :
     GoldLate.quotientWeight x fuel t = GoldLate.quotientWeight y fuel t := by
   unfold GoldLate.quotientWeight
   apply congrArg Except.toOption
@@ -89,7 +89,7 @@ private theorem quotient {p : Modulus} (fuel : Nat) (t : NativeFri.Transcript p)
   simp only [List.append_assoc]
   exact List.prefix_append _ _
 
-private theorem query {p : Modulus} (pin : Bytes) (t : NativeFri.Transcript p) :
+theorem query {p : Modulus} (pin : Bytes) (t : NativeFri.Transcript p) :
     GoldLateHonest.query x pin t = GoldLateHonest.query y pin t := by
   have eq := ProtectedSuite.Agrees.draw_message_of (fixed role same) pin t [] (512*4)
   rw [List.append_nil] at eq

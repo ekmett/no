@@ -8360,6 +8360,26 @@ to the honest arithmetic and all five protected openings. These claims
 require coherent XOF outputs and make no assumption of prior verifier
 acceptance. They do not establish freshness of a supplied tape.
 
+[GoldPaddedRate.complete](GoldPaddedRate.lean) counts successful runs
+of the streaming program whose output passes `GoldCRTReader.verify`.
+It uses a supported zero-cap plan with at most 2^15 native rows,
+`scalarBytes + 2048 < 2^18`, and a valid `Record.check` assignment.
+The native sampler has fuel 256. The independent byte tape has exactly
+`GoldPaddedStream.limit P` bytes. One finite ideal XOF table supplies
+all public calls, with independent 8,192-byte prefixes for each
+supported engine and input pair.
+
+The probability of failing to issue a verifiable file is at most
+`(M / 2^256)^100000 + (2^20 + 68) / 2^256`. Here
+[`M`](GoldSelection.lean) counts 32-byte candidate blocks rejected by
+the masked Proth test. The selector term remains symbolic. The second
+term is below 2⁻²³⁵. In units of 2⁻²⁵⁶ it includes 3 for the ordinary
+outside loop, `2^20 + 1` for [testing the rotated coset once](GoldPaddedOutside.lean),
+41 for [native weights and folds](GoldPaddedNativeCost.lean), 20 for
+[cubic weights and folds](GoldPaddedCubicCost.lean), and 3 for exhaustion
+of the private byte tape. The proof includes refusals. It makes no
+estimate for operating-system read errors or concrete hashes.
+
 [GoldWriterRelease.finite](GoldWriterPrivacy.lean) compares one call
 of the [streaming v3 writer](GoldPaddedStream.lean) to
 `SimulationRelease.ideal`. The real experiment uses one finite ideal

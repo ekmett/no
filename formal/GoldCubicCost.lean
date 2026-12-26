@@ -42,15 +42,15 @@ private theorem digest {A : Type} (role : Issued .early m) (same : Agree X Y .bl
     unfold GoldFriBuild.digest
     rw [eq _ (framed.node ..)]
 
-private theorem root_eq (role : Issued .early m) (same : Agree X Y .blake m 0) (k : Nat) :
+theorem root_eq (role : Issued .early m) (same : Agree X Y .blake m 0) (k : Nat) :
     (GoldFriBuild.hashes X.b3).scalar k = (GoldFriBuild.hashes Y.b3).scalar k :=
   digest role same _ _ _
 
-private theorem root_size (hash : GoldFri.Hash) (k : Nat) (v : Nat → E) :
+theorem root_size (hash : GoldFri.Hash) (k : Nat) (v : Nat → E) :
     (HonestFri.root ((GoldFriBuild.hashes hash).scalar k) v k).length = 32 :=
   FriSize.node_width (GoldFriBuild.sized hash k) v _ _
 
-private theorem cell (b : E) : (GoldMerkle.cubic.emit b).length = 24 := by
+theorem cell (b : E) : (GoldMerkle.cubic.emit b).length = 24 := by
   simp [GoldMerkle.cubic_bytes,Encoding.little_length]
 
 variable {r i : Nat} {V : E → E} {g z : E} {msg : Bytes}
@@ -105,7 +105,7 @@ private theorem replay (a : Strategy E r V) (role : Issued .early m)
       · rename_i b _
         exact ih b hit
 
-private abbrev fri := tag "No/gold/fri/radix2/half/v1"
+abbrev fri := tag "No/gold/fri/radix2/half/v1"
 private abbrev agreement := tag "No/gold/agreement/v1"
 
 private theorem address {n : Nat} {ctx : Bytes} (size : ctx.length = 32)

@@ -22,7 +22,7 @@ variable {P : Record.Plan} {sel : Selection} (p : Prefix) (lim : Limits P)
 
 include size
 
-private theorem resume_eq :
+theorem resume_eq :
     let z := start p P w.r.words d.prior
     let n := native p P d.prior w.r.words sel d.native
     let e := early p P sel d.prior z (spec p lim w d ok valid) d.tail
