@@ -19,11 +19,14 @@ inductive Primitive where
   | num (n : Nat)
   | add
   | mul
+  -- Original Header.atoms position in the event graph.
+  | typeSlot (index : Nat)
 
 def Primitive.raw : Primitive → Raw
   | .num n => .num n
   | .add => .add
   | .mul => .mul
+  | .typeSlot i => .atom (3*i)
 
 inductive Node (α : Type) where
   | ref (i : Nat)

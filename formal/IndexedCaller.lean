@@ -15,7 +15,7 @@ variable {source path : String}
 -- the height and occurrence limits of the rest of the caller.
 inductive Item where
   | proof (roles : Roles) (e : Proof)
-  | argument (roles : Roles) (kind : Kind) (i : Nat)
+  | argument (roles : Roles) (ty : Index.Ty)
   -- Curried arithmetic has two applications and a primitive head.
   -- Expose one node at a time, before descending into either operand.
   | partialOp (roles : Roles) (add : Bool) (x : Ix)
@@ -34,7 +34,11 @@ def slot (kind : Kind) : Roles → Nat → Nat → Node Item
     else slot kind ks i (depth+1)
 
 def view : Item → Node Item
-  | .argument ks k i => slot k ks i 0
+  | .argument ks (.tvar i) => slot .typeVar ks i 0
+  -- These positions refer to Header.atoms. Slot zero denotes nat
+  -- uniquely, so an embedded Core atom zero cannot use it.
+  | .argument _ (.base .nat) => .primitive (.typeSlot 0)
+  | .argument _ (.base (.atom (i+1))) => .primitive (.typeSlot (i+1))
   | .proof ks (.localVar i) => slot .proof ks i 0
   | .proof ks (.natural (.var i)) => slot .index ks i 0
   | .proof _ (.natural (.lit n)) => if n < 2^256 then .primitive (.num n) else .unsupported
@@ -46,7 +50,7 @@ def view : Item → Node Item
   | .proof ks (.introTy b) => .lam (.proof (.typeVar::ks) b)
   | .proof ks (.lam _ b) => .lam (.proof (.proof::ks) b)
   | .proof ks (.atNat _ _ f x) => .app (.proof ks f) (.proof ks (.natural x))
-  | .proof ks (.atTy _ (.tvar i) f) => .app (.proof ks f) (.argument ks .typeVar i)
+  | .proof ks (.atTy _ a f) => .app (.proof ks f) (.argument ks a)
   | .proof ks (.app _ _ f x) => .app (.proof ks f) (.proof ks x)
   | .proof ks (.pair x y) => .pair (.proof ks x) (.proof ks y)
   | .proof ks (.fst _ p) => .proj true (.proof ks p)
@@ -80,4 +84,13 @@ def recover (old : Target source path) (words : List Nat) : Option Raw := do
     Option Unit).isSome
 
 #print axioms recover
+
+-- The lexical variable rank is independent of the declared
+-- name table. Slot 0 is reserved for nat, never Core.atom 0.
+#guard (do
+  let ty := fun a => Recovery.walk view 1 1 1 (.argument [.typeVar] a)
+  guard (ty (.tvar 0) == some (.var 0,0) && (ty (.tvar 1)).isNone)
+  guard (ty (.base .nat) == some (.atom 0,0) && (ty (.base (.atom 0))).isNone)
+  guard (ty (.base (.atom 1)) == some (.atom 3,0))
+  guard ((ty (.family 0 .nil)).isNone) : Option Unit).isSome
 end No.LFProducer.IndexedCaller

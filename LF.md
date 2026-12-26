@@ -2603,8 +2603,13 @@ target/release/no-check --compile-proof "$d/push.term" "$s" | cmp - "$d/push.gra
 
 The caller writes `cons {X0} {X1} X2 X3`. The first two arguments supply
 the length and element type. Braces follow the declaration of `cons`.
-An explicit argument of grade zero stays visible. Natural indices can
-also contain numerals, `add` and `mul`. The printer follows the expression
+An explicit argument of grade zero stays visible. A type argument can
+be a local type variable, `nat`, `int` or a declared type name. For
+example, given `fruit : type` and a function `h : {0 b : type}. b -o b`,
+the caller writes `h {fruit} x`. With `h : 0 b : type. b -o b`, it writes
+`h fruit x`.
+
+Natural indices can also contain numerals, `add` and `mul`. The printer follows the expression
 in the chosen plan. If the plan stored `2` for a closed subexpression
 `add 1 1`, the caller spells that part as `2`. An equivalent calculation
 can give a different graph that the same record does not open.

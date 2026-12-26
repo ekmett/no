@@ -21,16 +21,26 @@ def IndexedCaller.supportedHeader (h : Header) : Bool :=
 private structure Scope where
   indexed : Bool
   globals : Std.HashMap String Nat
+  atoms : Std.HashMap String Nat
   reserved : Std.HashSet String
 
 private def scope (indexed : Bool) (h : Header) : Option Scope := do
   guard (LFSyntax.constantName h.name && h.objects.length ≤ 4096)
-  let reserved := Std.HashSet.ofList (h.name :: h.atoms ++ h.families.map Prod.fst)
+  let mut reserved := Std.HashSet.ofList (h.name :: h.families.map Prod.fst)
+  let mut atoms := ∅
+  -- Two builtin type slots precede the bounded source declarations.
+  if indexed then
+    guard (h.atoms.length ≤ 4098 && h.atoms.take 2 == ["nat","int"])
+  for (x,i) in h.atoms.zipIdx do
+    if indexed then
+      guard (!reserved.contains x && (i < 2 || LFSyntax.constantName x))
+      atoms := Std.HashMap.insert atoms x (3*i)
+    reserved := reserved.insert x
   let mut globals : Std.HashMap String Nat := {}
   for (x,_) in h.objects do
     guard (LFSyntax.constantName x && !reserved.contains x && !globals.contains x)
     globals := globals.insert x (objectKey globals.size)
-  return ⟨indexed,globals,reserved⟩
+  return ⟨indexed,globals,atoms,reserved⟩
 
 -- Read and write each application mark in function-then-argument order.
 -- The reader does not insert missing arguments or consult a chosen record.
@@ -66,6 +76,8 @@ private def operand (s : Scope) (locals : List String)
     else if let some i := locals.idxOf? x then
       node (.var i) 1 ts
     else if let some k := s.globals[x]? then
+      node (.atom k) 1 ts
+    else if let some k := s.atoms[x]? then
       node (.atom k) 1 ts
     else
       guard s.indexed
@@ -152,12 +164,12 @@ private def stops (actual want : Option Form) : Bool :=
 
 -- Share both budgets between children and charge a repeated occurrence
 -- before descending into it, even if the input has shared subtrees.
-private def write (indexed : Bool) (objects : Array (String × Form)) :
+private def write (indexed : Bool) (objects : Array (String × Form)) (atoms : Array String) :
     Nat → List (Option Form) → Option Form → Position → Raw → Writer (Option Form)
   | 0,_,_,_,_ => failure
   | n+1,locals,want,pos,t => do
     let depth := locals.length
-    let child := write indexed objects n
+    let child := write indexed objects atoms n
     let out ← get
     guard (0 < out.left)
     set {out with left := out.left-1}
@@ -171,10 +183,15 @@ private def write (indexed : Bool) (objects : Array (String × Form)) :
         emit (binder (depth-1-i))
         pure a
       | .atom k => do
-        guard (k = objectKey (k/3))
-        let some (name,a) := objects[k/3]? | failure
-        emit name
-        pure (some a)
+        if indexed && k == 3*(k/3) then
+          let some name := atoms[k/3]? | failure
+          emit name
+          pure none
+        else
+          guard (k = objectKey (k/3))
+          let some (name,a) := objects[k/3]? | failure
+          emit name
+          pure (some a)
       | .num i => do
         guard (indexed && i < 2^256)
         emit (toString i)
@@ -194,7 +211,10 @@ private def write (indexed : Bool) (objects : Array (String × Form)) :
         let some (hidden,dom,cod) := product indexed fn | failure
         modify fun st => {st with marks := hidden :: st.marks}
         emit (if hidden then " {" else " ")
-        let _ ← child locals dom (if hidden then .top else .arg) a
+        let operand ← child locals dom (if hidden then .top else .arg) a
+        -- Only a type parameter takes a variable or declaration
+        -- of kind type. It never consumes an ordinary object slot.
+        if indexed then guard (operand.isNone == dom.isNone)
         if hidden then emit "}"
         pure cod
       | .pair l r => do
@@ -215,14 +235,15 @@ private def write (indexed : Bool) (objects : Array (String × Form)) :
     if indexed then
       match pos with
       | .fn => pure ()
-      | _ => guard (stops actual want)
+      | _ => guard ((actual.isSome || want.isNone) && stops actual want)
     return actual
 
 private def printTerm (indexed : Bool) (h : Header) (t : Raw) : Option Output := do
-  guard (h.objects.length ≤ 4096)
+  guard (h.objects.length ≤ 4096 && (!indexed || h.atoms.length ≤ 4098))
   let program : Writer Unit := do
     emit " = "
-    let _ ← write indexed h.objects.toArray 256 [] (some h.target) .top t
+    let atoms := if indexed then h.atoms.toArray else #[]
+    let _ ← write indexed h.objects.toArray atoms 256 [] (some h.target) .top t
     emit "\n"
   let (_,result) ← program.run {text := h.name}
   return result
@@ -331,6 +352,20 @@ theorem read_render {h : Header} {t : Raw} {out : String} (hit : render h t = so
     "mul 0 (add " ++ large ++ " 1)","add n (mul 2 " ++ large ++ ")"].all
       fun x => (parse x).isNone)
   guard ((readProof h "use = n => f (add n 1)").isNone) : Option Unit).isSome
+
+-- Object and type namespaces are disjoint. An unrecognized family
+-- or out-of-range type slot cannot acquire an operand by printing it.
+#guard (do
+  let h ← EventText.header ("leaf : type\nbox : nat -> type\nx : leaf\n" ++
+    "apply : 0 a : type. a -o a\n%synth use : leaf")
+  let call := fun arg => Raw.app (.app (.atom (objectKey 1)) arg) (.atom (objectKey 0))
+  guard (readProof h "use = apply leaf x" == some (call (.atom 6)))
+  guard (["apply x leaf","apply leaf leaf","apply x x","apply {leaf} x",
+    "apply box x","apply spare x","leaf"].all fun t => (readProof h ("use = " ++ t)).isNone)
+  guard ([7,8,9].all fun k => (render h (call (.atom k))).isNone)
+  guard ((EventText.sourceGraph h (call (.atom 9))).isNone)
+  guard ((readProof {h with atoms := h.atoms ++ ["leaf"]} "use = apply leaf x").isNone) :
+    Option Unit).isSome
 
 end IndexedCaller
 end No.LFProducer

@@ -546,6 +546,33 @@ with tempfile.TemporaryDirectory() as tmp:
     compile_term("x => k (add 1 2) x")
     run(lean, "--spine-values", dag, source, reject=True)
 
+    # A concrete type has its own header slot. Neither preceding names
+    # nor a hidden argument change which type the caller supplies.
+    for declarations, ty in [("", "nat"), ("", "int"), ("pear : type\nfruit : type\n", "fruit")]:
+        for binder, arg in [("0 b : type.", ty), ("{0 b : type}.", f"{{{ty}}}")]:
+            plan_for(declarations + f"%synth use : ({binder} b -o b) -o {ty} -o {ty}")
+            graph, row = encode(f"h x => h {arg} x")
+            assert readback(expected_graph=graph) == readback(row, expected_graph=graph)
+
+    # The local type shadows a declaration. Reprinting under a fresh
+    # name must retain the bound reference in the actual graph.
+    plan_for("fruit : type\n%synth use : 0 fruit : type. (0 b : type. b -o b) -o fruit -o fruit")
+    graph, row = encode("fruit h x => h fruit x")
+    readback(row, expected_graph=graph)
+
+    # One specialization selects leaf first, the other seed. Even
+    # when the total demand agrees, words from one cannot open the other.
+    plan_for("leaf : type\nseed : type\nfruit : type\n"
+             "%synth use : (0 a : type, {0 b : type}. a -o b -o fruit) -o leaf -o seed -o fruit")
+    left, xs = encode("f x y => f leaf {seed} x y")
+    right, ys = encode("f x y => f seed {leaf} y x")
+    assert xs != ys
+    readback(xs, expected_graph=left)
+    readback(ys, expected_graph=right)
+    dag.write_text(left)
+    full.write_text(ys)
+    run(lean, "--link-spine", source, plan, full, dag, reject=True)
+
     # Equal function types permit either order. Each projection is
     # chosen separately, and the two additive arms may choose again.
     step = "(p i -o p i) & (p i -o p i)"

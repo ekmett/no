@@ -1506,8 +1506,14 @@ The relative reader keeps priority when it recovers a term. Otherwise
 a mixed plan can display the supplied full or compact record using the
 original declaration header. [Reopening](IndexedCallerSound.lean) checks
 the exact words and the annotations selected by the graph checker.
-The shared printer follows declared visibility for natural arguments
-and local type variables. `natural_exact` and `atNat_exact` recover the
+The shared printer follows declared visibility for natural and type
+arguments. `atTy_exact` recovers a local type variable or a source atom
+through `IndexEvents.readTy`. `Origin.named` locates every recovered
+rigid type in the original atom table. Its first slot denotes `nat`,
+so an embedded Core atom zero cannot occupy it. Family applications
+and compound types as erased type arguments remain outside this reader.
+
+`natural_exact` and `atNat_exact` recover the
 ordered variable, numeral, addition and multiplication trees through
 `IndexEvents.readIx`. Each occurrence includes both applications of a
 binary primitive and its head. The syntax reader checks closed

@@ -15,14 +15,14 @@ open IndexEvents (Roles readIx)
 open EventText (indexRaw)
 open Recovery (Shape)
 
-private theorem index_slot (ks : Roles) (i d : Nat) :
-    slot .index ks i d = .unsupported ∨
-    ∃ j, slot .index ks i d = .ref (d+j) ∧ ks[j]? = some .index ∧
-      (ks.take j).count .index = i := by
+private theorem scoped_slot {role : Index.Kind} (localOnly : role ≠ .proof) (ks : Roles) (i d : Nat) :
+    slot role ks i d = .unsupported ∨
+    ∃ j, slot role ks i d = .ref (d+j) ∧ ks[j]? = some role ∧
+      (ks.take j).count role = i := by
   induction ks generalizing i d with
-  | nil => left; simp [slot]
+  | nil => left; simp [slot,localOnly]
   | cons k ks ih =>
-    by_cases same : k = .index
+    by_cases same : k = role
     · subst k
       cases i with
       | zero => exact .inr ⟨0,by simp [slot],rfl,rfl⟩
@@ -49,7 +49,7 @@ theorem natural_exact {ks : Roles} {x : Ix}
     ∃ y, t = indexRaw y ∧ readIx ks y = some x := by
   induction x generalizing t with
   | var i =>
-    rcases index_slot ks i 0 with bad | ⟨j,hit,kind,count⟩
+    rcases scoped_slot (role:=.index) (by decide) ks i 0 with bad | ⟨j,hit,kind,count⟩
     · cases s <;> simp [view,bad] at *
     obtain ⟨lt,_⟩ := List.getElem?_eq_some_iff.mp kind
     refine ⟨.var j,?_,by simp [readIx,guard,kind,count]⟩
@@ -81,6 +81,55 @@ theorem atNat_exact {ks : Roles} {q : Kernel.Grade} {b : Index.Ty} {f : Proof} {
 
 #print axioms natural_exact
 #print axioms atNat_exact
+-- Recover the two eligible type forms from the raw graph key. The
+-- source graph independently checks the atom is present in its header.
+def rigid : Raw → Option EventText.Form
+  | .var j => some (.bound j)
+  | .atom k => if k % 3 = 0 then some (.atom (k/3)) else none
+  | _ => none
+
+private theorem type_exact {ks : Roles} {a : Index.Ty}
+    (s : Shape view ks.length (.argument ks a) t) :
+    ∃ u, rigid t = some u ∧ IndexEvents.readTy ks u = some a := by
+  cases a with
+  | tvar i =>
+    rcases scoped_slot (role:=.typeVar) (by decide) ks i 0 with bad | ⟨j,hit,kind,count⟩
+    · cases s <;> simp [view,bad] at *
+    obtain ⟨lt,_⟩ := List.getElem?_eq_some_iff.mp kind
+    refine ⟨.bound j,?_,?_⟩
+    · cases s <;> simp [view,hit] at *
+      · subst_vars; rfl
+      · omega
+    · have resolve : IndexEvents.resolve ks (.bound j) .nil = some (.tvar i) := by
+        simp [IndexEvents.resolve,guard,kind,count]
+      unfold IndexEvents.readTy
+      rw [resolve]
+      rfl
+  | base ty =>
+    cases ty with
+    | nat =>
+      cases s <;> simp [view] at *
+      subst_vars
+      exact ⟨.atom 0,rfl,rfl⟩
+    | atom i =>
+      cases i with
+      | zero => cases s <;> simp [view] at *
+      | succ i =>
+        cases s <;> simp [view] at *
+        subst_vars
+        exact ⟨.atom (i+1),by simp [Recovery.Primitive.raw,rigid],rfl⟩
+    | _ => cases s <;> simp [view] at *
+  | _ => cases s <;> simp [view] at *
+
+theorem atTy_exact {ks : Roles} {a b : Index.Ty} {f : Proof}
+    (s : Shape view ks.length (.proof ks (.atTy b a f)) t) :
+    ∃ u x arg, t = .app u x ∧ Shape view ks.length (.proof ks f) u ∧
+      rigid x = some arg ∧ IndexEvents.readTy ks arg = some a := by
+  obtain ⟨u,x,rfl,hf,hx⟩ := split_app (by rw [view]) s
+  obtain ⟨arg,term,exactType⟩ := type_exact hx
+  exact ⟨u,x,arg,rfl,hf,term,exactType⟩
+
+#print axioms atTy_exact
 
 structure Assignment (old : Target source path) (ws xs : List Nat) (t : Raw)
     (e : Proof) : Prop where
@@ -127,4 +176,43 @@ theorem unique_words {other : List Nat} (l : Origin old ws t) (r : Origin old ot
 
 #print axioms recovered
 #print axioms unique_words
+
+-- The actual graph builder validates every rigid name, including
+-- occurrences under lambdas and on either side of an application.
+private theorem declared {h : EventText.Header} {fuel i : Nat} {s out : EventText.Rows} {raw : Raw}
+    (hit : (EventText.indexBody h fuel raw).run s = some (i,out)) (d k : Nat)
+    (used : Eliminators.Ref.global (3*k) ∈ Eliminators.refs d raw) :
+    ∃ name, h.atoms[k]? = some name := by
+  induction fuel generalizing d raw s i out with
+  | zero => cases hit
+  | succ n ih =>
+    cases raw <;> simp [Eliminators.refs] at used
+    case atom =>
+      subst_vars
+      rw [EventText.indexBody] at hit
+      cases eq : h.atoms[k]? with
+      | none =>
+        have disjoint : 3*k ≠ EventText.objectKey k := by unfold EventText.objectKey; omega
+        simp [disjoint,eq,Nat.mul_comm k 3,guard] at hit
+        cases hit
+      | some x => exact ⟨x,rfl⟩
+    case app | pair =>
+      simp [EventText.indexBody,StateT.run_bind,Option.bind_eq_some_iff] at hit
+      obtain ⟨_,_,left,_,_,right,_⟩ := hit
+      exact used.elim (ih left d) (ih right d)
+    case lam | proj =>
+      simp [EventText.indexBody,StateT.run_bind,Option.bind_eq_some_iff] at hit
+      obtain ⟨_,_,sub,_⟩ := hit
+      exact ih sub _ used
+    all_goals cases hit
+
+theorem Origin.named {i : Nat} (ok : Origin old ws t)
+    (used : Eliminators.Ref.global (3*i) ∈ Eliminators.refs 0 t) :
+    ∃ name, old.header.atoms[i]? = some name := by
+  obtain ⟨_,_,assign,_⟩ := ok
+  obtain ⟨_,graph,_⟩ := assign.graph
+  obtain ⟨⟨_,_⟩,hit,_⟩ := Option.bind_eq_some_iff.mp graph
+  exact declared hit 0 i used
+
+#print axioms Origin.named
 end No.LFProducer.IndexedCaller
