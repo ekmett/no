@@ -2060,6 +2060,41 @@ place : permutation 2 Xs -o tasks Xs""")
     displayed = run(no, source).strip()
     compile_proof(source, f"%check (use 3) : {displayed}")
     compile_proof(source, run(no, "--proof", source))
+    # A rigid index can require a widening at an earlier argument.
+    # Compare the entire elaborated term, including dictionary order.
+    tags = ("tag : type -> type\nn : nat\ni : tag int\nj : tag nat\n"
+            "give : nat -> tag int\n")
+    take = "take : {0 a : type} -> a -o tag a -o nat\n"
+    source.write_text(tags + take + "%synth result : nat")
+    for arg in ("i", "(give 2)"):
+        graph = compile_proof(source, f"result = take n {arg}")
+        assert graph == compile_proof(source, f"result = take {{int}} (of_nat n) {arg}")
+    verify(source, "result = take {nat} n i", reject=True)
+    verify(source, "result = take (-0) j", reject=True)
+    source.write_text(tags + take + "%synth result : nat -o tag int -o nat")
+    assert compile_proof(source, "result = x y => take x y") == compile_proof(
+        source, "result = x y => take {int} (of_nat x) y")
+    source.write_text("%use lists\n" + tags + take.replace("-> a -o", "-> list a -o")
+                      + "%synth result : nat")
+    assert compile_proof(source, "result = take [n] i") == compile_proof(
+        source, "result = take {int} [(of_nat n)] i")
+
+    required = take.replace("{0 a : type} ->", "{0 a : type}, [get a].")
+    getter = "%class get a where\n  value : a -> nat\n"
+    for instance in ("", "%instance get int where\n  value x = 0\n"):
+        source.write_text(tags + getter + instance + required + "%synth result : nat")
+        if instance:
+            assert compile_proof(source, "result = take n i") == compile_proof(
+                source, "result = take {int} (of_nat n) i")
+        else:
+            verify(source, "result = take n i", reject=True)
+
+    # A result can widen independently. Moving this cast under an
+    # opaque function would change the checked proposition.
+    source.write_text("n : nat\nid : {0 a : type} -> a -> a\np : int -> type\n"
+                      "ok : p (of_nat (id {nat} n))\n%synth result : p (id n)")
+    compile_proof(source, "result = ok")
+
     # The checked int domain introduces one widening around a natural
     # application. Its declaration and its original argument still matter.
     ops = "small : type = nat\nalias : small -> small = x => 1\nother : small -> small = x => 1"
