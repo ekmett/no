@@ -253,4 +253,106 @@ take : {0 n : idx, 0 j : tag}. key n j -o (0 m : tag -> idx -> type) -> int -o m
     wrong = graph.replace("var 0", "var ?").replace("var 1", "var 0").replace("var ?", "var 1")
     verify(text, wrong, reject=True)
 
+    # A certified absence is stronger than failure to compile an
+    # application plan. Only source-only requests ask for this diagnosis.
+    absent = "no inhabitant in the relative LF checker"
+    search = ("--spine-values", "--spine-proof")
+
+    def excluded(text):
+        source.write_text(text)
+        for cmd in search:
+            assert absent in run(lean, cmd, source, reject=True)
+
+    cycle = """a : type
+b : type
+f : a -o b
+g : b -o a
+deny : a -o void
+"""
+    goal = "%synth use : void\n"
+    excluded(cycle + goal)
+    excluded(cycle + "%synth use : b\n")
+    seeded_text = cycle + "seed : b\n" + goal
+    seeded = compile_graph(seeded_text, "deny (g seed)")
+    words = run(lean, "--spine-values", source)
+    assert words.startswith("$values ")
+    term.write_text(run(lean, "--spine-proof", source))
+    verify(seeded_text, run(check, "--compile-proof", term, source))
+
+    # Supplying bad evidence must not retry a successful search.
+    term.write_text("$values\n")
+    run(lean, "--spine-proof", term, source, reject=True)
+    dag.write_text("")
+    run(lean, "--spine-values", dag, source, reject=True)
+    # Nor may explicit requests invoke absence detection on failure.
+    source.write_text(cycle + goal)
+    dag.write_text(seeded)
+    term.write_text(words)
+    assert absent not in run(lean, "--spine-plan", source, reject=True)
+    for cmd, evidence in zip(search, (dag, term), strict=True):
+        assert absent not in run(lean, cmd, evidence, source, reject=True)
+
+    # Even an erased argument must have an inhabitant. A goal binder
+    # can supply one, including when the required family is indexed.
+    blocked = "tag : type\ndeny : (0 x : tag) -> void\n"
+    excluded(blocked + goal)
+    compile_graph(blocked + "%synth use : (0 x : tag) -> void\n", "x => deny x")
+    assert run(lean, "--spine-proof", source).startswith("use = ")
+    indexed = "tag : type\np : tag -> type\ndeny : (0 x : tag) -> p x -o void\n"
+    excluded(indexed + "%synth use : (0 x : tag) -> void\n")
+
+    for empty in ("void", "(0 a : type) -> a"):
+        target = f"%synth use : {empty}\n"
+        excluded(target)
+        compile_graph(f"assume : {empty}\n" + target, "assume")
+        assert run(lean, "--spine-values", source).startswith("$values ")
+
+    # The checker accepts witnesses outside the planner's fragment.
+    # A local function can consume a value introduced by a later binder.
+    # A repeated requirement can use the same global twice.
+    def witnessed(text, body):
+        compile_graph(text, body)
+        for cmd in search:
+            result = subprocess.run([lean, cmd, source], cwd=root, env={"PATH": ""},
+                                    text=True, capture_output=True, timeout=15)
+            if result.returncode == 0:
+                assert result.stdout and not result.stderr, result
+                if cmd == "--spine-proof":
+                    term.write_text(result.stdout)
+                    verify(text, run(check, "--compile-proof", term, source))
+            else:
+                assert result.returncode == 1 and not result.stdout, result
+                assert "unsupported" in result.stderr and absent not in result.stderr, result
+
+    local = "%synth use : (a -o void) -o void\n"
+    excluded("a : type\n" + local)
+    witnessed("a : type\nseed : a\n" + local, "f => f seed")
+    witnessed("a : type\n%synth use : (a -o void) -o a -o void\n", "f x => f x")
+    two = "a : type\nb : type\nboth : a -o a -o b\nfinish : b -o void\n"
+    excluded(two + goal)
+    witnessed(two + "seed : a\n" + goal, "finish (both seed seed)")
+    witnessed("coin : nat\ninfer : nat -o (0 a : type. a)\n" + goal, "infer coin")
+    witnessed("%synth use : nat\n", "0")
+
+    # Keep the graph-only plan when the existing compiler accepts it.
+    legacy = "a : type\nb : type\njoin : a -o a -o b\n%synth use : a -o a -o b\n"
+    compile_graph(legacy, "x y => join y x")
+    assert run(lean, "--spine-values", dag, source).startswith("$values ")
+    assert "requires a supplied LF graph" in run(lean, "--spine-values", source, reject=True)
+
+    # Invalid declarations and exhausted formation checks cannot certify absence.
+    # Repeated applications stay inside the source size limit, while
+    # checking all the substitutions exceeds the shared allowance.
+    arity = 230
+    large = "family : " + "nat -> " * arity + "type\n"
+    large += "".join(f"d{i} : (0 x : nat) -> family" + " x" * arity + "\n" for i in range(62))
+    ill_sorted = "a : type\nb : type\np : a -> type\nx : b\nbad : p x\n"
+    for invalid in ("unknown : missing\n", ill_sorted, large):
+        source.write_text(invalid + goal)
+        if invalid == large:
+            assert "work limit" in run(lean, "--verify-relative", source, dag, reject=True)
+        for cmd in search:
+            reason = run(lean, cmd, source, reject=True)
+            assert "unsupported" in reason and absent not in reason, reason
+
 print("Relative LF replay checked motives, visibility, nominal sorts and linear usage")

@@ -32,6 +32,7 @@ theorem failure_iff {reason : SolveFailure} :
       split at fail <;> cases fail <;> simp
     simp [fail,notSearch]
   · rename_i target selected
+    unfold answer
     split <;> simp_all
 
 theorem Solution.chosen (s : Solution path source) : solve path source = .ok s := by
@@ -42,6 +43,7 @@ theorem Solution.chosen (s : Solution path source) : solve path source = .ok s :
   · simp_all
   rename_i other hit
   cases Except.ok.inj (hit.symm.trans known)
+  unfold answer
   split
   · simp_all
   rename_i ws found

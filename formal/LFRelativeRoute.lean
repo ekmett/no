@@ -11,12 +11,35 @@ inductive Selection (path source : String) where
   | legacy (t : Applications.Target source path)
   | relative (t : LFRelative.Target source path)
 
-def select (path source : String) : Option (Selection path source) :=
+-- Only a validated relative source whose plan could not be built
+-- is eligible for further explanation. Legacy always takes priority.
+def inspect (path source : String) :
+    Except (Option (LFRelative.Preflight source path)) (Selection path source) :=
   match Applications.target source path with
-  | some t => some (.legacy t)
-  | none => (LFRelative.target source path).map .relative
+  | some t => .ok (.legacy t)
+  | none =>
+    match LFRelative.preflight source path with
+    | none => .error none
+    | some p =>
+      match p.finish with
+      | some t => .ok (.relative t)
+      | none => .error (some p)
+
+def select (path source : String) := (inspect path source).toOption
 
 variable {path source : String}
+
+theorem select_eq : select path source =
+    match Applications.target source path with
+    | some t => some (.legacy t)
+    | none => (LFRelative.target source path).map .relative := by
+  unfold select inspect LFRelative.target
+  cases Applications.target source path with
+  | some => rfl
+  | none =>
+    cases LFRelative.preflight source path with
+    | none => rfl
+    | some p => cases h : p.finish <;> simp [h, Except.toOption]
 
 namespace Selection
 
@@ -55,17 +78,17 @@ def linkFile (path source plan record : String) (dag : Option String := none) :=
 
 theorem legacy_iff {t : Applications.Target source path} :
     select path source = some (.legacy t) ↔ Applications.target source path = some t := by
-  cases h : Applications.target source path <;> simp [select,h,Option.map_eq_some_iff]
+  cases h : Applications.target source path <;> simp [select_eq,h,Option.map_eq_some_iff]
 
 theorem relative_iff {t : LFRelative.Target source path} :
     select path source = some (.relative t) ↔
       Applications.target source path = none ∧ LFRelative.target source path = some t := by
-  cases h : Applications.target source path <;> simp [select,h,Option.map_eq_some_iff]
+  cases h : Applications.target source path <;> simp [select_eq,h,Option.map_eq_some_iff]
 
 theorem unsupported_iff :
     select path source = none ↔
       Applications.target source path = none ∧ LFRelative.target source path = none := by
-  cases h : Applications.target source path <;> simp [select,h]
+  cases h : Applications.target source path <;> simp [select_eq,h]
 
 -- Preserve refusals too. A failed projection or link is final.
 theorem preserved {t : Applications.Target source path}
@@ -79,6 +102,7 @@ theorem preserved {t : Applications.Target source path}
     Applications.planText,Applications.valuesText,Applications.linkText,hit]
 
 #print axioms select
+#print axioms select_eq
 #print axioms Selection.decoded
 #print axioms Selection.rendered
 #print axioms legacy_iff

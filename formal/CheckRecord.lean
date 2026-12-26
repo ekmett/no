@@ -3,7 +3,7 @@ import EventProof
 import ClosedDispatch
 import ModuleFiles
 import SubjectTagSource
-import LFRelativeProof
+import LFRelativeDiagnostic
 import RefinedProof
 import Literate
 import LinkedText
@@ -336,8 +336,8 @@ private def spineValues : List String → IO UInt32
   | [source] => do
     match ← No.EventText.ModuleFiles.readSpine source with
     | .inl raw =>
-      writeSpine No.LFRelativeSearch.Failure.message
-        ((No.LFRelativeSearch.solve source raw).map No.LFRelativeSearch.Solution.text)
+      writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeSearch.Failure.message)
+        (No.LFRelativeDiagnostic.values source raw)
     | .inr snap =>
       writeSpine No.RefinedSourceSolve.Failure.message
         ((No.RefinedSourceSolve.solve snap).map No.RefinedSourceSolve.Solution.text)
@@ -357,13 +357,14 @@ private def spineProof (args : List String) : IO UInt32 := do
   let load := fun path => No.EventText.ModuleFiles.bounded path (2^20)
   match ← No.EventText.ModuleFiles.readSpine source with
   | .inl raw =>
-    let write := writeSpine No.LFRelativeProof.Failure.message
     match record with
-    | none => write (No.LFRelativeProof.fromSource source raw)
+    | none =>
+      writeSpine (No.LFRelativeDiagnostic.Failure.message No.LFRelativeProof.Failure.message)
+        (No.LFRelativeDiagnostic.proof source raw)
     | some file =>
       match No.LFRelativeProof.prepare source raw with
       | .error reason => reject reason.message
-      | .ok showRecord => write (showRecord (← load file))
+      | .ok showRecord => writeSpine No.LFRelativeProof.Failure.message (showRecord (← load file))
   | .inr snap =>
     let write := writeSpine No.RefinedProof.Failure.message
     match record with

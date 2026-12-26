@@ -38,14 +38,18 @@ structure Solution (path source : String) where
 
 def Solution.text (s : Solution path source) := Compare.words s.words ++ "\n"
 
+def answer (target : Target source path)
+    (selected : select path source = some (.relative target)) :
+    Except Failure (Solution path source) :=
+  match hit : target.solve with
+  | .error reason => .error (.search reason)
+  | .ok words => .ok ⟨target,selected,words,hit⟩
+
 def solve (path source : String) :
     Except Failure (Solution path source) :=
   match selected : lookup path source with
   | .error reason => .error reason
-  | .ok target =>
-    match hit : target.solve with
-    | .error reason => .error (.search reason)
-    | .ok words => .ok ⟨target,lookup_iff.mp selected,words,hit⟩
+  | .ok target => answer target (lookup_iff.mp selected)
 
 #print axioms lookup_iff
 #print axioms solve

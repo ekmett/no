@@ -46,37 +46,13 @@ private theorem has_caller {bs : List Branch} {fuel rest : Nat}
     obtain ⟨_,checked,_⟩ := Call.accounting hit selected
     exact ⟨_,_,checked⟩
 
-private theorem target_nonempty {t : Target source path} (built : target source path = some t) :
-    t.bs ≠ [] := by
-  rw [target] at built
-  split at built
-  · obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp built
-    split at step
-    · cases step
-    obtain ⟨⟨_,_⟩,_,step⟩ := Option.bind_eq_some_iff.mp step
-    dsimp only at step
-    split at step
-    · cases step
-    obtain ⟨⟨bs,_⟩,_,step⟩ := Option.bind_eq_some_iff.mp step
-    obtain ⟨_,nz,step⟩ := Option.bind_eq_some_iff.mp step
-    obtain ⟨⟨_,_⟩,_,step⟩ := Option.bind_eq_some_iff.mp step
-    obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
-    split at step
-    · split at step
-      · cases step
-        change bs ≠ []
-        rintro rfl
-        cases nz
-      · cases step
-    · cases step
-  · cases built
-
 /-- Producing a plan already supplies a typed term. It need not
     satisfy the separate linear usage test. -/
 theorem target_checked {t : Target source path} (built : target source path = some t) :
     ∃ e u, t.s.signature.check t.s.goal e = some u := by
   obtain ⟨_,ok⟩ := Option.isSome_iff_exists.mp t.certified
-  exact has_caller (target_nonempty built) ok
+  obtain ⟨_,_,finish⟩ := Option.bind_eq_some_iff.mp built
+  exact has_caller (Preflight.finish_nonempty finish) ok
 
 #print axioms target_checked
 

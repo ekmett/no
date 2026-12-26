@@ -43,7 +43,19 @@ structure Target (source path : String) where
   rendered : text = Compare.render tape
   decoded : TextRecord.decodePlan text = some tape
 
-def target (source path : String) : Option (Target source path) := do
+-- Parsing and formation use the same limits even when planning fails.
+-- Keep the validated source available for a source-only diagnostic.
+set_option genInjectivity false in
+structure Preflight (source path : String) where
+  code : String
+  s : Source
+  left : Nat
+  size : source.utf8ByteSize ≤ 262144
+  loaded : Literate.source path source = .ok code
+  parsed : parse code = some s
+  valid : sourceMeter s = .ok left
+
+def preflight (source path : String) : Option (Preflight source path) := do
   if small : source.utf8ByteSize ≤ 262144 then
     guard ((source.utf8ByteSize+30)/31 + 2 ≤ 4096)
     match loaded : Literate.source path source with
@@ -52,22 +64,46 @@ def target (source path : String) : Option (Target source path) := do
       let ⟨s,parsed⟩ ← (parse code).attach
       match valid : sourceMeter s with
       | .error _ => failure
-      | .ok left =>
-        let ⟨bs,chosen⟩ ← (catalog s).attach
-        guard (!bs.isEmpty)
-        let ⟨b,built⟩ ← (Select.build s.linear (layout bs)).attach
-        guard (b.plan.slots.length + (source.utf8ByteSize+30)/31 + 2 ≤ 4096)
-        if ok : (certifyAll s bs allowance).isSome ∧ unique bs = true then
-          let p : Plan := ⟨256,b.plan.slots ++ frame source path,b.plan.gates⟩
-          let text := Compare.render p
-          if decoded : TextRecord.decodePlan text = some p then
-            return ⟨code,s,left,bs,b,p,text,small,loaded,parsed,valid,chosen,ok.1,ok.2,
-              built,rfl,rfl,rfl,rfl,decoded⟩
-          else failure
-        else failure
+      | .ok left => return ⟨code,s,left,small,loaded,parsed,valid⟩
   else failure
 
 variable {source path : String}
+
+def Preflight.finish (v : Preflight source path) : Option (Target source path) := do
+  let ⟨bs,chosen⟩ ← (catalog v.s).attach
+  guard (!bs.isEmpty)
+  let ⟨b,built⟩ ← (Select.build v.s.linear (layout bs)).attach
+  guard (b.plan.slots.length + (source.utf8ByteSize+30)/31 + 2 ≤ 4096)
+  if ok : (certifyAll v.s bs allowance).isSome ∧ unique bs = true then
+    let p : Plan := ⟨256,b.plan.slots ++ frame source path,b.plan.gates⟩
+    let text := Compare.render p
+    if decoded : TextRecord.decodePlan text = some p then
+      return ⟨v.code,v.s,v.left,bs,b,p,text,v.size,v.loaded,v.parsed,v.valid,chosen,ok.1,ok.2,
+        built,rfl,rfl,rfl,rfl,decoded⟩
+    else failure
+  else failure
+
+def target (source path : String) : Option (Target source path) :=
+  (preflight source path).bind Preflight.finish
+
+theorem Preflight.finish_nonempty {p : Preflight source path} {t : Target source path}
+    (ok : p.finish = some t) : t.bs ≠ [] := by
+  unfold finish at ok
+  obtain ⟨⟨bs,_⟩,_,step⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_,nz,step⟩ := Option.bind_eq_some_iff.mp step
+  obtain ⟨⟨_,_⟩,_,step⟩ := Option.bind_eq_some_iff.mp step
+  obtain ⟨_,_,step⟩ := Option.bind_eq_some_iff.mp step
+  split at step
+  · dsimp only at step
+    split at step
+    · cases step
+      change bs ≠ []
+      rintro rfl
+      cases nz
+    · cases step
+  · cases step
+
+#print axioms Preflight.finish_nonempty
 
 structure Solution (t : Target source path) (e : Raw) : Prop where
   picked : ∃ p, Select.Valid t.s.linear (layout t.bs) p ∧ instantiatePick t.s t.bs p = some e

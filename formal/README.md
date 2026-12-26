@@ -1191,12 +1191,34 @@ More generally, mark any set of user families as empty at every index.
 Each declaration must end in `type`, `nat`, `int` or an unmarked user
 family, or require an argument of a marked family or the empty type.
 Under that condition every marked family and both forms of `void`
-are uninhabited in this checker.
-With only `f : a -o b`, `g : b -o a` and `deny : a -o void` over sorts
-`a` and `b`, marking both sorts works. No finite derivation supplies
-the first input to the cycle. Adding `seed : a` invalidates the mark,
-and `deny seed` proves `void`. This criterion is sufficient for the
-relative fragment. It makes no general consistency claim about Rust LF.
+are uninhabited in this checker. This gives a sufficient condition for
+the relative fragment and makes no general consistency claim about Rust LF.
+
+Try `no-lean --spine-proof cycle.no` with this file.
+
+```no
+a : type
+b : type
+f : a -o b
+g : b -o a
+deny : a -o void
+%synth fail : void
+```
+
+Mark both `a` and `b`. No finite derivation supplies the first input
+to the cycle. Both `--spine-proof SOURCE` and `--spine-values SOURCE` report
+`no inhabitant in the relative LF checker`. Adding `seed : a` before
+`%synth` gives the proof `deny seed`.
+
+The [diagnostic](LFRelativeDiagnosticSound.lean) runs only after
+successful relative parsing and formation when neither planner produces
+a target. A [sparse agenda](LFRelativeAgenda.lean) proposes a marking
+from the declarations and the goal's outer binder types.
+[Validation](LFRelativeRefute.lean) checks the original types before
+[excluding every graph](GoldRelativeDiagnostic.lean). The
+[reference closure](LFRelativeClosure.lean) finds the greatest marking
+whenever this criterion can succeed. Unsupported input or exhaustion
+alone proves nothing. Supplying a graph or record skips the diagnostic.
 
 #### What follows in a model
 
@@ -1355,10 +1377,19 @@ setup and scans of the remaining alternatives. The diagnostic
 `relative LF application search budget exhausted` leaves existence
 open. A [completed negative result](LFRelativeSolveSound.lean),
 `no permitted relative LF application satisfies the linear usage constraints`,
-rules out every record for this plan. To see this, give `purchase` a
-second linear `ticket s` argument while leaving `pay` unchanged.
-The only available call can spend just one ticket. The result leaves
-proofs outside the plan open.
+rules out every record for this plan. Consider the following source.
+
+```no
+ledger : type
+merge : nat -o nat -o nat
+post : int -o ledger
+%synth close : nat -o nat -o ledger
+```
+
+The plan can supply either widened input to `post`, leaving the other
+unused. Yet `close = x y => post (merge x y)` checks as a relative LF
+graph. The binary operand lies outside this plan, so the result is
+weaker than [excluding every graph](#when-no-relative-proof-can-check).
 
 `--spine-proof SOURCE` prints the selected caller.
 `--spine-proof RECORD SOURCE` [checks](LFRelativeProof.lean) a full
