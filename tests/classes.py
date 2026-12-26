@@ -41,6 +41,20 @@ def reject_proof(text, evidence):
             run(text, option, proof, tool=tool, reject=True)
 
 
+def call_evidence(graph):
+    """Read (class, dictionary node) in argument order for a single call."""
+    rows = [line.split() for line in graph.splitlines()[1:]]
+    _, _, _, head = rows[-1]
+    evidence = []
+    while rows[int(head)][0] == "app":
+        _, head, arg = rows[int(head)]
+        value = rows[int(arg)]
+        if value[0] == "def" and value[1].startswith("@instance::"):
+            _, owner, _ = rows[int(value[2])]
+            evidence.append((rows[int(owner)][1], arg))
+    return evidence[::-1]
+
+
 signature = """%use foundation
 %data color : type where
   red : color
@@ -280,6 +294,80 @@ both : {0 a : type}, [action a, other a]. a & a = a => <start, initial>
     run(base + "bad : action color", reject=True)
     run(base + "bad : color = start {color} {<blue, x => x>}", reject=True)
     run(base + "bad : {0 a : type}, [action a, action a]. a = a => start", reject=True)
+
+    # Grouping preserves the left-to-right order of the dictionaries.
+    # The body projects display first, but the caller supplies action first.
+    palette = """%data color : type where
+  red : color
+  blue : color
+%data text : type where
+  warm : text
+  cool : text
+"""
+    action = """%class action a where
+  step : a ⊸ a
+"""
+    classes = action + """%class show a where
+  display : a ⊸ text
+"""
+    helper = """next : {0 a : type}, [action a, show a]. a ⊸ text
+next a x = display (step x)
+"""
+    steps = """%instance action color where
+  step x = case x of
+    red => blue
+    blue => red
+"""
+    labels = """%instance show color where
+  display x = case x of
+    red => warm
+    blue => cool
+"""
+    program = palette + classes + steps + labels + helper
+    assert run(program + "%norm next red : text\n").endswith("ok %norm = cool\n")
+    problem = program + "%synth result : text\n"
+    term = "result = next red"
+    graph = compile_proof(problem, term)
+    assert [name for name, _ in call_evidence(graph)] == ["action", "show"]
+    split = problem.replace("[action a, show a]", "[action a], [show a]")
+    assert compile_proof(split, "result = next {color} red") == graph
+    reversed_order = problem.replace("[action a, show a]", "[show a, action a]")
+    reverse = compile_proof(reversed_order, term)
+    assert [name for name, _ in call_evidence(reverse)] == ["show", "action"]
+    reject_proof(reversed_order, graph)
+
+    # Two independently bound carriers can coincide at a call. Both
+    # evidence arguments then refer to the same concrete dictionary.
+    same = palette + action + """both : {0 a b : type}, [action a, action b]. (a ⊸ a) & (b ⊸ b)
+both a b = <step, step>
+""" + steps + "%synth result : (color ⊸ color) & (color ⊸ color)\n"
+    shared = compile_proof(same, "result = both")
+    assert compile_proof(same, "result = both {color} {color}") == shared
+    first, second = call_evidence(shared)
+    assert first == second and first[0] == "action"
+
+    # Both providers remain reachable via catalog. The caller still
+    # needs each direct import, even when replaying the compiled graph.
+    (root / "colors.no").write_text(palette)
+    colors = "%import colors\n%open colors\n"
+    (root / "ops.no").write_text(colors + classes + helper)
+    header = colors + "%import ops\n%open ops\n"
+    (root / "moves.no").write_text(header + steps)
+    (root / "labels.no").write_text(header + labels)
+    (root / "catalog.no").write_text("%import moves\n%import labels\n")
+    imported = """%import catalog
+%import colors
+%import ops
+%import moves
+%import labels
+%synth result : colors::text
+"""
+    term = "result = ops::next colors::red"
+    graph = compile_proof(imported, term)
+    for provider in ("moves", "labels"):
+        missing = imported.replace(f"%import {provider}\n", "")
+        reject_proof(missing, term)
+        reject_proof(missing, graph)
 
     # The type of the obligation itself uses anonymous evidence.
     goal = "%synth observed : eq color (step start) blue\n"
