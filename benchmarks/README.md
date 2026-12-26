@@ -85,6 +85,36 @@ describe wires and gates before comparison lowering. The report gives
 medians over five runs after one warmup, and JSON retains the individual
 samples. Select cases with `--case` or change `--samples` and `--warmups`.
 
+### Compare Rust and Lean Gold proofs
+
+Build the [Lean prover and verifier](../proof/lean/README.md#experimental-goldilocks-proofs)
+first. For a single round with no warmup, run
+
+```sh
+proof/lean/build.sh
+python3 benchmarks/gold.py --lean-gold --case triangle --warmups 0 --samples 1 --json gold-lean.json
+```
+
+`--lean-gold` uses `proof/lean/.lake/build/bin/no-lean-projection`.
+Supply `--lean-gold PATH` to select another build. Repeat `--case` for
+a subset. The per-command timeout increases from 30 to 300 seconds
+with this option. Use `--timeout SECONDS` for slower cases.
+
+The Rust rows keep the names `plain` and `padded`. The Lean rows are
+`lean-plain` and `lean-padded`. Both tools receive identical plan and
+assignment bytes. Each draws fresh randomness, so proof lengths may
+differ. Each row times its own writer and reader in separate processes,
+including startup. After all timed work in a round, Lean verifies the
+Rust files and Rust verifies the Lean files. These checks also run
+during warmups. Any rejection fails the run.
+
+The first round pairs the tools by mode, Rust first. Each subsequent
+round reverses the order. JSON records the host, CPU selection, paths,
+binary and input SHA-256 hashes, timings and proof sizes. Keep it with
+the checkout revision and toolchain versions when comparing builds.
+`--projection` can be combined with this option. Its `--lean` argument
+still names the separate `no-lean` plan checker.
+
 ### Compare the two-stage projection cost
 
 On POSIX, build the Lean checker first. Use `--lean` and `--replay`

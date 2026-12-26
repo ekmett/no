@@ -89,12 +89,10 @@ def packets(proof, mode):
 
 
 def run(args, *cmd):
-    start = perf_counter_ns()
     proc = subprocess.run(cmd, capture_output=True, timeout=args.timeout)
-    elapsed = (perf_counter_ns() - start) / 1e6
     if proc.returncode:
         raise RuntimeError(f"{cmd}: {proc.stderr[:400]!r}")
-    return elapsed, proc.stdout
+    return proc.stdout
 
 
 def child_ms():
@@ -106,7 +104,9 @@ def child_ms():
 def phase(args, row, name, *cmd):
     if args.projection:
         before = child_ms()
-    row[name + "_ms"], data = run(args, *cmd)
+    start = perf_counter_ns()
+    data = run(args, *cmd)
+    row[name + "_ms"] = (perf_counter_ns() - start) / 1e6
     if args.projection:
         row[name + "_cpu_ms"] = child_ms() - before
     return data
@@ -115,8 +115,8 @@ def phase(args, row, name, *cmd):
 def lower(args, plan, values, record, ring):
     """Compile and check both full assignments once, outside proof timing."""
     values.write_bytes(record)
-    ring.write_bytes(run(args, args.lean, "--ring-plan", plan)[1])
-    expanded = run(args, args.lean, "--ring-values", plan, values)[1]
+    ring.write_bytes(run(args, args.lean, "--ring-plan", plan))
+    expanded = run(args, args.lean, "--ring-values", plan, values)
     if not expanded.startswith(b"$values "):
         raise ValueError("expected full ring assignment")
     lowered = ring.with_suffix(".values")
@@ -158,6 +158,15 @@ def disclosed(args, plan, record, proof, *, compact, fri):
     return row
 
 
+GOLD_ROWS = ("plain", "lean-plain", "padded", "lean-padded")
+
+
+def gold_command(args, lean, action, mode, *files):
+    if lean:
+        return args.lean_gold, f"--{action}-gold", mode, *files
+    return args.gold, action, mode, *files
+
+
 def measure(args, name, bits, source, work):
     if isinstance(source, int):
         description = f"reviewer overtime, {source} workers, generated scalar encoding"
@@ -170,6 +179,7 @@ def measure(args, name, bits, source, work):
     samples = []
     count = None
     ring = work / "ring"
+    modes = GOLD_ROWS if args.lean_gold else ("plain", "padded")
     for i in range(args.warmups + args.samples):
         row = {}
         answer = phase(args, row, "solve", args.no, path)
@@ -197,23 +207,28 @@ def measure(args, name, bits, source, work):
             raise ValueError(f"{name}: input changed across rounds")
         # First run plain to discover the packet count. A multi-prime
         # proof means the public plan is ineligible for padded mode.
-        order = ("padded", "plain") if i % 2 else ("plain", "padded")
-        if args.projection:
-            order = (*order, *reversed(baselines)) if i % 2 else (*baselines, *order)
-        for mode in order:
-            if args.projection and mode in baselines:
-                statement, assignment, options = baselines[mode]
-                row[mode] = disclosed(args, statement, assignment, proof, **options)
+        order = (*baselines, *modes) if args.projection else modes
+        checks = []
+        for label in (reversed(order) if i % 2 else order):
+            if args.projection and label in baselines:
+                statement, assignment, options = baselines[label]
+                row[label] = disclosed(args, statement, assignment, proof, **options)
                 continue
+            lean = label.startswith("lean-")
+            mode = label.removeprefix("lean-")
             if mode == "padded" and count != 1:
                 continue
             values.write_bytes(record)
             timings = {}
-            phase(args, timings, "prove", args.gold, "prove", mode, plan, values, proof)
+            output = proof.with_suffix("." + label) if args.lean_gold else proof
+            phase(args, timings, "prove", *gold_command(args, lean, "prove", mode, plan, values, output))
             values.unlink()
-            phase(args, timings, "verify", args.gold, "verify", mode, plan, proof)
-            data = proof.read_bytes()
-            proof.unlink()
+            phase(args, timings, "verify", *gold_command(args, lean, "verify", mode, plan, output))
+            data = output.read_bytes()
+            if args.lean_gold:
+                checks.append((not lean, mode, output))
+            else:
+                output.unlink()
             n = packets(data, mode)
             if count is None:
                 count = n
@@ -223,7 +238,12 @@ def measure(args, name, bits, source, work):
                 timings.update(total_ms=timings["prove_ms"], total_cpu_ms=timings["prove_cpu_ms"],
                                from_full_ms=timings["prove_ms"], from_full_cpu_ms=timings["prove_cpu_ms"],
                                side_bytes=0)
-            row[mode] = dict(timings, proof_bytes=len(data))
+            row[label] = dict(timings, proof_bytes=len(data))
+        # Both readers must accept each fresh file. Run the other reader
+        # only after the round's timed work, including during warmups.
+        for lean, mode, output in checks:
+            run(args, *gold_command(args, lean, "verify", mode, plan, output))
+            output.unlink()
         if i >= args.warmups:
             samples.append(row)
     result = dict(source=description, source_sha256=sha256(path.read_bytes()).hexdigest(),
@@ -237,19 +257,19 @@ def measure(args, name, bits, source, work):
         medians = result["medians"] = {
             mode: {k: median(run[mode][k] for run in samples)
                    for k in samples[0][mode] if k != "side"}
-            for mode in (*baselines, "plain", "padded") if mode in samples[0]}
+            for mode in (*baselines, *modes) if mode in samples[0]}
         result["relative_to_ring"] = {
             mode: {k: row[k] / medians["ring"][k]
                    for k in ("total_ms", "total_cpu_ms", "verify_ms", "verify_cpu_ms", "proof_bytes")
                    if medians["ring"][k]}
-            for mode, row in medians.items() if mode in ("plain", "padded")}
+            for mode, row in medians.items() if mode in modes}
     return result
 
 
 def display(name, result):
     if "medians" in result:
         for mode, row in result["medians"].items():
-            packet_count = result["packets"] if mode in ("plain", "padded") else "-"
+            packet_count = result["packets"] if mode in GOLD_ROWS else "-"
             for clock, suffix in (("wall", "_ms"), ("cpu", "_cpu_ms")):
                 times = " ".join(f"{row[k + suffix]:9.3f}" if k + suffix in row else "        -"
                                  for k in ("extract", "commit", "prove", "total", "from_full", "verify"))
@@ -261,13 +281,14 @@ def display(name, result):
     wires = shape["k"] + shape["v"]
     common = " ".join(f"{median(s[k] for s in runs):9.3f}" for k in
                       ("solve_ms", "plan_ms", "witness_ms"))
-    for mode in ("plain", "padded"):
+    width = 11 if "lean-plain" in runs[0] else 6
+    for mode in GOLD_ROWS:
         if mode not in runs[0]:
             continue
         timings = [s[mode] for s in runs]
         prove, verify, size = (median(t[k] for t in timings)
                                for k in ("prove_ms", "verify_ms", "proof_bytes"))
-        print(f"{name:12} {mode:6} {result['bits']:4} {wires:5} {shape.total()-wires:5} "
+        print(f"{name:12} {mode:{width}} {result['bits']:4} {wires:5} {shape.total()-wires:5} "
               f"{result['packets']:7} {common} {prove:9.3f} {verify:9.3f} {size:>10}")
 
 
@@ -283,6 +304,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no", type=Path, help="use an existing no binary")
     parser.add_argument("--gold", type=Path, help="use an existing no-gold binary")
+    parser.add_argument("--lean-gold", nargs="?", type=Path, metavar="PATH",
+                        const=ROOT / "proof/lean/.lake/build/bin/no-lean-projection",
+                        help="compare Rust with the compiled Lean Gold prover and verifier")
     parser.add_argument("--projection", action="store_true",
                         help="compare disclosed exact replay and linked FRI checks")
     parser.add_argument("--lean", type=Path, help="no-lean executable for --projection")
@@ -290,11 +314,19 @@ def main():
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--cpu", type=int, help="pin all timed processes to one CPU on Linux")
-    parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--timeout", type=float,
+                        help="seconds per command (30 by default, 300 with --lean-gold)")
     catalog = cases()
-    parser.add_argument("--case", choices=catalog, action="append")
+    parser.add_argument("--case", choices=catalog, action="append",
+                        help="run this case only (repeat to select several)")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
+    if args.timeout is None:
+        args.timeout = 300 if args.lean_gold else 30
+    if args.lean_gold:
+        args.lean_gold = args.lean_gold.resolve()
+        if not args.lean_gold.is_file():
+            parser.error("supply --lean-gold PATH or run proof/lean/build.sh")
     if args.samples < 1 or args.warmups < 0 or not 0 < args.timeout < math.inf:
         parser.error("need positive samples and timeout, nonnegative warmups")
     if hasattr(os, "sched_getaffinity"):
@@ -320,6 +352,12 @@ def main():
                   clock="perf_counter_ns", order="alternate plain and padded by round",
                   sha256={k: sha256(p.read_bytes()).hexdigest()
                           for k, p in (("no", args.no), ("gold", args.gold))})
+    if args.lean_gold:
+        print("plain/padded use Rust. lean-* uses Lean. Both readers check each proof.")
+        print("Only the producing tool's reader is timed.")
+        report["sha256"]["lean_gold"] = sha256(args.lean_gold.read_bytes()).hexdigest()
+    else:
+        del report["config"]["lean_gold"]
     if args.projection:
         os.environ["NO_JOBS"] = "1"
         report.update(version=3, cpu_clock="RUSAGE_CHILDREN user + system", no_jobs=1,
@@ -336,8 +374,13 @@ def main():
             del report["config"][option]
         print("Median wall milliseconds including startup. Witness includes solving.")
         print("Bytes cover the full proof file. Multi-packet plans support plain only.")
-        print("case         mode   bits wires gates packets     solve      plan   witness"
+        width = 11 if args.lean_gold else 6
+        print(f"case         {'mode':{width}} bits wires gates packets     solve      plan   witness"
               "     prove    verify      bytes")
+    if args.lean_gold:
+        base = "disclosed baselines, " if args.projection else ""
+        report.update(version=4, order=base + ", ".join(GOLD_ROWS) + " then reverse on alternate rounds",
+                      cross_checks="other Gold reader, untimed after each round")
     with pinned(None if args.cpu is None else {args.cpu}), TemporaryDirectory() as tmp:
         for name in dict.fromkeys(args.case or catalog):
             result = measure(args, name, *catalog[name], Path(tmp))
