@@ -8144,6 +8144,17 @@ is free before residual checks. `pull` gathers the unique physical
 input in declaration and coin order. Scattering it preserves all active
 bytes and clears the padding, even for a wrong retained product.
 
+[SupportDot.terminal](SupportDot.lean) expresses the same matrix value
+as one dot product on the [physical bytes](SupportBytes.lean). In body
+order, take the low-bit-first interpolation weight of each byte's public
+matrix address, including the six digit coordinates. These addresses
+cover every active byte exactly once. Zero-pad the body and weights to
+the least power of two covering the body, with one cell for an empty
+body. A zero-width word occupies no position. The header stays bound
+separately. `binding_iff` transfers the conditional authentication
+premise for that dot product to the existing matrix check. The identity
+does not authenticate a value or simulate an additional proof.
+
 A protocol still needs to bind the record and reserve to the same
 commitment and authenticate the combined replies. These simulations
 exclude correlated coins, reuse across tables, integer disclosures,

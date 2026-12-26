@@ -425,6 +425,8 @@ roots = [
   "PreparedProjection",
   "NativeProjection",
   "WireSumcheck",
+  "SupportBytes",
+  "SupportDot",
   "PublicMatrix",
   "WireMatrix",
   "InterleavedView",

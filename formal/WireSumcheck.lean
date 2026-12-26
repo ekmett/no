@@ -36,7 +36,7 @@ private theorem head_dot (w v : Vector F) (k : Nat) :
   | zero => simp [dot] <;> grind
   | succ k ih => rw [dot,ih,dot]; grind
 
-private theorem linear_dot (cast : Nat → F) (bs : Encoding.Bytes) (cs : List F)
+theorem linear_dot (cast : Nat → F) (bs : Encoding.Bytes) (cs : List F)
     (k : Nat) (fit : bs.length ≤ k) (size : cs.length = bs.length) :
     dot (fun i => (bs[i]?.map fun b => cast b.toNat).getD 0) (vector cs) k =
       linear cast cs bs := by
