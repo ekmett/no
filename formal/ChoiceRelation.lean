@@ -27,6 +27,19 @@ def Observation.clauses (t : Observation) (offsets : Array Nat) : List Clause :=
   let r := t.right.buckets offsets
   t.keys.map fun k => (l k,r k)
 
+-- A partially applied buckets can compile to a fresh groupByKey on
+-- every lookup. Bind the tables themselves outside the key traversal.
+private def indexedClauses (t : Observation) (offsets : Array Nat) : List Clause :=
+  let left := t.left.labels.zipIdx.groupByKey Prod.fst
+  let right := t.right.labels.zipIdx.groupByKey Prod.fst
+  let i := offsets[t.left.row]?.getD 0
+  let j := offsets[t.right.row]?.getD 0
+  t.keys.map fun k =>
+    ((left[k]?.getD []).map fun p => i+p.2,
+     (right[k]?.getD []).map fun p => j+p.2)
+
+@[csimp] private theorem indexed_eq : Observation.clauses = indexedClauses := rfl
+
 def clauses (ns : List Nat) (tests : List Observation) : List Clause :=
   let positions := (starts 1 ns).toArray
   tests.flatMap fun t => t.clauses positions
@@ -48,6 +61,7 @@ def preflight (ns : List Nat) (tests : List Observation) : Bool :=
     sizes[t.left.row]? == some t.left.labels.length &&
     sizes[t.right.row]? == some t.right.labels.length
 
+#print axioms indexed_eq
 #print axioms preflight
 #print axioms clauses
 end No.ChoiceRelation
