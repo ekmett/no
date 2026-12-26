@@ -324,17 +324,19 @@ private def foundationLine (table : GraphTable) (keys : Foundation.Keys)
       return (next,(op,⟨s.nodes.size,i,j⟩)::sites)
   return (← lineFields table s text fields,sites)
 
-structure FoundationRows where
+structure FoundationFrame where
   rows : RawRows
   goal : Nat
   term : Nat
+  atOp : Foundation.Op → Option FoundationSite
+
+structure FoundationRows extends FoundationFrame where
   inner : Option Nat
   body : Nat
   packed : Nat
   args : Nat
   caller : Nat
   witness : Nat
-  atOp : Foundation.Op → Option FoundationSite
 
 -- In both presentations the last two applications supply the payload
 -- and its erased proof. The Church presentation puts them under the
@@ -349,7 +351,21 @@ private def packageBody (rows : Array String) (term : Nat) : Option (Option Nat 
   let ["lam",body] := (← rows[inner]?).splitOn " " | failure
   return (some inner,← number body)
 
-private def scanFoundation (r : Registration) (dag : String) : Option (Parsed × FoundationRows) := do
+-- The two footers select different subterms. Authenticate the entire
+-- declaration prefix and both roots before either selection.
+private structure Scanned where
+  source : Array String
+  state : State
+  sites : Sites
+  goal : Nat
+  term : Nat
+
+private def Scanned.frame (s : Scanned) : FoundationFrame :=
+  ⟨⟨s.source,s.state.inspect⟩,s.goal,s.term,fun op => s.sites.lookup op⟩
+
+private def Scanned.atRoot (s : Scanned) (root : Nat) : Parsed := ⟨s.source,root,s.state⟩
+
+private def scanPrefix (r : Registration) (dag : String) : Option Scanned := do
   let (lines,["bind",name,a,t]) ← Subject.split dag | failure
   guard (name = r.header.name)
   let table ← registry r
@@ -357,14 +373,17 @@ private def scanFoundation (r : Registration) (dag : String) : Option (Parsed ×
   let goal ← number a
   let term ← number t
   guard (postorder s.order [goal+1,term+1])
-  let rows := lines.toArray
-  let (inner,body) ← packageBody rows term
+  return ⟨lines.toArray,s,sites,goal,term⟩
+
+private def scanFoundation (r : Registration) (dag : String) : Option (Parsed × FoundationRows) := do
+  let p ← scanPrefix r dag
+  let rows := p.source
+  let (inner,body) ← packageBody rows p.term
   let (packed,witness) ← application rows body
   let (args,caller) ← application rows packed
-  let p : Parsed := ⟨rows,caller,s⟩
-  return (p,⟨p.raw,goal,term,inner,body,packed,args,caller,witness,fun op => sites.lookup op⟩)
+  return (p.atRoot caller,⟨p.frame,inner,body,packed,args,caller,witness⟩)
 
-def FoundationRows.definition (p : FoundationRows) (k : Foundation.Keys)
+def FoundationFrame.definition (p : FoundationFrame) (k : Foundation.Keys)
     (g : Graph) (required : Foundation.Op → Bool) (op : Foundation.Op) : Prop :=
   match p.atOp op with
   | none => required op = false
@@ -375,17 +394,27 @@ def FoundationRows.definition (p : FoundationRows) (k : Foundation.Keys)
     p.rows.inspect s.body = some (Foundation.decl k op).2 ∧
     p.rows.inspect s.node = some (.atom (k.key op),[]) ∧ Isolated g (s.node+1)
 
-instance (p k g required op) : Decidable (FoundationRows.definition p k g required op) := by
-  unfold FoundationRows.definition
+instance (p k g required op) : Decidable (FoundationFrame.definition p k g required op) := by
+  unfold FoundationFrame.definition
   split <;> infer_instance
 
-private instance (p k g required) : Decidable (∀ op, FoundationRows.definition p k g required op) := by
-  let valid := FoundationRows.definition p k g required
+private instance (p k g required) : Decidable (∀ op, FoundationFrame.definition p k g required op) := by
+  let valid := FoundationFrame.definition p k g required
   apply decidable_of_iff (valid .eq ∧ valid .refl ∧ valid .refine ∧ valid .pack)
   constructor
   · rintro ⟨a,b,c,d⟩ op
     cases op <;> assumption
   · exact fun h => ⟨h _,h _,h _,h _⟩
+
+private theorem FoundationFrame.presence {p : FoundationFrame} {k g required}
+    (sites : ∀ op, p.definition k g required op) :
+    ∀ op, (p.atOp op).isSome = required op := by
+  intro op
+  have site := sites op
+  unfold FoundationFrame.definition at site
+  cases hit : p.atOp op <;> rw [hit] at site
+  · exact site.symm
+  · exact site.1.symm
 
 def FoundationRows.binders (p : FoundationRows) : Prop :=
   match p.inner with
@@ -447,13 +476,7 @@ theorem FoundationRows.samplesAt.selected {p : FoundationRows} {k color f g} {i 
       p.rows.inspect p.witness = some (i.proof k color,[]) ∧
       ∀ op, (p.atOp op).isSome = i.required op := by
   obtain ⟨_,_,_,_,_,_,_,_,_,goal,term,caller,closed,proof,sites⟩ := ok
-  refine ⟨closed,goal,term,caller,proof,?_⟩
-  intro op
-  have site := sites op
-  unfold FoundationRows.definition at site
-  cases hit : p.atOp op <;> rw [hit] at site
-  · exact site.symm
-  · exact site.1.symm
+  exact ⟨closed,goal,term,caller,proof,FoundationFrame.presence sites⟩
 
 #print axioms FoundationRows.samplesAt.selected
 
@@ -484,20 +507,27 @@ private theorem numeral {s i} (ok : number s = some i) : s = toString i := by
   simp [number,guard,Option.bind_eq_some_iff] at ok
   exact ok.2.2
 
+private theorem prefix_rows {r dag p} (ok : scanPrefix r dag = some p) :
+    Subject.split dag = some (p.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) := by
+  unfold scanPrefix at ok
+  obtain ⟨⟨ls,tail⟩,splitAt,rest⟩ := Option.bind_eq_some_iff.mp ok
+  split at rest <;> try contradiction
+  rename_i lines name a t fields
+  simp [guard,Option.bind_eq_some_iff] at rest
+  obtain ⟨rfl,_,_,_,_,_,goal,aRead,term,tRead,_,rfl⟩ := rest
+  rw [numeral aRead,numeral tRead] at fields
+  simpa using splitAt.trans (congrArg some fields)
+
 private theorem foundation_rows {r dag p g sites} (ok : foundationGraph r dag = some (p,g,sites)) :
     Subject.split dag = some (p.rows.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) ∧
     CheckedRows r p.rows g sites := by
   simp only [foundationGraph,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
   obtain ⟨⟨v,rows⟩,parsed,_,checked,done⟩ := ok
   cases done
-  unfold scanFoundation at parsed
-  obtain ⟨⟨ls,tail⟩,splitAt,rest⟩ := Option.bind_eq_some_iff.mp parsed
-  split at rest <;> try contradiction
-  rename_i lines name a t fields
-  simp [guard,Option.bind_eq_some_iff] at rest
-  obtain ⟨rfl,_,_,_,_,_,goal,aRead,term,tRead,_,_,_,_,_,_,_,_,_,_,rfl,rfl⟩ := rest
-  rw [numeral aRead,numeral tRead] at fields
-  exact ⟨by simpa [Parsed.raw] using splitAt.trans (congrArg some fields),projected checked⟩
+  simp only [scanFoundation,Option.bind_eq_bind,Option.bind_eq_some_iff] at parsed
+  obtain ⟨p,hit,_,_,_,_,_,_,done⟩ := parsed
+  cases done
+  exact ⟨prefix_rows hit,projected checked⟩
 
 theorem readSamples_iff {r color dag g sites} :
     readSamples r color s dag = some (g,sites) ↔
@@ -527,5 +557,152 @@ theorem samples_size {r color dag g sites}
 #print axioms readSamples_iff
 #print axioms samples_read
 #print axioms samples_size
+
+-- The caller is the left operand of the goal. The witness is either
+-- reflexivity at the same carrier and result addresses, or its normal form.
+inductive EqualityProof where
+  | refl (op fn : Nat)
+  | identity (inner arg : Nat)
+
+def EqualityProof.intro : EqualityProof → Foundation.Intro
+  | .refl .. => ⟨false,false⟩
+  | .identity .. => ⟨false,true⟩
+
+structure EqualityRows extends FoundationFrame where
+  op : Nat
+  base : Nat
+  applied : Nat
+  carrier : Nat
+  lhs : Nat
+  rhs : Nat
+  proof : EqualityProof
+
+private def readProofSite (rows : Array String) (term : Nat) : Option EqualityProof := do
+  if let ["lam",arg] := (← rows[term]?).splitOn " " then
+    let inner ← number arg
+    let ["lam",v] := (← rows[inner]?).splitOn " " | failure
+    return .identity inner (← number v)
+  let (fn,_) ← application rows term
+  return .refl (← application rows fn).1 fn
+
+private def equalityRows (p : Scanned) : Option EqualityRows := do
+  let (applied,rhs) ← application p.source p.goal
+  let (base,lhs) ← application p.source applied
+  let (op,carrier) ← application p.source base
+  return ⟨p.frame,op,base,applied,carrier,lhs,rhs,← readProofSite p.source p.term⟩
+
+def equalityGraph (r : Registration) (dag : String) :
+    Option (EqualityRows × Graph × List BodySite) := do
+  let p ← scanPrefix r dag
+  let rows ← equalityRows p
+  return (rows,← projectGraph r (p.atRoot rows.lhs))
+
+def equalityRequired (i : Foundation.Intro) : Foundation.Op → Bool
+  | .eq => true
+  | .refl => !i.identity
+  | .refine | .pack => false
+
+def EqualityRows.edge (p : EqualityRows) (node fn arg : Nat) : Prop :=
+  fn < node ∧ arg < node ∧ p.rows.source[node]? = some s!"app {fn} {arg}"
+
+instance (p node fn arg) : Decidable (EqualityRows.edge p node fn arg) := by
+  unfold EqualityRows.edge
+  infer_instance
+
+def EqualityRows.witness (p : EqualityRows) : Prop :=
+  match p.proof with
+  | .refl op fn =>
+    (p.atOp .refl).map FoundationSite.node = some op ∧
+    p.edge fn op p.carrier ∧ p.edge p.term fn p.rhs
+  | .identity inner arg =>
+    arg < inner ∧ inner < p.term ∧
+    p.rows.source[p.term]? = some s!"lam {inner}" ∧
+    p.rows.source[inner]? = some s!"lam {arg}" ∧
+    p.rows.source[arg]? = some "var 0"
+
+private instance (p : EqualityRows) : Decidable p.witness := by
+  unfold EqualityRows.witness
+  split <;> infer_instance
+
+def EqualityRows.equalityAt (p : EqualityRows) (k : Foundation.Keys)
+    (carrier lhs rhs : Raw) (g : Graph) (i : Foundation.Intro) : Prop :=
+  p.proof.intro = i ∧ g.root = p.lhs+1 ∧
+  p.rows.inspect p.goal = some (Foundation.equal k carrier lhs rhs,[]) ∧
+  p.rows.inspect p.term = some (i.proof k carrier rhs,[]) ∧
+  p.rows.inspect p.lhs = some (lhs,[]) ∧
+  p.rows.inspect p.carrier = some (carrier,[]) ∧ p.rows.inspect p.rhs = some (rhs,[]) ∧
+  (p.atOp .eq).map FoundationSite.node = some p.op ∧
+  p.edge p.base p.op p.carrier ∧ p.edge p.applied p.base p.lhs ∧ p.edge p.goal p.applied p.rhs ∧
+  p.witness ∧ Eliminators.Scoped 0 lhs ∧
+  ∀ op, p.definition k g (equalityRequired i) op
+
+private instance (p k carrier lhs rhs g i) :
+    Decidable (EqualityRows.equalityAt p k carrier lhs rhs g i) := by
+  unfold EqualityRows.equalityAt
+  infer_instance
+
+theorem EqualityRows.equalityAt.selected {p : EqualityRows} {k carrier lhs rhs g i}
+    (ok : p.equalityAt k carrier lhs rhs g i) :
+    i.church = false ∧ g.root = p.lhs+1 ∧
+    p.rows.inspect p.goal = some (Foundation.equal k carrier lhs rhs,[]) ∧
+    p.rows.inspect p.term = some (i.proof k carrier rhs,[]) ∧
+    p.rows.inspect p.lhs = some (lhs,[]) ∧
+    ∀ op, (p.atOp op).isSome = equalityRequired i op := by
+  obtain ⟨rfl,root,goal,term,left,_,_,_,_,_,_,_,_,sites⟩ := ok
+  exact ⟨by cases p.proof <;> rfl,root,goal,term,left,FoundationFrame.presence sites⟩
+
+def readEquality (r : Registration) (carrier rhs : Raw) (dag : String) :
+    Option (Graph × List BodySite × Foundation.Intro) := do
+  let (p,g,sites) ← equalityGraph r dag
+  let lhs ← g.expand 256 g.root
+  let i := p.proof.intro
+  guard (p.equalityAt (foundationKeys r) carrier lhs rhs g i)
+  return (g,sites,i)
+
+def EqualityAt (r : Registration) (carrier rhs : Raw) (dag : String) (g : Graph)
+    (sites : List BodySite) (lhs : Raw) (i : Foundation.Intro) : Prop :=
+  ∃ p, equalityGraph r dag = some (p,g,sites) ∧
+    Subject.split dag = some (p.rows.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) ∧
+    CheckedRows r p.rows g sites ∧ p.equalityAt (foundationKeys r) carrier lhs rhs g i
+
+private theorem equality_rows {r dag p g sites} (ok : equalityGraph r dag = some (p,g,sites)) :
+    Subject.split dag = some (p.rows.source.toList,["bind",r.header.name,toString p.goal,toString p.term]) ∧
+    CheckedRows r p.rows g sites := by
+  simp only [equalityGraph,Option.bind_eq_bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨s,hit,q,rows,_,checked,done⟩ := ok
+  cases done
+  simp only [equalityRows,Option.bind_eq_bind,Option.bind_eq_some_iff] at rows
+  obtain ⟨_,_,_,_,_,_,_,_,done⟩ := rows
+  cases done
+  exact ⟨prefix_rows hit,projected checked⟩
+
+theorem readEquality_iff {r carrier rhs dag g sites i} :
+    readEquality r carrier rhs dag = some (g,sites,i) ↔
+    ∃ lhs, g.expand 256 g.root = some lhs ∧ EqualityAt r carrier rhs dag g sites lhs i := by
+  simp only [readEquality,Option.bind_eq_bind,Option.bind_eq_some_iff]
+  constructor
+  · rintro ⟨⟨p,_,_⟩,decoded,lhs,expanded,_,valid,done⟩
+    cases done
+    obtain ⟨rows,checked⟩ := equality_rows decoded
+    exact ⟨lhs,expanded,p,decoded,rows,checked,by simpa [guard] using valid⟩
+  · rintro ⟨lhs,expanded,p,decoded,_,_,valid⟩
+    obtain rfl := valid.1
+    exact ⟨(p,g,sites),decoded,lhs,expanded,(),by simp [guard,valid],rfl⟩
+
+theorem equality_read {r carrier rhs dag g sites i}
+    (ok : readEquality r carrier rhs dag = some (g,sites,i)) :
+    ∃ lhs, g.expand 256 g.root = some lhs ∧ EqualityAt r carrier rhs dag g sites lhs i :=
+  readEquality_iff.mp ok
+
+theorem equality_size {r carrier rhs dag g sites i}
+    (ok : readEquality r carrier rhs dag = some (g,sites,i)) : dag.utf8ByteSize ≤ 262144 := by
+  obtain ⟨_,_,_,_,split,_⟩ := equality_read ok
+  obtain ⟨_,rows,_⟩ := Option.bind_eq_some_iff.mp split
+  exact (TextRecord.framed_iff.mp rows).1
+
+#print axioms EqualityRows.equalityAt.selected
+#print axioms readEquality_iff
+#print axioms equality_read
+#print axioms equality_size
 
 end No.EventText.Classes

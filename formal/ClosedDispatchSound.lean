@@ -3,6 +3,7 @@ import ClosedDerivation
 import ModuleClosedSound
 import ModuleClassClosedSound
 import RefinementTyping
+import ClassEqualityTyping
 
 namespace No.EventText.ClosedDispatch
 set_option autoImplicit false
@@ -10,7 +11,8 @@ open IndexEvents (Statement Program ClosedJudgment)
 
 -- Keep the graph and the loader result fixed while exposing the same
 -- annotated program in each certificate. For refinement the indexed
--- program is the action. TypedGraph types its enclosing LF package.
+-- program is the action. For equality it is the actual left operand.
+-- TypedGraph checks the corresponding enclosing goal and proof.
 inductive Accepted (input : Input) (dag : String) :
     Header → (s : Statement) → Program s → Prop where
   | definitions {code : String} (route : select input = .file code)
@@ -41,6 +43,13 @@ inductive Accepted (input : Input) (dag : String) :
       (observations : Foundation.Samples.Realizes q.keys (Classes.foundationKeys c.registration)
         (ClassEvaluation.environment c.registration) q.data.family.id r.body) :
       Accepted input dag c.registration.header r.view.state r.view.checked.caller
+  | equality {src : ModuleSource.Source} (route : select input = .equality src)
+      (q : ClassEqualitySource.Request src) (c : ModuleClassDeclarations.Certificate q.assembly.probe)
+      (r : ClassEqualityClosed.Reading q c dag) (parsed : ClassEqualitySource.read src = some q)
+      (prepared : ModuleClassDeclarations.prepare q.assembly.probe = some c)
+      (read : ClassEqualityClosed.read q c dag = some r)
+      (typed : ClassEqualityClosed.TypedGraph r) :
+      Accepted input dag c.registration.header r.view.state r.view.checked.caller
 
 -- This starts at the pure boundary reached by --verify-closed, after
 -- code extraction or module assembly and the bounded graph read.
@@ -70,6 +79,9 @@ theorem sound {input : Input} {dag : String} (ok : check input dag = true) :
     obtain ⟨q,c,r,parsed,prepared,valid,_,action,_,_,_,obs⟩ := RefineClosed.checked ok
     exact ⟨_,_,_,.refinement route q c r parsed prepared valid action
       (RefineClosed.Reading.typing valid action) obs,r.view.judgment⟩
+  case equality =>
+    obtain ⟨q,c,r,parsed,prepared,read⟩ := ClassEqualityClosed.check_iff.mp ok
+    exact ⟨_,_,_,.equality route q c r parsed prepared read r.typing,r.view.judgment⟩
 
 #print axioms sound
 end No.EventText.ClosedDispatch

@@ -110,9 +110,14 @@ private def parse (tokens : List String) : Option Claim := do
 abbrev Claim.fresh (p : Claim) : Prop :=
   LFSyntax.identifier p.binder = true ∧ p.binder ∉ "_" :: Foundation.reserved
 
+-- Refinements and ordinary equalities use the same public library.
+abbrev Library (src : ModuleSource.Source) (members : List String) (name : String)
+    (s : Scope) (a : Assembly) : Prop :=
+  "%use" ∉ members ∧ (∀ u ∈ src.files, "%use" ∉ u.tokens) ∧
+    ∀ n ∈ Foundation.reserved, n ∉ name :: a.visible ∧ n ∉ s.2.map Prod.snd
+
 abbrev Authority (src : ModuleSource.Source) (p : Claim) (s : Scope) (a : Assembly) : Prop :=
-  "%use" ∉ p.members ∧ (∀ u ∈ src.files, "%use" ∉ u.tokens) ∧
-    ∀ n ∈ Foundation.reserved, n ∉ p.name :: a.visible ∧ n ∉ s.2.map Prod.snd
+  Library src p.members p.name s a
 
 structure Goal (src : ModuleSource.Source) where
   claim : Claim
@@ -326,6 +331,15 @@ def read (src : ModuleSource.Source) : Option (Request src) := do
             let ⟨samples,proof⟩ ← observations (index g) 256 p.predicate
             return ⟨g,samples,proof.1,proof.2⟩
   failure
+
+-- Select by the parsed source, before inspecting the proposed proof.
+def hasClaim (src : ModuleSource.Source) := (parse src.entry.tokens).isSome
+
+theorem hasClaim_of_read {q : Request src} (ok : read src = some q) : hasClaim src := by
+  obtain ⟨_,yes,_⟩ := Option.bind_eq_some_iff.mp ok
+  exact Option.isSome_iff_exists.mpr ⟨_,yes⟩
+
+#print axioms hasClaim_of_read
 
 -- Pair the written equations and the resolved coordinates in source
 -- order, retaining repeated occurrences. The stronger tree correspondence

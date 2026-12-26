@@ -249,6 +249,17 @@ twice : [action A]. A ⊸ A = x => step (step x)
     literal = compile_graph("action::twice colors::red")
     assert initial != literal
 
+    # A public equality resolves all three written names and the
+    # provider in this caller's scope. An open changes only spelling.
+    equality = "%use foundation\n%synth use : eq colors::color (action::twice colors::red) colors::red\n"
+    entry.write_text(imports + use + equality)
+    proof_eq = compile_graph("refl colors::color colors::red")
+    opened_eq = "%open action\n%open colors\n" + equality.replace("colors::", "").replace("action::", "")
+    entry.write_text(imports + use + opened_eq)
+    replay(proof_eq)
+    entry.write_text(imports + use + opened_eq.replace("twice red", "twice blue"))
+    replay(proof_eq, reject=True)
+
     # Only the class and carrier give the instance its identity.
     entry.write_text(use + "%import action\n%import colors\n%open action\n%open colors\n"
                      "%synth use : color\n")

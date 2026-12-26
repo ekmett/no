@@ -265,4 +265,57 @@ theorem introduced_leaf {x y : Nat} {intro : Intro} (leaf : q.keys = .leaf x y)
 #print axioms goal_formed
 #print axioms evidence_formed
 #print axioms introduced
+
+-- Use the constructor slot of the declared carrier.
+-- Type the original equality before reducing its left operand. Then
+-- convert either reflexivity proof back to that same equality.
+theorem Intro.class_equality (i : Intro) {p : EventText.Classes.Probe}
+    (c : Certificate p) {d : EventText.DataBlock} {a j fuel : Nat} {name : String}
+    {t : Raw} {u : Flow} (declared : d ∈ p.header.data)
+    (head : d.head = .atom a) (named : p.header.atoms[a]? = some d.name)
+    (ctor : d.ctors[j]? = some (name,.atom a))
+    (checked : (signature c.registration).check (EventText.Form.atom a).dataRaw t = some u)
+    (closed : run u [] = some [])
+    (computed : ClassEvaluation.reduce (ClassEvaluation.environment c.registration) fuel t =
+      some (.atom (EventText.objectKey (d.first+j)))) :
+    let σ := signature c.registration
+    let k := foundationKeys c.registration
+    let carrier := (EventText.Form.atom a).dataRaw
+    let y := Raw.atom (EventText.objectKey (d.first+j))
+    let goal := equal k carrier t y
+    Has σ t carrier u ∧ run u [] = some [] ∧ Eliminators.Forward σ.env t y ∧
+    (∃ v, Has σ goal .universe v ∧ run v [] = some []) ∧
+      Has σ (i.proof k carrier y) goal i.proofFlow ∧ ∀ rest, run i.proofFlow rest = some rest := by
+  intro σ k carrier y goal
+  have atom : carrier = .atom d.family.id := by
+    unfold carrier
+    rw [← head,d.checkedCase.1]
+  have ty := datatype_global c head named
+  have output := source_global c ((p.header.history.slots d declared).ctorAt ctor)
+  change σ.globals (EventText.objectKey (d.first+j)) = some carrier at output
+  have typed : Has σ t carrier u := .spine checked
+  have step : Eliminators.Forward σ.env t y := class_forward (ClassEvaluation.forward computed)
+  refine ⟨typed,closed,step,?_,?_,?_⟩
+  · have eq := constant (foundation_global c.registration .eq)
+    have base := Has.app eq (constant ty)
+    unfold goal
+    rw [atom] at typed output ⊢
+    exact ⟨_,Has.app (Has.app base typed) (constant output),rfl⟩
+  · unfold goal
+    rw [atom] at output ⊢
+    have proof := i.checked_proof (s := σ) (k := k)
+      (fun _ => ⟨ty,output,foundation_global c.registration .refl⟩)
+    have same : Eliminators.Forward σ.env (equal k (.atom d.family.id) t y)
+        (equal k (.atom d.family.id) y y) := .app (.app .refl step) .refl
+    apply Has.convert (Has.spine proof)
+    refine ⟨_,.refl,?_⟩
+    unfold Intro.proofTy
+    split
+    · exact .trans same (expose_eq (installed c.registration) _ _ _)
+    exact same
+  · intro rest
+    unfold Intro.proofFlow
+    split <;> rfl
+
+#print axioms Intro.class_equality
 end No.Foundation

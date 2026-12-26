@@ -390,6 +390,23 @@ twice : [action A]. A ⊸ A = x => step (step x)
     green => amber
     amber => red
 """
+    # The graph must preserve the written call even if another call
+    # computes the same constructor. Both reflexivity spellings work.
+    eq_goal = action + "%synth use : eq color (twice red) amber\n"
+    for witness in ("refl color amber", "p x => x"):
+        equality = compile_graph(eq_goal, witness)
+        verify(eq_goal, equality, literate=True)
+        verify(eq_goal.replace("twice red", "step (step red)"), equality, accept=False)
+        verify(eq_goal.replace("red) amber", "red) green"), equality, accept=False)
+        verify(eq_goal.replace("step (step x)", "step x"), equality, accept=False)
+        # Update the graph and source together. The old result is now false.
+        rows = equality.splitlines()[1:]
+        red, amber = [next(i for i, row in enumerate(rows) if row.startswith(f"const {name} "))
+                      for name in ("red", "amber")]
+        assert rows.count(f"pair {amber} {red}") == 1
+        changed = equality.replace(f"pair {amber} {red}\n", f"pair {red} {red}\n")
+        verify(eq_goal.replace("green => amber", "green => red"), changed, accept=False)
+
     predicate = "(f => eq color (f red) amber)"
     target = action + f"%synth use : refine (color -o color) {predicate}\n"
 

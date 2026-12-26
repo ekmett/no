@@ -1,5 +1,6 @@
 import ModuleClassClosed
 import RefineClosed
+import ClassEqualityClosed
 
 namespace No.ModuleApplications
 
@@ -30,17 +31,28 @@ inductive Route where
   | definitions (src : ModuleSource.Source)
   | classes (src : ModuleSource.Source)
   | refinement (src : ModuleSource.Source)
+  | equality (src : ModuleSource.Source)
   | reject
+
+-- Select the foundation reader from the public goal alone. A failed
+-- graph check never causes a retry with a different claim.
+def foundation (src : ModuleSource.Source) : Route :=
+  if RefineSource.hasClaim src then .refinement src else .equality src
+
+theorem foundation_refinement {src dag} (ok : RefineClosed.check src dag = true) :
+    foundation src = .refinement src := by
+  obtain ⟨_,_,_,parsed,_⟩ := RefineClosed.witness ok
+  rw [foundation,if_pos (RefineSource.hasClaim_of_read parsed)]
 
 def select : Input → Route
   | .inl code =>
     if (LFSyntax.tokens code).head? == some "%use" then
       match ModuleSource.parse none code with
-      | .ok entry => .refinement ⟨[],entry⟩
+      | .ok entry => foundation ⟨[],entry⟩
       | .error _ => .reject
     else .file code
   | .inr src =>
-    if usesRefinement src then .refinement src
+    if usesRefinement src then foundation src
     else if usesClasses src then .classes src
     else .definitions src
 
@@ -50,7 +62,9 @@ def check (input : Input) : String → Bool :=
   | .definitions src => ModuleClosed.check src
   | .classes src => ModuleClassClosed.check src
   | .refinement src => RefineClosed.check src
+  | .equality src => ClassEqualityClosed.check src
   | .reject => fun _ => false
 
+#print axioms foundation_refinement
 #print axioms check
 end No.EventText.ClosedDispatch

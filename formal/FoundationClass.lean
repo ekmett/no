@@ -26,14 +26,19 @@ private theorem keep (r : Registration) (i : Nat) (b : Raw) (hit : (environment 
   exact (if_neg (no .eq)).trans ((if_neg (no .refl)).trans
     ((if_neg (no .refine)).trans ((if_neg (no .pack)).trans hit)))
 
+-- Installing the library leaves each directed class computation intact.
+theorem class_forward {r : Registration} {t u : Raw} (computed : Forward (environment r) t u) :
+    Forward (extend (foundationKeys r) (environment r)) t u :=
+  ClassEvaluation.forward_extend (keep r) (fun _ _ _ h => h) rfl computed
+
 theorem observable {r : Registration} {a x y : Nat} {f : Raw}
     (closed : Scoped 0 f) (computed : Forward (environment r) (.app f (.atom x)) (.atom y)) :
     Realizes (foundationKeys r) (environment r) (.atom a) (.atom x) (.atom y) f :=
-  realizes (installed r) closed computed
-    (ClassEvaluation.forward_extend (keep r) (fun _ _ _ h => h) rfl computed)
+  realizes (installed r) closed computed (class_forward computed)
 
 #print axioms fresh
 #print axioms installed
+#print axioms class_forward
 #print axioms observable
 theorem Intro.observable (i : Intro) {r : Registration} {a x y : Nat} {f : Raw}
     (closed : Scoped 0 f) (computed : Forward (environment r) (.app f (.atom x)) (.atom y)) :

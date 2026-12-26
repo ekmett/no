@@ -2730,8 +2730,22 @@ and aligned with the other arms. Match every constructor exactly once
 in any order. Name each field and use each linear field exactly once.
 Constructor names resolve in the module that defines the instance.
 
-Local `let` bindings, nested cases, and the dependent case and equality
-goal in [the barrier example](examples/action.no) fall outside this fragment.
+With `%use foundation`, the final goal can also check a specific call.
+
+```no
+%synth signalLaw : eq color (twice red) amber
+```
+
+For a three-color cycle, Lean checks that the supplied graph uses
+`twice red` and that the call evaluates to the declared constructor
+`amber`. The witness can be `refl color amber` or `p x => x`. Replacing
+`twice red` with `step (step red)` requires a graph for that expression.
+This [direct equality check](formal/README.md#checking-a-closed-class-equality)
+uses `--verify-closed`.
+
+The full [barrier example](examples/action.no) also contains normalization
+requests and a dependent case. Those features, local `let` bindings and
+nested cases remain outside the closed class reader.
 
 ### Proving that a class call exists
 

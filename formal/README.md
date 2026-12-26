@@ -2272,6 +2272,26 @@ evidence without proving inference or general type-indexed elimination.
 The full [action example](../examples/action.no) uses additional LF
 features.
 
+### Checking a closed class equality
+
+With `%use foundation` the final `%synth` can ask for equality between a
+closed class call and a visible nullary constructor of the named type.
+[The source reader](ClassEqualitySource.lean) keeps the declarations
+in order and resolves both the carrier and the expected constructor in
+the caller's scope. Data declarations still precede the class, helpers
+and instances. The [caller check](ClassEqualityCaller.lean) matches
+the written names, applications and linear lambda operands before
+evaluation. It requires a method call, directly or through a helper.
+Each specialization must use the registered dictionary.
+
+[The graph reader](ClassGraph.lean) checks the original equality and
+witness addresses. [The closed checker](ClassEqualityClosed.lean) uses
+the registered definitions to evaluate the left operand with fuel 256.
+[Reading.typing](ClassEqualityTyping.lean) types the selected `refl` or
+expanded identity at that exact equality by conversion. Exhausting
+the caller or evaluation budget rejects the graph. This adds no
+equality route to the Gold proof commands.
+
 ### Class dispatch from public sources
 
 [ModuleClassDeclarations.prepare](ModuleClassDeclarations.lean) reads
