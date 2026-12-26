@@ -20,9 +20,9 @@ structure Certificate (p : Probe) where
 
 -- The graph used for an individual entry supplies only that entry's
 -- term. It cannot extend the declaration context with projections.
-private def entry (r : Registration) (ds : List Ty) (e : Nat × Explicit.Raw) :
+private def entry (r : Registration) {ds : List Ty} (read : Reader ds) (e : Nat × Explicit.Raw) :
     Option {b : SourceEntry r ds e // r.header.extra b.graph = []} := do
-  let b ← sourceEntry r ds e
+  let b ← sourceEntry r read e
   if ok : r.header.extra b.graph = [] then return ⟨b,ok⟩
   failure
 
@@ -35,7 +35,7 @@ def prepare (p : Probe) : Option (Certificate p) := do
       | none => failure
       | some (ds,t) =>
         let layout ← checkLayout r
-        let bodies ← each r.entries (entry r ds)
+        let bodies ← each r.entries (entry r (reader ds))
         return ⟨r,registered,ds,t,profile,ok.1,layout.down,ok.2,
           fun e mem => by obtain ⟨b⟩ := bodies.down e mem; exact ⟨b.val,b.property⟩⟩
     failure

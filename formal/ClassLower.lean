@@ -234,30 +234,36 @@ private def resolve (args : List String) (scope : Std.HashMap String Nat)
 def helperScope (src : Probe) (i : Nat) :=
   src.methods ++ (src.helpers.take i).map fun h => (h.name,h.result)
 
-private def helperBody (scope : List (String × Form)) (first : Nat) (h : Helper) : Option Raw := do
+private def helperNames (scope : List (String × Form)) :=
+  Std.HashMap.ofList (scope.map Prod.fst).zipIdx
+
+private def helperBody (names : Std.HashMap String Nat) (first : Nat) (h : Helper) : Option Raw := do
   guard h.rhs.caseBody.isNone
-  let names := Std.HashMap.ofList (scope.map Prod.fst).zipIdx
   let call := resolve h.rhs.args.reverse names first
   let (body,depth,[]) ← SourceOverlay.readApplication call (fun _ => false) [] h.rhs.body | failure
   guard (depth + h.rhs.args.length ≤ 256)
   return body
 
-def helperEntry (src : Probe) (unpack : Nat) (p : Helper × Nat) : Option Entry := do
+private def buildHelper (src : Probe) (unpack : Nat) (scope : Array (String × Form))
+    (names : Std.HashMap String Nat) (h : Helper) : Option Entry := do
+  let body ← helperBody names (unpack+1) h
+  let _ ← Helper.determine (unpack+1) scope h body
+  let ty := methodTy (.head src.header.families.length) h.result
+  return ((h.name,ty),h.rhs.args.foldr (fun _ t => .lam t) body)
+
+def helperEntry (src : Probe) (unpack : Nat) (p : Helper × Nat) : Option Entry :=
   let scope := helperScope src p.2
-  let body ← helperBody scope (unpack+1) p.1
-  let _ ← Helper.determine (unpack+1) scope.toArray p.1 body
-  let ty := methodTy (.head src.header.families.length) p.1.result
-  return ((p.1.name,ty),p.1.rhs.args.foldr (fun _ t => .lam t) body)
+  buildHelper src unpack scope.toArray (helperNames scope) p.1
 
 def Inferred (src : Probe) (unpack : Nat) (p : Helper × Nat) (e : Entry) : Prop :=
-  ∃ body, helperBody (helperScope src p.2) (unpack+1) p.1 = some body ∧
+  ∃ body, helperBody (helperNames (helperScope src p.2)) (unpack+1) p.1 = some body ∧
     Helper.Determined (unpack+1) (helperScope src p.2).toArray p.1 body ∧
     e.2 = p.1.rhs.args.foldr (fun _ t => .lam t) body
 
 theorem helperEntry_ok {src unpack p e} (built : helperEntry src unpack p = some e) :
     e.1 = (p.1.name,methodTy (.head src.header.families.length) p.1.result) ∧
     Inferred src unpack p e := by
-  unfold helperEntry at built
+  unfold helperEntry buildHelper at built
   obtain ⟨body,read,more⟩ := Option.bind_eq_some_iff.mp built
   obtain ⟨valid,_,eq⟩ := Option.bind_eq_some_iff.mp more
   cases eq
@@ -265,6 +271,47 @@ theorem helperEntry_ok {src unpack p e} (built : helperEntry src unpack p = some
 
 #print axioms Helper.Infers.origin
 #print axioms helperEntry_ok
+
+-- Extend the lexical scope only after checking a helper. Reusing both
+-- tables avoids rebuilding every previous binding for each equation.
+private def buildHelpers (src : Probe) (unpack : Nat) :
+    List Helper → Array (String × Form) → Std.HashMap String Nat → List Entry → Option (List Entry)
+  | [],_,_,out => some out.reverse
+  | h::hs,scope,names,out => do
+    let e ← buildHelper src unpack scope names h
+    buildHelpers src unpack hs (scope.push (h.name,h.result)) (names.insert h.name scope.size) (e::out)
+
+private theorem buildHelpers_eq (src : Probe) (unpack : Nat) (hs : List Helper)
+    (i : Nat) (out : List Entry) (rest : src.helpers.drop i = hs) :
+    buildHelpers src unpack hs (helperScope src i).toArray (helperNames (helperScope src i)) out =
+      ((hs.zipIdx i).mapM (helperEntry src unpack)).map (out.reverse ++ ·) := by
+  induction hs generalizing i out with
+  | nil => simp [buildHelpers]
+  | cons h hs ih =>
+    have tail : src.helpers.drop (i+1) = hs := by rw [← List.drop_drop,rest]; rfl
+    have extend : helperScope src (i+1) = helperScope src i ++ [(h.name,h.result)] := by
+      simp [helperScope,List.take_add,rest]
+    have step : helperNames (helperScope src (i+1)) =
+        (helperNames (helperScope src i)).insert h.name (helperScope src i).toArray.size := by
+      simp [extend,helperNames,List.zipIdx_append,Std.HashMap.ofList_eq_insertMany_empty,
+        Std.HashMap.insertMany_append,Std.HashMap.insertMany_list_singleton]
+    rw [buildHelpers,List.push_toArray,← extend,← step,List.zipIdx_cons,List.mapM_cons]
+    simp only [helperEntry]
+    cases first : buildHelper src unpack (helperScope src i).toArray
+        (helperNames (helperScope src i)) h with
+    | none => rfl
+    | some e =>
+      simp only [Option.bind_eq_bind,Option.bind_some,ih (i+1) (e::out) tail]
+      cases (hs.zipIdx (i+1)).mapM (helperEntry src unpack) <;> simp
+
+def helperEntries (src : Probe) (unpack : Nat) :=
+  buildHelpers src unpack src.helpers src.methods.toArray (helperNames src.methods) []
+
+theorem helperEntries_eq (src : Probe) (unpack : Nat) :
+    helperEntries src unpack = src.helpers.zipIdx.mapM (helperEntry src unpack) := by
+  simpa [helperEntries,helperScope] using buildHelpers_eq src unpack src.helpers 0 [] rfl
+
+#print axioms helperEntries_eq
 
 def dictionary (src : Probe) (inst : Instance) : Option (Nat × Entry) := do
   let carrier ← src.header.atoms.idxOf? inst.carrier
@@ -299,7 +346,7 @@ def lower (src : Probe) : Option Registration := do
   let d ← makeBlock src fields
   let start ← prefixRegistry src.header
   let r ← start.install d
-  let helpers ← src.helpers.zipIdx.mapM (helperEntry src (src.header.objects.length+2))
+  let helpers ← helperEntries src (src.header.objects.length+2)
   let dicts ← src.instances.mapM (dictionary src)
   guard (!dicts.isEmpty)
   return assemble src r d fields helpers dicts
@@ -362,7 +409,7 @@ structure Lowered (src : Probe) (r : Registration)
 theorem lowered {src : Probe} {r : Registration}
     (ok : lower src = some r) :
     ∃ fields helpers dicts, Lowered src r fields helpers dicts := by
-  simp only [lower,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
+  simp only [lower,helperEntries_eq,Option.bind_eq_bind,Option.bind_eq_some_iff,Option.pure_def,
     Option.some.injEq] at ok
   obtain ⟨fields,layout,d,built,start,prior,reg,installed,helpers,checked,dicts,terms,_,_,rfl⟩ := ok
   obtain ⟨name,head,ps,ctor,first⟩ := makeBlock_ok built

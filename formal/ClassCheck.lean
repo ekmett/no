@@ -83,6 +83,63 @@ private def forward (r : Registration) (e : Nat × Raw) : Option (PLift (Forward
 
 export No.EventText (sourceGraph)
 
+-- Getters and helpers begin with a type binder. Move the weakening
+-- outside the loop over bodies, still cutting the table at each slot.
+-- All other shapes enter the original reader with its full fuel.
+private def annotateAt (ds raised : List Ty) (i : Nat) (g : Graph) (k : Nat) (a : Ty) :
+    Option (Fragment g [] k) := do
+  if let .allTy b := a then
+    match h : g.code k with
+    | some (.lam j) =>
+      let t ← annotate g 255 [.typeVar] [] (raised.take i) j (some b)
+      return ⟨a,.introTy t.term,.introTy h t.source⟩
+    | _ => pure ()
+  annotate g 256 [] [] (ds.take i) k (some a)
+
+private theorem annotateAt_eq (ds : List Ty) (i : Nat) (g : Graph) (k : Nat) (a : Ty) :
+    annotateAt ds (ds.map weakenTy) i g k a =
+      annotate g 256 [] [] (ds.take i) k (some a) := by
+  unfold annotateAt
+  split
+  · split
+    · rename_i h
+      conv => rhs; rw [annotate]
+      split <;> rename_i hit <;> rw [h] at hit <;> cases hit
+      simp only [List.map_take]
+    · rfl
+  · rfl
+
+-- Only a successful whole-table scope check discharges the prefix
+-- test. The signature has one unrestricted proof grade per declaration,
+-- so its suffix of the right length also represents this prefix.
+private def validAt (ds raised : List Ty) (closed : Bool) (grades : Grades)
+    (size i : Nat) (a : Ty) (e : Proof) : Bool :=
+  (closed || (ds.take i).all (Ty.fits 0)) && a.fits 0 && e.fits 0 &&
+    (match a,e with
+     | .allTy b,.introTy t => Index.check (raised.take i) b t
+     | _,_ => Index.check (ds.take i) a e) &&
+    decide (Usage.run (e.flow (grades.drop (size-i))) [] = some [])
+
+private theorem validAt_eq (ds : List Ty) (i : Nat) (a : Ty) (e : Proof) :
+    validAt ds (ds.map weakenTy) (ds.all (Ty.fits 0)) (Index.signature ds)
+      ds.length i a e = Index.verify (ds.take i) a e := by
+  have grades : (Index.signature ds).drop (ds.length-i) = Index.signature (ds.take i) := by
+    simp [Index.signature,List.map_const',List.drop_replicate]
+    congr 1
+    omega
+  have fits : (ds.all (Ty.fits 0) || (ds.take i).all (Ty.fits 0)) =
+      (ds.take i).all (Ty.fits 0) := by
+    cases h : ds.all (Ty.fits 0)
+    · rfl
+    exact (List.all_eq_true.mpr fun _ m => List.all_eq_true.mp h _ (List.mem_of_mem_take m)).symm
+  simp only [validAt,grades,fits,Index.verify]
+  split
+  · rw [Index.check,List.map_take]
+  · rfl
+
+#print axioms annotateAt_eq
+#print axioms validAt_eq
+
 -- Use exactly the same verification for source and graph occurrences.
 -- The expansion check makes the temporary indexing untrusted.
 structure EntryDefinition (declarations : List Ty) (entry : Nat × Raw) (g : Graph) (atNode : Nat) where
@@ -93,18 +150,40 @@ structure EntryDefinition (declarations : List Ty) (entry : Nat × Raw) (g : Gra
   annotated : annotate g 256 [] [] (declarations.take entry.1) atNode (some target) = some term
   verified : Index.verify ((declarations.map normal).take entry.1) (normal target) term.term
 
-private def definition (declarations : List Ty) (entry : Nat × Raw) (g : Graph) (atNode : Nat) :
-    Option (EntryDefinition declarations entry g atNode) := do
-  if raw : g.expand 256 atNode = some entry.2 then
-    match h : declarations[entry.1]? with
-    | none => failure
-    | some target =>
-      match ht : annotate g 256 [] [] (declarations.take entry.1) atNode (some target) with
+-- Capture the shared tables once for both reached and omitted bodies.
+structure Reader (ds : List Ty) where
+  definition : (entry : Nat × Raw) → (g : Graph) → (k : Nat) → Option (EntryDefinition ds entry g k)
+
+def reader (ds : List Ty) : Reader ds :=
+  let annotateBody := annotateAt ds (ds.map weakenTy)
+  let globals := ds.map normal
+  let verifyBody := validAt globals (globals.map weakenTy) (globals.all (Ty.fits 0))
+    (Index.signature globals) globals.length
+  ⟨fun entry g k => do
+    if raw : g.expand 256 k = some entry.2 then
+      match h : ds[entry.1]? with
       | none => failure
-      | some term =>
-        if valid : Index.verify ((declarations.map normal).take entry.1) (normal target) term.term then
-          return ⟨target,term,raw,h,ht,valid⟩
-  failure
+      | some target =>
+        match ht : annotateBody entry.1 g k target with
+        | none => failure
+        | some term =>
+          if valid : verifyBody entry.1 (normal target) term.term then
+            return ⟨target,term,raw,h,(annotateAt_eq ..).symm.trans ht,
+              (validAt_eq ..).symm.trans valid⟩
+    failure⟩
+
+-- Every witness of the original equations is returned unchanged.
+theorem reader_complete {ds e g k} (b : EntryDefinition ds e g k) :
+    (reader ds).definition e g k = some b := by
+  have ha := (annotateAt_eq ds e.1 g k b.target).trans b.annotated
+  have hv := (validAt_eq (ds.map normal) e.1 (normal b.target) b.term.term).trans b.verified
+  simp only [reader,dif_pos b.raw]
+  split <;> rename_i hit <;> rw [b.declared] at hit <;> cases hit
+  split <;> rename_i hit <;> rw [ha] at hit <;> cases hit
+  simp only [dif_pos hv]
+  rfl
+
+#print axioms reader_complete
 
 abbrev Definition (s : Statement) := EntryDefinition s.declarations
 
@@ -114,11 +193,11 @@ structure Body (s : Statement) (entry : Nat × Raw) (site : BodySite)
   edge : 0 < site.body ∧ site.body < site.node
   bound : s.graph.code site.node = some (.global entry.1)
 
-private def body (s : Statement) (entry : Nat × Raw) (site : BodySite) :
+private def body (s : Statement) (read : Reader s.declarations) (entry : Nat × Raw) (site : BodySite) :
     Option (Body s entry site) := do
   if found : entry.1 = site.slot ∧ 0 < site.body ∧ site.body < site.node then
     if edge : s.graph.code site.node = some (.global entry.1) then
-      return ⟨← definition s.declarations entry s.graph site.body,found.1,found.2,edge⟩
+      return ⟨← read.definition entry s.graph site.body,found.1,found.2,edge⟩
   failure
 
 structure SourceEntry (r : Registration) (declarations : List Ty) (entry : Nat × Raw) where
@@ -128,11 +207,11 @@ structure SourceEntry (r : Registration) (declarations : List Ty) (entry : Nat �
 
 abbrev Unused (r : Registration) (s : Statement) := SourceEntry r s.declarations
 
-def sourceEntry (r : Registration) (declarations : List Ty) (entry : Nat × Raw) :
-    Option (SourceEntry r declarations entry) := do
+def sourceEntry (r : Registration) {ds : List Ty} (read : Reader ds) (entry : Nat × Raw) :
+    Option (SourceEntry r ds entry) := do
   match indexed : sourceGraph r.header entry.2 with
   | none => failure
-  | some g => return ⟨g,indexed,← definition declarations entry g g.root⟩
+  | some g => return ⟨g,indexed,← read.definition entry g g.root⟩
 
 def Registration.entries (r : Registration) := r.methods ++ r.helpers ++ r.instances.map Prod.snd
 
@@ -194,8 +273,9 @@ private def checkViews (r : Registration) (s : Statement) (sites : List BodySite
   if shape : live.methods ≠ [] ∧ live.entries.length = sites.length then
     let layout ← checkLayout r
     let entries := live.entries.zip (DefinitionChain.ordered sites)
-    let bodies ← each entries (fun e => body s e.1 e.2)
-    let others ← each (r.omitted sites) (sourceEntry r s.declarations)
+    let read := reader s.declarations
+    let bodies ← each entries (fun e => body s read e.1 e.2)
+    let others ← each (r.omitted sites) (sourceEntry r read)
     match parsed : program s with
     | none => failure
     | some caller =>
