@@ -6373,6 +6373,20 @@ supplies the first-use decoders for both ordered path batches and
 the early cubic fold. A refusal reveals the stream while preserving
 the unused fold budget.
 
+[GoldReaders.sound](GoldReaders.lean) gives the file bound for
+scripts using the byte readers above, including the [177 early
+weights](GoldWeightDecode.lean) and [late coefficients and
+folds](GoldLateDecode.lean). In this theorem all conditional
+sampling laws follow from the finite product experiment. Each
+stream has at least 256 random 32-byte blocks and enough blocks
+for the late rejection budget. The public source must parse,
+and each reached branch must respect the fixed support, reader
+geometry, first-use order and budgets. All submitted files must
+pass the journal lookup check, including equality of the fixed
+oracle interpretations. The proof does not translate arbitrary
+observers of raw bytes to such scripts or replace the ideal
+streams by a cryptographic hash.
+
 [CheckedPaths.lean](CheckedPaths.lean) checks finite maps of opened rows.
 For a fixed transcript and certified coset, `check_iff` equates the
 coalesced fold and composition checks with every original path, including

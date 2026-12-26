@@ -558,6 +558,7 @@ roots = [
   "GoldWeightDecode",
   "GoldPathDecode",
   "GoldScript",
+  "GoldReaders",
   "LinkedRetry",
   "GoldRetry",
   "GoldCRT",
