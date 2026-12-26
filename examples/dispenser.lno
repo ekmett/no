@@ -1,0 +1,72 @@
+The last ticket
+===============
+
+A ticket dispenser has room for a spare behind the ticket in the
+slot. Should the lamp show the supply now or what will remain after
+the customer takes a ticket?
+
+> %data dispenser : type where
+>   spare : dispenser
+>   last : dispenser
+>   empty : dispenser
+>
+> %data lamp : type where
+>   green : lamp
+>   amber : lamp
+>   red : lamp
+
+Reading the lamp needs only a panel. To report what remains, the
+device must also be able to feed a ticket. Both capabilities share
+the same state type, so the panel can read the state returned by
+the feeder.
+
+> %class feeder a where
+>   feed : a ⊸ a
+>
+> %class panel a where
+>   readLamp : a ⊸ lamp
+>
+> afterFeed : {0 a : type}, [feeder a, panel a]. a ⊸ lamp
+> afterFeed a device = readLamp (feed device)
+
+Feeding an empty dispenser leaves it empty.
+
+> %instance feeder dispenser where
+>   feed x = case x of
+>     spare => last
+>     last => empty
+>     empty => empty
+>
+> %instance panel dispenser where
+>   readLamp x = case x of
+>     spare => green
+>     last => amber
+>     empty => red
+
+The caller must consume its input exactly once and return a lamp
+reading. The type leaves both the timing and the color open.
+
+> %synth inspect : dispenser ⊸ lamp
+
+On `last`, reading the panel now gives `amber`. Feeding the last
+ticket first leaves the dispenser empty, so its panel shows `red`.
+
+From the checkout root, check both choices against the same goal.
+
+    d=$(mktemp -d)
+    s=examples/dispenser.lno
+    printf 'inspect = x => readLamp x\n' > "$d/now"
+    printf 'inspect = x => afterFeed x\n' > "$d/after"
+    for p in "$d/now" "$d/after"; do
+      target/release/no-check --verify-proof "$p" "$s"
+      target/release/no-check --compile-proof "$p" "$s" > "$p.dag"
+      formal/.lake/build/bin/no-lean --verify-closed "$s" "$p.dag"
+      grep '^def @instance::' "$p.dag"
+    done
+
+The direct call uses only the `panel` instance. The graph for
+`afterFeed` includes both `feeder` and `panel`. Remove the feeder
+instance and only the direct reading still checks.
+
+To let No choose a caller, run
+`target/release/no --proof examples/dispenser.lno`.

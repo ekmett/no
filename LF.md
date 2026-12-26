@@ -2750,6 +2750,8 @@ next a x = display (step x)
 Supply `use = next red` as the proof. The order inside the brackets
 fixes the order of the implicit arguments. Changing it requires a
 new graph even when the proof text stays the same.
+[The last ticket](examples/dispenser.lno)
+compares a direct panel reading with a helper that first feeds a ticket.
 
 In [the imported example](tests/classes.py), `colors` defines the data,
 `ops` defines the classes and `next`, and `moves` and `labels` provide
