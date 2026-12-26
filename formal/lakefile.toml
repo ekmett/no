@@ -89,6 +89,7 @@ roots = [
   "Checker",
   "ModuleGraph",
   "ModuleRevision",
+  "ModuleOverlay",
   "ModuleRelocation",
   "Scope",
   "Skew",

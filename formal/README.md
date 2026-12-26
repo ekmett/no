@@ -1073,6 +1073,19 @@ marks keep those charges. For a fixed checker, mode and budget,
 cold checking through any sequence of edits. Rejected edits preserve
 the last good state. The entry scope is rebound on every attempt.
 
+[ModuleOverlay.lean](ModuleOverlay.lean) models flat sibling names after
+normalization. An open buffer replaces disk for its own suffix. The
+resolver checks `.no` and then `.lno`, stopping on inspection errors.
+It reads a body only when exactly one candidate is present. A missing
+alternative counts as a dependency. An ambiguous pair needs no
+agreement on either body.
+For a fixed entry header and root, `ordered` proves that preserving the
+old probes and selected sources preserves the ordered import graph or
+its refusal. This includes transitive imports and stops at the first
+failure. `checked` carries the result through editor or verifier rechecking.
+The model starts from exact decoded source identities and does not
+verify URI handling, file I/O or Rust implementation equivalence.
+
 [ModuleRelocation.lean](ModuleRelocation.lean) treats moving a checked
 segment past unrelated siblings separately. Its compiler can observe
 the file, direct imported meanings, scope and ambient controls.
