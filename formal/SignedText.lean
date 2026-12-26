@@ -833,6 +833,44 @@ private theorem mapM_total {f : α → Option β} {g : α → β} {as : Array α
   obtain ⟨_,hit,eq⟩ := Option.map_eq_some_iff.mp h
   exact (Array.toList_inj.mp eq) ▸ hit
 
+-- The first display coordinates are followed by the hidden operands.
+-- Keep the wire table private and expose only a checked lookup.
+def Problem.reference (d : Problem) (i : Nat) := d.refs[i]?
+
+theorem shown_reference {d : Problem} {full ws a} {i j : Nat}
+    (prepared : prepare (SignedPlan.compile d.plan) full = some ws)
+    (found : recover d full = some a) (visible : i < d.call.arity)
+    (ref : d.reference i = some j) :
+    (d.call.shown a)[i]? = some (Signed.decode d.plan.k (values ws j)) := by
+  obtain ⟨s,allocated,_,literals,_⟩ := d.generated
+  have scope := allocation_sound d.scope
+  rw [allocated] at scope
+  have inside : Inside d.refs s := scope.2.1
+  have width : s.nodes.size = d.plan.slots.length := by simpa using length_of_mapM literals
+  have binding := Compare.take_binding (slots:=d.plan.slots) (prepare_iff.mp prepared).1
+  let v := Signed.decode d.plan.k ∘ values ws
+  have same : recover d full = some (d.refs.map v) := by
+    unfold recover
+    rw [fill_iff.mpr binding]
+    simp only [Option.bind_eq_bind,Option.bind_some]
+    apply mapM_total
+    intro k mem
+    have lt := inside k mem
+    rw [width] at lt
+    have live : k < ws.length := by
+      rw [(prepare_iff.mp prepared).1.width]
+      simp only [SignedPlan.compile,List.length_append]
+      omega
+    simp [v,values,lt,live]
+  obtain rfl := Option.some.inj (found.symm.trans same)
+  have idx : d.refs[i]? = some j := ref
+  have lt : i < d.refs.size := (Array.getElem?_eq_some_iff.mp idx).choose
+  rw [Application.shown,Array.getElem?_extract,Array.size_map,Nat.sub_zero,
+    if_pos (Nat.lt_min.mpr ⟨visible,lt⟩),Nat.zero_add,Array.getElem?_map,idx]
+  rfl
+
+#print axioms shown_reference
+
 -- Accepted full records can be read back without a separate assumption
 -- that recovery succeeded. The original tuple, when replayed through
 -- the actual producer, regenerates the complete private input prefix.
