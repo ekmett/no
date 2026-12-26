@@ -61,8 +61,11 @@ The pure interpreter and CLI use the same read requests. `plain_raw`
 and `padded_stream` relate the interpreter to the [plain nonce
 reader](../../formal/GoldPlainReceipt.lean) and [padded stream
 replay](../../formal/GoldPaddedStream.lean), including refusals.
-The proof assumes the requested input and entropy bytes are supplied
-faithfully. It does not verify the OS entropy source or filesystem I/O.
+[BoundedRead.issue_ok](../../formal/BoundedRead.lean) relates the CLI
+loop to that interpreter, including the exact unread entropy suffix.
+It distinguishes a short entropy tape from an ordinary writer refusal.
+The OS entropy distribution and primitive filesystem operations remain
+external assumptions.
 The [test harness](GoldMerkleCases.lean) compares plain Lean and Rust
 proofs byte for byte with a test-only nonce tape.
 
@@ -97,10 +100,15 @@ All Goldilocks verification commands use the same
 and unmarked queries, its `verify_iff` theorem relates the result on raw
 files to the plan verifier or the selected source verifier, including
 the signed width. `verified` establishes the input bounds and source
-agreement on success. The CLI
-streams one checked CRT member at a time and probes for EOF after the
-last member. This assumes file reads supply the requested bytes or
-stop at EOF.
+agreement on success. The CLI streams one checked CRT member at a time
+and probes for EOF after the last member.
+
+The [CLI read loop](../../formal/BoundedRead.lean) asks for at most
+64 KiB per primitive read. A positive read may return a shorter prefix.
+The primitive must advance by the bytes it returns and report zero
+only at EOF. Under that assumption, `chunking` and `verifier` prove
+that any fragmentation gives the in-memory verdict when I/O succeeds.
+`accepted_end` proves that acceptance leaves no unread bytes.
 
 ### LF proofs from public sources
 

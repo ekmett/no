@@ -6722,6 +6722,15 @@ stream to a byte array. [GoldWire.replay](GoldTransport.lean) preserves
 the ordered observation list, including every refusal and the verifier
 decision, on the same padded product.
 
+[BoundedRead](BoundedRead.lean) implements the projection CLI’s handle
+loops. For primitive reads that return a prefix, advance by its length
+and report zero only at EOF, `readUpTo_ok` recovers the exact prefix
+and remaining cursor. `verifier` identifies the verdict with the CRT
+reader and `accepted_end` proves exhaustion on acceptance. `issue_ok`
+identifies the writer result and distinguishes short entropy from a
+normal refusal. These results concern runs without primitive I/O errors.
+The OS read implementation and entropy law remain external.
+
 [GoldValues.encoded](GoldValues.lean) gives every checked assignment a
 full UTF-8 `$values` line. The header and final LF take eight bytes.
 At most 4,096 input cells use at most 155 decimal digits each, plus

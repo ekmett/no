@@ -5,6 +5,7 @@ import ModuleFiles
 import NativeExact
 import NativeRelation
 import RuntimeHash
+import BoundedRead
 
 open No
 
@@ -35,18 +36,9 @@ private def reject (reason : String) : IO UInt32 := do
   IO.eprintln s!"rejected: {reason}"
   return 1
 
--- Read a bounded chunk even from a pipe with short reads.
-private def readUpTo (h : IO.FS.Handle) (limit : Nat) : IO ByteArray := do
-  let mut bytes := ByteArray.empty
-  while bytes.size < limit do
-    let chunk ← h.read (min 65536 (limit - bytes.size)).toUSize
-    if chunk.isEmpty then break
-    bytes := bytes ++ chunk
-  return bytes
-
 private def readLimited (path : String) (limit : Nat) : IO ByteArray := do
   IO.FS.withFile path .read fun h => do
-    let bytes ← readUpTo h (limit + 1)
+    let bytes ← BoundedRead.readUpTo h.read (limit + 1)
     if bytes.size > limit then throw (IO.userError s!"input exceeds {limit} bytes")
     return bytes
 
@@ -54,12 +46,6 @@ private def readBytes (path : String) (limit : Nat) : IO Encoding.Bytes := do
   return (← readLimited path limit).data.toList
 
 private def hashes : NativeFri.Suite := ⟨RuntimeHash.blake3, RuntimeHash.shake256⟩
-
--- Each request is bounded by the packet cap plus one EOF byte.
--- The CRT reader checks each length before requesting its member.
-private def stream (h : IO.FS.Handle) : GoldVerifierInput.Read → IO Bool
-  | .done result => pure result
-  | .ask n _ next => do stream h (next (← readUpTo h n))
 
 private abbrev Relation := GoldVerifierInput.Relation String
 
@@ -192,18 +178,6 @@ private def specializeCase (query : Relation) (plan claims : String) (outputs : 
   | _, _, _ => return ← reject "inconsistent assignment projection"
   return 0
 
--- Interpret the same bounded requests as GoldWriterInput.run.
-private def issue (h : IO.FS.Handle) (job : GoldWriterInput.Job) : IO (Option Encoding.Bytes) := do
-  let mut current := job
-  repeat
-    match current.step with
-    | .done result => return result
-    | .read n _ next =>
-      let chunk ← readUpTo h n
-      if chunk.size != n then throw (IO.userError "short entropy read")
-      current := next chunk.data.toList
-  return none
-
 private def writeGold (mode : GoldProtocol.Mode) (output : String)
     (prepare : IO (Except String (Option String × GoldWriterInput.Job))) : IO UInt32 := do
   -- The check avoids an expensive issuance for an existing path. The
@@ -213,7 +187,10 @@ private def writeGold (mode : GoldProtocol.Mode) (output : String)
   let (publication, job) ← match ← prepare with
     | .ok j => pure j
     | .error msg => return ← reject msg
-  let result ← IO.FS.withFile "/dev/urandom" .read fun h => issue h job
+  let result ← IO.FS.withFile "/dev/urandom" .read fun h => do
+    match ← BoundedRead.issue h.read job with
+    | .error () => throw (IO.userError "short entropy read")
+    | .ok result => pure result
   let profile := match mode with | .plain => "plain" | .padded => "padded"
   let some bytes := result | reject s!"invalid assignment or {profile} proof generation failed"
   let proof : ByteArray := ⟨bytes.toArray⟩
@@ -262,7 +239,7 @@ private def verifyGold (profile proof : String)
     | .ok pair => pure pair
   let passed ← match reader with
     | .done result => pure result
-    | _ => IO.FS.withFile proof .read fun h => stream h reader
+    | _ => IO.FS.withFile proof .read fun h => BoundedRead.stream h.read reader
   unless passed do return ← reject "experimental Goldilocks proof failed"
   IO.println s!"accepted experimental {profile} {claim} under hash binding and sampling assumptions"
   return 0

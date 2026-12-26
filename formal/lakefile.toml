@@ -1185,6 +1185,7 @@ roots = [
   "GoldClaimQuery",
   "GoldClaim",
   "GoldVerifierInput",
+  "BoundedRead",
   "GoldMarks",
   "PublicStatement",
   "PublicPublish",
