@@ -397,6 +397,89 @@ theorem reach_iff {p : Prefix} {fuel cost : Nat} {t target : Raw}
 #print axioms reach_mono
 #print axioms reach_iff
 
+-- An open neutral consists only of local variables, applications
+-- and projections. Its head cannot request a definition or a case.
+def neutral (n : Nat) : Raw → Bool
+  | .var i => decide (i < n)
+  | .app f x => neutral n f && neutral n x
+  | .proj _ t => neutral n t
+  | _ => false
+
+private theorem neutral_head {n : Nat} {t : Raw} (ok : neutral n t) (k : Nat) :
+    (spine t).1 ≠ .atom k := by
+  induction t with
+  | app _ _ l _ => exact l (Bool.and_eq_true_iff.mp ok).1
+  | proj | var => simp [spine]
+  | _ => contradiction
+
+private theorem neutral_stuck {n : Nat} {t : Raw} (ok : neutral n t) (p : Prefix) (rest) :
+    next p rest t = none := by
+  induction t generalizing rest with
+  | var i => rfl
+  | proj side t h =>
+    have no : ∀ a b, t ≠ .pair a b := by rintro _ _ rfl; contradiction
+    rw [next.eq_6 _ _ _ _ (by intros; grind) (by intros; grind)]
+    simp [h ok]
+  | app f x l r =>
+    have absent : contract p (.app f x) rest = none := by
+      unfold contract
+      split
+      · rename_i i step
+        exact (neutral_head ok i step).elim
+      · rfl
+    obtain ⟨hf,hx⟩ := Bool.and_eq_true_iff.mp ok
+    rw [next.eq_3 _ _ _ _ (by rintro _ rfl; contradiction)]
+    simp [absent,l hf,r hx]
+  | _ => contradiction
+
+-- Stopping at a neutral cannot preempt a successful exact check.
+private theorem also_neutral {p : Prefix} {stop : Raw → Bool} {fuel n : Nat} {t : Raw} {x}
+    (ok : runUntil p stop fuel t = some x) :
+    runUntil p (fun u => stop u || neutral n u) fuel t = some x := by
+  induction fuel generalizing t with
+  | zero => contradiction
+  | succ k ih =>
+    simp [runUntil,guard,Option.bind_eq_some_iff] at ok ⊢
+    obtain ⟨valid,hit⟩ := ok
+    refine ⟨valid,?_⟩
+    split at hit
+    · rename_i yes
+      simpa only [yes,true_or,↓reduceIte] using hit
+    · rename_i no
+      simp only [Option.bind_eq_some_iff] at hit
+      obtain ⟨first,step,more,done,eq⟩ := hit
+      have stuck : ¬ neutral n t := fun h => by rw [neutral_stuck h] at step; contradiction
+      rw [if_neg (not_or_intro no stuck)]
+      simp only [Option.bind_eq_some_iff]
+      exact ⟨first,step,more,ih done,eq⟩
+
+def toward (p : Prefix) (n fuel : Nat) (t target : Raw) : Option (Raw × Nat) := do
+  guard (fits target)
+  let x ← runUntil p (fun u => decide (u = target) || neutral n u) fuel t
+  return x.val
+
+theorem toward_exact {p : Prefix} {fuel cost : Nat} {t target : Raw}
+    (ok : reach p fuel t target = some cost) (n : Nat) :
+    toward p n fuel t target = some (target,cost) := by
+  obtain ⟨size,x,hit,rfl⟩ := reach_spec.mp ok
+  have same : x.val.1 = target := of_decide_eq_true (stopped hit)
+  unfold toward
+  rw [also_neutral (n:=n) hit]
+  simp [guard,size]
+  exact Prod.ext same rfl
+
+theorem toward_sound {p : Prefix} {n fuel cost : Nat} {t target u : Raw}
+    (ok : toward p n fuel t target = some (u,cost)) :
+    Forward p t u ∧ cost ≤ fuel := by
+  unfold toward at ok
+  obtain ⟨_,_,hit⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨_,proof⟩,done,back⟩ := Option.bind_eq_some_iff.mp hit
+  cases back
+  exact ⟨proof,(consumed done).1⟩
+
+#print axioms toward_sound
+#print axioms toward_exact
+
 -- One unfolding, two beta steps and the final test of (fst d) x.
 #guard Id.run do
   let method := Raw.lam (.lam (.app (.proj true (.var 1)) (.var 0)))

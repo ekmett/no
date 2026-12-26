@@ -67,14 +67,80 @@ def prepare (σ : Signature) (a : Claim) (nodes : Nat) : Option (Prepared σ a) 
   return ⟨bs,left,domains,len,⟨_,carrier⟩,⟨_,Subject.Replay.checked lhs⟩,
     ⟨_,Subject.Replay.checked rhs⟩,⟨_,Subject.Replay.checked proof⟩⟩
 
+-- Try the written witness first on each side. Only a provably
+-- neutral alternative endpoint can start the final comparison.
+-- A side which went through the witness pays for its continuation
+-- out of that side's remaining depth as well as the shared budget.
+def commonCost (p : Prefix) (n budget : Nat) (lhs rhs witness : Raw) : Option Nat := do
+  let (l,x) ← ClassEvaluation.toward p n (min 256 budget) lhs witness
+  let (r,y) ← ClassEvaluation.toward p n (min 256 (budget-x)) rhs witness
+  if l = witness ∧ r = witness then return x+y
+  let z := if l = witness then r else l
+  guard (r = witness ∨ r = z)
+  let prior := if l = witness then x else if r = witness then y else 0
+  let cost ← ClassEvaluation.reach p (min (256-prior) (budget-x-y)) witness z
+  return x+y+cost
+
+theorem common_exact {p n budget lhs rhs witness x y}
+    (left : ClassEvaluation.reach p (min 256 budget) lhs witness = some x)
+    (right : ClassEvaluation.reach p (min 256 (budget-x)) rhs witness = some y) :
+    commonCost p n budget lhs rhs witness = some (x+y) := by
+  simp [commonCost,ClassEvaluation.toward_exact left,ClassEvaluation.toward_exact right]
+
+theorem common_sound {p n budget lhs rhs witness cost}
+    (hit : commonCost p n budget lhs rhs witness = some cost) :
+    Common p lhs rhs witness ∧ cost ≤ budget := by
+  unfold commonCost at hit
+  obtain ⟨⟨l,x⟩,first,rest⟩ := Option.bind_eq_some_iff.mp hit
+  obtain ⟨⟨r,y⟩,second,done⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨hl,bx⟩ := ClassEvaluation.toward_sound first
+  obtain ⟨hr,byy⟩ := ClassEvaluation.toward_sound second
+  dsimp only at done
+  split at done
+  · rename_i same
+    obtain ⟨rfl,rfl⟩ := same
+    cases done
+    exact ⟨.direct hl hr,by omega⟩
+  simp [guard,Option.bind_eq_some_iff] at done
+  obtain ⟨allowed,k,extra,rfl⟩ := done
+  obtain ⟨path,_,bound⟩ := ClassEvaluation.reached extra
+  refine ⟨?_,by omega⟩
+  split at path
+  · rename_i eq
+    subst l
+    exact ⟨r,.trans hl path,hr,path⟩
+  · rename_i ne
+    simp [ne] at allowed
+    by_cases right : r = witness
+    · subst r; exact ⟨l,hl,.trans hr path,path⟩
+    · have same := allowed right
+      subst r
+      exact ⟨l,hl,hr,path⟩
+
+-- An exact match at a reducible witness still costs one test per
+-- endpoint. Otherwise all three paths draw on one budget.
+#guard Id.run do
+  let p := Foundation.initial.env
+  let x := Raw.var 0
+  let redex := Raw.app (.lam (.var 0)) x
+  let other := Raw.app (.lam (.var 1)) (.var 1)
+  return commonCost p 1 2 redex redex redex == some 2 &&
+    commonCost p 1 4 redex x redex == some 4 &&
+    commonCost p 1 4 x redex redex == some 4 &&
+    commonCost p 2 4 x x other == some 4 &&
+    (commonCost p 1 3 redex x redex).isNone &&
+    (commonCost p 2 6 (.var 1) x redex).isNone
+
+#print axioms common_exact
+#print axioms common_sound
+
 private def verify (σ : Signature) (a : Claim) (budget : Budget) :
     Option {_b : Budget // Proved σ a} := do
   let h ← prepare σ a budget.nodes
-  let ⟨x,hx⟩ ← (ClassEvaluation.reach σ.env (min 256 budget.steps) a.lhs a.witness).attach
-  let ⟨y,hy⟩ ← (ClassEvaluation.reach σ.env (min 256 (budget.steps-x)) a.rhs a.witness).attach
+  let ⟨cost,checked⟩ ← (commonCost σ.env a.bs.length budget.steps a.lhs a.rhs a.witness).attach
   if ok : σ.globals keys.refl = some (Foundation.reflTy keys) ∧ ∀ b ∈ h.domains, b.1 = .zero then
-    return ⟨⟨h.remaining,budget.steps-x-y⟩,h.domains,ok.1,ok.2,h.expanded,h.length,
-      h.carrier,h.lhs,h.rhs,h.proof,.direct (ClassEvaluation.reached hx).1 (ClassEvaluation.reached hy).1⟩
+    return ⟨⟨h.remaining,budget.steps-cost⟩,h.domains,ok.1,ok.2,h.expanded,h.length,
+      h.carrier,h.lhs,h.rhs,h.proof,(common_sound checked).1⟩
   failure
 
 def run (σ : Signature) (laws : List Claim) (start : Budget) :=

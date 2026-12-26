@@ -2739,6 +2739,12 @@ concrete trip, desk or ticket is needed. The second projection must
 also agree with its written witness. Changing either equation can
 invalidate the same graph.
 
+The two sides can also call the same function on different arguments.
+For example, `fst (report f x y)` and `snd (report f y x)` agree when
+`report = f x y => <f x y, f y x>`. The proof in the source can use either
+side as the argument of `refl`. Lean checks that both sides and the
+written witness reduce to the same expression, here `f x y`.
+
 This single-file check starts with `%use foundation`. It accepts type
 names and natural-indexed families with optional nonrecursive aliases,
 one `%synth`, and one or more explicit `eq` declarations proved by

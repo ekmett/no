@@ -2325,7 +2325,13 @@ gives its raw typing at both types with empty linear residual, and
 
 Only then does [replay](OpenLawClosed.lean) install that caller for the
 remaining declarations. Under each erased telescope, both typed sides
-must [reach](ClassEvaluation.lean) the actual argument of `refl`.
+and the actual argument of `refl` must have a common directed reduct.
+[Evaluation](ClassEvaluation.lean) stops each side at the written
+witness or a neutral expression built from variables, applications and
+projections. `toward_exact` proves that no successfully reached witness
+is skipped. `common_exact` preserves the original total charge.
+If the witness must reduce too, that path is paid for once from the
+remaining budget, including any limit on a side that reached it.
 [Reading.equations](OpenLawSound.lean) and
 [Proven.typed](OpenLawTyping.lean) recover the equality and its proof
 for every such declaration. Reduction can stop at an open expression

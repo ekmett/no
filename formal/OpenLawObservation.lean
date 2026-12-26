@@ -62,11 +62,7 @@ def Service.Branch (a t : Raw) :=
   Scoped s.binders.length t ∧
     ∃ u, Has s.context t a u ∧ Usage.run (wrap s.binders u) [] = some []
 
-private def neutral (n : Nat) : Raw → Bool
-  | .var i => decide (i < n)
-  | .app f x => neutral n f && neutral n x
-  | .proj _ t => neutral n t
-  | _ => false
+open ClassEvaluation (neutral)
 
 private theorem bounded {n : Nat} {t : Raw} (ok : neutral n t) : Scoped n t := by
   induction t with

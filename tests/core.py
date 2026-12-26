@@ -169,6 +169,40 @@ option : type = (a -o a) & (a -o a)
         source.write_text(bad)
         verify(source, False)
 
+    # The requested relation changes while the caller and linear uses
+    # stay fixed. Either projection can be the argument of refl.
+    pair = """%use foundation
+a : type
+b : type
+%synth use : 1 f : a -o a -o b, 1 x y : a. b & b
+"""
+    for first in ("x y", "y x"):
+        for second in ("x y", "y x"):
+            graph.write_bytes(emit(pair, f"f x y => <f {first}, f {second}>"))
+            lhs = "(fst (use f x y))"
+            for args in ("x y", "y x"):
+                rhs = f"(snd (use f {args}))"
+                same = (first == second) == (args == "x y")
+                for witness in (lhs, rhs):
+                    source.write_text(pair + f"""agree : 0 f : a -o a -o b, 0 x y : a.
+  eq b {lhs} {rhs} = f x y => refl b {witness}
+""")
+                    checked = subprocess.run([no, "--verify-proof", graph, source],
+                                             capture_output=True, timeout=10)
+                    assert checked.returncode == (0 if same else 2), checked
+                    verify(source, same)
+
+    # All three expressions reduce independently under the binders.
+    nested = """%use foundation
+a : type
+%synth use : a -o a
+same : 0 x y : a. eq a (use x) x = x y => refl a (use (use x))
+"""
+    graph.write_bytes(emit(nested, "u => u"))
+    verify(source, True)
+    source.write_text(nested.replace("use (use x)", "use (use y)"))
+    verify(source, False)
+
 
 with tempfile.TemporaryDirectory() as tmp:
     closed_chain(Path(tmp))
