@@ -5,37 +5,54 @@ use super::{
     cyclic::{params, Params},
     request::Public,
 };
-use winterfell::math::{fft, ExtensionOf, FieldElement};
+use winterfell::math::{
+    fft::{self, fft_inputs::FftInputs},
+    ExtensionOf, FieldElement,
+};
 
 pub(super) struct Domain {
     n: usize,
     inverse: Vec<G>,
-    #[cfg(test)]
     trace: Vec<G>,
-    outer: Vec<G>,
+    powers: Vec<[G; 4]>,
 }
 
 impl Domain {
     pub(super) fn new(n: usize) -> Self {
+        // Interleave the four cosets in the protocol's exact root order.
+        // Their offsets and twiddles are shared by all 35 trace columns.
+        let w = root(4 * n);
+        let offsets: [G; 4] = std::array::from_fn(|j| SHIFT * w.exp(j as u64));
+        let mut powers = Vec::with_capacity(n);
+        let mut row = [G::ONE; 4];
+        for _ in 0..n {
+            powers.push(row);
+            for (x, y) in row.iter_mut().zip(offsets) {
+                *x *= y;
+            }
+        }
         Self {
             n,
             inverse: twiddles(root(n).inv(), n),
-            #[cfg(test)]
             trace: twiddles(root(n), n),
-            outer: twiddles(root(4 * n), 4 * n),
+            powers,
         }
     }
 
     pub(super) fn extend(&self, mut column: Vec<G>) -> Vec<G> {
+        assert_eq!(column.len(), self.n);
         fft::interpolate_poly(&mut column, &self.inverse);
-        let mut power = G::ONE;
-        for x in &mut column {
-            *x *= power;
-            power *= SHIFT;
-        }
-        column.resize(4 * self.n, G::ZERO);
-        fft::evaluate_poly(&mut column, &self.outer);
-        column
+        // At row 4i+j evaluate the polynomial on (SHIFT*w^j)*(w^4)^i.
+        // Four n-point transforms avoid padding every column with 3n zeros.
+        let mut rows: Vec<_> = self
+            .powers
+            .iter()
+            .zip(column)
+            .map(|(powers, x)| powers.map(|y| x * y))
+            .collect();
+        rows.fft_in_place(&self.trace);
+        rows.permute();
+        rows.into_flattened()
     }
 
     pub(super) fn mask(&self, mut coefficients: Vec<E>) -> Vec<E> {
@@ -46,7 +63,7 @@ impl Domain {
             power *= SHIFT;
         }
         coefficients.resize(4 * self.n, E::ZERO);
-        fft::evaluate_poly(&mut coefficients, &self.outer);
+        fft::evaluate_poly(&mut coefficients, &twiddles(root(4 * self.n), 4 * self.n));
         coefficients
     }
 
@@ -83,5 +100,25 @@ impl Domain {
             }
             offset *= root(4 * n);
         }
+    }
+}
+
+#[test]
+fn interleaved_cosets_match_zero_padded_fft() {
+    for n in [256, 512, 4096] {
+        let d = Domain::new(n);
+        let mut column: Vec<_> = (0..n)
+            .map(|i| G::new((i as u64).wrapping_mul(0x9e3779b97f4a7c15)))
+            .collect();
+        let actual = d.extend(column.clone());
+        fft::interpolate_poly(&mut column, &d.inverse);
+        let mut power = G::ONE;
+        for x in &mut column {
+            *x *= power;
+            power *= SHIFT;
+        }
+        column.resize(4 * n, G::ZERO);
+        fft::evaluate_poly(&mut column, &twiddles(root(4 * n), 4 * n));
+        assert_eq!(actual, column);
     }
 }

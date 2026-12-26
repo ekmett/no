@@ -236,10 +236,7 @@ impl Field {
     fn fft(&self, a: &mut [Element], inverse: bool) {
         let n = a.len();
         assert!(n.is_power_of_two() && n >= 2);
-        let mut w = self.root;
-        for _ in n.ilog2()..128 {
-            w = self.mul(w, w);
-        }
+        let mut w = self.generator(n);
         if inverse {
             w = self.pow(w, (n - 1) as u128);
         }
@@ -249,17 +246,23 @@ impl Field {
                 a.swap(i, j)
             }
         }
+        // A size-m stage uses every (n/m)-th power of the same root.
+        // Generate the powers once instead of restarting at each block.
+        let mut powers = Vec::with_capacity(n / 2);
+        let mut power = self.one;
+        for _ in 0..n / 2 {
+            powers.push(power);
+            power = self.mul(power, w);
+        }
         let mut size = 2;
         while size <= n {
-            let step = self.pow(w, (n / size) as u128);
+            let step = n / size;
             for block in a.chunks_exact_mut(size) {
-                let mut tw = self.one;
-                for j in 0..size / 2 {
-                    let x = block[j];
-                    let y = self.mul(block[j + size / 2], tw);
-                    block[j] = self.add(x, y);
-                    block[j + size / 2] = self.sub(x, y);
-                    tw = self.mul(tw, step);
+                let (left, right) = block.split_at_mut(size / 2);
+                for ((x, y), &tw) in left.iter_mut().zip(right).zip(powers.iter().step_by(step)) {
+                    let t = self.mul(*y, tw);
+                    *y = self.sub(*x, t);
+                    *x = self.add(*x, t);
                 }
             }
             size *= 2;

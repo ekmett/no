@@ -527,6 +527,7 @@ roots = [
   "ProtectedTape",
   "ProverBytes",
   "GoldLateCoins",
+  "InterleavedFFT",
   "GoldRun",
   "LinkedTrial",
   "GoldTrial",

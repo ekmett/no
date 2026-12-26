@@ -181,8 +181,10 @@ impl Shape {
         // this entire oracle to zero.
         let mut aux: [Vec<Element>; W] = std::array::from_fn(|_| Vec::new());
         let mut reserve = None;
-        let mut mask = vec![ZERO; 2 * n];
-        if self.reserved != 0 {
+        if self.reserved == 0 {
+            aux[0] = vec![ZERO; size];
+        } else {
+            let mut mask = vec![ZERO; 2 * n];
             let mut rng = std::io::BufReader::new(
                 std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?,
             );
@@ -199,23 +201,18 @@ impl Shape {
                     &mut rng,
                 )?);
             }
+            // The mask has 2n coefficients but uses the same 4n coset
+            // as the trace. Evaluate on that grid directly.
+            f.shifted_fft(&mut mask, shift, size);
+            aux[0] = mask;
         }
-        // Even positions of the 8n-point extension give the 4n-point coset.
-        let check = horner(f, &mask, shift);
-        f.extend_coefficients(&mut mask, shift);
-        aux[0] = mask.into_iter().step_by(2).collect();
         let masks = Tree::build_with(f, aux, aux_salts);
-        debug_assert_eq!(masks.row(0)[0], check);
-        let mut direct = trace.clone();
-        f.extend(&mut trace, shift)?;
+        let direct = f.extend_with_coefficients(&mut trace, shift);
         let tree = Tree::build_with(f, trace, trace_salts);
         let (trace, mask) = (tree.root(), masks.root());
         let table = self.binding(trace, mask);
         let point = f.outside_point(self.integer, table, size, shift)?;
-        let claim = direct.each_mut().map(|col| {
-            f.fft(col, true);
-            horner(f, col, point)
-        });
+        let claim = direct.map(|col| horner(f, &col, point));
         let mut opening = Opening {
             table,
             point,

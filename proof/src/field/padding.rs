@@ -93,12 +93,16 @@ impl Field {
         }
     }
     fn extend_coefficients(&self, v: &mut Vec<Element>, shift: Element) {
+        self.shifted_fft(v, shift, v.len() * RATE);
+    }
+    fn shifted_fft(&self, v: &mut Vec<Element>, shift: Element, size: usize) {
+        assert!(size >= v.len());
         let mut power = self.one;
         for x in v.iter_mut() {
             *x = self.mul(*x, power);
             power = self.mul(power, shift);
         }
-        v.resize(v.len() * RATE, ZERO);
+        v.resize(size, ZERO);
         self.fft(v, false);
     }
     // Columns X, Y, Z and the two public opcode selectors. Equality
@@ -191,6 +195,19 @@ impl Field {
         Ok(())
     }
 
+    // The opening point is derived from the extended table. Retain
+    // the coefficients until then so Horner needs no second inverse FFT.
+    fn extend_with_coefficients(&self, table: &mut Table, shift: Element) -> Table {
+        for col in &mut *table {
+            self.fft(col, true);
+        }
+        let coeff = table.clone();
+        for col in table {
+            self.extend_coefficients(col, shift);
+        }
+        coeff
+    }
+
     pub(crate) fn quotient(
         &self,
         table: Table,
@@ -215,18 +232,11 @@ impl Field {
         let size = n * RATE;
         let shift = self.coset_shift(size);
         // The tape opens after the commitment, so its extension needs no
-        // coefficient copy. Horner always interpolates independently here.
+        // coefficient copy. Horner keeps the coefficients instead.
         let (coeff, extended) = if open.is_some() {
             (None, Some(extend(self, &mut table, shift)?))
         } else {
-            for col in &mut table {
-                self.fft(col, true);
-            }
-            let coeff = table.clone();
-            for col in &mut table {
-                self.extend_coefficients(col, shift);
-            }
-            (Some(coeff), None)
+            (Some(self.extend_with_coefficients(&mut table, shift)), None)
         };
         let tree = self.tree(table);
         let table_root = trace.commitment(integer_root, tree.root());
@@ -314,4 +324,19 @@ fn selectors_gate_only_the_inactive_rows() {
     assert!(f
         .quotient(rows, [0; 32], Trace::Expanded, true, HORNER)
         .is_err());
+}
+
+#[test]
+fn mask_uses_the_trace_coset() {
+    let f = Field::select(&[0x75; 32]).unwrap();
+    for n in [2, 8, 256] {
+        let shift = f.coset_shift(4 * n);
+        let mut mask: Vec<_> = (0..2 * n).map(|i| f.encode((i + 1) as u128)).collect();
+        let mut wide = mask.clone();
+        let first = horner(&f, &mask, shift);
+        f.extend_coefficients(&mut wide, shift);
+        f.shifted_fft(&mut mask, shift, 4 * n);
+        assert_eq!(mask[0], first);
+        assert!(mask.into_iter().eq(wide.into_iter().step_by(2)));
+    }
 }
