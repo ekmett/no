@@ -151,7 +151,7 @@ theorem honest (r : OrdinaryPrivacy.RecordInput P) {x : View B A}
 
 -- Apply both directions of the distance estimate to the same pair
 -- of populations. No conditioning on successful issuance is used.
-private theorem events {real ideal : List (View B A)} {err : Nat}
+theorem events {real ideal : List (View B A)} {err : Nat}
     (pos : 0 < real.length) (agree : ∀ x ∈ real, accepted x = emitted x)
     (near : LateMask.Close 1 err real ideal) :
     2^512 * count ideal rejected ≤ err * ideal.length ∧
@@ -196,5 +196,6 @@ theorem complete (prior : NativeIdeal.Budget before Q) (later : ProbeBudget befo
 #print axioms budget
 #print axioms simulated
 #print axioms honest
+#print axioms events
 #print axioms complete
 end No.SimulationVerify

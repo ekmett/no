@@ -202,20 +202,27 @@ def Stable (s : Space P) (before : Program B) (after : List Entry × B → RawPr
     ∀ (d : Setup p P) (e : Setup {p with hash:=full} P), Matches s p.hash full →
       ∀ (w : RecordInput P) t salt o, sample e w t salt before after o = sample d w t salt before after o
 
-theorem complete (history : List Bytes) (f : RawManifest.Profile pre post) :
-    ∃ L s, Allocated c s (f.support ++ PublicSupport.addresses L) (max f.W L) ∧
-      Conclusion c s history f ∧ Stable c s pre post := by
+theorem sufficient (f : RawManifest.Profile pre post) :
+    ∃ L, ∀ space, Allocated c space (f.support ++ PublicSupport.addresses L) (max f.W L) →
+      Logs f space → Stable c space pre post := by
   obtain ⟨L,issued⟩ := threshold c
-  obtain ⟨space,ok,done⟩ := experiment c history f (PublicSupport.addresses L) L
-  refine ⟨L,space,ok,done,?_⟩
+  refine ⟨L,?_⟩
+  intro space ok logs
   intro p full text fuel d e matchStreams r tape salts o
   have width : L ≤ 32*space.blocks := by
     have le := Nat.le_trans (Nat.le_max_right ..) ok.widths
     omega
   have law := PublicSupport.of_width d.xof e.xof width
     (fun g m mem => matchStreams g m (ok.addresses (List.mem_append_right _ mem)))
-  exact observe d e r tape salts done.2.1 matchStreams o
+  exact observe d e r tape salts logs matchStreams o
     (issued p full text fuel d e law r tape salts o)
+
+theorem complete (history : List Bytes) (f : RawManifest.Profile pre post) :
+    ∃ L s, Allocated c s (f.support ++ PublicSupport.addresses L) (max f.W L) ∧
+      Conclusion c s history f ∧ Stable c s pre post := by
+  obtain ⟨L,stable⟩ := sufficient c f
+  obtain ⟨space,ok,done⟩ := experiment c history f (PublicSupport.addresses L) L
+  exact ⟨L,space,ok,done,stable space ok done.2.1⟩
 
 /-- All supports, widths and query budgets exist before sampling or
     choosing an assignment. The public suite may be completed arbitrarily
@@ -230,6 +237,7 @@ theorem finite (history : List Bytes) (before : Program B)
 #print axioms threshold
 #print axioms actual_samples
 #print axioms observe
+#print axioms sufficient
 #print axioms complete
 #print axioms finite
 end

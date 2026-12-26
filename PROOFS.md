@@ -1558,12 +1558,17 @@ for the prover and both verifiers. The [padded layout](proof/src/field/gold/layo
 uses random spare rows and polynomial masks. Lean compares adaptive
 observations of [one padded proof or refusal](SOUNDNESS.md#padded-proof-observations)
 with a witness-free model under finite ideal laws. The
-[batch theorem](formal/BatchRelease.lean) covers a fixed list of checked
-assignments on one plan, with fresh draws and the same ideal oracle for
-every attempt. A [separate bound](formal/BatchPolicyBound.lean) also
-permits stopping, interleaving oracle reads and privately choosing the
-next checked assignment from public history on that plan. Neither CLI
-mode guarantees zero knowledge.
+[Lean streaming writer](formal/GoldWriterPrivacy.lean) has a bound for
+one attempt with an independent uniform finite byte stream. It includes
+refusal and byte exhaustion. Timing and the unused bytes stay private.
+
+The [batch theorem](formal/BatchRelease.lean) uses fresh typed ideal
+draws for a fixed list of checked assignments on one plan. All attempts
+share the same ideal oracle. A [separate bound](formal/BatchPolicyBound.lean)
+also permits stopping, interleaving oracle reads and privately choosing
+the next checked assignment from public history. These results do not
+establish zero knowledge for either CLI mode or certify its randomness
+source.
 
 **Regenerate v1 and v2 padded proofs.** Rust and Lean accept only
 `NO-GOLD-EXPERIMENT-3` for `padded`. Each `plain` packet uses

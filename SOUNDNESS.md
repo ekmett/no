@@ -1256,8 +1256,39 @@ finite prefixes preserves the exact proof bytes or refusal and both
 observers' logs and results. This [stability](formal/ReleaseSupport.lean)
 says nothing about internal call traces or running time.
 
-[BatchRelease.batch](formal/BatchRelease.lean) extends this finite
-experiment to `r` attempts on the same plan. Fix the list of checked
+#### One sequential byte stream
+
+[GoldWriterRelease.finite](formal/GoldWriterPrivacy.lean) connects
+the [Lean v3 writer](formal/GoldPaddedWriter.lean) to the
+[witness-free simulator](formal/SimulationRelease.lean) for one
+attempt. Both observers and the writer share the same finite ideal
+suite. The writer gets one independent, uniformly random byte tape
+of length [GoldPaddedStream.limit](formal/GoldPaddedStream.lean).
+With the same public observation and query budgets, the bound becomes
+
+```
+3·2^254 / 2^512 + (Qpre + Qpost + h + 3) / 2^256
+```
+
+The extra `3/2^256` covers exhaustion of the three
+[rejection scans](formal/GoldWriterLaw.lean). Rejected words consume
+bytes. A refusal stays in the observation and the continuation still
+runs. The observer has no access to timing, the cursor or unused
+bytes. The theorem assumes the uniform tape law.
+
+[SimulationVerify.complete](formal/SimulationVerify.lean) appends the
+public reader to the adaptive probe in the typed experiment.
+`GoldWriterRelease.audit` does the same for the streaming writer.
+Include [verification and audit](formal/GoldFinishCost.lean) calls in
+`Qpost`. The corresponding bound also limits the joint probability
+that the simulator emits a file and the reader rejects it.
+
+#### Repeated attempts with typed ideal draws
+
+[BatchRelease.batch](formal/BatchRelease.lean) uses the typed prover
+draws of `SingleRelease` for `r` attempts on the same plan. The
+sequential byte allowance above applies to the single-attempt
+theorem. Fix the list of checked
 assignments before sampling. They may differ or repeat. All attempts
 share the observers' oracle and use independent nonce, salt and prover
 draws. The continuation sees every proof and refusal in order. The

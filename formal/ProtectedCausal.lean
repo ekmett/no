@@ -188,6 +188,28 @@ private theorem later {b tr aux : Word} (ok : Chosen P sel u)
     cases Option.some.inj (drawn.symm.trans point)
     rfl
 
+-- Field selection fixes both rows before the outside-point draw.
+theorem selectedNative (labels : Salts) (ok : Chosen P sel u)
+    (chosen : field p P (((base P).roots labels node)[0]?.getD 0) = some sel)
+    (t : Tree) (nativeStage : t.tag.stage = 1) (i : Nat) :
+    rows p lim nonce r valid tape node labels (t.tag,i) =
+      (geometry p sel nonce lim).header t ++
+      (run p lim ok).rows r valid (tape.input lim ok) (t.tag,i) := by
+  let root := labelRoot (base P) labels node
+  change field p P (root Tree.bits.tag) = some sel at chosen
+  cases t with
+  | bits | helper | mask => contradiction
+  | trace =>
+    rw [Tree.tag,(run p lim ok).trace r valid _ i]
+    change native p lim nonce r tape (root Tree.bits.tag) (Tree.trace.tag,i) = _
+    rw [native,chosen]
+    rfl
+  | aux =>
+    rw [Tree.tag,(run p lim ok).aux r valid _ i]
+    change native p lim nonce r tape (root Tree.bits.tag) (Tree.aux.tag,i) = _
+    rw [native,chosen]
+    rfl
+
 theorem selected (labels : Salts) (ok : Chosen P sel u)
     (chosen : field p P (((base P).roots labels node)[0]?.getD 0) = some sel)
     (point : outside p P sel (((base P).roots labels node)[0]?.getD 0)
@@ -204,16 +226,8 @@ theorem selected (labels : Salts) (ok : Chosen P sel u)
   | bits =>
     rw [Tree.tag,(run p lim ok).bits r valid _ (tape.member p lim ok) i]
     rfl
-  | trace =>
-    rw [Tree.tag,(run p lim ok).trace r valid _ i]
-    change native p lim nonce r tape (root Tree.bits.tag) (Tree.trace.tag,i) = _
-    rw [native,chosen]
-    rfl
-  | aux =>
-    rw [Tree.tag,(run p lim ok).aux r valid _ i]
-    change native p lim nonce r tape (root Tree.bits.tag) (Tree.aux.tag,i) = _
-    rw [native,chosen]
-    rfl
+  | trace => exact selectedNative p lim nonce r valid tape node labels ok chosen .trace rfl i
+  | aux => exact selectedNative p lim nonce r valid tape node labels ok chosen .aux rfl i
   | helper => exact later p lim nonce r valid tape ok chosen point (Tree.helper.tag,i)
   | mask => exact later p lim nonce r valid tape ok chosen point (Tree.mask.tag,i)
 

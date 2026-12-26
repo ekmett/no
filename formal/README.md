@@ -8360,6 +8360,35 @@ to the honest arithmetic and all five protected openings. These claims
 require coherent XOF outputs and make no assumption of prior verifier
 acceptance. They do not establish freshness of a supplied tape.
 
+[GoldWriterRelease.finite](GoldWriterPrivacy.lean) compares one call
+of the [streaming v3 writer](GoldPaddedStream.lean) to
+`SimulationRelease.ideal`. The real experiment uses one finite ideal
+suite and one independent, uniformly random byte tape of length
+`GoldPaddedStream.limit P`. The observer sees its earlier log and
+result, the optional file and the continuation’s log and result.
+For `Q` earlier calls, `N` later calls and `h` prior nonces, the event
+probability difference is at most
+`3·2^254/2^512 + (Q+N+h+3)/2^256`. The observation excludes the
+cursor, unused suffix and elapsed time. No branch retries issuance.
+
+[GoldWriterScan.through](GoldWriterScan.lean) bounds an unfinished
+scan needing `k` samples after `m` words by `2^k·(3/4)^m`. Every
+continuation must satisfy its bound at all sufficient remaining
+lengths. [GoldWriterScan.issued](GoldWriterLaw.lean) applies this
+argument to the bit, native and final Goldilocks segments in order.
+The length calculation allows `3(k+L)` words per segment, adding
+at most `3/2^L` overall for `L ≤ 512`. The writer uses one cursor
+across all three scans. Its public stream allowance uses `L = 256`.
+
+[GoldWriterSpace.prepare](GoldWriterSpace.lean) fixes a joint draw
+population before field selection. [GoldWriterOrdinary.align](GoldWriterOrdinary.lean)
+identifies each branch with typed issuance, including refusals.
+[GoldWriterPool.pooled](GoldWriterPool.lean) preserves the law of the
+shared suite even when table sizes vary by nonce.
+[GoldWriterRelease.compare](GoldWriterRelease.lean) then transfers
+the entire observation. `GoldWriterRelease.audit` includes verifier
+and audit traffic in the later call budget.
+
 [GoldEnvelope.emits_iff](GoldEmission.lean) characterizes emission
 after the selector and outside-point checks. With the public row
 limits, correct XOF lengths, a nonzero shift, a 32-byte nonce, the
