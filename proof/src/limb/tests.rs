@@ -161,7 +161,7 @@ fn narrow_product_bank() -> Result<(), String> {
 }
 
 #[test]
-fn narrow_only_on_structural_overflow() -> Result<(), String> {
+fn structural_overflow() -> Result<(), String> {
     let small = "NO-NAT-1 256\nk 0\nv\neq 0 1\n";
     for tail in [String::new(), "k 0\n".repeat(1300)] {
         let text = format!("{small}{tail}");
@@ -216,5 +216,51 @@ fn gate_capacity() -> Result<(), String> {
         "eq 0 1\n".repeat(MAX_GATES / 2)
     );
     assert!(Lowered::build(&Plan::parse(&text)?, text.as_bytes()).is_err());
+    Ok(())
+}
+
+#[test]
+fn rendered_capacity() -> Result<(), String> {
+    // Pin a product and equate distinct factors. Public text length can
+    // force a shorter prefix, then a smaller width, or remain too large.
+    let target = 1u128 << 120;
+    let wide = no_numbers::decimal_limbs(vec![0, 0, 0, 0, 0, 0, 0, 1 << 31]);
+    for (n, bits, tail, expected) in [
+        (
+            97,
+            256,
+            format!("k {wide}\n{}", "k 0\n".repeat(210)),
+            Some(256),
+        ),
+        (103, 256, format!("k {wide}\n"), Some(128)),
+        (110, 256, format!("k {wide}\n"), None),
+        // Both widths use two digits. Only the top-bound constant shrinks.
+        (110, 224, String::new(), Some(128)),
+    ] {
+        let mut text = format!(
+            "NO-NAT-1 {bits}\n{}k {target}\n{tail}mul 0 {n} {}\n",
+            "v\n".repeat(n + 1),
+            n + 1
+        );
+        let pairs = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j)));
+        // The last case straddles the byte limit with 5,896 equations.
+        let count = if bits == 224 { 5896 } else { n * (n - 1) / 2 };
+        for (i, j) in pairs.take(count) {
+            writeln!(text, "eq {i} {j}").unwrap();
+        }
+        let p = Plan::parse(&text)?;
+        let ring = p.compile_ring()?;
+        let row = ring.lift(&format!("$values{} 1", format!(" {target}").repeat(n)))?;
+        let result = Lowered::build(ring.plan(), text.as_bytes());
+        if let Some(width) = expected {
+            let q = result?;
+            assert_eq!(q.encoder.limbs * 16, width);
+            q.plan
+                .compile_ring()?
+                .pack(&q.encoder.encode(p.bits, &row)?)?;
+        } else {
+            assert!(result.is_err());
+        }
+    }
     Ok(())
 }

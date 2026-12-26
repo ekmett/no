@@ -82,53 +82,6 @@ impl Builder {
         Ok((slots, gates))
     }
 
-    fn new(p: &Plan, bytes: usize) -> Result<Self, String> {
-        let mut bits = p.bits;
-        let mut m = bits.div_ceil(DIGIT);
-        let inputs = p.wires.iter().filter(|x| x.is_none()).count();
-        // Prefer the full bank. Only structural overflow can omit
-        // copies of trailing literals. The checked ring and exact source
-        // suffix remain whole. Gate::reads includes destinations.
-        let mut end = p.wires.len();
-        let (mut slots, mut gates) = Self::cost(p, bytes, end, m, inputs)?;
-        if slots > MAX_WIRES || gates > MAX_GATES {
-            end = p
-                .wires
-                .iter()
-                .rposition(Option::is_none)
-                .map_or(0, |i| i + 1);
-            for &i in p.gates.iter().flat_map(Gate::reads) {
-                end = end.max(i + 1);
-            }
-            slots -= m * (p.wires.len() - end);
-
-            // Even one digit needs the pool, retained cells, complements
-            // and full public binding. Skip width inference if those cannot fit.
-            let minimum = POOL + end + inputs + 2 * bytes.div_ceil(31) + 2;
-            if (slots > MAX_WIRES || gates > MAX_GATES) && minimum <= MAX_WIRES {
-                let widths = p.honest_widths()?;
-                let peak = widths[..end].iter().copied().max().unwrap_or(0) as usize;
-                bits = peak.max(1).next_multiple_of(16).min(p.bits);
-                let narrow = bits.div_ceil(DIGIT);
-                if narrow < m {
-                    m = narrow;
-                    (slots, gates) = Self::cost(p, bytes, end, m, inputs)?;
-                }
-            }
-        }
-        if slots > MAX_WIRES || gates > MAX_GATES {
-            return Err("limb expansion exceeds plan capacity".into());
-        }
-        let mut builder = Self {
-            m,
-            bits,
-            cells: Vec::with_capacity(slots),
-            gates: Vec::with_capacity(gates),
-        };
-        builder.inputs(p, end)?;
-        Ok(builder)
-    }
-
     fn push(&mut self, cell: Cell) -> usize {
         let j = self.cells.len();
         self.cells.push(cell);
@@ -274,7 +227,73 @@ pub(crate) struct Encoder {
 
 impl Lowered {
     pub(crate) fn build(p: &Plan, source: &[u8]) -> Result<Self, String> {
-        let mut b = Builder::new(p, source.len())?;
+        let inputs = p.wires.iter().filter(|x| x.is_none()).count();
+        let m = p.bits.div_ceil(DIGIT);
+        let full = p.wires.len();
+        let cost = Builder::cost(p, source.len(), full, m, inputs)?;
+        if let Some(q) = Self::candidate(p, source, full, p.bits, cost)? {
+            return Ok(q);
+        }
+
+        // Gate::reads includes destinations. Omit only unused trailing
+        // literals, keeping the full public binding and original stride.
+        let mut end = p
+            .wires
+            .iter()
+            .rposition(Option::is_none)
+            .map_or(0, |i| i + 1);
+        for &i in p.gates.iter().flat_map(Gate::reads) {
+            end = end.max(i + 1);
+        }
+        let trimmed = (cost.0 - m * (full - end), cost.1);
+        if end < full {
+            if let Some(q) = Self::candidate(p, source, end, p.bits, trimmed)? {
+                return Ok(q);
+            }
+        }
+
+        // Even one digit needs the pool, retained cells, complements
+        // and full public binding. Otherwise skip width inference.
+        let minimum = POOL + end + inputs + 2 * source.len().div_ceil(31) + 2;
+        if minimum <= MAX_WIRES {
+            let widths = p.honest_widths()?;
+            let peak = widths[..end].iter().copied().max().unwrap_or(0) as usize;
+            let bits = peak.max(1).next_multiple_of(16);
+            if bits < p.bits {
+                // The top-bound literal can shrink even at the same digit count.
+                let narrow = bits.div_ceil(DIGIT);
+                let cost = if narrow == m {
+                    trimmed
+                } else {
+                    Builder::cost(p, source.len(), end, narrow, inputs)?
+                };
+                if let Some(q) = Self::candidate(p, source, end, bits, cost)? {
+                    return Ok(q);
+                }
+            }
+        }
+        Err("limb expansion exceeds plan capacity".into())
+    }
+
+    // None means a capacity limit only. Never recover from an invalid
+    // literal, unsupported gate or failed parse by changing the layout.
+    fn candidate(
+        p: &Plan,
+        source: &[u8],
+        end: usize,
+        bits: usize,
+        (slots, gates): (usize, usize),
+    ) -> Result<Option<Self>, String> {
+        if slots > MAX_WIRES || gates > MAX_GATES {
+            return Ok(None);
+        }
+        let mut b = Builder {
+            m: bits.div_ceil(DIGIT),
+            bits,
+            cells: Vec::with_capacity(slots),
+            gates: Vec::with_capacity(gates),
+        };
+        b.inputs(p, end)?;
         for &g in &p.gates {
             b.gate(g);
         }
@@ -287,15 +306,18 @@ impl Lowered {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let text = ring::render_slots(WIDTH, &slots, 0, &b.gates)?;
+        let text = match ring::render_slots(WIDTH, &slots, 0, &b.gates) {
+            Ok(text) => text,
+            Err(ring::TooLarge) => return Ok(None),
+        };
         let plan = Plan::parse(&text)?;
-        Ok(Self {
+        Ok(Some(Self {
             plan,
             encoder: Encoder {
                 limbs: b.bits / 16,
                 cells: b.cells,
             },
-        })
+        }))
     }
 }
 

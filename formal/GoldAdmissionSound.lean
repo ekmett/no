@@ -72,7 +72,7 @@ theorem select_positive (parsed : TextRecord.decodePlan text = some p) (fit : fi
   unfold select
   rw [Option.attach_eq_some_iff.mpr (show TextRecord.decodePlan text = some (⟨p,parsed⟩ :
     {p // TextRecord.decodePlan text = some p}).val from parsed)]
-  simp only [Option.bind_eq_bind,Option.bind_some,dif_pos fit,dif_neg (Nat.ne_of_gt pos),compiled,
+  simp only [Option.bind_eq_bind,Option.bind_some,dif_pos fit,dif_neg (Nat.ne_of_gt pos),compiled,t.spelling,
     dif_pos (And.intro decoded (And.intro ready zero))]
   exact ⟨_,rfl,rfl,rfl,rfl,rfl⟩
 
@@ -397,15 +397,21 @@ private theorem lower_of_decoded (parsed : TextRecord.decodePlan text = some p)
   obtain ⟨_,_,_,_,count,rows⟩ := TextRecord.decoded_layout decoded
   have exactCost := (LimbCompiler.cost_iff text (Compare.compile p) q.slots.length q.gates.length
     ⟨LimbDigits.positive width.1,LimbDigits.count_le width.2⟩).mpr ⟨Compare.ring _ _ _,rfl,rfl⟩
-  have admitted : LimbSuffix.admit text (Compare.compile p) = true := by
-    simp only [LimbSuffix.admit,LimbSuffix.accepts,Bool.and_eq_true,decide_eq_true_eq,exactCost,
-      Option.any_some,LimbSuffix.supported_compile]
-    exact ⟨⟨bytes,width⟩,⟨count,rows⟩,ok⟩
+  have ready : LimbSuffix.ready text (Compare.compile p) = true := by
+    simp only [LimbSuffix.ready,Bool.and_eq_true,decide_eq_true_eq,LimbSuffix.supported_compile]
+    exact ⟨⟨bytes,width⟩,ok⟩
+  have output : (LimbSuffix.resolve text (Compare.compile p)).2.output =
+      some (q,Compare.render q) := by
+    apply LimbSuffix.output_iff.mpr
+    exact ⟨⟨_,_,exactCost,count,rows⟩,rfl,rfl,by
+      simpa only [String.size_toUTF8] using GoldValues.plan_size decoded⟩
   have room : text.utf8ByteSize ≤ 262144 ∧ 0 < p.width ∧ p.width ≤ 512 ∧
       p.slots.length ≤ 4096 ∧ p.gates.length ≤ 16384 :=
     ⟨bytes,width.1,width.2,slots,gates⟩
-  unfold LimbSuffix.admit LimbSuffix.cost at admitted
-  simp only [LimbCompiler.lower,guard,if_pos room,dif_pos admitted]
+  simp only [LimbCompiler.lower,guard,if_pos room,dif_pos ready,Option.bind_eq_bind]
+  rw [Option.attach_eq_some_iff.mpr (show (LimbSuffix.resolve text (Compare.compile p)).2.output =
+    some (⟨(q,Compare.render q),output⟩ : {a // (LimbSuffix.resolve text (Compare.compile p)).2.output =
+      some a}).val from output)]
   exact ⟨_,rfl⟩
 
 theorem select_positive_iff (parsed : TextRecord.decodePlan text = some p)

@@ -49,10 +49,10 @@ def select (mode : Mode) (source : String) : Option (Route mode source) := do
         return native .padded source p parsed (fun _ => ⟨fit,free⟩)
       else
         let t ← LimbCompiler.lower source p
-        let text := Compare.render t.plan
+        let text := t.rendered
         if ready : TextRecord.decodePlan text = some t.plan ∧ fits t.plan ∧ GoldTrial.cap t.plan = 0 then
           return ⟨p,parsed,t.plan,text,ready.1,t.encode,true,
-            .inr ⟨rfl,rfl,Nat.pos_of_ne_zero free,fit,t,rfl,rfl,rfl⟩,fun _ => ready.2⟩
+            .inr ⟨rfl,rfl,Nat.pos_of_ne_zero free,fit,t,rfl,t.spelling,rfl⟩,fun _ => ready.2⟩
     failure
 
 variable {mode : Mode} {text : String} {r : Route mode text}

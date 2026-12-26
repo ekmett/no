@@ -4043,7 +4043,7 @@ of the executable readers or verify the hash computation.
 statement from the public plan text and the requested mode. Plain
 proofs and already eligible zero-cap padded proofs use the original
 plan. For a positive cap in padded mode, the compiler first checks
-the original layout and then attempts one fixed digit expansion.
+the original layout and selects a digit expansion by public size.
 The verifier makes this decision without a proof or assignment. The
 [worked example](../PROOFS.md#padded-proofs-for-wide-arithmetic) uses
 a 256-bit multiplication with two nonzero carries.
@@ -4052,19 +4052,24 @@ Let `P` be the decoded input and `R = Compare.compile P`. For width
 `w`, [LimbDigits](LimbDigits.lean) uses `m = ⌈w/117⌉` little-endian
 digits in base `B = 2^117`. The top digit has `r = w − 117(m − 1)`
 bits. [LimbLayout](LimbLayout.lean) places six public constants before
-the digits of each retained slot of `R`. The full bank always takes
-precedence when it fits. If the expansion exceeds 4,096 slots or
-16,384 gates, [LimbPrefix](LimbPrefix.lean) omits digit
-copies of trailing literals beyond the last private slot and every
-gate address, including destinations.
+the digits of each retained slot of `R`. The compiler checks the limits
+of 4,096 slots and 16,384 gates before building each candidate, then
+measures its canonical UTF-8 rendering against the 262,144-byte limit.
+It keeps the first fitting layout and its exact text.
 
-If that prefix still exceeds either limit, the compiler first checks
-that even a single digit per retained slot plus complements, the fixed
-pool and the entire public binding could fit. [Width selection](LimbWidthChoice.lean)
-then takes the maximum of the retained byte capacities in bits and every
-literal bit length. It rounds the common width up to a positive multiple
-of 16 bits. Those capacities bound checked assignments. The emitted
-plan independently enforces the new width on every private word.
+The full bank has priority. Only a size overflow allows
+[LimbPrefix](LimbPrefix.lean) to omit digit copies of trailing literals
+beyond the last private slot and every gate address, including
+destinations. The compiler skips an unchanged prefix. If the prefix
+still exceeds any limit, there must be room for at least one digit per
+retained slot, complements, the fixed pool and the entire public binding.
+
+[Width selection](LimbWidthChoice.lean) takes the maximum of the retained
+byte capacities in bits and every retained literal bit length. It rounds
+the common width up to a positive multiple of 16 bits. A smaller width
+can shorten the top bound in decimal even with the same digit count.
+The capacities bound checked assignments. The emitted plan independently
+enforces the new width on every private word.
 The original ring still passes all width and scope checks. The input
 order, gate operands and exact public text suffix are unchanged.
 There is no retry on later failure.

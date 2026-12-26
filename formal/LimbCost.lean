@@ -108,11 +108,13 @@ theorem layout_preserved {text : String} {r : Record.Plan}
     (size : 1 ≤ count r.width ∧ count r.width ≤ 5)
     (ring : ∀ op ∈ r.gates, Compare.Ring op)
     (fits : (rawLayout text r).slots.length ≤ 4096)
-    (few : (rawLayout text r).gates.length ≤ 16384) :
+    (few : (rawLayout text r).gates.length ≤ 16384)
+    (bytes : (Compare.render (rawLayout text r)).utf8ByteSize ≤ 262144) :
     layout text r = rawLayout text r := by
   have hit := (fullCost_iff text r _ _ size).mpr ⟨ring,rfl,rfl⟩
-  have same := LimbSuffix.preferred hit fits few
-  rw [layout,LimbSuffix.prefix_preferred (by rw [same]; exact hit) fits few,same]
+  have same := LimbSuffix.preferred hit fits few bytes
+  rw [layout,LimbSuffix.prefix_preferred (by rw [same]; exact hit) fits few
+    (by rw [same]; exact bytes),same]
 
 #print axioms layout_preserved
 

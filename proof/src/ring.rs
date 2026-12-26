@@ -147,7 +147,17 @@ impl Plan {
 // Reuse the plan reader to set the digest and check the final addresses.
 // Unlike the source language, Compare.render groups slots before gates.
 fn render(source: &Plan, extra: usize, gates: &[Gate]) -> Result<String, String> {
-    render_slots(source.bits, &source.wires, extra, gates)
+    render_slots(source.bits, &source.wires, extra, gates).map_err(String::from)
+}
+
+// Only this physical limit permits a different limb expansion.
+// Ordinary comparison lowering still reports it as a hard error.
+pub(crate) struct TooLarge;
+
+impl From<TooLarge> for String {
+    fn from(_: TooLarge) -> Self {
+        "ring statement exceeds 256 KiB".into()
+    }
 }
 
 pub(crate) fn render_slots(
@@ -155,7 +165,7 @@ pub(crate) fn render_slots(
     wires: &[Option<String>],
     extra: usize,
     gates: &[Gate],
-) -> Result<String, String> {
+) -> Result<String, TooLarge> {
     let mut text = format!("NO-NAT-1 {bits}\n");
     for wire in wires {
         if let Some(literal) = wire {
@@ -165,7 +175,7 @@ pub(crate) fn render_slots(
             text.push_str("v\n");
         }
         if text.len() > MAX_PLAN_BYTES {
-            return Err("ring statement exceeds 256 KiB".into());
+            return Err(TooLarge);
         }
     }
     if extra != 0 {
@@ -181,7 +191,7 @@ pub(crate) fn render_slots(
         }
         text.push('\n');
         if text.len() > MAX_PLAN_BYTES {
-            return Err("ring statement exceeds 256 KiB".into());
+            return Err(TooLarge);
         }
     }
     Ok(text)

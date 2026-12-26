@@ -1,3 +1,5 @@
+import LimbLayout
+import LimbEmit
 import LimbWidthChoice
 import ModuleFrameRound
 
@@ -40,6 +42,31 @@ theorem bounded {text : String} (bound : text.utf8ByteSize ≤ 262144) :
   obtain ⟨n,hn,rfl⟩ := List.mem_map.mp hi
   exact ⟨n,rfl,words_bound bound n hn⟩
 
+end No.LimbSuffix
+
+-- The measured public rendering and the emitted plan share this layout.
+namespace No.LimbCompiler
+open Record (Plan)
+open LimbDigits (count)
+open LimbLayout (front boundGates)
+
+def cost (m : Nat) (gs : List Gate) := (gs.map (LimbEmit.cost m)).sum
+
+def blocks (m i : Nat) : List Gate → List Gate
+  | [] => []
+  | g :: gs => LimbEmit.emit m i g ++ blocks m (i + LimbEmit.cost m g) gs
+
+def rawLayout (text : String) (r : Plan) : Plan :=
+  let m := count r.width
+  let bank := front r.width r.slots
+  ⟨240,bank ++ List.replicate (cost m r.gates) none ++ LimbSuffix.slots text,
+    boundGates r.width r.slots ++ blocks m bank.length r.gates⟩
+
+end No.LimbCompiler
+
+namespace No.LimbSuffix
+open LimbCompiler (rawLayout)
+
 -- Public lengths for the fixed 117-bit digit layout. The ring plan
 -- already includes the wires and gates of the comparison compiler.
 def charge (m : Nat) : Nat × Nat → Gate → Option (Nat × Nat) :=
@@ -56,16 +83,33 @@ def fullCost (text : String) (r : Record.Plan) : Option (Nat × Nat) :=
   let initial := (6 + m*r.slots.length + priv + 2*((text.utf8ByteSize + 30)/31) + 2, priv)
   r.gates.foldlM (init := initial) (charge m)
 
-private def overflow (sizes : Option (Nat × Nat)) : Bool :=
-  sizes.any fun (s,g) => decide (4096 < s ∨ 16384 < g)
+-- A missing price marks an unsupported gate. Only public resource
+-- overflow permits considering another bank.
+structure Price where
+  sizes : Option (Nat × Nat)
+  output : Option (Record.Plan × String)
 
--- Missing prices (non-ring gates) are never grounds for a retry.
-def choose (text : String) (r : Record.Plan) : Record.Plan × Option (Nat × Nat) :=
+def Price.overflow (p : Price) : Bool := p.sizes.isSome && p.output.isNone
+
+private def render (text : String) (r : Record.Plan) (sizes : Option (Nat × Nat)) :
+    Option (Record.Plan × String) := do
+  let (s,g) ← sizes
+  guard (s ≤ 4096 ∧ g ≤ 16384)
+  let plan := rawLayout text r
+  let bytes := Compare.render plan
+  guard (bytes.utf8ByteSize ≤ 262144)
+  return (plan,bytes)
+
+private def price (text : String) (r : Record.Plan) : Price :=
   let sizes := fullCost text r
-  if overflow sizes then
+  ⟨sizes,render text r sizes⟩
+
+def choose (text : String) (r : Record.Plan) : Record.Plan × Price :=
+  let full := price text r
+  if full.overflow then
     let q := LimbPrefix.trim r
-    (q,fullCost text q)
-  else (r,sizes)
+    if q.slots.length < r.slots.length then (q,price text q) else (r,full)
+  else (r,full)
 
 @[inline] def selected (text : String) (r : Record.Plan) := (choose text r).1
 
@@ -73,7 +117,9 @@ theorem selected_keeps (text : String) (r : Record.Plan) :
     LimbPrefix.Keeps r (selected text r) := by
   simp only [selected,choose]
   split
-  · exact LimbPrefix.trim_keeps _
+  · split
+    · exact LimbPrefix.trim_keeps _
+    · exact LimbPrefix.Keeps.refl _
   · exact LimbPrefix.Keeps.refl _
 
 theorem selected_width (text : String) (r : Record.Plan) :
@@ -87,35 +133,50 @@ theorem selected_count (text : String) (r : Record.Plan) :
 def room (text : String) (q : Record.Plan) : Bool :=
   decide (6 + q.slots.length + q.slots.count none + 2*((text.utf8ByteSize+30)/31) + 2 ≤ 4096)
 
-private def resize (text : String) (q : Record.Plan) (sizes : Option (Nat × Nat)) :
-    Nat × Option (Nat × Nat) :=
-  if overflow sizes && room text q then
+private def resize (text : String) (q : Record.Plan) (sizes : Price) :
+    Nat × Price :=
+  if sizes.overflow && room text q then
     let w := LimbWidthChoice.width q
-    if w < q.width then (w,fullCost text {q with width := w}) else (q.width,sizes)
+    if w < q.width then (w,price text {q with width := w}) else (q.width,sizes)
   else (q.width,sizes)
 
 -- Share the actual public decision between sizing and emission.
-def resolve (text : String) (r : Record.Plan) : Record.Plan × Option (Nat × Nat) :=
+def resolve (text : String) (r : Record.Plan) : Record.Plan × Price :=
   let first := choose text r
   let priced := resize text first.1 first.2
   ({first.1 with width := priced.1},priced.2)
 
 @[inline] def effective (text : String) (r : Record.Plan) := (resolve text r).1
-@[inline] def cost (text : String) (r : Record.Plan) := (resolve text r).2
+@[inline] def cost (text : String) (r : Record.Plan) := (resolve text r).2.sizes
 
-private theorem prefix_cost (text : String) (r : Record.Plan) :
-    (choose text r).2 = fullCost text (selected text r) := by
+private theorem prefix_price (text : String) (r : Record.Plan) :
+    (choose text r).2 = price text (selected text r) := by
   simp only [selected,choose]
-  split <;> rfl
+  split
+  · split <;> rfl
+  · rfl
 
-theorem cost_selected (text : String) (r : Record.Plan) :
-    cost text r = fullCost text (effective text r) := by
-  simp only [effective,cost,resolve,resize]
+private theorem resolved_price (text : String) (r : Record.Plan) :
+    (resolve text r).2 = price text (effective text r) := by
+  simp only [effective,resolve,resize]
   split
   · split
     · rfl
-    · exact prefix_cost text r
-  · exact prefix_cost text r
+    · exact prefix_price text r
+  · exact prefix_price text r
+
+theorem cost_selected (text : String) (r : Record.Plan) :
+    cost text r = fullCost text (effective text r) :=
+  congrArg Price.sizes (resolved_price text r)
+
+theorem output_iff {text : String} {r plan : Record.Plan} {bytes : String} :
+    (resolve text r).2.output = some (plan,bytes) ↔
+      (∃ s g, cost text r = some (s,g) ∧ s ≤ 4096 ∧ g ≤ 16384) ∧
+      plan = rawLayout text (effective text r) ∧ bytes = Compare.render plan ∧
+      bytes.utf8ByteSize ≤ 262144 := by
+  rw [resolved_price, cost_selected]
+  simp [price,render,Option.bind_eq_some_iff,guard]
+  grind
 
 theorem effective_slots (text : String) (r : Record.Plan) :
     (effective text r).slots = (selected text r).slots := rfl
@@ -160,20 +221,29 @@ theorem effective_literals (text : String) {r : Record.Plan}
   · rw [eq]; exact (selected_keeps text r).literals lit
   · rw [eq]; exact LimbWidthChoice.literals _
 
+private theorem no_overflow {text : String} {r : Record.Plan} {s g : Nat}
+    (hit : fullCost text r = some (s,g)) (small : s ≤ 4096) (few : g ≤ 16384)
+    (bytes : (Compare.render (rawLayout text r)).utf8ByteSize ≤ 262144) :
+    (price text r).overflow = false := by
+  simp [Price.overflow,price,render,hit,guard,small,few,bytes]
+
 theorem prefix_preferred {text : String} {r : Record.Plan} {s g : Nat}
-    (hit : fullCost text (selected text r) = some (s,g)) (small : s ≤ 4096) (few : g ≤ 16384) :
+    (hit : fullCost text (selected text r) = some (s,g)) (small : s ≤ 4096) (few : g ≤ 16384)
+    (bytes : (Compare.render (rawLayout text (selected text r))).utf8ByteSize ≤ 262144) :
     effective text r = selected text r := by
-  simp only [effective,resolve,prefix_cost,resize,hit]
-  rw [if_neg (by simp [overflow,Nat.not_lt.mpr small,Nat.not_lt.mpr few])]
+  simp only [effective,resolve,prefix_price,resize,no_overflow hit small few bytes,
+    Bool.false_and,Bool.false_eq_true,↓reduceIte]
   rfl
 
 #print axioms effective_check
 #print axioms prefix_preferred
+#print axioms output_iff
 
 theorem preferred {text : String} {r : Record.Plan} {s g : Nat}
-    (hit : fullCost text r = some (s,g)) (small : s ≤ 4096) (few : g ≤ 16384) :
+    (hit : fullCost text r = some (s,g)) (small : s ≤ 4096) (few : g ≤ 16384)
+    (bytes : (Compare.render (rawLayout text r)).utf8ByteSize ≤ 262144) :
     selected text r = r := by
-  simp [selected,choose,overflow,hit,Nat.not_lt.mpr small,Nat.not_lt.mpr few]
+  simp [selected,choose,no_overflow hit small few bytes]
 
 #print axioms selected_keeps
 #print axioms preferred
@@ -187,19 +257,19 @@ def supported (r : Record.Plan) : Bool :=
 theorem supported_compile (p : Record.Plan) :
     supported (Compare.compile p) = Compare.supported p := rfl
 
-@[inline] def accepts (text : String) (r : Record.Plan) (sizes : Option (Nat × Nat)) : Bool :=
-  decide (text.utf8ByteSize ≤ 262144 ∧ 0 < r.width ∧ r.width ≤ 512) &&
-    ((sizes.any fun (s,g) => decide (s ≤ 4096 ∧ g ≤ 16384)) && supported r)
+def ready (text : String) (r : Record.Plan) : Bool :=
+  decide (text.utf8ByteSize ≤ 262144 ∧ 0 < r.width ∧ r.width ≤ 512) && supported r
 
-@[inline] def admit (text : String) (r : Record.Plan) := accepts text r (cost text r)
+def admit (text : String) (r : Record.Plan) : Bool :=
+  ready text r && (resolve text r).2.output.isSome
 
 theorem admit_valid {text r} (ok : admit text r = true) :
     text.utf8ByteSize ≤ 262144 ∧ 0 < r.width ∧ r.width ≤ 512 :=
-  of_decide_eq_true (Bool.and_eq_true_iff.mp ok).1
+  of_decide_eq_true (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1
 
 theorem admit_supported {text p} (ok : admit text (Compare.compile p) = true) :
     Compare.supported p = true :=
-  (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).2).2
+  (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).2
 
 #print axioms supported_compile
 #print axioms admit_supported
@@ -273,12 +343,8 @@ theorem recover_iff {s : Record.Slots} {text : String} :
 
 theorem admit_cost {text r} (ok : admit text r = true) :
     ∃ s g, cost text r = some (s,g) ∧ s ≤ 4096 ∧ g ≤ 16384 := by
-  have enough := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).2).1
-  cases h : cost text r with
-  | none => simp [h] at enough
-  | some sizes =>
-    obtain ⟨s,g⟩ := sizes
-    exact ⟨s,g,rfl,by simpa [h] using enough⟩
+  obtain ⟨⟨plan,bytes⟩,hit⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp ok).2
+  exact (output_iff.mp hit).1
 
 #print axioms admit_cost
 
